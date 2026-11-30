@@ -52,6 +52,9 @@ class MapFiles:
     map_name: str
     paths: Mapping[str, Path]
     outputs: Mapping[str, Mapping[str, object]] = field(default_factory=dict)
+    # The corpus directory that holds the static props' ``models/`` tree, or
+    # None when the corpus has none (props are then left out of collision).
+    models_root: Path | None = None
 
     def path(self, kind: str) -> Path:
         """The file of this kind; only kinds the analyzer declared are present."""
@@ -253,7 +256,8 @@ class _MapRun:
         inputs.sort(key=_input_order)
         current = self._current(analyzer, inputs) if reuse else None
         if current is None:
-            results = analyzer.function(MapFiles(self.map_name, paths, outputs))
+            models_root = self.corpus if (self.corpus / "models").is_dir() else None
+            results = analyzer.function(MapFiles(self.map_name, paths, outputs, models_root))
             current = dumps(
                 {
                     "schema": {"name": analyzer.name, "version": analyzer.version},

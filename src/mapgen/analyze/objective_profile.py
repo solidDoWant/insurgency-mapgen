@@ -41,7 +41,11 @@ CACHE_TARGET_HEIGHT: Final = 36.0
 def objective_profile(files: MapFiles) -> Mapping[str, object]:
     stages = files.output("objectives")["stages"]
     assert isinstance(stages, list)
-    return {"stages": profile_stages(stages, load_nav(files.path("nav")), load_collision_mesh(files.path("bsp")))}
+    return {
+        "stages": profile_stages(
+            stages, load_nav(files.path("nav")), load_collision_mesh(files.path("bsp"), files.models_root)
+        )
+    }
 
 
 def profile_stages(

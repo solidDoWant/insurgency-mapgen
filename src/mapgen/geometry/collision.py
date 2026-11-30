@@ -21,8 +21,13 @@ What goes into the mesh:
 - Displacements (terrain), every one, as the triangles of their displaced
   grid (``mapgen.geometry.displacement``).
 
-Not in the mesh yet: static props. Their collision shapes are in the models'
-physics files, which nothing here reads yet, so rays pass through props.
+- Static props whose solidity is not 0 (not solid) and whose model has a
+  ``.phy`` physics file next to its ``.mdl``, when the caller gives the
+  directory that holds the game's ``models/`` tree. Each convex piece of the
+  physics model (``mapgen.geometry.phy``) goes in as its triangles, scaled,
+  rotated and placed like the prop. A prop with no ``.phy`` does not collide
+  in the game and is left out. Without a models directory, rays pass through
+  every prop.
 """
 
 from __future__ import annotations
@@ -35,11 +40,12 @@ from pathlib import Path
 import numpy as np
 import trimesh
 from numpy.typing import ArrayLike, NDArray
-from srctools.bsp import BSP, Brush
+from srctools.bsp import BSP, Brush, StaticProp
 from srctools.const import BSPContents, SurfFlags
 from srctools.math import Matrix, Vec
 
 from mapgen.geometry.displacement import read_displacements
+from mapgen.geometry.phy import ConvexPiece, read_phy_file
 
 BLOCKING_CONTENTS = BSPContents.SOLID | BSPContents.WINDOW | BSPContents.GRATE | BSPContents.OPAQUE
 SKIPPED_SIDE_FLAGS = SurfFlags.SKYBOX_2D | SurfFlags.SKYBOX_3D
@@ -186,12 +192,60 @@ def _merge(meshes: Iterable[tuple[NDArray[np.float64], NDArray[np.int64]]]) -> C
     return CollisionMesh(vertices, faces)
 
 
-def load_collision_mesh(bsp_path: Path) -> CollisionMesh:
-    """The collision mesh of a compiled map (see the module docstring for what it holds)."""
+def _rotation(transform: Matrix) -> NDArray[np.float64]:
+    """The 3x3 matrix R with ``point @ R`` equal to srctools' ``Vec @ transform``."""
+    return np.array([tuple(axis @ transform) for axis in (Vec(1, 0, 0), Vec(0, 1, 0), Vec(0, 0, 1))], dtype=np.float64)
+
+
+def place_prop(prop: StaticProp, points: NDArray[np.float64]) -> NDArray[np.float64]:
+    """Model-space points of a static prop in the world: scaled, rotated, then moved to its origin."""
+    # Older static prop lumps store one uniform scale, newer ones one per axis.
+    scale = prop.scaling
+    factors = (
+        np.full(3, scale, dtype=np.float64) if isinstance(scale, float) else np.array(tuple(scale), dtype=np.float64)
+    )
+    placed: NDArray[np.float64] = (points * factors) @ _rotation(Matrix.from_angle(prop.angles)) + np.array(
+        tuple(prop.origin), dtype=np.float64
+    )
+    return placed
+
+
+def _physics_model(models_root: Path, model: str) -> Path | None:
+    """The ``.phy`` file next to a prop's model under ``models_root``, or None
+    when there is none or the name would leave ``models_root``."""
+    name = Path(model.replace("\\", "/").lower()).with_suffix(".phy")
+    if name.is_absolute() or ".." in name.parts:
+        return None
+    path = models_root / name
+    return path if path.is_file() else None
+
+
+def static_prop_pieces(bsp: BSP, models_root: Path) -> Iterator[tuple[NDArray[np.float64], NDArray[np.int64]]]:
+    """The convex pieces of a map's solid static props, placed in the world, in
+    the lump's order; models are read under ``models_root`` (the directory
+    holding ``models/``). Props without a ``.phy`` are left out."""
+    shapes: dict[str, list[ConvexPiece]] = {}
+    for prop in bsp.props:
+        if not prop.solidity:
+            continue
+        if prop.model not in shapes:
+            path = _physics_model(models_root, prop.model)
+            shapes[prop.model] = [] if path is None else read_phy_file(path)
+        for piece in shapes[prop.model]:
+            yield place_prop(prop, piece.points), piece.triangles
+
+
+def load_collision_mesh(bsp_path: Path, models_root: Path | None = None) -> CollisionMesh:
+    """The collision mesh of a compiled map (see the module docstring for what it holds).
+
+    ``models_root`` holds the ``models/`` tree that static props name; without
+    it props are left out."""
     bsp = BSP(bsp_path)
     brushes = mesh_from_brushes(collision_brushes(bsp))
     parts = [(brushes.vertices, brushes.faces)]
     parts += [(disp.vertices, disp.triangles()) for disp in read_displacements(bsp)]
+    if models_root is not None:
+        parts += list(static_prop_pieces(bsp, models_root))
     return _merge(parts)
 
 

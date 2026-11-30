@@ -28,7 +28,7 @@ def spawn_safety(files: MapFiles) -> Mapping[str, object]:
     entities = merge_script_entities(read_bsp_entities(files.path("bsp"), files.map_name), script)
     nav = load_nav(files.path("nav"))
     graph = build_nav_graph(nav)
-    mesh = load_collision_mesh(files.path("bsp"))
+    mesh = load_collision_mesh(files.path("bsp"), files.models_root)
     bounds: dict[str, list[Any]] = {}
     for ent in entities.entities:
         if ent.classname == "ins_blockzone" and ent.targetname and ent.bounds is not None:
