@@ -29,16 +29,19 @@ not-code:
   # The early experiments: frozen records, not built or tested.
   - "spikes/**"
 stages:
+  # Stages run at the same time in one source tree, so each uv-using stage
+  # gets its own virtualenv: with a shared .venv, one stage deleted it while
+  # another was installing into it.
   lint:
     # ruff, mypy --strict, shellcheck, image references, tracking IDs.
-    run: make lint
+    run: UV_PROJECT_ENVIRONMENT=/tmp/venv-lint make lint
   unit:
     # pytest without the corpus tests, plus the agent and CI scripts' tests.
-    run: make test
+    run: UV_PROJECT_ENVIRONMENT=/tmp/venv-unit make test
   docs:
-    run: make docs-check
+    run: UV_PROJECT_ENVIRONMENT=/tmp/venv-docs make docs-check
     # The style report is advisory.
-    run-pull-request: make docs-check && { ./scripts/docs/style_report.sh origin/master || true; }
+    run-pull-request: UV_PROJECT_ENVIRONMENT=/tmp/venv-docs make docs-check && { ./scripts/docs/style_report.sh origin/master || true; }
     paths:
       - "**/*.md"
       - "scripts/docs/**"
