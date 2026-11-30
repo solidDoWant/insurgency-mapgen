@@ -111,9 +111,13 @@ spikes/            Phase 0 experiments (frozen)
 | Developers and agents | Python, this repository | the data model, metric definitions (generated), how to add an analyzer | `docs/dev/` |
 | Agents | the playbooks | process | `docs/agents/` |
 
-## CI time budget
+## CI time
 
-A pull request run takes at most **5 minutes**, set by the owner. Only the owner changes this.
+CI time is a cost on every change: longer runs mean slower and more expensive development, and a worker that waits more than about 5 minutes loses its prompt cache. The owner's guidance is to be smart about it rather than to meet a fixed number:
+
+- Phase 1 has no game in CI, so a pull request run should stay **under 5 minutes**.
+- Later stages that start a server or client have fixed start-up costs. They run only when the files they test change, in parallel with everything else, and their setup is measured step by step so it can be cut down.
+- Workers report a noticeable change in CI time in the PR; the planner investigates when master runs grow. Only the owner sets a hard limit.
 
 ## Phases
 
