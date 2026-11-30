@@ -51,7 +51,7 @@ Each automated scenario lists its tests on its `Tests:` line, as pytest node IDs
 18. `mapgen corpus metrics` writes the spread (min, quartiles, max) of every metric across the 13 maps.
    Tests: `tests/analyze/test_ranges.py::test_cli_writes_ranges_for_every_corpus_map`, `tests/analyze/test_ranges.py::test_ranges_hold_min_quartiles_median_max_and_holders`
 19. Each map has a plan view (top-down PNG) with layers for nav areas, objectives and spawn zones, routes, chokepoints, long lanes, and (when given) bot-log points.
-   Tests:
+   Tests: `tests/report/test_plan.py::test_one_png_per_stage_with_areas_and_objective_outline`, `tests/report/test_plan.py::test_events_are_added_as_a_layer_and_only_for_their_stage`, `tests/report/test_plan.py::test_plan_is_byte_identical_across_runs`, `tests/report/test_plan.py::test_floors_at_different_heights_get_different_shades`
 20. **(O)** For three maps, the plan view's objective and spawn positions line up with the game's own overview of the same map.
    The operator verifies this in the game or on the cluster. It has no automated test.
 21. Each map has an HTML report: plan views, every metric, and where the map falls in the corpus range for each.

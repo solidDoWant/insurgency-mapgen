@@ -19,6 +19,12 @@ An analyzer that uses other analyzers does not compute their results again. The 
 
 If the analyzer reads the nav, it can read a replacement nav. The framework gives `files.path("nav")` the replacement path, and the analyzer does not change.
 
+## Plan views
+
+`mapgen plan <map> [--out DIR] [--corpus DIR] [--nav FILE] [--events FILE]` writes `<out>/<map>/stage-<n>.png`, one picture per checkpoint stage (default `--out` is `build/plan`). Each picture is 1600 by 1600 pixels. It shows the nav areas, shaded from blue (low) to yellow (high). Higher areas are drawn over lower ones, so the floors of a multi-level map stay apart. It also shows the stage's objective (red), attacker spawn zone (green) and defender spawn zone (orange), with labels. The objectives of other stages are small grey rings. The picture is drawn from the `objectives` results and the nav, and the font is the one Pillow bundles, so the same inputs give the same bytes.
+
+`--events` adds bot-log points. The file is JSON: `{"events": [{"kind": "kill", "position": [x, y, z], "stage": 0}]}`. `kind` is `kill` (green circle), `death` (pink cross) or `stuck` (white square). `stage` is a stage index, or `null` to draw the point on every picture. `mapgen.report.plan.render_plan` also takes `Polyline` layers; the route, chokepoint and long-lane analyzers use them when they exist.
+
 ## Getting started
 
 Run `nix develop`, or let `direnv` load `.envrc`. The dev shell has Python 3.12, uv, ruff, shellcheck and the other tools. It does not have the Python packages. uv installs them into `.venv` from `uv.lock`, and every `make` target runs them through `uv run`.

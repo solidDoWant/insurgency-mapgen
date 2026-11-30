@@ -9,6 +9,7 @@ dependencies = [
     "embreex>=4.4.0.post1",
     "networkx>=3.4",
     "numpy>=2.2",
+    "pillow>=13.0.0",
     "srctools>=2.6",
     "trimesh>=5.2.2",
 ]
