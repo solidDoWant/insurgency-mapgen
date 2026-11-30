@@ -57,7 +57,8 @@ def read_manifest(corpus: Path) -> list[ListedFile]:
     return listed
 
 
-def _sha256(path: Path) -> str:
+def sha256_file(path: Path) -> str:
+    """The hex SHA-256 digest of the file at `path`."""
     digest = hashlib.sha256()
     with path.open("rb") as stream:
         while chunk := stream.read(_CHUNK):
@@ -82,7 +83,7 @@ def verify(corpus: Path) -> tuple[int, list[str]]:
         if size != item.size:
             problems.append(f"{item.relative_path}: size {size}, manifest says {item.size}")
             continue
-        digest = _sha256(path)
+        digest = sha256_file(path)
         if digest != item.sha256:
             problems.append(f"{item.relative_path}: sha256 {digest}, manifest says {item.sha256}")
     return len(listed), problems

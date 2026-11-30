@@ -8,6 +8,7 @@ from pathlib import Path
 from mapgen import __version__
 from mapgen.analyze import AnalyzeError, Registry, registered, write
 from mapgen.corpus import CORPUS_ENV, DEFAULT_CORPUS, default_corpus_dir
+from mapgen.corpus.importer import CorpusImportError, import_corpus
 from mapgen.corpus.manifest import ManifestError, read_manifest, verify
 
 # Exit status for a command line the user got wrong (argparse uses it too).
@@ -28,6 +29,16 @@ def _corpus_verify(arguments: argparse.Namespace) -> int:
             print(f"  {problem}", file=sys.stderr)
         return 1
     print(f"{corpus}: all {count} files match the manifest")
+    return 0
+
+
+def _corpus_import(arguments: argparse.Namespace) -> int:
+    try:
+        result = import_corpus(arguments.game_dir, arguments.out)
+    except (CorpusImportError, OSError) as error:
+        print(f"mapgen: {error}", file=sys.stderr)
+        return 1
+    print(f"{arguments.out}: imported {len(result.maps)} checkpoint maps from {result.build}: {' '.join(result.maps)}")
     return 0
 
 
@@ -78,6 +89,18 @@ def build_parser(registry: Registry | None = None) -> argparse.ArgumentParser:
         help=f"the corpus directory (default: ${CORPUS_ENV}, else {DEFAULT_CORPUS})",
     )
     verify_parser.set_defaults(handler=_corpus_verify)
+    import_parser = corpus_commands.add_parser(
+        "import",
+        help="build the corpus directory from an Insurgency install",
+        description=(
+            "Copy every checkpoint map's BSP, nav, map script and overview from an "
+            "Insurgency install into OUT, one directory per map, and write MANIFEST.json. "
+            "OUT must be outside any git repository."
+        ),
+    )
+    import_parser.add_argument("game_dir", type=Path, help="the game install (the directory holding insurgency/)")
+    import_parser.add_argument("out", type=Path, help="the corpus directory to write")
+    import_parser.set_defaults(handler=_corpus_import)
 
     analyze = commands.add_parser(
         "analyze",
