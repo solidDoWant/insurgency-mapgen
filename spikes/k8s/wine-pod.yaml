@@ -1,0 +1,50 @@
+---
+# Spike: Insurgency's Windows compile tools under Wine. Installs Ubuntu's wine at startup.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: wine
+  namespace: mapgen-spike
+  labels:
+    mapgen.home.arpa/apt: "true"
+    mapgen.home.arpa/no-steam: "true"
+spec:
+  restartPolicy: Never
+  containers:
+    - name: wine
+      image: ghcr.io/gameservermanagers/steamcmd:ubuntu-24.04@sha256:56b234bcdbe889dd178d5fdd3b33ac1e8b5f14e1fc6d397fa1cbb386012f8033
+      command:
+        - bash
+        - -c
+        - |
+          set -eu
+          dpkg --add-architecture i386
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends wine wine32:i386 wine64 >/dev/null
+          wine --version
+          touch /tmp/ready
+          sleep infinity
+      env:
+        - name: WINEDEBUG
+          value: -all
+        - name: WINEPREFIX
+          value: /work/prefix
+      resources:
+        requests:
+          cpu: "4"
+          memory: 6Gi
+        limits:
+          memory: 6Gi
+      volumeMounts:
+        - name: client
+          mountPath: /srv/client
+          readOnly: true
+        - name: work
+          mountPath: /work
+  volumes:
+    - name: client
+      persistentVolumeClaim:
+        claimName: client-windows
+        readOnly: true
+    - name: work
+      emptyDir: {}

@@ -15,7 +15,7 @@ Phase 0: short experiments that settle the architecture before anything is built
 | 1 | Can headless Claude Code run on the subscription, read images, and survive usage limits? | Yes (pod token deferred), see `spikes/01-headless-claude` |
 | 2 | Can bots play the attacking (security) side in Checkpoint? | Yes; measuring captures needs a SourceMod plugin, see `spikes/02-bot-vs-bot` |
 | 3 | Can a nav mesh be generated on a dedicated server with nobody connected? | Yes, with `nav_max_view_distance 1500`; the raw mesh needs fixing (7x more stuck bots than stock), see `spikes/03-nav` |
-| 4 | Do Insurgency's compile tools run under Wine in a container? | Not started |
+| 4 | Do Insurgency's compile tools run under Wine in a container? | Yes; compiled, loaded and bot-played the SDK checkpoint map, see `spikes/04-wine-compile` |
 | 5 | Can the Linux game client run unattended on a cluster GPU? | Not started |
 
 ## Layout

@@ -1,0 +1,32 @@
+---
+# Lets pods labelled mapgen.home.arpa/apt install Ubuntu packages at startup (spike only;
+# a real image would be built in CI instead).
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: mapgen-spike-apt
+  namespace: mapgen-spike
+spec:
+  endpointSelector:
+    matchLabels:
+      mapgen.home.arpa/apt: "true"
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            io.kubernetes.pod.namespace: networking
+            endpoints.netpols.home.arpa/cluster-dns: "true"
+      toPorts:
+        - ports:
+            - port: "53"
+              protocol: ANY
+          rules:
+            dns:
+              - matchPattern: "*"
+    - toFQDNs:
+        - matchName: archive.ubuntu.com
+        - matchName: security.ubuntu.com
+        - matchPattern: "*.archive.ubuntu.com"
+      toPorts:
+        - ports:
+            - port: "80"
+              protocol: TCP
