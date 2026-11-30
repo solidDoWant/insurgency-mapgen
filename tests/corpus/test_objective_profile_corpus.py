@@ -1,19 +1,18 @@
 """The objective profile on every corpus map."""
 
+import json
 from pathlib import Path
 
 import pytest
-
-from mapgen.analyze import analyze, registered
 
 pytestmark = pytest.mark.corpus
 
 
 def test_every_corpus_objective_has_a_footprint_entrances_and_defender_positions(
-    corpus_dir: Path, corpus_maps: list[str]
+    corpus_dir: Path, corpus_maps: list[str], corpus_documents: dict[str, dict[str, bytes]]
 ) -> None:
     for map_name in corpus_maps:
-        results = analyze(registered()["objective-profile"], corpus_dir, map_name)["results"]
+        results = json.loads(corpus_documents[map_name]["objective-profile"])["results"]
         assert isinstance(results, dict)
         for stage in results["stages"]:
             if stage["problems"]:
@@ -28,10 +27,10 @@ def test_every_corpus_objective_has_a_footprint_entrances_and_defender_positions
 
 
 def test_capture_zones_are_seen_by_defenders_even_when_the_control_point_is_inside_a_prop(
-    corpus_dir: Path, corpus_maps: list[str]
+    corpus_dir: Path, corpus_maps: list[str], corpus_documents: dict[str, dict[str, bytes]]
 ) -> None:
     for map_name in corpus_maps:
-        results = analyze(registered()["objective-profile"], corpus_dir, map_name)["results"]
+        results = json.loads(corpus_documents[map_name]["objective-profile"])["results"]
         assert isinstance(results, dict)
         for stage in results["stages"]:
             if stage["problems"] or stage["kind"] != "capture_zone":

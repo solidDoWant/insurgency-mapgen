@@ -1,22 +1,22 @@
 """The objective graph on every corpus map."""
 
+import json
 from pathlib import Path
 
 import pytest
 
-from mapgen.analyze import analyze, registered
 from mapgen.model.mapscript import read_map_script
 
 pytestmark = pytest.mark.corpus
 
 
 def test_every_corpus_stage_resolves_its_objective_and_spawn_zones_to_nav_areas(
-    corpus_dir: Path, corpus_maps: list[str]
+    corpus_dir: Path, corpus_maps: list[str], corpus_documents: dict[str, dict[str, bytes]]
 ) -> None:
     problems = []
     for map_name in corpus_maps:
         script = read_map_script(corpus_dir / map_name / f"{map_name}.txt", map_name)
-        results = analyze(registered()["objectives"], corpus_dir, map_name)["results"]
+        results = json.loads(corpus_documents[map_name]["objectives"])["results"]
         assert isinstance(results, dict)
         stages = results["stages"]
         assert [s["stage"] for s in stages] == list(range(len(script.control_points))), map_name
@@ -31,9 +31,11 @@ def test_every_corpus_stage_resolves_its_objective_and_spawn_zones_to_nav_areas(
     assert problems == []
 
 
-def test_every_corpus_stage_has_spawn_safety_for_both_teams(corpus_dir: Path, corpus_maps: list[str]) -> None:
+def test_every_corpus_stage_has_spawn_safety_for_both_teams(
+    corpus_dir: Path, corpus_maps: list[str], corpus_documents: dict[str, dict[str, bytes]]
+) -> None:
     for map_name in corpus_maps:
-        results = analyze(registered()["spawn_safety"], corpus_dir, map_name)["results"]
+        results = json.loads(corpus_documents[map_name]["spawn_safety"])["results"]
         assert isinstance(results, dict)
         for stage in results["stages"]:
             for side in ("attacker_spawn", "defender_spawn"):
@@ -44,10 +46,10 @@ def test_every_corpus_stage_has_spawn_safety_for_both_teams(corpus_dir: Path, co
 
 
 def test_every_corpus_map_has_sightline_samples_and_a_share_of_skipped_ones(
-    corpus_dir: Path, corpus_maps: list[str]
+    corpus_dir: Path, corpus_maps: list[str], corpus_documents: dict[str, dict[str, bytes]]
 ) -> None:
     for map_name in corpus_maps:
-        results = analyze(registered()["sightlines"], corpus_dir, map_name)["results"]
+        results = json.loads(corpus_documents[map_name]["sightlines"])["results"]
         assert isinstance(results, dict)
         samples = results["samples"]
         assert samples["used"] > 0, map_name
@@ -55,9 +57,11 @@ def test_every_corpus_map_has_sightline_samples_and_a_share_of_skipped_ones(
         assert results["pairs"]["visible"] > 0, map_name
 
 
-def test_every_corpus_approach_has_exposure_and_cover_shares(corpus_dir: Path, corpus_maps: list[str]) -> None:
+def test_every_corpus_approach_has_exposure_and_cover_shares(
+    corpus_dir: Path, corpus_maps: list[str], corpus_documents: dict[str, dict[str, bytes]]
+) -> None:
     for map_name in corpus_maps:
-        results = analyze(registered()["exposure"], corpus_dir, map_name)["results"]
+        results = json.loads(corpus_documents[map_name]["exposure"])["results"]
         assert isinstance(results, dict)
         for stage in results["stages"]:
             for approach in stage["approaches"]:
