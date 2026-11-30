@@ -2,7 +2,7 @@
 
 **Question:** can the Linux game client run unattended on a cluster GPU?
 
-**Answer:** yes. The client runs in a pod with nobody at a real screen, on a shared Arc Pro GPU. It loaded a map from our pipeline (`sdk_coop_checkpoint`: Wine compile, our map script, server-generated nav) in checkpoint mode, spawned with bots, and rendered in-world frames on the GPU. Control is still mouse clicks on the virtual display; scripted console control is next.
+**Answer:** yes. The client runs in a pod with nobody at a real screen, on a shared Arc Pro GPU. It loaded a map from our pipeline (`sdk_coop_checkpoint`: Wine compile, our map script, server-generated nav) in checkpoint mode, spawned with bots, and rendered in-world frames on the GPU. Console commands are scripted, and fixed-camera screenshots are repeatable.
 
 ## What it takes
 
@@ -32,8 +32,34 @@ On plain Xvfb, Mesa falls back to llvmpipe (Xvfb has no DRI3), even with the sha
 
 `gpu-frame.png` is a GPU-rendered frame. `first-frame.png` is the earlier software one.
 
+## Frame rate
+
+The same recorded demo (30.7 s of bots fighting, 1859 frames) played back with `fps_max 0; timedemo bench`, 1280x720:
+
+| Renderer | Result |
+| --- | --- |
+| Arc Pro via VirtualGL | 185.6 fps (5.4 ms/frame) |
+| Software (llvmpipe, 4 CPUs) | 21.3 fps (46.9 ms/frame) |
+
+The GPU is about 8.7x faster. `Unexpected NULL texture in CShaderAPIDx8::CopyRenderTargetToTextureEx()` floods the console in both modes, so it's the game on this map, not VirtualGL.
+
+## Scripted control
+
+Helpers in `spikes/bin/`, copied into the pod's `/usr/local/bin`:
+
+- `client-launch gpu|sw MAP [args]` (re)starts the game, clicks past the locale dialog, waits for the local client to join, and checks the console responds.
+- `client-cmd 'cmd' ...` opens the console with the backtick key, types the commands as one line, and ends with `hideconsole`.
+- `client-shot X Y Z PITCH YAW` turns on cheats, god mode, notarget and noclip, hides the HUD, weapon and notify text, flies to the position, and presses F11 (bound to `jpeg` during the session), so the console isn't in the picture. Output goes to `insurgency/screenshots/<map>NNNN.jpg`.
+
+What didn't work:
+- `-netconport` opens a TCP console that streams output but ignores input, with or without `-netconpassword`/`PASS`.
+- Key binds made at startup (`+exec` of a cfg) are gone by the time the client has joined. Bind keys from the console after joining instead.
+- The game window needs explicit keyboard focus (`xdotool windowfocus`), because Xvfb has no window manager. Mouse clicks work without it.
+
+Example shots: `shot-overview.jpg` (above the play area, looking along the objectives) and `shot-cp-a.jpg` (player height, spawn side, looking at CP A).
+
 ## Still open
 
-1. **Frame rate** under VirtualGL, compared with software.
-2. **Scripted control** instead of clicks: console input (`-netconport`, or `exec` of a watched cfg), then `spectate`, `setpos`/`setang`, `cl_drawhud 0` and `jpeg` for repeatable screenshots.
-3. Set the account to invisible so friends don't see it online.
+1. A small black square in the top-left corner of every frame, in both renderers. Find out what draws it, or crop it.
+2. Spawning still needs two clicks on the squad and loadout menus. Find console commands for that, or use spectator mode for screenshots.
+3. Bake VirtualGL, the locale and the helper scripts into a CI-built image instead of installing them at pod start.

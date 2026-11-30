@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Runs inside the client pod (as root): types console commands into the game. Opens the console
+# with the backtick key, types the commands as one line, and closes it again with hideconsole,
+# so the console is always closed between calls. (F10 binds set at startup don't survive
+# joining the server, and the -netconport console ignores input.)
+# Usage: client-cmd 'cmd1' 'cmd2' ...
+set -euo pipefail
+line=$(printf '%s; ' "$@")
+xdotool windowfocus --sync "$(xdotool search --name '^INSURGENCY' | head -1)"
+xdotool key grave
+sleep 0.5
+xdotool type --delay 15 "${line}hideconsole"
+xdotool key Return

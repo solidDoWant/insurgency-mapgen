@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# Runs inside the client pod (as root): (re)starts the game as `player` on the Xvfb display,
+# clicks away the locale warning, waits for the map to load, and gives the game window keyboard
+# focus. Send console commands with client-cmd.
+# Usage: client-launch gpu|sw MAP [extra game args...]
+set -euo pipefail
+mode=$1 map=$2
+shift 2
+game=/srv/client
+log=$game/insurgency/console.log
+
+pkill -9 -x insurgency_linu || true
+sleep 3
+rm -f "$log"
+
+wrap=()
+if [ "$mode" = gpu ]; then
+  wrap=(/opt/VirtualGL/bin/vglrun -d egl0)
+fi
+cmd=$(printf '%q ' "${wrap[@]}" ./insurgency_linux -game insurgency -windowed -noborder \
+  -w 1280 -h 720 -novid -condebug -console +sv_lan 1 +map "$map checkpoint" "$@")
+runuser -u player -- env HOME=/home/player DISPLAY=:99 LC_ALL=en_US.UTF-8 \
+  LD_LIBRARY_PATH=bin:. bash -c "cd $game && nohup $cmd > /tmp/game.log 2>&1 &"
+
+# The game shows a "SetLocale failed" dialog at startup; its OK button sits 101 px below the
+# dialog's top edge, horizontally centred on the 1280-wide screen.
+for _ in $(seq 60); do
+  w=$(xdotool search --name '^Warning$' 2>/dev/null | head -1 || true)
+  if [ -n "$w" ]; then
+    eval "$(xdotool getwindowgeometry --shell "$w")"
+    xdotool mousemove 639 $((Y + 101)) click 1
+    break
+  fi
+  sleep 2
+done
+
+for _ in $(seq 60); do
+  # The server side starts first ("Host_NewGame"); the local client then needs a while to join.
+  if grep -q Host_NewGame "$log" 2>/dev/null; then
+    sleep 40
+    # Leave the console closed so client-cmd's backtick opens it. If the console was already
+    # open, the first try only closes it, so the marker never runs; then try once more.
+    for try in 1 2; do
+      client-cmd "echo CLIENT_READY_$try"
+      sleep 1
+      if grep -q "^CLIENT_READY_$try" "$log"; then
+        echo "map loaded"
+        exit 0
+      fi
+    done
+    echo "console not responding" >&2
+    exit 1
+  fi
+  sleep 2
+done
+echo "map did not load" >&2
+exit 1

@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Runs inside the client pod (as root): takes a clean screenshot from a fixed camera position.
+# Flies there with noclip (cheats on the local listen server), hides the HUD and weapon, closes
+# the console, then presses F11, bound to `jpeg`, so the console isn't in the picture.
+# Usage: client-shot X Y Z PITCH YAW   (writes insurgency/screenshots/<map>NNNN.jpg)
+set -euo pipefail
+x=$1 y=$2 z=$3 pitch=$4 yaw=$5
+client-cmd "sv_cheats 1" "god" "notarget" "cl_drawhud 0" "r_drawviewmodel 0" \
+  "con_drawnotify 0" "jpeg_quality 95" "bind F11 jpeg" \
+  "noclip 1" "setpos $x $y $z" "setang $pitch $yaw 0"
+sleep 2
+xdotool windowfocus --sync "$(xdotool search --name '^INSURGENCY' | head -1)"
+xdotool key F11
+sleep 1
