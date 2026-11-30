@@ -45,17 +45,18 @@ lint: ## Run every linter and check (ruff lint and format, mypy --strict, shellc
 	if [ -n "$$failed" ]; then echo "lint failed:$$failed" >&2; exit 1; fi
 
 .PHONY: test-py
-test-py: ## Run the unit and property tests (pytest, corpus tests excluded).
-	$(UV_RUN) pytest -m "not corpus"
+test-py: ## Run the unit and property tests (pytest, corpus tests excluded). Prints the time of each step and the 10 slowest tests.
+	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" uv sync --locked
+	./scripts/ci/timed.sh pytest $(UV_RUN) pytest -m "not corpus" --durations=10
 
 .PHONY: test-scripts
-test-scripts: ## Run the tests of the agent, CI and check scripts.
-	./scripts/agents/scheduler_test.py
-	./scripts/agents/wait-ci_test.sh
-	./scripts/ci/test-guard_test.py
-	./scripts/acceptance-scoreboard_test.py
-	./scripts/check-images_test.py
-	./scripts/check-tracking-ids_test.py
+test-scripts: ## Run the tests of the agent, CI and check scripts. Prints the time of each.
+	./scripts/ci/timed.sh scheduler_test.py ./scripts/agents/scheduler_test.py
+	./scripts/ci/timed.sh wait-ci_test.sh ./scripts/agents/wait-ci_test.sh
+	./scripts/ci/timed.sh test-guard_test.py ./scripts/ci/test-guard_test.py
+	./scripts/ci/timed.sh acceptance-scoreboard_test.py ./scripts/acceptance-scoreboard_test.py
+	./scripts/ci/timed.sh check-images_test.py ./scripts/check-images_test.py
+	./scripts/ci/timed.sh check-tracking-ids_test.py ./scripts/check-tracking-ids_test.py
 
 .PHONY: test
 test: test-py test-scripts ## Run the unit and property tests (corpus tests excluded), plus the tests of the agent, CI and check scripts.

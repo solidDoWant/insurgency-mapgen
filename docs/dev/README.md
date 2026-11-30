@@ -23,7 +23,7 @@ Run `make help` for the full list of commands. The ones you need most:
 
 - `make fmt`: format the code and sort the imports.
 - `make lint`: run ruff, mypy in strict mode, shellcheck and the repository checks. It reports every failure before it stops.
-- `make test`: run the unit and property tests, and the tests of the scripts.
+- `make test`: run the unit and property tests, and the tests of the scripts. Its steps print their times, and pytest lists the 10 slowest tests.
 - `make corpus-check`: run the corpus tests on the official maps. Set `MAPS` to run only some maps, for example `make corpus-check MAPS="ministry_coop"`.
 
 To add a Python package, run `uv add <package>` and commit `pyproject.toml` and `uv.lock`.
