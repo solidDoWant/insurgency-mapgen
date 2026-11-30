@@ -44,15 +44,21 @@ lint: ## Run every linter and check (ruff lint and format, mypy --strict, shellc
 	./scripts/check-tracking-ids.py || failed="$$failed tracking-ids"; \
 	if [ -n "$$failed" ]; then echo "lint failed:$$failed" >&2; exit 1; fi
 
-.PHONY: test
-test: ## Run the unit and property tests (pytest, corpus tests excluded), plus the tests of the agent, CI and check scripts.
+.PHONY: test-py
+test-py: ## Run the unit and property tests (pytest, corpus tests excluded).
 	$(UV_RUN) pytest -m "not corpus"
+
+.PHONY: test-scripts
+test-scripts: ## Run the tests of the agent, CI and check scripts.
 	./scripts/agents/scheduler_test.py
 	./scripts/agents/wait-ci_test.sh
 	./scripts/ci/test-guard_test.py
 	./scripts/acceptance-scoreboard_test.py
 	./scripts/check-images_test.py
 	./scripts/check-tracking-ids_test.py
+
+.PHONY: test
+test: test-py test-scripts ## Run the unit and property tests (corpus tests excluded), plus the tests of the agent, CI and check scripts.
 
 .PHONY: corpus-check
 corpus-check: ## Run the corpus tests against the official corpus (MAPGEN_CORPUS, default /workspace/corpus; MAPS="a_coop b_coop" for some maps). Skips with a message when the corpus is missing.
