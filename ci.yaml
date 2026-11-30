@@ -45,6 +45,8 @@ stages:
     paths:
       - "**/*.md"
       - "scripts/docs/**"
+      # docs/dev/metrics.md is generated from the analyzer registry.
+      - "src/mapgen/analyze/**"
   scoreboard:
     # The scoreboard's tests read the real checklist; the unit stage runs
     # them too when code changed.

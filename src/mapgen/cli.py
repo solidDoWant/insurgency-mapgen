@@ -6,8 +6,13 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from mapgen import __version__
+from mapgen.analyze import AnalyzeError, Registry, registered, write
 from mapgen.corpus import CORPUS_ENV, DEFAULT_CORPUS, default_corpus_dir
-from mapgen.corpus.manifest import ManifestError, verify
+from mapgen.corpus.manifest import ManifestError, read_manifest, verify
+
+# Exit status for a command line the user got wrong (argparse uses it too).
+USAGE_ERROR = 2
+DEFAULT_ANALYZE_OUT = Path("build/analyze")
 
 
 def _corpus_verify(arguments: argparse.Namespace) -> int:
@@ -26,7 +31,32 @@ def _corpus_verify(arguments: argparse.Namespace) -> int:
     return 0
 
 
-def build_parser() -> argparse.ArgumentParser:
+def _analyze(arguments: argparse.Namespace, registry: Registry) -> int:
+    corpus: Path = arguments.corpus if arguments.corpus is not None else default_corpus_dir()
+    try:
+        known = sorted({item.map_name for item in read_manifest(corpus)})
+    except ManifestError as error:
+        print(f"mapgen: {error}", file=sys.stderr)
+        return 1
+    if arguments.map not in known:
+        print(f"mapgen: {corpus} has no map {arguments.map!r}. Known maps:", file=sys.stderr)
+        for name in known:
+            print(f"  {name}", file=sys.stderr)
+        return USAGE_ERROR
+    names = registry.names() if arguments.analyzer == "all" else [arguments.analyzer]
+    for name in names:
+        try:
+            target = write(registry[name], corpus, arguments.map, arguments.out)
+        except AnalyzeError as error:
+            print(f"mapgen: {error}", file=sys.stderr)
+            return 1
+        print(target)
+    return 0
+
+
+def build_parser(registry: Registry | None = None) -> argparse.ArgumentParser:
+    """The argument parser; registry defaults to every analyzer in the package."""
+    analyzers = registered() if registry is None else registry
     parser = argparse.ArgumentParser(prog="mapgen", description=__doc__)
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
@@ -48,11 +78,31 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"the corpus directory (default: ${CORPUS_ENV}, else {DEFAULT_CORPUS})",
     )
     verify_parser.set_defaults(handler=_corpus_verify)
+
+    analyze = commands.add_parser(
+        "analyze",
+        help="run an analyzer on a corpus map and write its JSON",
+        description=(
+            "Run one analyzer (or 'all') on one corpus map and write <out>/<map>/<analyzer>.json. "
+            "Exits 2 and lists the known maps when the map is not in the corpus."
+        ),
+    )
+    analyze.add_argument("analyzer", choices=["all", *analyzers.names()], help="the analyzer to run, or 'all'")
+    analyze.add_argument("map", help="the corpus map, for example ministry_coop")
+    analyze.add_argument(
+        "--out", type=Path, default=DEFAULT_ANALYZE_OUT, help=f"output directory (default: {DEFAULT_ANALYZE_OUT})"
+    )
+    analyze.add_argument(
+        "--corpus",
+        type=Path,
+        help=f"the corpus directory (default: ${CORPUS_ENV}, else {DEFAULT_CORPUS})",
+    )
+    analyze.set_defaults(handler=lambda arguments: _analyze(arguments, analyzers))
     return parser
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    arguments = build_parser().parse_args(argv)
+def main(argv: Sequence[str] | None = None, registry: Registry | None = None) -> int:
+    arguments = build_parser(registry).parse_args(argv)
     result: int = arguments.handler(arguments)
     return result
 

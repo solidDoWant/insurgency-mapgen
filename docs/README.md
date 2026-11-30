@@ -41,7 +41,8 @@ docs/admin/
   README.md                The pages for the operator: the corpus, fixtures and requests from agents.
 
 docs/dev/
-  README.md                The layout, the commands and the test tiers.
+  README.md                The layout, the commands, the test tiers and how to add an analyzer.
+  metrics.md               The metric definitions and the analyzer JSON (made from the code).
 
 docs/acceptance/
   phase-1.md               The owner's checklist for phase 1: measure.
