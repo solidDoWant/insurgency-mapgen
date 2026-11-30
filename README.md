@@ -16,7 +16,7 @@ Phase 0: short experiments that settle the architecture before anything is built
 | 2 | Can bots play the attacking (security) side in Checkpoint? | Yes; measuring captures needs a SourceMod plugin, see `spikes/02-bot-vs-bot` |
 | 3 | Can a nav mesh be generated on a dedicated server with nobody connected? | Yes, with `nav_max_view_distance 1500`; the raw mesh needs fixing (7x more stuck bots than stock), see `spikes/03-nav` |
 | 4 | Do Insurgency's compile tools run under Wine in a container? | Yes; compiled, loaded and bot-played the SDK checkpoint map, see `spikes/04-wine-compile` |
-| 5 | Can the Linux game client run unattended on a cluster GPU? | Partly: runs our compiled map in a pod (needs the Steam client, user namespaces, a one-time login); software rendering so far, see `spikes/05-client` |
+| 5 | Can the Linux game client run unattended on a cluster GPU? | Yes: runs our compiled map on a shared Arc Pro via VirtualGL (needs the Steam client, user namespaces, a one-time login), see `spikes/05-client` |
 
 ## Layout
 
