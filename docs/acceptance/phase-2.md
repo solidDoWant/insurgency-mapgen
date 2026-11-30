@@ -1,0 +1,69 @@
+# Phase 2 acceptance checklist: build
+
+Approved for the owner by the operator (the owner delegated these decisions) and frozen. Agents never add to it. The design is `docs/design/phase-2.md`.
+
+Each automated scenario lists its tests on its `Tests:` line, as pytest node IDs (see `scripts/acceptance-scoreboard.py`). An empty `Tests:` line means the scenario is not passing yet. Scenarios that need the build service pass only on the agents' VM (`make build-check`); CI shows them `not run`.
+
+**(O)** marks scenarios the operator verifies on the cluster or in the game. They have no tests and are left out of the count.
+
+**Spec and linter**
+
+1. `mapgen spec lint` accepts `specs/examples/first.yaml` with no findings, and the spec reads into a model where every element keeps its spec ID.
+   Tests:
+2. The linter reports, naming the spec IDs involved: unknown keys, duplicate or missing ids, off-grid values, overlapping areas, and openings on walls the two areas don't share.
+   Tests:
+3. The linter reports doors, windows and rooms too small for a player, and capture zones smaller than 128 × 128.
+   Tests:
+4. The linter reports a stage whose attacker or defender spawn can't reach its objective through openings, and names the stage and the areas.
+   Tests:
+5. The linter reports a stage with too few spawn points for its zone or below 8 attackers and 16 defenders.
+   Tests:
+
+**VMF and map script**
+
+6. `mapgen build` writes a VMF and a map script for `first.yaml`, and a second run gives byte-identical files.
+   Tests:
+7. Every brush in the VMF is in the visgroup of the spec ID that produced it, and every entity has a `mapgen_id` key; a test maps each spec element to its brushes and entities.
+   Tests:
+8. The VMF is sealed by construction: a flood fill from every entity in the VMF never reaches outside the hull (no compile needed).
+   Tests:
+9. Openings appear as gaps of the spec's size in the shared wall, ramps join the two floor heights, and cover boxes are solid brushes, checked on the VMF's brush planes.
+   Tests:
+10. Each stage has spawn zones for both teams named and numbered as the map script expects, with spawn points on the grid and at least 8 units from every surface.
+    Tests:
+11. The map script the writer produces reads back through the Phase 1 map-script reader to the spec's stages, control points, spawn zones and caches.
+    Tests:
+
+**Compile and validate**
+
+12. **(O)** The build service is deployed in `mapgen-build`, and the agents' VM can reach it.
+13. `mapgen remote-build specs/examples/first.yaml` returns a BSP, a nav mesh, the compile log, the server log and a summary, with no leak and no compile errors.
+    Tests:
+14. A compile error or leak in a build comes back in the summary mapped to the spec IDs involved.
+    Tests:
+15. `mapgen validate` passes on the built `first` map: every stage resolves in the Phase 1 objective graph, spawn points sit in their zones with clearance, team numbers and control point links match, one viewpoint exists, and every limit is under 80%.
+    Tests:
+16. `mapgen validate` reports a planted fault (a spawn point inside a wall, a capture zone not linked to its control point) by spec ID.
+    Tests:
+17. The nav mesh the build service generates connects every stage's spawns to its objective (the Phase 1 reachability check).
+    Tests:
+
+**Play and report**
+
+18. The build's bot round plays `first` in checkpoint mode for its full length: the summary shows kills and the stages reached.
+    Tests:
+19. Over three bot rounds of `first`, the stuck rate (stuck events per bot-minute) is no worse than twice the median of shipped-nav corpus rounds measured by the same build service.
+    Tests:
+20. `mapgen report` on the built `first` map writes the Phase 1 report, with plan views, every metric and the corpus range for each.
+    Tests:
+21. Each `targets` metric that `first.yaml` declares falls inside the corpus range in the report.
+    Tests:
+22. A finding on a built map (an analyzer flag or a bot-log stuck cluster) is listed in the report with the spec IDs of the elements around it.
+    Tests:
+
+**End to end**
+
+23. One command runs the whole loop for a spec (lint, build, remote build, validate, report) and writes everything into one folder, in under 30 minutes for `first`.
+    Tests:
+24. **(O)** The operator plays `first` in the game client: the map loads in checkpoint mode, each objective captures or blows up in order, and spawns move with the stages.
+25. **(O)** The operator reviews the build service's responses and logs and confirms they carry no game files.
