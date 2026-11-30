@@ -464,6 +464,11 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(s.decide_session({"session_id": "x", "context_tokens": 149999}, 150000)[0], "resume")
         self.assertEqual(s.decide_session({"session_id": "x", "context_tokens": 150000}, 150000)[0], "fresh")
 
+    def test_planner_limit_resumes_up_to_120k_tokens(self):
+        limit = s.DEFAULT_CONFIG["planner"]["resume_max_context_tokens"]
+        for tokens, mode in ((90000, "resume"), (119999, "resume"), (120000, "fresh")):
+            self.assertEqual(s.decide_session({"session_id": "x", "context_tokens": tokens}, limit)[0], mode)
+
     def test_fresh_prompt_seeds_previous_report(self):
         job = s.Job("worker:5", "issue-worker", 3, (), "r", "Address the review", 5, 9)
         text = s.fresh_prompt(job, Path("/wt"), "note", {"last_report": "did A\nHANDOFF: pr-ready"}, "context 2 >= 1")
