@@ -27,6 +27,9 @@ specs:
           - matchPattern: "*.steampowered.com"
           - matchPattern: "*.steamserver.net"
           - matchPattern: "*.steamcontent.com"
+          # steamcmd self-update and client config CDNs
+          - matchPattern: "*.steamstatic.com"
+          - matchPattern: "*.akamai.steamstatic.com"
           - matchName: fastly.cdn.steampipe.steamcontent.com
           - matchName: steampipe.akamaized.net
         toPorts:
