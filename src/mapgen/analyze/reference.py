@@ -134,8 +134,8 @@ def _profile_section() -> str:
         "geometry (`mapgen.geometry.collision`). The objective point is the control point for a capture zone, and "
         f"{profile.CACHE_TARGET_HEIGHT:g} units above the origin for a cache. `positions` is the size of the "
         "defender side, `seeing` the number of those areas with a sight line, `areas` their ids, and `nearest` and "
-        "`farthest` the shortest and longest sight line length. Displacements (terrain) block these sight lines. "
-        "Static props do not block them yet.\n\n"
+        "`farthest` the shortest and longest sight line length. Displacements (terrain) and solid static props "
+        "block these sight lines.\n\n"
         "The box size, the room radius and the eye and target heights are estimates, not game values.\n"
     )
 
@@ -181,8 +181,11 @@ def _sightlines_section() -> str:
         "3650 on `sinjar_coop`, which `max_range` caps. These figures came before displacements entered the "
         "collision mesh, so the owner reviews the value again. The output lists the 200 longest lanes and "
         "the total count.\n\n"
-        "The sight metrics use world brushes and terrain (displacements). Static props are not included yet, so "
-        "rays pass through them.\n"
+        "The sight metrics use world brushes, terrain (displacements) and solid static props. A static prop "
+        "counts as the convex pieces of its physics model (the `.phy` file next to its `.mdl`), placed and turned "
+        "like the prop. A prop whose model has no `.phy` file does not collide in the game, so rays pass through "
+        "it. The physics model is a little larger than the visible model (about a quarter unit on each side), and "
+        "some props, for example palm trees, collide only at the trunk. So sight past their leaves stays open.\n"
     )
 
 
@@ -209,7 +212,8 @@ def _exposure_section() -> str:
         "`covered_share` is the steps with either, divided by all steps.\n\n"
         "Cover is geometry in the collision mesh (`mapgen.geometry.collision`). It stops sight and bullets alike. "
         "Doors, breakable objects and glass are not in it. There is no material penetration model. Displacements "
-        "are in it. Static props are not in it yet. Spots take the height of the step, so cover on a slope is "
+        "are in it. Solid static props are in it as their physics models (see Sightlines). Spots take the "
+        "height of the step, so cover on a slope is "
         "approximate.\n"
     )
 

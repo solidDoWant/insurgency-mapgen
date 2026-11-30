@@ -71,7 +71,7 @@ def _defender_eyes(graph: nx.DiGraph[int], areas: Sequence[int]) -> NDArray[np.f
     uses=["objectives", "routes", "approaches"],
 )
 def exposure(files: MapFiles) -> Mapping[str, object]:
-    mesh = load_collision_mesh(files.path("bsp"))
+    mesh = load_collision_mesh(files.path("bsp"), files.models_root)
     graph = build_nav_graph(load_nav(files.path("nav")))
     objective_stages = files.output("objectives")["stages"]
     route_stages = files.output("routes")["stages"]

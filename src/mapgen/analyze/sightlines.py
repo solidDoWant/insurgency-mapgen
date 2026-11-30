@@ -90,7 +90,7 @@ def find_lanes(
     uses=["approaches"],
 )
 def sightlines(files: MapFiles) -> Mapping[str, object]:
-    mesh = load_collision_mesh(files.path("bsp"))
+    mesh = load_collision_mesh(files.path("bsp"), files.models_root)
     samples = sample_eyes(load_nav(files.path("nav")), mesh)
     field = measure_field(mesh, samples)
     stages = files.output("approaches")["stages"]
