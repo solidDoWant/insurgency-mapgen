@@ -1,0 +1,59 @@
+---
+# The 32-bit srcds needs its files on a filesystem with 32-bit inode numbers. CephFS and the
+# nodes' XFS hand out larger ones, and the engine then aborts at startup with
+# "OUT OF MEMORY! attempted allocation size: ~4 GB". Ceph RBD volumes are ext4, which is fine.
+#
+# This golden volume holds the stock install. Each experiment server gets a copy-on-write
+# clone of it (see server-pod.yaml), so servers are isolated and the clone is deleted with
+# the pod.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: server-golden
+  namespace: mapgen-spike
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: ssd-replicated-3x
+  resources:
+    requests:
+      storage: 20Gi
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: fill-golden
+  namespace: mapgen-spike
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: copy
+          image: ghcr.io/gameservermanagers/steamcmd:ubuntu-24.04@sha256:56b234bcdbe889dd178d5fdd3b33ac1e8b5f14e1fc6d397fa1cbb386012f8033
+          command:
+            - bash
+            - -c
+            - cp -a /srv/server/. /srv/golden/ && sync && du -sh /srv/golden && stat -c '%i %n' /srv/golden/insurgency/maps
+          resources:
+            # Dirty page cache counts against the limit and RBD writes drain slowly;
+            # 512Mi was OOM-killed partway through the 9 GB copy.
+            requests:
+              cpu: "1"
+              memory: 4Gi
+            limits:
+              memory: 4Gi
+          volumeMounts:
+            - name: server-files
+              mountPath: /srv/server
+              readOnly: true
+            - name: golden
+              mountPath: /srv/golden
+      volumes:
+        - name: server-files
+          persistentVolumeClaim:
+            claimName: server-files
+        - name: golden
+          persistentVolumeClaim:
+            claimName: server-golden

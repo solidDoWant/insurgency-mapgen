@@ -1,7 +1,10 @@
 ---
 # A throwaway stock dedicated server for experiments. Console commands are appended to
-# /run/console/commands (see bin/srv-cmd) and fed to srcds' stdin; output goes to the pod log.
-# MAP and MODE are set per experiment with envsubst-free sed or kubectl edit before applying.
+# /run/console/commands (see ../bin/srv-cmd) and fed to srcds' stdin; output goes to the pod log.
+#
+# The server runs from a copy-on-write clone of the golden ext4 volume (server-golden.yaml),
+# created with the pod and deleted with it. Anything the server writes (nav files, logs) lands
+# in the clone, so copy results out before deleting the pod.
 apiVersion: v1
 kind: Pod
 metadata:
@@ -15,12 +18,14 @@ spec:
   containers:
     - name: srcds
       image: ghcr.io/gameservermanagers/steamcmd:ubuntu-24.04@sha256:56b234bcdbe889dd178d5fdd3b33ac1e8b5f14e1fc6d397fa1cbb386012f8033
-      workingDir: /srv/server
+      workingDir: /srv/game
       env:
         - name: MAP
           value: ministry_coop
         - name: MODE
           value: checkpoint
+        - name: LD_LIBRARY_PATH
+          value: /srv/game/bin:/srv/game
         - name: EXTRA_ARGS
           value: ""
       command:
@@ -29,23 +34,33 @@ spec:
         - |
           set -u
           : > /run/console/commands
-          exec ./srcds_linux -game insurgency -console -condebug -norestart -nohltv \
-            -port 27015 -maxplayers 32 +sv_lan 1 ${EXTRA_ARGS} +map "${MAP} ${MODE}" \
-            < <(tail -n +1 -F /run/console/commands)
+          exec ./srcds_linux -game insurgency -console -norestart -nohltv \
+            -port 27015 -maxplayers 32 +sv_lan 1 +sv_hibernate_when_empty 0 ${EXTRA_ARGS} \
+            +map "${MAP} ${MODE}" < <(tail -n +1 -F /run/console/commands)
       resources:
         requests:
           cpu: "2"
-          memory: 4Gi
+          memory: 3Gi
         limits:
-          memory: 4Gi
+          memory: 3Gi
       volumeMounts:
-        - name: server-files
-          mountPath: /srv/server
+        - name: game
+          mountPath: /srv/game
         - name: console
           mountPath: /run/console
   volumes:
-    - name: server-files
-      persistentVolumeClaim:
-        claimName: server-files
+    - name: game
+      ephemeral:
+        volumeClaimTemplate:
+          spec:
+            accessModes:
+              - ReadWriteOnce
+            storageClassName: ssd-replicated-3x
+            dataSource:
+              kind: PersistentVolumeClaim
+              name: server-golden
+            resources:
+              requests:
+                storage: 20Gi
     - name: console
       emptyDir: {}
