@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1
+# syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 # Runs Insurgency's Windows map compilers (vbsp, vvis, vrad from the Windows client's bin/)
 # under Ubuntu's Wine. The tools and game content are not in the image: mount the Windows client
 # at /srv/client. Private registry only, like the other images in this repository.
