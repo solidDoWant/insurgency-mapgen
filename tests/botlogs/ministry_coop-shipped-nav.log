@@ -1,0 +1,57 @@
+L 11/30/2026 - 11:45:33: Log file started (file "logs/L010_032_001_138_27015_202611301145_000.log") (game "/srv/game/insurgency") (version "7050")
+L 11/30/2026 - 11:45:34: "BOT Mike<2><BOT><>" connected, address "none"
+L 11/30/2026 - 11:45:34: "<2><BOT><>" entered the game
+L 11/30/2026 - 11:45:34: "BOT Mike<2><BOT><#Team_Unassigned>" joined team "#Team_Insurgent"
+L 11/30/2026 - 11:45:34: "BOT Rense<3><BOT><>" connected, address "none"
+L 11/30/2026 - 11:45:34: "<3><BOT><>" entered the game
+L 11/30/2026 - 11:45:34: "BOT Rense<3><BOT><#Team_Unassigned>" joined team "#Team_Insurgent"
+L 11/30/2026 - 11:45:34: "BOT Stephen<4><BOT><>" connected, address "none"
+L 11/30/2026 - 11:45:34: "<4><BOT><>" entered the game
+L 11/30/2026 - 11:45:34: "BOT Stephen<4><BOT><#Team_Unassigned>" joined team "#Team_Insurgent"
+L 11/30/2026 - 11:45:34: "BOT Thiago<5><BOT><>" connected, address "none"
+L 11/30/2026 - 11:45:34: "<5><BOT><>" entered the game
+L 11/30/2026 - 11:45:34: "BOT Thiago<5><BOT><#Team_Unassigned>" joined team "#Team_Insurgent"
+L 11/30/2026 - 11:45:34: "BOT Valdis<6><BOT><>" connected, address "none"
+L 11/30/2026 - 11:45:34: "<6><BOT><>" entered the game
+L 11/30/2026 - 11:45:34: "BOT Valdis<6><BOT><#Team_Unassigned>" joined team "#Team_Insurgent"
+L 11/30/2026 - 11:45:34: "BOT Vuk<7><BOT><>" connected, address "none"
+L 11/30/2026 - 11:45:34: "<7><BOT><>" entered the game
+L 11/30/2026 - 11:45:34: "BOT Vuk<7><BOT><#Team_Unassigned>" joined team "#Team_Insurgent"
+L 11/30/2026 - 11:57:27: "BOT Zach<8><BOT><>" connected, address "none"
+L 11/30/2026 - 11:57:27: "<8><BOT><>" entered the game
+L 11/30/2026 - 11:57:27: "BOT Zach<8><BOT><#Team_Unassigned>" joined team "#Team_Security"
+L 11/30/2026 - 11:57:27: "BOT Bruce<9><BOT><>" connected, address "none"
+L 11/30/2026 - 11:57:27: "<9><BOT><>" entered the game
+L 11/30/2026 - 11:57:27: "BOT Bruce<9><BOT><#Team_Unassigned>" joined team "#Team_Security"
+L 11/30/2026 - 11:57:27: "BOT Devin<10><BOT><>" connected, address "none"
+L 11/30/2026 - 11:57:27: "<10><BOT><>" entered the game
+L 11/30/2026 - 11:57:27: "BOT Devin<10><BOT><#Team_Unassigned>" joined team "#Team_Security"
+L 11/30/2026 - 11:57:27: "BOT Geoffrey<11><BOT><>" connected, address "none"
+L 11/30/2026 - 11:57:27: "<11><BOT><>" entered the game
+L 11/30/2026 - 11:57:27: "BOT Geoffrey<11><BOT><#Team_Unassigned>" joined team "#Team_Security"
+L 11/30/2026 - 11:57:27: "BOT Jono<12><BOT><>" connected, address "none"
+L 11/30/2026 - 11:57:27: "<12><BOT><>" entered the game
+L 11/30/2026 - 11:57:27: "BOT Jono<12><BOT><#Team_Unassigned>" joined team "#Team_Security"
+L 11/30/2026 - 11:57:27: "BOT Nik<13><BOT><>" connected, address "none"
+L 11/30/2026 - 11:57:27: "<13><BOT><>" entered the game
+L 11/30/2026 - 11:57:27: "BOT Nik<13><BOT><#Team_Unassigned>" joined team "#Team_Security"
+L 11/30/2026 - 11:57:37: "BOT Mike<2><BOT><#Team_Insurgent>" disconnected (reason "Kicked by Console")
+L 11/30/2026 - 11:57:37: "BOT Rense<3><BOT><#Team_Insurgent>" disconnected (reason "Kicked by Console")
+L 11/30/2026 - 11:58:57: "BOT Geoffrey<11><BOT><2>" stuck (position "3782.97 -2032.14 8.03") (duration "2.62") L 11/30/2026 - 11:58:57:    path_goal ( "3800.00 -2025.00 7.16" )
+L 11/30/2026 - 11:58:58: "BOT Geoffrey<11><BOT><2>" stuck (position "3782.97 -2033.13 8.03") (duration "2.72") L 11/30/2026 - 11:58:58:    path_goal ( "3800.00 -1900.00 8.75" )
+L 11/30/2026 - 11:59:01: "BOT Thiago<5><BOT><#Team_Insurgent>" killed "BOT Zach<8><BOT><#Team_Security>" with "rpk<16>" at (3698.894043, -799.503784, 7.289069)
+L 11/30/2026 - 11:59:02: "BOT Thiago<5><BOT><#Team_Insurgent>" killed "BOT Bruce<9><BOT><#Team_Security>" with "rpk<16>" at (3472.889648, -673.547363, 3.963505)
+L 11/30/2026 - 11:59:02: "BOT Jono<12><BOT><#Team_Security>" killed "BOT Thiago<5><BOT><#Team_Insurgent>" with "m9<3>" at (3242.741943, -582.512695, 22.031250)
+L 11/30/2026 - 11:59:14: "BOT Valdis<6><BOT><#Team_Insurgent>" killed "BOT Jono<12><BOT><#Team_Security>" with "sterling<46>" at (3642.361572, -711.548218, 4.723587)
+L 11/30/2026 - 11:59:18: "BOT Nik<13><BOT><#Team_Security>" killed "BOT Valdis<6><BOT><#Team_Insurgent>" with "m9<3>" at (3096.890137, -536.314636, 32.031250)
+L 11/30/2026 - 11:59:35: "BOT Stephen<4><BOT><#Team_Insurgent>" killed "BOT Devin<10><BOT><#Team_Security>" with "akm<11>" at (1926.697632, -487.181641, 33.031250)
+L 11/30/2026 - 12:00:38: "BOT Vuk<7><BOT><3>" stuck (position "2440.18 -1105.93 32.03") (duration "1.50") L 11/30/2026 - 12:00:38:    path_goal ( "2439.03 -950.00 32.03" )
+L 11/30/2026 - 12:00:38: "BOT Vuk<7><BOT><3>" stuck (position "2439.02 -1105.93 32.03") (duration "1.59") L 11/30/2026 - 12:00:38:    path_goal ( "2439.03 -950.00 32.03" )
+L 11/30/2026 - 12:00:39: "BOT Vuk<7><BOT><3>" stuck (position "2440.18 -1105.93 32.03") (duration "2.62") L 11/30/2026 - 12:00:39:    path_goal ( "2439.03 -950.00 32.03" )
+L 11/30/2026 - 12:00:40: "BOT Vuk<7><BOT><3>" stuck (position "2439.40 -1105.93 32.03") (duration "3.66") L 11/30/2026 - 12:00:40:    path_goal ( "2441.24 -950.00 32.03" )
+L 11/30/2026 - 12:00:41: "BOT Vuk<7><BOT><3>" stuck (position "2441.26 -1105.93 32.03") (duration "4.69") L 11/30/2026 - 12:00:41:    path_goal ( "2439.40 -950.00 32.03" )
+L 11/30/2026 - 12:00:42: "BOT Vuk<7><BOT><3>" stuck (position "2439.03 -1105.93 32.03") (duration "5.72") L 11/30/2026 - 12:00:42:    path_goal ( "2439.40 -950.00 32.03" )
+L 11/30/2026 - 12:00:43: "BOT Vuk<7><BOT><3>" stuck (position "2440.19 -1105.93 32.03") (duration "6.75") L 11/30/2026 - 12:00:43:    path_goal ( "2440.19 -950.00 32.03" )
+L 11/30/2026 - 12:00:44: "BOT Vuk<7><BOT><3>" stuck (position "2439.36 -1105.93 32.03") (duration "7.78") L 11/30/2026 - 12:00:44:    path_goal ( "2439.03 -950.00 32.03" )
+L 11/30/2026 - 12:00:45: "BOT Vuk<7><BOT><3>" stuck (position "2441.25 -1105.93 32.03") (duration "8.81") L 11/30/2026 - 12:00:45:    path_goal ( "2439.03 -950.00 32.03" )
+L 11/30/2026 - 12:00:46: "BOT Vuk<7><BOT><3>" stuck (position "2439.03 -1105.93 32.03") (duration "9.84") L 11/30/2026 - 12:00:46:    path_goal ( "2441.25 -950.00 32.03" )
