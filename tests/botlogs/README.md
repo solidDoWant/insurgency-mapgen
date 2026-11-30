@@ -9,4 +9,4 @@ Dedicated-server logs (`log on`, `sv_logecho 1`) from bot rounds on the stock 32
 | `embassy_coop-1.log` | embassy_coop | shipped | 7 kills |
 | `siege_coop-1.log` | siege_coop | shipped | 9 kills |
 
-Each log has a `.stages` file. No round left stage 1, and the stock server logs no captures, so every event is in stage 1. Kill lines carry one position (`at (x, y, z)`); there is no separate killer position.
+Each log has a `.stages` file. No round left stage 1, and the stock server logs no captures, so every event is in the first stage (index 0). Stage numbers in `.stages` files are 0-based indexes, like the `stage` field in the JSON and the plan files (`stage-0.png`). Kill lines carry one position (`at (x, y, z)`); there is no separate killer position.
