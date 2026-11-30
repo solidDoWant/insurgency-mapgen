@@ -9,11 +9,15 @@ The page on the data model is not written yet. [`nav-format.md`](nav-format.md) 
 ## Add an analyzer
 
 1. Write a function in a module under `src/mapgen/analyze/`. It takes a `MapFiles` and returns a dict of results. Results must not hold sets, NaN or infinity. Sort every list that has no natural order.
-2. Put the `register` decorator on the function. Give the name, an integer schema version, a description of one line, and the corpus files that it reads (`bsp`, `nav`, `script` or `overview`).
+2. Put the `register` decorator on the function. Give the name, an integer schema version, a description of one line, and the corpus files that it reads (`bsp`, `nav`, `script` or `overview`). If the analyzer needs the results of other analyzers, name them in `uses`. The function gets their results for the same map from `files.output("<name>")`.
 3. Import the module in `registered()` in `src/mapgen/analyze/__init__.py`.
 4. Run `./scripts/docs/generate-reference.sh` and commit `docs/dev/metrics.md`.
 
 Increase the schema version when the results change form or meaning.
+
+An analyzer that uses other analyzers does not compute their results again. The framework runs each used analyzer once for the map, or reads its JSON when the JSON is current. `registered()` fails when an analyzer uses an unknown analyzer, or when the uses form a cycle. The error names the cycle.
+
+If the analyzer reads the nav, it can read a replacement nav. The framework gives `files.path("nav")` the replacement path, and the analyzer does not change.
 
 ## Getting started
 

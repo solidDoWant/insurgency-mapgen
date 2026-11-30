@@ -74,7 +74,7 @@ def _analyze(arguments: argparse.Namespace, registry: Registry) -> int:
     names = registry.names() if arguments.analyzer == "all" else [arguments.analyzer]
     for name in names:
         try:
-            target = write(registry[name], corpus, arguments.map, arguments.out)
+            target = write(registry[name], corpus, arguments.map, arguments.out, nav=arguments.nav, registry=registry)
         except AnalyzeError as error:
             print(f"mapgen: {error}", file=sys.stderr)
             return 1
@@ -144,6 +144,8 @@ def build_parser(registry: Registry | None = None) -> argparse.ArgumentParser:
         help="run an analyzer on a corpus map and write its JSON",
         description=(
             "Run one analyzer (or 'all') on one corpus map and write <out>/<map>/<analyzer>.json. "
+            "An analyzer that uses another analyzer's output reads it from <out>/<map>/ when it is current, "
+            "otherwise runs it and writes it there. "
             "Exits 2 and lists the known maps when the map is not in the corpus."
         ),
     )
@@ -156,6 +158,11 @@ def build_parser(registry: Registry | None = None) -> argparse.ArgumentParser:
         "--corpus",
         type=Path,
         help=f"the corpus directory (default: ${CORPUS_ENV}, else {DEFAULT_CORPUS})",
+    )
+    analyze.add_argument(
+        "--nav",
+        type=Path,
+        help="a nav file to read instead of the corpus map's nav, for every analyzer that reads the nav",
     )
     analyze.set_defaults(handler=lambda arguments: _analyze(arguments, analyzers))
     return parser

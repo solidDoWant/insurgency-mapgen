@@ -189,3 +189,246 @@ def test_metrics_page_lists_every_registered_analyzer() -> None:
 
     assert "| `script-lines` | 3 | `<map>.txt` | Lines in the map script. |" in page
     assert "| `script-size` | 1 | `<map>.txt` | Bytes in the map script. |" in page
+
+
+NAV = b"not a real nav, only bytes to hash"
+REPLACEMENT_NAV = b"a different nav"
+
+
+def layered_registry(calls: list[str] | None = None) -> Registry:
+    """script-size; nav-bytes over the nav; summary using both."""
+    registry = sample_registry()
+    seen = calls if calls is not None else []
+
+    @registry.register("nav-bytes", version=2, description="Bytes in the nav.", inputs=["nav"])
+    def nav_bytes(files: MapFiles) -> Mapping[str, object]:
+        seen.append("nav-bytes")
+        return {"bytes": files.path("nav").stat().st_size}
+
+    @registry.register(
+        "summary", version=4, description="Script and nav bytes.", inputs=["script"], uses=["nav-bytes", "script-size"]
+    )
+    def summary(files: MapFiles) -> Mapping[str, object]:
+        seen.append("summary")
+        nav = files.output("nav-bytes")
+        script = files.output("script-size")
+        return {"total": int(str(nav["bytes"])) + int(str(script["bytes"]))}
+
+    registry.check()
+    return registry
+
+
+def corpus_with_nav(root: Path) -> Path:
+    corpus = make_corpus(root)
+    (corpus / "alpha_coop" / "alpha_coop.nav").write_bytes(NAV)
+    return corpus
+
+
+def sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def test_dependent_analyzer_gets_the_used_analyzers_output_and_records_it(tmp_path: Path) -> None:
+    corpus = corpus_with_nav(tmp_path / "corpus")
+    out = tmp_path / "out"
+    registry = layered_registry()
+
+    target = write(registry["summary"], corpus, "alpha_coop", out, registry=registry)
+
+    document = json.loads(target.read_bytes())
+    assert document["results"] == {"total": len(NAV) + len(SCRIPT)}
+    nav_json = (out / "alpha_coop" / "nav-bytes.json").read_bytes()
+    size_json = (out / "alpha_coop" / "script-size.json").read_bytes()
+    assert json.loads(nav_json)["results"] == {"bytes": len(NAV)}
+    assert document["inputs"] == [
+        {"file": "alpha_coop/alpha_coop.txt", "sha256": sha(SCRIPT)},
+        {"analyzer": "nav-bytes", "sha256": sha(nav_json), "version": 2},
+        {"analyzer": "script-size", "sha256": sha(size_json), "version": 1},
+    ]
+
+
+def test_current_output_of_a_used_analyzer_is_read_not_recomputed(tmp_path: Path) -> None:
+    corpus = corpus_with_nav(tmp_path / "corpus")
+    out = tmp_path / "out"
+    calls: list[str] = []
+    registry = layered_registry(calls)
+    write(registry["nav-bytes"], corpus, "alpha_coop", out, registry=registry)
+    calls.clear()
+
+    write(registry["summary"], corpus, "alpha_coop", out, registry=registry)
+
+    assert calls == ["summary"]
+
+
+def test_stale_output_of_a_used_analyzer_is_recomputed(tmp_path: Path) -> None:
+    corpus = corpus_with_nav(tmp_path / "corpus")
+    out = tmp_path / "out"
+    calls: list[str] = []
+    registry = layered_registry(calls)
+    write(registry["nav-bytes"], corpus, "alpha_coop", out, registry=registry)
+    (corpus / "alpha_coop" / "alpha_coop.nav").write_bytes(NAV + b"more")
+    calls.clear()
+
+    document = json.loads(write(registry["summary"], corpus, "alpha_coop", out, registry=registry).read_bytes())
+
+    assert calls == ["nav-bytes", "summary"]
+    assert document["results"] == {"total": len(NAV) + 4 + len(SCRIPT)}
+
+
+def test_output_of_another_schema_version_is_recomputed(tmp_path: Path) -> None:
+    corpus = corpus_with_nav(tmp_path / "corpus")
+    out = tmp_path / "out"
+    calls: list[str] = []
+    registry = layered_registry(calls)
+    target = write(registry["nav-bytes"], corpus, "alpha_coop", out, registry=registry)
+    old = json.loads(target.read_bytes())
+    old["schema"]["version"] = 1
+    target.write_text(json.dumps(old), encoding="utf-8")
+    calls.clear()
+
+    write(registry["summary"], corpus, "alpha_coop", out, registry=registry)
+
+    assert calls == ["nav-bytes", "summary"]
+
+
+def test_analyzer_with_analyzer_inputs_is_byte_identical_across_runs(tmp_path: Path) -> None:
+    corpus = corpus_with_nav(tmp_path / "corpus")
+    registry = layered_registry()
+
+    first = write(registry["summary"], corpus, "alpha_coop", tmp_path / "one", registry=registry).read_bytes()
+    second = write(registry["summary"], corpus, "alpha_coop", tmp_path / "two", registry=registry).read_bytes()
+    in_memory = analyze(registry["summary"], corpus, "alpha_coop", registry=registry)
+
+    assert first == second
+    assert json.loads(first) == in_memory
+
+
+def test_dependency_cycle_fails_naming_the_cycle() -> None:
+    registry = Registry()
+
+    @registry.register("first", version=1, description="x", inputs=["bsp"], uses=["second"])
+    @registry.register("second", version=1, description="x", inputs=["bsp"], uses=["third"])
+    @registry.register("third", version=1, description="x", inputs=["bsp"], uses=["first"])
+    def function(files: MapFiles) -> Mapping[str, object]:
+        return {}
+
+    with pytest.raises(ValueError, match=r"cycle: first -> second -> third -> first"):
+        registry.check()
+
+
+def test_analyzer_using_itself_is_a_cycle() -> None:
+    registry = Registry()
+
+    @registry.register("loop", version=1, description="x", inputs=["bsp"], uses=["loop"])
+    def function(files: MapFiles) -> Mapping[str, object]:
+        return {}
+
+    with pytest.raises(ValueError, match=r"cycle: loop -> loop"):
+        registry.check()
+
+
+def test_using_an_unknown_analyzer_fails_the_check() -> None:
+    registry = Registry()
+
+    @registry.register("lonely", version=1, description="x", inputs=["bsp"], uses=["missing"])
+    def function(files: MapFiles) -> Mapping[str, object]:
+        return {}
+
+    with pytest.raises(ValueError, match=r"lonely uses unknown analyzer 'missing'"):
+        registry.check()
+
+
+def test_packaged_registry_has_no_dependency_problems() -> None:
+    from mapgen.analyze import registered  # noqa: PLC0415
+
+    registered().check()
+
+
+def test_undeclared_analyzer_output_is_an_error(tmp_path: Path) -> None:
+    corpus = corpus_with_nav(tmp_path / "corpus")
+    registry = sample_registry()
+
+    @registry.register("greedy", version=1, description="x", inputs=["script"])
+    def greedy(files: MapFiles) -> Mapping[str, object]:
+        return dict(files.output("script-size"))
+
+    with pytest.raises(AnalyzeError, match="script-size"):
+        analyze(registry["greedy"], corpus, "alpha_coop", registry=registry)
+
+
+def test_replacement_nav_is_read_and_recorded_by_name(tmp_path: Path) -> None:
+    corpus = corpus_with_nav(tmp_path / "corpus")
+    replacement = tmp_path / "elsewhere" / "generated.nav"
+    replacement.parent.mkdir()
+    replacement.write_bytes(REPLACEMENT_NAV)
+    registry = layered_registry()
+
+    document = analyze(registry["nav-bytes"], corpus, "alpha_coop", nav=replacement, registry=registry)
+
+    assert document["results"] == {"bytes": len(REPLACEMENT_NAV)}
+    assert document["inputs"] == [{"file": "generated.nav", "sha256": sha(REPLACEMENT_NAV)}]
+
+
+def test_replacement_nav_reaches_used_analyzers(tmp_path: Path) -> None:
+    corpus = corpus_with_nav(tmp_path / "corpus")
+    replacement = tmp_path / "generated.nav"
+    replacement.write_bytes(REPLACEMENT_NAV)
+    registry = layered_registry()
+
+    document = analyze(registry["summary"], corpus, "alpha_coop", nav=replacement, registry=registry)
+
+    assert document["results"] == {"total": len(REPLACEMENT_NAV) + len(SCRIPT)}
+
+
+def test_missing_replacement_nav_is_an_error(tmp_path: Path) -> None:
+    corpus = corpus_with_nav(tmp_path / "corpus")
+    registry = layered_registry()
+
+    with pytest.raises(AnalyzeError, match=r"absent\.nav"):
+        analyze(registry["nav-bytes"], corpus, "alpha_coop", nav=tmp_path / "absent.nav", registry=registry)
+
+
+def test_cli_nav_replaces_the_nav_only_for_analyzers_that_read_it(tmp_path: Path) -> None:
+    corpus = corpus_with_nav(tmp_path / "corpus")
+    replacement = tmp_path / "generated.nav"
+    replacement.write_bytes(REPLACEMENT_NAV)
+    registry = layered_registry()
+    plain, swapped = tmp_path / "plain", tmp_path / "swapped"
+
+    assert main(["analyze", "all", "alpha_coop", "--out", str(plain), "--corpus", str(corpus)], registry) == 0
+    assert (
+        main(
+            ["analyze", "all", "alpha_coop", "--out", str(swapped), "--corpus", str(corpus), "--nav", str(replacement)],
+            registry,
+        )
+        == 0
+    )
+
+    nav_document = json.loads((swapped / "alpha_coop" / "nav-bytes.json").read_bytes())
+    assert nav_document["results"] == {"bytes": len(REPLACEMENT_NAV)}
+    assert nav_document["inputs"] == [{"file": "generated.nav", "sha256": sha(REPLACEMENT_NAV)}]
+    for name in ["script-lines", "script-size"]:
+        assert (swapped / "alpha_coop" / f"{name}.json").read_bytes() == (
+            plain / "alpha_coop" / f"{name}.json"
+        ).read_bytes()
+
+
+def test_analyzer_runs_on_a_fixture_map_through_the_corpus_entry_point(tmp_path: Path) -> None:
+    from mapgen.analyze import registered  # noqa: PLC0415
+
+    fixtures = Path(__file__).parent.parent / "fixtures"
+    bsp = (fixtures / "fixture_box" / "fixture_box.bsp").read_bytes()
+
+    target = write(registered()["entity-counts"], fixtures, "fixture_box", tmp_path)
+
+    document = json.loads(target.read_bytes())
+    assert document["map"] == "fixture_box"
+    assert document["inputs"] == [{"file": "fixture_box/fixture_box.bsp", "sha256": sha(bsp)}]
+    assert isinstance(document["results"]["total"], int)
+    assert document["results"]["total"] > 0
+
+
+def test_metrics_page_lists_used_analyzers() -> None:
+    page = render(layered_registry())
+
+    assert "| `summary` | 4 | `<map>.txt`, `nav-bytes` output, `script-size` output | Script and nav bytes. |" in page
