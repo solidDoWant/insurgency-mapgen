@@ -18,7 +18,7 @@ The document has these keys, and no others:
 | --- | --- |
 | `schema` | `name`: the analyzer name. `version`: an integer. The version goes up when the results change form or meaning. |
 | `map` | The corpus map name, for example `ministry_coop`. |
-| `inputs` | What the analyzer read. First the files: `file` (the path in the corpus, or only the file name of a `--nav` replacement) and `sha256`. Then the used analyzers, by name: `analyzer`, `version` (its schema version) and `sha256` (of its JSON file). |
+| `inputs` | What the analyzer read. First the files: `file` (the path in the corpus, or only the file name of a `--nav` replacement) and `sha256`. The sight analyzers (those that build the collision mesh) also list the physics model (`models/.../*.phy`) of each solid static prop this way, or `{"models": "none"}` when the corpus has no `models/` directory. Then the used analyzers, by name: `analyzer`, `version` (its schema version) and `sha256` (of its JSON file). |
 | `results` | The analyzer's results. |
 
 All coordinates are in Hammer units, in the world frame of the map's BSP.
@@ -38,12 +38,12 @@ Each metric has `count`, `min`, `q1`, `median`, `q3`, `max`, `min_at` and `max_a
 | `approaches` | 1 | `<map>.nav`, `objectives` output | Per stage, the approaches to the objective (paths sharing no region) and ranked chokepoints. |
 | `bsp-limits` | 1 | `<map>.bsp` | Each BSP lump and the edict count as percent of the engine limit, and the top entity classes. |
 | `entity-counts` | 1 | `<map>.bsp` | Number of BSP entities of each classname, and the total. |
-| `exposure` | 1 | `<map>.bsp`, `<map>.nav`, `approaches` output, `objectives` output, `routes` output | Per approach: share of its length that defenders near the objective see, and share with cover. |
-| `objective-profile` | 2 | `<map>.bsp`, `<map>.nav`, `objectives` output | Per stage: objective footprint, number of entrances and the defender-side nav areas that see it. |
+| `exposure` | 2 | `<map>.bsp`, `<map>.nav`, `approaches` output, `objectives` output, `routes` output | Per approach: share of its length that defenders near the objective see, and share with cover. |
+| `objective-profile` | 3 | `<map>.bsp`, `<map>.nav`, `objectives` output | Per stage: objective footprint, number of entrances and the defender-side nav areas that see it. |
 | `objectives` | 1 | `<map>.bsp`, `<map>.nav`, `<map>.txt` | Checkpoint stages in order: objective, attacker and defender spawn zones, and their nav areas. |
 | `routes` | 2 | `<map>.nav`, `objectives` output | Per stage, the shortest walk from each team's spawn to the objective: length, travel time, path. `problems` lists each spawn that cannot reach the objective on the nav, and its route is null. |
-| `sightlines` | 1 | `<map>.bsp`, `<map>.nav`, `approaches` output | Sightline lengths and visible area from sampled eye positions; long open lanes across approaches. |
-| `spawn_safety` | 1 | `<map>.bsp`, `<map>.nav`, `<map>.txt`, `objectives` output | Per stage and spawn zone: shortest walk and shortest sightline from enemy-reachable space. |
+| `sightlines` | 2 | `<map>.bsp`, `<map>.nav`, `approaches` output | Sightline lengths and visible area from sampled eye positions; long open lanes across approaches. |
+| `spawn_safety` | 2 | `<map>.bsp`, `<map>.nav`, `<map>.txt`, `objectives` output | Per stage and spawn zone: shortest walk and shortest sightline from enemy-reachable space. |
 
 ## Nav graph travel costs
 

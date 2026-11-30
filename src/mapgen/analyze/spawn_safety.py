@@ -18,7 +18,8 @@ from mapgen.model.spawnsafety import Sightline, Walk, areas_touching, measure_zo
 
 @register(
     "spawn_safety",
-    version=1,
+    version=2,
+    physics_models=True,
     description="Per stage and spawn zone: shortest walk and shortest sightline from enemy-reachable space.",
     inputs=["bsp", "nav", "script"],
     uses=["objectives"],

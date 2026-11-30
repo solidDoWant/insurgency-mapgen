@@ -1,5 +1,6 @@
 """The sight analyzers count static props as solid when the corpus holds their physics models."""
 
+import hashlib
 import shutil
 from pathlib import Path
 
@@ -42,10 +43,47 @@ def corpus_with_crates(root: Path, *, models: bool) -> Path:
     return root
 
 
-@pytest.mark.parametrize("name", ["exposure", "objective-profile", "sightlines", "spawn_safety"])
+SIGHT_ANALYZERS = ["exposure", "objective-profile", "sightlines", "spawn_safety"]
+
+
+def phy_entries(document: dict[str, object]) -> list[dict[str, object]]:
+    inputs = document["inputs"]
+    assert isinstance(inputs, list)
+    return [entry for entry in inputs if str(entry.get("file", "")).endswith(".phy")]
+
+
+@pytest.mark.parametrize("name", SIGHT_ANALYZERS)
 def test_sight_analyzers_see_props_only_with_their_physics_models(tmp_path: Path, name: str) -> None:
     analyzer = registered()[name]
     without = analyze(analyzer, corpus_with_crates(tmp_path / "without", models=False), MAP)
     with_props = analyze(analyzer, corpus_with_crates(tmp_path / "with", models=True), MAP)
-    assert without["inputs"] == with_props["inputs"]
     assert without["results"] != with_props["results"]
+    assert without["inputs"] != with_props["inputs"]
+
+
+@pytest.mark.parametrize("name", SIGHT_ANALYZERS)
+def test_sight_analyzer_inputs_list_the_physics_models_read_or_that_there_are_none(tmp_path: Path, name: str) -> None:
+    analyzer = registered()[name]
+    without = analyze(analyzer, corpus_with_crates(tmp_path / "without", models=False), MAP)
+    with_props = analyze(analyzer, corpus_with_crates(tmp_path / "with", models=True), MAP)
+    assert {"models": "none"} in without["inputs"]  # type: ignore[operator]
+    assert phy_entries(without) == []
+    assert phy_entries(with_props) == [{"file": "models/props/crate.phy", "sha256": hashlib.sha256(CRATE).hexdigest()}]
+    assert {"models": "none"} not in with_props["inputs"]  # type: ignore[operator]
+
+
+def test_a_changed_physics_model_changes_the_inputs(tmp_path: Path) -> None:
+    analyzer = registered()["sightlines"]
+    first = corpus_with_crates(tmp_path / "first", models=True)
+    second = corpus_with_crates(tmp_path / "second", models=True)
+    small = phy_bytes([(ivp_cube((-4, -4, 0), (4, 4, 20)), CUBE_TRIANGLES)])
+    (second / "models" / "props" / "crate.phy").write_bytes(small)
+    a = analyze(analyzer, first, MAP)
+    b = analyze(analyzer, second, MAP)
+    assert (a["inputs"] == b["inputs"]) == (a["results"] == b["results"])
+    assert a["inputs"] != b["inputs"]
+
+
+@pytest.mark.parametrize("name", SIGHT_ANALYZERS)
+def test_a_document_from_before_physics_models_were_listed_has_an_older_schema_version(name: str) -> None:
+    assert registered()[name].version >= 2

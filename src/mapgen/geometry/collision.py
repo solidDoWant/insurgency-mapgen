@@ -220,6 +220,18 @@ def _physics_model(models_root: Path, model: str) -> Path | None:
     return path if path.is_file() else None
 
 
+def static_prop_models(bsp: BSP, models_root: Path) -> list[Path]:
+    """The ``.phy`` files that the map's solid static props read under
+    ``models_root``, each once, sorted."""
+    found: set[Path] = set()
+    for prop in bsp.props:
+        if prop.solidity:
+            path = _physics_model(models_root, prop.model)
+            if path is not None:
+                found.add(path)
+    return sorted(found)
+
+
 def static_prop_pieces(bsp: BSP, models_root: Path) -> Iterator[tuple[NDArray[np.float64], NDArray[np.int64]]]:
     """The convex pieces of a map's solid static props, placed in the world, in
     the lump's order; models are read under ``models_root`` (the directory

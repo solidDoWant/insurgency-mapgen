@@ -34,7 +34,7 @@ The document has these keys, and no others:
 | --- | --- |
 | `schema` | `name`: the analyzer name. `version`: an integer. The version goes up when the results change form or meaning. |
 | `map` | The corpus map name, for example `ministry_coop`. |
-| `inputs` | What the analyzer read. First the files: `file` (the path in the corpus, or only the file name of a `--nav` replacement) and `sha256`. Then the used analyzers, by name: `analyzer`, `version` (its schema version) and `sha256` (of its JSON file). |
+| `inputs` | What the analyzer read. First the files: `file` (the path in the corpus, or only the file name of a `--nav` replacement) and `sha256`. The sight analyzers (those that build the collision mesh) also list the physics model (`models/.../*.phy`) of each solid static prop this way, or `{"models": "none"}` when the corpus has no `models/` directory. Then the used analyzers, by name: `analyzer`, `version` (its schema version) and `sha256` (of its JSON file). |
 | `results` | The analyzer's results. |
 
 All coordinates are in Hammer units, in the world frame of the map's BSP.

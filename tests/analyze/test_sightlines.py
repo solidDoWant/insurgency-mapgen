@@ -133,7 +133,7 @@ def test_checkpoint_fixture_document_has_the_distribution_and_is_deterministic(t
     analyzer = registered()["sightlines"]
     target = write(analyzer, FIXTURES, "fixture_checkpoint", tmp_path)
     document = json.loads(target.read_bytes())
-    assert document["schema"] == {"name": "sightlines", "version": 1}
+    assert document["schema"] == {"name": "sightlines", "version": 2}
     results = document["results"]
     assert results["parameters"]["grid_spacing"] == 256.0
     assert results["samples"]["skipped_inside_solid"] == 0

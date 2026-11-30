@@ -38,7 +38,8 @@ MAX_AREA_TARGETS: Final = 16
 
 @register(
     "objective-profile",
-    version=2,
+    version=3,
+    physics_models=True,
     description="Per stage: objective footprint, number of entrances and the defender-side nav areas that see it.",
     inputs=["bsp", "nav"],
     uses=["objectives"],

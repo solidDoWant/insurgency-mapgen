@@ -7,7 +7,7 @@ analyzers whose output it uses. The framework hashes the files, gets the used
 analyzers' output for the same map, calls the function and writes
 
     {"schema": {"name", "version"}, "map",
-     "inputs": [{"file", "sha256"}, ..., {"analyzer", "version", "sha256"}, ...],
+     "inputs": [{"file", "sha256"}, ..., {"models": "none"}, {"analyzer", "version", "sha256"}, ...],
      "results"}
 
 through the shared serializer (`mapgen.analyze.output`). Coordinates in
@@ -22,8 +22,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import networkx as nx
+from srctools.bsp import BSP
 
 from mapgen.analyze.output import dumps
+from mapgen.geometry.collision import static_prop_models
 
 _CHUNK = 1 << 20
 
@@ -84,6 +86,9 @@ class Analyzer:
     inputs: tuple[str, ...]
     function: AnalyzerFunction
     uses: tuple[str, ...] = ()
+    # True when the analyzer builds the collision mesh, so the physics models
+    # of the static props are among its inputs.
+    physics_models: bool = False
 
 
 class Registry:
@@ -100,11 +105,14 @@ class Registry:
         description: str,
         inputs: Sequence[str],
         uses: Sequence[str] = (),
+        physics_models: bool = False,
     ) -> Callable[[AnalyzerFunction], AnalyzerFunction]:
         """Decorator that adds an analyzer under name. Names are unique.
 
         `uses` names other analyzers whose output this one reads; `check`
-        confirms they exist and form no cycle once every analyzer is registered."""
+        confirms they exist and form no cycle once every analyzer is registered.
+        `physics_models` says it reads the static props' `.phy` files, which
+        its document then lists under `inputs`."""
         if not _NAME.fullmatch(name) or name == "all":
             raise ValueError(f"analyzer name {name!r}: lowercase letters, digits, '-' and '_', not 'all'")
         if isinstance(version, bool) or not isinstance(version, int) or version < 1:
@@ -121,7 +129,13 @@ class Registry:
 
         def decorate(function: AnalyzerFunction) -> AnalyzerFunction:
             self._analyzers[name] = Analyzer(
-                name, version, description, tuple(sorted(set(inputs))), function, tuple(sorted(set(uses)))
+                name,
+                version,
+                description,
+                tuple(sorted(set(inputs))),
+                function,
+                tuple(sorted(set(uses))),
+                physics_models,
             )
             return function
 
@@ -179,10 +193,13 @@ def check_map_name(map_name: str) -> None:
 
 
 def _input_order(entry: Mapping[str, object]) -> tuple[int, str]:
-    """Files first, by path; then used analyzers, by name."""
+    """Files first, by path; then the note that the corpus has no models; then
+    used analyzers, by name."""
     if "file" in entry:
         return (0, str(entry["file"]))
-    return (1, str(entry["analyzer"]))
+    if "models" in entry:
+        return (1, "")
+    return (2, str(entry["analyzer"]))
 
 
 class _MapRun:
@@ -231,6 +248,15 @@ class _MapRun:
             inputs.append({"file": record, "sha256": _sha256(path)})
         return paths, inputs
 
+    @staticmethod
+    def _model_inputs(bsp_path: Path, models_root: Path | None) -> list[dict[str, object]]:
+        """The `.phy` files the map's solid props read, or the note that the
+        corpus has no `models/` directory (props then do not collide)."""
+        if models_root is None:
+            return [{"models": "none"}]
+        files = static_prop_models(BSP(bsp_path), models_root)
+        return [{"file": path.relative_to(models_root).as_posix(), "sha256": _sha256(path)} for path in files]
+
     def document(self, analyzer: Analyzer) -> bytes:
         """The analyzer's JSON for this map: from this run's earlier work, or
         from running it (and writing it to `out`). Files already in `out` are
@@ -245,8 +271,10 @@ class _MapRun:
             results = json.loads(data)["results"]
             outputs[used] = results
             inputs.append({"analyzer": used, "version": dependency.version, "sha256": hashlib.sha256(data).hexdigest()})
-        inputs.sort(key=_input_order)
         models_root = self.corpus if (self.corpus / "models").is_dir() else None
+        if analyzer.physics_models:
+            inputs += self._model_inputs(paths["bsp"], models_root)
+        inputs.sort(key=_input_order)
         results = analyzer.function(MapFiles(self.map_name, paths, outputs, models_root))
         current = dumps(
             {

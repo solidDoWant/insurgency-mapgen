@@ -111,7 +111,7 @@ def test_checkpoint_fixture_document_is_deterministic(tmp_path: Path) -> None:
     analyzer = registered()["exposure"]
     target = write(analyzer, FIXTURES, "fixture_checkpoint", tmp_path)
     document = json.loads(target.read_bytes())
-    assert document["schema"] == {"name": "exposure", "version": 1}
+    assert document["schema"] == {"name": "exposure", "version": 2}
     stages = document["results"]["stages"]
     assert stages
     for stage in stages:
