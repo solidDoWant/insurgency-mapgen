@@ -1,0 +1,199 @@
+"""The collision mesh built from brushes, and the segment visibility tests on it."""
+
+import numpy as np
+import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
+from hypothesis.extra.numpy import arrays
+from srctools.bsp import Brush, BrushSide, Plane, TexData, TexInfo
+from srctools.const import BSPContents, SurfFlags
+from srctools.math import Vec
+
+from mapgen.geometry import BrushPlanes, brush_planes, mesh_from_brushes
+
+
+def box_planes(mins: tuple[float, float, float], maxs: tuple[float, float, float]) -> BrushPlanes:
+    """An axis-aligned box as six outward planes."""
+    normals = np.array([[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]], dtype=np.float64)
+    dists = np.array([maxs[0], -mins[0], maxs[1], -mins[1], maxs[2], -mins[2]], dtype=np.float64)
+    return BrushPlanes(normals, dists, np.ones(6, dtype=np.bool_))
+
+
+def srctools_box(
+    contents: BSPContents,
+    top_flags: SurfFlags = SurfFlags.NONE,
+    bevel_top: bool = False,
+) -> Brush:
+    """A 0..64 cube as a srctools brush, as the BSP reader gives it."""
+    planes = box_planes((0, 0, 0), (64, 64, 64))
+    sides = []
+    for index, (normal, dist) in enumerate(zip(planes.normals, planes.dists, strict=True)):
+        is_top = index == 4
+        info = TexInfo(
+            Vec(),
+            0.0,
+            Vec(),
+            0.0,
+            Vec(),
+            0.0,
+            Vec(),
+            0.0,
+            top_flags if is_top else SurfFlags.NONE,
+            TexData("tools/test", Vec(), 64, 64),
+        )
+        sides.append(BrushSide(Plane(Vec(*normal), float(dist)), info, -1, bevel_top and is_top))
+    return Brush(contents, sides)
+
+
+# A wall in the plane x = 0..16 from y = -256 to 256, z = 0 to 128, with a
+# doorway from y = -32 to 32 up to z = 96.
+DOORWAY_WALL = [
+    box_planes((0, -256, 0), (16, -32, 128)),
+    box_planes((0, 32, 0), (16, 256, 128)),
+    box_planes((0, -32, 96), (16, 32, 128)),
+]
+
+
+def test_a_segment_through_a_wall_is_blocked() -> None:
+    mesh = mesh_from_brushes(DOORWAY_WALL)
+    assert not mesh.visible((-100, 100, 64), (100, 100, 64))
+
+
+def test_a_segment_through_an_open_doorway_is_visible() -> None:
+    mesh = mesh_from_brushes(DOORWAY_WALL)
+    assert mesh.visible((-100, 0, 64), (100, 0, 64))
+
+
+def test_a_segment_that_stops_short_of_a_wall_is_visible() -> None:
+    mesh = mesh_from_brushes(DOORWAY_WALL)
+    assert mesh.visible((-100, 100, 64), (-1, 100, 64))
+
+
+def test_a_segment_ending_on_a_wall_surface_is_visible() -> None:
+    mesh = mesh_from_brushes(DOORWAY_WALL)
+    assert mesh.visible((-100, 100, 64), (0, 100, 64))
+
+
+def test_a_segment_over_the_top_of_a_wall_is_visible() -> None:
+    mesh = mesh_from_brushes(DOORWAY_WALL)
+    assert mesh.visible((-100, 100, 200), (100, 100, 200))
+
+
+def test_a_slanted_brush_blocks_by_its_planes() -> None:
+    # The box 0..64 cut by the plane x + z <= 96 (a ramp facing +x+z). That
+    # plane meets x = 0 at z = 96, outside the box, which is not a corner.
+    box = box_planes((0, 0, 0), (64, 64, 64))
+    slope = np.array([[1.0, 0.0, 1.0]]) / np.sqrt(2)
+    wedge = BrushPlanes(
+        np.concatenate([box.normals, slope]),
+        np.concatenate([box.dists, [96 / np.sqrt(2)]]),
+        np.ones(7, dtype=np.bool_),
+    )
+    mesh = mesh_from_brushes([wedge])
+    assert not mesh.visible((10, 32, -10), (10, 32, 40))
+    # Above the slope, inside the box's bounds but outside the wedge.
+    assert mesh.visible((60, 32, 50), (60, 32, 70))
+    # Above the box, past the plane x = 0.
+    assert mesh.visible((-10, 32, 80), (10, 32, 80))
+
+
+def test_the_mesh_has_two_triangles_per_box_face() -> None:
+    mesh = mesh_from_brushes([box_planes((0, 0, 0), (64, 64, 64))])
+    assert mesh.faces.shape == (12, 3)
+    assert {tuple(vertex) for vertex in mesh.vertices} == {
+        (x, y, z) for x in (0.0, 64.0) for y in (0.0, 64.0) for z in (0.0, 64.0)
+    }
+
+
+def test_an_empty_mesh_blocks_nothing() -> None:
+    mesh = mesh_from_brushes([])
+    assert mesh.visible((0, 0, 0), (100, 100, 100))
+    assert mesh.visible_many(np.zeros((3, 2, 3))).tolist() == [True, True, True]
+
+
+@pytest.mark.parametrize(
+    "contents",
+    [
+        BSPContents.SOLID,
+        BSPContents.SOLID | BSPContents.DETAIL,
+        BSPContents.WINDOW | BSPContents.TRANSLUCENT,
+        BSPContents.GRATE,
+        BSPContents.OPAQUE,
+    ],
+)
+def test_brushes_that_block_sight_go_into_the_mesh(contents: BSPContents) -> None:
+    planes = brush_planes(srctools_box(contents))
+    assert planes is not None
+    mesh = mesh_from_brushes([planes])
+    assert not mesh.visible((-10, 32, 32), (100, 32, 32))
+
+
+@pytest.mark.parametrize(
+    "contents",
+    [
+        BSPContents.PLAYER_CLIP,
+        BSPContents.PLAYER_CLIP | BSPContents.DETAIL,
+        BSPContents.NPC_CLIP,
+        BSPContents.AREAPORTAL,
+        BSPContents.EMPTY,
+    ],
+)
+def test_clip_and_portal_brushes_stay_out_of_the_mesh(contents: BSPContents) -> None:
+    assert brush_planes(srctools_box(contents)) is None
+
+
+@pytest.mark.parametrize("flag", [SurfFlags.SKYBOX_2D, SurfFlags.SKYBOX_3D])
+def test_sky_sides_stay_out_of_the_mesh(flag: SurfFlags) -> None:
+    planes = brush_planes(srctools_box(BSPContents.SOLID, top_flags=flag))
+    assert planes is not None
+    mesh = mesh_from_brushes([planes])
+    # Down through the top face into the box: only the sky side is in the way.
+    assert mesh.visible((32, 32, 100), (32, 32, 32))
+    assert not mesh.visible((-10, 32, 32), (100, 32, 32))
+
+
+def test_bevel_planes_add_no_faces() -> None:
+    planes = brush_planes(srctools_box(BSPContents.SOLID, bevel_top=True))
+    assert planes is not None
+    assert mesh_from_brushes([planes]).faces.shape == (10, 3)
+
+
+def test_brush_entities_are_moved_to_their_origin() -> None:
+    planes = brush_planes(srctools_box(BSPContents.SOLID), offset=Vec(1000, 0, 0))
+    assert planes is not None
+    mesh = mesh_from_brushes([planes])
+    assert mesh.visible((-10, 32, 32), (100, 32, 32))
+    assert not mesh.visible((990, 32, 32), (1100, 32, 32))
+
+
+coordinates = st.floats(min_value=-300, max_value=300, allow_nan=False, allow_infinity=False)
+
+
+@settings(max_examples=50, deadline=None)
+@given(arrays(np.float64, st.tuples(st.integers(1, 40), st.just(2), st.just(3)), elements=coordinates))
+def test_the_batch_and_single_segment_tests_agree(segments: np.ndarray) -> None:
+    mesh = mesh_from_brushes(DOORWAY_WALL)
+    batch = mesh.visible_many(segments)
+    assert batch.dtype == np.bool_
+    assert batch.shape == (len(segments),)
+    assert batch.tolist() == [mesh.visible(start, end) for start, end in segments]
+
+
+def test_the_batch_test_on_a_known_set() -> None:
+    mesh = mesh_from_brushes(DOORWAY_WALL)
+    segments = np.array(
+        [
+            [(-100, 100, 64), (100, 100, 64)],
+            [(-100, 0, 64), (100, 0, 64)],
+            [(-100, 0, 110), (100, 0, 110)],
+            [(-100, 300, 64), (100, 300, 64)],
+        ]
+    )
+    assert mesh.visible_many(segments).tolist() == [False, True, False, True]
+
+
+def test_the_mesh_is_the_same_on_every_build() -> None:
+    first = mesh_from_brushes(DOORWAY_WALL)
+    second = mesh_from_brushes(DOORWAY_WALL)
+    assert first.vertices.tobytes() == second.vertices.tobytes()
+    assert first.faces.tobytes() == second.faces.tobytes()
