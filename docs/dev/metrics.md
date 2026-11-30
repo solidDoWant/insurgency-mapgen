@@ -39,6 +39,7 @@ Each metric has `count`, `min`, `q1`, `median`, `q3`, `max`, `min_at` and `max_a
 | `entity-counts` | 1 | `<map>.bsp` | Number of BSP entities of each classname, and the total. |
 | `objectives` | 1 | `<map>.bsp`, `<map>.nav`, `<map>.txt` | Checkpoint stages in order: objective, attacker and defender spawn zones, and their nav areas. |
 | `routes` | 1 | `<map>.nav`, `objectives` output | Per stage, the shortest walk from each team's spawn to the objective: length, travel time, path. |
+| `spawn_safety` | 1 | `<map>.bsp`, `<map>.nav`, `<map>.txt`, `objectives` output | Per stage and spawn zone: shortest walk and shortest sightline from enemy-reachable space. |
 
 ## Nav graph travel costs
 

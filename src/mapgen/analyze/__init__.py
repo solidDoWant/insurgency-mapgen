@@ -313,7 +313,8 @@ def registered() -> Registry:
     import mapgen.analyze.entities  # noqa: PLC0415
     import mapgen.analyze.limits  # noqa: PLC0415
     import mapgen.analyze.objectives  # noqa: PLC0415
-    import mapgen.analyze.routes  # noqa: F401, PLC0415
+    import mapgen.analyze.routes  # noqa: PLC0415
+    import mapgen.analyze.spawn_safety  # noqa: F401, PLC0415
 
     REGISTRY.check()
     return REGISTRY
