@@ -11,7 +11,7 @@ Each automated scenario lists its tests on its `Tests:` line, as pytest node IDs
 1. `mapgen corpus import <game dir> <out>` builds the corpus for all 13 maps with a manifest (same layout as the operator's), and a second run on the same install produces identical output.
    Tests:
 2. For each corpus map, the map-script reader returns the attacking team, the ordered objective list and the spawn zone per stage exactly as written in the script.
-   Tests:
+   Tests: `tests/model/test_mapscript.py::test_corpus_scripts_match_their_text`
 3. For each corpus map, the BSP reader lists every spawn zone (with its team and enabled state), spawn point, control point, capture zone and cache, with positions and bounds.
    Tests:
 4. Script-placed entities (ministry_coop's caches) appear in the map model with the script's positions, marked as script-placed.
