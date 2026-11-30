@@ -43,6 +43,7 @@ docs/admin/
 docs/dev/
   README.md                The layout, the commands, the test tiers and how to add an analyzer.
   metrics.md               The metric definitions and the analyzer JSON (made from the code).
+  nav-format.md            The Insurgency nav file format, field by field.
 
 docs/acceptance/
   phase-1.md               The owner's checklist for phase 1: measure.
