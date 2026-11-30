@@ -26,3 +26,18 @@ The same inputs always give the same bytes. The keys are sorted, floats have at 
 | Analyzer | Version | Reads | What it gives |
 | --- | --- | --- | --- |
 | `entity-counts` | 1 | `<map>.bsp` | Number of BSP entities of each classname, and the total. |
+
+## Nav graph travel costs
+
+The nav graph (`mapgen.model.navgraph`) has one node per nav area and one directed edge per connection, and two per ladder and top area. Each edge has `distance` (Hammer units, from the centre of one area through the middle of the shared edge to the centre of the next), `time` (seconds) and `kind` (`walk`, `jump`, `drop` or `ladder`). The time for each half of the edge uses the speed of the area that half lies in. These are estimates from Insurgency's movement values; they get checked against bot round timings.
+
+| Factor | Value | Used for |
+| --- | --- | --- |
+| Sprint speed | 220 units/s | Default speed in every area. |
+| Walk speed | 120 units/s | Areas with the walk or precise attribute. |
+| Crouch speed | 70 units/s | Areas with the crouch attribute. |
+| Stairs factor | 0.85 | Multiplies the speed in areas with the stairs attribute. |
+| Ladder speed | 60 units/s | Along the ladder. |
+| Jump penalty | 0.5 s | Added to an edge into a jump area, or into any area that is more than 18 units higher (unless it has no-jump). |
+| Jump height | 64 units | An edge that rises more than this is removed, so a high drop exists downward only. |
+| Fall time | sqrt(2h / 800) s | Added to an edge that drops h units, more than the step height. |
