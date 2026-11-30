@@ -1,0 +1,88 @@
+SHELL = /usr/bin/env bash -o pipefail
+.SHELLFLAGS = -euc
+
+# Every Python tool runs from .venv, built by uv from uv.lock (`--locked`
+# fails when uv.lock is out of date with pyproject.toml instead of rewriting it).
+UV_RUN := uv run --locked
+
+# The phase whose checklist `make scoreboard` scores (docs/acceptance/phase-$(PHASE).md).
+PHASE ?= 1
+
+# The corpus maps `make corpus-check` runs on, space-separated (default: all).
+# Workers name the maps their change touches; the full run is a phase-end check.
+MAPS ?=
+
+# Shell scripts that shellcheck reads: everything under scripts/ and the
+# images' entrypoints. spikes/ is frozen and not linted.
+SHELL_SCRIPTS = $$(git ls-files --cached --others --exclude-standard -- 'scripts/*.sh' 'scripts/**/*.sh' 'scripts/agents/sched-status' 'images/*/bin/*')
+
+##@ General
+
+.PHONY: help
+help: ## Display this help.
+	@awk 'BEGIN {FS = ":.*##"; printf "\nUsage:\n  make \033[36m<target>\033[0m\n"} /^[a-zA-Z_0-9-]+:.*?##/ { printf "  \033[36m%-20s\033[0m %s\n", $$1, $$2 } /^##@/ { printf "\n\033[1m%s\033[0m\n", substr($$0, 5) } ' $(MAKEFILE_LIST)
+
+##@ Development
+
+.PHONY: sync
+sync: ## Create or update .venv from uv.lock (every target below does this on demand).
+	uv sync --locked
+
+.PHONY: fmt
+fmt: ## Format Python code and sort imports (ruff).
+	ruff format
+	ruff check --select I --fix
+
+.PHONY: lint
+lint: ## Run every linter and check (ruff lint and format, mypy --strict, shellcheck, image references, tracking IDs), then fail if any failed.
+	@failed=""; \
+	ruff check || failed="$$failed ruff-check"; \
+	ruff format --check || failed="$$failed ruff-format"; \
+	$(UV_RUN) mypy || failed="$$failed mypy"; \
+	shellcheck $(SHELL_SCRIPTS) || failed="$$failed shellcheck"; \
+	./scripts/check-images.py || failed="$$failed images"; \
+	./scripts/check-tracking-ids.py || failed="$$failed tracking-ids"; \
+	if [ -n "$$failed" ]; then echo "lint failed:$$failed" >&2; exit 1; fi
+
+.PHONY: test
+test: ## Run the unit and property tests (pytest, corpus tests excluded), plus the tests of the agent, CI and check scripts.
+	$(UV_RUN) pytest -m "not corpus"
+	./scripts/agents/scheduler_test.py
+	./scripts/agents/wait-ci_test.sh
+	./scripts/ci/test-guard_test.py
+	./scripts/acceptance-scoreboard_test.py
+	./scripts/check-images_test.py
+	./scripts/check-tracking-ids_test.py
+
+.PHONY: corpus-check
+corpus-check: ## Run the corpus tests against the official corpus (MAPGEN_CORPUS, default /workspace/corpus; MAPS="a_coop b_coop" for some maps). Skips with a message when the corpus is missing.
+	MAPGEN_CORPUS_MAPS="$(MAPS)" $(UV_RUN) pytest -m corpus
+
+.PHONY: test-guard
+test-guard: ## Fail if HEAD deletes, unlists or skips a test named on a `Tests:` line of a checklist since its merge base with BASE (default origin/master; CI passes the PR labels).
+	./scripts/ci/test-guard.py --base $(or $(BASE),origin/master)
+
+##@ Acceptance and docs
+
+.PHONY: scoreboard
+scoreboard: ## Run every test named on a checklist `Tests:` line (corpus tests too, when the corpus is there) and print the scoreboard for docs/acceptance/phase-$(PHASE).md (written to build/scoreboard/).
+	PHASE=$(PHASE) ./scripts/scoreboard.sh
+
+.PHONY: docs-check
+docs-check: ## Check the human-facing Markdown: links and anchors (lychee, offline), agent-prose tells, every docs/ page listed in docs/README.md. The plain-English style report is separate and advisory.
+	./scripts/docs/check.sh
+
+.PHONY: docs-style-report
+docs-style-report: ## Print the advisory plain-English style counts for the human-facing pages changed since origin/master. Never fails.
+	./scripts/docs/style_report.sh
+
+##@ Dependencies
+
+.PHONY: update-dependencies
+update-dependencies: ## Update the Nix flake inputs and every Python dependency in uv.lock.
+	nix flake update
+	uv lock --upgrade
+
+.PHONY: clean
+clean: ## Remove build output and caches (keeps .venv).
+	rm -rf build .mypy_cache .pytest_cache .ruff_cache
