@@ -39,7 +39,7 @@ Each metric has `count`, `min`, `q1`, `median`, `q3`, `max`, `min_at` and `max_a
 | `bsp-limits` | 1 | `<map>.bsp` | Each BSP lump and the edict count as percent of the engine limit, and the top entity classes. |
 | `entity-counts` | 1 | `<map>.bsp` | Number of BSP entities of each classname, and the total. |
 | `exposure` | 1 | `<map>.bsp`, `<map>.nav`, `approaches` output, `objectives` output, `routes` output | Per approach: share of its length that defenders near the objective see, and share with cover. |
-| `objective-profile` | 1 | `<map>.bsp`, `<map>.nav`, `objectives` output | Per stage: objective footprint, number of entrances and the defender-side nav areas that see it. |
+| `objective-profile` | 2 | `<map>.bsp`, `<map>.nav`, `objectives` output | Per stage: objective footprint, number of entrances and the defender-side nav areas that see it. |
 | `objectives` | 1 | `<map>.bsp`, `<map>.nav`, `<map>.txt` | Checkpoint stages in order: objective, attacker and defender spawn zones, and their nav areas. |
 | `routes` | 2 | `<map>.nav`, `objectives` output | Per stage, the shortest walk from each team's spawn to the objective: length, travel time, path. `problems` lists each spawn that cannot reach the objective on the nav, and its route is null. |
 | `sightlines` | 1 | `<map>.bsp`, `<map>.nav`, `approaches` output | Sightline lengths and visible area from sampled eye positions; long open lanes across approaches. |
