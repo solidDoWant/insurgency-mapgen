@@ -91,3 +91,28 @@ def test_stage_starts_skip_notes(tmp_path: Path) -> None:
     path = tmp_path / "x.stages"
     path.write_text("# note\n11:45:35 stage 1\n11:50:00 stage 2\nstage 3 not reached\n")
     assert read_stage_starts(path) == [(42335, 1), (42600, 2)]
+
+
+def _stuck_at(date: str, t: str, x: str) -> str:
+    return (
+        f'L {date} - {t}: "BOT A<11><BOT><2>" stuck (position "{x} 0.00 0.00") '
+        f'(duration "2.62") L {date} - {t}:    path_goal ( "0.00 0.00 0.00" )'
+    )
+
+
+def test_events_after_midnight_keep_the_stage_that_started_before_midnight() -> None:
+    text = "\n".join(
+        [
+            _stuck_at("11/30/2026", "23:59:30", "1000.00"),
+            _stuck_at("12/01/2026", "00:01:00", "1000.00"),
+            _stuck_at("12/01/2026", "00:06:00", "0.00"),
+        ]
+    )
+    objectives = {0: (0.0, 0.0), 1: (1000.0, 0.0)}
+    starts = sorted([(23 * 3600 + 59 * 60, 0), (6 * 60, 1)])
+    doc = parse_log(text, objectives, starts)
+    assert [e["stage"] for e in doc["stuck"]] == [0, 0, 1]
+    assert [e["stage"] for e in doc["events"]] == [0, 0, 1]
+    seconds = [e["second"] for e in doc["events"]]
+    assert seconds == sorted(seconds)
+    assert dumps(doc) == dumps(parse_log(text, objectives, starts))

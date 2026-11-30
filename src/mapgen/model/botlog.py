@@ -16,13 +16,15 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping, Sequence
+from datetime import date
 from pathlib import Path
 from typing import Any, Final
 
 SCHEMA_VERSION: Final = 1
 STAGES_SUFFIX: Final = ".stages"
 
-_STAMP = r"L \d\d/\d\d/\d{4} - (\d\d):(\d\d):(\d\d): "
+_STAMP = r"L (?P<mo>\d\d)/(?P<da>\d\d)/(?P<yr>\d{4}) - (?P<h>\d\d):(?P<mi>\d\d):(?P<s>\d\d): "
+_STAMP_ANY = re.compile(r"^" + _STAMP)
 _NUMBER = r"-?\d+(?:\.\d+)?"
 _PLAYER = r'"(?P<{n}>[^"<]*)<\d+><[^>]*><(?P<{n}_team>#?[^>]*)>"'
 _KILL = re.compile(
@@ -60,6 +62,7 @@ _STUCK = re.compile(
 )
 _ROUND_WIN = re.compile("^" + _STAMP + r'.*"Round_Win"')
 _TEAM = re.compile(r"#Team_\w+")
+_LOOKBACK = 12 * 3600
 _STAGE_START = re.compile(r"^(\d\d):(\d\d):(\d\d) stage (\d+)\s*$")
 # Complete lines that carry nothing we use (joins, leaves, the file header).
 _IGNORED = re.compile(
@@ -75,6 +78,26 @@ class BotLogError(ValueError):
 
 def _seconds(h: str, m: str, s: str) -> int:
     return int(h) * 3600 + int(m) * 60 + int(s)
+
+
+def _log_time(match: re.Match[str]) -> int:
+    """Seconds since the proleptic Gregorian day 1, so times order across midnight and month ends."""
+    try:
+        day = date(int(match["yr"]), int(match["mo"]), int(match["da"])).toordinal()
+    except ValueError:
+        day = 0
+    return day * 86400 + _seconds(match["h"], match["mi"], match["s"])
+
+
+def _starts_in_log_time(starts: Sequence[tuple[int, int]], log_begin: int) -> list[tuple[int, int]]:
+    """Place each time-of-day stage start in the 24 hours that begin 12 hours before the log does.
+
+    The stages file has no dates; the log's own dates decide the day. A round
+    is shorter than a day, and a stage may start a little before the log's
+    first line, so each start has one place that fits."""
+    window = log_begin - _LOOKBACK
+    placed = [(window + (second - window) % 86400, stage) for second, stage in starts]
+    return sorted(placed)
 
 
 def read_stage_starts(path: Path) -> list[tuple[int, int]]:
@@ -130,9 +153,15 @@ def parse_log(
     skipped = 0
     lines = 0
 
+    first = next((m for line in text.splitlines() if (m := _STAMP_ANY.match(line)) is not None), None)
+    log_begin = 0 if first is None else _log_time(first)
+    # `second` counts from midnight of the log's first day, so it keeps rising past midnight.
+    origin = log_begin - log_begin % 86400
+    placed = None if not starts else _starts_in_log_time(starts, log_begin)
+
     def stage_of(second: int, position: tuple[float, float] | None) -> int | None:
-        if starts:
-            found = stage_from_starts(second, starts)
+        if placed:
+            found = stage_from_starts(second + origin, placed)
             if found is not None:
                 return found
         return None if position is None else stage_from_position(position, objectives)
@@ -142,7 +171,7 @@ def parse_log(
             continue
         lines += 1
         if (match := _KILL.match(line)) is not None:
-            second = _seconds(*match.group(1, 2, 3))
+            second = _log_time(match) - origin
             position = (float(match["x"]), float(match["y"]), float(match["z"]))
             kills.append(
                 {
@@ -158,7 +187,7 @@ def parse_log(
                 }
             )
         elif (match := _STUCK.match(line)) is not None:
-            second = _seconds(*match.group(1, 2, 3))
+            second = _log_time(match) - origin
             position = (float(match["x"]), float(match["y"]), float(match["z"]))
             goal = None if match["gx"] is None else [float(match["gx"]), float(match["gy"]), float(match["gz"])]
             stuck.append(
@@ -173,7 +202,7 @@ def parse_log(
                 }
             )
         elif (match := _ROUND_WIN.match(line)) is not None:
-            second = _seconds(*match.group(1, 2, 3))
+            second = _log_time(match) - origin
             team = _TEAM.search(line)
             rounds.append(
                 {
