@@ -1,12 +1,24 @@
 # Official game content (Valve and New World Interactive) never enters git:
-# maps, nav meshes and VPKs are ignored everywhere except tests/fixtures/,
+# maps, nav meshes, VPKs, models and materials are ignored everywhere except tests/fixtures/,
 # which holds only maps this project wrote itself.
 *.bsp
 *.nav
 *.vpk
+*.mdl
+*.phy
+*.vvd
+*.vtx
+*.vtf
+*.vmt
 !tests/fixtures/**/*.bsp
 !tests/fixtures/**/*.nav
 !tests/fixtures/**/*.vpk
+!tests/fixtures/**/*.mdl
+!tests/fixtures/**/*.phy
+!tests/fixtures/**/*.vvd
+!tests/fixtures/**/*.vtx
+!tests/fixtures/**/*.vtf
+!tests/fixtures/**/*.vmt
 
 # Python
 .venv/
