@@ -1,0 +1,59 @@
+# CI for the shared Tekton Pipelines (infra-mk3's container images/ci-tools,
+# whose ci-config documents this format). Every stage runs at once, each in
+# its own container of the CI image built from flake.nix (the dev shell), on
+# one dind sidecar in a kata VM.
+#
+# CI time is a cost on every change (SPEC.md, "CI time"): with no game
+# in CI yet, a pull request run should stay under 5 minutes. CI has no game
+# files: corpus tests skip here and run on the agents' VM (make corpus-check).
+#
+# The images under images/ are built by their own runs (.tekton/images/),
+# triggered by their own paths; this file doesn't build them.
+version: 1
+image:
+  # Files the CI image depends on besides flake.nix and flake.lock (each cut
+  # to the matching lines), so the image rebuilds only when they change. The
+  # dev shell's Python must satisfy requires-python.
+  inputs:
+    - path: pyproject.toml
+      lines: '^requires-python '
+# Files that cannot change what the build or the tests produce: a change only
+# to these runs only the stages whose `paths` match (docs, scoreboard).
+not-code:
+  - "*.md"
+  - "docs/**"
+  - ".claude/**"
+  - "LICENSE"
+  - ".github/renovate.json5"
+  - ".github/renovate/**"
+  # The early experiments: frozen records, not built or tested.
+  - "spikes/**"
+stages:
+  # Stages run at the same time in one source tree, so each uv-using stage
+  # gets its own virtualenv: with a shared .venv, one stage deleted it while
+  # another was installing into it.
+  lint:
+    # ruff, mypy --strict, shellcheck, image references, tracking IDs.
+    run: UV_PROJECT_ENVIRONMENT=/tmp/venv-lint make lint
+  unit:
+    # pytest without the corpus tests, plus the agent and CI scripts' tests.
+    run: UV_PROJECT_ENVIRONMENT=/tmp/venv-unit make test
+  docs:
+    run: UV_PROJECT_ENVIRONMENT=/tmp/venv-docs make docs-check
+    # The style report is advisory.
+    run-pull-request: UV_PROJECT_ENVIRONMENT=/tmp/venv-docs make docs-check && { ./scripts/docs/style_report.sh origin/master || true; }
+    paths:
+      - "**/*.md"
+      - "scripts/docs/**"
+  scoreboard:
+    # The scoreboard's tests read the real checklist; the unit stage runs
+    # them too when code changed.
+    run: ./scripts/acceptance-scoreboard_test.py
+    paths:
+      - "docs/acceptance/**"
+    push: false
+# Fails a pull request that deletes or skips a checklist test (make
+# test-guard, with the PR's labels in TEST_GUARD_PR_LABELS).
+test-guard: true
+# No release yet: nothing is published. Add a `release` section (and
+# .tekton/release.yaml) when a phase ships one.

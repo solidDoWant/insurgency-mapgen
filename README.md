@@ -20,6 +20,14 @@ Phase 0: short experiments that settle the architecture before anything is built
 
 ## Layout
 
+- `SPEC.md`: what is being built now and the rules for it. `CLAUDE.md`: the operating manual for the agents that build it.
+- `src/mapgen/`: the Python package and its command line tool, `mapgen`. Today it has `mapgen --version` and `mapgen corpus verify`, which checks the official map corpus against its manifest.
+- `tests/`: unit tests. `tests/corpus/` has the tests that need the official corpus (`make corpus-check`), and `tests/fixtures/` will hold the small maps this project writes.
+- `docs/`: one set of pages per reader. [`docs/README.md`](docs/README.md) lists them. `docs/acceptance/` holds the owner's checklist for each phase.
+- `flake.nix`, `pyproject.toml`, `uv.lock`, `Makefile`: the dev shell, the Python dependencies and the commands. Run `nix develop`, then `make help`.
+- `ci.yaml` and `.tekton/`: CI on the cluster's Tekton. `ci.yaml` names the stages, and `.tekton/pull-request.yaml` and `.tekton/push.yaml` run them.
+- `scripts/agents/`: the scheduler that runs the agents, and its helpers. `scripts/`: the checks that `make` runs.
+- `.claude/`: the agents' definitions and commands, and the vendored `simple-english` skill.
 - `images/`: the project's container images, built by Tekton CI (`.tekton/images/`) and pushed to the private Harbor project `insurgency-mapgen` from `master`. They hold Valve software (or only work with it), so they never go to a public registry.
   - `compile/`: Ubuntu's Wine plus `compile-map`, which runs Insurgency's vbsp, vvis and vrad from a mounted Windows client.
   - `client/`: the Linux game client's runtime: Valve's Steam client, 32-bit Mesa, VirtualGL, Xvfb and noVNC, one role per container (`client-entrypoint xvfb|vnc|novnc|steam`), plus `client-launch`, `client-cmd` and `client-shot` for driving the game.

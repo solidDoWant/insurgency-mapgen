@@ -1,0 +1,31 @@
+{
+  $schema: "https://docs.renovatebot.com/renovate-schema.json",
+  description: "Groups, then the digest-only group that overrides them",
+  packageRules: [
+    {
+      description: "Python dependencies (pyproject.toml and uv.lock): one PR for minor and patch updates",
+      groupName: "python dependencies",
+      matchManagers: ["pep621"],
+      matchUpdateTypes: ["minor", "patch"],
+      group: { commitMessageTopic: "{{{groupName}}} group" },
+    },
+    {
+      description: "Python development tools (pytest, hypothesis, mypy): one PR, majors included",
+      groupName: "python dev tools",
+      matchManagers: ["pep621"],
+      matchDepTypes: ["dependency-groups"],
+      group: { commitMessageTopic: "{{{groupName}}} group" },
+    },
+
+    // After every group rule, so it takes image digest-only updates out of their groups.
+    {
+      description: "Image digest-only updates (same tag, new digest): one PR, held for Dashboard approval",
+      matchDatasources: ["docker"],
+      matchUpdateTypes: ["digest"],
+      groupName: "digest updates",
+      groupSlug: "digest-updates",
+      group: { commitMessageTopic: "digests" },
+      dependencyDashboardApproval: true,
+    },
+  ],
+}

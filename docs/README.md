@@ -1,0 +1,58 @@
+# insurgency-mapgen documentation
+
+For: anyone who wants to find the right page. You need to know nothing yet.
+
+insurgency-mapgen has four kinds of readers. Each page is for one of them. This page says who the readers are, which pages are theirs, and what each page covers.
+
+## Who reads these docs
+
+| Reader | What they already know | What they need | Pages |
+| --- | --- | --- | --- |
+| Owner | Insurgency, the cluster, the design doc | How to read a map report, and what each metric means for play | `docs/user/` |
+| Operator | The cluster, the images, the game setup | How to rebuild the corpus, compile fixtures, and run bot rounds | `docs/admin/` |
+| Developers and agents | Python, this repository | The data model, the metric definitions (generated), and how to add an analyzer | `docs/dev/` |
+| Agents | The playbooks | Process. Their pages do not follow the style rules for people. | `docs/agents/`, `.claude/`, `CLAUDE.md` |
+
+The owner also reads the acceptance checklist and the status reports.
+
+Reference tables, such as the metric definitions, are made from the code.
+
+## Where each reader starts
+
+- Owner: [`docs/user/`](user/README.md).
+- Operator: [`docs/admin/`](admin/README.md).
+- Developers: [`docs/dev/`](dev/README.md). [`SPEC.md`](../SPEC.md) has the full rules of the system.
+- Agents: `CLAUDE.md`, then [`docs/agents/`](agents/planner.md).
+
+## The tree
+
+Every page under `docs/` is listed here. `make docs-check` fails when a page is missing from this list.
+
+```
+README.md                  The front door: what insurgency-mapgen is and its status.
+SPEC.md                    The rules of the system. For developers and agents.
+
+docs/README.md             This page.
+
+docs/user/
+  README.md                The pages for the owner: map reports and metrics.
+
+docs/admin/
+  README.md                The pages for the operator: the corpus, fixtures and requests from agents.
+
+docs/dev/
+  README.md                The layout, the commands and the test tiers.
+
+docs/acceptance/
+  phase-1.md               The owner's checklist for phase 1: measure.
+
+docs/agents/               Instructions for the agents (not for people).
+  planner.md               The planner's playbook.
+```
+
+## Rules for writing the pages
+
+- Write one page for one reader. Put each fact on the page for the reader who acts on it, and link to it from other pages.
+- Write in plain English. Agents load the `simple-english` skill before they write a page for people.
+- Make reference tables, such as the metric definitions, from the code, so that they stay correct.
+- `make docs-check` checks the links, this list and the generated pages. It does not count words or score the style.

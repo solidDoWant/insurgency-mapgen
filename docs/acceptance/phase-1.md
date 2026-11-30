@@ -1,0 +1,66 @@
+# Phase 1 acceptance checklist: measure
+
+Owner-approved and frozen. Agents never add to it. The scenarios are SPEC.md's Phase 1 checklist, word for word. Only the owner changes them, in both places at once.
+
+Each automated scenario lists its tests on its `Tests:` line, as pytest node IDs (`` `tests/path/test_file.py::test_name` ``, see `scripts/acceptance-scoreboard.py`). An empty `Tests:` line means the scenario is not passing yet. `make scoreboard` reads these lines, and CI's test guard fails a pull request that deletes, unlists or skips a test named here. Scenarios that run on the corpus pass only on the agents' VM: CI has no game files, so they show `not run` there.
+
+**(O)** marks scenarios the operator verifies in the game or on the cluster. They have no tests and are left out of the count.
+
+**Corpus and models**
+
+1. `mapgen corpus import <game dir> <out>` builds the corpus for all 13 maps with a manifest (same layout as the operator's), and a second run on the same install produces identical output.
+   Tests:
+2. For each corpus map, the map-script reader returns the attacking team, the ordered objective list and the spawn zone per stage exactly as written in the script.
+   Tests:
+3. For each corpus map, the BSP reader lists every spawn zone (with its team and enabled state), spawn point, control point, capture zone and cache, with positions and bounds.
+   Tests:
+4. Script-placed entities (ministry_coop's caches) appear in the map model with the script's positions, marked as script-placed.
+   Tests:
+5. The nav reader loads every shipped corpus nav file and every fixture nav. Area count, connection count and ladder count match the file, and the reader round-trips a fixture without loss.
+   Tests:
+6. For each corpus map, the objective graph gives every stage in order: objective position, capture zone or cache, and attacker and defender spawn zones, each resolved to nav areas.
+   Tests:
+7. **(O)** For three maps the operator picks, the objective order and spawn zones match what happens in a bot round on the server.
+   The operator verifies this in the game or on the cluster. It has no automated test.
+
+**Analyzers** (each writes JSON with a schema version, and runs on every corpus map)
+
+8. Routes: walking distance and estimated travel time from the attacker spawn to each objective, per stage.
+   Tests:
+9. Routes: the number of distinct approaches to each objective (paths that share no chokepoint), with each approach's path.
+   Tests:
+10. Routes: chokepoints between consecutive objectives, ranked, with their positions.
+   Tests:
+11. Sightlines: distribution of sightline lengths from sampled standing eye positions, ray-cast against the world's collision geometry.
+   Tests:
+12. Sightlines: long open lanes (sightlines above a threshold that cross an approach) listed with endpoints.
+   Tests:
+13. Exposure: for each approach, the share of its length visible from defender positions near the objective, and the share with crouch or full cover within reach.
+   Tests:
+14. Spawn safety: shortest line of sight and shortest walk from each active spawn zone to space the enemy can reach, per stage.
+   Tests:
+15. Objective profile: capture zone or cache footprint, number of entrances, and the defender positions that see the objective.
+   Tests:
+16. Limits: each BSP lump and entity limit as percent used, with the largest contributors.
+   Tests:
+17. Bot-log ingest: a server log the operator supplies becomes kill, death and stuck-event points in map coordinates, with the stage each happened in.
+   Tests:
+
+**Corpus ranges and reports**
+
+18. `mapgen corpus metrics` writes the spread (min, quartiles, max) of every metric across the 13 maps.
+   Tests:
+19. Each map has a plan view (top-down PNG) with layers for nav areas, objectives and spawn zones, routes, chokepoints, long lanes, and (when given) bot-log points.
+   Tests:
+20. **(O)** For three maps, the plan view's objective and spawn positions line up with the game's own overview of the same map.
+   The operator verifies this in the game or on the cluster. It has no automated test.
+21. Each map has an HTML report: plan views, every metric, and where the map falls in the corpus range for each.
+   Tests:
+22. An index page lists all 13 maps with their headline metrics side by side.
+   Tests:
+23. **(O)** On ministry_coop, the stuck events from a bot round on the generated nav (Phase 0) and on the shipped nav plot where the operator saw them; the report shows the difference.
+   The operator verifies this in the game or on the cluster. It has no automated test.
+24. The full corpus run (all analyzers, all 13 maps, reports) finishes in under 30 minutes on the agents' VM.
+   Tests:
+25. Every analyzer gives byte-identical JSON on two runs.
+   Tests:
