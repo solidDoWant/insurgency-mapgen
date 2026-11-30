@@ -197,4 +197,3 @@ def test_the_mesh_is_the_same_on_every_build() -> None:
     second = mesh_from_brushes(DOORWAY_WALL)
     assert first.vertices.tobytes() == second.vertices.tobytes()
     assert first.faces.tobytes() == second.faces.tobytes()
-
