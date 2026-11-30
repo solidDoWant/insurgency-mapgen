@@ -1,0 +1,47 @@
+---
+# steamcmd's state directory (/root/.local/share/Steam), which holds the saved login after a one-time interactive
+# `steamcmd +login <account>`. Jobs that download account-only content mount this volume.
+# The account name never goes in this repo.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: steam-home
+  namespace: mapgen-spike
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: ssd-replicated-3x
+  resources:
+    requests:
+      storage: 2Gi
+---
+# Idle pod to exec into for the interactive login. Delete it afterwards so download jobs can
+# mount the volume.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: steam-login
+  namespace: mapgen-spike
+spec:
+  restartPolicy: Never
+  containers:
+    - name: steamcmd
+      image: ghcr.io/gameservermanagers/steamcmd:ubuntu-24.04@sha256:56b234bcdbe889dd178d5fdd3b33ac1e8b5f14e1fc6d397fa1cbb386012f8033
+      command:
+        - sleep
+        - infinity
+      stdin: true
+      tty: true
+      resources:
+        requests:
+          cpu: 500m
+          memory: 1Gi
+        limits:
+          memory: 1Gi
+      volumeMounts:
+        - name: steam-home
+          mountPath: /root/.local/share/Steam
+  volumes:
+    - name: steam-home
+      persistentVolumeClaim:
+        claimName: steam-home
