@@ -13,9 +13,9 @@ Each automated scenario lists its tests on its `Tests:` line, as pytest node IDs
 2. For each corpus map, the map-script reader returns the attacking team, the ordered objective list and the spawn zone per stage exactly as written in the script.
    Tests: `tests/model/test_mapscript.py::test_corpus_scripts_match_their_text`
 3. For each corpus map, the BSP reader lists every spawn zone (with its team and enabled state), spawn point, control point, capture zone and cache, with positions and bounds.
-   Tests:
+   Tests: `tests/model/test_bsp_entities.py::test_corpus_bsps_list_every_checkpoint_entity_with_world_bounds`
 4. Script-placed entities (ministry_coop's caches) appear in the map model with the script's positions, marked as script-placed.
-   Tests:
+   Tests: `tests/model/test_bsp_entities.py::test_ministry_caches_come_from_the_script`
 5. The nav reader loads every shipped corpus nav file and every fixture nav. Area count, connection count and ladder count match the file, and the reader round-trips a fixture without loss.
    Tests:
 6. For each corpus map, the objective graph gives every stage in order: objective position, capture zone or cache, and attacker and defender spawn zones, each resolved to nav areas.
