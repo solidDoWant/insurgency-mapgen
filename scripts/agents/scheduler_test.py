@@ -464,6 +464,26 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(s.decide_session({"session_id": "x", "context_tokens": 149999}, 150000)[0], "resume")
         self.assertEqual(s.decide_session({"session_id": "x", "context_tokens": 150000}, 150000)[0], "fresh")
 
+    def test_usage_limit_session_resumes_above_the_normal_threshold(self):
+        sess = {"session_id": "x", "context_tokens": 181863, "interrupted": "usage limit"}
+        limit = s.DEFAULT_CONFIG["limit_resume_max_context_tokens"]
+        normal = s.DEFAULT_CONFIG["resume_max_context_tokens"]
+        self.assertEqual(s.decide_session(sess, normal, limit)[0], "resume")
+        self.assertEqual(s.decide_session({**sess, "context_tokens": limit}, normal, limit)[0], "fresh")
+        self.assertEqual(s.decide_session({**sess, "interrupted": "exit 1"}, normal, limit)[0], "fresh")
+        self.assertEqual(s.decide_session({k: v for k, v in sess.items() if k != "interrupted"}, normal, limit)[0],
+                         "fresh")
+
+    def test_fresh_prompt_after_interruption_names_start_and_log(self):
+        job = s.Job("special:x", "bug-hunter", None, (), "r", "hunt", None, None)
+        sess = {"interrupted": "usage limit", "interrupted_started": "2026-11-30T19:00:00Z",
+                "interrupted_logs": ["/logs/jobs/a.jsonl"]}
+        text = s.fresh_prompt(job, Path("/wt"), "note", sess, "context 9 >= 1")
+        self.assertIn("interrupted (usage limit)", text)
+        self.assertIn("2026-11-30T19:00:00Z", text)
+        self.assertIn("/logs/jobs/a.jsonl", text)
+        self.assertNotIn("interrupted", s.fresh_prompt(job, Path("/wt"), "note", {}, "x"))
+
     def test_planner_limit_resumes_up_to_120k_tokens(self):
         limit = s.DEFAULT_CONFIG["planner"]["resume_max_context_tokens"]
         for tokens, mode in ((90000, "resume"), (119999, "resume"), (120000, "fresh")):
