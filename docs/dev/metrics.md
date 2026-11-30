@@ -35,6 +35,7 @@ Each metric has `count`, `min`, `q1`, `median`, `q3`, `max`, `min_at` and `max_a
 
 | Analyzer | Version | Reads | What it gives |
 | --- | --- | --- | --- |
+| `approaches` | 1 | `<map>.nav`, `objectives` output | Per stage, the approaches to the objective (paths sharing no region) and ranked chokepoints. |
 | `bsp-limits` | 1 | `<map>.bsp` | Each BSP lump and the edict count as percent of the engine limit, and the top entity classes. |
 | `entity-counts` | 1 | `<map>.bsp` | Number of BSP entities of each classname, and the total. |
 | `objective-profile` | 1 | `<map>.bsp`, `<map>.nav`, `objectives` output | Per stage: objective footprint, number of entrances and the defender-side nav areas that see it. |
@@ -78,3 +79,13 @@ The `objective-profile` analyzer gives each stage of the `objectives` results th
 - **Defender view.** The defender side is every nav area the defenders' spawn zone reaches in no more travel time than the attackers' spawn zone does. For each one, a sight line from 64 units above the area centre to the objective point must cross no collision geometry (`mapgen.geometry.collision`). The objective point is the control point for a capture zone, and 36 units above the origin for a cache. `positions` is the size of the defender side, `seeing` the number of those areas with a sight line, `areas` their ids, and `nearest` and `farthest` the shortest and longest sight line length. Displacements and static props do not block these sight lines.
 
 The box size, the room radius and the eye and target heights are estimates, not game values.
+
+## Approaches and chokepoints
+
+The `approaches` analyzer first merges nav areas into regions (`mapgen.model.regions`). Two areas merge when they connect both ways and their shared border is wider than 192 units. Open ground becomes one region. Doors, alleys and gaps stay as borders between regions. A region has the id of its smallest nav area.
+
+Stage 0 starts at the attacker spawn zone. Stage n starts at the objective of stage n-1 and at the attacker spawn zone of stage n. The goal is the objective of the stage.
+
+An approach is a path of regions from a start region to a goal region. A set of approaches is distinct when its paths share no region between their ends. `approach_count` is the largest such set (the most vertex-disjoint paths, found with a maximum flow). It also equals the fewest regions whose removal cuts the start from the goal. `approaches` lists one such set, each with its `regions`, `polyline` (region positions) and `length`.
+
+A chokepoint is a region or a connection between two regions that lies on at least 50% of the shortest walks from the start to the goal (by walking distance, ties kept). `share` is that fraction. `cut` is true when removing it leaves no path at all. Start and goal regions are not listed. The list is ordered by `share` (highest first), then by walking distance to the goal (nearest first), then by region ids. Both thresholds are in the JSON as `merge_width` and `choke_share`.
