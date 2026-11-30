@@ -55,9 +55,9 @@ Each automated scenario lists its tests on its `Tests:` line, as pytest node IDs
 20. **(O)** For three maps, the plan view's objective and spawn positions line up with the game's own overview of the same map.
    The operator verifies this in the game or on the cluster. It has no automated test.
 21. Each map has an HTML report: plan views, every metric, and where the map falls in the corpus range for each.
-   Tests:
+   Tests: `tests/report/test_html.py::test_report_has_plan_view_every_metric_and_corpus_range`, `tests/report/test_html.py::test_commands_write_the_report_and_the_index`, `tests/report/test_html.py::test_pages_are_byte_identical_across_runs`
 22. An index page lists all 13 maps with their headline metrics side by side.
-   Tests:
+   Tests: `tests/report/test_html.py::test_index_lists_every_map_with_headline_metrics_and_links`
 23. **(O)** On ministry_coop, the stuck events from a bot round on the generated nav (Phase 0) and on the shipped nav plot where the operator saw them; the report shows the difference.
    The operator verifies this in the game or on the cluster. It has no automated test.
 24. The full corpus run (all analyzers, all 13 maps, reports) finishes in under 30 minutes on the agents' VM.
