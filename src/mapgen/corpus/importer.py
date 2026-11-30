@@ -6,12 +6,19 @@ Layout of the install this reads (under `<game dir>/insurgency/`):
 - `insurgency_misc_dir.vpk`, the archive with the map scripts
   (`maps/<map>.txt`) and overviews (`resource/overviews/<map>.txt`), read
   with srctools' VPK reader;
-- `steam.inf`, whose `PatchVersion` is the game build.
+- `steam.inf`, whose `PatchVersion` is the game build;
+- the models the maps' static props name, with the `.phy` physics model next
+  to each where the game has one: loose under `models/`, or in any of the
+  install's `*_dir.vpk` archives.
 
 The checkpoint maps are the ones whose map script has a checkpoint block and
 whose BSP is installed. A map that ships no nav of its own uses the nav its
 script names with `navfile` (the game loads that base map's nav), and the
 manifest says so.
+
+The corpus holds the `.mdl` of every static prop the checkpoint maps use and
+its `.phy`, at their game paths in lower case under `models/`, because the
+sight analyzers count a prop as solid only when its `.phy` is in the corpus.
 """
 
 from __future__ import annotations
@@ -23,8 +30,9 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 from srctools import Keyvalues
+from srctools.bsp import BSP
 from srctools.keyvalues import KeyValError
-from srctools.vpk import VPK
+from srctools.vpk import VPK, FileInfo
 
 from mapgen.corpus.manifest import MANIFEST_NAME, sha256_file
 from mapgen.model.mapscript import MapScriptError, parse_map_script
@@ -36,6 +44,9 @@ SHIPPED_NAV = "shipped"
 # Map and nav names become file and directory names in the output, so they
 # are limited to plain file-name characters.
 _NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*$")
+# One component of a model path, which becomes a directory or file name.
+_PATH_PART = re.compile(r"^[a-z0-9_][a-z0-9_.+-]*$")
+MODELS_DIR = "models"
 
 
 class CorpusImportError(Exception):
@@ -67,6 +78,7 @@ def import_corpus(game_dir: Path, out: Path) -> ImportResult:
 
     # Resolve every source first so a missing nav writes nothing.
     navs = {name: _find_nav(content / "maps", name, script) for name, script in sorted(scripts.items())}
+    models = _find_models(content, sorted(scripts))
     maps: dict[str, dict[str, dict[str, object]]] = {}
     for name, script in sorted(scripts.items()):
         target = out / name
@@ -86,10 +98,24 @@ def import_corpus(game_dir: Path, out: Path) -> ImportResult:
                 files[written] = {"sha256": sha256_file(path), "size": path.stat().st_size}
         maps[name] = files
 
+    model_files: dict[str, dict[str, object]] = {}
+    for model, source in sorted(models.items()):
+        path = out / model
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(source.read())
+        model_files[model] = {"sha256": sha256_file(path), "size": path.stat().st_size}
+    meshes = sum(1 for model in models if model.endswith(".mdl"))
+    physics = len(models) - meshes
+
     document = {
         "build": build,
         "game": "Insurgency (2014)",
         "maps": maps,
+        "models": model_files,
+        "models_note": (
+            f".mdl files used by the maps' static props, and the .phy physics models of those that have one "
+            f"({physics} of {meshes}; the rest have no collision in game), at their game paths (lower case)."
+        ),
         "navs": {name: note for name, (_, note) in navs.items()},
         "note": GAME_NOTE,
     }
@@ -158,6 +184,68 @@ def _find_nav(maps_dir: Path, name: str, script: bytes) -> tuple[Path, str]:
         if candidate.is_file():
             return candidate, f"shipped {base}.nav (the game loads the base map's nav when <map>.nav is missing)"
     raise CorpusImportError(f"{name}: no {own.name}, and no base-map nav named by the script's navfile")
+
+
+class _Source:
+    """One installed file: loose on disk or inside a VPK."""
+
+    def __init__(self, loose: Path | None = None, packed: FileInfo | None = None) -> None:
+        self._loose = loose
+        self._packed = packed
+
+    def read(self) -> bytes:
+        if self._loose is not None:
+            return self._loose.read_bytes()
+        assert self._packed is not None
+        return self._packed.read()
+
+
+def _find_models(content: Path, names: list[str]) -> dict[str, _Source]:
+    """Corpus path -> installed file, for the `.mdl` of every static prop in the
+    named maps and the `.phy` next to it where the install has one. A loose
+    file wins over a packed one; VPKs are searched in name order."""
+    installed: dict[str, _Source] = {}
+    loose_root = content / MODELS_DIR
+    if loose_root.is_dir():
+        for path in sorted(loose_root.rglob("*")):
+            if path.is_file():
+                installed.setdefault(path.relative_to(content).as_posix().lower(), _Source(loose=path))
+    for vpk_path in sorted(content.glob("*_dir.vpk")):
+        for entry in VPK(vpk_path).fileinfos():
+            key = entry.filename.replace("\\", "/").lower()
+            if key.startswith(f"{MODELS_DIR}/"):
+                installed.setdefault(key, _Source(packed=entry))
+
+    found: dict[str, _Source] = {}
+    for name in names:
+        bsp_path = content / "maps" / f"{name}.bsp"
+        try:
+            props = BSP(bsp_path).props
+        except (OSError, ValueError, KeyError) as error:
+            raise CorpusImportError(f"{bsp_path}: cannot read its static props: {error}") from error
+        for raw in sorted({prop.model for prop in props}):
+            model = _model_path(name, raw)
+            if model not in installed:
+                raise CorpusImportError(f"{name}: static prop model {model} is not in the install")
+            found[model] = installed[model]
+            physics = model.removesuffix(".mdl") + ".phy"
+            if physics in installed:
+                found[physics] = installed[physics]
+    return found
+
+
+def _model_path(name: str, raw: str) -> str:
+    """A static prop's model name from a BSP as a lower-case corpus path under
+    `models/`; the name is untrusted, so anything else is refused."""
+    parts = raw.replace("\\", "/").lower().split("/")
+    if (
+        len(parts) < 2
+        or parts[0] != MODELS_DIR
+        or not parts[-1].endswith(".mdl")
+        or not all(_PATH_PART.match(part) for part in parts)
+    ):
+        raise CorpusImportError(f"{name}: static prop model name {raw!r} is not a path under {MODELS_DIR}/")
+    return "/".join(parts)
 
 
 def _script_navfile(script: bytes, name: str) -> str | None:

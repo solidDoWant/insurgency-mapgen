@@ -22,7 +22,7 @@ Files from the game never go into the repository. This includes BSPs, NAV files,
 
 The corpus is the 13 official checkpoint maps. It is in `/workspace/corpus` on the persistent disk of the VM. The agents can only read it. Set `MAPGEN_CORPUS` to use another directory.
 
-Each map has a directory with its BSP, its NAV file (when the game ships one), its map script and its overview. `MANIFEST.json` lists every file with its size and its SHA-256 digest, and the game build the files came from. contact_coop and verticality_coop ship no NAV file of their own. The game loads the NAV file of the base map (`contact.nav`, `verticality.nav`). The corpus holds that file under the coop name, and the `navs` object in the manifest says so.
+Each map has a directory with its BSP, its NAV file (when the game ships one), its map script and its overview. The `models/` directory holds the model of each static prop in the maps, and its physics model (`.phy`) when the game has one. The analyzers use the physics models to find the props that block sight. `MANIFEST.json` lists every file with its size and its SHA-256 digest, and the game build the files came from. contact_coop and verticality_coop ship no NAV file of their own. The game loads the NAV file of the base map (`contact.nav`, `verticality.nav`). The corpus holds that file under the coop name, and the `navs` object in the manifest says so.
 
 To make sure that the corpus matches its manifest, run this command in the dev shell of the repository:
 
@@ -39,6 +39,7 @@ The command lists each file that is missing or that has a different size or dige
 - `steam.inf`, for the game build (`PatchVersion`).
 - `insurgency_misc_dir.vpk`, for the map scripts and the overviews.
 - `maps/`, for the BSP and NAV files.
+- The models of the static props in the maps. The command finds each model as a loose file under `models/`, or in one of the `*_dir.vpk` files.
 
 A checkpoint map is a map whose map script has a `checkpoint` block and whose BSP is in `maps/`. The command expects to find the 13 maps. It prints the maps that it imported.
 
@@ -49,7 +50,7 @@ uv run mapgen corpus import /path/to/insurgency-install /tmp/corpus-new
 uv run mapgen corpus verify /tmp/corpus-new
 ```
 
-Two imports of the same install write identical files, byte for byte. If a checkpoint map has no NAV file and no base-map NAV file, the command stops with an error and writes nothing.
+Two imports of the same install write identical files, byte for byte. If a checkpoint map has no NAV file and no base-map NAV file, the command stops with an error and writes nothing. The command also stops and writes nothing if the install does not have the model of a static prop, or if a map names a model outside `models/`.
 
 ## Images
 

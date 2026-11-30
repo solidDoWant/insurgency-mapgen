@@ -9,7 +9,7 @@ Each automated scenario lists its tests on its `Tests:` line, as pytest node IDs
 **Corpus and models**
 
 1. `mapgen corpus import <game dir> <out>` builds the corpus for all 13 maps with a manifest (same layout as the operator's), and a second run on the same install produces identical output.
-   Tests: `tests/corpus/test_corpus_import.py::test_import_writes_each_checkpoint_maps_files_and_a_manifest` `tests/corpus/test_corpus_import.py::test_a_map_without_its_own_nav_gets_the_base_maps_nav_and_the_manifest_says_so` `tests/corpus/test_corpus_import.py::test_a_second_import_of_the_same_install_is_byte_identical`
+   Tests: `tests/corpus/test_corpus_import.py::test_import_writes_each_checkpoint_maps_files_and_a_manifest` `tests/corpus/test_corpus_import.py::test_a_map_without_its_own_nav_gets_the_base_maps_nav_and_the_manifest_says_so` `tests/corpus/test_corpus_import.py::test_a_second_import_of_the_same_install_is_byte_identical` `tests/corpus/test_corpus_import.py::test_import_copies_the_static_prop_models_and_lists_them_in_the_manifest` `tests/corpus/test_corpus_import.py::test_sightlines_on_an_imported_corpus_see_the_props_physics_models`
 2. For each corpus map, the map-script reader returns the attacking team, the ordered objective list and the spawn zone per stage exactly as written in the script.
    Tests: `tests/model/test_mapscript.py::test_corpus_scripts_match_their_text`
 3. For each corpus map, the BSP reader lists every spawn zone (with its team and enabled state), spawn point, control point, capture zone and cache, with positions and bounds.

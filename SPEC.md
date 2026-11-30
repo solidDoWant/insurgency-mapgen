@@ -40,7 +40,9 @@ Reviewers and workers enforce these.
 | `<map>.txt` | the map script, from `maps/` inside `insurgency_misc_000.vpk` |
 | `overview.txt` | `resource/overviews/<map>.txt` from the same VPK, if present |
 
-Plus `MANIFEST.json`, which lists every file with its size and sha256 and the game build it came from. `mapgen corpus import` builds this directory from a game install, so the operator can rebuild it after a game update. Agents never write to the corpus.
+`/workspace/corpus/models/` holds the `.mdl` file of every static prop that the maps use, and the `.phy` physics model next to it when the game has one. The files are at their game paths, in lower case. The sight analyzers count a static prop as solid only when its `.phy` file is there.
+
+Plus `MANIFEST.json`, which lists every file with its size and sha256 and the game build it came from. The `models` object lists the model files. `mapgen corpus import` builds this directory from a game install, so the operator can rebuild it after a game update. Agents never write to the corpus.
 
 ## Architecture (Phase 1)
 
