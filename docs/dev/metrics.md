@@ -37,6 +37,7 @@ Each metric has `count`, `min`, `q1`, `median`, `q3`, `max`, `min_at` and `max_a
 | --- | --- | --- | --- |
 | `bsp-limits` | 1 | `<map>.bsp` | Each BSP lump and the edict count as percent of the engine limit, and the top entity classes. |
 | `entity-counts` | 1 | `<map>.bsp` | Number of BSP entities of each classname, and the total. |
+| `objectives` | 1 | `<map>.bsp`, `<map>.nav`, `<map>.txt` | Checkpoint stages in order: objective, attacker and defender spawn zones, and their nav areas. |
 
 ## Nav graph travel costs
 
@@ -52,3 +53,15 @@ The nav graph (`mapgen.model.navgraph`) has one node per nav area and one direct
 | Jump penalty | 0.5 s | Added to an edge into a jump area, or into any area that is more than 18 units higher (unless it has no-jump). |
 | Jump height | 64 units | An edge that rises more than this is removed, so a high drop exists downward only. |
 | Fall time | sqrt(2h / 800) s | Added to an edge that drops h units, more than the step height. |
+
+## Objective graph
+
+The `objectives` analyzer (`mapgen.model.objectives`) lists the checkpoint stages in the order of the map script. Stage n has the n-th `controlpoint` of the script and the spawn zone name that `spawnzones` gives for n. Names match without regard to letter case.
+
+A spawn zone name refers to every `ins_spawnzone` with that name. The attacker zone is the union of the entities on the attacking team. The defender zone is the union of the others. Team 2 is Security and team 3 is Insurgents.
+
+The objective is a cache when an `obj_weapon_cache` names the control point. Its position comes from the cache, and `source` tells if the BSP or the map script placed it. Otherwise the objective is a capture zone. Its position is the control point, and its footprint is the bounds of the capture zone.
+
+A zone covers a nav area when the centre of the area, lifted 36 units, is inside the brushes of the zone. A spawn point or a cache is on the area below it, at most 64 units above or below the surface of the area. A cache is a solid prop, so the nav mesh has a hole below it. If no area is below a cache, the nearest area at most 48 units away from the cache is used.
+
+If a part of a stage does not resolve to nav areas, the stage lists the problem in `problems`. Control points, capture zones, caches, spawn zones and block zones that no stage uses are in `unused`.
