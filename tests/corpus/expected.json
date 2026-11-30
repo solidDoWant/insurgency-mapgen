@@ -1,0 +1,175 @@
+{
+  "_notes": {
+    "rays": "Eye positions (standing, eye 64 units above the nav surface). Each pair was confirmed by the operator in the game client (Linux client on the cluster GPU, 2026-11-30, game patch 2.4.2.4): standing at a, facing b, b is 128-260 units away; open pairs see b through a narrow nav gap, blocked pairs face a solid wall. Doors, shutters, grates and glass were excluded."
+  },
+  "rays": {
+    "market_coop": {
+      "blocked": [
+        {
+          "a": [
+            -825.0,
+            -1050.0,
+            67.1
+          ],
+          "b": [
+            -687.5,
+            -862.5,
+            71.8
+          ],
+          "note": "solid interior wall"
+        },
+        {
+          "a": [
+            -325.0,
+            662.5,
+            71.6
+          ],
+          "b": [
+            -550.0,
+            612.5,
+            64.0
+          ],
+          "note": "plaster wall"
+        },
+        {
+          "a": [
+            -2725.0,
+            425.0,
+            67.6
+          ],
+          "b": [
+            -2488.1,
+            357.4,
+            67.1
+          ],
+          "note": "wall corner"
+        }
+      ],
+      "open": [
+        {
+          "a": [
+            3486.0,
+            -100.0,
+            256.0
+          ],
+          "b": [
+            3614.0,
+            -100.0,
+            256.0
+          ],
+          "note": "garage interior, open between pillars"
+        },
+        {
+          "a": [
+            911.0,
+            -1300.0,
+            77.1
+          ],
+          "b": [
+            1039.0,
+            -1300.0,
+            77.1
+          ],
+          "note": "courtyard in front of an archway"
+        },
+        {
+          "a": [
+            -786.0,
+            125.0,
+            63.5
+          ],
+          "b": [
+            -914.0,
+            125.0,
+            63.5
+          ],
+          "note": "open street"
+        }
+      ]
+    },
+    "ministry_coop": {
+      "blocked": [
+        {
+          "a": [
+            -4175.0,
+            -2012.5,
+            65.5
+          ],
+          "b": [
+            -4037.5,
+            -2225.0,
+            66.5
+          ],
+          "note": "concrete yard wall"
+        },
+        {
+          "a": [
+            2662.5,
+            -2687.5,
+            68.4
+          ],
+          "b": [
+            2487.5,
+            -2837.5,
+            63.9
+          ],
+          "note": "stone block wall"
+        },
+        {
+          "a": [
+            1000.0,
+            -2662.5,
+            62.0
+          ],
+          "b": [
+            937.5,
+            -2500.0,
+            64.0
+          ],
+          "note": "plaster building wall"
+        }
+      ],
+      "open": [
+        {
+          "a": [
+            -1111.0,
+            -25.0,
+            -256.0
+          ],
+          "b": [
+            -1239.0,
+            -25.0,
+            -256.0
+          ],
+          "note": "underground garage, open between pillars"
+        },
+        {
+          "a": [
+            1811.0,
+            -2350.0,
+            80.0
+          ],
+          "b": [
+            1939.0,
+            -2350.0,
+            80.0
+          ],
+          "note": "indoor storeroom, gap between the wall and the shelving"
+        },
+        {
+          "a": [
+            -2450.0,
+            -2611.0,
+            72.3
+          ],
+          "b": [
+            -2450.0,
+            -2739.0,
+            72.3
+          ],
+          "note": "alley between two buildings"
+        }
+      ]
+    }
+  }
+}
