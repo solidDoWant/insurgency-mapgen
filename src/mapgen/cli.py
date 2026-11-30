@@ -7,15 +7,19 @@ from pathlib import Path
 
 from mapgen import __version__
 from mapgen.analyze import AnalyzeError, Registry, registered, write
+from mapgen.analyze import analyze as run_analyzer
 from mapgen.analyze.output import dumps
 from mapgen.analyze.ranges import compute_ranges, load_documents
 from mapgen.corpus import CORPUS_ENV, DEFAULT_CORPUS, default_corpus_dir
 from mapgen.corpus.importer import CorpusImportError, import_corpus
 from mapgen.corpus.manifest import ManifestError, read_manifest, verify
+from mapgen.model.nav import NavFormatError, load_nav
+from mapgen.report.plan import PlanError, read_events, write_plans
 
 # Exit status for a command line the user got wrong (argparse uses it too).
 USAGE_ERROR = 2
 DEFAULT_ANALYZE_OUT = Path("build/analyze")
+DEFAULT_PLAN_OUT = Path("build/plan")
 DEFAULT_METRICS_OUT = Path("build/corpus/metrics.json")
 
 
@@ -79,6 +83,35 @@ def _analyze(arguments: argparse.Namespace, registry: Registry) -> int:
             print(f"mapgen: {error}", file=sys.stderr)
             return 1
         print(target)
+    return 0
+
+
+def _plan(arguments: argparse.Namespace, registry: Registry) -> int:
+    corpus: Path = arguments.corpus if arguments.corpus is not None else default_corpus_dir()
+    try:
+        known = sorted({item.map_name for item in read_manifest(corpus)})
+    except ManifestError as error:
+        print(f"mapgen: {error}", file=sys.stderr)
+        return 1
+    if arguments.map not in known:
+        print(f"mapgen: {corpus} has no map {arguments.map!r}. Known maps:", file=sys.stderr)
+        for name in known:
+            print(f"  {name}", file=sys.stderr)
+        return USAGE_ERROR
+    try:
+        document = run_analyzer(registry["objectives"], corpus, arguments.map, nav=arguments.nav, registry=registry)
+        nav_path = arguments.nav if arguments.nav is not None else corpus / arguments.map / f"{arguments.map}.nav"
+        events = read_events(arguments.events) if arguments.events is not None else []
+        results = document["results"]
+        assert isinstance(results, dict)
+        paths = write_plans(
+            load_nav(nav_path), results, arguments.out / arguments.map, title=arguments.map, events=events
+        )
+    except (AnalyzeError, PlanError, NavFormatError, OSError) as error:
+        print(f"mapgen: {error}", file=sys.stderr)
+        return 1
+    for path in paths:
+        print(path)
     return 0
 
 
@@ -165,6 +198,26 @@ def build_parser(registry: Registry | None = None) -> argparse.ArgumentParser:
         help="a nav file to read instead of the corpus map's nav, for every analyzer that reads the nav",
     )
     analyze.set_defaults(handler=lambda arguments: _analyze(arguments, analyzers))
+
+    plan = commands.add_parser(
+        "plan",
+        help="draw the plan view of a corpus map",
+        description=(
+            "Write one top-down PNG per checkpoint stage to <out>/<map>/stage-<n>.png: nav areas shaded by "
+            "height, the stage's objective and spawn zones, and bot-log points when --events is given. "
+            "Exits 2 and lists the known maps when the map is not in the corpus."
+        ),
+    )
+    plan.add_argument("map", help="the corpus map, for example ministry_coop")
+    plan.add_argument(
+        "--out", type=Path, default=DEFAULT_PLAN_OUT, help=f"output directory (default: {DEFAULT_PLAN_OUT})"
+    )
+    plan.add_argument(
+        "--corpus", type=Path, help=f"the corpus directory (default: ${CORPUS_ENV}, else {DEFAULT_CORPUS})"
+    )
+    plan.add_argument("--nav", type=Path, help="a nav file to read instead of the corpus map's nav")
+    plan.add_argument("--events", type=Path, help="a bot-log JSON file: its kill, death and stuck points are drawn")
+    plan.set_defaults(handler=lambda arguments: _plan(arguments, analyzers))
     return parser
 
 
