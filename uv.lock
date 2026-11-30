@@ -65,6 +65,20 @@ wheels = [
 ]
 
 [[package]]
+name = "embreex"
+version = "4.4.0.post1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "numpy" },
+]
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/48/8e/4099a0c88a36207c4a18a9b800b4bc6d03ef1c266cad6724a2e130ff982f/embreex-4.4.0.post1-cp312-cp312-macosx_13_0_arm64.whl", hash = "sha256:a902809f99ac7a8bf1267a4a207d415a7a7e95a8d2b5e9d443a2cc291b9c1482", size = 5052543, upload-time = "2026-10-21T22:48:32.056Z" },
+    { url = "https://files.pythonhosted.org/packages/35/33/ac598c648dd66f783fa54c43272e6469e922787f471a7a6557e5c2022233/embreex-4.4.0.post1-cp312-cp312-macosx_13_0_x86_64.whl", hash = "sha256:1704af3c2e80fc6be4c1637402748ca20fd217980bd641dd3f228f7e09b0a461", size = 13224525, upload-time = "2026-10-21T22:48:34.347Z" },
+    { url = "https://files.pythonhosted.org/packages/3c/fe/49e8e481cb0f460a7949617847d4afbd573f5c5e1cb3a8c4df509e3a4e8a/embreex-4.4.0.post1-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:9ee31b8b40a129620e40e06ae5c0af088b12e5f52c583e43428b87a02786d6bb", size = 14593360, upload-time = "2026-10-21T22:48:37.281Z" },
+    { url = "https://files.pythonhosted.org/packages/2e/3e/218cb6cdd12e361320c0c27c47ce284500e43322bdab9ed19ad76ab92474/embreex-4.4.0.post1-cp312-cp312-win_amd64.whl", hash = "sha256:6286204fdcd75465cc458e610319c19dcf898292211755cca13da7248db172ab", size = 13124419, upload-time = "2026-10-21T22:48:40.056Z" },
+]
+
+[[package]]
 name = "hypothesis"
 version = "6.170.25"
 source = { registry = "https://pypi.org/simple" }
@@ -163,9 +177,11 @@ name = "mapgen"
 version = "0.0.0"
 source = { editable = "." }
 dependencies = [
+    { name = "embreex" },
     { name = "networkx" },
     { name = "numpy" },
     { name = "srctools" },
+    { name = "trimesh" },
 ]
 
 [package.dev-dependencies]
@@ -177,9 +193,11 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "embreex", specifier = ">=4.4.0.post1" },
     { name = "networkx", specifier = ">=3.4" },
     { name = "numpy", specifier = ">=2.2" },
     { name = "srctools", specifier = ">=2.6" },
+    { name = "trimesh", specifier = ">=5.2.2" },
 ]
 
 [package.metadata.requires-dev]
@@ -325,6 +343,18 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/87/5c/8bc36f928bad04b0bb6456b637e10090c82e54b9f4a940f6ef871dc0629d/srctools-2.7.0-cp312-cp312-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:e67f80abbdb785870a1fd7f8d987f34c105f0c13567706bcfc8a6c06b49fea9c", size = 1129649, upload-time = "2026-05-02T00:15:20.256Z" },
     { url = "https://files.pythonhosted.org/packages/e3/ee/392b8c6ec408da61265f857a2a8d8a5b9eea3c8dd8fe898817d7f1d6390a/srctools-2.7.0-cp312-cp312-musllinux_1_2_x86_64.whl", hash = "sha256:0e79c296b8e49aa307c2f9501e3f7651158c6d872570c9f1155ad76b2e8d269a", size = 2163366, upload-time = "2026-05-02T00:15:22.01Z" },
     { url = "https://files.pythonhosted.org/packages/fa/04/cf131bd412973dc81aec8116c19b840334878243308528b0be4e89165b61/srctools-2.7.0-cp312-cp312-win_amd64.whl", hash = "sha256:8b3e856bcd8a2b7a0184f7a3c415377bde5ee8e336926f8752cd13768a3cffaf", size = 999143, upload-time = "2026-05-02T00:15:23.99Z" },
+]
+
+[[package]]
+name = "trimesh"
+version = "5.2.2"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "numpy" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/98/38/e6dfd38aec853a6699a1fd765c68d47fdacdb562761d80a5dd0cef85f6d1/trimesh-5.2.2.tar.gz", hash = "sha256:720b37ba1c72617c96fa1906cfd8beccd7abab808dbd63799d8600a0e95a891a", size = 894423, upload-time = "2026-11-22T02:23:11.48Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/65/6a/b762dba087a749a45db73b0dde30c00661f9181dbe3ca4cba1cab28fcdae/trimesh-5.2.2-py3-none-any.whl", hash = "sha256:579ab2cf8e4eef32d15b2915843f16dac87c8142530c833309c28c3e54dee7c9", size = 755355, upload-time = "2026-11-22T02:23:09.474Z" },
 ]
 
 [[package]]

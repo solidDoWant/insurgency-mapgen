@@ -1,0 +1,207 @@
+"""The world's collision geometry as a triangle mesh, and line-of-sight ray casts on it.
+
+Brushes come from srctools' BSP reader. Each brush is the intersection of the
+half-spaces behind its planes; its faces are found with numpy (every vertex is
+where three planes meet and lies behind all the others). Ray casts run on
+trimesh with its Embree back end.
+
+What goes into the mesh:
+
+- Brushes of the world model (world brushes and ``func_detail``, which the
+  compiler merges into the world), and of the brush entities in
+  ``SOLID_BRUSH_ENTITIES``. A ``func_brush`` whose ``Solidity`` is "never
+  solid" is left out. Every other brush entity is left out: triggers, spawn and
+  capture zones, doors, breakables and glass (``func_breakable_surf``).
+- Only brushes whose contents include one of ``BLOCKING_CONTENTS``: solid,
+  window, grate and opaque. Player and NPC clip, area portals and empty brushes
+  do not block sight and are left out.
+- Brush sides flagged as 2D or 3D sky are left out (the sky is not a wall), and
+  so are bevel planes, which the compiler adds for collision and which have no
+  area. Nodraw sides of a solid brush stay: the brush is still solid.
+
+Not in the mesh yet: displacements (srctools does not read their lumps) and
+static props (their bounds are in the model files, which the corpus does not
+hold). Rays pass through terrain displacements and props.
+"""
+
+from __future__ import annotations
+
+import itertools
+from collections.abc import Iterable, Iterator
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+import trimesh
+from numpy.typing import ArrayLike, NDArray
+from srctools.bsp import BSP, Brush
+from srctools.const import BSPContents, SurfFlags
+from srctools.math import Matrix, Vec
+
+BLOCKING_CONTENTS = BSPContents.SOLID | BSPContents.WINDOW | BSPContents.GRATE | BSPContents.OPAQUE
+SKIPPED_SIDE_FLAGS = SurfFlags.SKYBOX_2D | SurfFlags.SKYBOX_3D
+SOLID_BRUSH_ENTITIES = frozenset({"func_brush", "func_wall", "func_wall_toggle"})
+# func_brush's Solidity key: 0 toggles with the entity, 1 is never solid, 2 is always solid.
+_NEVER_SOLID = "1"
+
+# Distance (map units) within which a point counts as lying on a plane.
+_PLANE_EPSILON = 0.01
+# Rays start this far along the segment and stop this far short of its end, so
+# an end point that lies on a surface (a foot on the floor) does not block itself.
+_RAY_EPSILON = 0.01
+
+
+@dataclass(frozen=True)
+class BrushPlanes:
+    """A convex brush: the points x with ``normals @ x <= dists`` for every plane.
+
+    ``drawn`` marks the planes whose faces go into the mesh; the others (sky,
+    bevels) still bound the brush."""
+
+    normals: NDArray[np.float64]
+    dists: NDArray[np.float64]
+    drawn: NDArray[np.bool_]
+
+
+def brush_planes(brush: Brush, transform: Matrix | None = None, offset: Vec | None = None) -> BrushPlanes | None:
+    """The planes of a brush that blocks sight, or None when its contents don't.
+
+    ``transform`` and ``offset`` place a brush entity's brushes in the world
+    (rotation first, then translation)."""
+    if not brush.contents & BLOCKING_CONTENTS or not brush.sides:
+        return None
+    normals = np.array([tuple(side.plane.normal) for side in brush.sides], dtype=np.float64)
+    dists = np.array([side.plane.dist for side in brush.sides], dtype=np.float64)
+    drawn = np.array(
+        [not side.is_bevel_plane and not side.texinfo.flags & SKIPPED_SIDE_FLAGS for side in brush.sides],
+        dtype=np.bool_,
+    )
+    if transform is not None or offset is not None:
+        basis = [Vec(1, 0, 0), Vec(0, 1, 0), Vec(0, 0, 1)]
+        rotation = np.array(
+            [tuple(axis @ transform) if transform is not None else tuple(axis) for axis in basis], dtype=np.float64
+        ).T
+        shift = np.array(tuple(offset) if offset is not None else (0.0, 0.0, 0.0), dtype=np.float64)
+        normals = normals @ rotation.T
+        dists = dists + normals @ shift
+    return BrushPlanes(normals, dists, drawn)
+
+
+def collision_brushes(bsp: BSP) -> Iterator[BrushPlanes]:
+    """The brushes of a map that block sight, in the BSP's order (see the module docstring for the rules)."""
+    worldspawn = bsp.ents.by_class["worldspawn"]
+    world = next(iter(worldspawn), None)
+    placements: dict[int, tuple[Matrix | None, Vec | None]] = {}
+    for entity, model in bsp.bmodels.items():
+        classname = entity["classname"]
+        if entity is world:
+            placement: tuple[Matrix | None, Vec | None] = (None, None)
+        elif classname in SOLID_BRUSH_ENTITIES:
+            if classname == "func_brush" and entity["solidity", "0"].strip() == _NEVER_SOLID:
+                continue
+            angles = Matrix.from_angstr(entity["angles", "0 0 0"])
+            placement = (angles, Vec.from_str(entity["origin", "0 0 0"]))
+        else:
+            continue
+        for leaf in model.node.iter_leafs():
+            for brush in leaf.brushes:
+                placements.setdefault(id(brush), placement)
+    for brush in bsp.brushes:
+        found = placements.get(id(brush))
+        if found is None:
+            continue
+        planes = brush_planes(brush, *found)
+        if planes is not None:
+            yield planes
+
+
+def _brush_polygons(brush: BrushPlanes) -> list[NDArray[np.float64]]:
+    """The convex polygons bounding a brush, one per drawn plane with area,
+    each wound counter-clockwise seen from outside."""
+    count = len(brush.dists)
+    if count < 4:
+        return []
+    triples = np.array(list(itertools.combinations(range(count), 3)), dtype=np.intp)
+    matrices = brush.normals[triples]
+    solvable = np.abs(np.linalg.det(matrices)) > 1e-9
+    triples, matrices = triples[solvable], matrices[solvable]
+    if len(triples) == 0:
+        return []
+    points = np.linalg.solve(matrices, brush.dists[triples][..., None])[..., 0]
+    inside = np.all(points @ brush.normals.T <= brush.dists + _PLANE_EPSILON, axis=1)
+    points = points[inside]
+    polygons = []
+    for index in np.flatnonzero(brush.drawn):
+        normal = brush.normals[index]
+        on_plane = points[np.abs(points @ normal - brush.dists[index]) <= _PLANE_EPSILON]
+        if len(on_plane) < 3:
+            continue
+        on_plane = np.unique(np.round(on_plane, 3), axis=0)
+        if len(on_plane) < 3:
+            continue
+        centre = on_plane.mean(axis=0)
+        axis_u = on_plane[np.argmax(np.linalg.norm(on_plane - centre, axis=1))] - centre
+        axis_u /= np.linalg.norm(axis_u)
+        axis_v = np.cross(normal, axis_u)
+        offsets = on_plane - centre
+        order = np.lexsort((np.linalg.norm(offsets, axis=1), np.arctan2(offsets @ axis_v, offsets @ axis_u)))
+        polygons.append(on_plane[order])
+    return polygons
+
+
+def mesh_from_brushes(brushes: Iterable[BrushPlanes]) -> CollisionMesh:
+    """A collision mesh made of the faces of the given brushes, in their order."""
+    vertex_blocks: list[NDArray[np.float64]] = []
+    face_blocks: list[NDArray[np.int64]] = []
+    used = 0
+    for brush in brushes:
+        for polygon in _brush_polygons(brush):
+            size = len(polygon)
+            fan = np.arange(1, size - 1, dtype=np.int64)
+            face_blocks.append(np.stack([np.zeros_like(fan), fan, fan + 1], axis=1) + used)
+            vertex_blocks.append(polygon)
+            used += size
+    vertices = np.concatenate(vertex_blocks) if vertex_blocks else np.zeros((0, 3), dtype=np.float64)
+    faces = np.concatenate(face_blocks) if face_blocks else np.zeros((0, 3), dtype=np.int64)
+    return CollisionMesh(vertices, faces)
+
+
+def load_collision_mesh(bsp_path: Path) -> CollisionMesh:
+    """The collision mesh of a compiled map (see the module docstring for what it holds)."""
+    return mesh_from_brushes(collision_brushes(BSP(bsp_path)))
+
+
+class CollisionMesh:
+    """A triangle mesh of the world's sight-blocking geometry, with segment visibility tests."""
+
+    def __init__(self, vertices: ArrayLike, faces: ArrayLike) -> None:
+        self.vertices = np.asarray(vertices, dtype=np.float64).reshape(-1, 3)
+        self.faces = np.asarray(faces, dtype=np.int64).reshape(-1, 3)
+        self._mesh = trimesh.Trimesh(self.vertices, self.faces, process=False, validate=False)
+        self._intersector = trimesh.ray.ray_pyembree.RayMeshIntersector(self._mesh) if len(self.faces) else None
+
+    def visible(self, a: ArrayLike, b: ArrayLike) -> bool:
+        """Whether the segment from a to b crosses no part of the mesh."""
+        return bool(self.visible_many(np.stack([np.asarray(a, dtype=np.float64), np.asarray(b, dtype=np.float64)]))[0])
+
+    def visible_many(self, segments: ArrayLike) -> NDArray[np.bool_]:
+        """For an array of N segments (shape (N, 2, 3): start and end), whether each crosses no part of the mesh."""
+        pairs = np.asarray(segments, dtype=np.float64).reshape(-1, 2, 3)
+        starts, ends = pairs[:, 0], pairs[:, 1]
+        deltas = ends - starts
+        lengths = np.linalg.norm(deltas, axis=1)
+        result = np.ones(len(pairs), dtype=np.bool_)
+        cast = lengths > 2 * _RAY_EPSILON
+        if self._intersector is None or not cast.any():
+            return result
+        rays = np.flatnonzero(cast)
+        directions = deltas[rays] / lengths[rays, None]
+        origins = starts[rays] + directions * _RAY_EPSILON
+        _, hit_rays, locations = self._intersector.intersects_id(
+            origins, directions, multiple_hits=False, return_locations=True
+        )
+        if len(hit_rays):
+            distances = np.einsum("ij,ij->i", locations - origins[hit_rays], directions[hit_rays])
+            blocked = distances < lengths[rays[hit_rays]] - 2 * _RAY_EPSILON
+            result[rays[hit_rays[blocked]]] = False
+        return result
