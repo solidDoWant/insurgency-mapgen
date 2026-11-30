@@ -31,20 +31,22 @@ not-code:
 stages:
   # Stages run at the same time in one source tree, so each uv-using stage
   # gets its own virtualenv: with a shared .venv, one stage deleted it while
-  # another was installing into it.
+  # another was installing into it. The venvs live in /tmp and die with the
+  # pod, so they symlink to uv's cache instead of copying it (about 9 s each);
+  # flake.nix sets copy mode for the agents' VM, where it must stay.
   lint:
     # ruff, mypy --strict, shellcheck, image references, tracking IDs.
-    run: UV_PROJECT_ENVIRONMENT=/tmp/venv-lint make lint
+    run: UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-lint make lint
   unit:
     # pytest without the corpus tests.
-    run: UV_PROJECT_ENVIRONMENT=/tmp/venv-unit make test-py
+    run: UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-unit make test-py
   scripts:
     # The agent, CI and check scripts' tests; they don't use the mapgen venv.
     run: make test-scripts
   docs:
-    run: UV_PROJECT_ENVIRONMENT=/tmp/venv-docs make docs-check
+    run: UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-docs make docs-check
     # The style report is advisory.
-    run-pull-request: UV_PROJECT_ENVIRONMENT=/tmp/venv-docs make docs-check && { ./scripts/docs/style_report.sh origin/master || true; }
+    run-pull-request: UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-docs make docs-check && { ./scripts/docs/style_report.sh origin/master || true; }
     paths:
       - "**/*.md"
       - "scripts/docs/**"
