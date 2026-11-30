@@ -63,4 +63,4 @@ Each automated scenario lists its tests on its `Tests:` line, as pytest node IDs
 24. The full corpus run (all analyzers, all 13 maps, reports) finishes in under 30 minutes on the agents' VM.
    Tests:
 25. Every analyzer gives byte-identical JSON on two runs.
-   Tests: `tests/analyze/test_framework.py::test_analyzer_output_is_byte_identical_across_runs` `tests/corpus/test_analyzers_corpus.py::test_every_analyzer_gives_byte_identical_json_on_two_runs`
+   Tests: `tests/analyze/test_framework.py::test_analyzer_output_is_byte_identical_across_runs` `tests/analyze/test_framework.py::test_analyzer_with_analyzer_inputs_is_byte_identical_across_runs` `tests/corpus/test_analyzers_corpus.py::test_every_analyzer_gives_byte_identical_json_on_two_runs`

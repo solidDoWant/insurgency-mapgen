@@ -22,13 +22,17 @@ This page is made from the code by `scripts/docs/generate-reference.sh`. Do not 
 
 Each analyzer reads one map from the corpus and writes one JSON file, `<out>/<map>/<analyzer>.json`. Run it with `mapgen analyze <analyzer> <map> [--out DIR]`, or run every analyzer with `mapgen analyze all <map>`. The default for `--out` is `build/analyze`.
 
+An analyzer can use the results of other analyzers for the same map. The table below lists them as `<analyzer>` output. If the JSON of a used analyzer is in the output directory and is current, the analyzer reads it. Current means that the schema version, the map and the inputs are the same as a new run would record. If it is not current, the used analyzer runs first and writes its JSON there.
+
+`--nav PATH` gives every analyzer that reads the nav the file `PATH` instead of `<corpus>/<map>/<map>.nav`. This also applies to the analyzers that it uses. Analyzers that do not read the nav do not change. Use a different `--out` for a replacement nav, because the output for the corpus nav is replaced otherwise.
+
 The document has these keys, and no others:
 
 | Key | Value |
 | --- | --- |
 | `schema` | `name`: the analyzer name. `version`: an integer. The version goes up when the results change form or meaning. |
 | `map` | The corpus map name, for example `ministry_coop`. |
-| `inputs` | The corpus files that the analyzer read: `file` (the path in the corpus) and `sha256`. |
+| `inputs` | What the analyzer read. First the files: `file` (the path in the corpus, or only the file name of a `--nav` replacement) and `sha256`. Then the used analyzers, by name: `analyzer`, `version` (its schema version) and `sha256` (of its JSON file). |
 | `results` | The analyzer's results. |
 
 All coordinates are in Hammer units, in the world frame of the map's BSP.
@@ -90,7 +94,10 @@ def render(registry: Registry) -> str:
     """The metrics page for every analyzer in registry."""
     lines = [_HEADER.replace("{places}", str(FLOAT_PLACES))]
     for analyzer in registry:
-        reads = ", ".join(f"`{INPUT_FILES[kind]('<map>')}`" for kind in analyzer.inputs)
+        reads = ", ".join(
+            [f"`{INPUT_FILES[kind]('<map>')}`" for kind in analyzer.inputs]
+            + [f"`{used}` output" for used in analyzer.uses]
+        )
         lines.append(f"| `{analyzer.name}` | {analyzer.version} | {reads} | {analyzer.description} |\n")
     return "".join(lines) + _travel_section()
 
