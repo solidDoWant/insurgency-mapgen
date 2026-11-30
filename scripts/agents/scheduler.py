@@ -143,7 +143,7 @@ DEFAULT_CONFIG = {
         "interval_s": 1800,
         "idle_min_interval_s": 600,
         "idle_max_interval_s": 7200,
-        "resume_max_context_tokens": 80000,
+        "resume_max_context_tokens": 120000,
         # The planner runs in its own slot, outside `slots` (see planner.md).
         "reserved_slot": True,
     },
