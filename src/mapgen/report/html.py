@@ -14,7 +14,7 @@ from typing import Final
 
 from jinja2 import Environment, FileSystemLoader, StrictUndefined, select_autoescape
 
-from mapgen.analyze.ranges import STAGE_LABEL, map_metrics, percentile, stage_metrics
+from mapgen.analyze.ranges import STAGE_LABEL, map_metrics, percentile, stage_metrics, stage_problems
 
 REPORT_FILE: Final = "report.html"
 INDEX_FILE: Final = "index.html"
@@ -106,6 +106,7 @@ def render_report(
         map_rows=map_rows,
         stage_rows=stage_rows,
         images=images,
+        problems=[{"stage": label, "text": text} for label, text in stage_problems(documents)],
         corpus_size=len(ranges["maps"]),  # type: ignore[arg-type]
         stage_label=STAGE_LABEL,
         index_file=INDEX_FILE,

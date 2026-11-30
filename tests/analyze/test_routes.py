@@ -10,7 +10,7 @@ import networkx as nx
 import pytest
 
 from mapgen.analyze import registered, write
-from mapgen.analyze.routes import shortest_route
+from mapgen.analyze.routes import route_stages, shortest_route
 
 FIXTURES = Path(__file__).parents[1] / "fixtures"
 SPRINT = 220.0
@@ -23,7 +23,7 @@ def test_fixture_routes_match_hand_measured_lengths(tmp_path: Path) -> None:
     # Stage 1: B (0, 0) -> doorway (262.5, 0) -> C (512.5, 0).
     target = write(registered()["routes"], FIXTURES, "fixture_checkpoint", tmp_path)
     document = json.loads(target.read_bytes())
-    assert document["schema"] == {"name": "routes", "version": 1}
+    assert document["schema"] == {"name": "routes", "version": 2}
     first, second = document["results"]["stages"]
     to_door = math.hypot(237.5, 25) + 12.5
     from_door = 12.5 + math.hypot(250, 25)
@@ -72,3 +72,37 @@ def test_unreachable_or_empty_gives_no_route() -> None:
     assert shortest_route(_graph(), [5], [1]) is None
     assert shortest_route(_graph(), [], [1]) is None
     assert shortest_route(_graph(), [1], []) is None
+
+
+def _stage(index: int, attacker_areas: list[int]) -> dict[str, object]:
+    return {
+        "stage": index,
+        "objective": {"nav_areas": [5]},
+        "attacker_spawn": {"name": f"spawnzone_{index}", "nav_areas": attacker_areas},
+        "defender_spawn": {"name": "defend", "nav_areas": [5]},
+    }
+
+
+def test_spawn_that_cannot_reach_the_objective_is_a_problem_with_a_null_route() -> None:
+    blocked, open_ = route_stages(_graph(), [_stage(0, [1, 2]), _stage(1, [5])])
+    assert blocked["attacker"] is not None
+    assert blocked["problems"] == []
+    # Nothing leads out of area 5, so a spawn in area 3 can walk to it but area 5 cannot walk to area 1.
+    stage = _stage(2, [5])
+    stage["objective"] = {"nav_areas": [1]}
+    unreachable = route_stages(_graph(), [stage])[0]
+    assert unreachable["attacker"] is None
+    assert unreachable["defender"] is None
+    assert unreachable["defender_lead"] is None
+    assert unreachable["problems"] == [
+        "attacker spawn spawnzone_2 cannot reach the objective on the nav",
+        "defender spawn defend cannot reach the objective on the nav",
+    ]
+    assert open_["problems"] == []
+
+
+def test_stage_without_objective_or_spawn_has_no_problem() -> None:
+    stage = _stage(0, [1])
+    stage["objective"] = None
+    stage["defender_spawn"] = None
+    assert route_stages(_graph(), [stage])[0]["problems"] == []

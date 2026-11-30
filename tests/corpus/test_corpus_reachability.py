@@ -1,5 +1,6 @@
-"""Every spawn zone can walk to its stage's objective on the shipped nav meshes."""
+"""Every spawn zone reaches its stage objective on the shipped nav, except the gaps the operator confirmed."""
 
+import json
 from pathlib import Path
 
 import pytest
@@ -12,8 +13,11 @@ from mapgen.model.objectives import build_objective_graph
 
 pytestmark = pytest.mark.corpus
 
+EXPECTED = json.loads((Path(__file__).parent / "expected.json").read_text())["unreachable_spawns"]
+
 
 def unreachable_in_map(corpus_dir: Path, name: str) -> list[str]:
+    """One line per stage and side whose spawn cannot reach the objective."""
     folder = corpus_dir / name
     script = read_map_script(folder / f"{name}.txt", name)
     entities = merge_script_entities(read_bsp_entities(folder / f"{name}.bsp", name), script)
@@ -36,6 +40,18 @@ def unreachable_in_map(corpus_dir: Path, name: str) -> list[str]:
     return found
 
 
-def test_every_spawn_zone_reaches_its_stage_objective(corpus_dir: Path, corpus_maps: list[str]) -> None:
-    found = [line for name in corpus_maps for line in unreachable_in_map(corpus_dir, name)]
-    assert not found, "\n".join(found)
+def expected_lines(name: str) -> list[str]:
+    return [
+        f"{name} stage {row['stage']}: {row['role']} spawn {row['zone']} cannot reach the objective"
+        for row in EXPECTED.get(name, [])
+    ]
+
+
+def test_every_spawn_zone_reaches_its_stage_objective_except_the_confirmed_gaps(
+    corpus_dir: Path, corpus_maps: list[str]
+) -> None:
+    found = sorted(line for name in corpus_maps for line in unreachable_in_map(corpus_dir, name))
+    expected = sorted(line for name in corpus_maps for line in expected_lines(name))
+    assert found == expected, (
+        f"unexpected: {sorted(set(found) - set(expected))}; missing: {sorted(set(expected) - set(found))}"
+    )

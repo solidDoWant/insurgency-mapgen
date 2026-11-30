@@ -41,25 +41,24 @@ def shortest_route(graph: nx.DiGraph[int], sources: Sequence[int], targets: Sequ
     }
 
 
-@register(
-    "routes",
-    version=1,
-    description="Per stage, the shortest walk from each team's spawn to the objective: length, travel time, path.",
-    inputs=["nav"],
-    uses=["objectives"],
-)
-def routes(files: MapFiles) -> Mapping[str, object]:
-    graph = build_nav_graph(load_nav(files.path("nav")))
-    stages = files.output("objectives")["stages"]
-    assert isinstance(stages, list)
+def route_stages(graph: nx.DiGraph[int], stages: Sequence[Mapping[str, object]]) -> list[dict[str, object]]:
+    """The routes of every stage, and in `problems` the sides whose spawn cannot reach the objective.
+
+    A route is None when the spawn has no way to the objective on the nav; the problem
+    names the side and the spawn zone. A stage without an objective or a spawn zone has no
+    problem: there is nothing to reach."""
     out = []
     for stage in stages:
         objective = stage["objective"]
-        targets = objective["nav_areas"] if objective else []
+        targets = objective["nav_areas"] if objective else []  # type: ignore[index]
         entry: dict[str, object] = {"stage": stage["stage"]}
+        problems: list[str] = []
         for team in ("attacker", "defender"):
             zone = stage[f"{team}_spawn"]
-            entry[team] = shortest_route(graph, zone["nav_areas"] if zone else [], targets)
+            route = shortest_route(graph, zone["nav_areas"] if zone else [], targets)  # type: ignore[index]
+            entry[team] = route
+            if route is None and zone and targets:
+                problems.append(f"{team} spawn {zone['name']} cannot reach the objective on the nav")  # type: ignore[index]
         attacker, defender = entry["attacker"], entry["defender"]
         assert attacker is None or isinstance(attacker, dict)
         assert defender is None or isinstance(defender, dict)
@@ -69,5 +68,23 @@ def routes(files: MapFiles) -> Mapping[str, object]:
             if attacker is None or defender is None
             else float(attacker["travel_time"]) - float(defender["travel_time"])
         )
+        entry["problems"] = problems
         out.append(entry)
-    return {"stages": out}
+    return out
+
+
+@register(
+    "routes",
+    version=2,
+    description=(
+        "Per stage, the shortest walk from each team's spawn to the objective: length, travel time, path. "
+        "`problems` lists each spawn that cannot reach the objective on the nav, and its route is null."
+    ),
+    inputs=["nav"],
+    uses=["objectives"],
+)
+def routes(files: MapFiles) -> Mapping[str, object]:
+    graph = build_nav_graph(load_nav(files.path("nav")))
+    stages = files.output("objectives")["stages"]
+    assert isinstance(stages, list)
+    return {"stages": route_stages(graph, stages)}
