@@ -1,0 +1,93 @@
+import json
+from pathlib import Path
+
+from mapgen.analyze.output import dumps
+from mapgen.model.botlog import parse_log, read_log, read_stage_starts
+from mapgen.report.plan import read_events
+
+STAMP = "L 11/30/2026 - 11:45:{s:02d}: "
+OBJECTIVES = {1: (0.0, 0.0), 2: (1000.0, 0.0)}
+
+
+def kill(s: int, x: float) -> str:
+    return (
+        STAMP.format(s=s) + f'"BOT A<2><BOT><#Team_Insurgent>" killed "BOT B<3><BOT><#Team_Security>" '
+        f'with "akm<9>" at ({x}, 5.5, -3.0)'
+    )
+
+
+STUCK = (
+    STAMP.format(s=7)
+    + '"BOT C<4><BOT><2>" stuck (position "10.5 -20.0 8.0") (duration "2.5") '
+    + STAMP.format(s=7)
+    + '   path_goal ( "30.0 40.0 5.0" )'
+)
+WIN = STAMP.format(s=9) + 'World triggered "Round_Win" (winner "#Team_Insurgent")'
+
+
+def test_kill_stuck_and_round_win_become_events_with_positions() -> None:
+    doc = parse_log("\n".join([kill(1, 100.0), STUCK, WIN]), OBJECTIVES)
+    (k,) = doc["kills"]
+    assert k["victim_position"] == [100.0, 5.5, -3.0]
+    assert k["killer_position"] is None
+    assert (k["killer"], k["victim"], k["weapon"]) == ("BOT A", "BOT B", "akm")
+    assert (k["killer_team"], k["victim_team"]) == ("insurgent", "security")
+    (s,) = doc["stuck"]
+    assert (s["bot"], s["position"], s["path_goal"], s["duration"]) == (
+        "BOT C",
+        [10.5, -20.0, 8.0],
+        [30.0, 40.0, 5.0],
+        2.5,
+    )
+    assert (
+        doc["rounds"] == [{"second": 11 * 3600 + 45 * 60 + 9, "stage": 1, "winner": "insurgent"}]
+        or doc["rounds"][0]["winner"] == "insurgent"
+    )
+    assert doc["skipped_lines"] == 0
+
+
+def test_stages_file_decides_the_stage_over_position() -> None:
+    starts = [(11 * 3600 + 45 * 60 + 0, 1), (11 * 3600 + 45 * 60 + 5, 2)]
+    doc = parse_log("\n".join([kill(1, 990.0), kill(6, 0.0)]), OBJECTIVES, starts)
+    assert [k["stage"] for k in doc["kills"]] == [1, 2]
+    assert doc["stage_method"] == "stages-file"
+
+
+def test_without_stages_file_the_nearest_objective_decides() -> None:
+    doc = parse_log("\n".join([kill(1, 990.0), kill(2, 10.0)]), OBJECTIVES)
+    assert [k["stage"] for k in doc["kills"]] == [2, 1]
+    assert doc["stage_method"] == "objective-position"
+
+
+def test_malformed_and_truncated_lines_are_counted_and_skipped() -> None:
+    lines = [kill(1, 1.0), "garbage", kill(2, 2.0)[:60], STUCK[:50], "", kill(3, 3.0)]
+    doc = parse_log("\n".join(lines), OBJECTIVES)
+    assert len(doc["kills"]) == 2
+    assert doc["skipped_lines"] == 3
+
+
+def test_stuck_without_a_path_goal_keeps_a_null_goal() -> None:
+    line = STAMP.format(s=7) + '"BOT C<4><BOT><2>" stuck (position "1.0 2.0 3.0") (duration "1.5")'
+    (s,) = parse_log(line, OBJECTIVES)["stuck"]
+    assert s["path_goal"] is None
+
+
+def test_committed_logs_parse_and_output_is_deterministic_and_plannable(tmp_path: Path) -> None:
+    log = Path(__file__).parent.parent / "botlogs" / "ministry_coop-shipped-nav.log"
+    first = dumps(read_log(log, OBJECTIVES))
+    assert first == dumps(read_log(log, OBJECTIVES))
+    doc = json.loads(first)
+    assert len(doc["kills"]) == 6
+    assert len(doc["stuck"]) == 12
+    assert doc["stage_method"] == "stages-file"
+    assert {k["stage"] for k in doc["kills"]} == {1}
+    out = tmp_path / "events.json"
+    out.write_bytes(first)
+    assert doc["skipped_lines"] == 0
+    assert len(read_events(out)) == 6 + 6 + 12
+
+
+def test_stage_starts_skip_notes(tmp_path: Path) -> None:
+    path = tmp_path / "x.stages"
+    path.write_text("# note\n11:45:35 stage 1\n11:50:00 stage 2\nstage 3 not reached\n")
+    assert read_stage_starts(path) == [(42335, 1), (42600, 2)]

@@ -17,6 +17,7 @@ from mapgen.corpus import CORPUS_ENV, DEFAULT_CORPUS, default_corpus_dir
 from mapgen.corpus.importer import CorpusImportError, import_corpus
 from mapgen.corpus.manifest import ManifestError, read_manifest, verify
 from mapgen.corpus.run import format_timings, run_corpus
+from mapgen.model.botlog import BotLogError, read_log
 from mapgen.model.nav import NavFormatError, load_nav
 from mapgen.report.html import INDEX_FILE, REPORT_FILE, render_index, render_report
 from mapgen.report.plan import PlanError, read_events, render_plan, write_plans
@@ -25,6 +26,7 @@ from mapgen.report.plan import PlanError, read_events, render_plan, write_plans
 USAGE_ERROR = 2
 DEFAULT_ANALYZE_OUT = Path("build/analyze")
 DEFAULT_PLAN_OUT = Path("build/plan")
+DEFAULT_BOTLOG_OUT = Path("build/botlog/events.json")
 DEFAULT_METRICS_OUT = Path("build/corpus/metrics.json")
 DEFAULT_REPORT_OUT = Path("build/report")
 DEFAULT_RUN_OUT = Path("build/corpus-run")
@@ -134,6 +136,38 @@ def _plan(arguments: argparse.Namespace, registry: Registry) -> int:
     return 0
 
 
+def _botlog(arguments: argparse.Namespace, registry: Registry) -> int:
+    corpus: Path = arguments.corpus if arguments.corpus is not None else default_corpus_dir()
+    try:
+        known = sorted({item.map_name for item in read_manifest(corpus)})
+    except ManifestError as error:
+        print(f"mapgen: {error}", file=sys.stderr)
+        return 1
+    if arguments.map not in known:
+        print(f"mapgen: {corpus} has no map {arguments.map!r}. Known maps:", file=sys.stderr)
+        for name in known:
+            print(f"  {name}", file=sys.stderr)
+        return USAGE_ERROR
+    try:
+        document = run_analyzer(registry["objectives"], corpus, arguments.map, nav=arguments.nav, registry=registry)
+        results = document["results"]
+        assert isinstance(results, dict)
+        objectives = {
+            entry["stage"]: (entry["objective"]["position"][0], entry["objective"]["position"][1])
+            for entry in results["stages"]
+            if entry["objective"] is not None
+        }
+        events = read_log(arguments.log, objectives)
+        events["map"] = arguments.map
+        arguments.out.parent.mkdir(parents=True, exist_ok=True)
+        arguments.out.write_bytes(dumps(events))
+    except (AnalyzeError, BotLogError, OSError) as error:
+        print(f"mapgen: {error}", file=sys.stderr)
+        return 1
+    print(arguments.out)
+    return 0
+
+
 def _descriptions(registry: Registry) -> dict[str, str]:
     return {analyzer.name: analyzer.description for analyzer in registry}
 
@@ -218,6 +252,30 @@ def _add_run_parser(corpus_commands: "argparse._SubParsersAction[argparse.Argume
     )
     run_parser.add_argument("--maps", nargs="+", metavar="MAP", help="run only these maps (default: all)")
     run_parser.set_defaults(handler=_corpus_run)
+
+
+def _add_botlog_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParser]", analyzers: Registry) -> None:
+    botlog = commands.add_parser(
+        "botlog",
+        help="turn a dedicated-server bot log into events in map coordinates",
+        description=(
+            "Read a server log and write kills, deaths, stuck events and round results as JSON, each with the "
+            "stage it happened in. Stages come from <log>.stages when it exists (one 'HH:MM:SS stage N' line "
+            "per stage start); otherwise each event goes to the stage with the nearest objective. The kill line "
+            "has only the victim's position, so killer_position is null. Lines that do not parse are counted "
+            "in skipped_lines. The file works with `mapgen plan --events`."
+        ),
+    )
+    botlog.add_argument("log", type=Path, help="the server log")
+    botlog.add_argument("map", help="the corpus map the log was played on, for example ministry_coop")
+    botlog.add_argument(
+        "--out", type=Path, default=DEFAULT_BOTLOG_OUT, help=f"output file (default: {DEFAULT_BOTLOG_OUT})"
+    )
+    botlog.add_argument(
+        "--corpus", type=Path, help=f"the corpus directory (default: ${CORPUS_ENV}, else {DEFAULT_CORPUS})"
+    )
+    botlog.add_argument("--nav", type=Path, help="a nav file to read instead of the corpus map's nav")
+    botlog.set_defaults(handler=lambda arguments: _botlog(arguments, analyzers))
 
 
 def build_parser(registry: Registry | None = None) -> argparse.ArgumentParser:
@@ -325,6 +383,8 @@ def build_parser(registry: Registry | None = None) -> argparse.ArgumentParser:
     plan.add_argument("--nav", type=Path, help="a nav file to read instead of the corpus map's nav")
     plan.add_argument("--events", type=Path, help="a bot-log JSON file: its kill, death and stuck points are drawn")
     plan.set_defaults(handler=lambda arguments: _plan(arguments, analyzers))
+
+    _add_botlog_parser(commands, analyzers)
 
     report = commands.add_parser(
         "report",
