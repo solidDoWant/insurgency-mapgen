@@ -80,7 +80,7 @@ def test_committed_logs_parse_and_output_is_deterministic_and_plannable(tmp_path
     assert len(doc["kills"]) == 6
     assert len(doc["stuck"]) == 12
     assert doc["stage_method"] == "stages-file"
-    assert {k["stage"] for k in doc["kills"]} == {1}
+    assert {k["stage"] for k in doc["kills"]} == {0}
     out = tmp_path / "events.json"
     out.write_bytes(first)
     assert doc["skipped_lines"] == 0
