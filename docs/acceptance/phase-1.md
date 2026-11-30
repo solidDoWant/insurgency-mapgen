@@ -28,9 +28,9 @@ Each automated scenario lists its tests on its `Tests:` line, as pytest node IDs
 8. Routes: walking distance and estimated travel time from the attacker spawn to each objective, per stage.
    Tests: `tests/analyze/test_routes.py::test_fixture_routes_match_hand_measured_lengths` `tests/analyze/test_routes.py::test_route_starts_at_the_nearest_source_and_ends_at_the_nearest_target` `tests/analyze/test_routes.py::test_route_is_by_distance_and_reports_the_time_along_that_path`
 9. Routes: the number of distinct approaches to each objective (paths that share no chokepoint), with each approach's path.
-   Tests:
+   Tests: `tests/analyze/test_approaches.py::test_one_corridor_gives_one_approach_and_the_corridor_as_chokepoint` `tests/analyze/test_approaches.py::test_two_doorways_give_two_approaches_and_no_cut_region` `tests/analyze/test_approaches.py::test_paths_that_share_a_region_are_one_approach` `tests/analyze/test_approaches.py::test_checkpoint_fixture_document_is_stable_and_has_the_second_stage_start_at_the_first_objective`
 10. Routes: chokepoints between consecutive objectives, ranked, with their positions.
-   Tests:
+   Tests: `tests/analyze/test_approaches.py::test_a_share_below_half_is_not_a_chokepoint` `tests/analyze/test_approaches.py::test_only_shortest_walks_count_toward_the_share` `tests/analyze/test_approaches.py::test_one_corridor_gives_one_approach_and_the_corridor_as_chokepoint`
 11. Sightlines: distribution of sightline lengths from sampled standing eye positions, ray-cast against the world's collision geometry.
    Tests:
 12. Sightlines: long open lanes (sightlines above a threshold that cross an approach) listed with endpoints.

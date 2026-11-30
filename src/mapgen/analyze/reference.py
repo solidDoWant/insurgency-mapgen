@@ -7,10 +7,10 @@ does, and `make docs-check` fails when the committed page differs.
 import sys
 from pathlib import Path
 
-from mapgen.analyze import INPUT_FILES, Registry, registered
+from mapgen.analyze import INPUT_FILES, Registry, approaches, registered
 from mapgen.analyze import objective_profile as profile
 from mapgen.analyze.output import FLOAT_PLACES
-from mapgen.model import navgraph, objectives
+from mapgen.model import navgraph, objectives, regions
 
 _HEADER = """\
 # Metric definitions
@@ -139,6 +139,29 @@ def _profile_section() -> str:
     )
 
 
+def _approaches_section() -> str:
+    return (
+        "\n## Approaches and chokepoints\n\n"
+        "The `approaches` analyzer first merges nav areas into regions (`mapgen.model.regions`). Two areas merge "
+        "when they connect both ways and their shared border is wider than "
+        f"{regions.MERGE_WIDTH:g} units. Open ground becomes one region. Doors, alleys and gaps stay as borders "
+        "between regions. A region has the id of its smallest nav area.\n\n"
+        "Stage 0 starts at the attacker spawn zone. Stage n starts at the objective of stage n-1 and at the "
+        "attacker spawn zone of stage n. The goal is the objective of the stage.\n\n"
+        "An approach is a path of regions from a start region to a goal region. A set of approaches is distinct "
+        "when its paths share no region between their ends. `approach_count` is the largest such set (the most "
+        "vertex-disjoint paths, found with a maximum flow). It also equals the fewest regions whose removal cuts "
+        "the start from the goal. `approaches` lists one such set, each with its `regions`, `polyline` (region "
+        "positions) and `length`.\n\n"
+        "A chokepoint is a region or a connection between two regions that lies on at least "
+        f"{approaches.CHOKE_SHARE:.0%} of the shortest walks from the start to the goal (by walking distance, "
+        "ties kept). `share` is that fraction. `cut` is true when removing it leaves no path at all. Start and "
+        "goal regions are not listed. The list is ordered by `share` (highest first), then by walking distance "
+        "to the goal (nearest first), then by region ids. Both thresholds are in the JSON as `merge_width` and "
+        "`choke_share`.\n"
+    )
+
+
 def render(registry: Registry) -> str:
     """The metrics page for every analyzer in registry."""
     lines = [_HEADER.replace("{places}", str(FLOAT_PLACES))]
@@ -148,7 +171,7 @@ def render(registry: Registry) -> str:
             + [f"`{used}` output" for used in analyzer.uses]
         )
         lines.append(f"| `{analyzer.name}` | {analyzer.version} | {reads} | {analyzer.description} |\n")
-    return "".join(lines) + _travel_section() + _objectives_section() + _profile_section()
+    return "".join(lines) + _travel_section() + _objectives_section() + _profile_section() + _approaches_section()
 
 
 def main(argv: list[str]) -> int:
