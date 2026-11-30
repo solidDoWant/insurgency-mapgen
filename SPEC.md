@@ -18,7 +18,7 @@ Reviewers and workers enforce these.
 
 ## Environment
 
-- **Agents** work in a Coder VM with no cluster and no game access. The official corpus is on the VM's disk at `/srv/corpus`, copied there by the operator.
+- **Agents** work in a Coder VM with no cluster and no game access. The official corpus is on the VM's persistent disk at `/workspace/corpus` (read-only; `MAPGEN_CORPUS` overrides the path), copied there by the operator.
 - **The operator** (the owner's top-level Claude session) handles everything that needs the cluster, the game or the Steam account. That covers:
   - compiling maps with the `compile` image (Insurgency's vbsp, vvis and vrad under Wine);
   - running the dedicated server (nav generation, bot rounds and their logs);
@@ -31,23 +31,23 @@ Reviewers and workers enforce these.
 
 ## Corpus
 
-`/srv/corpus/<map>/` for each official checkpoint map: buhriz, contact, district, drycanal, embassy, heights, market, ministry, revolt, siege, sinjar, tell and verticality (all `_coop`). Each directory holds:
+`/workspace/corpus/<map>/` for each official checkpoint map: buhriz, contact, district, drycanal, embassy, heights, market, ministry, revolt, siege, sinjar, tell and verticality (all `_coop`). Each directory holds:
 
 | File | Source |
 | --- | --- |
 | `<map>.bsp` | `insurgency/maps/` |
-| `<map>.nav` | `insurgency/maps/` (the shipped, hand-tuned nav mesh) |
+| `<map>.nav` | `insurgency/maps/` (the shipped, hand-tuned nav mesh). contact_coop and verticality_coop ship none; the operator generates theirs on the dedicated server, and the manifest marks them as generated |
 | `<map>.txt` | the map script, from `maps/` inside `insurgency_misc_000.vpk` |
 | `overview.txt` | `resource/overviews/<map>.txt` from the same VPK, if present |
 
-Plus `/srv/corpus/MANIFEST.json`, which lists every file with its size and sha256 and the game build it came from. `mapgen corpus import` builds this directory from a game install, so the operator can rebuild it after a game update. Agents never write to `/srv/corpus`.
+Plus `MANIFEST.json`, which lists every file with its size and sha256 and the game build it came from. `mapgen corpus import` builds this directory from a game install, so the operator can rebuild it after a game update. Agents never write to the corpus.
 
 ## Architecture (Phase 1)
 
 One Python package, `mapgen`, with a CLI of the same name. Every command reads files and writes JSON (and, where useful, images), with no shared state:
 
 ```
-corpus import ─▶ /srv/corpus
+corpus import ─▶ corpus dir
                      │
           ┌──────────┴──────────┐
           ▼                     ▼
@@ -78,7 +78,7 @@ corpus import ─▶ /srv/corpus
 
 - **Unit and property tests** (pytest, hypothesis) on synthetic data: nav graphs and geometry built in code, small map scripts written in tests.
 - **Fixture maps:** a handful of tiny maps this project writes as VMFs (a box, two rooms and a corridor, a checkpoint with two stages, a ladder, a displacement). The operator compiles them with the `compile` image and adds the BSPs and generated navs to `tests/fixtures/`. These are the project's own content, so they can be committed. Tests on them run in CI.
-- **Corpus tests** (`make corpus-check`) run every analyzer on `/srv/corpus` and compare against `tests/corpus/expected.json`: facts about the official maps, each confirmed by the operator in game or from the shipped files. They run on the VM, not in CI, because CI has no game files. A worker runs only the maps its change touches; the full run is a phase-end check.
+- **Corpus tests** (`make corpus-check`) run every analyzer on the corpus and compare against `tests/corpus/expected.json`: facts about the official maps, each confirmed by the operator in game or from the shipped files. They run on the VM, not in CI, because CI has no game files. A worker runs only the maps its change touches; the full run is a phase-end check.
 - **In-game checks** are done by the operator at phase end, as listed in the acceptance checklist.
 
 ## Won't do in Phase 1
@@ -137,7 +137,7 @@ Owner-approved and frozen. Agents never add to it. Each scenario lists its tests
 
 **Corpus and models**
 
-1. `mapgen corpus import <game dir> <out>` builds the corpus for all 13 maps with a manifest, and a second run on the same install produces identical output.
+1. `mapgen corpus import <game dir> <out>` builds the corpus for all 13 maps with a manifest (same layout as the operator's), and a second run on the same install produces identical output.
 2. For each corpus map, the map-script reader returns the attacking team, the ordered objective list and the spawn zone per stage exactly as written in the script.
 3. For each corpus map, the BSP reader lists every spawn zone (with its team and enabled state), spawn point, control point, capture zone and cache, with positions and bounds.
 4. Script-placed entities (ministry_coop's caches) appear in the map model with the script's positions, marked as script-placed.
