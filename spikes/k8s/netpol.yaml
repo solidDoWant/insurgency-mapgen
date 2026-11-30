@@ -8,7 +8,12 @@ metadata:
   namespace: mapgen-spike
 specs:
   - description: steam and in-namespace traffic
-    endpointSelector: {}
+    # Pods labelled no-steam get no policy at all, so the cluster's default deny cuts them off
+    # (DNS still works). Used to test server behaviour without a Steam connection.
+    endpointSelector:
+      matchExpressions:
+        - key: mapgen.home.arpa/no-steam
+          operator: DoesNotExist
     egress:
       - toEndpoints:
           - matchLabels:

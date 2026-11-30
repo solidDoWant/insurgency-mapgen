@@ -34,7 +34,7 @@ spec:
         - |
           set -u
           : > /run/console/commands
-          exec ./srcds_linux -game insurgency -console -norestart -nohltv \
+          exec stdbuf -oL -eL ./srcds_linux -game insurgency -console -norestart -nohltv \
             -port 27015 -maxplayers 32 +sv_lan 1 +sv_hibernate_when_empty 0 ${EXTRA_ARGS} \
             +map "${MAP} ${MODE}" < <(tail -n +1 -F /run/console/commands)
       resources:
