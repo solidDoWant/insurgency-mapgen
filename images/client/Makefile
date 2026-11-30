@@ -1,4 +1,4 @@
 IMAGE_NAME = client
 # Bump on any change to this directory: the tag is how the cluster picks up a new build.
-IMAGE_REVISION ?= 1
+IMAGE_REVISION ?= 2
 include ../image.mk

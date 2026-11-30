@@ -19,7 +19,7 @@ if [ "$mode" = gpu ]; then
 fi
 cmd=$(printf '%q ' "${wrap[@]}" ./insurgency_linux -game insurgency -windowed -noborder \
   -w 1280 -h 720 -novid -condebug -console +sv_lan 1 +map "$map checkpoint" "$@")
-runuser -u player -- env HOME=/home/player DISPLAY=:99 LC_ALL=en_US.UTF-8 \
+runuser -u player -- env HOME=/home/player DISPLAY=:99 LC_ALL=en_US.UTF-8 VGL_VERBOSE=1 \
   LD_LIBRARY_PATH=bin:. bash -c "cd $game && nohup $cmd > /tmp/game.log 2>&1 &"
 
 # The game shows a "SetLocale failed" dialog at startup; its OK button sits 101 px below the

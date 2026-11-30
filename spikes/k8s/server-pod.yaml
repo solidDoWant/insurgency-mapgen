@@ -63,4 +63,5 @@ spec:
               requests:
                 storage: 20Gi
     - name: console
-      emptyDir: {}
+      emptyDir:
+        sizeLimit: 16Mi

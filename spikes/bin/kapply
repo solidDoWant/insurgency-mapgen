@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# kubectl apply for manifests that name the private Harbor as ${HARBOR_HOST}. Reads the host
+# from the harbor-pull Secret (spikes/k8s/harbor-pull-robot.yaml), so the cluster's domain stays
+# out of the repository.
+# Usage: kapply FILE...
+set -euo pipefail
+ns=mapgen-spike
+HARBOR_HOST=$(kubectl -n "$ns" get secret harbor-pull -o jsonpath='{.data.\.dockerconfigjson}' |
+  base64 -d | python3 -c 'import json, sys; print(next(iter(json.load(sys.stdin)["auths"])))')
+export HARBOR_HOST
+for f in "$@"; do
+  envsubst '${HARBOR_HOST}' < "$f" | kubectl apply -f -
+done

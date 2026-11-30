@@ -1,0 +1,21 @@
+---
+# Pulls the project's private images (images/, built by CI into the insurgency-mapgen Harbor
+# project). harbor-operator creates the robot and writes its credentials to the harbor-pull
+# Secret; pods reference it with imagePullSecrets. Needs mapgen-spike in the CI project's
+# harbor.allowedNamespaces (infra-mk3 cluster/gitops/ci/tekton/projects/insurgency-mapgen.yaml).
+apiVersion: harbor.soliddowant.dev/v1alpha1
+kind: HarborProjectRobot
+metadata:
+  name: insurgency-mapgen-pull
+  namespace: mapgen-spike
+spec:
+  projectRef:
+    namespace: ci-insurgency-mapgen
+    name: insurgency-mapgen
+  description: Pulls insurgency-mapgen images for the throwaway mapgen-spike namespace
+  permissions:
+    - resource: repository
+      action: pull
+  secret:
+    dockerConfigJSON:
+      name: harbor-pull

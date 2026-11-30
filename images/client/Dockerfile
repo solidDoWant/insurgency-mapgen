@@ -53,7 +53,11 @@ locale-gen
 # holding Steam's install and saved login.
 useradd --uid 1001 --no-create-home --home-dir /home/player --shell /bin/bash player
 apt-get clean
-rm -rf /var/lib/apt/lists/* /tmp/*.deb
+# Keep the package lists of Valve's repository: Steam's launcher runs steamdeps at every start,
+# which opens an interactive "packages cache seems to be out of date" prompt (and Steam waits on
+# it) unless `apt-cache policy` lists repo.steampowered.com.
+find /var/lib/apt/lists -type f ! -name '*steampowered*' ! -name lock -delete
+rm -f /tmp/*.deb
 EOT
 
 ENV LANG=en_US.UTF-8 \

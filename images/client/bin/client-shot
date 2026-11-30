@@ -5,9 +5,12 @@
 # Usage: client-shot X Y Z PITCH YAW   (writes insurgency/screenshots/<map>NNNN.jpg)
 set -euo pipefail
 x=$1 y=$2 z=$3 pitch=$4 yaw=$5
-client-cmd "sv_cheats 1" "god" "notarget" "cl_drawhud 0" "r_drawviewmodel 0" \
-  "con_drawnotify 0" "jpeg_quality 95" "bind F11 jpeg" \
-  "noclip 1" "setpos $x $y $z" "setang $pitch $yaw 0"
+# Cheat commands sent on the same line as `sv_cheats 1` run before the change reaches the
+# client and are refused, so turn cheats on (and hide notify text) first.
+client-cmd "con_drawnotify 0" "sv_cheats 1"
+sleep 1
+client-cmd "god" "notarget" "cl_drawhud 0" "r_drawviewmodel 0" "mat_postprocess_enable 0" "jpeg_quality 95" \
+  "bind F11 jpeg" "noclip 1" "setpos $x $y $z" "setang $pitch $yaw 0"
 sleep 2
 xdotool windowfocus --sync "$(xdotool search --name '^INSURGENCY' | head -1)"
 xdotool key F11
