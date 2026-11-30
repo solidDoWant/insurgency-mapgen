@@ -42,7 +42,7 @@ Each automated scenario lists its tests on its `Tests:` line, as pytest node IDs
 15. Objective profile: capture zone or cache footprint, number of entrances, and the defender positions that see the objective.
    Tests:
 16. Limits: each BSP lump and entity limit as percent used, with the largest contributors.
-   Tests:
+   Tests: `tests/corpus/test_analyzers_corpus.py::test_bsp_limits_report_every_lump_and_a_ten_entry_top_list`
 17. Bot-log ingest: a server log the operator supplies becomes kill, death and stuck-event points in map coordinates, with the stage each happened in.
    Tests:
 

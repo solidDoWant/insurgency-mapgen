@@ -25,4 +25,5 @@ The same inputs always give the same bytes. The keys are sorted, floats have at 
 
 | Analyzer | Version | Reads | What it gives |
 | --- | --- | --- | --- |
+| `bsp-limits` | 1 | `<map>.bsp` | Each BSP lump and the edict count as percent of the engine limit, and the top entity classes. |
 | `entity-counts` | 1 | `<map>.bsp` | Number of BSP entities of each classname, and the total. |
