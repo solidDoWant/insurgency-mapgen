@@ -40,7 +40,7 @@ Each automated scenario lists its tests on its `Tests:` line, as pytest node IDs
 14. Spawn safety: shortest line of sight and shortest walk from each active spawn zone to space the enemy can reach, per stage.
    Tests:
 15. Objective profile: capture zone or cache footprint, number of entrances, and the defender positions that see the objective.
-   Tests:
+   Tests: `tests/corpus/test_objective_profile_corpus.py::test_every_corpus_objective_has_a_footprint_entrances_and_defender_positions` `tests/analyze/test_objective_profile.py::test_objective_profile_runs_on_the_fixture_through_the_framework` `tests/analyze/test_objective_profile.py::test_cache_entrances_count_the_room_within_400_units_of_walking`
 16. Limits: each BSP lump and entity limit as percent used, with the largest contributors.
    Tests: `tests/corpus/test_analyzers_corpus.py::test_bsp_limits_report_every_lump_and_a_ten_entry_top_list`
 17. Bot-log ingest: a server log the operator supplies becomes kill, death and stuck-event points in map coordinates, with the stage each happened in.
