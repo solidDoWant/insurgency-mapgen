@@ -50,13 +50,14 @@ test-py: ## Run the unit and property tests (pytest, corpus tests excluded). Pri
 	./scripts/ci/timed.sh pytest $(UV_RUN) pytest -m "not corpus" --durations=10
 
 .PHONY: test-scripts
-test-scripts: ## Run the tests of the agent, CI and check scripts. Prints the time of each.
-	./scripts/ci/timed.sh scheduler_test.py ./scripts/agents/scheduler_test.py
-	./scripts/ci/timed.sh wait-ci_test.sh ./scripts/agents/wait-ci_test.sh
-	./scripts/ci/timed.sh test-guard_test.py ./scripts/ci/test-guard_test.py
-	./scripts/ci/timed.sh acceptance-scoreboard_test.py ./scripts/acceptance-scoreboard_test.py
-	./scripts/ci/timed.sh check-images_test.py ./scripts/check-images_test.py
-	./scripts/ci/timed.sh check-tracking-ids_test.py ./scripts/check-tracking-ids_test.py
+test-scripts: ## Run the tests of the agent, CI and check scripts (the two slow ones in parallel). Prints the time of each.
+	@./scripts/ci/timed.sh scheduler_test.py ./scripts/agents/scheduler_test.py & p1=$$!; \
+	./scripts/ci/timed.sh wait-ci_test.sh ./scripts/agents/wait-ci_test.sh & p2=$$!; \
+	status=0; \
+	for t in ./scripts/ci/test-guard_test.py ./scripts/acceptance-scoreboard_test.py ./scripts/check-images_test.py ./scripts/check-tracking-ids_test.py; do \
+	./scripts/ci/timed.sh "$$(basename $$t)" "$$t" || status=1; done; \
+	wait $$p1 || status=1; wait $$p2 || status=1; \
+	exit $$status
 
 .PHONY: test
 test: test-py test-scripts ## Run the unit and property tests (corpus tests excluded), plus the tests of the agent, CI and check scripts.
