@@ -37,9 +37,9 @@ Each metric has `count`, `min`, `q1`, `median`, `q3`, `max`, `min_at` and `max_a
 | --- | --- | --- | --- |
 | `bsp-limits` | 1 | `<map>.bsp` | Each BSP lump and the edict count as percent of the engine limit, and the top entity classes. |
 | `entity-counts` | 1 | `<map>.bsp` | Number of BSP entities of each classname, and the total. |
+| `objective-profile` | 1 | `<map>.bsp`, `<map>.nav`, `objectives` output | Per stage: objective footprint, number of entrances and the defender-side nav areas that see it. |
 | `objectives` | 1 | `<map>.bsp`, `<map>.nav`, `<map>.txt` | Checkpoint stages in order: objective, attacker and defender spawn zones, and their nav areas. |
 | `routes` | 1 | `<map>.nav`, `objectives` output | Per stage, the shortest walk from each team's spawn to the objective: length, travel time, path. |
-| `objective-profile` | 1 | `<map>.bsp`, `<map>.nav`, and the `objectives` results | Per stage: objective footprint, number of entrances, and the defender-side nav areas that see the objective. |
 
 ## Nav graph travel costs
 
@@ -76,4 +76,4 @@ The `objective-profile` analyzer gives each stage of the `objectives` results th
 - **Entrances.** The number of distinct directed nav connections from an area outside the region into an area inside it. For a capture zone the region is its nav areas. For a cache the region is the room around it: every nav area within 400 units of walking distance (the graph `distance`) from the areas the cache is on. `null` when the region has no nav area.
 - **Defender view.** The defender side is every nav area the defenders' spawn zone reaches in no more travel time than the attackers' spawn zone does. For each one, a sight line from 64 units above the area centre to the objective point must cross no collision geometry (`mapgen.geometry.collision`). The objective point is the control point for a capture zone, and 36 units above the origin for a cache. `positions` is the size of the defender side, `seeing` the number of those areas with a sight line, `areas` their ids, and `nearest` and `farthest` the shortest and longest sight line length. Displacements and static props do not block these sight lines.
 
-The box size, the 400-unit radius and the eye and target heights are estimates, not game values.
+The box size, the room radius and the eye and target heights are estimates, not game values.
