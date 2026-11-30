@@ -34,7 +34,7 @@ def bsp_path(corpus_dir: Path, map_name: str) -> Path:
 def test_the_largest_map_builds_and_casts_a_million_rays_in_time(corpus_dir: Path) -> None:
     path = bsp_path(corpus_dir, largest_map(corpus_dir))
     started = time.perf_counter()
-    mesh = load_collision_mesh(path, corpus_dir)
+    mesh = load_collision_mesh(path)
     build_seconds = time.perf_counter() - started
     assert len(mesh.faces) > 0
     low, high = mesh.vertices.min(axis=0), mesh.vertices.max(axis=0)
@@ -49,8 +49,8 @@ def test_the_largest_map_builds_and_casts_a_million_rays_in_time(corpus_dir: Pat
 
 def test_the_mesh_is_the_same_on_every_build(corpus_dir: Path, corpus_maps: list[str]) -> None:
     for map_name in corpus_maps:
-        first = load_collision_mesh(bsp_path(corpus_dir, map_name), corpus_dir)
-        second = load_collision_mesh(bsp_path(corpus_dir, map_name), corpus_dir)
+        first = load_collision_mesh(bsp_path(corpus_dir, map_name))
+        second = load_collision_mesh(bsp_path(corpus_dir, map_name))
         assert first.vertices.tobytes() == second.vertices.tobytes(), map_name
         assert first.faces.tobytes() == second.faces.tobytes(), map_name
 
@@ -67,7 +67,7 @@ def test_known_walls_block_and_known_doorways_do_not(corpus_dir: Path, corpus_ma
     if not facts:
         pytest.skip(f"no confirmed wall and doorway points in {EXPECTED.name} for these maps")
     for map_name, entry in facts.items():
-        mesh = load_collision_mesh(bsp_path(corpus_dir, map_name), corpus_dir)
+        mesh = load_collision_mesh(bsp_path(corpus_dir, map_name))
         assert_walls_block_and_doorways_do_not(mesh, map_name, entry)
 
 

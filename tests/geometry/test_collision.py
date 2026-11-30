@@ -5,12 +5,11 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 from hypothesis.extra.numpy import arrays
-from srctools.bsp import Brush, BrushSide, Plane, StaticProp, TexData, TexInfo
+from srctools.bsp import Brush, BrushSide, Plane, TexData, TexInfo
 from srctools.const import BSPContents, SurfFlags
-from srctools.math import Angle, Vec
+from srctools.math import Vec
 
-from mapgen.geometry import BrushPlanes, CollisionMesh, brush_planes, mesh_from_brushes, prop_box
-from mapgen.geometry.collision import BOX_FACES
+from mapgen.geometry import BrushPlanes, brush_planes, mesh_from_brushes
 
 
 def box_planes(mins: tuple[float, float, float], maxs: tuple[float, float, float]) -> BrushPlanes:
@@ -199,18 +198,3 @@ def test_the_mesh_is_the_same_on_every_build() -> None:
     assert first.vertices.tobytes() == second.vertices.tobytes()
     assert first.faces.tobytes() == second.faces.tobytes()
 
-
-def test_a_prop_box_is_scaled_then_turned_then_moved() -> None:
-    # Yaw 90 turns +x to +y; scale 2 doubles the hull from 0..10, 0..20, 0..30.
-    prop = StaticProp("models/test.mdl", Vec(100, 200, 300), Angle(0, 90, 0), scaling=Vec(2, 2, 2), solidity=6)
-    corners = prop_box(prop, Vec(0, 0, 0), Vec(10, 20, 30))
-    assert np.allclose(corners.min(axis=0), [60, 200, 300])
-    assert np.allclose(corners.max(axis=0), [100, 220, 360])
-
-
-def test_a_prop_box_blocks_rays_through_it_and_not_beside_it() -> None:
-    prop = StaticProp("models/test.mdl", Vec(0, 0, 0), Angle(0, 45, 0), solidity=6)
-    mesh = CollisionMesh(prop_box(prop, Vec(-10, -10, 0), Vec(10, 10, 50)), BOX_FACES)
-    assert not mesh.visible([-50, 0, 25], [50, 0, 25])
-    assert not mesh.visible([0, 0, 100], [0, 0, 25])
-    assert mesh.visible([-50, 15, 25], [50, 15, 25])

@@ -18,15 +18,11 @@ What goes into the mesh:
 - Brush sides flagged as 2D or 3D sky are left out (the sky is not a wall), and
   so are bevel planes, which the compiler adds for collision and which have no
   area. Nodraw sides of a solid brush stay: the brush is still solid.
-
 - Displacements (terrain), every one, as the triangles of their displaced
   grid (``mapgen.geometry.displacement``).
-- Static props whose solidity is not 0 (not solid), when the caller gives the
-  directory that holds the game's ``models/`` tree. This is an approximation:
-  a prop blocks sight as its model's hull box (the box in the MDL header),
-  scaled, rotated and placed, not as its real shape. A prop whose model is
-  missing raises ``FileNotFoundError``. Without a models directory, rays pass
-  through props.
+
+Not in the mesh yet: static props. Their collision shapes are in the models'
+physics files, which nothing here reads yet, so rays pass through props.
 """
 
 from __future__ import annotations
@@ -39,11 +35,9 @@ from pathlib import Path
 import numpy as np
 import trimesh
 from numpy.typing import ArrayLike, NDArray
-from srctools.bsp import BSP, Brush, StaticProp
+from srctools.bsp import BSP, Brush
 from srctools.const import BSPContents, SurfFlags
-from srctools.filesys import RawFileSystem
 from srctools.math import Matrix, Vec
-from srctools.mdl import Model
 
 from mapgen.geometry.displacement import read_displacements
 
@@ -178,52 +172,6 @@ def mesh_from_brushes(brushes: Iterable[BrushPlanes]) -> CollisionMesh:
     return CollisionMesh(vertices, faces)
 
 
-# Corners of the unit box, and its 12 triangles wound outwards.
-BOX_CORNERS = np.array(list(itertools.product((0, 1), repeat=3)), dtype=np.float64)
-BOX_FACES = np.array(
-    [
-        [0, 1, 3], [0, 3, 2], [4, 6, 7], [4, 7, 5],
-        [0, 4, 5], [0, 5, 1], [2, 3, 7], [2, 7, 6],
-        [0, 2, 6], [0, 6, 4], [1, 5, 7], [1, 7, 3],
-    ],
-    dtype=np.int64,
-)  # fmt: skip
-
-
-def _rotation(transform: Matrix) -> NDArray[np.float64]:
-    """The 3x3 matrix R with ``point @ R`` equal to srctools' ``Vec @ transform``."""
-    return np.array([tuple(axis @ transform) for axis in (Vec(1, 0, 0), Vec(0, 1, 0), Vec(0, 0, 1))], dtype=np.float64)
-
-
-def prop_box(prop: StaticProp, hull_min: Vec, hull_max: Vec) -> NDArray[np.float64]:
-    """The eight world-space corners of a static prop's hull box: scaled, rotated, then moved to its origin."""
-    low = np.array(tuple(hull_min), dtype=np.float64)
-    high = np.array(tuple(hull_max), dtype=np.float64)
-    # Older static prop lumps store one uniform scale, newer ones one per axis.
-    scale = prop.scaling
-    factors = (
-        np.full(3, scale, dtype=np.float64) if isinstance(scale, float) else np.array(tuple(scale), dtype=np.float64)
-    )
-    local = (low + BOX_CORNERS * (high - low)) * factors
-    return local @ _rotation(Matrix.from_angle(prop.angles)) + np.array(tuple(prop.origin), dtype=np.float64)
-
-
-def static_prop_boxes(bsp: BSP, game_dir: Path) -> Iterator[NDArray[np.float64]]:
-    """The hull boxes of a map's solid static props, in the lump's order, with models read under ``game_dir``."""
-    filesystem = RawFileSystem(game_dir)
-    hulls: dict[str, tuple[Vec, Vec]] = {}
-    for prop in bsp.props:
-        if not prop.solidity:
-            continue
-        name = prop.model.replace("\\", "/").lower()
-        if name not in hulls:
-            if name not in filesystem:
-                raise FileNotFoundError(f"static prop model {name} is not under {game_dir}")
-            model = Model(filesystem, filesystem[name])
-            hulls[name] = (model.hull_min, model.hull_max)
-        yield prop_box(prop, *hulls[name])
-
-
 def _merge(meshes: Iterable[tuple[NDArray[np.float64], NDArray[np.int64]]]) -> CollisionMesh:
     """One mesh from (vertices, faces) parts, in order."""
     vertex_blocks: list[NDArray[np.float64]] = []
@@ -238,17 +186,12 @@ def _merge(meshes: Iterable[tuple[NDArray[np.float64], NDArray[np.int64]]]) -> C
     return CollisionMesh(vertices, faces)
 
 
-def load_collision_mesh(bsp_path: Path, game_dir: Path | None = None) -> CollisionMesh:
-    """The collision mesh of a compiled map (see the module docstring for what it holds).
-
-    ``game_dir`` holds the ``models/`` tree that static props name; without it
-    props are left out."""
+def load_collision_mesh(bsp_path: Path) -> CollisionMesh:
+    """The collision mesh of a compiled map (see the module docstring for what it holds)."""
     bsp = BSP(bsp_path)
     brushes = mesh_from_brushes(collision_brushes(bsp))
     parts = [(brushes.vertices, brushes.faces)]
     parts += [(disp.vertices, disp.triangles()) for disp in read_displacements(bsp)]
-    if game_dir is not None:
-        parts += [(box, BOX_FACES) for box in static_prop_boxes(bsp, game_dir)]
     return _merge(parts)
 
 
