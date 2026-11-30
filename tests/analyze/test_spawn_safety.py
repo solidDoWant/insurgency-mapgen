@@ -91,7 +91,7 @@ def test_checkpoint_fixture_reports_both_teams_per_stage_and_is_deterministic(tm
     target = write(analyzer, FIXTURES, "fixture_checkpoint", tmp_path)
     assert target == tmp_path / "fixture_checkpoint" / "spawn_safety.json"
     document = json.loads(target.read_bytes())
-    assert document["schema"] == {"name": "spawn_safety", "version": 1}
+    assert document["schema"] == {"name": "spawn_safety", "version": 2}
     first, second = document["results"]["stages"]
     defender = first["defender_spawn"]
     attacker = first["attacker_spawn"]

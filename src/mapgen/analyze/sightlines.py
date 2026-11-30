@@ -84,7 +84,8 @@ def find_lanes(
 
 @register(
     "sightlines",
-    version=1,
+    version=2,
+    physics_models=True,
     description="Sightline lengths and visible area from sampled eye positions; long open lanes across approaches.",
     inputs=["bsp", "nav"],
     uses=["approaches"],

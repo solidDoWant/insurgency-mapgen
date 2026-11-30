@@ -65,7 +65,8 @@ def _defender_eyes(graph: nx.DiGraph[int], areas: Sequence[int]) -> NDArray[np.f
 
 @register(
     "exposure",
-    version=1,
+    version=2,
+    physics_models=True,
     description="Per approach: share of its length that defenders near the objective see, and share with cover.",
     inputs=["bsp", "nav"],
     uses=["objectives", "routes", "approaches"],

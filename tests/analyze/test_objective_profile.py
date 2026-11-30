@@ -175,7 +175,7 @@ def test_a_stage_without_an_objective_has_only_its_problems() -> None:
 def test_objective_profile_runs_on_the_fixture_through_the_framework(tmp_path: Path) -> None:
     target = write(registered()["objective-profile"], FIXTURES, "fixture_checkpoint", tmp_path)
     document = json.loads(target.read_bytes())
-    assert document["schema"] == {"name": "objective-profile", "version": 2}
+    assert document["schema"] == {"name": "objective-profile", "version": 3}
     first, second = document["results"]["stages"]
     assert first["kind"] == "capture_zone"
     assert first["footprint"]["area"] > 0
