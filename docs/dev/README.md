@@ -4,7 +4,16 @@ For: people who change the code. You know Python and this repository.
 
 insurgency-mapgen is one Python package, `mapgen`, with a command line tool of the same name. [`SPEC.md`](../../SPEC.md) describes the architecture: the corpus, the map model, the nav graph, the objective graph and the analyzers.
 
-The pages on the data model, the metric definitions and how to add an analyzer are not written yet. The metric definitions will be in `docs/dev/metrics.md`, made from the code.
+The page on the data model is not written yet. The metric definitions and the form of the analyzer JSON are in [`metrics.md`](metrics.md). That page is made from the code.
+
+## Add an analyzer
+
+1. Write a function in a module under `src/mapgen/analyze/`. It takes a `MapFiles` and returns a dict of results. Results must not hold sets, NaN or infinity. Sort every list that has no natural order.
+2. Put the `register` decorator on the function. Give the name, an integer schema version, a description of one line, and the corpus files that it reads (`bsp`, `nav`, `script` or `overview`).
+3. Import the module in `registered()` in `src/mapgen/analyze/__init__.py`.
+4. Run `./scripts/docs/generate-reference.sh` and commit `docs/dev/metrics.md`.
+
+Increase the schema version when the results change form or meaning.
 
 ## Getting started
 
