@@ -47,6 +47,10 @@ docs/dev/
 
 docs/acceptance/
   phase-1.md               The owner's checklist for phase 1: measure.
+  phase-2.md               The owner's checklist for phase 2: build.
+
+docs/design/
+  phase-2.md               The design for phase 2: the map spec, the VMF and map-script writers, the build service.
 
 docs/agents/               Instructions for the agents (not for people).
   planner.md               The planner's playbook.
