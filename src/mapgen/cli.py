@@ -1,6 +1,8 @@
 """The mapgen command line."""
 
 import argparse
+import io
+import json
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -14,13 +16,15 @@ from mapgen.corpus import CORPUS_ENV, DEFAULT_CORPUS, default_corpus_dir
 from mapgen.corpus.importer import CorpusImportError, import_corpus
 from mapgen.corpus.manifest import ManifestError, read_manifest, verify
 from mapgen.model.nav import NavFormatError, load_nav
-from mapgen.report.plan import PlanError, read_events, write_plans
+from mapgen.report.html import INDEX_FILE, REPORT_FILE, render_index, render_report
+from mapgen.report.plan import PlanError, read_events, render_plan, write_plans
 
 # Exit status for a command line the user got wrong (argparse uses it too).
 USAGE_ERROR = 2
 DEFAULT_ANALYZE_OUT = Path("build/analyze")
 DEFAULT_PLAN_OUT = Path("build/plan")
 DEFAULT_METRICS_OUT = Path("build/corpus/metrics.json")
+DEFAULT_REPORT_OUT = Path("build/report")
 
 
 def _corpus_verify(arguments: argparse.Namespace) -> int:
@@ -112,6 +116,71 @@ def _plan(arguments: argparse.Namespace, registry: Registry) -> int:
         return 1
     for path in paths:
         print(path)
+    return 0
+
+
+def _descriptions(registry: Registry) -> dict[str, str]:
+    return {analyzer.name: analyzer.description for analyzer in registry}
+
+
+def _read_ranges(path: Path) -> dict[str, object]:
+    try:
+        ranges = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise AnalyzeError(f"{path}: cannot read the corpus ranges ({error}); run `mapgen corpus metrics`") from error
+    if not isinstance(ranges, dict) or "metrics" not in ranges or "maps" not in ranges:
+        raise AnalyzeError(f"{path} is not a corpus-metrics document")
+    return ranges
+
+
+def _report(arguments: argparse.Namespace, registry: Registry) -> int:
+    corpus: Path = arguments.corpus if arguments.corpus is not None else default_corpus_dir()
+    try:
+        known = sorted({item.map_name for item in read_manifest(corpus)})
+    except ManifestError as error:
+        print(f"mapgen: {error}", file=sys.stderr)
+        return 1
+    if arguments.map not in known:
+        print(f"mapgen: {corpus} has no map {arguments.map!r}. Known maps:", file=sys.stderr)
+        for name in known:
+            print(f"  {name}", file=sys.stderr)
+        return USAGE_ERROR
+    try:
+        ranges = _read_ranges(arguments.ranges)
+        documents = load_documents(arguments.analyzed, arguments.map)
+        objectives = run_analyzer(registry["objectives"], corpus, arguments.map, nav=arguments.nav, registry=registry)
+        nav_path = arguments.nav if arguments.nav is not None else corpus / arguments.map / f"{arguments.map}.nav"
+        mesh = load_nav(nav_path)
+        results = objectives["results"]
+        assert isinstance(results, dict)
+        plans = {}
+        for entry in results["stages"]:
+            buffer = io.BytesIO()
+            render_plan(mesh, results, entry["stage"], title=arguments.map).save(buffer, format="PNG", compress_level=6)
+            plans[entry["stage"]] = buffer.getvalue()
+        page = render_report(arguments.map, documents, ranges, _descriptions(registry), plans)
+        target = arguments.out / arguments.map / REPORT_FILE
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(page, encoding="utf-8")
+    except (AnalyzeError, PlanError, NavFormatError, OSError) as error:
+        print(f"mapgen: {error}", file=sys.stderr)
+        return 1
+    print(target)
+    return 0
+
+
+def _index(arguments: argparse.Namespace, registry: Registry) -> int:
+    try:
+        ranges = _read_ranges(arguments.ranges)
+        documents = {name: load_documents(arguments.analyzed, name) for name in ranges["maps"]}  # type: ignore[attr-defined]
+        page = render_index(documents, ranges, _descriptions(registry))
+        target = arguments.out / INDEX_FILE
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(page, encoding="utf-8")
+    except (AnalyzeError, OSError) as error:
+        print(f"mapgen: {error}", file=sys.stderr)
+        return 1
+    print(target)
     return 0
 
 
@@ -218,6 +287,50 @@ def build_parser(registry: Registry | None = None) -> argparse.ArgumentParser:
     plan.add_argument("--nav", type=Path, help="a nav file to read instead of the corpus map's nav")
     plan.add_argument("--events", type=Path, help="a bot-log JSON file: its kill, death and stuck points are drawn")
     plan.set_defaults(handler=lambda arguments: _plan(arguments, analyzers))
+
+    report = commands.add_parser(
+        "report",
+        help="write the HTML report of a corpus map",
+        description=(
+            "Write <out>/<map>/report.html: the plan views, every metric of the map and where it falls in the "
+            "corpus range. Run `mapgen analyze all` for the map and `mapgen corpus metrics` first. "
+            "Exits 2 and lists the known maps when the map is not in the corpus."
+        ),
+    )
+    report.add_argument("map", help="the corpus map, for example ministry_coop")
+    report.add_argument(
+        "--out", type=Path, default=DEFAULT_REPORT_OUT, help=f"output directory (default: {DEFAULT_REPORT_OUT})"
+    )
+    report.add_argument(
+        "--analyzed", type=Path, default=DEFAULT_ANALYZE_OUT, help=f"analyzer output (default: {DEFAULT_ANALYZE_OUT})"
+    )
+    report.add_argument(
+        "--ranges", type=Path, default=DEFAULT_METRICS_OUT, help=f"corpus ranges (default: {DEFAULT_METRICS_OUT})"
+    )
+    report.add_argument(
+        "--corpus", type=Path, help=f"the corpus directory (default: ${CORPUS_ENV}, else {DEFAULT_CORPUS})"
+    )
+    report.add_argument("--nav", type=Path, help="a nav file to read instead of the corpus map's nav")
+    report.set_defaults(handler=lambda arguments: _report(arguments, analyzers))
+
+    index = commands.add_parser(
+        "index",
+        help="write the index page that compares all corpus maps",
+        description=(
+            "Write <out>/index.html: the headline metrics of every corpus map side by side, with a link to "
+            "<map>/report.html for each. Write the reports into the same <out> with `mapgen report`."
+        ),
+    )
+    index.add_argument(
+        "--out", type=Path, default=DEFAULT_REPORT_OUT, help=f"output directory (default: {DEFAULT_REPORT_OUT})"
+    )
+    index.add_argument(
+        "--analyzed", type=Path, default=DEFAULT_ANALYZE_OUT, help=f"analyzer output (default: {DEFAULT_ANALYZE_OUT})"
+    )
+    index.add_argument(
+        "--ranges", type=Path, default=DEFAULT_METRICS_OUT, help=f"corpus ranges (default: {DEFAULT_METRICS_OUT})"
+    )
+    index.set_defaults(handler=lambda arguments: _index(arguments, analyzers))
     return parser
 
 

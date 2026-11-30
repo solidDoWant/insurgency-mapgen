@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% block title %}{{ map_name }}: map report{% endblock %}
+{% block body %}
+<p><a href="../{{ index_file }}">All maps</a></p>
+<h1>{{ map_name }}</h1>
+<p>This page shows the plan views and the numbers for one map. Each number is also compared with the {{ corpus_size }} official maps: the lowest, middle (median) and highest value, and the percentile. The percentile is the share of official values below this one, from 0 to 100. A low percentile means few official maps have a smaller value.</p>
+<h2>Plan views</h2>
+{% for image in images %}
+<h3>Stage {{ image.stage }}</h3>
+<img src="{{ image.uri }}" alt="Plan view of stage {{ image.stage }} of {{ map_name }}">
+{% else %}
+<p>There are no plan views for this map.</p>
+{% endfor %}
+<h2>Metrics of the map</h2>
+<table>
+<thead><tr><th>Metric</th><th class="number">Value</th><th class="number">Lowest</th><th class="number">Median</th><th class="number">Highest</th><th class="number">Percentile</th><th>What it measures</th></tr></thead>
+<tbody>
+{% for row in map_rows %}
+<tr><td><code>{{ row.name }}</code></td><td class="number">{{ row.value }}</td><td class="number">{{ row.min }}</td><td class="number">{{ row.median }}</td><td class="number">{{ row.max }}</td><td class="number">{{ row.percentile }}</td><td>{{ row.explanation }}</td></tr>
+{% else %}
+<tr><td colspan="7">This map has no numeric metrics.</td></tr>
+{% endfor %}
+</tbody>
+</table>
+{% if stage_rows %}
+<h2>Metrics of each stage</h2>
+<p>The range of a stage metric covers every stage of every official map.</p>
+<table>
+<thead><tr><th>Metric</th><th>Stage</th><th class="number">Value</th><th class="number">Lowest</th><th class="number">Median</th><th class="number">Highest</th><th class="number">Percentile</th><th>What it measures</th></tr></thead>
+<tbody>
+{% for row in stage_rows %}
+<tr><td><code>{{ row.name }}</code></td><td>{{ row.stage }}</td><td class="number">{{ row.value }}</td><td class="number">{{ row.min }}</td><td class="number">{{ row.median }}</td><td class="number">{{ row.max }}</td><td class="number">{{ row.percentile }}</td><td>{{ row.explanation }}</td></tr>
+{% endfor %}
+</tbody>
+</table>
+{% endif %}
+{% endblock %}

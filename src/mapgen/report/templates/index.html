@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block title %}Map reports{% endblock %}
+{% block body %}
+<h1>Map reports</h1>
+<p>This page lists the official maps with their main numbers side by side. Select a map to open its report.</p>
+<table>
+<thead><tr><th>Map</th>{% for column in columns %}<th class="number" title="{{ column.explanation }}"><code>{{ column.name }}</code></th>{% endfor %}</tr></thead>
+<tbody>
+{% for row in rows %}
+<tr><td><a href="{{ row.link }}">{{ row.map }}</a></td>{% for cell in row.cells %}<td class="number">{{ cell }}</td>{% endfor %}</tr>
+{% endfor %}
+</tbody>
+</table>
+{% if columns %}
+<h2>What the columns mean</h2>
+<ul>
+{% for column in columns %}
+<li><code>{{ column.name }}</code>: {{ column.explanation }}</li>
+{% endfor %}
+</ul>
+{% endif %}
+{% endblock %}
