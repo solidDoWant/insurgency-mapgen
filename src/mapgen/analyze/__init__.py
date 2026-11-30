@@ -316,6 +316,7 @@ def registered() -> Registry:
     import mapgen.analyze.objective_profile  # noqa: PLC0415
     import mapgen.analyze.objectives  # noqa: PLC0415
     import mapgen.analyze.routes  # noqa: PLC0415
+    import mapgen.analyze.sightlines  # noqa: PLC0415
     import mapgen.analyze.spawn_safety  # noqa: F401, PLC0415
 
     REGISTRY.check()
