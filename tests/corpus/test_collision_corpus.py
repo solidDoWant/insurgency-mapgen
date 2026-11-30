@@ -8,9 +8,11 @@ from typing import Any
 
 import numpy as np
 import pytest
+from srctools.bsp import BSP
 
 from mapgen.corpus.manifest import read_manifest
-from mapgen.geometry import load_collision_mesh
+from mapgen.geometry import load_collision_mesh, read_displacements
+from tests.geometry.sight_facts import assert_walls_block_and_doorways_do_not
 
 pytestmark = pytest.mark.corpus
 
@@ -66,7 +68,15 @@ def test_known_walls_block_and_known_doorways_do_not(corpus_dir: Path, corpus_ma
         pytest.skip(f"no confirmed wall and doorway points in {EXPECTED.name} for these maps")
     for map_name, entry in facts.items():
         mesh = load_collision_mesh(bsp_path(corpus_dir, map_name))
-        for pair in entry.get("blocked", []):
-            assert not mesh.visible(pair["a"], pair["b"]), f"{map_name}: {pair.get('note', '')} should block"
-        for pair in entry.get("open", []):
-            assert mesh.visible(pair["a"], pair["b"]), f"{map_name}: {pair.get('note', '')} should be open"
+        assert_walls_block_and_doorways_do_not(mesh, map_name, entry)
+
+
+def test_every_displacement_reads_and_stays_within_its_face_bounds(corpus_dir: Path, corpus_maps: list[str]) -> None:
+    for map_name in corpus_maps:
+        bsp = BSP(bsp_path(corpus_dir, map_name))
+        displacements = read_displacements(bsp)
+        assert len(displacements) == sum(1 for face in bsp.faces if face._dispinfo_ind >= 0), map_name
+        for disp in displacements:
+            low = disp.corners.min(axis=0) - disp.max_offset - 0.01
+            high = disp.corners.max(axis=0) + disp.max_offset + 0.01
+            assert np.all((disp.vertices >= low) & (disp.vertices <= high)), f"{map_name}: face {disp.face}"

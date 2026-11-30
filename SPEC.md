@@ -68,7 +68,7 @@ corpus import ─▶ corpus dir
             corpus metric ranges ──▶ map report (HTML) + plan views (PNG)
 ```
 
-- **Map model:** entities (spawn zones and points, control points, capture zones, caches, block zones, viewpoints), the world's collision brushes as a triangle mesh for ray casts, and the parsed map script. Map-script entities (for example caches placed by the script) are merged in, marked as script-placed.
+- **Map model:** entities (spawn zones and points, control points, capture zones, caches, block zones, viewpoints), the world's collision brushes and displacements (terrain) as a triangle mesh for ray casts (static props are not in it yet), and the parsed map script. Map-script entities (for example caches placed by the script) are merged in, marked as script-placed.
 - **Nav graph:** the Insurgency nav format (version 16 in the shipped files; tug2's `gg2_stats2` is a reference reader) loaded into a networkx graph, with edge costs for walking, crouching, jumping and dropping.
 - **Objective graph:** checkpoint stages in order. Each stage has its objective (capture zone or cache), and the spawn zones the map script enables for it, resolved to positions and nav areas.
 - **Analyzers** each take a map and write one JSON document with a schema version. The metric definitions live in `docs/dev/metrics.md`, generated from the code.

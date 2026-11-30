@@ -18,10 +18,11 @@ What goes into the mesh:
 - Brush sides flagged as 2D or 3D sky are left out (the sky is not a wall), and
   so are bevel planes, which the compiler adds for collision and which have no
   area. Nodraw sides of a solid brush stay: the brush is still solid.
+- Displacements (terrain), every one, as the triangles of their displaced
+  grid (``mapgen.geometry.displacement``).
 
-Not in the mesh yet: displacements (srctools does not read their lumps) and
-static props (their bounds are in the model files, which the corpus does not
-hold). Rays pass through terrain displacements and props.
+Not in the mesh yet: static props. Their collision shapes are in the models'
+physics files, which nothing here reads yet, so rays pass through props.
 """
 
 from __future__ import annotations
@@ -37,6 +38,8 @@ from numpy.typing import ArrayLike, NDArray
 from srctools.bsp import BSP, Brush
 from srctools.const import BSPContents, SurfFlags
 from srctools.math import Matrix, Vec
+
+from mapgen.geometry.displacement import read_displacements
 
 BLOCKING_CONTENTS = BSPContents.SOLID | BSPContents.WINDOW | BSPContents.GRATE | BSPContents.OPAQUE
 SKIPPED_SIDE_FLAGS = SurfFlags.SKYBOX_2D | SurfFlags.SKYBOX_3D
@@ -169,9 +172,27 @@ def mesh_from_brushes(brushes: Iterable[BrushPlanes]) -> CollisionMesh:
     return CollisionMesh(vertices, faces)
 
 
+def _merge(meshes: Iterable[tuple[NDArray[np.float64], NDArray[np.int64]]]) -> CollisionMesh:
+    """One mesh from (vertices, faces) parts, in order."""
+    vertex_blocks: list[NDArray[np.float64]] = []
+    face_blocks: list[NDArray[np.int64]] = []
+    used = 0
+    for vertices, faces in meshes:
+        vertex_blocks.append(vertices)
+        face_blocks.append(faces + used)
+        used += len(vertices)
+    vertices = np.concatenate(vertex_blocks) if vertex_blocks else np.zeros((0, 3), dtype=np.float64)
+    faces = np.concatenate(face_blocks) if face_blocks else np.zeros((0, 3), dtype=np.int64)
+    return CollisionMesh(vertices, faces)
+
+
 def load_collision_mesh(bsp_path: Path) -> CollisionMesh:
     """The collision mesh of a compiled map (see the module docstring for what it holds)."""
-    return mesh_from_brushes(collision_brushes(BSP(bsp_path)))
+    bsp = BSP(bsp_path)
+    brushes = mesh_from_brushes(collision_brushes(bsp))
+    parts = [(brushes.vertices, brushes.faces)]
+    parts += [(disp.vertices, disp.triangles()) for disp in read_displacements(bsp)]
+    return _merge(parts)
 
 
 class CollisionMesh:
