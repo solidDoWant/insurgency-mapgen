@@ -46,7 +46,12 @@ class NavFormatError(ValueError):
 
     def __init__(self, message: str, offset: int) -> None:
         super().__init__(f"{message} at byte {offset}")
+        self.message = message
         self.offset = offset
+
+    def __reduce__(self) -> tuple[type[NavFormatError], tuple[str, int]]:
+        # The two-argument constructor must survive the trip from a worker process.
+        return (type(self), (self.message, self.offset))
 
 
 class Direction(IntEnum):
@@ -420,4 +425,7 @@ def _write_area(out: list[bytes], area: NavArea, with_spot_data: bool) -> None:
 
 def load_nav(path: Path) -> NavMesh:
     """Read and parse a nav file from disk."""
-    return read_nav(path.read_bytes())
+    try:
+        return read_nav(path.read_bytes())
+    except NavFormatError as error:
+        raise NavFormatError(f"{path}: {error.message}", error.offset) from error
