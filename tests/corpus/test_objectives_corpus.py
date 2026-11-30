@@ -1,0 +1,31 @@
+"""The objective graph on every corpus map."""
+
+from pathlib import Path
+
+import pytest
+
+from mapgen.analyze import analyze, registered
+from mapgen.model.mapscript import read_map_script
+
+pytestmark = pytest.mark.corpus
+
+
+def test_every_corpus_stage_resolves_its_objective_and_spawn_zones_to_nav_areas(
+    corpus_dir: Path, corpus_maps: list[str]
+) -> None:
+    problems = []
+    for map_name in corpus_maps:
+        script = read_map_script(corpus_dir / map_name / f"{map_name}.txt", map_name)
+        results = analyze(registered()["objectives"], corpus_dir, map_name)["results"]
+        assert isinstance(results, dict)
+        stages = results["stages"]
+        assert [s["stage"] for s in stages] == list(range(len(script.control_points))), map_name
+        assert [s["objective"]["control_point"] for s in stages if s["objective"]] == list(script.control_points)
+        for stage in stages:
+            problems += [f"{map_name} stage {stage['stage']}: {p}" for p in stage["problems"]]
+            if stage["problems"]:
+                continue
+            for part in (stage["objective"], stage["attacker_spawn"], stage["defender_spawn"]):
+                assert part["nav_areas"], (map_name, stage["stage"])
+            assert stage["attacker_spawn"]["team"] != stage["defender_spawn"]["team"]
+    assert problems == []

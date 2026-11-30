@@ -19,7 +19,7 @@ Each automated scenario lists its tests on its `Tests:` line, as pytest node IDs
 5. The nav reader loads every shipped corpus nav file and every fixture nav. Area count, connection count and ladder count match the file, and the reader round-trips a fixture without loss.
    Tests: `tests/corpus/test_corpus_nav.py::test_corpus_navs_match_their_declared_counts_and_link_existing_areas` `tests/corpus/test_corpus_nav.py::test_corpus_navs_round_trip_byte_for_byte` `tests/model/test_nav.py::test_reading_and_writing_a_nav_gives_back_the_same_bytes` `tests/model/test_nav.py::test_any_written_mesh_reads_back_to_the_same_bytes` `tests/model/test_nav.py::test_an_area_exposes_every_field_of_the_file`
 6. For each corpus map, the objective graph gives every stage in order: objective position, capture zone or cache, and attacker and defender spawn zones, each resolved to nav areas.
-   Tests:
+   Tests: `tests/corpus/test_objectives_corpus.py::test_every_corpus_stage_resolves_its_objective_and_spawn_zones_to_nav_areas` `tests/model/test_objectives.py::test_objectives_analyzer_writes_the_fixture_stages_through_the_framework`
 7. **(O)** For three maps the operator picks, the objective order and spawn zones match what happens in a bot round on the server.
    The operator verifies this in the game or on the cluster. It has no automated test.
 

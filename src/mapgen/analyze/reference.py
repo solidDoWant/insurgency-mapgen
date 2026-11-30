@@ -9,7 +9,7 @@ from pathlib import Path
 
 from mapgen.analyze import INPUT_FILES, Registry, registered
 from mapgen.analyze.output import FLOAT_PLACES
-from mapgen.model import navgraph
+from mapgen.model import navgraph, objectives
 
 _HEADER = """\
 # Metric definitions
@@ -90,6 +90,28 @@ def _travel_section() -> str:
     return "".join(lines)
 
 
+def _objectives_section() -> str:
+    return (
+        "\n## Objective graph\n\n"
+        "The `objectives` analyzer (`mapgen.model.objectives`) lists the checkpoint stages in the order of the map "
+        "script. Stage n has the n-th `controlpoint` of the script and the spawn zone name that `spawnzones` gives "
+        "for n. Names match without regard to letter case.\n\n"
+        "A spawn zone name refers to every `ins_spawnzone` with that name. The attacker zone is the union of the "
+        "entities on the attacking team. The defender zone is the union of the others. Team 2 is Security and "
+        "team 3 is Insurgents.\n\n"
+        "The objective is a cache when an `obj_weapon_cache` names the control point. Its position comes from the "
+        "cache, and `source` tells if the BSP or the map script placed it. Otherwise the objective is a capture "
+        "zone. Its position is the control point, and its footprint is the bounds of the capture zone.\n\n"
+        "A zone covers a nav area when the centre of the area, lifted "
+        f"{objectives.BODY_HEIGHT:g} units, is inside the brushes of the zone. A spawn point or a cache is on the "
+        f"area below it, at most {objectives.VERTICAL_TOLERANCE:g} units above or below the surface of the area. "
+        "A cache is a solid prop, so the nav mesh has a hole below it. If no area is below a cache, the nearest "
+        f"area at most {objectives.CACHE_REACH:g} units away from the cache is used.\n\n"
+        "If a part of a stage does not resolve to nav areas, the stage lists the problem in `problems`. "
+        "Control points, capture zones, caches, spawn zones and block zones that no stage uses are in `unused`.\n"
+    )
+
+
 def render(registry: Registry) -> str:
     """The metrics page for every analyzer in registry."""
     lines = [_HEADER.replace("{places}", str(FLOAT_PLACES))]
@@ -99,7 +121,7 @@ def render(registry: Registry) -> str:
             + [f"`{used}` output" for used in analyzer.uses]
         )
         lines.append(f"| `{analyzer.name}` | {analyzer.version} | {reads} | {analyzer.description} |\n")
-    return "".join(lines) + _travel_section()
+    return "".join(lines) + _travel_section() + _objectives_section()
 
 
 def main(argv: list[str]) -> int:
