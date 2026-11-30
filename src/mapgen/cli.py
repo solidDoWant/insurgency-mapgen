@@ -8,6 +8,8 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+from srctools.keyvalues import KeyValError
+
 from mapgen import __version__
 from mapgen.analyze import AnalyzeError, Registry, registered, write
 from mapgen.analyze import analyze as run_analyzer
@@ -17,10 +19,18 @@ from mapgen.corpus import CORPUS_ENV, DEFAULT_CORPUS, default_corpus_dir
 from mapgen.corpus.importer import CorpusImportError, import_corpus
 from mapgen.corpus.manifest import ManifestError, read_manifest, verify
 from mapgen.corpus.run import format_timings, run_corpus
+from mapgen.geometry.displacement import DisplacementError
+from mapgen.geometry.phy import PhyError
 from mapgen.model.botlog import BotLogError, read_log
+from mapgen.model.bsp_entities import BspEntityError
+from mapgen.model.mapscript import MapScriptError
 from mapgen.model.nav import NavFormatError, load_nav
 from mapgen.report.html import INDEX_FILE, REPORT_FILE, render_index, render_report
 from mapgen.report.plan import PlanError, read_events, render_plan, write_plans
+
+# Errors the input readers raise for a malformed nav, BSP, map script or
+# collision model; every command reports them as one line instead of a traceback.
+INPUT_ERRORS = (NavFormatError, MapScriptError, BspEntityError, DisplacementError, PhyError, KeyValError)
 
 # Exit status for a command line the user got wrong (argparse uses it too).
 USAGE_ERROR = 2
@@ -66,7 +76,7 @@ def _corpus_run(arguments: argparse.Namespace) -> int:
     corpus: Path = arguments.corpus if arguments.corpus is not None else default_corpus_dir()
     try:
         timings = run_corpus(corpus, arguments.out, jobs=arguments.jobs, maps=arguments.maps)
-    except (AnalyzeError, ManifestError, PlanError, NavFormatError, OSError) as error:
+    except (AnalyzeError, ManifestError, PlanError, *INPUT_ERRORS, OSError) as error:
         print(f"mapgen: {error}", file=sys.stderr)
         return 1
     print(arguments.out)
@@ -109,7 +119,7 @@ def _analyze(arguments: argparse.Namespace, registry: Registry) -> int:
                 registry=registry,
                 documents=documents,
             )
-        except AnalyzeError as error:
+        except (AnalyzeError, *INPUT_ERRORS, OSError) as error:
             print(f"mapgen: {error}", file=sys.stderr)
             return 1
         print(target)
@@ -137,7 +147,7 @@ def _plan(arguments: argparse.Namespace, registry: Registry) -> int:
         paths = write_plans(
             load_nav(nav_path), results, arguments.out / arguments.map, title=arguments.map, events=events
         )
-    except (AnalyzeError, PlanError, NavFormatError, OSError) as error:
+    except (AnalyzeError, PlanError, *INPUT_ERRORS, OSError) as error:
         print(f"mapgen: {error}", file=sys.stderr)
         return 1
     for path in paths:
@@ -220,7 +230,7 @@ def _report(arguments: argparse.Namespace, registry: Registry) -> int:
         target = arguments.out / arguments.map / REPORT_FILE
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(page, encoding="utf-8")
-    except (AnalyzeError, PlanError, NavFormatError, OSError) as error:
+    except (AnalyzeError, PlanError, *INPUT_ERRORS, OSError) as error:
         print(f"mapgen: {error}", file=sys.stderr)
         return 1
     print(target)

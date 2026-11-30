@@ -26,6 +26,10 @@ class MapScriptError(ValueError):
         self.map_name = map_name
         self.problem = problem
 
+    def __reduce__(self) -> tuple[type[MapScriptError], tuple[str, str]]:
+        # The two-argument constructor must survive the trip from a worker process.
+        return (type(self), (self.map_name, self.problem))
+
 
 @dataclass(frozen=True)
 class ScriptEntity:
