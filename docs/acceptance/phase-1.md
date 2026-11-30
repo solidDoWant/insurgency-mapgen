@@ -61,6 +61,6 @@ Each automated scenario lists its tests on its `Tests:` line, as pytest node IDs
 23. **(O)** On ministry_coop, the stuck events from a bot round on the generated nav (Phase 0) and on the shipped nav plot where the operator saw them; the report shows the difference.
    The operator verifies this in the game or on the cluster. It has no automated test.
 24. The full corpus run (all analyzers, all 13 maps, reports) finishes in under 30 minutes on the agents' VM.
-   Tests:
+   Tests: `tests/corpus/test_corpus_run.py::test_corpus_run_writes_every_output_and_is_byte_identical_across_runs`
 25. Every analyzer gives byte-identical JSON on two runs.
    Tests: `tests/analyze/test_framework.py::test_analyzer_output_is_byte_identical_across_runs` `tests/analyze/test_framework.py::test_analyzer_with_analyzer_inputs_is_byte_identical_across_runs` `tests/corpus/test_analyzers_corpus.py::test_every_analyzer_gives_byte_identical_json_on_two_runs`

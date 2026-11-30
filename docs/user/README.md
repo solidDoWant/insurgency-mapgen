@@ -6,7 +6,9 @@ The first result you can use is a report for each of the 13 official checkpoint 
 
 ## Make the reports
 
-Run these commands from the repository. Use the same `--out` folder for all of them.
+To make everything with one command, run `mapgen corpus run`. It uses all CPUs (set `--jobs N` to change this), takes about 3 minutes on 8 CPUs and writes to `build/corpus-run/`. Open `build/corpus-run/report/index.html`. It also prints the time spent in each analyzer.
+
+To make one map at a time, run these commands from the repository. Use the same `--out` folder for all of them.
 
 1. `mapgen analyze all <map>` for each map. It writes the metrics.
 2. `mapgen corpus metrics`. It writes the range of each metric over the 13 maps.

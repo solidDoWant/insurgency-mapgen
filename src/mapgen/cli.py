@@ -3,6 +3,7 @@
 import argparse
 import io
 import json
+import os
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -15,6 +16,7 @@ from mapgen.analyze.ranges import compute_ranges, load_documents
 from mapgen.corpus import CORPUS_ENV, DEFAULT_CORPUS, default_corpus_dir
 from mapgen.corpus.importer import CorpusImportError, import_corpus
 from mapgen.corpus.manifest import ManifestError, read_manifest, verify
+from mapgen.corpus.run import format_timings, run_corpus
 from mapgen.model.nav import NavFormatError, load_nav
 from mapgen.report.html import INDEX_FILE, REPORT_FILE, render_index, render_report
 from mapgen.report.plan import PlanError, read_events, render_plan, write_plans
@@ -25,6 +27,7 @@ DEFAULT_ANALYZE_OUT = Path("build/analyze")
 DEFAULT_PLAN_OUT = Path("build/plan")
 DEFAULT_METRICS_OUT = Path("build/corpus/metrics.json")
 DEFAULT_REPORT_OUT = Path("build/report")
+DEFAULT_RUN_OUT = Path("build/corpus-run")
 
 
 def _corpus_verify(arguments: argparse.Namespace) -> int:
@@ -54,6 +57,18 @@ def _corpus_metrics(arguments: argparse.Namespace) -> int:
     arguments.out.parent.mkdir(parents=True, exist_ok=True)
     arguments.out.write_bytes(dumps(compute_ranges(documents)))
     print(arguments.out)
+    return 0
+
+
+def _corpus_run(arguments: argparse.Namespace) -> int:
+    corpus: Path = arguments.corpus if arguments.corpus is not None else default_corpus_dir()
+    try:
+        timings = run_corpus(corpus, arguments.out, jobs=arguments.jobs, maps=arguments.maps)
+    except (AnalyzeError, ManifestError, PlanError, NavFormatError, OSError) as error:
+        print(f"mapgen: {error}", file=sys.stderr)
+        return 1
+    print(arguments.out)
+    print(format_timings(timings))
     return 0
 
 
@@ -184,6 +199,27 @@ def _index(arguments: argparse.Namespace, registry: Registry) -> int:
     return 0
 
 
+def _add_run_parser(corpus_commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
+    run_parser = corpus_commands.add_parser(
+        "run",
+        help="run every analyzer, the corpus metrics, plan views and reports on the corpus",
+        description=(
+            "Run every analyzer on every corpus map, then the corpus metrics, the plan views and the reports, "
+            "into one folder: analyze/, metrics.json, plan/ and report/ (with index.html). "
+            "Maps run in parallel worker processes. Prints the time spent per analyzer."
+        ),
+    )
+    run_parser.add_argument("--jobs", type=int, default=os.cpu_count() or 1, help="worker processes (default: CPUs)")
+    run_parser.add_argument(
+        "--out", type=Path, default=DEFAULT_RUN_OUT, help=f"output folder (default: {DEFAULT_RUN_OUT})"
+    )
+    run_parser.add_argument(
+        "--corpus", type=Path, help=f"the corpus directory (default: ${CORPUS_ENV}, else {DEFAULT_CORPUS})"
+    )
+    run_parser.add_argument("--maps", nargs="+", metavar="MAP", help="run only these maps (default: all)")
+    run_parser.set_defaults(handler=_corpus_run)
+
+
 def build_parser(registry: Registry | None = None) -> argparse.ArgumentParser:
     """The argument parser; registry defaults to every analyzer in the package."""
     analyzers = registered() if registry is None else registry
@@ -240,6 +276,8 @@ def build_parser(registry: Registry | None = None) -> argparse.ArgumentParser:
         "--corpus", type=Path, help=f"the corpus directory (default: ${CORPUS_ENV}, else {DEFAULT_CORPUS})"
     )
     metrics_parser.set_defaults(handler=_corpus_metrics)
+
+    _add_run_parser(corpus_commands)
 
     analyze = commands.add_parser(
         "analyze",
