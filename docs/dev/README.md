@@ -15,7 +15,7 @@ The page on the data model is not written yet. [`nav-format.md`](nav-format.md) 
 
 Increase the schema version when the results change form or meaning.
 
-An analyzer that uses other analyzers does not compute their results again. The framework runs each used analyzer once for the map, or reads its JSON when the JSON is current. `registered()` fails when an analyzer uses an unknown analyzer, or when the uses form a cycle. The error names the cycle.
+An analyzer that uses other analyzers does not compute their results again. The framework runs each used analyzer once for the map, and never reads JSON an earlier run left in the output directory. `registered()` fails when an analyzer uses an unknown analyzer, or when the uses form a cycle. The error names the cycle.
 
 If the analyzer reads the nav, it can read a replacement nav. The framework gives `files.path("nav")` the replacement path, and the analyzer does not change.
 

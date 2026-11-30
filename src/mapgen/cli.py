@@ -97,9 +97,18 @@ def _analyze(arguments: argparse.Namespace, registry: Registry) -> int:
             print(f"  {name}", file=sys.stderr)
         return USAGE_ERROR
     names = registry.names() if arguments.analyzer == "all" else [arguments.analyzer]
+    documents: dict[str, bytes] = {}
     for name in names:
         try:
-            target = write(registry[name], corpus, arguments.map, arguments.out, nav=arguments.nav, registry=registry)
+            target = write(
+                registry[name],
+                corpus,
+                arguments.map,
+                arguments.out,
+                nav=arguments.nav,
+                registry=registry,
+                documents=documents,
+            )
         except AnalyzeError as error:
             print(f"mapgen: {error}", file=sys.stderr)
             return 1
@@ -342,8 +351,8 @@ def build_parser(registry: Registry | None = None) -> argparse.ArgumentParser:
         help="run an analyzer on a corpus map and write its JSON",
         description=(
             "Run one analyzer (or 'all') on one corpus map and write <out>/<map>/<analyzer>.json. "
-            "An analyzer that uses another analyzer's output reads it from <out>/<map>/ when it is current, "
-            "otherwise runs it and writes it there. "
+            "An analyzer that uses another analyzer's output runs it and writes it there too; "
+            "JSON already in <out> is never read. "
             "Exits 2 and lists the known maps when the map is not in the corpus."
         ),
     )

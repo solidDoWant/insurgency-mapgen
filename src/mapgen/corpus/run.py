@@ -47,9 +47,10 @@ class RunTimings:
 def _analyze_map(corpus: Path, map_name: str, out: Path) -> dict[str, float]:
     registry = registered()
     seconds: dict[str, float] = {}
+    documents: dict[str, bytes] = {}
     for analyzer in registry:
         start = time.perf_counter()
-        write(analyzer, corpus, map_name, out, registry=registry)
+        write(analyzer, corpus, map_name, out, registry=registry, documents=documents)
         seconds[analyzer.name] = time.perf_counter() - start
     return seconds
 
