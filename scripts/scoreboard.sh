@@ -11,7 +11,9 @@
 # /workspace/corpus) and skip otherwise, so their scenarios show `not run`.
 #
 # The scoreboard is also written to build/scoreboard/scoreboard.txt, with the
-# test output in build/scoreboard/pytest.log. A failing test does not stop the
+# test output in build/scoreboard/pytest.log (SCOREBOARD_OUT moves the directory).
+# A pytest run killed by its timeout (SCOREBOARD_TIMEOUT, default 90m) prints
+# `TIMED OUT` in place of the scoreboard and exits 1. A failing test does not stop the
 # scoreboard: it shows as fail.
 set -uo pipefail
 
@@ -21,7 +23,7 @@ phase="${PHASE:-1}"
 checklist="docs/acceptance/phase-$phase.md"
 [[ -f "$checklist" ]] || { echo "scoreboard: no checklist $checklist" >&2; exit 2; }
 
-out=build/scoreboard
+out="${SCOREBOARD_OUT:-build/scoreboard}"
 results="$out/results"
 rm -rf "$out"
 mkdir -p "$results"
@@ -32,9 +34,21 @@ mapfile -t ids < <(./scripts/acceptance-scoreboard.py --pytest-ids "${checklist_
 if ((${#ids[@]} > 0)); then
 	echo "scoreboard: running ${#ids[@]} acceptance tests (log: $out/pytest.log)" >&2
 	# -p no:cacheprovider keeps the run from writing .pytest_cache.
-	timeout 90m uv run --locked pytest -p no:cacheprovider --junitxml="$results/pytest.xml" "${ids[@]}" \
-		>"$out/pytest.log" 2>&1 ||
+	timeout "${SCOREBOARD_TIMEOUT:-90m}" uv run --locked pytest -p no:cacheprovider --junitxml="$results/pytest.xml" "${ids[@]}" \
+		>"$out/pytest.log" 2>&1
+	status=$?
+	if ((status == 124 || status == 137)); then
+		# A killed pytest writes no results; scenarios would all read `not run`,
+		# like a missing corpus. Say what happened instead.
+		{
+			echo "Phase $phase ($checklist)"
+			echo "scoreboard: TIMED OUT: pytest was killed after ${SCOREBOARD_TIMEOUT:-90m}; no results."
+			echo "See $out/pytest.log for the last test output."
+		} | tee "$out/scoreboard.txt" >&2
+		exit 1
+	elif ((status != 0)); then
 		echo "scoreboard: some acceptance tests failed or skipped; see $out/pytest.log" >&2
+	fi
 else
 	echo "scoreboard: no acceptance tests to run" >&2
 fi
