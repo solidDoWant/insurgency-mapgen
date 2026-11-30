@@ -212,7 +212,8 @@ def _exposure_section() -> str:
         "`covered_share` is the steps with either, divided by all steps.\n\n"
         "Cover is geometry in the collision mesh (`mapgen.geometry.collision`). It stops sight and bullets alike. "
         "Doors, breakable objects and glass are not in it. There is no material penetration model. Displacements "
-        "are in it. Solid static props are in it as their physics models (see Sightlines). Spots take the height of the step, so cover on a slope is "
+        "are in it. Solid static props are in it as their physics models (see Sightlines). Spots take the "
+        "height of the step, so cover on a slope is "
         "approximate.\n"
     )
 
