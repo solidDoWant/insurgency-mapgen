@@ -10,7 +10,7 @@ from pathlib import Path
 from mapgen.analyze import INPUT_FILES, Registry, approaches, registered
 from mapgen.analyze import objective_profile as profile
 from mapgen.analyze.output import FLOAT_PLACES
-from mapgen.model import navgraph, objectives, regions
+from mapgen.model import navgraph, objectives, regions, sightlines
 
 _HEADER = """\
 # Metric definitions
@@ -162,6 +162,27 @@ def _approaches_section() -> str:
     )
 
 
+def _sightlines_section() -> str:
+    return (
+        "\n## Sightlines\n\n"
+        "The `sightlines` analyzer puts one standing eye position (64 units above the nav surface) at the centre "
+        f"of every nav area, and one per {sightlines.GRID_SPACING:g}-unit cell in areas wider or deeper than that "
+        f"(`grid_spacing`). It casts rays between pairs of positions up to {sightlines.MAX_RANGE:g} units apart "
+        "(`max_range`), once per pair. When a map has more pairs than the budget "
+        f"({sightlines.MAX_SHORT_PAIRS:,} short and {sightlines.MAX_LONG_PAIRS:,} long pairs), it casts a random "
+        "subset chosen with `seed`, and each cast pair counts for the pairs it stands for. The same seed and "
+        "density give the same bytes.\n\n"
+        "A position whose eye is inside solid geometry is skipped and counted; the output holds the count and its "
+        "share (`samples.skipped_share`). Positions are never moved.\n\n"
+        f"A long open lane is a visible pair at least {sightlines.LONG_LANE_LENGTH:g} units apart "
+        "(`long_lane_length`) whose line, seen from above, crosses an `approaches` polyline. The value is a first "
+        "setting from the corpus: the 90th percentile of visible lengths is about 2500 on `ministry_coop` and about "
+        "3650 on `sinjar_coop`, which `max_range` caps. The owner reviews it after displacements and props enter "
+        "the collision mesh, because open terrain now looks too open. The output lists the 200 longest lanes and "
+        "the total count.\n"
+    )
+
+
 def render(registry: Registry) -> str:
     """The metrics page for every analyzer in registry."""
     lines = [_HEADER.replace("{places}", str(FLOAT_PLACES))]
@@ -171,7 +192,14 @@ def render(registry: Registry) -> str:
             + [f"`{used}` output" for used in analyzer.uses]
         )
         lines.append(f"| `{analyzer.name}` | {analyzer.version} | {reads} | {analyzer.description} |\n")
-    return "".join(lines) + _travel_section() + _objectives_section() + _profile_section() + _approaches_section()
+    return (
+        "".join(lines)
+        + _travel_section()
+        + _objectives_section()
+        + _profile_section()
+        + _approaches_section()
+        + _sightlines_section()
+    )
 
 
 def main(argv: list[str]) -> int:

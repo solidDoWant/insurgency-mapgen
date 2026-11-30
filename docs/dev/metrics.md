@@ -41,6 +41,7 @@ Each metric has `count`, `min`, `q1`, `median`, `q3`, `max`, `min_at` and `max_a
 | `objective-profile` | 1 | `<map>.bsp`, `<map>.nav`, `objectives` output | Per stage: objective footprint, number of entrances and the defender-side nav areas that see it. |
 | `objectives` | 1 | `<map>.bsp`, `<map>.nav`, `<map>.txt` | Checkpoint stages in order: objective, attacker and defender spawn zones, and their nav areas. |
 | `routes` | 2 | `<map>.nav`, `objectives` output | Per stage, the shortest walk from each team's spawn to the objective: length, travel time, path. `problems` lists each spawn that cannot reach the objective on the nav, and its route is null. |
+| `sightlines` | 1 | `<map>.bsp`, `<map>.nav`, `approaches` output | Sightline lengths and visible area from sampled eye positions; long open lanes across approaches. |
 | `spawn_safety` | 1 | `<map>.bsp`, `<map>.nav`, `<map>.txt`, `objectives` output | Per stage and spawn zone: shortest walk and shortest sightline from enemy-reachable space. |
 
 ## Nav graph travel costs
@@ -89,3 +90,11 @@ Stage 0 starts at the attacker spawn zone. Stage n starts at the objective of st
 An approach is a path of regions from a start region to a goal region. A set of approaches is distinct when its paths share no region between their ends. `approach_count` is the largest such set (the most vertex-disjoint paths, found with a maximum flow). It also equals the fewest regions whose removal cuts the start from the goal. `approaches` lists one such set, each with its `regions`, `polyline` (region positions) and `length`.
 
 A chokepoint is a region or a connection between two regions that lies on at least 50% of the shortest walks from the start to the goal (by walking distance, ties kept). `share` is that fraction. `cut` is true when removing it leaves no path at all. Start and goal regions are not listed. The list is ordered by `share` (highest first), then by walking distance to the goal (nearest first), then by region ids. Both thresholds are in the JSON as `merge_width` and `choke_share`.
+
+## Sightlines
+
+The `sightlines` analyzer puts one standing eye position (64 units above the nav surface) at the centre of every nav area, and one per 256-unit cell in areas wider or deeper than that (`grid_spacing`). It casts rays between pairs of positions up to 4096 units apart (`max_range`), once per pair. When a map has more pairs than the budget (1,000,000 short and 1,000,000 long pairs), it casts a random subset chosen with `seed`, and each cast pair counts for the pairs it stands for. The same seed and density give the same bytes.
+
+A position whose eye is inside solid geometry is skipped and counted; the output holds the count and its share (`samples.skipped_share`). Positions are never moved.
+
+A long open lane is a visible pair at least 2500 units apart (`long_lane_length`) whose line, seen from above, crosses an `approaches` polyline. The value is a first setting from the corpus: the 90th percentile of visible lengths is about 2500 on `ministry_coop` and about 3650 on `sinjar_coop`, which `max_range` caps. The owner reviews it after displacements and props enter the collision mesh, because open terrain now looks too open. The output lists the 200 longest lanes and the total count.

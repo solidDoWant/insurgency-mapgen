@@ -32,9 +32,9 @@ Each automated scenario lists its tests on its `Tests:` line, as pytest node IDs
 10. Routes: chokepoints between consecutive objectives, ranked, with their positions.
    Tests: `tests/analyze/test_approaches.py::test_a_share_below_half_is_not_a_chokepoint` `tests/analyze/test_approaches.py::test_only_shortest_walks_count_toward_the_share` `tests/analyze/test_approaches.py::test_one_corridor_gives_one_approach_and_the_corridor_as_chokepoint`
 11. Sightlines: distribution of sightline lengths from sampled standing eye positions, ray-cast against the world's collision geometry.
-   Tests:
+   Tests: `tests/analyze/test_sightlines.py::test_a_wall_blocks_the_pairs_it_stands_between` `tests/analyze/test_sightlines.py::test_checkpoint_fixture_document_has_the_distribution_and_is_deterministic` `tests/analyze/test_sightlines.py::test_eye_samples_inside_solid_are_skipped_and_counted_not_moved` `tests/corpus/test_objectives_corpus.py::test_every_corpus_map_has_sightline_samples_and_a_share_of_skipped_ones` `tests/analyze/test_sightlines.py::test_a_budget_below_the_pair_count_samples_by_seed_and_each_pair_counts_for_more`
 12. Sightlines: long open lanes (sightlines above a threshold that cross an approach) listed with endpoints.
-   Tests:
+   Tests: `tests/analyze/test_sightlines.py::test_a_lane_needs_the_threshold_length_and_an_approach_crossing` `tests/analyze/test_sightlines.py::test_segments_crossing_a_polyline_seen_from_above`
 13. Exposure: for each approach, the share of its length visible from defender positions near the objective, and the share with crouch or full cover within reach.
    Tests:
 14. Spawn safety: shortest line of sight and shortest walk from each active spawn zone to space the enemy can reach, per stage.

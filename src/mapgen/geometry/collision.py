@@ -49,6 +49,9 @@ _PLANE_EPSILON = 0.01
 # Rays start this far along the segment and stop this far short of its end, so
 # an end point that lies on a surface (a foot on the floor) does not block itself.
 _RAY_EPSILON = 0.01
+_INSIDE_DIRECTIONS = tuple(
+    np.array(d, dtype=np.float64) / np.linalg.norm(d) for d in ((0.3, 0.5, 0.81), (-0.7, 0.2, -0.4))
+)
 
 
 @dataclass(frozen=True)
@@ -183,6 +186,27 @@ class CollisionMesh:
     def visible(self, a: ArrayLike, b: ArrayLike) -> bool:
         """Whether the segment from a to b crosses no part of the mesh."""
         return bool(self.visible_many(np.stack([np.asarray(a, dtype=np.float64), np.asarray(b, dtype=np.float64)]))[0])
+
+    def inside_solid(self, points: ArrayLike) -> NDArray[np.bool_]:
+        """For an array of N points, whether each lies inside a closed part of the mesh.
+
+        A point is inside when the first face a ray from it meets is seen from
+        behind (the faces wind counter-clockwise seen from outside). Two rays
+        in unrelated directions must agree, so a ray that grazes an edge does
+        not decide alone."""
+        pts = np.asarray(points, dtype=np.float64).reshape(-1, 3)
+        result = np.ones(len(pts), dtype=np.bool_)
+        if self._intersector is None or len(pts) == 0:
+            return np.zeros(len(pts), dtype=np.bool_)
+        v = self.vertices[self.faces]
+        normals = np.cross(v[:, 1] - v[:, 0], v[:, 2] - v[:, 0])
+        for direction in _INSIDE_DIRECTIONS:
+            dirs = np.broadcast_to(direction, pts.shape)
+            tris, rays, _ = self._intersector.intersects_id(pts, dirs, multiple_hits=False, return_locations=True)
+            behind = np.zeros(len(pts), dtype=np.bool_)
+            behind[rays] = normals[tris] @ direction > 0
+            result &= behind
+        return result
 
     def visible_many(self, segments: ArrayLike) -> NDArray[np.bool_]:
         """For an array of N segments (shape (N, 2, 3): start and end), whether each crosses no part of the mesh."""

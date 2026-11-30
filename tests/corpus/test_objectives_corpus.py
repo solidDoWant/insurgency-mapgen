@@ -41,3 +41,15 @@ def test_every_corpus_stage_has_spawn_safety_for_both_teams(corpus_dir: Path, co
                 assert zone is not None, (map_name, stage["stage"], side)
                 assert zone["walk"] is None or zone["walk"]["distance"] >= 0
                 assert zone["seen_from_enemy_space"] == (zone["sightline"] is not None)
+
+
+def test_every_corpus_map_has_sightline_samples_and_a_share_of_skipped_ones(
+    corpus_dir: Path, corpus_maps: list[str]
+) -> None:
+    for map_name in corpus_maps:
+        results = analyze(registered()["sightlines"], corpus_dir, map_name)["results"]
+        assert isinstance(results, dict)
+        samples = results["samples"]
+        assert samples["used"] > 0, map_name
+        assert samples["used"] + samples["skipped_inside_solid"] == samples["total"], map_name
+        assert results["pairs"]["visible"] > 0, map_name
