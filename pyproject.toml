@@ -6,9 +6,11 @@ readme = "README.md"
 license = "AGPL-3.0-only"
 requires-python = ">=3.12,<3.13"
 dependencies = [
+    "embreex>=4.4.0.post1",
     "networkx>=3.4",
     "numpy>=2.2",
     "srctools>=2.6",
+    "trimesh>=5.2.2",
 ]
 
 [project.scripts]

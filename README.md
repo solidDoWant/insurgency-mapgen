@@ -21,7 +21,7 @@ Phase 0: short experiments that settle the architecture before anything is built
 ## Layout
 
 - `SPEC.md`: what is being built now and the rules for it. `CLAUDE.md`: the operating manual for the agents that build it.
-- `src/mapgen/`: the Python package and its command line tool, `mapgen`. Today it has `mapgen --version` and `mapgen corpus verify`, which checks the official map corpus against its manifest.
+- `src/mapgen/`: the Python package and its command line tool, `mapgen`. Today it has `mapgen --version`, `mapgen corpus import`, which builds the official map corpus from a game install, and `mapgen corpus verify`, which checks the corpus against its manifest.
 - `tests/`: unit tests. `tests/corpus/` has the tests that need the official corpus (`make corpus-check`), and `tests/fixtures/` will hold the small maps this project writes.
 - `docs/`: one set of pages per reader. [`docs/README.md`](docs/README.md) lists them. `docs/acceptance/` holds the owner's checklist for each phase.
 - `flake.nix`, `pyproject.toml`, `uv.lock`, `Makefile`: the dev shell, the Python dependencies and the commands. Run `nix develop`, then `make help`.

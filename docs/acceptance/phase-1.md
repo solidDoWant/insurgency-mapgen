@@ -9,15 +9,15 @@ Each automated scenario lists its tests on its `Tests:` line, as pytest node IDs
 **Corpus and models**
 
 1. `mapgen corpus import <game dir> <out>` builds the corpus for all 13 maps with a manifest (same layout as the operator's), and a second run on the same install produces identical output.
-   Tests:
+   Tests: `tests/corpus/test_corpus_import.py::test_import_writes_each_checkpoint_maps_files_and_a_manifest` `tests/corpus/test_corpus_import.py::test_a_map_without_its_own_nav_gets_the_base_maps_nav_and_the_manifest_says_so` `tests/corpus/test_corpus_import.py::test_a_second_import_of_the_same_install_is_byte_identical`
 2. For each corpus map, the map-script reader returns the attacking team, the ordered objective list and the spawn zone per stage exactly as written in the script.
    Tests: `tests/model/test_mapscript.py::test_corpus_scripts_match_their_text`
 3. For each corpus map, the BSP reader lists every spawn zone (with its team and enabled state), spawn point, control point, capture zone and cache, with positions and bounds.
-   Tests:
+   Tests: `tests/model/test_bsp_entities.py::test_corpus_bsps_list_every_checkpoint_entity_with_world_bounds`
 4. Script-placed entities (ministry_coop's caches) appear in the map model with the script's positions, marked as script-placed.
-   Tests:
+   Tests: `tests/model/test_bsp_entities.py::test_ministry_caches_come_from_the_script`
 5. The nav reader loads every shipped corpus nav file and every fixture nav. Area count, connection count and ladder count match the file, and the reader round-trips a fixture without loss.
-   Tests:
+   Tests: `tests/corpus/test_corpus_nav.py::test_corpus_navs_match_their_declared_counts_and_link_existing_areas` `tests/corpus/test_corpus_nav.py::test_corpus_navs_round_trip_byte_for_byte` `tests/model/test_nav.py::test_reading_and_writing_a_nav_gives_back_the_same_bytes` `tests/model/test_nav.py::test_any_written_mesh_reads_back_to_the_same_bytes` `tests/model/test_nav.py::test_an_area_exposes_every_field_of_the_file`
 6. For each corpus map, the objective graph gives every stage in order: objective position, capture zone or cache, and attacker and defender spawn zones, each resolved to nav areas.
    Tests:
 7. **(O)** For three maps the operator picks, the objective order and spawn zones match what happens in a bot round on the server.
@@ -42,7 +42,7 @@ Each automated scenario lists its tests on its `Tests:` line, as pytest node IDs
 15. Objective profile: capture zone or cache footprint, number of entrances, and the defender positions that see the objective.
    Tests:
 16. Limits: each BSP lump and entity limit as percent used, with the largest contributors.
-   Tests:
+   Tests: `tests/corpus/test_analyzers_corpus.py::test_bsp_limits_report_every_lump_and_a_ten_entry_top_list`
 17. Bot-log ingest: a server log the operator supplies becomes kill, death and stuck-event points in map coordinates, with the stage each happened in.
    Tests:
 

@@ -22,7 +22,7 @@ Files from the game never go into the repository. This includes BSPs, NAV files,
 
 The corpus is the 13 official checkpoint maps. It is in `/workspace/corpus` on the persistent disk of the VM. The agents can only read it. Set `MAPGEN_CORPUS` to use another directory.
 
-Each map has a directory with its BSP, its NAV file (when the game ships one), its map script and its overview. `MANIFEST.json` lists every file with its size and its SHA-256 digest, and the game build the files came from. contact_coop and verticality_coop ship no NAV file. You generate theirs on the dedicated server, and the manifest marks them as generated.
+Each map has a directory with its BSP, its NAV file (when the game ships one), its map script and its overview. `MANIFEST.json` lists every file with its size and its SHA-256 digest, and the game build the files came from. contact_coop and verticality_coop ship no NAV file of their own. The game loads the NAV file of the base map (`contact.nav`, `verticality.nav`). The corpus holds that file under the coop name, and the `navs` object in the manifest says so.
 
 To make sure that the corpus matches its manifest, run this command in the dev shell of the repository:
 
@@ -32,7 +32,24 @@ uv run mapgen corpus verify /workspace/corpus
 
 The command lists each file that is missing or that has a different size or digest, and exits with status 1. Run it after you copy or change the corpus.
 
-`mapgen corpus import`, which builds the corpus from a game install, does not exist yet. Until it does, copy the files by hand as before.
+### Rebuild the corpus after a game update
+
+`mapgen corpus import` builds the corpus from an Insurgency install. The install is the directory that holds `insurgency/`. The command needs these files in `insurgency/`:
+
+- `steam.inf`, for the game build (`PatchVersion`).
+- `insurgency_misc_dir.vpk`, for the map scripts and the overviews.
+- `maps/`, for the BSP and NAV files.
+
+A checkpoint map is a map whose map script has a `checkpoint` block and whose BSP is in `maps/`. The command expects to find the 13 maps. It prints the maps that it imported.
+
+Write the corpus to a new directory, then replace the old corpus with it. The command does not write into a git repository, because files from the game must not go into git.
+
+```
+uv run mapgen corpus import /path/to/insurgency-install /tmp/corpus-new
+uv run mapgen corpus verify /tmp/corpus-new
+```
+
+Two imports of the same install write identical files, byte for byte. If a checkpoint map has no NAV file and no base-map NAV file, the command stops with an error and writes nothing.
 
 ## Images
 

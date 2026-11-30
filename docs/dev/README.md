@@ -4,7 +4,7 @@ For: people who change the code. You know Python and this repository.
 
 insurgency-mapgen is one Python package, `mapgen`, with a command line tool of the same name. [`SPEC.md`](../../SPEC.md) describes the architecture: the corpus, the map model, the nav graph, the objective graph and the analyzers.
 
-The page on the data model is not written yet. The metric definitions and the form of the analyzer JSON are in [`metrics.md`](metrics.md). That page is made from the code.
+The page on the data model is not written yet. [`nav-format.md`](nav-format.md) describes the nav file format that `mapgen.model.nav` reads and writes. The metric definitions and the form of the analyzer JSON are in [`metrics.md`](metrics.md). That page is made from the code.
 
 ## Add an analyzer
 
