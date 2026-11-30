@@ -21,6 +21,7 @@ dev = [
     "hypothesis>=6.120",
     "mypy>=1.15",
     "pytest>=8.3",
+    "types-networkx>=3.6.1.20261126",
 ]
 
 [build-system]

@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from mapgen.model.nav import load_nav, write_nav
+from mapgen.model.navgraph import build_nav_graph
 
 pytestmark = pytest.mark.corpus
 
@@ -47,3 +48,13 @@ def test_corpus_navs_round_trip_byte_for_byte(corpus_dir: Path, corpus_maps: lis
     for name in corpus_maps:
         path = corpus_dir / name / f"{name}.nav"
         assert write_nav(load_nav(path)) == path.read_bytes(), name
+
+
+def test_corpus_navs_build_a_graph_with_every_area_and_a_positive_cost_on_every_edge(
+    corpus_dir: Path, corpus_maps: list[str]
+) -> None:
+    for name in corpus_maps:
+        mesh = load_nav(corpus_dir / name / f"{name}.nav")
+        graph = build_nav_graph(mesh)
+        assert graph.number_of_nodes() == len(mesh.areas), name
+        assert all(d["distance"] > 0 and d["time"] > 0 for _, _, d in graph.edges(data=True)), name

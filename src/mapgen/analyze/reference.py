@@ -9,6 +9,7 @@ from pathlib import Path
 
 from mapgen.analyze import INPUT_FILES, Registry, registered
 from mapgen.analyze.output import FLOAT_PLACES
+from mapgen.model import navgraph
 
 _HEADER = """\
 # Metric definitions
@@ -41,13 +42,51 @@ The same inputs always give the same bytes. The keys are sorted, floats have at 
 """  # noqa: E501 (Markdown paragraphs are one line each)
 
 
+def _travel_section() -> str:
+    rows = [
+        ("Sprint speed", f"{navgraph.SPRINT_SPEED:g} units/s", "Default speed in every area."),
+        ("Walk speed", f"{navgraph.WALK_SPEED:g} units/s", "Areas with the walk or precise attribute."),
+        ("Crouch speed", f"{navgraph.CROUCH_SPEED:g} units/s", "Areas with the crouch attribute."),
+        ("Stairs factor", f"{navgraph.STAIRS_FACTOR:g}", "Multiplies the speed in areas with the stairs attribute."),
+        ("Ladder speed", f"{navgraph.LADDER_SPEED:g} units/s", "Along the ladder."),
+        (
+            "Jump penalty",
+            f"{navgraph.JUMP_PENALTY:g} s",
+            "Added to an edge into a jump area, or into any area that is more than "
+            f"{navgraph.STEP_HEIGHT:g} units higher (unless it has no-jump).",
+        ),
+        (
+            "Jump height",
+            f"{navgraph.JUMP_HEIGHT:g} units",
+            "An edge that rises more than this is removed, so a high drop exists downward only.",
+        ),
+        (
+            "Fall time",
+            f"sqrt(2h / {navgraph.GRAVITY:g}) s",
+            "Added to an edge that drops h units, more than the step height.",
+        ),
+    ]
+    lines = [
+        "\n## Nav graph travel costs\n\n",
+        "The nav graph (`mapgen.model.navgraph`) has one node per nav area and one directed edge per connection, "
+        "and two per ladder and top area. Each edge has `distance` (Hammer units, from the centre of one area "
+        "through the middle of the shared edge to the centre of the next), `time` (seconds) and `kind` "
+        "(`walk`, `jump`, `drop` or `ladder`). The time for each half of the edge uses the speed of the area "
+        "that half lies in. These are estimates from Insurgency's movement values; they get checked against "
+        "bot round timings.\n\n",
+        "| Factor | Value | Used for |\n| --- | --- | --- |\n",
+    ]
+    lines += [f"| {name} | {value} | {use} |\n" for name, value, use in rows]
+    return "".join(lines)
+
+
 def render(registry: Registry) -> str:
     """The metrics page for every analyzer in registry."""
     lines = [_HEADER.replace("{places}", str(FLOAT_PLACES))]
     for analyzer in registry:
         reads = ", ".join(f"`{INPUT_FILES[kind]('<map>')}`" for kind in analyzer.inputs)
         lines.append(f"| `{analyzer.name}` | {analyzer.version} | {reads} | {analyzer.description} |\n")
-    return "".join(lines)
+    return "".join(lines) + _travel_section()
 
 
 def main(argv: list[str]) -> int:
