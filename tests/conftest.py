@@ -1,0 +1,33 @@
+"""Shared fixtures. Corpus tests take `corpus_dir` (or `corpus_maps`), which
+skip them when the official corpus is absent: CI has no game files."""
+
+import os
+from pathlib import Path
+
+import pytest
+
+from mapgen.corpus import CORPUS_ENV, default_corpus_dir
+from mapgen.corpus.manifest import MANIFEST_NAME, read_manifest
+
+# Space-separated map names `make corpus-check MAPS=...` limits the run to.
+MAPS_ENV = "MAPGEN_CORPUS_MAPS"
+
+
+@pytest.fixture(scope="session")
+def corpus_dir() -> Path:
+    """The official corpus (read-only). Skips the test when it is missing."""
+    corpus = default_corpus_dir()
+    if not (corpus / MANIFEST_NAME).is_file():
+        pytest.skip(f"no official corpus at {corpus} (set {CORPUS_ENV} to its directory)")
+    return corpus
+
+
+@pytest.fixture(scope="session")
+def corpus_maps(corpus_dir: Path) -> list[str]:
+    """The corpus maps to run on: those named in $MAPGEN_CORPUS_MAPS, else every map the manifest lists."""
+    listed = sorted({item.map_name for item in read_manifest(corpus_dir)})
+    wanted = os.environ.get(MAPS_ENV, "").split()
+    unknown = sorted(set(wanted) - set(listed))
+    if unknown:
+        pytest.fail(f"{MAPS_ENV} names maps the corpus doesn't have: {', '.join(unknown)}")
+    return [name for name in listed if not wanted or name in wanted]

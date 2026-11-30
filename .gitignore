@@ -1,0 +1,31 @@
+# Official game content (Valve and New World Interactive) never enters git:
+# maps, nav meshes and VPKs are ignored everywhere except tests/fixtures/,
+# which holds only maps this project wrote itself.
+*.bsp
+*.nav
+*.vpk
+!tests/fixtures/**/*.bsp
+!tests/fixtures/**/*.nav
+!tests/fixtures/**/*.vpk
+
+# Python
+.venv/
+__pycache__/
+*.egg-info/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+.hypothesis/
+
+# Build output and reports (analyzer JSON, plan views, HTML reports)
+/build/
+/dist/
+reports/
+.direnv/
+/result
+/result-*
+
+# Planner and scheduler state, per-issue task scratch and agent worktrees (local only)
+.pm/
+/.claude/tasks/
+/.claude/worktrees/
