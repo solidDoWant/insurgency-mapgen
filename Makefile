@@ -42,6 +42,7 @@ lint: ## Run every linter and check (ruff lint and format, mypy --strict, shellc
 	shellcheck $(SHELL_SCRIPTS) || failed="$$failed shellcheck"; \
 	./scripts/check-images.py || failed="$$failed images"; \
 	./scripts/check-tracking-ids.py || failed="$$failed tracking-ids"; \
+	./scripts/check-game-files.py || failed="$$failed game-files"; \
 	if [ -n "$$failed" ]; then echo "lint failed:$$failed" >&2; exit 1; fi
 
 .PHONY: test-py
@@ -54,7 +55,7 @@ test-scripts: ## Run the tests of the agent, CI and check scripts (the two slow 
 	@./scripts/ci/timed.sh scheduler_test.py ./scripts/agents/scheduler_test.py & p1=$$!; \
 	./scripts/ci/timed.sh wait-ci_test.sh ./scripts/agents/wait-ci_test.sh & p2=$$!; \
 	status=0; \
-	for t in ./scripts/ci/test-guard_test.py ./scripts/acceptance-scoreboard_test.py ./scripts/check-images_test.py ./scripts/check-tracking-ids_test.py; do \
+	for t in ./scripts/ci/test-guard_test.py ./scripts/acceptance-scoreboard_test.py ./scripts/check-images_test.py ./scripts/check-tracking-ids_test.py ./scripts/check-game-files_test.py; do \
 	./scripts/ci/timed.sh "$$(basename $$t)" "$$t" || status=1; done; \
 	wait $$p1 || status=1; wait $$p2 || status=1; \
 	exit $$status
