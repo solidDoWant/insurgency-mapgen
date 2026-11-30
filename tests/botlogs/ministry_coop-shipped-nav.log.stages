@@ -1,0 +1,4 @@
+# Stage starts for ministry_coop-shipped-nav.log.
+# Not observable: the stock server logs no captures or objective events, and this round never left stage 1 (no Round_Win).
+# Every event in this log is in stage 1.
+11:45:33 stage 1

@@ -1,0 +1,48 @@
+L 11/30/2026 - 11:45:36: Log file started (file "logs/L010_032_001_035_27015_202611301145_000.log") (game "/srv/game/insurgency") (version "7050")
+L 11/30/2026 - 11:45:37: "BOT Jeremy<2><BOT><>" connected, address "none"
+L 11/30/2026 - 11:45:37: "<2><BOT><>" entered the game
+L 11/30/2026 - 11:45:37: "BOT Jeremy<2><BOT><#Team_Unassigned>" joined team "#Team_Insurgent"
+L 11/30/2026 - 11:45:37: "BOT Andrew<3><BOT><>" connected, address "none"
+L 11/30/2026 - 11:45:37: "<3><BOT><>" entered the game
+L 11/30/2026 - 11:45:37: "BOT Andrew<3><BOT><#Team_Unassigned>" joined team "#Team_Insurgent"
+L 11/30/2026 - 11:45:37: "BOT Keith<4><BOT><>" connected, address "none"
+L 11/30/2026 - 11:45:37: "<4><BOT><>" entered the game
+L 11/30/2026 - 11:45:37: "BOT Keith<4><BOT><#Team_Unassigned>" joined team "#Team_Insurgent"
+L 11/30/2026 - 11:45:37: "BOT Adam<5><BOT><>" connected, address "none"
+L 11/30/2026 - 11:45:37: "<5><BOT><>" entered the game
+L 11/30/2026 - 11:45:37: "BOT Adam<5><BOT><#Team_Unassigned>" joined team "#Team_Insurgent"
+L 11/30/2026 - 11:45:37: "BOT Alexey<6><BOT><>" connected, address "none"
+L 11/30/2026 - 11:45:37: "<6><BOT><>" entered the game
+L 11/30/2026 - 11:45:37: "BOT Alexey<6><BOT><#Team_Unassigned>" joined team "#Team_Insurgent"
+L 11/30/2026 - 11:45:37: "BOT Arthur<7><BOT><>" connected, address "none"
+L 11/30/2026 - 11:45:37: "<7><BOT><>" entered the game
+L 11/30/2026 - 11:45:37: "BOT Arthur<7><BOT><#Team_Unassigned>" joined team "#Team_Insurgent"
+L 11/30/2026 - 11:57:27: "BOT Ben<8><BOT><>" connected, address "none"
+L 11/30/2026 - 11:57:27: "<8><BOT><>" entered the game
+L 11/30/2026 - 11:57:27: "BOT Ben<8><BOT><#Team_Unassigned>" joined team "#Team_Security"
+L 11/30/2026 - 11:57:27: "BOT Christiaan<9><BOT><>" connected, address "none"
+L 11/30/2026 - 11:57:28: "<9><BOT><>" entered the game
+L 11/30/2026 - 11:57:28: "BOT Christiaan<9><BOT><#Team_Unassigned>" joined team "#Team_Security"
+L 11/30/2026 - 11:57:28: "BOT Drew<10><BOT><>" connected, address "none"
+L 11/30/2026 - 11:57:28: "<10><BOT><>" entered the game
+L 11/30/2026 - 11:57:28: "BOT Drew<10><BOT><#Team_Unassigned>" joined team "#Team_Security"
+L 11/30/2026 - 11:57:28: "BOT Gabriel<11><BOT><>" connected, address "none"
+L 11/30/2026 - 11:57:28: "<11><BOT><>" entered the game
+L 11/30/2026 - 11:57:28: "BOT Gabriel<11><BOT><#Team_Unassigned>" joined team "#Team_Security"
+L 11/30/2026 - 11:57:28: "BOT James<12><BOT><>" connected, address "none"
+L 11/30/2026 - 11:57:28: "<12><BOT><>" entered the game
+L 11/30/2026 - 11:57:28: "BOT James<12><BOT><#Team_Unassigned>" joined team "#Team_Security"
+L 11/30/2026 - 11:57:28: "BOT Jamie<13><BOT><>" connected, address "none"
+L 11/30/2026 - 11:57:28: "<13><BOT><>" entered the game
+L 11/30/2026 - 11:57:28: "BOT Jamie<13><BOT><#Team_Unassigned>" joined team "#Team_Security"
+L 11/30/2026 - 11:57:38: "BOT Jeremy<2><BOT><#Team_Insurgent>" disconnected (reason "Kicked by Console")
+L 11/30/2026 - 11:57:38: "BOT Andrew<3><BOT><#Team_Insurgent>" disconnected (reason "Kicked by Console")
+L 11/30/2026 - 11:58:39: "BOT Alexey<6><BOT><#Team_Insurgent>" killed "BOT Christiaan<9><BOT><#Team_Security>" with "sterling<46>" at (-1587.738892, 338.584686, -59.377369)
+L 11/30/2026 - 11:58:40: "BOT Ben<8><BOT><#Team_Security>" killed "BOT Alexey<6><BOT><#Team_Insurgent>" with "mp5<6>" at (-1250.692627, 187.621338, -80.650276)
+L 11/30/2026 - 11:58:41: "BOT Gabriel<11><BOT><#Team_Security>" killed "BOT Arthur<7><BOT><#Team_Insurgent>" with "m590<8>" at (-1042.004639, -752.142334, 27.622026)
+L 11/30/2026 - 11:58:48: "BOT Keith<4><BOT><#Team_Insurgent>" killed "BOT Ben<8><BOT><#Team_Security>" with "akm<11>" at (-1454.289185, 472.534912, -43.447647)
+L 11/30/2026 - 11:58:51: "BOT Gabriel<11><BOT><#Team_Security>" killed "BOT Adam<5><BOT><#Team_Insurgent>" with "m590<8>" at (-1092.306396, -346.535553, 0.031250)
+L 11/30/2026 - 11:58:52: "BOT Keith<4><BOT><#Team_Insurgent>" killed "BOT Drew<10><BOT><#Team_Security>" with "akm<11>" at (-1175.013184, -284.773468, -60.132473)
+L 11/30/2026 - 11:58:54: "BOT Keith<4><BOT><#Team_Insurgent>" killed "BOT James<12><BOT><#Team_Security>" with "akm<11>" at (-1165.239746, -315.162354, -51.633812)
+L 11/30/2026 - 11:58:55: "BOT Keith<4><BOT><#Team_Insurgent>" killed "BOT Gabriel<11><BOT><#Team_Security>" with "akm<11>" at (-1309.287109, -80.377327, -64.216759)
+L 11/30/2026 - 11:59:07: "BOT Jamie<13><BOT><#Team_Security>" killed "BOT Keith<4><BOT><#Team_Insurgent>" with "m9<3>" at (-1187.888184, -777.869812, 1.917843)
