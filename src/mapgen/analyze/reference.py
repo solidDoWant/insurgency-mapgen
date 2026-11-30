@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 from mapgen.analyze import INPUT_FILES, Registry, registered
+from mapgen.analyze import objective_profile as profile
 from mapgen.analyze.output import FLOAT_PLACES
 from mapgen.model import navgraph, objectives
 
@@ -112,6 +113,32 @@ def _objectives_section() -> str:
     )
 
 
+def _profile_section() -> str:
+    box = 2 * profile.CACHE_HALF_EXTENT
+    return (
+        "\n## Objective profile\n\n"
+        "The `objective-profile` analyzer gives each stage of the `objectives` results these numbers. "
+        "A stage whose objective did not resolve has only its `problems`.\n\n"
+        "- **Footprint.** `area` is the horizontal area (x size times y size, in square units) of `mins` and "
+        "`maxs`. For a capture zone these are the bounds of the zone brushes. A cache is a prop whose size is in "
+        "a model file the corpus does not hold, so its bounds are a box of "
+        f"{box:g} units on each side around the cache origin.\n"
+        "- **Entrances.** The number of distinct directed nav connections from an area outside the region into an "
+        "area inside it. For a capture zone the region is its nav areas. For a cache the region is the room around "
+        f"it: every nav area within {profile.CACHE_ROOM_RADIUS:g} units of walking distance (the graph `distance`) "
+        "from the areas the cache is on. `null` when the region has no nav area.\n"
+        "- **Defender view.** The defender side is every nav area the defenders' spawn zone reaches in no more "
+        "travel time than the attackers' spawn zone does. For each one, a sight line from "
+        f"{profile.EYE_HEIGHT:g} units above the area centre to the objective point must cross no collision "
+        "geometry (`mapgen.geometry.collision`). The objective point is the control point for a capture zone, and "
+        f"{profile.CACHE_TARGET_HEIGHT:g} units above the origin for a cache. `positions` is the size of the "
+        "defender side, `seeing` the number of those areas with a sight line, `areas` their ids, and `nearest` and "
+        "`farthest` the shortest and longest sight line length. Displacements and static props do not block these "
+        "sight lines.\n\n"
+        "The box size, the room radius and the eye and target heights are estimates, not game values.\n"
+    )
+
+
 def render(registry: Registry) -> str:
     """The metrics page for every analyzer in registry."""
     lines = [_HEADER.replace("{places}", str(FLOAT_PLACES))]
@@ -121,7 +148,7 @@ def render(registry: Registry) -> str:
             + [f"`{used}` output" for used in analyzer.uses]
         )
         lines.append(f"| `{analyzer.name}` | {analyzer.version} | {reads} | {analyzer.description} |\n")
-    return "".join(lines) + _travel_section() + _objectives_section()
+    return "".join(lines) + _travel_section() + _objectives_section() + _profile_section()
 
 
 def main(argv: list[str]) -> int:
