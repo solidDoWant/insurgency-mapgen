@@ -1,0 +1,46 @@
+# Three stages (capture, cache, capture) with two approaches to each objective.
+mapspec: 1
+map:
+  name: first
+  sky_height: 512
+  light:
+    pitch: -60
+    yaw: 45
+    brightness: 200
+areas:
+  - {id: start, kind: yard, min: [0, 0, 0], size: [512, 512, 256]}
+  - {id: hall_north, kind: room, min: [512, 256, 0], size: [256, 256, 192]}
+  - {id: hall_south, kind: room, min: [512, 0, 0], size: [256, 256, 192]}
+  - {id: plaza, kind: yard, min: [768, 0, 0], size: [512, 512, 256]}
+  - {id: armory, kind: room, min: [768, 512, 0], size: [512, 256, 192]}
+  - {id: bunker, kind: room, min: [1280, 0, 0], size: [256, 512, 192]}
+  - {id: rear_yard, kind: yard, min: [1536, 0, 0], size: [512, 512, 256]}
+  - {id: rear_room, kind: room, min: [1536, 512, 0], size: [512, 256, 192]}
+openings:
+  - {id: door_start_north, between: [start, hall_north], kind: door, offset: 0, width: 96, height: 128}
+  - {id: door_start_south, between: [start, hall_south], kind: door, offset: 64, width: 96, height: 128}
+  - {id: door_north_plaza, between: [hall_north, plaza], kind: door, offset: 64, width: 96, height: 128}
+  - {id: door_south_plaza, between: [hall_south, plaza], kind: door, offset: 64, width: 96, height: 128}
+  - {id: door_plaza_armory, between: [plaza, armory], kind: door, offset: 192, width: 96, height: 128}
+  - {id: door_plaza_bunker_a, between: [plaza, bunker], kind: door, offset: 64, width: 96, height: 128}
+  - {id: door_plaza_bunker_b, between: [plaza, bunker], kind: door, offset: 320, width: 96, height: 128}
+  - {id: door_bunker_rear_a, between: [bunker, rear_yard], kind: door, offset: 64, width: 96, height: 128}
+  - {id: door_bunker_rear_b, between: [bunker, rear_yard], kind: door, offset: 320, width: 96, height: 128}
+  - {id: gap_rear_room, between: [rear_yard, rear_room], kind: gap, offset: 128, width: 128, height: 192}
+  - {id: window_plaza_armory, between: [plaza, armory], kind: window, offset: 0, width: 64, height: 64, sill: 64}
+cover:
+  - {id: crate_plaza, area: plaza, min: [1008, 208, 0], size: [64, 64, 64]}
+  - {id: crate_start, area: start, min: [256, 192, 0], size: [64, 128, 64]}
+stages:
+  - id: stage_plaza
+    objective: {kind: capture, zone: {min: [1008, 160, 0], size: [192, 192, 128]}}
+    attackers: {area: start, zone: {min: [64, 160, 0], size: [192, 192, 128]}, points: 8}
+    defenders: {area: plaza, zone: {min: [816, 16, 0], size: [160, 192, 128]}, points: 16}
+  - id: stage_bunker
+    objective: {kind: cache, position: [1408, 256, 16]}
+    attackers: {area: plaza, zone: {min: [816, 288, 0], size: [160, 192, 128]}, points: 8}
+    defenders: {area: bunker, zone: {min: [1296, 16, 0], size: [208, 192, 128]}, points: 16}
+  - id: stage_rear
+    objective: {kind: capture, zone: {min: [1760, 160, 0], size: [192, 192, 128]}}
+    attackers: {area: bunker, zone: {min: [1296, 288, 0], size: [208, 192, 128]}, points: 8}
+    defenders: {area: rear_yard, zone: {min: [1792, 16, 0], size: [208, 192, 128]}, points: 16}
