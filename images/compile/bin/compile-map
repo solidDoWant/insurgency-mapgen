@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# Compiles a VMF into a BSP with Insurgency's own tools under Wine: vbsp, then vvis, then vrad.
+# Usage: compile-map MAP.vmf [OUT_DIR]
+#   GAME_DIR   the Windows client's game directory (default /srv/client/insurgency)
+#   TOOLS_DIR  the Windows client's bin directory (default /srv/client/bin)
+#   VVIS_ARGS, VRAD_ARGS  extra arguments, e.g. VRAD_ARGS="-final"
+# Writes OUT_DIR/MAP.bsp (default: next to the VMF) and the tools' log, MAP.log. Exits non-zero
+# if the map leaks or a step doesn't produce its output.
+set -euo pipefail
+
+if [ $# -lt 1 ] || [ $# -gt 2 ]; then
+  echo "usage: compile-map MAP.vmf [OUT_DIR]" >&2
+  exit 2
+fi
+
+vmf=$(realpath "$1")
+out=$(realpath -m "${2:-$(dirname "$vmf")}")
+game=${GAME_DIR:-/srv/client/insurgency}
+tools=${TOOLS_DIR:-/srv/client/bin}
+name=$(basename "$vmf" .vmf)
+
+mkdir -p "$out"
+[ "$(dirname "$vmf")" = "$out" ] || cp "$vmf" "$out/$name.vmf"
+cd "$out"
+
+if [ ! -d "$WINEPREFIX" ]; then
+  mkdir -p "$(dirname "$WINEPREFIX")"
+  wineboot -i >/dev/null 2>&1
+fi
+
+winpath() { printf 'Z:%s' "${1//\//\\}"; }
+g=$(winpath "$game")
+m=$(winpath "$out/$name")
+
+step() {
+  local tool=$1
+  shift
+  echo "== $tool"
+  local start=$SECONDS
+  # shellcheck disable=SC2086 # extra args are word-split on purpose
+  wine "$tools/$tool.exe" "$@" -game "$g" "$m" 2>&1 | tr -d '\r'
+  echo "== $tool took $((SECONDS - start)) s"
+}
+
+step vbsp
+if grep -q -- '\*\*\*\* leaked \*\*\*\*' "$name.log" 2>/dev/null; then
+  echo "map leaks; see $out/$name.lin and $name.log" >&2
+  exit 1
+fi
+[ -s "$name.bsp" ] || { echo "vbsp produced no BSP" >&2; exit 1; }
+# shellcheck disable=SC2086
+step vvis ${VVIS_ARGS:-}
+# shellcheck disable=SC2086
+step vrad ${VRAD_ARGS:-}
+echo "wrote $out/$name.bsp ($(stat -c %s "$name.bsp") bytes)"

@@ -1,0 +1,73 @@
+---
+# Builds one image under images/ with its Makefile. The pull-request runs build only; the push
+# runs (master) build and push to the private Harbor project. registrygate supplies the Harbor
+# credential, and only the push runs' ServiceAccount (ci-release) may push.
+#
+# Pipelines-as-Code finds this by name in .tekton/ and inlines it into each run. Tasks come
+# from ci-tekton through the cluster resolver.
+apiVersion: tekton.dev/v1
+kind: Pipeline
+metadata:
+  name: image
+spec:
+  params:
+    - name: repo_url
+      type: string
+      default: "{{ repo_url }}"
+    - name: revision
+      type: string
+      default: "{{ revision }}"
+    - name: registry
+      description: Registry and Harbor project the image goes to.
+      type: string
+      default: "{{ harbor_host }}/insurgency-mapgen"
+    - name: image
+      description: The directory under images/ to build.
+      type: string
+    - name: target
+      description: The Makefile target, "image" to build or "push" to build and push.
+      type: string
+  workspaces:
+    - name: source
+  tasks:
+    - name: clone
+      taskRef:
+        resolver: cluster
+        params:
+          - name: kind
+            value: task
+          - name: name
+            value: git-clone
+          - name: namespace
+            value: ci-tekton
+      params:
+        - name: url
+          value: $(params.repo_url)
+        - name: revision
+          value: $(params.revision)
+      workspaces:
+        - name: output
+          workspace: source
+    - name: build
+      runAfter:
+        - clone
+      taskRef:
+        resolver: cluster
+        params:
+          - name: kind
+            value: task
+          - name: name
+            value: docker
+          - name: namespace
+            value: ci-tekton
+      params:
+        - name: script
+          value: |
+            # The Makefile decides the image name and tag; the CLI image has no make.
+            apk add --no-cache make >/dev/null
+            cd "images/$(params.image)"
+            make "$(params.target)" CONTAINER_REGISTRY="$(params.registry)"
+            echo "image: $(make print-image-name CONTAINER_REGISTRY="$(params.registry)")"
+      workspaces:
+        - name: source
+          workspace: source

@@ -20,7 +20,12 @@ Phase 0: short experiments that settle the architecture before anything is built
 
 ## Layout
 
-- `spikes/k8s/`: manifests for the throwaway `mapgen-spike` namespace (stock dedicated server, test server pod).
-- `spikes/bin/`: helper scripts for driving experiment servers.
+- `images/`: the project's container images, built by Tekton CI (`.tekton/images/`) and pushed to the private Harbor project `insurgency-mapgen` from `master`. They hold Valve software (or only work with it), so they never go to a public registry.
+  - `compile/`: Ubuntu's Wine plus `compile-map`, which runs Insurgency's vbsp, vvis and vrad from a mounted Windows client.
+  - `client/`: the Linux game client's runtime: Valve's Steam client, 32-bit Mesa, VirtualGL, Xvfb and noVNC, one role per container (`client-entrypoint xvfb|vnc|novnc|steam`), plus `client-launch`, `client-cmd` and `client-shot` for driving the game.
+  - Bump `IMAGE_REVISION` in an image's Makefile with every change to it; the tag is how the cluster picks up a new build.
+- `spikes/`: Phase 0 experiments, their results and the manifests for the throwaway `mapgen-spike` namespace.
+  - `spikes/k8s/`: stock dedicated server, golden volume, Steam login and downloads, Wine and client pods.
+  - `spikes/bin/`: helper scripts for driving experiment servers.
 
-Delete the `mapgen-spike` namespace to remove everything the experiments created.
+Delete the `mapgen-spike` namespace to remove everything the experiments created (this also deletes both saved Steam logins).

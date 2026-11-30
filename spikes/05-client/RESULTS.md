@@ -45,7 +45,7 @@ The GPU is about 8.7x faster. `Unexpected NULL texture in CShaderAPIDx8::CopyRen
 
 ## Scripted control
 
-Helpers in `spikes/bin/`, copied into the pod's `/usr/local/bin`:
+Helpers, now in `images/client/bin/` (baked into the client image; during the spike they were copied into the pod's `/usr/local/bin`):
 
 - `client-launch gpu|sw MAP [args]` (re)starts the game, clicks past the locale dialog, waits for the local client to join, and checks the console responds.
 - `client-cmd 'cmd' ...` opens the console with the backtick key, types the commands as one line, and ends with `hideconsole`.

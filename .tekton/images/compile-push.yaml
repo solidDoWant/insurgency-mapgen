@@ -1,0 +1,36 @@
+---
+# Builds and pushes images/compile to Harbor on pushes to master that change it. Runs as
+# ci-release, the only ServiceAccount registrygate lets push, which the ci-release-pipelineruns
+# admission policy allows only for pushes to the project's release refs (master).
+apiVersion: tekton.dev/v1
+kind: PipelineRun
+metadata:
+  generateName: compile-image-push-
+  annotations:
+    pipelinesascode.tekton.dev/on-cel-expression: >-
+      event == "push" &&
+      target_branch == "master" &&
+      ("images/compile/***".pathChanged() || "images/image.mk".pathChanged() || ".tekton/images/***".pathChanged())
+    pipelinesascode.tekton.dev/max-keep-runs: "5"
+spec:
+  pipelineRef:
+    name: image
+  params:
+    - name: image
+      value: compile
+    - name: target
+      value: push
+  taskRunTemplate:
+    serviceAccountName: ci-release
+  timeouts:
+    pipeline: 1h
+  workspaces:
+    - name: source
+      volumeClaimTemplate:
+        spec:
+          accessModes:
+            - ReadWriteOnce
+          storageClassName: ssd-replicated-3x
+          resources:
+            requests:
+              storage: 1Gi

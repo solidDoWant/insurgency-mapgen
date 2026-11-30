@@ -15,7 +15,7 @@ rm -f "$log"
 
 wrap=()
 if [ "$mode" = gpu ]; then
-  wrap=(/opt/VirtualGL/bin/vglrun -d egl0)
+  wrap=(vglrun -d egl0)
 fi
 cmd=$(printf '%q ' "${wrap[@]}" ./insurgency_linux -game insurgency -windowed -noborder \
   -w 1280 -h 720 -novid -condebug -console +sv_lan 1 +map "$map checkpoint" "$@")

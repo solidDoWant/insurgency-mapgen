@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# One role per container; the client pod runs each as its own (sidecar) container, sharing the
+# X socket directory /tmp/.X11-unix through a volume:
+#   xvfb    the virtual display :99
+#   vnc     x11vnc on localhost:5900, view of :99
+#   novnc   websockify + noVNC on localhost:6080, for `kubectl port-forward` (Steam login)
+#   steam   prepares the game volume, then runs the Steam client as `player`. The game is
+#           started inside this container with client-launch.
+set -euo pipefail
+
+case "${1:-}" in
+  xvfb)
+    exec Xvfb :99 -screen 0 1280x720x24 -nolisten tcp
+    ;;
+  vnc)
+    until [ -S /tmp/.X11-unix/X99 ]; do sleep 1; done
+    exec x11vnc -display :99 -localhost -nopw -forever -shared -quiet
+    ;;
+  novnc)
+    exec websockify --web /usr/share/novnc 127.0.0.1:6080 127.0.0.1:5900
+    ;;
+  steam)
+    game=/srv/client
+    # The client's bundled libgcc_s is older than Ubuntu 24.04's libstdc++ needs.
+    if [ -e "$game/bin/libgcc_s.so.1" ]; then
+      mkdir -p "$game/bundled-runtime"
+      mv "$game/bin/libgcc_s.so.1" "$game/bundled-runtime/"
+    fi
+    chown player:player /home/player
+    chown -R player:player "$game"
+    until [ -S /tmp/.X11-unix/X99 ]; do sleep 1; done
+    exec runuser -u player -- env HOME=/home/player DISPLAY=:99 \
+      dbus-launch --exit-with-session steam -nochatui -nofriendsui
+    ;;
+  *)
+    echo "usage: client-entrypoint xvfb|vnc|novnc|steam" >&2
+    exit 2
+    ;;
+esac
