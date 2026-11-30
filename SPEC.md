@@ -36,7 +36,7 @@ Reviewers and workers enforce these.
 | File | Source |
 | --- | --- |
 | `<map>.bsp` | `insurgency/maps/` |
-| `<map>.nav` | `insurgency/maps/` (the shipped, hand-tuned nav mesh). contact_coop and verticality_coop ship none; the operator generates theirs on the dedicated server, and the manifest marks them as generated |
+| `<map>.nav` | `insurgency/maps/` (the shipped, hand-tuned nav mesh). contact_coop and verticality_coop ship no `_coop` nav: the game loads the base map's (`contact.nav`, `verticality.nav`), so the corpus holds those under the coop name, and the manifest says so |
 | `<map>.txt` | the map script, from `maps/` inside `insurgency_misc_000.vpk` |
 | `overview.txt` | `resource/overviews/<map>.txt` from the same VPK, if present |
 

@@ -45,3 +45,15 @@ On the generated mesh every stuck event comes from insurgent bots, packed into o
 - `nav_generate` output is only a first draft. A fix-up stage is required: diff against connectivity built from the spec (every spawn reaches every objective), plus stuck-event feedback from short bot runs. That matches the "nav fixer" analyzer in the design.
 - "Stuck" log events (and their positions) are a good automatic mesh-quality signal. A generated map shouldn't go to longer bot playtests until its stuck rate is near the stock baseline (about 6 per minute with 8 bots, mostly from one bot).
 - Next: diff the generated and stock `ministry_coop.nav` around the insurgent spawn to see what the hand edits fix. tug2's nav parser (v16) can read both.
+
+## Later: the Windows x64 server under Wine (2026-11-30)
+
+The dedicated server install (app 237410, anonymous) also contains `srcds_x64.exe` and `bin/x64/`. It runs under Ubuntu's Wine 9.0 (the `compile` image works), which removes the 32-bit limits:
+
+- `nav_generate` at Insurgency's default `nav_max_view_distance 6000` finished on contact_coop: visibility lists min 2, avg 339, max 1557. The 32-bit Linux server crashes there.
+- It must run in GUI mode on Xvfb. With `-console`, Wine's console input crashes it (`CTextConsoleWin32::GetLine: !GetNumberOfConsoleInputEvents`, then a null write), and a pseudo-terminal doesn't help.
+- Without a console, control it over RCON: `-usercon +rcon_password <pw>`, then the Source RCON protocol on TCP 27015. Commands given as `+args` after `+map` did not run.
+- SourceMod has a known bug on x64 (alliedmodders/sourcemod#2370), the reason tug2 moved off this setup. That matters for telemetry plugins, not for nav generation.
+
+Also found: when `<map>.nav` is missing, the game loads the base map's nav (contact_coop uses `contact.nav`), and `nav_generate` saves under the base name too.
+
