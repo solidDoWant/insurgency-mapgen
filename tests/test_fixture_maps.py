@@ -1,0 +1,112 @@
+"""The fixture VMFs are sealed, use only stock content and match their generator."""
+
+from __future__ import annotations
+
+import importlib.util
+import itertools
+from pathlib import Path
+from types import ModuleType
+
+import pytest
+from srctools import Keyvalues, Vec
+from srctools.vmf import VMF
+
+SRC = Path(__file__).parent / "fixtures" / "src"
+NAMES = ["fixture_box", "fixture_rooms", "fixture_checkpoint", "fixture_ladder", "fixture_slope"]
+STOCK_PREFIXES = ("tools/", "dev/")
+STOCK_ENTITIES = {
+    "light", "info_player_start", "ins_spawnzone", "ins_spawnpoint", "ins_blockzone",
+    "point_controlpoint", "trigger_capture_zone", "ins_viewpoint", "func_ladder",
+}  # fmt: skip
+
+
+def load_vmf(name: str) -> VMF:
+    return VMF.parse(Keyvalues.parse((SRC / f"{name}.vmf").read_text(encoding="utf-8")))
+
+
+def load_generator() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("build_fixtures", SRC / "build_fixtures.py")
+    assert spec is not None
+    assert spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_fixture_uses_only_stock_textures_and_entities(name: str) -> None:
+    vmf = load_vmf(name)
+    solids = list(vmf.brushes) + [s for e in vmf.entities for s in e.solids]
+    assert solids
+    for solid in solids:
+        for side in solid.sides:
+            assert side.mat.lower().startswith(STOCK_PREFIXES), side.mat
+    assert {e["classname"] for e in vmf.entities} <= STOCK_ENTITIES
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_fixture_hull_has_no_gap_in_its_outer_surface(name: str) -> None:
+    """Every sample point just outside the interior lies inside a world brush."""
+    boxes = [b.get_bbox() for b in load_vmf(name).brushes]
+    lo = Vec(min(b[0].x for b in boxes), min(b[0].y for b in boxes), min(b[0].z for b in boxes))
+    hi = Vec(max(b[1].x for b in boxes), max(b[1].y for b in boxes), max(b[1].z for b in boxes))
+
+    def covered(p: Vec) -> bool:
+        return any(all(a[i] <= p[i] <= b[i] for i in range(3)) for a, b in boxes)
+
+    step = 16
+    xs = [lo.x + 1 + i * step for i in range(int((hi.x - lo.x) // step))]
+    ys = [lo.y + 1 + i * step for i in range(int((hi.y - lo.y) // step))]
+    zs = [lo.z + 1 + i * step for i in range(int((hi.z - lo.z) // step))]
+    for x, y in itertools.product(xs, ys):
+        assert covered(Vec(x, y, lo.z + 1))
+        assert covered(Vec(x, y, hi.z - 1))
+    for x, z in itertools.product(xs, zs):
+        assert covered(Vec(x, lo.y + 1, z))
+        assert covered(Vec(x, hi.y - 1, z))
+    for y, z in itertools.product(ys, zs):
+        assert covered(Vec(lo.x + 1, y, z))
+        assert covered(Vec(hi.x - 1, y, z))
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_committed_fixtures_match_the_generator_byte_for_byte(name: str, tmp_path: Path) -> None:
+    gen = load_generator()
+    gen.main(tmp_path)
+    for ext in ("vmf", "txt"):
+        assert (tmp_path / f"{name}.{ext}").read_bytes() == (SRC / f"{name}.{ext}").read_bytes()
+
+
+def classes(name: str) -> list[str]:
+    return [e["classname"] for e in load_vmf(name).entities]
+
+
+def test_every_fixture_has_a_spawn_zone_and_a_map_script() -> None:
+    for name in NAMES:
+        assert "ins_spawnzone" in classes(name)
+        assert '"spawnzones"' in (SRC / f"{name}.txt").read_text()
+
+
+def test_checkpoint_fixture_has_two_stages_with_both_teams_and_a_block_zone() -> None:
+    vmf = load_vmf("fixture_checkpoint")
+    ents = list(vmf.entities)
+    assert sum(e["classname"] == "point_controlpoint" for e in ents) == 2
+    assert sum(e["classname"] == "trigger_capture_zone" for e in ents) == 2
+    assert any(e["classname"] == "ins_blockzone" for e in ents)
+    zones = {(e["targetname"], e["TeamNum"]) for e in ents if e["classname"] == "ins_spawnzone"}
+    assert zones == {(z, t) for z in ("spawnzone_1", "spawnzone_2") for t in ("2", "3")}
+
+
+def test_ladder_fixture_has_a_ladder_brush() -> None:
+    ladders = [e for e in load_vmf("fixture_ladder").entities if e["classname"] == "func_ladder"]
+    assert len(ladders) == 1
+    assert ladders[0].solids
+
+
+def test_slope_fixture_has_a_displacement_that_rises() -> None:
+    sides = [s for b in load_vmf("fixture_slope").brushes for s in b.sides if s.is_disp]
+    assert len(sides) == 1
+    side = sides[0]
+    heights = {side[x, y].distance for x in range(side.disp_size) for y in range(side.disp_size)}
+    assert min(heights) == 0
+    assert max(heights) == 64

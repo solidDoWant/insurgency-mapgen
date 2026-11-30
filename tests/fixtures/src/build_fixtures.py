@@ -1,0 +1,243 @@
+"""Write the fixture maps (VMFs and map scripts) that CI tests use.
+
+Every map is this project's own content. It uses only stock tool and dev
+textures and stock entities, and every map is a sealed hull: the floor,
+ceiling and outer walls are solid slabs that overlap at the corners, so
+vbsp cannot find a leak. Run it from anywhere:
+
+    uv run python tests/fixtures/src/build_fixtures.py
+
+It rewrites `<name>.vmf` and `<name>.txt` next to itself. The output is
+deterministic: the same script gives byte-identical files. The operator
+compiles the VMFs; see the admin docs.
+"""
+
+from __future__ import annotations
+
+import sys
+from collections.abc import Callable, Iterable
+from pathlib import Path
+
+from srctools import Vec
+from srctools.vmf import VMF, Entity, Side
+
+WALL = "dev/dev_measuregeneric01"
+FLOOR = "dev/dev_measuregeneric01"
+NODRAW = "tools/toolsnodraw"
+TRIGGER = "tools/toolstrigger"
+LADDER = "tools/toolsinvisibleladder"
+THICK = 16
+SECURITY = 2
+INSURGENTS = 3
+SPAWN_MODEL = "models/characters/insurgent_light.mdl"
+
+Box = tuple[tuple[float, float, float], tuple[float, float, float]]
+
+
+def box(
+    vmf: VMF,
+    lo: tuple[float, float, float],
+    hi: tuple[float, float, float],
+    mat: str = WALL,
+    ent: Entity | None = None,
+) -> None:
+    """Add an axis-aligned brush to the world, or to `ent` when given."""
+    prism = vmf.make_prism(Vec(lo), Vec(hi), mat=mat)
+    if ent is None:
+        vmf.add_brush(prism.solid)
+    else:
+        ent.solids.append(prism.solid)
+
+
+def hull(vmf: VMF, lo: tuple[float, float, float], hi: tuple[float, float, float]) -> None:
+    """Six slabs around the interior `lo`..`hi`. They overlap, so no gaps."""
+    t = THICK
+    x0, y0, z0 = lo
+    x1, y1, z1 = hi
+    box(vmf, (x0 - t, y0 - t, z0 - t), (x1 + t, y1 + t, z0), FLOOR)
+    box(vmf, (x0 - t, y0 - t, z1), (x1 + t, y1 + t, z1 + t), NODRAW)
+    box(vmf, (x0 - t, y0 - t, z0 - t), (x0, y1 + t, z1 + t))
+    box(vmf, (x1, y0 - t, z0 - t), (x1 + t, y1 + t, z1 + t))
+    box(vmf, (x0 - t, y0 - t, z0 - t), (x1 + t, y0, z1 + t))
+    box(vmf, (x0 - t, y1, z0 - t), (x1 + t, y1 + t, z1 + t))
+
+
+def new_map(lo: tuple[float, float, float], hi: tuple[float, float, float]) -> VMF:
+    """A map with a sealed hull, one light and a player start."""
+    vmf = VMF()
+    vmf.spawn["skyname"] = "sky_day01_01"
+    hull(vmf, lo, hi)
+    cx, cy = (lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2
+    vmf.create_ent("light", origin=f"{cx} {cy} {hi[2] - 32}", _light="255 255 255 300")
+    vmf.create_ent("info_player_start", origin=f"{lo[0] + 64} {lo[1] + 64} {lo[2] + 8}")
+    return vmf
+
+
+def trigger(
+    vmf: VMF, classname: str, lo: tuple[float, float, float], hi: tuple[float, float, float], **kv: str
+) -> Entity:
+    ent = vmf.create_ent(classname, **kv)
+    box(vmf, lo, hi, TRIGGER, ent)
+    return ent
+
+
+def spawn_zone(  # noqa: PLR0917
+    vmf: VMF,
+    name: str,
+    team: int,
+    lo: tuple[float, float, float],
+    hi: tuple[float, float, float],
+    blockzone: str = "",
+) -> None:
+    """A disabled spawn zone with a 2 by 2 grid of spawn points inside it."""
+    kv = {"targetname": name, "TeamNum": str(team), "StartDisabled": "1"}
+    kv["spawnflags"] = "4" if team == SECURITY else "2"
+    if blockzone:
+        kv["blockzone"] = blockzone
+    trigger(vmf, "ins_spawnzone", lo, hi, **kv)
+    for fx in (0.33, 0.66):
+        for fy in (0.33, 0.66):
+            x = lo[0] + (hi[0] - lo[0]) * fx
+            y = lo[1] + (hi[1] - lo[1]) * fy
+            vmf.create_ent(
+                "ins_spawnpoint",
+                origin=f"{x:g} {y:g} {lo[2] + 8:g}",
+                angles="0 0 0",
+                TeamNum=str(team),
+                StartDisabled="0",
+                spawnflags="1",
+                model=SPAWN_MODEL,
+            )
+
+
+def script(attacker: str, controlpoints: Iterable[str], zones: Iterable[str], entities: str = "") -> str:
+    """A map script in the game's `cpsetup.txt` layout."""
+    lines = ['"cpsetup.txt"', "{", '\t"checkpoint"', "\t{", f'\t\t"AttackingTeam"\t\t"{attacker}"']
+    lines += [f'\t\t"controlpoint"\t\t"{cp}"' for cp in controlpoints]
+    lines += ['\t\t"spawnzones"', "\t\t{", '\t\t\t"disablespawns" "1"']
+    lines += [f'\t\t\t"{i}"  "{z}"' for i, z in enumerate(zones)]
+    lines += ["\t\t}", *([entities] if entities else []), "\t}", "}", ""]
+    return "\n".join(lines)
+
+
+def sealed_box() -> tuple[VMF, str]:
+    vmf = new_map((-256, -256, 0), (256, 256, 192))
+    spawn_zone(vmf, "spawnzone_1", INSURGENTS, (-224, -224, 0), (-64, 224, 128))
+    return vmf, script("security", [], ["spawnzone_1"])
+
+
+def two_rooms() -> tuple[VMF, str]:
+    """Two rooms joined by a corridor 128 wide and 384 long."""
+    vmf = new_map((-640, -256, 0), (640, 256, 192))
+    for y0, y1 in ((64, 256), (-256, -64)):
+        box(vmf, (-256, y0, 0), (256, y1, 192))
+    spawn_zone(vmf, "spawnzone_1", INSURGENTS, (-608, -224, 0), (-320, 224, 128))
+    return vmf, script("security", [], ["spawnzone_1"])
+
+
+def checkpoint() -> tuple[VMF, str]:
+    """Three rooms in a row. Stage 1 captures cp1, stage 2 captures cp2."""
+    vmf = new_map((-768, -256, 0), (768, 256, 192))
+    for x in (-272, 256):
+        for y0, y1 in ((64, 256), (-256, -64)):
+            box(vmf, (x, y0, 0), (x + 16, y1, 192))
+    # Room A (west) holds the security spawn for stage 1. Room B (middle)
+    # holds cp1, the stage 2 security spawn and the stage 1 insurgent spawn.
+    # Room C (east) holds cp2 and the stage 2 insurgent spawn.
+    spawn_zone(vmf, "spawnzone_1", SECURITY, (-736, -224, 0), (-300, 224, 128))
+    spawn_zone(vmf, "spawnzone_1", INSURGENTS, (-240, -224, 0), (-100, 224, 128), "bz_ins_1")
+    spawn_zone(vmf, "spawnzone_2", SECURITY, (-240, -224, 0), (-100, 224, 128))
+    spawn_zone(vmf, "spawnzone_2", INSURGENTS, (300, -224, 0), (736, 224, 128), "bz_ins_2")
+    trigger(
+        vmf,
+        "ins_blockzone",
+        (-296, -64, 0),
+        (-272, 64, 128),
+        targetname="bz_ins_1",
+        TeamNum="3",
+        StartDisabled="1",
+        spawnflags="2",
+    )
+    trigger(
+        vmf,
+        "ins_blockzone",
+        (272, -64, 0),
+        (296, 64, 128),
+        targetname="bz_ins_2",
+        TeamNum="3",
+        StartDisabled="1",
+        spawnflags="2",
+    )
+    vmf.create_ent("point_controlpoint", origin="0 0 72", targetname="cp1", default_owner="0")
+    trigger(
+        vmf,
+        "trigger_capture_zone",
+        (-64, -64, 0),
+        (64, 64, 96),
+        targetname="cap1",
+        controlpoint="cp1",
+        StartDisabled="0",
+        spawnflags="4097",
+    )
+    vmf.create_ent("point_controlpoint", origin="512 0 72", targetname="cp2", default_owner="0")
+    trigger(
+        vmf,
+        "trigger_capture_zone",
+        (448, -64, 0),
+        (576, 64, 96),
+        targetname="cap2",
+        controlpoint="cp2",
+        StartDisabled="0",
+        spawnflags="4097",
+    )
+    vmf.create_ent("ins_viewpoint", origin="-700 0 128", angles="0 0 0")
+    return vmf, script("security", ["cp1", "cp2"], ["spawnzone_1", "spawnzone_2"])
+
+
+def ladder_room() -> tuple[VMF, str]:
+    """A room with a ledge 128 up, reached by a ladder on the ledge's face."""
+    vmf = new_map((-384, -256, 0), (384, 256, 320))
+    box(vmf, (128, -256, 0), (384, 256, 128))
+    lad = vmf.create_ent("func_ladder")
+    box(vmf, (112, -32, 0), (128, 32, 128), LADDER, lad)
+    spawn_zone(vmf, "spawnzone_1", INSURGENTS, (-352, -224, 0), (-64, 224, 128))
+    return vmf, script("security", [], ["spawnzone_1"])
+
+
+def displacement_room() -> tuple[VMF, str]:
+    """A room whose east half is a ramp: a power 2 displacement rising 64 units."""
+    vmf = new_map((-384, -256, 0), (384, 256, 320))
+    prism = vmf.make_prism(Vec(0, -256, 0), Vec(384, 256, 32), mat=WALL)
+    flat = prism.top
+    side = Side(vmf, flat.planes, mat=WALL, uaxis=flat.uaxis, vaxis=flat.vaxis, disp_power=2)
+    prism.solid.sides[prism.solid.sides.index(flat)] = side
+    side.disp_pos = Vec(0, -256, 32)
+    # The height grows by 16 units per column, so the far edge is 64 up.
+    for x in range(side.disp_size):
+        for y in range(side.disp_size):
+            vert = side[x, y]
+            vert.normal = Vec(0, 0, 1)
+            vert.distance = 16 * x
+    vmf.add_brush(prism.solid)
+    spawn_zone(vmf, "spawnzone_1", INSURGENTS, (-352, -224, 0), (-64, 224, 128))
+    return vmf, script("security", [], ["spawnzone_1"])
+
+
+MAPS: dict[str, Callable[[], tuple[VMF, str]]] = {
+    "fixture_box": sealed_box,
+    "fixture_rooms": two_rooms,
+    "fixture_checkpoint": checkpoint,
+    "fixture_ladder": ladder_room,
+    "fixture_slope": displacement_room,
+}
+
+
+def main(out: Path) -> None:
+    for name, build in MAPS.items():
+        vmf, text = build()
+        (out / f"{name}.vmf").write_text(vmf.export(inc_version=False) or "", encoding="utf-8")
+        (out / f"{name}.txt").write_text(text, encoding="utf-8")
+
+
+if __name__ == "__main__":
+    main(Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).parent)
