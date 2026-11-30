@@ -53,3 +53,14 @@ def test_every_corpus_map_has_sightline_samples_and_a_share_of_skipped_ones(
         assert samples["used"] > 0, map_name
         assert samples["used"] + samples["skipped_inside_solid"] == samples["total"], map_name
         assert results["pairs"]["visible"] > 0, map_name
+
+
+def test_every_corpus_approach_has_exposure_and_cover_shares(corpus_dir: Path, corpus_maps: list[str]) -> None:
+    for map_name in corpus_maps:
+        results = analyze(registered()["exposure"], corpus_dir, map_name)["results"]
+        assert isinstance(results, dict)
+        for stage in results["stages"]:
+            for approach in stage["approaches"]:
+                assert approach["steps"] > 0, (map_name, stage["stage"])
+                assert 0.0 <= approach["exposed_share"] <= 1.0, (map_name, stage["stage"])
+                assert approach["full_cover_steps"] + approach["crouch_cover_steps"] <= approach["steps"]
