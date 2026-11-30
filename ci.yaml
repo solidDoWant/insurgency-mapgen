@@ -36,8 +36,11 @@ stages:
     # ruff, mypy --strict, shellcheck, image references, tracking IDs.
     run: UV_PROJECT_ENVIRONMENT=/tmp/venv-lint make lint
   unit:
-    # pytest without the corpus tests, plus the agent and CI scripts' tests.
-    run: UV_PROJECT_ENVIRONMENT=/tmp/venv-unit make test
+    # pytest without the corpus tests.
+    run: UV_PROJECT_ENVIRONMENT=/tmp/venv-unit make test-py
+  scripts:
+    # The agent, CI and check scripts' tests; they don't use the mapgen venv.
+    run: make test-scripts
   docs:
     run: UV_PROJECT_ENVIRONMENT=/tmp/venv-docs make docs-check
     # The style report is advisory.
