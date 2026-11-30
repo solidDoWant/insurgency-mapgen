@@ -8,9 +8,10 @@ import sys
 from pathlib import Path
 
 from mapgen.analyze import INPUT_FILES, Registry, approaches, registered
+from mapgen.analyze import exposure as exposure_analyzer
 from mapgen.analyze import objective_profile as profile
 from mapgen.analyze.output import FLOAT_PLACES
-from mapgen.model import navgraph, objectives, regions, sightlines
+from mapgen.model import exposure, navgraph, objectives, regions, sightlines, spawnsafety
 
 _HEADER = """\
 # Metric definitions
@@ -183,6 +184,34 @@ def _sightlines_section() -> str:
     )
 
 
+def _exposure_section() -> str:
+    return (
+        "\n## Exposure and cover\n\n"
+        "The `exposure` analyzer walks each `approaches` polyline in steps of "
+        f"{exposure.STEP:g} units and checks each step against the defender positions of its stage.\n\n"
+        "**Defender positions** are standing eye positions "
+        f"({spawnsafety.EYE_HEIGHT:g} units above the area centre). They sit over every nav area within "
+        f"{exposure_analyzer.DEFENDER_RADIUS:g} units of walking distance from the objective, and over every area on "
+        "the defender spawn's route (the `routes` output) within "
+        f"{exposure_analyzer.ROUTE_REACH:g} units of walking distance from the objective. At most "
+        f"{exposure_analyzer.MAX_DEFENDERS} are kept, spread evenly over the area ids.\n\n"
+        "**Exposed.** A step is exposed when a standing eye at the step is seen by at least one defender position. "
+        "`exposed_share` is the exposed steps divided by all steps.\n\n"
+        "**Cover.** For each step the analyzer tests the step and "
+        f"{exposure.RING_DIRECTIONS} directions at {', '.join(f'{r:g}' for r in exposure.COVER_RADII)} units "
+        f"(so within {exposure.COVER_DISTANCE:g} units). A spot counts when the walk from the step to it, "
+        f"{exposure.KNEE_HEIGHT:g} units above the floor, is clear and its eye is not in solid geometry. A spot is "
+        "full cover when a standing eye there is hidden from every defender position. It is crouch cover when a "
+        f"standing eye is seen but a crouching eye ({exposure.CROUCH_EYE_HEIGHT:g} units) is hidden from all of "
+        "them. A step has full cover if any spot gives it, otherwise crouch cover if any spot gives it. "
+        "`covered_share` is the steps with either, divided by all steps.\n\n"
+        "Cover is geometry in the collision mesh (`mapgen.geometry.collision`). It stops sight and bullets alike. "
+        "Doors, breakable objects and glass are not in it. There is no material penetration model. Displacements "
+        "and static props are not in it either. Spots take the height of the step, so cover on a slope is "
+        "approximate.\n"
+    )
+
+
 def render(registry: Registry) -> str:
     """The metrics page for every analyzer in registry."""
     lines = [_HEADER.replace("{places}", str(FLOAT_PLACES))]
@@ -199,6 +228,7 @@ def render(registry: Registry) -> str:
         + _profile_section()
         + _approaches_section()
         + _sightlines_section()
+        + _exposure_section()
     )
 
 

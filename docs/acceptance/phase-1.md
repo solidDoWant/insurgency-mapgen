@@ -36,7 +36,7 @@ Each automated scenario lists its tests on its `Tests:` line, as pytest node IDs
 12. Sightlines: long open lanes (sightlines above a threshold that cross an approach) listed with endpoints.
    Tests: `tests/analyze/test_sightlines.py::test_a_lane_needs_the_threshold_length_and_an_approach_crossing` `tests/analyze/test_sightlines.py::test_segments_crossing_a_polyline_seen_from_above`
 13. Exposure: for each approach, the share of its length visible from defender positions near the objective, and the share with crouch or full cover within reach.
-   Tests:
+   Tests: `tests/analyze/test_exposure.py::test_the_open_approach_scores_higher_exposure_than_the_covered_one` `tests/analyze/test_exposure.py::test_a_low_wall_gives_crouch_cover_not_full_cover` `tests/analyze/test_exposure.py::test_a_step_in_view_has_cover_when_a_hidden_spot_is_within_reach` `tests/analyze/test_exposure.py::test_checkpoint_fixture_document_is_deterministic` `tests/corpus/test_objectives_corpus.py::test_every_corpus_approach_has_exposure_and_cover_shares`
 14. Spawn safety: shortest line of sight and shortest walk from each active spawn zone to space the enemy can reach, per stage.
    Tests: `tests/analyze/test_spawn_safety.py::test_checkpoint_fixture_reports_both_teams_per_stage_and_is_deterministic`, `tests/analyze/test_spawn_safety.py::test_wall_hides_the_spawn_point_and_open_gap_flags_it`, `tests/analyze/test_spawn_safety.py::test_block_zone_areas_are_not_enemy_reachable_and_cut_the_sightline_origin`, `tests/corpus/test_objectives_corpus.py::test_every_corpus_stage_has_spawn_safety_for_both_teams`
 15. Objective profile: capture zone or cache footprint, number of entrances, and the defender positions that see the objective.

@@ -38,6 +38,7 @@ Each metric has `count`, `min`, `q1`, `median`, `q3`, `max`, `min_at` and `max_a
 | `approaches` | 1 | `<map>.nav`, `objectives` output | Per stage, the approaches to the objective (paths sharing no region) and ranked chokepoints. |
 | `bsp-limits` | 1 | `<map>.bsp` | Each BSP lump and the edict count as percent of the engine limit, and the top entity classes. |
 | `entity-counts` | 1 | `<map>.bsp` | Number of BSP entities of each classname, and the total. |
+| `exposure` | 1 | `<map>.bsp`, `<map>.nav`, `approaches` output, `objectives` output, `routes` output | Per approach: share of its length that defenders near the objective see, and share with cover. |
 | `objective-profile` | 1 | `<map>.bsp`, `<map>.nav`, `objectives` output | Per stage: objective footprint, number of entrances and the defender-side nav areas that see it. |
 | `objectives` | 1 | `<map>.bsp`, `<map>.nav`, `<map>.txt` | Checkpoint stages in order: objective, attacker and defender spawn zones, and their nav areas. |
 | `routes` | 2 | `<map>.nav`, `objectives` output | Per stage, the shortest walk from each team's spawn to the objective: length, travel time, path. `problems` lists each spawn that cannot reach the objective on the nav, and its route is null. |
@@ -98,3 +99,15 @@ The `sightlines` analyzer puts one standing eye position (64 units above the nav
 A position whose eye is inside solid geometry is skipped and counted; the output holds the count and its share (`samples.skipped_share`). Positions are never moved.
 
 A long open lane is a visible pair at least 2500 units apart (`long_lane_length`) whose line, seen from above, crosses an `approaches` polyline. The value is a first setting from the corpus: the 90th percentile of visible lengths is about 2500 on `ministry_coop` and about 3650 on `sinjar_coop`, which `max_range` caps. The owner reviews it after displacements and props enter the collision mesh, because open terrain now looks too open. The output lists the 200 longest lanes and the total count.
+
+## Exposure and cover
+
+The `exposure` analyzer walks each `approaches` polyline in steps of 64 units and checks each step against the defender positions of its stage.
+
+**Defender positions** are standing eye positions (64 units above the area centre). They sit over every nav area within 1000 units of walking distance from the objective, and over every area on the defender spawn's route (the `routes` output) within 2000 units of walking distance from the objective. At most 48 are kept, spread evenly over the area ids.
+
+**Exposed.** A step is exposed when a standing eye at the step is seen by at least one defender position. `exposed_share` is the exposed steps divided by all steps.
+
+**Cover.** For each step the analyzer tests the step and 8 directions at 64, 128 units (so within 128 units). A spot counts when the walk from the step to it, 18 units above the floor, is clear and its eye is not in solid geometry. A spot is full cover when a standing eye there is hidden from every defender position. It is crouch cover when a standing eye is seen but a crouching eye (40 units) is hidden from all of them. A step has full cover if any spot gives it, otherwise crouch cover if any spot gives it. `covered_share` is the steps with either, divided by all steps.
+
+Cover is geometry in the collision mesh (`mapgen.geometry.collision`). It stops sight and bullets alike. Doors, breakable objects and glass are not in it. There is no material penetration model. Displacements and static props are not in it either. Spots take the height of the step, so cover on a slope is approximate.

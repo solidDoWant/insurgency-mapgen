@@ -312,6 +312,7 @@ def registered() -> Registry:
     The modules register themselves on import; add each new one here."""
     import mapgen.analyze.approaches  # noqa: PLC0415
     import mapgen.analyze.entities  # noqa: PLC0415
+    import mapgen.analyze.exposure  # noqa: PLC0415
     import mapgen.analyze.limits  # noqa: PLC0415
     import mapgen.analyze.objective_profile  # noqa: PLC0415
     import mapgen.analyze.objectives  # noqa: PLC0415
