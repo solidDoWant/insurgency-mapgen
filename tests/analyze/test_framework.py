@@ -1,5 +1,6 @@
 import hashlib
 import json
+import shutil
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -247,48 +248,55 @@ def test_dependent_analyzer_gets_the_used_analyzers_output_and_records_it(tmp_pa
     ]
 
 
-def test_current_output_of_a_used_analyzer_is_read_not_recomputed(tmp_path: Path) -> None:
+def _edit_results(path: Path) -> None:
+    document = json.loads(path.read_bytes())
+    document["results"] = {"bytes": -1}
+    path.write_text(json.dumps(document), encoding="utf-8")
+
+
+def test_leftover_output_of_a_used_analyzer_is_never_read(tmp_path: Path) -> None:
     corpus = corpus_with_nav(tmp_path / "corpus")
+    registry = layered_registry()
+    clean = tmp_path / "clean"
+    write(registry["summary"], corpus, "alpha_coop", clean, registry=registry)
     out = tmp_path / "out"
-    calls: list[str] = []
-    registry = layered_registry(calls)
-    write(registry["nav-bytes"], corpus, "alpha_coop", out, registry=registry)
-    calls.clear()
+    shutil.copytree(clean, out)
+    _edit_results(out / "alpha_coop" / "nav-bytes.json")
 
     write(registry["summary"], corpus, "alpha_coop", out, registry=registry)
 
-    assert calls == ["summary"]
+    for name in ("nav-bytes", "script-size", "summary"):
+        assert (out / "alpha_coop" / f"{name}.json").read_bytes() == (
+            clean / "alpha_coop" / f"{name}.json"
+        ).read_bytes()
 
 
-def test_stale_output_of_a_used_analyzer_is_recomputed(tmp_path: Path) -> None:
+def test_all_analyzers_in_name_order_match_a_clean_run_and_their_recorded_hashes(tmp_path: Path) -> None:
     corpus = corpus_with_nav(tmp_path / "corpus")
-    out = tmp_path / "out"
     calls: list[str] = []
     registry = layered_registry(calls)
-    write(registry["nav-bytes"], corpus, "alpha_coop", out, registry=registry)
-    (corpus / "alpha_coop" / "alpha_coop.nav").write_bytes(NAV + b"more")
-    calls.clear()
-
-    document = json.loads(write(registry["summary"], corpus, "alpha_coop", out, registry=registry).read_bytes())
-
-    assert calls == ["nav-bytes", "summary"]
-    assert document["results"] == {"total": len(NAV) + 4 + len(SCRIPT)}
-
-
-def test_output_of_another_schema_version_is_recomputed(tmp_path: Path) -> None:
-    corpus = corpus_with_nav(tmp_path / "corpus")
+    clean = tmp_path / "clean"
+    documents: dict[str, bytes] = {}
+    for analyzer in registry:
+        write(analyzer, corpus, "alpha_coop", clean, registry=registry, documents=documents)
+    assert calls.count("nav-bytes") == 1
     out = tmp_path / "out"
-    calls: list[str] = []
-    registry = layered_registry(calls)
-    target = write(registry["nav-bytes"], corpus, "alpha_coop", out, registry=registry)
-    old = json.loads(target.read_bytes())
-    old["schema"]["version"] = 1
-    target.write_text(json.dumps(old), encoding="utf-8")
-    calls.clear()
+    shutil.copytree(clean, out)
+    _edit_results(out / "alpha_coop" / "nav-bytes.json")
+    documents = {}
 
-    write(registry["summary"], corpus, "alpha_coop", out, registry=registry)
+    for analyzer in registry:
+        write(analyzer, corpus, "alpha_coop", out, registry=registry, documents=documents)
 
-    assert calls == ["nav-bytes", "summary"]
+    for analyzer in registry:
+        name = analyzer.name
+        assert (out / "alpha_coop" / f"{name}.json").read_bytes() == (
+            clean / "alpha_coop" / f"{name}.json"
+        ).read_bytes()
+    summary = json.loads((out / "alpha_coop" / "summary.json").read_bytes())
+    recorded = {entry["analyzer"]: entry["sha256"] for entry in summary["inputs"] if "analyzer" in entry}
+    for used, digest in recorded.items():
+        assert digest == sha((out / "alpha_coop" / f"{used}.json").read_bytes())
 
 
 def test_analyzer_with_analyzer_inputs_is_byte_identical_across_runs(tmp_path: Path) -> None:
