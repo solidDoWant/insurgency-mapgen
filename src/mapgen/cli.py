@@ -7,6 +7,8 @@ from pathlib import Path
 
 from mapgen import __version__
 from mapgen.analyze import AnalyzeError, Registry, registered, write
+from mapgen.analyze.output import dumps
+from mapgen.analyze.ranges import compute_ranges, load_documents
 from mapgen.corpus import CORPUS_ENV, DEFAULT_CORPUS, default_corpus_dir
 from mapgen.corpus.importer import CorpusImportError, import_corpus
 from mapgen.corpus.manifest import ManifestError, read_manifest, verify
@@ -14,6 +16,7 @@ from mapgen.corpus.manifest import ManifestError, read_manifest, verify
 # Exit status for a command line the user got wrong (argparse uses it too).
 USAGE_ERROR = 2
 DEFAULT_ANALYZE_OUT = Path("build/analyze")
+DEFAULT_METRICS_OUT = Path("build/corpus/metrics.json")
 
 
 def _corpus_verify(arguments: argparse.Namespace) -> int:
@@ -29,6 +32,20 @@ def _corpus_verify(arguments: argparse.Namespace) -> int:
             print(f"  {problem}", file=sys.stderr)
         return 1
     print(f"{corpus}: all {count} files match the manifest")
+    return 0
+
+
+def _corpus_metrics(arguments: argparse.Namespace) -> int:
+    corpus: Path = arguments.corpus if arguments.corpus is not None else default_corpus_dir()
+    try:
+        maps = sorted({item.map_name for item in read_manifest(corpus)})
+        documents = {name: load_documents(arguments.analyzed, name) for name in maps}
+    except (ManifestError, AnalyzeError) as error:
+        print(f"mapgen: {error}", file=sys.stderr)
+        return 1
+    arguments.out.parent.mkdir(parents=True, exist_ok=True)
+    arguments.out.write_bytes(dumps(compute_ranges(documents)))
+    print(arguments.out)
     return 0
 
 
@@ -101,6 +118,26 @@ def build_parser(registry: Registry | None = None) -> argparse.ArgumentParser:
     import_parser.add_argument("game_dir", type=Path, help="the game install (the directory holding insurgency/)")
     import_parser.add_argument("out", type=Path, help="the corpus directory to write")
     import_parser.set_defaults(handler=_corpus_import)
+
+    metrics_parser = corpus_commands.add_parser(
+        "metrics",
+        help="write the spread of every metric across the corpus maps",
+        description=(
+            "Read the analyzer output of every corpus map (from `mapgen analyze all`) and write min, quartiles, "
+            "median and max of every numeric metric, with the maps that hold the min and max. "
+            "Exits 1 when a map has no analyzer output."
+        ),
+    )
+    metrics_parser.add_argument(
+        "--analyzed", type=Path, default=DEFAULT_ANALYZE_OUT, help=f"analyzer output (default: {DEFAULT_ANALYZE_OUT})"
+    )
+    metrics_parser.add_argument(
+        "--out", type=Path, default=DEFAULT_METRICS_OUT, help=f"output file (default: {DEFAULT_METRICS_OUT})"
+    )
+    metrics_parser.add_argument(
+        "--corpus", type=Path, help=f"the corpus directory (default: ${CORPUS_ENV}, else {DEFAULT_CORPUS})"
+    )
+    metrics_parser.set_defaults(handler=_corpus_metrics)
 
     analyze = commands.add_parser(
         "analyze",
