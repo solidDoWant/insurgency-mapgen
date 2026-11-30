@@ -44,7 +44,7 @@ Each automated scenario lists its tests on its `Tests:` line, as pytest node IDs
 16. Limits: each BSP lump and entity limit as percent used, with the largest contributors.
    Tests: `tests/corpus/test_analyzers_corpus.py::test_bsp_limits_report_every_lump_and_a_ten_entry_top_list`
 17. Bot-log ingest: a server log the operator supplies becomes kill, death and stuck-event points in map coordinates, with the stage each happened in.
-   Tests:
+   Tests: `tests/botlog/test_botlog.py::test_committed_logs_parse_and_output_is_deterministic_and_plannable`, `tests/botlog/test_botlog.py::test_stages_file_decides_the_stage_over_position`, `tests/botlog/test_botlog.py::test_without_stages_file_the_nearest_objective_decides`, `tests/botlog/test_botlog.py::test_malformed_and_truncated_lines_are_counted_and_skipped`, `tests/corpus/test_botlog_corpus.py::test_botlog_command_writes_staged_events_for_a_committed_log`
 
 **Corpus ranges and reports**
 
