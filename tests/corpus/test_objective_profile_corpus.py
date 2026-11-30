@@ -25,3 +25,15 @@ def test_every_corpus_objective_has_a_footprint_entrances_and_defender_positions
             view = stage["defender_view"]
             assert view["positions"] > 0, where
             assert 0 <= view["seeing"] <= view["positions"], where
+
+
+def test_capture_zones_are_seen_by_defenders_even_when_the_control_point_is_inside_a_prop(
+    corpus_dir: Path, corpus_maps: list[str]
+) -> None:
+    for map_name in corpus_maps:
+        results = analyze(registered()["objective-profile"], corpus_dir, map_name)["results"]
+        assert isinstance(results, dict)
+        for stage in results["stages"]:
+            if stage["problems"] or stage["kind"] != "capture_zone":
+                continue
+            assert stage["defender_view"]["seeing"] > 0, (map_name, stage["stage"])

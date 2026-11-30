@@ -57,6 +57,12 @@ def wall(x_lo: float, x_hi: float) -> BrushPlanes:
     return BrushPlanes(normals, dists, np.ones(6, dtype=np.bool_))
 
 
+def box(lo: tuple[float, float, float], hi: tuple[float, float, float]) -> BrushPlanes:
+    normals = np.array([[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]], dtype=np.float64)
+    dists = np.array([hi[0], -lo[0], hi[1], -lo[1], hi[2], -lo[2]], dtype=np.float64)
+    return BrushPlanes(normals, dists, np.ones(6, dtype=np.bool_))
+
+
 OPEN = mesh_from_brushes([])
 
 
@@ -149,6 +155,17 @@ def test_defenders_that_can_see_the_objective_exclude_attacker_side_and_walled_o
     assert open_view["farthest"] > open_view["nearest"]
 
 
+def test_zone_whose_control_point_is_inside_a_prop_is_still_seen_from_its_other_areas() -> None:
+    # The prop encloses the control point in area 5 (x 450, y 50, z 36); area 6 is open.
+    objective = zone([5, 6], [400.0, 0.0, 0.0], [500.0, 100.0, 90.0])
+    objective["position"] = [450.0, 50.0, 36.0]
+    prop = mesh_from_brushes([box((430.0, 30.0, 20.0), (470.0, 70.0, 60.0))])
+    view = profile(objective, row_mesh(), prop)["defender_view"]
+    assert view["seeing"] == 5
+    assert view["areas"] == [6, 7, 8, 9, 10]
+    assert view["nearest"] == 28.0
+
+
 def test_a_stage_without_an_objective_has_only_its_problems() -> None:
     entry = stage(None, [1], [10])
     entry["problems"] = ["no cache"]
@@ -158,7 +175,7 @@ def test_a_stage_without_an_objective_has_only_its_problems() -> None:
 def test_objective_profile_runs_on_the_fixture_through_the_framework(tmp_path: Path) -> None:
     target = write(registered()["objective-profile"], FIXTURES, "fixture_checkpoint", tmp_path)
     document = json.loads(target.read_bytes())
-    assert document["schema"] == {"name": "objective-profile", "version": 1}
+    assert document["schema"] == {"name": "objective-profile", "version": 2}
     first, second = document["results"]["stages"]
     assert first["kind"] == "capture_zone"
     assert first["footprint"]["area"] > 0

@@ -29,11 +29,16 @@ CACHE_ROOM_RADIUS: Final = 400.0
 # cache's origin that attackers have to see.
 EYE_HEIGHT: Final = 64.0
 CACHE_TARGET_HEIGHT: Final = 36.0
+# Besides the objective point, defenders also aim at the centres of the
+# objective's own nav areas (this high above them), at most this many, nearest
+# first. The point itself can sit inside a prop that a player never stands in.
+AREA_TARGET_HEIGHT: Final = 36.0
+MAX_AREA_TARGETS: Final = 16
 
 
 @register(
     "objective-profile",
-    version=1,
+    version=2,
     description="Per stage: objective footprint, number of entrances and the defender-side nav areas that see it.",
     inputs=["bsp", "nav"],
     uses=["objectives"],
@@ -70,7 +75,8 @@ def _stage(stage: Mapping[str, Any], graph: nx.DiGraph[int], collision: Collisio
     region = _room(graph, areas) if cache else set(areas)
     result["entrances"] = _entrances(graph, region) if region else None
     target = (position[0], position[1], position[2] + (CACHE_TARGET_HEIGHT if cache else 0.0))
-    result["defender_view"] = _defender_view(stage, graph, collision, target)
+    targets = _targets(graph, areas, target)
+    result["defender_view"] = _defender_view(stage, graph, collision, targets)
     return result
 
 
@@ -95,8 +101,21 @@ def _entrances(graph: nx.DiGraph[int], region: set[int]) -> int:
     return sum(1 for u, _ in graph.in_edges(region) if u not in region)
 
 
+def _targets(graph: nx.DiGraph[int], areas: Sequence[int], point: tuple[float, float, float]) -> np.ndarray:
+    """The objective point, then the centres (lifted) of its own nav areas nearest to it."""
+    here = np.asarray(point, dtype=np.float64)
+    own = sorted(
+        (float(np.linalg.norm(np.asarray(graph.nodes[a]["position"], dtype=np.float64) - here)), a)
+        for a in set(areas)
+        if a in graph
+    )[:MAX_AREA_TARGETS]
+    centres = np.array([graph.nodes[a]["position"] for _, a in own], dtype=np.float64).reshape(-1, 3)
+    centres[:, 2] += AREA_TARGET_HEIGHT
+    return np.vstack([here[None, :], centres])
+
+
 def _defender_view(
-    stage: Mapping[str, Any], graph: nx.DiGraph[int], collision: CollisionMesh, target: tuple[float, float, float]
+    stage: Mapping[str, Any], graph: nx.DiGraph[int], collision: CollisionMesh, targets: np.ndarray
 ) -> dict[str, object]:
     defender = stage["defender_spawn"]
     attacker = stage["attacker_spawn"]
@@ -110,10 +129,15 @@ def _defender_view(
     side = sorted(a for a, t in from_defender.items() if t <= from_attacker.get(a, math.inf))
     eyes = np.array([graph.nodes[a]["position"] for a in side], dtype=np.float64).reshape(-1, 3)
     eyes[:, 2] += EYE_HEIGHT
-    segments = np.stack([eyes, np.broadcast_to(np.asarray(target), eyes.shape)], axis=1)
-    sees = collision.visible_many(segments)
+    count = len(targets)
+    starts = np.repeat(eyes, count, axis=0)
+    ends = np.tile(targets, (len(side), 1))
+    segments = np.stack([starts, ends], axis=1)
+    clear = collision.visible_many(segments).reshape(len(side), count)
+    lengths = np.linalg.norm(starts - ends, axis=1).reshape(len(side), count)
+    sees = clear.any(axis=1)
     seeing = [a for a, ok in zip(side, sees, strict=True) if ok]
-    distances = [float(np.linalg.norm(eyes[i] - target)) for i, ok in enumerate(sees) if ok]
+    distances = np.where(clear, lengths, np.inf).min(axis=1)[sees].tolist()
     return {
         "positions": len(side),
         "seeing": len(seeing),
