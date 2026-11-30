@@ -121,10 +121,15 @@ for image in IMAGES:
             service_account=""),
         f"{image}-push.yaml": dict(
             what=(f"Builds images/{image} and pushes it to Harbor on pushes to master that change it.\n"
-                  "# Runs as ci-release, the only ServiceAccount registrygate lets push; an admission\n"
-                  "# policy allows that only for pushes to the project's release refs (master)."),
+                  "# Only the build task runs as ci-release, the only ServiceAccount registrygate lets\n"
+                  "# push (an admission policy allows that only for pushes to the project's release\n"
+                  "# refs, master). Not the whole run: Tekton gives the run-level ServiceAccount to its\n"
+                  "# affinity assistant pod too, which the ci-release-pods policy refuses, and every\n"
+                  "# task then waits on an assistant that never starts."),
             generate_name=f"{image}-image-push-", event="push", target="push",
-            service_account="  taskRunTemplate:\n    serviceAccountName: ci-release\n"),
+            service_account=("  taskRunSpecs:\n"
+                             "    - pipelineTaskName: build\n"
+                             "      serviceAccountName: ci-release\n")),
     }
     for name, values in runs.items():
         (here / name).write_text(RUN.format(image=image, pipeline=PIPELINE, **values))
