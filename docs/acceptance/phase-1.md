@@ -26,7 +26,7 @@ Each automated scenario lists its tests on its `Tests:` line, as pytest node IDs
 **Analyzers** (each writes JSON with a schema version, and runs on every corpus map)
 
 8. Routes: walking distance and estimated travel time from the attacker spawn to each objective, per stage.
-   Tests:
+   Tests: `tests/analyze/test_routes.py::test_fixture_routes_match_hand_measured_lengths` `tests/analyze/test_routes.py::test_route_starts_at_the_nearest_source_and_ends_at_the_nearest_target` `tests/analyze/test_routes.py::test_route_is_by_distance_and_reports_the_time_along_that_path`
 9. Routes: the number of distinct approaches to each objective (paths that share no chokepoint), with each approach's path.
    Tests:
 10. Routes: chokepoints between consecutive objectives, ranked, with their positions.
