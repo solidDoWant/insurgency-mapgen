@@ -1,0 +1,136 @@
+---
+# Shared (adminAccess) claim on an Arc Pro, as media/whisper-proxy does, so the spike never
+# takes a GPU away from anything else. Needs the namespace label
+# resource.kubernetes.io/admin-access: "true".
+apiVersion: resource.k8s.io/v1
+kind: ResourceClaimTemplate
+metadata:
+  name: arc-shared
+  namespace: mapgen-spike
+spec:
+  spec:
+    devices:
+      requests:
+        - name: gpu
+          exactly:
+            deviceClassName: gpu.intel.com
+            adminAccess: true
+            selectors:
+              - cel:
+                  expression: device.attributes["gpu.intel.com"].family == 'Arc Pro A-Series'
+---
+# Steam client home for the client experiment: the Steam install and its saved login.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: steam-client-home
+  namespace: mapgen-spike
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: ssd-replicated-3x
+  resources:
+    requests:
+      storage: 10Gi
+---
+# Spike: the Linux game client (32-bit, so runc; Kata/Cloud Hypervisor can't run it). The game
+# refuses to start without a logged-in Steam client, so this runs Valve's Steam client as a
+# non-root user on a virtual display. noVNC listens on localhost only; reach it with
+# `kubectl -n mapgen-spike port-forward pod/client 6080` for the one-time login.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: client
+  namespace: mapgen-spike
+  labels:
+    mapgen.home.arpa/apt: "true"
+spec:
+  # Container root maps to an unprivileged host UID. With that in place, seccomp is relaxed so
+  # Steam can create its own nested user namespaces (bubblewrap); it refuses to start without them.
+  hostUsers: false
+  securityContext:
+    seccompProfile:
+      type: Unconfined
+  restartPolicy: Never
+  containers:
+    - name: client
+      image: ghcr.io/gameservermanagers/steamcmd:ubuntu-24.04@sha256:56b234bcdbe889dd178d5fdd3b33ac1e8b5f14e1fc6d397fa1cbb386012f8033
+      command:
+        - bash
+        - -c
+        - |
+          set -eu
+          dpkg --add-architecture i386
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends curl ca-certificates >/dev/null
+          curl -fsSL -o /tmp/steam.deb https://repo.steampowered.com/steam/archive/stable/steam_latest.deb
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+            /tmp/steam.deb xvfb x11vnc novnc websockify xdotool x11-utils mesa-utils imagemagick \
+            libgl1:i386 libglx-mesa0:i386 libgl1-mesa-dri:i386 libegl1:i386 libgl1-mesa-dri \
+            libx11-6:i386 libxext6:i386 libxrandr2:i386 libxinerama1:i386 libxcursor1:i386 \
+            libxi6:i386 libxss1:i386 libxxf86vm1:i386 libopenal1:i386 libfontconfig1:i386 \
+            libfreetype6:i386 libpulse0:i386 libasound2t64:i386 libudev1:i386 libdbus-1-3:i386 \
+            libcurl4t64:i386 libnss3:i386 libuuid1:i386 >/dev/null
+          # Steam's own runtime libraries (from Valve's repo, which the .deb above adds).
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+            steam-libs-amd64:amd64 steam-libs-i386:i386 libgbm1 libgbm1:i386 dbus-x11 \
+            xdg-desktop-portal xdg-desktop-portal-gtk >/dev/null
+          # The client's bundled libgcc_s is older than Ubuntu's libstdc++ needs.
+          if [ -e /srv/client/bin/libgcc_s.so.1 ]; then
+            mkdir -p /srv/client/bundled-runtime
+            mv /srv/client/bin/libgcc_s.so.1 /srv/client/bundled-runtime/
+          fi
+          id player >/dev/null 2>&1 || useradd --uid 1001 --home-dir /home/player --shell /bin/bash player
+          chown player:player /home/player
+          chown -R player:player /srv/client
+          Xvfb :99 -screen 0 1280x720x24 -nolisten tcp >/tmp/xvfb.log 2>&1 &
+          sleep 2
+          x11vnc -display :99 -localhost -nopw -forever -shared -quiet >/tmp/x11vnc.log 2>&1 &
+          websockify --web /usr/share/novnc 127.0.0.1:6080 127.0.0.1:5900 >/tmp/novnc.log 2>&1 &
+          touch /tmp/ready
+          exec runuser -u player -- env HOME=/home/player DISPLAY=:99 dbus-launch --exit-with-session steam -nochatui -nofriendsui
+      env:
+        - name: DISPLAY
+          value: ":99"
+      resources:
+        requests:
+          cpu: "4"
+          memory: 8Gi
+        limits:
+          memory: 8Gi
+        claims:
+          - name: gpu
+      volumeMounts:
+        - name: game
+          mountPath: /srv/client
+        - name: home
+          mountPath: /home/player
+        - name: shm
+          mountPath: /dev/shm
+  resourceClaims:
+    - name: gpu
+      resourceClaimTemplateName: arc-shared
+  volumes:
+    # Per-pod clone of the downloaded client, so the game can write config and screenshots.
+    - name: game
+      ephemeral:
+        volumeClaimTemplate:
+          spec:
+            accessModes:
+              - ReadWriteOnce
+            storageClassName: ssd-replicated-3x
+            dataSource:
+              kind: PersistentVolumeClaim
+              name: client-linux
+            resources:
+              requests:
+                storage: 30Gi
+    - name: home
+      persistentVolumeClaim:
+        claimName: steam-client-home
+    # Steam's web helper (Chromium) needs more shared memory than the 64Mi default.
+    - name: shm
+      emptyDir:
+        medium: Memory
+        sizeLimit: 1Gi

@@ -1,0 +1,70 @@
+---
+# Linux build of the Insurgency client (app 222880), for the unattended-client experiment.
+# ext4 RBD rather than CephFS: Insurgency's 32-bit binaries break on 64-bit inode numbers.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: client-linux
+  namespace: mapgen-spike
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: ssd-replicated-3x
+  resources:
+    requests:
+      storage: 30Gi
+---
+# Needs the saved login on the steam-home volume (see steam-login.yaml). The account name
+# comes from the STEAM_ACCOUNT key of the steam-account Secret, created by hand.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: install-client-linux
+  namespace: mapgen-spike
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: steamcmd
+          image: ghcr.io/gameservermanagers/steamcmd:ubuntu-24.04@sha256:56b234bcdbe889dd178d5fdd3b33ac1e8b5f14e1fc6d397fa1cbb386012f8033
+          env:
+            - name: STEAM_ACCOUNT
+              valueFrom:
+                secretKeyRef:
+                  name: steam-account
+                  key: STEAM_ACCOUNT
+          command:
+            - bash
+            - -c
+            - |
+              set -u
+              for attempt in 1 2 3 4 5; do
+                if steamcmd +@sSteamCmdForcePlatformType linux +force_install_dir /srv/client \
+                    +login "$STEAM_ACCOUNT" +app_update 222880 validate +quit < /dev/null; then
+                  du -sh /srv/client
+                  exit 0
+                fi
+                echo "app_update attempt $attempt failed, retrying"
+                sleep 10
+              done
+              exit 1
+          resources:
+            requests:
+              cpu: "1"
+              memory: 2Gi
+            limits:
+              memory: 2Gi
+          volumeMounts:
+            - name: client
+              mountPath: /srv/client
+            - name: steam-home
+              mountPath: /root/.local/share/Steam
+      volumes:
+        - name: client
+          persistentVolumeClaim:
+            claimName: client-linux
+        - name: steam-home
+          persistentVolumeClaim:
+            claimName: steam-home

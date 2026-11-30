@@ -6,3 +6,8 @@ metadata:
   name: mapgen-spike
   labels:
     mapgen.home.arpa/throwaway: "true"
+    # Lets the client experiment share a GPU (adminAccess claims) instead of taking one.
+    resource.kubernetes.io/admin-access: "true"
+    # Steam's client needs nested user namespaces, which RuntimeDefault seccomp blocks. Only
+    # the client pod relaxes seccomp, and it runs in its own user namespace (hostUsers: false).
+    pod-security.kubernetes.io/enforce: privileged
