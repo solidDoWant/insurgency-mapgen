@@ -1,4 +1,4 @@
-# Stage starts for siege_coop-1.log (design answer H6 on #51).
+# Stage starts for siege_coop-1.log.
 # Not observable: the stock server logs no captures or objective events, and this round never left stage 1 (no Round_Win).
 # Every event in this log is in stage 1.
 11:45:36 stage 1

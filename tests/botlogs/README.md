@@ -5,8 +5,8 @@ Dedicated-server logs (`log on`, `sv_logecho 1`) from bot rounds on the stock 32
 | File | Map | Nav | Notes |
 | --- | --- | --- | --- |
 | `ministry_coop-shipped-nav.log` | ministry_coop | shipped | 6 kills, 12 stuck events |
-| `ministry_coop-generated-nav.log` | ministry_coop | generated (Phase 0, `nav_generate` at view distance 1500) | 0 kills, 346 stuck events: bots stuck near their spawn (checklist scenario 23) |
+| `ministry_coop-generated-nav.log` | ministry_coop | generated (old generator, `nav_generate` at view distance 1500) | 0 kills, 346 stuck events: bots stuck near their spawn (checklist scenario 23) |
 | `embassy_coop-1.log` | embassy_coop | shipped | 7 kills |
 | `siege_coop-1.log` | siege_coop | shipped | 9 kills |
 
-Each log has a `.stages` file (design answer H6 on #51). No round left stage 1, and the stock server logs no captures, so every event is in stage 1. Kill lines carry one position (`at (x, y, z)`); there is no separate killer position.
+Each log has a `.stages` file. No round left stage 1, and the stock server logs no captures, so every event is in stage 1. Kill lines carry one position (`at (x, y, z)`); there is no separate killer position.
