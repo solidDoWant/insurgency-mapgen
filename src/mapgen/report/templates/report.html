@@ -11,6 +11,15 @@
 {% else %}
 <p>There are no plan views for this map.</p>
 {% endfor %}
+{% if problems %}
+<h2>Problems</h2>
+<p>The analyzers found these problems in the map.</p>
+<ul>
+{% for problem in problems %}
+<li>Stage {{ problem.stage }}: {{ problem.text }}</li>
+{% endfor %}
+</ul>
+{% endif %}
 <h2>Metrics of the map</h2>
 <table>
 <thead><tr><th>Metric</th><th class="number">Value</th><th class="number">Lowest</th><th class="number">Median</th><th class="number">Highest</th><th class="number">Percentile</th><th>What it measures</th></tr></thead>

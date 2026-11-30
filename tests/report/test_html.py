@@ -85,3 +85,23 @@ def test_commands_write_the_report_and_the_index(tmp_path: Path, capsys: pytest.
     assert (out / MAP / "report.html").read_bytes() == first
     assert main(["report", "nope_map", "--corpus", str(corpus), *base]) == 2
     assert MAP in capsys.readouterr().err
+
+
+def test_report_lists_the_problems_of_each_stage() -> None:
+    documents = [
+        {
+            "schema": {"name": "geo", "version": 1},
+            "map": "x",
+            "inputs": [],
+            "results": {
+                "stages": [{"stage": 0, "problems": []}, {"stage": 2, "problems": ["attacker spawn <z> is cut off"]}]
+            },
+        }
+    ]
+    page = render_report("beta", documents, RANGES, DESCRIPTIONS, {})
+    assert "<li>Stage 2: attacker spawn &lt;z&gt; is cut off</li>" in page
+    assert "Stage 0:" not in page
+
+
+def test_report_has_no_problems_section_when_there_are_none() -> None:
+    assert "Problems" not in report()

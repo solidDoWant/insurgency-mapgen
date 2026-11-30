@@ -74,6 +74,24 @@ def stage_metrics(documents: Sequence[Mapping[str, object]]) -> list[tuple[str, 
     return found
 
 
+def stage_problems(documents: Sequence[Mapping[str, object]]) -> list[tuple[str, str]]:
+    """Every problem text an analyzer put in the `problems` list of a stage, as (stage label, text)."""
+    found: list[tuple[str, str]] = []
+    for document in documents:
+        results = document["results"]
+        assert isinstance(results, Mapping)
+        stages = results.get(STAGES_KEY)
+        if not isinstance(stages, list):
+            continue
+        for entry in stages:
+            if not isinstance(entry, Mapping) or STAGE_LABEL not in entry:
+                continue
+            problems = entry.get("problems")
+            if isinstance(problems, list):
+                found.extend((str(entry[STAGE_LABEL]), str(text)) for text in problems)
+    return sorted(found, key=lambda item: (item[0].zfill(8), item[1]))
+
+
 def _summary(entries: list[tuple[float, str, str | None]]) -> dict[str, object]:
     ordered = sorted(entries, key=lambda entry: (entry[0], entry[1], entry[2] or ""))
     values = [entry[0] for entry in ordered]

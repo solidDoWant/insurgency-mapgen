@@ -1,6 +1,7 @@
 {
   "_notes": {
-    "rays": "Eye positions (standing, eye 64 units above the nav surface). Each pair was confirmed by the operator in the game client (Linux client on the cluster GPU, 2026-11-30, game patch 2.4.2.4): standing at a, facing b, b is 128-260 units away; open pairs see b through a narrow nav gap, blocked pairs face a solid wall. Doors, shutters, grates and glass were excluded."
+    "rays": "Eye positions (standing, eye 64 units above the nav surface). Each pair was confirmed by the operator in the game client (Linux client on the cluster GPU, 2026-11-30, game patch 2.4.2.4): standing at a, facing b, b is 128-260 units away; open pairs see b through a narrow nav gap, blocked pairs face a solid wall. Doors, shutters, grates and glass were excluded.",
+    "unreachable_spawns": "Stages where a spawn cannot reach its objective on the nav the game loads. The operator confirmed both in game: the nav has no connection on two open staircases. Stage numbers are 0-based."
   },
   "rays": {
     "market_coop": {
@@ -171,5 +172,39 @@
         }
       ]
     }
+  },
+  "unreachable_spawns": {
+    "verticality_coop": [
+      {
+        "stage": 2,
+        "role": "attacker",
+        "zone": "spawnzone_3",
+        "gap_from": [
+          -1058,
+          -1853,
+          510
+        ],
+        "gap_to": [
+          -1075,
+          -1750,
+          560
+        ]
+      },
+      {
+        "stage": 4,
+        "role": "attacker",
+        "zone": "spawnzone_5",
+        "gap_from": [
+          -1112,
+          1338,
+          336
+        ],
+        "gap_to": [
+          -1123,
+          1412,
+          336
+        ]
+      }
+    ]
   }
 }
