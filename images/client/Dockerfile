@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1
+# syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 # The Linux Insurgency client's runtime: Valve's Steam client (the game won't start without a
 # logged-in one), 32-bit Mesa, VirtualGL for GPU rendering on a virtual display, a VNC view for
 # the one-time Steam login, and the helper scripts that drive the game. The game itself is not
