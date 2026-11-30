@@ -1,0 +1,15 @@
+---
+# Stock dedicated server install (app 237410), written once by the install job and mounted
+# read-only by every experiment server.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: server-files
+  namespace: mapgen-spike
+spec:
+  accessModes:
+    - ReadWriteMany
+  storageClassName: ssd-replicated-filesystem
+  resources:
+    requests:
+      storage: 60Gi

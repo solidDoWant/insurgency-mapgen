@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Send a console command to the experiment server and print the log lines it produced.
+# Usage: srv-cmd [-w SECONDS] <command...>
+set -euo pipefail
+wait=3
+if [ "${1:-}" = "-w" ]; then wait=$2; shift 2; fi
+ns=mapgen-spike pod=${POD:-srv}
+since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+kubectl -n "$ns" exec "$pod" -c srcds -- bash -c 'printf "%s\n" "$1" >> /run/console/commands' _ "$*"
+sleep "$wait"
+kubectl -n "$ns" logs "$pod" -c srcds --since-time="$since"

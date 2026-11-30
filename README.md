@@ -1,0 +1,26 @@
+# insurgency-mapgen
+
+A system that designs, builds, compiles and tests co-op Checkpoint maps for Insurgency (2014) with no human
+working in Hammer. An LLM makes the design decisions. Deterministic code builds the geometry, and a set of
+analyzers, bot playtests and human ratings judge the results.
+
+The design, goals and roadmap are in the project's design doc (shared separately).
+
+## Status
+
+Phase 0: short experiments that settle the architecture before anything is built.
+
+| # | Question | Result |
+| --- | --- | --- |
+| 1 | Can headless Claude Code run on the subscription, read images, and survive usage limits? | Not started |
+| 2 | Can bots play the attacking (security) side in Checkpoint? | In progress |
+| 3 | Can a nav mesh be generated on a dedicated server with nobody connected? | In progress |
+| 4 | Do Insurgency's compile tools run under Wine in a container? | Not started |
+| 5 | Can the Linux game client run unattended on a cluster GPU? | Not started |
+
+## Layout
+
+- `spikes/k8s/`: manifests for the throwaway `mapgen-spike` namespace (stock dedicated server, test server pod).
+- `spikes/bin/`: helper scripts for driving experiment servers.
+
+Delete the `mapgen-spike` namespace to remove everything the experiments created.

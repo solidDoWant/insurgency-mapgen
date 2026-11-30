@@ -1,0 +1,55 @@
+---
+# The cluster denies all traffic by default. Servers in this namespace may reach Steam only,
+# and accept game traffic only from inside this namespace (bots and RCON clients run here).
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: mapgen-spike
+  namespace: mapgen-spike
+specs:
+  - description: steam and in-namespace traffic
+    endpointSelector: {}
+    egress:
+      - toEndpoints:
+          - matchLabels:
+              io.kubernetes.pod.namespace: networking
+              endpoints.netpols.home.arpa/cluster-dns: "true"
+        toPorts:
+          - ports:
+              - port: "53"
+                protocol: UDP
+              - port: "53"
+                protocol: TCP
+            rules:
+              dns:
+                - matchPattern: "*"
+      - toFQDNs:
+          - matchPattern: "*.steampowered.com"
+          - matchPattern: "*.steamserver.net"
+          - matchPattern: "*.steamcontent.com"
+          - matchName: fastly.cdn.steampipe.steamcontent.com
+          - matchName: steampipe.akamaized.net
+        toPorts:
+          - ports:
+              # steamcmd self-update and depot downloads use plain HTTP
+              - port: "80"
+                protocol: TCP
+              - port: "443"
+                protocol: TCP
+              - port: "27018"
+                endPort: 27036
+                protocol: TCP
+      - toFQDNs:
+          - matchName: steamconnecttest.com
+          - matchPattern: test.steampowered.com
+        toPorts:
+          - ports:
+              - port: "80"
+                protocol: TCP
+      - toEndpoints:
+          - matchLabels:
+              io.kubernetes.pod.namespace: mapgen-spike
+    ingress:
+      - fromEndpoints:
+          - matchLabels:
+              io.kubernetes.pod.namespace: mapgen-spike

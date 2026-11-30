@@ -1,0 +1,8 @@
+---
+# Throwaway namespace for Phase 0 experiments. Delete it to remove everything.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: mapgen-spike
+  labels:
+    mapgen.home.arpa/throwaway: "true"

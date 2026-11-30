@@ -1,0 +1,51 @@
+---
+# A throwaway stock dedicated server for experiments. Console commands are appended to
+# /run/console/commands (see bin/srv-cmd) and fed to srcds' stdin; output goes to the pod log.
+# MAP and MODE are set per experiment with envsubst-free sed or kubectl edit before applying.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: srv
+  namespace: mapgen-spike
+  labels:
+    app.kubernetes.io/name: mapgen-spike-server
+spec:
+  restartPolicy: Never
+  terminationGracePeriodSeconds: 5
+  containers:
+    - name: srcds
+      image: ghcr.io/gameservermanagers/steamcmd:ubuntu-24.04@sha256:56b234bcdbe889dd178d5fdd3b33ac1e8b5f14e1fc6d397fa1cbb386012f8033
+      workingDir: /srv/server
+      env:
+        - name: MAP
+          value: ministry_coop
+        - name: MODE
+          value: checkpoint
+        - name: EXTRA_ARGS
+          value: ""
+      command:
+        - bash
+        - -c
+        - |
+          set -u
+          : > /run/console/commands
+          exec ./srcds_linux -game insurgency -console -condebug -norestart -nohltv \
+            -port 27015 -maxplayers 32 +sv_lan 1 ${EXTRA_ARGS} +map "${MAP} ${MODE}" \
+            < <(tail -n +1 -F /run/console/commands)
+      resources:
+        requests:
+          cpu: "2"
+          memory: 4Gi
+        limits:
+          memory: 4Gi
+      volumeMounts:
+        - name: server-files
+          mountPath: /srv/server
+        - name: console
+          mountPath: /run/console
+  volumes:
+    - name: server-files
+      persistentVolumeClaim:
+        claimName: server-files
+    - name: console
+      emptyDir: {}

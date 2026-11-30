@@ -1,0 +1,44 @@
+---
+# Downloads the stock Insurgency dedicated server anonymously, as tug2's gameserver-builder
+# stage does. Retries because steamcmd often fails the first attempt.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: install-server
+  namespace: mapgen-spike
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: steamcmd
+          image: ghcr.io/gameservermanagers/steamcmd:ubuntu-24.04@sha256:56b234bcdbe889dd178d5fdd3b33ac1e8b5f14e1fc6d397fa1cbb386012f8033
+          command:
+            - bash
+            - -c
+            - |
+              set -u
+              steamcmd +login anonymous +quit || true
+              for attempt in 1 2 3 4 5; do
+                if steamcmd +force_install_dir /srv/server +login anonymous +app_update 237410 validate +quit; then
+                  du -sh /srv/server
+                  exit 0
+                fi
+                echo "app_update attempt $attempt failed, retrying"
+                sleep 10
+              done
+              exit 1
+          resources:
+            requests:
+              cpu: "1"
+              memory: 2Gi
+            limits:
+              memory: 2Gi
+          volumeMounts:
+            - name: server-files
+              mountPath: /srv/server
+      volumes:
+        - name: server-files
+          persistentVolumeClaim:
+            claimName: server-files
