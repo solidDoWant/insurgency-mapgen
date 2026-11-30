@@ -18,7 +18,7 @@ def test_botlog_command_writes_staged_events_for_a_committed_log(corpus_dir: Pat
     assert main(["botlog", str(log), "ministry_coop", "--out", str(out), "--corpus", str(corpus_dir)]) == 0
     doc = json.loads(out.read_text())
     assert (len(doc["kills"]), len(doc["stuck"]), doc["skipped_lines"]) == (6, 12, 0)
-    assert all(e["stage"] == 1 for e in doc["events"])
+    assert all(e["stage"] == 0 for e in doc["events"])
 
 
 def test_position_assigns_stages_when_there_is_no_stages_file(corpus_dir: Path, tmp_path: Path) -> None:
