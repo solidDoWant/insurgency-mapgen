@@ -31,3 +31,12 @@ def corpus_maps(corpus_dir: Path) -> list[str]:
     if unknown:
         pytest.fail(f"{MAPS_ENV} names maps the corpus doesn't have: {', '.join(unknown)}")
     return [name for name in listed if not wanted or name in wanted]
+
+
+@pytest.fixture(scope="session")
+def corpus_documents(corpus_dir: Path, corpus_maps: list[str]) -> dict[str, dict[str, bytes]]:
+    """Every analyzer's JSON bytes on each corpus map, by map then analyzer name.
+    Computed once per session, maps in parallel, each analyzer once per map."""
+    from tests.corpus.passes import analyze_all, run_per_map  # noqa: PLC0415
+
+    return run_per_map(analyze_all, corpus_dir, corpus_maps)

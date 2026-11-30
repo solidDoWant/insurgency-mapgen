@@ -64,7 +64,7 @@ test: test-py test-scripts ## Run the unit and property tests (corpus tests excl
 
 .PHONY: corpus-check
 corpus-check: ## Run the corpus tests against the official corpus (MAPGEN_CORPUS, default /workspace/corpus; MAPS="a_coop b_coop" for some maps). Skips with a message when the corpus is missing.
-	MAPGEN_CORPUS_MAPS="$(MAPS)" $(UV_RUN) pytest -m corpus
+	MAPGEN_CORPUS_MAPS="$(MAPS)" $(UV_RUN) pytest -m corpus --durations=0
 
 .PHONY: test-guard
 test-guard: ## Fail if HEAD deletes, unlists or skips a test named on a `Tests:` line of a checklist since its merge base with BASE (default origin/master; CI passes the PR labels).

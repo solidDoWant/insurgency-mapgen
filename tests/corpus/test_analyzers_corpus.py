@@ -2,19 +2,19 @@ from pathlib import Path
 
 import pytest
 
-from mapgen.analyze import analyze, registered, write
+from mapgen.analyze import analyze, registered
+
+from .passes import analyze_all, differing, run_per_map
 
 pytestmark = pytest.mark.corpus
 
 
 def test_every_analyzer_gives_byte_identical_json_on_two_runs(
-    corpus_dir: Path, corpus_maps: list[str], tmp_path: Path
+    corpus_dir: Path, corpus_maps: list[str], corpus_documents: dict[str, dict[str, bytes]]
 ) -> None:
-    for analyzer in registered():
-        for map_name in corpus_maps:
-            first = write(analyzer, corpus_dir, map_name, tmp_path / "first").read_bytes()
-            second = write(analyzer, corpus_dir, map_name, tmp_path / "second").read_bytes()
-            assert first == second, f"{analyzer.name} on {map_name}"
+    second = run_per_map(analyze_all, corpus_dir, corpus_maps)
+    drifted = {name: differing(corpus_documents[name], second[name]) for name in corpus_maps}
+    assert {name: found for name, found in drifted.items() if found} == {}
 
 
 def test_bsp_limits_report_every_lump_and_a_ten_entry_top_list(corpus_dir: Path, corpus_maps: list[str]) -> None:

@@ -11,6 +11,8 @@ from mapgen.model.nav import load_nav
 from mapgen.model.navgraph import build_nav_graph, unreachable_targets
 from mapgen.model.objectives import build_objective_graph
 
+from .passes import run_per_map
+
 pytestmark = pytest.mark.corpus
 
 EXPECTED = json.loads((Path(__file__).parent / "expected.json").read_text())["unreachable_spawns"]
@@ -50,7 +52,9 @@ def expected_lines(name: str) -> list[str]:
 def test_every_spawn_zone_reaches_its_stage_objective_except_the_confirmed_gaps(
     corpus_dir: Path, corpus_maps: list[str]
 ) -> None:
-    found = sorted(line for name in corpus_maps for line in unreachable_in_map(corpus_dir, name))
+    found = sorted(
+        line for lines in run_per_map(unreachable_in_map, corpus_dir, corpus_maps).values() for line in lines
+    )
     expected = sorted(line for name in corpus_maps for line in expected_lines(name))
     assert found == expected, (
         f"unexpected: {sorted(set(found) - set(expected))}; missing: {sorted(set(expected) - set(found))}"
