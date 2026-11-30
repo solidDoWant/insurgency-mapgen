@@ -109,7 +109,7 @@ def _analyze(arguments: argparse.Namespace, registry: Registry) -> int:
                 registry=registry,
                 documents=documents,
             )
-        except AnalyzeError as error:
+        except (AnalyzeError, NavFormatError) as error:
             print(f"mapgen: {error}", file=sys.stderr)
             return 1
         print(target)

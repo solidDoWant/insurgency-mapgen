@@ -19,6 +19,7 @@ round trip is the proof that no field is skipped.
 
 from __future__ import annotations
 
+import math
 import struct
 from dataclasses import dataclass
 from enum import IntEnum
@@ -40,12 +41,15 @@ VISIBLE_AREA_DTYPE: Final = np.dtype([("area_id", "<u4"), ("attributes", "u1")])
 
 Vec3 = tuple[float, float, float]
 
+# The engine's world limit is 16384 units each way; anything past this is not a real map.
+MAX_COORDINATE: Final = 65536.0
+
 
 class NavFormatError(ValueError):
     """The bytes are not a nav file this module can read. `offset` is where reading stopped."""
 
-    def __init__(self, message: str, offset: int) -> None:
-        super().__init__(f"{message} at byte {offset}")
+    def __init__(self, message: str, offset: int | None = None) -> None:
+        super().__init__(message if offset is None else f"{message} at byte {offset}")
         self.offset = offset
 
 
@@ -295,6 +299,43 @@ def read_nav(data: bytes) -> NavMesh:
     )
 
 
+def check_mesh(mesh: NavMesh) -> None:
+    """Refuse values the analyzers can't handle: non-finite or absurd coordinates and dangling ids."""
+
+    def check_point(point: tuple[float, ...], what: str) -> None:
+        for value in point:
+            if not math.isfinite(value) or abs(value) > MAX_COORDINATE:
+                raise NavFormatError(f"{what} has coordinate {value}: not finite or beyond +-{MAX_COORDINATE:g}")
+
+    area_ids = {area.id for area in mesh.areas}
+    ladder_ids = {ladder.id for ladder in mesh.ladders}
+    for area in mesh.areas:
+        what = f"area {area.id}"
+        check_point(area.north_west, what)
+        check_point(area.south_east, what)
+        check_point((area.north_east_z, area.south_west_z), what)
+        for ids in area.connections:
+            for other in ids:
+                if other not in area_ids:
+                    raise NavFormatError(f"{what} connects to missing area {other}")
+        for ladder_id in (*area.ladders_up, *area.ladders_down):
+            if ladder_id not in ladder_ids:
+                raise NavFormatError(f"{what} uses missing ladder {ladder_id}")
+    for ladder in mesh.ladders:
+        what = f"ladder {ladder.id}"
+        check_point(ladder.top, what)
+        check_point(ladder.bottom, what)
+        check_point((ladder.width, ladder.length), what)
+        for other in (
+            ladder.top_forward_area_id,
+            ladder.top_left_area_id,
+            ladder.top_right_area_id,
+            ladder.top_behind_area_id,
+        ):
+            if other and other not in area_ids:
+                raise NavFormatError(f"{what} leads to missing area {other}")
+
+
 def _check_bool(value: int, what: str, offset: int) -> None:
     if value not in (0, 1):
         raise NavFormatError(f"{what} is {value}, not 0 or 1", offset)
@@ -419,5 +460,10 @@ def _write_area(out: list[bytes], area: NavArea, with_spot_data: bool) -> None:
 
 
 def load_nav(path: Path) -> NavMesh:
-    """Read and parse a nav file from disk."""
-    return read_nav(path.read_bytes())
+    """Read a nav file from disk and check its values (see check_mesh); the error names the file."""
+    try:
+        mesh = read_nav(path.read_bytes())
+        check_mesh(mesh)
+    except NavFormatError as error:
+        raise NavFormatError(f"{path}: {error}") from error
+    return mesh
