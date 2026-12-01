@@ -270,3 +270,29 @@ def test_areas_two_walls_apart_share_no_wall() -> None:
     for ident in ("plaza", "armory"):
         find(data["areas"], ident)["min"][0] = 816
     assert ("door_north_plaza", "hall_north", "plaza") in all_ids(data, "opening-not-on-shared-wall")
+
+
+def test_findings_are_json_with_a_schema_version_and_identical_across_runs(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    bad = base()
+    bad["areas"][0]["bogus"] = 1
+    path = tmp_path / "bad.yaml"
+    path.write_text(json.dumps(bad))
+    outputs = []
+    for _ in range(2):
+        assert main(["spec", "lint", str(path)]) == 1
+        outputs.append(capsys.readouterr())
+    assert outputs[0].out == outputs[1].out
+    document = json.loads(outputs[0].out)
+    assert document["schema_version"] == 1
+    assert document["finding_count"] == 1
+    assert document["findings"][0]["code"] == "unknown-key"
+    assert document["findings"][0]["ids"] == ["start"]
+    assert "unknown-key [start]" in outputs[0].err
+
+
+def test_clean_spec_gives_an_empty_findings_document(capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["spec", "lint", str(FIRST)]) == 0
+    document = json.loads(capsys.readouterr().out)
+    assert document == {"schema_version": 1, "finding_count": 0, "findings": []}

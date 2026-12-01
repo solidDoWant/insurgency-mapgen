@@ -10,7 +10,7 @@ A map spec is a YAML file that describes a checkpoint map. The design document `
 mapgen spec lint <spec.yaml>
 ```
 
-The command prints one line for each finding on stderr. It exits 1 when there is a finding. A finding has a code, the spec IDs it involves, and a message. The findings are sorted, so the same spec always gives the same output.
+The command prints a JSON document on stdout with `schema_version`, `finding_count` and `findings`. A finding has a `code`, the spec `ids` it involves, and a `message`. The command also prints one text line for each finding on stderr, drawn from that document. It exits 1 when there is a finding. The findings are sorted, so the same spec always gives the same bytes.
 
 The code is in `src/mapgen/spec/`. `model.py` reads the spec with ruamel.yaml in safe mode, so a duplicate key is an error. Then pydantic checks the types and rejects unknown keys. `lint.py` checks the rules that need more than one element.
 

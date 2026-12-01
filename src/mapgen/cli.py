@@ -29,7 +29,7 @@ from mapgen.model.mapscript import MapScriptError
 from mapgen.model.nav import NavFormatError, load_nav
 from mapgen.report.html import INDEX_FILE, REPORT_FILE, render_index, render_report
 from mapgen.report.plan import PlanError, read_events, render_plan, write_plans
-from mapgen.spec import lint_file
+from mapgen.spec import findings_document, lint_file, render_findings
 
 # Errors the input readers raise for a malformed nav, BSP, map script or
 # collision model; every command reports them as one line instead of a traceback.
@@ -59,12 +59,13 @@ def _spec_lint(arguments: argparse.Namespace) -> int:
     except (OSError, UnicodeDecodeError) as error:
         print(f"mapgen: {error}", file=sys.stderr)
         return 1
-    for finding in findings:
-        print(finding, file=sys.stderr)
+    document = findings_document(findings)
+    print(json.dumps(document, indent=2, sort_keys=True))
+    for line in render_findings(document):
+        print(line, file=sys.stderr)
     if findings:
         print(f"mapgen: {arguments.spec}: {len(findings)} findings", file=sys.stderr)
         return 1
-    print(f"{arguments.spec}: no findings")
     return 0
 
 
@@ -341,7 +342,10 @@ def _add_spec_commands(commands: "argparse._SubParsersAction[argparse.ArgumentPa
     lint_parser = spec_commands.add_parser(
         "lint",
         help="check a map spec before any geometry exists",
-        description="Check a map spec file and list every finding with the spec IDs involved. Exits 1 on any finding.",
+        description=(
+            "Check a map spec file. Prints a JSON document of findings on stdout, each with the spec IDs involved, "
+            "and the same findings as text on stderr. Exits 1 on any finding."
+        ),
     )
     lint_parser.add_argument("spec", type=Path, help="the spec YAML file")
     lint_parser.set_defaults(handler=_spec_lint)
