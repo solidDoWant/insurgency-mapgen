@@ -16,3 +16,5 @@ The activities are in `activities.py`. Only files in `/artifacts/<build id>/` pa
 A map result raises a non-retryable `ApplicationError`. Its type is the status and its first detail is the result. The workflow turns it back into the result. Any other error retries, at most three attempts in total.
 
 `playtest.py` holds the parts that need no game: commands, the recipe, the clone, the nav, bot counts and the artifact names. Its tests use small stand-in scripts for `compile-map` and `srcds_linux` (`tests/build/test_build_activities.py`). Real runs happen only on the cluster.
+
+The stuck-rate gate is `mapgen.build.gate`. It pools the stuck events and bot-minutes of all rounds in a `summary.json` and compares the rate with `max(2 × median, 0.2)` of the baselines in `tests/corpus/expected.json` (`stuck_baselines`). It refuses a build and baselines with different time scales.

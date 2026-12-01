@@ -1,0 +1,83 @@
+"""The stuck-rate gate, on summaries built in code and on the operator's baselines."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from mapgen.build.gate import GateError, check
+
+EXPECTED = Path(__file__).parents[1] / "corpus" / "expected.json"
+
+
+def baselines() -> list[dict[str, Any]]:
+    found: list[dict[str, Any]] = json.loads(EXPECTED.read_text())["stuck_baselines"]
+    return found
+
+
+def summary(rounds: list[tuple[int, float, int]], timescale: int = 4, bots: int = 12) -> dict[str, object]:
+    """Rounds as ``(stuck events, game minutes, kills)``."""
+    return {
+        "timescale": timescale,
+        "rounds": [{"stuck_events": s, "minutes": m, "kills": k, "bots": bots} for s, m, k in rounds],
+    }
+
+
+def test_operator_baselines_give_the_operators_median_and_limit() -> None:
+    result = check(summary([(0, 15, 1)]), baselines())
+    assert result.baseline_median == pytest.approx(0.066, abs=0.0005)
+    assert result.limit == 0.2
+
+
+def test_one_round_over_the_limit_passes_when_the_pooled_rate_is_under_it() -> None:
+    # Round one alone: 60 / (12 x 15) = 0.33; pooled: 60 / (12 x 45) = 0.11.
+    result = check(summary([(60, 15, 3), (0, 15, 3), (0, 15, 3)]), baselines())
+    assert result.passed
+    assert result.rate == pytest.approx(60 / (12 * 45))
+
+
+def test_pooled_rate_over_the_limit_fails() -> None:
+    assert not check(summary([(100, 15, 3), (100, 15, 3), (100, 15, 3)]), baselines()).passed
+
+
+def test_rate_exactly_at_the_limit_passes_and_just_over_fails() -> None:
+    at = check(summary([(108, 45, 1)]), baselines())  # 108 / (12 x 45) = 0.2
+    over = check(summary([(109, 45, 1)]), baselines())
+    assert at.passed
+    assert not over.passed
+
+
+def test_a_round_that_ended_early_counts_its_actual_minutes() -> None:
+    # 12 stuck over 12 x 6 bot-minutes = 0.1667, not 12 / (12 x 15).
+    assert check(summary([(12, 6, 1)]), baselines()).rate == pytest.approx(12 / (12 * 6))
+
+
+def test_limit_has_a_floor_of_two_tenths() -> None:
+    low = [{**b, "stuck_events": 0} for b in baselines()]
+    assert check(summary([(0, 15, 1)]), low).limit == 0.2
+
+
+def test_limit_is_twice_the_median_above_the_floor() -> None:
+    high = [{**b, "stuck_events": 216} for b in baselines()]  # 216 / (12 x 45) = 0.4 on ministry only
+    result = check(summary([(0, 15, 1)]), [high[0], high[0], high[0]])
+    assert result.limit == pytest.approx(0.8, abs=0.01)
+
+
+def test_different_time_scales_are_refused() -> None:
+    with pytest.raises(GateError, match="time scale"):
+        check(summary([(0, 15, 1)], timescale=1), baselines())
+
+
+def test_a_summary_without_rounds_is_refused() -> None:
+    with pytest.raises(GateError):
+        check({"timescale": 4, "rounds": []}, baselines())
+
+
+def test_baselines_pooled_rates_match_their_totals() -> None:
+    for entry in baselines():
+        assert entry["timescale"] == 4
+        assert entry["round_count"] == len(entry["rounds"])
+        assert entry["stuck_events"] == sum(r["stuck_events"] for r in entry["rounds"])

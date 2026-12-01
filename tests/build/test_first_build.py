@@ -11,11 +11,13 @@ import pytest
 
 from mapgen import cli
 from mapgen.analyze import registered, write
+from mapgen.build import gate
 from mapgen.build.remote import TOKEN_ENV, URL_ENV, RemoteBuildError, service_from_environment, service_reachable
 
 pytestmark = pytest.mark.service
 
 SPEC = Path(__file__).parents[2] / "specs" / "examples" / "first.yaml"
+EXPECTED = Path(__file__).parents[1] / "corpus" / "expected.json"
 
 
 @dataclass(frozen=True)
@@ -73,3 +75,9 @@ def test_bot_round_plays_its_full_length_with_kills(built: Built) -> None:
         assert round_["kills"] > 0
         assert round_["minutes"] > 0
         assert round_["end_reason"] in {"time", "round_win"}
+
+
+def test_first_stuck_rate_is_within_twice_the_shipped_nav_median(built: Built) -> None:
+    baselines = json.loads(EXPECTED.read_text())["stuck_baselines"]
+    result = gate.check(built.summary, baselines)
+    assert result.passed, f"stuck rate {result.rate:.3f} is over the limit {result.limit:.3f}"
