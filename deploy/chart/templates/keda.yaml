@@ -1,3 +1,45 @@
+{{- /*
+The ScaledJob that runs the worker and its TriggerAuthentication. KEDA starts
+one Job per polling interval while the task queue has a backlog; a worker exits
+when it has been idle. The cluster's KEDA has no metrics API server, so a
+ScaledObject could only switch between 0 and 1.
+*/ -}}
+{{- define "mapgen.scaledJob" -}}
+{{- $root := .root -}}
+{{- $t := $root.Values.config.temporal -}}
+{{- $apiKey := $t.keda.apiKey.secretKeyRef -}}
+{{- $ca := dict -}}
+{{- if $t.tls.enabled }}{{ $ca = $t.tls.caCert.secretKeyRef | default dict }}{{ end -}}
+apiVersion: keda.sh/v1alpha1
+kind: ScaledJob
+metadata:
+  name: insurgency-mapgen-worker
+  labels:
+    {{- .job.metadata.labels | toYaml | nindent 4 }}
+spec:
+  jobTargetRef:
+    parallelism: 1
+    completions: 1
+    backoffLimit: 0
+    ttlSecondsAfterFinished: 900
+    template:
+      {{- .job.spec.template | toYaml | nindent 6 }}
+  pollingInterval: 30
+  maxReplicaCount: {{ $root.Values.worker.maxReplicas }}
+  triggers:
+    - type: temporal
+      metadata:
+        endpoint: {{ $t.address | quote }}
+        namespace: {{ $t.namespace | quote }}
+        taskQueue: {{ $t.taskQueue | quote }}
+        queueTypes: workflow,activity
+        targetQueueSize: "1"
+        activationTargetQueueSize: "0"
+      {{- if or $apiKey $ca }}
+      authenticationRef:
+        name: insurgency-mapgen-worker
+      {{- end }}
+{{- end -}}
 {{- if .Values.worker.keda.enabled }}
 {{- $t := .Values.config.temporal }}
 {{- $apiKey := $t.keda.apiKey.secretKeyRef }}
@@ -22,31 +64,5 @@ spec:
       name: {{ $ca.name }}
       key: {{ $ca.key }}
     {{- end }}
----
 {{- end }}
-apiVersion: keda.sh/v1alpha1
-kind: ScaledObject
-metadata:
-  name: insurgency-mapgen-worker
-  labels:
-    {{- include "mapgen.labels" (dict "root" $ "controller" "worker") | nindent 4 }}
-spec:
-  scaleTargetRef:
-    name: insurgency-mapgen-worker
-  minReplicaCount: 0
-  maxReplicaCount: {{ .Values.worker.maxReplicas }}
-  cooldownPeriod: 900
-  triggers:
-    - type: temporal
-      metadata:
-        endpoint: {{ $t.address | quote }}
-        namespace: {{ $t.namespace | quote }}
-        taskQueue: {{ $t.taskQueue | quote }}
-        queueTypes: workflow,activity
-        targetQueueSize: "1"
-        activationTargetQueueSize: "0"
-      {{- if or $apiKey $ca }}
-      authenticationRef:
-        name: insurgency-mapgen-worker
-      {{- end }}
 {{- end }}
