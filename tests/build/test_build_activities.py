@@ -8,6 +8,7 @@ points the activities read.
 from __future__ import annotations
 
 import asyncio
+import datetime
 import json
 import os
 import stat
@@ -191,12 +192,25 @@ SERVER = """
     if select.select([sys.stdin], [], [], 0)[0]:
         pathlib.Path("early.txt").write_text("x")
     print("Setting breakpad minidump AppID = 222880", flush=True)
+    last_print = [time.monotonic()]
+    def chatter():
+        for i in range(plan.get("chatter", 0)):
+            time.sleep(plan["chatter_gap"])
+            print(f"start-up noise {i}", flush=True)
+            last_print[0] = time.monotonic()
+    import threading
+    threading.Thread(target=chatter, daemon=True).start()
     got = pathlib.Path("stdin.txt")
+    restarts = 0
     for command in sys.stdin:
         with got.open("a") as f:
             f.write(command)
+        with pathlib.Path("quiet-before-command.txt").open("a") as f:
+            f.write(f"{time.monotonic() - last_print[0]}\\n")
         command = command.strip()
         if command == "mp_restartround 1":
+            restarts += 1
+        if command == "mp_restartround 1" and restarts >= plan.get("restarts_needed", 1):
             for line in plan["round"]:
                 print(line, flush=True)
             if plan.get("log_file"):
@@ -212,6 +226,17 @@ SERVER = """
 """
 
 
+TIMING = pt.RoundTiming(
+    quiet_seconds=0.3,
+    quiet_limit_seconds=5.0,
+    line_gap_seconds=0.0,
+    join_check_seconds=0.4,
+    max_resends=2,
+    no_bots_seconds=1.5,
+    poll_seconds=0.05,
+)
+
+
 def server_setup(tmp_path: Path, plan: dict[str, Any]) -> tuple[BuildActivities, Path]:
     root = tmp_path / "server"
     write_tool(root / "srcds_linux", SERVER)
@@ -220,7 +245,7 @@ def server_setup(tmp_path: Path, plan: dict[str, Any]) -> tuple[BuildActivities,
     folder.mkdir(parents=True)
     # The round window must outlast a loaded machine: the fake server answers the recipe
     # inside it, and a round that closes first has read no bot lines.
-    return BuildActivities(paths(tmp_path, seconds_per_minute=ROUND_WINDOW_SECONDS)), folder
+    return BuildActivities(paths(tmp_path, seconds_per_minute=ROUND_WINDOW_SECONDS), round_timing=TIMING), folder
 
 
 def request(rounds: int = 1) -> PlaytestInput:
@@ -263,6 +288,7 @@ def test_every_console_line_is_kept_in_the_console_file(tmp_path: Path) -> None:
     acts, folder = server_setup(tmp_path, {"before": ["Loading map"], "round": round_lines})
     result = play(acts, folder, request())
     kept = (folder / pt.ROUND_CONSOLE).read_text().splitlines()
+    kept = [ln for ln in kept if f" {pt.SENT_MARKER} " not in ln]
     assert kept == ["Loading map", "Setting breakpad minidump AppID = 222880", *round_lines]
     assert pt.ROUND_CONSOLE in result.files
 
@@ -277,14 +303,42 @@ def test_bots_are_counted_from_the_logs_folder_when_the_console_has_no_log_lines
     assert pt.ROUND_LOGS in result.files
 
 
-def test_a_server_with_no_log_lines_anywhere_is_an_infrastructure_error(tmp_path: Path) -> None:
-    acts, folder = server_setup(tmp_path, {"round": ["console noise"]})
-    with pytest.raises(ApplicationError) as caught:
-        play(acts, folder, request())
-    assert not caught.value.non_retryable
-    assert caught.value.type == "infrastructure"
-    assert "log was empty" in str(caught.value)
-    assert (folder / pt.ROUND_CONSOLE).read_text().splitlines()[-1] == "console noise"
+def test_a_server_where_no_bot_joins_fails_as_a_bot_round_with_the_console_tail(tmp_path: Path) -> None:
+    acts, folder = server_setup(tmp_path, {"round": ["console noise"], "restarts_needed": 99})
+    result = play(acts, folder, request())
+    assert result.status == "bot_round_failed"
+    assert result.rounds == []
+    assert "no bot joined" in result.errors[0]
+    assert "Setting breakpad" in result.errors[0]
+
+
+def test_the_recipe_waits_for_a_quiet_console_and_goes_one_line_per_write(tmp_path: Path) -> None:
+    plan = {"round": bot_lines(6, 6), "chatter": 5, "chatter_gap": 0.1}
+    acts, folder = server_setup(tmp_path, plan)
+    result = play(acts, folder, request())
+    assert result.status == "ok"
+    gaps = [float(x) for x in (tmp_path / "server" / "quiet-before-command.txt").read_text().split()]
+    # The first command arrives only after the console was quiet; no command arrives mid-chatter.
+    assert gaps[0] >= TIMING.quiet_seconds
+    sent = (tmp_path / "server" / "stdin.txt").read_text().splitlines()
+    assert sent[: len(RECIPE)] == RECIPE
+
+
+def test_every_sent_command_is_logged_with_a_timestamp_in_the_console_file(tmp_path: Path) -> None:
+    acts, folder = server_setup(tmp_path, {"round": bot_lines(6, 6)})
+    play(acts, folder, request())
+    marked = [ln for ln in (folder / pt.ROUND_CONSOLE).read_text().splitlines() if f" {pt.SENT_MARKER} " in ln]
+    assert [ln.split(f" {pt.SENT_MARKER} ")[1] for ln in marked] == [*RECIPE, "log off", "quit"]
+    for ln in marked:
+        datetime.datetime.fromisoformat(ln.split(" ")[0])
+
+
+def test_the_round_start_is_resent_until_the_server_leaves_pregame(tmp_path: Path) -> None:
+    acts, folder = server_setup(tmp_path, {"round": bot_lines(6, 6), "restarts_needed": 2})
+    result = play(acts, folder, request())
+    assert result.status == "ok"
+    sent = (tmp_path / "server" / "stdin.txt").read_text().splitlines()
+    assert sent == [*RECIPE, *pt.RESEND_COMMANDS, "log off", "quit"]
 
 
 def test_the_x64_console_is_moved_aside_and_the_condebug_copy_is_kept(tmp_path: Path) -> None:

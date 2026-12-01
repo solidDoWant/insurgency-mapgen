@@ -2,8 +2,9 @@
 
 The nav is generated on the x64 dedicated server under Wine, which runs only in
 GUI mode on a 24-bit Xvfb screen and is driven over RCON. The bot round runs on
-the 32-bit Linux server from the same clone, whose stdin is its console: the
-round recipe is written there once the console prints ``Setting breakpad``.
+the 32-bit Linux server from the same clone, whose stdin is its console: after
+the console prints ``Setting breakpad`` and then goes quiet, the round recipe is
+written there one line at a time.
 """
 
 from __future__ import annotations
@@ -26,6 +27,10 @@ DISPLAY = ":99"
 # An 8-bit screen, or none, makes the x64 server fall back to Wine's text console, which crashes.
 XVFB_SCREEN = "1024x768x24"
 READY_LINE = "Setting breakpad"
+# The console line that shows the round is running; until then the round start is re-sent.
+RUNNING_LINE = "GR_STATE_RND_RUNNING"
+# What the worker writes before each command it sends, so the console file shows what it sent and when.
+SENT_MARKER = "mapgen-sent:"
 # The x64 server's console.log, under its name in the build folder.
 NAV_SERVER_LOG = "server-x64.log"
 # What the Linux round server leaves: everything it printed, its -condebug copy, and its logs/*.log lines.
@@ -51,8 +56,32 @@ _LOADED_MARKERS = ("Gamerules: entering state", "CCrashHandler - Attached and re
 _PATCH = re.compile(r"^\s*PatchVersion\s*=\s*(\S+)\s*$", re.MULTILINE)
 
 
+@dataclass(frozen=True)
+class RoundTiming:
+    """Every wait around sending the recipe, in seconds; tests inject small values."""
+
+    # The console must print nothing for this long before the recipe is sent ...
+    quiet_seconds: float = 5.0
+    # ... but the recipe goes out after this long even if it never goes quiet.
+    quiet_limit_seconds: float = 45.0
+    # The pause after each written line.
+    line_gap_seconds: float = 0.5
+    # Without a bot in the game log this long after the last send, the restart is sent again.
+    join_check_seconds: float = 60.0
+    max_resends: int = 2
+    # Without a bot this long after the recipe, the round fails.
+    no_bots_seconds: float = 180.0
+    # How often the logs folder is read while waiting for bots.
+    poll_seconds: float = 1.0
+
+
+ROUND_TIMING = RoundTiming()
+# Re-sent while the round has not reached ``RUNNING_LINE``.
+RESEND_COMMANDS = ("mp_waitingforplayers_cancel 1", "mp_restartround 1")
+
+
 def round_recipe(bots_per_team: int) -> list[str]:
-    """The console commands that start a bot round; sent once, after ``Setting breakpad``."""
+    """The console commands that start a bot round; sent one line at a time once the console is quiet."""
     return [
         "log on",
         "sv_logecho 1",
