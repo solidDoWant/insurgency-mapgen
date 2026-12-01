@@ -1361,6 +1361,515 @@ world
 		"color" "255 255 255"
 	}
 }
+entity
+{
+	"id" "2"
+	"SunSpreadAngle" "0"
+	"_AmbientScaleHDR" "1"
+	"_ambient" "136 145 155 225"
+	"_light" "255 255 255 200"
+	"_lightscaleHDR" "1"
+	"angles" "0 45 0"
+	"classname" "light_environment"
+	"mapgen_id" "map"
+	"origin" "256 256 480"
+	"pitch" "-60"
+	editor
+	{
+		"color" "255 255 255"
+		"visgroupshown" "1"
+		"visgroupautoshown" "1"
+		"logicalpos" "[0 2]"
+	}
+}
+entity
+{
+	"id" "3"
+	"angles" "0 45 0"
+	"classname" "env_sun"
+	"mapgen_id" "map"
+	"origin" "288 256 480"
+	"pitch" "-60"
+	"rendercolor" "255 245 217"
+	"size" "16"
+	"use_angles" "1"
+	editor
+	{
+		"color" "255 255 255"
+		"visgroupshown" "1"
+		"visgroupautoshown" "1"
+		"logicalpos" "[0 3]"
+	}
+}
+entity
+{
+	"id" "4"
+	"StartDisabled" "0"
+	"TeamNum" "2"
+	"classname" "ins_spawnzone"
+	"mapgen_id" "stage"
+	"spawnflags" "4"
+	"targetname" "spawnzone_1"
+	solid
+	{
+		"id" "18"
+		side
+		{
+			"id" "103"
+			"plane" "(256 208 0) (256 208 128) (256 16 128)"
+			"material" "tools/toolstrigger"
+			"uaxis" "[0 1 0 0] 0.25"
+			"vaxis" "[0 0 -1 0] 0.25"
+			"rotation" "0"
+			"lightmapscale" "16"
+			"smoothing_groups" "0"
+		}
+		side
+		{
+			"id" "104"
+			"plane" "(448 208 128) (448 208 0) (448 16 0)"
+			"material" "tools/toolstrigger"
+			"uaxis" "[0 1 0 0] 0.25"
+			"vaxis" "[0 0 -1 0] 0.25"
+			"rotation" "0"
+			"lightmapscale" "16"
+			"smoothing_groups" "0"
+		}
+		side
+		{
+			"id" "105"
+			"plane" "(448 16 128) (448 16 0) (256 16 0)"
+			"material" "tools/toolstrigger"
+			"uaxis" "[1 0 0 0] 0.25"
+			"vaxis" "[0 0 -1 0] 0.25"
+			"rotation" "0"
+			"lightmapscale" "16"
+			"smoothing_groups" "0"
+		}
+		side
+		{
+			"id" "106"
+			"plane" "(448 208 0) (448 208 128) (256 208 128)"
+			"material" "tools/toolstrigger"
+			"uaxis" "[1 0 0 0] 0.25"
+			"vaxis" "[0 0 -1 0] 0.25"
+			"rotation" "0"
+			"lightmapscale" "16"
+			"smoothing_groups" "0"
+		}
+		side
+		{
+			"id" "107"
+			"plane" "(448 16 0) (448 208 0) (256 208 0)"
+			"material" "tools/toolstrigger"
+			"uaxis" "[1 0 0 0] 0.25"
+			"vaxis" "[0 -1 0 0] 0.25"
+			"rotation" "0"
+			"lightmapscale" "16"
+			"smoothing_groups" "0"
+		}
+		side
+		{
+			"id" "108"
+			"plane" "(448 208 128) (448 16 128) (256 16 128)"
+			"material" "tools/toolstrigger"
+			"uaxis" "[1 0 0 0] 0.25"
+			"vaxis" "[0 -1 0 0] 0.25"
+			"rotation" "0"
+			"lightmapscale" "16"
+			"smoothing_groups" "0"
+		}
+		editor
+		{
+			"color" "255 255 255"
+			"visgroupshown" "1"
+			"visgroupautoshown" "1"
+		}
+	}
+	editor
+	{
+		"color" "255 255 255"
+		"visgroupshown" "1"
+		"visgroupautoshown" "1"
+		"logicalpos" "[0 4]"
+	}
+}
+entity
+{
+	"id" "5"
+	"StartDisabled" "0"
+	"TeamNum" "2"
+	"angles" "0 0 0"
+	"classname" "ins_spawnpoint"
+	"mapgen_id" "stage"
+	"origin" "280 40 0"
+	"spawnflags" "1"
+	editor
+	{
+		"color" "255 255 255"
+		"visgroupshown" "1"
+		"visgroupautoshown" "1"
+		"logicalpos" "[0 5]"
+	}
+}
+entity
+{
+	"id" "6"
+	"StartDisabled" "0"
+	"TeamNum" "2"
+	"angles" "0 0 0"
+	"classname" "ins_spawnpoint"
+	"mapgen_id" "stage"
+	"origin" "328 40 0"
+	"spawnflags" "1"
+	editor
+	{
+		"color" "255 255 255"
+		"visgroupshown" "1"
+		"visgroupautoshown" "1"
+		"logicalpos" "[0 6]"
+	}
+}
+entity
+{
+	"id" "7"
+	"StartDisabled" "0"
+	"TeamNum" "2"
+	"angles" "0 0 0"
+	"classname" "ins_spawnpoint"
+	"mapgen_id" "stage"
+	"origin" "376 40 0"
+	"spawnflags" "1"
+	editor
+	{
+		"color" "255 255 255"
+		"visgroupshown" "1"
+		"visgroupautoshown" "1"
+		"logicalpos" "[0 7]"
+	}
+}
+entity
+{
+	"id" "8"
+	"StartDisabled" "0"
+	"TeamNum" "2"
+	"angles" "0 0 0"
+	"classname" "ins_spawnpoint"
+	"mapgen_id" "stage"
+	"origin" "424 40 0"
+	"spawnflags" "1"
+	editor
+	{
+		"color" "255 255 255"
+		"visgroupshown" "1"
+		"visgroupautoshown" "1"
+		"logicalpos" "[0 8]"
+	}
+}
+entity
+{
+	"id" "9"
+	"StartDisabled" "0"
+	"TeamNum" "3"
+	"classname" "ins_spawnzone"
+	"mapgen_id" "stage"
+	"spawnflags" "4"
+	"targetname" "spawnzone_1"
+	solid
+	{
+		"id" "19"
+		side
+		{
+			"id" "109"
+			"plane" "(560 352 0) (560 352 128) (560 160 128)"
+			"material" "tools/toolstrigger"
+			"uaxis" "[0 1 0 0] 0.25"
+			"vaxis" "[0 0 -1 0] 0.25"
+			"rotation" "0"
+			"lightmapscale" "16"
+			"smoothing_groups" "0"
+		}
+		side
+		{
+			"id" "110"
+			"plane" "(752 352 128) (752 352 0) (752 160 0)"
+			"material" "tools/toolstrigger"
+			"uaxis" "[0 1 0 0] 0.25"
+			"vaxis" "[0 0 -1 0] 0.25"
+			"rotation" "0"
+			"lightmapscale" "16"
+			"smoothing_groups" "0"
+		}
+		side
+		{
+			"id" "111"
+			"plane" "(752 160 128) (752 160 0) (560 160 0)"
+			"material" "tools/toolstrigger"
+			"uaxis" "[1 0 0 0] 0.25"
+			"vaxis" "[0 0 -1 0] 0.25"
+			"rotation" "0"
+			"lightmapscale" "16"
+			"smoothing_groups" "0"
+		}
+		side
+		{
+			"id" "112"
+			"plane" "(752 352 0) (752 352 128) (560 352 128)"
+			"material" "tools/toolstrigger"
+			"uaxis" "[1 0 0 0] 0.25"
+			"vaxis" "[0 0 -1 0] 0.25"
+			"rotation" "0"
+			"lightmapscale" "16"
+			"smoothing_groups" "0"
+		}
+		side
+		{
+			"id" "113"
+			"plane" "(752 160 0) (752 352 0) (560 352 0)"
+			"material" "tools/toolstrigger"
+			"uaxis" "[1 0 0 0] 0.25"
+			"vaxis" "[0 -1 0 0] 0.25"
+			"rotation" "0"
+			"lightmapscale" "16"
+			"smoothing_groups" "0"
+		}
+		side
+		{
+			"id" "114"
+			"plane" "(752 352 128) (752 160 128) (560 160 128)"
+			"material" "tools/toolstrigger"
+			"uaxis" "[1 0 0 0] 0.25"
+			"vaxis" "[0 -1 0 0] 0.25"
+			"rotation" "0"
+			"lightmapscale" "16"
+			"smoothing_groups" "0"
+		}
+		editor
+		{
+			"color" "255 255 255"
+			"visgroupshown" "1"
+			"visgroupautoshown" "1"
+		}
+	}
+	editor
+	{
+		"color" "255 255 255"
+		"visgroupshown" "1"
+		"visgroupautoshown" "1"
+		"logicalpos" "[0 9]"
+	}
+}
+entity
+{
+	"id" "10"
+	"StartDisabled" "0"
+	"TeamNum" "3"
+	"angles" "0 0 0"
+	"classname" "ins_spawnpoint"
+	"mapgen_id" "stage"
+	"origin" "584 184 0"
+	"spawnflags" "1"
+	editor
+	{
+		"color" "255 255 255"
+		"visgroupshown" "1"
+		"visgroupautoshown" "1"
+		"logicalpos" "[0 10]"
+	}
+}
+entity
+{
+	"id" "11"
+	"StartDisabled" "0"
+	"TeamNum" "3"
+	"angles" "0 0 0"
+	"classname" "ins_spawnpoint"
+	"mapgen_id" "stage"
+	"origin" "632 184 0"
+	"spawnflags" "1"
+	editor
+	{
+		"color" "255 255 255"
+		"visgroupshown" "1"
+		"visgroupautoshown" "1"
+		"logicalpos" "[0 11]"
+	}
+}
+entity
+{
+	"id" "12"
+	"StartDisabled" "0"
+	"TeamNum" "3"
+	"angles" "0 0 0"
+	"classname" "ins_spawnpoint"
+	"mapgen_id" "stage"
+	"origin" "680 184 0"
+	"spawnflags" "1"
+	editor
+	{
+		"color" "255 255 255"
+		"visgroupshown" "1"
+		"visgroupautoshown" "1"
+		"logicalpos" "[0 12]"
+	}
+}
+entity
+{
+	"id" "13"
+	"StartDisabled" "0"
+	"TeamNum" "3"
+	"angles" "0 0 0"
+	"classname" "ins_spawnpoint"
+	"mapgen_id" "stage"
+	"origin" "728 184 0"
+	"spawnflags" "1"
+	editor
+	{
+		"color" "255 255 255"
+		"visgroupshown" "1"
+		"visgroupautoshown" "1"
+		"logicalpos" "[0 13]"
+	}
+}
+entity
+{
+	"id" "14"
+	"classname" "point_controlpoint"
+	"default_owner" "0"
+	"mapgen_id" "stage"
+	"origin" "144 256 64"
+	"targetname" "stage"
+	editor
+	{
+		"color" "255 255 255"
+		"visgroupshown" "1"
+		"visgroupautoshown" "1"
+		"logicalpos" "[0 14]"
+	}
+}
+entity
+{
+	"id" "15"
+	"StartDisabled" "0"
+	"classname" "trigger_capture_zone"
+	"controlpoint" "stage"
+	"mapgen_id" "stage"
+	"spawnflags" "4097"
+	"targetname" "capture_stage"
+	solid
+	{
+		"id" "20"
+		side
+		{
+			"id" "115"
+			"plane" "(48 352 0) (48 352 128) (48 160 128)"
+			"material" "tools/toolstrigger"
+			"uaxis" "[0 1 0 0] 0.25"
+			"vaxis" "[0 0 -1 0] 0.25"
+			"rotation" "0"
+			"lightmapscale" "16"
+			"smoothing_groups" "0"
+		}
+		side
+		{
+			"id" "116"
+			"plane" "(240 352 128) (240 352 0) (240 160 0)"
+			"material" "tools/toolstrigger"
+			"uaxis" "[0 1 0 0] 0.25"
+			"vaxis" "[0 0 -1 0] 0.25"
+			"rotation" "0"
+			"lightmapscale" "16"
+			"smoothing_groups" "0"
+		}
+		side
+		{
+			"id" "117"
+			"plane" "(240 160 128) (240 160 0) (48 160 0)"
+			"material" "tools/toolstrigger"
+			"uaxis" "[1 0 0 0] 0.25"
+			"vaxis" "[0 0 -1 0] 0.25"
+			"rotation" "0"
+			"lightmapscale" "16"
+			"smoothing_groups" "0"
+		}
+		side
+		{
+			"id" "118"
+			"plane" "(240 352 0) (240 352 128) (48 352 128)"
+			"material" "tools/toolstrigger"
+			"uaxis" "[1 0 0 0] 0.25"
+			"vaxis" "[0 0 -1 0] 0.25"
+			"rotation" "0"
+			"lightmapscale" "16"
+			"smoothing_groups" "0"
+		}
+		side
+		{
+			"id" "119"
+			"plane" "(240 160 0) (240 352 0) (48 352 0)"
+			"material" "tools/toolstrigger"
+			"uaxis" "[1 0 0 0] 0.25"
+			"vaxis" "[0 -1 0 0] 0.25"
+			"rotation" "0"
+			"lightmapscale" "16"
+			"smoothing_groups" "0"
+		}
+		side
+		{
+			"id" "120"
+			"plane" "(240 352 128) (240 160 128) (48 160 128)"
+			"material" "tools/toolstrigger"
+			"uaxis" "[1 0 0 0] 0.25"
+			"vaxis" "[0 -1 0 0] 0.25"
+			"rotation" "0"
+			"lightmapscale" "16"
+			"smoothing_groups" "0"
+		}
+		editor
+		{
+			"color" "255 255 255"
+			"visgroupshown" "1"
+			"visgroupautoshown" "1"
+		}
+	}
+	editor
+	{
+		"color" "255 255 255"
+		"visgroupshown" "1"
+		"visgroupautoshown" "1"
+		"logicalpos" "[0 15]"
+	}
+}
+entity
+{
+	"id" "16"
+	"angles" "60 45 0"
+	"classname" "ins_viewpoint"
+	"mapgen_id" "map"
+	"origin" "256 256 496"
+	editor
+	{
+		"color" "255 255 255"
+		"visgroupshown" "1"
+		"visgroupautoshown" "1"
+		"logicalpos" "[0 16]"
+	}
+}
+entity
+{
+	"id" "17"
+	"angles" "0 0 0"
+	"classname" "info_player_start"
+	"mapgen_id" "map"
+	"origin" "280 40 0"
+	editor
+	{
+		"color" "255 255 255"
+		"visgroupshown" "1"
+		"visgroupautoshown" "1"
+		"logicalpos" "[0 17]"
+	}
+}
 cameras
 {
 	"activecamera" "-1"
