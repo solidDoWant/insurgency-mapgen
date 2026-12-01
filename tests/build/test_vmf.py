@@ -373,3 +373,45 @@ def test_spawn_points_skip_cells_within_eight_units_of_cover_and_walls() -> None
     origins = sorted(p["origin"] for p in _entities(built, "ins_spawnpoint") if p["TeamNum"] == "2")
     # x=72 is within 8 units of the crate and x=120 is within 8 of the wall; only x=24 is clear.
     assert origins == ["24 24 0"]
+
+
+ALLOWED_MATERIALS = {"dev/dev_measuregeneric01", "tools/toolsnodraw", "tools/toolsskybox", "tools/toolstrigger"}
+
+
+@pytest.mark.parametrize("make", [_first, _ramp_spec], ids=["first", "ramps"])
+def test_every_side_uses_a_material_the_game_has(make: Callable[[], Spec]) -> None:
+    built = Built(make())
+    sides = [side for solid in built.vmf.brushes for side in solid.sides]
+    sides += [side for ent in built.vmf.entities for solid in ent.solids for side in solid.sides]
+    assert {side.mat for side in sides} <= ALLOWED_MATERIALS
+
+
+@pytest.mark.parametrize("make", [_first, _ramp_spec], ids=["first", "ramps"])
+def test_a_face_that_borders_open_air_even_in_part_is_visible(make: Callable[[], Spec]) -> None:
+    built = Built(make())
+    checked = 0
+    for solid in built.vmf.brushes:
+        if built.brush_group(solid) == "map":
+            continue
+        low, high = built.bounds(solid)
+        for side in solid.sides:
+            normal = np.cross(*(np.array(tuple(p)) - np.array(tuple(side.planes[0])) for p in side.planes[1:]))
+            axis = int(np.argmax(np.abs(normal)))
+            if side.mat == "tools/toolsskybox" or abs(normal[axis]) != np.abs(normal).sum():
+                continue
+            u, v = [i for i in range(3) if i != axis]
+            sign = np.sign(normal[axis])
+            plane = side.planes[0][axis]
+            visible_expected = False
+            for cu in np.arange(low[u] + 4, high[u], 8):
+                for cv in np.arange(low[v] + 4, high[v], 8):
+                    probe = [0.0, 0.0, 0.0]
+                    probe[axis], probe[u], probe[v] = plane + sign * 0.5, cu, cv
+                    point = (probe[0], probe[1], probe[2])
+                    in_area = any(all(a.min[i] <= point[i] < a.box.max[i] for i in range(3)) for a in built.spec.areas)
+                    if in_area and not built.solid_at(point):
+                        visible_expected = True
+            checked += 1
+            if visible_expected:
+                assert side.mat == "dev/dev_measuregeneric01", (solid.id, built.brush_group(solid))
+    assert checked
