@@ -225,6 +225,10 @@ SERVER = """
         # Lines the server prints once, the first time it gets the command.
         for line in plan.get("responses", {}).pop(command, []):
             print(line, flush=True)
+        # Lines the server prints for the next occurrence of the command, one list per occurrence.
+        queued = plan.get("sequence", {}).get(command)
+        for line in queued.pop(0) if queued else []:
+            print(line, flush=True)
         if command == "mp_restartround 1" and restarts >= plan.get("restarts_needed", 1):
             # The log file exists before the first console line, so the worker sees the bots
             # without having read a tick line, and the round clock starts at the same tick every run.
@@ -1027,3 +1031,89 @@ def test_an_xvfb_that_never_opens_the_display_is_an_infrastructure_failure(tmp_p
     with pytest.raises(ApplicationError) as error:
         generate(acts, folder, PlaytestResult(status="ok"))
     assert error.value.type == "infrastructure"
+
+
+# --- push mode on a stock map -----------------------------------------------
+
+RESTART_LINES = [
+    "INSNextBot - NavMesh exists but not currently loaded ...",
+    "INSNextBot - Successfully loaded NavMesh on demand, restarting game.",
+]
+
+
+def bot_join(name: str, slot: int, team: str) -> list[str]:
+    return [entered(slot), joined(name, slot, team)]
+
+
+def push_setup(tmp_path: Path, security_adds: list[list[str]], insurgent_adds: list[list[str]]) -> tuple[Any, Path]:
+    acts, folder = server_setup(
+        tmp_path,
+        {
+            "round": [STUCK],
+            "responses": {"find ins_bot": ["ins_bot_add - Adds a bot", "ins_bot_add_t2 - Adds a team 2 bot"]},
+            "sequence": {"ins_bot_add 1": security_adds, "ins_bot_add_t2 1": insurgent_adds},
+        },
+    )
+    return acts, folder
+
+
+def push_request() -> PlaytestInput:
+    return replace(request(), map_name="ministry", mode="push")
+
+
+def test_push_round_server_starts_the_map_in_push_mode() -> None:
+    assert pt.round_server_command("ministry", "push")[-2:] == ["+map", "ministry push"]
+    assert pt.round_server_command("ministry")[-2:] == ["+map", "ministry checkpoint"]
+
+
+def test_push_sends_one_bot_then_the_setup_after_the_restart_then_balances_to_six_each(tmp_path: Path) -> None:
+    security = [RESTART_LINES] + [bot_join(f"BOT S{i}", 2 + i, "Security") for i in range(6)]
+    insurgent = [bot_join(f"BOT I{i}", 20 + i, "Insurgent") for i in range(6)]
+    acts, folder = push_setup(tmp_path, security, insurgent)
+    result = play(acts, folder, push_request())
+    assert result.status == "ok"
+    sent = (tmp_path / "server" / "stdin.txt").read_text().splitlines()
+    adds = ["ins_bot_add 1", "ins_bot_add_t2 1"] * 6
+    assert sent == [
+        "ins_bot_add 1",
+        "log on",
+        "sv_logecho 1",
+        "find ins_bot",
+        *adds,
+        "mp_waitingforplayers_cancel 1",
+        "mp_restartround 1",
+        "log off",
+        "quit",
+    ]
+    assert (result.rounds[0].security_bots, result.rounds[0].insurgent_bots) == (6, 6)
+    console = (folder / pt.ROUND_CONSOLE).read_text()
+    assert console.index("restarting game") < console.index(f"{pt.SENT_MARKER} log on")
+    assert console.index(f"{pt.SENT_MARKER} find ins_bot") < console.index("ins_bot_add_t2 - Adds a team 2 bot")
+
+
+def test_push_sends_another_bot_to_the_short_team_when_a_bot_lands_on_the_wrong_side(tmp_path: Path) -> None:
+    security = [RESTART_LINES, bot_join("BOT S0", 2, "Security")]
+    security += [bot_join(f"BOT S{i}", 2 + i, "Security") for i in range(2, 6)]
+    insurgent = [bot_join("BOT S1", 3, "Security")] + [bot_join(f"BOT I{i}", 20 + i, "Insurgent") for i in range(6)]
+    acts, folder = push_setup(tmp_path, security, insurgent)
+    result = play(acts, folder, push_request())
+    assert result.status == "ok"
+    sent = (tmp_path / "server" / "stdin.txt").read_text().splitlines()
+    assert sent.count("ins_bot_add_t2 1") == 7
+    assert (result.rounds[0].security_bots, result.rounds[0].insurgent_bots) == (6, 6)
+
+
+def test_a_playtest_of_a_generated_map_refuses_push_mode(tmp_path: Path) -> None:
+    acts, _ = server_setup(tmp_path, {})
+    with pytest.raises(ApplicationError) as caught:
+        run(acts.playtest, replace(request(), mode="push"))
+    assert caught.value.non_retryable
+
+
+@pytest.mark.parametrize(
+    ("security", "insurgent", "team"),
+    [(0, 0, "security"), (6, 5, "insurgent"), (5, 6, "security"), (3, 1, "insurgent"), (6, 6, None)],
+)
+def test_the_short_team_is_the_one_with_fewer_bots(security: int, insurgent: int, team: str | None) -> None:
+    counts = pt.count_bots(bot_lines(security, insurgent))
+    assert pt.short_team(counts, 6) == team

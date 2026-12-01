@@ -43,6 +43,7 @@ A baseline plays a stock map with the nav file that ships with the game. Scenari
 
 - `map`: the name of a stock map in the server copy, for example `ministry_coop`. It uses lowercase letters, digits and `_` only, and it cannot start with `mg_`. This key is required.
 - `rounds`, `round_minutes`, `bots_per_team` and `timescale`: the same values and limits as in `options.json`.
+- `mode`: `checkpoint` (the default) or `push`. `push` starts the stock map in its PvP Push mode, for example `{"map": "ministry", "mode": "push", "rounds": 1}` (send the non-coop name, because the server starts `<map> push`). Push is for stock maps only, so a generated map (`mg_` name) is refused with 400. The recipe is in [build-worker.md](build-worker.md).
 
 The gateway refuses any other body with 400 and stores nothing. If the body is good, the gateway makes a build id, writes `request.json` with `"kind": "baseline"` to the build's folder and starts the `Baseline` workflow. It returns 202 with the same JSON as `POST /builds`. You read the baseline with `GET /builds/<build id>`.
 
