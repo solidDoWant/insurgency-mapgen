@@ -1,0 +1,3 @@
+compile_clean 0
+compile_leak 1
+compile_fail 5
