@@ -44,13 +44,13 @@ class RunTimings:
     wall: float
 
 
-def _analyze_map(corpus: Path, map_name: str, out: Path) -> dict[str, float]:
+def _analyze_map(corpus: Path, map_name: str, out: Path, cache: Path | None) -> dict[str, float]:
     registry = registered()
     seconds: dict[str, float] = {}
     documents: dict[str, bytes] = {}
     for analyzer in registry:
         start = time.perf_counter()
-        write(analyzer, corpus, map_name, out, registry=registry, documents=documents)
+        write(analyzer, corpus, map_name, out, registry=registry, documents=documents, cache=cache)
         seconds[analyzer.name] = time.perf_counter() - start
     return seconds
 
@@ -83,7 +83,9 @@ def _render_map(
     return plans_done - start, time.perf_counter() - plans_done
 
 
-def run_corpus(corpus: Path, out: Path, *, jobs: int, maps: Sequence[str] | None = None) -> RunTimings:
+def run_corpus(
+    corpus: Path, out: Path, *, jobs: int, maps: Sequence[str] | None = None, cache: Path | None = None
+) -> RunTimings:
     """Runs everything for `maps` (default: every map in the corpus manifest)."""
     if jobs < 1:
         raise AnalyzeError("--jobs must be at least 1")
@@ -97,7 +99,9 @@ def run_corpus(corpus: Path, out: Path, *, jobs: int, maps: Sequence[str] | None
     totals: dict[str, float] = {}
     plan_seconds = report_seconds = 0.0
     with ProcessPoolExecutor(max_workers=jobs) as pool:
-        for seconds in pool.map(_analyze_map, [corpus] * len(names), names, [analyzed] * len(names)):
+        for seconds in pool.map(
+            _analyze_map, [corpus] * len(names), names, [analyzed] * len(names), [cache] * len(names)
+        ):
             for name, value in seconds.items():
                 totals[name] = totals.get(name, 0.0) + value
         documents = {name: load_documents(analyzed, name) for name in names}

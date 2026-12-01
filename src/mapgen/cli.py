@@ -13,6 +13,7 @@ from srctools.keyvalues import KeyValError
 from mapgen import __version__
 from mapgen.analyze import AnalyzeError, Registry, registered, write
 from mapgen.analyze import analyze as run_analyzer
+from mapgen.analyze.cache import cache_from_environment
 from mapgen.analyze.output import dumps
 from mapgen.analyze.ranges import compute_ranges, load_documents
 from mapgen.corpus import CORPUS_ENV, DEFAULT_CORPUS, default_corpus_dir
@@ -75,8 +76,22 @@ def _corpus_metrics(arguments: argparse.Namespace) -> int:
 def _corpus_run(arguments: argparse.Namespace) -> int:
     corpus: Path = arguments.corpus if arguments.corpus is not None else default_corpus_dir()
     try:
+<<<<<<< Updated upstream
         timings = run_corpus(corpus, arguments.out, jobs=arguments.jobs, maps=arguments.maps)
     except (AnalyzeError, ManifestError, PlanError, *INPUT_ERRORS, OSError) as error:
+||||||| Stash base
+        timings = run_corpus(corpus, arguments.out, jobs=arguments.jobs, maps=arguments.maps)
+    except (AnalyzeError, ManifestError, PlanError, NavFormatError, OSError) as error:
+=======
+        timings = run_corpus(
+            corpus,
+            arguments.out,
+            jobs=arguments.jobs,
+            maps=arguments.maps,
+            cache=cache_from_environment(arguments.no_cache),
+        )
+    except (AnalyzeError, ManifestError, PlanError, NavFormatError, OSError) as error:
+>>>>>>> Stashed changes
         print(f"mapgen: {error}", file=sys.stderr)
         return 1
     print(arguments.out)
@@ -118,6 +133,7 @@ def _analyze(arguments: argparse.Namespace, registry: Registry) -> int:
                 nav=arguments.nav,
                 registry=registry,
                 documents=documents,
+                cache=cache_from_environment(arguments.no_cache),
             )
         except (AnalyzeError, *INPUT_ERRORS, OSError) as error:
             print(f"mapgen: {error}", file=sys.stderr)
@@ -270,6 +286,11 @@ def _add_run_parser(corpus_commands: "argparse._SubParsersAction[argparse.Argume
         "--corpus", type=Path, help=f"the corpus directory (default: ${CORPUS_ENV}, else {DEFAULT_CORPUS})"
     )
     run_parser.add_argument("--maps", nargs="+", metavar="MAP", help="run only these maps (default: all)")
+    run_parser.add_argument(
+        "--no-cache",
+        action="store_true",
+        help="neither read nor write the analyzer output cache (also: MAPGEN_NO_CACHE=1)",
+    )
     run_parser.set_defaults(handler=_corpus_run)
 
 
@@ -380,6 +401,11 @@ def build_parser(registry: Registry | None = None) -> argparse.ArgumentParser:
         "--nav",
         type=Path,
         help="a nav file to read instead of the corpus map's nav, for every analyzer that reads the nav",
+    )
+    analyze.add_argument(
+        "--no-cache",
+        action="store_true",
+        help="neither read nor write the analyzer output cache (also: MAPGEN_NO_CACHE=1)",
     )
     analyze.set_defaults(handler=lambda arguments: _analyze(arguments, analyzers))
 

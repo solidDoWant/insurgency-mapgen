@@ -40,6 +40,12 @@ Run `make help` for the full list of commands. The ones you need most:
 
 To add a Python package, run `uv add <package>` and commit `pyproject.toml` and `uv.lock`.
 
+### The output cache
+
+`mapgen analyze` and `mapgen corpus run` store each document in the cache folder under a key (`src/mapgen/analyze/cache.py`). The key holds the sha256 of every input file (including the prop models), the map, the schema version, a hash of the analyzer module and of every `mapgen` module it imports, and the keys of the analyzers it uses. A change to any of them gives a new key. Pass `cache=` to `analyze()` or `write()` to use it from code. Imports inside `registered()` do not count, or each key would depend on all analyzers.
+
+The corpus determinism test reads its first pass through the cache. It runs the second pass from scratch with no cache, but only for analyzers whose code key differs from the one in `determinism.json` in the cache folder (written after a pass on all maps). Set `MAPGEN_FULL_DETERMINISM=1` to run every analyzer from scratch.
+
 ## Test tiers
 
 - Unit and property tests use pytest and hypothesis on data made in the tests. `make test` runs them, and CI runs them on every pull request.

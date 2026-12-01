@@ -8,6 +8,8 @@ The first result you can use is a report for each of the 13 official checkpoint 
 
 To make everything with one command, run `mapgen corpus run`. It uses all CPUs (set `--jobs N` to change this), takes about 3 minutes on 8 CPUs and writes to `build/corpus-run/`. Open `build/corpus-run/report/index.html`. It also prints the time spent in each analyzer.
 
+The commands keep each analyzer result in a cache folder (`~/.cache/mapgen`, or the folder in `MAPGEN_CACHE_DIR`). A second run on the same files and the same code reads the results from the cache and takes seconds. A change to a game file, to the analyzer code or to the schema version makes the analyzer run again. Add `--no-cache` (or set `MAPGEN_NO_CACHE=1`) to read nothing from the cache and write nothing to it. You can delete the folder at any time.
+
 To make one map at a time, run these commands from the repository. Use the same `--out` folder for all of them.
 
 1. `mapgen analyze all <map>` for each map. It writes the metrics.
