@@ -119,8 +119,26 @@ def test_security_bots_get_the_lowest_free_player_slot_in_join_order() -> None:
 def test_capture_commands_put_each_security_bot_16_above_the_floor_under_the_point() -> None:
     # The control point sits 64 above the floor.
     assert obj.capture_commands((1152.4, 256.0, 64.0), [2, 3]) == [
-        "setpos_player 2 1152 256 16",
-        "setpos_player 3 1152 256 16",
+        "mapgen_teleport 2 1152 256 16",
+        "mapgen_teleport 3 1152 256 16",
+    ]
+
+
+def test_teleport_report_says_whether_each_move_replied_and_landed_in_the_zone() -> None:
+    target = (1152.0, 256.0, 64.0)
+    lines = [
+        "L 01/02/2030 - 10:00:00: mapgen_telemetry teleported i=2 x=1152.0 y=256.0 z=16.0",
+        "L 01/02/2030 - 10:00:00: mapgen_telemetry teleport_failed i=3 reason=not_a_live_client",
+        "L 01/02/2030 - 10:00:05: mapgen_telemetry pos uid=41 team=2 x=1152.0 y=256.0 z=16.0 t=35.00",
+        "L 01/02/2030 - 10:00:05: mapgen_telemetry pos uid=42 team=2 x=90.9 y=256.0 z=16.0 t=35.00",
+        "L 01/02/2030 - 10:00:05: mapgen_telemetry pos uid=43 team=3 x=1152.0 y=256.0 z=16.0 t=35.00",
+    ]
+    assert obj.teleport_report(lines, [2, 3, 4], target) == [
+        "teleport i=2: teleported",
+        "teleport i=3: failed",
+        "teleport i=4: no reply",
+        "teleport uid=41: in the capture zone at x=1152.0 y=256.0 z=16.0",
+        "teleport uid=42: not in the capture zone at x=90.9 y=256.0 z=16.0",
     ]
 
 

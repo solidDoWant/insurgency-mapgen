@@ -18,6 +18,7 @@ import asyncio
 import collections
 import contextlib
 import datetime
+import logging
 import os
 import re
 import secrets
@@ -60,6 +61,8 @@ OBJECTIVE_START_SECONDS = 120.0
 OBJECTIVE_STAGE_SECONDS = 120.0
 STOP_SECONDS = 30.0
 _SAFE_NAME = re.compile(r"[a-z0-9_]{1,64}")
+
+LOG = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -618,12 +621,14 @@ class BuildActivities:
         for index, stage in enumerate(plan):
             con.recorded = []
             con.recording = True
+            slots: list[int] = []
             until = self.clock() + OBJECTIVE_STAGE_SECONDS
             if stage.kind == "capture" and stage.target is not None:
                 # Bots spawn protected; a teleport during that time does nothing.
                 await self._read_for(con, self.round_timing.spawn_protection_seconds)
                 lines = [*con.log_lines, *pt.read_server_log_lines(pt.server_logs(self.paths.server_root, since))]
-                await self._checked(con, obj.capture_commands(stage.target, obj.security_bot_slots(lines)))
+                slots = obj.security_bot_slots(lines)
+                await self._checked(con, obj.capture_commands(stage.target, slots))
             else:
                 await self._checked(con, obj.cache_commands(stage.stage))
             # The reply window after the command may already have read the whole effect.
@@ -635,6 +640,9 @@ class BuildActivities:
                     break
                 await con.next_line(max(0.01, min(self.round_timing.poll_seconds, until - self.clock())))
             con.recording = False
+            if stage.kind == "capture" and stage.target is not None:
+                for report_line in obj.teleport_report(con.recorded, slots, stage.target):
+                    LOG.info("objective check %s: %s", stage.stage, report_line)
             stages.append(done)
             if not done.objective_done or done.spawns_moved is False:
                 break
