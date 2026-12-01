@@ -233,8 +233,26 @@ def install_sourcemod(server_root: Path, source: Path = SOURCEMOD_HOME) -> bool:
     addons = source / "addons"
     if not addons.is_dir():
         return False
-    shutil.copytree(addons, server_root / GAME / "addons", dirs_exist_ok=True)
+    game = server_root / GAME
+    # The archive also ships a 64-bit loader file (``metamod_x64.vdf``). The server reads every
+    # ``addons/*.vdf``, and that one makes it try 64-bit paths that do not exist.
+    shutil.copytree(
+        addons,
+        game / "addons",
+        dirs_exist_ok=True,
+        ignore=lambda _dir, names: [n for n in names if _is_extra_loader(_dir, addons, n)],
+    )
+    # SourceMod runs this file at every map start; it only writes it after a plugin asks for it.
+    config = game / "cfg" / "sourcemod" / "sourcemod.cfg"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    if not config.exists():
+        config.write_text("// Settings for SourceMod; the defaults are enough here.\n", encoding="utf-8")
     return True
+
+
+def _is_extra_loader(directory: str, addons: Path, name: str) -> bool:
+    """Whether ``name`` is a loader ``.vdf`` directly in ``addons`` other than ``metamod.vdf``."""
+    return Path(directory) == addons and name.endswith(".vdf") and name != "metamod.vdf"
 
 
 def console_log(server_root: Path) -> Path:
