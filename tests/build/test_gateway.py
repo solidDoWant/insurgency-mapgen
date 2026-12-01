@@ -31,6 +31,7 @@ from mapgen.build.gateway import (
     create_app,
     prune_builds,
     read_upload,
+    store_upload,
 )
 from mapgen.build.models import (
     TASK_QUEUE,
@@ -329,6 +330,56 @@ def test_bad_upload_is_rejected_and_nothing_is_stored(tmp_path: Path, name: str)
             assert list(tmp_path.iterdir()) == []
 
     asyncio.run(go())
+
+
+PATH_MAP_NAMES = ["../../x", "/tmp/x", "a/b", "a\nb", "-x"]
+
+
+@pytest.mark.parametrize("map_name", PATH_MAP_NAMES)
+def test_map_name_that_is_not_a_plain_name_is_rejected_and_nothing_is_written(tmp_path: Path, map_name: str) -> None:
+    root = tmp_path / "work" / "artifacts"
+    root.mkdir(parents=True)
+    body = make_tar(
+        {
+            f"{map_name}.vmf": b"written outside\n",
+            f"{map_name}.txt": b"also outside\n",
+            "options.json": json.dumps({"map_name": map_name}).encode(),
+        }
+    )
+
+    async def go() -> None:
+        async with gateway(root, worker=False) as (http, _):
+            resp = await http.post("/builds", data=body, headers=AUTH)
+            assert resp.status == 400, await resp.text()
+
+    asyncio.run(go())
+    assert list(root.iterdir()) == []
+    assert sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*")) == ["work", "work/artifacts"]
+
+
+@pytest.mark.parametrize("name", ["../x.vmf", "../../x.txt", "/tmp/x.vmf", "sub/x.vmf", "..", "."])
+def test_store_upload_refuses_a_name_outside_the_build_folder(tmp_path: Path, name: str) -> None:
+    folder = tmp_path / "artifacts" / "build"
+    with pytest.raises(UploadError):
+        store_upload(folder, {f"{MAP}.vmf": b"v", name: b"x"})
+    assert sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*")) == []
+
+
+def test_valid_upload_writes_only_inside_its_build_folder(tmp_path: Path) -> None:
+    root = tmp_path / "artifacts"
+    root.mkdir()
+
+    async def go() -> str:
+        async with gateway(root, worker=False) as (http, _):
+            return await submit(http, make_tar(good_files()))
+
+    build_id = asyncio.run(go())
+    folder = (root / build_id).resolve()
+    written = sorted(tmp_path.rglob("*"))
+    assert written == sorted([root, root / build_id, *(root / build_id).iterdir()])
+    for path in (root / build_id).iterdir():
+        assert path.resolve().parent == folder
+    assert sorted(p.name for p in (root / build_id).iterdir()) == sorted([f"{MAP}.txt", f"{MAP}.vmf", "request.json"])
 
 
 def test_upload_size_is_bounded_at_fifty_megabytes(tmp_path: Path) -> None:
