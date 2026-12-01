@@ -78,12 +78,20 @@ class BuildOptions(pydantic.BaseModel):
 
     model_config = pydantic.ConfigDict(extra="forbid", strict=True)
 
-    map_name: str = pydantic.Field(pattern=MAP_NAME.pattern)
+    map_name: str
     rounds: int = pydantic.Field(default=3, ge=1, le=3)
     round_minutes: int = pydantic.Field(default=15, ge=5, le=30)
     bots_per_team: int = pydantic.Field(default=6, ge=1, le=16)
     timescale: int = pydantic.Field(default=4, ge=1, le=8)
     objective_check: bool = False
+
+    @pydantic.field_validator("map_name")
+    @classmethod
+    def _plain_map_name(cls, value: str) -> str:
+        # A full match: the name becomes file names in the build folder, so a path must never get through.
+        if not MAP_NAME.fullmatch(value):
+            raise ValueError(f"map_name must be 1 to 64 of a-z, 0-9 and _, got {value!r}")
+        return value
 
 
 class BaselineRequest(pydantic.BaseModel):
@@ -171,6 +179,21 @@ def read_upload(data: bytes) -> tuple[BuildOptions, dict[str, bytes]]:
     if set(members) != expected:
         raise UploadError(f"expected exactly {sorted(expected)} and {OPTIONS_FILE}, got {sorted(members)}")
     return options, members
+
+
+def store_upload(folder: Path, files: dict[str, bytes]) -> None:
+    """Create ``folder`` and write each file into it; raises ``UploadError`` before writing anything
+    when a name would land anywhere but directly inside ``folder``."""
+    resolved = folder.resolve()
+    targets: list[tuple[Path, bytes]] = []
+    for name, content in sorted(files.items()):
+        target = (resolved / name).resolve()
+        if target.parent != resolved or target.name != name:
+            raise UploadError(f"{name!r} is not a plain file name")
+        targets.append((target, content))
+    folder.mkdir(parents=True)
+    for target, content in targets:
+        target.write_bytes(content)
 
 
 def prune_builds(root: Path, now: datetime) -> list[str]:
@@ -268,9 +291,10 @@ async def _post_build(request: web.Request) -> web.Response:
 
     build_id = new_build_id()
     folder = request.app[_ROOT] / build_id
-    folder.mkdir(parents=True)
-    for name, content in sorted(files.items()):
-        (folder / name).write_bytes(content)
+    try:
+        store_upload(folder, files)
+    except UploadError as exc:
+        return _error(400, str(exc))
     return await _start(request, "BuildMap", folder, BuildInput(build_id=build_id, **options.model_dump()))
 
 
