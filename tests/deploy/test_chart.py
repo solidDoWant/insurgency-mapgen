@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -16,9 +17,35 @@ CLIENT_VOLUME = "client-windows"
 SERVER_VOLUME = "dedicated-server"
 
 
+CHART_DEPS = Path(__file__).resolve().parents[2] / "scripts" / "ci" / "chart-deps.sh"
+
+# A copy of the chart with the common library fetched into it, so the tests
+# never write into the source tree.
+_built: dict[str, Path] = {}
+
+
+@pytest.fixture(scope="module", autouse=True)
+def built_chart(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    if "chart" not in _built:
+        copy = tmp_path_factory.mktemp("chart") / "insurgency-mapgen"
+        shutil.copytree(CHART, copy, ignore=shutil.ignore_patterns("charts"))
+        subprocess.run([str(CHART_DEPS), str(copy)], check=True, capture_output=True, text=True)
+        _built["chart"] = copy
+    return _built["chart"]
+
+
+def helm_template(*extra: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["helm", "template", "insurgency-mapgen", str(_built["chart"]), *extra],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+
 def render(*extra: str) -> list[dict[str, Any]]:
     out = subprocess.run(
-        ["helm", "template", "insurgency-mapgen", str(CHART), "-f", str(CHART / "ci-values.yaml"), *extra],
+        ["helm", "template", "insurgency-mapgen", str(_built["chart"]), "-f", str(CHART / "ci-values.yaml"), *extra],
         check=True,
         capture_output=True,
         text=True,
@@ -102,20 +129,16 @@ def test_fixed_names_and_ports(docs: list[dict[str, Any]]) -> None:
 
 
 def test_the_chart_holds_no_steam_login_or_game_content() -> None:
+    # charts/ holds the fetched library, which is not ours and not in git.
     for path in CHART.rglob("*"):
-        if path.is_file():
+        if path.is_file() and "charts" not in path.relative_to(CHART).parts:
             text = path.read_text(encoding="utf-8").lower()
             assert "steam-home" not in text, path
             assert "steam_login" not in text, path
 
 
 def test_schema_rejects_a_value_outside_the_contract() -> None:
-    result = subprocess.run(
-        ["helm", "template", "insurgency-mapgen", str(CHART), "--set", "unexpected=1"],
-        check=False,
-        capture_output=True,
-        text=True,
-    )
+    result = helm_template("--set", "unexpected=1")
     assert result.returncode != 0
     assert "unexpected" in result.stderr
 
@@ -195,20 +218,112 @@ def test_keda_trigger_scales_on_workflow_and_activity_queues(docs: list[dict[str
 
 
 def test_the_token_audience_is_required() -> None:
-    result = subprocess.run(
-        [
-            "helm",
-            "template",
-            "insurgency-mapgen",
-            str(CHART),
-            "-f",
-            str(CHART / "ci-values.yaml"),
-            "--set",
-            "tbot.tokenAudience=",
-        ],
-        check=False,
-        capture_output=True,
-        text=True,
-    )
+    result = helm_template("-f", str(CHART / "ci-values.yaml"), "--set", "tbot.tokenAudience=")
     assert result.returncode != 0
     assert "tokenAudience" in result.stderr
+
+
+def labels_of(docs: list[dict[str, Any]], kind: str, name: str) -> dict[str, str]:
+    (found,) = [d for d in docs if d["kind"] == kind and d["metadata"]["name"] == name]
+    labels: dict[str, str] = found["metadata"]["labels"]
+    return labels
+
+
+def test_object_names_and_identity_labels_stay_what_the_cluster_refers_to(docs: list[dict[str, Any]]) -> None:
+    # The names, labels, volumes, mount paths and variables of the chart before
+    # it moved onto the common library; the cluster's release depends on them.
+    names = {(d["kind"], d["metadata"]["name"]) for d in docs}
+    assert names >= {
+        ("ServiceAccount", "insurgency-mapgen"),
+        ("Service", "insurgency-mapgen-gateway"),
+        ("Deployment", "insurgency-mapgen-gateway"),
+        ("Deployment", "insurgency-mapgen-worker"),
+        ("TriggerAuthentication", "insurgency-mapgen-worker"),
+        ("ScaledObject", "insurgency-mapgen-worker"),
+    }
+    identity = {"app.kubernetes.io/name": "insurgency-mapgen", "app.kubernetes.io/instance": "insurgency-mapgen"}
+    assert labels_of(docs, "ServiceAccount", "insurgency-mapgen").items() >= identity.items()
+    (service,) = [d for d in docs if d["kind"] == "Service"]
+    assert service["spec"]["selector"] == {**identity, "app.kubernetes.io/controller": "gateway"}
+    assert labels_of(docs, "Service", "insurgency-mapgen-gateway")["app.kubernetes.io/controller"] == "gateway"
+    for controller in ("gateway", "worker"):
+        selector = {**identity, "app.kubernetes.io/controller": controller}
+        found = deployment(docs, controller)
+        assert found["metadata"]["labels"].items() >= selector.items()
+        assert found["spec"]["selector"]["matchLabels"] == selector
+        assert found["spec"]["template"]["metadata"]["labels"].items() >= selector.items()
+
+
+EXPECTED_MOUNTS = {
+    "gateway": {
+        "volumes": {"artifacts", "gateway-token", "root-ca", "tbot-config", "tbot-token", "teleport-jwt"},
+        "tbot": {"/etc/ssl/certs/root-ca.pem", "/etc/tbot", "/var/run/secrets/tokens", "/var/run/teleport/jwt"},
+        "app": {"/artifacts", "/var/run/mapgen/token", "/var/run/teleport/jwt"},
+        "env": [
+            "TEMPORAL_ADDRESS",
+            "TEMPORAL_NAMESPACE",
+            "TEMPORAL_TASK_QUEUE",
+            "TEMPORAL_API_KEY",
+            "TEMPORAL_TLS",
+            "TEMPORAL_TLS_CA_CERT",
+            "MAPGEN_GATEWAY_PORT",
+            "MAPGEN_GATEWAY_TOKEN_FILE",
+        ],
+    },
+    "worker": {
+        "volumes": {"artifacts", "client-windows", "root-ca", "server", "tbot-config", "tbot-token", "teleport-jwt"},
+        "tbot": {"/etc/ssl/certs/root-ca.pem", "/etc/tbot", "/var/run/secrets/tokens", "/var/run/teleport/jwt"},
+        "app": {"/artifacts", "/game/client", "/game/server", "/var/run/teleport/jwt"},
+        "env": [
+            "TEMPORAL_ADDRESS",
+            "TEMPORAL_NAMESPACE",
+            "TEMPORAL_TASK_QUEUE",
+            "TEMPORAL_API_KEY",
+            "TEMPORAL_TLS",
+            "TEMPORAL_TLS_CA_CERT",
+        ],
+    },
+}
+
+
+@pytest.mark.parametrize("controller", ["gateway", "worker"])
+def test_volumes_mount_paths_and_variables_stay_what_the_image_reads(
+    docs: list[dict[str, Any]], controller: str
+) -> None:
+    expected = EXPECTED_MOUNTS[controller]
+    spec = pod(docs, controller)
+    assert {v["name"] for v in spec["volumes"]} == expected["volumes"]
+    (app,) = [c for c in spec["containers"] if c["name"] == controller]
+    assert {m["mountPath"] for m in app["volumeMounts"]} == expected["app"]
+    assert [e["name"] for e in app["env"]] == expected["env"]
+    assert {m["mountPath"] for m in tbot(docs, controller)["volumeMounts"]} == expected["tbot"]
+    claims = {v["persistentVolumeClaim"]["claimName"] for v in spec["volumes"] if "persistentVolumeClaim" in v}
+    assert "build-artifacts" in claims
+
+
+def test_gateway_route_attaches_to_the_internal_gateway_with_the_release_hostname() -> None:
+    docs = render(
+        "--api-versions",
+        "gateway.networking.k8s.io/v1/HTTPRoute",
+        "--set",
+        "route.gateway.hostnames[0]=mapgen.example.test",
+    )
+    (route,) = [d for d in docs if d["kind"] == "HTTPRoute"]
+    assert route["apiVersion"] == "gateway.networking.k8s.io/v1"
+    assert route["spec"]["hostnames"] == ["mapgen.example.test"]
+    (parent,) = route["spec"]["parentRefs"]
+    assert (parent["name"], parent["namespace"]) == ("internal-gateway", "networking")
+    (rule,) = route["spec"]["rules"]
+    (backend,) = rule["backendRefs"]
+    assert (backend["kind"], backend["name"], backend["port"]) == ("Service", "insurgency-mapgen-gateway", 8080)
+
+
+def test_pod_monitor_scrapes_the_metrics_port_of_both_controllers(docs: list[dict[str, Any]]) -> None:
+    (monitor,) = [d for d in docs if d["kind"] == "PodMonitor"]
+    assert monitor["spec"]["podMetricsEndpoints"] == [{"port": "metrics"}]
+    selector = monitor["spec"]["selector"]["matchLabels"]
+    for controller in ("gateway", "worker"):
+        pod_labels = deployment(docs, controller)["spec"]["template"]["metadata"]["labels"]
+        assert selector.items() <= pod_labels.items()
+        (app,) = [c for c in pod(docs, controller)["containers"] if c["name"] == controller]
+        assert {"name": "metrics", "containerPort": 9090} in app["ports"]

@@ -1,0 +1,11 @@
+{{- /*
+Builds the bjw-s common values from this chart's own values, lets any common
+values the release sets (route hostnames and parentRefs) override them, and
+renders the objects through the common library.
+*/ -}}
+{{- $generated := include "mapgen.commonValues" . | fromYaml -}}
+{{- if hasKey $generated "Error" -}}
+  {{- fail (printf "mapgen.commonValues: %s" $generated.Error) -}}
+{{- end -}}
+{{- $_ := set . "Values" (mustMergeOverwrite $generated (deepCopy .Values)) -}}
+{{- include "bjw-s.common.loader.all" . -}}
