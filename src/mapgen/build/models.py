@@ -1,0 +1,121 @@
+"""Versioned inputs and outputs of the BuildMap workflow and its activities.
+
+Every dataclass carries a ``schema_version``. Bump it when a field changes
+meaning, so a worker and a client on different versions notice.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Literal
+
+SCHEMA_VERSION = 1
+TASK_QUEUE = "mapgen-build"
+ARTIFACTS_ROOT = "/artifacts"
+
+BuildState = Literal["queued", "running", "succeeded", "failed"]
+FailureKind = Literal[
+    "compile_error",
+    "leak",
+    "nav_failed",
+    "map_load_failed",
+    "bot_round_failed",
+    "infrastructure",
+]
+
+
+def build_dir(build_id: str, root: str = ARTIFACTS_ROOT) -> str:
+    """The build's folder on the artifacts volume."""
+    return f"{root}/{build_id}"
+
+
+@dataclass
+class BuildInput:
+    """What the gateway hands to BuildMap. The VMF and map script are already in the build folder."""
+
+    build_id: str  # "build-<ULID>", also the workflow id
+    map_name: str  # full map name, e.g. "mg_first_coop"
+    rounds: int = 1  # 1-3
+    round_minutes: int = 15  # 5-30
+    bots_per_team: int = 6
+    schema_version: int = SCHEMA_VERSION
+
+
+@dataclass
+class CompileInput:
+    build_id: str
+    map_name: str
+    schema_version: int = SCHEMA_VERSION
+
+
+@dataclass
+class CompileResult:
+    """``status`` is a map result; infrastructure trouble raises instead."""
+
+    status: Literal["ok", "compile_error", "leak"]
+    compile_seconds: float = 0.0
+    errors: list[str] = field(default_factory=list)
+    files: list[str] = field(default_factory=list)  # names in the build folder
+    schema_version: int = SCHEMA_VERSION
+
+
+@dataclass
+class PlaytestInput:
+    build_id: str
+    map_name: str
+    rounds: int
+    round_minutes: int
+    bots_per_team: int
+    schema_version: int = SCHEMA_VERSION
+
+
+@dataclass
+class RoundResult:
+    minutes: float
+    end_reason: str
+    kills: int
+    stuck_events: int
+    bots: int
+
+
+@dataclass
+class PlaytestResult:
+    """``map_load_crashed`` means the server crashed loading the map.
+
+    The workflow retries it once on a fresh clone.
+    """
+
+    status: Literal["ok", "nav_failed", "map_load_crashed", "bot_round_failed"]
+    nav_area_count: int | None = None
+    rounds: list[RoundResult] = field(default_factory=list)
+    patch_version: str | None = None
+    files: list[str] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
+    schema_version: int = SCHEMA_VERSION
+
+
+@dataclass
+class BuildSummary:
+    """The contents of ``summary.json``; documented in docs/user/build-summary.md."""
+
+    build_id: str
+    map_name: str
+    state: BuildState
+    failure: FailureKind | None = None
+    errors: list[str] = field(default_factory=list)
+    compile_seconds: float | None = None
+    nav_area_count: int | None = None
+    rounds_requested: int = 0
+    rounds: list[RoundResult] = field(default_factory=list)
+    stages_reached: None = None
+    patch_version: str | None = None
+    files: list[str] = field(default_factory=list)
+    schema_version: int = SCHEMA_VERSION
+
+
+@dataclass
+class SummaryInput:
+    """What the last activity writes to ``summary.json``."""
+
+    summary: BuildSummary
+    schema_version: int = SCHEMA_VERSION

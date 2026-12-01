@@ -14,6 +14,7 @@ dependencies = [
     "pydantic>=2.14.4",
     "ruamel-yaml>=0.19.1",
     "srctools>=2.6",
+    "temporalio>=1.37.0",
     "trimesh>=5.2.2",
 ]
 
