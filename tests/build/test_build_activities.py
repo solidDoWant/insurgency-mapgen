@@ -8,6 +8,7 @@ points the activities read.
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import stat
 import sys
@@ -177,12 +178,16 @@ def test_compile_tool_that_cannot_start_raises_a_retryable_error(tmp_path: Path)
 # --- the round on srcds_linux ----------------------------------------------
 
 SERVER = """
-    import sys, json, pathlib
+    import sys, json, pathlib, select, time
     plan = json.loads(pathlib.Path("plan.json").read_text())
     for line in plan["before"]:
         print(line, flush=True)
     if plan.get("exit_before_ready") is not None:
         sys.exit(plan["exit_before_ready"])
+    # A command written before the ready line is a fault the test sees in early.txt.
+    time.sleep(0.3)
+    if select.select([sys.stdin], [], [], 0)[0]:
+        pathlib.Path("early.txt").write_text("x")
     print("Setting breakpad minidump AppID = 222880", flush=True)
     got = pathlib.Path("stdin.txt")
     for command in sys.stdin:
@@ -200,8 +205,6 @@ SERVER = """
 
 
 def server_setup(tmp_path: Path, plan: dict[str, Any]) -> tuple[BuildActivities, Path]:
-    import json
-
     root = tmp_path / "server"
     write_tool(root / "srcds_linux", SERVER)
     (root / "plan.json").write_text(json.dumps({"before": [], **plan}))
@@ -234,6 +237,7 @@ def test_recipe_is_sent_once_after_setting_breakpad_and_the_round_is_logged(tmp_
     result = play(acts, folder, request())
     sent = (tmp_path / "server" / "stdin.txt").read_text().splitlines()
     assert sent == [*RECIPE, "log off", "quit"]
+    assert not (tmp_path / "server" / "early.txt").exists()
     assert result.status == "ok"
     assert len(result.rounds) == 1
     r = result.rounds[0]
@@ -325,7 +329,7 @@ def test_clone_is_cleaned_of_an_earlier_attempt_and_gets_the_bsp(tmp_path: Path)
     bsp.write_bytes(b"VBSP")
     pt.prepare_clone(tmp_path, MAP, bsp)
     assert sorted(p.name for p in maps.iterdir()) == sorted([f"{MAP}.bsp", "ministry_coop.nav"])
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="not a generated map name"):
         pt.prepare_clone(tmp_path, "ministry_coop", bsp)
 
 
@@ -367,11 +371,11 @@ def test_collect_copies_only_build_artifacts_into_the_build_folder(tmp_path: Pat
     assert pt.collect(src, folder, f"{MAP}.nav", MAP) == f"{MAP}.nav"
     assert (folder / f"{MAP}.nav").read_bytes() == b"nav"
     for bad in ("ministry_coop.nav", "insurgency_misc_dir.vpk", "../server.log", "gameinfo.txt"):
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="not a build artifact"):
             pt.collect(src, folder, bad, MAP)
     link = tmp_path / "link.nav"
     link.symlink_to(src)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="not a regular file"):
         pt.collect(link, folder, f"{MAP}.nav", MAP)
     assert sorted(p.name for p in folder.iterdir()) == [f"{MAP}.nav"]
 

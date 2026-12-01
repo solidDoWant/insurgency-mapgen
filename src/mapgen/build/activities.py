@@ -251,7 +251,15 @@ class BuildActivities:
         try:
             async with heartbeating():
                 with log_path.open("w", encoding="utf-8") as log:
-                    await self._rounds(request, server, server.stdin, server.stdout, log, log_lines, result)
+                    await self._rounds(
+                        request=request,
+                        server=server,
+                        stdin=server.stdin,
+                        stdout=server.stdout,
+                        log=log,
+                        log_lines=log_lines,
+                        result=result,
+                    )
         finally:
             await _stop(server)
         result.files.append("server.log")
@@ -263,6 +271,7 @@ class BuildActivities:
 
     async def _rounds(
         self,
+        *,
         request: PlaytestInput,
         server: asyncio.subprocess.Process,
         stdin: asyncio.StreamWriter,
@@ -325,6 +334,8 @@ class BuildActivities:
             raise infrastructure(f"the Linux server exited mid-round (status {server.returncode})") from exc
         # `log off` closes and flushes the server's own log file too.
         await send(["log off", "quit"])
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(server.wait(), STOP_SECONDS)
 
     @activity.defn(name="write_summary")
     async def write_summary(self, request: SummaryInput) -> None:

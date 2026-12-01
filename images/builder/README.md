@@ -12,6 +12,8 @@ make -C images/builder image
 
 The tag is `sha-` and the first 12 hex digits of the commit, for example `builder:sha-0123456789ab`. CI rebuilds and pushes it when `src/**`, `pyproject.toml`, `uv.lock` or this directory change.
 
-The worker is the default command (`python -m mapgen.build.worker`). The gateway pod runs `python -m mapgen.build.gateway`.
+The image runs `python -m mapgen.build.worker`. Its argument selects the process: `worker` (the default) or `gateway`. The chart passes the argument.
+
+It also holds the 32-bit runtime for the Linux dedicated server (`srcds_linux`). The worker uses that server for the bot rounds. It uses the x64 server under Wine only to generate the nav.
 
 Private registry only (Harbor), like every image in this repository.

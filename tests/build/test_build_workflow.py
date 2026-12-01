@@ -10,6 +10,7 @@ import json
 import os
 import uuid
 from collections.abc import Callable
+from dataclasses import asdict
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -22,6 +23,7 @@ from temporalio.exceptions import ApplicationError
 from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Worker
 
+from mapgen.build.activities import BuildActivities
 from mapgen.build.models import (
     TASK_QUEUE,
     BuildInput,
@@ -236,8 +238,6 @@ def test_summary_json_is_versioned_and_byte_identical(tmp_path: Path) -> None:
 
 
 def map_result_error(result: CompileResult | PlaytestResult) -> ApplicationError:
-    from dataclasses import asdict
-
     return ApplicationError("map result", asdict(result), type=result.status, non_retryable=True)
 
 
@@ -278,7 +278,5 @@ def test_build_runs_the_compile_and_playtest_activities_then_writes_the_summary(
         if e.event_type == EventType.EVENT_TYPE_ACTIVITY_TASK_SCHEDULED
     ]
     assert names == ["compile", "playtest", "write_summary"]
-    from mapgen.build.activities import BuildActivities
-
     registered = sorted(activity._Definition.must_from_callable(a).name or "" for a in BuildActivities().activities())
     assert registered == ["compile", "playtest", "write_summary"]

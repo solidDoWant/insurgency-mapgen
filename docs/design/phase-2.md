@@ -115,7 +115,7 @@ The operator's answers to the Phase 2 design review (#124), on the owner's behal
 
 **Build service**
 
-12. **Bot round recipe (M15).** On the x64 server: `mp_coop_ai_teammates 1`, `mp_coop_ai_teammate_count 0`, `ins_bot_add 6` (Security) and `ins_bot_add_t2 6` (Insurgents), then `mp_waitingforplayers_cancel 1` and `mp_restartround 1`, repeated until the log shows the round running. Bots are counted from "entered the game" lines. The operator confirms this recipe on the x64 server before the service issues start.
+12. **Bot round recipe (M15).** Replaced by decision 36. On the x64 server: `mp_coop_ai_teammates 1`, `mp_coop_ai_teammate_count 0`, `ins_bot_add 6` (Security) and `ins_bot_add_t2 6` (Insurgents), then `mp_waitingforplayers_cancel 1` and `mp_restartround 1`, repeated until the log shows the round running. Bots are counted from "entered the game" lines. The operator confirms this recipe on the x64 server before the service issues start.
 13. **Stages reached (C1).** Not measurable in Phase 2: the stock server logs no captures, and SourceMod is buggy on the x64 server. The summary reports `stages_reached: null`. Scenario 18 requires only a played round with kills; stage progression is the operator's check in scenario 24. Capture telemetry comes with the Phase 3 bot farm.
 14. **A round counts (M11)** when it reaches its length or ends with `Round_Win` after at least 5 minutes. The summary records the end reason.
 15. **No nav fix-up in Phase 2 (H8).** Box layouts with ramps and no drops must pass as `nav_generate` makes them. If `first` fails scenario 19, the phase pauses for a design change from the operator; agents don't add a fix-up step.
@@ -139,6 +139,15 @@ The operator's answers to the Phase 2 design review (#124), on the owner's behal
 27. **Ids, layout and retention (N8).** The build id is the Temporal workflow id, `build-<ULID>`. Artifacts go in `/artifacts/<build id>/` on `build-artifacts`. The gateway deletes builds older than 14 days.
 28. **Gateway access (N6, D7).** URL `https://mapgen-build.<cluster domain>`, given to the VM as `MAPGEN_BUILD_URL`, with the token in `MAPGEN_BUILD_TOKEN`. `GET /healthz` needs no token and returns 200 when the gateway can reach Temporal.
 29. **Tests (N7, N9, N10).** CI tests the workflow with the Temporal Python SDK's time-skipping test environment. Its server binary is pinned and baked into the CI image, so tests download nothing. Workflow and activity inputs and outputs are versioned dataclasses; the agents settle the wording findings.
+
+**Build service runtime (third answer)**
+
+36. **The bot round runs on the Linux server (replaces decision 12).** This is the owner's decision in #49 (comment 7299595280).
+    - The x64 server under Wine only generates the nav. It runs only in GUI mode on Xvfb with a 24-bit screen (`Xvfb :99 -screen 0 1024x768x24`, `DISPLAY=:99`). An 8-bit screen or no display crashes it in `CTextConsoleWin32::GetLine`. Its log file is buffered, and `log off` flushes it.
+    - The round runs on the 32-bit Linux server (`srcds_linux` from the same dedicated-server clone, on the pod's ext4 volume). It loads the nav that the x64 server wrote. Its stdin is the console, so no RCON is needed. When the console prints `Setting breakpad`, the worker sends this recipe once (the same as `tests/botlogs/README.md`): `log on`, `sv_logecho 1`, `mp_checkpoint_counterattack_disable 1`, `ins_bot_count_checkpoint 4`, `mp_coop_ai_teammates 1`, `mp_coop_ai_teammate_count 0`, `ins_bot_add_t2 6`, `mp_waitingforplayers_cancel 1`, `mp_restartround 1`.
+    - Bot counts in the summary come from `entered the game` and `joined team` lines.
+    - The builder image has the 32-bit runtime of the Linux server, as the spike server pod has.
+    - Not tested yet: whether the Linux server loads a nav generated at view distance 6000. The first real build tests that. If it fails, the phase pauses for the operator.
 
 **How the build service ships (D1–D9)**
 
