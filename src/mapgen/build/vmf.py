@@ -1,0 +1,196 @@
+"""Writes a spec's layout as a VMF with srctools.
+
+Every brush sits in the visgroup named after the spec ID that produced it. The ID map lists
+each solid's spec ID and each element's bounding box, so a coordinate in the compiled map
+traces back to its spec element.
+"""
+
+import json
+import re
+from dataclasses import dataclass
+from itertools import product
+
+from srctools import Vec
+from srctools.vmf import VMF, Side, Solid, UVAxis
+
+from mapgen.build.layout import HULL_ID, HULL_KIND, SKY_KIND, Layout, Point, Wedge, make_layout
+from mapgen.spec.model import Spec
+
+FLOOR_TEXTURE = "dev/dev_measuregeneric01"
+WALL_TEXTURE = "dev/dev_measurewall01"
+HIDDEN_TEXTURE = "tools/toolsnodraw"
+SKY_TEXTURE = "tools/toolsskybox"
+IDS_SCHEMA_VERSION = 1
+Face = list[tuple[float, float, float]]
+
+
+@dataclass(frozen=True)
+class BuiltMap:
+    """The files `mapgen build` writes for a spec."""
+
+    name: str
+    vmf: str
+    ids: str
+
+
+def _sub(a: tuple[float, ...], b: tuple[float, ...]) -> tuple[float, float, float]:
+    return (a[0] - b[0], a[1] - b[1], a[2] - b[2])
+
+
+def _cross(a: tuple[float, ...], b: tuple[float, ...]) -> tuple[float, float, float]:
+    return (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
+
+
+def _outward(face: Face, center: tuple[float, ...]) -> tuple[Face, tuple[float, float, float]]:
+    """The face wound so its plane normal points away from the brush's center."""
+    normal = _cross(_sub(face[1], face[0]), _sub(face[2], face[0]))
+    if sum(n * (face[0][i] - center[i]) for i, n in enumerate(normal)) < 0:
+        face = face[::-1]
+        normal = (-normal[0], -normal[1], -normal[2])
+    return face, normal
+
+
+def _box_faces(lo: Point, hi: Point) -> list[Face]:
+    corners = {
+        key: tuple(float((hi if bit else lo)[axis]) for axis, bit in enumerate(key))
+        for key in product((0, 1), repeat=3)
+    }
+    faces: list[Face] = []
+    for axis in range(3):
+        u, v = [i for i in range(3) if i != axis]
+        for bit in (0, 1):
+            ring = [(0, 0), (1, 0), (1, 1), (0, 1)]
+            keys = []
+            for a, b in ring:
+                key = [0, 0, 0]
+                key[axis], key[u], key[v] = bit, a, b
+                keys.append(tuple(key))
+            faces.append([corners[key] for key in keys])  # type: ignore[misc]
+    return faces
+
+
+def _wedge_faces(wedge: Wedge) -> list[Face]:
+    n, a = wedge.axis, 1 - wedge.axis
+    near = wedge.hi[n] if wedge.high_side > 0 else wedge.lo[n]
+    far = wedge.lo[n] if wedge.high_side > 0 else wedge.hi[n]
+
+    def point(along: int, side: int, z: int) -> tuple[float, float, float]:
+        coords = [0.0, 0.0, float(z)]
+        coords[n], coords[a] = float(side), float(along)
+        return (coords[0], coords[1], coords[2])
+
+    ends = (wedge.lo[a], wedge.hi[a])
+    low, high = wedge.lo[2], wedge.hi[2]
+    return [
+        [point(ends[0], far, low), point(ends[1], far, low), point(ends[1], near, low), point(ends[0], near, low)],
+        [point(ends[0], near, low), point(ends[1], near, low), point(ends[1], near, high), point(ends[0], near, high)],
+        [point(ends[0], far, low), point(ends[1], far, low), point(ends[1], near, high), point(ends[0], near, high)],
+        [point(ends[0], far, low), point(ends[0], near, low), point(ends[0], near, high)],
+        [point(ends[1], far, low), point(ends[1], near, low), point(ends[1], near, high)],
+    ]
+
+
+def _axes(normal: tuple[float, float, float]) -> tuple[UVAxis, UVAxis]:
+    """Texture axes aligned to the world, from the face's dominant axis."""
+    dominant = max(range(3), key=lambda i: abs(normal[i]))
+    if dominant == 2:
+        return UVAxis(1, 0, 0), UVAxis(0, -1, 0)
+    if dominant == 0:
+        return UVAxis(0, 1, 0), UVAxis(0, 0, -1)
+    return UVAxis(1, 0, 0), UVAxis(0, 0, -1)
+
+
+class _Air:
+    """Which points are open space a player can see, to pick visible or hidden textures."""
+
+    def __init__(self, layout: Layout) -> None:
+        self.boxes = [(area.min, area.box.max) for area in layout.areas]
+        self.boxes += [(hole.lo, hole.hi) for hole in layout.holes]
+        self.solids = [(s.lo, s.hi) for s in layout.slabs if s.kind == "solid" and s.spec_id != HULL_ID]
+
+    def __contains__(self, point: tuple[float, float, float]) -> bool:
+        def inside(box: tuple[Point, Point]) -> bool:
+            return all(box[0][i] <= point[i] < box[1][i] for i in range(3))
+
+        return any(inside(box) for box in self.boxes) and not any(inside(box) for box in self.solids)
+
+
+def _texture(kind: str, face: Face, normal: tuple[float, float, float], air: _Air) -> str:
+    if kind == SKY_KIND:
+        return SKY_TEXTURE
+    if kind == HULL_KIND:
+        return HIDDEN_TEXTURE
+    size = sum(abs(x) for x in normal) or 1.0
+    center = tuple(sum(p[i] for p in face) / len(face) for i in range(3))
+    probe = (center[0] + 0.5 * normal[0] / size, center[1] + 0.5 * normal[1] / size, center[2] + 0.5 * normal[2] / size)
+    if probe not in air:
+        return HIDDEN_TEXTURE
+    return FLOOR_TEXTURE if normal[2] > 0 else WALL_TEXTURE
+
+
+def _solid(vmf: VMF, faces: list[Face], kind: str, air: _Air) -> Solid:
+    points = [p for face in faces for p in face]
+    center = tuple(sum(p[i] for p in points) / len(points) for i in range(3))
+    solid = Solid(vmf)
+    for face in faces:
+        wound, normal = _outward(face, center)
+        u, v = _axes(normal)
+        side = Side(vmf, [Vec(*p) for p in wound[:3]], mat=_texture(kind, wound, normal, air), uaxis=u, vaxis=v)
+        solid.sides.append(side)
+    return solid
+
+
+def _bounds(lo: Point, hi: Point) -> dict[str, list[int]]:
+    return {"max": list(hi), "min": list(lo)}
+
+
+def _element_boxes(spec: Spec, layout: Layout) -> dict[str, dict[str, list[int]]]:
+    boxes = {area.id: _bounds(area.min, area.box.max) for area in layout.areas}
+    boxes.update({hole.opening_id: _bounds(hole.lo, hole.hi) for hole in layout.holes})
+    boxes.update({wedge.spec_id: _bounds(wedge.lo, wedge.hi) for wedge in layout.wedges})
+    boxes.update({cover.id: _bounds(cover.min, cover.box.max) for cover in spec.cover})
+    boxes[HULL_ID] = _bounds(*layout.hull)
+    return boxes
+
+
+_WORLD_SOLID = re.compile(
+    r'(?m)^\tsolid\n\t\{\n\t\t"id" "(\d+)"\n(?:.*\n)*?\t\teditor\n\t\t\{\n\t\t\t"color" "[^"]*"\n'
+)
+
+
+def _add_visgroups(text: str, groups: dict[int, int]) -> str:
+    """Writes each world brush's visgroup, which srctools leaves out of world brushes."""
+
+    def add(match: re.Match[str]) -> str:
+        return f'{match.group(0)}\t\t\t"visgroupid" "{groups[int(match.group(1))]}"\n'
+
+    return _WORLD_SOLID.sub(add, text)
+
+
+def build_map(spec: Spec) -> BuiltMap:
+    """The VMF text and the spec-ID map for a spec that passed the linter."""
+    layout = make_layout(spec)
+    air = _Air(layout)
+    vmf = VMF()
+    vmf.spawn["skyname"] = "sky_day01_01"
+    elements = _element_boxes(spec, layout)
+    groups = {spec_id: vmf.create_visgroup(spec_id).id for spec_id in sorted(elements)}
+    solids: list[tuple[int, str]] = []
+    for slab in layout.slabs:
+        solid = _solid(vmf, _box_faces(slab.lo, slab.hi), slab.kind, air)
+        vmf.add_brush(solid)
+        solids.append((solid.id, slab.spec_id))
+    for wedge in layout.wedges:
+        solid = _solid(vmf, _wedge_faces(wedge), "solid", air)
+        vmf.add_brush(solid)
+        solids.append((solid.id, wedge.spec_id))
+    document = {
+        "elements": elements,
+        "map": f"mg_{spec.map.name}_coop",
+        "schema_version": IDS_SCHEMA_VERSION,
+        "solids": [{"id": ident, "spec_id": spec_id} for ident, spec_id in sorted(solids)],
+    }
+    text = vmf.export(inc_version=False)
+    assert text is not None
+    text = _add_visgroups(text, {ident: groups[spec_id] for ident, spec_id in solids})
+    return BuiltMap(f"mg_{spec.map.name}_coop", text, json.dumps(document, indent=2, sort_keys=True) + "\n")

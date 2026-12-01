@@ -34,3 +34,16 @@ Spawn points sit on a 48-unit grid. The grid starts 24 units in from the zone's 
 | Spawns | `too-few-spawn-points`, `spawn-zone-too-small` |
 
 `cover-blocks-path` means that a cover box overlaps a ramp or the 64-unit approach on either side of an opening.
+
+## Build a spec
+
+```
+mapgen build <spec.yaml> --out DIR
+```
+
+The command runs the linter first. It stops with exit status 1 when there is any finding. Otherwise it writes two files into `DIR`:
+
+- `mg_<name>_coop.vmf`: the geometry. The same spec gives the same bytes.
+- `mg_<name>_coop.ids.json`: the spec-ID map. It lists the spec ID of each VMF solid, and the bounding box of each spec element.
+
+Every brush is in the VMF visgroup that has the spec ID of the element that made it. Walls cut by an opening, above and below the gap, belong to the opening. A wall that two areas share is written once, under the area whose ID sorts first. The hull around the map belongs to the ID `map`. The code is in `src/mapgen/build/`: `layout.py` makes the pieces and `vmf.py` writes them with srctools. srctools does not write visgroups on world brushes, so `vmf.py` adds those lines to its output.

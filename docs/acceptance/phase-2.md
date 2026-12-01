@@ -24,11 +24,11 @@ Each automated scenario lists its tests on its `Tests:` line, as pytest node IDs
 6. `mapgen build` writes a VMF and a map script for `first.yaml`, and a second run gives byte-identical files.
    Tests:
 7. Every brush in the VMF is in the visgroup of the spec ID that produced it, and every entity has a `mapgen_id` key; a test maps each spec element to its brushes and entities.
-   Tests:
+   Tests: `tests/build/test_vmf.py::test_every_brush_is_in_the_visgroup_of_the_spec_id_that_made_it`, `tests/build/test_vmf.py::test_ids_file_maps_every_solid_to_its_spec_id`
 8. The VMF is sealed by construction: a flood fill from every entity in the VMF never reaches outside the hull (no compile needed).
-   Tests:
+   Tests: `tests/build/test_vmf.py::test_every_area_is_sealed_inside_the_hull`
 9. Openings appear as gaps of the spec's size in the shared wall, ramps join the two floor heights, and cover boxes are solid brushes, checked on the VMF's brush planes.
-   Tests:
+   Tests: `tests/build/test_vmf.py::test_openings_are_gaps_of_the_spec_size_in_the_shared_wall`, `tests/build/test_vmf.py::test_ramp_rises_from_the_lower_floor_to_the_higher_floor_through_the_opening`, `tests/build/test_vmf.py::test_cover_is_a_solid_box`
 10. Each stage has spawn zones for both teams named and numbered as the map script expects, with spawn points on the grid and at least 8 units from every surface.
     Tests:
 11. The map script the writer produces reads back through the Phase 1 map-script reader to the spec's stages, control points, spawn zones and caches.

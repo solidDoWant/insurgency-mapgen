@@ -13,6 +13,7 @@ dependencies = [
     "pillow>=13.0.0",
     "pydantic>=2.14.4",
     "ruamel-yaml>=0.19.1",
+    "scipy>=1.18.1",
     "srctools>=2.6",
     "trimesh>=5.2.2",
 ]
@@ -25,6 +26,7 @@ dev = [
     "hypothesis>=6.120",
     "mypy>=1.15",
     "pytest>=8.3",
+    "scipy-stubs>=1.18.1.1",
     "types-networkx>=3.6.1.20261126",
 ]
 
