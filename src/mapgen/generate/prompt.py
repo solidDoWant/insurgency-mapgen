@@ -56,10 +56,17 @@ def spec_schema() -> str:
     return json.dumps(Spec.model_json_schema(), sort_keys=True, indent=2)
 
 
-def director_prompt(brief: str, ranges: Mapping[str, object] | None = None) -> str:
-    """The Director's prompt for a brief (its YAML text)."""
+def director_prompt(
+    brief: str,
+    ranges: Mapping[str, object] | None = None,
+    findings: Sequence[Mapping[str, object]] = (),
+) -> str:
+    """The Director's prompt for a brief (its YAML text).
+
+    With `findings` (`{code, ids, message}`), the prompt asks for a new plan because the last one's
+    spec kept failing on them."""
     return _ENVIRONMENT.get_template(TEMPLATES["director"]).render(
-        brief=brief, ranges=committed() if ranges is None else ranges
+        brief=brief, findings=findings, ranges=committed() if ranges is None else ranges
     )
 
 

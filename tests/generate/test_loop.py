@@ -54,6 +54,17 @@ DIRECTOR = fenced(PLAN)
 BUILDER = fenced(FIRST.read_text(encoding="utf-8"))
 
 
+def plaza_height(height: int) -> str:
+    """The example spec with the plaza's height changed: a Builder that did touch what a plaza finding names."""
+    spec = FIRST.read_text(encoding="utf-8")
+    old = "{id: plaza, kind: yard, min: [800, 0, 0], size: [512, 512, 256]}"
+    assert old in spec
+    return fenced(spec.replace(old, old.replace("256", str(height))))
+
+
+CHANGED_PLAZA = plaza_height(272)
+
+
 def brief() -> Brief:
     return parse_brief(BRIEF)
 
@@ -141,7 +152,7 @@ def test_a_run_writes_the_brief_prompts_responses_specs_summaries_findings_and_r
 
 
 def test_a_clean_revision_stops_the_loop_with_passed(tmp_path: Path) -> None:
-    result, llm = run(tmp_path, [DIRECTOR, BUILDER, BUILDER], [COMPILE_ERROR, PASS])
+    result, llm = run(tmp_path, [DIRECTOR, BUILDER, CHANGED_PLAZA], [COMPILE_ERROR, PASS])
     assert (result.outcome, result.revisions) == ("passed", 2)
     assert llm.answers == []
     findings = json.loads((result.folder / "r01.findings.json").read_text())
@@ -152,7 +163,7 @@ def test_a_clean_revision_stops_the_loop_with_passed(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("limit", [1, 2, 3])
 def test_the_loop_fails_after_max_revisions_builder_outputs(tmp_path: Path, limit: int) -> None:
-    answers = [DIRECTOR] + [BUILDER] * (limit + 1)
+    answers = [DIRECTOR] + [plaza_height(256 + 16 * k) for k in range(limit + 1)]
     result, llm = run(tmp_path, answers, [COMPILE_ERROR] * (limit + 1), max_revisions=limit)
     assert (result.outcome, result.revisions) == ("failed", limit)
     assert len(llm.prompts) == 1 + limit
@@ -160,7 +171,7 @@ def test_the_loop_fails_after_max_revisions_builder_outputs(tmp_path: Path, limi
 
 
 def test_the_default_is_three_revisions(tmp_path: Path) -> None:
-    result, _ = run(tmp_path, [DIRECTOR] + [BUILDER] * 4, [COMPILE_ERROR] * 4)
+    result, _ = run(tmp_path, [DIRECTOR] + [plaza_height(256 + 16 * k) for k in range(4)], [COMPILE_ERROR] * 4)
     assert (result.outcome, result.revisions) == ("failed", 3)
 
 
@@ -183,7 +194,7 @@ def test_an_answer_without_one_valid_yaml_spec_is_a_blocking_unparseable_revisio
 
 
 def test_findings_on_a_revision_reach_the_next_builder_prompt(tmp_path: Path) -> None:
-    _, llm = run(tmp_path, [DIRECTOR, BUILDER, BUILDER], [COMPILE_ERROR, PASS])
+    _, llm = run(tmp_path, [DIRECTOR, BUILDER, CHANGED_PLAZA], [COMPILE_ERROR, PASS])
     assert "`compile_error` [plaza]" in llm.prompts[2]
 
 
@@ -238,7 +249,7 @@ def test_tokens_are_null_when_claude_reports_none(tmp_path: Path) -> None:
 
 
 def test_replaying_a_transcript_gives_byte_identical_records(tmp_path: Path) -> None:
-    first, _ = run(tmp_path / "a", [DIRECTOR, BUILDER, BUILDER], [COMPILE_ERROR, PASS])
+    first, _ = run(tmp_path / "a", [DIRECTOR, BUILDER, BUILDER, DIRECTOR, BUILDER], [COMPILE_ERROR, PASS])
     transcript = Transcript.from_json(json.loads((first.folder / "transcript.json").read_text()))
     again = generate(
         brief(), RecordedLLM(transcript.calls), RecordedBuilds(transcript.builds), tmp_path / "b", clock=clock
@@ -284,3 +295,58 @@ def test_a_brief_with_an_unsafe_name_never_becomes_a_path(tmp_path: Path) -> Non
         generate(unsafe, ScriptedLLM([]), RecordedBuilds([]), tmp_path / "out")
     assert not (tmp_path / "x").exists()
     assert not (tmp_path / "out").exists()
+
+
+def test_blocking_findings_with_their_ids_and_the_change_log_and_previous_spec_reach_the_next_builder_prompt(
+    tmp_path: Path,
+) -> None:
+    _, llm = run(tmp_path, [DIRECTOR, BUILDER, CHANGED_PLAZA], [COMPILE_ERROR, PASS])
+    first, second = llm.prompts[1], llm.prompts[2]
+    assert "Findings on the previous spec" not in first
+    assert "`compile_error` [plaza]" in second
+    assert "## Changes the solvers made" in second
+    assert "mg_first_coop" in second.split("## The spec schema")[0]
+
+
+def test_an_unchanged_revision_skips_its_build_and_asks_the_director_then_the_builder(tmp_path: Path) -> None:
+    result, llm = run(tmp_path, [DIRECTOR, BUILDER, BUILDER, DIRECTOR, BUILDER], [COMPILE_ERROR, PASS])
+    assert (result.outcome, result.revisions) == ("passed", 2)
+    assert llm.answers == []
+    assert result.run["replanned"] == [2]
+    assert result.run["replans"] == 1
+    assert "Why you are asked again" in llm.prompts[3]
+    assert "`compile_error` [plaza]" in llm.prompts[3]
+    assert "Why you are asked again" not in llm.prompts[0]
+    assert sorted(p.name for p in result.folder.glob("r*.summary.json")) == ["r01.summary.json", "r02.summary.json"]
+
+
+def test_a_replan_counts_as_one_revision(tmp_path: Path) -> None:
+    result, llm = run(
+        tmp_path,
+        [DIRECTOR, BUILDER, BUILDER, DIRECTOR, BUILDER],
+        [COMPILE_ERROR, COMPILE_ERROR],
+        max_revisions=2,
+    )
+    assert (result.outcome, result.revisions) == ("failed", 2)
+    assert len(llm.prompts) == 5
+
+
+def test_a_revision_that_changes_a_blocked_element_does_not_replan(tmp_path: Path) -> None:
+    result, llm = run(tmp_path, [DIRECTOR, BUILDER, CHANGED_PLAZA], [COMPILE_ERROR, PASS])
+    assert result.run["replanned"] == []
+    assert len(llm.prompts) == 3
+
+
+def test_a_revision_never_replans_when_no_blocking_finding_names_an_id(tmp_path: Path) -> None:
+    nameless = BuildOutcome(summary("compile_error"), None, ())
+    result, llm = run(tmp_path, [DIRECTOR, BUILDER, BUILDER], [nameless, PASS])
+    assert result.run["replanned"] == []
+    assert (result.outcome, result.revisions) == ("passed", 2)
+    assert len(llm.prompts) == 3
+
+
+def test_a_revision_replans_only_when_every_blocked_element_is_unchanged(tmp_path: Path) -> None:
+    two = BuildOutcome(summary("compile_error"), None, ("plaza", "bunker"))
+    result, llm = run(tmp_path, [DIRECTOR, BUILDER, CHANGED_PLAZA], [two, PASS])
+    assert result.run["replanned"] == []
+    assert len(llm.prompts) == 3

@@ -1,4 +1,4 @@
-{#- version: 2 -#}
+{#- version: 3 -#}
 You are the Director of an Insurgency (2014) co-op Checkpoint map. Turn the brief below into a layout plan.
 
 Work at the level of areas and stages only: never give coordinates or sizes in units. A later step turns your plan into geometry.
@@ -9,6 +9,15 @@ Work at the level of areas and stages only: never give coordinates or sizes in u
 {{ brief | trim }}
 ```
 
+{% if findings -%}
+## Why you are asked again
+
+You wrote a layout plan before. The Builder could not fix these blocking findings within it, so write a different plan that avoids them:
+
+{% for finding in findings -%}
+- `{{ finding.code }}` [{{ finding.ids | join(", ") }}]: {{ finding.message }}
+{% endfor %}
+{% endif -%}
 ## What the plan holds
 
 The plan is YAML (`layout-plan` version 1) with these keys and nothing else:

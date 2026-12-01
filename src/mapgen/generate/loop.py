@@ -206,6 +206,44 @@ def _feedback(findings: Sequence[CriticFinding]) -> list[dict[str, object]]:
     return [{"code": f.kind, "ids": list(f.spec_ids), "message": f.message} for f in kept]
 
 
+@dataclass(frozen=True)
+class _Previous:
+    """What the next revision needs from the last one: its spec after the solvers (as YAML and as a model),
+    the ranked findings, the solvers' change log and the spec IDs its blocking findings name."""
+
+    spec_yaml: str
+    findings: list[dict[str, object]]
+    change_log: list[dict[str, object]]
+    spec: Spec
+    blocked_ids: frozenset[str]
+
+
+def _elements(spec: Spec) -> dict[str, list[str]]:
+    """Every element of the spec that has an `id`, as canonical JSON, by id."""
+    found: dict[str, list[str]] = {}
+
+    def walk(node: object) -> None:
+        if isinstance(node, dict):
+            if isinstance(node.get("id"), str):
+                found.setdefault(node["id"], []).append(json.dumps(node, sort_keys=True))
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+
+    walk(spec.model_dump(mode="json"))
+    return {key: sorted(values) for key, values in found.items()}
+
+
+def _changes_nothing_blocked(previous: _Previous, spec: Spec) -> bool:
+    """True when every spec ID named by a blocking finding is present and equal in both specs."""
+    if not previous.blocked_ids:
+        return False
+    before, after = _elements(previous.spec), _elements(spec)
+    return all(i in before and i in after and before[i] == after[i] for i in previous.blocked_ids)
+
+
 class _Run:
     """One run's state and its records folder."""
 
@@ -215,6 +253,10 @@ class _Run:
         self.runner = runner
         self.calls: list[RecordedCall] = []
         self.builds: list[BuildOutcome] = []
+        self.plan_text = ""
+        self.brief_text = ""
+        self.progress: Callable[[str], None] = lambda _message: None
+        self.replanned: list[int] = []
 
     def write(self, name: str, content: str | bytes) -> None:
         data = content.encode("utf-8") if isinstance(content, str) else content
@@ -234,6 +276,17 @@ class _Run:
             counts = [getattr(c.response, key) for c in self.calls if getattr(c.response, key) is not None]
             totals[key] = sum(counts) if counts else None
         return totals
+
+
+def _parse_answer(answer: str) -> Spec | CriticFinding:
+    try:
+        data = load_yaml(fenced_yaml(answer))
+    except AnswerError as failure:
+        return _unparseable(str(failure))
+    spec, problems = parse_spec(data)
+    if spec is None:
+        return _unparseable("; ".join(p.message for p in problems) or "the spec does not fit the schema")
+    return spec
 
 
 def _evidence(spec: Spec, outcome: BuildOutcome, baselines: Sequence[Mapping[str, Any]]) -> BuildEvidence:
@@ -280,6 +333,8 @@ def generate(
     run = _Run(folder, llm, runner)
     brief_text = dump_brief(brief)
     run.write("brief.yaml", brief_text)
+    run.brief_text = brief_text
+    run.progress = progress
     revisions = 0
     outcome: Outcome = "failed"
     error: str | None = None
@@ -288,21 +343,28 @@ def generate(
         plan_text = fenced_yaml(run.ask("director", director_prompt(brief_text)).text)
         parse_plan(plan_text)
         run.write("plan.yaml", plan_text)
-        previous: tuple[str, list[dict[str, object]], list[dict[str, object]]] | None = None
+        run.plan_text = plan_text
+        previous: _Previous | None = None
         while revisions < max_revisions:
             revisions += 1
             progress(f"revision {revisions}: builder")
-            prompt = (
-                builder_prompt(plan_text)
-                if previous is None
-                else builder_prompt(plan_text, spec=previous[0], findings=previous[1], change_log=previous[2])
-            )
-            findings, solved, changes = _revision(run, brief, prompt, revisions, baselines)
+            findings, solved, changes = _revision(run, brief, previous, revisions, baselines)
             run.write(f"r{revisions:02d}.findings.json", findings_json(findings))
             if not any(f.severity == "blocking" for f in findings):
                 outcome = "passed"
                 break
-            previous = None if solved is None else (_spec_yaml(solved), _feedback(findings), changes)
+            blocking = [f for f in findings if f.severity == "blocking"]
+            previous = (
+                None
+                if solved is None
+                else _Previous(
+                    _spec_yaml(solved),
+                    _feedback(findings),
+                    changes,
+                    solved,
+                    frozenset(i for f in blocking for i in f.spec_ids),
+                )
+            )
     except AnswerError as failure:
         outcome, error = "error", f"the Director's plan: {failure}"
     except (LLMError, RemoteBuildError, GateError, GenerateError) as failure:
@@ -318,7 +380,8 @@ def generate(
         "seed": brief.seed,
         "brief_sha256": hashlib.sha256(brief_text.encode("utf-8")).hexdigest(),
         "revisions": revisions,
-        "replans": 0,
+        "replans": len(run.replanned),
+        "replanned": run.replanned,
         "outcome": outcome,
         "error": error,
         "wall_seconds": round(clock() - started, 3),
@@ -330,17 +393,45 @@ def generate(
 
 
 def _revision(
-    run: _Run, brief: Brief, prompt: str, number: int, baselines: Sequence[Mapping[str, Any]]
+    run: _Run,
+    brief: Brief,
+    previous: _Previous | None,
+    number: int,
+    baselines: Sequence[Mapping[str, Any]],
 ) -> tuple[list[CriticFinding], Spec | None, list[dict[str, object]]]:
-    """One revision: ask the Builder, solve, lint, build when lint is clean, and run the critics."""
+    """One revision: ask the Builder, solve, lint, build when lint is clean, and run the critics.
+
+    When the Builder leaves everything a blocking finding names unchanged, the revision's build is skipped:
+    the Director writes a new layout plan and the Builder answers again, all within this revision."""
+    if previous is None:
+        prompt = builder_prompt(run.plan_text)
+    else:
+        prompt = builder_prompt(
+            run.plan_text, spec=previous.spec_yaml, findings=previous.findings, change_log=previous.change_log
+        )
     answer = run.ask("builder", prompt).text
-    try:
-        data = load_yaml(fenced_yaml(answer))
-    except AnswerError as failure:
-        return [_unparseable(str(failure))], None, []
-    spec, problems = parse_spec(data)
-    if spec is None:
-        return [_unparseable("; ".join(p.message for p in problems) or "the spec does not fit the schema")], None, []
+    parsed = _parse_answer(answer)
+    if isinstance(parsed, CriticFinding):
+        return [parsed], None, []
+    spec = parsed
+    if previous is not None and _changes_nothing_blocked(previous, spec):
+        run.progress(f"revision {number}: the Builder changed nothing the findings name; asking the Director again")
+        run.replanned.append(number)
+        run.plan_text = fenced_yaml(
+            run.ask("director", director_prompt(run.brief_text, findings=previous.findings)).text
+        )
+        parse_plan(run.plan_text)
+        run.write("plan.yaml", run.plan_text)
+        answer = run.ask(
+            "builder",
+            builder_prompt(
+                run.plan_text, spec=previous.spec_yaml, findings=previous.findings, change_log=previous.change_log
+            ),
+        ).text
+        parsed = _parse_answer(answer)
+        if isinstance(parsed, CriticFinding):
+            return [parsed], None, []
+        spec = parsed
     solved, changes = solve(spec, brief.bsp_name)
     change_log = [c.as_dict() for c in changes]
     run.write(f"r{number:02d}.spec.yaml", _spec_yaml(solved))
