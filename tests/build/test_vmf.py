@@ -8,8 +8,8 @@ from typing import Any
 import numpy as np
 import pytest
 from scipy import ndimage
-from srctools import Keyvalues
-from srctools.vmf import VMF, Solid
+from srctools import Keyvalues, Vec
+from srctools.vmf import VMF, Side, Solid
 
 from mapgen.build.vmf import BuiltMap, build_map
 from mapgen.cli import main
@@ -68,6 +68,25 @@ def _ramp_spec() -> Spec:
     )
 
 
+def _outward_normal(side: Side) -> np.ndarray:
+    """The side's plane normal as vbsp reads it: `(p0 - p1) x (p2 - p1)`, pointing out of the brush."""
+    a, b, c = (np.array(tuple(p), dtype=float) for p in side.planes)
+    return np.cross(a - b, c - b)
+
+
+def _sides_facing_into_their_brush(solids: list[Solid]) -> list[tuple[int, str]]:
+    """The sides whose plane, read the way vbsp reads it, faces the brush's own centre."""
+    wrong = []
+    for solid in solids:
+        points = np.array([tuple(p) for side in solid.sides for p in side.planes], dtype=float)
+        center = points.mean(axis=0)
+        for side in solid.sides:
+            origin = np.array(tuple(side.planes[0]), dtype=float)
+            if float(np.dot(_outward_normal(side), center - origin)) >= 0:
+                wrong.append((solid.id, side.mat))
+    return wrong
+
+
 class Built:
     """A built map read back from its VMF text."""
 
@@ -82,8 +101,7 @@ class Built:
     def _planes(solid: Solid) -> list[tuple[np.ndarray, np.ndarray]]:
         planes = []
         for side in solid.sides:
-            a, b, c = (np.array(tuple(p), dtype=float) for p in side.planes)
-            planes.append((np.cross(b - a, c - a), a))
+            planes.append((_outward_normal(side), np.array(tuple(side.planes[0]), dtype=float)))
         return planes
 
     def brush_group(self, solid: Solid) -> str:
@@ -395,7 +413,7 @@ def test_a_face_that_borders_open_air_even_in_part_is_visible(make: Callable[[],
             continue
         low, high = built.bounds(solid)
         for side in solid.sides:
-            normal = np.cross(*(np.array(tuple(p)) - np.array(tuple(side.planes[0])) for p in side.planes[1:]))
+            normal = _outward_normal(side)
             axis = int(np.argmax(np.abs(normal)))
             if side.mat == "tools/toolsskybox" or abs(normal[axis]) != np.abs(normal).sum():
                 continue
@@ -415,3 +433,20 @@ def test_a_face_that_borders_open_air_even_in_part_is_visible(make: Callable[[],
             if visible_expected:
                 assert side.mat == "dev/dev_measuregeneric01", (solid.id, built.brush_group(solid))
     assert checked
+
+
+def test_plane_winding_check_accepts_the_brushes_srctools_writes() -> None:
+    vmf = VMF()
+    solid = vmf.make_prism(Vec(0, 0, 0), Vec(64, 32, 16)).solid
+    assert _sides_facing_into_their_brush([solid]) == []
+    for side in solid.sides:
+        side.planes.reverse()
+    assert len(_sides_facing_into_their_brush([solid])) == len(solid.sides)
+
+
+@pytest.mark.parametrize("make", [_first, _ramp_spec], ids=["first", "ramps"])
+def test_every_side_plane_faces_out_of_its_brush(make: Callable[[], Spec]) -> None:
+    built = Built(make())
+    solids = list(built.vmf.brushes) + [solid for ent in built.vmf.entities for solid in ent.solids]
+    assert solids
+    assert _sides_facing_into_their_brush(solids) == []
