@@ -186,6 +186,7 @@ def _loop(arguments: argparse.Namespace, registry: Registry) -> int:
         bots_per_team=arguments.bots_per_team,
         vmf=None,
         wait_minutes=arguments.wait_minutes,
+        objective_check=False,
     )
     report = argparse.Namespace(
         map=name,
