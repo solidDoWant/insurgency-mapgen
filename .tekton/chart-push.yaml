@@ -11,7 +11,7 @@ metadata:
       target_branch == "master" &&
       ("deploy/chart/***".pathChanged() || "images/builder/***".pathChanged() ||
        "src/***".pathChanged() || "pyproject.toml".pathChanged() || "uv.lock".pathChanged() ||
-       "scripts/ci/publish-chart.sh".pathChanged() || ".tekton/chart-push.yaml".pathChanged())
+       "scripts/ci/publish-chart.sh".pathChanged() || "scripts/ci/builder-image-tag.sh".pathChanged() || "scripts/ci/harbor-trust.sh".pathChanged() || ".tekton/chart-push.yaml".pathChanged())
     pipelinesascode.tekton.dev/max-keep-runs: "5"
 spec:
   pipelineSpec:
@@ -63,16 +63,22 @@ spec:
           - name: script
             value: |
               apk add --no-cache bash git helm >/dev/null
-              sha=$(git rev-parse HEAD)
               export IMAGE_REPOSITORY="$(params.registry)/builder"
-              export IMAGE_TAG="sha-${sha:0:12}"
-              # The image run for this commit may still be pushing: wait for its manifest.
+              export CHART_REGISTRY="${IMAGE_REPOSITORY%%/*}"
+              # Trust the CA that signs Harbor's certificate; verification stays on.
+              . ./scripts/ci/harbor-trust.sh "$CHART_REGISTRY"
+              # The newest image that exists for this commit: not every commit rebuilds it.
+              IMAGE_TAG=$(./scripts/ci/builder-image-tag.sh)
+              export IMAGE_TAG
+              # The image run for that commit may still be pushing: wait for its manifest.
+              IMAGE_DIGEST=""
               for _ in $(seq 1 30); do
-                if IMAGE_DIGEST=$(docker buildx imagetools inspect "$IMAGE_REPOSITORY:$IMAGE_TAG" --format '{{.Manifest.Digest}}'); then break; fi
+                if IMAGE_DIGEST=$(docker buildx imagetools inspect "$IMAGE_REPOSITORY:$IMAGE_TAG" --format '{{.Manifest.Digest}}') && [ -n "$IMAGE_DIGEST" ]; then break; fi
+                IMAGE_DIGEST=""
                 sleep 30
               done
+              [ -n "$IMAGE_DIGEST" ] || { echo "ERROR: $IMAGE_REPOSITORY:$IMAGE_TAG still does not exist after 15 minutes" >&2; exit 1; }
               export IMAGE_DIGEST
-              export CHART_REGISTRY="${IMAGE_REPOSITORY%%/*}"
               ./scripts/ci/publish-chart.sh
         workspaces:
           - name: source

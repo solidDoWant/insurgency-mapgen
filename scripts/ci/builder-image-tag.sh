@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Prints the tag (sha-<12 hex>) of the builder image that exists for HEAD: the image run
+# builds it for the newest commit at or before HEAD that changed one of the builder's
+# inputs. The list must match the path filter of .tekton/images/builder-push.yaml
+# (a unit test compares them).
+set -euo pipefail
+cd "$(dirname "$0")/.."/..
+
+INPUTS=(
+  images/builder
+  images/image.mk
+  .tekton/images
+  src
+  pyproject.toml
+  uv.lock
+  images/compile/bin
+)
+
+# A shallow clone has no history to search.
+if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
+  git fetch --quiet --unshallow origin
+fi
+commit=$(git log -1 --format=%H HEAD -- "${INPUTS[@]}")
+[ -n "$commit" ] || { echo "no commit changed the builder image's inputs" >&2; exit 1; }
+echo "sha-${commit:0:12}"
