@@ -50,6 +50,8 @@ int g_stage = 0;
 int g_answered = 0;
 int g_markBot = 0;
 int g_markTick = -1;
+bool g_leverOn = false;
+bool g_leverLogged = false;
 
 float RoundTime()
 {
@@ -87,15 +89,23 @@ public void OnPluginStart()
     Detour(conf, "CINSBotGuardCP::ctor", Detour_GuardCP);
     Detour(conf, "CINSBotGuardDefensive::ctor", Detour_GuardDefensive);
     Detour(conf, "CINSBotEscort::ctor", Detour_Escort);
-    if (Detour(conf, "CINSRules::GetBotTeam", Detour_GetBotTeam))
-    {
-        LogToGame("mapgen_director lever=bot_team_flip");
-    }
+    g_leverOn = Detour(conf, "CINSRules::GetBotTeam", Detour_GetBotTeam);
     delete conf;
     HookEvent("round_start", Event_RoundStart, EventHookMode_PostNoCopy);
     HookEvent("round_end", Event_RoundEnd, EventHookMode_PostNoCopy);
     HookEvent("controlpoint_captured", Event_StageDone, EventHookMode_PostNoCopy);
     HookEvent("object_destroyed", Event_StageDone, EventHookMode_PostNoCopy);
+}
+
+// The game log is not open while plugins load, so the lever line is written once, on the first
+// map start.
+public void OnMapStart()
+{
+    if (g_leverOn && !g_leverLogged)
+    {
+        g_leverLogged = true;
+        LogToGame("mapgen_director lever=bot_team_flip");
+    }
 }
 
 // Hot: every caller of GetBotTeam. Count and answer; nothing else.
@@ -106,8 +116,10 @@ public MRESReturn Detour_GetBotTeam(DHookReturn ret)
     return MRES_Supercede;
 }
 
-// Hot: once per objective decision per bot. Stores the bot's address as an integer.
-public MRESReturn Detour_MarkBot(DHookParam params)
+// Hot: once per objective decision per bot. Stores the bot's address as an integer. The function
+// returns an int, so DHooks passes the return handle first and the parameters second (as in
+// tug2's gg2_bot_smoke_suppress detours with a return value).
+public MRESReturn Detour_MarkBot(DHookReturn ret, DHookParam params)
 {
     g_markBot = params.Get(1);
     g_markTick = GetGameTickCount();

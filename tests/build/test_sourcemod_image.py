@@ -109,6 +109,29 @@ def test_every_director_detour_is_in_its_gamedata_with_a_symbol_and_no_float_ret
         assert function["return"] in {"int", "void"}
 
 
+def test_a_detour_with_a_return_value_takes_the_return_handle_first() -> None:
+    games = Keyvalues.parse((SOURCEMOD / "mapgen_director.games.txt").read_text())
+    functions = {kv.real_name: kv for kv in games.find_key("Games").find_key("insurgency").find_key("Functions")}
+    source = (SOURCEMOD / "mapgen_director.sp").read_text()
+    callbacks = dict(re.findall(r'Detour\(conf, "([^"]+)", (\w+)\)', source))
+    assert set(callbacks) == set(functions)
+    for name, function in functions.items():
+        signature = re.search(rf"MRESReturn {callbacks[name]}\(([^)]*)\)", source)
+        assert signature is not None
+        takes_return = signature.group(1).startswith("DHookReturn")
+        assert takes_return == (function["return"] != "void"), name
+
+
+def test_the_director_logs_the_lever_once_the_game_log_is_open() -> None:
+    source = (SOURCEMOD / "mapgen_director.sp").read_text()
+    start = re.search(r"void OnPluginStart\(\)(.*?)\n}", source, re.S)
+    assert start is not None
+    assert "lever=bot_team_flip" not in start.group(1)
+    map_start = re.search(r"void OnMapStart\(\)(.*?)\n}", source, re.S)
+    assert map_start is not None
+    assert "lever=bot_team_flip" in map_start.group(1)
+
+
 def test_install_copies_the_addons_into_the_clone(tmp_path: Path) -> None:
     source = tmp_path / "image"
     plugin = source / "addons" / "sourcemod" / "plugins" / "mapgen_telemetry.smx"
