@@ -31,7 +31,7 @@ The plugin writes these lines to the game log with `LogToGame`:
 
 | Line | When |
 | --- | --- |
-| `mapgen_director lever=bot_team_flip` | The plugin loaded and its main hook works. |
+| `mapgen_director lever=bot_team_flip` | The plugin loaded and its main hook works. Logged once, at the first map start. |
 | `mapgen_director unsupported reason=R` | A hook could not be set up. `R` is the hook name, or `no_gamedata`. The plugin also writes the error to the SourceMod error log. |
 | `mapgen_director constructed action=A team=T i=N uid=U t=S` | The game built the objective action `A` for a bot (`CINSBotCaptureCP`, `CINSBotGuardCP`, `CINSBotGuardDefensive` or `CINSBotEscort`). `T` and `U` are the bot's team and user ID. They are 0 when the bot is not known, which is always the case for `CINSBotEscort`. |
 | `mapgen_director gate answered=C i=N t=S` | Stage `N` ended, or the round ended. `C` is how many times the plugin answered the bot-team question since the last such line. |
