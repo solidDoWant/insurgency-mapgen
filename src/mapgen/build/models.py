@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Literal
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 TASK_QUEUE = "mapgen-build"
 ARTIFACTS_ROOT = "/artifacts"
 
@@ -89,7 +89,8 @@ class RoundResult:
     stuck_rate: float | None = None
     timescale: int = 1
     wall_minutes: float = 0.0
-    # Server frame time in milliseconds; ``None`` until a console format is confirmed.
+    # Server frame time in milliseconds, from the round's ``stats`` replies; ``None`` without a usable reply.
+    frame_time_min_ms: float | None = None
     frame_time_avg_ms: float | None = None
     frame_time_max_ms: float | None = None
 
