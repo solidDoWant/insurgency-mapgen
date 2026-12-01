@@ -411,6 +411,16 @@ def test_capture_stages_have_a_linked_control_point_and_trigger_and_cache_stages
         assert len(trigger.solids) == 1
 
 
+def test_each_cache_has_a_named_explosion_just_above_it() -> None:
+    built = Built(_first())
+    explosions = _entities(built, "env_explosion")
+    # The spec puts the stage_bunker cache at 1456 256 16.
+    assert [(e["targetname"], e["origin"], e["iMagnitude"], e["spawnflags"]) for e in explosions] == [
+        ("boom_stage_bunker", "1456 256 40", "500", "0")
+    ]
+    assert explosions[0]["mapgen_id"] == "stage_bunker"
+
+
 def test_spawn_points_skip_cells_within_eight_units_of_cover_and_walls() -> None:
     spec = _spec(
         {

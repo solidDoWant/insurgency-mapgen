@@ -5,12 +5,15 @@ from pathlib import Path
 import pytest
 
 from mapgen.build import objective as obj
+from mapgen.build.activities import OBJECTIVE_STAGE_SECONDS
 from mapgen.build.models import ObjectiveStage
 from mapgen.build.vmf import build_map
 from mapgen.spec import Spec, parse_spec
 from mapgen.spec.lint import lint_data, load_yaml
 from tests.build import test_build_activities as act
 
+# Tick lines that run the fake server's clock past one stage's wait.
+STAGE_TICKS = int(OBJECTIVE_STAGE_SECONDS / act.TICK_SECONDS) + 1
 FIRST = Path(__file__).parents[2] / "specs" / "examples" / "first.yaml"
 
 
@@ -130,9 +133,17 @@ def test_a_stage_passes_when_its_capture_moves_the_spawns_to_the_next_zone() -> 
     assert obj.stage_result(PLAN, 1, [CAPTURED]) == ObjectiveStage("b", objective_done=True, spawns_moved=None)
 
 
-def test_a_cache_stage_is_not_done_by_a_capture_line() -> None:
+def test_a_cache_stage_is_done_when_the_spawns_move_to_the_next_zone() -> None:
     plan = [obj.StagePlan("a", "cache", None, "spawnzone_1"), PLAN[1]]
-    assert obj.stage_result(plan, 0, [CAPTURED, *moved("spawnzone_1", "spawnzone_2")]).objective_done is False
+    assert obj.stage_result(plan, 0, [CAPTURED]) == ObjectiveStage("a", objective_done=False)
+    half = moved("spawnzone_1", "spawnzone_2")[:-1]
+    assert obj.stage_result(plan, 0, half) == ObjectiveStage("a", objective_done=False)
+    done = obj.stage_result(plan, 0, moved("spawnzone_1", "spawnzone_2"))
+    assert done == ObjectiveStage("a", objective_done=True, spawns_moved=True)
+
+
+def test_cache_commands_set_off_the_explosion_named_after_the_stage() -> None:
+    assert obj.cache_commands("stage_bunker") == ["ent_fire boom_stage_bunker Explode"]
 
 
 @pytest.mark.parametrize(
@@ -149,7 +160,50 @@ def test_the_check_passes_only_when_every_planned_stage_passes(stages: list[Obje
     assert obj.check_result(stages, 2).passed is passed
 
 
-def test_the_worker_captures_each_stage_records_the_spawn_move_and_stops_at_the_cache(tmp_path: Path) -> None:
+def test_the_worker_completes_each_stage_in_order_and_records_the_spawn_moves(tmp_path: Path) -> None:
+    spec = _first()
+    built = build_map(spec)
+    plan = obj.stage_plan(built.script, built.vmf, built.name)
+    assert plan[0].target is not None
+    assert plan[2].target is not None
+    plaza = obj.capture_commands(plan[0].target, [2])[0]
+    bunker = obj.cache_commands("stage_bunker")[0]
+    rear = obj.capture_commands(plan[2].target, [2])[0]
+    bots = [
+        connected("BOT I", 40),
+        joined("BOT I", 40, "Insurgent"),
+        connected("BOT S", 41),
+        joined("BOT S", 41, "Security"),
+    ]
+    acts, folder = act.server_setup(
+        tmp_path,
+        {
+            "round": [*act.bot_lines(1, 1), *bots, "Gamerules: entering state 'GR_STATE_RND_RUNNING'"],
+            "responses": {
+                plaza: [CAPTURED, *moved("spawnzone_1", "spawnzone_2")],
+                bunker: moved("spawnzone_2", "spawnzone_3"),
+                rear: [CAPTURED],
+            },
+        },
+    )
+    (folder / f"{act.MAP}.txt").write_text(built.script, encoding="utf-8")
+    (folder / f"{act.MAP}.vmf").write_text(built.vmf, encoding="utf-8")
+    req = act.request()
+    req.objective_check = True
+    result = act.play(acts, folder, req)
+    assert result.objective_check is not None
+    assert result.objective_check.stages == [
+        ObjectiveStage("stage_plaza", objective_done=True, spawns_moved=True),
+        ObjectiveStage("stage_bunker", objective_done=True, spawns_moved=True),
+        ObjectiveStage("stage_rear", objective_done=True),
+    ]
+    assert result.objective_check.passed is True
+    sent = (tmp_path / "server" / "stdin.txt").read_text().splitlines()
+    assert sent.index("nb_stop 1") < sent.index(plaza) < sent.index(bunker) < sent.index(rear) < sent.index("nb_stop 0")
+    assert len(result.rounds) == 1
+
+
+def test_the_worker_stops_at_a_cache_whose_explosion_does_not_move_the_spawns(tmp_path: Path) -> None:
     spec = _first()
     built = build_map(spec)
     plaza = obj.stage_plan(built.script, built.vmf, built.name)[0]
@@ -165,7 +219,11 @@ def test_the_worker_captures_each_stage_records_the_spawn_move_and_stops_at_the_
         tmp_path,
         {
             "round": [*act.bot_lines(1, 1), *bots, "Gamerules: entering state 'GR_STATE_RND_RUNNING'"],
-            "responses": {capture: [CAPTURED, *moved("spawnzone_1", "spawnzone_2")]},
+            "responses": {
+                capture: [CAPTURED, *moved("spawnzone_1", "spawnzone_2")],
+                # The explosion changes nothing; the server's clock runs past the stage's wait.
+                obj.cache_commands("stage_bunker")[0]: [act.TICK_LINE] * STAGE_TICKS,
+            },
         },
     )
     (folder / f"{act.MAP}.txt").write_text(built.script, encoding="utf-8")
@@ -179,9 +237,6 @@ def test_the_worker_captures_each_stage_records_the_spawn_move_and_stops_at_the_
         ObjectiveStage("stage_bunker", objective_done=False),
     ]
     assert result.objective_check.passed is False
-    sent = (tmp_path / "server" / "stdin.txt").read_text().splitlines()
-    assert sent.index("nb_stop 1") < sent.index(capture) < sent.index("nb_stop 0")
-    assert len(result.rounds) == 1
 
 
 def test_without_the_option_the_worker_sends_no_check_and_records_none(tmp_path: Path) -> None:

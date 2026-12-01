@@ -1,7 +1,9 @@
 """The point and brush entities of a built map: lights, viewpoint, spawn zones and points, capture zones.
 
 Every entity carries a `mapgen_id` key naming the spec element that produced it. Caches are not
-written here: the map script places them.
+written here: the map script places them. Each cache gets an `env_explosion` just above it, so the
+scripted objective check can destroy the cache from the console: the cache takes no bullet damage
+and refuses every input that would break it.
 """
 
 from collections.abc import Callable
@@ -25,6 +27,9 @@ ROOM_LIGHT_DROP = 16
 ROOM_LIGHT = "238 227 196 50"
 VIEW_DROP = 16
 VIEW_ANGLES = "60 45 0"
+# The explosion that destroys a cache: this far above the cache's origin, with this magnitude.
+EXPLOSION_LIFT = 24
+EXPLOSION_MAGNITUDE = 500
 
 BrushMaker = Callable[[tuple[int, int, int], tuple[int, int, int]], Solid]
 
@@ -32,6 +37,11 @@ BrushMaker = Callable[[tuple[int, int, int], tuple[int, int, int]], Solid]
 def spawnzone_name(index: int) -> str:
     """The spawn zone name of stage `index` (0-based), as the map script lists it."""
     return f"spawnzone_{index + 1}"
+
+
+def explosion_name(stage_id: str) -> str:
+    """The targetname of the `env_explosion` that destroys the cache of stage `stage_id`."""
+    return f"boom_{stage_id}"
 
 
 def _vec(x: float, y: float, z: float) -> str:
@@ -164,6 +174,17 @@ def add_entities(vmf: VMF, spec: Spec, make: BrushMaker) -> None:
                 controlpoint=stage.id,
                 StartDisabled="0",
                 spawnflags=str(CAPTURE_FLAGS),
+            )
+        if goal is not None and goal.kind == "cache" and goal.position is not None:
+            x, y, z = goal.position
+            _ent(
+                vmf,
+                "env_explosion",
+                stage.id,
+                origin=_vec(x, y, z + EXPLOSION_LIFT),
+                targetname=explosion_name(stage.id),
+                iMagnitude=str(EXPLOSION_MAGNITUDE),
+                spawnflags="0",
             )
     first = spec.stages[0].attackers
     start_area = next((a for a in areas if first is not None and a.id == first.area), home)
