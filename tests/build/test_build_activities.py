@@ -44,6 +44,7 @@ RECIPE = [
     "mp_coop_ai_teammates 1",
     "mp_coop_ai_teammate_count 0",
     "ins_bot_add_t2 6",
+    "ins_bot_add 6",
     "mp_waitingforplayers_cancel 1",
     "mp_restartround 1",
 ]
@@ -308,7 +309,7 @@ def test_a_server_where_no_bot_joins_fails_as_a_bot_round_with_the_console_tail(
     result = play(acts, folder, request())
     assert result.status == "bot_round_failed"
     assert result.rounds == []
-    assert "no bot joined" in result.errors[0]
+    assert "bot joined" in result.errors[0]
     assert "Setting breakpad" in result.errors[0]
 
 
@@ -383,6 +384,27 @@ def test_round_with_no_insurgent_bot_fails_as_a_bot_round(tmp_path: Path) -> Non
     result = play(acts, folder, request())
     assert result.status == "bot_round_failed"
     assert any("insurgent" in e for e in result.errors)
+
+
+def test_a_server_where_only_insurgent_bots_join_fails_naming_security(tmp_path: Path) -> None:
+    acts, folder = server_setup(tmp_path, {"round": bot_lines(0, 6)})
+    result = play(acts, folder, request())
+    assert result.status == "bot_round_failed"
+    assert result.rounds == []
+    assert "no security bot joined within" in result.errors[0]
+
+
+def test_the_round_result_counts_bots_for_each_team(tmp_path: Path) -> None:
+    acts, folder = server_setup(tmp_path, {"round": bot_lines(6, 4)})
+    result = play(acts, folder, request())
+    assert result.status == "ok"
+    assert (result.rounds[0].security_bots, result.rounds[0].insurgent_bots) == (6, 4)
+
+
+def test_security_bots_are_added_after_insurgents_and_before_the_round_restart() -> None:
+    recipe = pt.round_recipe(6)
+    assert recipe.index("ins_bot_add 6") == recipe.index("ins_bot_add_t2 6") + 1
+    assert recipe.index("ins_bot_add 6") < recipe.index("mp_waitingforplayers_cancel 1")
 
 
 def test_bots_are_counted_from_entered_and_joined_team_lines() -> None:
