@@ -24,6 +24,7 @@ spec:
         type: string
     workspaces:
       - name: source
+      - name: registrygate-ca
     tasks:
       - name: clone
         taskRef:
@@ -47,9 +48,30 @@ spec:
         workspaces:
           - name: output
             workspace: source
-      - name: publish
+      # The shared docker task mounts registrygate's CA only in its daemon sidecar. Copy it
+      # into the source tree (under .git, so git ignores it) for the publish step's clients.
+      - name: stage-ca
         runAfter:
           - clone
+        workspaces:
+          - name: source
+            workspace: source
+          - name: registrygate-ca
+            workspace: registrygate-ca
+        taskSpec:
+          workspaces:
+            - name: source
+            - name: registrygate-ca
+          steps:
+            - name: copy
+              image: public.ecr.aws/docker/library/ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b
+              script: |
+                #!/bin/sh
+                set -eu
+                cp "$(workspaces.registrygate-ca.path)/ca.crt" "$(workspaces.source.path)/.git/registrygate-ca.crt"
+      - name: publish
+        runAfter:
+          - stage-ca
         taskRef:
           resolver: cluster
           params:
@@ -65,8 +87,9 @@ spec:
               apk add --no-cache bash git helm >/dev/null
               export IMAGE_REPOSITORY="$(params.registry)/builder"
               export CHART_REGISTRY="${IMAGE_REPOSITORY%%/*}"
-              # Trust the CA that signs Harbor's certificate; verification stays on.
-              . ./scripts/ci/harbor-trust.sh "$CHART_REGISTRY"
+              # Trust registrygate's CA, which signs the certificate clients see for Harbor;
+              # verification stays on.
+              . ./scripts/ci/harbor-trust.sh "$CHART_REGISTRY" .git/registrygate-ca.crt
               # The newest image that exists for this commit: not every commit rebuilds it.
               IMAGE_TAG=$(./scripts/ci/builder-image-tag.sh)
               export IMAGE_TAG
@@ -96,6 +119,9 @@ spec:
   timeouts:
     pipeline: 1h
   workspaces:
+    - name: registrygate-ca
+      configMap:
+        name: registrygate-ca
     - name: source
       volumeClaimTemplate:
         spec:
