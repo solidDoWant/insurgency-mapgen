@@ -3,7 +3,7 @@
 With ``developer 2`` on, the game prints a line each time it turns a spawn zone on or off
 (``[ins_spawnzone] 'spawnzone_2' enabled for team 2. ...``) and logs ``triggered "obj_captured"``
 when Security takes a point. ``ent_dump`` shows no enabled state for a spawn zone, so those lines
-are the only record of the spawns moving. A capture is done by freezing the bots and moving every
+are the only record of the spawns moving. A capture is done by blinding the bots and moving every
 Security bot into the zone with ``setpos_player <player index> x y z``. A cache is destroyed by
 firing the ``env_explosion`` the VMF writer puts above it. No console or log line from the game is
 known yet for a destroyed cache, so a cache stage counts as done when the spawns move to the next
@@ -30,8 +30,14 @@ StageKind = Literal["capture", "cache"]
 # ``sv_cheats 1`` goes first and nothing else until the server confirms it: a cheat command sent before the
 # change applies is dropped without a reply. ``START_COMMANDS`` follow: developer 2 prints the spawn-zone lines.
 CHEATS_COMMAND = "sv_cheats 1"
-START_COMMANDS = ("developer 2", "nb_stop 1")
-END_COMMANDS = ("nb_stop 0", "developer 0", "mp_restartround 1")
+# Bots must keep updating to touch the capture trigger, so they are never stopped (``nb_stop 1``). They are
+# blinded so the defenders do not shoot the teleported bot, and held in place; the restart gives the round
+# a clean first stage.
+START_COMMANDS = ("developer 2", "nb_stop 0", "nb_blind 1", "nb_player_move 0", "mp_restartround 1")
+END_COMMANDS = ("nb_blind 0", "nb_player_move 1", "developer 0", "mp_restartround 1")
+# The VMF writer puts a control point this far above the floor; a bot is put 16 units above the floor.
+POINT_HEIGHT = 64
+BOT_HEIGHT = 16
 TEAMS = (SECURITY, INSURGENTS)
 
 _ZONE = re.compile(r"^\[ins_spawnzone\] '(?P<zone>[^']+)' (?P<state>enabled|disabled) for team (?P<team>\d+)\.")
@@ -128,8 +134,9 @@ def security_bot_slots(lines: Iterable[str]) -> list[int]:
 
 
 def capture_commands(target: tuple[float, float, float], slots: Sequence[int]) -> list[str]:
-    """Move every Security bot onto the control point; the frozen bots stay in the zone."""
+    """Move every Security bot into the capture zone, 16 units above the floor under the control point."""
     x, y, z = (round(v) for v in target)
+    z += BOT_HEIGHT - POINT_HEIGHT
     return [f"setpos_player {slot} {x} {y} {z}" for slot in slots]
 
 

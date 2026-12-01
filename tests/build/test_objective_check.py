@@ -113,10 +113,11 @@ def test_security_bots_get_the_lowest_free_player_slot_in_join_order() -> None:
     assert obj.security_bot_slots(lines) == [2, 3]
 
 
-def test_capture_commands_move_each_security_bot_to_the_point() -> None:
+def test_capture_commands_put_each_security_bot_16_above_the_floor_under_the_point() -> None:
+    # The control point sits 64 above the floor.
     assert obj.capture_commands((1152.4, 256.0, 64.0), [2, 3]) == [
-        "setpos_player 2 1152 256 64",
-        "setpos_player 3 1152 256 64",
+        "setpos_player 2 1152 256 16",
+        "setpos_player 3 1152 256 16",
     ]
 
 
@@ -201,7 +202,18 @@ def test_the_worker_completes_each_stage_in_order_and_records_the_spawn_moves(tm
     ]
     assert result.objective_check.passed is True
     sent = (tmp_path / "server" / "stdin.txt").read_text().splitlines()
-    assert sent.index("nb_stop 1") < sent.index(plaza) < sent.index(bunker) < sent.index(rear) < sent.index("nb_stop 0")
+    assert "nb_stop 1" not in sent
+    check = sent[sent.index("sv_cheats 1") :]
+    assert check[:6] == [
+        "sv_cheats 1",
+        "developer 2",
+        "nb_stop 0",
+        "nb_blind 1",
+        "nb_player_move 0",
+        "mp_restartround 1",
+    ]
+    assert check.index("mp_restartround 1") < check.index(plaza) < check.index(bunker) < check.index(rear)
+    assert sent.index(rear) < sent.index("nb_blind 0") < sent.index("nb_player_move 1")
     assert len(result.rounds) == 1
 
 
@@ -245,7 +257,7 @@ def test_without_the_option_the_worker_sends_no_check_and_records_none(tmp_path:
     acts, folder = act.server_setup(tmp_path, {"round": act.bot_lines(1, 1)})
     result = act.play(acts, folder, act.request())
     assert result.objective_check is None
-    assert "nb_stop 1" not in (tmp_path / "server" / "stdin.txt").read_text().splitlines()
+    assert "nb_blind 1" not in (tmp_path / "server" / "stdin.txt").read_text().splitlines()
 
 
 def _stamped(folder: Path) -> list[tuple[datetime.datetime, str]]:
@@ -308,16 +320,16 @@ def test_cheat_commands_go_out_after_the_fallback_wait_when_the_server_is_silent
 
 def test_bots_are_moved_only_after_spawn_protection_ends(tmp_path: Path) -> None:
     folder, capture = _check_round(tmp_path, {"sv_cheats 1": ['"sv_cheats" = "1"']})
-    stamps = {c: t for t, c in _stamped(folder)}
-    waited = (stamps[capture] - stamps["nb_stop 1"]).total_seconds()
+    stamps = {c: t for t, c in reversed(_stamped(folder))}
+    waited = (stamps[capture] - stamps["mp_restartround 1"]).total_seconds()
     assert waited >= act.TIMING.spawn_protection_seconds
 
 
 def test_the_servers_reply_to_a_command_is_in_the_console_log_right_after_it(tmp_path: Path) -> None:
-    folder, _ = _check_round(tmp_path, {"nb_stop 1": ["reply to nb_stop"]})
+    folder, _ = _check_round(tmp_path, {"nb_blind 1": ["reply to nb_blind"]})
     text = (folder / pt.ROUND_CONSOLE).read_text(encoding="utf-8").splitlines()
-    at = next(i for i, ln in enumerate(text) if ln.endswith(f"{pt.SENT_MARKER} nb_stop 1"))
-    assert text[at + 1] == "reply to nb_stop"
+    at = next(i for i, ln in enumerate(text) if ln.endswith(f"{pt.SENT_MARKER} nb_blind 1"))
+    assert text[at + 1] == "reply to nb_blind"
 
 
 def test_a_sv_cheats_reply_is_recognised() -> None:
