@@ -51,6 +51,7 @@ docs/dev/
   nav-format.md            The Insurgency nav file format, field by field.
   map-spec.md              The map spec reader, the linter and its finding codes.
   validate.md              `mapgen validate`: the checks on a compiled map and their finding codes.
+  critics.md               The critics: the finding model, the blocking findings and how they rank.
   build-gateway.md         The HTTP interface of the build service: requests, answers and limits.
   build-worker.md          The build worker: its activities, retries and how it starts.
 
