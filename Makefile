@@ -48,7 +48,7 @@ lint: ## Run every linter and check (ruff lint and format, mypy --strict, shellc
 .PHONY: test-py
 test-py: ## Run the unit and property tests (pytest, corpus tests excluded). Prints the time of each step and the 10 slowest tests.
 	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" uv sync --locked
-	./scripts/ci/timed.sh pytest $(UV_RUN) pytest -m "not corpus and not service" --durations=10
+	./scripts/ci/timed.sh pytest $(UV_RUN) pytest -n 4 -m "not corpus and not service" --durations=10
 
 .PHONY: test-scripts
 test-scripts: ## Run the tests of the agent, CI and check scripts (the two slow ones in parallel). Prints the time of each.
