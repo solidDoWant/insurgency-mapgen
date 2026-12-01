@@ -378,7 +378,11 @@ def test_every_console_line_is_kept_in_the_console_file(tmp_path: Path) -> None:
     acts, folder = server_setup(tmp_path, {"before": ["Loading map"], "round": round_lines})
     result = play(acts, folder, request())
     kept = (folder / pt.ROUND_CONSOLE).read_text().splitlines()
-    kept = [ln for ln in kept if f" {pt.SENT_MARKER} " not in ln and ln != TICK_LINE]
+    kept = [
+        ln
+        for ln in kept
+        if f" {pt.SENT_MARKER} " not in ln and ln != TICK_LINE and not ln.startswith("# server command: ")
+    ]
     assert kept == [
         "Loading map",
         "Setting breakpad minidump AppID = 222880",
@@ -1259,3 +1263,23 @@ def test_round_server_command_has_no_tickrate_without_one_and_has_it_with_one() 
     assert command[-2:] == ["+map", f"{MAP} checkpoint"]
     at = command.index("-tickrate")
     assert command[:at] + command[at + 2 :] == pt.round_server_command(MAP)
+
+
+def test_the_console_file_starts_with_the_server_command_line_including_the_tickrate(tmp_path: Path) -> None:
+    acts, folder = server_setup(tmp_path, {"round": bot_lines(6, 6)})
+    play(acts, folder, replace(request(), tickrate=32))
+    first = (folder / pt.ROUND_CONSOLE).read_text().splitlines()[0]
+    assert first.startswith("# server command: stdbuf -oL -eL ./srcds_linux ")
+    assert " -tickrate 32 " in first
+
+
+def test_the_command_line_has_no_tickrate_when_none_is_asked_for() -> None:
+    assert "-tickrate" not in pt.command_line_text(pt.round_server_command(MAP))
+    assert "-tickrate 32 " in pt.command_line_text(pt.round_server_command(MAP, tickrate=32))
+
+
+def test_the_tick_interval_logged_before_the_timed_window_is_still_recorded(tmp_path: Path) -> None:
+    tick = "L 01/02/2026 - 03:04:05: mapgen_telemetry tick_interval s=0.031250"
+    acts, folder = server_setup(tmp_path, {"round": [*bot_lines(6, 6), tick]})
+    result = play(acts, folder, request())
+    assert result.rounds[0].tick_interval == 0.03125

@@ -14,6 +14,7 @@ import datetime
 import math
 import os
 import re
+import shlex
 import shutil
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
@@ -244,6 +245,20 @@ def round_server_command(map_name: str, mode: str = MODE, tickrate: int | None =
         "+map",
         f"{map_name} {mode}",
     ]
+
+
+def command_line_text(command: Sequence[str]) -> str:
+    """The command as one shell-quoted line, as it appears in the worker log and the console file."""
+    return shlex.join(command)
+
+
+def reported_tick_interval(lines: Iterable[str]) -> float | None:
+    """The last tick interval the plugin logged in any of the server's log lines, or ``None``.
+
+    The plugin logs it when a game round starts, which is before the timed window that
+    splits the log into rounds, so the whole log is read.
+    """
+    return parse_round(lines).tick_interval
 
 
 def round_server_env(server_root: Path) -> dict[str, str]:

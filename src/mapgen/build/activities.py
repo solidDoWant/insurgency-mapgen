@@ -505,6 +505,8 @@ class BuildActivities:
     ) -> None:
         """One round on its own server in ``root``; writes its files and fills ``result`` with its outcome."""
         command = pt.round_server_command(request.map_name, request.mode, request.tickrate, pt.round_port(number))
+        command_text = pt.command_line_text(command)
+        LOG.info("round %d server command: %s", number, command_text)
         since = time.time()
         server = await _start(
             *command,
@@ -526,6 +528,7 @@ class BuildActivities:
                 (folder / log_name).open("w", encoding="utf-8") as log,
                 (folder / console_name).open("w", encoding="utf-8") as console,
             ):
+                console.write(f"# server command: {command_text}\n")
                 await self._rounds(
                     request=request,
                     server=server,
@@ -561,9 +564,11 @@ class BuildActivities:
             (folder / log_name).write_text("".join(line + "\n" for line in merged), encoding="utf-8")
         # Kills and stuck events go to the round whose time span holds their time stamp.
         parts = pt.split_rounds(log_lines, windows)
+        reported_tick = pt.reported_tick_interval(log_lines)
         result.rounds = [
             replace(
                 pt.round_result(part, log_lines, rnd.wall_minutes, rnd.end_reason, request.timescale),
+                tick_interval=reported_tick,
                 # The replies carry no time stamp, so they were read while the round ran.
                 frame_time_min_ms=rnd.frame_time_min_ms,
                 frame_time_avg_ms=rnd.frame_time_avg_ms,
