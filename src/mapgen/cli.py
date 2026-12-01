@@ -26,6 +26,7 @@ from mapgen.corpus import CORPUS_ENV, DEFAULT_CORPUS, default_corpus_dir
 from mapgen.corpus.importer import CorpusImportError, import_corpus
 from mapgen.corpus.manifest import ManifestError, read_manifest, verify
 from mapgen.corpus.run import format_timings, run_corpus
+from mapgen.generate.brief import BriefError, dump_brief, new_brief
 from mapgen.geometry.displacement import DisplacementError
 from mapgen.geometry.phy import PhyError
 from mapgen.model.botlog import BotLogError, read_log
@@ -81,6 +82,23 @@ def _spec_lint(arguments: argparse.Namespace) -> int:
         print(line, file=sys.stderr)
     if findings:
         print(f"mapgen: {arguments.spec}: {len(findings)} findings", file=sys.stderr)
+        return 1
+    return 0
+
+
+def _brief_new(arguments: argparse.Namespace) -> int:
+    try:
+        text = dump_brief(new_brief(arguments.seed))
+    except BriefError as error:
+        print(f"mapgen: {error}", file=sys.stderr)
+        return USAGE_ERROR
+    if arguments.out is None:
+        sys.stdout.write(text)
+        return 0
+    try:
+        arguments.out.write_text(text, encoding="utf-8")
+    except OSError as error:
+        print(f"mapgen: {error}", file=sys.stderr)
         return 1
     return 0
 
@@ -526,6 +544,16 @@ def _add_build_commands(commands: "argparse._SubParsersAction[argparse.ArgumentP
     )
     lint_parser.add_argument("spec", type=Path, help="the spec YAML file")
     lint_parser.set_defaults(handler=_spec_lint)
+    brief = commands.add_parser("brief", help="work with generation briefs")
+    brief_commands = brief.add_subparsers(dest="brief_command", required=True, metavar="COMMAND")
+    brief_new = brief_commands.add_parser(
+        "new",
+        help="write a brief from a seed",
+        description="Write a brief for a seed. The same seed gives the same brief. Prints it, or writes it to --out.",
+    )
+    brief_new.add_argument("--seed", type=int, required=True, help="the seed, from 1 to 2147483647")
+    brief_new.add_argument("--out", type=Path, default=None, help="write the brief to this file")
+    brief_new.set_defaults(handler=_brief_new)
     _add_build_command(commands)
 
 

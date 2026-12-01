@@ -9,7 +9,7 @@ Each automated scenario lists its tests on its `Tests:` line, as pytest node IDs
 **Briefs**
 
 1. `mapgen brief new --seed N` writes a valid brief, the same brief for the same seed, and across seeds 1–100 covers 3, 4 and 5 stages, both objective types and both size classes.
-   Tests:
+   Tests: `tests/generate/test_brief.py::test_same_seed_gives_byte_identical_brief`, `tests/generate/test_brief.py::test_seeds_one_to_hundred_cover_every_value`, `tests/generate/test_brief.py::test_any_twelve_consecutive_seeds_cover_every_value`, `tests/generate/test_brief.py::test_brief_new_command_writes_the_brief`
 
 **Solvers**
 
