@@ -141,6 +141,9 @@ metadata:
       target_branch == "master" &&
       ({paths})
     pipelinesascode.tekton.dev/max-keep-runs: "5"
+    # A newer run of the same PipelineRun makes an older pending or running one useless: only
+    # the newest commit's image and chart matter, and the old build holds a CI slot.
+    pipelinesascode.tekton.dev/cancel-in-progress: "true"
 spec:
 {pipeline}  params:
     - name: repo_url
