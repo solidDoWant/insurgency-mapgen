@@ -26,7 +26,7 @@ import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 from rcon.source import rcon
 from temporalio import activity
@@ -351,13 +351,42 @@ class BuildActivities:
         console = pt.console_log(root)
         console.unlink(missing_ok=True)
         since = time.time()
+        folder.mkdir(parents=True, exist_ok=True)
+        # What Xvfb and the Wine process print is the only evidence of a server that dies before it writes a console.
+        with (
+            (folder / pt.XVFB_OUTPUT_LOG).open("wb") as xvfb_out,
+            (folder / pt.NAV_SERVER_OUTPUT_LOG).open("wb") as server_out,
+        ):
+            result.files += [pt.XVFB_OUTPUT_LOG, pt.NAV_SERVER_OUTPUT_LOG]
+            return await self._generate_nav(map_name, folder, result, xvfb_out, server_out, password, console, since)
+
+    async def _generate_nav(  # noqa: PLR0917
+        self,
+        map_name: str,
+        folder: Path,
+        result: PlaytestResult,
+        xvfb_out: IO[bytes],
+        server_out: IO[bytes],
+        password: str,
+        console: Path,
+        since: float,
+    ) -> Path | None:
+        root = self.paths.server_root
+        out: dict[str, Any] = {"stdout": xvfb_out, "stderr": asyncio.subprocess.STDOUT}
         try:
-            xvfb = await _start(self.paths.xvfb, *pt.xvfb_command()[1:], cwd=root)
+            xvfb = await _start(self.paths.xvfb, *pt.xvfb_command()[1:], cwd=root, **out)
             try:
                 socket = self.paths.x11_socket_dir / f"X{pt.DISPLAY.lstrip(':')}"
                 await _wait_for_display(xvfb, socket, self.paths.display_wait_seconds)
                 command = pt.nav_server_command(root, map_name, password)
-                server = await _start(self.paths.wine, *command[1:], cwd=root, env={"DISPLAY": pt.DISPLAY})
+                server = await _start(
+                    self.paths.wine,
+                    *command[1:],
+                    cwd=root,
+                    env={"DISPLAY": pt.DISPLAY},
+                    stdout=server_out,
+                    stderr=asyncio.subprocess.STDOUT,
+                )
                 try:
                     async with heartbeating():
                         errors = await self._wait_for_map(server, map_name, password)
