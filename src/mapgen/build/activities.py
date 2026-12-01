@@ -580,29 +580,60 @@ class BuildActivities:
         until = self.clock() + OBJECTIVE_START_SECONDS
         while not con.running and self.clock() < until:
             await con.next_line(max(0.01, min(self.round_timing.poll_seconds, until - self.clock())))
-        await con.send(list(obj.START_COMMANDS))
+        await self._checked(con, [obj.CHEATS_COMMAND], wait_for=obj.cheats_confirmed)
+        # The fallback wait has passed or the server confirmed; either way the cheat commands may go.
+        await self._checked(con, list(obj.START_COMMANDS))
         stages: list[ObjectiveStage] = []
         for index, stage in enumerate(plan):
             con.recorded = []
             con.recording = True
-            if stage.kind == "capture" and stage.target is not None:
-                lines = [*con.log_lines, *pt.read_server_log_lines(pt.server_logs(self.paths.server_root, since))]
-                await con.send(obj.capture_commands(stage.target, obj.security_bot_slots(lines)))
-            else:
-                await con.send(obj.cache_commands(stage.stage))
-            done = obj.stage_result(plan, index, [])
             until = self.clock() + OBJECTIVE_STAGE_SECONDS
-            while self.clock() < until:
-                await con.next_line(max(0.01, min(self.round_timing.poll_seconds, until - self.clock())))
+            if stage.kind == "capture" and stage.target is not None:
+                # Bots spawn protected; a teleport during that time does nothing.
+                await self._read_for(con, self.round_timing.spawn_protection_seconds)
+                lines = [*con.log_lines, *pt.read_server_log_lines(pt.server_logs(self.paths.server_root, since))]
+                await self._checked(con, obj.capture_commands(stage.target, obj.security_bot_slots(lines)))
+            else:
+                await self._checked(con, obj.cache_commands(stage.stage))
+            # The reply window after the command may already have read the whole effect.
+            while True:
                 done = obj.stage_result(plan, index, con.recorded)
                 if done.objective_done and (done.spawns_moved is True or index + 1 == len(plan)):
                     break
+                if self.clock() >= until:
+                    break
+                await con.next_line(max(0.01, min(self.round_timing.poll_seconds, until - self.clock())))
             con.recording = False
             stages.append(done)
             if not done.objective_done or done.spawns_moved is False:
                 break
+        # The restart starts the timed round, so its lines are left for that round's reader.
         await con.send(list(obj.END_COMMANDS))
         return obj.check_result(stages, len(plan))
+
+    @staticmethod
+    async def _read_for(con: _RoundConsole, seconds: float, until: Callable[[str], bool] | None = None) -> None:
+        """Read (and so log) console lines for ``seconds``, or until a line satisfies ``until``."""
+        end = time.monotonic() + seconds
+        while (left := end - time.monotonic()) > 0:
+            line = await con.next_line(left)
+            if line is not None and until is not None and until(line):
+                return
+
+    async def _checked(
+        self, con: _RoundConsole, commands: list[str], wait_for: Callable[[str], bool] | None = None
+    ) -> None:
+        """Send each command and read the console after it, so the server's reply lands in the console log.
+
+        With ``wait_for``, the read after a command lasts up to ``cheats_wait_seconds`` and ends at the first
+        line it accepts.
+        """
+        for command in commands:
+            await con.send([command])
+            if wait_for is None:
+                await self._read_for(con, self.round_timing.reply_seconds)
+            else:
+                await self._read_for(con, self.round_timing.cheats_wait_seconds, wait_for)
 
     async def _await_quiet_console(self, con: _RoundConsole) -> None:
         """Read until the ready line, then until the console prints nothing for a while.

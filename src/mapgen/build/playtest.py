@@ -78,6 +78,12 @@ class RoundTiming:
     poll_seconds: float = 1.0
     # While a round runs, ``stats`` goes to the console this often so the log shows the server's frame rate.
     stats_seconds: float = 60.0
+    # Cheat commands wait for the server to confirm ``sv_cheats 1``; without a reply they go out after this long.
+    cheats_wait_seconds: float = 5.0
+    # The console is read this long after each objective-check command, so the server's reply is logged with it.
+    reply_seconds: float = 1.0
+    # A bot spawns protected (30 s); it is moved only after this long.
+    spawn_protection_seconds: float = 32.0
 
 
 ROUND_TIMING = RoundTiming()
