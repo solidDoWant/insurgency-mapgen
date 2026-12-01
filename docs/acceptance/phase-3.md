@@ -54,7 +54,7 @@ Each automated scenario lists its tests on its `Tests:` line, as pytest node IDs
 15. A real build of a generated map reports `stages_reached` ≥ 1 in at least one of three rounds, and its objective check passes every stage.
     Tests:
 16. `mapgen gate` runs consecutive briefs, keeps the streak (passing maps, reset on failure) in `gate/streak.json`, and reports each map's outcome and revisions.
-    Tests:
+    Tests: `tests/generate/test_gate.py::test_a_failure_resets_the_streak_and_a_later_pass_counts_again`, `tests/generate/test_gate.py::test_consecutive_seeds_pass_and_reach_the_target`, `tests/generate/test_gate.py::test_an_error_stops_the_gate_without_touching_the_streak_and_the_seed_reruns`, `tests/generate/test_gate.py::test_a_result_waits_for_every_lower_seed`, `tests/generate/test_gate.py::test_a_changed_recorded_value_starts_a_new_streak`, `tests/generate/test_gate.py::test_a_changed_builder_image_starts_a_new_streak`
 
 **The gate**
 
@@ -65,4 +65,4 @@ Each automated scenario lists its tests on its `Tests:` line, as pytest node IDs
 **Records and costs**
 
 20. `mapgen generate` reports per map the revisions used, the wall time and, where Claude Code reports it, the tokens used; `mapgen gate` totals them for the streak.
-    Tests:
+    Tests: `tests/generate/test_gate.py::test_consecutive_seeds_pass_and_reach_the_target`

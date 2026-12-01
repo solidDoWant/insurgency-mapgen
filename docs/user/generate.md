@@ -72,3 +72,30 @@ The command writes all records to `<out>/<map>/`. The map name contains only `a`
 - `tokens`: `input_tokens` and `output_tokens` over all calls. Each is `null` when Claude Code reports no count.
 
 No prompt and no record contains game content.
+
+## `mapgen gate`
+
+`mapgen gate` runs `mapgen generate` on briefs from consecutive seeds and keeps a streak of passing maps. The gate passes when the streak reaches 20.
+
+```
+mapgen gate [--out gate] [--from-seed N] [--target 20] [--max-maps 100] [--max-revisions 3]
+```
+
+- Each seed gives the same brief as `mapgen brief new --seed N`. The first call starts at seed 1. Later calls continue after the last seed. `--from-seed N` starts at seed `N` instead. Use it after a reset to move on to new seeds. It drops the results of seeds `N` and up, and the results before `N` too when they do not end at `N - 1`.
+- A map that passes adds 1 to the streak. A map that fails sets the streak to 0.
+- A run that ends with `error` (an LLM error, a usage limit, a build service failure) stops the gate. The error does not change the streak. The next call runs that seed again.
+- The command exits 0 when the streak reaches `--target`. It exits 1 when it stops with a lower streak or on an error.
+- The records of each map are in `<out>/<map>/`, as for `mapgen generate`. A seed that runs again replaces its folder.
+
+### `gate/streak.json`
+
+| Key | What it holds |
+| --- | --- |
+| `schema` | `{"name": "gate-streak", "version": 1}`. |
+| `environment` | The values the maps were made with: `git_commit`, `prompt_versions`, `model`, `claude_version`, `builder_tag` and `baselines_sha256`. |
+| `maps` | One entry per map, in seed order: `seed`, `map`, `outcome`, `revisions`, `wall_seconds` and `tokens`. |
+| `streak` | The passing maps at the end of `maps`. A result counts only when every lower seed has a result. |
+| `target`, `passed` | The streak that passes the gate, and whether the streak reached it. |
+| `totals` | `maps`, `revisions`, `wall_seconds`, `input_tokens` and `output_tokens` over all `maps`. A token total is `null` when no map has a count. |
+
+When any value in `environment` differs from the current one, the gate drops the old results and starts a new streak. The builder image tag is the exception: the gate learns it from the first build, then compares each later build with it.

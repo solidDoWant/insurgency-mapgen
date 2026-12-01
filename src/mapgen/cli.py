@@ -27,6 +27,7 @@ from mapgen.corpus.importer import CorpusImportError, import_corpus
 from mapgen.corpus.manifest import ManifestError, read_manifest, verify
 from mapgen.corpus.run import format_timings, run_corpus
 from mapgen.generate.brief import BriefError, dump_brief, load_brief, new_brief
+from mapgen.generate.gate import STREAK_FILE, TARGET, git_commit, run_gate
 from mapgen.generate.llm import LLM as LanguageModel
 from mapgen.generate.llm import ClaudeCodeLLM, LLMError, RecordedLLM
 from mapgen.generate.loop import (
@@ -80,6 +81,7 @@ DEFAULT_REPORT_OUT = Path("build/report")
 DEFAULT_RUN_OUT = Path("build/corpus-run")
 DEFAULT_BASELINES = Path("tests/corpus/expected.json")
 DEFAULT_GENERATE_OUT = Path("generate")
+DEFAULT_GATE_OUT = Path("gate")
 
 
 def _spec_lint(arguments: argparse.Namespace) -> int:
@@ -157,6 +159,44 @@ def _generate(arguments: argparse.Namespace) -> int:
         print(f"mapgen: {result.error}", file=sys.stderr)
     print(f"{result.outcome} after {result.revisions} revisions", file=sys.stderr)
     return 0 if result.outcome == "passed" else 1
+
+
+def _gate(arguments: argparse.Namespace) -> int:
+    progress = lambda message: print(message, file=sys.stderr)  # noqa: E731
+    try:
+        baselines = json.loads(arguments.baselines.read_text(encoding="utf-8"))["stuck_baselines"]
+        claude = ClaudeCodeLLM()
+        version = claude.version()
+        options = {
+            "rounds": 3,
+            "round_minutes": arguments.round_minutes,
+            "timescale": arguments.timescale,
+            "objective_check": True,
+        }
+        runner = RemoteRunner(Gateway(*service_from_environment()), options, arguments.wait_minutes * 60.0, progress)
+        result = run_gate(
+            claude,
+            runner,
+            arguments.out,
+            from_seed=arguments.from_seed,
+            target=arguments.target,
+            max_maps=arguments.max_maps,
+            max_revisions=arguments.max_revisions,
+            baselines=baselines,
+            claude_version=version,
+            commit=git_commit(),
+            progress=progress,
+        )
+    except (BriefError, GenerateError, LLMError, RemoteBuildError, OSError, ValueError, KeyError) as error:
+        print(f"mapgen: {error}", file=sys.stderr)
+        return 1
+    print(arguments.out / STREAK_FILE)
+    document = result.document
+    print(f"streak {document['streak']} of {document['target']}", file=sys.stderr)
+    if result.stopped is not None:
+        print(f"mapgen: stopped on an error, {result.stopped}", file=sys.stderr)
+        return 1
+    return 0 if document["passed"] else 1
 
 
 def _built_from_spec(path: Path) -> BuiltMap | None:
@@ -611,7 +651,36 @@ def _add_build_commands(commands: "argparse._SubParsersAction[argparse.ArgumentP
     brief_new.add_argument("--out", type=Path, default=None, help="write the brief to this file")
     brief_new.set_defaults(handler=_brief_new)
     _add_generate_parser(commands)
+    _add_gate_parser(commands)
     _add_build_command(commands)
+
+
+def _add_gate_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
+    parser = commands.add_parser(
+        "gate",
+        help="generate maps from consecutive briefs and keep the streak",
+        description=(
+            "Draw briefs from consecutive seeds, run the generate loop on each and keep the streak of passing "
+            f"maps in <out>/{STREAK_FILE}. A failure resets the streak. Stops when the streak reaches --target, "
+            "after --max-maps maps, or on an error (which leaves the streak as it was; the seed runs again on "
+            "the next call). Starts a new streak when the code, prompts, model or baselines changed. "
+            "Exits 0 when the gate passes."
+        ),
+    )
+    parser.add_argument(
+        "--out", type=Path, default=DEFAULT_GATE_OUT, help=f"records folder (default: {DEFAULT_GATE_OUT})"
+    )
+    parser.add_argument("--from-seed", type=int, default=None, help="first seed to run (default: after the last one)")
+    parser.add_argument("--target", type=int, default=TARGET, help=f"streak that passes the gate (default: {TARGET})")
+    parser.add_argument("--max-maps", type=int, default=100, help="most maps for one call (default: 100)")
+    parser.add_argument("--max-revisions", type=int, default=DEFAULT_MAX_REVISIONS, help="most Builder outputs per map")
+    parser.add_argument(
+        "--baselines", type=Path, default=DEFAULT_BASELINES, help=f"stuck-rate baselines (default: {DEFAULT_BASELINES})"
+    )
+    parser.add_argument("--round-minutes", type=int, default=15, help="game minutes per bot round (default: 15)")
+    parser.add_argument("--timescale", type=int, default=4, help="engine time scale of the rounds (default: 4)")
+    parser.add_argument("--wait-minutes", type=float, default=240.0, help="longest wait per build (default: 240)")
+    parser.set_defaults(handler=_gate)
 
 
 def _add_generate_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
