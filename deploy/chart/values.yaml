@@ -29,13 +29,22 @@ config:
 tbot:
   configMap: insurgency-mapgen-tbot-config
   image: ""
+  # The audience of the projected ServiceAccount token tbot joins with:
+  # teleport.<cluster domain>. It has no default; the release sets it.
 gateway:
   tokenSecret:
     name: mapgen-build-token
     key: token
   port: 8080
+  # Memory request equals the limit; there is no CPU limit.
+  resources:
+    cpu: 50m
+    memory: 256Mi
 worker:
   maxReplicas: 2
+  resources:
+    cpu: "4"
+    memory: 8Gi
   terminationGracePeriodSeconds: 6600
 volumes:
   # Mounted read-only on the workers only.
