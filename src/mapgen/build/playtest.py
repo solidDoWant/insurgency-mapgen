@@ -95,6 +95,11 @@ class RoundTiming:
     cache_retry_seconds: float = 5.0
     # Explosions sent for one cache before the stage fails (the first and the retries).
     cache_attempts: int = 4
+    # Push mode: the server must print ``restarting game`` this long after the first bot is added
+    # (the nav mesh loads on demand), and goes quiet afterwards; else the setup goes out anyway.
+    restart_seconds: float = 120.0
+    # Push mode: each bot add waits this long for the ``joined team`` line it should cause.
+    add_wait_seconds: float = 10.0
 
 
 ROUND_TIMING = RoundTiming()
@@ -116,6 +121,32 @@ def round_recipe(bots_per_team: int) -> list[str]:
         "mp_waitingforplayers_cancel 1",
         "mp_restartround 1",
     ]
+
+
+# Push mode: the first bot add makes the server load the nav mesh and restart the game.
+RESTART_LINE = "restarting game"
+PUSH_FIRST_BOT = "ins_bot_add 1"
+# The server command that lists the PvP bot commands; its output goes to the round console log.
+FIND_BOT_COMMANDS = "find ins_bot"
+# Each add puts one bot on a team: ``ins_bot_add`` is the Security command, ``ins_bot_add_t2`` the Insurgent one.
+PUSH_ADD = {SECURITY: "ins_bot_add 1", INSURGENT: "ins_bot_add_t2 1"}
+
+
+def push_setup_commands() -> list[str]:
+    """What is sent again after the nav-load restart, which drops everything sent before it."""
+    return ["log on", "sv_logecho 1", FIND_BOT_COMMANDS]
+
+
+def push_start_commands() -> list[str]:
+    return ["mp_waitingforplayers_cancel 1", "mp_restartround 1"]
+
+
+def short_team(counts: BotCounts, bots_per_team: int) -> str | None:
+    """The team that has fewer than ``bots_per_team`` bots (Security first on a tie), or ``None`` when both are full."""
+    short = [t for t in (SECURITY, INSURGENT) if counts.teams.get(t, 0) < bots_per_team]
+    if not short:
+        return None
+    return min(short, key=lambda t: counts.teams.get(t, 0))
 
 
 def xvfb_command() -> list[str]:
@@ -150,7 +181,7 @@ def nav_server_command(server_root: Path, map_name: str, rcon_password: str) -> 
     ]
 
 
-def round_server_command(map_name: str) -> list[str]:
+def round_server_command(map_name: str, mode: str = MODE) -> list[str]:
     """The 32-bit Linux server, run from the clone's root with :func:`round_server_env`."""
     # Line-buffered, so each console line reaches the worker as it is printed.
     return [
@@ -173,7 +204,7 @@ def round_server_command(map_name: str) -> list[str]:
         "+sv_hibernate_when_empty",
         "0",
         "+map",
-        f"{map_name} {MODE}",
+        f"{map_name} {mode}",
     ]
 
 

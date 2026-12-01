@@ -18,6 +18,8 @@ ARTIFACTS_ROOT = "/artifacts"
 BuildState = Literal["queued", "running", "succeeded", "failed"]
 # A build compiles our map; a baseline plays a stock map with its shipped nav.
 BuildKind = Literal["build", "baseline"]
+# The game mode a round server starts: ``push`` is for stock-map baselines only.
+RoundMode = Literal["checkpoint", "push"]
 FailureKind = Literal[
     "unknown_map",
     "compile_error",
@@ -46,6 +48,7 @@ class BuildInput:
     timescale: int = 4  # 1-8; the Linux server's host_timescale once the bots have joined
     # Complete each stage's objective by console command before the rounds, and record whether spawns moved.
     objective_check: bool = False
+    mode: RoundMode = "checkpoint"
     schema_version: int = SCHEMA_VERSION
 
 
@@ -76,6 +79,7 @@ class PlaytestInput:
     bots_per_team: int
     timescale: int = 1
     objective_check: bool = False
+    mode: RoundMode = "checkpoint"
     schema_version: int = SCHEMA_VERSION
 
 

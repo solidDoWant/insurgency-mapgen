@@ -93,7 +93,7 @@ def activities(root: Path, compile_status: str) -> list[Callable[..., Any]]:
     @activity.defn(name="baseline")
     async def baseline(arg: PlaytestInput) -> PlaytestResult:
         folder = root / arg.build_id
-        (folder / "server.log").write_text("L round started\n")
+        (folder / "server.log").write_text("L push round started\n" if arg.mode == "push" else "L round started\n")
         # Stand-ins for game files that must never be served, even if they reached the folder.
         for name in (f"{arg.map_name}.bsp", f"{arg.map_name}.nav", "compile.log", f"{arg.map_name}.lin"):
             (folder / name).write_bytes(b"made-by-this-test")
@@ -491,6 +491,22 @@ def test_baseline_plays_a_stock_map_and_serves_only_its_log_and_summary(tmp_path
     asyncio.run(go())
 
 
+def test_baseline_mode_push_reaches_the_activity_and_the_default_is_checkpoint(tmp_path: Path) -> None:
+    async def go() -> None:
+        async with gateway(tmp_path) as (http, client):
+            logs = {}
+            for mode in (None, "push"):
+                fields = {} if mode is None else {"mode": mode}
+                resp = await http.post("/baselines", data=baseline_body(map="ministry", **fields), headers=AUTH)
+                assert resp.status == 202, await resp.text()
+                build_id = (await resp.json())["build_id"]
+                await finished(http, client, build_id)
+                logs[mode] = await (await http.get(f"/builds/{build_id}/server.log", headers=AUTH)).read()
+            assert logs == {None: b"L round started\n", "push": b"L push round started\n"}
+
+    asyncio.run(go())
+
+
 BAD_BASELINES: dict[str, bytes] = {
     "parent path": baseline_body(map=f"../{STOCK}"),
     "absolute path": baseline_body(map="/etc/passwd"),
@@ -501,6 +517,8 @@ BAD_BASELINES: dict[str, bytes] = {
     "name too long": baseline_body(map="a" * 65),
     "a generated map": baseline_body(map="mg_first_coop"),
     "name not a string": baseline_body(map=1),
+    "push on a generated map": baseline_body(map="mg_first_coop", mode="push"),
+    "an unknown mode": baseline_body(mode="deathmatch"),
     "missing map": json.dumps({"rounds": 1}).encode(),
     "rounds above 3": baseline_body(rounds=4),
     "rounds below 1": baseline_body(rounds=0),

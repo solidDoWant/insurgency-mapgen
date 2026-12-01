@@ -121,6 +121,7 @@ async def _play(activity: str, build: BuildInput, summary: BuildSummary) -> None
         bots_per_team=build.bots_per_team,
         timescale=build.timescale,
         objective_check=build.objective_check,
+        mode=build.mode,
     )
     played: PlaytestResult | None = None
     for _ in range(MAP_LOAD_TRIES):

@@ -279,6 +279,8 @@ class BuildActivities:
 
     @activity.defn(name="playtest")
     async def playtest(self, request: PlaytestInput) -> PlaytestResult:
+        if request.mode != pt.MODE:
+            raise ApplicationError(f"mode {request.mode!r} is for stock-map baselines only", non_retryable=True)
         folder = self.folder(request.build_id, request.map_name)
         bsp = folder / f"{request.map_name}.bsp"
         if not bsp.is_file():
@@ -439,7 +441,7 @@ class BuildActivities:
     async def play_rounds(self, request: PlaytestInput, folder: Path, result: PlaytestResult) -> None:
         """Every requested round on ``srcds_linux``, logging to ``server.log`` in the build folder."""
         root = self.paths.server_root
-        command = pt.round_server_command(request.map_name)
+        command = pt.round_server_command(request.map_name, request.mode)
         # Both servers write <game>/console.log; keep the x64 server's out of the way.
         x64_console = pt.console_log(root)
         if x64_console.is_file() and not x64_console.is_symlink():
@@ -554,7 +556,12 @@ class BuildActivities:
             return
         first_start = len(log_lines)
         try:
-            if not await self._start_bots(con, request.bots_per_team, since):
+            started = (
+                await self._start_push_bots(con, request.bots_per_team, since)
+                if request.mode == "push"
+                else await self._start_bots(con, request.bots_per_team, since)
+            )
+            if not started:
                 result.status = "bot_round_failed"
                 lines = [*log_lines, *pt.read_server_log_lines(pt.server_logs(self.paths.server_root, since))]
                 missing = pt.count_bots(lines).missing_team() or "a"
@@ -734,6 +741,48 @@ class BuildActivities:
                     await con.send(list(pt.RESEND_COMMANDS))
             await con.next_line(max(0.01, min(timing.poll_seconds, sent_at + timing.no_bots_seconds - now)))
         return True
+
+    async def _start_push_bots(self, con: _RoundConsole, bots_per_team: int, since: float) -> bool:
+        """The push recipe: one bot, the nav-load restart, the setup again, then bots to each short team.
+
+        Push does not preload the nav mesh. The first bot add loads it and restarts the game, and
+        every command sent during the restart is lost, ``log on`` included. So: send one bot, read until
+        ``restarting game`` and then a quiet console, send the setup again, and add one bot at a time to
+        whichever team has fewer ``joined team`` lines. Returns ``False`` when a team is still short
+        after too many adds or the timeout.
+        """
+        timing = self.round_timing
+
+        def joined_lines() -> list[str]:
+            return [*con.log_lines, *pt.read_server_log_lines(pt.server_logs(self.paths.server_root, since))]
+
+        await con.send([pt.PUSH_FIRST_BOT])
+        seen_by = self.clock() + timing.restart_seconds
+        restarted = False
+        while self.clock() < seen_by:
+            line = await con.next_line(max(0.01, min(timing.poll_seconds, seen_by - self.clock())))
+            if line is not None and pt.RESTART_LINE in line:
+                restarted = True
+                break
+        if not restarted:
+            LOG.warning("push: no %r line within %g s of the first bot", pt.RESTART_LINE, timing.restart_seconds)
+        quiet_by = self.clock() + timing.quiet_limit_seconds
+        while self.clock() < quiet_by:
+            if await con.next_line(min(timing.quiet_seconds, max(0.01, quiet_by - self.clock()))) is None:
+                break
+        await con.send(pt.push_setup_commands())
+        await self._read_for(con, timing.reply_seconds)
+        for _ in range(4 * bots_per_team):
+            team = pt.short_team(pt.count_bots(joined_lines()), bots_per_team)
+            if team is None:
+                await con.send(pt.push_start_commands())
+                return True
+            before = sum(pt.count_bots(joined_lines()).teams.values())
+            await con.send([pt.PUSH_ADD[team]])
+            deadline = self.clock() + timing.add_wait_seconds
+            while sum(pt.count_bots(joined_lines()).teams.values()) == before and self.clock() < deadline:
+                await con.next_line(max(0.01, min(timing.poll_seconds, deadline - self.clock())))
+        return False
 
     @activity.defn(name="write_summary")
     async def write_summary(self, request: SummaryInput) -> None:

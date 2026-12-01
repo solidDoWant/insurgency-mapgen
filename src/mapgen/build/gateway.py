@@ -6,7 +6,7 @@ volume, starts ``BuildMap`` and serves what the build produced.
 
 - ``POST /builds``: a tar (gzip allowed) of ``<map>.vmf``, ``<map>.txt`` and
   ``options.json``; returns the new build id.
-- ``POST /baselines``: JSON ``{map, rounds, round_minutes, bots_per_team, timescale}``;
+- ``POST /baselines``: JSON ``{map, rounds, round_minutes, bots_per_team, timescale, mode}``;
   plays a stock map with its shipped nav and returns the new build id.
 - ``GET /builds/<id>``: the build's state and summary.
 - ``GET /builds/<id>/<file>``: one artifact.
@@ -40,7 +40,7 @@ from temporalio.client import Client, WorkflowExecutionStatus
 from temporalio.service import RPCError, RPCStatusCode
 from ulid import ULID
 
-from mapgen.build.models import ARTIFACTS_ROOT, TASK_QUEUE, BuildInput, BuildKind, BuildSummary, builder_tag
+from mapgen.build.models import ARTIFACTS_ROOT, TASK_QUEUE, BuildInput, BuildKind, BuildSummary, RoundMode, builder_tag
 from mapgen.build.playtest import (
     NAV_SERVER_LOG,
     ROUND_CONDEBUG,
@@ -107,6 +107,7 @@ class BaselineRequest(pydantic.BaseModel):
     round_minutes: int = pydantic.Field(default=15, ge=5, le=30)
     bots_per_team: int = pydantic.Field(default=6, ge=1, le=16)
     timescale: int = pydantic.Field(default=4, ge=1, le=8)
+    mode: RoundMode = "checkpoint"
 
     @pydantic.field_validator("map")
     @classmethod
@@ -323,6 +324,7 @@ async def _post_baseline(request: web.Request) -> web.Response:
         round_minutes=baseline.round_minutes,
         bots_per_team=baseline.bots_per_team,
         timescale=baseline.timescale,
+        mode=baseline.mode,
     )
     return await _start(request, "Baseline", folder, build, kind="baseline")
 
