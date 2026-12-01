@@ -43,9 +43,7 @@ from ulid import ULID
 from mapgen.build.models import ARTIFACTS_ROOT, TASK_QUEUE, BuildInput, BuildKind, BuildSummary, RoundMode, builder_tag
 from mapgen.build.playtest import (
     NAV_SERVER_LOG,
-    ROUND_CONDEBUG,
-    ROUND_CONSOLE,
-    ROUND_LOGS,
+    ROUND_FILE_NAMES,
     ROUND_TELEMETRY,
     check_stock_map_name,
 )
@@ -64,7 +62,7 @@ MAP_NAME = re.compile(r"[a-z0-9_]{1,64}")
 OPTIONS_FILE = "options.json"
 # The fixed names of what a build produces; everything else in the folder is never served.
 ARTIFACT_SUFFIXES = (".bsp", ".nav", ".lin")
-ROUND_LOG_NAMES = ("server.log", ROUND_CONSOLE, ROUND_CONDEBUG, ROUND_LOGS, *ROUND_TELEMETRY)
+ROUND_LOG_NAMES = (*ROUND_FILE_NAMES, *ROUND_TELEMETRY)
 ARTIFACT_NAMES = ("compile.log", *ROUND_LOG_NAMES, NAV_SERVER_LOG, "summary.json")
 # A baseline plays a stock map: only its log and summary are ours to serve, never the map or its nav.
 BASELINE_ARTIFACT_NAMES = (*ROUND_LOG_NAMES, "summary.json")

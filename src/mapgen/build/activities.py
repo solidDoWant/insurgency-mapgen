@@ -49,6 +49,7 @@ from mapgen.build.models import (
 )
 from mapgen.build.summary import write_summary
 from mapgen.model.nav import NavFormatError, load_nav
+from mapgen.model.objectives import AreaLocator
 
 HEARTBEAT_SECONDS = 30.0
 RCON_WAIT_SECONDS = 300.0
@@ -153,6 +154,7 @@ class _RoundConsole:
         log: Any,
         console: Any,
         log_lines: list[str],
+        root: Path,
         sleep: Callable[[float], Awaitable[None]],
         line_gap_seconds: float,
     ) -> None:
@@ -161,6 +163,8 @@ class _RoundConsole:
         self.log = log
         self.console = console
         self.log_lines = log_lines
+        # The server folder this console's server runs in; its game logs are under it.
+        self.root = root
         self.sleep = sleep
         self.line_gap_seconds = line_gap_seconds
         self.tail: collections.deque[str] = collections.deque(maxlen=pt.CONSOLE_TAIL_LINES)
@@ -439,13 +443,63 @@ class BuildActivities:
         return None
 
     async def play_rounds(self, request: PlaytestInput, folder: Path, result: PlaytestResult) -> None:
-        """Every requested round on ``srcds_linux``, logging to ``server.log`` in the build folder."""
+        """Every requested round at the same time, each on its own ``srcds_linux`` and port.
+
+        Round 1 runs in the server clone on 27015, round 2 in a linked copy of it on 27016, and so
+        on, so the rounds share no console or log file. Each round's files go to the build folder under
+        :func:`mapgen.build.playtest.round_file` names.
+        """
         root = self.paths.server_root
-        command = pt.round_server_command(request.map_name, request.mode, request.tickrate)
         # Both servers write <game>/console.log; keep the x64 server's out of the way.
         x64_console = pt.console_log(root)
         if x64_console.is_file() and not x64_console.is_symlink():
             x64_console.replace(x64_console.with_name(pt.CLONE_X64_CONSOLE))
+        try:
+            roots = [pt.clone_for_round(root, number) for number in range(1, request.rounds + 1)]
+        except OSError as exc:
+            raise infrastructure(f"could not prepare the round servers: {exc}") from exc
+        # A build keeps its nav in the folder; a baseline plays the nav that ships with the stock map.
+        nav = folder / f"{request.map_name}.nav"
+        if not nav.is_file():
+            nav = pt.maps_dir(root) / f"{request.map_name}.nav"
+        locator = telemetry.locate(nav)
+        outcomes = [PlaytestResult(status="ok") for _ in roots]
+        try:
+            async with heartbeating():
+                tasks = [
+                    asyncio.ensure_future(self._play_round(request, folder, number, round_root, outcome, locator))
+                    for number, (round_root, outcome) in enumerate(zip(roots, outcomes, strict=True), start=1)
+                ]
+                try:
+                    done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_EXCEPTION)
+                    for task in tasks:
+                        if task in done and task.exception() is not None:
+                            raise task.exception()  # type: ignore[misc]
+                finally:
+                    for task in tasks:
+                        task.cancel()
+                    await asyncio.gather(*tasks, return_exceptions=True)
+        finally:
+            pt.remove_round_clones(root)
+        for outcome in outcomes:
+            result.rounds += outcome.rounds
+            result.files += outcome.files
+            result.errors += outcome.errors
+            if result.status == "ok":
+                result.status = outcome.status
+        result.objective_check = outcomes[0].objective_check
+
+    async def _play_round(  # noqa: PLR0917
+        self,
+        request: PlaytestInput,
+        folder: Path,
+        number: int,
+        root: Path,
+        result: PlaytestResult,
+        locator: AreaLocator | None,
+    ) -> None:
+        """One round on its own server in ``root``; writes its files and fills ``result`` with its outcome."""
+        command = pt.round_server_command(request.map_name, request.mode, request.tickrate, pt.round_port(number))
         since = time.time()
         server = await _start(
             *command,
@@ -458,41 +512,48 @@ class BuildActivities:
         assert server.stdin is not None
         assert server.stdout is not None
         log_lines: list[str] = []
-        # Each round's start and end as epoch seconds, in the order the rounds ran.
+        # The round's start and end as epoch seconds; the game log keeps only the lines inside.
         windows: list[tuple[float, float]] = []
-        log_path = folder / "server.log"
-        console_path = folder / pt.ROUND_CONSOLE
+        log_name = pt.round_file(pt.SERVER_LOG, number)
+        console_name = pt.round_file(pt.ROUND_CONSOLE, number)
         try:
-            async with heartbeating():
-                with log_path.open("w", encoding="utf-8") as log, console_path.open("w", encoding="utf-8") as console:
-                    await self._rounds(
-                        request=request,
-                        server=server,
-                        stdin=server.stdin,
-                        stdout=server.stdout,
-                        log=log,
-                        console=console,
-                        log_lines=log_lines,
-                        result=result,
-                        since=since,
-                        windows=windows,
-                    )
+            with (
+                (folder / log_name).open("w", encoding="utf-8") as log,
+                (folder / console_name).open("w", encoding="utf-8") as console,
+            ):
+                await self._rounds(
+                    request=request,
+                    server=server,
+                    root=root,
+                    check=number == 1,
+                    stdin=server.stdin,
+                    stdout=server.stdout,
+                    log=log,
+                    console=console,
+                    log_lines=log_lines,
+                    result=result,
+                    since=since,
+                    windows=windows,
+                )
         finally:
             await _stop(server)
-        result.files.append(pt.ROUND_CONSOLE)
+        result.files.append(console_name)
         condebug = pt.console_log(root)
         if condebug.is_file() and not condebug.is_symlink():
-            result.files.append(pt.collect(condebug, folder, pt.ROUND_CONDEBUG, request.map_name))
+            result.files.append(
+                pt.collect(condebug, folder, pt.round_file(pt.ROUND_CONDEBUG, number), request.map_name)
+            )
         logs = pt.server_logs(root, since)
         file_lines = pt.read_server_log_lines(logs)
         if logs:
-            (folder / pt.ROUND_LOGS).write_text("".join(line + "\n" for line in file_lines), encoding="utf-8")
-            result.files.append(pt.ROUND_LOGS)
+            logs_name = pt.round_file(pt.ROUND_LOGS, number)
+            (folder / logs_name).write_text("".join(line + "\n" for line in file_lines), encoding="utf-8")
+            result.files.append(logs_name)
         merged = pt.merge_log_lines(file_lines, log_lines)
         if len(merged) > len(log_lines):
             # The server's log files hold lines the console did not echo; the files are the full record.
             log_lines[:] = merged
-            log_path.write_text("".join(line + "\n" for line in merged), encoding="utf-8")
+            (folder / log_name).write_text("".join(line + "\n" for line in merged), encoding="utf-8")
         # Kills and stuck events go to the round whose time span holds their time stamp.
         parts = pt.split_rounds(log_lines, windows)
         result.rounds = [
@@ -505,15 +566,10 @@ class BuildActivities:
             )
             for part, rnd in zip(parts, result.rounds, strict=True)
         ]
-        result.files.append("server.log")
-        # A build keeps its nav in the folder; a baseline plays the nav that ships with the stock map.
-        nav = folder / f"{request.map_name}.nav"
-        if not nav.is_file():
-            nav = pt.maps_dir(root) / f"{request.map_name}.nav"
-        locator = telemetry.locate(nav)
-        for index, part in enumerate(parts[: len(pt.ROUND_TELEMETRY)]):
-            name = pt.ROUND_TELEMETRY[index]
-            telemetry.write_telemetry(folder / name, telemetry.parse_round(part).samples, locator)
+        result.files.append(log_name)
+        if parts:
+            name = pt.ROUND_TELEMETRY[number - 1]
+            telemetry.write_telemetry(folder / name, telemetry.parse_round(parts[0]).samples, locator)
             result.files.append(name)
         if result.status == "ok":
             missing = pt.count_bots(log_lines).missing_team()
@@ -526,6 +582,8 @@ class BuildActivities:
         *,
         request: PlaytestInput,
         server: asyncio.subprocess.Process,
+        root: Path,
+        check: bool,
         stdin: asyncio.StreamWriter,
         stdout: asyncio.StreamReader,
         log: Any,
@@ -544,6 +602,7 @@ class BuildActivities:
             log=log,
             console=console,
             log_lines=log_lines,
+            root=root,
             sleep=self.sleep,
             line_gap_seconds=self.round_timing.line_gap_seconds,
         )
@@ -563,7 +622,7 @@ class BuildActivities:
             )
             if not started:
                 result.status = "bot_round_failed"
-                lines = [*log_lines, *pt.read_server_log_lines(pt.server_logs(self.paths.server_root, since))]
+                lines = [*log_lines, *pt.read_server_log_lines(pt.server_logs(root, since))]
                 missing = pt.count_bots(lines).missing_team() or "a"
                 result.errors.append(
                     f"no {missing} bot joined within {self.round_timing.no_bots_seconds:g} s of the recipe;"
@@ -578,33 +637,29 @@ class BuildActivities:
                     + "\n".join(con.tail)
                 )
                 return
-            if request.objective_check:
+            # The check runs once, on the first round's server, before that round is timed.
+            if request.objective_check and check:
                 result.objective_check = await self._objective_check(con, request, since)
             if scale != 1:
                 await con.send(pt.timescale_commands(scale))
             stats_at = clock() + self.round_timing.stats_seconds
-            for index in range(request.rounds):
-                if index:
-                    await con.send(["mp_restartround 1"])
-                start = first_start if index == 0 else len(log_lines)
-                stats_start = len(con.stats_lines)
-                began = clock()
-                began_at = self.wall_clock()
-                reason = None
-                while reason is None:
-                    left = request.round_minutes * minute / scale - (clock() - began)
-                    line = await con.next_line(max(0.0, min(left, HEARTBEAT_SECONDS, stats_at - clock())))
-                    if clock() >= stats_at:
-                        await con.send(["stats"])
-                        stats_at = clock() + self.round_timing.stats_seconds
-                    game_minutes = (clock() - began) / minute * scale
-                    reason = pt.round_over(game_minutes * 60, request.round_minutes, line)
-                windows.append((began_at, self.wall_clock()))
-                this_round = pt.round_result(log_lines[start:], log_lines, (clock() - began) / minute, reason, scale)
-                fastest, average, slowest = pt.frame_times(pt.stats_fps(con.stats_lines[stats_start:]))
-                result.rounds.append(
-                    replace(this_round, frame_time_min_ms=fastest, frame_time_avg_ms=average, frame_time_max_ms=slowest)
-                )
+            began = clock()
+            began_at = self.wall_clock()
+            reason = None
+            while reason is None:
+                left = request.round_minutes * minute / scale - (clock() - began)
+                line = await con.next_line(max(0.0, min(left, HEARTBEAT_SECONDS, stats_at - clock())))
+                if clock() >= stats_at:
+                    await con.send(["stats"])
+                    stats_at = clock() + self.round_timing.stats_seconds
+                game_minutes = (clock() - began) / minute * scale
+                reason = pt.round_over(game_minutes * 60, request.round_minutes, line)
+            windows.append((began_at, self.wall_clock()))
+            this_round = pt.round_result(log_lines[first_start:], log_lines, (clock() - began) / minute, reason, scale)
+            fastest, average, slowest = pt.frame_times(pt.stats_fps(con.stats_lines))
+            result.rounds.append(
+                replace(this_round, frame_time_min_ms=fastest, frame_time_avg_ms=average, frame_time_max_ms=slowest)
+            )
         except EOFError as exc:
             raise infrastructure(f"the Linux server exited mid-round (status {server.returncode})") from exc
         # `log off` closes and flushes the server's own log file too.
@@ -653,7 +708,7 @@ class BuildActivities:
             if stage.kind == "capture" and stage.target is not None:
                 # Bots spawn protected; a teleport during that time does nothing.
                 await self._read_for(con, self.round_timing.spawn_protection_seconds)
-                lines = [*con.log_lines, *pt.read_server_log_lines(pt.server_logs(self.paths.server_root, since))]
+                lines = [*con.log_lines, *pt.read_server_log_lines(pt.server_logs(con.root, since))]
                 slots = obj.security_bot_slots(lines)
                 await self._checked(con, obj.capture_commands(stage.target, slots))
             else:
@@ -753,7 +808,7 @@ class BuildActivities:
         timing = self.round_timing
 
         def bots_joined() -> bool:
-            lines = [*con.log_lines, *pt.read_server_log_lines(pt.server_logs(self.paths.server_root, since))]
+            lines = [*con.log_lines, *pt.read_server_log_lines(pt.server_logs(con.root, since))]
             return pt.count_bots(lines).missing_team() is None
 
         await con.send(pt.round_recipe(bots_per_team))
@@ -784,7 +839,7 @@ class BuildActivities:
         timing = self.round_timing
 
         def joined_lines() -> list[str]:
-            return [*con.log_lines, *pt.read_server_log_lines(pt.server_logs(self.paths.server_root, since))]
+            return [*con.log_lines, *pt.read_server_log_lines(pt.server_logs(con.root, since))]
 
         await con.send([pt.PUSH_FIRST_BOT])
         seen_by = self.clock() + timing.restart_seconds

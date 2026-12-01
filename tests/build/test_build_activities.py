@@ -192,6 +192,10 @@ SERVER = """
     plan = json.loads(pathlib.Path("plan.json").read_text())
     TICK_LINE = "__TICK_LINE__"
     TICKS = __TICKS__
+    port = sys.argv[sys.argv.index("-port") + 1]
+    if plan.get("starts_log"):
+        with pathlib.Path(plan["starts_log"]).open("a") as f:
+            f.write(f"start {port}\\n")
     for line in plan["before"]:
         print(line, flush=True)
     if plan.get("exit_before_ready") is not None:
@@ -242,6 +246,8 @@ SERVER = """
                 (logs / name).write_text("".join(x + "\\n" for x in content))
             if not plan.get("never_running"):
                 print("Gamerules: entering state 'GR_STATE_RND_RUNNING'", flush=True)
+            if plan.get("starts_log"):
+                print(f"L 12/01/2026 - 10:00:00: mark {port}", flush=True)
             later = plan.get("round_after_restart", [])
             for line in later[restarts - 2] if restarts >= 2 and len(later) >= restarts - 1 else plan["round"]:
                 print(line, flush=True)
@@ -281,16 +287,19 @@ def server_setup(tmp_path: Path, plan: dict[str, Any]) -> tuple[BuildActivities,
     (root / "plan.json").write_text(json.dumps({"before": [], **plan}))
     folder = tmp_path / "artifacts" / BUILD
     folder.mkdir(parents=True)
+
     # The worker's clock counts the tick lines the fake server has printed, so a round, the join
     # check and the no-bots limit end on the server's events and not on how fast the machine is.
-    console = folder / pt.ROUND_CONSOLE
-
     def clock() -> float:
-        try:
-            lines = console.read_text(encoding="utf-8").splitlines()
-        except FileNotFoundError:
-            return 1000.0
-        return 1000.0 + TICK_SECONDS * sum(ln == TICK_LINE for ln in lines)
+        # Rounds play at the same time; the furthest console sets the time so no round waits on a slower one.
+        most = 0
+        for number in range(1, pt.MAX_ROUNDS + 1):
+            try:
+                lines = (folder / pt.round_file(pt.ROUND_CONSOLE, number)).read_text(encoding="utf-8").splitlines()
+            except FileNotFoundError:
+                continue
+            most = max(most, sum(ln == TICK_LINE for ln in lines))
+        return 1000.0 + TICK_SECONDS * most
 
     # The stand-in's log lines are stamped at STAMP_EPOCH, so the wall clock starts there.
     def wall_clock() -> float:
@@ -486,16 +495,51 @@ def test_the_round_server_is_started_with_condebug() -> None:
     assert "-condebug" in pt.round_server_command(MAP)
 
 
-def test_each_further_round_restarts_without_resending_the_recipe(tmp_path: Path) -> None:
-    # The second round's kill is stamped after the first round ended, inside the second round's time span.
-    later_kill = KILL.replace("10:00:00", "10:00:02")
-    acts, folder = server_setup(
-        tmp_path, {"round": [*bot_lines(6, 6), KILL], "round_after_restart": [[later_kill]], "restarts_needed": 1}
-    )
-    result = play(acts, folder, request(rounds=2))
-    sent = (tmp_path / "server" / "stdin.txt").read_text().splitlines()
-    assert sent == [*RECIPE, "mp_restartround 1", "log off", "quit"]
-    assert [r.kills for r in result.rounds] == [1, 1]
+def test_three_rounds_run_at_the_same_time_on_consecutive_ports_with_their_own_files(tmp_path: Path) -> None:
+    starts = tmp_path / "starts.txt"
+    acts, folder = server_setup(tmp_path, {"round": [*bot_lines(6, 6), KILL], "starts_log": str(starts)})
+    result = play(acts, folder, request(rounds=3))
+    assert sorted(starts.read_text().split("\n")[:-1]) == ["start 27015", "start 27016", "start 27017"]
+    assert len(result.rounds) == 3
+    for number, port in ((1, 27015), (2, 27016), (3, 27017)):
+        log = (folder / pt.round_file("server.log", number)).read_text()
+        marks = {ln.split(": ", 1)[1] for ln in log.splitlines() if ": mark " in ln}
+        assert marks == {f"mark {port}"}
+    assert (folder / "console-linux-2.log").is_file()
+    assert (folder / "console-linux-3.log").is_file()
+    assert not (tmp_path / "server" / pt.ROUND_CLONE_DIR).exists()
+
+
+def test_a_one_round_build_runs_one_server_on_the_first_port(tmp_path: Path) -> None:
+    starts = tmp_path / "starts.txt"
+    acts, folder = server_setup(tmp_path, {"round": [*bot_lines(6, 6), KILL], "starts_log": str(starts)})
+    result = play(acts, folder, request(rounds=1))
+    assert starts.read_text() == "start 27015\n"
+    assert len(result.rounds) == 1
+    assert (folder / "server.log").is_file()
+    assert not (folder / "server-2.log").exists()
+
+
+def test_the_round_servers_are_started_on_ports_counted_from_the_first() -> None:
+    ports = [pt.round_server_command(MAP, port=pt.round_port(n)) for n in (1, 2, 3)]
+    assert [c[c.index("-port") + 1] for c in ports] == ["27015", "27016", "27017"]
+
+
+def test_a_further_round_gets_its_own_console_and_logs_but_shares_the_binary(tmp_path: Path) -> None:
+    root = tmp_path / "server"
+    (root / "insurgency" / "logs").mkdir(parents=True)
+    (root / "insurgency" / "logs" / "old.log").write_text("x")
+    (root / "insurgency" / "console.log").write_text("x")
+    (root / "insurgency" / "maps").mkdir()
+    (root / "insurgency" / "maps" / "m.bsp").write_text("bsp")
+    (root / "srcds_linux").write_text("bin")
+    clone = pt.clone_for_round(root, 2)
+    assert pt.clone_for_round(root, 1) == root
+    assert (clone / "srcds_linux").read_text() == "bin"
+    assert (clone / "insurgency" / "maps" / "m.bsp").read_text() == "bsp"
+    assert list((clone / "insurgency" / "logs").iterdir()) == []
+    assert not (clone / "insurgency" / "console.log").exists()
+    assert not (clone / pt.ROUND_CLONE_DIR).exists()
 
 
 def test_server_exit_before_breakpad_is_a_map_load_crash(tmp_path: Path) -> None:
