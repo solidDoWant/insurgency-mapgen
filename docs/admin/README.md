@@ -55,4 +55,4 @@ Two imports of the same install write identical files, byte for byte. If a check
 
 ## Images
 
-The `compile` and `client` images are in `images/`. CI builds them and pushes them only to the private Harbor project `insurgency-mapgen`. Their READMEs are [`images/compile/README.md`](../../images/compile/README.md) and [`images/client/README.md`](../../images/client/README.md).
+The `compile`, `client` and `builder` images are in `images/`. CI builds them and pushes them only to the private Harbor project `insurgency-mapgen`. Their READMEs are [`images/compile/README.md`](../../images/compile/README.md), [`images/client/README.md`](../../images/client/README.md) and [`images/builder/README.md`](../../images/builder/README.md). The `builder` tag follows the commit (`sha-` and 12 hex digits); the other two use `IMAGE_REVISION`.

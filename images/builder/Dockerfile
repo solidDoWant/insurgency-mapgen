@@ -1,0 +1,53 @@
+# syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
+# The build service: the Temporal worker and the HTTP gateway (the same image runs both), with
+# Wine and Xvfb for Insurgency's map compilers and its x64 dedicated server. Build it from the
+# repository root: `docker buildx build -f images/builder/Dockerfile .`.
+#
+# No game files and no Steam login are in the image. The cluster mounts the Windows client and
+# the dedicated server as volumes, and the Steam login lives only on the cluster's volume.
+# Private registry only, like the other images in this repository.
+ARG BASE_IMAGE=public.ecr.aws/docker/library/ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b
+FROM ${BASE_IMAGE} AS base
+
+SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
+
+RUN <<EOT
+dpkg --add-architecture i386
+apt-get update
+DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+  wine wine32:i386 wine64 xvfb xauth python3 ca-certificates tini
+apt-get clean
+rm -rf /var/lib/apt/lists/*
+EOT
+
+FROM base AS install
+
+ARG UV_VERSION=0.8.22
+
+RUN <<EOT
+apt-get update
+DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends python3-venv python3-pip
+python3 -m venv /opt/uv
+/opt/uv/bin/pip install --no-cache-dir "uv==${UV_VERSION}"
+EOT
+
+WORKDIR /app
+COPY pyproject.toml uv.lock README.md ./
+COPY src/ src/
+# The locked, runtime-only environment; the system Python, so it matches the final stage.
+RUN /opt/uv/bin/uv sync --frozen --no-dev --no-editable --python /usr/bin/python3
+
+FROM base
+
+COPY --from=install /app/.venv /opt/mapgen
+COPY images/compile/bin/ /usr/local/bin/
+
+ENV PATH=/opt/mapgen/bin:$PATH \
+    WINEDEBUG=-all \
+    WINEPREFIX=/var/lib/wine/prefix
+
+# The worker is the default command; the gateway pod runs `python -m mapgen.build.gateway`.
+# Both read their settings from the chart's environment. The Wine prefix is created on first use,
+# not at build time.
+ENTRYPOINT ["tini", "--"]
+CMD ["python", "-m", "mapgen.build.worker"]

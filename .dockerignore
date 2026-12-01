@@ -1,0 +1,12 @@
+# The builder image builds from the repository root: send only what it needs, and never game
+# files or local state.
+*
+!pyproject.toml
+!uv.lock
+!README.md
+!src/**
+!images/compile/bin/**
+**/*.bsp
+**/*.nav
+**/*.vpk
+**/__pycache__
