@@ -46,6 +46,7 @@ from srctools.math import Matrix, Vec
 
 from mapgen.geometry.displacement import read_displacements
 from mapgen.geometry.phy import ConvexPiece, read_phy_file
+from mapgen.model.bsp_file import open_bsp
 
 BLOCKING_CONTENTS = BSPContents.SOLID | BSPContents.WINDOW | BSPContents.GRATE | BSPContents.OPAQUE
 SKIPPED_SIDE_FLAGS = SurfFlags.SKYBOX_2D | SurfFlags.SKYBOX_3D
@@ -252,7 +253,7 @@ def load_collision_mesh(bsp_path: Path, models_root: Path | None = None) -> Coll
 
     ``models_root`` holds the ``models/`` tree that static props name; without
     it props are left out."""
-    bsp = BSP(bsp_path)
+    bsp = open_bsp(bsp_path)
     brushes = mesh_from_brushes(collision_brushes(bsp))
     parts = [(brushes.vertices, brushes.faces)]
     parts += [(disp.vertices, disp.triangles()) for disp in read_displacements(bsp)]

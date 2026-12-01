@@ -23,6 +23,7 @@ from mapgen.geometry.displacement import DisplacementError
 from mapgen.geometry.phy import PhyError
 from mapgen.model.botlog import BotLogError, read_log
 from mapgen.model.bsp_entities import BspEntityError
+from mapgen.model.bsp_file import BspFormatError
 from mapgen.model.mapscript import MapScriptError
 from mapgen.model.nav import NavFormatError, load_nav
 from mapgen.report.html import INDEX_FILE, REPORT_FILE, render_index, render_report
@@ -30,7 +31,15 @@ from mapgen.report.plan import PlanError, read_events, render_plan, write_plans
 
 # Errors the input readers raise for a malformed nav, BSP, map script or
 # collision model; every command reports them as one line instead of a traceback.
-INPUT_ERRORS = (NavFormatError, MapScriptError, BspEntityError, DisplacementError, PhyError, KeyValError)
+INPUT_ERRORS = (
+    NavFormatError,
+    MapScriptError,
+    BspEntityError,
+    BspFormatError,
+    DisplacementError,
+    PhyError,
+    KeyValError,
+)
 
 # Exit status for a command line the user got wrong (argparse uses it too).
 USAGE_ERROR = 2

@@ -10,9 +10,10 @@ from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from srctools.bsp import BSP, BSP_LUMPS
+from srctools.bsp import BSP_LUMPS
 
 from mapgen.analyze import MapFiles, register
+from mapgen.model.bsp_file import open_bsp
 
 # Edicts the engine can hold. Insurgency needs room at run time for 30+ bots
 # and their weapons, so a map must not fill the table.
@@ -59,7 +60,7 @@ def _row(name: str, used: int, limit: int, unit: str) -> dict[str, object]:
     inputs=["bsp"],
 )
 def bsp_limits(files: MapFiles) -> Mapping[str, object]:
-    bsp = BSP(files.path("bsp"))
+    bsp = open_bsp(files.path("bsp"))
     rows = []
     for item in LUMP_LIMITS:
         size = len(bsp.lumps[item.lump].data)
