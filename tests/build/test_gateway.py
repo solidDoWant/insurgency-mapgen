@@ -100,6 +100,7 @@ def activities(root: Path, compile_status: str) -> list[Callable[..., Any]]:
 
     @activity.defn(name="write_summary")
     async def write(arg: SummaryInput) -> None:
+        arg.summary.builder_tag = "sha-0123456789ab"
         write_summary(arg.summary, root / arg.summary.build_id)
 
     return [compile_, playtest, baseline, write]
@@ -167,6 +168,7 @@ def test_successful_build_is_stored_started_and_served(tmp_path: Path) -> None:
             body = await finished(http, client, build_id)
             assert body["state"] == "succeeded"
             assert body["failure"] is None
+            assert body["builder_tag"] == "sha-0123456789ab"
             assert body["summary"]["rounds_requested"] == 2
             assert body["files"] == sorted(["compile.log", f"{MAP}.bsp", f"{MAP}.lin", "server.log", "summary.json"])
             bsp = await http.get(f"/builds/{build_id}/{MAP}.bsp", headers=AUTH)
@@ -240,6 +242,17 @@ def test_every_call_but_healthz_needs_the_token(tmp_path: Path, method: str, pat
             resp = await http.request(method, path, headers=headers, data=body)
             assert resp.status == 401
             assert list(tmp_path.iterdir()) == []
+
+    asyncio.run(go())
+
+
+def test_healthz_reports_the_builder_tag(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MAPGEN_BUILDER_TAG", "sha-0123456789ab")
+
+    async def go() -> None:
+        env = await start_test_server()
+        async with env, TestClient(TestServer(create_app(env.client, TOKEN, tmp_path))) as http:
+            assert (await (await http.get("/healthz")).json())["builder_tag"] == "sha-0123456789ab"
 
     asyncio.run(go())
 

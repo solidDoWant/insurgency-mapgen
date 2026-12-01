@@ -771,6 +771,17 @@ def test_write_summary_writes_into_the_build_folder_only(tmp_path: Path) -> None
     assert not (tmp_path / "escape").exists()
 
 
+def test_write_summary_records_the_builder_tag_of_the_worker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MAPGEN_BUILDER_TAG", "sha-0123456789ab")
+    acts = BuildActivities(paths(tmp_path))
+    run(acts.write_summary, SummaryInput(summary=BuildSummary(build_id=BUILD, map_name=MAP, state="failed")))
+    written = json.loads((tmp_path / "artifacts" / BUILD / "summary.json").read_text())
+    assert written["builder_tag"] == "sha-0123456789ab"
+    monkeypatch.delenv("MAPGEN_BUILDER_TAG")
+    run(acts.write_summary, SummaryInput(summary=BuildSummary(build_id=BUILD, map_name=MAP, state="failed")))
+    assert json.loads((tmp_path / "artifacts" / BUILD / "summary.json").read_text())["builder_tag"] is None
+
+
 # --- the baseline on a stock map --------------------------------------------
 
 STOCK = "ministry_coop"

@@ -40,6 +40,7 @@ from mapgen.build.models import (
     PlaytestInput,
     PlaytestResult,
     SummaryInput,
+    builder_tag,
 )
 from mapgen.build.summary import write_summary
 from mapgen.model.nav import NavFormatError, load_nav
@@ -593,4 +594,5 @@ class BuildActivities:
 
     @activity.defn(name="write_summary")
     async def write_summary(self, request: SummaryInput) -> None:
+        request.summary.builder_tag = builder_tag(os.environ)
         write_summary(request.summary, self.folder(request.summary.build_id))

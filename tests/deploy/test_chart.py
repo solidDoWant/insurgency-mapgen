@@ -322,6 +322,7 @@ EXPECTED_MOUNTS = {
             "TEMPORAL_ADDRESS",
             "TEMPORAL_NAMESPACE",
             "TEMPORAL_TASK_QUEUE",
+            "MAPGEN_BUILDER_TAG",
             "TEMPORAL_API_KEY",
             "TEMPORAL_TLS",
             "TEMPORAL_TLS_CA_CERT",
@@ -337,6 +338,7 @@ EXPECTED_MOUNTS = {
             "TEMPORAL_ADDRESS",
             "TEMPORAL_NAMESPACE",
             "TEMPORAL_TASK_QUEUE",
+            "MAPGEN_BUILDER_TAG",
             "TEMPORAL_API_KEY",
             "TEMPORAL_TLS",
             "TEMPORAL_TLS_CA_CERT",
@@ -497,3 +499,10 @@ def test_gateway_rolls_out_surge_first_and_the_worker_keeps_its_strategy(docs: l
 def test_gateway_is_ready_only_when_its_http_port_accepts_connections(docs: list[dict[str, Any]]) -> None:
     (container,) = [c for c in pod(docs, "gateway")["containers"] if c["name"] == "gateway"]
     assert container["readinessProbe"]["tcpSocket"]["port"] == "http"
+
+
+@pytest.mark.parametrize("controller", ["gateway", "worker"])
+def test_both_pods_get_the_builder_image_tag(controller: str) -> None:
+    spec = pod(render("--set", "image.tag=sha-0123456789ab"), controller)
+    (app,) = [c for c in spec["containers"] if c["name"] == controller]
+    assert {e["name"]: e.get("value") for e in app["env"]}["MAPGEN_BUILDER_TAG"] == "sha-0123456789ab"

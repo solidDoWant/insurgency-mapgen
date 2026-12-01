@@ -6,10 +6,12 @@ meaning, so a worker and a client on different versions notice.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Literal
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
+BUILDER_TAG_ENV = "MAPGEN_BUILDER_TAG"
 TASK_QUEUE = "mapgen-build"
 ARTIFACTS_ROOT = "/artifacts"
 
@@ -136,6 +138,8 @@ class BuildSummary:
     rounds: list[RoundResult] = field(default_factory=list)
     stages_reached: None = None
     patch_version: str | None = None
+    # The builder image tag of the worker that ran the build (``None`` when the worker did not know it).
+    builder_tag: str | None = None
     files: list[str] = field(default_factory=list)
     schema_version: int = SCHEMA_VERSION
 
@@ -146,3 +150,8 @@ class SummaryInput:
 
     summary: BuildSummary
     schema_version: int = SCHEMA_VERSION
+
+
+def builder_tag(environ: Mapping[str, str]) -> str | None:
+    """The builder image tag the chart passed to this process, or ``None`` when unset."""
+    return environ.get(BUILDER_TAG_ENV, "").strip() or None
