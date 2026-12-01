@@ -217,6 +217,22 @@ def prepare_clone(server_root: Path, map_name: str, bsp: Path, script: Path) -> 
     return target
 
 
+SOURCEMOD_HOME = Path("/opt/sourcemod")
+
+
+def install_sourcemod(server_root: Path, source: Path = SOURCEMOD_HOME) -> bool:
+    """Copy MetaMod:Source, SourceMod and the telemetry plugin from the image into the clone.
+
+    Returns ``False`` when the image has none (a development machine), so the round runs without
+    telemetry instead of failing.
+    """
+    addons = source / "addons"
+    if not addons.is_dir():
+        return False
+    shutil.copytree(addons, server_root / GAME / "addons", dirs_exist_ok=True)
+    return True
+
+
 def console_log(server_root: Path) -> Path:
     """Where a server started with ``-condebug`` writes its console."""
     return server_root / GAME / "console.log"

@@ -41,7 +41,7 @@ Each automated scenario lists its tests on its `Tests:` line, as pytest node IDs
 **Telemetry**
 
 11. The round server loads MetaMod:Source, SourceMod and `mapgen_telemetry` (versions and checksums pinned in the repository), and the plugin compiles in CI.
-    Tests:
+    Tests: `tests/build/test_sourcemod_image.py::test_every_download_in_the_dockerfile_has_a_sha256_sum` `tests/build/test_sourcemod_image.py::test_dockerfile_checks_the_sums_before_it_unpacks_and_installs_the_plugin` `tests/build/test_sourcemod_image.py::test_the_plugin_logs_every_documented_line` `tests/build/test_sourcemod_image.py::test_the_plugin_compiles_with_spcomp` `tests/build/test_sourcemod_image.py::test_install_copies_the_addons_into_the_clone`
 12. From a real round's log (fixture), the summary reports `stages_reached` and capture times per stage, and `telemetry.jsonl` holds bot positions every 5 seconds.
     Tests:
 13. The bot-log ingest reads `telemetry.jsonl`, and plan views draw kills, deaths, stuck points and movement heat from it.

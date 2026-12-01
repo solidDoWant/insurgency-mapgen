@@ -27,11 +27,31 @@ printf '%s\n' 'Types: deb' "URIs: https://snapshot.ubuntu.com/ubuntu/${UBUNTU_SN
 echo 'Acquire::https::snapshot.ubuntu.com::Verify-Peer "false";' > /etc/apt/apt.conf.d/99snapshot-bootstrap
 apt-get update
 DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-  wine wine32:i386 wine64 xvfb xauth python3 ca-certificates tini \
+  wine wine32:i386 wine64 xvfb xauth python3 ca-certificates curl tini \
   lib32gcc-s1 lib32stdc++6 libc6-i386 lib32z1
 rm /etc/apt/apt.conf.d/99snapshot-bootstrap
 apt-get clean
 rm -rf /var/lib/apt/lists/*
+EOT
+
+# MetaMod:Source and SourceMod for the round server, from alliedmods.net, checked against the sums
+# in the repository, and the project plugin compiled with the spcomp from the SourceMod archive.
+FROM base AS sourcemod
+
+ARG MMSOURCE_BUILD=1.12.0-git1231
+ARG SOURCEMOD_BUILD=1.12.0-git7264
+
+WORKDIR /build
+COPY images/builder/sourcemod/SHA256SUMS images/builder/sourcemod/mapgen_telemetry.sp ./
+RUN <<EOT
+curl -fsSLO "https://mms.alliedmods.net/mmsdrop/${MMSOURCE_BUILD%.*}/mmsource-${MMSOURCE_BUILD}-linux.tar.gz"
+curl -fsSLO "https://sm.alliedmods.net/smdrop/${SOURCEMOD_BUILD%.*}/sourcemod-${SOURCEMOD_BUILD}-linux.tar.gz"
+sha256sum --check --strict SHA256SUMS
+mkdir -p /opt/sourcemod
+tar -xzf "mmsource-${MMSOURCE_BUILD}-linux.tar.gz" -C /opt/sourcemod
+tar -xzf "sourcemod-${SOURCEMOD_BUILD}-linux.tar.gz" -C /opt/sourcemod
+cd /opt/sourcemod/addons/sourcemod/scripting
+./spcomp -o /opt/sourcemod/addons/sourcemod/plugins/mapgen_telemetry.smx /build/mapgen_telemetry.sp
 EOT
 
 FROM base AS install
@@ -62,6 +82,7 @@ FROM base
 
 COPY --from=install /app/.venv /opt/mapgen
 COPY images/compile/bin/ /usr/local/bin/
+COPY --from=sourcemod /opt/sourcemod /opt/sourcemod
 
 ENV PATH=/opt/mapgen/bin:$PATH \
     WINEDEBUG=-all \
