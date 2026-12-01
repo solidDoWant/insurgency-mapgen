@@ -1,6 +1,8 @@
 """Plan views drawn from the checkpoint fixture and from meshes built in code."""
 
+import dataclasses
 import json
+import math
 import shutil
 from pathlib import Path
 from typing import cast
@@ -11,7 +13,7 @@ from PIL import Image
 
 from mapgen.analyze import registered, write
 from mapgen.cli import main
-from mapgen.model.nav import VISIBLE_AREA_DTYPE, NavArea, NavMesh, load_nav
+from mapgen.model.nav import VISIBLE_AREA_DTYPE, NavArea, NavMesh, load_nav, write_nav
 from mapgen.report.plan import (
     BACKGROUND,
     EVENT_STYLES,
@@ -121,3 +123,31 @@ def test_plan_command_writes_a_png_per_stage_and_lists_unknown_maps(
     assert sorted(p.name for p in (out / MAP).iterdir()) == ["stage-0.png", "stage-1.png"]
     assert main(["plan", "nope_map", "--corpus", str(corpus), "--out", str(out)]) == 2
     assert MAP in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("fault", ["nan", "huge", "dangling"])
+@pytest.mark.parametrize("command", ["plan", "analyze"])
+def test_commands_refuse_a_crafted_nav_with_one_error_line(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], command: str, fault: str
+) -> None:
+    corpus = tmp_path / "corpus"
+    shutil.copytree(FIXTURES / MAP, corpus / MAP)
+    files = {f.name: {"size": f.stat().st_size, "sha256": "0" * 64} for f in (corpus / MAP).iterdir()}
+    (corpus / "MANIFEST.json").write_text(json.dumps({"maps": {MAP: files}}))
+    mesh = load_nav(corpus / MAP / f"{MAP}.nav")
+    first = mesh.areas[0]
+    bad = {
+        "nan": dataclasses.replace(first, north_west=(math.nan, first.north_west[1], first.north_west[2])),
+        "huge": dataclasses.replace(first, south_east=(3e38, 3e38, first.south_east[2])),
+        "dangling": dataclasses.replace(first, connections=((999999,), *first.connections[1:])),
+    }[fault]
+    nav = tmp_path / "crafted.nav"
+    nav.write_bytes(write_nav(dataclasses.replace(mesh, areas=(bad, *mesh.areas[1:]))))
+    argv = [command, *(["all"] if command == "analyze" else []), MAP]
+    code = main([*argv, "--corpus", str(corpus), "--nav", str(nav), "--out", str(tmp_path / "out")])
+    lines = capsys.readouterr().err.strip().splitlines()
+    assert code == 1
+    assert len(lines) == 1
+    assert lines[0].startswith("mapgen: ")
+    assert "crafted.nav" in lines[0]
+    assert f"area {first.id}" in lines[0]

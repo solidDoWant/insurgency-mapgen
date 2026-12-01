@@ -30,11 +30,11 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 from srctools import Keyvalues
-from srctools.bsp import BSP
 from srctools.keyvalues import KeyValError
 from srctools.vpk import VPK, FileInfo
 
 from mapgen.corpus.manifest import MANIFEST_NAME, sha256_file
+from mapgen.model.bsp_file import open_bsp
 from mapgen.model.mapscript import MapScriptError, parse_map_script
 
 MISC_VPK = "insurgency_misc_dir.vpk"
@@ -220,7 +220,7 @@ def _find_models(content: Path, names: list[str]) -> dict[str, _Source]:
     for name in names:
         bsp_path = content / "maps" / f"{name}.bsp"
         try:
-            props = BSP(bsp_path).props
+            props = open_bsp(bsp_path).props
         except (OSError, ValueError, KeyError) as error:
             raise CorpusImportError(f"{bsp_path}: cannot read its static props: {error}") from error
         for raw in sorted({prop.model for prop in props}):

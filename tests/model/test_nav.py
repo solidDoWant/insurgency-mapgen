@@ -1,7 +1,11 @@
 """The nav reader and writer on nav files built byte by byte in the tests."""
 
+import dataclasses
+import math
 import struct
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -9,6 +13,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from mapgen.model.nav import (
+    MAX_COORDINATE,
     VISIBLE_AREA_DTYPE,
     Direction,
     EncounterPath,
@@ -135,7 +140,9 @@ def test_every_truncation_raises_a_format_error_within_the_data() -> None:
     for end in range(len(data)):
         with pytest.raises(NavFormatError) as caught:
             read_nav(data[:end])
-        assert 0 <= caught.value.offset <= end
+        offset = caught.value.offset
+        assert offset is not None
+        assert 0 <= offset <= end
 
 
 def test_bytes_after_the_ladders_are_rejected() -> None:
@@ -228,3 +235,56 @@ def test_any_written_mesh_reads_back_to_the_same_bytes(mesh: NavMesh) -> None:
 @pytest.mark.parametrize("path", sorted(FIXTURES.glob("**/*.nav")), ids=lambda p: p.name)
 def test_fixture_navs_round_trip_byte_for_byte(path: Path) -> None:
     assert write_nav(load_nav(path)) == path.read_bytes()
+
+
+def _loaded_error(tmp_path: Path, mutate: Callable[[NavMesh], NavMesh]) -> str:
+    mesh = read_nav((FIXTURES / "fixture_checkpoint" / "fixture_checkpoint.nav").read_bytes())
+    path = tmp_path / "crafted.nav"
+    path.write_bytes(write_nav(mutate(mesh)))
+    with pytest.raises(NavFormatError) as caught:
+        load_nav(path)
+    return str(caught.value)
+
+
+def _first_area(mesh: NavMesh, **changes: Any) -> NavMesh:
+    return dataclasses.replace(mesh, areas=(dataclasses.replace(mesh.areas[0], **changes), *mesh.areas[1:]))
+
+
+@pytest.mark.parametrize("bad", [math.nan, math.inf, -math.inf, 3e38])
+def test_a_nav_with_non_finite_or_extreme_corners_is_refused_naming_the_area(tmp_path: Path, bad: float) -> None:
+    def mutate(mesh: NavMesh) -> NavMesh:
+        nw = mesh.areas[0].north_west
+        return _first_area(mesh, north_west=(bad, nw[1], nw[2]))
+
+    message = _loaded_error(tmp_path, mutate)
+    assert (
+        f"area {read_nav((FIXTURES / 'fixture_checkpoint' / 'fixture_checkpoint.nav').read_bytes()).areas[0].id}"
+        in message
+    )
+    assert "crafted.nav" in message
+
+
+def test_the_largest_allowed_coordinate_is_accepted_and_the_next_float_is_not(tmp_path: Path) -> None:
+    path = tmp_path / "edge.nav"
+    mesh = read_nav((FIXTURES / "fixture_checkpoint" / "fixture_checkpoint.nav").read_bytes())
+    nw = mesh.areas[0].north_west
+    path.write_bytes(write_nav(_first_area(mesh, north_west=(MAX_COORDINATE, nw[1], nw[2]))))
+    load_nav(path)
+    over = float(np.nextafter(np.float32(MAX_COORDINATE), np.float32(np.inf)))
+    path.write_bytes(write_nav(_first_area(mesh, north_west=(over, nw[1], nw[2]))))
+    with pytest.raises(NavFormatError):
+        load_nav(path)
+
+
+def test_a_connection_to_a_missing_area_is_refused_naming_the_area(tmp_path: Path) -> None:
+    message = _loaded_error(tmp_path, lambda mesh: _first_area(mesh, connections=((999999,), (), (), ())))
+    assert "connects to missing area 999999" in message
+
+
+def test_a_ladder_to_a_missing_area_or_an_area_with_a_missing_ladder_is_refused(tmp_path: Path) -> None:
+    def ladder_top(mesh: NavMesh) -> NavMesh:
+        ladder = NavLadder(5, 32.0, (0.0, 0.0, 100.0), (0.0, 0.0, 0.0), 100.0, 0, 999999, 0, 0, 0, mesh.areas[0].id)
+        return dataclasses.replace(mesh, ladders=(ladder,))
+
+    assert "leads to missing area 999999" in _loaded_error(tmp_path, ladder_top)
+    assert "missing ladder 888888" in _loaded_error(tmp_path, lambda mesh: _first_area(mesh, ladders_up=(888888,)))

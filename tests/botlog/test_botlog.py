@@ -1,8 +1,10 @@
 import json
 from pathlib import Path
 
+import pytest
+
 from mapgen.analyze.output import dumps
-from mapgen.model.botlog import parse_log, read_log, read_stage_starts
+from mapgen.model.botlog import BotLogError, parse_log, read_log, read_stage_starts
 from mapgen.report.plan import read_events
 
 STAMP = "L 11/30/2026 - 11:45:{s:02d}: "
@@ -116,3 +118,29 @@ def test_events_after_midnight_keep_the_stage_that_started_before_midnight() -> 
     seconds = [e["second"] for e in doc["events"]]
     assert seconds == sorted(seconds)
     assert dumps(doc) == dumps(parse_log(text, objectives, starts))
+
+
+_KILL_AT = (
+    'L 11/30/2026 - 11:45:36: "A<2><BOT><#Team_Insurgent>" killed "B<3><BOT><#Team_Security>" with "ak" at ({}, 0, 0)\n'
+)
+
+
+def test_position_too_long_for_a_float_is_skipped_and_still_serialises() -> None:
+    kill = _KILL_AT
+    result = parse_log(kill.format("9" * 400) + kill.format(1), {1: (0.0, 0.0)})
+    assert result["skipped_lines"] == 1
+    assert len(result["kills"]) == 1
+    dumps(result)
+
+
+def test_huge_but_finite_position_does_not_crash_stage_lookup() -> None:
+    kill = _KILL_AT
+    result = parse_log(kill.format("9" * 300), {1: (0.0, 0.0)})
+    assert len(result["kills"]) == 1
+
+
+def test_stage_number_too_long_is_a_botlog_error_naming_the_file(tmp_path: Path) -> None:
+    path = tmp_path / "x.log.stages"
+    path.write_text("11:45:00 stage " + "1" * 5000 + "\n")
+    with pytest.raises(BotLogError, match=r"x\.log\.stages"):
+        read_stage_starts(path)

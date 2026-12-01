@@ -23,11 +23,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import networkx as nx
-from srctools.bsp import BSP
 
 from mapgen.analyze import cache as output_cache
 from mapgen.analyze.output import dumps
 from mapgen.geometry.collision import static_prop_models
+from mapgen.model.bsp_file import open_bsp
 
 _CHUNK = 1 << 20
 
@@ -267,7 +267,7 @@ class _MapRun:
         if models_root is None:
             return [{"models": "none"}]
         if bsp_path not in self._models:
-            files = static_prop_models(BSP(bsp_path), models_root)
+            files = static_prop_models(open_bsp(bsp_path), models_root)
             self._models[bsp_path] = [
                 {"file": path.relative_to(models_root).as_posix(), "sha256": self._hash(path)} for path in files
             ]

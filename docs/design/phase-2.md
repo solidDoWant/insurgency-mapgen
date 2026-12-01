@@ -68,7 +68,11 @@ Agents have no cluster access, so compile and game runs go through a build servi
   Each activity heartbeats, has a timeout and retries on infrastructure failures (a crashed server, a lost pod), but not on a compile error or a leak, which are results. Workflow and activity code is deterministic in the Temporal sense; anything that touches files, processes or the clock is an activity.
 - **Workers:** one worker type on task queue `mapgen-build`, one build at a time per worker pod (the game server needs the pod's CPUs). Each pod has the Windows client volume read-only and its own ext4 clone of the dedicated server, plus the shared artifact volume. Workers scale on task-queue backlog with KEDA, from 0 to a small maximum, as other Temporal workers in the cluster do.
 - **Gateway:** the agents' VM has no Temporal identity, and build artifacts exceed Temporal's payload size, so a small HTTP gateway is the agents' interface: `POST /builds` (tarball of VMF, map script and options; it stores them in the artifact volume and starts `BuildMap`), `GET /builds/<id>` (the workflow's status and summary), `GET /builds/<id>/<file>` (artifacts). `mapgen remote-build <spec>` builds locally, sends the request, waits and downloads into `DIR`.
-- **Where:** a container image in `images/builder` (Wine, Xvfb, Python with the Temporal SDK `temporalio`, the worker and gateway code, no game files), pushed to the private Harbor like the other images. Everything runs in the throwaway Kubernetes namespace `mapgen-build`, against a Temporal namespace `insurgency-mapgen`. The operator creates the Temporal namespace and gives the workers and gateway Teleport workload identities with `insurgency-mapgen:write` (the cluster's pattern, for example `backup/tape-archiver/control-worker/teleport-workload-identity.yaml` in infra-mk3), and gives the agents' VM network access to the gateway only.
+- **Where and how it ships:** like `solidDoWant/media-processor`, the cluster's existing Temporal worker service:
+  - a container image in `images/builder` (Wine, Xvfb, Python with the Temporal SDK `temporalio`, the worker and gateway code, no game files), pushed to the private Harbor like the other images;
+  - a Helm chart in `deploy/chart` modelled on media-processor's: `config.temporal` (address, namespace, task queue, JWT from a file that tbot rotates, TLS with the cluster root CA, a KEDA API-key Secret), one controller per worker group plus the gateway, KEDA scaling on task-queue backlog, and volume mounts for the game files and artifacts. CI publishes the chart (it holds no game content).
+  - The operator opens an infra-mk3 pull request that deploys it in the Kubernetes namespace `insurgency-mapgen`, labelled `temporal.home.arpa/enabled=true`, so the cluster creates the Temporal namespace `insurgency-mapgen`. The PR has: the HelmRelease, the Teleport bot, role, token and workload identity (`insurgency-mapgen:write`) with the tbot config, the KEDA-auth tbot Deployment (`insurgency-mapgen:read`), network policies (the agents' VM may reach the gateway only), the game-file volumes and their download jobs, alerts and a dashboard. **The owner approves and merges it**; nothing is deployed before that.
+  - Game files: the dedicated server downloads anonymously (a Job); the Windows client needs the project's Steam account, whose saved login the operator copies or recreates in that namespace.
 - **Content boundary:** the gateway serves only what a build produced from this project's own spec (the BSP, nav and logs of our map), never game files.
 - **Tests:** workflow logic runs in CI with Temporal's test environment and fake activities that return canned artifacts. Real builds run on the VM tier against the deployed service (`make build-check`), not in CI.
 
@@ -83,7 +87,6 @@ Phase 2 is done when `specs/examples/first.yaml` goes through the whole loop: li
 - Displacements, ladders, curved geometry, water.
 - Counterattack and wave tuning.
 - vvis optimisation beyond what a box layout gets for free.
-- Running the build service outside the throwaway namespace.
 
 ## CI time
 
