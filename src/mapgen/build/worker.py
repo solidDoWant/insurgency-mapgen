@@ -3,7 +3,10 @@
 ``python -m mapgen.build.worker [worker|gateway]``. Both read the chart's
 ``TEMPORAL_*`` environment. The worker runs one activity at a time, because
 the game server needs the pod's CPUs. On SIGTERM it stops polling and finishes
-the activity it runs. After ``MAPGEN_WORKER_IDLE_EXIT_AFTER`` seconds (default
+the activity it runs. A worker takes one activity: when it starts, the worker stops
+polling, finishes that activity and exits 0, so the next activity runs on a fresh Job
+with the current image. The build's files live on the shared artifacts volume, which the
+next Job sees. After ``MAPGEN_WORKER_IDLE_EXIT_AFTER`` seconds (default
 300; 0 turns it off) with no activity running, the worker stops the same way and
 exits 0, which ends its Job.
 """
@@ -80,14 +83,25 @@ async def _refresh_api_key(client: Client, value: str) -> None:
 class IdleTracker:
     """Counts running activities and says when the worker has had none for ``after`` seconds."""
 
-    def __init__(self, after: float, clock: Callable[[], float] = time.monotonic) -> None:
+    def __init__(
+        self,
+        after: float,
+        clock: Callable[[], float] = time.monotonic,
+        on_first_start: Callable[[], None] | None = None,
+    ) -> None:
         self.after = after
+        self._on_first_start = on_first_start
+        self.took_activity = False
         self._clock = clock
         self._running = 0
         self._idle_since = clock()
 
     def started(self) -> None:
         self._running += 1
+        if not self.took_activity:
+            self.took_activity = True
+            if self._on_first_start is not None:
+                self._on_first_start()
 
     def finished(self) -> None:
         self._running -= 1
@@ -137,7 +151,10 @@ async def _health(_: web.Request) -> web.Response:
 
 async def run_worker(environ: Mapping[str, str]) -> None:
     client = await connect(environ)
-    tracker = IdleTracker(idle_exit_after(environ))
+    stopping: list[asyncio.Future[None]] = []
+    tracker = IdleTracker(
+        idle_exit_after(environ), on_first_start=lambda: stopping.append(asyncio.ensure_future(worker.shutdown()))
+    )
     worker = Worker(
         client,
         task_queue=environ.get("TEMPORAL_TASK_QUEUE", TASK_QUEUE),

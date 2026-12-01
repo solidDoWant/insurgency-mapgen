@@ -35,6 +35,8 @@ The folder gets the files that the build made: `<map>.bsp`, `<map>.nav`, `<map>.
 
 If the build fails, the command still downloads `summary.json` and the logs that exist. Then it prints the `failure` value and exits with status 1. If the spec has findings, or the service cannot be reached, the command exits with status 1 and sends nothing.
 
+The command prints the `builder image tag` that ran the build. If the service now reports a different tag, the command also prints a warning that names both tags. Your build ran on an older image. Run it again to use the current one.
+
 ## Check the service
 
 `make build-check` runs the tests that need the service. It asks `GET /healthz` first. If the service does not answer, the tests are skipped with a message, and the scenarios that need it are not passing. CI never runs this target.

@@ -18,7 +18,15 @@ from mapgen.analyze.output import dumps
 from mapgen.analyze.ranges import compute_ranges, load_documents
 from mapgen.build import gate
 from mapgen.build.loop import Step, loop_document, run_steps, write_loop
-from mapgen.build.remote import Gateway, RemoteBuildError, pack_request, remote_build, service_from_environment
+from mapgen.build.remote import (
+    Gateway,
+    RemoteBuildError,
+    builder_tag_warning,
+    current_builder_tag,
+    pack_request,
+    remote_build,
+    service_from_environment,
+)
 from mapgen.build.validate import ValidateError, validate_map, validation_document
 from mapgen.build.validate import render_findings as render_validation
 from mapgen.build.vmf import BuiltMap, build_map
@@ -259,6 +267,9 @@ def _remote_build(arguments: argparse.Namespace) -> int:
     for path in result.files:
         print(f"wrote {path}")
     print(f"builder image tag: {result.builder_tag or 'unknown'}")
+    warning = builder_tag_warning(result.builder_tag, current_builder_tag(gateway.url))
+    if warning:
+        print(f"mapgen: warning: {warning}", file=sys.stderr)
     if result.state != "succeeded":
         print(f"mapgen: {result.build_id} failed: {result.failure or 'unknown'} (see summary.json)", file=sys.stderr)
         return 1
