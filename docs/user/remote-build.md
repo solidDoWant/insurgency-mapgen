@@ -31,7 +31,7 @@ Options:
 
 ## The result
 
-The folder gets the files that the build made: `<map>.bsp`, `<map>.nav`, `<map>.lin`, `compile.log`, `server-x64.log`, `server.log`, `console-linux.log`, `console.log`, `server-logs.log` and `summary.json`. The [summary](build-summary.md) says what happened.
+The folder gets the files that the build made: `<map>.bsp`, `<map>.nav`, `<map>.lin`, `compile.log`, `server-x64.log`, `server.log`, `console-linux.log`, `console.log`, `server-logs.log`, `telemetry-1.jsonl` to `telemetry-3.jsonl` and `summary.json`. The [summary](build-summary.md) says what happened.
 
 If the build fails, the command still downloads `summary.json` and the logs that exist. Then it prints the `failure` value and exits with status 1. If the spec has findings, or the service cannot be reached, the command exits with status 1 and sends nothing.
 

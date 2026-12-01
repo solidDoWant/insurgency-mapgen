@@ -92,7 +92,7 @@ class ObjectiveGraph:
 
 def build_objective_graph(entities: CheckpointEntities, script: MapScript, mesh: NavMesh) -> ObjectiveGraph:
     """Join the checkpoint entities (BSP and script merged), the map script and the nav mesh."""
-    locator = _AreaLocator(mesh)
+    locator = AreaLocator(mesh)
     attacking = TEAMS.get(script.attacking_team.strip().lower())
     by_name: dict[str, list[CheckpointEntity]] = {}
     for ent in entities.entities:
@@ -142,7 +142,7 @@ def _objective(
     entities: CheckpointEntities,
     *,
     by_name: dict[str, list[CheckpointEntity]],
-    locator: _AreaLocator,
+    locator: AreaLocator,
     used: set[int],
     problems: list[str],
 ) -> Objective | None:
@@ -178,7 +178,7 @@ def _objective(
 
 
 def _spawn_zone(
-    name: str, team: int, zones: list[CheckpointEntity], entities: CheckpointEntities, locator: _AreaLocator
+    name: str, team: int, zones: list[CheckpointEntity], entities: CheckpointEntities, locator: AreaLocator
 ) -> SpawnZone:
     lowered = name.lower()
     points = tuple(
@@ -212,7 +212,7 @@ def _union_bounds(bounds: Iterable[tuple[Vec3, Vec3] | None]) -> tuple[Vec3, Vec
     return (lo[0], lo[1], lo[2]), (hi[0], hi[1], hi[2])
 
 
-class _AreaLocator:
+class AreaLocator:
     """Finds nav areas under points and inside brush volumes."""
 
     def __init__(self, mesh: NavMesh) -> None:

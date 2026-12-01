@@ -1,0 +1,122 @@
+"""The plugin's log lines: stages reached, capture times and the per-round telemetry file, built in code."""
+
+import json
+from pathlib import Path
+
+from mapgen.build import objective as obj
+from mapgen.build import playtest as pt
+from mapgen.build import telemetry as tm
+from mapgen.build.models import BuildSummary, Capture
+from mapgen.build.summary import summary_json
+from tests.model.test_nav import two_area_nav
+
+
+def line(event: str, rest: str = "", second: int = 0) -> str:
+    return f"L 01/02/2030 - 10:00:{second:02d}: mapgen_telemetry {event} {rest}".rstrip()
+
+
+def pos(uid: int, t: float, *, x: float = 10.0, y: float = 10.0, z: float = 15.0, team: int = 2) -> str:
+    return line("pos", f"uid={uid} team={team} x={x} y={y} z={z} t={t:.2f}")
+
+
+def test_stages_reached_counts_the_objectives_completed_in_the_round() -> None:
+    lines = [
+        line("stage_start", "i=0"),
+        line("captured", "i=0 team=2 t=61.50"),
+        line("stage_end", "i=0 reason=captured"),
+        line("stage_start", "i=1"),
+        line("destroyed", "i=1 team=2 t=130.25"),
+    ]
+    result = tm.parse_round(lines)
+    assert result.stages_reached == 2
+    assert result.captures == [Capture(0, 61.5), Capture(1, 130.25)]
+
+
+def test_stages_reached_adds_up_across_the_game_rounds_inside_a_round() -> None:
+    lines = [
+        line("stage_start", "i=0"),
+        line("captured", "i=0 team=2 t=50.00"),
+        line("stage_start", "i=1"),
+        line("captured", "i=1 team=2 t=90.00"),
+        # The game restarts: stage 0 begins again and is completed again.
+        line("stage_start", "i=0"),
+        line("captured", "i=0 team=2 t=40.00"),
+        line("captured", "i=0 team=2 t=41.00"),
+    ]
+    result = tm.parse_round(lines)
+    assert result.stages_reached == 3
+    assert [c.t for c in result.captures] == [50.0, 90.0, 40.0]
+
+
+def test_a_round_without_a_completed_objective_reached_zero_and_one_without_lines_is_unknown() -> None:
+    assert tm.parse_round([line("stage_start", "i=0")]).stages_reached == 0
+    assert tm.parse_round(["L 01/02/2030 - 10:00:00: something else"]).stages_reached is None
+
+
+def test_malformed_lines_are_skipped_and_counted() -> None:
+    bad = [
+        line("captured", "i=0 team=2"),  # no time
+        line("captured", "i=x team=2 t=1"),
+        line("captured", "i=0 team=2 t=nan"),
+        line("captured", "i=0 team=2 t=inf"),
+        line("pos", "uid=1 team=2 x=1e99 y=0 z=0 t=1"),
+        line("pos", "uid=1.5 team=2 x=0 y=0 z=0 t=1"),
+        line("explode", "i=0"),
+        line("captured", "i=0 junk team=2 t=1"),
+        line("captured", "i=-1 team=2 t=1"),
+        line("captured", "i=0 team=2 t=1 " + "a=1 " * 200),
+    ]
+    result = tm.parse_round([*bad, line("captured", "i=0 team=2 t=7")])
+    assert result.skipped == len(bad)
+    assert result.stages_reached == 1
+    assert result.samples == []
+
+
+def test_the_telemetry_file_has_rounded_whole_units_sorted_keys_and_lines_by_time_then_uid(tmp_path: Path) -> None:
+    nav = tmp_path / "m.nav"
+    nav.write_bytes(two_area_nav(4))
+    lines = [pos(9, 5.0), pos(3, 5.0, x=10.6, y=10.4, z=14.5), pos(7, 0.0), pos(1, 10.0, x=9000, y=9000)]
+    path = tmp_path / "telemetry-1.jsonl"
+    tm.write_telemetry(path, tm.parse_round(lines).samples, tm.locate(nav))
+    text = path.read_text(encoding="utf-8")
+    rows = [json.loads(row) for row in text.splitlines()]
+    assert [(r["t"], r["uid"]) for r in rows] == [(0.0, 7), (5.0, 3), (5.0, 9), (10.0, 1)]
+    assert (rows[1]["x"], rows[1]["y"], rows[1]["z"]) == (11, 10, 14)
+    assert all(isinstance(r[k], int) for r in rows for k in "xyz")
+    assert text.splitlines()[0] == json.dumps(rows[0], sort_keys=True)
+    # Areas come from the nav file; a point over no area has none.
+    assert rows[0]["area"] == 1
+    assert rows[3]["area"] is None
+    again = tmp_path / "again.jsonl"
+    tm.write_telemetry(again, tm.parse_round(list(reversed(lines))).samples, tm.locate(nav))
+    assert again.read_bytes() == path.read_bytes()
+
+
+def test_a_missing_or_broken_nav_gives_samples_without_areas(tmp_path: Path) -> None:
+    broken = tmp_path / "m.nav"
+    broken.write_bytes(b"not a nav")
+    assert tm.locate(tmp_path / "none.nav") is None
+    assert tm.locate(broken) is None
+    rows = tm.telemetry_lines(tm.parse_round([pos(1, 0.0)]).samples, None)
+    assert json.loads(rows[0])["area"] is None
+
+
+def test_round_result_carries_the_telemetry_counts() -> None:
+    lines = [line("captured", "i=0 team=2 t=3.00"), pos(1, 0.0), pos(2, 0.0), line("bogus")]
+    r = pt.round_result(lines, lines, 1.0, "time")
+    assert (r.stages_reached, r.telemetry_samples, r.telemetry_skipped) == (1, 2, 1)
+    assert r.captures == [Capture(0, 3.0)]
+
+
+def test_the_summary_json_has_the_new_fields_and_the_telemetry_files_are_allowed() -> None:
+    doc = json.loads(summary_json(BuildSummary("b", "mg_x_coop", "succeeded", stages_reached=2)))
+    assert doc["stages_reached"] == 2
+    assert doc["schema_version"] == 7
+    assert {"telemetry-1.jsonl", "telemetry-2.jsonl", "telemetry-3.jsonl"} <= pt.artifact_names("mg_x_coop")
+
+
+def test_a_destroyed_line_completes_only_its_own_cache_stage() -> None:
+    destroyed = line("destroyed", "i=1 team=2 t=3.00")
+    assert obj.destroyed([destroyed], 1)
+    assert not obj.destroyed([destroyed], 0)
+    assert not obj.destroyed([line("destroyed", "i=12 team=2 t=3.00")], 1)

@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from mapgen.build.models import RoundResult
+from mapgen.build.telemetry import parse_round
 from mapgen.model.botlog import parse_log
 
 GAME = "insurgency"
@@ -39,6 +40,9 @@ NAV_SERVER_LOG = "server-x64.log"
 ROUND_CONSOLE = "console-linux.log"
 ROUND_CONDEBUG = "console.log"
 ROUND_LOGS = "server-logs.log"
+# One file per round (1-based) with the plugin's position samples; a build plays at most this many rounds.
+MAX_ROUNDS = 3
+ROUND_TELEMETRY = tuple(f"telemetry-{i}.jsonl" for i in range(1, MAX_ROUNDS + 1))
 # The x64 server's console.log, renamed inside the clone before the Linux server starts.
 CLONE_X64_CONSOLE = "console-x64.log"
 NAV_COMMANDS = ("sv_cheats 1", "nav_generate")
@@ -444,6 +448,7 @@ def round_result(
     """
     events = parse_log("\n".join(round_lines), {})
     bots = count_bots(all_lines)
+    telemetry = parse_round(round_lines)
     return RoundResult(
         minutes=round(wall_minutes * timescale, 2),
         timescale=timescale,
@@ -454,6 +459,10 @@ def round_result(
         bots=sum(bots.teams.values()),
         security_bots=bots.teams.get(SECURITY, 0),
         insurgent_bots=bots.teams.get(INSURGENT, 0),
+        stages_reached=telemetry.stages_reached,
+        captures=telemetry.captures,
+        telemetry_samples=len(telemetry.samples),
+        telemetry_skipped=telemetry.skipped,
     )
 
 
@@ -494,6 +503,7 @@ def artifact_names(map_name: str) -> frozenset[str]:
             ROUND_CONSOLE,
             ROUND_CONDEBUG,
             ROUND_LOGS,
+            *ROUND_TELEMETRY,
         }
     )
 

@@ -33,6 +33,7 @@ from temporalio.exceptions import ApplicationError
 
 from mapgen.build import objective as obj
 from mapgen.build import playtest as pt
+from mapgen.build import telemetry
 from mapgen.build.compile_log import read_compile_log, spec_ids_of_faults
 from mapgen.build.models import (
     ARTIFACTS_ROOT,
@@ -500,6 +501,15 @@ class BuildActivities:
             for part, rnd in zip(parts, result.rounds, strict=True)
         ]
         result.files.append("server.log")
+        # A build keeps its nav in the folder; a baseline plays the nav that ships with the stock map.
+        nav = folder / f"{request.map_name}.nav"
+        if not nav.is_file():
+            nav = pt.maps_dir(root) / f"{request.map_name}.nav"
+        locator = telemetry.locate(nav)
+        for index, part in enumerate(parts[: len(pt.ROUND_TELEMETRY)]):
+            name = pt.ROUND_TELEMETRY[index]
+            telemetry.write_telemetry(folder / name, telemetry.parse_round(part).samples, locator)
+            result.files.append(name)
         if result.status == "ok":
             missing = pt.count_bots(log_lines).missing_team()
             if missing is not None:
