@@ -1,10 +1,12 @@
 """The scripted objective check's stage plan, console reading and pass rule, from console text written here."""
 
+import datetime
 from pathlib import Path
 
 import pytest
 
 from mapgen.build import objective as obj
+from mapgen.build import playtest as pt
 from mapgen.build.activities import OBJECTIVE_STAGE_SECONDS
 from mapgen.build.models import ObjectiveStage
 from mapgen.build.vmf import build_map
@@ -244,3 +246,81 @@ def test_without_the_option_the_worker_sends_no_check_and_records_none(tmp_path:
     result = act.play(acts, folder, act.request())
     assert result.objective_check is None
     assert "nb_stop 1" not in (tmp_path / "server" / "stdin.txt").read_text().splitlines()
+
+
+def _stamped(folder: Path) -> list[tuple[datetime.datetime, str]]:
+    sent = []
+    for line in (folder / pt.ROUND_CONSOLE).read_text(encoding="utf-8").splitlines():
+        stamp, marker, command = line.partition(f" {pt.SENT_MARKER} ")
+        if marker:
+            sent.append((datetime.datetime.fromisoformat(stamp), command))
+    return sent
+
+
+def _check_round(tmp_path: Path, responses: dict[str, list[str]]) -> tuple[Path, str]:
+    built = build_map(_first())
+    plaza = obj.stage_plan(built.script, built.vmf, built.name)[0]
+    assert plaza.target is not None
+    capture = obj.capture_commands(plaza.target, [2])[0]
+    bots = [
+        connected("BOT I", 40),
+        joined("BOT I", 40, "Insurgent"),
+        connected("BOT S", 41),
+        joined("BOT S", 41, "Security"),
+    ]
+    acts, folder = act.server_setup(
+        tmp_path,
+        {
+            "round": [*act.bot_lines(1, 1), *bots, "Gamerules: entering state 'GR_STATE_RND_RUNNING'"],
+            "responses": {
+                capture: [CAPTURED, *moved("spawnzone_1", "spawnzone_2")],
+                # The cache stage that follows does nothing; the server's clock runs past its wait.
+                obj.cache_commands("stage_bunker")[0]: [act.TICK_LINE] * STAGE_TICKS,
+                **responses,
+            },
+        },
+    )
+    (folder / f"{act.MAP}.txt").write_text(built.script, encoding="utf-8")
+    (folder / f"{act.MAP}.vmf").write_text(built.vmf, encoding="utf-8")
+    req = act.request()
+    req.objective_check = True
+    act.play(acts, folder, req)
+    return folder, capture
+
+
+def test_cheat_commands_wait_for_the_server_to_confirm_sv_cheats(tmp_path: Path) -> None:
+    folder, _ = _check_round(tmp_path, {"sv_cheats 1": ['"sv_cheats" = "1"']})
+    text = (folder / pt.ROUND_CONSOLE).read_text(encoding="utf-8").splitlines()
+    confirmed = text.index('"sv_cheats" = "1"')
+    first_cheat = next(i for i, ln in enumerate(text) if ln.endswith(f"{pt.SENT_MARKER} developer 2"))
+    assert confirmed < first_cheat
+    # The confirmation ends the wait: the next command is not held for the fallback time.
+    stamps = {c: t for t, c in _stamped(folder)}
+    assert (stamps["developer 2"] - stamps["sv_cheats 1"]).total_seconds() < act.TIMING.cheats_wait_seconds
+
+
+def test_cheat_commands_go_out_after_the_fallback_wait_when_the_server_is_silent(tmp_path: Path) -> None:
+    folder, _ = _check_round(tmp_path, {})
+    stamps = {c: t for t, c in _stamped(folder)}
+    waited = (stamps["developer 2"] - stamps["sv_cheats 1"]).total_seconds()
+    assert waited >= act.TIMING.cheats_wait_seconds
+
+
+def test_bots_are_moved_only_after_spawn_protection_ends(tmp_path: Path) -> None:
+    folder, capture = _check_round(tmp_path, {"sv_cheats 1": ['"sv_cheats" = "1"']})
+    stamps = {c: t for t, c in _stamped(folder)}
+    waited = (stamps[capture] - stamps["nb_stop 1"]).total_seconds()
+    assert waited >= act.TIMING.spawn_protection_seconds
+
+
+def test_the_servers_reply_to_a_command_is_in_the_console_log_right_after_it(tmp_path: Path) -> None:
+    folder, _ = _check_round(tmp_path, {"nb_stop 1": ["reply to nb_stop"]})
+    text = (folder / pt.ROUND_CONSOLE).read_text(encoding="utf-8").splitlines()
+    at = next(i for i, ln in enumerate(text) if ln.endswith(f"{pt.SENT_MARKER} nb_stop 1"))
+    assert text[at + 1] == "reply to nb_stop"
+
+
+def test_a_sv_cheats_reply_is_recognised() -> None:
+    assert obj.cheats_confirmed('"sv_cheats" = "1"')
+    assert not obj.cheats_confirmed('"sv_cheats" = "0"')
+    assert not obj.cheats_confirmed("sv_cheats 1")

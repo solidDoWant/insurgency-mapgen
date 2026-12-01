@@ -27,12 +27,16 @@ from mapgen.model.mapscript import parse_map_script
 
 StageKind = Literal["capture", "cache"]
 
-# Sent before the check: cheats for nb_stop and setpos_player, developer 2 for the spawn-zone lines.
-START_COMMANDS = ("sv_cheats 1", "developer 2", "nb_stop 1")
+# ``sv_cheats 1`` goes first and nothing else until the server confirms it: a cheat command sent before the
+# change applies is dropped without a reply. ``START_COMMANDS`` follow: developer 2 prints the spawn-zone lines.
+CHEATS_COMMAND = "sv_cheats 1"
+START_COMMANDS = ("developer 2", "nb_stop 1")
 END_COMMANDS = ("nb_stop 0", "developer 0", "mp_restartround 1")
 TEAMS = (SECURITY, INSURGENTS)
 
 _ZONE = re.compile(r"^\[ins_spawnzone\] '(?P<zone>[^']+)' (?P<state>enabled|disabled) for team (?P<team>\d+)\.")
+# The server's reply to a cvar change: ``"sv_cheats" = "1"``.
+_CHEATS_ON = re.compile(r'"sv_cheats" = "1"')
 _CAPTURED = re.compile(r'^L [^"]*Team "#Team_Security" triggered "obj_captured"')
 _CLIENT = re.compile(
     r'^L [^"]*"(?P<name>[^"<]*)<(?P<uid>\d+)><(?P<steam>[^>]*)><[^>]*>" (?P<event>connected|disconnected)\b'
@@ -82,6 +86,11 @@ def zone_states(lines: Iterable[str]) -> dict[tuple[str, int], bool]:
         if m is not None:
             states[(m["zone"], int(m["team"]))] = m["state"] == "enabled"
     return states
+
+
+def cheats_confirmed(line: str) -> bool:
+    """Whether this console line is the server saying ``sv_cheats`` is now 1."""
+    return _CHEATS_ON.search(line) is not None
 
 
 def captured(lines: Iterable[str]) -> bool:
