@@ -366,6 +366,49 @@ def timescale_commands(timescale: int) -> list[str]:
     return [] if timescale == 1 else ["sv_cheats 1", f"host_timescale {timescale}"]
 
 
+STATS_HEADER = ("CPU", "In", "Out", "Uptime", "Users", "FPS", "Players")
+
+
+def stats_fps(lines: Sequence[str]) -> list[float]:
+    """The FPS of each usable ``stats`` reply in the console lines, in order.
+
+    A reply is a header line naming the columns, then one row of numbers. The FPS column is found by
+    its name in the header. The first reply is dropped: it can come from the idle server. A reply
+    whose row is missing, has the wrong column count, or has an FPS that is not a positive number
+    is skipped.
+    """
+    fps: list[float] = []
+    replies = 0
+    for index, line in enumerate(lines):
+        header = line.split()
+        if tuple(header) != STATS_HEADER:
+            continue
+        replies += 1
+        if replies == 1 or index + 1 >= len(lines):
+            continue
+        row = lines[index + 1].split()
+        if len(row) != len(header):
+            continue
+        try:
+            value = float(row[header.index("FPS")])
+        except ValueError:
+            continue
+        if math.isfinite(value) and value > 0:
+            fps.append(value)
+    return fps
+
+
+def frame_times(fps: Sequence[float]) -> tuple[float | None, float | None, float | None]:
+    """``(min, avg, max)`` frame time in ms from FPS samples: 1000 / highest, / mean, / lowest FPS."""
+    if not fps:
+        return None, None, None
+    return (
+        round(1000 / max(fps), 3),
+        round(1000 / (sum(fps) / len(fps)), 3),
+        round(1000 / min(fps), 3),
+    )
+
+
 def round_result(
     round_lines: Sequence[str],
     all_lines: Sequence[str],

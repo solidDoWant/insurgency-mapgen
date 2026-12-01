@@ -23,7 +23,7 @@ import re
 import secrets
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -140,6 +140,9 @@ class _RoundConsole:
         self.line_gap_seconds = line_gap_seconds
         self.tail: collections.deque[str] = collections.deque(maxlen=pt.CONSOLE_TAIL_LINES)
         self.running = False
+        # The ``stats`` replies (header and row) read so far; they carry no time stamp and are not log lines.
+        self.stats_lines: list[str] = []
+        self._after_stats_header = False
 
     async def next_line(self, timeout: float) -> str | None:
         """The next console line; ``None`` at the timeout. Raises EOFError when the server exits."""
@@ -153,6 +156,10 @@ class _RoundConsole:
         self.console.write(line + "\n")
         self.console.flush()
         self.tail.append(line)
+        is_header = tuple(line.split()) == pt.STATS_HEADER
+        if is_header or self._after_stats_header:
+            self.stats_lines.append(line)
+        self._after_stats_header = is_header
         if pt.RUNNING_LINE in line:
             self.running = True
         if line.startswith("L "):
@@ -450,7 +457,13 @@ class BuildActivities:
         # Kills and stuck events go to the round whose time span holds their time stamp.
         parts = pt.split_rounds(log_lines, windows)
         result.rounds = [
-            pt.round_result(part, log_lines, rnd.wall_minutes, rnd.end_reason, request.timescale)
+            replace(
+                pt.round_result(part, log_lines, rnd.wall_minutes, rnd.end_reason, request.timescale),
+                # The replies carry no time stamp, so they were read while the round ran.
+                frame_time_min_ms=rnd.frame_time_min_ms,
+                frame_time_avg_ms=rnd.frame_time_avg_ms,
+                frame_time_max_ms=rnd.frame_time_max_ms,
+            )
             for part, rnd in zip(parts, result.rounds, strict=True)
         ]
         result.files.append("server.log")
@@ -511,6 +524,7 @@ class BuildActivities:
                 if index:
                     await con.send(["mp_restartround 1"])
                 start = first_start if index == 0 else len(log_lines)
+                stats_start = len(con.stats_lines)
                 began = clock()
                 began_at = self.wall_clock()
                 reason = None
@@ -523,8 +537,10 @@ class BuildActivities:
                     game_minutes = (clock() - began) / minute * scale
                     reason = pt.round_over(game_minutes * 60, request.round_minutes, line)
                 windows.append((began_at, self.wall_clock()))
+                this_round = pt.round_result(log_lines[start:], log_lines, (clock() - began) / minute, reason, scale)
+                fastest, average, slowest = pt.frame_times(pt.stats_fps(con.stats_lines[stats_start:]))
                 result.rounds.append(
-                    pt.round_result(log_lines[start:], log_lines, (clock() - began) / minute, reason, scale)
+                    replace(this_round, frame_time_min_ms=fastest, frame_time_avg_ms=average, frame_time_max_ms=slowest)
                 )
         except EOFError as exc:
             raise infrastructure(f"the Linux server exited mid-round (status {server.returncode})") from exc

@@ -15,7 +15,7 @@ import stat
 import sys
 import textwrap
 import time
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
 
@@ -331,7 +331,7 @@ def test_without_a_timescale_no_host_timescale_is_sent_and_wall_time_is_game_tim
     assert not any("host_timescale" in c or "sv_cheats" in c for c in sent)
     r = result.rounds[0]
     assert (r.timescale, r.wall_minutes) == (1, r.minutes)
-    assert (r.frame_time_avg_ms, r.frame_time_max_ms) == (None, None)
+    assert (r.frame_time_min_ms, r.frame_time_avg_ms, r.frame_time_max_ms) == (None, None, None)
 
 
 def test_timescale_is_sent_after_the_recipe_and_the_round_ends_in_a_fraction_of_the_wall_time(tmp_path: Path) -> None:
@@ -921,3 +921,56 @@ def test_kills_and_stuck_events_go_to_the_round_whose_time_span_holds_them() -> 
     assert (two.kills, two.stuck_events) == (1, 2)
     # Every counted line is in exactly one round; the two lines outside both spans are in none.
     assert len(first) + len(second) == len(lines) - 2
+
+
+STATS_FIXTURE = Path(__file__).parent.parent / "fixtures" / "stats_replies" / "console-linux.txt"
+# The FPS column of each reply in the fixture, in order; the first reply comes from the idle server.
+STATS_FIXTURE_FPS = [46.09, 681.20, 34.78, 22.01, 32.40, 19.46, 22.75, 23.49]
+
+
+def test_the_stats_fixture_parses_to_its_fps_values_without_the_first_reply() -> None:
+    lines = STATS_FIXTURE.read_text().splitlines()
+    assert pt.stats_fps(lines) == STATS_FIXTURE_FPS[1:]
+
+
+def test_a_round_with_stats_replies_gets_min_average_and_max_frame_time() -> None:
+    lines = STATS_FIXTURE.read_text().splitlines()
+    low, avg, high = pt.frame_times(pt.stats_fps(lines))
+    fps = STATS_FIXTURE_FPS[1:]
+    assert low == pytest.approx(1000 / 681.20, abs=1e-3)
+    assert high == pytest.approx(1000 / 19.46, abs=1e-3)
+    assert avg == pytest.approx(1000 / (sum(fps) / len(fps)), abs=1e-3)
+
+
+def test_a_round_without_a_usable_stats_reply_keeps_null_frame_times() -> None:
+    header = "CPU   In    Out   Uptime  Users   FPS    Players"
+    bad = [
+        header,
+        " 0.00  0.00  0.00       1     0   46.09      10",  # first reply: dropped
+        header,
+        "garbage row",
+        header,
+        " 0.00  0.00  0.00       3     0    0.00      10",
+        header,
+        " 0.00  0.00  0.00       4     0     abc      10",
+        header,
+    ]
+    assert pt.frame_times(pt.stats_fps(bad)) == (None, None, None)
+
+
+def test_the_fps_column_is_read_from_the_row_and_a_short_row_is_skipped() -> None:
+    header = "CPU In Out Uptime Users FPS Players"
+    assert pt.stats_fps([header, "1 2 3 4 5 6 7", header, "1 2 3 4 5 50 7"]) == [50.0]
+    # A row with one column fewer does not parse, even when a number sits at the old position.
+    assert pt.stats_fps([header, "1 2 3 4 5 6 7", header, "1 2 3 4 50 7"]) == []
+
+
+def test_the_activity_fills_frame_times_from_replies_read_during_the_round(tmp_path: Path) -> None:
+    header = "CPU   In    Out   Uptime  Users   FPS    Players"
+    reply = [header, " 0.00  0.00  0.00       1     0   40.00      10"]
+    acts, folder = server_setup(tmp_path, {"round": [*bot_lines(6, 6), *reply, *reply, *reply]})
+    result = play(acts, folder, request())
+    r = result.rounds[0]
+    # Three replies; the first is dropped, the other two are 40 FPS = 25 ms.
+    assert (r.frame_time_min_ms, r.frame_time_avg_ms, r.frame_time_max_ms) == (25.0, 25.0, 25.0)
+    assert json.loads(json.dumps(asdict(r)))["frame_time_min_ms"] == 25.0
