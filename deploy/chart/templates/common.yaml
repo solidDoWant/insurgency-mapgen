@@ -10,4 +10,25 @@ the library's, so it is left out of the values the library sees.
 {{- $own := deepCopy .Values -}}
 {{- $_ := unset $own "route" -}}
 {{- $_ := set . "Values" (mustMergeOverwrite $generated $own) -}}
-{{- include "bjw-s.common.loader.all" . -}}
+{{- $rendered := include "bjw-s.common.loader.all" . -}}
+{{- if not .Values.worker.keda.enabled -}}
+{{- $rendered -}}
+{{- else -}}
+  {{- /*
+  The library has no ScaledJob type, so the worker is rendered as a Job and
+  its pod template moves into the ScaledJob. Every other object is kept as is.
+  */ -}}
+  {{- range $doc := splitList "\n---\n" $rendered -}}
+    {{- $obj := dict -}}
+    {{- if not (eq (trim (regexReplaceAll "(?m)^#.*$" $doc "")) "") -}}
+      {{- $obj = $doc | fromYaml -}}
+    {{- end }}
+    {{- if eq ($obj.kind | default "") "Job" }}
+---
+{{ include "mapgen.scaledJob" (dict "root" $ "job" $obj) }}
+    {{- else if $obj }}
+---
+{{ $doc | trimPrefix "---\n" }}
+    {{- end }}
+  {{- end -}}
+{{- end -}}

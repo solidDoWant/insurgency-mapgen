@@ -49,9 +49,9 @@ gateway:
     cpu: 50m
     memory: 256Mi
 worker:
-  # The fixed replica count, used when KEDA is off.
+  # The Deployment replica count, used when KEDA is off.
   replicas: 1
-  # The upper bound when KEDA is on.
+  # The most worker Jobs that run at once when KEDA is on.
   maxReplicas: 2
   keda:
     enabled: false

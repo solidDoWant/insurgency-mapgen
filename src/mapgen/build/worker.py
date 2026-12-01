@@ -3,7 +3,9 @@
 ``python -m mapgen.build.worker [worker|gateway]``. Both read the chart's
 ``TEMPORAL_*`` environment. The worker runs one activity at a time, because
 the game server needs the pod's CPUs. On SIGTERM it stops polling and finishes
-the activity it runs.
+the activity it runs. After ``MAPGEN_WORKER_IDLE_EXIT_AFTER`` seconds (default
+300; 0 turns it off) with no activity running, the worker stops the same way and
+exits 0, which ends its Job.
 """
 
 from __future__ import annotations
@@ -13,14 +15,20 @@ import contextlib
 import os
 import signal
 import sys
-from collections.abc import Mapping
+import time
+from collections.abc import Awaitable, Callable, Mapping
 from datetime import timedelta
 from pathlib import Path
 
 from aiohttp import web
 from temporalio.client import Client
 from temporalio.service import TLSConfig
-from temporalio.worker import Worker
+from temporalio.worker import (
+    ActivityInboundInterceptor,
+    ExecuteActivityInput,
+    Interceptor,
+    Worker,
+)
 
 from mapgen.build.activities import BuildActivities
 from mapgen.build.gateway import PORT as GATEWAY_PORT
@@ -32,6 +40,8 @@ HEALTH_PORT = 8081
 # Just under the chart's terminationGracePeriodSeconds, which is longer than the longest playtest.
 GRACEFUL_SHUTDOWN = timedelta(seconds=6600 - 60)
 API_KEY_REFRESH_SECONDS = 60.0
+IDLE_EXIT_DEFAULT_SECONDS = 300.0
+IDLE_CHECK_SECONDS = 5.0
 _FILE = "file://"
 
 
@@ -67,12 +77,67 @@ async def _refresh_api_key(client: Client, value: str) -> None:
             client.api_key = read_api_key(value)
 
 
+class IdleTracker:
+    """Counts running activities and says when the worker has had none for ``after`` seconds."""
+
+    def __init__(self, after: float, clock: Callable[[], float] = time.monotonic) -> None:
+        self.after = after
+        self._clock = clock
+        self._running = 0
+        self._idle_since = clock()
+
+    def started(self) -> None:
+        self._running += 1
+
+    def finished(self) -> None:
+        self._running -= 1
+        if self._running == 0:
+            self._idle_since = self._clock()
+
+    def expired(self) -> bool:
+        return self.after > 0 and self._running == 0 and self._clock() - self._idle_since >= self.after
+
+
+def idle_exit_after(environ: Mapping[str, str]) -> float:
+    return float(environ.get("MAPGEN_WORKER_IDLE_EXIT_AFTER", str(IDLE_EXIT_DEFAULT_SECONDS)))
+
+
+async def stop_when_idle(
+    tracker: IdleTracker,
+    stop: Callable[[], Awaitable[None]],
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+) -> None:
+    """Calls ``stop`` once the tracker reports the worker idle."""
+    while not tracker.expired():
+        await sleep(IDLE_CHECK_SECONDS)
+    await stop()
+
+
+class _TrackActivities(Interceptor):
+    def __init__(self, tracker: IdleTracker) -> None:
+        self._tracker = tracker
+
+    def intercept_activity(self, next: ActivityInboundInterceptor) -> ActivityInboundInterceptor:
+        tracker = self._tracker
+
+        class Inbound(ActivityInboundInterceptor):
+            async def execute_activity(self, input: ExecuteActivityInput) -> object:
+                tracker.started()
+                try:
+                    return await super().execute_activity(input)
+                finally:
+                    tracker.finished()
+
+        return Inbound(next)
+
+
 async def _health(_: web.Request) -> web.Response:
     return web.Response(text="ok\n")
 
 
 async def run_worker(environ: Mapping[str, str]) -> None:
     client = await connect(environ)
+    tracker = IdleTracker(idle_exit_after(environ))
     worker = Worker(
         client,
         task_queue=environ.get("TEMPORAL_TASK_QUEUE", TASK_QUEUE),
@@ -80,6 +145,7 @@ async def run_worker(environ: Mapping[str, str]) -> None:
         activities=BuildActivities().activities(),
         max_concurrent_activities=1,
         graceful_shutdown_timeout=GRACEFUL_SHUTDOWN,
+        interceptors=[_TrackActivities(tracker)],
     )
     loop = asyncio.get_running_loop()
     loop.add_signal_handler(signal.SIGTERM, lambda: asyncio.ensure_future(worker.shutdown()))
@@ -89,9 +155,11 @@ async def run_worker(environ: Mapping[str, str]) -> None:
     await runner.setup()
     await web.TCPSite(runner, port=HEALTH_PORT).start()
     refresh = asyncio.create_task(_refresh_api_key(client, environ.get("TEMPORAL_API_KEY", "")))
+    idle = asyncio.create_task(stop_when_idle(tracker, worker.shutdown))
     try:
         await worker.run()
     finally:
+        idle.cancel()
         refresh.cancel()
         await runner.cleanup()
 

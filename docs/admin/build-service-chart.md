@@ -29,9 +29,9 @@ Every key is in `deploy/chart/values.yaml`, and `values.schema.json` rejects oth
 | `route.enabled` | `false` | Renders an HTTPRoute to the gateway Service. |
 | `route.parentRefs`, `route.hostnames` | none | The Gateways to attach to and the host names. |
 | `metrics.podMonitor.enabled` | `false` | Renders a PodMonitor for port 9090 of both pods. |
-| `worker.keda.enabled` | `false` | Scales the workers with a KEDA ScaledObject. |
-| `worker.replicas` | `1` | The fixed worker count when KEDA is off. |
-| `worker.maxReplicas` | `2` | The upper bound when KEDA is on. |
+| `worker.keda.enabled` | `false` | Runs the worker as a KEDA ScaledJob. When `false`, the worker is a Deployment that never exits when idle. |
+| `worker.replicas` | `1` | The worker count when KEDA is off. |
+| `worker.maxReplicas` | `2` | The most worker Jobs that run at the same time when KEDA is on. |
 | `volumes.serverStorageClass` | empty | The storage class of the per-worker server volume (30 GiB). Empty uses the cluster default. |
 
 Set `gateway.resources` and `worker.resources` (`cpu`, `memory`) to change the resources of the app containers. The memory request equals the limit, and there is no CPU limit.
@@ -49,4 +49,6 @@ The gateway mounts no game file. The Steam login stays on its own volume in the 
 
 ## Scaling
 
-When `worker.keda.enabled` is `true`, KEDA scales the workers from 0 to `worker.maxReplicas` on the backlog of the task queue `mapgen-build`, with a cooldown of 900 seconds. A worker has 6600 seconds to finish its job after SIGTERM. The gateway is always one pod.
+When `worker.keda.enabled` is `true`, the worker runs as a KEDA ScaledJob, not a Deployment. Every 30 seconds KEDA checks the backlog of the task queue `mapgen-build`. While there is a backlog, it starts one Job per check, up to `worker.maxReplicas` Jobs at the same time. The cluster's KEDA has no metrics API server, so a ScaledObject could not scale above one pod. A Job does not retry (`backoffLimit: 0`; Temporal retries activities), and Kubernetes deletes it 900 seconds after it ends. A worker exits with status 0 when no activity has run for `MAPGEN_WORKER_IDLE_EXIT_AFTER` seconds (default 300; `0` turns it off, and the chart sets `0` when KEDA is off). After SIGTERM, a worker has 6600 seconds to finish its activity. The gateway is always one pod.
+
+When you update from a release that used a Deployment, the deploy removes the worker Deployment and the ScaledObject and creates the ScaledJob.

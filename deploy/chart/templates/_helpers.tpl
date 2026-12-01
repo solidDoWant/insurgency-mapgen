@@ -190,10 +190,15 @@ controllers:
               tcpSocket:
                 port: http
   worker:
+    # With KEDA on, the pod is rendered as a Job and common.yaml wraps its
+    # template in a ScaledJob; the library has no ScaledJob type.
+    {{- if .Values.worker.keda.enabled }}
+    type: job
+    {{- else }}
     type: deployment
-    # With KEDA on, the replica count belongs to the ScaledObject.
-    replicas: {{ if .Values.worker.keda.enabled }}null{{ else }}{{ .Values.worker.replicas }}{{ end }}
+    replicas: {{ .Values.worker.replicas }}
     strategy: RollingUpdate
+    {{- end }}
     serviceAccount:
       identifier: insurgency-mapgen
     pod:
@@ -212,6 +217,11 @@ controllers:
         args: ["worker"]
         env:
           {{- include "mapgen.env" . | nindent 10 }}
+          {{- if not .Values.worker.keda.enabled }}
+          # A fixed Deployment never scales in, so the worker must not exit when idle.
+          - name: MAPGEN_WORKER_IDLE_EXIT_AFTER
+            value: "0"
+          {{- end }}
         resources:
           {{- include "mapgen.resources" .Values.worker.resources | nindent 10 }}
         ports:

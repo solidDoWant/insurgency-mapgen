@@ -53,6 +53,11 @@ def render(*extra: str) -> list[dict[str, Any]]:
     return [doc for doc in YAML(typ="safe").load_all(out) if doc]
 
 
+def scaled_job(docs: list[dict[str, Any]]) -> dict[str, Any]:
+    (found,) = [d for d in docs if d["kind"] == "ScaledJob"]
+    return dict(found)
+
+
 def deployment(docs: list[dict[str, Any]], controller: str) -> dict[str, Any]:
     (found,) = [
         d
@@ -63,6 +68,9 @@ def deployment(docs: list[dict[str, Any]], controller: str) -> dict[str, Any]:
 
 
 def pod(docs: list[dict[str, Any]], controller: str) -> dict[str, Any]:
+    if controller == "worker":
+        job_spec: dict[str, Any] = scaled_job(docs)["spec"]["jobTargetRef"]["template"]["spec"]
+        return job_spec
     spec: dict[str, Any] = deployment(docs, controller)["spec"]["template"]["spec"]
     return spec
 
@@ -101,15 +109,43 @@ def test_workers_clone_the_server_into_an_ephemeral_volume(docs: list[dict[str, 
 
 
 def test_scaling_follows_the_design(docs: list[dict[str, Any]]) -> None:
-    (scaled,) = [d for d in docs if d["kind"] == "ScaledObject"]
-    assert scaled["spec"]["minReplicaCount"] == 0
-    assert scaled["spec"]["maxReplicaCount"] == 2
-    assert scaled["spec"]["cooldownPeriod"] == 900
-    assert scaled["spec"]["scaleTargetRef"]["name"] == "insurgency-mapgen-worker"
+    scaled = scaled_job(docs)["spec"]
+    assert scaled["maxReplicaCount"] == 2
+    assert scaled["pollingInterval"] == 30
+    target = scaled["jobTargetRef"]
+    assert target["backoffLimit"] == 0
+    assert target["ttlSecondsAfterFinished"] == 900
     assert pod(docs, "worker")["terminationGracePeriodSeconds"] == 6600
-    gateway = deployment(docs, "gateway")["spec"]
-    assert gateway["replicas"] == 1
-    assert "replicas" not in deployment(docs, "worker")["spec"]
+    assert pod(docs, "worker")["restartPolicy"] == "Never"
+    assert deployment(docs, "gateway")["spec"]["replicas"] == 1
+
+
+def test_the_worker_is_a_scaled_job_not_a_deployment_or_scaled_object(docs: list[dict[str, Any]]) -> None:
+    kinds = [(d["kind"], d["metadata"]["name"]) for d in docs]
+    assert ("Deployment", "insurgency-mapgen-worker") not in kinds
+    assert not [k for k, _ in kinds if k in {"ScaledObject", "Job"}]
+    assert ("ScaledJob", "insurgency-mapgen-worker") in kinds
+
+
+def test_scaled_job_pod_spec_equals_the_worker_deployment_pod_spec(docs: list[dict[str, Any]]) -> None:
+    # Rendered with KEDA off, the worker is the Deployment it used to be.
+    old = render("--set", "worker.keda.enabled=false")
+    old_spec = dict(deployment(old, "worker")["spec"]["template"]["spec"])
+    new_spec = dict(pod(docs, "worker"))
+    assert new_spec.pop("restartPolicy") == "Never"
+    old_spec.pop("restartPolicy", None)
+    # Only the idle exit differs: a fixed Deployment must never exit when idle.
+    (old_worker,) = [c for c in old_spec["containers"] if c["name"] == "worker"]
+    assert old_worker["env"].pop()["name"] == "MAPGEN_WORKER_IDLE_EXIT_AFTER"
+    assert new_spec == old_spec
+
+
+def test_scaled_job_keeps_the_worker_labels_and_pod_labels(docs: list[dict[str, Any]]) -> None:
+    job = scaled_job(docs)
+    assert job["metadata"]["labels"]["app.kubernetes.io/controller"] == "worker"
+    labels = job["spec"]["jobTargetRef"]["template"]["metadata"]["labels"]
+    assert labels["app.kubernetes.io/controller"] == "worker"
+    assert labels["endpoints.netpols.home.arpa/temporal-frontend-client"] == "true"
 
 
 def test_fixed_names_and_ports(docs: list[dict[str, Any]]) -> None:
@@ -194,14 +230,19 @@ def test_tbot_is_locked_down_with_fixed_resources(docs: list[dict[str, Any]], co
 
 @pytest.mark.parametrize("controller", ["gateway", "worker"])
 def test_pods_carry_the_network_policy_labels_and_dns_config(docs: list[dict[str, Any]], controller: str) -> None:
-    template = deployment(docs, controller)["spec"]["template"]
+    template = (
+        scaled_job(docs)["spec"]["jobTargetRef"]["template"]
+        if controller == "worker"
+        else deployment(docs, controller)["spec"]["template"]
+    )
     labels = template["metadata"]["labels"]
     assert labels["endpoints.netpols.home.arpa/temporal-frontend-client"] == "true"
     assert labels["endpoints.netpols.home.arpa/teleport-bot-client"] == "true"
     assert template["spec"]["dnsConfig"] == {"options": [{"name": "ndots", "value": "1"}]}
-    # The selector must not include them: they are not part of the identity.
-    selector = deployment(docs, controller)["spec"]["selector"]["matchLabels"]
-    assert not any("netpols" in key for key in selector)
+    if controller == "gateway":
+        # The selector must not include them: they are not part of the identity.
+        selector = deployment(docs, controller)["spec"]["selector"]["matchLabels"]
+        assert not any("netpols" in key for key in selector)
 
 
 def test_app_resources_default_to_memory_request_equal_limit_and_no_cpu_limit(docs: list[dict[str, Any]]) -> None:
@@ -220,8 +261,9 @@ def test_app_resources_come_from_values() -> None:
 
 
 def test_keda_trigger_scales_on_workflow_and_activity_queues(docs: list[dict[str, Any]]) -> None:
-    (scaled,) = [d for d in docs if d["kind"] == "ScaledObject"]
-    assert scaled["spec"]["triggers"][0]["metadata"]["queueTypes"] == "workflow,activity"
+    trigger = scaled_job(docs)["spec"]["triggers"][0]
+    assert trigger["metadata"]["queueTypes"] == "workflow,activity"
+    assert trigger["metadata"]["taskQueue"] == "mapgen-build"
 
 
 def test_the_token_audience_is_required_with_tbot() -> None:
@@ -244,9 +286,8 @@ def test_object_names_and_identity_labels_stay_what_the_cluster_refers_to(docs: 
         ("ServiceAccount", "insurgency-mapgen"),
         ("Service", "insurgency-mapgen-gateway"),
         ("Deployment", "insurgency-mapgen-gateway"),
-        ("Deployment", "insurgency-mapgen-worker"),
         ("TriggerAuthentication", "insurgency-mapgen-worker"),
-        ("ScaledObject", "insurgency-mapgen-worker"),
+        ("ScaledJob", "insurgency-mapgen-worker"),
     }
     identity = {"app.kubernetes.io/name": "insurgency-mapgen", "app.kubernetes.io/instance": "insurgency-mapgen"}
     assert labels_of(docs, "ServiceAccount", "insurgency-mapgen").items() >= identity.items()
@@ -255,10 +296,15 @@ def test_object_names_and_identity_labels_stay_what_the_cluster_refers_to(docs: 
     assert labels_of(docs, "Service", "insurgency-mapgen-gateway")["app.kubernetes.io/controller"] == "gateway"
     for controller in ("gateway", "worker"):
         selector = {**identity, "app.kubernetes.io/controller": controller}
-        found = deployment(docs, controller)
+        if controller == "worker":
+            found = scaled_job(docs)
+            template = found["spec"]["jobTargetRef"]["template"]
+        else:
+            found = deployment(docs, controller)
+            assert found["spec"]["selector"]["matchLabels"] == selector
+            template = found["spec"]["template"]
         assert found["metadata"]["labels"].items() >= selector.items()
-        assert found["spec"]["selector"]["matchLabels"] == selector
-        assert found["spec"]["template"]["metadata"]["labels"].items() >= selector.items()
+        assert template["metadata"]["labels"].items() >= selector.items()
 
 
 EXPECTED_MOUNTS = {
@@ -330,7 +376,12 @@ def test_pod_monitor_scrapes_the_metrics_port_of_both_controllers(docs: list[dic
     assert monitor["spec"]["podMetricsEndpoints"] == [{"port": "metrics"}]
     selector = monitor["spec"]["selector"]["matchLabels"]
     for controller in ("gateway", "worker"):
-        pod_labels = deployment(docs, controller)["spec"]["template"]["metadata"]["labels"]
+        template = (
+            scaled_job(docs)["spec"]["jobTargetRef"]["template"]
+            if controller == "worker"
+            else deployment(docs, controller)["spec"]["template"]
+        )
+        pod_labels = template["metadata"]["labels"]
         assert selector.items() <= pod_labels.items()
         (app,) = [c for c in pod(docs, controller)["containers"] if c["name"] == controller]
         assert {"name": "metrics", "containerPort": 9090} in app["ports"]
@@ -354,26 +405,36 @@ def test_defaults_render_nothing_specific_to_one_cluster() -> None:
     text = json.dumps(docs)
     for word in ("home.arpa", "ssd-replicated-3x", "harbor-pull", "root-ca-pub-cert", "internal-gateway", "tbot"):
         assert word not in text
-    assert {d["kind"] for d in docs} == {"ServiceAccount", "Service", "Deployment"}
-    env = {e["name"]: e.get("value") for e in pod(docs, "worker")["containers"][0]["env"]}
+    assert {d["kind"] for d in docs} == {"ServiceAccount", "Service", "Deployment"}  # no KEDA: a fixed worker
+    env = {
+        e["name"]: e.get("value")
+        for e in deployment(docs, "worker")["spec"]["template"]["spec"]["containers"][0]["env"]
+    }
     assert env["TEMPORAL_ADDRESS"] == "localhost:7233"
     assert env["TEMPORAL_NAMESPACE"] == "default"
     assert env["TEMPORAL_TLS"] == "false"
     assert "TEMPORAL_API_KEY" not in env
-    assert "initContainers" not in pod(docs, "worker")
+    assert "initContainers" not in deployment(docs, "worker")["spec"]["template"]["spec"]
     assert "imagePullSecrets" not in pod(docs, "gateway")
 
 
-def test_without_keda_the_worker_has_a_fixed_replica_count() -> None:
+def test_without_keda_the_worker_has_a_fixed_replica_count_and_never_exits_idle() -> None:
     docs = render_defaults("--set", "worker.replicas=3")
     assert deployment(docs, "worker")["spec"]["replicas"] == 3
+    env = {
+        e["name"]: e.get("value")
+        for e in deployment(docs, "worker")["spec"]["template"]["spec"]["containers"][0]["env"]
+    }
+    assert env["MAPGEN_WORKER_IDLE_EXIT_AFTER"] == "0"
 
 
 def test_default_storage_class_is_left_unset_and_a_value_sets_it() -> None:
-    (volume,) = [v for v in pod(render_defaults(), "worker")["volumes"] if "ephemeral" in v]
+    (volume,) = [
+        v for v in pod(render_defaults("--set", "worker.keda.enabled=true"), "worker")["volumes"] if "ephemeral" in v
+    ]
     assert "storageClassName" not in volume["ephemeral"]["volumeClaimTemplate"]["spec"]
     docs = render_defaults("--set", "volumes.serverStorageClass=fast")
-    (volume,) = [v for v in pod(docs, "worker")["volumes"] if "ephemeral" in v]
+    (volume,) = [v for v in deployment(docs, "worker")["spec"]["template"]["spec"]["volumes"] if "ephemeral" in v]
     assert volume["ephemeral"]["volumeClaimTemplate"]["spec"]["storageClassName"] == "fast"
 
 
@@ -405,19 +466,20 @@ def test_route_and_pod_monitor_render_only_when_enabled() -> None:
     assert route["spec"]["parentRefs"][0]["name"] == "gw"
 
 
-def test_keda_without_secrets_renders_a_scaled_object_with_no_authentication() -> None:
+def test_keda_without_secrets_renders_a_scaled_job_with_no_authentication() -> None:
     docs = render_defaults("--set", "worker.keda.enabled=true")
-    (scaled,) = [d for d in docs if d["kind"] == "ScaledObject"]
-    assert "authenticationRef" not in scaled["spec"]["triggers"][0]
-    assert "replicas" not in deployment(docs, "worker")["spec"]
+    assert "authenticationRef" not in scaled_job(docs)["spec"]["triggers"][0]
+    assert not [d for d in docs if d["kind"] == "TriggerAuthentication"]
+    assert "ScaledObject" not in {d["kind"] for d in docs}
 
 
 def test_gateway_rolls_out_surge_first_and_the_worker_keeps_its_strategy(docs: list[dict[str, Any]]) -> None:
     gateway = deployment(docs, "gateway")["spec"]["strategy"]
     assert gateway["type"] == "RollingUpdate"
     assert gateway["rollingUpdate"] == {"maxUnavailable": 0, "maxSurge": 1}
-    assert deployment(docs, "worker")["spec"]["strategy"]["type"] == "RollingUpdate"
-    assert "rollingUpdate" not in deployment(docs, "worker")["spec"]["strategy"]
+    fixed = render("--set", "worker.keda.enabled=false")
+    assert deployment(fixed, "worker")["spec"]["strategy"]["type"] == "RollingUpdate"
+    assert "rollingUpdate" not in deployment(fixed, "worker")["spec"]["strategy"]
 
 
 def test_gateway_is_ready_only_when_its_http_port_accepts_connections(docs: list[dict[str, Any]]) -> None:
