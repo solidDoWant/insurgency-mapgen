@@ -51,7 +51,7 @@ mkdir -p /opt/sourcemod
 tar -xzf "mmsource-${MMSOURCE_BUILD}-linux.tar.gz" -C /opt/sourcemod
 tar -xzf "sourcemod-${SOURCEMOD_BUILD}-linux.tar.gz" -C /opt/sourcemod
 cd /opt/sourcemod/addons/sourcemod/scripting
-./spcomp -o /opt/sourcemod/addons/sourcemod/plugins/mapgen_telemetry.smx /build/mapgen_telemetry.sp
+./spcomp64 -o /opt/sourcemod/addons/sourcemod/plugins/mapgen_telemetry.smx /build/mapgen_telemetry.sp
 EOT
 
 FROM base AS install
