@@ -3,6 +3,7 @@
 import json
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -276,3 +277,99 @@ def test_report_reads_the_ids_file_the_build_writes(tmp_path: Path) -> None:
     crate = next(element for element in read_ids(path) if element.id == "crate_plaza")
     assert crate.low == (1040.0, 208.0, 0.0)
     assert crate.high == (1104.0, 272.0, 64.0)
+
+
+def _entities(built: Built, classname: str) -> list[Any]:
+    return [ent for ent in built.vmf.entities if ent["classname"] == classname]
+
+
+def test_every_entity_has_a_mapgen_id_listed_in_the_ids_file() -> None:
+    built = Built(_first())
+    assert built.vmf.entities
+    for ent in built.vmf.entities:
+        assert ent["mapgen_id"] in {*built.spec.elements(), "map"}
+    document = json.loads(built.files.ids)
+    assert {e["id"]: e["spec_id"] for e in document["entities"]} == {
+        ent.id: ent["mapgen_id"] for ent in built.vmf.entities
+    }
+
+
+def test_map_has_lights_one_viewpoint_and_a_player_start() -> None:
+    built = Built(_first())
+    for classname in ("light_environment", "env_sun", "ins_viewpoint", "info_player_start"):
+        assert len(_entities(built, classname)) == 1, classname
+    assert _entities(built, "light_environment")[0]["pitch"] == "-60"
+
+
+def test_each_stage_has_spawn_zones_for_both_teams_named_for_the_script() -> None:
+    built = Built(_first())
+    zones = _entities(built, "ins_spawnzone")
+    assert len(zones) == 2 * len(built.spec.stages)
+    for index, stage in enumerate(built.spec.stages):
+        mine = [z for z in zones if z["mapgen_id"] == stage.id]
+        assert sorted((z["targetname"], z["TeamNum"]) for z in mine) == [
+            (f"spawnzone_{index + 1}", "2"),
+            (f"spawnzone_{index + 1}", "3"),
+        ]
+        assert all(len(z.solids) == 1 for z in mine)
+
+
+def test_spawn_points_sit_on_the_grid_inside_their_zone_and_clear_of_every_surface() -> None:
+    built = Built(_first())
+    spec = built.spec
+    points = _entities(built, "ins_spawnpoint")
+    for stage in spec.stages:
+        for team, spawn in (("2", stage.attackers), ("3", stage.defenders)):
+            assert spawn is not None
+            mine = [p for p in points if p["mapgen_id"] == stage.id and p["TeamNum"] == team]
+            assert len(mine) == spawn.points
+            area = next(a for a in spec.areas if a.id == spawn.area)
+            for point in mine:
+                x, y, z = (float(v) for v in point["origin"].split())
+                assert (x - spawn.zone.min[0] - 24) % 48 == 0
+                assert (y - spawn.zone.min[1] - 24) % 48 == 0
+                assert z == area.min[2]
+                hull_lo = (x - 24, y - 24, z + 1)
+                hull_hi = (x + 24, y + 24, z + 1 + 72 + 8)
+                for solid in built.vmf.brushes:
+                    low, high = built.bounds(solid)
+                    if built.brush_group(solid) == "map":
+                        continue
+                    apart = any(hull_hi[i] <= low[i] or high[i] <= hull_lo[i] for i in range(3))
+                    inside_solid = not apart
+                    # Only the floor may touch the clearance box.
+                    assert not inside_solid or high[2] <= hull_lo[2] + 0.5, (point["origin"], solid.id)
+
+
+def test_capture_stages_have_a_linked_control_point_and_trigger_and_cache_stages_have_none() -> None:
+    built = Built(_first())
+    points = {p["targetname"]: p for p in _entities(built, "point_controlpoint")}
+    triggers = _entities(built, "trigger_capture_zone")
+    captures = [s.id for s in built.spec.stages if s.objective is not None and s.objective.kind == "capture"]
+    assert sorted(points) == sorted(captures)
+    assert sorted(t["controlpoint"] for t in triggers) == sorted(captures)
+    for trigger in triggers:
+        assert trigger["mapgen_id"] == trigger["controlpoint"]
+        assert len(trigger.solids) == 1
+
+
+def test_spawn_points_skip_cells_within_eight_units_of_cover_and_walls() -> None:
+    spec = _spec(
+        {
+            "mapspec": 1,
+            "map": {"name": "tight", "sky_height": 512, "light": {"pitch": -60, "yaw": 45, "brightness": 200}},
+            "areas": [{"id": "hall", "kind": "room", "min": [0, 0, 0], "size": [128, 48, 128]}],
+            "cover": [{"id": "crate", "area": "hall", "min": [88, 0, 0], "size": [16, 48, 32]}],
+            "stages": [
+                {
+                    "id": "only",
+                    "attackers": {"area": "hall", "zone": {"min": [0, 0, 0], "size": [128, 48, 128]}, "points": 3},
+                    "defenders": {"area": "hall", "zone": {"min": [0, 0, 0], "size": [128, 48, 128]}, "points": 3},
+                }
+            ],
+        }
+    )
+    built = Built(spec)
+    origins = sorted(p["origin"] for p in _entities(built, "ins_spawnpoint") if p["TeamNum"] == "2")
+    # x=72 is within 8 units of the crate and x=120 is within 8 of the wall; only x=24 is clear.
+    assert origins == ["24 24 0"]

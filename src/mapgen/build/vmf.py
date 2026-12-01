@@ -13,6 +13,7 @@ from itertools import product
 from srctools import Vec
 from srctools.vmf import VMF, Side, Solid, UVAxis
 
+from mapgen.build.entities import add_entities
 from mapgen.build.layout import HULL_ID, HULL_KIND, SKY_KIND, Layout, Point, Wedge, make_layout
 from mapgen.build.script import build_script
 from mapgen.spec.model import Spec
@@ -21,6 +22,8 @@ FLOOR_TEXTURE = "dev/dev_measuregeneric01"
 WALL_TEXTURE = "dev/dev_measurewall01"
 HIDDEN_TEXTURE = "tools/toolsnodraw"
 SKY_TEXTURE = "tools/toolsskybox"
+TRIGGER_TEXTURE = "tools/toolstrigger"
+TRIGGER_KIND = "trigger"
 IDS_SCHEMA_VERSION = 1
 Face = list[tuple[float, float, float]]
 
@@ -122,6 +125,8 @@ def _texture(kind: str, face: Face, normal: tuple[float, float, float], air: _Ai
         return SKY_TEXTURE
     if kind == HULL_KIND:
         return HIDDEN_TEXTURE
+    if kind == TRIGGER_KIND:
+        return TRIGGER_TEXTURE
     size = sum(abs(x) for x in normal) or 1.0
     center = tuple(sum(p[i] for p in face) / len(face) for i in range(3))
     probe = (center[0] + 0.5 * normal[0] / size, center[1] + 0.5 * normal[1] / size, center[2] + 0.5 * normal[2] / size)
@@ -164,6 +169,8 @@ def _add_visgroups(text: str, groups: dict[int, int]) -> str:
     """Writes each world brush's visgroup, which srctools leaves out of world brushes."""
 
     def add(match: re.Match[str]) -> str:
+        if int(match.group(1)) not in groups:
+            return match.group(0)
         return f'{match.group(0)}\t\t\t"visgroupid" "{groups[int(match.group(1))]}"\n'
 
     return _WORLD_SOLID.sub(add, text)
@@ -186,8 +193,11 @@ def build_map(spec: Spec) -> BuiltMap:
         solid = _solid(vmf, _wedge_faces(wedge), "solid", air)
         vmf.add_brush(solid)
         solids.append((solid.id, wedge.spec_id))
+    add_entities(vmf, spec, lambda lo, hi: _solid(vmf, _box_faces(lo, hi), TRIGGER_KIND, air))
+    entities = [{"id": ent.id, "spec_id": ent["mapgen_id"]} for ent in vmf.entities]
     document = {
         "elements": elements,
+        "entities": sorted(entities, key=lambda entry: int(str(entry["id"]))),
         "map": f"mg_{spec.map.name}_coop",
         "schema": {"name": "spec-ids", "version": IDS_SCHEMA_VERSION},
         "schema_version": IDS_SCHEMA_VERSION,

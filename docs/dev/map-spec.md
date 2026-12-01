@@ -45,9 +45,11 @@ The command runs the linter first. It stops with exit status 1 when there is any
 
 - `mg_<name>_coop.vmf`: the geometry. The same spec gives the same bytes.
 - `mg_<name>_coop.txt`: the map script. It has the `checkpoint` block: `AttackingTeam security`, one `controlpoint` per stage (named after the stage ID), and `spawnzones` that map stage index `i` to `spawnzone_<i+1>`. A cache stage adds an `obj_weapon_cache` and its `point_controlpoint` (team 3) in the `entities` block, and the block sets `disablespawns 1`. The map-script reader (`mapgen.model.mapscript`) reads it back. The code is `script.py`.
-- `mg_<name>_coop.ids.json`: the spec-ID map. It lists the spec ID of each VMF solid, and the bounding box (`mins`, `maxs`) of each spec element. `mapgen validate` and `mapgen report --built` read it.
+- `mg_<name>_coop.ids.json`: the spec-ID map. It lists the spec ID of each VMF solid and entity, and the bounding box (`mins`, `maxs`) of each spec element. `mapgen validate` and `mapgen report --built` read it.
 
 Every brush is in the VMF visgroup that has the spec ID of the element that made it. Walls cut by an opening, above and below the gap, belong to the opening. A wall that two areas share is written once, under the area whose ID sorts first. The hull around the map belongs to the ID `map`. The code is in `src/mapgen/build/`: `layout.py` makes the pieces and `vmf.py` writes them with srctools. srctools does not write visgroups on world brushes, so `vmf.py` adds those lines to its output.
+
+Every entity has a `mapgen_id` key. `entities.py` writes them: `light_environment` and `env_sun` (ID `map`, in the first yard), one `ins_viewpoint` and one `info_player_start`, and for each stage two `ins_spawnzone` brushes named `spawnzone_<n>` (team 2 for attackers, 3 for defenders; only stage 1 starts enabled) with their `ins_spawnpoint`s. A capture stage also has a `point_controlpoint` named after the stage and a linked `trigger_capture_zone`. Caches and block zones are not written. Spawn points fill the 48-unit grid in the zone, x first then y, and skip cells whose player hull is within 8 units of a wall, ceiling or cover; the linter uses the same rule.
 
 ## Report on a built map
 

@@ -348,21 +348,26 @@ def _spawn_cells(zone: Box) -> Iterator[tuple[int, int]]:
         y += SPAWN_SPACING
 
 
-def spawn_capacity(zone: Box, area: Area, cover: list[Box]) -> int:
-    """How many grid cells keep the player hull clear of the area's walls, ceiling and cover."""
+def clear_spawn_cells(zone: Box, area: Area, cover: list[Box]) -> list[tuple[int, int]]:
+    """The grid cells, in fill order, that keep the player hull clear of the area's walls, ceiling and cover."""
     floor = area.min[2] + HULL_LIFT
     clear = SPAWN_CLEARANCE
     if floor + HULL_HEIGHT + clear > area.box.max[2]:
-        return 0
-    count = 0
+        return []
+    cells = []
     for x, y in _spawn_cells(zone):
         low = (x - HULL_HALF_WIDTH - clear, y - HULL_HALF_WIDTH - clear, floor)
         high = (x + HULL_HALF_WIDTH + clear, y + HULL_HALF_WIDTH + clear, floor + HULL_HEIGHT + clear)
         hull = _box(low, high)
         inside = all(area.min[i] <= low[i] and high[i] <= area.box.max[i] for i in range(2))
         if inside and not any(_intersects(hull, box) for box in cover):
-            count += 1
-    return count
+            cells.append((x, y))
+    return cells
+
+
+def spawn_capacity(zone: Box, area: Area, cover: list[Box]) -> int:
+    """How many grid cells keep the player hull clear of the area's walls, ceiling and cover."""
+    return len(clear_spawn_cells(zone, area, cover))
 
 
 def _objective_area(spec: Spec, stage: Stage, findings: list[Finding]) -> Area | None:
