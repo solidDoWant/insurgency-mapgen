@@ -86,6 +86,9 @@ def infra_error() -> ApplicationError:
 
 async def run_build(fakes: Fakes, rounds: int = 1, round_minutes: int = 15) -> tuple[BuildSummary, list[Any]]:
     server = os.environ.get("MAPGEN_TEMPORAL_TEST_SERVER")
+    if not server:
+        # Without the pinned binary the SDK would download one at test time.
+        pytest.fail("MAPGEN_TEMPORAL_TEST_SERVER is not set; run inside the dev shell (nix develop), which provides it")
     env = await WorkflowEnvironment.start_time_skipping(test_server_existing_path=server)
     async with env:
         client: Client = env.client
