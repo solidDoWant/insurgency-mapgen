@@ -1,6 +1,6 @@
 # Phase 3 acceptance checklist: Tier 1, playable greybox
 
-Pending the owner's approval. Once approved it is frozen; agents never add to it. The design is `docs/design/phase-3.md`.
+Approved by the owner on 2026-12-01 and frozen. Agents never add to it. The design is `docs/design/phase-3.md`.
 
 Each automated scenario lists its tests on its `Tests:` line, as pytest node IDs (see `scripts/acceptance-scoreboard.py`). An empty `Tests:` line means the scenario is not passing yet. Scenarios that need the build service or an LLM pass only on the agents' VM (`make build-check`, `make generate-check`); CI shows them `not run`.
 
