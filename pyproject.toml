@@ -11,10 +11,10 @@ dependencies = [
     "networkx>=3.4",
     "numpy>=2.2",
     "pillow>=13.0.0",
-    "pyyaml>=6.0.4",
+    "pydantic>=2.14.4",
+    "ruamel-yaml>=0.19.1",
     "srctools>=2.6",
     "trimesh>=5.2.2",
-    "types-pyyaml>=6.0.12.20261122",
 ]
 
 [project.scripts]

@@ -1,12 +1,23 @@
-"""The spec linter: checks a spec before any geometry exists."""
+"""The spec linter: checks a spec before any geometry exists.
 
-from collections import deque
+Areas are inner boxes. Walls, floors and ceilings are 16-unit slabs outside them, so two
+areas share a wall when their inner boxes are exactly one wall apart on x or y and overlap
+on the other two axes.
+"""
+
+from collections import defaultdict
+from collections.abc import Iterator
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
-import yaml
+import networkx as nx
+from ruamel.yaml import YAML
+from ruamel.yaml.error import YAMLError
 
-from mapgen.spec.model import GRID, Area, Box, Finding, Spec, Stage, parse_spec
+from mapgen.spec.model import GRID, Area, Box, Finding, Opening, Spec, Stage, Vec, parse_spec
 
+WALL = 16
 MIN_DOOR_WIDTH = 48
 MIN_DOOR_HEIGHT = 96
 MIN_WINDOW_HEIGHT = 48
@@ -15,30 +26,55 @@ MIN_CAPTURE_SIZE = 128
 MIN_ATTACKERS = 8
 MIN_DEFENDERS = 16
 SPAWN_SPACING = 48
+SPAWN_ANCHOR = 24
 SPAWN_CLEARANCE = 8
-MAX_SLOPE = 1  # rise over run; 45 degrees
+HULL_HALF_WIDTH = 16
+HULL_HEIGHT = 72
+HULL_LIFT = 1
+APPROACH_DEPTH = 64
+SKY_MARGIN = 16
 
 
-def _overlap(a: Box, b: Box, axis: int) -> tuple[int, int]:
-    return max(a.min[axis], b.min[axis]), min(a.max[axis], b.max[axis])
+@dataclass(frozen=True)
+class Wall:
+    """The shared section of the wall between two areas."""
+
+    normal: int
+    along: int
+    start: int
+    length: int
+    z_low: int
+    z_high: int
+
+
+def _gap(a: Box, b: Box, axis: int) -> int:
+    """Distance between two boxes on one axis; negative when they overlap on it."""
+    return max(b.min[axis] - a.max[axis], a.min[axis] - b.max[axis])
 
 
 def _intersects(a: Box, b: Box) -> bool:
-    return all(lo < hi for lo, hi in (_overlap(a, b, axis) for axis in range(3)))
+    return all(_gap(a, b, axis) < 0 for axis in range(3))
 
 
 def _inside(inner: Box, outer: Box) -> bool:
     return all(outer.min[i] <= inner.min[i] and inner.max[i] <= outer.max[i] for i in range(3))
 
 
-def _shared_wall(a: Box, b: Box) -> tuple[int, int, int, int] | None:
-    """The wall two touching boxes share: (axis along the wall, start, length, height), or None."""
+def _point_inside(point: Vec, box: Box) -> bool:
+    return all(box.min[i] <= point[i] <= box.max[i] for i in range(3))
+
+
+def _box(low: tuple[int, int, int], high: tuple[int, int, int]) -> Box:
+    return Box(min=low, size=(high[0] - low[0], high[1] - low[1], high[2] - low[2]))
+
+
+def shared_wall(a: Box, b: Box) -> Wall | None:
+    """The wall two areas share, or None when they share none."""
     for normal, along in ((0, 1), (1, 0)):
-        if a.max[normal] == b.min[normal] or b.max[normal] == a.min[normal]:
-            low, high = _overlap(a, b, along)
-            z_low, z_high = _overlap(a, b, 2)
-            if low < high and z_low < z_high:
-                return along, low, high - low, z_high - z_low
+        if _gap(a, b, normal) == WALL and _gap(a, b, along) < 0 and _gap(a, b, 2) < 0:
+            start = max(a.min[along], b.min[along])
+            end = min(a.max[along], b.max[along])
+            return Wall(normal, along, start, end - start, max(a.min[2], b.min[2]), min(a.max[2], b.max[2]))
     return None
 
 
@@ -46,50 +82,225 @@ def _find(findings: list[Finding], code: str, ids: tuple[str, ...], message: str
     findings.append(Finding(code, ids, message))
 
 
-def _check_overlaps(spec: Spec, findings: list[Finding]) -> None:
+def _grid_values(spec: Spec) -> Iterator[tuple[tuple[str, ...], str, int]]:
+    yield ("map",), "sky_height", spec.map.sky_height
+    for area in spec.areas:
+        yield from (((area.id,), "min", n) for n in area.min)
+        yield from (((area.id,), "size", n) for n in area.size)
+    for opening in spec.openings:
+        for label in ("offset", "width", "height", "sill"):
+            value = getattr(opening, label)
+            if value is not None:
+                yield (opening.id,), label, value
+    for ramp in spec.ramps:
+        yield (ramp.id,), "run", ramp.run
+    for cover in spec.cover:
+        yield from (((cover.id,), "min", n) for n in cover.min)
+        yield from (((cover.id,), "size", n) for n in cover.size)
+    for stage in spec.stages:
+        for label, box in _stage_boxes(stage):
+            yield from (((stage.id,), label, n) for n in (*box.min, *box.size))
+        if stage.objective is not None and stage.objective.position is not None:
+            yield from (((stage.id,), "position", n) for n in stage.objective.position)
+
+
+def _stage_boxes(stage: Stage) -> Iterator[tuple[str, Box]]:
+    if stage.objective is not None and stage.objective.zone is not None:
+        yield "objective zone", stage.objective.zone
+    for label, spawn in (("attackers zone", stage.attackers), ("defenders zone", stage.defenders)):
+        if spawn is not None:
+            yield label, spawn.zone
+    for block in stage.block_zones:
+        yield "block zone", block
+
+
+def _check_grid(spec: Spec, findings: list[Finding]) -> None:
+    for ids, label, value in _grid_values(spec):
+        if value % GRID:
+            _find(findings, "off-grid", ids, f"{ids[0]}: {label} value {value} is not a multiple of {GRID}")
+    sized = [((a.id,), a.box) for a in spec.areas] + [((c.id,), c.box) for c in spec.cover]
+    sized += [((stage.id,), box) for stage in spec.stages for _, box in _stage_boxes(stage)]
+    for ids, box in sized:
+        if any(n <= 0 for n in box.size):
+            _find(findings, "bad-size", ids, f"{ids[0]}: every size must be positive")
+
+
+def _check_areas(spec: Spec, findings: list[Finding]) -> None:
     ordered = sorted(spec.areas, key=lambda area: area.id)
     for index, first in enumerate(ordered):
         for second in ordered[index + 1 :]:
-            if _intersects(first.box, second.box):
-                _find(findings, "overlapping-areas", (first.id, second.id), f"areas {first.id} and {second.id} overlap")
+            gaps = [_gap(first.box, second.box, axis) for axis in range(3)]
+            ids = (first.id, second.id)
+            if all(gap < 0 for gap in gaps):
+                _find(findings, "overlapping-areas", ids, f"areas {first.id} and {second.id} overlap")
+            elif all(gap < WALL for gap in gaps):
+                _find(findings, "areas-too-close", ids, f"areas {first.id} and {second.id} are closer than {WALL}")
+    if spec.areas:
+        top = max(area.box.max[2] for area in spec.areas)
+        if spec.map.sky_height < top + SKY_MARGIN:
+            _find(findings, "sky-too-low", ("map",), f"sky_height {spec.map.sky_height} is under {top + SKY_MARGIN}")
+    for area in spec.areas:
+        if area.kind == "room" and area.size[2] < MIN_ROOM_HEIGHT:
+            _find(
+                findings, "room-too-low", (area.id,), f"room {area.id} is {area.size[2]} high, under {MIN_ROOM_HEIGHT}"
+            )
 
 
-def _check_openings(spec: Spec, findings: list[Finding]) -> None:
+@dataclass(frozen=True)
+class _Placed:
+    """An opening whose two areas exist and share a wall."""
+
+    opening: Opening
+    areas: tuple[Area, Area]
+    wall: Wall
+    bottom: int
+    rise: int
+
+    @property
+    def top(self) -> int:
+        return self.bottom + (self.opening.sill or 0) + self.opening.height
+
+
+def _place_openings(spec: Spec, findings: list[Finding]) -> dict[str, _Placed]:
     areas = {area.id: area for area in spec.areas}
+    placed = {}
     for opening in spec.openings:
         missing = [name for name in opening.between if name not in areas]
+        ids = (opening.id, *opening.between)
         if missing:
             _find(
-                findings,
-                "unknown-reference",
-                (opening.id, *missing),
-                f"opening {opening.id} names unknown area {missing[0]}",
+                findings, "unknown-reference", (opening.id, *missing), f"{opening.id} names unknown area {missing[0]}"
             )
             continue
-        first, second = (areas[name].box for name in opening.between)
-        ids = (opening.id, *opening.between)
-        wall = _shared_wall(first, second)
+        first, second = (areas[name] for name in opening.between)
+        wall = shared_wall(first.box, second.box)
         if wall is None:
             _find(findings, "opening-not-on-shared-wall", ids, f"the areas of opening {opening.id} share no wall")
             continue
-        _, _, length, height = wall
-        if opening.offset < 0 or opening.offset + opening.width > length:
+        bottom = max(first.min[2], second.min[2])
+        placed[opening.id] = _Placed(opening, (first, second), wall, bottom, abs(first.min[2] - second.min[2]))
+    return placed
+
+
+def _check_opening_sizes(spec: Spec, findings: list[Finding]) -> None:
+    for opening in spec.openings:
+        if opening.kind == "door" and (opening.width < MIN_DOOR_WIDTH or opening.height < MIN_DOOR_HEIGHT):
             _find(
                 findings,
-                "opening-too-wide",
-                ids,
-                f"opening {opening.id} (offset {opening.offset}, width {opening.width}) exceeds the {length}-wide wall",
+                "door-too-small",
+                (opening.id,),
+                f"door {opening.id} ({opening.width} x {opening.height}) is too small",
             )
-        top = opening.sill + opening.height if opening.kind == "window" else opening.height
-        if top > height:
+        if opening.kind == "window" and opening.height < MIN_WINDOW_HEIGHT:
+            _find(findings, "window-too-small", (opening.id,), f"window {opening.id} is under {MIN_WINDOW_HEIGHT} high")
+        if opening.kind == "window" and opening.sill is None:
+            _find(findings, "window-without-sill", (opening.id,), f"window {opening.id} has no sill")
+
+
+def _check_openings(spec: Spec, placed: dict[str, _Placed], findings: list[Finding]) -> None:
+    ramped = {ramp.opening for ramp in spec.ramps}
+    _check_opening_sizes(spec, findings)
+    for item in placed.values():
+        opening, wall = item.opening, item.wall
+        ids = (opening.id, *opening.between)
+        if opening.offset < 0 or opening.width <= 0 or opening.offset + opening.width > wall.length:
             _find(
-                findings, "opening-too-tall", ids, f"opening {opening.id} reaches {top}, above the {height}-high wall"
+                findings,
+                "opening-outside-shared-section",
+                ids,
+                f"opening {opening.id} leaves the {wall.length}-wide shared wall",
             )
+        if item.top > wall.z_high:
+            _find(
+                findings,
+                "opening-too-tall",
+                ids,
+                f"opening {opening.id} reaches {item.top}, above the wall top {wall.z_high}",
+            )
+        if item.rise and opening.id not in ramped:
+            _find(
+                findings,
+                "opening-needs-ramp",
+                ids,
+                f"opening {opening.id} joins different floor heights without a ramp",
+            )
+    by_wall: dict[tuple[str, ...], list[_Placed]] = defaultdict(list)
+    for item in placed.values():
+        by_wall[tuple(sorted(item.opening.between))].append(item)
+    for items in by_wall.values():
+        items.sort(key=lambda item: item.opening.id)
+        for index, first in enumerate(items):
+            for second in items[index + 1 :]:
+                a, b = first.opening, second.opening
+                across = a.offset < b.offset + b.width and b.offset < a.offset + a.width
+                if across and first.top > second.bottom + (b.sill or 0) and second.top > first.bottom + (a.sill or 0):
+                    _find(findings, "openings-overlap", (a.id, b.id), f"openings {a.id} and {b.id} overlap on one wall")
 
 
-def _check_cover(spec: Spec, findings: list[Finding]) -> None:
+def _faces_up(placed: _Placed, area: Area) -> bool:
+    """Whether the shared wall is on the high side of the area on the wall's normal axis."""
+    other = next(item for item in placed.areas if item.id != area.id)
+    return other.min[placed.wall.normal] - area.box.max[placed.wall.normal] == WALL
+
+
+def _against_wall(placed: _Placed, area: Area, depth: int, z: tuple[int, int]) -> Box:
+    """The box in an area in front of an opening: as wide as the opening, `depth` deep from the wall."""
+    wall, opening = placed.wall, placed.opening
+    low = [area.min[0], area.min[1], z[0]]
+    high = [area.box.max[0], area.box.max[1], z[1]]
+    low[wall.along] = wall.start + opening.offset
+    high[wall.along] = wall.start + opening.offset + opening.width
+    if _faces_up(placed, area):
+        low[wall.normal] = area.box.max[wall.normal] - depth
+    else:
+        high[wall.normal] = area.min[wall.normal] + depth
+    return _box((low[0], low[1], low[2]), (high[0], high[1], high[2]))
+
+
+def _check_ramps(spec: Spec, placed: dict[str, _Placed], findings: list[Finding]) -> list[tuple[str, Box]]:
+    """Ramp findings; returns each valid ramp's wedge bounding box."""
     areas = {area.id: area for area in spec.areas}
-    for cover in spec.cover:
+    wedges = []
+    for ramp in spec.ramps:
+        item = placed.get(ramp.opening)
+        if item is None:
+            if ramp.opening not in {opening.id for opening in spec.openings}:
+                _find(
+                    findings,
+                    "unknown-reference",
+                    (ramp.id, ramp.opening),
+                    f"ramp {ramp.id} names unknown opening {ramp.opening}",
+                )
+            continue
+        ids = (ramp.id, *item.opening.between)
+        lower = min((areas[name] for name in item.opening.between), key=lambda area: area.min[2])
+        depth = lower.size[item.wall.normal]
+        if item.rise == 0:
+            _find(findings, "ramp-without-height-change", ids, f"ramp {ramp.id} joins areas with the same floor height")
+        elif ramp.run < item.rise:
+            _find(findings, "ramp-too-steep", ids, f"ramp {ramp.id} rises {item.rise} over a run of {ramp.run}")
+        elif ramp.run > depth:
+            _find(
+                findings, "ramp-too-long", ids, f"ramp {ramp.id} runs {ramp.run}, deeper than area {lower.id} ({depth})"
+            )
+        else:
+            wedges.append((ramp.id, _against_wall(item, lower, ramp.run, (lower.min[2], lower.min[2] + item.rise))))
+    return wedges
+
+
+def _approaches(placed: dict[str, _Placed]) -> list[tuple[str, Box]]:
+    """The 64-unit approach in front of each opening, on both sides."""
+    return [
+        (item.opening.id, _against_wall(item, area, APPROACH_DEPTH, (area.min[2], area.box.max[2])))
+        for item in placed.values()
+        for area in item.areas
+    ]
+
+
+def _check_cover(spec: Spec, keep_clear: list[tuple[str, Box]], findings: list[Finding]) -> None:
+    areas = {area.id: area for area in spec.areas}
+    ordered = sorted(spec.cover, key=lambda cover: cover.id)
+    for index, cover in enumerate(ordered):
         area = areas.get(cover.area)
         if area is None:
             _find(
@@ -105,128 +316,78 @@ def _check_cover(spec: Spec, findings: list[Finding]) -> None:
                 (cover.id, cover.area),
                 f"cover {cover.id} is not inside area {cover.area}",
             )
-
-
-def _check_ramps(spec: Spec, findings: list[Finding]) -> None:
-    areas = {area.id: area for area in spec.areas}
-    openings = {opening.id: opening for opening in spec.openings}
-    for ramp in spec.ramps:
-        opening = openings.get(ramp.opening)
-        if opening is None:
-            _find(
-                findings,
-                "unknown-reference",
-                (ramp.id, ramp.opening),
-                f"ramp {ramp.id} names unknown opening {ramp.opening}",
-            )
-            continue
-        if any(name not in areas for name in opening.between):
-            continue
-        rise = abs(areas[opening.between[0]].box.min[2] - areas[opening.between[1]].box.min[2])
-        ids = (ramp.id, *opening.between)
-        if rise == 0:
-            _find(findings, "ramp-without-height-change", ids, f"ramp {ramp.id} joins areas with the same floor height")
-        elif ramp.run <= 0 or rise > ramp.run * MAX_SLOPE:
-            _find(
-                findings,
-                "ramp-too-steep",
-                ids,
-                f"ramp {ramp.id} rises {rise} over a run of {ramp.run}: over 45 degrees",
-            )
-
-
-def _structure(spec: Spec, findings: list[Finding]) -> None:
-    _check_overlaps(spec, findings)
-    _check_openings(spec, findings)
-    _check_cover(spec, findings)
-    _check_ramps(spec, findings)
-
-
-def _player_fit(spec: Spec, findings: list[Finding]) -> None:
-    for area in spec.areas:
-        if area.kind == "room" and area.box.size[2] < MIN_ROOM_HEIGHT:
-            findings.append(
-                Finding(
-                    "room-too-low", (area.id,), f"room {area.id} is {area.box.size[2]} high, under {MIN_ROOM_HEIGHT}"
+        for other in ordered[index + 1 :]:
+            if _intersects(cover.box, other.box):
+                _find(
+                    findings,
+                    "cover-overlaps-cover",
+                    (cover.id, other.id),
+                    f"cover {cover.id} overlaps cover {other.id}",
                 )
-            )
-    for opening in spec.openings:
-        if opening.kind == "door" and (opening.width < MIN_DOOR_WIDTH or opening.height < MIN_DOOR_HEIGHT):
-            findings.append(
-                Finding(
-                    "door-too-small",
-                    (opening.id,),
-                    f"door {opening.id} ({opening.width} x {opening.height}) is too small",
-                )
-            )
-        if opening.kind == "window" and opening.height < MIN_WINDOW_HEIGHT:
-            findings.append(
-                Finding(
-                    "window-too-small",
-                    (opening.id,),
-                    f"window {opening.id} is {opening.height} high, under {MIN_WINDOW_HEIGHT}",
-                )
-            )
+        for ident, box in keep_clear:
+            if _intersects(cover.box, box):
+                _find(findings, "cover-blocks-path", (cover.id, ident), f"cover {cover.id} blocks {ident}")
 
 
-def _containing_area(spec: Spec, point: tuple[float, float, float]) -> Area | None:
-    for area in sorted(spec.areas, key=lambda a: a.id):
-        box = area.box
-        if all(box.min[i] <= point[i] <= box.max[i] for i in range(3)):
-            return area
-    return None
+def _check_targets(spec: Spec, findings: list[Finding]) -> None:
+    for target in spec.targets:
+        if target.stage is not None and not 0 <= target.stage < len(spec.stages):
+            _find(findings, "unknown-reference", (target.metric,), f"target {target.metric} names stage {target.stage}")
+        if target.min > target.max:
+            _find(findings, "bad-target-range", (target.metric,), f"target {target.metric} has min above max")
 
 
-def _graph(spec: Spec) -> dict[str, set[str]]:
-    graph: dict[str, set[str]] = {area.id: set() for area in spec.areas}
-    for opening in spec.openings:
-        first, second = opening.between
-        if opening.kind != "window" and first in graph and second in graph:
-            graph[first].add(second)
-            graph[second].add(first)
-    return graph
+def _spawn_cells(zone: Box) -> Iterator[tuple[int, int]]:
+    """Spawn grid cells in fill order: anchored at the zone's min, x first, then y."""
+    y = zone.min[1] + SPAWN_ANCHOR
+    while y <= zone.max[1]:
+        x = zone.min[0] + SPAWN_ANCHOR
+        while x <= zone.max[0]:
+            yield x, y
+            x += SPAWN_SPACING
+        y += SPAWN_SPACING
 
 
-def _reachable(graph: dict[str, set[str]], start: str) -> set[str]:
-    seen = {start}
-    queue = deque([start])
-    while queue:
-        for neighbour in sorted(graph[queue.popleft()]):
-            if neighbour not in seen:
-                seen.add(neighbour)
-                queue.append(neighbour)
-    return seen
-
-
-def _spawn_capacity(zone: Box) -> int:
-    """How many spawn points fit in a zone at the spacing, keeping the clearance from its edge."""
-    count = 1
-    for size in zone.size[:2]:
-        count *= (size - 2 * SPAWN_CLEARANCE) // SPAWN_SPACING + 1 if size > 2 * SPAWN_CLEARANCE else 0
+def spawn_capacity(zone: Box, area: Area, cover: list[Box]) -> int:
+    """How many grid cells keep the player hull clear of the area's walls, ceiling and cover."""
+    floor = area.min[2] + HULL_LIFT
+    clear = SPAWN_CLEARANCE
+    if floor + HULL_HEIGHT + clear > area.box.max[2]:
+        return 0
+    count = 0
+    for x, y in _spawn_cells(zone):
+        low = (x - HULL_HALF_WIDTH - clear, y - HULL_HALF_WIDTH - clear, floor)
+        high = (x + HULL_HALF_WIDTH + clear, y + HULL_HALF_WIDTH + clear, floor + HULL_HEIGHT + clear)
+        hull = _box(low, high)
+        inside = all(area.min[i] <= low[i] and high[i] <= area.box.max[i] for i in range(2))
+        if inside and not any(_intersects(hull, box) for box in cover):
+            count += 1
     return count
 
 
 def _objective_area(spec: Spec, stage: Stage, findings: list[Finding]) -> Area | None:
-    """The area holding a stage's objective, with the zone-size and placement findings."""
+    """The area holding a stage's objective, with the size and placement findings."""
     objective = stage.objective
     ids = (stage.id,)
     if objective is None:
+        _find(findings, "missing-objective", ids, f"stage {stage.id} has no objective")
         return None
-    if objective.zone is not None:
+    ordered = sorted(spec.areas, key=lambda area: area.id)
+    if objective.kind == "capture" and objective.zone is not None:
         zone = objective.zone
         if zone.size[0] < MIN_CAPTURE_SIZE or zone.size[1] < MIN_CAPTURE_SIZE:
             _find(
                 findings,
                 "capture-zone-too-small",
                 ids,
-                f"capture zone of stage {stage.id} is {zone.size[0]} x {zone.size[1]}, minimum {MIN_CAPTURE_SIZE}",
+                f"capture zone of stage {stage.id} is {zone.size[0]} x {zone.size[1]}",
             )
-        centre = (zone.min[0] + zone.size[0] / 2, zone.min[1] + zone.size[1] / 2, zone.min[2] + zone.size[2] / 2)
-        found = _containing_area(spec, centre)
-    elif objective.position is not None:
-        x, y, z = objective.position
-        found = _containing_area(spec, (float(x), float(y), float(z)))
+        found = next((area for area in ordered if _inside(zone, area.box)), None)
+    elif objective.kind == "cache" and objective.position is not None:
+        position = objective.position
+        found = next((area for area in ordered if _point_inside(position, area.box)), None)
     else:
+        _find(findings, "missing-value", ids, f"stage {stage.id}: a capture needs a zone and a cache a position")
         return None
     if found is None:
         _find(findings, "objective-outside-area", ids, f"the objective of stage {stage.id} is not inside any area")
@@ -234,27 +395,30 @@ def _objective_area(spec: Spec, stage: Stage, findings: list[Finding]) -> Area |
 
 
 def _check_spawn(
-    spec: Spec, stage: Stage, label: str, *, goal: Area | None, graph: dict[str, set[str]], findings: list[Finding]
+    spec: Spec, stage: Stage, *, attackers: bool, goal: Area | None, graph: "nx.Graph[str]", findings: list[Finding]
 ) -> None:
-    spawn = stage.attackers if label == "attackers" else stage.defenders
-    minimum = MIN_ATTACKERS if label == "attackers" else MIN_DEFENDERS
+    spawn = stage.attackers if attackers else stage.defenders
+    label = "attackers" if attackers else "defenders"
+    minimum = MIN_ATTACKERS if attackers else MIN_DEFENDERS
     if spawn is None:
+        _find(findings, "missing-spawn", (stage.id,), f"stage {stage.id} has no {label} spawn")
         return
-    area = next((candidate for candidate in spec.areas if candidate.id == spawn.area), None)
+    area = next((item for item in spec.areas if item.id == spawn.area), None)
     if area is None:
         _find(
             findings,
             "unknown-reference",
             (stage.id, spawn.area),
-            f"stage {stage.id} {label} spawn names unknown area {spawn.area}",
+            f"stage {stage.id} {label} names unknown area {spawn.area}",
         )
         return
+    ids = (stage.id, spawn.area)
     if not _inside(spawn.zone, area.box):
         _find(
             findings,
             "spawn-zone-outside-area",
-            (stage.id, spawn.area),
-            f"{label} spawn zone of stage {stage.id} is not inside area {spawn.area}",
+            ids,
+            f"{label} zone of stage {stage.id} is not inside area {spawn.area}",
         )
     if spawn.points < minimum:
         _find(
@@ -263,24 +427,36 @@ def _check_spawn(
             (stage.id,),
             f"stage {stage.id} has {spawn.points} {label} points, needs {minimum}",
         )
-    capacity = _spawn_capacity(spawn.zone)
+    cover = [cover.box for cover in spec.cover]
+    capacity = spawn_capacity(spawn.zone, area, cover)
     if spawn.points > capacity:
         _find(
             findings,
             "spawn-zone-too-small",
-            (stage.id,),
+            ids,
             f"{label} zone of stage {stage.id} holds {capacity} points, needs {spawn.points}",
         )
-    if goal is not None and goal.id not in _reachable(graph, area.id):
+    if goal is not None and not nx.has_path(graph, area.id, goal.id):
         _find(
             findings,
             "unreachable-objective",
             (stage.id, spawn.area, goal.id),
-            f"{label} spawn area {spawn.area} of stage {stage.id} cannot reach area {goal.id}",
+            f"{label} of stage {stage.id} cannot reach area {goal.id}",
         )
 
 
-def _objectives(spec: Spec, findings: list[Finding]) -> None:
+def _graph(spec: Spec, placed: dict[str, _Placed]) -> "nx.Graph[str]":
+    """Areas joined by openings a player walks through: no windows, and a ramp wherever floors differ."""
+    ramped = {ramp.opening for ramp in spec.ramps}
+    graph: nx.Graph[str] = nx.Graph()
+    graph.add_nodes_from(sorted(area.id for area in spec.areas))
+    for item in placed.values():
+        if item.opening.kind != "window" and (item.rise == 0 or item.opening.id in ramped):
+            graph.add_edge(*item.opening.between)
+    return graph
+
+
+def _check_stages(spec: Spec, placed: dict[str, _Placed], findings: list[Finding]) -> None:
     if len(spec.stages) < 2:
         _find(
             findings,
@@ -288,29 +464,25 @@ def _objectives(spec: Spec, findings: list[Finding]) -> None:
             tuple(stage.id for stage in spec.stages),
             f"a map needs at least 2 stages, found {len(spec.stages)}",
         )
-    graph = _graph(spec)
+    graph = _graph(spec, placed)
     for stage in spec.stages:
-        if stage.objective is None:
-            _find(findings, "missing-objective", (stage.id,), f"stage {stage.id} has no objective")
-        if stage.attackers is None or stage.defenders is None:
-            _find(
-                findings,
-                "missing-spawn",
-                (stage.id,),
-                f"stage {stage.id} needs both an attackers and a defenders spawn",
-            )
         goal = _objective_area(spec, stage, findings)
-        _check_spawn(spec, stage, "attackers", goal=goal, graph=graph, findings=findings)
-        _check_spawn(spec, stage, "defenders", goal=goal, graph=graph, findings=findings)
+        _check_spawn(spec, stage, attackers=True, goal=goal, graph=graph, findings=findings)
+        _check_spawn(spec, stage, attackers=False, goal=goal, graph=graph, findings=findings)
 
 
 def lint_spec(spec: Spec) -> list[Finding]:
-    """Findings for a parsed spec that the reader could not see."""
+    """Findings for a valid spec model, sorted."""
     findings: list[Finding] = []
-    _structure(spec, findings)
-    _player_fit(spec, findings)
-    _objectives(spec, findings)
-    return findings
+    _check_grid(spec, findings)
+    _check_areas(spec, findings)
+    placed = _place_openings(spec, findings)
+    _check_openings(spec, placed, findings)
+    wedges = _check_ramps(spec, placed, findings)
+    _check_cover(spec, wedges + _approaches(placed), findings)
+    _check_targets(spec, findings)
+    _check_stages(spec, placed, findings)
+    return sorted(set(findings))
 
 
 def lint_data(data: object) -> list[Finding]:
@@ -320,17 +492,19 @@ def lint_data(data: object) -> list[Finding]:
     return sorted(set(findings))
 
 
+def load_yaml(text: str) -> Any:
+    """Parse YAML in safe mode; duplicate keys are errors."""
+    return YAML(typ="safe", pure=True).load(text)
+
+
 def lint_text(text: str) -> list[Finding]:
     """Lint a spec held as YAML text."""
     try:
-        data = yaml.safe_load(text)
-    except yaml.YAMLError as error:
-        return [Finding("bad-yaml", (), str(error).replace("\n", " "))]
+        data = load_yaml(text)
+    except YAMLError as error:
+        return [Finding("bad-yaml", (), " ".join(str(error).split()))]
     return lint_data(data)
 
 
 def lint_file(path: Path) -> list[Finding]:
     return lint_text(path.read_text(encoding="utf-8"))
-
-
-__all__ = ["GRID", "Finding", "lint_data", "lint_file", "lint_spec", "lint_text"]

@@ -1,24 +1,29 @@
 """Spec reader and linter, through the public functions and the command line."""
 
 import copy
+import json
 from pathlib import Path
 from typing import Any
 
 import pytest
-import yaml
 
 from mapgen.cli import main
 from mapgen.spec import lint_file, lint_text, parse_spec
+from mapgen.spec.lint import lint_data, load_yaml
 
 FIRST = Path(__file__).resolve().parents[2] / "specs" / "examples" / "first.yaml"
 
 
 def base() -> dict[str, Any]:
-    return copy.deepcopy(yaml.safe_load(FIRST.read_text()))
+    return copy.deepcopy(load_yaml(FIRST.read_text()))
 
 
-def codes(data: dict[str, Any]) -> dict[str, tuple[str, ...]]:
-    return {f.code: f.ids for f in lint_text(yaml.safe_dump(data))}
+def all_ids(data: dict[str, Any], code: str) -> set[tuple[str, ...]]:
+    return {f.ids for f in lint_data(data) if f.code == code}
+
+
+def codes(data: dict[str, Any]) -> set[str]:
+    return {f.code for f in lint_data(data)}
 
 
 def find(items: list[dict[str, Any]], ident: str) -> dict[str, Any]:
@@ -27,12 +32,12 @@ def find(items: list[dict[str, Any]], ident: str) -> dict[str, Any]:
 
 def test_first_example_has_no_findings_and_keeps_spec_ids() -> None:
     assert lint_file(FIRST) == []
-    spec, findings = parse_spec(yaml.safe_load(FIRST.read_text()))
+    spec, findings = parse_spec(load_yaml(FIRST.read_text()))
     assert findings == []
     assert spec is not None
     elements = spec.elements()
     assert {"start", "door_start_north", "crate_plaza", "stage_bunker"} <= set(elements)
-    assert len(spec.stages) == 3
+    assert [stage.id for stage in spec.stages] == ["stage_plaza", "stage_bunker", "stage_rear"]
 
 
 def test_command_line_exit_status(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
@@ -40,7 +45,7 @@ def test_command_line_exit_status(capsys: pytest.CaptureFixture[str], tmp_path: 
     bad = base()
     bad["areas"][0]["bogus"] = 1
     path = tmp_path / "bad.yaml"
-    path.write_text(yaml.safe_dump(bad))
+    path.write_text(json.dumps(bad))
     assert main(["spec", "lint", str(path)]) == 1
     assert "unknown-key [start]" in capsys.readouterr().err
 
@@ -48,82 +53,97 @@ def test_command_line_exit_status(capsys: pytest.CaptureFixture[str], tmp_path: 
 def test_unknown_key_names_the_element() -> None:
     data = base()
     find(data["openings"], "door_start_north")["colour"] = "red"
-    assert codes(data)["unknown-key"] == ("door_start_north",)
+    assert all_ids(data, "unknown-key") == {("door_start_north",)}
 
 
 def test_duplicate_and_missing_ids() -> None:
     data = base()
     data["areas"][1]["id"] = "start"
     del data["areas"][2]["id"]
-    found = codes(data)
-    assert found["duplicate-id"] == ("start",)
-    assert "bad-id" in found
+    assert all_ids(data, "duplicate-id") == {("start",)}
+    assert "bad-id" in codes(data)
+
+
+def test_duplicate_yaml_key_is_a_finding() -> None:
+    assert [f.code for f in lint_text("mapspec: 1\nmapspec: 1\n")] == ["bad-yaml"]
 
 
 def test_reference_to_missing_id() -> None:
     data = base()
     find(data["cover"], "crate_start")["area"] = "nowhere"
-    assert codes(data)["unknown-reference"] == ("crate_start", "nowhere")
+    assert all_ids(data, "unknown-reference") == {("crate_start", "nowhere")}
 
 
-@pytest.mark.parametrize(("value", "off"), [(1008, False), (1010, True)])
+@pytest.mark.parametrize(("value", "off"), [(1040, False), (1042, True)])
 def test_grid_boundary(value: int, off: bool) -> None:
     data = base()
     find(data["cover"], "crate_plaza")["min"][0] = value
     assert ("off-grid" in codes(data)) is off
 
 
-def test_overlapping_areas_but_touching_is_fine() -> None:
+@pytest.mark.parametrize(
+    ("plaza_x", "code"),
+    [(800, None), (784, "areas-too-close"), (768, "overlapping-areas")],
+)
+def test_areas_one_wall_apart(plaza_x: int, code: str | None) -> None:
     data = base()
-    find(data["areas"], "plaza")["min"][0] = 752
-    overlaps = {f.ids for f in lint_text(yaml.safe_dump(data)) if f.code == "overlapping-areas"}
-    assert overlaps == {("hall_north", "plaza"), ("hall_south", "plaza")}
+    find(data["areas"], "plaza")["min"][0] = plaza_x
+    found = all_ids(data, "areas-too-close") | all_ids(data, "overlapping-areas")
+    if code is None:
+        assert found == set()
+    else:
+        assert ("hall_north", "plaza") in all_ids(data, code)
 
 
 def test_opening_on_wall_not_shared() -> None:
     data = base()
     find(data["openings"], "door_start_north")["between"] = ["start", "rear_yard"]
-    assert codes(data)["opening-not-on-shared-wall"][0] == "door_start_north"
+    assert all_ids(data, "opening-not-on-shared-wall") == {("door_start_north", "start", "rear_yard")}
 
 
-@pytest.mark.parametrize(("width", "bad"), [(192, False), (208, True)])
-def test_opening_wider_than_wall(width: int, bad: bool) -> None:
+@pytest.mark.parametrize(("offset", "bad"), [(144, False), (160, True)])
+def test_opening_inside_shared_section(offset: int, bad: bool) -> None:
     data = base()
-    opening = find(data["openings"], "door_start_north")
-    opening["width"] = width
-    opening["offset"] = 0
-    # the shared wall is 256 wide; push the offset so only the wider door overflows
-    opening["offset"] = 256 - 192
-    assert ("opening-too-wide" in codes(data)) is bad
+    # the shared section of start and hall_south is 240 wide
+    find(data["openings"], "door_start_south")["offset"] = offset
+    assert ("opening-outside-shared-section" in codes(data)) is bad
 
 
-@pytest.mark.parametrize(
-    ("key", "value", "code"),
-    [
-        ("width", 32, "door-too-small"),
-        ("height", 80, "door-too-small"),
-    ],
-)
-def test_small_door(key: str, value: int, code: str) -> None:
+def test_openings_overlapping_on_one_wall() -> None:
+    data = base()
+    find(data["openings"], "door_plaza_bunker_b")["offset"] = 128
+    assert all_ids(data, "openings-overlap") == {("door_plaza_bunker_a", "door_plaza_bunker_b")}
+
+
+def test_window_needs_sill_and_fits_the_wall() -> None:
+    data = base()
+    window = find(data["openings"], "window_plaza_armory")
+    window["sill"] = 144
+    assert all_ids(data, "opening-too-tall") == {("window_plaza_armory", "plaza", "armory")}
+    del window["sill"]
+    assert all_ids(data, "window-without-sill") == {("window_plaza_armory",)}
+
+
+@pytest.mark.parametrize(("key", "value"), [("width", 32), ("height", 80)])
+def test_small_door(key: str, value: int) -> None:
     data = base()
     find(data["openings"], "door_start_north")[key] = value
-    assert codes(data)[code] == ("door_start_north",)
+    assert all_ids(data, "door-too-small") == {("door_start_north",)}
 
 
 def test_door_limits_are_inclusive() -> None:
     data = base()
     opening = find(data["openings"], "door_start_north")
     opening["width"], opening["height"] = 48, 96
-    assert codes(data) == {}
+    assert lint_data(data) == []
 
 
 def test_small_window_and_low_room() -> None:
     data = base()
     find(data["openings"], "window_plaza_armory")["height"] = 32
     find(data["areas"], "armory")["size"][2] = 80
-    found = codes(data)
-    assert found["window-too-small"] == ("window_plaza_armory",)
-    assert found["room-too-low"] == ("armory",)
+    assert all_ids(data, "window-too-small") == {("window_plaza_armory",)}
+    assert all_ids(data, "room-too-low") == {("armory",)}
 
 
 @pytest.mark.parametrize(("size", "bad"), [(128, False), (112, True)])
@@ -133,22 +153,70 @@ def test_capture_zone_size(size: int, bad: bool) -> None:
     assert ("capture-zone-too-small" in codes(data)) is bad
 
 
-def test_stage_needs_objective_spawns_and_company() -> None:
+@pytest.mark.parametrize(("sky", "bad"), [(272, False), (256, True)])
+def test_sky_above_every_area(sky: int, bad: bool) -> None:
+    data = base()
+    data["map"]["sky_height"] = sky
+    assert ("sky-too-low" in codes(data)) is bad
+
+
+def raise_hall_north(data: dict[str, Any]) -> None:
+    hall = find(data["areas"], "hall_north")
+    hall["min"][2] = 64
+    hall["size"][2] = 128
+
+
+def test_floor_change_needs_a_ramp_and_blocks_reachability_without_one() -> None:
+    data = base()
+    raise_hall_north(data)
+    data["openings"] = [o for o in data["openings"] if o["id"] != "door_north_plaza"]
+    find(data["stages"], "stage_plaza")["attackers"]["area"] = "hall_north"
+    find(data["stages"], "stage_plaza")["attackers"]["zone"] = {"min": [528, 304, 64], "size": [192, 192, 64]}
+    find(data["areas"], "hall_north")["size"][2] = 192
+    find(data["openings"], "door_start_north")["offset"] = 64
+    found = codes(data)
+    assert "opening-needs-ramp" in found
+    assert ("stage_plaza", "hall_north", "plaza") in all_ids(data, "unreachable-objective")
+    data["ramps"] = [{"id": "ramp_north", "opening": "door_start_north", "run": 64}]
+    assert lint_data(data) == []
+
+
+@pytest.mark.parametrize(("run", "code"), [(64, None), (48, "ramp-too-steep"), (528, "ramp-too-long")])
+def test_ramp_slope_and_length(run: int, code: str | None) -> None:
+    data = base()
+    raise_hall_north(data)
+    find(data["openings"], "door_north_plaza")["height"] = 64
+    find(data["openings"], "door_start_north")["height"] = 64
+    data["ramps"] = [
+        {"id": "ramp_a", "opening": "door_start_north", "run": run},
+        {"id": "ramp_b", "opening": "door_north_plaza", "run": 64},
+    ]
+    found = {f.code for f in lint_data(data) if f.code.startswith("ramp")}
+    assert found == ({code} if code else set())
+
+
+def test_cover_overlap_rules() -> None:
+    data = base()
+    data["cover"].append({"id": "crate_twin", "area": "plaza", "min": [1072, 208, 0], "size": [64, 64, 64]})
+    data["cover"].append({"id": "crate_door", "area": "plaza", "min": [1248, 64, 0], "size": [32, 32, 32]})
+    assert all_ids(data, "cover-overlaps-cover") == {("crate_plaza", "crate_twin")}
+    assert all_ids(data, "cover-blocks-path") == {("crate_door", "door_plaza_bunker_a")}
+
+
+def test_stage_needs_objective_and_spawns() -> None:
     data = base()
     del data["stages"][0]["objective"]
     del data["stages"][1]["defenders"]
-    found = codes(data)
-    assert found["missing-objective"] == ("stage_plaza",)
-    assert found["missing-spawn"] == ("stage_bunker",)
-    assert "not-a-mapping" not in found
+    assert all_ids(data, "missing-objective") == {("stage_plaza",)}
+    assert all_ids(data, "missing-spawn") == {("stage_bunker",)}
     data["stages"] = data["stages"][:1]
-    assert codes(data)["too-few-stages"] == ("stage_plaza",)
+    assert all_ids(data, "too-few-stages") == {("stage_plaza",)}
 
 
 def test_cache_outside_every_area() -> None:
     data = base()
     find(data["stages"], "stage_bunker")["objective"]["position"] = [4000, 4000, 16]
-    assert codes(data)["objective-outside-area"] == ("stage_bunker",)
+    assert all_ids(data, "objective-outside-area") == {("stage_bunker",)}
 
 
 def test_objective_reachable_only_through_windows_is_reported() -> None:
@@ -156,7 +224,7 @@ def test_objective_reachable_only_through_windows_is_reported() -> None:
     for opening in data["openings"]:
         if opening["id"].startswith("door_plaza_bunker"):
             opening.update(kind="window", sill=32, height=64)
-    assert codes(data)["unreachable-objective"][0] == "stage_bunker"
+    assert ("stage_bunker", "plaza", "bunker") in all_ids(data, "unreachable-objective")
 
 
 @pytest.mark.parametrize(("points", "bad"), [(8, False), (7, True)])
@@ -166,26 +234,39 @@ def test_attacker_point_minimum(points: int, bad: bool) -> None:
     assert ("too-few-spawn-points" in codes(data)) is bad
 
 
-def test_spawn_zone_must_have_room_at_spacing() -> None:
+@pytest.mark.parametrize(("width", "bad"), [(176, False), (160, True)])
+def test_spawn_zone_must_have_room_at_spacing(width: int, bad: bool) -> None:
     data = base()
-    # 96 x 96 fits only 2 x 2 points with 8 clearance and 48 spacing
-    find(data["stages"], "stage_plaza")["defenders"]["zone"]["size"] = [96, 96, 128]
-    assert codes(data)["spawn-zone-too-small"] == ("stage_plaza",)
+    # 16 defenders need 4 x 4 cells; cells start 24 in from the zone and are 48 apart
+    find(data["stages"], "stage_plaza")["defenders"]["zone"]["size"][0] = width
+    assert ("spawn-zone-too-small" in codes(data)) is bad
 
 
-@pytest.mark.parametrize(("run", "bad"), [(128, False), (112, True)])
-def test_ramp_slope_limit(run: int, bad: bool) -> None:
+def test_spawn_cells_keep_clear_of_cover() -> None:
     data = base()
-    find(data["areas"], "hall_north")["min"][2] = 128
-    find(data["areas"], "hall_north")["size"][2] = 192
-    data["ramps"] = [{"id": "ramp_a", "opening": "door_start_north", "run": run}]
-    assert ("ramp-too-steep" in codes(data)) is bad
+    # a box between the defender cells takes the hull clearance of four of them
+    data["cover"].append({"id": "pillar", "area": "plaza", "min": [912, 112, 0], "size": [16, 16, 64]})
+    assert all_ids(data, "spawn-zone-too-small") == {("stage_plaza", "plaza")}
+
+
+def test_targets_name_existing_stages() -> None:
+    data = base()
+    data["targets"] = [{"metric": "routes.walk_distance", "stage": 3, "min": 1.0, "max": 2.0}]
+    assert all_ids(data, "unknown-reference") == {("routes.walk_distance",)}
+    data["targets"][0]["stage"] = 2
+    assert lint_data(data) == []
 
 
 def test_output_is_deterministic() -> None:
     data = base()
     data["areas"][0]["bogus"] = 1
-    find(data["openings"], "door_start_north")["width"] = 32
-    text = yaml.safe_dump(data)
+    text = json.dumps(data)
     assert lint_text(text) == lint_text(text)
     assert lint_text(text) == sorted(lint_text(text))
+
+
+def test_areas_two_walls_apart_share_no_wall() -> None:
+    data = base()
+    for ident in ("plaza", "armory"):
+        find(data["areas"], ident)["min"][0] = 816
+    assert ("door_north_plaza", "hall_north", "plaza") in all_ids(data, "opening-not-on-shared-wall")
