@@ -29,6 +29,7 @@ from mapgen.model.mapscript import MapScriptError
 from mapgen.model.nav import NavFormatError, load_nav
 from mapgen.report.html import INDEX_FILE, REPORT_FILE, render_index, render_report
 from mapgen.report.plan import PlanError, read_events, render_plan, write_plans
+from mapgen.spec import lint_file
 
 # Errors the input readers raise for a malformed nav, BSP, map script or
 # collision model; every command reports them as one line instead of a traceback.
@@ -50,6 +51,21 @@ DEFAULT_BOTLOG_OUT = Path("build/botlog/events.json")
 DEFAULT_METRICS_OUT = Path("build/corpus/metrics.json")
 DEFAULT_REPORT_OUT = Path("build/report")
 DEFAULT_RUN_OUT = Path("build/corpus-run")
+
+
+def _spec_lint(arguments: argparse.Namespace) -> int:
+    try:
+        findings = lint_file(arguments.spec)
+    except (OSError, UnicodeDecodeError) as error:
+        print(f"mapgen: {error}", file=sys.stderr)
+        return 1
+    for finding in findings:
+        print(finding, file=sys.stderr)
+    if findings:
+        print(f"mapgen: {arguments.spec}: {len(findings)} findings", file=sys.stderr)
+        return 1
+    print(f"{arguments.spec}: no findings")
+    return 0
 
 
 def _corpus_verify(arguments: argparse.Namespace) -> int:
@@ -319,12 +335,26 @@ def _add_botlog_parser(commands: "argparse._SubParsersAction[argparse.ArgumentPa
     botlog.set_defaults(handler=lambda arguments: _botlog(arguments, analyzers))
 
 
+def _add_spec_commands(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
+    spec = commands.add_parser("spec", help="work with map specs")
+    spec_commands = spec.add_subparsers(dest="spec_command", required=True, metavar="COMMAND")
+    lint_parser = spec_commands.add_parser(
+        "lint",
+        help="check a map spec before any geometry exists",
+        description="Check a map spec file and list every finding with the spec IDs involved. Exits 1 on any finding.",
+    )
+    lint_parser.add_argument("spec", type=Path, help="the spec YAML file")
+    lint_parser.set_defaults(handler=_spec_lint)
+
+
 def build_parser(registry: Registry | None = None) -> argparse.ArgumentParser:
     """The argument parser; registry defaults to every analyzer in the package."""
     analyzers = registered() if registry is None else registry
     parser = argparse.ArgumentParser(prog="mapgen", description=__doc__)
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
+
+    _add_spec_commands(commands)
 
     corpus = commands.add_parser("corpus", help="work with the official map corpus")
     corpus_commands = corpus.add_subparsers(dest="corpus_command", required=True, metavar="COMMAND")

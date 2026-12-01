@@ -9,15 +9,15 @@ Each automated scenario lists its tests on its `Tests:` line, as pytest node IDs
 **Spec and linter**
 
 1. `mapgen spec lint` accepts `specs/examples/first.yaml` with no findings, and the spec reads into a model where every element keeps its spec ID.
-   Tests:
+   Tests: `tests/spec/test_lint.py::test_first_example_has_no_findings_and_keeps_spec_ids`, `tests/spec/test_lint.py::test_command_line_exit_status`
 2. The linter reports, naming the spec IDs involved: unknown keys, duplicate or missing ids, off-grid values, overlapping areas, and openings on walls the two areas don't share.
-   Tests:
+   Tests: `tests/spec/test_lint.py::test_unknown_key_names_the_element`, `tests/spec/test_lint.py::test_duplicate_and_missing_ids`, `tests/spec/test_lint.py::test_grid_boundary`, `tests/spec/test_lint.py::test_areas_one_wall_apart`, `tests/spec/test_lint.py::test_opening_on_wall_not_shared`
 3. The linter reports doors, windows and rooms too small for a player, and capture zones smaller than 128 × 128.
-   Tests:
+   Tests: `tests/spec/test_lint.py::test_small_door`, `tests/spec/test_lint.py::test_small_window_and_low_room`, `tests/spec/test_lint.py::test_capture_zone_size`
 4. The linter reports a stage whose attacker or defender spawn can't reach its objective through openings, and names the stage and the areas.
-   Tests:
+   Tests: `tests/spec/test_lint.py::test_objective_reachable_only_through_windows_is_reported`, `tests/spec/test_lint.py::test_floor_change_needs_a_ramp_and_blocks_reachability_without_one`
 5. The linter reports a stage with too few spawn points for its zone or below 8 attackers and 16 defenders.
-   Tests:
+   Tests: `tests/spec/test_lint.py::test_attacker_point_minimum`, `tests/spec/test_lint.py::test_spawn_zone_must_have_room_at_spacing`
 
 **VMF and map script**
 
