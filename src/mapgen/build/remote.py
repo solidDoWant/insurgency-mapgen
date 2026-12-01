@@ -76,6 +76,23 @@ def service_reachable(url: str, timeout: float = 10.0) -> bool:
         return False
 
 
+def builder_tag_warning(built_on: str | None, current: str | None) -> str | None:
+    """A warning when the build ran on a different builder image than the gateway's current one."""
+    if not built_on or not current or built_on == current:
+        return None
+    return f"the build ran on builder image {built_on}, but the service's current image is {current}"
+
+
+def current_builder_tag(url: str, timeout: float = 10.0) -> str | None:
+    """The ``builder_tag`` the gateway's ``/healthz`` reports, or None when it cannot be read."""
+    try:
+        with urllib.request.urlopen(f"{url.rstrip('/')}/healthz", timeout=timeout) as response:
+            tag = json.loads(response.read(1024 * 1024)).get("builder_tag")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return tag if isinstance(tag, str) else None
+
+
 def pack_request(map_name: str, vmf: bytes, script: bytes, options: dict[str, int]) -> bytes:
     """The tar the gateway expects: ``<map>.vmf``, ``<map>.txt`` and ``options.json``."""
     options_json = json.dumps({"map_name": map_name, **options}, sort_keys=True).encode()

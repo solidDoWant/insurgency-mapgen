@@ -2,7 +2,7 @@
 
 The build worker runs the `BuildMap` and `Baseline` Temporal workflows and their activities. `Baseline` runs only `baseline` and `write_summary`. The code is in `src/mapgen/build/`. Start it with `python -m mapgen.build.worker worker`. The argument `gateway` starts the HTTP gateway instead (see [build-gateway.md](build-gateway.md)). Both read the `TEMPORAL_*` variables that the chart sets. A `TEMPORAL_API_KEY` that starts with `file://` names a file, and the process reads the key from it again every minute.
 
-The worker runs one activity at a time. On SIGTERM, it stops polling and finishes the activity that runs. It answers on port 8081 when it is connected.
+The worker runs one activity at a time. On SIGTERM, it stops polling and finishes the activity that runs. It takes only one activity: when the first one starts, it stops polling, finishes that activity and exits 0. The next activity of the build then runs on a new Job with the current image. This works because the activities share only files in `/artifacts/<build id>/`, on the volume that every Job mounts. Workflow tasks run on any worker, so a worker that took only workflow tasks stays until the idle exit. It answers on port 8081 when it is connected.
 
 ## Activities
 

@@ -25,6 +25,7 @@ from mapgen.build.remote import (
     Gateway,
     RemoteBuildError,
     TransientGatewayError,
+    builder_tag_warning,
     pack_request,
     remote_build,
     service_from_environment,
@@ -250,3 +251,42 @@ def test_a_download_is_retried_after_503(tmp_path: Path) -> None:
     result = remote_build(gateway, REQUEST, tmp_path, sleep=sleep, clock=clock)
     assert [p.name for p in result.files] == ["summary.json"]
     assert gateway.polls == 2
+
+
+def test_command_warns_naming_both_tags_when_the_service_has_a_newer_image(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: Any
+) -> None:
+    monkeypatch.setenv("MAPGEN_BUILDER_TAG", "sha-bbbbbbbbbbbb")
+
+    def work(url: str) -> int:
+        monkeypatch.setenv(URL_ENV, url)
+        monkeypatch.setenv(TOKEN_ENV, TOKEN)
+        monkeypatch.setattr(cli, "remote_build", functools.partial(remote_build, poll_seconds=0.05))
+        return cli.main(["remote-build", "specs/examples/first.yaml", "--out", str(tmp_path / "out")])
+
+    assert asyncio.run(_with_service(tmp_path / "svc", "ok", work)) == 0
+    err = capsys.readouterr().err
+    assert "warning" in err
+    assert "sha-0123456789ab" in err
+    assert "sha-bbbbbbbbbbbb" in err
+
+
+def test_command_prints_no_warning_when_the_tags_match(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: Any
+) -> None:
+    monkeypatch.setenv("MAPGEN_BUILDER_TAG", "sha-0123456789ab")
+
+    def work(url: str) -> int:
+        monkeypatch.setenv(URL_ENV, url)
+        monkeypatch.setenv(TOKEN_ENV, TOKEN)
+        monkeypatch.setattr(cli, "remote_build", functools.partial(remote_build, poll_seconds=0.05))
+        return cli.main(["remote-build", "specs/examples/first.yaml", "--out", str(tmp_path / "out")])
+
+    assert asyncio.run(_with_service(tmp_path / "svc", "ok", work)) == 0
+    assert "warning" not in capsys.readouterr().err
+
+
+def test_no_warning_when_a_tag_is_unknown() -> None:
+    assert builder_tag_warning(None, "sha-b") is None
+    assert builder_tag_warning("sha-a", None) is None
+    assert builder_tag_warning("sha-a", "sha-a") is None
