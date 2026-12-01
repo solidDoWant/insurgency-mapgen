@@ -120,6 +120,7 @@ async def _play(activity: str, build: BuildInput, summary: BuildSummary) -> None
         round_minutes=build.round_minutes,
         bots_per_team=build.bots_per_team,
         timescale=build.timescale,
+        tickrate=build.tickrate,
         objective_check=build.objective_check,
         mode=build.mode,
     )

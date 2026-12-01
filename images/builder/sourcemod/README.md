@@ -10,6 +10,7 @@ The plugin writes to the game log with `LogToGame`. Each line is `mapgen_telemet
 
 | Line | When |
 | --- | --- |
+| `tick_interval s=S` | A game round starts. `S` is the server's tick interval in seconds (`GetTickInterval()`, 6 decimals). The server's own console prints no tick interval, so the plugin does. |
 | `stage_start i=N` | Stage `N` (from 0) begins. Stage 0 starts with the round. |
 | `stage_end i=N reason=R` | Stage `N` ends. `R` is `captured`, `destroyed` or `round_end`. |
 | `captured i=N team=T t=S` | The objective of stage `N` was captured by team `T`. |

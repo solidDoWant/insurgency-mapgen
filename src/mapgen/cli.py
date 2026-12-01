@@ -240,6 +240,8 @@ def _remote_build(arguments: argparse.Namespace) -> int:
             "round_minutes": arguments.round_minutes,
             "timescale": arguments.timescale,
         }
+        if arguments.tickrate is not None:
+            options["tickrate"] = arguments.tickrate
         if arguments.bots_per_team is not None:
             options["bots_per_team"] = arguments.bots_per_team
         if arguments.objective_check:
@@ -297,6 +299,7 @@ def _loop(arguments: argparse.Namespace, registry: Registry) -> int:
         rounds=arguments.rounds,
         round_minutes=arguments.round_minutes,
         timescale=arguments.timescale,
+        tickrate=None,
         bots_per_team=arguments.bots_per_team,
         vmf=None,
         wait_minutes=arguments.wait_minutes,
@@ -753,7 +756,10 @@ def _add_remote_build_parser(commands: "argparse._SubParsersAction[argparse.Argu
     remote.add_argument("--rounds", type=int, default=3, choices=[1, 2, 3], help="bot rounds to play (default 3)")
     remote.add_argument("--round-minutes", type=int, default=15, help="minutes of each round, 5 to 30 (default 15)")
     remote.add_argument(
-        "--timescale", type=int, default=4, choices=range(1, 9), help="engine time scale, 1 to 8 (default 4)"
+        "--timescale", type=int, default=4, choices=range(1, 17), help="engine time scale, 1 to 16 (default 4)"
+    )
+    remote.add_argument(
+        "--tickrate", type=int, default=None, choices=range(16, 67), help="server tick rate, 16 to 66 (default: none)"
     )
     remote.add_argument("--bots-per-team", type=int, default=None, help="bots on each team (service default 6)")
     remote.add_argument(
@@ -837,7 +843,9 @@ def _add_loop_parser(commands: "argparse._SubParsersAction[argparse.ArgumentPars
     loop.add_argument("--out", type=Path, required=True, help="the one folder for everything")
     loop.add_argument("--rounds", type=int, default=3, choices=[1, 2, 3], help="bot rounds to play (default 3)")
     loop.add_argument("--round-minutes", type=int, default=15, help="minutes of each round, 5 to 30 (default 15)")
-    loop.add_argument("--timescale", type=int, default=4, choices=range(1, 9), help="engine time scale (default 4)")
+    loop.add_argument(
+        "--timescale", type=int, default=4, choices=range(1, 17), help="engine time scale, 1 to 16 (default 4)"
+    )
     loop.add_argument("--bots-per-team", type=int, default=None, help="bots on each team (service default 6)")
     loop.add_argument("--wait-minutes", type=float, default=240.0, help="give up waiting for the build after this long")
     loop.add_argument(
