@@ -11,6 +11,7 @@ import unittest
 ROOT = pathlib.Path(__file__).resolve().parent.parent.parent
 SCRIPT_SRC = ROOT / "scripts" / "ci" / "builder-image-tag.sh"
 PUSH_RUN = ROOT / ".tekton" / "images" / "builder-push.yaml"
+CHART_RUN = ROOT / ".tekton" / "chart-push.yaml"
 
 
 def git(repo: pathlib.Path, *args: str) -> str:
@@ -75,6 +76,20 @@ class BuilderImageTag(unittest.TestCase):
         script_paths = {p.strip() for p in listed.group(1).splitlines()}
         filt = set(re.findall(r'"([^"]+)"\.pathChanged\(\)', PUSH_RUN.read_text()))
         self.assertEqual(script_paths, {p.removesuffix("/***") for p in filt})
+
+    def test_chart_run_skips_commits_that_rebuild_the_image(self) -> None:
+        cel = re.search(
+            r"on-cel-expression: >-\n(.*?)\n    pipelinesascode.tekton.dev/max", CHART_RUN.read_text(), re.S
+        )
+        assert cel
+        excluded = cel.group(1).split("!(")[1]
+        image_paths = set(re.findall(r'"([^"]+)"\.pathChanged\(\)', PUSH_RUN.read_text()))
+        self.assertEqual(set(re.findall(r'"([^"]+)"\.pathChanged\(\)', excluded)), image_paths)
+
+    def test_chart_is_published_from_the_image_run_after_the_build(self) -> None:
+        text = PUSH_RUN.read_text()
+        self.assertIn("name: publish-chart", text)
+        self.assertNotIn("sleep", CHART_RUN.read_text())
 
 
 if __name__ == "__main__":

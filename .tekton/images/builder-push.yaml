@@ -33,6 +33,7 @@ spec:
         type: string
     workspaces:
       - name: source
+      - name: registrygate-ca
     tasks:
       - name: clone
         taskRef:
@@ -75,6 +76,47 @@ spec:
         workspaces:
           - name: source
             workspace: source
+      # The shared docker task mounts registrygate's CA only in its daemon sidecar. Copy it
+      # into the source tree (under .git, so git ignores it) for the publish step's clients.
+      - name: stage-ca
+        runAfter:
+          - build
+        workspaces:
+          - name: source
+            workspace: source
+          - name: registrygate-ca
+            workspace: registrygate-ca
+        taskSpec:
+          workspaces:
+            - name: source
+            - name: registrygate-ca
+          steps:
+            - name: copy
+              image: public.ecr.aws/docker/library/ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b
+              script: |
+                #!/bin/sh
+                set -eu
+                cp "$(workspaces.registrygate-ca.path)/ca.crt" "$(workspaces.source.path)/.git/registrygate-ca.crt"
+      - name: publish-chart
+        runAfter:
+          - stage-ca
+        taskRef:
+          resolver: cluster
+          params:
+            - name: kind
+              value: task
+            - name: name
+              value: docker
+            - name: namespace
+              value: ci-tekton
+        params:
+          - name: script
+            value: |
+              apk add --no-cache bash git helm >/dev/null
+              ./scripts/ci/publish-chart-run.sh "$(params.registry)" .git/registrygate-ca.crt
+        workspaces:
+          - name: source
+            workspace: source
   params:
     - name: repo_url
       value: "{{ repo_url }}"
@@ -90,9 +132,14 @@ spec:
   taskRunSpecs:
     - pipelineTaskName: build
       serviceAccountName: ci-release
+    - pipelineTaskName: publish-chart
+      serviceAccountName: ci-release
   timeouts:
     pipeline: 1h
   workspaces:
+    - name: registrygate-ca
+      configMap:
+        name: registrygate-ca
     - name: source
       volumeClaimTemplate:
         spec:
