@@ -89,16 +89,36 @@ def test_command_exits_non_zero_on_a_failed_build(tmp_path: Path, monkeypatch: p
     assert (out / "summary.json").is_file()
 
 
-def test_unsafe_file_names_from_the_service_are_refused(tmp_path: Path) -> None:
-    class Evil(Gateway):
-        def json(self, path: str, data: bytes | None = None) -> dict[str, Any]:
-            if data is not None:
-                return {"build_id": "build-" + "0" * 26}
-            return {"state": "succeeded", "files": ["../escape.txt"]}
+class _Listing(Gateway):
+    """A service that lists the given names and serves each one as a small file."""
 
+    def __init__(self, names: list[str]) -> None:
+        super().__init__("http://x", "t")
+        self.names = names
+
+    def json(self, path: str, data: bytes | None = None) -> dict[str, Any]:
+        if data is not None:
+            return {"build_id": "build-" + "0" * 26}
+        return {"state": "succeeded", "files": self.names}
+
+    def download(self, path: str, target: Path) -> None:
+        target.write_bytes(b"x")
+
+
+@pytest.mark.parametrize("name", ["../x", "../escape.txt", "a/b", ".hidden", "-x", "a..b", "a\\b"])
+def test_unsafe_file_names_from_the_service_are_refused(tmp_path: Path, name: str) -> None:
     with pytest.raises(RemoteBuildError, match="unsafe"):
-        remote_build(Evil("http://x", "t"), REQUEST, tmp_path / "out")
+        remote_build(_Listing([name]), REQUEST, tmp_path / "out")
+    assert not (tmp_path / "x").exists()
     assert not (tmp_path / "escape.txt").exists()
+
+
+def test_hyphenated_log_names_from_the_service_are_downloaded(tmp_path: Path) -> None:
+    names = ["server-x64.log", "server.log", "summary.json"]
+    out = tmp_path / "out"
+    result = remote_build(_Listing(names), REQUEST, out)
+    assert sorted(p.name for p in out.iterdir()) == sorted(names)
+    assert sorted(p.name for p in result.files) == sorted(names)
 
 
 def test_a_build_that_never_finishes_times_out(tmp_path: Path) -> None:

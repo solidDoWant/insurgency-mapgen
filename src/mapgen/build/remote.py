@@ -34,7 +34,7 @@ REQUEST_SECONDS = 60.0
 DEFAULT_WAIT_SECONDS = 4 * 3600.0
 FINAL_STATES = ("succeeded", "failed")
 # What the gateway serves: a plain file name and nothing that could leave the output folder.
-SAFE_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.]*")
+SAFE_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
 MAX_ARTIFACT_BYTES = 2 * 1024**3
 
 
@@ -192,7 +192,7 @@ def remote_build(
         raise RemoteBuildError("the service's file list is not a list")
     written: list[Path] = []
     for name in sorted(str(n) for n in names):
-        if not SAFE_NAME.fullmatch(name) or name.startswith("."):
+        if not SAFE_NAME.fullmatch(name) or ".." in name:
             raise RemoteBuildError(f"the service listed an unsafe file name: {name!r}")
         target = out / name
         retrying(partial(gateway.download, f"/builds/{build_id}/{name}", target))
