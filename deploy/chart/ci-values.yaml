@@ -1,0 +1,8 @@
+# Values for the chart checks: an image and a tbot image that pass the
+# image-reference check. The digests are placeholders; nothing pulls them.
+image:
+  repository: ghcr.io/example/builder
+  tag: sha-0123456789ab
+  digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+tbot:
+  image: quay.io/example/tbot@sha256:1111111111111111111111111111111111111111111111111111111111111111

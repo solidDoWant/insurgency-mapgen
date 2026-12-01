@@ -1,0 +1,7 @@
+apiVersion: v2
+name: insurgency-mapgen
+description: "The insurgency-mapgen build service: an HTTP gateway and Temporal workers that compile, nav-generate and playtest maps."
+type: application
+# CI sets version and appVersion when it packages the chart.
+version: 0.1.0
+appVersion: "0.0.0"

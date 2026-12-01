@@ -121,11 +121,15 @@ def check_text(path, text):
 
 
 def main():
-    root = subprocess.check_output(["git", "rev-parse", "--show-toplevel"], text=True).strip()
-    os.chdir(root)
-    files = subprocess.check_output(
-        ["git", "ls-files", "--cached", "--others", "--exclude-standard"], text=True
-    ).splitlines()
+    if len(sys.argv) > 2 and sys.argv[1] == "--rendered":
+        # Rendered output (helm template) is not in git: check these files only.
+        files = sys.argv[2:]
+    else:
+        root = subprocess.check_output(["git", "rev-parse", "--show-toplevel"], text=True).strip()
+        os.chdir(root)
+        files = subprocess.check_output(
+            ["git", "ls-files", "--cached", "--others", "--exclude-standard"], text=True
+        ).splitlines()
     found = []
     for path in files:
         if path.startswith(tuple(SKIPPED)) or not os.path.isfile(path):
