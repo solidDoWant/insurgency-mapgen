@@ -6,8 +6,11 @@ from types import ModuleType
 
 from srctools import Keyvalues
 
+from mapgen.spec.model import Box
+
 SRC = Path(__file__).parents[1] / "fixtures" / "src"
 HULL_BRUSHES = 6
+MAX_MAP_BRUSHES = 8192
 
 
 def _generator() -> ModuleType:
@@ -42,5 +45,20 @@ def test_leaking_map_has_no_hull_and_one_yard_wall_less() -> None:
     assert clean - leak == HULL_BRUSHES + 1
 
 
-def test_failing_map_has_more_entities_than_the_map_format_holds() -> None:
-    assert _entities(SRC / "compile_clean.vmf") < 4096 < _entities(SRC / "compile_fail.vmf")
+def test_failing_map_has_more_world_brushes_than_the_map_format_holds() -> None:
+    assert _world_brushes(SRC / "compile_clean.vmf") < MAX_MAP_BRUSHES < _world_brushes(SRC / "compile_fail.vmf")
+
+
+def _inside(origin: list[float], box: Box) -> bool:
+    return all(box.min[i] <= origin[i] <= box.min[i] + box.size[i] for i in range(3))
+
+
+def test_clean_and_leaking_maps_have_a_point_entity_inside_a_playable_area() -> None:
+    spec = _generator().spec("clean")
+    for name in ("compile_clean", "compile_leak"):
+        origins = [
+            [float(n) for n in kv["origin"].split()]
+            for kv in _parse(SRC / f"{name}.vmf")
+            if kv.name == "entity" and kv.find_key("origin", "").value
+        ]
+        assert any(_inside(o, area.box) for o in origins for area in spec.areas), name
