@@ -38,6 +38,8 @@ CHEATS_COMMAND = "sv_cheats 1"
 # blinded so the defenders do not shoot the teleported bot, and held in place; the restart gives the round
 # a clean first stage.
 START_COMMANDS = ("developer 2", "nb_stop 0", "nb_blind 1", "nb_player_move 0", "mp_restartround 1")
+# Sent again at each cache stage's start, so the console shows every input the explosion receives.
+DEVELOPER_COMMAND = "developer 2"
 END_COMMANDS = ("nb_blind 0", "nb_player_move 1", "developer 0", "mp_restartround 1")
 # The VMF writer puts a control point this far above the floor; a bot is put 16 units above the floor.
 POINT_HEIGHT = 64
@@ -193,12 +195,22 @@ def cache_commands(stage: str) -> list[str]:
     return [f"ent_fire {explosion_name(stage)} Explode"]
 
 
+def cache_developer_lines(lines: Iterable[str], stage: str) -> list[str]:
+    """The console lines that name the stage's explosion (``boom_<stage>``) or its cache (``cache_<stage>``)."""
+    names = (explosion_name(stage), f"cache_{stage}")
+    return [line.strip() for line in lines if any(name in line for name in names)]
+
+
 def stage_result(plan: Sequence[StagePlan], index: int, lines: Sequence[str]) -> ObjectiveStage:
     """Stage ``index``'s result from the console lines printed since its objective command was sent."""
     stage = plan[index]
     last = index + 1 >= len(plan)
     moved = None if last else spawns_moved(zone_states(lines), stage.zone, plan[index + 1].zone)
     done = captured(lines) if stage.kind == "capture" else destroyed(lines, index)
+    if stage.kind == "cache" and not done:
+        return ObjectiveStage(
+            stage=stage.stage, objective_done=False, developer_lines=cache_developer_lines(lines, stage.stage)
+        )
     if not done or last:
         return ObjectiveStage(stage=stage.stage, objective_done=done)
     return ObjectiveStage(stage=stage.stage, objective_done=done, spawns_moved=moved)

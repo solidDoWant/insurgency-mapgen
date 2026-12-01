@@ -629,6 +629,7 @@ class BuildActivities:
             con.recorded = []
             con.recording = True
             slots: list[int] = []
+            worked: tuple[int, float] | None = None
             until = self.clock() + OBJECTIVE_STAGE_SECONDS
             if stage.kind == "capture" and stage.target is not None:
                 # Bots spawn protected; a teleport during that time does nothing.
@@ -637,7 +638,7 @@ class BuildActivities:
                 slots = obj.security_bot_slots(lines)
                 await self._checked(con, obj.capture_commands(stage.target, slots))
             else:
-                await self._blow_up_cache(con, plan, index, until)
+                worked = await self._blow_up_cache(con, plan, index, until)
             # The reply window after the command may already have read the whole effect.
             while True:
                 done = obj.stage_result(plan, index, con.recorded)
@@ -646,6 +647,8 @@ class BuildActivities:
                 if self.clock() >= until:
                     break
                 await con.next_line(max(0.01, min(self.round_timing.poll_seconds, until - self.clock())))
+            if worked is not None and done.objective_done:
+                done = replace(done, attempt=worked[0], delay_seconds=worked[1])
             con.recording = False
             if stage.kind == "capture" and stage.target is not None:
                 for report_line in obj.teleport_report(con.recorded, slots, stage.target):
@@ -657,24 +660,32 @@ class BuildActivities:
         await con.send(list(obj.END_COMMANDS))
         return obj.check_result(stages, len(plan))
 
-    async def _blow_up_cache(self, con: _RoundConsole, plan: Sequence[obj.StagePlan], index: int, until: float) -> None:
-        """Fire the cache's explosion once the stage has started, again every few seconds until it is destroyed.
+    async def _blow_up_cache(
+        self, con: _RoundConsole, plan: Sequence[obj.StagePlan], index: int, until: float
+    ) -> tuple[int, float] | None:
+        """Fire the cache's explosion every interval after the stage started, until it is destroyed.
 
-        Stops without firing when the stage's start line does not come before ``until``.
+        Turns ``developer 2`` on at the stage's start. Returns the attempt (from 1) and its delay in seconds after
+        the start line when the cache was destroyed, else ``None``. Stops without firing when the stage's start
+        line does not come before ``until``.
         """
         timing = self.round_timing
         while not obj.stage_started(con.log_lines, index):
             if self.clock() >= until:
                 LOG.info("objective check %s: no stage_start line before the stage's time ran out", plan[index].stage)
-                return
+                return None
             await con.next_line(max(0.01, min(timing.poll_seconds, until - self.clock())))
-        await self._read_for(con, timing.cache_delay_seconds)
-        for _ in range(timing.cache_attempts):
-            await self._checked(con, obj.cache_commands(plan[index].stage))
-            if not obj.destroyed(con.recorded, index):
-                await self._read_for(con, timing.cache_retry_seconds, lambda line: obj.destroyed([line], index))
+        await self._checked(con, [obj.DEVELOPER_COMMAND])
+        interval = timing.cache_interval_seconds
+        for attempt in range(1, timing.cache_attempts + 1):
+            await self._read_for(con, interval, lambda line: obj.destroyed([line], index))
             if obj.destroyed(con.recorded, index):
-                return
+                return None if attempt == 1 else (attempt - 1, (attempt - 1) * interval)
+            await self._checked(con, obj.cache_commands(plan[index].stage))
+            if obj.destroyed(con.recorded, index):
+                return attempt, attempt * interval
+        await self._read_for(con, interval, lambda line: obj.destroyed([line], index))
+        return (timing.cache_attempts, timing.cache_attempts * interval) if obj.destroyed(con.recorded, index) else None
 
     @staticmethod
     async def _read_for(con: _RoundConsole, seconds: float, until: Callable[[str], bool] | None = None) -> None:
