@@ -1,0 +1,226 @@
+"""Solvers, through `solve` and the lint they are meant to satisfy."""
+
+import copy
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+from hypothesis import HealthCheck, given, settings
+from hypothesis import strategies as st
+
+from mapgen.generate.solvers import SOLVER_ORDER, Change, change_log_document, round_to_grid, solve
+from mapgen.spec import Spec, parse_spec
+from mapgen.spec.lint import lint_data, lint_spec, load_yaml
+
+FIRST = Path(__file__).resolve().parents[2] / "specs" / "examples" / "first.yaml"
+
+
+def base() -> dict[str, Any]:
+    return copy.deepcopy(load_yaml(FIRST.read_text()))
+
+
+def find(items: list[dict[str, Any]], ident: str) -> dict[str, Any]:
+    return next(item for item in items if item["id"] == ident)
+
+
+def spec_of(data: dict[str, Any]) -> Spec:
+    spec, findings = parse_spec(data)
+    assert spec is not None, findings
+    return spec
+
+
+def with_ramps(data: dict[str, Any]) -> None:
+    find(data["areas"], "hall_south")["min"][2] = 64
+    find(data["areas"], "hall_south")["size"][2] = 128
+    data["ramps"] = [
+        {"id": "ramp_start_south", "opening": "door_start_south", "run": 64},
+        {"id": "ramp_south_plaza", "opening": "door_south_plaza", "run": 64},
+    ]
+
+
+def break_grid(data: dict[str, Any]) -> None:
+    find(data["cover"], "crate_plaza")["min"][0] = 1042
+    data["map"]["sky_height"] = 520
+
+
+def break_opening(data: dict[str, Any]) -> None:
+    find(data["openings"], "door_start_north")["width"] = 400
+
+
+def break_ramp(data: dict[str, Any]) -> None:
+    with_ramps(data)
+    find(data["ramps"], "ramp_south_plaza")["run"] = 32
+
+
+def break_capture(data: dict[str, Any]) -> None:
+    find(data["stages"], "stage_plaza")["objective"]["zone"] = {"min": [1120, 200, 0], "size": [64, 64, 128]}
+
+
+def break_spawn(data: dict[str, Any]) -> None:
+    find(data["stages"], "stage_plaza")["defenders"]["zone"]["min"][0] = 1200
+
+
+def break_spawn_cover(data: dict[str, Any]) -> None:
+    data["cover"].append({"id": "crate_in_spawn", "area": "start", "min": [64, 160, 0], "size": [192, 192, 64]})
+
+
+BREAKERS = [break_grid, break_opening, break_ramp, break_capture, break_spawn, break_spawn_cover]
+
+
+def broken(*breakers: Any) -> dict[str, Any]:
+    data = base()
+    for breaker in breakers:
+        breaker(data)
+    return data
+
+
+def test_every_problem_is_fixed_and_logged() -> None:
+    data = broken(*BREAKERS)
+    assert lint_data(data)
+    fixed, changes = solve(spec_of(data))
+    assert lint_spec(fixed) == []
+    by_solver = {(c.solver, c.id) for c in changes}
+    assert ("grid", "crate_plaza") in by_solver
+    assert ("grid", "map") in by_solver
+    assert ("openings", "door_start_north") in by_solver
+    assert ("ramps", "ramp_south_plaza") in by_solver
+    assert ("capture zones", "stage_plaza") in by_solver
+    assert ("spawns", "stage_plaza") in by_solver
+    assert ("spawns", "stage_plaza") in by_solver
+
+
+def test_changes_record_before_and_after() -> None:
+    _, changes = solve(spec_of(broken(break_grid)))
+    assert changes == [
+        Change("grid", "crate_plaza", "min[0]", 1042, 1040),
+        Change("grid", "map", "sky_height", 520, 528),
+    ]
+
+
+def test_spawn_in_cover_moves_the_zone_and_keeps_points() -> None:
+    data = broken(break_spawn_cover)
+    assert any(f.code == "spawn-zone-too-small" for f in lint_data(data))
+    fixed, changes = solve(spec_of(data))
+    assert lint_spec(fixed) == []
+    assert changes
+    assert {c.solver for c in changes} == {"spawns"}
+    stage = next(s for s in fixed.stages if s.id == "stage_plaza")
+    assert stage.attackers is not None
+    assert stage.attackers.points == 8
+
+
+def test_ramp_run_is_the_rise_rounded_up() -> None:
+    fixed, changes = solve(spec_of(broken(break_ramp)))
+    assert [c for c in changes if c.solver == "ramps"] == [Change("ramps", "ramp_south_plaza", "run", 32, 64)]
+    assert lint_spec(fixed) == []
+
+
+def test_opening_moves_before_it_shrinks() -> None:
+    data = base()
+    find(data["openings"], "door_start_north")["offset"] = 192  # 96 wide, wall is 256
+    fixed, changes = solve(spec_of(data))
+    assert changes == [Change("openings", "door_start_north", "offset", 192, 160)]
+    assert lint_spec(fixed) == []
+
+
+def test_opening_shrinks_but_never_below_the_door_minimum() -> None:
+    data = base()
+    find(data["openings"], "door_start_north")["width"] = 304
+    fixed, changes = solve(spec_of(data))
+    assert [(c.field, c.after) for c in changes if c.solver == "openings"] == [("width", 256)]
+    opening = next(o for o in fixed.openings if o.id == "door_start_north")
+    assert opening.width == 256
+    # A shared wall narrower than a door cannot be fixed: the finding stays.
+    area = find(data["areas"], "hall_north")
+    area["size"][1] = 32
+    area["min"][1] = 256
+    _, narrow = solve(spec_of(data))
+    assert all(c.id != "door_start_north" for c in narrow)
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [(7, 0), (8, 16), (-8, -16), (-7, 0), (23, 16), (24, 32), (-24, -32), (1042, 1040)],
+)
+def test_grid_rounding_ties_go_away_from_zero(value: int, expected: int) -> None:
+    assert round_to_grid(value) == expected
+
+
+def test_capture_zone_grows_around_the_centre_then_shifts_inside() -> None:
+    data = base()
+    # Area plaza spans x 800..1312; the zone sits at its right edge.
+    find(data["stages"], "stage_plaza")["objective"]["zone"] = {"min": [1248, 160, 0], "size": [64, 64, 128]}
+    fixed, changes = solve(spec_of(data))
+    zone = next(s for s in fixed.stages if s.id == "stage_plaza").objective.zone  # type: ignore[union-attr]
+    assert zone is not None
+    assert zone.size[:2] == (128, 128)
+    assert zone.min[0] == 1312 - 128  # grown to the left edge of the centre, then shifted in
+    assert zone.min[1] == 128  # grown evenly around the centre
+    assert {c.solver for c in changes} == {"capture zones"}
+    assert lint_spec(fixed) == []
+
+
+def test_clean_spec_is_unchanged() -> None:
+    spec = spec_of(base())
+    fixed, changes = solve(spec)
+    assert fixed == spec
+    assert changes == []
+
+
+def test_map_name_comes_from_the_brief() -> None:
+    fixed, changes = solve(spec_of(base()), "gen0007")
+    assert fixed.map.name == "gen0007"
+    assert changes == [Change("map name", "map", "name", "first", "gen0007")]
+
+
+def test_elements_ids_references_and_kinds_survive() -> None:
+    spec = spec_of(broken(*BREAKERS))
+    fixed, _ = solve(spec)
+    assert [a.id for a in fixed.areas] == [a.id for a in spec.areas]
+    assert [(o.id, o.between, o.kind) for o in fixed.openings] == [(o.id, o.between, o.kind) for o in spec.openings]
+    assert [(r.id, r.opening) for r in fixed.ramps] == [(r.id, r.opening) for r in spec.ramps]
+    assert [(c.id, c.area) for c in fixed.cover] == [(c.id, c.area) for c in spec.cover]
+    assert [s.id for s in fixed.stages] == [s.id for s in spec.stages]
+
+
+def test_log_is_sorted_by_solver_order_then_id() -> None:
+    _, changes = solve(spec_of(broken(*BREAKERS)), "other")
+    keys = [(SOLVER_ORDER.index(c.solver), c.id) for c in changes]
+    assert keys == sorted(keys)
+
+
+def test_same_input_gives_identical_bytes() -> None:
+    def run() -> bytes:
+        fixed, changes = solve(spec_of(broken(*BREAKERS)), "x")
+        return json.dumps([fixed.model_dump(mode="json"), change_log_document(changes)], sort_keys=True).encode()
+
+    assert run() == run()
+
+
+@settings(max_examples=40, deadline=None, suppress_health_check=[HealthCheck.too_slow])
+@given(st.lists(st.sampled_from(BREAKERS), unique=True, max_size=len(BREAKERS)))
+def test_solving_twice_equals_solving_once(breakers: list[Any]) -> None:
+    spec = spec_of(broken(*breakers))
+    once, _ = solve(spec)
+    twice, again = solve(once)
+    assert twice == once
+    assert again == []
+
+
+@settings(max_examples=40, deadline=None, suppress_health_check=[HealthCheck.too_slow])
+@given(st.integers(-3, 3), st.integers(-3, 3), st.booleans())
+def test_a_clean_spec_never_changes(dx: int, dy: int, ramps: bool) -> None:
+    data = base()
+    if ramps:
+        with_ramps(data)
+    # Shifting the whole first stage's cache position by whole grid steps keeps it clean or not;
+    # only clean specs are held to the rule.
+    stage = find(data["stages"], "stage_bunker")
+    stage["objective"]["position"] = [1456 + 16 * dx, 256 + 16 * dy, 16]
+    spec = spec_of(data)
+    if lint_spec(spec):
+        return
+    fixed, changes = solve(spec)
+    assert fixed == spec
+    assert changes == []

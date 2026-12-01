@@ -14,9 +14,9 @@ Each automated scenario lists its tests on its `Tests:` line, as pytest node IDs
 **Solvers**
 
 2. Given a spec with off-grid values, a short ramp, an opening wider than its shared wall, a small capture zone and spawn points inside walls, cover or a ramp, the solvers return a spec that lints clean and a change log naming each fix and its spec ID.
-   Tests:
+   Tests: `tests/generate/test_solvers.py::test_every_problem_is_fixed_and_logged` `tests/generate/test_solvers.py::test_changes_record_before_and_after` `tests/generate/test_solvers.py::test_spawn_in_cover_moves_the_zone_and_keeps_points`
 3. The solvers never change a spec that already lints clean (they are idempotent), and the change log is empty.
-   Tests:
+   Tests: `tests/generate/test_solvers.py::test_clean_spec_is_unchanged` `tests/generate/test_solvers.py::test_solving_twice_equals_solving_once` `tests/generate/test_solvers.py::test_a_clean_spec_never_changes`
 
 **Critics**
 
