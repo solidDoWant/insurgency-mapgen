@@ -2,22 +2,52 @@
   "$schema": "https://json-schema.org/draft-07/schema#",
   "type": "object",
   "additionalProperties": false,
-  "required": ["image", "imagePullSecrets", "config", "tbot", "gateway", "worker", "volumes"],
+  "required": [
+    "image",
+    "imagePullSecrets",
+    "podLabels",
+    "podAnnotations",
+    "config",
+    "tbot",
+    "gateway",
+    "worker",
+    "volumes",
+    "route",
+    "metrics"
+  ],
   "definitions": {
-    "name": {"type": "string", "minLength": 1},
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
     "secretKeyRef": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["secretKeyRef"],
       "properties": {
         "secretKeyRef": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["name", "key"],
-          "properties": {
-            "name": {"$ref": "#/definitions/name"},
-            "key": {"$ref": "#/definitions/name"}
-          }
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "maxProperties": 0
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "name",
+                "key"
+              ],
+              "properties": {
+                "name": {
+                  "$ref": "#/definitions/name"
+                },
+                "key": {
+                  "$ref": "#/definitions/name"
+                }
+              }
+            }
+          ]
         }
       }
     }
@@ -26,47 +56,119 @@
     "image": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["repository", "tag", "digest"],
+      "required": [
+        "repository",
+        "tag",
+        "digest"
+      ],
       "properties": {
-        "repository": {"type": "string"},
-        "tag": {"type": "string"},
-        "digest": {"type": "string", "pattern": "^(sha256:[0-9a-f]{64})?$"}
+        "repository": {
+          "type": "string"
+        },
+        "tag": {
+          "type": "string"
+        },
+        "digest": {
+          "type": "string",
+          "pattern": "^(sha256:[0-9a-f]{64})?$"
+        }
       }
     },
-    "imagePullSecrets": {"type": "array", "items": {"$ref": "#/definitions/name"}},
+    "imagePullSecrets": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/name"
+      }
+    },
     "config": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["temporal"],
+      "required": [
+        "temporal"
+      ],
       "properties": {
         "temporal": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["address", "namespace", "taskQueue", "apiKey", "tls", "keda"],
+          "required": [
+            "address",
+            "namespace",
+            "taskQueue",
+            "apiKey",
+            "tls",
+            "keda"
+          ],
           "properties": {
-            "address": {"$ref": "#/definitions/name"},
-            "namespace": {"$ref": "#/definitions/name"},
-            "taskQueue": {"$ref": "#/definitions/name"},
+            "address": {
+              "$ref": "#/definitions/name"
+            },
+            "namespace": {
+              "$ref": "#/definitions/name"
+            },
+            "taskQueue": {
+              "$ref": "#/definitions/name"
+            },
             "apiKey": {
               "type": "object",
               "additionalProperties": false,
-              "required": ["value"],
-              "properties": {"value": {"type": "string", "pattern": "^file:///"}}
+              "properties": {
+                "value": {
+                  "type": "string"
+                },
+                "secretKeyRef": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "maxProperties": 0
+                    },
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "name",
+                        "key"
+                      ],
+                      "properties": {
+                        "name": {
+                          "$ref": "#/definitions/name"
+                        },
+                        "key": {
+                          "$ref": "#/definitions/name"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
             },
             "tls": {
               "type": "object",
               "additionalProperties": false,
-              "required": ["enabled", "caCert"],
+              "required": [
+                "enabled",
+                "caCert"
+              ],
               "properties": {
-                "enabled": {"type": "boolean"},
-                "caCert": {"$ref": "#/definitions/secretKeyRef"}
+                "enabled": {
+                  "type": "boolean"
+                },
+                "caCert": {
+                  "$ref": "#/definitions/secretKeyRef"
+                }
               }
             },
             "keda": {
               "type": "object",
               "additionalProperties": false,
-              "required": ["apiKey"],
-              "properties": {"apiKey": {"$ref": "#/definitions/secretKeyRef"}}
+              "required": [
+                "apiKey"
+              ],
+              "properties": {
+                "apiKey": {
+                  "$ref": "#/definitions/secretKeyRef"
+                }
+              }
             }
           }
         }
@@ -75,35 +177,74 @@
     "tbot": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["configMap", "image", "tokenAudience"],
+      "required": [
+        "enabled",
+        "configMap",
+        "image",
+        "tokenAudience"
+      ],
       "properties": {
-        "configMap": {"$ref": "#/definitions/name"},
-        "image": {"type": "string"},
-        "tokenAudience": {"type": "string"}
+        "configMap": {
+          "type": "string"
+        },
+        "image": {
+          "type": "string"
+        },
+        "tokenAudience": {
+          "type": "string"
+        },
+        "enabled": {
+          "type": "boolean"
+        }
       }
     },
     "gateway": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["tokenSecret", "port", "resources"],
+      "required": [
+        "tokenSecret",
+        "port",
+        "resources"
+      ],
       "properties": {
         "tokenSecret": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["name", "key"],
+          "required": [
+            "name",
+            "key"
+          ],
           "properties": {
-            "name": {"$ref": "#/definitions/name"},
-            "key": {"$ref": "#/definitions/name"}
+            "name": {
+              "$ref": "#/definitions/name"
+            },
+            "key": {
+              "$ref": "#/definitions/name"
+            }
           }
         },
-        "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
         "resources": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["cpu", "memory"],
+          "required": [
+            "cpu",
+            "memory"
+          ],
           "properties": {
-            "cpu": {"type": ["string", "number"]},
-            "memory": {"$ref": "#/definitions/name"}
+            "cpu": {
+              "type": [
+                "string",
+                "number"
+              ]
+            },
+            "memory": {
+              "$ref": "#/definitions/name"
+            }
           }
         }
       }
@@ -111,17 +252,55 @@
     "worker": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["maxReplicas", "terminationGracePeriodSeconds", "resources"],
+      "required": [
+        "replicas",
+        "maxReplicas",
+        "keda",
+        "terminationGracePeriodSeconds",
+        "resources"
+      ],
       "properties": {
-        "maxReplicas": {"type": "integer", "minimum": 1},
-        "terminationGracePeriodSeconds": {"type": "integer", "minimum": 0},
+        "maxReplicas": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "terminationGracePeriodSeconds": {
+          "type": "integer",
+          "minimum": 0
+        },
         "resources": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["cpu", "memory"],
+          "required": [
+            "cpu",
+            "memory"
+          ],
           "properties": {
-            "cpu": {"type": ["string", "number"]},
-            "memory": {"$ref": "#/definitions/name"}
+            "cpu": {
+              "type": [
+                "string",
+                "number"
+              ]
+            },
+            "memory": {
+              "$ref": "#/definitions/name"
+            }
+          }
+        },
+        "replicas": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "keda": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "enabled"
+          ],
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            }
           }
         }
       }
@@ -129,22 +308,89 @@
     "volumes": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["clientWindows", "serverGolden", "artifacts"],
+      "required": [
+        "clientWindows",
+        "serverGolden",
+        "serverStorageClass",
+        "artifacts"
+      ],
       "properties": {
-        "clientWindows": {"$ref": "#/definitions/name"},
-        "serverGolden": {"$ref": "#/definitions/name"},
-        "artifacts": {"$ref": "#/definitions/name"}
+        "clientWindows": {
+          "$ref": "#/definitions/name"
+        },
+        "serverGolden": {
+          "$ref": "#/definitions/name"
+        },
+        "artifacts": {
+          "$ref": "#/definitions/name"
+        },
+        "serverStorageClass": {
+          "type": "string"
+        }
       }
     },
     "route": {
-      "description": "bjw-s common route values merged over the chart's gateway HTTPRoute; the release sets its hostnames and parentRefs.",
       "type": "object",
       "additionalProperties": false,
-      "properties": {"gateway": {"type": "object"}}
+      "required": [
+        "enabled",
+        "parentRefs",
+        "hostnames"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "parentRefs": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "hostnames": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/name"
+          }
+        }
+      }
     },
     "common": {
       "description": "The bjw-s common library's own defaults, which Helm places under the dependency's name.",
       "type": "object"
+    },
+    "podLabels": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "podAnnotations": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "metrics": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "podMonitor"
+      ],
+      "properties": {
+        "podMonitor": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "enabled"
+          ],
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            }
+          }
+        }
+      }
     }
   }
 }

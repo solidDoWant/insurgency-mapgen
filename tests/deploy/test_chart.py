@@ -217,7 +217,7 @@ def test_keda_trigger_scales_on_workflow_and_activity_queues(docs: list[dict[str
     assert scaled["spec"]["triggers"][0]["metadata"]["queueTypes"] == "workflow,activity"
 
 
-def test_the_token_audience_is_required() -> None:
+def test_the_token_audience_is_required_with_tbot() -> None:
     result = helm_template("-f", str(CHART / "ci-values.yaml"), "--set", "tbot.tokenAudience=")
     assert result.returncode != 0
     assert "tokenAudience" in result.stderr
@@ -306,7 +306,7 @@ def test_gateway_route_attaches_to_the_internal_gateway_with_the_release_hostnam
         "--api-versions",
         "gateway.networking.k8s.io/v1/HTTPRoute",
         "--set",
-        "route.gateway.hostnames[0]=mapgen.example.test",
+        "route.hostnames[0]=mapgen.example.test",
     )
     (route,) = [d for d in docs if d["kind"] == "HTTPRoute"]
     assert route["apiVersion"] == "gateway.networking.k8s.io/v1"
@@ -327,3 +327,79 @@ def test_pod_monitor_scrapes_the_metrics_port_of_both_controllers(docs: list[dic
         assert selector.items() <= pod_labels.items()
         (app,) = [c for c in pod(docs, controller)["containers"] if c["name"] == controller]
         assert {"name": "metrics", "containerPort": 9090} in app["ports"]
+
+
+GENERIC_IMAGE = ("--set", "image.repository=ghcr.io/example/builder", "--set", "image.tag=sha-0123456789ab")
+
+
+def render_defaults(*extra: str) -> list[dict[str, Any]]:
+    out = subprocess.run(
+        ["helm", "template", "insurgency-mapgen", str(_built["chart"]), *GENERIC_IMAGE, *extra],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    return [doc for doc in YAML(typ="safe").load_all(out) if doc]
+
+
+def test_defaults_render_nothing_specific_to_one_cluster() -> None:
+    docs = render_defaults()
+    text = json.dumps(docs)
+    for word in ("home.arpa", "ssd-replicated-3x", "harbor-pull", "root-ca-pub-cert", "internal-gateway", "tbot"):
+        assert word not in text
+    assert {d["kind"] for d in docs} == {"ServiceAccount", "Service", "Deployment"}
+    env = {e["name"]: e.get("value") for e in pod(docs, "worker")["containers"][0]["env"]}
+    assert env["TEMPORAL_ADDRESS"] == "localhost:7233"
+    assert env["TEMPORAL_NAMESPACE"] == "default"
+    assert env["TEMPORAL_TLS"] == "false"
+    assert "TEMPORAL_API_KEY" not in env
+    assert "initContainers" not in pod(docs, "worker")
+    assert "imagePullSecrets" not in pod(docs, "gateway")
+
+
+def test_without_keda_the_worker_has_a_fixed_replica_count() -> None:
+    docs = render_defaults("--set", "worker.replicas=3")
+    assert deployment(docs, "worker")["spec"]["replicas"] == 3
+
+
+def test_default_storage_class_is_left_unset_and_a_value_sets_it() -> None:
+    (volume,) = [v for v in pod(render_defaults(), "worker")["volumes"] if "ephemeral" in v]
+    assert "storageClassName" not in volume["ephemeral"]["volumeClaimTemplate"]["spec"]
+    docs = render_defaults("--set", "volumes.serverStorageClass=fast")
+    (volume,) = [v for v in pod(docs, "worker")["volumes"] if "ephemeral" in v]
+    assert volume["ephemeral"]["volumeClaimTemplate"]["spec"]["storageClassName"] == "fast"
+
+
+def test_pod_labels_and_annotations_come_from_values() -> None:
+    docs = render_defaults("--set", "podLabels.team=a", "--set", "podAnnotations.note=b")
+    for controller in ("gateway", "worker"):
+        meta = deployment(docs, controller)["spec"]["template"]["metadata"]
+        assert meta["labels"]["team"] == "a"
+        assert meta["annotations"] == {"note": "b"}
+
+
+def test_api_key_takes_a_secret_reference() -> None:
+    docs = render_defaults(
+        "--set", "config.temporal.apiKey.secretKeyRef.name=s", "--set", "config.temporal.apiKey.secretKeyRef.key=k"
+    )
+    env = {e["name"]: e for e in pod(docs, "gateway")["containers"][0]["env"]}
+    assert env["TEMPORAL_API_KEY"]["valueFrom"]["secretKeyRef"] == {"name": "s", "key": "k"}
+
+
+def test_route_and_pod_monitor_render_only_when_enabled() -> None:
+    docs = render_defaults(
+        "--api-versions", "gateway.networking.k8s.io/v1/HTTPRoute",
+        "--set", "route.enabled=true", "--set", "route.parentRefs[0].name=gw",
+        "--set", "metrics.podMonitor.enabled=true",
+    )  # fmt: skip
+    kinds = {d["kind"] for d in docs}
+    assert {"HTTPRoute", "PodMonitor"} <= kinds
+    (route,) = [d for d in docs if d["kind"] == "HTTPRoute"]
+    assert route["spec"]["parentRefs"][0]["name"] == "gw"
+
+
+def test_keda_without_secrets_renders_a_scaled_object_with_no_authentication() -> None:
+    docs = render_defaults("--set", "worker.keda.enabled=true")
+    (scaled,) = [d for d in docs if d["kind"] == "ScaledObject"]
+    assert "authenticationRef" not in scaled["spec"]["triggers"][0]
+    assert "replicas" not in deployment(docs, "worker")["spec"]

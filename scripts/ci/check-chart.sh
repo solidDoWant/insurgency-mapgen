@@ -21,12 +21,9 @@ api_versions=(--api-versions gateway.networking.k8s.io/v1/HTTPRoute)
 
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
-# The defaults plus only what the release and chart publishing set: the
-# builder image (publishing fills in its tag), the tbot image and the audience.
+# The defaults plus only the builder image, which chart publishing fills in.
 helm template insurgency-mapgen "$chart" "${api_versions[@]}" \
-  --set image.repository=ghcr.io/example/builder --set image.tag=sha-0123456789ab \
-  --set tbot.image=quay.io/example/tbot@sha256:1111111111111111111111111111111111111111111111111111111111111111 \
-  --set tbot.tokenAudience=teleport.example.test >"$out/defaults.yaml"
+  --set image.repository=ghcr.io/example/builder --set image.tag=sha-0123456789ab >"$out/defaults.yaml"
 helm template insurgency-mapgen "$chart" "${api_versions[@]}" -f "$chart/ci-values.yaml" >"$out/ci.yaml"
 
 for rendered in "$out/defaults.yaml" "$out/ci.yaml"; do

@@ -1,37 +1,43 @@
-# The image is set by the HelmRelease and by CI when it packages the chart.
+# The image is set by the release and by CI when it packages the chart.
 image:
   repository: ""
   tag: ""
   digest: ""
-imagePullSecrets:
-  - harbor-pull
+imagePullSecrets: []
+# Added to both pods.
+podLabels: {}
+podAnnotations: {}
 config:
   temporal:
-    address: temporal-frontend.data.svc.cluster.local:7233
-    namespace: insurgency-mapgen
+    address: localhost:7233
+    namespace: default
     taskQueue: mapgen-build
-    # tbot rotates this file; the apps read it on every Temporal call.
+    # Set either value (a plain string, or a file:// path the apps read on every
+    # call) or secretKeyRef. Leave both empty for a server without an API key.
     apiKey:
-      value: file:///var/run/teleport/jwt/jwt_svid
+      value: ""
+      secretKeyRef: {}
     tls:
-      enabled: true
+      enabled: false
+      # Optional: a Secret with the CA certificate (PEM) the server's
+      # certificate is checked against. Leave empty to use the system roots.
       caCert:
-        secretKeyRef:
-          name: root-ca-pub-cert
-          key: ca.pem
+        secretKeyRef: {}
+    # The Secret the KEDA trigger reads the API key from. Used when
+    # worker.keda.enabled is true; optional.
     keda:
       apiKey:
-        secretKeyRef:
-          name: insurgency-mapgen-temporal-keda-auth
-          key: jwt_svid
-# A sidecar in both pods. image is the tbot container image, pinned by digest;
-# the HelmRelease sets it.
+        secretKeyRef: {}
+# An optional sidecar in both pods that fetches a Teleport JWT and writes it to
+# /var/run/teleport/jwt. Point config.temporal.apiKey.value at that file.
 tbot:
-  configMap: insurgency-mapgen-tbot-config
+  enabled: false
+  # The ConfigMap with tbot.yaml. Required when enabled.
+  configMap: ""
+  # The tbot container image, pinned by digest. Required when enabled.
   image: ""
-  # The audience of the projected ServiceAccount token tbot joins with:
-  # teleport.<cluster domain>. It has no default: the chart refuses to render
-  # while it is empty, and the release sets it.
+  # The audience of the projected ServiceAccount token tbot joins with.
+  # Required when enabled.
   tokenAudience: ""
 gateway:
   tokenSecret:
@@ -43,7 +49,12 @@ gateway:
     cpu: 50m
     memory: 256Mi
 worker:
+  # The fixed replica count, used when KEDA is off.
+  replicas: 1
+  # The upper bound when KEDA is on.
   maxReplicas: 2
+  keda:
+    enabled: false
   resources:
     cpu: "4"
     memory: 8Gi
@@ -53,8 +64,16 @@ volumes:
   clientWindows: client-windows
   # The golden copy; each worker clones it into its own ephemeral volume.
   serverGolden: dedicated-server
+  # The storage class of those clones. Empty uses the cluster's default class.
+  serverStorageClass: ""
   # Shared by the gateway and the workers.
   artifacts: build-artifacts
-# bjw-s common route values merged over the gateway HTTPRoute the chart builds.
-# The release sets route.gateway.hostnames.
-route: {}
+# An HTTPRoute to the gateway Service. Needs the Gateway API CRDs.
+route:
+  enabled: false
+  parentRefs: []
+  hostnames: []
+metrics:
+  # A PodMonitor for both pods. Needs the Prometheus Operator CRDs.
+  podMonitor:
+    enabled: false
