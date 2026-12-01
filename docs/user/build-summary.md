@@ -13,7 +13,7 @@ A build folder can hold these files:
 - `<map>.bsp`, `<map>.nav` and `<map>.lin`: the compiled map, its nav mesh and the leak line of a failed compile.
 - `compile.log`: the output of the compile tools.
 - `server-x64.log`: the console of the x64 server that runs `nav_generate`. The build keeps it also when the map does not load.
-- `server.log`: the log lines (the ones that start with `L `) of the bot rounds on the Linux server.
+- `server.log`: the log lines (the ones that start with `L `) of round 1 on the Linux server. The rounds run at the same time, each on its own server, so round 2 writes `server-2.log` and round 3 writes `server-3.log`. Every other per-round file below follows the same rule: `console-linux-2.log`, `console-2.log` (the `console.log` copy), `server-logs-2.log` and so on.
 - `console-linux.log`: every line that the Linux server printed. During a round, the worker sends `stats` to the console once a minute, so the reply (the server's frame rate) is in this file.
 - `console.log`: the same console, as the server wrote it with `-condebug`.
 - `telemetry-1.jsonl`, `telemetry-2.jsonl`, `telemetry-3.jsonl`: one file for each round played, with the bot positions that the `mapgen_telemetry` plugin logs every 5 game seconds. One JSON object per line with the keys `area`, `t`, `team`, `uid`, `x`, `y` and `z`, in this key order and sorted by `t`, then `uid`. `x`, `y` and `z` are whole units. `t` is game seconds from the round start. `area` is the nav area under the bot, found in `<map>.nav` (a build's own nav, or the nav that ships with a stock map). It is `null` when no area is under the point or the nav file cannot be read.

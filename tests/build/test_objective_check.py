@@ -395,12 +395,14 @@ def _stamped(folder: Path) -> list[tuple[datetime.datetime, str]]:
     return sent
 
 
-def _check_round(tmp_path: Path, responses: dict[str, list[str]]) -> tuple[Path, str]:
-    folder, capture, _ = _check_round_result(tmp_path, responses)
+def _check_round(tmp_path: Path, responses: dict[str, list[str]], rounds: int = 1) -> tuple[Path, str]:
+    folder, capture, _ = _check_round_result(tmp_path, responses, rounds)
     return folder, capture
 
 
-def _check_round_result(tmp_path: Path, responses: dict[str, list[str]]) -> tuple[Path, str, PlaytestResult]:
+def _check_round_result(
+    tmp_path: Path, responses: dict[str, list[str]], rounds: int = 1
+) -> tuple[Path, str, PlaytestResult]:
     built = build_map(_first())
     plaza = obj.stage_plan(built.script, built.vmf, built.name)[0]
     assert plaza.target is not None
@@ -430,7 +432,7 @@ def _check_round_result(tmp_path: Path, responses: dict[str, list[str]]) -> tupl
     )
     (folder / f"{act.MAP}.txt").write_text(built.script, encoding="utf-8")
     (folder / f"{act.MAP}.vmf").write_text(built.vmf, encoding="utf-8")
-    req = act.request()
+    req = act.request(rounds=rounds)
     req.objective_check = True
     return folder, capture, act.play(acts, folder, req)
 
@@ -471,3 +473,10 @@ def test_a_sv_cheats_reply_is_recognised() -> None:
     assert obj.cheats_confirmed('"sv_cheats" = "1"')
     assert not obj.cheats_confirmed('"sv_cheats" = "0"')
     assert not obj.cheats_confirmed("sv_cheats 1")
+
+
+def test_the_check_runs_once_on_the_first_round_server_and_not_on_the_others(tmp_path: Path) -> None:
+    folder, _ = _check_round(tmp_path, {}, rounds=2)
+    sent = f"{pt.SENT_MARKER} {obj.CHEATS_COMMAND}"
+    assert sent in (folder / pt.ROUND_CONSOLE).read_text(encoding="utf-8")
+    assert sent not in (folder / pt.round_file(pt.ROUND_CONSOLE, 2)).read_text(encoding="utf-8")

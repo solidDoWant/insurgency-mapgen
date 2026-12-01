@@ -12,6 +12,7 @@ from __future__ import annotations
 import collections
 import datetime
 import math
+import os
 import re
 import shutil
 from collections.abc import Iterable, Sequence
@@ -43,6 +44,24 @@ ROUND_LOGS = "server-logs.log"
 # One file per round (1-based) with the plugin's position samples; a build plays at most this many rounds.
 MAX_ROUNDS = 3
 ROUND_TELEMETRY = tuple(f"telemetry-{i}.jsonl" for i in range(1, MAX_ROUNDS + 1))
+
+
+def round_file(name: str, number: int) -> str:
+    """The per-round file name for round ``number`` (1-based): round 1 keeps ``name``, round 2 is ``stem-2.ext``."""
+    if number == 1:
+        return name
+    stem, dot, ext = name.rpartition(".")
+    return f"{stem}-{number}{dot}{ext}"
+
+
+SERVER_LOG = "server.log"
+ROUND_FILE_NAMES = tuple(
+    round_file(name, i)
+    for i in range(1, MAX_ROUNDS + 1)
+    for name in (SERVER_LOG, ROUND_CONSOLE, ROUND_CONDEBUG, ROUND_LOGS)
+)
+# The clone of the server a further round runs in, inside the main clone; rounds do not share log files.
+ROUND_CLONE_DIR = ".rounds"
 # The x64 server's console.log, renamed inside the clone before the Linux server starts.
 CLONE_X64_CONSOLE = "console-x64.log"
 NAV_COMMANDS = ("sv_cheats 1", "nav_generate")
@@ -179,7 +198,7 @@ def nav_server_command(server_root: Path, map_name: str, rcon_password: str) -> 
     ]
 
 
-def round_server_command(map_name: str, mode: str = MODE, tickrate: int | None = None) -> list[str]:
+def round_server_command(map_name: str, mode: str = MODE, tickrate: int | None = None, port: int = PORT) -> list[str]:
     """The 32-bit Linux server, run from the clone's root with :func:`round_server_env`.
 
     ``-tickrate`` is only on the command line when a rate is asked for.
@@ -197,7 +216,7 @@ def round_server_command(map_name: str, mode: str = MODE, tickrate: int | None =
         "-norestart",
         "-nohltv",
         "-port",
-        str(PORT),
+        str(port),
         "-maxplayers",
         str(MAX_PLAYERS),
         *(["-tickrate", str(tickrate)] if tickrate is not None else []),
@@ -213,6 +232,51 @@ def round_server_command(map_name: str, mode: str = MODE, tickrate: int | None =
 def round_server_env(server_root: Path) -> dict[str, str]:
     # srcds_run would set this; srcds_linux is started directly to own its stdin.
     return {"LD_LIBRARY_PATH": f"{server_root / 'bin'}:{server_root}"}
+
+
+def round_port(number: int) -> int:
+    """The port of round ``number`` (1-based): 27015 for round 1, 27016 for round 2."""
+    return PORT + number - 1
+
+
+def clone_for_round(server_root: Path, number: int) -> Path:
+    """The server folder of round ``number``: the main clone itself for round 1.
+
+    A further round gets a copy of the clone made of hard links (a file is copied when it cannot
+    be linked), so the server binary, the map and the plugins are not copied again. Two servers in one
+    folder would write the same ``insurgency/console.log`` and ``insurgency/logs``; here each folder
+    has its own, so those two are left out. Files the server rewrites in place are shared; the round
+    server only adds files.
+    """
+    if number == 1:
+        return server_root
+    target = server_root / ROUND_CLONE_DIR / str(number)
+    shutil.rmtree(target, ignore_errors=True)
+    skip = {server_root / ROUND_CLONE_DIR, console_log(server_root), server_root / GAME / "logs"}
+    _link_tree(server_root, target, skip)
+    (target / GAME / "logs").mkdir(parents=True, exist_ok=True)
+    return target
+
+
+def _link_tree(source: Path, target: Path, skip: set[Path]) -> None:
+    target.mkdir(parents=True, exist_ok=True)
+    for entry in sorted(source.iterdir()):
+        if entry in skip:
+            continue
+        dest = target / entry.name
+        if entry.is_symlink():
+            dest.symlink_to(entry.readlink())
+        elif entry.is_dir():
+            _link_tree(entry, dest, skip)
+        else:
+            try:
+                os.link(entry, dest)
+            except OSError:
+                shutil.copy2(entry, dest)
+
+
+def remove_round_clones(server_root: Path) -> None:
+    shutil.rmtree(server_root / ROUND_CLONE_DIR, ignore_errors=True)
 
 
 def maps_dir(server_root: Path) -> Path:
@@ -557,11 +621,8 @@ def artifact_names(map_name: str) -> frozenset[str]:
             f"{map_name}.nav",
             f"{map_name}.lin",
             "compile.log",
-            "server.log",
             NAV_SERVER_LOG,
-            ROUND_CONSOLE,
-            ROUND_CONDEBUG,
-            ROUND_LOGS,
+            *ROUND_FILE_NAMES,
             *ROUND_TELEMETRY,
         }
     )
