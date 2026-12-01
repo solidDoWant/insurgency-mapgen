@@ -30,6 +30,7 @@ Every key is in `deploy/chart/values.yaml`, and `values.schema.json` rejects oth
 | `route.parentRefs`, `route.hostnames` | none | The Gateways to attach to and the host names. |
 | `metrics.podMonitor.enabled` | `false` | Renders a PodMonitor for port 9090 of both pods. |
 | `worker.keda.enabled` | `false` | Runs the worker as a KEDA ScaledJob. When `false`, the worker is a Deployment that never exits when idle. |
+| `worker.keda.rolloutStrategy` | `gradual` | What KEDA does with running Jobs when the ScaledJob changes. `gradual` leaves them alone, and only new Jobs get the new spec, so a deploy does not kill a build. `default` deletes the running Jobs. |
 | `worker.replicas` | `1` | The worker count when KEDA is off. |
 | `worker.maxReplicas` | `2` | The most worker Jobs that run at the same time when KEDA is on. |
 | `volumes.serverStorageClass` | empty | The storage class of the per-worker server and Windows client volumes (30 GiB each). Empty uses the cluster default. |

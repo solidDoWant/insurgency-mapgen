@@ -55,6 +55,8 @@ worker:
   maxReplicas: 2
   keda:
     enabled: false
+    # gradual: a chart update leaves running Jobs alone. default: KEDA deletes them.
+    rolloutStrategy: gradual
   resources:
     cpu: "4"
     memory: 8Gi

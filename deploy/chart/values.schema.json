@@ -295,11 +295,18 @@
           "type": "object",
           "additionalProperties": false,
           "required": [
-            "enabled"
+            "enabled",
+            "rolloutStrategy"
           ],
           "properties": {
             "enabled": {
               "type": "boolean"
+            },
+            "rolloutStrategy": {
+              "enum": [
+                "gradual",
+                "default"
+              ]
             }
           }
         }
