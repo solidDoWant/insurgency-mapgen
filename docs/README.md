@@ -36,6 +36,7 @@ docs/README.md             This page.
 
 docs/user/
   README.md                The pages for the owner: map reports and metrics.
+  build-summary.md         The summary.json that every build of the build service writes.
 
 docs/admin/
   README.md                The pages for the operator: the corpus, fixtures and requests from agents.

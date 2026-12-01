@@ -1,0 +1,232 @@
+"""BuildMap against Temporal's time-skipping test server and fake activities.
+
+The fakes return canned results made by this project; no game tool runs.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import uuid
+from collections.abc import Callable
+from datetime import timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+from temporalio import activity
+from temporalio.api.enums.v1 import EventType
+from temporalio.client import Client
+from temporalio.exceptions import ApplicationError
+from temporalio.testing import WorkflowEnvironment
+from temporalio.worker import Worker
+
+from mapgen.build.models import (
+    TASK_QUEUE,
+    BuildInput,
+    BuildSummary,
+    CompileInput,
+    CompileResult,
+    PlaytestInput,
+    PlaytestResult,
+    RoundResult,
+    SummaryInput,
+)
+from mapgen.build.summary import summary_json, write_summary
+from mapgen.build.workflow import BuildMap, playtest_timeout
+
+OK_ROUND = RoundResult(minutes=15.0, end_reason="round_win", kills=40, stuck_events=3, bots=12)
+
+
+class Fakes:
+    def __init__(
+        self,
+        compile_results: list[CompileResult | Exception] | None = None,
+        playtest_results: list[PlaytestResult | Exception] | None = None,
+    ) -> None:
+        self.compile_results = compile_results or [CompileResult(status="ok", files=["a.bsp"])]
+        self.playtest_results = playtest_results or [
+            PlaytestResult(status="ok", nav_area_count=50, rounds=[OK_ROUND], files=["a.nav"])
+        ]
+        self.compile_calls = 0
+        self.playtest_calls = 0
+        self.summaries: list[BuildSummary] = []
+
+    @staticmethod
+    def _next(results: list[Any], calls: int) -> Any:
+        item = results[min(calls - 1, len(results) - 1)]
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    def activities(self) -> list[Callable[..., Any]]:
+        @activity.defn(name="compile")
+        async def compile_(_: CompileInput) -> CompileResult:
+            self.compile_calls += 1
+            result: CompileResult = self._next(self.compile_results, self.compile_calls)
+            return result
+
+        @activity.defn(name="playtest")
+        async def playtest(_: PlaytestInput) -> PlaytestResult:
+            self.playtest_calls += 1
+            result: PlaytestResult = self._next(self.playtest_results, self.playtest_calls)
+            return result
+
+        @activity.defn(name="write_summary")
+        async def write(arg: SummaryInput) -> None:
+            self.summaries.append(arg.summary)
+
+        return [compile_, playtest, write]
+
+
+def infra_error() -> ApplicationError:
+    return ApplicationError("pod lost")
+
+
+async def run_build(fakes: Fakes, rounds: int = 1, round_minutes: int = 15) -> tuple[BuildSummary, list[Any]]:
+    server = os.environ.get("MAPGEN_TEMPORAL_TEST_SERVER")
+    env = await WorkflowEnvironment.start_time_skipping(test_server_existing_path=server)
+    async with env:
+        client: Client = env.client
+        async with Worker(
+            client,
+            task_queue=TASK_QUEUE,
+            workflows=[BuildMap],
+            activities=fakes.activities(),
+        ):
+            build_id = f"build-{uuid.uuid4().hex[:26].upper()}"
+            handle = await client.start_workflow(
+                BuildMap.run,
+                BuildInput(
+                    build_id=build_id,
+                    map_name="mg_first_coop",
+                    rounds=rounds,
+                    round_minutes=round_minutes,
+                ),
+                id=build_id,
+                task_queue=TASK_QUEUE,
+            )
+            summary = await handle.result()
+            history = await handle.fetch_history()
+            return summary, list(history.events)
+
+
+def run(fakes: Fakes, **kw: int) -> tuple[BuildSummary, list[Any]]:
+    return asyncio.run(run_build(fakes, **kw))
+
+
+def test_clean_build_succeeds_and_writes_summary() -> None:
+    fakes = Fakes()
+    summary, _ = run(fakes)
+    assert summary.state == "succeeded"
+    assert summary.failure is None
+    assert summary.nav_area_count == 50
+    assert summary.files == ["a.bsp", "a.nav"]
+    assert fakes.summaries == [summary]
+
+
+def test_game_server_crash_mid_round_is_retried_and_completes() -> None:
+    fakes = Fakes(
+        playtest_results=[
+            infra_error(),
+            PlaytestResult(status="ok", nav_area_count=7, rounds=[OK_ROUND]),
+        ]
+    )
+    summary, _ = run(fakes)
+    assert fakes.playtest_calls == 2
+    assert summary.state == "succeeded"
+
+
+@pytest.mark.parametrize("status", ["compile_error", "leak"])
+def test_compile_results_are_not_retried(status: str) -> None:
+    fakes = Fakes(
+        compile_results=[CompileResult(status=status, errors=["**** leaked ****"])]  # type: ignore[arg-type]
+    )
+    summary, _ = run(fakes)
+    assert fakes.compile_calls == 1
+    assert fakes.playtest_calls == 0
+    assert summary.state == "failed"
+    assert summary.failure == status
+    assert summary.errors == ["**** leaked ****"]
+    assert fakes.summaries == [summary]
+
+
+@pytest.mark.parametrize("status", ["nav_failed", "bot_round_failed"])
+def test_playtest_results_are_not_retried(status: str) -> None:
+    fakes = Fakes(playtest_results=[PlaytestResult(status=status, errors=["x"])])  # type: ignore[arg-type]
+    summary, _ = run(fakes)
+    assert fakes.playtest_calls == 1
+    assert summary.failure == status
+
+
+def test_map_load_crash_retries_once_then_is_the_result() -> None:
+    fakes = Fakes(playtest_results=[PlaytestResult(status="map_load_crashed", errors=["crash"])])
+    summary, _ = run(fakes)
+    assert fakes.playtest_calls == 2
+    assert summary.failure == "map_load_failed"
+    assert summary.state == "failed"
+
+
+def test_map_load_crash_then_success_completes() -> None:
+    fakes = Fakes(
+        playtest_results=[
+            PlaytestResult(status="map_load_crashed"),
+            PlaytestResult(status="ok", nav_area_count=1, rounds=[OK_ROUND]),
+        ]
+    )
+    summary, _ = run(fakes)
+    assert fakes.playtest_calls == 2
+    assert summary.state == "succeeded"
+
+
+def test_infrastructure_failure_stops_after_three_attempts() -> None:
+    fakes = Fakes(compile_results=[infra_error()])
+    summary, _ = run(fakes)
+    assert fakes.compile_calls == 3
+    assert summary.failure == "infrastructure"
+    assert fakes.summaries == [summary]
+
+
+def test_infrastructure_failure_keeps_logs_already_collected() -> None:
+    fakes = Fakes(playtest_results=[infra_error()])
+    summary, _ = run(fakes)
+    assert fakes.playtest_calls == 3
+    assert summary.failure == "infrastructure"
+    assert summary.files == ["a.bsp"]
+
+
+def scheduled(events: list[Any], name: str) -> Any:
+    for e in events:
+        if e.event_type == EventType.EVENT_TYPE_ACTIVITY_TASK_SCHEDULED:
+            attrs = e.activity_task_scheduled_event_attributes
+            if attrs.activity_type.name == name:
+                return attrs
+    raise AssertionError(name)
+
+
+def test_activity_timeouts_and_retry_policy() -> None:
+    _, events = run(Fakes(), rounds=2, round_minutes=20)
+    comp = scheduled(events, "compile")
+    play = scheduled(events, "playtest")
+    assert comp.start_to_close_timeout.ToTimedelta() == timedelta(minutes=60)
+    assert play.start_to_close_timeout.ToTimedelta() == timedelta(minutes=2 * 20 + 30)
+    for a in (comp, play):
+        assert a.heartbeat_timeout.ToTimedelta() == timedelta(minutes=2)
+        assert a.retry_policy.maximum_attempts == 3
+
+
+@pytest.mark.parametrize(("rounds", "minutes", "expected"), [(1, 5, 35), (3, 30, 120), (1, 15, 45)])
+def test_playtest_timeout_is_rounds_times_length_plus_thirty(rounds: int, minutes: int, expected: int) -> None:
+    assert playtest_timeout(rounds, minutes) == timedelta(minutes=expected)
+
+
+def test_summary_json_is_versioned_and_byte_identical(tmp_path: Path) -> None:
+    summary = BuildSummary(build_id="build-X", map_name="m", state="failed", failure="leak")
+    first = summary_json(summary)
+    assert first == summary_json(summary)
+    doc = json.loads(first)
+    assert doc["schema_version"] == 1
+    assert doc["failure"] == "leak"
+    path = write_summary(summary, tmp_path / "build-X")
+    assert path.read_text(encoding="utf-8") == first

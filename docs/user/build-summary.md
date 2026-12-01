@@ -1,0 +1,34 @@
+# The build summary
+
+Every build of the build service ends with a file named `summary.json` in the build's folder, `/artifacts/<build id>/`. The build id is the Temporal workflow id, `build-<ULID>`. The file exists for every build, also when the build failed. A failed build keeps the logs it produced before it stopped.
+
+The build runs two steps. The `compile` step makes the BSP (the compiled map). The `playtest` step starts a fresh game server, runs `nav_generate` and then plays the requested rounds with bots.
+
+## Fields
+
+- `schema_version`: the version of this file format. It is `1` now.
+- `build_id`: the build id.
+- `map_name`: the full map name, for example `mg_first_coop`.
+- `state`: one of `queued`, `running`, `succeeded` or `failed`. The file holds a final state, `succeeded` or `failed`.
+- `failure`: `null` when the build succeeded. Otherwise one of the values in the next section.
+- `errors`: the error lines of the failure. The list is empty when the build succeeded.
+- `compile_seconds`: the time of the compile step, or `null` if it did not finish.
+- `nav_area_count`: the number of nav areas that `nav_generate` made, or `null`.
+- `rounds_requested`: the number of rounds that the build asked for.
+- `rounds`: one entry for each round played, with `minutes`, `end_reason`, `kills`, `stuck_events` and `bots`.
+- `stages_reached`: always `null`. The stock server does not log captures.
+- `patch_version`: the `PatchVersion` of the game server, or `null`.
+- `files`: the names of the files that the build left in its folder.
+
+## Failure values
+
+- `compile_error`: the compile tools reported an error.
+- `leak`: the map has a hole to the void.
+- `nav_failed`: `nav_generate` did not make a nav mesh.
+- `map_load_failed`: the server crashed twice while it loaded the map.
+- `bot_round_failed`: a round did not run, for example because too few bots joined.
+- `infrastructure`: a pod, Wine or the server failed on all three attempts.
+
+## Retries
+
+Only infrastructure failures retry, up to three attempts. A compile error, a leak, a failed `nav_generate` and a round with too few bots are results and do not retry. If the server crashes while it loads the map, the build tries once more on a fresh server copy. A second crash is the result `map_load_failed`.
