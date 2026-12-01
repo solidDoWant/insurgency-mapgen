@@ -8,7 +8,6 @@ from __future__ import annotations
 import asyncio
 import io
 import json
-import os
 import tarfile
 import threading
 from collections.abc import AsyncIterator, Callable
@@ -21,7 +20,6 @@ import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from temporalio import activity
 from temporalio.client import Client
-from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Worker
 from ulid import ULID
 
@@ -46,6 +44,7 @@ from mapgen.build.models import (
 )
 from mapgen.build.summary import write_summary
 from mapgen.build.workflow import Baseline, BuildMap
+from tests.build.temporal_server import start_test_server
 
 STOCK = "ministry_coop"
 TOKEN = "s3cret-token"
@@ -111,14 +110,6 @@ def activities(root: Path, compile_status: str) -> list[Callable[..., Any]]:
         write_summary(arg.summary, root / arg.summary.build_id)
 
     return [compile_, playtest, baseline, write]
-
-
-async def start_test_server() -> WorkflowEnvironment:
-    server = os.environ.get("MAPGEN_TEMPORAL_TEST_SERVER")
-    if not server:
-        # Without the pinned binary the SDK would download one at test time.
-        pytest.fail("MAPGEN_TEMPORAL_TEST_SERVER is not set; run inside the dev shell (nix develop), which provides it")
-    return await WorkflowEnvironment.start_time_skipping(test_server_existing_path=server)
 
 
 @asynccontextmanager

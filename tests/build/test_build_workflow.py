@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
 import uuid
 from collections.abc import Callable
 from dataclasses import asdict
@@ -20,7 +19,6 @@ from temporalio import activity
 from temporalio.api.enums.v1 import EventType
 from temporalio.client import Client
 from temporalio.exceptions import ApplicationError
-from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Worker
 
 from mapgen.build.activities import BuildActivities
@@ -37,6 +35,7 @@ from mapgen.build.models import (
 )
 from mapgen.build.summary import summary_json, write_summary
 from mapgen.build.workflow import Baseline, BuildMap, playtest_timeout
+from tests.build.temporal_server import start_test_server
 
 OK_ROUND = RoundResult(minutes=15.0, end_reason="round_win", kills=40, stuck_events=3, bots=12)
 
@@ -100,11 +99,7 @@ def infra_error() -> ApplicationError:
 async def run_build(
     fakes: Fakes, rounds: int = 1, round_minutes: int = 15, map_name: str = "mg_first_coop", workflow: str = "BuildMap"
 ) -> tuple[BuildSummary, list[Any]]:
-    server = os.environ.get("MAPGEN_TEMPORAL_TEST_SERVER")
-    if not server:
-        # Without the pinned binary the SDK would download one at test time.
-        pytest.fail("MAPGEN_TEMPORAL_TEST_SERVER is not set; run inside the dev shell (nix develop), which provides it")
-    env = await WorkflowEnvironment.start_time_skipping(test_server_existing_path=server)
+    env = await start_test_server()
     async with env:
         client: Client = env.client
         async with Worker(
