@@ -4,7 +4,10 @@ With ``developer 2`` on, the game prints a line each time it turns a spawn zone 
 (``[ins_spawnzone] 'spawnzone_2' enabled for team 2. ...``) and logs ``triggered "obj_captured"``
 when Security takes a point. ``ent_dump`` shows no enabled state for a spawn zone, so those lines
 are the only record of the spawns moving. A capture is done by freezing the bots and moving every
-Security bot into the zone with ``setpos_player <player index> x y z``.
+Security bot into the zone with ``setpos_player <player index> x y z``. A cache is destroyed by
+firing the ``env_explosion`` the VMF writer puts above it. No console or log line from the game is
+known yet for a destroyed cache, so a cache stage counts as done when the spawns move to the next
+stage; a cache in the last stage has no next zone and is never seen done.
 """
 
 from __future__ import annotations
@@ -17,6 +20,7 @@ from typing import Literal
 from srctools import Keyvalues, Vec
 from srctools.vmf import VMF
 
+from mapgen.build.entities import explosion_name
 from mapgen.build.models import ObjectiveCheck, ObjectiveStage
 from mapgen.build.script import INSURGENTS, SECURITY, spawn_zone_name
 from mapgen.model.mapscript import parse_map_script
@@ -120,13 +124,19 @@ def capture_commands(target: tuple[float, float, float], slots: Sequence[int]) -
     return [f"setpos_player {slot} {x} {y} {z}" for slot in slots]
 
 
+def cache_commands(stage: str) -> list[str]:
+    """Set off the explosion above the stage's cache."""
+    return [f"ent_fire {explosion_name(stage)} Explode"]
+
+
 def stage_result(plan: Sequence[StagePlan], index: int, lines: Sequence[str]) -> ObjectiveStage:
     """Stage ``index``'s result from the console lines printed since its objective command was sent."""
     stage = plan[index]
-    done = captured(lines) if stage.kind == "capture" else False
-    if not done or index + 1 >= len(plan):
+    last = index + 1 >= len(plan)
+    moved = None if last else spawns_moved(zone_states(lines), stage.zone, plan[index + 1].zone)
+    done = captured(lines) if stage.kind == "capture" else moved is True
+    if not done or last:
         return ObjectiveStage(stage=stage.stage, objective_done=done)
-    moved = spawns_moved(zone_states(lines), stage.zone, plan[index + 1].zone)
     return ObjectiveStage(stage=stage.stage, objective_done=done, spawns_moved=moved)
 
 

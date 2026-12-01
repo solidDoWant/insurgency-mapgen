@@ -588,10 +588,11 @@ class BuildActivities:
             if stage.kind == "capture" and stage.target is not None:
                 lines = [*con.log_lines, *pt.read_server_log_lines(pt.server_logs(self.paths.server_root, since))]
                 await con.send(obj.capture_commands(stage.target, obj.security_bot_slots(lines)))
+            else:
+                await con.send(obj.cache_commands(stage.stage))
             done = obj.stage_result(plan, index, [])
             until = self.clock() + OBJECTIVE_STAGE_SECONDS
-            # A cache stage has no command yet, so it never completes.
-            while stage.kind == "capture" and self.clock() < until:
+            while self.clock() < until:
                 await con.next_line(max(0.01, min(self.round_timing.poll_seconds, until - self.clock())))
                 done = obj.stage_result(plan, index, con.recorded)
                 if done.objective_done and (done.spawns_moved is True or index + 1 == len(plan)):
