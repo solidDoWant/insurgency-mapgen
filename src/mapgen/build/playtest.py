@@ -8,6 +8,7 @@ round recipe is written there once the console prints ``Setting breakpad``.
 
 from __future__ import annotations
 
+import itertools
 import re
 import shutil
 from collections.abc import Iterable, Sequence
@@ -27,6 +28,12 @@ XVFB_SCREEN = "1024x768x24"
 READY_LINE = "Setting breakpad"
 # The x64 server's console.log, under its name in the build folder.
 NAV_SERVER_LOG = "server-x64.log"
+# What the Linux round server leaves: everything it printed, its -condebug copy, and its logs/*.log lines.
+ROUND_CONSOLE = "console-linux.log"
+ROUND_CONDEBUG = "console.log"
+ROUND_LOGS = "server-logs.log"
+# The x64 server's console.log, renamed inside the clone before the Linux server starts.
+CLONE_X64_CONSOLE = "console-x64.log"
 NAV_COMMANDS = ("sv_cheats 1", "nav_generate")
 # A round counts when it reaches its length, or ends with Round_Win after this long.
 MIN_ROUND_WIN_MINUTES = 5
@@ -102,6 +109,7 @@ def round_server_command(map_name: str) -> list[str]:
         "-game",
         GAME,
         "-console",
+        "-condebug",
         "-norestart",
         "-nohltv",
         "-port",
@@ -254,6 +262,37 @@ def count_bots(lines: Iterable[str]) -> BotCounts:
     return BotCounts(entered=entered, teams=teams)
 
 
+def server_logs(server_root: Path, since: float) -> list[Path]:
+    """The ``logs/*.log`` files the round server wrote after ``since``, in name order."""
+    folder = server_root / GAME / "logs"
+    try:
+        found = sorted(folder.glob("*.log"))
+    except OSError:
+        return []
+    return [p for p in found if p.is_file() and not p.is_symlink() and p.stat().st_mtime >= since]
+
+
+def read_server_log_lines(paths: Iterable[Path]) -> list[str]:
+    """The ``L `` lines of the given log files."""
+    lines: list[str] = []
+    for path in paths:
+        lines += [ln for ln in console_text(path).splitlines() if ln.startswith("L ")]
+    return lines
+
+
+def split_rounds(lines: Sequence[str], rounds: int) -> list[list[str]]:
+    """Split a whole log into ``rounds`` parts at its ``Round_Start`` lines.
+
+    Without enough markers the first part takes every line: the counts of kills stay
+    right in total, and only their split between rounds is lost.
+    """
+    starts = [i for i, ln in enumerate(lines) if '"Round_Start"' in ln]
+    if rounds > 1 and len(starts) >= rounds:
+        cuts = [0, *starts[-rounds + 1 :], len(lines)]
+        return [list(lines[a:b]) for a, b in itertools.pairwise(cuts)]
+    return [list(lines), *([] for _ in range(rounds - 1))]
+
+
 def round_result(round_lines: Sequence[str], all_lines: Sequence[str], minutes: float, end_reason: str) -> RoundResult:
     """Kills and stuck events of one round's log lines; bots from the log up to its end."""
     events = parse_log("\n".join(round_lines), {})
@@ -294,7 +333,17 @@ def patch_version(server_root: Path) -> str | None:
 def artifact_names(map_name: str) -> frozenset[str]:
     """The only names an activity writes into the build folder."""
     return frozenset(
-        {f"{map_name}.bsp", f"{map_name}.nav", f"{map_name}.lin", "compile.log", "server.log", NAV_SERVER_LOG}
+        {
+            f"{map_name}.bsp",
+            f"{map_name}.nav",
+            f"{map_name}.lin",
+            "compile.log",
+            "server.log",
+            NAV_SERVER_LOG,
+            ROUND_CONSOLE,
+            ROUND_CONDEBUG,
+            ROUND_LOGS,
+        }
     )
 
 

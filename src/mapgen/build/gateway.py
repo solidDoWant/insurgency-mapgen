@@ -39,7 +39,13 @@ from temporalio.service import RPCError, RPCStatusCode
 from ulid import ULID
 
 from mapgen.build.models import ARTIFACTS_ROOT, TASK_QUEUE, BuildInput, BuildKind, BuildSummary
-from mapgen.build.playtest import NAV_SERVER_LOG, check_stock_map_name
+from mapgen.build.playtest import (
+    NAV_SERVER_LOG,
+    ROUND_CONDEBUG,
+    ROUND_CONSOLE,
+    ROUND_LOGS,
+    check_stock_map_name,
+)
 from mapgen.build.summary import summary_json
 
 GATEWAY_SCHEMA_VERSION = 1
@@ -53,9 +59,10 @@ MAP_NAME = re.compile(r"[a-z0-9_]{1,64}")
 OPTIONS_FILE = "options.json"
 # The fixed names of what a build produces; everything else in the folder is never served.
 ARTIFACT_SUFFIXES = (".bsp", ".nav", ".lin")
-ARTIFACT_NAMES = ("compile.log", "server.log", NAV_SERVER_LOG, "summary.json")
+ROUND_LOG_NAMES = ("server.log", ROUND_CONSOLE, ROUND_CONDEBUG, ROUND_LOGS)
+ARTIFACT_NAMES = ("compile.log", *ROUND_LOG_NAMES, NAV_SERVER_LOG, "summary.json")
 # A baseline plays a stock map: only its log and summary are ours to serve, never the map or its nav.
-BASELINE_ARTIFACT_NAMES = ("server.log", "summary.json")
+BASELINE_ARTIFACT_NAMES = (*ROUND_LOG_NAMES, "summary.json")
 REQUEST_FILE = "request.json"
 
 _CLIENT: web.AppKey[Client] = web.AppKey("client", Client)

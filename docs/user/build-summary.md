@@ -2,7 +2,7 @@
 
 Every build of the build service ends with a file named `summary.json` in the build's folder, `/artifacts/<build id>/`. The build id is the Temporal workflow id, `build-<ULID>`. The file exists for every build, also when the build failed. A failed build keeps the logs it produced before it stopped.
 
-A baseline also ends with `summary.json`. A baseline plays a stock map with its shipped nav, and has no compile step and no `nav_generate` step. Its folder holds only `server.log` and `summary.json`.
+A baseline also ends with `summary.json`. A baseline plays a stock map with its shipped nav, and has no compile step and no `nav_generate` step. Its folder holds only the Linux server files below and `summary.json`.
 
 The build runs two steps. The `compile` step makes the BSP (the compiled map). The `playtest` step starts a fresh game server, runs `nav_generate` and then plays the requested rounds with bots.
 
@@ -13,7 +13,10 @@ A build folder can hold these files:
 - `<map>.bsp`, `<map>.nav` and `<map>.lin`: the compiled map, its nav mesh and the leak line of a failed compile.
 - `compile.log`: the output of the compile tools.
 - `server-x64.log`: the console of the x64 server that runs `nav_generate`. The build keeps it also when the map does not load.
-- `server.log`: the log of the bot rounds on the Linux server.
+- `server.log`: the log lines (the ones that start with `L `) of the bot rounds on the Linux server.
+- `console-linux.log`: every line that the Linux server printed.
+- `console.log`: the same console, as the server wrote it with `-condebug`.
+- `server-logs.log`: the lines from the server's own `logs` folder. The build reads bots from this file when the console shows no log lines. If both are empty, the build fails with an infrastructure error and not with `bot_round_failed`.
 - `summary.json`: this summary.
 
 ## Fields
