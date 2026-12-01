@@ -14,6 +14,7 @@ from srctools import Vec
 from srctools.vmf import VMF, Side, Solid, UVAxis
 
 from mapgen.build.layout import HULL_ID, HULL_KIND, SKY_KIND, Layout, Point, Wedge, make_layout
+from mapgen.build.script import build_script
 from mapgen.spec.model import Spec
 
 FLOOR_TEXTURE = "dev/dev_measuregeneric01"
@@ -31,6 +32,7 @@ class BuiltMap:
     name: str
     vmf: str
     ids: str
+    script: str
 
 
 def _sub(a: tuple[float, ...], b: tuple[float, ...]) -> tuple[float, float, float]:
@@ -194,4 +196,6 @@ def build_map(spec: Spec) -> BuiltMap:
     text = vmf.export(inc_version=False)
     assert text is not None
     text = _add_visgroups(text, {ident: groups[spec_id] for ident, spec_id in solids})
-    return BuiltMap(f"mg_{spec.map.name}_coop", text, json.dumps(document, indent=2, sort_keys=True) + "\n")
+    return BuiltMap(
+        f"mg_{spec.map.name}_coop", text, json.dumps(document, indent=2, sort_keys=True) + "\n", build_script(spec)
+    )

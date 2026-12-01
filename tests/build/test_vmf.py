@@ -259,7 +259,11 @@ def test_every_area_is_sealed_inside_the_hull() -> None:
 def test_build_command_writes_the_vmf_and_the_id_map_and_refuses_a_bad_spec(tmp_path: Path) -> None:
     out = tmp_path / "out"
     assert main(["build", str(FIRST), "--out", str(out)]) == 0
-    assert sorted(path.name for path in out.iterdir()) == ["mg_first_coop.ids.json", "mg_first_coop.vmf"]
+    assert sorted(path.name for path in out.iterdir()) == [
+        "mg_first_coop.ids.json",
+        "mg_first_coop.txt",
+        "mg_first_coop.vmf",
+    ]
     bad = tmp_path / "bad.yaml"
     bad.write_text(FIRST.read_text(encoding="utf-8").replace("sky_height: 512", "sky_height: 500"), encoding="utf-8")
     assert main(["build", str(bad), "--out", str(tmp_path / "none")]) == 1

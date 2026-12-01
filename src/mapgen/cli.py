@@ -96,7 +96,7 @@ def _build(arguments: argparse.Namespace) -> int:
         return 1
     built = build_map(spec)
     arguments.out.mkdir(parents=True, exist_ok=True)
-    for suffix, content in ((".vmf", built.vmf), (".ids.json", built.ids)):
+    for suffix, content in ((".vmf", built.vmf), (".txt", built.script), (".ids.json", built.ids)):
         path = arguments.out / f"{built.name}{suffix}"
         path.write_text(content, encoding="utf-8", newline="\n")
         print(f"wrote {path}")
