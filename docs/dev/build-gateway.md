@@ -33,6 +33,19 @@ If the archive is good, the gateway makes the build id `build-<ULID>`. A ULID is
 {"build_id": "build-01M8QH25AYPCQ46S894VSE64K7", "schema_version": 1, "state": "queued"}
 ```
 
+## Start a baseline
+
+A baseline plays a stock map with the nav file that ships with the game. Scenario checks compare the stuck rate of our maps with it. A baseline has no compile step and no `nav_generate` step.
+
+`POST /baselines` takes a JSON object as the request body. It uses the same token and the same 50 MB limit as `POST /builds`. The object holds these keys:
+
+- `map`: the name of a stock map in the server copy, for example `ministry_coop`. It uses lowercase letters, digits and `_` only, and it cannot start with `mg_`. This key is required.
+- `rounds`, `round_minutes` and `bots_per_team`: the same values and limits as in `options.json`.
+
+The gateway refuses any other body with 400 and stores nothing. If the body is good, the gateway makes a build id, writes `request.json` with `"kind": "baseline"` to the build's folder and starts the `Baseline` workflow. It returns 202 with the same JSON as `POST /builds`. You read the baseline with `GET /builds/<build id>`.
+
+The gateway cannot see the server copy. The worker makes sure that `<map>.bsp` and `<map>.nav` are regular files in the maps folder of the server copy. If they are not, the baseline fails with `unknown_map`.
+
 ## Read a build
 
 `GET /builds/<build id>` returns the state of the build as JSON:
@@ -50,7 +63,7 @@ When Temporal no longer knows a build, the gateway reads the build's `summary.js
 
 ## Download a file
 
-`GET /builds/<build id>/<file>` returns one file. The gateway serves only these names, and only as regular files directly in the build's folder: `<map>.bsp`, `<map>.nav`, `<map>.lin`, `compile.log`, `server.log` and `summary.json`. Any other name, a link or a path gets 404.
+`GET /builds/<build id>/<file>` returns one file. The gateway serves only these names, and only as regular files directly in the build's folder: `<map>.bsp`, `<map>.nav`, `<map>.lin`, `compile.log`, `server.log` and `summary.json`. For a baseline, it serves only `server.log` and `summary.json`, because the map and its nav are game files. Any other name, a link or a path gets 404.
 
 ## Retention
 

@@ -1,6 +1,6 @@
 # Build worker
 
-The build worker runs the `BuildMap` Temporal workflow and its activities. The code is in `src/mapgen/build/`. Start it with `python -m mapgen.build.worker worker`. The argument `gateway` starts the HTTP gateway instead (see [build-gateway.md](build-gateway.md)). Both read the `TEMPORAL_*` variables that the chart sets. A `TEMPORAL_API_KEY` that starts with `file://` names a file, and the process reads the key from it again every minute.
+The build worker runs the `BuildMap` and `Baseline` Temporal workflows and their activities. `Baseline` runs only `baseline` and `write_summary`. The code is in `src/mapgen/build/`. Start it with `python -m mapgen.build.worker worker`. The argument `gateway` starts the HTTP gateway instead (see [build-gateway.md](build-gateway.md)). Both read the `TEMPORAL_*` variables that the chart sets. A `TEMPORAL_API_KEY` that starts with `file://` names a file, and the process reads the key from it again every minute.
 
 The worker runs one activity at a time. On SIGTERM, it stops polling and finishes the activity that runs. It answers on port 8081 when it is connected.
 
@@ -10,7 +10,8 @@ The activities are in `activities.py`. Only files in `/artifacts/<build id>/` pa
 
 - `compile` runs `compile-map` on `<map>.vmf` in the build folder. It writes `<map>.bsp`, `compile.log` and, on a leak, `<map>.lin`. `compile_log.py` reads the result.
 - `playtest` cleans this map's files from the server clone (`/game/server`) and copies the BSP in. It starts Xvfb and the x64 server under Wine, and sends `sv_cheats 1` and `nav_generate` over RCON. It renames the saved nav to `<map>.nav`. Then it starts `srcds_linux` and sends the round recipe once, after the console prints `Setting breakpad`. It writes the `L` log lines to `server.log`.
-- `write_summary` writes `summary.json`.
+- `baseline` plays a stock map with its shipped nav. It makes sure that `<map>.bsp` and `<map>.nav` are regular files in the maps folder of the clone, and otherwise fails with `unknown_map`. It does not change the clone. It plays the rounds as `playtest` does and writes only `server.log` to the build folder.
+- `write_summary` writes `summary.json`. The workflow adds the `stuck_rate` of each round before it writes the summary.
 
 A map result raises a non-retryable `ApplicationError`. Its type is the status and its first detail is the result. The workflow turns it back into the result. Any other error retries, at most three attempts in total.
 

@@ -1,4 +1,7 @@
-"""The BuildMap workflow: compile, then playtest, and always a summary.json.
+"""The BuildMap and Baseline workflows, each ending in a summary.json.
+
+BuildMap compiles our map, then playtests it. Baseline plays a stock map from
+the server clone with its shipped nav, for the stuck-rate baseline.
 
 Workflow code is deterministic: files, processes and the clock are touched
 only in activities. Activities are declared by name so the workflow does not
@@ -8,6 +11,8 @@ import the worker's code.
 from __future__ import annotations
 
 import contextlib
+from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from datetime import timedelta
 
 from temporalio import workflow
@@ -17,6 +22,7 @@ from temporalio.exceptions import ActivityError, ApplicationError
 
 from mapgen.build.models import (
     BuildInput,
+    BuildKind,
     BuildSummary,
     CompileInput,
     CompileResult,
@@ -24,6 +30,7 @@ from mapgen.build.models import (
     PlaytestInput,
     PlaytestResult,
     SummaryInput,
+    stuck_rate,
 )
 
 COMPILE_MINUTES = 60
@@ -36,36 +43,43 @@ MAP_LOAD_TRIES = 2
 # Map results raise non-retryable errors, so only infrastructure failures retry.
 RETRY = RetryPolicy(maximum_attempts=MAX_ATTEMPTS)
 COMPILE_RESULTS = frozenset({"compile_error", "leak"})
-PLAYTEST_RESULTS = frozenset({"nav_failed", "map_load_crashed", "bot_round_failed"})
+PLAYTEST_RESULTS = frozenset({"unknown_map", "nav_failed", "map_load_crashed", "bot_round_failed"})
 
 
 def playtest_timeout(rounds: int, round_minutes: int) -> timedelta:
     return timedelta(minutes=rounds * round_minutes + PLAYTEST_EXTRA_MINUTES)
 
 
+async def _run_with_summary(
+    build: BuildInput, kind: BuildKind, steps: Callable[[BuildSummary], Awaitable[None]]
+) -> BuildSummary:
+    summary = BuildSummary(
+        build_id=build.build_id,
+        map_name=build.map_name,
+        state="running",
+        kind=kind,
+        rounds_requested=build.rounds,
+    )
+    try:
+        await steps(summary)
+    except ActivityError as exc:
+        _fail(summary, "infrastructure", [str(exc.cause or exc)])
+    # If this fails too, the result stays in the return value for the gateway.
+    with contextlib.suppress(ActivityError):
+        await workflow.execute_activity(
+            "write_summary",
+            SummaryInput(summary=summary),
+            start_to_close_timeout=timedelta(minutes=5),
+            retry_policy=RETRY,
+        )
+    return summary
+
+
 @workflow.defn(name="BuildMap")
 class BuildMap:
     @workflow.run
     async def run(self, build: BuildInput) -> BuildSummary:
-        summary = BuildSummary(
-            build_id=build.build_id,
-            map_name=build.map_name,
-            state="running",
-            rounds_requested=build.rounds,
-        )
-        try:
-            await self._build(build, summary)
-        except ActivityError as exc:
-            _fail(summary, "infrastructure", [str(exc.cause or exc)])
-        # If this fails too, the result stays in the return value for the gateway.
-        with contextlib.suppress(ActivityError):
-            await workflow.execute_activity(
-                "write_summary",
-                SummaryInput(summary=summary),
-                start_to_close_timeout=timedelta(minutes=5),
-                retry_policy=RETRY,
-            )
-        return summary
+        return await _run_with_summary(build, "build", lambda summary: self._build(build, summary))
 
     async def _build(self, build: BuildInput, summary: BuildSummary) -> None:
         try:
@@ -84,40 +98,53 @@ class BuildMap:
         if compiled.status != "ok":
             _fail(summary, compiled.status, compiled.errors)
             return
+        await _play("playtest", build, summary)
 
-        request = PlaytestInput(
-            build_id=build.build_id,
-            map_name=build.map_name,
-            rounds=build.rounds,
-            round_minutes=build.round_minutes,
-            bots_per_team=build.bots_per_team,
-        )
-        played: PlaytestResult | None = None
-        for _ in range(MAP_LOAD_TRIES):
-            try:
-                played = await workflow.execute_activity(
-                    "playtest",
-                    request,
-                    result_type=PlaytestResult,
-                    start_to_close_timeout=playtest_timeout(build.rounds, build.round_minutes),
-                    heartbeat_timeout=HEARTBEAT,
-                    retry_policy=RETRY,
-                )
-            except ActivityError as exc:
-                played = _map_result(exc, PlaytestResult, PLAYTEST_RESULTS)
-            if played.status != "map_load_crashed":
-                break
-        assert played is not None
-        summary.nav_area_count = played.nav_area_count
-        summary.rounds = played.rounds
-        summary.patch_version = played.patch_version
-        summary.files += played.files
-        if played.status == "ok":
-            summary.state = "succeeded"
-        elif played.status == "map_load_crashed":
-            _fail(summary, "map_load_failed", played.errors)
-        else:
-            _fail(summary, played.status, played.errors)
+
+@workflow.defn(name="Baseline")
+class Baseline:
+    """A stock map with its shipped nav: no compile, no nav generation, only the rounds."""
+
+    @workflow.run
+    async def run(self, build: BuildInput) -> BuildSummary:
+        return await _run_with_summary(build, "baseline", lambda summary: _play("baseline", build, summary))
+
+
+async def _play(activity: str, build: BuildInput, summary: BuildSummary) -> None:
+    """Run a round-playing activity, retrying a map-load crash once, and record its result."""
+    request = PlaytestInput(
+        build_id=build.build_id,
+        map_name=build.map_name,
+        rounds=build.rounds,
+        round_minutes=build.round_minutes,
+        bots_per_team=build.bots_per_team,
+    )
+    played: PlaytestResult | None = None
+    for _ in range(MAP_LOAD_TRIES):
+        try:
+            played = await workflow.execute_activity(
+                activity,
+                request,
+                result_type=PlaytestResult,
+                start_to_close_timeout=playtest_timeout(build.rounds, build.round_minutes),
+                heartbeat_timeout=HEARTBEAT,
+                retry_policy=RETRY,
+            )
+        except ActivityError as exc:
+            played = _map_result(exc, PlaytestResult, PLAYTEST_RESULTS)
+        if played.status != "map_load_crashed":
+            break
+    assert played is not None
+    summary.nav_area_count = played.nav_area_count
+    summary.rounds = [replace(r, stuck_rate=stuck_rate(r)) for r in played.rounds]
+    summary.patch_version = played.patch_version
+    summary.files += played.files
+    if played.status == "ok":
+        summary.state = "succeeded"
+    elif played.status == "map_load_crashed":
+        _fail(summary, "map_load_failed", played.errors)
+    else:
+        _fail(summary, played.status, played.errors)
 
 
 def _map_result[T](exc: ActivityError, result_type: type[T], kinds: frozenset[str]) -> T:

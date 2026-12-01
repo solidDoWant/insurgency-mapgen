@@ -6,6 +6,8 @@ volume, starts ``BuildMap`` and serves what the build produced.
 
 - ``POST /builds``: a tar (gzip allowed) of ``<map>.vmf``, ``<map>.txt`` and
   ``options.json``; returns the new build id.
+- ``POST /baselines``: JSON ``{map, rounds, round_minutes, bots_per_team}``;
+  plays a stock map with its shipped nav and returns the new build id.
 - ``GET /builds/<id>``: the build's state and summary.
 - ``GET /builds/<id>/<file>``: one artifact.
 - ``GET /healthz``: 200 when Temporal answers; the only call without a token.
@@ -36,7 +38,8 @@ from temporalio.client import Client, WorkflowExecutionStatus
 from temporalio.service import RPCError, RPCStatusCode
 from ulid import ULID
 
-from mapgen.build.models import ARTIFACTS_ROOT, TASK_QUEUE, BuildInput, BuildSummary
+from mapgen.build.models import ARTIFACTS_ROOT, TASK_QUEUE, BuildInput, BuildKind, BuildSummary
+from mapgen.build.playtest import check_stock_map_name
 from mapgen.build.summary import summary_json
 
 GATEWAY_SCHEMA_VERSION = 1
@@ -51,6 +54,8 @@ OPTIONS_FILE = "options.json"
 # The fixed names of what a build produces; everything else in the folder is never served.
 ARTIFACT_SUFFIXES = (".bsp", ".nav", ".lin")
 ARTIFACT_NAMES = ("compile.log", "server.log", "summary.json")
+# A baseline plays a stock map: only its log and summary are ours to serve, never the map or its nav.
+BASELINE_ARTIFACT_NAMES = ("server.log", "summary.json")
 REQUEST_FILE = "request.json"
 
 _CLIENT: web.AppKey[Client] = web.AppKey("client", Client)
@@ -70,6 +75,23 @@ class BuildOptions(pydantic.BaseModel):
     bots_per_team: int = pydantic.Field(default=6, ge=1, le=16)
 
 
+class BaselineRequest(pydantic.BaseModel):
+    """The JSON body of ``POST /baselines``, with the limits of a build's options."""
+
+    model_config = pydantic.ConfigDict(extra="forbid", strict=True)
+
+    map: str
+    rounds: int = pydantic.Field(default=1, ge=1, le=3)
+    round_minutes: int = pydantic.Field(default=15, ge=5, le=30)
+    bots_per_team: int = pydantic.Field(default=6, ge=1, le=16)
+
+    @pydantic.field_validator("map")
+    @classmethod
+    def _stock_map_name(cls, value: str) -> str:
+        check_stock_map_name(value)
+        return value
+
+
 class UploadError(ValueError):
     """The upload is not a valid build request."""
 
@@ -83,8 +105,20 @@ def build_created(build_id: str) -> datetime:
     return ULID.from_str(build_id.removeprefix("build-")).datetime
 
 
-def artifact_names(map_name: str) -> list[str]:
+def artifact_names(map_name: str, kind: BuildKind = "build") -> list[str]:
+    if kind == "baseline":
+        return sorted(BASELINE_ARTIFACT_NAMES)
     return sorted([*(map_name + s for s in ARTIFACT_SUFFIXES), *ARTIFACT_NAMES])
+
+
+def read_baseline_request(data: bytes) -> BaselineRequest:
+    """The body of a baseline request; raises ``UploadError``."""
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise UploadError(f"request is larger than {MAX_UPLOAD_BYTES} bytes")
+    try:
+        return BaselineRequest.model_validate_json(data)
+    except pydantic.ValidationError as exc:
+        raise UploadError(f"baseline request: {exc.errors(include_url=False)}") from exc
 
 
 def read_upload(data: bytes) -> tuple[BuildOptions, dict[str, bytes]]:
@@ -161,17 +195,21 @@ def _build_folder(request: web.Request) -> tuple[str, Path]:
     return build_id, request.app[_ROOT] / build_id
 
 
-def _map_name(folder: Path) -> str | None:
+def _stored_request(folder: Path) -> tuple[str, BuildKind] | None:
+    """The map name and kind from the build's ``request.json``; ``None`` when unreadable."""
     try:
         stored = json.loads((folder / REQUEST_FILE).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    name = stored.get("map_name") if isinstance(stored, dict) else None
-    return name if isinstance(name, str) and MAP_NAME.fullmatch(name) else None
+    if not isinstance(stored, dict):
+        return None
+    name = stored.get("map_name")
+    kind: BuildKind = "baseline" if stored.get("kind") == "baseline" else "build"
+    return (name, kind) if isinstance(name, str) and MAP_NAME.fullmatch(name) else None
 
 
-def _present_artifacts(folder: Path, map_name: str) -> list[str]:
-    return [n for n in artifact_names(map_name) if (folder / n).is_file() and not (folder / n).is_symlink()]
+def _present_artifacts(folder: Path, map_name: str, kind: BuildKind) -> list[str]:
+    return [n for n in artifact_names(map_name, kind) if (folder / n).is_file() and not (folder / n).is_symlink()]
 
 
 def _summary_on_disk(folder: Path) -> dict[str, Any] | None:
@@ -220,14 +258,46 @@ async def _post_build(request: web.Request) -> web.Response:
     folder.mkdir(parents=True)
     for name, content in sorted(files.items()):
         (folder / name).write_bytes(content)
-    (folder / REQUEST_FILE).write_text(json.dumps(options.model_dump(), indent=2, sort_keys=True) + "\n")
-    await request.app[_CLIENT].start_workflow(
-        "BuildMap",
-        BuildInput(build_id=build_id, **options.model_dump()),
-        id=build_id,
-        task_queue=TASK_QUEUE,
+    return await _start(request, "BuildMap", folder, BuildInput(build_id=build_id, **options.model_dump()))
+
+
+async def _post_baseline(request: web.Request) -> web.Response:
+    try:
+        data = await request.read()
+    except web.HTTPRequestEntityTooLarge:
+        return _error(413, f"request is larger than {MAX_UPLOAD_BYTES} bytes")
+    try:
+        baseline = read_baseline_request(data)
+    except UploadError as exc:
+        return _error(400, str(exc))
+    build_id = new_build_id()
+    folder = request.app[_ROOT] / build_id
+    folder.mkdir(parents=True)
+    build = BuildInput(
+        build_id=build_id,
+        map_name=baseline.map,
+        rounds=baseline.rounds,
+        round_minutes=baseline.round_minutes,
+        bots_per_team=baseline.bots_per_team,
     )
-    return _json({"build_id": build_id, "state": "queued"}, 202)
+    return await _start(request, "Baseline", folder, build, kind="baseline")
+
+
+async def _start(
+    request: web.Request, workflow: str, folder: Path, build: BuildInput, kind: BuildKind = "build"
+) -> web.Response:
+    """Record the request in the build folder, start the workflow and answer 202."""
+    stored = {
+        "map_name": build.map_name,
+        "rounds": build.rounds,
+        "round_minutes": build.round_minutes,
+        "bots_per_team": build.bots_per_team,
+    }
+    if kind != "build":
+        stored["kind"] = kind
+    (folder / REQUEST_FILE).write_text(json.dumps(stored, indent=2, sort_keys=True) + "\n")
+    await request.app[_CLIENT].start_workflow(workflow, build, id=build.build_id, task_queue=TASK_QUEUE)
+    return _json({"build_id": build.build_id, "state": "queued"}, 202)
 
 
 async def _workflow_state(client: Client, build_id: str) -> tuple[str, dict[str, Any] | None] | None:
@@ -264,8 +334,8 @@ async def _get_build(request: web.Request) -> web.Response:
         if state == "failed" and summary is None:
             # The workflow itself ended badly; show what the build wrote, if anything.
             summary = on_disk
-    map_name = _map_name(folder)
-    files = _present_artifacts(folder, map_name) if map_name else []
+    stored = _stored_request(folder)
+    files = _present_artifacts(folder, *stored) if stored else []
     failure = summary.get("failure") if summary else None
     if state == "failed" and failure is None:
         failure = "infrastructure"
@@ -275,8 +345,8 @@ async def _get_build(request: web.Request) -> web.Response:
 async def _get_artifact(request: web.Request) -> web.StreamResponse:
     _, folder = _build_folder(request)
     name = request.match_info["name"]
-    map_name = _map_name(folder)
-    if map_name is None or name not in artifact_names(map_name):
+    stored = _stored_request(folder)
+    if stored is None or name not in artifact_names(*stored):
         return _error(404, "no such artifact")
     path = folder / name
     if path.is_symlink() or not path.is_file():
@@ -308,6 +378,7 @@ def create_app(client: Client, token: str, artifacts_root: Path = Path(ARTIFACTS
     app.cleanup_ctx.append(_prune_forever)
     app.router.add_get("/healthz", _healthz)
     app.router.add_post("/builds", _post_build)
+    app.router.add_post("/baselines", _post_baseline)
     app.router.add_get("/builds/{build_id}", _get_build)
     app.router.add_get("/builds/{build_id}/{name}", _get_artifact)
     return app

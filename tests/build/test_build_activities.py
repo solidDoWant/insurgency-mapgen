@@ -389,3 +389,68 @@ def test_write_summary_writes_into_the_build_folder_only(tmp_path: Path) -> None
     with pytest.raises(ApplicationError):
         run(acts.write_summary, SummaryInput(summary=escaping))
     assert not (tmp_path / "escape").exists()
+
+
+# --- the baseline on a stock map --------------------------------------------
+
+STOCK = "ministry_coop"
+
+
+def stock_setup(
+    tmp_path: Path, files: tuple[str, ...] = (f"{STOCK}.bsp", f"{STOCK}.nav")
+) -> tuple[BuildActivities, Path]:
+    acts, folder = server_setup(tmp_path, {"round": [*bot_lines(6, 6), STUCK]})
+    maps = pt.maps_dir(tmp_path / "server")
+    maps.mkdir(parents=True)
+    for name in files:
+        (maps / name).write_bytes(b"made-by-this-test")
+    return acts, folder
+
+
+def stock_request(map_name: str = STOCK) -> PlaytestInput:
+    return PlaytestInput(build_id=BUILD, map_name=map_name, rounds=1, round_minutes=5, bots_per_team=6)
+
+
+def test_baseline_plays_the_stock_map_and_writes_only_the_server_log(tmp_path: Path) -> None:
+    acts, folder = stock_setup(tmp_path)
+    maps = pt.maps_dir(tmp_path / "server")
+    result: PlaytestResult = run(acts.baseline, stock_request())
+    assert result.status == "ok"
+    assert [r.stuck_events for r in result.rounds] == [1]
+    assert result.files == ["server.log"]
+    assert sorted(p.name for p in folder.iterdir()) == ["server.log"]
+    assert sorted(p.name for p in maps.iterdir()) == [f"{STOCK}.bsp", f"{STOCK}.nav"]
+    assert (tmp_path / "server" / "stdin.txt").read_text().splitlines() == [*RECIPE, "log off", "quit"]
+
+
+@pytest.mark.parametrize("files", [(f"{STOCK}.bsp",), (f"{STOCK}.nav",), ()])
+def test_baseline_of_a_map_missing_from_the_clone_is_a_non_retryable_unknown_map(
+    tmp_path: Path, files: tuple[str, ...]
+) -> None:
+    acts, folder = stock_setup(tmp_path, files)
+    with pytest.raises(ApplicationError) as caught:
+        run(acts.baseline, stock_request())
+    assert caught.value.non_retryable
+    assert caught.value.type == "unknown_map"
+    assert not (tmp_path / "server" / "stdin.txt").exists()
+    assert list(folder.iterdir()) == []
+
+
+def test_baseline_refuses_a_linked_stock_map(tmp_path: Path) -> None:
+    acts, _ = stock_setup(tmp_path, (f"{STOCK}.nav",))
+    outside = tmp_path / "elsewhere.bsp"
+    outside.write_bytes(b"made-by-this-test")
+    (pt.maps_dir(tmp_path / "server") / f"{STOCK}.bsp").symlink_to(outside)
+    with pytest.raises(ApplicationError) as caught:
+        run(acts.baseline, stock_request())
+    assert caught.value.type == "unknown_map"
+
+
+@pytest.mark.parametrize("name", ["../ministry_coop", "mg_first_coop", "Ministry_coop", ""])
+def test_baseline_refuses_a_name_that_is_not_a_stock_map(tmp_path: Path, name: str) -> None:
+    # A generated map left in the clone by an earlier build is still not a stock map.
+    acts, _ = stock_setup(tmp_path, (f"{STOCK}.bsp", f"{STOCK}.nav", "mg_first_coop.bsp", "mg_first_coop.nav"))
+    with pytest.raises(ApplicationError) as caught:
+        run(acts.baseline, stock_request(name))
+    assert caught.value.non_retryable
+    assert not (tmp_path / "server" / "stdin.txt").exists()

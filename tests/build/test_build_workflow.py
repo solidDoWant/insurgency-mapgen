@@ -36,7 +36,7 @@ from mapgen.build.models import (
     SummaryInput,
 )
 from mapgen.build.summary import summary_json, write_summary
-from mapgen.build.workflow import BuildMap, playtest_timeout
+from mapgen.build.workflow import Baseline, BuildMap, playtest_timeout
 
 OK_ROUND = RoundResult(minutes=15.0, end_reason="round_win", kills=40, stuck_events=3, bots=12)
 
@@ -46,13 +46,18 @@ class Fakes:
         self,
         compile_results: list[CompileResult | Exception] | None = None,
         playtest_results: list[PlaytestResult | Exception] | None = None,
+        baseline_results: list[PlaytestResult | Exception] | None = None,
     ) -> None:
         self.compile_results = compile_results or [CompileResult(status="ok", files=["a.bsp"])]
         self.playtest_results = playtest_results or [
             PlaytestResult(status="ok", nav_area_count=50, rounds=[OK_ROUND], files=["a.nav"])
         ]
+        self.baseline_results = baseline_results or [
+            PlaytestResult(status="ok", rounds=[OK_ROUND, OK_ROUND], files=["server.log"])
+        ]
         self.compile_calls = 0
         self.playtest_calls = 0
+        self.baseline_calls = 0
         self.summaries: list[BuildSummary] = []
 
     @staticmethod
@@ -75,18 +80,26 @@ class Fakes:
             result: PlaytestResult = self._next(self.playtest_results, self.playtest_calls)
             return result
 
+        @activity.defn(name="baseline")
+        async def baseline(_: PlaytestInput) -> PlaytestResult:
+            self.baseline_calls += 1
+            result: PlaytestResult = self._next(self.baseline_results, self.baseline_calls)
+            return result
+
         @activity.defn(name="write_summary")
         async def write(arg: SummaryInput) -> None:
             self.summaries.append(arg.summary)
 
-        return [compile_, playtest, write]
+        return [compile_, playtest, baseline, write]
 
 
 def infra_error() -> ApplicationError:
     return ApplicationError("pod lost")
 
 
-async def run_build(fakes: Fakes, rounds: int = 1, round_minutes: int = 15) -> tuple[BuildSummary, list[Any]]:
+async def run_build(
+    fakes: Fakes, rounds: int = 1, round_minutes: int = 15, map_name: str = "mg_first_coop", workflow: str = "BuildMap"
+) -> tuple[BuildSummary, list[Any]]:
     server = os.environ.get("MAPGEN_TEMPORAL_TEST_SERVER")
     if not server:
         # Without the pinned binary the SDK would download one at test time.
@@ -97,27 +110,28 @@ async def run_build(fakes: Fakes, rounds: int = 1, round_minutes: int = 15) -> t
         async with Worker(
             client,
             task_queue=TASK_QUEUE,
-            workflows=[BuildMap],
+            workflows=[BuildMap, Baseline],
             activities=fakes.activities(),
         ):
             build_id = f"build-{uuid.uuid4().hex[:26].upper()}"
             handle = await client.start_workflow(
-                BuildMap.run,
+                workflow,
                 BuildInput(
                     build_id=build_id,
-                    map_name="mg_first_coop",
+                    map_name=map_name,
                     rounds=rounds,
                     round_minutes=round_minutes,
                 ),
                 id=build_id,
                 task_queue=TASK_QUEUE,
+                result_type=BuildSummary,
             )
             summary = await handle.result()
             history = await handle.fetch_history()
             return summary, list(history.events)
 
 
-def run(fakes: Fakes, **kw: int) -> tuple[BuildSummary, list[Any]]:
+def run(fakes: Fakes, **kw: Any) -> tuple[BuildSummary, list[Any]]:
     return asyncio.run(run_build(fakes, **kw))
 
 
@@ -279,4 +293,67 @@ def test_build_runs_the_compile_and_playtest_activities_then_writes_the_summary(
     ]
     assert names == ["compile", "playtest", "write_summary"]
     registered = sorted(activity._Definition.must_from_callable(a).name or "" for a in BuildActivities().activities())
-    assert registered == ["compile", "playtest", "write_summary"]
+    assert registered == ["baseline", "compile", "playtest", "write_summary"]
+
+
+def scheduled_names(events: list[Any]) -> list[str]:
+    return [
+        e.activity_task_scheduled_event_attributes.activity_type.name
+        for e in events
+        if e.event_type == EventType.EVENT_TYPE_ACTIVITY_TASK_SCHEDULED
+    ]
+
+
+def run_baseline(fakes: Fakes, **kw: Any) -> tuple[BuildSummary, list[Any]]:
+    return run(fakes, map_name="ministry_coop", workflow="Baseline", **kw)
+
+
+def test_baseline_plays_the_stock_map_without_compile_or_nav_generation() -> None:
+    fakes = Fakes()
+    summary, events = run_baseline(fakes, rounds=2, round_minutes=15)
+    assert scheduled_names(events) == ["baseline", "write_summary"]
+    assert (fakes.compile_calls, fakes.playtest_calls, fakes.baseline_calls) == (0, 0, 1)
+    assert summary.kind == "baseline"
+    assert summary.map_name == "ministry_coop"
+    assert summary.state == "succeeded"
+    assert summary.rounds_requested == 2
+    assert len(summary.rounds) == 2
+    assert summary.files == ["server.log"]
+    assert fakes.summaries == [summary]
+    play = scheduled(events, "baseline")
+    assert play.start_to_close_timeout.ToTimedelta() == timedelta(minutes=2 * 15 + 30)
+    assert play.retry_policy.maximum_attempts == 3
+
+
+def test_build_summary_says_it_is_a_build() -> None:
+    summary, _ = run(Fakes())
+    assert summary.kind == "build"
+
+
+def test_every_round_reports_stuck_events_per_bot_minute() -> None:
+    rounds = [
+        RoundResult(minutes=15.0, end_reason="time", kills=40, stuck_events=3, bots=12),
+        RoundResult(minutes=7.5, end_reason="round_win", kills=10, stuck_events=9, bots=6),
+        RoundResult(minutes=4.0, end_reason="time", kills=0, stuck_events=0, bots=0),
+    ]
+    played = PlaytestResult(status="ok", rounds=rounds, files=["server.log"])
+    summary, _ = run_baseline(Fakes(baseline_results=[played]))
+    assert [r.stuck_rate for r in summary.rounds] == [pytest.approx(3 / 180, abs=1e-6), pytest.approx(9 / 45), None]
+    build, _ = run(Fakes(playtest_results=[played]))
+    assert [r.stuck_rate for r in build.rounds] == [pytest.approx(3 / 180, abs=1e-6), pytest.approx(9 / 45), None]
+
+
+def test_stock_map_missing_from_the_clone_is_a_failed_baseline_without_retries() -> None:
+    missing = PlaytestResult(status="unknown_map", errors=["no such stock map"])
+    fakes = Fakes(baseline_results=[map_result_error(missing)])
+    summary, _ = run_baseline(fakes)
+    assert fakes.baseline_calls == 1
+    assert (summary.state, summary.failure, summary.errors) == ("failed", "unknown_map", ["no such stock map"])
+    assert fakes.summaries == [summary]
+
+
+def test_baseline_map_load_crash_retries_once_then_is_the_result() -> None:
+    fakes = Fakes(baseline_results=[PlaytestResult(status="map_load_crashed", errors=["crash"])])
+    summary, _ = run_baseline(fakes)
+    assert fakes.baseline_calls == 2
+    assert summary.failure == "map_load_failed"

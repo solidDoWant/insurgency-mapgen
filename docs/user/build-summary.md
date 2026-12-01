@@ -2,6 +2,8 @@
 
 Every build of the build service ends with a file named `summary.json` in the build's folder, `/artifacts/<build id>/`. The build id is the Temporal workflow id, `build-<ULID>`. The file exists for every build, also when the build failed. A failed build keeps the logs it produced before it stopped.
 
+A baseline also ends with `summary.json`. A baseline plays a stock map with its shipped nav, and has no compile step and no `nav_generate` step. Its folder holds only `server.log` and `summary.json`.
+
 The build runs two steps. The `compile` step makes the BSP (the compiled map). The `playtest` step starts a fresh game server, runs `nav_generate` and then plays the requested rounds with bots.
 
 ## Fields
@@ -9,19 +11,21 @@ The build runs two steps. The `compile` step makes the BSP (the compiled map). T
 - `schema_version`: the version of this file format. It is `1` now.
 - `build_id`: the build id.
 - `map_name`: the full map name, for example `mg_first_coop`.
+- `kind`: `build` for our map, or `baseline` for a stock map.
 - `state`: one of `queued`, `running`, `succeeded` or `failed`. The file holds a final state, `succeeded` or `failed`.
 - `failure`: `null` when the build succeeded. Otherwise one of the values in the next section.
 - `errors`: the error lines of the failure. The list is empty when the build succeeded.
 - `compile_seconds`: the time of the compile step, or `null` if it did not finish.
 - `nav_area_count`: the number of nav areas that `nav_generate` made, or `null`.
 - `rounds_requested`: the number of rounds that the build asked for.
-- `rounds`: one entry for each round played, with `minutes`, `end_reason`, `kills`, `stuck_events` and `bots`.
+- `rounds`: one entry for each round played, with `minutes`, `end_reason`, `kills`, `stuck_events`, `bots` and `stuck_rate`. The `stuck_rate` is the stuck events per bot per minute: `stuck_events / (bots × minutes)`. It is `null` for a round with no bots or no time.
 - `stages_reached`: always `null`. The stock server does not log captures.
 - `patch_version`: the `PatchVersion` of the game server, or `null`.
 - `files`: the names of the files that the build left in its folder.
 
 ## Failure values
 
+- `unknown_map`: a baseline asked for a map that is not in the server copy with its `.bsp` and `.nav` files.
 - `compile_error`: the compile tools reported an error.
 - `leak`: the map has a hole to the void.
 - `nav_failed`: `nav_generate` did not make a nav mesh.

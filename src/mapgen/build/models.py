@@ -14,7 +14,10 @@ TASK_QUEUE = "mapgen-build"
 ARTIFACTS_ROOT = "/artifacts"
 
 BuildState = Literal["queued", "running", "succeeded", "failed"]
+# A build compiles our map; a baseline plays a stock map with its shipped nav.
+BuildKind = Literal["build", "baseline"]
 FailureKind = Literal[
+    "unknown_map",
     "compile_error",
     "leak",
     "nav_failed",
@@ -76,6 +79,15 @@ class RoundResult:
     kills: int
     stuck_events: int
     bots: int
+    # Stuck events per bot-minute; the workflow fills it in.
+    stuck_rate: float | None = None
+
+
+def stuck_rate(round_: RoundResult) -> float | None:
+    """Stuck events / (bots x minutes the round ran); ``None`` for a round without bots or time."""
+    if round_.bots <= 0 or round_.minutes <= 0:
+        return None
+    return round(round_.stuck_events / (round_.bots * round_.minutes), 6)
 
 
 @dataclass
@@ -85,7 +97,7 @@ class PlaytestResult:
     The workflow retries it once on a fresh clone.
     """
 
-    status: Literal["ok", "nav_failed", "map_load_crashed", "bot_round_failed"]
+    status: Literal["ok", "unknown_map", "nav_failed", "map_load_crashed", "bot_round_failed"]
     nav_area_count: int | None = None
     rounds: list[RoundResult] = field(default_factory=list)
     patch_version: str | None = None
@@ -101,6 +113,7 @@ class BuildSummary:
     build_id: str
     map_name: str
     state: BuildState
+    kind: BuildKind = "build"
     failure: FailureKind | None = None
     errors: list[str] = field(default_factory=list)
     compile_seconds: float | None = None
