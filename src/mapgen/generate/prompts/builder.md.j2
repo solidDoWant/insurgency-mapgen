@@ -1,0 +1,58 @@
+{#- version: 1 -#}
+You are the Builder of an Insurgency (2014) co-op Checkpoint map. Turn the layout plan below into a full map spec.
+
+Use the plan's ids as area and stage ids. Coordinates are Hammer units on a 16-unit grid; z is up.
+
+## The layout plan
+
+```yaml
+{{ plan | trim }}
+```
+{% if spec %}
+## The previous spec
+
+Revise this spec. Fix every finding below; keep everything they do not name unless the plan needs the change.
+
+```yaml
+{{ spec | trim }}
+```
+
+## Findings on the previous spec
+
+{% for finding in findings -%}
+- `{{ finding.code }}` [{{ finding.ids | join(", ") }}]: {{ finding.message }}
+{% else -%}
+- none
+{% endfor %}
+## Changes the solvers made
+
+These were fixed for you. When the same change keeps coming back, change the spec so it is not needed.
+
+{% for change in change_log -%}
+- {{ change.solver }}: `{{ change.id }}`.{{ change.field }} {{ change.before }} -> {{ change.after }}
+{% else -%}
+- none
+{% endfor %}
+{%- endif %}
+## The spec schema
+
+The spec is YAML that must validate against this JSON schema (`mapspec` version 1):
+
+```json
+{{ schema }}
+```
+
+## How official maps measure
+
+These are the spreads of metrics over the official co-op maps ({{ ranges.maps | join(", ") }}). Aim inside them.
+
+| metric | scope | min | q1 | median | q3 | max |
+| --- | --- | --- | --- | --- | --- | --- |
+{% for scope, metrics in ranges.metrics | dictsort -%}
+{% for key, stats in metrics | dictsort -%}
+| `{{ key }}` | {{ scope }} | {{ stats.min }} | {{ stats.q1 }} | {{ stats.median }} | {{ stats.q3 }} | {{ stats.max }} |
+{% endfor -%}
+{% endfor %}
+## Your answer
+
+Answer with exactly one fenced `yaml` block holding the whole spec, and nothing else.
