@@ -126,6 +126,14 @@ def test_scaling_follows_the_design(docs: list[dict[str, Any]]) -> None:
     assert deployment(docs, "gateway")["spec"]["replicas"] == 1
 
 
+def test_scaled_job_rollout_is_gradual_by_default_and_follows_the_value() -> None:
+    assert scaled_job(render_defaults("--set", "worker.keda.enabled=true"))["spec"]["rollout"] == {
+        "strategy": "gradual"
+    }
+    docs = render_defaults("--set", "worker.keda.enabled=true", "--set", "worker.keda.rolloutStrategy=default")
+    assert scaled_job(docs)["spec"]["rollout"] == {"strategy": "default"}
+
+
 def test_the_worker_is_a_scaled_job_not_a_deployment_or_scaled_object(docs: list[dict[str, Any]]) -> None:
     kinds = [(d["kind"], d["metadata"]["name"]) for d in docs]
     assert ("Deployment", "insurgency-mapgen-worker") not in kinds
