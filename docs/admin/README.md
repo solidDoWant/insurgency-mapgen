@@ -9,6 +9,7 @@ The agents work in a Coder VM. They have no cluster access and no game. You do t
 An agent asks you for work with a GitHub issue that has the labels `needs-human` and `area:ops`. The issue says exactly what to run and what to give back. Examples:
 
 - Compile a fixture VMF with the `compile` image, and add the BSP to `tests/fixtures/`.
+- Compile the three compile-fault VMFs (`tests/fixtures/src/compile_clean.vmf`, `compile_leak.vmf` and `compile_fail.vmf`), and add their compile logs to `tests/fixtures/compile_faults/`. Never guess these logs. The request issue lists the commands and the expected result of each compile.
 - Generate a nav mesh on the dedicated server, and add the NAV file to `tests/fixtures/`.
 - Run bot rounds on the dedicated server, and attach the server logs.
 - Take screenshots or run timedemos with the game client.

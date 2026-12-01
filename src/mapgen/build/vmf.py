@@ -167,9 +167,12 @@ def _add_visgroups(text: str, groups: dict[int, int]) -> str:
     return _WORLD_SOLID.sub(add, text)
 
 
-def build_map(spec: Spec) -> BuiltMap:
-    """The VMF text and the spec-ID map for a spec that passed the linter."""
-    layout = make_layout(spec)
+def build_map(spec: Spec, layout: Layout | None = None) -> BuiltMap:
+    """The VMF text and the spec-ID map for a spec that passed the linter.
+
+    `layout` replaces the spec's own layout; tests use it to write maps with planted faults.
+    """
+    layout = layout or make_layout(spec)
     air = _Air(layout)
     vmf = VMF()
     vmf.spawn["skyname"] = "sky_day01_01"
