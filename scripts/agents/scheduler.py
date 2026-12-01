@@ -436,11 +436,14 @@ def parse_pr(node: dict, cfg: dict) -> PR:
     if commits and commits[0]["commit"].get("statusCheckRollup"):
         contexts = [c for c in commits[0]["commit"]["statusCheckRollup"]["contexts"]["nodes"] if c.get("__typename") == "CheckRun"]
     required = [c for c in contexts if c["name"] == cfg["required_check"]]
+    # Every Tekton check on the head gates the PR, not only the required one: the image build runs only for some
+    # paths, so branch protection cannot require it, but a PR must not merge while it runs or after it failed.
+    gating = [c for c in contexts if c["name"] == cfg["required_check"] or c["name"].startswith("Tekton CI / ")]
     if not required:
         check = "missing"
-    elif any(c["status"] != "COMPLETED" for c in required):
+    elif any(c["status"] != "COMPLETED" for c in gating):
         check = "pending"
-    elif all(c["conclusion"] in ("SUCCESS", "NEUTRAL", "SKIPPED") for c in required):
+    elif all(c["conclusion"] in ("SUCCESS", "NEUTRAL", "SKIPPED") for c in gating):
         check = "success"
     else:
         check = "failure"
@@ -449,7 +452,7 @@ def parse_pr(node: dict, cfg: dict) -> PR:
         {
             "name": c["name"],
             "url": c.get("detailsUrl"),
-            "run": run,
+            "run": pipelinerun_from_url(c.get("detailsUrl")) or run,
             "check_id": c.get("databaseId"),
             "conclusion": c["conclusion"],
         }
@@ -879,7 +882,7 @@ def build_plan(snap: Snapshot, state: dict, cfg: dict, holds: dict, now: dt.date
                 add(Job(worker_key, "issue-worker", 2, sort, "CI failed on the PR",
                         f"CI failed on your PR #{pr.number} at {pr.head_sha[:10]}. Failed jobs: {failed}. If it is a "
                         "flake, file it as a `bug` issue with the evidence and re-run the job; otherwise reproduce the "
-                        "failing tests locally (only those), fix them, push once they pass, and arm auto-merge on the new head.", issue, pr.number, claims))
+                        "failing tests locally (only those), fix them, push once they pass.", issue, pr.number, claims))
             elif pr.check == "success" and worker_key not in running:
                 plan.arms.append((pr.number, pr.head_sha))
             else:
@@ -1648,7 +1651,8 @@ class Scheduler:
             prompt += "\n\n" + time_box_note(job, now, issue.title if issue else "")
             if not self.cfg["reviews"]:
                 prompt += ("\n\nReviews are off: no reviewer reads your PR. Do the self-check in your playbook's "
-                           "step 8, then arm auto-merge on your pushed head yourself.")
+                           "step 8, then hand back `pr-ready`. Do not arm auto-merge: the scheduler arms it once every "
+                           "`Tekton CI / ` check on the head has passed.")
         session_id = sess["session_id"] if mode == "resume" else str(uuid.uuid4())
         cmd = [self.claude, "-p", prompt, "--dangerously-skip-permissions", "--output-format", "stream-json",
                "--verbose", "--model", self.cfg["model"], "--name", marker]
