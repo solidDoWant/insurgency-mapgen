@@ -1,0 +1,57 @@
+# The build gateway
+
+For: people who change the build service or call it. You know HTTP and the `BuildMap` workflow.
+
+The build gateway is the HTTP interface of the build service. The agents' VM has no Temporal identity, so it sends builds through the gateway. The code is in `src/mapgen/build/gateway.py`. It uses aiohttp. `create_app(client, token, artifacts_root)` makes the app from a connected Temporal client, and `serve()` runs it on port 8080.
+
+## Access
+
+Every request needs the header `Authorization: Bearer <token>`. The only exception is `GET /healthz`. The token comes from a file that the chart mounts from the Secret `gateway.tokenSecret`. A request without the correct token gets 401.
+
+`GET /healthz` returns 200 when the gateway can reach Temporal, and 503 when it cannot.
+
+## Start a build
+
+`POST /builds` takes a tar archive as the request body. The archive can be compressed with gzip. The body is at most 50 MB, and a larger body gets 413. The archive holds exactly three regular files at its top level:
+
+- `<map>.vmf`: the map.
+- `<map>.txt`: the map script.
+- `options.json`: the build options, as in the next list.
+
+`options.json` holds these keys:
+
+- `map_name`: the full map name, for example `mg_first_coop`. It uses lowercase letters, digits and `_` only. This key is required.
+- `rounds`: from 1 to 3. The default is 1.
+- `round_minutes`: from 5 to 30. The default is 15.
+- `bots_per_team`: from 1 to 16. The default is 6.
+
+The gateway refuses any other archive with 400 and stores nothing. For example, it refuses links, folders, paths, extra files, unknown keys and files that are larger than 50 MB together.
+
+If the archive is good, the gateway makes the build id `build-<ULID>`. A ULID is an id that starts with the time it was made. The gateway writes the files to `/artifacts/<build id>/`, starts the `BuildMap` workflow with the build id as its workflow id, and returns 202:
+
+```json
+{"build_id": "build-01M8QH25AYPCQ46S894VSE64K7", "schema_version": 1, "state": "queued"}
+```
+
+## Read a build
+
+`GET /builds/<build id>` returns the state of the build as JSON:
+
+- `schema_version`: the version of this response format. It is `1` now.
+- `build_id`: the build id.
+- `state`: `queued` before the first step starts, then `running`, then `succeeded` or `failed`.
+- `failure`: `null`, or the failure value of a failed build. The values are in [the build summary](../user/build-summary.md). If the workflow itself stopped, for example because somebody terminated it, the value is `infrastructure`.
+- `files`: the files that the build produced and that you can download.
+- `summary`: the contents of `summary.json` when the build finished, or `null`.
+
+A failed build is still readable. It gives its failure and the files it produced before it stopped.
+
+When Temporal no longer knows a build, the gateway reads the build's `summary.json` from its folder. If the build is unknown, the gateway returns 404.
+
+## Download a file
+
+`GET /builds/<build id>/<file>` returns one file. The gateway serves only these names, and only as regular files directly in the build's folder: `<map>.bsp`, `<map>.nav`, `<map>.lin`, `compile.log`, `server.log` and `summary.json`. Any other name, a link or a path gets 404.
+
+## Retention
+
+At start and then every hour, the gateway deletes the build folders that are older than 14 days. It reads the age from the time in the build id's ULID.

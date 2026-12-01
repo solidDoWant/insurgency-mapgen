@@ -1,0 +1,356 @@
+"""The build gateway against Temporal's time-skipping test server and fake activities.
+
+The fakes write small files made by this project; no game tool runs.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import io
+import json
+import os
+import tarfile
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+from aiohttp.test_utils import TestClient, TestServer
+from temporalio import activity
+from temporalio.client import Client
+from temporalio.testing import WorkflowEnvironment
+from temporalio.worker import Worker
+from ulid import ULID
+
+from mapgen.build.gateway import (
+    BUILD_ID,
+    MAX_UPLOAD_BYTES,
+    UploadError,
+    create_app,
+    prune_builds,
+    read_upload,
+)
+from mapgen.build.models import (
+    TASK_QUEUE,
+    BuildSummary,
+    CompileInput,
+    CompileResult,
+    PlaytestInput,
+    PlaytestResult,
+    RoundResult,
+    SummaryInput,
+)
+from mapgen.build.summary import write_summary
+from mapgen.build.workflow import BuildMap
+
+TOKEN = "s3cret-token"
+AUTH = {"Authorization": f"Bearer {TOKEN}"}
+MAP = "mg_first_coop"
+
+
+def make_tar(files: dict[str, bytes], extra: Callable[[tarfile.TarFile], None] | None = None) -> bytes:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        for name, data in files.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+        if extra is not None:
+            extra(tar)
+    return buf.getvalue()
+
+
+def good_files(**options: Any) -> dict[str, bytes]:
+    return {
+        f"{MAP}.vmf": b"versioninfo {}\n",
+        f"{MAP}.txt": b'"checkpoint" {}\n',
+        "options.json": json.dumps({"map_name": MAP, **options}).encode(),
+    }
+
+
+def activities(root: Path, compile_status: str) -> list[Callable[..., Any]]:
+    @activity.defn(name="compile")
+    async def compile_(arg: CompileInput) -> CompileResult:
+        folder = root / arg.build_id
+        (folder / "compile.log").write_text("vbsp ...\n")
+        (folder / f"{arg.map_name}.lin").write_text("0 0 0\n")
+        if compile_status != "ok":
+            return CompileResult(status="leak", errors=["**** leaked ****"], files=["compile.log"])
+        (folder / f"{arg.map_name}.bsp").write_bytes(b"VBSP-made-by-this-test")
+        return CompileResult(status="ok", files=["compile.log", f"{arg.map_name}.bsp"])
+
+    @activity.defn(name="playtest")
+    async def playtest(arg: PlaytestInput) -> PlaytestResult:
+        (root / arg.build_id / "server.log").write_text("L round started\n")
+        rounds = [RoundResult(minutes=15.0, end_reason="time", kills=30, stuck_events=1, bots=12)]
+        return PlaytestResult(status="ok", nav_area_count=40, rounds=rounds, files=["server.log"])
+
+    @activity.defn(name="write_summary")
+    async def write(arg: SummaryInput) -> None:
+        write_summary(arg.summary, root / arg.summary.build_id)
+
+    return [compile_, playtest, write]
+
+
+@asynccontextmanager
+async def gateway(
+    root: Path, compile_status: str = "ok", worker: bool = True
+) -> AsyncIterator[tuple[TestClient[Any, Any], Client]]:
+    server = os.environ.get("MAPGEN_TEMPORAL_TEST_SERVER")
+    env = await WorkflowEnvironment.start_time_skipping(test_server_existing_path=server)
+    async with env:
+        app = create_app(env.client, TOKEN, root)
+        async with TestClient(TestServer(app)) as http:
+            if worker:
+                async with Worker(
+                    env.client,
+                    task_queue=TASK_QUEUE,
+                    workflows=[BuildMap],
+                    activities=activities(root, compile_status),
+                ):
+                    yield http, env.client
+            else:
+                yield http, env.client
+
+
+async def submit(http: TestClient[Any, Any], body: bytes) -> str:
+    resp = await http.post("/builds", data=body, headers=AUTH)
+    assert resp.status == 202, await resp.text()
+    build_id: str = (await resp.json())["build_id"]
+    return build_id
+
+
+async def finished(http: TestClient[Any, Any], client: Client, build_id: str) -> dict[str, Any]:
+    await client.get_workflow_handle(build_id, result_type=BuildSummary).result()
+    resp = await http.get(f"/builds/{build_id}", headers=AUTH)
+    assert resp.status == 200
+    body: dict[str, Any] = await resp.json()
+    return body
+
+
+def test_successful_build_is_stored_started_and_served(tmp_path: Path) -> None:
+    async def go() -> None:
+        async with gateway(tmp_path) as (http, client):
+            build_id = await submit(http, make_tar(good_files(rounds=2)))
+            assert BUILD_ID.fullmatch(build_id)
+            folder = tmp_path / build_id
+            assert (folder / f"{MAP}.vmf").read_bytes() == b"versioninfo {}\n"
+            assert (folder / f"{MAP}.txt").read_bytes() == b'"checkpoint" {}\n'
+            started = await client.get_workflow_handle(build_id).describe()
+            assert started.id == build_id
+            assert started.workflow_type == "BuildMap"
+
+            body = await finished(http, client, build_id)
+            assert body["state"] == "succeeded"
+            assert body["failure"] is None
+            assert body["summary"]["rounds_requested"] == 2
+            assert body["files"] == sorted(["compile.log", f"{MAP}.bsp", f"{MAP}.lin", "server.log", "summary.json"])
+            bsp = await http.get(f"/builds/{build_id}/{MAP}.bsp", headers=AUTH)
+            assert bsp.status == 200
+            assert await bsp.read() == b"VBSP-made-by-this-test"
+            summary = await http.get(f"/builds/{build_id}/summary.json", headers=AUTH)
+            assert json.loads(await summary.read())["state"] == "succeeded"
+
+    asyncio.run(go())
+
+
+def test_failed_build_reports_failure_and_the_files_it_got_to(tmp_path: Path) -> None:
+    async def go() -> None:
+        async with gateway(tmp_path, compile_status="leak") as (http, client):
+            build_id = await submit(http, make_tar(good_files()))
+            body = await finished(http, client, build_id)
+            assert body["state"] == "failed"
+            assert body["failure"] == "leak"
+            assert body["summary"]["errors"] == ["**** leaked ****"]
+            assert body["files"] == sorted(["compile.log", f"{MAP}.lin", "summary.json"])
+            log = await http.get(f"/builds/{build_id}/compile.log", headers=AUTH)
+            assert log.status == 200
+
+    asyncio.run(go())
+
+
+def test_build_without_a_worker_is_queued_and_unknown_builds_are_not_found(tmp_path: Path) -> None:
+    async def go() -> None:
+        async with gateway(tmp_path, worker=False) as (http, client):
+            build_id = await submit(http, make_tar(good_files()))
+            resp = await http.get(f"/builds/{build_id}", headers=AUTH)
+            assert (await resp.json())["state"] == "queued"
+            await client.get_workflow_handle(build_id).terminate("pod lost")
+            body = await (await http.get(f"/builds/{build_id}", headers=AUTH)).json()
+            assert (body["state"], body["failure"]) == ("failed", "infrastructure")
+            missing = await http.get(f"/builds/build-{ULID()}", headers=AUTH)
+            assert missing.status == 404
+
+    asyncio.run(go())
+
+
+def test_build_temporal_forgot_is_read_from_its_summary(tmp_path: Path) -> None:
+    async def go() -> None:
+        async with gateway(tmp_path, worker=False) as (http, _):
+            build_id = f"build-{ULID()}"
+            folder = tmp_path / build_id
+            (folder).mkdir()
+            (folder / "request.json").write_text(json.dumps({"map_name": MAP}))
+            write_summary(BuildSummary(build_id=build_id, map_name=MAP, state="failed", failure="nav_failed"), folder)
+            body = await (await http.get(f"/builds/{build_id}", headers=AUTH)).json()
+            assert (body["state"], body["failure"], body["files"]) == ("failed", "nav_failed", ["summary.json"])
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [("POST", "/builds"), ("GET", "/builds/build-01JZZZZZZZZZZZZZZZZZZZZZZZ"), ("GET", "/builds/x/summary.json")],
+)
+@pytest.mark.parametrize("header", [None, "Bearer wrong", f"Basic {TOKEN}", f"Bearer {TOKEN}x"])
+def test_every_call_but_healthz_needs_the_token(tmp_path: Path, method: str, path: str, header: str | None) -> None:
+    async def go() -> None:
+        async with gateway(tmp_path, worker=False) as (http, _):
+            headers = {} if header is None else {"Authorization": header}
+            resp = await http.request(method, path, headers=headers, data=make_tar(good_files()))
+            assert resp.status == 401
+            assert list(tmp_path.iterdir()) == []
+
+    asyncio.run(go())
+
+
+def test_healthz_needs_no_token_and_follows_temporal(tmp_path: Path) -> None:
+    async def go() -> None:
+        server = os.environ.get("MAPGEN_TEMPORAL_TEST_SERVER")
+        env = await WorkflowEnvironment.start_time_skipping(test_server_existing_path=server)
+        async with env:
+            app = create_app(env.client, TOKEN, tmp_path)
+            async with TestClient(TestServer(app)) as http:
+                assert (await http.get("/healthz")).status == 200
+                await env.shutdown()
+                assert (await http.get("/healthz")).status == 503
+
+    asyncio.run(go())
+
+
+def _symlink(tar: tarfile.TarFile) -> None:
+    info = tarfile.TarInfo(f"{MAP}.txt")
+    info.type = tarfile.SYMTYPE
+    info.linkname = "/etc/passwd"
+    tar.addfile(info)
+
+
+def _hardlink(tar: tarfile.TarFile) -> None:
+    info = tarfile.TarInfo(f"{MAP}.txt")
+    info.type = tarfile.LNKTYPE
+    info.linkname = f"{MAP}.vmf"
+    tar.addfile(info)
+
+
+def _folder(tar: tarfile.TarFile) -> None:
+    info = tarfile.TarInfo("sub")
+    info.type = tarfile.DIRTYPE
+    tar.addfile(info)
+
+
+def _without(name: str) -> dict[str, bytes]:
+    files = good_files()
+    del files[name]
+    return files
+
+
+def _renamed(old: str, new: str) -> dict[str, bytes]:
+    files = good_files()
+    files[new] = files.pop(old)
+    return files
+
+
+BAD_UPLOADS: dict[str, bytes] = {
+    "absolute path": make_tar(_renamed(f"{MAP}.txt", f"/tmp/{MAP}.txt")),
+    "parent path": make_tar(_renamed(f"{MAP}.txt", f"../{MAP}.txt")),
+    "sub folder": make_tar(_renamed(f"{MAP}.txt", f"sub/{MAP}.txt")),
+    "symlink": make_tar(_without(f"{MAP}.txt"), _symlink),
+    "hard link": make_tar(_without(f"{MAP}.txt"), _hardlink),
+    "directory": make_tar(good_files(), _folder),
+    "extra file": make_tar({**good_files(), "evil.sh": b"x"}),
+    "missing script": make_tar(_without(f"{MAP}.txt")),
+    "missing options": make_tar(_without("options.json")),
+    "rounds above 3": make_tar(good_files(rounds=4)),
+    "round minutes below 5": make_tar(good_files(round_minutes=4)),
+    "unknown option": make_tar(good_files(colour="red")),
+    "map name with a path": make_tar({**_without("options.json"), "options.json": b'{"map_name": "../x"}'}),
+    "not a tar": b"hello",
+}
+
+
+@pytest.mark.parametrize("name", sorted(BAD_UPLOADS))
+def test_bad_upload_is_rejected_and_nothing_is_stored(tmp_path: Path, name: str) -> None:
+    async def go() -> None:
+        async with gateway(tmp_path, worker=False) as (http, _):
+            resp = await http.post("/builds", data=BAD_UPLOADS[name], headers=AUTH)
+            assert resp.status == 400, await resp.text()
+            assert list(tmp_path.iterdir()) == []
+
+    asyncio.run(go())
+
+
+def test_upload_size_is_bounded_at_fifty_megabytes(tmp_path: Path) -> None:
+    async def go() -> None:
+        async with gateway(tmp_path, worker=False) as (http, _):
+            at_limit = await http.post("/builds", data=b"\0" * MAX_UPLOAD_BYTES, headers=AUTH)
+            assert at_limit.status == 400  # read in full, then refused as not a tar
+            over = await http.post("/builds", data=b"\0" * (MAX_UPLOAD_BYTES + 1), headers=AUTH)
+            assert over.status == 413
+
+    asyncio.run(go())
+
+
+def test_unpacked_size_is_bounded() -> None:
+    def with_vmf_of(size: int) -> bytes:
+        options = good_files()["options.json"]
+        return make_tar({f"{MAP}.vmf": b"\0" * (size - len(options) - 1), f"{MAP}.txt": b"x", "options.json": options})
+
+    options, _ = read_upload(with_vmf_of(MAX_UPLOAD_BYTES))
+    assert options.map_name == MAP
+    with pytest.raises(UploadError, match="larger"):
+        read_upload(with_vmf_of(MAX_UPLOAD_BYTES + 1))
+
+
+def test_artifact_endpoint_serves_only_build_outputs(tmp_path: Path) -> None:
+    secret = tmp_path.parent / "secret.txt"
+    secret.write_text("not an artifact")
+
+    async def go() -> None:
+        async with gateway(tmp_path) as (http, client):
+            build_id = await submit(http, make_tar(good_files()))
+            await finished(http, client, build_id)
+            folder = tmp_path / build_id
+            (folder / "server.log").unlink()
+            (folder / "server.log").symlink_to(secret)
+            for name in [
+                f"{MAP}.vmf",
+                "request.json",
+                "server.log",
+                "..%2Fsecret.txt",
+                "%2E%2E",
+                "other_coop.bsp",
+            ]:
+                resp = await http.get(f"/builds/{build_id}/{name}", headers=AUTH)
+                assert resp.status == 404, name
+            for bad_id in ["..", "build-..", "%2E%2E", build_id.lower()]:
+                resp = await http.get(f"/builds/{bad_id}/summary.json", headers=AUTH)
+                assert resp.status == 404, bad_id
+            body = await (await http.get(f"/builds/{build_id}", headers=AUTH)).json()
+            assert "server.log" not in body["files"]
+
+    asyncio.run(go())
+
+
+def test_builds_older_than_fourteen_days_are_deleted(tmp_path: Path) -> None:
+    now = datetime(2026, 12, 1, tzinfo=UTC)
+    limit = now - timedelta(days=14)
+    kept = f"build-{ULID.from_datetime(limit)}"
+    old = f"build-{ULID.from_datetime(limit - timedelta(milliseconds=1))}"
+    for name in (kept, old, "lost+found"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "summary.json").write_text("{}")
+
+    assert prune_builds(tmp_path, now) == [old]
+    assert sorted(p.name for p in tmp_path.iterdir()) == sorted([kept, "lost+found"])

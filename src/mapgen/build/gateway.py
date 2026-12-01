@@ -1,0 +1,331 @@
+"""The build gateway: the agents' HTTP interface to the build service.
+
+The agents' VM has no Temporal identity and build artifacts are larger than
+Temporal payloads, so this small aiohttp app stores uploads on the artifacts
+volume, starts ``BuildMap`` and serves what the build produced.
+
+- ``POST /builds``: a tar (gzip allowed) of ``<map>.vmf``, ``<map>.txt`` and
+  ``options.json``; returns the new build id.
+- ``GET /builds/<id>``: the build's state and summary.
+- ``GET /builds/<id>/<file>``: one artifact.
+- ``GET /healthz``: 200 when Temporal answers; the only call without a token.
+
+Uploads are untrusted: only three plain files with fixed names are read from
+the tar, nothing is extracted by path, and every size is bounded.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import hmac
+import io
+import json
+import re
+import shutil
+import tarfile
+from collections.abc import AsyncIterator, Awaitable, Callable
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pydantic
+from aiohttp import web
+from temporalio.api.enums.v1 import EventType
+from temporalio.client import Client, WorkflowExecutionStatus
+from temporalio.service import RPCError, RPCStatusCode
+from ulid import ULID
+
+from mapgen.build.models import ARTIFACTS_ROOT, TASK_QUEUE, BuildInput, BuildSummary
+from mapgen.build.summary import summary_json
+
+GATEWAY_SCHEMA_VERSION = 1
+PORT = 8080
+MAX_UPLOAD_BYTES = 50 * 1024 * 1024
+RETENTION = timedelta(days=14)
+PRUNE_INTERVAL = timedelta(hours=1)
+
+BUILD_ID = re.compile(r"build-[0-9A-HJKMNP-TV-Z]{26}")
+MAP_NAME = re.compile(r"[a-z0-9_]{1,64}")
+OPTIONS_FILE = "options.json"
+# The fixed names of what a build produces; everything else in the folder is never served.
+ARTIFACT_SUFFIXES = (".bsp", ".nav", ".lin")
+ARTIFACT_NAMES = ("compile.log", "server.log", "summary.json")
+REQUEST_FILE = "request.json"
+
+_CLIENT: web.AppKey[Client] = web.AppKey("client", Client)
+_ROOT: web.AppKey[Path] = web.AppKey("root", Path)
+_TOKEN: web.AppKey[str] = web.AppKey("token", str)
+_STARTED_ACTIVITY = EventType.EVENT_TYPE_ACTIVITY_TASK_STARTED
+
+
+class BuildOptions(pydantic.BaseModel):
+    """``options.json`` in an upload."""
+
+    model_config = pydantic.ConfigDict(extra="forbid", strict=True)
+
+    map_name: str = pydantic.Field(pattern=MAP_NAME.pattern)
+    rounds: int = pydantic.Field(default=1, ge=1, le=3)
+    round_minutes: int = pydantic.Field(default=15, ge=5, le=30)
+    bots_per_team: int = pydantic.Field(default=6, ge=1, le=16)
+
+
+class UploadError(ValueError):
+    """The upload is not a valid build request."""
+
+
+def new_build_id() -> str:
+    return f"build-{ULID()}"
+
+
+def build_created(build_id: str) -> datetime:
+    """When the build was made, from the time part of its ULID."""
+    return ULID.from_str(build_id.removeprefix("build-")).datetime
+
+
+def artifact_names(map_name: str) -> list[str]:
+    return sorted([*(map_name + s for s in ARTIFACT_SUFFIXES), *ARTIFACT_NAMES])
+
+
+def read_upload(data: bytes) -> tuple[BuildOptions, dict[str, bytes]]:
+    """The options and the files of a build upload; raises ``UploadError``.
+
+    Every member must be a regular file named exactly ``<map>.vmf``,
+    ``<map>.txt`` or ``options.json`` (no folders, links or paths), and their
+    total size must stay within ``MAX_UPLOAD_BYTES``.
+    """
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise UploadError(f"upload is larger than {MAX_UPLOAD_BYTES} bytes")
+    members: dict[str, bytes] = {}
+    total = 0
+    try:
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r:*") as tar:
+            for member in tar:
+                if not member.isreg():
+                    raise UploadError(f"{member.name!r} is not a regular file")
+                if member.name in members:
+                    raise UploadError(f"{member.name!r} appears twice")
+                total += member.size
+                if total > MAX_UPLOAD_BYTES:
+                    raise UploadError(f"files are larger than {MAX_UPLOAD_BYTES} bytes")
+                handle = tar.extractfile(member)
+                if handle is None:
+                    raise UploadError(f"{member.name!r} has no contents")
+                members[member.name] = handle.read(member.size)
+    except (tarfile.TarError, EOFError, OSError) as exc:
+        raise UploadError(f"not a tar archive: {exc}") from exc
+
+    if OPTIONS_FILE not in members:
+        raise UploadError(f"{OPTIONS_FILE} is missing")
+    try:
+        options = BuildOptions.model_validate_json(members.pop(OPTIONS_FILE))
+    except pydantic.ValidationError as exc:
+        raise UploadError(f"{OPTIONS_FILE}: {exc.errors(include_url=False)}") from exc
+    expected = {f"{options.map_name}.vmf", f"{options.map_name}.txt"}
+    if set(members) != expected:
+        raise UploadError(f"expected exactly {sorted(expected)} and {OPTIONS_FILE}, got {sorted(members)}")
+    return options, members
+
+
+def prune_builds(root: Path, now: datetime) -> list[str]:
+    """Delete build folders older than ``RETENTION``; return their ids, sorted."""
+    removed: list[str] = []
+    if not root.is_dir():
+        return removed
+    for entry in sorted(root.iterdir()):
+        if not BUILD_ID.fullmatch(entry.name) or entry.is_symlink() or not entry.is_dir():
+            continue
+        if now - build_created(entry.name) > RETENTION:
+            shutil.rmtree(entry)
+            removed.append(entry.name)
+    return removed
+
+
+def _json(body: dict[str, Any], status: int = 200) -> web.Response:
+    payload = {"schema_version": GATEWAY_SCHEMA_VERSION, **body}
+    return web.Response(
+        status=status,
+        text=json.dumps(payload, indent=2, sort_keys=True) + "\n",
+        content_type="application/json",
+    )
+
+
+def _error(status: int, message: str) -> web.Response:
+    return _json({"error": message}, status)
+
+
+def _build_folder(request: web.Request) -> tuple[str, Path]:
+    build_id = request.match_info["build_id"]
+    if not BUILD_ID.fullmatch(build_id):
+        raise web.HTTPNotFound(text="no such build\n")
+    return build_id, request.app[_ROOT] / build_id
+
+
+def _map_name(folder: Path) -> str | None:
+    try:
+        stored = json.loads((folder / REQUEST_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    name = stored.get("map_name") if isinstance(stored, dict) else None
+    return name if isinstance(name, str) and MAP_NAME.fullmatch(name) else None
+
+
+def _present_artifacts(folder: Path, map_name: str) -> list[str]:
+    return [n for n in artifact_names(map_name) if (folder / n).is_file() and not (folder / n).is_symlink()]
+
+
+def _summary_on_disk(folder: Path) -> dict[str, Any] | None:
+    path = folder / "summary.json"
+    if path.is_symlink() or not path.is_file():
+        return None
+    try:
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return loaded if isinstance(loaded, dict) else None
+
+
+@web.middleware
+async def _require_token(
+    request: web.Request, handler: Callable[[web.Request], Awaitable[web.StreamResponse]]
+) -> web.StreamResponse:
+    if request.path != "/healthz":
+        expected = f"Bearer {request.app[_TOKEN]}".encode()
+        given = request.headers.get("Authorization", "").encode()
+        if not hmac.compare_digest(given, expected):
+            return _error(401, "missing or wrong bearer token")
+    return await handler(request)
+
+
+async def _healthz(request: web.Request) -> web.Response:
+    try:
+        up = await request.app[_CLIENT].service_client.check_health(timeout=timedelta(seconds=5))
+    except Exception:  # any failure to reach Temporal means unhealthy
+        up = False
+    return web.Response(status=200 if up else 503, text="ok\n" if up else "temporal unreachable\n")
+
+
+async def _post_build(request: web.Request) -> web.Response:
+    try:
+        data = await request.read()
+    except web.HTTPRequestEntityTooLarge:
+        return _error(413, f"upload is larger than {MAX_UPLOAD_BYTES} bytes")
+    try:
+        options, files = read_upload(data)
+    except UploadError as exc:
+        return _error(400, str(exc))
+
+    build_id = new_build_id()
+    folder = request.app[_ROOT] / build_id
+    folder.mkdir(parents=True)
+    for name, content in sorted(files.items()):
+        (folder / name).write_bytes(content)
+    (folder / REQUEST_FILE).write_text(json.dumps(options.model_dump(), indent=2, sort_keys=True) + "\n")
+    await request.app[_CLIENT].start_workflow(
+        "BuildMap",
+        BuildInput(build_id=build_id, **options.model_dump()),
+        id=build_id,
+        task_queue=TASK_QUEUE,
+    )
+    return _json({"build_id": build_id, "state": "queued"}, 202)
+
+
+async def _workflow_state(client: Client, build_id: str) -> tuple[str, dict[str, Any] | None] | None:
+    """The build's state and, once finished, its summary; ``None`` when Temporal doesn't know it."""
+    handle = client.get_workflow_handle(build_id, result_type=BuildSummary)
+    try:
+        described = await handle.describe()
+    except RPCError as exc:
+        if exc.status == RPCStatusCode.NOT_FOUND:
+            return None
+        raise
+    if described.status == WorkflowExecutionStatus.RUNNING:
+        async for event in handle.fetch_history_events():
+            if event.event_type == _STARTED_ACTIVITY:
+                return "running", None
+        return "queued", None
+    if described.status == WorkflowExecutionStatus.COMPLETED:
+        summary = await handle.result()
+        return summary.state, json.loads(summary_json(summary))
+    return "failed", None
+
+
+async def _get_build(request: web.Request) -> web.Response:
+    build_id, folder = _build_folder(request)
+    known = await _workflow_state(request.app[_CLIENT], build_id)
+    on_disk = _summary_on_disk(folder)
+    summary: dict[str, Any] | None
+    if known is None:
+        if on_disk is None:
+            return _error(404, "no such build")
+        state, summary = str(on_disk.get("state", "failed")), on_disk
+    else:
+        state, summary = known
+        if state == "failed" and summary is None:
+            # The workflow itself ended badly; show what the build wrote, if anything.
+            summary = on_disk
+    map_name = _map_name(folder)
+    files = _present_artifacts(folder, map_name) if map_name else []
+    failure = summary.get("failure") if summary else None
+    if state == "failed" and failure is None:
+        failure = "infrastructure"
+    return _json({"build_id": build_id, "state": state, "failure": failure, "files": files, "summary": summary})
+
+
+async def _get_artifact(request: web.Request) -> web.StreamResponse:
+    _, folder = _build_folder(request)
+    name = request.match_info["name"]
+    map_name = _map_name(folder)
+    if map_name is None or name not in artifact_names(map_name):
+        return _error(404, "no such artifact")
+    path = folder / name
+    if path.is_symlink() or not path.is_file():
+        return _error(404, "no such artifact")
+    return web.FileResponse(path)
+
+
+async def _prune_forever(app: web.Application) -> AsyncIterator[None]:
+    async def loop() -> None:
+        while True:
+            await asyncio.to_thread(prune_builds, app[_ROOT], datetime.now(UTC))
+            await asyncio.sleep(PRUNE_INTERVAL.total_seconds())
+
+    task = asyncio.create_task(loop())
+    yield
+    task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await task
+
+
+def create_app(client: Client, token: str, artifacts_root: Path = Path(ARTIFACTS_ROOT)) -> web.Application:
+    """The gateway app. ``token`` is the bearer token every call but ``/healthz`` needs."""
+    if not token:
+        raise ValueError("the gateway needs a non-empty token")
+    app = web.Application(middlewares=[_require_token], client_max_size=MAX_UPLOAD_BYTES)
+    app[_CLIENT] = client
+    app[_TOKEN] = token
+    app[_ROOT] = artifacts_root
+    app.cleanup_ctx.append(_prune_forever)
+    app.router.add_get("/healthz", _healthz)
+    app.router.add_post("/builds", _post_build)
+    app.router.add_get("/builds/{build_id}", _get_build)
+    app.router.add_get("/builds/{build_id}/{name}", _get_artifact)
+    return app
+
+
+def read_token(path: Path) -> str:
+    """The bearer token from the file the chart mounts from its Secret."""
+    return path.read_text(encoding="utf-8").strip()
+
+
+async def serve(
+    client: Client, token_file: Path, artifacts_root: Path = Path(ARTIFACTS_ROOT), port: int = PORT
+) -> None:
+    """Serve on ``port`` until cancelled, on the event loop the Temporal client uses."""
+    runner = web.AppRunner(create_app(client, read_token(token_file), artifacts_root))
+    await runner.setup()
+    try:
+        await web.TCPSite(runner, port=port).start()
+        await asyncio.Event().wait()
+    finally:
+        await runner.cleanup()
