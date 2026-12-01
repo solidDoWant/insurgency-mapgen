@@ -361,16 +361,26 @@ def prepare_clone(server_root: Path, map_name: str, bsp: Path, script: Path) -> 
 
 
 SOURCEMOD_HOME = Path("/opt/sourcemod")
+SOURCEMOD_PLUGINS = Path("addons") / "sourcemod" / "plugins"
+# Loaded only for rounds that ask for it (``director``); the image keeps it in ``plugins/disabled``.
+DIRECTOR_PLUGIN = "mapgen_director.smx"
 
 
-def install_sourcemod(server_root: Path, source: Path = SOURCEMOD_HOME) -> bool:
+def install_sourcemod(server_root: Path, source: Path = SOURCEMOD_HOME, *, director: bool = False) -> bool:
     """Copy MetaMod:Source, SourceMod and the telemetry plugin from the image into the clone.
 
+    The image keeps ``mapgen_director`` in SourceMod's ``plugins/disabled``, which SourceMod never
+    loads. With ``director`` it is copied up into ``plugins``; without it, a copy left in the clone by
+    an earlier round is removed, because the clone outlives the round.
+
     Returns ``False`` when the image has none (a development machine), so the round runs without
-    telemetry instead of failing.
+    telemetry instead of failing. Raises ``FileNotFoundError`` when ``director`` is asked for and the
+    image has SourceMod but not the plugin, so a director round never runs without its plugin.
     """
     addons = source / "addons"
     if not addons.is_dir():
+        if director:
+            raise FileNotFoundError(f"the image has no {addons} for the director plugin")
         return False
     game = server_root / GAME
     # The archive also ships a 64-bit loader file (``metamod_x64.vdf``). The server reads every
@@ -386,6 +396,11 @@ def install_sourcemod(server_root: Path, source: Path = SOURCEMOD_HOME) -> bool:
     config.parent.mkdir(parents=True, exist_ok=True)
     if not config.exists():
         config.write_text("// Settings for SourceMod; the defaults are enough here.\n", encoding="utf-8")
+    plugins = game / SOURCEMOD_PLUGINS
+    if director:
+        shutil.copyfile(source / SOURCEMOD_PLUGINS / "disabled" / DIRECTOR_PLUGIN, plugins / DIRECTOR_PLUGIN)
+    else:
+        (plugins / DIRECTOR_PLUGIN).unlink(missing_ok=True)
     return True
 
 

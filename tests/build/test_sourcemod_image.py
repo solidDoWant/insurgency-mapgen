@@ -105,3 +105,41 @@ def test_install_creates_the_sourcemod_config_where_sourcemod_looks(tmp_path: Pa
     root = tmp_path / "server"
     assert pt.install_sourcemod(root, source)
     assert (root / "insurgency" / "cfg" / "sourcemod" / "sourcemod.cfg").is_file()
+
+
+def image_with_director(tmp_path: Path) -> Path:
+    source = tmp_path / "image"
+    plugins = source / "addons" / "sourcemod" / "plugins"
+    (plugins / "disabled").mkdir(parents=True)
+    (plugins / "mapgen_telemetry.smx").write_bytes(b"t")
+    (plugins / "disabled" / "mapgen_director.smx").write_bytes(b"d")
+    return source
+
+
+def test_install_loads_the_director_only_when_asked(tmp_path: Path) -> None:
+    source = image_with_director(tmp_path)
+    root = tmp_path / "server"
+    plugins = root / "insurgency" / "addons" / "sourcemod" / "plugins"
+    assert pt.install_sourcemod(root, source)
+    assert not (plugins / "mapgen_director.smx").exists()
+    assert (plugins / "mapgen_telemetry.smx").read_bytes() == b"t"
+    assert pt.install_sourcemod(root, source, director=True)
+    assert (plugins / "mapgen_director.smx").read_bytes() == b"d"
+    assert (plugins / "mapgen_telemetry.smx").read_bytes() == b"t"
+
+
+def test_a_later_round_without_the_director_unloads_it_from_the_clone(tmp_path: Path) -> None:
+    source = image_with_director(tmp_path)
+    root = tmp_path / "server"
+    assert pt.install_sourcemod(root, source, director=True)
+    assert pt.install_sourcemod(root, source, director=False)
+    assert not (root / "insurgency" / "addons" / "sourcemod" / "plugins" / "mapgen_director.smx").exists()
+
+
+def test_a_director_request_without_the_plugin_in_the_image_fails(tmp_path: Path) -> None:
+    source = tmp_path / "image"
+    (source / "addons").mkdir(parents=True)
+    with pytest.raises(FileNotFoundError):
+        pt.install_sourcemod(tmp_path / "server", source, director=True)
+    with pytest.raises(FileNotFoundError):
+        pt.install_sourcemod(tmp_path / "server", tmp_path / "none", director=True)

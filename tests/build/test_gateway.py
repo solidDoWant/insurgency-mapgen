@@ -29,6 +29,7 @@ from mapgen.build.gateway import (
     UploadError,
     create_app,
     prune_builds,
+    read_baseline_request,
     read_upload,
     store_upload,
 )
@@ -66,6 +67,8 @@ def make_tar(files: dict[str, bytes], extra: Callable[[tarfile.TarFile], None] |
 
 # What the baseline activity received, by build id: (tickrate, timescale).
 SEEN: dict[str, tuple[int | None, int]] = {}
+# Whether the round activity (build or baseline) was asked to load the director, by build id.
+DIRECTOR: dict[str, bool] = {}
 
 
 def good_files(**options: Any) -> dict[str, bytes]:
@@ -89,6 +92,7 @@ def activities(root: Path, compile_status: str) -> list[Callable[..., Any]]:
 
     @activity.defn(name="playtest")
     async def playtest(arg: PlaytestInput) -> PlaytestResult:
+        DIRECTOR[arg.build_id] = arg.director
         (root / arg.build_id / "server.log").write_text("L round started\n")
         rounds = [RoundResult(minutes=15.0, end_reason="time", kills=30, stuck_events=1, bots=12)]
         return PlaytestResult(status="ok", nav_area_count=40, rounds=rounds, files=["server.log"])
@@ -96,6 +100,7 @@ def activities(root: Path, compile_status: str) -> list[Callable[..., Any]]:
     @activity.defn(name="baseline")
     async def baseline(arg: PlaytestInput) -> PlaytestResult:
         SEEN[arg.build_id] = (arg.tickrate, arg.timescale)
+        DIRECTOR[arg.build_id] = arg.director
         folder = root / arg.build_id
         (folder / "server.log").write_text("L push round started\n" if arg.mode == "push" else "L round started\n")
         # Stand-ins for game files that must never be served, even if they reached the folder.
@@ -624,6 +629,36 @@ def test_tickrate_and_a_timescale_of_sixteen_reach_the_activity_and_the_request_
             assert seen == {"{}": (None, 4), '{"tickrate": 16, "timescale": 16}': (16, 16), '{"tickrate": 66}': (66, 4)}
 
     asyncio.run(go())
+
+
+def test_the_director_option_reaches_the_round_activity_and_the_request_record(tmp_path: Path) -> None:
+    async def go() -> None:
+        async with gateway(tmp_path) as (http, client):
+            seen = {}
+            for kind, fields in (("baseline", {}), ("baseline", {"director": True}), ("build", {"director": True})):
+                if kind == "baseline":
+                    resp = await http.post("/baselines", data=baseline_body(map="ministry", **fields), headers=AUTH)
+                else:
+                    resp = await http.post("/builds", data=make_tar(good_files(**fields)), headers=AUTH)
+                assert resp.status == 202, await resp.text()
+                build_id = (await resp.json())["build_id"]
+                await finished(http, client, build_id)
+                stored = json.loads((tmp_path / build_id / "request.json").read_text())
+                assert stored.get("director") == fields.get("director")
+                seen[f"{kind} {json.dumps(fields)}"] = DIRECTOR[build_id]
+            assert seen == {"baseline {}": False, 'baseline {"director": true}': True, 'build {"director": true}': True}
+
+    asyncio.run(go())
+
+
+def test_the_director_option_is_off_by_default_and_must_be_a_boolean() -> None:
+    assert read_upload(make_tar(good_files()))[0].director is False
+    assert read_upload(make_tar(good_files(director=True)))[0].director is True
+    with pytest.raises(UploadError):
+        read_upload(make_tar(good_files(director="yes")))
+    assert read_baseline_request(baseline_body(map="ministry")).director is False
+    with pytest.raises(UploadError):
+        read_baseline_request(baseline_body(map="ministry", director=1))
 
 
 def test_a_build_upload_accepts_a_tickrate_and_a_timescale_of_sixteen() -> None:
