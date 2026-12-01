@@ -8,7 +8,7 @@ a non-retryable ``ApplicationError`` whose details carry the result; anything
 else that goes wrong is infrastructure and raises a retryable error.
 
 ``baseline`` plays a stock map with its shipped nav. It only reads the clone's
-maps folder and writes nothing but ``server.log`` into the build folder, so no
+maps folder and writes nothing but the round server's log and console files into the build folder, so no
 game file reaches the artifacts.
 """
 
@@ -334,6 +334,11 @@ class BuildActivities:
         """Every requested round on ``srcds_linux``, logging to ``server.log`` in the build folder."""
         root = self.paths.server_root
         command = pt.round_server_command(request.map_name)
+        # Both servers write <game>/console.log; keep the x64 server's out of the way.
+        x64_console = pt.console_log(root)
+        if x64_console.is_file() and not x64_console.is_symlink():
+            x64_console.replace(x64_console.with_name(pt.CLONE_X64_CONSOLE))
+        since = time.time()
         server = await _start(
             *command,
             cwd=root,
@@ -346,22 +351,45 @@ class BuildActivities:
         assert server.stdout is not None
         log_lines: list[str] = []
         log_path = folder / "server.log"
+        console_path = folder / pt.ROUND_CONSOLE
         try:
             async with heartbeating():
-                with log_path.open("w", encoding="utf-8") as log:
+                with log_path.open("w", encoding="utf-8") as log, console_path.open("w", encoding="utf-8") as console:
                     await self._rounds(
                         request=request,
                         server=server,
                         stdin=server.stdin,
                         stdout=server.stdout,
                         log=log,
+                        console=console,
                         log_lines=log_lines,
                         result=result,
                     )
         finally:
             await _stop(server)
+        result.files.append(pt.ROUND_CONSOLE)
+        condebug = pt.console_log(root)
+        if condebug.is_file() and not condebug.is_symlink():
+            result.files.append(pt.collect(condebug, folder, pt.ROUND_CONDEBUG, request.map_name))
+        logs = pt.server_logs(root, since)
+        file_lines = pt.read_server_log_lines(logs)
+        if logs:
+            (folder / pt.ROUND_LOGS).write_text("".join(line + "\n" for line in file_lines), encoding="utf-8")
+            result.files.append(pt.ROUND_LOGS)
+        if not log_lines and file_lines:
+            # The server wrote its log to a file and not to the console.
+            log_lines.extend(file_lines)
+            log_path.write_text("".join(line + "\n" for line in file_lines), encoding="utf-8")
+            result.rounds = [
+                pt.round_result(part, log_lines, result.rounds[i].minutes, result.rounds[i].end_reason)
+                for i, part in enumerate(pt.split_rounds(file_lines, len(result.rounds)))
+            ]
         result.files.append("server.log")
         if result.status == "ok":
+            if not log_lines:
+                raise infrastructure(
+                    "the Linux server's log was empty: it printed no log lines to the console or to its logs folder"
+                )
             missing = pt.count_bots(log_lines).missing_team()
             if missing is not None:
                 result.status = "bot_round_failed"
@@ -375,6 +403,7 @@ class BuildActivities:
         stdin: asyncio.StreamWriter,
         stdout: asyncio.StreamReader,
         log: Any,
+        console: Any,
         log_lines: list[str],
         result: PlaytestResult,
     ) -> None:
@@ -389,8 +418,11 @@ class BuildActivities:
             if not raw:
                 raise EOFError
             line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
+            console.write(line + "\n")
+            console.flush()
             if line.startswith("L "):
                 log.write(line + "\n")
+                log.flush()
                 log_lines.append(line)
             return line
 

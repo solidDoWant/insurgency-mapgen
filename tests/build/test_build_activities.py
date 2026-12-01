@@ -199,6 +199,12 @@ SERVER = """
         if command == "mp_restartround 1":
             for line in plan["round"]:
                 print(line, flush=True)
+            if plan.get("log_file"):
+                logs = pathlib.Path("insurgency/logs")
+                logs.mkdir(parents=True, exist_ok=True)
+                (logs / "L1201000.log").write_text("".join(x + "\\n" for x in plan["log_file"]))
+            if plan.get("condebug"):
+                pathlib.Path("insurgency/console.log").write_text("condebug copy\\n")
             if plan.get("crash_in_round"):
                 sys.exit(139)
         if command == "quit":
@@ -249,7 +255,51 @@ def test_recipe_is_sent_once_after_setting_breakpad_and_the_round_is_logged(tmp_
     log = (folder / "server.log").read_text().splitlines()
     assert "console noise" not in log
     assert KILL in log
-    assert result.files == ["server.log"]
+    assert result.files == [pt.ROUND_CONSOLE, "server.log"]
+
+
+def test_every_console_line_is_kept_in_the_console_file(tmp_path: Path) -> None:
+    round_lines = [*bot_lines(6, 6), "console noise", "Unknown command: foo"]
+    acts, folder = server_setup(tmp_path, {"before": ["Loading map"], "round": round_lines})
+    result = play(acts, folder, request())
+    kept = (folder / pt.ROUND_CONSOLE).read_text().splitlines()
+    assert kept == ["Loading map", "Setting breakpad minidump AppID = 222880", *round_lines]
+    assert pt.ROUND_CONSOLE in result.files
+
+
+def test_bots_are_counted_from_the_logs_folder_when_the_console_has_no_log_lines(tmp_path: Path) -> None:
+    acts, folder = server_setup(tmp_path, {"round": ["console noise"], "log_file": [*bot_lines(6, 6), KILL]})
+    result = play(acts, folder, request())
+    assert result.status == "ok"
+    assert (result.rounds[0].kills, result.rounds[0].bots) == (1, 12)
+    assert KILL in (folder / "server.log").read_text().splitlines()
+    assert KILL in (folder / pt.ROUND_LOGS).read_text().splitlines()
+    assert pt.ROUND_LOGS in result.files
+
+
+def test_a_server_with_no_log_lines_anywhere_is_an_infrastructure_error(tmp_path: Path) -> None:
+    acts, folder = server_setup(tmp_path, {"round": ["console noise"]})
+    with pytest.raises(ApplicationError) as caught:
+        play(acts, folder, request())
+    assert not caught.value.non_retryable
+    assert caught.value.type == "infrastructure"
+    assert "log was empty" in str(caught.value)
+    assert (folder / pt.ROUND_CONSOLE).read_text().splitlines()[-1] == "console noise"
+
+
+def test_the_x64_console_is_moved_aside_and_the_condebug_copy_is_kept(tmp_path: Path) -> None:
+    acts, folder = server_setup(tmp_path, {"round": bot_lines(6, 6), "condebug": True})
+    x64 = tmp_path / "server" / "insurgency" / "console.log"
+    x64.parent.mkdir(parents=True)
+    x64.write_text("x64 console\n")
+    result = play(acts, folder, request())
+    assert (tmp_path / "server" / "insurgency" / pt.CLONE_X64_CONSOLE).read_text() == "x64 console\n"
+    assert (folder / pt.ROUND_CONDEBUG).read_text() == "condebug copy\n"
+    assert pt.ROUND_CONDEBUG in result.files
+
+
+def test_the_round_server_is_started_with_condebug() -> None:
+    assert "-condebug" in pt.round_server_command(MAP)
 
 
 def test_each_further_round_restarts_without_resending_the_recipe(tmp_path: Path) -> None:
@@ -574,8 +624,8 @@ def test_baseline_plays_the_stock_map_and_writes_only_the_server_log(tmp_path: P
     result: PlaytestResult = run(acts.baseline, stock_request())
     assert result.status == "ok"
     assert [r.stuck_events for r in result.rounds] == [1]
-    assert result.files == ["server.log"]
-    assert sorted(p.name for p in folder.iterdir()) == ["server.log"]
+    assert result.files == [pt.ROUND_CONSOLE, "server.log"]
+    assert sorted(p.name for p in folder.iterdir()) == [pt.ROUND_CONSOLE, "server.log"]
     assert sorted(p.name for p in maps.iterdir()) == [f"{STOCK}.bsp", f"{STOCK}.nav"]
     assert (tmp_path / "server" / "stdin.txt").read_text().splitlines() == [*RECIPE, "log off", "quit"]
 
