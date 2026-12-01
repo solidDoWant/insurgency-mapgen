@@ -8,6 +8,8 @@
 !images/compile/bin/**
 !images/builder/sourcemod/SHA256SUMS
 !images/builder/sourcemod/mapgen_telemetry.sp
+!images/builder/sourcemod/mapgen_director.sp
+!images/builder/sourcemod/mapgen_director.games.txt
 **/*.bsp
 **/*.nav
 **/*.vpk

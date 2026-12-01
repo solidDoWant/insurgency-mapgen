@@ -75,6 +75,10 @@ def test_the_image_builds_the_director_disabled_with_its_gamedata() -> None:
     text = DOCKERFILE.read_text()
     assert "plugins/disabled/mapgen_director.smx /build/mapgen_director.sp" in text
     assert "cp /build/mapgen_director.games.txt /opt/sourcemod/addons/sourcemod/gamedata/" in text
+    # The image builds from the repository root, whose .dockerignore sends only listed files.
+    allowed = (ROOT / ".dockerignore").read_text().splitlines()
+    for name in ("SHA256SUMS", "mapgen_telemetry.sp", "mapgen_director.sp", "mapgen_director.games.txt"):
+        assert f"!images/builder/sourcemod/{name}" in allowed
 
 
 def test_the_director_logs_every_documented_line() -> None:
