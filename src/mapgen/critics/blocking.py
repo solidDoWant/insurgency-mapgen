@@ -2,8 +2,9 @@
 
 Item 0 brief conformance (checked at lint time, no build), 1 lint errors, 2 compile errors, leaks and
 nav or map-load failures, 3 validation findings, 4 the objective check, 5 no kills or a pooled stuck rate over
-the limit, 6 the first objective completed in no round. Missing telemetry is reported as such, never guessed.
-Stages beyond the first that no round reached are plan findings, not blocking ones.
+the limit. Reaching or completing any stage is not blocking: the official maps' bots take the first objective in
+only 1 of 9 baseline rounds. Missing telemetry is reported as such (a plan finding), never guessed. Stages that no
+round reached are plan findings too.
 """
 
 import math
@@ -205,23 +206,14 @@ def _telemetry(summary: BuildSummary, spec: Spec | None) -> list[CriticFinding]:
     known = [n for n in reached if n is not None]
     if not known:
         return [
-            _blocking(
-                6,
+            CriticFinding(
+                "plan",
                 "telemetry_missing",
-                "the build has no stages_reached telemetry, so the first objective cannot be checked",
-                _first_stage_ids(spec),
+                "the build has no stages_reached telemetry, so the stages the bots reached cannot be checked",
+                tuple(_first_stage_ids(spec)),
             )
         ]
     found: list[CriticFinding] = []
-    if max(known) < 1:
-        found.append(
-            _blocking(
-                6,
-                "first_objective_not_completed",
-                "the bots completed the first objective in none of the rounds",
-                _first_stage_ids(spec),
-            )
-        )
     if spec is not None:
         for index, stage in enumerate(spec.stages[1:], start=2):
             if max(known) < index:

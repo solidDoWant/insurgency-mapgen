@@ -27,7 +27,7 @@ class CriticFinding:
     kind: str
     message: str
     spec_ids: tuple[str, ...] = ()
-    # Gate item 0-6 for a blocking finding.
+    # Gate item 0-5 for a blocking finding.
     item: int = PLAN_ITEM
 
     def __post_init__(self) -> None:
