@@ -790,7 +790,46 @@ def test_nav_generate_is_sent_only_once_the_map_is_loaded(tmp_path: Path) -> Non
     assert result.status == "ok"
     assert fake.sent == ["status"] * 4 + list(pt.NAV_COMMANDS)
     assert "console line 79" in (folder / "server-x64.log").read_text().splitlines()
-    assert result.files == ["server-x64.log"]
+    assert result.files == [pt.XVFB_OUTPUT_LOG, pt.NAV_SERVER_OUTPUT_LOG, "server-x64.log"]
+
+
+FAILING_WINE = """
+    import sys
+    print("wine says hello")
+    print("wine cannot start", file=sys.stderr)
+    sys.exit(1)
+"""
+CHATTY_XVFB = """
+    import pathlib, sys, time
+    print("xvfb out", flush=True)
+    print("xvfb err", file=sys.stderr)
+    sock = pathlib.Path(sys.argv[0]).parents[1] / "x11" / "X99"
+    sock.parent.mkdir(parents=True, exist_ok=True)
+    sock.write_text("")
+    time.sleep(60)
+"""
+
+
+async def refused(command: str, **_: Any) -> str:
+    await asyncio.sleep(0.5)  # a real connection attempt takes time; the fake server has exited by then
+    raise ConnectionRefusedError(command)
+
+
+def test_a_server_that_exits_at_once_still_leaves_its_output_and_the_failure(tmp_path: Path) -> None:
+    acts, folder, _, _ = nav_setup(tmp_path, loads_after=None)
+    acts.rcon_call = refused
+    write_tool(tmp_path / "bin" / "wine", FAILING_WINE)
+    write_tool(tmp_path / "bin" / "Xvfb", CHATTY_XVFB)
+    result = PlaytestResult(status="ok")
+    with pytest.raises(ApplicationError, match="exited with status 1 before it loaded"):
+        generate(acts, folder, result)
+    server_out = (folder / pt.NAV_SERVER_OUTPUT_LOG).read_text()
+    assert "wine says hello" in server_out
+    assert "wine cannot start" in server_out
+    xvfb_out = (folder / pt.XVFB_OUTPUT_LOG).read_text()
+    assert "xvfb out" in xvfb_out
+    assert "xvfb err" in xvfb_out
+    assert result.files == [pt.XVFB_OUTPUT_LOG, pt.NAV_SERVER_OUTPUT_LOG]
 
 
 def test_a_map_that_does_not_load_in_five_minutes_fails_with_the_console_tail(tmp_path: Path) -> None:
@@ -804,7 +843,7 @@ def test_a_map_that_does_not_load_in_five_minutes_fails_with_the_console_tail(tm
     assert "did not load" in result.errors[0]
     assert result.errors[1:] == [f"console line {i}" for i in range(30, 80)]
     assert (folder / "server-x64.log").is_file()
-    assert result.files == ["server-x64.log"]
+    assert result.files == [pt.XVFB_OUTPUT_LOG, pt.NAV_SERVER_OUTPUT_LOG, "server-x64.log"]
 
 
 def test_a_map_that_loads_on_the_last_poll_before_five_minutes_is_used(tmp_path: Path) -> None:

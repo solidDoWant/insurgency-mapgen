@@ -38,6 +38,9 @@ RUNNING_LINE = "GR_STATE_RND_RUNNING"
 SENT_MARKER = "mapgen-sent:"
 # The x64 server's console.log, under its name in the build folder.
 NAV_SERVER_LOG = "server-x64.log"
+# What the Wine process and Xvfb print (stdout and stderr together); a server that dies early writes no console.
+NAV_SERVER_OUTPUT_LOG = "server-x64-output.log"
+XVFB_OUTPUT_LOG = "xvfb-output.log"
 # What the Linux round server leaves: everything it printed, its -condebug copy, and its logs/*.log lines.
 ROUND_CONSOLE = "console-linux.log"
 ROUND_CONDEBUG = "console.log"
@@ -654,6 +657,8 @@ def artifact_names(map_name: str) -> frozenset[str]:
             f"{map_name}.lin",
             "compile.log",
             NAV_SERVER_LOG,
+            NAV_SERVER_OUTPUT_LOG,
+            XVFB_OUTPUT_LOG,
             *ROUND_FILE_NAMES,
             *ROUND_TELEMETRY,
         }
