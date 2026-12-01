@@ -240,6 +240,8 @@ SERVER = """
                 logs = pathlib.Path("insurgency/logs")
                 logs.mkdir(parents=True, exist_ok=True)
                 (logs / name).write_text("".join(x + "\\n" for x in content))
+            if not plan.get("never_running"):
+                print("Gamerules: entering state 'GR_STATE_RND_RUNNING'", flush=True)
             later = plan.get("round_after_restart", [])
             for line in later[restarts - 2] if restarts >= 2 and len(later) >= restarts - 1 else plan["round"]:
                 print(line, flush=True)
@@ -365,7 +367,12 @@ def test_every_console_line_is_kept_in_the_console_file(tmp_path: Path) -> None:
     result = play(acts, folder, request())
     kept = (folder / pt.ROUND_CONSOLE).read_text().splitlines()
     kept = [ln for ln in kept if f" {pt.SENT_MARKER} " not in ln and ln != TICK_LINE]
-    assert kept == ["Loading map", "Setting breakpad minidump AppID = 222880", *round_lines]
+    assert kept == [
+        "Loading map",
+        "Setting breakpad minidump AppID = 222880",
+        f"Gamerules: entering state '{pt.RUNNING_LINE}'",
+        *round_lines,
+    ]
     assert pt.ROUND_CONSOLE in result.files
 
 
@@ -404,6 +411,24 @@ def test_a_server_where_no_bot_joins_fails_as_a_bot_round_with_the_console_tail(
     assert result.rounds == []
     assert "bot joined" in result.errors[0]
     assert "Setting breakpad" in result.errors[0]
+
+
+def test_a_round_where_bots_join_but_never_reach_running_fails_as_a_bot_round(tmp_path: Path) -> None:
+    acts, folder = server_setup(
+        tmp_path, {"round": bot_lines(6, 6), "never_running": True, "ticks": TICKS_PAST_NO_BOTS_LIMIT}
+    )
+    result = play(acts, folder, request())
+    assert result.status == "bot_round_failed"
+    assert result.rounds == []
+    assert "round never started" in result.errors[0]
+    assert "fake-server clock tick" in result.errors[0]
+
+
+def test_a_round_that_reaches_running_plays_normally(tmp_path: Path) -> None:
+    acts, folder = server_setup(tmp_path, {"round": bot_lines(6, 6)})
+    result = play(acts, folder, request())
+    assert result.status == "ok"
+    assert len(result.rounds) == 1
 
 
 def test_the_recipe_waits_for_a_quiet_console_and_goes_one_line_per_write(tmp_path: Path) -> None:
