@@ -96,6 +96,7 @@ class Built:
         self.vmf = VMF.parse(Keyvalues.parse(self.files.vmf))
         self.group_names = {group.id: group.name for group in self.vmf.vis_tree}
         self.planes = {solid.id: self._planes(solid) for solid in self.vmf.brushes}
+        self._stack_planes()
 
     @staticmethod
     def _planes(solid: Solid) -> list[tuple[np.ndarray, np.ndarray]]:
@@ -103,6 +104,19 @@ class Built:
         for side in solid.sides:
             planes.append((_outward_normal(side), np.array(tuple(side.planes[0]), dtype=float)))
         return planes
+
+    def _stack_planes(self) -> None:
+        """All brushes' planes in two padded arrays, so ``solid_at`` tests every brush at once.
+
+        A padding plane has a zero normal, which every point satisfies.
+        """
+        most = max((len(planes) for planes in self.planes.values()), default=0)
+        count = len(self.planes)
+        self._normals = np.zeros((count, most, 3))
+        self._origins = np.zeros((count, most, 3))
+        for i, planes in enumerate(self.planes.values()):
+            for j, (normal, origin) in enumerate(planes):
+                self._normals[i, j], self._origins[i, j] = normal, origin
 
     def brush_group(self, solid: Solid) -> str:
         assert len(solid.visgroup_ids) == 1, f"brush {solid.id} is not in exactly one visgroup"
@@ -116,7 +130,8 @@ class Built:
         return all(float(np.dot(normal, p - origin)) <= 0 for normal, origin in self.planes[solid.id])
 
     def solid_at(self, point: tuple[float, float, float]) -> bool:
-        return any(self.contains(solid, point) for solid in self.vmf.brushes)
+        offsets = np.einsum("bpk,bpk->bp", self._normals, np.array(point, dtype=float) - self._origins)
+        return bool((offsets <= 0).all(axis=1).any())
 
     def solid_at_points(self, points: np.ndarray) -> np.ndarray:
         """Whether each row of `points` is inside any brush, testing all points per brush in one call."""

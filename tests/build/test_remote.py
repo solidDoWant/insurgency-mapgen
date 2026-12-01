@@ -81,6 +81,8 @@ def test_command_exits_non_zero_on_a_failed_build(tmp_path: Path, monkeypatch: p
     def work(url: str) -> int:
         monkeypatch.setenv(URL_ENV, url)
         monkeypatch.setenv(TOKEN_ENV, TOKEN)
+        # The command polls every 10 seconds; poll fast so the test does not wait.
+        monkeypatch.setattr(cli, "remote_build", functools.partial(remote_build, poll_seconds=0.05))
         return cli.main(["remote-build", str(spec), "--out", str(out)])
 
     status = asyncio.run(_with_service(tmp_path / "svc", "leak", work))
