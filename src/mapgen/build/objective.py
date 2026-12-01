@@ -9,8 +9,9 @@ Security bot into the zone with ``mapgen_teleport <player index> x y z``, a serv
 client). The plugin answers ``teleported i=<index> ...`` or ``teleport_failed ...``, and the next ``pos``
 sample of each bot says whether it is in the zone; ``teleport_report`` turns both into log lines.
 A cache is destroyed by
-firing the ``env_explosion`` the VMF writer puts above it. A cache stage is done when the telemetry
-plugin logs ``destroyed`` for it, also for the last stage.
+firing the ``env_explosion`` the VMF writer puts above it, only after the plugin logs ``stage_start`` for the
+stage and a short delay: an explosion sent while the server still sets the stage up does nothing. A cache
+stage is done when the telemetry plugin logs ``destroyed`` for it, also for the last stage.
 """
 
 from __future__ import annotations
@@ -50,6 +51,7 @@ _ZONE = re.compile(r"^\[ins_spawnzone\] '(?P<zone>[^']+)' (?P<state>enabled|disa
 _CHEATS_ON = re.compile(r'"sv_cheats" = "1"')
 _CAPTURED = re.compile(r'^L [^"]*Team "#Team_Security" triggered "obj_captured"')
 _DESTROYED = re.compile(r"^L [^\"]*mapgen_telemetry destroyed i=(?P<stage>\d+)(?:\s|$)")
+_STAGE_START = re.compile(r"^L [^\"]*mapgen_telemetry stage_start i=(?P<stage>\d+)(?:\s|$)")
 _CLIENT = re.compile(
     r'^L [^"]*"(?P<name>[^"<]*)<(?P<uid>\d+)><(?P<steam>[^>]*)><[^>]*>" (?P<event>connected|disconnected)\b'
 )
@@ -118,6 +120,11 @@ def captured(lines: Iterable[str]) -> bool:
 def destroyed(lines: Iterable[str], stage: int) -> bool:
     """Whether the telemetry plugin logged the cache of stage ``stage`` (from 0) destroyed."""
     return any((m := _DESTROYED.match(line)) is not None and int(m["stage"]) == stage for line in lines)
+
+
+def stage_started(lines: Iterable[str], stage: int) -> bool:
+    """Whether the telemetry plugin logged that stage ``stage`` (from 0) began."""
+    return any((m := _STAGE_START.match(line)) is not None and int(m["stage"]) == stage for line in lines)
 
 
 def spawns_moved(states: dict[tuple[str, int], bool], current: str, following: str) -> bool:
