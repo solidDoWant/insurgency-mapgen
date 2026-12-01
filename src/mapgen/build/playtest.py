@@ -76,6 +76,8 @@ class RoundTiming:
     no_bots_seconds: float = 180.0
     # How often the logs folder is read while waiting for bots.
     poll_seconds: float = 1.0
+    # While a round runs, ``stats`` goes to the console this often so the log shows the server's frame rate.
+    stats_seconds: float = 60.0
 
 
 ROUND_TIMING = RoundTiming()

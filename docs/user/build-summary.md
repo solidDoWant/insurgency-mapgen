@@ -14,7 +14,7 @@ A build folder can hold these files:
 - `compile.log`: the output of the compile tools.
 - `server-x64.log`: the console of the x64 server that runs `nav_generate`. The build keeps it also when the map does not load.
 - `server.log`: the log lines (the ones that start with `L `) of the bot rounds on the Linux server.
-- `console-linux.log`: every line that the Linux server printed.
+- `console-linux.log`: every line that the Linux server printed. During a round, the worker sends `stats` to the console once a minute, so the reply (the server's frame rate) is in this file.
 - `console.log`: the same console, as the server wrote it with `-condebug`.
 - `server-logs.log`: the lines from the server's own `logs` folder. The build reads bots from this file when the console shows no log lines. If both are empty, the build fails with an infrastructure error and not with `bot_round_failed`.
 - `summary.json`: this summary.
