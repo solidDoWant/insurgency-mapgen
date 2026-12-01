@@ -20,11 +20,19 @@ digest: {{ .Values.image.digest | quote }}
   value: {{ $t.namespace | quote }}
 - name: TEMPORAL_TASK_QUEUE
   value: {{ $t.taskQueue | quote }}
+{{- if $t.apiKey.secretKeyRef }}
+- name: TEMPORAL_API_KEY
+  valueFrom:
+    secretKeyRef:
+      name: {{ $t.apiKey.secretKeyRef.name }}
+      key: {{ $t.apiKey.secretKeyRef.key }}
+{{- else if $t.apiKey.value }}
 - name: TEMPORAL_API_KEY
   value: {{ $t.apiKey.value | quote }}
+{{- end }}
 - name: TEMPORAL_TLS
   value: {{ $t.tls.enabled | quote }}
-{{- if $t.tls.enabled }}
+{{- if and $t.tls.enabled $t.tls.caCert.secretKeyRef }}
 - name: TEMPORAL_TLS_CA_CERT
   valueFrom:
     secretKeyRef:
@@ -50,10 +58,10 @@ limits:
   memory: {{ .memory | quote }}
 {{- end -}}
 
-{{/* The pod labels the Temporal frontend and Teleport proxy network policies admit. */}}
-{{- define "mapgen.podLabels" -}}
-endpoints.netpols.home.arpa/temporal-frontend-client: "true"
-endpoints.netpols.home.arpa/teleport-bot-client: "true"
+{{/* The labels and annotations the release adds to both pods. */}}
+{{- define "mapgen.podMetadata" -}}
+labels: {{ .Values.podLabels | toJson }}
+annotations: {{ .Values.podAnnotations | toJson }}
 {{- end -}}
 
 {{/* tbot runs as a native sidecar, so the app starts after the JWT exists. */}}
@@ -133,10 +141,11 @@ controllers:
     serviceAccount:
       identifier: insurgency-mapgen
     pod:
-      labels:
-        {{- include "mapgen.podLabels" . | nindent 8 }}
+      {{- include "mapgen.podMetadata" . | nindent 6 }}
+    {{- if .Values.tbot.enabled }}
     initContainers:
       {{- include "mapgen.tbot" . | nindent 6 }}
+    {{- end }}
     containers:
       gateway:
         image:
@@ -163,19 +172,20 @@ controllers:
                 port: http
   worker:
     type: deployment
-    # The replica count belongs to the KEDA ScaledObject.
-    replicas: null
+    # With KEDA on, the replica count belongs to the ScaledObject.
+    replicas: {{ if .Values.worker.keda.enabled }}null{{ else }}{{ .Values.worker.replicas }}{{ end }}
     strategy: RollingUpdate
     serviceAccount:
       identifier: insurgency-mapgen
     pod:
-      labels:
-        {{- include "mapgen.podLabels" . | nindent 8 }}
+      {{- include "mapgen.podMetadata" . | nindent 6 }}
       # Longer than the longest playtest; the worker finishes its running
       # activity after SIGTERM.
       terminationGracePeriodSeconds: {{ .Values.worker.terminationGracePeriodSeconds }}
+    {{- if .Values.tbot.enabled }}
     initContainers:
       {{- include "mapgen.tbot" . | nindent 6 }}
+    {{- end }}
     containers:
       worker:
         image:
@@ -204,17 +214,19 @@ service:
       http:
         port: {{ .Values.gateway.port }}
         targetPort: http
+{{- if .Values.route.enabled }}
 route:
   gateway:
     kind: HTTPRoute
     forceRename: insurgency-mapgen-gateway
-    parentRefs:
-      - name: internal-gateway
-        namespace: networking
+    parentRefs: {{ .Values.route.parentRefs | toJson }}
+    hostnames: {{ .Values.route.hostnames | toJson }}
     rules:
       - backendRefs:
           - identifier: gateway
             port: {{ .Values.gateway.port }}
+{{- end }}
+{{- if .Values.metrics.podMonitor.enabled }}
 podMonitor:
   insurgency-mapgen:
     forceRename: insurgency-mapgen
@@ -225,10 +237,12 @@ podMonitor:
         app.kubernetes.io/instance: {{ .Release.Name }}
     podMetricsEndpoints:
       - port: metrics
+{{- end }}
 persistence:
+  {{- if .Values.tbot.enabled }}
   tbot-config:
     type: configMap
-    name: {{ .Values.tbot.configMap }}
+    name: {{ required "tbot.configMap is required" .Values.tbot.configMap }}
     advancedMounts:
       gateway: &tbotConfig
         tbot:
@@ -265,11 +279,13 @@ persistence:
           - path: /var/run/secrets/tokens
             readOnly: true
       worker: *tbotToken
+  {{- with .Values.config.temporal.tls.caCert.secretKeyRef }}
+  {{- if $.Values.config.temporal.tls.enabled }}
   root-ca:
     type: secret
-    name: root-ca-pub-cert
+    name: {{ .name }}
     items:
-      - key: ca.pem
+      - key: {{ .key }}
         path: root-ca.pem
     advancedMounts:
       gateway: &rootCa
@@ -278,6 +294,9 @@ persistence:
             subPath: root-ca.pem
             readOnly: true
       worker: *rootCa
+  {{- end }}
+  {{- end }}
+  {{- end }}
   artifacts:
     existingClaim: {{ .Values.volumes.artifacts }}
     advancedMounts:
@@ -317,7 +336,9 @@ persistence:
         volumeClaimTemplate:
           spec:
             accessModes: [ReadWriteOnce]
-            storageClassName: ssd-replicated-3x
+            {{- with .Values.volumes.serverStorageClass }}
+            storageClassName: {{ . | quote }}
+            {{- end }}
             dataSource:
               kind: PersistentVolumeClaim
               name: {{ .Values.volumes.serverGolden }}

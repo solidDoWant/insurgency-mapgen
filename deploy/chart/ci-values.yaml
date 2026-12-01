@@ -1,9 +1,46 @@
-# Values for the chart checks: an image and a tbot image that pass the
-# image-reference check. The digests are placeholders; nothing pulls them.
+# The owner's cluster settings as the release sets them, for the chart checks.
+# The image digests are placeholders; nothing pulls them.
 image:
   repository: ghcr.io/example/builder
   tag: sha-0123456789ab
   digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+imagePullSecrets:
+  - harbor-pull
+podLabels:
+  endpoints.netpols.home.arpa/temporal-frontend-client: "true"
+  endpoints.netpols.home.arpa/teleport-bot-client: "true"
+config:
+  temporal:
+    address: temporal-frontend.data.svc.cluster.local:7233
+    namespace: insurgency-mapgen
+    apiKey:
+      value: file:///var/run/teleport/jwt/jwt_svid
+    tls:
+      enabled: true
+      caCert:
+        secretKeyRef:
+          name: root-ca-pub-cert
+          key: ca.pem
+    keda:
+      apiKey:
+        secretKeyRef:
+          name: insurgency-mapgen-temporal-keda-auth
+          key: jwt_svid
 tbot:
+  enabled: true
+  configMap: insurgency-mapgen-tbot-config
   tokenAudience: teleport.example.test
   image: quay.io/example/tbot@sha256:1111111111111111111111111111111111111111111111111111111111111111
+worker:
+  keda:
+    enabled: true
+volumes:
+  serverStorageClass: ssd-replicated-3x
+route:
+  enabled: true
+  parentRefs:
+    - name: internal-gateway
+      namespace: networking
+metrics:
+  podMonitor:
+    enabled: true

@@ -1,4 +1,9 @@
+{{- if .Values.worker.keda.enabled }}
 {{- $t := .Values.config.temporal }}
+{{- $apiKey := $t.keda.apiKey.secretKeyRef }}
+{{- $ca := dict }}
+{{- if $t.tls.enabled }}{{ $ca = $t.tls.caCert.secretKeyRef | default dict }}{{ end }}
+{{- if or $apiKey $ca }}
 apiVersion: keda.sh/v1alpha1
 kind: TriggerAuthentication
 metadata:
@@ -7,15 +12,18 @@ metadata:
     {{- include "mapgen.labels" (dict "root" $ "controller" "worker") | nindent 4 }}
 spec:
   secretTargetRef:
+    {{- if $apiKey }}
     - parameter: apiKey
-      name: {{ $t.keda.apiKey.secretKeyRef.name }}
-      key: {{ $t.keda.apiKey.secretKeyRef.key }}
-    {{- if $t.tls.enabled }}
+      name: {{ $apiKey.name }}
+      key: {{ $apiKey.key }}
+    {{- end }}
+    {{- if $ca }}
     - parameter: ca
-      name: {{ $t.tls.caCert.secretKeyRef.name }}
-      key: {{ $t.tls.caCert.secretKeyRef.key }}
+      name: {{ $ca.name }}
+      key: {{ $ca.key }}
     {{- end }}
 ---
+{{- end }}
 apiVersion: keda.sh/v1alpha1
 kind: ScaledObject
 metadata:
@@ -37,5 +45,8 @@ spec:
         queueTypes: workflow,activity
         targetQueueSize: "1"
         activationTargetQueueSize: "0"
+      {{- if or $apiKey $ca }}
       authenticationRef:
         name: insurgency-mapgen-worker
+      {{- end }}
+{{- end }}

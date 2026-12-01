@@ -2,7 +2,7 @@
 
 For: the operator. You deploy the build service with the Helm chart in `deploy/chart`.
 
-The chart uses the bjw-s `common` library chart, version 5.0.0, from `https://bjw-s-labs.github.io/helm-charts`. `Chart.lock` pins that version. The library is not in git. `scripts/ci/chart-deps.sh` downloads it into `deploy/chart/charts/`. Run that script before you run `helm template` or `helm lint` on the chart yourself.
+The chart uses the bjw-s `common` library chart, version 5.3.0, from `https://bjw-s-labs.github.io/helm-charts`. `Chart.lock` pins that version. The library is not in git. `scripts/ci/chart-deps.sh` downloads it into `deploy/chart/charts/`. Run that script before you run `helm template` or `helm lint` on the chart yourself.
 
 ## What CI does
 
@@ -10,33 +10,43 @@ When a push to `master` changes the chart or the builder image, CI packages the 
 
 Follow the range `>=0.1.0 <1.0.0` in the OCIRepository. A merged change then deploys by itself.
 
-## What the HelmRelease must set
+## The values
 
-Every key is in `deploy/chart/values.yaml`, and `values.schema.json` rejects other keys. Set these:
+Every key is in `deploy/chart/values.yaml`, and `values.schema.json` rejects other keys. The defaults work on any cluster. For a minimal example, see `deploy/README.md`. You must set `image.repository`. Chart publishing sets the tag and the digest.
 
-| Key | Value |
-| --- | --- |
-| `image.repository` | The builder image in Harbor, without a tag. |
-| `tbot.image` | The tbot image, pinned by digest. The chart does not choose a Teleport version. |
-| `tbot.tokenAudience` | The audience of the ServiceAccount token tbot joins with: `teleport.` and the cluster domain. It has no default. |
-| `route.gateway.hostnames` | The host names of the gateway's HTTPRoute. |
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `imagePullSecrets` | none | Names of image pull Secrets for both pods. |
+| `podLabels`, `podAnnotations` | none | Added to both pods. Use them, for example, for network policy labels. |
+| `config.temporal.address`, `namespace`, `taskQueue` | `localhost:7233`, `default`, `mapgen-build` | The Temporal server and queue. |
+| `config.temporal.apiKey.value` | empty | A plain API key, or a `file://` path that the apps read on every call. |
+| `config.temporal.apiKey.secretKeyRef` | empty | A Secret (`name`, `key`) that holds the API key. Use it instead of `value`. |
+| `config.temporal.tls.enabled` | `false` | Turns on TLS to Temporal. |
+| `config.temporal.tls.caCert.secretKeyRef` | empty | A Secret (`name`, `key`) with the CA certificate. Without it, the system roots apply. |
+| `config.temporal.keda.apiKey.secretKeyRef` | empty | The Secret that KEDA reads the API key from. |
+| `tbot.enabled` | `false` | Adds tbot as a sidecar in both pods. It writes a Teleport JWT to `/var/run/teleport/jwt`. |
+| `tbot.configMap`, `tbot.image`, `tbot.tokenAudience` | empty | Required when `tbot.enabled` is `true`. The ConfigMap has the key `tbot.yaml`. The image is pinned by digest. |
+| `route.enabled` | `false` | Renders an HTTPRoute to the gateway Service. |
+| `route.parentRefs`, `route.hostnames` | none | The Gateways to attach to and the host names. |
+| `metrics.podMonitor.enabled` | `false` | Renders a PodMonitor for port 9090 of both pods. |
+| `worker.keda.enabled` | `false` | Scales the workers with a KEDA ScaledObject. |
+| `worker.replicas` | `1` | The fixed worker count when KEDA is off. |
+| `worker.maxReplicas` | `2` | The upper bound when KEDA is on. |
+| `volumes.serverStorageClass` | empty | The storage class of the per-worker server volume (30 GiB). Empty uses the cluster default. |
 
-The HTTPRoute attaches to the Gateway `internal-gateway` in the namespace `networking`. To attach it to a different Gateway, set `route.gateway.parentRefs`. The `route` key takes the `common` library's route values. They replace the values that the chart sets.
+Set `gateway.resources` and `worker.resources` (`cpu`, `memory`) to change the resources of the app containers. The memory request equals the limit, and there is no CPU limit.
 
-The other keys have the defaults that match the fixed names: release `insurgency-mapgen`, ServiceAccount `insurgency-mapgen`, controllers `gateway` and `worker`, Service `insurgency-mapgen-gateway` on port 8080, health on port 8081 and metrics on port 9090.
+The object names are fixed: ServiceAccount `insurgency-mapgen`, controllers `gateway` and `worker`, Service `insurgency-mapgen-gateway` on port 8080, health on port 8081 and metrics on port 9090.
 
 ## What the chart expects in the namespace
 
-- Secrets `harbor-pull`, `root-ca-pub-cert` (key `ca.pem`), `insurgency-mapgen-temporal-keda-auth` (key `jwt_svid`) and `mapgen-build-token` (key `token`).
-- The ConfigMap `insurgency-mapgen-tbot-config` (key `tbot.yaml`). tbot writes the JWT to `/var/run/teleport/jwt`.
-- The volumes `client-windows` (the workers mount it read-only), `dedicated-server` (each worker pod clones it into its own volume of class `ssd-replicated-3x`, 30 GiB) and `build-artifacts` (shared by the gateway and the workers).
+- The Secret `mapgen-build-token` (key `token`), and every other Secret and ConfigMap that your values name.
+- The volumes `client-windows` (the workers mount it read-only), `dedicated-server` (each worker pod clones it into its own volume) and `build-artifacts` (shared by the gateway and the workers).
 
-tbot runs as a native sidecar (an init container that keeps running), so the app starts after the JWT exists. Both pods carry the labels `endpoints.netpols.home.arpa/temporal-frontend-client` and `endpoints.netpols.home.arpa/teleport-bot-client`, which the cluster's network policies use. Set `gateway.resources` and `worker.resources` (`cpu`, `memory`) to change the app containers' resources. The memory request equals the limit, and there is no CPU limit.
-
-A PodMonitor named `insurgency-mapgen` collects the metrics from port 9090 of the gateway pod and the worker pods. The pods do not mount the ServiceAccount token of the Kubernetes API. tbot uses its own projected token.
+When tbot is on, it runs as a native sidecar (an init container that keeps running), so the app starts after the JWT exists. The pods do not mount the ServiceAccount token of the Kubernetes API.
 
 The gateway mounts no game file. The Steam login stays on its own volume in the cluster. The chart never mounts it.
 
 ## Scaling
 
-KEDA scales the workers from 0 to 2 on the backlog of the task queue `mapgen-build`, with a cooldown of 900 seconds. A worker has 6600 seconds to finish its job after SIGTERM. The gateway is always one pod.
+When `worker.keda.enabled` is `true`, KEDA scales the workers from 0 to `worker.maxReplicas` on the backlog of the task queue `mapgen-build`, with a cooldown of 900 seconds. A worker has 6600 seconds to finish its job after SIGTERM. The gateway is always one pod.
