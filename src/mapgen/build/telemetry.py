@@ -1,0 +1,178 @@
+"""Reading the ``mapgen_telemetry`` game-log lines of a round.
+
+The plugin (``images/builder/sourcemod``) writes ``mapgen_telemetry <event> key=value ...`` lines.
+The log is untrusted input: a line that does not parse, or has a missing, non-finite or out-of-range
+value, is skipped and counted, and never stops the build.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import re
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from mapgen.build.models import Capture
+from mapgen.model.nav import NavFormatError, load_nav
+from mapgen.model.objectives import AreaLocator
+
+_LINE = re.compile(r"^L \d\d/\d\d/\d{4} - \d\d:\d\d:\d\d: mapgen_telemetry (?P<event>\S+)(?P<rest>.*)$")
+MAX_LINE = 512
+MAX_STAGE = 255
+MAX_COORD = 1_000_000.0
+MAX_TIME = 10_000_000.0
+_REQUIRED: dict[str, tuple[str, ...]] = {
+    "stage_start": ("i",),
+    "stage_end": ("i", "reason"),
+    "captured": ("i", "team", "t"),
+    "destroyed": ("i", "team", "t"),
+    "pos": ("uid", "team", "x", "y", "z", "t"),
+}
+
+
+@dataclass
+class Sample:
+    uid: int
+    team: int
+    x: float
+    y: float
+    z: float
+    t: float
+
+
+@dataclass
+class RoundTelemetry:
+    """What one round's lines say; ``stages_reached`` is ``None`` when the round has no valid plugin line."""
+
+    stages_reached: int | None = None
+    captures: list[Capture] = field(default_factory=list)
+    samples: list[Sample] = field(default_factory=list)
+    skipped: int = 0
+
+
+class _Bad(ValueError):
+    pass
+
+
+def _number(fields: dict[str, str], key: str, limit: float) -> float:
+    try:
+        value = float(fields[key])
+    except ValueError as exc:
+        raise _Bad(key) from exc
+    if not math.isfinite(value) or abs(value) > limit:
+        raise _Bad(key)
+    return value
+
+
+def _integer(fields: dict[str, str], key: str, limit: int) -> int:
+    value = _number(fields, key, limit)
+    if value != int(value):
+        raise _Bad(key)
+    return int(value)
+
+
+def _fields(event: str, rest: str) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for token in rest.split():
+        key, sep, value = token.partition("=")
+        if not sep or not key:
+            raise _Bad(token)
+        out[key] = value
+    if any(key not in out for key in _REQUIRED[event]):
+        raise _Bad(event)
+    return out
+
+
+@dataclass
+class _Event:
+    kind: str
+    stage: int = 0
+    t: float = 0.0
+    sample: Sample | None = None
+
+
+def _read(line: str, match: re.Match[str]) -> _Event:
+    """The values of one plugin line; raises ``_Bad`` when it does not parse."""
+    event = match["event"]
+    if len(line) > MAX_LINE or event not in _REQUIRED:
+        raise _Bad(line[:40])
+    fields = _fields(event, match["rest"])
+    if event == "pos":
+        sample = Sample(
+            uid=_integer(fields, "uid", 1_000_000_000),
+            team=_integer(fields, "team", 255),
+            x=_number(fields, "x", MAX_COORD),
+            y=_number(fields, "y", MAX_COORD),
+            z=_number(fields, "z", MAX_COORD),
+            t=_number(fields, "t", MAX_TIME),
+        )
+        return _Event(event, sample=sample)
+    stage = _integer(fields, "i", MAX_STAGE)
+    if stage < 0:
+        raise _Bad("i")
+    if event in ("captured", "destroyed"):
+        _integer(fields, "team", 255)
+        return _Event(event, stage=stage, t=_number(fields, "t", MAX_TIME))
+    return _Event(event, stage=stage)
+
+
+def parse_round(lines: Iterable[str]) -> RoundTelemetry:
+    """Stages reached, captures and position samples from one round's log lines, in log order.
+
+    ``stages_reached`` counts the objectives completed (a capture or a destroyed cache) in each game round
+    inside the round: a game round starts at ``stage_start i=0``, and a stage counts once per game round.
+    ``captures`` holds the first completion of each stage in each game round.
+    """
+    result = RoundTelemetry()
+    seen = False
+    done: set[int] = set()
+    total = 0
+    started = False
+    for line in lines:
+        match = _LINE.match(line)
+        if match is None:
+            continue
+        try:
+            event = _read(line, match)
+        except _Bad:
+            result.skipped += 1
+            continue
+        seen = True
+        if event.kind == "stage_start":
+            if event.stage == 0 and (started or done):
+                total += len(done)
+                done = set()
+            started = True
+        elif event.kind in ("captured", "destroyed") and event.stage not in done:
+            done.add(event.stage)
+            result.captures.append(Capture(stage=event.stage, t=round(event.t, 2)))
+        elif event.sample is not None:
+            result.samples.append(event.sample)
+    if seen:
+        result.stages_reached = total + len(done)
+    return result
+
+
+def locate(nav: Path) -> AreaLocator | None:
+    """The area locator for a nav file; ``None`` when the file is missing or does not parse."""
+    try:
+        return AreaLocator(load_nav(nav))
+    except (OSError, NavFormatError, ValueError):
+        return None
+
+
+def telemetry_lines(samples: Sequence[Sample], locator: AreaLocator | None) -> list[str]:
+    """One JSON line per sample, sorted by ``(t, uid)``; x, y and z in whole units, the nav area from the nav file."""
+    lines = []
+    for sample in sorted(samples, key=lambda s: (s.t, s.uid)):
+        x, y, z = round(sample.x), round(sample.y), round(sample.z)
+        area = None if locator is None else locator.under((float(x), float(y), float(z)))
+        record = {"area": area, "t": sample.t, "team": sample.team, "uid": sample.uid, "x": x, "y": y, "z": z}
+        lines.append(json.dumps(record, sort_keys=True))
+    return lines
+
+
+def write_telemetry(path: Path, samples: Sequence[Sample], locator: AreaLocator | None) -> None:
+    path.write_text("".join(line + "\n" for line in telemetry_lines(samples, locator)), encoding="utf-8")

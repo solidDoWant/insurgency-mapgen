@@ -65,7 +65,7 @@ When Temporal no longer knows a build, the gateway reads the build's `summary.js
 
 ## Download a file
 
-`GET /builds/<build id>/<file>` returns one file. The gateway serves only these names, and only as regular files directly in the build's folder: `<map>.bsp`, `<map>.nav`, `<map>.lin`, `compile.log`, `server.log`, `console-linux.log`, `console.log`, `server-logs.log` and `summary.json`. For a baseline, it serves only those four server files and `summary.json`, because the map and its nav are game files. Any other name, a link or a path gets 404.
+`GET /builds/<build id>/<file>` returns one file. The gateway serves only these names, and only as regular files directly in the build's folder: `<map>.bsp`, `<map>.nav`, `<map>.lin`, `compile.log`, `server.log`, `console-linux.log`, `console.log`, `server-logs.log`, `telemetry-1.jsonl` to `telemetry-3.jsonl` and `summary.json`. For a baseline, it serves only those four server files and `summary.json`, because the map and its nav are game files. Any other name, a link or a path gets 404.
 
 ## Retention
 

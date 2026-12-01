@@ -34,6 +34,9 @@ def zone(name: str, state: str, team: int) -> str:
 CAPTURED = 'L 01/02/2030 - 10:00:00: Team "#Team_Security" triggered "obj_captured" (object "")'
 
 
+DESTROYED_1 = "L 01/02/2030 - 10:00:00: mapgen_telemetry destroyed i=1 team=2 t=12.00"
+
+
 def moved(current: str, following: str) -> list[str]:
     return [
         zone(current, "disabled", 2),
@@ -136,13 +139,18 @@ def test_a_stage_passes_when_its_capture_moves_the_spawns_to_the_next_zone() -> 
     assert obj.stage_result(PLAN, 1, [CAPTURED]) == ObjectiveStage("b", objective_done=True, spawns_moved=None)
 
 
-def test_a_cache_stage_is_done_when_the_spawns_move_to_the_next_zone() -> None:
+def test_a_cache_stage_is_done_when_its_destroyed_line_is_logged() -> None:
     plan = [obj.StagePlan("a", "cache", None, "spawnzone_1"), PLAN[1]]
+    destroyed = "L 01/02/2030 - 10:00:00: mapgen_telemetry destroyed i=0 team=2 t=12.00"
     assert obj.stage_result(plan, 0, [CAPTURED]) == ObjectiveStage("a", objective_done=False)
-    half = moved("spawnzone_1", "spawnzone_2")[:-1]
-    assert obj.stage_result(plan, 0, half) == ObjectiveStage("a", objective_done=False)
-    done = obj.stage_result(plan, 0, moved("spawnzone_1", "spawnzone_2"))
+    assert obj.stage_result(plan, 0, moved("spawnzone_1", "spawnzone_2")) == ObjectiveStage("a", objective_done=False)
+    assert obj.stage_result(plan, 0, [destroyed]) == ObjectiveStage("a", objective_done=True, spawns_moved=False)
+    done = obj.stage_result(plan, 0, [destroyed, *moved("spawnzone_1", "spawnzone_2")])
     assert done == ObjectiveStage("a", objective_done=True, spawns_moved=True)
+    # A cache in the last stage is done on its line too.
+    last = [PLAN[0], obj.StagePlan("b", "cache", None, "spawnzone_2")]
+    destroyed_last = destroyed.replace("i=0", "i=1")
+    assert obj.stage_result(last, 1, [destroyed_last]) == ObjectiveStage("b", objective_done=True)
 
 
 def test_cache_commands_set_off_the_explosion_named_after_the_stage() -> None:
@@ -184,7 +192,7 @@ def test_the_worker_completes_each_stage_in_order_and_records_the_spawn_moves(tm
             "round": [*act.bot_lines(1, 1), *bots, "Gamerules: entering state 'GR_STATE_RND_RUNNING'"],
             "responses": {
                 plaza: [CAPTURED, *moved("spawnzone_1", "spawnzone_2")],
-                bunker: moved("spawnzone_2", "spawnzone_3"),
+                bunker: [DESTROYED_1, *moved("spawnzone_2", "spawnzone_3")],
                 rear: [CAPTURED],
             },
         },
@@ -217,7 +225,7 @@ def test_the_worker_completes_each_stage_in_order_and_records_the_spawn_moves(tm
     assert len(result.rounds) == 1
 
 
-def test_the_worker_stops_at_a_cache_whose_explosion_does_not_move_the_spawns(tmp_path: Path) -> None:
+def test_the_worker_stops_at_a_cache_whose_explosion_logs_no_destroyed_line(tmp_path: Path) -> None:
     spec = _first()
     built = build_map(spec)
     plaza = obj.stage_plan(built.script, built.vmf, built.name)[0]
@@ -235,7 +243,7 @@ def test_the_worker_stops_at_a_cache_whose_explosion_does_not_move_the_spawns(tm
             "round": [*act.bot_lines(1, 1), *bots, "Gamerules: entering state 'GR_STATE_RND_RUNNING'"],
             "responses": {
                 capture: [CAPTURED, *moved("spawnzone_1", "spawnzone_2")],
-                # The explosion changes nothing; the server's clock runs past the stage's wait.
+                # The explosion logs nothing; the server's clock runs past the stage's wait.
                 obj.cache_commands("stage_bunker")[0]: [act.TICK_LINE] * STAGE_TICKS,
             },
         },

@@ -327,7 +327,7 @@ def test_recipe_is_sent_once_after_setting_breakpad_and_the_round_is_logged(tmp_
     log = (folder / "server.log").read_text().splitlines()
     assert "console noise" not in log
     assert KILL in log
-    assert result.files == [pt.ROUND_CONSOLE, "server.log"]
+    assert result.files == [pt.ROUND_CONSOLE, "server.log", pt.ROUND_TELEMETRY[0]]
 
 
 def test_without_a_timescale_no_host_timescale_is_sent_and_wall_time_is_game_time(tmp_path: Path) -> None:
@@ -830,8 +830,8 @@ def test_baseline_plays_the_stock_map_and_writes_only_the_server_log(tmp_path: P
     result: PlaytestResult = run(acts.baseline, stock_request())
     assert result.status == "ok"
     assert [r.stuck_events for r in result.rounds] == [1]
-    assert result.files == [pt.ROUND_CONSOLE, "server.log"]
-    assert sorted(p.name for p in folder.iterdir()) == [pt.ROUND_CONSOLE, "server.log"]
+    assert result.files == [pt.ROUND_CONSOLE, "server.log", pt.ROUND_TELEMETRY[0]]
+    assert sorted(p.name for p in folder.iterdir()) == [pt.ROUND_CONSOLE, "server.log", pt.ROUND_TELEMETRY[0]]
     assert sorted(p.name for p in maps.iterdir()) == [f"{STOCK}.bsp", f"{STOCK}.nav"]
     assert (tmp_path / "server" / "stdin.txt").read_text().splitlines() == [*RECIPE, "log off", "quit"]
 

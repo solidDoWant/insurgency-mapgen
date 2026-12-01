@@ -5,9 +5,8 @@ With ``developer 2`` on, the game prints a line each time it turns a spawn zone 
 when Security takes a point. ``ent_dump`` shows no enabled state for a spawn zone, so those lines
 are the only record of the spawns moving. A capture is done by blinding the bots and moving every
 Security bot into the zone with ``setpos_player <player index> x y z``. A cache is destroyed by
-firing the ``env_explosion`` the VMF writer puts above it. No console or log line from the game is
-known yet for a destroyed cache, so a cache stage counts as done when the spawns move to the next
-stage; a cache in the last stage has no next zone and is never seen done.
+firing the ``env_explosion`` the VMF writer puts above it. A cache stage is done when the telemetry
+plugin logs ``destroyed`` for it, also for the last stage.
 """
 
 from __future__ import annotations
@@ -44,6 +43,7 @@ _ZONE = re.compile(r"^\[ins_spawnzone\] '(?P<zone>[^']+)' (?P<state>enabled|disa
 # The server's reply to a cvar change: ``"sv_cheats" = "1"``.
 _CHEATS_ON = re.compile(r'"sv_cheats" = "1"')
 _CAPTURED = re.compile(r'^L [^"]*Team "#Team_Security" triggered "obj_captured"')
+_DESTROYED = re.compile(r"^L [^\"]*mapgen_telemetry destroyed i=(?P<stage>\d+)(?:\s|$)")
 _CLIENT = re.compile(
     r'^L [^"]*"(?P<name>[^"<]*)<(?P<uid>\d+)><(?P<steam>[^>]*)><[^>]*>" (?P<event>connected|disconnected)\b'
 )
@@ -104,6 +104,11 @@ def captured(lines: Iterable[str]) -> bool:
     return any(_CAPTURED.match(line) for line in lines)
 
 
+def destroyed(lines: Iterable[str], stage: int) -> bool:
+    """Whether the telemetry plugin logged the cache of stage ``stage`` (from 0) destroyed."""
+    return any((m := _DESTROYED.match(line)) is not None and int(m["stage"]) == stage for line in lines)
+
+
 def spawns_moved(states: dict[tuple[str, int], bool], current: str, following: str) -> bool:
     """The current stage's zones are off and the next stage's zones are on, for both teams."""
     return all(states.get((following, team)) is True and states.get((current, team)) is False for team in TEAMS)
@@ -150,7 +155,7 @@ def stage_result(plan: Sequence[StagePlan], index: int, lines: Sequence[str]) ->
     stage = plan[index]
     last = index + 1 >= len(plan)
     moved = None if last else spawns_moved(zone_states(lines), stage.zone, plan[index + 1].zone)
-    done = captured(lines) if stage.kind == "capture" else moved is True
+    done = captured(lines) if stage.kind == "capture" else destroyed(lines, index)
     if not done or last:
         return ObjectiveStage(stage=stage.stage, objective_done=done)
     return ObjectiveStage(stage=stage.stage, objective_done=done, spawns_moved=moved)

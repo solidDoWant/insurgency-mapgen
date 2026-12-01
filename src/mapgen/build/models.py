@@ -10,7 +10,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Literal
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 BUILDER_TAG_ENV = "MAPGEN_BUILDER_TAG"
 TASK_QUEUE = "mapgen-build"
 ARTIFACTS_ROOT = "/artifacts"
@@ -80,6 +80,14 @@ class PlaytestInput:
 
 
 @dataclass
+class Capture:
+    """One completed objective: the stage index (from 0) and its game seconds from the plugin."""
+
+    stage: int
+    t: float
+
+
+@dataclass
 class RoundResult:
     # Game minutes: wall minutes x timescale.
     minutes: float
@@ -98,6 +106,12 @@ class RoundResult:
     frame_time_min_ms: float | None = None
     frame_time_avg_ms: float | None = None
     frame_time_max_ms: float | None = None
+    # Objectives completed in the round, over all game rounds inside it; ``None`` when the plugin logged nothing.
+    stages_reached: int | None = None
+    captures: list[Capture] = field(default_factory=list)
+    # Position samples written to ``telemetry-<round>.jsonl``, and plugin lines that did not parse.
+    telemetry_samples: int = 0
+    telemetry_skipped: int = 0
 
 
 def stuck_rate(round_: RoundResult) -> float | None:
@@ -160,7 +174,8 @@ class BuildSummary:
     # The engine time scale the rounds ran at, so a gate compares like with like.
     timescale: int = 1
     rounds: list[RoundResult] = field(default_factory=list)
-    stages_reached: None = None
+    # The most objectives any round completed; ``None`` when no round has telemetry.
+    stages_reached: int | None = None
     # ``None`` unless the build asked for the scripted objective check.
     objective_check: ObjectiveCheck | None = None
     patch_version: str | None = None

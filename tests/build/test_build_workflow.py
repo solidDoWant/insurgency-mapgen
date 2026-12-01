@@ -245,7 +245,7 @@ def test_summary_json_is_versioned_and_byte_identical(tmp_path: Path) -> None:
     first = summary_json(summary)
     assert first == summary_json(summary)
     doc = json.loads(first)
-    assert doc["schema_version"] == 6
+    assert doc["schema_version"] == 7
     assert doc["failure"] == "leak"
     path = write_summary(summary, tmp_path / "build-X")
     assert path.read_text(encoding="utf-8") == first
@@ -341,6 +341,18 @@ def test_every_round_reports_stuck_events_per_bot_minute() -> None:
     assert [r.stuck_rate for r in summary.rounds] == [pytest.approx(3 / 180, abs=1e-6), pytest.approx(9 / 45), None]
     build, _ = run(Fakes(playtest_results=[played]))
     assert [r.stuck_rate for r in build.rounds] == [pytest.approx(3 / 180, abs=1e-6), pytest.approx(9 / 45), None]
+
+
+def test_the_summary_stages_reached_is_the_most_any_round_reached() -> None:
+    def rnd(reached: int | None) -> RoundResult:
+        return RoundResult(minutes=15.0, end_reason="time", kills=0, stuck_events=0, bots=12, stages_reached=reached)
+
+    played = PlaytestResult(status="ok", rounds=[rnd(0), rnd(2), rnd(1)], files=["server.log"])
+    build, _ = run(Fakes(playtest_results=[played]))
+    assert build.stages_reached == 2
+    none = PlaytestResult(status="ok", rounds=[rnd(None)], files=["server.log"])
+    stock, _ = run_baseline(Fakes(baseline_results=[none]))
+    assert stock.stages_reached is None
 
 
 def test_stuck_rate_denominator_is_game_minutes_at_a_timescale() -> None:
