@@ -118,6 +118,16 @@ class Built:
     def solid_at(self, point: tuple[float, float, float]) -> bool:
         return any(self.contains(solid, point) for solid in self.vmf.brushes)
 
+    def solid_at_points(self, points: np.ndarray) -> np.ndarray:
+        """Whether each row of `points` is inside any brush, testing all points per brush in one call."""
+        inside = np.zeros(len(points), dtype=bool)
+        for planes in self.planes.values():
+            in_brush = np.ones(len(points), dtype=bool)
+            for normal, origin in planes:
+                in_brush &= (points - origin) @ normal <= 0
+            inside |= in_brush
+        return inside
+
     def bounds(self, solid: Solid) -> tuple[np.ndarray, np.ndarray]:
         points = np.array([tuple(p) for side in solid.sides for p in side.planes])
         return points.min(axis=0), points.max(axis=0)
@@ -420,15 +430,13 @@ def test_a_face_that_borders_open_air_even_in_part_is_visible(make: Callable[[],
             u, v = [i for i in range(3) if i != axis]
             sign = np.sign(normal[axis])
             plane = side.planes[0][axis]
-            visible_expected = False
-            for cu in np.arange(low[u] + 4, high[u], 8):
-                for cv in np.arange(low[v] + 4, high[v], 8):
-                    probe = [0.0, 0.0, 0.0]
-                    probe[axis], probe[u], probe[v] = plane + sign * 0.5, cu, cv
-                    point = (probe[0], probe[1], probe[2])
-                    in_area = any(all(a.min[i] <= point[i] < a.box.max[i] for i in range(3)) for a in built.spec.areas)
-                    if in_area and not built.solid_at(point):
-                        visible_expected = True
+            cus, cvs = np.meshgrid(np.arange(low[u] + 4, high[u], 8), np.arange(low[v] + 4, high[v], 8), indexing="ij")
+            probes = np.zeros((cus.size, 3))
+            probes[:, axis], probes[:, u], probes[:, v] = plane + sign * 0.5, cus.ravel(), cvs.ravel()
+            in_area = np.zeros(len(probes), dtype=bool)
+            for a in built.spec.areas:
+                in_area |= ((probes >= np.array(a.min)) & (probes < np.array(a.box.max))).all(axis=1)
+            visible_expected = bool(in_area.any() and (~built.solid_at_points(probes[in_area])).any())
             checked += 1
             if visible_expected:
                 assert side.mat == "dev/dev_measuregeneric01", (solid.id, built.brush_group(solid))

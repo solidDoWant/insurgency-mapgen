@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import io
 import json
 import tarfile
@@ -74,6 +75,8 @@ def test_failed_build_still_downloads_summary_and_logs_and_names_the_failure(tmp
 def test_command_exits_non_zero_on_a_failed_build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: Any) -> None:
     out = tmp_path / "out"
     spec = Path("specs/examples/first.yaml")
+    # The CLI uses the production poll interval; make the one poll between states quick.
+    monkeypatch.setattr(cli, "remote_build", functools.partial(remote_build, poll_seconds=0.05))
 
     def work(url: str) -> int:
         monkeypatch.setenv(URL_ENV, url)
