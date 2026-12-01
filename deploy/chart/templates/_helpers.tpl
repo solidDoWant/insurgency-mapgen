@@ -137,7 +137,12 @@ controllers:
     type: deployment
     # One replica, never scaled to zero.
     replicas: 1
-    strategy: Recreate
+    # The gateway keeps no state (artifacts live on the shared volume), so the
+    # new pod starts and turns ready before the old one stops.
+    strategy: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
     serviceAccount:
       identifier: insurgency-mapgen
     pod:
