@@ -79,7 +79,7 @@
       "properties": {
         "configMap": {"$ref": "#/definitions/name"},
         "image": {"type": "string"},
-        "tokenAudience": {"$ref": "#/definitions/name"}
+        "tokenAudience": {"type": "string"}
       }
     },
     "gateway": {

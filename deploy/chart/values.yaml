@@ -30,7 +30,9 @@ tbot:
   configMap: insurgency-mapgen-tbot-config
   image: ""
   # The audience of the projected ServiceAccount token tbot joins with:
-  # teleport.<cluster domain>. It has no default; the release sets it.
+  # teleport.<cluster domain>. It has no default: the chart refuses to render
+  # while it is empty, and the release sets it.
+  tokenAudience: ""
 gateway:
   tokenSecret:
     name: mapgen-build-token

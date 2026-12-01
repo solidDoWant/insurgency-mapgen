@@ -137,7 +137,7 @@ endpoints.netpols.home.arpa/teleport-bot-client: "true"
       - serviceAccountToken:
           path: token
           expirationSeconds: 600
-          audience: {{ .Values.tbot.tokenAudience | quote }}
+          audience: {{ required "tbot.tokenAudience is required" .Values.tbot.tokenAudience | quote }}
 - name: root-ca
   secret:
     secretName: root-ca-pub-cert
