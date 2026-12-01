@@ -169,3 +169,19 @@ The operator's answers to the Phase 2 design review (#124), on the owner's behal
 32. **The chart (D3).** CI packages `deploy/chart` on pushes to master that change the chart or the builder image. It pushes the package to `oci://<harbor>/insurgency-mapgen/charts/insurgency-mapgen` as `ci-release`. The package's `appVersion` and `image.tag`/`image.digest` are that build's. Its `version` is `0.1.<number of commits on master>`. Add `helm` to the flake. The chart's files never name the Harbor host; the HelmRelease supplies it. If `helm push` through registrygate fails, file a `needs-human` + `area:ops` issue and the operator fixes the credential.
 33. **Updates (D4).** The infra-mk3 OCIRepository follows the semver range `>=0.1.0 <1.0.0`. The owner approves the range once, when they approve the deployment PR. After that, a merged builder change deploys itself within Flux's interval, with no new infra PR. Changes to the chart's contract (decision 30) still need the operator first.
 34. **Chart checks (D5, D8).** A `chart` stage in `ci.yaml` for `deploy/**` runs `helm lint --strict`, `helm template` (defaults and `deploy/chart/ci-values.yaml`), `kubeconform -strict` against Kubernetes 1.37 plus pinned KEDA CRD schemas, and `scripts/check-images.py` on the rendered output. Add a pytest on the rendered YAML: the gateway mounts no game-file volume, and workers mount the client read-only. Add `kubeconform` to the flake. The Steam login lives only on the `steam-home` volume in the cluster, never in an image or the chart. The summary includes the server's `PatchVersion`, read from `steam.inf`.
+
+**No project chart (replaces decisions 30, 32, 33 and 34; owner's call)**
+
+35. **The project ships only the builder image.** infra-mk3 deploys it with the cluster's standard app-template release (infra-mk3 #1156), so there is no `deploy/chart`, no chart publishing and no `chart` CI stage. Decision 31 (the image) still holds. The image's contract with that release:
+    - **Roles by argument:** `gateway` serves HTTP on 8080; `worker` polls `mapgen-build`. Both serve `/healthz` on 8081 and metrics on 9090. A worker drains on SIGTERM (decision 24).
+    - **Settings by environment variable:**
+      - `MAPGEN_TEMPORAL_ADDRESS` (`host:port`), `MAPGEN_TEMPORAL_NAMESPACE`, `MAPGEN_TASK_QUEUE`;
+      - `MAPGEN_TEMPORAL_API_KEY_FILE`: a JWT file, re-read on every Temporal RPC because tbot rotates it;
+      - `MAPGEN_TEMPORAL_CA_FILE`: a PEM file for TLS to Temporal;
+      - `MAPGEN_ARTIFACTS_DIR` (`/artifacts`);
+      - `MAPGEN_BUILD_TOKEN`: gateway only;
+      - `MAPGEN_CLIENT_DIR` (`/srv/client`, read-only) and `MAPGEN_SERVER_DIR` (`/srv/server`, the pod's own writable server clone): workers only.
+    - **Runs as root** and writes nothing outside the mounts above and `/tmp`.
+    - The image holds no game files. It is pushed to the private Harbor as `insurgency-mapgen/builder:sha-<12 hex>`.
+    - **Updates:** a new image reaches the cluster when the operator bumps its tag and digest in infra-mk3. Each merge that changes the image adds a line to the issue it closes saying so. The operator watches for these and deploys them.
+    - **CI checks:** a test checks the image's entry point accepts both roles and fails clearly when a required variable is missing.
