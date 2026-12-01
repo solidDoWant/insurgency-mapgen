@@ -55,3 +55,6 @@ volumes:
   serverGolden: dedicated-server
   # Shared by the gateway and the workers.
   artifacts: build-artifacts
+# bjw-s common route values merged over the gateway HTTPRoute the chart builds.
+# The release sets route.gateway.hostnames.
+route: {}

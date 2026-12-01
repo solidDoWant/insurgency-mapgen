@@ -135,6 +135,16 @@
         "serverGolden": {"$ref": "#/definitions/name"},
         "artifacts": {"$ref": "#/definitions/name"}
       }
+    },
+    "route": {
+      "description": "bjw-s common route values merged over the chart's gateway HTTPRoute; the release sets its hostnames and parentRefs.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {"gateway": {"type": "object"}}
+    },
+    "common": {
+      "description": "The bjw-s common library's own defaults, which Helm places under the dependency's name.",
+      "type": "object"
     }
   }
 }

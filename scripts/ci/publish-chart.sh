@@ -30,6 +30,8 @@ set_value repository "$IMAGE_REPOSITORY"
 set_value tag "$IMAGE_TAG"
 set_value digest "$IMAGE_DIGEST"
 
+# The common library, at the version Chart.lock pins, goes into the package.
+./scripts/ci/chart-deps.sh "$work/insurgency-mapgen"
 helm package "$work/insurgency-mapgen" --version "$version" --app-version "$IMAGE_TAG" --destination "$work"
 helm push "$work/insurgency-mapgen-$version.tgz" "oci://$CHART_REGISTRY/insurgency-mapgen/charts"
 echo "chart: oci://$CHART_REGISTRY/insurgency-mapgen/charts/insurgency-mapgen:$version"

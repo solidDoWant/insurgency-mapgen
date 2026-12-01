@@ -62,11 +62,12 @@ stages:
   chart:
     # helm lint and template, kubeconform against Kubernetes and KEDA schemas,
     # and the image-reference check on the rendered chart. It fetches the
-    # schemas from GitHub.
+    # schemas from GitHub and the bjw-s common library from its chart repository.
     run: ./scripts/ci/check-chart.sh
     paths:
       - "deploy/**"
       - "scripts/ci/check-chart.sh"
+      - "scripts/ci/chart-deps.sh"
       - "scripts/check-images.py"
 # Fails a pull request that deletes or skips a checklist test (make
 # test-guard, with the PR's labels in TEST_GUARD_PR_LABELS).

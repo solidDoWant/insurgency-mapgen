@@ -4,7 +4,7 @@ kind: TriggerAuthentication
 metadata:
   name: insurgency-mapgen-worker
   labels:
-    {{- include "mapgen.labels" "worker" | nindent 4 }}
+    {{- include "mapgen.labels" (dict "root" $ "controller" "worker") | nindent 4 }}
 spec:
   secretTargetRef:
     - parameter: apiKey
@@ -21,7 +21,7 @@ kind: ScaledObject
 metadata:
   name: insurgency-mapgen-worker
   labels:
-    {{- include "mapgen.labels" "worker" | nindent 4 }}
+    {{- include "mapgen.labels" (dict "root" $ "controller" "worker") | nindent 4 }}
 spec:
   scaleTargetRef:
     name: insurgency-mapgen-worker
