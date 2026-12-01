@@ -5,6 +5,10 @@ SHELL = /usr/bin/env bash -o pipefail
 # fails when uv.lock is out of date with pyproject.toml instead of rewriting it).
 UV_RUN := uv run --locked
 
+# pytest worker processes. 4 suits the agents' VM, where agents share the CPUs;
+# CI sets 8, the CPU budget of its unit stage.
+PYTEST_WORKERS ?= 4
+
 # The phase whose checklist `make scoreboard` scores (docs/acceptance/phase-$(PHASE).md).
 PHASE ?= 1
 
@@ -36,19 +40,19 @@ fmt: ## Format Python code and sort imports (ruff).
 .PHONY: lint
 lint: ## Run every linter and check (ruff lint and format, mypy --strict, shellcheck, image references, tracking IDs), then fail if any failed.
 	@failed=""; \
-	ruff check || failed="$$failed ruff-check"; \
-	ruff format --check || failed="$$failed ruff-format"; \
-	$(UV_RUN) mypy || failed="$$failed mypy"; \
-	shellcheck $(SHELL_SCRIPTS) || failed="$$failed shellcheck"; \
-	./scripts/check-images.py || failed="$$failed images"; \
-	./scripts/check-tracking-ids.py || failed="$$failed tracking-ids"; \
-	./scripts/check-game-files.py || failed="$$failed game-files"; \
+	./scripts/ci/timed.sh ruff-check ruff check || failed="$$failed ruff-check"; \
+	./scripts/ci/timed.sh ruff-format ruff format --check || failed="$$failed ruff-format"; \
+	./scripts/ci/timed.sh mypy $(UV_RUN) mypy || failed="$$failed mypy"; \
+	./scripts/ci/timed.sh shellcheck shellcheck $(SHELL_SCRIPTS) || failed="$$failed shellcheck"; \
+	./scripts/ci/timed.sh check-images ./scripts/check-images.py || failed="$$failed images"; \
+	./scripts/ci/timed.sh check-tracking-ids ./scripts/check-tracking-ids.py || failed="$$failed tracking-ids"; \
+	./scripts/ci/timed.sh check-game-files ./scripts/check-game-files.py || failed="$$failed game-files"; \
 	if [ -n "$$failed" ]; then echo "lint failed:$$failed" >&2; exit 1; fi
 
 .PHONY: test-py
 test-py: ## Run the unit and property tests (pytest, corpus tests excluded). Prints the time of each step and the 10 slowest tests.
 	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" uv sync --locked
-	./scripts/ci/timed.sh pytest $(UV_RUN) pytest -n 4 -m "not corpus and not service" --durations=10
+	./scripts/ci/timed.sh pytest $(UV_RUN) pytest -n $(PYTEST_WORKERS) -m "not corpus and not service" --durations=10
 
 .PHONY: test-scripts
 test-scripts: ## Run the tests of the agent, CI and check scripts (the two slow ones in parallel). Prints the time of each.

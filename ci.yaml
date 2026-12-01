@@ -36,10 +36,12 @@ stages:
   # flake.nix sets copy mode for the agents' VM, where it must stay.
   lint:
     # ruff, mypy --strict, shellcheck, image references, tracking IDs.
-    run: UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-lint make lint
+    # mypy's cache sits beside uv's cache, so the golden cache of the last good
+    # master run carries it and mypy only rechecks what changed.
+    run: UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-lint MYPY_CACHE_DIR="$(uv cache dir)/mypy" make lint
   unit:
     # pytest without the corpus tests.
-    run: UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-unit make test-py
+    run: UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-unit PYTEST_WORKERS=8 make test-py
   scripts:
     # The agent, CI and check scripts' tests; they don't use the mapgen venv.
     run: make test-scripts
