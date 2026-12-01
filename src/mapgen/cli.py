@@ -16,6 +16,8 @@ from mapgen.analyze import analyze as run_analyzer
 from mapgen.analyze.cache import cache_from_environment
 from mapgen.analyze.output import dumps
 from mapgen.analyze.ranges import compute_ranges, load_documents
+from mapgen.build import gate
+from mapgen.build.loop import Step, loop_document, run_steps, write_loop
 from mapgen.build.remote import Gateway, RemoteBuildError, pack_request, remote_build, service_from_environment
 from mapgen.build.validate import ValidateError, validate_map, validation_document
 from mapgen.build.validate import render_findings as render_validation
@@ -64,6 +66,7 @@ DEFAULT_BOTLOG_OUT = Path("build/botlog/events.json")
 DEFAULT_METRICS_OUT = Path("build/corpus/metrics.json")
 DEFAULT_REPORT_OUT = Path("build/report")
 DEFAULT_RUN_OUT = Path("build/corpus-run")
+DEFAULT_BASELINES = Path("tests/corpus/expected.json")
 
 
 def _spec_lint(arguments: argparse.Namespace) -> int:
@@ -142,6 +145,68 @@ def _remote_build(arguments: argparse.Namespace) -> int:
         print(f"mapgen: {result.build_id} failed: {result.failure or 'unknown'} (see summary.json)", file=sys.stderr)
         return 1
     return 0
+
+
+def _loop_gate(summary_path: Path, baselines_path: Path) -> int:
+    try:
+        summary = json.loads(summary_path.read_text(encoding="utf-8"))
+        baselines = json.loads(baselines_path.read_text(encoding="utf-8"))["stuck_baselines"]
+        result = gate.check(summary, baselines)
+    except (OSError, ValueError, KeyError, gate.GateError) as error:
+        print(f"mapgen: stuck-rate gate: {error}", file=sys.stderr)
+        return 1
+    verdict = "passed" if result.passed else "failed"
+    print(f"stuck rate {result.rate:.3f} per bot-minute, limit {result.limit:.3f}, {result.kills} kills: {verdict}")
+    return 0 if result.passed else 1
+
+
+def _loop(arguments: argparse.Namespace, registry: Registry) -> int:
+    if not arguments.ranges.exists():
+        print(
+            f"mapgen: {arguments.ranges} does not exist; run `mapgen analyze all` for every corpus map and "
+            "`mapgen corpus metrics` first, so the report has its corpus ranges",
+            file=sys.stderr,
+        )
+        return 1
+    spec_path: Path = arguments.spec
+    out: Path = arguments.out
+    probe = _built_from_spec(spec_path) if spec_path.exists() else None
+    name = probe.name if probe is not None else spec_path.stem
+    folder = out / name
+    remote = argparse.Namespace(
+        spec=spec_path,
+        out=folder,
+        rounds=arguments.rounds,
+        round_minutes=arguments.round_minutes,
+        timescale=arguments.timescale,
+        bots_per_team=arguments.bots_per_team,
+        vmf=None,
+        wait_minutes=arguments.wait_minutes,
+    )
+    report = argparse.Namespace(
+        map=name,
+        built=out,
+        out=out / "report",
+        analyzed=DEFAULT_ANALYZE_OUT,
+        ranges=arguments.ranges,
+        corpus=None,
+        nav=None,
+        spec=spec_path,
+        ids=None,
+        botlog=None,
+    )
+    steps = [
+        Step("lint", lambda: _spec_lint(argparse.Namespace(spec=spec_path))),
+        Step("build", lambda: _build(argparse.Namespace(spec=spec_path, out=folder))),
+        Step("remote-build", lambda: _remote_build(remote)),
+        Step("validate", lambda: _validate(argparse.Namespace(bsp=folder / f"{name}.bsp"))),
+        Step("gate", lambda: _loop_gate(folder / "summary.json", arguments.baselines)),
+        Step("report", lambda: _report(report, registry)),
+    ]
+    results = run_steps(steps, lambda message: print(message, file=sys.stderr))
+    document = loop_document(name, results)
+    print(write_loop(out, document))
+    return 0 if document["passed"] else 1
 
 
 def _validate(arguments: argparse.Namespace) -> int:
@@ -551,6 +616,36 @@ def _add_report_parser(commands: "argparse._SubParsersAction[argparse.ArgumentPa
     report.set_defaults(handler=lambda arguments: _report(arguments, analyzers))
 
 
+def _add_loop_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParser]", analyzers: Registry) -> None:
+    loop = commands.add_parser(
+        "loop",
+        help="run the whole build loop for a map spec",
+        description=(
+            "Run lint, build, remote build, validate, the stuck-rate gate and the report for a map spec, and write "
+            "everything into DIR: the map's files in DIR/<map>/, the report in DIR/report/ and DIR/loop.json with "
+            "the result of each step. Stops at the first failing step and exits 1. Needs the corpus ranges "
+            "(`mapgen corpus metrics`) and the build service (MAPGEN_BUILD_URL, MAPGEN_BUILD_TOKEN)."
+        ),
+    )
+    loop.add_argument("spec", type=Path, help="the spec YAML file")
+    loop.add_argument("--out", type=Path, required=True, help="the one folder for everything")
+    loop.add_argument("--rounds", type=int, default=3, choices=[1, 2, 3], help="bot rounds to play (default 3)")
+    loop.add_argument("--round-minutes", type=int, default=15, help="minutes of each round, 5 to 30 (default 15)")
+    loop.add_argument("--timescale", type=int, default=4, choices=range(1, 9), help="engine time scale (default 4)")
+    loop.add_argument("--bots-per-team", type=int, default=None, help="bots on each team (service default 6)")
+    loop.add_argument("--wait-minutes", type=float, default=240.0, help="give up waiting for the build after this long")
+    loop.add_argument(
+        "--ranges", type=Path, default=DEFAULT_METRICS_OUT, help=f"corpus ranges (default: {DEFAULT_METRICS_OUT})"
+    )
+    loop.add_argument(
+        "--baselines",
+        type=Path,
+        default=DEFAULT_BASELINES,
+        help=f"the file with the shipped-nav stuck baselines (default: {DEFAULT_BASELINES})",
+    )
+    loop.set_defaults(handler=lambda arguments: _loop(arguments, analyzers))
+
+
 def build_parser(registry: Registry | None = None) -> argparse.ArgumentParser:
     """The argument parser; registry defaults to every analyzer in the package."""
     analyzers = registered() if registry is None else registry
@@ -667,6 +762,7 @@ def build_parser(registry: Registry | None = None) -> argparse.ArgumentParser:
     _add_botlog_parser(commands, analyzers)
 
     _add_report_parser(commands, analyzers)
+    _add_loop_parser(commands, analyzers)
 
     index = commands.add_parser(
         "index",
