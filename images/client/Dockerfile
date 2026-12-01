@@ -13,12 +13,24 @@ ARG VIRTUALGL_VERSION=3.1.5
 ARG VIRTUALGL_SHA256=df3f7788ce41b182a47c0d298e5cd6d2d63579522cb41825970b7726e825485e
 ARG VIRTUALGL32_SHA256=7dc63ecb47d7ab9cb486bb21a9a968dee853380da760cc7f36f616d09ec62b9e
 
+# Ubuntu packages come from a dated snapshot, so a build does not depend on the live mirrors.
+# The snapshot host only serves HTTPS and the base image has no CA certificates yet, so the first
+# install skips the TLS peer check. apt still verifies the package signatures. The check is back
+# on once ca-certificates is installed.
+ARG UBUNTU_SNAPSHOT=20261130T120000Z
+
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 
 RUN <<EOT
 dpkg --add-architecture i386
+printf '%s\n' 'Types: deb' "URIs: https://snapshot.ubuntu.com/ubuntu/${UBUNTU_SNAPSHOT}" \
+  'Suites: noble noble-updates noble-backports noble-security' \
+  'Components: main universe restricted multiverse' \
+  'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg' > /etc/apt/sources.list.d/ubuntu.sources
+echo 'Acquire::https::snapshot.ubuntu.com::Verify-Peer "false";' > /etc/apt/apt.conf.d/99snapshot-bootstrap
 apt-get update
 DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates curl
+rm /etc/apt/apt.conf.d/99snapshot-bootstrap
 cd /tmp
 curl -fsSLo steam.deb "https://repo.steampowered.com/steam/archive/stable/steam-launcher_${STEAM_LAUNCHER_VERSION}_amd64.deb"
 vgl="https://github.com/VirtualGL/virtualgl/releases/download/${VIRTUALGL_VERSION}"

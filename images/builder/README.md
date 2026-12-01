@@ -17,3 +17,5 @@ The image runs `python -m mapgen.build.worker`. Its argument selects the process
 It also holds the 32-bit runtime for the Linux dedicated server (`srcds_linux`). The worker uses that server for the bot rounds. It uses the x64 server under Wine only to generate the nav.
 
 Private registry only (Harbor), like every image in this repository.
+
+Ubuntu packages come from `snapshot.ubuntu.com` at the date in the `UBUNTU_SNAPSHOT` build argument of the Dockerfile (format `yyyymmddThhmmssZ`). To move to newer packages, change that value.

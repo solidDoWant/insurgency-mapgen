@@ -22,3 +22,6 @@ In the `steam` container:
 The pod needs `hostUsers: false`, seccomp `Unconfined` (Steam needs nested user namespaces) and runc, not Kata (32-bit). See `spikes/05-client/RESULTS.md`.
 
 Private registry only (Harbor): the image contains Valve's Steam client.
+
+Ubuntu packages come from `snapshot.ubuntu.com` at the date in the `UBUNTU_SNAPSHOT` build argument of the Dockerfile (format `yyyymmddThhmmssZ`). To move to newer packages, change that value and bump `IMAGE_REVISION`
+ and bump `IMAGE_REVISION`.
