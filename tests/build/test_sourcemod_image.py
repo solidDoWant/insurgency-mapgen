@@ -82,3 +82,24 @@ def test_install_copies_the_addons_into_the_clone(tmp_path: Path) -> None:
 def test_install_without_addons_in_the_image_does_nothing(tmp_path: Path) -> None:
     assert not pt.install_sourcemod(tmp_path / "server", tmp_path / "none")
     assert not (tmp_path / "server").exists()
+
+
+def test_install_keeps_only_the_one_metamod_loader(tmp_path: Path) -> None:
+    source = tmp_path / "image"
+    (source / "addons" / "metamod").mkdir(parents=True)
+    for name in ("metamod.vdf", "metamod_x64.vdf"):
+        (source / "addons" / name).write_text("m")
+    (source / "addons" / "metamod" / "other.vdf").write_text("n")
+    root = tmp_path / "server"
+    assert pt.install_sourcemod(root, source)
+    addons = root / "insurgency" / "addons"
+    assert sorted(p.name for p in addons.glob("*.vdf")) == ["metamod.vdf"]
+    assert (addons / "metamod" / "other.vdf").exists()
+
+
+def test_install_creates_the_sourcemod_config_where_sourcemod_looks(tmp_path: Path) -> None:
+    source = tmp_path / "image"
+    (source / "addons").mkdir(parents=True)
+    root = tmp_path / "server"
+    assert pt.install_sourcemod(root, source)
+    assert (root / "insurgency" / "cfg" / "sourcemod" / "sourcemod.cfg").is_file()
