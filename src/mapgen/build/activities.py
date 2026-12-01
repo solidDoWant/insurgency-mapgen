@@ -15,7 +15,9 @@ game file reaches the artifacts.
 from __future__ import annotations
 
 import asyncio
+import collections
 import contextlib
+import datetime
 import os
 import re
 import secrets
@@ -115,6 +117,61 @@ async def _stop(process: asyncio.subprocess.Process) -> None:
 RconCall = Callable[..., Awaitable[str]]
 
 
+class _RoundConsole:
+    """The round server's console: lines read from its stdout, commands written to its stdin."""
+
+    def __init__(
+        self,
+        *,
+        stdin: asyncio.StreamWriter,
+        stdout: asyncio.StreamReader,
+        log: Any,
+        console: Any,
+        log_lines: list[str],
+        sleep: Callable[[float], Awaitable[None]],
+        line_gap_seconds: float,
+    ) -> None:
+        self.stdin = stdin
+        self.stdout = stdout
+        self.log = log
+        self.console = console
+        self.log_lines = log_lines
+        self.sleep = sleep
+        self.line_gap_seconds = line_gap_seconds
+        self.tail: collections.deque[str] = collections.deque(maxlen=pt.CONSOLE_TAIL_LINES)
+        self.running = False
+
+    async def next_line(self, timeout: float) -> str | None:
+        """The next console line; ``None`` at the timeout. Raises EOFError when the server exits."""
+        try:
+            raw = await asyncio.wait_for(self.stdout.readline(), timeout)
+        except TimeoutError:
+            return None
+        if not raw:
+            raise EOFError
+        line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
+        self.console.write(line + "\n")
+        self.console.flush()
+        self.tail.append(line)
+        if pt.RUNNING_LINE in line:
+            self.running = True
+        if line.startswith("L "):
+            self.log.write(line + "\n")
+            self.log.flush()
+            self.log_lines.append(line)
+        return line
+
+    async def send(self, commands: list[str]) -> None:
+        """One line per write, each logged with its time into the console file."""
+        for command in commands:
+            stamp = datetime.datetime.now(datetime.UTC).isoformat(timespec="milliseconds")
+            self.console.write(f"{stamp} {pt.SENT_MARKER} {command}\n")
+            self.console.flush()
+            self.stdin.write((command + "\n").encode())
+            await self.stdin.drain()
+            await self.sleep(self.line_gap_seconds)
+
+
 class BuildActivities:
     """The activities; ``clock``, ``sleep`` and ``rcon_call`` are injected so tests never wait."""
 
@@ -124,11 +181,13 @@ class BuildActivities:
         *,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        round_timing: pt.RoundTiming = pt.ROUND_TIMING,
         rcon_call: RconCall = rcon,
     ) -> None:
         self.paths = paths or WorkerPaths()
         self.clock = clock
         self.sleep = sleep
+        self.round_timing = round_timing
         self.rcon_call = rcon_call
 
     def folder(self, build_id: str, map_name: str | None = None) -> Path:
@@ -364,6 +423,7 @@ class BuildActivities:
                         console=console,
                         log_lines=log_lines,
                         result=result,
+                        since=since,
                     )
         finally:
             await _stop(server)
@@ -386,10 +446,6 @@ class BuildActivities:
             ]
         result.files.append("server.log")
         if result.status == "ok":
-            if not log_lines:
-                raise infrastructure(
-                    "the Linux server's log was empty: it printed no log lines to the console or to its logs folder"
-                )
             missing = pt.count_bots(log_lines).missing_team()
             if missing is not None:
                 result.status = "bot_round_failed"
@@ -406,66 +462,95 @@ class BuildActivities:
         console: Any,
         log_lines: list[str],
         result: PlaytestResult,
+        since: float,
     ) -> None:
         minute = self.paths.seconds_per_minute
-
-        async def next_line(timeout: float) -> str | None:
-            """The next console line; ``None`` at the timeout. Raises EOFError when the server exits."""
-            try:
-                raw = await asyncio.wait_for(stdout.readline(), timeout)
-            except TimeoutError:
-                return None
-            if not raw:
-                raise EOFError
-            line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
-            console.write(line + "\n")
-            console.flush()
-            if line.startswith("L "):
-                log.write(line + "\n")
-                log.flush()
-                log_lines.append(line)
-            return line
-
-        async def send(commands: list[str]) -> None:
-            stdin.write("".join(c + "\n" for c in commands).encode())
-            await stdin.drain()
-
-        ready_by = time.monotonic() + READY_WAIT_SECONDS
+        clock = self.clock
+        con = _RoundConsole(
+            stdin=stdin,
+            stdout=stdout,
+            log=log,
+            console=console,
+            log_lines=log_lines,
+            sleep=self.sleep,
+            line_gap_seconds=self.round_timing.line_gap_seconds,
+        )
         try:
-            while True:
-                line = await next_line(max(0.0, ready_by - time.monotonic()))
-                if line is not None and pt.READY_LINE in line:
-                    break
-                if time.monotonic() >= ready_by:
-                    raise infrastructure("the Linux server never printed its ready line")
+            await self._await_quiet_console(con)
         except EOFError:
             await server.wait()
             result.status = "map_load_crashed"
             result.errors.append(f"the server exited with status {server.returncode} while loading the map")
             return
-        await send(pt.round_recipe(request.bots_per_team))
-
+        first_start = len(log_lines)
         try:
+            if not await self._start_bots(con, request.bots_per_team, since):
+                result.status = "bot_round_failed"
+                result.errors.append(
+                    f"no bot joined within {self.round_timing.no_bots_seconds:g} s of the recipe; console tail:\n"
+                    + "\n".join(con.tail)
+                )
+                return
             for index in range(request.rounds):
                 if index:
-                    await send(["mp_restartround 1"])
-                start = len(log_lines)
-                began = time.monotonic()
+                    await con.send(["mp_restartround 1"])
+                start = first_start if index == 0 else len(log_lines)
+                began = clock()
                 reason = None
                 while reason is None:
-                    left = request.round_minutes * minute - (time.monotonic() - began)
-                    line = await next_line(max(0.0, min(left, HEARTBEAT_SECONDS)))
-                    elapsed_minutes = (time.monotonic() - began) / minute
+                    left = request.round_minutes * minute - (clock() - began)
+                    line = await con.next_line(max(0.0, min(left, HEARTBEAT_SECONDS)))
+                    elapsed_minutes = (clock() - began) / minute
                     reason = pt.round_over(elapsed_minutes * 60, request.round_minutes, line)
-                result.rounds.append(
-                    pt.round_result(log_lines[start:], log_lines, (time.monotonic() - began) / minute, reason)
-                )
+                result.rounds.append(pt.round_result(log_lines[start:], log_lines, (clock() - began) / minute, reason))
         except EOFError as exc:
             raise infrastructure(f"the Linux server exited mid-round (status {server.returncode})") from exc
         # `log off` closes and flushes the server's own log file too.
-        await send(["log off", "quit"])
+        await con.send(["log off", "quit"])
         with contextlib.suppress(TimeoutError):
             await asyncio.wait_for(server.wait(), STOP_SECONDS)
+
+    async def _await_quiet_console(self, con: _RoundConsole) -> None:
+        """Read until the ready line, then until the console prints nothing for a while.
+
+        Commands sent while the server still prints its start-up are lost.
+        """
+        timing = self.round_timing
+        ready_by = self.clock() + READY_WAIT_SECONDS
+        while True:
+            line = await con.next_line(max(0.0, ready_by - self.clock()))
+            if line is not None and pt.READY_LINE in line:
+                break
+            if self.clock() >= ready_by:
+                raise infrastructure("the Linux server never printed its ready line")
+        quiet_by = self.clock() + timing.quiet_limit_seconds
+        while self.clock() < quiet_by:
+            if await con.next_line(min(timing.quiet_seconds, quiet_by - self.clock())) is None:
+                break
+
+    async def _start_bots(self, con: _RoundConsole, bots_per_team: int, since: float) -> bool:
+        """Send the recipe, and re-send the round start until a bot has joined; ``False`` on timeout."""
+        timing = self.round_timing
+
+        def bots_joined() -> bool:
+            lines = [*con.log_lines, *pt.read_server_log_lines(pt.server_logs(self.paths.server_root, since))]
+            return sum(pt.count_bots(lines).teams.values()) > 0
+
+        await con.send(pt.round_recipe(bots_per_team))
+        sent_at = self.clock()
+        next_check = sent_at + timing.join_check_seconds
+        resends = 0
+        while not bots_joined():
+            now = self.clock()
+            if now - sent_at >= timing.no_bots_seconds:
+                return False
+            if now >= next_check and resends < timing.max_resends:
+                resends += 1
+                next_check = now + timing.join_check_seconds
+                if not con.running:
+                    await con.send(list(pt.RESEND_COMMANDS))
+            await con.next_line(max(0.01, min(timing.poll_seconds, sent_at + timing.no_bots_seconds - now)))
+        return True
 
     @activity.defn(name="write_summary")
     async def write_summary(self, request: SummaryInput) -> None:
