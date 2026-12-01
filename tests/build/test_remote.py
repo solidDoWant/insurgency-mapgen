@@ -54,6 +54,7 @@ def test_successful_build_downloads_every_artifact(tmp_path: Path) -> None:
 
     result = asyncio.run(_with_service(tmp_path / "svc", "ok", work))
     assert (result.state, result.failure) == ("succeeded", None)
+    assert result.builder_tag == "sha-0123456789ab"
     assert sorted(p.name for p in out.iterdir()) == sorted(
         ["compile.log", f"{MAP}.bsp", f"{MAP}.lin", "server.log", "summary.json"]
     )

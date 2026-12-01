@@ -137,6 +137,7 @@ def _remote_build(arguments: argparse.Namespace) -> int:
         return 1
     for path in result.files:
         print(f"wrote {path}")
+    print(f"builder image tag: {result.builder_tag or 'unknown'}")
     if result.state != "succeeded":
         print(f"mapgen: {result.build_id} failed: {result.failure or 'unknown'} (see summary.json)", file=sys.stderr)
         return 1

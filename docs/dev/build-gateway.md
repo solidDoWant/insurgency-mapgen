@@ -8,7 +8,7 @@ The build gateway is the HTTP interface of the build service. The agents' VM has
 
 Every request needs the header `Authorization: Bearer <token>`. The only exception is `GET /healthz`. The token comes from a file that the chart mounts from the Secret `gateway.tokenSecret`. A request without the correct token gets 401.
 
-`GET /healthz` returns 200 when the gateway can reach Temporal, and 503 when it cannot.
+`GET /healthz` returns 200 when the gateway can reach Temporal, and 503 when it cannot. The JSON body has `status` and `builder_tag`, the builder image tag of the gateway. `GET /builds/<id>` has `builder_tag` too: the tag of the worker that ran the build. The chart sets both from `image.tag` in the variable `MAPGEN_BUILDER_TAG`.
 
 ## Start a build
 

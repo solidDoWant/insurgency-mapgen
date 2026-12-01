@@ -21,7 +21,7 @@ A build folder can hold these files:
 
 ## Fields
 
-- `schema_version`: the version of this file format. It is `4` now.
+- `schema_version`: the version of this file format. It is `5` now.
 - `build_id`: the build id.
 - `map_name`: the full map name, for example `mg_first_coop`.
 - `kind`: `build` for our map, or `baseline` for a stock map.
@@ -35,6 +35,7 @@ A build folder can hold these files:
 - `rounds`: one entry for each round played, with `minutes`, `wall_minutes`, `timescale`, `frame_time_min_ms`, `frame_time_avg_ms`, `frame_time_max_ms`, `end_reason`, `kills`, `stuck_events`, `bots`, `security_bots`, `insurgent_bots` and `stuck_rate`. The service counts a `killed` or `stuck` line in the round whose start and end time hold the line's timestamp. A line outside every round is in no round, so the rounds can add up to less than the whole game log. The service reads every game-log file the round server wrote. The `bots` value is the sum of the two team counts. The `stuck_rate` is the stuck events per bot per minute: `stuck_events / (bots × minutes)`. It is `null` for a round with no bots or no time. The `minutes` value is game time: `wall_minutes × timescale`. The game log's timestamps are wall-clock time, so the service works out game time this way. The `timescale` is the request's value (1 to 8, default 4). At 1, `wall_minutes` equals `minutes`. The three frame-time values are the server's best, average and worst frame time in milliseconds. They come from the `stats` replies that the server printed during the round. Each reply has a row with the server's frame rate (`FPS`). The first reply of each round is not used, because it can come from the idle server. A reply that does not parse, or has an `FPS` of 0 or less, is not used. The best time is `1000 / the highest FPS`. The average is `1000 / the average FPS`. The worst is `1000 / the lowest FPS`. All three are `null` when the round has no usable reply. The server sends `stats` once a minute, so a short round can have none.
 - `stages_reached`: always `null`. The stock server does not log captures.
 - `patch_version`: the `PatchVersion` of the game server, or `null`.
+- `builder_tag`: the tag of the builder image that the worker ran, for example `sha-0123456789ab`, or `null` when the worker did not know it. Compare it with the tag that `scripts/ci/builder-image-tag.sh` prints for `origin/master`. `scripts/agents/wait-deploy.sh` waits until the service runs that tag.
 - `files`: the names of the files that the build left in its folder.
 
 ## Failure values

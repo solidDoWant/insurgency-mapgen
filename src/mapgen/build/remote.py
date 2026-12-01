@@ -54,6 +54,7 @@ class RemoteResult:
     state: str
     failure: str | None
     files: list[Path]
+    builder_tag: str | None = None
 
 
 def service_from_environment(environ: dict[str, str] | None = None) -> tuple[str, str]:
@@ -198,4 +199,7 @@ def remote_build(
         retrying(partial(gateway.download, f"/builds/{build_id}/{name}", target))
         written.append(target)
     failure = status.get("failure")
-    return RemoteResult(build_id, state, failure if isinstance(failure, str) else None, written)
+    tag = status.get("builder_tag")
+    return RemoteResult(
+        build_id, state, failure if isinstance(failure, str) else None, written, tag if isinstance(tag, str) else None
+    )

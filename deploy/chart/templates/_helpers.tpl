@@ -20,6 +20,8 @@ digest: {{ .Values.image.digest | quote }}
   value: {{ $t.namespace | quote }}
 - name: TEMPORAL_TASK_QUEUE
   value: {{ $t.taskQueue | quote }}
+- name: MAPGEN_BUILDER_TAG
+  value: {{ .Values.image.tag | quote }}
 {{- if $t.apiKey.secretKeyRef }}
 - name: TEMPORAL_API_KEY
   valueFrom:

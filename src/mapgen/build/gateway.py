@@ -10,7 +10,8 @@ volume, starts ``BuildMap`` and serves what the build produced.
   plays a stock map with its shipped nav and returns the new build id.
 - ``GET /builds/<id>``: the build's state and summary.
 - ``GET /builds/<id>/<file>``: one artifact.
-- ``GET /healthz``: 200 when Temporal answers; the only call without a token.
+- ``GET /healthz``: 200 when Temporal answers, with the gateway's builder image tag; the only call
+  without a token.
 
 Uploads are untrusted: only three plain files with fixed names are read from
 the tar, nothing is extracted by path, and every size is bounded.
@@ -23,6 +24,7 @@ import contextlib
 import hmac
 import io
 import json
+import os
 import re
 import shutil
 import tarfile
@@ -38,7 +40,7 @@ from temporalio.client import Client, WorkflowExecutionStatus
 from temporalio.service import RPCError, RPCStatusCode
 from ulid import ULID
 
-from mapgen.build.models import ARTIFACTS_ROOT, TASK_QUEUE, BuildInput, BuildKind, BuildSummary
+from mapgen.build.models import ARTIFACTS_ROOT, TASK_QUEUE, BuildInput, BuildKind, BuildSummary, builder_tag
 from mapgen.build.playtest import (
     NAV_SERVER_LOG,
     ROUND_CONDEBUG,
@@ -249,7 +251,8 @@ async def _healthz(request: web.Request) -> web.Response:
         up = await request.app[_CLIENT].service_client.check_health(timeout=timedelta(seconds=5))
     except Exception:  # any failure to reach Temporal means unhealthy
         up = False
-    return web.Response(status=200 if up else 503, text="ok\n" if up else "temporal unreachable\n")
+    body = {"status": "ok" if up else "temporal unreachable", "builder_tag": builder_tag(os.environ)}
+    return _json(body, 200 if up else 503)
 
 
 async def _post_build(request: web.Request) -> web.Response:
@@ -350,7 +353,20 @@ async def _get_build(request: web.Request) -> web.Response:
     failure = summary.get("failure") if summary else None
     if state == "failed" and failure is None:
         failure = "infrastructure"
-    return _json({"build_id": build_id, "state": state, "failure": failure, "files": files, "summary": summary})
+    # The workflow result predates the worker's last step; the tag is in the summary the worker wrote.
+    tag = (summary or {}).get("builder_tag") or (on_disk or {}).get("builder_tag")
+    if summary is not None and isinstance(tag, str):
+        summary["builder_tag"] = tag
+    return _json(
+        {
+            "build_id": build_id,
+            "builder_tag": tag if isinstance(tag, str) else None,
+            "state": state,
+            "failure": failure,
+            "files": files,
+            "summary": summary,
+        }
+    )
 
 
 async def _get_artifact(request: web.Request) -> web.StreamResponse:
