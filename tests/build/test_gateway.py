@@ -370,6 +370,21 @@ def test_artifact_endpoint_serves_only_build_outputs(tmp_path: Path) -> None:
     asyncio.run(go())
 
 
+def test_artifact_endpoint_serves_the_x64_server_console(tmp_path: Path) -> None:
+    async def go() -> None:
+        async with gateway(tmp_path) as (http, client):
+            build_id = await submit(http, make_tar(good_files()))
+            await finished(http, client, build_id)
+            (tmp_path / build_id / "server-x64.log").write_text("console line\n")
+            resp = await http.get(f"/builds/{build_id}/server-x64.log", headers=AUTH)
+            assert resp.status == 200
+            assert await resp.text() == "console line\n"
+            body = await (await http.get(f"/builds/{build_id}", headers=AUTH)).json()
+            assert "server-x64.log" in body["files"]
+
+    asyncio.run(go())
+
+
 def test_builds_older_than_fourteen_days_are_deleted(tmp_path: Path) -> None:
     now = datetime(2026, 12, 1, tzinfo=UTC)
     limit = now - timedelta(days=14)

@@ -6,6 +6,16 @@ A baseline also ends with `summary.json`. A baseline plays a stock map with its 
 
 The build runs two steps. The `compile` step makes the BSP (the compiled map). The `playtest` step starts a fresh game server, runs `nav_generate` and then plays the requested rounds with bots.
 
+## Files
+
+A build folder can hold these files:
+
+- `<map>.bsp`, `<map>.nav` and `<map>.lin`: the compiled map, its nav mesh and the leak line of a failed compile.
+- `compile.log`: the output of the compile tools.
+- `server-x64.log`: the console of the x64 server that runs `nav_generate`. The build keeps it also when the map does not load.
+- `server.log`: the log of the bot rounds on the Linux server.
+- `summary.json`: this summary.
+
 ## Fields
 
 - `schema_version`: the version of this file format. It is `1` now.
@@ -29,10 +39,10 @@ The build runs two steps. The `compile` step makes the BSP (the compiled map). T
 - `compile_error`: the compile tools reported an error.
 - `leak`: the map has a hole to the void.
 - `nav_failed`: `nav_generate` did not make a nav mesh.
-- `map_load_failed`: the server crashed twice while it loaded the map.
+- `map_load_failed`: two times, the server crashed while it loaded the map, or did not load the map in 5 minutes. The `errors` then hold the last 50 lines of the server console.
 - `bot_round_failed`: a round did not run, for example because too few bots joined.
 - `infrastructure`: a pod, Wine or the server failed on all three attempts.
 
 ## Retries
 
-Only infrastructure failures retry, up to three attempts. A compile error, a leak, a failed `nav_generate` and a round with too few bots are results and do not retry. If the server crashes while it loads the map, the build tries once more on a fresh server copy. A second crash is the result `map_load_failed`.
+Only infrastructure failures retry, up to three attempts. A compile error, a leak, a failed `nav_generate` and a round with too few bots are results and do not retry. If the server crashes while it loads the map, or does not load the map in 5 minutes, the build tries once more on a fresh server copy. A second failure is the result `map_load_failed`.

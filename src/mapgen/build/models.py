@@ -92,7 +92,7 @@ def stuck_rate(round_: RoundResult) -> float | None:
 
 @dataclass
 class PlaytestResult:
-    """``map_load_crashed`` means the server crashed loading the map.
+    """``map_load_crashed`` means the server crashed loading the map, or did not load it in time.
 
     The workflow retries it once on a fresh clone.
     """
