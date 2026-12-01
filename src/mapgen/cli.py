@@ -16,6 +16,8 @@ from mapgen.analyze import analyze as run_analyzer
 from mapgen.analyze.cache import cache_from_environment
 from mapgen.analyze.output import dumps
 from mapgen.analyze.ranges import compute_ranges, load_documents
+from mapgen.build.validate import ValidateError, validate_map, validation_document
+from mapgen.build.validate import render_findings as render_validation
 from mapgen.corpus import CORPUS_ENV, DEFAULT_CORPUS, default_corpus_dir
 from mapgen.corpus.importer import CorpusImportError, import_corpus
 from mapgen.corpus.manifest import ManifestError, read_manifest, verify
@@ -65,6 +67,22 @@ def _spec_lint(arguments: argparse.Namespace) -> int:
         print(line, file=sys.stderr)
     if findings:
         print(f"mapgen: {arguments.spec}: {len(findings)} findings", file=sys.stderr)
+        return 1
+    return 0
+
+
+def _validate(arguments: argparse.Namespace) -> int:
+    try:
+        findings = validate_map(arguments.bsp)
+    except (ValidateError, *INPUT_ERRORS, OSError) as error:
+        print(f"mapgen: {error}", file=sys.stderr)
+        return 1
+    document = validation_document(arguments.bsp.stem, findings)
+    print(json.dumps(document, indent=2, sort_keys=True))
+    for line in render_validation(document):
+        print(line, file=sys.stderr)
+    if findings:
+        print(f"mapgen: {arguments.bsp}: {len(findings)} findings", file=sys.stderr)
         return 1
     return 0
 
@@ -336,7 +354,7 @@ def _add_botlog_parser(commands: "argparse._SubParsersAction[argparse.ArgumentPa
     botlog.set_defaults(handler=lambda arguments: _botlog(arguments, analyzers))
 
 
-def _add_spec_commands(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
+def _add_build_commands(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
     spec = commands.add_parser("spec", help="work with map specs")
     spec_commands = spec.add_subparsers(dest="spec_command", required=True, metavar="COMMAND")
     lint_parser = spec_commands.add_parser(
@@ -349,6 +367,22 @@ def _add_spec_commands(commands: "argparse._SubParsersAction[argparse.ArgumentPa
     )
     lint_parser.add_argument("spec", type=Path, help="the spec YAML file")
     lint_parser.set_defaults(handler=_spec_lint)
+    _add_validate_parser(commands)
+
+
+def _add_validate_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
+    validate = commands.add_parser(
+        "validate",
+        help="check a compiled map",
+        description=(
+            "Check a compiled map: every stage resolves, spawn points sit in their zone with clearance, "
+            "team numbers and control point links match the script, one viewpoint exists and no limit is "
+            "80% full. Reads the .nav, .txt and .ids.json next to the BSP. Prints a JSON document of "
+            "findings on stdout and the same as text on stderr. Exits 1 on any finding."
+        ),
+    )
+    validate.add_argument("bsp", type=Path, help="the compiled DIR/<name>.bsp")
+    validate.set_defaults(handler=_validate)
 
 
 def build_parser(registry: Registry | None = None) -> argparse.ArgumentParser:
@@ -358,7 +392,7 @@ def build_parser(registry: Registry | None = None) -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
 
-    _add_spec_commands(commands)
+    _add_build_commands(commands)
 
     corpus = commands.add_parser("corpus", help="work with the official map corpus")
     corpus_commands = corpus.add_subparsers(dest="corpus_command", required=True, metavar="COMMAND")
