@@ -94,5 +94,6 @@ norecursedirs = [".*", "*.egg", "dist", "node_modules", "venv"]
 addopts = ["--strict-markers", "--strict-config", "-ra"]
 markers = [
     "corpus: needs the official corpus (MAPGEN_CORPUS, default /workspace/corpus); `make corpus-check` runs these, `make test` skips them",
+    "service: needs the deployed build service (MAPGEN_BUILD_URL, MAPGEN_BUILD_TOKEN); `make build-check` runs these, `make test` leaves them out",
 ]
 xfail_strict = true

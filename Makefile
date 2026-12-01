@@ -48,7 +48,7 @@ lint: ## Run every linter and check (ruff lint and format, mypy --strict, shellc
 .PHONY: test-py
 test-py: ## Run the unit and property tests (pytest, corpus tests excluded). Prints the time of each step and the 10 slowest tests.
 	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" uv sync --locked
-	./scripts/ci/timed.sh pytest $(UV_RUN) pytest -m "not corpus" --durations=10
+	./scripts/ci/timed.sh pytest $(UV_RUN) pytest -m "not corpus and not service" --durations=10
 
 .PHONY: test-scripts
 test-scripts: ## Run the tests of the agent, CI and check scripts (the two slow ones in parallel). Prints the time of each.
@@ -66,6 +66,10 @@ test: test-py test-scripts ## Run the unit and property tests (corpus tests excl
 .PHONY: corpus-check
 corpus-check: ## Run the corpus tests against the official corpus (MAPGEN_CORPUS, default /workspace/corpus; MAPS="a_coop b_coop" for some maps). Skips with a message when the corpus is missing.
 	MAPGEN_CORPUS_MAPS="$(MAPS)" $(UV_RUN) pytest -m corpus --durations=0
+
+.PHONY: build-check
+build-check: ## Run the tests that need the deployed build service (MAPGEN_BUILD_URL, MAPGEN_BUILD_TOKEN) on the VM. They skip with a message when GET /healthz fails. CI never runs them.
+	$(UV_RUN) pytest -m service -rs
 
 .PHONY: test-guard
 test-guard: ## Fail if HEAD deletes, unlists or skips a test named on a `Tests:` line of a checklist since its merge base with BASE (default origin/master; CI passes the PR labels).

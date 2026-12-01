@@ -38,7 +38,7 @@ Each automated scenario lists its tests on its `Tests:` line, as pytest node IDs
 
 12. **(O)** The build service is deployed in namespace `insurgency-mapgen` (gateway and Temporal workers, Temporal namespace `insurgency-mapgen`) through an infra-mk3 pull request the owner approved, and the agents' VM can reach the gateway.
 13. `mapgen remote-build specs/examples/first.yaml` returns a BSP, a nav mesh, the compile log, the server log and a summary, with no leak and no compile errors.
-    Tests:
+    Tests: `tests/build/test_remote_service.py::test_remote_build_of_the_first_example_returns_every_artifact`
 14. A compile error or leak in a build comes back in the summary mapped to the spec IDs involved.
     Tests:
 15. `mapgen validate` passes on the built `first` map: every stage resolves in the Phase 1 objective graph, spawn points sit in their zones with clearance, team numbers and control point links match, one viewpoint exists, and every limit is under 80%.

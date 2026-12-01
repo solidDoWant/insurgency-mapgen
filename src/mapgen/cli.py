@@ -16,9 +16,10 @@ from mapgen.analyze import analyze as run_analyzer
 from mapgen.analyze.cache import cache_from_environment
 from mapgen.analyze.output import dumps
 from mapgen.analyze.ranges import compute_ranges, load_documents
+from mapgen.build.remote import Gateway, RemoteBuildError, pack_request, remote_build, service_from_environment
 from mapgen.build.validate import ValidateError, validate_map, validation_document
 from mapgen.build.validate import render_findings as render_validation
-from mapgen.build.vmf import build_map
+from mapgen.build.vmf import BuiltMap, build_map
 from mapgen.corpus import CORPUS_ENV, DEFAULT_CORPUS, default_corpus_dir
 from mapgen.corpus.importer import CorpusImportError, import_corpus
 from mapgen.corpus.manifest import ManifestError, read_manifest, verify
@@ -81,25 +82,60 @@ def _spec_lint(arguments: argparse.Namespace) -> int:
     return 0
 
 
-def _build(arguments: argparse.Namespace) -> int:
+def _built_from_spec(path: Path) -> BuiltMap | None:
+    """Lint the spec file and build it; report why on stderr and return ``None`` when that is not possible."""
     try:
-        text = arguments.spec.read_text(encoding="utf-8")
+        text = path.read_text(encoding="utf-8")
         findings = lint_text(text)
         spec, _ = parse_spec(load_yaml(text)) if not findings else (None, [])
     except (OSError, UnicodeDecodeError) as error:
         print(f"mapgen: {error}", file=sys.stderr)
-        return 1
+        return None
     if spec is None:
         for finding in findings:
             print(finding, file=sys.stderr)
-        print(f"mapgen: {arguments.spec}: {len(findings)} findings, nothing built", file=sys.stderr)
+        print(f"mapgen: {path}: {len(findings)} findings, nothing built", file=sys.stderr)
+        return None
+    return build_map(spec)
+
+
+def _build(arguments: argparse.Namespace) -> int:
+    built = _built_from_spec(arguments.spec)
+    if built is None:
         return 1
-    built = build_map(spec)
     arguments.out.mkdir(parents=True, exist_ok=True)
     for suffix, content in ((".vmf", built.vmf), (".txt", built.script), (".ids.json", built.ids)):
         path = arguments.out / f"{built.name}{suffix}"
         path.write_text(content, encoding="utf-8", newline="\n")
         print(f"wrote {path}")
+    return 0
+
+
+def _remote_build(arguments: argparse.Namespace) -> int:
+    built = _built_from_spec(arguments.spec)
+    if built is None:
+        return 1
+    try:
+        vmf = arguments.vmf.read_bytes() if arguments.vmf is not None else built.vmf.encode("utf-8")
+        gateway = Gateway(*service_from_environment())
+        options = {"rounds": arguments.rounds, "round_minutes": arguments.round_minutes}
+        if arguments.bots_per_team is not None:
+            options["bots_per_team"] = arguments.bots_per_team
+        result = remote_build(
+            gateway,
+            pack_request(built.name, vmf, built.script.encode("utf-8"), options),
+            arguments.out,
+            wait_seconds=arguments.wait_minutes * 60.0,
+            progress=lambda message: print(message, file=sys.stderr),
+        )
+    except (RemoteBuildError, OSError) as error:
+        print(f"mapgen: {error}", file=sys.stderr)
+        return 1
+    for path in result.files:
+        print(f"wrote {path}")
+    if result.state != "succeeded":
+        print(f"mapgen: {result.build_id} failed: {result.failure or 'unknown'} (see summary.json)", file=sys.stderr)
+        return 1
     return 0
 
 
@@ -427,7 +463,28 @@ def _add_build_command(commands: "argparse._SubParsersAction[argparse.ArgumentPa
     build.add_argument("spec", type=Path, help="the spec YAML file")
     build.add_argument("--out", type=Path, required=True, help="the output folder")
     build.set_defaults(handler=_build)
+    _add_remote_build_parser(commands)
     _add_validate_parser(commands)
+
+
+def _add_remote_build_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
+    remote = commands.add_parser(
+        "remote-build",
+        help="build a map spec on the build service and download the result",
+        description=(
+            "Lint and build a map spec, send it to the build service (MAPGEN_BUILD_URL, MAPGEN_BUILD_TOKEN), "
+            "wait for the build and download its files into DIR. A failed build still downloads its summary "
+            "and logs, then the command prints the failure and exits 1."
+        ),
+    )
+    remote.add_argument("spec", type=Path, help="the spec YAML file")
+    remote.add_argument("--out", type=Path, required=True, help="the folder to download into")
+    remote.add_argument("--rounds", type=int, default=1, choices=[1, 2, 3], help="bot rounds to play (default 1)")
+    remote.add_argument("--round-minutes", type=int, default=15, help="minutes of each round, 5 to 30 (default 15)")
+    remote.add_argument("--bots-per-team", type=int, default=None, help="bots on each team (service default 6)")
+    remote.add_argument("--vmf", type=Path, default=None, help="send this VMF instead of the built one (tests only)")
+    remote.add_argument("--wait-minutes", type=float, default=240.0, help="give up waiting after this long")
+    remote.set_defaults(handler=_remote_build)
 
 
 def _add_validate_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
