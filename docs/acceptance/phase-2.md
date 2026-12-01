@@ -36,7 +36,7 @@ Each automated scenario lists its tests on its `Tests:` line, as pytest node IDs
 
 **Compile and validate**
 
-12. **(O)** The build service is deployed in `mapgen-build`, and the agents' VM can reach it.
+12. **(O)** The build service is deployed in `mapgen-build` (gateway and Temporal workers on namespace `insurgency-mapgen`), and the agents' VM can reach the gateway.
 13. `mapgen remote-build specs/examples/first.yaml` returns a BSP, a nav mesh, the compile log, the server log and a summary, with no leak and no compile errors.
     Tests:
 14. A compile error or leak in a build comes back in the summary mapped to the spec IDs involved.
@@ -67,3 +67,5 @@ Each automated scenario lists its tests on its `Tests:` line, as pytest node IDs
     Tests:
 24. **(O)** The operator plays `first` in the game client: the map loads in checkpoint mode, each objective captures or blows up in order, and spawns move with the stages.
 25. **(O)** The operator reviews the build service's responses and logs and confirms they carry no game files.
+26. A build whose game server crashes mid-round is retried by the `BuildMap` workflow and completes; a build with a compile error or a leak is not retried and returns the error.
+    Tests:

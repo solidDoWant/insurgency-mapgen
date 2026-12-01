@@ -50,7 +50,12 @@ class NavFormatError(ValueError):
 
     def __init__(self, message: str, offset: int | None = None) -> None:
         super().__init__(message if offset is None else f"{message} at byte {offset}")
+        self.message = message
         self.offset = offset
+
+    def __reduce__(self) -> tuple[type[NavFormatError], tuple[str, int | None]]:
+        # The two-argument constructor must survive the trip from a worker process.
+        return (type(self), (self.message, self.offset))
 
 
 class Direction(IntEnum):
@@ -465,5 +470,5 @@ def load_nav(path: Path) -> NavMesh:
         mesh = read_nav(path.read_bytes())
         check_mesh(mesh)
     except NavFormatError as error:
-        raise NavFormatError(f"{path}: {error}") from error
+        raise NavFormatError(f"{path}: {error.message}", error.offset) from error
     return mesh

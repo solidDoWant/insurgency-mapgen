@@ -10,7 +10,7 @@ Phase 2 builds the machinery, not the creativity: specs are written by hand (an 
 spec (YAML) ──lint──▶ spec model ──▶ VMF writer ──▶ map.vmf ─┐
                                  └─▶ map-script writer ─▶ map.txt ─┤
                                                                     ▼
-                          build service (cluster): compile ─▶ nav_generate ─▶ bot round
+                build service (cluster, Temporal workflow): compile ─▶ nav_generate ─▶ bot round
                                                                     │
                               BSP, nav, logs, summary ◀─────────────┘
                                                                     ▼
@@ -57,13 +57,20 @@ A YAML file, `mapspec` version 1. Units are Hammer units, and every coordinate a
 
 ## 5. Build service
 
-Agents have no cluster access, so compile and game runs go through a service the operator deploys. Agents write it; the operator deploys and wires it.
+Agents have no cluster access, so compile and game runs go through a build service the operator deploys. Agents write it; the operator deploys and wires it. The build is a **Temporal workflow**, because it is a long, multi-step job that needs a queue, retries, durable state and, later, parallel builds, and because Phase 3's design loop (generate, build, analyze, critique, revise) is a Temporal workflow that uses this one as a child.
 
-- **What it does:** takes a build request (a tarball of the VMF and map script, and options), then in order: compiles with Insurgency's tools under Wine (`compile-map`), generates the nav mesh with `nav_generate` at the default view distance on the **x64 dedicated server under Wine** (GUI mode on Xvfb, controlled over RCON: `spikes/03-nav/RESULTS.md`), then plays a bot round on the same server (`spikes/02-bot-vs-bot/RESULTS.md`; 6 Security against 6 Insurgent bots, 15 minutes by default, logs on), and returns the BSP, nav, compile log, server log and a summary JSON (compile time, nav area count, kills, stuck events, rounds, stages reached).
-- **Interface:** a small HTTP API: `POST /builds` (tarball, returns an id), `GET /builds/<id>` (status and summary), `GET /builds/<id>/<file>` (artifacts). One build runs at a time; others queue. `mapgen remote-build <spec>` builds locally, sends the request, waits and downloads into `DIR`.
-- **Where:** a container image in `images/builder` (Wine, Xvfb, the service code, no game files), pushed to the private Harbor like the other images. The game files come from the operator's volumes (the Windows client for the tools, a per-build clone of the dedicated server). It runs in the throwaway namespace `mapgen-build`; the operator gives the agents' VM network access to it.
-- **Content boundary:** responses carry only what the build produced from this project's own spec (the BSP, nav and logs of our map); never game files.
-- **Tests:** the service's logic is tested in CI against a fake runner that returns canned artifacts. Its real behaviour is tested on the VM against the deployed service (`make build-check`), not in CI.
+- **The workflow, `BuildMap`:** input is a build id and the location of the uploaded VMF and map script. Activities, in order:
+  1. **compile:** Insurgency's tools under Wine (`compile-map`); on failure, return the parsed errors and stop.
+  2. **nav:** `nav_generate` at the default view distance on the **x64 dedicated server under Wine** (GUI mode on Xvfb, controlled over RCON: `spikes/03-nav/RESULTS.md`).
+  3. **bot round:** on the same server, 6 Security against 6 Insurgent bots, 15 minutes by default, logs on (`spikes/02-bot-vs-bot/RESULTS.md`).
+  4. **collect:** write the BSP, nav, compile log, server log and a summary JSON (compile time, nav area count, kills, stuck events, rounds, stages reached) to the build's artifact folder.
+
+  Each activity heartbeats, has a timeout and retries on infrastructure failures (a crashed server, a lost pod), but not on a compile error or a leak, which are results. Workflow and activity code is deterministic in the Temporal sense; anything that touches files, processes or the clock is an activity.
+- **Workers:** one worker type on task queue `mapgen-build`, one build at a time per worker pod (the game server needs the pod's CPUs). Each pod has the Windows client volume read-only and its own ext4 clone of the dedicated server, plus the shared artifact volume. Workers scale on task-queue backlog with KEDA, from 0 to a small maximum, as other Temporal workers in the cluster do.
+- **Gateway:** the agents' VM has no Temporal identity, and build artifacts exceed Temporal's payload size, so a small HTTP gateway is the agents' interface: `POST /builds` (tarball of VMF, map script and options; it stores them in the artifact volume and starts `BuildMap`), `GET /builds/<id>` (the workflow's status and summary), `GET /builds/<id>/<file>` (artifacts). `mapgen remote-build <spec>` builds locally, sends the request, waits and downloads into `DIR`.
+- **Where:** a container image in `images/builder` (Wine, Xvfb, Python with the Temporal SDK `temporalio`, the worker and gateway code, no game files), pushed to the private Harbor like the other images. Everything runs in the throwaway Kubernetes namespace `mapgen-build`, against a Temporal namespace `insurgency-mapgen`. The operator creates the Temporal namespace and gives the workers and gateway Teleport workload identities with `insurgency-mapgen:write` (the cluster's pattern, for example `backup/tape-archiver/control-worker/teleport-workload-identity.yaml` in infra-mk3), and gives the agents' VM network access to the gateway only.
+- **Content boundary:** the gateway serves only what a build produced from this project's own spec (the BSP, nav and logs of our map), never game files.
+- **Tests:** workflow logic runs in CI with Temporal's test environment and fake activities that return canned artifacts. Real builds run on the VM tier against the deployed service (`make build-check`), not in CI.
 
 ## 6. The gate
 
