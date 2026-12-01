@@ -47,6 +47,15 @@ def _origin(text: str) -> tuple[float, float, float] | None:
     return x, y, z
 
 
+def _float_triple(*texts: str) -> tuple[float, float, float] | None:
+    """The three numbers, or None when any text is not a number (the pattern also admits `1.2.3`)."""
+    try:
+        x, y, z = (float(t) for t in texts)
+    except ValueError:
+        return None
+    return (x, y, z)
+
+
 def spec_ids_of_faults(log_text: str, vmf_text: str) -> list[str]:
     """The spec IDs a log's leaked entities and failing brushes belong to, sorted.
 
@@ -78,8 +87,8 @@ def spec_ids_of_faults(log_text: str, vmf_text: str) -> list[str]:
     found: set[str] = set()
     for line in log_text.splitlines():
         leak = _LEAKED_ENTITY.match(line.strip())
-        if leak:
-            at = (float(leak[2]), float(leak[3]), float(leak[4]))
+        at = _float_triple(leak[2], leak[3], leak[4]) if leak else None
+        if leak and at is not None:
             found.update(
                 spec_id
                 for name, origin, spec_id in entities

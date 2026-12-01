@@ -47,3 +47,9 @@ def test_failing_brush_outside_every_visgroup_adds_no_spec_id() -> None:
 
 def test_unreadable_vmf_adds_no_spec_id() -> None:
     assert spec_ids_of_faults(_log("compile_leak"), '"world" {') == []
+
+
+def test_leaked_entity_with_a_non_numeric_origin_is_skipped() -> None:
+    vmf = 'world { }\nentity {\n"classname" "x"\n"origin" "0 0 0"\n"mapgen_id" "a"\n}\n'
+    log = "Entity x (1.2.3 0 0) leaked!\nEntity x (-- . 0) leaked!\nEntity x (0.00 0.00 0.00) leaked!\n"
+    assert spec_ids_of_faults(log, vmf) == ["a"]
