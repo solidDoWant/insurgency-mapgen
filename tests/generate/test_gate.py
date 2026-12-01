@@ -24,6 +24,14 @@ class Script:
         return LLMResponse(answer, "claude-sonnet-5-5", 5, 7)
 
 
+class Router:
+    """Answers a Director prompt with the plan and a Builder prompt with the spec, however often each is asked."""
+
+    def complete(self, prompt: str) -> LLMResponse:
+        text = DIRECTOR if "You are the Director" in prompt else BUILDER
+        return LLMResponse(text, "claude-sonnet-5-5", 5, 7)
+
+
 def passing(count: int) -> list[str]:
     return [DIRECTOR, BUILDER] * count
 
@@ -32,7 +40,7 @@ def tagged(tag: str) -> BuildOutcome:
     return BuildOutcome({**PASS.summary, "builder_tag": tag}, PASS.validation)
 
 
-def gate(out: Path, llm: Script, builds: Sequence[BuildOutcome], **options: object):  # type: ignore[no-untyped-def]
+def gate(out: Path, llm: Script | Router, builds: Sequence[BuildOutcome], **options: object):  # type: ignore[no-untyped-def]
     options.setdefault("commit", "abc")
     options.setdefault("clock", lambda: 100.0)
     options.setdefault("brief_for", lambda seed: brief().model_copy(update={"seed": seed}))
@@ -60,9 +68,8 @@ def test_consecutive_seeds_pass_and_reach_the_target(tmp_path: Path) -> None:
 
 def test_a_failure_resets_the_streak_and_a_later_pass_counts_again(tmp_path: Path) -> None:
     # Seed 2 fails: three Builder outputs that do not build.
-    answers: list[str | Exception] = [DIRECTOR, BUILDER, DIRECTOR, *[BUILDER] * 3, DIRECTOR, BUILDER]
     builds = [PASS, COMPILE_ERROR, COMPILE_ERROR, COMPILE_ERROR, PASS]
-    gate(tmp_path, Script(answers), builds, target=99, max_maps=3)
+    gate(tmp_path, Router(), builds, target=99, max_maps=3)
     document = read(tmp_path)
     assert [m["outcome"] for m in document["maps"]] == ["passed", "failed", "passed"]
     assert document["streak"] == 1
