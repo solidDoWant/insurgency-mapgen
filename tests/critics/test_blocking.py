@@ -174,17 +174,10 @@ def test_stuck_rate_without_a_cluster_names_every_area() -> None:
     assert found[0].spec_ids == tuple(sorted(a.id for a in make_spec().areas))
 
 
-def test_first_objective_never_completed_is_blocking() -> None:
+def test_no_stage_reached_is_not_blocking() -> None:
     found = run(summary=summary(rounds=rounds(reached=0)))
-    assert [(f.kind, f.item) for f in found if f.severity == "blocking"] == [("first_objective_not_completed", 6)]
-    assert found[0].spec_ids == ("plaza", "stage_plaza", "start")
-
-
-def test_first_objective_in_one_round_is_enough() -> None:
-    three = rounds(reached=0)
-    setattr(three[1], "stages_reached", 1)  # noqa: B010
-    found = run(summary=summary(rounds=three))
-    assert [f.severity for f in found] == ["plan", "plan"]
+    assert {f.severity for f in found} == {"plan"}
+    assert [f.kind for f in found] == ["stage_not_reached"] * 2
 
 
 def test_later_stages_never_reached_are_not_blocking() -> None:
@@ -197,7 +190,7 @@ def test_later_stages_never_reached_are_not_blocking() -> None:
 
 def test_missing_telemetry_is_said_not_guessed() -> None:
     found = run(summary=summary(rounds=rounds(reached=None)))
-    assert [(f.kind, f.item) for f in found] == [("telemetry_missing", 6)]
+    assert [(f.kind, f.severity) for f in found] == [("telemetry_missing", "plan")]
     assert "no stages_reached telemetry" in found[0].message
 
 

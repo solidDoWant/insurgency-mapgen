@@ -60,7 +60,7 @@ A generated map **passes** when its final revision has:
 3. no validation findings;
 4. a passing objective check: every stage's objective completes and the spawns move;
 5. three bot rounds at the default time scale with kills in total > 0 and a pooled stuck rate at or under the limit (decision 16, baselines in `tests/corpus/expected.json`);
-6. **telemetry:** the bots capture or destroy the first objective in at least one of the three rounds.
+6. ~~**telemetry:** the bots capture or destroy the first objective in at least one of the three rounds.~~ Dropped (decision 44 on #50): the calibration below shows the official maps do not meet it.
 
 Plan critics don't block (Tier 1 is about playable, not good; Tier 2 judges quality).
 
@@ -93,8 +93,9 @@ The operator's answers to the Phase 3 design review (#298). They are part of thi
 **Gate and stopping**
 
 1. **Caches (1).** A cache stage is done when `mapgen_telemetry` logs its `destroyed` event, for every stage including the last; "spawns moved" is no longer the cache signal. Until the plugin ships, `brief new` makes the **last stage a capture**, and the brief-conformance critic enforces it.
-2. **Blocking = the gate (2).** The blocking findings are exactly gate items 0–6 (item 0 is brief conformance, decision 6 below), nothing more. "No kills" means none over the three rounds in total; "first objective not completed" means in no round. Stages reached late or never beyond the first are **non-blocking** findings.
+2. **Blocking = the gate (2).** The blocking findings are exactly gate items 0–5 (item 0 is brief conformance, decision 6 below), nothing more. "No kills" means none over the three rounds in total. Stages reached late or never are **non-blocking** findings.
 3. **Gate item 6 is calibrated (18).** When the plugin ships, the operator re-runs the decision-16 baselines (ministry, embassy, siege, 3 × 15 game minutes) with telemetry and records `stages_reached` per round in `tests/corpus/expected.json`. Item 6 stays only if most official baseline rounds meet it; otherwise the operator replaces it with the corpus-calibrated rule.
+   Result (decision 44 on #50): 1 of 9 baseline rounds completed the first objective, so item 6 became "Security bots reach the first objective" (a Security `pos` sample in stage 1's capture zone or within 256 units of its cache). That rule was calibrated on the same 9 rounds: only embassy_coop round 3 meets it, ministry_coop and siege_coop never. It does not stay, and item 6 is dropped. The values are in `tests/corpus/expected.json`.
 
 **Briefs (3, 10)**
 

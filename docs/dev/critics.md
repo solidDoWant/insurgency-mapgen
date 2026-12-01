@@ -20,9 +20,8 @@ The blocking findings are the gate items and nothing more.
 | 3 validation | `validation_<code>` | from the validation finding |
 | 4 objective check | `objective_check_failed` | the stage, its objective area and both spawn areas |
 | 5 bot rounds | `no_kills`, `stuck_rate`, `bot_round_failed` | stage 1, its spawn areas and objective area; for the stuck rate, the areas within 256 units of a stuck cluster, or every area |
-| 6 telemetry | `first_objective_not_completed`, `telemetry_missing` | stage 1, its spawn areas and objective area |
 
-`telemetry_missing` blocks when no round reports `stages_reached`: the critic says so and does not guess. A stage after the first that no round reached gives a non-blocking `stage_not_reached` finding.
+The gate has no item for the first objective: the bots of the official maps reach it in too few rounds (see the calibration in `tests/corpus/expected.json`). Two findings do not block. `telemetry_missing` says that no round reports `stages_reached`; the critic does not guess. `stage_not_reached` names a stage that no round reached.
 
 ## Size class footprints
 
