@@ -271,6 +271,7 @@ class BuildActivities:
         root = self.paths.server_root
         try:
             pt.prepare_clone(root, request.map_name, bsp, script)
+            pt.install_sourcemod(root)
         except OSError as exc:
             raise infrastructure(f"could not prepare the server clone: {exc}") from exc
         result = PlaytestResult(status="ok", patch_version=pt.patch_version(root))
@@ -304,6 +305,10 @@ class BuildActivities:
             result.errors.append(f"{request.map_name} is not a stock map with a nav in the server clone")
             raise map_result(result)
         folder.mkdir(parents=True, exist_ok=True)
+        try:
+            pt.install_sourcemod(root)
+        except OSError as exc:
+            raise infrastructure(f"could not install SourceMod into the server clone: {exc}") from exc
         await self.play_rounds(request, folder, result)
         if result.status != "ok":
             raise map_result(result)
