@@ -83,12 +83,17 @@ def _point(value: object) -> Point:
 
 
 def read_ids(path: Path) -> list[Element]:
-    """The elements of an ids file: `{"schema": {"name": "spec-ids", ...}, "elements": [{"id", "min", "max"}]}`."""
+    """The elements of an ids file: `{"schema": {"name": "spec-ids", ...}, "elements": [{"id", "min", "max"}]}`,
+    or the form `mapgen build` writes: `"elements": {"<id>": {"mins": [...], "maxs": [...]}}`."""
     try:
         document = json.loads(path.read_text(encoding="utf-8"))
         if document["schema"]["name"] != IDS_SCHEMA_NAME:
             raise ValueError("wrong schema name")
-        found = [Element(str(row["id"]), _point(row["min"]), _point(row["max"])) for row in document["elements"]]
+        elements = document["elements"]
+        if isinstance(elements, dict):  # the form `mapgen build` writes
+            found = [Element(str(name), _point(box["mins"]), _point(box["maxs"])) for name, box in elements.items()]
+        else:
+            found = [Element(str(row["id"]), _point(row["min"]), _point(row["max"])) for row in elements]
     except (OSError, ValueError, KeyError, TypeError) as error:
         raise BuiltReportError(f"{path}: not a spec-id map ({error})") from error
     return sorted(found, key=lambda element: element.id)

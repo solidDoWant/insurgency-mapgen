@@ -35,6 +35,19 @@ Spawn points sit on a 48-unit grid. The grid starts 24 units in from the zone's 
 
 `cover-blocks-path` means that a cover box overlaps a ramp or the 64-unit approach on either side of an opening.
 
+## Build a spec
+
+```
+mapgen build <spec.yaml> --out DIR
+```
+
+The command runs the linter first. It stops with exit status 1 when there is any finding. Otherwise it writes two files into `DIR`:
+
+- `mg_<name>_coop.vmf`: the geometry. The same spec gives the same bytes.
+- `mg_<name>_coop.ids.json`: the spec-ID map. It lists the spec ID of each VMF solid, and the bounding box (`mins`, `maxs`) of each spec element. `mapgen validate` and `mapgen report --built` read it.
+
+Every brush is in the VMF visgroup that has the spec ID of the element that made it. Walls cut by an opening, above and below the gap, belong to the opening. A wall that two areas share is written once, under the area whose ID sorts first. The hull around the map belongs to the ID `map`. The code is in `src/mapgen/build/`: `layout.py` makes the pieces and `vmf.py` writes them with srctools. srctools does not write visgroups on world brushes, so `vmf.py` adds those lines to its output.
+
 ## Report on a built map
 
 ```
@@ -48,4 +61,4 @@ With `--built`, the page also has two sections:
 - Targets: each entry of the `targets` list in `--spec`. A stage target `<analyzer>.<path>` reads the stage metric `<analyzer>.stages.<path>`. The row shows the value, the range the author wants, the corpus range, and the result: `inside`, `outside` or `missing`.
 - Findings: each analyzer problem and each stuck cluster in the `--botlog` file (the JSON that `mapgen botlog` writes). A cluster is a group of at least 5 stuck events, each linked to another within 128 units. An analyzer problem sits at the objective of its stage. A cluster sits at its centre. Each finding lists the spec IDs of the elements whose box lies within 256 units of it.
 
-The spec-ID map is `<map>.ids.json` beside the BSP, or the file from `--ids`. It has `schema` (`{"name": "spec-ids", "version": 1}`) and `elements`, a list of `{"id", "min", "max"}` with world coordinates. The code is in `src/mapgen/report/built.py`.
+The spec-ID map is `<map>.ids.json` beside the BSP, or the file from `--ids`. It has `schema` (`{"name": "spec-ids", "version": 1}`) and `elements`, a list of `{"id", "min", "max"}` with world coordinates.  The file `mapgen build` writes holds `elements` as an object instead: `{"<id>": {"mins": [x, y, z], "maxs": [x, y, z]}}`. Both forms are read. The code is in `src/mapgen/report/built.py`.

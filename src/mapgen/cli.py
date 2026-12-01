@@ -18,6 +18,7 @@ from mapgen.analyze.output import dumps
 from mapgen.analyze.ranges import compute_ranges, load_documents
 from mapgen.build.validate import ValidateError, validate_map, validation_document
 from mapgen.build.validate import render_findings as render_validation
+from mapgen.build.vmf import build_map
 from mapgen.corpus import CORPUS_ENV, DEFAULT_CORPUS, default_corpus_dir
 from mapgen.corpus.importer import CorpusImportError, import_corpus
 from mapgen.corpus.manifest import ManifestError, read_manifest, verify
@@ -39,7 +40,8 @@ from mapgen.report.built import (
 )
 from mapgen.report.html import INDEX_FILE, REPORT_FILE, render_index, render_report
 from mapgen.report.plan import PlanError, read_events, render_plan, write_plans
-from mapgen.spec import findings_document, lint_file, render_findings
+from mapgen.spec import findings_document, lint_file, lint_text, parse_spec, render_findings
+from mapgen.spec.lint import load_yaml
 
 # Errors the input readers raise for a malformed nav, BSP, map script or
 # collision model; every command reports them as one line instead of a traceback.
@@ -76,6 +78,28 @@ def _spec_lint(arguments: argparse.Namespace) -> int:
     if findings:
         print(f"mapgen: {arguments.spec}: {len(findings)} findings", file=sys.stderr)
         return 1
+    return 0
+
+
+def _build(arguments: argparse.Namespace) -> int:
+    try:
+        text = arguments.spec.read_text(encoding="utf-8")
+        findings = lint_text(text)
+        spec, _ = parse_spec(load_yaml(text)) if not findings else (None, [])
+    except (OSError, UnicodeDecodeError) as error:
+        print(f"mapgen: {error}", file=sys.stderr)
+        return 1
+    if spec is None:
+        for finding in findings:
+            print(finding, file=sys.stderr)
+        print(f"mapgen: {arguments.spec}: {len(findings)} findings, nothing built", file=sys.stderr)
+        return 1
+    built = build_map(spec)
+    arguments.out.mkdir(parents=True, exist_ok=True)
+    for suffix, content in ((".vmf", built.vmf), (".ids.json", built.ids)):
+        path = arguments.out / f"{built.name}{suffix}"
+        path.write_text(content, encoding="utf-8", newline="\n")
+        print(f"wrote {path}")
     return 0
 
 
@@ -391,6 +415,18 @@ def _add_build_commands(commands: "argparse._SubParsersAction[argparse.ArgumentP
     )
     lint_parser.add_argument("spec", type=Path, help="the spec YAML file")
     lint_parser.set_defaults(handler=_spec_lint)
+    _add_build_command(commands)
+
+
+def _add_build_command(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
+    build = commands.add_parser(
+        "build",
+        help="write the VMF for a map spec",
+        description="Lint a map spec, then write DIR/mg_<name>_coop.vmf and its spec-ID map.",
+    )
+    build.add_argument("spec", type=Path, help="the spec YAML file")
+    build.add_argument("--out", type=Path, required=True, help="the output folder")
+    build.set_defaults(handler=_build)
     _add_validate_parser(commands)
 
 
