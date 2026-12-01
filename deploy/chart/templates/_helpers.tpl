@@ -348,10 +348,24 @@ persistence:
             readOnly: true
   client-windows:
     type: custom
+    # Each pod gets its own ext4 clone of the Windows client. A shared
+    # ReadWriteOnce volume attaches to one node only, so a second worker on
+    # another node could not start. The client is not on CephFS: the game's
+    # 32-bit tools break on 64-bit inode numbers.
     volumeSpec:
-      persistentVolumeClaim:
-        claimName: {{ .Values.volumes.clientWindows }}
-        readOnly: true
+      ephemeral:
+        volumeClaimTemplate:
+          spec:
+            accessModes: [ReadWriteOnce]
+            {{- with .Values.volumes.serverStorageClass }}
+            storageClassName: {{ . | quote }}
+            {{- end }}
+            dataSource:
+              kind: PersistentVolumeClaim
+              name: {{ .Values.volumes.clientWindows }}
+            resources:
+              requests:
+                storage: 30Gi
     advancedMounts:
       worker:
         worker:

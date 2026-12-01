@@ -32,7 +32,7 @@ Every key is in `deploy/chart/values.yaml`, and `values.schema.json` rejects oth
 | `worker.keda.enabled` | `false` | Runs the worker as a KEDA ScaledJob. When `false`, the worker is a Deployment that never exits when idle. |
 | `worker.replicas` | `1` | The worker count when KEDA is off. |
 | `worker.maxReplicas` | `2` | The most worker Jobs that run at the same time when KEDA is on. |
-| `volumes.serverStorageClass` | empty | The storage class of the per-worker server volume (30 GiB). Empty uses the cluster default. |
+| `volumes.serverStorageClass` | empty | The storage class of the per-worker server and Windows client volumes (30 GiB each). Empty uses the cluster default. |
 
 Set `gateway.resources` and `worker.resources` (`cpu`, `memory`) to change the resources of the app containers. The memory request equals the limit, and there is no CPU limit.
 
@@ -41,7 +41,7 @@ The object names are fixed: ServiceAccount `insurgency-mapgen`, controllers `gat
 ## What the chart expects in the namespace
 
 - The Secret `mapgen-build-token` (key `token`), and every other Secret and ConfigMap that your values name.
-- The volumes `client-windows` (the workers mount it read-only), `dedicated-server` (each worker pod clones it into its own volume) and `build-artifacts` (shared by the gateway and the workers).
+- The volumes `client-windows` and `dedicated-server` (each worker pod clones both into its own volumes; the client clone is mounted read-only) and `build-artifacts` (shared by the gateway and the workers).
 
 When tbot is on, it runs as a native sidecar (an init container that keeps running), so the app starts after the JWT exists. A startup probe on tbot's `/readyz` holds the app back until tbot has written its outputs. It allows five minutes. The pods do not mount the ServiceAccount token of the Kubernetes API.
 
