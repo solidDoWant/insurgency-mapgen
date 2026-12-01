@@ -30,6 +30,40 @@
         # one (UV_PYTHON_DOWNLOADS). pyproject.toml's requires-python must
         # admit it.
         python = pkgs.python312;
+
+        # The time-skipping test server the build-workflow tests start. The
+        # Python SDK would download an unpinned "latest" build at test time;
+        # this pins the release and its hash so tests need no network. The
+        # release is a native binary linked against /lib64, which neither the
+        # CI image nor NixOS has, so autoPatchelfHook rewrites its loader.
+        temporalTestServerRelease = {
+          x86_64-linux = {
+            arch = "amd64";
+            hash = "sha256-9Xf/qoDndahUpo70d2j5czfs30o/Ft/Y1RyzqnO9kFY=";
+          };
+          aarch64-linux = {
+            arch = "arm64";
+            hash = "sha256-i5gTppQFhplTx/Ln2d8BP0RgoHO09rDv6yuLZDzXHHw=";
+          };
+        };
+        temporalTestServerVersion = "1.41.1";
+        temporalTestServer =
+          let release = temporalTestServerRelease.${system} or null;
+          in
+          if release == null then null else
+          pkgs.stdenv.mkDerivation {
+            pname = "temporal-test-server";
+            version = temporalTestServerVersion;
+            src = pkgs.fetchurl {
+              url = "https://github.com/temporalio/sdk-java/releases/download/v${temporalTestServerVersion}/temporal-test-server_${temporalTestServerVersion}_linux_${release.arch}.tar.gz";
+              inherit (release) hash;
+            };
+            nativeBuildInputs = [ pkgs.autoPatchelfHook ];
+            buildInputs = [ pkgs.stdenv.cc.cc.lib pkgs.zlib ];
+            installPhase = ''
+              install -Dm755 temporal-test-server "$out/bin/temporal-test-server"
+            '';
+          };
       in
       {
         devShells.default = requireGitSource (pkgs.mkShell {
@@ -53,7 +87,7 @@
             pkgs.shellcheck
             # Link and anchor check for the Markdown docs (make docs-check).
             pkgs.lychee
-          ];
+          ] ++ pkgs.lib.optional (temporalTestServer != null) temporalTestServer;
 
           UV_PYTHON = "${python}/bin/python3.12";
           UV_PYTHON_DOWNLOADS = "never";
@@ -63,6 +97,9 @@
           UV_LINK_MODE = "copy";
           # Wheels from PyPI (numpy, srctools) are built for manylinux and
           # load the C++ runtime and zlib by name; Nix has no /usr/lib.
+          # Binary the build-workflow tests use; the tests fail when it is unset.
+          MAPGEN_TEMPORAL_TEST_SERVER =
+            if temporalTestServer == null then "" else "${temporalTestServer}/bin/temporal-test-server";
           LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath [ pkgs.stdenv.cc.cc.lib pkgs.zlib ];
         });
       });
