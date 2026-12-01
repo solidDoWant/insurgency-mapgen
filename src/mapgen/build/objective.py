@@ -1,0 +1,138 @@
+"""The scripted objective check: the stage plan, the console commands and the reading of their effect.
+
+With ``developer 2`` on, the game prints a line each time it turns a spawn zone on or off
+(``[ins_spawnzone] 'spawnzone_2' enabled for team 2. ...``) and logs ``triggered "obj_captured"``
+when Security takes a point. ``ent_dump`` shows no enabled state for a spawn zone, so those lines
+are the only record of the spawns moving. A capture is done by freezing the bots and moving every
+Security bot into the zone with ``setpos_player <player index> x y z``.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+from typing import Literal
+
+from srctools import Keyvalues, Vec
+from srctools.vmf import VMF
+
+from mapgen.build.models import ObjectiveCheck, ObjectiveStage
+from mapgen.build.script import INSURGENTS, SECURITY, spawn_zone_name
+from mapgen.model.mapscript import parse_map_script
+
+StageKind = Literal["capture", "cache"]
+
+# Sent before the check: cheats for nb_stop and setpos_player, developer 2 for the spawn-zone lines.
+START_COMMANDS = ("sv_cheats 1", "developer 2", "nb_stop 1")
+END_COMMANDS = ("nb_stop 0", "developer 0", "mp_restartround 1")
+TEAMS = (SECURITY, INSURGENTS)
+
+_ZONE = re.compile(r"^\[ins_spawnzone\] '(?P<zone>[^']+)' (?P<state>enabled|disabled) for team (?P<team>\d+)\.")
+_CAPTURED = re.compile(r'^L [^"]*Team "#Team_Security" triggered "obj_captured"')
+_CLIENT = re.compile(
+    r'^L [^"]*"(?P<name>[^"<]*)<(?P<uid>\d+)><(?P<steam>[^>]*)><[^>]*>" (?P<event>connected|disconnected)\b'
+)
+_JOINED = re.compile(r'^L [^"]*"[^"<]*<(?P<uid>\d+)><[^>]*><[^>]*>" joined team "#Team_(?P<team>\w+)"')
+
+
+@dataclass(frozen=True)
+class StagePlan:
+    stage: str
+    kind: StageKind
+    # Where a capturing bot is put: the control point's origin. ``None`` for a cache.
+    target: tuple[float, float, float] | None
+    zone: str
+
+
+def stage_plan(script_text: str, vmf_text: str, map_name: str) -> list[StagePlan]:
+    """The stages in play order from the map script, each with its kind and capture target from the VMF.
+
+    A stage whose cache the script places is a cache stage; any other is a capture stage, aimed at
+    its ``point_controlpoint`` in the VMF. Raises ``ValueError`` when a capture stage has no control
+    point (``MapScriptError`` is one).
+    """
+    script = parse_map_script(script_text, map_name)
+    caches = {e.get("ControlPoint") for e in script.entities if e.classname == "obj_weapon_cache"}
+    points: dict[str, tuple[float, float, float]] = {}
+    for ent in sorted(VMF.parse(Keyvalues.parse(vmf_text)).by_class["point_controlpoint"], key=lambda e: e.id):
+        origin = Vec.from_str(ent["origin"])
+        points.setdefault(ent["targetname"], (origin.x, origin.y, origin.z))
+    plan: list[StagePlan] = []
+    for index, stage in enumerate(script.control_points):
+        zone = script.spawn_zones.get(index, spawn_zone_name(index))
+        if stage in caches:
+            plan.append(StagePlan(stage, "cache", None, zone))
+        elif stage in points:
+            plan.append(StagePlan(stage, "capture", points[stage], zone))
+        else:
+            raise ValueError(f"stage {stage!r} has no point_controlpoint in the VMF")
+    return plan
+
+
+def zone_states(lines: Iterable[str]) -> dict[tuple[str, int], bool]:
+    """Each spawn zone's last reported state per team, from the ``[ins_spawnzone]`` lines."""
+    states: dict[tuple[str, int], bool] = {}
+    for line in lines:
+        m = _ZONE.match(line.strip())
+        if m is not None:
+            states[(m["zone"], int(m["team"]))] = m["state"] == "enabled"
+    return states
+
+
+def captured(lines: Iterable[str]) -> bool:
+    """Whether Security captured a point in these game-log lines."""
+    return any(_CAPTURED.match(line) for line in lines)
+
+
+def spawns_moved(states: dict[tuple[str, int], bool], current: str, following: str) -> bool:
+    """The current stage's zones are off and the next stage's zones are on, for both teams."""
+    return all(states.get((following, team)) is True and states.get((current, team)) is False for team in TEAMS)
+
+
+def security_bot_slots(lines: Iterable[str]) -> list[int]:
+    """The player index of each Security bot, in index order, from the game log's client lines.
+
+    The engine gives a joining client the lowest free player slot, and a slot's player index is
+    the slot number plus one. Only bots are counted: the round server has no human player and no
+    SourceTV.
+    """
+    slot_of: dict[str, int] = {}
+    team_of: dict[str, str] = {}
+    for line in lines:
+        if (m := _CLIENT.match(line)) is not None:
+            uid = m["uid"]
+            if m["event"] == "connected":
+                if uid not in slot_of:
+                    used = set(slot_of.values())
+                    slot_of[uid] = next(i for i in range(1, len(used) + 2) if i not in used)
+            else:
+                slot_of.pop(uid, None)
+                team_of.pop(uid, None)
+        elif (j := _JOINED.match(line)) is not None:
+            team_of[j["uid"]] = j["team"].lower()
+    return sorted(slot for uid, slot in slot_of.items() if team_of.get(uid) == "security")
+
+
+def capture_commands(target: tuple[float, float, float], slots: Sequence[int]) -> list[str]:
+    """Move every Security bot onto the control point; the frozen bots stay in the zone."""
+    x, y, z = (round(v) for v in target)
+    return [f"setpos_player {slot} {x} {y} {z}" for slot in slots]
+
+
+def stage_result(plan: Sequence[StagePlan], index: int, lines: Sequence[str]) -> ObjectiveStage:
+    """Stage ``index``'s result from the console lines printed since its objective command was sent."""
+    stage = plan[index]
+    done = captured(lines) if stage.kind == "capture" else False
+    if not done or index + 1 >= len(plan):
+        return ObjectiveStage(stage=stage.stage, objective_done=done)
+    moved = spawns_moved(zone_states(lines), stage.zone, plan[index + 1].zone)
+    return ObjectiveStage(stage=stage.stage, objective_done=done, spawns_moved=moved)
+
+
+def check_result(stages: list[ObjectiveStage], planned: int) -> ObjectiveCheck:
+    """Passed when every planned stage ran, completed its objective and, before the last, moved the spawns."""
+    passed = len(stages) == planned > 0 and all(
+        s.objective_done and (s.spawns_moved is True or i == planned - 1) for i, s in enumerate(stages)
+    )
+    return ObjectiveCheck(stages=stages, passed=passed)

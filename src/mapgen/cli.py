@@ -125,6 +125,8 @@ def _remote_build(arguments: argparse.Namespace) -> int:
         }
         if arguments.bots_per_team is not None:
             options["bots_per_team"] = arguments.bots_per_team
+        if arguments.objective_check:
+            options["objective_check"] = True
         result = remote_build(
             gateway,
             pack_request(built.name, vmf, built.script.encode("utf-8"), options),
@@ -490,6 +492,11 @@ def _add_remote_build_parser(commands: "argparse._SubParsersAction[argparse.Argu
         "--timescale", type=int, default=4, choices=range(1, 9), help="engine time scale, 1 to 8 (default 4)"
     )
     remote.add_argument("--bots-per-team", type=int, default=None, help="bots on each team (service default 6)")
+    remote.add_argument(
+        "--objective-check",
+        action="store_true",
+        help="complete each stage's objective by console command before the rounds and record whether spawns moved",
+    )
     remote.add_argument("--vmf", type=Path, default=None, help="send this VMF instead of the built one (tests only)")
     remote.add_argument("--wait-minutes", type=float, default=240.0, help="give up waiting after this long")
     remote.set_defaults(handler=_remote_build)

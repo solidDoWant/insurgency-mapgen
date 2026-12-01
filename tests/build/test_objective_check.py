@@ -1,0 +1,191 @@
+"""The scripted objective check's stage plan, console reading and pass rule, from console text written here."""
+
+from pathlib import Path
+
+import pytest
+
+from mapgen.build import objective as obj
+from mapgen.build.models import ObjectiveStage
+from mapgen.build.vmf import build_map
+from mapgen.spec import Spec, parse_spec
+from mapgen.spec.lint import lint_data, load_yaml
+from tests.build import test_build_activities as act
+
+FIRST = Path(__file__).parents[2] / "specs" / "examples" / "first.yaml"
+
+
+def _first() -> Spec:
+    data = load_yaml(FIRST.read_text(encoding="utf-8"))
+    spec, findings = parse_spec(data)
+    assert lint_data(data) == []
+    assert spec is not None, findings
+    return spec
+
+
+def zone(name: str, state: str, team: int) -> str:
+    return f"[ins_spawnzone] '{name}' {state} for team {team}. bBlockZones = true"
+
+
+CAPTURED = 'L 01/02/2030 - 10:00:00: Team "#Team_Security" triggered "obj_captured" (object "")'
+
+
+def moved(current: str, following: str) -> list[str]:
+    return [
+        zone(current, "disabled", 2),
+        zone(current, "disabled", 3),
+        zone(following, "enabled", 2),
+        zone(following, "enabled", 3),
+    ]
+
+
+def connected(name: str, uid: int) -> str:
+    return f'L 01/02/2030 - 10:00:00: "{name}<{uid}><BOT><>" connected, address "none"'
+
+
+def joined(name: str, uid: int, team: str) -> str:
+    return f'L 01/02/2030 - 10:00:00: "{name}<{uid}><BOT><#Team_Unassigned>" joined team "#Team_{team}"'
+
+
+def disconnected(name: str, uid: int) -> str:
+    return f'L 01/02/2030 - 10:00:01: "{name}<{uid}><BOT><#Team_Security>" disconnected (reason "Kicked by Console")'
+
+
+def test_the_stage_plan_follows_the_map_script_and_aims_captures_at_their_control_point() -> None:
+    spec = _first()
+    built = build_map(spec)
+    plan = obj.stage_plan(built.script, built.vmf, built.name)
+    assert [(p.stage, p.kind, p.zone) for p in plan] == [
+        ("stage_plaza", "capture", "spawnzone_1"),
+        ("stage_bunker", "cache", "spawnzone_2"),
+        ("stage_rear", "capture", "spawnzone_3"),
+    ]
+    # The capture zone of stage_plaza spans x 1056-1248, y 160-352 from z 0 in the spec.
+    x, y, z = plan[0].target or (0.0, 0.0, 0.0)
+    assert 1056 < x < 1248
+    assert 160 < y < 352
+    assert z >= 0
+    assert plan[1].target is None
+
+
+def test_zone_states_keep_the_last_line_for_each_zone_and_team() -> None:
+    lines = [
+        zone("spawnzone_1", "enabled", 2),
+        "noise",
+        zone("spawnzone_1", "disabled", 2),
+        zone("spawnzone_2", "enabled", 3),
+    ]
+    assert obj.zone_states(lines) == {("spawnzone_1", 2): False, ("spawnzone_2", 3): True}
+
+
+def test_spawns_moved_needs_both_teams_switched() -> None:
+    assert obj.spawns_moved(obj.zone_states(moved("spawnzone_1", "spawnzone_2")), "spawnzone_1", "spawnzone_2")
+    half = moved("spawnzone_1", "spawnzone_2")[:-1]
+    assert not obj.spawns_moved(obj.zone_states(half), "spawnzone_1", "spawnzone_2")
+    still_on = [*moved("spawnzone_1", "spawnzone_2"), zone("spawnzone_1", "enabled", 3)]
+    assert not obj.spawns_moved(obj.zone_states(still_on), "spawnzone_1", "spawnzone_2")
+
+
+def test_a_capture_is_read_from_the_security_obj_captured_log_line() -> None:
+    assert obj.captured(["noise", CAPTURED])
+    assert not obj.captured([CAPTURED.replace("#Team_Security", "#Team_Insurgent"), "<name> captured ALPHA"])
+
+
+def test_security_bots_get_the_lowest_free_player_slot_in_join_order() -> None:
+    lines = [
+        connected("BOT A", 45),
+        joined("BOT A", 45, "Insurgent"),
+        connected("BOT B", 46),
+        joined("BOT B", 46, "Security"),
+        connected("BOT C", 47),
+        joined("BOT C", 47, "Security"),
+        disconnected("BOT B", 46),
+        connected("BOT D", 48),
+        joined("BOT D", 48, "Security"),
+        connected("BOT E", 49),
+        joined("BOT E", 49, "Insurgent"),
+    ]
+    # B's slot 2 is freed and D takes it; E gets slot 4.
+    assert obj.security_bot_slots(lines) == [2, 3]
+
+
+def test_capture_commands_move_each_security_bot_to_the_point() -> None:
+    assert obj.capture_commands((1152.4, 256.0, 64.0), [2, 3]) == [
+        "setpos_player 2 1152 256 64",
+        "setpos_player 3 1152 256 64",
+    ]
+
+
+PLAN = [
+    obj.StagePlan("a", "capture", (0.0, 0.0, 0.0), "spawnzone_1"),
+    obj.StagePlan("b", "capture", (1.0, 0.0, 0.0), "spawnzone_2"),
+]
+
+
+def test_a_stage_passes_when_its_capture_moves_the_spawns_to_the_next_zone() -> None:
+    lines = [CAPTURED, *moved("spawnzone_1", "spawnzone_2")]
+    assert obj.stage_result(PLAN, 0, lines) == ObjectiveStage("a", objective_done=True, spawns_moved=True)
+    assert obj.stage_result(PLAN, 0, [CAPTURED]) == ObjectiveStage("a", objective_done=True, spawns_moved=False)
+    assert obj.stage_result(PLAN, 0, moved("spawnzone_1", "spawnzone_2")) == ObjectiveStage("a", objective_done=False)
+    # The last stage has no next zone.
+    assert obj.stage_result(PLAN, 1, [CAPTURED]) == ObjectiveStage("b", objective_done=True, spawns_moved=None)
+
+
+def test_a_cache_stage_is_not_done_by_a_capture_line() -> None:
+    plan = [obj.StagePlan("a", "cache", None, "spawnzone_1"), PLAN[1]]
+    assert obj.stage_result(plan, 0, [CAPTURED, *moved("spawnzone_1", "spawnzone_2")]).objective_done is False
+
+
+@pytest.mark.parametrize(
+    ("stages", "passed"),
+    [
+        ([ObjectiveStage("a", True, True), ObjectiveStage("b", True, None)], True),
+        ([ObjectiveStage("a", True, False), ObjectiveStage("b", True, None)], False),
+        ([ObjectiveStage("a", True, True), ObjectiveStage("b", False, None)], False),
+        ([ObjectiveStage("a", True, True)], False),
+        ([], False),
+    ],
+)
+def test_the_check_passes_only_when_every_planned_stage_passes(stages: list[ObjectiveStage], passed: bool) -> None:
+    assert obj.check_result(stages, 2).passed is passed
+
+
+def test_the_worker_captures_each_stage_records_the_spawn_move_and_stops_at_the_cache(tmp_path: Path) -> None:
+    spec = _first()
+    built = build_map(spec)
+    plaza = obj.stage_plan(built.script, built.vmf, built.name)[0]
+    assert plaza.target is not None
+    capture = obj.capture_commands(plaza.target, [2])[0]
+    bots = [
+        connected("BOT I", 40),
+        joined("BOT I", 40, "Insurgent"),
+        connected("BOT S", 41),
+        joined("BOT S", 41, "Security"),
+    ]
+    acts, folder = act.server_setup(
+        tmp_path,
+        {
+            "round": [*act.bot_lines(1, 1), *bots, "Gamerules: entering state 'GR_STATE_RND_RUNNING'"],
+            "responses": {capture: [CAPTURED, *moved("spawnzone_1", "spawnzone_2")]},
+        },
+    )
+    (folder / f"{act.MAP}.txt").write_text(built.script, encoding="utf-8")
+    (folder / f"{act.MAP}.vmf").write_text(built.vmf, encoding="utf-8")
+    req = act.request()
+    req.objective_check = True
+    result = act.play(acts, folder, req)
+    assert result.objective_check is not None
+    assert result.objective_check.stages == [
+        ObjectiveStage("stage_plaza", objective_done=True, spawns_moved=True),
+        ObjectiveStage("stage_bunker", objective_done=False),
+    ]
+    assert result.objective_check.passed is False
+    sent = (tmp_path / "server" / "stdin.txt").read_text().splitlines()
+    assert sent.index("nb_stop 1") < sent.index(capture) < sent.index("nb_stop 0")
+    assert len(result.rounds) == 1
+
+
+def test_without_the_option_the_worker_sends_no_check_and_records_none(tmp_path: Path) -> None:
+    acts, folder = act.server_setup(tmp_path, {"round": act.bot_lines(1, 1)})
+    result = act.play(acts, folder, act.request())
+    assert result.objective_check is None
+    assert "nb_stop 1" not in (tmp_path / "server" / "stdin.txt").read_text().splitlines()
