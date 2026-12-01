@@ -77,10 +77,21 @@ def _check_game_lumps(data: bytes, offset: int, length: int, path: Path) -> None
     (count,) = struct.unpack_from("<i", data, offset)
     if not 0 <= count <= (length - 4) // _GAME_ENTRY.size:
         return
+    # srctools sizes a compressed game lump from the next lump's offset (the last one runs to the
+    # end of the game lump), not from the directory length; check the bytes it will decompress.
+    entries = []
     for i in range(count):
-        ident, flags, _, g_offset, g_length = _GAME_ENTRY.unpack_from(data, offset + 4 + i * _GAME_ENTRY.size)
-        if flags & _GAME_COMPRESSED:
-            _check_lump(data, g_offset, g_length, f"game lump {ident.decode('latin-1')!r}", path)
+        ident, flags, _, g_offset, _ = _GAME_ENTRY.unpack_from(data, offset + 4 + i * _GAME_ENTRY.size)
+        if ident != b"\x00\x00\x00\x00":
+            entries.append((ident, flags, g_offset))
+    for i, (ident, flags, g_offset) in enumerate(entries):
+        if not flags & _GAME_COMPRESSED:
+            continue
+        next_offset = entries[i + 1][2] - 1 if i + 1 < len(entries) else offset + length
+        g_length = next_offset - g_offset
+        if g_length < 0 or g_offset + g_length > len(data):
+            g_length = len(data) - g_offset  # srctools reads to the end of the file
+        _check_lump(data, g_offset, g_length, f"game lump {ident[::-1].decode('latin-1')!r}", path)
 
 
 def open_bsp(path: Path) -> BSP:
