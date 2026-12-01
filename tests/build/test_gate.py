@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 from mapgen.build.gate import GateError, check
+from mapgen.cli import _loop_gate
 
 EXPECTED = Path(__file__).parents[1] / "corpus" / "expected.json"
 
@@ -81,3 +82,20 @@ def test_baselines_pooled_rates_match_their_totals() -> None:
         assert entry["timescale"] == 4
         assert entry["round_count"] == len(entry["rounds"])
         assert entry["stuck_events"] == sum(r["stuck_events"] for r in entry["rounds"])
+
+
+def test_rounds_with_no_kills_fail_even_under_the_stuck_limit() -> None:
+    result = check(summary([(0, 15, 0), (0, 15, 0), (0, 15, 0)]), baselines())
+    assert result.rate <= result.limit
+    assert not result.passed
+
+
+def test_a_single_kill_in_any_round_passes_under_the_stuck_limit() -> None:
+    assert check(summary([(0, 15, 0), (0, 15, 1), (0, 15, 0)]), baselines()).passed
+
+
+def test_loop_gate_step_says_no_kills_were_logged(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    summary_path = tmp_path / "summary.json"
+    summary_path.write_text(json.dumps(summary([(0, 15, 0)] * 3)))
+    assert _loop_gate(summary_path, EXPECTED) == 1
+    assert "no kills were logged" in capsys.readouterr().err

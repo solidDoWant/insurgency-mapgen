@@ -159,6 +159,8 @@ def _loop_gate(summary_path: Path, baselines_path: Path) -> int:
         return 1
     verdict = "passed" if result.passed else "failed"
     print(f"stuck rate {result.rate:.3f} per bot-minute, limit {result.limit:.3f}, {result.kills} kills: {verdict}")
+    if result.kills == 0:
+        print("mapgen: stuck-rate gate: no kills were logged, so the bots did not fight", file=sys.stderr)
     return 0 if result.passed else 1
 
 
