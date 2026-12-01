@@ -6,9 +6,10 @@ traces back to its spec element.
 """
 
 import json
+import math
 import re
 from dataclasses import dataclass
-from itertools import product
+from itertools import pairwise, product
 
 from srctools import Vec
 from srctools.vmf import VMF, Side, Solid, UVAxis
@@ -18,8 +19,7 @@ from mapgen.build.layout import HULL_ID, HULL_KIND, SKY_KIND, Layout, Point, Wed
 from mapgen.build.script import build_script
 from mapgen.spec.model import Spec
 
-FLOOR_TEXTURE = "dev/dev_measuregeneric01"
-WALL_TEXTURE = "dev/dev_measurewall01"
+SURFACE_TEXTURE = "dev/dev_measuregeneric01"
 HIDDEN_TEXTURE = "tools/toolsnodraw"
 SKY_TEXTURE = "tools/toolsskybox"
 TRIGGER_TEXTURE = "tools/toolstrigger"
@@ -113,11 +113,46 @@ class _Air:
         self.boxes += [(hole.lo, hole.hi) for hole in layout.holes]
         self.solids = [(s.lo, s.hi) for s in layout.slabs if s.kind == "solid" and s.spec_id != HULL_ID]
 
+    def near(self, axis: int, value: float) -> list[tuple[Point, Point]]:
+        """The boxes, air and solid, that a plane at `value` on `axis` passes through."""
+        return [box for box in self.boxes + self.solids if box[0][axis] <= value < box[1][axis]]
+
     def __contains__(self, point: tuple[float, float, float]) -> bool:
         def inside(box: tuple[Point, Point]) -> bool:
             return all(box[0][i] <= point[i] < box[1][i] for i in range(3))
 
         return any(inside(box) for box in self.boxes) and not any(inside(box) for box in self.solids)
+
+
+def _cell_centers(breaks: set[float] | set[int], lo: float, hi: float) -> list[float]:
+    """The middle of every interval between the breakpoints inside `lo..hi`."""
+    cuts = sorted({lo, hi} | {b for b in breaks if lo < b < hi})
+    return [(a + b) / 2 for a, b in pairwise(cuts)]
+
+
+def _samples(face: Face, normal: tuple[float, float, float], air: _Air) -> list[tuple[float, float, float]]:
+    """Points on the face that between them touch every region the air can differ over."""
+    dominant = max(range(3), key=lambda i: abs(normal[i]))
+    if sum(abs(normal[i]) > 1e-9 for i in range(3)) == 1:
+        u, v = [i for i in range(3) if i != dominant]
+        plane = face[0][dominant]
+        nearby = air.near(dominant, plane + math.copysign(0.5, normal[dominant]))
+        breaks = ({box[k][u] for box in nearby for k in (0, 1)}, {box[k][v] for box in nearby for k in (0, 1)})
+        spans = [(min(p[i] for p in face), max(p[i] for p in face)) for i in (u, v)]
+        points = []
+        for cu in _cell_centers(breaks[0], *spans[0]):
+            for cv in _cell_centers(breaks[1], *spans[1]):
+                point = [0.0, 0.0, 0.0]
+                point[dominant], point[u], point[v] = plane, cu, cv
+                points.append((point[0], point[1], point[2]))
+        return points
+    steps = [(i + 0.5) / 8 for i in range(8)]
+    return [
+        tuple(face[0][k] + s * (face[1][k] - face[0][k]) + t * (face[2][k] - face[0][k]) for k in range(3))  # type: ignore[misc]
+        for s in steps
+        for t in steps
+        if len(face) == 4 or s + t < 1
+    ]
 
 
 def _texture(kind: str, face: Face, normal: tuple[float, float, float], air: _Air) -> str:
@@ -128,11 +163,11 @@ def _texture(kind: str, face: Face, normal: tuple[float, float, float], air: _Ai
     if kind == TRIGGER_KIND:
         return TRIGGER_TEXTURE
     size = sum(abs(x) for x in normal) or 1.0
-    center = tuple(sum(p[i] for p in face) / len(face) for i in range(3))
-    probe = (center[0] + 0.5 * normal[0] / size, center[1] + 0.5 * normal[1] / size, center[2] + 0.5 * normal[2] / size)
-    if probe not in air:
-        return HIDDEN_TEXTURE
-    return FLOOR_TEXTURE if normal[2] > 0 else WALL_TEXTURE
+    for p in _samples(face, normal, air):
+        probe = (p[0] + 0.5 * normal[0] / size, p[1] + 0.5 * normal[1] / size, p[2] + 0.5 * normal[2] / size)
+        if probe in air:
+            return SURFACE_TEXTURE
+    return HIDDEN_TEXTURE
 
 
 def _solid(vmf: VMF, faces: list[Face], kind: str, air: _Air) -> Solid:
