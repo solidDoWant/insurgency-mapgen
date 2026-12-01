@@ -42,3 +42,8 @@ stages:
     objective: {kind: capture, zone: {min: [1792, 160, 0], size: [192, 192, 128]}}
     attackers: {area: bunker, zone: {min: [1328, 304, 0], size: [240, 192, 128]}, points: 8}
     defenders: {area: rear_yard, zone: {min: [1872, 16, 0], size: [208, 192, 128]}, points: 16}
+# Walk from the attacker spawn to the objective, in Hammer units. Each range lies inside the corpus range.
+targets:
+  - {metric: routes.attacker.length, stage: 0, min: 900, max: 2500}
+  - {metric: routes.attacker.length, stage: 1, min: 900, max: 2500}
+  - {metric: routes.attacker.length, stage: 2, min: 900, max: 2500}
