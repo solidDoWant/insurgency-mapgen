@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -11,7 +12,7 @@ import pytest
 
 from mapgen import cli
 from mapgen.analyze import registered, write
-from mapgen.build import gate
+from mapgen.build import gate, loop
 from mapgen.build.remote import TOKEN_ENV, URL_ENV, RemoteBuildError, service_from_environment, service_reachable
 
 pytestmark = pytest.mark.service
@@ -81,3 +82,38 @@ def test_first_stuck_rate_is_within_twice_the_shipped_nav_median(built: Built) -
     baselines = json.loads(EXPECTED.read_text())["stuck_baselines"]
     result = gate.check(built.summary, baselines)
     assert result.passed, f"stuck rate {result.rate:.3f} is over the limit {result.limit:.3f}"
+
+
+def test_one_command_runs_the_whole_loop_for_first_in_under_thirty_minutes(
+    corpus_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    url, token = service_from_environment()
+    if not service_reachable(url):
+        pytest.skip(f"the build service at {url} did not answer GET /healthz")
+    monkeypatch.setenv(URL_ENV, url)
+    monkeypatch.setenv(TOKEN_ENV, token)
+    ranges_folder = tmp_path / "ranges"
+    assert cli.main(["corpus", "run", "--corpus", str(corpus_dir), "--out", str(ranges_folder)]) == 0
+
+    out = tmp_path / "loop"
+    started = time.monotonic()
+    status = cli.main(
+        [
+            "loop",
+            str(SPEC),
+            "--out",
+            str(out),
+            "--ranges",
+            str(ranges_folder / "metrics.json"),
+            "--baselines",
+            str(EXPECTED),
+        ]
+    )
+    minutes = (time.monotonic() - started) / 60.0
+    assert status == 0
+    assert minutes < loop.BUDGET_MINUTES
+    document = json.loads((out / loop.LOOP_FILE).read_text(encoding="utf-8"))
+    assert document["passed"] is True
+    assert [step["status"] for step in document["steps"]] == ["passed"] * 6
+    assert (out / "report" / document["map"] / "report.html").is_file()
+    assert (out / document["map"] / "summary.json").is_file()
