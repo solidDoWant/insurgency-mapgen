@@ -172,16 +172,13 @@ The operator's answers to the Phase 2 design review (#124), on the owner's behal
 
 **No project chart (replaces decisions 30, 32, 33 and 34; owner's call)**
 
-35. **The project ships only the builder image.** infra-mk3 deploys it with the cluster's standard app-template release (infra-mk3 #1156), so there is no `deploy/chart`, no chart publishing and no `chart` CI stage. Decision 31 (the image) still holds. The image's contract with that release:
-    - **Roles by argument:** `gateway` serves HTTP on 8080; `worker` polls `mapgen-build`. Both serve `/healthz` on 8081 and metrics on 9090. A worker drains on SIGTERM (decision 24).
+35. **The project ships only the builder image.** infra-mk3 deploys it with the cluster's standard app-template release (infra-mk3 #1156). Remove `deploy/chart`, the chart publishing run and the `chart` CI stage, and replace `docs/admin/build-service-chart.md` with a page on the image's contract. Decision 31 (the image) still holds. The contract is the one the image already reads, as the removed chart set it:
+    - **Roles by argument:** `gateway` and `worker`. The gateway serves HTTP on `MAPGEN_GATEWAY_PORT` (8080). Both serve the `health` (8081) and `metrics` (9090) ports. A worker drains on SIGTERM (decision 24).
     - **Settings by environment variable:**
-      - `MAPGEN_TEMPORAL_ADDRESS` (`host:port`), `MAPGEN_TEMPORAL_NAMESPACE`, `MAPGEN_TASK_QUEUE`;
-      - `MAPGEN_TEMPORAL_API_KEY_FILE`: a JWT file, re-read on every Temporal RPC because tbot rotates it;
-      - `MAPGEN_TEMPORAL_CA_FILE`: a PEM file for TLS to Temporal;
-      - `MAPGEN_ARTIFACTS_DIR` (`/artifacts`);
-      - `MAPGEN_BUILD_TOKEN`: gateway only;
-      - `MAPGEN_CLIENT_DIR` (`/srv/client`, read-only) and `MAPGEN_SERVER_DIR` (`/srv/server`, the pod's own writable server clone): workers only.
-    - **Runs as root** and writes nothing outside the mounts above and `/tmp`.
-    - The image holds no game files. It is pushed to the private Harbor as `insurgency-mapgen/builder:sha-<12 hex>`.
-    - **Updates:** a new image reaches the cluster when the operator bumps its tag and digest in infra-mk3. Each merge that changes the image adds a line to the issue it closes saying so. The operator watches for these and deploys them.
-    - **CI checks:** a test checks the image's entry point accepts both roles and fails clearly when a required variable is missing.
+      - `TEMPORAL_ADDRESS`, `TEMPORAL_NAMESPACE`, `TEMPORAL_TASK_QUEUE`;
+      - `TEMPORAL_API_KEY` (`file:///var/run/teleport/jwt/jwt_svid`, re-read on every RPC);
+      - `TEMPORAL_TLS` (`true`) and `TEMPORAL_TLS_CA_CERT` (PEM content);
+      - gateway only: `MAPGEN_GATEWAY_TOKEN_FILE` (`/var/run/mapgen/token/token`).
+    - **Mounts:** `/artifacts` (both roles); workers also get `/game/client` (read-only) and `/game/server` (the pod's own writable 30 GiB server clone).
+    - **Image:** it holds no game files and is pushed to the private Harbor as `insurgency-mapgen/builder:sha-<12 hex>`. A change to the contract above needs an operator request first, because the release in infra-mk3 must change with it.
+    - **Updates:** a new image reaches the cluster when the operator bumps its tag and digest in infra-mk3. A merged PR that changes the image says so in its description; the operator watches for that and deploys it.
