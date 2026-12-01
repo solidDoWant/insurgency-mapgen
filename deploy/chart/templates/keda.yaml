@@ -1,0 +1,40 @@
+{{- $t := .Values.config.temporal }}
+apiVersion: keda.sh/v1alpha1
+kind: TriggerAuthentication
+metadata:
+  name: insurgency-mapgen-worker
+  labels:
+    {{- include "mapgen.labels" "worker" | nindent 4 }}
+spec:
+  secretTargetRef:
+    - parameter: apiKey
+      name: {{ $t.keda.apiKey.secretKeyRef.name }}
+      key: {{ $t.keda.apiKey.secretKeyRef.key }}
+    {{- if $t.tls.enabled }}
+    - parameter: ca
+      name: {{ $t.tls.caCert.secretKeyRef.name }}
+      key: {{ $t.tls.caCert.secretKeyRef.key }}
+    {{- end }}
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: insurgency-mapgen-worker
+  labels:
+    {{- include "mapgen.labels" "worker" | nindent 4 }}
+spec:
+  scaleTargetRef:
+    name: insurgency-mapgen-worker
+  minReplicaCount: 0
+  maxReplicaCount: {{ .Values.worker.maxReplicas }}
+  cooldownPeriod: 900
+  triggers:
+    - type: temporal
+      metadata:
+        endpoint: {{ $t.address | quote }}
+        namespace: {{ $t.namespace | quote }}
+        taskQueue: {{ $t.taskQueue | quote }}
+        targetQueueSize: "1"
+        activationTargetQueueSize: "0"
+      authenticationRef:
+        name: insurgency-mapgen-worker

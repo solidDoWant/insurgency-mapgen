@@ -19,6 +19,10 @@ When you finish, comment on the issue with the result and close it.
 
 Files from the game never go into the repository. This includes BSPs, NAV files, map scripts, materials and models. Only maps that this project wrote go into `tests/fixtures/`.
 
+## The build service
+
+The chart in `deploy/chart` deploys it. See [the chart page](build-service-chart.md).
+
 ## The corpus
 
 The corpus is the 13 official checkpoint maps. It is in `/workspace/corpus` on the persistent disk of the VM. The agents can only read it. Set `MAPGEN_CORPUS` to use another directory.

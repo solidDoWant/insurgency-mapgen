@@ -1,0 +1,69 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: insurgency-mapgen-gateway
+  labels:
+    {{- include "mapgen.labels" "gateway" | nindent 4 }}
+spec:
+  # One replica, never scaled to zero.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "mapgen.selector" "gateway" | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "mapgen.labels" "gateway" | nindent 8 }}
+    spec:
+      {{- include "mapgen.podCommon" . | nindent 6 }}
+      containers:
+        - name: gateway
+          image: {{ include "mapgen.image" . | quote }}
+          args: ["gateway"]
+          env:
+            {{- include "mapgen.env" . | nindent 12 }}
+            - name: MAPGEN_GATEWAY_PORT
+              value: {{ .Values.gateway.port | quote }}
+            - name: MAPGEN_GATEWAY_TOKEN_FILE
+              value: /var/run/mapgen/token/token
+          ports:
+            - name: http
+              containerPort: {{ .Values.gateway.port }}
+            {{- include "mapgen.ports" . | nindent 12 }}
+          readinessProbe:
+            tcpSocket:
+              port: http
+          volumeMounts:
+            - name: artifacts
+              mountPath: /artifacts
+            - name: gateway-token
+              mountPath: /var/run/mapgen/token
+              readOnly: true
+            - name: teleport-jwt
+              mountPath: /var/run/teleport/jwt
+              readOnly: true
+        {{- include "mapgen.tbot" . | nindent 8 }}
+      volumes:
+        {{- include "mapgen.podVolumes" . | nindent 8 }}
+        - name: gateway-token
+          secret:
+            secretName: {{ .Values.gateway.tokenSecret.name }}
+            items:
+              - key: {{ .Values.gateway.tokenSecret.key }}
+                path: token
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: insurgency-mapgen-gateway
+  labels:
+    {{- include "mapgen.labels" "gateway" | nindent 4 }}
+spec:
+  selector:
+    {{- include "mapgen.selector" "gateway" | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ .Values.gateway.port }}
+      targetPort: http

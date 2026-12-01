@@ -1,0 +1,100 @@
+# Packages deploy/chart and pushes it to Harbor on pushes to master that change the chart
+# or the builder image. The chart's files never name the Harbor host; this run supplies it.
+# Only the publish task runs as ci-release, the only ServiceAccount registrygate lets push.
+apiVersion: tekton.dev/v1
+kind: PipelineRun
+metadata:
+  generateName: chart-push-
+  annotations:
+    pipelinesascode.tekton.dev/on-cel-expression: >-
+      event == "push" &&
+      target_branch == "master" &&
+      ("deploy/chart/***".pathChanged() || "images/builder/***".pathChanged() ||
+       "src/***".pathChanged() || "pyproject.toml".pathChanged() || "uv.lock".pathChanged() ||
+       "scripts/ci/publish-chart.sh".pathChanged() || ".tekton/chart-push.yaml".pathChanged())
+    pipelinesascode.tekton.dev/max-keep-runs: "5"
+spec:
+  pipelineSpec:
+    params:
+      - name: repo_url
+        type: string
+      - name: revision
+        type: string
+      - name: registry
+        type: string
+    workspaces:
+      - name: source
+    tasks:
+      - name: clone
+        taskRef:
+          resolver: cluster
+          params:
+            - name: kind
+              value: task
+            - name: name
+              value: git-clone
+            - name: namespace
+              value: ci-tekton
+        params:
+          - name: url
+            value: $(params.repo_url)
+          - name: revision
+            value: $(params.revision)
+          # The chart version counts the commits on master.
+          - name: depth
+            value: "0"
+        workspaces:
+          - name: output
+            workspace: source
+      - name: publish
+        runAfter:
+          - clone
+        taskRef:
+          resolver: cluster
+          params:
+            - name: kind
+              value: task
+            - name: name
+              value: docker
+            - name: namespace
+              value: ci-tekton
+        params:
+          - name: script
+            value: |
+              apk add --no-cache bash git helm >/dev/null
+              sha=$(git rev-parse HEAD)
+              export IMAGE_REPOSITORY="$(params.registry)/builder"
+              export IMAGE_TAG="sha-${sha:0:12}"
+              # The image run for this commit may still be pushing: wait for its manifest.
+              for _ in $(seq 1 30); do
+                if IMAGE_DIGEST=$(docker buildx imagetools inspect "$IMAGE_REPOSITORY:$IMAGE_TAG" --format '{{.Manifest.Digest}}'); then break; fi
+                sleep 30
+              done
+              export IMAGE_DIGEST
+              export CHART_REGISTRY="${IMAGE_REPOSITORY%%/*}"
+              ./scripts/ci/publish-chart.sh
+        workspaces:
+          - name: source
+            workspace: source
+  params:
+    - name: repo_url
+      value: "{{ repo_url }}"
+    - name: revision
+      value: "{{ revision }}"
+    - name: registry
+      value: "{{ harbor_host }}/insurgency-mapgen"
+  taskRunSpecs:
+    - pipelineTaskName: publish
+      serviceAccountName: ci-release
+  timeouts:
+    pipeline: 1h
+  workspaces:
+    - name: source
+      volumeClaimTemplate:
+        spec:
+          accessModes:
+            - ReadWriteOnce
+          storageClassName: ssd-replicated-3x
+          resources:
+            requests:
+              storage: 1Gi

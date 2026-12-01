@@ -87,6 +87,10 @@
             pkgs.shellcheck
             # Link and anchor check for the Markdown docs (make docs-check).
             pkgs.lychee
+            # Chart checks (the chart stage): lint and render the chart, then
+            # validate the output against Kubernetes and KEDA schemas.
+            pkgs.kubernetes-helm
+            pkgs.kubeconform
           ] ++ pkgs.lib.optional (temporalTestServer != null) temporalTestServer;
 
           UV_PYTHON = "${python}/bin/python3.12";

@@ -1,0 +1,46 @@
+# The image is set by the HelmRelease and by CI when it packages the chart.
+image:
+  repository: ""
+  tag: ""
+  digest: ""
+imagePullSecrets:
+  - harbor-pull
+config:
+  temporal:
+    address: temporal-frontend.data.svc.cluster.local:7233
+    namespace: insurgency-mapgen
+    taskQueue: mapgen-build
+    # tbot rotates this file; the apps read it on every Temporal call.
+    apiKey:
+      value: file:///var/run/teleport/jwt/jwt_svid
+    tls:
+      enabled: true
+      caCert:
+        secretKeyRef:
+          name: root-ca-pub-cert
+          key: ca.pem
+    keda:
+      apiKey:
+        secretKeyRef:
+          name: insurgency-mapgen-temporal-keda-auth
+          key: jwt_svid
+# A sidecar in both pods. image is the tbot container image, pinned by digest;
+# the HelmRelease sets it.
+tbot:
+  configMap: insurgency-mapgen-tbot-config
+  image: ""
+gateway:
+  tokenSecret:
+    name: mapgen-build-token
+    key: token
+  port: 8080
+worker:
+  maxReplicas: 2
+  terminationGracePeriodSeconds: 6600
+volumes:
+  # Mounted read-only on the workers only.
+  clientWindows: client-windows
+  # The golden copy; each worker clones it into its own ephemeral volume.
+  serverGolden: dedicated-server
+  # Shared by the gateway and the workers.
+  artifacts: build-artifacts

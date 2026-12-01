@@ -1,0 +1,121 @@
+{
+  "$schema": "https://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["image", "imagePullSecrets", "config", "tbot", "gateway", "worker", "volumes"],
+  "definitions": {
+    "name": {"type": "string", "minLength": 1},
+    "secretKeyRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["secretKeyRef"],
+      "properties": {
+        "secretKeyRef": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["name", "key"],
+          "properties": {
+            "name": {"$ref": "#/definitions/name"},
+            "key": {"$ref": "#/definitions/name"}
+          }
+        }
+      }
+    }
+  },
+  "properties": {
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repository", "tag", "digest"],
+      "properties": {
+        "repository": {"type": "string"},
+        "tag": {"type": "string"},
+        "digest": {"type": "string", "pattern": "^(sha256:[0-9a-f]{64})?$"}
+      }
+    },
+    "imagePullSecrets": {"type": "array", "items": {"$ref": "#/definitions/name"}},
+    "config": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["temporal"],
+      "properties": {
+        "temporal": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["address", "namespace", "taskQueue", "apiKey", "tls", "keda"],
+          "properties": {
+            "address": {"$ref": "#/definitions/name"},
+            "namespace": {"$ref": "#/definitions/name"},
+            "taskQueue": {"$ref": "#/definitions/name"},
+            "apiKey": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["value"],
+              "properties": {"value": {"type": "string", "pattern": "^file:///"}}
+            },
+            "tls": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["enabled", "caCert"],
+              "properties": {
+                "enabled": {"type": "boolean"},
+                "caCert": {"$ref": "#/definitions/secretKeyRef"}
+              }
+            },
+            "keda": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["apiKey"],
+              "properties": {"apiKey": {"$ref": "#/definitions/secretKeyRef"}}
+            }
+          }
+        }
+      }
+    },
+    "tbot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["configMap", "image"],
+      "properties": {
+        "configMap": {"$ref": "#/definitions/name"},
+        "image": {"type": "string"}
+      }
+    },
+    "gateway": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tokenSecret", "port"],
+      "properties": {
+        "tokenSecret": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["name", "key"],
+          "properties": {
+            "name": {"$ref": "#/definitions/name"},
+            "key": {"$ref": "#/definitions/name"}
+          }
+        },
+        "port": {"type": "integer", "minimum": 1, "maximum": 65535}
+      }
+    },
+    "worker": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["maxReplicas", "terminationGracePeriodSeconds"],
+      "properties": {
+        "maxReplicas": {"type": "integer", "minimum": 1},
+        "terminationGracePeriodSeconds": {"type": "integer", "minimum": 0}
+      }
+    },
+    "volumes": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["clientWindows", "serverGolden", "artifacts"],
+      "properties": {
+        "clientWindows": {"$ref": "#/definitions/name"},
+        "serverGolden": {"$ref": "#/definitions/name"},
+        "artifacts": {"$ref": "#/definitions/name"}
+      }
+    }
+  }
+}
