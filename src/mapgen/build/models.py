@@ -10,7 +10,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Literal
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 BUILDER_TAG_ENV = "MAPGEN_BUILDER_TAG"
 TASK_QUEUE = "mapgen-build"
 ARTIFACTS_ROOT = "/artifacts"
@@ -156,6 +156,15 @@ class ObjectiveCheck:
 
 
 @dataclass
+class PushCandidate:
+    """One setting that a push round tried to make the round start, and whether the round started after it."""
+
+    cvar: str
+    value: str
+    started: bool
+
+
+@dataclass
 class PlaytestResult:
     """``map_load_crashed`` means the server crashed loading the map, or did not load it in time.
 
@@ -169,6 +178,8 @@ class PlaytestResult:
     files: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
     objective_check: ObjectiveCheck | None = None
+    # Push rounds only: each setting tried to start the round, in the order tried.
+    push_candidates: list[PushCandidate] = field(default_factory=list)
     schema_version: int = SCHEMA_VERSION
 
 
@@ -192,6 +203,8 @@ class BuildSummary:
     stages_reached: int | None = None
     # ``None`` unless the build asked for the scripted objective check.
     objective_check: ObjectiveCheck | None = None
+    # Push rounds only: the settings tried to start the round and whether it started after each.
+    push_candidates: list[PushCandidate] = field(default_factory=list)
     patch_version: str | None = None
     # The builder image tag of the worker that ran the build (``None`` when the worker did not know it).
     builder_tag: str | None = None

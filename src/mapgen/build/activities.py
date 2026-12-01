@@ -44,6 +44,7 @@ from mapgen.build.models import (
     ObjectiveStage,
     PlaytestInput,
     PlaytestResult,
+    PushCandidate,
     SummaryInput,
     builder_tag,
 )
@@ -488,6 +489,7 @@ class BuildActivities:
             result.rounds += outcome.rounds
             result.files += outcome.files
             result.errors += outcome.errors
+            result.push_candidates += outcome.push_candidates
             if result.status == "ok":
                 result.status = outcome.status
         result.objective_check = outcomes[0].objective_check
@@ -632,13 +634,8 @@ class BuildActivities:
                     " console tail:\n" + "\n".join(con.tail)
                 )
                 return
-            if not await self._await_round_running(con):
-                result.status = "bot_round_failed"
-                result.errors.append(
-                    f"round never started: {pt.RUNNING_LINE} did not show within"
-                    f" {self.round_timing.no_bots_seconds:g} s of the bots joining; console tail:\n"
-                    + "\n".join(con.tail)
-                )
+            if not await self._round_running(con, request.mode, result):
+                self._fail_round_never_started(con, result)
                 return
             # The check runs once, on the first round's server, before that round is timed.
             if request.objective_check and check:
@@ -669,6 +666,23 @@ class BuildActivities:
         await con.send(["log off", "quit"])
         with contextlib.suppress(TimeoutError):
             await asyncio.wait_for(server.wait(), STOP_SECONDS)
+
+    async def _round_running(self, con: _RoundConsole, mode: str, result: PlaytestResult) -> bool:
+        """Push tries its candidate settings (which wait for the round themselves); other modes wait for it."""
+        if mode == "push":
+            await self._start_push_round(con, result)
+            return con.running
+        return await self._await_round_running(con)
+
+    def _fail_round_never_started(self, con: _RoundConsole, result: PlaytestResult) -> None:
+        result.status = "bot_round_failed"
+        error = (
+            f"round never started: {pt.RUNNING_LINE} did not show within"
+            f" {self.round_timing.no_bots_seconds:g} s of the bots joining; console tail:\n" + "\n".join(con.tail)
+        )
+        if result.push_candidates:
+            error += "\ntried: " + ", ".join(f"{c.cvar} {c.value}" for c in result.push_candidates)
+        result.errors.append(error)
 
     async def _await_round_running(self, con: _RoundConsole) -> bool:
         """Read the console until the round reaches ``RUNNING_LINE``; ``False`` after the round-start timeout."""
@@ -863,7 +877,6 @@ class BuildActivities:
         for _ in range(4 * bots_per_team):
             team = pt.short_team(pt.count_bots(joined_lines()), bots_per_team)
             if team is None:
-                await con.send(pt.push_start_commands())
                 return True
             before = sum(pt.count_bots(joined_lines()).teams.values())
             await con.send([pt.PUSH_ADD[team]])
@@ -871,6 +884,29 @@ class BuildActivities:
             while sum(pt.count_bots(joined_lines()).teams.values()) == before and self.clock() < deadline:
                 await con.next_line(max(0.01, min(timing.poll_seconds, deadline - self.clock())))
         return False
+
+    async def _start_push_round(self, con: _RoundConsole, result: PlaytestResult) -> None:
+        """Find what starts a bots-only push round: try each candidate setting until the round runs.
+
+        Sends ``find mp_`` so the console file lists every setting the server knows. For each candidate it
+        sets the value, sends the round start and waits for ``RUNNING_LINE``. It logs and records each one
+        in ``result.push_candidates`` and stops at the first after which the round runs. Earlier settings stay
+        in place, so each try adds to the ones before it.
+        """
+        con.recording = True
+        con.recorded = []
+        await con.send([pt.FIND_ROUND_SETTINGS])
+        await self._read_for(con, self.round_timing.reply_seconds)
+        con.recording = False
+        for cvar, value in pt.push_candidates(con.recorded):
+            await con.send([f"{cvar} {value}", *pt.push_start_commands()])
+            until = self.clock() + self.round_timing.candidate_seconds
+            while not con.running and self.clock() < until:
+                await con.next_line(max(0.01, min(self.round_timing.poll_seconds, until - self.clock())))
+            result.push_candidates.append(PushCandidate(cvar, value, con.running))
+            LOG.info("push: tried %s %s: round %s", cvar, value, "started" if con.running else "did not start")
+            if con.running:
+                return
 
     @activity.defn(name="write_summary")
     async def write_summary(self, request: SummaryInput) -> None:

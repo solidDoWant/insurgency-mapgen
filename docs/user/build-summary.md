@@ -22,7 +22,7 @@ A build folder can hold these files:
 
 ## Fields
 
-- `schema_version`: the version of this file format. It is `7` now.
+- `schema_version`: the version of this file format. It is `8` now.
 - `build_id`: the build id.
 - `map_name`: the full map name, for example `mg_first_coop`.
 - `kind`: `build` for our map, or `baseline` for a stock map.
@@ -38,6 +38,7 @@ A build folder can hold these files:
 - `objective_check`: `null` unless the build asked for the objective check (`--objective-check`). Before the timed rounds, the service completes the objective of each stage in order with console commands. Then it reads whether the spawns moved to the next stage. The value has two fields:
   - `stages`: one entry for each stage that the check ran, in play order. Each entry has `stage` (the stage ID), `objective_done` and `spawns_moved`. For a capture stage, `objective_done` is `true` when the server logged the capture. For a cache stage, the service sets off an explosion above the cache, and `objective_done` is `true` when the plugin logs the cache as destroyed. `spawns_moved` is `true` when the server turned off this stage's spawn zones and turned on the next stage's zones, for both teams. It is `null` for the last stage and for a stage whose objective was not done. A cache stage that was destroyed also has `attempt` (which explosion worked, counting from 1) and `delay_seconds` (seconds after the stage started when it was sent). A cache stage that failed has `developer_lines`: the console lines that name its explosion or its cache. The service sends the explosion every 10 seconds for 90 seconds. The check stops at the first stage that fails.
   - `passed`: `true` only when every stage has `objective_done: true` and every stage before the last has `spawns_moved: true`.
+- `push_candidates`: empty except for a push baseline. One entry for each setting that the build tried to make the round start, in the order tried: `cvar`, `value` and `started` (`true` when the round was running after it). The list ends at the first entry with `started: true`.
 - `patch_version`: the `PatchVersion` of the game server, or `null`.
 - `builder_tag`: the tag of the builder image that the worker ran, for example `sha-0123456789ab`, or `null` when the worker did not know it. Compare it with the tag that `scripts/ci/builder-image-tag.sh` prints for `origin/master`. `scripts/agents/wait-deploy.sh` waits until the service runs that tag.
 - `files`: the names of the files that the build left in its folder.
