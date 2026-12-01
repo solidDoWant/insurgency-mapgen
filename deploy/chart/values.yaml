@@ -60,11 +60,11 @@ worker:
     memory: 8Gi
   terminationGracePeriodSeconds: 6600
 volumes:
-  # Mounted read-only on the workers only.
+  # The source of the per-worker Windows client clone (read-only on the workers only).
   clientWindows: client-windows
   # The golden copy; each worker clones it into its own ephemeral volume.
   serverGolden: dedicated-server
-  # The storage class of those clones. Empty uses the cluster's default class.
+  # The storage class of the server and client clones. Empty uses the cluster's default class.
   serverStorageClass: ""
   # Shared by the gateway and the workers.
   artifacts: build-artifacts

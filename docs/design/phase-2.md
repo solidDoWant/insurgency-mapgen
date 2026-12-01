@@ -156,6 +156,7 @@ The operator's answers to the Phase 2 design review (#124), on the owner's behal
     - **Idle exit:** the worker polls, runs activities, and exits 0 after `MAPGEN_WORKER_IDLE_EXIT_AFTER` (default 5 minutes) with nothing running. Scaling needs no SIGTERM drain any more; the drain stays for pod deletion.
     - `terminationGracePeriodSeconds` stays 6600. Job `backoffLimit: 0` (Temporal retries activities, not Kubernetes). `ttlSecondsAfterFinished: 900`.
     - The chart renders the `ScaledJob` and its `TriggerAuthentication` instead of the Deployment and `ScaledObject`. Pod spec, volumes, labels and env stay the same, so infra-mk3 needs no change.
+    - **Per-worker client clone.** This is the operator's addition in #49 (comment 7306967575). The `client-windows` volume is a Ceph RBD ReadWriteOnce volume, which attaches to one node at a time, so a second worker on another node waited with `FailedAttachVolume`. Each worker pod now gets its own clone of it, a generic ephemeral volume with a `dataSource` of the `volumes.clientWindows` claim (30Gi, the `volumes.serverStorageClass` class), mounted read-only at `/game/client`, like the `server` volume. The client does not move to CephFS: the game's 32-bit tools break on 64-bit inode numbers.
 
 **How the build service ships (D1–D9)**
 

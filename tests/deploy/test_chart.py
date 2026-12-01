@@ -91,10 +91,16 @@ def test_gateway_mounts_no_game_file_volume(docs: list[dict[str, Any]]) -> None:
     assert not any(path.startswith("/game") for path in mounts)
 
 
+def ephemeral_clone_of(volume: dict[str, Any], claim: str) -> bool:
+    source = volume.get("ephemeral", {}).get("volumeClaimTemplate", {}).get("spec", {}).get("dataSource", {})
+    return bool(source == {"kind": "PersistentVolumeClaim", "name": claim})
+
+
 def test_workers_mount_the_client_read_only(docs: list[dict[str, Any]]) -> None:
     spec = pod(docs, "worker")
-    (volume,) = [v for v in spec["volumes"] if v.get("persistentVolumeClaim", {}).get("claimName") == CLIENT_VOLUME]
-    assert volume["persistentVolumeClaim"]["readOnly"] is True
+    assert all(v.get("persistentVolumeClaim", {}).get("claimName") != CLIENT_VOLUME for v in spec["volumes"])
+    (volume,) = [v for v in spec["volumes"] if ephemeral_clone_of(v, CLIENT_VOLUME)]
+    assert volume["ephemeral"]["volumeClaimTemplate"]["spec"]["accessModes"] == ["ReadWriteOnce"]
     (worker,) = [c for c in spec["containers"] if c["name"] == "worker"]
     (mount,) = [m for m in worker["volumeMounts"] if m["name"] == volume["name"]]
     assert mount["readOnly"] is True
@@ -102,7 +108,7 @@ def test_workers_mount_the_client_read_only(docs: list[dict[str, Any]]) -> None:
 
 def test_workers_clone_the_server_into_an_ephemeral_volume(docs: list[dict[str, Any]]) -> None:
     spec = pod(docs, "worker")
-    (volume,) = [v for v in spec["volumes"] if "ephemeral" in v]
+    (volume,) = [v for v in spec["volumes"] if ephemeral_clone_of(v, SERVER_VOLUME)]
     claim = volume["ephemeral"]["volumeClaimTemplate"]["spec"]
     assert claim["dataSource"] == {"kind": "PersistentVolumeClaim", "name": SERVER_VOLUME}
     assert claim["storageClassName"] == "ssd-replicated-3x"
@@ -430,11 +436,17 @@ def test_without_keda_the_worker_has_a_fixed_replica_count_and_never_exits_idle(
 
 def test_default_storage_class_is_left_unset_and_a_value_sets_it() -> None:
     (volume,) = [
-        v for v in pod(render_defaults("--set", "worker.keda.enabled=true"), "worker")["volumes"] if "ephemeral" in v
+        v
+        for v in pod(render_defaults("--set", "worker.keda.enabled=true"), "worker")["volumes"]
+        if ephemeral_clone_of(v, SERVER_VOLUME)
     ]
     assert "storageClassName" not in volume["ephemeral"]["volumeClaimTemplate"]["spec"]
     docs = render_defaults("--set", "volumes.serverStorageClass=fast")
-    (volume,) = [v for v in deployment(docs, "worker")["spec"]["template"]["spec"]["volumes"] if "ephemeral" in v]
+    (volume,) = [
+        v
+        for v in deployment(docs, "worker")["spec"]["template"]["spec"]["volumes"]
+        if ephemeral_clone_of(v, SERVER_VOLUME)
+    ]
     assert volume["ephemeral"]["volumeClaimTemplate"]["spec"]["storageClassName"] == "fast"
 
 
