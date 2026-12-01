@@ -6,6 +6,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from srctools.keyvalues import Keyvalues
 
 from mapgen.build import playtest as pt
 
@@ -57,16 +58,51 @@ def test_the_plugin_logs_every_documented_line() -> None:
         assert f"`{event} " in readme
 
 
-def test_the_plugin_compiles_with_spcomp(tmp_path: Path) -> None:
+@pytest.mark.parametrize("plugin", ["mapgen_telemetry", "mapgen_director"])
+def test_the_plugin_compiles_with_spcomp(tmp_path: Path, plugin: str) -> None:
     spcomp = shutil.which("spcomp64") or shutil.which("spcomp")
     if spcomp is None:
         pytest.skip("spcomp is not on PATH; the image build compiles the plugin")
-    output = tmp_path / "mapgen_telemetry.smx"
+    output = tmp_path / f"{plugin}.smx"
     result = subprocess.run(
-        [spcomp, "-o", str(output), str(SOURCEMOD / "mapgen_telemetry.sp")], check=False, capture_output=True, text=True
+        [spcomp, "-o", str(output), str(SOURCEMOD / f"{plugin}.sp")], check=False, capture_output=True, text=True
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert output.stat().st_size > 0
+
+
+def test_the_image_builds_the_director_disabled_with_its_gamedata() -> None:
+    text = DOCKERFILE.read_text()
+    assert "plugins/disabled/mapgen_director.smx /build/mapgen_director.sp" in text
+    assert "cp /build/mapgen_director.games.txt /opt/sourcemod/addons/sourcemod/gamedata/" in text
+
+
+def test_the_director_logs_every_documented_line() -> None:
+    source = (SOURCEMOD / "mapgen_director.sp").read_text()
+    for line in (
+        "mapgen_director lever=bot_team_flip",
+        "mapgen_director unsupported reason=%s",
+        "mapgen_director constructed action=%s team=%d i=%d uid=%d t=%.2f",
+        "mapgen_director gate answered=%d i=%d t=%.2f",
+    ):
+        assert line in source
+    readme = (SOURCEMOD / "README.md").read_text()
+    for event in ("lever", "unsupported", "constructed", "gate"):
+        assert f"`mapgen_director {event}" in readme
+
+
+def test_every_director_detour_is_in_its_gamedata_with_a_symbol_and_no_float_return() -> None:
+    games = Keyvalues.parse((SOURCEMOD / "mapgen_director.games.txt").read_text())
+    insurgency = games.find_key("Games").find_key("insurgency")
+    signatures = {kv.real_name: kv["linux"] for kv in insurgency.find_key("Signatures")}
+    functions = {kv.real_name: kv for kv in insurgency.find_key("Functions")}
+    source = (SOURCEMOD / "mapgen_director.sp").read_text()
+    detoured = set(re.findall(r'Detour\(conf, "([^"]+)"', source))
+    assert detoured
+    assert detoured == set(functions)
+    for function in functions.values():
+        assert signatures[function["signature"]].startswith("@_Z")
+        assert function["return"] in {"int", "void"}
 
 
 def test_install_copies_the_addons_into_the_clone(tmp_path: Path) -> None:
