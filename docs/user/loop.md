@@ -19,7 +19,7 @@ The command runs six steps in this order and stops at the first one that fails:
 2. `build`: writes the VMF, the map script and the spec-ID map.
 3. `remote-build`: compiles, makes the nav mesh and plays the bot rounds on the build service.
 4. `validate`: checks the compiled map.
-5. `gate`: compares the stuck rate of the rounds with the shipped-nav baselines in `tests/corpus/expected.json` (`--baselines FILE` uses another file).
+5. `gate`: compares the stuck rate of the rounds with the shipped-nav baselines (it refuses fewer than three rounds; use `--rounds 3`) in `tests/corpus/expected.json` (`--baselines FILE` uses another file).
 6. `report`: writes the report with the spec's `targets` checked against the corpus ranges.
 
 The options of `remote-build` (`--rounds`, `--round-minutes`, `--timescale`, `--bots-per-team`, `--wait-minutes`) work here too. For `first`, the loop takes under 30 minutes.

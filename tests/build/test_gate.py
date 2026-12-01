@@ -27,7 +27,7 @@ def summary(rounds: list[tuple[int, float, int]], timescale: int = 4, bots: int 
 
 
 def test_operator_baselines_give_the_operators_median_and_limit() -> None:
-    result = check(summary([(0, 15, 1)]), baselines())
+    result = check(summary([(0, 15, 1)] * 3), baselines())
     assert result.baseline_median == pytest.approx(0.066, abs=0.0005)
     assert result.limit == 0.2
 
@@ -44,31 +44,37 @@ def test_pooled_rate_over_the_limit_fails() -> None:
 
 
 def test_rate_exactly_at_the_limit_passes_and_just_over_fails() -> None:
-    at = check(summary([(108, 45, 1)]), baselines())  # 108 / (12 x 45) = 0.2
-    over = check(summary([(109, 45, 1)]), baselines())
+    at = check(summary([(36, 15, 1)] * 3), baselines())  # 108 / (12 x 45) = 0.2
+    over = check(summary([(36, 15, 1), (36, 15, 1), (37, 15, 1)]), baselines())
     assert at.passed
     assert not over.passed
 
 
 def test_a_round_that_ended_early_counts_its_actual_minutes() -> None:
     # 12 stuck over 12 x 6 bot-minutes = 0.1667, not 12 / (12 x 15).
-    assert check(summary([(12, 6, 1)]), baselines()).rate == pytest.approx(12 / (12 * 6))
+    assert check(summary([(12, 6, 1)] * 3), baselines()).rate == pytest.approx(36 / (12 * 18))
 
 
 def test_limit_has_a_floor_of_two_tenths() -> None:
     low = [{**b, "stuck_events": 0} for b in baselines()]
-    assert check(summary([(0, 15, 1)]), low).limit == 0.2
+    assert check(summary([(0, 15, 1)] * 3), low).limit == 0.2
 
 
 def test_limit_is_twice_the_median_above_the_floor() -> None:
     high = [{**b, "stuck_events": 216} for b in baselines()]  # 216 / (12 x 45) = 0.4 on ministry only
-    result = check(summary([(0, 15, 1)]), [high[0], high[0], high[0]])
+    result = check(summary([(0, 15, 1)] * 3), [high[0], high[0], high[0]])
     assert result.limit == pytest.approx(0.8, abs=0.01)
 
 
 def test_different_time_scales_are_refused() -> None:
     with pytest.raises(GateError, match="time scale"):
-        check(summary([(0, 15, 1)], timescale=1), baselines())
+        check(summary([(0, 15, 1)] * 3, timescale=1), baselines())
+
+
+@pytest.mark.parametrize("count", [1, 2])
+def test_a_summary_with_fewer_than_three_rounds_is_refused(count: int) -> None:
+    with pytest.raises(GateError, match="--rounds 3"):
+        check(summary([(0, 15, 1)] * count), baselines())
 
 
 def test_a_summary_without_rounds_is_refused() -> None:

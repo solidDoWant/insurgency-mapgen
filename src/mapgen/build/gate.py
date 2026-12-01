@@ -1,8 +1,8 @@
 """The stuck-rate gate: a build's bot rounds against the shipped-nav baseline.
 
 Rates are pooled over all of a build's rounds: total stuck events divided by the sum of
-``bots x minutes`` of every round. A round that ended early counts its actual minutes. One
-round alone is never compared, because single rounds swing a lot.
+``bots x minutes`` of every round. A round that ended early counts its actual minutes. A
+summary with fewer than three rounds is refused, because single rounds swing a lot.
 """
 
 from __future__ import annotations
@@ -15,6 +15,8 @@ from typing import Any
 # The limit is twice the baseline median, but never below this many stuck events per bot-minute.
 LIMIT_FLOOR = 0.2
 LIMIT_FACTOR = 2.0
+# Fewer rounds are never compared: single rounds swing too much.
+MIN_ROUNDS = 3
 
 
 class GateError(ValueError):
@@ -45,6 +47,11 @@ def rounds_of(summary: Mapping[str, Any]) -> Rounds:
     scale = summary.get("timescale")
     if not isinstance(raw, list) or not raw or not isinstance(scale, int):
         raise GateError("the summary has no rounds or no time scale")
+    if len(raw) < MIN_ROUNDS:
+        raise GateError(
+            f"the summary has {len(raw)} round(s), but the gate needs at least {MIN_ROUNDS}: "
+            f"rerun with --rounds {MIN_ROUNDS}"
+        )
     stuck = 0
     bot_minutes = 0.0
     for round_ in raw:
@@ -71,7 +78,8 @@ def limit_for(median: float) -> float:
 def check(summary: Mapping[str, Any], baselines: Sequence[Mapping[str, Any]]) -> GateResult:
     """Compare a build's pooled stuck rate with the limit from the baselines.
 
-    Raises :class:`GateError` when a baseline ran at another time scale.
+    Raises :class:`GateError` when the build has fewer than three rounds or a baseline ran at
+    another time scale.
     """
     build = rounds_of(summary)
     if not baselines:
