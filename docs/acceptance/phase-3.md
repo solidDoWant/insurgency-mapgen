@@ -1,0 +1,68 @@
+# Phase 3 acceptance checklist: Tier 1, playable greybox
+
+Approved by the owner on 2026-12-01 and frozen. Agents never add to it. The design is `docs/design/phase-3.md`.
+
+Each automated scenario lists its tests on its `Tests:` line, as pytest node IDs (see `scripts/acceptance-scoreboard.py`). An empty `Tests:` line means the scenario is not passing yet. Scenarios that need the build service or an LLM pass only on the agents' VM (`make build-check`, `make generate-check`); CI shows them `not run`.
+
+**(O)** marks scenarios the operator verifies on the cluster or in the game. They have no tests and are left out of the count.
+
+**Briefs**
+
+1. `mapgen brief new --seed N` writes a valid brief, the same brief for the same seed, and across seeds 1–100 covers 3, 4 and 5 stages, both objective types and both size classes.
+   Tests:
+
+**Solvers**
+
+2. Given a spec with off-grid values, a short ramp, an opening wider than its shared wall, a small capture zone and spawn points inside walls, cover or a ramp, the solvers return a spec that lints clean and a change log naming each fix and its spec ID.
+   Tests:
+3. The solvers never change a spec that already lints clean (they are idempotent), and the change log is empty.
+   Tests:
+
+**Critics**
+
+4. The critics turn a build's lint, compile, validation, objective-check, bot-round and telemetry results into findings ranked blocking first, each naming the spec IDs it concerns.
+   Tests:
+5. Plan critics report metrics outside the corpus range as non-blocking findings with the metric, its value and the range.
+   Tests:
+
+**The loop (recorded LLM)**
+
+6. `mapgen generate` with the recorded LLM runs Director, Builder, solvers, build and critics, and writes `generate/<map>/` with the brief, every prompt and response, every spec revision, every build summary, the findings and `run.json`.
+   Tests:
+7. When a revision has blocking findings, the next prompt contains them with their spec IDs and the solvers' change log.
+   Tests:
+8. When a Builder revision leaves every blocking finding's elements unchanged, the loop asks the Director for a new layout plan.
+   Tests:
+9. The loop stops with `passed` when a revision clears every blocking gate, and with `failed` after `max_revisions` (default 3) revisions.
+   Tests:
+10. No prompt or record contains game content: no corpus file bytes, BSP lumps or map scripts from the game.
+    Tests:
+
+**Telemetry**
+
+11. The round server loads MetaMod:Source, SourceMod and `mapgen_telemetry` (versions and checksums pinned in the repository), and the plugin compiles in CI.
+    Tests:
+12. From a real round's log (fixture), the summary reports `stages_reached` and capture times per stage, and `telemetry.jsonl` holds bot positions every 5 seconds.
+    Tests:
+13. The bot-log ingest reads `telemetry.jsonl`, and plan views draw kills, deaths, stuck points and movement heat from it.
+    Tests:
+
+**Real runs (VM)**
+
+14. `make generate-check` runs one real `mapgen generate` on a fixed brief with the real LLM and the build service, and the map passes the gate within `max_revisions`.
+    Tests:
+15. A real build of a generated map reports `stages_reached` ≥ 1 in at least one of three rounds, and its objective check passes every stage.
+    Tests:
+16. `mapgen gate` runs consecutive briefs, keeps the streak (passing maps, reset on failure) in `gate/streak.json`, and reports each map's outcome and revisions.
+    Tests:
+
+**The gate**
+
+17. **(O)** The operator runs `mapgen gate` until **20 generated maps in a row pass** with no human change to code, prompts or solvers during the streak, and reviews `gate/streak.json` and each map's `run.json`.
+18. **(O)** The operator plays three of the 20 maps (one each of 3, 4 and 5 stages) in the game client: each loads in checkpoint mode, its objectives complete in order and its spawns move with the stages.
+19. **(O)** The build service runs four builds at once (worker cap 4, deployed through an owner-approved infra-mk3 PR), and telemetry arrives from all of them.
+
+**Records and costs**
+
+20. `mapgen generate` reports per map the revisions used, the wall time and, where Claude Code reports it, the tokens used; `mapgen gate` totals them for the streak.
+    Tests:
