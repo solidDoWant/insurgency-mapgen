@@ -10,7 +10,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Literal
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 BUILDER_TAG_ENV = "MAPGEN_BUILDER_TAG"
 TASK_QUEUE = "mapgen-build"
 ARTIFACTS_ROOT = "/artifacts"
@@ -44,6 +44,8 @@ class BuildInput:
     round_minutes: int = 15  # 5-30
     bots_per_team: int = 6
     timescale: int = 4  # 1-8; the Linux server's host_timescale once the bots have joined
+    # Complete each stage's objective by console command before the rounds, and record whether spawns moved.
+    objective_check: bool = False
     schema_version: int = SCHEMA_VERSION
 
 
@@ -73,6 +75,7 @@ class PlaytestInput:
     round_minutes: int
     bots_per_team: int
     timescale: int = 1
+    objective_check: bool = False
     schema_version: int = SCHEMA_VERSION
 
 
@@ -105,6 +108,26 @@ def stuck_rate(round_: RoundResult) -> float | None:
 
 
 @dataclass
+class ObjectiveStage:
+    """One stage of the scripted objective check.
+
+    ``spawns_moved`` is ``None`` for the last stage (no next spawn zone) and for a stage
+    whose objective was not completed.
+    """
+
+    stage: str
+    objective_done: bool
+    spawns_moved: bool | None = None
+
+
+@dataclass
+class ObjectiveCheck:
+    stages: list[ObjectiveStage] = field(default_factory=list)
+    # True only when every stage completed its objective and moved the spawns.
+    passed: bool = False
+
+
+@dataclass
 class PlaytestResult:
     """``map_load_crashed`` means the server crashed loading the map, or did not load it in time.
 
@@ -117,6 +140,7 @@ class PlaytestResult:
     patch_version: str | None = None
     files: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+    objective_check: ObjectiveCheck | None = None
     schema_version: int = SCHEMA_VERSION
 
 
@@ -137,6 +161,8 @@ class BuildSummary:
     timescale: int = 1
     rounds: list[RoundResult] = field(default_factory=list)
     stages_reached: None = None
+    # ``None`` unless the build asked for the scripted objective check.
+    objective_check: ObjectiveCheck | None = None
     patch_version: str | None = None
     # The builder image tag of the worker that ran the build (``None`` when the worker did not know it).
     builder_tag: str | None = None

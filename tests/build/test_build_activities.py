@@ -222,6 +222,9 @@ SERVER = """
         command = command.strip()
         if command == "mp_restartround 1":
             restarts += 1
+        # Lines the server prints once, the first time it gets the command.
+        for line in plan.get("responses", {}).pop(command, []):
+            print(line, flush=True)
         if command == "mp_restartround 1" and restarts >= plan.get("restarts_needed", 1):
             # The log file exists before the first console line, so the worker sees the bots
             # without having read a tick line, and the round clock starts at the same tick every run.

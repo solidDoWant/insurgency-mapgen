@@ -31,12 +31,15 @@ from rcon.source import rcon
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
+from mapgen.build import objective as obj
 from mapgen.build import playtest as pt
 from mapgen.build.compile_log import read_compile_log, spec_ids_of_faults
 from mapgen.build.models import (
     ARTIFACTS_ROOT,
     CompileInput,
     CompileResult,
+    ObjectiveCheck,
+    ObjectiveStage,
     PlaytestInput,
     PlaytestResult,
     SummaryInput,
@@ -51,6 +54,9 @@ MAP_LOAD_SECONDS = 300.0
 POLL_SECONDS = 5.0
 NAV_WAIT_SECONDS = 30 * 60.0
 READY_WAIT_SECONDS = 600.0
+# How long the objective check waits for the round to run, and for each stage's objective.
+OBJECTIVE_START_SECONDS = 120.0
+OBJECTIVE_STAGE_SECONDS = 120.0
 STOP_SECONDS = 30.0
 _SAFE_NAME = re.compile(r"[a-z0-9_]{1,64}")
 
@@ -140,6 +146,9 @@ class _RoundConsole:
         self.sleep = sleep
         self.line_gap_seconds = line_gap_seconds
         self.tail: collections.deque[str] = collections.deque(maxlen=pt.CONSOLE_TAIL_LINES)
+        # Every line read while ``recording`` is set; the objective check reads its stages from them.
+        self.recording = False
+        self.recorded: list[str] = []
         self.running = False
         # The ``stats`` replies (header and row) read so far; they carry no time stamp and are not log lines.
         self.stats_lines: list[str] = []
@@ -157,6 +166,8 @@ class _RoundConsole:
         self.console.write(line + "\n")
         self.console.flush()
         self.tail.append(line)
+        if self.recording:
+            self.recorded.append(line)
         is_header = tuple(line.split()) == pt.STATS_HEADER
         if is_header or self._after_stats_header:
             self.stats_lines.append(line)
@@ -518,6 +529,8 @@ class BuildActivities:
                     " console tail:\n" + "\n".join(con.tail)
                 )
                 return
+            if request.objective_check:
+                result.objective_check = await self._objective_check(con, request, since)
             if scale != 1:
                 await con.send(pt.timescale_commands(scale))
             stats_at = clock() + self.round_timing.stats_seconds
@@ -549,6 +562,46 @@ class BuildActivities:
         await con.send(["log off", "quit"])
         with contextlib.suppress(TimeoutError):
             await asyncio.wait_for(server.wait(), STOP_SECONDS)
+
+    async def _objective_check(self, con: _RoundConsole, request: PlaytestInput, since: float) -> ObjectiveCheck:
+        """Complete each stage's objective in order and record whether the spawns moved; stops at the first failure.
+
+        The round restarts afterwards, so the timed rounds start from the first stage.
+        """
+        folder = self.folder(request.build_id)
+        try:
+            plan = obj.stage_plan(
+                (folder / f"{request.map_name}.txt").read_text(encoding="utf-8", errors="replace"),
+                (folder / f"{request.map_name}.vmf").read_text(encoding="utf-8", errors="replace"),
+                request.map_name,
+            )
+        except (OSError, ValueError, LookupError) as exc:
+            raise infrastructure(f"the objective check could not read the stages: {exc}") from exc
+        until = self.clock() + OBJECTIVE_START_SECONDS
+        while not con.running and self.clock() < until:
+            await con.next_line(max(0.01, min(self.round_timing.poll_seconds, until - self.clock())))
+        await con.send(list(obj.START_COMMANDS))
+        stages: list[ObjectiveStage] = []
+        for index, stage in enumerate(plan):
+            con.recorded = []
+            con.recording = True
+            if stage.kind == "capture" and stage.target is not None:
+                lines = [*con.log_lines, *pt.read_server_log_lines(pt.server_logs(self.paths.server_root, since))]
+                await con.send(obj.capture_commands(stage.target, obj.security_bot_slots(lines)))
+            done = obj.stage_result(plan, index, [])
+            until = self.clock() + OBJECTIVE_STAGE_SECONDS
+            # A cache stage has no command yet, so it never completes.
+            while stage.kind == "capture" and self.clock() < until:
+                await con.next_line(max(0.01, min(self.round_timing.poll_seconds, until - self.clock())))
+                done = obj.stage_result(plan, index, con.recorded)
+                if done.objective_done and (done.spawns_moved is True or index + 1 == len(plan)):
+                    break
+            con.recording = False
+            stages.append(done)
+            if not done.objective_done or done.spawns_moved is False:
+                break
+        await con.send(list(obj.END_COMMANDS))
+        return obj.check_result(stages, len(plan))
 
     async def _await_quiet_console(self, con: _RoundConsole) -> None:
         """Read until the ready line, then until the console prints nothing for a while.

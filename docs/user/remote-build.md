@@ -23,6 +23,7 @@ Options:
 
 - `--rounds N`: the number of bot rounds, 1 to 3. The default is 3.
 - `--round-minutes N`: the length of each round, 5 to 30. The default is 15.
+- `--objective-check`: before the timed rounds, complete each stage's objective with console commands and record whether the spawns moved. The result is `objective_check` in the [build summary](build-summary.md). The default is off.
 - `--timescale N`: the engine time scale of the rounds, 1 to 8. The default is 4. Round lengths are in game time, so a 15-minute round takes about 4 real minutes at time scale 4.
 - `--bots-per-team N`: the number of bots on each team. The service default is 6.
 - `--wait-minutes N`: stop waiting after this time. The default is 240.

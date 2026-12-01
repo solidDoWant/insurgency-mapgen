@@ -120,6 +120,7 @@ async def _play(activity: str, build: BuildInput, summary: BuildSummary) -> None
         round_minutes=build.round_minutes,
         bots_per_team=build.bots_per_team,
         timescale=build.timescale,
+        objective_check=build.objective_check,
     )
     played: PlaytestResult | None = None
     for _ in range(MAP_LOAD_TRIES):
@@ -140,6 +141,7 @@ async def _play(activity: str, build: BuildInput, summary: BuildSummary) -> None
     summary.nav_area_count = played.nav_area_count
     summary.rounds = [replace(r, stuck_rate=stuck_rate(r)) for r in played.rounds]
     summary.patch_version = played.patch_version
+    summary.objective_check = played.objective_check
     summary.files += played.files
     if played.status == "ok":
         summary.state = "succeeded"

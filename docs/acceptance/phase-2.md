@@ -66,6 +66,7 @@ Each automated scenario lists its tests on its `Tests:` line, as pytest node IDs
 23. One command runs the whole loop for a spec (lint, build, remote build, validate, report) and writes everything into one folder, in under 30 minutes for `first`.
     Tests:
 24. **(O)** The operator plays `first` in the game client: the map loads in checkpoint mode, each objective captures or blows up in order, and spawns move with the stages.
+    Tests: `tests/build/test_objective_check_build.py::test_every_objective_of_first_completes_in_order_and_moves_the_spawns`
 25. **(O)** The operator reviews the build service's responses and logs and confirms they carry no game files.
 26. A build whose game server crashes mid-round is retried by the `BuildMap` workflow and completes; a build with a compile error or a leak is not retried and returns the error.
     Tests: `tests/build/test_build_workflow.py::test_game_server_crash_mid_round_is_retried_and_completes`, `tests/build/test_build_workflow.py::test_compile_results_are_not_retried`, `tests/build/test_build_workflow.py::test_map_result_raised_as_non_retryable_error_is_not_retried_and_is_the_failure`, `tests/build/test_build_activities.py::test_compile_leak_raises_a_non_retryable_error_carrying_the_result`, `tests/build/test_build_activities.py::test_server_exit_mid_round_is_a_retryable_infrastructure_error`

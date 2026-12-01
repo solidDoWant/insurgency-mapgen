@@ -83,6 +83,7 @@ class BuildOptions(pydantic.BaseModel):
     round_minutes: int = pydantic.Field(default=15, ge=5, le=30)
     bots_per_team: int = pydantic.Field(default=6, ge=1, le=16)
     timescale: int = pydantic.Field(default=4, ge=1, le=8)
+    objective_check: bool = False
 
 
 class BaselineRequest(pydantic.BaseModel):
@@ -307,6 +308,8 @@ async def _start(
         "bots_per_team": build.bots_per_team,
         "timescale": build.timescale,
     }
+    if build.objective_check:
+        stored["objective_check"] = True
     if kind != "build":
         stored["kind"] = kind
     (folder / REQUEST_FILE).write_text(json.dumps(stored, indent=2, sort_keys=True) + "\n")

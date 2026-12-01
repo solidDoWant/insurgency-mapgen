@@ -24,6 +24,7 @@ Every request needs the header `Authorization: Bearer <token>`. The only excepti
 - `rounds`: from 1 to 3. The default is 1.
 - `round_minutes`: from 5 to 30. The default is 15.
 - `bots_per_team`: from 1 to 16. The default is 6.
+- `objective_check`: `true` or `false`. The default is `false`. It turns on the scripted objective check (see [the build worker](build-worker.md)).
 - `timescale`: from 1 to 8. The default is 1. It speeds up the bot rounds with the server's `host_timescale` (see [the build worker](build-worker.md)).
 
 The gateway refuses any other archive with 400 and stores nothing. For example, it refuses links, folders, paths, extra files, unknown keys and files that are larger than 50 MB together.
