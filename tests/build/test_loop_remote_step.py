@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 
 from mapgen import cli
-from mapgen.build.remote import TOKEN_ENV, URL_ENV
+from mapgen.build.remote import TOKEN_ENV, URL_ENV, RemoteBuildError
 
 SPEC = Path(__file__).parents[2] / "specs" / "examples" / "first.yaml"
 
@@ -22,7 +22,7 @@ def test_loop_submits_the_remote_build_without_an_objective_check(
 
     def fake_remote_build(gateway: object, request: object, *args: object, **kwargs: object) -> None:
         submitted.append(request)
-        raise cli.RemoteBuildError("stopped by the test")
+        raise RemoteBuildError("stopped by the test")
 
     monkeypatch.setattr(cli, "remote_build", fake_remote_build)
     ranges = tmp_path / "ranges.json"
