@@ -41,9 +41,10 @@ Spawn points sit on a 48-unit grid. The grid starts 24 units in from the zone's 
 mapgen build <spec.yaml> --out DIR
 ```
 
-The command runs the linter first. It stops with exit status 1 when there is any finding. Otherwise it writes two files into `DIR`:
+The command runs the linter first. It stops with exit status 1 when there is any finding. Otherwise it writes three files into `DIR`:
 
 - `mg_<name>_coop.vmf`: the geometry. The same spec gives the same bytes.
+- `mg_<name>_coop.txt`: the map script. It has the `checkpoint` block: `AttackingTeam security`, one `controlpoint` per stage (named after the stage ID), and `spawnzones` that map stage index `i` to `spawnzone_<i+1>`. A cache stage adds an `obj_weapon_cache` and its `point_controlpoint` (team 3) in the `entities` block, and the block sets `disablespawns 1`. The map-script reader (`mapgen.model.mapscript`) reads it back. The code is `script.py`.
 - `mg_<name>_coop.ids.json`: the spec-ID map. It lists the spec ID of each VMF solid, and the bounding box (`mins`, `maxs`) of each spec element. `mapgen validate` and `mapgen report --built` read it.
 
 Every brush is in the VMF visgroup that has the spec ID of the element that made it. Walls cut by an opening, above and below the gap, belong to the opening. A wall that two areas share is written once, under the area whose ID sorts first. The hull around the map belongs to the ID `map`. The code is in `src/mapgen/build/`: `layout.py` makes the pieces and `vmf.py` writes them with srctools. srctools does not write visgroups on world brushes, so `vmf.py` adds those lines to its output.
