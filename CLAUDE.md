@@ -45,6 +45,7 @@ The corpus is `/workspace/corpus` (`MAPGEN_CORPUS` overrides it): read-only, nev
 - `make fmt` / `make lint`: format; run ruff, mypy, shellcheck, the image-reference and tracking-ID checks, reporting all failures before exiting non-zero.
 - `make test`: unit and property tests (corpus tests excluded), plus the tests of the agent and CI scripts.
 - `make corpus-check [MAPS="ministry_coop market_coop"]`: corpus tests on the VM; they skip with a message when the corpus is missing. CI never runs them.
+- `make corpus-ranges`: regenerate `src/mapgen/generate/corpus_ranges.json` from the corpus on the VM; commit it.
 - `make scoreboard [PHASE=N]`: run every test named on a checklist `Tests:` line and print the scoreboard.
 - `make docs-check`, `make test-guard`.
 
