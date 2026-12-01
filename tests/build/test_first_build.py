@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -38,6 +39,8 @@ def built(tmp_path_factory: pytest.TempPathFactory) -> Built:
     mp.setenv(TOKEN_ENV, token)
     try:
         assert cli.main(["remote-build", str(SPEC), "--out", str(folder)]) == 0
+        # validate reads the script and the spec-ID map that sit next to the BSP.
+        assert cli.main(["build", str(SPEC), "--out", str(folder)]) == 0
     finally:
         mp.undo()
     (bsp,) = folder.glob("*.bsp")
