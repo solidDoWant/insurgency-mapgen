@@ -14,12 +14,15 @@ Lines that do not parse are counted and skipped.
 
 from __future__ import annotations
 
+import json
 import math
 import re
 from collections.abc import Mapping, Sequence
 from datetime import date
 from pathlib import Path
 from typing import Any, Final
+
+import numpy as np
 
 SCHEMA_VERSION: Final = 1
 STAGES_SUFFIX: Final = ".stages"
@@ -254,12 +257,81 @@ def parse_log(
     }
 
 
-def read_log(path: Path, objectives: Mapping[int, tuple[float, float]]) -> dict[str, Any]:
-    """Parse a log file, using `<log>.stages` next to it when it exists."""
+def read_log(
+    path: Path, objectives: Mapping[int, tuple[float, float]], telemetry: Sequence[Path] = ()
+) -> dict[str, Any]:
+    """Parse a log file, using `<log>.stages` next to it when it exists.
+
+    With `telemetry` files, the result also holds `heat` (movement per 64-unit cell) and `skipped_telemetry_lines`."""
     try:
         text = path.read_text(encoding="utf-8", errors="replace")
     except OSError as error:
         raise BotLogError(f"{path}: cannot read the log ({error})") from error
     stages = path.with_name(path.name + STAGES_SUFFIX)
     starts = read_stage_starts(stages) if stages.is_file() else None
-    return parse_log(text, objectives, starts)
+    document = parse_log(text, objectives, starts)
+    if telemetry:
+        points, skipped = read_telemetry(telemetry)
+        document["heat"] = movement_heat(points)
+        document["skipped_telemetry_lines"] = skipped
+    return document
+
+
+HEAT_CELL: Final = 64
+MAX_TELEMETRY_LINE: Final = 4096
+_COORD_LIMIT: Final = 1_000_000.0
+
+
+def read_telemetry(paths: Sequence[Path]) -> tuple[list[tuple[float, float]], int]:
+    """The (x, y) of every position sample in `telemetry-<round>.jsonl` files, and the count of lines skipped.
+
+    A line that is not a JSON object with finite numeric `x` and `y` in range is skipped and counted."""
+    points: list[tuple[float, float]] = []
+    skipped = 0
+    for path in paths:
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError as error:
+            raise BotLogError(f"{path}: cannot read the telemetry file ({error})") from error
+        for line in text.splitlines():
+            if not line.strip():
+                continue
+            try:
+                if len(line) > MAX_TELEMETRY_LINE:
+                    raise ValueError("line too long")
+                row = json.loads(line)
+                x, y = row["x"], row["y"]
+                if (
+                    isinstance(x, bool)
+                    or isinstance(y, bool)
+                    or not isinstance(x, int | float)
+                    or not isinstance(y, int | float)
+                ):
+                    raise ValueError("not numbers")
+                x, y = float(x), float(y)
+                if not (abs(x) <= _COORD_LIMIT and abs(y) <= _COORD_LIMIT):
+                    raise ValueError("out of range")
+            except (ValueError, KeyError, TypeError):
+                skipped += 1
+                continue
+            points.append((x, y))
+    return points, skipped
+
+
+def movement_heat(points: Sequence[tuple[float, float]]) -> list[dict[str, Any]]:
+    """Sample counts per 64-unit cell, normalized to the busiest cell, as a sorted sparse list.
+
+    Cell `[i, j]` covers x from `i * 64` to `(i + 1) * 64` and y from `j * 64` to `(j + 1) * 64`, so the grid
+    does not depend on the map's extent. `heat` is the cell's count divided by the maximum, to 4 places."""
+    if not points:
+        return []
+    array = np.asarray(points, dtype=float)
+    low = np.floor(array.min(axis=0) / HEAT_CELL).astype(int)
+    high = np.floor(array.max(axis=0) / HEAT_CELL).astype(int) + 1
+    edges = [np.arange(low[k], high[k] + 1) * HEAT_CELL for k in (0, 1)]
+    counts, _, _ = np.histogram2d(array[:, 0], array[:, 1], bins=edges)
+    peak = counts.max()
+    cells = []
+    for i, j in zip(*np.nonzero(counts), strict=True):
+        cells.append({"cell": [int(low[0] + i), int(low[1] + j)], "heat": round(float(counts[i, j] / peak), 4)})
+    return cells

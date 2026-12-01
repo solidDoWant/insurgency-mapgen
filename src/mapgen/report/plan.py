@@ -34,6 +34,9 @@ DEFENDER_COLOR: Final = (255, 140, 40)
 OTHER_STAGE_COLOR: Final = (130, 130, 130)
 TEXT_COLOR: Final = (240, 240, 240)
 FONT_SIZE: Final = 18
+HEAT_CELL: Final = 64
+HEAT_COLOR: Final = (255, 90, 0)
+HEAT_ALPHA: Final = 200
 
 # Bot-log event kinds and how each is drawn: (color, shape).
 EVENT_STYLES: Final[Mapping[str, tuple[tuple[int, int, int], str]]] = {
@@ -54,6 +57,15 @@ class Event:
     kind: str
     position: tuple[float, float]
     stage: int | None
+
+
+@dataclass(frozen=True)
+class HeatCell:
+    """Movement in one `HEAT_CELL`-unit cell, 0 to 1 of the busiest cell; `i` and `j` are cell indexes."""
+
+    i: int
+    j: int
+    heat: float
 
 
 @dataclass(frozen=True)
@@ -83,6 +95,22 @@ def read_events(path: Path) -> list[Event]:
     except (OSError, ValueError, KeyError, TypeError, IndexError) as error:
         raise PlanError(f"{path}: not a bot-log events file ({error})") from error
     return events
+
+
+def read_heat(path: Path) -> list[HeatCell]:
+    """Movement-heat cells from the events file: `{"heat": [{"cell": [i, j], "heat": 0..1}]}`; none when absent."""
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+        cells = []
+        for row in document.get("heat", []):
+            i, j = int(row["cell"][0]), int(row["cell"][1])
+            value = float(row["heat"])
+            if not 0.0 <= value <= 1.0:
+                raise ValueError(f"bad heat {row!r}")
+            cells.append(HeatCell(i, j, value))
+    except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError) as error:
+        raise PlanError(f"{path}: not a bot-log events file ({error})") from error
+    return cells
 
 
 class _View:
@@ -169,6 +197,7 @@ def render_plan(
     title: str = "",
     events: Iterable[Event] = (),
     lines: Iterable[Polyline] = (),
+    heat: Iterable[HeatCell] = (),
 ) -> Image.Image:
     """The plan view of one stage, from the `objectives` results.
 
@@ -217,6 +246,17 @@ def render_plan(
         draw.ellipse((x - 9, y - 9, x + 9, y + 9), outline=OBJECTIVE_COLOR, width=4)
         _label(draw, font, (x + 12, y - 28), f"{objective['kind']} {objective['control_point']}", OBJECTIVE_COLOR)
 
+    cells = sorted(heat, key=lambda c: (c.i, c.j))
+    if cells:
+        layer = Image.new("RGBA", image.size, (0, 0, 0, 0))
+        layer_draw = ImageDraw.Draw(layer)
+        for cell in cells:
+            x0, y0 = view.point(cell.i * HEAT_CELL, cell.j * HEAT_CELL)
+            x1, y1 = view.point((cell.i + 1) * HEAT_CELL, (cell.j + 1) * HEAT_CELL)
+            layer_draw.rectangle((x0, y1, x1, y0), fill=(*HEAT_COLOR, round(HEAT_ALPHA * cell.heat)))
+        image = Image.alpha_composite(image.convert("RGBA"), layer).convert("RGB")
+        draw = ImageDraw.Draw(image)
+
     for line in sorted(lines, key=lambda item: item.label):
         draw.line([view.point(x, y) for x, y in line.points], fill=line.color, width=3)
     for event in sorted(events, key=lambda e: (e.kind, e.position)):
@@ -246,6 +286,7 @@ def write_plans(
     title: str = "",
     events: Sequence[Event] = (),
     lines: Sequence[Polyline] = (),
+    heat: Sequence[HeatCell] = (),
 ) -> list[Path]:
     """Writes `stage-<n>.png` for every stage into `out` and returns the paths."""
     stages = objectives["stages"]
@@ -254,7 +295,7 @@ def write_plans(
     paths = []
     for entry in stages:
         target = out / f"stage-{entry['stage']}.png"
-        render_plan(mesh, objectives, entry["stage"], title=title, events=events, lines=lines).save(
+        render_plan(mesh, objectives, entry["stage"], title=title, events=events, lines=lines, heat=heat).save(
             target, format="PNG", compress_level=6
         )
         paths.append(target)
