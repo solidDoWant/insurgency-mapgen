@@ -68,4 +68,4 @@ Each automated scenario lists its tests on its `Tests:` line, as pytest node IDs
 24. **(O)** The operator plays `first` in the game client: the map loads in checkpoint mode, each objective captures or blows up in order, and spawns move with the stages.
 25. **(O)** The operator reviews the build service's responses and logs and confirms they carry no game files.
 26. A build whose game server crashes mid-round is retried by the `BuildMap` workflow and completes; a build with a compile error or a leak is not retried and returns the error.
-    Tests:
+    Tests: `tests/build/test_build_workflow.py::test_game_server_crash_mid_round_is_retried_and_completes`, `tests/build/test_build_workflow.py::test_compile_results_are_not_retried`

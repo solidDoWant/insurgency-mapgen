@@ -15,6 +15,7 @@ dependencies = [
     "ruamel-yaml>=0.19.1",
     "scipy>=1.18.1",
     "srctools>=2.6",
+    "temporalio>=1.37.0",
     "trimesh>=5.2.2",
 ]
 
