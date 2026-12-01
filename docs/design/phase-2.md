@@ -129,3 +129,43 @@ The operator's answers to the Phase 2 design review (#124), on the owner's behal
 20. **Targets (M1, L9).** `targets` is a list of `{metric: "<analyzer>.<path>", stage: <index or null>, min, max}`. Scenario 21 checks each value is inside the author's `[min, max]`; the report also shows the corpus min–max. `first.yaml`'s author picks targets that the corpus range contains.
 21. **Findings near elements (M8).** "Elements around" a point: spec elements whose box is within 256 units. A stuck cluster: connected components of stuck events linked within 128 units, at least 5 events.
 22. **Smaller points.** Reachability in scenario 17 means the routes analyzer finds a path from the stage's spawn areas to its objective's areas (M10). Scenario 8's flood fill uses a 16-unit voxel grid with sky brushes as solid (L3). A scenario that needs the service and finds it unreachable counts as not passing (L5). Byte-identical output covers the VMF, the script and the id map, not compile outputs or the nav (L6). Allowed libraries: ruamel.yaml (safe mode, duplicate keys are errors) and pydantic (`extra="forbid"`) for specs (M17); numpy plus scipy for the flood fill, networkx for clusters (L7). An early issue writes `specs/examples/first.yaml`, which must pass its own lint, and blocks scenarios 1 and 6 (L4).
+
+**Build service runtime (second answers: N1–N10)**
+
+23. **Activities (N1).** `BuildMap` has two activities. `compile` writes the BSP and its logs to the build's folder on the shared `build-artifacts` volume. `playtest` runs on one pod from start to end: it makes the pod's fresh server clone, copies the BSP in, runs `nav_generate`, then every requested round, then copies the nav and logs out. No server state crosses activities; only files on `build-artifacts` do.
+24. **Scaling (N2).** KEDA scales the workers on the `mapgen-build` task-queue backlog: minimum 0, maximum 2, cooldown 900 s. On SIGTERM a worker stops polling and finishes its running activity; `terminationGracePeriodSeconds` is 6600 (longer than the longest playtest: 3 rounds × 30 minutes plus nav and setup). The gateway runs as one replica, never scaled to zero.
+25. **Timeouts and retries (N3).** `compile`: start-to-close 60 minutes, heartbeat 2 minutes. `playtest`: start-to-close `rounds × round_minutes + 30` minutes, heartbeat 2 minutes. Both: at most 3 attempts, and only infrastructure failures retry (pod lost, Wine or server failing to start, heartbeat timeout). Map results never retry: compile errors, leaks, a failed `nav_generate`, too few bots. A server crash while loading our map retries once on a fresh clone; if it crashes again, that is the result `map_load_failed`.
+26. **Failed builds still report (N4, N5).** Every build ends with `summary.json`, whatever happened, plus whatever logs and files it got to (`compile.log` and `<map>.lin` after a failed compile). The build states are `queued`, `running`, `succeeded` and `failed`. A failed build's summary has `failure`, one of `compile_error`, `leak`, `nav_failed`, `map_load_failed`, `bot_round_failed` or `infrastructure`. The agents choose the rest of the JSON fields and document them in `docs/user`.
+27. **Ids, layout and retention (N8).** The build id is the Temporal workflow id, `build-<ULID>`. Artifacts go in `/artifacts/<build id>/` on `build-artifacts`. The gateway deletes builds older than 14 days.
+28. **Gateway access (N6, D7).** URL `https://mapgen-build.<cluster domain>`, given to the VM as `MAPGEN_BUILD_URL`, with the token in `MAPGEN_BUILD_TOKEN`. `GET /healthz` needs no token and returns 200 when the gateway can reach Temporal.
+29. **Tests (N7, N9, N10).** CI tests the workflow with the Temporal Python SDK's time-skipping test environment. Its server binary is pinned and baked into the CI image, so tests download nothing. Workflow and activity inputs and outputs are versioned dataclasses; the agents settle the wording findings.
+
+**How the build service ships (D1–D9)**
+
+30. **The chart contract (D1, D6).** The chart is the project's own, with no library-chart dependency. Its values follow media-processor's `config.temporal` shape:
+
+    ```yaml
+    image: {repository: "", tag: "", digest: ""}   # set by the HelmRelease and by CI packaging
+    imagePullSecrets: [harbor-pull]
+    config:
+      temporal:
+        address: temporal-frontend.data.svc.cluster.local:7233
+        namespace: insurgency-mapgen
+        taskQueue: mapgen-build
+        apiKey: {value: file:///var/run/teleport/jwt/jwt_svid}
+        tls: {enabled: true, caCert: {secretKeyRef: {name: root-ca-pub-cert, key: ca.pem}}}
+        keda: {apiKey: {secretKeyRef: {name: insurgency-mapgen-temporal-keda-auth, key: jwt_svid}}}
+    tbot: {configMap: insurgency-mapgen-tbot-config}   # sidecar in both pods; JWT emptyDir at /var/run/teleport/jwt
+    gateway: {tokenSecret: {name: mapgen-build-token, key: token}, port: 8080}
+    worker: {maxReplicas: 2, terminationGracePeriodSeconds: 6600}
+    volumes:
+      clientWindows: client-windows       # PVC, mounted read-only on workers only
+      serverGolden: dedicated-server      # dataSource of each worker's generic ephemeral volume, storage class ssd-replicated-3x (ext4 RBD)
+      artifacts: build-artifacts          # RWX CephFS, gateway and workers
+    ```
+
+    The fixed names (release `insurgency-mapgen`, controllers `gateway` and `worker`, ServiceAccount `insurgency-mapgen`, health port 8081, metrics port 9090) are in my comment on #124. Write this shape into `values.schema.json`. These are written out here because agents can't read media-processor or infra-mk3.
+31. **The builder image (D2).** It is built from the repository root with `images/builder/Dockerfile`. It installs `mapgen` from `uv.lock` and adds Wine and the runtime tools. Its push runs also trigger on `src/**`, `pyproject.toml` and `uv.lock`. Its tag follows the commit (`sha-<12 hex>`), not a hand-bumped `IMAGE_REVISION`, so every merged service change gets a new image. It goes to the private Harbor only, like the other images.
+32. **The chart (D3).** CI packages `deploy/chart` on pushes to master that change the chart or the builder image. It pushes the package to `oci://<harbor>/insurgency-mapgen/charts/insurgency-mapgen` as `ci-release`. The package's `appVersion` and `image.tag`/`image.digest` are that build's. Its `version` is `0.1.<number of commits on master>`. Add `helm` to the flake. The chart's files never name the Harbor host; the HelmRelease supplies it. If `helm push` through registrygate fails, file a `needs-human` + `area:ops` issue and the operator fixes the credential.
+33. **Updates (D4).** The infra-mk3 OCIRepository follows the semver range `>=0.1.0 <1.0.0`. The owner approves the range once, when they approve the deployment PR. After that, a merged builder change deploys itself within Flux's interval, with no new infra PR. Changes to the chart's contract (decision 30) still need the operator first.
+34. **Chart checks (D5, D8).** A `chart` stage in `ci.yaml` for `deploy/**` runs `helm lint --strict`, `helm template` (defaults and `deploy/chart/ci-values.yaml`), `kubeconform -strict` against Kubernetes 1.37 plus pinned KEDA CRD schemas, and `scripts/check-images.py` on the rendered output. Add a pytest on the rendered YAML: the gateway mounts no game-file volume, and workers mount the client read-only. Add `kubeconform` to the flake. The Steam login lives only on the `steam-home` volume in the cluster, never in an image or the chart. The summary includes the server's `PatchVersion`, read from `steam.inf`.
