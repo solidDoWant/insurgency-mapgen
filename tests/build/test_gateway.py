@@ -10,6 +10,7 @@ import io
 import json
 import os
 import tarfile
+import threading
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -533,3 +534,56 @@ def test_baseline_request_size_is_bounded_at_fifty_megabytes(tmp_path: Path) -> 
             assert over.status == 413
 
     asyncio.run(go())
+
+
+def test_fourth_member_is_refused_without_reading_further() -> None:
+    files = good_files()
+    read_upload(make_tar(files))  # exactly three members are accepted
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tar:
+        for name, content in {**files, "extra": b""}.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(content)
+            tar.addfile(info, io.BytesIO(content))
+    # Garbage after the fourth header: reading on would fail as "not a tar archive".
+    data = buf.getvalue()[: 512 * 2 * 3 + 512 * 2 + 512] + b"\x01" * 4096
+    with pytest.raises(UploadError, match="more than 3 files"):
+        read_upload(data)
+
+
+def test_tar_of_many_empty_members_is_refused() -> None:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz", compresslevel=9) as tar:
+        for i in range(50_000):
+            tar.addfile(tarfile.TarInfo(f"{i:08d}"))
+    with pytest.raises(UploadError, match="more than 3 files"):
+        read_upload(buf.getvalue())
+
+
+def test_healthz_answers_while_an_upload_is_being_parsed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    release = threading.Event()
+    started = threading.Event()
+    waited: list[bool] = []
+
+    def slow_read(data: bytes) -> Any:
+        started.set()
+        waited.append(release.wait(3))
+        raise UploadError("stop")
+
+    monkeypatch.setattr("mapgen.build.gateway.read_upload", slow_read)
+
+    async def go() -> None:
+        async with gateway(tmp_path, worker=False) as (http, _):
+            post = asyncio.ensure_future(http.post("/builds", data=b"x", headers=AUTH))
+            while not started.is_set():
+                await asyncio.sleep(0.01)
+            health = await asyncio.wait_for(http.get("/healthz"), 5)
+            assert health.status == 200
+            release.set()
+            assert (await post).status == 400
+            assert waited == [True]  # healthz was answered before the parse gave up waiting
+
+    try:
+        asyncio.run(go())
+    finally:
+        release.set()
