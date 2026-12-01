@@ -1,0 +1,36 @@
+# Build a map on the build service
+
+`mapgen remote-build` makes a map from a spec on the build service. The service compiles the map, makes the nav mesh and plays bot rounds on it. The command waits and downloads the result.
+
+## Set up
+
+Set two environment variables:
+
+- `MAPGEN_BUILD_URL`: the address of the build service, for example `https://mapgen-build.example`.
+- `MAPGEN_BUILD_TOKEN`: the token that the service accepts. The command sends it with every call.
+
+## Run
+
+```
+mapgen remote-build specs/examples/first.yaml --out build/first
+```
+
+The command checks the spec and builds the VMF and the map script on your machine. It sends them to the service and waits. It prints each state change (`queued`, `running`, `succeeded` or `failed`) on stderr. Then it downloads the files into the `--out` folder. A build of one round takes about 30 minutes.
+
+Options:
+
+- `--rounds N`: the number of bot rounds, 1 to 3. The default is 1.
+- `--round-minutes N`: the length of each round, 5 to 30. The default is 15.
+- `--bots-per-team N`: the number of bots on each team. The service default is 6.
+- `--wait-minutes N`: stop waiting after this time. The default is 240.
+- `--vmf FILE`: send this VMF in place of the built one. This is for tests.
+
+## The result
+
+The folder gets the files that the build made: `<map>.bsp`, `<map>.nav`, `<map>.lin`, `compile.log`, `server.log` and `summary.json`. The [summary](build-summary.md) says what happened.
+
+If the build fails, the command still downloads `summary.json` and the logs that exist. Then it prints the `failure` value and exits with status 1. If the spec has findings, or the service cannot be reached, the command exits with status 1 and sends nothing.
+
+## Check the service
+
+`make build-check` runs the tests that need the service. It asks `GET /healthz` first. If the service does not answer, the tests are skipped with a message, and the scenarios that need it are not passing. CI never runs this target.

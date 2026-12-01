@@ -42,3 +42,17 @@ def corpus_documents(corpus_dir: Path, corpus_maps: list[str]) -> dict[str, dict
     from tests.corpus.passes import analyze_all, run_per_map  # noqa: PLC0415
 
     return run_per_map(partial(analyze_all, cache=cache_from_environment(False)), corpus_dir, corpus_maps)
+
+
+@pytest.fixture
+def build_service() -> tuple[str, str]:
+    """The URL and token of the deployed build service. Skips the test when it is not reachable."""
+    from mapgen.build.remote import RemoteBuildError, service_from_environment, service_reachable  # noqa: PLC0415
+
+    try:
+        url, token = service_from_environment()
+    except RemoteBuildError as error:
+        pytest.skip(str(error))
+    if not service_reachable(url):
+        pytest.skip(f"the build service at {url} did not answer GET /healthz")
+    return url, token

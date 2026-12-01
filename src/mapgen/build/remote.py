@@ -1,0 +1,164 @@
+"""The client of the build gateway: send a build, wait for it and download what it made.
+
+The gateway's interface is in ``mapgen.build.gateway``. This module only needs the
+standard library, because the agents' VM calls it from the command line.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import re
+import tarfile
+import time
+import urllib.error
+import urllib.request
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+URL_ENV = "MAPGEN_BUILD_URL"
+TOKEN_ENV = "MAPGEN_BUILD_TOKEN"
+
+POLL_SECONDS = 10.0
+REQUEST_SECONDS = 60.0
+# The gateway's longest build is 3 rounds of 30 minutes plus setup; wait a little longer than that.
+DEFAULT_WAIT_SECONDS = 4 * 3600.0
+FINAL_STATES = ("succeeded", "failed")
+# What the gateway serves: a plain file name and nothing that could leave the output folder.
+SAFE_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.]*")
+MAX_ARTIFACT_BYTES = 2 * 1024**3
+
+
+class RemoteBuildError(Exception):
+    """The service could not be reached, refused the request or answered nonsense."""
+
+
+@dataclass(frozen=True)
+class RemoteResult:
+    """The outcome of one remote build."""
+
+    build_id: str
+    state: str
+    failure: str | None
+    files: list[Path]
+
+
+def service_from_environment(environ: dict[str, str] | None = None) -> tuple[str, str]:
+    """The service URL and token from ``MAPGEN_BUILD_URL`` and ``MAPGEN_BUILD_TOKEN``."""
+    env = os.environ if environ is None else environ
+    url, token = env.get(URL_ENV, "").strip(), env.get(TOKEN_ENV, "").strip()
+    missing = [n for n, v in ((URL_ENV, url), (TOKEN_ENV, token)) if not v]
+    if missing:
+        raise RemoteBuildError(f"set {' and '.join(missing)} to use the build service")
+    return url.rstrip("/"), token
+
+
+def service_reachable(url: str, timeout: float = 10.0) -> bool:
+    """True when ``GET /healthz`` answers 200. It needs no token."""
+    try:
+        with urllib.request.urlopen(f"{url.rstrip('/')}/healthz", timeout=timeout) as response:
+            return bool(response.status == 200)
+    except (OSError, ValueError):
+        return False
+
+
+def pack_request(map_name: str, vmf: bytes, script: bytes, options: dict[str, int]) -> bytes:
+    """The tar the gateway expects: ``<map>.vmf``, ``<map>.txt`` and ``options.json``."""
+    options_json = json.dumps({"map_name": map_name, **options}, sort_keys=True).encode()
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
+        for name, data in ((f"{map_name}.vmf", vmf), (f"{map_name}.txt", script), ("options.json", options_json)):
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    return buffer.getvalue()
+
+
+class Gateway:
+    """Calls to one gateway with its bearer token."""
+
+    def __init__(self, url: str, token: str) -> None:
+        self.url = url.rstrip("/")
+        self.token = token
+
+    def _open(self, path: str, data: bytes | None = None) -> Any:
+        request = urllib.request.Request(
+            f"{self.url}{path}", data=data, headers={"Authorization": f"Bearer {self.token}"}
+        )
+        try:
+            return urllib.request.urlopen(request, timeout=REQUEST_SECONDS)
+        except urllib.error.HTTPError as error:
+            detail = error.read(2000).decode("utf-8", "replace").strip()
+            raise RemoteBuildError(f"{self.url}{path}: HTTP {error.code}: {detail}") from error
+        except (OSError, ValueError) as error:
+            raise RemoteBuildError(f"{self.url}{path}: {error}") from error
+
+    def json(self, path: str, data: bytes | None = None) -> dict[str, Any]:
+        with self._open(path, data) as response:
+            try:
+                body = json.loads(response.read(10 * 1024 * 1024))
+            except ValueError as error:
+                raise RemoteBuildError(f"{self.url}{path}: the answer is not JSON") from error
+        if not isinstance(body, dict):
+            raise RemoteBuildError(f"{self.url}{path}: the answer is not a JSON object")
+        return body
+
+    def download(self, path: str, target: Path) -> None:
+        with self._open(path) as response, target.open("wb") as out:
+            remaining = MAX_ARTIFACT_BYTES
+            while chunk := response.read(1024 * 1024):
+                remaining -= len(chunk)
+                if remaining < 0:
+                    raise RemoteBuildError(f"{path}: larger than {MAX_ARTIFACT_BYTES} bytes")
+                out.write(chunk)
+
+
+def remote_build(
+    gateway: Gateway,
+    request: bytes,
+    out: Path,
+    *,
+    wait_seconds: float = DEFAULT_WAIT_SECONDS,
+    poll_seconds: float = POLL_SECONDS,
+    sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
+    progress: Callable[[str], None] = lambda _message: None,
+) -> RemoteResult:
+    """Send ``request``, wait for the build to finish and download its files into ``out``.
+
+    A failed build still downloads its files; the result carries its ``failure``.
+    """
+    build_id = gateway.json("/builds", request).get("build_id")
+    if not isinstance(build_id, str) or not re.fullmatch(r"build-[0-9A-Z]{26}", build_id):
+        raise RemoteBuildError("the service did not return a build id")
+    progress(f"submitted {build_id}")
+    deadline = clock() + wait_seconds
+    last = ""
+    while True:
+        status = gateway.json(f"/builds/{build_id}")
+        state = str(status.get("state"))
+        if state != last:
+            progress(f"{build_id}: {state}")
+            last = state
+        if state in FINAL_STATES:
+            break
+        if clock() >= deadline:
+            raise RemoteBuildError(f"{build_id} was still {state} after {wait_seconds:.0f} seconds")
+        sleep(poll_seconds)
+
+    out.mkdir(parents=True, exist_ok=True)
+    names = status.get("files", [])
+    if not isinstance(names, list):
+        raise RemoteBuildError("the service's file list is not a list")
+    written: list[Path] = []
+    for name in sorted(str(n) for n in names):
+        if not SAFE_NAME.fullmatch(name) or name.startswith("."):
+            raise RemoteBuildError(f"the service listed an unsafe file name: {name!r}")
+        target = out / name
+        gateway.download(f"/builds/{build_id}/{name}", target)
+        written.append(target)
+    failure = status.get("failure")
+    return RemoteResult(build_id, state, failure if isinstance(failure, str) else None, written)

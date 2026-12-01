@@ -36,6 +36,7 @@ docs/README.md             This page.
 
 docs/user/
   README.md                The pages for the owner: map reports and metrics.
+  remote-build.md          `mapgen remote-build`: build a map on the build service and download the result.
   build-summary.md         The summary.json that every build of the build service writes.
 
 docs/admin/
