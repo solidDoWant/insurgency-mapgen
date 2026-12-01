@@ -254,6 +254,8 @@ def _remote_build(arguments: argparse.Namespace) -> int:
             options["bots_per_team"] = arguments.bots_per_team
         if arguments.objective_check:
             options["objective_check"] = True
+        if arguments.director:
+            options["director"] = True
         result = remote_build(
             gateway,
             pack_request(built.name, vmf, built.script.encode("utf-8"), options),
@@ -315,6 +317,7 @@ def _loop(arguments: argparse.Namespace, registry: Registry) -> int:
         vmf=None,
         wait_minutes=arguments.wait_minutes,
         objective_check=False,
+        director=False,
     )
     report = argparse.Namespace(
         map=name,
@@ -777,6 +780,11 @@ def _add_remote_build_parser(commands: "argparse._SubParsersAction[argparse.Argu
         "--objective-check",
         action="store_true",
         help="complete each stage's objective by console command before the rounds and record whether spawns moved",
+    )
+    remote.add_argument(
+        "--director",
+        action="store_true",
+        help="load the mapgen_director plugin, which steers Security bots to the active objective (default off)",
     )
     remote.add_argument("--vmf", type=Path, default=None, help="send this VMF instead of the built one (tests only)")
     remote.add_argument("--wait-minutes", type=float, default=240.0, help="give up waiting after this long")

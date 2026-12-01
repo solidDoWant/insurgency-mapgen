@@ -1,0 +1,129 @@
+// Gamedata for mapgen_director, for the 32-bit Linux server_srv.so.
+//
+// Every entry is a .symtab name (`@` signatures resolve against .symtab; the library exports
+// only a few dynamic symbols). The detours follow the crash rules found by the tug2 bot plugins:
+// none returns a float, and none of the callbacks dereferences game memory.
+"Games"
+{
+	"insurgency"
+	{
+		"Signatures"
+		{
+			// Called in CINSBotActionCheckpoint::Update right after the bot's own team number. A bot
+			// whose team differs is sent to CINSBotEscort before it reaches any objective action.
+			"CINSRules::GetBotTeam"
+			{
+				"library"	"server"
+				"linux"		"@_ZNK9CINSRules10GetBotTeamEv"
+			}
+			// Called with the bot in CINSBotActionCheckpoint::Update after the team gate and before
+			// the objective actions are constructed, so it marks which bot the next one is for.
+			"CINSNextBotManager::GetDesiredPushTypeObjective"
+			{
+				"library"	"server"
+				"linux"		"@_ZN18CINSNextBotManager27GetDesiredPushTypeObjectiveEP11CINSNextBot"
+			}
+			"CINSBotCaptureCP::ctor"
+			{
+				"library"	"server"
+				"linux"		"@_ZN16CINSBotCaptureCPC1Eib"
+			}
+			"CINSBotGuardCP::ctor"
+			{
+				"library"	"server"
+				"linux"		"@_ZN14CINSBotGuardCPC1Eif"
+			}
+			"CINSBotGuardDefensive::ctor"
+			{
+				"library"	"server"
+				"linux"		"@_ZN21CINSBotGuardDefensiveC1Ei"
+			}
+			"CINSBotEscort::ctor"
+			{
+				"library"	"server"
+				"linux"		"@_ZN13CINSBotEscortC1Ev"
+			}
+		}
+		"Functions"
+		{
+			"CINSRules::GetBotTeam"
+			{
+				"signature"	"CINSRules::GetBotTeam"
+				"callconv"	"thiscall"
+				"return"	"int"
+				"this"		"ignore"
+			}
+			"CINSNextBotManager::GetDesiredPushTypeObjective"
+			{
+				"signature"	"CINSNextBotManager::GetDesiredPushTypeObjective"
+				"callconv"	"thiscall"
+				"return"	"int"
+				"this"		"ignore"
+				"arguments"
+				{
+					"bot"
+					{
+						"type"	"int"
+					}
+				}
+			}
+			"CINSBotCaptureCP::ctor"
+			{
+				"signature"	"CINSBotCaptureCP::ctor"
+				"callconv"	"thiscall"
+				"return"	"void"
+				"this"		"ignore"
+				"arguments"
+				{
+					"cp"
+					{
+						"type"	"int"
+					}
+					"flag"
+					{
+						"type"	"bool"
+					}
+				}
+			}
+			"CINSBotGuardCP::ctor"
+			{
+				"signature"	"CINSBotGuardCP::ctor"
+				"callconv"	"thiscall"
+				"return"	"void"
+				"this"		"ignore"
+				"arguments"
+				{
+					"cp"
+					{
+						"type"	"int"
+					}
+					"duration"
+					{
+						"type"	"float"
+					}
+				}
+			}
+			"CINSBotGuardDefensive::ctor"
+			{
+				"signature"	"CINSBotGuardDefensive::ctor"
+				"callconv"	"thiscall"
+				"return"	"void"
+				"this"		"ignore"
+				"arguments"
+				{
+					"cp"
+					{
+						"type"	"int"
+					}
+				}
+			}
+			"CINSBotEscort::ctor"
+			{
+				"signature"	"CINSBotEscort::ctor"
+				"callconv"	"thiscall"
+				"return"	"void"
+				"this"		"ignore"
+			}
+		}
+	}
+}

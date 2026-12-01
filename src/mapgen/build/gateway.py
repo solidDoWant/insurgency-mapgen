@@ -95,6 +95,7 @@ class BuildOptions(pydantic.BaseModel):
     timescale: int = pydantic.Field(default=4, ge=1, le=16)
     tickrate: int | None = pydantic.Field(default=None, ge=16, le=66)
     objective_check: bool = False
+    director: bool = False
 
     @pydantic.field_validator("map_name")
     @classmethod
@@ -117,6 +118,7 @@ class BaselineRequest(pydantic.BaseModel):
     timescale: int = pydantic.Field(default=4, ge=1, le=16)
     tickrate: int | None = pydantic.Field(default=None, ge=16, le=66)
     mode: RoundMode = "checkpoint"
+    director: bool = False
 
     @pydantic.field_validator("map")
     @classmethod
@@ -335,6 +337,7 @@ async def _post_baseline(request: web.Request) -> web.Response:
         timescale=baseline.timescale,
         tickrate=baseline.tickrate,
         mode=baseline.mode,
+        director=baseline.director,
     )
     return await _start(request, "Baseline", folder, build, kind="baseline")
 
@@ -354,6 +357,8 @@ async def _start(
         stored["tickrate"] = build.tickrate
     if build.objective_check:
         stored["objective_check"] = True
+    if build.director:
+        stored["director"] = True
     if kind != "build":
         stored["kind"] = kind
     (folder / REQUEST_FILE).write_text(json.dumps(stored, indent=2, sort_keys=True) + "\n")

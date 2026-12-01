@@ -42,7 +42,8 @@ ARG MMSOURCE_BUILD=1.12.0-git1231
 ARG SOURCEMOD_BUILD=1.12.0-git7264
 
 WORKDIR /build
-COPY images/builder/sourcemod/SHA256SUMS images/builder/sourcemod/mapgen_telemetry.sp ./
+COPY images/builder/sourcemod/SHA256SUMS images/builder/sourcemod/mapgen_telemetry.sp \
+     images/builder/sourcemod/mapgen_director.sp images/builder/sourcemod/mapgen_director.games.txt ./
 RUN <<EOT
 curl -fsSLO "https://mms.alliedmods.net/mmsdrop/${MMSOURCE_BUILD%.*}/mmsource-${MMSOURCE_BUILD}-linux.tar.gz"
 curl -fsSLO "https://sm.alliedmods.net/smdrop/${SOURCEMOD_BUILD%.*}/sourcemod-${SOURCEMOD_BUILD}-linux.tar.gz"
@@ -52,6 +53,10 @@ tar -xzf "mmsource-${MMSOURCE_BUILD}-linux.tar.gz" -C /opt/sourcemod
 tar -xzf "sourcemod-${SOURCEMOD_BUILD}-linux.tar.gz" -C /opt/sourcemod
 cd /opt/sourcemod/addons/sourcemod/scripting
 ./spcomp64 -o /opt/sourcemod/addons/sourcemod/plugins/mapgen_telemetry.smx /build/mapgen_telemetry.sp
+# SourceMod never loads plugins/disabled; the worker copies the director up only when a round asks.
+mkdir -p /opt/sourcemod/addons/sourcemod/plugins/disabled
+./spcomp64 -o /opt/sourcemod/addons/sourcemod/plugins/disabled/mapgen_director.smx /build/mapgen_director.sp
+cp /build/mapgen_director.games.txt /opt/sourcemod/addons/sourcemod/gamedata/
 EOT
 
 FROM base AS install

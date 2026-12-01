@@ -6,6 +6,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from srctools.keyvalues import Keyvalues
 
 from mapgen.build import playtest as pt
 
@@ -57,16 +58,55 @@ def test_the_plugin_logs_every_documented_line() -> None:
         assert f"`{event} " in readme
 
 
-def test_the_plugin_compiles_with_spcomp(tmp_path: Path) -> None:
+@pytest.mark.parametrize("plugin", ["mapgen_telemetry", "mapgen_director"])
+def test_the_plugin_compiles_with_spcomp(tmp_path: Path, plugin: str) -> None:
     spcomp = shutil.which("spcomp64") or shutil.which("spcomp")
     if spcomp is None:
         pytest.skip("spcomp is not on PATH; the image build compiles the plugin")
-    output = tmp_path / "mapgen_telemetry.smx"
+    output = tmp_path / f"{plugin}.smx"
     result = subprocess.run(
-        [spcomp, "-o", str(output), str(SOURCEMOD / "mapgen_telemetry.sp")], check=False, capture_output=True, text=True
+        [spcomp, "-o", str(output), str(SOURCEMOD / f"{plugin}.sp")], check=False, capture_output=True, text=True
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert output.stat().st_size > 0
+
+
+def test_the_image_builds_the_director_disabled_with_its_gamedata() -> None:
+    text = DOCKERFILE.read_text()
+    assert "plugins/disabled/mapgen_director.smx /build/mapgen_director.sp" in text
+    assert "cp /build/mapgen_director.games.txt /opt/sourcemod/addons/sourcemod/gamedata/" in text
+    # The image builds from the repository root, whose .dockerignore sends only listed files.
+    allowed = (ROOT / ".dockerignore").read_text().splitlines()
+    for name in ("SHA256SUMS", "mapgen_telemetry.sp", "mapgen_director.sp", "mapgen_director.games.txt"):
+        assert f"!images/builder/sourcemod/{name}" in allowed
+
+
+def test_the_director_logs_every_documented_line() -> None:
+    source = (SOURCEMOD / "mapgen_director.sp").read_text()
+    for line in (
+        "mapgen_director lever=bot_team_flip",
+        "mapgen_director unsupported reason=%s",
+        "mapgen_director constructed action=%s team=%d i=%d uid=%d t=%.2f",
+        "mapgen_director gate answered=%d i=%d t=%.2f",
+    ):
+        assert line in source
+    readme = (SOURCEMOD / "README.md").read_text()
+    for event in ("lever", "unsupported", "constructed", "gate"):
+        assert f"`mapgen_director {event}" in readme
+
+
+def test_every_director_detour_is_in_its_gamedata_with_a_symbol_and_no_float_return() -> None:
+    games = Keyvalues.parse((SOURCEMOD / "mapgen_director.games.txt").read_text())
+    insurgency = games.find_key("Games").find_key("insurgency")
+    signatures = {kv.real_name: kv["linux"] for kv in insurgency.find_key("Signatures")}
+    functions = {kv.real_name: kv for kv in insurgency.find_key("Functions")}
+    source = (SOURCEMOD / "mapgen_director.sp").read_text()
+    detoured = set(re.findall(r'Detour\(conf, "([^"]+)"', source))
+    assert detoured
+    assert detoured == set(functions)
+    for function in functions.values():
+        assert signatures[function["signature"]].startswith("@_Z")
+        assert function["return"] in {"int", "void"}
 
 
 def test_install_copies_the_addons_into_the_clone(tmp_path: Path) -> None:
@@ -105,3 +145,41 @@ def test_install_creates_the_sourcemod_config_where_sourcemod_looks(tmp_path: Pa
     root = tmp_path / "server"
     assert pt.install_sourcemod(root, source)
     assert (root / "insurgency" / "cfg" / "sourcemod" / "sourcemod.cfg").is_file()
+
+
+def image_with_director(tmp_path: Path) -> Path:
+    source = tmp_path / "image"
+    plugins = source / "addons" / "sourcemod" / "plugins"
+    (plugins / "disabled").mkdir(parents=True)
+    (plugins / "mapgen_telemetry.smx").write_bytes(b"t")
+    (plugins / "disabled" / "mapgen_director.smx").write_bytes(b"d")
+    return source
+
+
+def test_install_loads_the_director_only_when_asked(tmp_path: Path) -> None:
+    source = image_with_director(tmp_path)
+    root = tmp_path / "server"
+    plugins = root / "insurgency" / "addons" / "sourcemod" / "plugins"
+    assert pt.install_sourcemod(root, source)
+    assert not (plugins / "mapgen_director.smx").exists()
+    assert (plugins / "mapgen_telemetry.smx").read_bytes() == b"t"
+    assert pt.install_sourcemod(root, source, director=True)
+    assert (plugins / "mapgen_director.smx").read_bytes() == b"d"
+    assert (plugins / "mapgen_telemetry.smx").read_bytes() == b"t"
+
+
+def test_a_later_round_without_the_director_unloads_it_from_the_clone(tmp_path: Path) -> None:
+    source = image_with_director(tmp_path)
+    root = tmp_path / "server"
+    assert pt.install_sourcemod(root, source, director=True)
+    assert pt.install_sourcemod(root, source, director=False)
+    assert not (root / "insurgency" / "addons" / "sourcemod" / "plugins" / "mapgen_director.smx").exists()
+
+
+def test_a_director_request_without_the_plugin_in_the_image_fails(tmp_path: Path) -> None:
+    source = tmp_path / "image"
+    (source / "addons").mkdir(parents=True)
+    with pytest.raises(FileNotFoundError):
+        pt.install_sourcemod(tmp_path / "server", source, director=True)
+    with pytest.raises(FileNotFoundError):
+        pt.install_sourcemod(tmp_path / "server", tmp_path / "none", director=True)

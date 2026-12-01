@@ -123,6 +123,7 @@ async def _play(activity: str, build: BuildInput, summary: BuildSummary) -> None
         tickrate=build.tickrate,
         objective_check=build.objective_check,
         mode=build.mode,
+        director=build.director,
     )
     played: PlaytestResult | None = None
     for _ in range(MAP_LOAD_TRIES):

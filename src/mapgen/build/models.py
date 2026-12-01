@@ -49,6 +49,8 @@ class BuildInput:
     tickrate: int | None = None  # 16-66; the round server's -tickrate, none when unset
     # Complete each stage's objective by console command before the rounds, and record whether spawns moved.
     objective_check: bool = False
+    # Load the mapgen_director plugin on the round server; off until it is calibrated.
+    director: bool = False
     mode: RoundMode = "checkpoint"
     schema_version: int = SCHEMA_VERSION
 
@@ -82,6 +84,7 @@ class PlaytestInput:
     objective_check: bool = False
     mode: RoundMode = "checkpoint"
     tickrate: int | None = None
+    director: bool = False
     schema_version: int = SCHEMA_VERSION
 
 
