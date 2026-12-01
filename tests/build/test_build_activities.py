@@ -49,6 +49,7 @@ RECIPE = [
     "mp_restartround 1",
 ]
 STAMP = "L 12/01/2026 - 10:00:00: "
+STAMP_EPOCH = datetime.datetime(2026, 12, 1, 10, 0, 0).timestamp()
 
 
 def joined(name: str, slot: int, team: str) -> str:
@@ -228,7 +229,12 @@ SERVER = """
                 logs = pathlib.Path("insurgency/logs")
                 logs.mkdir(parents=True, exist_ok=True)
                 (logs / "L1201000.log").write_text("".join(x + "\\n" for x in plan["log_file"]))
-            for line in plan["round"]:
+            for name, content in plan.get("more_log_files", {}).items():
+                logs = pathlib.Path("insurgency/logs")
+                logs.mkdir(parents=True, exist_ok=True)
+                (logs / name).write_text("".join(x + "\\n" for x in content))
+            later = plan.get("round_after_restart", [])
+            for line in later[restarts - 2] if restarts >= 2 and len(later) >= restarts - 1 else plan["round"]:
                 print(line, flush=True)
             if plan.get("condebug"):
                 pathlib.Path("insurgency/console.log").write_text("condebug copy\\n")
@@ -273,7 +279,14 @@ def server_setup(tmp_path: Path, plan: dict[str, Any]) -> tuple[BuildActivities,
             return 1000.0
         return 1000.0 + TICK_SECONDS * sum(ln == TICK_LINE for ln in lines)
 
-    return BuildActivities(paths(tmp_path, seconds_per_minute=1.0), clock=clock, round_timing=TIMING), folder
+    # The stand-in's log lines are stamped at STAMP_EPOCH, so the wall clock starts there.
+    def wall_clock() -> float:
+        return STAMP_EPOCH + clock() - 1000.0
+
+    acts = BuildActivities(
+        paths(tmp_path, seconds_per_minute=1.0), clock=clock, wall_clock=wall_clock, round_timing=TIMING
+    )
+    return acts, folder
 
 
 def request(rounds: int = 1) -> PlaytestInput:
@@ -427,7 +440,11 @@ def test_the_round_server_is_started_with_condebug() -> None:
 
 
 def test_each_further_round_restarts_without_resending_the_recipe(tmp_path: Path) -> None:
-    acts, folder = server_setup(tmp_path, {"round": [*bot_lines(6, 6), KILL]})
+    # The second round's kill is stamped after the first round ended, inside the second round's time span.
+    later_kill = KILL.replace("10:00:00", "10:00:02")
+    acts, folder = server_setup(
+        tmp_path, {"round": [*bot_lines(6, 6), KILL], "round_after_restart": [[later_kill]], "restarts_needed": 1}
+    )
     result = play(acts, folder, request(rounds=2))
     sent = (tmp_path / "server" / "stdin.txt").read_text().splitlines()
     assert sent == [*RECIPE, "mp_restartround 1", "log off", "quit"]
@@ -837,3 +854,59 @@ LOADED = [
 )
 def test_the_console_shows_the_map_loaded_only_after_its_new_game_line(lines: list[str], loaded: bool) -> None:
     assert pt.map_loaded("\n".join(lines), MAP) is loaded
+
+
+def test_every_game_log_file_the_server_wrote_is_read(tmp_path: Path) -> None:
+    second = [KILL.replace("weapon_m4a1", "w2"), STUCK]
+    acts, folder = server_setup(
+        tmp_path,
+        {"round": ["console noise"], "log_file": [*bot_lines(6, 6), KILL], "more_log_files": {"L1201001.log": second}},
+    )
+    result = play(acts, folder, request())
+    assert result.status == "ok"
+    assert (result.rounds[0].kills, result.rounds[0].stuck_events) == (2, 1)
+    saved = (folder / pt.ROUND_LOGS).read_text().splitlines()
+    assert KILL in saved
+    assert second[0] in saved
+
+
+def at(time_of_day: str, text: str) -> str:
+    return f"L 12/01/2026 - {time_of_day}: {text}"
+
+
+def epoch(time_of_day: str) -> float:
+    h, m, s = (int(x) for x in time_of_day.split(":"))
+    return datetime.datetime(2026, 12, 1, h, m, s).timestamp()
+
+
+def killed(time_of_day: str, tag: str) -> str:
+    return at(
+        time_of_day,
+        f'"BOT A<2><BOT><#Team_Security>" killed "BOT B<9><BOT><#Team_Insurgent>" with "{tag}" at (1.0, 2.0, 3.0)',
+    )
+
+
+def stuck(time_of_day: str) -> str:
+    return at(time_of_day, '"BOT C<3><BOT><#Team_Security>" stuck (position "1.0 2.0 3.0") (duration "4.5")')
+
+
+def test_kills_and_stuck_events_go_to_the_round_whose_time_span_holds_them() -> None:
+    win = at("01:43:59", 'Team "#Team_Insurgent" triggered "Round_Win"')
+    lines = [
+        killed("01:20:00", "a"),
+        killed("01:20:05", "b"),
+        stuck("01:30:00"),
+        win,
+        killed("01:44:00", "warm-up"),  # between the rounds
+        killed("01:50:00", "c"),
+        stuck("01:50:01"),
+        stuck("01:55:00"),
+        killed("02:30:00", "after-the-end"),
+    ]
+    windows = [(epoch("01:15:00"), epoch("01:43:59")), (epoch("01:45:00"), epoch("02:00:00"))]
+    first, second = pt.split_rounds(lines, windows)
+    one, two = pt.round_result(first, lines, 28.0, "round_win"), pt.round_result(second, lines, 15.0, "time")
+    assert (one.kills, one.stuck_events) == (2, 1)
+    assert (two.kills, two.stuck_events) == (1, 2)
+    # Every counted line is in exactly one round; the two lines outside both spans are in none.
+    assert len(first) + len(second) == len(lines) - 2

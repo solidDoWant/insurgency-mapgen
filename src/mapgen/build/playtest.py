@@ -10,7 +10,8 @@ written there one line at a time.
 from __future__ import annotations
 
 import collections
-import itertools
+import datetime
+import math
 import re
 import shutil
 from collections.abc import Iterable, Sequence
@@ -54,6 +55,7 @@ _JOINED = re.compile(r'^L [^"]*"(?P<name>[^"<]*)<\d+><BOT><[^>]*>" joined team "
 _ENTERED = re.compile(r'^L [^"]*"[^"]*<\d+><BOT><[^>]*>" entered the game')
 _NEW_GAME = re.compile(r"Host_NewGame on map (?P<name>\S+)$")
 _LOADED_MARKERS = ("Gamerules: entering state", "CCrashHandler - Attached and ready")
+_LOG_STAMP = re.compile(r"^L (\d\d)/(\d\d)/(\d{4}) - (\d\d):(\d\d):(\d\d): ")
 _PATCH = re.compile(r"^\s*PatchVersion\s*=\s*(\S+)\s*$", re.MULTILINE)
 
 
@@ -326,17 +328,35 @@ def merge_log_lines(file_lines: Sequence[str], console_lines: Sequence[str]) -> 
     return [*file_lines, *extra]
 
 
-def split_rounds(lines: Sequence[str], rounds: int) -> list[list[str]]:
-    """Split a whole log into ``rounds`` parts at its ``Round_Start`` lines.
+def log_epoch(line: str) -> float | None:
+    """The time stamp of a game-log line as epoch seconds in the server's local time, or ``None``."""
+    match = _LOG_STAMP.match(line)
+    if match is None:
+        return None
+    mo, da, yr, h, mi, s = (int(g) for g in match.groups())
+    try:
+        return datetime.datetime(yr, mo, da, h, mi, s).timestamp()
+    except ValueError:
+        return None
 
-    Without enough markers the first part takes every line: the counts of kills stay
-    right in total, and only their split between rounds is lost.
+
+def split_rounds(lines: Sequence[str], windows: Sequence[tuple[float, float]]) -> list[list[str]]:
+    """Give each log line to the round whose ``(start, end)`` wall-clock window holds its time stamp.
+
+    The log's stamps have whole seconds, so a window runs from its start second to its end second.
+    A line outside every window, or without a stamp, is in no round; a line goes to the first
+    window that holds it.
     """
-    starts = [i for i, ln in enumerate(lines) if '"Round_Start"' in ln]
-    if rounds > 1 and len(starts) >= rounds:
-        cuts = [0, *starts[-rounds + 1 :], len(lines)]
-        return [list(lines[a:b]) for a, b in itertools.pairwise(cuts)]
-    return [list(lines), *([] for _ in range(rounds - 1))]
+    parts: list[list[str]] = [[] for _ in windows]
+    for line in lines:
+        when = log_epoch(line)
+        if when is None:
+            continue
+        for part, (start, end) in zip(parts, windows, strict=True):
+            if math.floor(start) <= when <= math.floor(end):
+                part.append(line)
+                break
+    return parts
 
 
 def timescale_commands(timescale: int) -> list[str]:
