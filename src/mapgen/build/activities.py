@@ -570,6 +570,14 @@ class BuildActivities:
                     " console tail:\n" + "\n".join(con.tail)
                 )
                 return
+            if not await self._await_round_running(con):
+                result.status = "bot_round_failed"
+                result.errors.append(
+                    f"round never started: {pt.RUNNING_LINE} did not show within"
+                    f" {self.round_timing.no_bots_seconds:g} s of the bots joining; console tail:\n"
+                    + "\n".join(con.tail)
+                )
+                return
             if request.objective_check:
                 result.objective_check = await self._objective_check(con, request, since)
             if scale != 1:
@@ -603,6 +611,17 @@ class BuildActivities:
         await con.send(["log off", "quit"])
         with contextlib.suppress(TimeoutError):
             await asyncio.wait_for(server.wait(), STOP_SECONDS)
+
+    async def _await_round_running(self, con: _RoundConsole) -> bool:
+        """Read the console until the round reaches ``RUNNING_LINE``; ``False`` after the round-start timeout."""
+        timing = self.round_timing
+        until = self.clock() + timing.no_bots_seconds
+        while not con.running:
+            now = self.clock()
+            if now >= until:
+                return False
+            await con.next_line(max(0.01, min(timing.poll_seconds, until - now)))
+        return True
 
     async def _objective_check(self, con: _RoundConsole, request: PlaytestInput, since: float) -> ObjectiveCheck:
         """Complete each stage's objective in order and record whether the spawns moved; stops at the first failure.
