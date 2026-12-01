@@ -39,7 +39,8 @@ _MAP_NAME = re.compile(r"mg_[a-z0-9_]+_coop")
 STOCK_MAP_NAME = re.compile(r"(?!mg_)[a-z0-9_]{1,64}")
 _JOINED = re.compile(r'^L [^"]*"(?P<name>[^"<]*)<\d+><BOT><[^>]*>" joined team "#Team_(?P<team>\w+)"')
 _ENTERED = re.compile(r'^L [^"]*"[^"]*<\d+><BOT><[^>]*>" entered the game')
-_STATUS_MAP = re.compile(r"^map\s*:\s*(?P<name>\S+)", re.MULTILINE)
+_NEW_GAME = re.compile(r"Host_NewGame on map (?P<name>\S+)$")
+_LOADED_MARKERS = ("Gamerules: entering state", "CCrashHandler - Attached and ready")
 _PATCH = re.compile(r"^\s*PatchVersion\s*=\s*(\S+)\s*$", re.MULTILINE)
 
 
@@ -172,6 +173,14 @@ def console_log(server_root: Path) -> Path:
     return server_root / GAME / "console.log"
 
 
+def console_text(path: Path) -> str:
+    """The whole console log, or an empty string when it is missing."""
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
 def console_tail(path: Path, lines: int = CONSOLE_TAIL_LINES) -> list[str]:
     """The last lines of a console log, or none when it is missing."""
     try:
@@ -181,10 +190,22 @@ def console_tail(path: Path, lines: int = CONSOLE_TAIL_LINES) -> list[str]:
     return text.splitlines()[-lines:]
 
 
-def loaded_map(status: str) -> str | None:
-    """The map name on the ``map`` line of an RCON ``status`` answer, or ``None`` before a map loads."""
-    m = _STATUS_MAP.search(status)
-    return None if m is None else m["name"]
+def map_loaded(console: str, map_name: str) -> bool:
+    """Whether the server's console shows ``map_name`` loaded.
+
+    ``Host_NewGame on map <name>`` for our map, then later a ``Gamerules: entering state``
+    or ``CCrashHandler - Attached and ready`` line. RCON ``status`` does not name the map on
+    this server. Other lines (``Failed finding CP area``, ``PrecacheScriptSound`` failures,
+    unknown ``joy_`` commands) are normal and ignored.
+    """
+    started = False
+    for line in console.splitlines():
+        m = _NEW_GAME.match(line.strip())
+        if m is not None:
+            started = m["name"] == map_name
+        elif started and any(marker in line for marker in _LOADED_MARKERS):
+            return True
+    return False
 
 
 def find_generated_nav(server_root: Path, map_name: str, since: float) -> Path | None:

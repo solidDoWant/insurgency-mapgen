@@ -266,7 +266,7 @@ class BuildActivities:
         return await self.rcon_call(command, host="127.0.0.1", port=pt.PORT, passwd=password, timeout=10)
 
     async def _wait_for_map(self, server: asyncio.subprocess.Process, map_name: str, password: str) -> list[str]:
-        """Poll ``status`` until the map is loaded: no errors, or the errors with the console's last lines.
+        """Poll until the console shows the map loaded: no errors, or the errors with the console's last lines.
 
         A server that never answers RCON, or exits before it does, failed to start: that is
         infrastructure. A server that answers but does not load our map is a map result.
@@ -282,12 +282,12 @@ class BuildActivities:
                     raise infrastructure("\n".join([problem, *pt.console_tail(console)]))
                 break
             try:
-                status = await self._rcon("status", password)
+                await self._rcon("status", password)
             except (OSError, TimeoutError) as exc:
                 problem = f"the x64 server's RCON did not answer: {exc}"
             else:
                 answered = True
-                if pt.loaded_map(status) == map_name:
+                if pt.map_loaded(pt.console_text(console), map_name):
                     return []
                 problem = f"the x64 server did not load {map_name} in {MAP_LOAD_SECONDS / 60:g} minutes"
             if self.clock() >= deadline:

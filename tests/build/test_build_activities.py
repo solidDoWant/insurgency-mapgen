@@ -403,7 +403,7 @@ class FakeClock:
 
 
 class FakeRcon:
-    """Answers ``status`` without a map line until ``loads_after`` polls; writes the nav on ``nav_generate``."""
+    """Answers ``status`` without a map line; logs the map as loaded after ``loads_after`` polls."""
 
     def __init__(self, server_root: Path, loads_after: int | None) -> None:
         self.server_root = server_root
@@ -419,8 +419,10 @@ class FakeRcon:
         self.sent.append(command)
         if command == "status":
             polls = self.sent.count("status")
-            if self.loads_after is not None and polls > self.loads_after:
-                return f"hostname: test\nversion : 2.4.2.4\nmap     : {MAP} at: 0 x, 0 y, 0 z\nplayers : 0\n"
+            if self.loads_after is not None and polls == self.loads_after + 1:
+                with pt.console_log(self.server_root).open("a") as log:
+                    log.write(f"Host_NewGame on map {MAP}\nFailed finding CP area for 0!\n")
+                    log.write("Gamerules: entering state 'GR_STATE_PREGAME'\n")
             return "hostname: test\nversion : 2.4.2.4\nplayers : 0 humans (hibernating)\n"
         if command == "nav_generate":
             (pt.maps_dir(self.server_root) / f"{MAP}.nav").write_bytes(b"\xce\xfa\xed\xfe")
@@ -457,7 +459,7 @@ def test_nav_generate_is_sent_only_once_the_map_is_loaded(tmp_path: Path) -> Non
     assert nav == pt.maps_dir(tmp_path / "server") / f"{MAP}.nav"
     assert result.status == "ok"
     assert fake.sent == ["status"] * 4 + list(pt.NAV_COMMANDS)
-    assert (folder / "server-x64.log").read_text().splitlines()[-1] == "console line 79"
+    assert "console line 79" in (folder / "server-x64.log").read_text().splitlines()
     assert result.files == ["server-x64.log"]
 
 
@@ -605,3 +607,34 @@ def test_baseline_refuses_a_name_that_is_not_a_stock_map(tmp_path: Path, name: s
         run(acts.baseline, stock_request(name))
     assert caught.value.non_retryable
     assert not (tmp_path / "server" / "stdin.txt").exists()
+
+
+LOADED = [
+    "Host_NewGame on map mg_first_coop",
+    "Failed finding CP area for 0!",
+    "Gamerules: entering state 'GR_STATE_PREGAME'",
+]
+
+
+@pytest.mark.parametrize(
+    ("lines", "loaded"),
+    [
+        (LOADED, True),
+        (["Host_NewGame on map mg_first_coop", "CCrashHandler - Attached and ready. (in-process)"], True),
+        (["Host_NewGame on map mg_other_coop", "Gamerules: entering state 'GR_STATE_PREGAME'"], False),
+        (["Host_NewGame on map mg_first_coop2", "Gamerules: entering state 'GR_STATE_PREGAME'"], False),
+        (["Host_NewGame on map mg_first_coop", "Failed finding CP area for 0!"], False),
+        (["Gamerules: entering state 'GR_STATE_PREGAME'", "Host_NewGame on map mg_first_coop"], False),
+        (
+            [
+                "Host_NewGame on map mg_first_coop",
+                "Host_NewGame on map mg_other_coop",
+                "CCrashHandler - Attached and ready",
+            ],
+            False,
+        ),
+        (["PrecacheScriptSound 'x' failed", 'Unknown command "joy_advanced"', "Failed finding CP area for 1!"], False),
+    ],
+)
+def test_the_console_shows_the_map_loaded_only_after_its_new_game_line(lines: list[str], loaded: bool) -> None:
+    assert pt.map_loaded("\n".join(lines), MAP) is loaded
