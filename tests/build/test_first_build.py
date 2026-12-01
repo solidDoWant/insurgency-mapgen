@@ -54,7 +54,10 @@ def test_validate_passes_on_the_built_first_map(built: Built, capsys: pytest.Cap
 
 
 def test_generated_nav_connects_every_stage_spawn_to_its_objective(built: Built, tmp_path: Path) -> None:
-    target = write(registered()["routes"], built.folder, built.name, tmp_path, nav=built.folder / f"{built.name}.nav")
+    # The analyzers look for <corpus>/<map>/<map>.bsp and its script.
+    corpus = tmp_path / "corpus"
+    shutil.copytree(built.folder, corpus / built.name)
+    target = write(registered()["routes"], corpus, built.name, tmp_path / "out")
     stages = json.loads(target.read_bytes())["results"]["stages"]
     assert stages
     for stage in stages:
