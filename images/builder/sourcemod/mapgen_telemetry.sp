@@ -8,6 +8,7 @@
 #pragma newdecls required
 
 #include <sourcemod>
+#include <sdktools>
 
 #define SAMPLE_SECONDS 5.0
 
