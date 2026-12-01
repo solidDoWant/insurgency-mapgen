@@ -45,7 +45,7 @@ Each automated scenario lists its tests on its `Tests:` line, as pytest node IDs
 12. From a real round's log (fixture), the summary reports `stages_reached` and capture times per stage, and `telemetry.jsonl` holds bot positions every 5 seconds.
     Tests: `tests/build/test_telemetry.py::test_stages_reached_counts_the_objectives_completed_in_the_round` `tests/build/test_telemetry.py::test_stages_reached_adds_up_across_the_game_rounds_inside_a_round` `tests/build/test_telemetry.py::test_the_telemetry_file_has_rounded_whole_units_sorted_keys_and_lines_by_time_then_uid`
 13. The bot-log ingest reads `telemetry.jsonl`, and plan views draw kills, deaths, stuck points and movement heat from it.
-    Tests:
+    Tests: `tests/report/test_telemetry_heat.py::test_telemetry_lines_give_positions_and_bad_lines_are_counted` `tests/report/test_telemetry_heat.py::test_heat_uses_64_unit_cells_and_is_normalized_to_the_busiest` `tests/report/test_telemetry_heat.py::test_heat_agrees_with_numpy_histogram2d_on_the_same_grid` `tests/report/test_telemetry_heat.py::test_log_with_telemetry_holds_heat_and_is_byte_identical` `tests/report/test_telemetry_heat.py::test_heat_changes_pixels_only_under_its_cell_and_scales_with_value` `tests/report/test_telemetry_heat.py::test_heat_plan_is_byte_identical_across_runs`
 
 **Real runs (VM)**
 

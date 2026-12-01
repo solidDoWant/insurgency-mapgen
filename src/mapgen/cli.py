@@ -55,7 +55,7 @@ from mapgen.report.built import (
     read_targets,
 )
 from mapgen.report.html import INDEX_FILE, REPORT_FILE, render_index, render_report
-from mapgen.report.plan import PlanError, read_events, render_plan, write_plans
+from mapgen.report.plan import PlanError, read_events, read_heat, render_plan, write_plans
 from mapgen.spec import findings_document, lint_file, lint_text, parse_spec, render_findings
 from mapgen.spec.lint import load_yaml
 
@@ -451,10 +451,11 @@ def _plan(arguments: argparse.Namespace, registry: Registry) -> int:
         document = run_analyzer(registry["objectives"], corpus, arguments.map, nav=arguments.nav, registry=registry)
         nav_path = arguments.nav if arguments.nav is not None else corpus / arguments.map / f"{arguments.map}.nav"
         events = read_events(arguments.events) if arguments.events is not None else []
+        heat = read_heat(arguments.events) if arguments.events is not None else []
         results = document["results"]
         assert isinstance(results, dict)
         paths = write_plans(
-            load_nav(nav_path), results, arguments.out / arguments.map, title=arguments.map, events=events
+            load_nav(nav_path), results, arguments.out / arguments.map, title=arguments.map, events=events, heat=heat
         )
     except (AnalyzeError, PlanError, *INPUT_ERRORS, OSError) as error:
         print(f"mapgen: {error}", file=sys.stderr)
@@ -485,7 +486,7 @@ def _botlog(arguments: argparse.Namespace, registry: Registry) -> int:
             for entry in results["stages"]
             if entry["objective"] is not None
         }
-        events = read_log(arguments.log, objectives)
+        events = read_log(arguments.log, objectives, arguments.telemetry)
         events["map"] = arguments.map
         arguments.out.parent.mkdir(parents=True, exist_ok=True)
         arguments.out.write_bytes(dumps(events))
@@ -624,6 +625,13 @@ def _add_botlog_parser(commands: "argparse._SubParsersAction[argparse.ArgumentPa
         "--corpus", type=Path, help=f"the corpus directory (default: ${CORPUS_ENV}, else {DEFAULT_CORPUS})"
     )
     botlog.add_argument("--nav", type=Path, help="a nav file to read instead of the corpus map's nav")
+    botlog.add_argument(
+        "--telemetry",
+        type=Path,
+        nargs="+",
+        default=[],
+        help="telemetry-<round>.jsonl files: adds movement heat (64-unit cells) for `mapgen plan --events`",
+    )
     botlog.set_defaults(handler=lambda arguments: _botlog(arguments, analyzers))
 
 
@@ -942,7 +950,8 @@ def build_parser(registry: Registry | None = None) -> argparse.ArgumentParser:
         help="draw the plan view of a corpus map",
         description=(
             "Write one top-down PNG per checkpoint stage to <out>/<map>/stage-<n>.png: nav areas shaded by "
-            "height, the stage's objective and spawn zones, and bot-log points when --events is given. "
+            "height, the stage's objective and spawn zones, and bot-log points and movement heat when "
+            "--events is given. "
             "Exits 2 and lists the known maps when the map is not in the corpus."
         ),
     )
