@@ -3,6 +3,8 @@
 Rates are pooled over all of a build's rounds: total stuck events divided by the sum of
 ``bots x minutes`` of every round. A round that ended early counts its actual minutes. A
 summary with fewer than three rounds is refused, because single rounds swing a lot.
+
+A build also fails when its rounds logged no kills at all: the bots did not fight.
 """
 
 from __future__ import annotations
@@ -94,4 +96,4 @@ def check(summary: Mapping[str, Any], baselines: Sequence[Mapping[str, Any]]) ->
     limit = limit_for(median)
     rate = pooled_rate(build)
     kills = sum(int(r["kills"]) for r in summary["rounds"])
-    return GateResult(rate=rate, baseline_median=median, limit=limit, passed=rate <= limit, kills=kills)
+    return GateResult(rate=rate, baseline_median=median, limit=limit, passed=rate <= limit and kills > 0, kills=kills)
