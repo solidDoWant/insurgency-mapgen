@@ -1,0 +1,286 @@
+"""The generate loop with a scripted or recorded LLM and recorded builds: no LLM, no cluster."""
+
+import json
+from collections.abc import Sequence
+from dataclasses import asdict
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from mapgen.build.models import BuildSummary
+from mapgen.cli import main
+from mapgen.generate.brief import Brief, dump_brief, parse_brief
+from mapgen.generate.llm import LLMError, LLMResponse, RecordedLLM
+from mapgen.generate.loop import (
+    BuildOutcome,
+    GenerateError,
+    RecordedBuilds,
+    RunResult,
+    Transcript,
+    check_map_name,
+    generate,
+)
+from mapgen.generate.plan import AnswerError, fenced_yaml, parse_plan
+
+FIRST = Path(__file__).resolve().parents[2] / "specs" / "examples" / "first.yaml"
+BRIEF = "brief: {version: 1}\nname: first\nseed: 7\nstages: 3\nobjectives: [capture, cache, capture]\nsize: medium\n"
+PLAN = """layout-plan: {version: 1}
+stages:
+  - {id: stage_plaza, objective: capture, area: plaza}
+  - {id: stage_bunker, objective: cache, area: bunker}
+  - {id: stage_rear, objective: capture, area: rear_yard}
+areas:
+  - {id: start, kind: yard, role: where the attackers start}
+  - {id: plaza, kind: yard, role: the first objective}
+  - {id: bunker, kind: room, role: the cache}
+  - {id: rear_yard, kind: yard, role: the last objective}
+routes:
+  - {stage: stage_plaza, areas: [start, plaza]}
+  - {stage: stage_bunker, areas: [plaza, bunker]}
+  - {stage: stage_rear, areas: [bunker, rear_yard]}
+pace:
+  - {stage: stage_plaza, fight: open, distance: short}
+  - {stage: stage_bunker, fight: tight, distance: medium}
+  - {stage: stage_rear, fight: open, distance: long}
+"""
+
+
+def fenced(text: str) -> str:
+    return f"Here it is.\n\n```yaml\n{text}```\n"
+
+
+DIRECTOR = fenced(PLAN)
+BUILDER = fenced(FIRST.read_text(encoding="utf-8"))
+
+
+def brief() -> Brief:
+    return parse_brief(BRIEF)
+
+
+def summary(failure: str | None = None) -> dict[str, object]:
+    state = "succeeded" if failure is None else "failed"
+    errors = [] if failure is None else ["Error: brush 4 is not convex"]
+    return asdict(
+        BuildSummary(build_id="build-1", map_name="mg_first_coop", state=state, failure=failure, errors=errors)  # type: ignore[arg-type]
+    )
+
+
+PASS = BuildOutcome(summary(), {"schema_version": 1, "findings": []})
+COMPILE_ERROR = BuildOutcome(summary("compile_error"), None, ("plaza",))
+
+
+class ScriptedLLM:
+    """Answers each call with the next scripted text; an exception in the script is raised instead."""
+
+    def __init__(self, answers: Sequence[str | Exception], tokens: int | None = 10) -> None:
+        self.answers = list(answers)
+        self.prompts: list[str] = []
+        self.tokens = tokens
+
+    def complete(self, prompt: str) -> LLMResponse:
+        self.prompts.append(prompt)
+        answer = self.answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return LLMResponse(answer, "claude-sonnet-5-5", self.tokens, self.tokens)
+
+
+def clock() -> float:
+    return 100.0
+
+
+def run(
+    tmp_path: Path, answers: Sequence[str | Exception], builds: Sequence[BuildOutcome], **options: Any
+) -> tuple[RunResult, ScriptedLLM]:
+    llm = ScriptedLLM(answers)
+    result = generate(brief(), llm, RecordedBuilds(builds), tmp_path, clock=clock, **options)
+    return result, llm
+
+
+def test_a_run_writes_the_brief_prompts_responses_specs_summaries_findings_and_run_json(tmp_path: Path) -> None:
+    result, _ = run(tmp_path, [DIRECTOR, BUILDER], [PASS])
+    folder = tmp_path / "first"
+    assert result.folder == folder
+    assert sorted(p.name for p in folder.iterdir() if p.is_file()) == [
+        "01-director.prompt.md",
+        "01-director.response.md",
+        "02-builder.prompt.md",
+        "02-builder.response.md",
+        "brief.yaml",
+        "plan.yaml",
+        "r01.changes.json",
+        "r01.findings.json",
+        "r01.spec.yaml",
+        "r01.summary.json",
+        "r01.validation.json",
+        "run.json",
+        "transcript.json",
+    ]
+    assert (folder / "brief.yaml").read_text() == dump_brief(brief())
+    assert (folder / "01-director.response.md").read_text() == DIRECTOR
+    assert "mg_first_coop" in (folder / "r01.spec.yaml").read_text()
+    assert json.loads((folder / "r01.summary.json").read_text())["state"] == "succeeded"
+    document = json.loads((folder / "run.json").read_text())
+    assert set(document) >= {
+        "schema",
+        "model",
+        "claude_version",
+        "prompt_versions",
+        "seed",
+        "brief_sha256",
+        "revisions",
+        "replans",
+        "outcome",
+        "wall_seconds",
+        "tokens",
+    }
+    assert document["schema"] == {"name": "generate-run", "version": 1}
+    assert (document["outcome"], document["revisions"], document["seed"]) == ("passed", 1, 7)
+    assert document["model"] == "claude-sonnet-5-5"
+
+
+def test_a_clean_revision_stops_the_loop_with_passed(tmp_path: Path) -> None:
+    result, llm = run(tmp_path, [DIRECTOR, BUILDER, BUILDER], [COMPILE_ERROR, PASS])
+    assert (result.outcome, result.revisions) == ("passed", 2)
+    assert llm.answers == []
+    findings = json.loads((result.folder / "r01.findings.json").read_text())
+    assert findings["blocking_count"] == 1
+    assert findings["findings"][0]["kind"] == "compile_error"
+    assert json.loads((result.folder / "r02.findings.json").read_text())["blocking_count"] == 0
+
+
+@pytest.mark.parametrize("limit", [1, 2, 3])
+def test_the_loop_fails_after_max_revisions_builder_outputs(tmp_path: Path, limit: int) -> None:
+    answers = [DIRECTOR] + [BUILDER] * (limit + 1)
+    result, llm = run(tmp_path, answers, [COMPILE_ERROR] * (limit + 1), max_revisions=limit)
+    assert (result.outcome, result.revisions) == ("failed", limit)
+    assert len(llm.prompts) == 1 + limit
+    assert sorted(p.name for p in result.folder.glob("r*.findings.json"))[-1] == f"r{limit:02d}.findings.json"
+
+
+def test_the_default_is_three_revisions(tmp_path: Path) -> None:
+    result, _ = run(tmp_path, [DIRECTOR] + [BUILDER] * 4, [COMPILE_ERROR] * 4)
+    assert (result.outcome, result.revisions) == ("failed", 3)
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "no yaml block at all",
+        BUILDER + "\n```yaml\nmapspec: 1\n```\n",
+        fenced("mapspec: 1\nmap: {name: first}\n"),
+        "```json\n{}\n```\n",
+    ],
+    ids=["none", "two", "schema", "not yaml"],
+)
+def test_an_answer_without_one_valid_yaml_spec_is_a_blocking_unparseable_revision(tmp_path: Path, answer: str) -> None:
+    result, _ = run(tmp_path, [DIRECTOR, answer, BUILDER], [PASS])
+    assert (result.outcome, result.revisions) == ("passed", 2)
+    findings = json.loads((result.folder / "r01.findings.json").read_text())
+    assert [(f["kind"], f["severity"]) for f in findings["findings"]] == [("spec_unparseable", "blocking")]
+    assert not (result.folder / "r01.spec.yaml").exists()
+
+
+def test_findings_on_a_revision_reach_the_next_builder_prompt(tmp_path: Path) -> None:
+    _, llm = run(tmp_path, [DIRECTOR, BUILDER, BUILDER], [COMPILE_ERROR, PASS])
+    assert "`compile_error` [plaza]" in llm.prompts[2]
+
+
+@pytest.mark.parametrize(
+    ("answers", "builds", "revisions"),
+    [
+        ([LLMError("usage limit reached")], [], 0),
+        ([DIRECTOR, LLMError("transport")], [], 0),
+        ([DIRECTOR, BUILDER, LLMError("transport")], [COMPILE_ERROR], 1),
+        ([DIRECTOR, BUILDER], [BuildOutcome(summary("infrastructure"))], 0),
+        ([DIRECTOR, BUILDER], [BuildOutcome(summary("unknown_map"))], 0),
+        ([DIRECTOR, BUILDER], [], 0),
+    ],
+    ids=["director", "builder", "second builder", "infrastructure", "gate error", "build service"],
+)
+def test_llm_build_service_and_gate_errors_end_with_error_and_use_no_revision(
+    tmp_path: Path, answers: list[str | Exception], builds: list[BuildOutcome], revisions: int
+) -> None:
+    result, _ = run(tmp_path, answers, builds)
+    assert (result.outcome, result.revisions) == ("error", revisions)
+    assert json.loads((result.folder / "run.json").read_text())["outcome"] == "error"
+
+
+def test_an_existing_folder_is_an_error_unless_forced(tmp_path: Path) -> None:
+    (tmp_path / "first").mkdir()
+    (tmp_path / "first" / "stale.txt").write_text("old")
+    with pytest.raises(GenerateError, match="--force"):
+        run(tmp_path, [DIRECTOR, BUILDER], [PASS])
+    result, _ = run(tmp_path, [DIRECTOR, BUILDER], [PASS], force=True)
+    assert result.outcome == "passed"
+    assert not (tmp_path / "first" / "stale.txt").exists()
+
+
+@pytest.mark.parametrize("name", ["../escape", "a/b", "Upper", "", "with space", "dot.ted"])
+def test_a_map_name_outside_a_to_z_digits_and_underscore_is_refused(name: str) -> None:
+    with pytest.raises(GenerateError):
+        check_map_name(name)
+
+
+def test_wall_time_and_tokens_are_reported(tmp_path: Path) -> None:
+    times = iter([10.0, 52.5])
+    result = generate(
+        brief(), ScriptedLLM([DIRECTOR, BUILDER], tokens=7), RecordedBuilds([PASS]), tmp_path, clock=lambda: next(times)
+    )
+    assert result.run["wall_seconds"] == 42.5
+    assert result.run["tokens"] == {"input_tokens": 14, "output_tokens": 14}
+
+
+def test_tokens_are_null_when_claude_reports_none(tmp_path: Path) -> None:
+    result = generate(brief(), ScriptedLLM([DIRECTOR, BUILDER], tokens=None), RecordedBuilds([PASS]), tmp_path)
+    assert result.run["tokens"] == {"input_tokens": None, "output_tokens": None}
+
+
+def test_replaying_a_transcript_gives_byte_identical_records(tmp_path: Path) -> None:
+    first, _ = run(tmp_path / "a", [DIRECTOR, BUILDER, BUILDER], [COMPILE_ERROR, PASS])
+    transcript = Transcript.from_json(json.loads((first.folder / "transcript.json").read_text()))
+    again = generate(
+        brief(), RecordedLLM(transcript.calls), RecordedBuilds(transcript.builds), tmp_path / "b", clock=clock
+    )
+    names = sorted(p.name for p in first.folder.iterdir() if p.is_file())
+    assert names == sorted(p.name for p in again.folder.iterdir() if p.is_file())
+    for name in names:
+        assert (first.folder / name).read_bytes() == (again.folder / name).read_bytes(), name
+
+
+def test_generate_command_replays_a_transcript(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    first, _ = run(tmp_path / "recorded", [DIRECTOR, BUILDER], [PASS])
+    brief_path = tmp_path / "brief.yaml"
+    brief_path.write_text(BRIEF)
+    out = tmp_path / "generate"
+    status = main(["generate", str(brief_path), "--out", str(out), "--replay", str(first.folder / "transcript.json")])
+    assert status == 0
+    assert json.loads((out / "first" / "run.json").read_text())["outcome"] == "passed"
+    assert (
+        main(["generate", str(brief_path), "--out", str(out), "--replay", str(first.folder / "transcript.json")]) == 1
+    )
+    assert "--force" in capsys.readouterr().err
+
+
+def test_the_layout_plan_needs_its_schema_and_safe_ids() -> None:
+    assert [s.id for s in parse_plan(PLAN).stages] == ["stage_plaza", "stage_bunker", "stage_rear"]
+    with pytest.raises(AnswerError):
+        parse_plan(PLAN.replace("id: plaza,", "id: Plaza!,"))
+    with pytest.raises(AnswerError):
+        parse_plan(PLAN.replace("layout-plan: {version: 1}", "layout-plan: {version: 2}"))
+    with pytest.raises(AnswerError):
+        fenced_yaml("```yaml\na: 1\n```\n```yaml\nb: 2\n```\n")
+
+
+def test_an_unparseable_director_plan_ends_with_error(tmp_path: Path) -> None:
+    result, _ = run(tmp_path, [fenced("layout-plan: {version: 1}\n")], [])
+    assert (result.outcome, result.revisions) == ("error", 0)
+
+
+def test_a_brief_with_an_unsafe_name_never_becomes_a_path(tmp_path: Path) -> None:
+    unsafe = Brief.model_construct(**{**brief().__dict__, "name": "../x"})
+    with pytest.raises(GenerateError):
+        generate(unsafe, ScriptedLLM([]), RecordedBuilds([]), tmp_path / "out")
+    assert not (tmp_path / "x").exists()
+    assert not (tmp_path / "out").exists()

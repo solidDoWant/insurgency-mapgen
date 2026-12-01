@@ -26,7 +26,18 @@ from mapgen.corpus import CORPUS_ENV, DEFAULT_CORPUS, default_corpus_dir
 from mapgen.corpus.importer import CorpusImportError, import_corpus
 from mapgen.corpus.manifest import ManifestError, read_manifest, verify
 from mapgen.corpus.run import format_timings, run_corpus
-from mapgen.generate.brief import BriefError, dump_brief, new_brief
+from mapgen.generate.brief import BriefError, dump_brief, load_brief, new_brief
+from mapgen.generate.llm import LLM as LanguageModel
+from mapgen.generate.llm import ClaudeCodeLLM, LLMError, RecordedLLM
+from mapgen.generate.loop import (
+    DEFAULT_MAX_REVISIONS,
+    BuildRunner,
+    GenerateError,
+    RecordedBuilds,
+    RemoteRunner,
+    Transcript,
+    generate,
+)
 from mapgen.geometry.displacement import DisplacementError
 from mapgen.geometry.phy import PhyError
 from mapgen.model.botlog import BotLogError, read_log
@@ -68,6 +79,7 @@ DEFAULT_METRICS_OUT = Path("build/corpus/metrics.json")
 DEFAULT_REPORT_OUT = Path("build/report")
 DEFAULT_RUN_OUT = Path("build/corpus-run")
 DEFAULT_BASELINES = Path("tests/corpus/expected.json")
+DEFAULT_GENERATE_OUT = Path("generate")
 
 
 def _spec_lint(arguments: argparse.Namespace) -> int:
@@ -101,6 +113,50 @@ def _brief_new(arguments: argparse.Namespace) -> int:
         print(f"mapgen: {error}", file=sys.stderr)
         return 1
     return 0
+
+
+def _generate(arguments: argparse.Namespace) -> int:
+    progress = lambda message: print(message, file=sys.stderr)  # noqa: E731
+    try:
+        brief = load_brief(arguments.brief)
+        baselines = json.loads(arguments.baselines.read_text(encoding="utf-8"))["stuck_baselines"]
+        llm: LanguageModel
+        runner: BuildRunner
+        version: str | None
+        if arguments.replay is not None:
+            transcript = Transcript.from_json(json.loads(arguments.replay.read_text(encoding="utf-8")))
+            llm, runner, version = RecordedLLM(transcript.calls), RecordedBuilds(transcript.builds), None
+        else:
+            claude = ClaudeCodeLLM()
+            llm, version = claude, claude.version()
+            options = {
+                "rounds": 3,
+                "round_minutes": arguments.round_minutes,
+                "timescale": arguments.timescale,
+                "objective_check": True,
+            }
+            runner = RemoteRunner(
+                Gateway(*service_from_environment()), options, arguments.wait_minutes * 60.0, progress
+            )
+        result = generate(
+            brief,
+            llm,
+            runner,
+            arguments.out,
+            max_revisions=arguments.max_revisions,
+            force=arguments.force,
+            baselines=baselines,
+            claude_version=version,
+            progress=progress,
+        )
+    except (BriefError, GenerateError, LLMError, RemoteBuildError, OSError, ValueError, KeyError) as error:
+        print(f"mapgen: {error}", file=sys.stderr)
+        return 1
+    print(result.folder / "run.json")
+    if result.error is not None:
+        print(f"mapgen: {result.error}", file=sys.stderr)
+    print(f"{result.outcome} after {result.revisions} revisions", file=sys.stderr)
+    return 0 if result.outcome == "passed" else 1
 
 
 def _built_from_spec(path: Path) -> BuiltMap | None:
@@ -554,7 +610,42 @@ def _add_build_commands(commands: "argparse._SubParsersAction[argparse.ArgumentP
     brief_new.add_argument("--seed", type=int, required=True, help="the seed, from 1 to 2147483647")
     brief_new.add_argument("--out", type=Path, default=None, help="write the brief to this file")
     brief_new.set_defaults(handler=_brief_new)
+    _add_generate_parser(commands)
     _add_build_command(commands)
+
+
+def _add_generate_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
+    parser = commands.add_parser(
+        "generate",
+        help="turn a brief into a checked map with the LLM and the build service",
+        description=(
+            "Run the generate loop for a brief: the Director writes a layout plan, the Builder writes the spec, "
+            "the solvers, lint, the build service and the critics check it, up to --max-revisions times. "
+            "Writes every prompt, answer, spec, build summary and the findings to <out>/<map>/. "
+            "Exits 0 when the map passes, 1 when it fails or the run ends with an error."
+        ),
+    )
+    parser.add_argument("brief", type=Path, help="the brief YAML file")
+    parser.add_argument(
+        "--out", type=Path, default=DEFAULT_GENERATE_OUT, help=f"records folder (default: {DEFAULT_GENERATE_OUT})"
+    )
+    parser.add_argument("--force", action="store_true", help="replace <out>/<map>/ when it exists")
+    parser.add_argument(
+        "--max-revisions",
+        type=int,
+        default=DEFAULT_MAX_REVISIONS,
+        help=f"most Builder outputs for one run (default: {DEFAULT_MAX_REVISIONS})",
+    )
+    parser.add_argument(
+        "--replay", type=Path, help="replay a recorded transcript.json instead of calling the LLM and building"
+    )
+    parser.add_argument(
+        "--baselines", type=Path, default=DEFAULT_BASELINES, help=f"stuck-rate baselines (default: {DEFAULT_BASELINES})"
+    )
+    parser.add_argument("--round-minutes", type=int, default=15, help="game minutes per bot round (default: 15)")
+    parser.add_argument("--timescale", type=int, default=4, help="engine time scale of the rounds (default: 4)")
+    parser.add_argument("--wait-minutes", type=float, default=240.0, help="longest wait per build (default: 240)")
+    parser.set_defaults(handler=_generate)
 
 
 def _add_build_command(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:

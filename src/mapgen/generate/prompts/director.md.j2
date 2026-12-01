@@ -1,4 +1,4 @@
-{#- version: 1 -#}
+{#- version: 2 -#}
 You are the Director of an Insurgency (2014) co-op Checkpoint map. Turn the brief below into a layout plan.
 
 Work at the level of areas and stages only: never give coordinates or sizes in units. A later step turns your plan into geometry.
@@ -11,10 +11,13 @@ Work at the level of areas and stages only: never give coordinates or sizes in u
 
 ## What the plan holds
 
+The plan is YAML (`layout-plan` version 1) with these keys and nothing else:
+
+- `layout-plan: {version: 1}`.
 - `stages`: the stages in play order, exactly as many as the brief's `stages`. Each stage has an `id`, the `objective` kind the brief gives it (`capture` or `cache`) and the `area` its objective sits in.
-- `areas`: every area the map needs, each with an `id`, a `kind` (`room` or `yard`) and one sentence on its role.
-- `routes`: for every stage, at least two different routes the attackers can take from the previous stage's objective (or from their first spawn) to this stage's objective, each a list of area ids.
-- `pace`: for every stage, whether the fight is open or tight, and whether the distance to the objective is short, medium or long.
+- `areas`: every area the map needs, each with an `id`, a `kind` (`room` or `yard`) and a `role`: one sentence on what it is for.
+- `routes`: for every stage, at least two different routes the attackers can take from the previous stage's objective (or from their first spawn) to this stage's objective. Each route has the `stage` id and `areas`, a list of area ids.
+- `pace`: one entry for every stage: the `stage` id, `fight` (`open` or `tight`) and `distance` to the objective (`short`, `medium` or `long`).
 
 Every `id` matches `[a-z0-9_]+`; the Builder reuses them as area and stage ids.
 

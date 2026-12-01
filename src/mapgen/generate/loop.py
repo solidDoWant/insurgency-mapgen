@@ -1,0 +1,374 @@
+"""The generate loop: brief, Director, Builder, solvers, lint, build, critics, up to `max_revisions` times.
+
+The loop talks to the model only through `LLM` and to the build service only through `BuildRunner`, so it
+runs the same with `claude -p` and the gateway as with a recorded transcript in tests. Every run writes its
+records to `<out>/<map>/`; with `transcript.json` among them, a run can be replayed exactly.
+
+Outcomes: `passed` when a revision has no blocking finding, `failed` after `max_revisions` Builder outputs,
+and `error` when the LLM, the build service or the gate itself failed; an error uses no revision.
+"""
+
+import hashlib
+import json
+import re
+import shutil
+import time
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Literal, Protocol
+
+from pydantic import TypeAdapter, ValidationError
+from ruamel.yaml import YAML
+
+from mapgen.analyze.output import dumps
+from mapgen.build import validate as validation
+from mapgen.build.compile_log import spec_ids_of_faults
+from mapgen.build.gate import GateError
+from mapgen.build.models import BuildSummary
+from mapgen.build.remote import Gateway, RemoteBuildError, pack_request, remote_build
+from mapgen.build.vmf import BuiltMap, build_map
+from mapgen.critics.blocking import BuildEvidence, blocking_findings, brief_conformance
+from mapgen.critics.finding import CriticFinding, findings_json, rank
+from mapgen.generate.brief import Brief, dump_brief
+from mapgen.generate.llm import LLM, MODEL, LLMError, LLMResponse, RecordedCall, recorded_call_from_json
+from mapgen.generate.plan import AnswerError, fenced_yaml, load_yaml, parse_plan
+from mapgen.generate.prompt import builder_prompt, director_prompt, prompt_versions
+from mapgen.generate.solvers import solve
+from mapgen.spec.lint import lint_spec
+from mapgen.spec.model import Spec, parse_spec
+
+RUN_SCHEMA = {"name": "generate-run", "version": 1}
+TRANSCRIPT_SCHEMA = {"name": "generate-transcript", "version": 1}
+DEFAULT_MAX_REVISIONS = 3
+RUN_FILE = "run.json"
+TRANSCRIPT_FILE = "transcript.json"
+_MAP_NAME = re.compile(r"[a-z0-9_]+")
+_SUMMARY = TypeAdapter(BuildSummary)
+
+Outcome = Literal["passed", "failed", "error"]
+
+
+class GenerateError(RuntimeError):
+    """The run could not start or could not go on; the message says why."""
+
+
+@dataclass(frozen=True)
+class BuildOutcome:
+    """What one build gave: `summary.json`, the validation document when the map compiled, and the spec IDs
+    the compile log's faults map to."""
+
+    summary: dict[str, Any]
+    validation: dict[str, Any] | None = None
+    compile_spec_ids: tuple[str, ...] = ()
+
+    def to_json(self) -> dict[str, Any]:
+        return {"summary": self.summary, "validation": self.validation, "compile_spec_ids": list(self.compile_spec_ids)}
+
+
+class BuildRunner(Protocol):
+    """Build one map and say how it went. Raise `RemoteBuildError` when the service could not do it."""
+
+    def build(self, built: BuiltMap, folder: Path) -> BuildOutcome: ...
+
+
+def _outcome_from_json(item: object, where: str) -> BuildOutcome:
+    if not isinstance(item, Mapping) or not isinstance(item.get("summary"), Mapping):
+        raise GenerateError(f"{where}: a build needs a summary object")
+    found = item.get("validation")
+    ids = item.get("compile_spec_ids", [])
+    if found is not None and not isinstance(found, Mapping):
+        raise GenerateError(f"{where}: validation is not an object")
+    if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
+        raise GenerateError(f"{where}: compile_spec_ids is not a list of strings")
+    return BuildOutcome(dict(item["summary"]), None if found is None else dict(found), tuple(ids))
+
+
+class RecordedBuilds:
+    """The fake runner: replays recorded builds in order, build k answering the k-th build of the run."""
+
+    def __init__(self, outcomes: Sequence[BuildOutcome]) -> None:
+        self.outcomes = tuple(outcomes)
+        self.position = 0
+
+    def build(self, built: BuiltMap, folder: Path) -> BuildOutcome:
+        if self.position >= len(self.outcomes):
+            raise RemoteBuildError(f"build {self.position + 1}: the recording has only {len(self.outcomes)} builds")
+        outcome = self.outcomes[self.position]
+        self.position += 1
+        return outcome
+
+
+@dataclass(frozen=True)
+class Transcript:
+    """A recorded run: every LLM call and every build, in order."""
+
+    calls: tuple[RecordedCall, ...]
+    builds: tuple[BuildOutcome, ...]
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "schema": TRANSCRIPT_SCHEMA,
+            "calls": [c.to_json() for c in self.calls],
+            "builds": [b.to_json() for b in self.builds],
+        }
+
+    @classmethod
+    def from_json(cls, data: object) -> "Transcript":
+        if not isinstance(data, Mapping) or data.get("schema") != TRANSCRIPT_SCHEMA:
+            raise GenerateError(f"a transcript needs schema {TRANSCRIPT_SCHEMA}")
+        calls, builds = data.get("calls"), data.get("builds")
+        if not isinstance(calls, list) or not isinstance(builds, list):
+            raise GenerateError("a transcript needs calls and builds lists")
+        try:
+            recorded = tuple(recorded_call_from_json(c, f"call {i + 1}") for i, c in enumerate(calls))
+        except LLMError as error:
+            raise GenerateError(str(error)) from error
+        return cls(recorded, tuple(_outcome_from_json(b, f"build {i + 1}") for i, b in enumerate(builds)))
+
+
+class RemoteRunner:
+    """Builds on the build service through its gateway, then validates the compiled map."""
+
+    def __init__(
+        self,
+        gateway: Gateway,
+        options: Mapping[str, int],
+        wait_seconds: float,
+        progress: Callable[[str], None] = lambda _message: None,
+    ) -> None:
+        self.gateway = gateway
+        self.options = dict(options)
+        self.wait_seconds = wait_seconds
+        self.progress = progress
+
+    def build(self, built: BuiltMap, folder: Path) -> BuildOutcome:
+        request = pack_request(built.name, built.vmf.encode("utf-8"), built.script.encode("utf-8"), self.options)
+        remote_build(self.gateway, request, folder, wait_seconds=self.wait_seconds, progress=self.progress)
+        try:
+            summary = json.loads((folder / "summary.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            raise RemoteBuildError(f"the build gave no readable summary.json: {error}") from error
+        if not isinstance(summary, dict):
+            raise RemoteBuildError("summary.json is not a JSON object")
+        ids: tuple[str, ...] = ()
+        log = folder / "compile.log"
+        if summary.get("failure") in ("compile_error", "leak") and log.is_file():
+            ids = tuple(spec_ids_of_faults(log.read_text(encoding="utf-8", errors="replace"), built.vmf))
+        found = None
+        bsp = folder / f"{built.name}.bsp"
+        if summary.get("failure") is None and bsp.is_file():
+            try:
+                found = validation.validation_document(built.name, validation.validate_map(bsp))
+            except validation.ValidateError as error:
+                raise RemoteBuildError(f"{bsp.name}: {error}") from error
+        return BuildOutcome(summary, found, ids)
+
+
+@dataclass
+class RunResult:
+    outcome: Outcome
+    revisions: int
+    folder: Path
+    error: str | None = None
+    run: dict[str, Any] = field(default_factory=dict)
+
+
+def check_map_name(name: str) -> str:
+    """The map name, when it is safe to use as a folder name."""
+    if not _MAP_NAME.fullmatch(name):
+        raise GenerateError(f"the map name {name!r} must match [a-z0-9_]+")
+    return name
+
+
+def _spec_yaml(spec: Spec) -> str:
+    stream: list[str] = []
+    yaml = YAML(typ="safe", pure=True)
+    yaml.default_flow_style = False
+    yaml.dump(spec.model_dump(mode="json"), _Writer(stream))
+    return "".join(stream)
+
+
+class _Writer:
+    def __init__(self, parts: list[str]) -> None:
+        self.parts = parts
+
+    def write(self, text: str | bytes) -> None:
+        self.parts.append(text.decode("utf-8") if isinstance(text, bytes) else text)
+
+
+def _unparseable(message: str) -> CriticFinding:
+    return CriticFinding("blocking", "spec_unparseable", message, (), 1)
+
+
+def _feedback(findings: Sequence[CriticFinding]) -> list[dict[str, object]]:
+    kept, _ = rank(findings)
+    return [{"code": f.kind, "ids": list(f.spec_ids), "message": f.message} for f in kept]
+
+
+class _Run:
+    """One run's state and its records folder."""
+
+    def __init__(self, folder: Path, llm: LLM, runner: BuildRunner) -> None:
+        self.folder = folder
+        self.llm = llm
+        self.runner = runner
+        self.calls: list[RecordedCall] = []
+        self.builds: list[BuildOutcome] = []
+
+    def write(self, name: str, content: str | bytes) -> None:
+        data = content.encode("utf-8") if isinstance(content, str) else content
+        (self.folder / name).write_bytes(data)
+
+    def ask(self, role: str, prompt: str) -> LLMResponse:
+        number = len(self.calls) + 1
+        self.write(f"{number:02d}-{role}.prompt.md", prompt)
+        response = self.llm.complete(prompt)
+        self.calls.append(RecordedCall(hashlib.sha256(prompt.encode("utf-8")).hexdigest(), response))
+        self.write(f"{number:02d}-{role}.response.md", response.text)
+        return response
+
+    def tokens(self) -> dict[str, int | None]:
+        totals: dict[str, int | None] = {}
+        for key in ("input_tokens", "output_tokens"):
+            counts = [getattr(c.response, key) for c in self.calls if getattr(c.response, key) is not None]
+            totals[key] = sum(counts) if counts else None
+        return totals
+
+
+def _evidence(spec: Spec, outcome: BuildOutcome, baselines: Sequence[Mapping[str, Any]]) -> BuildEvidence:
+    try:
+        summary = _SUMMARY.validate_python(outcome.summary)
+    except ValidationError as error:
+        raise GenerateError(f"the build summary does not fit its schema: {error}") from error
+    found = (outcome.validation or {}).get("findings", [])
+    return BuildEvidence(
+        spec=spec,
+        summary=summary,
+        compile_spec_ids=outcome.compile_spec_ids,
+        validation_findings=[
+            validation.Finding(f["code"], tuple(f["spec_ids"]), f.get("stage"), f["message"]) for f in found
+        ],
+        baselines=baselines,
+    )
+
+
+def generate(
+    brief: Brief,
+    llm: LLM,
+    runner: BuildRunner,
+    out: Path,
+    *,
+    max_revisions: int = DEFAULT_MAX_REVISIONS,
+    force: bool = False,
+    baselines: Sequence[Mapping[str, Any]] = (),
+    model: str = MODEL,
+    claude_version: str | None = None,
+    clock: Callable[[], float] = time.monotonic,
+    progress: Callable[[str], None] = lambda _message: None,
+) -> RunResult:
+    """Run the loop for one brief and write its records to `<out>/<map>/`."""
+    if max_revisions < 1:
+        raise GenerateError("max_revisions must be at least 1")
+    folder = out / check_map_name(brief.map_name)
+    if folder.exists():
+        if not force:
+            raise GenerateError(f"{folder} exists; pass --force to replace it")
+        shutil.rmtree(folder)
+    folder.mkdir(parents=True)
+    started = clock()
+    run = _Run(folder, llm, runner)
+    brief_text = dump_brief(brief)
+    run.write("brief.yaml", brief_text)
+    revisions = 0
+    outcome: Outcome = "failed"
+    error: str | None = None
+    try:
+        progress("director: writing the layout plan")
+        plan_text = fenced_yaml(run.ask("director", director_prompt(brief_text)).text)
+        parse_plan(plan_text)
+        run.write("plan.yaml", plan_text)
+        previous: tuple[str, list[dict[str, object]], list[dict[str, object]]] | None = None
+        while revisions < max_revisions:
+            revisions += 1
+            progress(f"revision {revisions}: builder")
+            prompt = (
+                builder_prompt(plan_text)
+                if previous is None
+                else builder_prompt(plan_text, spec=previous[0], findings=previous[1], change_log=previous[2])
+            )
+            findings, solved, changes = _revision(run, brief, prompt, revisions, baselines)
+            run.write(f"r{revisions:02d}.findings.json", findings_json(findings))
+            if not any(f.severity == "blocking" for f in findings):
+                outcome = "passed"
+                break
+            previous = None if solved is None else (_spec_yaml(solved), _feedback(findings), changes)
+    except AnswerError as failure:
+        outcome, error = "error", f"the Director's plan: {failure}"
+    except (LLMError, RemoteBuildError, GateError, GenerateError) as failure:
+        outcome, error = "error", str(failure)
+    if outcome == "error" and revisions:
+        # The revision that hit the error is not counted.
+        revisions -= 1
+    document: dict[str, Any] = {
+        "schema": RUN_SCHEMA,
+        "model": model,
+        "claude_version": claude_version,
+        "prompt_versions": prompt_versions(),
+        "seed": brief.seed,
+        "brief_sha256": hashlib.sha256(brief_text.encode("utf-8")).hexdigest(),
+        "revisions": revisions,
+        "replans": 0,
+        "outcome": outcome,
+        "error": error,
+        "wall_seconds": round(clock() - started, 3),
+        "tokens": run.tokens(),
+    }
+    run.write(RUN_FILE, dumps(document))
+    run.write(TRANSCRIPT_FILE, dumps(Transcript(tuple(run.calls), tuple(run.builds)).to_json()))
+    return RunResult(outcome, revisions, folder, error, document)
+
+
+def _revision(
+    run: _Run, brief: Brief, prompt: str, number: int, baselines: Sequence[Mapping[str, Any]]
+) -> tuple[list[CriticFinding], Spec | None, list[dict[str, object]]]:
+    """One revision: ask the Builder, solve, lint, build when lint is clean, and run the critics."""
+    answer = run.ask("builder", prompt).text
+    try:
+        data = load_yaml(fenced_yaml(answer))
+    except AnswerError as failure:
+        return [_unparseable(str(failure))], None, []
+    spec, problems = parse_spec(data)
+    if spec is None:
+        return [_unparseable("; ".join(p.message for p in problems) or "the spec does not fit the schema")], None, []
+    solved, changes = solve(spec, brief.bsp_name)
+    change_log = [c.as_dict() for c in changes]
+    run.write(f"r{number:02d}.spec.yaml", _spec_yaml(solved))
+    run.write(f"r{number:02d}.changes.json", dumps({"schema_version": 1, "changes": change_log}))
+    lint_findings = lint_spec(solved)
+    early = brief_conformance(brief, solved) + blocking_findings(
+        brief, BuildEvidence(spec=None, lint_findings=lint_findings)
+    )
+    if early:
+        return early, solved, change_log
+    built = build_map(solved)
+    build_folder = run.folder / f"r{number:02d}.build"
+    outcome = run.runner.build(built, build_folder)
+    run.builds.append(outcome)
+    run.write(f"r{number:02d}.summary.json", json.dumps(outcome.summary, indent=2, sort_keys=True) + "\n")
+    if outcome.validation is not None:
+        run.write(f"r{number:02d}.validation.json", dumps(outcome.validation))
+    return blocking_findings(brief, _evidence(solved, outcome, baselines)), solved, change_log
+
+
+__all__ = [
+    "BuildOutcome",
+    "BuildRunner",
+    "GenerateError",
+    "RecordedBuilds",
+    "RemoteRunner",
+    "RunResult",
+    "Transcript",
+    "check_map_name",
+    "generate",
+]
