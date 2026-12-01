@@ -64,7 +64,12 @@ labels: {{ .Values.podLabels | toJson }}
 annotations: {{ .Values.podAnnotations | toJson }}
 {{- end -}}
 
-{{/* tbot runs as a native sidecar, so the app starts after the JWT exists. */}}
+{{/*
+tbot runs as a native sidecar. Kubernetes starts the app once the sidecar's
+startup probe passes, not once its container starts. tbot answers /readyz only
+after it has written its outputs, so the startup probe holds the app back
+until the JWT exists.
+*/}}
 {{- define "mapgen.tbot" -}}
 tbot:
   {{- /* tbot.image is one pinned reference; common takes it in two parts. */}}
@@ -83,6 +88,15 @@ tbot:
     - name: tbot-diag
       containerPort: 4444
   probes:
+    startup:
+      enabled: true
+      custom: true
+      spec:
+        httpGet:
+          path: /readyz
+          port: tbot-diag
+        periodSeconds: 2
+        failureThreshold: 150
     liveness:
       enabled: true
       custom: true

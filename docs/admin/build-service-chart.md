@@ -43,7 +43,7 @@ The object names are fixed: ServiceAccount `insurgency-mapgen`, controllers `gat
 - The Secret `mapgen-build-token` (key `token`), and every other Secret and ConfigMap that your values name.
 - The volumes `client-windows` (the workers mount it read-only), `dedicated-server` (each worker pod clones it into its own volume) and `build-artifacts` (shared by the gateway and the workers).
 
-When tbot is on, it runs as a native sidecar (an init container that keeps running), so the app starts after the JWT exists. The pods do not mount the ServiceAccount token of the Kubernetes API.
+When tbot is on, it runs as a native sidecar (an init container that keeps running), so the app starts after the JWT exists. A startup probe on tbot's `/readyz` holds the app back until tbot has written its outputs. It allows five minutes. The pods do not mount the ServiceAccount token of the Kubernetes API.
 
 The gateway mounts no game file. The Steam login stays on its own volume in the cluster. The chart never mounts it.
 
