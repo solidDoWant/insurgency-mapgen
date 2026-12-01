@@ -50,6 +50,7 @@ docs/dev/
   map-spec.md              The map spec reader, the linter and its finding codes.
   validate.md              `mapgen validate`: the checks on a compiled map and their finding codes.
   build-gateway.md         The HTTP interface of the build service: requests, answers and limits.
+  build-worker.md          The build worker: its activities, retries and how it starts.
 
 docs/acceptance/
   phase-1.md               The owner's checklist for phase 1: measure.

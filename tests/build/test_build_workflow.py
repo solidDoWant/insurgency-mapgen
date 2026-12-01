@@ -10,6 +10,7 @@ import json
 import os
 import uuid
 from collections.abc import Callable
+from dataclasses import asdict
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -22,6 +23,7 @@ from temporalio.exceptions import ApplicationError
 from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Worker
 
+from mapgen.build.activities import BuildActivities
 from mapgen.build.models import (
     TASK_QUEUE,
     BuildInput,
@@ -233,3 +235,48 @@ def test_summary_json_is_versioned_and_byte_identical(tmp_path: Path) -> None:
     assert doc["failure"] == "leak"
     path = write_summary(summary, tmp_path / "build-X")
     assert path.read_text(encoding="utf-8") == first
+
+
+def map_result_error(result: CompileResult | PlaytestResult) -> ApplicationError:
+    return ApplicationError("map result", asdict(result), type=result.status, non_retryable=True)
+
+
+def test_map_result_raised_as_non_retryable_error_is_not_retried_and_is_the_failure() -> None:
+    leak = CompileResult(status="leak", errors=["**** leaked ****"], files=["compile.log", "m.lin"])
+    fakes = Fakes(compile_results=[map_result_error(leak)])
+    summary, _ = run(fakes)
+    assert fakes.compile_calls == 1
+    assert fakes.playtest_calls == 0
+    assert summary.failure == "leak"
+    assert summary.errors == ["**** leaked ****"]
+    assert summary.files == ["compile.log", "m.lin"]
+    assert fakes.summaries == [summary]
+
+
+@pytest.mark.parametrize(
+    ("status", "calls", "failure"),
+    [
+        ("nav_failed", 1, "nav_failed"),
+        ("bot_round_failed", 1, "bot_round_failed"),
+        ("map_load_crashed", 2, "map_load_failed"),
+    ],
+)
+def test_playtest_map_results_raised_as_errors_give_their_failure(status: str, calls: int, failure: str) -> None:
+    played = PlaytestResult(status=status, errors=["x"], files=["server.log"])  # type: ignore[arg-type]
+    fakes = Fakes(playtest_results=[map_result_error(played)])
+    summary, _ = run(fakes)
+    assert fakes.playtest_calls == calls
+    assert summary.failure == failure
+    assert summary.state == "failed"
+
+
+def test_build_runs_the_compile_and_playtest_activities_then_writes_the_summary() -> None:
+    _, events = run(Fakes())
+    names = [
+        e.activity_task_scheduled_event_attributes.activity_type.name
+        for e in events
+        if e.event_type == EventType.EVENT_TYPE_ACTIVITY_TASK_SCHEDULED
+    ]
+    assert names == ["compile", "playtest", "write_summary"]
+    registered = sorted(activity._Definition.must_from_callable(a).name or "" for a in BuildActivities().activities())
+    assert registered == ["compile", "playtest", "write_summary"]

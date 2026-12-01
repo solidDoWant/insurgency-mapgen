@@ -299,6 +299,7 @@ dependencies = [
     { name = "pillow" },
     { name = "pydantic" },
     { name = "python-ulid" },
+    { name = "rcon" },
     { name = "ruamel-yaml" },
     { name = "scipy" },
     { name = "srctools" },
@@ -325,6 +326,7 @@ requires-dist = [
     { name = "pillow", specifier = ">=13.0.0" },
     { name = "pydantic", specifier = ">=2.14.4" },
     { name = "python-ulid", specifier = ">=4.2.0" },
+    { name = "rcon", specifier = ">=2.4" },
     { name = "ruamel-yaml", specifier = ">=0.19.1" },
     { name = "scipy", specifier = ">=1.18.1" },
     { name = "srctools", specifier = ">=2.6" },
@@ -661,6 +663,15 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/f4/5a/ccca42a406a2b71cb359371c2692a326511b870c6b09ce12b6ee58c143a8/python_ulid-4.2.0.tar.gz", hash = "sha256:b935122d37ccb12afc45314019a0c0a59dba46a9e7ac722764c9be2540378c58", size = 126331, upload-time = "2026-11-17T12:14:09.878Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/a1/ca/f205496fe60dc8fe0981eecb53b06079f4a229bcc150d8a233d81e8b378e/python_ulid-4.2.0-py3-none-any.whl", hash = "sha256:3411984a53c5f80d75784153b9ea0f116bd2b719423104ca9e948d08c3abcaaf", size = 18047, upload-time = "2026-11-17T12:14:08.515Z" },
+]
+
+[[package]]
+name = "rcon"
+version = "2.4.9"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/e4/45/edde086b16cd38591794d328ef62c47f089ac04f32a63b4fcab0981d349a/rcon-2.4.9.tar.gz", hash = "sha256:d41a8311dc13352da35163f46a3cc13eb20f5cde1297b75b56e7645ef76d0a48", size = 45220, upload-time = "2024-11-05T18:26:59.783Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/69/d3/2668a6e6bd6d66046ebe811f3fac65402620762e31f80b8f88661a7f3e42/rcon-2.4.9-py3-none-any.whl", hash = "sha256:c0d2477070f189a6b49774133c412473ece40bb452473f160c7373b162dc8929", size = 31129, upload-time = "2024-11-05T18:26:57.945Z" },
 ]
 
 [[package]]

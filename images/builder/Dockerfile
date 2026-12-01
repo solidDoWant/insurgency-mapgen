@@ -1,7 +1,8 @@
 # syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 # The build service: the Temporal worker and the HTTP gateway (the same image runs both), with
-# Wine and Xvfb for Insurgency's map compilers and its x64 dedicated server. Build it from the
-# repository root: `docker buildx build -f images/builder/Dockerfile .`.
+# Wine and Xvfb for Insurgency's map compilers and its x64 dedicated server (nav generation), and
+# the 32-bit runtime of the Linux dedicated server (srcds_linux), which plays the bot rounds.
+# Build it from the repository root: `docker buildx build -f images/builder/Dockerfile .`.
 #
 # No game files and no Steam login are in the image. The cluster mounts the Windows client and
 # the dedicated server as volumes, and the Steam login lives only on the cluster's volume.
@@ -15,7 +16,8 @@ RUN <<EOT
 dpkg --add-architecture i386
 apt-get update
 DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-  wine wine32:i386 wine64 xvfb xauth python3 ca-certificates tini
+  wine wine32:i386 wine64 xvfb xauth python3 ca-certificates tini \
+  lib32gcc-s1 lib32stdc++6 libc6-i386 lib32z1
 apt-get clean
 rm -rf /var/lib/apt/lists/*
 EOT
@@ -53,8 +55,8 @@ ENV PATH=/opt/mapgen/bin:$PATH \
     WINEDEBUG=-all \
     WINEPREFIX=/var/lib/wine/prefix
 
-# The worker is the default command; the gateway pod runs `python -m mapgen.build.gateway`.
-# Both read their settings from the chart's environment. The Wine prefix is created on first use,
-# not at build time.
-ENTRYPOINT ["tini", "--"]
-CMD ["python", "-m", "mapgen.build.worker"]
+# The worker is the default command; the gateway pod passes `gateway` as its argument. Both read
+# their settings from the chart's environment. The Wine prefix is created on first use, not at
+# build time.
+ENTRYPOINT ["tini", "--", "python", "-m", "mapgen.build.worker"]
+CMD ["worker"]
