@@ -443,7 +443,9 @@ class BuildActivities:
             log_lines[:] = merged
             log_path.write_text("".join(line + "\n" for line in merged), encoding="utf-8")
             result.rounds = [
-                pt.round_result(part, log_lines, result.rounds[i].minutes, result.rounds[i].end_reason)
+                pt.round_result(
+                    part, log_lines, result.rounds[i].wall_minutes, result.rounds[i].end_reason, request.timescale
+                )
                 for i, part in enumerate(pt.split_rounds(merged, len(result.rounds)))
             ]
         result.files.append("server.log")
@@ -468,6 +470,7 @@ class BuildActivities:
     ) -> None:
         minute = self.paths.seconds_per_minute
         clock = self.clock
+        scale = request.timescale
         con = _RoundConsole(
             stdin=stdin,
             stdout=stdout,
@@ -495,6 +498,8 @@ class BuildActivities:
                     " console tail:\n" + "\n".join(con.tail)
                 )
                 return
+            if scale != 1:
+                await con.send(pt.timescale_commands(scale))
             for index in range(request.rounds):
                 if index:
                     await con.send(["mp_restartround 1"])
@@ -502,11 +507,13 @@ class BuildActivities:
                 began = clock()
                 reason = None
                 while reason is None:
-                    left = request.round_minutes * minute - (clock() - began)
+                    left = request.round_minutes * minute / scale - (clock() - began)
                     line = await con.next_line(max(0.0, min(left, HEARTBEAT_SECONDS)))
-                    elapsed_minutes = (clock() - began) / minute
-                    reason = pt.round_over(elapsed_minutes * 60, request.round_minutes, line)
-                result.rounds.append(pt.round_result(log_lines[start:], log_lines, (clock() - began) / minute, reason))
+                    game_minutes = (clock() - began) / minute * scale
+                    reason = pt.round_over(game_minutes * 60, request.round_minutes, line)
+                result.rounds.append(
+                    pt.round_result(log_lines[start:], log_lines, (clock() - began) / minute, reason, scale)
+                )
         except EOFError as exc:
             raise infrastructure(f"the Linux server exited mid-round (status {server.returncode})") from exc
         # `log off` closes and flushes the server's own log file too.

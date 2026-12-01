@@ -245,7 +245,7 @@ def test_summary_json_is_versioned_and_byte_identical(tmp_path: Path) -> None:
     first = summary_json(summary)
     assert first == summary_json(summary)
     doc = json.loads(first)
-    assert doc["schema_version"] == 2
+    assert doc["schema_version"] == 3
     assert doc["failure"] == "leak"
     path = write_summary(summary, tmp_path / "build-X")
     assert path.read_text(encoding="utf-8") == first
@@ -341,6 +341,21 @@ def test_every_round_reports_stuck_events_per_bot_minute() -> None:
     assert [r.stuck_rate for r in summary.rounds] == [pytest.approx(3 / 180, abs=1e-6), pytest.approx(9 / 45), None]
     build, _ = run(Fakes(playtest_results=[played]))
     assert [r.stuck_rate for r in build.rounds] == [pytest.approx(3 / 180, abs=1e-6), pytest.approx(9 / 45), None]
+
+
+def test_stuck_rate_denominator_is_game_minutes_at_a_timescale() -> None:
+    # 4 wall minutes at timescale 4 are 16 game minutes; the recorded minutes are game minutes.
+    played = PlaytestResult(
+        status="ok",
+        rounds=[
+            RoundResult(
+                minutes=16.0, end_reason="time", kills=0, stuck_events=8, bots=12, timescale=4, wall_minutes=4.0
+            )
+        ],
+        files=["server.log"],
+    )
+    summary, _ = run_baseline(Fakes(baseline_results=[played]))
+    assert summary.rounds[0].stuck_rate == pytest.approx(8 / (12 * 16), abs=1e-6)
 
 
 def test_stock_map_missing_from_the_clone_is_a_failed_baseline_without_retries() -> None:

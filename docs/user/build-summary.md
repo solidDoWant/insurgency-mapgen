@@ -21,7 +21,7 @@ A build folder can hold these files:
 
 ## Fields
 
-- `schema_version`: the version of this file format. It is `2` now.
+- `schema_version`: the version of this file format. It is `3` now.
 - `build_id`: the build id.
 - `map_name`: the full map name, for example `mg_first_coop`.
 - `kind`: `build` for our map, or `baseline` for a stock map.
@@ -31,7 +31,7 @@ A build folder can hold these files:
 - `compile_seconds`: the time of the compile step, or `null` if it did not finish.
 - `nav_area_count`: the number of nav areas that `nav_generate` made, or `null`.
 - `rounds_requested`: the number of rounds that the build asked for.
-- `rounds`: one entry for each round played, with `minutes`, `end_reason`, `kills`, `stuck_events`, `bots`, `security_bots`, `insurgent_bots` and `stuck_rate`. The `bots` value is the sum of the two team counts. The `stuck_rate` is the stuck events per bot per minute: `stuck_events / (bots × minutes)`. It is `null` for a round with no bots or no time.
+- `rounds`: one entry for each round played, with `minutes`, `wall_minutes`, `timescale`, `frame_time_avg_ms`, `frame_time_max_ms`, `end_reason`, `kills`, `stuck_events`, `bots`, `security_bots`, `insurgent_bots` and `stuck_rate`. The `bots` value is the sum of the two team counts. The `stuck_rate` is the stuck events per bot per minute: `stuck_events / (bots × minutes)`. It is `null` for a round with no bots or no time. The `minutes` value is game time: `wall_minutes × timescale`. The game log's timestamps are wall-clock time, so the service works out game time this way. The `timescale` is the request's value (1 to 8, default 1). At 1, `wall_minutes` equals `minutes`. The two frame-time values are the server's average and worst frame time in milliseconds. They are `null` until the service knows a console format that prints them.
 - `stages_reached`: always `null`. The stock server does not log captures.
 - `patch_version`: the `PatchVersion` of the game server, or `null`.
 - `files`: the names of the files that the build left in its folder.

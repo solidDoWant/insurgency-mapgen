@@ -284,6 +284,30 @@ def test_recipe_is_sent_once_after_setting_breakpad_and_the_round_is_logged(tmp_
     assert result.files == [pt.ROUND_CONSOLE, "server.log"]
 
 
+def test_without_a_timescale_no_host_timescale_is_sent_and_wall_time_is_game_time(tmp_path: Path) -> None:
+    acts, folder = server_setup(tmp_path, {"round": bot_lines(6, 6)})
+    result = play(acts, folder, request())
+    sent = (tmp_path / "server" / "stdin.txt").read_text().splitlines()
+    assert not any("host_timescale" in c or "sv_cheats" in c for c in sent)
+    r = result.rounds[0]
+    assert (r.timescale, r.wall_minutes) == (1, r.minutes)
+    assert (r.frame_time_avg_ms, r.frame_time_max_ms) == (None, None)
+
+
+def test_timescale_is_sent_after_the_recipe_and_the_round_ends_in_a_fraction_of_the_wall_time(tmp_path: Path) -> None:
+    acts, folder = server_setup(tmp_path, {"round": bot_lines(6, 6)})
+    req = PlaytestInput(build_id=BUILD, map_name=MAP, rounds=1, round_minutes=4, bots_per_team=6, timescale=4)
+    result = play(acts, folder, req)
+    sent = (tmp_path / "server" / "stdin.txt").read_text().splitlines()
+    assert sent == [*RECIPE, "sv_cheats 1", "host_timescale 4", "log off", "quit"]
+    console = (folder / pt.ROUND_CONSOLE).read_text()
+    assert f"{pt.SENT_MARKER} host_timescale 4" in console
+    r = result.rounds[0]
+    assert r.timescale == 4
+    assert r.minutes == pytest.approx(4 * r.wall_minutes, rel=0.01)
+    assert 0.9 < r.wall_minutes < 1.5  # one wall minute, plus the last poll
+
+
 def test_every_console_line_is_kept_in_the_console_file(tmp_path: Path) -> None:
     round_lines = [*bot_lines(6, 6), "console noise", "Unknown command: foo"]
     acts, folder = server_setup(tmp_path, {"before": ["Loading map"], "round": round_lines})

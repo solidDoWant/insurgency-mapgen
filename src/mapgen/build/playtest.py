@@ -339,12 +339,28 @@ def split_rounds(lines: Sequence[str], rounds: int) -> list[list[str]]:
     return [list(lines), *([] for _ in range(rounds - 1))]
 
 
-def round_result(round_lines: Sequence[str], all_lines: Sequence[str], minutes: float, end_reason: str) -> RoundResult:
-    """Kills and stuck events of one round's log lines; bots from the log up to its end."""
+def timescale_commands(timescale: int) -> list[str]:
+    """Console lines that speed the round up; none at the default of 1."""
+    return [] if timescale == 1 else ["sv_cheats 1", f"host_timescale {timescale}"]
+
+
+def round_result(
+    round_lines: Sequence[str],
+    all_lines: Sequence[str],
+    wall_minutes: float,
+    end_reason: str,
+    timescale: int = 1,
+) -> RoundResult:
+    """Kills and stuck events of one round's log lines; bots from the log up to its end.
+
+    The log's timestamps are wall-clock, so the round's game minutes are wall minutes x timescale.
+    """
     events = parse_log("\n".join(round_lines), {})
     bots = count_bots(all_lines)
     return RoundResult(
-        minutes=round(minutes, 2),
+        minutes=round(wall_minutes * timescale, 2),
+        timescale=timescale,
+        wall_minutes=round(wall_minutes, 2),
         end_reason=end_reason,
         kills=len(events["kills"]),
         stuck_events=len(events["stuck"]),
@@ -359,7 +375,7 @@ def is_round_win(line: str) -> bool:
 
 
 def round_over(elapsed_seconds: float, round_minutes: int, line: str | None) -> str | None:
-    """Why the round is over, or ``None`` while it runs."""
+    """Why the round is over, or ``None`` while it runs; ``elapsed_seconds`` is game time."""
     if line is not None and is_round_win(line) and elapsed_seconds >= MIN_ROUND_WIN_MINUTES * 60:
         return "round_win"
     if elapsed_seconds >= round_minutes * 60:

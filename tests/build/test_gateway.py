@@ -441,6 +441,8 @@ BAD_BASELINES: dict[str, bytes] = {
     "rounds below 1": baseline_body(rounds=0),
     "round minutes above 30": baseline_body(round_minutes=31),
     "unknown key": baseline_body(colour="red"),
+    "timescale 0": baseline_body(timescale=0),
+    "timescale 9": baseline_body(timescale=9),
     "not json": b"hello",
     "a tar upload": make_tar(good_files()),
 }
