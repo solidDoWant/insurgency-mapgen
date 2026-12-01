@@ -12,7 +12,8 @@ from datetime import timedelta
 
 from temporalio import workflow
 from temporalio.common import RetryPolicy
-from temporalio.exceptions import ActivityError
+from temporalio.converter import value_to_type
+from temporalio.exceptions import ActivityError, ApplicationError
 
 from mapgen.build.models import (
     BuildInput,
@@ -32,8 +33,10 @@ MAX_ATTEMPTS = 3
 # A crash while loading the map retries once on a fresh clone, then it is the result.
 MAP_LOAD_TRIES = 2
 
-# Only infrastructure failures raise from an activity, so every raise retries.
+# Map results raise non-retryable errors, so only infrastructure failures retry.
 RETRY = RetryPolicy(maximum_attempts=MAX_ATTEMPTS)
+COMPILE_RESULTS = frozenset({"compile_error", "leak"})
+PLAYTEST_RESULTS = frozenset({"nav_failed", "map_load_crashed", "bot_round_failed"})
 
 
 def playtest_timeout(rounds: int, round_minutes: int) -> timedelta:
@@ -65,14 +68,17 @@ class BuildMap:
         return summary
 
     async def _build(self, build: BuildInput, summary: BuildSummary) -> None:
-        compiled: CompileResult = await workflow.execute_activity(
-            "compile",
-            CompileInput(build_id=build.build_id, map_name=build.map_name),
-            result_type=CompileResult,
-            start_to_close_timeout=timedelta(minutes=COMPILE_MINUTES),
-            heartbeat_timeout=HEARTBEAT,
-            retry_policy=RETRY,
-        )
+        try:
+            compiled: CompileResult = await workflow.execute_activity(
+                "compile",
+                CompileInput(build_id=build.build_id, map_name=build.map_name),
+                result_type=CompileResult,
+                start_to_close_timeout=timedelta(minutes=COMPILE_MINUTES),
+                heartbeat_timeout=HEARTBEAT,
+                retry_policy=RETRY,
+            )
+        except ActivityError as exc:
+            compiled = _map_result(exc, CompileResult, COMPILE_RESULTS)
         summary.compile_seconds = compiled.compile_seconds
         summary.files += compiled.files
         if compiled.status != "ok":
@@ -88,14 +94,17 @@ class BuildMap:
         )
         played: PlaytestResult | None = None
         for _ in range(MAP_LOAD_TRIES):
-            played = await workflow.execute_activity(
-                "playtest",
-                request,
-                result_type=PlaytestResult,
-                start_to_close_timeout=playtest_timeout(build.rounds, build.round_minutes),
-                heartbeat_timeout=HEARTBEAT,
-                retry_policy=RETRY,
-            )
+            try:
+                played = await workflow.execute_activity(
+                    "playtest",
+                    request,
+                    result_type=PlaytestResult,
+                    start_to_close_timeout=playtest_timeout(build.rounds, build.round_minutes),
+                    heartbeat_timeout=HEARTBEAT,
+                    retry_policy=RETRY,
+                )
+            except ActivityError as exc:
+                played = _map_result(exc, PlaytestResult, PLAYTEST_RESULTS)
             if played.status != "map_load_crashed":
                 break
         assert played is not None
@@ -109,6 +118,15 @@ class BuildMap:
             _fail(summary, "map_load_failed", played.errors)
         else:
             _fail(summary, played.status, played.errors)
+
+
+def _map_result[T](exc: ActivityError, result_type: type[T], kinds: frozenset[str]) -> T:
+    """The map result a non-retryable activity error carries; re-raises anything else."""
+    cause = exc.cause
+    if isinstance(cause, ApplicationError) and cause.non_retryable and cause.type in kinds and cause.details:
+        result: T = value_to_type(result_type, cause.details[0])
+        return result
+    raise exc
 
 
 def _fail(summary: BuildSummary, failure: FailureKind, errors: list[str]) -> None:

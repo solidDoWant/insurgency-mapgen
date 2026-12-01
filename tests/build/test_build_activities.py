@@ -1,0 +1,387 @@
+"""The real build activities against stand-in tools this project writes; no game runs.
+
+The stand-ins are small Python scripts placed where the worker looks for
+``compile-map`` and ``srcds_linux``. They print what the real tools print at the
+points the activities read.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import stat
+import sys
+import textwrap
+import time
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+
+import pytest
+from temporalio.exceptions import ApplicationError
+from temporalio.testing import ActivityEnvironment
+
+from mapgen.build import playtest as pt
+from mapgen.build.activities import BuildActivities, WorkerPaths
+from mapgen.build.compile_log import read_compile_log
+from mapgen.build.models import (
+    BuildSummary,
+    CompileInput,
+    PlaytestInput,
+    PlaytestResult,
+    SummaryInput,
+)
+
+MAP = "mg_first_coop"
+BUILD = "build-01TESTBUILD"
+RECIPE = [
+    "log on",
+    "sv_logecho 1",
+    "mp_checkpoint_counterattack_disable 1",
+    "ins_bot_count_checkpoint 4",
+    "mp_coop_ai_teammates 1",
+    "mp_coop_ai_teammate_count 0",
+    "ins_bot_add_t2 6",
+    "mp_waitingforplayers_cancel 1",
+    "mp_restartround 1",
+]
+STAMP = "L 12/01/2026 - 10:00:00: "
+
+
+def joined(name: str, slot: int, team: str) -> str:
+    return f'{STAMP}"{name}<{slot}><BOT><#Team_Unassigned>" joined team "#Team_{team}"'
+
+
+def entered(slot: int) -> str:
+    return f'{STAMP}"<{slot}><BOT><>" entered the game'
+
+
+KILL = (
+    f'{STAMP}"BOT A<2><BOT><#Team_Security>" killed "BOT B<9><BOT><#Team_Insurgent>"'
+    ' with "weapon_m4a1" at (16.0, 32.0, 0.0)'
+)
+STUCK = f'{STAMP}"BOT C<3><BOT><#Team_Security>" stuck (position "1.0 2.0 3.0") (duration "4.5")'
+
+
+def bot_lines(security: int, insurgent: int) -> list[str]:
+    lines = []
+    for i in range(security):
+        lines += [entered(2 + i), joined(f"BOT S{i}", 2 + i, "Security")]
+    for i in range(insurgent):
+        lines += [entered(20 + i), joined(f"BOT I{i}", 20 + i, "Insurgent")]
+    return lines
+
+
+def write_tool(path: Path, body: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"#!{sys.executable}\n" + textwrap.dedent(body), encoding="utf-8")
+    path.chmod(path.stat().st_mode | stat.S_IXUSR)
+    return path
+
+
+def paths(tmp_path: Path, **kw: Any) -> WorkerPaths:
+    return WorkerPaths(
+        artifacts_root=tmp_path / "artifacts",
+        server_root=tmp_path / "server",
+        client_root=tmp_path / "client",
+        seconds_per_minute=0.05,
+        **kw,
+    )
+
+
+def run(fn: Any, arg: Any) -> Any:
+    return asyncio.run(ActivityEnvironment().run(fn, arg))
+
+
+# --- compile ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("log", "code", "bsp", "status"),
+    [
+        ("vbsp ok\nvvis ok\n", 0, True, "ok"),
+        ("**** leaked ****\n", 1, False, "leak"),
+        ("Error: too many planes\n", 1, False, "compile_error"),
+        ("Error loading material\n", 0, True, "compile_error"),
+        ("ERROR? no: MAX_MAP_BRUSHES limit exceeded\n", 0, True, "compile_error"),
+        ("all fine\n", 2, True, "compile_error"),
+        ("all fine\n", 0, False, "compile_error"),
+    ],
+)
+def test_compile_log_reads_leaks_errors_exit_codes_and_missing_output(
+    log: str, code: int, bsp: bool, status: str
+) -> None:
+    got, errors = read_compile_log(log, code, bsp)
+    assert got == status
+    assert bool(errors) == (status != "ok")
+
+
+def test_leak_is_reported_as_a_leak_with_its_line() -> None:
+    status, errors = read_compile_log("vbsp\n**** leaked ****\nError: x\n", 1, False)
+    assert status == "leak"
+    assert errors == ["**** leaked ****"]
+
+
+COMPILE_OK = """
+    import sys, pathlib
+    vmf, out = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+    print("== vbsp")
+    (out / (vmf.stem + ".bsp")).write_bytes(b"VBSP")
+    (out / (vmf.stem + ".prt")).write_bytes(b"prt")
+"""
+COMPILE_LEAK = """
+    import sys, pathlib
+    vmf, out = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+    print("**** leaked ****")
+    (out / (vmf.stem + ".lin")).write_text("0 0 0")
+    sys.exit(1)
+"""
+
+
+def compile_setup(tmp_path: Path, body: str) -> BuildActivities:
+    tool = write_tool(tmp_path / "bin" / "compile-map", body)
+    folder = tmp_path / "artifacts" / BUILD
+    folder.mkdir(parents=True)
+    (folder / f"{MAP}.vmf").write_text("versioninfo {}\n")
+    return BuildActivities(paths(tmp_path, compile_map=str(tool)))
+
+
+def test_compile_writes_the_bsp_and_compile_log_into_the_build_folder(tmp_path: Path) -> None:
+    acts = compile_setup(tmp_path, COMPILE_OK)
+    result = run(acts.compile, CompileInput(build_id=BUILD, map_name=MAP))
+    assert result.status == "ok"
+    assert result.files == ["compile.log", f"{MAP}.bsp"]
+    folder = tmp_path / "artifacts" / BUILD
+    assert "== vbsp" in (folder / "compile.log").read_text()
+
+
+def test_compile_leak_raises_a_non_retryable_error_carrying_the_result(tmp_path: Path) -> None:
+    acts = compile_setup(tmp_path, COMPILE_LEAK)
+    with pytest.raises(ApplicationError) as caught:
+        run(acts.compile, CompileInput(build_id=BUILD, map_name=MAP))
+    err = caught.value
+    assert err.non_retryable
+    assert err.type == "leak"
+    assert err.details[0]["status"] == "leak"
+    assert err.details[0]["files"] == ["compile.log", f"{MAP}.lin"]
+
+
+def test_compile_tool_that_cannot_start_raises_a_retryable_error(tmp_path: Path) -> None:
+    acts = compile_setup(tmp_path, COMPILE_OK)
+    acts = BuildActivities(replace(acts.paths, compile_map=str(tmp_path / "missing")))
+    with pytest.raises(ApplicationError) as caught:
+        run(acts.compile, CompileInput(build_id=BUILD, map_name=MAP))
+    assert not caught.value.non_retryable
+
+
+# --- the round on srcds_linux ----------------------------------------------
+
+SERVER = """
+    import sys, json, pathlib
+    plan = json.loads(pathlib.Path("plan.json").read_text())
+    for line in plan["before"]:
+        print(line, flush=True)
+    if plan.get("exit_before_ready") is not None:
+        sys.exit(plan["exit_before_ready"])
+    print("Setting breakpad minidump AppID = 222880", flush=True)
+    got = pathlib.Path("stdin.txt")
+    for command in sys.stdin:
+        with got.open("a") as f:
+            f.write(command)
+        command = command.strip()
+        if command == "mp_restartround 1":
+            for line in plan["round"]:
+                print(line, flush=True)
+            if plan.get("crash_in_round"):
+                sys.exit(139)
+        if command == "quit":
+            break
+"""
+
+
+def server_setup(tmp_path: Path, plan: dict[str, Any]) -> tuple[BuildActivities, Path]:
+    import json
+
+    root = tmp_path / "server"
+    write_tool(root / "srcds_linux", SERVER)
+    (root / "plan.json").write_text(json.dumps({"before": [], **plan}))
+    folder = tmp_path / "artifacts" / BUILD
+    folder.mkdir(parents=True)
+    return BuildActivities(paths(tmp_path)), folder
+
+
+def request(rounds: int = 1) -> PlaytestInput:
+    return PlaytestInput(build_id=BUILD, map_name=MAP, rounds=rounds, round_minutes=5, bots_per_team=6)
+
+
+def play(acts: BuildActivities, folder: Path, req: PlaytestInput) -> PlaytestResult:
+    result = PlaytestResult(status="ok")
+
+    async def go() -> None:
+        await ActivityEnvironment().run(acts.play_rounds, req, folder, result)
+
+    asyncio.run(go())
+    return result
+
+
+def test_round_recipe_is_the_linux_server_recipe() -> None:
+    assert pt.round_recipe(6) == RECIPE
+
+
+def test_recipe_is_sent_once_after_setting_breakpad_and_the_round_is_logged(tmp_path: Path) -> None:
+    round_lines = [*bot_lines(6, 6), KILL, STUCK, "console noise"]
+    acts, folder = server_setup(tmp_path, {"before": ["Loading map"], "round": round_lines})
+    result = play(acts, folder, request())
+    sent = (tmp_path / "server" / "stdin.txt").read_text().splitlines()
+    assert sent == [*RECIPE, "log off", "quit"]
+    assert result.status == "ok"
+    assert len(result.rounds) == 1
+    r = result.rounds[0]
+    assert (r.kills, r.stuck_events, r.bots, r.end_reason) == (1, 1, 12, "time")
+    log = (folder / "server.log").read_text().splitlines()
+    assert "console noise" not in log
+    assert KILL in log
+    assert result.files == ["server.log"]
+
+
+def test_each_further_round_restarts_without_resending_the_recipe(tmp_path: Path) -> None:
+    acts, folder = server_setup(tmp_path, {"round": [*bot_lines(6, 6), KILL]})
+    result = play(acts, folder, request(rounds=2))
+    sent = (tmp_path / "server" / "stdin.txt").read_text().splitlines()
+    assert sent == [*RECIPE, "mp_restartround 1", "log off", "quit"]
+    assert [r.kills for r in result.rounds] == [1, 1]
+
+
+def test_server_exit_before_breakpad_is_a_map_load_crash(tmp_path: Path) -> None:
+    acts, folder = server_setup(tmp_path, {"exit_before_ready": 139})
+    result = play(acts, folder, request())
+    assert result.status == "map_load_crashed"
+    assert result.rounds == []
+
+
+def test_server_exit_mid_round_is_a_retryable_infrastructure_error(tmp_path: Path) -> None:
+    acts, folder = server_setup(tmp_path, {"round": bot_lines(6, 6), "crash_in_round": True})
+    with pytest.raises(ApplicationError) as caught:
+        play(acts, folder, request())
+    assert not caught.value.non_retryable
+
+
+def test_round_with_no_insurgent_bot_fails_as_a_bot_round(tmp_path: Path) -> None:
+    acts, folder = server_setup(tmp_path, {"round": bot_lines(6, 0)})
+    result = play(acts, folder, request())
+    assert result.status == "bot_round_failed"
+    assert any("insurgent" in e for e in result.errors)
+
+
+def test_bots_are_counted_from_entered_and_joined_team_lines() -> None:
+    lines = [*bot_lines(6, 4), joined("BOT S0", 2, "Insurgent"), f'{STAMP}"Player<5><STEAM_1><>" entered the game']
+    counts = pt.count_bots(lines)
+    assert counts.entered == 10
+    assert counts.teams == {"security": 5, "insurgent": 5}
+    assert counts.missing_team() is None
+    assert pt.count_bots(bot_lines(1, 0)).missing_team() == "insurgent"
+
+
+@pytest.mark.parametrize(
+    ("seconds", "line", "reason"),
+    [
+        (299, f'{STAMP}Team "#Team_Security" triggered "Round_Win"', None),
+        (300, f'{STAMP}Team "#Team_Security" triggered "Round_Win"', "round_win"),
+        (899, None, None),
+        (900, None, "time"),
+    ],
+)
+def test_a_round_ends_at_its_length_or_a_win_after_five_minutes(seconds: int, line: str | None, reason: str) -> None:
+    assert pt.round_over(seconds, 15, line) == reason
+
+
+# --- nav generation and the clone ------------------------------------------
+
+
+def test_nav_server_is_the_x64_server_in_gui_mode_with_rcon(tmp_path: Path) -> None:
+    command = pt.nav_server_command(tmp_path, MAP, "pw")
+    assert command[:2] == ["wine", str(tmp_path / "srcds_x64.exe")]
+    assert "-console" not in command
+    assert "-usercon" in command
+    assert command[-2:] == ["+map", f"{MAP} checkpoint"]
+    assert pt.xvfb_command() == ["Xvfb", ":99", "-screen", "0", "1024x768x24"]
+    assert pt.NAV_COMMANDS == ("sv_cheats 1", "nav_generate")
+
+
+def test_round_server_is_srcds_linux_with_its_libraries(tmp_path: Path) -> None:
+    command = pt.round_server_command(MAP)
+    assert "./srcds_linux" in command
+    assert "-console" in command
+    assert command[-2:] == ["+map", f"{MAP} checkpoint"]
+    assert pt.round_server_env(tmp_path)["LD_LIBRARY_PATH"] == f"{tmp_path}/bin:{tmp_path}"
+
+
+def test_clone_is_cleaned_of_an_earlier_attempt_and_gets_the_bsp(tmp_path: Path) -> None:
+    maps = pt.maps_dir(tmp_path)
+    maps.mkdir(parents=True)
+    for name in (f"{MAP}.nav", "mg_first.nav", "ministry_coop.nav"):
+        (maps / name).write_bytes(b"old")
+    bsp = tmp_path / "in.bsp"
+    bsp.write_bytes(b"VBSP")
+    pt.prepare_clone(tmp_path, MAP, bsp)
+    assert sorted(p.name for p in maps.iterdir()) == sorted([f"{MAP}.bsp", "ministry_coop.nav"])
+    with pytest.raises(ValueError):
+        pt.prepare_clone(tmp_path, "ministry_coop", bsp)
+
+
+def test_nav_saved_under_the_base_name_is_renamed_to_the_map_name(tmp_path: Path) -> None:
+    maps = pt.maps_dir(tmp_path)
+    maps.mkdir(parents=True)
+    since = time.time() - 1
+    (maps / "mg_first.nav").write_bytes(b"\xce\xfa\xed\xfe")
+    found = pt.find_generated_nav(tmp_path, MAP, since)
+    assert found == maps / "mg_first.nav"
+    assert pt.install_nav(found, tmp_path, MAP) == maps / f"{MAP}.nav"
+    assert not (maps / "mg_first.nav").exists()
+
+
+def test_nav_older_than_the_run_is_not_taken(tmp_path: Path) -> None:
+    maps = pt.maps_dir(tmp_path)
+    maps.mkdir(parents=True)
+    nav = maps / f"{MAP}.nav"
+    nav.write_bytes(b"x")
+    os.utime(nav, (1, 1))
+    assert pt.find_generated_nav(tmp_path, MAP, time.time()) is None
+
+
+def test_patch_version_comes_from_steam_inf(tmp_path: Path) -> None:
+    inf = tmp_path / "insurgency" / "steam.inf"
+    inf.parent.mkdir(parents=True)
+    inf.write_text("ClientVersion=1\nPatchVersion=2.4.2.4\nProductName=insurgency\n")
+    assert pt.patch_version(tmp_path) == "2.4.2.4"
+    assert pt.patch_version(tmp_path / "none") is None
+
+
+# --- artifacts -------------------------------------------------------------
+
+
+def test_collect_copies_only_build_artifacts_into_the_build_folder(tmp_path: Path) -> None:
+    src = tmp_path / "x.nav"
+    src.write_bytes(b"nav")
+    folder = tmp_path / "out"
+    assert pt.collect(src, folder, f"{MAP}.nav", MAP) == f"{MAP}.nav"
+    assert (folder / f"{MAP}.nav").read_bytes() == b"nav"
+    for bad in ("ministry_coop.nav", "insurgency_misc_dir.vpk", "../server.log", "gameinfo.txt"):
+        with pytest.raises(ValueError):
+            pt.collect(src, folder, bad, MAP)
+    link = tmp_path / "link.nav"
+    link.symlink_to(src)
+    with pytest.raises(ValueError):
+        pt.collect(link, folder, f"{MAP}.nav", MAP)
+    assert sorted(p.name for p in folder.iterdir()) == [f"{MAP}.nav"]
+
+
+def test_write_summary_writes_into_the_build_folder_only(tmp_path: Path) -> None:
+    acts = BuildActivities(paths(tmp_path))
+    summary = BuildSummary(build_id=BUILD, map_name=MAP, state="failed", failure="nav_failed")
+    run(acts.write_summary, SummaryInput(summary=summary))
+    assert (tmp_path / "artifacts" / BUILD / "summary.json").is_file()
+    escaping = replace(summary, build_id="build-X/../../escape")
+    with pytest.raises(ApplicationError):
+        run(acts.write_summary, SummaryInput(summary=escaping))
+    assert not (tmp_path / "escape").exists()

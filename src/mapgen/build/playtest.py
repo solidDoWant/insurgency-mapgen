@@ -1,0 +1,236 @@
+"""The parts of a playtest that need no game: commands, the clone, the nav, bots and artifacts.
+
+The nav is generated on the x64 dedicated server under Wine, which runs only in
+GUI mode on a 24-bit Xvfb screen and is driven over RCON. The bot round runs on
+the 32-bit Linux server from the same clone, whose stdin is its console: the
+round recipe is written there once the console prints ``Setting breakpad``.
+"""
+
+from __future__ import annotations
+
+import re
+import shutil
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+from mapgen.build.models import RoundResult
+from mapgen.model.botlog import parse_log
+
+GAME = "insurgency"
+MODE = "checkpoint"
+PORT = 27015
+MAX_PLAYERS = 32
+DISPLAY = ":99"
+# An 8-bit screen, or none, makes the x64 server fall back to Wine's text console, which crashes.
+XVFB_SCREEN = "1024x768x24"
+READY_LINE = "Setting breakpad"
+NAV_COMMANDS = ("sv_cheats 1", "nav_generate")
+# A round counts when it reaches its length, or ends with Round_Win after this long.
+MIN_ROUND_WIN_MINUTES = 5
+SECURITY = "security"
+INSURGENT = "insurgent"
+
+_MAP_NAME = re.compile(r"mg_[a-z0-9_]+_coop")
+_JOINED = re.compile(r'^L [^"]*"(?P<name>[^"<]*)<\d+><BOT><[^>]*>" joined team "#Team_(?P<team>\w+)"')
+_ENTERED = re.compile(r'^L [^"]*"[^"]*<\d+><BOT><[^>]*>" entered the game')
+_PATCH = re.compile(r"^\s*PatchVersion\s*=\s*(\S+)\s*$", re.MULTILINE)
+
+
+def round_recipe(bots_per_team: int) -> list[str]:
+    """The console commands that start a bot round; sent once, after ``Setting breakpad``."""
+    return [
+        "log on",
+        "sv_logecho 1",
+        "mp_checkpoint_counterattack_disable 1",
+        "ins_bot_count_checkpoint 4",
+        "mp_coop_ai_teammates 1",
+        "mp_coop_ai_teammate_count 0",
+        f"ins_bot_add_t2 {bots_per_team}",
+        "mp_waitingforplayers_cancel 1",
+        "mp_restartround 1",
+    ]
+
+
+def xvfb_command() -> list[str]:
+    return ["Xvfb", DISPLAY, "-screen", "0", XVFB_SCREEN]
+
+
+def nav_server_command(server_root: Path, map_name: str, rcon_password: str) -> list[str]:
+    """The x64 server under Wine, in GUI mode (no ``-console``), with RCON on."""
+    return [
+        "wine",
+        str(server_root / "srcds_x64.exe"),
+        "-game",
+        GAME,
+        "-usercon",
+        "-norestart",
+        "-nohltv",
+        "-port",
+        str(PORT),
+        "-maxplayers",
+        str(MAX_PLAYERS),
+        "+sv_lan",
+        "1",
+        "+rcon_password",
+        rcon_password,
+        "+map",
+        f"{map_name} {MODE}",
+    ]
+
+
+def round_server_command(map_name: str) -> list[str]:
+    """The 32-bit Linux server, run from the clone's root with :func:`round_server_env`."""
+    # Line-buffered, so each console line reaches the worker as it is printed.
+    return [
+        "stdbuf",
+        "-oL",
+        "-eL",
+        "./srcds_linux",
+        "-game",
+        GAME,
+        "-console",
+        "-norestart",
+        "-nohltv",
+        "-port",
+        str(PORT),
+        "-maxplayers",
+        str(MAX_PLAYERS),
+        "+sv_lan",
+        "1",
+        "+sv_hibernate_when_empty",
+        "0",
+        "+map",
+        f"{map_name} {MODE}",
+    ]
+
+
+def round_server_env(server_root: Path) -> dict[str, str]:
+    # srcds_run would set this; srcds_linux is started directly to own its stdin.
+    return {"LD_LIBRARY_PATH": f"{server_root / 'bin'}:{server_root}"}
+
+
+def maps_dir(server_root: Path) -> Path:
+    return server_root / GAME / "maps"
+
+
+def _base_name(map_name: str) -> str:
+    return map_name.removesuffix("_coop")
+
+
+def check_map_name(map_name: str) -> None:
+    """Only this project's maps go into the clone, so cleaning it never touches a stock map."""
+    if _MAP_NAME.fullmatch(map_name) is None:
+        raise ValueError(f"not a generated map name: {map_name!r}")
+
+
+def prepare_clone(server_root: Path, map_name: str, bsp: Path) -> Path:
+    """Remove what an earlier attempt left of this map, then copy the BSP in."""
+    check_map_name(map_name)
+    maps = maps_dir(server_root)
+    for name in (f"{map_name}.bsp", f"{map_name}.nav", f"{_base_name(map_name)}.nav"):
+        (maps / name).unlink(missing_ok=True)
+    target = maps / f"{map_name}.bsp"
+    shutil.copyfile(bsp, target)
+    return target
+
+
+def find_generated_nav(server_root: Path, map_name: str, since: float) -> Path | None:
+    """The nav ``nav_generate`` saved after ``since``, under the map's name or its base name."""
+    maps = maps_dir(server_root)
+    for name in (f"{map_name}.nav", f"{_base_name(map_name)}.nav"):
+        path = maps / name
+        if path.is_file() and not path.is_symlink() and path.stat().st_mtime >= since:
+            return path
+    return None
+
+
+def install_nav(nav: Path, server_root: Path, map_name: str) -> Path:
+    """Rename the generated nav to ``<map>.nav``, the name every later step reads."""
+    target = maps_dir(server_root) / f"{map_name}.nav"
+    if nav != target:
+        nav.replace(target)
+    return target
+
+
+@dataclass(frozen=True)
+class BotCounts:
+    entered: int
+    teams: dict[str, int]
+
+    def missing_team(self) -> str | None:
+        """The first team with no bot, or ``None`` when both teams have bots."""
+        for team in (SECURITY, INSURGENT):
+            if self.teams.get(team, 0) == 0:
+                return team
+        return None
+
+
+def count_bots(lines: Iterable[str]) -> BotCounts:
+    """Bots from ``entered the game`` lines and, per team, from each bot's last ``joined team``."""
+    entered = 0
+    team_of: dict[str, str] = {}
+    for line in lines:
+        if _ENTERED.match(line):
+            entered += 1
+        elif (m := _JOINED.match(line)) is not None:
+            team_of[m["name"]] = m["team"].lower()
+    teams: dict[str, int] = {}
+    for team in sorted(team_of.values()):
+        teams[team] = teams.get(team, 0) + 1
+    return BotCounts(entered=entered, teams=teams)
+
+
+def round_result(round_lines: Sequence[str], all_lines: Sequence[str], minutes: float, end_reason: str) -> RoundResult:
+    """Kills and stuck events of one round's log lines; bots from the log up to its end."""
+    events = parse_log("\n".join(round_lines), {})
+    bots = count_bots(all_lines)
+    return RoundResult(
+        minutes=round(minutes, 2),
+        end_reason=end_reason,
+        kills=len(events["kills"]),
+        stuck_events=len(events["stuck"]),
+        bots=sum(bots.teams.values()),
+    )
+
+
+def is_round_win(line: str) -> bool:
+    return line.startswith("L ") and '"Round_Win"' in line
+
+
+def round_over(elapsed_seconds: float, round_minutes: int, line: str | None) -> str | None:
+    """Why the round is over, or ``None`` while it runs."""
+    if line is not None and is_round_win(line) and elapsed_seconds >= MIN_ROUND_WIN_MINUTES * 60:
+        return "round_win"
+    if elapsed_seconds >= round_minutes * 60:
+        return "time"
+    return None
+
+
+def patch_version(server_root: Path) -> str | None:
+    """``PatchVersion`` from the clone's ``steam.inf``."""
+    path = server_root / GAME / "steam.inf"
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    m = _PATCH.search(text)
+    return None if m is None else m[1]
+
+
+def artifact_names(map_name: str) -> frozenset[str]:
+    """The only names an activity writes into the build folder."""
+    return frozenset({f"{map_name}.bsp", f"{map_name}.nav", f"{map_name}.lin", "compile.log", "server.log"})
+
+
+def collect(source: Path, folder: Path, name: str, map_name: str) -> str:
+    """Copy one produced file into the build folder under an allowed artifact name."""
+    if name not in artifact_names(map_name) or Path(name).name != name:
+        raise ValueError(f"not a build artifact: {name!r}")
+    if source.is_symlink() or not source.is_file():
+        raise ValueError(f"not a regular file: {source}")
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / name
+    if source.resolve() != target.resolve():
+        shutil.copyfile(source, target)
+    return name
