@@ -65,7 +65,8 @@ The command writes all records to `<out>/<map>/`. The map name contains only `a`
 - `model` and `claude_version`: the model and the Claude Code version.
 - `prompt_versions`: the version of each prompt template.
 - `seed` and `brief_sha256`: the seed of the brief and the SHA-256 of the brief file.
-- `revisions`, `replans` and `outcome`: the revisions used, the new layout plans and the outcome.
+- `revisions` and `outcome`: the revisions used and the outcome.
+- `replans` and `replanned`: how many times the Director wrote a new layout plan, and the revision numbers. The loop asks again when the Builder's answer leaves every element that a blocking finding names the same as before. That revision then skips its build and counts as one revision.
 - `error`: why the run ended with `error`, or `null`.
 - `wall_seconds`: the time that the run took.
 - `tokens`: `input_tokens` and `output_tokens` over all calls. Each is `null` when Claude Code reports no count.
