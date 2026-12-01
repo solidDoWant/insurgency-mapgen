@@ -441,7 +441,7 @@ class BuildActivities:
     async def play_rounds(self, request: PlaytestInput, folder: Path, result: PlaytestResult) -> None:
         """Every requested round on ``srcds_linux``, logging to ``server.log`` in the build folder."""
         root = self.paths.server_root
-        command = pt.round_server_command(request.map_name, request.mode)
+        command = pt.round_server_command(request.map_name, request.mode, request.tickrate)
         # Both servers write <game>/console.log; keep the x64 server's out of the way.
         x64_console = pt.console_log(root)
         if x64_console.is_file() and not x64_console.is_symlink():

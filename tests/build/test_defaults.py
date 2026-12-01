@@ -25,7 +25,12 @@ def test_remote_build_command_defaults_to_three_fifteen_minute_rounds_at_time_sc
     assert (parsed.rounds, parsed.round_minutes, parsed.timescale) == (3, 15, 4)
 
 
-@pytest.mark.parametrize("value", ["0", "9"])
-def test_remote_build_command_refuses_a_time_scale_outside_one_to_eight(value: str) -> None:
+def test_remote_build_command_accepts_a_time_scale_of_sixteen_and_no_tickrate_by_default() -> None:
+    parsed = cli.build_parser().parse_args(["remote-build", "spec.yaml", "--out", "o", "--timescale", "16"])
+    assert (parsed.timescale, parsed.tickrate) == (16, None)
+
+
+@pytest.mark.parametrize("value", ["0", "17"])
+def test_remote_build_command_refuses_a_time_scale_outside_one_to_sixteen(value: str) -> None:
     with pytest.raises(SystemExit):
         cli.build_parser().parse_args(["remote-build", "spec.yaml", "--out", "o", "--timescale", value])

@@ -1116,3 +1116,12 @@ def test_a_playtest_of_a_generated_map_refuses_push_mode(tmp_path: Path) -> None
 def test_the_short_team_is_the_one_with_fewer_bots(security: int, insurgent: int, team: str | None) -> None:
     counts = pt.count_bots(bot_lines(security, insurgent))
     assert pt.short_team(counts, 6) == team
+
+
+def test_round_server_command_has_no_tickrate_without_one_and_has_it_with_one() -> None:
+    assert "-tickrate" not in pt.round_server_command(MAP)
+    command = pt.round_server_command(MAP, tickrate=32)
+    assert command[command.index("-tickrate") + 1] == "32"
+    assert command[-2:] == ["+map", f"{MAP} checkpoint"]
+    at = command.index("-tickrate")
+    assert command[:at] + command[at + 2 :] == pt.round_server_command(MAP)

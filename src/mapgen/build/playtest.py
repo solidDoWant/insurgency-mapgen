@@ -179,8 +179,11 @@ def nav_server_command(server_root: Path, map_name: str, rcon_password: str) -> 
     ]
 
 
-def round_server_command(map_name: str, mode: str = MODE) -> list[str]:
-    """The 32-bit Linux server, run from the clone's root with :func:`round_server_env`."""
+def round_server_command(map_name: str, mode: str = MODE, tickrate: int | None = None) -> list[str]:
+    """The 32-bit Linux server, run from the clone's root with :func:`round_server_env`.
+
+    ``-tickrate`` is only on the command line when a rate is asked for.
+    """
     # Line-buffered, so each console line reaches the worker as it is printed.
     return [
         "stdbuf",
@@ -197,6 +200,7 @@ def round_server_command(map_name: str, mode: str = MODE) -> list[str]:
         str(PORT),
         "-maxplayers",
         str(MAX_PLAYERS),
+        *(["-tickrate", str(tickrate)] if tickrate is not None else []),
         "+sv_lan",
         "1",
         "+sv_hibernate_when_empty",
@@ -517,6 +521,7 @@ def round_result(
         captures=telemetry.captures,
         telemetry_samples=len(telemetry.samples),
         telemetry_skipped=telemetry.skipped,
+        tick_interval=telemetry.tick_interval,
     )
 
 

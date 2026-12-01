@@ -6,7 +6,7 @@ volume, starts ``BuildMap`` and serves what the build produced.
 
 - ``POST /builds``: a tar (gzip allowed) of ``<map>.vmf``, ``<map>.txt`` and
   ``options.json``; returns the new build id.
-- ``POST /baselines``: JSON ``{map, rounds, round_minutes, bots_per_team, timescale, mode}``;
+- ``POST /baselines``: JSON ``{map, rounds, round_minutes, bots_per_team, timescale, tickrate, mode}``;
   plays a stock map with its shipped nav and returns the new build id.
 - ``GET /builds/<id>``: the build's state and summary.
 - ``GET /builds/<id>/<file>``: one artifact.
@@ -85,7 +85,8 @@ class BuildOptions(pydantic.BaseModel):
     rounds: int = pydantic.Field(default=3, ge=1, le=3)
     round_minutes: int = pydantic.Field(default=15, ge=5, le=30)
     bots_per_team: int = pydantic.Field(default=6, ge=1, le=16)
-    timescale: int = pydantic.Field(default=4, ge=1, le=8)
+    timescale: int = pydantic.Field(default=4, ge=1, le=16)
+    tickrate: int | None = pydantic.Field(default=None, ge=16, le=66)
     objective_check: bool = False
 
     @pydantic.field_validator("map_name")
@@ -106,7 +107,8 @@ class BaselineRequest(pydantic.BaseModel):
     rounds: int = pydantic.Field(default=3, ge=1, le=3)
     round_minutes: int = pydantic.Field(default=15, ge=5, le=30)
     bots_per_team: int = pydantic.Field(default=6, ge=1, le=16)
-    timescale: int = pydantic.Field(default=4, ge=1, le=8)
+    timescale: int = pydantic.Field(default=4, ge=1, le=16)
+    tickrate: int | None = pydantic.Field(default=None, ge=16, le=66)
     mode: RoundMode = "checkpoint"
 
     @pydantic.field_validator("map")
@@ -324,6 +326,7 @@ async def _post_baseline(request: web.Request) -> web.Response:
         round_minutes=baseline.round_minutes,
         bots_per_team=baseline.bots_per_team,
         timescale=baseline.timescale,
+        tickrate=baseline.tickrate,
         mode=baseline.mode,
     )
     return await _start(request, "Baseline", folder, build, kind="baseline")
@@ -340,6 +343,8 @@ async def _start(
         "bots_per_team": build.bots_per_team,
         "timescale": build.timescale,
     }
+    if build.tickrate is not None:
+        stored["tickrate"] = build.tickrate
     if build.objective_check:
         stored["objective_check"] = True
     if kind != "build":

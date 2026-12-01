@@ -45,7 +45,8 @@ class BuildInput:
     rounds: int = 3  # 1-3
     round_minutes: int = 15  # 5-30
     bots_per_team: int = 6
-    timescale: int = 4  # 1-8; the Linux server's host_timescale once the bots have joined
+    timescale: int = 4  # 1-16; the Linux server's host_timescale once the bots have joined
+    tickrate: int | None = None  # 16-66; the round server's -tickrate, none when unset
     # Complete each stage's objective by console command before the rounds, and record whether spawns moved.
     objective_check: bool = False
     mode: RoundMode = "checkpoint"
@@ -80,6 +81,7 @@ class PlaytestInput:
     timescale: int = 1
     objective_check: bool = False
     mode: RoundMode = "checkpoint"
+    tickrate: int | None = None
     schema_version: int = SCHEMA_VERSION
 
 
@@ -115,6 +117,8 @@ class RoundResult:
     captures: list[Capture] = field(default_factory=list)
     # Position samples written to ``telemetry-<round>.jsonl``, and plugin lines that did not parse.
     telemetry_samples: int = 0
+    # Seconds per server tick, from the plugin's ``tick_interval`` line; ``None`` without a valid line.
+    tick_interval: float | None = None
     telemetry_skipped: int = 0
 
 

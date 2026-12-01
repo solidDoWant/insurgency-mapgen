@@ -28,6 +28,7 @@ _REQUIRED: dict[str, tuple[str, ...]] = {
     "stage_end": ("i", "reason"),
     "captured": ("i", "team", "t"),
     "destroyed": ("i", "team", "t"),
+    "tick_interval": ("s",),
     "pos": ("uid", "team", "x", "y", "z", "t"),
 }
 
@@ -50,6 +51,7 @@ class RoundTelemetry:
     captures: list[Capture] = field(default_factory=list)
     samples: list[Sample] = field(default_factory=list)
     skipped: int = 0
+    tick_interval: float | None = None
 
 
 class _Bad(ValueError):
@@ -91,6 +93,7 @@ class _Event:
     stage: int = 0
     t: float = 0.0
     sample: Sample | None = None
+    seconds: float | None = None
 
 
 def _read(line: str, match: re.Match[str]) -> _Event:
@@ -109,6 +112,11 @@ def _read(line: str, match: re.Match[str]) -> _Event:
             t=_number(fields, "t", MAX_TIME),
         )
         return _Event(event, sample=sample)
+    if event == "tick_interval":
+        seconds = _number(fields, "s", 1.0)
+        if seconds <= 0:
+            raise _Bad("s")
+        return _Event(event, seconds=seconds)
     stage = _integer(fields, "i", MAX_STAGE)
     if stage < 0:
         raise _Bad("i")
@@ -148,6 +156,8 @@ def parse_round(lines: Iterable[str]) -> RoundTelemetry:
         elif event.kind in ("captured", "destroyed") and event.stage not in done:
             done.add(event.stage)
             result.captures.append(Capture(stage=event.stage, t=round(event.t, 2)))
+        elif event.kind == "tick_interval":
+            result.tick_interval = event.seconds
         elif event.sample is not None:
             result.samples.append(event.sample)
     if seen:

@@ -65,6 +65,10 @@ def make_tar(files: dict[str, bytes], extra: Callable[[tarfile.TarFile], None] |
     return buf.getvalue()
 
 
+# What the baseline activity received, by build id: (tickrate, timescale).
+SEEN: dict[str, tuple[int | None, int]] = {}
+
+
 def good_files(**options: Any) -> dict[str, bytes]:
     return {
         f"{MAP}.vmf": b"versioninfo {}\n",
@@ -92,6 +96,7 @@ def activities(root: Path, compile_status: str) -> list[Callable[..., Any]]:
 
     @activity.defn(name="baseline")
     async def baseline(arg: PlaytestInput) -> PlaytestResult:
+        SEEN[arg.build_id] = (arg.tickrate, arg.timescale)
         folder = root / arg.build_id
         (folder / "server.log").write_text("L push round started\n" if arg.mode == "push" else "L round started\n")
         # Stand-ins for game files that must never be served, even if they reached the folder.
@@ -315,6 +320,9 @@ BAD_UPLOADS: dict[str, bytes] = {
     "missing script": make_tar(_without(f"{MAP}.txt")),
     "missing options": make_tar(_without("options.json")),
     "rounds above 3": make_tar(good_files(rounds=4)),
+    "tickrate 15": make_tar(good_files(tickrate=15)),
+    "tickrate 67": make_tar(good_files(tickrate=67)),
+    "timescale 17": make_tar(good_files(timescale=17)),
     "round minutes below 5": make_tar(good_files(round_minutes=4)),
     "unknown option": make_tar(good_files(colour="red")),
     "map name with a path": make_tar({**_without("options.json"), "options.json": b'{"map_name": "../x"}'}),
@@ -525,7 +533,9 @@ BAD_BASELINES: dict[str, bytes] = {
     "round minutes above 30": baseline_body(round_minutes=31),
     "unknown key": baseline_body(colour="red"),
     "timescale 0": baseline_body(timescale=0),
-    "timescale 9": baseline_body(timescale=9),
+    "timescale 17": baseline_body(timescale=17),
+    "tickrate 15": baseline_body(tickrate=15),
+    "tickrate 67": baseline_body(tickrate=67),
     "not json": b"hello",
     "a tar upload": make_tar(good_files()),
 }
@@ -605,3 +615,28 @@ def test_healthz_answers_while_an_upload_is_being_parsed(tmp_path: Path, monkeyp
         asyncio.run(go())
     finally:
         release.set()
+
+
+def test_tickrate_and_a_timescale_of_sixteen_reach_the_activity_and_the_request_record(tmp_path: Path) -> None:
+    async def go() -> None:
+        async with gateway(tmp_path) as (http, client):
+            seen = {}
+            for fields in ({}, {"tickrate": 16, "timescale": 16}, {"tickrate": 66}):
+                resp = await http.post("/baselines", data=baseline_body(map="ministry", **fields), headers=AUTH)
+                assert resp.status == 202, await resp.text()
+                build_id = (await resp.json())["build_id"]
+                await finished(http, client, build_id)
+                stored = json.loads((tmp_path / build_id / "request.json").read_text())
+                assert stored.get("tickrate") == fields.get("tickrate")
+                assert ("tickrate" in stored) == ("tickrate" in fields)
+                seen[json.dumps(fields)] = SEEN[build_id]
+            assert seen == {"{}": (None, 4), '{"tickrate": 16, "timescale": 16}': (16, 16), '{"tickrate": 66}': (66, 4)}
+
+    asyncio.run(go())
+
+
+def test_a_build_upload_accepts_a_tickrate_and_a_timescale_of_sixteen() -> None:
+    options, _ = read_upload(make_tar(good_files(tickrate=32, timescale=16)))
+    assert (options.tickrate, options.timescale) == (32, 16)
+    options, _ = read_upload(make_tar(good_files()))
+    assert (options.tickrate, options.timescale) == (None, 4)

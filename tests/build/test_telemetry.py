@@ -120,3 +120,20 @@ def test_a_destroyed_line_completes_only_its_own_cache_stage() -> None:
     assert obj.destroyed([destroyed], 1)
     assert not obj.destroyed([destroyed], 0)
     assert not obj.destroyed([line("destroyed", "i=12 team=2 t=3.00")], 1)
+
+
+def test_the_round_records_the_tick_interval_the_plugin_logged() -> None:
+    lines = [line("stage_start", "i=0"), line("tick_interval", "s=0.031250")]
+    assert tm.parse_round(lines).tick_interval == 0.03125
+    assert pt.round_result(lines, lines, 1.0, "time").tick_interval == 0.03125
+
+
+def test_a_round_without_a_tick_interval_line_records_none() -> None:
+    lines = [line("stage_start", "i=0")]
+    assert pt.round_result(lines, lines, 1.0, "time").tick_interval is None
+
+
+def test_a_bad_tick_interval_is_skipped_and_counted() -> None:
+    result = tm.parse_round([line("tick_interval", "s=0"), line("tick_interval", "s=abc"), line("tick_interval", "")])
+    assert result.tick_interval is None
+    assert result.skipped == 3

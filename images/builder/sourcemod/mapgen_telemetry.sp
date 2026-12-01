@@ -92,6 +92,7 @@ public void Event_RoundStart(Event event, const char[] name, bool dontBroadcast)
     g_roundStart = GetGameTime();
     g_stage = 0;
     g_running = true;
+    LogToGame("mapgen_telemetry tick_interval s=%.6f", GetTickInterval());
     StageStart();
     g_timer = CreateTimer(SAMPLE_SECONDS, Timer_Sample, _, TIMER_REPEAT | TIMER_FLAG_NO_MAPCHANGE);
 }
