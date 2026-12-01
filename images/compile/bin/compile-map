@@ -26,6 +26,8 @@ cd "$out"
 if [ ! -f "$WINEPREFIX/system.reg" ]; then
   mkdir -p "$(dirname "$WINEPREFIX")"
   wineboot -i >/dev/null 2>&1
+  # wineboot exits before wineserver writes system.reg; that happens when it shuts down.
+  wineserver -w >/dev/null 2>&1
 fi
 
 winpath() { printf 'Z:%s' "${1//\//\\}"; }

@@ -77,6 +77,7 @@ class WorkerPaths:
     compile_map: str = "compile-map"
     wine: str = "wine"
     wineboot: str = "wineboot"
+    wineserver: str = "wineserver"
     # The prefix Wine runs in. The image sets WINEPREFIX; nothing creates it before the first Wine call.
     wine_prefix: Path = Path(os.environ.get("WINEPREFIX", "/var/lib/wine/prefix"))
     wineboot_seconds: float = 180.0
@@ -137,6 +138,9 @@ async def _stop(process: asyncio.subprocess.Process) -> None:
 async def ensure_wine_prefix(paths: WorkerPaths) -> None:
     """Create the Wine prefix when it has no ``system.reg``.
 
+    ``wineboot`` exits once the prefix exists, but the background ``wineserver`` writes the
+    registry files only when it shuts down, so wait for it before the check.
+
     Every activity runs in a fresh worker Job, so no earlier activity has created it, and Wine
     cannot start without it.
     """
@@ -147,15 +151,19 @@ async def ensure_wine_prefix(paths: WorkerPaths) -> None:
         prefix.parent.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
         raise infrastructure(f"could not create {prefix.parent}: {exc}") from exc
-    process = await _start(
-        paths.wineboot, "-i", cwd=prefix.parent, env={"WINEPREFIX": str(prefix)},
-        stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
-    )  # fmt: skip
+    env = {"WINEPREFIX": str(prefix)}
+    quiet = {"stdout": asyncio.subprocess.DEVNULL, "stderr": asyncio.subprocess.DEVNULL}
+    process = await _start(paths.wineboot, "-i", cwd=prefix.parent, env=env, **quiet)
+    server = None
     try:
         async with heartbeating():
             await asyncio.wait_for(process.wait(), paths.wineboot_seconds)
+            server = await _start(paths.wineserver, "-w", cwd=prefix.parent, env=env, **quiet)
+            await asyncio.wait_for(server.wait(), paths.wineboot_seconds)
     except TimeoutError as exc:
         await _stop(process)
+        if server is not None:
+            await _stop(server)
         raise infrastructure(f"wineboot did not finish within {paths.wineboot_seconds:g} seconds") from exc
     if not (prefix / "system.reg").is_file():
         raise infrastructure(f"wineboot left no Wine prefix at {prefix} (exit status {process.returncode})")

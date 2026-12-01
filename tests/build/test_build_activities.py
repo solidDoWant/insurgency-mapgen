@@ -84,18 +84,30 @@ def write_tool(path: Path, body: str) -> Path:
     return path
 
 
+# The real wineboot leaves only the directories; wineserver writes the registry when it shuts down.
 FAKE_WINEBOOT = """
     import os, pathlib
     prefix = pathlib.Path(os.environ["WINEPREFIX"])
-    prefix.mkdir(parents=True, exist_ok=True)
-    (prefix / "system.reg").write_text("")
+    (prefix / "drive_c").mkdir(parents=True, exist_ok=True)
+    pathlib.Path(os.environ["WINE_ENV_LOG"]).write_text(os.environ.get("PATH", "") + "\\n")
+"""
+
+FAKE_WINESERVER = """
+    import os, pathlib, sys
+    assert sys.argv[1:] == ["-w"]
+    pathlib.Path(os.environ["WINEPREFIX"], "system.reg").write_text("")
+    with open(os.environ["WINE_ENV_LOG"], "a") as log:
+        log.write(os.environ.get("PATH", "") + "\\n")
 """
 
 
 def paths(tmp_path: Path, seconds_per_minute: float = 0.05, **kw: Any) -> WorkerPaths:
     wineboot = write_tool(tmp_path / "bin" / "wineboot", FAKE_WINEBOOT)
+    wineserver = write_tool(tmp_path / "bin" / "wineserver", FAKE_WINESERVER)
+    os.environ["WINE_ENV_LOG"] = str(tmp_path / "wine-env.log")
     return WorkerPaths(
         wineboot=str(wineboot),
+        wineserver=str(wineserver),
         wine_prefix=tmp_path / "wine" / "prefix",
         artifacts_root=tmp_path / "artifacts",
         server_root=tmp_path / "server",
@@ -810,6 +822,13 @@ def test_the_nav_step_creates_the_wine_prefix_when_no_compile_ran_first(tmp_path
     assert not acts.paths.wine_prefix.exists()
     assert generate(acts, folder, PlaytestResult(status="ok")) is not None
     assert (acts.paths.wine_prefix / "system.reg").is_file()
+
+
+def test_the_wine_calls_that_create_the_prefix_keep_path(tmp_path: Path) -> None:
+    acts, folder, _, _ = nav_setup(tmp_path, loads_after=0)
+    generate(acts, folder, PlaytestResult(status="ok"))
+    lines = (tmp_path / "wine-env.log").read_text().splitlines()
+    assert lines == [os.environ["PATH"]] * 2
 
 
 def test_an_existing_wine_prefix_is_not_created_again(tmp_path: Path) -> None:
