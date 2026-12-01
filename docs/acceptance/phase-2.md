@@ -42,16 +42,16 @@ Each automated scenario lists its tests on its `Tests:` line, as pytest node IDs
 14. A compile error or leak in a build comes back in the summary mapped to the spec IDs involved.
     Tests: `tests/build/test_compile_fault_ids.py::test_leaked_entity_is_traced_to_its_mapgen_id`, `tests/build/test_compile_fault_ids.py::test_failing_brush_is_traced_to_the_visgroup_it_is_in`
 15. `mapgen validate` passes on the built `first` map: every stage resolves in the Phase 1 objective graph, spawn points sit in their zones with clearance, team numbers and control point links match, one viewpoint exists, and every limit is under 80%.
-    Tests:
+    Tests: `tests/build/test_first_build.py::test_validate_passes_on_the_built_first_map`
 16. `mapgen validate` reports a planted fault (a spawn point inside a wall, a capture zone not linked to its control point) by spec ID.
     Tests: `tests/build/test_validate.py::test_planted_spawn_point_next_to_the_hull_wall_is_reported_by_spec_id`, `tests/build/test_validate.py::test_planted_spawn_point_outside_every_zone_is_reported`, `tests/build/test_validate.py::test_planted_capture_zone_with_a_wrong_link_is_reported_by_spec_id`
 17. The nav mesh the build service generates connects every stage's spawns to its objective (the Phase 1 reachability check).
-    Tests:
+    Tests: `tests/build/test_first_build.py::test_generated_nav_connects_every_stage_spawn_to_its_objective`
 
 **Play and report**
 
 18. The build's bot round plays `first` in checkpoint mode for its full length: the summary shows kills and the stages reached.
-    Tests:
+    Tests: `tests/build/test_first_build.py::test_bot_round_plays_its_full_length_with_kills`
 19. Over three bot rounds of `first`, the stuck rate (stuck events per bot-minute) is no worse than twice the median of shipped-nav corpus rounds measured by the same build service.
     Tests:
 20. `mapgen report` on the built `first` map writes the Phase 1 report, with plan views, every metric and the corpus range for each.
