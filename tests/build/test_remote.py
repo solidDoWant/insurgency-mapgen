@@ -32,7 +32,8 @@ from mapgen.build.remote import (
     service_reachable,
 )
 from mapgen.build.workflow import BuildMap
-from tests.build.test_gateway import MAP, TOKEN, activities, start_test_server
+from tests.build.temporal_server import start_test_server
+from tests.build.test_gateway import MAP, TOKEN, activities
 
 REQUEST = pack_request(MAP, b"versioninfo {}\n", b'"checkpoint" {}\n', {"rounds": 1})
 
