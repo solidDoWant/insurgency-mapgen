@@ -84,8 +84,19 @@ def write_tool(path: Path, body: str) -> Path:
     return path
 
 
+FAKE_WINEBOOT = """
+    import os, pathlib
+    prefix = pathlib.Path(os.environ["WINEPREFIX"])
+    prefix.mkdir(parents=True, exist_ok=True)
+    (prefix / "system.reg").write_text("")
+"""
+
+
 def paths(tmp_path: Path, seconds_per_minute: float = 0.05, **kw: Any) -> WorkerPaths:
+    wineboot = write_tool(tmp_path / "bin" / "wineboot", FAKE_WINEBOOT)
     return WorkerPaths(
+        wineboot=str(wineboot),
+        wine_prefix=tmp_path / "wine" / "prefix",
         artifacts_root=tmp_path / "artifacts",
         server_root=tmp_path / "server",
         client_root=tmp_path / "client",
@@ -687,7 +698,8 @@ def test_playtest_without_a_map_script_in_the_build_is_infrastructure(tmp_path: 
 
 # Stands in for Wine: writes a console log as the x64 server would with -condebug, then idles.
 FAKE_WINE = """
-    import pathlib, sys, time
+    import os, pathlib, sys, time
+    assert (pathlib.Path(os.environ["WINEPREFIX"]) / "system.reg").is_file(), "no Wine prefix"
     assert "-condebug" in sys.argv
     log = pathlib.Path("insurgency/console.log")
     log.parent.mkdir(parents=True, exist_ok=True)
@@ -791,6 +803,31 @@ def test_nav_generate_is_sent_only_once_the_map_is_loaded(tmp_path: Path) -> Non
     assert fake.sent == ["status"] * 4 + list(pt.NAV_COMMANDS)
     assert "console line 79" in (folder / "server-x64.log").read_text().splitlines()
     assert result.files == [pt.XVFB_OUTPUT_LOG, pt.NAV_SERVER_OUTPUT_LOG, "server-x64.log"]
+
+
+def test_the_nav_step_creates_the_wine_prefix_when_no_compile_ran_first(tmp_path: Path) -> None:
+    acts, folder, _, _ = nav_setup(tmp_path, loads_after=0)
+    assert not acts.paths.wine_prefix.exists()
+    assert generate(acts, folder, PlaytestResult(status="ok")) is not None
+    assert (acts.paths.wine_prefix / "system.reg").is_file()
+
+
+def test_an_existing_wine_prefix_is_not_created_again(tmp_path: Path) -> None:
+    acts, folder, _, _ = nav_setup(tmp_path, loads_after=0)
+    prefix = acts.paths.wine_prefix
+    prefix.mkdir(parents=True)
+    (prefix / "system.reg").write_text("kept")
+    write_tool(tmp_path / "bin" / "wineboot", "raise SystemExit(1)")
+    generate(acts, folder, PlaytestResult(status="ok"))
+    assert (prefix / "system.reg").read_text() == "kept"
+
+
+def test_a_wineboot_that_leaves_no_prefix_is_an_infrastructure_failure(tmp_path: Path) -> None:
+    acts, folder, _, _ = nav_setup(tmp_path, loads_after=0)
+    write_tool(tmp_path / "bin" / "wineboot", "raise SystemExit(1)")
+    with pytest.raises(ApplicationError, match="left no Wine prefix") as error:
+        generate(acts, folder, PlaytestResult(status="ok"))
+    assert error.value.type == "infrastructure"
 
 
 FAILING_WINE = """

@@ -23,7 +23,7 @@ mkdir -p "$out"
 [ "$(dirname "$vmf")" = "$out" ] || cp "$vmf" "$out/$name.vmf"
 cd "$out"
 
-if [ ! -d "$WINEPREFIX" ]; then
+if [ ! -f "$WINEPREFIX/system.reg" ]; then
   mkdir -p "$(dirname "$WINEPREFIX")"
   wineboot -i >/dev/null 2>&1
 fi
