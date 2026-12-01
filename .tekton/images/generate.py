@@ -8,7 +8,13 @@ commit the output.
 """
 from pathlib import Path
 
-IMAGES = ["client", "compile"]
+IMAGES = ["client", "compile", "builder"]
+
+# Images built from the repository root also rebuild when the code they install changes, and are
+# tagged with the commit (sha-<12 hex>) instead of a hand-bumped revision.
+ROOT_BUILT = {
+    "builder": ["src/***", "pyproject.toml", "uv.lock", "images/compile/bin/***"],
+}
 
 PIPELINE = '''\
   # Clones the repository and runs the image's Makefile. registrygate supplies the Harbor
@@ -64,8 +70,8 @@ PIPELINE = '''\
               # The Makefile decides the image name and tag; the CLI image has no make.
               apk add --no-cache make >/dev/null
               cd "images/$(params.image)"
-              make "$(params.target)" CONTAINER_REGISTRY="$(params.registry)"
-              echo "image: $(make print-image-name CONTAINER_REGISTRY="$(params.registry)")"
+              make "$(params.target)" CONTAINER_REGISTRY="$(params.registry)"@@TAG@@
+              echo "image: $(make print-image-name CONTAINER_REGISTRY="$(params.registry)"@@TAG@@)"
         workspaces:
           - name: source
             workspace: source
@@ -83,7 +89,7 @@ metadata:
     pipelinesascode.tekton.dev/on-cel-expression: >-
       event == "{event}" &&
       target_branch == "master" &&
-      ("images/{image}/***".pathChanged() || "images/image.mk".pathChanged() || ".tekton/images/***".pathChanged())
+      ({paths})
     pipelinesascode.tekton.dev/max-keep-runs: "5"
 spec:
 {pipeline}  params:
@@ -114,6 +120,12 @@ spec:
 
 here = Path(__file__).parent
 for image in IMAGES:
+    tag = ' IMAGE_TAG="sha-$(echo $(params.revision) | cut -c1-12)"' if image in ROOT_BUILT else ""
+    pipeline = PIPELINE.replace("@@TAG@@", tag)
+    paths = " || ".join(
+        f'"{path}".pathChanged()'
+        for path in [f"images/{image}/***", "images/image.mk", ".tekton/images/***", *ROOT_BUILT.get(image, [])]
+    )
     runs = {
         f"{image}-pull-request.yaml": dict(
             what=f"Builds images/{image} (no push) on pull requests that change it.",
@@ -132,4 +144,4 @@ for image in IMAGES:
                              "      serviceAccountName: ci-release\n")),
     }
     for name, values in runs.items():
-        (here / name).write_text(RUN.format(image=image, pipeline=PIPELINE, **values))
+        (here / name).write_text(RUN.format(image=image, pipeline=pipeline, paths=paths, **values))

@@ -29,7 +29,7 @@
       description: "The images' base: rebuilding an image needs its IMAGE_REVISION bumped",
       matchManagers: ["dockerfile"],
       matchFileNames: ["images/**"],
-      prBodyNotes: ["Bump `IMAGE_REVISION` in the image's Makefile in this PR; the tag is how the cluster picks up the new build."],
+      prBodyNotes: ["Bump `IMAGE_REVISION` in the image's Makefile in this PR (not for images/builder: its tag follows the commit); the tag is how the cluster picks up the new build."],
     },
   ],
 }
