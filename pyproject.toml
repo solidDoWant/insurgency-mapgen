@@ -90,6 +90,7 @@ files = ["src", "tests"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+norecursedirs = [".*", "*.egg", "dist", "node_modules", "venv"]
 addopts = ["--strict-markers", "--strict-config", "-ra"]
 markers = [
     "corpus: needs the official corpus (MAPGEN_CORPUS, default /workspace/corpus); `make corpus-check` runs these, `make test` skips them",
