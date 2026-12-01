@@ -14,8 +14,9 @@ from typing import Literal
 
 import numpy as np
 from numpy.typing import NDArray
-from srctools.bsp import BSP, BModel
+from srctools.bsp import BModel
 
+from mapgen.model.bsp_file import open_bsp
 from mapgen.model.mapscript import MapScript, ScriptEntity
 
 Vec3 = tuple[float, float, float]
@@ -89,7 +90,7 @@ def read_bsp_entities(path: Path, map_name: str | None = None) -> CheckpointEnti
     """Read the checkpoint entities of the BSP at `path`; raises BspEntityError."""
     name = map_name or path.stem
     try:
-        bsp = BSP(path)
+        bsp = open_bsp(path)
         bsp.read()
     except Exception as err:  # srctools raises many types on corrupt files
         raise BspEntityError(f"bsp {name!r}: cannot read {path.name}: {err}") from err

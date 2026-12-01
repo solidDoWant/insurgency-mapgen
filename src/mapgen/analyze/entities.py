@@ -3,9 +3,8 @@
 from collections import Counter
 from collections.abc import Mapping
 
-from srctools.bsp import BSP
-
 from mapgen.analyze import MapFiles, register
+from mapgen.model.bsp_file import open_bsp
 
 
 @register(
@@ -15,7 +14,7 @@ from mapgen.analyze import MapFiles, register
     inputs=["bsp"],
 )
 def entity_counts(files: MapFiles) -> Mapping[str, object]:
-    bsp = BSP(files.path("bsp"))
+    bsp = open_bsp(files.path("bsp"))
     counts = Counter(entity["classname"] for entity in bsp.ents.entities)
     return {
         "by_class": [{"classname": name, "count": counts[name]} for name in sorted(counts)],

@@ -10,6 +10,7 @@ import pytest
 from srctools.bsp import BSP, BSP_LUMPS
 
 from mapgen.cli import main
+from tests.bsp_bombs import lzma_bomb_bsp
 
 FIXTURE = Path(__file__).parent / "fixtures" / "fixture_checkpoint"
 NAME = "base"
@@ -40,6 +41,10 @@ def _bad_dispinfo(scratch: Path) -> bytes:
     return path.read_bytes()
 
 
+def _lzma_bomb(_scratch: Path) -> bytes:
+    return lzma_bomb_bsp(_original("bsp"), claimed_size=1, real_size=4 << 20)
+
+
 def _manifest(corpus: Path) -> None:
     files = {
         p.name: {"size": p.stat().st_size, "sha256": hashlib.sha256(p.read_bytes()).hexdigest()}
@@ -62,6 +67,7 @@ BROKEN = [
     pytest.param("txt", _malformed_script, id="malformed-script"),
     pytest.param("bsp", _truncated("bsp", 3), id="truncated-bsp"),
     pytest.param("bsp", _bad_dispinfo, id="bad-displacement-lump"),
+    pytest.param("bsp", _lzma_bomb, id="lzma-bomb"),
 ]
 
 
