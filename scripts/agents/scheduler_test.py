@@ -955,6 +955,12 @@ class SchedulerTest(unittest.TestCase):
         proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)", marker],
                                 start_new_session=True)
         try:
+            # Under load the command line can read empty for a moment after start-up:
+            # wait until the sleeper is visible by its marker.
+            deadline = time.monotonic() + 30
+            while not s.proc_alive(proc.pid, marker) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertTrue(s.proc_alive(proc.pid, marker))
             log = Path(self.tmp.name) / "dead.jsonl"
             log.write_text(json.dumps({"type": "result", "result": "x\nHANDOFF: done", "is_error": False,
                                        "session_id": "D"}) + "\n")
