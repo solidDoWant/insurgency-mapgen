@@ -177,7 +177,11 @@ def _solid(vmf: VMF, faces: list[Face], kind: str, air: _Air) -> Solid:
     for face in faces:
         wound, normal = _outward(face, center)
         u, v = _axes(normal)
-        side = Side(vmf, [Vec(*p) for p in wound[:3]], mat=_texture(kind, wound, normal, air), uaxis=u, vaxis=v)
+        # vbsp reads a side's three points clockwise as seen from outside the brush, the
+        # reverse of the counter-clockwise winding that gives `normal`. Written the other
+        # way round, every plane faces into its brush and vbsp hangs on the inside-out solids.
+        plane = [Vec(*p) for p in reversed(wound[:3])]
+        side = Side(vmf, plane, mat=_texture(kind, wound, normal, air), uaxis=u, vaxis=v)
         solid.sides.append(side)
     return solid
 
