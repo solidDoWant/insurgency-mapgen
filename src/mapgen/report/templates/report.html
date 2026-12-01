@@ -20,6 +20,34 @@
 {% endfor %}
 </ul>
 {% endif %}
+{% if targets is not none %}
+<h2>Targets</h2>
+<p>The map spec declares these ranges. The table shows the value on the built map and the range of the official maps.</p>
+<table>
+<thead><tr><th>Metric</th><th>Stage</th><th class="number">Value</th><th>Wanted</th><th>Official maps</th><th>Result</th></tr></thead>
+<tbody>
+{% for row in targets %}
+<tr><td><code>{{ row.metric }}</code></td><td>{{ row.stage }}</td><td class="number">{{ row.value }}</td><td>{{ row.wanted }}</td><td>{{ row.corpus }}</td><td>{{ row.status }}</td></tr>
+{% else %}
+<tr><td colspan="6">The spec declares no targets.</td></tr>
+{% endfor %}
+</tbody>
+</table>
+{% endif %}
+{% if findings is not none %}
+<h2>Findings</h2>
+<p>Each finding lists the spec IDs of the elements within 256 units of it.</p>
+<table>
+<thead><tr><th>Source</th><th>Stage</th><th>Finding</th><th>Position (x, y, z)</th><th>Elements around</th></tr></thead>
+<tbody>
+{% for row in findings %}
+<tr><td>{{ row.source }}</td><td>{{ row.stage }}</td><td>{{ row.text }}</td><td>{{ row.where }}</td><td>{{ row.around }}</td></tr>
+{% else %}
+<tr><td colspan="5">There are no findings.</td></tr>
+{% endfor %}
+</tbody>
+</table>
+{% endif %}
 <h2>Metrics of the map</h2>
 <table>
 <thead><tr><th>Metric</th><th class="number">Value</th><th class="number">Lowest</th><th class="number">Median</th><th class="number">Highest</th><th class="number">Percentile</th><th>What it measures</th></tr></thead>

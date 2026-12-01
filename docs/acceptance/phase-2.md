@@ -44,7 +44,7 @@ Each automated scenario lists its tests on its `Tests:` line, as pytest node IDs
 15. `mapgen validate` passes on the built `first` map: every stage resolves in the Phase 1 objective graph, spawn points sit in their zones with clearance, team numbers and control point links match, one viewpoint exists, and every limit is under 80%.
     Tests:
 16. `mapgen validate` reports a planted fault (a spawn point inside a wall, a capture zone not linked to its control point) by spec ID.
-    Tests:
+    Tests: `tests/build/test_validate.py::test_planted_spawn_point_next_to_the_hull_wall_is_reported_by_spec_id`, `tests/build/test_validate.py::test_planted_spawn_point_outside_every_zone_is_reported`, `tests/build/test_validate.py::test_planted_capture_zone_with_a_wrong_link_is_reported_by_spec_id`
 17. The nav mesh the build service generates connects every stage's spawns to its objective (the Phase 1 reachability check).
     Tests:
 
@@ -55,11 +55,11 @@ Each automated scenario lists its tests on its `Tests:` line, as pytest node IDs
 19. Over three bot rounds of `first`, the stuck rate (stuck events per bot-minute) is no worse than twice the median of shipped-nav corpus rounds measured by the same build service.
     Tests:
 20. `mapgen report` on the built `first` map writes the Phase 1 report, with plan views, every metric and the corpus range for each.
-    Tests:
+    Tests: `tests/report/test_built.py::test_built_report_command_checks_targets_and_places_findings`
 21. Each `targets` metric that `first.yaml` declares falls inside the corpus range in the report.
-    Tests:
+    Tests: `tests/report/test_built.py::test_target_is_checked_against_the_authors_range`
 22. A finding on a built map (an analyzer flag or a bot-log stuck cluster) is listed in the report with the spec IDs of the elements around it.
-    Tests:
+   Tests: `tests/report/test_built.py::test_findings_name_the_elements_around_them`, `tests/report/test_built.py::test_five_events_linked_at_128_units_make_a_cluster`
 
 **End to end**
 

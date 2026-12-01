@@ -46,6 +46,7 @@ docs/dev/
   metrics.md               The metric definitions and the analyzer JSON (made from the code).
   nav-format.md            The Insurgency nav file format, field by field.
   map-spec.md              The map spec reader, the linter and its finding codes.
+  validate.md              `mapgen validate`: the checks on a compiled map and their finding codes.
 
 docs/acceptance/
   phase-1.md               The owner's checklist for phase 1: measure.

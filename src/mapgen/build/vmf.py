@@ -141,7 +141,7 @@ def _solid(vmf: VMF, faces: list[Face], kind: str, air: _Air) -> Solid:
 
 
 def _bounds(lo: Point, hi: Point) -> dict[str, list[int]]:
-    return {"max": list(hi), "min": list(lo)}
+    return {"maxs": list(hi), "mins": list(lo)}
 
 
 def _element_boxes(spec: Spec, layout: Layout) -> dict[str, dict[str, list[int]]]:
@@ -187,6 +187,7 @@ def build_map(spec: Spec) -> BuiltMap:
     document = {
         "elements": elements,
         "map": f"mg_{spec.map.name}_coop",
+        "schema": {"name": "spec-ids", "version": IDS_SCHEMA_VERSION},
         "schema_version": IDS_SCHEMA_VERSION,
         "solids": [{"id": ident, "spec_id": spec_id} for ident, spec_id in sorted(solids)],
     }

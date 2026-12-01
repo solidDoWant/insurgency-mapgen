@@ -11,11 +11,13 @@ from pathlib import Path
 from srctools.keyvalues import KeyValError
 
 from mapgen import __version__
-from mapgen.analyze import AnalyzeError, Registry, registered, write
+from mapgen.analyze import AnalyzeError, Registry, check_map_name, registered, write
 from mapgen.analyze import analyze as run_analyzer
 from mapgen.analyze.cache import cache_from_environment
 from mapgen.analyze.output import dumps
 from mapgen.analyze.ranges import compute_ranges, load_documents
+from mapgen.build.validate import ValidateError, validate_map, validation_document
+from mapgen.build.validate import render_findings as render_validation
 from mapgen.build.vmf import build_map
 from mapgen.corpus import CORPUS_ENV, DEFAULT_CORPUS, default_corpus_dir
 from mapgen.corpus.importer import CorpusImportError, import_corpus
@@ -28,6 +30,14 @@ from mapgen.model.bsp_entities import BspEntityError
 from mapgen.model.bsp_file import BspFormatError
 from mapgen.model.mapscript import MapScriptError
 from mapgen.model.nav import NavFormatError, load_nav
+from mapgen.report.built import (
+    BuiltReportError,
+    check_targets,
+    collect_findings,
+    read_ids,
+    read_stuck_positions,
+    read_targets,
+)
 from mapgen.report.html import INDEX_FILE, REPORT_FILE, render_index, render_report
 from mapgen.report.plan import PlanError, read_events, render_plan, write_plans
 from mapgen.spec import findings_document, lint_file, lint_text, parse_spec, render_findings
@@ -90,6 +100,22 @@ def _build(arguments: argparse.Namespace) -> int:
         path = arguments.out / f"{built.name}{suffix}"
         path.write_text(content, encoding="utf-8", newline="\n")
         print(f"wrote {path}")
+    return 0
+
+
+def _validate(arguments: argparse.Namespace) -> int:
+    try:
+        findings = validate_map(arguments.bsp)
+    except (ValidateError, *INPUT_ERRORS, OSError) as error:
+        print(f"mapgen: {error}", file=sys.stderr)
+        return 1
+    document = validation_document(arguments.bsp.stem, findings)
+    print(json.dumps(document, indent=2, sort_keys=True))
+    for line in render_validation(document):
+        print(line, file=sys.stderr)
+    if findings:
+        print(f"mapgen: {arguments.bsp}: {len(findings)} findings", file=sys.stderr)
+        return 1
     return 0
 
 
@@ -260,20 +286,26 @@ def _read_ranges(path: Path) -> dict[str, object]:
 
 
 def _report(arguments: argparse.Namespace, registry: Registry) -> int:
-    corpus: Path = arguments.corpus if arguments.corpus is not None else default_corpus_dir()
-    try:
-        known = sorted({item.map_name for item in read_manifest(corpus)})
-    except ManifestError as error:
-        print(f"mapgen: {error}", file=sys.stderr)
-        return 1
-    if arguments.map not in known:
-        print(f"mapgen: {corpus} has no map {arguments.map!r}. Known maps:", file=sys.stderr)
-        for name in known:
-            print(f"  {name}", file=sys.stderr)
-        return USAGE_ERROR
+    built: Path | None = arguments.built
+    corpus: Path = built or arguments.corpus or default_corpus_dir()
+    if built is None:
+        try:
+            known = sorted({item.map_name for item in read_manifest(corpus)})
+        except ManifestError as error:
+            print(f"mapgen: {error}", file=sys.stderr)
+            return 1
+        if arguments.map not in known:
+            print(f"mapgen: {corpus} has no map {arguments.map!r}. Known maps:", file=sys.stderr)
+            for name in known:
+                print(f"  {name}", file=sys.stderr)
+            return USAGE_ERROR
     try:
         ranges = _read_ranges(arguments.ranges)
-        documents = load_documents(arguments.analyzed, arguments.map)
+        if built is None:
+            documents = load_documents(arguments.analyzed, arguments.map)
+        else:
+            check_map_name(arguments.map)
+            documents = [run_analyzer(a, corpus, arguments.map, nav=arguments.nav, registry=registry) for a in registry]
         objectives = run_analyzer(registry["objectives"], corpus, arguments.map, nav=arguments.nav, registry=registry)
         nav_path = arguments.nav if arguments.nav is not None else corpus / arguments.map / f"{arguments.map}.nav"
         mesh = load_nav(nav_path)
@@ -284,11 +316,21 @@ def _report(arguments: argparse.Namespace, registry: Registry) -> int:
             buffer = io.BytesIO()
             render_plan(mesh, results, entry["stage"], title=arguments.map).save(buffer, format="PNG", compress_level=6)
             plans[entry["stage"]] = buffer.getvalue()
-        page = render_report(arguments.map, documents, ranges, _descriptions(registry), plans)
+        target_rows = findings = None
+        if built is not None:
+            if arguments.spec is not None:
+                target_rows = check_targets(read_targets(arguments.spec), documents, ranges)
+            ids_path = arguments.ids or corpus / arguments.map / f"{arguments.map}.ids.json"
+            elements = read_ids(ids_path) if ids_path.exists() or arguments.ids else []
+            stuck = [] if arguments.botlog is None else read_stuck_positions(arguments.botlog)
+            findings = collect_findings(documents, elements, stuck)
+        page = render_report(
+            arguments.map, documents, ranges, _descriptions(registry), plans, targets=target_rows, findings=findings
+        )
         target = arguments.out / arguments.map / REPORT_FILE
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(page, encoding="utf-8")
-    except (AnalyzeError, PlanError, *INPUT_ERRORS, OSError) as error:
+    except (AnalyzeError, PlanError, BuiltReportError, *INPUT_ERRORS, OSError) as error:
         print(f"mapgen: {error}", file=sys.stderr)
         return 1
     print(target)
@@ -360,7 +402,7 @@ def _add_botlog_parser(commands: "argparse._SubParsersAction[argparse.ArgumentPa
     botlog.set_defaults(handler=lambda arguments: _botlog(arguments, analyzers))
 
 
-def _add_spec_commands(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
+def _add_build_commands(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
     spec = commands.add_parser("spec", help="work with map specs")
     spec_commands = spec.add_subparsers(dest="spec_command", required=True, metavar="COMMAND")
     lint_parser = spec_commands.add_parser(
@@ -385,6 +427,63 @@ def _add_build_command(commands: "argparse._SubParsersAction[argparse.ArgumentPa
     build.add_argument("spec", type=Path, help="the spec YAML file")
     build.add_argument("--out", type=Path, required=True, help="the output folder")
     build.set_defaults(handler=_build)
+    _add_validate_parser(commands)
+
+
+def _add_validate_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
+    validate = commands.add_parser(
+        "validate",
+        help="check a compiled map",
+        description=(
+            "Check a compiled map: every stage resolves, spawn points sit in their zone with clearance, "
+            "team numbers and control point links match the script, one viewpoint exists and no limit is "
+            "80% full. Reads the .nav, .txt and .ids.json next to the BSP. Prints a JSON document of "
+            "findings on stdout and the same as text on stderr. Exits 1 on any finding."
+        ),
+    )
+    validate.add_argument("bsp", type=Path, help="the compiled DIR/<name>.bsp")
+    validate.set_defaults(handler=_validate)
+
+
+def _add_report_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParser]", analyzers: Registry) -> None:
+    report = commands.add_parser(
+        "report",
+        help="write the HTML report of a corpus map",
+        description=(
+            "Write <out>/<map>/report.html: the plan views, every metric of the map and where it falls in the "
+            "corpus range. Run `mapgen analyze all` for the map and `mapgen corpus metrics` first. "
+            "Exits 2 and lists the known maps when the map is not in the corpus."
+        ),
+    )
+    report.add_argument("map", help="the corpus map, for example ministry_coop")
+    report.add_argument(
+        "--out", type=Path, default=DEFAULT_REPORT_OUT, help=f"output directory (default: {DEFAULT_REPORT_OUT})"
+    )
+    report.add_argument(
+        "--analyzed", type=Path, default=DEFAULT_ANALYZE_OUT, help=f"analyzer output (default: {DEFAULT_ANALYZE_OUT})"
+    )
+    report.add_argument(
+        "--ranges", type=Path, default=DEFAULT_METRICS_OUT, help=f"corpus ranges (default: {DEFAULT_METRICS_OUT})"
+    )
+    report.add_argument(
+        "--corpus", type=Path, help=f"the corpus directory (default: ${CORPUS_ENV}, else {DEFAULT_CORPUS})"
+    )
+    report.add_argument("--nav", type=Path, help="a nav file to read instead of the corpus map's nav")
+    report.add_argument(
+        "--built",
+        type=Path,
+        metavar="DIR",
+        help=(
+            "report on a built map: DIR/<map>/ holds <map>.bsp, <map>.nav, <map>.txt and <map>.ids.json. "
+            "The analyzers run on it directly, and the page adds the spec's targets and the findings with spec IDs"
+        ),
+    )
+    report.add_argument("--spec", type=Path, help="with --built: the map spec whose `targets` the report checks")
+    report.add_argument(
+        "--ids", type=Path, help="with --built: the spec-ID map (default: <map>.ids.json beside the BSP)"
+    )
+    report.add_argument("--botlog", type=Path, help="with --built: the JSON `mapgen botlog` wrote, for stuck clusters")
+    report.set_defaults(handler=lambda arguments: _report(arguments, analyzers))
 
 
 def build_parser(registry: Registry | None = None) -> argparse.ArgumentParser:
@@ -394,7 +493,7 @@ def build_parser(registry: Registry | None = None) -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
 
-    _add_spec_commands(commands)
+    _add_build_commands(commands)
 
     corpus = commands.add_parser("corpus", help="work with the official map corpus")
     corpus_commands = corpus.add_subparsers(dest="corpus_command", required=True, metavar="COMMAND")
@@ -502,30 +601,7 @@ def build_parser(registry: Registry | None = None) -> argparse.ArgumentParser:
 
     _add_botlog_parser(commands, analyzers)
 
-    report = commands.add_parser(
-        "report",
-        help="write the HTML report of a corpus map",
-        description=(
-            "Write <out>/<map>/report.html: the plan views, every metric of the map and where it falls in the "
-            "corpus range. Run `mapgen analyze all` for the map and `mapgen corpus metrics` first. "
-            "Exits 2 and lists the known maps when the map is not in the corpus."
-        ),
-    )
-    report.add_argument("map", help="the corpus map, for example ministry_coop")
-    report.add_argument(
-        "--out", type=Path, default=DEFAULT_REPORT_OUT, help=f"output directory (default: {DEFAULT_REPORT_OUT})"
-    )
-    report.add_argument(
-        "--analyzed", type=Path, default=DEFAULT_ANALYZE_OUT, help=f"analyzer output (default: {DEFAULT_ANALYZE_OUT})"
-    )
-    report.add_argument(
-        "--ranges", type=Path, default=DEFAULT_METRICS_OUT, help=f"corpus ranges (default: {DEFAULT_METRICS_OUT})"
-    )
-    report.add_argument(
-        "--corpus", type=Path, help=f"the corpus directory (default: ${CORPUS_ENV}, else {DEFAULT_CORPUS})"
-    )
-    report.add_argument("--nav", type=Path, help="a nav file to read instead of the corpus map's nav")
-    report.set_defaults(handler=lambda arguments: _report(arguments, analyzers))
+    _add_report_parser(commands, analyzers)
 
     index = commands.add_parser(
         "index",

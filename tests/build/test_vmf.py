@@ -12,6 +12,7 @@ from srctools.vmf import VMF, Solid
 
 from mapgen.build.vmf import BuiltMap, build_map
 from mapgen.cli import main
+from mapgen.report.built import read_ids
 from mapgen.spec import Spec, parse_spec
 from mapgen.spec.lint import lint_data, load_yaml, shared_wall
 
@@ -132,7 +133,7 @@ def test_ids_file_maps_every_solid_to_its_spec_id() -> None:
     assert {entry["id"]: entry["spec_id"] for entry in document["solids"]} == {
         solid.id: built.brush_group(solid) for solid in built.vmf.brushes
     }
-    assert document["elements"]["crate_plaza"] == {"min": [1040, 208, 0], "max": [1104, 272, 64]}
+    assert document["elements"]["crate_plaza"] == {"mins": [1040, 208, 0], "maxs": [1104, 272, 64]}
 
 
 @pytest.mark.parametrize("make", [_first, _ramp_spec], ids=["first", "ramps"])
@@ -263,3 +264,11 @@ def test_build_command_writes_the_vmf_and_the_id_map_and_refuses_a_bad_spec(tmp_
     bad.write_text(FIRST.read_text(encoding="utf-8").replace("sky_height: 512", "sky_height: 500"), encoding="utf-8")
     assert main(["build", str(bad), "--out", str(tmp_path / "none")]) == 1
     assert not (tmp_path / "none").exists()
+
+
+def test_report_reads_the_ids_file_the_build_writes(tmp_path: Path) -> None:
+    path = tmp_path / "ids.json"
+    path.write_text(Built(_first()).files.ids, encoding="utf-8")
+    crate = next(element for element in read_ids(path) if element.id == "crate_plaza")
+    assert crate.low == (1040.0, 208.0, 0.0)
+    assert crate.high == (1104.0, 272.0, 64.0)
