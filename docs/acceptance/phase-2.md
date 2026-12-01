@@ -40,7 +40,7 @@ Each automated scenario lists its tests on its `Tests:` line, as pytest node IDs
 13. `mapgen remote-build specs/examples/first.yaml` returns a BSP, a nav mesh, the compile log, the server log and a summary, with no leak and no compile errors.
     Tests: `tests/build/test_remote_service.py::test_remote_build_of_the_first_example_returns_every_artifact`
 14. A compile error or leak in a build comes back in the summary mapped to the spec IDs involved.
-    Tests:
+    Tests: `tests/build/test_compile_fault_ids.py::test_leaked_entity_is_traced_to_its_mapgen_id`, `tests/build/test_compile_fault_ids.py::test_failing_brush_is_traced_to_the_visgroup_it_is_in`
 15. `mapgen validate` passes on the built `first` map: every stage resolves in the Phase 1 objective graph, spawn points sit in their zones with clearance, team numbers and control point links match, one viewpoint exists, and every limit is under 80%.
     Tests:
 16. `mapgen validate` reports a planted fault (a spawn point inside a wall, a capture zone not linked to its control point) by spec ID.

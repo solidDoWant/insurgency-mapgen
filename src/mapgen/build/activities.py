@@ -26,7 +26,7 @@ from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
 from mapgen.build import playtest as pt
-from mapgen.build.compile_log import read_compile_log
+from mapgen.build.compile_log import read_compile_log, spec_ids_of_faults
 from mapgen.build.models import (
     ARTIFACTS_ROOT,
     CompileInput,
@@ -148,6 +148,9 @@ class BuildActivities:
         seconds = round(time.monotonic() - started, 1)
         text = (folder / "compile.log").read_text(encoding="utf-8", errors="replace")
         status, errors = read_compile_log(text, code, bsp.is_file() and bsp.stat().st_size > 0)
+        if status != "ok":
+            ids = spec_ids_of_faults(text, vmf.read_text(encoding="utf-8", errors="replace"))
+            errors = [*errors, *(f"spec ID: {spec_id}" for spec_id in ids)]
         files = sorted(n for n in pt.artifact_names(request.map_name) if (folder / n).is_file())
         result = CompileResult(status=status, compile_seconds=seconds, errors=errors, files=files)
         if status != "ok":
