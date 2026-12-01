@@ -14,6 +14,7 @@ Lines that do not parse are counted and skipped.
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Mapping, Sequence
 from datetime import date
@@ -62,6 +63,7 @@ _STUCK = re.compile(
 )
 _ROUND_WIN = re.compile("^" + _STAMP + r'.*"Round_Win"')
 _TEAM = re.compile(r"#Team_\w+")
+_MAX_STAGE_DIGITS = 9
 _LOOKBACK = 12 * 3600
 _STAGE_START = re.compile(r"^(\d\d):(\d\d):(\d\d) stage (\d+)\s*$")
 # Complete lines that carry nothing we use (joins, leaves, the file header).
@@ -110,6 +112,8 @@ def read_stage_starts(path: Path) -> list[tuple[int, int]]:
     for line in text.splitlines():
         match = _STAGE_START.match(line)
         if match is not None:
+            if len(match.group(4)) > _MAX_STAGE_DIGITS:
+                raise BotLogError(f"{path}: stage number is too long to be a stage index: {line[:40]!r}")
             starts.append((_seconds(*match.group(1, 2, 3)), int(match.group(4))))
     return sorted(starts)
 
@@ -128,10 +132,18 @@ def stage_from_position(position: tuple[float, float], objectives: Mapping[int, 
     best: tuple[float, int] | None = None
     for stage in sorted(objectives):
         ox, oy = objectives[stage]
-        distance = (ox - position[0]) ** 2 + (oy - position[1]) ** 2
+        distance = math.hypot(ox - position[0], oy - position[1])
         if best is None or distance < best[0]:
             best = (distance, stage)
     return None if best is None else best[1]
+
+
+def _finite(text: str) -> float:
+    """A float that JSON can hold; ValueError for text that overflows to infinity."""
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError(f"{text[:20]}... does not fit a float")
+    return value
 
 
 def _team(text: str) -> str:
@@ -172,7 +184,11 @@ def parse_log(
         lines += 1
         if (match := _KILL.match(line)) is not None:
             second = _log_time(match) - origin
-            position = (float(match["x"]), float(match["y"]), float(match["z"]))
+            try:
+                position = (_finite(match["x"]), _finite(match["y"]), _finite(match["z"]))
+            except ValueError:
+                skipped += 1
+                continue
             kills.append(
                 {
                     "second": second,
@@ -188,8 +204,15 @@ def parse_log(
             )
         elif (match := _STUCK.match(line)) is not None:
             second = _log_time(match) - origin
-            position = (float(match["x"]), float(match["y"]), float(match["z"]))
-            goal = None if match["gx"] is None else [float(match["gx"]), float(match["gy"]), float(match["gz"])]
+            try:
+                position = (_finite(match["x"]), _finite(match["y"]), _finite(match["z"]))
+                goal = (
+                    None if match["gx"] is None else [_finite(match["gx"]), _finite(match["gy"]), _finite(match["gz"])]
+                )
+                duration = _finite(match["duration"])
+            except ValueError:
+                skipped += 1
+                continue
             stuck.append(
                 {
                     "second": second,
@@ -198,7 +221,7 @@ def parse_log(
                     "team": _team(match["team"]),
                     "position": list(position),
                     "path_goal": goal,
-                    "duration": float(match["duration"]),
+                    "duration": duration,
                 }
             )
         elif (match := _ROUND_WIN.match(line)) is not None:
