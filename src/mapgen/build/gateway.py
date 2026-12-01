@@ -77,10 +77,10 @@ class BuildOptions(pydantic.BaseModel):
     model_config = pydantic.ConfigDict(extra="forbid", strict=True)
 
     map_name: str = pydantic.Field(pattern=MAP_NAME.pattern)
-    rounds: int = pydantic.Field(default=1, ge=1, le=3)
+    rounds: int = pydantic.Field(default=3, ge=1, le=3)
     round_minutes: int = pydantic.Field(default=15, ge=5, le=30)
     bots_per_team: int = pydantic.Field(default=6, ge=1, le=16)
-    timescale: int = pydantic.Field(default=1, ge=1, le=8)
+    timescale: int = pydantic.Field(default=4, ge=1, le=8)
 
 
 class BaselineRequest(pydantic.BaseModel):
@@ -89,10 +89,10 @@ class BaselineRequest(pydantic.BaseModel):
     model_config = pydantic.ConfigDict(extra="forbid", strict=True)
 
     map: str
-    rounds: int = pydantic.Field(default=1, ge=1, le=3)
+    rounds: int = pydantic.Field(default=3, ge=1, le=3)
     round_minutes: int = pydantic.Field(default=15, ge=5, le=30)
     bots_per_team: int = pydantic.Field(default=6, ge=1, le=16)
-    timescale: int = pydantic.Field(default=1, ge=1, le=8)
+    timescale: int = pydantic.Field(default=4, ge=1, le=8)
 
     @pydantic.field_validator("map")
     @classmethod

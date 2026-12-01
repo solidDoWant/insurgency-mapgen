@@ -372,3 +372,9 @@ def test_baseline_map_load_crash_retries_once_then_is_the_result() -> None:
     summary, _ = run_baseline(fakes)
     assert fakes.baseline_calls == 2
     assert summary.failure == "map_load_failed"
+
+
+@pytest.mark.parametrize("workflow", ["BuildMap", "Baseline"])
+def test_summary_records_the_time_scale_of_the_request(workflow: str) -> None:
+    summary, _ = run(Fakes(), workflow=workflow)
+    assert summary.timescale == 4

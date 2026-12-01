@@ -59,6 +59,7 @@ async def _run_with_summary(
         state="running",
         kind=kind,
         rounds_requested=build.rounds,
+        timescale=build.timescale,
     )
     try:
         await steps(summary)

@@ -15,14 +15,15 @@ Set two environment variables:
 mapgen remote-build specs/examples/first.yaml --out build/first
 ```
 
-The command checks the spec and builds the VMF and the map script on your machine. It sends them to the service and waits. It prints each state change (`queued`, `running`, `succeeded` or `failed`) on stderr. Then it downloads the files into the `--out` folder. A build of one round takes about 30 minutes.
+The command checks the spec and builds the VMF and the map script on your machine. It sends them to the service and waits. It prints each state change (`queued`, `running`, `succeeded` or `failed`) on stderr. Then it downloads the files into the `--out` folder. A build with the default three rounds takes about 30 minutes: the compile, the nav mesh and about 11 minutes of rounds at time scale 4.
 
 If the service is briefly unavailable (a connection error or HTTP 502, 503 or 504) while the command waits or downloads, the command tries again. It waits longer between tries, and prints each retry on stderr. It gives up when the errors last 5 minutes in a row. Any other error, such as a 4xx answer, stops the command at once. The command never sends the build twice.
 
 Options:
 
-- `--rounds N`: the number of bot rounds, 1 to 3. The default is 1.
+- `--rounds N`: the number of bot rounds, 1 to 3. The default is 3.
 - `--round-minutes N`: the length of each round, 5 to 30. The default is 15.
+- `--timescale N`: the engine time scale of the rounds, 1 to 8. The default is 4. Round lengths are in game time, so a 15-minute round takes about 4 real minutes at time scale 4.
 - `--bots-per-team N`: the number of bots on each team. The service default is 6.
 - `--wait-minutes N`: stop waiting after this time. The default is 240.
 - `--vmf FILE`: send this VMF in place of the built one. This is for tests.

@@ -38,10 +38,10 @@ class BuildInput:
 
     build_id: str  # "build-<ULID>", also the workflow id
     map_name: str  # full map name, e.g. "mg_first_coop"
-    rounds: int = 1  # 1-3
+    rounds: int = 3  # 1-3
     round_minutes: int = 15  # 5-30
     bots_per_team: int = 6
-    timescale: int = 1  # 1-8; the Linux server's host_timescale once the bots have joined
+    timescale: int = 4  # 1-8; the Linux server's host_timescale once the bots have joined
     schema_version: int = SCHEMA_VERSION
 
 
@@ -130,6 +130,8 @@ class BuildSummary:
     compile_seconds: float | None = None
     nav_area_count: int | None = None
     rounds_requested: int = 0
+    # The engine time scale the rounds ran at, so a gate compares like with like.
+    timescale: int = 1
     rounds: list[RoundResult] = field(default_factory=list)
     stages_reached: None = None
     patch_version: str | None = None

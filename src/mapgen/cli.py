@@ -118,7 +118,11 @@ def _remote_build(arguments: argparse.Namespace) -> int:
     try:
         vmf = arguments.vmf.read_bytes() if arguments.vmf is not None else built.vmf.encode("utf-8")
         gateway = Gateway(*service_from_environment())
-        options = {"rounds": arguments.rounds, "round_minutes": arguments.round_minutes}
+        options = {
+            "rounds": arguments.rounds,
+            "round_minutes": arguments.round_minutes,
+            "timescale": arguments.timescale,
+        }
         if arguments.bots_per_team is not None:
             options["bots_per_team"] = arguments.bots_per_team
         result = remote_build(
@@ -479,8 +483,11 @@ def _add_remote_build_parser(commands: "argparse._SubParsersAction[argparse.Argu
     )
     remote.add_argument("spec", type=Path, help="the spec YAML file")
     remote.add_argument("--out", type=Path, required=True, help="the folder to download into")
-    remote.add_argument("--rounds", type=int, default=1, choices=[1, 2, 3], help="bot rounds to play (default 1)")
+    remote.add_argument("--rounds", type=int, default=3, choices=[1, 2, 3], help="bot rounds to play (default 3)")
     remote.add_argument("--round-minutes", type=int, default=15, help="minutes of each round, 5 to 30 (default 15)")
+    remote.add_argument(
+        "--timescale", type=int, default=4, choices=range(1, 9), help="engine time scale, 1 to 8 (default 4)"
+    )
     remote.add_argument("--bots-per-team", type=int, default=None, help="bots on each team (service default 6)")
     remote.add_argument("--vmf", type=Path, default=None, help="send this VMF instead of the built one (tests only)")
     remote.add_argument("--wait-minutes", type=float, default=240.0, help="give up waiting after this long")
