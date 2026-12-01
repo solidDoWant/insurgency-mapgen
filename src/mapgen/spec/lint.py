@@ -426,6 +426,11 @@ def _objective_area(spec: Spec, stage: Stage, findings: list[Finding]) -> Area |
     return found
 
 
+def objective_area(spec: Spec, stage: Stage) -> Area | None:
+    """The area that holds a stage's objective, or `None` when it has none or sits outside every area."""
+    return _objective_area(spec, stage, [])
+
+
 def _check_spawn(
     spec: Spec, stage: Stage, *, attackers: bool, goal: Area | None, graph: "nx.Graph[str]", findings: list[Finding]
 ) -> None:
