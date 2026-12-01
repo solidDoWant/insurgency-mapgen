@@ -23,7 +23,7 @@ import os
 import re
 import secrets
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -630,7 +630,7 @@ class BuildActivities:
                 slots = obj.security_bot_slots(lines)
                 await self._checked(con, obj.capture_commands(stage.target, slots))
             else:
-                await self._checked(con, obj.cache_commands(stage.stage))
+                await self._blow_up_cache(con, plan, index, until)
             # The reply window after the command may already have read the whole effect.
             while True:
                 done = obj.stage_result(plan, index, con.recorded)
@@ -649,6 +649,25 @@ class BuildActivities:
         # The restart starts the timed round, so its lines are left for that round's reader.
         await con.send(list(obj.END_COMMANDS))
         return obj.check_result(stages, len(plan))
+
+    async def _blow_up_cache(self, con: _RoundConsole, plan: Sequence[obj.StagePlan], index: int, until: float) -> None:
+        """Fire the cache's explosion once the stage has started, again every few seconds until it is destroyed.
+
+        Stops without firing when the stage's start line does not come before ``until``.
+        """
+        timing = self.round_timing
+        while not obj.stage_started(con.log_lines, index):
+            if self.clock() >= until:
+                LOG.info("objective check %s: no stage_start line before the stage's time ran out", plan[index].stage)
+                return
+            await con.next_line(max(0.01, min(timing.poll_seconds, until - self.clock())))
+        await self._read_for(con, timing.cache_delay_seconds)
+        for _ in range(timing.cache_attempts):
+            await self._checked(con, obj.cache_commands(plan[index].stage))
+            if not obj.destroyed(con.recorded, index):
+                await self._read_for(con, timing.cache_retry_seconds, lambda line: obj.destroyed([line], index))
+            if obj.destroyed(con.recorded, index):
+                return
 
     @staticmethod
     async def _read_for(con: _RoundConsole, seconds: float, until: Callable[[str], bool] | None = None) -> None:

@@ -1,6 +1,7 @@
 """The scripted objective check's stage plan, console reading and pass rule, from console text written here."""
 
 import datetime
+import itertools
 from pathlib import Path
 
 import pytest
@@ -35,6 +36,10 @@ CAPTURED = 'L 01/02/2030 - 10:00:00: Team "#Team_Security" triggered "obj_captur
 
 
 DESTROYED_1 = "L 01/02/2030 - 10:00:00: mapgen_telemetry destroyed i=1 team=2 t=12.00"
+
+
+def started(stage: int) -> str:
+    return f"L 01/02/2030 - 10:00:00: mapgen_telemetry stage_start i={stage}"
 
 
 def moved(current: str, following: str) -> list[str]:
@@ -207,10 +212,15 @@ def test_the_worker_completes_each_stage_in_order_and_records_the_spawn_moves(tm
     acts, folder = act.server_setup(
         tmp_path,
         {
-            "round": [*act.bot_lines(1, 1), *bots, "Gamerules: entering state 'GR_STATE_RND_RUNNING'"],
+            "round": [
+                *act.bot_lines(1, 1),
+                *bots,
+                "Gamerules: entering state 'GR_STATE_RND_RUNNING'",
+                started(0),
+            ],
             "responses": {
-                plaza: [CAPTURED, *moved("spawnzone_1", "spawnzone_2")],
-                bunker: [DESTROYED_1, *moved("spawnzone_2", "spawnzone_3")],
+                plaza: [CAPTURED, *moved("spawnzone_1", "spawnzone_2"), started(1)],
+                bunker: [DESTROYED_1, *moved("spawnzone_2", "spawnzone_3"), started(2)],
                 rear: [CAPTURED],
             },
         },
@@ -258,9 +268,14 @@ def test_the_worker_stops_at_a_cache_whose_explosion_logs_no_destroyed_line(tmp_
     acts, folder = act.server_setup(
         tmp_path,
         {
-            "round": [*act.bot_lines(1, 1), *bots, "Gamerules: entering state 'GR_STATE_RND_RUNNING'"],
+            "round": [
+                *act.bot_lines(1, 1),
+                *bots,
+                "Gamerules: entering state 'GR_STATE_RND_RUNNING'",
+                started(0),
+            ],
             "responses": {
-                capture: [CAPTURED, *moved("spawnzone_1", "spawnzone_2")],
+                capture: [CAPTURED, *moved("spawnzone_1", "spawnzone_2"), started(1)],
                 # The explosion logs nothing; the server's clock runs past the stage's wait.
                 obj.cache_commands("stage_bunker")[0]: [act.TICK_LINE] * STAGE_TICKS,
             },
@@ -277,6 +292,42 @@ def test_the_worker_stops_at_a_cache_whose_explosion_logs_no_destroyed_line(tmp_
         ObjectiveStage("stage_bunker", objective_done=False),
     ]
     assert result.objective_check.passed is False
+
+
+def test_the_explosion_is_sent_only_after_the_stage_start_line_and_the_delay(tmp_path: Path) -> None:
+    folder, _ = _check_round(tmp_path, {})
+    console = (folder / pt.ROUND_CONSOLE).read_text(encoding="utf-8").splitlines()
+    started_at = console.index(started(1))
+    boom = obj.cache_commands("stage_bunker")[0]
+    sent_at = next(i for i, ln in enumerate(console) if ln.endswith(f"{pt.SENT_MARKER} {boom}"))
+    assert started_at < sent_at
+    stamps = _stamped(folder)
+    first = next(t for t, c in stamps if c == boom)
+    capture_sent = next(t for t, c in stamps if c.startswith("mapgen_teleport"))
+    # Capture reply carries the start line, so the explosion waits the delay after it.
+    assert (first - capture_sent).total_seconds() >= act.TIMING.cache_delay_seconds
+
+
+def test_a_cache_whose_destroyed_line_never_comes_is_fired_four_times_five_seconds_apart_then_fails(
+    tmp_path: Path,
+) -> None:
+    folder, _ = _check_round(tmp_path, {})
+    boom = obj.cache_commands("stage_bunker")[0]
+    fired = [t for t, c in _stamped(folder) if c == boom]
+    assert len(fired) == act.TIMING.cache_attempts == 4
+    gaps = [(b - a).total_seconds() for a, b in itertools.pairwise(fired)]
+    assert all(g >= act.TIMING.cache_retry_seconds for g in gaps)
+
+
+def test_a_cache_is_not_fired_again_once_its_destroyed_line_is_logged(tmp_path: Path) -> None:
+    boom = obj.cache_commands("stage_bunker")[0]
+    built = build_map(_first())
+    rear = obj.stage_plan(built.script, built.vmf, built.name)[2]
+    assert rear.target is not None
+    # The last stage gets no reply; the server's clock runs past its wait so the check ends.
+    ticks = {obj.capture_commands(rear.target, [2])[0]: [act.TICK_LINE] * STAGE_TICKS}
+    folder, _ = _check_round(tmp_path, {boom: [DESTROYED_1, *moved("spawnzone_2", "spawnzone_3"), started(2)], **ticks})
+    assert [c for _, c in _stamped(folder)].count(boom) == 1
 
 
 def test_without_the_option_the_worker_sends_no_check_and_records_none(tmp_path: Path) -> None:
@@ -309,9 +360,14 @@ def _check_round(tmp_path: Path, responses: dict[str, list[str]]) -> tuple[Path,
     acts, folder = act.server_setup(
         tmp_path,
         {
-            "round": [*act.bot_lines(1, 1), *bots, "Gamerules: entering state 'GR_STATE_RND_RUNNING'"],
+            "round": [
+                *act.bot_lines(1, 1),
+                *bots,
+                "Gamerules: entering state 'GR_STATE_RND_RUNNING'",
+                started(0),
+            ],
             "responses": {
-                capture: [CAPTURED, *moved("spawnzone_1", "spawnzone_2")],
+                capture: [CAPTURED, *moved("spawnzone_1", "spawnzone_2"), started(1)],
                 # The cache stage that follows does nothing; the server's clock runs past its wait.
                 obj.cache_commands("stage_bunker")[0]: [act.TICK_LINE] * STAGE_TICKS,
                 **responses,
