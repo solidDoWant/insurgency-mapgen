@@ -14,8 +14,10 @@ from mapgen.spec.model import Area, Box, Spec, Stage
 SECURITY = 2
 INSURGENTS = 3
 MAP_ID = "map"
-SPAWNZONE_FLAGS = 4
+SPAWNZONE_FLAGS = 2
 SPAWNPOINT_FLAGS = 1
+# The stock coop maps set this model on every spawn point, by team.
+SPAWN_MODELS = {SECURITY: "models/characters/security_light.mdl", INSURGENTS: "models/characters/insurgent_light.mdl"}
 CAPTURE_FLAGS = 4097
 LIGHT_DROP = 32
 VIEW_DROP = 16
@@ -84,7 +86,7 @@ def _zone_brush(vmf: VMF, make: BrushMaker, classname: str, stage: Stage, zone: 
 
 
 def _spawn(
-    vmf: VMF, make: BrushMaker, spec: Spec, index: int, stage: Stage, *, team: int, enabled: bool
+    vmf: VMF, make: BrushMaker, spec: Spec, index: int, stage: Stage, *, team: int
 ) -> tuple[int, int, int] | None:
     spawn = stage.attackers if team == SECURITY else stage.defenders
     assert spawn is not None
@@ -98,7 +100,7 @@ def _spawn(
         spawn.zone,
         targetname=name,
         TeamNum=str(team),
-        StartDisabled="0" if enabled else "1",
+        StartDisabled="1",
         spawnflags=str(SPAWNZONE_FLAGS),
     )
     covers = [c.box for c in spec.cover if c.area == area.id]
@@ -110,6 +112,7 @@ def _spawn(
             stage.id,
             origin=_vec(x, y, area.min[2]),
             angles="0 0 0",
+            model=SPAWN_MODELS[team],
             TeamNum=str(team),
             StartDisabled="0",
             spawnflags=str(SPAWNPOINT_FLAGS),
@@ -129,7 +132,7 @@ def add_entities(vmf: VMF, spec: Spec, make: BrushMaker) -> None:
         if stage.attackers is None or stage.defenders is None:
             continue
         for team in (SECURITY, INSURGENTS):
-            start = _spawn(vmf, make, spec, index, stage, team=team, enabled=index == 0)
+            start = _spawn(vmf, make, spec, index, stage, team=team)
             if team == SECURITY and first_start is None:
                 first_start = start
         goal = stage.objective

@@ -473,3 +473,16 @@ def test_every_side_plane_faces_out_of_its_brush(make: Callable[[], Spec]) -> No
     solids = list(built.vmf.brushes) + [solid for ent in built.vmf.entities for solid in ent.solids]
     assert solids
     assert _sides_facing_into_their_brush(solids) == []
+
+
+def test_spawn_entities_carry_the_keyvalues_of_the_stock_coop_maps() -> None:
+    built = Built(_first())
+    for zone in _entities(built, "ins_spawnzone"):
+        assert zone["StartDisabled"] == "1"
+        assert zone["spawnflags"] == "2"
+    models = {"2": "models/characters/security_light.mdl", "3": "models/characters/insurgent_light.mdl"}
+    points = _entities(built, "ins_spawnpoint")
+    assert {p["TeamNum"] for p in points} == {"2", "3"}
+    for point in points:
+        assert point["model"] == models[point["TeamNum"]]
+        assert point["spawnflags"] == "1"

@@ -1943,11 +1943,11 @@ entity
 entity
 {
 	"id" "4"
-	"StartDisabled" "0"
+	"StartDisabled" "1"
 	"TeamNum" "2"
 	"classname" "ins_spawnzone"
 	"mapgen_id" "stage"
-	"spawnflags" "4"
+	"spawnflags" "2"
 	"targetname" "spawnzone_1"
 	solid
 	{
@@ -2041,6 +2041,7 @@ entity
 	"angles" "0 0 0"
 	"classname" "ins_spawnpoint"
 	"mapgen_id" "stage"
+	"model" "models/characters/security_light.mdl"
 	"origin" "280 40 0"
 	"spawnflags" "1"
 	editor
@@ -2059,6 +2060,7 @@ entity
 	"angles" "0 0 0"
 	"classname" "ins_spawnpoint"
 	"mapgen_id" "stage"
+	"model" "models/characters/security_light.mdl"
 	"origin" "328 40 0"
 	"spawnflags" "1"
 	editor
@@ -2077,6 +2079,7 @@ entity
 	"angles" "0 0 0"
 	"classname" "ins_spawnpoint"
 	"mapgen_id" "stage"
+	"model" "models/characters/security_light.mdl"
 	"origin" "376 40 0"
 	"spawnflags" "1"
 	editor
@@ -2095,6 +2098,7 @@ entity
 	"angles" "0 0 0"
 	"classname" "ins_spawnpoint"
 	"mapgen_id" "stage"
+	"model" "models/characters/security_light.mdl"
 	"origin" "424 40 0"
 	"spawnflags" "1"
 	editor
@@ -2108,11 +2112,11 @@ entity
 entity
 {
 	"id" "9"
-	"StartDisabled" "0"
+	"StartDisabled" "1"
 	"TeamNum" "3"
 	"classname" "ins_spawnzone"
 	"mapgen_id" "stage"
-	"spawnflags" "4"
+	"spawnflags" "2"
 	"targetname" "spawnzone_1"
 	solid
 	{
@@ -2206,6 +2210,7 @@ entity
 	"angles" "0 0 0"
 	"classname" "ins_spawnpoint"
 	"mapgen_id" "stage"
+	"model" "models/characters/insurgent_light.mdl"
 	"origin" "584 184 0"
 	"spawnflags" "1"
 	editor
@@ -2224,6 +2229,7 @@ entity
 	"angles" "0 0 0"
 	"classname" "ins_spawnpoint"
 	"mapgen_id" "stage"
+	"model" "models/characters/insurgent_light.mdl"
 	"origin" "632 184 0"
 	"spawnflags" "1"
 	editor
@@ -2242,6 +2248,7 @@ entity
 	"angles" "0 0 0"
 	"classname" "ins_spawnpoint"
 	"mapgen_id" "stage"
+	"model" "models/characters/insurgent_light.mdl"
 	"origin" "680 184 0"
 	"spawnflags" "1"
 	editor
@@ -2260,6 +2267,7 @@ entity
 	"angles" "0 0 0"
 	"classname" "ins_spawnpoint"
 	"mapgen_id" "stage"
+	"model" "models/characters/insurgent_light.mdl"
 	"origin" "728 184 0"
 	"spawnflags" "1"
 	editor
