@@ -12,18 +12,22 @@ spec:
   template:
     metadata:
       labels:
-        {{- include "mapgen.labels" "worker" | nindent 8 }}
+        {{- include "mapgen.podLabels" "worker" | nindent 8 }}
     spec:
       {{- include "mapgen.podCommon" . | nindent 6 }}
       # Longer than the longest playtest; the worker finishes its running
       # activity after SIGTERM.
       terminationGracePeriodSeconds: {{ .Values.worker.terminationGracePeriodSeconds }}
+      initContainers:
+        {{- include "mapgen.tbot" . | nindent 8 }}
       containers:
         - name: worker
           image: {{ include "mapgen.image" . | quote }}
           args: ["worker"]
           env:
             {{- include "mapgen.env" . | nindent 12 }}
+          resources:
+            {{- include "mapgen.resources" .Values.worker.resources | nindent 12 }}
           ports:
             {{- include "mapgen.ports" . | nindent 12 }}
           readinessProbe:
@@ -40,7 +44,6 @@ spec:
             - name: teleport-jwt
               mountPath: /var/run/teleport/jwt
               readOnly: true
-        {{- include "mapgen.tbot" . | nindent 8 }}
       volumes:
         {{- include "mapgen.podVolumes" . | nindent 8 }}
         - name: client-windows

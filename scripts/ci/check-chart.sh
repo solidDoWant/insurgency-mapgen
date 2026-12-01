@@ -15,7 +15,8 @@ helm lint --strict "$chart" -f "$chart/ci-values.yaml"
 
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
-helm template insurgency-mapgen "$chart" >"$out/defaults.yaml"
+# The audience has no default, so the defaults render sets only that.
+helm template insurgency-mapgen "$chart" --set tbot.tokenAudience=teleport.example.test >"$out/defaults.yaml"
 helm template insurgency-mapgen "$chart" -f "$chart/ci-values.yaml" >"$out/ci.yaml"
 
 for rendered in "$out/defaults.yaml" "$out/ci.yaml"; do

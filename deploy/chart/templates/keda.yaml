@@ -34,6 +34,7 @@ spec:
         endpoint: {{ $t.address | quote }}
         namespace: {{ $t.namespace | quote }}
         taskQueue: {{ $t.taskQueue | quote }}
+        queueTypes: workflow,activity
         targetQueueSize: "1"
         activationTargetQueueSize: "0"
       authenticationRef:

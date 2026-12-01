@@ -15,9 +15,11 @@ spec:
   template:
     metadata:
       labels:
-        {{- include "mapgen.labels" "gateway" | nindent 8 }}
+        {{- include "mapgen.podLabels" "gateway" | nindent 8 }}
     spec:
       {{- include "mapgen.podCommon" . | nindent 6 }}
+      initContainers:
+        {{- include "mapgen.tbot" . | nindent 8 }}
       containers:
         - name: gateway
           image: {{ include "mapgen.image" . | quote }}
@@ -28,6 +30,8 @@ spec:
               value: {{ .Values.gateway.port | quote }}
             - name: MAPGEN_GATEWAY_TOKEN_FILE
               value: /var/run/mapgen/token/token
+          resources:
+            {{- include "mapgen.resources" .Values.gateway.resources | nindent 12 }}
           ports:
             - name: http
               containerPort: {{ .Values.gateway.port }}
@@ -44,7 +48,6 @@ spec:
             - name: teleport-jwt
               mountPath: /var/run/teleport/jwt
               readOnly: true
-        {{- include "mapgen.tbot" . | nindent 8 }}
       volumes:
         {{- include "mapgen.podVolumes" . | nindent 8 }}
         - name: gateway-token

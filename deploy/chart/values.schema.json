@@ -75,16 +75,17 @@
     "tbot": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["configMap", "image"],
+      "required": ["configMap", "image", "tokenAudience"],
       "properties": {
         "configMap": {"$ref": "#/definitions/name"},
-        "image": {"type": "string"}
+        "image": {"type": "string"},
+        "tokenAudience": {"type": "string"}
       }
     },
     "gateway": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["tokenSecret", "port"],
+      "required": ["tokenSecret", "port", "resources"],
       "properties": {
         "tokenSecret": {
           "type": "object",
@@ -95,16 +96,34 @@
             "key": {"$ref": "#/definitions/name"}
           }
         },
-        "port": {"type": "integer", "minimum": 1, "maximum": 65535}
+        "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+        "resources": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["cpu", "memory"],
+          "properties": {
+            "cpu": {"type": ["string", "number"]},
+            "memory": {"$ref": "#/definitions/name"}
+          }
+        }
       }
     },
     "worker": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["maxReplicas", "terminationGracePeriodSeconds"],
+      "required": ["maxReplicas", "terminationGracePeriodSeconds", "resources"],
       "properties": {
         "maxReplicas": {"type": "integer", "minimum": 1},
-        "terminationGracePeriodSeconds": {"type": "integer", "minimum": 0}
+        "terminationGracePeriodSeconds": {"type": "integer", "minimum": 0},
+        "resources": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["cpu", "memory"],
+          "properties": {
+            "cpu": {"type": ["string", "number"]},
+            "memory": {"$ref": "#/definitions/name"}
+          }
+        }
       }
     },
     "volumes": {
