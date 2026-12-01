@@ -71,6 +71,9 @@ class WorkerPaths:
     compile_map: str = "compile-map"
     wine: str = "wine"
     xvfb: str = "Xvfb"
+    # Where Xvfb creates its display socket, and how long to wait for it before the server starts.
+    x11_socket_dir: Path = Path("/tmp/.X11-unix")
+    display_wait_seconds: float = 20.0
     # The round length is in minutes; tests shorten it.
     seconds_per_minute: float = 60.0
 
@@ -119,6 +122,17 @@ async def _stop(process: asyncio.subprocess.Process) -> None:
     except TimeoutError:
         process.kill()
         await process.wait()
+
+
+async def _wait_for_display(xvfb: asyncio.subprocess.Process, socket: Path, seconds: float) -> None:
+    """Wait until Xvfb opens its display; a server that starts first has none and falls back to a text console."""
+    deadline = time.monotonic() + seconds
+    while not socket.exists():
+        if xvfb.returncode is not None:
+            raise infrastructure(f"Xvfb exited with status {xvfb.returncode} before it opened the display")
+        if time.monotonic() >= deadline:
+            raise infrastructure(f"Xvfb did not open {socket} within {seconds:g} seconds")
+        await asyncio.sleep(0.05)
 
 
 RconCall = Callable[..., Awaitable[str]]
@@ -329,6 +343,8 @@ class BuildActivities:
         try:
             xvfb = await _start(self.paths.xvfb, *pt.xvfb_command()[1:], cwd=root)
             try:
+                socket = self.paths.x11_socket_dir / f"X{pt.DISPLAY.lstrip(':')}"
+                await _wait_for_display(xvfb, socket, self.paths.display_wait_seconds)
                 command = pt.nav_server_command(root, map_name, password)
                 server = await _start(self.paths.wine, *command[1:], cwd=root, env={"DISPLAY": pt.DISPLAY})
                 try:

@@ -89,7 +89,7 @@ def paths(tmp_path: Path, seconds_per_minute: float = 0.05, **kw: Any) -> Worker
         server_root=tmp_path / "server",
         client_root=tmp_path / "client",
         seconds_per_minute=seconds_per_minute,
-        **kw,
+        **{"x11_socket_dir": tmp_path / "x11", "display_wait_seconds": 5.0, **kw},
     )
 
 
@@ -615,6 +615,22 @@ FAKE_WINE = """
     tmp.replace(log)
     time.sleep(60)
 """
+FAKE_XVFB = """
+    import pathlib, time
+    time.sleep(0.3)
+    sock = pathlib.Path(__import__("sys").argv[0]).parents[1] / "x11" / "X99"
+    sock.parent.mkdir(parents=True, exist_ok=True)
+    sock.write_text("")
+    time.sleep(60)
+"""
+DISPLAY_CHECKING_WINE = """
+    import pathlib, sys, time
+    sock = pathlib.Path(sys.argv[0]).parents[1] / "x11" / "X99"
+    log = pathlib.Path("insurgency/console.log")
+    log.parent.mkdir(parents=True, exist_ok=True)
+    log.write_text("display ready\\n" if sock.exists() else "no display\\n")
+    time.sleep(60)
+"""
 IDLE = """
     import time
     time.sleep(60)
@@ -666,7 +682,7 @@ def nav_setup(tmp_path: Path, loads_after: int | None) -> tuple[BuildActivities,
     root = tmp_path / "server"
     pt.maps_dir(root).mkdir(parents=True)
     wine = write_tool(tmp_path / "bin" / "wine", FAKE_WINE)
-    xvfb = write_tool(tmp_path / "bin" / "Xvfb", IDLE)
+    xvfb = write_tool(tmp_path / "bin" / "Xvfb", FAKE_XVFB)
     folder = tmp_path / "artifacts" / BUILD
     folder.mkdir(parents=True)
     clock = FakeClock()
@@ -991,3 +1007,21 @@ def test_the_activity_fills_frame_times_from_replies_read_during_the_round(tmp_p
     # Three replies; the first is dropped, the other two are 40 FPS = 25 ms.
     assert (r.frame_time_min_ms, r.frame_time_avg_ms, r.frame_time_max_ms) == (25.0, 25.0, 25.0)
     assert json.loads(json.dumps(asdict(r)))["frame_time_min_ms"] == 25.0
+
+
+def test_the_x64_server_starts_only_after_xvfb_opens_the_display(tmp_path: Path) -> None:
+    acts, folder, _, _ = nav_setup(tmp_path, loads_after=0)
+    write_tool(tmp_path / "bin" / "wine", DISPLAY_CHECKING_WINE)
+    generate(acts, folder, PlaytestResult(status="ok"))
+    assert (folder / "server-x64.log").read_text().startswith("display ready\n")
+
+
+def test_an_xvfb_that_never_opens_the_display_is_an_infrastructure_failure(tmp_path: Path) -> None:
+    acts, folder, _, _ = nav_setup(tmp_path, loads_after=0)
+    write_tool(tmp_path / "bin" / "Xvfb", IDLE)
+    acts.paths = paths(
+        tmp_path, wine=str(tmp_path / "bin" / "wine"), xvfb=str(tmp_path / "bin" / "Xvfb"), display_wait_seconds=0.3
+    )
+    with pytest.raises(ApplicationError) as error:
+        generate(acts, folder, PlaytestResult(status="ok"))
+    assert error.value.type == "infrastructure"
