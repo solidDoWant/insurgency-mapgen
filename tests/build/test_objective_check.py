@@ -262,8 +262,12 @@ def _check_round(tmp_path: Path, responses: dict[str, list[str]]) -> tuple[Path,
     plaza = obj.stage_plan(built.script, built.vmf, built.name)[0]
     assert plaza.target is not None
     capture = obj.capture_commands(plaza.target, [2])[0]
-    bots = [connected("BOT S", 41), joined("BOT S", 41, "Security"), connected("BOT I", 40)]
-    bots.append(joined("BOT I", 40, "Insurgent"))
+    bots = [
+        connected("BOT I", 40),
+        joined("BOT I", 40, "Insurgent"),
+        connected("BOT S", 41),
+        joined("BOT S", 41, "Security"),
+    ]
     acts, folder = act.server_setup(
         tmp_path,
         {
@@ -291,26 +295,26 @@ def test_cheat_commands_wait_for_the_server_to_confirm_sv_cheats(tmp_path: Path)
     first_cheat = next(i for i, ln in enumerate(text) if ln.endswith(f"{pt.SENT_MARKER} developer 2"))
     assert confirmed < first_cheat
     # The confirmation ends the wait: the next command is not held for the fallback time.
-    stamps = dict((c, t) for t, c in _stamped(folder))
+    stamps = {c: t for t, c in _stamped(folder)}
     assert (stamps["developer 2"] - stamps["sv_cheats 1"]).total_seconds() < act.TIMING.cheats_wait_seconds
 
 
 def test_cheat_commands_go_out_after_the_fallback_wait_when_the_server_is_silent(tmp_path: Path) -> None:
     folder, _ = _check_round(tmp_path, {})
-    stamps = dict((c, t) for t, c in _stamped(folder))
+    stamps = {c: t for t, c in _stamped(folder)}
     waited = (stamps["developer 2"] - stamps["sv_cheats 1"]).total_seconds()
     assert waited >= act.TIMING.cheats_wait_seconds
 
 
 def test_bots_are_moved_only_after_spawn_protection_ends(tmp_path: Path) -> None:
     folder, capture = _check_round(tmp_path, {"sv_cheats 1": ['"sv_cheats" = "1"']})
-    stamps = dict((c, t) for t, c in _stamped(folder))
+    stamps = {c: t for t, c in _stamped(folder)}
     waited = (stamps[capture] - stamps["nb_stop 1"]).total_seconds()
     assert waited >= act.TIMING.spawn_protection_seconds
 
 
 def test_the_servers_reply_to_a_command_is_in_the_console_log_right_after_it(tmp_path: Path) -> None:
-    folder, capture = _check_round(tmp_path, {"nb_stop 1": ["reply to nb_stop"]})
+    folder, _ = _check_round(tmp_path, {"nb_stop 1": ["reply to nb_stop"]})
     text = (folder / pt.ROUND_CONSOLE).read_text(encoding="utf-8").splitlines()
     at = next(i for i, ln in enumerate(text) if ln.endswith(f"{pt.SENT_MARKER} nb_stop 1"))
     assert text[at + 1] == "reply to nb_stop"
