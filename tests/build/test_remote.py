@@ -6,6 +6,8 @@ import asyncio
 import io
 import json
 import tarfile
+import urllib.error
+import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +23,7 @@ from mapgen.build.remote import (
     URL_ENV,
     Gateway,
     RemoteBuildError,
+    TransientGatewayError,
     pack_request,
     remote_build,
     service_from_environment,
@@ -128,3 +131,96 @@ def test_service_comes_from_the_two_environment_variables() -> None:
 
 def test_unreachable_service_is_not_reachable() -> None:
     assert not service_reachable("http://127.0.0.1:9", timeout=1)
+
+
+BUILD_ID = "build-" + "0" * 26
+
+
+class Flaky(Gateway):
+    """Answers ``failures`` polls with ``failure`` first, then a finished build."""
+
+    def __init__(self, failures: int, failure: Exception) -> None:
+        super().__init__("http://x", "t")
+        self.failures = failures
+        self.failure = failure
+        self.posts = 0
+        self.polls = 0
+
+    def json(self, path: str, data: bytes | None = None) -> dict[str, Any]:
+        if data is not None:
+            self.posts += 1
+            return {"build_id": BUILD_ID}
+        self.polls += 1
+        if self.polls <= self.failures:
+            raise self.failure
+        return {"state": "succeeded", "files": []}
+
+
+def _fake_time() -> tuple[list[float], Any, Any]:
+    now = [0.0]
+    return now, (lambda s: now.__setitem__(0, now[0] + s)), (lambda: now[0])
+
+
+def test_a_poll_answered_503_is_retried_and_reported(tmp_path: Path) -> None:
+    gateway = Flaky(2, TransientGatewayError("HTTP 503: no healthy upstream"))
+    _, sleep, clock = _fake_time()
+    messages: list[str] = []
+    result = remote_build(gateway, REQUEST, tmp_path, sleep=sleep, clock=clock, progress=messages.append)
+    assert result.state == "succeeded"
+    assert sum("retrying" in m and "503" in m for m in messages) == 2
+    assert gateway.posts == 1
+
+
+def test_a_gateway_down_longer_than_the_limit_fails(tmp_path: Path) -> None:
+    gateway = Flaky(10**6, TransientGatewayError("HTTP 503"))
+    now, sleep, clock = _fake_time()
+    with pytest.raises(RemoteBuildError, match="gave up"):
+        remote_build(gateway, REQUEST, tmp_path, sleep=sleep, clock=clock)
+    assert 270 <= now[0] <= 300
+    assert gateway.posts == 1
+
+
+def test_a_client_error_answer_fails_at_once(tmp_path: Path) -> None:
+    gateway = Flaky(1, RemoteBuildError("HTTP 404: no such build"))
+    with pytest.raises(RemoteBuildError, match="404"):
+        remote_build(gateway, REQUEST, tmp_path, sleep=lambda s: None, clock=lambda: 0.0)
+    assert gateway.polls == 1
+
+
+def test_http_503_and_connection_errors_are_transient_and_404_is_not(monkeypatch: pytest.MonkeyPatch) -> None:
+    def raiser(error: Exception) -> Any:
+        def fail(*_a: Any, **_k: Any) -> Any:
+            raise error
+
+        return fail
+
+    gateway = Gateway("http://x", "t")
+    for code, transient in ((502, True), (503, True), (504, True), (404, False), (500, False)):
+        err = urllib.error.HTTPError("http://x", code, "m", {}, io.BytesIO(b"x"))  # type: ignore[arg-type]
+        monkeypatch.setattr(urllib.request, "urlopen", raiser(err))
+        with pytest.raises(RemoteBuildError) as info:
+            gateway.json("/p")
+        assert isinstance(info.value, TransientGatewayError) is transient
+    monkeypatch.setattr(urllib.request, "urlopen", raiser(ConnectionResetError("reset")))
+    with pytest.raises(TransientGatewayError):
+        gateway.json("/p")
+
+
+def test_a_download_is_retried_after_503(tmp_path: Path) -> None:
+    class Download(Flaky):
+        def json(self, path: str, data: bytes | None = None) -> dict[str, Any]:
+            if data is None:
+                return {"state": "succeeded", "files": ["summary.json"]}
+            return {"build_id": BUILD_ID}
+
+        def download(self, path: str, target: Path) -> None:
+            self.polls += 1
+            if self.polls <= 1:
+                raise self.failure
+            target.write_text("{}")
+
+    gateway = Download(1, TransientGatewayError("HTTP 503"))
+    _, sleep, clock = _fake_time()
+    result = remote_build(gateway, REQUEST, tmp_path, sleep=sleep, clock=clock)
+    assert [p.name for p in result.files] == ["summary.json"]
+    assert gateway.polls == 2

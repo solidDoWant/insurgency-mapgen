@@ -17,6 +17,8 @@ mapgen remote-build specs/examples/first.yaml --out build/first
 
 The command checks the spec and builds the VMF and the map script on your machine. It sends them to the service and waits. It prints each state change (`queued`, `running`, `succeeded` or `failed`) on stderr. Then it downloads the files into the `--out` folder. A build of one round takes about 30 minutes.
 
+If the service is briefly unavailable (a connection error or HTTP 502, 503 or 504) while the command waits or downloads, the command tries again. It waits longer between tries, and prints each retry on stderr. It gives up when the errors last 5 minutes in a row. Any other error, such as a 4xx answer, stops the command at once. The command never sends the build twice.
+
 Options:
 
 - `--rounds N`: the number of bot rounds, 1 to 3. The default is 1.

@@ -16,6 +16,7 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +24,11 @@ URL_ENV = "MAPGEN_BUILD_URL"
 TOKEN_ENV = "MAPGEN_BUILD_TOKEN"
 
 POLL_SECONDS = 10.0
+# How long in a row a poll or download may keep failing with a transient error before it gives up.
+RETRY_SECONDS = 300.0
+RETRY_FIRST_SECONDS = 2.0
+RETRY_MAX_SECONDS = 30.0
+TRANSIENT_STATUS = (502, 503, 504)
 REQUEST_SECONDS = 60.0
 # The gateway's longest build is 3 rounds of 30 minutes plus setup; wait a little longer than that.
 DEFAULT_WAIT_SECONDS = 4 * 3600.0
@@ -34,6 +40,10 @@ MAX_ARTIFACT_BYTES = 2 * 1024**3
 
 class RemoteBuildError(Exception):
     """The service could not be reached, refused the request or answered nonsense."""
+
+
+class TransientGatewayError(RemoteBuildError):
+    """A connection error or HTTP 502, 503 or 504: the gateway may answer again soon."""
 
 
 @dataclass(frozen=True)
@@ -92,9 +102,14 @@ class Gateway:
             return urllib.request.urlopen(request, timeout=REQUEST_SECONDS)
         except urllib.error.HTTPError as error:
             detail = error.read(2000).decode("utf-8", "replace").strip()
-            raise RemoteBuildError(f"{self.url}{path}: HTTP {error.code}: {detail}") from error
-        except (OSError, ValueError) as error:
+            message = f"{self.url}{path}: HTTP {error.code}: {detail}"
+            if error.code in TRANSIENT_STATUS:
+                raise TransientGatewayError(message) from error
+            raise RemoteBuildError(message) from error
+        except ValueError as error:
             raise RemoteBuildError(f"{self.url}{path}: {error}") from error
+        except OSError as error:
+            raise TransientGatewayError(f"{self.url}{path}: {error}") from error
 
     def json(self, path: str, data: bytes | None = None) -> dict[str, Any]:
         with self._open(path, data) as response:
@@ -126,11 +141,33 @@ def remote_build(
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
     progress: Callable[[str], None] = lambda _message: None,
+    retry_seconds: float = RETRY_SECONDS,
 ) -> RemoteResult:
     """Send ``request``, wait for the build to finish and download its files into ``out``.
 
     A failed build still downloads its files; the result carries its ``failure``.
+    Polls and downloads retry transient errors with backoff for up to ``retry_seconds``
+    in a row. The first send is never retried, so a request is never sent twice.
     """
+
+    def retrying(call: Callable[[], Any]) -> Any:
+        first_failure: float | None = None
+        delay = RETRY_FIRST_SECONDS
+        while True:
+            try:
+                return call()
+            except TransientGatewayError as error:
+                now = clock()
+                if first_failure is None:
+                    first_failure = now
+                if now - first_failure + delay > retry_seconds:
+                    raise RemoteBuildError(
+                        f"{error} (gave up after retrying for {retry_seconds:.0f} seconds)"
+                    ) from error
+                progress(f"retrying in {delay:.0f} seconds: {error}")
+                sleep(delay)
+                delay = min(delay * 2, RETRY_MAX_SECONDS)
+
     build_id = gateway.json("/builds", request).get("build_id")
     if not isinstance(build_id, str) or not re.fullmatch(r"build-[0-9A-Z]{26}", build_id):
         raise RemoteBuildError("the service did not return a build id")
@@ -138,7 +175,7 @@ def remote_build(
     deadline = clock() + wait_seconds
     last = ""
     while True:
-        status = gateway.json(f"/builds/{build_id}")
+        status = retrying(lambda: gateway.json(f"/builds/{build_id}"))
         state = str(status.get("state"))
         if state != last:
             progress(f"{build_id}: {state}")
@@ -158,7 +195,7 @@ def remote_build(
         if not SAFE_NAME.fullmatch(name) or name.startswith("."):
             raise RemoteBuildError(f"the service listed an unsafe file name: {name!r}")
         target = out / name
-        gateway.download(f"/builds/{build_id}/{name}", target)
+        retrying(partial(gateway.download, f"/builds/{build_id}/{name}", target))
         written.append(target)
     failure = status.get("failure")
     return RemoteResult(build_id, state, failure if isinstance(failure, str) else None, written)
