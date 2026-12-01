@@ -34,3 +34,18 @@ Spawn points sit on a 48-unit grid. The grid starts 24 units in from the zone's 
 | Spawns | `too-few-spawn-points`, `spawn-zone-too-small` |
 
 `cover-blocks-path` means that a cover box overlaps a ramp or the 64-unit approach on either side of an opening.
+
+## Report on a built map
+
+```
+mapgen report <map> --built <dir> [--spec <spec.yaml>] [--ids <file>] [--botlog <events.json>]
+```
+
+The command reads `<dir>/<map>/<map>.bsp` and `<map>.nav`. It runs the analyzers on them and writes the usual report page. It does not need `mapgen analyze` first. It still reads the corpus ranges from `--ranges`.
+
+With `--built`, the page also has two sections:
+
+- Targets: each entry of the `targets` list in `--spec`. A stage target `<analyzer>.<path>` reads the stage metric `<analyzer>.stages.<path>`. The row shows the value, the range the author wants, the corpus range, and the result: `inside`, `outside` or `missing`.
+- Findings: each analyzer problem and each stuck cluster in the `--botlog` file (the JSON that `mapgen botlog` writes). A cluster is a group of at least 5 stuck events, each linked to another within 128 units. An analyzer problem sits at the objective of its stage. A cluster sits at its centre. Each finding lists the spec IDs of the elements whose box lies within 256 units of it.
+
+The spec-ID map is `<map>.ids.json` beside the BSP, or the file from `--ids`. It has `schema` (`{"name": "spec-ids", "version": 1}`) and `elements`, a list of `{"id", "min", "max"}` with world coordinates. The code is in `src/mapgen/report/built.py`.

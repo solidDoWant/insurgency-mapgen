@@ -15,6 +15,7 @@ from typing import Final
 from jinja2 import Environment, FileSystemLoader, StrictUndefined, select_autoescape
 
 from mapgen.analyze.ranges import STAGE_LABEL, map_metrics, percentile, stage_metrics, stage_problems
+from mapgen.report.built import FoundProblem, TargetRow
 
 REPORT_FILE: Final = "report.html"
 INDEX_FILE: Final = "index.html"
@@ -78,16 +79,44 @@ def _row(
     return row
 
 
+def _target_row(target: TargetRow) -> dict[str, str]:
+    return {
+        "metric": target.metric,
+        "stage": "" if target.stage is None else str(target.stage),
+        "value": "" if target.value is None else _number(target.value),
+        "wanted": f"{_number(target.low)} to {_number(target.high)}",
+        "corpus": ""
+        if target.corpus_min is None or target.corpus_max is None
+        else f"{_number(target.corpus_min)} to {_number(target.corpus_max)}",
+        "status": target.status,
+    }
+
+
+def _finding_row(finding: FoundProblem) -> dict[str, str]:
+    where = "" if finding.position is None else ", ".join(_number(v) for v in finding.position)
+    return {
+        "source": finding.source,
+        "stage": finding.stage,
+        "text": finding.text,
+        "where": where,
+        "around": ", ".join(finding.around),
+    }
+
+
 def render_report(
     map_name: str,
     documents: Sequence[Mapping[str, object]],
     ranges: Mapping[str, object],
     descriptions: Mapping[str, str],
     plans: Mapping[int, bytes],
+    *,
+    targets: Sequence[TargetRow] | None = None,
+    findings: Sequence[FoundProblem] | None = None,
 ) -> str:
     """The report page of one map: plan views, every metric and its place in the corpus range.
 
-    `plans` holds one PNG per stage, by stage number."""
+    `plans` holds one PNG per stage, by stage number. A built map also passes `targets` (its spec's
+    declared ranges, checked) and `findings` (each with the spec IDs around it); None leaves the section out."""
     known = _ranges_by_key(ranges)
     map_rows = [
         _row(name, value, None, metric=known.get((name, "map")), descriptions=descriptions, ranges=ranges)
@@ -106,6 +135,8 @@ def render_report(
         map_rows=map_rows,
         stage_rows=stage_rows,
         images=images,
+        targets=None if targets is None else [_target_row(t) for t in targets],
+        findings=None if findings is None else [_finding_row(f) for f in findings],
         problems=[{"stage": label, "text": text} for label, text in stage_problems(documents)],
         corpus_size=len(ranges["maps"]),  # type: ignore[arg-type]
         stage_label=STAGE_LABEL,

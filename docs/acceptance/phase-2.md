@@ -55,11 +55,11 @@ Each automated scenario lists its tests on its `Tests:` line, as pytest node IDs
 19. Over three bot rounds of `first`, the stuck rate (stuck events per bot-minute) is no worse than twice the median of shipped-nav corpus rounds measured by the same build service.
     Tests:
 20. `mapgen report` on the built `first` map writes the Phase 1 report, with plan views, every metric and the corpus range for each.
-    Tests:
+    Tests: `tests/report/test_built.py::test_built_report_command_checks_targets_and_places_findings`
 21. Each `targets` metric that `first.yaml` declares falls inside the corpus range in the report.
-    Tests:
+    Tests: `tests/report/test_built.py::test_target_is_checked_against_the_authors_range`
 22. A finding on a built map (an analyzer flag or a bot-log stuck cluster) is listed in the report with the spec IDs of the elements around it.
-    Tests:
+   Tests: `tests/report/test_built.py::test_findings_name_the_elements_around_them`, `tests/report/test_built.py::test_five_events_linked_at_128_units_make_a_cluster`
 
 **End to end**
 
