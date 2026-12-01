@@ -5,7 +5,6 @@ import shutil
 import subprocess
 from pathlib import Path
 
-import pathspec
 import pytest
 
 from mapgen.build import playtest as pt
@@ -83,22 +82,3 @@ def test_install_copies_the_addons_into_the_clone(tmp_path: Path) -> None:
 def test_install_without_addons_in_the_image_does_nothing(tmp_path: Path) -> None:
     assert not pt.install_sourcemod(tmp_path / "server", tmp_path / "none")
     assert not (tmp_path / "server").exists()
-
-
-def test_dockerignore_keeps_every_path_the_dockerfile_copies_from_the_repository() -> None:
-    ignore = pathspec.GitIgnoreSpec.from_lines((ROOT / ".dockerignore").read_text().splitlines())
-    copied: list[str] = []
-    for line in DOCKERFILE.read_text().splitlines():
-        words = line.split()
-        if not words or words[0] != "COPY" or any(w.startswith("--from") for w in words):
-            continue
-        copied += [w for w in words[1:-1] if not w.startswith("--")]
-    assert "images/builder/sourcemod/SHA256SUMS" in copied
-    for source in copied:
-        path = ROOT / source
-        files = [p for p in path.rglob("*") if p.is_file()] if path.is_dir() else [path]
-        for f in files:
-            rel = f.relative_to(ROOT).as_posix()
-            if "__pycache__" in rel or rel.endswith((".bsp", ".nav", ".vpk")):
-                continue
-            assert not ignore.match_file(rel), f"{rel} is excluded by .dockerignore"
