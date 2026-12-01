@@ -44,7 +44,7 @@ Each automated scenario lists its tests on its `Tests:` line, as pytest node IDs
 15. `mapgen validate` passes on the built `first` map: every stage resolves in the Phase 1 objective graph, spawn points sit in their zones with clearance, team numbers and control point links match, one viewpoint exists, and every limit is under 80%.
     Tests:
 16. `mapgen validate` reports a planted fault (a spawn point inside a wall, a capture zone not linked to its control point) by spec ID.
-    Tests:
+    Tests: `tests/build/test_validate.py::test_planted_spawn_point_next_to_the_hull_wall_is_reported_by_spec_id`, `tests/build/test_validate.py::test_planted_spawn_point_outside_every_zone_is_reported`, `tests/build/test_validate.py::test_planted_capture_zone_with_a_wrong_link_is_reported_by_spec_id`
 17. The nav mesh the build service generates connects every stage's spawns to its objective (the Phase 1 reachability check).
     Tests:
 
