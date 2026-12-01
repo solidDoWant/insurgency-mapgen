@@ -76,13 +76,6 @@ def _corpus_metrics(arguments: argparse.Namespace) -> int:
 def _corpus_run(arguments: argparse.Namespace) -> int:
     corpus: Path = arguments.corpus if arguments.corpus is not None else default_corpus_dir()
     try:
-<<<<<<< Updated upstream
-        timings = run_corpus(corpus, arguments.out, jobs=arguments.jobs, maps=arguments.maps)
-    except (AnalyzeError, ManifestError, PlanError, *INPUT_ERRORS, OSError) as error:
-||||||| Stash base
-        timings = run_corpus(corpus, arguments.out, jobs=arguments.jobs, maps=arguments.maps)
-    except (AnalyzeError, ManifestError, PlanError, NavFormatError, OSError) as error:
-=======
         timings = run_corpus(
             corpus,
             arguments.out,
@@ -90,8 +83,7 @@ def _corpus_run(arguments: argparse.Namespace) -> int:
             maps=arguments.maps,
             cache=cache_from_environment(arguments.no_cache),
         )
-    except (AnalyzeError, ManifestError, PlanError, NavFormatError, OSError) as error:
->>>>>>> Stashed changes
+    except (AnalyzeError, ManifestError, PlanError, *INPUT_ERRORS, OSError) as error:
         print(f"mapgen: {error}", file=sys.stderr)
         return 1
     print(arguments.out)
