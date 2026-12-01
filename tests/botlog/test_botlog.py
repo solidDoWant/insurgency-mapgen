@@ -144,3 +144,22 @@ def test_stage_number_too_long_is_a_botlog_error_naming_the_file(tmp_path: Path)
     path.write_text("11:45:00 stage " + "1" * 5000 + "\n")
     with pytest.raises(BotLogError, match=r"x\.log\.stages"):
         read_stage_starts(path)
+
+
+def test_named_team_tags_give_the_same_teams_as_numbered_tags() -> None:
+    named = (
+        'L 12/01/2026 - 00:54:18: "BOT Tom<8><BOT><#Team_Security>" killed "BOT Nik<6><BOT><#Team_Insurgent>"'
+        ' with "mp5<6>" at (3709.919434, -1024.461548, 18.031250)\n'
+        'L 12/01/2026 - 00:55:53: "BOT Jono<5><BOT><#Team_Insurgent>" killed "BOT Chuck<10><BOT><#Team_Security>"'
+        ' with "rpk<16>" at (3678.076660, -975.375732, 16.031250)\n'
+        'L 12/01/2026 - 00:56:00: "BOT Zed<7><BOT><#Team_Insurgent>" stuck (position "1.0 2.0 3.0")'
+        ' (duration "4.5")\n'
+    )
+    doc = parse_log(named, {})
+    assert [(k["killer_team"], k["victim_team"]) for k in doc["kills"]] == [
+        ("security", "insurgent"),
+        ("insurgent", "security"),
+    ]
+    assert [s["team"] for s in doc["stuck"]] == ["insurgent"]
+    numbered = named.replace("#Team_Security", "2").replace("#Team_Insurgent", "3")
+    assert [s["team"] for s in parse_log(numbered, {})["stuck"]] == ["3"]

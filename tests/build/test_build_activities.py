@@ -304,6 +304,22 @@ def test_bots_are_counted_from_the_logs_folder_when_the_console_has_no_log_lines
     assert pt.ROUND_LOGS in result.files
 
 
+def test_kills_and_stuck_lines_only_in_the_log_file_are_counted_when_the_console_echoes_joins(tmp_path: Path) -> None:
+    on_file = [*bot_lines(6, 6), *[KILL.replace("weapon_m4a1", f"w{i}") for i in range(5)], *[STUCK] * 4]
+    acts, folder = server_setup(tmp_path, {"round": bot_lines(6, 6), "log_file": on_file})
+    result = play(acts, folder, request())
+    assert result.status == "ok"
+    r = result.rounds[0]
+    assert (r.kills, r.stuck_events, r.bots) == (5, 4, 12)
+
+
+def test_a_line_in_both_the_console_and_the_log_file_counts_once(tmp_path: Path) -> None:
+    both = [*bot_lines(6, 6), KILL, STUCK]
+    acts, folder = server_setup(tmp_path, {"round": both, "log_file": both})
+    result = play(acts, folder, request())
+    assert (result.rounds[0].kills, result.rounds[0].stuck_events) == (1, 1)
+
+
 def test_a_server_where_no_bot_joins_fails_as_a_bot_round_with_the_console_tail(tmp_path: Path) -> None:
     acts, folder = server_setup(tmp_path, {"round": ["console noise"], "restarts_needed": 99})
     result = play(acts, folder, request())

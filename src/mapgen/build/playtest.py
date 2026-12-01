@@ -9,6 +9,7 @@ written there one line at a time.
 
 from __future__ import annotations
 
+import collections
 import itertools
 import re
 import shutil
@@ -308,6 +309,21 @@ def read_server_log_lines(paths: Iterable[Path]) -> list[str]:
     for path in paths:
         lines += [ln for ln in console_text(path).splitlines() if ln.startswith("L ")]
     return lines
+
+
+def merge_log_lines(file_lines: Sequence[str], console_lines: Sequence[str]) -> list[str]:
+    """The file's lines, then any console line the file lacks; a line in both counts once.
+
+    Equal lines are matched one for one, so two identical events stay two.
+    """
+    unmatched = collections.Counter(file_lines)
+    extra: list[str] = []
+    for line in console_lines:
+        if unmatched[line] > 0:
+            unmatched[line] -= 1
+        else:
+            extra.append(line)
+    return [*file_lines, *extra]
 
 
 def split_rounds(lines: Sequence[str], rounds: int) -> list[list[str]]:

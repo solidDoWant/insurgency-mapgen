@@ -436,13 +436,15 @@ class BuildActivities:
         if logs:
             (folder / pt.ROUND_LOGS).write_text("".join(line + "\n" for line in file_lines), encoding="utf-8")
             result.files.append(pt.ROUND_LOGS)
-        if not log_lines and file_lines:
-            # The server wrote its log to a file and not to the console.
-            log_lines.extend(file_lines)
-            log_path.write_text("".join(line + "\n" for line in file_lines), encoding="utf-8")
+        merged = pt.merge_log_lines(file_lines, log_lines)
+        if len(merged) > len(log_lines):
+            # The server's log files hold lines the console did not echo; the files are the full record.
+            # Rounds are re-cut only then, so a console that has everything keeps its exact round bounds.
+            log_lines[:] = merged
+            log_path.write_text("".join(line + "\n" for line in merged), encoding="utf-8")
             result.rounds = [
                 pt.round_result(part, log_lines, result.rounds[i].minutes, result.rounds[i].end_reason)
-                for i, part in enumerate(pt.split_rounds(file_lines, len(result.rounds)))
+                for i, part in enumerate(pt.split_rounds(merged, len(result.rounds)))
             ]
         result.files.append("server.log")
         if result.status == "ok":
