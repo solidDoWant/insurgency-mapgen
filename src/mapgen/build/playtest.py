@@ -117,6 +117,8 @@ class RoundTiming:
     restart_seconds: float = 120.0
     # Push mode: each bot add waits this long for the ``joined team`` line it should cause.
     add_wait_seconds: float = 10.0
+    # Push mode: each candidate setting gets this long to bring the round to ``RUNNING_LINE``.
+    candidate_seconds: float = 30.0
 
 
 ROUND_TIMING = RoundTiming()
@@ -152,6 +154,21 @@ PUSH_ADD = {SECURITY: "ins_bot_add 1", INSURGENT: "ins_bot_add_t2 1"}
 def push_setup_commands() -> list[str]:
     """What is sent again after the nav-load restart, which drops everything sent before it."""
     return ["log on", "sv_logecho 1", FIND_BOT_COMMANDS]
+
+
+# The console command whose output lists every ``mp_`` setting the server knows.
+FIND_ROUND_SETTINGS = "find mp_"
+# Settings the owner's server config sets (they are tried whether or not the server lists them) ...
+PUSH_CANDIDATES_CONFIGURED = (("mp_minteamplayers", "1"), ("mp_timer_pregame", "1"), ("mp_timer_preround", "1"))
+# ... then player minimums and warm-up times, tried only when the ``find mp_`` output lists them.
+PUSH_CANDIDATES_LISTED = (("mp_minplayers", "0"), ("mp_waitingforplayers_time", "0"), ("mp_joinwaittime", "0"))
+_LISTED_SETTING = re.compile(r"^\s*(mp_[a-z0-9_]+)\b")
+
+
+def push_candidates(find_lines: Sequence[str]) -> list[tuple[str, str]]:
+    """The settings to try, in order: the configured ones, then the listed ones from ``find_lines``."""
+    listed = {m.group(1) for line in find_lines if (m := _LISTED_SETTING.match(line))}
+    return [*PUSH_CANDIDATES_CONFIGURED, *(c for c in PUSH_CANDIDATES_LISTED if c[0] in listed)]
 
 
 def push_start_commands() -> list[str]:

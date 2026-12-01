@@ -31,6 +31,7 @@ from mapgen.build.models import (
     CompileInput,
     PlaytestInput,
     PlaytestResult,
+    PushCandidate,
     SummaryInput,
 )
 
@@ -275,6 +276,7 @@ TIMING = pt.RoundTiming(
     reply_seconds=0.02,
     spawn_protection_seconds=0.4,
     cache_interval_seconds=0.2,
+    candidate_seconds=0.3,
 )
 
 
@@ -1149,6 +1151,8 @@ def test_push_sends_one_bot_then_the_setup_after_the_restart_then_balances_to_si
         "sv_logecho 1",
         "find ins_bot",
         *adds,
+        "find mp_",
+        "mp_minteamplayers 1",
         "mp_waitingforplayers_cancel 1",
         "mp_restartround 1",
         "log off",
@@ -1158,6 +1162,66 @@ def test_push_sends_one_bot_then_the_setup_after_the_restart_then_balances_to_si
     console = (folder / pt.ROUND_CONSOLE).read_text()
     assert console.index("restarting game") < console.index(f"{pt.SENT_MARKER} log on")
     assert console.index(f"{pt.SENT_MARKER} find ins_bot") < console.index("ins_bot_add_t2 - Adds a team 2 bot")
+
+
+def push_candidate_run(tmp_path: Path, extra: dict[str, Any]) -> tuple[PlaytestResult, list[str]]:
+    security = [RESTART_LINES] + [bot_join(f"BOT S{i}", 2 + i, "Security") for i in range(6)]
+    insurgent = [bot_join(f"BOT I{i}", 20 + i, "Insurgent") for i in range(6)]
+    acts, folder = server_setup(
+        tmp_path,
+        {
+            "round": [STUCK],
+            "responses": {"find mp_": ["mp_minplayers : 2", "mp_joinwaittime : 30", "mp_unrelated : 1"]},
+            "sequence": {"ins_bot_add 1": security, "ins_bot_add_t2 1": insurgent},
+            **extra,
+        },
+    )
+    result = play(acts, folder, push_request())
+    return result, (tmp_path / "server" / "stdin.txt").read_text().splitlines()
+
+
+def test_push_stops_at_the_candidate_after_which_the_round_runs(tmp_path: Path) -> None:
+    result, sent = push_candidate_run(tmp_path, {"restarts_needed": 2, "ticks_before_round": 1})
+    assert result.status == "ok"
+    assert result.push_candidates == [
+        PushCandidate("mp_minteamplayers", "1", False),
+        PushCandidate("mp_timer_pregame", "1", True),
+    ]
+    tail = sent[sent.index("find mp_") :]
+    assert tail[:-2] == [
+        "find mp_",
+        "mp_minteamplayers 1",
+        "mp_waitingforplayers_cancel 1",
+        "mp_restartround 1",
+        "mp_timer_pregame 1",
+        "mp_waitingforplayers_cancel 1",
+        "mp_restartround 1",
+    ]
+
+
+def test_push_records_every_candidate_when_none_starts_the_round(tmp_path: Path) -> None:
+    result, sent = push_candidate_run(tmp_path, {"never_running": True, "ticks_before_round": 1})
+    assert result.status == "bot_round_failed"
+    assert result.push_candidates == [
+        PushCandidate("mp_minteamplayers", "1", False),
+        PushCandidate("mp_timer_pregame", "1", False),
+        PushCandidate("mp_timer_preround", "1", False),
+        PushCandidate("mp_minplayers", "0", False),
+        PushCandidate("mp_joinwaittime", "0", False),
+    ]
+    assert "round never started" in result.errors[0]
+    assert "mp_joinwaittime 0" in result.errors[0]
+    assert "mp_unrelated 0" not in sent
+
+
+def test_push_candidates_use_listed_names_after_the_configured_ones() -> None:
+    assert pt.push_candidates(["  mp_waitingforplayers_time : 30 : , sv", "mp_other : 1"]) == [
+        ("mp_minteamplayers", "1"),
+        ("mp_timer_pregame", "1"),
+        ("mp_timer_preround", "1"),
+        ("mp_waitingforplayers_time", "0"),
+    ]
+    assert len(pt.push_candidates([])) == 3
 
 
 def test_push_sends_another_bot_to_the_short_team_when_a_bot_lands_on_the_wrong_side(tmp_path: Path) -> None:
