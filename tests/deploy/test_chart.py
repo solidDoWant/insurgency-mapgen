@@ -175,6 +175,13 @@ def test_tbot_is_a_native_sidecar_with_the_cluster_join_setup(docs: list[dict[st
 
 
 @pytest.mark.parametrize("controller", ["gateway", "worker"])
+def test_app_waits_for_tbot_to_write_the_jwt(docs: list[dict[str, Any]], controller: str) -> None:
+    probe = tbot(docs, controller)["startupProbe"]
+    assert probe["httpGet"] == {"path": "/readyz", "port": "tbot-diag"}
+    assert probe["periodSeconds"] * probe["failureThreshold"] >= 60
+
+
+@pytest.mark.parametrize("controller", ["gateway", "worker"])
 def test_tbot_is_locked_down_with_fixed_resources(docs: list[dict[str, Any]], controller: str) -> None:
     bot = tbot(docs, controller)
     expected = {"cpu": "25m", "memory": "64Mi"}
