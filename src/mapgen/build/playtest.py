@@ -88,13 +88,11 @@ class RoundTiming:
     reply_seconds: float = 1.0
     # A bot spawns protected (30 s); it is moved only after this long.
     spawn_protection_seconds: float = 32.0
-    # A cache is blown up this long after the plugin logs the stage's start; the server is still setting the
-    # stage up before that, and an explosion then does nothing.
-    cache_delay_seconds: float = 5.0
-    # Without a ``destroyed`` line this long after an explosion, it is sent again.
-    cache_retry_seconds: float = 5.0
-    # Explosions sent for one cache before the stage fails (the first and the retries).
-    cache_attempts: int = 4
+    # The cache's explosion is sent this long after the plugin logs the stage's start, and again this long
+    # after each send; an explosion sent while the server still sets the stage up does nothing.
+    cache_interval_seconds: float = 10.0
+    # Explosions sent for one cache before the stage fails: one every interval, 90 s in all.
+    cache_attempts: int = 9
     # Push mode: the server must print ``restarting game`` this long after the first bot is added
     # (the nav mesh loads on demand), and goes quiet afterwards; else the setup goes out anyway.
     restart_seconds: float = 120.0

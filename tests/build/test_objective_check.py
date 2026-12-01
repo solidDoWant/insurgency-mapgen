@@ -9,7 +9,7 @@ import pytest
 from mapgen.build import objective as obj
 from mapgen.build import playtest as pt
 from mapgen.build.activities import OBJECTIVE_STAGE_SECONDS
-from mapgen.build.models import ObjectiveStage
+from mapgen.build.models import ObjectiveStage, PlaytestResult
 from mapgen.build.vmf import build_map
 from mapgen.spec import Spec, parse_spec
 from mapgen.spec.lint import lint_data, load_yaml
@@ -233,7 +233,13 @@ def test_the_worker_completes_each_stage_in_order_and_records_the_spawn_moves(tm
     assert result.objective_check is not None
     assert result.objective_check.stages == [
         ObjectiveStage("stage_plaza", objective_done=True, spawns_moved=True),
-        ObjectiveStage("stage_bunker", objective_done=True, spawns_moved=True),
+        ObjectiveStage(
+            "stage_bunker",
+            objective_done=True,
+            spawns_moved=True,
+            attempt=1,
+            delay_seconds=act.TIMING.cache_interval_seconds,
+        ),
         ObjectiveStage("stage_rear", objective_done=True),
     ]
     assert result.objective_check.passed is True
@@ -294,7 +300,7 @@ def test_the_worker_stops_at_a_cache_whose_explosion_logs_no_destroyed_line(tmp_
     assert result.objective_check.passed is False
 
 
-def test_the_explosion_is_sent_only_after_the_stage_start_line_and_the_delay(tmp_path: Path) -> None:
+def test_the_explosion_is_sent_only_after_the_stage_start_line_and_one_interval(tmp_path: Path) -> None:
     folder, _ = _check_round(tmp_path, {})
     console = (folder / pt.ROUND_CONSOLE).read_text(encoding="utf-8").splitlines()
     started_at = console.index(started(1))
@@ -304,19 +310,62 @@ def test_the_explosion_is_sent_only_after_the_stage_start_line_and_the_delay(tmp
     stamps = _stamped(folder)
     first = next(t for t, c in stamps if c == boom)
     capture_sent = next(t for t, c in stamps if c.startswith("mapgen_teleport"))
-    # Capture reply carries the start line, so the explosion waits the delay after it.
-    assert (first - capture_sent).total_seconds() >= act.TIMING.cache_delay_seconds
+    assert (first - capture_sent).total_seconds() >= act.TIMING.cache_interval_seconds
 
 
-def test_a_cache_whose_destroyed_line_never_comes_is_fired_four_times_five_seconds_apart_then_fails(
+def test_a_cache_turns_developer_on_when_its_stage_starts(tmp_path: Path) -> None:
+    folder, _ = _check_round(tmp_path, {})
+    sent = [c for _, c in _stamped(folder)]
+    boom = obj.cache_commands("stage_bunker")[0]
+    teleport = next(i for i, c in enumerate(sent) if c.startswith("mapgen_teleport"))
+    assert sent.count("developer 2") == 2
+    assert teleport < sent.index("developer 2", teleport) < sent.index(boom)
+
+
+def test_a_destroyed_cache_records_the_attempt_and_the_delay_after_the_stage_start(tmp_path: Path) -> None:
+    boom = obj.cache_commands("stage_bunker")[0]
+    built = build_map(_first())
+    rear = obj.stage_plan(built.script, built.vmf, built.name)[2]
+    assert rear.target is not None
+    # The last stage gets no reply; the server's clock runs past its wait so the check ends.
+    ticks = {obj.capture_commands(rear.target, [2])[0]: [act.TICK_LINE] * STAGE_TICKS}
+    responses = {boom: [DESTROYED_1, *moved("spawnzone_2", "spawnzone_3"), started(2)], **ticks}
+    _, _, result = _check_round_result(tmp_path, responses)
+    assert result.objective_check is not None
+    summary = result.objective_check.stages
+    assert summary[1].attempt == 1
+    assert summary[1].delay_seconds == act.TIMING.cache_interval_seconds
+    assert summary[1].developer_lines == []
+
+
+def test_a_cache_whose_destroyed_line_never_comes_is_fired_nine_times_one_interval_apart_then_fails(
     tmp_path: Path,
 ) -> None:
     folder, _ = _check_round(tmp_path, {})
     boom = obj.cache_commands("stage_bunker")[0]
     fired = [t for t, c in _stamped(folder) if c == boom]
-    assert len(fired) == act.TIMING.cache_attempts == 4
+    assert len(fired) == act.TIMING.cache_attempts == 9
     gaps = [(b - a).total_seconds() for a, b in itertools.pairwise(fired)]
-    assert all(g >= act.TIMING.cache_retry_seconds for g in gaps)
+    assert all(g >= act.TIMING.cache_interval_seconds for g in gaps)
+
+
+def test_a_failed_cache_keeps_the_developer_lines_that_name_the_explosion_and_the_cache() -> None:
+    plan = [
+        obj.StagePlan("stage_bunker", "cache", None, "spawnzone_1"),
+        obj.StagePlan("stage_rear", "capture", (0.0, 0.0, 0.0), "spawnzone_2"),
+    ]
+    lines = [
+        "noise",
+        "  input boom_stage_bunker.Explode(): 1.00",
+        "cache_stage_bunker take damage",
+        "boom_stage_rear.Explode()",
+    ]
+    result = obj.stage_result(plan, 0, lines)
+    assert result == ObjectiveStage(
+        "stage_bunker",
+        objective_done=False,
+        developer_lines=["input boom_stage_bunker.Explode(): 1.00", "cache_stage_bunker take damage"],
+    )
 
 
 def test_a_cache_is_not_fired_again_once_its_destroyed_line_is_logged(tmp_path: Path) -> None:
@@ -347,6 +396,11 @@ def _stamped(folder: Path) -> list[tuple[datetime.datetime, str]]:
 
 
 def _check_round(tmp_path: Path, responses: dict[str, list[str]]) -> tuple[Path, str]:
+    folder, capture, _ = _check_round_result(tmp_path, responses)
+    return folder, capture
+
+
+def _check_round_result(tmp_path: Path, responses: dict[str, list[str]]) -> tuple[Path, str, PlaytestResult]:
     built = build_map(_first())
     plaza = obj.stage_plan(built.script, built.vmf, built.name)[0]
     assert plaza.target is not None
@@ -378,8 +432,7 @@ def _check_round(tmp_path: Path, responses: dict[str, list[str]]) -> tuple[Path,
     (folder / f"{act.MAP}.vmf").write_text(built.vmf, encoding="utf-8")
     req = act.request()
     req.objective_check = True
-    act.play(acts, folder, req)
-    return folder, capture
+    return folder, capture, act.play(acts, folder, req)
 
 
 def test_cheat_commands_wait_for_the_server_to_confirm_sv_cheats(tmp_path: Path) -> None:
@@ -389,13 +442,13 @@ def test_cheat_commands_wait_for_the_server_to_confirm_sv_cheats(tmp_path: Path)
     first_cheat = next(i for i, ln in enumerate(text) if ln.endswith(f"{pt.SENT_MARKER} developer 2"))
     assert confirmed < first_cheat
     # The confirmation ends the wait: the next command is not held for the fallback time.
-    stamps = {c: t for t, c in _stamped(folder)}
+    stamps = {c: t for t, c in reversed(_stamped(folder))}
     assert (stamps["developer 2"] - stamps["sv_cheats 1"]).total_seconds() < act.TIMING.cheats_wait_seconds
 
 
 def test_cheat_commands_go_out_after_the_fallback_wait_when_the_server_is_silent(tmp_path: Path) -> None:
     folder, _ = _check_round(tmp_path, {})
-    stamps = {c: t for t, c in _stamped(folder)}
+    stamps = {c: t for t, c in reversed(_stamped(folder))}
     waited = (stamps["developer 2"] - stamps["sv_cheats 1"]).total_seconds()
     assert waited >= act.TIMING.cheats_wait_seconds
 

@@ -266,8 +266,7 @@ TIMING = pt.RoundTiming(
     cheats_wait_seconds=0.4,
     reply_seconds=0.02,
     spawn_protection_seconds=0.4,
-    cache_delay_seconds=0.3,
-    cache_retry_seconds=0.2,
+    cache_interval_seconds=0.2,
 )
 
 
