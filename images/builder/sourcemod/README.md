@@ -14,6 +14,8 @@ The plugin writes to the game log with `LogToGame`. Each line is `mapgen_telemet
 | `stage_end i=N reason=R` | Stage `N` ends. `R` is `captured`, `destroyed` or `round_end`. |
 | `captured i=N team=T t=S` | The objective of stage `N` was captured by team `T`. |
 | `destroyed i=N team=T t=S` | The cache of stage `N` was destroyed. |
+| `teleported i=N x=X y=Y z=Z` | The server command `mapgen_teleport N X Y Z` moved client `N`. |
+| `teleport_failed i=N reason=R` | `mapgen_teleport` was given bad arguments or a client that is not alive in the game. Nothing moved. |
 | `pos uid=U team=T x=X y=Y z=Z t=S` | A live bot's position. One line per bot per sample. |
 
 `t` is `GetGameTime()` minus the round start, in game seconds with 2 decimals. The sample timer runs every 5.0 game seconds from the round start. The plugin logs no nav areas; the reader finds them from the map's nav file.

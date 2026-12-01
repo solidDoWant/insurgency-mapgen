@@ -4,7 +4,11 @@ With ``developer 2`` on, the game prints a line each time it turns a spawn zone 
 (``[ins_spawnzone] 'spawnzone_2' enabled for team 2. ...``) and logs ``triggered "obj_captured"``
 when Security takes a point. ``ent_dump`` shows no enabled state for a spawn zone, so those lines
 are the only record of the spawns moving. A capture is done by blinding the bots and moving every
-Security bot into the zone with ``setpos_player <player index> x y z``. A cache is destroyed by
+Security bot into the zone with ``mapgen_teleport <player index> x y z``, a server command of the
+``mapgen_telemetry`` plugin (``setpos_player`` does nothing on a dedicated server, which has no command
+client). The plugin answers ``teleported i=<index> ...`` or ``teleport_failed ...``, and the next ``pos``
+sample of each bot says whether it is in the zone; ``teleport_report`` turns both into log lines.
+A cache is destroyed by
 firing the ``env_explosion`` the VMF writer puts above it. A cache stage is done when the telemetry
 plugin logs ``destroyed`` for it, also for the last stage.
 """
@@ -38,6 +42,8 @@ END_COMMANDS = ("nb_blind 0", "nb_player_move 1", "developer 0", "mp_restartroun
 POINT_HEIGHT = 64
 BOT_HEIGHT = 16
 TEAMS = (SECURITY, INSURGENTS)
+# A bot whose position is within this many units of the capture target counts as in the capture zone.
+ZONE_RADIUS = 64.0
 
 _ZONE = re.compile(r"^\[ins_spawnzone\] '(?P<zone>[^']+)' (?P<state>enabled|disabled) for team (?P<team>\d+)\.")
 # The server's reply to a cvar change: ``"sv_cheats" = "1"``.
@@ -46,6 +52,11 @@ _CAPTURED = re.compile(r'^L [^"]*Team "#Team_Security" triggered "obj_captured"'
 _DESTROYED = re.compile(r"^L [^\"]*mapgen_telemetry destroyed i=(?P<stage>\d+)(?:\s|$)")
 _CLIENT = re.compile(
     r'^L [^"]*"(?P<name>[^"<]*)<(?P<uid>\d+)><(?P<steam>[^>]*)><[^>]*>" (?P<event>connected|disconnected)\b'
+)
+_TELEPORTED = re.compile(r"mapgen_telemetry teleported i=(?P<index>\d+)(?:\s|$)")
+_TELEPORT_FAILED = re.compile(r"mapgen_telemetry teleport_failed i=(?P<index>-?\d+)(?:\s|$)")
+_POS = re.compile(
+    r"mapgen_telemetry pos uid=(?P<uid>\d+) team=(?P<team>\d+) x=(?P<x>-?[\d.]+) y=(?P<y>-?[\d.]+) z=(?P<z>-?[\d.]+)"
 )
 _JOINED = re.compile(r'^L [^"]*"[^"<]*<(?P<uid>\d+)><[^>]*><[^>]*>" joined team "#Team_(?P<team>\w+)"')
 
@@ -142,7 +153,32 @@ def capture_commands(target: tuple[float, float, float], slots: Sequence[int]) -
     """Move every Security bot into the capture zone, 16 units above the floor under the control point."""
     x, y, z = (round(v) for v in target)
     z += BOT_HEIGHT - POINT_HEIGHT
-    return [f"setpos_player {slot} {x} {y} {z}" for slot in slots]
+    return [f"mapgen_teleport {slot} {x} {y} {z}" for slot in slots]
+
+
+def teleport_report(lines: Iterable[str], slots: Sequence[int], target: tuple[float, float, float]) -> list[str]:
+    """One line per teleport reply and one per Security bot's last ``pos`` sample: was the move done, is it in the zone.
+
+    The plugin's ``pos`` samples carry the user id, not the slot, so the bots are reported by user id.
+    """
+    replies: dict[int, str] = {}
+    last_pos: dict[int, tuple[float, float, float]] = {}
+    for line in lines:
+        if (m := _TELEPORTED.search(line)) is not None:
+            replies[int(m["index"])] = "teleported"
+        elif (m := _TELEPORT_FAILED.search(line)) is not None:
+            replies[int(m["index"])] = "failed"
+        elif (m := _POS.search(line)) is not None and int(m["team"]) == 2:
+            last_pos[int(m["uid"])] = (float(m["x"]), float(m["y"]), float(m["z"]))
+    report = [f"teleport i={slot}: {replies.get(slot, 'no reply')}" for slot in slots]
+    tx, ty, tz = target[0], target[1], target[2] + BOT_HEIGHT - POINT_HEIGHT
+    for uid in sorted(last_pos):
+        x, y, z = last_pos[uid]
+        inside = ((x - tx) ** 2 + (y - ty) ** 2 + (z - tz) ** 2) ** 0.5 <= ZONE_RADIUS
+        report.append(
+            f"teleport uid={uid}: {'in' if inside else 'not in'} the capture zone at x={x:.1f} y={y:.1f} z={z:.1f}"
+        )
+    return report
 
 
 def cache_commands(stage: str) -> list[str]:
