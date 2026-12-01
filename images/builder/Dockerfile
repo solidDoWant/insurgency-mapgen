@@ -89,7 +89,7 @@ ENV PATH=/opt/mapgen/bin:$PATH \
     WINEPREFIX=/var/lib/wine/prefix
 
 # The worker is the default command; the gateway pod passes `gateway` as its argument. Both read
-# their settings from the chart's environment. The Wine prefix is created on first use, not at
+# their settings from the chart's environment. The Wine prefix is created by each activity that runs Wine, not at
 # build time.
 ENTRYPOINT ["tini", "--", "python", "-m", "mapgen.build.worker"]
 CMD ["worker"]
