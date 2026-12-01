@@ -320,7 +320,7 @@ def test_the_recipe_waits_for_a_quiet_console_and_goes_one_line_per_write(tmp_pa
     assert result.status == "ok"
     gaps = [float(x) for x in (tmp_path / "server" / "quiet-before-command.txt").read_text().split()]
     # The first command arrives only after the console was quiet; no command arrives mid-chatter.
-    assert gaps[0] >= TIMING.quiet_seconds
+    assert gaps[0] >= TIMING.quiet_seconds - 0.05  # the two clocks differ by a few ms
     sent = (tmp_path / "server" / "stdin.txt").read_text().splitlines()
     assert sent[: len(RECIPE)] == RECIPE
 
