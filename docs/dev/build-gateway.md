@@ -24,6 +24,7 @@ Every request needs the header `Authorization: Bearer <token>`. The only excepti
 - `rounds`: from 1 to 3. The default is 1.
 - `round_minutes`: from 5 to 30. The default is 15.
 - `bots_per_team`: from 1 to 16. The default is 6.
+- `timescale`: from 1 to 8. The default is 1. It speeds up the bot rounds with the server's `host_timescale` (see [the build worker](build-worker.md)).
 
 The gateway refuses any other archive with 400 and stores nothing. For example, it refuses links, folders, paths, extra files, unknown keys and files that are larger than 50 MB together.
 
@@ -40,7 +41,7 @@ A baseline plays a stock map with the nav file that ships with the game. Scenari
 `POST /baselines` takes a JSON object as the request body. It uses the same token and the same 50 MB limit as `POST /builds`. The object holds these keys:
 
 - `map`: the name of a stock map in the server copy, for example `ministry_coop`. It uses lowercase letters, digits and `_` only, and it cannot start with `mg_`. This key is required.
-- `rounds`, `round_minutes` and `bots_per_team`: the same values and limits as in `options.json`.
+- `rounds`, `round_minutes`, `bots_per_team` and `timescale`: the same values and limits as in `options.json`.
 
 The gateway refuses any other body with 400 and stores nothing. If the body is good, the gateway makes a build id, writes `request.json` with `"kind": "baseline"` to the build's folder and starts the `Baseline` workflow. It returns 202 with the same JSON as `POST /builds`. You read the baseline with `GET /builds/<build id>`.
 

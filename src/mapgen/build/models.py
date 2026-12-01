@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Literal
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 TASK_QUEUE = "mapgen-build"
 ARTIFACTS_ROOT = "/artifacts"
 
@@ -41,6 +41,7 @@ class BuildInput:
     rounds: int = 1  # 1-3
     round_minutes: int = 15  # 5-30
     bots_per_team: int = 6
+    timescale: int = 1  # 1-8; the Linux server's host_timescale once the bots have joined
     schema_version: int = SCHEMA_VERSION
 
 
@@ -69,11 +70,13 @@ class PlaytestInput:
     rounds: int
     round_minutes: int
     bots_per_team: int
+    timescale: int = 1
     schema_version: int = SCHEMA_VERSION
 
 
 @dataclass
 class RoundResult:
+    # Game minutes: wall minutes x timescale.
     minutes: float
     end_reason: str
     kills: int
@@ -84,6 +87,11 @@ class RoundResult:
     insurgent_bots: int = 0
     # Stuck events per bot-minute; the workflow fills it in.
     stuck_rate: float | None = None
+    timescale: int = 1
+    wall_minutes: float = 0.0
+    # Server frame time in milliseconds; ``None`` until a console format is confirmed.
+    frame_time_avg_ms: float | None = None
+    frame_time_max_ms: float | None = None
 
 
 def stuck_rate(round_: RoundResult) -> float | None:

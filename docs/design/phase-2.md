@@ -149,6 +149,8 @@ The operator's answers to the Phase 2 design review (#124), on the owner's behal
     - The builder image has the 32-bit runtime of the Linux server, as the spike server pod has.
     - Not tested yet: whether the Linux server loads a nav generated at view distance 6000. The first real build tests that. If it fails, the phase pauses for the operator.
 
+37. **Engine time scale for bot rounds (experiment).** This is the owner's approval in #49 (comment 7303836832). Build and baseline requests take an optional `timescale`, an integer from 1 to 8. The default is 1, so builds and the gate's baselines do not change. When it is not 1, the Linux server gets `sv_cheats 1` and `host_timescale <n>` right after both teams' bots have joined, and the wait for the round end shrinks by that factor. Rounds are measured in game time: `minutes` is wall minutes × `timescale`, and the stuck rate uses game minutes. Each round also reports `timescale`, `wall_minutes` and the server's frame time (`null` until a console format is confirmed). The operator compares runs. A later decision sets any new default.
+
 **How the build service ships (D1–D9)**
 
 30. **The chart contract (D1, D6).** The chart is the project's own, with no library-chart dependency. Its values follow media-processor's `config.temporal` shape:
