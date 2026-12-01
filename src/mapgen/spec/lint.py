@@ -349,7 +349,7 @@ def _spawn_cells(zone: Box) -> Iterator[tuple[int, int]]:
 
 
 def clear_spawn_cells(zone: Box, area: Area, cover: list[Box]) -> list[tuple[int, int]]:
-    """The grid cells, in fill order, that keep the player hull clear of the area's walls, ceiling and cover."""
+    """The grid cells, in fill order, that keep the player hull clear of the area's walls, ceiling, cover and ramps."""
     floor = area.min[2] + HULL_LIFT
     clear = SPAWN_CLEARANCE
     if floor + HULL_HEIGHT + clear > area.box.max[2]:
@@ -363,6 +363,33 @@ def clear_spawn_cells(zone: Box, area: Area, cover: list[Box]) -> list[tuple[int
         if inside and not any(_intersects(hull, box) for box in cover):
             cells.append((x, y))
     return cells
+
+
+def ramp_boxes(spec: Spec) -> dict[str, list[Box]]:
+    """The bounding box of each ramp wedge, by the ID of the area it stands in (the lower of the two it joins)."""
+    areas = {area.id: area for area in spec.areas}
+    openings = {opening.id: opening for opening in spec.openings}
+    found: dict[str, list[Box]] = defaultdict(list)
+    for ramp in sorted(spec.ramps, key=lambda ramp: ramp.id):
+        opening = openings.get(ramp.opening)
+        if opening is None or any(name not in areas for name in opening.between):
+            continue
+        first, second = (areas[name] for name in opening.between)
+        wall = shared_wall(first.box, second.box)
+        if wall is None:
+            continue
+        lower, upper = sorted((first, second), key=lambda area: area.min[2])
+        n = wall.normal
+        low, high = [0, 0, lower.min[2]], [0, 0, upper.min[2]]
+        low[wall.along] = wall.start + opening.offset
+        high[wall.along] = low[wall.along] + opening.width
+        if upper.min[n] > lower.box.max[n]:
+            low[n], high[n] = lower.box.max[n] - ramp.run, lower.box.max[n]
+        else:
+            low[n], high[n] = lower.min[n], lower.min[n] + ramp.run
+        size = (high[0] - low[0], high[1] - low[1], high[2] - low[2])
+        found[lower.id].append(Box(min=(low[0], low[1], low[2]), size=size))
+    return dict(found)
 
 
 def spawn_capacity(zone: Box, area: Area, cover: list[Box]) -> int:
@@ -432,7 +459,7 @@ def _check_spawn(
             (stage.id,),
             f"stage {stage.id} has {spawn.points} {label} points, needs {minimum}",
         )
-    cover = [cover.box for cover in spec.cover]
+    cover = [cover.box for cover in spec.cover] + ramp_boxes(spec).get(area.id, [])
     capacity = spawn_capacity(spawn.zone, area, cover)
     if spawn.points > capacity:
         _find(
