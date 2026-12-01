@@ -1,0 +1,260 @@
+"""Solvers: deterministic fixes for the mechanical problems a spec lint finds.
+
+Each solver runs on the spec the one before it left, reads fresh lint findings, and acts only
+on the elements named by findings of its own codes. It changes numeric fields only and never
+adds, deletes or renames an element. Every change goes in a log of `{solver, id, field, before,
+after}` entries, sorted by solver order and then ID. A finding a solver cannot fix stays in the
+lint output.
+"""
+
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
+from typing import Any
+
+from mapgen.spec.lint import (
+    MIN_CAPTURE_SIZE,
+    MIN_DOOR_WIDTH,
+    _place_openings,
+    lint_spec,
+    ramp_boxes,
+    spawn_capacity,
+)
+from mapgen.spec.model import GRID, Box, Finding, Spec
+
+SOLVER_ORDER = ("grid", "openings", "ramps", "capture zones", "spawns", "map name")
+MIN_OPENING_WIDTH = GRID
+SPAWN_SEARCH_LIMIT = 2000
+
+
+@dataclass(frozen=True)
+class Change:
+    """One edit a solver made."""
+
+    solver: str
+    id: str
+    field: str
+    before: object
+    after: object
+
+    def as_dict(self) -> dict[str, object]:
+        return {"solver": self.solver, "id": self.id, "field": self.field, "before": self.before, "after": self.after}
+
+
+class _Edit:
+    """A mutable copy of a spec, with a log of the changes made to it."""
+
+    def __init__(self, spec: Spec) -> None:
+        self.data: dict[str, Any] = spec.model_dump(mode="json")
+        self.log: list[Change] = []
+        self.solver = ""
+
+    def element(self, ident: str) -> dict[str, Any] | None:
+        for key in ("areas", "openings", "ramps", "cover", "stages"):
+            for item in self.data[key]:
+                if item["id"] == ident:
+                    return item  # type: ignore[no-any-return]
+        return None
+
+    def set(self, ident: str, container: Any, key: str | int, path: str, value: Any) -> None:
+        before = container[key]
+        if before != value:
+            container[key] = value
+            self.log.append(Change(self.solver, ident, path, before, value))
+
+    def spec(self) -> Spec:
+        return Spec.model_validate(self.data)
+
+
+def _names(findings: list[Finding], *codes: str) -> list[tuple[str, ...]]:
+    return sorted({f.ids for f in findings if f.code in codes})
+
+
+def round_to_grid(value: int) -> int:
+    """The nearest multiple of the grid; ties go away from zero."""
+    steps, rest = divmod(abs(value), GRID)
+    steps += rest * 2 >= GRID
+    return steps * GRID * (1 if value >= 0 else -1)
+
+
+def _grid_fields(node: Any, path: str) -> Iterator[tuple[Any, str | int, str]]:
+    if isinstance(node, dict):
+        for key, child in node.items():
+            if key in ("id", "points"):
+                continue
+            yield from _grid_fields_child(node, key, child, f"{path}.{key}" if path else key)
+    elif isinstance(node, list):
+        for index, child in enumerate(node):
+            yield from _grid_fields_child(node, index, child, f"{path}[{index}]")
+
+
+def _grid_fields_child(parent: Any, key: str | int, child: Any, path: str) -> Iterator[tuple[Any, str | int, str]]:
+    if isinstance(child, int) and not isinstance(child, bool):
+        yield parent, key, path
+    else:
+        yield from _grid_fields(child, path)
+
+
+def _solve_grid(edit: _Edit, spec: Spec) -> None:
+    for ids in _names(lint_spec(spec), "off-grid"):
+        ident = ids[0]
+        if ident == "map":
+            container = edit.data["map"]
+            edit.set("map", container, "sky_height", "sky_height", round_to_grid(container["sky_height"]))
+            continue
+        element = edit.element(ident)
+        if element is not None:
+            for container, key, path in list(_grid_fields(element, "")):
+                edit.set(ident, container, key, path, round_to_grid(container[key]))
+
+
+def _solve_openings(edit: _Edit, spec: Spec) -> None:
+    placed = _place_openings(spec, [])
+    for ids in _names(lint_spec(spec), "opening-outside-shared-section"):
+        item = placed.get(ids[0])
+        element = edit.element(ids[0])
+        if item is None or element is None:
+            continue
+        length = item.wall.length
+        minimum = MIN_DOOR_WIDTH if item.opening.kind == "door" else MIN_OPENING_WIDTH
+        width = item.opening.width
+        if width > length:
+            width = length // GRID * GRID
+        if width < minimum or width <= 0:
+            continue
+        offset = min(max(item.opening.offset, 0), length - width)
+        edit.set(ids[0], element, "offset", "offset", offset)
+        edit.set(ids[0], element, "width", "width", width)
+
+
+def _solve_ramps(edit: _Edit, spec: Spec) -> None:
+    placed = _place_openings(spec, [])
+    ramps = {ramp.id: ramp for ramp in spec.ramps}
+    for ids in _names(lint_spec(spec), "ramp-too-steep"):
+        ramp = ramps.get(ids[0])
+        element = edit.element(ids[0])
+        item = placed.get(ramp.opening) if ramp else None
+        if element is not None and item is not None:
+            run = -(-item.rise // GRID) * GRID
+            edit.set(ids[0], element, "run", "run", run)
+
+
+def _area_of_centre(spec: Spec, zone: Box) -> Box | None:
+    centre = tuple(zone.min[i] + zone.size[i] // 2 for i in range(3))
+    for area in sorted(spec.areas, key=lambda a: a.id):
+        if all(area.min[i] <= centre[i] <= area.box.max[i] for i in range(3)):
+            return area.box
+    return None
+
+
+def _clamp(low: int, size: int, area_low: int, area_size: int) -> int:
+    return min(max(low, area_low), area_low + area_size - size)
+
+
+def _solve_capture_zones(edit: _Edit, spec: Spec) -> None:
+    stages = {stage.id: stage for stage in spec.stages}
+    for ids in _names(lint_spec(spec), "capture-zone-too-small"):
+        stage = stages.get(ids[0])
+        element = edit.element(ids[0])
+        if stage is None or element is None or stage.objective is None or stage.objective.zone is None:
+            continue
+        zone, node = stage.objective.zone, element["objective"]["zone"]
+        area = _area_of_centre(spec, zone)
+        if area is None:
+            continue
+        new_min, new_size = list(zone.min), list(zone.size)
+        for axis in range(2):
+            if new_size[axis] < MIN_CAPTURE_SIZE:
+                new_min[axis] -= (MIN_CAPTURE_SIZE - new_size[axis]) // 2 // GRID * GRID
+                new_size[axis] = MIN_CAPTURE_SIZE
+            if new_size[axis] > area.size[axis]:
+                break
+            new_min[axis] = _clamp(new_min[axis], new_size[axis], area.min[axis], area.size[axis])
+        else:
+            for axis in range(2):
+                edit.set(ids[0], node["min"], axis, f"objective.zone.min[{axis}]", new_min[axis])
+                edit.set(ids[0], node["size"], axis, f"objective.zone.size[{axis}]", new_size[axis])
+
+
+def _spawn_sides(spec: Spec, ident: str) -> Iterator[str]:
+    stage = next((s for s in spec.stages if s.id == ident), None)
+    for side in ("attackers", "defenders"):
+        if stage is not None and getattr(stage, side) is not None:
+            yield side
+
+
+def _moved(edit: _Edit, ident: str, side: str, low: tuple[int, int]) -> None:
+    node = edit.element(ident)
+    assert node is not None
+    for axis in range(2):
+        edit.set(ident, node[side]["zone"]["min"], axis, f"{side}.zone.min[{axis}]", low[axis])
+
+
+def _solve_spawns(edit: _Edit, spec: Spec) -> None:
+    stages = {stage.id: stage for stage in spec.stages}
+    areas = {area.id: area for area in spec.areas}
+    for ids in _names(lint_spec(spec), "spawn-zone-outside-area"):
+        stage = stages.get(ids[0])
+        for side in _spawn_sides(spec, ids[0]):
+            spawn = getattr(stage, side)
+            area = areas.get(spawn.area)
+            if area is None or any(spawn.zone.size[i] > area.size[i] for i in range(2)):
+                continue
+            low = tuple(_clamp(spawn.zone.min[i], spawn.zone.size[i], area.min[i], area.size[i]) for i in range(2))
+            if spawn.area == ids[1]:
+                _moved(edit, ids[0], side, (low[0], low[1]))
+    spec = edit.spec()
+    stages = {stage.id: stage for stage in spec.stages}
+    for ids in _names(lint_spec(spec), "spawn-zone-too-small"):
+        stage = stages[ids[0]]
+        for side in _spawn_sides(spec, ids[0]):
+            spawn = getattr(stage, side)
+            area = areas.get(spawn.area)
+            if area is None or spawn.area != ids[1]:
+                continue
+            blockers = [c.box for c in spec.cover] + ramp_boxes(spec).get(area.id, [])
+            spots = _spawn_spots(spawn.zone, area.box)
+            for x, y in spots[:SPAWN_SEARCH_LIMIT]:
+                moved = Box(min=(x, y, spawn.zone.min[2]), size=spawn.zone.size)
+                if spawn_capacity(moved, area, blockers) >= spawn.points:
+                    _moved(edit, ids[0], side, (x, y))
+                    break
+
+
+def _spawn_spots(zone: Box, area: Box) -> list[tuple[int, int]]:
+    """Grid positions for the zone's corner inside the area, nearest to where it is now first."""
+    axes = []
+    for axis in range(2):
+        high = area.max[axis] - zone.size[axis]
+        first = -(-area.min[axis] // GRID) * GRID
+        axes.append(range(first, high + 1, GRID))
+    spots = [(x, y) for x in axes[0] for y in axes[1]]
+    spots.sort(key=lambda s: ((s[0] - zone.min[0]) ** 2 + (s[1] - zone.min[1]) ** 2, s))
+    return spots
+
+
+def solve(spec: Spec, name: str | None = None) -> tuple[Spec, list[Change]]:
+    """Fix a spec's mechanical problems. `name` is the brief's map name; None keeps the spec's own."""
+    edit = _Edit(spec)
+    current = spec
+    passes: list[tuple[str, Callable[[_Edit, Spec], None]]] = [
+        ("grid", _solve_grid),
+        ("openings", _solve_openings),
+        ("ramps", _solve_ramps),
+        ("capture zones", _solve_capture_zones),
+        ("spawns", _solve_spawns),
+    ]
+    for label, run in passes:
+        edit.solver = label
+        run(edit, current)
+        current = edit.spec()
+    edit.solver = "map name"
+    if name is not None:
+        edit.set("map", edit.data["map"], "name", "name", name)
+    fixed = edit.spec()
+    order = {label: index for index, label in enumerate(SOLVER_ORDER)}
+    return fixed, sorted(edit.log, key=lambda c: (order[c.solver], c.id))
+
+
+def change_log_document(changes: list[Change]) -> dict[str, Any]:
+    """The machine-readable change log: the same changes always give the same document."""
+    return {"schema_version": 1, "change_count": len(changes), "changes": [c.as_dict() for c in changes]}

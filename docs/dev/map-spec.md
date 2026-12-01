@@ -65,3 +65,16 @@ With `--built`, the page also has two sections:
 - Findings: each analyzer problem and each stuck cluster in the `--botlog` file (the JSON that `mapgen botlog` writes). A cluster is a group of at least 5 stuck events, each linked to another within 128 units. An analyzer problem sits at the objective of its stage. A cluster sits at its centre. Each finding lists the spec IDs of the elements whose box lies within 256 units of it.
 
 The spec-ID map is `<map>.ids.json` beside the BSP, or the file from `--ids`. It has `schema` (`{"name": "spec-ids", "version": 1}`) and `elements`, a list of `{"id", "min", "max"}` with world coordinates.  The file `mapgen build` writes holds `elements` as an object instead: `{"<id>": {"mins": [x, y, z], "maxs": [x, y, z]}}`. Both forms are read. The code is in `src/mapgen/report/built.py`.
+
+## Solvers
+
+`mapgen.generate.solvers.solve(spec, name)` fixes the mechanical lint findings and returns the fixed spec and a change log. Each solver reads fresh lint findings and acts only on the elements they name, in this order:
+
+1. `grid`: round every value of an off-grid element to the nearest multiple of 16 (ties go away from zero).
+2. `openings`: move an opening into the shared wall; if it is still too wide, shrink it, but never below 48 for a door or 16 for other kinds.
+3. `ramps`: set `run` to the height difference, rounded up to the grid.
+4. `capture zones`: grow a zone around its centre to 128, then shift it inside its area.
+5. `spawns`: shift a spawn zone inside its area. If it holds too few clear points, move it to the nearest grid position that holds enough. `points` is never lowered.
+6. `map name`: set `map.name` from the brief.
+
+A solver changes numbers only. It never adds, deletes or renames an element. A finding it cannot fix stays in the lint output. Each log entry is `{solver, id, field, before, after}`, sorted by solver order and then ID. `change_log_document` turns the log into JSON with a schema version.
