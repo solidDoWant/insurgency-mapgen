@@ -6,6 +6,8 @@
 !README.md
 !src/**
 !images/compile/bin/**
+!images/builder/sourcemod/SHA256SUMS
+!images/builder/sourcemod/mapgen_telemetry.sp
 **/*.bsp
 **/*.nav
 **/*.vpk
