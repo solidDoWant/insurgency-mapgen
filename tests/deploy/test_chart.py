@@ -403,3 +403,16 @@ def test_keda_without_secrets_renders_a_scaled_object_with_no_authentication() -
     (scaled,) = [d for d in docs if d["kind"] == "ScaledObject"]
     assert "authenticationRef" not in scaled["spec"]["triggers"][0]
     assert "replicas" not in deployment(docs, "worker")["spec"]
+
+
+def test_gateway_rolls_out_surge_first_and_the_worker_keeps_its_strategy(docs: list[dict[str, Any]]) -> None:
+    gateway = deployment(docs, "gateway")["spec"]["strategy"]
+    assert gateway["type"] == "RollingUpdate"
+    assert gateway["rollingUpdate"] == {"maxUnavailable": 0, "maxSurge": 1}
+    assert deployment(docs, "worker")["spec"]["strategy"]["type"] == "RollingUpdate"
+    assert "rollingUpdate" not in deployment(docs, "worker")["spec"]["strategy"]
+
+
+def test_gateway_is_ready_only_when_its_http_port_accepts_connections(docs: list[dict[str, Any]]) -> None:
+    (container,) = [c for c in pod(docs, "gateway")["containers"] if c["name"] == "gateway"]
+    assert container["readinessProbe"]["tcpSocket"]["port"] == "http"
