@@ -180,12 +180,15 @@ class BuildActivities:
         paths: WorkerPaths | None = None,
         *,
         clock: Callable[[], float] = time.monotonic,
+        wall_clock: Callable[[], float] = time.time,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         round_timing: pt.RoundTiming = pt.ROUND_TIMING,
         rcon_call: RconCall = rcon,
     ) -> None:
         self.paths = paths or WorkerPaths()
         self.clock = clock
+        # Epoch seconds; the game log's time stamps are placed against it.
+        self.wall_clock = wall_clock
         self.sleep = sleep
         self.round_timing = round_timing
         self.rcon_call = rcon_call
@@ -409,6 +412,8 @@ class BuildActivities:
         assert server.stdin is not None
         assert server.stdout is not None
         log_lines: list[str] = []
+        # Each round's start and end as epoch seconds, in the order the rounds ran.
+        windows: list[tuple[float, float]] = []
         log_path = folder / "server.log"
         console_path = folder / pt.ROUND_CONSOLE
         try:
@@ -424,6 +429,7 @@ class BuildActivities:
                         log_lines=log_lines,
                         result=result,
                         since=since,
+                        windows=windows,
                     )
         finally:
             await _stop(server)
@@ -439,15 +445,14 @@ class BuildActivities:
         merged = pt.merge_log_lines(file_lines, log_lines)
         if len(merged) > len(log_lines):
             # The server's log files hold lines the console did not echo; the files are the full record.
-            # Rounds are re-cut only then, so a console that has everything keeps its exact round bounds.
             log_lines[:] = merged
             log_path.write_text("".join(line + "\n" for line in merged), encoding="utf-8")
-            result.rounds = [
-                pt.round_result(
-                    part, log_lines, result.rounds[i].wall_minutes, result.rounds[i].end_reason, request.timescale
-                )
-                for i, part in enumerate(pt.split_rounds(merged, len(result.rounds)))
-            ]
+        # Kills and stuck events go to the round whose time span holds their time stamp.
+        parts = pt.split_rounds(log_lines, windows)
+        result.rounds = [
+            pt.round_result(part, log_lines, rnd.wall_minutes, rnd.end_reason, request.timescale)
+            for part, rnd in zip(parts, result.rounds, strict=True)
+        ]
         result.files.append("server.log")
         if result.status == "ok":
             missing = pt.count_bots(log_lines).missing_team()
@@ -467,6 +472,7 @@ class BuildActivities:
         log_lines: list[str],
         result: PlaytestResult,
         since: float,
+        windows: list[tuple[float, float]],
     ) -> None:
         minute = self.paths.seconds_per_minute
         clock = self.clock
@@ -505,12 +511,14 @@ class BuildActivities:
                     await con.send(["mp_restartround 1"])
                 start = first_start if index == 0 else len(log_lines)
                 began = clock()
+                began_at = self.wall_clock()
                 reason = None
                 while reason is None:
                     left = request.round_minutes * minute / scale - (clock() - began)
                     line = await con.next_line(max(0.0, min(left, HEARTBEAT_SECONDS)))
                     game_minutes = (clock() - began) / minute * scale
                     reason = pt.round_over(game_minutes * 60, request.round_minutes, line)
+                windows.append((began_at, self.wall_clock()))
                 result.rounds.append(
                     pt.round_result(log_lines[start:], log_lines, (clock() - began) / minute, reason, scale)
                 )
