@@ -10,6 +10,10 @@ cd "$(dirname "$0")/../.."
 
 : "${CHART_REGISTRY:?}" "${IMAGE_REPOSITORY:?}" "${IMAGE_TAG:?}" "${IMAGE_DIGEST:?}"
 
+# The commit count needs the full history; a shallow clone would count 1.
+if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
+  git fetch --quiet --unshallow origin
+fi
 version="0.1.$(git rev-list --count HEAD)"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT

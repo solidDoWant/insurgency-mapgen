@@ -40,9 +40,10 @@ spec:
             value: $(params.repo_url)
           - name: revision
             value: $(params.revision)
-          # The chart version counts the commits on master.
+          # The shared clone task rejects depth 0. The packaging script fetches the
+          # full history it needs to count the commits on master.
           - name: depth
-            value: "0"
+            value: "1"
         workspaces:
           - name: output
             workspace: source
