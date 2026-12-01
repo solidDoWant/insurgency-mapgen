@@ -90,6 +90,7 @@ def round_recipe(bots_per_team: int) -> list[str]:
         "mp_coop_ai_teammates 1",
         "mp_coop_ai_teammate_count 0",
         f"ins_bot_add_t2 {bots_per_team}",
+        f"ins_bot_add {bots_per_team}",
         "mp_waitingforplayers_cancel 1",
         "mp_restartround 1",
     ]
@@ -332,6 +333,8 @@ def round_result(round_lines: Sequence[str], all_lines: Sequence[str], minutes: 
         kills=len(events["kills"]),
         stuck_events=len(events["stuck"]),
         bots=sum(bots.teams.values()),
+        security_bots=bots.teams.get(SECURITY, 0),
+        insurgent_bots=bots.teams.get(INSURGENT, 0),
     )
 
 

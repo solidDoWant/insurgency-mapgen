@@ -486,9 +486,11 @@ class BuildActivities:
         try:
             if not await self._start_bots(con, request.bots_per_team, since):
                 result.status = "bot_round_failed"
+                lines = [*log_lines, *pt.read_server_log_lines(pt.server_logs(self.paths.server_root, since))]
+                missing = pt.count_bots(lines).missing_team() or "a"
                 result.errors.append(
-                    f"no bot joined within {self.round_timing.no_bots_seconds:g} s of the recipe; console tail:\n"
-                    + "\n".join(con.tail)
+                    f"no {missing} bot joined within {self.round_timing.no_bots_seconds:g} s of the recipe;"
+                    " console tail:\n" + "\n".join(con.tail)
                 )
                 return
             for index in range(request.rounds):
@@ -529,12 +531,12 @@ class BuildActivities:
                 break
 
     async def _start_bots(self, con: _RoundConsole, bots_per_team: int, since: float) -> bool:
-        """Send the recipe, and re-send the round start until a bot has joined; ``False`` on timeout."""
+        """Send the recipe, and re-send the round start until both teams have a bot; ``False`` on timeout."""
         timing = self.round_timing
 
         def bots_joined() -> bool:
             lines = [*con.log_lines, *pt.read_server_log_lines(pt.server_logs(self.paths.server_root, since))]
-            return sum(pt.count_bots(lines).teams.values()) > 0
+            return pt.count_bots(lines).missing_team() is None
 
         await con.send(pt.round_recipe(bots_per_team))
         sent_at = self.clock()

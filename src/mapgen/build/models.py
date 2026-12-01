@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Literal
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 TASK_QUEUE = "mapgen-build"
 ARTIFACTS_ROOT = "/artifacts"
 
@@ -79,6 +79,9 @@ class RoundResult:
     kills: int
     stuck_events: int
     bots: int
+    # The bots per team, from each bot's last team join; ``bots`` is their sum.
+    security_bots: int = 0
+    insurgent_bots: int = 0
     # Stuck events per bot-minute; the workflow fills it in.
     stuck_rate: float | None = None
 
