@@ -344,6 +344,21 @@ def test_map_has_lights_one_viewpoint_and_a_player_start() -> None:
     assert _entities(built, "light_environment")[0]["pitch"] == "-60"
 
 
+def test_each_room_has_one_light_under_its_ceiling_and_yards_have_none() -> None:
+    built = Built(_first())
+    rooms = [a for a in built.spec.areas if a.kind == "room"]
+    assert rooms
+    assert any(a.kind == "yard" for a in built.spec.areas)
+    lights = _entities(built, "light")
+    assert sorted(light["mapgen_id"] for light in lights) == sorted(a.id for a in rooms)
+    by_id = {light["mapgen_id"]: light for light in lights}
+    for room in rooms:
+        x = room.box.min[0] + room.box.size[0] / 2
+        y = room.box.min[1] + room.box.size[1] / 2
+        assert by_id[room.id]["origin"].split() == [f"{v:g}" for v in (x, y, room.box.max[2] - 16)]
+    assert all(light["_light"] == "238 227 196 50" for light in lights)
+
+
 def test_each_stage_has_spawn_zones_for_both_teams_named_for_the_script() -> None:
     built = Built(_first())
     zones = _entities(built, "ins_spawnzone")
