@@ -10,8 +10,7 @@ from scipy import ndimage
 from srctools import Keyvalues
 from srctools.vmf import VMF, Solid
 
-from mapgen.build import build_map
-from mapgen.build.vmf import BuiltMap
+from mapgen.build.vmf import BuiltMap, build_map
 from mapgen.cli import main
 from mapgen.spec import Spec, parse_spec
 from mapgen.spec.lint import lint_data, load_yaml, shared_wall

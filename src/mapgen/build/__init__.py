@@ -1,5 +1,5 @@
-"""The build service: the BuildMap Temporal workflow, its data types and the VMF builder."""
+"""The build service: the BuildMap Temporal workflow, its data types and the VMF builder.
 
-from mapgen.build.vmf import BuiltMap, build_map
-
-__all__ = ["BuiltMap", "build_map"]
+This package imports nothing, because the Temporal workflow sandbox loads it and must not pull in
+the spec, VMF and numpy code. Import `mapgen.build.vmf` for the VMF builder.
+"""
