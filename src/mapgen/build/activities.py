@@ -506,6 +506,7 @@ class BuildActivities:
                 return
             if scale != 1:
                 await con.send(pt.timescale_commands(scale))
+            stats_at = clock() + self.round_timing.stats_seconds
             for index in range(request.rounds):
                 if index:
                     await con.send(["mp_restartround 1"])
@@ -515,7 +516,10 @@ class BuildActivities:
                 reason = None
                 while reason is None:
                     left = request.round_minutes * minute / scale - (clock() - began)
-                    line = await con.next_line(max(0.0, min(left, HEARTBEAT_SECONDS)))
+                    line = await con.next_line(max(0.0, min(left, HEARTBEAT_SECONDS, stats_at - clock())))
+                    if clock() >= stats_at:
+                        await con.send(["stats"])
+                        stats_at = clock() + self.round_timing.stats_seconds
                     game_minutes = (clock() - began) / minute * scale
                     reason = pt.round_over(game_minutes * 60, request.round_minutes, line)
                 windows.append((began_at, self.wall_clock()))

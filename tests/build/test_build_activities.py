@@ -416,6 +416,17 @@ def test_every_sent_command_is_logged_with_a_timestamp_in_the_console_file(tmp_p
         datetime.datetime.fromisoformat(ln.split(" ")[0])
 
 
+def test_stats_is_sent_once_each_interval_during_a_round_and_the_recipe_is_unchanged(tmp_path: Path) -> None:
+    acts, folder = server_setup(tmp_path, {"round": bot_lines(6, 6)})
+    # One tick of the fake clock is 0.5 s: with a 1 s interval a two-tick round sends stats once.
+    acts.round_timing = replace(TIMING, stats_seconds=1.0)
+    result = play(acts, folder, request())
+    assert result.status == "ok"
+    marked = [ln for ln in (folder / pt.ROUND_CONSOLE).read_text().splitlines() if f" {pt.SENT_MARKER} " in ln]
+    sent = [ln.split(f" {pt.SENT_MARKER} ")[1] for ln in marked]
+    assert sent == [*RECIPE, "stats", "log off", "quit"]
+
+
 def test_the_round_start_is_resent_until_the_server_leaves_pregame(tmp_path: Path) -> None:
     acts, folder = server_setup(tmp_path, {"round": bot_lines(6, 6), "restarts_needed": 2, "ticks_before_round": 1})
     result = play(acts, folder, request())
