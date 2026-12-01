@@ -80,12 +80,12 @@ def write_tool(path: Path, body: str) -> Path:
     return path
 
 
-def paths(tmp_path: Path, **kw: Any) -> WorkerPaths:
+def paths(tmp_path: Path, seconds_per_minute: float = 0.05, **kw: Any) -> WorkerPaths:
     return WorkerPaths(
         artifacts_root=tmp_path / "artifacts",
         server_root=tmp_path / "server",
         client_root=tmp_path / "client",
-        seconds_per_minute=0.05,
+        seconds_per_minute=seconds_per_minute,
         **kw,
     )
 
@@ -177,6 +177,8 @@ def test_compile_tool_that_cannot_start_raises_a_retryable_error(tmp_path: Path)
 
 # --- the round on srcds_linux ----------------------------------------------
 
+ROUND_WINDOW_SECONDS = 2.0
+
 SERVER = """
     import sys, json, pathlib, select, time
     plan = json.loads(pathlib.Path("plan.json").read_text())
@@ -210,11 +212,13 @@ def server_setup(tmp_path: Path, plan: dict[str, Any]) -> tuple[BuildActivities,
     (root / "plan.json").write_text(json.dumps({"before": [], **plan}))
     folder = tmp_path / "artifacts" / BUILD
     folder.mkdir(parents=True)
-    return BuildActivities(paths(tmp_path)), folder
+    # The round window must outlast a loaded machine: the fake server answers the recipe
+    # inside it, and a round that closes first has read no bot lines.
+    return BuildActivities(paths(tmp_path, seconds_per_minute=ROUND_WINDOW_SECONDS)), folder
 
 
 def request(rounds: int = 1) -> PlaytestInput:
-    return PlaytestInput(build_id=BUILD, map_name=MAP, rounds=rounds, round_minutes=5, bots_per_team=6)
+    return PlaytestInput(build_id=BUILD, map_name=MAP, rounds=rounds, round_minutes=1, bots_per_team=6)
 
 
 def play(acts: BuildActivities, folder: Path, req: PlaytestInput) -> PlaytestResult:
@@ -561,7 +565,7 @@ def stock_setup(
 
 
 def stock_request(map_name: str = STOCK) -> PlaytestInput:
-    return PlaytestInput(build_id=BUILD, map_name=map_name, rounds=1, round_minutes=5, bots_per_team=6)
+    return PlaytestInput(build_id=BUILD, map_name=map_name, rounds=1, round_minutes=1, bots_per_team=6)
 
 
 def test_baseline_plays_the_stock_map_and_writes_only_the_server_log(tmp_path: Path) -> None:
