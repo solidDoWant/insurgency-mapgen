@@ -1,0 +1,73 @@
+# Generate a map from a brief
+
+`mapgen generate` turns a [brief](brief.md) into a map with no person in the loop. A language model writes the map spec. The command checks each spec with the linter, the build service and the critics. It stops when a spec passes, or after a fixed number of tries.
+
+## Before you start
+
+- Run the command on the agents' VM. It runs `claude -p` with the login of the VM.
+- Set `MAPGEN_BUILD_URL` and `MAPGEN_BUILD_TOKEN`. [Build a map on the build service](remote-build.md) says how.
+
+## Run
+
+```
+mapgen brief new --seed 7 --out brief.yaml
+mapgen generate brief.yaml
+```
+
+Each run does these steps:
+
+1. The Director (one call to the model) turns the brief into a layout plan: the stages, the areas and the routes between them.
+2. The Builder (one call to the model) turns the plan into a map spec.
+3. The solvers fix the mechanical problems of the spec, and the linter checks it.
+4. If the linter finds no problem, the build service compiles the map, makes the nav mesh, runs the objective check and plays three bot rounds.
+5. The critics turn the results into findings. A finding is blocking when it fails the gate.
+
+If a revision has a blocking finding, the Builder gets the findings and writes the next revision. A revision is one answer of the Builder.
+
+The command uses these flags:
+
+- `--out DIR`: the folder for the records. The default is `./generate`.
+- `--force`: replace `DIR/<map>/` when it exists. Without this flag, an existing folder is an error.
+- `--max-revisions N`: the largest number of revisions. The default is 3.
+- `--replay FILE`: replay a `transcript.json` of an earlier run. The command then calls neither the model nor the build service.
+- `--round-minutes`, `--timescale`, `--wait-minutes`: the same as for `mapgen remote-build`.
+
+## The outcome
+
+- `passed`: a revision has no blocking finding. The command exits 0.
+- `failed`: every revision up to `--max-revisions` has a blocking finding. The command exits 1.
+- `error`: the model, the build service or the gate failed, for example at a usage limit. The revision that was in progress does not count. The command exits 1.
+
+An answer of the Builder that does not hold exactly one fenced `yaml` block, or whose YAML is not a valid spec, is a revision. It gets one blocking `spec_unparseable` finding.
+
+## The records
+
+The command writes all records to `<out>/<map>/`. The map name contains only `a` to `z`, `0` to `9` and `_`.
+
+| File | What it holds |
+| --- | --- |
+| `brief.yaml` | The brief. |
+| `NN-director.prompt.md`, `NN-director.response.md` | The prompt and the answer of a Director call. `NN` counts every call of the run. |
+| `NN-builder.prompt.md`, `NN-builder.response.md` | The prompt and the answer of a Builder call. |
+| `plan.yaml` | The layout plan (`layout-plan` version 1). |
+| `rNN.spec.yaml` | The spec of revision `NN`, after the solvers. |
+| `rNN.changes.json` | The changes that the solvers made to revision `NN`. |
+| `rNN.summary.json` | The build summary of revision `NN`. It is missing when the linter stopped the revision. |
+| `rNN.validation.json` | The validation findings of the compiled map. |
+| `rNN.findings.json` | The findings of the critics on revision `NN`. |
+| `rNN.build/` | The files that the build service returned. |
+| `run.json` | The result of the run. |
+| `transcript.json` | Every model answer and every build result, so that `--replay` can run the same run again. |
+
+`run.json` holds these keys:
+
+- `schema`: `{"name": "generate-run", "version": 1}`.
+- `model` and `claude_version`: the model and the Claude Code version.
+- `prompt_versions`: the version of each prompt template.
+- `seed` and `brief_sha256`: the seed of the brief and the SHA-256 of the brief file.
+- `revisions`, `replans` and `outcome`: the revisions used, the new layout plans and the outcome.
+- `error`: why the run ended with `error`, or `null`.
+- `wall_seconds`: the time that the run took.
+- `tokens`: `input_tokens` and `output_tokens` over all calls. Each is `null` when Claude Code reports no count.
+
+No prompt and no record contains game content.

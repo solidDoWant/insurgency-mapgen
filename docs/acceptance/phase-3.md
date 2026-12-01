@@ -28,15 +28,15 @@ Each automated scenario lists its tests on its `Tests:` line, as pytest node IDs
 **The loop (recorded LLM)**
 
 6. `mapgen generate` with the recorded LLM runs Director, Builder, solvers, build and critics, and writes `generate/<map>/` with the brief, every prompt and response, every spec revision, every build summary, the findings and `run.json`.
-   Tests:
+   Tests: `tests/generate/test_loop.py::test_a_run_writes_the_brief_prompts_responses_specs_summaries_findings_and_run_json`, `tests/generate/test_loop.py::test_replaying_a_transcript_gives_byte_identical_records`, `tests/generate/test_loop.py::test_generate_command_replays_a_transcript`, `tests/generate/test_loop.py::test_an_existing_folder_is_an_error_unless_forced`, `tests/generate/test_loop.py::test_a_map_name_outside_a_to_z_digits_and_underscore_is_refused`, `tests/generate/test_loop.py::test_a_brief_with_an_unsafe_name_never_becomes_a_path`, `tests/generate/test_loop.py::test_the_layout_plan_needs_its_schema_and_safe_ids`
 7. When a revision has blocking findings, the next prompt contains them with their spec IDs and the solvers' change log.
    Tests:
 8. When a Builder revision leaves every blocking finding's elements unchanged, the loop asks the Director for a new layout plan.
    Tests:
 9. The loop stops with `passed` when a revision clears every blocking gate, and with `failed` after `max_revisions` (default 3) revisions.
-   Tests:
+   Tests: `tests/generate/test_loop.py::test_a_clean_revision_stops_the_loop_with_passed`, `tests/generate/test_loop.py::test_the_loop_fails_after_max_revisions_builder_outputs`, `tests/generate/test_loop.py::test_the_default_is_three_revisions`, `tests/generate/test_loop.py::test_an_answer_without_one_valid_yaml_spec_is_a_blocking_unparseable_revision`, `tests/generate/test_loop.py::test_llm_build_service_and_gate_errors_end_with_error_and_use_no_revision`, `tests/generate/test_loop.py::test_an_unparseable_director_plan_ends_with_error`
 10. No prompt or record contains game content: no corpus file bytes, BSP lumps or map scripts from the game.
-    Tests:
+    Tests: `tests/corpus/test_generate_records_corpus.py::test_no_prompt_or_record_holds_a_corpus_script_or_entity_line`
 
 **Telemetry**
 

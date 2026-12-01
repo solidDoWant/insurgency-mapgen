@@ -1,0 +1,87 @@
+"""The Director's layout plan (`layout-plan` v1) and reading the fenced YAML block of an LLM answer.
+
+The plan works at the level of areas and stages, never coordinates. Its ids match `[a-z0-9_]+`, so the
+Builder can reuse them as area and stage ids.
+"""
+
+import re
+from typing import Annotated, Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from ruamel.yaml import YAML
+from ruamel.yaml.error import YAMLError
+
+PLAN_VERSION = 1
+_ID = r"^[a-z0-9_]+$"
+PlanId = Annotated[str, Field(pattern=_ID)]
+# A fenced block opens with ```yaml on its own line and closes with ``` on its own line.
+_FENCE = re.compile(r"^```[ \t]*yaml[ \t]*\n(.*?)^```[ \t]*$", re.MULTILINE | re.DOTALL)
+
+
+class AnswerError(ValueError):
+    """An LLM answer does not hold exactly one valid fenced `yaml` block; the message says why."""
+
+
+class _Model(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class _Header(_Model):
+    version: Literal[1]
+
+
+class PlanStage(_Model):
+    id: PlanId
+    objective: Literal["capture", "cache"]
+    area: PlanId
+
+
+class PlanArea(_Model):
+    id: PlanId
+    kind: Literal["room", "yard"]
+    role: str
+
+
+class PlanRoute(_Model):
+    stage: PlanId
+    areas: Annotated[list[PlanId], Field(min_length=1)]
+
+
+class PlanPace(_Model):
+    stage: PlanId
+    fight: Literal["open", "tight"]
+    distance: Literal["short", "medium", "long"]
+
+
+class LayoutPlan(_Model):
+    layout_plan: Annotated[_Header, Field(alias="layout-plan")]
+    stages: Annotated[list[PlanStage], Field(min_length=1)]
+    areas: Annotated[list[PlanArea], Field(min_length=1)]
+    routes: list[PlanRoute]
+    pace: list[PlanPace]
+
+
+def fenced_yaml(text: str) -> str:
+    """The body of the one fenced `yaml` block in `text`."""
+    blocks = _FENCE.findall(text)
+    if len(blocks) != 1:
+        raise AnswerError(f"the answer must hold exactly one fenced yaml block, it holds {len(blocks)}")
+    return str(blocks[0])
+
+
+def load_yaml(text: str) -> Any:
+    """Parse YAML in safe mode; raise `AnswerError` when it is not YAML."""
+    try:
+        return YAML(typ="safe", pure=True).load(text)
+    except YAMLError as error:
+        raise AnswerError(f"not valid YAML: {' '.join(str(error).split())}") from error
+
+
+def parse_plan(text: str) -> LayoutPlan:
+    """The layout plan in YAML text; raise `AnswerError` when it does not fit the schema."""
+    data = load_yaml(text)
+    try:
+        return LayoutPlan.model_validate(data)
+    except ValidationError as error:
+        problems = [f"{'.'.join(str(p) for p in item['loc']) or 'plan'}: {item['msg']}" for item in error.errors()]
+        raise AnswerError("; ".join(problems)) from error

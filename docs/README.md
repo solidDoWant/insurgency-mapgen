@@ -39,6 +39,7 @@ docs/user/
   remote-build.md          `mapgen remote-build`: build a map on the build service and download the result.
   loop.md                  `mapgen loop`: run lint, build, remote build, validate, the stuck-rate gate and the report for a spec.
   brief.md                 `mapgen brief new` and the brief file that starts a generated map.
+  generate.md              `mapgen generate`: turn a brief into a checked map, and the records each run writes.
   build-summary.md         The summary.json that every build of the build service writes.
 
 docs/admin/
