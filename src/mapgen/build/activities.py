@@ -489,6 +489,7 @@ class BuildActivities:
             result.rounds += outcome.rounds
             result.files += outcome.files
             result.errors += outcome.errors
+            result.push_candidates += outcome.push_candidates
             if result.status == "ok":
                 result.status = outcome.status
         result.objective_check = outcomes[0].objective_check
