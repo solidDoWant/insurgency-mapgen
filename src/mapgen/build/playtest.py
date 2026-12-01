@@ -25,9 +25,12 @@ DISPLAY = ":99"
 # An 8-bit screen, or none, makes the x64 server fall back to Wine's text console, which crashes.
 XVFB_SCREEN = "1024x768x24"
 READY_LINE = "Setting breakpad"
+# The x64 server's console.log, under its name in the build folder.
+NAV_SERVER_LOG = "server-x64.log"
 NAV_COMMANDS = ("sv_cheats 1", "nav_generate")
 # A round counts when it reaches its length, or ends with Round_Win after this long.
 MIN_ROUND_WIN_MINUTES = 5
+CONSOLE_TAIL_LINES = 50
 SECURITY = "security"
 INSURGENT = "insurgent"
 
@@ -36,6 +39,7 @@ _MAP_NAME = re.compile(r"mg_[a-z0-9_]+_coop")
 STOCK_MAP_NAME = re.compile(r"(?!mg_)[a-z0-9_]{1,64}")
 _JOINED = re.compile(r'^L [^"]*"(?P<name>[^"<]*)<\d+><BOT><[^>]*>" joined team "#Team_(?P<team>\w+)"')
 _ENTERED = re.compile(r'^L [^"]*"[^"]*<\d+><BOT><[^>]*>" entered the game')
+_STATUS_MAP = re.compile(r"^map\s*:\s*(?P<name>\S+)", re.MULTILINE)
 _PATCH = re.compile(r"^\s*PatchVersion\s*=\s*(\S+)\s*$", re.MULTILINE)
 
 
@@ -68,12 +72,17 @@ def nav_server_command(server_root: Path, map_name: str, rcon_password: str) -> 
         "-usercon",
         "-norestart",
         "-nohltv",
+        # The console goes to <game>/console.log: the GUI server has no stdout to read.
+        "-condebug",
         "-port",
         str(PORT),
         "-maxplayers",
         str(MAX_PLAYERS),
         "+sv_lan",
         "1",
+        # A hibernating server with no players never finishes loading the map.
+        "+sv_hibernate_when_empty",
+        "0",
         "+rcon_password",
         rcon_password,
         "+map",
@@ -142,15 +151,40 @@ def stock_map_present(server_root: Path, map_name: str) -> bool:
     return True
 
 
-def prepare_clone(server_root: Path, map_name: str, bsp: Path) -> Path:
-    """Remove what an earlier attempt left of this map, then copy the BSP in."""
+def prepare_clone(server_root: Path, map_name: str, bsp: Path, script: Path) -> Path:
+    """Remove what an earlier attempt left of this map, then copy the BSP and its map script in.
+
+    Checkpoint mode reads the map script ``<map>.txt`` from the maps folder; without it
+    the map never loads.
+    """
     check_map_name(map_name)
     maps = maps_dir(server_root)
-    for name in (f"{map_name}.bsp", f"{map_name}.nav", f"{_base_name(map_name)}.nav"):
+    for name in (f"{map_name}.bsp", f"{map_name}.txt", f"{map_name}.nav", f"{_base_name(map_name)}.nav"):
         (maps / name).unlink(missing_ok=True)
     target = maps / f"{map_name}.bsp"
     shutil.copyfile(bsp, target)
+    shutil.copyfile(script, maps / f"{map_name}.txt")
     return target
+
+
+def console_log(server_root: Path) -> Path:
+    """Where a server started with ``-condebug`` writes its console."""
+    return server_root / GAME / "console.log"
+
+
+def console_tail(path: Path, lines: int = CONSOLE_TAIL_LINES) -> list[str]:
+    """The last lines of a console log, or none when it is missing."""
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    return text.splitlines()[-lines:]
+
+
+def loaded_map(status: str) -> str | None:
+    """The map name on the ``map`` line of an RCON ``status`` answer, or ``None`` before a map loads."""
+    m = _STATUS_MAP.search(status)
+    return None if m is None else m["name"]
 
 
 def find_generated_nav(server_root: Path, map_name: str, since: float) -> Path | None:
@@ -238,7 +272,9 @@ def patch_version(server_root: Path) -> str | None:
 
 def artifact_names(map_name: str) -> frozenset[str]:
     """The only names an activity writes into the build folder."""
-    return frozenset({f"{map_name}.bsp", f"{map_name}.nav", f"{map_name}.lin", "compile.log", "server.log"})
+    return frozenset(
+        {f"{map_name}.bsp", f"{map_name}.nav", f"{map_name}.lin", "compile.log", "server.log", NAV_SERVER_LOG}
+    )
 
 
 def collect(source: Path, folder: Path, name: str, map_name: str) -> str:

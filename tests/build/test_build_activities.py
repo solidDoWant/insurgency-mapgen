@@ -308,6 +308,9 @@ def test_nav_server_is_the_x64_server_in_gui_mode_with_rcon(tmp_path: Path) -> N
     assert "-console" not in command
     assert "-usercon" in command
     assert command[-2:] == ["+map", f"{MAP} checkpoint"]
+    assert "-condebug" in command
+    i = command.index("+sv_hibernate_when_empty")
+    assert command[i + 1] == "0"
     assert pt.xvfb_command() == ["Xvfb", ":99", "-screen", "0", "1024x768x24"]
     assert pt.NAV_COMMANDS == ("sv_cheats 1", "nav_generate")
 
@@ -320,17 +323,165 @@ def test_round_server_is_srcds_linux_with_its_libraries(tmp_path: Path) -> None:
     assert pt.round_server_env(tmp_path)["LD_LIBRARY_PATH"] == f"{tmp_path}/bin:{tmp_path}"
 
 
-def test_clone_is_cleaned_of_an_earlier_attempt_and_gets_the_bsp(tmp_path: Path) -> None:
+def test_clone_is_cleaned_of_an_earlier_attempt_and_gets_the_bsp_and_map_script(tmp_path: Path) -> None:
     maps = pt.maps_dir(tmp_path)
     maps.mkdir(parents=True)
-    for name in (f"{MAP}.nav", "mg_first.nav", "ministry_coop.nav"):
+    for name in (f"{MAP}.nav", "mg_first.nav", f"{MAP}.txt", "ministry_coop.nav", "ministry_coop.txt"):
         (maps / name).write_bytes(b"old")
     bsp = tmp_path / "in.bsp"
     bsp.write_bytes(b"VBSP")
-    pt.prepare_clone(tmp_path, MAP, bsp)
-    assert sorted(p.name for p in maps.iterdir()) == sorted([f"{MAP}.bsp", "ministry_coop.nav"])
+    script = tmp_path / "in.txt"
+    script.write_bytes(b"new script")
+    pt.prepare_clone(tmp_path, MAP, bsp, script)
+    assert sorted(p.name for p in maps.iterdir()) == sorted(
+        [f"{MAP}.bsp", f"{MAP}.txt", "ministry_coop.nav", "ministry_coop.txt"]
+    )
+    assert (maps / f"{MAP}.txt").read_bytes() == b"new script"
     with pytest.raises(ValueError, match="not a generated map name"):
-        pt.prepare_clone(tmp_path, "ministry_coop", bsp)
+        pt.prepare_clone(tmp_path, "ministry_coop", bsp, script)
+
+
+def test_a_retry_removes_the_map_script_an_earlier_attempt_left(tmp_path: Path) -> None:
+    maps = pt.maps_dir(tmp_path)
+    maps.mkdir(parents=True)
+    bsp = tmp_path / "in.bsp"
+    bsp.write_bytes(b"VBSP")
+    missing = tmp_path / "missing.txt"
+    (maps / f"{MAP}.txt").write_bytes(b"from an earlier attempt")
+    with pytest.raises(FileNotFoundError):
+        pt.prepare_clone(tmp_path, MAP, bsp, missing)
+    assert not (maps / f"{MAP}.txt").exists()
+
+
+def test_playtest_without_a_map_script_in_the_build_is_infrastructure(tmp_path: Path) -> None:
+    folder = tmp_path / "artifacts" / BUILD
+    folder.mkdir(parents=True)
+    (folder / f"{MAP}.bsp").write_bytes(b"VBSP")
+    maps = pt.maps_dir(tmp_path / "server")
+    maps.mkdir(parents=True)
+    # A script already in the clone is not the build's own and must not be used.
+    (maps / f"{MAP}.txt").write_bytes(b"left in the clone")
+    acts = BuildActivities(paths(tmp_path))
+    with pytest.raises(ApplicationError) as caught:
+        run(acts.playtest, request())
+    assert caught.value.type == "infrastructure"
+    assert not caught.value.non_retryable
+    assert f"{MAP}.txt" in str(caught.value)
+
+
+# --- waiting for the map on the x64 server ----------------------------------
+
+# Stands in for Wine: writes a console log as the x64 server would with -condebug, then idles.
+FAKE_WINE = """
+    import pathlib, sys, time
+    assert "-condebug" in sys.argv
+    log = pathlib.Path("insurgency/console.log")
+    log.parent.mkdir(parents=True, exist_ok=True)
+    tmp = log.with_suffix(".tmp")
+    tmp.write_text("".join(f"console line {i}\\n" for i in range(80)))
+    tmp.replace(log)
+    time.sleep(60)
+"""
+IDLE = """
+    import time
+    time.sleep(60)
+"""
+
+
+class FakeClock:
+    """A clock that moves only when the code under test sleeps."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+    async def sleep(self, seconds: float) -> None:
+        self.now += seconds
+        await asyncio.sleep(0)
+
+
+class FakeRcon:
+    """Answers ``status`` without a map line until ``loads_after`` polls; writes the nav on ``nav_generate``."""
+
+    def __init__(self, server_root: Path, loads_after: int | None) -> None:
+        self.server_root = server_root
+        self.loads_after = loads_after
+        self.sent: list[str] = []
+
+    async def __call__(self, command: str, **_: Any) -> str:
+        # The fake server answers once it has written its console, as the real one logs before RCON is up.
+        for _attempt in range(1000):
+            if pt.console_log(self.server_root).is_file():
+                break
+            await asyncio.sleep(0.01)
+        self.sent.append(command)
+        if command == "status":
+            polls = self.sent.count("status")
+            if self.loads_after is not None and polls > self.loads_after:
+                return f"hostname: test\nversion : 2.4.2.4\nmap     : {MAP} at: 0 x, 0 y, 0 z\nplayers : 0\n"
+            return "hostname: test\nversion : 2.4.2.4\nplayers : 0 humans (hibernating)\n"
+        if command == "nav_generate":
+            (pt.maps_dir(self.server_root) / f"{MAP}.nav").write_bytes(b"\xce\xfa\xed\xfe")
+        return ""
+
+
+def nav_setup(tmp_path: Path, loads_after: int | None) -> tuple[BuildActivities, Path, FakeRcon, FakeClock]:
+    root = tmp_path / "server"
+    pt.maps_dir(root).mkdir(parents=True)
+    wine = write_tool(tmp_path / "bin" / "wine", FAKE_WINE)
+    xvfb = write_tool(tmp_path / "bin" / "Xvfb", IDLE)
+    folder = tmp_path / "artifacts" / BUILD
+    folder.mkdir(parents=True)
+    clock = FakeClock()
+    fake = FakeRcon(root, loads_after)
+    acts = BuildActivities(
+        paths(tmp_path, wine=str(wine), xvfb=str(xvfb)), clock=clock, sleep=clock.sleep, rcon_call=fake
+    )
+    return acts, folder, fake, clock
+
+
+def generate(acts: BuildActivities, folder: Path, result: PlaytestResult) -> Path | None:
+    async def go() -> Path | None:
+        nav: Path | None = await ActivityEnvironment().run(acts.generate_nav, MAP, folder, result)
+        return nav
+
+    return asyncio.run(go())
+
+
+def test_nav_generate_is_sent_only_once_the_map_is_loaded(tmp_path: Path) -> None:
+    acts, folder, fake, _ = nav_setup(tmp_path, loads_after=3)
+    result = PlaytestResult(status="ok")
+    nav = generate(acts, folder, result)
+    assert nav == pt.maps_dir(tmp_path / "server") / f"{MAP}.nav"
+    assert result.status == "ok"
+    assert fake.sent == ["status"] * 4 + list(pt.NAV_COMMANDS)
+    assert (folder / "server-x64.log").read_text().splitlines()[-1] == "console line 79"
+    assert result.files == ["server-x64.log"]
+
+
+def test_a_map_that_does_not_load_in_five_minutes_fails_with_the_console_tail(tmp_path: Path) -> None:
+    acts, folder, fake, clock = nav_setup(tmp_path, loads_after=None)
+    started = clock.now
+    result = PlaytestResult(status="ok")
+    assert generate(acts, folder, result) is None
+    assert clock.now - started == 300
+    assert "nav_generate" not in fake.sent
+    assert result.status == "map_load_crashed"
+    assert "did not load" in result.errors[0]
+    assert result.errors[1:] == [f"console line {i}" for i in range(30, 80)]
+    assert (folder / "server-x64.log").is_file()
+    assert result.files == ["server-x64.log"]
+
+
+def test_a_map_that_loads_on_the_last_poll_before_five_minutes_is_used(tmp_path: Path) -> None:
+    # Polls run every 5 seconds from 0 to 300 seconds: 61 polls, the last one exactly at the limit.
+    acts, folder, fake, _ = nav_setup(tmp_path, loads_after=60)
+    result = PlaytestResult(status="ok")
+    assert generate(acts, folder, result) is not None
+    assert result.status == "ok"
+    assert fake.sent.count("status") == 61
 
 
 def test_nav_saved_under_the_base_name_is_renamed_to_the_map_name(tmp_path: Path) -> None:

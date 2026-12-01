@@ -44,6 +44,8 @@ from mapgen.model.nav import NavFormatError, load_nav
 
 HEARTBEAT_SECONDS = 30.0
 RCON_WAIT_SECONDS = 300.0
+MAP_LOAD_SECONDS = 300.0
+POLL_SECONDS = 5.0
 NAV_WAIT_SECONDS = 30 * 60.0
 READY_WAIT_SECONDS = 600.0
 STOP_SECONDS = 30.0
@@ -110,9 +112,24 @@ async def _stop(process: asyncio.subprocess.Process) -> None:
         await process.wait()
 
 
+RconCall = Callable[..., Awaitable[str]]
+
+
 class BuildActivities:
-    def __init__(self, paths: WorkerPaths | None = None) -> None:
+    """The activities; ``clock``, ``sleep`` and ``rcon_call`` are injected so tests never wait."""
+
+    def __init__(
+        self,
+        paths: WorkerPaths | None = None,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        rcon_call: RconCall = rcon,
+    ) -> None:
         self.paths = paths or WorkerPaths()
+        self.clock = clock
+        self.sleep = sleep
+        self.rcon_call = rcon_call
 
     def folder(self, build_id: str, map_name: str | None = None) -> Path:
         if map_name is not None:
@@ -167,15 +184,19 @@ class BuildActivities:
         bsp = folder / f"{request.map_name}.bsp"
         if not bsp.is_file():
             raise infrastructure(f"{bsp.name} is missing from the build folder")
+        script = folder / f"{request.map_name}.txt"
+        if not script.is_file():
+            raise infrastructure(f"{script.name} is missing from the build folder")
         root = self.paths.server_root
         try:
-            pt.prepare_clone(root, request.map_name, bsp)
+            pt.prepare_clone(root, request.map_name, bsp, script)
         except OSError as exc:
             raise infrastructure(f"could not prepare the server clone: {exc}") from exc
         result = PlaytestResult(status="ok", patch_version=pt.patch_version(root))
-        nav = await self.generate_nav(request.map_name, result)
+        nav = await self.generate_nav(request.map_name, folder, result)
         if nav is None:
-            result.status = "nav_failed"
+            if result.status == "ok":
+                result.status = "nav_failed"
             raise map_result(result)
         nav = pt.install_nav(nav, root, request.map_name)
         try:
@@ -207,44 +228,95 @@ class BuildActivities:
             raise map_result(result)
         return result
 
-    async def generate_nav(self, map_name: str, result: PlaytestResult) -> Path | None:
-        """``nav_generate`` on the x64 server under Wine on Xvfb; the saved nav, or ``None``."""
+    async def generate_nav(self, map_name: str, folder: Path, result: PlaytestResult) -> Path | None:
+        """``nav_generate`` on the x64 server under Wine on Xvfb; the saved nav, or ``None``.
+
+        ``None`` with ``result.status`` still ``ok`` means ``nav_generate`` failed; a map
+        that did not load sets ``map_load_crashed``. The server's console is copied into
+        the build folder as ``server-x64.log`` whatever happens.
+        """
         root = self.paths.server_root
         password = secrets.token_hex(16)
+        console = pt.console_log(root)
+        console.unlink(missing_ok=True)
         since = time.time()
-        xvfb = await _start(self.paths.xvfb, *pt.xvfb_command()[1:], cwd=root)
         try:
-            command = pt.nav_server_command(root, map_name, password)
-            server = await _start(self.paths.wine, *command[1:], cwd=root, env={"DISPLAY": pt.DISPLAY})
+            xvfb = await _start(self.paths.xvfb, *pt.xvfb_command()[1:], cwd=root)
             try:
-                async with heartbeating():
-                    await self._rcon_nav(server, password)
-                    return await self._wait_for_nav(server, map_name, since, result)
+                command = pt.nav_server_command(root, map_name, password)
+                server = await _start(self.paths.wine, *command[1:], cwd=root, env={"DISPLAY": pt.DISPLAY})
+                try:
+                    async with heartbeating():
+                        errors = await self._wait_for_map(server, map_name, password)
+                        if errors:
+                            result.status = "map_load_crashed"
+                            result.errors += errors
+                            return None
+                        await self._rcon_nav(server, password)
+                        return await self._wait_for_nav(server, map_name, since, result)
+                finally:
+                    await _stop(server)
             finally:
-                await _stop(server)
+                await _stop(xvfb)
         finally:
-            await _stop(xvfb)
+            if console.is_file() and not console.is_symlink():
+                result.files.append(pt.collect(console, folder, pt.NAV_SERVER_LOG, map_name))
+
+    async def _rcon(self, command: str, password: str) -> str:
+        return await self.rcon_call(command, host="127.0.0.1", port=pt.PORT, passwd=password, timeout=10)
+
+    async def _wait_for_map(self, server: asyncio.subprocess.Process, map_name: str, password: str) -> list[str]:
+        """Poll ``status`` until the map is loaded: no errors, or the errors with the console's last lines.
+
+        A server that never answers RCON, or exits before it does, failed to start: that is
+        infrastructure. A server that answers but does not load our map is a map result.
+        """
+        console = pt.console_log(self.paths.server_root)
+        deadline = self.clock() + MAP_LOAD_SECONDS
+        answered = False
+        problem = ""
+        while True:
+            if server.returncode is not None:
+                problem = f"the x64 server exited with status {server.returncode} before it loaded {map_name}"
+                if not answered:
+                    raise infrastructure("\n".join([problem, *pt.console_tail(console)]))
+                break
+            try:
+                status = await self._rcon("status", password)
+            except (OSError, TimeoutError) as exc:
+                problem = f"the x64 server's RCON did not answer: {exc}"
+            else:
+                answered = True
+                if pt.loaded_map(status) == map_name:
+                    return []
+                problem = f"the x64 server did not load {map_name} in {MAP_LOAD_SECONDS / 60:g} minutes"
+            if self.clock() >= deadline:
+                if not answered:
+                    raise infrastructure("\n".join([problem, *pt.console_tail(console)]))
+                break
+            await self.sleep(POLL_SECONDS)
+        return [f"{problem}; the last lines of its console:", *pt.console_tail(console)]
 
     async def _rcon_nav(self, server: asyncio.subprocess.Process, password: str) -> None:
-        deadline = time.monotonic() + RCON_WAIT_SECONDS
+        deadline = self.clock() + RCON_WAIT_SECONDS
         commands = list(pt.NAV_COMMANDS)
         while commands:
             if server.returncode is not None:
                 raise infrastructure(f"the x64 server exited with status {server.returncode} before RCON answered")
             try:
-                await rcon(commands[0], host="127.0.0.1", port=pt.PORT, passwd=password, timeout=10)
+                await self._rcon(commands[0], password)
                 commands.pop(0)
             except (OSError, TimeoutError) as exc:
-                if time.monotonic() > deadline:
+                if self.clock() > deadline:
                     raise infrastructure(f"the x64 server's RCON did not answer: {exc}") from exc
-                await asyncio.sleep(5)
+                await self.sleep(POLL_SECONDS)
 
     async def _wait_for_nav(
         self, server: asyncio.subprocess.Process, map_name: str, since: float, result: PlaytestResult
     ) -> Path | None:
-        deadline = time.monotonic() + NAV_WAIT_SECONDS
+        deadline = self.clock() + NAV_WAIT_SECONDS
         last_size = -1
-        while time.monotonic() < deadline:
+        while self.clock() < deadline:
             nav = pt.find_generated_nav(self.paths.server_root, map_name, since)
             if nav is not None:
                 size = nav.stat().st_size
@@ -254,7 +326,7 @@ class BuildActivities:
             elif server.returncode is not None:
                 result.errors.append(f"nav_generate: the x64 server exited with status {server.returncode}")
                 return None
-            await asyncio.sleep(5)
+            await self.sleep(POLL_SECONDS)
         result.errors.append("nav_generate saved no nav in time")
         return None
 
