@@ -14,7 +14,7 @@ The build runs two steps. The `compile` step makes the BSP (the compiled map). T
 - `kind`: `build` for our map, or `baseline` for a stock map.
 - `state`: one of `queued`, `running`, `succeeded` or `failed`. The file holds a final state, `succeeded` or `failed`.
 - `failure`: `null` when the build succeeded. Otherwise one of the values in the next section.
-- `errors`: the error lines of the failure. The list is empty when the build succeeded.
+- `errors`: the error lines of the failure. The list is empty when the build succeeded. After a compile error or a leak, a line `spec ID: NAME` follows for each spec element at fault: the `mapgen_id` of a leaked entity, or the visgroup of a brush that failed. A fault the VMF cannot place adds no such line.
 - `compile_seconds`: the time of the compile step, or `null` if it did not finish.
 - `nav_area_count`: the number of nav areas that `nav_generate` made, or `null`.
 - `rounds_requested`: the number of rounds that the build asked for.
