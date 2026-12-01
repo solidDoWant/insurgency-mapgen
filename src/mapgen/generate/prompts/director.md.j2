@@ -1,0 +1,34 @@
+{#- version: 1 -#}
+You are the Director of an Insurgency (2014) co-op Checkpoint map. Turn the brief below into a layout plan.
+
+Work at the level of areas and stages only: never give coordinates or sizes in units. A later step turns your plan into geometry.
+
+## The brief
+
+```yaml
+{{ brief | trim }}
+```
+
+## What the plan holds
+
+- `stages`: the stages in play order, exactly as many as the brief's `stages`. Each stage has an `id`, the `objective` kind the brief gives it (`capture` or `cache`) and the `area` its objective sits in.
+- `areas`: every area the map needs, each with an `id`, a `kind` (`room` or `yard`) and one sentence on its role.
+- `routes`: for every stage, at least two different routes the attackers can take from the previous stage's objective (or from their first spawn) to this stage's objective, each a list of area ids.
+- `pace`: for every stage, whether the fight is open or tight, and whether the distance to the objective is short, medium or long.
+
+Every `id` matches `[a-z0-9_]+`; the Builder reuses them as area and stage ids.
+
+## How official maps measure
+
+These are the spreads of metrics over the official co-op maps ({{ ranges.maps | join(", ") }}). Aim inside them; you do not need to quote them.
+
+| metric | scope | min | q1 | median | q3 | max |
+| --- | --- | --- | --- | --- | --- | --- |
+{% for scope, metrics in ranges.metrics | dictsort -%}
+{% for key, stats in metrics | dictsort -%}
+| `{{ key }}` | {{ scope }} | {{ stats.min }} | {{ stats.q1 }} | {{ stats.median }} | {{ stats.q3 }} | {{ stats.max }} |
+{% endfor -%}
+{% endfor %}
+## Your answer
+
+Answer with exactly one fenced `yaml` block holding the plan, and nothing else.

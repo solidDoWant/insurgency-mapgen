@@ -1,0 +1,588 @@
+{
+  "manifest_sha256": "6e14a70e004d202f9ba9ccde3ebd03f11792b8266ab073a6630a4a7858c52f2a",
+  "maps": [
+    "buhriz_coop",
+    "contact_coop",
+    "district_coop",
+    "drycanal_coop",
+    "embassy_coop",
+    "heights_coop",
+    "market_coop",
+    "ministry_coop",
+    "revolt_coop",
+    "siege_coop",
+    "sinjar_coop",
+    "tell_coop",
+    "verticality_coop"
+  ],
+  "metrics": {
+    "map": {
+      "approaches.choke_share": {
+        "count": 13,
+        "max": 0.5,
+        "median": 0.5,
+        "min": 0.5,
+        "q1": 0.5,
+        "q3": 0.5
+      },
+      "approaches.merge_width": {
+        "count": 13,
+        "max": 192.0,
+        "median": 192.0,
+        "min": 192.0,
+        "q1": 192.0,
+        "q3": 192.0
+      },
+      "bsp-limits.edicts.limit": {
+        "count": 13,
+        "max": 2048.0,
+        "median": 2048.0,
+        "min": 2048.0,
+        "q1": 2048.0,
+        "q3": 2048.0
+      },
+      "bsp-limits.edicts.percent": {
+        "count": 13,
+        "max": 115.869141,
+        "median": 92.529297,
+        "min": 61.816406,
+        "q1": 72.412109,
+        "q3": 109.667969
+      },
+      "bsp-limits.edicts.used": {
+        "count": 13,
+        "max": 2373.0,
+        "median": 1895.0,
+        "min": 1266.0,
+        "q1": 1483.0,
+        "q3": 2246.0
+      },
+      "entity-counts.total": {
+        "count": 13,
+        "max": 2373.0,
+        "median": 1895.0,
+        "min": 1266.0,
+        "q1": 1483.0,
+        "q3": 2246.0
+      },
+      "exposure.parameters.cover_distance": {
+        "count": 13,
+        "max": 128.0,
+        "median": 128.0,
+        "min": 128.0,
+        "q1": 128.0,
+        "q3": 128.0
+      },
+      "exposure.parameters.crouch_eye_height": {
+        "count": 13,
+        "max": 40.0,
+        "median": 40.0,
+        "min": 40.0,
+        "q1": 40.0,
+        "q3": 40.0
+      },
+      "exposure.parameters.defender_radius": {
+        "count": 13,
+        "max": 1000.0,
+        "median": 1000.0,
+        "min": 1000.0,
+        "q1": 1000.0,
+        "q3": 1000.0
+      },
+      "exposure.parameters.eye_height": {
+        "count": 13,
+        "max": 64.0,
+        "median": 64.0,
+        "min": 64.0,
+        "q1": 64.0,
+        "q3": 64.0
+      },
+      "exposure.parameters.max_defenders": {
+        "count": 13,
+        "max": 48.0,
+        "median": 48.0,
+        "min": 48.0,
+        "q1": 48.0,
+        "q3": 48.0
+      },
+      "exposure.parameters.route_reach": {
+        "count": 13,
+        "max": 2000.0,
+        "median": 2000.0,
+        "min": 2000.0,
+        "q1": 2000.0,
+        "q3": 2000.0
+      },
+      "exposure.parameters.step": {
+        "count": 13,
+        "max": 64.0,
+        "median": 64.0,
+        "min": 64.0,
+        "q1": 64.0,
+        "q3": 64.0
+      },
+      "objectives.attacking_team": {
+        "count": 13,
+        "max": 2.0,
+        "median": 2.0,
+        "min": 2.0,
+        "q1": 2.0,
+        "q3": 2.0
+      },
+      "sightlines.length_distribution.max": {
+        "count": 13,
+        "max": 4096.0,
+        "median": 4095.8,
+        "min": 4063.0,
+        "q1": 4091.6,
+        "q3": 4095.9
+      },
+      "sightlines.length_distribution.p50": {
+        "count": 13,
+        "max": 1775.3,
+        "median": 884.0,
+        "min": 529.7,
+        "q1": 726.7,
+        "q3": 1154.4
+      },
+      "sightlines.length_distribution.p90": {
+        "count": 13,
+        "max": 3433.0,
+        "median": 2192.7,
+        "min": 1370.7,
+        "q1": 1710.2,
+        "q3": 2838.5
+      },
+      "sightlines.length_distribution.p99": {
+        "count": 13,
+        "max": 4021.1,
+        "median": 3519.7,
+        "min": 2566.5,
+        "q1": 2883.4,
+        "q3": 3904.7
+      },
+      "sightlines.length_histogram.bin": {
+        "count": 13,
+        "max": 256.0,
+        "median": 256.0,
+        "min": 256.0,
+        "q1": 256.0,
+        "q3": 256.0
+      },
+      "sightlines.long_lane_count": {
+        "count": 13,
+        "max": 122218.0,
+        "median": 9978.0,
+        "min": 767.0,
+        "q1": 2051.0,
+        "q3": 28312.0
+      },
+      "sightlines.longest_sightline_distribution.max": {
+        "count": 13,
+        "max": 4096.0,
+        "median": 4095.8,
+        "min": 4063.0,
+        "q1": 4091.6,
+        "q3": 4095.9
+      },
+      "sightlines.longest_sightline_distribution.p50": {
+        "count": 13,
+        "max": 3966.9,
+        "median": 1990.8,
+        "min": 1318.9,
+        "q1": 1574.8,
+        "q3": 2714.7
+      },
+      "sightlines.longest_sightline_distribution.p90": {
+        "count": 13,
+        "max": 4085.9,
+        "median": 3845.0,
+        "min": 2626.6,
+        "q1": 3022.1,
+        "q3": 4011.8
+      },
+      "sightlines.longest_sightline_distribution.p99": {
+        "count": 13,
+        "max": 4095.1,
+        "median": 4087.3,
+        "min": 3410.5,
+        "q1": 3961.4,
+        "q3": 4090.2
+      },
+      "sightlines.pairs.candidates": {
+        "count": 13,
+        "max": 18959130.0,
+        "median": 5353118.0,
+        "min": 2985923.0,
+        "q1": 4339122.0,
+        "q3": 12077094.0
+      },
+      "sightlines.pairs.cast": {
+        "count": 13,
+        "max": 2001482.0,
+        "median": 2000480.0,
+        "min": 1999191.0,
+        "q1": 1999868.0,
+        "q3": 2000943.0
+      },
+      "sightlines.pairs.visible": {
+        "count": 13,
+        "max": 498346.0,
+        "median": 127895.0,
+        "min": 53359.0,
+        "q1": 109503.0,
+        "q3": 247615.0
+      },
+      "sightlines.parameters.eye_height": {
+        "count": 13,
+        "max": 64.0,
+        "median": 64.0,
+        "min": 64.0,
+        "q1": 64.0,
+        "q3": 64.0
+      },
+      "sightlines.parameters.grid_spacing": {
+        "count": 13,
+        "max": 256.0,
+        "median": 256.0,
+        "min": 256.0,
+        "q1": 256.0,
+        "q3": 256.0
+      },
+      "sightlines.parameters.long_lane_length": {
+        "count": 13,
+        "max": 2500.0,
+        "median": 2500.0,
+        "min": 2500.0,
+        "q1": 2500.0,
+        "q3": 2500.0
+      },
+      "sightlines.parameters.max_long_pairs": {
+        "count": 13,
+        "max": 1000000.0,
+        "median": 1000000.0,
+        "min": 1000000.0,
+        "q1": 1000000.0,
+        "q3": 1000000.0
+      },
+      "sightlines.parameters.max_range": {
+        "count": 13,
+        "max": 4096.0,
+        "median": 4096.0,
+        "min": 4096.0,
+        "q1": 4096.0,
+        "q3": 4096.0
+      },
+      "sightlines.parameters.max_short_pairs": {
+        "count": 13,
+        "max": 1000000.0,
+        "median": 1000000.0,
+        "min": 1000000.0,
+        "q1": 1000000.0,
+        "q3": 1000000.0
+      },
+      "sightlines.parameters.seed": {
+        "count": 13,
+        "max": 1.0,
+        "median": 1.0,
+        "min": 1.0,
+        "q1": 1.0,
+        "q3": 1.0
+      },
+      "sightlines.samples.skipped_inside_solid": {
+        "count": 13,
+        "max": 320.0,
+        "median": 106.0,
+        "min": 27.0,
+        "q1": 94.0,
+        "q3": 269.0
+      },
+      "sightlines.samples.skipped_share": {
+        "count": 13,
+        "max": 0.071381,
+        "median": 0.031533,
+        "min": 0.003314,
+        "q1": 0.0134,
+        "q3": 0.04006
+      },
+      "sightlines.samples.total": {
+        "count": 13,
+        "max": 10561.0,
+        "median": 4600.0,
+        "min": 2981.0,
+        "q1": 3871.0,
+        "q3": 7625.0
+      },
+      "sightlines.samples.used": {
+        "count": 13,
+        "max": 10526.0,
+        "median": 4424.0,
+        "min": 2887.0,
+        "q1": 3765.0,
+        "q3": 7356.0
+      },
+      "sightlines.visible_area_distribution.max": {
+        "count": 13,
+        "max": 20833382.7,
+        "median": 4949218.8,
+        "min": 2327003.7,
+        "q1": 3952653.2,
+        "q3": 9962628.8
+      },
+      "sightlines.visible_area_distribution.p50": {
+        "count": 13,
+        "max": 5593060.1,
+        "median": 1078786.9,
+        "min": 458526.6,
+        "q1": 721258.9,
+        "q3": 1767259.7
+      },
+      "sightlines.visible_area_distribution.p90": {
+        "count": 13,
+        "max": 10632838.8,
+        "median": 2910478.6,
+        "min": 1036051.4,
+        "q1": 1865692.9,
+        "q3": 4125371.9
+      },
+      "sightlines.visible_area_distribution.p99": {
+        "count": 13,
+        "max": 14834660.0,
+        "median": 4290971.8,
+        "min": 1612905.5,
+        "q1": 2843937.1,
+        "q3": 7117798.2
+      }
+    },
+    "stage": {
+      "approaches.stages.approach_count": {
+        "count": 106,
+        "max": 11.0,
+        "median": 2.0,
+        "min": 0.0,
+        "q1": 1.0,
+        "q3": 3.0
+      },
+      "exposure.stages.defender_positions": {
+        "count": 106,
+        "max": 48.0,
+        "median": 48.0,
+        "min": 12.0,
+        "q1": 48.0,
+        "q3": 48.0
+      },
+      "objective-profile.stages.defender_view.farthest": {
+        "count": 106,
+        "max": 10230.339873,
+        "median": 1316.927847,
+        "min": 28.0,
+        "q1": 473.104825,
+        "q3": 2344.186644
+      },
+      "objective-profile.stages.defender_view.nearest": {
+        "count": 106,
+        "max": 28.0,
+        "median": 28.0,
+        "min": 12.533679,
+        "q1": 28.0,
+        "q3": 28.0
+      },
+      "objective-profile.stages.defender_view.positions": {
+        "count": 106,
+        "max": 8843.0,
+        "median": 3355.0,
+        "min": 415.0,
+        "q1": 2211.75,
+        "q3": 4870.0
+      },
+      "objective-profile.stages.defender_view.seeing": {
+        "count": 106,
+        "max": 2785.0,
+        "median": 47.0,
+        "min": 1.0,
+        "q1": 21.25,
+        "q3": 182.25
+      },
+      "objective-profile.stages.entrances": {
+        "count": 106,
+        "max": 136.0,
+        "median": 8.0,
+        "min": 1.0,
+        "q1": 4.0,
+        "q3": 14.0
+      },
+      "objective-profile.stages.footprint.area": {
+        "count": 106,
+        "max": 3424128.0,
+        "median": 257472.00384,
+        "min": 1024.0,
+        "q1": 1024.0,
+        "q3": 667742.0
+      },
+      "objectives.stages.attacker_spawn.team": {
+        "count": 106,
+        "max": 2.0,
+        "median": 2.0,
+        "min": 2.0,
+        "q1": 2.0,
+        "q3": 2.0
+      },
+      "objectives.stages.defender_spawn.team": {
+        "count": 106,
+        "max": 3.0,
+        "median": 3.0,
+        "min": 3.0,
+        "q1": 3.0,
+        "q3": 3.0
+      },
+      "routes.stages.attacker.length": {
+        "count": 104,
+        "max": 13188.315837,
+        "median": 3325.062979,
+        "min": 792.017977,
+        "q1": 2157.847076,
+        "q3": 4330.101288
+      },
+      "routes.stages.attacker.travel_time": {
+        "count": 104,
+        "max": 60.987926,
+        "median": 15.422493,
+        "min": 3.907268,
+        "q1": 10.290693,
+        "q3": 20.113288
+      },
+      "routes.stages.defender.length": {
+        "count": 106,
+        "max": 71.297329,
+        "median": 0.0,
+        "min": 0.0,
+        "q1": 0.0,
+        "q3": 0.0
+      },
+      "routes.stages.defender.travel_time": {
+        "count": 106,
+        "max": 0.324079,
+        "median": 0.0,
+        "min": 0.0,
+        "q1": 0.0,
+        "q3": 0.0
+      },
+      "routes.stages.defender_lead": {
+        "count": 104,
+        "max": 60.987926,
+        "median": 15.422493,
+        "min": 3.907268,
+        "q1": 10.290693,
+        "q3": 20.113288
+      },
+      "spawn_safety.stages.attacker_spawn.enemy_reachable_area_count": {
+        "count": 106,
+        "max": 10500.0,
+        "median": 4586.0,
+        "min": 2948.0,
+        "q1": 3854.0,
+        "q3": 7533.75
+      },
+      "spawn_safety.stages.attacker_spawn.sightline.distance": {
+        "count": 99,
+        "max": 217.699,
+        "median": 20.137,
+        "min": 5.638,
+        "q1": 14.711,
+        "q3": 27.436
+      },
+      "spawn_safety.stages.attacker_spawn.sightline.from_area": {
+        "count": 99,
+        "max": 51351.0,
+        "median": 5511.0,
+        "min": 5.0,
+        "q1": 324.0,
+        "q3": 19225.0
+      },
+      "spawn_safety.stages.attacker_spawn.team": {
+        "count": 106,
+        "max": 2.0,
+        "median": 2.0,
+        "min": 2.0,
+        "q1": 2.0,
+        "q3": 2.0
+      },
+      "spawn_safety.stages.attacker_spawn.walk.distance": {
+        "count": 106,
+        "max": 0.0,
+        "median": 0.0,
+        "min": 0.0,
+        "q1": 0.0,
+        "q3": 0.0
+      },
+      "spawn_safety.stages.attacker_spawn.walk.to_area": {
+        "count": 106,
+        "max": 33114.0,
+        "median": 77.0,
+        "min": 3.0,
+        "q1": 28.0,
+        "q3": 311.5
+      },
+      "spawn_safety.stages.defender_spawn.enemy_reachable_area_count": {
+        "count": 106,
+        "max": 10496.0,
+        "median": 2763.5,
+        "min": 0.0,
+        "q1": 1547.0,
+        "q3": 4078.5
+      },
+      "spawn_safety.stages.defender_spawn.sightline.distance": {
+        "count": 99,
+        "max": 2186.017,
+        "median": 15.507,
+        "min": 2.455,
+        "q1": 9.2885,
+        "q3": 22.1785
+      },
+      "spawn_safety.stages.defender_spawn.sightline.from_area": {
+        "count": 99,
+        "max": 33345.0,
+        "median": 3041.0,
+        "min": 29.0,
+        "q1": 861.5,
+        "q3": 15880.0
+      },
+      "spawn_safety.stages.defender_spawn.team": {
+        "count": 106,
+        "max": 3.0,
+        "median": 3.0,
+        "min": 3.0,
+        "q1": 3.0,
+        "q3": 3.0
+      },
+      "spawn_safety.stages.defender_spawn.walk.distance": {
+        "count": 100,
+        "max": 4184.731,
+        "median": 0.0,
+        "min": 0.0,
+        "q1": 0.0,
+        "q3": 0.0
+      },
+      "spawn_safety.stages.defender_spawn.walk.from_area": {
+        "count": 2,
+        "max": 30069.0,
+        "median": 20027.5,
+        "min": 9986.0,
+        "q1": 15006.75,
+        "q3": 25048.25
+      },
+      "spawn_safety.stages.defender_spawn.walk.to_area": {
+        "count": 100,
+        "max": 30616.0,
+        "median": 37.5,
+        "min": 1.0,
+        "q1": 12.0,
+        "q3": 218.75
+      }
+    }
+  },
+  "schema": {
+    "name": "corpus-ranges",
+    "version": 1
+  }
+}

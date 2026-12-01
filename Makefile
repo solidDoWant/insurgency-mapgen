@@ -67,6 +67,11 @@ test: test-py test-scripts ## Run the unit and property tests (corpus tests excl
 corpus-check: ## Run the corpus tests against the official corpus (MAPGEN_CORPUS, default /workspace/corpus; MAPS="a_coop b_coop" for some maps). Skips with a message when the corpus is missing.
 	MAPGEN_CORPUS_MAPS="$(MAPS)" $(UV_RUN) pytest -m corpus --durations=0
 
+.PHONY: corpus-ranges
+corpus-ranges: ## Rewrite src/mapgen/generate/corpus_ranges.json (the ranges the prompts quote) from the corpus on the VM: runs `mapgen corpus run` into build/corpus-run first. Commit the result.
+	$(UV_RUN) mapgen corpus run --out build/corpus-run
+	$(UV_RUN) python -m mapgen.generate.corpus_ranges build/corpus-run/metrics.json
+
 .PHONY: build-check
 build-check: ## Run the tests that need the deployed build service (MAPGEN_BUILD_URL, MAPGEN_BUILD_TOKEN) on the VM. They skip with a message when GET /healthz fails. CI never runs them.
 	$(UV_RUN) pytest -m service -rs

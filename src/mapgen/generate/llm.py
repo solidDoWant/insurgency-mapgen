@@ -1,0 +1,225 @@
+"""The LLM interface and its two implementations.
+
+`ClaudeCodeLLM` runs headless Claude Code (`claude -p`) with the machine's existing
+login. Each call is isolated so the model sees only the prompt: an empty temporary
+working directory, no built-in tools, no MCP servers, no user, project or local
+settings (and so no memory or CLAUDE.md), and no saved session. `--bare` would also
+do this, but it never reads the OAuth login, so `--setting-sources ""` is used.
+
+`RecordedLLM` replays saved responses in order for tests: response k answers call k,
+and the prompt of each call must have the sha256 recorded with it.
+"""
+
+import hashlib
+import json
+import subprocess
+import tempfile
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from typing import Protocol
+
+# The model for both the Director and the Builder. Changing it is an operator decision.
+MODEL = "claude-sonnet-5-5"
+CLAUDE_EXECUTABLE = "claude"
+# Upper bound on one call, so a hung CLI fails the run instead of stalling it.
+TIMEOUT_SECONDS = 1800.0
+
+
+class LLMError(RuntimeError):
+    """The LLM call failed: the CLI errored or gave no usable answer, or a recording does not match."""
+
+
+@dataclass(frozen=True)
+class LLMResponse:
+    """One answer. Token counts are None when Claude reports none."""
+
+    text: str
+    model: str
+    input_tokens: int | None
+    output_tokens: int | None
+
+    def to_json(self) -> dict[str, object]:
+        return {
+            "text": self.text,
+            "model": self.model,
+            "input_tokens": self.input_tokens,
+            "output_tokens": self.output_tokens,
+        }
+
+
+class LLM(Protocol):
+    """Send a prompt, get the answer."""
+
+    def complete(self, prompt: str) -> LLMResponse: ...
+
+
+def prompt_sha256(prompt: str) -> str:
+    return hashlib.sha256(prompt.encode("utf-8")).hexdigest()
+
+
+def _token_count(usage: object, key: str) -> int | None:
+    if not isinstance(usage, Mapping):
+        return None
+    value = usage.get(key)
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        return value
+    return None
+
+
+def claude_arguments(executable: str, model: str) -> list[str]:
+    """The `claude -p` command line; the prompt goes on standard input."""
+    return [
+        executable,
+        "-p",
+        "--model",
+        model,
+        "--output-format",
+        "json",
+        "--tools",
+        "",
+        "--strict-mcp-config",
+        "--mcp-config",
+        '{"mcpServers":{}}',
+        "--setting-sources",
+        "",
+        "--no-session-persistence",
+    ]
+
+
+class ClaudeCodeLLM:
+    """`claude -p` as a subprocess, one isolated call per prompt."""
+
+    def __init__(
+        self, model: str = MODEL, executable: str = CLAUDE_EXECUTABLE, timeout: float = TIMEOUT_SECONDS
+    ) -> None:
+        self.model = model
+        self.executable = executable
+        self.timeout = timeout
+
+    def version(self) -> str:
+        """What `claude --version` prints, for the records."""
+        with tempfile.TemporaryDirectory(prefix="mapgen-claude-") as workdir:
+            result = self._run([self.executable, "--version"], "", workdir, 60.0)
+        if result.returncode != 0:
+            raise LLMError(f"`{self.executable} --version` exited {result.returncode}: {result.stderr.strip()}")
+        return result.stdout.strip()
+
+    def complete(self, prompt: str) -> LLMResponse:
+        with tempfile.TemporaryDirectory(prefix="mapgen-claude-") as workdir:
+            result = self._run(claude_arguments(self.executable, self.model), prompt, workdir, self.timeout)
+        try:
+            answer = json.loads(result.stdout)
+        except json.JSONDecodeError:
+            answer = None
+        if not isinstance(answer, dict):
+            raise LLMError(
+                f"`{self.executable} -p` exited {result.returncode} without a JSON result: "
+                f"{(result.stderr or result.stdout).strip()[:500]}"
+            )
+        text = answer.get("result")
+        if result.returncode != 0 or answer.get("is_error") or not isinstance(text, str):
+            raise LLMError(f"`{self.executable} -p` failed (exit {result.returncode}): {str(text)[:500]}")
+        usage = answer.get("usage")
+        used = answer.get("modelUsage")
+        models = sorted(used) if isinstance(used, Mapping) else []
+        return LLMResponse(
+            text=text,
+            model=models[0] if len(models) == 1 else self.model,
+            input_tokens=_token_count(usage, "input_tokens"),
+            output_tokens=_token_count(usage, "output_tokens"),
+        )
+
+    def _run(
+        self, arguments: list[str], stdin: str, workdir: str, timeout: float
+    ) -> "subprocess.CompletedProcess[str]":
+        try:
+            return subprocess.run(
+                arguments,
+                input=stdin,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                cwd=workdir,
+                timeout=timeout,
+                check=False,
+            )
+        except FileNotFoundError as error:
+            raise LLMError(f"cannot run `{self.executable}`: it is not installed or not on PATH") from error
+        except subprocess.TimeoutExpired as error:
+            raise LLMError(f"`{self.executable}` did not answer within {timeout:g} s") from error
+
+
+@dataclass(frozen=True)
+class RecordedCall:
+    """One recorded call: the sha256 of its prompt and the response it got."""
+
+    prompt_sha256: str
+    response: LLMResponse
+
+    def to_json(self) -> dict[str, object]:
+        return {"prompt_sha256": self.prompt_sha256, "response": self.response.to_json()}
+
+
+def _optional_count(value: object, where: str) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        return value
+    raise LLMError(f"{where}: not a token count: {value!r}")
+
+
+def recorded_call_from_json(item: object, where: str) -> RecordedCall:
+    """A RecordedCall from its JSON form; LLMError when it is malformed."""
+    if not isinstance(item, Mapping):
+        raise LLMError(f"{where}: not an object")
+    response = item.get("response")
+    digest = item.get("prompt_sha256")
+    if not isinstance(digest, str) or not isinstance(response, Mapping):
+        raise LLMError(f"{where}: needs prompt_sha256 and response")
+    text, model = response.get("text"), response.get("model")
+    if not isinstance(text, str) or not isinstance(model, str):
+        raise LLMError(f"{where}: the response needs text and model strings")
+    return RecordedCall(
+        digest,
+        LLMResponse(
+            text,
+            model,
+            _optional_count(response.get("input_tokens"), f"{where}.input_tokens"),
+            _optional_count(response.get("output_tokens"), f"{where}.output_tokens"),
+        ),
+    )
+
+
+class RecordedLLM:
+    """Replays recorded responses in order, checking each prompt against its recorded sha256."""
+
+    def __init__(self, calls: Sequence[RecordedCall]) -> None:
+        self.calls = tuple(calls)
+        self.position = 0
+
+    @classmethod
+    def from_json(cls, items: object) -> "RecordedLLM":
+        if not isinstance(items, list):
+            raise LLMError("a recording is a list of calls")
+        return cls([recorded_call_from_json(item, f"call {index + 1}") for index, item in enumerate(items)])
+
+    def complete(self, prompt: str) -> LLMResponse:
+        number = self.position + 1
+        if self.position >= len(self.calls):
+            raise LLMError(f"call {number}: the recording has only {len(self.calls)} responses")
+        call = self.calls[self.position]
+        digest = prompt_sha256(prompt)
+        if digest != call.prompt_sha256:
+            raise LLMError(
+                f"call {number}: the prompt does not match the recording "
+                f"(sha256 {digest}, recorded {call.prompt_sha256})"
+            )
+        self.position += 1
+        return call.response
+
+
+def record(llm: LLM, prompt: str, calls: list[RecordedCall]) -> LLMResponse:
+    """Call llm and append the call to calls, so a run can be replayed with RecordedLLM."""
+    response = llm.complete(prompt)
+    calls.append(RecordedCall(prompt_sha256(prompt), response))
+    return response
