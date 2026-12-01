@@ -94,12 +94,19 @@ def activities(root: Path, compile_status: str) -> list[Callable[..., Any]]:
     return [compile_, playtest, write]
 
 
+async def start_test_server() -> WorkflowEnvironment:
+    server = os.environ.get("MAPGEN_TEMPORAL_TEST_SERVER")
+    if not server:
+        # Without the pinned binary the SDK would download one at test time.
+        pytest.fail("MAPGEN_TEMPORAL_TEST_SERVER is not set; run inside the dev shell (nix develop), which provides it")
+    return await WorkflowEnvironment.start_time_skipping(test_server_existing_path=server)
+
+
 @asynccontextmanager
 async def gateway(
     root: Path, compile_status: str = "ok", worker: bool = True
 ) -> AsyncIterator[tuple[TestClient[Any, Any], Client]]:
-    server = os.environ.get("MAPGEN_TEMPORAL_TEST_SERVER")
-    env = await WorkflowEnvironment.start_time_skipping(test_server_existing_path=server)
+    env = await start_test_server()
     async with env:
         app = create_app(env.client, TOKEN, root)
         async with TestClient(TestServer(app)) as http:
@@ -218,8 +225,7 @@ def test_every_call_but_healthz_needs_the_token(tmp_path: Path, method: str, pat
 
 def test_healthz_needs_no_token_and_follows_temporal(tmp_path: Path) -> None:
     async def go() -> None:
-        server = os.environ.get("MAPGEN_TEMPORAL_TEST_SERVER")
-        env = await WorkflowEnvironment.start_time_skipping(test_server_existing_path=server)
+        env = await start_test_server()
         async with env:
             app = create_app(env.client, TOKEN, tmp_path)
             async with TestClient(TestServer(app)) as http:
