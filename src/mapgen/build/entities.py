@@ -20,6 +20,9 @@ SPAWNPOINT_FLAGS = 1
 SPAWN_MODELS = {SECURITY: "models/characters/security_light.mdl", INSURGENTS: "models/characters/insurgent_light.mdl"}
 CAPTURE_FLAGS = 4097
 LIGHT_DROP = 32
+ROOM_LIGHT_DROP = 16
+# The most common indoor `light` value in the stock maps (warm white, brightness 50).
+ROOM_LIGHT = "238 227 196 50"
 VIEW_DROP = 16
 VIEW_ANGLES = "60 45 0"
 
@@ -127,6 +130,10 @@ def add_entities(vmf: VMF, spec: Spec, make: BrushMaker) -> None:
         return
     home = next((a for a in areas if a.kind == "yard"), areas[0])
     _environment(vmf, spec, home)
+    for area in areas:
+        if area.kind == "room":
+            x, y = _center(area.box)
+            _ent(vmf, "light", area.id, origin=_vec(x, y, area.box.max[2] - ROOM_LIGHT_DROP), _light=ROOM_LIGHT)
     first_start: tuple[int, int, int] | None = None
     for index, stage in enumerate(spec.stages):
         if stage.attackers is None or stage.defenders is None:

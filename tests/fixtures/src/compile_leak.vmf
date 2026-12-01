@@ -1404,6 +1404,21 @@ entity
 entity
 {
 	"id" "4"
+	"_light" "238 227 196 50"
+	"classname" "light"
+	"mapgen_id" "hall"
+	"origin" "656 256 176"
+	editor
+	{
+		"color" "255 255 255"
+		"visgroupshown" "1"
+		"visgroupautoshown" "1"
+		"logicalpos" "[0 4]"
+	}
+}
+entity
+{
+	"id" "5"
 	"StartDisabled" "1"
 	"TeamNum" "2"
 	"classname" "ins_spawnzone"
@@ -1491,25 +1506,6 @@ entity
 		"color" "255 255 255"
 		"visgroupshown" "1"
 		"visgroupautoshown" "1"
-		"logicalpos" "[0 4]"
-	}
-}
-entity
-{
-	"id" "5"
-	"StartDisabled" "0"
-	"TeamNum" "2"
-	"angles" "0 0 0"
-	"classname" "ins_spawnpoint"
-	"mapgen_id" "stage"
-	"model" "models/characters/security_light.mdl"
-	"origin" "280 40 0"
-	"spawnflags" "1"
-	editor
-	{
-		"color" "255 255 255"
-		"visgroupshown" "1"
-		"visgroupautoshown" "1"
 		"logicalpos" "[0 5]"
 	}
 }
@@ -1522,7 +1518,7 @@ entity
 	"classname" "ins_spawnpoint"
 	"mapgen_id" "stage"
 	"model" "models/characters/security_light.mdl"
-	"origin" "328 40 0"
+	"origin" "280 40 0"
 	"spawnflags" "1"
 	editor
 	{
@@ -1541,7 +1537,7 @@ entity
 	"classname" "ins_spawnpoint"
 	"mapgen_id" "stage"
 	"model" "models/characters/security_light.mdl"
-	"origin" "376 40 0"
+	"origin" "328 40 0"
 	"spawnflags" "1"
 	editor
 	{
@@ -1560,7 +1556,7 @@ entity
 	"classname" "ins_spawnpoint"
 	"mapgen_id" "stage"
 	"model" "models/characters/security_light.mdl"
-	"origin" "424 40 0"
+	"origin" "376 40 0"
 	"spawnflags" "1"
 	editor
 	{
@@ -1573,6 +1569,25 @@ entity
 entity
 {
 	"id" "9"
+	"StartDisabled" "0"
+	"TeamNum" "2"
+	"angles" "0 0 0"
+	"classname" "ins_spawnpoint"
+	"mapgen_id" "stage"
+	"model" "models/characters/security_light.mdl"
+	"origin" "424 40 0"
+	"spawnflags" "1"
+	editor
+	{
+		"color" "255 255 255"
+		"visgroupshown" "1"
+		"visgroupautoshown" "1"
+		"logicalpos" "[0 9]"
+	}
+}
+entity
+{
+	"id" "10"
 	"StartDisabled" "1"
 	"TeamNum" "3"
 	"classname" "ins_spawnzone"
@@ -1660,25 +1675,6 @@ entity
 		"color" "255 255 255"
 		"visgroupshown" "1"
 		"visgroupautoshown" "1"
-		"logicalpos" "[0 9]"
-	}
-}
-entity
-{
-	"id" "10"
-	"StartDisabled" "0"
-	"TeamNum" "3"
-	"angles" "0 0 0"
-	"classname" "ins_spawnpoint"
-	"mapgen_id" "stage"
-	"model" "models/characters/insurgent_light.mdl"
-	"origin" "584 184 0"
-	"spawnflags" "1"
-	editor
-	{
-		"color" "255 255 255"
-		"visgroupshown" "1"
-		"visgroupautoshown" "1"
 		"logicalpos" "[0 10]"
 	}
 }
@@ -1691,7 +1687,7 @@ entity
 	"classname" "ins_spawnpoint"
 	"mapgen_id" "stage"
 	"model" "models/characters/insurgent_light.mdl"
-	"origin" "632 184 0"
+	"origin" "584 184 0"
 	"spawnflags" "1"
 	editor
 	{
@@ -1710,7 +1706,7 @@ entity
 	"classname" "ins_spawnpoint"
 	"mapgen_id" "stage"
 	"model" "models/characters/insurgent_light.mdl"
-	"origin" "680 184 0"
+	"origin" "632 184 0"
 	"spawnflags" "1"
 	editor
 	{
@@ -1729,7 +1725,7 @@ entity
 	"classname" "ins_spawnpoint"
 	"mapgen_id" "stage"
 	"model" "models/characters/insurgent_light.mdl"
-	"origin" "728 184 0"
+	"origin" "680 184 0"
 	"spawnflags" "1"
 	editor
 	{
@@ -1742,11 +1738,14 @@ entity
 entity
 {
 	"id" "14"
-	"classname" "point_controlpoint"
-	"default_owner" "0"
+	"StartDisabled" "0"
+	"TeamNum" "3"
+	"angles" "0 0 0"
+	"classname" "ins_spawnpoint"
 	"mapgen_id" "stage"
-	"origin" "144 256 64"
-	"targetname" "stage"
+	"model" "models/characters/insurgent_light.mdl"
+	"origin" "728 184 0"
+	"spawnflags" "1"
 	editor
 	{
 		"color" "255 255 255"
@@ -1758,6 +1757,22 @@ entity
 entity
 {
 	"id" "15"
+	"classname" "point_controlpoint"
+	"default_owner" "0"
+	"mapgen_id" "stage"
+	"origin" "144 256 64"
+	"targetname" "stage"
+	editor
+	{
+		"color" "255 255 255"
+		"visgroupshown" "1"
+		"visgroupautoshown" "1"
+		"logicalpos" "[0 15]"
+	}
+}
+entity
+{
+	"id" "16"
 	"StartDisabled" "0"
 	"classname" "trigger_capture_zone"
 	"controlpoint" "stage"
@@ -1845,12 +1860,12 @@ entity
 		"color" "255 255 255"
 		"visgroupshown" "1"
 		"visgroupautoshown" "1"
-		"logicalpos" "[0 15]"
+		"logicalpos" "[0 16]"
 	}
 }
 entity
 {
-	"id" "16"
+	"id" "17"
 	"angles" "60 45 0"
 	"classname" "ins_viewpoint"
 	"mapgen_id" "map"
@@ -1860,12 +1875,12 @@ entity
 		"color" "255 255 255"
 		"visgroupshown" "1"
 		"visgroupautoshown" "1"
-		"logicalpos" "[0 16]"
+		"logicalpos" "[0 17]"
 	}
 }
 entity
 {
-	"id" "17"
+	"id" "18"
 	"angles" "0 0 0"
 	"classname" "info_player_start"
 	"mapgen_id" "map"
@@ -1875,7 +1890,7 @@ entity
 		"color" "255 255 255"
 		"visgroupshown" "1"
 		"visgroupautoshown" "1"
-		"logicalpos" "[0 17]"
+		"logicalpos" "[0 18]"
 	}
 }
 cameras
