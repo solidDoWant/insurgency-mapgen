@@ -32,7 +32,7 @@ PIPELINE = '''\
       - name: target
         type: string
     workspaces:
-      - name: source
+      - name: source@@CA_WS@@
     tasks:
       - name: clone
         taskRef:
@@ -75,6 +75,56 @@ PIPELINE = '''\
         workspaces:
           - name: source
             workspace: source
+@@CHART@@'''
+
+# The builder's push run also publishes the chart after the build, so the chart never waits for
+# an image another run builds, and is not published when the build fails.
+UBUNTU = (
+    "public.ecr.aws/docker/library/ubuntu:24.04"
+    "@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b"
+)
+CHART_TASKS = '''\
+      # The shared docker task mounts registrygate's CA only in its daemon sidecar. Copy it
+      # into the source tree (under .git, so git ignores it) for the publish step's clients.
+      - name: stage-ca
+        runAfter:
+          - build
+        workspaces:
+          - name: source
+            workspace: source
+          - name: registrygate-ca
+            workspace: registrygate-ca
+        taskSpec:
+          workspaces:
+            - name: source
+            - name: registrygate-ca
+          steps:
+            - name: copy
+              image: @@UBUNTU@@
+              script: |
+                #!/bin/sh
+                set -eu
+                cp "$(workspaces.registrygate-ca.path)/ca.crt" "$(workspaces.source.path)/.git/registrygate-ca.crt"
+      - name: publish-chart
+        runAfter:
+          - stage-ca
+        taskRef:
+          resolver: cluster
+          params:
+            - name: kind
+              value: task
+            - name: name
+              value: docker
+            - name: namespace
+              value: ci-tekton
+        params:
+          - name: script
+            value: |
+              apk add --no-cache bash git helm >/dev/null
+              ./scripts/ci/publish-chart-run.sh "$(params.registry)" .git/registrygate-ca.crt
+        workspaces:
+          - name: source
+            workspace: source
 '''
 
 RUN = '''\
@@ -107,7 +157,7 @@ spec:
 {service_account}  timeouts:
     pipeline: 1h
   workspaces:
-    - name: source
+{ca_workspace}    - name: source
       volumeClaimTemplate:
         spec:
           accessModes:
@@ -118,19 +168,34 @@ spec:
               storage: 1Gi
 '''
 
+CA_WORKSPACE = '''\
+    - name: registrygate-ca
+      configMap:
+        name: registrygate-ca
+'''
+
+def pipeline_for(tag: str, with_chart: bool) -> str:
+    text = PIPELINE.replace("@@TAG@@", tag)
+    if with_chart:
+        text = text.replace("@@CA_WS@@", "\n      - name: registrygate-ca")
+        text = text.replace("@@CHART@@", CHART_TASKS.replace("@@UBUNTU@@", UBUNTU))
+    return text.replace("@@CA_WS@@", "").replace("@@CHART@@", "")
+
+
 here = Path(__file__).parent
 for image in IMAGES:
     tag = ' IMAGE_TAG="sha-$(echo $(params.revision) | cut -c1-12)"' if image in ROOT_BUILT else ""
-    pipeline = PIPELINE.replace("@@TAG@@", tag)
     paths = " || ".join(
         f'"{path}".pathChanged()'
         for path in [f"images/{image}/***", "images/image.mk", ".tekton/images/***", *ROOT_BUILT.get(image, [])]
     )
+    chart = image == "builder"
+
     runs = {
         f"{image}-pull-request.yaml": dict(
             what=f"Builds images/{image} (no push) on pull requests that change it.",
             generate_name=f"{image}-image-", event="pull_request", target="image",
-            service_account=""),
+            service_account="", push=False),
         f"{image}-push.yaml": dict(
             what=(f"Builds images/{image} and pushes it to Harbor on pushes to master that change it.\n"
                   "# Only the build task runs as ci-release, the only ServiceAccount registrygate lets\n"
@@ -141,7 +206,13 @@ for image in IMAGES:
             generate_name=f"{image}-image-push-", event="push", target="push",
             service_account=("  taskRunSpecs:\n"
                              "    - pipelineTaskName: build\n"
-                             "      serviceAccountName: ci-release\n")),
+                             "      serviceAccountName: ci-release\n"
+                             + ("    - pipelineTaskName: publish-chart\n"
+                                "      serviceAccountName: ci-release\n" if chart else "")),
+            push=True),
     }
     for name, values in runs.items():
-        (here / name).write_text(RUN.format(image=image, pipeline=pipeline, paths=paths, **values))
+        push = values.pop("push")
+        ca_workspace = CA_WORKSPACE if chart and push else ""
+        (here / name).write_text(RUN.format(
+            image=image, pipeline=pipeline_for(tag, chart and push), paths=paths, ca_workspace=ca_workspace, **values))

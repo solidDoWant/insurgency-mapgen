@@ -1,5 +1,6 @@
 # Packages deploy/chart and pushes it to Harbor on pushes to master that change the chart
-# or the builder image. The chart's files never name the Harbor host; this run supplies it.
+# but not the builder image (the image run publishes the chart for commits that rebuild it,
+# so this run never waits for an image). The chart's files never name the Harbor host; this run supplies it.
 # Only the publish task runs as ci-release, the only ServiceAccount registrygate lets push.
 apiVersion: tekton.dev/v1
 kind: PipelineRun
@@ -9,9 +10,12 @@ metadata:
     pipelinesascode.tekton.dev/on-cel-expression: >-
       event == "push" &&
       target_branch == "master" &&
-      ("deploy/chart/***".pathChanged() || "images/builder/***".pathChanged() ||
-       "src/***".pathChanged() || "pyproject.toml".pathChanged() || "uv.lock".pathChanged() ||
-       "scripts/ci/publish-chart.sh".pathChanged() || "scripts/ci/builder-image-tag.sh".pathChanged() || "scripts/ci/harbor-trust.sh".pathChanged() || ".tekton/chart-push.yaml".pathChanged())
+      ("deploy/chart/***".pathChanged() || "scripts/ci/publish-chart.sh".pathChanged() ||
+       "scripts/ci/publish-chart-run.sh".pathChanged() || "scripts/ci/builder-image-tag.sh".pathChanged() ||
+       "scripts/ci/harbor-trust.sh".pathChanged() || ".tekton/chart-push.yaml".pathChanged()) &&
+      !("images/builder/***".pathChanged() || "images/image.mk".pathChanged() ||
+        ".tekton/images/***".pathChanged() || "src/***".pathChanged() || "pyproject.toml".pathChanged() ||
+        "uv.lock".pathChanged() || "images/compile/bin/***".pathChanged())
     pipelinesascode.tekton.dev/max-keep-runs: "5"
 spec:
   pipelineSpec:
@@ -85,24 +89,7 @@ spec:
           - name: script
             value: |
               apk add --no-cache bash git helm >/dev/null
-              export IMAGE_REPOSITORY="$(params.registry)/builder"
-              export CHART_REGISTRY="${IMAGE_REPOSITORY%%/*}"
-              # Trust registrygate's CA, which signs the certificate clients see for Harbor;
-              # verification stays on.
-              . ./scripts/ci/harbor-trust.sh "$CHART_REGISTRY" .git/registrygate-ca.crt
-              # The newest image that exists for this commit: not every commit rebuilds it.
-              IMAGE_TAG=$(./scripts/ci/builder-image-tag.sh)
-              export IMAGE_TAG
-              # The image run for that commit may still be pushing: wait for its manifest.
-              IMAGE_DIGEST=""
-              for _ in $(seq 1 30); do
-                if IMAGE_DIGEST=$(docker buildx imagetools inspect "$IMAGE_REPOSITORY:$IMAGE_TAG" --format '{{.Manifest.Digest}}') && [ -n "$IMAGE_DIGEST" ]; then break; fi
-                IMAGE_DIGEST=""
-                sleep 30
-              done
-              [ -n "$IMAGE_DIGEST" ] || { echo "ERROR: $IMAGE_REPOSITORY:$IMAGE_TAG still does not exist after 15 minutes" >&2; exit 1; }
-              export IMAGE_DIGEST
-              ./scripts/ci/publish-chart.sh
+              ./scripts/ci/publish-chart-run.sh "$(params.registry)" .git/registrygate-ca.crt
         workspaces:
           - name: source
             workspace: source
