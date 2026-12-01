@@ -53,7 +53,7 @@ Each automated scenario lists its tests on its `Tests:` line, as pytest node IDs
 18. The build's bot round plays `first` in checkpoint mode for its full length: the summary shows kills and the stages reached.
     Tests: `tests/build/test_first_build.py::test_bot_round_plays_its_full_length_with_kills`
 19. Over three bot rounds of `first`, the stuck rate (stuck events per bot-minute) is no worse than twice the median of shipped-nav corpus rounds measured by the same build service.
-    Tests:
+    Tests: `tests/build/test_gate.py::test_one_round_over_the_limit_passes_when_the_pooled_rate_is_under_it`, `tests/build/test_gate.py::test_pooled_rate_over_the_limit_fails`, `tests/build/test_gate.py::test_different_time_scales_are_refused`, `tests/build/test_first_build.py::test_first_stuck_rate_is_within_twice_the_shipped_nav_median`
 20. `mapgen report` on the built `first` map writes the Phase 1 report, with plan views, every metric and the corpus range for each.
     Tests: `tests/report/test_built.py::test_built_report_command_checks_targets_and_places_findings`
 21. Each `targets` metric that `first.yaml` declares falls inside the corpus range in the report.
