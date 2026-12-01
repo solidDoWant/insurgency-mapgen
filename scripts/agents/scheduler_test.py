@@ -668,6 +668,20 @@ class ParsePRTest(unittest.TestCase):
             with self.subTest(want=want):
                 self.assertEqual(s.parse_pr(pr_node(contexts), CFG).check, want)
 
+    def test_the_image_check_gates_the_pull_request(self):
+        required = CFG["required_check"]
+        image = "Tekton CI / builder-image-"
+        cases = {
+            "failure": [check_run(required), check_run(image, conclusion="FAILURE")],
+            "pending": [check_run(required), check_run(image, status="IN_PROGRESS", conclusion=None)],
+            "success": [check_run(required), check_run(image)],
+        }
+        for want, contexts in cases.items():
+            with self.subTest(want=want):
+                self.assertEqual(s.parse_pr(pr_node(contexts), CFG).check, want)
+        # With no image check (docs only), the main check decides as before.
+        self.assertEqual(s.parse_pr(pr_node([check_run(required)]), CFG).check, "success")
+
     def test_failed_stages_carry_their_pipelinerun_and_check_run(self):
         contexts = [
             check_run(CFG["required_check"], conclusion="FAILURE", url=self.RUN_URL, check_id=5),
