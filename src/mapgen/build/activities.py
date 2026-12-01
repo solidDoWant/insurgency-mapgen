@@ -467,7 +467,10 @@ class BuildActivities:
         try:
             async with heartbeating():
                 tasks = [
-                    asyncio.ensure_future(self._play_round(request, folder, number, round_root, outcome, locator))
+                    asyncio.create_task(
+                        self._play_round(request, folder, number, round_root, outcome, locator),
+                        name=f"round-{number}",
+                    )
                     for number, (round_root, outcome) in enumerate(zip(roots, outcomes, strict=True), start=1)
                 ]
                 try:

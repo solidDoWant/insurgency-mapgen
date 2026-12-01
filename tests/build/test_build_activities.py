@@ -291,15 +291,16 @@ def server_setup(tmp_path: Path, plan: dict[str, Any]) -> tuple[BuildActivities,
     # The worker's clock counts the tick lines the fake server has printed, so a round, the join
     # check and the no-bots limit end on the server's events and not on how fast the machine is.
     def clock() -> float:
-        # Rounds play at the same time; the furthest console sets the time so no round waits on a slower one.
-        most = 0
-        for number in range(1, pt.MAX_ROUNDS + 1):
-            try:
-                lines = (folder / pt.round_file(pt.ROUND_CONSOLE, number)).read_text(encoding="utf-8").splitlines()
-            except FileNotFoundError:
-                continue
-            most = max(most, sum(ln == TICK_LINE for ln in lines))
-        return 1000.0 + TICK_SECONDS * most
+        # Each round task counts the ticks of its own console, so a round that starts after another
+        # finished still sees its own clock start at zero.
+        task = asyncio.current_task()
+        name = task.get_name() if task is not None else ""
+        number = int(name.removeprefix("round-")) if name.startswith("round-") else 1
+        try:
+            lines = (folder / pt.round_file(pt.ROUND_CONSOLE, number)).read_text(encoding="utf-8").splitlines()
+        except FileNotFoundError:
+            return 1000.0
+        return 1000.0 + TICK_SECONDS * sum(ln == TICK_LINE for ln in lines)
 
     # The stand-in's log lines are stamped at STAMP_EPOCH, so the wall clock starts there.
     def wall_clock() -> float:
