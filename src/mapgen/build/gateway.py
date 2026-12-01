@@ -53,6 +53,8 @@ from mapgen.build.summary import summary_json
 GATEWAY_SCHEMA_VERSION = 1
 PORT = 8080
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
+# The map's .vmf and .txt and options.json: any further member is refused at once.
+MAX_UPLOAD_MEMBERS = 3
 RETENTION = timedelta(days=14)
 PRUNE_INTERVAL = timedelta(hours=1)
 
@@ -146,7 +148,8 @@ def read_upload(data: bytes) -> tuple[BuildOptions, dict[str, bytes]]:
 
     Every member must be a regular file named exactly ``<map>.vmf``,
     ``<map>.txt`` or ``options.json`` (no folders, links or paths), and their
-    total size must stay within ``MAX_UPLOAD_BYTES``.
+    total size must stay within ``MAX_UPLOAD_BYTES``. Reading stops at the
+    fourth member, so the cost does not grow with the member count.
     """
     if len(data) > MAX_UPLOAD_BYTES:
         raise UploadError(f"upload is larger than {MAX_UPLOAD_BYTES} bytes")
@@ -155,6 +158,8 @@ def read_upload(data: bytes) -> tuple[BuildOptions, dict[str, bytes]]:
     try:
         with tarfile.open(fileobj=io.BytesIO(data), mode="r:*") as tar:
             for member in tar:
+                if len(members) >= MAX_UPLOAD_MEMBERS:
+                    raise UploadError(f"upload holds more than {MAX_UPLOAD_MEMBERS} files")
                 if not member.isreg():
                     raise UploadError(f"{member.name!r} is not a regular file")
                 if member.name in members:
@@ -285,7 +290,7 @@ async def _post_build(request: web.Request) -> web.Response:
     except web.HTTPRequestEntityTooLarge:
         return _error(413, f"upload is larger than {MAX_UPLOAD_BYTES} bytes")
     try:
-        options, files = read_upload(data)
+        options, files = await asyncio.to_thread(read_upload, data)
     except UploadError as exc:
         return _error(400, str(exc))
 
