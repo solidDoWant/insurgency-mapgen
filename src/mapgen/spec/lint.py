@@ -508,3 +508,21 @@ def lint_text(text: str) -> list[Finding]:
 
 def lint_file(path: Path) -> list[Finding]:
     return lint_text(path.read_text(encoding="utf-8"))
+
+
+SCHEMA_VERSION = 1
+
+
+def findings_document(findings: list[Finding]) -> dict[str, Any]:
+    """The machine-readable result of a lint: the same findings always give the same document."""
+    ordered = sorted(findings, key=lambda f: (f.code, f.ids, f.message))
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "finding_count": len(ordered),
+        "findings": [{"code": f.code, "ids": list(f.ids), "message": f.message} for f in ordered],
+    }
+
+
+def render_findings(document: dict[str, Any]) -> list[str]:
+    """Human lines drawn only from a findings document."""
+    return [f"{item['code']} [{', '.join(item['ids']) or '-'}]: {item['message']}" for item in document["findings"]]
