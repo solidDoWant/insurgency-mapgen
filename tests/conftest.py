@@ -2,10 +2,12 @@
 skip them when the official corpus is absent: CI has no game files."""
 
 import os
+from functools import partial
 from pathlib import Path
 
 import pytest
 
+from mapgen.analyze.cache import cache_from_environment
 from mapgen.corpus import CORPUS_ENV, default_corpus_dir
 from mapgen.corpus.manifest import MANIFEST_NAME, read_manifest
 
@@ -39,4 +41,4 @@ def corpus_documents(corpus_dir: Path, corpus_maps: list[str]) -> dict[str, dict
     Computed once per session, maps in parallel, each analyzer once per map."""
     from tests.corpus.passes import analyze_all, run_per_map  # noqa: PLC0415
 
-    return run_per_map(analyze_all, corpus_dir, corpus_maps)
+    return run_per_map(partial(analyze_all, cache=cache_from_environment(False)), corpus_dir, corpus_maps)

@@ -17,12 +17,14 @@ results are Hammer units in the BSP's world frame.
 import hashlib
 import json
 import re
+import sys
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import networkx as nx
 
+from mapgen.analyze import cache as output_cache
 from mapgen.analyze.output import dumps
 from mapgen.geometry.collision import static_prop_models
 from mapgen.model.bsp_file import open_bsp
@@ -217,6 +219,7 @@ class _MapRun:
         out: Path | None,
         *,
         documents: dict[str, bytes] | None = None,
+        cache: Path | None = None,
     ) -> None:
         check_map_name(map_name)
         registry.check()
@@ -226,6 +229,11 @@ class _MapRun:
         self.nav = nav
         self.out = out
         self.documents: dict[str, bytes] = {} if documents is None else documents
+        self.cache = cache
+        self._hashes: dict[Path, str] = {}
+        self._keys: dict[str, str] = {}
+        self._shared: dict[str, tuple[dict[str, Path], list[dict[str, object]]]] = {}
+        self._models: dict[Path, list[dict[str, object]]] = {}
 
     def target(self, analyzer: Analyzer) -> Path:
         assert self.out is not None
@@ -245,17 +253,54 @@ class _MapRun:
             if not path.is_file():
                 raise AnalyzeError(f"{analyzer.name}: {self.map_name} has no {path.name} at {path.parent}")
             paths[kind] = path
-            inputs.append({"file": record, "sha256": _sha256(path)})
+            inputs.append({"file": record, "sha256": self._hash(path)})
         return paths, inputs
 
-    @staticmethod
-    def _model_inputs(bsp_path: Path, models_root: Path | None) -> list[dict[str, object]]:
+    def _hash(self, path: Path) -> str:
+        if path not in self._hashes:
+            self._hashes[path] = _sha256(path)
+        return self._hashes[path]
+
+    def _model_inputs(self, bsp_path: Path, models_root: Path | None) -> list[dict[str, object]]:
         """The `.phy` files the map's solid props read, or the note that the
         corpus has no `models/` directory (props then do not collide)."""
         if models_root is None:
             return [{"models": "none"}]
-        files = static_prop_models(open_bsp(bsp_path), models_root)
-        return [{"file": path.relative_to(models_root).as_posix(), "sha256": _sha256(path)} for path in files]
+        if bsp_path not in self._models:
+            files = static_prop_models(open_bsp(bsp_path), models_root)
+            self._models[bsp_path] = [
+                {"file": path.relative_to(models_root).as_posix(), "sha256": self._hash(path)} for path in files
+            ]
+        return self._models[bsp_path]
+
+    def _file_inputs(self, analyzer: Analyzer) -> tuple[dict[str, Path], list[dict[str, object]]]:
+        """The paths and the input entries of the files (and prop models) the analyzer reads."""
+        if analyzer.name not in self._shared:
+            paths, inputs = self._files(analyzer)
+            if analyzer.physics_models:
+                inputs += self._model_inputs(paths["bsp"], self._models_root())
+            self._shared[analyzer.name] = (paths, inputs)
+        paths, inputs = self._shared[analyzer.name]
+        return paths, list(inputs)
+
+    def _models_root(self) -> Path | None:
+        return self.corpus if (self.corpus / "models").is_dir() else None
+
+    def key(self, analyzer: Analyzer) -> str:
+        """The cache key: the analyzer's code and schema version, the hash of every input
+        file, the map, and the keys of the analyzers it uses (so upstream changes reach it)."""
+        if analyzer.name not in self._keys:
+            _, inputs = self._file_inputs(analyzer)
+            self._keys[analyzer.name] = output_cache.make_key(
+                {
+                    "code": code_key(analyzer, self.registry),
+                    "map": self.map_name,
+                    "inputs": inputs,
+                    "uses": {used: self.key(self.registry[used]) for used in analyzer.uses},
+                    "models_root": self._models_root() is not None,
+                }
+            )
+        return self._keys[analyzer.name]
 
     def document(self, analyzer: Analyzer) -> bytes:
         """The analyzer's JSON for this map: from this run's earlier work, or
@@ -263,7 +308,14 @@ class _MapRun:
         never read, so a result never depends on what an older run left."""
         if analyzer.name in self.documents:
             return self.documents[analyzer.name]
-        paths, inputs = self._files(analyzer)
+        key = self.key(analyzer) if self.cache is not None else ""
+        if self.cache is not None and (cached := output_cache.load(self.cache, key)) is not None:
+            if self.out is not None:
+                # Used analyzers are written to `out` too, even though a hit needs none of their output.
+                for used in analyzer.uses:
+                    self.document(self.registry[used])
+            return self._finish(analyzer, cached)
+        paths, inputs = self._file_inputs(analyzer)
         outputs: dict[str, Mapping[str, object]] = {}
         for used in analyzer.uses:
             dependency = self.registry[used]
@@ -271,9 +323,7 @@ class _MapRun:
             results = json.loads(data)["results"]
             outputs[used] = results
             inputs.append({"analyzer": used, "version": dependency.version, "sha256": hashlib.sha256(data).hexdigest()})
-        models_root = self.corpus if (self.corpus / "models").is_dir() else None
-        if analyzer.physics_models:
-            inputs += self._model_inputs(paths["bsp"], models_root)
+        models_root = self._models_root()
         inputs.sort(key=_input_order)
         results = analyzer.function(MapFiles(self.map_name, paths, outputs, models_root))
         current = dumps(
@@ -284,12 +334,31 @@ class _MapRun:
                 "results": dict(results),
             }
         )
+        if self.cache is not None:
+            output_cache.store(self.cache, key, current)
+        return self._finish(analyzer, current)
+
+    def _finish(self, analyzer: Analyzer, current: bytes) -> bytes:
         if self.out is not None:
             target = self.target(analyzer)
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(current)
         self.documents[analyzer.name] = current
         return current
+
+
+def code_key(analyzer: Analyzer, registry: Registry) -> str:
+    """Hash of what the analyzer's code is: its module and the `mapgen` modules that imports,
+    its name, its schema version and the code keys of the analyzers it uses."""
+    module_file = getattr(sys.modules.get(analyzer.function.__module__), "__file__", None)
+    return output_cache.make_key(
+        {
+            "analyzer": analyzer.name,
+            "version": analyzer.version,
+            "code": output_cache.code_hash(Path(module_file)) if module_file else "",
+            "uses": {used: code_key(registry[used], registry) for used in analyzer.uses},
+        }
+    )
 
 
 def analyze(
@@ -299,13 +368,15 @@ def analyze(
     *,
     nav: Path | None = None,
     registry: Registry | None = None,
+    cache: Path | None = None,
 ) -> dict[str, object]:
     """Runs analyzer on one corpus map and returns its document.
 
     The analyzers it uses run in memory. `nav` replaces the corpus nav for
     every analyzer that reads one. `registry` resolves used analyzers
-    (default: every analyzer in the package)."""
-    run = _MapRun(registered() if registry is None else registry, corpus, map_name, nav, None)
+    (default: every analyzer in the package). With `cache` (a directory), a
+    document already stored under its key is reused and a new one is stored."""
+    run = _MapRun(registered() if registry is None else registry, corpus, map_name, nav, None, cache=cache)
     document: dict[str, object] = json.loads(run.document(analyzer))
     return document
 
@@ -319,13 +390,17 @@ def write(
     nav: Path | None = None,
     registry: Registry | None = None,
     documents: dict[str, bytes] | None = None,
+    cache: Path | None = None,
 ) -> Path:
     """Runs analyzer on one map and writes `<out>/<map>/<analyzer>.json`.
 
     Each used analyzer runs and is written there too; files already in `out`
     are never read. Pass the same `documents` dict to several calls for one
-    map (and one `nav`) to run each analyzer once across them."""
-    run = _MapRun(registered() if registry is None else registry, corpus, map_name, nav, out, documents=documents)
+    map (and one `nav`) to run each analyzer once across them. With `cache`, a
+    document stored under its key is reused (and still written to `out`)."""
+    run = _MapRun(
+        registered() if registry is None else registry, corpus, map_name, nav, out, documents=documents, cache=cache
+    )
     run.document(analyzer)
     return run.target(analyzer)
 
