@@ -48,3 +48,12 @@ def test_build_context_excludes_game_files() -> None:
     assert "*" in ignore
     for pattern in ("**/*.bsp", "**/*.nav", "**/*.vpk"):
         assert pattern in ignore
+
+
+def test_image_installs_xvfb_and_xauth_for_the_x64_server() -> None:
+    dockerfile = (ROOT / "images" / "builder" / "Dockerfile").read_text()
+    install = re.search(r"apt-get install .*?(?=\n(?:rm|apt-get clean)\b)", dockerfile, re.S)
+    assert install is not None
+    packages = install.group(0).replace("\\\n", " ").split()
+    assert "xvfb" in packages
+    assert "xauth" in packages
