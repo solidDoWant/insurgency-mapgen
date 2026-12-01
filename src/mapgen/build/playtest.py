@@ -32,6 +32,8 @@ SECURITY = "security"
 INSURGENT = "insurgent"
 
 _MAP_NAME = re.compile(r"mg_[a-z0-9_]+_coop")
+# A stock map's name: a plain file stem, never one of this project's ``mg_`` names.
+STOCK_MAP_NAME = re.compile(r"(?!mg_)[a-z0-9_]{1,64}")
 _JOINED = re.compile(r'^L [^"]*"(?P<name>[^"<]*)<\d+><BOT><[^>]*>" joined team "#Team_(?P<team>\w+)"')
 _ENTERED = re.compile(r'^L [^"]*"[^"]*<\d+><BOT><[^>]*>" entered the game')
 _PATCH = re.compile(r"^\s*PatchVersion\s*=\s*(\S+)\s*$", re.MULTILINE)
@@ -122,6 +124,22 @@ def check_map_name(map_name: str) -> None:
     """Only this project's maps go into the clone, so cleaning it never touches a stock map."""
     if _MAP_NAME.fullmatch(map_name) is None:
         raise ValueError(f"not a generated map name: {map_name!r}")
+
+
+def check_stock_map_name(map_name: str) -> None:
+    if STOCK_MAP_NAME.fullmatch(map_name) is None:
+        raise ValueError(f"not a stock map name: {map_name!r}")
+
+
+def stock_map_present(server_root: Path, map_name: str) -> bool:
+    """Whether the clone ships ``<map>.bsp`` and ``<map>.nav`` as regular files in its maps folder."""
+    check_stock_map_name(map_name)
+    maps = maps_dir(server_root)
+    for name in (f"{map_name}.bsp", f"{map_name}.nav"):
+        path = maps / name
+        if path.is_symlink() or not path.is_file() or path.resolve().parent != maps.resolve():
+            return False
+    return True
 
 
 def prepare_clone(server_root: Path, map_name: str, bsp: Path) -> Path:

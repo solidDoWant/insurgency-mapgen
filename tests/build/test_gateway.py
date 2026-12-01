@@ -43,8 +43,9 @@ from mapgen.build.models import (
     SummaryInput,
 )
 from mapgen.build.summary import write_summary
-from mapgen.build.workflow import BuildMap
+from mapgen.build.workflow import Baseline, BuildMap
 
+STOCK = "ministry_coop"
 TOKEN = "s3cret-token"
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
 MAP = "mg_first_coop"
@@ -87,11 +88,21 @@ def activities(root: Path, compile_status: str) -> list[Callable[..., Any]]:
         rounds = [RoundResult(minutes=15.0, end_reason="time", kills=30, stuck_events=1, bots=12)]
         return PlaytestResult(status="ok", nav_area_count=40, rounds=rounds, files=["server.log"])
 
+    @activity.defn(name="baseline")
+    async def baseline(arg: PlaytestInput) -> PlaytestResult:
+        folder = root / arg.build_id
+        (folder / "server.log").write_text("L round started\n")
+        # Stand-ins for game files that must never be served, even if they reached the folder.
+        for name in (f"{arg.map_name}.bsp", f"{arg.map_name}.nav", "compile.log", f"{arg.map_name}.lin"):
+            (folder / name).write_bytes(b"made-by-this-test")
+        rounds = [RoundResult(minutes=15.0, end_reason="time", kills=30, stuck_events=3, bots=12)] * arg.rounds
+        return PlaytestResult(status="ok", rounds=rounds, files=["server.log"])
+
     @activity.defn(name="write_summary")
     async def write(arg: SummaryInput) -> None:
         write_summary(arg.summary, root / arg.summary.build_id)
 
-    return [compile_, playtest, write]
+    return [compile_, playtest, baseline, write]
 
 
 async def start_test_server() -> WorkflowEnvironment:
@@ -114,7 +125,7 @@ async def gateway(
                 async with Worker(
                     env.client,
                     task_queue=TASK_QUEUE,
-                    workflows=[BuildMap],
+                    workflows=[BuildMap, Baseline],
                     activities=activities(root, compile_status),
                 ):
                     yield http, env.client
@@ -127,6 +138,10 @@ async def submit(http: TestClient[Any, Any], body: bytes) -> str:
     assert resp.status == 202, await resp.text()
     build_id: str = (await resp.json())["build_id"]
     return build_id
+
+
+def baseline_body(**fields: Any) -> bytes:
+    return json.dumps({"map": STOCK, **fields}).encode()
 
 
 async def finished(http: TestClient[Any, Any], client: Client, build_id: str) -> dict[str, Any]:
@@ -209,14 +224,20 @@ def test_build_temporal_forgot_is_read_from_its_summary(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     ("method", "path"),
-    [("POST", "/builds"), ("GET", "/builds/build-01JZZZZZZZZZZZZZZZZZZZZZZZ"), ("GET", "/builds/x/summary.json")],
+    [
+        ("POST", "/builds"),
+        ("POST", "/baselines"),
+        ("GET", "/builds/build-01JZZZZZZZZZZZZZZZZZZZZZZZ"),
+        ("GET", "/builds/x/summary.json"),
+    ],
 )
 @pytest.mark.parametrize("header", [None, "Bearer wrong", f"Basic {TOKEN}", f"Bearer {TOKEN}x"])
 def test_every_call_but_healthz_needs_the_token(tmp_path: Path, method: str, path: str, header: str | None) -> None:
     async def go() -> None:
         async with gateway(tmp_path, worker=False) as (http, _):
             headers = {} if header is None else {"Authorization": header}
-            resp = await http.request(method, path, headers=headers, data=make_tar(good_files()))
+            body = baseline_body() if path == "/baselines" else make_tar(good_files())
+            resp = await http.request(method, path, headers=headers, data=body)
             assert resp.status == 401
             assert list(tmp_path.iterdir()) == []
 
@@ -360,3 +381,74 @@ def test_builds_older_than_fourteen_days_are_deleted(tmp_path: Path) -> None:
 
     assert prune_builds(tmp_path, now) == [old]
     assert sorted(p.name for p in tmp_path.iterdir()) == sorted([kept, "lost+found"])
+
+
+def test_baseline_plays_a_stock_map_and_serves_only_its_log_and_summary(tmp_path: Path) -> None:
+    async def go() -> None:
+        async with gateway(tmp_path) as (http, client):
+            resp = await http.post("/baselines", data=baseline_body(rounds=2), headers=AUTH)
+            assert resp.status == 202, await resp.text()
+            build_id = (await resp.json())["build_id"]
+            assert BUILD_ID.fullmatch(build_id)
+            started = await client.get_workflow_handle(build_id).describe()
+            assert started.workflow_type == "Baseline"
+
+            body = await finished(http, client, build_id)
+            assert body["state"] == "succeeded"
+            assert body["files"] == ["server.log", "summary.json"]
+            assert body["summary"]["kind"] == "baseline"
+            assert body["summary"]["map_name"] == STOCK
+            assert [r["stuck_rate"] for r in body["summary"]["rounds"]] == [pytest.approx(3 / 180, abs=1e-6)] * 2
+            log = await http.get(f"/builds/{build_id}/server.log", headers=AUTH)
+            assert await log.read() == b"L round started\n"
+            summary = await http.get(f"/builds/{build_id}/summary.json", headers=AUTH)
+            assert json.loads(await summary.read())["kind"] == "baseline"
+            for name in [f"{STOCK}.bsp", f"{STOCK}.nav", f"{STOCK}.lin", "compile.log", "request.json"]:
+                assert (tmp_path / build_id / name).is_file()
+                resp = await http.get(f"/builds/{build_id}/{name}", headers=AUTH)
+                assert resp.status == 404, name
+
+    asyncio.run(go())
+
+
+BAD_BASELINES: dict[str, bytes] = {
+    "parent path": baseline_body(map=f"../{STOCK}"),
+    "absolute path": baseline_body(map="/etc/passwd"),
+    "sub folder": baseline_body(map=f"maps/{STOCK}"),
+    "file name": baseline_body(map=f"{STOCK}.bsp"),
+    "upper case": baseline_body(map="Ministry_coop"),
+    "empty name": baseline_body(map=""),
+    "name too long": baseline_body(map="a" * 65),
+    "a generated map": baseline_body(map="mg_first_coop"),
+    "name not a string": baseline_body(map=1),
+    "missing map": json.dumps({"rounds": 1}).encode(),
+    "rounds above 3": baseline_body(rounds=4),
+    "rounds below 1": baseline_body(rounds=0),
+    "round minutes above 30": baseline_body(round_minutes=31),
+    "unknown key": baseline_body(colour="red"),
+    "not json": b"hello",
+    "a tar upload": make_tar(good_files()),
+}
+
+
+@pytest.mark.parametrize("name", sorted(BAD_BASELINES))
+def test_bad_baseline_request_is_refused_and_nothing_is_stored(tmp_path: Path, name: str) -> None:
+    async def go() -> None:
+        async with gateway(tmp_path, worker=False) as (http, _):
+            resp = await http.post("/baselines", data=BAD_BASELINES[name], headers=AUTH)
+            assert resp.status == 400, await resp.text()
+            assert list(tmp_path.iterdir()) == []
+
+    asyncio.run(go())
+
+
+def test_baseline_request_size_is_bounded_at_fifty_megabytes(tmp_path: Path) -> None:
+    async def go() -> None:
+        async with gateway(tmp_path, worker=False) as (http, _):
+            body = baseline_body()
+            at_limit = await http.post("/baselines", data=body + b" " * (MAX_UPLOAD_BYTES - len(body)), headers=AUTH)
+            assert at_limit.status == 202, await at_limit.text()
+            over = await http.post("/baselines", data=b" " * (MAX_UPLOAD_BYTES + 1), headers=AUTH)
+            assert over.status == 413
+
+    asyncio.run(go())

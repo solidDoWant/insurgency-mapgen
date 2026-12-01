@@ -1,4 +1,4 @@
-"""The real ``compile``, ``playtest`` and ``write_summary`` activities the worker runs.
+"""The real ``compile``, ``playtest``, ``baseline`` and ``write_summary`` activities the worker runs.
 
 No server state crosses activities: ``compile`` leaves the BSP in the build's
 folder on the artifacts volume, and ``playtest`` starts from that file on the
@@ -6,6 +6,10 @@ pod's own server clone. A map result (a compile error, a leak, a failed
 ``nav_generate``, a server crash loading the map, a round without bots) raises
 a non-retryable ``ApplicationError`` whose details carry the result; anything
 else that goes wrong is infrastructure and raises a retryable error.
+
+``baseline`` plays a stock map with its shipped nav. It only reads the clone's
+maps folder and writes nothing but ``server.log`` into the build folder, so no
+game file reaches the artifacts.
 """
 
 from __future__ import annotations
@@ -122,7 +126,7 @@ class BuildActivities:
         return folder
 
     def activities(self) -> list[Callable[..., Awaitable[Any]]]:
-        return [self.compile, self.playtest, self.write_summary]
+        return [self.compile, self.playtest, self.baseline, self.write_summary]
 
     @activity.defn(name="compile")
     async def compile(self, request: CompileInput) -> CompileResult:
@@ -176,6 +180,25 @@ class BuildActivities:
         except NavFormatError as exc:
             result.errors.append(f"the generated nav does not read: {exc}")
         result.files.append(pt.collect(nav, folder, f"{request.map_name}.nav", request.map_name))
+        await self.play_rounds(request, folder, result)
+        if result.status != "ok":
+            raise map_result(result)
+        return result
+
+    @activity.defn(name="baseline")
+    async def baseline(self, request: PlaytestInput) -> PlaytestResult:
+        try:
+            pt.check_stock_map_name(request.map_name)
+        except ValueError as exc:
+            raise ApplicationError(str(exc), non_retryable=True) from exc
+        folder = self.folder(request.build_id)
+        root = self.paths.server_root
+        result = PlaytestResult(status="ok", patch_version=pt.patch_version(root))
+        if not pt.stock_map_present(root, request.map_name):
+            result.status = "unknown_map"
+            result.errors.append(f"{request.map_name} is not a stock map with a nav in the server clone")
+            raise map_result(result)
+        folder.mkdir(parents=True, exist_ok=True)
         await self.play_rounds(request, folder, result)
         if result.status != "ok":
             raise map_result(result)
