@@ -169,16 +169,3 @@ The operator's answers to the Phase 2 design review (#124), on the owner's behal
 32. **The chart (D3).** CI packages `deploy/chart` on pushes to master that change the chart or the builder image. It pushes the package to `oci://<harbor>/insurgency-mapgen/charts/insurgency-mapgen` as `ci-release`. The package's `appVersion` and `image.tag`/`image.digest` are that build's. Its `version` is `0.1.<number of commits on master>`. Add `helm` to the flake. The chart's files never name the Harbor host; the HelmRelease supplies it. If `helm push` through registrygate fails, file a `needs-human` + `area:ops` issue and the operator fixes the credential.
 33. **Updates (D4).** The infra-mk3 OCIRepository follows the semver range `>=0.1.0 <1.0.0`. The owner approves the range once, when they approve the deployment PR. After that, a merged builder change deploys itself within Flux's interval, with no new infra PR. Changes to the chart's contract (decision 30) still need the operator first.
 34. **Chart checks (D5, D8).** A `chart` stage in `ci.yaml` for `deploy/**` runs `helm lint --strict`, `helm template` (defaults and `deploy/chart/ci-values.yaml`), `kubeconform -strict` against Kubernetes 1.37 plus pinned KEDA CRD schemas, and `scripts/check-images.py` on the rendered output. Add a pytest on the rendered YAML: the gateway mounts no game-file volume, and workers mount the client read-only. Add `kubeconform` to the flake. The Steam login lives only on the `steam-home` volume in the cluster, never in an image or the chart. The summary includes the server's `PatchVersion`, read from `steam.inf`.
-
-**No project chart (replaces decisions 30, 32, 33 and 34; owner's call)**
-
-35. **The project ships only the builder image.** infra-mk3 deploys it with the cluster's standard app-template release (infra-mk3 #1156). Remove `deploy/chart`, the chart publishing run and the `chart` CI stage, and replace `docs/admin/build-service-chart.md` with a page on the image's contract. Decision 31 (the image) still holds. The contract is the one the image already reads, as the removed chart set it:
-    - **Roles by argument:** `gateway` and `worker`. The gateway serves HTTP on `MAPGEN_GATEWAY_PORT` (8080). Both serve the `health` (8081) and `metrics` (9090) ports. A worker drains on SIGTERM (decision 24).
-    - **Settings by environment variable:**
-      - `TEMPORAL_ADDRESS`, `TEMPORAL_NAMESPACE`, `TEMPORAL_TASK_QUEUE`;
-      - `TEMPORAL_API_KEY` (`file:///var/run/teleport/jwt/jwt_svid`, re-read on every RPC);
-      - `TEMPORAL_TLS` (`true`) and `TEMPORAL_TLS_CA_CERT` (PEM content);
-      - gateway only: `MAPGEN_GATEWAY_TOKEN_FILE` (`/var/run/mapgen/token/token`).
-    - **Mounts:** `/artifacts` (both roles); workers also get `/game/client` (read-only) and `/game/server` (the pod's own writable 30 GiB server clone).
-    - **Image:** it holds no game files and is pushed to the private Harbor as `insurgency-mapgen/builder:sha-<12 hex>`. A change to the contract above needs an operator request first, because the release in infra-mk3 must change with it.
-    - **Updates:** a new image reaches the cluster when the operator bumps its tag and digest in infra-mk3. A merged PR that changes the image says so in its description; the operator watches for that and deploys it.
