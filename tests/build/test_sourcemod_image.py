@@ -100,6 +100,8 @@ def test_the_director_logs_every_documented_line() -> None:
         "mapgen_director escort_rearm bot=%d after=%.2f t=%.2f",
         "mapgen_director wave n=%d respawned=%d stage=%d t=%.2f",
         "mapgen_director cache_charge stage=%d bot=%d t=%.2f",
+        "mapgen_director leader_cache stage=%d dist=%.1f sees=%d t=%.2f",
+        "mapgen_director closest_to_cache stage=%d dist=%.1f sees=%d t=%.2f",
     ):
         assert line in source
     logged = set(re.findall(r'LogToGame\("mapgen_director (\w+)', source))
@@ -114,6 +116,8 @@ def test_the_director_logs_every_documented_line() -> None:
         "escort_rearm",
         "wave",
         "cache_charge",
+        "leader_cache",
+        "closest_to_cache",
     }
     for event in logged:
         assert re.search(rf"`mapgen_director {event}[ =]", readme), event
