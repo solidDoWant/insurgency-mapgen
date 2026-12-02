@@ -1,16 +1,28 @@
+import json
+from collections.abc import Sequence
+
+import numpy as np
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
+from mapgen.sim.map import SimArea, SimEdge, SimMap, SimObjective, SimStage, SimZone
 from mapgen.sim.policy import (
+    DECISION_STEP,
     DIRECTIONS,
     STANCES,
+    AimAgent,
+    AimPoint,
     Command,
     Contact,
     Event,
     ObjectiveState,
     Observation,
+    PathToArea,
+    Policy,
     PolicyFormatError,
+    StageState,
+    derive_seed,
     read_commands,
     read_observations,
     replay,
@@ -23,7 +35,7 @@ coord = st.integers(-2_000_000, 2_000_000).map(lambda n: n / 64)
 vec = st.tuples(coord, coord, coord)
 small = st.integers(0, 10_000)
 contacts = st.builds(Contact, id=small, position=vec)
-events = st.builds(Event, kind=st.text(max_size=8), tick=small, position=st.none() | vec)
+events = st.builds(Event, kind=st.text(max_size=8), time=coord, position=st.none() | vec)
 objectives = st.builds(
     ObjectiveState,
     index=small,
@@ -33,7 +45,7 @@ objectives = st.builds(
 )
 observations = st.builds(
     Observation,
-    tick=small,
+    time=coord,
     player=small,
     position=vec,
     nav_area=small,
@@ -44,94 +56,162 @@ observations = st.builds(
     objective=st.none() | objectives,
     events=st.lists(events, max_size=3).map(tuple),
 )
-
-
-@st.composite
-def commands(draw: st.DrawFn) -> Command:
-    target = draw(st.none() | vec)
-    direction = "none" if target is not None else draw(st.sampled_from(DIRECTIONS))
-    return Command(
-        move_target=target,
-        move_direction=direction,
-        stance=draw(st.sampled_from(STANCES)),
-        aim_target=draw(st.none() | vec),
-        fire=draw(st.booleans()),
-    )
+moves = st.sampled_from(DIRECTIONS) | st.builds(PathToArea, area=small)
+aims = st.none() | st.builds(AimAgent, agent=small) | st.builds(AimPoint, point=vec)
+commands = st.builds(Command, move=moves, stance=st.sampled_from(STANCES), aim=aims, fire=st.booleans())
 
 
 @given(observations)
 def test_observation_survives_write_and_read(obs: Observation) -> None:
-    assert read_observations(write_observations([obs])) == [obs]
+    assert read_observations(write_observations([[obs]])) == [[obs]]
     assert Observation.from_dict(obs.to_dict()) == obs
 
 
-@given(commands())
+@given(commands)
 def test_command_survives_write_and_read(cmd: Command) -> None:
-    assert read_commands(write_commands([cmd])) == [cmd]
+    assert read_commands(write_commands([[cmd]])) == [[cmd]]
     assert Command.from_dict(cmd.to_dict()) == cmd
 
 
-class ChaseNearest:
-    """A trivial policy with state: it counts calls and fires on every third."""
+def _sim_map() -> SimMap:
+    return SimMap(
+        "tiny",
+        2,
+        (SimArea(1, (0, 0, 0), 0, ((0, 0, 0),) * 4, None), SimArea(2, (64, 0, 0), 0, ((0, 0, 0),) * 4, None)),
+        (SimEdge(1, 2, 64.0, 0.3, "walk"),),
+        {1: (2,), 2: ()},
+        (SimStage(0, SimObjective("cache", (64, 0, 0), (2,)), SimZone("a", 2, ((0, 0, 0),), (1,)), None),),
+    )
 
-    def __init__(self) -> None:
+
+class SeededWalker:
+    """A policy with state and a seed: each agent heads for a random direction, fires every third call."""
+
+    def __init__(self, seed: int) -> None:
+        self.rng = np.random.default_rng(seed)
         self.calls = 0
 
-    def act(self, observation: Observation) -> Command:
+    def act(self, observations: Sequence[Observation]) -> list[Command]:
         self.calls += 1
-        if observation.enemies:
-            return Command(aim_target=observation.enemies[0].position, fire=self.calls % 3 == 0, stance="crouch")
-        if observation.objective is not None:
-            return Command(move_target=observation.objective.position)
-        return Command(move_direction="n")
+        out = []
+        for obs in observations:
+            move = DIRECTIONS[int(self.rng.integers(len(DIRECTIONS)))]
+            aim = AimAgent(obs.enemies[0].id) if obs.enemies else None
+            out.append(Command(move=move, aim=aim, fire=self.calls % 3 == 0))
+        return out
 
 
-def _stream() -> list[Observation]:
-    objective = ObjectiveState(index=0, position=(1.0, 2.0, 3.0), captured_fraction=0.25, contested=False)
-    return [
-        Observation(tick=0, player=1, position=(0.0, 0.0, 0.0), nav_area=7, view=(90.0, 0.0), health=100),
-        Observation(
-            tick=1, player=1, position=(0.0, 1.0, 0.0), nav_area=7, view=(90.0, 0.0), health=100, objective=objective
-        ),
-        Observation(
-            tick=2,
-            player=1,
-            position=(0.0, 2.0, 0.0),
-            nav_area=8,
-            view=(80.0, 5.0),
-            health=90,
-            enemies=(Contact(id=4, position=(10.0, 10.0, 0.0)),),
-            events=(Event(kind="damaged", tick=2),),
-        ),
-    ]
+def _factory(sim_map: SimMap, stage: StageState, seed: int, team: int) -> Policy:
+    return SeededWalker(seed)
+
+
+def _stream() -> list[list[Observation]]:
+    enemy = (Contact(id=4, position=(10.0, 10.0, 0.0)),)
+    steps = []
+    for i in range(6):
+        t = round(i * DECISION_STEP, 6)
+        steps.append(
+            [
+                Observation(time=t, player=1, position=(0.0, 0.0, 0.0), nav_area=1, view=(90.0, 0.0), health=100),
+                Observation(
+                    time=t, player=2, position=(1.0, 0.0, 0.0), nav_area=2, view=(90.0, 0.0), health=90, enemies=enemy
+                ),
+            ]
+        )
+    return steps
+
+
+def _replay(round_seed: int, team: int) -> bytes:
+    recorded = read_observations(write_observations(_stream()))
+    return write_commands(replay(_factory, _sim_map(), StageState(0), round_seed=round_seed, team=team, steps=recorded))
 
 
 def test_replaying_twice_gives_identical_command_bytes() -> None:
-    recorded = write_observations(_stream())
-    first = write_commands(replay(ChaseNearest(), read_observations(recorded)))
-    second = write_commands(replay(ChaseNearest(), read_observations(recorded)))
-    assert first == second
-    commands_out = read_commands(first)
-    assert commands_out[0] == Command(move_direction="n")
-    assert commands_out[1] == Command(move_target=(1.0, 2.0, 3.0))
-    assert commands_out[2] == Command(aim_target=(10.0, 10.0, 0.0), stance="crouch", fire=True)
+    first = _replay(7, 2)
+    assert first == _replay(7, 2)
+    steps = read_commands(first)
+    assert len(steps) == 6
+    assert all(len(step) == 2 for step in steps)
+    assert steps[2][1].aim == AimAgent(4)
+    assert steps[2][1].fire
+
+
+def test_a_different_round_seed_or_team_changes_the_commands() -> None:
+    base = _replay(7, 2)
+    assert base != _replay(8, 2)
+    assert base != _replay(7, 1)
+
+
+def test_policy_seed_is_stable_and_depends_on_round_seed_and_team() -> None:
+    assert derive_seed(7, 2) == derive_seed(7, 2)
+    assert len({derive_seed(7, 2), derive_seed(8, 2), derive_seed(7, 1)}) == 3
+
+
+def test_replay_refuses_a_policy_that_returns_the_wrong_number_of_commands() -> None:
+    class Short:
+        def act(self, observations: Sequence[Observation]) -> list[Command]:
+            return []
+
+    def short_factory(sim_map: SimMap, stage: StageState, seed: int, team: int) -> Policy:
+        return Short()
+
+    with pytest.raises(PolicyFormatError):
+        replay(short_factory, _sim_map(), StageState(0), round_seed=1, team=1, steps=_stream())
 
 
 def test_written_documents_carry_the_schema_version() -> None:
-    assert b'"schema_version": 1' in write_observations(_stream())
-    assert b'"schema_version": 1' in write_commands([Command()])
+    assert b'"schema_version": 2' in write_observations(_stream())
+    assert b'"schema_version": 2' in write_commands([[Command()]])
+    assert Command().to_dict()["schema_version"] == 2
 
 
 def test_wrong_schema_version_is_refused() -> None:
     with pytest.raises(PolicyFormatError):
-        read_commands(b'{"commands": [], "schema_version": 2}')
+        read_commands(b'{"steps": [], "schema_version": 1}')
 
 
-def test_command_with_target_and_direction_is_refused() -> None:
+def test_move_outside_the_set_is_refused() -> None:
     with pytest.raises(PolicyFormatError):
-        Command(move_target=(0.0, 0.0, 0.0), move_direction="n")
+        Command(move="up")
+    with pytest.raises(PolicyFormatError):
+        Command(move=3)  # type: ignore[arg-type]
 
 
 def test_unknown_stance_is_refused() -> None:
     with pytest.raises(PolicyFormatError):
         Command(stance="fly")
+
+
+def _written(**overrides: object) -> bytes:
+    command = Command().to_dict() | overrides
+    return json.dumps({"schema_version": 2, "steps": [[command]]}).encode()
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"move": "up"},
+        {"move": 5},
+        {"move": {"area": "x"}},
+        {"move": {"area": 1, "extra": 2}},
+        {"stance": "fly"},
+        {"stance": 3},
+        {"aim": "enemy"},
+        {"aim": {"agent": "x"}},
+        {"aim": {"agent": 1.5}},
+        {"aim": {"point": [1, 2]}},
+        {"aim": {"point": 5}},
+        {"aim": {"agent": 1, "point": [1, 2, 3]}},
+        {"aim": []},
+        {"fire": "yes"},
+    ],
+)
+def test_malformed_command_is_refused_when_read(overrides: dict[str, object]) -> None:
+    with pytest.raises(PolicyFormatError):
+        read_commands(_written(**overrides))
+
+
+def test_wellformed_written_command_reads_back() -> None:
+    assert read_commands(_written(move={"area": 4}, aim={"agent": 2})) == [
+        [Command(move=PathToArea(4), aim=AimAgent(2))]
+    ]

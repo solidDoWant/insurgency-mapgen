@@ -1,11 +1,15 @@
 """The contract the simulator and the engine puppets share.
 
-A policy takes an observation and returns a command. The simulator builds
-observations from its own state; the puppet brain builds them from what the
-game server reports. Both feed the same policy code, so this module depends on
-no simulator code. Both types have a JSON form with a schema version, written
-through the shared deterministic writer, so an observation stream can be
-recorded in one world and replayed in another.
+A policy is built once per round from the simulator map, the stage state and
+a seed derived from (round seed, team). It is then called once per decision
+step (`DECISION_STEP` game seconds) for one team, with the observations of that
+team's agents, and returns one command per agent. It may keep state. The
+simulator builds observations from its own state; the puppet brain builds them
+from what the game server reports. Both feed the same policy code, so this
+module depends on no simulator core code. Observations and commands have a JSON
+form with a schema version, written through the shared deterministic writer, so
+a stream recorded from round start in one world can be replayed in another.
+All times are game seconds since round start.
 """
 
 import json
@@ -13,15 +17,21 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
-from mapgen.analyze.output import dumps
+import numpy as np
 
-SCHEMA_VERSION = 1
+from mapgen.analyze.output import dumps
+from mapgen.sim.map import SimMap
+
+SCHEMA_VERSION = 2
+
+# Game seconds between two calls of a policy.
+DECISION_STEP = 0.1
 
 Vec3 = tuple[float, float, float]
 
 STANCES = ("stand", "crouch", "prone")
 # Eight compass directions on the map plane (+x is east, +y is north), or stop.
-DIRECTIONS = ("none", "n", "ne", "e", "se", "s", "sw", "w", "nw")
+DIRECTIONS = ("stop", "n", "ne", "e", "se", "s", "sw", "w", "nw")
 
 
 class PolicyFormatError(ValueError):
@@ -91,14 +101,14 @@ class Event:
     """Something that happened to or near the observer recently."""
 
     kind: str  # for example "damaged", "kill", "heard_shot", "captured"
-    tick: int
+    time: float  # game seconds
     position: Vec3 | None = None
 
     def to_dict(self) -> dict[str, object]:
         return {
             "kind": self.kind,
             "position": None if self.position is None else list(self.position),
-            "tick": self.tick,
+            "time": self.time,
         }
 
     @classmethod
@@ -107,7 +117,7 @@ class Event:
         position = d.get("position")
         return cls(
             kind=_str(d.get("kind"), f"{where}.kind"),
-            tick=_int(d.get("tick"), f"{where}.tick"),
+            time=_number(d.get("time"), f"{where}.time"),
             position=None if position is None else _vec(position, f"{where}.position"),
         )
 
@@ -145,9 +155,9 @@ class ObjectiveState:
 
 @dataclass(frozen=True)
 class Observation:
-    """What one player knows at one tick."""
+    """What one player knows at one decision step."""
 
-    tick: int
+    time: float  # game seconds since round start
     player: int
     position: Vec3
     nav_area: int
@@ -169,7 +179,7 @@ class Observation:
             "player": self.player,
             "position": list(self.position),
             "schema_version": SCHEMA_VERSION,
-            "tick": self.tick,
+            "time": self.time,
             "view": list(self.view),
         }
 
@@ -182,7 +192,7 @@ class Observation:
             raise PolicyFormatError(f"{where}.view: expected two numbers")
         objective = d.get("objective")
         return cls(
-            tick=_int(d.get("tick"), f"{where}.tick"),
+            time=_number(d.get("time"), f"{where}.time"),
             player=_int(d.get("player"), f"{where}.player"),
             position=_vec(d.get("position"), f"{where}.position"),
             nav_area=_int(d.get("nav_area"), f"{where}.nav_area"),
@@ -198,32 +208,69 @@ class Observation:
 
 
 @dataclass(frozen=True)
-class Command:
-    """What one player does next.
+class StageState:
+    """The stage the round is in when the policy is built."""
 
-    Movement is either a target position or one of `DIRECTIONS`, not both.
+    stage_index: int
+
+
+@dataclass(frozen=True)
+class AimAgent:
+    """Aim at another agent, by id."""
+
+    agent: int
+
+
+@dataclass(frozen=True)
+class AimPoint:
+    """Aim at a world point in Hammer units."""
+
+    point: Vec3
+
+
+@dataclass(frozen=True)
+class PathToArea:
+    """Walk to a nav area along the walkable graph."""
+
+    area: int
+
+
+@dataclass(frozen=True)
+class Command:
+    """What one agent does next.
+
+    `move` is one of `DIRECTIONS` (including "stop") or a `PathToArea`.
     """
 
-    move_target: Vec3 | None = None
-    move_direction: str = "none"
+    move: str | PathToArea = "stop"
     stance: str = "stand"
-    aim_target: Vec3 | None = None
+    aim: AimAgent | AimPoint | None = None
     fire: bool = False
 
     def __post_init__(self) -> None:
-        if self.move_direction not in DIRECTIONS:
-            raise PolicyFormatError(f"move_direction: {self.move_direction!r} is not one of {DIRECTIONS}")
+        if isinstance(self.move, str):
+            if self.move not in DIRECTIONS:
+                raise PolicyFormatError(f"move: {self.move!r} is not one of {DIRECTIONS} or a path to an area")
+        elif not isinstance(self.move, PathToArea):
+            raise PolicyFormatError(f"move: {self.move!r} is not a direction or a path to an area")
         if self.stance not in STANCES:
             raise PolicyFormatError(f"stance: {self.stance!r} is not one of {STANCES}")
-        if self.move_target is not None and self.move_direction != "none":
-            raise PolicyFormatError("a command has a move target or a move direction, not both")
+        if self.aim is not None and not isinstance(self.aim, AimAgent | AimPoint):
+            raise PolicyFormatError(f"aim: {self.aim!r} is not an agent or a point")
+        if not isinstance(self.fire, bool):
+            raise PolicyFormatError("fire: expected a boolean")
 
     def to_dict(self) -> dict[str, object]:
+        move: object = self.move if isinstance(self.move, str) else {"area": self.move.area}
+        aim: object = None
+        if isinstance(self.aim, AimAgent):
+            aim = {"agent": self.aim.agent}
+        elif isinstance(self.aim, AimPoint):
+            aim = {"point": list(self.aim.point)}
         return {
-            "aim_target": None if self.aim_target is None else list(self.aim_target),
+            "aim": aim,
             "fire": self.fire,
-            "move_direction": self.move_direction,
-            "move_target": None if self.move_target is None else list(self.move_target),
+            "move": move,
             "schema_version": SCHEMA_VERSION,
             "stance": self.stance,
         }
@@ -235,41 +282,76 @@ class Command:
         fire = d.get("fire")
         if not isinstance(fire, bool):
             raise PolicyFormatError(f"{where}.fire: expected a boolean")
-        target = d.get("move_target")
-        aim = d.get("aim_target")
-        return cls(
-            move_target=None if target is None else _vec(target, f"{where}.move_target"),
-            move_direction=_str(d.get("move_direction"), f"{where}.move_direction"),
-            stance=_str(d.get("stance"), f"{where}.stance"),
-            aim_target=None if aim is None else _vec(aim, f"{where}.aim_target"),
-            fire=fire,
-        )
+        raw_move = d.get("move")
+        move: str | PathToArea
+        if isinstance(raw_move, str):
+            move = raw_move
+        else:
+            m = _mapping(raw_move, f"{where}.move")
+            if set(m) != {"area"}:
+                raise PolicyFormatError(f"{where}.move: expected a direction or an object with only `area`")
+            move = PathToArea(_int(m["area"], f"{where}.move.area"))
+        raw_aim = d.get("aim")
+        aim: AimAgent | AimPoint | None = None
+        if raw_aim is not None:
+            a = _mapping(raw_aim, f"{where}.aim")
+            if set(a) == {"agent"}:
+                aim = AimAgent(_int(a["agent"], f"{where}.aim.agent"))
+            elif set(a) == {"point"}:
+                aim = AimPoint(_vec(a["point"], f"{where}.aim.point"))
+            else:
+                raise PolicyFormatError(f"{where}.aim: expected an object with only `agent` or only `point`")
+        return cls(move=move, stance=_str(d.get("stance"), f"{where}.stance"), aim=aim, fire=fire)
 
 
 class Policy(Protocol):
-    """Observation in, command out. A policy may keep state between calls."""
+    """One team's decisions. It may keep state between calls."""
 
-    def act(self, observation: Observation) -> Command: ...
-
-
-def write_observations(observations: Iterable[Observation]) -> bytes:
-    """A recorded observation stream as deterministic JSON bytes."""
-    return dumps({"observations": [o.to_dict() for o in observations], "schema_version": SCHEMA_VERSION})
+    def act(self, observations: Sequence[Observation]) -> Sequence[Command]:
+        """Called once per decision step; one command per observation, in order."""
+        ...
 
 
-def read_observations(data: bytes) -> list[Observation]:
-    document = _read_document(data, "observations")
-    return [Observation.from_dict(o, f"observations[{i}]") for i, o in enumerate(document)]
+class PolicyFactory(Protocol):
+    """Builds a policy once per round for one team."""
+
+    def __call__(self, sim_map: SimMap, stage: StageState, seed: int, team: int) -> Policy: ...
 
 
-def write_commands(commands: Iterable[Command]) -> bytes:
-    """A command stream as deterministic JSON bytes."""
-    return dumps({"commands": [c.to_dict() for c in commands], "schema_version": SCHEMA_VERSION})
+def derive_seed(round_seed: int, team: int) -> int:
+    """The policy seed for a round and a team; stable across runs and platforms."""
+    return int(np.random.SeedSequence([round_seed, team]).generate_state(1, dtype=np.uint64)[0])
 
 
-def read_commands(data: bytes) -> list[Command]:
-    document = _read_document(data, "commands")
-    return [Command.from_dict(c, f"commands[{i}]") for i, c in enumerate(document)]
+Step = Sequence[Observation]
+
+
+def write_observations(steps: Iterable[Step]) -> bytes:
+    """A recorded observation stream as deterministic JSON bytes: one list per decision step."""
+    return dumps(
+        {"schema_version": SCHEMA_VERSION, "steps": [[o.to_dict() for o in step] for step in steps]},
+    )
+
+
+def read_observations(data: bytes) -> list[list[Observation]]:
+    document = _read_document(data, "steps")
+    return [
+        [Observation.from_dict(o, f"steps[{i}][{j}]") for j, o in enumerate(_list(step, f"steps[{i}]"))]
+        for i, step in enumerate(document)
+    ]
+
+
+def write_commands(steps: Iterable[Sequence[Command]]) -> bytes:
+    """A command stream as deterministic JSON bytes: one list per decision step."""
+    return dumps({"schema_version": SCHEMA_VERSION, "steps": [[c.to_dict() for c in step] for step in steps]})
+
+
+def read_commands(data: bytes) -> list[list[Command]]:
+    document = _read_document(data, "steps")
+    return [
+        [Command.from_dict(c, f"steps[{i}][{j}]") for j, c in enumerate(_list(step, f"steps[{i}]"))]
+        for i, step in enumerate(document)
+    ]
 
 
 def _read_document(data: bytes, key: str) -> list[object]:
@@ -282,6 +364,24 @@ def _read_document(data: bytes, key: str) -> list[object]:
     return _list(d.get(key), key)
 
 
-def replay(policy: Policy, observations: Sequence[Observation]) -> list[Command]:
-    """The commands a policy gives for a recorded observation stream, in order."""
-    return [policy.act(observation) for observation in observations]
+def replay(
+    factory: PolicyFactory,
+    sim_map: SimMap,
+    stage: StageState,
+    *,
+    round_seed: int,
+    team: int,
+    steps: Sequence[Step],
+) -> list[list[Command]]:
+    """Build a policy and feed it a recorded stream from round start; the commands per step.
+
+    A command count that differs from the observation count is an error.
+    """
+    policy = factory(sim_map, stage, derive_seed(round_seed, team), team)
+    out: list[list[Command]] = []
+    for index, step in enumerate(steps):
+        commands = list(policy.act(step))
+        if len(commands) != len(step):
+            raise PolicyFormatError(f"steps[{index}]: {len(commands)} commands for {len(step)} agents")
+        out.append(commands)
+    return out
