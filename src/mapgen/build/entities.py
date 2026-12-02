@@ -10,7 +10,7 @@ from collections.abc import Callable
 
 from srctools.vmf import VMF, Entity, Solid
 
-from mapgen.spec.lint import objective_area, ramp_boxes, spawn_cells, written_capture_zone
+from mapgen.spec.lint import SPAWN_ANCHOR, objective_area, ramp_boxes, spawn_cells, written_capture_zone
 from mapgen.spec.model import Area, Box, Spec, Stage
 from mapgen.spec.ring import RING_KEY, spawn_rings
 
@@ -101,6 +101,28 @@ def _zone_brush(vmf: VMF, make: BrushMaker, classname: str, stage: Stage, zone: 
     return ent
 
 
+def _zone_over_points(zone: Box, area: Area, cells: list[tuple[int, int]]) -> Box:
+    """The spawn zone as written: the spec's zone grown to hold every spawn point, computed from the final points.
+
+    Points stand on the area's floor, so a zone that starts above the floor would miss them. The
+    zone also takes a margin around the outermost points; it never shrinks.
+    """
+    if not cells:
+        return zone
+    low = [
+        min(zone.min[0], min(c[0] for c in cells) - SPAWN_ANCHOR),
+        min(zone.min[1], min(c[1] for c in cells) - SPAWN_ANCHOR),
+    ]
+    high = [
+        max(zone.max[0], max(c[0] for c in cells) + SPAWN_ANCHOR),
+        max(zone.max[1], max(c[1] for c in cells) + SPAWN_ANCHOR),
+    ]
+    floor = area.min[2]
+    low.append(min(zone.min[2], floor))
+    high.append(max(zone.max[2], floor + 1))
+    return Box(min=(low[0], low[1], low[2]), size=(high[0] - low[0], high[1] - low[1], high[2] - low[2]))
+
+
 def _spawn(
     vmf: VMF, make: BrushMaker, spec: Spec, index: int, stage: Stage, *, team: int
 ) -> tuple[int, int, int] | None:
@@ -108,19 +130,19 @@ def _spawn(
     assert spawn is not None
     area = next(a for a in spec.areas if a.id == spawn.area)
     name = spawnzone_name(index)
+    covers = [c.box for c in spec.cover if c.area == area.id] + ramp_boxes(spec).get(area.id, [])
+    cells = spawn_cells(spawn.zone, area, covers, spawn.points)
     _zone_brush(
         vmf,
         make,
         "ins_spawnzone",
         stage,
-        spawn.zone,
+        _zone_over_points(spawn.zone, area, cells),
         targetname=name,
         TeamNum=str(team),
         StartDisabled="1",
         spawnflags=str(SPAWNZONE_FLAGS),
     )
-    covers = [c.box for c in spec.cover if c.area == area.id] + ramp_boxes(spec).get(area.id, [])
-    cells = spawn_cells(spawn.zone, area, covers, spawn.points)
     for x, y in cells:
         _ent(
             vmf,
