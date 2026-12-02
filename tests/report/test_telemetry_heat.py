@@ -131,6 +131,20 @@ def test_heat_is_read_from_the_events_file_and_a_bad_one_is_refused(tmp_path: Pa
         read_heat(bad)
 
 
+@pytest.mark.parametrize("cell", ["[1e999, 0]", "[0, -1e999]", "[1000000001, 0]", "[0, 100000000000000000000000]"])
+def test_heat_cell_that_is_infinite_or_out_of_range_is_refused(tmp_path: Path, cell: str) -> None:
+    bad = tmp_path / "bad.json"
+    bad.write_text('{"heat": [{"cell": ' + cell + ', "heat": 1}]}', encoding="utf-8")
+    with pytest.raises(PlanError):
+        read_heat(bad)
+
+
+def test_heat_cell_at_the_index_limit_is_accepted(tmp_path: Path) -> None:
+    good = tmp_path / "good.json"
+    good.write_text('{"heat": [{"cell": [1000000000, -1000000000], "heat": 1}]}', encoding="utf-8")
+    assert read_heat(good) == [HeatCell(10**9, -(10**9), 1.0)]
+
+
 def test_far_apart_points_use_memory_per_point_not_per_area() -> None:
     resource = pytest.importorskip("resource")
     _soft, hard = resource.getrlimit(resource.RLIMIT_AS)
