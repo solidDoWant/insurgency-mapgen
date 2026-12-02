@@ -62,6 +62,7 @@ def break_spawn(data: dict[str, Any]) -> None:
 
 
 def break_spawn_cover(data: dict[str, Any]) -> None:
+    find(data["stages"], "stage_plaza")["attackers"]["zone"] = {"min": [64, 160, 0], "size": [192, 192, 128]}
     data["cover"].append({"id": "crate_in_spawn", "area": "start", "min": [64, 160, 0], "size": [192, 192, 64]})
 
 

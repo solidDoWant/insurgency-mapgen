@@ -271,6 +271,20 @@ def _solve_spawns(edit: _Edit, spec: Spec) -> None:
                     break
             else:
                 _grow_zone(edit, ids[0], side, area.box)
+    _spread_bunched_spawns(edit)
+
+
+def _spread_bunched_spawns(edit: _Edit) -> None:
+    """Stretch the zone of every spawn whose points sit too close together over its whole area."""
+    spec = edit.spec()
+    areas = {area.id: area for area in spec.areas}
+    stages = {stage.id: stage for stage in spec.stages}
+    for ids in _names(lint_spec(spec), "spawn-points-bunched"):
+        for side in _spawn_sides(spec, ids[0]):
+            spawn = getattr(stages[ids[0]], side)
+            area = areas.get(spawn.area)
+            if area is not None and spawn.area == ids[1]:
+                _grow_zone(edit, ids[0], side, area.box)
 
 
 def _solve_defender_areas(edit: _Edit, spec: Spec) -> None:
