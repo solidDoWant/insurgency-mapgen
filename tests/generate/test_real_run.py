@@ -32,6 +32,10 @@ class Generated:
 
     def final_summary(self) -> dict[str, object]:
         number = int(str(self.run["revisions"]))
+        if not (self.folder / f"r{number:02d}.summary.json").is_file():
+            pytest.fail(
+                f"no build happened: the run ended {self.run['outcome']} after {number} revisions: {self.run['error']}"
+            )
         summary: dict[str, object] = json.loads((self.folder / f"r{number:02d}.summary.json").read_text("utf-8"))
         return summary
 
