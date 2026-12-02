@@ -15,6 +15,7 @@ from mapgen.sim.scripted import (
     ScriptedParams,
     stage_routes,
 )
+from tests.sim.support import OPEN_AIR, with_rays_like_nav
 
 ATTACK, DEFEND = 2, 3
 
@@ -37,8 +38,10 @@ def two_route_map() -> SimMap:
         SimZone("a", ATTACK, ((50.0, 100.0, 0.0),), (1,)),
         SimZone("d", DEFEND, ((450.0, 100.0, 0.0),), (8,)),
     )
-    return SimMap(
-        "two_routes", ATTACK, tuple(sorted(areas, key=lambda a: a.id)), edges, visibility_matrix(ids, {}), (stage,)
+    return with_rays_like_nav(
+        SimMap(
+            "two_routes", ATTACK, tuple(sorted(areas, key=lambda a: a.id)), edges, visibility_matrix(ids, {}), (stage,)
+        )
     )
 
 
@@ -49,7 +52,16 @@ def play(
     rules = CheckpointRules(sim)
     attackers = ScriptedAttackerFactory(params)
     driver = PolicyDriver(sim, {ATTACK: attackers, DEFEND: ScriptedDefenderFactory(params)}, rules)
-    batch = Batch(sim, agents, seed=seed, rounds=rounds, time_limit=limit, hooks=(driver, rules), ends_on_arrival=False)
+    batch = Batch(
+        sim,
+        agents,
+        seed=seed,
+        rounds=rounds,
+        time_limit=limit,
+        hooks=(driver, rules),
+        ends_on_arrival=False,
+        mesh=OPEN_AIR,
+    )
     batch.run()
     return batch, driver, rules
 

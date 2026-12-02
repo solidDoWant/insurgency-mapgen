@@ -9,6 +9,7 @@ from mapgen.sim.core import TICK, AgentSpec, Batch, Bools, Floats
 from mapgen.sim.engagement import Engagement
 from mapgen.sim.map import SimArea, SimEdge, SimMap, visibility_matrix
 from mapgen.sim.settings import EngagementParams
+from tests.sim.support import OPEN_AIR, with_rays_like_nav
 
 DEFAULTS = EngagementParams()
 
@@ -26,7 +27,7 @@ def _map(gap: int) -> SimMap:
         for i in (0, 1)
     )
     edges = (SimEdge(0, 1, float(gap), gap / 220, "walk"), SimEdge(1, 0, float(gap), gap / 220, "walk"))
-    return SimMap("code_map", 2, areas, edges, visibility_matrix([0, 1], {0: [1], 1: [0]}), ())
+    return with_rays_like_nav(SimMap("code_map", 2, areas, edges, visibility_matrix([0, 1], {0: [1], 1: [0]}), ()))
 
 
 def _kills(
@@ -43,7 +44,14 @@ def _kills(
     agents = [AgentSpec(2, ((0,),)), AgentSpec(3, ((1,),), gait=gait)]
     engagement = Engagement(weapons, params, exposure) if exposure else Engagement(weapons, params)  # type: ignore[arg-type]
     batch = Batch(
-        _map(gap), agents, seed=seed, rounds=rounds, time_limit=limit, hooks=(engagement,), ends_on_arrival=False
+        _map(gap),
+        agents,
+        seed=seed,
+        rounds=rounds,
+        time_limit=limit,
+        hooks=(engagement,),
+        ends_on_arrival=False,
+        mesh=OPEN_AIR,
     )
     batch.run()
     return batch, engagement

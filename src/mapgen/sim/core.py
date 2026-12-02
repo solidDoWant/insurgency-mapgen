@@ -21,10 +21,12 @@ counts as inside the area it leaves until it arrives. The agent's x and y are
 always kept inside the area it counts as inside, and z is that area's surface
 height there.
 
-Sight. Two agents can see each other when the nav's resolved visibility says
-the area of one sees the area of the other. A refinement function then gets the
-candidate pairs; it is the place where line-of-sight rays on the BSP go. The
-default keeps every candidate.
+Sight. Two agents can see each other when the map's ray matrix (areas linked
+by rays on the BSP) says the area of one sees the area of the other; the nav's
+visibility is not used, because it misses real sight lines. A refinement
+function then gets the candidate pairs. The default casts one ray per pair
+between the agents' eyes on the collision mesh and keeps the pairs it does not
+hit. A map without a ray matrix is an error.
 
 Extension points. A batch calls its tick hooks after movement and sight on
 every tick: the engagement model and the checkpoint rules plug in there, with
@@ -44,8 +46,9 @@ import numpy as np
 import numpy.typing as npt
 
 from mapgen.analyze.output import dumps
+from mapgen.geometry.collision import CollisionMesh
 from mapgen.model.navgraph import CROUCH_SPEED, SPRINT_SPEED, WALK_SPEED
-from mapgen.sim.map import SimArea, SimMap
+from mapgen.sim.map import EYE_HEIGHT, SimArea, SimMap
 
 SCHEMA_NAME: Final = "sim_rounds"
 SCHEMA_VERSION: Final = 1
@@ -93,9 +96,20 @@ class TickHook(Protocol):
 SightRefiner = Callable[[SimMap, Floats, Bools], Bools]
 
 
-def keep_nav_sight(sim_map: SimMap, positions: Floats, candidates: Bools) -> Bools:
-    """The default refinement: the nav's area visibility is the answer."""
-    return candidates
+def ray_sight_refiner(mesh: CollisionMesh) -> SightRefiner:
+    """A refinement that keeps the candidate pairs whose eye-to-eye segment crosses nothing in `mesh`."""
+
+    def refine(sim_map: SimMap, positions: Floats, candidates: Bools) -> Bools:
+        sight = np.zeros_like(candidates)
+        r, i, j = np.nonzero(candidates)
+        if len(r) == 0:
+            return sight
+        eye = np.array([0.0, 0.0, EYE_HEIGHT])
+        segments = np.stack([positions[r, i] + eye, positions[r, j] + eye], axis=1)
+        sight[r, i, j] = mesh.visible_many(segments)
+        return sight
+
+    return refine
 
 
 def _rect(area: SimArea) -> tuple[float, float, float, float]:
@@ -161,6 +175,19 @@ def _round_seeds(seed: int, rounds: int) -> list[np.random.SeedSequence]:
     return np.random.SeedSequence(seed).spawn(rounds)
 
 
+def _sight_refiner(sim_map: SimMap, refine_sight: SightRefiner | None, mesh: CollisionMesh | None) -> SightRefiner:
+    """The batch's refinement: the given one, else rays on `mesh` (or on the map's BSP)."""
+    if sim_map.ray_visibility is None:
+        raise SimCoreError(f"simulator map {sim_map.map_name!r} has no ray visibility matrix")
+    if refine_sight is not None:
+        return refine_sight
+    if mesh is None:
+        if sim_map.bsp_path is None:
+            raise SimCoreError(f"simulator map {sim_map.map_name!r} has no BSP: pass a collision mesh")
+        mesh = sim_map.collision_mesh()
+    return ray_sight_refiner(mesh)
+
+
 class Batch:
     """R rounds of the same agents on one map, stepped together."""
 
@@ -173,7 +200,8 @@ class Batch:
         rounds: int,
         time_limit: float,
         hooks: Sequence[TickHook] = (),
-        refine_sight: SightRefiner = keep_nav_sight,
+        refine_sight: SightRefiner | None = None,
+        mesh: CollisionMesh | None = None,
         ends_on_arrival: bool = True,
     ) -> None:
         if seed < 0:
@@ -189,7 +217,7 @@ class Batch:
         self.seed = seed
         self.time_limit = time_limit
         self.hooks = tuple(hooks)
-        self.refine_sight = refine_sight
+        self.refine_sight = _sight_refiner(sim_map, refine_sight, mesh)
         # With the checkpoint rules the round ends on the objectives or the time limit, not on arrival.
         self.ends_on_arrival = ends_on_arrival
         self.geometry = _Geometry(sim_map)
@@ -380,7 +408,8 @@ class Batch:
 
     def _sight(self, now: float) -> Bools:
         """Who sees whom this tick, R x A x A; records each agent's first sighting of an enemy."""
-        packed = self.sim_map.visibility
+        packed = self.sim_map.ray_visibility
+        assert packed is not None
         column = self.area_index[:, None, :]
         bits = packed[self.area_index[:, :, None], column >> 3] & (0x80 >> (column & 7)).astype(np.uint8)
         enemies = self.team[:, None] != self.team[None, :]
@@ -440,7 +469,8 @@ def run_batch(
     rounds: int,
     time_limit: float,
     hooks: Sequence[TickHook] = (),
-    refine_sight: SightRefiner = keep_nav_sight,
+    refine_sight: SightRefiner | None = None,
+    mesh: CollisionMesh | None = None,
     ends_on_arrival: bool = True,
 ) -> bytes:
     """Play a batch to the end and return its results as deterministic JSON bytes."""
@@ -452,6 +482,7 @@ def run_batch(
         time_limit=time_limit,
         hooks=hooks,
         refine_sight=refine_sight,
+        mesh=mesh,
         ends_on_arrival=ends_on_arrival,
     )
     batch.run()

@@ -14,6 +14,7 @@ from mapgen.sim.core import TICK, AgentSpec, Batch, TickHook
 from mapgen.sim.engagement import Engagement
 from mapgen.sim.map import SimArea, SimEdge, SimMap, SimObjective, SimStage, SimZone, visibility_matrix
 from mapgen.sim.settings import OWNER_SERVER, ROUND_SERVER, GameSettings, SettingsError, profile
+from tests.sim.support import OPEN_AIR, with_rays_like_nav
 
 ATTACK, DEFEND = 2, 3
 
@@ -41,7 +42,7 @@ def _map(kinds: tuple[str, ...] = ("capture_zone", "capture_zone"), sees_all: bo
     sees = {i: [j for j in ids if j != i] for i in ids} if sees_all else {}
     spots = [(3, 1, 8), (5, 2, 7), (6, 1, 8)]
     stages = tuple(_stage(i, kind, *spots[i]) for i, kind in enumerate(kinds))
-    return SimMap("code_map", ATTACK, areas, edges, visibility_matrix(ids, sees), stages)
+    return with_rays_like_nav(SimMap("code_map", ATTACK, areas, edges, visibility_matrix(ids, sees), stages))
 
 
 def _agents(attackers: int = 1, defenders: int = 1, attack_at: int = 3, defend_at: int = 8) -> list[AgentSpec]:
@@ -69,6 +70,7 @@ def _play(
         time_limit=limit or rules.time_limit,
         hooks=(*hooks, rules),
         ends_on_arrival=False,
+        mesh=OPEN_AIR,
     )
     batch.run()
     return batch, rules

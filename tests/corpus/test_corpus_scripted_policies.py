@@ -95,6 +95,7 @@ def test_scripted_attackers_spread_over_routes_take_the_first_objective_and_defe
     failures: dict[str, str] = {}
     for name in corpus_maps:
         sim = build_sim_map(corpus_dir / name / f"{name}.bsp")
+        sim = sim.with_ray_visibility(sim.collision_mesh())
         _, driver, rules, tally = _play(sim)
         routes = stage_routes(sim, 0)
         problems = []
