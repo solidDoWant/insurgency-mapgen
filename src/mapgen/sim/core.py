@@ -1,0 +1,400 @@
+"""The simulator core: many rounds on one simulator map, stepped together.
+
+A batch holds R rounds of the same A agents in numpy arrays and advances them
+one tick (`TICK` game seconds) at a time. Each round has its own random
+generator, from `np.random.SeedSequence(seed).spawn(R)[i]`. A child seed
+depends only on the batch seed and the round index, so a round gives the same
+bytes in a batch of 1 and in a batch of 1,000. Nothing reads the wall clock or
+Python's hash order.
+
+Movement. Agents walk the walkable graph of the simulator map. An agent
+follows a route: a sequence of area ids, joined by the quickest graph path
+(networkx, edge weight `time`). An edge takes `max(edge seconds, edge distance
+/ gait speed)` seconds, so a sprinting agent takes exactly the graph's time
+(the area speed limits of `mapgen.model.navgraph` included), and a walking or
+crouching agent is limited by its own speed as well. The speeds are the
+constants of `mapgen.model.navgraph`, shared with the layout analyzers. On a
+walk or jump edge the agent goes from the source centre to the shared border,
+crosses it, and goes on to the target centre; it counts as inside the target
+once it is past the middle of the border crossing. On a ladder or drop edge it
+counts as inside the area it leaves until it arrives. The agent's x and y are
+always kept inside the area it counts as inside, and z is that area's surface
+height there.
+
+Sight. Two agents can see each other when the nav's resolved visibility says
+the area of one sees the area of the other. A refinement function then gets the
+candidate pairs; it is the place where line-of-sight rays on the BSP go. The
+default keeps every candidate.
+
+Extension points. A batch calls its tick hooks after movement and sight on
+every tick: the engagement model and the checkpoint rules plug in there, with
+the per-round generators in `Batch.generators`. Fixed routes stand in for
+policies, so the core can be tested before policies exist.
+"""
+
+from __future__ import annotations
+
+import itertools
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from typing import Final, Protocol
+
+import networkx as nx
+import numpy as np
+import numpy.typing as npt
+
+from mapgen.analyze.output import dumps
+from mapgen.model.navgraph import CROUCH_SPEED, SPRINT_SPEED, WALK_SPEED
+from mapgen.sim.map import SimArea, SimMap
+
+SCHEMA_NAME: Final = "sim_rounds"
+SCHEMA_VERSION: Final = 1
+
+# Game seconds per simulator tick.
+TICK: Final = 0.1
+
+# Units per second for each gait, from the shared nav graph constants.
+GAIT_SPEEDS: Final[dict[str, float]] = {"sprint": SPRINT_SPEED, "walk": WALK_SPEED, "crouch": CROUCH_SPEED}
+
+# Edge kinds on which an agent passes into the target area halfway; on the
+# others (ladder, drop) it stays in the area it leaves until it arrives.
+_CROSSING_KINDS: Final = frozenset({"walk", "jump"})
+
+Floats = npt.NDArray[np.float64]
+Ints = npt.NDArray[np.int64]
+Bools = npt.NDArray[np.bool_]
+
+
+class SimCoreError(ValueError):
+    """The agents or settings do not fit the map."""
+
+
+@dataclass(frozen=True)
+class AgentSpec:
+    """One agent of every round in a batch.
+
+    `routes` are the routes the agent may take; each round picks one with its
+    own generator. A route is a sequence of area ids, joined by the quickest
+    walkable path; it starts where the agent spawns.
+    """
+
+    team: int
+    routes: tuple[tuple[int, ...], ...]
+    gait: str = "sprint"
+
+
+class TickHook(Protocol):
+    """Runs after movement and sight on every tick (engagement, checkpoint rules)."""
+
+    def __call__(self, batch: Batch, sight: Bools) -> None: ...
+
+
+# (map, agent positions R x A x 3, candidate pairs R x A x A) -> pairs that really see each other.
+SightRefiner = Callable[[SimMap, Floats, Bools], Bools]
+
+
+def keep_nav_sight(sim_map: SimMap, positions: Floats, candidates: Bools) -> Bools:
+    """The default refinement: the nav's area visibility is the answer."""
+    return candidates
+
+
+def _rect(area: SimArea) -> tuple[float, float, float, float]:
+    xs = [c[0] for c in area.corners]
+    ys = [c[1] for c in area.corners]
+    return min(xs), min(ys), max(xs), max(ys)
+
+
+class _Geometry:
+    """Per-area and per-edge arrays of a simulator map."""
+
+    def __init__(self, sim_map: SimMap) -> None:
+        self.index = {area.id: i for i, area in enumerate(sim_map.areas)}
+        self.ids = np.array([a.id for a in sim_map.areas], dtype=np.int64)
+        self.centers = np.array([a.center for a in sim_map.areas], dtype=np.float64).reshape(-1, 3)
+        self.rects = np.array([_rect(a) for a in sim_map.areas], dtype=np.float64).reshape(-1, 4)
+        # Corner heights: north-west, north-east, south-east, south-west.
+        self.heights = np.array([[c[2] for c in a.corners] for a in sim_map.areas], dtype=np.float64).reshape(-1, 4)
+        self.edge_index = {(e.source, e.target): i for i, e in enumerate(sim_map.edges)}
+        count = len(sim_map.edges)
+        self.distance = np.array([e.distance for e in sim_map.edges], dtype=np.float64)
+        self.seconds = np.array([e.seconds for e in sim_map.edges], dtype=np.float64)
+        self.source = np.array([self.index[e.source] for e in sim_map.edges], dtype=np.int64)
+        self.target = np.array([self.index[e.target] for e in sim_map.edges], dtype=np.int64)
+        self.crossing = np.array([e.kind in _CROSSING_KINDS for e in sim_map.edges], dtype=bool)
+        # The path an agent's position follows on each edge: four points, three legs.
+        points = np.zeros((count, 4, 3), dtype=np.float64)
+        if count:
+            src, dst = self.rects[self.source], self.rects[self.target]
+            low = np.maximum(src[:, :2], dst[:, :2])
+            high = np.minimum(src[:, 2:], dst[:, 2:])
+            middle = (low + high) / 2
+            exit_xy = np.clip(middle, src[:, :2], src[:, 2:])
+            entry_xy = np.clip(middle, dst[:, :2], dst[:, 2:])
+            exit_z = self.height_at(self.source, exit_xy)
+            entry_z = self.height_at(self.target, entry_xy)
+            points[:, 0] = self.centers[self.source]
+            points[:, 1, :2], points[:, 1, 2] = exit_xy, exit_z
+            stay = ~self.crossing
+            points[:, 2, :2] = np.where(stay[:, None], exit_xy, entry_xy)
+            points[:, 2, 2] = np.where(stay, exit_z, entry_z)
+            points[:, 3] = np.where(stay[:, None], points[:, 1], self.centers[self.target])
+        self.points = points
+        legs = np.sqrt(((points[:, 1:] - points[:, :-1]) ** 2).sum(axis=2)) if count else np.zeros((0, 3))
+        self.legs = legs
+
+    def height_at(self, areas: Ints, xy: Floats) -> Floats:
+        """Surface height of each area at its (x, y), bilinear between the corners."""
+        rect = self.rects[areas]
+        width = rect[..., 2] - rect[..., 0]
+        depth = rect[..., 3] - rect[..., 1]
+        u = np.divide(xy[..., 0] - rect[..., 0], width, out=np.zeros_like(width), where=width > 0)
+        v = np.divide(xy[..., 1] - rect[..., 1], depth, out=np.zeros_like(depth), where=depth > 0)
+        u, v = np.clip(u, 0.0, 1.0), np.clip(v, 0.0, 1.0)
+        h = self.heights[areas]
+        result: Floats = (
+            h[..., 0] * (1 - u) * (1 - v) + h[..., 1] * u * (1 - v) + h[..., 2] * u * v + h[..., 3] * (1 - u) * v
+        )
+        return result
+
+
+def _round_seeds(seed: int, rounds: int) -> list[np.random.SeedSequence]:
+    return np.random.SeedSequence(seed).spawn(rounds)
+
+
+class Batch:
+    """R rounds of the same agents on one map, stepped together."""
+
+    def __init__(
+        self,
+        sim_map: SimMap,
+        agents: Sequence[AgentSpec],
+        *,
+        seed: int,
+        rounds: int,
+        time_limit: float,
+        hooks: Sequence[TickHook] = (),
+        refine_sight: SightRefiner = keep_nav_sight,
+    ) -> None:
+        if seed < 0:
+            raise SimCoreError("the seed must be zero or more")
+        if rounds < 1:
+            raise SimCoreError("a batch needs at least one round")
+        if time_limit <= 0:
+            raise SimCoreError("the time limit must be positive")
+        if not agents:
+            raise SimCoreError("a batch needs at least one agent")
+        self.sim_map = sim_map
+        self.agents = tuple(agents)
+        self.seed = seed
+        self.time_limit = time_limit
+        self.hooks = tuple(hooks)
+        self.refine_sight = refine_sight
+        self.geometry = _Geometry(sim_map)
+        self.generators = [np.random.default_rng(s) for s in _round_seeds(seed, rounds)]
+        self.tick = 0
+
+        if any(not spec.routes for spec in self.agents):
+            raise SimCoreError("every agent needs at least one route")
+        graph = sim_map.graph()
+        options = [[self._expand(graph, spec, route) for route in spec.routes] for spec in self.agents]
+        # Each round picks its agents' routes in agent order with its own generator.
+        chosen = [[int(rng.integers(len(o))) for o in options] for rng in self.generators]
+        self.paths = [[options[a][c] for a, c in enumerate(row)] for row in chosen]
+
+        count = len(self.agents)
+        longest = max(len(p) - 1 for row in self.paths for p in row)
+        self.route_edges = np.zeros((rounds, count, max(longest, 1)), dtype=np.int64)
+        self.route_length = np.zeros((rounds, count), dtype=np.int64)
+        self.goal = np.zeros((rounds, count), dtype=np.int64)
+        speeds = np.array([GAIT_SPEEDS[spec.gait] for spec in self.agents], dtype=np.float64)
+        for r, row in enumerate(self.paths):
+            for a, path in enumerate(row):
+                edges = [self.geometry.edge_index[(s, t)] for s, t in itertools.pairwise(path)]
+                self.route_edges[r, a, : len(edges)] = edges
+                self.route_length[r, a] = len(edges)
+                self.goal[r, a] = self.geometry.index[path[-1]]
+        g = self.geometry
+        self.route_seconds = np.maximum(
+            g.seconds[self.route_edges], g.distance[self.route_edges] / speeds[None, :, None]
+        )
+        self.team = np.array([spec.team for spec in self.agents], dtype=np.int64)
+        self.step_index = np.zeros((rounds, count), dtype=np.int64)
+        self.progress = np.zeros((rounds, count), dtype=np.float64)
+        self.arrived_at = np.where(self.route_length == 0, 0.0, np.nan)
+        self.round_over = np.zeros(rounds, dtype=bool)
+        self.ended_at = np.full(rounds, np.nan)
+        self.first_seen_time = np.full((rounds, count), np.nan)
+        self.first_seen_enemy = np.full((rounds, count), -1, dtype=np.int64)
+        self.positions = np.zeros((rounds, count, 3), dtype=np.float64)
+        self.area_index = np.zeros((rounds, count), dtype=np.int64)
+        self._place()
+
+    def _expand(self, graph: nx.DiGraph[int], spec: AgentSpec, route: tuple[int, ...]) -> tuple[int, ...]:
+        if spec.gait not in GAIT_SPEEDS:
+            raise SimCoreError(f"gait {spec.gait!r} is not one of {sorted(GAIT_SPEEDS)}")
+        if not route:
+            raise SimCoreError("a route needs at least one area")
+        unknown = sorted({a for a in route if a not in self.geometry.index})
+        if unknown:
+            raise SimCoreError(f"route names areas that are not on the map: {unknown}")
+        path = [route[0]]
+        for goal in route[1:]:
+            if goal == path[-1]:
+                continue
+            try:
+                leg = nx.shortest_path(graph, path[-1], goal, weight="time")
+            except nx.NetworkXNoPath as error:
+                raise SimCoreError(f"no walkable path from area {path[-1]} to area {goal}") from error
+            path.extend(leg[1:])
+        return tuple(path)
+
+    @property
+    def time(self) -> float:
+        """Game seconds since round start."""
+        return self.tick * TICK
+
+    @property
+    def area_ids(self) -> Ints:
+        """The nav area id each agent counts as inside, R x A."""
+        result: Ints = self.geometry.ids[self.area_index]
+        return result
+
+    @property
+    def finished(self) -> bool:
+        return bool(self.round_over.all())
+
+    def step(self) -> None:
+        """Advance every round that is not over by one tick."""
+        if self.finished:
+            return
+        self.tick += 1
+        now = self.time
+        live = ~self.round_over[:, None]
+        active = live & (self.step_index < self.route_length)
+        self.progress = np.where(active, self.progress + TICK, self.progress)
+        while True:
+            slot = np.minimum(self.step_index, self.route_edges.shape[2] - 1)
+            duration = np.take_along_axis(self.route_seconds, slot[..., None], axis=2)[..., 0]
+            over = active & (self.progress >= duration)
+            if not over.any():
+                break
+            self.progress = np.where(over, self.progress - duration, self.progress)
+            self.step_index = np.where(over, self.step_index + 1, self.step_index)
+            arrived = over & (self.step_index >= self.route_length)
+            self.arrived_at = np.where(arrived, now - self.progress, self.arrived_at)
+            self.progress = np.where(arrived, 0.0, self.progress)
+            active = active & ~arrived
+        self._place()
+        sight = self._sight(now)
+        for hook in self.hooks:
+            hook(self, sight)
+        done = ~self.round_over & (~np.isnan(self.arrived_at).any(axis=1) | (now >= self.time_limit - TICK / 2))
+        self.ended_at = np.where(done, now, self.ended_at)
+        self.round_over |= done
+
+    def _place(self) -> None:
+        """Set positions and areas from each agent's edge and progress."""
+        g = self.geometry
+        moving = self.step_index < self.route_length
+        slot = np.minimum(self.step_index, self.route_edges.shape[2] - 1)
+        edge = np.take_along_axis(self.route_edges, slot[..., None], axis=2)[..., 0]
+        duration = np.take_along_axis(self.route_seconds, slot[..., None], axis=2)[..., 0]
+        fraction = np.clip(np.divide(self.progress, duration, out=np.zeros_like(duration), where=duration > 0), 0, 1)
+        legs = g.legs[edge] if len(g.legs) else np.zeros((*edge.shape, 3))
+        points = g.points[edge] if len(g.points) else np.zeros((*edge.shape, 4, 3))
+        travelled = fraction * legs.sum(axis=-1)
+        ends = np.cumsum(legs, axis=-1)
+        starts = ends - legs
+        leg = np.minimum((travelled[..., None] > ends).sum(axis=-1), 2)
+        leg_start = np.take_along_axis(starts, leg[..., None], axis=-1)[..., 0]
+        leg_length = np.take_along_axis(legs, leg[..., None], axis=-1)[..., 0]
+        t = np.clip(
+            np.divide(travelled - leg_start, leg_length, out=np.zeros_like(leg_length), where=leg_length > 0), 0, 1
+        )
+        a = np.take_along_axis(points, leg[..., None, None], axis=-2)[..., 0, :]
+        b = np.take_along_axis(points, (leg + 1)[..., None, None], axis=-2)[..., 0, :]
+        on_edge = a + (b - a) * t[..., None]
+        passed = g.crossing[edge] & (travelled > legs[..., 0] + legs[..., 1] / 2)
+        edge_area = np.where(passed, g.target[edge], g.source[edge])
+        area = np.where(moving, edge_area, self.goal)
+        xy = np.where(moving[..., None], on_edge[..., :2], g.centers[self.goal][..., :2])
+        rect = g.rects[area]
+        xy = np.clip(xy, rect[..., :2], rect[..., 2:])
+        self.area_index = area
+        self.positions = np.concatenate([xy, g.height_at(area, xy)[..., None]], axis=-1)
+
+    def _sight(self, now: float) -> Bools:
+        """Who sees whom this tick, R x A x A; records each agent's first sighting of an enemy."""
+        packed = self.sim_map.visibility
+        column = self.area_index[:, None, :]
+        bits = packed[self.area_index[:, :, None], column >> 3] & (0x80 >> (column & 7)).astype(np.uint8)
+        enemies = self.team[:, None] != self.team[None, :]
+        candidates = (bits != 0) & enemies[None] & ~self.round_over[:, None, None]
+        sight = self.refine_sight(self.sim_map, self.positions, candidates)
+        new = sight.any(axis=2) & np.isnan(self.first_seen_time)
+        self.first_seen_time = np.where(new, now, self.first_seen_time)
+        self.first_seen_enemy = np.where(new, np.argmax(sight, axis=2), self.first_seen_enemy)
+        return sight
+
+    def run(self) -> None:
+        """Step until every round is over."""
+        while not self.finished:
+            self.step()
+
+    def document(self) -> dict[str, object]:
+        """The batch's results as plain JSON values, in a fixed order."""
+
+        def optional(value: float) -> float | None:
+            return None if np.isnan(value) else float(value)
+
+        rounds = []
+        for r, row in enumerate(self.paths):
+            agents = []
+            for a, spec in enumerate(self.agents):
+                seen = optional(self.first_seen_time[r, a])
+                agents.append(
+                    {
+                        "agent": a,
+                        "team": spec.team,
+                        "gait": spec.gait,
+                        "route": list(row[a]),
+                        "arrived_at": optional(self.arrived_at[r, a]),
+                        "first_seen": None
+                        if seen is None
+                        else {"time": seen, "enemy": int(self.first_seen_enemy[r, a])},
+                    }
+                )
+            rounds.append({"round": r, "ended_at": optional(self.ended_at[r]), "agents": agents})
+        return {
+            "schema": {"name": SCHEMA_NAME, "version": SCHEMA_VERSION},
+            "map": self.sim_map.map_name,
+            "nav_sha256": self.sim_map.nav_sha256,
+            "seed": self.seed,
+            "tick": TICK,
+            "time_limit": self.time_limit,
+            "rounds": rounds,
+        }
+
+
+def run_batch(
+    sim_map: SimMap,
+    agents: Sequence[AgentSpec],
+    *,
+    seed: int,
+    rounds: int,
+    time_limit: float,
+    hooks: Sequence[TickHook] = (),
+    refine_sight: SightRefiner = keep_nav_sight,
+) -> bytes:
+    """Play a batch to the end and return its results as deterministic JSON bytes."""
+    batch = Batch(
+        sim_map,
+        agents,
+        seed=seed,
+        rounds=rounds,
+        time_limit=time_limit,
+        hooks=hooks,
+        refine_sight=refine_sight,
+    )
+    batch.run()
+    return dumps(batch.document())
