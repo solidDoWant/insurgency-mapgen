@@ -29,7 +29,9 @@ def built_chart(tmp_path_factory: pytest.TempPathFactory) -> Path:
     if "chart" not in _built:
         copy = tmp_path_factory.mktemp("chart") / "insurgency-mapgen"
         shutil.copytree(CHART, copy, ignore=shutil.ignore_patterns("charts"))
-        subprocess.run([str(CHART_DEPS), str(copy)], check=True, capture_output=True, text=True)
+        fetched = subprocess.run([str(CHART_DEPS), str(copy)], check=False, capture_output=True, text=True)
+        if fetched.returncode != 0:
+            pytest.fail(f"chart-deps.sh failed ({fetched.returncode}):\n{fetched.stderr}")
         _built["chart"] = copy
     return _built["chart"]
 

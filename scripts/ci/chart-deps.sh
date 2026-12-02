@@ -13,5 +13,19 @@ trap 'rm -rf "$helm_home"' EXIT
 export HELM_REPOSITORY_CONFIG="$helm_home/repositories.yaml"
 export HELM_REPOSITORY_CACHE="$helm_home/cache"
 
-helm repo add bjw-s https://bjw-s-labs.github.io/helm-charts >/dev/null
-helm dependency build "$chart"
+# A short network outage must not fail the caller: retry each fetch a few times,
+# each attempt bounded in time, and report the last error.
+retry() {
+    local attempt
+    for attempt in 1 2 3 4; do
+        if timeout 30 "$@"; then
+            return 0
+        fi
+        echo "chart-deps: attempt $attempt failed: $*" >&2
+        sleep $((attempt * 3))
+    done
+    return 1
+}
+
+retry helm repo add bjw-s https://bjw-s-labs.github.io/helm-charts >/dev/null
+retry helm dependency build "$chart"
