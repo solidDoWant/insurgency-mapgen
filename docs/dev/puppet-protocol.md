@@ -61,4 +61,4 @@ Comparisons of the engine and the simulator use the policy commands, not the wir
 
 ## Stand-in brain
 
-`StandInBrain(answers, locate_area)` serves the protocol on a free port of `127.0.0.1`. It reads each request with `read_request` and keeps the result in `requests`. It answers with the fixed answers in order and repeats the last one. A request that it cannot read gets status 400. The tests in `tests/build/test_puppet_protocol.py` use it with the hand-written messages in `tests/fixtures/puppet/`.
+`StandInBrain(answers, locate_area, port=0)` serves the protocol on `127.0.0.1`. Port 0 takes a free port. It reads each request with `read_request` and keeps the result in `requests`. It answers with the fixed answers in order and repeats the last one. A request that it cannot read gets status 400. The tests in `tests/build/test_puppet_protocol.py` use it with the hand-written messages in `tests/fixtures/puppet/`.

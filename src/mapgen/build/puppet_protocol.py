@@ -219,7 +219,9 @@ class StandInBrain:
     answer it repeats that answer. A request that does not parse gets status 400.
     """
 
-    def __init__(self, answers: Sequence[Sequence[WireCommand]], locate_area: Callable[[Vec3], int]) -> None:
+    def __init__(
+        self, answers: Sequence[Sequence[WireCommand]], locate_area: Callable[[Vec3], int], port: int = 0
+    ) -> None:
         if not answers:
             raise ValueError("a stand-in brain needs at least one answer")
         self._answers = [write_response(a) for a in answers]
@@ -249,7 +251,7 @@ class StandInBrain:
             def log_message(self, format: str, *args: object) -> None:
                 return
 
-        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self._server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
         self._thread = Thread(target=self._server.serve_forever, daemon=True)
 
     def _answer(self, step: PuppetStep) -> bytes:
