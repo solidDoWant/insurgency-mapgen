@@ -288,3 +288,17 @@ def test_a_raised_capture_zone_drops_to_the_floor() -> None:
     assert (zone.min[2], zone.size[2]) == (0, 64)
     assert {c.solver for c in changes} == {"capture zones"}
     assert lint_spec(fixed) == []
+
+
+@pytest.mark.parametrize("area", ["plaza", "hall_north"])
+def test_defender_spawn_is_moved_out_of_the_objective_area_and_off_the_route(area: str) -> None:
+    data = base()
+    stage = find(data["stages"], "stage_plaza")
+    stage["defenders"]["area"] = area
+    stage["defenders"]["zone"] = {"min": [816, 16, 0], "size": [192, 192, 128]}
+    assert lint_data(data)
+    solved, changes = solve(spec_of(data))
+    codes = {f.code for f in lint_spec(solved)}
+    assert not codes & {"defender-spawn-in-objective-area", "defender-spawn-on-attacker-route"}
+    assert lint_spec(solved) == []
+    assert any(c.solver == "defender areas" and c.field == "defenders.area" for c in changes)

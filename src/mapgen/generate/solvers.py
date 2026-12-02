@@ -11,22 +11,27 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Any
 
+import networkx as nx
+
 from mapgen.spec.lint import (
     CAPTURE_REACH,
     MIN_ATTACKERS,
     MIN_CAPTURE_SIZE,
     MIN_DEFENDERS,
     MIN_DOOR_WIDTH,
+    _graph,
     _place_openings,
     lint_spec,
+    objective_area,
     ramp_boxes,
     spawn_capacity,
 )
 from mapgen.spec.model import GRID, Box, Finding, Spec, Stage
 
-SOLVER_ORDER = ("grid", "openings", "ramps", "capture zones", "spawns", "map name")
+SOLVER_ORDER = ("grid", "openings", "ramps", "capture zones", "defender areas", "spawns", "map name")
 MIN_OPENING_WIDTH = GRID
 SPAWN_SEARCH_LIMIT = 2000
+MIN_CLEAR_ZONE = 2 * GRID
 
 
 @dataclass(frozen=True)
@@ -268,6 +273,48 @@ def _solve_spawns(edit: _Edit, spec: Spec) -> None:
                 _grow_zone(edit, ids[0], side, area.box)
 
 
+def _solve_defender_areas(edit: _Edit, spec: Spec) -> None:
+    """Move a defender spawn out of its objective's area and off the attackers' shortest route.
+
+    The new area is the nearest one (by walking distance from the objective) that the lint accepts;
+    the zone is cut down to fit it and the spawn solver then finds room for the points.
+    """
+    graph = _graph(spec, _place_openings(spec, []))
+    areas = {area.id: area for area in spec.areas}
+    stages = {stage.id: stage for stage in spec.stages}
+    for ids in _names(lint_spec(spec), "defender-spawn-in-objective-area", "defender-spawn-on-attacker-route"):
+        stage = stages[ids[0]]
+        goal = objective_area(spec, stage)
+        if goal is None or stage.defenders is None or stage.attackers is None or goal.id not in graph:
+            continue
+        start = stage.attackers.area
+        route: set[str] = set()
+        if start in graph and nx.has_path(graph, start, goal.id):
+            route = {n for path in nx.all_shortest_paths(graph, start, goal.id) for n in path}
+        distance = nx.single_source_shortest_path_length(graph, goal.id)
+        spawn = stage.defenders
+        fits = [
+            a
+            for a in areas.values()
+            if a.id in distance
+            and a.id not in route
+            and a.id != goal.id
+            and a.size[0] >= MIN_CLEAR_ZONE
+            and a.size[1] >= MIN_CLEAR_ZONE
+        ]
+        if not fits:
+            continue
+        # prefer a different area than the attackers' own, then the nearest to the objective
+        target = min(fits, key=lambda a: (distance[a.id], a.id))
+        node = edit.element(stage.id)
+        assert node is not None
+        edit.set(stage.id, node["defenders"], "area", "defenders.area", target.id)
+        for axis in range(3):
+            size = min(spawn.zone.size[axis], target.size[axis])
+            edit.set(stage.id, node["defenders"]["zone"]["size"], axis, f"defenders.zone.size[{axis}]", size)
+            edit.set(stage.id, node["defenders"]["zone"]["min"], axis, f"defenders.zone.min[{axis}]", target.min[axis])
+
+
 def _spawn_spots(zone: Box, area: Box) -> list[tuple[int, int]]:
     """Grid positions for the zone's corner inside the area, nearest to where it is now first."""
     axes = []
@@ -289,6 +336,7 @@ def solve(spec: Spec, name: str | None = None) -> tuple[Spec, list[Change]]:
         ("openings", _solve_openings),
         ("ramps", _solve_ramps),
         ("capture zones", _solve_capture_zones),
+        ("defender areas", _solve_defender_areas),
         ("spawns", _solve_spawns),
     ]
     for label, run in passes:

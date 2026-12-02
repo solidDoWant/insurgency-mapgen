@@ -136,7 +136,7 @@ def test_failed_objective_check_names_stage_objective_and_both_spawns() -> None:
     check = ObjectiveCheck(stages=[ObjectiveStage("stage_plaza", True, True), ObjectiveStage("stage_bunker", False)])
     found = run(summary=summary(objective_check=check))
     assert [(f.kind, f.item) for f in found] == [("objective_check_failed", 4)]
-    assert found[0].spec_ids == ("bunker", "plaza", "stage_bunker")
+    assert found[0].spec_ids == ("bunker", "plaza", "rear_yard", "stage_bunker")
 
 
 def test_objective_check_reports_spawns_that_did_not_move() -> None:
@@ -148,7 +148,7 @@ def test_objective_check_reports_spawns_that_did_not_move() -> None:
 def test_no_kills_over_all_rounds_names_stage_one_spawns_and_objective() -> None:
     found = run(summary=summary(rounds=rounds(kills=0)))
     assert [(f.kind, f.item) for f in found] == [("no_kills", 5)]
-    assert found[0].spec_ids == ("plaza", "stage_plaza", "start")
+    assert found[0].spec_ids == ("armory", "plaza", "stage_plaza", "start")
 
 
 def test_one_kill_in_total_is_enough() -> None:
@@ -234,4 +234,4 @@ def test_skipped_rounds_read_as_the_failed_objective_check_and_not_a_pipeline_fa
     )
     found = run(summary=skipped)
     assert [(f.kind, f.item) for f in found] == [("objective_check_failed", 4)]
-    assert found[0].spec_ids == ("bunker", "plaza", "stage_bunker")
+    assert found[0].spec_ids == ("bunker", "plaza", "rear_yard", "stage_bunker")
