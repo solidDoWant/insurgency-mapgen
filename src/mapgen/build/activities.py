@@ -212,6 +212,8 @@ class _RoundConsole:
         self.recording = False
         self.recorded: list[str] = []
         self.running = False
+        # Set when the server enters its game-over state, cleared when a round runs again.
+        self.game_over = False
         # The ``stats`` replies (header and row) read so far; they carry no time stamp and are not log lines.
         self.stats_lines: list[str] = []
         self._after_stats_header = False
@@ -236,6 +238,9 @@ class _RoundConsole:
         self._after_stats_header = is_header
         if pt.RUNNING_LINE in line:
             self.running = True
+            self.game_over = False
+        if obj.GAME_OVER_LINE in line:
+            self.game_over = True
         if line.startswith("L "):
             self.log.write(line + "\n")
             self.log.flush()
@@ -753,6 +758,8 @@ class BuildActivities:
                     result.errors.append("the objective check failed; the bot rounds were skipped")
                     await self._quit_server(con, server)
                     return
+            if request.objective_check and check and not await self._begin_timed_round(con, request, since, result):
+                return
             if scale != 1:
                 await con.send(pt.timescale_commands(scale))
             stats_at = clock() + self.round_timing.stats_seconds
@@ -870,9 +877,33 @@ class BuildActivities:
                 break
         check = obj.check_result(stages, len(plan))
         await self._load_director(con, request, check)
-        # The restart starts the timed round, so its lines are left for that round's reader.
         await con.send(list(obj.END_COMMANDS))
         return check
+
+    async def _begin_timed_round(
+        self, con: _RoundConsole, request: PlaytestInput, since: float, result: PlaytestResult
+    ) -> bool:
+        """Start the round that is timed after the check; ``False`` (with ``result`` failed) when it cannot.
+
+        The check wins the last stage, which ends the game, and a finished game ignores a round restart.
+        Then the map is loaded again and the bots are added again, like at the build's start. The restart's
+        own lines are left for the timed round's reader.
+        """
+        if not con.game_over:
+            await con.send([obj.RESTART_COMMAND])
+            return True
+        con.running = False
+        await con.send([f"changelevel {request.map_name}"])
+        await self._await_quiet(con)
+        security_bots = request.director_security_bots if request.director else request.bots_per_team
+        if not await self._start_bots(con, request.bots_per_team, since, security_bots):
+            result.status = "bot_round_failed"
+            result.errors.append("no bot joined after the map was loaded again; console tail:\n" + "\n".join(con.tail))
+            return False
+        if not await self._await_round_running(con):
+            self._fail_round_never_started(con, result)
+            return False
+        return True
 
     async def _load_director(self, con: _RoundConsole, request: PlaytestInput, check: ObjectiveCheck) -> None:
         """Load the director once the check passed, before the restart so it sees the timed round start.
@@ -950,7 +981,6 @@ class BuildActivities:
 
         Commands sent while the server still prints its start-up are lost.
         """
-        timing = self.round_timing
         ready_by = self.clock() + READY_WAIT_SECONDS
         while True:
             line = await con.next_line(max(0.0, ready_by - self.clock()))
@@ -958,6 +988,11 @@ class BuildActivities:
                 break
             if self.clock() >= ready_by:
                 raise infrastructure("the Linux server never printed its ready line")
+        await self._await_quiet(con)
+
+    async def _await_quiet(self, con: _RoundConsole) -> None:
+        """Read until the console prints nothing for a while, or the quiet limit passes."""
+        timing = self.round_timing
         quiet_by = self.clock() + timing.quiet_limit_seconds
         while self.clock() < quiet_by:
             if await con.next_line(min(timing.quiet_seconds, quiet_by - self.clock())) is None:
