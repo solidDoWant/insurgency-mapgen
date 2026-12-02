@@ -12,11 +12,13 @@ from srctools.vmf import VMF, Entity
 
 from mapgen.build.layout import floor_under
 from mapgen.build.remote import RemoteBuildError
+from mapgen.build.sky import SHIPPED_SKIES
 from mapgen.model.mapscript import MapScript, MapScriptError, ScriptEntity, parse_map_script
 from mapgen.spec.lint import CAPTURE_REACH
 from mapgen.spec.model import Spec
 
 MISMATCH_KIND = "written_map_mismatch"
+SKY_TEXTURE = "tools/toolsskybox"
 
 
 class SpecMismatch(RemoteBuildError):
@@ -127,6 +129,25 @@ def _security_zone_problems(spec: Spec, script: MapScript, vmf_ents: list[Entity
     return problems
 
 
+def _sky_problems(spec: Spec, vmf: VMF) -> list[str]:
+    """Problems with the sky: a `skyname` the game ships, and sky brushes above every yard."""
+    problems: list[str] = []
+    skyname = vmf.spawn["skyname"]
+    if skyname not in SHIPPED_SKIES:
+        problems.append(f"sky: skyname {skyname!r} is not a sky the game ships, so the sky renders black")
+    sky_boxes = [
+        solid.get_bbox() for solid in vmf.brushes if any(side.mat.casefold() == SKY_TEXTURE for side in solid.sides)
+    ]
+    for area in spec.areas:
+        if area.kind == "room":
+            continue
+        top = area.min[2] + area.size[2]
+        x, y = (area.min[0] + area.size[0] / 2, area.min[1] + area.size[1] / 2)
+        if not any(lo.x <= x <= hi.x and lo.y <= y <= hi.y and lo.z >= top for lo, hi in sky_boxes):
+            problems.append(f"sky: yard {area.id} has no {SKY_TEXTURE} brush above it, so the map is not sealed")
+    return problems
+
+
 def check_written_map(spec: Spec, vmf_text: str, script_text: str, map_name: str) -> list[str]:
     """The ways the written files differ from the spec; empty when they match."""
     try:
@@ -134,7 +155,7 @@ def check_written_map(spec: Spec, vmf_text: str, script_text: str, map_name: str
         vmf = VMF.parse(Keyvalues.parse(vmf_text, filename=f"{map_name}.vmf"))
     except (MapScriptError, ValueError) as error:
         return [f"the written files cannot be read back: {error}"]
-    problems: list[str] = []
+    problems: list[str] = _sky_problems(spec, vmf)
     ids = [stage.id for stage in spec.stages]
     if list(script.control_points) != ids:
         problems.append(f"stage order: the spec has {ids}, the script lists {list(script.control_points)}")

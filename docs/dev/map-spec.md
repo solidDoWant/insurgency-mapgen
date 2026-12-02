@@ -33,9 +33,11 @@ Spawn points sit on a 48-unit grid. The grid starts 24 units in from the zone's 
 | Player fit | `room-too-low`, `door-too-small`, `window-too-small` |
 | Objectives | `too-few-stages`, `missing-objective`, `missing-spawn`, `capture-zone-too-small`, `capture-zone-off-floor`, `objective-outside-area`, `spawn-zone-outside-area` |
 | Reachability | `unreachable-objective` |
-| Spawns | `too-few-spawn-points`, `spawn-zone-too-small`, `defender-spawn-in-objective-area`, `defender-spawn-on-attacker-route` |
+| Spawns | `too-few-spawn-points`, `spawn-zone-too-small`, `defender-spawn-in-objective-area`, `defender-spawn-on-attacker-route`, `spawn-points-bunched`, `spawn-area-few-exits` |
 
 A stage's defenders spawn in another area than its objective, and in no area on a shortest route from the attackers' area to the objective's area. The `defender areas` solver moves a spawn that breaks this into the nearest area that does not.
+
+`spawn-points-bunched` means the points of a team, spaced evenly through the clear cells of its zone, span less than 160 units (attackers) or 420 units (defenders) along their longest side. `spawn-area-few-exits` means the area has fewer than 2 openings a player can walk through (windows do not count). Both limits come from the official maps' spawn points.
 
 `cover-blocks-path` means that a cover box overlaps a ramp or the 64-unit approach on either side of an opening.
 
