@@ -28,9 +28,22 @@ from dataclasses import dataclass
 
 import networkx as nx
 import numpy as np
+import numpy.typing as npt
 
 from mapgen.sim.map import SimMap
-from mapgen.sim.policy import AimAgent, Command, Observation, PathToArea, Policy, StageState
+from mapgen.sim.policy import (
+    STANCES,
+    AimAgent,
+    Command,
+    Observation,
+    PathToArea,
+    Policy,
+    StageState,
+    TeamCommands,
+    TeamPolicy,
+    TeamStep,
+    nearest_enemy,
+)
 
 _SOURCE, _SINK = -1, -2
 # Every `_WAYPOINT_EVERY`th area of a route is a waypoint: the path between two is the quickest walk.
@@ -300,6 +313,183 @@ class ScriptedDefenders:
         return out
 
 
+_CROUCH = STANCES.index("crouch")
+
+
+def _pad(rows: Sequence[Sequence[int]]) -> tuple[npt.NDArray[np.int64], npt.NDArray[np.int64]]:
+    """Rows of area ids as one array padded with -1, and each row's length."""
+    width = max((len(row) for row in rows), default=0)
+    table = np.full((len(rows), max(width, 1)), -1, dtype=np.int64)
+    for i, row in enumerate(rows):
+        table[i, : len(row)] = row
+    return table, np.array([len(row) for row in rows], dtype=np.int64)
+
+
+class BatchAttackers:
+    """The scripted attackers of every round of a batch, as arrays: the same commands as `ScriptedAttackers`.
+
+    Every round keeps its own generator and draws in the same order as the one-round form: by player, the
+    group's route pick when it starts a stage, then the aggression draw when engaged and walking.
+    """
+
+    def __init__(self, sim_map: SimMap, book: RouteBook, seeds: Sequence[int]) -> None:
+        self.sim_map = sim_map
+        self.book = book
+        self.params = book.params
+        self.rngs = [np.random.default_rng(seed) for seed in seeds]
+        self._stages: dict[int, tuple[npt.NDArray[np.int64], npt.NDArray[np.int64]]] = {}
+        self.group_route: dict[tuple[int, int, int], int] = {}
+        self.chosen: dict[tuple[int, int, int], int] = {}
+        self._shape: tuple[int, int] | None = None
+
+    def route_choice(self, r: int, player: int, stage: int) -> int | None:
+        """The index (in `stage_routes` order) of the route this attacker of round `r` was sent on in that stage."""
+        return self.chosen.get((r, player, stage))
+
+    def _waypoints(self, stage: int) -> tuple[npt.NDArray[np.int64], npt.NDArray[np.int64]]:
+        if stage not in self._stages:
+            self._stages[stage] = _pad([_waypoints(route) for route in self.book.routes(self.sim_map, stage)])
+        return self._stages[stage]
+
+    def _reset(self, mask: npt.NDArray[np.bool_]) -> None:
+        self.stage[mask] = -1
+        self.route[mask] = -1
+        self.pointer[mask] = 0
+        self.first_seen[mask] = np.nan
+        self.last_seen[mask] = -np.inf
+        self.stopped[mask] = False
+        self.start_time[mask] = 0.0
+
+    def _state(self, shape: tuple[int, int]) -> None:
+        if self._shape == shape:
+            return
+        self._shape = shape
+        self.stage = np.full(shape, -1, dtype=np.int64)
+        self.route = np.full(shape, -1, dtype=np.int64)
+        self.pointer = np.zeros(shape, dtype=np.int64)
+        self.first_seen = np.full(shape, np.nan)
+        self.last_seen = np.full(shape, -np.inf)
+        self.stopped = np.zeros(shape, dtype=np.bool_)
+        self.start_time = np.zeros(shape, dtype=np.float64)
+
+    def act_batch(self, step: TeamStep) -> TeamCommands:
+        p = self.params
+        size = max(p.group_size, 1)
+        self._state(step.alive.shape)
+        live = step.alive & step.active[:, None]
+        # A player that died starts over when it respawns; a round without a living player is not called.
+        self._reset(~step.alive & live.any(axis=1)[:, None])
+        now = step.time
+        stage = np.broadcast_to(np.where(step.objective_index >= 0, step.objective_index, 0)[:, None], self.stage.shape)
+        rank = np.cumsum(live, axis=1) - 1
+        begin = live & (self.stage != stage)
+        for r, i in zip(*np.nonzero(begin), strict=True):
+            self.stage[r, i] = stage[r, i]
+            self.pointer[r, i] = 0
+            self.stopped[r, i] = False
+            self.start_time[r, i] = now + (rank[r, i] % size) * p.spacing_seconds
+        seen = step.enemies.any(axis=2)
+        self.first_seen = np.where(seen, np.where(np.isnan(self.first_seen), now, self.first_seen), np.nan)
+        self.last_seen = np.where(seen, now, self.last_seen)
+        engaged = ~np.isnan(self.first_seen) & (now - self.first_seen >= p.reaction)
+        draw = live & engaged & ~self.stopped
+        for r in np.flatnonzero((begin | draw).any(axis=1)):
+            rng = self.rngs[r]
+            for i in np.flatnonzero(live[r]):
+                if begin[r, i]:
+                    self._begin(int(r), int(i), step.players[i], int(rank[r, i]) // size)
+                if draw[r, i] and rng.random() >= p.aggression:
+                    self.stopped[r, i] = True
+        calm = self.stopped & (now - self.last_seen >= p.calm_seconds)
+        self.stopped &= ~calm
+        table = np.zeros((*self.stage.shape, 1), dtype=np.int64) - 1
+        lengths = np.zeros(self.stage.shape, dtype=np.int64)
+        for s in np.unique(self.stage[live]):
+            waypoints, counts = self._waypoints(int(s))
+            here = live & (self.stage == s) & (self.route >= 0)
+            if not here.any():
+                continue
+            if table.shape[2] < waypoints.shape[1]:
+                table = np.pad(table, ((0, 0), (0, 0), (0, waypoints.shape[1] - table.shape[2])), constant_values=-1)
+            row = waypoints[np.where(here, self.route, 0)]
+            table[here, : row.shape[-1]] = row[here]
+            lengths[here] = counts[self.route[here]]
+        walking = live & ~self.stopped & (now >= self.start_time) & (lengths > 0)
+        while True:
+            current = np.take_along_axis(table, np.minimum(self.pointer, table.shape[2] - 1)[..., None], axis=2)[..., 0]
+            advance = walking & (self.pointer < lengths - 1) & (step.nav_area == current)
+            if not advance.any():
+                break
+            self.pointer += advance
+        move = np.where(walking, current, step.nav_area)
+        stance = np.where(live & self.stopped, _CROUCH, 0)
+        aim = nearest_enemy(step)
+        return TeamCommands(move_area=move, stance=stance, aim_agent=aim, fire=engaged & live)
+
+    def _begin(self, r: int, i: int, player: int, group: int) -> None:
+        stage = int(self.stage[r, i])
+        routes = self.book.routes(self.sim_map, stage)
+        if not routes:
+            self.route[r, i] = -1
+            return
+        key = (r, stage, group)
+        if key not in self.group_route:
+            count = len(routes)
+            weights = np.full(count, self.params.spread / count)
+            weights[0] += 1 - self.params.spread
+            self.group_route[key] = int(self.rngs[r].choice(count, p=weights))
+        self.route[r, i] = self.group_route[key]
+        self.chosen[(r, player, stage)] = self.group_route[key]
+
+
+class BatchDefenders:
+    """The scripted defenders of every round of a batch, as arrays: the same commands as `ScriptedDefenders`."""
+
+    def __init__(self, sim_map: SimMap, seeds: Sequence[int], params: ScriptedParams) -> None:
+        self.sim_map = sim_map
+        self.params = params
+        self.rngs = [np.random.default_rng(seed) for seed in seeds]
+        self._holds = ScriptedDefenders(sim_map, 0, params)
+        self._shape: tuple[int, int] | None = None
+
+    def act_batch(self, step: TeamStep) -> TeamCommands:
+        shape = step.alive.shape
+        if self._shape != shape:
+            self._shape = shape
+            self.hold = np.full(shape, -1, dtype=np.int64)
+            self.next_move = np.zeros(shape, dtype=np.float64)
+        live = step.alive & step.active[:, None]
+        gone = ~step.alive & live.any(axis=1)[:, None]
+        self.hold[gone] = -1
+        self.next_move[gone] = 0.0
+        now = step.time
+        stage = np.where(step.objective_index >= 0, step.objective_index, 0)
+        seen = step.enemies.any(axis=2)
+        move = np.full(shape, -1, dtype=np.int64)
+        crouch = np.zeros(shape, dtype=np.bool_)
+        for s in np.unique(stage[step.active]):
+            holds = self._holds.holds(int(s))
+            rows = step.active & (stage == s)
+            if not holds:
+                continue
+            here = live & rows[:, None]
+            objective = self.sim_map.stages[int(s)].objective
+            counter = here & (step.counterattack & (step.objective_index >= 0))[:, None]
+            if objective is not None:
+                move[counter] = objective.nav_areas[0]
+            holding = here & ~counter
+            pick = holding & ((self.hold < 0) | (now >= self.next_move))
+            for r, i in zip(*np.nonzero(pick), strict=True):
+                rng = self.rngs[r]
+                self.hold[r, i] = holds[int(rng.integers(len(holds)))]
+                self.next_move[r, i] = now + self.params.rotate_seconds * (0.5 + float(rng.random()))
+            move[holding] = self.hold[holding]
+            crouch |= holding & seen
+        return TeamCommands(
+            move_area=move, stance=np.where(crouch, _CROUCH, 0), aim_agent=nearest_enemy(step), fire=seen & live
+        )
+
+
 class ScriptedAttackerFactory:
     """A `PolicyFactory` for the attackers; routes are found once for all the rounds it builds."""
 
@@ -308,6 +498,9 @@ class ScriptedAttackerFactory:
 
     def __call__(self, sim_map: SimMap, stage: StageState, seed: int, team: int) -> Policy:
         return ScriptedAttackers(sim_map, self.book, seed)
+
+    def batch(self, sim_map: SimMap, stage: StageState, seeds: Sequence[int], team: int) -> TeamPolicy:
+        return BatchAttackers(sim_map, self.book, seeds)
 
 
 class ScriptedDefenderFactory:
@@ -319,9 +512,14 @@ class ScriptedDefenderFactory:
     def __call__(self, sim_map: SimMap, stage: StageState, seed: int, team: int) -> Policy:
         return ScriptedDefenders(sim_map, seed, self.params)
 
+    def batch(self, sim_map: SimMap, stage: StageState, seeds: Sequence[int], team: int) -> TeamPolicy:
+        return BatchDefenders(sim_map, seeds, self.params)
+
 
 __all__ = [
     "DEFAULT_PARAMS",
+    "BatchAttackers",
+    "BatchDefenders",
     "ScriptedAttackerFactory",
     "ScriptedAttackers",
     "ScriptedDefenderFactory",

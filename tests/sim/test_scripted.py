@@ -9,8 +9,8 @@ from mapgen.sim.core import AgentSpec, Batch
 from mapgen.sim.drive import PolicyDriver
 from mapgen.sim.map import SimArea, SimEdge, SimMap, SimObjective, SimStage, SimZone, visibility_matrix
 from mapgen.sim.scripted import (
+    BatchAttackers,
     ScriptedAttackerFactory,
-    ScriptedAttackers,
     ScriptedDefenderFactory,
     ScriptedParams,
     stage_routes,
@@ -73,23 +73,17 @@ def test_the_stage_has_two_routes_that_share_no_area() -> None:
 
 def test_attackers_use_both_routes_over_many_seeded_rounds() -> None:
     _, driver, _ = play(two_route_map(), ScriptedParams(spread=1.0), rounds=30, limit=5.0)
-    used = {
-        attackers.route_choice(a, 0)
-        for (r, team), attackers in driver.policies.items()
-        if team == ATTACK and isinstance(attackers, ScriptedAttackers)
-        for a in range(6)
-    }
+    attackers = driver.team_policies[ATTACK]
+    assert isinstance(attackers, BatchAttackers)
+    used = {attackers.route_choice(r, a, 0) for r in range(30) for a in range(6)}
     assert used == {0, 1}
 
 
 def test_zero_spread_sends_every_group_on_the_shortest_route() -> None:
     _, driver, _ = play(two_route_map(), ScriptedParams(spread=0.0), rounds=20, limit=5.0)
-    used = {
-        p.route_choice(a, 0)
-        for (r, t), p in driver.policies.items()
-        if isinstance(p, ScriptedAttackers)
-        for a in range(6)
-    }
+    attackers = driver.team_policies[ATTACK]
+    assert isinstance(attackers, BatchAttackers)
+    used = {attackers.route_choice(r, a, 0) for r in range(20) for a in range(6)}
     assert used == {0}
 
 

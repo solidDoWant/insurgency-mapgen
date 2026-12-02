@@ -28,6 +28,9 @@ from mapgen.sim.policy import (
     Policy,
     PolicyFactory,
     StageState,
+    TeamCommands,
+    TeamPolicy,
+    TeamStep,
     derive_seed,
 )
 
@@ -39,12 +42,20 @@ class PolicyDriver:
     """The tick hook; create one for each batch. Put it before the checkpoint rules in the hook list."""
 
     def __init__(
-        self, sim_map: SimMap, factories: dict[int, PolicyFactory], rules: CheckpointRules | None = None
+        self,
+        sim_map: SimMap,
+        factories: dict[int, PolicyFactory],
+        rules: CheckpointRules | None = None,
+        *,
+        one_round: bool = False,
     ) -> None:
         self.sim_map = sim_map
         self.factories = factories
         self.rules = rules
+        # Policies with a batch form get one call per team over every round; `one_round` forces the per-round call.
+        self.one_round = one_round
         self.policies: dict[tuple[int, int], Policy] = {}
+        self.team_policies: dict[int, TeamPolicy] = {}
 
     def policy(self, r: int, team: int, seed: int) -> Policy:
         key = (r, team)
@@ -63,16 +74,74 @@ class PolicyDriver:
         progress = float(self.rules.progress[r]) if self.rules is not None and self.rules._ready else 0.0
         return ObjectiveState(index, objective.position, min(max(progress, 0.0), 1.0), progress > 0.0)
 
+    def batch_policy(self, team: int, batch: Batch) -> TeamPolicy | None:
+        """The team's batch-form policy, built on first use; None when its factory has only the one-round form."""
+        factory = self.factories[team]
+        if not self.one_round and team not in self.team_policies and hasattr(factory, "batch"):
+            rounds = batch.alive.shape[0]
+            seeds = [derive_seed(batch.seed + batch.first_round + r, team) for r in range(rounds)]
+            self.team_policies[team] = factory.batch(self.sim_map, StageState(0), seeds, team)
+        return self.team_policies.get(team)
+
+    def _team_step(self, batch: Batch, sight: Bools, players: tuple[int, ...]) -> TeamStep:
+        rounds = batch.alive.shape[0]
+        ready = self.rules is not None and self.rules._ready
+        stage = self.rules.stage.astype(np.int64) if self.rules is not None and ready else np.zeros(rounds, np.int64)
+        index = np.full(rounds, -1, dtype=np.int64)
+        position = np.zeros((rounds, 3), dtype=np.float64)
+        for s, entry in enumerate(self.sim_map.stages):
+            if entry.objective is not None:
+                index[stage == s] = s
+                position[stage == s] = entry.objective.position
+        progress = self.rules.progress.astype(np.float64) if self.rules is not None and ready else np.zeros(rounds)
+        counter = self.rules.phase == _COUNTER if self.rules is not None and ready else np.zeros(rounds, bool)
+        columns = list(players)
+        return TeamStep(
+            time=batch.time,
+            players=players,
+            active=~batch.round_over,
+            alive=batch.alive[:, columns],
+            positions=batch.positions,
+            nav_area=batch.area_ids[:, columns],
+            enemies=sight[:, columns],
+            objective_index=index,
+            objective_position=position,
+            captured_fraction=np.clip(progress, 0.0, 1.0),
+            contested=progress > 0.0,
+            counterattack=np.asarray(counter, dtype=np.bool_),
+        )
+
+    def _apply(self, batch: Batch, step: TeamStep, commands: TeamCommands) -> None:
+        columns = np.array(step.players, dtype=np.int64)
+        goal = batch.geometry.ids[batch.goal[:, columns]]
+        move = commands.move_area
+        change = step.alive & step.active[:, None] & (move >= 0) & (move != goal)
+        for r, p in zip(*np.nonzero(change), strict=True):
+            batch.set_route(int(r), int(columns[p]), int(move[r, p]))
+
     def __call__(self, batch: Batch, sight: Bools) -> None:
         if batch.tick % _EVERY:
             return
+        one_round = []
+        for team in sorted(self.factories):
+            policy = self.batch_policy(team, batch)
+            if policy is None:
+                one_round.append(team)
+                continue
+            players = tuple(int(a) for a in np.flatnonzero(batch.team == team))
+            step = self._team_step(batch, sight, players)
+            self._apply(batch, step, policy.act_batch(step))
+        if one_round:
+            self._one_round(batch, sight, one_round)
+
+    def _one_round(self, batch: Batch, sight: Bools, teams: list[int]) -> None:
         positions = batch.positions
         for r in range(positions.shape[0]):
             if batch.round_over[r]:
                 continue
             objective = self._objective(r)
             counter = self.rules is not None and self.rules._ready and int(self.rules.phase[r]) == _COUNTER
-            for team in sorted(self.factories):
+            for team in teams:
                 members = [a for a in range(len(batch.agents)) if batch.team[a] == team and batch.alive[r, a]]
                 if not members:
                     continue
@@ -103,7 +172,7 @@ class PolicyDriver:
                             events=events,
                         )
                     )
-                commands: list[Command] = list(self.policy(r, team, batch.seed).act(observations))
+                commands: list[Command] = list(self.policy(r, team, batch.seed + batch.first_round).act(observations))
                 for a, command in zip(members, commands, strict=True):
                     move = command.move
                     if isinstance(move, PathToArea) and move.area != int(batch.geometry.ids[batch.goal[r, a]]):

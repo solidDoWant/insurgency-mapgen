@@ -171,8 +171,8 @@ class _Geometry:
         return result
 
 
-def _round_seeds(seed: int, rounds: int) -> list[np.random.SeedSequence]:
-    return np.random.SeedSequence(seed).spawn(rounds)
+def _round_seeds(seed: int, first: int, rounds: int) -> list[np.random.SeedSequence]:
+    return np.random.SeedSequence(seed).spawn(first + rounds)[first:]
 
 
 def _sight_refiner(sim_map: SimMap, refine_sight: SightRefiner | None, mesh: CollisionMesh | None) -> SightRefiner:
@@ -186,6 +186,19 @@ def _sight_refiner(sim_map: SimMap, refine_sight: SightRefiner | None, mesh: Col
             raise SimCoreError(f"simulator map {sim_map.map_name!r} has no BSP: pass a collision mesh")
         mesh = sim_map.collision_mesh()
     return ray_sight_refiner(mesh)
+
+
+def _check_settings(seed: int, rounds: int, first_round: int, time_limit: float, agents: Sequence[AgentSpec]) -> None:
+    if seed < 0:
+        raise SimCoreError("the seed must be zero or more")
+    if rounds < 1:
+        raise SimCoreError("a batch needs at least one round")
+    if first_round < 0:
+        raise SimCoreError("the first round must be zero or more")
+    if time_limit <= 0:
+        raise SimCoreError("the time limit must be positive")
+    if not agents:
+        raise SimCoreError("a batch needs at least one agent")
 
 
 class Batch:
@@ -203,25 +216,21 @@ class Batch:
         refine_sight: SightRefiner | None = None,
         mesh: CollisionMesh | None = None,
         ends_on_arrival: bool = True,
+        first_round: int = 0,
     ) -> None:
-        if seed < 0:
-            raise SimCoreError("the seed must be zero or more")
-        if rounds < 1:
-            raise SimCoreError("a batch needs at least one round")
-        if time_limit <= 0:
-            raise SimCoreError("the time limit must be positive")
-        if not agents:
-            raise SimCoreError("a batch needs at least one agent")
+        _check_settings(seed, rounds, first_round, time_limit, agents)
         self.sim_map = sim_map
         self.agents = tuple(agents)
         self.seed = seed
+        # Row r of the batch is round `first_round + r` of the seed: a split of the rounds plays the same rounds.
+        self.first_round = first_round
         self.time_limit = time_limit
         self.hooks = tuple(hooks)
         self.refine_sight = _sight_refiner(sim_map, refine_sight, mesh)
         # With the checkpoint rules the round ends on the objectives or the time limit, not on arrival.
         self.ends_on_arrival = ends_on_arrival
         self.geometry = _Geometry(sim_map)
-        self.generators = [np.random.default_rng(s) for s in _round_seeds(seed, rounds)]
+        self.generators = [np.random.default_rng(s) for s in _round_seeds(seed, first_round, rounds)]
         self.tick = 0
 
         if any(not spec.routes for spec in self.agents):
@@ -240,6 +249,7 @@ class Batch:
         speeds = np.array([GAIT_SPEEDS[spec.gait] for spec in self.agents], dtype=np.float64)
         self.speeds = speeds
         self._graph = graph
+        self._routes: dict[tuple[int, int], Ints | None] = {}
         for r, row in enumerate(self.paths):
             for a, path in enumerate(row):
                 edges = [self.geometry.edge_index[(s, t)] for s, t in itertools.pairwise(path)]
@@ -354,19 +364,16 @@ class Batch:
         if target not in g.index:
             return False
         start = int(g.ids[self.area_index[r, a]])
-        try:
-            path = [start] if start == target else nx.shortest_path(self._graph, start, target, weight="time")
-        except nx.NetworkXNoPath:
+        index = self._route(start, target)
+        if index is None:
             return False
-        edges = [g.edge_index[(s, t)] for s, t in itertools.pairwise(path)]
-        if len(edges) > self.route_edges.shape[2]:
-            extra = len(edges) - self.route_edges.shape[2]
+        n = len(index)
+        if n > self.route_edges.shape[2]:
+            extra = n - self.route_edges.shape[2]
             self.route_edges = np.pad(self.route_edges, ((0, 0), (0, 0), (0, extra)))
             self.route_seconds = np.pad(self.route_seconds, ((0, 0), (0, 0), (0, extra)))
-        n = len(edges)
         self.route_edges[r, a, :] = 0
-        self.route_edges[r, a, :n] = edges
-        index = np.array(edges, dtype=np.int64)
+        self.route_edges[r, a, :n] = index
         self.route_seconds[r, a, :] = 0.0
         self.route_seconds[r, a, :n] = np.maximum(g.seconds[index], g.distance[index] / self.speeds[a])
         self.route_length[r, a] = n
@@ -374,6 +381,22 @@ class Batch:
         self.step_index[r, a] = 0
         self.progress[r, a] = 0.0
         return True
+
+    def _route(self, start: int, target: int) -> Ints | None:
+        """The edge indices of the quickest walk from area `start` to `target`, or None when there is none.
+
+        The graph does not change during a batch, so each (start, target) pair is searched once."""
+        key = (start, target)
+        if key not in self._routes:
+            g = self.geometry
+            try:
+                path = [start] if start == target else nx.shortest_path(self._graph, start, target, weight="time")
+            except nx.NetworkXNoPath:
+                self._routes[key] = None
+            else:
+                edges = [g.edge_index[(s, t)] for s, t in itertools.pairwise(path)]
+                self._routes[key] = np.array(edges, dtype=np.int64)
+        return self._routes[key]
 
     def _place(self) -> None:
         """Set positions and areas from each agent's edge and progress."""
@@ -449,7 +472,7 @@ class Batch:
                         else {"time": seen, "enemy": int(self.first_seen_enemy[r, a])},
                     }
                 )
-            rounds.append({"round": r, "ended_at": optional(self.ended_at[r]), "agents": agents})
+            rounds.append({"round": self.first_round + r, "ended_at": optional(self.ended_at[r]), "agents": agents})
         return {
             "schema": {"name": SCHEMA_NAME, "version": SCHEMA_VERSION},
             "map": self.sim_map.map_name,
