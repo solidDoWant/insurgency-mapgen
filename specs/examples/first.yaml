@@ -37,7 +37,7 @@ stages:
     attackers: {area: start, zone: {min: [0, 0, 0], size: [512, 512, 128]}, points: 32}
     defenders: {area: armory, zone: {min: [800, 528, 0], size: [512, 256, 128]}, points: 32}
   - id: stage_bunker
-    objective: {kind: cache, position: [1456, 256, 16]}
+    objective: {kind: cache, position: [1488, 256, 16]}
     attackers: {area: plaza, zone: {min: [800, 0, 0], size: [512, 512, 128]}, points: 32}
     defenders: {area: rear_yard, zone: {min: [1600, 0, 0], size: [512, 512, 128]}, points: 32}
   - id: stage_rear

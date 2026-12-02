@@ -31,8 +31,10 @@ CAPTURE_REACH = 36
 # Spawn points sit 64 units apart: the player hull (32 wide) plus a margin. Closer points let bots
 # that spawn on taken points overlap and stay stuck.
 SPAWN_SPACING = 64
-SPAWN_ANCHOR = 24
-SPAWN_CLEARANCE = 8
+# A point keeps one hull width from walls, ceiling, cover and the zone's edge: the nav generator
+# makes no area closer to a wall than that, and a point on no area fails the build.
+SPAWN_CLEARANCE = 16
+SPAWN_ANCHOR = 2 * 16
 # Limits from the official maps' spawn points: the lowest longest side of the box around a team's
 # points was 164 (attackers) and 424 (defenders); the lowest count of ways out of a spawn was 1,
 # the tenth percentile 3.
@@ -390,9 +392,9 @@ def _check_targets(spec: Spec, findings: list[Finding]) -> None:
 def _spawn_cells(zone: Box) -> Iterator[tuple[int, int]]:
     """Spawn grid cells in fill order: anchored at the zone's min, x first, then y."""
     y = zone.min[1] + SPAWN_ANCHOR
-    while y <= zone.max[1]:
+    while y <= zone.max[1] - SPAWN_ANCHOR:
         x = zone.min[0] + SPAWN_ANCHOR
-        while x <= zone.max[0]:
+        while x <= zone.max[0] - SPAWN_ANCHOR:
             yield x, y
             x += SPAWN_SPACING
         y += SPAWN_SPACING

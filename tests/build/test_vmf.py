@@ -388,11 +388,11 @@ def test_spawn_points_sit_on_the_grid_inside_their_zone_and_clear_of_every_surfa
             area = next(a for a in spec.areas if a.id == spawn.area)
             for point in mine:
                 x, y, z = (float(v) for v in point["origin"].split())
-                assert (x - spawn.zone.min[0] - 24) % 64 == 0
-                assert (y - spawn.zone.min[1] - 24) % 64 == 0
+                assert (x - spawn.zone.min[0] - 32) % 64 == 0
+                assert (y - spawn.zone.min[1] - 32) % 64 == 0
                 assert z == area.min[2]
-                hull_lo = (x - 24, y - 24, z + 1)
-                hull_hi = (x + 24, y + 24, z + 1 + 72 + 8)
+                hull_lo = (x - 32, y - 32, z + 1)
+                hull_hi = (x + 32, y + 32, z + 1 + 72 + 16)
                 for solid in built.vmf.brushes:
                     low, high = built.bounds(solid)
                     if built.brush_group(solid) == "map":
@@ -418,9 +418,9 @@ def test_capture_stages_have_a_linked_control_point_and_trigger_and_cache_stages
 def test_each_cache_has_a_named_explosion_just_above_it() -> None:
     built = Built(_first())
     explosions = _entities(built, "env_explosion")
-    # The spec puts the stage_bunker cache at 1456 256 16, which the writer sets down on the floor (z 0).
+    # The spec puts the stage_bunker cache at 1488 256 16, which the writer sets down on the floor (z 0).
     assert [(e["targetname"], e["origin"], e["iMagnitude"], e["spawnflags"]) for e in explosions] == [
-        ("boom_stage_bunker", "1456 256 24", "500", "2")
+        ("boom_stage_bunker", "1488 256 24", "500", "2")
     ]
     assert explosions[0]["mapgen_id"] == "stage_bunker"
 
@@ -430,21 +430,21 @@ def test_spawn_points_skip_cells_within_eight_units_of_cover_and_walls() -> None
         {
             "mapspec": 1,
             "map": {"name": "tight", "sky_height": 512, "light": {"pitch": -60, "yaw": 45, "brightness": 200}},
-            "areas": [{"id": "hall", "kind": "room", "min": [0, 0, 0], "size": [128, 48, 128]}],
-            "cover": [{"id": "crate", "area": "hall", "min": [88, 0, 0], "size": [16, 48, 32]}],
+            "areas": [{"id": "hall", "kind": "room", "min": [0, 0, 0], "size": [192, 64, 128]}],
+            "cover": [{"id": "crate", "area": "hall", "min": [120, 0, 0], "size": [16, 64, 32]}],
             "stages": [
                 {
                     "id": "only",
-                    "attackers": {"area": "hall", "zone": {"min": [0, 0, 0], "size": [128, 48, 128]}, "points": 3},
-                    "defenders": {"area": "hall", "zone": {"min": [0, 0, 0], "size": [128, 48, 128]}, "points": 3},
+                    "attackers": {"area": "hall", "zone": {"min": [0, 0, 0], "size": [192, 64, 128]}, "points": 3},
+                    "defenders": {"area": "hall", "zone": {"min": [0, 0, 0], "size": [192, 64, 128]}, "points": 3},
                 }
             ],
         }
     )
     built = Built(spec)
     origins = sorted(p["origin"] for p in _entities(built, "ins_spawnpoint") if p["TeamNum"] == "2")
-    # x=72 is within 8 units of the crate and x=120 is within 8 of the wall; only x=24 is clear.
-    assert origins == ["24 24 0"]
+    # x=96 and x=160 are within 32 units of the crate; only x=32 is clear.
+    assert origins == ["32 32 0"]
 
 
 ALLOWED_MATERIALS = {"dev/dev_measuregeneric01", "tools/toolsnodraw", "tools/toolsskybox", "tools/toolstrigger"}

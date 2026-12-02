@@ -1965,7 +1965,7 @@ entity
 	"mapgen_id" "stage"
 	"model" "models/characters/insurgent_light.mdl"
 	"objective_ring" "stage"
-	"origin" "344 24 0"
+	"origin" "352 32 0"
 	"spawnflags" "1"
 	editor
 	{
@@ -1985,7 +1985,7 @@ entity
 	"mapgen_id" "stage"
 	"model" "models/characters/insurgent_light.mdl"
 	"objective_ring" "stage"
-	"origin" "408 88 0"
+	"origin" "416 96 0"
 	"spawnflags" "1"
 	editor
 	{
@@ -2005,7 +2005,7 @@ entity
 	"mapgen_id" "stage"
 	"model" "models/characters/insurgent_light.mdl"
 	"objective_ring" "stage"
-	"origin" "472 152 0"
+	"origin" "480 160 0"
 	"spawnflags" "1"
 	editor
 	{
@@ -2025,7 +2025,7 @@ entity
 	"mapgen_id" "stage"
 	"model" "models/characters/insurgent_light.mdl"
 	"objective_ring" "stage"
-	"origin" "472 280 0"
+	"origin" "480 288 0"
 	"spawnflags" "1"
 	editor
 	{
@@ -2045,7 +2045,7 @@ entity
 	"mapgen_id" "stage"
 	"model" "models/characters/insurgent_light.mdl"
 	"objective_ring" "stage"
-	"origin" "408 408 0"
+	"origin" "480 416 0"
 	"spawnflags" "1"
 	editor
 	{
@@ -2065,7 +2065,7 @@ entity
 	"mapgen_id" "stage"
 	"model" "models/characters/insurgent_light.mdl"
 	"objective_ring" "stage"
-	"origin" "408 472 0"
+	"origin" "416 480 0"
 	"spawnflags" "1"
 	editor
 	{
@@ -2090,7 +2090,7 @@ entity
 		side
 		{
 			"id" "145"
-			"plane" "(256 208 0) (256 208 128) (256 16 128)"
+			"plane" "(248 200 0) (248 200 128) (248 8 128)"
 			"material" "tools/toolstrigger"
 			"uaxis" "[0 1 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -2101,7 +2101,7 @@ entity
 		side
 		{
 			"id" "146"
-			"plane" "(448 208 128) (448 208 0) (448 16 0)"
+			"plane" "(440 200 128) (440 200 0) (440 8 0)"
 			"material" "tools/toolstrigger"
 			"uaxis" "[0 1 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -2112,7 +2112,7 @@ entity
 		side
 		{
 			"id" "147"
-			"plane" "(448 16 128) (448 16 0) (256 16 0)"
+			"plane" "(440 8 128) (440 8 0) (248 8 0)"
 			"material" "tools/toolstrigger"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -2123,7 +2123,7 @@ entity
 		side
 		{
 			"id" "148"
-			"plane" "(448 208 0) (448 208 128) (256 208 128)"
+			"plane" "(440 200 0) (440 200 128) (248 200 128)"
 			"material" "tools/toolstrigger"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -2134,7 +2134,7 @@ entity
 		side
 		{
 			"id" "149"
-			"plane" "(448 16 0) (448 208 0) (256 208 0)"
+			"plane" "(440 8 0) (440 200 0) (248 200 0)"
 			"material" "tools/toolstrigger"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 -1 0 0] 0.25"
@@ -2145,7 +2145,7 @@ entity
 		side
 		{
 			"id" "150"
-			"plane" "(448 208 128) (448 16 128) (256 16 128)"
+			"plane" "(440 200 128) (440 8 128) (248 8 128)"
 			"material" "tools/toolstrigger"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 -1 0 0] 0.25"
@@ -2346,7 +2346,7 @@ entity
 	"classname" "ins_spawnpoint"
 	"mapgen_id" "stage"
 	"model" "models/characters/insurgent_light.mdl"
-	"origin" "584 184 0"
+	"origin" "592 192 0"
 	"spawnflags" "1"
 	editor
 	{
@@ -2365,7 +2365,7 @@ entity
 	"classname" "ins_spawnpoint"
 	"mapgen_id" "stage"
 	"model" "models/characters/insurgent_light.mdl"
-	"origin" "584 248 0"
+	"origin" "592 256 0"
 	"spawnflags" "1"
 	editor
 	{
@@ -2384,7 +2384,7 @@ entity
 	"classname" "ins_spawnpoint"
 	"mapgen_id" "stage"
 	"model" "models/characters/insurgent_light.mdl"
-	"origin" "712 248 0"
+	"origin" "720 256 0"
 	"spawnflags" "1"
 	editor
 	{
@@ -2403,7 +2403,7 @@ entity
 	"classname" "ins_spawnpoint"
 	"mapgen_id" "stage"
 	"model" "models/characters/insurgent_light.mdl"
-	"origin" "712 312 0"
+	"origin" "720 320 0"
 	"spawnflags" "1"
 	editor
 	{

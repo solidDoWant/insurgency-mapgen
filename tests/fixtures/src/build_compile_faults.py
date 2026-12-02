@@ -43,7 +43,7 @@ SPEC = {
         {
             "id": "stage",
             "objective": {"kind": "capture", "zone": {"min": [48, 160, 0], "size": [192, 192, 128]}},
-            "attackers": {"area": YARD, "zone": {"min": [256, 16, 0], "size": [192, 192, 128]}, "points": 4},
+            "attackers": {"area": YARD, "zone": {"min": [248, 8, 0], "size": [192, 192, 128]}, "points": 4},
             "defenders": {"area": "hall", "zone": {"min": [560, 160, 0], "size": [192, 192, 128]}, "points": 4},
         }
     ],

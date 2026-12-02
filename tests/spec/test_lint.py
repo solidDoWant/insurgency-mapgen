@@ -267,10 +267,10 @@ def test_attacker_point_minimum(points: int, bad: bool) -> None:
     assert ("too-few-spawn-points" in codes(data)) is bad
 
 
-@pytest.mark.parametrize(("width", "bad"), [(480, False), (464, True)])
+@pytest.mark.parametrize(("width", "bad"), [(512, False), (496, True)])
 def test_spawn_zone_must_have_room_at_spacing(width: int, bad: bool) -> None:
     data = base()
-    # 32 defenders need 8 x 4 cells; cells start 24 in from the zone and are 64 apart
+    # 32 defenders need 8 x 4 cells; cells start 32 in from the zone, end 32 before its far edge and are 64 apart
     find(data["stages"], "stage_plaza")["defenders"]["zone"] = {"min": [800, 528, 0], "size": [width, 256, 128]}
     assert ("spawn-zone-too-small" in codes(data)) is bad
 
