@@ -30,6 +30,7 @@ from mapgen.model.mapscript import MapScript, read_map_script
 from mapgen.model.nav import NavMesh, load_nav
 from mapgen.model.navgraph import build_nav_graph, unreachable_targets
 from mapgen.model.objectives import TEAMS, AreaLocator, ObjectiveGraph, build_objective_graph
+from mapgen.spec.ring import RING_KEY
 
 SCHEMA_VERSION = 1
 # A limit this full leaves too little room for the game's own entities.
@@ -260,11 +261,12 @@ def check_spawns(
 ) -> list[Finding]:
     """Spawn points lie in a zone of their team and keep their clearance."""
     ids_at = {e.origin: e.mapgen_id for e in raw if e.classname == "ins_spawnpoint"}
+    ring_at = {e.origin for e in raw if e.classname == "ins_spawnpoint" and RING_KEY in e.keys}
     found: list[Finding] = []
     points: list[tuple[Vec3, str | None]] = []
     for ent in entities.of_class("ins_spawnpoint"):
         spec = ids_at.get(ent.origin) or elements_at(ent.origin, elements)
-        if ent.orphaned:
+        if ent.orphaned and ent.origin not in ring_at:
             found.append(
                 Finding(
                     "spawn_outside_zone",
