@@ -19,7 +19,7 @@ from typing import Any
 from mapgen.analyze.output import dumps
 from mapgen.build.vmf import BuiltMap
 from mapgen.generate.brief import Brief, new_brief
-from mapgen.generate.llm import LLM, MODEL
+from mapgen.generate.llm import LLM, MODEL, USAGE_KEYS, sum_usage
 from mapgen.generate.loop import BuildOutcome, BuildRunner, GenerateError, SimMode, generate
 from mapgen.generate.prompt import prompt_versions
 from mapgen.sim.screen import SIM_VERSION, SimScreen
@@ -91,16 +91,15 @@ def streak_length(maps: Sequence[Mapping[str, Any]]) -> int:
 
 
 def _totals(maps: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-    def total(key: str) -> int | None:
+    def total(key: str) -> int | float | None:
         counts = [m["tokens"][key] for m in maps if m["tokens"].get(key) is not None]
-        return sum(counts) if counts else None
+        return sum_usage(key, counts) if counts else None
 
     return {
         "maps": len(maps),
         "revisions": sum(int(m["revisions"]) for m in maps),
         "wall_seconds": round(sum(float(m["wall_seconds"]) for m in maps), 3),
-        "input_tokens": total("input_tokens"),
-        "output_tokens": total("output_tokens"),
+        **{key: total(key) for key in USAGE_KEYS},
     }
 
 

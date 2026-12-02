@@ -25,18 +25,39 @@ CLAUDE_EXECUTABLE = "claude"
 TIMEOUT_SECONDS = 1800.0
 
 
+USAGE_KEYS = (
+    "input_tokens",
+    "output_tokens",
+    "cache_creation_input_tokens",
+    "cache_read_input_tokens",
+    "total_cost_usd",
+)
+
+
+def sum_usage(key: str, values: Sequence[int | float]) -> int | float:
+    """The sum of one usage value; costs are rounded so the total does not depend on float noise."""
+    total = sum(values)
+    return round(total, 6) if key == "total_cost_usd" else total
+
+
 class LLMError(RuntimeError):
     """The LLM call failed: the CLI errored or gave no usable answer, or a recording does not match."""
 
 
 @dataclass(frozen=True)
 class LLMResponse:
-    """One answer. Token counts are None when Claude reports none."""
+    """One answer. Token counts and the cost are None when Claude reports none.
+
+    `input_tokens` leaves out the cached input; the two cache counts hold it.
+    """
 
     text: str
     model: str
     input_tokens: int | None
     output_tokens: int | None
+    cache_creation_input_tokens: int | None = None
+    cache_read_input_tokens: int | None = None
+    total_cost_usd: float | None = None
 
     def to_json(self) -> dict[str, object]:
         return {
@@ -44,6 +65,9 @@ class LLMResponse:
             "model": self.model,
             "input_tokens": self.input_tokens,
             "output_tokens": self.output_tokens,
+            "cache_creation_input_tokens": self.cache_creation_input_tokens,
+            "cache_read_input_tokens": self.cache_read_input_tokens,
+            "total_cost_usd": self.total_cost_usd,
         }
 
 
@@ -63,6 +87,12 @@ def _token_count(usage: object, key: str) -> int | None:
     value = usage.get(key)
     if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
         return value
+    return None
+
+
+def _cost(value: object) -> float | None:
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0:
+        return float(value)
     return None
 
 
@@ -127,6 +157,9 @@ class ClaudeCodeLLM:
             model=models[0] if len(models) == 1 else self.model,
             input_tokens=_token_count(usage, "input_tokens"),
             output_tokens=_token_count(usage, "output_tokens"),
+            cache_creation_input_tokens=_token_count(usage, "cache_creation_input_tokens"),
+            cache_read_input_tokens=_token_count(usage, "cache_read_input_tokens"),
+            total_cost_usd=_cost(answer.get("total_cost_usd")),
         )
 
     def _run(
@@ -168,6 +201,15 @@ def _optional_count(value: object, where: str) -> int | None:
     raise LLMError(f"{where}: not a token count: {value!r}")
 
 
+def _optional_cost(value: object, where: str) -> float | None:
+    if value is None:
+        return None
+    cost = _cost(value)
+    if cost is None:
+        raise LLMError(f"{where}: not a cost: {value!r}")
+    return cost
+
+
 def recorded_call_from_json(item: object, where: str) -> RecordedCall:
     """A RecordedCall from its JSON form; LLMError when it is malformed."""
     if not isinstance(item, Mapping):
@@ -186,6 +228,9 @@ def recorded_call_from_json(item: object, where: str) -> RecordedCall:
             model,
             _optional_count(response.get("input_tokens"), f"{where}.input_tokens"),
             _optional_count(response.get("output_tokens"), f"{where}.output_tokens"),
+            _optional_count(response.get("cache_creation_input_tokens"), f"{where}.cache_creation_input_tokens"),
+            _optional_count(response.get("cache_read_input_tokens"), f"{where}.cache_read_input_tokens"),
+            _optional_cost(response.get("total_cost_usd"), f"{where}.total_cost_usd"),
         ),
     )
 

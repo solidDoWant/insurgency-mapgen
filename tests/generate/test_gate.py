@@ -21,7 +21,7 @@ class Script:
         answer = self.answers.pop(0)
         if isinstance(answer, Exception):
             raise answer
-        return LLMResponse(answer, "claude-sonnet-5-5", 5, 7)
+        return LLMResponse(answer, "claude-sonnet-5-5", 5, 7, 11, 13, 0.25)
 
 
 class Router:
@@ -29,7 +29,7 @@ class Router:
 
     def complete(self, prompt: str) -> LLMResponse:
         text = DIRECTOR if "You are the Director" in prompt else BUILDER
-        return LLMResponse(text, "claude-sonnet-5-5", 5, 7)
+        return LLMResponse(text, "claude-sonnet-5-5", 5, 7, 11, 13, 0.25)
 
 
 def passing(count: int) -> list[str]:
@@ -64,6 +64,11 @@ def test_consecutive_seeds_pass_and_reach_the_target(tmp_path: Path) -> None:
     assert document["totals"]["maps"] == 3
     assert document["totals"]["revisions"] == 3
     assert document["totals"]["input_tokens"] == 3 * 2 * 5
+    assert document["maps"][0]["tokens"]["cache_creation_input_tokens"] == 2 * 11
+    assert document["maps"][0]["tokens"]["total_cost_usd"] == 0.5
+    assert document["totals"]["cache_creation_input_tokens"] == 3 * 2 * 11
+    assert document["totals"]["cache_read_input_tokens"] == 3 * 2 * 13
+    assert document["totals"]["total_cost_usd"] == 1.5
 
 
 def test_a_failure_resets_the_streak_and_a_later_pass_counts_again(tmp_path: Path) -> None:
