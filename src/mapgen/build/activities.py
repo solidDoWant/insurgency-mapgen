@@ -32,9 +32,9 @@ from rcon.source import rcon
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
+from mapgen.build import leader_spots, telemetry
 from mapgen.build import objective as obj
 from mapgen.build import playtest as pt
-from mapgen.build import telemetry
 from mapgen.build.compile_log import read_compile_log, spec_ids_of_faults
 from mapgen.build.models import (
     ARTIFACTS_ROOT,
@@ -356,6 +356,8 @@ class BuildActivities:
         except NavFormatError as exc:
             result.errors.append(f"the generated nav does not read: {exc}")
         result.files.append(pt.collect(nav, folder, f"{request.map_name}.nav", request.map_name))
+        if request.director:
+            leader_spots.write_leader_spots(root, nav, bsp, script, request.map_name)
         await self.play_rounds(request, folder, result)
         if result.status != "ok":
             raise map_result(result)
@@ -385,6 +387,15 @@ class BuildActivities:
             )
         except OSError as exc:
             raise infrastructure(f"could not install SourceMod into the server clone: {exc}") from exc
+        if request.director:
+            maps = pt.maps_dir(root)
+            leader_spots.write_leader_spots(
+                root,
+                maps / f"{request.map_name}.nav",
+                maps / f"{request.map_name}.bsp",
+                maps / f"{request.map_name}.txt",
+                request.map_name,
+            )
         await self.play_rounds(request, folder, result)
         if result.status != "ok":
             raise map_result(result)

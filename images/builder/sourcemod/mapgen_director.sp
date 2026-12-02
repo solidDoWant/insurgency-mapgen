@@ -30,6 +30,11 @@
 // stage's cache, with line of sight to it, for mapgen_director_cache_seconds game seconds destroys
 // it with the blast of mapgen_cache.inc (the one mapgen_damage_cache uses), as the attacker.
 //
+// Leader on the nav: when the build worker wrote a nav area for the stage (see LoadSpots), the puppet
+// stands at its centre, the area nearest the objective that the Security spawn can walk to. That
+// replaces the cache and capture placement below, which cannot tell if the escort slots around the
+// puppet are reachable. A stage without an area keeps the placement below.
+//
 // Leader at a cache: the puppet stands beside the cache, not in it, so the formation slots around
 // it are reachable. The plugin searches rings around the cache for the nearest point where a
 // player hull stands on the world floor, clear of the cache, with sight of it. SourceMod has no
@@ -179,6 +184,58 @@ int g_actionAddress[ACTION_SLOTS];
 char g_actionName[ACTION_SLOTS][32];
 int g_actionNext = 0;
 
+// The leader's nav area per stage, from the file the build worker writes (one line per stage:
+// stage area x y z length). SourceMod cannot read the nav mesh, so the build side picks, from the
+// map's nav file, the area nearest the objective that the Security spawn can walk to.
+#define MAX_SPOTS 64
+int g_spotCount = 0;
+int g_spotStage[MAX_SPOTS];
+int g_spotArea[MAX_SPOTS];
+float g_spotPosition[MAX_SPOTS][3];
+float g_spotLength[MAX_SPOTS];
+
+void LoadSpots()
+{
+    g_spotCount = 0;
+    char path[PLATFORM_MAX_PATH];
+    BuildPath(Path_SM, path, sizeof(path), "data/mapgen_leader_spots.txt");
+    File file = OpenFile(path, "r");
+    if (file == null)
+    {
+        return;
+    }
+    char line[160];
+    char parts[6][32];
+    while (g_spotCount < MAX_SPOTS && file.ReadLine(line, sizeof(line)))
+    {
+        if (ExplodeString(line, " ", parts, 6, 32) != 6)
+        {
+            continue;
+        }
+        g_spotStage[g_spotCount] = StringToInt(parts[0]);
+        g_spotArea[g_spotCount] = StringToInt(parts[1]);
+        g_spotPosition[g_spotCount][0] = StringToFloat(parts[2]);
+        g_spotPosition[g_spotCount][1] = StringToFloat(parts[3]);
+        g_spotPosition[g_spotCount][2] = StringToFloat(parts[4]);
+        g_spotLength[g_spotCount] = StringToFloat(parts[5]);
+        g_spotCount++;
+    }
+    delete file;
+}
+
+// The index of this stage's spot, or -1.
+int SpotOfStage(int stage)
+{
+    for (int i = 0; i < g_spotCount; i++)
+    {
+        if (g_spotStage[i] == stage)
+        {
+            return i;
+        }
+    }
+    return -1;
+}
+
 float RoundTime()
 {
     return GetGameTime() - g_roundStart;
@@ -252,6 +309,7 @@ public void OnPluginStart()
 
 public void OnMapStart()
 {
+    LoadSpots();
     CreateTimer(ESCORT_POLL, Timer_Escort, _, TIMER_REPEAT | TIMER_FLAG_NO_MAPCHANGE);
     CreateTimer(WAVE_POLL, Timer_Wave, _, TIMER_REPEAT | TIMER_FLAG_NO_MAPCHANGE);
     CreateTimer(CHARGE_POLL, Timer_Charge, _, TIMER_REPEAT | TIMER_FLAG_NO_MAPCHANGE);
@@ -645,14 +703,27 @@ public Action Timer_PlaceLeader(Handle timer)
         return Plugin_Stop;
     }
     char source[16];
-    ObjectiveTarget(target, source, sizeof(source));
-    FloorUnder(target);
-    if (StrEqual(source, "cache"))
+    int spot = SpotOfStage(g_stage);
+    if (spot != -1)
     {
-        int cache = NearEntity("obj_weapon_cache", target, CACHE_XY, CACHE_Z);
-        if (cache != -1 && CacheSide(cache, target))
+        // The centre of a nav area that the Security spawn reaches: the puppet's escort slots are on the
+        // mesh the bots walk. The game drops the puppet onto the floor, which it ignores for collision.
+        target[0] = g_spotPosition[spot][0];
+        target[1] = g_spotPosition[spot][1];
+        target[2] = g_spotPosition[spot][2];
+        strcopy(source, sizeof(source), "nav_area");
+    }
+    else
+    {
+        ObjectiveTarget(target, source, sizeof(source));
+        FloorUnder(target);
+        if (StrEqual(source, "cache"))
         {
-            strcopy(source, sizeof(source), "cache_side");
+            int cache = NearEntity("obj_weapon_cache", target, CACHE_XY, CACHE_Z);
+            if (cache != -1 && CacheSide(cache, target))
+            {
+                strcopy(source, sizeof(source), "cache_side");
+            }
         }
     }
     TeleportEntity(leader, target, NULL_VECTOR, NULL_VECTOR);
@@ -662,6 +733,11 @@ public Action Timer_PlaceLeader(Handle timer)
     LogToGame("mapgen_director leader uid=%d x=%.1f y=%.1f z=%.1f stage=%d point=%d source=%s alive=%d team=%d fake=%d bot=%d flags=%d t=%.2f",
         GetClientUserId(leader), target[0], target[1], target[2], g_stage, point, source, IsPlayerAlive(leader),
         GetClientTeam(leader), IsFakeClient(leader), (flags & FAKECLIENT_FLAG) != 0, flags, RoundTime());
+    if (spot != -1)
+    {
+        LogToGame("mapgen_director leader_area stage=%d area=%d length=%.1f t=%.2f",
+            g_stage, g_spotArea[spot], g_spotLength[spot], RoundTime());
+    }
     int stageCache = ActiveCache();
     if (stageCache != -1)
     {

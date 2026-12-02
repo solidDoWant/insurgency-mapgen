@@ -144,6 +144,15 @@ class StageWaves:
 
 
 @dataclass
+class LeaderArea:
+    """The nav area the director put the puppet leader on in one stage, and its walk from the Security spawn."""
+
+    stage: int
+    area: int
+    length: float
+
+
+@dataclass
 class BotSegment:
     """A run of consecutive timeline samples of one bot with the same action and escort-target state.
 
@@ -212,6 +221,9 @@ class RoundResult:
     caches: list[CacheFall] = field(default_factory=list)
     # The director's per-bot timeline, sorted by bot; empty without the director.
     bot_timeline: list[BotTimeline] = field(default_factory=list)
+    # The nav area of the director's puppet leader per stage, sorted by stage; empty without the director
+    # or when the build side found no area for the stage.
+    leader_areas: list[LeaderArea] = field(default_factory=list)
 
 
 def stuck_rate(round_: RoundResult) -> float | None:
