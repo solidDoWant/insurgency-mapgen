@@ -43,7 +43,7 @@ def two_route_map() -> SimMap:
 
 
 def play(
-    sim: SimMap, params: ScriptedParams, rounds: int, seed: int = 7, limit: float = 120.0, defend_at: int = 8
+    sim: SimMap, params: ScriptedParams, rounds: int, *, seed: int = 7, limit: float = 120.0, defend_at: int = 8
 ) -> tuple[Batch, PolicyDriver, CheckpointRules]:
     agents = [AgentSpec(ATTACK, ((1,),)) for _ in range(6)] + [AgentSpec(DEFEND, ((defend_at,),)) for _ in range(2)]
     rules = CheckpointRules(sim)
