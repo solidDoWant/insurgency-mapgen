@@ -57,6 +57,7 @@ docs/dev/
   sim-policy.md            The policy interface that the simulator and the puppet players share.
   puppet-protocol.md       The HTTP protocol between the puppet plugin and the brain.
   sim-core.md              The simulator core: rounds, movement, sight and the result JSON.
+  sim-rules.md             The engagement model, the checkpoint rules and the game settings they read.
   build-worker.md          The build worker: its activities, retries and how it starts.
 
 docs/acceptance/

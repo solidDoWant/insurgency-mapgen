@@ -1,0 +1,111 @@
+"""The game settings the simulated checkpoint rules read, and the engagement model's parameters.
+
+Every game value is a console variable (cvar) of the Insurgency server, read from
+a round server by the operator; the field comment names the cvar. Movement
+speeds are not here: the game hard-codes them, and `mapgen.model.navgraph` keeps
+the estimates. A *profile* is a named set of settings: `round-server` (the
+default) matches our round servers, `owner-server` the owner's servers.
+
+Two fields are not game values and have no source in the game files: the
+cache's destroy time and the chance of a counterattack when `counterattack_always`
+is off. They are model choices, kept here so calibration or the owner can change
+them in one place.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+from typing import Final
+
+
+class SettingsError(ValueError):
+    """The profile name is not known."""
+
+
+@dataclass(frozen=True)
+class GameSettings:
+    # mp_cp_capture_time: seconds for one attacker to capture a zone.
+    capture_time: float = 30.0
+    # mp_cp_speedup_rate: capture speed-up for each attacker after the first.
+    speedup_rate: float = 0.25
+    # mp_cp_speedup_max: the number of attackers after which more add nothing.
+    speedup_max: int = 5
+    # mp_checkpoint_counterattack_capture_speedup: how much faster the defending bots capture in a counterattack.
+    counterattack_capture_speedup: float = 2.0
+    # mp_checkpoint_counterattack_disable (1 turns counterattacks off).
+    counterattack_disable: bool = True
+    # mp_checkpoint_counterattack_always.
+    counterattack_always: bool = False
+    # Model choice: chance of a counterattack after a capture when `counterattack_always` is off.
+    counterattack_chance: float = 1.0
+    # mp_checkpoint_counterattack_delay, _delay_finale: seconds from a capture to the counterattack.
+    counterattack_delay: float = 12.0
+    counterattack_delay_finale: float = 20.0
+    # mp_checkpoint_counterattack_duration, _duration_finale: seconds a counterattack lasts.
+    counterattack_duration: float = 65.0
+    counterattack_duration_finale: float = 120.0
+    # mp_wave_count_attackers, mp_wave_count_defenders, mp_wave_count_defenders_per_obj: reinforcement waves.
+    wave_count_attackers: int = 10
+    wave_count_defenders: int = 20
+    wave_count_defenders_per_obj: int = 5
+    # mp_wave_dpr_attackers, mp_wave_dpr_defenders and their _finale values: the dead ratio that calls a wave.
+    wave_dpr_attackers: float = 0.2
+    wave_dpr_defenders: float = 0.2
+    wave_dpr_attackers_finale: float = 0.1
+    wave_dpr_defenders_finale: float = 0.1
+    # mp_wave_capture_increment: waves the attackers get for each capture.
+    wave_capture_increment: int = 0
+    # mp_roundtime: round time in seconds (the game default is 210; our servers use 900).
+    round_time: float = 900.0
+    # Model choice: seconds an attacker must stay at a cache to destroy it.
+    cache_destroy_time: float = 5.0
+    # bm2_respawn placement of the defenders' waves (the owner's servers). Off: they appear in the stage's spawn zone.
+    bm2_respawn: bool = False
+    # sm_botspawn_objmax, sm_botspawn_next (kept for the plugin's retry step), sm_botspawn_capped.
+    bm2_objmax: float = 400.0
+    bm2_retry_step: float = 50.0
+    bm2_retry_extra: float = 350.0
+    bm2_capped: float = 500.0
+
+
+ROUND_SERVER: Final = GameSettings()
+OWNER_SERVER: Final = replace(GameSettings(), counterattack_disable=False, bm2_respawn=True)
+PROFILES: Final[dict[str, GameSettings]] = {"round-server": ROUND_SERVER, "owner-server": OWNER_SERVER}
+
+
+def profile(name: str) -> GameSettings:
+    try:
+        return PROFILES[name]
+    except KeyError:
+        raise SettingsError(f"unknown settings profile {name!r}; known: {sorted(PROFILES)}") from None
+
+
+@dataclass(frozen=True)
+class EngagementParams:
+    """Every parameter of the engagement model, in one place for calibration to fit.
+
+    The chance that a shooter kills a target in a tick is `1 - exp(-rate * TICK)`
+    with `rate = base_rate[weapon] * distance_factor * exposure * target stance
+    factor * shooter stance factor`, and the shooter must have seen the target
+    for `reaction_time` seconds first. `distance_factor` is
+    `1 / (1 + (distance / half_distance[weapon]) ** 2)`.
+    """
+
+    # Kills per second at point-blank range with the whole target visible.
+    base_rate: tuple[tuple[str, float], ...] = (("rifle", 0.9), ("smg", 0.8), ("shotgun", 1.2), ("sniper", 0.6))
+    # Distance (units) at which the weapon is half as deadly.
+    half_distance: tuple[tuple[str, float], ...] = (
+        ("rifle", 1200.0),
+        ("smg", 700.0),
+        ("shotgun", 350.0),
+        ("sniper", 3000.0),
+    )
+    # Seconds a target must have been in view before the shooter can hit it.
+    reaction_time: float = 0.3
+    # Multiplier on the chance to hit a target, and on the shooter's own rate, by stance.
+    target_stance: tuple[tuple[str, float], ...] = (("stand", 1.0), ("crouch", 0.7))
+    shooter_stance: tuple[tuple[str, float], ...] = (("stand", 1.0), ("crouch", 1.15))
+
+    def lookup(self, table: str, key: str) -> float:
+        value: float = dict(getattr(self, table))[key]
+        return value
