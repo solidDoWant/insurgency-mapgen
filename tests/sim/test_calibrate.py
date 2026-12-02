@@ -64,9 +64,14 @@ def quick(maps: list[MapInput]) -> Any:
     return calibrate(maps, rounds=3, fit_rounds=2, max_iterations=1, population=2, held_out=2)
 
 
-def test_calibrating_twice_with_the_same_seed_writes_identical_bytes(tmp_path: Path) -> None:
-    maps = build(tmp_path)
-    assert dumps(quick(maps)) == dumps(quick(maps))
+@pytest.fixture(scope="module")
+def report(tmp_path_factory: pytest.TempPathFactory) -> Any:
+    """One calibration shared by the tests that only read the report."""
+    return quick(build(tmp_path_factory.mktemp("calibrate")))
+
+
+def test_calibrating_twice_with_the_same_seed_writes_identical_bytes(tmp_path: Path, report: Any) -> None:
+    assert dumps(quick(build(tmp_path))) == dumps(report)
 
 
 def test_a_distribution_has_zero_distance_to_itself(tmp_path: Path) -> None:
@@ -84,8 +89,7 @@ def test_a_different_distribution_has_a_positive_distance(tmp_path: Path) -> Non
     assert emd(a, b)["objective_times"] is None
 
 
-def test_the_report_names_the_split_the_fit_and_every_map(tmp_path: Path) -> None:
-    report = quick(build(tmp_path))
+def test_the_report_names_the_split_the_fit_and_every_map(report: Any) -> None:
     assert report["schema"] == {"name": "sim-calibration", "version": 1}
     assert report["split"]["fit"] == split(NAMES, 1, 2)[0]
     assert report["split"]["held_out"] == split(NAMES, 1, 2)[1]
@@ -161,8 +165,7 @@ def test_coarse_and_fine_cells_rank_two_different_occupancy_maps_in_the_same_ord
         assert close < distant
 
 
-def test_the_report_header_records_the_fit_and_report_cell_sizes(tmp_path: Path) -> None:
-    report = quick(build(tmp_path))
+def test_the_report_header_records_the_fit_and_report_cell_sizes(report: Any) -> None:
     assert report["fit"]["cell"] == 256.0
     assert report["report_cell"] == 64.0
     assert report["fit"]["max_iterations"] == 1
