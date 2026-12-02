@@ -308,6 +308,60 @@ def test_the_timed_round_loads_the_map_again_when_the_check_ended_the_game(tmp_p
     assert result.status == "ok"
 
 
+def test_the_timed_round_loads_the_map_again_when_the_game_is_still_in_its_post_round_state(tmp_path: Path) -> None:
+    spec = _first()
+    built = build_map(spec)
+    plan = obj.stage_plan(built.script, built.vmf, built.name)
+    assert plan[0].target is not None
+    assert plan[2].target is not None
+    plaza = obj.capture_commands(plan[0])[0]
+    bunker = obj.cache_commands("stage_bunker")[0]
+    rear = obj.capture_commands(plan[2])[0]
+    running = "Gamerules: entering state 'GR_STATE_RND_RUNNING'"
+    round_win = 'L 01/02/2030 - 10:00:00: Team "#Team_Security" triggered "Round_Win"'
+    acts, folder = act.server_setup(
+        tmp_path,
+        {
+            "round": [
+                *act.bot_lines(1, 1),
+                connected("BOT I", 40),
+                joined("BOT I", 40, "Insurgent"),
+                connected("BOT S", 41),
+                joined("BOT S", 41, "Security"),
+                running,
+                started(0),
+            ],
+            "responses": {
+                plaza: [CAPTURED, *moved("spawnzone_1", "spawnzone_2"), started(1)],
+                bunker: [DESTROYED_1, *moved("spawnzone_2", "spawnzone_3"), started(2)],
+                # The last stage ends the game; a finished game ignores mp_restartround.
+                # The game-over state only comes a minute later; the post-round state is all the worker sees.
+                rear: [CAPTURED, round_win, "Gamerules: entering state 'GR_STATE_POSTROUND'"],
+                f"changelevel {act.MAP}": [
+                    connected("BOT I2", 50),
+                    joined("BOT I2", 50, "Insurgent"),
+                    connected("BOT S2", 51),
+                    joined("BOT S2", 51, "Security"),
+                    running,
+                    *[act.TICK_LINE] * act.TICKS_PAST_NO_BOTS_LIMIT,
+                ],
+            },
+        },
+    )
+    (folder / f"{act.MAP}.txt").write_text(built.script, encoding="utf-8")
+    (folder / f"{act.MAP}.vmf").write_text(built.vmf, encoding="utf-8")
+    req = act.request()
+    req.objective_check = True
+    result = act.play(acts, folder, req)
+    sent = (tmp_path / "server" / "stdin.txt").read_text().splitlines()
+    after_check = sent[sent.index(rear) :]
+    assert f"changelevel {act.MAP}" in after_check
+    assert "mp_restartround 1" in after_check[after_check.index(f"changelevel {act.MAP}") :]
+    assert after_check.index("nb_blind 0") < after_check.index(f"changelevel {act.MAP}")
+    assert len(result.rounds) == 1
+    assert result.status == "ok"
+
+
 def test_bots_of_the_check_do_not_count_as_joined_after_the_map_is_loaded_again(tmp_path: Path) -> None:
     built = build_map(_first())
     plan = obj.stage_plan(built.script, built.vmf, built.name)

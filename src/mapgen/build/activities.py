@@ -222,7 +222,7 @@ class _RoundConsole:
         self.recording = False
         self.recorded: list[str] = []
         self.running = False
-        # Set when the server enters its game-over state, cleared when a round runs again.
+        # Set when the server enters its post-round or game-over state, cleared when a round runs again.
         self.game_over = False
         # The ``stats`` replies (header and row) read so far; they carry no time stamp and are not log lines.
         self.stats_lines: list[str] = []
@@ -249,7 +249,7 @@ class _RoundConsole:
         if pt.RUNNING_LINE in line:
             self.running = True
             self.game_over = False
-        if obj.GAME_OVER_LINE in line:
+        if any(ended in line for ended in obj.GAME_ENDED_LINES):
             self.game_over = True
         if line.startswith("L "):
             self.log.write(line + "\n")
