@@ -9,6 +9,7 @@
 
 #include <sourcemod>
 #include <sdktools>
+#include <sdkhooks>
 
 #define SAMPLE_SECONDS 5.0
 // The puppet leader that mapgen_director adds is not a measured bot; it has no pos lines.
@@ -50,6 +51,77 @@ public void OnPluginStart()
     HookEvent("controlpoint_captured", Event_Captured, EventHookMode_Post);
     HookEvent("object_destroyed", Event_Destroyed, EventHookMode_Post);
     RegServerCmd("mapgen_teleport", Command_Teleport, "mapgen_teleport <client index> <x> <y> <z>");
+    RegServerCmd("mapgen_damage_cache", Command_DamageCache, "mapgen_damage_cache <stage id>");
+}
+
+// The control point's targetname is the stage id; the cache's ControlPoint key names it.
+int FindByName(const char[] classname, const char[] name)
+{
+    char found[64];
+    int entity = -1;
+    while ((entity = FindEntityByClassname(entity, classname)) != -1)
+    {
+        GetEntPropString(entity, Prop_Data, "m_iName", found, sizeof(found));
+        if (StrEqual(found, name))
+        {
+            return entity;
+        }
+    }
+    return -1;
+}
+
+int FirstLiveSecurity()
+{
+    for (int client = 1; client <= MaxClients; client++)
+    {
+        if (IsClientInGame(client) && IsPlayerAlive(client) && GetClientTeam(client) == 2)
+        {
+            return client;
+        }
+    }
+    return 0;
+}
+
+// Damages the stage's obj_weapon_cache with blast damage, the one type its OnTakeDamage always accepts.
+// env_explosion and inputs do not destroy it. The attacker is a live Security player (the cache refuses
+// a player whose team is locked out of its control point), or the world when none is alive.
+public Action Command_DamageCache(int args)
+{
+    char stage[64];
+    char name[80];
+    if (args != 1)
+    {
+        LogToGame("mapgen_telemetry damage_cache_failed stage= reason=bad_arguments");
+        return Plugin_Handled;
+    }
+    GetCmdArg(1, stage, sizeof(stage));
+    Format(name, sizeof(name), "cache_%s", stage);
+    int cache = FindByName("obj_weapon_cache", name);
+    if (cache == -1)
+    {
+        LogToGame("mapgen_telemetry damage_cache_failed stage=%s reason=no_cache", stage);
+        return Plugin_Handled;
+    }
+    int point = FindByName("ins_controlpoint", stage);
+    if (point == -1)
+    {
+        point = FindByName("point_controlpoint", stage);
+    }
+    int attacker = FirstLiveSecurity();
+    int health = GetEntProp(cache, Prop_Data, "m_iHealth");
+    LogToGame("mapgen_telemetry damage_cache stage=%s phase=before health=%d takedamage=%d point=%s attacker=%d",
+        stage, health, GetEntProp(cache, Prop_Data, "m_takedamage"), point == -1 ? "none" : "found", attacker);
+    SDKHooks_TakeDamage(cache, attacker, attacker, float(health + 1), DMG_BLAST);
+    // The cache may be gone after the damage.
+    if (IsValidEntity(cache))
+    {
+        LogToGame("mapgen_telemetry damage_cache stage=%s phase=after health=%d", stage, GetEntProp(cache, Prop_Data, "m_iHealth"));
+    }
+    else
+    {
+        LogToGame("mapgen_telemetry damage_cache stage=%s phase=after removed=1", stage);
+    }
+    return Plugin_Handled;
 }
 
 // A dedicated server's console has no command client, so setpos_player does nothing there.

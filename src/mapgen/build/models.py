@@ -143,11 +143,11 @@ class ObjectiveStage:
     stage: str
     objective_done: bool
     spawns_moved: bool | None = None
-    # Cache stage that was destroyed: the explosion attempt (from 1) and the game seconds after
-    # ``stage_start`` at which it was sent.
+    # Cache stage: the last damage attempt (from 1; the one that destroyed the cache, when it did) and the
+    # game seconds after ``stage_start`` at which it was sent.
     attempt: int | None = None
     delay_seconds: float | None = None
-    # Cache stage that was not destroyed: the ``developer 2`` console lines naming the explosion or the cache.
+    # Cache stage: the console lines of each attempt that name the cache, each prefixed ``attempt N: ``.
     developer_lines: list[str] = field(default_factory=list)
 
 

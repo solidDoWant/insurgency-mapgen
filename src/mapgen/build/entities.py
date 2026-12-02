@@ -30,6 +30,8 @@ VIEW_ANGLES = "60 45 0"
 # The explosion that destroys a cache: this far above the cache's origin, with this magnitude.
 EXPLOSION_LIFT = 24
 EXPLOSION_MAGNITUDE = 500
+# Without the Repeatable flag an env_explosion removes itself after its first Explode.
+EXPLOSION_REPEATABLE = 2
 
 BrushMaker = Callable[[tuple[int, int, int], tuple[int, int, int]], Solid]
 
@@ -184,7 +186,7 @@ def add_entities(vmf: VMF, spec: Spec, make: BrushMaker) -> None:
                 origin=_vec(x, y, z + EXPLOSION_LIFT),
                 targetname=explosion_name(stage.id),
                 iMagnitude=str(EXPLOSION_MAGNITUDE),
-                spawnflags="0",
+                spawnflags=str(EXPLOSION_REPEATABLE),
             )
     first = spec.stages[0].attackers
     start_area = next((a for a in areas if first is not None and a.id == first.area), home)

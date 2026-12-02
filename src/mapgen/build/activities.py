@@ -794,7 +794,7 @@ class BuildActivities:
             con.recorded = []
             con.recording = True
             slots: list[int] = []
-            worked: tuple[int, float] | None = None
+            worked: obj.CacheAttempts | None = None
             until = self.clock() + OBJECTIVE_STAGE_SECONDS
             if stage.kind == "capture" and stage.target is not None:
                 # Bots spawn protected; a teleport during that time does nothing.
@@ -812,8 +812,13 @@ class BuildActivities:
                 if self.clock() >= until:
                     break
                 await con.next_line(max(0.01, min(self.round_timing.poll_seconds, until - self.clock())))
-            if worked is not None and done.objective_done:
-                done = replace(done, attempt=worked[0], delay_seconds=worked[1])
+            if worked is not None:
+                done = replace(
+                    done,
+                    attempt=worked.attempt,
+                    delay_seconds=worked.delay_seconds,
+                    developer_lines=worked.lines or done.developer_lines,
+                )
             con.recording = False
             if stage.kind == "capture" and stage.target is not None:
                 for report_line in obj.teleport_report(con.recorded, slots, stage.target):
@@ -827,11 +832,12 @@ class BuildActivities:
 
     async def _blow_up_cache(
         self, con: _RoundConsole, plan: Sequence[obj.StagePlan], index: int, until: float
-    ) -> tuple[int, float] | None:
-        """Fire the cache's explosion every interval after the stage started, until it is destroyed.
+    ) -> obj.CacheAttempts | None:
+        """Damage the cache every interval after the stage started, until it is destroyed.
 
-        Turns ``developer 2`` on at the stage's start. Returns the attempt (from 1) and its delay in seconds after
-        the start line when the cache was destroyed, else ``None``. Stops without firing when the stage's start
+        Turns ``developer 2`` on at the stage's start. Returns the last attempt (from 1) with its delay in
+        seconds after the start line and the console lines each attempt printed (``None`` when the cache blew
+        up before the first send, or when no attempt was sent). Stops without sending when the stage's start
         line does not come before ``until``.
         """
         timing = self.round_timing
@@ -842,15 +848,24 @@ class BuildActivities:
             await con.next_line(max(0.01, min(timing.poll_seconds, until - self.clock())))
         await self._checked(con, [obj.DEVELOPER_COMMAND])
         interval = timing.cache_interval_seconds
+        stage = plan[index].stage
+        lines: list[str] = []
+        sent = 0
         for attempt in range(1, timing.cache_attempts + 1):
             await self._read_for(con, interval, lambda line: obj.destroyed([line], index))
             if obj.destroyed(con.recorded, index):
-                return None if attempt == 1 else (attempt - 1, (attempt - 1) * interval)
-            await self._checked(con, obj.cache_commands(plan[index].stage))
+                return obj.CacheAttempts(attempt - 1, (attempt - 1) * interval, lines) if sent else None
+            mark = len(con.recorded)
+            await self._checked(con, obj.cache_commands(stage))
+            sent = attempt
+            lines += obj.attempt_lines(con.recorded[mark:], stage, attempt)
             if obj.destroyed(con.recorded, index):
-                return attempt, attempt * interval
-        await self._read_for(con, interval, lambda line: obj.destroyed([line], index))
-        return (timing.cache_attempts, timing.cache_attempts * interval) if obj.destroyed(con.recorded, index) else None
+                break
+        else:
+            mark = len(con.recorded)
+            await self._read_for(con, interval, lambda line: obj.destroyed([line], index))
+            lines += obj.attempt_lines(con.recorded[mark:], stage, sent)
+        return obj.CacheAttempts(sent, sent * interval, lines)
 
     @staticmethod
     async def _read_for(con: _RoundConsole, seconds: float, until: Callable[[str], bool] | None = None) -> None:
