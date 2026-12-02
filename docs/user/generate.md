@@ -77,6 +77,30 @@ The command writes all records to `<out>/<map>/`. The map name contains only `a`
 
 No prompt and no record contains game content.
 
+## The simulator screen
+
+The simulator can check each revision before the engine does. Add one of these flags to `mapgen generate` or `mapgen gate`:
+
+- `--sim`: the build service compiles the revision and makes its nav mesh. The simulator then plays 200 rounds on it. Only a revision that passes goes on to the engine (the objective check and the bot rounds). A revision that fails is a blocking finding (`simulator_thresholds`) that goes back to the Builder, and it uses up a revision.
+- `--sim-shadow`: every revision goes to both. A simulator failure does not stop the engine, and only the engine decides. Use it to count how often the two agree.
+- `--sim-thresholds FILE`: the thresholds file. The default is `sim_thresholds.json` in the `mapgen/generate` package folder.
+
+The flags exclude each other. Without a flag, the simulator is off. Keep it off until the simulator is calibrated on real engine data.
+
+A revision fails when one of these values is outside the lowest-to-highest range of the 13 stock maps: attackers' objectives per round, the median seconds per objective, the share of rounds that take the first objective, the share of the defenders' alive time within 800 units of the objective, and how many of the first stage's routes at least 15% of rounds use (only for maps with 2 or more routes). A median that does not exist also fails.
+
+Make the thresholds file after each calibration, with the fitted parameters of the calibration report:
+
+```
+mapgen sim thresholds calibration.json [--corpus DIR] [--out FILE] [--rounds 200]
+```
+
+The file holds the ranges, each stock map's values, the parameters and their hash. `mapgen generate` refuses a file made for another simulator version, or one whose parameters do not match their hash. Make it again whenever the parameters change. Simulator files of the stock maps are cached in `$MAPGEN_SIM_CACHE` (default `/workspace/sim-cache`), never in the repository.
+
+The compile-only step needs a build service mode that does not exist yet. Until it does, `--sim` and `--sim-shadow` against the real service stop with a build service error. Runs with a recorded transcript are not affected.
+
+`run.json` has a `sim` entry: `mode`, `simulator_version`, `thresholds_sha256` and `revisions`. Each revision has `simulator` (the verdict: `passed`, the `values` and the `violations`) and `engine` (`passed`, `failed` or `skipped`). The verdict is also in `r<NN>.sim.json`.
+
 ## `mapgen gate`
 
 `mapgen gate` runs `mapgen generate` on briefs from consecutive seeds and keeps a streak of passing maps. The gate passes when the streak reaches 20.
@@ -96,8 +120,8 @@ mapgen gate [--out gate] [--from-seed N] [--target 20] [--max-maps 100] [--max-r
 | Key | What it holds |
 | --- | --- |
 | `schema` | `{"name": "gate-streak", "version": 1}`. |
-| `environment` | The values the maps were made with: `git_commit`, `prompt_versions`, `model`, `claude_version`, `builder_tag` and `baselines_sha256`. |
-| `maps` | One entry per map, in seed order: `seed`, `map`, `outcome`, `revisions`, `wall_seconds` and `tokens`. |
+| `environment` | The values the maps were made with: `git_commit`, `prompt_versions`, `model`, `claude_version`, `builder_tag`, `baselines_sha256`, and when the simulator is on, `sim_mode`, `sim_version` and `sim_thresholds_sha256`. |
+| `maps` | One entry per map, in seed order: `seed`, `map`, `outcome`, `revisions`, `wall_seconds` and `tokens`. With the simulator on, an entry also has `sim`: the verdicts of each revision, as in `run.json`. |
 | `streak` | The passing maps at the end of `maps`. A result counts only when every lower seed has a result. |
 | `target`, `passed` | The streak that passes the gate, and whether the streak reached it. |
 | `totals` | `maps`, `revisions`, `wall_seconds`, `input_tokens` and `output_tokens` over all `maps`. A token total is `null` when no map has a count. |

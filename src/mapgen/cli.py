@@ -61,6 +61,7 @@ from mapgen.generate.loop import (
     GenerateError,
     RecordedBuilds,
     RemoteRunner,
+    SimMode,
     Transcript,
     generate,
 )
@@ -95,6 +96,7 @@ from mapgen.sim.calibrate import (
 )
 from mapgen.sim.calibrate import calibrate as calibrate_maps
 from mapgen.sim.map import SIM_CACHE_ENV, SimMapError, build_sim_map, sim_cache_dir, write_sim_map
+from mapgen.sim.screen import SCREEN_ROUNDS, ScreenError, SimScreen, read_thresholds, thresholds_from_corpus
 from mapgen.spec import findings_document, lint_file, lint_text, parse_spec, render_findings
 from mapgen.spec.lint import load_yaml
 
@@ -156,9 +158,40 @@ def _brief_new(arguments: argparse.Namespace) -> int:
     return 0
 
 
+DEFAULT_SIM_THRESHOLDS = Path(__file__).parent / "generate" / "sim_thresholds.json"
+
+
+def _add_sim_options(parser: argparse.ArgumentParser) -> None:
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument(
+        "--sim",
+        action="store_true",
+        help="score each revision in the simulator first and send only passing maps to the engine",
+    )
+    group.add_argument(
+        "--sim-shadow",
+        action="store_true",
+        help="send every revision to the simulator and the engine, and record both verdicts",
+    )
+    parser.add_argument(
+        "--sim-thresholds",
+        type=Path,
+        default=DEFAULT_SIM_THRESHOLDS,
+        help=f"the simulator thresholds file (default: {DEFAULT_SIM_THRESHOLDS.name} in the package)",
+    )
+
+
+def _sim_choice(arguments: argparse.Namespace) -> tuple[SimMode, SimScreen | None]:
+    """The simulator mode of the flags and its screen, which reads the thresholds file."""
+    if not (arguments.sim or arguments.sim_shadow):
+        return "off", None
+    return ("screen" if arguments.sim else "shadow"), SimScreen(read_thresholds(arguments.sim_thresholds))
+
+
 def _generate(arguments: argparse.Namespace) -> int:
     progress = lambda message: print(message, file=sys.stderr)  # noqa: E731
     try:
+        sim_mode, screen = _sim_choice(arguments)
         brief = load_brief(arguments.brief)
         baselines = json.loads(arguments.baselines.read_text(encoding="utf-8"))["stuck_baselines"]
         llm: LanguageModel
@@ -184,6 +217,8 @@ def _generate(arguments: argparse.Namespace) -> int:
             baselines=baselines,
             claude_version=version,
             progress=progress,
+            sim_mode=sim_mode,
+            screen=screen,
         )
     except (BriefError, GenerateError, LLMError, RemoteBuildError, OSError, ValueError, KeyError) as error:
         print(f"mapgen: {error}", file=sys.stderr)
@@ -218,6 +253,7 @@ def _gate_round_options(arguments: argparse.Namespace) -> dict[str, int]:
 def _gate(arguments: argparse.Namespace) -> int:
     progress = lambda message: print(message, file=sys.stderr)  # noqa: E731
     try:
+        sim_mode, screen = _sim_choice(arguments)
         baselines = json.loads(arguments.baselines.read_text(encoding="utf-8"))["stuck_baselines"]
         claude = ClaudeCodeLLM()
         version = claude.version()
@@ -235,6 +271,8 @@ def _gate(arguments: argparse.Namespace) -> int:
             claude_version=version,
             commit=git_commit(),
             progress=progress,
+            sim_mode=sim_mode,
+            screen=screen,
         )
     except (BriefError, GenerateError, LLMError, RemoteBuildError, OSError, ValueError, KeyError) as error:
         print(f"mapgen: {error}", file=sys.stderr)
@@ -792,6 +830,7 @@ def _add_gate_parser(commands: "argparse._SubParsersAction[argparse.ArgumentPars
     parser.add_argument("--round-minutes", type=int, default=15, help="game minutes per bot round (default: 15)")
     parser.add_argument("--timescale", type=int, default=4, help="engine time scale of the rounds (default: 4)")
     parser.add_argument("--wait-minutes", type=float, default=240.0, help="longest wait per build (default: 240)")
+    _add_sim_options(parser)
     parser.set_defaults(handler=_gate)
 
 
@@ -826,6 +865,7 @@ def _add_generate_parser(commands: "argparse._SubParsersAction[argparse.Argument
     parser.add_argument("--round-minutes", type=int, default=15, help="game minutes per bot round (default: 15)")
     parser.add_argument("--timescale", type=int, default=4, help="engine time scale of the rounds (default: 4)")
     parser.add_argument("--wait-minutes", type=float, default=240.0, help="longest wait per build (default: 240)")
+    _add_sim_options(parser)
     parser.set_defaults(handler=_generate)
 
 
@@ -952,6 +992,22 @@ def _sim_calibrate(arguments: argparse.Namespace) -> int:
     return 0
 
 
+def _sim_thresholds(arguments: argparse.Namespace) -> int:
+    try:
+        report = json.loads(arguments.report.read_text(encoding="utf-8"))
+        vector = [float(p["fitted"]) for p in report["fit"]["parameters"]]
+        corpus = arguments.corpus or default_corpus_dir()
+        bsps = [corpus / n / f"{n}.bsp" for n in sorted(p.name for p in corpus.iterdir() if p.is_dir())]
+        document = thresholds_from_corpus([b for b in bsps if b.is_file()], vector, rounds=arguments.rounds)
+        arguments.out.parent.mkdir(parents=True, exist_ok=True)
+        arguments.out.write_bytes(dumps(document))
+    except (ScreenError, *INPUT_ERRORS, OSError, KeyError, TypeError) as error:
+        print(f"mapgen: {error}", file=sys.stderr)
+        return 1
+    print(arguments.out)
+    return 0
+
+
 def _add_sim_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
     sim = commands.add_parser("sim", help="the playtest simulator")
     sim_commands = sim.add_subparsers(dest="sim_command", required=True, metavar="COMMAND")
@@ -993,6 +1049,20 @@ def _add_sim_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParse
     calibrate.add_argument("--max-iterations", type=int, default=FIT_ITERATIONS, help="generations of the fit")
     calibrate.add_argument("--population", type=int, default=FIT_POPULATION, help="population multiplier of the fit")
     calibrate.set_defaults(handler=_sim_calibrate)
+    thresholds = sim_commands.add_parser(
+        "thresholds",
+        help="play the stock maps with the fitted parameters and write the simulator thresholds",
+        description=(
+            "Read the fitted parameters of a calibration report, play every stock map of the corpus for "
+            "--rounds simulated rounds, and write the lowest and highest value of each screen metric, with "
+            "the hash of the parameters, as the thresholds file that `generate --sim` reads. Prints its path."
+        ),
+    )
+    thresholds.add_argument("report", type=Path, help="the calibration report")
+    thresholds.add_argument("--corpus", type=Path, default=None, help="the corpus folder (default: the usual corpus)")
+    thresholds.add_argument("--out", type=Path, default=DEFAULT_SIM_THRESHOLDS, help="the thresholds file")
+    thresholds.add_argument("--rounds", type=int, default=SCREEN_ROUNDS, help="simulated rounds for each map")
+    thresholds.set_defaults(handler=_sim_thresholds)
 
 
 def _add_validate_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:

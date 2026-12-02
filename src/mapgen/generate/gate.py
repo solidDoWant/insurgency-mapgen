@@ -20,13 +20,24 @@ from mapgen.analyze.output import dumps
 from mapgen.build.vmf import BuiltMap
 from mapgen.generate.brief import Brief, new_brief
 from mapgen.generate.llm import LLM, MODEL
-from mapgen.generate.loop import BuildOutcome, BuildRunner, GenerateError, generate
+from mapgen.generate.loop import BuildOutcome, BuildRunner, GenerateError, SimMode, generate
 from mapgen.generate.prompt import prompt_versions
+from mapgen.sim.screen import SIM_VERSION, SimScreen
 
 STREAK_SCHEMA = {"name": "gate-streak", "version": 1}
 STREAK_FILE = "streak.json"
 TARGET = 20
-_ENVIRONMENT_KEYS = ("git_commit", "prompt_versions", "model", "claude_version", "builder_tag", "baselines_sha256")
+_ENVIRONMENT_KEYS = (
+    "git_commit",
+    "prompt_versions",
+    "model",
+    "claude_version",
+    "builder_tag",
+    "baselines_sha256",
+    "sim_mode",
+    "sim_version",
+    "sim_thresholds_sha256",
+)
 
 
 class _TagRunner:
@@ -35,6 +46,9 @@ class _TagRunner:
     def __init__(self, runner: BuildRunner) -> None:
         self.runner = runner
         self.tag: str | None = None
+
+    def compile(self, built: BuiltMap, folder: Path) -> Path:
+        return self.runner.compile(built, folder)
 
     def build(self, built: BuiltMap, folder: Path) -> BuildOutcome:
         outcome = self.runner.build(built, folder)
@@ -144,6 +158,8 @@ def run_gate(
     brief_for: Callable[[int], Brief] = new_brief,
     clock: Callable[[], float] = time.monotonic,
     progress: Callable[[str], None] = lambda _message: None,
+    sim_mode: SimMode = "off",
+    screen: SimScreen | None = None,
 ) -> GateResult:
     """Run briefs from consecutive seeds until the streak reaches `target`, `max_maps` ran, or an error."""
     if target < 1 or max_maps < 1:
@@ -156,6 +172,9 @@ def run_gate(
         "claude_version": claude_version,
         "builder_tag": None,
         "baselines_sha256": baselines_sha256(baselines),
+        "sim_mode": sim_mode if screen is not None else None,
+        "sim_version": SIM_VERSION if screen is not None else None,
+        "sim_thresholds_sha256": screen.thresholds_sha256 if screen is not None else None,
     }
     saved = read_streak(path)
     environment = dict(current)
@@ -199,6 +218,8 @@ def run_gate(
             claude_version=claude_version,
             clock=clock,
             progress=progress,
+            sim_mode=sim_mode,
+            screen=screen,
         )
         if result.outcome == "error":
             stopped = f"seed {seed}: {result.error}"
@@ -211,6 +232,7 @@ def run_gate(
             environment["builder_tag"] = tagged.tag
         maps.append(
             {
+                **({"sim": result.run["sim"]["revisions"]} if sim_mode != "off" else {}),
                 "seed": seed,
                 "map": brief.map_name,
                 "outcome": result.outcome,
