@@ -551,6 +551,8 @@ class BuildActivities:
             roots = [pt.clone_for_round(root, number) for number in range(1, request.rounds + 1)]
         except OSError as exc:
             raise infrastructure(f"could not prepare the round servers: {exc}") from exc
+        # Round 1 loads the director after the check passes; the other rounds have no check.
+        pt.hold_back_director(roots[0], request.director and request.objective_check)
         # A build keeps its nav in the folder; a baseline plays the nav that ships with the stock map.
         nav = folder / f"{request.map_name}.nav"
         if not nav.is_file():
@@ -869,9 +871,20 @@ class BuildActivities:
             stages.append(done)
             if not done.objective_done or done.spawns_moved is False:
                 break
+        check = obj.check_result(stages, len(plan))
+        await self._load_director(con, request, check)
         # The restart starts the timed round, so its lines are left for that round's reader.
         await con.send(list(obj.END_COMMANDS))
-        return obj.check_result(stages, len(plan))
+        return check
+
+    async def _load_director(self, con: _RoundConsole, request: PlaytestInput, check: ObjectiveCheck) -> None:
+        """Load the director once the check passed, before the restart so it sees the timed round start.
+
+        The check kicks and adds bots, which crashes the server while the director places its leader.
+        A failed check plays no round, so it loads nothing.
+        """
+        if check.passed and request.director:
+            await self._checked(con, [pt.DIRECTOR_LOAD_COMMAND])
 
     async def _blow_up_cache(
         self, con: _RoundConsole, plan: Sequence[obj.StagePlan], index: int, until: float, scale: int = 1
