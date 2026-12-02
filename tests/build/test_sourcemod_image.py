@@ -354,3 +354,21 @@ def test_director_places_the_leader_on_the_nav_area_the_worker_wrote() -> None:
 
 def test_the_worker_writes_the_file_the_director_reads() -> None:
     assert LEADER_SPOTS_FILE.as_posix() == "addons/sourcemod/data/mapgen_leader_spots.txt"
+
+
+def _function_body(source: str, signature: str) -> str:
+    start = source.index(signature)
+    return source[start : source.index("\n}\n", start)]
+
+
+@pytest.mark.parametrize(
+    "signature",
+    [
+        "public void OnClientDisconnect(int client)",
+        "public void Event_RoundEnd(",
+        "void ForgetEscorts()",
+    ],
+)
+def test_director_drops_kept_action_addresses_when_a_bot_leaves_or_a_round_ends(signature: str) -> None:
+    source = (SOURCEMOD / "mapgen_director.sp").read_text()
+    assert "ForgetActions();" in _function_body(source, signature)
