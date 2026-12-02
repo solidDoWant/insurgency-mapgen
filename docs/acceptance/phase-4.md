@@ -27,7 +27,7 @@ Each automated scenario lists its tests on its `Tests:` line, as pytest node IDs
 **Policies**
 
 7. The scripted policies run through the shared policy interface in the simulator: on every stock map, over 50 simulated rounds, for stages with at least 2 approaches: attackers use at least 2 approaches, each in at least 15% of rounds; the first objective falls in at least 20% of rounds; and defenders spend at least 60% of their alive time within 800 units of the active objective.
-   Tests:
+   Tests: `tests/corpus/test_corpus_scripted_policies.py::test_scripted_attackers_spread_over_routes_take_the_first_objective_and_defenders_hold_near_it`, `tests/sim/test_scripted.py::test_attackers_use_both_routes_over_many_seeded_rounds`, `tests/sim/test_scripted.py::test_defenders_walk_to_positions_within_the_hold_radius_of_the_objective`
 
 **Puppet players**
 

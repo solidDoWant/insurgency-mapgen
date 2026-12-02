@@ -58,6 +58,7 @@ docs/dev/
   puppet-protocol.md       The HTTP protocol between the puppet plugin and the brain.
   sim-core.md              The simulator core: rounds, movement, sight and the result JSON.
   sim-rules.md             The engagement model, the checkpoint rules and the game settings they read.
+  sim-scripted.md          The scripted attacker and defender policies and the driver that runs them.
   build-worker.md          The build worker: its activities, retries and how it starts.
 
 docs/acceptance/

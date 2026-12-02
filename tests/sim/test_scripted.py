@@ -1,0 +1,99 @@
+"""The scripted policies on a map built in code with two routes."""
+
+from __future__ import annotations
+
+import math
+
+from mapgen.sim.checkpoint import CheckpointRules
+from mapgen.sim.core import AgentSpec, Batch
+from mapgen.sim.drive import PolicyDriver
+from mapgen.sim.map import SimArea, SimEdge, SimMap, SimObjective, SimStage, SimZone, visibility_matrix
+from mapgen.sim.scripted import (
+    ScriptedAttackerFactory,
+    ScriptedAttackers,
+    ScriptedDefenderFactory,
+    ScriptedParams,
+    stage_routes,
+)
+
+ATTACK, DEFEND = 2, 3
+
+
+def _area(i: int, x0: float, y0: float, w: float = 100.0, h: float = 100.0) -> SimArea:
+    corners = ((x0, y0, 0.0), (x0 + w, y0, 0.0), (x0 + w, y0 + h, 0.0), (x0, y0 + h, 0.0))
+    return SimArea(i, (x0 + w / 2, y0 + h / 2, 0.0), 0, corners, None)
+
+
+def two_route_map() -> SimMap:
+    """A spawn area, an upper lane (2-4), a lower lane (5-7) and the objective area 8."""
+    areas = [_area(1, 0, 0, 100, 200), _area(8, 400, 0, 100, 200)]
+    areas += [_area(2 + k, 100 + 100 * k, 100) for k in range(3)] + [_area(5 + k, 100 + 100 * k, 0) for k in range(3)]
+    links = [(1, 2), (2, 3), (3, 4), (4, 8), (1, 5), (5, 6), (6, 7), (7, 8)]
+    edges = tuple(SimEdge(s, t, 100.0, 100 / 220, "walk") for a, b in links for s, t in ((a, b), (b, a)))
+    ids = sorted(a.id for a in areas)
+    stage = SimStage(
+        0,
+        SimObjective("capture_zone", (450.0, 100.0, 0.0), (8,)),
+        SimZone("a", ATTACK, ((50.0, 100.0, 0.0),), (1,)),
+        SimZone("d", DEFEND, ((450.0, 100.0, 0.0),), (8,)),
+    )
+    return SimMap(
+        "two_routes", ATTACK, tuple(sorted(areas, key=lambda a: a.id)), edges, visibility_matrix(ids, {}), (stage,)
+    )
+
+
+def play(
+    sim: SimMap, params: ScriptedParams, rounds: int, *, seed: int = 7, limit: float = 120.0, defend_at: int = 8
+) -> tuple[Batch, PolicyDriver, CheckpointRules]:
+    agents = [AgentSpec(ATTACK, ((1,),)) for _ in range(6)] + [AgentSpec(DEFEND, ((defend_at,),)) for _ in range(2)]
+    rules = CheckpointRules(sim)
+    attackers = ScriptedAttackerFactory(params)
+    driver = PolicyDriver(sim, {ATTACK: attackers, DEFEND: ScriptedDefenderFactory(params)}, rules)
+    batch = Batch(sim, agents, seed=seed, rounds=rounds, time_limit=limit, hooks=(driver, rules), ends_on_arrival=False)
+    batch.run()
+    return batch, driver, rules
+
+
+def test_the_stage_has_two_routes_that_share_no_area() -> None:
+    routes = stage_routes(two_route_map(), 0)
+    assert sorted(routes) == [(1, 2, 3, 4, 8), (1, 5, 6, 7, 8)]
+
+
+def test_attackers_use_both_routes_over_many_seeded_rounds() -> None:
+    _, driver, _ = play(two_route_map(), ScriptedParams(spread=1.0), rounds=30, limit=5.0)
+    used = {
+        attackers.route_choice(a, 0)
+        for (r, team), attackers in driver.policies.items()
+        if team == ATTACK and isinstance(attackers, ScriptedAttackers)
+        for a in range(6)
+    }
+    assert used == {0, 1}
+
+
+def test_zero_spread_sends_every_group_on_the_shortest_route() -> None:
+    _, driver, _ = play(two_route_map(), ScriptedParams(spread=0.0), rounds=20, limit=5.0)
+    used = {
+        p.route_choice(a, 0)
+        for (r, t), p in driver.policies.items()
+        if isinstance(p, ScriptedAttackers)
+        for a in range(6)
+    }
+    assert used == {0}
+
+
+def test_attackers_reach_and_capture_the_objective() -> None:
+    _, _, rules = play(two_route_map(), ScriptedParams(), rounds=3, limit=200.0)
+    assert (rules.outcome == 1).all()
+
+
+def test_defenders_walk_to_positions_within_the_hold_radius_of_the_objective() -> None:
+    batch, _, _ = play(two_route_map(), ScriptedParams(hold_radius=150.0), rounds=6, limit=60.0, defend_at=1)
+    for r in range(6):
+        for a in (6, 7):
+            assert math.dist(tuple(batch.positions[r, a]), (450.0, 100.0, 0.0)) <= 150.0 + 50.0
+
+
+def test_the_same_seed_gives_identical_positions() -> None:
+    first, _, _ = play(two_route_map(), ScriptedParams(), rounds=4, limit=30.0)
+    second, _, _ = play(two_route_map(), ScriptedParams(), rounds=4, limit=30.0)
+    assert first.positions.tobytes() == second.positions.tobytes()
