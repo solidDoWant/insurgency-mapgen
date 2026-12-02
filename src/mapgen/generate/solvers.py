@@ -12,7 +12,9 @@ from dataclasses import dataclass
 from typing import Any
 
 from mapgen.spec.lint import (
+    MIN_ATTACKERS,
     MIN_CAPTURE_SIZE,
+    MIN_DEFENDERS,
     MIN_DOOR_WIDTH,
     _place_openings,
     lint_spec,
@@ -189,7 +191,29 @@ def _moved(edit: _Edit, ident: str, side: str, low: tuple[int, int]) -> None:
         edit.set(ident, node[side]["zone"]["min"], axis, f"{side}.zone.min[{axis}]", low[axis])
 
 
+def _top_up_points(edit: _Edit, spec: Spec) -> Spec:
+    """Raise each spawn's points to the lint minimum for its team; more points are kept."""
+    for stage in spec.stages:
+        for side, minimum in (("attackers", MIN_ATTACKERS), ("defenders", MIN_DEFENDERS)):
+            spawn = getattr(stage, side)
+            node = edit.element(stage.id)
+            if spawn is not None and node is not None and spawn.points < minimum:
+                edit.set(stage.id, node[side], "points", f"{side}.points", minimum)
+    return edit.spec()
+
+
+def _grow_zone(edit: _Edit, ident: str, side: str, area: Box) -> None:
+    """Stretch a spawn zone over its whole area, the most room the area can give."""
+    node = edit.element(ident)
+    assert node is not None
+    zone = node[side]["zone"]
+    for axis in range(3):
+        edit.set(ident, zone["min"], axis, f"{side}.zone.min[{axis}]", area.min[axis])
+        edit.set(ident, zone["size"], axis, f"{side}.zone.size[{axis}]", area.size[axis])
+
+
 def _solve_spawns(edit: _Edit, spec: Spec) -> None:
+    spec = _top_up_points(edit, spec)
     stages = {stage.id: stage for stage in spec.stages}
     areas = {area.id: area for area in spec.areas}
     for ids in _names(lint_spec(spec), "spawn-zone-outside-area"):
@@ -218,6 +242,8 @@ def _solve_spawns(edit: _Edit, spec: Spec) -> None:
                 if spawn_capacity(moved, area, blockers) >= spawn.points:
                     _moved(edit, ids[0], side, (x, y))
                     break
+            else:
+                _grow_zone(edit, ids[0], side, area.box)
 
 
 def _spawn_spots(zone: Box, area: Box) -> list[tuple[int, int]]:

@@ -224,3 +224,54 @@ def test_a_clean_spec_never_changes(dx: int, dy: int, ramps: bool) -> None:
     fixed, changes = solve(spec)
     assert fixed == spec
     assert changes == []
+
+
+@pytest.mark.parametrize("points", [0, 1, 7])
+def test_too_few_attacker_points_are_raised_to_the_minimum(points: int) -> None:
+    data = base()
+    find(data["stages"], "stage_plaza")["attackers"]["points"] = points
+    assert any(f.code == "too-few-spawn-points" for f in lint_data(data))
+    fixed, changes = solve(spec_of(data))
+    assert lint_spec(fixed) == []
+    stage = next(s for s in fixed.stages if s.id == "stage_plaza")
+    assert stage.attackers is not None
+    assert stage.attackers.points == 8
+    assert [(c.solver, c.field, c.before, c.after) for c in changes if c.id == "stage_plaza"][0] == (
+        "spawns",
+        "attackers.points",
+        points,
+        8,
+    )
+
+
+def test_defenders_are_raised_to_sixteen_and_extra_points_are_kept() -> None:
+    data = base()
+    find(data["stages"], "stage_plaza")["defenders"]["points"] = 15
+    find(data["stages"], "stage_plaza")["attackers"]["points"] = 9
+    fixed, _ = solve(spec_of(data))
+    stage = next(s for s in fixed.stages if s.id == "stage_plaza")
+    assert stage.defenders is not None and stage.attackers is not None
+    assert (stage.defenders.points, stage.attackers.points) == (16, 9)
+    assert lint_spec(fixed) == []
+
+
+@pytest.mark.parametrize("size", [48, 96, 112])
+def test_a_zone_too_small_for_its_points_grows(size: int) -> None:
+    data = base()
+    spawn = find(data["stages"], "stage_plaza")["defenders"]
+    spawn["points"] = 2
+    spawn["zone"]["size"][0] = size
+    spawn["zone"]["size"][1] = size
+    fixed, _ = solve(spec_of(data))
+    assert lint_spec(fixed) == []
+    stage = next(s for s in fixed.stages if s.id == "stage_plaza")
+    assert stage.defenders is not None and stage.defenders.points == 16
+
+
+def test_spawn_solving_is_byte_identical() -> None:
+    data = base()
+    find(data["stages"], "stage_plaza")["defenders"]["points"] = 1
+    find(data["stages"], "stage_plaza")["defenders"]["zone"]["size"] = [48, 48, 64]
+    runs = [solve(spec_of(copy.deepcopy(data))) for _ in range(2)]
+    assert runs[0][0].model_dump_json() == runs[1][0].model_dump_json()
+    assert json.dumps(change_log_document(runs[0][1])) == json.dumps(change_log_document(runs[1][1]))
