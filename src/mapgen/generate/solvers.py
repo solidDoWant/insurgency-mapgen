@@ -340,6 +340,63 @@ def _solve_spawns(edit: _Edit, spec: Spec) -> None:
             else:
                 _grow_zone(edit, ids[0], side, area.box)
     _spread_bunched_spawns(edit)
+    _relocate_cramped_spawns(edit)
+
+
+HARD_SPAWN_CODES = (
+    "spawn-zone-too-small",
+    "spawn-points-bunched",
+    "spawn-zone-outside-area",
+    "defender-spawn-in-objective-area",
+    "defender-spawn-on-attacker-route",
+    "unreachable-objective",
+)
+
+
+def _relocate_cramped_spawns(edit: _Edit) -> None:
+    """Move a spawn whose whole area is still too small or too tight to a bigger area that passes.
+
+    The candidates are the areas the spawn's area connects to, nearest first (the spawn's own area
+    first of all). A candidate is taken when, with its whole floor as the zone, the spawn raises none
+    of the spawn lints; one that also has enough exits wins over one that has not. The spec has one
+    area per spawn, so "split across areas" is a move to a bigger area.
+    """
+    spec = edit.spec()
+    cramped = _names(lint_spec(spec), "spawn-zone-too-small", "spawn-points-bunched")
+    if not cramped:
+        return
+    graph = _graph(spec, _place_openings(spec, []))
+    areas = {area.id: area for area in spec.areas}
+    for ident, current in cramped:
+        for side in _spawn_sides(spec, ident):
+            stage = next(s for s in spec.stages if s.id == ident)
+            spawn = getattr(stage, side)
+            if spawn.area != current or current not in graph:
+                continue
+            distance = nx.single_source_shortest_path_length(graph, current)
+            candidates = sorted((a for a in areas if a in distance), key=lambda a: (distance[a], a))
+            best = None
+            for name in candidates:
+                trial_spawn = spawn.model_copy(update={"area": name, "zone": areas[name].box})
+                trial_stage = stage.model_copy(update={side: trial_spawn})
+                trial = spec.model_copy(
+                    update={"stages": tuple(trial_stage if s.id == ident else s for s in spec.stages)}
+                )
+                found = [f for f in lint_spec(trial) if f.ids[:2] == (ident, name)]
+                if any(f.code in HARD_SPAWN_CODES for f in found):
+                    continue
+                if best is None:
+                    best = name
+                if not any(f.code == "spawn-area-few-exits" for f in found):
+                    best = name
+                    break
+            if best is None:
+                continue
+            node = edit.element(ident)
+            assert node is not None
+            if best != current:
+                edit.set(ident, node[side], "area", f"{side}.area", best)
+            _grow_zone(edit, ident, side, areas[best].box)
 
 
 def _spread_bunched_spawns(edit: _Edit) -> None:
