@@ -473,6 +473,13 @@ HARD_SPAWN_CODES = (
 )
 
 
+ROUTE_CODES = ("defender-spawn-in-objective-area", "defender-spawn-on-attacker-route", "unreachable-objective")
+
+
+def _new_route_findings(findings: list[Finding], before: set[tuple[str, tuple[str, ...]]], ident: str) -> bool:
+    return any(f.code in ROUTE_CODES and f.ids[0] == ident and (f.code, f.ids) not in before for f in findings)
+
+
 def _relocate_cramped_spawns(edit: _Edit) -> None:
     """Move a spawn whose whole area is still too small or too tight to a bigger area that passes.
 
@@ -489,6 +496,8 @@ def _relocate_cramped_spawns(edit: _Edit) -> None:
     areas = {area.id: area for area in spec.areas}
     for ident, current in cramped:
         for side in _spawn_sides(spec, ident):
+            # Read the spec again: an earlier move (the other side of this stage) changes the route.
+            spec = edit.spec()
             stage = next(s for s in spec.stages if s.id == ident)
             spawn = getattr(stage, side)
             if spawn.area != current or current not in graph:
@@ -498,6 +507,7 @@ def _relocate_cramped_spawns(edit: _Edit) -> None:
             goal = objective_area(spec, stage)
             if side == "defenders" and goal is not None:
                 barred = attacker_route(stage, goal, graph) | {goal.id}
+            before_route = {(f.code, f.ids) for f in lint_spec(spec) if f.code in ROUTE_CODES and f.ids[0] == ident}
             candidates = sorted((a for a in areas if a in distance and a not in barred), key=lambda a: (distance[a], a))
             best = None
             for name in candidates:
@@ -506,8 +516,12 @@ def _relocate_cramped_spawns(edit: _Edit) -> None:
                 trial = spec.model_copy(
                     update={"stages": tuple(trial_stage if s.id == ident else s for s in spec.stages)}
                 )
-                found = [f for f in lint_spec(trial) if f.ids[:2] == (ident, name)]
+                trial_findings = lint_spec(trial)
+                found = [f for f in trial_findings if f.ids[:2] == (ident, name)]
                 if any(f.code in HARD_SPAWN_CODES for f in found):
+                    continue
+                # A move must not put the stage's other spawn on, or in front of, the new route.
+                if _new_route_findings(trial_findings, before_route, ident):
                     continue
                 if best is None:
                     best = name
