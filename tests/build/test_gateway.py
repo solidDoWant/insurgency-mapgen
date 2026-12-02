@@ -6,8 +6,10 @@ The fakes write small files made by this project; no game tool runs.
 from __future__ import annotations
 
 import asyncio
+import gzip
 import io
 import json
+import resource
 import tarfile
 import threading
 from collections.abc import AsyncIterator, Callable
@@ -945,3 +947,23 @@ def test_unusable_compile_only_and_reuse_requests_are_refused(tmp_path: Path, op
             assert resp.status == 400
 
     asyncio.run(go())
+
+
+def test_small_gzip_with_huge_pax_header_is_rejected_without_reading_it_all() -> None:
+
+    size = 600 * 1024 * 1024
+    info = tarfile.TarInfo("././@PaxHeader")
+    info.type = tarfile.XHDTYPE
+    info.size = size
+    buf = io.BytesIO()
+    with gzip.GzipFile(fileobj=buf, mode="wb", compresslevel=9) as gz:
+        gz.write(info.tobuf(format=tarfile.USTAR_FORMAT))
+        for _ in range(size // 2**20):
+            gz.write(b"\0" * 2**20)
+    data = buf.getvalue()
+    assert len(data) < MAX_UPLOAD_BYTES
+    before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    with pytest.raises(UploadError):
+        read_upload(data)
+    grown_kb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before
+    assert grown_kb < 300 * 1024
