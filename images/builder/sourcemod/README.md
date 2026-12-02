@@ -49,3 +49,9 @@ The plugin writes these lines to the game log with `LogToGame`:
 | `mapgen_director wave n=N respawned=R stage=I t=S` | Reinforcement wave `N` of the game round (from 1) respawned `R` dead Security bots in stage `I`. The build adds the waves of each stage to the round's `waves` in `summary.json`. |
 
 `i` and `t` mean the same as in the telemetry lines.
+
+### Known bias: the squad moves bunched
+
+The plugin does not change how the Security bots stand around the puppet. The game puts every bot that escorts the same leader in one formation. The game computes the position of each bot in the formation again on every update (`INSBotEscortFormation::UpdatePositions`). A value that the plugin writes is therefore lost at the next update. To spread the bots, the plugin needs a detour on that function that writes into the game's list of formation members. The project's disassembly of the server does not include that function, so nobody can make sure that the layout is correct. The offsets would also not be tested against the nav mesh, so bots could walk into walls. Such a detour also breaks the crash rules at the top of `mapgen_director.sp`.
+
+As a result, the Security bots of a director round often move close together. One burst of fire can kill most of the squad (in one round, 5 of 6 bots died in 2 seconds to one SMG). Read the deaths, the waves and the objectives of a director round with this bias in mind.
