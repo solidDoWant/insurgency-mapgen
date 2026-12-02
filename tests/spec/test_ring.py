@@ -8,6 +8,7 @@ from mapgen.spec import Spec, parse_spec
 from mapgen.spec.lint import load_yaml, objective_area
 from mapgen.spec.ring import (
     CAPPED_DISTANCE,
+    RING_MAX_RADIUS,
     RING_MIN_POINTS,
     RING_MIN_RADIUS,
     RING_RADIUS,
@@ -90,9 +91,19 @@ def test_a_ring_point_off_400_units_is_reported() -> None:
     stage = spec.stages[0]
     center = objective_point(stage)
     assert center is not None
-    far = (center[0] + RING_RADIUS + 16, center[1], 0)
+    far = (center[0] + RING_MAX_RADIUS + 1, center[1], 0)
     problems = ring_problems(spec, [*_ring_points(spec), (far, stage.id, True)])
-    assert any("more than 400" in text for text in problems)
+    assert any("more than 750" in text for text in problems)
+
+
+def test_a_ring_point_exactly_750_units_out_is_not_reported_for_distance() -> None:
+    spec = _spec()
+    stage = spec.stages[0]
+    center = objective_point(stage)
+    assert center is not None
+    edge = (center[0] + RING_MAX_RADIUS, center[1], center[2])
+    problems = ring_problems(spec, [*_ring_points(spec), (edge, stage.id, True)])
+    assert not any("more than 750" in text for text in problems)
 
 
 def test_a_point_of_another_stage_within_400_units_of_an_objective_is_reported() -> None:
@@ -202,3 +213,31 @@ def test_a_shortage_in_the_usual_ring_is_made_up_from_nearer_floor_on_the_defend
     assert len(ring) >= RING_MIN_POINTS
     assert all(p[1] >= 784 and distance(p, center) <= RING_RADIUS for p in ring)
     assert any(distance(p, center) < RING_MIN_RADIUS for p in ring)
+
+
+# The only hidden floor is a side room 400 to 750 units from the objective.
+FAR_SIDE_ROOM = SIDE_CORRIDOR.replace("zone: {min: [1072, 464, 0]", "zone: {min: [1072, 0, 0]")
+
+
+def test_a_ring_is_placed_from_floor_400_to_750_units_out_when_nearer_floor_is_short() -> None:
+    spec, errors = parse_spec(load_yaml(FAR_SIDE_ROOM))
+    assert spec is not None, errors
+    assert ring_shortages(spec) == []
+    ring = spawn_rings(spec)["only"]
+    center = objective_point(spec.stages[0])
+    assert center is not None
+    assert len(ring) >= RING_MIN_POINTS
+    assert all(RING_RADIUS < distance(p, center) <= RING_MAX_RADIUS for p in ring)
+    points = [(p, "only", True) for p in ring]
+    assert ring_problems(spec, points) == []
+
+
+def test_floor_beyond_750_units_is_not_used_for_the_ring() -> None:
+    moved = FAR_SIDE_ROOM.replace("min: [1072, 784, 0]", "min: [1072, 1100, 0]")
+    spec, errors = parse_spec(load_yaml(moved))
+    assert spec is not None, errors
+    ring = spawn_rings(spec)["only"]
+    center = objective_point(spec.stages[0])
+    assert center is not None
+    assert ring == []
+    assert [f.code for f in ring_shortages(spec)] == ["ring-points-short"]
