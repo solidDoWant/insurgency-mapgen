@@ -60,20 +60,21 @@ ZONE_RADIUS = 64.0
 STATE_COMMAND = "mapgen_objective_state"
 
 _STATE = re.compile(r"mapgen_telemetry objective_state .*")
-_ZONE = re.compile(r"^\[ins_spawnzone\] '(?P<zone>[^']+)' (?P<state>enabled|disabled) for team (?P<team>\d+)\.")
+_ZONE = re.compile(r"^\[ins_spawnzone\] '(?P<zone>[^']+)' (?P<state>enabled|disabled) for team (?P<team>\d{1,10})\.")
 # The server's reply to a cvar change: ``"sv_cheats" = "1"``.
 _CHEATS_ON = re.compile(r'"sv_cheats" = "1"')
 _CAPTURED = re.compile(r'^L [^"]*Team "#Team_Security" triggered "obj_captured"')
 # The plugin's own record of a capture; the last stage's capture ends the round, and the game's
 # ``obj_captured`` line is not relied on there.
-_PLUGIN_CAPTURED = re.compile(r"^L [^\"]*mapgen_telemetry captured i=(?P<stage>\d+) team=2(?:\s|$)")
-_DESTROYED = re.compile(r"^L [^\"]*mapgen_telemetry destroyed i=(?P<stage>\d+)(?:\s|$)")
-_STAGE_START = re.compile(r"^L [^\"]*mapgen_telemetry stage_start i=(?P<stage>\d+)(?:\s|$)")
-_TELEPORTED = re.compile(r"mapgen_telemetry teleported uid=(?P<uid>\d+) team=(?P<team>\d+)(?:\s|$)")
-_CLEARED = re.compile(r"mapgen_telemetry cleared uid=(?P<uid>\d+) team=3(?:\s|$)")
+_PLUGIN_CAPTURED = re.compile(r"^L [^\"]*mapgen_telemetry captured i=(?P<stage>\d{1,10}) team=2(?:\s|$)")
+_DESTROYED = re.compile(r"^L [^\"]*mapgen_telemetry destroyed i=(?P<stage>\d{1,10})(?:\s|$)")
+_STAGE_START = re.compile(r"^L [^\"]*mapgen_telemetry stage_start i=(?P<stage>\d{1,10})(?:\s|$)")
+_TELEPORTED = re.compile(r"mapgen_telemetry teleported uid=(?P<uid>\d{1,10}) team=(?P<team>\d{1,10})(?:\s|$)")
+_CLEARED = re.compile(r"mapgen_telemetry cleared uid=(?P<uid>\d{1,10}) team=3(?:\s|$)")
 _TELEPORT_FAILED = re.compile(r"mapgen_telemetry teleport_failed reason=(?P<reason>\w+)")
 _POS = re.compile(
-    r"mapgen_telemetry pos uid=(?P<uid>\d+) team=(?P<team>\d+) x=(?P<x>-?[\d.]+) y=(?P<y>-?[\d.]+) z=(?P<z>-?[\d.]+)"
+    r"mapgen_telemetry pos uid=(?P<uid>\d{1,10}) team=(?P<team>\d{1,10})"
+    r" x=(?P<x>-?[\d.]+) y=(?P<y>-?[\d.]+) z=(?P<z>-?[\d.]+)"
 )
 
 

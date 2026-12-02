@@ -22,17 +22,20 @@ MOVE_UNITS = 64.0
 _STAMP = r"^L \d\d/\d\d/\d{4} - \d\d:\d\d:\d\d: "
 _NUMBER = r"-?\d+(?:\.\d+)?"
 _STUCK = re.compile(
-    _STAMP + r'"(?P<name>[^"<]*)<(?P<uid>\d+)><[^>]*><[^>]*>" stuck \(position "'
+    _STAMP + r'"(?P<name>[^"<]*)<(?P<uid>\d{1,10})><[^>]*><[^>]*>" stuck \(position "'
     r"(?P<x>" + _NUMBER + r") (?P<y>" + _NUMBER + r") (?P<z>" + _NUMBER + r')"\)'
 )
 _TIMELINE = re.compile(
-    _STAMP + r"mapgen_director bot_timeline bot=(?P<uid>\d+) action=(?P<action>\S+) dist=(?P<dist>" + _NUMBER + r")\b"
+    _STAMP
+    + r"mapgen_director bot_timeline bot=(?P<uid>\d{1,10}) action=(?P<action>\S+) dist=(?P<dist>"
+    + _NUMBER
+    + r")\b"
 )
 _ESCORT_ACTION = "CINSBotEscort"
-_KILLED = re.compile(_STAMP + r'"[^"<]*<\d+><[^>]*><[^>]*>" killed "[^"<]*<(?P<uid>\d+)><')
+_KILLED = re.compile(_STAMP + r'"[^"<]*<\d{1,10}><[^>]*><[^>]*>" killed "[^"<]*<(?P<uid>\d{1,10})><')
 _POS = re.compile(
     _STAMP
-    + r"mapgen_telemetry pos uid=(?P<uid>\d+) .*?\bx=(?P<x>"
+    + r"mapgen_telemetry pos uid=(?P<uid>\d{1,10}) .*?\bx=(?P<x>"
     + _NUMBER
     + r") y=(?P<y>"
     + _NUMBER
