@@ -8,10 +8,12 @@ from io import StringIO
 from pathlib import Path
 
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 from srctools import Keyvalues, Vec
 from srctools.vmf import VMF, Entity
 
-from mapgen.build.layout import make_layout
+from mapgen.build.layout import floor_under, make_layout
 from mapgen.build.sky import SHIPPED_SKIES
 from mapgen.build.speccheck import SpecMismatch, check_written_map, written_map_warnings
 from mapgen.build.submit import prepare_build
@@ -362,3 +364,56 @@ def test_written_spawn_points_closer_than_64_units_are_a_mismatch() -> None:
 
     built = _edited_vmf(build_map(_spec()), stage, "3", stack)
     assert any(stage in p and "0 units apart" in p for p in _problems(built))
+
+
+def _lifted_cache_spec(lift: int) -> Spec:
+    """The example spec with its cache held `lift` units above the floor."""
+    spec = _spec()
+    index = next(i for i, s in enumerate(spec.stages) if s.objective is not None and s.objective.kind == "cache")
+    goal = spec.stages[index].objective
+    assert goal is not None
+    assert goal.position is not None
+    x, y, z = goal.position
+    stage = spec.stages[index].model_copy(update={"objective": goal.model_copy(update={"position": (x, y, z + lift)})})
+    stages = tuple(stage if i == index else s for i, s in enumerate(spec.stages))
+    return spec.model_copy(update={"stages": stages})
+
+
+def _ring_distance_problems(spec: Spec, reach: int) -> list[str]:
+    """The ring problems of a written map plus one ring point `reach` units from the cache, level with the floor."""
+    built = build_map(spec)
+    vmf = VMF.parse(Keyvalues.parse(built.vmf, filename="map.vmf"))
+    stage = next(s for s in spec.stages if s.objective is not None and s.objective.kind == "cache")
+    assert stage.objective is not None
+    assert stage.objective.position is not None
+    x, y, z = stage.objective.position
+    floor = floor_under(spec, x, y, z)
+    assert floor is not None
+    vmf.create_ent(
+        "ins_spawnpoint",
+        mapgen_id=stage.id,
+        objective_ring=stage.id,
+        origin=f"{x + reach} {y} {floor}",
+    )
+    return [p for p in check_written_map(spec, _vmf_text(vmf), built.script, built.name) if "ring spawn point" in p]
+
+
+@pytest.mark.parametrize("lift", [0, 32, 100])
+def test_a_ring_point_exactly_750_units_from_a_cache_held_above_the_floor_passes(lift: int) -> None:
+    # The cache is written on the floor, so a ring point is measured from there, not from the spec's height.
+    problems = _ring_distance_problems(_lifted_cache_spec(lift), 750)
+    assert not any("more than 750" in p for p in problems), problems
+
+
+def test_a_ring_point_751_units_from_a_cache_on_the_floor_is_reported() -> None:
+    problems = _ring_distance_problems(_lifted_cache_spec(0), 751)
+    assert any("more than 750" in p for p in problems), problems
+
+
+@settings(max_examples=25, deadline=None)
+@given(st.integers(0, 150), st.integers(0, 750))
+def test_a_ring_point_within_750_units_of_the_written_cache_never_fails_the_distance_check(
+    lift: int, reach: int
+) -> None:
+    problems = _ring_distance_problems(_lifted_cache_spec(lift), reach)
+    assert not any("more than 750" in p for p in problems), problems
