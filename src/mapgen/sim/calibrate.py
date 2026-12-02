@@ -10,12 +10,13 @@ held-out maps (Kendall tau-b from scipy; Kaplan-Meier medians from scipy's
 
 Engine data limits, and how the simulator is made comparable: the engine logs
 one position for each living player every `SAMPLE_SECONDS`, no spawn event and
-no kill position. So the simulator is sampled the same way, and for both sides
+no kill position in the samples. So the simulator is sampled the same way, and for both sides
 - occupancy is the count of samples in each 64-unit cell;
 - a *life* is a run of samples of one player; its length is the sample count
-  times `SAMPLE_SECONDS` (known to plus or minus one sample);
-- a *kill location* is the last sampled position of a life that ended before
-  the round did;
+  times `SAMPLE_SECONDS` (known to plus or minus one sample; the server log's
+  wall-clock `killed` times are not tied to game time, so they do not end a life);
+- a *kill location* is the victim's position in a `killed` line of the round's
+  server log (engine) or at the kill (simulator);
 - the time of an objective is the time since the previous capture (or the round
   start), and an objective not taken when the round ends is censored at the
   round end.
@@ -39,7 +40,9 @@ from scipy.optimize import differential_evolution
 from scipy.stats import CensoredData, ecdf, kendalltau, wasserstein_distance, wasserstein_distance_nd
 
 from mapgen.analyze.output import dumps
+from mapgen.build.playtest import ROUND_LOGS, round_file
 from mapgen.geometry.collision import CollisionMesh
+from mapgen.model.botlog import BotLogError, read_log
 from mapgen.sim.checkpoint import CheckpointRules
 from mapgen.sim.core import TICK, AgentSpec, Batch
 from mapgen.sim.drive import PolicyDriver
@@ -52,8 +55,6 @@ SCHEMA_NAME: Final = "sim-calibration"
 SCHEMA_VERSION: Final = 1
 SAMPLE_SECONDS: Final = 5.0
 CELL: Final = 64.0
-# The fit measures occupancy on coarser cells: the exact transport problem grows with the square of the cells.
-FIT_CELL: Final = 256.0
 SIM_ROUNDS: Final = 200
 FIT_ROUNDS: Final = 20
 HELD_OUT: Final = 4
@@ -86,7 +87,8 @@ class RoundRecord:
     """One round, whichever side it came from, reduced to what the distributions need."""
 
     cells: tuple[tuple[float, float], ...]  # a sampled player position for each sample
-    lives: tuple[tuple[float, float, float, bool], ...]  # (seconds, last x, last y, ended before the round)
+    lives: tuple[float, ...]  # seconds of each life, in whole samples
+    kills: tuple[tuple[float, float], ...]  # victim positions
     objective_seconds: tuple[float, ...]  # durations of the objectives taken
     censored_seconds: float | None  # time from the last capture to the end, when objectives remain
     stuck_episodes: int | None = None
@@ -134,9 +136,11 @@ def engine_round(
     captures: Sequence[float],
     end: float,
     stages: int,
+    *,
+    kills: Sequence[tuple[float, float]] = (),
     stuck_episodes: int | None = None,
 ) -> RoundRecord:
-    """A round from the engine's samples `(uid, x, y, t)`, its capture times and its length in seconds."""
+    """A round from the engine's samples `(uid, x, y, t)`, its capture times, its length in seconds and kills."""
     by_uid: dict[int, list[tuple[float, float, float]]] = {}
     for uid, x, y, t in samples:
         by_uid.setdefault(uid, []).append((t, x, y))
@@ -144,11 +148,12 @@ def engine_round(
     for uid in sorted(by_uid):
         rows = sorted(by_uid[uid])
         first, last = rows[0], rows[-1]
-        lives.append((last[0] - first[0] + SAMPLE_SECONDS, last[1], last[2], last[0] < end - SAMPLE_SECONDS))
+        lives.append(last[0] - first[0] + SAMPLE_SECONDS)
     durations, censored = _objectives(captures, end, stages)
     return RoundRecord(
         tuple((x, y) for _, x, y, _ in sorted(samples, key=lambda s: (s[3], s[0]))),
         tuple(lives),
+        tuple(kills),
         durations,
         censored,
         stuck_episodes,
@@ -187,6 +192,15 @@ def _read_samples(path: Path) -> tuple[list[tuple[int, float, float, float]], di
     return samples, teams
 
 
+def read_kills(path: Path) -> list[tuple[float, float]]:
+    """The victim positions of the `killed` lines of a round's server log, read with the shared log parser."""
+    try:
+        document = read_log(path, {})
+    except BotLogError as error:
+        raise CalibrationError(str(error)) from error
+    return [(float(k["victim_position"][0]), float(k["victim_position"][1])) for k in document["kills"]]
+
+
 def load_run(directory: Path, stages: int) -> EngineRun:
     """A run folder: `summary.json` and one `telemetry-N.jsonl` for each round of the summary."""
     try:
@@ -212,7 +226,12 @@ def load_run(directory: Path, stages: int) -> EngineRun:
         end = _finite(minutes, f"{directory} round {index} minutes", 1e5) * 60.0 if minutes is not None else 0.0
         end = max(end, max(s[3] for s in samples) + SAMPLE_SECONDS)
         stuck = entry.get("stuck_episodes")
-        records.append(engine_round(samples, captures, end, stages, stuck if isinstance(stuck, int) else None))
+        kills = read_kills(directory / round_file(ROUND_LOGS, index))
+        records.append(
+            engine_round(
+                samples, captures, end, stages, kills=kills, stuck_episodes=stuck if isinstance(stuck, int) else None
+            )
+        )
     return EngineRun(directory.name, tuple(records))
 
 
@@ -246,9 +265,12 @@ class Recorder:
 
     rules: CheckpointRules
     cells: list[list[tuple[float, float]]] = field(default_factory=list)
-    lives: list[list[tuple[float, float, float, bool]]] = field(default_factory=list)
+    lives: list[list[float]] = field(default_factory=list)
+    kills: list[list[tuple[float, float]]] = field(default_factory=list)
+    engagement: Engagement | None = None
     _count: npt.NDArray[np.int64] | None = None
     _last: npt.NDArray[np.float64] | None = None
+    _seen: list[int] = field(default_factory=list)
 
     def __call__(self, batch: Batch, sight: object) -> None:
         rounds, agents = batch.alive.shape
@@ -257,7 +279,15 @@ class Recorder:
             self._last = np.zeros((rounds, agents, 2))
             self.cells = [[] for _ in range(rounds)]
             self.lives = [[] for _ in range(rounds)]
+            self.kills = [[] for _ in range(rounds)]
+            self._seen = [0] * rounds
         assert self._last is not None
+        if self.engagement is not None:
+            for r in range(rounds):
+                for kill in self.engagement.kills[r][self._seen[r] :]:
+                    x, y = batch.positions[r, kill.victim, :2]
+                    self.kills[r].append((float(x), float(y)))
+                self._seen[r] = len(self.engagement.kills[r])
         if batch.tick % round(SAMPLE_SECONDS / TICK):
             return
         for r in range(rounds):
@@ -269,14 +299,12 @@ class Recorder:
                     self._last[r, a] = batch.positions[r, a, :2]
                     self.cells[r].append((float(self._last[r, a, 0]), float(self._last[r, a, 1])))
                 elif self._count[r, a]:
-                    self._close(r, a, True)
+                    self._close(r, a)
 
-    def _close(self, r: int, a: int, early: bool) -> None:
+    def _close(self, r: int, a: int) -> None:
         assert self._count is not None
         assert self._last is not None
-        self.lives[r].append(
-            (float(self._count[r, a]) * SAMPLE_SECONDS, float(self._last[r, a, 0]), float(self._last[r, a, 1]), early)
-        )
+        self.lives[r].append(float(self._count[r, a]) * SAMPLE_SECONDS)
         self._count[r, a] = 0
 
     def records(self, batch: Batch) -> list[RoundRecord]:
@@ -286,11 +314,13 @@ class Recorder:
         for r in range(batch.alive.shape[0]):
             for a in range(batch.alive.shape[1]):
                 if self._count[r, a]:
-                    self._close(r, a, False)
+                    self._close(r, a)
             end = float(batch.ended_at[r]) if not np.isnan(batch.ended_at[r]) else batch.time_limit
             done = [float(t) for t in self.rules.stage_done[r] if not np.isnan(t)]
             durations, censored = _objectives(done, end, stages)
-            out.append(RoundRecord(tuple(self.cells[r]), tuple(self.lives[r]), durations, censored))
+            out.append(
+                RoundRecord(tuple(self.cells[r]), tuple(self.lives[r]), tuple(self.kills[r]), durations, censored)
+            )
         return out
 
 
@@ -324,14 +354,15 @@ def simulate(
     driver = PolicyDriver(
         sim, {ATTACK: ScriptedAttackerFactory(scripted), DEFEND: ScriptedDefenderFactory(scripted)}, rules
     )
-    recorder = Recorder(rules)
+    engagement = Engagement(["rifle"] * len(agents), engagement_params)
+    recorder = Recorder(rules, engagement=engagement)
     batch = Batch(
         sim,
         agents,
         seed=seed,
         rounds=rounds,
         time_limit=ROUND_SERVER.round_time,
-        hooks=(driver, Engagement(["rifle"] * len(agents), engagement_params), rules, recorder),
+        hooks=(driver, engagement, rules, recorder),
         ends_on_arrival=False,
         mesh=item.mesh,
     )
@@ -357,10 +388,8 @@ def distributions(records: Sequence[RoundRecord], cell: float = CELL) -> Distrib
     objectives: list[float] = []
     for record in records:
         occupancy.update((math.floor(x / cell), math.floor(y / cell)) for x, y in record.cells)
-        for seconds, x, y, early in record.lives:
-            lifetimes.append(seconds)
-            if early:
-                kills.append((x, y))
+        lifetimes.extend(record.lives)
+        kills.extend(record.kills)
         objectives.extend(record.objective_seconds)
     return Distributions(
         dict(sorted(occupancy.items())), tuple(sorted(kills)), tuple(sorted(lifetimes)), tuple(sorted(objectives))
@@ -472,13 +501,13 @@ def calibrate(
         raise CalibrationError("calibration needs at least two maps with different names")
     fit_names, held_names = split(sorted(by_name), split_seed, held_out)
     spreads = {n: _spread(by_name[n]) for n in sorted(by_name)}
-    engine_pooled = {n: distributions(_pooled(by_name[n]), FIT_CELL) for n in fit_names}
+    engine_pooled = {n: distributions(_pooled(by_name[n]), CELL) for n in fit_names}
 
     def loss(vector: npt.NDArray[np.float64]) -> float:
         total = 0.0
         for n in fit_names:
-            sim = distributions(simulate(by_name[n], vector, rounds=fit_rounds, seed=seed), FIT_CELL)
-            for key, value in emd(engine_pooled[n], sim, FIT_CELL).items():
+            sim = distributions(simulate(by_name[n], vector, rounds=fit_rounds, seed=seed), CELL)
+            for key, value in emd(engine_pooled[n], sim, CELL).items():
                 if value is not None:
                     total += value / max(spreads[n][key] or 0.0, SPREAD_FLOOR)
         return total
@@ -534,10 +563,11 @@ def calibrate(
             "loss": float(result.fun),
             "iterations": int(result.nit),
             "rounds_per_evaluation": fit_rounds,
-            "occupancy_cell": FIT_CELL,
+            "occupancy_cell": CELL,
         },
         "occupancy_cell": CELL,
         "sample_seconds": SAMPLE_SECONDS,
+        "team_sizes": "from the players present at the first telemetry sample of the first run of each map",
         "maps": per_map,
         "rank_agreement": agreement,
         "notes": [

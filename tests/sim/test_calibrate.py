@@ -42,6 +42,9 @@ def write_run(root: Path, name: str, run: str, rounds: int, *, capture: float | 
                 x = x0 + (shift + 25.0 * k if team == 2 else 0.0)
                 lines.append({"area": None, "t": 5.0 * k, "team": team, "uid": uid, "x": round(x), "y": 100, "z": 0})
         (folder / f"telemetry-{index}.jsonl").write_text("\n".join(json.dumps(r) for r in lines) + "\n")
+        kill = '"a<1><[U:1:1]><#Team_Security>" killed "b<2><BOT><#Team_Insurgent>" with "m4a1" at (%d, 100, 0)'
+        log = f"L 12/02/2026 - 10:00:{index:02d}: {kill % (300 + index)}\n"
+        (folder / ("server-logs.log" if index == 1 else f"server-logs-{index}.log")).write_text(log)
         entries.append({"minutes": 1.0, "captures": [] if capture is None else [{"stage": 0, "t": capture + index}]})
     (folder / "summary.json").write_text(json.dumps({"rounds": entries}))
 
@@ -96,18 +99,19 @@ def test_the_report_names_the_split_the_fit_and_every_map(tmp_path: Path) -> Non
 
 
 def test_the_kaplan_meier_median_counts_an_untaken_objective_as_censored() -> None:
-    taken = RoundRecord((), (), (10.0,), None)
-    open_ = RoundRecord((), (), (), 100.0)
+    taken = RoundRecord((), (), (), (10.0,), None)
+    open_ = RoundRecord((), (), (), (), 100.0)
     # Three of four objectives taken early: the median is a taken time. One more censored does not move it past 10.
     assert km_median([taken, taken, taken, open_]) == 10.0
     assert km_median([taken, open_, open_, open_]) is None
     assert km_median([open_]) is None
 
 
-def test_engine_rounds_turn_samples_into_lives_and_kills() -> None:
+def test_engine_rounds_turn_samples_into_lives_and_take_kills_from_the_log() -> None:
     samples = [(1, 0.0, 0.0, 0.0), (1, 5.0, 5.0, 5.0), (2, 9.0, 9.0, 0.0), (2, 90.0, 80.0, 60.0)]
-    record = engine_round(samples, [30.0], 60.0, 2)
-    assert sorted(record.lives) == [(10.0, 5.0, 5.0, True), (65.0, 90.0, 80.0, False)]
+    record = engine_round(samples, [30.0], 60.0, 2, kills=[(7.0, 8.0)])
+    assert sorted(record.lives) == [10.0, 65.0]
+    assert record.kills == ((7.0, 8.0),)
     assert record.objective_seconds == (30.0,)
     assert record.censored_seconds == 30.0
 
@@ -135,3 +139,9 @@ def test_the_command_writes_the_report_and_refuses_an_empty_folder(
     assert main(["sim", "calibrate", str(empty), "--out", str(tmp_path / "r.json")]) == 1
     assert "no map folders" in capsys.readouterr().err
     assert not (tmp_path / "r.json").exists()
+
+
+def test_kill_locations_come_from_the_server_log_victims(tmp_path: Path) -> None:
+    write_run(tmp_path, "m", "run-1", 2, capture=30.0, shift=0.0)
+    runs, _, _ = load_engine_runs(tmp_path, "m", 1)
+    assert [r.kills for r in runs[0].rounds] == [((301.0, 100.0),), ((302.0, 100.0),)]
