@@ -29,7 +29,7 @@ Spawn points sit on a 48-unit grid. The grid starts 24 units in from the zone's 
 | Group | Codes |
 | --- | --- |
 | Reader | `bad-yaml`, `unknown-key`, `bad-id`, `duplicate-id`, `missing-value`, `bad-value` |
-| Structure | `off-grid`, `bad-size`, `unknown-reference`, `overlapping-areas`, `areas-too-close`, `sky-too-low`, `opening-not-on-shared-wall`, `opening-outside-shared-section`, `opening-too-tall`, `openings-overlap`, `window-without-sill`, `opening-needs-ramp`, `ramp-without-height-change`, `ramp-too-steep`, `ramp-too-long`, `cover-outside-area`, `cover-overlaps-cover`, `cover-blocks-path`, `bad-target-range` |
+| Structure | `off-grid`, `bad-size`, `unknown-reference`, `overlapping-areas`, `areas-too-close`, `sky-too-low`, `opening-not-on-shared-wall`, `opening-outside-shared-section`, `opening-too-tall`, `openings-overlap`, `window-without-sill`, `opening-needs-ramp`, `ramp-without-height-change`, `ramp-too-steep`, `ramp-too-long`, `cover-outside-area`, `cover-overlaps-cover`, `cover-blocks-path`, `cover-near-miss-gap`, `bad-target-range` |
 | Player fit | `room-too-low`, `door-too-small`, `window-too-small` |
 | Objectives | `too-few-stages`, `missing-objective`, `missing-spawn`, `capture-zone-too-small`, `capture-zone-off-floor`, `objective-outside-area`, `spawn-zone-outside-area` |
 | Reachability | `unreachable-objective` |
@@ -40,6 +40,8 @@ A stage's defenders spawn in another area than its objective, and in no area on 
 `spawn-points-bunched` means the points of a team, spaced evenly through the clear cells of its zone, span less than 160 units (attackers) or 420 units (defenders) along their longest side. `spawn-area-few-exits` means the area has fewer than 2 openings a player can walk through (windows do not count). Both limits come from the official maps' spawn points.
 
 `cover-blocks-path` means that a cover box overlaps a ramp or the 64-unit approach on either side of an opening.
+
+`cover-near-miss-gap` means that two cover boxes, or a cover box and the wall of its area, face each other across an open gap narrower than 40 units: the player's 32-unit hull width plus an 8-unit margin. A gap of 0 (touching) or of 40 or more is fine. The `cover gaps` solver closes such a gap by stretching the cover with the later ID until it touches.
 
 ## Build a spec
 

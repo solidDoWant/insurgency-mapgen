@@ -303,3 +303,19 @@ def test_defender_spawn_is_moved_out_of_the_objective_area_and_off_the_route(are
     assert not codes & {"defender-spawn-in-objective-area", "defender-spawn-on-attacker-route"}
     assert lint_spec(solved) == []
     assert any(c.solver == "defender areas" and c.field == "defenders.area" for c in changes)
+
+
+def test_near_miss_gaps_beside_cover_are_closed() -> None:
+    data = base()
+    plaza = find(data["areas"], "plaza")
+    x, y = plaza["min"][0] + 160, plaza["min"][1] + 256
+    data["cover"] += [
+        {"id": "block_a", "area": "plaza", "min": [x, y, 0], "size": [32, 32, 64]},
+        {"id": "block_b", "area": "plaza", "min": [x + 48, y, 0], "size": [32, 32, 64]},
+        {"id": "block_c", "area": "plaza", "min": [plaza["min"][0] + 16, y + 96, 0], "size": [32, 32, 64]},
+    ]
+    assert any(f.code == "cover-near-miss-gap" for f in lint_data(data))
+    fixed, changes = solve(spec_of(data))
+    assert not [f for f in lint_spec(fixed) if f.code == "cover-near-miss-gap"]
+    assert {c.solver for c in changes} == {"cover gaps"}
+    assert {c.id for c in changes} == {"block_b", "block_c"}

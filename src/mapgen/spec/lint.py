@@ -38,6 +38,9 @@ MIN_SPAWN_EXITS = 2
 HULL_HALF_WIDTH = 16
 HULL_HEIGHT = 72
 HULL_LIFT = 1
+# A gap beside cover must be shut (0) or at least the hull's width plus a margin; anything between is a near miss.
+GAP_MARGIN = 8
+MIN_WALKABLE_GAP = 2 * HULL_HALF_WIDTH + GAP_MARGIN
 APPROACH_DEPTH = 64
 SKY_MARGIN = 16
 
@@ -304,6 +307,29 @@ def _approaches(placed: dict[str, _Placed]) -> list[tuple[str, Box]]:
     ]
 
 
+def near_miss_axis(a: Box, b: Box) -> int | None:
+    """The horizontal axis along which two boxes face each other across a near-miss gap, else None.
+
+    The boxes face each other when they overlap on the other horizontal axis and on height, and the
+    space between them is open but narrower than `MIN_WALKABLE_GAP`.
+    """
+    if _gap(a, b, 2) >= 0:
+        return None
+    for axis in (0, 1):
+        if 0 < _gap(a, b, axis) < MIN_WALKABLE_GAP and _gap(a, b, 1 - axis) < 0:
+            return axis
+    return None
+
+
+def _wall_near_miss(cover: Box, area: Box) -> bool:
+    """Whether cover sits an open but too narrow distance from the inside of an area's wall."""
+    return any(
+        0 < gap < MIN_WALKABLE_GAP
+        for axis in (0, 1)
+        for gap in (cover.min[axis] - area.min[axis], area.max[axis] - cover.max[axis])
+    )
+
+
 def _check_cover(spec: Spec, keep_clear: list[tuple[str, Box]], findings: list[Finding]) -> None:
     areas = {area.id: area for area in spec.areas}
     ordered = sorted(spec.cover, key=lambda cover: cover.id)
@@ -323,7 +349,21 @@ def _check_cover(spec: Spec, keep_clear: list[tuple[str, Box]], findings: list[F
                 (cover.id, cover.area),
                 f"cover {cover.id} is not inside area {cover.area}",
             )
+        if area is not None and _inside(cover.box, area.box) and _wall_near_miss(cover.box, area.box):
+            _find(
+                findings,
+                "cover-near-miss-gap",
+                (cover.id, cover.area),
+                f"cover {cover.id} leaves an open gap to the wall of {cover.area} narrower than {MIN_WALKABLE_GAP}",
+            )
         for other in ordered[index + 1 :]:
+            if near_miss_axis(cover.box, other.box) is not None:
+                _find(
+                    findings,
+                    "cover-near-miss-gap",
+                    (cover.id, other.id),
+                    f"cover {cover.id} and {other.id} leave a gap that is open but narrower than {MIN_WALKABLE_GAP}",
+                )
             if _intersects(cover.box, other.box):
                 _find(
                     findings,
