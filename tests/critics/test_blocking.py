@@ -220,3 +220,18 @@ def test_the_list_is_capped_at_twenty_and_counts_what_it_drops() -> None:
     document = findings_document(many)
     assert (len(document["findings"]), document["dropped"]) == (MAX_FINDINGS, 1)
     assert rank(many[:MAX_FINDINGS])[1] == 0
+
+
+def test_skipped_rounds_read_as_the_failed_objective_check_and_not_a_pipeline_fault() -> None:
+    check = ObjectiveCheck(stages=[ObjectiveStage("stage_plaza", True, True), ObjectiveStage("stage_bunker", False)])
+    skipped = summary(
+        state="failed",
+        failure="objective_check_failed",
+        rounds_skipped="objective_check_failed",
+        errors=["the objective check failed; the bot rounds were skipped"],
+        rounds=[],
+        objective_check=check,
+    )
+    found = run(summary=skipped)
+    assert [(f.kind, f.item) for f in found] == [("objective_check_failed", 4)]
+    assert found[0].spec_ids == ("bunker", "plaza", "stage_bunker")

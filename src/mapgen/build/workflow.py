@@ -44,7 +44,9 @@ MAP_LOAD_TRIES = 2
 # Map results raise non-retryable errors, so only infrastructure failures retry.
 RETRY = RetryPolicy(maximum_attempts=MAX_ATTEMPTS)
 COMPILE_RESULTS = frozenset({"compile_error", "leak"})
-PLAYTEST_RESULTS = frozenset({"unknown_map", "nav_failed", "map_load_crashed", "bot_round_failed"})
+PLAYTEST_RESULTS = frozenset(
+    {"unknown_map", "nav_failed", "map_load_crashed", "bot_round_failed", "objective_check_failed"}
+)
 
 
 def playtest_timeout(rounds: int, round_minutes: int) -> timedelta:
@@ -158,6 +160,9 @@ async def _play(activity: str, build: BuildInput, summary: BuildSummary) -> None
     summary.files += played.files
     if played.status == "ok":
         summary.state = "succeeded"
+    elif played.status == "objective_check_failed":
+        summary.rounds_skipped = "objective_check_failed"
+        _fail(summary, "objective_check_failed", played.errors)
     elif played.status == "map_load_crashed":
         _fail(summary, "map_load_failed", played.errors)
     else:

@@ -510,3 +510,52 @@ def test_the_check_runs_once_on_the_first_round_server_and_not_on_the_others(tmp
     sent = f"{pt.SENT_MARKER} {obj.CHEATS_COMMAND}"
     assert sent in (folder / pt.ROUND_CONSOLE).read_text(encoding="utf-8")
     assert sent not in (folder / pt.round_file(pt.ROUND_CONSOLE, 2)).read_text(encoding="utf-8")
+
+
+def _three_round_check(tmp_path: Path, responses_for_cache: list[str]) -> PlaytestResult:
+    built = build_map(_first())
+    plan = obj.stage_plan(built.script, built.vmf, built.name)
+    assert plan[0].target is not None
+    assert plan[2].target is not None
+    capture = obj.capture_commands(plan[0].target, [2])[0]
+    rear = obj.capture_commands(plan[2].target, [2])[0]
+    bots = [
+        connected("BOT I", 40),
+        joined("BOT I", 40, "Insurgent"),
+        connected("BOT S", 41),
+        joined("BOT S", 41, "Security"),
+    ]
+    acts, folder = act.server_setup(
+        tmp_path,
+        {
+            "round": [*act.bot_lines(1, 1), *bots, "Gamerules: entering state 'GR_STATE_RND_RUNNING'", started(0)],
+            "responses": {
+                capture: [CAPTURED, *moved("spawnzone_1", "spawnzone_2"), started(1)],
+                obj.cache_commands("stage_bunker")[0]: responses_for_cache,
+                rear: [CAPTURED],
+            },
+        },
+    )
+    (folder / f"{act.MAP}.txt").write_text(built.script, encoding="utf-8")
+    (folder / f"{act.MAP}.vmf").write_text(built.vmf, encoding="utf-8")
+    req = act.request(rounds=3)
+    req.objective_check = True
+    return act.play(acts, folder, req)
+
+
+def test_a_failed_check_plays_no_rounds_and_says_why(tmp_path: Path) -> None:
+    result = _three_round_check(tmp_path, [act.TICK_LINE] * STAGE_TICKS)
+    assert result.status == "objective_check_failed"
+    assert result.rounds == []
+    assert result.objective_check is not None
+    assert result.objective_check.passed is False
+    assert "rounds were skipped" in result.errors[-1]
+    assert not (tmp_path / "server" / pt.ROUND_CLONE_DIR).exists()
+
+
+def test_a_passing_check_still_plays_every_round(tmp_path: Path) -> None:
+    result = _three_round_check(tmp_path, [DESTROYED_1, *moved("spawnzone_2", "spawnzone_3"), started(2)])
+    assert result.objective_check is not None
+    assert result.objective_check.stages[1].objective_done is True
+    assert result.status != "objective_check_failed"
+    assert len(result.rounds) == 3

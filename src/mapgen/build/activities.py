@@ -567,17 +567,24 @@ class BuildActivities:
                     for number, (round_root, outcome) in enumerate(zip(roots, outcomes, strict=True), start=1)
                 ]
                 try:
-                    done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_EXCEPTION)
-                    for task in tasks:
-                        if task in done and task.exception() is not None:
-                            raise task.exception()  # type: ignore[misc]
+                    pending = set(tasks)
+                    while pending:
+                        done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+                        for task in tasks:
+                            if task in done and task.exception() is not None:
+                                raise task.exception()  # type: ignore[misc]
+                        # Round 1 ran the objective check; when it failed, the other rounds are cancelled below.
+                        if tasks[0] in done and outcomes[0].status == "objective_check_failed":
+                            break
                 finally:
                     for task in tasks:
                         task.cancel()
                     await asyncio.gather(*tasks, return_exceptions=True)
         finally:
             pt.remove_round_clones(root)
-        for outcome in outcomes:
+        # A round that finished before the check failed is not kept: the build plays no rounds.
+        skipped = outcomes[0].status == "objective_check_failed"
+        for outcome in outcomes[:1] if skipped else outcomes:
             result.rounds += outcome.rounds
             result.files += outcome.files
             result.errors += outcome.errors
@@ -738,6 +745,12 @@ class BuildActivities:
             # The check runs once, on the first round's server, before that round is timed.
             if request.objective_check and check:
                 result.objective_check = await self._objective_check(con, request, since)
+                if not result.objective_check.passed:
+                    # The gate fails on the check anyway, so the timed rounds are not played.
+                    result.status = "objective_check_failed"
+                    result.errors.append("the objective check failed; the bot rounds were skipped")
+                    await self._quit_server(con, server)
+                    return
             if scale != 1:
                 await con.send(pt.timescale_commands(scale))
             stats_at = clock() + self.round_timing.stats_seconds
@@ -760,6 +773,9 @@ class BuildActivities:
             )
         except EOFError as exc:
             raise infrastructure(f"the Linux server exited mid-round (status {server.returncode})") from exc
+        await self._quit_server(con, server)
+
+    async def _quit_server(self, con: _RoundConsole, server: asyncio.subprocess.Process) -> None:
         # `log off` closes and flushes the server's own log file too.
         await con.send(["log off", "quit"])
         with contextlib.suppress(TimeoutError):
