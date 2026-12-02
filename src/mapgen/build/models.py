@@ -143,6 +143,38 @@ class StageWaves:
 
 
 @dataclass
+class BotSegment:
+    """A run of consecutive timeline samples of one bot with the same action and escort-target state.
+
+    ``t`` and ``until`` are the game seconds of its first and last sample; ``dist_min`` and ``dist_max``
+    bound the bot's distance to the leader in the run, or are ``None`` when the bot had no leader.
+    """
+
+    t: float
+    until: float
+    action: str
+    has_target: bool
+    dist_min: float | None
+    dist_max: float | None
+
+
+@dataclass
+class BotTimeline:
+    """What the director's timeline lines say about one Security bot (by user ID) over a round."""
+
+    bot: int
+    samples: int
+    # Samples per action name, sorted by name.
+    actions: dict[str, int]
+    # Samples in which the escort still had a target.
+    with_target: int
+    # The smallest and the last distance to the leader; ``None`` when no sample had a leader.
+    closest: float | None
+    last_dist: float | None
+    segments: list[BotSegment]
+
+
+@dataclass
 class RoundResult:
     # Game minutes: wall minutes x timescale.
     minutes: float
@@ -177,6 +209,8 @@ class RoundResult:
     waves: list[StageWaves] = field(default_factory=list)
     # Each destroyed cache and how it fell, in log order.
     caches: list[CacheFall] = field(default_factory=list)
+    # The director's per-bot timeline, sorted by bot; empty without the director.
+    bot_timeline: list[BotTimeline] = field(default_factory=list)
 
 
 def stuck_rate(round_: RoundResult) -> float | None:
