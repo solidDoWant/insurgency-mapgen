@@ -105,3 +105,15 @@ def test_loop_gate_step_says_no_kills_were_logged(tmp_path: Path, capsys: pytest
     summary_path.write_text(json.dumps(summary([(0, 15, 0)] * 3)))
     assert _loop_gate(summary_path, EXPECTED) == 1
     assert "no kills were logged" in capsys.readouterr().err
+
+
+def test_operator_baselines_make_the_gate_compare_episodes() -> None:
+    rounds = [
+        {"stuck_events": 90, "stuck_episodes": 3, "minutes": 15, "kills": 1, "bots": 12},
+    ] * 3
+    result = check({"timescale": 4, "rounds": rounds}, baselines())
+    # Episodes, not the 90 log lines per round, set both sides of the comparison.
+    assert result.rate == pytest.approx(9 / (12 * 45))
+    assert result.baseline_median == pytest.approx(
+        sorted(b["stuck_episodes"] / (b["bots"] * b["game_minutes"]) for b in baselines())[1]
+    )
