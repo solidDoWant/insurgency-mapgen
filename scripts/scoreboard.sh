@@ -7,8 +7,10 @@
 # automated scenarios. A scenario with an empty `Tests:` line is `no test`:
 # not passing.
 #
-# Corpus tests run when the corpus is there (MAPGEN_CORPUS, default
-# /workspace/corpus) and skip otherwise, so their scenarios show `not run`.
+# Corpus and service tests run only when MAPGEN_LIVE_TESTS=1 (a service test
+# sends real builds to the live build service); without it their scenarios show
+# `live: not run`. With it, corpus tests also need the corpus (MAPGEN_CORPUS,
+# default /workspace/corpus) and skip otherwise, so their scenarios show `not run`.
 #
 # The scoreboard is also written to build/scoreboard/scoreboard.txt, with the
 # test output in build/scoreboard/pytest.log (SCOREBOARD_OUT moves the directory).

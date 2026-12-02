@@ -50,7 +50,12 @@ def junit(*cases):
     """A JUnit XML document with (classname, name, outcome) test cases."""
     body = []
     for classname, name, outcome in cases:
-        child = {"pass": "", "fail": "<failure message='x'/>", "skip": "<skipped message='x'/>"}[outcome]
+        child = {
+            "pass": "",
+            "fail": "<failure message='x'/>",
+            "skip": "<skipped message='x'/>",
+            "live": "<skipped message='live test: set MAPGEN_LIVE_TESTS=1 to run it'/>",
+        }[outcome]
         body.append(f'<testcase classname="{classname}" name="{name}">{child}</testcase>')
     return f'<?xml version="1.0"?><testsuites><testsuite name="pytest">{"".join(body)}</testsuite></testsuites>'
 
@@ -139,6 +144,30 @@ class Scoreboard(unittest.TestCase):
     def test_a_skipped_test_is_not_run(self):
         completed = self.run_scoreboard(junit(("tests.test_bsp", "test_spawn_zones", "skip")))
         self.assertEqual(self.lines(completed)["AC-1-01"], "not run")
+
+    def test_live_skips_show_as_live_not_run_with_a_count(self):
+        completed = self.run_scoreboard(junit(("tests.test_bsp", "test_spawn_zones", "live")))
+        self.assertEqual(self.lines(completed)["AC-1-01"], "live: not run")
+        self.assertEqual(self.lines(completed)["AC-1-02"], "live: not run")
+        self.assertIn("live: not run 2 ", completed.stdout)
+
+    def test_a_live_skip_next_to_a_pass_is_live_not_run(self):
+        completed = self.run_scoreboard(
+            junit(
+                ("tests.test_bsp", "test_spawn_zones", "pass"),
+                ("tests.test_nav.TestReader", "test_counts[district]", "live"),
+            )
+        )
+        self.assertEqual(self.lines(completed)["AC-1-02"], "live: not run")
+
+    def test_a_live_skip_next_to_a_failure_still_fails(self):
+        completed = self.run_scoreboard(
+            junit(
+                ("tests.test_bsp", "test_spawn_zones", "fail"),
+                ("tests.test_nav.TestReader", "test_counts[district]", "live"),
+            )
+        )
+        self.assertEqual(self.lines(completed)["AC-1-02"], "fail")
 
     def test_a_test_with_the_name_in_another_file_does_not_count(self):
         completed = self.run_scoreboard(junit(("tests.test_other", "test_spawn_zones", "pass")))

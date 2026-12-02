@@ -11,8 +11,24 @@ from mapgen.analyze.cache import cache_from_environment
 from mapgen.corpus import CORPUS_ENV, default_corpus_dir
 from mapgen.corpus.manifest import MANIFEST_NAME, read_manifest
 
+# Tests marked `corpus` or `service` run only when this variable is exactly "1".
+LIVE_ENV = "MAPGEN_LIVE_TESTS"
+LIVE_MARKERS = ("corpus", "service")
+LIVE_SKIP_REASON = f"live test: set {LIVE_ENV}=1 to run it (see docs/dev/README.md)"
+
 # Space-separated map names `make corpus-check MAPS=...` limits the run to.
 MAPS_ENV = "MAPGEN_CORPUS_MAPS"
+
+
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    """Skip every `corpus` and `service` test unless MAPGEN_LIVE_TESTS=1, whatever `-m` selected.
+    The scoreboard reads the reason to report such scenarios as `live: not run`."""
+    if os.environ.get(LIVE_ENV) == "1":
+        return
+    skip = pytest.mark.skip(reason=LIVE_SKIP_REASON)
+    for item in items:
+        if any(item.get_closest_marker(name) for name in LIVE_MARKERS):
+            item.add_marker(skip)
 
 
 @pytest.fixture(scope="session")
