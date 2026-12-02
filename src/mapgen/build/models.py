@@ -31,6 +31,8 @@ DIRECTOR_CACHE_SECONDS_MAX = 120
 DIRECTOR_SECURITY_BOTS = 6
 DIRECTOR_SECURITY_BOTS_MIN = 1
 DIRECTOR_SECURITY_BOTS_MAX = 8
+# How many Security puppet players a round may have: the limit of the mapgen_puppet plugin.
+PUPPETS_MAX = 32
 
 BuildState = Literal["queued", "running", "succeeded", "failed"]
 # A build compiles our map; a baseline plays a stock map with its shipped nav.
@@ -73,6 +75,8 @@ class BuildInput:
     director_cache_range: int = DIRECTOR_CACHE_RANGE
     director_cache_seconds: int = DIRECTOR_CACHE_SECONDS
     director_security_bots: int = DIRECTOR_SECURITY_BOTS
+    # Security puppet players the puppet brain drives; 0 plays Security with bots.
+    puppets: int = 0
     mode: RoundMode = "checkpoint"
     schema_version: int = SCHEMA_VERSION
 
@@ -111,6 +115,7 @@ class PlaytestInput:
     director_cache_range: int = DIRECTOR_CACHE_RANGE
     director_cache_seconds: int = DIRECTOR_CACHE_SECONDS
     director_security_bots: int = DIRECTOR_SECURITY_BOTS
+    puppets: int = 0
     schema_version: int = SCHEMA_VERSION
 
 

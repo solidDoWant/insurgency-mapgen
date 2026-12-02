@@ -400,3 +400,25 @@ def test_remote_build_refuses_director_security_bots_above_eight_and_accepts_eig
     )
     with pytest.raises(SystemExit):
         parser.parse_args(["remote-build", "s.yaml", "--out", "o", "--director-security-bots", "9"])
+
+
+@pytest.mark.parametrize(("flags", "expected"), [(["--puppets", "6"], {"puppets": 6}), ([], {})])
+def test_remote_build_sends_the_puppets_option_only_when_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flags: list[str], expected: dict[str, Any]
+) -> None:
+    sent: dict[str, Any] = {}
+
+    def capture(name: str, vmf: bytes, script: bytes, options: dict[str, Any]) -> bytes:
+        sent.update(options)
+        raise RemoteBuildError("stop after packing")
+
+    monkeypatch.setenv(URL_ENV, "http://x")
+    monkeypatch.setenv(TOKEN_ENV, TOKEN)
+    monkeypatch.setattr(submit, "pack_request", capture)
+    assert cli.main(["remote-build", "specs/examples/first.yaml", "--out", str(tmp_path / "out"), *flags]) == 1
+    assert {k: v for k, v in sent.items() if k == "puppets"} == expected
+
+
+def test_remote_build_refuses_more_puppets_than_the_plugin_holds() -> None:
+    with pytest.raises(SystemExit):
+        cli.build_parser().parse_args(["remote-build", "s.yaml", "--out", "o", "--puppets", "33"])

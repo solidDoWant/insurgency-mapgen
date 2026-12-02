@@ -54,6 +54,7 @@ from mapgen.build.models import (
     DIRECTOR_WAVE_SECONDS,
     DIRECTOR_WAVE_SECONDS_MAX,
     DIRECTOR_WAVE_SECONDS_MIN,
+    PUPPETS_MAX,
     TASK_QUEUE,
     BuildInput,
     BuildKind,
@@ -128,6 +129,7 @@ class BuildOptions(pydantic.BaseModel):
     director_security_bots: int = pydantic.Field(
         default=DIRECTOR_SECURITY_BOTS, ge=DIRECTOR_SECURITY_BOTS_MIN, le=DIRECTOR_SECURITY_BOTS_MAX
     )
+    puppets: int = pydantic.Field(default=0, ge=0, le=PUPPETS_MAX)
 
     @pydantic.field_validator("map_name")
     @classmethod
@@ -163,6 +165,7 @@ class BaselineRequest(pydantic.BaseModel):
     director_security_bots: int = pydantic.Field(
         default=DIRECTOR_SECURITY_BOTS, ge=DIRECTOR_SECURITY_BOTS_MIN, le=DIRECTOR_SECURITY_BOTS_MAX
     )
+    puppets: int = pydantic.Field(default=0, ge=0, le=PUPPETS_MAX)
 
     @pydantic.field_validator("map")
     @classmethod
@@ -386,6 +389,7 @@ async def _post_baseline(request: web.Request) -> web.Response:
         director_cache_range=baseline.director_cache_range,
         director_cache_seconds=baseline.director_cache_seconds,
         director_security_bots=baseline.director_security_bots,
+        puppets=baseline.puppets,
     )
     return await _start(request, "Baseline", folder, build, kind="baseline")
 
@@ -411,6 +415,8 @@ async def _start(
         stored["director_cache_range"] = build.director_cache_range
         stored["director_cache_seconds"] = build.director_cache_seconds
         stored["director_security_bots"] = build.director_security_bots
+    if build.puppets:
+        stored["puppets"] = build.puppets
     if kind != "build":
         stored["kind"] = kind
     (folder / REQUEST_FILE).write_text(json.dumps(stored, indent=2, sort_keys=True) + "\n")
