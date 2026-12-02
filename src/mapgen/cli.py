@@ -26,6 +26,9 @@ from mapgen.build.models import (
     DIRECTOR_CACHE_SECONDS,
     DIRECTOR_CACHE_SECONDS_MAX,
     DIRECTOR_CACHE_SECONDS_MIN,
+    DIRECTOR_SECURITY_BOTS,
+    DIRECTOR_SECURITY_BOTS_MAX,
+    DIRECTOR_SECURITY_BOTS_MIN,
     DIRECTOR_WAVE_SECONDS,
     DIRECTOR_WAVE_SECONDS_MAX,
     DIRECTOR_WAVE_SECONDS_MIN,
@@ -272,6 +275,7 @@ def _remote_build(arguments: argparse.Namespace) -> int:
             options["director_wave_seconds"] = arguments.director_wave_seconds
             options["director_cache_range"] = arguments.director_cache_range
             options["director_cache_seconds"] = arguments.director_cache_seconds
+            options["director_security_bots"] = arguments.director_security_bots
         result = remote_build(
             gateway,
             pack_request(built.name, vmf, built.script.encode("utf-8"), options),
@@ -358,6 +362,7 @@ def _loop(arguments: argparse.Namespace, registry: Registry) -> int:
         director_wave_seconds=DIRECTOR_WAVE_SECONDS,
         director_cache_range=DIRECTOR_CACHE_RANGE,
         director_cache_seconds=DIRECTOR_CACHE_SECONDS,
+        director_security_bots=DIRECTOR_SECURITY_BOTS,
     )
     report = argparse.Namespace(
         map=name,
@@ -866,6 +871,14 @@ def _add_remote_build_parser(commands: "argparse._SubParsersAction[argparse.Argu
         metavar=f"{{{DIRECTOR_CACHE_SECONDS_MIN}..{DIRECTOR_CACHE_SECONDS_MAX}}}",
         help=f"with --director, game seconds a Security bot stays near the active cache before its charge "
         f"destroys it (default {DIRECTOR_CACHE_SECONDS})",
+    )
+    remote.add_argument(
+        "--director-security-bots",
+        type=int,
+        default=DIRECTOR_SECURITY_BOTS,
+        choices=range(DIRECTOR_SECURITY_BOTS_MIN, DIRECTOR_SECURITY_BOTS_MAX + 1),
+        metavar=f"{{{DIRECTOR_SECURITY_BOTS_MIN}..{DIRECTOR_SECURITY_BOTS_MAX}}}",
+        help=f"with --director, how many Security bots play the round (default {DIRECTOR_SECURITY_BOTS})",
     )
     remote.add_argument("--vmf", type=Path, default=None, help="send this VMF instead of the built one (tests only)")
     remote.add_argument("--wait-minutes", type=float, default=240.0, help="give up waiting after this long")

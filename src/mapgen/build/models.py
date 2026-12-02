@@ -26,6 +26,10 @@ DIRECTOR_CACHE_RANGE_MAX = 2000
 DIRECTOR_CACHE_SECONDS = 10
 DIRECTOR_CACHE_SECONDS_MIN = 1
 DIRECTOR_CACHE_SECONDS_MAX = 120
+# How many Security bots play a director round, and its limits (the same as bots_per_team).
+DIRECTOR_SECURITY_BOTS = 6
+DIRECTOR_SECURITY_BOTS_MIN = 1
+DIRECTOR_SECURITY_BOTS_MAX = 16
 
 BuildState = Literal["queued", "running", "succeeded", "failed"]
 # A build compiles our map; a baseline plays a stock map with its shipped nav.
@@ -66,6 +70,7 @@ class BuildInput:
     director_wave_seconds: int = DIRECTOR_WAVE_SECONDS
     director_cache_range: int = DIRECTOR_CACHE_RANGE
     director_cache_seconds: int = DIRECTOR_CACHE_SECONDS
+    director_security_bots: int = DIRECTOR_SECURITY_BOTS
     mode: RoundMode = "checkpoint"
     schema_version: int = SCHEMA_VERSION
 
@@ -103,6 +108,7 @@ class PlaytestInput:
     director_wave_seconds: int = DIRECTOR_WAVE_SECONDS
     director_cache_range: int = DIRECTOR_CACHE_RANGE
     director_cache_seconds: int = DIRECTOR_CACHE_SECONDS
+    director_security_bots: int = DIRECTOR_SECURITY_BOTS
     schema_version: int = SCHEMA_VERSION
 
 

@@ -73,6 +73,7 @@ DIRECTOR: dict[str, bool] = {}
 WAVE_SECONDS: dict[str, int] = {}
 # The director's cache range and cache seconds that the round activity received, by build id.
 CACHE_CHARGE: dict[str, tuple[int, int]] = {}
+SECURITY_BOTS: dict[str, int] = {}
 
 
 def good_files(**options: Any) -> dict[str, bytes]:
@@ -99,6 +100,7 @@ def activities(root: Path, compile_status: str) -> list[Callable[..., Any]]:
         DIRECTOR[arg.build_id] = arg.director
         WAVE_SECONDS[arg.build_id] = arg.director_wave_seconds
         CACHE_CHARGE[arg.build_id] = (arg.director_cache_range, arg.director_cache_seconds)
+        SECURITY_BOTS[arg.build_id] = arg.director_security_bots
         (root / arg.build_id / "server.log").write_text("L round started\n")
         rounds = [RoundResult(minutes=15.0, end_reason="time", kills=30, stuck_events=1, bots=12)]
         return PlaytestResult(status="ok", nav_area_count=40, rounds=rounds, files=["server.log"])
@@ -109,6 +111,7 @@ def activities(root: Path, compile_status: str) -> list[Callable[..., Any]]:
         DIRECTOR[arg.build_id] = arg.director
         WAVE_SECONDS[arg.build_id] = arg.director_wave_seconds
         CACHE_CHARGE[arg.build_id] = (arg.director_cache_range, arg.director_cache_seconds)
+        SECURITY_BOTS[arg.build_id] = arg.director_security_bots
         folder = root / arg.build_id
         (folder / "server.log").write_text("L push round started\n" if arg.mode == "push" else "L round started\n")
         # Stand-ins for game files that must never be served, even if they reached the folder.
@@ -775,3 +778,44 @@ def test_the_director_cache_options_default_to_three_hundred_units_and_ten_secon
     assert (options.director_cache_range, options.director_cache_seconds) == (300, 10)
     baseline = read_baseline_request(baseline_body(map="ministry"))
     assert (baseline.director_cache_range, baseline.director_cache_seconds) == (300, 10)
+
+
+def test_the_director_security_bots_option_reaches_the_round_activity_and_the_request_record(tmp_path: Path) -> None:
+    async def go() -> None:
+        async with gateway(tmp_path) as (http, client):
+            for kind in ("baseline", "build"):
+                fields = {"director": True, "director_security_bots": 10}
+                if kind == "baseline":
+                    resp = await http.post("/baselines", data=baseline_body(map="ministry", **fields), headers=AUTH)
+                else:
+                    resp = await http.post("/builds", data=make_tar(good_files(**fields)), headers=AUTH)
+                assert resp.status == 202, await resp.text()
+                build_id = (await resp.json())["build_id"]
+                await finished(http, client, build_id)
+                stored = json.loads((tmp_path / build_id / "request.json").read_text())
+                assert stored["director_security_bots"] == 10
+                assert SECURITY_BOTS[build_id] == 10
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("value", [1, 16])
+def test_the_director_security_bots_option_accepts_its_limits(value: int) -> None:
+    assert read_upload(make_tar(good_files(director_security_bots=value)))[0].director_security_bots == value
+    assert (
+        read_baseline_request(baseline_body(map="ministry", director_security_bots=value)).director_security_bots
+        == value
+    )
+
+
+@pytest.mark.parametrize("value", [0, 17, "6", 6.0, True])
+def test_the_director_security_bots_option_refuses_values_outside_its_limits(value: object) -> None:
+    with pytest.raises(UploadError):
+        read_upload(make_tar(good_files(director_security_bots=value)))
+    with pytest.raises(UploadError):
+        read_baseline_request(baseline_body(map="ministry", director_security_bots=value))
+
+
+def test_the_director_security_bots_option_defaults_to_six() -> None:
+    assert read_upload(make_tar(good_files()))[0].director_security_bots == 6
+    assert read_baseline_request(baseline_body(map="ministry")).director_security_bots == 6

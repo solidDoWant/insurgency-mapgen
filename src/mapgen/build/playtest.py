@@ -136,8 +136,10 @@ ROUND_TIMING = RoundTiming()
 RESEND_COMMANDS = ("mp_waitingforplayers_cancel 1", "mp_restartround 1")
 
 
-def round_recipe(bots_per_team: int) -> list[str]:
-    """The console commands that start a bot round; sent one line at a time once the console is quiet."""
+def round_recipe(bots_per_team: int, security_bots: int | None = None) -> list[str]:
+    """The console commands that start a bot round; sent one line at a time once the console is quiet.
+
+    ``security_bots`` sets the Security count when it differs from ``bots_per_team``, the Insurgent count."""
     return [
         "log on",
         "sv_logecho 1",
@@ -146,7 +148,7 @@ def round_recipe(bots_per_team: int) -> list[str]:
         "mp_coop_ai_teammates 1",
         "mp_coop_ai_teammate_count 0",
         f"ins_bot_add_t2 {bots_per_team}",
-        f"ins_bot_add {bots_per_team}",
+        f"ins_bot_add {bots_per_team if security_bots is None else security_bots}",
         "mp_waitingforplayers_cancel 1",
         "mp_restartround 1",
     ]
@@ -185,9 +187,12 @@ def push_start_commands() -> list[str]:
     return ["mp_waitingforplayers_cancel 1", "mp_restartround 1"]
 
 
-def short_team(counts: BotCounts, bots_per_team: int) -> str | None:
-    """The team that has fewer than ``bots_per_team`` bots (Security first on a tie), or ``None`` when both are full."""
-    short = [t for t in (SECURITY, INSURGENT) if counts.teams.get(t, 0) < bots_per_team]
+def short_team(counts: BotCounts, bots_per_team: int, security_bots: int | None = None) -> str | None:
+    """The team that has fewer bots than it should (Security first on a tie), or ``None`` when both are full.
+
+    Insurgents want ``bots_per_team``; Security wants ``security_bots``, or ``bots_per_team`` when unset."""
+    want = {SECURITY: bots_per_team if security_bots is None else security_bots, INSURGENT: bots_per_team}
+    short = [t for t in (SECURITY, INSURGENT) if counts.teams.get(t, 0) < want[t]]
     if not short:
         return None
     return min(short, key=lambda t: counts.teams.get(t, 0))

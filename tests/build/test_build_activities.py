@@ -1378,3 +1378,40 @@ def test_the_tick_interval_logged_before_the_timed_window_is_still_recorded(tmp_
     acts, folder = server_setup(tmp_path, {"round": [*bot_lines(6, 6), tick]})
     result = play(acts, folder, request())
     assert result.rounds[0].tick_interval == 0.03125
+
+
+def test_a_director_round_sends_its_security_bot_count_and_leaves_the_insurgents_alone(tmp_path: Path) -> None:
+    acts, folder = server_setup(tmp_path, {"round": bot_lines(10, 6)})
+    play(acts, folder, replace(request(), director=True, director_security_bots=10))
+    sent = (tmp_path / "server" / "stdin.txt").read_text().splitlines()
+    assert "ins_bot_add 10" in sent
+    assert "ins_bot_add_t2 6" in sent
+    assert "ins_bot_add 6" not in sent
+
+
+def test_a_round_without_the_director_ignores_the_security_bot_option(tmp_path: Path) -> None:
+    acts, folder = server_setup(tmp_path, {"round": bot_lines(6, 6)})
+    play(acts, folder, replace(request(), director=False, director_security_bots=10))
+    sent = (tmp_path / "server" / "stdin.txt").read_text().splitlines()
+    assert sent == [*RECIPE, "log off", "quit"]
+
+
+def test_the_default_director_security_bot_count_gives_the_usual_recipe(tmp_path: Path) -> None:
+    acts, folder = server_setup(tmp_path, {"round": bot_lines(6, 6)})
+    play(acts, folder, replace(request(), director=True))
+    sent = (tmp_path / "server" / "stdin.txt").read_text().splitlines()
+    assert sent[: len(RECIPE)] == RECIPE
+
+
+def test_the_round_recipe_adds_the_given_security_count() -> None:
+    recipe = pt.round_recipe(6, 10)
+    assert "ins_bot_add 10" in recipe
+    assert "ins_bot_add_t2 6" in recipe
+
+
+@pytest.mark.parametrize(
+    ("security", "insurgent", "team"),
+    [(6, 0, "insurgent"), (9, 6, "security"), (10, 6, None), (10, 5, "insurgent")],
+)
+def test_the_short_team_follows_the_security_count(security: int, insurgent: int, team: str | None) -> None:
+    assert pt.short_team(pt.count_bots(bot_lines(security, insurgent)), 6, 10) == team

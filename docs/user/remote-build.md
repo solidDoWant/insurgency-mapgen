@@ -28,6 +28,7 @@ Options:
 - `--director-wave-seconds N`: with `--director`, the game seconds between two waves that respawn dead Security bots, from 5 to 300. The default is 30. A wave also comes at once when all Security bots are dead. The summary lists the waves of each stage in the round's `waves`.
 - `--director-cache-range N`: with `--director`, how many units a Security bot can be from the active cache when it plants a charge, from 50 to 2000. The default is 300.
 - `--director-cache-seconds N`: with `--director`, how many game seconds a Security bot must stay near the active cache, with sight of it, before its charge destroys the cache. From 1 to 120. The default is 10. The summary tells how each cache fell in the round's `caches`.
+- `--director-security-bots N`: with `--director`, how many Security bots play the round. From 1 to 16. The default is 6. The Insurgent bots stay at `--bots-per-team`.
 - `--timescale N`: the engine time scale of the rounds, 1 to 8. The default is 4. Round lengths are in game time, so a 15-minute round takes about 4 real minutes at time scale 4.
 - `--bots-per-team N`: the number of bots on each team. The service default is 6.
 - `--wait-minutes N`: stop waiting after this time. The default is 240.
