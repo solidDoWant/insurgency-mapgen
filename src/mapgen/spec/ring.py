@@ -17,8 +17,10 @@ from mapgen.spec.lint import _against_wall, _graph, _place_openings, clear_spawn
 from mapgen.spec.model import Area, Box, Finding, Spec, Stage
 
 RING_RADIUS = 400
-# "About 400": the nearest a ring point may stand to its objective.
+# "About 400": the nearest a ring point may stand to its objective in the first search.
 RING_MIN_RADIUS = 300
+# The widened search takes any floor within `RING_RADIUS`, however near the objective.
+RING_WIDE_MIN_RADIUS = 0
 RING_POINTS = 6
 RING_MIN_POINTS = 2
 CAPPED_DISTANCE = 500
@@ -122,7 +124,7 @@ def _covers(spec: Spec, area: Area) -> list[Box]:
 
 
 def _ring_candidates(
-    spec: Spec, stage: Stage, approaches: Approaches, previous: Point | None
+    spec: Spec, stage: Stage, approaches: Approaches, previous: Point | None, min_radius: float = RING_MIN_RADIUS
 ) -> tuple[list[Point], dict[str, int]]:
     """The floor cells a ring point of the stage may stand on, and how many cells each rule turned away.
 
@@ -139,7 +141,7 @@ def _ring_candidates(
         blocks = _covers(spec, area) + ramp_boxes(spec).get(area.id, [])
         for x, y in clear_spawn_cells(area.box, area, blocks):
             cell = (x, y, area.min[2])
-            if not RING_MIN_RADIUS <= distance(cell, point) <= RING_RADIUS:
+            if not min_radius <= distance(cell, point) <= RING_RADIUS:
                 refused["radius"] += 1
             elif in_capture_zone(stage, x, y):
                 refused["capture zone"] += 1
@@ -154,8 +156,21 @@ def _ring_candidates(
     return cells, refused
 
 
+def _ring_search(
+    spec: Spec, stage: Stage, approaches: Approaches, previous: Point | None
+) -> tuple[list[Point], dict[str, int]]:
+    """The ring cells of the stage: the 300 to 400 unit search, widened to all floor within 400 when it is short.
+
+    The widened search keeps every other rule (capture zone, spacing from other objectives, sight).
+    """
+    cells, refused = _ring_candidates(spec, stage, approaches, previous)
+    if len(cells) >= RING_MIN_POINTS:
+        return cells, refused
+    return _ring_candidates(spec, stage, approaches, previous, RING_WIDE_MIN_RADIUS)
+
+
 def _ring_cells(spec: Spec, stage: Stage, approaches: Approaches, previous: Point | None) -> list[Point]:
-    return _ring_candidates(spec, stage, approaches, previous)[0]
+    return _ring_search(spec, stage, approaches, previous)[0]
 
 
 def ring_shortages(spec: Spec) -> list[Finding]:
@@ -171,7 +186,7 @@ def ring_shortages(spec: Spec) -> list[Finding]:
         point = objective_point(stage)
         if point is None:
             continue
-        cells, refused = _ring_candidates(spec, stage, approaches, previous)
+        cells, refused = _ring_search(spec, stage, approaches, previous)
         if len(cells) < RING_MIN_POINTS:
             reasons = ", ".join(f"{n} {name}" for name, n in refused.items() if n)
             findings.append(
@@ -181,7 +196,7 @@ def ring_shortages(spec: Spec) -> list[Finding]:
                     f"stage {stage.id}: {len(cells)} floor cells around the objective can hold a ring spawn point, "
                     f"needs {RING_MIN_POINTS}. Floor cells turned away, by the first rule they break: "
                     f"{reasons or 'none'}. Give the objective's area or an adjacent area hidden floor "
-                    f"{RING_MIN_RADIUS} to {RING_RADIUS} units from the objective (for example cover between it "
+                    f"within {RING_RADIUS} units of the objective (for example cover between it "
                     f"and the attackers' entrances).",
                 )
             )
@@ -211,7 +226,7 @@ def ring_problems(spec: Spec, points: list[tuple[Point, str, bool]]) -> list[str
 
     `points` holds every `ins_spawnpoint` as its origin, its stage and whether it is a ring point
     (not a point of a team spawn zone). Each objective needs at least `RING_MIN_POINTS` ring
-    points within `RING_MIN_RADIUS` to `RING_RADIUS` of it, outside its capture zone, out of sight of
+    points within `RING_RADIUS` of it, outside its capture zone, out of sight of
     the attackers' approach and `CAPPED_DISTANCE` from the previous objective. Points of other
     stages near an objective are only reported, by `cross_stage_warnings`.
     """
@@ -229,8 +244,8 @@ def ring_problems(spec: Spec, points: list[tuple[Point, str, bool]]) -> list[str
                 continue
             area = next((a for a in spec.areas if a.min[2] <= origin[2] <= a.box.max[2] and _contains(a, origin)), None)
             reasons = []
-            if not RING_MIN_RADIUS <= gap <= RING_RADIUS:
-                reasons.append(f"{gap:.0f} units from the objective, not {RING_MIN_RADIUS} to {RING_RADIUS}")
+            if not RING_WIDE_MIN_RADIUS <= gap <= RING_RADIUS:
+                reasons.append(f"{gap:.0f} units from the objective, more than {RING_RADIUS}")
             if in_capture_zone(stage, origin[0], origin[1]):
                 reasons.append("inside the capture zone")
             if previous is not None and distance(origin, previous) < CAPPED_DISTANCE:
