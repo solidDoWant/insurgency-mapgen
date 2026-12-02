@@ -298,7 +298,7 @@ def _ask_spec(run: _Run, prompt: str, number: int, previous: "_Previous | None",
     for attempt in range(1, MAX_SCHEMA_REPAIRS + 1):
         if not isinstance(parsed, CriticFinding):
             break
-        run.repairs.append({"revision": number, "attempt": attempt, "error": parsed.message})
+        run.repairs.append({"role": "builder", "revision": number, "attempt": attempt, "error": parsed.message})
         run.progress(f"revision {number}: the spec did not parse; asking the Builder to repair it ({attempt})")
         if previous is None:
             again = builder_prompt(plan, repair=parsed.message)
@@ -312,6 +312,27 @@ def _ask_spec(run: _Run, prompt: str, number: int, previous: "_Previous | None",
             )
         parsed = _parse_answer(run.ask("builder", again).text)
     return parsed
+
+
+def _ask_plan(run: _Run, number: int, findings: Sequence[Mapping[str, object]] = ()) -> str:
+    """Ask the Director for a plan. When the answer does not parse or fit the schema, send the error back and ask
+    again, up to `MAX_SCHEMA_REPAIRS` times; the last error is raised. These retries are not revisions; each one is
+    recorded in `run.repairs`, with revision 0 for the first plan."""
+    repair: str | None = None
+    for attempt in range(MAX_SCHEMA_REPAIRS + 1):
+        answer = run.ask("director", director_prompt(run.brief_text, findings=findings, repair=repair)).text
+        try:
+            text = fenced_yaml(answer)
+            parse_plan(text)
+        except AnswerError as failure:
+            if attempt == MAX_SCHEMA_REPAIRS:
+                raise
+            repair = str(failure)
+            run.repairs.append({"role": "director", "revision": number, "attempt": attempt + 1, "error": repair})
+            run.progress(f"revision {number}: the plan did not parse; asking the Director to repair it ({attempt + 1})")
+        else:
+            return text
+    raise AssertionError("unreachable")  # pragma: no cover
 
 
 def _evidence(spec: Spec, outcome: BuildOutcome, baselines: Sequence[Mapping[str, Any]]) -> BuildEvidence:
@@ -365,8 +386,7 @@ def generate(
     error: str | None = None
     try:
         progress("director: writing the layout plan")
-        plan_text = fenced_yaml(run.ask("director", director_prompt(brief_text)).text)
-        parse_plan(plan_text)
+        plan_text = _ask_plan(run, 0)
         run.write("plan.yaml", plan_text)
         run.plan_text = plan_text
         previous: _Previous | None = None
@@ -446,10 +466,7 @@ def _revision(
     if previous is not None and _changes_nothing_blocked(previous, spec):
         run.progress(f"revision {number}: the Builder changed nothing the findings name; asking the Director again")
         run.replanned.append(number)
-        run.plan_text = fenced_yaml(
-            run.ask("director", director_prompt(run.brief_text, findings=previous.findings)).text
-        )
-        parse_plan(run.plan_text)
+        run.plan_text = _ask_plan(run, number, previous.findings)
         run.write("plan.yaml", run.plan_text)
         parsed = _ask_spec(
             run,

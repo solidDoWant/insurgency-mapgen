@@ -38,7 +38,7 @@ The command uses these flags:
 - `failed`: every revision up to `--max-revisions` has a blocking finding. The command exits 1.
 - `error`: the model, the build service or the gate failed, for example at a usage limit. The revision that was in progress does not count. The command exits 1.
 
-An answer of the Builder that does not hold exactly one fenced `yaml` block, or whose YAML is not a valid spec, gets up to 2 repair retries. Each retry sends the error back to the Builder and does not count as a revision. When the answer still fails after 2 retries, the revision ends with one blocking `spec_unparseable` finding.
+An answer of the Builder that does not hold exactly one fenced `yaml` block, or whose YAML is not a valid spec, gets up to 2 repair retries. The same holds for the Director's layout plan. Each retry sends the error back to the Builder or the Director and does not count as a revision. When a spec still fails after 2 retries, the revision ends with one blocking `spec_unparseable` finding.
 
 ## The records
 
@@ -67,7 +67,7 @@ The command writes all records to `<out>/<map>/`. The map name contains only `a`
 - `seed` and `brief_sha256`: the seed of the brief and the SHA-256 of the brief file.
 - `revisions` and `outcome`: the revisions used and the outcome.
 - `replans` and `replanned`: how many times the Director wrote a new layout plan, and the revision numbers. The loop asks again when the Builder's answer leaves every element that a blocking finding names the same as before. That revision then skips its build and counts as one revision.
-- `schema_repairs`: one entry for each repair retry, with the `revision`, the `attempt` (1 or 2) and the `error` that was sent back to the Builder.
+- `schema_repairs`: one entry for each repair retry, with the `role` (`builder` or `director`), the `revision` (0 for the first plan), the `attempt` (1 or 2) and the `error` that was sent back. When a plan still fails after 2 retries, the run ends with `error`.
 - `error`: why the run ended with `error`, or `null`.
 - `wall_seconds`: the time that the run took.
 - `tokens`: `input_tokens` and `output_tokens` over all calls. Each is `null` when Claude Code reports no count.
