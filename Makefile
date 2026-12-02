@@ -52,7 +52,7 @@ lint: ## Run every linter and check (ruff lint and format, mypy --strict, shellc
 .PHONY: test-py
 test-py: ## Run the unit and property tests (pytest, corpus tests excluded). Prints the time of each step and the 10 slowest tests.
 	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" uv sync --locked
-	./scripts/ci/timed.sh pytest $(UV_RUN) pytest -n $(PYTEST_WORKERS) -m "not corpus and not service" --durations=10
+	./scripts/ci/timed.sh pytest $(UV_RUN) pytest -n $(PYTEST_WORKERS) -m "not corpus and not service and not real_run" --durations=10
 
 .PHONY: test-scripts
 test-scripts: ## Run the tests of the agent, CI and check scripts (the two slow ones in parallel). Prints the time of each.
@@ -81,6 +81,11 @@ corpus-ranges: ## Rewrite src/mapgen/generate/corpus_ranges.json (the ranges the
 build-check: ## Run the tests that need the deployed build service (MAPGEN_BUILD_URL, MAPGEN_BUILD_TOKEN) on the VM. They skip with a message when GET /healthz fails. CI never runs them. Needs MAPGEN_LIVE_TESTS=1 in the environment; agents never set it for these tests.
 	@[ "$${MAPGEN_LIVE_TESTS:-}" = 1 ] || { echo "build-check: the service tests skip unless MAPGEN_LIVE_TESTS=1 is set. They send real builds to the live service: only the operator sets it" >&2; exit 1; }
 	$(UV_RUN) pytest -m service -rs
+
+.PHONY: generate-check
+generate-check: ## Run one real `mapgen generate` on the fixed brief in tests/fixtures/real_run/ (real LLM through `claude`, deployed build service) and check the map. VM only; skips with a message without `claude` or the service. CI never runs it. Needs MAPGEN_LIVE_TESTS=1 in the environment; only the operator sets it.
+	@[ "$${MAPGEN_LIVE_TESTS:-}" = 1 ] || { echo "generate-check: the real-run tests skip unless MAPGEN_LIVE_TESTS=1 is set. They call the LLM and build on the live service: only the operator sets it" >&2; exit 1; }
+	timeout 6h $(UV_RUN) pytest -m real_run -rs
 
 .PHONY: test-guard
 test-guard: ## Fail if HEAD deletes, unlists or skips a test named on a `Tests:` line of a checklist since its merge base with BASE (default origin/master; CI passes the PR labels).

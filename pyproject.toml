@@ -101,9 +101,10 @@ testpaths = ["tests"]
 norecursedirs = [".*", "*.egg", "dist", "node_modules", "venv"]
 # The default selection is the one `make test` runs; `make corpus-check`, `make build-check` and the
 # scoreboard pass their own `-m`, and the last `-m` wins.
-addopts = ["--strict-markers", "--strict-config", "-ra", "-m", "not corpus and not service"]
+addopts = ["--strict-markers", "--strict-config", "-ra", "-m", "not corpus and not service and not real_run"]
 markers = [
     "corpus: needs the official corpus (MAPGEN_CORPUS, default /workspace/corpus); `make corpus-check` runs these, `make test` skips them",
     "service: needs the deployed build service (MAPGEN_BUILD_URL, MAPGEN_BUILD_TOKEN); `make build-check` runs these, `make test` leaves them out",
+    "real_run: a real LLM and the build service, minutes to hours; `make generate-check` runs these, `make build-check` and `make test` leave them out",
 ]
 xfail_strict = true
