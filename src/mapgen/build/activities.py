@@ -971,7 +971,11 @@ class BuildActivities:
             return done
         await self._checked(con, [obj.STATE_COMMAND])
         await self._read_for(con, self.round_timing.poll_seconds)
-        return replace(done, developer_lines=obj.state_lines(con.recorded))
+        state = obj.state_lines(con.recorded)
+        first = len(con.recorded)
+        await self._checked(con, obj.dump_commands(stage.stage))
+        await self._read_for(con, self.round_timing.poll_seconds)
+        return replace(done, developer_lines=[*state, *obj.dump_lines(con.recorded[first:])])
 
     async def _load_director(self, con: _RoundConsole, request: PlaytestInput, check: ObjectiveCheck) -> None:
         """Load the director once the check passed, before the restart so it sees the timed round start.

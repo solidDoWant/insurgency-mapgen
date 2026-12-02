@@ -786,6 +786,37 @@ def test_a_failed_capture_records_the_objective_state_the_plugin_reports(tmp_pat
     assert stage.developer_lines == [ln.split(": ", 1)[1] for ln in STATE_LINES]
 
 
+def test_a_failed_capture_records_the_dump_of_its_zone_point_and_objective_resource(tmp_path: Path) -> None:
+    unrelated = "L 12/02/2026 - 00:57:30: mapgen_telemetry pos uid=4 team=3 x=1.0 y=2.0 z=0.0 t=85.09"
+    first = obj.stage_plan(*_first_plan_inputs())[0]
+    zone_dump, point_dump, resource_dump = obj.dump_commands(first.stage)
+    _, _, result = _check_round_result(
+        tmp_path,
+        {
+            _first_capture_command(): [unrelated, *[act.TICK_LINE] * STAGE_TICKS],
+            obj.STATE_COMMAND: STATE_LINES,
+            zone_dump: ["m_bDisabled : 0", unrelated],
+            point_dump: ["m_iName : plaza"],
+            resource_dump: ["m_iNumControlPoints : 3"],
+        },
+    )
+    assert result.objective_check is not None
+    lines = result.objective_check.stages[0].developer_lines
+    assert lines[-3:] == ["ent_dump: m_bDisabled : 0", "ent_dump: m_iName : plaza", "ent_dump: m_iNumControlPoints : 3"]
+
+
+def test_dump_commands_name_the_zone_the_point_and_the_resource() -> None:
+    assert obj.dump_commands("stage_3") == [
+        "ent_dump capture_stage_3",
+        "ent_dump stage_3",
+        "ent_dump ins_objective_resource",
+    ]
+
+
+def test_dump_lines_stop_at_the_limit() -> None:
+    assert len(obj.dump_lines([f"m_{i} : 0" for i in range(obj.DUMP_LIMIT + 1)])) == obj.DUMP_LIMIT
+
+
 def test_a_completed_capture_asks_for_no_objective_state(tmp_path: Path) -> None:
     folder, _ = _check_round(tmp_path, {})
     assert obj.STATE_COMMAND not in [c for _, c in _stamped(folder)]
@@ -794,6 +825,11 @@ def test_a_completed_capture_asks_for_no_objective_state(tmp_path: Path) -> None
 def test_state_lines_keep_only_the_plugin_state_lines() -> None:
     other = "L 12/02/2026 - 00:57:30: mapgen_telemetry pos uid=4 team=3 x=1.0 y=2.0 z=0.0 t=85.09"
     assert obj.state_lines([other, *STATE_LINES, "noise"]) == [ln.split(": ", 1)[1] for ln in STATE_LINES]
+
+
+def _first_plan_inputs() -> tuple[str, str, str]:
+    built = build_map(_first())
+    return built.script, built.vmf, built.name
 
 
 def _first_capture_command() -> str:
