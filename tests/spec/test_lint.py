@@ -267,13 +267,14 @@ def test_attacker_point_minimum(points: int, bad: bool) -> None:
 def test_spawn_zone_must_have_room_at_spacing(width: int, bad: bool) -> None:
     data = base()
     # 16 defenders need 4 x 4 cells; cells start 24 in from the zone and are 48 apart
-    find(data["stages"], "stage_plaza")["defenders"]["zone"] = {"min": [816, 16, 0], "size": [width, 192, 128]}
+    find(data["stages"], "stage_plaza")["defenders"]["zone"] = {"min": [816, 544, 0], "size": [width, 192, 128]}
     assert ("spawn-zone-too-small" in codes(data)) is bad
 
 
 def test_spawn_cells_keep_clear_of_cover() -> None:
     data = base()
     # a box between the defender cells takes the hull clearance of four of them
+    find(data["stages"], "stage_plaza")["defenders"]["zone"] = {"min": [816, 544, 0], "size": [192, 192, 128]}
     data["cover"].append({"id": "pillar", "area": "armory", "min": [912, 640, 0], "size": [16, 16, 64]})
     assert all_ids(data, "spawn-zone-too-small") == {("stage_plaza", "armory")}
 
@@ -338,22 +339,22 @@ def test_capture_zone_spans_the_height_above_the_floor_that_the_nav_check_uses(l
 def test_spawn_points_spread_over_the_zone() -> None:
     data = base()
     stage = find(data["stages"], "stage_plaza")
-    stage["defenders"]["zone"] = {"min": [800, 0, 0], "size": [512, 512, 128]}
+    stage["defenders"]["zone"] = {"min": [800, 528, 0], "size": [512, 256, 128]}
     spec = Spec.model_validate(data)
     defenders = spec.stages[0].defenders
     assert defenders is not None
-    area = next(a for a in spec.areas if a.id == "plaza")
+    area = next(a for a in spec.areas if a.id == "armory")
     cells = spawn_cells(defenders.zone, area, [c.box for c in spec.cover], defenders.points)
     assert len(cells) == 16
     assert spawn_spread(cells) >= MIN_SPAWN_SPREAD["defenders"]
-    assert max(c[1] for c in cells) - min(c[1] for c in cells) >= 400
+    assert max(c[0] for c in cells) - min(c[0] for c in cells) >= 400
 
 
 def test_points_bunched_in_a_small_zone_are_reported() -> None:
     data = base()
     stage = find(data["stages"], "stage_plaza")
-    stage["defenders"]["zone"] = {"min": [816, 16, 0], "size": [192, 192, 128]}
-    assert all_ids(data, "spawn-points-bunched") == {("stage_plaza", "plaza")}
+    stage["defenders"]["zone"] = {"min": [816, 544, 0], "size": [192, 192, 128]}
+    assert all_ids(data, "spawn-points-bunched") == {("stage_plaza", "armory")}
 
 
 def test_spawn_area_with_one_way_out_is_reported() -> None:
