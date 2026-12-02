@@ -69,6 +69,8 @@ class StagePlan:
     # Where a capturing bot is put: the control point's origin. ``None`` for a cache.
     target: tuple[float, float, float] | None
     zone: str
+    # Half the capture zone's shorter side from the VMF; ``None`` for a cache or a zone the VMF lacks.
+    zone_half: float | None = None
 
 
 def stage_plan(script_text: str, vmf_text: str, map_name: str) -> list[StagePlan]:
@@ -81,7 +83,14 @@ def stage_plan(script_text: str, vmf_text: str, map_name: str) -> list[StagePlan
     script = parse_map_script(script_text, map_name)
     caches = {e.get("ControlPoint") for e in script.entities if e.classname == "obj_weapon_cache"}
     points: dict[str, tuple[float, float, float]] = {}
-    for ent in sorted(VMF.parse(Keyvalues.parse(vmf_text)).by_class["point_controlpoint"], key=lambda e: e.id):
+    vmf = VMF.parse(Keyvalues.parse(vmf_text))
+    halves: dict[str, float] = {}
+    for zone_ent in sorted(vmf.by_class["trigger_capture_zone"], key=lambda e: e.id):
+        for solid in zone_ent.solids:
+            low, high = solid.get_bbox()
+            half = min(high.x - low.x, high.y - low.y) / 2
+            halves[zone_ent["controlpoint"]] = min(half, halves.get(zone_ent["controlpoint"], half))
+    for ent in sorted(vmf.by_class["point_controlpoint"], key=lambda e: e.id):
         origin = Vec.from_str(ent["origin"])
         points.setdefault(ent["targetname"], (origin.x, origin.y, origin.z))
     plan: list[StagePlan] = []
@@ -90,7 +99,7 @@ def stage_plan(script_text: str, vmf_text: str, map_name: str) -> list[StagePlan
         if stage in caches:
             plan.append(StagePlan(stage, "cache", None, zone))
         elif stage in points:
-            plan.append(StagePlan(stage, "capture", points[stage], zone))
+            plan.append(StagePlan(stage, "capture", points[stage], zone, halves.get(stage)))
         else:
             raise ValueError(f"stage {stage!r} has no point_controlpoint in the VMF")
     return plan
@@ -131,14 +140,18 @@ def spawns_moved(states: dict[tuple[str, int], bool], current: str, following: s
     return all(states.get((following, team)) is True and states.get((current, team)) is False for team in TEAMS)
 
 
-def capture_commands(target: tuple[float, float, float]) -> list[str]:
+def capture_commands(stage: StagePlan) -> list[str]:
     """Move every live Security bot into the capture zone, 16 units above the floor under the point, in one command.
 
-    The plugin picks the bots when the command runs and spreads them on a ring around the point.
+    The plugin picks the bots when the command runs and spreads them on a ring around the point. The ring's
+    largest radius is half the zone's half-size, so a bot that drifts a little still stands in a small zone.
     """
-    x, y, z = (round(v) for v in target)
+    assert stage.target is not None
+    x, y, z = (round(v) for v in stage.target)
     z += BOT_HEIGHT - POINT_HEIGHT
-    return [f"mapgen_teleport {x} {y} {z}"]
+    if stage.zone_half is None:
+        return [f"mapgen_teleport {x} {y} {z}"]
+    return [f"mapgen_teleport {x} {y} {z} {round(stage.zone_half / 2)}"]
 
 
 def teleport_report(lines: Iterable[str], target: tuple[float, float, float]) -> list[str]:
