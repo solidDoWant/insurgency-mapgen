@@ -20,7 +20,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from mapgen.build.models import DIRECTOR_WAVE_SECONDS, RoundResult
+from mapgen.build.models import DIRECTOR_CACHE_RANGE, DIRECTOR_CACHE_SECONDS, DIRECTOR_WAVE_SECONDS, RoundResult
 from mapgen.build.stuck import count_stuck_episodes
 from mapgen.build.telemetry import parse_round
 from mapgen.model.botlog import parse_log
@@ -380,13 +380,17 @@ def install_sourcemod(
     *,
     director: bool = False,
     wave_seconds: int = DIRECTOR_WAVE_SECONDS,
+    cache_range: int = DIRECTOR_CACHE_RANGE,
+    cache_seconds: int = DIRECTOR_CACHE_SECONDS,
 ) -> bool:
     """Copy MetaMod:Source, SourceMod and the telemetry plugin from the image into the clone.
 
     The image keeps ``mapgen_director`` in SourceMod's ``plugins/disabled``, which SourceMod never
     loads. With ``director`` it is copied up into ``plugins``; without it, a copy left in the clone by
     an earlier round is removed, because the clone outlives the round. The director's config file
-    sets its seconds between reinforcement waves to ``wave_seconds``.
+    sets its seconds between reinforcement waves to ``wave_seconds``, and the range and game seconds a
+    Security bot stays near the active cache before its planted charge destroys it to ``cache_range``
+    and ``cache_seconds``.
 
     Returns ``False`` when the image has none (a development machine), so the round runs without
     telemetry instead of failing. Raises ``FileNotFoundError`` when ``director`` is asked for and the
@@ -415,7 +419,10 @@ def install_sourcemod(
     if director:
         shutil.copyfile(source / SOURCEMOD_PLUGINS / "disabled" / DIRECTOR_PLUGIN, plugins / DIRECTOR_PLUGIN)
         (game / DIRECTOR_CONFIG).write_text(
-            f"// Written by the build worker for this round.\nmapgen_director_wave_seconds {int(wave_seconds)}\n",
+            "// Written by the build worker for this round.\n"
+            f"mapgen_director_wave_seconds {int(wave_seconds)}\n"
+            f"mapgen_director_cache_range {int(cache_range)}\n"
+            f"mapgen_director_cache_seconds {int(cache_seconds)}\n",
             encoding="utf-8",
         )
     else:
@@ -659,6 +666,7 @@ def round_result(
         stages_reached=telemetry.stages_reached,
         captures=telemetry.captures,
         waves=telemetry.waves,
+        caches=telemetry.caches,
         telemetry_samples=len(telemetry.samples),
         telemetry_skipped=telemetry.skipped,
         tick_interval=telemetry.tick_interval,

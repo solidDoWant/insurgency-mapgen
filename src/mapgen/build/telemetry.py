@@ -1,7 +1,8 @@
 """Reading the ``mapgen_telemetry`` game-log lines of a round.
 
 The plugin (``images/builder/sourcemod``) writes ``mapgen_telemetry <event> key=value ...`` lines;
-the director plugin's ``mapgen_director wave ...`` lines give the reinforcement waves.
+the director plugin's ``mapgen_director wave ...`` lines give the reinforcement waves, and its
+``mapgen_director cache_charge ...`` lines tell which caches a planted charge destroyed.
 The log is untrusted input: a line that does not parse, or has a missing, non-finite or out-of-range
 value, is skipped and counted, and never stops the build.
 """
@@ -15,13 +16,14 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from mapgen.build.models import Capture, StageWaves
+from mapgen.build.models import CacheCause, CacheFall, Capture, StageWaves
 from mapgen.model.nav import NavFormatError, load_nav
 from mapgen.model.objectives import AreaLocator
 
 # The puppet leader that ``mapgen_director`` adds is not a measured bot; its uid comes from these lines.
 _LEADER = re.compile(r"^L \d\d/\d\d/\d{4} - \d\d:\d\d:\d\d: mapgen_director leader uid=(?P<uid>\d{1,10}) ")
 _WAVE = re.compile(r"^L \d\d/\d\d/\d{4} - \d\d:\d\d:\d\d: mapgen_director wave(?P<rest>.*)$")
+_CHARGE = re.compile(r"^L \d\d/\d\d/\d{4} - \d\d:\d\d:\d\d: mapgen_director cache_charge(?P<rest>.*)$")
 _LINE = re.compile(r"^L \d\d/\d\d/\d{4} - \d\d:\d\d:\d\d: mapgen_telemetry (?P<event>\S+)(?P<rest>.*)$")
 MAX_LINE = 512
 MAX_STAGE = 255
@@ -35,6 +37,7 @@ _REQUIRED: dict[str, tuple[str, ...]] = {
     "tick_interval": ("s",),
     "pos": ("uid", "team", "x", "y", "z", "t"),
     "wave": ("n", "respawned", "stage", "t"),
+    "cache_charge": ("stage", "bot", "t"),
 }
 # Bots on a team; a wave never respawns more.
 MAX_TEAM = 64
@@ -60,6 +63,7 @@ class RoundTelemetry:
     skipped: int = 0
     tick_interval: float | None = None
     waves: list[StageWaves] = field(default_factory=list)
+    caches: list[CacheFall] = field(default_factory=list)
 
 
 class _Bad(ValueError):
@@ -148,6 +152,38 @@ def _wave(line: str, rest: str) -> tuple[int, int]:
     return stage, respawned
 
 
+def _charge(line: str, rest: str) -> int:
+    """The stage of one ``cache_charge`` line; raises ``_Bad`` when it does not parse."""
+    if len(line) > MAX_LINE:
+        raise _Bad(line[:40])
+    fields = _fields("cache_charge", rest)
+    stage = _integer(fields, "stage", MAX_STAGE)
+    if stage < 0 or _integer(fields, "bot", 1_000_000_000) < 0 or _number(fields, "t", MAX_TIME) < 0:
+        raise _Bad("cache_charge")
+    return stage
+
+
+def _director_line(line: str, result: RoundTelemetry, waves: dict[int, tuple[int, int]], charged: set[int]) -> bool:
+    """Reads a director ``wave`` or ``cache_charge`` line into ``waves`` or ``charged``; ``False`` for other lines.
+
+    A director line that does not parse counts in ``result.skipped``.
+    """
+    charge = _CHARGE.match(line)
+    wave = _WAVE.match(line)
+    if charge is None and wave is None:
+        return False
+    try:
+        if charge is not None:
+            charged.add(_charge(line, charge["rest"]))
+        elif wave is not None:
+            stage, respawned = _wave(line, wave["rest"])
+            count, total_respawned = waves.get(stage, (0, 0))
+            waves[stage] = (count + 1, total_respawned + respawned)
+    except _Bad:
+        result.skipped += 1
+    return True
+
+
 def parse_round(lines: Iterable[str]) -> RoundTelemetry:
     """Stages reached, captures and position samples from one round's log lines, in log order.
 
@@ -155,7 +191,9 @@ def parse_round(lines: Iterable[str]) -> RoundTelemetry:
     inside the round: a game round starts at ``stage_start i=0``, and a stage counts once per game round.
     ``captures`` holds the first completion of each stage in each game round. ``samples`` leave out the
     director's puppet leader. ``waves`` sums the director's reinforcement waves and the bots they
-    respawned per stage over the game rounds, sorted by stage.
+    respawned per stage over the game rounds, sorted by stage. ``caches`` holds each counted ``destroyed``
+    stage, in log order, with ``by`` ``charge`` when a ``cache_charge`` line of that stage came earlier in
+    the same game round and ``damage`` otherwise.
     """
     lines = list(lines)
     leaders = {int(m["uid"]) for line in lines if (m := _LEADER.match(line)) is not None}
@@ -165,16 +203,9 @@ def parse_round(lines: Iterable[str]) -> RoundTelemetry:
     total = 0
     started = False
     waves: dict[int, tuple[int, int]] = {}
+    charged: set[int] = set()
     for line in lines:
-        wave = _WAVE.match(line)
-        if wave is not None:
-            try:
-                stage, respawned = _wave(line, wave["rest"])
-            except _Bad:
-                result.skipped += 1
-                continue
-            count, total_respawned = waves.get(stage, (0, 0))
-            waves[stage] = (count + 1, total_respawned + respawned)
+        if _director_line(line, result, waves, charged):
             continue
         match = _LINE.match(line)
         if match is None:
@@ -189,10 +220,14 @@ def parse_round(lines: Iterable[str]) -> RoundTelemetry:
             if event.stage == 0 and (started or done):
                 total += len(done)
                 done = set()
+                charged.clear()
             started = True
         elif event.kind in ("captured", "destroyed") and event.stage not in done:
             done.add(event.stage)
             result.captures.append(Capture(stage=event.stage, t=round(event.t, 2)))
+            if event.kind == "destroyed":
+                by: CacheCause = "charge" if event.stage in charged else "damage"
+                result.caches.append(CacheFall(stage=event.stage, t=round(event.t, 2), by=by))
         elif event.kind == "tick_interval":
             result.tick_interval = event.seconds
         elif event.sample is not None and event.sample.uid not in leaders:

@@ -6,7 +6,7 @@ from pathlib import Path
 from mapgen.build import objective as obj
 from mapgen.build import playtest as pt
 from mapgen.build import telemetry as tm
-from mapgen.build.models import BuildSummary, Capture, StageWaves
+from mapgen.build.models import BuildSummary, CacheFall, Capture, StageWaves
 from mapgen.build.summary import summary_json
 from tests.model.test_nav import two_area_nav
 
@@ -111,7 +111,7 @@ def test_round_result_carries_the_telemetry_counts() -> None:
 def test_the_summary_json_has_the_new_fields_and_the_telemetry_files_are_allowed() -> None:
     doc = json.loads(summary_json(BuildSummary("b", "mg_x_coop", "succeeded", stages_reached=2)))
     assert doc["stages_reached"] == 2
-    assert doc["schema_version"] == 9
+    assert doc["schema_version"] == 10
     assert {"telemetry-1.jsonl", "telemetry-2.jsonl", "telemetry-3.jsonl"} <= pt.artifact_names("mg_x_coop")
 
 
@@ -244,3 +244,61 @@ def test_the_round_and_the_summary_carry_the_waves() -> None:
     doc = json.loads(summary_json(BuildSummary("b", "mg_x_coop", "succeeded", rounds=[r])))
     assert doc["rounds"][0]["waves"] == [{"respawned": 3, "stage": 0, "waves": 1}]
     assert pt.round_result([line("stage_start", "i=0")], [], 1.0, "time").waves == []
+
+
+def charge(stage: int, bot: int = 7, t: float = 40.0) -> str:
+    return f"L 01/02/2030 - 10:00:00: mapgen_director cache_charge stage={stage} bot={bot} t={t:.2f}"
+
+
+def test_each_destroyed_cache_says_whether_a_planted_charge_or_other_damage_destroyed_it() -> None:
+    lines = [
+        line("stage_start", "i=0"),
+        charge(0, t=40.0),
+        line("destroyed", "i=0 team=2 t=40.00"),
+        line("stage_start", "i=1"),
+        line("captured", "i=1 team=2 t=90.00"),
+        line("stage_start", "i=2"),
+        line("destroyed", "i=2 team=2 t=150.00"),
+    ]
+    result = tm.parse_round(lines)
+    assert result.caches == [CacheFall(stage=0, t=40.0, by="charge"), CacheFall(stage=2, t=150.0, by="damage")]
+    assert result.skipped == 0
+
+
+def test_a_charge_counts_only_for_its_own_stage_and_game_round() -> None:
+    lines = [
+        line("stage_start", "i=0"),
+        charge(0),
+        line("destroyed", "i=0 team=2 t=40.00"),
+        line("stage_start", "i=1"),
+        # A charge of another stage does not explain this cache.
+        charge(0, t=60.0),
+        line("destroyed", "i=1 team=2 t=61.00"),
+        # The next game round starts again; the earlier charge of stage 0 is not this one's.
+        line("stage_start", "i=0"),
+        line("destroyed", "i=0 team=2 t=30.00"),
+    ]
+    assert [c.by for c in tm.parse_round(lines).caches] == ["charge", "damage", "damage"]
+
+
+def test_malformed_cache_charge_lines_are_skipped_and_counted() -> None:
+    bad = [
+        "L 01/02/2030 - 10:00:00: mapgen_director cache_charge bot=7 t=3.00",  # no stage
+        charge(0).replace("stage=0", "stage=x"),
+        charge(-1),
+        charge(256),
+        charge(0, bot=-1),
+        charge(0).replace("t=40.00", "t=nan"),
+        charge(0) + " x" * 300,
+    ]
+    result = tm.parse_round([line("stage_start", "i=0"), *bad, line("destroyed", "i=0 team=2 t=50.00")])
+    assert result.skipped == len(bad)
+    assert result.caches == [CacheFall(stage=0, t=50.0, by="damage")]
+
+
+def test_the_round_and_the_summary_carry_how_each_cache_fell() -> None:
+    lines = [line("stage_start", "i=0"), charge(0), line("destroyed", "i=0 team=2 t=40.00")]
+    r = pt.round_result(lines, lines, 1.0, "time")
+    assert r.caches == [CacheFall(stage=0, t=40.0, by="charge")]
+    doc = json.loads(summary_json(BuildSummary("b", "mg_x_coop", "succeeded", rounds=[r])))
+    assert doc["rounds"][0]["caches"] == [{"by": "charge", "stage": 0, "t": 40.0}]

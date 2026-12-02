@@ -42,6 +42,12 @@ from ulid import ULID
 
 from mapgen.build.models import (
     ARTIFACTS_ROOT,
+    DIRECTOR_CACHE_RANGE,
+    DIRECTOR_CACHE_RANGE_MAX,
+    DIRECTOR_CACHE_RANGE_MIN,
+    DIRECTOR_CACHE_SECONDS,
+    DIRECTOR_CACHE_SECONDS_MAX,
+    DIRECTOR_CACHE_SECONDS_MIN,
     DIRECTOR_WAVE_SECONDS,
     DIRECTOR_WAVE_SECONDS_MAX,
     DIRECTOR_WAVE_SECONDS_MIN,
@@ -110,6 +116,12 @@ class BuildOptions(pydantic.BaseModel):
     director_wave_seconds: int = pydantic.Field(
         default=DIRECTOR_WAVE_SECONDS, ge=DIRECTOR_WAVE_SECONDS_MIN, le=DIRECTOR_WAVE_SECONDS_MAX
     )
+    director_cache_range: int = pydantic.Field(
+        default=DIRECTOR_CACHE_RANGE, ge=DIRECTOR_CACHE_RANGE_MIN, le=DIRECTOR_CACHE_RANGE_MAX
+    )
+    director_cache_seconds: int = pydantic.Field(
+        default=DIRECTOR_CACHE_SECONDS, ge=DIRECTOR_CACHE_SECONDS_MIN, le=DIRECTOR_CACHE_SECONDS_MAX
+    )
 
     @pydantic.field_validator("map_name")
     @classmethod
@@ -135,6 +147,12 @@ class BaselineRequest(pydantic.BaseModel):
     director: bool = False
     director_wave_seconds: int = pydantic.Field(
         default=DIRECTOR_WAVE_SECONDS, ge=DIRECTOR_WAVE_SECONDS_MIN, le=DIRECTOR_WAVE_SECONDS_MAX
+    )
+    director_cache_range: int = pydantic.Field(
+        default=DIRECTOR_CACHE_RANGE, ge=DIRECTOR_CACHE_RANGE_MIN, le=DIRECTOR_CACHE_RANGE_MAX
+    )
+    director_cache_seconds: int = pydantic.Field(
+        default=DIRECTOR_CACHE_SECONDS, ge=DIRECTOR_CACHE_SECONDS_MIN, le=DIRECTOR_CACHE_SECONDS_MAX
     )
 
     @pydantic.field_validator("map")
@@ -356,6 +374,8 @@ async def _post_baseline(request: web.Request) -> web.Response:
         mode=baseline.mode,
         director=baseline.director,
         director_wave_seconds=baseline.director_wave_seconds,
+        director_cache_range=baseline.director_cache_range,
+        director_cache_seconds=baseline.director_cache_seconds,
     )
     return await _start(request, "Baseline", folder, build, kind="baseline")
 
@@ -378,6 +398,8 @@ async def _start(
     if build.director:
         stored["director"] = True
         stored["director_wave_seconds"] = build.director_wave_seconds
+        stored["director_cache_range"] = build.director_cache_range
+        stored["director_cache_seconds"] = build.director_cache_seconds
     if kind != "build":
         stored["kind"] = kind
     (folder / REQUEST_FILE).write_text(json.dumps(stored, indent=2, sort_keys=True) + "\n")

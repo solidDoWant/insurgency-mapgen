@@ -10,6 +10,7 @@
 #include <sourcemod>
 #include <sdktools>
 #include <sdkhooks>
+#include "mapgen_cache.inc"
 
 #define SAMPLE_SECONDS 5.0
 // The puppet leader that mapgen_director adds is not a measured bot; it has no pos lines.
@@ -107,9 +108,9 @@ void DescribeHealth(int entity, char[] buffer, int size)
     Format(buffer, size, "m_iHealth=%s m_flHealth=%s m_iMaxHealth=%s", ihealth, flhealth, maxhealth);
 }
 
-// Damages the stage's obj_weapon_cache with blast damage, the one type its OnTakeDamage always accepts.
-// env_explosion and inputs do not destroy it. The attacker is a live Security player (the cache refuses
-// a player whose team is locked out of its control point), or the world when none is alive.
+// Damages the stage's obj_weapon_cache with the blast of mapgen_cache.inc. The attacker is a live
+// Security player (the cache refuses a player whose team is locked out of its control point), or the
+// world when none is alive.
 public Action Command_DamageCache(int args)
 {
     char stage[64];
@@ -133,19 +134,13 @@ public Action Command_DamageCache(int args)
         point = FindByName("point_controlpoint", stage);
     }
     int attacker = FirstLiveSecurity();
-    // A cache's health is the float ins_cache_health, not m_iHealth (which stays 0).
-    ConVar cvar = FindConVar("ins_cache_health");
-    float cacheHealth = cvar == null ? 0.0 : cvar.FloatValue;
-    float damage = cacheHealth * 2.0;
-    if (damage < 10000.0)
-    {
-        damage = 10000.0;
-    }
+    float cacheHealth = CacheHealth();
+    float damage = CacheBlastDamage();
     char fields[160];
     DescribeHealth(cache, fields, sizeof(fields));
     LogToGame("mapgen_telemetry damage_cache stage=%s phase=before ins_cache_health=%.1f damage=%.1f %s takedamage=%d point=%s attacker=%d",
         stage, cacheHealth, damage, fields, GetEntProp(cache, Prop_Data, "m_takedamage"), point == -1 ? "none" : "found", attacker);
-    SDKHooks_TakeDamage(cache, attacker, attacker, damage, DMG_BLAST);
+    BlastCache(cache, attacker);
     // The cache may be gone after the damage.
     if (IsValidEntity(cache))
     {

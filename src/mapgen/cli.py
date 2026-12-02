@@ -19,7 +19,17 @@ from mapgen.analyze.ranges import compute_ranges, load_documents
 from mapgen.build import gate
 from mapgen.build import playtest as pt
 from mapgen.build.loop import Step, loop_document, run_steps, write_loop
-from mapgen.build.models import DIRECTOR_WAVE_SECONDS, DIRECTOR_WAVE_SECONDS_MAX, DIRECTOR_WAVE_SECONDS_MIN
+from mapgen.build.models import (
+    DIRECTOR_CACHE_RANGE,
+    DIRECTOR_CACHE_RANGE_MAX,
+    DIRECTOR_CACHE_RANGE_MIN,
+    DIRECTOR_CACHE_SECONDS,
+    DIRECTOR_CACHE_SECONDS_MAX,
+    DIRECTOR_CACHE_SECONDS_MIN,
+    DIRECTOR_WAVE_SECONDS,
+    DIRECTOR_WAVE_SECONDS_MAX,
+    DIRECTOR_WAVE_SECONDS_MIN,
+)
 from mapgen.build.remote import (
     Gateway,
     RemoteBuildError,
@@ -260,6 +270,8 @@ def _remote_build(arguments: argparse.Namespace) -> int:
         if arguments.director:
             options["director"] = True
             options["director_wave_seconds"] = arguments.director_wave_seconds
+            options["director_cache_range"] = arguments.director_cache_range
+            options["director_cache_seconds"] = arguments.director_cache_seconds
         result = remote_build(
             gateway,
             pack_request(built.name, vmf, built.script.encode("utf-8"), options),
@@ -344,6 +356,8 @@ def _loop(arguments: argparse.Namespace, registry: Registry) -> int:
         objective_check=False,
         director=False,
         director_wave_seconds=DIRECTOR_WAVE_SECONDS,
+        director_cache_range=DIRECTOR_CACHE_RANGE,
+        director_cache_seconds=DIRECTOR_CACHE_SECONDS,
     )
     report = argparse.Namespace(
         map=name,
@@ -834,6 +848,24 @@ def _add_remote_build_parser(commands: "argparse._SubParsersAction[argparse.Argu
         metavar=f"{{{DIRECTOR_WAVE_SECONDS_MIN}..{DIRECTOR_WAVE_SECONDS_MAX}}}",
         help=f"with --director, game seconds between waves that respawn dead Security bots "
         f"(default {DIRECTOR_WAVE_SECONDS})",
+    )
+    remote.add_argument(
+        "--director-cache-range",
+        type=int,
+        default=DIRECTOR_CACHE_RANGE,
+        choices=range(DIRECTOR_CACHE_RANGE_MIN, DIRECTOR_CACHE_RANGE_MAX + 1),
+        metavar=f"{{{DIRECTOR_CACHE_RANGE_MIN}..{DIRECTOR_CACHE_RANGE_MAX}}}",
+        help=f"with --director, units from the active cache within which a Security bot plants a charge "
+        f"(default {DIRECTOR_CACHE_RANGE})",
+    )
+    remote.add_argument(
+        "--director-cache-seconds",
+        type=int,
+        default=DIRECTOR_CACHE_SECONDS,
+        choices=range(DIRECTOR_CACHE_SECONDS_MIN, DIRECTOR_CACHE_SECONDS_MAX + 1),
+        metavar=f"{{{DIRECTOR_CACHE_SECONDS_MIN}..{DIRECTOR_CACHE_SECONDS_MAX}}}",
+        help=f"with --director, game seconds a Security bot stays near the active cache before its charge "
+        f"destroys it (default {DIRECTOR_CACHE_SECONDS})",
     )
     remote.add_argument("--vmf", type=Path, default=None, help="send this VMF instead of the built one (tests only)")
     remote.add_argument("--wait-minutes", type=float, default=240.0, help="give up waiting after this long")

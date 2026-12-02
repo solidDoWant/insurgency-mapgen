@@ -296,8 +296,18 @@ def test_no_warning_when_a_tag_is_unknown() -> None:
 @pytest.mark.parametrize(
     ("flags", "expected"),
     [
-        (["--director"], {"director": True, "director_wave_seconds": 30}),
-        (["--director", "--director-wave-seconds", "45"], {"director": True, "director_wave_seconds": 45}),
+        (
+            ["--director"],
+            {"director": True, "director_wave_seconds": 30, "director_cache_range": 300, "director_cache_seconds": 10},
+        ),
+        (
+            ["--director", "--director-wave-seconds", "45"],
+            {"director": True, "director_wave_seconds": 45, "director_cache_range": 300, "director_cache_seconds": 10},
+        ),
+        (
+            ["--director", "--director-cache-range", "250", "--director-cache-seconds", "7"],
+            {"director": True, "director_wave_seconds": 30, "director_cache_range": 250, "director_cache_seconds": 7},
+        ),
         ([], {}),
     ],
 )
@@ -321,3 +331,31 @@ def test_remote_build_sends_the_director_wave_seconds_with_the_director(
 def test_remote_build_refuses_director_wave_seconds_outside_five_to_three_hundred(seconds: str) -> None:
     with pytest.raises(SystemExit):
         cli.build_parser().parse_args(["remote-build", "s.yaml", "--director-wave-seconds", seconds])
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [
+        ["--director-cache-range", "49"],
+        ["--director-cache-range", "2001"],
+        ["--director-cache-seconds", "0"],
+        ["--director-cache-seconds", "121"],
+    ],
+)
+def test_remote_build_refuses_director_cache_options_outside_their_limits(flags: list[str]) -> None:
+    with pytest.raises(SystemExit):
+        cli.build_parser().parse_args(["remote-build", "s.yaml", "--out", "o", *flags])
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [
+        ["--director-cache-range", "50"],
+        ["--director-cache-range", "2000"],
+        ["--director-cache-seconds", "1"],
+        ["--director-cache-seconds", "120"],
+    ],
+)
+def test_remote_build_accepts_director_cache_options_at_their_limits(flags: list[str]) -> None:
+    parsed = cli.build_parser().parse_args(["remote-build", "s.yaml", "--out", "o", *flags])
+    assert getattr(parsed, flags[0][2:].replace("-", "_")) == int(flags[1])
