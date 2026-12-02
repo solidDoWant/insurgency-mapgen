@@ -607,6 +607,17 @@ public Action Timer_PlaceLeader(Handle timer)
     LogToGame("mapgen_director leader uid=%d x=%.1f y=%.1f z=%.1f stage=%d point=%d source=%s alive=%d team=%d fake=%d bot=%d flags=%d t=%.2f",
         GetClientUserId(leader), target[0], target[1], target[2], g_stage, point, source, IsPlayerAlive(leader),
         GetClientTeam(leader), IsFakeClient(leader), (flags & FAKECLIENT_FLAG) != 0, flags, RoundTime());
+    int stageCache = ActiveCache();
+    if (stageCache != -1)
+    {
+        float aim[3];
+        float eye[3];
+        CacheAim(stageCache, aim);
+        eye = target;
+        eye[2] += HULL_HEIGHT - 8.0;
+        LogToGame("mapgen_director leader_cache stage=%d dist=%.1f sees=%d t=%.2f",
+            g_stage, GetVectorDistance(eye, aim), WorldClear(eye, aim), RoundTime());
+    }
     return Plugin_Stop;
 }
 
@@ -847,6 +858,7 @@ public Action Timer_Wave(Handle timer)
     g_waves++;
     g_lastWave = now;
     LogToGame("mapgen_director wave n=%d respawned=%d stage=%d t=%.2f", g_waves, respawned, g_stage, now);
+    LogClosestToCache(now);
     return Plugin_Continue;
 }
 
@@ -943,6 +955,51 @@ bool CacheSide(int cache, float position[3])
         }
     }
     return false;
+}
+
+// The obj_weapon_cache of the active stage; -1 when the stage has none.
+int ActiveCache()
+{
+    float objective[3];
+    if (ActiveObjective(objective) == -1)
+    {
+        return -1;
+    }
+    return NearEntity("obj_weapon_cache", objective, CACHE_XY, CACHE_Z);
+}
+
+// On a cache stage, logs the smallest distance from a living Security bot's eyes to the cache and
+// whether that bot sees it, so a round shows how close the escort gets. Nothing when no bot lives.
+void LogClosestToCache(float now)
+{
+    int cache = ActiveCache();
+    if (cache == -1)
+    {
+        return;
+    }
+    float aim[3];
+    float eye[3];
+    CacheAim(cache, aim);
+    float closest = -1.0;
+    int sees = 0;
+    for (int client = 1; client <= MaxClients; client++)
+    {
+        if (!IsReinforcement(client) || !IsPlayerAlive(client))
+        {
+            continue;
+        }
+        GetClientEyePosition(client, eye);
+        float distance = GetVectorDistance(eye, aim);
+        if (closest < 0.0 || distance < closest)
+        {
+            closest = distance;
+            sees = WorldClear(eye, aim) ? 1 : 0;
+        }
+    }
+    if (closest >= 0.0)
+    {
+        LogToGame("mapgen_director closest_to_cache stage=%d dist=%.1f sees=%d t=%.2f", g_stage, closest, sees, now);
+    }
 }
 
 // Once a second on a cache stage: a living Security bot (never the puppet) that has stayed near the
