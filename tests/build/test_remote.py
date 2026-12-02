@@ -17,6 +17,7 @@ from aiohttp.test_utils import TestServer
 from temporalio.worker import Worker
 
 from mapgen import cli
+from mapgen.build import submit
 from mapgen.build.gateway import create_app
 from mapgen.build.models import TASK_QUEUE
 from mapgen.build.remote import (
@@ -350,7 +351,7 @@ def test_remote_build_sends_the_director_wave_seconds_with_the_director(
 
     monkeypatch.setenv(URL_ENV, "http://x")
     monkeypatch.setenv(TOKEN_ENV, TOKEN)
-    monkeypatch.setattr(cli, "pack_request", capture)
+    monkeypatch.setattr(submit, "pack_request", capture)
     assert cli.main(["remote-build", "specs/examples/first.yaml", "--out", str(tmp_path / "out"), *flags]) == 1
     assert {k: v for k, v in sent.items() if k.startswith("director")} == expected
 
