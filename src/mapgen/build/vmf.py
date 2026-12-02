@@ -16,6 +16,7 @@ from srctools.vmf import VMF, Side, Solid, UVAxis
 
 from mapgen.build.entities import add_entities
 from mapgen.build.layout import HULL_ID, HULL_KIND, SKY_KIND, Layout, Point, Wedge, grounded, make_layout
+from mapgen.build.overview import overview_files
 from mapgen.build.script import build_script
 from mapgen.build.sky import DEFAULT_SKY
 from mapgen.spec.model import Spec
@@ -39,6 +40,8 @@ class BuiltMap:
     script: str
     # What the files were written from; `prepare_build` checks them against it.
     spec: Spec | None = field(default=None, compare=False, repr=False)
+    # Overview files (path under the game folder, bytes), shipped beside the BSP.
+    overview: tuple[tuple[str, bytes], ...] = field(default=(), compare=False, repr=False)
 
 
 def _sub(a: tuple[float, ...], b: tuple[float, ...]) -> tuple[float, float, float]:
@@ -259,4 +262,5 @@ def build_map(spec: Spec, layout: Layout | None = None) -> BuiltMap:
         json.dumps(document, indent=2, sort_keys=True) + "\n",
         build_script(spec),
         source,
+        overview_files(layout, f"mg_{spec.map.name}_coop"),
     )
