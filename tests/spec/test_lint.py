@@ -362,7 +362,7 @@ def test_spawn_area_with_one_way_out_is_reported() -> None:
     assert all_ids(data, "spawn-area-few-exits") == set()
     data["openings"] = [o for o in data["openings"] if o["id"] != "door_start_south"]
     assert all_ids(data, "spawn-area-few-exits") == {("stage_plaza", "start")}
-||||||| parent of 32585e6 (fix(generate): close or widen near-miss gaps between cover)
+
 
 @pytest.mark.parametrize(
     ("gap", "reported"),
