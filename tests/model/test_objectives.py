@@ -291,3 +291,22 @@ def test_objectives_analyzer_writes_the_fixture_stages_through_the_framework(tmp
     assert (
         target.read_bytes() == write(registered()["objectives"], FIXTURES, "fixture_checkpoint", tmp_path).read_bytes()
     )
+
+
+def test_a_capture_zone_over_a_part_of_a_large_area_covers_that_area() -> None:
+    # The zone lies between the centres of areas 9 and 10 and holds neither.
+    entities = [
+        point("point_controlpoint", "cp_a", (925.0, 50.0, 0.0)),
+        brush(
+            "trigger_capture_zone",
+            "cap_a",
+            (880.0, 20.0, -10.0),
+            (940.0, 80.0, 100.0),
+            links=(("controlpoint", "cp_a"),),
+        ),
+    ]
+    script = SCRIPT.replace('"controlpoint" "CP_B"', "")
+    stage = graph_of(entities, script).stages[0]
+    assert stage.objective is not None
+    assert stage.objective.nav_areas == (9, 10)
+    assert not [p for p in stage.problems if "capture zone" in p]
