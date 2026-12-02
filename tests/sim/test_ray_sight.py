@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -10,7 +11,16 @@ import pytest
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.model.nav import load_nav
 from mapgen.model.objectives import ObjectiveGraph
-from mapgen.sim.map import SimArea, SimMap, SimMapError, sim_map_from_parts, visibility_matrix
+from mapgen.sim.map import (
+    SimArea,
+    SimMap,
+    SimMapError,
+    ray_visibility_path,
+    read_sim_map,
+    sim_map_from_parts,
+    visibility_matrix,
+    write_sim_map,
+)
 
 FIXTURES = Path(__file__).parents[1] / "fixtures"
 
@@ -93,3 +103,58 @@ def test_open_fixture_areas_are_seen_by_rays_on_the_compiled_map() -> None:
     assert np.array_equal(
         sim.ray_sees_pairs(mesh, sim.sample_area_pairs()), sim.ray_sees_pairs(mesh, sim.sample_area_pairs())
     )
+
+
+def test_ray_matrix_links_open_pairs_only_and_is_symmetric() -> None:
+    sim = row_map([-500.0, 500.0, 900.0], nav_sees=False).with_ray_visibility(wall_mesh(0.0))
+    left, right, far = (a.id for a in sim.areas)
+    assert sim.ray_visible_from(left) == ()
+    assert sim.ray_visible_from(right) == (far,)
+    assert sim.ray_visible(far, right)
+    assert not sim.ray_visible(left, right)
+    assert sim.sees(right, far) is False, "the nav matrix is left as it was"
+
+
+def test_ray_matrix_leaves_out_areas_beyond_the_sight_range() -> None:
+    sim = row_map([0.0, 4096.0, 4097.0], nav_sees=False).with_ray_visibility(CollisionMesh([], []))
+    first, at_limit, beyond = (a.id for a in sim.areas)
+    assert sim.ray_visible(first, at_limit)
+    assert not sim.ray_visible(first, beyond)
+
+
+def test_ray_matrix_is_needed_before_it_is_read() -> None:
+    with pytest.raises(SimMapError):
+        row_map([0.0, 100.0], nav_sees=True).ray_visible(0, 100)
+
+
+def test_ray_matrix_files_round_trip_with_the_same_bytes(tmp_path: Path) -> None:
+    sim = row_map([-500.0, 500.0, 900.0], nav_sees=False).with_ray_visibility(wall_mesh(0.0))
+    sim = replace(sim, nav_sha256="ab" * 32)
+    first = write_sim_map(sim, tmp_path / "a")
+    second = write_sim_map(sim, tmp_path / "b")
+    assert ray_visibility_path(first).read_bytes() == ray_visibility_path(second).read_bytes()
+    back = read_sim_map(first)
+    assert back.ray_visibility is not None
+    assert sim.ray_visibility is not None
+    assert np.array_equal(back.ray_visibility, sim.ray_visibility)
+    other = replace(sim, nav_sha256="cd" * 32)
+    write_sim_map(other, tmp_path / "c")
+    ray_visibility_path(first).write_bytes(ray_visibility_path(tmp_path / "c" / "row.simmap.json").read_bytes())
+    with pytest.raises(SimMapError):
+        read_sim_map(first)
+
+
+def test_fixture_map_gets_a_ray_matrix_that_matches_the_per_pair_check() -> None:
+    name = "fixture_rooms"
+    sim = sim_map_from_parts(
+        name,
+        load_nav(FIXTURES / name / f"{name}.nav"),
+        ObjectiveGraph(name, None, (), ()),
+        FIXTURES / name / f"{name}.bsp",
+    )
+    mesh = sim.collision_mesh()
+    rayed = sim.with_ray_visibility(mesh)
+    for a in sim.areas:
+        for b in sim.areas:
+            if a.id != b.id:
+                assert rayed.ray_visible(a.id, b.id) == sim.ray_sees(mesh, a.id, b.id)

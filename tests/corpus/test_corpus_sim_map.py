@@ -7,17 +7,18 @@ from pathlib import Path
 import networkx as nx
 import pytest
 
-from mapgen.sim.map import PAIR_SAMPLE, SimMap, SimStage, build_sim_map
+from mapgen.sim.map import MAX_RANGE, PAIR_SAMPLE, SimMap, SimStage, build_sim_map
 
 pytestmark = pytest.mark.corpus
 
 
-# Stock stages whose objective the attackers' spawn cannot walk to in the nav
-# as shipped: the objective's area is in a nav island, or only a one-way link
-# leads away from it. Kept as listed exceptions with the reason.
+# Stock stages whose objective the attackers' spawn cannot walk to in the nav as shipped. The nav of every
+# stock map holds no ladder record and the verticality BSP has no ladder, door or teleport entity, so no ladder
+# or jump link leads there: in the stage 2 island, no connection of any area crosses its border; for stage 4,
+# the 26-area group around the objective has no connection into it from outside.
 EXCEPTIONS = {
-    ("verticality_coop", 2): "the objective's nav area lies in a separate 20-area island",
-    ("verticality_coop", 4): "the objective's nav area is joined to the spawn only against the links' direction",
+    ("verticality_coop", 2): "the objective's nav area (44) lies in a separate 20-area island",
+    ("verticality_coop", 4): "the objective's nav area (29) lies in a 26-area group nothing connects into",
 }
 
 
@@ -57,16 +58,30 @@ def test_every_stock_map_builds_and_its_stages_resolve(corpus_dir: Path, corpus_
     assert not failures, failures
 
 
-def test_bsp_rays_and_nav_visibility_are_compared_on_every_stock_map(
+def test_ray_matrix_builds_and_the_nav_rarely_sees_what_rays_block(
     corpus_dir: Path, corpus_maps: list[str], capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Measures the agreement only: the threshold is not decided yet, so nothing is asserted about its value."""
+    """A nav-visible pair that rays block points to a reader or mesh bug, so those pairs are gated at 1% of the
+    sample (20 of 2000), the limit the operator set. The agreement share is only reported: the nav lists less than
+    the rays see."""
+    failures: dict[str, int] = {}
     for name in corpus_maps:
         sim = build_sim_map(corpus_dir / name / f"{name}.bsp")
-        result = sim.ray_agreement(sim.collision_mesh(corpus_dir / "models"), PAIR_SAMPLE)
+        mesh = sim.collision_mesh(corpus_dir / "models")
+        result = sim.ray_agreement(mesh, PAIR_SAMPLE)
+        assert result.pairs == PAIR_SAMPLE, name
         with capsys.disabled():
             print(
                 f"\nray agreement {name}: {result.share:.4f} "
                 f"(pairs {result.pairs}, nav-only {result.nav_only}, ray-only {result.ray_only})"
             )
-        assert result.pairs > 0, name
+        if result.nav_only * 100 > result.pairs:
+            failures[name] = result.nav_only
+        rayed = sim.with_ray_visibility(mesh)
+        # The matrix is the per-pair check, limited to the sight range, on a sample of pairs.
+        pairs = sim.sample_area_pairs(200, seed=1)
+        centers = {a.id: a.center for a in sim.areas}
+        for a, b in pairs:
+            near = sum((x - y) ** 2 for x, y in zip(centers[a], centers[b], strict=True)) <= MAX_RANGE**2
+            assert rayed.ray_visible(a, b) == (near and sim.ray_sees(mesh, a, b)), (name, a, b)
+    assert not failures, failures
