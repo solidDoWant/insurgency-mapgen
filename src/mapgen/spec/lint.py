@@ -496,6 +496,34 @@ def _check_spawn(
         )
 
 
+def _check_defender_placement(stage: Stage, goal: Area | None, graph: "nx.Graph[str]", findings: list[Finding]) -> None:
+    """A defender spawn sits in another area than its objective and off the attackers' shortest route to it."""
+    if goal is None or stage.defenders is None:
+        return
+    area = stage.defenders.area
+    if area == goal.id:
+        _find(
+            findings,
+            "defender-spawn-in-objective-area",
+            (stage.id, area),
+            f"defenders of stage {stage.id} spawn in area {area}, which holds the objective",
+        )
+        return
+    if stage.attackers is None:
+        return
+    start = stage.attackers.area
+    if start not in graph or goal.id not in graph or not nx.has_path(graph, start, goal.id):
+        return
+    route = {node for path in nx.all_shortest_paths(graph, start, goal.id) for node in path}
+    if area in route:
+        _find(
+            findings,
+            "defender-spawn-on-attacker-route",
+            (stage.id, area),
+            f"defenders of stage {stage.id} spawn in area {area}, on the attackers' shortest route to the objective",
+        )
+
+
 def _graph(spec: Spec, placed: dict[str, _Placed]) -> "nx.Graph[str]":
     """Areas joined by openings a player walks through: no windows, and a ramp wherever floors differ."""
     ramped = {ramp.opening for ramp in spec.ramps}
@@ -520,6 +548,7 @@ def _check_stages(spec: Spec, placed: dict[str, _Placed], findings: list[Finding
         goal = _objective_area(spec, stage, findings)
         _check_spawn(spec, stage, attackers=True, goal=goal, graph=graph, findings=findings)
         _check_spawn(spec, stage, attackers=False, goal=goal, graph=graph, findings=findings)
+        _check_defender_placement(stage, goal, graph, findings)
 
 
 def lint_spec(spec: Spec) -> list[Finding]:

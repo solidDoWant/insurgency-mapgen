@@ -227,6 +227,21 @@ def test_objective_reachable_only_through_windows_is_reported() -> None:
     assert ("stage_bunker", "plaza", "bunker") in all_ids(data, "unreachable-objective")
 
 
+def test_defender_spawn_may_not_share_the_objective_area() -> None:
+    data = base()
+    stage = find(data["stages"], "stage_plaza")
+    stage["defenders"] = {"area": "plaza", "zone": {"min": [816, 16, 0], "size": [192, 192, 128]}, "points": 16}
+    assert all_ids(data, "defender-spawn-in-objective-area") == {("stage_plaza", "plaza")}
+
+
+def test_defender_spawn_may_not_sit_on_the_attackers_route() -> None:
+    data = base()
+    stage = find(data["stages"], "stage_plaza")
+    stage["defenders"] = {"area": "hall_north", "zone": {"min": [544, 272, 0], "size": [192, 192, 128]}, "points": 16}
+    assert all_ids(data, "defender-spawn-on-attacker-route") == {("stage_plaza", "hall_north")}
+    assert not all_ids(data, "defender-spawn-in-objective-area")
+
+
 @pytest.mark.parametrize(("points", "bad"), [(8, False), (7, True)])
 def test_attacker_point_minimum(points: int, bad: bool) -> None:
     data = base()
@@ -245,8 +260,8 @@ def test_spawn_zone_must_have_room_at_spacing(width: int, bad: bool) -> None:
 def test_spawn_cells_keep_clear_of_cover() -> None:
     data = base()
     # a box between the defender cells takes the hull clearance of four of them
-    data["cover"].append({"id": "pillar", "area": "plaza", "min": [912, 112, 0], "size": [16, 16, 64]})
-    assert all_ids(data, "spawn-zone-too-small") == {("stage_plaza", "plaza")}
+    data["cover"].append({"id": "pillar", "area": "armory", "min": [912, 640, 0], "size": [16, 16, 64]})
+    assert all_ids(data, "spawn-zone-too-small") == {("stage_plaza", "armory")}
 
 
 def test_targets_name_existing_stages() -> None:
