@@ -2,7 +2,7 @@
   "_notes": {
     "rays": "Eye positions (standing, eye 64 units above the nav surface). Each pair was confirmed by the operator in the game client (Linux client on the cluster GPU, 2026-11-30, game patch 2.4.2.4): standing at a, facing b, b is 128-260 units away; open pairs see b through a narrow nav gap, blocked pairs face a solid wall. Doors, shutters, grates and glass were excluded.",
     "unreachable_spawns": "Stages where a spawn cannot reach its objective on the nav the game loads. The operator confirmed both in game: the nav has no connection on two open staircases. Stage numbers are 0-based.",
-    "stuck_baselines": "Bot rounds of three stock maps on their shipped nav, run through the build service baseline route (time scale 4, three 15-game-minute rounds, 12 bots, chart 0.1.134), confirmed by the operator. Pooled rate = stuck_events / (bots x game_minutes). stuck_episodes is counted by the operator with `mapgen stuck-episodes` on the build's one server.log, so it exists per map and not per round; the gate compares episodes per bot-minute. Two rounds ended early with round_win and count their actual minutes.",
+    "stuck_baselines": "Bot rounds of three stock maps on their shipped nav, run through the build service baseline route with the director on (director_security_bots 6, time scale 4, three 15-game-minute rounds, 12 bots, builder sha-6c7d35dc35f2), confirmed by the operator. The director is on because without a human, stock Security stays at spawn. stuck_events is the stuck log lines of the rounds. stuck_episodes is counted by the operator with `mapgen stuck-episodes` on the build's server-logs files, which leaves out bots escorting the director's leader, so it exists per map and not per round; the gate compares episodes per bot-minute. Pooled rate = stuck_episodes / (bots x game_minutes). One embassy round ran 15.2 game minutes.",
     "first_objective_baselines": "Bot rounds of three stock maps with telemetry on chart 0.1.183 (time scale 4, three 15-game-minute rounds), confirmed by the operator. stages_reached is per round. security_bot_reached_stage_1 is the calibration of the candidate rule 'a Security bot pos sample lies inside stage 1's capture zone or within 256 units of its cache', read from each round's telemetry. The rule needs all three maps to meet it in one round; it does not, so gate item 6 is dropped."
   },
   "rays": {
@@ -212,96 +212,96 @@
   "stuck_baselines": [
     {
       "map": "ministry_coop",
-      "build_id": "build-01M8RGY0YWF8KJN0Y68RX73TAV",
+      "build_id": "build-01M8TKBZ90SRTRG7RXJ87H2ER2",
       "timescale": 4,
       "round_count": 3,
       "bots": 12,
-      "kills": 24,
-      "stuck_events": 40,
-      "stuck_episodes": 4,
+      "kills": 19,
+      "stuck_events": 6802,
+      "stuck_episodes": 1,
       "game_minutes": 45.0,
-      "pooled_rate": 0.074,
+      "pooled_rate": 0.0019,
       "rounds": [
         {
-          "kills": 9,
-          "stuck_events": 0,
-          "game_minutes": 15,
+          "kills": 5,
+          "stuck_events": 1798,
+          "game_minutes": 15.0,
           "end_reason": "time"
         },
         {
-          "kills": 7,
-          "stuck_events": 35,
-          "game_minutes": 15,
+          "kills": 6,
+          "stuck_events": 1771,
+          "game_minutes": 15.0,
           "end_reason": "time"
         },
         {
           "kills": 8,
-          "stuck_events": 5,
-          "game_minutes": 15,
+          "stuck_events": 3233,
+          "game_minutes": 15.0,
           "end_reason": "time"
         }
       ]
     },
     {
       "map": "embassy_coop",
-      "build_id": "build-01M8RGY1BC9RBFH2VPYWCQ2G7K",
+      "build_id": "build-01M8TKBZKJ246GHT57E3Q54A3P",
       "timescale": 4,
       "round_count": 3,
       "bots": 12,
-      "kills": 39,
-      "stuck_events": 13,
-      "stuck_episodes": 5,
-      "game_minutes": 36.24,
-      "pooled_rate": 0.03,
+      "kills": 108,
+      "stuck_events": 5831,
+      "stuck_episodes": 18,
+      "game_minutes": 45.2,
+      "pooled_rate": 0.0332,
       "rounds": [
         {
-          "kills": 8,
-          "stuck_events": 2,
-          "game_minutes": 15,
+          "kills": 38,
+          "stuck_events": 971,
+          "game_minutes": 15.0,
           "end_reason": "time"
         },
         {
-          "kills": 10,
-          "stuck_events": 3,
-          "game_minutes": 15,
+          "kills": 25,
+          "stuck_events": 3143,
+          "game_minutes": 15.2,
           "end_reason": "time"
         },
         {
-          "kills": 21,
-          "stuck_events": 8,
-          "game_minutes": 6.24,
-          "end_reason": "round_win"
+          "kills": 45,
+          "stuck_events": 1717,
+          "game_minutes": 15.0,
+          "end_reason": "time"
         }
       ]
     },
     {
       "map": "siege_coop",
-      "build_id": "build-01M8RGY1NRV7QMCMJXYYHH2AZH",
+      "build_id": "build-01M8TKBZX44GBJPREXZY35RCF4",
       "timescale": 4,
       "round_count": 3,
       "bots": 12,
-      "kills": 36,
-      "stuck_events": 28,
-      "stuck_episodes": 9,
-      "game_minutes": 35.12,
-      "pooled_rate": 0.066,
+      "kills": 32,
+      "stuck_events": 11201,
+      "stuck_episodes": 7,
+      "game_minutes": 45.0,
+      "pooled_rate": 0.013,
       "rounds": [
         {
-          "kills": 9,
-          "stuck_events": 22,
-          "game_minutes": 15,
+          "kills": 11,
+          "stuck_events": 3549,
+          "game_minutes": 15.0,
           "end_reason": "time"
         },
         {
-          "kills": 11,
-          "stuck_events": 2,
-          "game_minutes": 5.12,
-          "end_reason": "round_win"
+          "kills": 13,
+          "stuck_events": 3790,
+          "game_minutes": 15.0,
+          "end_reason": "time"
         },
         {
-          "kills": 16,
-          "stuck_events": 4,
-          "game_minutes": 15,
+          "kills": 8,
+          "stuck_events": 3862,
+          "game_minutes": 15.0,
           "end_reason": "time"
         }
       ]

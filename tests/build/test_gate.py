@@ -20,16 +20,18 @@ def baselines() -> list[dict[str, Any]]:
 
 
 def summary(rounds: list[tuple[int, float, int]], timescale: int = 4, bots: int = 12) -> dict[str, object]:
-    """Rounds as ``(stuck events, game minutes, kills)``."""
+    """Rounds as ``(stuck count, game minutes, kills)``; the count is both events and episodes."""
     return {
         "timescale": timescale,
-        "rounds": [{"stuck_events": s, "minutes": m, "kills": k, "bots": bots} for s, m, k in rounds],
+        "rounds": [
+            {"stuck_events": s, "stuck_episodes": s, "minutes": m, "kills": k, "bots": bots} for s, m, k in rounds
+        ],
     }
 
 
 def test_operator_baselines_give_the_operators_median_and_limit() -> None:
     result = check(summary([(0, 15, 1)] * 3), baselines())
-    assert result.baseline_median == pytest.approx(0.066, abs=0.0005)
+    assert result.baseline_median == pytest.approx(7 / (12 * 45), abs=0.0005)
     assert result.limit == 0.2
 
 
@@ -57,12 +59,14 @@ def test_a_round_that_ended_early_counts_its_actual_minutes() -> None:
 
 
 def test_limit_has_a_floor_of_two_tenths() -> None:
-    low = [{**b, "stuck_events": 0} for b in baselines()]
+    low = [{**b, "stuck_events": 0, "stuck_episodes": 0} for b in baselines()]
     assert check(summary([(0, 15, 1)] * 3), low).limit == 0.2
 
 
 def test_limit_is_twice_the_median_above_the_floor() -> None:
-    high = [{**b, "stuck_events": 216} for b in baselines()]  # 216 / (12 x 45) = 0.4 on ministry only
+    high = [
+        {**b, "stuck_events": 216, "stuck_episodes": 216} for b in baselines()
+    ]  # 216 / (12 x 45) = 0.4 on ministry only
     result = check(summary([(0, 15, 1)] * 3), [high[0], high[0], high[0]])
     assert result.limit == pytest.approx(0.8, abs=0.01)
 
