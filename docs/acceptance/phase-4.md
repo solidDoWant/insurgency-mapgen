@@ -8,30 +8,30 @@ Each automated scenario lists its tests on its `Tests:` line, as pytest node IDs
 
 **Simulator map**
 
-1. From a compiled fixture map's `.bsp` and `.nav`, the simulator map lists every nav area with its connections, walking costs and visibility, and every stage's spawn zones, spawn points and objective, resolved to nav areas; the same input gives a byte-identical file.
+1. From a compiled fixture map's `.bsp` and `.nav`, the simulator map lists every nav area with its connections, walking costs and resolved visibility (inherited entries applied, attribute 0 removing an area, visible meaning `attribute & 1`, stored as a packed bit matrix in a side file tied to the `.nav`'s sha256), and every stage's spawn zones, spawn points and objective, resolved to nav areas; the same input gives a byte-identical file.
    Tests: `tests/sim/test_map.py::test_every_stage_resolves_spawns_and_objective_to_nav_areas`, `tests/sim/test_map.py::test_every_nav_area_is_listed_with_connections_costs_and_visibility`, `tests/sim/test_map.py::test_same_input_twice_writes_identical_bytes`
-2. For every stock corpus map, the simulator map builds without errors, every objective and every enabled spawn zone resolves to connected nav areas, and line of sight from BSP rays agrees with the nav's area visibility on a fixed sample of area pairs.
+2. For every stock corpus map, the simulator map builds without errors, every objective and every enabled spawn zone resolves to nav areas with a directed walk from the spawn areas, and line of sight from BSP rays (the Phase 1 collision mesh) agrees with the nav's area visibility on a fixed, seeded sample of area pairs. A stock stage that fails is a listed exception with its reason.
    Tests:
 
 **Simulator core**
 
-3. The same map, policies and seed give byte-identical round results; different seeds give different rounds.
+3. The same map, policies and seed give byte-identical round results; different seeds give different rounds. A round gives the same bytes in a batch of 1 and in a batch of 1,000.
    Tests:
-4. Movement follows the nav graph at the game's speeds: an agent's time between two areas matches the path length over its speed within 5%, and no agent ever stands outside a nav area.
+4. Movement follows the nav graph at the speeds in `navgraph.py`: an agent's time between two areas matches the path length over its speed within 5%, and no agent ever stands outside a nav area (x and y, with the vertical tolerance).
    Tests:
-5. Checkpoint rules: a capture completes in the game's capture time for the number of attackers in the zone, a cache stage completes when the cache is destroyed, stages advance and spawns move, counterattacks and waves follow the configured settings, and the round ends on the final objective or the time limit.
+5. Checkpoint rules: a capture completes in the capture time for the number of attackers in the zone, a cache stage completes when the cache is destroyed, stages advance and spawns move, counterattacks and waves follow the settings profile (the default matches the round servers), and the round ends on the final objective or the time limit.
    Tests:
-6. A batch of 1,000 rounds of 15 game minutes on a stock map runs in under 60 seconds on the VM.
+6. A batch of 1,000 rounds of 15 game minutes (0.1 game second tick, 6 v 6, `ministry_coop`, rays on) runs in under 60 seconds on the VM.
    Tests:
 
 **Policies**
 
-7. The scripted policies run through the shared policy interface in the simulator: on every stock map attackers spread across at least two of a stage's routes and take the first objective in a share of rounds, and defenders hold near the objective.
+7. The scripted policies run through the shared policy interface in the simulator: on every stock map, over 50 simulated rounds, for stages with at least 2 approaches: attackers use at least 2 approaches, each in at least 15% of rounds; the first objective falls in at least 20% of rounds; and defenders spend at least 60% of their alive time within 800 units of the active objective.
    Tests:
 
 **Puppet players**
 
-8. A round server with `puppets: N` creates N puppet players that move, aim and fire under the brain's commands, and their positions come back in telemetry like any player's.
+8. A round server with `puppets: N` creates N Security puppet players that move, aim and fire under the brain's commands (decided every 0.1 game seconds), and their positions come back in telemetry like any player's.
    Tests:
 9. The same scripted policy drives a puppet in the engine and an agent in the simulator from the same observations to the same commands (a recorded observation stream replays to identical commands).
    Tests:
@@ -39,19 +39,19 @@ Each automated scenario lists its tests on its `Tests:` line, as pytest node IDs
 
 **Calibration**
 
-11. `mapgen sim calibrate` fits the engagement model and policy parameters to engine telemetry and writes a report with, per map, the EMD between engine and simulator distributions of occupancy, kill locations, lifetimes, time per objective and stuck episodes.
+11. `mapgen sim calibrate` fits the engagement model and policy parameters to engine telemetry (`differential_evolution`, fixed seed, 9 stock maps fitted and 4 held out by a recorded seed) and writes a report with, per map, the EMD between engine and simulator distributions of occupancy, kill locations, lifetimes and time per objective.
     Tests:
-12. **Phase gate (ranking):** on the stock corpus maps, the simulator's ranking agrees with the engine's (puppet rounds) on attackers' objectives per round and time per objective, Kendall τ ≥ 0.6, recorded in the calibration report.
+12. **Phase gate (ranking):** on the 4 held-out stock maps, the simulator's ranking (200 rounds per map) agrees with the engine's (6 puppet rounds per map) on attackers' objectives per round (mean) and time per objective (Kaplan-Meier median, objectives not taken censored at round end), Kendall τ (tau-b) ≥ 0.6 on each, recorded in the calibration report beside the engine-to-engine τ.
     Tests:
-13. **(O)** The operator reviews the calibration report: no metric's EMD on a stock map is worse than the spread between two engine runs of the same map by more than the margin the report states.
+13. **(O)** The operator reviews the calibration report: no metric's EMD on a stock map is worse than the spread between two engine runs of the same map by more than the margin the operator sets in the report.
 
 **Generator**
 
-14. `mapgen generate --sim` scores each revision in the simulator first and sends only maps that pass the simulator's thresholds to the engine; the run records both verdicts.
+14. `mapgen generate --sim` scores each revision in the simulator first and sends only maps that pass the simulator's thresholds to the engine (a simulator failure is a blocking finding and uses up a revision); with `--sim-shadow` every revision goes to both; the run records both verdicts and the simulator version and thresholds in `gate/streak.json`.
     Tests:
-15. **(O)** Over 20 generated maps, the simulator's pass/fail agrees with the engine gate's on at least 16.
+15. **(O)** Over 20 generated maps run in shadow mode, the simulator's pass/fail agrees with the engine gate's on at least 16.
 
 **Human traces**
 
-16. The trace format (positions at 16 Hz or better, view direction, events) is documented, and a recorded fixture trace loads into the same occupancy, kill-location and lifetime distributions the calibration compares.
+16. The trace format (schema version, random per-session ids with no names or SteamIDs, positions at 16 Hz or better, view direction, events) is documented, and a synthetic or operator-recorded fixture trace loads into the same occupancy, kill-location and lifetime distributions the calibration compares.
     Tests:
