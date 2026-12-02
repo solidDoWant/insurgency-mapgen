@@ -40,10 +40,17 @@ def request_options(
 
 
 def write_local_files(built: BuiltMap, folder: Path) -> None:
-    """Write ``<map>.vmf``, ``<map>.txt`` and ``<map>.ids.json`` into ``folder``."""
+    """Write ``<map>.vmf``, ``<map>.txt``, ``<map>.ids.json`` and the overview files into ``folder``.
+
+    The overview files keep their game-folder paths (``resource/overviews/``, ``materials/overviews/``)
+    so the folder can be copied over the game folder that serves the map and its fastdl."""
     folder.mkdir(parents=True, exist_ok=True)
     for suffix, content in ((".vmf", built.vmf), (".txt", built.script), (".ids.json", built.ids)):
         (folder / f"{built.name}{suffix}").write_text(content, encoding="utf-8", newline="\n")
+    for relative, data in built.overview:
+        target = folder / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
 
 
 def prepare_build(built: BuiltMap, folder: Path, options: Mapping[str, int], vmf: bytes | None = None) -> bytes:

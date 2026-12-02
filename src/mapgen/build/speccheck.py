@@ -112,6 +112,40 @@ def _zone_wall_problems(spec: Spec, stage_id: str, vmf_ents: list[Entity]) -> li
     return problems
 
 
+def _security_zone_problems(spec: Spec, script: MapScript, vmf_ents: list[Entity]) -> list[str]:
+    """Problems with the Security spawn zone of each stage; the zone is also where players resupply.
+
+    The stock maps give no separate resupply entity: a Security player standing in an enabled
+    `ins_spawnzone` resupplies. So each stage needs a script-enabled Security zone with the stock
+    keys whose brush covers the points Security spawns on.
+    """
+    problems: list[str] = []
+    if not script.disable_spawns:
+        problems.append("the script does not set disablespawns, as every stock script does")
+    for index, stage in enumerate(spec.stages):
+        if stage.attackers is None:
+            continue
+        name = script.spawn_zones.get(index)
+        zones = [
+            e for e in vmf_ents if e["classname"] == "ins_spawnzone" and e["TeamNum"] == "2" and e["targetname"] == name
+        ]
+        where = f"stage {stage.id}: the Security spawn zone"
+        if name is None or len(zones) != 1:
+            problems.append(f"{where} {name!r} is not in the VMF exactly once ({len(zones)} found)")
+            continue
+        zone = zones[0]
+        if zone["StartDisabled"] != "1" or zone["spawnflags"] != "2":
+            problems.append(f"{where} lacks the stock keys StartDisabled 1 and spawnflags 2")
+        boxes = [solid.get_bbox() for solid in zone.solids]
+        for ent in vmf_ents:
+            if ent["classname"] != "ins_spawnpoint" or ent["TeamNum"] != "2" or ent["mapgen_id"] != stage.id:
+                continue
+            point = ent.get_origin()
+            if not any(all(low[i] <= point[i] <= high[i] for i in range(3)) for low, high in boxes):
+                problems.append(f"{where} does not cover the spawn point at {point.x:g} {point.y:g} {point.z:g}")
+    return problems
+
+
 def _sky_problems(spec: Spec, vmf: VMF) -> list[str]:
     """Problems with the sky: a `skyname` the game ships, and sky brushes above every yard."""
     problems: list[str] = []
@@ -170,6 +204,7 @@ def check_written_map(spec: Spec, vmf_text: str, script_text: str, map_name: str
         elif expected == "cache" and not (caches == 1 and point):
             problems.append(f"{where} (needs exactly one obj_weapon_cache tied to the stage's control point)")
     problems.extend(_floating_problems(spec, vmf, script, vmf_ents))
+    problems.extend(_security_zone_problems(spec, script, vmf_ents))
     return problems
 
 
