@@ -38,11 +38,11 @@ from mapgen.build.remote import (
     RemoteBuildError,
     builder_tag_warning,
     current_builder_tag,
-    pack_request,
     remote_build,
     service_from_environment,
 )
 from mapgen.build.stuck import count_stuck_episodes
+from mapgen.build.submit import prepare_build, request_options, write_local_files
 from mapgen.build.validate import ValidateError, validate_map, validation_document
 from mapgen.build.validate import render_findings as render_validation
 from mapgen.build.vmf import BuiltMap, build_map
@@ -155,12 +155,9 @@ def _generate(arguments: argparse.Namespace) -> int:
         else:
             claude = ClaudeCodeLLM()
             llm, version = claude, claude.version()
-            options = {
-                "rounds": 3,
-                "round_minutes": arguments.round_minutes,
-                "timescale": arguments.timescale,
-                "objective_check": True,
-            }
+            options = request_options(
+                rounds=3, round_minutes=arguments.round_minutes, timescale=arguments.timescale, objective_check=True
+            )
             runner = RemoteRunner(
                 Gateway(*service_from_environment()), options, arguments.wait_minutes * 60.0, progress
             )
@@ -191,12 +188,9 @@ def _gate(arguments: argparse.Namespace) -> int:
         baselines = json.loads(arguments.baselines.read_text(encoding="utf-8"))["stuck_baselines"]
         claude = ClaudeCodeLLM()
         version = claude.version()
-        options = {
-            "rounds": 3,
-            "round_minutes": arguments.round_minutes,
-            "timescale": arguments.timescale,
-            "objective_check": True,
-        }
+        options = request_options(
+            rounds=3, round_minutes=arguments.round_minutes, timescale=arguments.timescale, objective_check=True
+        )
         runner = RemoteRunner(Gateway(*service_from_environment()), options, arguments.wait_minutes * 60.0, progress)
         result = run_gate(
             claude,
@@ -244,11 +238,9 @@ def _build(arguments: argparse.Namespace) -> int:
     built = _built_from_spec(arguments.spec)
     if built is None:
         return 1
-    arguments.out.mkdir(parents=True, exist_ok=True)
-    for suffix, content in ((".vmf", built.vmf), (".txt", built.script), (".ids.json", built.ids)):
-        path = arguments.out / f"{built.name}{suffix}"
-        path.write_text(content, encoding="utf-8", newline="\n")
-        print(f"wrote {path}")
+    write_local_files(built, arguments.out)
+    for suffix in (".vmf", ".txt", ".ids.json"):
+        print(f"wrote {arguments.out / f'{built.name}{suffix}'}")
     return 0
 
 
@@ -259,26 +251,28 @@ def _remote_build(arguments: argparse.Namespace) -> int:
     try:
         vmf = arguments.vmf.read_bytes() if arguments.vmf is not None else built.vmf.encode("utf-8")
         gateway = Gateway(*service_from_environment())
-        options = {
-            "rounds": arguments.rounds,
-            "round_minutes": arguments.round_minutes,
-            "timescale": arguments.timescale,
-        }
-        if arguments.tickrate is not None:
-            options["tickrate"] = arguments.tickrate
-        if arguments.bots_per_team is not None:
-            options["bots_per_team"] = arguments.bots_per_team
-        if arguments.objective_check:
-            options["objective_check"] = True
-        if arguments.director:
-            options["director"] = True
-            options["director_wave_seconds"] = arguments.director_wave_seconds
-            options["director_cache_range"] = arguments.director_cache_range
-            options["director_cache_seconds"] = arguments.director_cache_seconds
-            options["director_security_bots"] = arguments.director_security_bots
+        director = (
+            {
+                "director_wave_seconds": arguments.director_wave_seconds,
+                "director_cache_range": arguments.director_cache_range,
+                "director_cache_seconds": arguments.director_cache_seconds,
+                "director_security_bots": arguments.director_security_bots,
+            }
+            if arguments.director
+            else None
+        )
+        options = request_options(
+            rounds=arguments.rounds,
+            round_minutes=arguments.round_minutes,
+            timescale=arguments.timescale,
+            tickrate=arguments.tickrate,
+            bots_per_team=arguments.bots_per_team,
+            objective_check=arguments.objective_check,
+            director=director,
+        )
         result = remote_build(
             gateway,
-            pack_request(built.name, vmf, built.script.encode("utf-8"), options),
+            prepare_build(built, arguments.out, options, vmf),
             arguments.out,
             wait_seconds=arguments.wait_minutes * 60.0,
             progress=lambda message: print(message, file=sys.stderr),
