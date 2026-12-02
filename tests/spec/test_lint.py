@@ -336,6 +336,17 @@ def test_capture_zone_spans_the_height_above_the_floor_that_the_nav_check_uses(l
     assert ("capture-zone-off-floor" in codes(data)) is bad
 
 
+def test_capture_zone_over_a_wall_is_reported() -> None:
+    data = base()
+    zone = find(data["stages"], "stage_plaza")["objective"]["zone"]
+    zone["min"][0] = 1200  # plaza ends at 1312 and the zone is 192 wide: it ends in the next wall
+    assert all_ids(data, "capture-zone-crosses-wall") == {("stage_plaza",)}
+
+
+def test_capture_zone_inside_its_area_is_not_reported_as_crossing_a_wall() -> None:
+    assert "capture-zone-crosses-wall" not in codes(base())
+
+
 def test_spawn_points_spread_over_the_zone() -> None:
     data = base()
     stage = find(data["stages"], "stage_plaza")
@@ -362,3 +373,26 @@ def test_spawn_area_with_one_way_out_is_reported() -> None:
     assert all_ids(data, "spawn-area-few-exits") == set()
     data["openings"] = [o for o in data["openings"] if o["id"] != "door_start_south"]
     assert all_ids(data, "spawn-area-few-exits") == {("stage_plaza", "start")}
+
+
+@pytest.mark.parametrize(
+    ("gap", "reported"),
+    [(0, False), (16, True), (32, True), (39, True), (40, False), (48, False)],
+)
+def test_gap_between_cover_blocks_is_closed_or_walkable(gap: int, reported: bool) -> None:
+    data = base()
+    first = {"id": "block_a", "area": "plaza", "min": [1200, 112, 0], "size": [32, 32, 64]}
+    second = {"id": "block_b", "area": "plaza", "min": [1232 + gap, 112, 0], "size": [32, 32, 64]}
+    data["cover"] += [first, second]
+    assert (("block_a", "block_b") in all_ids(data, "cover-near-miss-gap")) is reported
+
+
+def test_gap_between_cover_and_wall_is_a_near_miss() -> None:
+    data = base()
+    plaza = next(a for a in data["areas"] if a["id"] == "plaza")
+    x = plaza["min"][0] + 32
+    y = plaza["min"][1] + 256
+    data["cover"].append({"id": "block_wall", "area": "plaza", "min": [x, y, 0], "size": [32, 32, 64]})
+    assert ("block_wall", "plaza") in all_ids(data, "cover-near-miss-gap")
+    data["cover"][-1]["min"][0] = plaza["min"][0]
+    assert ("block_wall", "plaza") not in all_ids(data, "cover-near-miss-gap")

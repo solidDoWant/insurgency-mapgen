@@ -24,14 +24,16 @@ Spawn points sit on a 48-unit grid. The grid starts 24 units in from the zone's 
 
 `capture-zone-off-floor` means that the capture zone's brush does not span the height 36 units above the floor of its area. The objective check looks for nav areas at that height, so such a zone covers none. The solvers move the zone's bottom to the floor and make it at least 48 units tall.
 
+`capture-zone-crosses-wall` means that the capture zone is not inside one area, so a wall cuts through it. The map writer also grows the zone about its centre to fill the area it guards (up to 768 units across, the size of the larger official zones) and never past the area's walls. The spec check on the written VMF fails when a written zone is not inside one area.
+
 ## Finding codes
 
 | Group | Codes |
 | --- | --- |
 | Reader | `bad-yaml`, `unknown-key`, `bad-id`, `duplicate-id`, `missing-value`, `bad-value` |
-| Structure | `off-grid`, `bad-size`, `unknown-reference`, `overlapping-areas`, `areas-too-close`, `sky-too-low`, `opening-not-on-shared-wall`, `opening-outside-shared-section`, `opening-too-tall`, `openings-overlap`, `window-without-sill`, `opening-needs-ramp`, `ramp-without-height-change`, `ramp-too-steep`, `ramp-too-long`, `cover-outside-area`, `cover-overlaps-cover`, `cover-blocks-path`, `bad-target-range` |
+| Structure | `off-grid`, `bad-size`, `unknown-reference`, `overlapping-areas`, `areas-too-close`, `sky-too-low`, `opening-not-on-shared-wall`, `opening-outside-shared-section`, `opening-too-tall`, `openings-overlap`, `window-without-sill`, `opening-needs-ramp`, `ramp-without-height-change`, `ramp-too-steep`, `ramp-too-long`, `cover-outside-area`, `cover-overlaps-cover`, `cover-blocks-path`, `cover-near-miss-gap`, `bad-target-range` |
 | Player fit | `room-too-low`, `door-too-small`, `window-too-small` |
-| Objectives | `too-few-stages`, `missing-objective`, `missing-spawn`, `capture-zone-too-small`, `capture-zone-off-floor`, `objective-outside-area`, `spawn-zone-outside-area` |
+| Objectives | `too-few-stages`, `missing-objective`, `missing-spawn`, `capture-zone-too-small`, `capture-zone-off-floor`, `capture-zone-crosses-wall`, `objective-outside-area`, `spawn-zone-outside-area` |
 | Reachability | `unreachable-objective` |
 | Spawns | `too-few-spawn-points`, `spawn-zone-too-small`, `defender-spawn-in-objective-area`, `defender-spawn-on-attacker-route`, `spawn-points-bunched`, `spawn-area-few-exits` |
 
@@ -40,6 +42,8 @@ A stage's defenders spawn in another area than its objective, and in no area on 
 `spawn-points-bunched` means the points of a team, spaced evenly through the clear cells of its zone, span less than 160 units (attackers) or 420 units (defenders) along their longest side. `spawn-area-few-exits` means the area has fewer than 2 openings a player can walk through (windows do not count). Both limits come from the official maps' spawn points.
 
 `cover-blocks-path` means that a cover box overlaps a ramp or the 64-unit approach on either side of an opening.
+
+`cover-near-miss-gap` means that two cover boxes, or a cover box and the wall of its area, face each other across an open gap narrower than 40 units: the player's 32-unit hull width plus an 8-unit margin. A gap of 0 (touching) or of 40 or more is fine. The `cover gaps` solver closes such a gap by stretching the cover with the later ID until it touches.
 
 ## Build a spec
 
@@ -50,8 +54,9 @@ mapgen build <spec.yaml> --out DIR
 The command runs the linter first. It stops with exit status 1 when there is any finding. Otherwise it writes three files into `DIR`:
 
 - `mg_<name>_coop.vmf`: the geometry. The same spec gives the same bytes.
-- `mg_<name>_coop.txt`: the map script. It has the `checkpoint` block: `AttackingTeam security`, one `controlpoint` per stage (named after the stage ID), and `spawnzones` that map stage index `i` to `spawnzone_<i+1>`. A cache stage adds an `obj_weapon_cache` and its `point_controlpoint` (team 3) in the `entities` block, and the block sets `disablespawns 1`. The map-script reader (`mapgen.model.mapscript`) reads it back. The code is `script.py`.
+- `mg_<name>_coop.txt`: the map script. It has the `checkpoint` block: `AttackingTeam security`, one `controlpoint` per stage (named after the stage ID), and `spawnzones` that map stage index `i` to `spawnzone_<i+1>`. The block always sets `disablespawns 1`, as every stock script does. A cache stage adds an `obj_weapon_cache` and its `point_controlpoint` (team 3) in the `entities` block. The stock maps have no resupply entity: a Security player resupplies inside an enabled Security `ins_spawnzone`, so the spec check requires each stage to have one with the stock keys that covers its Security spawn points. The map-script reader (`mapgen.model.mapscript`) reads it back. The code is `script.py`.
 - `mg_<name>_coop.ids.json`: the spec-ID map. It lists the spec ID of each VMF solid and entity, and the bounding box (`mins`, `maxs`) of each spec element. `mapgen validate` and `mapgen report --built` read it.
+- `resource/overviews/mg_<name>_coop.txt`, `materials/overviews/mg_<name>_coop.vmt` and `.vtf`: the in-game map. They are a 1024 by 1024 top-down picture of the areas, shaded by floor height, and the file that tells the game where it sits (`pos_x`, `pos_y` and `scale`: the world position of the picture's top-left corner and the world units per pixel). Copy the three files over the game folder with the BSP, so that fastdl sends them. The code is in `src/mapgen/build/overview.py`.
 
 Every brush is in the VMF visgroup that has the spec ID of the element that made it. Walls cut by an opening, above and below the gap, belong to the opening. A wall that two areas share is written once, under the area whose ID sorts first. The hull around the map belongs to the ID `map`. The code is in `src/mapgen/build/`: `layout.py` makes the pieces and `vmf.py` writes them with srctools. srctools does not write visgroups on world brushes, so `vmf.py` adds those lines to its output.
 

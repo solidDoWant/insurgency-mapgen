@@ -19,16 +19,18 @@ from mapgen.spec.lint import (
     MIN_CAPTURE_SIZE,
     MIN_DEFENDERS,
     MIN_DOOR_WIDTH,
+    MIN_WALKABLE_GAP,
     _graph,
     _place_openings,
     lint_spec,
+    near_miss_axis,
     objective_area,
     ramp_boxes,
     spawn_capacity,
 )
 from mapgen.spec.model import GRID, Box, Finding, Spec, Stage
 
-SOLVER_ORDER = ("grid", "openings", "ramps", "capture zones", "defender areas", "spawns", "map name")
+SOLVER_ORDER = ("grid", "openings", "ramps", "capture zones", "defender areas", "cover gaps", "spawns", "map name")
 MIN_OPENING_WIDTH = GRID
 SPAWN_SEARCH_LIMIT = 2000
 MIN_CLEAR_ZONE = 2 * GRID
@@ -239,6 +241,74 @@ def _grow_zone(edit: _Edit, ident: str, side: str, area: Box) -> None:
         edit.set(ident, zone["size"], axis, f"{side}.zone.size[{axis}]", area.size[axis])
 
 
+def _stretch(edit: _Edit, ident: str, axis: int, towards_low: bool, amount: int) -> None:
+    """Grow a cover block by `amount` on one side of one horizontal axis."""
+    node = edit.element(ident)
+    assert node is not None
+    if towards_low:
+        edit.set(ident, node["min"], axis, f"min[{axis}]", node["min"][axis] - amount)
+    edit.set(ident, node["size"], axis, f"size[{axis}]", node["size"][axis] + amount)
+
+
+def _solve_cover_gaps(edit: _Edit, spec: Spec) -> None:
+    """Close each near-miss gap beside cover by stretching a block until it touches its neighbour.
+
+    The block with the later ID stretches towards the other one, or a block stretches to the wall of
+    its area. A stretch that would overlap other cover or block a path is not made, so the lint
+    keeps reporting that gap.
+    """
+    for _ in range(len(spec.cover) * 2 + 1):
+        findings = [f for f in lint_spec(spec) if f.code == "cover-near-miss-gap"]
+        if not findings:
+            return
+        before = len(edit.log)
+        for ids in sorted(f.ids for f in findings):
+            if _close_gap(edit, spec, ids):
+                break
+        if len(edit.log) == before:
+            return
+        spec = edit.spec()
+
+
+def _close_gap(edit: _Edit, spec: Spec, ids: tuple[str, ...]) -> bool:
+    """Close one gap if the stretched block stays clear of the rest; True when it was closed."""
+    covers = {c.id: c for c in spec.cover}
+    areas = {a.id: a for a in spec.areas}
+    if ids[1] in areas:
+        moved, wall = covers[ids[0]], areas[ids[1]].box
+        options = [
+            (axis, low, gap)
+            for axis in (0, 1)
+            for low, gap in ((True, moved.min[axis] - wall.min[axis]), (False, wall.max[axis] - moved.box.max[axis]))
+            if 0 < gap < MIN_WALKABLE_GAP
+        ]
+        axis, low, gap = options[0]
+    else:
+        fixed, moved = covers[ids[0]], covers[ids[1]]
+        found = near_miss_axis(fixed.box, moved.box)
+        if found is None:
+            return False
+        axis = found
+        low = fixed.box.max[axis] <= moved.min[axis]
+        gap = moved.min[axis] - fixed.box.max[axis] if low else fixed.min[axis] - moved.box.max[axis]
+    before = len(edit.log)
+    _stretch(edit, moved.id, axis, low, gap)
+    after = edit.spec()
+    keep = [f.ids for f in lint_spec(spec) if f.code in ("cover-overlaps-cover", "cover-blocks-path")]
+    if sorted(f.ids for f in lint_spec(after) if f.code in ("cover-overlaps-cover", "cover-blocks-path")) != sorted(
+        keep
+    ):
+        # undo: restore the stretched block and drop its log entries
+        node = edit.element(moved.id)
+        assert node is not None
+        for entry in edit.log[before:]:
+            container, key = (node["min"], axis) if entry.field.startswith("min") else (node["size"], axis)
+            container[key] = entry.before
+        del edit.log[before:]
+        return False
+    return True
+
+
 def _solve_spawns(edit: _Edit, spec: Spec) -> None:
     spec = _top_up_points(edit, spec)
     stages = {stage.id: stage for stage in spec.stages}
@@ -351,6 +421,7 @@ def solve(spec: Spec, name: str | None = None) -> tuple[Spec, list[Change]]:
         ("ramps", _solve_ramps),
         ("capture zones", _solve_capture_zones),
         ("defender areas", _solve_defender_areas),
+        ("cover gaps", _solve_cover_gaps),
         ("spawns", _solve_spawns),
     ]
     for label, run in passes:

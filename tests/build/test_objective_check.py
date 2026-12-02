@@ -118,8 +118,9 @@ def test_capture_command_limits_the_ring_to_half_the_zones_half_size() -> None:
 def test_the_stage_plan_reads_each_capture_zones_half_size_from_the_vmf() -> None:
     built = build_map(_first())
     plan = obj.stage_plan(built.script, built.vmf, built.name)
-    # The capture zone of stage_plaza spans x 1056-1248, y 160-352 in the spec: 192 wide, half 96.
-    assert plan[0].zone_half == 96.0
+    # The spec zone of stage_plaza is 192 wide about x 1152; the plaza ends 160 east of that centre
+    # (x 1312), so the written zone grows to 320 wide, half 160, and stops at the wall.
+    assert plan[0].zone_half == 160.0
     assert plan[1].zone_half is None
 
 
