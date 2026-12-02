@@ -19,8 +19,11 @@ from mapgen.spec.lint import (
     MIN_DOOR_WIDTH,
     MIN_WALKABLE_GAP,
     _graph,
+    _inside,
+    _intersects,
     _place_openings,
     attacker_route,
+    cover_keep_clear,
     defender_area_candidates,
     lint_spec,
     near_miss_axis,
@@ -36,6 +39,7 @@ SOLVER_ORDER = (
     "ramps",
     "capture zones",
     "defender areas",
+    "cover blocks",
     "cover gaps",
     "spawns",
     "spacing",
@@ -259,6 +263,91 @@ def _stretch(edit: _Edit, ident: str, axis: int, towards_low: bool, amount: int)
     edit.set(ident, node["size"], axis, f"size[{axis}]", node["size"][axis] + amount)
 
 
+COVER_CODES = ("cover-blocks-path", "cover-overlaps-cover")
+
+
+def _cover_offenders(spec: Spec) -> list[str]:
+    """IDs of the cover to move, in order: the cover that blocks, or the later one of an overlapping pair."""
+    found = []
+    for finding in lint_spec(spec):
+        if finding.code == "cover-blocks-path":
+            found.append(finding.ids[0])
+        elif finding.code == "cover-overlaps-cover":
+            found.append(finding.ids[1])
+    return sorted(set(found))
+
+
+def _cover_fixes(box: Box, area: Box) -> Iterator[Box]:
+    """Candidate boxes for one cover: nudges on the grid nearest first, then shrinks, all inside the area."""
+    reach = [range(-(-(area.min[a] - box.min[a]) // GRID), (area.max[a] - box.max[a]) // GRID + 1) for a in (0, 1)]
+    shifts = sorted(((dx, dy) for dx in reach[0] for dy in reach[1]), key=lambda d: (d[0] ** 2 + d[1] ** 2, d))
+    for dx, dy in shifts:
+        if (dx, dy) != (0, 0):
+            yield Box(min=(box.min[0] + dx * GRID, box.min[1] + dy * GRID, box.min[2]), size=box.size)
+    for cut in range(1, max(box.size[0], box.size[1]) // GRID):
+        for axis in (0, 1):
+            size = box.size[axis] - cut * GRID
+            if size < GRID:
+                continue
+            for low in (True, False):
+                lo = list(box.min)
+                if low:
+                    lo[axis] += cut * GRID
+                dims = list(box.size)
+                dims[axis] = size
+                yield Box(min=(lo[0], lo[1], lo[2]), size=(dims[0], dims[1], dims[2]))
+
+
+def _solve_cover_blocks(edit: _Edit, spec: Spec) -> None:
+    """Nudge, or else shrink, each cover that blocks a path or overlaps other cover, inside its area.
+
+    A fix must clear every cover and path box, so it adds no finding. Cover that cannot be fixed
+    inside its area stays where it is, and `lint_solved` reports it as its own finding. The pass
+    moves only cover, so it cannot undo another solver's work.
+    """
+    for _ in range(len(spec.cover) * 2 + 1):
+        keep = [box for _, box in cover_keep_clear(spec)]
+        areas = {a.id: a.box for a in spec.areas}
+        covers = {c.id: c for c in spec.cover}
+        fixed = False
+        for ident in _cover_offenders(spec):
+            cover = covers[ident]
+            area = areas.get(cover.area)
+            if area is None or not _inside(cover.box, area):
+                continue
+            others = keep + [c.box for c in spec.cover if c.id != ident]
+            new = next(
+                (b for b in _cover_fixes(cover.box, area) if not any(_intersects(b, o) for o in others)),
+                None,
+            )
+            if new is None:
+                continue
+            node = edit.element(ident)
+            assert node is not None
+            for axis in range(3):
+                edit.set(ident, node["min"], axis, f"min[{axis}]", new.min[axis])
+                edit.set(ident, node["size"], axis, f"size[{axis}]", new.size[axis])
+            fixed = True
+            break
+        if not fixed:
+            return
+        spec = edit.spec()
+
+
+def cover_findings(spec: Spec) -> list[Finding]:
+    """The solver's own finding for each cover it could not fix inside its area."""
+    areas = {c.id: c.area for c in spec.cover}
+    return [
+        Finding(
+            "cover-unsolved",
+            (ident, areas[ident]),
+            f"the cover solver could not clear cover {ident} of area {areas[ident]} without leaving the area: "
+            f"shrink it, move it, or enlarge area {areas[ident]}",
+        )
+        for ident in _cover_offenders(spec)
+    ]
+
+
 def _solve_cover_gaps(edit: _Edit, spec: Spec) -> None:
     """Close each near-miss gap beside cover by stretching a block until it touches its neighbour.
 
@@ -445,7 +534,8 @@ def spacing_findings(spec: Spec) -> list[Finding]:
 
 def lint_solved(spec: Spec) -> list[Finding]:
     """The lint findings of a solved spec; a spawn the solver could not space is its own finding, never the lint's."""
-    return [*(f for f in lint_spec(spec) if f.code != "spawn-points-bunched"), *spacing_findings(spec)]
+    own = ("spawn-points-bunched", *COVER_CODES)
+    return [*(f for f in lint_spec(spec) if f.code not in own), *cover_findings(spec), *spacing_findings(spec)]
 
 
 def _spread_bunched_spawns(edit: _Edit) -> None:
@@ -510,6 +600,7 @@ def solve(spec: Spec, name: str | None = None) -> tuple[Spec, list[Change]]:
         ("ramps", _solve_ramps),
         ("capture zones", _solve_capture_zones),
         ("defender areas", _solve_defender_areas),
+        ("cover blocks", _solve_cover_blocks),
         ("cover gaps", _solve_cover_gaps),
         ("spawns", _solve_spawns),
     ]
