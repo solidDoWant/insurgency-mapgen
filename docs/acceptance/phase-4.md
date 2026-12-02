@@ -9,7 +9,7 @@ Each automated scenario lists its tests on its `Tests:` line, as pytest node IDs
 **Simulator map**
 
 1. From a compiled fixture map's `.bsp` and `.nav`, the simulator map lists every nav area with its connections, walking costs and resolved visibility (inherited entries applied, attribute 0 removing an area, visible meaning `attribute & 1`, stored as a packed bit matrix in a side file tied to the `.nav`'s sha256), and every stage's spawn zones, spawn points and objective, resolved to nav areas; the same input gives a byte-identical file.
-   Tests: `tests/sim/test_map.py::test_every_stage_resolves_spawns_and_objective_to_nav_areas`, `tests/sim/test_map.py::test_every_nav_area_is_listed_with_connections_costs_and_visibility`, `tests/sim/test_map.py::test_same_input_twice_writes_identical_bytes`
+   Tests: `tests/sim/test_map.py::test_every_stage_resolves_spawns_and_objective_to_nav_areas`, `tests/sim/test_map.py::test_every_nav_area_is_listed_with_connections_costs_and_visibility`, `tests/sim/test_map.py::test_same_input_twice_writes_identical_bytes`, `tests/sim/test_map.py::test_fixture_visibility_is_inherited_then_overridden_entry_by_entry`
 2. For every stock corpus map, the simulator map builds without errors, every objective and every enabled spawn zone resolves to nav areas with a directed walk from the spawn areas, and line of sight from BSP rays (the Phase 1 collision mesh) agrees with the nav's area visibility on a fixed, seeded sample of area pairs. A stock stage that fails is a listed exception with its reason.
    Tests:
 
