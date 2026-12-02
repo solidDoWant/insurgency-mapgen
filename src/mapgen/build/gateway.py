@@ -20,10 +20,13 @@ the tar, nothing is extracted by path, and every size is bounded.
 from __future__ import annotations
 
 import asyncio
+import bz2
 import contextlib
+import gzip
 import hmac
 import io
 import json
+import lzma
 import os
 import re
 import shutil
@@ -31,7 +34,7 @@ import tarfile
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import IO, Any, cast
 
 import pydantic
 from aiohttp import web
@@ -215,6 +218,45 @@ def read_baseline_request(data: bytes) -> BaselineRequest:
         raise UploadError(f"baseline request: {exc.errors(include_url=False)}") from exc
 
 
+# Tar headers and padding allowed on top of the member bytes.
+TAR_OVERHEAD_BYTES = 1024 * 1024
+
+
+class _BoundedReader(io.RawIOBase):
+    """Reads a stream and fails once more than the upload limit plus tar overhead came out of it.
+
+    tarfile reads whole pax and long-name headers into memory before any member
+    size check, and a gzip stream of zeros grows about 1000 times; the limit
+    stops that at the source.
+    """
+
+    def __init__(self, stream: IO[bytes]) -> None:
+        self._stream = stream
+        self._left = MAX_UPLOAD_BYTES + TAR_OVERHEAD_BYTES
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer: Any) -> int:
+        chunk = self._stream.read(min(len(buffer), self._left + 1))
+        if len(chunk) > self._left:
+            raise UploadError(f"upload is larger than {MAX_UPLOAD_BYTES} bytes when unpacked")
+        self._left -= len(chunk)
+        buffer[: len(chunk)] = chunk
+        return len(chunk)
+
+
+def _decompressor(data: bytes) -> IO[bytes]:
+    raw = io.BytesIO(data)
+    if data[:2] == b"\x1f\x8b":
+        return cast(IO[bytes], gzip.GzipFile(fileobj=raw))
+    if data[:3] == b"BZh":
+        return cast(IO[bytes], bz2.BZ2File(raw))
+    if data[:6] == b"\xfd7zXZ\x00":
+        return cast(IO[bytes], lzma.LZMAFile(raw))
+    return raw
+
+
 def read_upload(data: bytes) -> tuple[BuildOptions, dict[str, bytes]]:
     """The options and the files of a build upload; raises ``UploadError``.
 
@@ -228,7 +270,7 @@ def read_upload(data: bytes) -> tuple[BuildOptions, dict[str, bytes]]:
     members: dict[str, bytes] = {}
     total = 0
     try:
-        with tarfile.open(fileobj=io.BytesIO(data), mode="r:*") as tar:
+        with tarfile.open(fileobj=_BoundedReader(_decompressor(data)), mode="r|") as tar:
             for member in tar:
                 if len(members) >= MAX_UPLOAD_MEMBERS:
                     raise UploadError(f"upload holds more than {MAX_UPLOAD_MEMBERS} files")
