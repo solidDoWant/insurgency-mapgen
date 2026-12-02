@@ -11,6 +11,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from mapgen.build.remote import pack_request
+from mapgen.build.speccheck import require_written_map
 from mapgen.build.vmf import BuiltMap
 
 
@@ -49,8 +50,11 @@ def prepare_build(built: BuiltMap, folder: Path, options: Mapping[str, int], vmf
     """Write the local files into ``folder`` and return the build request tar.
 
     ``vmf`` replaces the generated VMF in the request only (``remote-build --vmf``).
+    The VMF and script that would be compiled are read back and checked against the spec first;
+    ``SpecMismatch`` ends the call before anything is sent.
     """
+    sent = vmf if vmf is not None else built.vmf.encode("utf-8")
+    if built.spec is not None:
+        require_written_map(built.spec, sent.decode("utf-8", errors="replace"), built.script, built.name)
     write_local_files(built, folder)
-    return pack_request(
-        built.name, vmf if vmf is not None else built.vmf.encode("utf-8"), built.script.encode("utf-8"), dict(options)
-    )
+    return pack_request(built.name, sent, built.script.encode("utf-8"), dict(options))

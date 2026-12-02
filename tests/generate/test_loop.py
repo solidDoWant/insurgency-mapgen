@@ -4,7 +4,7 @@ import io
 import json
 import tarfile
 from collections.abc import Sequence
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +12,7 @@ import pytest
 
 from mapgen.build.models import BuildSummary
 from mapgen.build.remote import pack_request
+from mapgen.build.submit import prepare_build
 from mapgen.cli import main
 from mapgen.generate.brief import Brief, dump_brief, parse_brief
 from mapgen.generate.llm import LLMError, LLMResponse, RecordedLLM
@@ -468,3 +469,22 @@ def test_a_design_finding_still_leads_to_the_next_revision(tmp_path: Path) -> No
     assert (result.outcome, result.revisions) == ("passed", 2)
     assert len(llm.prompts) == 3
     assert json.loads((result.folder / "run.json").read_text())["pipeline_fault"] is None
+
+
+class MismatchedBuilds(RecordedBuilds):
+    """Sends a map whose script lost its caches through the shared build path, as the remote runner does."""
+
+    def build(self, built: Any, folder: Path) -> BuildOutcome:
+
+        prepare_build(replace(built, script=built.script.replace("obj_weapon_cache", "prop_dynamic")), folder, {})
+        return super().build(built, folder)
+
+
+def test_a_written_map_that_differs_from_the_spec_ends_the_run_as_a_pipeline_fault(tmp_path: Path) -> None:
+    llm = ScriptedLLM([DIRECTOR, BUILDER])
+    result = generate(brief(), llm, MismatchedBuilds([PASS]), tmp_path, clock=clock)
+    assert (result.outcome, result.revisions) == ("error", 0)
+    assert len(llm.prompts) == 2
+    fault = json.loads((result.folder / "run.json").read_text())["pipeline_fault"]
+    assert fault["kind"] == "written_map_mismatch"
+    assert "cache" in fault["message"]
