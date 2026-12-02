@@ -1006,3 +1006,13 @@ def test_every_stage_of_the_check_has_an_attempt_or_a_reason_it_was_not_attempte
     assert result.objective_check is not None
     for stage in result.objective_check.stages:
         assert (stage.attempt is None) != (stage.not_attempted is None), stage
+
+
+def test_a_stage_or_team_of_thousands_of_digits_is_skipped() -> None:
+    huge = "9" * 5000
+    for pattern, line in [
+        (obj._DESTROYED, f"L 12/01/2026 - 12:53:51: mapgen_telemetry destroyed i={huge}"),
+        (obj._TELEPORTED, f"mapgen_telemetry teleported uid=1 team={huge}"),
+        (obj._ZONE, f"[ins_spawnzone] 'z' enabled for team {huge}."),
+    ]:
+        assert pattern.search(line) is None

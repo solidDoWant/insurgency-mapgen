@@ -125,3 +125,21 @@ def test_the_timeline_of_another_bot_does_not_leave_the_episode_out() -> None:
 def test_an_episode_that_began_before_the_escort_sample_still_counts() -> None:
     lines = [stuck(8, 0), timeline(8, "CINSBotEscort"), stuck(8, 10)]
     assert count_stuck_episodes(lines) == 1
+
+
+def test_a_uid_of_thousands_of_digits_skips_the_line() -> None:
+    huge = "9" * 5000
+    line = f'L 12/01/2026 - 12:53:51: "BOT A<{huge}><BOT><#Team_Security>" stuck (position "1 2 3")'
+    assert count_stuck_episodes([line, stuck(8, 0)]) == 1
+
+
+def test_thousands_of_digits_in_the_other_line_kinds_are_skipped() -> None:
+    huge = "9" * 5000
+    stamp = "L 12/01/2026 - 12:53:51: "
+    lines = [
+        stuck(8, 0),
+        f"{stamp}mapgen_director bot_timeline bot={huge} action=CINSBotEscort dist=5",
+        f'{stamp}"A<1><BOT><#Team_Security>" killed "B<{huge}><BOT><#Team_Insurgent>"',
+        f"{stamp}mapgen_telemetry pos uid={huge} team=2 x=0 y=0 z=0",
+    ]
+    assert count_stuck_episodes(lines) == 1
