@@ -42,6 +42,7 @@ A stage's defenders spawn in another area than its objective, and in no area on 
 `spawn-points-bunched` means the points of a team, spaced evenly through the clear cells of its zone, span less than 160 units (attackers) or 420 units (defenders) along their longest side. `spawn-area-few-exits` means the area has fewer than 2 openings a player can walk through (windows do not count); its message names an area that shares a wall with it and is not yet joined, as the place for a second exit. Both limits come from the official maps' spawn points.
 
 `cover-blocks-path` means that a cover box overlaps a ramp or the 64-unit approach on either side of an opening.
+The message names the opening or ramp that is blocked and gives the shortest move (axis, direction and distance in units) that clears it.
 
 `cover-near-miss-gap` means that two cover boxes, or a cover box and the wall of its area, face each other across an open gap narrower than 40 units: the player's 32-unit hull width plus an 8-unit margin. A gap of 0 (touching) or of 40 or more is fine. The `cover gaps` solver closes such a gap by stretching the cover with the later ID until it touches.
 
