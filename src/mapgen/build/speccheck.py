@@ -229,7 +229,10 @@ def _spawn_point_problems(spec: Spec, vmf_ents: list[Entity]) -> list[str]:
             points = [
                 tuple(Vec.from_str(e["origin"]))
                 for e in vmf_ents
-                if e["classname"] == "ins_spawnpoint" and e["mapgen_id"] == stage.id and e["TeamNum"] == team
+                if e["classname"] == "ins_spawnpoint"
+                and e["mapgen_id"] == stage.id
+                and e["TeamNum"] == team
+                and not e[RING_KEY]
             ]
             if len(points) < spec.map.min_spawn_points:
                 problems.append(

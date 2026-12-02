@@ -337,7 +337,10 @@ def _edited_vmf(built: BuiltMap, stage: str, team: str, edit: Callable[[list[Ent
     points = [
         e
         for e in vmf.entities
-        if e["classname"] == "ins_spawnpoint" and e["mapgen_id"] == stage and e["TeamNum"] == team
+        if e["classname"] == "ins_spawnpoint"
+        and e["mapgen_id"] == stage
+        and e["TeamNum"] == team
+        and not e["objective_ring"]
     ]
     edit(points)
     out = StringIO()
