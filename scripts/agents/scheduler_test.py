@@ -1111,6 +1111,33 @@ class SchedulerTest(unittest.TestCase):
     def flake_reasons(self):
         return [r for r in self.sched.state["planner"].get("pending", []) if r.startswith("flake:")]
 
+    def closed_reasons(self, before, after):
+        """Planner reasons about closed issues after `before` polls, then `after` does."""
+        self.sched.planner_triggers(snap(before, []), None)
+        self.sched.state["planner"]["pending"] = []
+        self.sched.planner_triggers(snap(after, []), {i.number for i in before})
+        return [r for r in self.sched.state["planner"].get("pending", []) if "closed:" in r]
+
+    def test_closed_issue_that_blocks_nothing_adds_no_reason(self):
+        before = [issue(1), issue(2), issue(3)]
+        self.assertEqual(self.closed_reasons(before, before[1:]), [])
+
+    def test_closed_issue_that_blocked_an_open_issue_adds_a_reason(self):
+        before = [issue(1), issue(2, blocked_by=[(1, "OPEN")]), issue(3)]
+        self.assertEqual(len(self.closed_reasons(before, before[1:])), 1)
+
+    def test_closed_issue_that_blocked_only_closed_issues_adds_no_reason(self):
+        before = [issue(1), issue(2, blocked_by=[(1, "OPEN")]), issue(3)]
+        self.assertEqual(self.closed_reasons(before, [before[2]]), [])
+
+    def test_last_open_issue_of_a_milestone_adds_a_reason(self):
+        before = [issue(1), issue(3, milestone=MS2)]
+        self.assertEqual(len(self.closed_reasons(before, before[1:])), 1)
+
+    def test_epic_does_not_keep_a_milestone_open_for_the_phase_check(self):
+        before = [issue(1), issue(2, sub_issues=2)]
+        self.assertEqual(len(self.closed_reasons(before, before[1:])), 1)
+
     def test_fix_at_a_later_head_is_not_a_flake(self):
         self.sched.state["ci_reruns"]["10"] = {"sha": "a" * 40, "jobs": ["stage: e2e"], "at": "x"}
         self.gh.snap = snap([issue(2, status="status:in-review")], [])
