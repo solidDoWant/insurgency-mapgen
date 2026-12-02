@@ -36,9 +36,8 @@ from mapgen.generate.brief import Brief, dump_brief
 from mapgen.generate.llm import LLM, MODEL, LLMError, LLMResponse, RecordedCall, recorded_call_from_json
 from mapgen.generate.plan import AnswerError, fenced_yaml, load_yaml, parse_plan
 from mapgen.generate.prompt import builder_prompt, director_prompt, prompt_versions
-from mapgen.generate.solvers import solve
+from mapgen.generate.solvers import lint_solved, solve
 from mapgen.sim.screen import SIM_VERSION, ScreenError, SimScreen
-from mapgen.spec.lint import lint_spec
 from mapgen.spec.model import Spec, parse_spec
 from mapgen.spec.ring import ring_shortages
 
@@ -584,7 +583,7 @@ def _revision(
     change_log = [c.as_dict() for c in changes]
     run.write(f"r{number:02d}.spec.yaml", _spec_yaml(solved))
     run.write(f"r{number:02d}.changes.json", dumps({"schema_version": 1, "changes": change_log}))
-    lint_findings = [*lint_spec(solved), *ring_shortages(solved)]
+    lint_findings = [*lint_solved(solved), *ring_shortages(solved)]
     early = brief_conformance(brief, solved) + blocking_findings(
         brief, BuildEvidence(spec=None, lint_findings=lint_findings)
     )
