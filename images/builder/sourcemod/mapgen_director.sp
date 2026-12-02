@@ -349,6 +349,9 @@ public void OnClientDisconnect(int client)
     {
         ForgetLeader();
     }
+    // A kicked bot's actions are deleted by the engine, and the escort and live slots hold
+    // their addresses for later reads, so no address is kept across a disconnect.
+    ForgetActions();
     g_loggedTarget[client] = TARGET_UNLOGGED;
     g_escortLeft[client] = -1.0;
     g_nearCache[client] = -1.0;
@@ -658,6 +661,14 @@ void ResetEscortLog()
 // The game deletes every bot's actions when a round restarts, so remembered escorts are dropped.
 void ForgetEscorts()
 {
+    ForgetActions();
+    ResetEscortLog();
+}
+
+// Drops every kept action address (escort, remembered and live) so none is read after the engine
+// frees the action.
+void ForgetActions()
+{
     for (int slot = 0; slot < ESCORT_SLOTS; slot++)
     {
         FlushEscort(slot);
@@ -670,7 +681,6 @@ void ForgetEscorts()
     {
         g_liveAddress[slot] = 0;
     }
-    ResetEscortLog();
 }
 
 // The game log is not open while plugins load or at the first map start, so the lever line is
@@ -694,6 +704,7 @@ public void Event_RoundStart(Event event, const char[] name, bool dontBroadcast)
 public void Event_RoundEnd(Event event, const char[] name, bool dontBroadcast)
 {
     g_roundLive = false;
+    ForgetActions();
 }
 
 public void Event_StageDone(Event event, const char[] name, bool dontBroadcast)
