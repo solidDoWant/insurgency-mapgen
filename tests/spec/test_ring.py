@@ -5,17 +5,19 @@ from __future__ import annotations
 from pathlib import Path
 
 from mapgen.spec import Spec, parse_spec
-from mapgen.spec.lint import load_yaml
+from mapgen.spec.lint import load_yaml, objective_area
 from mapgen.spec.ring import (
     CAPPED_DISTANCE,
     RING_MIN_POINTS,
     RING_MIN_RADIUS,
     RING_RADIUS,
+    _contains,
     cross_stage_warnings,
     distance,
     in_capture_zone,
     objective_point,
     ring_problems,
+    ring_shortages,
     spawn_rings,
 )
 
@@ -122,3 +124,49 @@ def test_a_ring_point_near_the_previous_objective_is_reported() -> None:
     near = (previous[0], previous[1], 0)
     problems = ring_problems(spec, [*_ring_points(spec), (near, stage.id, True)])
     assert any("from the previous objective" in text for text in problems)
+
+
+def test_ring_points_stand_in_areas_next_to_the_objective_area() -> None:
+    spec = _spec()
+    assert ring_shortages(spec) == []
+    for stage in spec.stages:
+        goal = objective_area(spec, stage)
+        assert goal is not None
+        areas = {a.id: a for a in spec.areas}
+        homes = {next(n for n, a in areas.items() if _contains(a, p)) for p in spawn_rings(spec)[stage.id]}
+        assert homes - {goal.id}
+
+
+# One 768-unit yard with the objective in its middle and a neighbour a wall away: the yard has
+# no cover, so every floor cell within 400 units is in sight, and the neighbour is out of reach.
+CROWDED = """
+mapspec: 1
+map: {name: crowded, sky_height: 512, light: {pitch: -60, yaw: 45, brightness: 200}}
+areas:
+  - {id: start, kind: yard, min: [0, 0, 0], size: [768, 768, 256]}
+  - {id: yard, kind: yard, min: [784, 0, 0], size: [768, 768, 256]}
+openings:
+  - {id: door, between: [start, yard], kind: door, offset: 64, width: 96, height: 128}
+stages:
+  - id: only
+    objective: {kind: capture, zone: {min: [1072, 288, 0], size: [192, 192, 128]}}
+    attackers: {area: start, zone: {min: [0, 0, 0], size: [768, 768, 128]}, points: 8}
+    defenders: {area: yard, zone: {min: [784, 0, 0], size: [768, 768, 128]}, points: 8}
+"""
+
+
+def test_a_spec_with_no_hidden_floor_near_the_objective_gets_a_design_finding() -> None:
+    spec, errors = parse_spec(load_yaml(CROWDED))
+    assert spec is not None, errors
+    assert spawn_rings(spec)["only"] == []
+    [finding] = ring_shortages(spec)
+    assert finding.code == "ring-points-short"
+    assert finding.ids == ("only",)
+    assert "0 floor cells" in finding.message
+    assert "in sight" in finding.message
+
+
+def test_ring_shortages_are_the_same_on_every_run() -> None:
+    spec, _ = parse_spec(load_yaml(CROWDED))
+    assert spec is not None
+    assert ring_shortages(spec) == ring_shortages(spec)

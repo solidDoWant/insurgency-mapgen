@@ -14,7 +14,7 @@ from math import atan2
 import networkx as nx
 
 from mapgen.spec.lint import _against_wall, _graph, _place_openings, clear_spawn_cells, objective_area, ramp_boxes
-from mapgen.spec.model import Area, Box, Spec, Stage
+from mapgen.spec.model import Area, Box, Finding, Spec, Stage
 
 RING_RADIUS = 400
 # "About 400": the nearest a ring point may stand to its objective.
@@ -121,27 +121,72 @@ def _covers(spec: Spec, area: Area) -> list[Box]:
     return [c.box for c in spec.cover if c.area == area.id]
 
 
-def _ring_cells(spec: Spec, stage: Stage, approaches: Approaches, previous: Point | None) -> list[Point]:
+def _ring_candidates(
+    spec: Spec, stage: Stage, approaches: Approaches, previous: Point | None
+) -> tuple[list[Point], dict[str, int]]:
+    """The floor cells a ring point of the stage may stand on, and how many cells each rule turned away.
+
+    Every area is searched, the objective's own and its neighbours alike. A cell counts under the
+    first rule that turns it away.
+    """
     point = objective_point(stage)
     if point is None:
-        return []
+        return [], {}
     others = [p for s in spec.stages if s.id != stage.id and (p := objective_point(s)) is not None]
     cells: list[Point] = []
+    refused = {"radius": 0, "capture zone": 0, "previous objective": 0, "other objective": 0, "in sight": 0}
     for area in sorted(spec.areas, key=lambda a: a.id):
         blocks = _covers(spec, area) + ramp_boxes(spec).get(area.id, [])
         for x, y in clear_spawn_cells(area.box, area, blocks):
             cell = (x, y, area.min[2])
             if not RING_MIN_RADIUS <= distance(cell, point) <= RING_RADIUS:
-                continue
-            if in_capture_zone(stage, x, y):
-                continue
-            if previous is not None and distance(cell, previous) < CAPPED_DISTANCE:
-                continue
-            if any(distance(cell, other) <= RING_RADIUS for other in others):
-                continue
-            if approaches.hidden(stage, area, x, y, _covers(spec, area)):
+                refused["radius"] += 1
+            elif in_capture_zone(stage, x, y):
+                refused["capture zone"] += 1
+            elif previous is not None and distance(cell, previous) < CAPPED_DISTANCE:
+                refused["previous objective"] += 1
+            elif any(distance(cell, other) <= RING_RADIUS for other in others):
+                refused["other objective"] += 1
+            elif approaches.hidden(stage, area, x, y, _covers(spec, area)):
                 cells.append(cell)
-    return cells
+            else:
+                refused["in sight"] += 1
+    return cells, refused
+
+
+def _ring_cells(spec: Spec, stage: Stage, approaches: Approaches, previous: Point | None) -> list[Point]:
+    return _ring_candidates(spec, stage, approaches, previous)[0]
+
+
+def ring_shortages(spec: Spec) -> list[Finding]:
+    """A finding for each stage with fewer than `RING_MIN_POINTS` floor cells a ring point may use.
+
+    The spec then gives the respawn plugin no place to put bots, so the design has to change. The
+    message says which rules turned the floor cells away, so the designer knows what to change.
+    """
+    approaches = Approaches(spec)
+    findings: list[Finding] = []
+    previous: Point | None = None
+    for stage in spec.stages:
+        point = objective_point(stage)
+        if point is None:
+            continue
+        cells, refused = _ring_candidates(spec, stage, approaches, previous)
+        if len(cells) < RING_MIN_POINTS:
+            reasons = ", ".join(f"{n} {name}" for name, n in refused.items() if n)
+            findings.append(
+                Finding(
+                    "ring-points-short",
+                    (stage.id,),
+                    f"stage {stage.id}: {len(cells)} floor cells around the objective can hold a ring spawn point, "
+                    f"needs {RING_MIN_POINTS}. Floor cells turned away, by the first rule they break: "
+                    f"{reasons or 'none'}. Give the objective's area or an adjacent area hidden floor "
+                    f"{RING_MIN_RADIUS} to {RING_RADIUS} units from the objective (for example cover between it "
+                    f"and the attackers' entrances).",
+                )
+            )
+        previous = point
+    return findings
 
 
 def spawn_rings(spec: Spec) -> dict[str, list[Point]]:
