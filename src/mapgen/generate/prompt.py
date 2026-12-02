@@ -60,13 +60,15 @@ def director_prompt(
     brief: str,
     ranges: Mapping[str, object] | None = None,
     findings: Sequence[Mapping[str, object]] = (),
+    repair: str | None = None,
 ) -> str:
     """The Director's prompt for a brief (its YAML text).
 
     With `findings` (`{code, ids, message}`), the prompt asks for a new plan because the last one's
-    spec kept failing on them."""
+    spec kept failing on them. With `repair`, the prompt also shows the error that the Director's last answer
+    got from the parser or the schema."""
     return _ENVIRONMENT.get_template(TEMPLATES["director"]).render(
-        brief=brief, findings=findings, ranges=committed() if ranges is None else ranges
+        brief=brief, findings=findings, repair=repair, ranges=committed() if ranges is None else ranges
     )
 
 

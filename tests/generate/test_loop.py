@@ -317,8 +317,35 @@ def test_the_layout_plan_needs_its_schema_and_safe_ids() -> None:
 
 
 def test_an_unparseable_director_plan_ends_with_error(tmp_path: Path) -> None:
-    result, _ = run(tmp_path, [fenced("layout-plan: {version: 1}\n")], [])
+    result, _ = run(tmp_path, [fenced("layout-plan: {version: 1}\n")] * 3, [])
     assert (result.outcome, result.revisions) == ("error", 0)
+
+
+BAD_PLAN = fenced("layout-plan: {version: 1}\n")
+
+
+def test_a_plan_that_fails_once_and_then_parses_produces_its_revision(tmp_path: Path) -> None:
+    result, llm = run(tmp_path, [BAD_PLAN, DIRECTOR, BUILDER], [PASS])
+    assert (result.outcome, result.revisions) == ("passed", 1)
+    assert len(llm.prompts) == 3
+    repairs = result.run["schema_repairs"]
+    assert [(r["role"], r["revision"], r["attempt"]) for r in repairs] == [("director", 0, 1)]
+
+
+def test_the_plan_error_reaches_the_next_director_prompt(tmp_path: Path) -> None:
+    result, llm = run(tmp_path, [BAD_PLAN, DIRECTOR, BUILDER], [PASS])
+    error = result.run["schema_repairs"][0]["error"]
+    assert error
+    assert error not in llm.prompts[0]
+    assert error in llm.prompts[1]
+
+
+def test_a_plan_that_fails_three_times_ends_the_run_with_error(tmp_path: Path) -> None:
+    result, llm = run(tmp_path, [BAD_PLAN, BAD_PLAN, BAD_PLAN, DIRECTOR], [])
+    assert (result.outcome, result.revisions) == ("error", 0)
+    assert len(llm.prompts) == 3
+    assert [r["attempt"] for r in result.run["schema_repairs"]] == [1, 2]
+    assert result.run["error"].startswith("the Director's plan:")
 
 
 def test_a_brief_with_an_unsafe_name_never_becomes_a_path(tmp_path: Path) -> None:

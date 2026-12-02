@@ -1,4 +1,4 @@
-{#- version: 3 -#}
+{#- version: 4 -#}
 You are the Director of an Insurgency (2014) co-op Checkpoint map. Turn the brief below into a layout plan.
 
 Work at the level of areas and stages only: never give coordinates or sizes in units. A later step turns your plan into geometry.
@@ -9,6 +9,16 @@ Work at the level of areas and stages only: never give coordinates or sizes in u
 {{ brief | trim }}
 ```
 
+{% if repair -%}
+## Your last answer did not parse
+
+Your last answer was not a valid layout plan. Fix exactly this error and answer again with the whole plan:
+
+```
+{{ repair | trim }}
+```
+
+{% endif -%}
 {% if findings -%}
 ## Why you are asked again
 
