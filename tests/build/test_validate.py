@@ -1,5 +1,6 @@
 """The checkpoint validator: check logic on data built here, and the whole command on a fixture map."""
 
+import dataclasses
 import json
 import shutil
 from pathlib import Path
@@ -10,19 +11,23 @@ from srctools.bsp import BSP
 
 from mapgen.build.validate import (
     Box,
+    Finding,
     RawEntity,
     check_entities,
     check_graph,
     check_limits,
     check_spawn_clearance,
+    check_spawn_navigation,
     elements_at,
     validate_map,
     validation_document,
 )
 from mapgen.cli import main
 from mapgen.geometry.collision import BrushPlanes
-from mapgen.model.mapscript import MapScript
-from mapgen.model.objectives import ObjectiveGraph, Stage
+from mapgen.model.bsp_entities import merge_script_entities, read_bsp_entities
+from mapgen.model.mapscript import MapScript, read_map_script
+from mapgen.model.nav import NavMesh, load_nav
+from mapgen.model.objectives import ObjectiveGraph, Stage, build_objective_graph
 
 FIXTURE = Path(__file__).parent.parent / "fixtures" / "fixture_checkpoint"
 NAME = "fixture_checkpoint"
@@ -224,3 +229,30 @@ def test_cli_exits_1_with_findings_and_0_without(tmp_path: Path, capsys: pytest.
     _plant(bsp, "ins_viewpoint", origin="0 0 0")
     assert main(["validate", str(bsp)]) == 1
     assert "viewpoint_count" in capsys.readouterr().err
+
+
+def _fixture_graph(mesh: NavMesh, bsp: Path) -> tuple[Finding, ...]:
+    script = read_map_script(FIXTURE / f"{NAME}.txt", NAME)
+    graph = build_objective_graph(merge_script_entities(read_bsp_entities(bsp, NAME), script), script, mesh)
+    return tuple(check_spawn_navigation(graph, mesh))
+
+
+def test_fixture_spawn_points_are_on_connected_nav_areas() -> None:
+    assert _fixture_graph(load_nav(FIXTURE / f"{NAME}.nav"), FIXTURE / f"{NAME}.bsp") == ()
+
+
+def test_spawn_point_floating_above_the_nav_mesh_is_reported(tmp_path: Path) -> None:
+    bsp = _copy_fixture(tmp_path)
+    _plant(bsp, "ins_spawnpoint", origin="-500 0 100", TeamNum="2", targetname="sp", mapgen_id="spawn_high")
+    found = [f for f in validate_map(bsp) if f.code == "spawn_off_nav"]
+    assert len(found) == 1
+    assert "-500 0 100" in found[0].message
+
+
+def test_spawn_point_on_an_area_cut_off_from_the_objective_is_reported() -> None:
+    mesh = load_nav(FIXTURE / f"{NAME}.nav")
+    # Area 2 holds the Security spawn grid; cut it off from the rest of the mesh.
+    cut = tuple(dataclasses.replace(a, connections=((), (), (), ())) if a.id == 2 else a for a in mesh.areas)
+    found = _fixture_graph(dataclasses.replace(mesh, areas=cut), FIXTURE / f"{NAME}.bsp")
+    assert {f.code for f in found} == {"spawn_unconnected"}
+    assert len(found) == 4

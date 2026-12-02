@@ -225,7 +225,7 @@ class AreaLocator:
             centres.append((x, y, area_height_at(a, x, y) + BODY_HEIGHT))
         self._centres: NDArray[np.float64] = np.array(centres, dtype=np.float64).reshape(-1, 3)
 
-    def under(self, point: Vec3, reach: float = 0.0) -> int | None:
+    def under(self, point: Vec3, reach: float = 0.0, tolerance: float = VERTICAL_TOLERANCE) -> int | None:
         """The area under the point within the vertical tolerance.
 
         Areas the point is over come first, then those within `reach` horizontally;
@@ -239,7 +239,7 @@ class AreaLocator:
             if gap > reach:
                 continue
             dz = abs(z - area_height_at(a, x, y))
-            if dz <= VERTICAL_TOLERANCE and (best is None or (gap, dz, a.id) < best):
+            if dz <= tolerance and (best is None or (gap, dz, a.id) < best):
                 best = (gap, dz, a.id)
         return None if best is None else best[2]
 
