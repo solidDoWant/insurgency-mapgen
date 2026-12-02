@@ -259,6 +259,9 @@ def test_a_failure_behind_a_running_pass_stops_new_seeds_and_the_pass_still_coun
 
 def test_an_error_in_the_middle_drops_later_seeds_and_keeps_earlier_ones(tmp_path: Path) -> None:
     runner = Gated(erroring=[2])
+    # A seed above 3 may start before the error is seen; it must not block.
+    for seed in range(4, 30):
+        runner.release[seed].set()
     thread, holder = run_in_thread(tmp_path, runner, target=9, parallel=3)
     await_begun(runner, 1, 2, 3)
     runner.release[3].set()
@@ -269,7 +272,6 @@ def test_an_error_in_the_middle_drops_later_seeds_and_keeps_earlier_ones(tmp_pat
     assert result.stopped is not None
     assert "seed 2" in result.stopped
     assert [m["seed"] for m in read(tmp_path)["maps"]] == [1]
-    assert not runner.begun[4].is_set()
 
 
 def test_parallel_one_writes_the_same_streak_file_as_the_sequential_run(tmp_path: Path) -> None:
