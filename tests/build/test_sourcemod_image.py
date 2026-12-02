@@ -87,15 +87,17 @@ def test_the_director_logs_every_documented_line() -> None:
         "mapgen_director lever=escort_leader",
         "mapgen_director unsupported reason=%s",
         "mapgen_director constructed action=%s team=%d i=%d uid=%d t=%.2f",
-        "mapgen_director leader uid=%d x=%.1f y=%.1f z=%.1f stage=%d point=%d alive=%d team=%d fake=%d bot=%d"
-        " flags=%d t=%.2f",
+        "mapgen_director leader uid=%d x=%.1f y=%.1f z=%.1f stage=%d point=%d source=%s alive=%d team=%d fake=%d"
+        " bot=%d flags=%d t=%.2f",
         "mapgen_director escort target=%s bot=%d t=%.2f",
         "mapgen_director escort_end bot=%d team=%d target=%s next=%s built=%.2f t=%.2f",
+        "mapgen_director escort_rearm bot=%d after=%.2f t=%.2f",
+        "mapgen_director wave n=%d respawned=%d stage=%d t=%.2f",
     ):
         assert line in source
     logged = set(re.findall(r'LogToGame\("mapgen_director (\w+)', source))
     readme = (SOURCEMOD / "README.md").read_text()
-    assert logged == {"lever", "unsupported", "constructed", "leader", "escort", "escort_end"}
+    assert logged == {"lever", "unsupported", "constructed", "leader", "escort", "escort_end", "escort_rearm", "wave"}
     for event in logged:
         assert re.search(rf"`mapgen_director {event}[ =]", readme), event
 
@@ -258,3 +260,25 @@ def test_a_director_request_without_the_plugin_in_the_image_fails(tmp_path: Path
         pt.install_sourcemod(tmp_path / "server", source, director=True)
     with pytest.raises(FileNotFoundError):
         pt.install_sourcemod(tmp_path / "server", tmp_path / "none", director=True)
+
+
+def test_the_director_round_gets_its_wave_seconds_in_the_plugin_config(tmp_path: Path) -> None:
+    source = image_with_director(tmp_path)
+    root = tmp_path / "server"
+    assert pt.install_sourcemod(root, source, director=True, wave_seconds=45)
+    config = root / "insurgency" / "cfg" / "sourcemod" / "mapgen_director.cfg"
+    assert "mapgen_director_wave_seconds 45\n" in config.read_text()
+    plugin = (SOURCEMOD / "mapgen_director.sp").read_text()
+    assert 'CreateConVar("mapgen_director_wave_seconds", "30"' in plugin
+    assert 'AutoExecConfig(false, "mapgen_director")' in plugin
+
+
+def test_the_director_waves_never_respawn_the_puppet() -> None:
+    plugin = (SOURCEMOD / "mapgen_director.sp").read_text()
+    reinforcement = re.search(r"bool IsReinforcement\(int client\)(.*?)\n}", plugin, re.S)
+    assert reinforcement is not None
+    assert "client != g_leader" in reinforcement.group(1)
+    waves = re.search(r"Action Timer_Wave\(Handle timer\)(.*?)\n}", plugin, re.S)
+    assert waves is not None
+    assert waves.group(1).count("IsReinforcement(client)") == 2
+    assert "SDKCall(g_forceRespawn, client)" in waves.group(1)
