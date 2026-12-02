@@ -278,6 +278,7 @@ def _gate(arguments: argparse.Namespace) -> int:
             progress=progress,
             sim_mode=sim_mode,
             screen=screen,
+            parallel=arguments.parallel,
         )
     except (BriefError, GenerateError, LLMError, RemoteBuildError, OSError, ValueError, KeyError) as error:
         print(f"mapgen: {error}", file=sys.stderr)
@@ -829,6 +830,7 @@ def _add_gate_parser(commands: "argparse._SubParsersAction[argparse.ArgumentPars
     parser.add_argument("--from-seed", type=int, default=None, help="first seed to run (default: after the last one)")
     parser.add_argument("--target", type=int, default=TARGET, help=f"streak that passes the gate (default: {TARGET})")
     parser.add_argument("--max-maps", type=int, default=100, help="most maps for one call (default: 100)")
+    parser.add_argument("--parallel", type=int, default=5, help="seeds to run at once (default: 5)")
     parser.add_argument("--max-revisions", type=int, default=DEFAULT_MAX_REVISIONS, help="most Builder outputs per map")
     parser.add_argument(
         "--baselines", type=Path, default=DEFAULT_BASELINES, help=f"stuck-rate baselines (default: {DEFAULT_BASELINES})"

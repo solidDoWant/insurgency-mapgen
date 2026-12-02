@@ -1,10 +1,13 @@
 import json
+import re
+import threading
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from mapgen.build.remote import RemoteBuildError
 from mapgen.generate.gate import run_gate, streak_length
 from mapgen.generate.llm import LLMError, LLMResponse
 from mapgen.generate.loop import BuildOutcome, RecordedBuilds
@@ -149,3 +152,142 @@ def test_the_streak_file_is_byte_identical_across_runs(tmp_path: Path) -> None:
     gate(tmp_path / "a", Script(passing(2)), [PASS] * 2, target=2)
     gate(tmp_path / "b", Script(passing(2)), [PASS] * 2, target=2)
     assert (tmp_path / "a" / "streak.json").read_bytes() == (tmp_path / "b" / "streak.json").read_bytes()
+
+
+class Gated:
+    """A fake build runner that holds the first build of each seed until the test releases it.
+
+    The seed is read from the folder name. Seeds in `failing` always fail to compile; the others pass.
+    The test controls the finishing order with events, never with sleeps.
+    """
+
+    def __init__(self, failing: Sequence[int] = (), erroring: Sequence[int] = ()) -> None:
+        self.failing = set(failing)
+        self.erroring = set(erroring)
+        self.begun: dict[int, threading.Event] = {s: threading.Event() for s in range(1, 30)}
+        self.release: dict[int, threading.Event] = {s: threading.Event() for s in range(1, 30)}
+        self.waited: set[int] = set()
+        self.done: dict[int, threading.Event] = {s: threading.Event() for s in range(1, 30)}
+        self.builds: dict[int, int] = {}
+        self.lock = threading.Lock()
+
+    @staticmethod
+    def seed_of(folder: Path) -> int:
+        return next(int(part[1:]) for part in reversed(folder.parts) if re.fullmatch(r"s\d+", part))
+
+    def compile(self, built: object, folder: Path) -> Path:
+        raise RemoteBuildError("no compile in this recording")
+
+    def build(self, built: object, folder: Path) -> BuildOutcome:
+        seed = self.seed_of(folder)
+        with self.lock:
+            first = seed not in self.waited
+            self.waited.add(seed)
+        if first:
+            self.begun[seed].set()
+            assert self.release[seed].wait(timeout=10)
+        if seed in self.erroring:
+            raise RemoteBuildError("infrastructure")
+        with self.lock:
+            self.builds[seed] = self.builds.get(seed, 0) + 1
+            if seed not in self.failing or self.builds[seed] == 3:
+                self.done[seed].set()
+        return COMPILE_ERROR if seed in self.failing else tagged("tag")
+
+
+def run_in_thread(out: Path, runner: Gated, **options: object) -> tuple[threading.Thread, dict[str, Any]]:
+    holder: dict[str, Any] = {}
+
+    def target() -> None:
+        options.setdefault("commit", "abc")
+        options.setdefault("clock", lambda: 100.0)
+        options.setdefault("brief_for", lambda seed: brief().model_copy(update={"seed": seed, "name": f"s{seed}"}))
+        holder["result"] = run_gate(Router(), runner, out, **options)  # type: ignore[arg-type]
+
+    thread = threading.Thread(target=target)
+    thread.start()
+    return thread, holder
+
+
+def finish(thread: threading.Thread) -> None:
+    thread.join(timeout=10)
+    assert not thread.is_alive()
+
+
+def await_begun(runner: Gated, *seeds: int) -> None:
+    for seed in seeds:
+        assert runner.begun[seed].wait(timeout=10)
+
+
+def test_seeds_that_finish_out_of_order_are_recorded_in_seed_order(tmp_path: Path) -> None:
+    runner = Gated()
+    thread, holder = run_in_thread(tmp_path, runner, target=3, parallel=3)
+    await_begun(runner, 1, 2, 3)
+    runner.release[3].set()
+    runner.release[2].set()
+    runner.release[1].set()
+    finish(thread)
+    document = holder["result"].document
+    assert [m["seed"] for m in document["maps"]] == [1, 2, 3]
+    assert document["streak"] == 3
+    assert document["passed"] is True
+
+
+def test_no_new_seed_starts_once_the_started_seeds_can_reach_the_target(tmp_path: Path) -> None:
+    runner = Gated()
+    thread, holder = run_in_thread(tmp_path, runner, target=2, parallel=5)
+    await_begun(runner, 1, 2)
+    for seed in (1, 2):
+        runner.release[seed].set()
+    finish(thread)
+    assert not runner.begun[3].is_set()
+    assert [m["seed"] for m in holder["result"].document["maps"]] == [1, 2]
+
+
+def test_a_failure_behind_a_running_pass_stops_new_seeds_and_the_pass_still_counts(tmp_path: Path) -> None:
+    runner = Gated(failing=[2])
+    thread, holder = run_in_thread(tmp_path, runner, target=9, parallel=2, max_maps=3)
+    await_begun(runner, 1, 2)
+    runner.release[2].set()
+    # Seed 2 failed while seed 1 still runs: seed 3 must not start before seed 1 is done.
+    assert runner.done[2].wait(timeout=10)
+    # An absence check needs a bounded wait; it passes whatever the speed and fails when seed 3 starts early.
+    assert not runner.begun[3].wait(timeout=1)
+    runner.release[1].set()
+    await_begun(runner, 3)
+    runner.release[3].set()
+    finish(thread)
+    document = holder["result"].document
+    assert [(m["seed"], m["outcome"]) for m in document["maps"]] == [(1, "passed"), (2, "failed"), (3, "passed")]
+    assert document["streak"] == 1
+
+
+def test_an_error_in_the_middle_drops_later_seeds_and_keeps_earlier_ones(tmp_path: Path) -> None:
+    runner = Gated(erroring=[2])
+    # A seed above 3 may start before the error is seen; it must not block.
+    for seed in range(4, 30):
+        runner.release[seed].set()
+    thread, holder = run_in_thread(tmp_path, runner, target=9, parallel=3)
+    await_begun(runner, 1, 2, 3)
+    runner.release[3].set()
+    runner.release[2].set()
+    runner.release[1].set()
+    finish(thread)
+    result = holder["result"]
+    assert result.stopped is not None
+    assert "seed 2" in result.stopped
+    assert [m["seed"] for m in read(tmp_path)["maps"]] == [1]
+
+
+def test_parallel_one_writes_the_same_streak_file_as_the_sequential_run(tmp_path: Path) -> None:
+    runner = Gated()
+    for seed in runner.release:
+        runner.release[seed].set()
+    thread, _ = run_in_thread(tmp_path / "one", runner, target=3, parallel=1)
+    finish(thread)
+    sequential = Gated()
+    for seed in sequential.release:
+        sequential.release[seed].set()
+    thread, _ = run_in_thread(tmp_path / "many", sequential, target=3, parallel=3)
+    finish(thread)
+    assert (tmp_path / "one" / "streak.json").read_bytes() == (tmp_path / "many" / "streak.json").read_bytes()

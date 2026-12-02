@@ -106,12 +106,13 @@ The simulator needs the compiled map, so each revision first goes to the build s
 `mapgen gate` runs `mapgen generate` on briefs from consecutive seeds and keeps a streak of passing maps. The gate passes when the streak reaches 20.
 
 ```
-mapgen gate [--out gate] [--from-seed N] [--target 20] [--max-maps 100] [--max-revisions 3]
+mapgen gate [--out gate] [--from-seed N] [--target 20] [--max-maps 100] [--parallel 5] [--max-revisions 3]
 ```
 
 - Each seed gives the same brief as `mapgen brief new --seed N`. The first call starts at seed 1. Later calls continue after the last seed. `--from-seed N` starts at seed `N` instead. Use it after a reset to move on to new seeds. It drops the results of seeds `N` and up, and the results before `N` too when they do not end at `N - 1`.
 - A map that passes adds 1 to the streak. A map that fails sets the streak to 0.
 - A run that ends with `error` (an LLM error, a usage limit, a build service failure) stops the gate. The error does not change the streak. The next call runs that seed again.
+- `--parallel N` (default 5) runs up to `N` seeds at once, in consecutive order from the first seed. A new seed starts as soon as one ends. The gate records results in seed order, so a seed that ends early waits for every lower seed and `streak.json` does not depend on which seed ends first. The gate starts no new seed when the seeds already started could reach `--target`. After a failure it starts no new seed until the running seeds end, then goes on. After an `error` it starts no new seed. Running seeds below the error seed end and count. Running seeds above it end too, but the gate drops their results and runs them again on the next call. `--max-maps` counts seeds started. `--parallel 1` runs one seed at a time. Each seed uses the build service, so keep `N` at a level it handles (5 works).
 - The command exits 0 when the streak reaches `--target`. It exits 1 when it stops with a lower streak or on an error.
 - The records of each map are in `<out>/<map>/`, as for `mapgen generate`. A seed that runs again replaces its folder.
 
