@@ -40,7 +40,7 @@ Each automated scenario lists its tests on its `Tests:` line, as pytest node IDs
 **Calibration**
 
 11. `mapgen sim calibrate` fits the engagement model and policy parameters to engine telemetry (`differential_evolution`, fixed seed, 9 stock maps fitted and 4 held out by a recorded seed) and writes a report with, per map, the EMD between engine and simulator distributions of occupancy, kill locations, lifetimes and time per objective.
-    Tests:
+    Tests: `tests/sim/test_calibrate.py::test_calibrating_twice_with_the_same_seed_writes_identical_bytes`, `tests/sim/test_calibrate.py::test_a_distribution_has_zero_distance_to_itself`, `tests/sim/test_calibrate.py::test_the_report_names_the_split_the_fit_and_every_map`
 12. **Phase gate (ranking):** on the 4 held-out stock maps, the simulator's ranking (200 rounds per map) agrees with the engine's (6 puppet rounds per map) on attackers' objectives per round (mean) and time per objective (Kaplan-Meier median, objectives not taken censored at round end), Kendall τ (tau-b) ≥ 0.6 on each, recorded in the calibration report beside the engine-to-engine τ.
     Tests:
 13. **(O)** The operator reviews the calibration report: no metric's EMD on a stock map is worse than the spread between two engine runs of the same map by more than the margin the operator sets in the report.
