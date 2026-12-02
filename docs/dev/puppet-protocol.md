@@ -16,7 +16,23 @@ The plugin sends only one request at a time. If a request is still open at the n
 
 ## Late or missing answers
 
-If an answer is late, a puppet keeps its last command. If the plugin gets no good answer for 1.0 game second, each puppet stops and stops firing. Each puppet keeps its stance and its aim. A good answer is status 200 with a valid document. The plugin writes `mapgen_puppet answer_failed reason=R status=S t=T` to the game log at the first failure after a good answer. `R` is `status`, `schema_version`, `no_commands` or `bad_command`.
+If an answer is late, a puppet keeps its last command. If the plugin gets no good answer for 1.0 game second, each puppet stops and stops firing. Each puppet keeps its stance and its aim. A good answer is status 200 with a valid document. A command for a player that is not a puppet does not make an answer bad. The plugin skips that command, so a brain can answer for more players than there are puppets.
+
+For each bad answer, the plugin writes `mapgen_puppet answer_failed reason=R status=S detail=D failures=F t=T` to the game log. It writes this line at most once per game second:
+
+- `R` is `status`, `schema_version`, `no_commands` or `bad_command`.
+- `D` gives more about the failure. For `status`, it is the error text of the HTTP client, with `_` in place of spaces, or `none`. For `bad_command`, it is `command_I.FIELD`: the index of the first bad command in `commands` and the field that the plugin could not read (`move`, `stance` or `aim`). It is `none` for the other reasons.
+- `F` is the number of bad answers since the line before, this one included. The lines therefore count every bad answer, also when the plugin does not write a line for each one.
+
+## Diagnostic line
+
+Once per game second, during a round, the plugin writes one line for each living puppet:
+
+`mapgen_puppet input uid=U move=M stance=S aim=A fire=F runcmds=N buttons=B vel=X,Y,Z angles=P,Y t=T`
+
+- `move`, `stance` and `fire` are the command that the puppet holds. `move` is `point` for a move to a point. `aim` is `none`, `agent` or `point`.
+- `runcmds` is the number of times that `OnPlayerRunCmd` ran for the puppet in the last second. The engine calls `OnPlayerRunCmd` once for each user command that it runs for a player. If `runcmds` is 0, the engine ran no user command for the puppet, and the plugin cannot move it.
+- `buttons`, `vel` and `angles` are the last values that `OnPlayerRunCmd` set: the button bits, the move input (forward, side, up) and the view angles (pitch, yaw). They are 0 until `OnPlayerRunCmd` runs for the first time.
 
 ## Request
 

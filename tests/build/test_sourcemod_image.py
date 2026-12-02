@@ -72,7 +72,7 @@ def test_the_plugin_logs_every_documented_line() -> None:
         assert f"`{event} " in readme
 
 
-@pytest.mark.parametrize("plugin", ["mapgen_telemetry", "mapgen_director"])
+@pytest.mark.parametrize("plugin", ["mapgen_telemetry", "mapgen_director", "mapgen_puppet"])
 def test_the_plugin_compiles_with_spcomp(tmp_path: Path, plugin: str) -> None:
     spcomp = shutil.which("spcomp64") or shutil.which("spcomp")
     if spcomp is None:
@@ -474,3 +474,75 @@ def test_a_round_start_keeps_the_same_puppets_and_adds_only_missing_ones() -> No
     # Only a new map, which kicks every fake client, forgets the puppets.
     assert source.count("\n    g_puppetCount = 0;") == 1
     assert "g_puppetCount = 0;" in _function_body(source, "public void OnMapStart()")
+
+
+def test_a_command_for_a_player_that_is_not_a_puppet_is_skipped_without_failing_the_answer() -> None:
+    source = (SOURCEMOD / "mapgen_puppet.sp").read_text()
+    apply = _function_body(source, "int ApplyCommand(")
+    not_puppet = apply.index("if (client == 0 || !IsPuppet(client))")
+    assert apply[not_puppet:].split("}", 1)[0].strip().endswith("return COMMAND_NOT_PUPPET;")
+    answer = _function_body(source, "public void OnAnswer(")
+    assert "== COMMAND_BAD && bad < 0" in answer
+    assert "COMMAND_NOT_PUPPET" not in answer
+    # Only a bad command keeps the answer from counting as good.
+    assert answer.index("if (bad >= 0)") < answer.index("g_lastAnswer = GetGameTime();")
+
+
+def test_every_failed_answer_is_counted_and_logged_at_most_once_per_game_second() -> None:
+    source = (SOURCEMOD / "mapgen_puppet.sp").read_text()
+    assert "#define FAILURE_LOG_SECONDS 1.0" in source
+    failed = _function_body(source, "void AnswerFailed(")
+    assert failed.index("g_failures++;") < failed.index("if (GetGameTime() - g_lastFailureLog < FAILURE_LOG_SECONDS)")
+    assert "mapgen_puppet answer_failed reason=%s status=%d detail=%s failures=%d t=%.2f" in failed
+    assert failed.index("LogToGame(") < failed.index("g_failures = 0;")
+    # No state outside the rate limit may hide a failure after the first one.
+    assert "g_failing" not in source
+    answer = _function_body(source, "public void OnAnswer(")
+    assert 'Format(detail, sizeof(detail), "command_%d.%s", bad, badField);' in answer
+    for reason in ("status", "schema_version", "no_commands", "bad_command"):
+        assert f'AnswerFailed("{reason}", ' in answer
+
+
+def test_each_puppet_logs_its_command_and_its_run_command_input_once_per_game_second() -> None:
+    source = (SOURCEMOD / "mapgen_puppet.sp").read_text()
+    assert "#define DIAGNOSTIC_SECONDS 1.0" in source
+    start = _function_body(source, "public void OnPluginStart()")
+    assert "CreateTimer(DIAGNOSTIC_SECONDS, Timer_Diagnostic, _, TIMER_REPEAT);" in start
+    diagnostic = _function_body(source, "public Action Timer_Diagnostic(Handle timer)")
+    assert (
+        "mapgen_puppet input uid=%d move=%s stance=%s aim=%s fire=%d runcmds=%d buttons=%d "
+        "vel=%.1f,%.1f,%.1f angles=%.1f,%.1f t=%.2f" in diagnostic
+    )
+    assert "g_runCmds[client] = 0;" in diagnostic
+    run = _function_body(source, "public Action OnPlayerRunCmd(")
+    # The record is taken after the last change to the input, so it is what the engine gets.
+    tail = run[run.index("buttons |= INS_ATTACK1;") :]
+    for record in (
+        "g_runCmds[client]++;",
+        "g_setButtons[client] = buttons;",
+        "g_setVel[client] = vel;",
+        "g_setAngles[client] = angles;",
+    ):
+        assert record in tail
+    assert tail.rstrip().endswith("return Plugin_Changed;")
+
+
+def test_run_command_sets_the_view_the_move_input_and_the_buttons_of_the_held_command() -> None:
+    run = _function_body((SOURCEMOD / "mapgen_puppet.sp").read_text(), "public Action OnPlayerRunCmd(")
+    for line in (
+        "angles = view;",
+        "vel[0] = ahead * MOVE_INPUT;",
+        "vel[1] = side * MOVE_INPUT;",
+        "buttons |= INS_FORWARD;",
+        "buttons |= INS_ATTACK1;",
+        "return Plugin_Changed;",
+    ):
+        assert line in run
+
+
+def test_the_puppet_protocol_page_documents_the_puppet_log_lines() -> None:
+    page = (ROOT / "docs" / "dev" / "puppet-protocol.md").read_text()
+    assert "`mapgen_puppet answer_failed reason=R status=S detail=D failures=F t=T`" in page
+    assert (
+        "`mapgen_puppet input uid=U move=M stance=S aim=A fire=F runcmds=N buttons=B vel=X,Y,Z angles=P,Y t=T`" in page
+    )

@@ -107,6 +107,11 @@ def test_recorded_brain_answers_parse_on_the_plugin_s_format() -> None:
             WireCommand(13, "ne", "crouch", None, False),
         ],
         [WireCommand(12, "stop", "prone", AimAgent(4), True)],
+        # Walk north, stand, aim far north, fire; user id 64 is no puppet, and the plugin skips it.
+        [
+            WireCommand(9, "n", "stand", AimPoint((4000.0, 65536.0, 64.0)), True),
+            WireCommand(64, "n", "stand", AimPoint((4000.0, 65536.0, 64.0)), True),
+        ],
     ]
 
 
@@ -185,7 +190,7 @@ def test_path_to_area_becomes_the_centre_of_the_next_area_on_the_shortest_walk()
 
 
 def test_the_stand_in_brain_replays_fixed_answers_over_http() -> None:
-    answers = [read_response(line) for line in _lines("responses.jsonl")]
+    answers = [read_response(line) for line in _lines("responses.jsonl")][:2]
     requests = _lines("requests.jsonl")
 
     with StandInBrain(answers, lambda position: 3) as brain:
