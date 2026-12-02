@@ -117,6 +117,9 @@ def _build_failure(summary: BuildSummary, fault_ids: Sequence[str]) -> list[Crit
         return [_blocking(2, summary.failure, f"the map did not build ({summary.failure}): {detail}", fault_ids)]
     if summary.failure in ("nav_failed", "map_load_failed"):
         return [_blocking(2, summary.failure, f"the build failed ({summary.failure}): {detail}")]
+    if summary.failure == "objective_check_failed":
+        # The objective check's own finding (item 4) carries the result.
+        return []
     if summary.failure == "bot_round_failed":
         return [_blocking(5, "bot_round_failed", f"the bot rounds failed: {detail}")]
     raise gate.GateError(f"the build ended with {summary.failure}, which is not a map result")

@@ -10,7 +10,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Literal
 
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 BUILDER_TAG_ENV = "MAPGEN_BUILDER_TAG"
 TASK_QUEUE = "mapgen-build"
 ARTIFACTS_ROOT = "/artifacts"
@@ -44,6 +44,7 @@ FailureKind = Literal[
     "nav_failed",
     "map_load_failed",
     "bot_round_failed",
+    "objective_check_failed",
     "infrastructure",
 ]
 
@@ -275,7 +276,7 @@ class PlaytestResult:
     The workflow retries it once on a fresh clone.
     """
 
-    status: Literal["ok", "unknown_map", "nav_failed", "map_load_crashed", "bot_round_failed"]
+    status: Literal["ok", "unknown_map", "nav_failed", "map_load_crashed", "bot_round_failed", "objective_check_failed"]
     nav_area_count: int | None = None
     rounds: list[RoundResult] = field(default_factory=list)
     patch_version: str | None = None
@@ -309,6 +310,8 @@ class BuildSummary:
     objective_check: ObjectiveCheck | None = None
     # Push rounds only: the settings tried to start the round and whether it started after each.
     push_candidates: list[PushCandidate] = field(default_factory=list)
+    # Why the timed rounds were not played; ``None`` when they were.
+    rounds_skipped: Literal["objective_check_failed"] | None = None
     patch_version: str | None = None
     # The builder image tag of the worker that ran the build (``None`` when the worker did not know it).
     builder_tag: str | None = None

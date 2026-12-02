@@ -23,12 +23,13 @@ A build folder can hold these files:
 
 ## Fields
 
-- `schema_version`: the version of this file format. It is `10` now.
+- `schema_version`: the version of this file format. It is `11` now.
 - `build_id`: the build id.
 - `map_name`: the full map name, for example `mg_first_coop`.
 - `kind`: `build` for our map, or `baseline` for a stock map.
 - `state`: one of `queued`, `running`, `succeeded` or `failed`. The file holds a final state, `succeeded` or `failed`.
 - `failure`: `null` when the build succeeded. Otherwise one of the values in the next section.
+- `rounds_skipped`: `null` when the build played its bot rounds. `objective_check_failed` when the objective check failed: the service stops the other rounds and plays none, because the gate fails on the check anyway. `mapgen generate` reads such a summary as a failed objective check, with the check's findings, and not as a fault in the build service.
 - `errors`: the error lines of the failure. The list is empty when the build succeeded. After a compile error or a leak, a line `spec ID: NAME` follows for each spec element at fault: the `mapgen_id` of a leaked entity, or the visgroup of a brush that failed. A fault the VMF cannot place adds no such line.
 - `compile_seconds`: the time of the compile step, or `null` if it did not finish.
 - `nav_area_count`: the number of nav areas that `nav_generate` made, or `null`.
@@ -52,6 +53,7 @@ A build folder can hold these files:
 - `nav_failed`: `nav_generate` did not make a nav mesh.
 - `map_load_failed`: two times, the server crashed while it loaded the map, or did not load the map in 5 minutes. The `errors` then hold the last 50 lines of the server console.
 - `bot_round_failed`: a round did not run, for example because too few bots joined.
+- `objective_check_failed`: the objective check did not pass, so the build did not play the bot rounds. `objective_check` holds the findings and `rounds` is empty. See `rounds_skipped`.
 - `infrastructure`: a pod, Wine or the server failed on all three attempts.
 
 ## Retries

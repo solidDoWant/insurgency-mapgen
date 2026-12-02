@@ -28,6 +28,8 @@ from mapgen.build.models import (
     BuildSummary,
     CompileInput,
     CompileResult,
+    ObjectiveCheck,
+    ObjectiveStage,
     PlaytestInput,
     PlaytestResult,
     RoundResult,
@@ -240,7 +242,7 @@ def test_summary_json_is_versioned_and_byte_identical(tmp_path: Path) -> None:
     first = summary_json(summary)
     assert first == summary_json(summary)
     doc = json.loads(first)
-    assert doc["schema_version"] == 10
+    assert doc["schema_version"] == 11
     assert doc["failure"] == "leak"
     path = write_summary(summary, tmp_path / "build-X")
     assert path.read_text(encoding="utf-8") == first
@@ -385,3 +387,23 @@ def test_baseline_map_load_crash_retries_once_then_is_the_result() -> None:
 def test_summary_records_the_time_scale_of_the_request(workflow: str) -> None:
     summary, _ = run(Fakes(), workflow=workflow)
     assert summary.timescale == 4
+
+
+def test_a_failed_objective_check_ends_the_build_with_the_check_and_no_rounds() -> None:
+    check = ObjectiveCheck(stages=[ObjectiveStage("stage_a", False)])
+    played = PlaytestResult(
+        status="objective_check_failed", errors=["the objective check failed"], objective_check=check
+    )
+    fakes = Fakes(playtest_results=[map_result_error(played)])
+    summary, _ = run(fakes)
+    assert fakes.playtest_calls == 1
+    assert summary.state == "failed"
+    assert summary.failure == "objective_check_failed"
+    assert summary.rounds_skipped == "objective_check_failed"
+    assert summary.rounds == []
+    assert summary.objective_check == check
+
+
+def test_a_build_that_played_its_rounds_does_not_skip_them() -> None:
+    summary, _ = run(Fakes())
+    assert summary.rounds_skipped is None
