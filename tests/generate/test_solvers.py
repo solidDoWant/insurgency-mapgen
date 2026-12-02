@@ -320,7 +320,7 @@ def test_near_miss_gaps_beside_cover_are_closed() -> None:
     data["cover"] += [
         {"id": "block_a", "area": "plaza", "min": [x, y, 0], "size": [32, 32, 64]},
         {"id": "block_b", "area": "plaza", "min": [x + 48, y, 0], "size": [32, 32, 64]},
-        {"id": "block_c", "area": "plaza", "min": [plaza["min"][0] + 16, y + 96, 0], "size": [32, 32, 64]},
+        {"id": "block_c", "area": "plaza", "min": [plaza["min"][0] + 16, y + 160, 0], "size": [32, 32, 64]},
     ]
     assert any(f.code == "cover-near-miss-gap" for f in lint_data(data))
     fixed, changes = solve(spec_of(data))
@@ -474,3 +474,81 @@ def test_solved_lint_never_carries_spawn_points_bunched() -> None:
     codes = {f.code for f in lint_solved(spec)}
     assert "spawn-points-bunched" not in codes
     assert "spawn-spacing-unmet" in codes
+
+
+def _cover_codes(spec: Spec) -> set[str]:
+    return {f.code for f in lint_spec(spec)} & {"cover-blocks-path", "cover-overlaps-cover"}
+
+
+def _in_area(spec: Spec) -> bool:
+    areas = {a.id: a.box for a in spec.areas}
+    return all(
+        all(areas[c.area].min[i] <= c.box.min[i] and c.box.max[i] <= areas[c.area].max[i] for i in range(3))
+        for c in spec.cover
+    )
+
+
+def test_cover_that_blocks_a_door_is_nudged_clear_inside_its_area() -> None:
+    data = base()
+    data["cover"].append({"id": "crate_door", "area": "plaza", "min": [800, 64, 0], "size": [32, 64, 64]})
+    assert "cover-blocks-path" in _cover_codes(spec_of(data))
+    fixed, changes = solve(spec_of(data))
+    assert _cover_codes(fixed) == set()
+    assert _in_area(fixed)
+    assert lint_solved(fixed) == []
+    assert {c.id for c in changes if c.solver == "cover blocks"} == {"crate_door"}
+
+
+def test_overlapping_cover_is_separated_inside_the_area() -> None:
+    data = base()
+    data["cover"].append({"id": "crate_twin", "area": "plaza", "min": [1056, 224, 0], "size": [64, 64, 64]})
+    assert "cover-overlaps-cover" in _cover_codes(spec_of(data))
+    fixed, changes = solve(spec_of(data))
+    assert _cover_codes(fixed) == set()
+    assert _in_area(fixed)
+    assert {c.id for c in changes if c.solver == "cover blocks"} == {"crate_twin"}
+
+
+def test_cover_that_can_only_be_fixed_by_leaving_its_area_stays_and_is_reported() -> None:
+    data = base()
+    hall = find(data["areas"], "hall_south")
+    hall["size"] = [256, 96, 192]
+    data["cover"].append({"id": "crate_stuck", "area": "hall_south", "min": [528, 0, 0], "size": [256, 96, 64]})
+    data["cover"].append({"id": "crate_stuck_b", "area": "hall_south", "min": [528, 0, 0], "size": [256, 96, 64]})
+    spec = spec_of(data)
+    fixed, _ = solve(spec)
+    stuck = next(c for c in fixed.cover if c.id == "crate_stuck_b")
+    assert _in_area(fixed)
+    assert stuck.box.min == (528, 0, 0) or stuck.box.size != (256, 96, 64)
+    unsolved = [f for f in lint_solved(fixed) if f.code == "cover-unsolved"]
+    assert not {f.code for f in lint_solved(fixed)} & {"cover-blocks-path", "cover-overlaps-cover"}
+    assert all(f.ids[1] == "hall_south" for f in unsolved)
+
+
+def test_cover_solver_output_is_byte_identical() -> None:
+    data = base()
+    data["cover"].append({"id": "crate_twin", "area": "plaza", "min": [1056, 224, 0], "size": [64, 64, 64]})
+    data["cover"].append({"id": "crate_door", "area": "plaza", "min": [800, 64, 0], "size": [32, 64, 64]})
+    runs = [solve(spec_of(data)) for _ in range(2)]
+    dumps = [json.dumps([runs[i][0].model_dump(mode="json"), change_log_document(runs[i][1])]) for i in range(2)]
+    assert dumps[0] == dumps[1]
+
+
+@settings(max_examples=30, deadline=None, suppress_health_check=[HealthCheck.too_slow])
+@given(
+    st.lists(
+        st.tuples(st.integers(0, 28), st.integers(0, 28), st.integers(1, 8), st.integers(1, 8)),
+        min_size=1,
+        max_size=4,
+    )
+)
+def test_solved_cover_never_blocks_or_overlaps_and_stays_in_its_area(boxes: list[tuple[int, int, int, int]]) -> None:
+    data = base()
+    plaza = find(data["areas"], "plaza")
+    for index, (x, y, w, h) in enumerate(boxes):
+        size = [min(w * 16, 512 - x * 16), min(h * 16, 512 - y * 16), 64]
+        pos = [plaza["min"][0] + x * 16, plaza["min"][1] + y * 16, 0]
+        data["cover"].append({"id": f"rand_{index}", "area": "plaza", "min": pos, "size": size})
+    fixed, _ = solve(spec_of(data))
+    assert _in_area(fixed)
+    assert not {f.code for f in lint_solved(fixed)} & {"cover-blocks-path", "cover-overlaps-cover"}

@@ -780,6 +780,12 @@ def _check_stages(spec: Spec, placed: dict[str, _Placed], findings: list[Finding
         _check_defender_placement(spec, stage, goal, graph, findings)
 
 
+def cover_keep_clear(spec: Spec) -> list[tuple[str, Box]]:
+    """The boxes cover must stay out of: ramp wedges and the approach to each opening, by ID."""
+    placed = _place_openings(spec, [])
+    return _check_ramps(spec, placed, []) + _approaches(placed)
+
+
 def lint_spec(spec: Spec) -> list[Finding]:
     """Findings for a valid spec model, sorted."""
     findings: list[Finding] = []
