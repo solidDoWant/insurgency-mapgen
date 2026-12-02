@@ -43,9 +43,9 @@ def review(verdict, commit, url="https://example/r", headline=""):
 
 
 def pr(n, issue_n, head="h" * 40, check="success", draft=False, auto=False, mergeable="MERGEABLE", reviews=(),
-       author="solidDoWant", branch=None, files=("src/mapgen/x.py",), failed=()):
+       author="solidDoWant", branch=None, files=("src/mapgen/x.py",), failed=(), body=""):
     return s.PR(n, f"feat(x): pr {n}", author, draft, branch or f"feat/x-{issue_n}", head, mergeable, "CLEAN", auto,
-                [issue_n] if issue_n else [], list(files), list(reviews), check, list(failed))
+                [issue_n] if issue_n else [], list(files), list(reviews), check, list(failed), body=body)
 
 
 def snap(issues=(), prs=()):
@@ -285,6 +285,18 @@ class PlanTest(unittest.TestCase):
             sn = snap([issue(1, status="status:in-review")], [pr(10, 1, check="failure", auto=auto)])
             plan = plan_for(sn, {"sessions": sessions}, cfg=cfg)
             self.assertEqual(keys(plan), ["worker:1"])
+
+    def test_pr_listing_undone_steps_is_not_armed_and_goes_to_the_planner(self):
+        cfg = s.deep_merge(CFG, {"reviews": False})
+        body = "Refs #1\n\n## Not done\n- the integration test\n\n## Changelog\nx"
+        plan = plan_for(snap([issue(1, status="status:in-review")], [pr(10, 1, body=body)]), cfg=cfg)
+        self.assertEqual((plan.arms, plan.undone), ([], [10]))
+
+    def test_pr_with_nothing_not_done_or_no_section_is_armed(self):
+        cfg = s.deep_merge(CFG, {"reviews": False})
+        for body in ("## Not done\nNothing\n", "## Not done\n\nNothing.\n\n## Changelog\nx", "## Summary\nx", ""):
+            plan = plan_for(snap([issue(1, status="status:in-review")], [pr(10, 1, body=body)]), cfg=cfg)
+            self.assertEqual((plan.arms, plan.undone), ([(10, "h" * 40)], []), body)
 
     def test_reviews_off_routes_prs_without_a_reviewer(self):
         cfg = s.deep_merge(CFG, {"reviews": False})
