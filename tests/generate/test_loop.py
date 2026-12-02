@@ -1,6 +1,8 @@
 """The generate loop with a scripted or recorded LLM and recorded builds: no LLM, no cluster."""
 
+import io
 import json
+import tarfile
 from collections.abc import Sequence
 from dataclasses import asdict
 from pathlib import Path
@@ -9,6 +11,7 @@ from typing import Any
 import pytest
 
 from mapgen.build.models import BuildSummary
+from mapgen.build.remote import pack_request
 from mapgen.cli import main
 from mapgen.generate.brief import Brief, dump_brief, parse_brief
 from mapgen.generate.llm import LLMError, LLMResponse, RecordedLLM
@@ -130,7 +133,8 @@ def test_a_run_writes_the_brief_prompts_responses_specs_summaries_findings_and_r
     ]
     assert (folder / "brief.yaml").read_text() == dump_brief(brief())
     assert (folder / "01-director.response.md").read_text() == DIRECTOR
-    assert "mg_first_coop" in (folder / "r01.spec.yaml").read_text()
+    assert "name: first\n" in (folder / "r01.spec.yaml").read_text()
+    assert "mg_first_coop" not in (folder / "r01.spec.yaml").read_text()
     assert json.loads((folder / "r01.summary.json").read_text())["state"] == "succeeded"
     document = json.loads((folder / "run.json").read_text())
     assert set(document) >= {
@@ -305,7 +309,7 @@ def test_blocking_findings_with_their_ids_and_the_change_log_and_previous_spec_r
     assert "Findings on the previous spec" not in first
     assert "`compile_error` [plaza]" in second
     assert "## Changes the solvers made" in second
-    assert "mg_first_coop" in second.split("## The spec schema")[0]
+    assert "name: first\n" in second.split("## The spec schema")[0]
 
 
 def test_an_unchanged_revision_skips_its_build_and_asks_the_director_then_the_builder(tmp_path: Path) -> None:
@@ -350,3 +354,26 @@ def test_a_revision_replans_only_when_every_blocked_element_is_unchanged(tmp_pat
     result, llm = run(tmp_path, [DIRECTOR, BUILDER, CHANGED_PLAZA], [two, PASS])
     assert result.run["replanned"] == []
     assert len(llm.prompts) == 3
+
+
+class CapturingBuilds(RecordedBuilds):
+    """Records what the loop hands to the build runner."""
+
+    def __init__(self, outcomes: Sequence[BuildOutcome]) -> None:
+        super().__init__(outcomes)
+        self.built: list[Any] = []
+
+    def build(self, built: Any, folder: Path) -> BuildOutcome:
+        self.built.append(built)
+        return super().build(built, folder)
+
+
+def test_a_generated_map_has_one_name_in_its_bsp_mode_and_ids_files(tmp_path: Path) -> None:
+    builds = CapturingBuilds([PASS])
+    generate(brief(), ScriptedLLM([DIRECTOR, BUILDER]), builds, tmp_path, clock=clock)
+    built = builds.built[0]
+    assert built.name == "mg_first_coop"
+    assert json.loads(built.ids)["map"] == "mg_first_coop"
+    with tarfile.open(fileobj=io.BytesIO(pack_request(built.name, b"", b"", {})), mode="r:gz") as tar:
+        names = sorted(tar.getnames())
+    assert names == ["mg_first_coop.txt", "mg_first_coop.vmf", "options.json"]

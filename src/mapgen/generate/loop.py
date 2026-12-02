@@ -432,7 +432,7 @@ def _revision(
         if isinstance(parsed, CriticFinding):
             return [parsed], None, []
         spec = parsed
-    solved, changes = solve(spec, brief.bsp_name)
+    solved, changes = solve(spec, brief.map_name)
     change_log = [c.as_dict() for c in changes]
     run.write(f"r{number:02d}.spec.yaml", _spec_yaml(solved))
     run.write(f"r{number:02d}.changes.json", dumps({"schema_version": 1, "changes": change_log}))
