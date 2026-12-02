@@ -24,7 +24,7 @@ from numpy.typing import NDArray
 
 from mapgen.model.bsp_entities import CheckpointEntities, CheckpointEntity, Volume
 from mapgen.model.mapscript import MapScript
-from mapgen.model.nav import NavMesh
+from mapgen.model.nav import NavArea, NavMesh
 from mapgen.model.navgraph import area_height_at
 
 Vec3 = tuple[float, float, float]
@@ -244,10 +244,47 @@ class AreaLocator:
         return None if best is None else best[2]
 
     def inside(self, volumes: Sequence[Volume]) -> tuple[int, ...]:
-        """Ids of the areas whose lifted centre lies inside any of the volumes, sorted."""
+        """Ids of the areas whose lifted centre lies inside any of the volumes, sorted.
+
+        A zone inside a large area, or between two centres, holds no centre. Then the areas
+        whose footprint, lifted the same way, reaches into the volumes count instead.
+        """
         hit = np.zeros(len(self._areas), dtype=bool)
         for volume in volumes:
             for brush in volume.brushes:
                 inside = np.all(self._centres @ brush[:, :3].T <= brush[:, 3] + 0.01, axis=1)
                 hit |= inside
+        if not hit.any():
+            for volume in volumes:
+                for brush in volume.brushes:
+                    for index, a in enumerate(self._areas):
+                        if _footprint_meets(a, float(self._centres[index][2]), brush):
+                            hit[index] = True
         return tuple(int(i) for i in np.sort(self._ids[hit]))
+
+
+def _footprint_meets(a: NavArea, height: float, brush: NDArray[np.float64]) -> bool:
+    """Whether the rectangle of the area, at `height`, overlaps the convex brush."""
+    (x0, y0), (x1, y1) = a.north_west[:2], a.south_east[:2]
+    polygon = [
+        (min(x0, x1), min(y0, y1)),
+        (max(x0, x1), min(y0, y1)),
+        (max(x0, x1), max(y0, y1)),
+        (min(x0, x1), max(y0, y1)),
+    ]
+    for nx, ny, nz, d in brush:
+        limit = d - nz * height + 0.01
+        clipped: list[tuple[float, float]] = []
+        for (px, py), (qx, qy) in zip(polygon, polygon[1:] + polygon[:1], strict=True):
+            p_in = nx * px + ny * py <= limit
+            q_in = nx * qx + ny * qy <= limit
+            if p_in:
+                clipped.append((px, py))
+            if p_in != q_in:
+                dp, dq = nx * px + ny * py - limit, nx * qx + ny * qy - limit
+                t = dp / (dp - dq)
+                clipped.append((px + t * (qx - px), py + t * (qy - py)))
+        polygon = clipped
+        if not polygon:
+            return False
+    return True

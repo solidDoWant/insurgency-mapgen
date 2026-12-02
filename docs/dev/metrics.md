@@ -68,7 +68,7 @@ A spawn zone name refers to every `ins_spawnzone` with that name. The attacker z
 
 The objective is a cache when an `obj_weapon_cache` names the control point. Its position comes from the cache, and `source` tells if the BSP or the map script placed it. Otherwise the objective is a capture zone. Its position is the control point, and its footprint is the bounds of the capture zone.
 
-A zone covers a nav area when the centre of the area, lifted 36 units, is inside the brushes of the zone. A spawn point or a cache is on the area below it, at most 64 units above or below the surface of the area. A cache is a solid prop, so the nav mesh has a hole below it. If no area is below a cache, the nearest area at most 48 units away from the cache is used.
+A zone covers a nav area when the centre of the area, lifted 36 units, is inside the brushes of the zone. If no centre is inside, the areas whose outline overlaps the brushes at that height count instead. A spawn point or a cache is on the area below it, at most 64 units above or below the surface of the area. A cache is a solid prop, so the nav mesh has a hole below it. If no area is below a cache, the nearest area at most 48 units away from the cache is used.
 
 If a part of a stage does not resolve to nav areas, the stage lists the problem in `problems`. Control points, capture zones, caches, spawn zones and block zones that no stage uses are in `unused`.
 
