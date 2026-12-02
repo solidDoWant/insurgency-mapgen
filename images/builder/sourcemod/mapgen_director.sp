@@ -2,7 +2,7 @@
 //
 // Why Security bots hang back without humans: CINSBotActionCheckpoint::Update builds
 // CINSBotEscort for every bot that is not on CINSRules::GetBotTeam(), which in co-op is every
-// Security bot. CINSBotEscort::HasEscortTarget takes its leader from UTIL_INSGetHumanTeammate,
+// Security bot. CINSBotEscort::SetEscortTarget takes its leader from UTIL_INSGetHumanTeammate,
 // the first player 1..50 that is a player, on the same team, not a bot (CBasePlayer::IsBot tests
 // only FL_FAKECLIENT in m_fFlags) and alive. With no humans there is no leader, so they wait.
 //
@@ -10,31 +10,40 @@
 // to Security and spawns it. It clears FL_FAKECLIENT on the puppet, so the escort accepts it as
 // a human teammate, and makes it take no damage, collide with nothing and draw nothing. The
 // puppet is this plugin's own entity: it is teleported to the floor under the active objective
-// at the round start and after each objective. Measured bots are never teleported; Security
-// bots path to the puppet themselves.
+// at the round start and after each objective: the position is ins_objective_resource's
+// m_vCPPositions at m_nActivePushPointIndex, moved down onto the world floor by a trace.
+// Measured bots are never teleported; Security bots path to the puppet themselves.
 //
 // The puppet is hidden from bot vision with a detour on CINSBotVision::IsIgnored, which answers
 // true for the puppet only (tug2, gg2_bot_smoke_suppress.sp, Detour_IsIgnored and its
 // tug2.games.txt entry). Insurgent bots then do not shoot at it.
 //
-// From the disassembly of server_srv.so: HasEscortTarget reads the bot from its first stack
-// argument and has no `this`, so its detour is cdecl with one argument. It returns a bool. It
-// first checks the bot's team against CINSRules::GetHumanTeam, then UTIL_INSGetHumanTeammate,
-// then the leader's escort formation size.
+// From the disassembly of server_srv.so: CINSBotEscort picks its leader in SetEscortTarget, which
+// Update calls; SetEscortTarget asks UTIL_INSGetHumanTeammate when the bot has no formation yet.
+// The escort keeps the leader's client index at offset 0x38 (-1 for none) and, like every
+// Action, its bot at offset 0x1c (m_actor, zeroed by the constructor and set when the action
+// starts). When SetEscortTarget leaves the index at -1, Update ends the escort (Done).
+// HasEscortTarget is not on that path, so a detour on it says nothing about the escort.
 //
 // Measurement: the constructor detours of CINSBotCaptureCP, CINSBotGuardCP,
-// CINSBotGuardDefensive and CINSBotEscort log each action that is actually built.
+// CINSBotGuardDefensive and CINSBotEscort log each action that is actually built, and keep its
+// address so an escort's end can name the action that follows it.
 // CINSNextBotManager::GetDesiredPushTypeObjective is called with the bot just before the first
-// three are built, so it marks which bot they are for. CINSBotEscort is built before that call,
-// so its bot is not known (uid=0 team=0). A HasEscortTarget post detour marks each bot that the
-// escort accepted; a timer writes one `escort` line per bot and stage.
+// three are built, so it marks which bot they are for. CINSBotEscort is built before that call, so
+// its `constructed` line waits until its bot is known: the escort timer reads the escort's bot
+// and target once a second and writes the line then, with the construction time. The same timer
+// writes an `escort` line whenever a bot's escort target changes within a stage. A detour on
+// CINSBotEscort::OnEnd writes `escort_end` with the bot, the target left and the next action.
 //
 // Crash rules (from the tug2 bot plugins, gg2_bot_smoke_suppress notes): no detour returns a
-// float, and the hot detours (GetDesiredPushTypeObjective, IsIgnored, HasEscortTarget) only
-// compare and store integers: no game memory is read and nothing is logged in them. The puppet's
-// entity address and every client's address are cached as integers outside them.
-// The detour setup follows tug2's DynamicDetour.FromConf pattern (gg2_bot_smoke_suppress.sp); the
-// ForceRespawn call uses the symbol of tug2's insurgency.games.txt (bm2_respawn.sp).
+// float, and the hot detours (GetDesiredPushTypeObjective, IsIgnored) only compare and store
+// integers: no game memory is read and nothing is logged in them. The puppet's entity address is
+// cached as an integer outside them. The escort's fields are read only in the escort timer and in
+// OnEnd, which run once a second and once per escort, from escorts the plugin saw built and not
+// yet ended; the table is cleared at each round start.
+// The detour setup follows tug2's DynamicDetour.FromConf pattern (gg2_bot_smoke_suppress.sp), and
+// the `this` address callbacks follow its Detour_IsBlinded and tug2.games.txt; the ForceRespawn
+// call uses the symbol of tug2's insurgency.games.txt (bm2_respawn.sp).
 
 #pragma semicolon 1
 #pragma newdecls required
@@ -55,13 +64,22 @@
 // The game moves the active objective after the capture event; the puppet follows this much later.
 #define MOVE_DELAY 1.0
 #define ESCORT_POLL 1.0
+// Offsets in a CINSBotEscort (server_srv.so disassembly): the bot (Action::m_actor) and the
+// leader's client index, -1 for none.
+#define ESCORT_ACTOR_OFFSET 0x1c
+#define ESCORT_TARGET_OFFSET 0x38
+// How many built escorts and other actions are remembered at once.
+#define ESCORT_SLOTS 64
+#define ACTION_SLOTS 64
+// No escort target was logged for the bot in this stage yet.
+#define TARGET_UNLOGGED -2
 
 public Plugin myinfo =
 {
     name = "mapgen_director",
     author = "insurgency-mapgen",
     description = "Gives Security bots in co-op Checkpoint a leader near the active objective",
-    version = "2.0.0",
+    version = "2.1.0",
     url = ""
 };
 
@@ -70,17 +88,27 @@ int g_stage = 0;
 int g_markBot = 0;
 int g_markTick = -1;
 bool g_leverOn = false;
-bool g_leverLogged = false;
 Handle g_forceRespawn = null;
 
 // The puppet's client index (0 for none) and its entity address as an integer, for the hot detours.
 int g_leader = 0;
 int g_leaderAddress = 0;
-// Every client's entity address as an integer, refreshed by the escort timer.
-int g_clientAddress[MAXPLAYERS + 1];
-// Set by the HasEscortTarget detour; read and logged by the escort timer.
-bool g_escorting[MAXPLAYERS + 1];
-bool g_escortLogged[MAXPLAYERS + 1];
+
+// Escorts built and not yet ended: address, construction time and stage, and the bot's client
+// once it is known (0 before).
+int g_escortAddress[ESCORT_SLOTS];
+float g_escortBuilt[ESCORT_SLOTS];
+int g_escortStage[ESCORT_SLOTS];
+int g_escortBot[ESCORT_SLOTS];
+int g_escortNext = 0;
+// The last escort target logged for each bot in this stage: a client index, 0 for none, or
+// TARGET_UNLOGGED.
+int g_loggedTarget[MAXPLAYERS + 1];
+
+// Recently built objective actions, so an escort's end can name the one that follows it.
+int g_actionAddress[ACTION_SLOTS];
+char g_actionName[ACTION_SLOTS][32];
+int g_actionNext = 0;
 
 float RoundTime()
 {
@@ -104,17 +132,6 @@ bool Detour(GameData conf, const char[] name, DHookCallback callback)
     return true;
 }
 
-bool DetourPost(GameData conf, const char[] name, DHookCallback callback)
-{
-    DynamicDetour detour = DynamicDetour.FromConf(conf, name);
-    if (detour == null || !detour.Enable(Hook_Post, callback))
-    {
-        Unsupported(name);
-        return false;
-    }
-    return true;
-}
-
 public void OnPluginStart()
 {
     GameData conf = new GameData("mapgen_director.games");
@@ -123,13 +140,13 @@ public void OnPluginStart()
         Unsupported("no_gamedata");
         return;
     }
-    // The constructor detours and the escort detour only measure.
+    // The constructor and OnEnd detours only measure.
     Detour(conf, "CINSNextBotManager::GetDesiredPushTypeObjective", Detour_MarkBot);
     Detour(conf, "CINSBotCaptureCP::ctor", Detour_CaptureCP);
     Detour(conf, "CINSBotGuardCP::ctor", Detour_GuardCP);
     Detour(conf, "CINSBotGuardDefensive::ctor", Detour_GuardDefensive);
     Detour(conf, "CINSBotEscort::ctor", Detour_Escort);
-    DetourPost(conf, "CINSBotEscort::HasEscortTarget", Detour_HasEscortTarget);
+    Detour(conf, "CINSBotEscort::OnEnd", Detour_EscortEnd);
     Detour(conf, "CINSBotVision::IsIgnored", Detour_IsIgnored);
 
     StartPrepSDKCall(SDKCall_Player);
@@ -143,26 +160,21 @@ public void OnPluginStart()
     }
     g_leverOn = g_forceRespawn != null;
     delete conf;
+    ForgetEscorts();
     HookEvent("round_start", Event_RoundStart, EventHookMode_PostNoCopy);
     HookEvent("controlpoint_captured", Event_StageDone, EventHookMode_PostNoCopy);
     HookEvent("object_destroyed", Event_StageDone, EventHookMode_PostNoCopy);
 }
 
-// The game log is not open while plugins load, so the lever line is written once, on the first
-// map start.
 public void OnMapStart()
 {
-    if (g_leverOn && !g_leverLogged)
-    {
-        g_leverLogged = true;
-        LogToGame("mapgen_director lever=escort_leader");
-    }
     CreateTimer(ESCORT_POLL, Timer_Escort, _, TIMER_REPEAT | TIMER_FLAG_NO_MAPCHANGE);
 }
 
 public void OnMapEnd()
 {
     ForgetLeader();
+    ForgetEscorts();
 }
 
 public void OnClientDisconnect(int client)
@@ -171,8 +183,7 @@ public void OnClientDisconnect(int client)
     {
         ForgetLeader();
     }
-    g_clientAddress[client] = 0;
-    g_escorting[client] = false;
+    g_loggedTarget[client] = TARGET_UNLOGGED;
 }
 
 void ForgetLeader()
@@ -202,36 +213,16 @@ public MRESReturn Detour_IsIgnored(DHookReturn ret, DHookParam params)
     return MRES_Supercede;
 }
 
-// Hot: every escorting bot's update. When the escort found its target, marks the bot by
-// comparing its address with the cached client addresses.
-public MRESReturn Detour_HasEscortTarget(DHookReturn ret, DHookParam params)
+// The client whose entity address is `address`; 0 for none.
+int ClientAt(int address)
 {
-    if (g_leaderAddress == 0 || !ret.Value)
-    {
-        return MRES_Ignored;
-    }
-    int bot = params.Get(1);
-    for (int client = 1; client <= MaxClients; client++)
-    {
-        if (g_clientAddress[client] == bot)
-        {
-            g_escorting[client] = true;
-            break;
-        }
-    }
-    return MRES_Ignored;
-}
-
-// The client whose entity is the marked bot, when it was marked in this tick; 0 otherwise.
-int MarkedClient()
-{
-    if (g_markBot == 0 || g_markTick != GetGameTickCount())
+    if (address == 0)
     {
         return 0;
     }
     for (int client = 1; client <= MaxClients; client++)
     {
-        if (IsClientInGame(client) && view_as<int>(GetEntityAddress(client)) == g_markBot)
+        if (IsClientInGame(client) && view_as<int>(GetEntityAddress(client)) == address)
         {
             return client;
         }
@@ -239,84 +230,244 @@ int MarkedClient()
     return 0;
 }
 
-void Constructed(const char[] action, int client)
+// The client whose entity is the marked bot, when it was marked in this tick; 0 otherwise.
+int MarkedClient()
 {
-    int uid = 0;
-    int team = 0;
-    if (client > 0)
+    if (g_markTick != GetGameTickCount())
     {
-        uid = GetClientUserId(client);
-        team = GetClientTeam(client);
+        return 0;
     }
+    return ClientAt(g_markBot);
+}
+
+int UserId(int client)
+{
+    return client > 0 ? GetClientUserId(client) : 0;
+}
+
+int Team(int client)
+{
+    return client > 0 ? GetClientTeam(client) : 0;
+}
+
+void LogConstructed(const char[] action, int client, int stage, float built)
+{
     LogToGame("mapgen_director constructed action=%s team=%d i=%d uid=%d t=%.2f",
-        action, team, g_stage, uid, RoundTime());
+        action, Team(client), stage, UserId(client), built);
 }
 
-public MRESReturn Detour_CaptureCP(DHookParam params)
+void RememberAction(Address action, const char[] name)
 {
-    Constructed("CINSBotCaptureCP", MarkedClient());
+    g_actionAddress[g_actionNext] = view_as<int>(action);
+    strcopy(g_actionName[g_actionNext], sizeof(g_actionName[]), name);
+    g_actionNext = (g_actionNext + 1) % ACTION_SLOTS;
+}
+
+void Constructed(Address action, const char[] name)
+{
+    RememberAction(action, name);
+    LogConstructed(name, MarkedClient(), g_stage, RoundTime());
+}
+
+public MRESReturn Detour_CaptureCP(Address action, DHookParam params)
+{
+    Constructed(action, "CINSBotCaptureCP");
     return MRES_Ignored;
 }
 
-public MRESReturn Detour_GuardCP(DHookParam params)
+public MRESReturn Detour_GuardCP(Address action, DHookParam params)
 {
-    Constructed("CINSBotGuardCP", MarkedClient());
+    Constructed(action, "CINSBotGuardCP");
     return MRES_Ignored;
 }
 
-public MRESReturn Detour_GuardDefensive(DHookParam params)
+public MRESReturn Detour_GuardDefensive(Address action, DHookParam params)
 {
-    Constructed("CINSBotGuardDefensive", MarkedClient());
+    Constructed(action, "CINSBotGuardDefensive");
     return MRES_Ignored;
 }
 
-public MRESReturn Detour_Escort()
+// The escort's bot is not known yet: the escort is remembered, and its `constructed` line is
+// written once the timer or OnEnd finds its bot.
+public MRESReturn Detour_Escort(Address action)
 {
-    Constructed("CINSBotEscort", 0);
+    RememberAction(action, "CINSBotEscort");
+    int slot = EscortSlot(view_as<int>(action));
+    if (slot == -1)
+    {
+        slot = g_escortNext;
+        g_escortNext = (g_escortNext + 1) % ESCORT_SLOTS;
+    }
+    FlushEscort(slot);
+    g_escortAddress[slot] = view_as<int>(action);
+    g_escortBuilt[slot] = RoundTime();
+    g_escortStage[slot] = g_stage;
+    g_escortBot[slot] = 0;
     return MRES_Ignored;
 }
 
-// Refreshes the cached client addresses, then logs each bot the escort newly accepted.
+int EscortSlot(int address)
+{
+    for (int slot = 0; slot < ESCORT_SLOTS; slot++)
+    {
+        if (g_escortAddress[slot] == address)
+        {
+            return slot;
+        }
+    }
+    return -1;
+}
+
+// Writes the `constructed` line of an escort whose bot was never found, and frees its slot.
+void FlushEscort(int slot)
+{
+    if (g_escortAddress[slot] != 0 && g_escortBot[slot] == 0)
+    {
+        LogConstructed("CINSBotEscort", 0, g_escortStage[slot], g_escortBuilt[slot]);
+    }
+    g_escortAddress[slot] = 0;
+    g_escortBot[slot] = 0;
+}
+
+// Writes the escort's `constructed` line the first time its bot is known.
+void ResolveEscort(int slot, int client)
+{
+    if (client == 0 || g_escortBot[slot] != 0)
+    {
+        return;
+    }
+    g_escortBot[slot] = client;
+    LogConstructed("CINSBotEscort", client, g_escortStage[slot], g_escortBuilt[slot]);
+}
+
+// The client an escort follows, from its stored client index; 0 for none.
+int EscortTarget(int escort)
+{
+    int index = LoadFromAddress(view_as<Address>(escort + ESCORT_TARGET_OFFSET), NumberType_Int32);
+    if (index < 1 || index > MaxClients || !IsClientInGame(index))
+    {
+        return 0;
+    }
+    return index;
+}
+
+void FormatTarget(int target, char[] text, int size)
+{
+    if (target == 0)
+    {
+        strcopy(text, size, "none");
+    }
+    else
+    {
+        IntToString(GetClientUserId(target), text, size);
+    }
+}
+
+void FormatAction(int action, char[] text, int size)
+{
+    if (action == 0)
+    {
+        strcopy(text, size, "none");
+        return;
+    }
+    // Newest first: an address can be reused by a later action.
+    for (int i = 1; i <= ACTION_SLOTS; i++)
+    {
+        int slot = (g_actionNext - i + ACTION_SLOTS) % ACTION_SLOTS;
+        if (g_actionAddress[slot] == action)
+        {
+            strcopy(text, size, g_actionName[slot]);
+            return;
+        }
+    }
+    strcopy(text, size, "other");
+}
+
+// Once per escort that ends: the bot, the leader it still had, and the action that follows.
+public MRESReturn Detour_EscortEnd(Address escort, DHookParam params)
+{
+    int client = ClientAt(params.Get(1));
+    int slot = EscortSlot(view_as<int>(escort));
+    float built = -1.0;
+    if (slot != -1)
+    {
+        ResolveEscort(slot, client);
+        built = g_escortBuilt[slot];
+        g_escortAddress[slot] = 0;
+        g_escortBot[slot] = 0;
+    }
+    char target[16];
+    char next[32];
+    FormatTarget(EscortTarget(view_as<int>(escort)), target, sizeof(target));
+    FormatAction(params.Get(2), next, sizeof(next));
+    LogToGame("mapgen_director escort_end bot=%d team=%d target=%s next=%s built=%.2f t=%.2f",
+        UserId(client), Team(client), target, next, built, RoundTime());
+    return MRES_Ignored;
+}
+
+// Finds the bot of each remembered escort, then logs each bot whose escort target changed.
 public Action Timer_Escort(Handle timer)
 {
-    for (int client = 1; client <= MaxClients; client++)
+    for (int slot = 0; slot < ESCORT_SLOTS; slot++)
     {
-        if (!IsClientInGame(client))
-        {
-            g_clientAddress[client] = 0;
-            continue;
-        }
-        g_clientAddress[client] = view_as<int>(GetEntityAddress(client));
-        if (!g_escorting[client])
+        int escort = g_escortAddress[slot];
+        if (escort == 0)
         {
             continue;
         }
-        g_escorting[client] = false;
-        if (g_escortLogged[client] || g_leader == 0 || client == g_leader)
+        int bot = LoadFromAddress(view_as<Address>(escort + ESCORT_ACTOR_OFFSET), NumberType_Int32);
+        int client = ClientAt(bot);
+        if (client == 0)
         {
             continue;
         }
-        g_escortLogged[client] = true;
-        LogToGame("mapgen_director escort target=%d bot=%d t=%.2f",
-            GetClientUserId(g_leader), GetClientUserId(client), RoundTime());
+        ResolveEscort(slot, client);
+        int target = EscortTarget(escort);
+        if (g_loggedTarget[client] == target)
+        {
+            continue;
+        }
+        g_loggedTarget[client] = target;
+        char text[16];
+        FormatTarget(target, text, sizeof(text));
+        LogToGame("mapgen_director escort target=%s bot=%d t=%.2f", text, GetClientUserId(client), RoundTime());
     }
     return Plugin_Continue;
 }
 
 void ResetEscortLog()
 {
-    for (int client = 1; client <= MaxClients; client++)
+    for (int client = 0; client <= MaxClients; client++)
     {
-        g_escortLogged[client] = false;
-        g_escorting[client] = false;
+        g_loggedTarget[client] = TARGET_UNLOGGED;
     }
 }
 
+// The game deletes every bot's actions when a round restarts, so remembered escorts are dropped.
+void ForgetEscorts()
+{
+    for (int slot = 0; slot < ESCORT_SLOTS; slot++)
+    {
+        FlushEscort(slot);
+    }
+    for (int slot = 0; slot < ACTION_SLOTS; slot++)
+    {
+        g_actionAddress[slot] = 0;
+    }
+    ResetEscortLog();
+}
+
+// The game log is not open while plugins load or at the first map start, so the lever line is
+// written at every round start.
 public void Event_RoundStart(Event event, const char[] name, bool dontBroadcast)
 {
+    if (g_leverOn)
+    {
+        LogToGame("mapgen_director lever=escort_leader");
+    }
+    ForgetEscorts();
     g_roundStart = GetGameTime();
     g_stage = 0;
-    ResetEscortLog();
     CreateTimer(MOVE_DELAY, Timer_PlaceLeader, _, TIMER_FLAG_NO_MAPCHANGE);
 }
 
@@ -339,15 +490,20 @@ public Action Timer_PlaceLeader(Handle timer)
         return Plugin_Stop;
     }
     float target[3];
-    if (!ActiveObjective(target))
+    int point = ActiveObjective(target);
+    if (point == -1)
     {
         Unsupported("no_active_objective");
         return Plugin_Stop;
     }
     FloorUnder(target);
     TeleportEntity(leader, target, NULL_VECTOR, NULL_VECTOR);
-    LogToGame("mapgen_director leader uid=%d x=%.1f y=%.1f z=%.1f stage=%d t=%.2f",
-        GetClientUserId(leader), target[0], target[1], target[2], g_stage, RoundTime());
+    // How the game sees the puppet: CBasePlayer::IsBot reads FL_FAKECLIENT in m_fFlags, while
+    // IsFakeClient asks the engine.
+    int flags = GetEntityFlags(leader);
+    LogToGame("mapgen_director leader uid=%d x=%.1f y=%.1f z=%.1f stage=%d point=%d alive=%d team=%d fake=%d bot=%d flags=%d t=%.2f",
+        GetClientUserId(leader), target[0], target[1], target[2], g_stage, point, IsPlayerAlive(leader),
+        GetClientTeam(leader), IsFakeClient(leader), (flags & FAKECLIENT_FLAG) != 0, flags, RoundTime());
     return Plugin_Stop;
 }
 
@@ -388,24 +544,25 @@ int EnsureLeader()
     return g_leader;
 }
 
-// The position of the active objective, from ins_objective_resource (as tug2's gg2_stats2.sp and
-// bm2_respawn.sp read it).
-bool ActiveObjective(float position[3])
+// The index and position of the active objective, from ins_objective_resource's
+// m_nActivePushPointIndex and m_vCPPositions (as tug2's gg2_stats2.sp and bm2_respawn.sp read
+// them); -1 when there is none.
+int ActiveObjective(float position[3])
 {
     int resource = FindEntityByClassname(-1, "ins_objective_resource");
     if (resource == -1 || !HasEntProp(resource, Prop_Send, "m_nActivePushPointIndex")
         || !HasEntProp(resource, Prop_Send, "m_vCPPositions"))
     {
-        return false;
+        return -1;
     }
     int active = GetEntProp(resource, Prop_Send, "m_nActivePushPointIndex");
     int count = GetEntPropArraySize(resource, Prop_Send, "m_vCPPositions");
     if (active < 0 || active >= count)
     {
-        return false;
+        return -1;
     }
     GetEntPropVector(resource, Prop_Send, "m_vCPPositions", position, active);
-    return true;
+    return active;
 }
 
 public bool TraceWorldOnly(int entity, int mask)
