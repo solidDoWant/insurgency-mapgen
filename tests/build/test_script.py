@@ -37,7 +37,7 @@ def test_script_reads_back_to_the_specs_stages_and_caches() -> None:
     assert cache.get("controlpoint") == cache_stage.id
     point = next(e for e in script.entities if e.classname == "point_controlpoint")
     assert point.get("targetname") == cache_stage.id
-    assert point.team == 3
+    assert point.team is None
     assert [e.classname for e in script.entities] == ["obj_weapon_cache", "point_controlpoint"]
 
 
@@ -49,3 +49,17 @@ def test_script_is_byte_identical_across_builds_and_written_by_the_command(tmp_p
     for out in (first, second):
         assert (out / "mg_first_coop.txt").read_bytes() == (first / "mg_first_coop.txt").read_bytes()
     assert parse_map_script((first / "mg_first_coop.txt").read_text(encoding="utf-8"), "mg_first_coop")
+
+
+def test_first_stage_cache_control_point_has_no_team_key() -> None:
+    data = load_yaml(FIRST.read_text(encoding="utf-8"))
+    data["stages"][0]["objective"] = {"kind": "cache", "position": [1008, 256, 16]}
+    assert lint_data(data) == []
+    spec, findings = parse_spec(data)
+    assert spec is not None, findings
+    script = parse_map_script(build_map(spec).script, "first")
+    first_id = spec.stages[0].id
+    point = next(e for e in script.entities if e.classname == "point_controlpoint" and e.get("targetname") == first_id)
+    assert point.team is None
+    assert script.control_points[0] == first_id
+    assert script.spawn_zones[0] == "spawnzone_1"

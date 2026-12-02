@@ -25,6 +25,7 @@ def _vector(values: tuple[int, int, int]) -> str:
 
 
 def _cache_entities(stage: Stage) -> list[Keyvalues]:
+    """The cache and its control point. The stock scripts give the control point no team key."""
     position = stage.objective.position if stage.objective is not None else None
     if position is None:
         return []
@@ -48,7 +49,6 @@ def _cache_entities(stage: Stage) -> list[Keyvalues]:
                 Keyvalues("origin", _vector((x, y, z + CONTROL_POINT_LIFT))),
                 Keyvalues("angles", "0 0 0"),
                 Keyvalues("targetname", stage.id),
-                Keyvalues("teamnumber", str(INSURGENTS)),
                 Keyvalues("mapgen_id", stage.id),
             ],
         ),
