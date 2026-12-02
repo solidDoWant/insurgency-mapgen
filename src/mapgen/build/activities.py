@@ -131,12 +131,27 @@ async def _start(*command: str, cwd: Path, env: dict[str, str] | None = None, **
 async def _stop(process: asyncio.subprocess.Process) -> None:
     if process.returncode is not None:
         return
-    process.terminate()
+    # The pipes must be read until EOF: a server whose console nobody reads fills the pipe, and
+    # asyncio's wait() does not return until the pipe is closed, even after the process is dead.
+    drain = asyncio.create_task(_drain(process.stdout)) if process.stdout is not None else None
     try:
-        await asyncio.wait_for(process.wait(), STOP_SECONDS)
-    except TimeoutError:
-        process.kill()
-        await process.wait()
+        process.terminate()
+        try:
+            await asyncio.wait_for(process.wait(), STOP_SECONDS)
+        except TimeoutError:
+            process.kill()
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(process.wait(), STOP_SECONDS)
+    finally:
+        if drain is not None:
+            drain.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await drain
+
+
+async def _drain(stream: asyncio.StreamReader) -> None:
+    while await stream.read(65536):
+        pass
 
 
 async def ensure_wine_prefix(paths: WorkerPaths) -> None:

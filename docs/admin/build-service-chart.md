@@ -55,4 +55,8 @@ When `worker.keda.enabled` is `true`, the worker runs as a KEDA ScaledJob, not a
 
 When you update from a release that used a Deployment, the deploy removes the worker Deployment and the ScaledObject and creates the ScaledJob.
 
+## Activity timeouts
+
+Every step of a build is a Temporal activity with a time limit. If an activity runs past its limit, or the worker stops reporting that it is alive for 2 minutes, Temporal stops it. It tries again, up to three times in all. Then the build fails with the reason `infrastructure`. You do not need to end a stuck build by hand. The limits are 60 minutes for the compile and `rounds × round minutes + 30` minutes for a playtest.
+
 The service accepts compile-only builds (`rounds: 0`) and a full build that reuses their BSP and nav (`from_build`). Both are in [the build gateway](../dev/build-gateway.md). A reusing build reads the earlier build's folder on the artifacts volume, so it works only while that folder exists (14 days).
