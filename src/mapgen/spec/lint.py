@@ -48,6 +48,9 @@ GAP_MARGIN = 8
 MIN_WALKABLE_GAP = 2 * HULL_HALF_WIDTH + GAP_MARGIN
 APPROACH_DEPTH = 64
 SKY_MARGIN = 16
+# The engine's map coordinates run from -16384 to 16384, so no element reaches further than that.
+# Checking this first keeps every per-cell loop below bounded whatever a spec says.
+MAX_COORD = 16384
 
 
 @dataclass(frozen=True)
@@ -127,6 +130,20 @@ def _stage_boxes(stage: Stage) -> Iterator[tuple[str, Box]]:
             yield label, spawn.zone
     for block in stage.block_zones:
         yield "block zone", block
+
+
+def _check_extent(spec: Spec, findings: list[Finding]) -> None:
+    """Flag every element whose box or value lies outside the engine's coordinate range."""
+    boxes: list[tuple[tuple[str, ...], str, Box]] = []
+    boxes.extend(((a.id,), "area", a.box) for a in spec.areas)
+    boxes.extend(((c.id,), "cover", c.box) for c in spec.cover)
+    boxes.extend(((stage.id,), label, box) for stage in spec.stages for label, box in _stage_boxes(stage))
+    for ids, label, box in boxes:
+        if any(abs(n) > MAX_COORD for n in (*box.min, *box.max)):
+            _find(findings, "out-of-range", ids, f"{ids[0]}: {label} reaches beyond {MAX_COORD} units from the origin")
+    for ids, label, value in _grid_values(spec):
+        if abs(value) > MAX_COORD:
+            _find(findings, "out-of-range", ids, f"{ids[0]}: {label} value {value} is beyond {MAX_COORD}")
 
 
 def _check_grid(spec: Spec, findings: list[Finding]) -> None:
@@ -789,6 +806,9 @@ def cover_keep_clear(spec: Spec) -> list[tuple[str, Box]]:
 def lint_spec(spec: Spec) -> list[Finding]:
     """Findings for a valid spec model, sorted."""
     findings: list[Finding] = []
+    _check_extent(spec, findings)
+    if findings:
+        return sorted(set(findings))
     _check_grid(spec, findings)
     _check_areas(spec, findings)
     placed = _place_openings(spec, findings)
