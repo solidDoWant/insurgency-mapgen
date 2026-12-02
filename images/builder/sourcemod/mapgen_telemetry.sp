@@ -82,6 +82,31 @@ int FirstLiveSecurity()
     return 0;
 }
 
+// Writes "m_iHealth=I m_flHealth=F m_iMaxHealth=M" for the fields the entity has; a missing field reads "na".
+void DescribeHealth(int entity, char[] buffer, int size)
+{
+    char ihealth[16] = "na";
+    char flhealth[24] = "na";
+    char maxhealth[16] = "na";
+    if (HasEntProp(entity, Prop_Data, "m_iHealth"))
+    {
+        IntToString(GetEntProp(entity, Prop_Data, "m_iHealth"), ihealth, sizeof(ihealth));
+    }
+    if (HasEntProp(entity, Prop_Data, "m_flHealth"))
+    {
+        Format(flhealth, sizeof(flhealth), "%.1f", GetEntPropFloat(entity, Prop_Data, "m_flHealth"));
+    }
+    else if (HasEntProp(entity, Prop_Send, "m_flHealth"))
+    {
+        Format(flhealth, sizeof(flhealth), "%.1f", GetEntPropFloat(entity, Prop_Send, "m_flHealth"));
+    }
+    if (HasEntProp(entity, Prop_Data, "m_iMaxHealth"))
+    {
+        IntToString(GetEntProp(entity, Prop_Data, "m_iMaxHealth"), maxhealth, sizeof(maxhealth));
+    }
+    Format(buffer, size, "m_iHealth=%s m_flHealth=%s m_iMaxHealth=%s", ihealth, flhealth, maxhealth);
+}
+
 // Damages the stage's obj_weapon_cache with blast damage, the one type its OnTakeDamage always accepts.
 // env_explosion and inputs do not destroy it. The attacker is a live Security player (the cache refuses
 // a player whose team is locked out of its control point), or the world when none is alive.
@@ -108,14 +133,24 @@ public Action Command_DamageCache(int args)
         point = FindByName("point_controlpoint", stage);
     }
     int attacker = FirstLiveSecurity();
-    int health = GetEntProp(cache, Prop_Data, "m_iHealth");
-    LogToGame("mapgen_telemetry damage_cache stage=%s phase=before health=%d takedamage=%d point=%s attacker=%d",
-        stage, health, GetEntProp(cache, Prop_Data, "m_takedamage"), point == -1 ? "none" : "found", attacker);
-    SDKHooks_TakeDamage(cache, attacker, attacker, float(health + 1), DMG_BLAST);
+    // A cache's health is the float ins_cache_health, not m_iHealth (which stays 0).
+    ConVar cvar = FindConVar("ins_cache_health");
+    float cacheHealth = cvar == null ? 0.0 : cvar.FloatValue;
+    float damage = cacheHealth * 2.0;
+    if (damage < 10000.0)
+    {
+        damage = 10000.0;
+    }
+    char fields[160];
+    DescribeHealth(cache, fields, sizeof(fields));
+    LogToGame("mapgen_telemetry damage_cache stage=%s phase=before ins_cache_health=%.1f damage=%.1f %s takedamage=%d point=%s attacker=%d",
+        stage, cacheHealth, damage, fields, GetEntProp(cache, Prop_Data, "m_takedamage"), point == -1 ? "none" : "found", attacker);
+    SDKHooks_TakeDamage(cache, attacker, attacker, damage, DMG_BLAST);
     // The cache may be gone after the damage.
     if (IsValidEntity(cache))
     {
-        LogToGame("mapgen_telemetry damage_cache stage=%s phase=after health=%d", stage, GetEntProp(cache, Prop_Data, "m_iHealth"));
+        DescribeHealth(cache, fields, sizeof(fields));
+        LogToGame("mapgen_telemetry damage_cache stage=%s phase=after %s", stage, fields);
     }
     else
     {
