@@ -98,3 +98,30 @@ def test_gate_counts_lines_when_a_baseline_has_no_episodes() -> None:
 def test_gate_counts_lines_when_the_build_has_no_episodes() -> None:
     result = check(summary(None), [baseline(stuck_episodes=54)] * 3)
     assert result.rate == 270 / (12 * 45.0)
+
+
+def timeline(uid: int, action: str, dist: float = 300.0) -> str:
+    return f"{STAMP}mapgen_director bot_timeline bot={uid} action={action} dist={dist:.1f} has_target=1 t=5.00"
+
+
+def test_an_escorting_bot_with_a_leader_has_no_episode() -> None:
+    lines = [timeline(8, "CINSBotEscort"), stuck(8, 0), stuck(8, 10), pos(8, 500), stuck(8, 500)]
+    assert count_stuck_episodes(lines) == 0
+
+
+def test_stuck_lines_after_the_timeline_shows_another_action_count() -> None:
+    lines = [timeline(8, "CINSBotEscort"), stuck(8, 0), timeline(8, "CINSBotCombat"), pos(8, 500), stuck(8, 500)]
+    assert count_stuck_episodes(lines) == 1
+
+
+def test_an_escort_sample_without_a_leader_does_not_leave_the_episode_out() -> None:
+    assert count_stuck_episodes([timeline(8, "CINSBotEscort", -1.0), stuck(8, 0)]) == 1
+
+
+def test_the_timeline_of_another_bot_does_not_leave_the_episode_out() -> None:
+    assert count_stuck_episodes([timeline(9, "CINSBotEscort"), stuck(8, 0)]) == 1
+
+
+def test_an_episode_that_began_before_the_escort_sample_still_counts() -> None:
+    lines = [stuck(8, 0), timeline(8, "CINSBotEscort"), stuck(8, 10)]
+    assert count_stuck_episodes(lines) == 1
