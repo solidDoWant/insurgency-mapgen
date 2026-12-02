@@ -20,7 +20,7 @@ On a `walk` or `jump` edge, the agent goes from the center of its area to the sh
 
 ## Sight
 
-Two agents of different teams see each other when the resolved nav visibility says that the area of one sees the area of the other. The core then gives these pairs to a refinement function (`refine_sight`). Line-of-sight rays on the BSP go in this function. The default function, `keep_nav_sight`, keeps every pair.
+Two agents of different teams see each other when the map's ray matrix (areas linked by BSP rays, `SimMap.ray_visibility`) says that the area of one sees the area of the other. The nav visibility is not used. A map without a ray matrix is refused with a `SimCoreError`. The core then gives these pairs to a refinement function (`refine_sight`). The default, built by `ray_sight_refiner`, casts one ray between the two agents' eyes on the collision mesh and keeps the pairs the ray does not hit. The mesh comes from the `mesh` argument, or from the map's BSP when the map has one; a map built in code needs a `mesh`.
 
 ## Extension points
 
