@@ -133,7 +133,7 @@ def parse_brief(text: str) -> Brief:
     """Read a brief from YAML text; raise `BriefError` with a clear message when it is not valid."""
     try:
         data = YAML(typ="safe", pure=True).load(text)
-    except YAMLError as error:
+    except (YAMLError, RecursionError) as error:
         raise BriefError(f"not valid YAML: {' '.join(str(error).split())}") from error
     if not isinstance(data, dict):
         raise BriefError("a brief must be a YAML mapping")

@@ -189,8 +189,9 @@ def test_the_default_is_three_revisions(tmp_path: Path) -> None:
         BUILDER + "\n```yaml\nmapspec: 1\n```\n",
         fenced("mapspec: 1\nmap: {name: first}\n"),
         "```json\n{}\n```\n",
+        fenced("[" * 5000 + "]" * 5000 + "\n"),
     ],
-    ids=["none", "two", "schema", "not yaml"],
+    ids=["none", "two", "schema", "not yaml", "deeply nested"],
 )
 def test_an_answer_without_one_valid_yaml_spec_is_a_blocking_unparseable_revision(tmp_path: Path, answer: str) -> None:
     result, _ = run(tmp_path, [DIRECTOR, answer, answer, answer, BUILDER], [PASS])
@@ -516,3 +517,9 @@ def test_a_spec_with_no_hidden_floor_for_ring_points_costs_a_revision_not_a_pipe
 def test_the_total_cost_line_shows_dollars_or_that_none_was_reported() -> None:
     assert _cost_line(1.5) == "total cost: $1.5000"
     assert _cost_line(None) == "total cost: not reported"
+
+
+def test_a_deeply_nested_director_plan_ends_with_error(tmp_path: Path) -> None:
+    result, _ = run(tmp_path, [fenced("[" * 5000 + "]" * 5000 + "\n")] * 3, [])
+    assert result.outcome == "error"
+    assert (result.folder / "run.json").exists()
