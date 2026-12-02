@@ -73,7 +73,7 @@ def load_yaml(text: str) -> Any:
     """Parse YAML in safe mode; raise `AnswerError` when it is not YAML."""
     try:
         return YAML(typ="safe", pure=True).load(text)
-    except YAMLError as error:
+    except (YAMLError, RecursionError) as error:
         raise AnswerError(f"not valid YAML: {' '.join(str(error).split())}") from error
 
 

@@ -816,7 +816,7 @@ def lint_text(text: str) -> list[Finding]:
     """Lint a spec held as YAML text."""
     try:
         data = load_yaml(text)
-    except YAMLError as error:
+    except (YAMLError, RecursionError) as error:
         return [Finding("bad-yaml", (), " ".join(str(error).split()))]
     return lint_data(data)
 

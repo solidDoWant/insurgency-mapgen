@@ -209,7 +209,7 @@ def read_targets(path: Path) -> list[Target]:
     """The `targets` of a spec file; any spec that does not read cleanly is an error."""
     try:
         spec, findings = parse_spec(load_yaml(path.read_text(encoding="utf-8")))
-    except (OSError, ValueError, YAMLError) as error:
+    except (OSError, ValueError, YAMLError, RecursionError) as error:
         raise BuiltReportError(f"{path}: cannot read the spec ({error})") from error
     if spec is None:
         raise BuiltReportError(f"{path}: not a valid spec ({findings[0] if findings else 'unknown error'})")

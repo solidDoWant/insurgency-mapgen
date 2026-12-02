@@ -453,3 +453,7 @@ def test_cover_blocks_path_message_names_the_opening_and_a_move_that_clears_it()
     assert [f for f in lint_data(data) if f.code == "cover-blocks-path"]
     moved["min"][axis] += step
     assert not [f for f in lint_data(data) if f.code == "cover-blocks-path"]
+
+
+def test_deeply_nested_yaml_is_a_bad_yaml_finding() -> None:
+    assert [f.code for f in lint_text("[" * 5000 + "]" * 5000 + "\n")] == ["bad-yaml"]
