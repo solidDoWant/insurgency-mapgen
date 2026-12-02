@@ -39,6 +39,12 @@ Only one level is used, as in the game. The list of the inherit source is used a
 
 The same inputs give the same bytes in both files. The files do not hold the BSP's collision data. In code, `mapgen.sim.map.SimMap` builds from data in code, and `SimMap.collision_mesh()` reads the BSP it was built from.
 
+### Sight by rays
+
+`SimMap.ray_sees(mesh, a, b)` tells whether a ray links two nav areas. Each area gives 5 sample points (its centre and the points halfway to each corner), raised by an eye height of 64 units. The areas are linked when any of the 25 segments crosses no part of the collision mesh (`SimMap.collision_mesh(models_root)`: brushes, displacements and static props with a `.phy` file). This is the same sight rule as the sight analyzers.
+
+`SimMap.ray_agreement(mesh)` compares rays with the nav's visibility on 2000 ordered pairs of different areas, drawn with a fixed seed. The agreement is the share of pairs where both give the same answer. It also counts the pairs the nav sees and rays do not (`nav_only`), and the reverse (`ray_only`). Rays see more than the nav, because the nav stores only what its generator tested. On the 13 stock maps the share is 0.89 to 0.97 and `nav_only` is 0 to 7 pairs. The threshold for the share is not set yet: the operator decides it.
+
 ## Plan views
 
 `mapgen plan <map> [--out DIR] [--corpus DIR] [--nav FILE] [--events FILE]` writes `<out>/<map>/stage-<n>.png`, one picture per checkpoint stage (default `--out` is `build/plan`). Each picture is 1600 by 1600 pixels. It shows the nav areas, shaded from blue (low) to yellow (high). Higher areas are drawn over lower ones, so the floors of a multi-level map stay apart. It also shows the stage's objective (red), attacker spawn zone (green) and defender spawn zone (orange), with labels. The objectives of other stages are small grey rings. The picture is drawn from the `objectives` results and the nav, and the font is the one Pillow bundles, so the same inputs give the same bytes.
