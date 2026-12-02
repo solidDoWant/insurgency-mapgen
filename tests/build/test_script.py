@@ -37,7 +37,7 @@ def test_script_reads_back_to_the_specs_stages_and_caches() -> None:
     assert cache.get("controlpoint") == cache_stage.id
     point = next(e for e in script.entities if e.classname == "point_controlpoint")
     assert point.get("targetname") == cache_stage.id
-    assert point.team == 3
+    assert point.team is None
     assert [e.classname for e in script.entities] == ["obj_weapon_cache", "point_controlpoint"]
 
 
@@ -65,3 +65,17 @@ def test_script_places_a_cache_only_for_cache_stages_even_when_a_capture_has_a_p
     points = [e.get("targetname") for e in script.entities if e.classname == "point_controlpoint"]
     assert points == [cache_stage.id]
     assert script.control_points == tuple(stage.id for stage in spec.stages)
+
+
+def test_first_stage_cache_control_point_has_no_team_key() -> None:
+    data = load_yaml(FIRST.read_text(encoding="utf-8"))
+    data["stages"][0]["objective"] = {"kind": "cache", "position": [1008, 256, 16]}
+    assert lint_data(data) == []
+    spec, findings = parse_spec(data)
+    assert spec is not None, findings
+    script = parse_map_script(build_map(spec).script, "first")
+    first_id = spec.stages[0].id
+    point = next(e for e in script.entities if e.classname == "point_controlpoint" and e.get("targetname") == first_id)
+    assert point.team is None
+    assert script.control_points[0] == first_id
+    assert script.spawn_zones[0] == "spawnzone_1"
