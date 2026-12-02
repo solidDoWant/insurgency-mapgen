@@ -927,25 +927,34 @@ def _captured_by_plugin(stage: int) -> list[str]:
 
 
 def _capture_plan(count: int) -> list[obj.StagePlan]:
+    return _mixed_plan(["capture"] * count)
+
+
+def _mixed_plan(kinds: list[str]) -> list[obj.StagePlan]:
     return [
-        obj.StagePlan(f"stage_{i}", "capture", (100.0 * i, 0.0, 64.0), f"spawnzone_{i}", 64.0)
-        for i in range(1, count + 1)
+        obj.StagePlan(f"stage_{i}", "cache", None, f"spawnzone_{i}")
+        if kind == "cache"
+        else obj.StagePlan(f"stage_{i}", "capture", (100.0 * i, 0.0, 64.0), f"spawnzone_{i}", 64.0)
+        for i, kind in enumerate(kinds, start=1)
     ]
 
 
 def _late_last_capture(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, count: int
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, count: int, kinds: list[str] | None = None
 ) -> tuple[list[obj.StagePlan], PlaytestResult]:
-    """A check of ``count`` capture stages whose last capture reaches the console after the objective-state request."""
-    plan = _capture_plan(count)
+    """A check whose last capture reaches the console after the objective-state request."""
+    plan = _mixed_plan(kinds) if kinds is not None else _capture_plan(count)
+    count = len(plan)
     monkeypatch.setattr(obj, "stage_plan", lambda *_args: plan)
     responses: dict[str, list[str]] = {}
     for i, stage in enumerate(plan[:-1]):
-        responses[obj.capture_commands(stage)[0]] = [
-            CAPTURED,
-            *moved(stage.zone, plan[i + 1].zone),
-            started(i + 1),
-        ]
+        done = (
+            [f"L 01/02/2030 - 10:00:00: mapgen_telemetry destroyed i={i} team=2 t=12.00"]
+            if stage.kind == "cache"
+            else [CAPTURED]
+        )
+        command = obj.cache_commands(stage.stage)[0] if stage.kind == "cache" else obj.capture_commands(stage)[0]
+        responses[command] = [*done, *moved(stage.zone, plan[i + 1].zone), started(i + 1)]
     responses[obj.capture_commands(plan[-1])[0]] = [act.TICK_LINE] * STAGE_TICKS
     responses[obj.STATE_COMMAND] = _captured_by_plugin(count - 1)
     built = build_map(_first())
@@ -977,6 +986,16 @@ def test_the_last_capture_counts_when_its_lines_reach_the_console_after_the_stat
     assert result.objective_check is not None
     last = result.objective_check.stages[-1]
     assert (last.stage, last.objective_done) == (plan[-1].stage, True)
+    assert result.objective_check.passed is True
+
+
+def test_the_last_capture_counts_after_a_cache_stage_on_a_four_stage_map(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plan, result = _late_last_capture(tmp_path, monkeypatch, 4, ["cache", "capture", "cache", "capture"])
+    assert result.objective_check is not None
+    assert [s.objective_done for s in result.objective_check.stages] == [True] * 4
+    assert result.objective_check.stages[-1].stage == plan[-1].stage
     assert result.objective_check.passed is True
 
 
