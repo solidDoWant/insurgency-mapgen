@@ -92,7 +92,7 @@ def test_a_ring_point_off_400_units_is_reported() -> None:
     assert center is not None
     far = (center[0] + RING_RADIUS + 16, center[1], 0)
     problems = ring_problems(spec, [*_ring_points(spec), (far, stage.id, True)])
-    assert any("not 300 to 400" in text for text in problems)
+    assert any("more than 400" in text for text in problems)
 
 
 def test_a_point_of_another_stage_within_400_units_of_an_objective_is_reported() -> None:
@@ -170,3 +170,35 @@ def test_ring_shortages_are_the_same_on_every_run() -> None:
     spec, _ = parse_spec(load_yaml(CROWDED))
     assert spec is not None
     assert ring_shortages(spec) == ring_shortages(spec)
+
+
+# A walled yard holds the objective with no hidden floor 300 to 400 units out; a side corridor
+# 200 units from the objective is off the attackers' route and has room.
+SIDE_CORRIDOR = """
+mapspec: 1
+map: {name: side, sky_height: 512, light: {pitch: -60, yaw: 45, brightness: 200}}
+areas:
+  - {id: start, kind: yard, min: [0, 0, 0], size: [768, 768, 256]}
+  - {id: yard, kind: yard, min: [784, 0, 0], size: [768, 768, 256]}
+  - {id: side, kind: room, min: [1072, 784, 0], size: [192, 96, 256]}
+openings:
+  - {id: door, between: [start, yard], kind: door, offset: 64, width: 96, height: 128}
+  - {id: gap, between: [yard, side], kind: door, offset: 64, width: 96, height: 128}
+stages:
+  - id: only
+    objective: {kind: capture, zone: {min: [1072, 464, 0], size: [192, 192, 128]}}
+    attackers: {area: start, zone: {min: [0, 0, 0], size: [768, 768, 128]}, points: 8}
+    defenders: {area: yard, zone: {min: [784, 0, 0], size: [768, 768, 128]}, points: 8}
+"""
+
+
+def test_a_shortage_in_the_usual_ring_is_made_up_from_nearer_floor_on_the_defenders_side() -> None:
+    spec, errors = parse_spec(load_yaml(SIDE_CORRIDOR))
+    assert spec is not None, errors
+    assert ring_shortages(spec) == []
+    ring = spawn_rings(spec)["only"]
+    center = objective_point(spec.stages[0])
+    assert center is not None
+    assert len(ring) >= RING_MIN_POINTS
+    assert all(p[1] >= 784 and distance(p, center) <= RING_RADIUS for p in ring)
+    assert any(distance(p, center) < RING_MIN_RADIUS for p in ring)
