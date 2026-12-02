@@ -86,6 +86,9 @@ class BuildMap:
         return await _run_with_summary(build, "build", lambda summary: self._build(build, summary))
 
     async def _build(self, build: BuildInput, summary: BuildSummary) -> None:
+        if build.from_build is not None:
+            await _play("playtest", build, summary)
+            return
         try:
             compiled: CompileResult = await workflow.execute_activity(
                 "compile",
@@ -132,6 +135,7 @@ async def _play(activity: str, build: BuildInput, summary: BuildSummary) -> None
         director_cache_seconds=build.director_cache_seconds,
         director_security_bots=build.director_security_bots,
         puppets=build.puppets,
+        from_build=build.from_build,
     )
     played: PlaytestResult | None = None
     for _ in range(MAP_LOAD_TRIES):

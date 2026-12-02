@@ -28,7 +28,7 @@ from mapgen.build.gate import GateError
 from mapgen.build.models import BuildSummary
 from mapgen.build.remote import Gateway, RemoteBuildError, remote_build
 from mapgen.build.speccheck import MISMATCH_KIND, SpecMismatch
-from mapgen.build.submit import prepare_build
+from mapgen.build.submit import prepare_build, spec_sha256
 from mapgen.build.vmf import BuiltMap, build_map
 from mapgen.critics.blocking import BuildEvidence, blocking_findings, brief_conformance
 from mapgen.critics.finding import CriticFinding, findings_json, rank
@@ -181,12 +181,27 @@ class RemoteRunner:
         self.options = dict(options)
         self.wait_seconds = wait_seconds
         self.progress = progress
+        # The compile-only build of each revision (by spec hash), for the full build to reuse.
+        self.compiled: dict[str, str] = {}
 
     def compile(self, built: BuiltMap, folder: Path) -> Path:
-        raise RemoteBuildError("the build service has no compile-only mode yet, so the simulator cannot screen a map")
+        """A compile-only build (no rounds, no objective check); a later `build` of the same revision reuses it."""
+        options: dict[str, int | str] = {k: v for k, v in self.options.items() if k != "objective_check"}
+        options.update({"rounds": 0, "spec_sha256": spec_sha256(built)})
+        request = prepare_build(built, folder, options)
+        done = remote_build(self.gateway, request, folder, wait_seconds=self.wait_seconds, progress=self.progress)
+        bsp = folder / f"{built.name}.bsp"
+        if done.failure is not None or not bsp.is_file() or not (folder / f"{built.name}.nav").is_file():
+            raise RemoteBuildError(f"{done.build_id}: the compile-only build gave no map and nav ({done.failure})")
+        self.compiled[spec_sha256(built)] = done.build_id
+        return bsp
 
     def build(self, built: BuiltMap, folder: Path) -> BuildOutcome:
-        request = prepare_build(built, folder, self.options)
+        options: dict[str, int | str] = dict(self.options)
+        reuse = self.compiled.get(spec_sha256(built))
+        if reuse is not None:
+            options.update({"spec_sha256": spec_sha256(built), "from_build": reuse})
+        request = prepare_build(built, folder, options)
         remote_build(self.gateway, request, folder, wait_seconds=self.wait_seconds, progress=self.progress)
         try:
             summary = json.loads((folder / "summary.json").read_text(encoding="utf-8"))

@@ -14,7 +14,7 @@ import tarfile
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -93,9 +93,9 @@ def current_builder_tag(url: str, timeout: float = 10.0) -> str | None:
     return tag if isinstance(tag, str) else None
 
 
-def pack_request(map_name: str, vmf: bytes, script: bytes, options: dict[str, int]) -> bytes:
+def pack_request(map_name: str, vmf: bytes, script: bytes, options: Mapping[str, int | str]) -> bytes:
     """The tar the gateway expects: ``<map>.vmf``, ``<map>.txt`` and ``options.json``."""
-    options_json = json.dumps({"map_name": map_name, **options}, sort_keys=True).encode()
+    options_json = json.dumps({"map_name": map_name, **dict(options)}, sort_keys=True).encode()
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
         for name, data in ((f"{map_name}.vmf", vmf), (f"{map_name}.txt", script), ("options.json", options_json)):

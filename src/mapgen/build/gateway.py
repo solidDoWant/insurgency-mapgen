@@ -110,12 +110,16 @@ class BuildOptions(pydantic.BaseModel):
     model_config = pydantic.ConfigDict(extra="forbid", strict=True)
 
     map_name: str
-    rounds: int = pydantic.Field(default=3, ge=1, le=3)
+    rounds: int = pydantic.Field(default=3, ge=0, le=3)
     round_minutes: int = pydantic.Field(default=15, ge=5, le=30)
     bots_per_team: int = pydantic.Field(default=6, ge=1, le=16)
     timescale: int = pydantic.Field(default=4, ge=1, le=16)
     tickrate: int | None = pydantic.Field(default=None, ge=16, le=66)
     objective_check: bool = False
+    # The caller's hash of what the build compiles; ``from_build`` needs it, and refuses a build with another.
+    spec_sha256: str | None = pydantic.Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    # A compile-only build of the same spec whose BSP and nav this build plays instead of making them again.
+    from_build: str | None = pydantic.Field(default=None, pattern=r"^build-[0-9A-HJKMNP-TV-Z]{26}$")
     director: bool = False
     director_wave_seconds: int = pydantic.Field(
         default=DIRECTOR_WAVE_SECONDS, ge=DIRECTOR_WAVE_SECONDS_MIN, le=DIRECTOR_WAVE_SECONDS_MAX
@@ -130,6 +134,14 @@ class BuildOptions(pydantic.BaseModel):
         default=DIRECTOR_SECURITY_BOTS, ge=DIRECTOR_SECURITY_BOTS_MIN, le=DIRECTOR_SECURITY_BOTS_MAX
     )
     puppets: int = pydantic.Field(default=0, ge=0, le=PUPPETS_MAX)
+
+    @pydantic.model_validator(mode="after")
+    def _consistent_rounds(self) -> BuildOptions:
+        if self.rounds == 0 and (self.objective_check or self.from_build is not None):
+            raise ValueError("rounds 0 is a compile-only build: it has no objective check and no from_build")
+        if self.from_build is not None and self.spec_sha256 is None:
+            raise ValueError("from_build needs spec_sha256")
+        return self
 
     @pydantic.field_validator("map_name")
     @classmethod
@@ -246,6 +258,29 @@ def read_upload(data: bytes) -> tuple[BuildOptions, dict[str, bytes]]:
     return options, members
 
 
+def check_reusable(root: Path, options: BuildOptions) -> None:
+    """Refuse a ``from_build`` whose build is unknown, has another spec hash or lacks its BSP or nav."""
+    assert options.from_build is not None
+    folder = root / options.from_build
+    try:
+        recorded = json.loads((folder / REQUEST_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise UploadError(f"from_build {options.from_build} is not a known build") from exc
+    if not isinstance(recorded, dict) or recorded.get("kind", "build") != "build":
+        raise UploadError(f"from_build {options.from_build} is not a build")
+    if recorded.get("map_name") != options.map_name:
+        raise UploadError(f"from_build {options.from_build} built the map {recorded.get('map_name')!r}")
+    if recorded.get("spec_sha256") != options.spec_sha256:
+        raise UploadError(
+            f"from_build {options.from_build} has spec hash {recorded.get('spec_sha256')}, "
+            f"this build has spec hash {options.spec_sha256}"
+        )
+    for suffix in (".bsp", ".nav"):
+        file = folder / f"{options.map_name}{suffix}"
+        if file.is_symlink() or not file.is_file():
+            raise UploadError(f"from_build {options.from_build} has no {file.name}")
+
+
 def store_upload(folder: Path, files: dict[str, bytes]) -> None:
     """Create ``folder`` and write each file into it; raises ``UploadError`` before writing anything
     when a name would land anywhere but directly inside ``folder``."""
@@ -354,6 +389,11 @@ async def _post_build(request: web.Request) -> web.Response:
     except UploadError as exc:
         return _error(400, str(exc))
 
+    if options.from_build is not None:
+        try:
+            check_reusable(request.app[_ROOT], options)
+        except UploadError as exc:
+            return _error(400, str(exc))
     build_id = new_build_id()
     folder = request.app[_ROOT] / build_id
     try:
@@ -405,6 +445,10 @@ async def _start(
         "bots_per_team": build.bots_per_team,
         "timescale": build.timescale,
     }
+    if build.spec_sha256 is not None:
+        stored["spec_sha256"] = build.spec_sha256
+    if build.from_build is not None:
+        stored["from_build"] = build.from_build
     if build.tickrate is not None:
         stored["tickrate"] = build.tickrate
     if build.objective_check:

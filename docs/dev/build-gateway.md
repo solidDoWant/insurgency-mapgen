@@ -21,7 +21,9 @@ Every request needs the header `Authorization: Bearer <token>`. The only excepti
 `options.json` holds these keys:
 
 - `map_name`: the full map name, for example `mg_first_coop`. It uses lowercase letters, digits and `_` only. This key is required.
-- `rounds`: from 1 to 3. The default is 1.
+- `rounds`: from 0 to 3. The default is 1. With `0` the build is compile-only: it compiles the VMF and generates the nav, plays no rounds and has no objective check, so `objective_check: true` and `from_build` are refused with 400. It makes `<map>.bsp` and `<map>.nav`. The map script and `.ids.json` stay with the caller, who wrote them (`prepare_build` keeps them beside the downloaded files).
+- `spec_sha256`: 64 lowercase hex digits. The caller's hash of what the build compiles. `mapgen generate` sends the SHA-256 of the VMF and the map script (`spec_sha256` in `submit.py`). `request.json` records it when it is set.
+- `from_build`: the id of an earlier build of the same map. The build then copies that build's BSP and nav instead of compiling and generating the nav again, and goes straight to the objective check and the rounds. It needs `spec_sha256`. The gateway refuses it with 400 when the earlier build is unknown or is a baseline, built another map, has no BSP or no nav, or has a `spec_sha256` that differs from this one; the message names both hashes. `request.json` records it.
 - `round_minutes`: from 5 to 30. The default is 15.
 - `bots_per_team`: from 1 to 16. The default is 6.
 - `objective_check`: `true` or `false`. The default is `false`. It turns on the scripted objective check (see [the build worker](build-worker.md)).

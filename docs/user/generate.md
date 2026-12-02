@@ -97,7 +97,7 @@ mapgen sim thresholds calibration.json [--corpus DIR] [--out FILE] [--rounds 200
 
 The file holds the ranges, each stock map's values, the parameters and their hash. `mapgen generate` refuses a file made for another simulator version, or one whose parameters do not match their hash. Make it again whenever the parameters change. Simulator files of the stock maps are cached in `$MAPGEN_SIM_CACHE` (default `/workspace/sim-cache`), never in the repository.
 
-The compile-only step needs a build service mode that does not exist yet. Until it does, `--sim` and `--sim-shadow` against the real service stop with a build service error. Runs with a recorded transcript are not affected.
+The simulator needs the compiled map, so each revision first goes to the build service as a compile-only build (no rounds). The full build of that revision then reuses the map and nav of the compile-only build, so nothing compiles twice. A compile-only build that fails (a compile error or a leak) stops the run with a build service error.
 
 `run.json` has a `sim` entry: `mode`, `simulator_version`, `thresholds_sha256` and `revisions`. Each revision has `simulator` (the verdict: `passed`, the `values` and the `violations`) and `engine` (`passed`, `failed` or `skipped`). The verdict is also in `r<NN>.sim.json`.
 
