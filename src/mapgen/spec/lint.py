@@ -335,8 +335,28 @@ def _wall_near_miss(cover: Box, area: Box) -> bool:
     )
 
 
+def _clearing_move(cover: Box, blocked: Box, area: Box | None) -> str:
+    """The shortest horizontal move that frees the cover from the blocked box, as text.
+
+    Moves that keep the cover inside its area win over shorter ones that leave it; ties go to the
+    x axis and then the negative direction, so the text is stable.
+    """
+    options = []
+    for axis, name in ((0, "x"), (1, "y")):
+        for sign in (-1, 1):
+            distance = cover.max[axis] - blocked.min[axis] if sign < 0 else blocked.max[axis] - cover.min[axis]
+            shift = sign * distance
+            x, y, z = cover.min
+            origin = (x + shift, y, z) if axis == 0 else (x, y + shift, z)
+            inside = area is None or _inside(Box(min=origin, size=cover.size), area)
+            options.append((not inside, distance, axis, sign, name))
+    _, distance, _, sign, name = min(options)
+    return f"move it {distance} units toward {'-' if sign < 0 else '+'}{name}"
+
+
 def _check_cover(spec: Spec, keep_clear: list[tuple[str, Box]], findings: list[Finding]) -> None:
     areas = {area.id: area for area in spec.areas}
+    ramp_ids = {ramp.id for ramp in spec.ramps}
     ordered = sorted(spec.cover, key=lambda cover: cover.id)
     for index, cover in enumerate(ordered):
         area = areas.get(cover.area)
@@ -378,7 +398,14 @@ def _check_cover(spec: Spec, keep_clear: list[tuple[str, Box]], findings: list[F
                 )
         for ident, box in keep_clear:
             if _intersects(cover.box, box):
-                _find(findings, "cover-blocks-path", (cover.id, ident), f"cover {cover.id} blocks {ident}")
+                kind = "ramp" if ident in ramp_ids else "opening"
+                move = _clearing_move(cover.box, box, area.box if area is not None else None)
+                _find(
+                    findings,
+                    "cover-blocks-path",
+                    (cover.id, ident),
+                    f"cover {cover.id} blocks {kind} {ident}; {move} to clear it",
+                )
 
 
 def _check_targets(spec: Spec, findings: list[Finding]) -> None:

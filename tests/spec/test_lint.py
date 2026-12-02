@@ -3,6 +3,7 @@
 import copy
 import json
 import math
+import re
 from pathlib import Path
 from typing import Any
 
@@ -434,3 +435,21 @@ def test_few_exits_message_names_the_area_and_a_neighbour_to_join() -> None:
     message = messages[0]
     assert "give area start a second exit to " in message
     assert message.endswith("give area start a second exit to hall_south")
+
+
+def test_cover_blocks_path_message_names_the_opening_and_a_move_that_clears_it() -> None:
+    data = base()
+    data["cover"].append({"id": "crate_door", "area": "plaza", "min": [1248, 64, 0], "size": [32, 32, 32]})
+    (finding,) = [f for f in lint_data(data) if f.code == "cover-blocks-path"]
+    match = re.search(
+        r"blocks opening door_plaza_bunker_a; move it (\d+) units toward ([-+])([xy]) to clear it", finding.message
+    )
+    assert match is not None
+    distance = int(match.group(1)) * (-1 if match.group(2) == "-" else 1)
+    axis = "xy".index(match.group(3))
+    moved = find(data["cover"], "crate_door")
+    step = 1 if distance > 0 else -1
+    moved["min"][axis] += distance - step
+    assert [f for f in lint_data(data) if f.code == "cover-blocks-path"]
+    moved["min"][axis] += step
+    assert not [f for f in lint_data(data) if f.code == "cover-blocks-path"]
