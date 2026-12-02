@@ -630,3 +630,59 @@ def test_outside_cover_fix_is_byte_identical() -> None:
     runs = [solve(spec_of(data)) for _ in range(2)]
     dumps = [json.dumps([r[0].model_dump(mode="json"), change_log_document(r[1])]) for r in runs]
     assert dumps[0] == dumps[1]
+
+
+CRAMPED_BOTH = """
+mapspec: 1
+map: {name: repro, sky_height: 512, light: {pitch: -60, yaw: 45, brightness: 200}}
+areas:
+  - {id: a_small, kind: room, min: [0, 0, 0], size: [256, 256, 192]}
+  - {id: b_big, kind: room, min: [0, 272, 0], size: [800, 512, 192]}
+  - {id: o_obj, kind: room, min: [272, 0, 0], size: [256, 256, 192]}
+  - {id: d_small, kind: room, min: [544, 0, 0], size: [256, 256, 192]}
+openings:
+  - {id: door_a_o, between: [a_small, o_obj], kind: door, offset: 64, width: 96, height: 128}
+  - {id: door_a_b, between: [a_small, b_big], kind: door, offset: 64, width: 96, height: 128}
+  - {id: door_b_d, between: [b_big, d_small], kind: door, offset: 64, width: 96, height: 128}
+  - {id: door_d_o, between: [d_small, o_obj], kind: door, offset: 64, width: 96, height: 128}
+cover: []
+stages:
+  - id: s1
+    objective: {kind: capture, zone: {min: [304, 32, 0], size: [192, 192, 128]}}
+    attackers: {area: a_small, zone: {min: [0, 0, 0], size: [256, 256, 128]}, points: 32}
+    defenders: {area: d_small, zone: {min: [544, 0, 0], size: [256, 256, 128]}, points: 32}
+targets: []
+"""
+
+ROUTE_FINDINGS = ("defender-spawn-on-attacker-route", "defender-spawn-in-objective-area")
+
+
+def test_spacing_never_puts_both_spawns_in_one_area() -> None:
+    fixed, _ = solve(spec_of(load_yaml(CRAMPED_BOTH)))
+    stage = fixed.stages[0]
+    assert stage.attackers is not None
+    assert stage.defenders is not None
+    assert stage.attackers.area != stage.defenders.area
+    assert not [f for f in lint_solved(fixed) if f.code in ROUTE_FINDINGS]
+
+
+def test_spacing_solve_is_idempotent_and_byte_identical() -> None:
+    spec = spec_of(load_yaml(CRAMPED_BOTH))
+    once, _ = solve(spec)
+    twice, again = solve(once)
+    assert once.model_dump(mode="json") == twice.model_dump(mode="json")
+    assert again == []
+    other, _ = solve(spec)
+    assert json.dumps(once.model_dump(mode="json")) == json.dumps(other.model_dump(mode="json"))
+
+
+def test_spacing_move_of_attackers_keeps_untouched_defenders_off_the_new_route() -> None:
+    data = load_yaml(CRAMPED_BOTH)
+    data["stages"][0]["defenders"]["points"] = 8
+    spec = spec_of(data)
+    assert not [f for f in lint_spec(spec) if f.code in ROUTE_FINDINGS]
+    fixed, _ = solve(spec)
+    assert not [f for f in lint_solved(fixed) if f.code in ROUTE_FINDINGS]
+    again, changes = solve(fixed)
+    assert again.model_dump(mode="json") == fixed.model_dump(mode="json")
+    assert changes == []
