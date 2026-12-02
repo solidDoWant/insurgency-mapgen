@@ -105,7 +105,7 @@ def _objectives_section() -> str:
         "cache, and `source` tells if the BSP or the map script placed it. Otherwise the objective is a capture "
         "zone. Its position is the control point, and its footprint is the bounds of the capture zone.\n\n"
         "A zone covers a nav area when the centre of the area, lifted "
-        f"{objectives.BODY_HEIGHT:g} units, is inside the brushes of the zone. A spawn point or a cache is on the "
+        f"{objectives.BODY_HEIGHT:g} units, is inside the brushes of the zone. If no centre is inside, the areas whose outline overlaps the brushes at that height count instead. A spawn point or a cache is on the "
         f"area below it, at most {objectives.VERTICAL_TOLERANCE:g} units above or below the surface of the area. "
         "A cache is a solid prop, so the nav mesh has a hole below it. If no area is below a cache, the nearest "
         f"area at most {objectives.CACHE_REACH:g} units away from the cache is used.\n\n"
