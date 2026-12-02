@@ -51,11 +51,21 @@ def test_the_plugin_logs_every_documented_line() -> None:
         "mapgen_telemetry pos uid=%d team=%d x=%.1f y=%.1f z=%.1f t=%.2f",
         "mapgen_telemetry teleported uid=%d team=%d x=%.1f y=%.1f z=%.1f",
         "mapgen_telemetry teleport_failed reason=bad_arguments",
+        "mapgen_telemetry objective_state active=%d num=%d",
     ):
         assert line in source
     assert "#define SAMPLE_SECONDS 5.0" in source
     readme = (SOURCEMOD / "README.md").read_text()
-    for event in ("stage_start", "stage_end", "captured", "destroyed", "pos", "teleported", "teleport_failed"):
+    for event in (
+        "stage_start",
+        "stage_end",
+        "captured",
+        "destroyed",
+        "pos",
+        "teleported",
+        "teleport_failed",
+        "objective_state",
+    ):
         assert f"`{event} " in readme
 
 
