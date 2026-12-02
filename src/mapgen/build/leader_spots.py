@@ -10,11 +10,13 @@ from __future__ import annotations
 
 import logging
 import math
+import tempfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 import networkx as nx
+from srctools.vpk import VPK
 
 from mapgen.build.playtest import GAME
 from mapgen.model.bsp_entities import merge_script_entities, read_bsp_entities
@@ -110,6 +112,20 @@ def spots_text(spots: Sequence[LeaderSpot]) -> str:
     )
 
 
+def packed_map_script(server_root: Path, map_name: str) -> bytes | None:
+    """The stock map script ``maps/<map>.txt`` from the game's VPK archives, or ``None``.
+
+    The game ships its map scripts inside ``*_dir.vpk``, not as loose files. Archives are searched in
+    name order.
+    """
+    wanted = f"maps/{map_name}.txt".lower()
+    for archive in sorted((server_root / GAME).glob("*_dir.vpk")):
+        for entry in VPK(archive).fileinfos():
+            if entry.filename.replace("\\", "/").lower() == wanted:
+                return entry.read()
+    return None
+
+
 def write_leader_spots(server_root: Path, nav: Path, bsp: Path, script: Path, map_name: str) -> int:
     """Write the data file in the server clone; the number of stages it names.
 
@@ -119,9 +135,20 @@ def write_leader_spots(server_root: Path, nav: Path, bsp: Path, script: Path, ma
     target = server_root / GAME / LEADER_SPOTS_FILE
     target.parent.mkdir(parents=True, exist_ok=True)
     try:
-        mesh = load_nav(nav)
-        stages = security_stages(mesh, bsp, script, map_name)
-        spots = leader_spots(build_nav_graph(mesh), stages)
+        missing = [f"{kind} {path.name}" for kind, path in (("nav", nav), ("bsp", bsp)) if not path.is_file()]
+        with tempfile.TemporaryDirectory() as scratch:
+            if not script.is_file():
+                packed = packed_map_script(server_root, map_name)
+                if packed is None:
+                    missing.append(f"map script {script.name} (not a loose file, not in a VPK)")
+                else:
+                    script = Path(scratch) / f"{map_name}.txt"
+                    script.write_bytes(packed)
+            if missing:
+                raise FileNotFoundError("missing input: " + ", ".join(missing))
+            mesh = load_nav(nav)
+            stages = security_stages(mesh, bsp, script, map_name)
+            spots = leader_spots(build_nav_graph(mesh), stages)
     except Exception as exc:  # any unreadable input gives the empty file, with the reason logged
         LOG.warning("leader spots: wrote an empty file, an input did not read (%s: %s)", type(exc).__name__, exc)
         spots = []
