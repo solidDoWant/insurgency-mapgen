@@ -30,9 +30,10 @@ def test_script_reads_back_to_the_specs_stages_and_caches() -> None:
     cache_stage = spec.stages[1]
     assert cache_stage.objective is not None
     assert cache_stage.objective.position is not None
-    x, y, z = cache_stage.objective.position
+    x, y, _z = cache_stage.objective.position
     cache = next(e for e in script.entities if e.classname == "obj_weapon_cache")
-    assert cache.origin == (x, y, z)
+    # The spec's cache floats 16 above the floor of its area; the script sets it on the floor.
+    assert cache.origin == (x, y, 0)
     assert cache.team == 3
     assert cache.get("controlpoint") == cache_stage.id
     point = next(e for e in script.entities if e.classname == "point_controlpoint")

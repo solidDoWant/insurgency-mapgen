@@ -15,7 +15,7 @@ from srctools import Vec
 from srctools.vmf import VMF, Side, Solid, UVAxis
 
 from mapgen.build.entities import add_entities
-from mapgen.build.layout import HULL_ID, HULL_KIND, SKY_KIND, Layout, Point, Wedge, make_layout
+from mapgen.build.layout import HULL_ID, HULL_KIND, SKY_KIND, Layout, Point, Wedge, grounded, make_layout
 from mapgen.build.script import build_script
 from mapgen.spec.model import Spec
 
@@ -222,6 +222,8 @@ def build_map(spec: Spec, layout: Layout | None = None) -> BuiltMap:
 
     `layout` replaces the spec's own layout; tests use it to write maps with planted faults.
     """
+    source = spec
+    spec = grounded(spec)
     layout = layout or make_layout(spec)
     air = _Air(layout)
     vmf = VMF()
@@ -255,5 +257,5 @@ def build_map(spec: Spec, layout: Layout | None = None) -> BuiltMap:
         text,
         json.dumps(document, indent=2, sort_keys=True) + "\n",
         build_script(spec),
-        spec,
+        source,
     )
