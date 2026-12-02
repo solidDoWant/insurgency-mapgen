@@ -92,9 +92,13 @@ def read_events(path: Path) -> list[Event]:
             if kind not in EVENT_STYLES or not (stage is None or isinstance(stage, int)):
                 raise ValueError(f"bad event {row!r}")
             events.append(Event(kind, (x, y), stage))
-    except (OSError, ValueError, KeyError, TypeError, IndexError) as error:
+    except (OSError, OverflowError, ValueError, KeyError, TypeError, IndexError) as error:
         raise PlanError(f"{path}: not a bot-log events file ({error})") from error
     return events
+
+
+# Far beyond any map (cells are a few hundred units); keeps later float conversion safe.
+MAX_HEAT_CELL_INDEX = 10**9
 
 
 def read_heat(path: Path) -> list[HeatCell]:
@@ -104,11 +108,13 @@ def read_heat(path: Path) -> list[HeatCell]:
         cells = []
         for row in document.get("heat", []):
             i, j = int(row["cell"][0]), int(row["cell"][1])
+            if abs(i) > MAX_HEAT_CELL_INDEX or abs(j) > MAX_HEAT_CELL_INDEX:
+                raise ValueError(f"heat cell out of range {row!r}")
             value = float(row["heat"])
             if not 0.0 <= value <= 1.0:
                 raise ValueError(f"bad heat {row!r}")
             cells.append(HeatCell(i, j, value))
-    except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError) as error:
+    except (OSError, OverflowError, ValueError, KeyError, TypeError, IndexError, AttributeError) as error:
         raise PlanError(f"{path}: not a bot-log events file ({error})") from error
     return cells
 
