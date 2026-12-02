@@ -249,6 +249,7 @@ class Batch:
         speeds = np.array([GAIT_SPEEDS[spec.gait] for spec in self.agents], dtype=np.float64)
         self.speeds = speeds
         self._graph = graph
+        self._routes: dict[tuple[int, int], Ints | None] = {}
         for r, row in enumerate(self.paths):
             for a, path in enumerate(row):
                 edges = [self.geometry.edge_index[(s, t)] for s, t in itertools.pairwise(path)]
@@ -363,19 +364,16 @@ class Batch:
         if target not in g.index:
             return False
         start = int(g.ids[self.area_index[r, a]])
-        try:
-            path = [start] if start == target else nx.shortest_path(self._graph, start, target, weight="time")
-        except nx.NetworkXNoPath:
+        index = self._route(start, target)
+        if index is None:
             return False
-        edges = [g.edge_index[(s, t)] for s, t in itertools.pairwise(path)]
-        if len(edges) > self.route_edges.shape[2]:
-            extra = len(edges) - self.route_edges.shape[2]
+        n = len(index)
+        if n > self.route_edges.shape[2]:
+            extra = n - self.route_edges.shape[2]
             self.route_edges = np.pad(self.route_edges, ((0, 0), (0, 0), (0, extra)))
             self.route_seconds = np.pad(self.route_seconds, ((0, 0), (0, 0), (0, extra)))
-        n = len(edges)
         self.route_edges[r, a, :] = 0
-        self.route_edges[r, a, :n] = edges
-        index = np.array(edges, dtype=np.int64)
+        self.route_edges[r, a, :n] = index
         self.route_seconds[r, a, :] = 0.0
         self.route_seconds[r, a, :n] = np.maximum(g.seconds[index], g.distance[index] / self.speeds[a])
         self.route_length[r, a] = n
@@ -383,6 +381,22 @@ class Batch:
         self.step_index[r, a] = 0
         self.progress[r, a] = 0.0
         return True
+
+    def _route(self, start: int, target: int) -> Ints | None:
+        """The edge indices of the quickest walk from area `start` to `target`, or None when there is none.
+
+        The graph does not change during a batch, so each (start, target) pair is searched once."""
+        key = (start, target)
+        if key not in self._routes:
+            g = self.geometry
+            try:
+                path = [start] if start == target else nx.shortest_path(self._graph, start, target, weight="time")
+            except nx.NetworkXNoPath:
+                self._routes[key] = None
+            else:
+                edges = [g.edge_index[(s, t)] for s, t in itertools.pairwise(path)]
+                self._routes[key] = np.array(edges, dtype=np.int64)
+        return self._routes[key]
 
     def _place(self) -> None:
         """Set positions and areas from each agent's edge and progress."""
