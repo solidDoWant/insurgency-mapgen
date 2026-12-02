@@ -23,7 +23,10 @@ The results directory holds pytest JUnit XML files (`*.xml`). A scenario is
 `fail` if any of its tests failed, `pass` if its tests ran and all passed,
 `not run` if it has tests of which none failed and not all passed (corpus
 tests skip without the corpus, so they show `not run` in CI), and `no test`
-when it has none.
+when it has none. A test that conftest skipped because `MAPGEN_LIVE_TESTS` is not
+`1` (a corpus or service test) counts as live: a scenario whose tests all passed
+or were skipped that way and at least one was, shows `live: not run`, and a
+`live: not run N` line gives the count. It is neither failing nor passing.
 
 The scoreboard still prints, but the exit status is 1, when a `Tests:` line
 names a test that doesn't exist in the sources, or when an automated scenario
@@ -48,7 +51,9 @@ PHASE_HEADING = re.compile(r"^# Phase (\d+)\b")
 TESTS_LINE = re.compile(r"^\s+Tests:(.*)$")
 TEST_ENTRY = re.compile(r"`([^`]*)`")
 NODE_ID = re.compile(r"^(?P<file>[\w./-]+\.py)::(?P<path>[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*)(?P<param>\[.*\])?$")
-PRECEDENCE = ["skip", "pass", "fail"]
+PRECEDENCE = ["live", "skip", "pass", "fail"]
+# The skip reason tests/conftest.py gives a corpus or service test when live tests are off.
+LIVE_SKIP_MARKER = "MAPGEN_LIVE_TESTS"
 # Marks and calls that skip a test, by their last dotted name.
 SKIP_MARKS = {"skip", "skipif", "xfail"}
 SKIP_CALLS = {"skip", "xfail", "importorskip"}
@@ -228,8 +233,9 @@ def results(directory):
         for case in ElementTree.parse(path).getroot().iter("testcase"):
             if case.find("failure") is not None or case.find("error") is not None:
                 action = "fail"
-            elif case.find("skipped") is not None:
-                action = "skip"
+            elif (skipped := case.find("skipped")) is not None:
+                reason = (skipped.get("message") or "") + (skipped.text or "")
+                action = "live" if LIVE_SKIP_MARKER in reason else "skip"
             else:
                 action = "pass"
             key = (case.get("classname", ""), case.get("name", ""))
@@ -257,6 +263,8 @@ def status(outcomes, tagged):
         return "fail"
     if outcomes and all(outcome == "pass" for outcome in outcomes):
         return "pass"
+    if "live" in outcomes and all(outcome in ("pass", "live") for outcome in outcomes):
+        return "live: not run"
     if outcomes or tagged:
         return "not run"
     return "no test"
@@ -288,6 +296,7 @@ def main():
     problems = []
     passing = 0
     automated = 0
+    printed = []
     for scenario in listed:
         found = []
         for test in scenario.tests:
@@ -308,10 +317,14 @@ def main():
             line_status = status(found, bool(scenario.tests))
         passing += line_status == "pass"
         automated += scenario.automated
+        printed.append(line_status)
         print(f"{scenario.identifier}  {line_status}")
     left_out = len(listed) - automated
     suffix = f" ({left_out} verified by the operator or by hand, not counted)" if left_out else ""
     print(f"passing {passing}/{automated}{suffix}")
+    live = sum(1 for line in printed if line == "live: not run")
+    if live:
+        print(f"live: not run {live} (set MAPGEN_LIVE_TESTS=1 to run them)")
     for problem in problems:
         print(f"acceptance-scoreboard: {problem}", file=sys.stderr)
     return 1 if problems else 0

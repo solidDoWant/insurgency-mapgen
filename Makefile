@@ -68,7 +68,8 @@ test-scripts: ## Run the tests of the agent, CI and check scripts (the two slow 
 test: test-py test-scripts ## Run the unit and property tests (corpus tests excluded), plus the tests of the agent, CI and check scripts.
 
 .PHONY: corpus-check
-corpus-check: ## Run the corpus tests against the official corpus (MAPGEN_CORPUS, default /workspace/corpus; MAPS="a_coop b_coop" for some maps). Skips with a message when the corpus is missing.
+corpus-check: ## Run the corpus tests against the official corpus (MAPGEN_CORPUS, default /workspace/corpus; MAPS="a_coop b_coop" for some maps). Skips with a message when the corpus is missing. Needs MAPGEN_LIVE_TESTS=1 in the environment (agents may set it for this target only).
+	@[ "$${MAPGEN_LIVE_TESTS:-}" = 1 ] || { echo "corpus-check: the corpus tests skip unless MAPGEN_LIVE_TESTS=1 is set: run 'MAPGEN_LIVE_TESTS=1 make corpus-check'" >&2; exit 1; }
 	MAPGEN_CORPUS_MAPS="$(MAPS)" $(UV_RUN) pytest -m corpus --durations=0
 
 .PHONY: corpus-ranges
@@ -77,7 +78,8 @@ corpus-ranges: ## Rewrite src/mapgen/generate/corpus_ranges.json (the ranges the
 	$(UV_RUN) python -m mapgen.generate.corpus_ranges build/corpus-run/metrics.json
 
 .PHONY: build-check
-build-check: ## Run the tests that need the deployed build service (MAPGEN_BUILD_URL, MAPGEN_BUILD_TOKEN) on the VM. They skip with a message when GET /healthz fails. CI never runs them.
+build-check: ## Run the tests that need the deployed build service (MAPGEN_BUILD_URL, MAPGEN_BUILD_TOKEN) on the VM. They skip with a message when GET /healthz fails. CI never runs them. Needs MAPGEN_LIVE_TESTS=1 in the environment; agents never set it for these tests.
+	@[ "$${MAPGEN_LIVE_TESTS:-}" = 1 ] || { echo "build-check: the service tests skip unless MAPGEN_LIVE_TESTS=1 is set. They send real builds to the live service: only the operator sets it" >&2; exit 1; }
 	$(UV_RUN) pytest -m service -rs
 
 .PHONY: test-guard
@@ -87,7 +89,7 @@ test-guard: ## Fail if HEAD deletes, unlists or skips a test named on a `Tests:`
 ##@ Acceptance and docs
 
 .PHONY: scoreboard
-scoreboard: ## Run every test named on a checklist `Tests:` line (corpus tests too, when the corpus is there) and print the scoreboard for docs/acceptance/phase-$(PHASE).md (written to build/scoreboard/).
+scoreboard: ## Run every test named on a checklist `Tests:` line (corpus tests too, when the corpus is there and MAPGEN_LIVE_TESTS=1; otherwise their scenarios show `live: not run`) and print the scoreboard for docs/acceptance/phase-$(PHASE).md (written to build/scoreboard/).
 	PHASE=$(PHASE) ./scripts/scoreboard.sh
 
 .PHONY: docs-check

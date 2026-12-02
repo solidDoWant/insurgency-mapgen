@@ -35,8 +35,8 @@ Run `make help` for the full list of commands. The ones you need most:
 
 - `make fmt`: format the code and sort the imports.
 - `make lint`: run ruff, mypy in strict mode, shellcheck and the repository checks. It reports every failure before it stops.
-- `make test`: run the unit and property tests, and the tests of the scripts. Its steps print their times, and pytest lists the 10 slowest tests. A plain `pytest` selects the same tests. It leaves out the `corpus` and `service` tests; the `service` tests send real builds to the build service. Pass `-m corpus` or `-m service` to run them.
-- `make corpus-check`: run the corpus tests on the official maps. Set `MAPS` to run only some maps, for example `make corpus-check MAPS="ministry_coop"`.
+- `make test`: run the unit and property tests, and the tests of the scripts. Its steps print their times, and pytest lists the 10 slowest tests. A plain `pytest` selects the same tests. It leaves out the `corpus` and `service` tests; the `service` tests send real builds to the build service. Pass `-m corpus` or `-m service` to run them, and set `MAPGEN_LIVE_TESTS=1` (see "Live tests").
+- `make corpus-check`: run the corpus tests on the official maps. It needs `MAPGEN_LIVE_TESTS=1`. Set `MAPS` to run only some maps, for example `make corpus-check MAPS="ministry_coop"`.
 - `make corpus-ranges`: write `src/mapgen/generate/corpus_ranges.json` again from the corpus. The Director and Builder prompts quote these ranges. The file holds only numbers, metric keys and corpus map names, and the sha256 of the corpus `MANIFEST.json`. A corpus test fails when that sha256 differs from the corpus. Run the target on the VM and commit the file.
 
 To add a Python package, run `uv add <package>` and commit `pyproject.toml` and `uv.lock`.
@@ -53,6 +53,12 @@ The corpus determinism test reads its first pass through the cache. It runs the 
 - Fixture maps are small maps that this project wrote. The operator compiles them and adds them to `tests/fixtures/`. Their tests are unit tests and run in CI.
 - Corpus tests run on the official maps. They have the `corpus` marker and take the `corpus_dir` or `corpus_maps` fixture from `tests/conftest.py`. When the corpus is missing, they skip with a message. They do not run in CI, because CI has no game files.
 
+### Live tests
+
+Tests with the `corpus` or `service` marker run only when the environment has `MAPGEN_LIVE_TESTS=1`. Any other value, or no value, skips them with a message, whatever `-m` selects. `tests/conftest.py` does this check once for all tests. `make corpus-check` and `make build-check` do not set the variable. They stop and say how to set it.
+
+A `service` test sends real builds to the live build service. Agents never set the variable for `service` tests. Only the operator does. Agents may set it for `make corpus-check`, because corpus tests read only the local corpus.
+
 ## Acceptance tests
 
-The checklist for a phase is `docs/acceptance/phase-N.md`. Each scenario names its tests on a `Tests:` line, as pytest node IDs. `make scoreboard` runs those tests and prints which scenarios pass. A test name describes the behaviour that the test checks. It never names a scenario number.
+The checklist for a phase is `docs/acceptance/phase-N.md`. Each scenario names its tests on a `Tests:` line, as pytest node IDs. `make scoreboard` runs those tests and prints which scenarios pass. A scenario whose tests are live shows `live: not run` when `MAPGEN_LIVE_TESTS` is not `1`. It is neither passing nor failing, and the scoreboard prints how many scenarios are in that state. A test name describes the behaviour that the test checks. It never names a scenario number.
