@@ -23,6 +23,7 @@ import math
 import os
 import re
 import secrets
+import shutil
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import asdict, dataclass, replace
@@ -336,12 +337,47 @@ class BuildActivities:
             raise map_result(result)
         return result
 
+    def _reused_folder(self, request: PlaytestInput) -> Path:
+        assert request.from_build is not None
+        source = self.folder(request.from_build, request.map_name)
+        if source == self.folder(request.build_id):
+            raise ApplicationError("from_build is the build itself", non_retryable=True)
+        return source
+
+    def reuse_bsp(self, request: PlaytestInput, folder: Path) -> None:
+        """Copy the compiled BSP of the ``from_build`` build into this build's folder; do nothing without one."""
+        if request.from_build is None:
+            return
+        source = self._reused_folder(request) / f"{request.map_name}.bsp"
+        try:
+            pt.collect(source, folder, source.name, request.map_name)
+        except (OSError, ValueError) as exc:
+            raise infrastructure(f"cannot reuse {source.parent.name}/{source.name}: {exc}") from exc
+
+    async def make_nav(self, request: PlaytestInput, folder: Path, result: PlaytestResult) -> Path | None:
+        """The nav of the map: the one of the ``from_build`` build, or a newly generated one."""
+        if request.from_build is None:
+            return await self.generate_nav(request.map_name, folder, result)
+        return self.reuse_nav(request, folder)
+
+    def reuse_nav(self, request: PlaytestInput, folder: Path) -> Path:
+        """Copy the generated nav of the ``from_build`` build to the server's maps folder; no nav generation."""
+        source = self._reused_folder(request) / f"{request.map_name}.nav"
+        target = pt.maps_dir(self.paths.server_root) / source.name
+        try:
+            pt.collect(source, folder, source.name, request.map_name)
+            shutil.copyfile(source, target)
+        except (OSError, ValueError) as exc:
+            raise infrastructure(f"cannot reuse {source.parent.name}/{source.name}: {exc}") from exc
+        return target
+
     @activity.defn(name="playtest")
     async def playtest(self, request: PlaytestInput) -> PlaytestResult:
         if request.mode != pt.MODE:
             raise ApplicationError(f"mode {request.mode!r} is for stock-map baselines only", non_retryable=True)
         folder = self.folder(request.build_id, request.map_name)
         bsp = folder / f"{request.map_name}.bsp"
+        self.reuse_bsp(request, folder)
         if not bsp.is_file():
             raise infrastructure(f"{bsp.name} is missing from the build folder")
         script = folder / f"{request.map_name}.txt"
@@ -361,7 +397,7 @@ class BuildActivities:
         except OSError as exc:
             raise infrastructure(f"could not prepare the server clone: {exc}") from exc
         result = PlaytestResult(status="ok", patch_version=pt.patch_version(root))
-        nav = await self.generate_nav(request.map_name, folder, result)
+        nav = await self.make_nav(request, folder, result)
         if nav is None:
             if result.status == "ok":
                 result.status = "nav_failed"
@@ -372,6 +408,8 @@ class BuildActivities:
         except NavFormatError as exc:
             result.errors.append(f"the generated nav does not read: {exc}")
         result.files.append(pt.collect(nav, folder, f"{request.map_name}.nav", request.map_name))
+        if request.rounds == 0:
+            return result
         if request.director:
             leader_spots.write_leader_spots(root, nav, bsp, script, request.map_name)
         await self.play_rounds(request, folder, result)
