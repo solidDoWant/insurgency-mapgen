@@ -41,7 +41,11 @@ CHEATS_COMMAND = "sv_cheats 1"
 START_COMMANDS = ("developer 2", "nb_stop 0", "nb_blind 1", "nb_player_move 0", "mp_restartround 1")
 # Sent again at each cache stage's start, so the console shows every input the explosion receives.
 DEVELOPER_COMMAND = "developer 2"
-END_COMMANDS = ("nb_blind 0", "nb_player_move 1", "developer 0", "mp_restartround 1")
+END_COMMANDS = ("nb_blind 0", "nb_player_move 1", "developer 0")
+# Starts the timed round while the game is still running; a finished game ignores it.
+RESTART_COMMAND = "mp_restartround 1"
+# The game state the server enters after the last stage is won: the map-vote screen, which no restart leaves.
+GAME_OVER_LINE = "GR_STATE_GAME_OVER"
 # The VMF writer puts a control point this far above the floor; a bot is put 16 units above the floor.
 POINT_HEIGHT = 64
 BOT_HEIGHT = 16
