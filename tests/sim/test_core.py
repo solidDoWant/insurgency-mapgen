@@ -1,0 +1,144 @@
+"""The simulator core on maps built in code."""
+
+from __future__ import annotations
+
+import itertools
+import json
+import math
+
+import pytest
+
+from mapgen.analyze.output import dumps
+from mapgen.model.objectives import VERTICAL_TOLERANCE
+from mapgen.sim.core import AgentSpec, Batch, run_batch
+from mapgen.sim.map import SimArea, SimEdge, SimMap, visibility_matrix
+
+Vec3 = tuple[float, float, float]
+
+# Hammer units per second, from the game's movement values.
+SPEEDS = {"sprint": 220.0, "walk": 120.0, "crouch": 70.0}
+
+# Area id: (min x, min y, max x, max y, z at the north-west and north-east corners, z at the south side).
+LAYOUT: dict[int, tuple[float, float, float, float, float, float]] = {
+    1: (0, 0, 100, 100, 0, 0),
+    2: (100, 0, 200, 100, 0, 0),
+    3: (200, 0, 300, 100, 0, 0),
+    4: (300, 0, 400, 100, 0, 0),
+    5: (100, 100, 300, 260, 0, 40),  # a wide ramp north of 2 and 3
+    6: (0, -150, 400, 0, -100, -100),  # a low yard south of the corridor
+    7: (150, 300, 250, 400, 200, 200),  # a roof, apart from the ramp, reached by a ladder
+    8: (420, 0, 520, 100, 0, 0),  # a ledge across a small gap east of 4
+}
+# (from, to, kind)
+LINKS = [
+    (1, 2, "walk"),
+    (2, 1, "walk"),
+    (2, 3, "walk"),
+    (3, 2, "walk"),
+    (3, 4, "walk"),
+    (4, 3, "walk"),
+    (2, 5, "walk"),
+    (5, 2, "walk"),
+    (5, 3, "walk"),
+    (3, 5, "walk"),
+    (1, 6, "drop"),
+    (6, 4, "ladder"),
+    (5, 7, "ladder"),
+    (4, 8, "jump"),
+    (7, 5, "ladder"),
+]
+
+
+def _area(area_id: int) -> SimArea:
+    x0, y0, x1, y1, z_north, z_south = LAYOUT[area_id]
+    corners = ((x0, y0, z_north), (x1, y0, z_north), (x1, y1, z_south), (x0, y1, z_south))
+    center = ((x0 + x1) / 2, (y0 + y1) / 2, (z_north + z_south) / 2)
+    return SimArea(area_id, center, 0, corners, None)
+
+
+def _map() -> SimMap:
+    areas = tuple(_area(i) for i in sorted(LAYOUT))
+    centers = {a.id: a.center for a in areas}
+    edges = tuple(
+        SimEdge(s, t, math.dist(centers[s], centers[t]), math.dist(centers[s], centers[t]) / SPEEDS["sprint"], kind)
+        for s, t, kind in sorted(LINKS)
+    )
+    ids = [a.id for a in areas]
+    sees = {1: [4, 5], 4: [1], 5: [1, 6, 7], 6: [5], 7: [5]}
+    return SimMap("code_map", 2, areas, edges, visibility_matrix(ids, sees), ())
+
+
+def _agents() -> list[AgentSpec]:
+    return [
+        AgentSpec(team=2, routes=((1, 4), (1, 5, 4), (1, 6, 4), (1, 8))),
+        AgentSpec(team=2, routes=((1, 3), (1, 5)), gait="walk"),
+        AgentSpec(team=3, routes=((4, 1), (4, 5, 1)), gait="crouch"),
+        AgentSpec(team=3, routes=((5, 2), (5, 3, 1), (5, 7))),
+    ]
+
+
+def test_same_seed_gives_identical_bytes_and_another_seed_differs() -> None:
+    first = run_batch(_map(), _agents(), seed=7, rounds=40, time_limit=60.0)
+    second = run_batch(_map(), _agents(), seed=7, rounds=40, time_limit=60.0)
+    other = run_batch(_map(), _agents(), seed=8, rounds=40, time_limit=60.0)
+    assert first == second
+    rounds = json.loads(first)["rounds"]
+    assert len({json.dumps(r["agents"]) for r in rounds}) > 1, "the rounds of one batch differ"
+    assert json.loads(other)["rounds"] != rounds
+    assert json.loads(first)["schema"] == {"name": "sim_rounds", "version": 1}
+
+
+def test_a_round_gives_the_same_bytes_in_a_batch_of_one_and_of_a_thousand() -> None:
+    single = Batch(_map(), _agents(), seed=11, rounds=1, time_limit=60.0)
+    single.run()
+    many = Batch(_map(), _agents(), seed=11, rounds=1000, time_limit=60.0)
+    many.run()
+    alone = single.document()["rounds"]
+    together = many.document()["rounds"]
+    assert isinstance(alone, list)
+    assert isinstance(together, list)
+    assert dumps({"round": alone[0]}) == dumps({"round": together[0]})
+
+
+@pytest.mark.parametrize("gait", ["sprint", "walk", "crouch"])
+def test_arrival_time_is_path_length_over_speed(gait: str) -> None:
+    sim = _map()
+    batch = Batch(sim, [AgentSpec(team=2, routes=((1, 4),), gait=gait)], seed=0, rounds=1, time_limit=60.0)
+    batch.run()
+    agent = batch.document()["rounds"][0]["agents"][0]  # type: ignore[index]
+    assert agent["route"] == [1, 2, 3, 4]
+    distance = {(e.source, e.target): e.distance for e in sim.edges}
+    length = sum(distance[pair] for pair in itertools.pairwise(agent["route"]))
+    expected = length / SPEEDS[gait]
+    assert agent["arrived_at"] == pytest.approx(expected, rel=0.05)
+
+
+def _inside(area_id: int, position: Vec3) -> bool:
+    x0, y0, x1, y1, z_north, z_south = LAYOUT[area_id]
+    x, y, z = position
+    if not (x0 <= x <= x1 and y0 <= y <= y1):
+        return False
+    return min(z_north, z_south) - VERTICAL_TOLERANCE <= z <= max(z_north, z_south) + VERTICAL_TOLERANCE
+
+
+def test_no_agent_is_ever_outside_a_nav_area() -> None:
+    batch = Batch(_map(), _agents(), seed=3, rounds=30, time_limit=30.0)
+    ticks = 0
+    while not batch.finished:
+        batch.step()
+        ticks += 1
+        for r, row in enumerate(batch.area_ids.tolist()):
+            for a, area_id in enumerate(row):
+                position = tuple(batch.positions[r, a].tolist())
+                assert _inside(area_id, position), f"tick {ticks}, round {r}, agent {a} at {position} in {area_id}"
+    assert ticks > 10
+
+
+def test_an_agent_on_a_ladder_counts_as_inside_the_area_it_leaves() -> None:
+    batch = Batch(_map(), [AgentSpec(team=2, routes=((5, 7),))], seed=0, rounds=1, time_limit=30.0)
+    areas = []
+    while not batch.finished:
+        batch.step()
+        areas.append(int(batch.area_ids[0, 0]))
+    assert areas[-1] == 7
+    assert set(areas[:-1]) == {5}

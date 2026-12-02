@@ -16,9 +16,9 @@ Each automated scenario lists its tests on its `Tests:` line, as pytest node IDs
 **Simulator core**
 
 3. The same map, policies and seed give byte-identical round results; different seeds give different rounds. A round gives the same bytes in a batch of 1 and in a batch of 1,000.
-   Tests:
+   Tests: `tests/sim/test_core.py::test_same_seed_gives_identical_bytes_and_another_seed_differs`, `tests/sim/test_core.py::test_a_round_gives_the_same_bytes_in_a_batch_of_one_and_of_a_thousand`
 4. Movement follows the nav graph at the speeds in `navgraph.py`: an agent's time between two areas matches the path length over its speed within 5%, and no agent ever stands outside a nav area (x and y, with the vertical tolerance).
-   Tests:
+   Tests: `tests/sim/test_core.py::test_arrival_time_is_path_length_over_speed`, `tests/sim/test_core.py::test_no_agent_is_ever_outside_a_nav_area`, `tests/sim/test_core.py::test_an_agent_on_a_ladder_counts_as_inside_the_area_it_leaves`
 5. Checkpoint rules: a capture completes in the capture time for the number of attackers in the zone, a cache stage completes when the cache is destroyed, stages advance and spawns move, counterattacks and waves follow the settings profile (the default matches the round servers), and the round ends on the final objective or the time limit.
    Tests:
 6. A batch of 1,000 rounds of 15 game minutes (0.1 game second tick, 6 v 6, `ministry_coop`, rays on) runs in under 60 seconds on the VM.
