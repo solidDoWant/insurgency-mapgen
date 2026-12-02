@@ -70,7 +70,7 @@ def _open_map() -> SimMap:
     """The two-route map where every area sees every other, so the agents fight, die and respawn."""
     sim = two_route_map()
     ids = [a.id for a in sim.areas]
-    return replace(sim, ray_visibility=visibility_matrix(ids, {a: ids for a in ids}))
+    return replace(sim, ray_visibility=visibility_matrix(ids, dict.fromkeys(ids, ids)))
 
 
 def _factories(params: ScriptedParams) -> dict[int, PolicyFactory]:
