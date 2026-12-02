@@ -53,6 +53,12 @@ worker:
   replicas: 1
   # The most worker Jobs that run at once when KEDA is on.
   maxReplicas: 2
+  # The KEDA ScaledJob scaling strategy: default, custom, accurate or eager. Keep
+  # accurate: a Job runs one activity and never polls again, so a running Job
+  # never takes queued work, and Temporal's backlog already leaves out tasks in
+  # progress. The default strategy subtracts running Jobs from the backlog and
+  # leaves queued tasks waiting while Jobs are busy.
+  scalingStrategy: accurate
   keda:
     enabled: false
     # gradual: a chart update leaves running Jobs alone. default: KEDA deletes them.

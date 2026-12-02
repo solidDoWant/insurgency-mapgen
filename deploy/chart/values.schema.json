@@ -256,6 +256,7 @@
         "replicas",
         "maxReplicas",
         "keda",
+        "scalingStrategy",
         "terminationGracePeriodSeconds",
         "resources"
       ],
@@ -263,6 +264,14 @@
         "maxReplicas": {
           "type": "integer",
           "minimum": 1
+        },
+        "scalingStrategy": {
+          "enum": [
+            "default",
+            "custom",
+            "accurate",
+            "eager"
+          ]
         },
         "terminationGracePeriodSeconds": {
           "type": "integer",
