@@ -20,7 +20,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from mapgen.build.models import RoundResult
+from mapgen.build.models import DIRECTOR_WAVE_SECONDS, RoundResult
 from mapgen.build.telemetry import parse_round
 from mapgen.model.botlog import parse_log
 
@@ -369,14 +369,23 @@ SOURCEMOD_HOME = Path("/opt/sourcemod")
 SOURCEMOD_PLUGINS = Path("addons") / "sourcemod" / "plugins"
 # Loaded only for rounds that ask for it (``director``); the image keeps it in ``plugins/disabled``.
 DIRECTOR_PLUGIN = "mapgen_director.smx"
+# The director's settings; SourceMod runs it when the plugin loads (``AutoExecConfig``).
+DIRECTOR_CONFIG = Path("cfg") / "sourcemod" / "mapgen_director.cfg"
 
 
-def install_sourcemod(server_root: Path, source: Path = SOURCEMOD_HOME, *, director: bool = False) -> bool:
+def install_sourcemod(
+    server_root: Path,
+    source: Path = SOURCEMOD_HOME,
+    *,
+    director: bool = False,
+    wave_seconds: int = DIRECTOR_WAVE_SECONDS,
+) -> bool:
     """Copy MetaMod:Source, SourceMod and the telemetry plugin from the image into the clone.
 
     The image keeps ``mapgen_director`` in SourceMod's ``plugins/disabled``, which SourceMod never
     loads. With ``director`` it is copied up into ``plugins``; without it, a copy left in the clone by
-    an earlier round is removed, because the clone outlives the round.
+    an earlier round is removed, because the clone outlives the round. The director's config file
+    sets its seconds between reinforcement waves to ``wave_seconds``.
 
     Returns ``False`` when the image has none (a development machine), so the round runs without
     telemetry instead of failing. Raises ``FileNotFoundError`` when ``director`` is asked for and the
@@ -404,6 +413,10 @@ def install_sourcemod(server_root: Path, source: Path = SOURCEMOD_HOME, *, direc
     plugins = game / SOURCEMOD_PLUGINS
     if director:
         shutil.copyfile(source / SOURCEMOD_PLUGINS / "disabled" / DIRECTOR_PLUGIN, plugins / DIRECTOR_PLUGIN)
+        (game / DIRECTOR_CONFIG).write_text(
+            f"// Written by the build worker for this round.\nmapgen_director_wave_seconds {int(wave_seconds)}\n",
+            encoding="utf-8",
+        )
     else:
         (plugins / DIRECTOR_PLUGIN).unlink(missing_ok=True)
     return True
@@ -643,6 +656,7 @@ def round_result(
         insurgent_bots=bots.teams.get(INSURGENT, 0),
         stages_reached=telemetry.stages_reached,
         captures=telemetry.captures,
+        waves=telemetry.waves,
         telemetry_samples=len(telemetry.samples),
         telemetry_skipped=telemetry.skipped,
         tick_interval=telemetry.tick_interval,

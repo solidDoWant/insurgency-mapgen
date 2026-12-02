@@ -69,6 +69,8 @@ def make_tar(files: dict[str, bytes], extra: Callable[[tarfile.TarFile], None] |
 SEEN: dict[str, tuple[int | None, int]] = {}
 # Whether the round activity (build or baseline) was asked to load the director, by build id.
 DIRECTOR: dict[str, bool] = {}
+# The director's seconds between reinforcement waves that the round activity received, by build id.
+WAVE_SECONDS: dict[str, int] = {}
 
 
 def good_files(**options: Any) -> dict[str, bytes]:
@@ -93,6 +95,7 @@ def activities(root: Path, compile_status: str) -> list[Callable[..., Any]]:
     @activity.defn(name="playtest")
     async def playtest(arg: PlaytestInput) -> PlaytestResult:
         DIRECTOR[arg.build_id] = arg.director
+        WAVE_SECONDS[arg.build_id] = arg.director_wave_seconds
         (root / arg.build_id / "server.log").write_text("L round started\n")
         rounds = [RoundResult(minutes=15.0, end_reason="time", kills=30, stuck_events=1, bots=12)]
         return PlaytestResult(status="ok", nav_area_count=40, rounds=rounds, files=["server.log"])
@@ -101,6 +104,7 @@ def activities(root: Path, compile_status: str) -> list[Callable[..., Any]]:
     async def baseline(arg: PlaytestInput) -> PlaytestResult:
         SEEN[arg.build_id] = (arg.tickrate, arg.timescale)
         DIRECTOR[arg.build_id] = arg.director
+        WAVE_SECONDS[arg.build_id] = arg.director_wave_seconds
         folder = root / arg.build_id
         (folder / "server.log").write_text("L push round started\n" if arg.mode == "push" else "L round started\n")
         # Stand-ins for game files that must never be served, even if they reached the folder.
@@ -666,3 +670,43 @@ def test_a_build_upload_accepts_a_tickrate_and_a_timescale_of_sixteen() -> None:
     assert (options.tickrate, options.timescale) == (32, 16)
     options, _ = read_upload(make_tar(good_files()))
     assert (options.tickrate, options.timescale) == (None, 4)
+
+
+def test_the_director_wave_seconds_reach_the_round_activity_and_the_request_record(tmp_path: Path) -> None:
+    async def go() -> None:
+        async with gateway(tmp_path) as (http, client):
+            for kind in ("baseline", "build"):
+                fields = {"director": True, "director_wave_seconds": 45}
+                if kind == "baseline":
+                    resp = await http.post("/baselines", data=baseline_body(map="ministry", **fields), headers=AUTH)
+                else:
+                    resp = await http.post("/builds", data=make_tar(good_files(**fields)), headers=AUTH)
+                assert resp.status == 202, await resp.text()
+                build_id = (await resp.json())["build_id"]
+                await finished(http, client, build_id)
+                stored = json.loads((tmp_path / build_id / "request.json").read_text())
+                assert stored["director_wave_seconds"] == 45
+                assert WAVE_SECONDS[build_id] == 45
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("seconds", [5, 300])
+def test_the_director_wave_seconds_accept_five_to_three_hundred(seconds: int) -> None:
+    assert read_upload(make_tar(good_files(director_wave_seconds=seconds)))[0].director_wave_seconds == seconds
+    assert read_baseline_request(
+        baseline_body(map="ministry", director_wave_seconds=seconds)
+    ).director_wave_seconds == (seconds)
+
+
+@pytest.mark.parametrize("seconds", [4, 301, "30", 30.0, True])
+def test_the_director_wave_seconds_refuse_values_outside_five_to_three_hundred(seconds: object) -> None:
+    with pytest.raises(UploadError):
+        read_upload(make_tar(good_files(director_wave_seconds=seconds)))
+    with pytest.raises(UploadError):
+        read_baseline_request(baseline_body(map="ministry", director_wave_seconds=seconds))
+
+
+def test_the_director_wave_seconds_default_to_thirty() -> None:
+    assert read_upload(make_tar(good_files()))[0].director_wave_seconds == 30
+    assert read_baseline_request(baseline_body(map="ministry")).director_wave_seconds == 30

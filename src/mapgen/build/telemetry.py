@@ -1,6 +1,7 @@
 """Reading the ``mapgen_telemetry`` game-log lines of a round.
 
-The plugin (``images/builder/sourcemod``) writes ``mapgen_telemetry <event> key=value ...`` lines.
+The plugin (``images/builder/sourcemod``) writes ``mapgen_telemetry <event> key=value ...`` lines;
+the director plugin's ``mapgen_director wave ...`` lines give the reinforcement waves.
 The log is untrusted input: a line that does not parse, or has a missing, non-finite or out-of-range
 value, is skipped and counted, and never stops the build.
 """
@@ -14,12 +15,13 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from mapgen.build.models import Capture
+from mapgen.build.models import Capture, StageWaves
 from mapgen.model.nav import NavFormatError, load_nav
 from mapgen.model.objectives import AreaLocator
 
 # The puppet leader that ``mapgen_director`` adds is not a measured bot; its uid comes from these lines.
 _LEADER = re.compile(r"^L \d\d/\d\d/\d{4} - \d\d:\d\d:\d\d: mapgen_director leader uid=(?P<uid>\d{1,10}) ")
+_WAVE = re.compile(r"^L \d\d/\d\d/\d{4} - \d\d:\d\d:\d\d: mapgen_director wave(?P<rest>.*)$")
 _LINE = re.compile(r"^L \d\d/\d\d/\d{4} - \d\d:\d\d:\d\d: mapgen_telemetry (?P<event>\S+)(?P<rest>.*)$")
 MAX_LINE = 512
 MAX_STAGE = 255
@@ -32,7 +34,10 @@ _REQUIRED: dict[str, tuple[str, ...]] = {
     "destroyed": ("i", "team", "t"),
     "tick_interval": ("s",),
     "pos": ("uid", "team", "x", "y", "z", "t"),
+    "wave": ("n", "respawned", "stage", "t"),
 }
+# Bots on a team; a wave never respawns more.
+MAX_TEAM = 64
 
 
 @dataclass
@@ -54,6 +59,7 @@ class RoundTelemetry:
     samples: list[Sample] = field(default_factory=list)
     skipped: int = 0
     tick_interval: float | None = None
+    waves: list[StageWaves] = field(default_factory=list)
 
 
 class _Bad(ValueError):
@@ -128,13 +134,28 @@ def _read(line: str, match: re.Match[str]) -> _Event:
     return _Event(event, stage=stage)
 
 
+def _wave(line: str, rest: str) -> tuple[int, int]:
+    """The stage and respawned count of one ``wave`` line; raises ``_Bad`` when it does not parse."""
+    if len(line) > MAX_LINE:
+        raise _Bad(line[:40])
+    fields = _fields("wave", rest)
+    if _integer(fields, "n", 1_000_000) < 1:
+        raise _Bad("n")
+    respawned = _integer(fields, "respawned", MAX_TEAM)
+    stage = _integer(fields, "stage", MAX_STAGE)
+    if respawned < 0 or stage < 0 or _number(fields, "t", MAX_TIME) < 0:
+        raise _Bad("wave")
+    return stage, respawned
+
+
 def parse_round(lines: Iterable[str]) -> RoundTelemetry:
     """Stages reached, captures and position samples from one round's log lines, in log order.
 
     ``stages_reached`` counts the objectives completed (a capture or a destroyed cache) in each game round
     inside the round: a game round starts at ``stage_start i=0``, and a stage counts once per game round.
     ``captures`` holds the first completion of each stage in each game round. ``samples`` leave out the
-    director's puppet leader.
+    director's puppet leader. ``waves`` sums the director's reinforcement waves and the bots they
+    respawned per stage over the game rounds, sorted by stage.
     """
     lines = list(lines)
     leaders = {int(m["uid"]) for line in lines if (m := _LEADER.match(line)) is not None}
@@ -143,7 +164,18 @@ def parse_round(lines: Iterable[str]) -> RoundTelemetry:
     done: set[int] = set()
     total = 0
     started = False
+    waves: dict[int, tuple[int, int]] = {}
     for line in lines:
+        wave = _WAVE.match(line)
+        if wave is not None:
+            try:
+                stage, respawned = _wave(line, wave["rest"])
+            except _Bad:
+                result.skipped += 1
+                continue
+            count, total_respawned = waves.get(stage, (0, 0))
+            waves[stage] = (count + 1, total_respawned + respawned)
+            continue
         match = _LINE.match(line)
         if match is None:
             continue
@@ -167,6 +199,7 @@ def parse_round(lines: Iterable[str]) -> RoundTelemetry:
             result.samples.append(event.sample)
     if seen:
         result.stages_reached = total + len(done)
+    result.waves = [StageWaves(stage=s, waves=w, respawned=r) for s, (w, r) in sorted(waves.items())]
     return result
 
 

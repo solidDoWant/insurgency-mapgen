@@ -6,7 +6,7 @@ from pathlib import Path
 from mapgen.build import objective as obj
 from mapgen.build import playtest as pt
 from mapgen.build import telemetry as tm
-from mapgen.build.models import BuildSummary, Capture
+from mapgen.build.models import BuildSummary, Capture, StageWaves
 from mapgen.build.summary import summary_json
 from tests.model.test_nav import two_area_nav
 
@@ -111,7 +111,7 @@ def test_round_result_carries_the_telemetry_counts() -> None:
 def test_the_summary_json_has_the_new_fields_and_the_telemetry_files_are_allowed() -> None:
     doc = json.loads(summary_json(BuildSummary("b", "mg_x_coop", "succeeded", stages_reached=2)))
     assert doc["stages_reached"] == 2
-    assert doc["schema_version"] == 8
+    assert doc["schema_version"] == 9
     assert {"telemetry-1.jsonl", "telemetry-2.jsonl", "telemetry-3.jsonl"} <= pt.artifact_names("mg_x_coop")
 
 
@@ -193,3 +193,54 @@ def test_the_director_leader_is_not_a_measured_bot_in_the_round_result() -> None
 def test_the_telemetry_file_has_no_samples_of_the_director_leader() -> None:
     samples = tm.parse_round([pos(2, 5.0), leader(4), pos(4, 5.0), pos(4, 10.0), pos(3, 10.0)]).samples
     assert sorted(s.uid for s in samples) == [2, 3]
+
+
+def wave(n: int, respawned: int, stage: int, t: float) -> str:
+    return f"L 01/02/2030 - 10:00:00: mapgen_director wave n={n} respawned={respawned} stage={stage} t={t:.2f}"
+
+
+def test_the_director_waves_are_counted_per_stage_with_the_bots_they_respawned() -> None:
+    lines = [
+        line("stage_start", "i=0"),
+        wave(1, 5, 0, 30.0),
+        wave(2, 6, 0, 45.5),
+        line("captured", "i=0 team=2 t=50.00"),
+        wave(3, 2, 1, 80.0),
+        # A second game round inside the round adds to the same stages.
+        line("stage_start", "i=0"),
+        wave(1, 4, 0, 31.0),
+    ]
+    result = tm.parse_round(lines)
+    assert result.waves == [StageWaves(stage=0, waves=3, respawned=15), StageWaves(stage=1, waves=1, respawned=2)]
+    assert result.skipped == 0
+
+
+def test_the_waves_are_sorted_by_stage_whatever_the_log_order() -> None:
+    result = tm.parse_round([wave(1, 1, 2, 10.0), wave(2, 1, 0, 20.0)])
+    assert [w.stage for w in result.waves] == [0, 2]
+
+
+def test_malformed_wave_lines_are_skipped_and_counted() -> None:
+    bad = [
+        "L 01/02/2030 - 10:00:00: mapgen_director wave n=1 respawned=2 t=3.00",  # no stage
+        wave(1, 2, 0, 3.0).replace("respawned=2", "respawned=x"),
+        wave(1, 65, 0, 3.0),  # more bots than a team holds
+        wave(1, -1, 0, 3.0),
+        wave(1, 2, -1, 3.0),
+        wave(1, 2, 256, 3.0),
+        wave(0, 2, 0, 3.0),
+        wave(1, 2, 0, 3.0).replace("t=3.00", "t=nan"),
+        wave(1, 2, 0, 3.0) + " x" * 300,
+    ]
+    result = tm.parse_round([*bad, wave(1, 64, 255, 3.0)])
+    assert result.skipped == len(bad)
+    assert result.waves == [StageWaves(stage=255, waves=1, respawned=64)]
+
+
+def test_the_round_and_the_summary_carry_the_waves() -> None:
+    lines = [line("stage_start", "i=0"), wave(1, 3, 0, 30.0)]
+    r = pt.round_result(lines, lines, 1.0, "time")
+    assert r.waves == [StageWaves(stage=0, waves=1, respawned=3)]
+    doc = json.loads(summary_json(BuildSummary("b", "mg_x_coop", "succeeded", rounds=[r])))
+    assert doc["rounds"][0]["waves"] == [{"respawned": 3, "stage": 0, "waves": 1}]
+    assert pt.round_result([line("stage_start", "i=0")], [], 1.0, "time").waves == []

@@ -10,10 +10,14 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Literal
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 BUILDER_TAG_ENV = "MAPGEN_BUILDER_TAG"
 TASK_QUEUE = "mapgen-build"
 ARTIFACTS_ROOT = "/artifacts"
+# Game seconds between the director's reinforcement waves of Security bots, and its limits.
+DIRECTOR_WAVE_SECONDS = 30
+DIRECTOR_WAVE_SECONDS_MIN = 5
+DIRECTOR_WAVE_SECONDS_MAX = 300
 
 BuildState = Literal["queued", "running", "succeeded", "failed"]
 # A build compiles our map; a baseline plays a stock map with its shipped nav.
@@ -51,6 +55,7 @@ class BuildInput:
     objective_check: bool = False
     # Load the mapgen_director plugin on the round server; off until it is calibrated.
     director: bool = False
+    director_wave_seconds: int = DIRECTOR_WAVE_SECONDS
     mode: RoundMode = "checkpoint"
     schema_version: int = SCHEMA_VERSION
 
@@ -85,6 +90,7 @@ class PlaytestInput:
     mode: RoundMode = "checkpoint"
     tickrate: int | None = None
     director: bool = False
+    director_wave_seconds: int = DIRECTOR_WAVE_SECONDS
     schema_version: int = SCHEMA_VERSION
 
 
@@ -94,6 +100,15 @@ class Capture:
 
     stage: int
     t: float
+
+
+@dataclass
+class StageWaves:
+    """The director's reinforcement waves in one stage: how many, and the Security bots they respawned."""
+
+    stage: int
+    waves: int
+    respawned: int
 
 
 @dataclass
@@ -123,6 +138,8 @@ class RoundResult:
     # Seconds per server tick, from the plugin's ``tick_interval`` line; ``None`` without a valid line.
     tick_interval: float | None = None
     telemetry_skipped: int = 0
+    # The director's reinforcement waves per stage, sorted by stage; empty without the director.
+    waves: list[StageWaves] = field(default_factory=list)
 
 
 def stuck_rate(round_: RoundResult) -> float | None:

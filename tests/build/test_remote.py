@@ -291,3 +291,33 @@ def test_no_warning_when_a_tag_is_unknown() -> None:
     assert builder_tag_warning(None, "sha-b") is None
     assert builder_tag_warning("sha-a", None) is None
     assert builder_tag_warning("sha-a", "sha-a") is None
+
+
+@pytest.mark.parametrize(
+    ("flags", "expected"),
+    [
+        (["--director"], {"director": True, "director_wave_seconds": 30}),
+        (["--director", "--director-wave-seconds", "45"], {"director": True, "director_wave_seconds": 45}),
+        ([], {}),
+    ],
+)
+def test_remote_build_sends_the_director_wave_seconds_with_the_director(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flags: list[str], expected: dict[str, Any]
+) -> None:
+    sent: dict[str, Any] = {}
+
+    def capture(name: str, vmf: bytes, script: bytes, options: dict[str, Any]) -> bytes:
+        sent.update(options)
+        raise RemoteBuildError("stop after packing")
+
+    monkeypatch.setenv(URL_ENV, "http://x")
+    monkeypatch.setenv(TOKEN_ENV, TOKEN)
+    monkeypatch.setattr(cli, "pack_request", capture)
+    assert cli.main(["remote-build", "specs/examples/first.yaml", "--out", str(tmp_path / "out"), *flags]) == 1
+    assert {k: v for k, v in sent.items() if k.startswith("director")} == expected
+
+
+@pytest.mark.parametrize("seconds", ["4", "301"])
+def test_remote_build_refuses_director_wave_seconds_outside_five_to_three_hundred(seconds: str) -> None:
+    with pytest.raises(SystemExit):
+        cli.build_parser().parse_args(["remote-build", "s.yaml", "--director-wave-seconds", seconds])

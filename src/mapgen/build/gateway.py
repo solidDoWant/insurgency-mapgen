@@ -40,7 +40,18 @@ from temporalio.client import Client, WorkflowExecutionStatus
 from temporalio.service import RPCError, RPCStatusCode
 from ulid import ULID
 
-from mapgen.build.models import ARTIFACTS_ROOT, TASK_QUEUE, BuildInput, BuildKind, BuildSummary, RoundMode, builder_tag
+from mapgen.build.models import (
+    ARTIFACTS_ROOT,
+    DIRECTOR_WAVE_SECONDS,
+    DIRECTOR_WAVE_SECONDS_MAX,
+    DIRECTOR_WAVE_SECONDS_MIN,
+    TASK_QUEUE,
+    BuildInput,
+    BuildKind,
+    BuildSummary,
+    RoundMode,
+    builder_tag,
+)
 from mapgen.build.playtest import (
     NAV_SERVER_LOG,
     NAV_SERVER_OUTPUT_LOG,
@@ -96,6 +107,9 @@ class BuildOptions(pydantic.BaseModel):
     tickrate: int | None = pydantic.Field(default=None, ge=16, le=66)
     objective_check: bool = False
     director: bool = False
+    director_wave_seconds: int = pydantic.Field(
+        default=DIRECTOR_WAVE_SECONDS, ge=DIRECTOR_WAVE_SECONDS_MIN, le=DIRECTOR_WAVE_SECONDS_MAX
+    )
 
     @pydantic.field_validator("map_name")
     @classmethod
@@ -119,6 +133,9 @@ class BaselineRequest(pydantic.BaseModel):
     tickrate: int | None = pydantic.Field(default=None, ge=16, le=66)
     mode: RoundMode = "checkpoint"
     director: bool = False
+    director_wave_seconds: int = pydantic.Field(
+        default=DIRECTOR_WAVE_SECONDS, ge=DIRECTOR_WAVE_SECONDS_MIN, le=DIRECTOR_WAVE_SECONDS_MAX
+    )
 
     @pydantic.field_validator("map")
     @classmethod
@@ -338,6 +355,7 @@ async def _post_baseline(request: web.Request) -> web.Response:
         tickrate=baseline.tickrate,
         mode=baseline.mode,
         director=baseline.director,
+        director_wave_seconds=baseline.director_wave_seconds,
     )
     return await _start(request, "Baseline", folder, build, kind="baseline")
 
@@ -359,6 +377,7 @@ async def _start(
         stored["objective_check"] = True
     if build.director:
         stored["director"] = True
+        stored["director_wave_seconds"] = build.director_wave_seconds
     if kind != "build":
         stored["kind"] = kind
     (folder / REQUEST_FILE).write_text(json.dumps(stored, indent=2, sort_keys=True) + "\n")

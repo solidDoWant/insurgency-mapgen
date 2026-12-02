@@ -9,10 +9,23 @@
 // Lever `escort_leader`: after the round starts the plugin adds one puppet client, LEADER_NAME,
 // to Security and spawns it. It clears FL_FAKECLIENT on the puppet, so the escort accepts it as
 // a human teammate, and makes it take no damage, collide with nothing and draw nothing. The
-// puppet is this plugin's own entity: it is teleported to the floor under the active objective
-// at the round start and after each objective: the position is ins_objective_resource's
-// m_vCPPositions at m_nActivePushPointIndex, moved down onto the world floor by a trace.
-// Measured bots are never teleported; Security bots path to the puppet themselves.
+// puppet is this plugin's own entity: it is teleported to the floor at the active objective at
+// the round start and after each objective. The objective is ins_objective_resource's
+// m_nActivePushPointIndex; its m_vCPPositions entry picks the target: the centre of the smallest
+// trigger_capture_zone around it for a capture point, the obj_weapon_cache near it for a cache,
+// else the position itself (as tug2's gg2_stats2.sp SetObjective tells caches and zones apart).
+// The target is moved down onto the world floor by a trace. Measured bots are never teleported;
+// Security bots path to the puppet themselves.
+//
+// Reinforcement waves: Security never respawns in a bots-only co-op round, so the plugin respawns
+// dead Security bots (never the puppet) with CINSPlayer::ForceRespawn every
+// mapgen_director_wave_seconds, or as soon as all of them are dead. ForceRespawn spawns a player
+// through the game's own spawn selection, which takes the team's spawns of the active stage (the
+// way tug2's bm2_respawn.sp respawns players in checkpoint). The worker writes the ConVar into
+// cfg/sourcemod/mapgen_director.cfg, which AutoExecConfig runs.
+//
+// After contact: an escort that ends into another action (combat) is noted, and when the game
+// builds a new escort for that bot the plugin logs `escort_rearm` with the seconds in between.
 //
 // The puppet is hidden from bot vision with a detour on CINSBotVision::IsIgnored, which answers
 // true for the puppet only (tug2, gg2_bot_smoke_suppress.sp, Detour_IsIgnored and its
@@ -68,6 +81,13 @@
 // leader's client index, -1 for none.
 #define ESCORT_ACTOR_OFFSET 0x1c
 #define ESCORT_TARGET_OFFSET 0x38
+// How far from a control point's position a cache counts as its cache (tug2 gg2_stats2.sp).
+#define CACHE_XY 160.0
+#define CACHE_Z 200.0
+// A capture zone counts as around the point within these margins (tug2 gg2_stats2.sp).
+#define ZONE_XY_MARGIN 32.0
+#define ZONE_Z_MARGIN 256.0
+#define WAVE_POLL 1.0
 // How many built escorts and other actions are remembered at once.
 #define ESCORT_SLOTS 64
 #define ACTION_SLOTS 64
@@ -79,7 +99,7 @@ public Plugin myinfo =
     name = "mapgen_director",
     author = "insurgency-mapgen",
     description = "Gives Security bots in co-op Checkpoint a leader near the active objective",
-    version = "2.1.0",
+    version = "2.2.0",
     url = ""
 };
 
@@ -89,6 +109,14 @@ int g_markBot = 0;
 int g_markTick = -1;
 bool g_leverOn = false;
 Handle g_forceRespawn = null;
+ConVar g_waveSeconds = null;
+// Reinforcement waves in this game round, and the time of the last one (or of the round start).
+int g_waves = 0;
+float g_lastWave = 0.0;
+// Waves run only between a round's start and its end.
+bool g_roundLive = false;
+// The time each bot's escort ended into another action; -1 when it has none pending.
+float g_escortLeft[MAXPLAYERS + 1];
 
 // The puppet's client index (0 for none) and its entity address as an integer, for the hot detours.
 int g_leader = 0;
@@ -160,8 +188,12 @@ public void OnPluginStart()
     }
     g_leverOn = g_forceRespawn != null;
     delete conf;
+    g_waveSeconds = CreateConVar("mapgen_director_wave_seconds", "30",
+        "Game seconds between reinforcement waves of Security bots", _, true, 5.0, true, 300.0);
+    AutoExecConfig(false, "mapgen_director");
     ForgetEscorts();
     HookEvent("round_start", Event_RoundStart, EventHookMode_PostNoCopy);
+    HookEvent("round_end", Event_RoundEnd, EventHookMode_PostNoCopy);
     HookEvent("controlpoint_captured", Event_StageDone, EventHookMode_PostNoCopy);
     HookEvent("object_destroyed", Event_StageDone, EventHookMode_PostNoCopy);
 }
@@ -169,10 +201,12 @@ public void OnPluginStart()
 public void OnMapStart()
 {
     CreateTimer(ESCORT_POLL, Timer_Escort, _, TIMER_REPEAT | TIMER_FLAG_NO_MAPCHANGE);
+    CreateTimer(WAVE_POLL, Timer_Wave, _, TIMER_REPEAT | TIMER_FLAG_NO_MAPCHANGE);
 }
 
 public void OnMapEnd()
 {
+    g_roundLive = false;
     ForgetLeader();
     ForgetEscorts();
 }
@@ -184,6 +218,7 @@ public void OnClientDisconnect(int client)
         ForgetLeader();
     }
     g_loggedTarget[client] = TARGET_UNLOGGED;
+    g_escortLeft[client] = -1.0;
 }
 
 void ForgetLeader()
@@ -338,6 +373,12 @@ void ResolveEscort(int slot, int client)
     }
     g_escortBot[slot] = client;
     LogConstructed("CINSBotEscort", client, g_escortStage[slot], g_escortBuilt[slot]);
+    if (g_escortLeft[client] >= 0.0)
+    {
+        LogToGame("mapgen_director escort_rearm bot=%d after=%.2f t=%.2f",
+            GetClientUserId(client), g_escortBuilt[slot] - g_escortLeft[client], g_escortBuilt[slot]);
+        g_escortLeft[client] = -1.0;
+    }
 }
 
 // The client an escort follows, from its stored client index; 0 for none.
@@ -400,6 +441,10 @@ public MRESReturn Detour_EscortEnd(Address escort, DHookParam params)
     char next[32];
     FormatTarget(EscortTarget(view_as<int>(escort)), target, sizeof(target));
     FormatAction(params.Get(2), next, sizeof(next));
+    if (client > 0 && !StrEqual(next, "CINSBotEscort"))
+    {
+        g_escortLeft[client] = RoundTime();
+    }
     LogToGame("mapgen_director escort_end bot=%d team=%d target=%s next=%s built=%.2f t=%.2f",
         UserId(client), Team(client), target, next, built, RoundTime());
     return MRES_Ignored;
@@ -440,6 +485,7 @@ void ResetEscortLog()
     for (int client = 0; client <= MaxClients; client++)
     {
         g_loggedTarget[client] = TARGET_UNLOGGED;
+        g_escortLeft[client] = -1.0;
     }
 }
 
@@ -468,7 +514,15 @@ public void Event_RoundStart(Event event, const char[] name, bool dontBroadcast)
     ForgetEscorts();
     g_roundStart = GetGameTime();
     g_stage = 0;
+    g_waves = 0;
+    g_lastWave = 0.0;
+    g_roundLive = true;
     CreateTimer(MOVE_DELAY, Timer_PlaceLeader, _, TIMER_FLAG_NO_MAPCHANGE);
+}
+
+public void Event_RoundEnd(Event event, const char[] name, bool dontBroadcast)
+{
+    g_roundLive = false;
 }
 
 public void Event_StageDone(Event event, const char[] name, bool dontBroadcast)
@@ -496,13 +550,15 @@ public Action Timer_PlaceLeader(Handle timer)
         Unsupported("no_active_objective");
         return Plugin_Stop;
     }
+    char source[16];
+    ObjectiveTarget(target, source, sizeof(source));
     FloorUnder(target);
     TeleportEntity(leader, target, NULL_VECTOR, NULL_VECTOR);
     // How the game sees the puppet: CBasePlayer::IsBot reads FL_FAKECLIENT in m_fFlags, while
     // IsFakeClient asks the engine.
     int flags = GetEntityFlags(leader);
-    LogToGame("mapgen_director leader uid=%d x=%.1f y=%.1f z=%.1f stage=%d point=%d alive=%d team=%d fake=%d bot=%d flags=%d t=%.2f",
-        GetClientUserId(leader), target[0], target[1], target[2], g_stage, point, IsPlayerAlive(leader),
+    LogToGame("mapgen_director leader uid=%d x=%.1f y=%.1f z=%.1f stage=%d point=%d source=%s alive=%d team=%d fake=%d bot=%d flags=%d t=%.2f",
+        GetClientUserId(leader), target[0], target[1], target[2], g_stage, point, source, IsPlayerAlive(leader),
         GetClientTeam(leader), IsFakeClient(leader), (flags & FAKECLIENT_FLAG) != 0, flags, RoundTime());
     return Plugin_Stop;
 }
@@ -588,4 +644,161 @@ void FloorUnder(float position[3])
         position[2] += FLOOR_CLEARANCE;
     }
     delete trace;
+}
+
+// Moves `position`, the control point's position, to where the puppet should stand, and names how
+// it was chosen: `cache` at the obj_weapon_cache near the point (the puppet collides with nothing,
+// and the floor trace sees only the world, so it stands on the floor under the cache), `capture_zone` the centre of
+// the smallest trigger_capture_zone around the point, or `cp_position` the point itself.
+void ObjectiveTarget(float position[3], char[] source, int size)
+{
+    int cache = NearEntity("obj_weapon_cache", position, CACHE_XY, CACHE_Z);
+    if (cache != -1)
+    {
+        GetEntPropVector(cache, Prop_Data, "m_vecAbsOrigin", position);
+        strcopy(source, size, "cache");
+        return;
+    }
+    float best = -1.0;
+    float box[6];
+    float centre[3];
+    int zone = -1;
+    while ((zone = FindEntityByClassname(zone, "trigger_capture_zone")) != -1)
+    {
+        if (!EntityBox(zone, box)
+            || position[0] < box[0] - ZONE_XY_MARGIN || position[0] > box[3] + ZONE_XY_MARGIN
+            || position[1] < box[1] - ZONE_XY_MARGIN || position[1] > box[4] + ZONE_XY_MARGIN
+            || position[2] < box[2] - ZONE_Z_MARGIN || position[2] > box[5] + ZONE_Z_MARGIN)
+        {
+            continue;
+        }
+        float area = (box[3] - box[0]) * (box[4] - box[1]);
+        if (best >= 0.0 && area >= best)
+        {
+            continue;
+        }
+        best = area;
+        for (int i = 0; i < 3; i++)
+        {
+            centre[i] = (box[i] + box[i + 3]) / 2.0;
+        }
+    }
+    if (best >= 0.0)
+    {
+        position = centre;
+        strcopy(source, size, "capture_zone");
+        return;
+    }
+    strcopy(source, size, "cp_position");
+}
+
+// The entity of a class nearest `position` within the given horizontal and vertical distances, or
+// -1 (tug2's gg2_stats2.sp NearEntity).
+int NearEntity(const char[] classname, const float position[3], float maxXY, float maxZ)
+{
+    int best = -1;
+    int entity = -1;
+    float bestDistance = maxXY;
+    float origin[3];
+    while ((entity = FindEntityByClassname(entity, classname)) != -1)
+    {
+        if (!HasEntProp(entity, Prop_Data, "m_vecAbsOrigin"))
+        {
+            continue;
+        }
+        GetEntPropVector(entity, Prop_Data, "m_vecAbsOrigin", origin);
+        float dx = origin[0] - position[0];
+        float dy = origin[1] - position[1];
+        float distance = SquareRoot(dx * dx + dy * dy);
+        if (distance <= bestDistance && FloatAbs(origin[2] - position[2]) <= maxZ)
+        {
+            best = entity;
+            bestDistance = distance;
+        }
+    }
+    return best;
+}
+
+// A brush entity's world bounds as {min x, y, z, max x, y, z}: its origin plus its collision
+// bounds (tug2's gg2_stats2.sp EntityBox).
+bool EntityBox(int entity, float box[6])
+{
+    if (!HasEntProp(entity, Prop_Send, "m_vecMins") || !HasEntProp(entity, Prop_Send, "m_vecMaxs")
+        || !HasEntProp(entity, Prop_Data, "m_vecAbsOrigin"))
+    {
+        return false;
+    }
+    float origin[3];
+    float mins[3];
+    float maxs[3];
+    GetEntPropVector(entity, Prop_Send, "m_vecMins", mins);
+    GetEntPropVector(entity, Prop_Send, "m_vecMaxs", maxs);
+    if (maxs[0] <= mins[0] || maxs[1] <= mins[1])
+    {
+        return false;
+    }
+    GetEntPropVector(entity, Prop_Data, "m_vecAbsOrigin", origin);
+    for (int i = 0; i < 3; i++)
+    {
+        box[i] = origin[i] + mins[i];
+        box[i + 3] = origin[i] + maxs[i];
+    }
+    return true;
+}
+
+// A Security bot that waves respawn: in the game, on Security, a bot, and not the puppet.
+bool IsReinforcement(int client)
+{
+    return client != g_leader && IsClientInGame(client) && IsFakeClient(client)
+        && GetClientTeam(client) == SECURITY_TEAM;
+}
+
+// Once a second: respawns the dead Security bots when a wave is due. A wave is due when
+// mapgen_director_wave_seconds passed since the last one (or the round start), or at once when
+// every Security bot is dead.
+public Action Timer_Wave(Handle timer)
+{
+    if (g_forceRespawn == null || g_leader == 0 || !g_roundLive)
+    {
+        return Plugin_Continue;
+    }
+    int alive = 0;
+    int dead = 0;
+    for (int client = 1; client <= MaxClients; client++)
+    {
+        if (!IsReinforcement(client))
+        {
+            continue;
+        }
+        if (IsPlayerAlive(client))
+        {
+            alive++;
+        }
+        else
+        {
+            dead++;
+        }
+    }
+    float now = RoundTime();
+    if (dead == 0 || (alive > 0 && now - g_lastWave < g_waveSeconds.FloatValue))
+    {
+        return Plugin_Continue;
+    }
+    int respawned = 0;
+    for (int client = 1; client <= MaxClients; client++)
+    {
+        if (!IsReinforcement(client) || IsPlayerAlive(client))
+        {
+            continue;
+        }
+        SDKCall(g_forceRespawn, client);
+        if (IsPlayerAlive(client))
+        {
+            respawned++;
+        }
+    }
+    g_waves++;
+    g_lastWave = now;
+    LogToGame("mapgen_director wave n=%d respawned=%d stage=%d t=%.2f", g_waves, respawned, g_stage, now);
+    return Plugin_Continue;
 }

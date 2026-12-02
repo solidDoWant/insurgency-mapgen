@@ -18,6 +18,7 @@ from mapgen.analyze.output import dumps
 from mapgen.analyze.ranges import compute_ranges, load_documents
 from mapgen.build import gate
 from mapgen.build.loop import Step, loop_document, run_steps, write_loop
+from mapgen.build.models import DIRECTOR_WAVE_SECONDS, DIRECTOR_WAVE_SECONDS_MAX, DIRECTOR_WAVE_SECONDS_MIN
 from mapgen.build.remote import (
     Gateway,
     RemoteBuildError,
@@ -256,6 +257,7 @@ def _remote_build(arguments: argparse.Namespace) -> int:
             options["objective_check"] = True
         if arguments.director:
             options["director"] = True
+            options["director_wave_seconds"] = arguments.director_wave_seconds
         result = remote_build(
             gateway,
             pack_request(built.name, vmf, built.script.encode("utf-8"), options),
@@ -318,6 +320,7 @@ def _loop(arguments: argparse.Namespace, registry: Registry) -> int:
         wait_minutes=arguments.wait_minutes,
         objective_check=False,
         director=False,
+        director_wave_seconds=DIRECTOR_WAVE_SECONDS,
     )
     report = argparse.Namespace(
         map=name,
@@ -785,6 +788,15 @@ def _add_remote_build_parser(commands: "argparse._SubParsersAction[argparse.Argu
         "--director",
         action="store_true",
         help="load the mapgen_director plugin, which steers Security bots to the active objective (default off)",
+    )
+    remote.add_argument(
+        "--director-wave-seconds",
+        type=int,
+        default=DIRECTOR_WAVE_SECONDS,
+        choices=range(DIRECTOR_WAVE_SECONDS_MIN, DIRECTOR_WAVE_SECONDS_MAX + 1),
+        metavar=f"{{{DIRECTOR_WAVE_SECONDS_MIN}..{DIRECTOR_WAVE_SECONDS_MAX}}}",
+        help=f"with --director, game seconds between waves that respawn dead Security bots "
+        f"(default {DIRECTOR_WAVE_SECONDS})",
     )
     remote.add_argument("--vmf", type=Path, default=None, help="send this VMF instead of the built one (tests only)")
     remote.add_argument("--wait-minutes", type=float, default=240.0, help="give up waiting after this long")
