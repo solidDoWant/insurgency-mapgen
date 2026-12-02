@@ -38,6 +38,8 @@ The command uses these flags:
 - `failed`: every revision up to `--max-revisions` has a blocking finding. The command exits 1.
 - `error`: the model, the build service or the gate failed, for example at a usage limit. The revision that was in progress does not count. The command exits 1.
 
+A pipeline fault also ends the run with `error`. It is a blocking finding that no change to the spec can fix, because it does not come from a spec element. Today this is `validation_missing_file`: the build left out the `.nav`, `.txt` or `.ids.json` file. The run does not send it to the Director or the Builder, and it starts no new revision. A build that fails for a service reason (`infrastructure`, a timeout, no readable `summary.json`) also ends the run with `error`. Compile errors, leaks, lint findings, critic findings and `objective_check_failed` stay design findings and cost a revision.
+
 An answer of the Builder that does not hold exactly one fenced `yaml` block, or whose YAML is not a valid spec, gets up to 2 repair retries. The same holds for the Director's layout plan. Each retry sends the error back to the Builder or the Director and does not count as a revision. When a spec still fails after 2 retries, the revision ends with one blocking `spec_unparseable` finding.
 
 ## The records
@@ -69,6 +71,7 @@ The command writes all records to `<out>/<map>/`. The map name contains only `a`
 - `replans` and `replanned`: how many times the Director wrote a new layout plan, and the revision numbers. The loop asks again when the Builder's answer leaves every element that a blocking finding names the same as before. That revision then skips its build and counts as one revision.
 - `schema_repairs`: one entry for each repair retry, with the `role` (`builder` or `director`), the `revision` (0 for the first plan), the `attempt` (1 or 2) and the `error` that was sent back. When a plan still fails after 2 retries, the run ends with `error`.
 - `error`: why the run ended with `error`, or `null`.
+- `pipeline_fault`: when a pipeline fault ended the run, an object with the `revision`, the finding `kind` and its `message`. Otherwise `null`.
 - `wall_seconds`: the time that the run took.
 - `tokens`: `input_tokens` and `output_tokens` over all calls. Each is `null` when Claude Code reports no count.
 

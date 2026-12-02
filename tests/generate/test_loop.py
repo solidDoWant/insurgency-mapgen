@@ -440,3 +440,31 @@ def test_the_brief_and_the_lint_rules_reach_every_builder_prompt(tmp_path: Path)
         if "You are the Builder" in prompt:
             assert "seed:" in prompt
             assert "exactly 16 units apart" in prompt
+
+
+MISSING_FILE = BuildOutcome(
+    summary(),
+    {
+        "schema_version": 1,
+        "findings": [
+            {"code": "missing_file", "spec_ids": [], "stage": None, "message": "first.nav is not next to the BSP"}
+        ],
+    },
+)
+
+
+def test_a_pipeline_fault_ends_the_run_with_error_and_calls_the_llm_no_more(tmp_path: Path) -> None:
+    result, llm = run(tmp_path, [DIRECTOR, BUILDER], [MISSING_FILE])
+    assert (result.outcome, result.revisions) == ("error", 0)
+    assert len(llm.prompts) == 2
+    fault = json.loads((result.folder / "run.json").read_text())["pipeline_fault"]
+    assert fault["revision"] == 1
+    assert fault["kind"] == "validation_missing_file"
+    assert "first.nav" in fault["message"]
+
+
+def test_a_design_finding_still_leads_to_the_next_revision(tmp_path: Path) -> None:
+    result, llm = run(tmp_path, [DIRECTOR, BUILDER, CHANGED_PLAZA], [COMPILE_ERROR, PASS])
+    assert (result.outcome, result.revisions) == ("passed", 2)
+    assert len(llm.prompts) == 3
+    assert json.loads((result.folder / "run.json").read_text())["pipeline_fault"] is None

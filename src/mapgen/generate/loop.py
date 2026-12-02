@@ -54,6 +54,23 @@ class GenerateError(RuntimeError):
     """The run could not start or could not go on; the message says why."""
 
 
+# Blocking finding kinds that no change to the spec can fix, because they do not come from a spec element.
+# A revision that has one ends the run with `error` and goes to neither the Director nor the Builder.
+# `infrastructure`, a timeout or a build with no readable `summary.json` never get here: they end the run
+# earlier as a build service or gate error.
+PIPELINE_FAULTS: dict[str, str] = {
+    "validation_missing_file": "the build left out a file (.nav, .txt or .ids.json) that the validator needs",
+}
+
+
+class PipelineFault(GenerateError):
+    """A finding that the pipeline caused and a new revision cannot fix."""
+
+    def __init__(self, revision: int, finding: CriticFinding) -> None:
+        self.record = {"revision": revision, "kind": finding.kind, "message": finding.message}
+        super().__init__(f"pipeline fault in revision {revision}: {finding.kind}: {finding.message}")
+
+
 @dataclass(frozen=True)
 class BuildOutcome:
     """What one build gave: `summary.json`, the validation document when the map compiled, and the spec IDs
@@ -384,6 +401,7 @@ def generate(
     revisions = 0
     outcome: Outcome = "failed"
     error: str | None = None
+    pipeline_fault: dict[str, Any] | None = None
     try:
         progress("director: writing the layout plan")
         plan_text = _ask_plan(run, 0)
@@ -414,6 +432,8 @@ def generate(
         outcome, error = "error", f"the Director's plan: {failure}"
     except (LLMError, RemoteBuildError, GateError, GenerateError) as failure:
         outcome, error = "error", str(failure)
+        if isinstance(failure, PipelineFault):
+            pipeline_fault = failure.record
     if outcome == "error" and revisions:
         # The revision that hit the error is not counted.
         revisions -= 1
@@ -430,6 +450,7 @@ def generate(
         "schema_repairs": run.repairs,
         "outcome": outcome,
         "error": error,
+        "pipeline_fault": pipeline_fault,
         "wall_seconds": round(clock() - started, 3),
         "tokens": run.tokens(),
     }
@@ -497,13 +518,19 @@ def _revision(
     run.write(f"r{number:02d}.summary.json", json.dumps(outcome.summary, indent=2, sort_keys=True) + "\n")
     if outcome.validation is not None:
         run.write(f"r{number:02d}.validation.json", dumps(outcome.validation))
-    return blocking_findings(brief, _evidence(solved, outcome, baselines)), solved, change_log
+    found = blocking_findings(brief, _evidence(solved, outcome, baselines))
+    for finding in found:
+        if finding.kind in PIPELINE_FAULTS:
+            raise PipelineFault(number, finding)
+    return found, solved, change_log
 
 
 __all__ = [
+    "PIPELINE_FAULTS",
     "BuildOutcome",
     "BuildRunner",
     "GenerateError",
+    "PipelineFault",
     "RecordedBuilds",
     "RemoteRunner",
     "RunResult",
