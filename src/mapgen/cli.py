@@ -155,9 +155,7 @@ def _generate(arguments: argparse.Namespace) -> int:
         else:
             claude = ClaudeCodeLLM()
             llm, version = claude, claude.version()
-            options = request_options(
-                rounds=3, round_minutes=arguments.round_minutes, timescale=arguments.timescale, objective_check=True
-            )
+            options = _gate_round_options(arguments)
             runner = RemoteRunner(
                 Gateway(*service_from_environment()), options, arguments.wait_minutes * 60.0, progress
             )
@@ -182,15 +180,33 @@ def _generate(arguments: argparse.Namespace) -> int:
     return 0 if result.outcome == "passed" else 1
 
 
+def _gate_round_options(arguments: argparse.Namespace) -> dict[str, int]:
+    """The build options of the rounds that ``generate`` and ``gate`` request.
+
+    The director is on with its default options: without a human player, stock Security bots stay at spawn
+    and the rounds would measure nothing.
+    """
+    return request_options(
+        rounds=3,
+        round_minutes=arguments.round_minutes,
+        timescale=arguments.timescale,
+        objective_check=True,
+        director={
+            "director_wave_seconds": DIRECTOR_WAVE_SECONDS,
+            "director_cache_range": DIRECTOR_CACHE_RANGE,
+            "director_cache_seconds": DIRECTOR_CACHE_SECONDS,
+            "director_security_bots": DIRECTOR_SECURITY_BOTS,
+        },
+    )
+
+
 def _gate(arguments: argparse.Namespace) -> int:
     progress = lambda message: print(message, file=sys.stderr)  # noqa: E731
     try:
         baselines = json.loads(arguments.baselines.read_text(encoding="utf-8"))["stuck_baselines"]
         claude = ClaudeCodeLLM()
         version = claude.version()
-        options = request_options(
-            rounds=3, round_minutes=arguments.round_minutes, timescale=arguments.timescale, objective_check=True
-        )
+        options = _gate_round_options(arguments)
         runner = RemoteRunner(Gateway(*service_from_environment()), options, arguments.wait_minutes * 60.0, progress)
         result = run_gate(
             claude,
