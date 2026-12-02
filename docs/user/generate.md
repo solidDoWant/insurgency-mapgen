@@ -19,7 +19,7 @@ Each run does these steps:
 1. The Director (one call to the model) turns the brief into a layout plan: the stages, the areas and the routes between them.
 2. The Builder (one call to the model) turns the plan into a map spec.
 3. The solvers fix the mechanical problems of the spec, and the linter checks it.
-4. If the linter finds no problem, the build service compiles the map, makes the nav mesh, runs the objective check and plays three bot rounds.
+4. If the linter finds no problem, the build service compiles the map, makes the nav mesh, runs the objective check and plays three bot rounds with the director on (6 Security bots, the default director options). Without a human player, stock Security bots stay at spawn, so the kill and stuck items would measure nothing. `mapgen gate` plays its rounds the same way. The gate records the git commit in its streak, so a build of the tool with the director on starts a new streak.
 5. The critics turn the results into findings. A finding is blocking when it fails the gate.
 
 If a revision has a blocking finding, the Builder gets the findings and writes the next revision. A revision is one answer of the Builder.
