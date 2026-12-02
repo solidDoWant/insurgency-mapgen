@@ -1,6 +1,7 @@
 """Telemetry files in the bot-log ingest, and movement heat in plan views."""
 
 import json
+import os
 from pathlib import Path
 
 import numpy as np
@@ -128,3 +129,23 @@ def test_heat_is_read_from_the_events_file_and_a_bad_one_is_refused(tmp_path: Pa
     bad.write_text(json.dumps({"events": [], "heat": [{"cell": [1, 2], "heat": 7}]}), encoding="utf-8")
     with pytest.raises(PlanError):
         read_heat(bad)
+
+
+def test_far_apart_points_use_memory_per_point_not_per_area() -> None:
+    resource = pytest.importorskip("resource")
+    _soft, hard = resource.getrlimit(resource.RLIMIT_AS)
+    points = [(-1_000_000.0, -1_000_000.0), (1_000_000.0, 1_000_000.0)]
+    pid = os.fork()
+    if pid == 0:
+        code = 1
+        try:
+            used = int(Path("/proc/self/statm").read_text().split()[0]) * os.sysconf("SC_PAGE_SIZE") + 2 * 1024**3
+            resource.setrlimit(resource.RLIMIT_AS, (used, hard))
+
+            cells = movement_heat(points)
+            code = 0 if [c["cell"] for c in cells] == [[-15625, -15625], [15625, 15625]] else 2
+        except BaseException:
+            code = 3
+        os._exit(code)
+    _, status = os.waitpid(pid, 0)
+    assert os.waitstatus_to_exitcode(status) == 0

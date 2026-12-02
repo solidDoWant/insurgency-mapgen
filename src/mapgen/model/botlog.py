@@ -326,12 +326,10 @@ def movement_heat(points: Sequence[tuple[float, float]]) -> list[dict[str, Any]]
     if not points:
         return []
     array = np.asarray(points, dtype=float)
-    low = np.floor(array.min(axis=0) / HEAT_CELL).astype(int)
-    high = np.floor(array.max(axis=0) / HEAT_CELL).astype(int) + 1
-    edges = [np.arange(low[k], high[k] + 1) * HEAT_CELL for k in (0, 1)]
-    counts, _, _ = np.histogram2d(array[:, 0], array[:, 1], bins=edges)
+    indices = np.floor(array / HEAT_CELL).astype(np.int64)
+    unique, counts = np.unique(indices, axis=0, return_counts=True)
     peak = counts.max()
     cells = []
-    for i, j in zip(*np.nonzero(counts), strict=True):
-        cells.append({"cell": [int(low[0] + i), int(low[1] + j)], "heat": round(float(counts[i, j] / peak), 4)})
+    for (i, j), count in zip(unique.tolist(), counts.tolist(), strict=True):
+        cells.append({"cell": [i, j], "heat": round(count / peak, 4)})
     return cells
