@@ -260,9 +260,9 @@ def test_the_timed_round_loads_the_map_again_when_the_check_ended_the_game(tmp_p
     plan = obj.stage_plan(built.script, built.vmf, built.name)
     assert plan[0].target is not None
     assert plan[2].target is not None
-    plaza = obj.capture_commands(plan[0].target)[0]
+    plaza = obj.capture_commands(plan[0])[0]
     bunker = obj.cache_commands("stage_bunker")[0]
-    rear = obj.capture_commands(plan[2].target)[0]
+    rear = obj.capture_commands(plan[2])[0]
     running = "Gamerules: entering state 'GR_STATE_RND_RUNNING'"
     round_win = 'L 01/02/2030 - 10:00:00: Team "#Team_Security" triggered "Round_Win"'
     acts, folder = act.server_setup(
