@@ -49,6 +49,8 @@ class MapInfo(_Model):
     name: SpecId
     sky_height: StrictInt
     light: Light
+    # The fewest spawn points each team's zone holds in every stage.
+    min_spawn_points: StrictInt = 32
 
 
 class Area(_Model):

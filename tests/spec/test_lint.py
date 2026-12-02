@@ -2,6 +2,7 @@
 
 import copy
 import json
+import math
 from pathlib import Path
 from typing import Any
 
@@ -9,7 +10,7 @@ import pytest
 
 from mapgen.cli import main
 from mapgen.spec import lint_file, lint_text, parse_spec
-from mapgen.spec.lint import MIN_SPAWN_SPREAD, lint_data, load_yaml, spawn_cells, spawn_spread
+from mapgen.spec.lint import MIN_SPAWN_SPREAD, clear_spawn_cells, lint_data, load_yaml, spawn_cells, spawn_spread
 from mapgen.spec.model import Spec
 
 FIRST = Path(__file__).resolve().parents[2] / "specs" / "examples" / "first.yaml"
@@ -173,6 +174,9 @@ def test_floor_change_needs_a_ramp_and_blocks_reachability_without_one() -> None
     data["openings"] = [o for o in data["openings"] if o["id"] != "door_north_plaza"]
     find(data["stages"], "stage_plaza")["attackers"]["area"] = "hall_north"
     find(data["stages"], "stage_plaza")["attackers"]["zone"] = {"min": [528, 256, 64], "size": [256, 256, 64]}
+    # the 256 x 256 room holds 4 x 4 points at 64 units
+    data["map"]["min_spawn_points"] = 16
+    find(data["stages"], "stage_plaza")["attackers"]["points"] = 16
     find(data["areas"], "hall_north")["size"][2] = 192
     find(data["openings"], "door_start_north")["offset"] = 64
     data["openings"].append(
@@ -256,26 +260,26 @@ def test_defender_spawn_may_not_sit_on_the_attackers_route() -> None:
     assert not all_ids(data, "defender-spawn-in-objective-area")
 
 
-@pytest.mark.parametrize(("points", "bad"), [(8, False), (7, True)])
+@pytest.mark.parametrize(("points", "bad"), [(32, False), (31, True)])
 def test_attacker_point_minimum(points: int, bad: bool) -> None:
     data = base()
     find(data["stages"], "stage_plaza")["attackers"]["points"] = points
     assert ("too-few-spawn-points" in codes(data)) is bad
 
 
-@pytest.mark.parametrize(("width", "bad"), [(176, False), (160, True)])
+@pytest.mark.parametrize(("width", "bad"), [(480, False), (464, True)])
 def test_spawn_zone_must_have_room_at_spacing(width: int, bad: bool) -> None:
     data = base()
-    # 16 defenders need 4 x 4 cells; cells start 24 in from the zone and are 48 apart
-    find(data["stages"], "stage_plaza")["defenders"]["zone"] = {"min": [816, 544, 0], "size": [width, 192, 128]}
+    # 32 defenders need 8 x 4 cells; cells start 24 in from the zone and are 64 apart
+    find(data["stages"], "stage_plaza")["defenders"]["zone"] = {"min": [800, 528, 0], "size": [width, 256, 128]}
     assert ("spawn-zone-too-small" in codes(data)) is bad
 
 
 def test_spawn_cells_keep_clear_of_cover() -> None:
     data = base()
-    # a box between the defender cells takes the hull clearance of four of them
-    find(data["stages"], "stage_plaza")["defenders"]["zone"] = {"min": [816, 544, 0], "size": [192, 192, 128]}
-    data["cover"].append({"id": "pillar", "area": "armory", "min": [912, 640, 0], "size": [16, 16, 64]})
+    # the zone holds exactly 32 cells, so a pillar on one of them leaves too few
+    find(data["stages"], "stage_plaza")["defenders"]["zone"] = {"min": [800, 528, 0], "size": [512, 256, 128]}
+    data["cover"].append({"id": "pillar", "area": "armory", "min": [1008, 608, 0], "size": [16, 16, 64]})
     assert all_ids(data, "spawn-zone-too-small") == {("stage_plaza", "armory")}
 
 
@@ -356,7 +360,7 @@ def test_spawn_points_spread_over_the_zone() -> None:
     assert defenders is not None
     area = next(a for a in spec.areas if a.id == "armory")
     cells = spawn_cells(defenders.zone, area, [c.box for c in spec.cover], defenders.points)
-    assert len(cells) == 16
+    assert len(cells) == 32
     assert spawn_spread(cells) >= MIN_SPAWN_SPREAD["defenders"]
     assert max(c[0] for c in cells) - min(c[0] for c in cells) >= 400
 
@@ -365,6 +369,7 @@ def test_points_bunched_in_a_small_zone_are_reported() -> None:
     data = base()
     stage = find(data["stages"], "stage_plaza")
     stage["defenders"]["zone"] = {"min": [816, 544, 0], "size": [192, 192, 128]}
+    stage["defenders"]["points"] = 4
     assert all_ids(data, "spawn-points-bunched") == {("stage_plaza", "armory")}
 
 
@@ -396,3 +401,26 @@ def test_gap_between_cover_and_wall_is_a_near_miss() -> None:
     assert ("block_wall", "plaza") in all_ids(data, "cover-near-miss-gap")
     data["cover"][-1]["min"][0] = plaza["min"][0]
     assert ("block_wall", "plaza") not in all_ids(data, "cover-near-miss-gap")
+
+
+def test_spawn_cells_are_at_least_64_units_apart() -> None:
+    spec = Spec.model_validate(base())
+    stage = spec.stages[0]
+    assert stage.defenders is not None
+    area = next(a for a in spec.areas if a.id == stage.defenders.area)
+    cells = clear_spawn_cells(stage.defenders.zone, area, [])
+    assert len(cells) >= 32
+    nearest = min(math.dist(a, b) for i, a in enumerate(cells) for b in cells[i + 1 :])
+    assert nearest >= 64
+
+
+def test_the_old_sixteen_point_defender_grid_is_reported() -> None:
+    data = base()
+    find(data["stages"], "stage_plaza")["defenders"]["points"] = 16
+    assert all_ids(data, "too-few-spawn-points") == {("stage_plaza",)}
+
+
+def test_the_minimum_spawn_points_can_be_set_in_the_spec() -> None:
+    data = base()
+    data["map"]["min_spawn_points"] = 33
+    assert all_ids(data, "too-few-spawn-points") == {("stage_bunker",), ("stage_plaza",), ("stage_rear",)}

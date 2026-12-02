@@ -108,7 +108,7 @@ def test_spawn_in_cover_moves_the_zone_and_keeps_points() -> None:
     assert {c.solver for c in changes} == {"spawns"}
     stage = next(s for s in fixed.stages if s.id == "stage_plaza")
     assert stage.attackers is not None
-    assert stage.attackers.points == 8
+    assert stage.attackers.points == 32
 
 
 def test_ramp_run_is_the_rise_rounded_up() -> None:
@@ -227,7 +227,7 @@ def test_a_clean_spec_never_changes(dx: int, dy: int, ramps: bool) -> None:
     assert changes == []
 
 
-@pytest.mark.parametrize("points", [0, 1, 7])
+@pytest.mark.parametrize("points", [0, 1, 31])
 def test_too_few_attacker_points_are_raised_to_the_minimum(points: int) -> None:
     data = base()
     find(data["stages"], "stage_plaza")["attackers"]["points"] = points
@@ -236,24 +236,24 @@ def test_too_few_attacker_points_are_raised_to_the_minimum(points: int) -> None:
     assert lint_spec(fixed) == []
     stage = next(s for s in fixed.stages if s.id == "stage_plaza")
     assert stage.attackers is not None
-    assert stage.attackers.points == 8
+    assert stage.attackers.points == 32
     assert next((c.solver, c.field, c.before, c.after) for c in changes if c.id == "stage_plaza") == (
         "spawns",
         "attackers.points",
         points,
-        8,
+        32,
     )
 
 
-def test_defenders_are_raised_to_sixteen_and_extra_points_are_kept() -> None:
+def test_defenders_are_raised_to_the_minimum_and_extra_points_are_kept() -> None:
     data = base()
-    find(data["stages"], "stage_plaza")["defenders"]["points"] = 15
-    find(data["stages"], "stage_plaza")["attackers"]["points"] = 9
+    find(data["stages"], "stage_plaza")["defenders"]["points"] = 31
+    find(data["stages"], "stage_plaza")["attackers"]["points"] = 33
     fixed, _ = solve(spec_of(data))
     stage = next(s for s in fixed.stages if s.id == "stage_plaza")
     assert stage.defenders is not None
     assert stage.attackers is not None
-    assert (stage.defenders.points, stage.attackers.points) == (16, 9)
+    assert (stage.defenders.points, stage.attackers.points) == (32, 33)
     assert lint_spec(fixed) == []
 
 
@@ -268,7 +268,7 @@ def test_a_zone_too_small_for_its_points_grows(size: int) -> None:
     assert lint_spec(fixed) == []
     stage = next(s for s in fixed.stages if s.id == "stage_plaza")
     assert stage.defenders is not None
-    assert stage.defenders.points == 16
+    assert stage.defenders.points == 32
 
 
 def test_spawn_solving_is_byte_identical() -> None:

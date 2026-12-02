@@ -7,6 +7,8 @@ bug that turns a capture stage into a cache then ends the run here, not after th
 
 from __future__ import annotations
 
+import math
+
 from srctools import Keyvalues, Vec
 from srctools.vmf import VMF, Entity
 
@@ -14,7 +16,7 @@ from mapgen.build.layout import floor_under
 from mapgen.build.remote import RemoteBuildError
 from mapgen.build.sky import SHIPPED_SKIES
 from mapgen.model.mapscript import MapScript, MapScriptError, ScriptEntity, parse_map_script
-from mapgen.spec.lint import CAPTURE_REACH
+from mapgen.spec.lint import CAPTURE_REACH, SPAWN_SPACING
 from mapgen.spec.model import Spec
 from mapgen.spec.ring import RING_KEY, cross_stage_warnings, ring_problems
 
@@ -214,6 +216,34 @@ def _ceiling_problems(spec: Spec, vmf: VMF) -> list[str]:
     return problems
 
 
+def _spawn_point_problems(spec: Spec, vmf_ents: list[Entity]) -> list[str]:
+    """Problems with the written spawn points: each team has enough of them, none closer than the spacing.
+
+    Bots that spawn on taken points overlap and stand still, so a short or crowded grid is a mismatch.
+    """
+    problems: list[str] = []
+    for stage in spec.stages:
+        for team, spawn in (("2", stage.attackers), ("3", stage.defenders)):
+            if spawn is None:
+                continue
+            points = [
+                tuple(Vec.from_str(e["origin"]))
+                for e in vmf_ents
+                if e["classname"] == "ins_spawnpoint" and e["mapgen_id"] == stage.id and e["TeamNum"] == team
+            ]
+            if len(points) < spec.map.min_spawn_points:
+                problems.append(
+                    f"stage {stage.id}: team {team} has {len(points)} spawn points, needs {spec.map.min_spawn_points}"
+                )
+            closest = min((math.dist(a, b) for i, a in enumerate(points) for b in points[i + 1 :]), default=None)
+            if closest is not None and closest < SPAWN_SPACING:
+                problems.append(
+                    f"stage {stage.id}: team {team} has spawn points {closest:g} units apart, "
+                    f"needs at least {SPAWN_SPACING}"
+                )
+    return problems
+
+
 def check_written_map(spec: Spec, vmf_text: str, script_text: str, map_name: str) -> list[str]:
     """The ways the written files differ from the spec; empty when they match."""
     try:
@@ -232,6 +262,7 @@ def check_written_map(spec: Spec, vmf_text: str, script_text: str, map_name: str
         problems.append(f"spawn zones: the spec has {wanted}, the VMF has {len(zones)}")
     if len(script.spawn_zones) != len(spec.stages):
         problems.append(f"spawn zones: the spec has {len(spec.stages)}, the script names {len(script.spawn_zones)}")
+    problems.extend(_spawn_point_problems(spec, vmf_ents))
     script_caches: list[ScriptEntity] = [e for e in script.entities if e.classname.lower() == "obj_weapon_cache"]
     for stage in spec.stages:
         if stage.objective is None:

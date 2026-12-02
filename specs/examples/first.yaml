@@ -34,16 +34,16 @@ cover:
 stages:
   - id: stage_plaza
     objective: {kind: capture, zone: {min: [1056, 160, 0], size: [192, 192, 128]}}
-    attackers: {area: start, zone: {min: [0, 0, 0], size: [512, 512, 128]}, points: 8}
-    defenders: {area: armory, zone: {min: [800, 528, 0], size: [512, 256, 128]}, points: 16}
+    attackers: {area: start, zone: {min: [0, 0, 0], size: [512, 512, 128]}, points: 32}
+    defenders: {area: armory, zone: {min: [800, 528, 0], size: [512, 256, 128]}, points: 32}
   - id: stage_bunker
     objective: {kind: cache, position: [1456, 256, 16]}
-    attackers: {area: plaza, zone: {min: [800, 0, 0], size: [512, 512, 128]}, points: 8}
-    defenders: {area: rear_yard, zone: {min: [1600, 0, 0], size: [512, 512, 128]}, points: 16}
+    attackers: {area: plaza, zone: {min: [800, 0, 0], size: [512, 512, 128]}, points: 32}
+    defenders: {area: rear_yard, zone: {min: [1600, 0, 0], size: [512, 512, 128]}, points: 32}
   - id: stage_rear
     objective: {kind: capture, zone: {min: [1792, 160, 0], size: [192, 192, 128]}}
-    attackers: {area: bunker, zone: {min: [1328, 0, 0], size: [256, 512, 128]}, points: 8}
-    defenders: {area: rear_room, zone: {min: [1600, 528, 0], size: [512, 256, 128]}, points: 16}
+    attackers: {area: bunker, zone: {min: [1328, 0, 0], size: [256, 512, 128]}, points: 32}
+    defenders: {area: rear_room, zone: {min: [1600, 528, 0], size: [512, 256, 128]}, points: 32}
 # Walk from the attacker spawn to the objective, in Hammer units. Each range lies inside the corpus range.
 targets:
   - {metric: routes.attacker.length, stage: 0, min: 900, max: 2500}

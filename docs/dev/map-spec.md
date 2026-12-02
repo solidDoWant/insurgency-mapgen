@@ -20,7 +20,7 @@ An area is an inner box. Walls, floors and ceilings are 16-unit slabs outside it
 
 An opening between two floor heights must have a ramp. Without a ramp, reachability does not use the opening. Windows never count for reachability.
 
-Spawn points sit on a 48-unit grid. The grid starts 24 units in from the zone's `min` and fills x first, then y. A cell counts when the player hull (32 by 32 by 72, 1 unit above the floor) stays 8 units from the area's walls, its ceiling and all cover.
+Spawn points sit on a 64-unit grid: the player hull plus a margin, so two bots never overlap. Each team has at least `map.min_spawn_points` points (default 32) in every stage. The written-map check also reports a team with fewer points or two points closer than 64 units. The grid starts 24 units in from the zone's `min` and fills x first, then y. A cell counts when the player hull (32 by 32 by 72, 1 unit above the floor) stays 8 units from the area's walls, its ceiling and all cover.
 
 `capture-zone-off-floor` means that the capture zone's brush does not span the height 36 units above the floor of its area. The objective check looks for nav areas at that height, so such a zone covers none. The solvers move the zone's bottom to the floor and make it at least 48 units tall.
 
@@ -86,7 +86,7 @@ The spec-ID map is `<map>.ids.json` beside the BSP, or the file from `--ids`. It
 3. `ramps`: set `run` to the height difference, rounded up to the grid.
 4. `capture zones`: grow a zone around its centre to 128, then shift it inside its area.
 5. `defender areas`: move a defender spawn that breaks the rule above to the nearest area (by walking distance from the objective) that follows it, and cut its zone to fit. This changes the spawn's `area` name, the one reference a solver rewrites.
-6. `spawns`: raise `points` to the minimum for the team (8 attackers, 16 defenders); a higher value stays, and `points` is never lowered. Shift a spawn zone inside its area. If it holds too few clear points, move it to the nearest grid position that holds enough; if no position does, stretch it over its whole area. The Builder need not count spawn points: the solver tops them up and sizes the zone.
+6. `spawns`: raise `points` to the minimum for the team (`map.min_spawn_points`, default 32, for both teams); a higher value stays, and `points` is never lowered. Shift a spawn zone inside its area. If it holds too few clear points, move it to the nearest grid position that holds enough; if no position does, stretch it over its whole area. The Builder need not count spawn points: the solver tops them up and sizes the zone.
 7. `map name`: set `map.name` from the brief.
 
 A solver changes numbers only, except the `defender areas` one. It never adds, deletes or renames an element. A finding it cannot fix stays in the lint output. Each log entry is `{solver, id, field, before, after}`, sorted by solver order and then ID. `change_log_document` turns the log into JSON with a schema version.

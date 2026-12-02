@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import replace
 from io import StringIO
 from pathlib import Path
 
 import pytest
 from srctools import Keyvalues, Vec
-from srctools.vmf import VMF
+from srctools.vmf import VMF, Entity
 
 from mapgen.build.layout import make_layout
 from mapgen.build.sky import SHIPPED_SKIES
@@ -328,3 +329,33 @@ def test_a_room_with_no_ceiling_brush_is_reported() -> None:
         vmf.remove_brush(solid)
     problems = _problems(replace(built, vmf=_vmf_text(vmf)))
     assert any("ceiling" in p and room in p for p in problems), problems
+
+
+def _edited_vmf(built: BuiltMap, stage: str, team: str, edit: Callable[[list[Entity]], None]) -> BuiltMap:
+    """The built map with `edit` applied to the written spawn points of one team in one stage."""
+    vmf = VMF.parse(Keyvalues.parse(built.vmf))
+    points = [
+        e
+        for e in vmf.entities
+        if e["classname"] == "ins_spawnpoint" and e["mapgen_id"] == stage and e["TeamNum"] == team
+    ]
+    edit(points)
+    out = StringIO()
+    vmf.export(out)
+    return replace(built, vmf=out.getvalue())
+
+
+def test_a_written_team_with_fewer_spawn_points_than_the_minimum_is_a_mismatch() -> None:
+    stage = _spec().stages[0].id
+    built = _edited_vmf(build_map(_spec()), stage, "3", lambda points: points[0].remove())
+    assert any(stage in p and "31 spawn points, needs 32" in p for p in _problems(built))
+
+
+def test_written_spawn_points_closer_than_64_units_are_a_mismatch() -> None:
+    stage = _spec().stages[0].id
+
+    def stack(points: list[Entity]) -> None:
+        points[1]["origin"] = points[0]["origin"]
+
+    built = _edited_vmf(build_map(_spec()), stage, "3", stack)
+    assert any(stage in p and "0 units apart" in p for p in _problems(built))

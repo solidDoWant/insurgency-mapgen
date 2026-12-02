@@ -28,9 +28,9 @@ MIN_CAPTURE_SIZE = 128
 MAX_CAPTURE_HALF = 384
 # Height above the floor of the point the objective check tests against a capture zone's brush.
 CAPTURE_REACH = 36
-MIN_ATTACKERS = 8
-MIN_DEFENDERS = 16
-SPAWN_SPACING = 48
+# Spawn points sit 64 units apart: the player hull (32 wide) plus a margin. Closer points let bots
+# that spawn on taken points overlap and stay stuck.
+SPAWN_SPACING = 64
 SPAWN_ANCHOR = 24
 SPAWN_CLEARANCE = 8
 # Limits from the official maps' spawn points: the lowest longest side of the box around a team's
@@ -564,7 +564,7 @@ def _check_spawn(
 ) -> None:
     spawn = stage.attackers if attackers else stage.defenders
     label = "attackers" if attackers else "defenders"
-    minimum = MIN_ATTACKERS if attackers else MIN_DEFENDERS
+    minimum = spec.map.min_spawn_points
     if spawn is None:
         _find(findings, "missing-spawn", (stage.id,), f"stage {stage.id} has no {label} spawn")
         return
