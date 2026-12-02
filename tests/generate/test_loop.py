@@ -26,6 +26,7 @@ from mapgen.generate.loop import (
     generate,
 )
 from mapgen.generate.plan import AnswerError, fenced_yaml, parse_plan
+from tests.spec.test_ring import CROWDED
 
 FIRST = Path(__file__).resolve().parents[2] / "specs" / "examples" / "first.yaml"
 BRIEF = "brief: {version: 1}\nname: first\nseed: 7\nstages: 3\nobjectives: [capture, cache, capture]\nsize: medium\n"
@@ -488,3 +489,10 @@ def test_a_written_map_that_differs_from_the_spec_ends_the_run_as_a_pipeline_fau
     fault = json.loads((result.folder / "run.json").read_text())["pipeline_fault"]
     assert fault["kind"] == "written_map_mismatch"
     assert "cache" in fault["message"]
+
+
+def test_a_spec_with_no_hidden_floor_for_ring_points_costs_a_revision_not_a_pipeline_fault(tmp_path: Path) -> None:
+    result, _ = run(tmp_path, [DIRECTOR, fenced(CROWDED), BUILDER], [PASS])
+    assert json.loads((result.folder / "run.json").read_text())["pipeline_fault"] is None
+    assert result.revisions >= 1
+    assert "ring-points-short" in (result.folder / "r01.findings.json").read_text()
