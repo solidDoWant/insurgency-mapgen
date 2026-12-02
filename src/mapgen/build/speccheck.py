@@ -19,6 +19,7 @@ from mapgen.spec.model import Spec
 
 MISMATCH_KIND = "written_map_mismatch"
 SKY_TEXTURE = "tools/toolsskybox"
+CEILING_SAMPLES = 5
 
 
 class SpecMismatch(RemoteBuildError):
@@ -114,6 +115,43 @@ def _sky_problems(spec: Spec, vmf: VMF) -> list[str]:
     return problems
 
 
+def _ceiling_problems(spec: Spec, vmf: VMF) -> list[str]:
+    """Problems with room ceilings: each room needs a solid, non-sky brush straight above its whole floor.
+
+    The artillery plugin traces straight up and only accepts a spot whose trace ends on the
+    sky texture, so a room whose ceiling is missing or textured as sky takes the strike.
+    """
+    boxes = [
+        (solid.get_bbox(), any(side.mat.casefold() == SKY_TEXTURE for side in solid.sides)) for solid in vmf.brushes
+    ]
+    problems: list[str] = []
+    for area in spec.areas:
+        if area.kind != "room":
+            continue
+        top = area.min[2] + area.size[2]
+        for i in range(1, CEILING_SAMPLES + 1):
+            for j in range(1, CEILING_SAMPLES + 1):
+                x = area.min[0] + area.size[0] * i / (CEILING_SAMPLES + 1)
+                y = area.min[1] + area.size[1] * j / (CEILING_SAMPLES + 1)
+                above = [
+                    (lo.z, sky)
+                    for (lo, hi), sky in boxes
+                    if lo.x <= x <= hi.x and lo.y <= y <= hi.y and lo.z >= top - 0.5
+                ]
+                if not above:
+                    problems.append(f"ceiling: room {area.id} has no brush above the point ({x:g}, {y:g})")
+                    break
+                z, sky = min(above)
+                if z > top + 0.5 or sky:
+                    why = "is sky texture" if sky else f"starts at z {z:g}, above the room top {top}"
+                    problems.append(f"ceiling: room {area.id} has a ceiling that {why} over ({x:g}, {y:g})")
+                    break
+            else:
+                continue
+            break
+    return problems
+
+
 def check_written_map(spec: Spec, vmf_text: str, script_text: str, map_name: str) -> list[str]:
     """The ways the written files differ from the spec; empty when they match."""
     try:
@@ -121,7 +159,7 @@ def check_written_map(spec: Spec, vmf_text: str, script_text: str, map_name: str
         vmf = VMF.parse(Keyvalues.parse(vmf_text, filename=f"{map_name}.vmf"))
     except (MapScriptError, ValueError) as error:
         return [f"the written files cannot be read back: {error}"]
-    problems: list[str] = _sky_problems(spec, vmf)
+    problems: list[str] = _sky_problems(spec, vmf) + _ceiling_problems(spec, vmf)
     ids = [stage.id for stage in spec.stages]
     if list(script.control_points) != ids:
         problems.append(f"stage order: the spec has {ids}, the script lists {list(script.control_points)}")
