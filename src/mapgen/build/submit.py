@@ -1,0 +1,56 @@
+"""One path from a built map to a build request and its local build folder.
+
+``mapgen remote-build`` and ``mapgen generate`` both call ``prepare_build``, so the
+request the service gets and the files kept beside the downloaded BSP (the VMF, the
+map script and the id map that validation reads) are the same for both.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from pathlib import Path
+
+from mapgen.build.remote import pack_request
+from mapgen.build.vmf import BuiltMap
+
+
+def request_options(
+    *,
+    rounds: int,
+    round_minutes: int,
+    timescale: int,
+    tickrate: int | None = None,
+    bots_per_team: int | None = None,
+    objective_check: bool = False,
+    director: Mapping[str, int] | None = None,
+) -> dict[str, int]:
+    """The ``options.json`` members; optional ones are left out when unset."""
+    options: dict[str, int] = {"rounds": rounds, "round_minutes": round_minutes, "timescale": timescale}
+    if tickrate is not None:
+        options["tickrate"] = tickrate
+    if bots_per_team is not None:
+        options["bots_per_team"] = bots_per_team
+    if objective_check:
+        options["objective_check"] = True
+    if director is not None:
+        options["director"] = True
+        options.update(director)
+    return options
+
+
+def write_local_files(built: BuiltMap, folder: Path) -> None:
+    """Write ``<map>.vmf``, ``<map>.txt`` and ``<map>.ids.json`` into ``folder``."""
+    folder.mkdir(parents=True, exist_ok=True)
+    for suffix, content in ((".vmf", built.vmf), (".txt", built.script), (".ids.json", built.ids)):
+        (folder / f"{built.name}{suffix}").write_text(content, encoding="utf-8", newline="\n")
+
+
+def prepare_build(built: BuiltMap, folder: Path, options: Mapping[str, int], vmf: bytes | None = None) -> bytes:
+    """Write the local files into ``folder`` and return the build request tar.
+
+    ``vmf`` replaces the generated VMF in the request only (``remote-build --vmf``).
+    """
+    write_local_files(built, folder)
+    return pack_request(
+        built.name, vmf if vmf is not None else built.vmf.encode("utf-8"), built.script.encode("utf-8"), dict(options)
+    )

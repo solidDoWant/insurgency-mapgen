@@ -26,7 +26,8 @@ from mapgen.build import validate as validation
 from mapgen.build.compile_log import spec_ids_of_faults
 from mapgen.build.gate import GateError
 from mapgen.build.models import BuildSummary
-from mapgen.build.remote import Gateway, RemoteBuildError, pack_request, remote_build
+from mapgen.build.remote import Gateway, RemoteBuildError, remote_build
+from mapgen.build.submit import prepare_build
 from mapgen.build.vmf import BuiltMap, build_map
 from mapgen.critics.blocking import BuildEvidence, blocking_findings, brief_conformance
 from mapgen.critics.finding import CriticFinding, findings_json, rank
@@ -161,7 +162,7 @@ class RemoteRunner:
         self.progress = progress
 
     def build(self, built: BuiltMap, folder: Path) -> BuildOutcome:
-        request = pack_request(built.name, built.vmf.encode("utf-8"), built.script.encode("utf-8"), self.options)
+        request = prepare_build(built, folder, self.options)
         remote_build(self.gateway, request, folder, wait_seconds=self.wait_seconds, progress=self.progress)
         try:
             summary = json.loads((folder / "summary.json").read_text(encoding="utf-8"))
