@@ -73,7 +73,7 @@ The command writes all records to `<out>/<map>/`. The map name contains only `a`
 - `error`: why the run ended with `error`, or `null`.
 - `pipeline_fault`: when a pipeline fault ended the run, an object with the `revision`, the finding `kind` and its `message`. Otherwise `null`.
 - `wall_seconds`: the time that the run took.
-- `tokens`: `input_tokens` and `output_tokens` over all calls. Each is `null` when Claude Code reports no count.
+- `tokens`: over all calls, `input_tokens`, `output_tokens`, `cache_creation_input_tokens` and `cache_read_input_tokens`, and `total_cost_usd`, the cost in US dollars. `input_tokens` leaves out cached input, so the two cache counts show the real input. Each is `null` when Claude Code reports no value. Each call in `transcript.json` has the same five values. The command prints the total cost when it ends.
 
 No prompt and no record contains game content.
 
@@ -125,6 +125,6 @@ mapgen gate [--out gate] [--from-seed N] [--target 20] [--max-maps 100] [--paral
 | `maps` | One entry per map, in seed order: `seed`, `map`, `outcome`, `revisions`, `wall_seconds` and `tokens`. With the simulator on, an entry also has `sim`: the verdicts of each revision, as in `run.json`. |
 | `streak` | The passing maps at the end of `maps`. A result counts only when every lower seed has a result. |
 | `target`, `passed` | The streak that passes the gate, and whether the streak reached it. |
-| `totals` | `maps`, `revisions`, `wall_seconds`, `input_tokens` and `output_tokens` over all `maps`. A token total is `null` when no map has a count. |
+| `totals` | `maps`, `revisions`, `wall_seconds` and the five usage values of `tokens` (token counts and `total_cost_usd`) over all `maps`. A usage total is `null` when no map has a value. `mapgen gate` prints the total cost when it ends. |
 
 When any value in `environment` differs from the current one, the gate drops the old results and starts a new streak. The builder image tag is the exception: the gate learns it from the first build, then compares each later build with it.

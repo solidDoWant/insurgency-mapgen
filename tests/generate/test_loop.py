@@ -13,7 +13,7 @@ import pytest
 from mapgen.build.models import BuildSummary
 from mapgen.build.remote import pack_request
 from mapgen.build.submit import prepare_build
-from mapgen.cli import main
+from mapgen.cli import _cost_line, main
 from mapgen.generate.brief import Brief, dump_brief, parse_brief
 from mapgen.generate.llm import LLMError, LLMResponse, RecordedLLM
 from mapgen.generate.loop import (
@@ -99,7 +99,8 @@ class ScriptedLLM:
         answer = self.answers.pop(0)
         if isinstance(answer, Exception):
             raise answer
-        return LLMResponse(answer, "claude-sonnet-5-5", self.tokens, self.tokens)
+        cost = None if self.tokens is None else self.tokens / 100
+        return LLMResponse(answer, "claude-sonnet-5-5", self.tokens, self.tokens, self.tokens, self.tokens, cost)
 
 
 def clock() -> float:
@@ -274,12 +275,26 @@ def test_wall_time_and_tokens_are_reported(tmp_path: Path) -> None:
         brief(), ScriptedLLM([DIRECTOR, BUILDER], tokens=7), RecordedBuilds([PASS]), tmp_path, clock=lambda: next(times)
     )
     assert result.run["wall_seconds"] == 42.5
-    assert result.run["tokens"] == {"input_tokens": 14, "output_tokens": 14}
+    assert result.run["tokens"] == {
+        "input_tokens": 14,
+        "output_tokens": 14,
+        "cache_creation_input_tokens": 14,
+        "cache_read_input_tokens": 14,
+        "total_cost_usd": 0.14,
+    }
 
 
 def test_tokens_are_null_when_claude_reports_none(tmp_path: Path) -> None:
     result = generate(brief(), ScriptedLLM([DIRECTOR, BUILDER], tokens=None), RecordedBuilds([PASS]), tmp_path)
-    assert result.run["tokens"] == {"input_tokens": None, "output_tokens": None}
+    assert result.run["tokens"] == dict.fromkeys(
+        (
+            "input_tokens",
+            "output_tokens",
+            "cache_creation_input_tokens",
+            "cache_read_input_tokens",
+            "total_cost_usd",
+        )
+    )
 
 
 def test_replaying_a_transcript_gives_byte_identical_records(tmp_path: Path) -> None:
@@ -496,3 +511,8 @@ def test_a_spec_with_no_hidden_floor_for_ring_points_costs_a_revision_not_a_pipe
     assert json.loads((result.folder / "run.json").read_text())["pipeline_fault"] is None
     assert result.revisions >= 1
     assert "ring-points-short" in (result.folder / "r01.findings.json").read_text()
+
+
+def test_the_total_cost_line_shows_dollars_or_that_none_was_reported() -> None:
+    assert _cost_line(1.5) == "total cost: $1.5000"
+    assert _cost_line(None) == "total cost: not reported"

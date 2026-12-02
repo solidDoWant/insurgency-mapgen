@@ -33,7 +33,16 @@ from mapgen.build.vmf import BuiltMap, build_map
 from mapgen.critics.blocking import BuildEvidence, blocking_findings, brief_conformance
 from mapgen.critics.finding import CriticFinding, findings_json, rank
 from mapgen.generate.brief import Brief, dump_brief
-from mapgen.generate.llm import LLM, MODEL, LLMError, LLMResponse, RecordedCall, recorded_call_from_json
+from mapgen.generate.llm import (
+    LLM,
+    MODEL,
+    USAGE_KEYS,
+    LLMError,
+    LLMResponse,
+    RecordedCall,
+    recorded_call_from_json,
+    sum_usage,
+)
 from mapgen.generate.plan import AnswerError, fenced_yaml, load_yaml, parse_plan
 from mapgen.generate.prompt import builder_prompt, director_prompt, prompt_versions
 from mapgen.generate.solvers import lint_solved, solve
@@ -331,11 +340,12 @@ class _Run:
         self.write(f"{number:02d}-{role}.response.md", response.text)
         return response
 
-    def tokens(self) -> dict[str, int | None]:
-        totals: dict[str, int | None] = {}
-        for key in ("input_tokens", "output_tokens"):
+    def tokens(self) -> dict[str, int | float | None]:
+        """Totals over all calls; a total is None when no call reports it. The cost is in USD."""
+        totals: dict[str, int | float | None] = {}
+        for key in USAGE_KEYS:
             counts = [getattr(c.response, key) for c in self.calls if getattr(c.response, key) is not None]
-            totals[key] = sum(counts) if counts else None
+            totals[key] = sum_usage(key, counts) if counts else None
         return totals
 
 

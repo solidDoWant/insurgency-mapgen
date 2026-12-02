@@ -227,7 +227,12 @@ def _generate(arguments: argparse.Namespace) -> int:
     if result.error is not None:
         print(f"mapgen: {result.error}", file=sys.stderr)
     print(f"{result.outcome} after {result.revisions} revisions", file=sys.stderr)
+    print(_cost_line(result.run["tokens"]["total_cost_usd"]), file=sys.stderr)
     return 0 if result.outcome == "passed" else 1
+
+
+def _cost_line(cost: float | None) -> str:
+    return "total cost: not reported" if cost is None else f"total cost: ${cost:.4f}"
 
 
 def _gate_round_options(arguments: argparse.Namespace) -> dict[str, int]:
@@ -281,6 +286,7 @@ def _gate(arguments: argparse.Namespace) -> int:
     print(arguments.out / STREAK_FILE)
     document = result.document
     print(f"streak {document['streak']} of {document['target']}", file=sys.stderr)
+    print(_cost_line(document["totals"]["total_cost_usd"]), file=sys.stderr)
     if result.stopped is not None:
         print(f"mapgen: stopped on an error, {result.stopped}", file=sys.stderr)
         return 1
