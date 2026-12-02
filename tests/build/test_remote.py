@@ -327,13 +327,13 @@ def test_no_warning_when_a_tag_is_unknown() -> None:
             },
         ),
         (
-            ["--director", "--director-security-bots", "10"],
+            ["--director", "--director-security-bots", "8"],
             {
                 "director": True,
                 "director_wave_seconds": 30,
                 "director_cache_range": 300,
                 "director_cache_seconds": 10,
-                "director_security_bots": 10,
+                "director_security_bots": 8,
             },
         ),
         ([], {}),
@@ -387,3 +387,15 @@ def test_remote_build_refuses_director_cache_options_outside_their_limits(flags:
 def test_remote_build_accepts_director_cache_options_at_their_limits(flags: list[str]) -> None:
     parsed = cli.build_parser().parse_args(["remote-build", "s.yaml", "--out", "o", *flags])
     assert getattr(parsed, flags[0][2:].replace("-", "_")) == int(flags[1])
+
+
+def test_remote_build_refuses_director_security_bots_above_eight_and_accepts_eight() -> None:
+    parser = cli.build_parser()
+    assert (
+        parser.parse_args(
+            ["remote-build", "s.yaml", "--out", "o", "--director-security-bots", "8"]
+        ).director_security_bots
+        == 8
+    )
+    with pytest.raises(SystemExit):
+        parser.parse_args(["remote-build", "s.yaml", "--out", "o", "--director-security-bots", "9"])

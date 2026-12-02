@@ -784,7 +784,7 @@ def test_the_director_security_bots_option_reaches_the_round_activity_and_the_re
     async def go() -> None:
         async with gateway(tmp_path) as (http, client):
             for kind in ("baseline", "build"):
-                fields = {"director": True, "director_security_bots": 10}
+                fields = {"director": True, "director_security_bots": 8}
                 if kind == "baseline":
                     resp = await http.post("/baselines", data=baseline_body(map="ministry", **fields), headers=AUTH)
                 else:
@@ -793,13 +793,13 @@ def test_the_director_security_bots_option_reaches_the_round_activity_and_the_re
                 build_id = (await resp.json())["build_id"]
                 await finished(http, client, build_id)
                 stored = json.loads((tmp_path / build_id / "request.json").read_text())
-                assert stored["director_security_bots"] == 10
-                assert SECURITY_BOTS[build_id] == 10
+                assert stored["director_security_bots"] == 8
+                assert SECURITY_BOTS[build_id] == 8
 
     asyncio.run(go())
 
 
-@pytest.mark.parametrize("value", [1, 16])
+@pytest.mark.parametrize("value", [1, 8])
 def test_the_director_security_bots_option_accepts_its_limits(value: int) -> None:
     assert read_upload(make_tar(good_files(director_security_bots=value)))[0].director_security_bots == value
     assert (
@@ -808,7 +808,7 @@ def test_the_director_security_bots_option_accepts_its_limits(value: int) -> Non
     )
 
 
-@pytest.mark.parametrize("value", [0, 17, "6", 6.0, True])
+@pytest.mark.parametrize("value", [0, 9, 16, "6", 6.0, True])
 def test_the_director_security_bots_option_refuses_values_outside_its_limits(value: object) -> None:
     with pytest.raises(UploadError):
         read_upload(make_tar(good_files(director_security_bots=value)))
