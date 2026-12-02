@@ -2,7 +2,7 @@
 
 **Result:** `mapgen generate` turns a short brief into a playable checkpoint greybox with no human in the loop. An LLM writes and revises the map spec; code checks every revision with the Phase 1 analyzers and the Phase 2 build service; the loop stops when the map passes every automated gate or runs out of revisions. **Phase gate: 20 generated maps in a row pass every automated gate with no human fixes.**
 
-The operator wrote this design. The owner chose where the loop runs, how the bot farm is built and how revisions are limited; the acceptance checklist (`docs/acceptance/phase-3.md`) is owner-approved and frozen like Phase 2's. Maps stay greyboxes with dev textures; art is Phase 4.
+The operator wrote this design. The owner chose where the loop runs, how the bot farm is built and how revisions are limited; the acceptance checklist (`docs/acceptance/phase-3.md`) is owner-approved and frozen like Phase 2's. Maps stay greyboxes with dev textures; art is Phase 5 (Tier 2; Phase 4 became the playtest model).
 
 ## The loop
 
@@ -75,8 +75,8 @@ Plan critics don't block (Tier 1 is about playable, not good; Tier 2 judges qual
 
 ## Won't do in Phase 3
 
-- Art, textures, props, lighting beyond decision 6, displacements (Phase 4).
-- Human playtests and ratings (Phase 4).
+- Art, textures, props, lighting beyond decision 6, displacements (Phase 5).
+- Human playtests and ratings (Phase 5).
 - The loop as a cluster service (later; the interface above keeps it possible).
 - Search over many candidates per brief (Phase 5).
 - Maps with more than 5 stages, or larger than the medium size class.
