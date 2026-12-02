@@ -1459,3 +1459,46 @@ def test_stopping_a_server_whose_console_nobody_reads_does_not_hang(monkeypatch:
         return process.returncode
 
     assert asyncio.run(go()) is not None
+
+
+# --- compile-only builds and reuse of their files ---------------------------
+
+SOURCE_BUILD = "build-01M8QH25AYPCQ46S894VSE64K8"
+
+
+def reuse_setup(tmp_path: Path) -> tuple[BuildActivities, Path, FakeRcon]:
+    acts, folder, fake, _ = nav_setup(tmp_path, loads_after=1)
+    source = tmp_path / "artifacts" / SOURCE_BUILD
+    source.mkdir(parents=True)
+    (source / f"{MAP}.bsp").write_bytes(b"VBSP-of-the-compile-only-build")
+    (source / f"{MAP}.nav").write_bytes(b"\xce\xfa\xed\xfe-nav-of-the-compile-only-build")
+    (folder / f"{MAP}.txt").write_text("script")
+    return acts, folder, fake
+
+
+def test_a_build_with_from_build_copies_the_bsp_and_nav_and_generates_no_nav(tmp_path: Path) -> None:
+    acts, folder, fake = reuse_setup(tmp_path)
+    result = run(acts.playtest, replace(request(rounds=0), from_build=SOURCE_BUILD))
+    assert (folder / f"{MAP}.bsp").read_bytes() == b"VBSP-of-the-compile-only-build"
+    assert (folder / f"{MAP}.nav").read_bytes() == b"\xce\xfa\xed\xfe-nav-of-the-compile-only-build"
+    assert "nav_generate" not in fake.sent
+    assert result.files == [f"{MAP}.nav"]
+
+
+def test_a_build_with_no_rounds_makes_the_nav_and_plays_nothing(tmp_path: Path) -> None:
+    acts, folder, fake, _ = nav_setup(tmp_path, loads_after=1)
+    (folder / f"{MAP}.bsp").write_bytes(b"VBSP")
+    (folder / f"{MAP}.txt").write_text("script")
+    result = run(acts.playtest, request(rounds=0))
+    assert "nav_generate" in fake.sent
+    assert (folder / f"{MAP}.nav").is_file()
+    assert result.rounds == []
+    assert result.status == "ok"
+
+
+def test_from_build_naming_a_folder_without_the_nav_is_infrastructure(tmp_path: Path) -> None:
+    acts, _folder, _ = reuse_setup(tmp_path)
+    (tmp_path / "artifacts" / SOURCE_BUILD / f"{MAP}.nav").unlink()
+    with pytest.raises(ApplicationError) as caught:
+        run(acts.playtest, replace(request(rounds=0), from_build=SOURCE_BUILD))
+    assert caught.value.type == "infrastructure"

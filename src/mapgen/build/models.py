@@ -62,7 +62,7 @@ class BuildInput:
 
     build_id: str  # "build-<ULID>", also the workflow id
     map_name: str  # full map name, e.g. "mg_first_coop"
-    rounds: int = 3  # 1-3
+    rounds: int = 3  # 0-3; 0 compiles and generates the nav only
     round_minutes: int = 15  # 5-30
     bots_per_team: int = 6
     timescale: int = 4  # 1-16; the Linux server's host_timescale once the bots have joined
@@ -78,6 +78,10 @@ class BuildInput:
     # Security puppet players the puppet brain drives; 0 plays Security with bots.
     puppets: int = 0
     mode: RoundMode = "checkpoint"
+    # The caller's hash of what the build compiles; the gateway compares it with the one of ``from_build``.
+    spec_sha256: str | None = None
+    # A compile-only build whose BSP and nav this build plays instead of compiling and generating them again.
+    from_build: str | None = None
     schema_version: int = SCHEMA_VERSION
 
 
@@ -116,6 +120,7 @@ class PlaytestInput:
     director_cache_seconds: int = DIRECTOR_CACHE_SECONDS
     director_security_bots: int = DIRECTOR_SECURITY_BOTS
     puppets: int = 0
+    from_build: str | None = None
     schema_version: int = SCHEMA_VERSION
 
 

@@ -75,6 +75,10 @@ WAVE_SECONDS: dict[str, int] = {}
 CACHE_CHARGE: dict[str, tuple[int, int]] = {}
 SECURITY_BOTS: dict[str, int] = {}
 PUPPETS: dict[str, int] = {}
+# The builds that the compile activity ran for, and the `from_build` that the round activity received.
+COMPILED: list[str] = []
+FROM_BUILD: dict[str, str | None] = {}
+ROUNDS_ASKED: dict[str, int] = {}
 
 
 def good_files(**options: Any) -> dict[str, bytes]:
@@ -88,6 +92,7 @@ def good_files(**options: Any) -> dict[str, bytes]:
 def activities(root: Path, compile_status: str) -> list[Callable[..., Any]]:
     @activity.defn(name="compile")
     async def compile_(arg: CompileInput) -> CompileResult:
+        COMPILED.append(arg.build_id)
         folder = root / arg.build_id
         (folder / "compile.log").write_text("vbsp ...\n")
         (folder / f"{arg.map_name}.lin").write_text("0 0 0\n")
@@ -103,7 +108,16 @@ def activities(root: Path, compile_status: str) -> list[Callable[..., Any]]:
         CACHE_CHARGE[arg.build_id] = (arg.director_cache_range, arg.director_cache_seconds)
         SECURITY_BOTS[arg.build_id] = arg.director_security_bots
         PUPPETS[arg.build_id] = arg.puppets
-        (root / arg.build_id / "server.log").write_text("L round started\n")
+        FROM_BUILD[arg.build_id] = arg.from_build
+        ROUNDS_ASKED[arg.build_id] = arg.rounds
+        folder = root / arg.build_id
+        if arg.rounds == 0 or arg.from_build is not None:
+            (folder / f"{arg.map_name}.nav").write_bytes(b"nav-made-by-this-test")
+        if arg.from_build is not None:
+            (folder / f"{arg.map_name}.bsp").write_bytes((root / arg.from_build / f"{arg.map_name}.bsp").read_bytes())
+        if arg.rounds == 0:
+            return PlaytestResult(status="ok", nav_area_count=40, files=[f"{arg.map_name}.nav"])
+        (folder / "server.log").write_text("L round started\n")
         rounds = [RoundResult(minutes=15.0, end_reason="time", kills=30, stuck_events=1, bots=12)]
         return PlaytestResult(status="ok", nav_area_count=40, rounds=rounds, files=["server.log"])
 
@@ -858,3 +872,76 @@ def test_the_puppets_option_refuses_values_outside_its_limits(value: object) -> 
 def test_the_puppets_option_defaults_to_none() -> None:
     assert read_upload(make_tar(good_files()))[0].puppets == 0
     assert read_baseline_request(baseline_body(map="ministry")).puppets == 0
+
+
+HASH = "a" * 64
+
+
+def test_a_build_with_no_rounds_compiles_and_makes_the_nav_but_plays_nothing(tmp_path: Path) -> None:
+    async def go() -> None:
+        async with gateway(tmp_path) as (http, client):
+            build_id = await submit(http, make_tar(good_files(rounds=0)))
+            body = await finished(http, client, build_id)
+            assert body["state"] == "succeeded"
+            assert body["summary"]["rounds"] == []
+            assert f"{MAP}.bsp" in body["files"]
+            assert f"{MAP}.nav" in body["files"]
+            assert ROUNDS_ASKED[build_id] == 0
+
+    asyncio.run(go())
+
+
+def test_a_full_build_with_from_build_does_not_compile_again(tmp_path: Path) -> None:
+    async def go() -> None:
+        async with gateway(tmp_path) as (http, client):
+            compile_only = await submit(http, make_tar(good_files(rounds=0, spec_sha256=HASH)))
+            await finished(http, client, compile_only)
+            COMPILED.clear()
+            full = await submit(
+                http, make_tar(good_files(rounds=1, spec_sha256=HASH, from_build=compile_only, objective_check=True))
+            )
+            body = await finished(http, client, full)
+            assert body["state"] == "succeeded"
+            assert COMPILED == []
+            assert FROM_BUILD[full] == compile_only
+            assert len(body["summary"]["rounds"]) == 1
+            assert (tmp_path / full / f"{MAP}.bsp").read_bytes() == b"VBSP-made-by-this-test"
+
+    asyncio.run(go())
+
+
+def test_from_build_with_another_spec_hash_is_refused_naming_both_hashes(tmp_path: Path) -> None:
+    async def go() -> None:
+        async with gateway(tmp_path) as (http, client):
+            compile_only = await submit(http, make_tar(good_files(rounds=0, spec_sha256=HASH)))
+            await finished(http, client, compile_only)
+            other = "b" * 64
+            resp = await http.post(
+                "/builds",
+                data=make_tar(good_files(rounds=1, spec_sha256=other, from_build=compile_only)),
+                headers=AUTH,
+            )
+            assert resp.status == 400
+            text = await resp.text()
+            assert HASH in text
+            assert other in text
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"rounds": 1, "from_build": "build-01M8QH25AYPCQ46S894VSE64K7"},
+        {"rounds": 1, "spec_sha256": HASH, "from_build": "build-01M8QH25AYPCQ46S894VSE64K7"},
+        {"rounds": 0, "objective_check": True},
+        {"rounds": 4},
+    ],
+)
+def test_unusable_compile_only_and_reuse_requests_are_refused(tmp_path: Path, options: dict[str, Any]) -> None:
+    async def go() -> None:
+        async with gateway(tmp_path, worker=False) as (http, _client):
+            resp = await http.post("/builds", data=make_tar(good_files(**options)), headers=AUTH)
+            assert resp.status == 400
+
+    asyncio.run(go())

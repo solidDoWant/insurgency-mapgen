@@ -7,6 +7,7 @@ map script and the id map that validation reads) are the same for both.
 
 from __future__ import annotations
 
+import hashlib
 import sys
 from collections.abc import Mapping
 from pathlib import Path
@@ -57,7 +58,17 @@ def write_local_files(built: BuiltMap, folder: Path) -> None:
         target.write_bytes(data)
 
 
-def prepare_build(built: BuiltMap, folder: Path, options: Mapping[str, int], vmf: bytes | None = None) -> bytes:
+def spec_sha256(built: BuiltMap) -> str:
+    """The hash of what a build compiles (the VMF and the map script), so the service can tell that two builds
+    are of the same revision."""
+    digest = hashlib.sha256()
+    for text in (built.vmf, built.script):
+        digest.update(len(text.encode("utf-8")).to_bytes(8, "big"))
+        digest.update(text.encode("utf-8"))
+    return digest.hexdigest()
+
+
+def prepare_build(built: BuiltMap, folder: Path, options: Mapping[str, int | str], vmf: bytes | None = None) -> bytes:
     """Write the local files into ``folder`` and return the build request tar.
 
     ``vmf`` replaces the generated VMF in the request only (``remote-build --vmf``).

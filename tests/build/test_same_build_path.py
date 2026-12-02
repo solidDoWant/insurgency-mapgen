@@ -87,3 +87,49 @@ def test_generate_and_remote_build_send_the_same_request_and_keep_the_same_files
     assert local == _files(tmp_path / "cli")
     for suffix in (".vmf", ".txt", ".ids.json"):
         assert f"{built.name}{suffix}" in local
+
+
+class _RecordingGateway(_FakeGateway):
+    """Serves a compile-only build with a map and nav, and a full build with only a summary."""
+
+    def json(self, path: str, data: bytes | None = None) -> dict[str, Any]:
+        if data is not None:
+            self.requests.append(data)
+            return {"build_id": f"build-{len(self.requests):026d}"}
+        if path.endswith(f"{1:026d}"):
+            return {"state": "succeeded", "files": ["mg_first_coop.bsp", "mg_first_coop.nav"]}
+        return {"state": "succeeded", "files": ["summary.json"]}
+
+    def download(self, path: str, target: Path) -> None:
+        target.write_text(json.dumps({"failure": None}) if target.name == "summary.json" else "made by the test")
+
+
+def _built() -> Any:
+    spec, _ = parse_spec(load_yaml(SPEC.read_text(encoding="utf-8")))
+    assert spec is not None
+    return build_map(spec)
+
+
+def test_compile_asks_for_no_rounds_and_the_full_build_of_that_revision_reuses_it(tmp_path: Path) -> None:
+    built = _built()
+    gateway = _RecordingGateway()
+    runner = RemoteRunner(gateway, request_options(rounds=3, round_minutes=7, timescale=5, objective_check=True), 60.0)
+
+    bsp = runner.compile(built, tmp_path / "compile")
+    runner.build(built, tmp_path / "build")
+
+    assert bsp == tmp_path / "compile" / f"{built.name}.bsp"
+    compile_options = json.loads(_members(gateway.requests[0])["options.json"])
+    full_options = json.loads(_members(gateway.requests[1])["options.json"])
+    assert compile_options["rounds"] == 0
+    assert "objective_check" not in compile_options
+    assert full_options["rounds"] == 3
+    assert full_options["from_build"] == f"build-{1:026d}"
+    assert full_options["spec_sha256"] == compile_options["spec_sha256"]
+
+
+def test_a_full_build_of_a_revision_that_was_not_compiled_first_has_no_from_build(tmp_path: Path) -> None:
+    built = _built()
+    gateway = _FakeGateway()
+    RemoteRunner(gateway, request_options(rounds=3, round_minutes=7, timescale=5), 60.0).build(built, tmp_path / "b")
+    assert "from_build" not in json.loads(_members(gateway.requests[0])["options.json"])
