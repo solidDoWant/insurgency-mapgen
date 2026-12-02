@@ -27,6 +27,8 @@ Every request needs the header `Authorization: Bearer <token>`. The only excepti
 - `objective_check`: `true` or `false`. The default is `false`. It turns on the scripted objective check (see [the build worker](build-worker.md)).
 - `director`: `true` or `false`. The default is `false`. If it is `true`, the worker copies the `mapgen_director` plugin from SourceMod's `plugins/disabled` folder into `plugins`, so the round server loads it. If it is `false`, the worker removes the plugin from `plugins`. `request.json` records it only when it is `true`.
 - `director_wave_seconds`: a whole number from 5 to 300. The default is 30. The worker writes it to `cfg/sourcemod/mapgen_director.cfg` as the ConVar `mapgen_director_wave_seconds`: the game seconds between two waves that respawn dead Security bots. `request.json` records it when `director` is `true`.
+- `director_cache_range`: a whole number from 50 to 2000. The default is 300. The worker writes it to the same file as the ConVar `mapgen_director_cache_range`: how many units a Security bot can be from the active cache when it plants a charge. `request.json` records it when `director` is `true`.
+- `director_cache_seconds`: a whole number from 1 to 120. The default is 10. The worker writes it to the same file as the ConVar `mapgen_director_cache_seconds`: how many game seconds a Security bot must stay near the active cache, with sight of it, before its charge destroys the cache. `request.json` records it when `director` is `true`.
 - `timescale`: from 1 to 16. The default is 4. It speeds up the bot rounds with the server's `host_timescale` (see [the build worker](build-worker.md)).
 - `tickrate`: from 16 to 66. It is optional. If it is not set, the round server gets no `-tickrate` flag and runs at its own rate. If it is set, the server starts with `-tickrate <n>`. `request.json` records it only when it is set.
 
@@ -45,7 +47,7 @@ A baseline plays a stock map with the nav file that ships with the game. Scenari
 `POST /baselines` takes a JSON object as the request body. It uses the same token and the same 50 MB limit as `POST /builds`. The object holds these keys:
 
 - `map`: the name of a stock map in the server copy, for example `ministry_coop`. It uses lowercase letters, digits and `_` only, and it cannot start with `mg_`. This key is required.
-- `rounds`, `round_minutes`, `bots_per_team`, `timescale`, `tickrate`, `director` and `director_wave_seconds`: the same values and limits as in `options.json`.
+- `rounds`, `round_minutes`, `bots_per_team`, `timescale`, `tickrate`, `director`, `director_wave_seconds`, `director_cache_range` and `director_cache_seconds`: the same values and limits as in `options.json`.
 - `mode`: `checkpoint` (the default) or `push`. `push` starts the stock map in its PvP Push mode, for example `{"map": "ministry", "mode": "push", "rounds": 1}` (send the non-coop name, because the server starts `<map> push`). Push is for stock maps only, so a generated map (`mg_` name) is refused with 400. The recipe is in [build-worker.md](build-worker.md).
 
 The gateway refuses any other body with 400 and stores nothing. If the body is good, the gateway makes a build id, writes `request.json` with `"kind": "baseline"` to the build's folder and starts the `Baseline` workflow. It returns 202 with the same JSON as `POST /builds`. You read the baseline with `GET /builds/<build id>`.

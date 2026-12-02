@@ -24,6 +24,18 @@
 // way tug2's bm2_respawn.sp respawns players in checkpoint). The worker writes the ConVar into
 // cfg/sourcemod/mapgen_director.cfg, which AutoExecConfig runs.
 //
+// Planted charge: only the bot team builds CINSBotDestroyCache, so escorting Security bots reach a
+// cache and stall beside it. The plugin models a player's planted explosive instead: a living
+// Security bot (never the puppet) that stays within mapgen_director_cache_range units of the active
+// stage's cache, with line of sight to it, for mapgen_director_cache_seconds game seconds destroys
+// it with the blast of mapgen_cache.inc (the one mapgen_damage_cache uses), as the attacker.
+//
+// Leader at a cache: the puppet stands beside the cache, not in it, so the formation slots around
+// it are reachable. The plugin searches rings around the cache for the nearest point where a
+// player hull stands on the world floor, clear of the cache, with sight of it. SourceMod has no
+// native for the game's nav mesh, and calling CNavMesh::GetNearestNavArea would need layouts the
+// project's disassembly does not confirm, so the walkable test is made with traces instead.
+//
 // After contact: an escort that ends into another action (combat) is noted, and when the game
 // builds a new escort for that bot the plugin logs `escort_rearm` with the seconds in between.
 //
@@ -64,6 +76,7 @@
 #include <sourcemod>
 #include <sdktools>
 #include <dhooks>
+#include "mapgen_cache.inc"
 
 #define SECURITY_TEAM 2
 #define LEADER_NAME "mapgen_leader"
@@ -91,6 +104,20 @@
 // How many built escorts and other actions are remembered at once.
 #define ESCORT_SLOTS 64
 #define ACTION_SLOTS 64
+#define CHARGE_POLL 1.0
+// Sight lines to a cache aim this high above its origin, which is on the floor.
+#define CACHE_AIM 16.0
+// The rings searched around a cache for the puppet's spot: first radius, step, count, and points
+// per ring.
+#define SIDE_RADIUS 64.0
+#define SIDE_STEP 32.0
+#define SIDE_RINGS 6
+#define SIDE_POINTS 16
+// A spot beside a cache is on the cache's floor when it is at most this much higher or lower.
+#define STEP_HEIGHT 18.0
+// A standing player's hull.
+#define HULL_HALF 16.0
+#define HULL_HEIGHT 72.0
 // No escort target was logged for the bot in this stage yet.
 #define TARGET_UNLOGGED -2
 
@@ -99,7 +126,7 @@ public Plugin myinfo =
     name = "mapgen_director",
     author = "insurgency-mapgen",
     description = "Gives Security bots in co-op Checkpoint a leader near the active objective",
-    version = "2.2.0",
+    version = "2.3.0",
     url = ""
 };
 
@@ -110,6 +137,10 @@ int g_markTick = -1;
 bool g_leverOn = false;
 Handle g_forceRespawn = null;
 ConVar g_waveSeconds = null;
+ConVar g_cacheRange = null;
+ConVar g_cacheSeconds = null;
+// The game time since which each bot has been near the active cache with sight of it; -1 when not.
+float g_nearCache[MAXPLAYERS + 1];
 // Reinforcement waves in this game round, and the time of the last one (or of the round start).
 int g_waves = 0;
 float g_lastWave = 0.0;
@@ -190,6 +221,10 @@ public void OnPluginStart()
     delete conf;
     g_waveSeconds = CreateConVar("mapgen_director_wave_seconds", "30",
         "Game seconds between reinforcement waves of Security bots", _, true, 5.0, true, 300.0);
+    g_cacheRange = CreateConVar("mapgen_director_cache_range", "300",
+        "Units from the active cache within which a Security bot plants a charge", _, true, 50.0, true, 2000.0);
+    g_cacheSeconds = CreateConVar("mapgen_director_cache_seconds", "10",
+        "Game seconds a Security bot stays near the active cache before its charge destroys it", _, true, 1.0, true, 120.0);
     AutoExecConfig(false, "mapgen_director");
     ForgetEscorts();
     HookEvent("round_start", Event_RoundStart, EventHookMode_PostNoCopy);
@@ -202,6 +237,7 @@ public void OnMapStart()
 {
     CreateTimer(ESCORT_POLL, Timer_Escort, _, TIMER_REPEAT | TIMER_FLAG_NO_MAPCHANGE);
     CreateTimer(WAVE_POLL, Timer_Wave, _, TIMER_REPEAT | TIMER_FLAG_NO_MAPCHANGE);
+    CreateTimer(CHARGE_POLL, Timer_Charge, _, TIMER_REPEAT | TIMER_FLAG_NO_MAPCHANGE);
 }
 
 public void OnMapEnd()
@@ -219,6 +255,7 @@ public void OnClientDisconnect(int client)
     }
     g_loggedTarget[client] = TARGET_UNLOGGED;
     g_escortLeft[client] = -1.0;
+    g_nearCache[client] = -1.0;
 }
 
 void ForgetLeader()
@@ -517,6 +554,7 @@ public void Event_RoundStart(Event event, const char[] name, bool dontBroadcast)
     g_waves = 0;
     g_lastWave = 0.0;
     g_roundLive = true;
+    ForgetCharges();
     CreateTimer(MOVE_DELAY, Timer_PlaceLeader, _, TIMER_FLAG_NO_MAPCHANGE);
 }
 
@@ -529,6 +567,7 @@ public void Event_StageDone(Event event, const char[] name, bool dontBroadcast)
 {
     g_stage++;
     ResetEscortLog();
+    ForgetCharges();
     CreateTimer(MOVE_DELAY, Timer_PlaceLeader, _, TIMER_FLAG_NO_MAPCHANGE);
 }
 
@@ -553,6 +592,14 @@ public Action Timer_PlaceLeader(Handle timer)
     char source[16];
     ObjectiveTarget(target, source, sizeof(source));
     FloorUnder(target);
+    if (StrEqual(source, "cache"))
+    {
+        int cache = NearEntity("obj_weapon_cache", target, CACHE_XY, CACHE_Z);
+        if (cache != -1 && CacheSide(cache, target))
+        {
+            strcopy(source, sizeof(source), "cache_side");
+        }
+    }
     TeleportEntity(leader, target, NULL_VECTOR, NULL_VECTOR);
     // How the game sees the puppet: CBasePlayer::IsBot reads FL_FAKECLIENT in m_fFlags, while
     // IsFakeClient asks the engine.
@@ -800,5 +847,145 @@ public Action Timer_Wave(Handle timer)
     g_waves++;
     g_lastWave = now;
     LogToGame("mapgen_director wave n=%d respawned=%d stage=%d t=%.2f", g_waves, respawned, g_stage, now);
+    return Plugin_Continue;
+}
+
+void ForgetCharges()
+{
+    for (int client = 0; client <= MaxClients; client++)
+    {
+        g_nearCache[client] = -1.0;
+    }
+}
+
+public bool TraceWorldOrEntity(int entity, int mask, any data)
+{
+    return entity == 0 || entity == data;
+}
+
+// The point a sight line to the cache aims at: CACHE_AIM above its origin.
+void CacheAim(int cache, float aim[3])
+{
+    GetEntPropVector(cache, Prop_Data, "m_vecAbsOrigin", aim);
+    aim[2] += CACHE_AIM;
+}
+
+// True when nothing of the world lies between `from` and `to`.
+bool WorldClear(const float from[3], const float to[3])
+{
+    Handle trace = TR_TraceRayFilterEx(from, to, MASK_SOLID_BRUSHONLY, RayType_EndPoint, TraceWorldOnly);
+    bool clear = !TR_DidHit(trace);
+    delete trace;
+    return clear;
+}
+
+// True when the client's eyes are within mapgen_director_cache_range of the cache and see it.
+bool NearCache(int client, int cache)
+{
+    float eye[3];
+    float aim[3];
+    GetClientEyePosition(client, eye);
+    CacheAim(cache, aim);
+    return GetVectorDistance(eye, aim) <= g_cacheRange.FloatValue && WorldClear(eye, aim);
+}
+
+// Moves `position` to the nearest spot beside the cache where a standing player fits on the world
+// floor, clear of the cache, within one step of the cache's floor and with sight of it, plus
+// FLOOR_CLEARANCE. Rings are searched from the inside out, each from angle 0 counter-clockwise, so
+// the same map gives the same spot. Returns false, leaving `position` as it is, when none fits.
+bool CacheSide(int cache, float position[3])
+{
+    float origin[3];
+    float aim[3];
+    float top[3];
+    float bottom[3];
+    float ground[3];
+    float eye[3];
+    float mins[3] = {-HULL_HALF, -HULL_HALF, 0.0};
+    float maxs[3] = {HULL_HALF, HULL_HALF, HULL_HEIGHT};
+    GetEntPropVector(cache, Prop_Data, "m_vecAbsOrigin", origin);
+    CacheAim(cache, aim);
+    for (int ring = 0; ring < SIDE_RINGS; ring++)
+    {
+        float radius = SIDE_RADIUS + SIDE_STEP * float(ring);
+        for (int i = 0; i < SIDE_POINTS; i++)
+        {
+            float angle = 2.0 * FLOAT_PI * float(i) / float(SIDE_POINTS);
+            top[0] = origin[0] + radius * Cosine(angle);
+            top[1] = origin[1] + radius * Sine(angle);
+            top[2] = origin[2] + HULL_HEIGHT / 2.0;
+            bottom = top;
+            bottom[2] = origin[2] - FLOOR_SEARCH;
+            Handle down = TR_TraceRayFilterEx(top, bottom, MASK_PLAYERSOLID, RayType_EndPoint, TraceWorldOnly);
+            bool hit = TR_DidHit(down);
+            if (hit)
+            {
+                TR_GetEndPosition(ground, down);
+            }
+            delete down;
+            if (!hit || FloatAbs(ground[2] - origin[2]) > STEP_HEIGHT)
+            {
+                continue;
+            }
+            ground[2] += 2.0;
+            Handle hull = TR_TraceHullFilterEx(ground, ground, mins, maxs, MASK_PLAYERSOLID, TraceWorldOrEntity, cache);
+            bool blocked = TR_DidHit(hull);
+            delete hull;
+            eye = ground;
+            eye[2] += HULL_HEIGHT - 8.0;
+            if (blocked || !WorldClear(eye, aim))
+            {
+                continue;
+            }
+            position = ground;
+            position[2] += FLOOR_CLEARANCE - 2.0;
+            return true;
+        }
+    }
+    return false;
+}
+
+// Once a second on a cache stage: a living Security bot (never the puppet) that has stayed near the
+// active cache with sight of it for mapgen_director_cache_seconds plants a charge, which blasts the
+// cache with that bot as the attacker. One charge per poll, because the cache may then be gone.
+public Action Timer_Charge(Handle timer)
+{
+    if (!g_roundLive)
+    {
+        return Plugin_Continue;
+    }
+    float objective[3];
+    int cache = -1;
+    if (ActiveObjective(objective) != -1)
+    {
+        cache = NearEntity("obj_weapon_cache", objective, CACHE_XY, CACHE_Z);
+    }
+    if (cache == -1)
+    {
+        ForgetCharges();
+        return Plugin_Continue;
+    }
+    float now = RoundTime();
+    for (int client = 1; client <= MaxClients; client++)
+    {
+        if (!IsReinforcement(client) || !IsPlayerAlive(client) || !NearCache(client, cache))
+        {
+            g_nearCache[client] = -1.0;
+            continue;
+        }
+        if (g_nearCache[client] < 0.0)
+        {
+            g_nearCache[client] = now;
+            continue;
+        }
+        if (now - g_nearCache[client] < g_cacheSeconds.FloatValue)
+        {
+            continue;
+        }
+        g_nearCache[client] = -1.0;
+        LogToGame("mapgen_director cache_charge stage=%d bot=%d t=%.2f", g_stage, GetClientUserId(client), now);
+        BlastCache(cache, client);
+        return Plugin_Continue;
+    }
     return Plugin_Continue;
 }

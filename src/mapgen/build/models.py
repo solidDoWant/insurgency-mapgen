@@ -10,7 +10,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Literal
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 BUILDER_TAG_ENV = "MAPGEN_BUILDER_TAG"
 TASK_QUEUE = "mapgen-build"
 ARTIFACTS_ROOT = "/artifacts"
@@ -18,6 +18,14 @@ ARTIFACTS_ROOT = "/artifacts"
 DIRECTOR_WAVE_SECONDS = 30
 DIRECTOR_WAVE_SECONDS_MIN = 5
 DIRECTOR_WAVE_SECONDS_MAX = 300
+# How near a Security bot must stay to the active cache, and for how many game seconds, before the
+# director's planted charge destroys it; and their limits.
+DIRECTOR_CACHE_RANGE = 300
+DIRECTOR_CACHE_RANGE_MIN = 50
+DIRECTOR_CACHE_RANGE_MAX = 2000
+DIRECTOR_CACHE_SECONDS = 10
+DIRECTOR_CACHE_SECONDS_MIN = 1
+DIRECTOR_CACHE_SECONDS_MAX = 120
 
 BuildState = Literal["queued", "running", "succeeded", "failed"]
 # A build compiles our map; a baseline plays a stock map with its shipped nav.
@@ -56,6 +64,8 @@ class BuildInput:
     # Load the mapgen_director plugin on the round server; off until it is calibrated.
     director: bool = False
     director_wave_seconds: int = DIRECTOR_WAVE_SECONDS
+    director_cache_range: int = DIRECTOR_CACHE_RANGE
+    director_cache_seconds: int = DIRECTOR_CACHE_SECONDS
     mode: RoundMode = "checkpoint"
     schema_version: int = SCHEMA_VERSION
 
@@ -91,6 +101,8 @@ class PlaytestInput:
     tickrate: int | None = None
     director: bool = False
     director_wave_seconds: int = DIRECTOR_WAVE_SECONDS
+    director_cache_range: int = DIRECTOR_CACHE_RANGE
+    director_cache_seconds: int = DIRECTOR_CACHE_SECONDS
     schema_version: int = SCHEMA_VERSION
 
 
@@ -100,6 +112,19 @@ class Capture:
 
     stage: int
     t: float
+
+
+# How a cache fell: ``charge`` when the director's planted charge destroyed it, ``damage`` otherwise.
+CacheCause = Literal["charge", "damage"]
+
+
+@dataclass
+class CacheFall:
+    """One destroyed cache: the stage index (from 0), its game seconds from the plugin, and the cause."""
+
+    stage: int
+    t: float
+    by: CacheCause
 
 
 @dataclass
@@ -144,6 +169,8 @@ class RoundResult:
     telemetry_skipped: int = 0
     # The director's reinforcement waves per stage, sorted by stage; empty without the director.
     waves: list[StageWaves] = field(default_factory=list)
+    # Each destroyed cache and how it fell, in log order.
+    caches: list[CacheFall] = field(default_factory=list)
 
 
 def stuck_rate(round_: RoundResult) -> float | None:

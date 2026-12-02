@@ -26,6 +26,8 @@ Options:
 - `--objective-check`: before the timed rounds, complete each stage's objective with console commands and record whether the spawns moved. The result is `objective_check` in the [build summary](build-summary.md). The default is off.
 - `--director`: load the `mapgen_director` plugin on the round server. The plugin is a test. It tries to make the Security bots go to the active objective. To do this it adds a hidden puppet player to Security near the active objective, and the Security bots follow it as their leader. The puppet is not counted as a bot in the summary or the telemetry. The plugin also respawns dead Security bots in waves. The default is off.
 - `--director-wave-seconds N`: with `--director`, the game seconds between two waves that respawn dead Security bots, from 5 to 300. The default is 30. A wave also comes at once when all Security bots are dead. The summary lists the waves of each stage in the round's `waves`.
+- `--director-cache-range N`: with `--director`, how many units a Security bot can be from the active cache when it plants a charge, from 50 to 2000. The default is 300.
+- `--director-cache-seconds N`: with `--director`, how many game seconds a Security bot must stay near the active cache, with sight of it, before its charge destroys the cache. From 1 to 120. The default is 10. The summary tells how each cache fell in the round's `caches`.
 - `--timescale N`: the engine time scale of the rounds, 1 to 8. The default is 4. Round lengths are in game time, so a 15-minute round takes about 4 real minutes at time scale 4.
 - `--bots-per-team N`: the number of bots on each team. The service default is 6.
 - `--wait-minutes N`: stop waiting after this time. The default is 240.

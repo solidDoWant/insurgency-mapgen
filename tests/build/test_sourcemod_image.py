@@ -77,7 +77,13 @@ def test_the_image_builds_the_director_disabled_with_its_gamedata() -> None:
     assert "cp /build/mapgen_director.games.txt /opt/sourcemod/addons/sourcemod/gamedata/" in text
     # The image builds from the repository root, whose .dockerignore sends only listed files.
     allowed = (ROOT / ".dockerignore").read_text().splitlines()
-    for name in ("SHA256SUMS", "mapgen_telemetry.sp", "mapgen_director.sp", "mapgen_director.games.txt"):
+    for name in (
+        "SHA256SUMS",
+        "mapgen_telemetry.sp",
+        "mapgen_director.sp",
+        "mapgen_director.games.txt",
+        "mapgen_cache.inc",
+    ):
         assert f"!images/builder/sourcemod/{name}" in allowed
 
 
@@ -93,11 +99,22 @@ def test_the_director_logs_every_documented_line() -> None:
         "mapgen_director escort_end bot=%d team=%d target=%s next=%s built=%.2f t=%.2f",
         "mapgen_director escort_rearm bot=%d after=%.2f t=%.2f",
         "mapgen_director wave n=%d respawned=%d stage=%d t=%.2f",
+        "mapgen_director cache_charge stage=%d bot=%d t=%.2f",
     ):
         assert line in source
     logged = set(re.findall(r'LogToGame\("mapgen_director (\w+)', source))
     readme = (SOURCEMOD / "README.md").read_text()
-    assert logged == {"lever", "unsupported", "constructed", "leader", "escort", "escort_end", "escort_rearm", "wave"}
+    assert logged == {
+        "lever",
+        "unsupported",
+        "constructed",
+        "leader",
+        "escort",
+        "escort_end",
+        "escort_rearm",
+        "wave",
+        "cache_charge",
+    }
     for event in logged:
         assert re.search(rf"`mapgen_director {event}[ =]", readme), event
 
@@ -282,3 +299,36 @@ def test_the_director_waves_never_respawn_the_puppet() -> None:
     assert waves is not None
     assert waves.group(1).count("IsReinforcement(client)") == 2
     assert "SDKCall(g_forceRespawn, client)" in waves.group(1)
+
+
+def test_the_director_round_gets_its_cache_charge_options_in_the_plugin_config(tmp_path: Path) -> None:
+    source = image_with_director(tmp_path)
+    root = tmp_path / "server"
+    assert pt.install_sourcemod(root, source, director=True, cache_range=250, cache_seconds=7)
+    text = (root / "insurgency" / "cfg" / "sourcemod" / "mapgen_director.cfg").read_text()
+    assert "mapgen_director_cache_range 250\n" in text
+    assert "mapgen_director_cache_seconds 7\n" in text
+    plugin = (SOURCEMOD / "mapgen_director.sp").read_text()
+    # The ConVars' defaults and bounds are the build options' defaults and limits.
+    assert re.search(r'"mapgen_director_cache_range", "300",\s*"[^"]*", _, true, 50\.0, true, 2000\.0\)', plugin)
+    assert re.search(r'"mapgen_director_cache_seconds", "10",\s*"[^"]*", _, true, 1\.0, true, 120\.0\)', plugin)
+
+
+def test_both_plugins_blast_the_cache_with_the_one_shared_helper() -> None:
+    director = (SOURCEMOD / "mapgen_director.sp").read_text()
+    telemetry = (SOURCEMOD / "mapgen_telemetry.sp").read_text()
+    shared = (SOURCEMOD / "mapgen_cache.inc").read_text()
+    for plugin in (director, telemetry):
+        assert '#include "mapgen_cache.inc"' in plugin
+        assert "BlastCache(cache, " in plugin
+        assert "SDKHooks_TakeDamage" not in plugin
+    assert "SDKHooks_TakeDamage(cache, attacker, attacker, CacheBlastDamage(), DMG_BLAST);" in shared
+    assert "#define CACHE_MIN_DAMAGE 10000.0" in shared
+
+
+def test_the_charge_is_planted_only_by_a_living_security_bot_never_the_puppet() -> None:
+    plugin = (SOURCEMOD / "mapgen_director.sp").read_text()
+    charge = re.search(r"Action Timer_Charge\(Handle timer\)(.*?)\n}", plugin, re.S)
+    assert charge is not None
+    assert "!IsReinforcement(client) || !IsPlayerAlive(client) || !NearCache(client, cache)" in charge.group(1)
+    assert "BlastCache(cache, client)" in charge.group(1)
