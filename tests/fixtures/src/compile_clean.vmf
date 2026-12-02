@@ -46,7 +46,7 @@ world
 	"id" "1"
 	"classname" "worldspawn"
 	"mapversion" "0"
-	"skyname" "sky_day01_01"
+	"skyname" "sky_insurgency04"
 	solid
 	{
 		"id" "1"

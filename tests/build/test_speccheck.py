@@ -9,6 +9,7 @@ import pytest
 from srctools import Keyvalues
 
 from mapgen.build.layout import make_layout
+from mapgen.build.sky import SHIPPED_SKIES
 from mapgen.build.speccheck import SpecMismatch, check_written_map
 from mapgen.build.submit import prepare_build
 from mapgen.build.vmf import BuiltMap, build_map
@@ -198,3 +199,23 @@ def test_cover_above_the_floor_in_the_written_vmf_is_reported() -> None:
     built = build_map(spec, replace(layout, slabs=raised))
     assert lifted.cover != spec.cover
     assert any("does not rest on the floor" in p for p in _problems(built))
+
+
+def test_a_skyname_the_game_does_not_ship_is_reported() -> None:
+    built = build_map(_spec())
+    vmf = built.vmf.replace('"skyname" "sky_insurgency04"', '"skyname" "sky_day01_01"')
+    assert vmf != built.vmf
+    assert any("skyname" in p and "sky_day01_01" in p for p in _problems(replace(built, vmf=vmf)))
+
+
+def test_the_written_skyname_is_one_the_game_ships() -> None:
+    built = build_map(_spec())
+    assert any(f'"skyname" "{name}"' in built.vmf for name in SHIPPED_SKIES)
+
+
+def test_a_yard_with_no_sky_brush_above_it_is_reported() -> None:
+    built = build_map(_spec())
+    vmf = built.vmf.replace("tools/toolsskybox", "tools/toolsnodraw")
+    assert vmf != built.vmf
+    problems = _problems(replace(built, vmf=vmf))
+    assert any("sky" in p and "not sealed" in p for p in problems), problems

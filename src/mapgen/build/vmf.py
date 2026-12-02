@@ -17,6 +17,7 @@ from srctools.vmf import VMF, Side, Solid, UVAxis
 from mapgen.build.entities import add_entities
 from mapgen.build.layout import HULL_ID, HULL_KIND, SKY_KIND, Layout, Point, Wedge, grounded, make_layout
 from mapgen.build.script import build_script
+from mapgen.build.sky import DEFAULT_SKY
 from mapgen.spec.model import Spec
 
 SURFACE_TEXTURE = "dev/dev_measuregeneric01"
@@ -227,7 +228,7 @@ def build_map(spec: Spec, layout: Layout | None = None) -> BuiltMap:
     layout = layout or make_layout(spec)
     air = _Air(layout)
     vmf = VMF()
-    vmf.spawn["skyname"] = "sky_day01_01"
+    vmf.spawn["skyname"] = DEFAULT_SKY
     elements = _element_boxes(spec, layout)
     groups = {spec_id: vmf.create_visgroup(spec_id).id for spec_id in sorted(elements)}
     solids: list[tuple[int, str]] = []
