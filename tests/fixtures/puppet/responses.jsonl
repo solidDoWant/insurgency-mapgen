@@ -1,2 +1,3 @@
 {"schema_version":1,"commands":[{"player":12,"move":{"point":[-384.0,1152.0,64.0]},"stance":"stand","aim":{"point":[256.0,2048.0,72.0]},"fire":false},{"player":13,"move":"ne","stance":"crouch","aim":null,"fire":false}]}
 {"schema_version":1,"commands":[{"player":12,"move":"stop","stance":"prone","aim":{"agent":4},"fire":true}]}
+{"schema_version":1,"commands":[{"player":9,"move":"n","stance":"stand","aim":{"point":[4000.0,65536.0,64.0]},"fire":true},{"player":64,"move":"n","stance":"stand","aim":{"point":[4000.0,65536.0,64.0]},"fire":true}]}

@@ -10,7 +10,14 @@
 //
 // When an answer is late or missing, a puppet keeps its last command; after STALE_SECONDS of game
 // time with no good answer it stops and ceases fire, keeping its stance and aim. Only one request
-// is in flight at a time; a step that comes while one is in flight is skipped.
+// is in flight at a time; a step that comes while one is in flight is skipped. A command for a
+// player that is not a puppet is skipped and does not make the answer bad, so a brain may answer
+// for more players than there are puppets.
+//
+// Once per game second the plugin logs, for each puppet, the command it holds and what
+// OnPlayerRunCmd last set (buttons, move input, view angles) and how often it ran in that second.
+// It logs from a timer, not from OnPlayerRunCmd, so the line also shows a puppet whose user
+// commands the engine never runs.
 //
 // The view turns toward the aim target at most mapgen_puppet_turn_rate degrees per game second, so
 // it never snaps. The brain applies the aim model (reaction delay, aim error) when it picks the
@@ -42,6 +49,8 @@
 #define MOVE_INPUT 400.0
 #define STANCE_PRONE 2
 #define CREATE_RETRY 1.0
+#define DIAGNOSTIC_SECONDS 1.0
+#define FAILURE_LOG_SECONDS 1.0
 
 #define INS_ATTACK1 (1 << 0)
 #define INS_DUCK (1 << 2)
@@ -56,6 +65,10 @@
 #define AIM_AGENT 1
 #define AIM_POINT 2
 
+#define COMMAND_APPLIED 0
+#define COMMAND_NOT_PUPPET 1
+#define COMMAND_BAD 2
+
 public Plugin myinfo =
 {
     name = "mapgen_puppet",
@@ -67,6 +80,8 @@ public Plugin myinfo =
 
 char DIRECTION_NAMES[][] = {"stop", "n", "ne", "e", "se", "s", "sw", "w", "nw"};
 char STANCE_NAMES[][] = {"stand", "crouch", "prone"};
+// In AIM_NONE, AIM_AGENT, AIM_POINT order, for the diagnostic line.
+char AIM_NAMES[][] = {"none", "agent", "point"};
 // Unit vectors on the map plane, in DIRECTION_NAMES order: +x is east, +y is north.
 float DIRECTION_X[] = {0.0, 0.0, 0.70710678, 1.0, 0.70710678, 0.0, -0.70710678, -1.0, -0.70710678};
 float DIRECTION_Y[] = {0.0, 1.0, 0.70710678, 0.0, -0.70710678, -1.0, -0.70710678, 0.0, 0.70710678};
@@ -81,7 +96,8 @@ int g_puppetCount = 0;
 bool g_roundLive = false;
 float g_roundStart = 0.0;
 bool g_inFlight = false;
-bool g_failing = false;
+int g_failures = 0;
+float g_lastFailureLog = -1000.0;
 bool g_createFailed = false;
 float g_lastAnswer = 0.0;
 
@@ -94,6 +110,12 @@ int g_aimAgent[MAXPLAYERS + 1];
 float g_aimPoint[MAXPLAYERS + 1][3];
 bool g_fire[MAXPLAYERS + 1];
 bool g_pronePressed[MAXPLAYERS + 1];
+
+// What OnPlayerRunCmd last set for each client, and how often it ran since the last diagnostic line.
+int g_runCmds[MAXPLAYERS + 1];
+int g_setButtons[MAXPLAYERS + 1];
+float g_setVel[MAXPLAYERS + 1][3];
+float g_setAngles[MAXPLAYERS + 1][3];
 
 // Recent events of each client: kind, game time, position.
 char g_eventKind[MAXPLAYERS + 1][EVENTS_KEPT][16];
@@ -123,6 +145,7 @@ public void OnPluginStart()
         delete conf;
     }
     CreateTimer(DECISION_STEP, Timer_Step, _, TIMER_REPEAT);
+    CreateTimer(DIAGNOSTIC_SECONDS, Timer_Diagnostic, _, TIMER_REPEAT);
 }
 
 public void OnMapStart()
@@ -170,6 +193,10 @@ void ResetCommand(int client)
     g_aimKind[client] = AIM_NONE;
     g_fire[client] = false;
     g_pronePressed[client] = false;
+    g_runCmds[client] = 0;
+    g_setButtons[client] = 0;
+    g_setVel[client] = NULL_VECTOR;
+    g_setAngles[client] = NULL_VECTOR;
     g_eventNext[client] = 0;
     for (int e = 0; e < EVENTS_KEPT; e++)
     {
@@ -496,13 +523,18 @@ public Action Timer_Step(Handle timer)
     return Plugin_Continue;
 }
 
-void AnswerFailed(const char[] reason, int status)
+// Logs a failed answer at most once per FAILURE_LOG_SECONDS of game time; `failures` counts the
+// failed answers since the line before, this one included, so none goes unseen.
+void AnswerFailed(const char[] reason, int status, const char[] detail)
 {
-    if (!g_failing)
+    g_failures++;
+    if (GetGameTime() - g_lastFailureLog < FAILURE_LOG_SECONDS)
     {
-        LogToGame("mapgen_puppet answer_failed reason=%s status=%d t=%.2f", reason, status, RoundTime());
+        return;
     }
-    g_failing = true;
+    LogToGame("mapgen_puppet answer_failed reason=%s status=%d detail=%s failures=%d t=%.2f", reason, status, detail, g_failures, RoundTime());
+    g_lastFailureLog = GetGameTime();
+    g_failures = 0;
 }
 
 int IndexOf(const char[] value, const char[][] names, int count)
@@ -535,13 +567,14 @@ bool ReadVector(JSONObject parent, const char[] key, float out[3])
     return ok;
 }
 
-// Applies one command; false when it is malformed, and then nothing of it is applied.
-bool ApplyCommand(JSONObject command)
+// Applies one command. COMMAND_NOT_PUPPET when its player is not a puppet and COMMAND_BAD when it
+// is malformed, with the field at fault in `field`; nothing of it is applied then.
+int ApplyCommand(JSONObject command, char[] field, int fieldSize)
 {
     int client = GetClientOfUserId(command.GetInt("player"));
     if (client == 0 || !IsPuppet(client))
     {
-        return false;
+        return COMMAND_NOT_PUPPET;
     }
     char text[16];
     int move;
@@ -551,7 +584,8 @@ bool ApplyCommand(JSONObject command)
         move = IndexOf(text, DIRECTION_NAMES, sizeof(DIRECTION_NAMES));
         if (move < 0)
         {
-            return false;
+            strcopy(field, fieldSize, "move");
+            return COMMAND_BAD;
         }
     }
     else
@@ -559,24 +593,28 @@ bool ApplyCommand(JSONObject command)
         JSONObject target = view_as<JSONObject>(command.Get("move"));
         if (target == null)
         {
-            return false;
+            strcopy(field, fieldSize, "move");
+            return COMMAND_BAD;
         }
         bool ok = ReadVector(target, "point", point);
         delete target;
         if (!ok)
         {
-            return false;
+            strcopy(field, fieldSize, "move");
+            return COMMAND_BAD;
         }
         move = MOVE_POINT;
     }
     if (!command.GetString("stance", text, sizeof(text)))
     {
-        return false;
+        strcopy(field, fieldSize, "stance");
+        return COMMAND_BAD;
     }
     int stance = IndexOf(text, STANCE_NAMES, sizeof(STANCE_NAMES));
     if (stance < 0)
     {
-        return false;
+        strcopy(field, fieldSize, "stance");
+        return COMMAND_BAD;
     }
     int aimKind = AIM_NONE;
     int aimAgent = 0;
@@ -586,7 +624,8 @@ bool ApplyCommand(JSONObject command)
         JSONObject aim = view_as<JSONObject>(command.Get("aim"));
         if (aim == null)
         {
-            return false;
+            strcopy(field, fieldSize, "aim");
+            return COMMAND_BAD;
         }
         if (aim.HasKey("agent"))
         {
@@ -600,7 +639,8 @@ bool ApplyCommand(JSONObject command)
         delete aim;
         if (aimKind == AIM_NONE)
         {
-            return false;
+            strcopy(field, fieldSize, "aim");
+            return COMMAND_BAD;
         }
     }
     g_move[client] = move;
@@ -610,7 +650,7 @@ bool ApplyCommand(JSONObject command)
     g_aimAgent[client] = aimAgent;
     g_aimPoint[client] = aimPoint;
     g_fire[client] = command.GetBool("fire");
-    return true;
+    return COMMAND_APPLIED;
 }
 
 public void OnAnswer(HTTPResponse response, any value, const char[] error)
@@ -618,36 +658,79 @@ public void OnAnswer(HTTPResponse response, any value, const char[] error)
     g_inFlight = false;
     if (response.Status != HTTPStatus_OK)
     {
-        AnswerFailed("status", view_as<int>(response.Status));
+        // ripext's error text has spaces; the log line keeps it one token.
+        char detail[64];
+        strcopy(detail, sizeof(detail), error[0] == '\0' ? "none" : error);
+        ReplaceString(detail, sizeof(detail), " ", "_");
+        AnswerFailed("status", view_as<int>(response.Status), detail);
         return;
     }
     JSONObject answer = view_as<JSONObject>(response.Data);
     if (answer == null || answer.GetInt("schema_version") != WIRE_SCHEMA_VERSION)
     {
-        AnswerFailed("schema_version", 200);
+        AnswerFailed("schema_version", 200, "none");
         return;
     }
     JSONArray commands = view_as<JSONArray>(answer.Get("commands"));
     if (commands == null)
     {
-        AnswerFailed("no_commands", 200);
+        AnswerFailed("no_commands", 200, "none");
         return;
     }
-    bool ok = true;
+    int bad = -1;
+    char badField[16];
     for (int i = 0; i < commands.Length; i++)
     {
         JSONObject command = view_as<JSONObject>(commands.Get(i));
-        ok = ApplyCommand(command) && ok;
+        char field[16];
+        if (ApplyCommand(command, field, sizeof(field)) == COMMAND_BAD && bad < 0)
+        {
+            bad = i;
+            badField = field;
+        }
         delete command;
     }
     delete commands;
-    if (!ok)
+    if (bad >= 0)
     {
-        AnswerFailed("bad_command", 200);
+        char detail[32];
+        Format(detail, sizeof(detail), "command_%d.%s", bad, badField);
+        AnswerFailed("bad_command", 200, detail);
         return;
     }
     g_lastAnswer = GetGameTime();
-    g_failing = false;
+}
+
+// One line per living puppet: the command it holds and what OnPlayerRunCmd set since the last line.
+public Action Timer_Diagnostic(Handle timer)
+{
+    if (!g_roundLive)
+    {
+        return Plugin_Continue;
+    }
+    for (int i = 0; i < g_puppetCount; i++)
+    {
+        int client = g_puppets[i];
+        if (!IsClientInGame(client) || !IsPlayerAlive(client))
+        {
+            continue;
+        }
+        char move[16];
+        if (g_move[client] == MOVE_POINT)
+        {
+            strcopy(move, sizeof(move), "point");
+        }
+        else
+        {
+            strcopy(move, sizeof(move), DIRECTION_NAMES[g_move[client]]);
+        }
+        LogToGame("mapgen_puppet input uid=%d move=%s stance=%s aim=%s fire=%d runcmds=%d buttons=%d vel=%.1f,%.1f,%.1f angles=%.1f,%.1f t=%.2f",
+            GetClientUserId(client), move, STANCE_NAMES[g_stance[client]], AIM_NAMES[g_aimKind[client]], g_fire[client],
+            g_runCmds[client], g_setButtons[client], g_setVel[client][0], g_setVel[client][1], g_setVel[client][2],
+            g_setAngles[client][0], g_setAngles[client][1], RoundTime());
+        g_runCmds[client] = 0;
+    }
+    return Plugin_Continue;
 }
 
 // Turns `current` toward `wanted` by at most `step` degrees, the short way round.
@@ -788,5 +871,9 @@ public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3
     {
         buttons |= INS_ATTACK1;
     }
+    g_runCmds[client]++;
+    g_setButtons[client] = buttons;
+    g_setVel[client] = vel;
+    g_setAngles[client] = angles;
     return Plugin_Changed;
 }
