@@ -416,7 +416,7 @@ def test_each_cache_has_a_named_explosion_just_above_it() -> None:
     explosions = _entities(built, "env_explosion")
     # The spec puts the stage_bunker cache at 1456 256 16.
     assert [(e["targetname"], e["origin"], e["iMagnitude"], e["spawnflags"]) for e in explosions] == [
-        ("boom_stage_bunker", "1456 256 40", "500", "0")
+        ("boom_stage_bunker", "1456 256 40", "500", "2")
     ]
     assert explosions[0]["mapgen_id"] == "stage_bunker"
 

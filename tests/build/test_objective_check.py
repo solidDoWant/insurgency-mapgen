@@ -176,10 +176,6 @@ def test_a_cache_stage_is_done_when_its_destroyed_line_is_logged() -> None:
     assert obj.stage_result(last, 1, [destroyed_last]) == ObjectiveStage("b", objective_done=True)
 
 
-def test_cache_commands_set_off_the_explosion_named_after_the_stage() -> None:
-    assert obj.cache_commands("stage_bunker") == ["ent_fire boom_stage_bunker Explode"]
-
-
 @pytest.mark.parametrize(
     ("stages", "passed"),
     [
@@ -295,7 +291,12 @@ def test_the_worker_stops_at_a_cache_whose_explosion_logs_no_destroyed_line(tmp_
     assert result.objective_check is not None
     assert result.objective_check.stages == [
         ObjectiveStage("stage_plaza", objective_done=True, spawns_moved=True),
-        ObjectiveStage("stage_bunker", objective_done=False),
+        ObjectiveStage(
+            "stage_bunker",
+            objective_done=False,
+            attempt=act.TIMING.cache_attempts,
+            delay_seconds=act.TIMING.cache_attempts * act.TIMING.cache_interval_seconds,
+        ),
     ]
     assert result.objective_check.passed is False
 
@@ -338,6 +339,27 @@ def test_a_destroyed_cache_records_the_attempt_and_the_delay_after_the_stage_sta
     assert summary[1].developer_lines == []
 
 
+def test_the_cache_is_damaged_through_the_plugin_command_named_after_the_stage() -> None:
+    assert obj.cache_commands("stage_bunker") == ["mapgen_damage_cache stage_bunker"]
+
+
+def test_a_cache_that_survives_every_attempt_records_the_last_attempt_and_the_lines_of_the_attempts(
+    tmp_path: Path,
+) -> None:
+    command = obj.cache_commands("stage_bunker")[0]
+    line = (
+        "L 01/02/2030 - 10:00:00: mapgen_telemetry damage_cache stage=stage_bunker phase=before health=100 takedamage=2"
+    )
+    _, _, result = _check_round_result(tmp_path, {command: [line, *[act.TICK_LINE] * STAGE_TICKS]})
+    assert result.objective_check is not None
+    stage = result.objective_check.stages[1]
+    assert stage.objective_done is False
+    assert stage.attempt == act.TIMING.cache_attempts
+    assert stage.delay_seconds == act.TIMING.cache_attempts * act.TIMING.cache_interval_seconds
+    # The fake server answers the command once; later attempts print nothing.
+    assert stage.developer_lines == [f"attempt 1: {line}"]
+
+
 def test_a_cache_whose_destroyed_line_never_comes_is_fired_nine_times_one_interval_apart_then_fails(
     tmp_path: Path,
 ) -> None:
@@ -347,6 +369,14 @@ def test_a_cache_whose_destroyed_line_never_comes_is_fired_nine_times_one_interv
     assert len(fired) == act.TIMING.cache_attempts == 9
     gaps = [(b - a).total_seconds() for a, b in itertools.pairwise(fired)]
     assert all(g >= act.TIMING.cache_interval_seconds for g in gaps)
+
+
+def test_damage_lines_of_another_stage_are_not_recorded_for_a_cache() -> None:
+    lines = [
+        "L x: mapgen_telemetry damage_cache stage=stage_bunker phase=before health=5",
+        "L x: mapgen_telemetry damage_cache stage=stage_bunker_two phase=before health=5",
+    ]
+    assert obj.attempt_lines(lines, "stage_bunker", 3) == [f"attempt 3: {lines[0]}"]
 
 
 def test_a_failed_cache_keeps_the_developer_lines_that_name_the_explosion_and_the_cache() -> None:

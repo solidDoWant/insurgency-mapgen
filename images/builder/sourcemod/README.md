@@ -17,6 +17,9 @@ The plugin writes to the game log with `LogToGame`. Each line is `mapgen_telemet
 | `destroyed i=N team=T t=S` | The cache of stage `N` was destroyed. |
 | `teleported i=N x=X y=Y z=Z` | The server command `mapgen_teleport N X Y Z` moved client `N`. |
 | `teleport_failed i=N reason=R` | `mapgen_teleport` was given bad arguments or a client that is not alive in the game. Nothing moved. |
+| `damage_cache stage=S phase=before health=H takedamage=T point=P attacker=A` | The server command `mapgen_damage_cache S` found the cache `cache_S` and is about to damage it. `P` is `found` or `none` (its control point). `A` is the attacker's client index, 0 for the world. |
+| `damage_cache stage=S phase=after health=H` | The damage was applied. `removed=1` replaces `health` when the cache no longer exists. |
+| `damage_cache_failed stage=S reason=R` | The command had bad arguments (`bad_arguments`) or no cache (`no_cache`). |
 | `pos uid=U team=T x=X y=Y z=Z t=S` | A live bot's position. One line per bot per sample. |
 
 `t` is `GetGameTime()` minus the round start, in game seconds with 2 decimals. The sample timer runs every 5.0 game seconds from the round start. The plugin logs no nav areas; the reader finds them from the map's nav file.

@@ -9,9 +9,9 @@ Security bot into the zone with ``mapgen_teleport <player index> x y z``, a serv
 client). The plugin answers ``teleported i=<index> ...`` or ``teleport_failed ...``, and the next ``pos``
 sample of each bot says whether it is in the zone; ``teleport_report`` turns both into log lines.
 A cache is destroyed by
-firing the ``env_explosion`` the VMF writer puts above it, only after the plugin logs ``stage_start`` for the
-stage and a short delay: an explosion sent while the server still sets the stage up does nothing. A cache
-stage is done when the telemetry plugin logs ``destroyed`` for it, also for the last stage.
+the plugin's ``mapgen_damage_cache <stage>`` command (blast damage through SDKHooks), only after the plugin
+logs ``stage_start`` for the stage and a short delay: damage sent while the server still sets the stage up
+does nothing. A cache stage is done when the telemetry plugin logs ``destroyed`` for it, also for the last stage.
 """
 
 from __future__ import annotations
@@ -190,14 +190,28 @@ def teleport_report(lines: Iterable[str], slots: Sequence[int], target: tuple[fl
     return report
 
 
+@dataclass(frozen=True)
+class CacheAttempts:
+    """What the damage attempts on a cache did: the last attempt, its delay and every attempt's console lines."""
+
+    attempt: int
+    delay_seconds: float
+    lines: list[str]
+
+
 def cache_commands(stage: str) -> list[str]:
-    """Set off the explosion above the stage's cache."""
-    return [f"ent_fire {explosion_name(stage)} Explode"]
+    """Damage the stage's cache with the ``mapgen_telemetry`` plugin's server command."""
+    return [f"mapgen_damage_cache {stage}"]
+
+
+def attempt_lines(lines: Iterable[str], stage: str, attempt: int) -> list[str]:
+    """The console lines of one attempt that name the stage's cache, each prefixed with the attempt number."""
+    return [f"attempt {attempt}: {line}" for line in cache_developer_lines(lines, stage)]
 
 
 def cache_developer_lines(lines: Iterable[str], stage: str) -> list[str]:
-    """The console lines that name the stage's explosion (``boom_<stage>``) or its cache (``cache_<stage>``)."""
-    names = (explosion_name(stage), f"cache_{stage}")
+    """Lines that name the stage's cache: its ``damage_cache`` lines, ``cache_<stage>``, ``boom_<stage>``."""
+    names = (explosion_name(stage), f"cache_{stage}", f"damage_cache stage={stage} ")
     return [line.strip() for line in lines if any(name in line for name in names)]
 
 
