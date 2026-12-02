@@ -272,6 +272,7 @@ class PR:
     # [{name, url, run, check_id, conclusion}]: the failed check runs (one per failed stage) and the name of the
     # PipelineRun they belong to; the scheduler adds "assertion" from the stage report (classify_failures).
     failed_runs: list = field(default_factory=list)
+    body: str = ""
 
     def verdicts(self) -> list:
         return [r for r in self.reviews if r.verdict]
@@ -338,7 +339,7 @@ query($owner: String!, $name: String!, $cursor: String) {
     pullRequests(first: 25, states: OPEN, after: $cursor) {
       pageInfo { hasNextPage endCursor }
       nodes {
-        number title isDraft author { login __typename } headRefName headRefOid
+        number title body isDraft author { login __typename } headRefName headRefOid
         mergeable mergeStateStatus autoMergeRequest { enabledAt }
         closingIssuesReferences(first: 10) { nodes { number } }
         files(first: 100) { nodes { path } }
@@ -480,7 +481,24 @@ def parse_pr(node: dict, cfg: dict) -> PR:
         reviews=reviews,
         check=check,
         failed_runs=failed,
+        body=node.get("body") or "",
     )
+
+
+NOT_DONE_RE = re.compile(r"^#{1,6}[ \t]+not done[ \t]*:?[ \t]*$", re.I | re.M)
+NEXT_HEADING_RE = re.compile(r"^#{1,6}[ \t]", re.M)
+NOTHING_RE = re.compile(r"[\s*_`\-.]*(nothing|none|n/a)[\s*_`.]*", re.I)
+
+
+def leaves_steps_undone(body: str) -> bool:
+    """True when the PR body has a `## Not done` section with text other than "Nothing"."""
+    m = NOT_DONE_RE.search(body or "")
+    if not m:
+        return False
+    rest = body[m.end():]
+    nxt = NEXT_HEADING_RE.search(rest)
+    section = rest[:nxt.start()] if nxt else rest
+    return bool(section.strip()) and not NOTHING_RE.fullmatch(section)
 
 
 class GitHub:
@@ -705,6 +723,7 @@ class Plan:
     notes: list
     cleared: list = field(default_factory=list)  # gave-up keys the planner unblocked
     arms: list = field(default_factory=list)  # [(pr, head sha)] auto-merge to arm now (reviews off)
+    undone: list = field(default_factory=list)  # [pr] finished PRs held back: the body lists undone steps
 
 
 def build_plan(snap: Snapshot, state: dict, cfg: dict, holds: dict, now: dt.datetime) -> Plan:
@@ -888,7 +907,11 @@ def build_plan(snap: Snapshot, state: dict, cfg: dict, holds: dict, now: dt.date
                         "flake, file it as a `bug` issue with the evidence and re-run the job; otherwise reproduce the "
                         "failing tests locally (only those), fix them, push once they pass.", issue, pr.number, claims))
             elif pr.check == "success" and worker_key not in running:
-                plan.arms.append((pr.number, pr.head_sha))
+                if leaves_steps_undone(pr.body):
+                    plan.undone.append(pr.number)
+                    plan.skipped.append((target, "PR body lists undone steps; planner decides"))
+                else:
+                    plan.arms.append((pr.number, pr.head_sha))
             else:
                 plan.skipped.append((target, f"CI {pr.check}"))
             continue
@@ -2035,6 +2058,13 @@ class Scheduler:
                 except Exception as err:  # noqa: BLE001
                     self.event("github_error", op="rerun", pr=pr_n, error=str(err)[:300])
                     self.state["ci_reruns"][str(pr_n)] = {"sha": sha, "jobs": names, "at": iso(now), "failed": True}
+
+        seen_undone = set(self.state["planner"].get("seen_undone", []))
+        for pr_n in plan.undone:
+            if pr_n not in seen_undone:
+                self.planner_reason(f"PR #{pr_n} leaves steps undone")
+                seen_undone.add(pr_n)
+        self.state["planner"]["seen_undone"] = sorted(n for n in seen_undone if n in snap.prs)
 
         if not self.dry_run:
             for pr_n, sha in plan.arms:
