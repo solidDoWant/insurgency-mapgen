@@ -2,7 +2,8 @@
 //
 // Every entry is a .symtab name (`@` signatures resolve against .symtab; the library exports
 // only a few dynamic symbols). The detours follow the crash rules found by the tug2 bot plugins:
-// none returns a float, and none of the callbacks dereferences game memory.
+// none returns a float, and the hot ones dereference no game memory. The constructors and OnEnd
+// pass `this` as an address, as tug2.games.txt does, so the plugin can tell the actions apart.
 "Games"
 {
 	"insurgency"
@@ -36,11 +37,11 @@
 				"library"	"server"
 				"linux"		"@_ZN13CINSBotEscortC1Ev"
 			}
-			// The bot is the only (stack) argument; there is no `this`. Returns a bool.
-			"CINSBotEscort::HasEscortTarget"
+			// Called when an escort ends, with the bot and the action that follows it. Returns void.
+			"CINSBotEscort::OnEnd"
 			{
 				"library"	"server"
-				"linux"		"@_ZN13CINSBotEscort15HasEscortTargetEP11CINSNextBot"
+				"linux"		"@_ZN13CINSBotEscort5OnEndEP11CINSNextBotP6ActionIS0_E"
 			}
 			// As in tug2's tug2.games.txt: whether a bot's vision skips an entity. Returns a bool.
 			"CINSBotVision::IsIgnored"
@@ -76,7 +77,7 @@
 				"signature"	"CINSBotCaptureCP::ctor"
 				"callconv"	"thiscall"
 				"return"	"void"
-				"this"		"ignore"
+				"this"		"address"
 				"arguments"
 				{
 					"cp"
@@ -94,7 +95,7 @@
 				"signature"	"CINSBotGuardCP::ctor"
 				"callconv"	"thiscall"
 				"return"	"void"
-				"this"		"ignore"
+				"this"		"address"
 				"arguments"
 				{
 					"cp"
@@ -112,7 +113,7 @@
 				"signature"	"CINSBotGuardDefensive::ctor"
 				"callconv"	"thiscall"
 				"return"	"void"
-				"this"		"ignore"
+				"this"		"address"
 				"arguments"
 				{
 					"cp"
@@ -126,16 +127,21 @@
 				"signature"	"CINSBotEscort::ctor"
 				"callconv"	"thiscall"
 				"return"	"void"
-				"this"		"ignore"
+				"this"		"address"
 			}
-			"CINSBotEscort::HasEscortTarget"
+			"CINSBotEscort::OnEnd"
 			{
-				"signature"	"CINSBotEscort::HasEscortTarget"
-				"callconv"	"cdecl"
-				"return"	"bool"
+				"signature"	"CINSBotEscort::OnEnd"
+				"callconv"	"thiscall"
+				"return"	"void"
+				"this"		"address"
 				"arguments"
 				{
 					"bot"
+					{
+						"type"	"int"
+					}
+					"next"
 					{
 						"type"	"int"
 					}

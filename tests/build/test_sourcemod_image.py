@@ -87,15 +87,17 @@ def test_the_director_logs_every_documented_line() -> None:
         "mapgen_director lever=escort_leader",
         "mapgen_director unsupported reason=%s",
         "mapgen_director constructed action=%s team=%d i=%d uid=%d t=%.2f",
-        "mapgen_director leader uid=%d x=%.1f y=%.1f z=%.1f stage=%d t=%.2f",
-        "mapgen_director escort target=%d bot=%d t=%.2f",
+        "mapgen_director leader uid=%d x=%.1f y=%.1f z=%.1f stage=%d point=%d alive=%d team=%d fake=%d bot=%d"
+        " flags=%d t=%.2f",
+        "mapgen_director escort target=%s bot=%d t=%.2f",
+        "mapgen_director escort_end bot=%d team=%d target=%s next=%s built=%.2f t=%.2f",
     ):
         assert line in source
     logged = set(re.findall(r'LogToGame\("mapgen_director (\w+)', source))
     readme = (SOURCEMOD / "README.md").read_text()
-    assert logged == {"lever", "unsupported", "constructed", "leader", "escort"}
+    assert logged == {"lever", "unsupported", "constructed", "leader", "escort", "escort_end"}
     for event in logged:
-        assert f"`mapgen_director {event}" in readme
+        assert re.search(rf"`mapgen_director {event}[ =]", readme), event
 
 
 def test_every_director_detour_is_in_its_gamedata_with_a_symbol_and_no_float_return() -> None:
@@ -112,27 +114,57 @@ def test_every_director_detour_is_in_its_gamedata_with_a_symbol_and_no_float_ret
         assert function["return"] in {"int", "void", "bool"}
 
 
-def test_a_detour_with_a_return_value_takes_the_return_handle_first() -> None:
+def director_callbacks() -> tuple[dict[str, Keyvalues], dict[str, list[str]]]:
+    """The director's gamedata functions, and each one's callback parameter types."""
     games = Keyvalues.parse((SOURCEMOD / "mapgen_director.games.txt").read_text())
     functions = {kv.real_name: kv for kv in games.find_key("Games").find_key("insurgency").find_key("Functions")}
     source = (SOURCEMOD / "mapgen_director.sp").read_text()
     callbacks = dict(re.findall(r'Detour(?:Post)?\(conf, "([^"]+)", (\w+)\)', source))
     assert set(callbacks) == set(functions)
+    parameters = {}
+    for name, callback in callbacks.items():
+        signature = re.search(rf"MRESReturn {callback}\(([^)]*)\)", source)
+        assert signature is not None, name
+        parameters[name] = [part.split()[0] for part in signature.group(1).split(",") if part.strip()]
+    return functions, parameters
+
+
+def test_a_detour_with_a_return_value_takes_the_return_handle_after_this() -> None:
+    functions, parameters = director_callbacks()
     for name, function in functions.items():
-        signature = re.search(rf"MRESReturn {callbacks[name]}\(([^)]*)\)", source)
-        assert signature is not None
-        takes_return = signature.group(1).startswith("DHookReturn")
+        types = parameters[name]
+        if types and types[0] == "Address":
+            types = types[1:]
+        takes_return = bool(types) and types[0] == "DHookReturn"
         assert takes_return == (function["return"] != "void"), name
 
 
-def test_the_director_logs_the_lever_once_the_game_log_is_open() -> None:
+def test_a_detour_given_this_takes_it_as_an_address_first() -> None:
+    functions, parameters = director_callbacks()
+    given = {name for name, function in functions.items() if function["this"] == "address"}
+    assert given == {name for name, types in parameters.items() if types[:1] == ["Address"]}
+    assert "CINSBotEscort::OnEnd" in given
+    assert "CINSBotEscort::ctor" in given
+
+
+def test_the_hot_director_detours_read_no_game_memory_and_log_nothing() -> None:
     source = (SOURCEMOD / "mapgen_director.sp").read_text()
-    start = re.search(r"void OnPluginStart\(\)(.*?)\n}", source, re.S)
-    assert start is not None
-    assert "lever=escort_leader" not in start.group(1)
-    map_start = re.search(r"void OnMapStart\(\)(.*?)\n}", source, re.S)
-    assert map_start is not None
-    assert "lever=escort_leader" in map_start.group(1)
+    for callback in ("Detour_MarkBot", "Detour_IsIgnored"):
+        body = re.search(rf"MRESReturn {callback}\(.*?\n}}", source, re.S)
+        assert body is not None, callback
+        for call in ("LoadFromAddress", "LogToGame", "GetEntityAddress", "ClientAt("):
+            assert call not in body.group(0), (callback, call)
+
+
+def test_the_director_logs_the_lever_at_every_round_start() -> None:
+    source = (SOURCEMOD / "mapgen_director.sp").read_text()
+    for function in ("OnPluginStart", "OnMapStart"):
+        body = re.search(rf"void {function}\(\)(.*?)\n}}", source, re.S)
+        assert body is not None
+        assert "lever=escort_leader" not in body.group(1)
+    round_start = re.search(r"void Event_RoundStart\([^)]*\)(.*?)\n}", source, re.S)
+    assert round_start is not None
+    assert "lever=escort_leader" in round_start.group(1)
 
 
 def test_the_telemetry_plugin_samples_no_position_of_the_director_leader() -> None:
