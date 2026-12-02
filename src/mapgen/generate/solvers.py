@@ -263,22 +263,44 @@ def _stretch(edit: _Edit, ident: str, axis: int, towards_low: bool, amount: int)
     edit.set(ident, node["size"], axis, f"size[{axis}]", node["size"][axis] + amount)
 
 
-COVER_CODES = ("cover-blocks-path", "cover-overlaps-cover")
+COVER_CODES = ("cover-blocks-path", "cover-overlaps-cover", "cover-outside-area")
 
 
 def _cover_offenders(spec: Spec) -> list[str]:
-    """IDs of the cover to move, in order: the cover that blocks, or the later one of an overlapping pair."""
+    """IDs of the cover to move: cover that blocks, sticks out of its area, or is the later of an overlapping pair."""
     found = []
     for finding in lint_spec(spec):
-        if finding.code == "cover-blocks-path":
+        if finding.code in ("cover-blocks-path", "cover-outside-area"):
             found.append(finding.ids[0])
         elif finding.code == "cover-overlaps-cover":
             found.append(finding.ids[1])
     return sorted(set(found))
 
 
+def _fit_fixes(box: Box, area: Box) -> Iterator[Box]:
+    """Candidate boxes for a cover that sticks out: fewest grid-step shrinks first, then the nearest grid position."""
+    z_size = min(box.size[2], area.size[2])
+    z_min = min(max(box.min[2], area.min[2]), area.max[2] - z_size)
+    steps = [range(0, (box.size[a] - 1) // GRID + 1) for a in (0, 1)]
+    cuts = sorted(((cx, cy) for cx in steps[0] for cy in steps[1]), key=lambda c: (c[0] + c[1], c))
+    for cx, cy in cuts:
+        size = (box.size[0] - cx * GRID, box.size[1] - cy * GRID)
+        if size[0] > area.size[0] or size[1] > area.size[1]:
+            continue
+        reach = [
+            range(-(-(area.min[a] - box.min[a]) // GRID), (area.max[a] - size[a] - box.min[a]) // GRID + 1)
+            for a in (0, 1)
+        ]
+        shifts = sorted(((dx, dy) for dx in reach[0] for dy in reach[1]), key=lambda d: (d[0] ** 2 + d[1] ** 2, d))
+        for dx, dy in shifts:
+            yield Box(min=(box.min[0] + dx * GRID, box.min[1] + dy * GRID, z_min), size=(size[0], size[1], z_size))
+
+
 def _cover_fixes(box: Box, area: Box) -> Iterator[Box]:
     """Candidate boxes for one cover: nudges on the grid nearest first, then shrinks, all inside the area."""
+    if not _inside(box, area):
+        yield from _fit_fixes(box, area)
+        return
     reach = [range(-(-(area.min[a] - box.min[a]) // GRID), (area.max[a] - box.max[a]) // GRID + 1) for a in (0, 1)]
     shifts = sorted(((dx, dy) for dx in reach[0] for dy in reach[1]), key=lambda d: (d[0] ** 2 + d[1] ** 2, d))
     for dx, dy in shifts:
@@ -299,7 +321,7 @@ def _cover_fixes(box: Box, area: Box) -> Iterator[Box]:
 
 
 def _solve_cover_blocks(edit: _Edit, spec: Spec) -> None:
-    """Nudge, or else shrink, each cover that blocks a path or overlaps other cover, inside its area.
+    """Nudge, or else shrink, each cover that blocks a path, overlaps other cover or sticks out of its area.
 
     A fix must clear every cover and path box, so it adds no finding. Cover that cannot be fixed
     inside its area stays where it is, and `lint_solved` reports it as its own finding. The pass
@@ -313,7 +335,7 @@ def _solve_cover_blocks(edit: _Edit, spec: Spec) -> None:
         for ident in _cover_offenders(spec):
             cover = covers[ident]
             area = areas.get(cover.area)
-            if area is None or not _inside(cover.box, area):
+            if area is None:
                 continue
             others = keep + [c.box for c in spec.cover if c.id != ident]
             new = next(

@@ -552,3 +552,81 @@ def test_solved_cover_never_blocks_or_overlaps_and_stays_in_its_area(boxes: list
     fixed, _ = solve(spec_of(data))
     assert _in_area(fixed)
     assert not {f.code for f in lint_solved(fixed)} & {"cover-blocks-path", "cover-overlaps-cover"}
+
+
+def _outside_codes(spec: Spec) -> set[str]:
+    return {f.code for f in lint_spec(spec)} & {"cover-outside-area"}
+
+
+def test_cover_sticking_out_of_its_area_moves_inside() -> None:
+    data = base()
+    plaza = find(data["areas"], "plaza")
+    far = plaza["min"][0] + plaza["size"][0] - 32
+    data["cover"].append(
+        {"id": "crate_out", "area": "plaza", "min": [far, plaza["min"][1] + 128, 0], "size": [64, 64, 64]}
+    )
+    assert _outside_codes(spec_of(data))
+    fixed, changes = solve(spec_of(data))
+    crate = next(c for c in fixed.cover if c.id == "crate_out")
+    assert crate.box.size == (64, 64, 64)
+    assert crate.box.min[0] == plaza["min"][0] + plaza["size"][0] - 64
+    assert _in_area(fixed)
+    assert not {f.code for f in lint_solved(fixed)} & {"cover-outside-area", "cover-unsolved"}
+    assert {c.id for c in changes if c.solver == "cover blocks"} == {"crate_out"}
+
+
+def test_cover_too_large_for_its_area_moves_inside_and_shrinks() -> None:
+    data = base()
+    hall = find(data["areas"], "hall_south")
+    hall["size"] = [256, 96, 192]
+    x, y = hall["min"][0], hall["min"][1]
+    data["cover"].append({"id": "crate_big", "area": "hall_south", "min": [x + 64, y - 32, 0], "size": [64, 192, 64]})
+    assert _outside_codes(spec_of(data))
+    fixed, _ = solve(spec_of(data))
+    crate = next(c for c in fixed.cover if c.id == "crate_big")
+    assert crate.box.size[1] <= 96
+    assert crate.box.size[0] == 64
+    assert _in_area(fixed)
+    assert "cover-outside-area" not in {f.code for f in lint_solved(fixed)}
+
+
+def test_cover_outside_its_area_that_cannot_fit_is_reported_as_unsolved() -> None:
+    data = base()
+    hall = find(data["areas"], "hall_south")
+    hall["size"] = [256, 96, 192]
+    x, y = hall["min"][0], hall["min"][1]
+    data["cover"].append({"id": "wall_a", "area": "hall_south", "min": [x, y, 0], "size": [256, 96, 64]})
+    data["cover"].append({"id": "crate_lost", "area": "hall_south", "min": [x + 224, y, 0], "size": [64, 96, 64]})
+    fixed, _ = solve(spec_of(data))
+    lost = next(c for c in fixed.cover if c.id == "crate_lost")
+    assert lost.box.min == (x + 224, y, 0)
+    findings = {(f.code, f.ids) for f in lint_solved(fixed)}
+    assert ("cover-unsolved", ("crate_lost", "hall_south")) in findings
+    assert "cover-outside-area" not in {code for code, _ in findings}
+
+
+def test_outside_fix_combines_with_blocking_and_overlap_fixes() -> None:
+    data = base()
+    plaza = find(data["areas"], "plaza")
+    far = plaza["min"][0] + plaza["size"][0] - 32
+    data["cover"].append(
+        {"id": "crate_out", "area": "plaza", "min": [far, plaza["min"][1] + 128, 0], "size": [64, 64, 64]}
+    )
+    data["cover"].append({"id": "crate_twin", "area": "plaza", "min": [1056, 224, 0], "size": [64, 64, 64]})
+    data["cover"].append({"id": "crate_door", "area": "plaza", "min": [800, 64, 0], "size": [32, 64, 64]})
+    fixed, _ = solve(spec_of(data))
+    assert _in_area(fixed)
+    assert _cover_codes(fixed) == set()
+    assert not _outside_codes(fixed)
+
+
+def test_outside_cover_fix_is_byte_identical() -> None:
+    data = base()
+    plaza = find(data["areas"], "plaza")
+    far = plaza["min"][0] + plaza["size"][0] - 32
+    data["cover"].append(
+        {"id": "crate_out", "area": "plaza", "min": [far, plaza["min"][1] + 128, 0], "size": [64, 64, 64]}
+    )
+    runs = [solve(spec_of(data)) for _ in range(2)]
+    dumps = [json.dumps([r[0].model_dump(mode="json"), change_log_document(r[1])]) for r in runs]
+    assert dumps[0] == dumps[1]
