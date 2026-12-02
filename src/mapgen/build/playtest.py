@@ -673,6 +673,7 @@ def round_result(
         waves=telemetry.waves,
         caches=telemetry.caches,
         bot_timeline=telemetry.bot_timeline,
+        leader_areas=telemetry.leader_areas,
         telemetry_samples=len(telemetry.samples),
         telemetry_skipped=telemetry.skipped,
         tick_interval=telemetry.tick_interval,

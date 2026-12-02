@@ -302,3 +302,26 @@ def test_the_round_and_the_summary_carry_how_each_cache_fell() -> None:
     assert r.caches == [CacheFall(stage=0, t=40.0, by="charge")]
     doc = json.loads(summary_json(BuildSummary("b", "mg_x_coop", "succeeded", rounds=[r])))
     assert doc["rounds"][0]["caches"] == [{"by": "charge", "stage": 0, "t": 40.0}]
+
+
+def leader_area(stage: int, area: int, length: float) -> str:
+    return f"L 01/02/2030 - 10:00:00: mapgen_director leader_area stage={stage} area={area} length={length:.1f} t=1.00"
+
+
+def test_leader_areas_are_listed_per_stage_in_stage_order() -> None:
+    result = tm.parse_round([leader_area(1, 70, 900.5), leader_area(0, 12, 400.0), leader_area(0, 12, 400.0)])
+    assert [(a.stage, a.area, a.length) for a in result.leader_areas] == [(0, 12, 400.0), (1, 70, 900.5)]
+
+
+def test_malformed_leader_area_lines_are_skipped_and_counted() -> None:
+    bad = [
+        "L 01/02/2030 - 10:00:00: mapgen_director leader_area stage=0 area=3 t=1.00",  # no length
+        leader_area(0, 3, 1.0).replace("area=3", "area=x"),
+        leader_area(-1, 3, 1.0),
+        leader_area(0, -3, 1.0),
+        leader_area(0, 3, -1.0),
+        leader_area(256, 3, 1.0),
+    ]
+    result = tm.parse_round([*bad, leader_area(0, 3, 1.0)])
+    assert result.skipped == len(bad)
+    assert len(result.leader_areas) == 1

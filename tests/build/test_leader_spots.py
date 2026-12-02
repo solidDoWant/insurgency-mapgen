@@ -1,0 +1,97 @@
+"""The director's leader goes on a nav area that the Security spawn can walk to."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import networkx as nx
+
+from mapgen.build.leader_spots import LeaderSpot, choose_leader_area, leader_spots, spots_text, write_leader_spots
+
+
+def _graph(positions: dict[int, tuple[float, float, float]], edges: list[tuple[int, int, float]]) -> nx.DiGraph[int]:
+    graph: nx.DiGraph[int] = nx.DiGraph()
+    for area, position in positions.items():
+        graph.add_node(area, position=position)
+    for a, b, distance in edges:
+        graph.add_edge(a, b, distance=distance)
+    return graph
+
+
+# 1 is the spawn; 2 and 3 lie on the way out; 4 is next to the objective but cut off; 5 is far but linked.
+POSITIONS = {
+    1: (0.0, 0.0, 0.0),
+    2: (500.0, 0.0, 0.0),
+    3: (1000.0, 0.0, 0.0),
+    4: (1990.0, 0.0, 0.0),
+    5: (1500.0, 0.0, 0.0),
+}
+OBJECTIVE = (2000.0, 0.0, 0.0)
+
+
+def test_leader_area_is_the_nearest_to_the_objective_that_the_spawn_reaches() -> None:
+    graph = _graph(POSITIONS, [(1, 2, 500.0), (2, 3, 500.0), (3, 5, 500.0)])
+    assert choose_leader_area(graph, OBJECTIVE, [1]) == (5, 1500.0)
+
+
+def test_search_goes_outward_past_an_area_that_the_spawn_cannot_reach() -> None:
+    # Area 4 is the nearest to the objective, but no walk leads to it; area 5 is the next one out.
+    graph = _graph(POSITIONS, [(1, 2, 500.0), (2, 3, 500.0), (3, 5, 500.0)])
+    area, _ = choose_leader_area(graph, OBJECTIVE, [1]) or (0, 0.0)
+    assert area != 4
+
+
+def test_nearest_area_is_taken_when_the_spawn_reaches_it() -> None:
+    graph = _graph(POSITIONS, [(1, 2, 500.0), (2, 3, 500.0), (3, 5, 500.0), (5, 4, 490.0)])
+    assert choose_leader_area(graph, OBJECTIVE, [1]) == (4, 1990.0)
+
+
+def test_one_way_connection_towards_the_spawn_does_not_count() -> None:
+    graph = _graph(POSITIONS, [(1, 2, 500.0), (4, 3, 990.0)])
+    assert choose_leader_area(graph, OBJECTIVE, [1]) == (2, 500.0)
+
+
+def test_equal_distances_go_to_the_lower_area_id() -> None:
+    graph = _graph(
+        {1: (0.0, 0.0, 0.0), 8: (100.0, 50.0, 0.0), 7: (100.0, -50.0, 0.0)},
+        [(1, 8, 112.0), (1, 7, 112.0)],
+    )
+    area, _ = choose_leader_area(graph, (100.0, 0.0, 0.0), [1]) or (0, 0.0)
+    assert area == 7
+
+
+def test_same_inputs_give_the_same_area_and_file_bytes() -> None:
+    graph = _graph(POSITIONS, [(1, 2, 500.0), (2, 3, 500.0), (3, 5, 500.0)])
+    stages = [{"stage": 0, "objective": {"position": OBJECTIVE}, "security_spawn": {"nav_areas": [1]}}]
+    first = spots_text(leader_spots(graph, stages))
+    assert first == spots_text(leader_spots(graph, stages))
+    assert first == "0 5 1500.0 0.0 0.0 1500.0\n"
+
+
+def test_no_spawn_area_on_the_graph_gives_no_area() -> None:
+    graph = _graph(POSITIONS, [(1, 2, 500.0)])
+    assert choose_leader_area(graph, OBJECTIVE, []) is None
+    assert choose_leader_area(graph, OBJECTIVE, [99]) is None
+
+
+def test_stage_without_objective_or_spawn_has_no_spot() -> None:
+    graph = _graph(POSITIONS, [(1, 2, 500.0)])
+    stages: list[dict[str, object]] = [
+        {"stage": 0, "objective": None, "security_spawn": {"nav_areas": [1]}},
+        {"stage": 1, "objective": {"position": OBJECTIVE}, "security_spawn": None},
+    ]
+    assert leader_spots(graph, stages) == []
+
+
+def test_file_lists_stages_in_order() -> None:
+    spots = [LeaderSpot(1, 9, (1.0, 2.0, 3.0), 4.0), LeaderSpot(0, 8, (5.0, 6.0, 7.0), 8.0)]
+    assert spots_text(spots) == "0 8 5.0 6.0 7.0 8.0\n1 9 1.0 2.0 3.0 4.0\n"
+
+
+def test_missing_inputs_leave_an_empty_file(tmp_path: Path) -> None:
+    stale = tmp_path / "insurgency" / "addons" / "sourcemod" / "data" / "mapgen_leader_spots.txt"
+    stale.parent.mkdir(parents=True)
+    stale.write_text("0 1 0.0 0.0 0.0 0.0\n", encoding="utf-8")
+    missing = tmp_path / "none"
+    assert write_leader_spots(tmp_path, missing, missing, missing, "m") == 0
+    assert stale.read_text(encoding="utf-8") == ""

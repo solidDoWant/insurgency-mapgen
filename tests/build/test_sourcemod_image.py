@@ -9,6 +9,7 @@ import pytest
 from srctools.keyvalues import Keyvalues
 
 from mapgen.build import playtest as pt
+from mapgen.build.leader_spots import LEADER_SPOTS_FILE
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCEMOD = ROOT / "images" / "builder" / "sourcemod"
@@ -100,6 +101,7 @@ def test_the_director_logs_every_documented_line() -> None:
         "mapgen_director escort_rearm bot=%d after=%.2f t=%.2f",
         "mapgen_director wave n=%d respawned=%d stage=%d t=%.2f",
         "mapgen_director cache_charge stage=%d bot=%d t=%.2f",
+        "mapgen_director leader_area stage=%d area=%d length=%.1f t=%.2f",
         "mapgen_director leader_cache stage=%d dist=%.1f sees=%d t=%.2f",
         "mapgen_director closest_to_cache stage=%d dist=%.1f sees=%d t=%.2f",
         "mapgen_director bot_timeline bot=%d action=%s dist=%.1f has_target=%d t=%.2f",
@@ -112,6 +114,7 @@ def test_the_director_logs_every_documented_line() -> None:
         "unsupported",
         "constructed",
         "leader",
+        "leader_area",
         "escort",
         "escort_end",
         "escort_rearm",
@@ -338,3 +341,14 @@ def test_the_charge_is_planted_only_by_a_living_security_bot_never_the_puppet() 
     assert charge is not None
     assert "!IsReinforcement(client) || !IsPlayerAlive(client) || !NearCache(client, cache)" in charge.group(1)
     assert "BlastCache(cache, client)" in charge.group(1)
+
+
+def test_director_places_the_leader_on_the_nav_area_the_worker_wrote() -> None:
+    source = (SOURCEMOD / "mapgen_director.sp").read_text()
+    assert 'BuildPath(Path_SM, path, sizeof(path), "data/mapgen_leader_spots.txt")' in source
+    assert "mapgen_director leader_area stage=%d area=%d length=%.1f" in source
+    assert "SpotOfStage(g_stage)" in source
+
+
+def test_the_worker_writes_the_file_the_director_reads() -> None:
+    assert LEADER_SPOTS_FILE.as_posix() == "addons/sourcemod/data/mapgen_leader_spots.txt"

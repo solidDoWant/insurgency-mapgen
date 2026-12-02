@@ -3,6 +3,7 @@
 The plugin (``images/builder/sourcemod``) writes ``mapgen_telemetry <event> key=value ...`` lines;
 the director plugin's ``mapgen_director wave ...`` lines give the reinforcement waves, and its
 ``mapgen_director cache_charge ...`` lines tell which caches a planted charge destroyed, and its
+``mapgen_director leader_area ...`` lines name the nav area of the puppet leader in each stage, and its
 ``mapgen_director bot_timeline ...`` lines give each Security bot's action, distance to the leader and
 escort-target state every few game seconds.
 The log is untrusted input: a line that does not parse, or has a missing, non-finite or out-of-range
@@ -18,7 +19,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from mapgen.build.models import BotSegment, BotTimeline, CacheCause, CacheFall, Capture, StageWaves
+from mapgen.build.models import BotSegment, BotTimeline, CacheCause, CacheFall, Capture, LeaderArea, StageWaves
 from mapgen.model.nav import NavFormatError, load_nav
 from mapgen.model.objectives import AreaLocator
 
@@ -26,11 +27,13 @@ from mapgen.model.objectives import AreaLocator
 _LEADER = re.compile(r"^L \d\d/\d\d/\d{4} - \d\d:\d\d:\d\d: mapgen_director leader uid=(?P<uid>\d{1,10}) ")
 _WAVE = re.compile(r"^L \d\d/\d\d/\d{4} - \d\d:\d\d:\d\d: mapgen_director wave(?P<rest>.*)$")
 _CHARGE = re.compile(r"^L \d\d/\d\d/\d{4} - \d\d:\d\d:\d\d: mapgen_director cache_charge(?P<rest>.*)$")
+_LEADER_AREA = re.compile(r"^L \d\d/\d\d/\d{4} - \d\d:\d\d:\d\d: mapgen_director leader_area(?P<rest>.*)$")
 _TIMELINE = re.compile(r"^L \d\d/\d\d/\d{4} - \d\d:\d\d:\d\d: mapgen_director bot_timeline(?P<rest>.*)$")
 _ACTION = re.compile(r"^[A-Za-z0-9_]{1,40}$")
 _LINE = re.compile(r"^L \d\d/\d\d/\d{4} - \d\d:\d\d:\d\d: mapgen_telemetry (?P<event>\S+)(?P<rest>.*)$")
 MAX_LINE = 512
 MAX_STAGE = 255
+MAX_AREA = 4_294_967_295
 MAX_COORD = 1_000_000.0
 MAX_TIME = 10_000_000.0
 _REQUIRED: dict[str, tuple[str, ...]] = {
@@ -42,6 +45,7 @@ _REQUIRED: dict[str, tuple[str, ...]] = {
     "pos": ("uid", "team", "x", "y", "z", "t"),
     "wave": ("n", "respawned", "stage", "t"),
     "cache_charge": ("stage", "bot", "t"),
+    "leader_area": ("stage", "area", "length"),
     "bot_timeline": ("bot", "action", "dist", "has_target", "t"),
 }
 # Bots on a team; a wave never respawns more.
@@ -70,6 +74,7 @@ class RoundTelemetry:
     waves: list[StageWaves] = field(default_factory=list)
     caches: list[CacheFall] = field(default_factory=list)
     bot_timeline: list[BotTimeline] = field(default_factory=list)
+    leader_areas: list[LeaderArea] = field(default_factory=list)
 
 
 @dataclass
@@ -167,6 +172,19 @@ def _wave(line: str, rest: str) -> tuple[int, int]:
     return stage, respawned
 
 
+def _leader_area(line: str, rest: str) -> LeaderArea:
+    """The stage, nav area and walk length of one ``leader_area`` line; raises ``_Bad`` when it does not parse."""
+    if len(line) > MAX_LINE:
+        raise _Bad(line[:40])
+    fields = _fields("leader_area", rest)
+    stage = _integer(fields, "stage", MAX_STAGE)
+    area = _integer(fields, "area", MAX_AREA)
+    length = _number(fields, "length", MAX_COORD * 100)
+    if stage < 0 or area < 0 or length < 0:
+        raise _Bad("leader_area")
+    return LeaderArea(stage=stage, area=area, length=round(length, 1))
+
+
 def _charge(line: str, rest: str) -> int:
     """The stage of one ``cache_charge`` line; raises ``_Bad`` when it does not parse."""
     if len(line) > MAX_LINE:
@@ -242,17 +260,22 @@ def _director_line(
     charged: set[int],
     timeline: list[_TimelineSample],
 ) -> bool:
-    """Reads a director ``wave``, ``cache_charge`` or ``bot_timeline`` line; ``False`` for other lines.
+    """Reads a director ``wave``, ``cache_charge``, ``leader_area`` or ``bot_timeline`` line; ``False`` for others.
 
     A director line that does not parse counts in ``result.skipped``.
     """
     charge = _CHARGE.match(line)
     wave = _WAVE.match(line)
     tick = _TIMELINE.match(line)
-    if charge is None and wave is None and tick is None:
+    area = _LEADER_AREA.match(line)
+    if charge is None and wave is None and tick is None and area is None:
         return False
     try:
-        if tick is not None:
+        if area is not None:
+            found = _leader_area(line, area["rest"])
+            if all(known.stage != found.stage for known in result.leader_areas):
+                result.leader_areas.append(found)
+        elif tick is not None:
             timeline.append(_timeline(line, tick["rest"]))
         elif charge is not None:
             charged.add(_charge(line, charge["rest"]))
@@ -318,6 +341,7 @@ def parse_round(lines: Iterable[str]) -> RoundTelemetry:
     if seen:
         result.stages_reached = total + len(done)
     result.bot_timeline = summarise_timeline(timeline)
+    result.leader_areas.sort(key=lambda found: found.stage)
     result.waves = [StageWaves(stage=s, waves=w, respawned=r) for s, (w, r) in sorted(waves.items())]
     return result
 
