@@ -12,6 +12,7 @@ import json
 import subprocess
 import time
 from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -20,7 +21,7 @@ from mapgen.analyze.output import dumps
 from mapgen.build.vmf import BuiltMap
 from mapgen.generate.brief import Brief, new_brief
 from mapgen.generate.llm import LLM, MODEL
-from mapgen.generate.loop import BuildOutcome, BuildRunner, GenerateError, SimMode, generate
+from mapgen.generate.loop import BuildOutcome, BuildRunner, GenerateError, RunResult, SimMode, generate
 from mapgen.generate.prompt import prompt_versions
 from mapgen.sim.screen import SIM_VERSION, SimScreen
 
@@ -160,10 +161,17 @@ def run_gate(
     progress: Callable[[str], None] = lambda _message: None,
     sim_mode: SimMode = "off",
     screen: SimScreen | None = None,
+    parallel: int = 1,
 ) -> GateResult:
-    """Run briefs from consecutive seeds until the streak reaches `target`, `max_maps` ran, or an error."""
-    if target < 1 or max_maps < 1:
-        raise GenerateError("target and max_maps must be at least 1")
+    """Run briefs from consecutive seeds until the streak reaches `target`, `max_maps` ran, or an error.
+
+    Up to `parallel` seeds run at once. Results are recorded in seed order, so `streak.json` does not depend on
+    which seed finishes first. After a failure no new seed starts until the running ones are done. After an
+    error nothing new starts, the running seeds below the error seed are recorded, and the seeds above it are
+    dropped and run again with the next call.
+    """
+    if target < 1 or max_maps < 1 or parallel < 1:
+        raise GenerateError("target, max_maps and parallel must be at least 1")
     path = out / STREAK_FILE
     current: dict[str, Any] = {
         "git_commit": commit,
@@ -192,21 +200,8 @@ def run_gate(
     maps = [m for m in maps if int(m["seed"]) < seed]
     if maps and int(max(m["seed"] for m in maps)) + 1 != seed:
         maps = []
-    tagged = _TagRunner(runner)
-    stopped: str | None = None
-
-    def save() -> dict[str, Any]:
-        document = streak_document(environment, maps, target)
-        out.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(dumps(document))
-        return document
-
-    for _ in range(max_maps):
-        if streak_length(maps) >= target:
-            break
-        brief = brief_for(seed)
-        progress(f"seed {seed}: {brief.map_name}")
-        result = generate(
+    pool = _SeedPool(
+        run_seed=lambda seed, brief, tagged: generate(
             brief,
             llm,
             tagged,
@@ -220,28 +215,138 @@ def run_gate(
             progress=progress,
             sim_mode=sim_mode,
             screen=screen,
-        )
-        if result.outcome == "error":
-            stopped = f"seed {seed}: {result.error}"
-            break
-        if tagged.tag is not None:
-            recorded_tag = environment["builder_tag"]
-            if recorded_tag is not None and recorded_tag != tagged.tag:
-                progress("the builder image changed: starting a new streak")
-                maps = []
-            environment["builder_tag"] = tagged.tag
-        maps.append(
-            {
-                **({"sim": result.run["sim"]["revisions"]} if sim_mode != "off" else {}),
-                "seed": seed,
-                "map": brief.map_name,
-                "outcome": result.outcome,
-                "revisions": result.revisions,
-                "wall_seconds": result.run["wall_seconds"],
-                "tokens": result.run["tokens"],
-            }
-        )
-        progress(f"seed {seed}: {result.outcome} after {result.revisions} revisions; streak {streak_length(maps)}")
-        save()
-        seed += 1
-    return GateResult(save(), stopped)
+        ),
+        runner=runner,
+        brief_for=brief_for,
+        progress=progress,
+        sim_mode=sim_mode,
+        environment=environment,
+        maps=maps,
+        target=target,
+        max_maps=max_maps,
+        parallel=parallel,
+        save=lambda: _save(path, out, environment, maps, target),
+    )
+    stopped = pool.run(seed)
+    return GateResult(_save(path, out, environment, maps, target), stopped)
+
+
+def _save(
+    path: Path, out: Path, environment: Mapping[str, Any], maps: Sequence[Mapping[str, Any]], target: int
+) -> dict[str, Any]:
+    document = streak_document(environment, maps, target)
+    out.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(dumps(document))
+    return document
+
+
+class _SeedPool:
+    """Runs seeds on worker threads and records their results in seed order.
+
+    Seeds finish in any order, but a result waits for every lower seed before it is recorded. Each seed gets its own
+    `_TagRunner`, so the builder tag recorded for a seed is the one its own builds used.
+    """
+
+    def __init__(
+        self,
+        *,
+        run_seed: Callable[[int, Brief, _TagRunner], RunResult],
+        runner: BuildRunner,
+        brief_for: Callable[[int], Brief],
+        progress: Callable[[str], None],
+        sim_mode: SimMode,
+        environment: dict[str, Any],
+        maps: list[dict[str, Any]],
+        target: int,
+        max_maps: int,
+        parallel: int,
+        save: Callable[[], object],
+    ) -> None:
+        self.run_seed = run_seed
+        self.runner = runner
+        self.brief_for = brief_for
+        self.progress = progress
+        self.sim_mode = sim_mode
+        self.environment = environment
+        self.maps = maps
+        self.target = target
+        self.max_maps = max_maps
+        self.parallel = parallel
+        self.save = save
+        self.running: dict[Future[RunResult], int] = {}
+        self.briefs: dict[int, Brief] = {}
+        self.taggers: dict[int, _TagRunner] = {}
+        self.finished: dict[int, RunResult] = {}
+        self.next_seed = 0
+        self.next_record = 0
+        self.started = 0
+        self.stopped: str | None = None
+        self.halted = False  # a seed ended in an error: start nothing new, even while a lower seed still runs
+        self.paused = False  # a seed failed: start nothing new until the running seeds are done
+
+    def may_start(self) -> bool:
+        if self.stopped is not None or self.halted or self.paused:
+            return False
+        if self.started >= self.max_maps or len(self.running) >= self.parallel:
+            return False
+        # Stop once the streak could reach the target from the seeds already started.
+        return streak_length(self.maps) + (self.next_seed - self.next_record) < self.target
+
+    def run(self, first_seed: int) -> str | None:
+        """Run seeds from `first_seed`; return why the gate stopped on an error, or `None`."""
+        self.next_seed = self.next_record = first_seed
+        with ThreadPoolExecutor(max_workers=self.parallel) as pool:
+            while True:
+                while self.may_start():
+                    seed = self.next_seed
+                    self.briefs[seed] = self.brief_for(seed)
+                    self.taggers[seed] = _TagRunner(self.runner)
+                    self.progress(f"seed {seed}: {self.briefs[seed].map_name}")
+                    self.running[pool.submit(self.run_seed, seed, self.briefs[seed], self.taggers[seed])] = seed
+                    self.next_seed += 1
+                    self.started += 1
+                if not self.running:
+                    break
+                done, _ = wait(self.running, return_when=FIRST_COMPLETED)
+                for future in sorted(done, key=lambda f: self.running[f]):
+                    self.finished[self.running.pop(future)] = future.result()
+                outcomes = {result.outcome for result in self.finished.values()}
+                self.halted = self.halted or "error" in outcomes
+                self.paused = self.paused or "failed" in outcomes
+                self.record_finished()
+                if not self.running:
+                    self.paused = False
+        if self.finished:
+            self.progress(f"seeds {sorted(self.finished)} finished behind an error and run again next time")
+        return self.stopped
+
+    def record_finished(self) -> None:
+        while self.stopped is None and self.next_record in self.finished:
+            seed = self.next_record
+            result = self.finished.pop(seed)
+            self.next_record += 1
+            if result.outcome == "error":
+                self.stopped = f"seed {seed}: {result.error}"
+                break
+            tag = self.taggers[seed].tag
+            if tag is not None:
+                recorded_tag = self.environment["builder_tag"]
+                if recorded_tag is not None and recorded_tag != tag:
+                    self.progress("the builder image changed: starting a new streak")
+                    self.maps.clear()
+                self.environment["builder_tag"] = tag
+            self.maps.append(
+                {
+                    **({"sim": result.run["sim"]["revisions"]} if self.sim_mode != "off" else {}),
+                    "seed": seed,
+                    "map": self.briefs[seed].map_name,
+                    "outcome": result.outcome,
+                    "revisions": result.revisions,
+                    "wall_seconds": result.run["wall_seconds"],
+                    "tokens": result.run["tokens"],
+                }
+            )
+            self.progress(
+                f"seed {seed}: {result.outcome} after {result.revisions} revisions; streak {streak_length(self.maps)}"
+            )
+            self.save()
