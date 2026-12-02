@@ -32,3 +32,7 @@ The corpus test `tests/corpus/test_corpus_sim_calibration.py` runs this on the d
 ## Run time
 
 The occupancy EMD is an exact transport problem, so its cost grows with the square of the number of occupied cells. On random data, one 64-unit-cell comparison took about 10 seconds for 470 cells on each side and about 80 seconds for 870 cells on each side. One 256-unit-cell comparison took 0.6 seconds for 225 cells on each side. The fit makes two such comparisons (occupancy and kills) for each fit map in each loss evaluation, plus the simulated rounds. With 12 members and 8 generations a fit makes about 110 evaluations. The estimate is about 2 hours on the VM. The default of 20 generations and a population multiplier of 8 would take about 16 hours.
+
+## The screen and its thresholds
+
+`mapgen.sim.screen` plays a compiled map with the fitted parameters of a calibration report and judges five values against the stock maps' ranges (the list is in [Generate a map from a brief](../user/generate.md)). `mapgen sim thresholds` writes the ranges with the parameters and their sha256. Bump `SIM_VERSION` when a change to the simulator or to the metrics moves the values: a thresholds file for another version is refused.

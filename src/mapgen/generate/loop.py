@@ -37,6 +37,7 @@ from mapgen.generate.llm import LLM, MODEL, LLMError, LLMResponse, RecordedCall,
 from mapgen.generate.plan import AnswerError, fenced_yaml, load_yaml, parse_plan
 from mapgen.generate.prompt import builder_prompt, director_prompt, prompt_versions
 from mapgen.generate.solvers import solve
+from mapgen.sim.screen import SIM_VERSION, ScreenError, SimScreen
 from mapgen.spec.lint import lint_spec
 from mapgen.spec.model import Spec, parse_spec
 from mapgen.spec.ring import ring_shortages
@@ -51,6 +52,8 @@ _MAP_NAME = re.compile(r"[a-z0-9_]+")
 _SUMMARY = TypeAdapter(BuildSummary)
 
 Outcome = Literal["passed", "failed", "error"]
+SimMode = Literal["off", "screen", "shadow"]
+SIM_FINDING = "simulator_thresholds"
 
 
 class GenerateError(RuntimeError):
@@ -93,6 +96,11 @@ class BuildRunner(Protocol):
 
     def build(self, built: BuiltMap, folder: Path) -> BuildOutcome: ...
 
+    def compile(self, built: BuiltMap, folder: Path) -> Path:
+        """Compile the map and generate its nav without playing rounds; return the path of the `.bsp`, with the
+        `.nav` and the map script beside it. Raise `RemoteBuildError` when the service could not do it."""
+        ...
+
 
 def _outcome_from_json(item: object, where: str) -> BuildOutcome:
     if not isinstance(item, Mapping) or not isinstance(item.get("summary"), Mapping):
@@ -109,9 +117,19 @@ def _outcome_from_json(item: object, where: str) -> BuildOutcome:
 class RecordedBuilds:
     """The fake runner: replays recorded builds in order, build k answering the k-th build of the run."""
 
-    def __init__(self, outcomes: Sequence[BuildOutcome]) -> None:
+    def __init__(self, outcomes: Sequence[BuildOutcome], compiled: Sequence[Path] = ()) -> None:
         self.outcomes = tuple(outcomes)
+        self.compiled = tuple(compiled)
         self.position = 0
+        self.compiles = 0
+
+    def compile(self, built: BuiltMap, folder: Path) -> Path:
+        if self.compiles >= len(self.compiled):
+            raise RemoteBuildError(
+                f"compile {self.compiles + 1}: the recording has only {len(self.compiled)} compiled maps"
+            )
+        self.compiles += 1
+        return self.compiled[self.compiles - 1]
 
     def build(self, built: BuiltMap, folder: Path) -> BuildOutcome:
         if self.position >= len(self.outcomes):
@@ -163,6 +181,9 @@ class RemoteRunner:
         self.options = dict(options)
         self.wait_seconds = wait_seconds
         self.progress = progress
+
+    def compile(self, built: BuiltMap, folder: Path) -> Path:
+        raise RemoteBuildError("the build service has no compile-only mode yet, so the simulator cannot screen a map")
 
     def build(self, built: BuiltMap, folder: Path) -> BuildOutcome:
         request = prepare_build(built, folder, self.options)
@@ -280,6 +301,9 @@ class _Run:
         self.progress: Callable[[str], None] = lambda _message: None
         self.replanned: list[int] = []
         self.repairs: list[dict[str, Any]] = []
+        self.sim_mode: SimMode = "off"
+        self.screen: SimScreen | None = None
+        self.verdicts: list[dict[str, Any]] = []
 
     def write(self, name: str, content: str | bytes) -> None:
         data = content.encode("utf-8") if isinstance(content, str) else content
@@ -386,10 +410,14 @@ def generate(
     claude_version: str | None = None,
     clock: Callable[[], float] = time.monotonic,
     progress: Callable[[str], None] = lambda _message: None,
+    sim_mode: SimMode = "off",
+    screen: SimScreen | None = None,
 ) -> RunResult:
     """Run the loop for one brief and write its records to `<out>/<map>/`."""
     if max_revisions < 1:
         raise GenerateError("max_revisions must be at least 1")
+    if (sim_mode != "off") != (screen is not None):
+        raise GenerateError("the simulator modes need a screen, and a screen needs a mode")
     folder = out / check_map_name(brief.map_name)
     if folder.exists():
         if not force:
@@ -402,6 +430,7 @@ def generate(
     run.write("brief.yaml", brief_text)
     run.brief_text = brief_text
     run.progress = progress
+    run.sim_mode, run.screen = sim_mode, screen
     revisions = 0
     outcome: Outcome = "failed"
     error: str | None = None
@@ -455,12 +484,43 @@ def generate(
         "outcome": outcome,
         "error": error,
         "pipeline_fault": pipeline_fault,
+        "sim": {
+            "mode": sim_mode,
+            "simulator_version": SIM_VERSION if screen is not None else None,
+            "thresholds_sha256": screen.thresholds_sha256 if screen is not None else None,
+            "revisions": run.verdicts,
+        },
         "wall_seconds": round(clock() - started, 3),
         "tokens": run.tokens(),
     }
     run.write(RUN_FILE, dumps(document))
     run.write(TRANSCRIPT_FILE, dumps(Transcript(tuple(run.calls), tuple(run.builds)).to_json()))
     return RunResult(outcome, revisions, folder, error, document)
+
+
+def _screen(run: _Run, built: BuiltMap, number: int) -> dict[str, Any] | None:
+    """Compile the revision and score it in the simulator; `None` when the simulator is off."""
+    if run.screen is None:
+        return None
+    run.progress(f"revision {number}: simulator")
+    bsp = run.runner.compile(built, run.folder / f"r{number:02d}.compile")
+    try:
+        verdict = run.screen.verdict(bsp)
+    except ScreenError as failure:
+        raise GenerateError(str(failure)) from failure
+    run.write(f"r{number:02d}.sim.json", dumps(verdict))
+    return verdict
+
+
+def _sim_finding(verdict: Mapping[str, Any]) -> CriticFinding:
+    parts = [
+        f"{v['metric']} is {'missing' if v['value'] is None else round(v['value'], 3)}, "
+        f"the stock maps range from {round(v['low'], 3)} to {round(v['high'], 3)}"
+        for v in verdict["violations"]
+    ]
+    return CriticFinding(
+        "blocking", SIM_FINDING, "the simulated rounds fall outside the stock maps: " + "; ".join(parts)
+    )
 
 
 def _revision(
@@ -517,6 +577,10 @@ def _revision(
         return early, solved, change_log
     built = build_map(solved)
     build_folder = run.folder / f"r{number:02d}.build"
+    verdict = _screen(run, built, number)
+    if verdict is not None and not verdict["passed"] and run.sim_mode == "screen":
+        run.verdicts.append({"revision": number, "simulator": verdict, "engine": "skipped"})
+        return [_sim_finding(verdict)], solved, change_log
     try:
         outcome = run.runner.build(built, build_folder)
     except SpecMismatch as mismatch:
@@ -529,6 +593,9 @@ def _revision(
     for finding in found:
         if finding.kind in PIPELINE_FAULTS:
             raise PipelineFault(number, finding)
+    if run.sim_mode != "off":
+        engine = "failed" if any(f.severity == "blocking" for f in found) else "passed"
+        run.verdicts.append({"revision": number, "simulator": verdict, "engine": engine})
     return found, solved, change_log
 
 
@@ -541,6 +608,7 @@ __all__ = [
     "RecordedBuilds",
     "RemoteRunner",
     "RunResult",
+    "SimMode",
     "Transcript",
     "check_map_name",
     "generate",

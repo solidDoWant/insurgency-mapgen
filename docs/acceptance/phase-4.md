@@ -48,7 +48,7 @@ Each automated scenario lists its tests on its `Tests:` line, as pytest node IDs
 **Generator**
 
 14. `mapgen generate --sim` scores each revision in the simulator first and sends only maps that pass the simulator's thresholds to the engine (a simulator failure is a blocking finding and uses up a revision); with `--sim-shadow` every revision goes to both; the run records both verdicts and the simulator version and thresholds in `gate/streak.json`.
-    Tests:
+    Tests: `tests/generate/test_sim_screen.py::test_a_revision_that_fails_the_simulator_is_not_sent_to_the_engine`, `tests/generate/test_sim_screen.py::test_a_revision_that_passes_the_simulator_is_sent_and_both_verdicts_are_recorded`, `tests/generate/test_sim_screen.py::test_in_shadow_mode_a_failing_revision_still_goes_to_the_engine_and_both_verdicts_are_recorded`, `tests/generate/test_sim_screen.py::test_the_gate_records_the_verdicts_the_simulator_version_and_the_thresholds_hash`
 15. **(O)** Over 20 generated maps run in shadow mode, the simulator's pass/fail agrees with the engine gate's on at least 16.
 
 **Human traces**
