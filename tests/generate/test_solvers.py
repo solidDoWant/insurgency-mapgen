@@ -11,7 +11,7 @@ from hypothesis import strategies as st
 
 from mapgen.generate.solvers import SOLVER_ORDER, Change, change_log_document, round_to_grid, solve
 from mapgen.spec import Spec, parse_spec
-from mapgen.spec.lint import lint_data, lint_spec, load_yaml
+from mapgen.spec.lint import lint_data, lint_spec, load_yaml, spawn_cells
 
 FIRST = Path(__file__).resolve().parents[2] / "specs" / "examples" / "first.yaml"
 
@@ -369,3 +369,48 @@ def test_spawn_solving_gives_identical_bytes_on_two_runs() -> None:
     runs = [solve(spec_of(data)) for _ in range(2)]
     dumps = [(s.model_dump_json(), [c.as_dict() for c in changes]) for s, changes in runs]
     assert dumps[0] == dumps[1]
+
+
+def _spawn_cells_of(spec: Spec, stage_id: str, side: str) -> tuple[list[tuple[int, int]], Any, Any]:
+    stage = next(s for s in spec.stages if s.id == stage_id)
+    spawn = getattr(stage, side)
+    area = next(a for a in spec.areas if a.id == spawn.area)
+    return spawn_cells(spawn.zone, area, [c.box for c in spec.cover], spawn.points), spawn, area
+
+
+def test_spawn_points_keep_a_hull_width_from_walls_cover_and_zone_edges() -> None:
+    data = base()
+    spawn = find(data["stages"], "stage_plaza")["defenders"]
+    area = find(data["areas"], spawn["area"])
+    spawn["zone"] = {"min": list(area["min"]), "size": list(area["size"])}  # a zone on the wall lines
+    data["cover"].append(
+        {
+            "id": "block_spawn",
+            "area": area["id"],
+            "min": [area["min"][0] + 250, area["min"][1] + 250, 0],
+            "size": [64, 64, 64],
+        }
+    )
+    fixed, _ = solve(spec_of(data))
+    cells, spawn_after, area_after = _spawn_cells_of(fixed, "stage_plaza", "defenders")
+    assert len(cells) >= 32
+    zone = spawn_after.zone
+    cover = fixed.cover[-1].box
+    for x, y in cells:
+        for axis, value in ((0, x), (1, y)):
+            assert value - area_after.min[axis] >= 32
+            assert area_after.box.max[axis] - value >= 32
+            assert value - zone.min[axis] >= 32
+            assert zone.max[axis] - value >= 32
+        gap_x = max(cover.min[0] - x, x - cover.max[0], 0)
+        gap_y = max(cover.min[1] - y, y - cover.max[1], 0)
+        assert max(gap_x, gap_y) >= 32
+
+
+def test_a_zone_that_cannot_hold_the_points_stays_a_finding_naming_the_zone() -> None:
+    data = base()
+    find(data["stages"], "stage_plaza")["defenders"]["points"] = 1000  # no area has room for this many
+    fixed, _ = solve(spec_of(data))
+    found = [f for f in lint_spec(fixed) if f.code == "spawn-zone-too-small" and f.ids[0] == "stage_plaza"]
+    assert found
+    assert "defenders zone of stage stage_plaza holds" in found[0].message

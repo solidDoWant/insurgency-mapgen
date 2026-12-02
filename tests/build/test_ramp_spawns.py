@@ -35,7 +35,7 @@ RAMP_SPEC: dict[str, Any] = {
         {
             "id": "stage_two",
             "objective": {"kind": "capture", "zone": {"min": [752, 160, 64], "size": [192, 192, 128]}},
-            "attackers": {"area": "low", "zone": {"min": [32, 16, 0], "size": [240, 144, 128]}, "points": 8},
+            "attackers": {"area": "low", "zone": {"min": [32, 16, 0], "size": [240, 208, 128]}, "points": 8},
             "defenders": {"area": "high", "zone": {"min": [560, 304, 64], "size": [448, 192, 128]}, "points": 16},
         },
     ],
@@ -76,9 +76,9 @@ def test_no_spawn_hull_overlaps_a_ramp_wedge() -> None:
 
 
 def test_lint_counts_only_cells_clear_of_the_ramp() -> None:
-    # 16 grid cells fit the attacker zone, but the ramp takes some of them
+    # 9 grid cells fit the attacker zone, but the ramp takes some of them
     data = {**RAMP_SPEC, "stages": [dict(s) for s in RAMP_SPEC["stages"]]}
-    data["stages"][0]["attackers"] = {**data["stages"][0]["attackers"], "points": 16}
+    data["stages"][0]["attackers"] = {**data["stages"][0]["attackers"], "points": 9}
     findings = [f for f in lint_data(data) if f.code == "spawn-zone-too-small"]
     assert [f.ids for f in findings] == [("stage_one", "low")]
 
