@@ -22,7 +22,7 @@ Each automated scenario lists its tests on its `Tests:` line, as pytest node IDs
 5. Checkpoint rules: a capture completes in the capture time for the number of attackers in the zone, a cache stage completes when the cache is destroyed, stages advance and spawns move, counterattacks and waves follow the settings profile (the default matches the round servers), and the round ends on the final objective or the time limit.
    Tests: `tests/sim/test_checkpoint.py::test_capture_time_follows_the_number_of_attackers_up_to_the_cap` `tests/sim/test_checkpoint.py::test_a_cache_stage_completes_when_the_cache_is_destroyed` `tests/sim/test_checkpoint.py::test_stages_advance_and_waves_respawn_at_the_new_spawn` `tests/sim/test_checkpoint.py::test_a_counterattack_waits_for_its_delay_before_the_defenders_can_retake_the_zone` `tests/sim/test_checkpoint.py::test_attacker_waves_stop_when_the_configured_count_is_used` `tests/sim/test_checkpoint.py::test_counterattacks_are_off_in_the_default_profile` `tests/sim/test_checkpoint.py::test_the_round_ends_at_the_time_limit`
 6. A batch of 1,000 rounds of 15 game minutes (0.1 game second tick, 6 v 6, `ministry_coop`, rays on) runs in under 60 seconds on the VM.
-   Tests:
+   Tests: `tests/corpus/test_corpus_sim_speed.py::test_a_thousand_rounds_of_fifteen_minutes_run_in_under_a_minute`
 
 **Policies**
 
