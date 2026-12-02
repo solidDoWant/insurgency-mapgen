@@ -145,7 +145,11 @@ def _objective_check(summary: BuildSummary, spec: Spec | None) -> list[CriticFin
         return []
     found: list[CriticFinding] = []
     for stage in check.stages:
-        if not stage.objective_done:
+        if stage.not_attempted == "earlier_stage_failed":
+            continue
+        if stage.not_attempted is not None:
+            message = f"stage {stage.stage}: the check never tried it ({stage.not_attempted})"
+        elif not stage.objective_done:
             message = f"stage {stage.stage}: the objective did not complete"
         elif stage.spawns_moved is False:
             message = f"stage {stage.stage}: the spawns did not move"

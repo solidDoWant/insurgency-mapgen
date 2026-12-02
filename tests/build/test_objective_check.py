@@ -447,6 +447,7 @@ def test_the_worker_stops_at_a_cache_whose_explosion_logs_no_destroyed_line(tmp_
             attempt=act.TIMING.cache_attempts,
             delay_seconds=act.TIMING.cache_attempts * act.TIMING.cache_interval_seconds,
         ),
+        ObjectiveStage("stage_rear", objective_done=False, not_attempted="earlier_stage_failed"),
     ]
     assert result.objective_check.passed is False
 
@@ -888,3 +889,29 @@ def _first_plan_inputs() -> tuple[str, str, str]:
 def _first_capture_command() -> str:
     built = build_map(_first())
     return obj.capture_commands(obj.stage_plan(built.script, built.vmf, built.name)[0])[0]
+
+
+def _plan(count: int) -> list[obj.StagePlan]:
+    return [obj.StagePlan(f"s{i}", "capture", (0.0, 0.0, 0.0), f"z{i}", 64.0) for i in range(1, count + 1)]
+
+
+@pytest.mark.parametrize("scale", [1, 2, 4])
+def test_the_budget_gives_every_stage_the_same_allowance_however_long_the_plan(scale: int) -> None:
+    one = obj.check_budget_seconds(_plan(1), 120.0, 32.0, scale)
+    assert one == (120.0 + 32.0) / scale
+    for count in (2, 3, 5, 6):
+        assert obj.check_budget_seconds(_plan(count), 120.0, 32.0, scale) == count * one
+
+
+def test_a_cache_stage_allowance_has_no_spawn_protection_wait() -> None:
+    cache = obj.StagePlan("c", "cache", None, "z")
+    assert obj.stage_allowance_seconds(cache, 120.0, 32.0, 4) == 30.0
+
+
+def test_stages_after_a_stop_carry_the_reason_they_were_not_attempted() -> None:
+    stages = obj.unattempted(_plan(4), 2, "budget_used_up")
+    assert [(s.stage, s.objective_done, s.not_attempted) for s in stages] == [
+        ("s3", False, "budget_used_up"),
+        ("s4", False, "budget_used_up"),
+    ]
+    assert obj.unattempted(_plan(2), 2, "game_over") == []

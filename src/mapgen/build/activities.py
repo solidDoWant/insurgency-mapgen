@@ -948,11 +948,16 @@ class BuildActivities:
         scale = request.timescale
         await self._checked(con, pt.timescale_commands(scale))
         stages: list[ObjectiveStage] = []
+        protection = self.round_timing.spawn_protection_seconds
+        budget_until = self.clock() + obj.check_budget_seconds(plan, OBJECTIVE_STAGE_SECONDS, protection, scale)
         for index, stage in enumerate(plan):
+            if index > 0 and (reason := self._check_stop_reason(con, budget_until)) is not None:
+                stages += obj.unattempted(plan, index, reason)
+                break
             con.recorded = []
             con.recording = True
             worked: obj.CacheAttempts | None = None
-            until = self.clock() + OBJECTIVE_STAGE_SECONDS / scale
+            until = self.clock() + obj.stage_allowance_seconds(stage, OBJECTIVE_STAGE_SECONDS, protection, scale)
             if stage.kind == "capture" and stage.target is not None:
                 # Bots spawn protected; a teleport during that time does nothing.
                 await self._read_for(con, self.round_timing.spawn_protection_seconds / scale)
@@ -976,16 +981,27 @@ class BuildActivities:
                 )
             done = await self._with_objective_state(con, stage, done)
             con.recording = False
-            if stage.kind == "capture" and stage.target is not None:
-                for report_line in obj.teleport_report(con.recorded, stage.target):
-                    LOG.info("objective check %s: %s", stage.stage, report_line)
+            self._log_teleport(con, stage)
             stages.append(done)
             if not done.objective_done or done.spawns_moved is False:
+                stages += obj.unattempted(plan, index + 1, "earlier_stage_failed")
                 break
         check = obj.check_result(stages, len(plan))
         await self._load_director(con, request, check)
         await con.send(list(obj.END_COMMANDS))
         return check
+
+    def _log_teleport(self, con: _RoundConsole, stage: obj.StagePlan) -> None:
+        """Log what the plugin replied to a capture stage's teleport."""
+        if stage.kind == "capture" and stage.target is not None:
+            for report_line in obj.teleport_report(con.recorded, stage.target):
+                LOG.info("objective check %s: %s", stage.stage, report_line)
+
+    def _check_stop_reason(self, con: _RoundConsole, budget_until: float) -> str | None:
+        """Why the check cannot start its next stage: the game ended, or the whole check's budget is used up."""
+        if con.game_over:
+            return "game_over"
+        return "budget_used_up" if self.clock() >= budget_until else None
 
     async def _begin_timed_round(
         self, con: _RoundConsole, request: PlaytestInput, since: float, result: PlaytestResult
