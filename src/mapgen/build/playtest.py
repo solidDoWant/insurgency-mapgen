@@ -115,6 +115,8 @@ class RoundTiming:
     cheats_wait_seconds: float = 5.0
     # The console is read this long after each objective-check command, so the server's reply is logged with it.
     reply_seconds: float = 1.0
+    # The most the failed-capture diagnostic waits for a reply that may come late.
+    reply_wait_seconds: float = 10.0
     # A bot spawns protected (30 s); it is moved only after this long.
     spawn_protection_seconds: float = 32.0
     # The cache's explosion is sent this long after the plugin logs the stage's start, and again this long

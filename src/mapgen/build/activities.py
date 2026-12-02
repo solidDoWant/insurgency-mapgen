@@ -969,12 +969,14 @@ class BuildActivities:
         """For a capture that did not complete, adds what the game's objective data says about the points."""
         if stage.kind != "capture" or stage.target is None or done.objective_done:
             return done
-        await self._checked(con, [obj.STATE_COMMAND])
+        # The replies can come a few seconds after the command, so each read waits for its first line.
+        await con.send([obj.STATE_COMMAND])
+        await self._read_for(con, self.round_timing.reply_wait_seconds, lambda line: bool(obj.state_lines([line])))
         await self._read_for(con, self.round_timing.poll_seconds)
         state = obj.state_lines(con.recorded)
         first = len(con.recorded)
-        await self._checked(con, obj.dump_commands(stage.stage))
-        await self._read_for(con, self.round_timing.poll_seconds)
+        await con.send(obj.dump_commands(stage.stage))
+        await self._read_for(con, self.round_timing.reply_wait_seconds)
         return replace(done, developer_lines=[*state, *obj.dump_lines(con.recorded[first:])])
 
     async def _load_director(self, con: _RoundConsole, request: PlaytestInput, check: ObjectiveCheck) -> None:

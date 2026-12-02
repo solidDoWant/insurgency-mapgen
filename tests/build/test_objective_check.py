@@ -871,6 +871,24 @@ def test_dump_lines_stop_at_the_limit() -> None:
     assert len(obj.dump_lines([f"m_{i} : 0" for i in range(obj.DUMP_LIMIT + 1)])) == obj.DUMP_LIMIT
 
 
+def test_the_plugin_capture_line_completes_a_stage_whose_capture_ends_the_round() -> None:
+    plan = [
+        obj.StagePlan("a", "cache", None, "spawnzone_1"),
+        obj.StagePlan("b", "capture", (0.0, 0.0, 64.0), "spawnzone_2", 64.0),
+    ]
+    ended = [
+        "L 01/02/2030 - 10:00:00: mapgen_telemetry captured i=1 team=2 t=95.54",
+        "L 01/02/2030 - 10:00:00: mapgen_telemetry stage_end i=2 reason=round_end",
+    ]
+    assert obj.stage_result(plan, 1, ended).objective_done is True
+    assert obj.stage_result(plan, 1, ended[1:]).objective_done is False
+    # A capture of another stage, or by the other team, is not this stage's.
+    other = ["L 01/02/2030 - 10:00:00: mapgen_telemetry captured i=0 team=2 t=9.0"]
+    assert obj.stage_result(plan, 1, other).objective_done is False
+    insurgents = ["L 01/02/2030 - 10:00:00: mapgen_telemetry captured i=1 team=3 t=9.0"]
+    assert obj.stage_result(plan, 1, insurgents).objective_done is False
+
+
 def test_a_completed_capture_asks_for_no_objective_state(tmp_path: Path) -> None:
     folder, _ = _check_round(tmp_path, {})
     assert obj.STATE_COMMAND not in [c for _, c in _stamped(folder)]
