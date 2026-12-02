@@ -1,5 +1,6 @@
 import json
 import re
+import subprocess
 import threading
 from collections.abc import Sequence
 from pathlib import Path
@@ -8,7 +9,7 @@ from typing import Any
 import pytest
 
 from mapgen.build.remote import RemoteBuildError
-from mapgen.generate.gate import run_gate, streak_length
+from mapgen.generate.gate import git_commit, run_gate, streak_length
 from mapgen.generate.llm import LLMError, LLMResponse
 from mapgen.generate.loop import BuildOutcome, RecordedBuilds
 from tests.generate.test_loop import BUILDER, COMPILE_ERROR, DIRECTOR, PASS, brief
@@ -291,3 +292,33 @@ def test_parallel_one_writes_the_same_streak_file_as_the_sequential_run(tmp_path
     thread, _ = run_in_thread(tmp_path / "many", sequential, target=3, parallel=3)
     finish(thread)
     assert (tmp_path / "one" / "streak.json").read_bytes() == (tmp_path / "many" / "streak.json").read_bytes()
+
+
+def test_an_unknown_commit_never_continues_a_saved_streak(tmp_path: Path) -> None:
+    gate(tmp_path, Script(passing(1)), [PASS], target=9, max_maps=1, commit=None)
+    gate(tmp_path, Script(passing(1)), [PASS], target=9, max_maps=1, commit=None)
+    document = read(tmp_path)
+    assert [m["seed"] for m in document["maps"]] == [1]
+    assert document["streak"] == 1
+
+
+def test_the_commit_is_that_of_the_code_whatever_the_working_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    code = Path(__file__).resolve().parents[2]
+    expected = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=code, capture_output=True, text=True, check=True
+    ).stdout.strip()
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    other = tmp_path / "other"
+    other.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=other, check=True)
+    subprocess.run(
+        ["git", "-c", "user.email=a@b", "-c", "user.name=x", "commit", "-q", "--allow-empty", "-m", "x"],
+        cwd=other,
+        check=True,
+    )
+    for folder in (plain, other):
+        monkeypatch.chdir(folder)
+        assert git_commit() == expected
