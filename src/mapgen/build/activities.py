@@ -1022,8 +1022,9 @@ class BuildActivities:
     ) -> bool:
         """Send the recipe, and re-send the round start until both teams have a bot; ``False`` on timeout.
 
-        Only the lines from index ``first_line`` of the console's log and the game-log lines stamped at or
-        after ``since`` count, so bots of an earlier map load do not stand in for the new ones.
+        With ``first_line`` set (a map load after the build's start), only the console's log lines from that
+        index and the game-log lines stamped at or after ``since`` count, so bots of the earlier load do not
+        stand in for the new ones.
         """
         timing = self.round_timing
 
@@ -1031,7 +1032,7 @@ class BuildActivities:
             file_lines = [
                 line
                 for line in pt.read_server_log_lines(pt.server_logs(con.root, since))
-                if (when := pt.log_epoch(line)) is None or when >= math.floor(since)
+                if first_line == 0 or (when := pt.log_epoch(line)) is None or when >= math.floor(since)
             ]
             return pt.count_bots([*con.log_lines[first_line:], *file_lines]).missing_team() is None
 
