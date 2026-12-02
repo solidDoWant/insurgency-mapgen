@@ -60,9 +60,19 @@ class _TagRunner:
 
 
 def git_commit() -> str | None:
-    """The commit of the code that runs the gate, or `None` outside a git checkout."""
+    """The commit of the checkout the running code comes from, or `None` when it is not in a git checkout.
+
+    Git runs in the code's own folder, so the answer does not depend on the working directory.
+    """
     try:
-        done = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=True, timeout=30)
+        done = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=30,
+            cwd=Path(__file__).resolve().parent,
+        )
     except (OSError, subprocess.SubprocessError):
         return None
     return done.stdout.strip() or None
@@ -186,7 +196,10 @@ def run_gate(
     saved = read_streak(path)
     environment = dict(current)
     maps: list[dict[str, Any]] = []
-    if saved is not None:
+    if saved is not None and commit is None:
+        # Two unknown commits are not equal: without a commit the gate cannot tell that the code is unchanged.
+        progress("the commit of the code is unknown: starting a new streak")
+    elif saved is not None:
         recorded = saved["environment"]
         if all(recorded.get(k) == current[k] for k in _ENVIRONMENT_KEYS if k != "builder_tag"):
             environment["builder_tag"] = recorded.get("builder_tag")
