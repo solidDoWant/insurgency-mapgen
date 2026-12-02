@@ -414,3 +414,31 @@ def test_a_zone_that_cannot_hold_the_points_stays_a_finding_naming_the_zone() ->
     found = [f for f in lint_spec(fixed) if f.code == "spawn-zone-too-small" and f.ids[0] == "stage_plaza"]
     assert found
     assert "defenders zone of stage stage_plaza holds" in found[0].message
+
+
+def test_defender_spawn_moves_to_a_big_enough_area_off_the_route_and_the_move_is_logged() -> None:
+    data = base()
+    stage = find(data["stages"], "stage_plaza")
+    stage["defenders"]["area"] = "hall_north"
+    stage["defenders"]["zone"] = {"min": [816, 16, 0], "size": [192, 192, 128]}
+    spec = spec_of(data)
+    assert "defender-spawn-on-attacker-route" in {f.code for f in lint_spec(spec)}
+    solved, changes = solve(spec)
+    moved = next(s for s in solved.stages if s.id == "stage_plaza").defenders
+    assert moved is not None
+    assert moved.area != "hall_north"
+    assert "defender-spawn-on-attacker-route" not in {f.code for f in lint_spec(solved)}
+    assert any(c.solver == "defender areas" and c.field == "defenders.area" for c in changes)
+
+
+def test_route_finding_names_the_candidates_when_none_fits() -> None:
+    data = base()
+    stage = find(data["stages"], "stage_plaza")
+    stage["defenders"]["area"] = "hall_north"
+    stage["defenders"]["points"] = 100000
+    spec = spec_of(data)
+    solved, _ = solve(spec)
+    found = [f for f in lint_spec(solved) if f.code == "defender-spawn-on-attacker-route"]
+    assert found
+    assert "no area fits" in found[0].message
+    assert all(area.id in found[0].message for area in spec.areas if area.id != "hall_north")

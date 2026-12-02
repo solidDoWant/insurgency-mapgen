@@ -651,7 +651,51 @@ def _check_spawn(
         )
 
 
-def _check_defender_placement(stage: Stage, goal: Area | None, graph: "nx.Graph[str]", findings: list[Finding]) -> None:
+def attacker_route(stage: Stage, goal: Area, graph: "nx.Graph[str]") -> set[str]:
+    """Every area on a shortest walk from the attackers' spawn area to the objective area."""
+    if stage.attackers is None:
+        return set()
+    start = stage.attackers.area
+    if start not in graph or goal.id not in graph or not nx.has_path(graph, start, goal.id):
+        return set()
+    return {node for path in nx.all_shortest_paths(graph, start, goal.id) for node in path}
+
+
+def defender_area_candidates(
+    spec: Spec, stage: Stage, goal: Area, graph: "nx.Graph[str]"
+) -> list[tuple[Area, str | None]]:
+    """Every area a defender spawn could move to, nearest the objective first, with why it fails (None: it fits).
+
+    An area fits when it is not the objective's, is off every attacker route, joins the objective
+    by walking and holds the spawn's points with the player hull clear of walls and cover.
+    """
+    if stage.defenders is None:
+        return []
+    route = attacker_route(stage, goal, graph)
+    distance = nx.single_source_shortest_path_length(graph, goal.id) if goal.id in graph else {}
+    cover = [c.box for c in spec.cover]
+    ramps = ramp_boxes(spec)
+    ordered = sorted(spec.areas, key=lambda a: (distance.get(a.id, len(spec.areas) + 1), a.id))
+    found: list[tuple[Area, str | None]] = []
+    for area in ordered:
+        reason = None
+        if area.id == goal.id:
+            reason = "it holds the objective"
+        elif area.id in route:
+            reason = "it is on an attacker route"
+        elif area.id not in distance:
+            reason = "it does not join the objective by walking"
+        else:
+            capacity = spawn_capacity(area.box, area, cover + ramps.get(area.id, []))
+            if capacity < stage.defenders.points:
+                reason = f"it holds {capacity} points, needs {stage.defenders.points}"
+        found.append((area, reason))
+    return found
+
+
+def _check_defender_placement(
+    spec: Spec, stage: Stage, goal: Area | None, graph: "nx.Graph[str]", findings: list[Finding]
+) -> None:
     """A defender spawn sits in another area than its objective and off the attackers' shortest route to it."""
     if goal is None or stage.defenders is None:
         return
@@ -666,16 +710,17 @@ def _check_defender_placement(stage: Stage, goal: Area | None, graph: "nx.Graph[
         return
     if stage.attackers is None:
         return
-    start = stage.attackers.area
-    if start not in graph or goal.id not in graph or not nx.has_path(graph, start, goal.id):
-        return
-    route = {node for path in nx.all_shortest_paths(graph, start, goal.id) for node in path}
-    if area in route:
+    if area in attacker_route(stage, goal, graph):
+        options = defender_area_candidates(spec, stage, goal, graph)
+        fits = [other.id for other, reason in options if reason is None]
+        tried = "; ".join(f"{other.id}: {reason}" for other, reason in options if reason)
+        advice = f"move them to area {fits[0]}" if fits else f"no area fits (candidates tried, {tried})"
         _find(
             findings,
             "defender-spawn-on-attacker-route",
             (stage.id, area),
-            f"defenders of stage {stage.id} spawn in area {area}, on the attackers' shortest route to the objective",
+            f"defenders of stage {stage.id} spawn in area {area}, on the attackers' shortest route to the objective;"
+            f" {advice}",
         )
 
 
@@ -705,7 +750,7 @@ def _check_stages(spec: Spec, placed: dict[str, _Placed], findings: list[Finding
         goal = _objective_area(spec, stage, findings)
         _check_spawn(spec, stage, attackers=True, goal=goal, graph=graph, exits=exits, findings=findings)
         _check_spawn(spec, stage, attackers=False, goal=goal, graph=graph, exits=exits, findings=findings)
-        _check_defender_placement(stage, goal, graph, findings)
+        _check_defender_placement(spec, stage, goal, graph, findings)
 
 
 def lint_spec(spec: Spec) -> list[Finding]:
