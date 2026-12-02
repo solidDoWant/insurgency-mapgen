@@ -979,7 +979,10 @@ class BuildActivities:
                     delay_seconds=worked.delay_seconds,
                     developer_lines=worked.lines or done.developer_lines,
                 )
-            done = await self._with_objective_state(con, stage, done)
+            done = await self._with_objective_state(con, plan, index, done)
+            if worked is None:
+                # A capture is one teleport, so its one attempt.
+                done = replace(done, attempt=1)
             con.recording = False
             self._log_teleport(con, stage)
             stages.append(done)
@@ -1033,15 +1036,23 @@ class BuildActivities:
         return True
 
     async def _with_objective_state(
-        self, con: _RoundConsole, stage: obj.StagePlan, done: ObjectiveStage
+        self, con: _RoundConsole, plan: Sequence[obj.StagePlan], index: int, done: ObjectiveStage
     ) -> ObjectiveStage:
-        """For a capture that did not complete, adds what the game's objective data says about the points."""
+        """For a capture that did not complete, adds what the game's objective data says about the points.
+
+        The server can print the lines of a capture that ends the round after the wait is over; the
+        lines read while asking for the state are checked again before the stage counts as failed.
+        """
+        stage = plan[index]
         if stage.kind != "capture" or stage.target is None or done.objective_done:
             return done
         # The reply can come a few seconds after the command, so the read waits for its first line.
         await con.send([obj.STATE_COMMAND])
         await self._read_for(con, self.round_timing.reply_wait_seconds, lambda line: bool(obj.state_lines([line])))
         await self._read_for(con, self.round_timing.poll_seconds)
+        late = obj.stage_result(plan, index, con.recorded)
+        if late.objective_done:
+            return late
         return replace(done, developer_lines=obj.state_lines(con.recorded))
 
     async def _load_director(self, con: _RoundConsole, request: PlaytestInput, check: ObjectiveCheck) -> None:

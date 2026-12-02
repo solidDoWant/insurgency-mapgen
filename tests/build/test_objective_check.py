@@ -228,7 +228,7 @@ def test_the_worker_completes_each_stage_in_order_and_records_the_spawn_moves(tm
     result = act.play(acts, folder, req)
     assert result.objective_check is not None
     assert result.objective_check.stages == [
-        ObjectiveStage("stage_plaza", objective_done=True, spawns_moved=True),
+        ObjectiveStage("stage_plaza", objective_done=True, spawns_moved=True, attempt=1),
         ObjectiveStage(
             "stage_bunker",
             objective_done=True,
@@ -236,7 +236,7 @@ def test_the_worker_completes_each_stage_in_order_and_records_the_spawn_moves(tm
             attempt=1,
             delay_seconds=act.TIMING.cache_interval_seconds,
         ),
-        ObjectiveStage("stage_rear", objective_done=True),
+        ObjectiveStage("stage_rear", objective_done=True, attempt=1),
     ]
     assert result.objective_check.passed is True
     sent = (tmp_path / "server" / "stdin.txt").read_text().splitlines()
@@ -440,7 +440,7 @@ def test_the_worker_stops_at_a_cache_whose_explosion_logs_no_destroyed_line(tmp_
     result = act.play(acts, folder, req)
     assert result.objective_check is not None
     assert result.objective_check.stages == [
-        ObjectiveStage("stage_plaza", objective_done=True, spawns_moved=True),
+        ObjectiveStage("stage_plaza", objective_done=True, spawns_moved=True, attempt=1),
         ObjectiveStage(
             "stage_bunker",
             objective_done=False,
@@ -915,3 +915,94 @@ def test_stages_after_a_stop_carry_the_reason_they_were_not_attempted() -> None:
         ("s4", False, "budget_used_up"),
     ]
     assert obj.unattempted(_plan(2), 2, "game_over") == []
+
+
+def _captured_by_plugin(stage: int) -> list[str]:
+    return [
+        f"L 01/02/2030 - 10:00:00: mapgen_telemetry captured i={stage} team=2 t=243.68",
+        f"L 01/02/2030 - 10:00:00: mapgen_telemetry stage_end i={stage} reason=captured",
+        started(stage + 1),
+        f"L 01/02/2030 - 10:00:00: mapgen_telemetry stage_end i={stage + 1} reason=round_end",
+    ]
+
+
+def _capture_plan(count: int) -> list[obj.StagePlan]:
+    return _mixed_plan(["capture"] * count)
+
+
+def _mixed_plan(kinds: list[str]) -> list[obj.StagePlan]:
+    return [
+        obj.StagePlan(f"stage_{i}", "cache", None, f"spawnzone_{i}")
+        if kind == "cache"
+        else obj.StagePlan(f"stage_{i}", "capture", (100.0 * i, 0.0, 64.0), f"spawnzone_{i}", 64.0)
+        for i, kind in enumerate(kinds, start=1)
+    ]
+
+
+def _late_last_capture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, count: int, kinds: list[str] | None = None
+) -> tuple[list[obj.StagePlan], PlaytestResult]:
+    """A check whose last capture reaches the console after the objective-state request."""
+    plan = _mixed_plan(kinds) if kinds is not None else _capture_plan(count)
+    count = len(plan)
+    monkeypatch.setattr(obj, "stage_plan", lambda *_args: plan)
+    responses: dict[str, list[str]] = {}
+    for i, stage in enumerate(plan[:-1]):
+        done = (
+            [f"L 01/02/2030 - 10:00:00: mapgen_telemetry destroyed i={i} team=2 t=12.00"]
+            if stage.kind == "cache"
+            else [CAPTURED]
+        )
+        command = obj.cache_commands(stage.stage)[0] if stage.kind == "cache" else obj.capture_commands(stage)[0]
+        responses[command] = [*done, *moved(stage.zone, plan[i + 1].zone), started(i + 1)]
+    responses[obj.capture_commands(plan[-1])[0]] = [act.TICK_LINE] * STAGE_TICKS
+    responses[obj.STATE_COMMAND] = _captured_by_plugin(count - 1)
+    built = build_map(_first())
+    bots = [
+        connected("BOT I", 40),
+        joined("BOT I", 40, "Insurgent"),
+        connected("BOT S", 41),
+        joined("BOT S", 41, "Security"),
+    ]
+    acts, folder = act.server_setup(
+        tmp_path,
+        {
+            "round": [*act.bot_lines(1, 1), *bots, "Gamerules: entering state 'GR_STATE_RND_RUNNING'", started(0)],
+            "responses": responses,
+        },
+    )
+    (folder / f"{act.MAP}.txt").write_text(built.script, encoding="utf-8")
+    (folder / f"{act.MAP}.vmf").write_text(built.vmf, encoding="utf-8")
+    req = act.request()
+    req.objective_check = True
+    return plan, act.play(acts, folder, req)
+
+
+@pytest.mark.parametrize("count", [3, 4, 5])
+def test_the_last_capture_counts_when_its_lines_reach_the_console_after_the_state_request(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, count: int
+) -> None:
+    plan, result = _late_last_capture(tmp_path, monkeypatch, count)
+    assert result.objective_check is not None
+    last = result.objective_check.stages[-1]
+    assert (last.stage, last.objective_done) == (plan[-1].stage, True)
+    assert result.objective_check.passed is True
+
+
+def test_the_last_capture_counts_after_a_cache_stage_on_a_four_stage_map(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plan, result = _late_last_capture(tmp_path, monkeypatch, 4, ["cache", "capture", "cache", "capture"])
+    assert result.objective_check is not None
+    assert [s.objective_done for s in result.objective_check.stages] == [True] * 4
+    assert result.objective_check.stages[-1].stage == plan[-1].stage
+    assert result.objective_check.passed is True
+
+
+def test_every_stage_of_the_check_has_an_attempt_or_a_reason_it_was_not_attempted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, result = _late_last_capture(tmp_path, monkeypatch, 5)
+    assert result.objective_check is not None
+    for stage in result.objective_check.stages:
+        assert (stage.attempt is None) != (stage.not_attempted is None), stage
