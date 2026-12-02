@@ -457,7 +457,8 @@ def test_cover_blocks_path_message_names_the_opening_and_a_move_that_clears_it()
 
 def test_deeply_nested_yaml_is_a_bad_yaml_finding() -> None:
     assert [f.code for f in lint_text("[" * 5000 + "]" * 5000 + "\n")] == ["bad-yaml"]
-||||||| parent of e4a56e7 (fix(spec): flag elements outside the coordinate range before any per-cell work)
+
+
 @pytest.mark.parametrize("section", ["areas", "cover"])
 def test_huge_element_gets_a_finding_without_hanging(section: str) -> None:
     data = base()

@@ -523,7 +523,8 @@ def test_a_deeply_nested_director_plan_ends_with_error(tmp_path: Path) -> None:
     result, _ = run(tmp_path, [fenced("[" * 5000 + "]" * 5000 + "\n")] * 3, [])
     assert result.outcome == "error"
     assert (result.folder / "run.json").exists()
-||||||| parent of e4a56e7 (fix(spec): flag elements outside the coordinate range before any per-cell work)
+
+
 def test_a_spec_with_a_huge_spawn_zone_ends_the_revision_and_writes_run_json(tmp_path: Path) -> None:
     huge = FIRST.read_text(encoding="utf-8").replace(
         "attackers: {area: start, zone: {min: [0, 0, 0], size: [512, 512, 128]}",
