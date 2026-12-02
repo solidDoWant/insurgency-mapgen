@@ -60,8 +60,8 @@ def build_script(spec: Spec) -> str:
     """The map script text for a spec that passed the linter."""
     zones = [Keyvalues(str(i), spawn_zone_name(i)) for i in range(len(spec.stages))]
     caches = [kv for stage in spec.stages for kv in _cache_entities(stage)]
-    if caches:
-        zones.insert(0, Keyvalues("disablespawns", "1"))
+    # Every stock script sets this, cache stages or not.
+    zones.insert(0, Keyvalues("disablespawns", "1"))
     block = [Keyvalues("AttackingTeam", "security")]
     block += [Keyvalues("controlpoint", stage.id) for stage in spec.stages]
     block.append(Keyvalues("spawnzones", zones))

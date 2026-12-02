@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 from srctools import Keyvalues
+from srctools.vmf import VMF
 
 from mapgen.build.layout import make_layout
 from mapgen.build.sky import SHIPPED_SKIES
@@ -199,6 +200,42 @@ def test_cover_above_the_floor_in_the_written_vmf_is_reported() -> None:
     built = build_map(spec, replace(layout, slabs=raised))
     assert lifted.cover != spec.cover
     assert any("does not rest on the floor" in p for p in _problems(built))
+
+
+def test_a_stage_without_a_security_spawn_zone_is_reported() -> None:
+    built = build_map(_spec())
+    vmf = built.vmf.replace('"TeamNum" "2"', '"TeamNum" "9"')
+    problems = _problems(replace(built, vmf=vmf))
+    assert any("Security spawn zone" in p and "not in the VMF" in p for p in problems), problems
+
+
+def test_a_security_spawn_zone_with_other_keys_is_reported() -> None:
+    built = build_map(_spec())
+    vmf = built.vmf.replace('"spawnflags" "2"', '"spawnflags" "4"')
+    assert any("stock keys" in p for p in _problems(replace(built, vmf=vmf)))
+
+
+def test_a_security_spawn_zone_that_misses_its_spawn_points_is_reported() -> None:
+    built = build_map(_spec())
+    vmf = VMF.parse(Keyvalues.parse(built.vmf))
+    for ent in vmf.entities:
+        if ent["classname"] == "ins_spawnpoint" and ent["TeamNum"] == "2":
+            ent["origin"] = "99999 99999 0"
+    out = vmf.export()
+    assert any("does not cover the spawn point" in p for p in _problems(replace(built, vmf=out)))
+
+
+def test_a_script_without_disablespawns_is_reported() -> None:
+    built = build_map(_spec())
+    script = built.script.replace('"disablespawns" "1"', '"disablespawns" "0"')
+    assert any("disablespawns" in p for p in _problems(replace(built, script=script)))
+
+
+def test_a_capture_only_map_script_sets_disablespawns() -> None:
+    spec = _spec()
+    stages = [s for s in spec.stages if s.objective and s.objective.kind == "capture"]
+    only = spec.model_copy(update={"stages": stages})
+    assert '"disablespawns" "1"' in build_map(only).script
 
 
 def test_a_skyname_the_game_does_not_ship_is_reported() -> None:
