@@ -23,7 +23,7 @@ def corpus_lines(corpus_dir: Path, map_name: str) -> set[str]:
 def test_no_prompt_or_record_holds_a_corpus_script_or_entity_line(
     tmp_path: Path, corpus_dir: Path, corpus_maps: list[str]
 ) -> None:
-    result, _ = run(tmp_path, [DIRECTOR, BUILDER, BUILDER], [COMPILE_ERROR, PASS])
+    result, _ = run(tmp_path, [DIRECTOR, BUILDER, BUILDER, DIRECTOR, BUILDER], [COMPILE_ERROR, PASS])
     records = {p.name: p.read_text(encoding="utf-8") for p in sorted(result.folder.rglob("*")) if p.is_file()}
     assert any(name.endswith(".prompt.md") for name in records)
     for map_name in corpus_maps:
