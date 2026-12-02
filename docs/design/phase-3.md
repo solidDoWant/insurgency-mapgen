@@ -31,7 +31,7 @@ brief ──▶ Director ──▶ layout plan ──▶ Builder ──▶ spec 
 ## Where the LLM runs
 
 - **Now: on the agents' VM.** `mapgen generate` runs headless Claude Code (`claude -p`) with the VM's existing login, so it uses the owner's subscription like the agents. No new cluster service.
-- **Later: a cluster service.** Unattended generation at scale (Phase 5's population search) will need the loop as a Temporal workflow. To keep that possible without a rewrite, the loop is a library (`mapgen.generate`) behind a small `LLM` interface with one method: send a prompt, get text. Phase 3 ships two implementations: the `claude -p` subprocess and a **recorded** one that replays saved responses for tests. Nothing in the loop may depend on the VM's paths or shell.
+- **Later: a cluster service.** Unattended generation at scale (Phase 6's population search) will need the loop as a Temporal workflow. To keep that possible without a rewrite, the loop is a library (`mapgen.generate`) behind a small `LLM` interface with one method: send a prompt, get text. Phase 3 ships two implementations: the `claude -p` subprocess and a **recorded** one that replays saved responses for tests. Nothing in the loop may depend on the VM's paths or shell.
 - **Prompts** live in the repository (`src/mapgen/generate/prompts/`), versioned, with the spec schema and the corpus ranges included from code, not copied by hand.
 - **Records:** every run writes `generate/<map>/` with the brief, each prompt and response, each spec revision, each build summary, the critics' findings and a `run.json` (model, prompt versions, seed, revisions, outcome, tokens if Claude reports them). No game content is ever in a prompt or a record.
 - **Model:** the default model of the VM's Claude Code, recorded in `run.json`. Changing it is an operator decision.
@@ -78,7 +78,7 @@ Plan critics don't block (Tier 1 is about playable, not good; Tier 2 judges qual
 - Art, textures, props, lighting beyond decision 6, displacements (Phase 5).
 - Human playtests and ratings (Phase 5).
 - The loop as a cluster service (later; the interface above keeps it possible).
-- Search over many candidates per brief (Phase 5).
+- Search over many candidates per brief (Phase 6).
 - Maps with more than 5 stages, or larger than the medium size class.
 - Fine-tuning or any model other than Claude via Claude Code.
 
