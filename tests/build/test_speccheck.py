@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 from srctools import Keyvalues
 
+from mapgen.build.layout import make_layout
 from mapgen.build.speccheck import SpecMismatch, check_written_map
 from mapgen.build.submit import prepare_build
 from mapgen.build.vmf import BuiltMap, build_map
@@ -142,3 +143,58 @@ def test_a_capture_zone_must_span_the_nav_check_height_above_the_floor(low: int,
     built = build_map(spec)
     problems = check_written_map(spec, built.vmf, built.script, built.name)
     assert any("covers no nav area" in p for p in problems) is bad
+
+
+def _floating(spec: Spec, cache_lift: int, cover_lift: int) -> Spec:
+    cover = [c.model_copy(update={"min": (*c.min[:2], c.min[2] + cover_lift)}) for c in spec.cover]
+    stages = []
+    for stage in spec.stages:
+        goal = stage.objective
+        if goal is not None and goal.position is not None:
+            goal = goal.model_copy(update={"position": (*goal.position[:2], goal.position[2] + cache_lift)})
+            stage = stage.model_copy(update={"objective": goal})  # noqa: PLW2901
+        stages.append(stage)
+    return spec.model_copy(update={"cover": tuple(cover), "stages": tuple(stages)})
+
+
+def test_floating_cache_and_cover_are_set_on_the_floor_when_written() -> None:
+    spec = _floating(_spec(), 12, 12)
+    assert spec.cover
+    built = build_map(spec)
+    assert check_written_map(spec, built.vmf, built.script, built.name) == []
+    cache = next(s.objective.position for s in spec.stages if s.objective and s.objective.position)
+    assert cache is not None
+    floor = next(
+        a.min[2]
+        for a in spec.areas
+        if a.min[0] <= cache[0] < a.min[0] + a.size[0] and a.min[1] <= cache[1] < a.min[1] + a.size[1]
+    )
+    assert f'"origin" "{cache[0]} {cache[1]} {floor}"' in built.script
+
+
+def test_a_cache_above_the_floor_in_the_written_script_is_reported() -> None:
+    spec = _spec()
+    built = build_map(spec)
+    cache = next(s.objective.position for s in spec.stages if s.objective and s.objective.position)
+    assert cache is not None
+    old = f"{cache[0]} {cache[1]} 0"
+    assert old in built.script
+    script = built.script.replace(old, f"{cache[0]} {cache[1]} 12")
+    assert any("cache is at z" in p for p in _problems(replace(built, script=script)))
+
+
+def test_cover_above_the_floor_in_the_written_vmf_is_reported() -> None:
+    spec = _spec()
+    assert spec.cover
+    lifted = _floating(spec, 0, 12)
+    layout = make_layout(spec)
+    cover_ids = {c.id for c in spec.cover}
+    raised = tuple(
+        s.__class__((s.lo[0], s.lo[1], s.lo[2] + 12), (s.hi[0], s.hi[1], s.hi[2] + 12), s.spec_id)
+        if s.spec_id in cover_ids
+        else s
+        for s in layout.slabs
+    )
+    built = build_map(spec, replace(layout, slabs=raised))
+    assert lifted.cover != spec.cover
+    assert any("does not rest on the floor" in p for p in _problems(built))

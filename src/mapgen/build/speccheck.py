@@ -7,9 +7,10 @@ bug that turns a capture stage into a cache then ends the run here, not after th
 
 from __future__ import annotations
 
-from srctools import Keyvalues
+from srctools import Keyvalues, Vec
 from srctools.vmf import VMF, Entity
 
+from mapgen.build.layout import floor_under
 from mapgen.build.remote import RemoteBuildError
 from mapgen.model.mapscript import MapScript, MapScriptError, ScriptEntity, parse_map_script
 from mapgen.spec.lint import CAPTURE_REACH
@@ -58,6 +59,40 @@ def _zone_height_problems(spec: Spec, stage_id: str, vmf_ents: list[Entity]) -> 
     return problems
 
 
+def _floating_problems(spec: Spec, vmf: VMF, script: MapScript, vmf_ents: list[Entity]) -> list[str]:
+    """Cover blocks and caches that do not rest on the floor of their area."""
+    problems: list[str] = []
+    boxes = {(tuple(low), tuple(high)) for low, high in (solid.get_bbox() for solid in vmf.brushes)}
+    areas = {area.id: area for area in spec.areas}
+    for cover in spec.cover:
+        area = areas.get(cover.area)
+        if area is None:
+            continue
+        floor = area.min[2]
+        want = (
+            (float(cover.min[0]), float(cover.min[1]), float(floor)),
+            (float(cover.box.max[0]), float(cover.box.max[1]), float(floor + cover.size[2])),
+        )
+        if want not in boxes:
+            problems.append(f"cover {cover.id} does not rest on the floor of {area.id} (z {floor})")
+    origins: list[tuple[str, tuple[float, float, float]]] = [
+        (e.get("ControlPoint") or "", e.origin)
+        for e in script.entities
+        if e.classname.lower() == "obj_weapon_cache" and e.origin is not None
+    ]
+    origins += [
+        (e["ControlPoint"], (origin.x, origin.y, origin.z))
+        for e in vmf_ents
+        if e["classname"] == "obj_weapon_cache"
+        for origin in [Vec.from_str(e["origin"])]
+    ]
+    for stage_id, (x, y, z) in origins:
+        found = floor_under(spec, x, y, z)
+        if found is not None and z != found:
+            problems.append(f"stage {stage_id}: the cache is at z {z:g}, not on the floor of its area (z {found})")
+    return problems
+
+
 def check_written_map(spec: Spec, vmf_text: str, script_text: str, map_name: str) -> list[str]:
     """The ways the written files differ from the spec; empty when they match."""
     try:
@@ -95,6 +130,7 @@ def check_written_map(spec: Spec, vmf_text: str, script_text: str, map_name: str
             problems.append(f"{where} (needs a capture zone and a control point and no obj_weapon_cache)")
         elif expected == "cache" and not (caches == 1 and point):
             problems.append(f"{where} (needs exactly one obj_weapon_cache tied to the stage's control point)")
+    problems.extend(_floating_problems(spec, vmf, script, vmf_ents))
     return problems
 
 

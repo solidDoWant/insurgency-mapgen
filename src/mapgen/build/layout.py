@@ -153,8 +153,43 @@ def _hull(slabs: list[Slab]) -> tuple[Point, Point, list[Slab]]:
     return (o_lo[0], o_lo[1], o_lo[2]), (o_hi[0], o_hi[1], o_hi[2]), hull
 
 
+def floor_under(spec: Spec, x: float, y: float, z: float) -> int | None:
+    """The floor z of the area that holds the point's column, or `None` outside every area."""
+    for area in sorted(spec.areas, key=lambda area: area.id):
+        top = area.min[2] + area.size[2]
+        if all(area.min[i] <= v < area.min[i] + area.size[i] for i, v in ((0, x), (1, y))) and area.min[2] <= z <= top:
+            return area.min[2]
+    return None
+
+
+def grounded(spec: Spec) -> Spec:
+    """The spec with every cover block and cache set down on the floor of its area.
+
+    The solvers give cover and cache heights that need not match the floor, and a block or
+    cache above the floor hangs in the air. Sizes and horizontal positions stay as they are.
+    """
+    areas = {area.id: area for area in spec.areas}
+    cover = tuple(
+        c.model_copy(update={"min": (c.min[0], c.min[1], areas[c.area].min[2])}) if c.area in areas else c
+        for c in spec.cover
+    )
+    stages = []
+    for stage in spec.stages:
+        goal = stage.objective
+        floor = None
+        if goal is not None and goal.kind == "cache" and goal.position is not None:
+            floor = floor_under(spec, *goal.position)
+        if goal is not None and goal.position is not None and floor is not None:
+            goal = goal.model_copy(update={"position": (goal.position[0], goal.position[1], floor)})
+            stages.append(stage.model_copy(update={"objective": goal}))
+        else:
+            stages.append(stage)
+    return spec.model_copy(update={"cover": cover, "stages": tuple(stages)})
+
+
 def make_layout(spec: Spec) -> Layout:
     """Every solid piece of the map, in a fixed order."""
+    spec = grounded(spec)
     areas = tuple(sorted(spec.areas, key=lambda area: area.id))
     by_id = {area.id: area for area in areas}
     holes = tuple(
