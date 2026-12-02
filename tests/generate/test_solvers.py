@@ -277,3 +277,14 @@ def test_spawn_solving_is_byte_identical() -> None:
     runs = [solve(spec_of(copy.deepcopy(data))) for _ in range(2)]
     assert runs[0][0].model_dump_json() == runs[1][0].model_dump_json()
     assert json.dumps(change_log_document(runs[0][1])) == json.dumps(change_log_document(runs[1][1]))
+
+
+def test_a_raised_capture_zone_drops_to_the_floor() -> None:
+    data = base()
+    find(data["stages"], "stage_plaza")["objective"]["zone"] = {"min": [1056, 160, 64], "size": [192, 192, 64]}
+    fixed, changes = solve(spec_of(data))
+    zone = next(s for s in fixed.stages if s.id == "stage_plaza").objective.zone  # type: ignore[union-attr]
+    assert zone is not None
+    assert (zone.min[2], zone.size[2]) == (0, 64)
+    assert {c.solver for c in changes} == {"capture zones"}
+    assert lint_spec(fixed) == []
