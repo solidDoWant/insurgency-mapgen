@@ -99,7 +99,9 @@ ignore_missing_imports = true
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 norecursedirs = [".*", "*.egg", "dist", "node_modules", "venv"]
-addopts = ["--strict-markers", "--strict-config", "-ra"]
+# The default selection is the one `make test` runs; `make corpus-check`, `make build-check` and the
+# scoreboard pass their own `-m`, and the last `-m` wins.
+addopts = ["--strict-markers", "--strict-config", "-ra", "-m", "not corpus and not service"]
 markers = [
     "corpus: needs the official corpus (MAPGEN_CORPUS, default /workspace/corpus); `make corpus-check` runs these, `make test` skips them",
     "service: needs the deployed build service (MAPGEN_BUILD_URL, MAPGEN_BUILD_TOKEN); `make build-check` runs these, `make test` leaves them out",
