@@ -74,7 +74,7 @@ The spec-ID map is `<map>.ids.json` beside the BSP, or the file from `--ids`. It
 2. `openings`: move an opening into the shared wall; if it is still too wide, shrink it, but never below 48 for a door or 16 for other kinds.
 3. `ramps`: set `run` to the height difference, rounded up to the grid.
 4. `capture zones`: grow a zone around its centre to 128, then shift it inside its area.
-5. `spawns`: shift a spawn zone inside its area. If it holds too few clear points, move it to the nearest grid position that holds enough. `points` is never lowered.
+5. `spawns`: raise `points` to the minimum for the team (8 attackers, 16 defenders); a higher value stays, and `points` is never lowered. Shift a spawn zone inside its area. If it holds too few clear points, move it to the nearest grid position that holds enough; if no position does, stretch it over its whole area. The Builder need not count spawn points: the solver tops them up and sizes the zone.
 6. `map name`: set `map.name` from the brief.
 
 A solver changes numbers only. It never adds, deletes or renames an element. A finding it cannot fix stays in the lint output. Each log entry is `{solver, id, field, before, after}`, sorted by solver order and then ID. `change_log_document` turns the log into JSON with a schema version.
