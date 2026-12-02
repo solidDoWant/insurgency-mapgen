@@ -56,6 +56,22 @@ ZONE_RADIUS = 64.0
 # The plugin's report of the game's objective bookkeeping, sent when a capture does not complete.
 STATE_COMMAND = "mapgen_objective_state"
 
+# The server's own dump of the capture zone, its control point and the objective resource: their fields are
+# the game's view of who stands in the zone and how far a capture has come.
+DUMP_LIMIT = 300
+
+
+def dump_commands(stage: str) -> list[str]:
+    """``ent_dump`` for a capture stage's zone and control point, and the objective resource."""
+    return [f"ent_dump capture_{stage}", f"ent_dump {stage}", "ent_dump ins_objective_resource"]
+
+
+def dump_lines(lines: Iterable[str]) -> list[str]:
+    """The lines of ``ent_dump`` output: console lines that are not game-log (``L ``) lines, at most ``DUMP_LIMIT``."""
+    kept = [line.strip() for line in lines if line.strip() and not line.startswith("L ")]
+    return [f"ent_dump: {line}" for line in kept[:DUMP_LIMIT]]
+
+
 _STATE = re.compile(r"mapgen_telemetry objective_state .*")
 _ZONE = re.compile(r"^\[ins_spawnzone\] '(?P<zone>[^']+)' (?P<state>enabled|disabled) for team (?P<team>\d+)\.")
 # The server's reply to a cvar change: ``"sv_cheats" = "1"``.
