@@ -27,6 +27,7 @@ from mapgen.build.compile_log import spec_ids_of_faults
 from mapgen.build.gate import GateError
 from mapgen.build.models import BuildSummary
 from mapgen.build.remote import Gateway, RemoteBuildError, remote_build
+from mapgen.build.speccheck import MISMATCH_KIND, SpecMismatch
 from mapgen.build.submit import prepare_build
 from mapgen.build.vmf import BuiltMap, build_map
 from mapgen.critics.blocking import BuildEvidence, blocking_findings, brief_conformance
@@ -60,6 +61,7 @@ class GenerateError(RuntimeError):
 # `infrastructure`, a timeout or a build with no readable `summary.json` never get here: they end the run
 # earlier as a build service or gate error.
 PIPELINE_FAULTS: dict[str, str] = {
+    MISMATCH_KIND: "the written VMF or map script does not give the stages, objectives or spawn zones of the spec",
     "validation_missing_file": "the build left out a file (.nav, .txt or .ids.json) that the validator needs",
 }
 
@@ -514,7 +516,10 @@ def _revision(
         return early, solved, change_log
     built = build_map(solved)
     build_folder = run.folder / f"r{number:02d}.build"
-    outcome = run.runner.build(built, build_folder)
+    try:
+        outcome = run.runner.build(built, build_folder)
+    except SpecMismatch as mismatch:
+        raise PipelineFault(number, CriticFinding("blocking", MISMATCH_KIND, str(mismatch))) from mismatch
     run.builds.append(outcome)
     run.write(f"r{number:02d}.summary.json", json.dumps(outcome.summary, indent=2, sort_keys=True) + "\n")
     if outcome.validation is not None:

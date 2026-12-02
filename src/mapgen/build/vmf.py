@@ -8,7 +8,7 @@ traces back to its spec element.
 import json
 import math
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from itertools import pairwise, product
 
 from srctools import Vec
@@ -36,6 +36,8 @@ class BuiltMap:
     vmf: str
     ids: str
     script: str
+    # What the files were written from; `prepare_build` checks them against it.
+    spec: Spec | None = field(default=None, compare=False, repr=False)
 
 
 def _sub(a: tuple[float, ...], b: tuple[float, ...]) -> tuple[float, float, float]:
@@ -249,5 +251,9 @@ def build_map(spec: Spec, layout: Layout | None = None) -> BuiltMap:
     assert text is not None
     text = _add_visgroups(text, {ident: groups[spec_id] for ident, spec_id in solids})
     return BuiltMap(
-        f"mg_{spec.map.name}_coop", text, json.dumps(document, indent=2, sort_keys=True) + "\n", build_script(spec)
+        f"mg_{spec.map.name}_coop",
+        text,
+        json.dumps(document, indent=2, sort_keys=True) + "\n",
+        build_script(spec),
+        spec,
     )

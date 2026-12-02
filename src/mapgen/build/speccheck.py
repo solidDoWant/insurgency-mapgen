@@ -1,0 +1,76 @@
+"""Checks the written VMF and map script against the spec, before a build is sent.
+
+The entities are read back from the text that would be compiled (srctools for the VMF,
+`parse_map_script` for the script), not taken from the writers' in-memory model. A writer
+bug that turns a capture stage into a cache then ends the run here, not after the compile.
+"""
+
+from __future__ import annotations
+
+from srctools import Keyvalues
+from srctools.vmf import VMF, Entity
+
+from mapgen.build.remote import RemoteBuildError
+from mapgen.model.mapscript import MapScript, MapScriptError, ScriptEntity, parse_map_script
+from mapgen.spec.model import Spec
+
+MISMATCH_KIND = "written_map_mismatch"
+
+
+class SpecMismatch(RemoteBuildError):
+    """The written VMF or map script does not give what the spec says. A new revision cannot fix it."""
+
+    def __init__(self, problems: list[str]) -> None:
+        self.problems = problems
+        super().__init__("the written map does not match the spec: " + "; ".join(problems))
+
+
+def _kind_found(zone: bool, caches: int) -> str:
+    if caches:
+        return "cache" if not zone else "capture and cache"
+    return "capture" if zone else "nothing"
+
+
+def check_written_map(spec: Spec, vmf_text: str, script_text: str, map_name: str) -> list[str]:
+    """The ways the written files differ from the spec; empty when they match."""
+    try:
+        script: MapScript = parse_map_script(script_text, map_name)
+        vmf = VMF.parse(Keyvalues.parse(vmf_text, filename=f"{map_name}.vmf"))
+    except (MapScriptError, ValueError) as error:
+        return [f"the written files cannot be read back: {error}"]
+    problems: list[str] = []
+    ids = [stage.id for stage in spec.stages]
+    if list(script.control_points) != ids:
+        problems.append(f"stage order: the spec has {ids}, the script lists {list(script.control_points)}")
+    vmf_ents: list[Entity] = list(vmf.entities)
+    zones = {n for e in vmf_ents if e["classname"] == "ins_spawnzone" and (n := e["targetname"])}
+    wanted = sum(1 for s in spec.stages if s.attackers is not None and s.defenders is not None)
+    if len(zones) != wanted:
+        problems.append(f"spawn zones: the spec has {wanted}, the VMF has {len(zones)}")
+    if len(script.spawn_zones) != len(spec.stages):
+        problems.append(f"spawn zones: the spec has {len(spec.stages)}, the script names {len(script.spawn_zones)}")
+    script_caches: list[ScriptEntity] = [e for e in script.entities if e.classname.lower() == "obj_weapon_cache"]
+    for stage in spec.stages:
+        if stage.objective is None:
+            continue
+        expected = stage.objective.kind
+        capture_zone = any(e["classname"] == "trigger_capture_zone" and e["controlpoint"] == stage.id for e in vmf_ents)
+        point = any(e["classname"] == "point_controlpoint" and e["targetname"] == stage.id for e in vmf_ents) or any(
+            e.classname.lower() == "point_controlpoint" and e.get("targetname") == stage.id for e in script.entities
+        )
+        caches = sum(1 for e in script_caches if e.get("ControlPoint") == stage.id)
+        caches += sum(1 for e in vmf_ents if e["classname"] == "obj_weapon_cache" and e["ControlPoint"] == stage.id)
+        found = _kind_found(capture_zone, caches)
+        where = f"stage {stage.id}: the spec says {expected}, the written files give {found}"
+        if expected == "capture" and not (capture_zone and point and caches == 0):
+            problems.append(f"{where} (needs a capture zone and a control point and no obj_weapon_cache)")
+        elif expected == "cache" and not (caches == 1 and point):
+            problems.append(f"{where} (needs exactly one obj_weapon_cache tied to the stage's control point)")
+    return problems
+
+
+def require_written_map(spec: Spec, vmf_text: str, script_text: str, map_name: str) -> None:
+    """Raise `SpecMismatch` when the written files differ from the spec."""
+    problems = check_written_map(spec, vmf_text, script_text, map_name)
+    if problems:
+        raise SpecMismatch(problems)
