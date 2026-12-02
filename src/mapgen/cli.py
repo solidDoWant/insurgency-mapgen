@@ -81,6 +81,17 @@ from mapgen.report.built import (
 )
 from mapgen.report.html import INDEX_FILE, REPORT_FILE, render_index, render_report
 from mapgen.report.plan import PlanError, read_events, read_heat, render_plan, write_plans
+from mapgen.sim.calibrate import (
+    FIT_ROUNDS,
+    FIT_SEED,
+    HELD_OUT,
+    SIM_ROUNDS,
+    SPLIT_SEED,
+    CalibrationError,
+    load_inputs,
+    write_report,
+)
+from mapgen.sim.calibrate import calibrate as calibrate_maps
 from mapgen.sim.map import SIM_CACHE_ENV, SimMapError, build_sim_map, sim_cache_dir, write_sim_map
 from mapgen.spec import findings_document, lint_file, lint_text, parse_spec, render_findings
 from mapgen.spec.lint import load_yaml
@@ -918,6 +929,27 @@ def _sim_map(arguments: argparse.Namespace) -> int:
     return 0
 
 
+def _sim_calibrate(arguments: argparse.Namespace) -> int:
+    try:
+        inputs = load_inputs(arguments.engine_dir, arguments.corpus or default_corpus_dir())
+        document = calibrate_maps(
+            inputs,
+            seed=arguments.seed,
+            split_seed=arguments.split_seed,
+            held_out=arguments.held_out,
+            rounds=arguments.rounds,
+            fit_rounds=arguments.fit_rounds,
+            max_iterations=arguments.max_iterations,
+            population=arguments.population,
+        )
+        write_report(document, arguments.out)
+    except (CalibrationError, *INPUT_ERRORS, OSError) as error:
+        print(f"mapgen: {error}", file=sys.stderr)
+        return 1
+    print(arguments.out)
+    return 0
+
+
 def _add_sim_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
     sim = commands.add_parser("sim", help="the playtest simulator")
     sim_commands = sim.add_subparsers(dest="sim_command", required=True, metavar="COMMAND")
@@ -938,6 +970,27 @@ def _add_sim_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParse
         help=f"output directory (default: ${SIM_CACHE_ENV}, else /workspace/sim-cache)",
     )
     map_parser.set_defaults(handler=_sim_map)
+    calibrate = sim_commands.add_parser(
+        "calibrate",
+        help="fit the simulator to engine telemetry and report the rank agreement",
+        description=(
+            "Read engine rounds from ENGINE_DIR/<map>/<run>/ (summary.json and telemetry-N.jsonl for each round "
+            "of the summary), fit the engagement and policy parameters on some maps, hold the others out, and "
+            "write the calibration report (EMD for each map, Kendall tau on the held-out maps) as JSON. "
+            "Reads <corpus>/<map>/<map>.bsp and its nav and script. Prints the path of the report."
+        ),
+    )
+    calibrate.add_argument("engine_dir", type=Path, help="the engine telemetry folder")
+    calibrate.add_argument("--corpus", type=Path, default=None, help="the corpus folder (default: the usual corpus)")
+    calibrate.add_argument("--out", type=Path, default=Path("calibration.json"), help="the report file")
+    calibrate.add_argument("--seed", type=int, default=FIT_SEED, help="seed of the fit and of the simulated rounds")
+    calibrate.add_argument("--split-seed", type=int, default=SPLIT_SEED, help="seed that picks the held-out maps")
+    calibrate.add_argument("--held-out", type=int, default=HELD_OUT, help="maps held out of the fit")
+    calibrate.add_argument("--rounds", type=int, default=SIM_ROUNDS, help="simulated rounds for each map in the report")
+    calibrate.add_argument("--fit-rounds", type=int, default=FIT_ROUNDS, help="simulated rounds in each fit evaluation")
+    calibrate.add_argument("--max-iterations", type=int, default=20, help="generations of the fit")
+    calibrate.add_argument("--population", type=int, default=8, help="population multiplier of the fit")
+    calibrate.set_defaults(handler=_sim_calibrate)
 
 
 def _add_validate_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:

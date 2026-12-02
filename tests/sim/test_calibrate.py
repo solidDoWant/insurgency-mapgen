@@ -1,0 +1,137 @@
+"""Calibration on a map built in code and engine telemetry written in code."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from mapgen.analyze.output import dumps
+from mapgen.sim.calibrate import (
+    PARAMETERS,
+    CalibrationError,
+    MapInput,
+    RoundRecord,
+    calibrate,
+    distributions,
+    emd,
+    engine_round,
+    km_median,
+    load_engine_runs,
+    split,
+    tau,
+)
+from tests.sim.support import OPEN_AIR
+from tests.sim.test_scripted import two_route_map
+
+NAMES = ("alpha", "bravo", "charlie", "delta")
+
+
+def write_run(root: Path, name: str, run: str, rounds: int, *, capture: float | None, shift: float) -> None:
+    folder = root / name / run
+    folder.mkdir(parents=True)
+    entries = []
+    for index in range(1, rounds + 1):
+        lines = []
+        for uid, team, x0 in ((1, 2, 50.0), (2, 2, 60.0), (3, 3, 450.0), (4, 3, 440.0)):
+            last = 6 if uid == 3 and index == 1 else 12
+            for k in range(last):
+                x = x0 + (shift + 25.0 * k if team == 2 else 0.0)
+                lines.append({"area": None, "t": 5.0 * k, "team": team, "uid": uid, "x": round(x), "y": 100, "z": 0})
+        (folder / f"telemetry-{index}.jsonl").write_text("\n".join(json.dumps(r) for r in lines) + "\n")
+        entries.append({"minutes": 1.0, "captures": [] if capture is None else [{"stage": 0, "t": capture + index}]})
+    (folder / "summary.json").write_text(json.dumps({"rounds": entries}))
+
+
+def build(root: Path) -> list[MapInput]:
+    maps = []
+    for i, name in enumerate(NAMES):
+        for run in ("run-1", "run-2"):
+            write_run(root, name, run, 2, capture=None if i == 0 else 40.0 + 10 * i, shift=10.0 * i)
+        runs, attackers, defenders = load_engine_runs(root, name, 1)
+        maps.append(MapInput(name, replace(two_route_map(), map_name=name), OPEN_AIR, runs, 2, 2))
+        assert (attackers, defenders) == (2, 2)
+    return maps
+
+
+def quick(maps: list[MapInput]) -> Any:
+    return calibrate(maps, rounds=3, fit_rounds=2, max_iterations=1, population=2, held_out=2)
+
+
+def test_calibrating_twice_with_the_same_seed_writes_identical_bytes(tmp_path: Path) -> None:
+    maps = build(tmp_path)
+    assert dumps(quick(maps)) == dumps(quick(maps))
+
+
+def test_a_distribution_has_zero_distance_to_itself(tmp_path: Path) -> None:
+    pooled = [r for run in build(tmp_path)[1].runs for r in run.rounds]
+    own = emd(distributions(pooled), distributions(pooled))
+    assert set(own) == {"occupancy", "kills", "lifetimes", "objective_times"}
+    assert all(value == pytest.approx(0.0, abs=1e-9) for value in own.values())
+
+
+def test_a_different_distribution_has_a_positive_distance(tmp_path: Path) -> None:
+    maps = build(tmp_path)
+    a = distributions(maps[0].runs[0].rounds)
+    b = distributions(maps[3].runs[0].rounds)
+    assert (emd(a, b)["occupancy"] or 0) > 0
+    assert emd(a, b)["objective_times"] is None
+
+
+def test_the_report_names_the_split_the_fit_and_every_map(tmp_path: Path) -> None:
+    report = quick(build(tmp_path))
+    assert report["schema"] == {"name": "sim-calibration", "version": 1}
+    assert report["split"]["fit"] == split(NAMES, 1, 2)[0]
+    assert report["split"]["held_out"] == split(NAMES, 1, 2)[1]
+    assert len(report["split"]["held_out"]) == 2
+    assert [p["name"] for p in report["fit"]["parameters"]] == [p[0] for p in PARAMETERS]
+    for name in NAMES:
+        entry = report["maps"][name]
+        assert set(entry["emd"]) == {"occupancy", "kills", "lifetimes", "objective_times", "stuck_episodes"}
+        assert entry["role"] == ("held_out" if name in report["split"]["held_out"] else "fit")
+    assert set(report["rank_agreement"]) == {"objectives_per_round", "seconds_per_objective"}
+
+
+def test_the_kaplan_meier_median_counts_an_untaken_objective_as_censored() -> None:
+    taken = RoundRecord((), (), (10.0,), None)
+    open_ = RoundRecord((), (), (), 100.0)
+    # Three of four objectives taken early: the median is a taken time. One more censored does not move it past 10.
+    assert km_median([taken, taken, taken, open_]) == 10.0
+    assert km_median([taken, open_, open_, open_]) is None
+    assert km_median([open_]) is None
+
+
+def test_engine_rounds_turn_samples_into_lives_and_kills() -> None:
+    samples = [(1, 0.0, 0.0, 0.0), (1, 5.0, 5.0, 5.0), (2, 9.0, 9.0, 0.0), (2, 90.0, 80.0, 60.0)]
+    record = engine_round(samples, [30.0], 60.0, 2)
+    assert sorted(record.lives) == [(10.0, 5.0, 5.0, True), (65.0, 90.0, 80.0, False)]
+    assert record.objective_seconds == (30.0,)
+    assert record.censored_seconds == 30.0
+
+
+def test_kendall_tau_is_one_for_the_same_order_and_minus_one_for_the_reverse() -> None:
+    assert tau([1.0, 2.0, 3.0], [10.0, 20.0, 30.0]) == pytest.approx(1.0)
+    assert tau([1.0, 2.0, 3.0], [3.0, 2.0, 1.0]) == pytest.approx(-1.0)
+    assert tau([1.0], [1.0]) is None
+
+
+def test_a_run_without_telemetry_is_refused(tmp_path: Path) -> None:
+    write_run(tmp_path, "m", "run-1", 1, capture=30.0, shift=0.0)
+    (tmp_path / "m" / "run-1" / "telemetry-1.jsonl").unlink()
+    with pytest.raises(CalibrationError):
+        load_engine_runs(tmp_path, "m", 1)
+
+
+def test_the_command_writes_the_report_and_refuses_an_empty_folder(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from mapgen.cli import main  # noqa: PLC0415
+
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    assert main(["sim", "calibrate", str(empty), "--out", str(tmp_path / "r.json")]) == 1
+    assert "no map folders" in capsys.readouterr().err
+    assert not (tmp_path / "r.json").exists()
