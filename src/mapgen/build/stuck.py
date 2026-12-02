@@ -4,6 +4,10 @@ The game logs a ``stuck`` line again and again while a bot tries to reach a spot
 An episode starts at a bot's first ``stuck`` line. It ends when that bot is at least ``MOVE_UNITS``
 from the episode's first position (seen in a later ``stuck`` line or a ``mapgen_telemetry pos``
 line) or when it dies. A ``stuck`` line after the end starts a new episode.
+
+An episode is left out when, at its first ``stuck`` line, the bot's latest director ``bot_timeline``
+sample shows ``CINSBotEscort`` with a leader: an escort's unreachable formation slot says nothing
+about the map. The timeline's ``bot`` is the player's user id, as in the ``stuck`` line.
 """
 
 from __future__ import annotations
@@ -21,6 +25,10 @@ _STUCK = re.compile(
     _STAMP + r'"(?P<name>[^"<]*)<(?P<uid>\d+)><[^>]*><[^>]*>" stuck \(position "'
     r"(?P<x>" + _NUMBER + r") (?P<y>" + _NUMBER + r") (?P<z>" + _NUMBER + r')"\)'
 )
+_TIMELINE = re.compile(
+    _STAMP + r"mapgen_director bot_timeline bot=(?P<uid>\d+) action=(?P<action>\S+) dist=(?P<dist>" + _NUMBER + r")\b"
+)
+_ESCORT_ACTION = "CINSBotEscort"
 _KILLED = re.compile(_STAMP + r'"[^"<]*<\d+><[^>]*><[^>]*>" killed "[^"<]*<(?P<uid>\d+)><')
 _POS = re.compile(
     _STAMP
@@ -43,8 +51,12 @@ def _point(match: re.Match[str]) -> tuple[float, float, float] | None:
 
 
 def count_stuck_episodes(lines: Iterable[str]) -> int:
-    """Stuck episodes in the log lines, which must already leave out the director's puppet leader."""
+    """Stuck episodes in the log lines, which must already leave out the director's puppet leader.
+
+    Episodes of bots escorting the leader (per the latest timeline sample) are not counted.
+    """
     open_at: dict[int, tuple[float, float, float]] = {}
+    escorting: dict[int, bool] = {}
     episodes = 0
     for line in lines:
         if (m := _STUCK.match(line)) is not None:
@@ -55,7 +67,10 @@ def count_stuck_episodes(lines: Iterable[str]) -> int:
             start = open_at.get(uid)
             if start is None or math.dist(start, here) >= MOVE_UNITS:
                 open_at[uid] = here
-                episodes += 1
+                if not escorting.get(uid, False):
+                    episodes += 1
+        elif (m := _TIMELINE.match(line)) is not None:
+            escorting[int(m["uid"])] = m["action"] == _ESCORT_ACTION and float(m["dist"]) != -1
         elif (m := _POS.match(line)) is not None:
             uid = int(m["uid"])
             start = open_at.get(uid)
