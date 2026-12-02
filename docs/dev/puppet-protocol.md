@@ -62,3 +62,16 @@ Comparisons of the engine and the simulator use the policy commands, not the wir
 ## Stand-in brain
 
 `StandInBrain(answers, locate_area, port=0)` serves the protocol on `127.0.0.1`. Port 0 takes a free port. It reads each request with `read_request` and keeps the result in `requests`. It answers with the fixed answers in order and repeats the last one. A request that it cannot read gets status 400. The tests in `tests/build/test_puppet_protocol.py` use it with the hand-written messages in `tests/fixtures/puppet/`.
+
+## The brain in the build worker
+
+`mapgen.build.brain` is the brain. With `puppets: N` in the build options, the worker does this for each round server:
+
+- It builds the simulator map of the played map once, from the BSP, the nav and the map script in the server's `maps` folder.
+- It starts a `BrainServer` on `127.0.0.1`, on port 27080 for round 1, 27081 for round 2, and so on. It writes `mapgen_puppet.cfg` for that round server, with `mapgen_puppet_count` and `mapgen_puppet_url`.
+- It loads the plugin `mapgen_puppet` into the round server and adds no Security bots.
+- When the round ends, it writes `puppets-round-N.json` into the build folder.
+
+The brain builds one scripted attacker policy for each round. The seed comes from the build id, the round number and the team. A request with a time lower than the one before starts a new round, with a new policy. The brain finds the nav area of each puppet from its position, and gives the policy the observations. The aim rules (nearest visible enemy, reaction delay) are in the policy, so they are the code the simulator runs.
+
+The recording holds `schema_version`, the brain's `seed` and a list of `rounds`. Each round has `steps`, and each step has the `request` (the text that the plugin sent) and the `response` (the answer of the brain). `replay_recording` feeds the requests to a new brain and must give the same answers, byte for byte.

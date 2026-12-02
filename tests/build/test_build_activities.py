@@ -34,6 +34,7 @@ from mapgen.build.models import (
     PushCandidate,
     SummaryInput,
 )
+from tests.sim.test_scripted import two_route_map
 
 MAP = "mg_first_coop"
 BUILD = "build-01TESTBUILD"
@@ -1415,3 +1416,22 @@ def test_the_round_recipe_adds_the_given_security_count() -> None:
 )
 def test_the_short_team_follows_the_security_count(security: int, insurgent: int, team: str | None) -> None:
     assert pt.short_team(pt.count_bots(bot_lines(security, insurgent)), 6, 10) == team
+
+
+def test_a_puppet_round_starts_the_brain_with_the_round_server_and_keeps_its_recording(tmp_path: Path) -> None:
+    acts, folder = server_setup(tmp_path, {"round": [*bot_lines(6, 6), KILL]})
+
+    async def sim_map(request: PlaytestInput, root: Path) -> Any:
+        return two_route_map()
+
+    acts._puppet_sim_map = sim_map  # type: ignore[method-assign]
+    req = PlaytestInput(build_id=BUILD, map_name=MAP, rounds=1, round_minutes=1, bots_per_team=6, puppets=3)
+
+    result = play(acts, folder, req)
+
+    assert result.status == "ok", result.errors
+    assert "puppets-round-1.json" in result.files
+    assert json.loads((folder / "puppets-round-1.json").read_text())["schema_version"] == 1
+    config = (tmp_path / "server" / pt.GAME / pt.PUPPET_CONFIG).read_text()
+    assert "mapgen_puppet_count 3" in config
+    assert "http://127.0.0.1:27080/step" in config

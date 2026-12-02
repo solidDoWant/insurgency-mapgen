@@ -36,6 +36,7 @@ from temporalio.exceptions import ApplicationError
 from mapgen.build import leader_spots, telemetry
 from mapgen.build import objective as obj
 from mapgen.build import playtest as pt
+from mapgen.build.brain import BrainServer, attacker_brain, brain_port, brain_seed, recording_name
 from mapgen.build.compile_log import read_compile_log, spec_ids_of_faults
 from mapgen.build.models import (
     ARTIFACTS_ROOT,
@@ -52,6 +53,7 @@ from mapgen.build.models import (
 from mapgen.build.summary import write_summary
 from mapgen.model.nav import NavFormatError, load_nav
 from mapgen.model.objectives import AreaLocator
+from mapgen.sim.map import SimMap, build_sim_map
 
 HEARTBEAT_SECONDS = 30.0
 RCON_WAIT_SECONDS = 300.0
@@ -182,6 +184,13 @@ async def _wait_for_display(xvfb: asyncio.subprocess.Process, socket: Path, seco
 
 
 RconCall = Callable[..., Awaitable[str]]
+
+
+def _security_bots(request: PlaytestInput) -> int:
+    """How many bots play Security: none when puppets do."""
+    if request.puppets:
+        return 0
+    return request.director_security_bots if request.director else request.bots_per_team
 
 
 class _RoundConsole:
@@ -347,6 +356,7 @@ class BuildActivities:
                 wave_seconds=request.director_wave_seconds,
                 cache_range=request.director_cache_range,
                 cache_seconds=request.director_cache_seconds,
+                puppets=request.puppets > 0,
             )
         except OSError as exc:
             raise infrastructure(f"could not prepare the server clone: {exc}") from exc
@@ -390,6 +400,7 @@ class BuildActivities:
                 wave_seconds=request.director_wave_seconds,
                 cache_range=request.director_cache_range,
                 cache_seconds=request.director_cache_seconds,
+                puppets=request.puppets > 0,
             )
         except OSError as exc:
             raise infrastructure(f"could not install SourceMod into the server clone: {exc}") from exc
@@ -541,6 +552,15 @@ class BuildActivities:
         result.errors.append("nav_generate saved no nav in time")
         return None
 
+    async def _puppet_sim_map(self, request: PlaytestInput, root: Path) -> SimMap | None:
+        """The simulator map the puppet brains play on; ``None`` without puppets."""
+        if not request.puppets:
+            return None
+        try:
+            return await asyncio.to_thread(build_sim_map, pt.maps_dir(root) / f"{request.map_name}.bsp")
+        except (OSError, ValueError, LookupError) as exc:
+            raise infrastructure(f"could not build the simulator map for the puppets: {exc}") from exc
+
     async def play_rounds(self, request: PlaytestInput, folder: Path, result: PlaytestResult) -> None:
         """Every requested round at the same time, each on its own ``srcds_linux`` and port.
 
@@ -564,12 +584,13 @@ class BuildActivities:
         if not nav.is_file():
             nav = pt.maps_dir(root) / f"{request.map_name}.nav"
         locator = telemetry.locate(nav)
+        sim_map = await self._puppet_sim_map(request, root)
         outcomes = [PlaytestResult(status="ok") for _ in roots]
         try:
             async with heartbeating():
                 tasks = [
                     asyncio.create_task(
-                        self._play_round(request, folder, number, round_root, outcome, locator),
+                        self._play_round(request, folder, number, round_root, outcome, locator, sim_map),
                         name=f"round-{number}",
                     )
                     for number, (round_root, outcome) in enumerate(zip(roots, outcomes, strict=True), start=1)
@@ -609,8 +630,37 @@ class BuildActivities:
         root: Path,
         result: PlaytestResult,
         locator: AreaLocator | None,
+        sim_map: SimMap | None = None,
     ) -> None:
-        """One round on its own server in ``root``; writes its files and fills ``result`` with its outcome."""
+        """One round on its own server in ``root``; writes its files and fills ``result`` with its outcome.
+
+        With puppets, the round's brain runs in this process while the server does, and its recording goes
+        to the build folder.
+        """
+        with contextlib.ExitStack() as brains:
+            if request.puppets and sim_map is not None:
+                brain = BrainServer(
+                    attacker_brain(sim_map, brain_seed(request.build_id, number)),
+                    brain_port(number),
+                    folder / recording_name(number),
+                )
+                try:
+                    brains.enter_context(brain)
+                except OSError as exc:
+                    raise infrastructure(f"the puppet brain could not listen: {exc}") from exc
+                pt.write_puppet_config(root, request.puppets, brain.url)
+                result.files.append(recording_name(number))
+            await self._play_round_server(request, folder, number, root, result, locator)
+
+    async def _play_round_server(  # noqa: PLR0917
+        self,
+        request: PlaytestInput,
+        folder: Path,
+        number: int,
+        root: Path,
+        result: PlaytestResult,
+        locator: AreaLocator | None,
+    ) -> None:
         command = pt.round_server_command(request.map_name, request.mode, request.tickrate, pt.round_port(number))
         command_text = pt.command_line_text(command)
         LOG.info("round %d server command: %s", number, command_text)
@@ -689,7 +739,7 @@ class BuildActivities:
             telemetry.write_telemetry(folder / name, telemetry.parse_round(parts[0]).samples, locator)
             result.files.append(name)
         if result.status == "ok":
-            missing = pt.count_bots(log_lines).missing_team()
+            missing = pt.count_bots(log_lines).missing_team(request.puppets > 0)
             if missing is not None:
                 result.status = "bot_round_failed"
                 result.errors.append(f"no {missing} bot joined the round")
@@ -731,17 +781,19 @@ class BuildActivities:
             result.errors.append(f"the server exited with status {server.returncode} while loading the map")
             return
         first_start = len(log_lines)
-        security_bots = request.director_security_bots if request.director else request.bots_per_team
+        security_bots = _security_bots(request)
         try:
             started = (
                 await self._start_push_bots(con, request.bots_per_team, since, security_bots)
                 if request.mode == "push"
-                else await self._start_bots(con, request.bots_per_team, since, security_bots)
+                else await self._start_bots(
+                    con, request.bots_per_team, since, security_bots, puppets=request.puppets > 0
+                )
             )
             if not started:
                 result.status = "bot_round_failed"
                 lines = [*log_lines, *pt.read_server_log_lines(pt.server_logs(root, since))]
-                missing = pt.count_bots(lines).missing_team() or "a"
+                missing = pt.count_bots(lines).missing_team(request.puppets > 0) or "a"
                 result.errors.append(
                     f"no {missing} bot joined within {self.round_timing.no_bots_seconds:g} s of the recipe;"
                     " console tail:\n" + "\n".join(con.tail)
@@ -899,8 +951,10 @@ class BuildActivities:
         first_line = len(con.log_lines)
         await con.send([f"changelevel {request.map_name}"])
         await self._await_quiet(con)
-        security_bots = request.director_security_bots if request.director else request.bots_per_team
-        if not await self._start_bots(con, request.bots_per_team, reloaded_at, security_bots, first_line):
+        security_bots = _security_bots(request)
+        if not await self._start_bots(
+            con, request.bots_per_team, reloaded_at, security_bots, first_line, puppets=request.puppets > 0
+        ):
             result.status = "bot_round_failed"
             result.errors.append("no bot joined after the map was loaded again; console tail:\n" + "\n".join(con.tail))
             return False
@@ -1012,13 +1066,14 @@ class BuildActivities:
             if await con.next_line(min(timing.quiet_seconds, quiet_by - self.clock())) is None:
                 break
 
-    async def _start_bots(
+    async def _start_bots(  # noqa: PLR0917
         self,
         con: _RoundConsole,
         bots_per_team: int,
         since: float,
         security_bots: int | None = None,
         first_line: int = 0,
+        puppets: bool = False,
     ) -> bool:
         """Send the recipe, and re-send the round start until both teams have a bot; ``False`` on timeout.
 
@@ -1034,7 +1089,7 @@ class BuildActivities:
                 for line in pt.read_server_log_lines(pt.server_logs(con.root, since))
                 if first_line == 0 or (when := pt.log_epoch(line)) is None or when >= math.floor(since)
             ]
-            return pt.count_bots([*con.log_lines[first_line:], *file_lines]).missing_team() is None
+            return pt.count_bots([*con.log_lines[first_line:], *file_lines]).missing_team(puppets) is None
 
         await con.send(pt.round_recipe(bots_per_team, security_bots))
         sent_at = self.clock()

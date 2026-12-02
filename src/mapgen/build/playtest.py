@@ -381,6 +381,29 @@ DIRECTOR_LOAD_COMMAND = f"sm plugins load disabled/{DIRECTOR_PLUGIN}"
 DIRECTOR_CONFIG = Path("cfg") / "sourcemod" / "mapgen_director.cfg"
 
 
+# Loaded only for rounds with puppets; the image keeps it in ``plugins/disabled``.
+PUPPET_PLUGIN = "mapgen_puppet.smx"
+# The puppet plugin's settings; SourceMod runs it when the plugin loads (``AutoExecConfig``).
+PUPPET_CONFIG = Path("cfg") / "sourcemod" / "mapgen_puppet.cfg"
+
+
+def write_puppet_config(server_root: Path, count: int, url: str) -> None:
+    """Write the puppet plugin's settings for the round server in ``server_root``.
+
+    A round server folder shares its files with the main clone by hard links, so the old file is removed
+    first: writing in place would change every round's settings.
+    """
+    config = server_root / GAME / PUPPET_CONFIG
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.unlink(missing_ok=True)
+    config.write_text(
+        "// Written by the build worker for this round.\n"
+        f"mapgen_puppet_count {int(count)}\n"
+        f'mapgen_puppet_url "{url}"\n',
+        encoding="utf-8",
+    )
+
+
 def install_sourcemod(
     server_root: Path,
     source: Path = SOURCEMOD_HOME,
@@ -389,6 +412,7 @@ def install_sourcemod(
     wave_seconds: int = DIRECTOR_WAVE_SECONDS,
     cache_range: int = DIRECTOR_CACHE_RANGE,
     cache_seconds: int = DIRECTOR_CACHE_SECONDS,
+    puppets: bool = False,
 ) -> bool:
     """Copy MetaMod:Source, SourceMod and the telemetry plugin from the image into the clone.
 
@@ -401,12 +425,13 @@ def install_sourcemod(
 
     Returns ``False`` when the image has none (a development machine), so the round runs without
     telemetry instead of failing. Raises ``FileNotFoundError`` when ``director`` is asked for and the
-    image has SourceMod but not the plugin, so a director round never runs without its plugin.
+    image has SourceMod but not the plugin, so a director round never runs without its plugin. The same
+    holds for ``puppets`` and the ``mapgen_puppet`` plugin, which is copied up into ``plugins`` the same way.
     """
     addons = source / "addons"
     if not addons.is_dir():
-        if director:
-            raise FileNotFoundError(f"the image has no {addons} for the director plugin")
+        if director or puppets:
+            raise FileNotFoundError(f"the image has no {addons} for the director or puppet plugin")
         return False
     game = server_root / GAME
     # The archive also ships a 64-bit loader file (``metamod_x64.vdf``). The server reads every
@@ -434,6 +459,10 @@ def install_sourcemod(
         )
     else:
         (plugins / DIRECTOR_PLUGIN).unlink(missing_ok=True)
+    if puppets:
+        shutil.copyfile(source / SOURCEMOD_PLUGINS / "disabled" / PUPPET_PLUGIN, plugins / PUPPET_PLUGIN)
+    else:
+        (plugins / PUPPET_PLUGIN).unlink(missing_ok=True)
     return True
 
 
@@ -505,9 +534,11 @@ class BotCounts:
     entered: int
     teams: dict[str, int]
 
-    def missing_team(self) -> str | None:
-        """The first team with no bot, or ``None`` when both teams have bots."""
-        for team in (SECURITY, INSURGENT):
+    def missing_team(self, puppets: bool = False) -> str | None:
+        """The first team with no bot, or ``None`` when both teams have bots.
+
+        With ``puppets`` Security is played by puppet players, not bots, so only the Insurgents count."""
+        for team in (INSURGENT,) if puppets else (SECURITY, INSURGENT):
             if self.teams.get(team, 0) == 0:
                 return team
         return None

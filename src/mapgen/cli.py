@@ -32,6 +32,7 @@ from mapgen.build.models import (
     DIRECTOR_WAVE_SECONDS,
     DIRECTOR_WAVE_SECONDS_MAX,
     DIRECTOR_WAVE_SECONDS_MIN,
+    PUPPETS_MAX,
 )
 from mapgen.build.remote import (
     Gateway,
@@ -286,6 +287,7 @@ def _remote_build(arguments: argparse.Namespace) -> int:
             bots_per_team=arguments.bots_per_team,
             objective_check=arguments.objective_check,
             director=director,
+            puppets=arguments.puppets,
         )
         result = remote_build(
             gateway,
@@ -374,6 +376,7 @@ def _loop(arguments: argparse.Namespace, registry: Registry) -> int:
         director_cache_range=DIRECTOR_CACHE_RANGE,
         director_cache_seconds=DIRECTOR_CACHE_SECONDS,
         director_security_bots=DIRECTOR_SECURITY_BOTS,
+        puppets=0,
     )
     report = argparse.Namespace(
         map=name,
@@ -891,6 +894,14 @@ def _add_remote_build_parser(commands: "argparse._SubParsersAction[argparse.Argu
         choices=range(DIRECTOR_SECURITY_BOTS_MIN, DIRECTOR_SECURITY_BOTS_MAX + 1),
         metavar=f"{{{DIRECTOR_SECURITY_BOTS_MIN}..{DIRECTOR_SECURITY_BOTS_MAX}}}",
         help=f"with --director, how many Security bots play the round (default {DIRECTOR_SECURITY_BOTS})",
+    )
+    remote.add_argument(
+        "--puppets",
+        type=int,
+        default=0,
+        choices=range(0, PUPPETS_MAX + 1),
+        metavar=f"{{0..{PUPPETS_MAX}}}",
+        help="Security puppet players that the puppet brain drives; they replace the Security bots (default 0)",
     )
     remote.add_argument("--vmf", type=Path, default=None, help="send this VMF instead of the built one (tests only)")
     remote.add_argument("--wait-minutes", type=float, default=240.0, help="give up waiting after this long")

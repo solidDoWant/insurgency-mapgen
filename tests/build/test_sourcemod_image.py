@@ -395,3 +395,41 @@ def test_the_teleport_command_moves_only_live_security_bots_and_leaves_out_the_p
     # The fourth argument only limits the ring's radius; it never names a player.
     assert "float limit = RING_MAX_RADIUS;" in body
     assert "radius = limit;" in body
+
+
+def test_the_puppet_plugin_is_loaded_only_for_puppet_rounds(tmp_path: Path) -> None:
+    source = tmp_path / "sm"
+    disabled = source / pt.SOURCEMOD_PLUGINS / "disabled"
+    disabled.mkdir(parents=True)
+    (source / "addons").mkdir(exist_ok=True)
+    (disabled / pt.PUPPET_PLUGIN).write_bytes(b"puppet")
+    root = tmp_path / "server"
+    plugin = root / pt.GAME / pt.SOURCEMOD_PLUGINS / pt.PUPPET_PLUGIN
+
+    assert pt.install_sourcemod(root, source, puppets=True)
+    assert plugin.read_bytes() == b"puppet"
+    assert pt.install_sourcemod(root, source)
+    assert not plugin.exists()
+
+
+def test_a_puppet_round_without_the_plugin_in_the_image_fails_before_the_round(tmp_path: Path) -> None:
+    with pytest.raises(FileNotFoundError):
+        pt.install_sourcemod(tmp_path / "server", tmp_path / "none", puppets=True)
+
+
+def test_the_puppet_config_of_one_round_does_not_change_the_others(tmp_path: Path) -> None:
+    main = tmp_path / "server"
+    pt.write_puppet_config(main, 6, "http://127.0.0.1:27080/step")
+    other = pt.clone_for_round(main, 2)
+    pt.write_puppet_config(other, 6, "http://127.0.0.1:27081/step")
+
+    assert "27080/step" in (main / pt.GAME / pt.PUPPET_CONFIG).read_text()
+    assert "27081/step" in (other / pt.GAME / pt.PUPPET_CONFIG).read_text()
+    assert "mapgen_puppet_count 6" in (other / pt.GAME / pt.PUPPET_CONFIG).read_text()
+
+
+def test_a_round_with_puppets_needs_only_insurgent_bots() -> None:
+    counts = pt.BotCounts(entered=2, teams={pt.INSURGENT: 2})
+    assert counts.missing_team() == pt.SECURITY
+    assert counts.missing_team(puppets=True) is None
+    assert pt.BotCounts(entered=0, teams={}).missing_team(puppets=True) == pt.INSURGENT
