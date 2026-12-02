@@ -1537,7 +1537,7 @@ entity
 	"classname" "ins_spawnpoint"
 	"mapgen_id" "stage"
 	"model" "models/characters/security_light.mdl"
-	"origin" "328 40 0"
+	"origin" "328 88 0"
 	"spawnflags" "1"
 	editor
 	{
@@ -1556,7 +1556,7 @@ entity
 	"classname" "ins_spawnpoint"
 	"mapgen_id" "stage"
 	"model" "models/characters/security_light.mdl"
-	"origin" "376 40 0"
+	"origin" "376 136 0"
 	"spawnflags" "1"
 	editor
 	{
@@ -1575,7 +1575,7 @@ entity
 	"classname" "ins_spawnpoint"
 	"mapgen_id" "stage"
 	"model" "models/characters/security_light.mdl"
-	"origin" "424 40 0"
+	"origin" "424 184 0"
 	"spawnflags" "1"
 	editor
 	{
@@ -1706,7 +1706,7 @@ entity
 	"classname" "ins_spawnpoint"
 	"mapgen_id" "stage"
 	"model" "models/characters/insurgent_light.mdl"
-	"origin" "632 184 0"
+	"origin" "632 232 0"
 	"spawnflags" "1"
 	editor
 	{
@@ -1725,7 +1725,7 @@ entity
 	"classname" "ins_spawnpoint"
 	"mapgen_id" "stage"
 	"model" "models/characters/insurgent_light.mdl"
-	"origin" "680 184 0"
+	"origin" "680 280 0"
 	"spawnflags" "1"
 	editor
 	{
@@ -1744,7 +1744,7 @@ entity
 	"classname" "ins_spawnpoint"
 	"mapgen_id" "stage"
 	"model" "models/characters/insurgent_light.mdl"
-	"origin" "728 184 0"
+	"origin" "728 328 0"
 	"spawnflags" "1"
 	editor
 	{
