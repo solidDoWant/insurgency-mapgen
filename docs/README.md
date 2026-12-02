@@ -60,10 +60,12 @@ docs/acceptance/
   phase-1.md               The owner's checklist for phase 1: measure.
   phase-2.md               The owner's checklist for phase 2: build.
   phase-3.md               The owner's checklist for phase 3: generated greybox maps.
+  phase-4.md               The owner's checklist for phase 4.
 
 docs/design/
   phase-2.md               The design for phase 2: the map spec, the VMF and map-script writers, the build service.
   phase-3.md               The design for phase 3: the LLM generation loop, solvers, critics and bot telemetry.
+  phase-4.md               The design for phase 4.
 
 docs/agents/               Instructions for the agents (not for people).
   planner.md               The planner's playbook.
