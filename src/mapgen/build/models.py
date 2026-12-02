@@ -26,10 +26,11 @@ DIRECTOR_CACHE_RANGE_MAX = 2000
 DIRECTOR_CACHE_SECONDS = 10
 DIRECTOR_CACHE_SECONDS_MIN = 1
 DIRECTOR_CACHE_SECONDS_MAX = 120
-# How many Security bots play a director round, and its limits (the same as bots_per_team).
+# How many Security bots play a director round. The maximum is the number of Security squad roles in the game's
+# coop theater: a bot with no role cannot join the team, so a larger count would silently run fewer.
 DIRECTOR_SECURITY_BOTS = 6
 DIRECTOR_SECURITY_BOTS_MIN = 1
-DIRECTOR_SECURITY_BOTS_MAX = 16
+DIRECTOR_SECURITY_BOTS_MAX = 8
 
 BuildState = Literal["queued", "running", "succeeded", "failed"]
 # A build compiles our map; a baseline plays a stock map with its shipped nav.
