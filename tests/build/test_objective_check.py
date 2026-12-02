@@ -712,3 +712,39 @@ def test_a_failed_check_sends_no_director_load_command(tmp_path: Path) -> None:
 def test_a_build_without_the_director_sends_no_load_command(tmp_path: Path) -> None:
     _three_round_check(tmp_path, PASSING_CACHE)
     assert pt.DIRECTOR_LOAD_COMMAND not in _sent(tmp_path)
+
+
+STATE_LINES = [
+    "L 12/02/2026 - 00:57:30: mapgen_telemetry objective_state active=2 num=3",
+    "L 12/02/2026 - 00:57:30: mapgen_telemetry objective_state cp=2 type=-1 owner=3 pos=5088.0 1040.0 64.0",
+]
+
+
+def test_a_failed_capture_records_the_objective_state_the_plugin_reports(tmp_path: Path) -> None:
+    unrelated = "L 12/02/2026 - 00:57:30: mapgen_telemetry pos uid=4 team=3 x=1.0 y=2.0 z=0.0 t=85.09"
+    _, _, result = _check_round_result(
+        tmp_path,
+        {
+            _first_capture_command(): [unrelated, *[act.TICK_LINE] * STAGE_TICKS],
+            obj.STATE_COMMAND: STATE_LINES,
+        },
+    )
+    assert result.objective_check is not None
+    stage = result.objective_check.stages[0]
+    assert stage.objective_done is False
+    assert stage.developer_lines == [ln.split(": ", 1)[1] for ln in STATE_LINES]
+
+
+def test_a_completed_capture_asks_for_no_objective_state(tmp_path: Path) -> None:
+    folder, _ = _check_round(tmp_path, {})
+    assert obj.STATE_COMMAND not in [c for _, c in _stamped(folder)]
+
+
+def test_state_lines_keep_only_the_plugin_state_lines() -> None:
+    other = "L 12/02/2026 - 00:57:30: mapgen_telemetry pos uid=4 team=3 x=1.0 y=2.0 z=0.0 t=85.09"
+    assert obj.state_lines([other, *STATE_LINES, "noise"]) == [ln.split(": ", 1)[1] for ln in STATE_LINES]
+
+
+def _first_capture_command() -> str:
+    built = build_map(_first())
+    return obj.capture_commands(obj.stage_plan(built.script, built.vmf, built.name)[0])[0]

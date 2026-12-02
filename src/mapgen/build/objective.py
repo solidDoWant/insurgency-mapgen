@@ -53,6 +53,10 @@ TEAMS = (SECURITY, INSURGENTS)
 # A bot whose position is within this many units of the capture target counts as in the capture zone.
 ZONE_RADIUS = 64.0
 
+# The plugin's report of the game's objective bookkeeping, sent when a capture does not complete.
+STATE_COMMAND = "mapgen_objective_state"
+
+_STATE = re.compile(r"mapgen_telemetry objective_state .*")
 _ZONE = re.compile(r"^\[ins_spawnzone\] '(?P<zone>[^']+)' (?P<state>enabled|disabled) for team (?P<team>\d+)\.")
 # The server's reply to a cvar change: ``"sv_cheats" = "1"``.
 _CHEATS_ON = re.compile(r'"sv_cheats" = "1"')
@@ -117,6 +121,11 @@ def zone_states(lines: Iterable[str]) -> dict[tuple[str, int], bool]:
         if m is not None:
             states[(m["zone"], int(m["team"]))] = m["state"] == "enabled"
     return states
+
+
+def state_lines(lines: Iterable[str]) -> list[str]:
+    """The ``mapgen_telemetry objective_state ...`` lines, without the game log's time prefix."""
+    return [m[0] for line in lines if (m := _STATE.search(line)) is not None]
 
 
 def cheats_confirmed(line: str) -> bool:

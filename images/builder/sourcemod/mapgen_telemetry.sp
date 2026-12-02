@@ -56,6 +56,7 @@ public void OnPluginStart()
     HookEvent("controlpoint_captured", Event_Captured, EventHookMode_Post);
     HookEvent("object_destroyed", Event_Destroyed, EventHookMode_Post);
     RegServerCmd("mapgen_teleport", Command_Teleport, "mapgen_teleport <x> <y> <z> [max_radius]");
+    RegServerCmd("mapgen_objective_state", Command_ObjectiveState, "mapgen_objective_state");
     RegServerCmd("mapgen_damage_cache", Command_DamageCache, "mapgen_damage_cache <stage id>");
 }
 
@@ -218,6 +219,55 @@ public Action Command_Teleport(int args)
         TeleportEntity(bots[n], pos, NULL_VECTOR, NULL_VECTOR);
         LogToGame("mapgen_telemetry teleported uid=%d team=%d x=%.1f y=%.1f z=%.1f",
             GetClientUserId(bots[n]), GetClientTeam(bots[n]), pos[0], pos[1], pos[2]);
+    }
+    return Plugin_Handled;
+}
+
+// Logs what the game's objective resource holds, to say why a capture did not complete: the active push
+// point, and for each control point its type (-1 is a capture point, 0 and 1 a cache), owner and position;
+// then every point_controlpoint and trigger_capture_zone entity with the names that link them.
+public Action Command_ObjectiveState(int args)
+{
+    int resource = FindEntityByClassname(-1, "ins_objective_resource");
+    if (resource == -1)
+    {
+        LogToGame("mapgen_telemetry objective_state resource=none");
+    }
+    else
+    {
+        int count = GetEntProp(resource, Prop_Send, "m_iNumControlPoints");
+        LogToGame("mapgen_telemetry objective_state active=%d num=%d",
+            GetEntProp(resource, Prop_Send, "m_nActivePushPointIndex"), count);
+        for (int cp = 0; cp < count; cp++)
+        {
+            float pos[3];
+            GetEntPropVector(resource, Prop_Send, "m_vCPPositions", pos, cp);
+            LogToGame("mapgen_telemetry objective_state cp=%d type=%d owner=%d pos=%.1f %.1f %.1f", cp,
+                GetEntProp(resource, Prop_Send, "m_iObjectType", _, cp),
+                GetEntProp(resource, Prop_Send, "m_iOwningTeam", _, cp), pos[0], pos[1], pos[2]);
+        }
+    }
+    char name[64];
+    char target[64];
+    float origin[3];
+    int entity = -1;
+    while ((entity = FindEntityByClassname(entity, "point_controlpoint")) != -1)
+    {
+        GetEntPropString(entity, Prop_Data, "m_iName", name, sizeof(name));
+        GetEntPropVector(entity, Prop_Data, "m_vecAbsOrigin", origin);
+        LogToGame("mapgen_telemetry objective_state point=%s pos=%.1f %.1f %.1f", name, origin[0], origin[1], origin[2]);
+    }
+    entity = -1;
+    while ((entity = FindEntityByClassname(entity, "trigger_capture_zone")) != -1)
+    {
+        GetEntPropString(entity, Prop_Data, "m_iName", name, sizeof(name));
+        target[0] = '\0';
+        if (HasEntProp(entity, Prop_Data, "m_iszCapPointName"))
+        {
+            GetEntPropString(entity, Prop_Data, "m_iszCapPointName", target, sizeof(target));
+        }
+        LogToGame("mapgen_telemetry objective_state zone=%s controlpoint=%s disabled=%d", name, target,
+            HasEntProp(entity, Prop_Data, "m_bDisabled") ? GetEntProp(entity, Prop_Data, "m_bDisabled") : -1);
     }
     return Plugin_Handled;
 }

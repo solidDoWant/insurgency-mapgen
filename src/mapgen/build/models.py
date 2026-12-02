@@ -250,6 +250,7 @@ class ObjectiveStage:
     attempt: int | None = None
     delay_seconds: float | None = None
     # Cache stage: the console lines of each attempt that name the cache, each prefixed ``attempt N: ``.
+    # A capture stage that did not complete: the plugin's ``objective_state`` lines.
     developer_lines: list[str] = field(default_factory=list)
 
 

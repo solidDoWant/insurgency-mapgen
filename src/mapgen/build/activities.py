@@ -868,6 +868,7 @@ class BuildActivities:
                     delay_seconds=worked.delay_seconds,
                     developer_lines=worked.lines or done.developer_lines,
                 )
+            done = await self._with_objective_state(con, stage, done)
             con.recording = False
             if stage.kind == "capture" and stage.target is not None:
                 for report_line in obj.teleport_report(con.recorded, stage.target):
@@ -904,6 +905,16 @@ class BuildActivities:
             self._fail_round_never_started(con, result)
             return False
         return True
+
+    async def _with_objective_state(
+        self, con: _RoundConsole, stage: obj.StagePlan, done: ObjectiveStage
+    ) -> ObjectiveStage:
+        """For a capture that did not complete, adds what the game's objective data says about the points."""
+        if stage.kind != "capture" or stage.target is None or done.objective_done:
+            return done
+        await self._checked(con, [obj.STATE_COMMAND])
+        await self._read_for(con, self.round_timing.poll_seconds)
+        return replace(done, developer_lines=obj.state_lines(con.recorded))
 
     async def _load_director(self, con: _RoundConsole, request: PlaytestInput, check: ObjectiveCheck) -> None:
         """Load the director once the check passed, before the restart so it sees the timed round start.
