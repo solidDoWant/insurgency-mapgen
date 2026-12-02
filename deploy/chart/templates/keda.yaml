@@ -26,6 +26,11 @@ spec:
       {{- .job.spec.template | toYaml | nindent 6 }}
   rollout:
     strategy: {{ $root.Values.worker.keda.rolloutStrategy | quote }}
+  # A Job runs one activity and never polls again, so a running Job never takes
+  # queued work, and Temporal's backlog already leaves out tasks in progress.
+  # KEDA's default strategy would subtract running Jobs from the backlog.
+  scalingStrategy:
+    strategy: {{ $root.Values.worker.scalingStrategy | quote }}
   pollingInterval: 30
   maxReplicaCount: {{ $root.Values.worker.maxReplicas }}
   triggers:

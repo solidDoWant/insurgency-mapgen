@@ -31,6 +31,7 @@ Every key is in `deploy/chart/values.yaml`, and `values.schema.json` rejects oth
 | `metrics.podMonitor.enabled` | `false` | Renders a PodMonitor for port 9090 of both pods. |
 | `worker.keda.enabled` | `false` | Runs the worker as a KEDA ScaledJob. When `false`, the worker is a Deployment that never exits when idle. |
 | `worker.keda.rolloutStrategy` | `gradual` | What KEDA does with running Jobs when the ScaledJob changes. `gradual` leaves them alone, and only new Jobs get the new spec, so a deploy does not kill a build. `default` deletes the running Jobs. |
+| `worker.scalingStrategy` | `accurate` | The KEDA ScaledJob scaling strategy (`default`, `custom`, `accurate` or `eager`). A Job runs one activity and never polls again, so a running Job never takes queued work. Temporal's backlog already leaves out tasks in progress. With `accurate`, KEDA starts a new Job for each queued task even while other Jobs are busy. The `default` strategy subtracts running Jobs from the backlog, so queued tasks wait. |
 | `worker.replicas` | `1` | The worker count when KEDA is off. |
 | `worker.maxReplicas` | `2` | The most worker Jobs that run at the same time when KEDA is on. |
 | `volumes.serverStorageClass` | empty | The storage class of the per-worker server and Windows client volumes (30 GiB each). Empty uses the cluster default. |
