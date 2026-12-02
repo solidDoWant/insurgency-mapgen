@@ -19,6 +19,17 @@ An analyzer that uses other analyzers does not compute their results again. The 
 
 If the analyzer reads the nav, it can read a replacement nav. The framework gives `files.path("nav")` the replacement path, and the analyzer does not change.
 
+## Simulator map
+
+`mapgen sim map <bsp> [--out DIR]` writes `<out>/<name>.simmap.json` (default `--out` is `build/sim`). It reads the `.nav` and the `.txt` map script next to the BSP, through the nav parser, the nav graph and the objective graph. The file has `schema` (`sim_map`, version 1), `map`, `attacking_team` and:
+
+- `areas`: every nav area with `id`, `center`, `attributes`, `corners` (north-west, north-east, south-east, south-west) and `place`.
+- `edges`: every way to walk from one area to another, with `distance` (units), `seconds` (at the game's speeds) and `kind` (`walk`, `jump`, `drop` or `ladder`).
+- `visibility`: for each area id, the sorted ids of the areas the nav says it sees. An area with no list of its own takes the list of the area it inherits from.
+- `stages`: for each stage, the `objective` (`kind`, `position`, `nav_areas`), the `attacker_spawn` and `defender_spawn` zones (`name`, `team`, `spawn_points`, `nav_areas`) and any `problems`.
+
+The same inputs give the same bytes. The file does not hold the BSP's collision data. In code, `mapgen.sim.map.SimMap` builds from data in code, and `SimMap.collision_mesh()` reads the BSP it was built from.
+
 ## Plan views
 
 `mapgen plan <map> [--out DIR] [--corpus DIR] [--nav FILE] [--events FILE]` writes `<out>/<map>/stage-<n>.png`, one picture per checkpoint stage (default `--out` is `build/plan`). Each picture is 1600 by 1600 pixels. It shows the nav areas, shaded from blue (low) to yellow (high). Higher areas are drawn over lower ones, so the floors of a multi-level map stay apart. It also shows the stage's objective (red), attacker spawn zone (green) and defender spawn zone (orange), with labels. The objectives of other stages are small grey rings. The picture is drawn from the `objectives` results and the nav, and the font is the one Pillow bundles, so the same inputs give the same bytes.

@@ -80,6 +80,7 @@ from mapgen.report.built import (
 )
 from mapgen.report.html import INDEX_FILE, REPORT_FILE, render_index, render_report
 from mapgen.report.plan import PlanError, read_events, read_heat, render_plan, write_plans
+from mapgen.sim.map import SimMapError, build_sim_map, write_sim_map
 from mapgen.spec import findings_document, lint_file, lint_text, parse_spec, render_findings
 from mapgen.spec.lint import load_yaml
 
@@ -99,6 +100,7 @@ INPUT_ERRORS = (
 USAGE_ERROR = 2
 DEFAULT_ANALYZE_OUT = Path("build/analyze")
 DEFAULT_PLAN_OUT = Path("build/plan")
+DEFAULT_SIM_OUT = Path("build/sim")
 DEFAULT_BOTLOG_OUT = Path("build/botlog/events.json")
 DEFAULT_METRICS_OUT = Path("build/corpus/metrics.json")
 DEFAULT_REPORT_OUT = Path("build/report")
@@ -896,6 +898,35 @@ def _add_remote_build_parser(commands: "argparse._SubParsersAction[argparse.Argu
     remote.set_defaults(handler=_remote_build)
 
 
+def _sim_map(arguments: argparse.Namespace) -> int:
+    try:
+        target = write_sim_map(build_sim_map(arguments.bsp), arguments.out)
+    except (SimMapError, *INPUT_ERRORS, OSError) as error:
+        print(f"mapgen: {error}", file=sys.stderr)
+        return 1
+    print(target)
+    return 0
+
+
+def _add_sim_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
+    sim = commands.add_parser("sim", help="the playtest simulator")
+    sim_commands = sim.add_subparsers(dest="sim_command", required=True, metavar="COMMAND")
+    map_parser = sim_commands.add_parser(
+        "map",
+        help="build the simulator map of a compiled map",
+        description=(
+            "Write <out>/<name>.simmap.json: the nav areas with connections, walking costs and visibility, and "
+            "each stage's spawn zones, spawn points and objective resolved to nav areas. Reads the .nav and "
+            ".txt next to the BSP. Prints the path of the file."
+        ),
+    )
+    map_parser.add_argument("bsp", type=Path, help="the compiled DIR/<name>.bsp")
+    map_parser.add_argument(
+        "--out", type=Path, default=DEFAULT_SIM_OUT, help=f"output directory (default: {DEFAULT_SIM_OUT})"
+    )
+    map_parser.set_defaults(handler=_sim_map)
+
+
 def _add_validate_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
     validate = commands.add_parser(
         "validate",
@@ -992,6 +1023,7 @@ def build_parser(registry: Registry | None = None) -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
 
     _add_build_commands(commands)
+    _add_sim_parser(commands)
     _add_stuck_episodes_parser(commands)
 
     corpus = commands.add_parser("corpus", help="work with the official map corpus")

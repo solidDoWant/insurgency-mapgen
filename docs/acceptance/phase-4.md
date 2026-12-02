@@ -9,7 +9,7 @@ Each automated scenario lists its tests on its `Tests:` line, as pytest node IDs
 **Simulator map**
 
 1. From a compiled fixture map's `.bsp` and `.nav`, the simulator map lists every nav area with its connections, walking costs and visibility, and every stage's spawn zones, spawn points and objective, resolved to nav areas; the same input gives a byte-identical file.
-   Tests:
+   Tests: `tests/sim/test_map.py::test_every_stage_resolves_spawns_and_objective_to_nav_areas`, `tests/sim/test_map.py::test_every_nav_area_is_listed_with_connections_costs_and_visibility`, `tests/sim/test_map.py::test_same_input_twice_writes_identical_bytes`
 2. For every stock corpus map, the simulator map builds without errors, every objective and every enabled spawn zone resolves to connected nav areas, and line of sight from BSP rays agrees with the nav's area visibility on a fixed sample of area pairs.
    Tests:
 
