@@ -2,6 +2,7 @@
 
 import datetime
 import itertools
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -124,8 +125,7 @@ def test_security_bots_get_the_lowest_free_player_slot_in_join_order() -> None:
 def test_capture_commands_put_each_security_bot_16_above_the_floor_under_the_point() -> None:
     # The control point sits 64 above the floor.
     assert obj.capture_commands((1152.4, 256.0, 64.0), [2, 3]) == [
-        "mapgen_teleport 2 1152 256 16",
-        "mapgen_teleport 3 1152 256 16",
+        "mapgen_teleport 1152 256 16 2 3",
     ]
 
 
@@ -559,3 +559,62 @@ def test_a_passing_check_still_plays_every_round(tmp_path: Path) -> None:
     assert result.objective_check.stages[1].objective_done is True
     assert result.status != "objective_check_failed"
     assert len(result.rounds) == 3
+
+
+def _scaled_check(tmp_path: Path, timescale: int) -> Path:
+    built = build_map(_first())
+    plaza = obj.stage_plan(built.script, built.vmf, built.name)[0]
+    assert plaza.target is not None
+    capture = obj.capture_commands(plaza.target, [2])[0]
+    bots = [
+        connected("BOT I", 40),
+        joined("BOT I", 40, "Insurgent"),
+        connected("BOT S", 41),
+        joined("BOT S", 41, "Security"),
+    ]
+    acts, folder = act.server_setup(
+        tmp_path,
+        {
+            "round": [*act.bot_lines(1, 1), *bots, "Gamerules: entering state 'GR_STATE_RND_RUNNING'", started(0)],
+            "ticks": 40,
+            "responses": {
+                capture: [CAPTURED, *moved("spawnzone_1", "spawnzone_2"), started(1)],
+                obj.cache_commands("stage_bunker")[0]: [act.TICK_LINE] * STAGE_TICKS,
+            },
+        },
+    )
+    acts.round_timing = replace(act.TIMING, spawn_protection_seconds=2.0)
+    (folder / f"{act.MAP}.txt").write_text(built.script, encoding="utf-8")
+    (folder / f"{act.MAP}.vmf").write_text(built.vmf, encoding="utf-8")
+    req = act.request()
+    req.objective_check = True
+    req.timescale = timescale
+    act.play(acts, folder, req)
+    return folder
+
+
+def test_the_check_sets_the_timescale_before_its_first_teleport(tmp_path: Path) -> None:
+    sent = [c for _, c in _stamped(_scaled_check(tmp_path, 4))]
+    first_teleport = next(i for i, c in enumerate(sent) if c.startswith("mapgen_teleport"))
+    assert "host_timescale 4" in sent[:first_teleport]
+
+
+def test_the_check_shortens_the_spawn_protection_wait_by_the_timescale(tmp_path: Path) -> None:
+    stamps = _stamped(_scaled_check(tmp_path, 4))
+    scaled = next(t for t, c in stamps if c == "host_timescale 4")
+    teleport = next(t for t, c in stamps if c.startswith("mapgen_teleport"))
+    # 2 game seconds at timescale 4 are 0.5 wall seconds.
+    assert 0.4 <= (teleport - scaled).total_seconds() < 1.0
+
+
+def test_the_check_at_timescale_1_sends_no_timescale_command_and_waits_the_full_time(tmp_path: Path) -> None:
+    stamps = _stamped(_scaled_check(tmp_path, 1))
+    assert not any(c.startswith("host_timescale") for _, c in stamps)
+    restart = next(t for t, c in stamps if c == "mp_restartround 1")
+    teleport = next(t for t, c in stamps if c.startswith("mapgen_teleport"))
+    assert (teleport - restart).total_seconds() >= 2.0
+
+
+def test_one_teleport_command_names_every_security_bot() -> None:
+    commands = obj.capture_commands((10.0, 20.0, 64.0), [2, 3, 5, 6, 7, 9])
+    assert commands == ["mapgen_teleport 10 20 16 2 3 5 6 7 9"]

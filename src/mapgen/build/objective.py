@@ -4,9 +4,9 @@ With ``developer 2`` on, the game prints a line each time it turns a spawn zone 
 (``[ins_spawnzone] 'spawnzone_2' enabled for team 2. ...``) and logs ``triggered "obj_captured"``
 when Security takes a point. ``ent_dump`` shows no enabled state for a spawn zone, so those lines
 are the only record of the spawns moving. A capture is done by blinding the bots and moving every
-Security bot into the zone with ``mapgen_teleport <player index> x y z``, a server command of the
-``mapgen_telemetry`` plugin (``setpos_player`` does nothing on a dedicated server, which has no command
-client). The plugin answers ``teleported i=<index> ...`` or ``teleport_failed ...``, and the next ``pos``
+Security bot into the zone with one ``mapgen_teleport x y z <player index>...`` command, a server command of
+the ``mapgen_telemetry`` plugin (``setpos_player`` does nothing on a dedicated server, which has no command
+client). The plugin answers each bot with ``teleported i=<index> ...`` or ``teleport_failed ...``, and the next ``pos``
 sample of each bot says whether it is in the zone; ``teleport_report`` turns both into log lines.
 A cache is destroyed by
 the plugin's ``mapgen_damage_cache <stage>`` command (blast damage through SDKHooks), only after the plugin
@@ -159,10 +159,10 @@ def security_bot_slots(lines: Iterable[str]) -> list[int]:
 
 
 def capture_commands(target: tuple[float, float, float], slots: Sequence[int]) -> list[str]:
-    """Move every Security bot into the capture zone, 16 units above the floor under the control point."""
+    """Move every Security bot into the capture zone, 16 units above the floor under the point, in one command."""
     x, y, z = (round(v) for v in target)
     z += BOT_HEIGHT - POINT_HEIGHT
-    return [f"mapgen_teleport {slot} {x} {y} {z}" for slot in slots]
+    return [" ".join(["mapgen_teleport", str(x), str(y), str(z), *(str(slot) for slot in slots)])]
 
 
 def teleport_report(lines: Iterable[str], slots: Sequence[int], target: tuple[float, float, float]) -> list[str]:
