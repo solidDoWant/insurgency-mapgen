@@ -6,7 +6,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from mapgen.sim.map import SimArea, SimEdge, SimMap, SimObjective, SimStage, SimZone
+from mapgen.sim.map import SimArea, SimEdge, SimMap, SimObjective, SimStage, SimZone, visibility_matrix
 from mapgen.sim.policy import (
     DECISION_STEP,
     DIRECTIONS,
@@ -79,7 +79,7 @@ def _sim_map() -> SimMap:
         2,
         (SimArea(1, (0, 0, 0), 0, ((0, 0, 0),) * 4, None), SimArea(2, (64, 0, 0), 0, ((0, 0, 0),) * 4, None)),
         (SimEdge(1, 2, 64.0, 0.3, "walk"),),
-        {1: (2,), 2: ()},
+        visibility_matrix([1, 2], {1: (2,)}),
         (SimStage(0, SimObjective("cache", (64, 0, 0), (2,)), SimZone("a", 2, ((0, 0, 0),), (1,)), None),),
     )
 
