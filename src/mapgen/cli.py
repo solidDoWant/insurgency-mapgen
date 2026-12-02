@@ -80,7 +80,7 @@ from mapgen.report.built import (
 )
 from mapgen.report.html import INDEX_FILE, REPORT_FILE, render_index, render_report
 from mapgen.report.plan import PlanError, read_events, read_heat, render_plan, write_plans
-from mapgen.sim.map import SimMapError, build_sim_map, write_sim_map
+from mapgen.sim.map import SIM_CACHE_ENV, SimMapError, build_sim_map, sim_cache_dir, write_sim_map
 from mapgen.spec import findings_document, lint_file, lint_text, parse_spec, render_findings
 from mapgen.spec.lint import load_yaml
 
@@ -100,7 +100,6 @@ INPUT_ERRORS = (
 USAGE_ERROR = 2
 DEFAULT_ANALYZE_OUT = Path("build/analyze")
 DEFAULT_PLAN_OUT = Path("build/plan")
-DEFAULT_SIM_OUT = Path("build/sim")
 DEFAULT_BOTLOG_OUT = Path("build/botlog/events.json")
 DEFAULT_METRICS_OUT = Path("build/corpus/metrics.json")
 DEFAULT_REPORT_OUT = Path("build/report")
@@ -900,7 +899,7 @@ def _add_remote_build_parser(commands: "argparse._SubParsersAction[argparse.Argu
 
 def _sim_map(arguments: argparse.Namespace) -> int:
     try:
-        target = write_sim_map(build_sim_map(arguments.bsp), arguments.out)
+        target = write_sim_map(build_sim_map(arguments.bsp), arguments.out or sim_cache_dir())
     except (SimMapError, *INPUT_ERRORS, OSError) as error:
         print(f"mapgen: {error}", file=sys.stderr)
         return 1
@@ -915,14 +914,17 @@ def _add_sim_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParse
         "map",
         help="build the simulator map of a compiled map",
         description=(
-            "Write <out>/<name>.simmap.json: the nav areas with connections, walking costs and visibility, and "
-            "each stage's spawn zones, spawn points and objective resolved to nav areas. Reads the .nav and "
-            ".txt next to the BSP. Prints the path of the file."
+            "Write <out>/<name>.simmap.json (the nav areas with connections and walking costs, and each stage's "
+            "spawn zones, spawn points and objective resolved to nav areas) and <out>/<name>.simvis.npy (the "
+            "resolved nav visibility). Reads the .nav and .txt next to the BSP. Prints the path of the JSON file."
         ),
     )
     map_parser.add_argument("bsp", type=Path, help="the compiled DIR/<name>.bsp")
     map_parser.add_argument(
-        "--out", type=Path, default=DEFAULT_SIM_OUT, help=f"output directory (default: {DEFAULT_SIM_OUT})"
+        "--out",
+        type=Path,
+        default=None,
+        help=f"output directory (default: ${SIM_CACHE_ENV}, else /workspace/sim-cache)",
     )
     map_parser.set_defaults(handler=_sim_map)
 

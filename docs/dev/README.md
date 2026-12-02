@@ -21,14 +21,23 @@ If the analyzer reads the nav, it can read a replacement nav. The framework give
 
 ## Simulator map
 
-`mapgen sim map <bsp> [--out DIR]` writes `<out>/<name>.simmap.json` (default `--out` is `build/sim`). It reads the `.nav` and the `.txt` map script next to the BSP, through the nav parser, the nav graph and the objective graph. The file has `schema` (`sim_map`, version 1), `map`, `attacking_team` and:
+`mapgen sim map <bsp> [--out DIR]` writes two files: `<out>/<name>.simmap.json` and `<out>/<name>.simvis.npy`. The default `--out` is `$MAPGEN_SIM_CACHE`, or `/workspace/sim-cache` when that variable is not set. Simulator files of stock maps go in that cache and never in the repository. The command reads the `.nav` and the `.txt` map script next to the BSP, through the nav parser, the nav graph and the objective graph. The JSON file has `schema` (`sim_map`, version 2), `map`, `nav_sha256` (the SHA-256 digest of the input `.nav`), `attacking_team` and:
 
 - `areas`: every nav area with `id`, `center`, `attributes`, `corners` (north-west, north-east, south-east, south-west) and `place`.
 - `edges`: every way to walk from one area to another, with `distance` (units), `seconds` (at the game's speeds) and `kind` (`walk`, `jump`, `drop` or `ladder`).
-- `visibility`: for each area id, the sorted ids of the areas the nav says it sees. An area with no list of its own takes the list of the area it inherits from.
 - `stages`: for each stage, the `objective` (`kind`, `position`, `nav_areas`), the `attacker_spawn` and `defender_spawn` zones (`name`, `team`, `spawn_points`, `nav_areas`) and any `problems`.
 
-The same inputs give the same bytes. The file does not hold the BSP's collision data. In code, `mapgen.sim.map.SimMap` builds from data in code, and `SimMap.collision_mesh()` reads the BSP it was built from.
+The `.npy` file holds the nav visibility. It is one NumPy record with two fields. `nav_sha256` is the same digest as in the JSON file. `visible` is a matrix of `np.packbits` rows in the order of `areas`: bit `j` of row `i` is set when area `i` sees area `j`. The reader refuses a pair of files whose digests are different.
+
+The nav stores visibility as changes to another area's list. The simulator resolves it with the rule of the Source SDK 2013 (`CNavArea::IsPotentiallyVisible`):
+
+1. An area starts with the list that its inherit source stores. The inherit source is the area in `inherit_visibility_from`.
+2. Each entry of the area's own list replaces the entry for the same area.
+3. An area is visible when bit 0 of its entry's attribute is set. An entry with attribute 0 removes the area.
+
+Only one level is used, as in the game. The list of the inherit source is used as it is stored, so a chain or a cycle of inherit sources cannot loop. If the inherit source is 0 or not an area of the nav, the area inherits nothing. Entries for unknown areas are ignored. If a list has two entries for one area, the first entry is used.
+
+The same inputs give the same bytes in both files. The files do not hold the BSP's collision data. In code, `mapgen.sim.map.SimMap` builds from data in code, and `SimMap.collision_mesh()` reads the BSP it was built from.
 
 ## Plan views
 

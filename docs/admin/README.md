@@ -27,6 +27,8 @@ The chart in `deploy/chart` deploys it. See [the chart page](build-service-chart
 
 The corpus is the 13 official checkpoint maps. It is in `/workspace/corpus` on the persistent disk of the VM. The agents can only read it. Set `MAPGEN_CORPUS` to use another directory.
 
+The simulator files of the corpus maps go in `/workspace/sim-cache`, outside the repository. Set `MAPGEN_SIM_CACHE` to use another directory.
+
 Each map has a directory with its BSP, its NAV file (when the game ships one), its map script and its overview. The `models/` directory holds the model of each static prop in the maps, and its physics model (`.phy`) when the game has one. The analyzers use the physics models to find the props that block sight. `MANIFEST.json` lists every file with its size and its SHA-256 digest, and the game build the files came from. contact_coop and verticality_coop ship no NAV file of their own. The game loads the NAV file of the base map (`contact.nav`, `verticality.nav`). The corpus holds that file under the coop name, and the `navs` object in the manifest says so.
 
 To make sure that the corpus matches its manifest, run this command in the dev shell of the repository:
