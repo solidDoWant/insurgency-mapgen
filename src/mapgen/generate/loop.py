@@ -430,10 +430,14 @@ def _revision(
     When the Builder leaves everything a blocking finding names unchanged, the revision's build is skipped:
     the Director writes a new layout plan and the Builder answers again, all within this revision."""
     if previous is None:
-        prompt = builder_prompt(run.plan_text)
+        prompt = builder_prompt(run.plan_text, run.brief_text)
     else:
         prompt = builder_prompt(
-            run.plan_text, spec=previous.spec_yaml, findings=previous.findings, change_log=previous.change_log
+            run.plan_text,
+            run.brief_text,
+            spec=previous.spec_yaml,
+            findings=previous.findings,
+            change_log=previous.change_log,
         )
     parsed = _ask_spec(run, prompt, number, previous, run.plan_text)
     if isinstance(parsed, CriticFinding):

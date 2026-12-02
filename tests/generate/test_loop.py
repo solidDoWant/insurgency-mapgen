@@ -405,3 +405,11 @@ def test_a_generated_map_has_one_name_in_its_bsp_mode_and_ids_files(tmp_path: Pa
     with tarfile.open(fileobj=io.BytesIO(pack_request(built.name, b"", b"", {})), mode="r:gz") as tar:
         names = sorted(tar.getnames())
     assert names == ["mg_first_coop.txt", "mg_first_coop.vmf", "options.json"]
+
+
+def test_the_brief_and_the_lint_rules_reach_every_builder_prompt(tmp_path: Path) -> None:
+    _, llm = run(tmp_path, [DIRECTOR, BUILDER, CHANGED_PLAZA], [COMPILE_ERROR, PASS])
+    for prompt in llm.prompts[1:]:
+        if "You are the Builder" in prompt:
+            assert "seed:" in prompt
+            assert "exactly 16 units apart" in prompt

@@ -11,6 +11,7 @@ import pytest
 from jinja2 import meta
 
 from mapgen.analyze import registered
+from mapgen.generate.brief import SIZE_LIMITS
 from mapgen.generate.corpus_ranges import committed
 from mapgen.generate.prompt import (
     _ENVIRONMENT,
@@ -22,6 +23,7 @@ from mapgen.generate.prompt import (
     spec_schema,
     template_source,
 )
+from mapgen.spec.lint import WALL
 from mapgen.spec.model import Spec
 
 # The only inputs a prompt may be built from.
@@ -124,3 +126,11 @@ def test_builder_prompt_lists_findings_and_solver_changes_on_a_revision() -> Non
 def test_prompts_are_deterministic() -> None:
     assert director_prompt("brief: {}\n") == director_prompt("brief: {}\n")
     assert builder_prompt("plan: {}\n", "mapspec: 1\n") == builder_prompt("plan: {}\n", "mapspec: 1\n")
+
+
+def test_builder_prompt_states_the_wall_gap_and_the_size_limits_from_code() -> None:
+    prompt = builder_prompt("stages: []\n", "size: small\n")
+    assert "size: small" in prompt
+    assert f"exactly {WALL} units apart" in prompt
+    for limit in SIZE_LIMITS.values():
+        assert str(limit) in prompt
