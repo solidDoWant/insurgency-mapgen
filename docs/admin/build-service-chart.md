@@ -36,7 +36,7 @@ Every key is in `deploy/chart/values.yaml`, and `values.schema.json` rejects oth
 | `worker.maxReplicas` | `2` | The most worker Jobs that run at the same time when KEDA is on. |
 | `volumes.serverStorageClass` | empty | The storage class of the per-worker server and Windows client volumes (30 GiB each). Empty uses the cluster default. |
 
-Set `gateway.resources` and `worker.resources` (`cpu`, `memory`) to change the resources of the app containers. The memory request equals the limit, and there is no CPU limit.
+Set `gateway.resources` and `worker.resources` (`cpu`, `memory`) to change the resources of the app containers. The memory request equals the limit, and there is no CPU limit. A build that asks for the objective check runs one more game server in the worker pod (four with three rounds), so the pod needs the CPUs for them.
 
 The object names are fixed: ServiceAccount `insurgency-mapgen`, controllers `gateway` and `worker`, Service `insurgency-mapgen-gateway` on port 8080, health on port 8081 and metrics on port 9090.
 

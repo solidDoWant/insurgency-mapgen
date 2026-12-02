@@ -52,17 +52,22 @@ ROUND_TELEMETRY = tuple(f"telemetry-{i}.jsonl" for i in range(1, MAX_ROUNDS + 1)
 
 
 def round_file(name: str, number: int) -> str:
-    """The per-round file name for round ``number`` (1-based): round 1 keeps ``name``, round 2 is ``stem-2.ext``."""
+    """The per-round file name for round ``number`` (1-based): round 1 keeps ``name``, round 2 is ``stem-2.ext``.
+
+    The objective check's server (``CHECK_NUMBER``) writes ``stem-check.ext``.
+    """
     if number == 1:
         return name
     stem, dot, ext = name.rpartition(".")
-    return f"{stem}-{number}{dot}{ext}"
+    return f"{stem}-{'check' if number == CHECK_NUMBER else number}{dot}{ext}"
 
 
 SERVER_LOG = "server.log"
+# The objective check plays no round: it has its own server, one port below round 1.
+CHECK_NUMBER = 0
 ROUND_FILE_NAMES = tuple(
     round_file(name, i)
-    for i in range(1, MAX_ROUNDS + 1)
+    for i in (CHECK_NUMBER, *range(1, MAX_ROUNDS + 1))
     for name in (SERVER_LOG, ROUND_CONSOLE, ROUND_CONDEBUG, ROUND_LOGS)
 )
 # The clone of the server a further round runs in, inside the main clone; rounds do not share log files.
@@ -281,7 +286,7 @@ def round_server_env(server_root: Path) -> dict[str, str]:
 
 
 def round_port(number: int) -> int:
-    """The port of round ``number`` (1-based): 27015 for round 1, 27016 for round 2."""
+    """The port of round ``number`` (1-based): 27015 for round 1, 27016 for round 2, 27014 for the check."""
     return PORT + number - 1
 
 

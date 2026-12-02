@@ -539,7 +539,9 @@ class BuildActivities:
         """Every requested round at the same time, each on its own ``srcds_linux`` and port.
 
         Round 1 runs in the server clone on 27015, round 2 in a linked copy of it on 27016, and so
-        on, so the rounds share no console or log file. Each round's files go to the build folder under
+        on, so the rounds share no console or log file. The objective check, when asked for, runs
+        at the same time on a server of its own (a linked copy on 27014) and plays no round; when it
+        fails, the rounds are cancelled. Each round's files go to the build folder under
         :func:`mapgen.build.playtest.round_file` names.
         """
         root = self.paths.server_root
@@ -548,7 +550,8 @@ class BuildActivities:
         if x64_console.is_file() and not x64_console.is_symlink():
             x64_console.replace(x64_console.with_name(pt.CLONE_X64_CONSOLE))
         try:
-            roots = [pt.clone_for_round(root, number) for number in range(1, request.rounds + 1)]
+            numbers = [*([pt.CHECK_NUMBER] if request.objective_check else []), *range(1, request.rounds + 1)]
+            roots = [pt.clone_for_round(root, number) for number in numbers]
         except OSError as exc:
             raise infrastructure(f"could not prepare the round servers: {exc}") from exc
         # A build keeps its nav in the folder; a baseline plays the nav that ships with the stock map.
@@ -557,6 +560,7 @@ class BuildActivities:
             nav = pt.maps_dir(root) / f"{request.map_name}.nav"
         locator = telemetry.locate(nav)
         outcomes = [PlaytestResult(status="ok") for _ in roots]
+        checked = request.objective_check
         try:
             async with heartbeating():
                 tasks = [
@@ -564,7 +568,7 @@ class BuildActivities:
                         self._play_round(request, folder, number, round_root, outcome, locator),
                         name=f"round-{number}",
                     )
-                    for number, (round_root, outcome) in enumerate(zip(roots, outcomes, strict=True), start=1)
+                    for number, round_root, outcome in zip(numbers, roots, outcomes, strict=True)
                 ]
                 try:
                     pending = set(tasks)
@@ -573,8 +577,8 @@ class BuildActivities:
                         for task in tasks:
                             if task in done and task.exception() is not None:
                                 raise task.exception()  # type: ignore[misc]
-                        # Round 1 ran the objective check; when it failed, the other rounds are cancelled below.
-                        if tasks[0] in done and outcomes[0].status == "objective_check_failed":
+                        # When the check failed, the rounds that still run are cancelled below.
+                        if checked and tasks[0] in done and outcomes[0].status == "objective_check_failed":
                             break
                 finally:
                     for task in tasks:
@@ -583,7 +587,7 @@ class BuildActivities:
         finally:
             pt.remove_round_clones(root)
         # A round that finished before the check failed is not kept: the build plays no rounds.
-        skipped = outcomes[0].status == "objective_check_failed"
+        skipped = checked and outcomes[0].status == "objective_check_failed"
         for outcome in outcomes[:1] if skipped else outcomes:
             result.rounds += outcome.rounds
             result.files += outcome.files
@@ -591,7 +595,7 @@ class BuildActivities:
             result.push_candidates += outcome.push_candidates
             if result.status == "ok":
                 result.status = outcome.status
-        result.objective_check = outcomes[0].objective_check
+        result.objective_check = outcomes[0].objective_check if checked else None
 
     async def _play_round(  # noqa: PLR0917
         self,
@@ -632,7 +636,7 @@ class BuildActivities:
                     request=request,
                     server=server,
                     root=root,
-                    check=number == 1,
+                    check=number == pt.CHECK_NUMBER,
                     stdin=server.stdin,
                     stdout=server.stdout,
                     log=log,
@@ -656,6 +660,10 @@ class BuildActivities:
             logs_name = pt.round_file(pt.ROUND_LOGS, number)
             (folder / logs_name).write_text("".join(line + "\n" for line in file_lines), encoding="utf-8")
             result.files.append(logs_name)
+        if number == pt.CHECK_NUMBER:
+            # The check server plays no round: it has no timed round, telemetry or round result.
+            result.files.append(log_name)
+            return
         merged = pt.merge_log_lines(file_lines, log_lines)
         if len(merged) > len(log_lines):
             # The server's log files hold lines the console did not echo; the files are the full record.
@@ -742,15 +750,14 @@ class BuildActivities:
             if not await self._round_running(con, request.mode, result):
                 self._fail_round_never_started(con, result)
                 return
-            # The check runs once, on the first round's server, before that round is timed.
-            if request.objective_check and check:
+            # The check has a server of its own and plays no timed round.
+            if check:
                 result.objective_check = await self._objective_check(con, request, since)
                 if not result.objective_check.passed:
-                    # The gate fails on the check anyway, so the timed rounds are not played.
                     result.status = "objective_check_failed"
                     result.errors.append("the objective check failed; the bot rounds were skipped")
-                    await self._quit_server(con, server)
-                    return
+                await self._quit_server(con, server)
+                return
             if scale != 1:
                 await con.send(pt.timescale_commands(scale))
             stats_at = clock() + self.round_timing.stats_seconds

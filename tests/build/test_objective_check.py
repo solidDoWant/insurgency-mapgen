@@ -17,6 +17,9 @@ from tests.build import test_build_activities as act
 
 # Tick lines that run the fake server's clock past one stage's wait.
 STAGE_TICKS = int(OBJECTIVE_STAGE_SECONDS / act.TICK_SECONDS) + 1
+# What the check's server was sent: it listens on the port below round 1.
+CHECK_STDIN = f"stdin-{pt.round_port(pt.CHECK_NUMBER)}.txt"
+CHECK_CONSOLE = pt.round_file(pt.ROUND_CONSOLE, pt.CHECK_NUMBER)
 FIRST = Path(__file__).parents[2] / "specs" / "examples" / "first.yaml"
 
 
@@ -239,7 +242,7 @@ def test_the_worker_completes_each_stage_in_order_and_records_the_spawn_moves(tm
         ObjectiveStage("stage_rear", objective_done=True),
     ]
     assert result.objective_check.passed is True
-    sent = (tmp_path / "server" / "stdin.txt").read_text().splitlines()
+    sent = (tmp_path / "server" / CHECK_STDIN).read_text().splitlines()
     assert "nb_stop 1" not in sent
     check = sent[sent.index("sv_cheats 1") :]
     assert check[:6] == [
@@ -303,7 +306,7 @@ def test_the_worker_stops_at_a_cache_whose_explosion_logs_no_destroyed_line(tmp_
 
 def test_the_explosion_is_sent_only_after_the_stage_start_line_and_one_interval(tmp_path: Path) -> None:
     folder, _ = _check_round(tmp_path, {})
-    console = (folder / pt.ROUND_CONSOLE).read_text(encoding="utf-8").splitlines()
+    console = (folder / CHECK_CONSOLE).read_text(encoding="utf-8").splitlines()
     started_at = console.index(started(1))
     boom = obj.cache_commands("stage_bunker")[0]
     sent_at = next(i for i, ln in enumerate(console) if ln.endswith(f"{pt.SENT_MARKER} {boom}"))
@@ -414,11 +417,12 @@ def test_without_the_option_the_worker_sends_no_check_and_records_none(tmp_path:
     result = act.play(acts, folder, act.request())
     assert result.objective_check is None
     assert "nb_blind 1" not in (tmp_path / "server" / "stdin.txt").read_text().splitlines()
+    assert not (tmp_path / "server" / CHECK_STDIN).exists()
 
 
 def _stamped(folder: Path) -> list[tuple[datetime.datetime, str]]:
     sent = []
-    for line in (folder / pt.ROUND_CONSOLE).read_text(encoding="utf-8").splitlines():
+    for line in (folder / pt.round_file(pt.ROUND_CONSOLE, pt.CHECK_NUMBER)).read_text(encoding="utf-8").splitlines():
         stamp, marker, command = line.partition(f" {pt.SENT_MARKER} ")
         if marker:
             sent.append((datetime.datetime.fromisoformat(stamp), command))
@@ -469,7 +473,7 @@ def _check_round_result(
 
 def test_cheat_commands_wait_for_the_server_to_confirm_sv_cheats(tmp_path: Path) -> None:
     folder, _ = _check_round(tmp_path, {"sv_cheats 1": ['"sv_cheats" = "1"']})
-    text = (folder / pt.ROUND_CONSOLE).read_text(encoding="utf-8").splitlines()
+    text = (folder / CHECK_CONSOLE).read_text(encoding="utf-8").splitlines()
     confirmed = text.index('"sv_cheats" = "1"')
     first_cheat = next(i for i, ln in enumerate(text) if ln.endswith(f"{pt.SENT_MARKER} developer 2"))
     assert confirmed < first_cheat
@@ -494,7 +498,7 @@ def test_bots_are_moved_only_after_spawn_protection_ends(tmp_path: Path) -> None
 
 def test_the_servers_reply_to_a_command_is_in_the_console_log_right_after_it(tmp_path: Path) -> None:
     folder, _ = _check_round(tmp_path, {"nb_blind 1": ["reply to nb_blind"]})
-    text = (folder / pt.ROUND_CONSOLE).read_text(encoding="utf-8").splitlines()
+    text = (folder / CHECK_CONSOLE).read_text(encoding="utf-8").splitlines()
     at = next(i for i, ln in enumerate(text) if ln.endswith(f"{pt.SENT_MARKER} nb_blind 1"))
     assert text[at + 1] == "reply to nb_blind"
 
@@ -505,14 +509,36 @@ def test_a_sv_cheats_reply_is_recognised() -> None:
     assert not obj.cheats_confirmed("sv_cheats 1")
 
 
-def test_the_check_runs_once_on_the_first_round_server_and_not_on_the_others(tmp_path: Path) -> None:
+def test_the_check_runs_on_a_server_of_its_own_and_on_none_of_the_round_servers(tmp_path: Path) -> None:
     folder, _ = _check_round(tmp_path, {}, rounds=2)
     sent = f"{pt.SENT_MARKER} {obj.CHEATS_COMMAND}"
-    assert sent in (folder / pt.ROUND_CONSOLE).read_text(encoding="utf-8")
-    assert sent not in (folder / pt.round_file(pt.ROUND_CONSOLE, 2)).read_text(encoding="utf-8")
+    assert sent in (folder / CHECK_CONSOLE).read_text(encoding="utf-8")
+    for number in (1, 2):
+        assert sent not in (folder / pt.round_file(pt.ROUND_CONSOLE, number)).read_text(encoding="utf-8")
 
 
-def _three_round_check(tmp_path: Path, responses_for_cache: list[str]) -> PlaytestResult:
+def test_the_check_server_and_every_round_server_start_together_on_consecutive_ports(tmp_path: Path) -> None:
+    starts = tmp_path / "starts.txt"
+    result = _three_round_check(
+        tmp_path,
+        [DESTROYED_1, *moved("spawnzone_2", "spawnzone_3"), started(2)],
+        extra_plan={"starts_log": str(starts)},
+    )
+    assert sorted(starts.read_text().split("\n")[:-1]) == [f"start {port}" for port in (27014, 27015, 27016, 27017)]
+    assert len(result.rounds) == 3
+
+
+def test_a_round_server_is_never_asked_to_run_the_check_commands(tmp_path: Path) -> None:
+    _three_round_check(tmp_path, [DESTROYED_1, *moved("spawnzone_2", "spawnzone_3"), started(2)])
+    for port in (27015, 27016, 27017):
+        sent = (tmp_path / "server" / f"stdin-{port}.txt").read_text().splitlines()
+        assert "nb_blind 1" not in sent
+        assert "mp_restartround 1" in sent
+
+
+def _three_round_check(
+    tmp_path: Path, responses_for_cache: list[str], extra_plan: dict[str, object] | None = None
+) -> PlaytestResult:
     built = build_map(_first())
     plan = obj.stage_plan(built.script, built.vmf, built.name)
     assert plan[0].target is not None
@@ -534,6 +560,7 @@ def _three_round_check(tmp_path: Path, responses_for_cache: list[str]) -> Playte
                 obj.cache_commands("stage_bunker")[0]: responses_for_cache,
                 rear: [CAPTURED],
             },
+            **(extra_plan or {}),
         },
     )
     (folder / f"{act.MAP}.txt").write_text(built.script, encoding="utf-8")
@@ -559,3 +586,11 @@ def test_a_passing_check_still_plays_every_round(tmp_path: Path) -> None:
     assert result.objective_check.stages[1].objective_done is True
     assert result.status != "objective_check_failed"
     assert len(result.rounds) == 3
+
+
+def test_a_failed_check_cancels_rounds_that_already_started(tmp_path: Path) -> None:
+    starts = tmp_path / "starts.txt"
+    result = _three_round_check(tmp_path, [act.TICK_LINE] * STAGE_TICKS, extra_plan={"starts_log": str(starts)})
+    assert sorted(starts.read_text().split("\n")[:-1]) == [f"start {port}" for port in (27014, 27015, 27016, 27017)]
+    assert result.status == "objective_check_failed"
+    assert result.rounds == []

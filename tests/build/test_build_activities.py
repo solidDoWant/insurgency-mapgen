@@ -245,6 +245,9 @@ SERVER = """
     for command in sys.stdin:
         with got.open("a") as f:
             f.write(command)
+        # A server in a clone has its own folder, which is removed at the end; this copy outlives it.
+        with (pathlib.Path(plan["record_dir"]) / f"stdin-{port}.txt").open("a") as f:
+            f.write(command)
         with pathlib.Path("chatter-left-at-command.txt").open("a") as f:
             f.write(f"{chatter_left[0]}\\n")
         command = command.strip()
@@ -309,7 +312,7 @@ def server_setup(tmp_path: Path, plan: dict[str, Any]) -> tuple[BuildActivities,
         root / "srcds_linux",
         SERVER.replace("__TICK_LINE__", TICK_LINE).replace("__TICKS__", str(TICKS_PER_ROUND_END)),
     )
-    (root / "plan.json").write_text(json.dumps({"before": [], **plan}))
+    (root / "plan.json").write_text(json.dumps({"before": [], "record_dir": str(root), **plan}))
     folder = tmp_path / "artifacts" / BUILD
     folder.mkdir(parents=True)
 
