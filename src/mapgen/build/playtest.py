@@ -375,6 +375,8 @@ SOURCEMOD_HOME = Path("/opt/sourcemod")
 SOURCEMOD_PLUGINS = Path("addons") / "sourcemod" / "plugins"
 # Loaded only for rounds that ask for it (``director``); the image keeps it in ``plugins/disabled``.
 DIRECTOR_PLUGIN = "mapgen_director.smx"
+# Loads the copy the image keeps in ``plugins/disabled``, for a round that holds the director back.
+DIRECTOR_LOAD_COMMAND = f"sm plugins load disabled/{DIRECTOR_PLUGIN}"
 # The director's settings; SourceMod runs it when the plugin loads (``AutoExecConfig``).
 DIRECTOR_CONFIG = Path("cfg") / "sourcemod" / "mapgen_director.cfg"
 
@@ -732,3 +734,13 @@ def collect(source: Path, folder: Path, name: str, map_name: str) -> str:
     if source.resolve() != target.resolve():
         shutil.copyfile(source, target)
     return name
+
+
+def hold_back_director(server_root: Path, hold: bool) -> None:
+    """When ``hold``, remove the director from this server folder's ``plugins`` so the server does not load it at start.
+
+    Folders made by :func:`clone_for_round` before this call keep their own links to the plugin.
+    The copy in ``plugins/disabled`` stays, and :data:`DIRECTOR_LOAD_COMMAND` loads it later.
+    """
+    if hold:
+        (server_root / GAME / SOURCEMOD_PLUGINS / DIRECTOR_PLUGIN).unlink(missing_ok=True)

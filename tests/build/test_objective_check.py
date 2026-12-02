@@ -512,7 +512,7 @@ def test_the_check_runs_once_on_the_first_round_server_and_not_on_the_others(tmp
     assert sent not in (folder / pt.round_file(pt.ROUND_CONSOLE, 2)).read_text(encoding="utf-8")
 
 
-def _three_round_check(tmp_path: Path, responses_for_cache: list[str]) -> PlaytestResult:
+def _three_round_check(tmp_path: Path, responses_for_cache: list[str], director: bool = False) -> PlaytestResult:
     built = build_map(_first())
     plan = obj.stage_plan(built.script, built.vmf, built.name)
     assert plan[0].target is not None
@@ -540,6 +540,11 @@ def _three_round_check(tmp_path: Path, responses_for_cache: list[str]) -> Playte
     (folder / f"{act.MAP}.vmf").write_text(built.vmf, encoding="utf-8")
     req = act.request(rounds=3)
     req.objective_check = True
+    req.director = director
+    plugins = tmp_path / "server" / pt.GAME / pt.SOURCEMOD_PLUGINS
+    (plugins / "disabled").mkdir(parents=True)
+    (plugins / pt.DIRECTOR_PLUGIN).write_bytes(b"plugin")
+    (plugins / "disabled" / pt.DIRECTOR_PLUGIN).write_bytes(b"plugin")
     return act.play(acts, folder, req)
 
 
@@ -618,3 +623,52 @@ def test_the_check_at_timescale_1_sends_no_timescale_command_and_waits_the_full_
 def test_one_teleport_command_names_every_security_bot() -> None:
     commands = obj.capture_commands((10.0, 20.0, 64.0), [2, 3, 5, 6, 7, 9])
     assert commands == ["mapgen_teleport 10 20 16 2 3 5 6 7 9"]
+
+
+PASSING_CACHE = [DESTROYED_1, *moved("spawnzone_2", "spawnzone_3"), started(2)]
+
+
+def _sent(tmp_path: Path) -> list[str]:
+    return (tmp_path / "server" / "stdin.txt").read_text().splitlines()
+
+
+def test_the_director_is_loaded_after_the_check_passes_and_before_the_round_restarts(tmp_path: Path) -> None:
+    _three_round_check(tmp_path, PASSING_CACHE, director=True)
+    sent = _sent(tmp_path)
+    assert sent.count(pt.DIRECTOR_LOAD_COMMAND) == 1
+    load = sent.index(pt.DIRECTOR_LOAD_COMMAND)
+    assert sent.index(obj.CHEATS_COMMAND) < load
+    assert "mp_restartround 1" in sent[load:]
+
+
+def test_round_one_starts_without_the_director_plugin_and_the_other_rounds_with_it(tmp_path: Path) -> None:
+    _three_round_check(tmp_path, PASSING_CACHE, director=True)
+    root = tmp_path / "server"
+    assert not (root / pt.GAME / pt.SOURCEMOD_PLUGINS / pt.DIRECTOR_PLUGIN).exists()
+    assert (root / pt.GAME / pt.SOURCEMOD_PLUGINS / "disabled" / pt.DIRECTOR_PLUGIN).is_file()
+
+
+def test_the_other_rounds_keep_the_director_plugin_from_the_start(tmp_path: Path) -> None:
+    seen: list[bool] = []
+    real = pt.remove_round_clones
+
+    def spy(root: Path) -> None:
+        for number in (2, 3):
+            plugin = root / pt.ROUND_CLONE_DIR / str(number) / pt.GAME / pt.SOURCEMOD_PLUGINS / pt.DIRECTOR_PLUGIN
+            seen.append(plugin.is_file())
+        real(root)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(pt, "remove_round_clones", spy)
+        _three_round_check(tmp_path, PASSING_CACHE, director=True)
+    assert seen == [True, True]
+
+
+def test_a_failed_check_sends_no_director_load_command(tmp_path: Path) -> None:
+    _three_round_check(tmp_path, [act.TICK_LINE] * STAGE_TICKS, director=True)
+    assert pt.DIRECTOR_LOAD_COMMAND not in _sent(tmp_path)
+
+
+def test_a_build_without_the_director_sends_no_load_command(tmp_path: Path) -> None:
+    _three_round_check(tmp_path, PASSING_CACHE)
+    assert pt.DIRECTOR_LOAD_COMMAND not in _sent(tmp_path)
