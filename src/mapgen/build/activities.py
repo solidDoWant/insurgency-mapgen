@@ -843,7 +843,7 @@ class BuildActivities:
             if stage.kind == "capture" and stage.target is not None:
                 # Bots spawn protected; a teleport during that time does nothing.
                 await self._read_for(con, self.round_timing.spawn_protection_seconds / scale)
-                await self._checked(con, obj.capture_commands(stage.target))
+                await self._checked(con, obj.capture_commands(stage))
             else:
                 worked = await self._blow_up_cache(con, plan, index, until, scale)
             # The reply window after the command may already have read the whole effect.

@@ -55,7 +55,7 @@ public void OnPluginStart()
     HookEvent("round_end", Event_RoundEnd, EventHookMode_PostNoCopy);
     HookEvent("controlpoint_captured", Event_Captured, EventHookMode_Post);
     HookEvent("object_destroyed", Event_Destroyed, EventHookMode_Post);
-    RegServerCmd("mapgen_teleport", Command_Teleport, "mapgen_teleport <x> <y> <z>");
+    RegServerCmd("mapgen_teleport", Command_Teleport, "mapgen_teleport <x> <y> <z> [max_radius]");
     RegServerCmd("mapgen_damage_cache", Command_DamageCache, "mapgen_damage_cache <stage id>");
 }
 
@@ -159,7 +159,7 @@ public Action Command_DamageCache(int args)
 }
 
 // A dedicated server's console has no command client, so setpos_player does nothing there.
-// mapgen_teleport <x> <y> <z>: moves every live Security bot to a ring around the point, in one command,
+// mapgen_teleport <x> <y> <z> [max_radius]: moves every live Security bot to a ring around the point, in one command,
 // one log line each. The bots are picked here, when the command runs, so a changed player index cannot
 // move the wrong player. The director's puppet leader is a team 2 fake client with FL_FAKECLIENT cleared,
 // so IsFakeClient is false for it and it is never moved; Insurgents are on team 3 and are skipped.
@@ -187,14 +187,25 @@ public Action Command_Teleport(int args)
             bots[count++] = client;
         }
     }
-    // Neighbours on the ring are RING_SPACING apart; the ring stays inside the capture zone.
+    // Neighbours on the ring are RING_SPACING apart; the ring stays inside the capture zone, and inside
+    // max_radius when given, so a small zone keeps every bot well within its walls.
+    float limit = RING_MAX_RADIUS;
+    if (args >= 4)
+    {
+        GetCmdArg(4, buffer, sizeof(buffer));
+        float asked = StringToFloat(buffer);
+        if (asked > 0.0 && asked < limit)
+        {
+            limit = asked;
+        }
+    }
     float radius = 0.0;
     if (count > 1)
     {
         radius = RING_SPACING / (2.0 * Sine(FLOAT_PI / float(count)));
-        if (radius > RING_MAX_RADIUS)
+        if (radius > limit)
         {
-            radius = RING_MAX_RADIUS;
+            radius = limit;
         }
     }
     for (int n = 0; n < count; n++)

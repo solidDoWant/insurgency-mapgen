@@ -382,4 +382,6 @@ def test_the_teleport_command_moves_only_live_security_bots_and_leaves_out_the_p
     assert "IsFakeClient(client)" in body
     assert "!IsLeader(client)" in body
     assert "IsPlayerAlive(client)" in body
-    assert "GetCmdArg(4" not in body
+    # The fourth argument only limits the ring's radius; it never names a player.
+    assert "float limit = RING_MAX_RADIUS;" in body
+    assert "radius = limit;" in body

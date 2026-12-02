@@ -15,7 +15,7 @@ The plugin writes to the game log with `LogToGame`. Each line is `mapgen_telemet
 | `stage_end i=N reason=R` | Stage `N` ends. `R` is `captured`, `destroyed` or `round_end`. |
 | `captured i=N team=T t=S` | The objective of stage `N` was captured by team `T`. |
 | `destroyed i=N team=T t=S` | The cache of stage `N` was destroyed. |
-| `teleported uid=U team=T x=X y=Y z=Z` | The server command `mapgen_teleport X Y Z` moved the live Security bot with user id `U`; it picks the bots itself, never the director's puppet, and spreads them on a ring about 48 units apart around the point. It logs one line per bot. |
+| `teleported uid=U team=T x=X y=Y z=Z` | The server command `mapgen_teleport X Y Z [R]` moved the live Security bot with user id `U`; it picks the bots itself, never the director's puppet, and spreads them on a ring about 48 units apart around the point (the ring's radius is at most 56, or `R` when given and smaller). It logs one line per bot. |
 | `teleport_failed reason=R` | `mapgen_teleport` was given bad arguments. Nothing moved. |
 | `damage_cache stage=S phase=before ins_cache_health=C damage=D m_iHealth=I m_flHealth=F m_iMaxHealth=M takedamage=T point=P attacker=A` | The server command `mapgen_damage_cache S` found the cache `cache_S` and is about to damage it. `C` is the cvar `ins_cache_health`, the cache's real health. `D` is the blast damage of `mapgen_cache.inc`: 2 × `C`, at least 10000. `I`, `F` and `M` are the cache's health fields, `na` when the entity has none. `P` is `found` or `none` (its control point). `A` is the attacker's client index, 0 for the world. |
 | `damage_cache stage=S phase=after m_iHealth=I m_flHealth=F m_iMaxHealth=M` | The damage was applied. `removed=1` replaces `health` when the cache no longer exists. |

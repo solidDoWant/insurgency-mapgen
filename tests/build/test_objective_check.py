@@ -106,7 +106,21 @@ def test_a_capture_is_read_from_the_security_obj_captured_log_line() -> None:
 
 def test_capture_command_names_no_player_index_and_sits_16_above_the_floor_under_the_point() -> None:
     # The control point sits 64 above the floor; the plugin picks the Security bots when the command runs.
-    assert obj.capture_commands((1152.4, 256.0, 64.0)) == ["mapgen_teleport 1152 256 16"]
+    stage = obj.StagePlan("a", "capture", (1152.4, 256.0, 64.0), "spawnzone_1")
+    assert obj.capture_commands(stage) == ["mapgen_teleport 1152 256 16"]
+
+
+def test_capture_command_limits_the_ring_to_half_the_zones_half_size() -> None:
+    stage = obj.StagePlan("a", "capture", (5648.0, 784.0, 64.0), "spawnzone_1", 64.0)
+    assert obj.capture_commands(stage) == ["mapgen_teleport 5648 784 16 32"]
+
+
+def test_the_stage_plan_reads_each_capture_zones_half_size_from_the_vmf() -> None:
+    built = build_map(_first())
+    plan = obj.stage_plan(built.script, built.vmf, built.name)
+    # The capture zone of stage_plaza spans x 1056-1248, y 160-352 in the spec: 192 wide, half 96.
+    assert plan[0].zone_half == 96.0
+    assert plan[1].zone_half is None
 
 
 def test_teleport_report_says_which_security_bots_moved_and_whether_they_landed_in_the_zone() -> None:
@@ -181,9 +195,9 @@ def test_the_worker_completes_each_stage_in_order_and_records_the_spawn_moves(tm
     plan = obj.stage_plan(built.script, built.vmf, built.name)
     assert plan[0].target is not None
     assert plan[2].target is not None
-    plaza = obj.capture_commands(plan[0].target)[0]
+    plaza = obj.capture_commands(plan[0])[0]
     bunker = obj.cache_commands("stage_bunker")[0]
-    rear = obj.capture_commands(plan[2].target)[0]
+    rear = obj.capture_commands(plan[2])[0]
     bots = [
         connected("BOT I", 40),
         joined("BOT I", 40, "Insurgent"),
@@ -245,7 +259,7 @@ def test_the_worker_stops_at_a_cache_whose_explosion_logs_no_destroyed_line(tmp_
     built = build_map(spec)
     plaza = obj.stage_plan(built.script, built.vmf, built.name)[0]
     assert plaza.target is not None
-    capture = obj.capture_commands(plaza.target)[0]
+    capture = obj.capture_commands(plaza)[0]
     bots = [
         connected("BOT I", 40),
         joined("BOT I", 40, "Insurgent"),
@@ -314,7 +328,7 @@ def test_a_destroyed_cache_records_the_attempt_and_the_delay_after_the_stage_sta
     rear = obj.stage_plan(built.script, built.vmf, built.name)[2]
     assert rear.target is not None
     # The last stage gets no reply; the server's clock runs past its wait so the check ends.
-    ticks = {obj.capture_commands(rear.target)[0]: [act.TICK_LINE] * STAGE_TICKS}
+    ticks = {obj.capture_commands(rear)[0]: [act.TICK_LINE] * STAGE_TICKS}
     responses = {boom: [DESTROYED_1, *moved("spawnzone_2", "spawnzone_3"), started(2)], **ticks}
     _, _, result = _check_round_result(tmp_path, responses)
     assert result.objective_check is not None
@@ -389,7 +403,7 @@ def test_a_cache_is_not_fired_again_once_its_destroyed_line_is_logged(tmp_path: 
     rear = obj.stage_plan(built.script, built.vmf, built.name)[2]
     assert rear.target is not None
     # The last stage gets no reply; the server's clock runs past its wait so the check ends.
-    ticks = {obj.capture_commands(rear.target)[0]: [act.TICK_LINE] * STAGE_TICKS}
+    ticks = {obj.capture_commands(rear)[0]: [act.TICK_LINE] * STAGE_TICKS}
     folder, _ = _check_round(tmp_path, {boom: [DESTROYED_1, *moved("spawnzone_2", "spawnzone_3"), started(2)], **ticks})
     assert [c for _, c in _stamped(folder)].count(boom) == 1
 
@@ -421,7 +435,7 @@ def _check_round_result(
     built = build_map(_first())
     plaza = obj.stage_plan(built.script, built.vmf, built.name)[0]
     assert plaza.target is not None
-    capture = obj.capture_commands(plaza.target)[0]
+    capture = obj.capture_commands(plaza)[0]
     bots = [
         connected("BOT I", 40),
         joined("BOT I", 40, "Insurgent"),
@@ -502,8 +516,8 @@ def _three_round_check(tmp_path: Path, responses_for_cache: list[str], director:
     plan = obj.stage_plan(built.script, built.vmf, built.name)
     assert plan[0].target is not None
     assert plan[2].target is not None
-    capture = obj.capture_commands(plan[0].target)[0]
-    rear = obj.capture_commands(plan[2].target)[0]
+    capture = obj.capture_commands(plan[0])[0]
+    rear = obj.capture_commands(plan[2])[0]
     bots = [
         connected("BOT I", 40),
         joined("BOT I", 40, "Insurgent"),
@@ -555,7 +569,7 @@ def _scaled_check(tmp_path: Path, timescale: int) -> Path:
     built = build_map(_first())
     plaza = obj.stage_plan(built.script, built.vmf, built.name)[0]
     assert plaza.target is not None
-    capture = obj.capture_commands(plaza.target)[0]
+    capture = obj.capture_commands(plaza)[0]
     bots = [
         connected("BOT I", 40),
         joined("BOT I", 40, "Insurgent"),
