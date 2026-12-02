@@ -43,7 +43,7 @@ from mapgen.build.remote import (
 )
 from mapgen.build.stuck import count_stuck_episodes
 from mapgen.build.submit import prepare_build, request_options, write_local_files
-from mapgen.build.validate import ValidateError, validate_map, validation_document
+from mapgen.build.validate import ValidateError, validate_map, validate_warnings, validation_document
 from mapgen.build.validate import render_findings as render_validation
 from mapgen.build.vmf import BuiltMap, build_map
 from mapgen.corpus import CORPUS_ENV, DEFAULT_CORPUS, default_corpus_dir
@@ -403,10 +403,11 @@ def _loop(arguments: argparse.Namespace, registry: Registry) -> int:
 def _validate(arguments: argparse.Namespace) -> int:
     try:
         findings = validate_map(arguments.bsp)
+        warnings = validate_warnings(arguments.bsp)
     except (ValidateError, *INPUT_ERRORS, OSError) as error:
         print(f"mapgen: {error}", file=sys.stderr)
         return 1
-    document = validation_document(arguments.bsp.stem, findings)
+    document = validation_document(arguments.bsp.stem, findings, warnings)
     print(json.dumps(document, indent=2, sort_keys=True))
     for line in render_validation(document):
         print(line, file=sys.stderr)

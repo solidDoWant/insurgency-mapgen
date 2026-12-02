@@ -1419,6 +1419,126 @@ entity
 entity
 {
 	"id" "5"
+	"StartDisabled" "0"
+	"TeamNum" "3"
+	"angles" "0 0 0"
+	"classname" "ins_spawnpoint"
+	"mapgen_id" "stage"
+	"model" "models/characters/insurgent_light.mdl"
+	"objective_ring" "stage"
+	"origin" "360 24 0"
+	"spawnflags" "1"
+	editor
+	{
+		"color" "255 255 255"
+		"visgroupshown" "1"
+		"visgroupautoshown" "1"
+		"logicalpos" "[0 5]"
+	}
+}
+entity
+{
+	"id" "6"
+	"StartDisabled" "0"
+	"TeamNum" "3"
+	"angles" "0 0 0"
+	"classname" "ins_spawnpoint"
+	"mapgen_id" "stage"
+	"model" "models/characters/insurgent_light.mdl"
+	"objective_ring" "stage"
+	"origin" "408 72 0"
+	"spawnflags" "1"
+	editor
+	{
+		"color" "255 255 255"
+		"visgroupshown" "1"
+		"visgroupautoshown" "1"
+		"logicalpos" "[0 6]"
+	}
+}
+entity
+{
+	"id" "7"
+	"StartDisabled" "0"
+	"TeamNum" "3"
+	"angles" "0 0 0"
+	"classname" "ins_spawnpoint"
+	"mapgen_id" "stage"
+	"model" "models/characters/insurgent_light.mdl"
+	"objective_ring" "stage"
+	"origin" "456 120 0"
+	"spawnflags" "1"
+	editor
+	{
+		"color" "255 255 255"
+		"visgroupshown" "1"
+		"visgroupautoshown" "1"
+		"logicalpos" "[0 7]"
+	}
+}
+entity
+{
+	"id" "8"
+	"StartDisabled" "0"
+	"TeamNum" "3"
+	"angles" "0 0 0"
+	"classname" "ins_spawnpoint"
+	"mapgen_id" "stage"
+	"model" "models/characters/insurgent_light.mdl"
+	"objective_ring" "stage"
+	"origin" "456 216 0"
+	"spawnflags" "1"
+	editor
+	{
+		"color" "255 255 255"
+		"visgroupshown" "1"
+		"visgroupautoshown" "1"
+		"logicalpos" "[0 8]"
+	}
+}
+entity
+{
+	"id" "9"
+	"StartDisabled" "0"
+	"TeamNum" "3"
+	"angles" "0 0 0"
+	"classname" "ins_spawnpoint"
+	"mapgen_id" "stage"
+	"model" "models/characters/insurgent_light.mdl"
+	"objective_ring" "stage"
+	"origin" "456 360 0"
+	"spawnflags" "1"
+	editor
+	{
+		"color" "255 255 255"
+		"visgroupshown" "1"
+		"visgroupautoshown" "1"
+		"logicalpos" "[0 9]"
+	}
+}
+entity
+{
+	"id" "10"
+	"StartDisabled" "0"
+	"TeamNum" "3"
+	"angles" "0 0 0"
+	"classname" "ins_spawnpoint"
+	"mapgen_id" "stage"
+	"model" "models/characters/insurgent_light.mdl"
+	"objective_ring" "stage"
+	"origin" "456 456 0"
+	"spawnflags" "1"
+	editor
+	{
+		"color" "255 255 255"
+		"visgroupshown" "1"
+		"visgroupautoshown" "1"
+		"logicalpos" "[0 10]"
+	}
+}
+entity
+{
+	"id" "11"
 	"StartDisabled" "1"
 	"TeamNum" "2"
 	"classname" "ins_spawnzone"
@@ -1506,12 +1626,12 @@ entity
 		"color" "255 255 255"
 		"visgroupshown" "1"
 		"visgroupautoshown" "1"
-		"logicalpos" "[0 5]"
+		"logicalpos" "[0 11]"
 	}
 }
 entity
 {
-	"id" "6"
+	"id" "12"
 	"StartDisabled" "0"
 	"TeamNum" "2"
 	"angles" "0 0 0"
@@ -1525,12 +1645,12 @@ entity
 		"color" "255 255 255"
 		"visgroupshown" "1"
 		"visgroupautoshown" "1"
-		"logicalpos" "[0 6]"
+		"logicalpos" "[0 12]"
 	}
 }
 entity
 {
-	"id" "7"
+	"id" "13"
 	"StartDisabled" "0"
 	"TeamNum" "2"
 	"angles" "0 0 0"
@@ -1544,12 +1664,12 @@ entity
 		"color" "255 255 255"
 		"visgroupshown" "1"
 		"visgroupautoshown" "1"
-		"logicalpos" "[0 7]"
+		"logicalpos" "[0 13]"
 	}
 }
 entity
 {
-	"id" "8"
+	"id" "14"
 	"StartDisabled" "0"
 	"TeamNum" "2"
 	"angles" "0 0 0"
@@ -1563,12 +1683,12 @@ entity
 		"color" "255 255 255"
 		"visgroupshown" "1"
 		"visgroupautoshown" "1"
-		"logicalpos" "[0 8]"
+		"logicalpos" "[0 14]"
 	}
 }
 entity
 {
-	"id" "9"
+	"id" "15"
 	"StartDisabled" "0"
 	"TeamNum" "2"
 	"angles" "0 0 0"
@@ -1582,12 +1702,12 @@ entity
 		"color" "255 255 255"
 		"visgroupshown" "1"
 		"visgroupautoshown" "1"
-		"logicalpos" "[0 9]"
+		"logicalpos" "[0 15]"
 	}
 }
 entity
 {
-	"id" "10"
+	"id" "16"
 	"StartDisabled" "1"
 	"TeamNum" "3"
 	"classname" "ins_spawnzone"
@@ -1675,12 +1795,12 @@ entity
 		"color" "255 255 255"
 		"visgroupshown" "1"
 		"visgroupautoshown" "1"
-		"logicalpos" "[0 10]"
+		"logicalpos" "[0 16]"
 	}
 }
 entity
 {
-	"id" "11"
+	"id" "17"
 	"StartDisabled" "0"
 	"TeamNum" "3"
 	"angles" "0 0 0"
@@ -1694,12 +1814,12 @@ entity
 		"color" "255 255 255"
 		"visgroupshown" "1"
 		"visgroupautoshown" "1"
-		"logicalpos" "[0 11]"
+		"logicalpos" "[0 17]"
 	}
 }
 entity
 {
-	"id" "12"
+	"id" "18"
 	"StartDisabled" "0"
 	"TeamNum" "3"
 	"angles" "0 0 0"
@@ -1713,12 +1833,12 @@ entity
 		"color" "255 255 255"
 		"visgroupshown" "1"
 		"visgroupautoshown" "1"
-		"logicalpos" "[0 12]"
+		"logicalpos" "[0 18]"
 	}
 }
 entity
 {
-	"id" "13"
+	"id" "19"
 	"StartDisabled" "0"
 	"TeamNum" "3"
 	"angles" "0 0 0"
@@ -1732,12 +1852,12 @@ entity
 		"color" "255 255 255"
 		"visgroupshown" "1"
 		"visgroupautoshown" "1"
-		"logicalpos" "[0 13]"
+		"logicalpos" "[0 19]"
 	}
 }
 entity
 {
-	"id" "14"
+	"id" "20"
 	"StartDisabled" "0"
 	"TeamNum" "3"
 	"angles" "0 0 0"
@@ -1751,12 +1871,12 @@ entity
 		"color" "255 255 255"
 		"visgroupshown" "1"
 		"visgroupautoshown" "1"
-		"logicalpos" "[0 14]"
+		"logicalpos" "[0 20]"
 	}
 }
 entity
 {
-	"id" "15"
+	"id" "21"
 	"classname" "point_controlpoint"
 	"default_owner" "0"
 	"mapgen_id" "stage"
@@ -1767,12 +1887,12 @@ entity
 		"color" "255 255 255"
 		"visgroupshown" "1"
 		"visgroupautoshown" "1"
-		"logicalpos" "[0 15]"
+		"logicalpos" "[0 21]"
 	}
 }
 entity
 {
-	"id" "16"
+	"id" "22"
 	"StartDisabled" "0"
 	"classname" "trigger_capture_zone"
 	"controlpoint" "stage"
@@ -1860,12 +1980,12 @@ entity
 		"color" "255 255 255"
 		"visgroupshown" "1"
 		"visgroupautoshown" "1"
-		"logicalpos" "[0 16]"
+		"logicalpos" "[0 22]"
 	}
 }
 entity
 {
-	"id" "17"
+	"id" "23"
 	"angles" "60 45 0"
 	"classname" "ins_viewpoint"
 	"mapgen_id" "map"
@@ -1875,12 +1995,12 @@ entity
 		"color" "255 255 255"
 		"visgroupshown" "1"
 		"visgroupautoshown" "1"
-		"logicalpos" "[0 17]"
+		"logicalpos" "[0 23]"
 	}
 }
 entity
 {
-	"id" "18"
+	"id" "24"
 	"angles" "0 0 0"
 	"classname" "info_player_start"
 	"mapgen_id" "map"
@@ -1890,7 +2010,7 @@ entity
 		"color" "255 255 255"
 		"visgroupshown" "1"
 		"visgroupautoshown" "1"
-		"logicalpos" "[0 18]"
+		"logicalpos" "[0 24]"
 	}
 }
 cameras

@@ -16,7 +16,7 @@ from mapgen.build.sky import SHIPPED_SKIES
 from mapgen.model.mapscript import MapScript, MapScriptError, ScriptEntity, parse_map_script
 from mapgen.spec.lint import CAPTURE_REACH
 from mapgen.spec.model import Spec
-from mapgen.spec.ring import RING_KEY, ring_problems
+from mapgen.spec.ring import RING_KEY, cross_stage_warnings, ring_problems
 
 MISMATCH_KIND = "written_map_mismatch"
 SKY_TEXTURE = "tools/toolsskybox"
@@ -200,6 +200,15 @@ def check_written_map(spec: Spec, vmf_text: str, script_text: str, map_name: str
     problems.extend(_security_zone_problems(spec, script, vmf_ents))
     problems.extend(ring_problems(spec, _spawn_points(vmf_ents)))
     return problems
+
+
+def written_map_warnings(spec: Spec, vmf_text: str) -> list[str]:
+    """Things in the written VMF worth a look that do not stop a build."""
+    try:
+        vmf = VMF.parse(Keyvalues.parse(vmf_text, filename="map.vmf"))
+    except ValueError:
+        return []
+    return cross_stage_warnings(spec, _spawn_points(list(vmf.entities)))
 
 
 def require_written_map(spec: Spec, vmf_text: str, script_text: str, map_name: str) -> None:

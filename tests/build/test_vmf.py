@@ -381,7 +381,9 @@ def test_spawn_points_sit_on_the_grid_inside_their_zone_and_clear_of_every_surfa
     for stage in spec.stages:
         for team, spawn in (("2", stage.attackers), ("3", stage.defenders)):
             assert spawn is not None
-            mine = [p for p in points if p["mapgen_id"] == stage.id and p["TeamNum"] == team]
+            mine = [
+                p for p in points if p["mapgen_id"] == stage.id and p["TeamNum"] == team and not p["objective_ring"]
+            ]
             assert len(mine) == spawn.points
             area = next(a for a in spec.areas if a.id == spawn.area)
             for point in mine:

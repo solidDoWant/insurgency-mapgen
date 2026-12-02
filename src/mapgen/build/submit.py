@@ -7,11 +7,12 @@ map script and the id map that validation reads) are the same for both.
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Mapping
 from pathlib import Path
 
 from mapgen.build.remote import pack_request
-from mapgen.build.speccheck import require_written_map
+from mapgen.build.speccheck import require_written_map, written_map_warnings
 from mapgen.build.vmf import BuiltMap
 
 
@@ -62,6 +63,9 @@ def prepare_build(built: BuiltMap, folder: Path, options: Mapping[str, int], vmf
     """
     sent = vmf if vmf is not None else built.vmf.encode("utf-8")
     if built.spec is not None:
-        require_written_map(built.spec, sent.decode("utf-8", errors="replace"), built.script, built.name)
+        text = sent.decode("utf-8", errors="replace")
+        require_written_map(built.spec, text, built.script, built.name)
+        for warning in written_map_warnings(built.spec, text):
+            print(f"mapgen: note: {warning}", file=sys.stderr)
     write_local_files(built, folder)
     return pack_request(built.name, sent, built.script.encode("utf-8"), dict(options))

@@ -167,8 +167,8 @@ def ring_problems(spec: Spec, points: list[tuple[Point, str, bool]]) -> list[str
     `points` holds every `ins_spawnpoint` as its origin, its stage and whether it is a ring point
     (not a point of a team spawn zone). Each objective needs at least `RING_MIN_POINTS` ring
     points within `RING_MIN_RADIUS` to `RING_RADIUS` of it, outside its capture zone, out of sight of
-    the attackers' approach and `CAPPED_DISTANCE` from the previous objective. No point of another
-    stage may stand within `RING_RADIUS` of it.
+    the attackers' approach and `CAPPED_DISTANCE` from the previous objective. Points of other
+    stages near an objective are only reported, by `cross_stage_warnings`.
     """
     approaches = Approaches(spec)
     problems: list[str] = []
@@ -181,12 +181,6 @@ def ring_problems(spec: Spec, points: list[tuple[Point, str, bool]]) -> list[str
         for origin, owner, ring in sorted(points):
             gap = distance(origin, center)
             if owner != stage.id or not ring:
-                if owner != stage.id and gap <= RING_RADIUS:
-                    kind = "ring spawn point" if ring else "spawn point"
-                    problems.append(
-                        f"stage {stage.id}: a {kind} of stage {owner} at {origin} is {gap:.0f} "
-                        f"units from the objective, inside the {RING_RADIUS} the respawn plugin searches"
-                    )
                 continue
             area = next((a for a in spec.areas if a.min[2] <= origin[2] <= a.box.max[2] and _contains(a, origin)), None)
             reasons = []
@@ -208,6 +202,27 @@ def ring_problems(spec: Spec, points: list[tuple[Point, str, bool]]) -> list[str
             )
         previous = center
     return problems
+
+
+def cross_stage_warnings(spec: Spec, points: list[tuple[Point, str, bool]]) -> list[str]:
+    """Spawn points of another stage, in a ring or a spawn zone, within `RING_RADIUS` of an objective.
+
+    The plugin may move bots to them, so they are worth a look, but a compact map cannot avoid them.
+    """
+    warnings: list[str] = []
+    for stage in spec.stages:
+        center = objective_point(stage)
+        if center is None:
+            continue
+        for origin, owner, ring in sorted(points):
+            gap = distance(origin, center)
+            if owner != stage.id and gap <= RING_RADIUS:
+                kind = "ring spawn point" if ring else "spawn point"
+                warnings.append(
+                    f"stage {stage.id}: a {kind} of stage {owner} at {origin} is {gap:.0f} "
+                    f"units from the objective, inside the {RING_RADIUS} the respawn plugin searches"
+                )
+    return warnings
 
 
 def _contains(area: Area, origin: Point) -> bool:
