@@ -44,8 +44,11 @@ DEVELOPER_COMMAND = "developer 2"
 END_COMMANDS = ("nb_blind 0", "nb_player_move 1", "developer 0")
 # Starts the timed round while the game is still running; a finished game ignores it.
 RESTART_COMMAND = "mp_restartround 1"
-# The game state the server enters after the last stage is won: the map-vote screen, which no restart leaves.
+# The game states the server enters after the last stage is won: the round's end screen, then the map-vote
+# screen. The game-over state comes about a minute later, so either one means the game has ended.
 GAME_OVER_LINE = "GR_STATE_GAME_OVER"
+POST_ROUND_LINE = "GR_STATE_POSTROUND"
+GAME_ENDED_LINES = (POST_ROUND_LINE, GAME_OVER_LINE)
 # The VMF writer puts a control point this far above the floor; a bot is put 16 units above the floor.
 POINT_HEIGHT = 64
 BOT_HEIGHT = 16
