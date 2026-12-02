@@ -87,13 +87,14 @@ As a result, the Security bots of a director round often move close together. On
 
 `mapgen_puppet` adds puppet players to Security. A puppet is a fake client that an external brain controls over local HTTP. The image puts the plugin in `plugins/disabled`, as it does for the director. The plugin needs the sm-ripext extension, which the image installs from its GitHub release. The image checks the archive against the sum in `../Dockerfile`, as tug2's image does. The protocol is in [`docs/dev/puppet-protocol.md`](../../../docs/dev/puppet-protocol.md).
 
-At each round start, the plugin makes sure that `mapgen_puppet_count` puppets exist (0 by default, 32 at most). It puts them on Security and spawns the dead ones with `CINSPlayer::ForceRespawn` from `mapgen_director.games.txt`. A puppet that dies stays dead until the next round. The puppets keep `FL_FAKECLIENT`, so the telemetry plugin writes `pos` lines for them as for any bot.
+The plugin creates the puppets before the first round starts. A co-op round stays in pregame while Security has no players, so a round with puppets as the only Security players needs them early. After each map start, when SourceMod has run `mapgen_puppet.cfg`, the plugin tries every game second until `mapgen_puppet_count` puppets exist (0 by default, 32 at most). It puts them on Security. At each round start, the plugin keeps the same puppets. It creates only the ones that are missing, puts them on Security and spawns the dead ones with `CINSPlayer::ForceRespawn` from `mapgen_director.games.txt`. A new map removes all fake clients, so the plugin then creates a new set. A puppet that dies stays dead until the next round. The puppets keep `FL_FAKECLIENT`, so the telemetry plugin writes `pos` lines for them as for any bot.
 
 The plugin writes these lines to the game log:
 
 | Line | When |
 | --- | --- |
 | `mapgen_puppet start count=N` | A round starts with `N` puppets asked for. |
+| `mapgen_puppet created uid=U` | The plugin created the puppet with user id `U`. The game log is not always open at map start, so this line can be missing for the first puppets. |
 | `mapgen_puppet puppet uid=U alive=A t=S` | At each round start, for each puppet. `A` is 1 when it is alive. |
 | `mapgen_puppet unsupported reason=R` | `R` is `puppet_create` (the server made no fake client) or `no_gamedata` (no `ForceRespawn`, so a dead puppet cannot spawn). |
 | `mapgen_puppet answer_failed reason=R status=S t=T` | The first bad answer from the brain after a good one. The protocol page lists the reasons. |

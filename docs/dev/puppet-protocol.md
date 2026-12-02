@@ -4,6 +4,10 @@ For: developers of the puppet brain and the `mapgen_puppet` plugin.
 
 A puppet is a fake client on Security. The SourceMod plugin `mapgen_puppet` (`images/builder/sourcemod/mapgen_puppet.sp`) controls the puppets in the round server. The brain is a Python HTTP server that decides what the puppets do. It runs on `127.0.0.1` in the pod of the round server. `mapgen.build.puppet_protocol` is the Python side of the protocol. It reads and writes both documents, and it has a stand-in brain for tests.
 
+## When the puppets exist
+
+A co-op round stays in pregame while Security has no players. The plugin therefore creates the puppets before the first round starts. After each map start, when SourceMod has run `mapgen_puppet.cfg`, a timer tries every game second until `mapgen_puppet_count` puppets exist on Security. At each round start, including the restart by `mp_restartround`, the plugin keeps the same puppets. It creates only the missing ones and spawns the dead ones. A new map removes all fake clients, so the plugin creates a new set after a map change. The plugin sends no request before the first round start.
+
 ## Exchange
 
 The plugin needs the sm-ripext extension, which gives SourceMod an HTTP client and JSON. Every 0.1 game seconds, the plugin sends one `POST` to the URL in the ConVar `mapgen_puppet_url` (default `http://127.0.0.1:27080/step`). The body is a request with the observations of all living puppets. The brain answers with status 200 and one command per puppet.

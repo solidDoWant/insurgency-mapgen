@@ -446,3 +446,31 @@ def test_a_round_with_puppets_needs_only_insurgent_bots() -> None:
     assert counts.missing_team() == pt.SECURITY
     assert counts.missing_team(puppets=True) is None
     assert pt.BotCounts(entered=0, teams={}).missing_team(puppets=True) == pt.INSURGENT
+
+
+def test_the_puppets_are_created_once_the_config_is_executed_before_any_round_starts() -> None:
+    source = (SOURCEMOD / "mapgen_puppet.sp").read_text()
+    configs = _function_body(source, "public void OnConfigsExecuted()")
+    assert "CreateTimer(CREATE_RETRY, Timer_CreatePuppets, _, TIMER_REPEAT | TIMER_FLAG_NO_MAPCHANGE);" in configs
+    timer = _function_body(source, "public Action Timer_CreatePuppets(Handle timer)")
+    assert "if (EnsurePuppets())" in timer
+    assert "return Plugin_Stop;" in timer
+    ensure = _function_body(source, "bool EnsurePuppets()")
+    assert "int client = CreateFakeClient(name_);" in ensure
+    assert "ChangeClientTeam(g_puppets[i], SECURITY_TEAM);" in ensure
+    # Puppets are made in one place only, so no hook can make them later than the timer does.
+    assert source.count("CreateFakeClient(") == 1
+
+
+def test_a_round_start_keeps_the_same_puppets_and_adds_only_missing_ones() -> None:
+    source = (SOURCEMOD / "mapgen_puppet.sp").read_text()
+    ensure = _function_body(source, "bool EnsurePuppets()")
+    assert "while (g_puppetCount < wanted)" in ensure
+    assert "g_puppetCount = 0" not in ensure
+    round_start = _function_body(source, "public void Event_RoundStart(")
+    assert "EnsurePuppets();" in round_start
+    assert "g_puppetCount = 0" not in round_start
+    assert "CreateFakeClient" not in round_start
+    # Only a new map, which kicks every fake client, forgets the puppets.
+    assert source.count("\n    g_puppetCount = 0;") == 1
+    assert "g_puppetCount = 0;" in _function_body(source, "public void OnMapStart()")

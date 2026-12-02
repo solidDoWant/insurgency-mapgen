@@ -41,6 +41,7 @@
 #define ARRIVE_DISTANCE 16.0
 #define MOVE_INPUT 400.0
 #define STANCE_PRONE 2
+#define CREATE_RETRY 1.0
 
 #define INS_ATTACK1 (1 << 0)
 #define INS_DUCK (1 << 2)
@@ -81,6 +82,7 @@ bool g_roundLive = false;
 float g_roundStart = 0.0;
 bool g_inFlight = false;
 bool g_failing = false;
+bool g_createFailed = false;
 float g_lastAnswer = 0.0;
 
 // The current command of each client, indexed by client.
@@ -126,6 +128,7 @@ public void OnPluginStart()
 public void OnMapStart()
 {
     g_puppetCount = 0;
+    g_createFailed = false;
     g_roundLive = false;
     g_inFlight = false;
 }
@@ -174,6 +177,58 @@ void ResetCommand(int client)
     }
 }
 
+// The puppets, created up to mapgen_puppet_count and put on Security. It only adds the missing
+// ones, so the puppets of a round are the same ones after mp_restartround and every later round
+// start. False when the server makes no fake client.
+bool EnsurePuppets()
+{
+    int wanted = g_count.IntValue;
+    while (g_puppetCount < wanted)
+    {
+        char name_[32];
+        Format(name_, sizeof(name_), "mapgen_puppet_%d", g_puppetCount + 1);
+        int client = CreateFakeClient(name_);
+        if (client == 0)
+        {
+            if (!g_createFailed)
+            {
+                LogToGame("mapgen_puppet unsupported reason=puppet_create");
+            }
+            g_createFailed = true;
+            return false;
+        }
+        g_puppets[g_puppetCount] = client;
+        g_puppetCount++;
+        ResetCommand(client);
+        LogToGame("mapgen_puppet created uid=%d", GetClientUserId(client));
+    }
+    for (int i = 0; i < g_puppetCount; i++)
+    {
+        if (GetClientTeam(g_puppets[i]) != SECURITY_TEAM)
+        {
+            ChangeClientTeam(g_puppets[i], SECURITY_TEAM);
+        }
+    }
+    return true;
+}
+
+// A co-op round stays in pregame while Security has no players, so with puppets as Security's only
+// players the puppets must exist before the first round start. The timer starts once the config has
+// set mapgen_puppet_count and tries every second until all of them exist.
+public void OnConfigsExecuted()
+{
+    CreateTimer(CREATE_RETRY, Timer_CreatePuppets, _, TIMER_REPEAT | TIMER_FLAG_NO_MAPCHANGE);
+}
+
+public Action Timer_CreatePuppets(Handle timer)
+{
+    if (EnsurePuppets())
+    {
+        return Plugin_Stop;
+    }
+    return Plugin_Continue;
+}
+
 public void Event_RoundStart(Event event, const char[] name, bool dontBroadcast)
 {
     g_roundStart = GetGameTime();
@@ -184,27 +239,11 @@ public void Event_RoundStart(Event event, const char[] name, bool dontBroadcast)
     {
         LogToGame("mapgen_puppet start count=%d", wanted);
     }
-    while (g_puppetCount < wanted)
-    {
-        char name_[32];
-        Format(name_, sizeof(name_), "mapgen_puppet_%d", g_puppetCount + 1);
-        int client = CreateFakeClient(name_);
-        if (client == 0)
-        {
-            LogToGame("mapgen_puppet unsupported reason=puppet_create");
-            break;
-        }
-        g_puppets[g_puppetCount] = client;
-        g_puppetCount++;
-    }
+    EnsurePuppets();
     for (int i = 0; i < g_puppetCount; i++)
     {
         int client = g_puppets[i];
         ResetCommand(client);
-        if (GetClientTeam(client) != SECURITY_TEAM)
-        {
-            ChangeClientTeam(client, SECURITY_TEAM);
-        }
         if (!IsPlayerAlive(client))
         {
             if (g_forceRespawn == null)
