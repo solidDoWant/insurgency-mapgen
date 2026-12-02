@@ -105,6 +105,10 @@
 #define ESCORT_SLOTS 64
 #define ACTION_SLOTS 64
 #define CHARGE_POLL 1.0
+// Game seconds between the timeline lines of the Security bots.
+#define TIMELINE_POLL 5.0
+// How many built combat and investigate actions are followed at once.
+#define LIVE_SLOTS 64
 // Sight lines to a cache aim this high above its origin, which is on the floor.
 #define CACHE_AIM 16.0
 // The rings searched around a cache for the puppet's spot: first radius, step, count, and points
@@ -126,7 +130,7 @@ public Plugin myinfo =
     name = "mapgen_director",
     author = "insurgency-mapgen",
     description = "Gives Security bots in co-op Checkpoint a leader near the active objective",
-    version = "2.3.0",
+    version = "2.4.0",
     url = ""
 };
 
@@ -139,6 +143,12 @@ Handle g_forceRespawn = null;
 ConVar g_waveSeconds = null;
 ConVar g_cacheRange = null;
 ConVar g_cacheSeconds = null;
+// Combat and investigate actions built and not yet ended, for the bot timeline: address, game
+// time built, and name.
+int g_liveAddress[LIVE_SLOTS];
+float g_liveBuilt[LIVE_SLOTS];
+char g_liveName[LIVE_SLOTS][32];
+int g_liveNext = 0;
 // The game time since which each bot has been near the active cache with sight of it; -1 when not.
 float g_nearCache[MAXPLAYERS + 1];
 // Reinforcement waves in this game round, and the time of the last one (or of the round start).
@@ -206,6 +216,13 @@ public void OnPluginStart()
     Detour(conf, "CINSBotGuardDefensive::ctor", Detour_GuardDefensive);
     Detour(conf, "CINSBotEscort::ctor", Detour_Escort);
     Detour(conf, "CINSBotEscort::OnEnd", Detour_EscortEnd);
+    // The bot timeline follows these two actions, which take a bot away from its escort.
+    Detour(conf, "CINSBotCombat::ctor", Detour_Combat);
+    Detour(conf, "CINSBotCombat::OnEnd", Detour_LiveEnd);
+    Detour(conf, "CINSBotInvestigate::ctor", Detour_Investigate);
+    Detour(conf, "CINSBotInvestigate::ctor_vector", Detour_Investigate);
+    Detour(conf, "CINSBotInvestigate::ctor_area", Detour_Investigate);
+    Detour(conf, "CINSBotInvestigate::OnEnd", Detour_LiveEnd);
     Detour(conf, "CINSBotVision::IsIgnored", Detour_IsIgnored);
 
     StartPrepSDKCall(SDKCall_Player);
@@ -238,6 +255,7 @@ public void OnMapStart()
     CreateTimer(ESCORT_POLL, Timer_Escort, _, TIMER_REPEAT | TIMER_FLAG_NO_MAPCHANGE);
     CreateTimer(WAVE_POLL, Timer_Wave, _, TIMER_REPEAT | TIMER_FLAG_NO_MAPCHANGE);
     CreateTimer(CHARGE_POLL, Timer_Charge, _, TIMER_REPEAT | TIMER_FLAG_NO_MAPCHANGE);
+    CreateTimer(TIMELINE_POLL, Timer_Timeline, _, TIMER_REPEAT | TIMER_FLAG_NO_MAPCHANGE);
 }
 
 public void OnMapEnd()
@@ -375,6 +393,39 @@ public MRESReturn Detour_Escort(Address action)
     g_escortBuilt[slot] = RoundTime();
     g_escortStage[slot] = g_stage;
     g_escortBot[slot] = 0;
+    return MRES_Ignored;
+}
+
+void RememberLive(Address action, const char[] name)
+{
+    g_liveAddress[g_liveNext] = view_as<int>(action);
+    g_liveBuilt[g_liveNext] = RoundTime();
+    strcopy(g_liveName[g_liveNext], sizeof(g_liveName[]), name);
+    g_liveNext = (g_liveNext + 1) % LIVE_SLOTS;
+}
+
+public MRESReturn Detour_Combat(Address action)
+{
+    RememberLive(action, "CINSBotCombat");
+    return MRES_Ignored;
+}
+
+public MRESReturn Detour_Investigate(Address action)
+{
+    RememberLive(action, "CINSBotInvestigate");
+    return MRES_Ignored;
+}
+
+// A combat or investigate action ended: it is no longer read.
+public MRESReturn Detour_LiveEnd(Address action)
+{
+    for (int slot = 0; slot < LIVE_SLOTS; slot++)
+    {
+        if (g_liveAddress[slot] == view_as<int>(action))
+        {
+            g_liveAddress[slot] = 0;
+        }
+    }
     return MRES_Ignored;
 }
 
@@ -536,6 +587,10 @@ void ForgetEscorts()
     for (int slot = 0; slot < ACTION_SLOTS; slot++)
     {
         g_actionAddress[slot] = 0;
+    }
+    for (int slot = 0; slot < LIVE_SLOTS; slot++)
+    {
+        g_liveAddress[slot] = 0;
     }
     ResetEscortLog();
 }
@@ -1000,6 +1055,68 @@ void LogClosestToCache(float now)
     {
         LogToGame("mapgen_director closest_to_cache stage=%d dist=%.1f sees=%d t=%.2f", g_stage, closest, sees, now);
     }
+}
+
+// Every TIMELINE_POLL game seconds, one line per living Security bot (never the puppet): the
+// newest action it is running among escort, combat and investigate (`other` when none is known),
+// its distance to the puppet (-1 without one), and whether its escort still has a target. The
+// escort's target is the client index that the escort ends on when it is -1, the field
+// SetEscortTarget fills. Only actions the plugin saw built and not yet ended are read.
+public Action Timer_Timeline(Handle timer)
+{
+    if (!g_roundLive)
+    {
+        return Plugin_Continue;
+    }
+    float now = RoundTime();
+    bool haveLeader = g_leader > 0 && IsClientInGame(g_leader);
+    float leaderAt[3];
+    if (haveLeader)
+    {
+        GetClientAbsOrigin(g_leader, leaderAt);
+    }
+    for (int client = 1; client <= MaxClients; client++)
+    {
+        if (!IsReinforcement(client) || !IsPlayerAlive(client))
+        {
+            continue;
+        }
+        char action[32] = "other";
+        float newest = -1.0;
+        int hasTarget = 0;
+        for (int slot = 0; slot < ESCORT_SLOTS; slot++)
+        {
+            if (g_escortAddress[slot] != 0 && g_escortBot[slot] == client && g_escortBuilt[slot] > newest)
+            {
+                newest = g_escortBuilt[slot];
+                strcopy(action, sizeof(action), "CINSBotEscort");
+                hasTarget = EscortTarget(g_escortAddress[slot]) != 0 ? 1 : 0;
+            }
+        }
+        for (int slot = 0; slot < LIVE_SLOTS; slot++)
+        {
+            if (g_liveAddress[slot] == 0 || g_liveBuilt[slot] <= newest)
+            {
+                continue;
+            }
+            int bot = LoadFromAddress(view_as<Address>(g_liveAddress[slot] + ESCORT_ACTOR_OFFSET), NumberType_Int32);
+            if (ClientAt(bot) == client)
+            {
+                newest = g_liveBuilt[slot];
+                strcopy(action, sizeof(action), g_liveName[slot]);
+            }
+        }
+        float distance = -1.0;
+        if (haveLeader)
+        {
+            float at[3];
+            GetClientAbsOrigin(client, at);
+            distance = GetVectorDistance(at, leaderAt);
+        }
+        LogToGame("mapgen_director bot_timeline bot=%d action=%s dist=%.1f has_target=%d t=%.2f",
+            GetClientUserId(client), action, distance, hasTarget, now);
+    }
+    return Plugin_Continue;
 }
 
 // Once a second on a cache stage: a living Security bot (never the puppet) that has stayed near the

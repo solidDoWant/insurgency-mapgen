@@ -43,6 +43,36 @@
 				"library"	"server"
 				"linux"		"@_ZN13CINSBotEscort5OnEndEP11CINSNextBotP6ActionIS0_E"
 			}
+			"CINSBotCombat::ctor"
+			{
+				"library"	"server"
+				"linux"		"@_ZN13CINSBotCombatC1Ev"
+			}
+			"CINSBotCombat::OnEnd"
+			{
+				"library"	"server"
+				"linux"		"@_ZN13CINSBotCombat5OnEndEP11CINSNextBotP6ActionIS0_E"
+			}
+			"CINSBotInvestigate::ctor"
+			{
+				"library"	"server"
+				"linux"		"@_ZN18CINSBotInvestigateC1Ev"
+			}
+			"CINSBotInvestigate::ctor_vector"
+			{
+				"library"	"server"
+				"linux"		"@_ZN18CINSBotInvestigateC1E6Vector"
+			}
+			"CINSBotInvestigate::ctor_area"
+			{
+				"library"	"server"
+				"linux"		"@_ZN18CINSBotInvestigateC1EPK8CNavArea"
+			}
+			"CINSBotInvestigate::OnEnd"
+			{
+				"library"	"server"
+				"linux"		"@_ZN18CINSBotInvestigate5OnEndEP11CINSNextBotP6ActionIS0_E"
+			}
 			// As in tug2's tug2.games.txt: whether a bot's vision skips an entity. Returns a bool.
 			"CINSBotVision::IsIgnored"
 			{
@@ -132,6 +162,70 @@
 			"CINSBotEscort::OnEnd"
 			{
 				"signature"	"CINSBotEscort::OnEnd"
+				"callconv"	"thiscall"
+				"return"	"void"
+				"this"		"address"
+				"arguments"
+				{
+					"bot"
+					{
+						"type"	"int"
+					}
+					"next"
+					{
+						"type"	"int"
+					}
+				}
+			}
+			"CINSBotCombat::ctor"
+			{
+				"signature"	"CINSBotCombat::ctor"
+				"callconv"	"thiscall"
+				"return"	"void"
+				"this"		"address"
+			}
+			"CINSBotCombat::OnEnd"
+			{
+				"signature"	"CINSBotCombat::OnEnd"
+				"callconv"	"thiscall"
+				"return"	"void"
+				"this"		"address"
+				"arguments"
+				{
+					"bot"
+					{
+						"type"	"int"
+					}
+					"next"
+					{
+						"type"	"int"
+					}
+				}
+			}
+			"CINSBotInvestigate::ctor"
+			{
+				"signature"	"CINSBotInvestigate::ctor"
+				"callconv"	"thiscall"
+				"return"	"void"
+				"this"		"address"
+			}
+			"CINSBotInvestigate::ctor_vector"
+			{
+				"signature"	"CINSBotInvestigate::ctor_vector"
+				"callconv"	"thiscall"
+				"return"	"void"
+				"this"		"address"
+			}
+			"CINSBotInvestigate::ctor_area"
+			{
+				"signature"	"CINSBotInvestigate::ctor_area"
+				"callconv"	"thiscall"
+				"return"	"void"
+				"this"		"address"
+			}
+			"CINSBotInvestigate::OnEnd"
+			{
+				"signature"	"CINSBotInvestigate::OnEnd"
 				"callconv"	"thiscall"
 				"return"	"void"
 				"this"		"address"
