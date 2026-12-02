@@ -257,6 +257,24 @@ def stage_result(plan: Sequence[StagePlan], index: int, lines: Sequence[str]) ->
     return ObjectiveStage(stage=stage.stage, objective_done=done, spawns_moved=moved)
 
 
+def stage_allowance_seconds(stage: StagePlan, stage_seconds: float, protection_seconds: float, scale: int) -> float:
+    """Wall seconds one stage may take: its game-time allowance, plus the spawn protection a capture waits out."""
+    wait = protection_seconds if stage.kind == "capture" and stage.target is not None else 0.0
+    return (stage_seconds + wait) / scale
+
+
+def check_budget_seconds(
+    plan: Sequence[StagePlan], stage_seconds: float, protection_seconds: float, scale: int
+) -> float:
+    """Wall seconds the whole check may take: every stage gets the same allowance, however many stages there are."""
+    return sum(stage_allowance_seconds(s, stage_seconds, protection_seconds, scale) for s in plan)
+
+
+def unattempted(plan: Sequence[StagePlan], first: int, reason: str) -> list[ObjectiveStage]:
+    """The stages from index ``first`` on, which the check never tried, each with the reason."""
+    return [ObjectiveStage(stage=s.stage, objective_done=False, not_attempted=reason) for s in plan[first:]]
+
+
 def check_result(stages: list[ObjectiveStage], planned: int) -> ObjectiveCheck:
     """Passed when every planned stage ran, completed its objective and, before the last, moved the spawns."""
     passed = len(stages) == planned > 0 and all(

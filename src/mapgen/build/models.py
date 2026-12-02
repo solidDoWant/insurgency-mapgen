@@ -262,6 +262,9 @@ class ObjectiveStage:
     # Cache stage: the console lines of each attempt that name the cache, each prefixed ``attempt N: ``.
     # A capture stage that did not complete: the plugin's ``objective_state`` lines.
     developer_lines: list[str] = field(default_factory=list)
+    # Why the check never tried this stage: ``earlier_stage_failed``, ``budget_used_up`` or ``game_over``.
+    # ``None`` for a stage the check tried.
+    not_attempted: str | None = None
 
 
 @dataclass
