@@ -82,6 +82,8 @@ from mapgen.report.built import (
 from mapgen.report.html import INDEX_FILE, REPORT_FILE, render_index, render_report
 from mapgen.report.plan import PlanError, read_events, read_heat, render_plan, write_plans
 from mapgen.sim.calibrate import (
+    FIT_ITERATIONS,
+    FIT_POPULATION,
     FIT_ROUNDS,
     FIT_SEED,
     HELD_OUT,
@@ -988,8 +990,8 @@ def _add_sim_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParse
     calibrate.add_argument("--held-out", type=int, default=HELD_OUT, help="maps held out of the fit")
     calibrate.add_argument("--rounds", type=int, default=SIM_ROUNDS, help="simulated rounds for each map in the report")
     calibrate.add_argument("--fit-rounds", type=int, default=FIT_ROUNDS, help="simulated rounds in each fit evaluation")
-    calibrate.add_argument("--max-iterations", type=int, default=20, help="generations of the fit")
-    calibrate.add_argument("--population", type=int, default=8, help="population multiplier of the fit")
+    calibrate.add_argument("--max-iterations", type=int, default=FIT_ITERATIONS, help="generations of the fit")
+    calibrate.add_argument("--population", type=int, default=FIT_POPULATION, help="population multiplier of the fit")
     calibrate.set_defaults(handler=_sim_calibrate)
 
 

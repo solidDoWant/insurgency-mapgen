@@ -145,3 +145,25 @@ def test_kill_locations_come_from_the_server_log_victims(tmp_path: Path) -> None
     write_run(tmp_path, "m", "run-1", 2, capture=30.0, shift=0.0)
     runs, _, _ = load_engine_runs(tmp_path, "m", 1)
     assert [r.kills for r in runs[0].rounds] == [((301.0, 100.0),), ((302.0, 100.0),)]
+
+
+def test_coarse_and_fine_cells_rank_two_different_occupancy_maps_in_the_same_order() -> None:
+    def occupancy(centre_x: float) -> list[RoundRecord]:
+        cells = tuple((centre_x + 40.0 * i, 100.0 + 30.0 * j) for i in range(8) for j in range(8))
+        return [RoundRecord(cells, (), (), (), None)]
+
+    base, near, far = occupancy(0.0), occupancy(300.0), occupancy(3000.0)
+    for cell in (64.0, 256.0):
+        close = emd(distributions(base, cell), distributions(near, cell), cell)["occupancy"]
+        distant = emd(distributions(base, cell), distributions(far, cell), cell)["occupancy"]
+        assert close is not None
+        assert distant is not None
+        assert close < distant
+
+
+def test_the_report_header_records_the_fit_and_report_cell_sizes(tmp_path: Path) -> None:
+    report = quick(build(tmp_path))
+    assert report["fit"]["cell"] == 256.0
+    assert report["report_cell"] == 64.0
+    assert report["fit"]["max_iterations"] == 1
+    assert report["fit"]["population"] == 2

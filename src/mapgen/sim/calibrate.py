@@ -55,8 +55,13 @@ SCHEMA_NAME: Final = "sim-calibration"
 SCHEMA_VERSION: Final = 1
 SAMPLE_SECONDS: Final = 5.0
 CELL: Final = 64.0
+# The fit measures occupancy and kills on coarser cells: the exact transport cost grows with the cells squared.
+FIT_CELL: Final = 256.0
 SIM_ROUNDS: Final = 200
 FIT_ROUNDS: Final = 20
+# Generations and population multiplier of the fit, kept low so a fit on 9 maps stays near two hours.
+FIT_ITERATIONS: Final = 8
+FIT_POPULATION: Final = 2
 HELD_OUT: Final = 4
 SPLIT_SEED: Final = 1
 FIT_SEED: Final = 1
@@ -376,23 +381,26 @@ def simulate(
 @dataclass(frozen=True)
 class Distributions:
     occupancy: dict[tuple[int, int], int]
-    kills: tuple[tuple[float, float], ...]
+    kills: dict[tuple[int, int], int]
     lifetimes: tuple[float, ...]
     objective_times: tuple[float, ...]
 
 
 def distributions(records: Sequence[RoundRecord], cell: float = CELL) -> Distributions:
     occupancy: Counter[tuple[int, int]] = Counter()
-    kills: list[tuple[float, float]] = []
+    kills: Counter[tuple[int, int]] = Counter()
     lifetimes: list[float] = []
     objectives: list[float] = []
     for record in records:
         occupancy.update((math.floor(x / cell), math.floor(y / cell)) for x, y in record.cells)
         lifetimes.extend(record.lives)
-        kills.extend(record.kills)
+        kills.update((math.floor(x / cell), math.floor(y / cell)) for x, y in record.kills)
         objectives.extend(record.objective_seconds)
     return Distributions(
-        dict(sorted(occupancy.items())), tuple(sorted(kills)), tuple(sorted(lifetimes)), tuple(sorted(objectives))
+        dict(sorted(occupancy.items())),
+        dict(sorted(kills.items())),
+        tuple(sorted(lifetimes)),
+        tuple(sorted(objectives)),
     )
 
 
@@ -423,9 +431,10 @@ def emd(a: Distributions, b: Distributions, cell: float = CELL) -> dict[str, flo
         return (keys + 0.5) * cell, np.array(list(d.values()), dtype=np.float64)
 
     (pa, wa), (pb, wb) = points(a.occupancy), points(b.occupancy)
+    (ka, kwa), (kb, kwb) = points(a.kills), points(b.kills)
     return {
         "occupancy": _emd_2d(pa, pb, wa, wb),
-        "kills": _emd_2d(np.array(a.kills).reshape(-1, 2), np.array(b.kills).reshape(-1, 2)),
+        "kills": _emd_2d(ka, kb, kwa, kwb),
         "lifetimes": _emd_1d(a.lifetimes, b.lifetimes),
         "objective_times": _emd_1d(a.objective_times, b.objective_times),
     }
@@ -492,8 +501,8 @@ def calibrate(
     held_out: int = HELD_OUT,
     rounds: int = SIM_ROUNDS,
     fit_rounds: int = FIT_ROUNDS,
-    max_iterations: int = 20,
-    population: int = 8,
+    max_iterations: int = FIT_ITERATIONS,
+    population: int = FIT_POPULATION,
 ) -> dict[str, object]:
     """Fit on the fit maps, then report every map and the ranking agreement on the held-out maps."""
     by_name = {m.name: m for m in maps}
@@ -501,13 +510,13 @@ def calibrate(
         raise CalibrationError("calibration needs at least two maps with different names")
     fit_names, held_names = split(sorted(by_name), split_seed, held_out)
     spreads = {n: _spread(by_name[n]) for n in sorted(by_name)}
-    engine_pooled = {n: distributions(_pooled(by_name[n]), CELL) for n in fit_names}
+    engine_pooled = {n: distributions(_pooled(by_name[n]), FIT_CELL) for n in fit_names}
 
     def loss(vector: npt.NDArray[np.float64]) -> float:
         total = 0.0
         for n in fit_names:
-            sim = distributions(simulate(by_name[n], vector, rounds=fit_rounds, seed=seed), CELL)
-            for key, value in emd(engine_pooled[n], sim, CELL).items():
+            sim = distributions(simulate(by_name[n], vector, rounds=fit_rounds, seed=seed), FIT_CELL)
+            for key, value in emd(engine_pooled[n], sim, FIT_CELL).items():
                 if value is not None:
                     total += value / max(spreads[n][key] or 0.0, SPREAD_FLOOR)
         return total
@@ -563,9 +572,11 @@ def calibrate(
             "loss": float(result.fun),
             "iterations": int(result.nit),
             "rounds_per_evaluation": fit_rounds,
-            "occupancy_cell": CELL,
+            "cell": FIT_CELL,
+            "max_iterations": max_iterations,
+            "population": population,
         },
-        "occupancy_cell": CELL,
+        "report_cell": CELL,
         "sample_seconds": SAMPLE_SECONDS,
         "team_sizes": "from the players present at the first telemetry sample of the first run of each map",
         "maps": per_map,
