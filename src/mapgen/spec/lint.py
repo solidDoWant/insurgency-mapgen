@@ -23,6 +23,9 @@ MIN_DOOR_HEIGHT = 96
 MIN_WINDOW_HEIGHT = 48
 MIN_ROOM_HEIGHT = 96
 MIN_CAPTURE_SIZE = 128
+# Longest half-side of a written capture zone. The official maps' capture zones measure 280 to 1140
+# units on a side, most of them 500 to 800, so a written zone is at most 768 across.
+MAX_CAPTURE_HALF = 384
 # Height above the floor of the point the objective check tests against a capture zone's brush.
 CAPTURE_REACH = 36
 MIN_ATTACKERS = 8
@@ -404,6 +407,26 @@ def capture_zone_reaches_floor(zone: Box, area: Area) -> bool:
     return zone.min[2] <= area.min[2] + CAPTURE_REACH <= zone.max[2]
 
 
+def written_capture_zone(zone: Box, area: Area) -> Box:
+    """The capture zone as written: the spec's zone grown about its centre to fill the area it guards.
+
+    A room is filled to its walls; a larger yard is filled up to `MAX_CAPTURE_HALF` each way.
+    The zone never grows past the area's walls and never shrinks below the spec's zone, and its
+    centre (the control point) stays where the spec put it. Height is the spec's.
+    """
+    low = list(zone.min)
+    size = list(zone.size)
+    for axis in (0, 1):
+        centre2 = 2 * zone.min[axis] + zone.size[axis]  # twice the centre, to stay in integers
+        reach2 = min(
+            2 * MAX_CAPTURE_HALF, centre2 - 2 * area.min[axis], 2 * (area.min[axis] + area.size[axis]) - centre2
+        )
+        half2 = max(zone.size[axis], reach2)
+        low[axis] = (centre2 - half2) // 2
+        size[axis] = half2
+    return Box(min=(low[0], low[1], low[2]), size=(size[0], size[1], size[2]))
+
+
 def _objective_area(spec: Spec, stage: Stage, findings: list[Finding]) -> Area | None:
     """The area holding a stage's objective, with the size and placement findings."""
     objective = stage.objective
@@ -422,6 +445,13 @@ def _objective_area(spec: Spec, stage: Stage, findings: list[Finding]) -> Area |
                 f"capture zone of stage {stage.id} is {zone.size[0]} x {zone.size[1]}",
             )
         found = next((area for area in ordered if _inside(zone, area.box)), None)
+        if found is None and any(_intersects(zone, area.box) for area in ordered):
+            _find(
+                findings,
+                "capture-zone-crosses-wall",
+                ids,
+                f"capture zone of stage {stage.id} is not inside one area, so it crosses a wall",
+            )
         if found is not None and not capture_zone_reaches_floor(zone, found):
             _find(
                 findings,

@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from io import StringIO
 from pathlib import Path
 
 import pytest
-from srctools import Keyvalues
+from srctools import Keyvalues, Vec
+from srctools.vmf import VMF
 
 from mapgen.build.layout import make_layout
 from mapgen.build.speccheck import SpecMismatch, check_written_map
@@ -198,3 +200,33 @@ def test_cover_above_the_floor_in_the_written_vmf_is_reported() -> None:
     built = build_map(spec, replace(layout, slabs=raised))
     assert lifted.cover != spec.cover
     assert any("does not rest on the floor" in p for p in _problems(built))
+
+
+def _zone_box(built: BuiltMap, stage: str) -> tuple[tuple[float, ...], tuple[float, ...]]:
+    vmf = VMF.parse(Keyvalues.parse(built.vmf))
+    ent = next(e for e in vmf.by_class["trigger_capture_zone"] if e["controlpoint"] == stage)
+    low, high = ent.solids[0].get_bbox()
+    return tuple(low), tuple(high)
+
+
+def test_a_written_capture_zone_fills_its_room_and_stays_inside_its_area() -> None:
+    spec = _spec()
+    built = build_map(spec)
+    low, high = _zone_box(built, "stage_rear")
+    area = next(a for a in spec.areas if a.id == "rear_yard")
+    # the spec zone is 192 wide; the yard is 512 wide, so the written zone is the whole yard
+    assert high[0] - low[0] > 192
+    assert high[1] - low[1] > 192
+    assert all(area.min[i] <= low[i] and high[i] <= area.min[i] + area.size[i] for i in range(3))
+    assert _problems(built) == []
+
+
+def test_a_written_capture_zone_over_a_wall_is_reported() -> None:
+    built = build_map(_spec())
+    vmf = VMF.parse(Keyvalues.parse(built.vmf))
+    ent = next(e for e in vmf.by_class["trigger_capture_zone"] if e["controlpoint"] == "stage_rear")
+    ent.solids[0].translate(Vec(-100, 0, 0))  # past the west wall of the yard
+    out = StringIO()
+    vmf.export(out)
+    problems = _problems(replace(built, vmf=out.getvalue()))
+    assert any("stage_rear" in p and "crosses a wall" in p for p in problems), problems
