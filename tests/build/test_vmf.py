@@ -388,8 +388,8 @@ def test_spawn_points_sit_on_the_grid_inside_their_zone_and_clear_of_every_surfa
             area = next(a for a in spec.areas if a.id == spawn.area)
             for point in mine:
                 x, y, z = (float(v) for v in point["origin"].split())
-                assert (x - spawn.zone.min[0] - 24) % 48 == 0
-                assert (y - spawn.zone.min[1] - 24) % 48 == 0
+                assert (x - spawn.zone.min[0] - 24) % 64 == 0
+                assert (y - spawn.zone.min[1] - 24) % 64 == 0
                 assert z == area.min[2]
                 hull_lo = (x - 24, y - 24, z + 1)
                 hull_hi = (x + 24, y + 24, z + 1 + 72 + 8)

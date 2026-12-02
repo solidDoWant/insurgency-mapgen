@@ -15,9 +15,7 @@ import networkx as nx
 
 from mapgen.spec.lint import (
     CAPTURE_REACH,
-    MIN_ATTACKERS,
     MIN_CAPTURE_SIZE,
-    MIN_DEFENDERS,
     MIN_DOOR_WIDTH,
     MIN_WALKABLE_GAP,
     _graph,
@@ -223,7 +221,7 @@ def _moved(edit: _Edit, ident: str, side: str, low: tuple[int, int]) -> None:
 def _top_up_points(edit: _Edit, spec: Spec) -> Spec:
     """Raise each spawn's points to the lint minimum for its team; more points are kept."""
     for stage in spec.stages:
-        for side, minimum in (("attackers", MIN_ATTACKERS), ("defenders", MIN_DEFENDERS)):
+        for side, minimum in (("attackers", spec.map.min_spawn_points), ("defenders", spec.map.min_spawn_points)):
             spawn = getattr(stage, side)
             node = edit.element(stage.id)
             if spawn is not None and node is not None and spawn.points < minimum:
