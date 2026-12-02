@@ -60,8 +60,10 @@ def test_generate_and_remote_build_send_the_same_request_and_keep_the_same_files
     gateway = _FakeGateway()
     monkeypatch.setattr(cli, "Gateway", lambda *_args: gateway)
     status = cli.main(
-        ["remote-build", str(SPEC), "--out", str(tmp_path / "cli"), "--objective-check", "--round-minutes", "7"]
-        + ["--timescale", "5", "--rounds", "3"]
+        [
+            *("remote-build", str(SPEC), "--out", str(tmp_path / "cli"), "--objective-check"),
+            *("--round-minutes", "7", "--timescale", "5", "--rounds", "3"),
+        ]
     )
     assert status == 0
 
