@@ -287,3 +287,37 @@ def test_a_yard_with_no_sky_brush_above_it_is_reported() -> None:
     assert vmf != built.vmf
     problems = _problems(replace(built, vmf=vmf))
     assert any("sky" in p and "not sealed" in p for p in problems), problems
+
+
+def _room_ceiling_top(spec: Spec) -> tuple[str, float]:
+    room = next(area for area in spec.areas if area.kind == "room")
+    return room.id, room.min[2] + room.size[2]
+
+
+def _vmf_text(vmf: VMF) -> str:
+    buffer = StringIO()
+    vmf.export(buffer)
+    return buffer.getvalue()
+
+
+def test_a_room_ceiling_textured_as_sky_is_reported() -> None:
+    spec = _spec()
+    built = build_map(spec)
+    room, top = _room_ceiling_top(spec)
+    vmf = VMF.parse(Keyvalues.parse(built.vmf))
+    for solid in [s for s in vmf.brushes if abs(s.get_bbox()[0].z - top) < 0.5]:
+        for side in solid.sides:
+            side.mat = "tools/toolsskybox"
+    problems = _problems(replace(built, vmf=_vmf_text(vmf)))
+    assert any("ceiling" in p and room in p and "sky" in p for p in problems), problems
+
+
+def test_a_room_with_no_ceiling_brush_is_reported() -> None:
+    spec = _spec()
+    built = build_map(spec)
+    room, top = _room_ceiling_top(spec)
+    vmf = VMF.parse(Keyvalues.parse(built.vmf))
+    for solid in [s for s in vmf.brushes if abs(s.get_bbox()[0].z - top) < 0.5]:
+        vmf.remove_brush(solid)
+    problems = _problems(replace(built, vmf=_vmf_text(vmf)))
+    assert any("ceiling" in p and room in p for p in problems), problems
