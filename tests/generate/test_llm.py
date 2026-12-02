@@ -17,6 +17,7 @@ from mapgen.generate.llm import (
     RecordedLLM,
     prompt_sha256,
     record,
+    recorded_call_from_json,
 )
 
 # A stand-in for `claude`: it logs its arguments, working directory and standard input
@@ -77,7 +78,48 @@ def test_claude_reports_null_tokens_when_usage_is_missing(fake_claude: Path, mon
     assert response.input_tokens is None
     assert response.output_tokens is None
     assert response.model == MODEL
-    assert response.to_json() == {"text": "ok", "model": MODEL, "input_tokens": None, "output_tokens": None}
+    assert response.to_json() == {
+        "text": "ok",
+        "model": MODEL,
+        "input_tokens": None,
+        "output_tokens": None,
+        "cache_creation_input_tokens": None,
+        "cache_read_input_tokens": None,
+        "total_cost_usd": None,
+    }
+
+
+def test_claude_returns_cache_tokens_and_cost(fake_claude: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _answer(
+        monkeypatch,
+        {
+            "type": "result",
+            "is_error": False,
+            "result": "ok",
+            "total_cost_usd": 0.125,
+            "usage": {
+                "input_tokens": 6,
+                "output_tokens": 345,
+                "cache_creation_input_tokens": 9000,
+                "cache_read_input_tokens": 41000,
+            },
+        },
+    )
+    response = ClaudeCodeLLM().complete("the prompt")
+    assert response == LLMResponse("ok", MODEL, 6, 345, 9000, 41000, 0.125)
+    call = RecordedCall(prompt_sha256("the prompt"), response)
+    assert recorded_call_from_json(call.to_json(), "call") == call
+
+
+def test_a_recording_without_the_cost_fields_still_loads() -> None:
+    old = {"prompt_sha256": "ab", "response": {"text": "t", "model": MODEL, "input_tokens": 3, "output_tokens": 4}}
+    assert recorded_call_from_json(old, "call").response == LLMResponse("t", MODEL, 3, 4, None, None, None)
+
+
+def test_a_recording_with_a_negative_cost_is_refused() -> None:
+    bad = {"prompt_sha256": "ab", "response": {"text": "t", "model": MODEL, "total_cost_usd": -1}}
+    with pytest.raises(LLMError):
+        recorded_call_from_json(bad, "call")
 
 
 def test_claude_runs_isolated_with_the_pinned_model(fake_claude: Path, monkeypatch: pytest.MonkeyPatch) -> None:
