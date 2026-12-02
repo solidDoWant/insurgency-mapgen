@@ -23,6 +23,7 @@ import pytest
 from temporalio.exceptions import ApplicationError
 from temporalio.testing import ActivityEnvironment
 
+from mapgen.build import activities as act
 from mapgen.build import playtest as pt
 from mapgen.build.activities import BuildActivities, WorkerPaths
 from mapgen.build.compile_log import read_compile_log
@@ -1436,3 +1437,25 @@ def test_a_puppet_round_starts_the_brain_with_the_round_server_and_keeps_its_rec
     config = (tmp_path / "server" / pt.GAME / pt.PUPPET_CONFIG).read_text()
     assert "mapgen_puppet_count 3" in config
     assert "http://127.0.0.1:27080/step" in config
+
+
+def test_stopping_a_server_whose_console_nobody_reads_does_not_hang(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A cancelled round stops reading its server; the server's full pipe must not block the stop."""
+    monkeypatch.setattr(act, "STOP_SECONDS", 0.5)
+    script = (
+        "import signal, sys, time\n"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        "sys.stdout.write('x' * 1000 + '\\n' * 1)\n"
+        "for _ in range(2000): print('y' * 1000, flush=True)\n"
+        "time.sleep(60)\n"
+    )
+
+    async def go() -> int | None:
+        process = await asyncio.create_subprocess_exec(
+            sys.executable, "-c", script, stdout=asyncio.subprocess.PIPE, stdin=asyncio.subprocess.PIPE
+        )
+        await asyncio.sleep(0.5)  # the server has filled the pipe, and nobody reads it
+        await asyncio.wait_for(act._stop(process), 10)
+        return process.returncode
+
+    assert asyncio.run(go()) is not None
