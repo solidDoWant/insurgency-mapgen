@@ -829,21 +829,24 @@ class BuildActivities:
         await self._checked(con, [obj.CHEATS_COMMAND], wait_for=obj.cheats_confirmed)
         # The fallback wait has passed or the server confirmed; either way the cheat commands may go.
         await self._checked(con, list(obj.START_COMMANDS))
+        # The check runs at the build's timescale; its waits are game seconds, so each is shortened by it.
+        scale = request.timescale
+        await self._checked(con, pt.timescale_commands(scale))
         stages: list[ObjectiveStage] = []
         for index, stage in enumerate(plan):
             con.recorded = []
             con.recording = True
             slots: list[int] = []
             worked: obj.CacheAttempts | None = None
-            until = self.clock() + OBJECTIVE_STAGE_SECONDS
+            until = self.clock() + OBJECTIVE_STAGE_SECONDS / scale
             if stage.kind == "capture" and stage.target is not None:
                 # Bots spawn protected; a teleport during that time does nothing.
-                await self._read_for(con, self.round_timing.spawn_protection_seconds)
+                await self._read_for(con, self.round_timing.spawn_protection_seconds / scale)
                 lines = [*con.log_lines, *pt.read_server_log_lines(pt.server_logs(con.root, since))]
                 slots = obj.security_bot_slots(lines)
                 await self._checked(con, obj.capture_commands(stage.target, slots))
             else:
-                worked = await self._blow_up_cache(con, plan, index, until)
+                worked = await self._blow_up_cache(con, plan, index, until, scale)
             # The reply window after the command may already have read the whole effect.
             while True:
                 done = obj.stage_result(plan, index, con.recorded)
@@ -871,7 +874,7 @@ class BuildActivities:
         return obj.check_result(stages, len(plan))
 
     async def _blow_up_cache(
-        self, con: _RoundConsole, plan: Sequence[obj.StagePlan], index: int, until: float
+        self, con: _RoundConsole, plan: Sequence[obj.StagePlan], index: int, until: float, scale: int = 1
     ) -> obj.CacheAttempts | None:
         """Damage the cache every interval after the stage started, until it is destroyed.
 
@@ -888,11 +891,12 @@ class BuildActivities:
             await con.next_line(max(0.01, min(timing.poll_seconds, until - self.clock())))
         await self._checked(con, [obj.DEVELOPER_COMMAND])
         interval = timing.cache_interval_seconds
+        wait = interval / scale
         stage = plan[index].stage
         lines: list[str] = []
         sent = 0
         for attempt in range(1, timing.cache_attempts + 1):
-            await self._read_for(con, interval, lambda line: obj.destroyed([line], index))
+            await self._read_for(con, wait, lambda line: obj.destroyed([line], index))
             if obj.destroyed(con.recorded, index):
                 return obj.CacheAttempts(attempt - 1, (attempt - 1) * interval, lines) if sent else None
             mark = len(con.recorded)
@@ -903,7 +907,7 @@ class BuildActivities:
                 break
         else:
             mark = len(con.recorded)
-            await self._read_for(con, interval, lambda line: obj.destroyed([line], index))
+            await self._read_for(con, wait, lambda line: obj.destroyed([line], index))
             lines += obj.attempt_lines(con.recorded[mark:], stage, sent)
         return obj.CacheAttempts(sent, sent * interval, lines)
 
