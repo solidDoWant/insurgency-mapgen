@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
 import networkx as nx
+import pytest
 
 from mapgen.build.leader_spots import LeaderSpot, choose_leader_area, leader_spots, spots_text, write_leader_spots
 
@@ -95,3 +97,39 @@ def test_missing_inputs_leave_an_empty_file(tmp_path: Path) -> None:
     missing = tmp_path / "none"
     assert write_leader_spots(tmp_path, missing, missing, missing, "m") == 0
     assert stale.read_text(encoding="utf-8") == ""
+
+
+def test_unreadable_inputs_log_why_the_file_is_empty(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    missing = tmp_path / "none.nav"
+    with caplog.at_level(logging.WARNING, logger="mapgen.build.leader_spots"):
+        write_leader_spots(tmp_path, missing, missing, missing, "m")
+    assert "wrote an empty file" in caplog.text
+    assert "FileNotFoundError" in caplog.text
+
+
+def test_stage_without_a_reachable_area_logs_the_reason(caplog: pytest.LogCaptureFixture) -> None:
+    graph = _graph(POSITIONS, [])
+    stages: list[dict[str, object]] = [
+        {"stage": 0, "objective": None, "security_spawn": {"nav_areas": [1]}},
+        {"stage": 1, "objective": {"position": OBJECTIVE}, "security_spawn": None},
+        {"stage": 2, "objective": {"position": OBJECTIVE}, "security_spawn": {"nav_areas": [99]}},
+    ]
+    with caplog.at_level(logging.WARNING, logger="mapgen.build.leader_spots"):
+        assert leader_spots(graph, stages) == []
+    assert "stage 0 has no objective position" in caplog.text
+    assert "stage 1 has no Security spawn" in caplog.text
+    assert "stage 2 has no area that the Security spawn reaches" in caplog.text
+
+
+def test_the_file_is_written_where_the_plugin_reads_it(tmp_path: Path) -> None:
+    missing = tmp_path / "none"
+    write_leader_spots(tmp_path, missing, missing, missing, "m")
+    assert (tmp_path / "insurgency" / "addons" / "sourcemod" / "data" / "mapgen_leader_spots.txt").is_file()
+    plugin = (Path(__file__).parents[2] / "images/builder/sourcemod/mapgen_director.sp").read_text()
+    assert 'BuildPath(Path_SM, path, sizeof(path), "data/mapgen_leader_spots.txt")' in plugin
+
+
+def test_the_plugin_names_each_reason_for_not_using_the_file() -> None:
+    plugin = (Path(__file__).parents[2] / "images/builder/sourcemod/mapgen_director.sp").read_text()
+    for reason in ("no_file", "empty_file", "no_stage_entry"):
+        assert f'"{reason}"' in plugin

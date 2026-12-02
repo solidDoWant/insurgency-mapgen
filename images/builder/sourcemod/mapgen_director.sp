@@ -193,10 +193,12 @@ int g_spotStage[MAX_SPOTS];
 int g_spotArea[MAX_SPOTS];
 float g_spotPosition[MAX_SPOTS][3];
 float g_spotLength[MAX_SPOTS];
+bool g_spotFileFound = false;
 
 void LoadSpots()
 {
     g_spotCount = 0;
+    g_spotFileFound = false;
     char path[PLATFORM_MAX_PATH];
     BuildPath(Path_SM, path, sizeof(path), "data/mapgen_leader_spots.txt");
     File file = OpenFile(path, "r");
@@ -204,6 +206,7 @@ void LoadSpots()
     {
         return;
     }
+    g_spotFileFound = true;
     char line[160];
     char parts[6][32];
     while (g_spotCount < MAX_SPOTS && file.ReadLine(line, sizeof(line)))
@@ -221,6 +224,23 @@ void LoadSpots()
         g_spotCount++;
     }
     delete file;
+}
+
+// Why the plugin has no spot for the stage: no_file, empty_file or no_stage_entry.
+void SpotMissingReason(char[] reason, int size)
+{
+    if (!g_spotFileFound)
+    {
+        strcopy(reason, size, "no_file");
+    }
+    else if (g_spotCount == 0)
+    {
+        strcopy(reason, size, "empty_file");
+    }
+    else
+    {
+        strcopy(reason, size, "no_stage_entry");
+    }
 }
 
 // The index of this stage's spot, or -1.
@@ -737,6 +757,12 @@ public Action Timer_PlaceLeader(Handle timer)
     {
         LogToGame("mapgen_director leader_area stage=%d area=%d length=%.1f t=%.2f",
             g_stage, g_spotArea[spot], g_spotLength[spot], RoundTime());
+    }
+    else
+    {
+        char reason[16];
+        SpotMissingReason(reason, sizeof(reason));
+        LogToGame("mapgen_director leader_fallback stage=%d reason=%s t=%.2f", g_stage, reason, RoundTime());
     }
     int stageCache = ActiveCache();
     if (stageCache != -1)
