@@ -59,22 +59,6 @@ ZONE_RADIUS = 64.0
 # The plugin's report of the game's objective bookkeeping, sent when a capture does not complete.
 STATE_COMMAND = "mapgen_objective_state"
 
-# The server's own dump of the capture zone, its control point and the objective resource: their fields are
-# the game's view of who stands in the zone and how far a capture has come.
-DUMP_LIMIT = 300
-
-
-def dump_commands(stage: str) -> list[str]:
-    """``ent_dump`` for a capture stage's zone and control point, and the objective resource."""
-    return [f"ent_dump capture_{stage}", f"ent_dump {stage}", "ent_dump ins_objective_resource"]
-
-
-def dump_lines(lines: Iterable[str]) -> list[str]:
-    """The lines of ``ent_dump`` output: console lines that are not game-log (``L ``) lines, at most ``DUMP_LIMIT``."""
-    kept = [line.strip() for line in lines if line.strip() and not line.startswith("L ")]
-    return [f"ent_dump: {line}" for line in kept[:DUMP_LIMIT]]
-
-
 _STATE = re.compile(r"mapgen_telemetry objective_state .*")
 _ZONE = re.compile(r"^\[ins_spawnzone\] '(?P<zone>[^']+)' (?P<state>enabled|disabled) for team (?P<team>\d+)\.")
 # The server's reply to a cvar change: ``"sv_cheats" = "1"``.
@@ -86,6 +70,7 @@ _PLUGIN_CAPTURED = re.compile(r"^L [^\"]*mapgen_telemetry captured i=(?P<stage>\
 _DESTROYED = re.compile(r"^L [^\"]*mapgen_telemetry destroyed i=(?P<stage>\d+)(?:\s|$)")
 _STAGE_START = re.compile(r"^L [^\"]*mapgen_telemetry stage_start i=(?P<stage>\d+)(?:\s|$)")
 _TELEPORTED = re.compile(r"mapgen_telemetry teleported uid=(?P<uid>\d+) team=(?P<team>\d+)(?:\s|$)")
+_CLEARED = re.compile(r"mapgen_telemetry cleared uid=(?P<uid>\d+) team=3(?:\s|$)")
 _TELEPORT_FAILED = re.compile(r"mapgen_telemetry teleport_failed reason=(?P<reason>\w+)")
 _POS = re.compile(
     r"mapgen_telemetry pos uid=(?P<uid>\d+) team=(?P<team>\d+) x=(?P<x>-?[\d.]+) y=(?P<y>-?[\d.]+) z=(?P<z>-?[\d.]+)"
@@ -201,15 +186,19 @@ def capture_commands(stage: StagePlan) -> list[str]:
 def teleport_report(lines: Iterable[str], target: tuple[float, float, float]) -> list[str]:
     """One line per Security bot the plugin moved and per bot's last ``pos`` sample: was it moved, is it in the zone.
 
-    Lines for a player that is not on Security are ignored.
+    Insurgents the plugin removed from the zone (they would hold the capture) are listed too. Other lines
+    for a player that is not on Security are ignored.
     """
     moved: set[int] = set()
+    cleared: set[int] = set()
     report: list[str] = []
     last_pos: dict[int, tuple[float, float, float]] = {}
     for line in lines:
         if (m := _TELEPORTED.search(line)) is not None:
             if int(m["team"]) == 2:
                 moved.add(int(m["uid"]))
+        elif (m := _CLEARED.search(line)) is not None:
+            cleared.add(int(m["uid"]))
         elif (m := _TELEPORT_FAILED.search(line)) is not None:
             report.append(f"teleport: failed, {m['reason']}")
         elif (m := _POS.search(line)) is not None and int(m["team"]) == 2:
@@ -217,6 +206,7 @@ def teleport_report(lines: Iterable[str], target: tuple[float, float, float]) ->
     report.extend(f"teleport uid={uid}: teleported" for uid in sorted(moved))
     if not moved and not report:
         report.append("teleport: no reply")
+    report.extend(f"teleport uid={uid}: Insurgent removed from the zone" for uid in sorted(cleared))
     tx, ty, tz = target[0], target[1], target[2] + BOT_HEIGHT - POINT_HEIGHT
     for uid in sorted(last_pos):
         x, y, z = last_pos[uid]

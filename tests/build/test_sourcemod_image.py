@@ -52,6 +52,8 @@ def test_the_plugin_logs_every_documented_line() -> None:
         "mapgen_telemetry teleported uid=%d team=%d x=%.1f y=%.1f z=%.1f",
         "mapgen_telemetry teleport_failed reason=bad_arguments",
         "mapgen_telemetry objective_state active=%d num=%d",
+        "mapgen_telemetry cleared uid=%d team=%d x=%.1f y=%.1f z=%.1f",
+        "security_inside=%d insurgents_inside=%d",
     ):
         assert line in source
     assert "#define SAMPLE_SECONDS 5.0" in source
@@ -65,6 +67,7 @@ def test_the_plugin_logs_every_documented_line() -> None:
         "teleported",
         "teleport_failed",
         "objective_state",
+        "cleared",
     ):
         assert f"`{event} " in readme
 
@@ -395,6 +398,16 @@ def test_the_teleport_command_moves_only_live_security_bots_and_leaves_out_the_p
     # The fourth argument only limits the ring's radius; it never names a player.
     assert "float limit = RING_MAX_RADIUS;" in body
     assert "radius = limit;" in body
+
+
+def test_the_teleport_command_removes_the_insurgents_that_stand_in_the_zone_first() -> None:
+    source = (SOURCEMOD / "mapgen_telemetry.sp").read_text()
+    body = source[source.index("public Action Command_Teleport") : source.index("public void OnMapEnd")]
+    assert body.index("ClearInsurgentsFromZone(centre);") < body.index("TeleportEntity(")
+    clearing = source[source.index("void ClearInsurgentsFromZone") : source.index("// A dedicated server's console")]
+    assert "GetClientTeam(client) != TEAM_INSURGENTS" in clearing
+    assert "ForcePlayerSuicide(client);" in clearing
+    assert "#define TEAM_INSURGENTS 3" in source
 
 
 def test_the_puppet_plugin_is_loaded_only_for_puppet_rounds(tmp_path: Path) -> None:

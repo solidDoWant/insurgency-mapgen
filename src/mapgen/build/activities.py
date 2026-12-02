@@ -1022,15 +1022,11 @@ class BuildActivities:
         """For a capture that did not complete, adds what the game's objective data says about the points."""
         if stage.kind != "capture" or stage.target is None or done.objective_done:
             return done
-        # The replies can come a few seconds after the command, so each read waits for its first line.
+        # The reply can come a few seconds after the command, so the read waits for its first line.
         await con.send([obj.STATE_COMMAND])
         await self._read_for(con, self.round_timing.reply_wait_seconds, lambda line: bool(obj.state_lines([line])))
         await self._read_for(con, self.round_timing.poll_seconds)
-        state = obj.state_lines(con.recorded)
-        first = len(con.recorded)
-        await con.send(obj.dump_commands(stage.stage))
-        await self._read_for(con, self.round_timing.reply_wait_seconds)
-        return replace(done, developer_lines=[*state, *obj.dump_lines(con.recorded[first:])])
+        return replace(done, developer_lines=obj.state_lines(con.recorded))
 
     async def _load_director(self, con: _RoundConsole, request: PlaytestInput, check: ObjectiveCheck) -> None:
         """Load the director once the check passed, before the restart so it sees the timed round start.

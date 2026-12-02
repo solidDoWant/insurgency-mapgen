@@ -16,6 +16,7 @@
 // The puppet leader that mapgen_director adds is not a measured bot; it has no pos lines.
 #define LEADER_NAME "mapgen_leader"
 #define TEAM_SECURITY 2
+#define TEAM_INSURGENTS 3
 // Bots sent to a point stand this far apart on a ring, never farther than RING_MAX_RADIUS from its centre.
 #define RING_SPACING 48.0
 #define RING_MAX_RADIUS 56.0
@@ -159,6 +160,55 @@ public Action Command_DamageCache(int args)
     return Plugin_Handled;
 }
 
+// Whether the point is inside the world-space box of the trigger_capture_zone that holds `centre`; used to find
+// the zone of the stage and the players standing in it. A brush entity's bounds are its origin plus its mins and maxs.
+bool InsideBrush(int entity, const float point[3])
+{
+    float origin[3];
+    float mins[3];
+    float maxs[3];
+    GetEntPropVector(entity, Prop_Data, "m_vecAbsOrigin", origin);
+    GetEntPropVector(entity, Prop_Send, "m_vecMins", mins);
+    GetEntPropVector(entity, Prop_Send, "m_vecMaxs", maxs);
+    for (int axis = 0; axis < 3; axis++)
+    {
+        if (point[axis] < origin[axis] + mins[axis] || point[axis] > origin[axis] + maxs[axis])
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+// An Insurgent standing in a capture zone holds the capture, so each live Insurgent bot inside the zone that holds
+// `centre` is killed before the Security bots are moved in; the stock respawn puts it back outside the zone.
+void ClearInsurgentsFromZone(const float centre[3])
+{
+    int zone = -1;
+    while ((zone = FindEntityByClassname(zone, "trigger_capture_zone")) != -1)
+    {
+        if (!InsideBrush(zone, centre))
+        {
+            continue;
+        }
+        for (int client = 1; client <= MaxClients; client++)
+        {
+            float where[3];
+            if (!IsClientInGame(client) || !IsPlayerAlive(client) || GetClientTeam(client) != TEAM_INSURGENTS)
+            {
+                continue;
+            }
+            GetClientAbsOrigin(client, where);
+            if (InsideBrush(zone, where))
+            {
+                ForcePlayerSuicide(client);
+                LogToGame("mapgen_telemetry cleared uid=%d team=%d x=%.1f y=%.1f z=%.1f",
+                    GetClientUserId(client), GetClientTeam(client), where[0], where[1], where[2]);
+            }
+        }
+    }
+}
+
 // A dedicated server's console has no command client, so setpos_player does nothing there.
 // mapgen_teleport <x> <y> <z> [max_radius]: moves every live Security bot to a ring around the point, in one command,
 // one log line each. The bots are picked here, when the command runs, so a changed player index cannot
@@ -179,6 +229,7 @@ public Action Command_Teleport(int args)
         GetCmdArg(1 + axis, buffer, sizeof(buffer));
         centre[axis] = StringToFloat(buffer);
     }
+    ClearInsurgentsFromZone(centre);
     int bots[MAXPLAYERS + 1];
     int count = 0;
     for (int client = 1; client <= MaxClients; client++)
@@ -266,8 +317,22 @@ public Action Command_ObjectiveState(int args)
         {
             GetEntPropString(entity, Prop_Data, "m_iszCapPointName", target, sizeof(target));
         }
-        LogToGame("mapgen_telemetry objective_state zone=%s controlpoint=%s disabled=%d", name, target,
-            HasEntProp(entity, Prop_Data, "m_bDisabled") ? GetEntProp(entity, Prop_Data, "m_bDisabled") : -1);
+        int inside[4];
+        for (int client = 1; client <= MaxClients; client++)
+        {
+            float where[3];
+            if (IsClientInGame(client) && IsPlayerAlive(client) && GetClientTeam(client) < 4)
+            {
+                GetClientAbsOrigin(client, where);
+                if (InsideBrush(entity, where))
+                {
+                    inside[GetClientTeam(client)]++;
+                }
+            }
+        }
+        LogToGame("mapgen_telemetry objective_state zone=%s controlpoint=%s disabled=%d security_inside=%d insurgents_inside=%d",
+            name, target, HasEntProp(entity, Prop_Data, "m_bDisabled") ? GetEntProp(entity, Prop_Data, "m_bDisabled") : -1,
+            inside[TEAM_SECURITY], inside[TEAM_INSURGENTS]);
     }
     return Plugin_Handled;
 }
