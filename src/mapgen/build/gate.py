@@ -1,7 +1,9 @@
 """The stuck-rate gate: a build's bot rounds against the shipped-nav baseline.
 
-Rates are pooled over all of a build's rounds: total stuck events divided by the sum of
-``bots x minutes`` of every round. A round that ended early counts its actual minutes. A
+Rates are pooled over all of a build's rounds: total stuck count divided by the sum of
+``bots x minutes`` of every round. The count is stuck episodes (``mapgen.build.stuck``) when the
+build's rounds and every baseline carry ``stuck_episodes``; otherwise it is stuck log lines on
+both sides, because lines and episodes are not comparable. A round that ended early counts its actual minutes. A
 summary with fewer than three rounds is refused, because single rounds swing a lot.
 
 A build also fails when its rounds logged no kills at all: the bots did not fight.
@@ -32,6 +34,8 @@ class Rounds:
     timescale: int
     stuck_events: int
     bot_minutes: float
+    # ``None`` when any round has no episode count.
+    stuck_episodes: int | None = None
 
 
 @dataclass(frozen=True)
@@ -55,22 +59,29 @@ def rounds_of(summary: Mapping[str, Any]) -> Rounds:
             f"rerun with --rounds {MIN_ROUNDS}"
         )
     stuck = 0
+    episodes: int | None = 0
     bot_minutes = 0.0
     for round_ in raw:
         stuck += int(round_["stuck_events"])
+        value = round_.get("stuck_episodes")
+        episodes = None if episodes is None or value is None else episodes + int(value)
         bot_minutes += float(round_["bots"]) * float(round_["minutes"])
     if bot_minutes <= 0:
         raise GateError("the rounds have no bot-minutes")
-    return Rounds(timescale=scale, stuck_events=stuck, bot_minutes=bot_minutes)
+    return Rounds(timescale=scale, stuck_events=stuck, bot_minutes=bot_minutes, stuck_episodes=episodes)
 
 
-def pooled_rate(rounds: Rounds) -> float:
-    return rounds.stuck_events / rounds.bot_minutes
+def pooled_rate(rounds: Rounds, episodes: bool = False) -> float:
+    count = rounds.stuck_episodes if episodes else rounds.stuck_events
+    assert count is not None
+    return count / rounds.bot_minutes
 
 
-def baseline_rate(baseline: Mapping[str, Any]) -> float:
-    """A baseline entry's pooled rate: total stuck events / (bots x total game minutes)."""
-    return int(baseline["stuck_events"]) / (int(baseline["bots"]) * float(baseline["game_minutes"]))
+def baseline_rate(baseline: Mapping[str, Any], episodes: bool = False) -> float:
+    """A baseline entry's pooled rate: total stuck events (or episodes) / (bots x total game minutes)."""
+    return int(baseline["stuck_episodes" if episodes else "stuck_events"]) / (
+        int(baseline["bots"]) * float(baseline["game_minutes"])
+    )
 
 
 def limit_for(median: float) -> float:
@@ -92,8 +103,11 @@ def check(summary: Mapping[str, Any], baselines: Sequence[Mapping[str, Any]]) ->
                 f"time scale {build.timescale} cannot be compared with a baseline at time scale "
                 f"{baseline['timescale']}: rerun at the baseline's time scale"
             )
-    median = statistics.median(baseline_rate(b) for b in baselines)
+    # Episodes only when both sides were counted that way; the old line count stands until the
+    # baselines are recomputed.
+    episodes = build.stuck_episodes is not None and all("stuck_episodes" in b for b in baselines)
+    median = statistics.median(baseline_rate(b, episodes) for b in baselines)
     limit = limit_for(median)
-    rate = pooled_rate(build)
+    rate = pooled_rate(build, episodes)
     kills = sum(int(r["kills"]) for r in summary["rounds"])
     return GateResult(rate=rate, baseline_median=median, limit=limit, passed=rate <= limit and kills > 0, kills=kills)

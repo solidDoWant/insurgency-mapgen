@@ -17,6 +17,7 @@ from mapgen.analyze.cache import cache_from_environment
 from mapgen.analyze.output import dumps
 from mapgen.analyze.ranges import compute_ranges, load_documents
 from mapgen.build import gate
+from mapgen.build import playtest as pt
 from mapgen.build.loop import Step, loop_document, run_steps, write_loop
 from mapgen.build.models import DIRECTOR_WAVE_SECONDS, DIRECTOR_WAVE_SECONDS_MAX, DIRECTOR_WAVE_SECONDS_MIN
 from mapgen.build.remote import (
@@ -28,6 +29,7 @@ from mapgen.build.remote import (
     remote_build,
     service_from_environment,
 )
+from mapgen.build.stuck import count_stuck_episodes
 from mapgen.build.validate import ValidateError, validate_map, validation_document
 from mapgen.build.validate import render_findings as render_validation
 from mapgen.build.vmf import BuiltMap, build_map
@@ -277,6 +279,27 @@ def _remote_build(arguments: argparse.Namespace) -> int:
     if result.state != "succeeded":
         print(f"mapgen: {result.build_id} failed: {result.failure or 'unknown'} (see summary.json)", file=sys.stderr)
         return 1
+    return 0
+
+
+def _stuck_episodes(arguments: argparse.Namespace) -> int:
+    files = []
+    for path in arguments.logs:
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError as error:
+            print(f"mapgen: {path}: {error}", file=sys.stderr)
+            return 1
+        lines = pt.without_leader(ln for ln in text.splitlines() if ln.startswith("L "))
+        files.append(
+            {
+                "file": path.name,
+                "stuck_events": sum(1 for ln in lines if " stuck (position " in ln),
+                "stuck_episodes": count_stuck_episodes(lines),
+            }
+        )
+    totals = {k: sum(int(f[k]) for f in files) for k in ("stuck_events", "stuck_episodes")}
+    print(json.dumps({"files": files, **totals}, indent=2, sort_keys=True))
     return 0
 
 
@@ -655,6 +678,20 @@ def _add_botlog_parser(commands: "argparse._SubParsersAction[argparse.ArgumentPa
     botlog.set_defaults(handler=lambda arguments: _botlog(arguments, analyzers))
 
 
+def _add_stuck_episodes_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
+    parser = commands.add_parser(
+        "stuck-episodes",
+        help="count stuck lines and stuck episodes in round server logs",
+        description=(
+            "Read the server.log of each round (server.log, server-2.log, server-3.log of a build folder) and "
+            "print, for each file and in total, the stuck log lines and the stuck episodes. Use it to recompute "
+            "a stock baseline as episodes."
+        ),
+    )
+    parser.add_argument("logs", type=Path, nargs="+", help="round server logs")
+    parser.set_defaults(handler=_stuck_episodes)
+
+
 def _add_build_commands(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
     spec = commands.add_parser("spec", help="work with map specs")
     spec_commands = spec.add_subparsers(dest="spec_command", required=True, metavar="COMMAND")
@@ -899,6 +936,7 @@ def build_parser(registry: Registry | None = None) -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
 
     _add_build_commands(commands)
+    _add_stuck_episodes_parser(commands)
 
     corpus = commands.add_parser("corpus", help="work with the official map corpus")
     corpus_commands = corpus.add_subparsers(dest="corpus_command", required=True, metavar="COMMAND")

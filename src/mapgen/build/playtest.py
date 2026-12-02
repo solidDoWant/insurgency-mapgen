@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from mapgen.build.models import DIRECTOR_WAVE_SECONDS, RoundResult
+from mapgen.build.stuck import count_stuck_episodes
 from mapgen.build.telemetry import parse_round
 from mapgen.model.botlog import parse_log
 
@@ -651,6 +652,7 @@ def round_result(
         end_reason=end_reason,
         kills=len(events["kills"]),
         stuck_events=len(events["stuck"]),
+        stuck_episodes=count_stuck_episodes(without_leader(round_lines)),
         bots=sum(bots.teams.values()),
         security_bots=bots.teams.get(SECURITY, 0),
         insurgent_bots=bots.teams.get(INSURGENT, 0),
