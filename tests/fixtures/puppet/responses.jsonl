@@ -1,0 +1,2 @@
+{"schema_version":1,"commands":[{"player":12,"move":{"point":[-384.0,1152.0,64.0]},"stance":"stand","aim":{"point":[256.0,2048.0,72.0]},"fire":false},{"player":13,"move":"ne","stance":"crouch","aim":null,"fire":false}]}
+{"schema_version":1,"commands":[{"player":12,"move":"stop","stance":"prone","aim":{"agent":4},"fire":true}]}

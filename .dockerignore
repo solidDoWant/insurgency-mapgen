@@ -11,6 +11,7 @@
 !images/builder/sourcemod/mapgen_director.sp
 !images/builder/sourcemod/mapgen_cache.inc
 !images/builder/sourcemod/mapgen_director.games.txt
+!images/builder/sourcemod/mapgen_puppet.sp
 **/*.bsp
 **/*.nav
 **/*.vpk

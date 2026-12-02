@@ -1,0 +1,1 @@
+Hand-written messages of the puppet protocol (`docs/dev/puppet-protocol.md`), written by this project, not recorded from the game: `requests.jsonl` holds what the plugin POSTs (one request per line), and `responses.jsonl` holds brain answers the plugin accepts.

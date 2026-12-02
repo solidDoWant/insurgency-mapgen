@@ -1,0 +1,753 @@
+// mapgen_puppet: Security players driven by an external brain.
+//
+// The plugin adds mapgen_puppet_count fake clients to Security and drives them every tick through
+// OnPlayerRunCmd. Fake clients made by CreateFakeClient are not NextBots, so the game runs no bot
+// behaviour on them and does not overwrite their input. Every 0.1 game seconds the plugin POSTs the
+// puppets' observations as one JSON document to mapgen_puppet_url (the brain, an HTTP server on
+// 127.0.0.1 in the round server's pod) and applies the commands it gets back. HTTP and JSON come
+// from the sm-ripext extension, which tug2's Dockerfile installs the same way. The protocol is in
+// docs/dev/puppet-protocol.md; mapgen.build.puppet_protocol is its Python side.
+//
+// When an answer is late or missing, a puppet keeps its last command; after STALE_SECONDS of game
+// time with no good answer it stops and ceases fire, keeping its stance and aim. Only one request
+// is in flight at a time; a step that comes while one is in flight is skipped.
+//
+// The view turns toward the aim target at most mapgen_puppet_turn_rate degrees per game second, so
+// it never snaps. The brain applies the aim model (reaction delay, aim error) when it picks the
+// target.
+//
+// The puppets keep FL_FAKECLIENT, so mapgen_telemetry logs their positions like any bot's.
+//
+// Button bits are Insurgency's, not the Source SDK's: they come from tug2's
+// plugins/sourcemod/scripting/include/insurgencydy.inc (INS_ATTACK1, INS_DUCK, INS_PRONE,
+// INS_FORWARD, INS_BACKWARD, INS_LEFT, INS_RIGHT). m_iCurrentStance is 2 when prone, as tug2's
+// gg2_burn.sp reads it. ForceRespawn comes from mapgen_director.games.txt, as mapgen_director uses it.
+
+#include <sourcemod>
+#include <sdktools>
+#include <ripext>
+
+#pragma semicolon 1
+#pragma newdecls required
+
+#define WIRE_SCHEMA_VERSION 1
+#define SECURITY_TEAM 2
+#define INSURGENT_TEAM 3
+#define MAX_PUPPETS 32
+#define DECISION_STEP 0.1
+#define STALE_SECONDS 1.0
+#define EVENT_SECONDS 1.0
+#define EVENTS_KEPT 8
+#define ARRIVE_DISTANCE 16.0
+#define MOVE_INPUT 400.0
+#define STANCE_PRONE 2
+
+#define INS_ATTACK1 (1 << 0)
+#define INS_DUCK (1 << 2)
+#define INS_PRONE (1 << 3)
+#define INS_FORWARD (1 << 4)
+#define INS_BACKWARD (1 << 5)
+#define INS_LEFT (1 << 9)
+#define INS_RIGHT (1 << 10)
+
+#define MOVE_POINT -1
+#define AIM_NONE 0
+#define AIM_AGENT 1
+#define AIM_POINT 2
+
+public Plugin myinfo =
+{
+    name = "mapgen_puppet",
+    author = "insurgency-mapgen",
+    description = "Security puppet players driven by an external brain over local HTTP",
+    version = "1.0.0",
+    url = ""
+};
+
+char DIRECTION_NAMES[][] = {"stop", "n", "ne", "e", "se", "s", "sw", "w", "nw"};
+char STANCE_NAMES[][] = {"stand", "crouch", "prone"};
+// Unit vectors on the map plane, in DIRECTION_NAMES order: +x is east, +y is north.
+float DIRECTION_X[] = {0.0, 0.0, 0.70710678, 1.0, 0.70710678, 0.0, -0.70710678, -1.0, -0.70710678};
+float DIRECTION_Y[] = {0.0, 1.0, 0.70710678, 0.0, -0.70710678, -1.0, -0.70710678, 0.0, 0.70710678};
+
+ConVar g_count;
+ConVar g_url;
+ConVar g_turnRate;
+Handle g_forceRespawn = null;
+
+int g_puppets[MAX_PUPPETS];
+int g_puppetCount = 0;
+bool g_roundLive = false;
+float g_roundStart = 0.0;
+bool g_inFlight = false;
+bool g_failing = false;
+float g_lastAnswer = 0.0;
+
+// The current command of each client, indexed by client.
+int g_move[MAXPLAYERS + 1];  // index into DIRECTION_NAMES, or MOVE_POINT
+float g_movePoint[MAXPLAYERS + 1][3];
+int g_stance[MAXPLAYERS + 1];
+int g_aimKind[MAXPLAYERS + 1];
+int g_aimAgent[MAXPLAYERS + 1];
+float g_aimPoint[MAXPLAYERS + 1][3];
+bool g_fire[MAXPLAYERS + 1];
+bool g_pronePressed[MAXPLAYERS + 1];
+
+// Recent events of each client: kind, game time, position.
+char g_eventKind[MAXPLAYERS + 1][EVENTS_KEPT][16];
+float g_eventTime[MAXPLAYERS + 1][EVENTS_KEPT];
+float g_eventPos[MAXPLAYERS + 1][EVENTS_KEPT][3];
+int g_eventNext[MAXPLAYERS + 1];
+
+public void OnPluginStart()
+{
+    g_count = CreateConVar("mapgen_puppet_count", "0", "Number of Security puppets", _, true, 0.0, true, float(MAX_PUPPETS));
+    g_url = CreateConVar("mapgen_puppet_url", "http://127.0.0.1:27080/step", "The brain's step URL");
+    g_turnRate = CreateConVar("mapgen_puppet_turn_rate", "360.0", "Largest view turn in degrees per game second", _, true, 1.0);
+    AutoExecConfig(true, "mapgen_puppet");
+    HookEvent("round_start", Event_RoundStart, EventHookMode_PostNoCopy);
+    HookEvent("round_end", Event_RoundEnd, EventHookMode_PostNoCopy);
+    HookEvent("player_hurt", Event_PlayerHurt, EventHookMode_Post);
+    HookEvent("player_death", Event_PlayerDeath, EventHookMode_Post);
+
+    GameData conf = new GameData("mapgen_director.games");
+    if (conf != null)
+    {
+        StartPrepSDKCall(SDKCall_Player);
+        if (PrepSDKCall_SetFromConf(conf, SDKConf_Signature, "CINSPlayer::ForceRespawn"))
+        {
+            g_forceRespawn = EndPrepSDKCall();
+        }
+        delete conf;
+    }
+    CreateTimer(DECISION_STEP, Timer_Step, _, TIMER_REPEAT);
+}
+
+public void OnMapStart()
+{
+    g_puppetCount = 0;
+    g_roundLive = false;
+    g_inFlight = false;
+}
+
+public void OnClientDisconnect(int client)
+{
+    for (int i = 0; i < g_puppetCount; i++)
+    {
+        if (g_puppets[i] == client)
+        {
+            g_puppets[i] = g_puppets[g_puppetCount - 1];
+            g_puppetCount--;
+            return;
+        }
+    }
+}
+
+float RoundTime()
+{
+    return GetGameTime() - g_roundStart;
+}
+
+bool IsPuppet(int client)
+{
+    for (int i = 0; i < g_puppetCount; i++)
+    {
+        if (g_puppets[i] == client)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+void ResetCommand(int client)
+{
+    g_move[client] = 0;
+    g_stance[client] = 0;
+    g_aimKind[client] = AIM_NONE;
+    g_fire[client] = false;
+    g_pronePressed[client] = false;
+    g_eventNext[client] = 0;
+    for (int e = 0; e < EVENTS_KEPT; e++)
+    {
+        g_eventTime[client][e] = -1000.0;
+    }
+}
+
+public void Event_RoundStart(Event event, const char[] name, bool dontBroadcast)
+{
+    g_roundStart = GetGameTime();
+    g_roundLive = true;
+    g_lastAnswer = GetGameTime();
+    int wanted = g_count.IntValue;
+    if (wanted > 0)
+    {
+        LogToGame("mapgen_puppet start count=%d", wanted);
+    }
+    while (g_puppetCount < wanted)
+    {
+        char name_[32];
+        Format(name_, sizeof(name_), "mapgen_puppet_%d", g_puppetCount + 1);
+        int client = CreateFakeClient(name_);
+        if (client == 0)
+        {
+            LogToGame("mapgen_puppet unsupported reason=puppet_create");
+            break;
+        }
+        g_puppets[g_puppetCount] = client;
+        g_puppetCount++;
+    }
+    for (int i = 0; i < g_puppetCount; i++)
+    {
+        int client = g_puppets[i];
+        ResetCommand(client);
+        if (GetClientTeam(client) != SECURITY_TEAM)
+        {
+            ChangeClientTeam(client, SECURITY_TEAM);
+        }
+        if (!IsPlayerAlive(client))
+        {
+            if (g_forceRespawn == null)
+            {
+                LogToGame("mapgen_puppet unsupported reason=no_gamedata");
+                continue;
+            }
+            SDKCall(g_forceRespawn, client);
+        }
+        LogToGame("mapgen_puppet puppet uid=%d alive=%d t=%.2f", GetClientUserId(client), IsPlayerAlive(client), RoundTime());
+    }
+}
+
+public void Event_RoundEnd(Event event, const char[] name, bool dontBroadcast)
+{
+    g_roundLive = false;
+}
+
+void AddEvent(int client, const char[] kind, const float position[3])
+{
+    int e = g_eventNext[client];
+    strcopy(g_eventKind[client][e], sizeof(g_eventKind[][]), kind);
+    g_eventTime[client][e] = GetGameTime();
+    g_eventPos[client][e] = position;
+    g_eventNext[client] = (e + 1) % EVENTS_KEPT;
+}
+
+public void Event_PlayerHurt(Event event, const char[] name, bool dontBroadcast)
+{
+    int victim = GetClientOfUserId(event.GetInt("userid"));
+    int attacker = GetClientOfUserId(event.GetInt("attacker"));
+    if (victim == 0 || !IsPuppet(victim))
+    {
+        return;
+    }
+    float position[3];
+    if (attacker != 0 && IsClientInGame(attacker))
+    {
+        GetClientAbsOrigin(attacker, position);
+    }
+    else
+    {
+        GetClientAbsOrigin(victim, position);
+    }
+    AddEvent(victim, "damaged", position);
+}
+
+public void Event_PlayerDeath(Event event, const char[] name, bool dontBroadcast)
+{
+    int victim = GetClientOfUserId(event.GetInt("userid"));
+    int attacker = GetClientOfUserId(event.GetInt("attacker"));
+    if (victim == 0 || attacker == 0 || attacker == victim || !IsPuppet(attacker))
+    {
+        return;
+    }
+    float position[3];
+    GetClientAbsOrigin(victim, position);
+    AddEvent(attacker, "kill", position);
+}
+
+JSONArray Vector(const float v[3])
+{
+    JSONArray array = new JSONArray();
+    array.PushFloat(v[0]);
+    array.PushFloat(v[1]);
+    array.PushFloat(v[2]);
+    return array;
+}
+
+public bool TraceWorldOnly(int entity, int mask)
+{
+    return entity == 0;
+}
+
+bool Sees(int observer, int target)
+{
+    float from[3];
+    float to[3];
+    GetClientEyePosition(observer, from);
+    GetClientEyePosition(target, to);
+    Handle trace = TR_TraceRayFilterEx(from, to, MASK_VISIBLE, RayType_EndPoint, TraceWorldOnly);
+    bool hit = TR_DidHit(trace);
+    delete trace;
+    return !hit;
+}
+
+void AddContacts(JSONObject observation, int puppet)
+{
+    JSONArray enemies = new JSONArray();
+    JSONArray allies = new JSONArray();
+    for (int other = 1; other <= MaxClients; other++)
+    {
+        if (other == puppet || !IsClientInGame(other) || !IsPlayerAlive(other) || !Sees(puppet, other))
+        {
+            continue;
+        }
+        int team = GetClientTeam(other);
+        if (team != SECURITY_TEAM && team != INSURGENT_TEAM)
+        {
+            continue;
+        }
+        float position[3];
+        GetClientAbsOrigin(other, position);
+        JSONObject contact = new JSONObject();
+        contact.SetInt("id", GetClientUserId(other));
+        JSONArray v = Vector(position);
+        contact.Set("position", v);
+        delete v;
+        if (team == SECURITY_TEAM)
+        {
+            allies.Push(contact);
+        }
+        else
+        {
+            enemies.Push(contact);
+        }
+        delete contact;
+    }
+    observation.Set("enemies", enemies);
+    observation.Set("allies", allies);
+    delete enemies;
+    delete allies;
+}
+
+// The active objective from ins_objective_resource, as mapgen_director reads it. The plugin
+// reads no capture progress, so captured_fraction is 0 and contested is false.
+void AddObjective(JSONObject observation)
+{
+    int resource = FindEntityByClassname(-1, "ins_objective_resource");
+    if (resource == -1 || !HasEntProp(resource, Prop_Send, "m_nActivePushPointIndex")
+        || !HasEntProp(resource, Prop_Send, "m_vCPPositions"))
+    {
+        observation.SetNull("objective");
+        return;
+    }
+    int active = GetEntProp(resource, Prop_Send, "m_nActivePushPointIndex");
+    if (active < 0 || active >= GetEntPropArraySize(resource, Prop_Send, "m_vCPPositions"))
+    {
+        observation.SetNull("objective");
+        return;
+    }
+    float position[3];
+    GetEntPropVector(resource, Prop_Send, "m_vCPPositions", position, active);
+    JSONObject objective = new JSONObject();
+    objective.SetInt("index", active);
+    JSONArray v = Vector(position);
+    objective.Set("position", v);
+    delete v;
+    objective.SetFloat("captured_fraction", 0.0);
+    objective.SetBool("contested", false);
+    observation.Set("objective", objective);
+    delete objective;
+}
+
+void AddEvents(JSONObject observation, int client)
+{
+    JSONArray events = new JSONArray();
+    float now = GetGameTime();
+    for (int e = 0; e < EVENTS_KEPT; e++)
+    {
+        if (now - g_eventTime[client][e] > EVENT_SECONDS)
+        {
+            continue;
+        }
+        JSONObject event = new JSONObject();
+        event.SetString("kind", g_eventKind[client][e]);
+        event.SetFloat("time", g_eventTime[client][e] - g_roundStart);
+        JSONArray v = Vector(g_eventPos[client][e]);
+        event.Set("position", v);
+        delete v;
+        events.Push(event);
+        delete event;
+    }
+    observation.Set("events", events);
+    delete events;
+}
+
+JSONObject Observe(int client, float t)
+{
+    JSONObject observation = new JSONObject();
+    float position[3];
+    float angles[3];
+    GetClientAbsOrigin(client, position);
+    GetClientEyeAngles(client, angles);
+    observation.SetInt("player", GetClientUserId(client));
+    observation.SetFloat("time", t);
+    JSONArray v = Vector(position);
+    observation.Set("position", v);
+    delete v;
+    JSONArray view = new JSONArray();
+    view.PushFloat(angles[1]);
+    view.PushFloat(angles[0]);
+    observation.Set("view", view);
+    delete view;
+    observation.SetInt("health", GetClientHealth(client));
+    AddContacts(observation, client);
+    AddObjective(observation);
+    AddEvents(observation, client);
+    return observation;
+}
+
+public Action Timer_Step(Handle timer)
+{
+    if (!g_roundLive || g_puppetCount == 0)
+    {
+        return Plugin_Continue;
+    }
+    if (GetGameTime() - g_lastAnswer > STALE_SECONDS)
+    {
+        for (int i = 0; i < g_puppetCount; i++)
+        {
+            g_move[g_puppets[i]] = 0;
+            g_fire[g_puppets[i]] = false;
+        }
+    }
+    if (g_inFlight)
+    {
+        return Plugin_Continue;
+    }
+    float t = RoundTime();
+    JSONArray observations = new JSONArray();
+    for (int i = 0; i < g_puppetCount; i++)
+    {
+        int client = g_puppets[i];
+        if (IsClientInGame(client) && IsPlayerAlive(client))
+        {
+            JSONObject observation = Observe(client, t);
+            observations.Push(observation);
+            delete observation;
+        }
+    }
+    if (observations.Length == 0)
+    {
+        delete observations;
+        return Plugin_Continue;
+    }
+    JSONObject request = new JSONObject();
+    request.SetInt("schema_version", WIRE_SCHEMA_VERSION);
+    request.SetInt("team", SECURITY_TEAM);
+    request.SetFloat("time", t);
+    request.Set("observations", observations);
+    delete observations;
+    char url[256];
+    g_url.GetString(url, sizeof(url));
+    HTTPRequest http = new HTTPRequest(url);
+    http.Timeout = 2;
+    http.Post(request, OnAnswer);
+    delete request;
+    g_inFlight = true;
+    return Plugin_Continue;
+}
+
+void AnswerFailed(const char[] reason, int status)
+{
+    if (!g_failing)
+    {
+        LogToGame("mapgen_puppet answer_failed reason=%s status=%d t=%.2f", reason, status, RoundTime());
+    }
+    g_failing = true;
+}
+
+int IndexOf(const char[] value, const char[][] names, int count)
+{
+    for (int i = 0; i < count; i++)
+    {
+        if (StrEqual(value, names[i]))
+        {
+            return i;
+        }
+    }
+    return -1;
+}
+
+bool ReadVector(JSONObject parent, const char[] key, float out[3])
+{
+    JSONArray array = view_as<JSONArray>(parent.Get(key));
+    if (array == null)
+    {
+        return false;
+    }
+    bool ok = array.Length == 3;
+    if (ok)
+    {
+        out[0] = array.GetFloat(0);
+        out[1] = array.GetFloat(1);
+        out[2] = array.GetFloat(2);
+    }
+    delete array;
+    return ok;
+}
+
+// Applies one command; false when it is malformed, and then nothing of it is applied.
+bool ApplyCommand(JSONObject command)
+{
+    int client = GetClientOfUserId(command.GetInt("player"));
+    if (client == 0 || !IsPuppet(client))
+    {
+        return false;
+    }
+    char text[16];
+    int move;
+    float point[3];
+    if (command.GetString("move", text, sizeof(text)))
+    {
+        move = IndexOf(text, DIRECTION_NAMES, sizeof(DIRECTION_NAMES));
+        if (move < 0)
+        {
+            return false;
+        }
+    }
+    else
+    {
+        JSONObject target = view_as<JSONObject>(command.Get("move"));
+        if (target == null)
+        {
+            return false;
+        }
+        bool ok = ReadVector(target, "point", point);
+        delete target;
+        if (!ok)
+        {
+            return false;
+        }
+        move = MOVE_POINT;
+    }
+    if (!command.GetString("stance", text, sizeof(text)))
+    {
+        return false;
+    }
+    int stance = IndexOf(text, STANCE_NAMES, sizeof(STANCE_NAMES));
+    if (stance < 0)
+    {
+        return false;
+    }
+    int aimKind = AIM_NONE;
+    int aimAgent = 0;
+    float aimPoint[3];
+    if (!command.IsNull("aim"))
+    {
+        JSONObject aim = view_as<JSONObject>(command.Get("aim"));
+        if (aim == null)
+        {
+            return false;
+        }
+        if (aim.HasKey("agent"))
+        {
+            aimKind = AIM_AGENT;
+            aimAgent = aim.GetInt("agent");
+        }
+        else if (ReadVector(aim, "point", aimPoint))
+        {
+            aimKind = AIM_POINT;
+        }
+        delete aim;
+        if (aimKind == AIM_NONE)
+        {
+            return false;
+        }
+    }
+    g_move[client] = move;
+    g_movePoint[client] = point;
+    g_stance[client] = stance;
+    g_aimKind[client] = aimKind;
+    g_aimAgent[client] = aimAgent;
+    g_aimPoint[client] = aimPoint;
+    g_fire[client] = command.GetBool("fire");
+    return true;
+}
+
+public void OnAnswer(HTTPResponse response, any value, const char[] error)
+{
+    g_inFlight = false;
+    if (response.Status != HTTPStatus_OK)
+    {
+        AnswerFailed("status", view_as<int>(response.Status));
+        return;
+    }
+    JSONObject answer = view_as<JSONObject>(response.Data);
+    if (answer == null || answer.GetInt("schema_version") != WIRE_SCHEMA_VERSION)
+    {
+        AnswerFailed("schema_version", 200);
+        return;
+    }
+    JSONArray commands = view_as<JSONArray>(answer.Get("commands"));
+    if (commands == null)
+    {
+        AnswerFailed("no_commands", 200);
+        return;
+    }
+    bool ok = true;
+    for (int i = 0; i < commands.Length; i++)
+    {
+        JSONObject command = view_as<JSONObject>(commands.Get(i));
+        ok = ApplyCommand(command) && ok;
+        delete command;
+    }
+    delete commands;
+    if (!ok)
+    {
+        AnswerFailed("bad_command", 200);
+        return;
+    }
+    g_lastAnswer = GetGameTime();
+    g_failing = false;
+}
+
+// Turns `current` toward `wanted` by at most `step` degrees, the short way round.
+float TurnToward(float current, float wanted, float step)
+{
+    float delta = wanted - current;
+    while (delta > 180.0)
+    {
+        delta -= 360.0;
+    }
+    while (delta < -180.0)
+    {
+        delta += 360.0;
+    }
+    if (delta > step)
+    {
+        delta = step;
+    }
+    else if (delta < -step)
+    {
+        delta = -step;
+    }
+    return current + delta;
+}
+
+public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3], float angles[3], int &weapon)
+{
+    if (!g_roundLive || !IsPuppet(client) || !IsPlayerAlive(client))
+    {
+        return Plugin_Continue;
+    }
+    float eye[3];
+    float origin[3];
+    float view[3];
+    GetClientEyePosition(client, eye);
+    GetClientAbsOrigin(client, origin);
+    GetClientEyeAngles(client, view);
+
+    float target[3];
+    bool aiming = false;
+    if (g_aimKind[client] == AIM_POINT)
+    {
+        target = g_aimPoint[client];
+        aiming = true;
+    }
+    else if (g_aimKind[client] == AIM_AGENT)
+    {
+        int other = GetClientOfUserId(g_aimAgent[client]);
+        if (other != 0 && IsClientInGame(other) && IsPlayerAlive(other))
+        {
+            GetClientEyePosition(other, target);
+            aiming = true;
+        }
+    }
+    if (aiming)
+    {
+        float direction[3];
+        float wanted[3];
+        SubtractVectors(target, eye, direction);
+        GetVectorAngles(direction, wanted);
+        float step = g_turnRate.FloatValue * GetTickInterval();
+        view[0] = TurnToward(view[0], wanted[0], step);
+        view[1] = TurnToward(view[1], wanted[1], step);
+        // GetVectorAngles gives pitch in [0, 360); the view wants it in [-180, 180).
+        if (view[0] >= 180.0)
+        {
+            view[0] -= 360.0;
+        }
+        view[2] = 0.0;
+    }
+    angles = view;
+
+    float dx = 0.0;
+    float dy = 0.0;
+    if (g_move[client] == MOVE_POINT)
+    {
+        dx = g_movePoint[client][0] - origin[0];
+        dy = g_movePoint[client][1] - origin[1];
+        float length = SquareRoot(dx * dx + dy * dy);
+        if (length < ARRIVE_DISTANCE)
+        {
+            dx = 0.0;
+            dy = 0.0;
+        }
+        else
+        {
+            dx /= length;
+            dy /= length;
+        }
+    }
+    else
+    {
+        dx = DIRECTION_X[g_move[client]];
+        dy = DIRECTION_Y[g_move[client]];
+    }
+    // World direction to the view's frame: ahead along the yaw, side positive to the right.
+    float yaw = DegToRad(view[1]);
+    float ahead = dx * Cosine(yaw) + dy * Sine(yaw);
+    float side = dx * Sine(yaw) - dy * Cosine(yaw);
+    vel[0] = ahead * MOVE_INPUT;
+    vel[1] = side * MOVE_INPUT;
+    vel[2] = 0.0;
+    buttons &= ~(INS_FORWARD | INS_BACKWARD | INS_LEFT | INS_RIGHT | INS_DUCK | INS_PRONE | INS_ATTACK1);
+    if (ahead > 0.1)
+    {
+        buttons |= INS_FORWARD;
+    }
+    else if (ahead < -0.1)
+    {
+        buttons |= INS_BACKWARD;
+    }
+    if (side > 0.1)
+    {
+        buttons |= INS_RIGHT;
+    }
+    else if (side < -0.1)
+    {
+        buttons |= INS_LEFT;
+    }
+
+    // Prone is a toggle: press it for one tick, then release, while the stance is wrong.
+    bool prone = GetEntProp(client, Prop_Send, "m_iCurrentStance") == STANCE_PRONE;
+    bool wantProne = g_stance[client] == STANCE_PRONE;
+    if (prone != wantProne && !g_pronePressed[client])
+    {
+        buttons |= INS_PRONE;
+        g_pronePressed[client] = true;
+    }
+    else
+    {
+        g_pronePressed[client] = false;
+    }
+    if (g_stance[client] == 1 && !prone)
+    {
+        buttons |= INS_DUCK;
+    }
+    if (g_fire[client])
+    {
+        buttons |= INS_ATTACK1;
+    }
+    return Plugin_Changed;
+}
