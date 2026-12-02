@@ -9,7 +9,8 @@ import pytest
 
 from mapgen.cli import main
 from mapgen.spec import lint_file, lint_text, parse_spec
-from mapgen.spec.lint import lint_data, load_yaml
+from mapgen.spec.lint import MIN_SPAWN_SPREAD, lint_data, load_yaml, spawn_cells, spawn_spread
+from mapgen.spec.model import Spec
 
 FIRST = Path(__file__).resolve().parents[2] / "specs" / "examples" / "first.yaml"
 
@@ -171,13 +172,26 @@ def test_floor_change_needs_a_ramp_and_blocks_reachability_without_one() -> None
     raise_hall_north(data)
     data["openings"] = [o for o in data["openings"] if o["id"] != "door_north_plaza"]
     find(data["stages"], "stage_plaza")["attackers"]["area"] = "hall_north"
-    find(data["stages"], "stage_plaza")["attackers"]["zone"] = {"min": [528, 304, 64], "size": [192, 192, 64]}
+    find(data["stages"], "stage_plaza")["attackers"]["zone"] = {"min": [528, 256, 64], "size": [256, 256, 64]}
     find(data["areas"], "hall_north")["size"][2] = 192
     find(data["openings"], "door_start_north")["offset"] = 64
+    data["openings"].append(
+        {
+            "id": "door_start_north_b",
+            "between": ["start", "hall_north"],
+            "kind": "door",
+            "offset": 160,
+            "width": 96,
+            "height": 128,
+        }
+    )
     found = codes(data)
     assert "opening-needs-ramp" in found
     assert ("stage_plaza", "hall_north", "plaza") in all_ids(data, "unreachable-objective")
-    data["ramps"] = [{"id": "ramp_north", "opening": "door_start_north", "run": 64}]
+    data["ramps"] = [
+        {"id": "ramp_north", "opening": "door_start_north", "run": 64},
+        {"id": "ramp_north_b", "opening": "door_start_north_b", "run": 64},
+    ]
     assert lint_data(data) == []
 
 
@@ -253,13 +267,14 @@ def test_attacker_point_minimum(points: int, bad: bool) -> None:
 def test_spawn_zone_must_have_room_at_spacing(width: int, bad: bool) -> None:
     data = base()
     # 16 defenders need 4 x 4 cells; cells start 24 in from the zone and are 48 apart
-    find(data["stages"], "stage_plaza")["defenders"]["zone"]["size"][0] = width
+    find(data["stages"], "stage_plaza")["defenders"]["zone"] = {"min": [816, 544, 0], "size": [width, 192, 128]}
     assert ("spawn-zone-too-small" in codes(data)) is bad
 
 
 def test_spawn_cells_keep_clear_of_cover() -> None:
     data = base()
     # a box between the defender cells takes the hull clearance of four of them
+    find(data["stages"], "stage_plaza")["defenders"]["zone"] = {"min": [816, 544, 0], "size": [192, 192, 128]}
     data["cover"].append({"id": "pillar", "area": "armory", "min": [912, 640, 0], "size": [16, 16, 64]})
     assert all_ids(data, "spawn-zone-too-small") == {("stage_plaza", "armory")}
 
@@ -330,3 +345,31 @@ def test_capture_zone_over_a_wall_is_reported() -> None:
 
 def test_capture_zone_inside_its_area_is_not_reported_as_crossing_a_wall() -> None:
     assert "capture-zone-crosses-wall" not in codes(base())
+
+
+def test_spawn_points_spread_over_the_zone() -> None:
+    data = base()
+    stage = find(data["stages"], "stage_plaza")
+    stage["defenders"]["zone"] = {"min": [800, 528, 0], "size": [512, 256, 128]}
+    spec = Spec.model_validate(data)
+    defenders = spec.stages[0].defenders
+    assert defenders is not None
+    area = next(a for a in spec.areas if a.id == "armory")
+    cells = spawn_cells(defenders.zone, area, [c.box for c in spec.cover], defenders.points)
+    assert len(cells) == 16
+    assert spawn_spread(cells) >= MIN_SPAWN_SPREAD["defenders"]
+    assert max(c[0] for c in cells) - min(c[0] for c in cells) >= 400
+
+
+def test_points_bunched_in_a_small_zone_are_reported() -> None:
+    data = base()
+    stage = find(data["stages"], "stage_plaza")
+    stage["defenders"]["zone"] = {"min": [816, 544, 0], "size": [192, 192, 128]}
+    assert all_ids(data, "spawn-points-bunched") == {("stage_plaza", "armory")}
+
+
+def test_spawn_area_with_one_way_out_is_reported() -> None:
+    data = base()
+    assert all_ids(data, "spawn-area-few-exits") == set()
+    data["openings"] = [o for o in data["openings"] if o["id"] != "door_start_south"]
+    assert all_ids(data, "spawn-area-few-exits") == {("stage_plaza", "start")}

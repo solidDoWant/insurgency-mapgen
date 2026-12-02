@@ -18,6 +18,8 @@ The command prints a JSON document on stdout with `schema_version`, `map`, `pass
 | `stage_unresolved` | A stage does not resolve in the objective graph. The `spec_ids` hold the stage name. |
 | `spawn_outside_zone` | A spawn point is in no spawn zone of its team. |
 | `spawn_clearance` | The player hull of a spawn point is closer than 8 units to a wall, a ceiling or cover. The floor does not count. |
+| `spawn_off_nav` | A spawn point has no nav area within 16 units above or below it. A bot there has no path and stands still. |
+| `spawn_unconnected` | The nav area under a spawn point has no walkable path to the nav areas of its stage's objective. |
 | `bad_team` | A spawn zone or spawn point has a team other than 2 or 3. |
 | `capture_zone_unlinked` | A capture zone links to a control point that does not exist. |
 | `viewpoint_count` | The map has no `ins_viewpoint`, or more than one. |

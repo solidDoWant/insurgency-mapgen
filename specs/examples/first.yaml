@@ -20,28 +20,30 @@ openings:
   - {id: door_north_plaza, between: [hall_north, plaza], kind: door, offset: 64, width: 96, height: 128}
   - {id: door_south_plaza, between: [hall_south, plaza], kind: door, offset: 64, width: 96, height: 128}
   - {id: door_plaza_armory, between: [plaza, armory], kind: door, offset: 192, width: 96, height: 128}
+  - {id: door_plaza_armory_b, between: [plaza, armory], kind: door, offset: 384, width: 96, height: 128}
   - {id: window_plaza_armory, between: [plaza, armory], kind: window, offset: 0, width: 64, height: 64, sill: 64}
   - {id: door_plaza_bunker_a, between: [plaza, bunker], kind: door, offset: 64, width: 96, height: 128}
   - {id: door_plaza_bunker_b, between: [plaza, bunker], kind: door, offset: 320, width: 96, height: 128}
   - {id: door_bunker_rear_a, between: [bunker, rear_yard], kind: door, offset: 64, width: 96, height: 128}
   - {id: door_bunker_rear_b, between: [bunker, rear_yard], kind: door, offset: 320, width: 96, height: 128}
   - {id: gap_rear_room, between: [rear_yard, rear_room], kind: gap, offset: 128, width: 128, height: 192}
+  - {id: gap_rear_room_b, between: [rear_yard, rear_room], kind: gap, offset: 320, width: 128, height: 192}
 cover:
   - {id: crate_plaza, area: plaza, min: [1040, 208, 0], size: [64, 64, 64]}
   - {id: crate_start, area: start, min: [256, 192, 0], size: [64, 128, 64]}
 stages:
   - id: stage_plaza
     objective: {kind: capture, zone: {min: [1056, 160, 0], size: [192, 192, 128]}}
-    attackers: {area: start, zone: {min: [64, 160, 0], size: [192, 192, 128]}, points: 8}
-    defenders: {area: armory, zone: {min: [816, 544, 0], size: [192, 192, 128]}, points: 16}
+    attackers: {area: start, zone: {min: [0, 0, 0], size: [512, 512, 128]}, points: 8}
+    defenders: {area: armory, zone: {min: [800, 528, 0], size: [512, 256, 128]}, points: 16}
   - id: stage_bunker
     objective: {kind: cache, position: [1456, 256, 16]}
-    attackers: {area: plaza, zone: {min: [816, 304, 0], size: [192, 192, 128]}, points: 8}
-    defenders: {area: rear_yard, zone: {min: [1616, 16, 0], size: [208, 192, 128]}, points: 16}
+    attackers: {area: plaza, zone: {min: [800, 0, 0], size: [512, 512, 128]}, points: 8}
+    defenders: {area: rear_yard, zone: {min: [1600, 0, 0], size: [512, 512, 128]}, points: 16}
   - id: stage_rear
     objective: {kind: capture, zone: {min: [1792, 160, 0], size: [192, 192, 128]}}
-    attackers: {area: bunker, zone: {min: [1328, 304, 0], size: [240, 192, 128]}, points: 8}
-    defenders: {area: rear_room, zone: {min: [1616, 544, 0], size: [208, 192, 128]}, points: 16}
+    attackers: {area: bunker, zone: {min: [1328, 0, 0], size: [256, 512, 128]}, points: 8}
+    defenders: {area: rear_room, zone: {min: [1600, 528, 0], size: [512, 256, 128]}, points: 16}
 # Walk from the attacker spawn to the objective, in Hammer units. Each range lies inside the corpus range.
 targets:
   - {metric: routes.attacker.length, stage: 0, min: 900, max: 2500}

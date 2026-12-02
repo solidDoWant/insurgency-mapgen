@@ -10,7 +10,7 @@ from collections.abc import Callable
 
 from srctools.vmf import VMF, Entity, Solid
 
-from mapgen.spec.lint import clear_spawn_cells, objective_area, ramp_boxes, written_capture_zone
+from mapgen.spec.lint import objective_area, ramp_boxes, spawn_cells, written_capture_zone
 from mapgen.spec.model import Area, Box, Spec, Stage
 
 SECURITY = 2
@@ -119,7 +119,7 @@ def _spawn(
         spawnflags=str(SPAWNZONE_FLAGS),
     )
     covers = [c.box for c in spec.cover if c.area == area.id] + ramp_boxes(spec).get(area.id, [])
-    cells = clear_spawn_cells(spawn.zone, area, covers)[: spawn.points]
+    cells = spawn_cells(spawn.zone, area, covers, spawn.points)
     for x, y in cells:
         _ent(
             vmf,

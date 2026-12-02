@@ -33,6 +33,11 @@ MIN_DEFENDERS = 16
 SPAWN_SPACING = 48
 SPAWN_ANCHOR = 24
 SPAWN_CLEARANCE = 8
+# Limits from the official maps' spawn points: the lowest longest side of the box around a team's
+# points was 164 (attackers) and 424 (defenders); the lowest count of ways out of a spawn was 1,
+# the tenth percentile 3.
+MIN_SPAWN_SPREAD = {"attackers": 160, "defenders": 420}
+MIN_SPAWN_EXITS = 2
 HULL_HALF_WIDTH = 16
 HULL_HEIGHT = 72
 HULL_LIFT = 1
@@ -397,6 +402,27 @@ def ramp_boxes(spec: Spec) -> dict[str, list[Box]]:
     return dict(found)
 
 
+def spawn_cells(zone: Box, area: Area, cover: list[Box], count: int) -> list[tuple[int, int]]:
+    """The cells a spawn's `count` points stand on: spaced evenly through the clear cells, first to last.
+
+    Taking the first cells in fill order would pack every point into one corner of the zone.
+    """
+    clear = clear_spawn_cells(zone, area, cover)
+    if count >= len(clear):
+        return clear
+    if count <= 1:
+        return clear[:count]
+    return [clear[round(i * (len(clear) - 1) / (count - 1))] for i in range(count)]
+
+
+def spawn_spread(cells: list[tuple[int, int]]) -> int:
+    """The longest side of the box around the spawn points."""
+    if not cells:
+        return 0
+    xs, ys = [c[0] for c in cells], [c[1] for c in cells]
+    return max(max(xs) - min(xs), max(ys) - min(ys))
+
+
 def spawn_capacity(zone: Box, area: Area, cover: list[Box]) -> int:
     """How many grid cells keep the player hull clear of the area's walls, ceiling and cover."""
     return len(clear_spawn_cells(zone, area, cover))
@@ -475,8 +501,26 @@ def objective_area(spec: Spec, stage: Stage) -> Area | None:
     return _objective_area(spec, stage, [])
 
 
+def _exits(area: Area, placed: dict[str, _Placed], ramped: set[str]) -> int:
+    """How many openings a player walks out of an area through: no windows, a ramp wherever floors differ."""
+    return sum(
+        1
+        for item in placed.values()
+        if area.id in item.opening.between
+        and item.opening.kind != "window"
+        and (item.rise == 0 or item.opening.id in ramped)
+    )
+
+
 def _check_spawn(
-    spec: Spec, stage: Stage, *, attackers: bool, goal: Area | None, graph: "nx.Graph[str]", findings: list[Finding]
+    spec: Spec,
+    stage: Stage,
+    *,
+    attackers: bool,
+    goal: Area | None,
+    graph: "nx.Graph[str]",
+    exits: dict[str, int],
+    findings: list[Finding],
 ) -> None:
     spawn = stage.attackers if attackers else stage.defenders
     label = "attackers" if attackers else "defenders"
@@ -516,6 +560,24 @@ def _check_spawn(
             "spawn-zone-too-small",
             ids,
             f"{label} zone of stage {stage.id} holds {capacity} points, needs {spawn.points}",
+        )
+    if spawn.points >= 2 and capacity >= spawn.points:
+        spread = spawn_spread(spawn_cells(spawn.zone, area, cover, spawn.points))
+        if spread < MIN_SPAWN_SPREAD[label]:
+            _find(
+                findings,
+                "spawn-points-bunched",
+                ids,
+                f"{label} points of stage {stage.id} span {spread} units, the official maps span at least "
+                f"{MIN_SPAWN_SPREAD[label]}",
+            )
+    if exits[area.id] < MIN_SPAWN_EXITS:
+        _find(
+            findings,
+            "spawn-area-few-exits",
+            ids,
+            f"area {area.id}, where the {label} of stage {stage.id} spawn, has {exits[area.id]} ways out, "
+            f"needs {MIN_SPAWN_EXITS}",
         )
     if goal is not None and not nx.has_path(graph, area.id, goal.id):
         _find(
@@ -574,10 +636,12 @@ def _check_stages(spec: Spec, placed: dict[str, _Placed], findings: list[Finding
             f"a map needs at least 2 stages, found {len(spec.stages)}",
         )
     graph = _graph(spec, placed)
+    ramped = {ramp.opening for ramp in spec.ramps}
+    exits = {area.id: _exits(area, placed, ramped) for area in spec.areas}
     for stage in spec.stages:
         goal = _objective_area(spec, stage, findings)
-        _check_spawn(spec, stage, attackers=True, goal=goal, graph=graph, findings=findings)
-        _check_spawn(spec, stage, attackers=False, goal=goal, graph=graph, findings=findings)
+        _check_spawn(spec, stage, attackers=True, goal=goal, graph=graph, exits=exits, findings=findings)
+        _check_spawn(spec, stage, attackers=False, goal=goal, graph=graph, exits=exits, findings=findings)
         _check_defender_placement(stage, goal, graph, findings)
 
 
