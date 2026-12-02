@@ -4,9 +4,10 @@ With ``developer 2`` on, the game prints a line each time it turns a spawn zone 
 (``[ins_spawnzone] 'spawnzone_2' enabled for team 2. ...``) and logs ``triggered "obj_captured"``
 when Security takes a point. ``ent_dump`` shows no enabled state for a spawn zone, so those lines
 are the only record of the spawns moving. A capture is done by blinding the bots and moving every
-Security bot into the zone with one ``mapgen_teleport x y z <player index>...`` command, a server command of
+live Security bot into the zone with one ``mapgen_teleport x y z`` command, a server command of
 the ``mapgen_telemetry`` plugin (``setpos_player`` does nothing on a dedicated server, which has no command
-client). The plugin answers each bot with ``teleported i=<index> ...`` or ``teleport_failed ...``, and the next ``pos``
+client). The plugin picks the live Security bots itself, spreads them on a ring
+and logs ``teleported uid=<id> team=<team> ...`` for each, and the next ``pos``
 sample of each bot says whether it is in the zone; ``teleport_report`` turns both into log lines.
 A cache is destroyed by
 the plugin's ``mapgen_damage_cache <stage>`` command (blast damage through SDKHooks), only after the plugin
@@ -54,15 +55,11 @@ _CHEATS_ON = re.compile(r'"sv_cheats" = "1"')
 _CAPTURED = re.compile(r'^L [^"]*Team "#Team_Security" triggered "obj_captured"')
 _DESTROYED = re.compile(r"^L [^\"]*mapgen_telemetry destroyed i=(?P<stage>\d+)(?:\s|$)")
 _STAGE_START = re.compile(r"^L [^\"]*mapgen_telemetry stage_start i=(?P<stage>\d+)(?:\s|$)")
-_CLIENT = re.compile(
-    r'^L [^"]*"(?P<name>[^"<]*)<(?P<uid>\d+)><(?P<steam>[^>]*)><[^>]*>" (?P<event>connected|disconnected)\b'
-)
-_TELEPORTED = re.compile(r"mapgen_telemetry teleported i=(?P<index>\d+)(?:\s|$)")
-_TELEPORT_FAILED = re.compile(r"mapgen_telemetry teleport_failed i=(?P<index>-?\d+)(?:\s|$)")
+_TELEPORTED = re.compile(r"mapgen_telemetry teleported uid=(?P<uid>\d+) team=(?P<team>\d+)(?:\s|$)")
+_TELEPORT_FAILED = re.compile(r"mapgen_telemetry teleport_failed reason=(?P<reason>\w+)")
 _POS = re.compile(
     r"mapgen_telemetry pos uid=(?P<uid>\d+) team=(?P<team>\d+) x=(?P<x>-?[\d.]+) y=(?P<y>-?[\d.]+) z=(?P<z>-?[\d.]+)"
 )
-_JOINED = re.compile(r'^L [^"]*"[^"<]*<(?P<uid>\d+)><[^>]*><[^>]*>" joined team "#Team_(?P<team>\w+)"')
 
 
 @dataclass(frozen=True)
@@ -134,52 +131,35 @@ def spawns_moved(states: dict[tuple[str, int], bool], current: str, following: s
     return all(states.get((following, team)) is True and states.get((current, team)) is False for team in TEAMS)
 
 
-def security_bot_slots(lines: Iterable[str]) -> list[int]:
-    """The player index of each Security bot, in index order, from the game log's client lines.
+def capture_commands(target: tuple[float, float, float]) -> list[str]:
+    """Move every live Security bot into the capture zone, 16 units above the floor under the point, in one command.
 
-    The engine gives a joining client the lowest free player slot, and a slot's player index is
-    the slot number plus one. Only bots are counted: the round server has no human player and no
-    SourceTV.
+    The plugin picks the bots when the command runs and spreads them on a ring around the point.
     """
-    slot_of: dict[str, int] = {}
-    team_of: dict[str, str] = {}
-    for line in lines:
-        if (m := _CLIENT.match(line)) is not None:
-            uid = m["uid"]
-            if m["event"] == "connected":
-                if uid not in slot_of:
-                    used = set(slot_of.values())
-                    slot_of[uid] = next(i for i in range(1, len(used) + 2) if i not in used)
-            else:
-                slot_of.pop(uid, None)
-                team_of.pop(uid, None)
-        elif (j := _JOINED.match(line)) is not None:
-            team_of[j["uid"]] = j["team"].lower()
-    return sorted(slot for uid, slot in slot_of.items() if team_of.get(uid) == "security")
-
-
-def capture_commands(target: tuple[float, float, float], slots: Sequence[int]) -> list[str]:
-    """Move every Security bot into the capture zone, 16 units above the floor under the point, in one command."""
     x, y, z = (round(v) for v in target)
     z += BOT_HEIGHT - POINT_HEIGHT
-    return [" ".join(["mapgen_teleport", str(x), str(y), str(z), *(str(slot) for slot in slots)])]
+    return [f"mapgen_teleport {x} {y} {z}"]
 
 
-def teleport_report(lines: Iterable[str], slots: Sequence[int], target: tuple[float, float, float]) -> list[str]:
-    """One line per teleport reply and one per Security bot's last ``pos`` sample: was the move done, is it in the zone.
+def teleport_report(lines: Iterable[str], target: tuple[float, float, float]) -> list[str]:
+    """One line per Security bot the plugin moved and per bot's last ``pos`` sample: was it moved, is it in the zone.
 
-    The plugin's ``pos`` samples carry the user id, not the slot, so the bots are reported by user id.
+    Lines for a player that is not on Security are ignored.
     """
-    replies: dict[int, str] = {}
+    moved: set[int] = set()
+    report: list[str] = []
     last_pos: dict[int, tuple[float, float, float]] = {}
     for line in lines:
         if (m := _TELEPORTED.search(line)) is not None:
-            replies[int(m["index"])] = "teleported"
+            if int(m["team"]) == 2:
+                moved.add(int(m["uid"]))
         elif (m := _TELEPORT_FAILED.search(line)) is not None:
-            replies[int(m["index"])] = "failed"
+            report.append(f"teleport: failed, {m['reason']}")
         elif (m := _POS.search(line)) is not None and int(m["team"]) == 2:
             last_pos[int(m["uid"])] = (float(m["x"]), float(m["y"]), float(m["z"]))
-    report = [f"teleport i={slot}: {replies.get(slot, 'no reply')}" for slot in slots]
+    report.extend(f"teleport uid={uid}: teleported" for uid in sorted(moved))
+    if not moved and not report:
+        report.append("teleport: no reply")
     tx, ty, tz = target[0], target[1], target[2] + BOT_HEIGHT - POINT_HEIGHT
     for uid in sorted(last_pos):
         x, y, z = last_pos[uid]

@@ -104,47 +104,32 @@ def test_a_capture_is_read_from_the_security_obj_captured_log_line() -> None:
     assert not obj.captured([CAPTURED.replace("#Team_Security", "#Team_Insurgent"), "<name> captured ALPHA"])
 
 
-def test_security_bots_get_the_lowest_free_player_slot_in_join_order() -> None:
-    lines = [
-        connected("BOT A", 45),
-        joined("BOT A", 45, "Insurgent"),
-        connected("BOT B", 46),
-        joined("BOT B", 46, "Security"),
-        connected("BOT C", 47),
-        joined("BOT C", 47, "Security"),
-        disconnected("BOT B", 46),
-        connected("BOT D", 48),
-        joined("BOT D", 48, "Security"),
-        connected("BOT E", 49),
-        joined("BOT E", 49, "Insurgent"),
-    ]
-    # B's slot 2 is freed and D takes it; E gets slot 4.
-    assert obj.security_bot_slots(lines) == [2, 3]
+def test_capture_command_names_no_player_index_and_sits_16_above_the_floor_under_the_point() -> None:
+    # The control point sits 64 above the floor; the plugin picks the Security bots when the command runs.
+    assert obj.capture_commands((1152.4, 256.0, 64.0)) == ["mapgen_teleport 1152 256 16"]
 
 
-def test_capture_commands_put_each_security_bot_16_above_the_floor_under_the_point() -> None:
-    # The control point sits 64 above the floor.
-    assert obj.capture_commands((1152.4, 256.0, 64.0), [2, 3]) == [
-        "mapgen_teleport 1152 256 16 2 3",
-    ]
-
-
-def test_teleport_report_says_whether_each_move_replied_and_landed_in_the_zone() -> None:
+def test_teleport_report_says_which_security_bots_moved_and_whether_they_landed_in_the_zone() -> None:
     target = (1152.0, 256.0, 64.0)
     lines = [
-        "L 01/02/2030 - 10:00:00: mapgen_telemetry teleported i=2 x=1152.0 y=256.0 z=16.0",
-        "L 01/02/2030 - 10:00:00: mapgen_telemetry teleport_failed i=3 reason=not_a_live_client",
+        "L 01/02/2030 - 10:00:00: mapgen_telemetry teleported uid=41 team=2 x=1152.0 y=256.0 z=16.0",
+        "L 01/02/2030 - 10:00:00: mapgen_telemetry teleported uid=7 team=3 x=1152.0 y=256.0 z=16.0",
         "L 01/02/2030 - 10:00:05: mapgen_telemetry pos uid=41 team=2 x=1152.0 y=256.0 z=16.0 t=35.00",
         "L 01/02/2030 - 10:00:05: mapgen_telemetry pos uid=42 team=2 x=90.9 y=256.0 z=16.0 t=35.00",
         "L 01/02/2030 - 10:00:05: mapgen_telemetry pos uid=43 team=3 x=1152.0 y=256.0 z=16.0 t=35.00",
     ]
-    assert obj.teleport_report(lines, [2, 3, 4], target) == [
-        "teleport i=2: teleported",
-        "teleport i=3: failed",
-        "teleport i=4: no reply",
+    assert obj.teleport_report(lines, target) == [
+        "teleport uid=41: teleported",
         "teleport uid=41: in the capture zone at x=1152.0 y=256.0 z=16.0",
         "teleport uid=42: not in the capture zone at x=90.9 y=256.0 z=16.0",
     ]
+
+
+def test_teleport_report_names_a_failure_and_a_missing_reply() -> None:
+    target = (0.0, 0.0, 64.0)
+    failed = ["mapgen_telemetry teleport_failed reason=bad_arguments"]
+    assert obj.teleport_report(failed, target) == ["teleport: failed, bad_arguments"]
+    assert obj.teleport_report([], target) == ["teleport: no reply"]
 
 
 PLAN = [
@@ -196,9 +181,9 @@ def test_the_worker_completes_each_stage_in_order_and_records_the_spawn_moves(tm
     plan = obj.stage_plan(built.script, built.vmf, built.name)
     assert plan[0].target is not None
     assert plan[2].target is not None
-    plaza = obj.capture_commands(plan[0].target, [2])[0]
+    plaza = obj.capture_commands(plan[0].target)[0]
     bunker = obj.cache_commands("stage_bunker")[0]
-    rear = obj.capture_commands(plan[2].target, [2])[0]
+    rear = obj.capture_commands(plan[2].target)[0]
     bots = [
         connected("BOT I", 40),
         joined("BOT I", 40, "Insurgent"),
@@ -260,7 +245,7 @@ def test_the_worker_stops_at_a_cache_whose_explosion_logs_no_destroyed_line(tmp_
     built = build_map(spec)
     plaza = obj.stage_plan(built.script, built.vmf, built.name)[0]
     assert plaza.target is not None
-    capture = obj.capture_commands(plaza.target, [2])[0]
+    capture = obj.capture_commands(plaza.target)[0]
     bots = [
         connected("BOT I", 40),
         joined("BOT I", 40, "Insurgent"),
@@ -329,7 +314,7 @@ def test_a_destroyed_cache_records_the_attempt_and_the_delay_after_the_stage_sta
     rear = obj.stage_plan(built.script, built.vmf, built.name)[2]
     assert rear.target is not None
     # The last stage gets no reply; the server's clock runs past its wait so the check ends.
-    ticks = {obj.capture_commands(rear.target, [2])[0]: [act.TICK_LINE] * STAGE_TICKS}
+    ticks = {obj.capture_commands(rear.target)[0]: [act.TICK_LINE] * STAGE_TICKS}
     responses = {boom: [DESTROYED_1, *moved("spawnzone_2", "spawnzone_3"), started(2)], **ticks}
     _, _, result = _check_round_result(tmp_path, responses)
     assert result.objective_check is not None
@@ -404,7 +389,7 @@ def test_a_cache_is_not_fired_again_once_its_destroyed_line_is_logged(tmp_path: 
     rear = obj.stage_plan(built.script, built.vmf, built.name)[2]
     assert rear.target is not None
     # The last stage gets no reply; the server's clock runs past its wait so the check ends.
-    ticks = {obj.capture_commands(rear.target, [2])[0]: [act.TICK_LINE] * STAGE_TICKS}
+    ticks = {obj.capture_commands(rear.target)[0]: [act.TICK_LINE] * STAGE_TICKS}
     folder, _ = _check_round(tmp_path, {boom: [DESTROYED_1, *moved("spawnzone_2", "spawnzone_3"), started(2)], **ticks})
     assert [c for _, c in _stamped(folder)].count(boom) == 1
 
@@ -436,7 +421,7 @@ def _check_round_result(
     built = build_map(_first())
     plaza = obj.stage_plan(built.script, built.vmf, built.name)[0]
     assert plaza.target is not None
-    capture = obj.capture_commands(plaza.target, [2])[0]
+    capture = obj.capture_commands(plaza.target)[0]
     bots = [
         connected("BOT I", 40),
         joined("BOT I", 40, "Insurgent"),
@@ -517,8 +502,8 @@ def _three_round_check(tmp_path: Path, responses_for_cache: list[str], director:
     plan = obj.stage_plan(built.script, built.vmf, built.name)
     assert plan[0].target is not None
     assert plan[2].target is not None
-    capture = obj.capture_commands(plan[0].target, [2])[0]
-    rear = obj.capture_commands(plan[2].target, [2])[0]
+    capture = obj.capture_commands(plan[0].target)[0]
+    rear = obj.capture_commands(plan[2].target)[0]
     bots = [
         connected("BOT I", 40),
         joined("BOT I", 40, "Insurgent"),
@@ -570,7 +555,7 @@ def _scaled_check(tmp_path: Path, timescale: int) -> Path:
     built = build_map(_first())
     plaza = obj.stage_plan(built.script, built.vmf, built.name)[0]
     assert plaza.target is not None
-    capture = obj.capture_commands(plaza.target, [2])[0]
+    capture = obj.capture_commands(plaza.target)[0]
     bots = [
         connected("BOT I", 40),
         joined("BOT I", 40, "Insurgent"),
@@ -618,11 +603,6 @@ def test_the_check_at_timescale_1_sends_no_timescale_command_and_waits_the_full_
     restart = next(t for t, c in stamps if c == "mp_restartround 1")
     teleport = next(t for t, c in stamps if c.startswith("mapgen_teleport"))
     assert (teleport - restart).total_seconds() >= 2.0
-
-
-def test_one_teleport_command_names_every_security_bot() -> None:
-    commands = obj.capture_commands((10.0, 20.0, 64.0), [2, 3, 5, 6, 7, 9])
-    assert commands == ["mapgen_teleport 10 20 16 2 3 5 6 7 9"]
 
 
 PASSING_CACHE = [DESTROYED_1, *moved("spawnzone_2", "spawnzone_3"), started(2)]

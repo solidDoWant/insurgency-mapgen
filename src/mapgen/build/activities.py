@@ -838,15 +838,12 @@ class BuildActivities:
         for index, stage in enumerate(plan):
             con.recorded = []
             con.recording = True
-            slots: list[int] = []
             worked: obj.CacheAttempts | None = None
             until = self.clock() + OBJECTIVE_STAGE_SECONDS / scale
             if stage.kind == "capture" and stage.target is not None:
                 # Bots spawn protected; a teleport during that time does nothing.
                 await self._read_for(con, self.round_timing.spawn_protection_seconds / scale)
-                lines = [*con.log_lines, *pt.read_server_log_lines(pt.server_logs(con.root, since))]
-                slots = obj.security_bot_slots(lines)
-                await self._checked(con, obj.capture_commands(stage.target, slots))
+                await self._checked(con, obj.capture_commands(stage.target))
             else:
                 worked = await self._blow_up_cache(con, plan, index, until, scale)
             # The reply window after the command may already have read the whole effect.
@@ -866,7 +863,7 @@ class BuildActivities:
                 )
             con.recording = False
             if stage.kind == "capture" and stage.target is not None:
-                for report_line in obj.teleport_report(con.recorded, slots, stage.target):
+                for report_line in obj.teleport_report(con.recorded, stage.target):
                     LOG.info("objective check %s: %s", stage.stage, report_line)
             stages.append(done)
             if not done.objective_done or done.spawns_moved is False:
