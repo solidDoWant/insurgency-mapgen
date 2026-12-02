@@ -25,7 +25,7 @@ from mapgen.generate.prompt import (
 from mapgen.spec.model import Spec
 
 # The only inputs a prompt may be built from.
-LISTED_INPUTS = {"brief", "plan", "spec", "findings", "change_log", "schema", "ranges"}
+LISTED_INPUTS = {"brief", "plan", "spec", "findings", "change_log", "schema", "ranges", "repair"}
 SHA256 = re.compile(r"^[0-9a-f]{64}$")
 MAP_NAME = re.compile(r"^[a-z0-9_]+_coop$")
 

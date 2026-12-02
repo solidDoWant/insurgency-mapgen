@@ -41,6 +41,7 @@ from mapgen.spec.model import Spec, parse_spec
 RUN_SCHEMA = {"name": "generate-run", "version": 1}
 TRANSCRIPT_SCHEMA = {"name": "generate-transcript", "version": 1}
 DEFAULT_MAX_REVISIONS = 3
+MAX_SCHEMA_REPAIRS = 2
 RUN_FILE = "run.json"
 TRANSCRIPT_FILE = "transcript.json"
 _MAP_NAME = re.compile(r"[a-z0-9_]+")
@@ -257,6 +258,7 @@ class _Run:
         self.brief_text = ""
         self.progress: Callable[[str], None] = lambda _message: None
         self.replanned: list[int] = []
+        self.repairs: list[dict[str, Any]] = []
 
     def write(self, name: str, content: str | bytes) -> None:
         data = content.encode("utf-8") if isinstance(content, str) else content
@@ -287,6 +289,29 @@ def _parse_answer(answer: str) -> Spec | CriticFinding:
     if spec is None:
         return _unparseable("; ".join(p.message for p in problems) or "the spec does not fit the schema")
     return spec
+
+
+def _ask_spec(run: _Run, prompt: str, number: int, previous: "_Previous | None", plan: str) -> Spec | CriticFinding:
+    """Ask the Builder for a spec. When the answer does not parse, send the error back and ask again, up to
+    `MAX_SCHEMA_REPAIRS` times. These retries are not revisions; each one is recorded in `run.repairs`."""
+    parsed = _parse_answer(run.ask("builder", prompt).text)
+    for attempt in range(1, MAX_SCHEMA_REPAIRS + 1):
+        if not isinstance(parsed, CriticFinding):
+            break
+        run.repairs.append({"revision": number, "attempt": attempt, "error": parsed.message})
+        run.progress(f"revision {number}: the spec did not parse; asking the Builder to repair it ({attempt})")
+        if previous is None:
+            again = builder_prompt(plan, repair=parsed.message)
+        else:
+            again = builder_prompt(
+                plan,
+                spec=previous.spec_yaml,
+                findings=previous.findings,
+                change_log=previous.change_log,
+                repair=parsed.message,
+            )
+        parsed = _parse_answer(run.ask("builder", again).text)
+    return parsed
 
 
 def _evidence(spec: Spec, outcome: BuildOutcome, baselines: Sequence[Mapping[str, Any]]) -> BuildEvidence:
@@ -382,6 +407,7 @@ def generate(
         "revisions": revisions,
         "replans": len(run.replanned),
         "replanned": run.replanned,
+        "schema_repairs": run.repairs,
         "outcome": outcome,
         "error": error,
         "wall_seconds": round(clock() - started, 3),
@@ -409,8 +435,7 @@ def _revision(
         prompt = builder_prompt(
             run.plan_text, spec=previous.spec_yaml, findings=previous.findings, change_log=previous.change_log
         )
-    answer = run.ask("builder", prompt).text
-    parsed = _parse_answer(answer)
+    parsed = _ask_spec(run, prompt, number, previous, run.plan_text)
     if isinstance(parsed, CriticFinding):
         return [parsed], None, []
     spec = parsed
@@ -422,13 +447,15 @@ def _revision(
         )
         parse_plan(run.plan_text)
         run.write("plan.yaml", run.plan_text)
-        answer = run.ask(
-            "builder",
+        parsed = _ask_spec(
+            run,
             builder_prompt(
                 run.plan_text, spec=previous.spec_yaml, findings=previous.findings, change_log=previous.change_log
             ),
-        ).text
-        parsed = _parse_answer(answer)
+            number,
+            previous,
+            run.plan_text,
+        )
         if isinstance(parsed, CriticFinding):
             return [parsed], None, []
         spec = parsed

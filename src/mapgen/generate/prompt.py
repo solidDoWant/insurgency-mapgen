@@ -70,23 +70,26 @@ def director_prompt(
     )
 
 
-def builder_prompt(
+def builder_prompt(  # noqa: PLR0917
     plan: str,
     spec: str | None = None,
     findings: Sequence[Mapping[str, object]] = (),
     change_log: Sequence[Mapping[str, object]] = (),
     ranges: Mapping[str, object] | None = None,
+    repair: str | None = None,
 ) -> str:
     """The Builder's prompt for a layout plan (its YAML text).
 
     With `spec` (the previous revision's YAML), the prompt asks for a revision and lists
     the findings (`{code, ids, message}`) and solver changes (`{solver, id, field, before,
-    after}`) on it."""
+    after}`) on it. With `repair`, the prompt also shows the error that the Builder's last answer got
+    from the parser or the schema."""
     return _ENVIRONMENT.get_template(TEMPLATES["builder"]).render(
         plan=plan,
         spec=spec,
         findings=findings,
         change_log=change_log,
+        repair=repair,
         schema=spec_schema(),
         ranges=committed() if ranges is None else ranges,
     )
