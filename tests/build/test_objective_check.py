@@ -725,7 +725,7 @@ def test_a_failed_capture_records_the_objective_state_the_plugin_reports(tmp_pat
     _, _, result = _check_round_result(
         tmp_path,
         {
-            obj.capture_commands(_first_capture_target())[0]: [unrelated, *[act.TICK_LINE] * STAGE_TICKS],
+            _first_capture_command(): [unrelated, *[act.TICK_LINE] * STAGE_TICKS],
             obj.STATE_COMMAND: STATE_LINES,
         },
     )
@@ -745,8 +745,6 @@ def test_state_lines_keep_only_the_plugin_state_lines() -> None:
     assert obj.state_lines([other, *STATE_LINES, "noise"]) == [ln.split(": ", 1)[1] for ln in STATE_LINES]
 
 
-def _first_capture_target() -> tuple[float, float, float]:
+def _first_capture_command() -> str:
     built = build_map(_first())
-    target = obj.stage_plan(built.script, built.vmf, built.name)[0].target
-    assert target is not None
-    return target
+    return obj.capture_commands(obj.stage_plan(built.script, built.vmf, built.name)[0])[0]
