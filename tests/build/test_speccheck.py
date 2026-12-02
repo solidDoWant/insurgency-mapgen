@@ -295,6 +295,7 @@ def test_points_of_another_stage_near_an_objective_are_warned_about_not_refused(
     warnings = written_map_warnings(_spec(), built.vmf)
     assert any(w.startswith("stage stage_rear: a spawn point of stage stage_bunker") for w in warnings)
 
+
 def _room_ceiling_top(spec: Spec) -> tuple[str, float]:
     room = next(area for area in spec.areas if area.kind == "room")
     return room.id, room.min[2] + room.size[2]
