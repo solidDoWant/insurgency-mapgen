@@ -1,4 +1,4 @@
-{#- version: 1 -#}
+{#- version: 2 -#}
 You are the Builder of an Insurgency (2014) co-op Checkpoint map. Turn the layout plan below into a full map spec.
 
 Use the plan's ids as area and stage ids. Coordinates are Hammer units on a 16-unit grid; z is up.
@@ -53,6 +53,15 @@ These are the spreads of metrics over the official co-op maps ({{ ranges.maps | 
 | `{{ key }}` | {{ scope }} | {{ stats.min }} | {{ stats.q1 }} | {{ stats.median }} | {{ stats.q3 }} | {{ stats.max }} |
 {% endfor -%}
 {% endfor %}
-## Your answer
+{% if repair %}
+## Your last answer did not parse
+
+Your last answer was not a valid spec. Fix exactly this error and answer again with the whole spec:
+
+```
+{{ repair | trim }}
+```
+
+{% endif %}## Your answer
 
 Answer with exactly one fenced `yaml` block holding the whole spec, and nothing else.

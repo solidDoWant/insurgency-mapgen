@@ -190,11 +190,39 @@ def test_the_default_is_three_revisions(tmp_path: Path) -> None:
     ids=["none", "two", "schema", "not yaml"],
 )
 def test_an_answer_without_one_valid_yaml_spec_is_a_blocking_unparseable_revision(tmp_path: Path, answer: str) -> None:
-    result, _ = run(tmp_path, [DIRECTOR, answer, BUILDER], [PASS])
+    result, _ = run(tmp_path, [DIRECTOR, answer, answer, answer, BUILDER], [PASS])
     assert (result.outcome, result.revisions) == ("passed", 2)
     findings = json.loads((result.folder / "r01.findings.json").read_text())
     assert [(f["kind"], f["severity"]) for f in findings["findings"]] == [("spec_unparseable", "blocking")]
     assert not (result.folder / "r01.spec.yaml").exists()
+
+
+BAD_SPEC = fenced("mapspec: 1\nmap: {name: first}\n")
+
+
+def test_a_spec_that_fails_once_and_then_parses_uses_no_extra_revision(tmp_path: Path) -> None:
+    result, llm = run(tmp_path, [DIRECTOR, BAD_SPEC, BUILDER], [PASS])
+    assert (result.outcome, result.revisions) == ("passed", 1)
+    assert len(llm.prompts) == 3
+    repairs = result.run["schema_repairs"]
+    assert [(r["revision"], r["attempt"]) for r in repairs] == [(1, 1)]
+    assert repairs[0]["error"]
+
+
+def test_the_schema_error_reaches_the_next_builder_prompt(tmp_path: Path) -> None:
+    result, llm = run(tmp_path, [DIRECTOR, BAD_SPEC, BUILDER], [PASS])
+    error = result.run["schema_repairs"][0]["error"]
+    assert error not in llm.prompts[1]
+    assert error in llm.prompts[2]
+
+
+def test_a_spec_that_fails_three_times_ends_the_revision_as_unparseable(tmp_path: Path) -> None:
+    result, llm = run(tmp_path, [DIRECTOR, BAD_SPEC, BAD_SPEC, BAD_SPEC, BUILDER], [PASS])
+    assert (result.outcome, result.revisions) == ("passed", 2)
+    assert len(llm.prompts) == 5
+    assert [(r["revision"], r["attempt"]) for r in result.run["schema_repairs"]] == [(1, 1), (1, 2)]
+    findings = json.loads((result.folder / "r01.findings.json").read_text())
+    assert [f["kind"] for f in findings["findings"]] == ["spec_unparseable"]
 
 
 def test_findings_on_a_revision_reach_the_next_builder_prompt(tmp_path: Path) -> None:
