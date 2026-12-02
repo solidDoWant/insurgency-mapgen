@@ -72,6 +72,7 @@ def director_prompt(
 
 def builder_prompt(  # noqa: PLR0917
     plan: str,
+    brief: str = "",
     spec: str | None = None,
     findings: Sequence[Mapping[str, object]] = (),
     change_log: Sequence[Mapping[str, object]] = (),
@@ -85,6 +86,7 @@ def builder_prompt(  # noqa: PLR0917
     after}`) on it. With `repair`, the prompt also shows the error that the Builder's last answer got
     from the parser or the schema."""
     return _ENVIRONMENT.get_template(TEMPLATES["builder"]).render(
+        brief=brief,
         plan=plan,
         spec=spec,
         findings=findings,

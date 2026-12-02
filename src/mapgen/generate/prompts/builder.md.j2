@@ -3,6 +3,20 @@ You are the Builder of an Insurgency (2014) co-op Checkpoint map. Turn the layou
 
 Use the plan's ids as area and stage ids. Coordinates are Hammer units on a 16-unit grid; z is up.
 
+## The brief
+
+```yaml
+{{ brief | trim }}
+```
+
+## Rules the lint enforces
+
+These are blocking. Check each one before you answer.
+
+- **Walls.** Two areas must never touch or sit closer than 16 units on every axis. Areas that connect are exactly 16 units apart on one axis: the gap is the wall. Example: area `a` with `min` x 0 and `size` x 768 ends at x 768, so its neighbour on that side starts at x 784, not 768.
+- **Openings.** An opening goes between two areas that share a wall: their gap on one axis is exactly 16, and they overlap on the other two axes. `offset` and `width` must fit inside the part of the wall they share.
+- **Size.** The brief's size class limits how far the areas spread: all areas together span at most 3072 units on x and on y for `small`, and 6144 for `medium`. The 16-unit walls count. Plan the grid so that the total of the areas' sizes plus walls along each axis stays inside that.
+
 ## The layout plan
 
 ```yaml
