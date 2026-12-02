@@ -840,35 +840,16 @@ def test_a_failed_capture_records_the_objective_state_the_plugin_reports(tmp_pat
     assert stage.developer_lines == [ln.split(": ", 1)[1] for ln in STATE_LINES]
 
 
-def test_a_failed_capture_records_the_dump_of_its_zone_point_and_objective_resource(tmp_path: Path) -> None:
-    unrelated = "L 12/02/2026 - 00:57:30: mapgen_telemetry pos uid=4 team=3 x=1.0 y=2.0 z=0.0 t=85.09"
-    first = obj.stage_plan(*_first_plan_inputs())[0]
-    zone_dump, point_dump, resource_dump = obj.dump_commands(first.stage)
-    _, _, result = _check_round_result(
-        tmp_path,
-        {
-            _first_capture_command(): [unrelated, *[act.TICK_LINE] * STAGE_TICKS],
-            obj.STATE_COMMAND: STATE_LINES,
-            zone_dump: ["m_bDisabled : 0", unrelated],
-            point_dump: ["m_iName : plaza"],
-            resource_dump: ["m_iNumControlPoints : 3"],
-        },
-    )
-    assert result.objective_check is not None
-    lines = result.objective_check.stages[0].developer_lines
-    assert lines[-3:] == ["ent_dump: m_bDisabled : 0", "ent_dump: m_iName : plaza", "ent_dump: m_iNumControlPoints : 3"]
-
-
-def test_dump_commands_name_the_zone_the_point_and_the_resource() -> None:
-    assert obj.dump_commands("stage_3") == [
-        "ent_dump capture_stage_3",
-        "ent_dump stage_3",
-        "ent_dump ins_objective_resource",
+def test_the_teleport_report_names_each_insurgent_removed_from_the_zone() -> None:
+    lines = [
+        "L 01/02/2030 - 10:00:00: mapgen_telemetry cleared uid=5 team=3 x=1376.0 y=2608.0 z=0.0",
+        "L 01/02/2030 - 10:00:00: mapgen_telemetry teleported uid=8 team=2 x=1.0 y=2.0 z=16.0",
     ]
-
-
-def test_dump_lines_stop_at_the_limit() -> None:
-    assert len(obj.dump_lines([f"m_{i} : 0" for i in range(obj.DUMP_LIMIT + 1)])) == obj.DUMP_LIMIT
+    report = obj.teleport_report(lines, (1.0, 2.0, 64.0))
+    assert "teleport uid=5: Insurgent removed from the zone" in report
+    assert "teleport uid=8: teleported" in report
+    # A removed Insurgent alone is not a reply to the teleport.
+    assert "teleport: no reply" in obj.teleport_report(lines[:1], (1.0, 2.0, 64.0))
 
 
 def test_the_plugin_capture_line_completes_a_stage_whose_capture_ends_the_round() -> None:
