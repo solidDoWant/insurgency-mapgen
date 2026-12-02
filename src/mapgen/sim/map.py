@@ -30,8 +30,8 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, replace
 from functools import cached_property
 from pathlib import Path
 from typing import Any, Final
@@ -58,8 +58,15 @@ DEFAULT_SIM_CACHE: Final = Path("/workspace/sim-cache")
 # Bit 0 of a visibility entry's attribute: the area is potentially visible.
 POTENTIALLY_VISIBLE: Final = 1
 
+# Line-of-sight rays: eye height above the floor, and the fixed sample of area pairs.
+EYE_HEIGHT: Final = 64.0
+PAIR_SAMPLE: Final = 2000
+MAX_RANGE: Final = 4096.0  # the sight range of the sight analyzers
+SAMPLE_SEED: Final = 20_141_031
+
 _MAP_SUFFIX: Final = ".simmap.json"
 _VISIBILITY_SUFFIX: Final = ".simvis.npy"
+_RAY_SUFFIX: Final = ".simray.npy"
 
 
 class SimMapError(ValueError):
@@ -111,6 +118,51 @@ class SimStage:
     problems: tuple[str, ...] = ()
 
 
+@dataclass(frozen=True)
+class RayAgreement:
+    """How BSP rays compare with the nav's visibility over a sample of area pairs."""
+
+    pairs: int
+    agree: int  # pairs where rays and the nav give the same answer
+    nav_only: int  # the nav says visible, rays say blocked
+    ray_only: int  # rays say visible, the nav says not
+
+    @property
+    def share(self) -> float:
+        """The agreeing share of the pairs; 1.0 for an empty sample."""
+        return self.agree / self.pairs if self.pairs else 1.0
+
+
+def _ray_matrix(sim: SimMap, mesh: CollisionMesh, max_range: float) -> npt.NDArray[np.uint8]:
+    """Packed rows of the ray visibility of every area pair within `max_range`, one source area at a time."""
+    count = len(sim.areas)
+    rows = np.zeros((count, count), dtype=bool)
+    if count == 0:
+        return np.zeros((0, 0), dtype=np.uint8)
+    centers = np.array([a.center for a in sim.areas], dtype=np.float64)
+    points = np.stack([_sample_points(a) for a in sim.areas])  # (areas, samples, 3)
+    points[:, :, 2] += EYE_HEIGHT
+    samples = points.shape[1]
+    for i in range(count - 1):
+        near = np.flatnonzero(np.linalg.norm(centers[i + 1 :] - centers[i], axis=1) <= max_range) + i + 1
+        if len(near) == 0:
+            continue
+        segments = np.empty((len(near), samples, samples, 2, 3), dtype=np.float64)
+        segments[:, :, :, 0] = points[i][None, :, None, :]
+        segments[:, :, :, 1] = points[near][:, None, :, :]
+        clear = mesh.visible_many(segments.reshape(-1, 2, 3)).reshape(len(near), -1).any(axis=1)
+        rows[i, near[clear]] = True
+    rows |= rows.T
+    return np.packbits(rows, axis=1)
+
+
+def _sample_points(area: SimArea) -> npt.NDArray[np.float64]:
+    """The area's centre and the points halfway from it to each corner, on the area's floor."""
+    center = np.array(area.center, dtype=np.float64)
+    corners = np.array(area.corners, dtype=np.float64)
+    return np.vstack([center, (center + corners) / 2])
+
+
 @dataclass(frozen=True, eq=False)
 class SimMap:
     """The simulator's map. Tests build one in code through the constructor."""
@@ -127,6 +179,8 @@ class SimMap:
     bsp_path: Path | None = None
     # sha256 (hex) of the .nav the map was built from; None for maps built in code.
     nav_sha256: str | None = None
+    # The same matrix shape from BSP rays (see `with_ray_visibility`); None until computed or read.
+    ray_visibility: npt.NDArray[np.uint8] | None = None
 
     @cached_property
     def _index(self) -> dict[int, int]:
@@ -156,11 +210,93 @@ class SimMap:
         row = np.unpackbits(self.visibility[self._index[source]], count=len(self.areas)).astype(bool)
         return tuple(sorted(self.areas[i].id for i in np.flatnonzero(row)))
 
-    def collision_mesh(self) -> CollisionMesh:
-        """The BSP's sight-blocking geometry, for exact ray checks."""
+    def collision_mesh(self, models_root: Path | None = None) -> CollisionMesh:
+        """The BSP's sight-blocking geometry, for exact ray checks.
+
+        `models_root` holds the `models/` tree of static props; without it props are left out."""
         if self.bsp_path is None:
             raise SimMapError(f"simulator map {self.map_name!r} was not built from a BSP")
-        return load_collision_mesh(self.bsp_path)
+        return load_collision_mesh(self.bsp_path, models_root)
+
+    def ray_sees(self, mesh: CollisionMesh, source: int, target: int) -> bool:
+        """Whether a ray links the two areas: some sample eye of `source` sees a sample point of `target`."""
+        return bool(self.ray_sees_pairs(mesh, [(source, target)])[0])
+
+    def ray_sees_pairs(self, mesh: CollisionMesh, pairs: Sequence[tuple[int, int]]) -> npt.NDArray[np.bool_]:
+        """`ray_sees` for each (source, target) pair, cast in one batch. An unknown area id raises `SimMapError`."""
+        index = self._index
+        for pair in pairs:
+            for area_id in pair:
+                if area_id not in index:
+                    raise SimMapError(f"simulator map {self.map_name!r} has no area {area_id}")
+        if not pairs:
+            return np.zeros(0, dtype=np.bool_)
+        points = {a: _sample_points(self.areas[index[a]]) for pair in pairs for a in pair}
+        count = len(next(iter(points.values())))
+        segments = np.empty((len(pairs), count, count, 2, 3), dtype=np.float64)
+        for k, (source, target) in enumerate(pairs):
+            segments[k, :, :, 0] = points[source][:, None, :]
+            segments[k, :, :, 1] = points[target][None, :, :]
+            segments[k, :, :, 0, 2] += EYE_HEIGHT
+            segments[k, :, :, 1, 2] += EYE_HEIGHT
+        clear = mesh.visible_many(segments.reshape(-1, 2, 3)).reshape(len(pairs), -1)
+        return np.asarray(clear.any(axis=1), dtype=np.bool_)
+
+    def with_ray_visibility(self, mesh: CollisionMesh, max_range: float = MAX_RANGE) -> SimMap:
+        """A copy that holds the area-to-area visibility from rays: the filter the simulator uses.
+
+        Two areas are linked when `ray_sees` is true for them and their centres are at most `max_range` apart
+        (the sight range of the sight analyzers). The matrix is symmetric: both eyes have the same height."""
+        return replace(self, ray_visibility=_ray_matrix(self, mesh, max_range))
+
+    def ray_visible(self, source: int, target: int) -> bool:
+        """Whether the ray matrix links `source` and `target`. Needs `with_ray_visibility` or a read matrix."""
+        matrix = self._ray_matrix_or_raise()
+        index = self._index
+        if source not in index or target not in index:
+            return False
+        column = index[target]
+        return bool(matrix[index[source], column >> 3] & (0x80 >> (column & 7)))
+
+    def ray_visible_from(self, source: int) -> tuple[int, ...]:
+        """The sorted ids of the areas the ray matrix links to `source`."""
+        matrix = self._ray_matrix_or_raise()
+        if source not in self._index:
+            return ()
+        row = np.unpackbits(matrix[self._index[source]], count=len(self.areas)).astype(bool)
+        return tuple(sorted(self.areas[i].id for i in np.flatnonzero(row)))
+
+    def _ray_matrix_or_raise(self) -> npt.NDArray[np.uint8]:
+        if self.ray_visibility is None:
+            raise SimMapError(f"simulator map {self.map_name!r} has no ray visibility matrix")
+        return self.ray_visibility
+
+    def sample_area_pairs(self, count: int = PAIR_SAMPLE, seed: int = SAMPLE_SEED) -> tuple[tuple[int, int], ...]:
+        """Up to `count` distinct ordered pairs of different areas, drawn with a fixed seed and sorted."""
+        n = len(self.areas)
+        total = n * (n - 1)
+        if total <= 0:
+            return ()
+        rng = np.random.default_rng(seed)
+        picks = rng.choice(total, size=min(count, total), replace=False)
+        pairs = []
+        for flat in sorted(int(p) for p in picks):
+            i, j = divmod(flat, n - 1)
+            j += j >= i
+            pairs.append((self.areas[i].id, self.areas[j].id))
+        return tuple(pairs)
+
+    def ray_agreement(self, mesh: CollisionMesh, count: int = PAIR_SAMPLE, seed: int = SAMPLE_SEED) -> RayAgreement:
+        """Compare rays with the nav's visibility on the seeded sample of area pairs."""
+        pairs = self.sample_area_pairs(count, seed)
+        ray = self.ray_sees_pairs(mesh, pairs)
+        nav = np.array([self.sees(a, b) for a, b in pairs], dtype=np.bool_)
+        return RayAgreement(
+            pairs=len(pairs),
+            agree=int(np.count_nonzero(ray == nav)),
+            nav_only=int(np.count_nonzero(nav & ~ray)),
+            ray_only=int(np.count_nonzero(ray & ~nav)),
+        )
 
 
 def build_sim_map(bsp_path: Path) -> SimMap:
@@ -314,24 +450,40 @@ def visibility_path(map_path: Path) -> Path:
     return map_path.with_name(name + _VISIBILITY_SUFFIX)
 
 
-def _visibility_record(sim: SimMap) -> npt.NDArray[np.void]:
+def ray_visibility_path(map_path: Path) -> Path:
+    """The `.npy` ray visibility file that belongs to the JSON file at `map_path`."""
+    return visibility_path(map_path).with_name(
+        visibility_path(map_path).name.removesuffix(_VISIBILITY_SUFFIX) + _RAY_SUFFIX
+    )
+
+
+def _visibility_record(sim: SimMap, matrix: npt.NDArray[np.uint8]) -> npt.NDArray[np.void]:
     """One record: the nav's sha256 and the packed matrix, so the hash travels inside the `.npy` file."""
-    dtype = np.dtype([("nav_sha256", "S64"), ("visible", np.uint8, sim.visibility.shape)])
+    dtype = np.dtype([("nav_sha256", "S64"), ("visible", np.uint8, matrix.shape)])
     record = np.zeros(1, dtype=dtype)
     record["nav_sha256"] = (sim.nav_sha256 or "").encode("ascii")
-    record["visible"][0] = sim.visibility
+    record["visible"][0] = matrix
     return record
 
 
 def write_sim_map(sim: SimMap, out_dir: Path) -> Path:
-    """Write `<out_dir>/<map>.simmap.json` and its visibility file `<map>.simvis.npy`; return the JSON path."""
+    """Write `<out_dir>/<map>.simmap.json`, its visibility file `<map>.simvis.npy` and, when the map holds one,
+    its ray visibility file `<map>.simray.npy`; return the JSON path."""
     if sim.visibility.shape != (len(sim.areas), (len(sim.areas) + 7) // 8):
         raise SimMapError(f"simulator map {sim.map_name!r}: visibility shape {sim.visibility.shape} does not fit")
     out_dir.mkdir(parents=True, exist_ok=True)
     target = out_dir / f"{sim.map_name}{_MAP_SUFFIX}"
     target.write_bytes(dumps(sim_map_document(sim)))
     with visibility_path(target).open("wb") as handle:
-        np.save(handle, _visibility_record(sim), allow_pickle=False)
+        np.save(handle, _visibility_record(sim, sim.visibility), allow_pickle=False)
+    ray_file = ray_visibility_path(target)
+    if sim.ray_visibility is None:
+        ray_file.unlink(missing_ok=True)
+    else:
+        if sim.ray_visibility.shape != sim.visibility.shape:
+            raise SimMapError(f"simulator map {sim.map_name!r}: ray visibility shape does not fit")
+        with ray_file.open("wb") as handle:
+            np.save(handle, _visibility_record(sim, sim.ray_visibility), allow_pickle=False)
     return target
 
 
@@ -395,6 +547,8 @@ def read_sim_map(path: Path, bsp_path: Path | None = None) -> SimMap:
         )
         nav_sha256 = doc["nav_sha256"]
         visibility = _read_visibility(visibility_path(path), nav_sha256, len(areas))
-        return SimMap(doc["map"], doc["attacking_team"], areas, edges, visibility, stages, bsp_path, nav_sha256)
+        ray_file = ray_visibility_path(path)
+        rays = _read_visibility(ray_file, nav_sha256, len(areas)) if ray_file.exists() else None
+        return SimMap(doc["map"], doc["attacking_team"], areas, edges, visibility, stages, bsp_path, nav_sha256, rays)
     except (KeyError, IndexError, TypeError, json.JSONDecodeError) as error:
         raise SimMapError(f"{path}: not a simulator map file ({error!r})") from error

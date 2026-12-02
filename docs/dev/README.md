@@ -39,6 +39,16 @@ Only one level is used, as in the game. The list of the inherit source is used a
 
 The same inputs give the same bytes in both files. The files do not hold the BSP's collision data. In code, `mapgen.sim.map.SimMap` builds from data in code, and `SimMap.collision_mesh()` reads the BSP it was built from.
 
+### Sight by rays
+
+`SimMap.ray_sees(mesh, a, b)` tells whether a ray links two nav areas. Each area gives 5 sample points (its centre and the points halfway to each corner), raised by an eye height of 64 units. The areas are linked when any of the 25 segments crosses no part of the collision mesh (`SimMap.collision_mesh(models_root)`: brushes, displacements and static props with a `.phy` file). This is the same sight rule as the sight analyzers.
+
+`SimMap.with_ray_visibility(mesh)` returns a copy that holds the simulator's own area-to-area visibility from rays: two areas are linked when `ray_sees` is true for them and their centres are at most 4096 units apart (the range of the sight analyzers). The matrix is symmetric, because both eyes have the same height. The simulator uses it as its filter, and `ray_sees` is the per-pair check at engagement time. `ray_visible(a, b)` and `ray_visible_from(a)` read it. The nav's own matrix stays as it is, for the reader check below. Only the standing eye height (64) is done: crouch and prone heights would triple the cost of a matrix that already takes about a minute per 5000 areas.
+
+`write_sim_map` writes the matrix as `<name>.simray.npy`, beside `<name>.simvis.npy`, in the same form and with the sha256 of the input `.nav`. `read_sim_map` refuses a file from a different `.nav`. The file is optional: a map without one has `ray_visibility` set to `None`.
+
+`SimMap.ray_agreement(mesh)` compares rays with the nav's visibility on 2000 ordered pairs of different areas, drawn with a fixed seed. The agreement is the share of pairs where both give the same answer. It also counts the pairs the nav sees and rays do not (`nav_only`), and the reverse (`ray_only`). The corpus test fails a stock map when `nav_only` is more than 1% of the pairs (20 of 2000): a pair the nav sees and rays block points to a reader or mesh bug. The share is only reported. On the 13 stock maps it is 0.89 to 0.97, because the nav lists only the pairs its generator tested and misses 3% to 11% of the sight lines that rays find. The fixtures are not compared, because their nav is hand-built, but they get a ray matrix.
+
 ## Plan views
 
 `mapgen plan <map> [--out DIR] [--corpus DIR] [--nav FILE] [--events FILE]` writes `<out>/<map>/stage-<n>.png`, one picture per checkpoint stage (default `--out` is `build/plan`). Each picture is 1600 by 1600 pixels. It shows the nav areas, shaded from blue (low) to yellow (high). Higher areas are drawn over lower ones, so the floors of a multi-level map stay apart. It also shows the stage's objective (red), attacker spawn zone (green) and defender spawn zone (orange), with labels. The objectives of other stages are small grey rings. The picture is drawn from the `objectives` results and the nav, and the font is the one Pillow bundles, so the same inputs give the same bytes.
