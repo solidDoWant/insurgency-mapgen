@@ -377,6 +377,20 @@ def actor_login(actor: dict | None) -> str:
     return f"app/{login}" if actor.get("__typename") == "Bot" else login
 
 
+def closed_issue_needs_planner(info: dict | None, snap: "Snapshot") -> bool:
+    """Whether a just-closed issue needs a planner re-check. It does when it
+    blocked a still-open issue, or when it was the last open non-epic issue of
+    its milestone (the phase re-check). `info` is what the previous poll
+    recorded about it; without that record the answer is yes."""
+    if info is None:
+        return True
+    if any(b in snap.issues for b in info.get("blocks", [])):
+        return True
+    milestone = info.get("milestone")
+    return bool(milestone) and not any(
+        i.milestone == milestone and i.sub_issues == 0 for i in snap.issues.values())
+
+
 def parse_issue(node: dict) -> Issue:
     return Issue(
         number=node["number"],
@@ -1761,9 +1775,16 @@ class Scheduler:
                 seen_unblocked.add(issue.number)
         p["seen_unblocked"] = sorted(n for n in seen_unblocked if n in snap.issues)
         if prev_open is not None:
+            info = p.get("open_info", {})
             for n in sorted(prev_open - set(snap.issues)):
-                self.planner_reason(f"#{n} closed: re-check the issues it blocked and the phase")
+                if closed_issue_needs_planner(info.get(str(n)), snap):
+                    self.planner_reason(f"#{n} closed: re-check the issues it blocked and the phase")
         p["open_issues"] = sorted(snap.issues)
+        p["open_info"] = {
+            str(i.number): {"milestone": i.milestone,
+                            "blocks": sorted(o.number for o in snap.issues.values()
+                                             if any(b == i.number for b, _ in o.blocked_by))}
+            for i in snap.issues.values()}
         # Flakes: a re-run that went green on the same head.
         for pr_s, rerun in list(self.state["ci_reruns"].items()):
             pr = snap.prs.get(int(pr_s))
