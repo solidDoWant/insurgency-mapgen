@@ -298,15 +298,43 @@ def test_no_warning_when_a_tag_is_unknown() -> None:
     [
         (
             ["--director"],
-            {"director": True, "director_wave_seconds": 30, "director_cache_range": 300, "director_cache_seconds": 10},
+            {
+                "director": True,
+                "director_wave_seconds": 30,
+                "director_cache_range": 300,
+                "director_cache_seconds": 10,
+                "director_security_bots": 6,
+            },
         ),
         (
             ["--director", "--director-wave-seconds", "45"],
-            {"director": True, "director_wave_seconds": 45, "director_cache_range": 300, "director_cache_seconds": 10},
+            {
+                "director": True,
+                "director_wave_seconds": 45,
+                "director_cache_range": 300,
+                "director_cache_seconds": 10,
+                "director_security_bots": 6,
+            },
         ),
         (
             ["--director", "--director-cache-range", "250", "--director-cache-seconds", "7"],
-            {"director": True, "director_wave_seconds": 30, "director_cache_range": 250, "director_cache_seconds": 7},
+            {
+                "director": True,
+                "director_wave_seconds": 30,
+                "director_cache_range": 250,
+                "director_cache_seconds": 7,
+                "director_security_bots": 6,
+            },
+        ),
+        (
+            ["--director", "--director-security-bots", "10"],
+            {
+                "director": True,
+                "director_wave_seconds": 30,
+                "director_cache_range": 300,
+                "director_cache_seconds": 10,
+                "director_security_bots": 10,
+            },
         ),
         ([], {}),
     ],

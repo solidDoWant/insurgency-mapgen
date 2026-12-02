@@ -48,6 +48,9 @@ from mapgen.build.models import (
     DIRECTOR_CACHE_SECONDS,
     DIRECTOR_CACHE_SECONDS_MAX,
     DIRECTOR_CACHE_SECONDS_MIN,
+    DIRECTOR_SECURITY_BOTS,
+    DIRECTOR_SECURITY_BOTS_MAX,
+    DIRECTOR_SECURITY_BOTS_MIN,
     DIRECTOR_WAVE_SECONDS,
     DIRECTOR_WAVE_SECONDS_MAX,
     DIRECTOR_WAVE_SECONDS_MIN,
@@ -122,6 +125,9 @@ class BuildOptions(pydantic.BaseModel):
     director_cache_seconds: int = pydantic.Field(
         default=DIRECTOR_CACHE_SECONDS, ge=DIRECTOR_CACHE_SECONDS_MIN, le=DIRECTOR_CACHE_SECONDS_MAX
     )
+    director_security_bots: int = pydantic.Field(
+        default=DIRECTOR_SECURITY_BOTS, ge=DIRECTOR_SECURITY_BOTS_MIN, le=DIRECTOR_SECURITY_BOTS_MAX
+    )
 
     @pydantic.field_validator("map_name")
     @classmethod
@@ -153,6 +159,9 @@ class BaselineRequest(pydantic.BaseModel):
     )
     director_cache_seconds: int = pydantic.Field(
         default=DIRECTOR_CACHE_SECONDS, ge=DIRECTOR_CACHE_SECONDS_MIN, le=DIRECTOR_CACHE_SECONDS_MAX
+    )
+    director_security_bots: int = pydantic.Field(
+        default=DIRECTOR_SECURITY_BOTS, ge=DIRECTOR_SECURITY_BOTS_MIN, le=DIRECTOR_SECURITY_BOTS_MAX
     )
 
     @pydantic.field_validator("map")
@@ -376,6 +385,7 @@ async def _post_baseline(request: web.Request) -> web.Response:
         director_wave_seconds=baseline.director_wave_seconds,
         director_cache_range=baseline.director_cache_range,
         director_cache_seconds=baseline.director_cache_seconds,
+        director_security_bots=baseline.director_security_bots,
     )
     return await _start(request, "Baseline", folder, build, kind="baseline")
 
@@ -400,6 +410,7 @@ async def _start(
         stored["director_wave_seconds"] = build.director_wave_seconds
         stored["director_cache_range"] = build.director_cache_range
         stored["director_cache_seconds"] = build.director_cache_seconds
+        stored["director_security_bots"] = build.director_security_bots
     if kind != "build":
         stored["kind"] = kind
     (folder / REQUEST_FILE).write_text(json.dumps(stored, indent=2, sort_keys=True) + "\n")

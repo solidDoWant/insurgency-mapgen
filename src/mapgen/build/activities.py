@@ -705,11 +705,12 @@ class BuildActivities:
             result.errors.append(f"the server exited with status {server.returncode} while loading the map")
             return
         first_start = len(log_lines)
+        security_bots = request.director_security_bots if request.director else request.bots_per_team
         try:
             started = (
-                await self._start_push_bots(con, request.bots_per_team, since)
+                await self._start_push_bots(con, request.bots_per_team, since, security_bots)
                 if request.mode == "push"
-                else await self._start_bots(con, request.bots_per_team, since)
+                else await self._start_bots(con, request.bots_per_team, since, security_bots)
             )
             if not started:
                 result.status = "bot_round_failed"
@@ -921,7 +922,9 @@ class BuildActivities:
             if await con.next_line(min(timing.quiet_seconds, quiet_by - self.clock())) is None:
                 break
 
-    async def _start_bots(self, con: _RoundConsole, bots_per_team: int, since: float) -> bool:
+    async def _start_bots(
+        self, con: _RoundConsole, bots_per_team: int, since: float, security_bots: int | None = None
+    ) -> bool:
         """Send the recipe, and re-send the round start until both teams have a bot; ``False`` on timeout."""
         timing = self.round_timing
 
@@ -929,7 +932,7 @@ class BuildActivities:
             lines = [*con.log_lines, *pt.read_server_log_lines(pt.server_logs(con.root, since))]
             return pt.count_bots(lines).missing_team() is None
 
-        await con.send(pt.round_recipe(bots_per_team))
+        await con.send(pt.round_recipe(bots_per_team, security_bots))
         sent_at = self.clock()
         next_check = sent_at + timing.join_check_seconds
         resends = 0
@@ -945,7 +948,9 @@ class BuildActivities:
             await con.next_line(max(0.01, min(timing.poll_seconds, sent_at + timing.no_bots_seconds - now)))
         return True
 
-    async def _start_push_bots(self, con: _RoundConsole, bots_per_team: int, since: float) -> bool:
+    async def _start_push_bots(
+        self, con: _RoundConsole, bots_per_team: int, since: float, security_bots: int | None = None
+    ) -> bool:
         """The push recipe: one bot, the nav-load restart, the setup again, then bots to each short team.
 
         Push does not preload the nav mesh. The first bot add loads it and restarts the game, and
@@ -975,8 +980,8 @@ class BuildActivities:
                 break
         await con.send(pt.push_setup_commands())
         await self._read_for(con, timing.reply_seconds)
-        for _ in range(4 * bots_per_team):
-            team = pt.short_team(pt.count_bots(joined_lines()), bots_per_team)
+        for _ in range(4 * max(bots_per_team, security_bots or 0)):
+            team = pt.short_team(pt.count_bots(joined_lines()), bots_per_team, security_bots)
             if team is None:
                 return True
             before = sum(pt.count_bots(joined_lines()).teams.values())
