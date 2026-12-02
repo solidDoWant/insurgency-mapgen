@@ -336,6 +336,17 @@ def test_capture_zone_spans_the_height_above_the_floor_that_the_nav_check_uses(l
     assert ("capture-zone-off-floor" in codes(data)) is bad
 
 
+def test_capture_zone_over_a_wall_is_reported() -> None:
+    data = base()
+    zone = find(data["stages"], "stage_plaza")["objective"]["zone"]
+    zone["min"][0] = 1200  # plaza ends at 1312 and the zone is 192 wide: it ends in the next wall
+    assert all_ids(data, "capture-zone-crosses-wall") == {("stage_plaza",)}
+
+
+def test_capture_zone_inside_its_area_is_not_reported_as_crossing_a_wall() -> None:
+    assert "capture-zone-crosses-wall" not in codes(base())
+
+
 def test_spawn_points_spread_over_the_zone() -> None:
     data = base()
     stage = find(data["stages"], "stage_plaza")

@@ -10,7 +10,7 @@ from collections.abc import Callable
 
 from srctools.vmf import VMF, Entity, Solid
 
-from mapgen.spec.lint import ramp_boxes, spawn_cells
+from mapgen.spec.lint import objective_area, ramp_boxes, spawn_cells, written_capture_zone
 from mapgen.spec.model import Area, Box, Spec, Stage
 
 SECURITY = 2
@@ -158,6 +158,10 @@ def add_entities(vmf: VMF, spec: Spec, make: BrushMaker) -> None:
         if goal is not None and goal.kind == "capture" and goal.zone is not None:
             x, y = _center(goal.zone)
             floor = goal.zone.min[2]
+            written = goal.zone
+            guarded = objective_area(spec, stage)
+            if guarded is not None:
+                written = written_capture_zone(goal.zone, guarded)
             _ent(
                 vmf,
                 "point_controlpoint",
@@ -171,7 +175,7 @@ def add_entities(vmf: VMF, spec: Spec, make: BrushMaker) -> None:
                 make,
                 "trigger_capture_zone",
                 stage,
-                goal.zone,
+                written,
                 targetname=f"capture_{stage.id}",
                 controlpoint=stage.id,
                 StartDisabled="0",

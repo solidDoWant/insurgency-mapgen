@@ -24,6 +24,8 @@ Spawn points sit on a 48-unit grid. The grid starts 24 units in from the zone's 
 
 `capture-zone-off-floor` means that the capture zone's brush does not span the height 36 units above the floor of its area. The objective check looks for nav areas at that height, so such a zone covers none. The solvers move the zone's bottom to the floor and make it at least 48 units tall.
 
+`capture-zone-crosses-wall` means that the capture zone is not inside one area, so a wall cuts through it. The map writer also grows the zone about its centre to fill the area it guards (up to 768 units across, the size of the larger official zones) and never past the area's walls. The spec check on the written VMF fails when a written zone is not inside one area.
+
 ## Finding codes
 
 | Group | Codes |
@@ -31,7 +33,7 @@ Spawn points sit on a 48-unit grid. The grid starts 24 units in from the zone's 
 | Reader | `bad-yaml`, `unknown-key`, `bad-id`, `duplicate-id`, `missing-value`, `bad-value` |
 | Structure | `off-grid`, `bad-size`, `unknown-reference`, `overlapping-areas`, `areas-too-close`, `sky-too-low`, `opening-not-on-shared-wall`, `opening-outside-shared-section`, `opening-too-tall`, `openings-overlap`, `window-without-sill`, `opening-needs-ramp`, `ramp-without-height-change`, `ramp-too-steep`, `ramp-too-long`, `cover-outside-area`, `cover-overlaps-cover`, `cover-blocks-path`, `cover-near-miss-gap`, `bad-target-range` |
 | Player fit | `room-too-low`, `door-too-small`, `window-too-small` |
-| Objectives | `too-few-stages`, `missing-objective`, `missing-spawn`, `capture-zone-too-small`, `capture-zone-off-floor`, `objective-outside-area`, `spawn-zone-outside-area` |
+| Objectives | `too-few-stages`, `missing-objective`, `missing-spawn`, `capture-zone-too-small`, `capture-zone-off-floor`, `capture-zone-crosses-wall`, `objective-outside-area`, `spawn-zone-outside-area` |
 | Reachability | `unreachable-objective` |
 | Spawns | `too-few-spawn-points`, `spawn-zone-too-small`, `defender-spawn-in-objective-area`, `defender-spawn-on-attacker-route`, `spawn-points-bunched`, `spawn-area-few-exits` |
 

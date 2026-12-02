@@ -95,6 +95,23 @@ def _floating_problems(spec: Spec, vmf: VMF, script: MapScript, vmf_ents: list[E
     return problems
 
 
+def _zone_wall_problems(spec: Spec, stage_id: str, vmf_ents: list[Entity]) -> list[str]:
+    """Problems with a written capture zone that is not inside one area, so a wall cuts through it."""
+    problems: list[str] = []
+    for ent in vmf_ents:
+        if ent["classname"] != "trigger_capture_zone" or ent["controlpoint"] != stage_id:
+            continue
+        for solid in ent.solids:
+            low, high = solid.get_bbox()
+            if not any(
+                all(a.min[i] <= low[i] and high[i] <= a.min[i] + a.size[i] for i in range(3)) for a in spec.areas
+            ):
+                problems.append(
+                    f"stage {stage_id}: the written capture zone crosses a wall (it is not inside one area)"
+                )
+    return problems
+
+
 def _security_zone_problems(spec: Spec, script: MapScript, vmf_ents: list[Entity]) -> list[str]:
     """Problems with the Security spawn zone of each stage; the zone is also where players resupply.
 
@@ -177,6 +194,7 @@ def check_written_map(spec: Spec, vmf_text: str, script_text: str, map_name: str
         )
         if expected == "capture" and capture_zone:
             problems.extend(_zone_height_problems(spec, stage.id, vmf_ents))
+            problems.extend(_zone_wall_problems(spec, stage.id, vmf_ents))
         caches = sum(1 for e in script_caches if e.get("ControlPoint") == stage.id)
         caches += sum(1 for e in vmf_ents if e["classname"] == "obj_weapon_cache" and e["ControlPoint"] == stage.id)
         found = _kind_found(capture_zone, caches)
