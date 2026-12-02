@@ -30,7 +30,17 @@ from mapgen.spec.lint import (
 )
 from mapgen.spec.model import GRID, Box, Finding, Spec, Stage
 
-SOLVER_ORDER = ("grid", "openings", "ramps", "capture zones", "defender areas", "cover gaps", "spawns", "map name")
+SOLVER_ORDER = (
+    "grid",
+    "openings",
+    "ramps",
+    "capture zones",
+    "defender areas",
+    "cover gaps",
+    "spawns",
+    "spacing",
+    "map name",
+)
 MIN_OPENING_WIDTH = GRID
 SPAWN_SEARCH_LIMIT = 2000
 
@@ -340,8 +350,6 @@ def _solve_spawns(edit: _Edit, spec: Spec) -> None:
                     break
             else:
                 _grow_zone(edit, ids[0], side, area.box)
-    _spread_bunched_spawns(edit)
-    _relocate_cramped_spawns(edit)
 
 
 HARD_SPAWN_CODES = (
@@ -402,6 +410,42 @@ def _relocate_cramped_spawns(edit: _Edit) -> None:
             if best != current:
                 edit.set(ident, node[side], "area", f"{side}.area", best)
             _grow_zone(edit, ident, side, areas[best].box)
+
+
+def spacing_findings(spec: Spec) -> list[Finding]:
+    """The solver's own finding for every spawn whose points are still bunched after solving.
+
+    The message names the areas the solver tried (the spawn's own, then the ones it connects to,
+    nearest first) so the Builder can act on it, instead of the plain lint finding.
+    """
+    bunched = _names(lint_spec(spec), "spawn-points-bunched")
+    if not bunched:
+        return []
+    graph = _graph(spec, _place_openings(spec, []))
+    found = []
+    for ident, current in bunched:
+        stage = next(s for s in spec.stages if s.id == ident)
+        for side in _spawn_sides(spec, ident):
+            spawn = getattr(stage, side)
+            if spawn.area != current:
+                continue
+            distance = nx.single_source_shortest_path_length(graph, current) if current in graph else {current: 0}
+            tried = sorted(distance, key=lambda a: (distance[a], a))
+            found.append(
+                Finding(
+                    "spawn-spacing-unmet",
+                    (ident, current),
+                    f"the spawn solver could not space the {spawn.points} {side} points of stage {ident}; it tried "
+                    f"areas {', '.join(tried)} and none clears the spacing rule: join a bigger area to area "
+                    f"{current}, or enlarge it",
+                )
+            )
+    return found
+
+
+def lint_solved(spec: Spec) -> list[Finding]:
+    """The lint findings of a solved spec; a spawn the solver could not space is its own finding, never the lint's."""
+    return [*(f for f in lint_spec(spec) if f.code != "spawn-points-bunched"), *spacing_findings(spec)]
 
 
 def _spread_bunched_spawns(edit: _Edit) -> None:
@@ -473,6 +517,10 @@ def solve(spec: Spec, name: str | None = None) -> tuple[Spec, list[Change]]:
         edit.solver = label
         run(edit, current)
         current = edit.spec()
+    # Spacing is checked last, after every step that moves a zone, an area or a point count.
+    edit.solver = "spacing"
+    _spread_bunched_spawns(edit)
+    _relocate_cramped_spawns(edit)
     edit.solver = "map name"
     if name is not None:
         edit.set("map", edit.data["map"], "name", "name", name)

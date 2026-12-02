@@ -9,7 +9,15 @@ import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
-from mapgen.generate.solvers import SOLVER_ORDER, Change, change_log_document, round_to_grid, solve
+from mapgen.generate.solvers import (
+    SOLVER_ORDER,
+    Change,
+    change_log_document,
+    lint_solved,
+    round_to_grid,
+    solve,
+    spacing_findings,
+)
 from mapgen.spec import Spec, parse_spec
 from mapgen.spec.lint import lint_data, lint_spec, load_yaml, spawn_cells
 
@@ -442,3 +450,27 @@ def test_route_finding_names_the_candidates_when_none_fits() -> None:
     assert found
     assert "no area fits" in found[0].message
     assert all(area.id in found[0].message for area in spec.areas if area.id != "hall_north")
+
+
+def test_bunched_points_the_solver_cannot_fix_are_reported_with_the_areas_tried() -> None:
+    data = cramped_defenders({"size": [400, 400, 192]}, [400, 400, 192])
+    spec = spec_of(data)
+    found = spacing_findings(spec)
+    assert [f.code for f in found] == ["spawn-spacing-unmet"]
+    assert found[0].ids == ("stage_plaza", "armory")
+    assert "armory" in found[0].message
+    assert "tried areas armory," in found[0].message
+    assert "spawn-points-bunched" not in found[0].code
+
+
+def test_a_solved_spec_has_no_spacing_finding() -> None:
+    fixed, _ = solve(spec_of(cramped_defenders({"size": [400, 400, 192]}, [400, 400, 192])))
+    assert spacing_findings(fixed) == []
+
+
+def test_solved_lint_never_carries_spawn_points_bunched() -> None:
+    spec = spec_of(cramped_defenders({"size": [400, 400, 192]}, [400, 400, 192]))
+    assert "spawn-points-bunched" in {f.code for f in lint_spec(spec)}
+    codes = {f.code for f in lint_solved(spec)}
+    assert "spawn-points-bunched" not in codes
+    assert "spawn-spacing-unmet" in codes
