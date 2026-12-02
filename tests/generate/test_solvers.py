@@ -319,3 +319,53 @@ def test_near_miss_gaps_beside_cover_are_closed() -> None:
     assert not [f for f in lint_spec(fixed) if f.code == "cover-near-miss-gap"]
     assert {c.solver for c in changes} == {"cover gaps"}
     assert {c.id for c in changes} == {"block_b", "block_c"}
+
+
+SPAWN_LINTS = {"spawn-zone-too-small", "spawn-points-bunched"}
+
+
+def spawn_codes(spec: Spec) -> set[str]:
+    return {f.code for f in lint_spec(spec)} & SPAWN_LINTS
+
+
+def cramped_defenders(area: dict[str, Any], zone_size: list[int]) -> dict[str, Any]:
+    """The first example with the plaza defenders squeezed into `area`, a bounded zone at its corner."""
+    data = base()
+    target = find(data["areas"], "armory")
+    target.update(area)
+    stage = find(data["stages"], "stage_plaza")
+    stage["defenders"] = {"area": "armory", "zone": {"min": target["min"], "size": zone_size}, "points": 32}
+    return data
+
+
+def test_a_zone_too_small_for_its_points_is_moved_to_an_area_that_holds_them() -> None:
+    # the armory is 256 x 256 here: 16 cells, a 32-point spawn cannot fit there
+    data = cramped_defenders({"size": [256, 256, 192]}, [256, 256, 192])
+    assert "spawn-zone-too-small" in {f.code for f in lint_data(data)}
+    fixed, _ = solve(spec_of(data))
+    assert spawn_codes(fixed) == set()
+    stage = next(s for s in fixed.stages if s.id == "stage_plaza")
+    assert stage.defenders is not None
+    assert stage.defenders.points == 32
+
+
+def test_points_bunched_in_a_narrow_area_are_spread_over_a_bigger_area() -> None:
+    # 400 x 400 holds 32 cells but its longest side of points spans under the 420 the lint wants
+    data = cramped_defenders({"size": [400, 400, 192]}, [400, 400, 192])
+    assert "spawn-points-bunched" in {f.code for f in lint_data(data)}
+    fixed, _ = solve(spec_of(data))
+    assert spawn_codes(fixed) == set()
+
+
+def test_a_move_for_room_keeps_the_other_spawn_lints_clean() -> None:
+    data = cramped_defenders({"size": [256, 256, 192]}, [256, 256, 192])
+    fixed, _ = solve(spec_of(data))
+    codes = {f.code for f in lint_spec(fixed)}
+    assert not codes & {"defender-spawn-in-objective-area", "defender-spawn-on-attacker-route", "unreachable-objective"}
+
+
+def test_spawn_solving_gives_identical_bytes_on_two_runs() -> None:
+    data = cramped_defenders({"size": [256, 256, 192]}, [256, 256, 192])
+    runs = [solve(spec_of(data)) for _ in range(2)]
+    dumps = [(s.model_dump_json(), [c.as_dict() for c in changes]) for s, changes in runs]
+    assert dumps[0] == dumps[1]

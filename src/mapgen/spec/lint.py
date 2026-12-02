@@ -552,6 +552,28 @@ def _exits(area: Area, placed: dict[str, _Placed], ramped: set[str]) -> int:
     )
 
 
+def _few_exits_message(
+    spec: Spec, area: Area, label: str, stage: str, *, graph: "nx.Graph[str]", exits: dict[str, int]
+) -> str:
+    """The few-exits finding as an action: the neighbours that share a wall with the area but are not joined to it."""
+    options = sorted(
+        other.id
+        for other in spec.areas
+        if other.id != area.id
+        and not graph.has_edge(area.id, other.id)
+        and shared_wall(area.box, other.box) is not None
+    )
+    text = (
+        f"area {area.id}, where the {label} of stage {stage} spawn, has {exits[area.id]} ways out, "
+        f"needs {MIN_SPAWN_EXITS}"
+    )
+    if not options:
+        return f"{text}; no unconnected area shares a wall with it, so move the spawn to another area"
+    if len(options) == 1:
+        return f"{text}: give area {area.id} a second exit to {options[0]}"
+    return f"{text}: give area {area.id} a second exit to {', '.join(options[:-1])} or {options[-1]}"
+
+
 def _check_spawn(
     spec: Spec,
     stage: Stage,
@@ -616,8 +638,7 @@ def _check_spawn(
             findings,
             "spawn-area-few-exits",
             ids,
-            f"area {area.id}, where the {label} of stage {stage.id} spawn, has {exits[area.id]} ways out, "
-            f"needs {MIN_SPAWN_EXITS}",
+            _few_exits_message(spec, area, label, stage.id, graph=graph, exits=exits),
         )
     if goal is not None and not nx.has_path(graph, area.id, goal.id):
         _find(

@@ -424,3 +424,13 @@ def test_the_minimum_spawn_points_can_be_set_in_the_spec() -> None:
     data = base()
     data["map"]["min_spawn_points"] = 33
     assert all_ids(data, "too-few-spawn-points") == {("stage_bunker",), ("stage_plaza",), ("stage_rear",)}
+
+
+def test_few_exits_message_names_the_area_and_a_neighbour_to_join() -> None:
+    data = base()
+    data["openings"] = [o for o in data["openings"] if o["id"] != "door_start_south"]
+    messages = [f.message for f in lint_data(data) if f.code == "spawn-area-few-exits"]
+    assert messages
+    message = messages[0]
+    assert "give area start a second exit to " in message
+    assert message.endswith("give area start a second exit to hall_south")
