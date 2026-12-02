@@ -25,7 +25,7 @@ from mapgen.sim.core import AgentSpec, Batch
 from mapgen.sim.drive import PolicyDriver
 from mapgen.sim.engagement import Engagement
 from mapgen.sim.map import SimMap, build_sim_map
-from mapgen.sim.scripted import ScriptedAttackerFactory, ScriptedAttackers, ScriptedDefenderFactory, stage_routes
+from mapgen.sim.scripted import BatchAttackers, ScriptedAttackerFactory, ScriptedDefenderFactory, stage_routes
 
 pytestmark = pytest.mark.corpus
 
@@ -101,11 +101,12 @@ def test_scripted_attackers_spread_over_routes_take_the_first_objective_and_defe
         problems = []
         if len(routes) >= 2:
             per_route = np.zeros(len(routes), dtype=int)
-            for policy in driver.policies.values():
-                if isinstance(policy, ScriptedAttackers):
-                    chosen = {policy.route_choice(a, 0) for a in range(SIDE)} - {None}
-                    for c in chosen:
-                        per_route[c] += 1
+            attackers = driver.team_policies[ATTACK]
+            assert isinstance(attackers, BatchAttackers)
+            for r in range(ROUNDS):
+                chosen = {attackers.route_choice(r, a, 0) for a in range(SIDE)} - {None}
+                for c in chosen:
+                    per_route[c] += 1
             used = int((per_route >= ROUTE_SHARE * ROUNDS).sum())
             if used < 2:
                 problems.append(f"routes used per round counts {per_route.tolist()}")

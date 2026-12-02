@@ -2,7 +2,7 @@
 
 For: developers of the simulator and its calibration.
 
-`mapgen.sim.scripted` holds the first policies. They use the interface in `sim-policy.md`. `mapgen.sim.drive.PolicyDriver` is the tick hook that runs them in a batch: every 0.1 game seconds it builds each team's observations from the batch, calls that team's policy and applies the commands. Only `PathToArea` takes effect (`Batch.set_route`); the engagement model decides shooting. Each round and team has its own policy, seeded from the batch seed, the round and the team.
+`mapgen.sim.scripted` holds the first policies. They use the interface in `sim-policy.md`. `mapgen.sim.drive.PolicyDriver` is the tick hook that runs them in a batch: every 0.1 game seconds it builds each team's observations from the batch, calls that team's policy and applies the commands. Only `PathToArea` takes effect (`Batch.set_route`); the engagement model decides shooting. Each round and team has its own policy, seeded from the batch seed, the round and the team. If a team's factory has the batch form, the driver makes one batch call for that team over all rounds (`PolicyDriver.team_policies`). If not, or with `one_round=True`, it calls the one-round policy of each round. `BatchAttackers.route_choice(round, player, stage)` gives the route an attacker took. `mapgen.sim.parallel.play_split` splits the rounds of a seed into one batch per CPU (`Batch(first_round=...)`) and joins the result documents. The joined bytes are the same for any number of processes.
 
 ## Attackers
 

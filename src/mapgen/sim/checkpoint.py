@@ -294,7 +294,7 @@ class CheckpointRules:
             ended = bool(batch.round_over[r])
             rounds.append(
                 {
-                    "round": r,
+                    "round": batch.first_round + r,
                     "outcome": OUTCOMES[int(self.outcome[r])] if ended else None,
                     "ended_at": optional(batch.ended_at[r]),
                     "stage": int(self.stage[r]),

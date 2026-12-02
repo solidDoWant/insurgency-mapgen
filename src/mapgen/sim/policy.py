@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from typing import Protocol
 
 import numpy as np
+import numpy.typing as npt
 
 from mapgen.analyze.output import dumps
 from mapgen.sim.map import SimMap
@@ -385,3 +386,130 @@ def replay(
             raise PolicyFormatError(f"steps[{index}]: {len(commands)} commands for {len(step)} agents")
         out.append(commands)
     return out
+
+
+# The batch form: one call per team per decision step over every round of a simulator batch.
+
+Ints = npt.NDArray[np.int64]
+Floats = npt.NDArray[np.float64]
+Bools = npt.NDArray[np.bool_]
+
+
+@dataclass(frozen=True)
+class TeamStep:
+    """One team's observations in every round of a batch at one decision step (R rounds, P players, A agents).
+
+    Row `r`, column `p` is what an `Observation` of player `players[p]` in round `r` holds. A player is
+    observed when its round is `active` and it is `alive`; other cells hold no meaning.
+    """
+
+    time: float
+    players: tuple[int, ...]  # the team's agent ids, ascending
+    active: Bools  # R: the round is being played
+    alive: Bools  # R x P
+    positions: Floats  # R x A x 3, every agent; only the seen enemies' rows are read
+    nav_area: Ints  # R x P
+    enemies: Bools  # R x P x A: the player sees that agent
+    objective_index: Ints  # R: the stage index, or -1 when the stage has no objective
+    objective_position: Floats  # R x 3
+    captured_fraction: Floats  # R
+    contested: Bools  # R
+    counterattack: Bools  # R: the observations carry a `counterattack` event
+
+
+@dataclass(frozen=True)
+class TeamCommands:
+    """The commands of a `TeamStep`, R x P each. Moves are a `PathToArea` area id, or -1 for "stop"."""
+
+    move_area: Ints
+    stance: Ints  # index into `STANCES`
+    aim_agent: Ints  # -1 for no aim
+    fire: Bools
+
+    def command(self, r: int, p: int) -> Command:
+        area = int(self.move_area[r, p])
+        aim = int(self.aim_agent[r, p])
+        return Command(
+            move="stop" if area < 0 else PathToArea(area),
+            stance=STANCES[int(self.stance[r, p])],
+            aim=None if aim < 0 else AimAgent(aim),
+            fire=bool(self.fire[r, p]),
+        )
+
+
+class TeamPolicy(Protocol):
+    """One team's decisions in every round of a batch. It may keep state between calls."""
+
+    def act_batch(self, step: TeamStep) -> TeamCommands:
+        """Called once per decision step with the rounds of the batch."""
+        ...
+
+
+class TeamPolicyFactory(Protocol):
+    """A `PolicyFactory` that also builds the batch form, one per team, from the per-round seeds."""
+
+    def __call__(self, sim_map: SimMap, stage: StageState, seed: int, team: int) -> Policy: ...
+
+    def batch(self, sim_map: SimMap, stage: StageState, seeds: Sequence[int], team: int) -> TeamPolicy: ...
+
+
+def team_step(steps: Sequence[Sequence[Observation]], players: Sequence[int], agents: int) -> TeamStep:
+    """The batch form of one decision step: `steps[r]` holds round `r`'s observations, empty when not played.
+
+    Every observation of a step must have the same time. Unseen agents' positions are zero.
+    """
+    rounds, count = len(steps), len(players)
+    column = {player: p for p, player in enumerate(players)}
+    alive = np.zeros((rounds, count), dtype=np.bool_)
+    positions = np.zeros((rounds, agents, 3), dtype=np.float64)
+    nav_area = np.zeros((rounds, count), dtype=np.int64)
+    enemies = np.zeros((rounds, count, agents), dtype=np.bool_)
+    objective_index = np.full(rounds, -1, dtype=np.int64)
+    objective_position = np.zeros((rounds, 3), dtype=np.float64)
+    captured = np.zeros(rounds, dtype=np.float64)
+    contested = np.zeros(rounds, dtype=np.bool_)
+    counter = np.zeros(rounds, dtype=np.bool_)
+    times = {o.time for step in steps for o in step}
+    if len(times) > 1:
+        raise PolicyFormatError("the observations of one step have different times")
+    for r, step in enumerate(steps):
+        for o in step:
+            p = column[o.player]
+            alive[r, p] = True
+            positions[r, o.player] = o.position
+            nav_area[r, p] = o.nav_area
+            for c in (*o.enemies, *o.allies):
+                positions[r, c.id] = c.position
+            for c in o.enemies:
+                enemies[r, p, c.id] = True
+            if o.objective is not None:
+                objective_index[r] = o.objective.index
+                objective_position[r] = o.objective.position
+                captured[r] = o.objective.captured_fraction
+                contested[r] = o.objective.contested
+            counter[r] |= any(e.kind == "counterattack" for e in o.events)
+    return TeamStep(
+        time=times.pop() if times else 0.0,
+        players=tuple(players),
+        active=alive.any(axis=1),
+        alive=alive,
+        positions=positions,
+        nav_area=nav_area,
+        enemies=enemies,
+        objective_index=objective_index,
+        objective_position=objective_position,
+        captured_fraction=captured,
+        contested=contested,
+        counterattack=counter,
+    )
+
+
+def nearest_enemy(step: TeamStep) -> Ints:
+    """R x P: the id of each player's nearest seen enemy (ties to the lower id), or -1 when it sees none."""
+    count = len(step.players)
+    own = step.positions[:, list(step.players)] if count else np.zeros((len(step.active), 0, 3))
+    delta = step.positions[:, None, :, :] - own[:, :, None, :]
+    distance = np.sqrt((delta**2).sum(axis=3))
+    nearest = np.argmin(np.where(step.enemies, distance, np.inf), axis=2)
+    result: Ints = np.where(step.enemies.any(axis=2), nearest, -1).astype(np.int64)
+    return result

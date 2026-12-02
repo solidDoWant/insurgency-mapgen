@@ -171,8 +171,8 @@ class _Geometry:
         return result
 
 
-def _round_seeds(seed: int, rounds: int) -> list[np.random.SeedSequence]:
-    return np.random.SeedSequence(seed).spawn(rounds)
+def _round_seeds(seed: int, first: int, rounds: int) -> list[np.random.SeedSequence]:
+    return np.random.SeedSequence(seed).spawn(first + rounds)[first:]
 
 
 def _sight_refiner(sim_map: SimMap, refine_sight: SightRefiner | None, mesh: CollisionMesh | None) -> SightRefiner:
@@ -186,6 +186,19 @@ def _sight_refiner(sim_map: SimMap, refine_sight: SightRefiner | None, mesh: Col
             raise SimCoreError(f"simulator map {sim_map.map_name!r} has no BSP: pass a collision mesh")
         mesh = sim_map.collision_mesh()
     return ray_sight_refiner(mesh)
+
+
+def _check_settings(seed: int, rounds: int, first_round: int, time_limit: float, agents: Sequence[AgentSpec]) -> None:
+    if seed < 0:
+        raise SimCoreError("the seed must be zero or more")
+    if rounds < 1:
+        raise SimCoreError("a batch needs at least one round")
+    if first_round < 0:
+        raise SimCoreError("the first round must be zero or more")
+    if time_limit <= 0:
+        raise SimCoreError("the time limit must be positive")
+    if not agents:
+        raise SimCoreError("a batch needs at least one agent")
 
 
 class Batch:
@@ -203,25 +216,21 @@ class Batch:
         refine_sight: SightRefiner | None = None,
         mesh: CollisionMesh | None = None,
         ends_on_arrival: bool = True,
+        first_round: int = 0,
     ) -> None:
-        if seed < 0:
-            raise SimCoreError("the seed must be zero or more")
-        if rounds < 1:
-            raise SimCoreError("a batch needs at least one round")
-        if time_limit <= 0:
-            raise SimCoreError("the time limit must be positive")
-        if not agents:
-            raise SimCoreError("a batch needs at least one agent")
+        _check_settings(seed, rounds, first_round, time_limit, agents)
         self.sim_map = sim_map
         self.agents = tuple(agents)
         self.seed = seed
+        # Row r of the batch is round `first_round + r` of the seed: a split of the rounds plays the same rounds.
+        self.first_round = first_round
         self.time_limit = time_limit
         self.hooks = tuple(hooks)
         self.refine_sight = _sight_refiner(sim_map, refine_sight, mesh)
         # With the checkpoint rules the round ends on the objectives or the time limit, not on arrival.
         self.ends_on_arrival = ends_on_arrival
         self.geometry = _Geometry(sim_map)
-        self.generators = [np.random.default_rng(s) for s in _round_seeds(seed, rounds)]
+        self.generators = [np.random.default_rng(s) for s in _round_seeds(seed, first_round, rounds)]
         self.tick = 0
 
         if any(not spec.routes for spec in self.agents):
@@ -449,7 +458,7 @@ class Batch:
                         else {"time": seen, "enemy": int(self.first_seen_enemy[r, a])},
                     }
                 )
-            rounds.append({"round": r, "ended_at": optional(self.ended_at[r]), "agents": agents})
+            rounds.append({"round": self.first_round + r, "ended_at": optional(self.ended_at[r]), "agents": agents})
         return {
             "schema": {"name": SCHEMA_NAME, "version": SCHEMA_VERSION},
             "map": self.sim_map.map_name,
