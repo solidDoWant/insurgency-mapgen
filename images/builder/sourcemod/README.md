@@ -81,3 +81,18 @@ The director is frozen as it is. Escort-formation slots can be unreachable. It t
 The plugin does not change how the Security bots stand around the puppet. The game puts every bot that escorts the same leader in one formation. The game computes the position of each bot in the formation again on every update (`INSBotEscortFormation::UpdatePositions`). A value that the plugin writes is therefore lost at the next update. To spread the bots, the plugin needs a detour on that function that writes into the game's list of formation members. The project's disassembly of the server does not include that function, so nobody can make sure that the layout is correct. The offsets would also not be tested against the nav mesh, so bots could walk into walls. Such a detour also breaks the crash rules at the top of `mapgen_director.sp`.
 
 As a result, the Security bots of a director round often move close together. One burst of fire can kill most of the squad (in one round, 5 of 6 bots died in 2 seconds to one SMG). Read the deaths, the waves and the objectives of a director round with this bias in mind.
+
+## The puppets
+
+`mapgen_puppet` adds puppet players to Security. A puppet is a fake client that an external brain controls over local HTTP. The image puts the plugin in `plugins/disabled`, as it does for the director. The plugin needs the sm-ripext extension, which the image installs from its GitHub release. The image checks the archive against the sum in `../Dockerfile`, as tug2's image does. The protocol is in [`docs/dev/puppet-protocol.md`](../../../docs/dev/puppet-protocol.md).
+
+At each round start, the plugin makes sure that `mapgen_puppet_count` puppets exist (0 by default, 32 at most). It puts them on Security and spawns the dead ones with `CINSPlayer::ForceRespawn` from `mapgen_director.games.txt`. A puppet that dies stays dead until the next round. The puppets keep `FL_FAKECLIENT`, so the telemetry plugin writes `pos` lines for them as for any bot.
+
+The plugin writes these lines to the game log:
+
+| Line | When |
+| --- | --- |
+| `mapgen_puppet start count=N` | A round starts with `N` puppets asked for. |
+| `mapgen_puppet puppet uid=U alive=A t=S` | At each round start, for each puppet. `A` is 1 when it is alive. |
+| `mapgen_puppet unsupported reason=R` | `R` is `puppet_create` (the server made no fake client) or `no_gamedata` (no `ForceRespawn`, so a dead puppet cannot spawn). |
+| `mapgen_puppet answer_failed reason=R status=S t=T` | The first bad answer from the brain after a good one. The protocol page lists the reasons. |

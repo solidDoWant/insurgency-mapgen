@@ -1,0 +1,273 @@
+"""The wire protocol between the `mapgen_puppet` SourceMod plugin and the puppet brain.
+
+The plugin is an HTTP client (the sm-ripext extension) and the brain an HTTP
+server on 127.0.0.1 in the round server's pod. Every 0.1 game seconds the
+plugin POSTs one request with the observations of all its puppets, and the
+brain answers with one command per puppet. `docs/dev/puppet-protocol.md`
+describes both documents.
+
+The wire format differs from `mapgen.sim.policy` in two places, both because
+SourceMod cannot read the nav mesh: a wire observation has no `nav_area` (the
+brain finds it from the position), and a wire move is a direction, "stop" or a
+world point (the brain turns a policy's "path to area" into the next waypoint
+on the nav graph). Everything else is the policy's own JSON.
+"""
+
+import json
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Lock, Thread
+
+import networkx as nx
+
+from mapgen.analyze.output import dumps
+from mapgen.sim.policy import (
+    DIRECTIONS,
+    STANCES,
+    AimAgent,
+    AimPoint,
+    Command,
+    Observation,
+    PathToArea,
+    PolicyFormatError,
+    Vec3,
+)
+from mapgen.sim.policy import (
+    SCHEMA_VERSION as POLICY_SCHEMA_VERSION,
+)
+
+WIRE_SCHEMA_VERSION = 1
+# The path the plugin POSTs to.
+STEP_PATH = "/step"
+# Larger request bodies are refused; 64 puppets with full contact lists fit well inside it.
+MAX_REQUEST_BYTES = 1 << 20
+
+
+@dataclass(frozen=True)
+class PuppetStep:
+    """One decision step as the plugin reports it."""
+
+    team: int
+    time: float  # game seconds since round start
+    observations: tuple[Observation, ...]
+
+
+@dataclass(frozen=True)
+class WireCommand:
+    """One puppet's command as the plugin reads it."""
+
+    player: int  # the puppet's user id
+    move: str | Vec3  # one of `DIRECTIONS`, or a world point to steer to
+    stance: str
+    aim: AimAgent | AimPoint | None
+    fire: bool
+
+
+def _load(data: bytes, where: str) -> Mapping[str, object]:
+    try:
+        document = json.loads(data)
+    except ValueError as error:
+        raise PolicyFormatError(f"{where}: not valid JSON: {error}") from error
+    if not isinstance(document, Mapping):
+        raise PolicyFormatError(f"{where}: expected an object")
+    if document.get("schema_version") != WIRE_SCHEMA_VERSION:
+        raise PolicyFormatError(f"{where}: schema_version must be {WIRE_SCHEMA_VERSION}")
+    return document
+
+
+def _list(value: object, where: str) -> list[object]:
+    if not isinstance(value, list):
+        raise PolicyFormatError(f"{where}: expected a list")
+    return value
+
+
+def _number(value: object, where: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise PolicyFormatError(f"{where}: expected a number")
+    return float(value)
+
+
+def _int(value: object, where: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise PolicyFormatError(f"{where}: expected an integer")
+    return value
+
+
+def _vec(value: object, where: str) -> Vec3:
+    items = _list(value, where)
+    if len(items) != 3:
+        raise PolicyFormatError(f"{where}: expected three numbers")
+    x, y, z = (_number(item, where) for item in items)
+    return (x, y, z)
+
+
+def read_request(data: bytes, locate_area: Callable[[Vec3], int]) -> PuppetStep:
+    """Parse a plugin request into policy observations; `locate_area` gives the nav area of a position."""
+    document = _load(data, "request")
+    observations = []
+    for i, raw in enumerate(_list(document.get("observations"), "request.observations")):
+        where = f"request.observations[{i}]"
+        if not isinstance(raw, Mapping):
+            raise PolicyFormatError(f"{where}: expected an object")
+        if "nav_area" in raw:
+            raise PolicyFormatError(f"{where}: the plugin sends no nav_area")
+        position = _vec(raw.get("position"), f"{where}.position")
+        full = {**raw, "nav_area": locate_area(position), "schema_version": POLICY_SCHEMA_VERSION}
+        observations.append(Observation.from_dict(full, where))
+    return PuppetStep(
+        team=_int(document.get("team"), "request.team"),
+        time=_number(document.get("time"), "request.time"),
+        observations=tuple(observations),
+    )
+
+
+def write_request(step: PuppetStep) -> bytes:
+    """A request as the plugin sends it; the stand-in plugin of tests uses it."""
+    observations = []
+    for observation in step.observations:
+        d = observation.to_dict()
+        del d["nav_area"]
+        del d["schema_version"]
+        observations.append(d)
+    return dumps(
+        {"observations": observations, "schema_version": WIRE_SCHEMA_VERSION, "team": step.team, "time": step.time}
+    )
+
+
+def to_wire(player: int, command: Command, waypoint: Callable[[int, PathToArea], Vec3]) -> WireCommand:
+    """The wire form of a policy command; `waypoint(player, path)` gives the next point toward the area."""
+    move: str | Vec3 = command.move if isinstance(command.move, str) else waypoint(player, command.move)
+    return WireCommand(player=player, move=move, stance=command.stance, aim=command.aim, fire=command.fire)
+
+
+def write_response(commands: Sequence[WireCommand]) -> bytes:
+    """The brain's answer to one request, as deterministic JSON bytes."""
+    out = []
+    for c in commands:
+        aim: object = None
+        if isinstance(c.aim, AimAgent):
+            aim = {"agent": c.aim.agent}
+        elif isinstance(c.aim, AimPoint):
+            aim = {"point": list(c.aim.point)}
+        move: object = c.move if isinstance(c.move, str) else {"point": list(c.move)}
+        out.append({"aim": aim, "fire": c.fire, "move": move, "player": c.player, "stance": c.stance})
+    return dumps({"commands": out, "schema_version": WIRE_SCHEMA_VERSION})
+
+
+def read_response(data: bytes) -> list[WireCommand]:
+    """Parse a brain answer by the rules the plugin applies; anything the plugin would refuse raises."""
+    document = _load(data, "response")
+    commands = []
+    for i, raw in enumerate(_list(document.get("commands"), "response.commands")):
+        where = f"response.commands[{i}]"
+        if not isinstance(raw, Mapping):
+            raise PolicyFormatError(f"{where}: expected an object")
+        raw_move = raw.get("move")
+        move: str | Vec3
+        if isinstance(raw_move, str):
+            if raw_move not in DIRECTIONS:
+                raise PolicyFormatError(f"{where}.move: {raw_move!r} is not one of {DIRECTIONS}")
+            move = raw_move
+        elif isinstance(raw_move, Mapping) and set(raw_move) == {"point"}:
+            move = _vec(raw_move["point"], f"{where}.move.point")
+        else:
+            raise PolicyFormatError(f"{where}.move: expected a direction or an object with only `point`")
+        stance = raw.get("stance")
+        if stance not in STANCES:
+            raise PolicyFormatError(f"{where}.stance: expected one of {STANCES}")
+        raw_aim = raw.get("aim")
+        aim: AimAgent | AimPoint | None = None
+        if raw_aim is not None:
+            if isinstance(raw_aim, Mapping) and set(raw_aim) == {"agent"}:
+                aim = AimAgent(_int(raw_aim["agent"], f"{where}.aim.agent"))
+            elif isinstance(raw_aim, Mapping) and set(raw_aim) == {"point"}:
+                aim = AimPoint(_vec(raw_aim["point"], f"{where}.aim.point"))
+            else:
+                raise PolicyFormatError(f"{where}.aim: expected null or an object with only `agent` or `point`")
+        fire = raw.get("fire")
+        if not isinstance(fire, bool):
+            raise PolicyFormatError(f"{where}.fire: expected a boolean")
+        commands.append(
+            WireCommand(
+                player=_int(raw.get("player"), f"{where}.player"),
+                move=move,
+                stance=str(stance),
+                aim=aim,
+                fire=fire,
+            )
+        )
+    return commands
+
+
+def next_waypoint(graph: "nx.DiGraph[int]", source: int, target: int) -> Vec3:
+    """The centre of the next area on the shortest walk from `source` to `target` (by edge `distance`).
+
+    The target's own centre when the walker is already in it. Raises `networkx.NetworkXNoPath`
+    when the target cannot be reached.
+    """
+    path: list[int] = nx.shortest_path(graph, source, target, weight="distance")
+    step = path[1] if len(path) > 1 else path[0]
+    x, y, z = graph.nodes[step]["position"]
+    return (float(x), float(y), float(z))
+
+
+class StandInBrain:
+    """A brain for tests: it serves the protocol on 127.0.0.1 and replays fixed answers in order.
+
+    Each request is checked with `read_request` and kept in `requests`. After the last fixed
+    answer it repeats that answer. A request that does not parse gets status 400.
+    """
+
+    def __init__(self, answers: Sequence[Sequence[WireCommand]], locate_area: Callable[[Vec3], int]) -> None:
+        if not answers:
+            raise ValueError("a stand-in brain needs at least one answer")
+        self._answers = [write_response(a) for a in answers]
+        self._locate_area = locate_area
+        self._lock = Lock()
+        self.requests: list[PuppetStep] = []
+        brain = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                length = int(self.headers.get("Content-Length") or 0)
+                if self.path != STEP_PATH or length > MAX_REQUEST_BYTES:
+                    self.send_error(404 if self.path != STEP_PATH else 413)
+                    return
+                try:
+                    step = read_request(self.rfile.read(length), brain._locate_area)
+                except PolicyFormatError as error:
+                    self.send_error(400, str(error))
+                    return
+                body = brain._answer(step)
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, format: str, *args: object) -> None:
+                return
+
+        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self._thread = Thread(target=self._server.serve_forever, daemon=True)
+
+    def _answer(self, step: PuppetStep) -> bytes:
+        with self._lock:
+            index = min(len(self.requests), len(self._answers) - 1)
+            self.requests.append(step)
+            return self._answers[index]
+
+    @property
+    def url(self) -> str:
+        host, port = self._server.server_address[:2]
+        return f"http://{host!s}:{port}{STEP_PATH}"
+
+    def __enter__(self) -> "StandInBrain":
+        self._thread.start()
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self._server.shutdown()
+        self._server.server_close()
+        self._thread.join()

@@ -1,0 +1,64 @@
+# Puppet protocol
+
+For: developers of the puppet brain and the `mapgen_puppet` plugin.
+
+A puppet is a fake client on Security. The SourceMod plugin `mapgen_puppet` (`images/builder/sourcemod/mapgen_puppet.sp`) controls the puppets in the round server. The brain is a Python HTTP server that decides what the puppets do. It runs on `127.0.0.1` in the pod of the round server. `mapgen.build.puppet_protocol` is the Python side of the protocol. It reads and writes both documents, and it has a stand-in brain for tests.
+
+## Exchange
+
+The plugin needs the sm-ripext extension, which gives SourceMod an HTTP client and JSON. Every 0.1 game seconds, the plugin sends one `POST` to the URL in the ConVar `mapgen_puppet_url` (default `http://127.0.0.1:27080/step`). The body is a request with the observations of all living puppets. The brain answers with status 200 and one command per puppet.
+
+The plugin sends only one request at a time. If a request is still open at the next step, the plugin skips that step. The request times out after 2 seconds.
+
+## Late or missing answers
+
+If an answer is late, a puppet keeps its last command. If the plugin gets no good answer for 1.0 game second, each puppet stops and stops firing. Each puppet keeps its stance and its aim. A good answer is status 200 with a valid document. The plugin writes `mapgen_puppet answer_failed reason=R status=S t=T` to the game log at the first failure after a good answer. `R` is `status`, `schema_version`, `no_commands` or `bad_command`.
+
+## Request
+
+The plugin sends this document. `schema_version` is the version of the wire format (now 1). It is not the version of `mapgen.sim.policy`.
+
+```text
+{"schema_version": 1, "team": 2, "time": 12.3,
+ "observations": [{"player": 12, "time": 12.3, "position": [x, y, z], "view": [yaw, pitch],
+   "health": 100, "enemies": [{"id": 4, "position": [x, y, z]}], "allies": [],
+   "objective": {"index": 0, "position": [x, y, z], "captured_fraction": 0.0, "contested": false},
+   "events": [{"kind": "damaged", "time": 12.25, "position": [x, y, z]}]}]}
+```
+
+Each observation has the fields of a policy `Observation`, without `nav_area` and `schema_version`. These are the differences:
+
+- Player ids are the user ids of the game (`GetClientUserId`). The ids in `enemies`, `allies` and an aim command are user ids too.
+- SourceMod cannot read the nav mesh, so the plugin sends no `nav_area`. `read_request` gets the area from the brain's `locate_area(position)` function.
+- `enemies` and `allies` hold the living players whose eyes the observer can see. The plugin tests this with a trace that only the world can block.
+- `objective` is the active point of `ins_objective_resource`. The plugin reads no capture progress, so `captured_fraction` is always 0 and `contested` is always false.
+- `events` holds the events of the last game second. The kind `damaged` gives the position of the attacker. The kind `kill` gives the position of the victim. The plugin sends no other kinds.
+
+Times are game seconds since the start of the round.
+
+## Answer
+
+The brain sends this document:
+
+```text
+{"schema_version": 1,
+ "commands": [{"player": 12, "move": {"point": [x, y, z]}, "stance": "stand",
+   "aim": {"agent": 4}, "fire": true}]}
+```
+
+- `move` is one of `stop`, `n`, `ne`, `e`, `se`, `s`, `sw`, `w` or `nw`, or `{"point": [x, y, z]}`. A direction is a compass direction on the map plane. `+x` is east and `+y` is north. The puppet walks toward a point. It stops when it is less than 16 units away in x and y.
+- `stance` is `stand`, `crouch` or `prone`.
+- `aim` is `null`, `{"agent": userid}` or `{"point": [x, y, z]}`. The view turns toward the eyes of the agent or toward the point. It turns at most `mapgen_puppet_turn_rate` degrees per game second (360 by default), so it does not jump. The brain adds the reaction delay and the aim error of the aim model when it picks the target.
+- `fire` is `true` or `false`.
+
+`read_response` applies the rules that the plugin applies. The plugin drops a command for a player that is not a puppet, and a command it cannot read.
+
+## From policy commands to the wire
+
+A policy command (`mapgen.sim.policy.Command`) can move along a path to a nav area (`PathToArea`). The plugin cannot find a path on the nav mesh. So the brain turns the path into a point with `to_wire`: `next_waypoint(graph, area, target)` gives the center of the next area on the shortest walk on the nav graph of the simulator map. The walk uses networkx with the edge `distance` as the weight. Directions, stances, aim targets and fire go to the wire unchanged.
+
+Comparisons of the engine and the simulator use the policy commands, not the wire documents. The same recorded observations must give the same policy commands in both.
+
+## Stand-in brain
+
+`StandInBrain(answers, locate_area)` serves the protocol on a free port of `127.0.0.1`. It reads each request with `read_request` and keeps the result in `requests`. It answers with the fixed answers in order and repeats the last one. A request that it cannot read gets status 400. The tests in `tests/build/test_puppet_protocol.py` use it with the hand-written messages in `tests/fixtures/puppet/`.

@@ -55,6 +55,7 @@ docs/dev/
   critics.md               The critics: the finding model, the blocking findings and how they rank.
   build-gateway.md         The HTTP interface of the build service: requests, answers and limits.
   sim-policy.md            The policy interface that the simulator and the puppet players share.
+  puppet-protocol.md       The HTTP protocol between the puppet plugin and the brain.
   build-worker.md          The build worker: its activities, retries and how it starts.
 
 docs/acceptance/

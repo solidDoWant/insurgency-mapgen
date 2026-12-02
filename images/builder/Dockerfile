@@ -40,11 +40,15 @@ FROM base AS sourcemod
 
 ARG MMSOURCE_BUILD=1.12.0-git1231
 ARG SOURCEMOD_BUILD=1.12.0-git7264
+# sm-ripext gives SourcePawn an HTTP client and JSON, which mapgen_puppet uses to talk to the brain.
+# Version and sum as tug2's Dockerfile pins them (stage sourcemod-extensions-ripext).
+ARG RIPEXT_VERSION=1.3.2
+ARG RIPEXT_DIGEST=c3afa6173b2d5210110e139b00cfb03f04c5615f44840d83be46aa60fc497624
 
 WORKDIR /build
 COPY images/builder/sourcemod/SHA256SUMS images/builder/sourcemod/mapgen_telemetry.sp \
      images/builder/sourcemod/mapgen_director.sp images/builder/sourcemod/mapgen_director.games.txt \
-     images/builder/sourcemod/mapgen_cache.inc ./
+     images/builder/sourcemod/mapgen_cache.inc images/builder/sourcemod/mapgen_puppet.sp ./
 RUN <<EOT
 curl -fsSLO "https://mms.alliedmods.net/mmsdrop/${MMSOURCE_BUILD%.*}/mmsource-${MMSOURCE_BUILD}-linux.tar.gz"
 curl -fsSLO "https://sm.alliedmods.net/smdrop/${SOURCEMOD_BUILD%.*}/sourcemod-${SOURCEMOD_BUILD}-linux.tar.gz"
@@ -52,11 +56,18 @@ sha256sum --check --strict SHA256SUMS
 mkdir -p /opt/sourcemod
 tar -xzf "mmsource-${MMSOURCE_BUILD}-linux.tar.gz" -C /opt/sourcemod
 tar -xzf "sourcemod-${SOURCEMOD_BUILD}-linux.tar.gz" -C /opt/sourcemod
+curl -fsSL -o ripext.zip "https://github.com/ErikMinekus/sm-ripext/releases/download/${RIPEXT_VERSION}/sm-ripext-${RIPEXT_VERSION}-linux.zip"
+echo "${RIPEXT_DIGEST}  ripext.zip" | sha256sum --check --strict -
+# The base image has no unzip; Python's zipfile module extracts the archive.
+python3 -I -m zipfile -e ripext.zip /opt/sourcemod
+# The round server is 32-bit; the archive also carries a 64-bit build of the extension.
+rm /opt/sourcemod/addons/sourcemod/extensions/x64/rip.ext.so
 cd /opt/sourcemod/addons/sourcemod/scripting
 ./spcomp64 -i/build -o /opt/sourcemod/addons/sourcemod/plugins/mapgen_telemetry.smx /build/mapgen_telemetry.sp
 # SourceMod never loads plugins/disabled; the worker copies the director up only when a round asks.
 mkdir -p /opt/sourcemod/addons/sourcemod/plugins/disabled
 ./spcomp64 -i/build -o /opt/sourcemod/addons/sourcemod/plugins/disabled/mapgen_director.smx /build/mapgen_director.sp
+./spcomp64 -i/build -o /opt/sourcemod/addons/sourcemod/plugins/disabled/mapgen_puppet.smx /build/mapgen_puppet.sp
 cp /build/mapgen_director.games.txt /opt/sourcemod/addons/sourcemod/gamedata/
 EOT
 
