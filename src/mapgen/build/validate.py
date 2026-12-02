@@ -27,8 +27,9 @@ from mapgen.geometry.collision import BrushPlanes, collision_brushes
 from mapgen.model.bsp_entities import CheckpointEntities, merge_script_entities, read_bsp_entities
 from mapgen.model.bsp_file import open_bsp
 from mapgen.model.mapscript import MapScript, read_map_script
-from mapgen.model.nav import load_nav
-from mapgen.model.objectives import TEAMS, ObjectiveGraph, build_objective_graph
+from mapgen.model.nav import NavMesh, load_nav
+from mapgen.model.navgraph import build_nav_graph, unreachable_targets
+from mapgen.model.objectives import TEAMS, AreaLocator, ObjectiveGraph, build_objective_graph
 
 SCHEMA_VERSION = 1
 # A limit this full leaves too little room for the game's own entities.
@@ -38,6 +39,8 @@ HULL_HALF = 16.0
 HULL_HEIGHT = 72.0
 HULL_LIFT = 1.0
 CLEARANCE = 8.0
+# A spawn point stands on the floor; a nav area further than this above or below it is not under the point.
+SPAWN_NAV_TOLERANCE = 16.0
 _OVERLAP_EPSILON = 1e-6
 
 Vec3 = tuple[float, float, float]
@@ -243,10 +246,12 @@ def validate_map(bsp_path: Path) -> list[Finding]:
     if "txt" not in missing and "nav" not in missing:
         script = read_map_script(sibling["txt"], name)
         entities = merge_script_entities(read_bsp_entities(bsp_path, name), script)
-        graph = build_objective_graph(entities, script, load_nav(sibling["nav"]))
+        mesh = load_nav(sibling["nav"])
+        graph = build_objective_graph(entities, script, mesh)
         findings += check_graph(graph, script)
         findings += check_entities(raw, graph, script)
         findings += check_spawns(entities, raw, bsp_path, elements)
+        findings += check_spawn_navigation(graph, mesh)
     return sorted(findings, key=lambda f: (f.code, f.spec_ids, f.stage or "", f.message))
 
 
@@ -271,6 +276,45 @@ def check_spawns(
         else:
             points.append((ent.origin, spec))
     return found + check_spawn_clearance(points, _brush_list(bsp_path), elements)
+
+
+def check_spawn_navigation(graph: ObjectiveGraph, mesh: NavMesh) -> list[Finding]:
+    """Each spawn point stands on a nav area that has a walkable path to its stage's objective.
+
+    A bot spawned off the mesh, or on an area cut off from the rest, has no path and stands still.
+    """
+    locator = AreaLocator(mesh)
+    nav = build_nav_graph(mesh)
+    found: list[Finding] = []
+    for stage in graph.stages:
+        if stage.objective is None or not stage.objective.nav_areas:
+            continue
+        name = stage.objective.control_point
+        for zone in (stage.attacker_spawn, stage.defender_spawn):
+            if zone is None:
+                continue
+            for point in zone.spawn_points:
+                area = locator.under(point, tolerance=SPAWN_NAV_TOLERANCE)
+                if area is None:
+                    found.append(
+                        Finding(
+                            "spawn_off_nav",
+                            _ids(name),
+                            name,
+                            f"spawn point at {_at(point)} of team {zone.team} is on no nav area",
+                        )
+                    )
+                elif unreachable_targets(nav, [area], stage.objective.nav_areas) == sorted(stage.objective.nav_areas):
+                    found.append(
+                        Finding(
+                            "spawn_unconnected",
+                            _ids(name),
+                            name,
+                            f"spawn point at {_at(point)} of team {zone.team} is on nav area {area}, "
+                            f"which has no path to the objective",
+                        )
+                    )
+    return found
 
 
 def validation_document(name: str, findings: Sequence[Finding]) -> dict[str, Any]:
