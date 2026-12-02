@@ -19,6 +19,7 @@ import collections
 import contextlib
 import datetime
 import logging
+import math
 import os
 import re
 import secrets
@@ -894,10 +895,12 @@ class BuildActivities:
             await con.send([obj.RESTART_COMMAND])
             return True
         con.running = False
+        reloaded_at = self.wall_clock()
+        first_line = len(con.log_lines)
         await con.send([f"changelevel {request.map_name}"])
         await self._await_quiet(con)
         security_bots = request.director_security_bots if request.director else request.bots_per_team
-        if not await self._start_bots(con, request.bots_per_team, since, security_bots):
+        if not await self._start_bots(con, request.bots_per_team, reloaded_at, security_bots, first_line):
             result.status = "bot_round_failed"
             result.errors.append("no bot joined after the map was loaded again; console tail:\n" + "\n".join(con.tail))
             return False
@@ -1010,14 +1013,27 @@ class BuildActivities:
                 break
 
     async def _start_bots(
-        self, con: _RoundConsole, bots_per_team: int, since: float, security_bots: int | None = None
+        self,
+        con: _RoundConsole,
+        bots_per_team: int,
+        since: float,
+        security_bots: int | None = None,
+        first_line: int = 0,
     ) -> bool:
-        """Send the recipe, and re-send the round start until both teams have a bot; ``False`` on timeout."""
+        """Send the recipe, and re-send the round start until both teams have a bot; ``False`` on timeout.
+
+        Only the lines from index ``first_line`` of the console's log and the game-log lines stamped at or
+        after ``since`` count, so bots of an earlier map load do not stand in for the new ones.
+        """
         timing = self.round_timing
 
         def bots_joined() -> bool:
-            lines = [*con.log_lines, *pt.read_server_log_lines(pt.server_logs(con.root, since))]
-            return pt.count_bots(lines).missing_team() is None
+            file_lines = [
+                line
+                for line in pt.read_server_log_lines(pt.server_logs(con.root, since))
+                if (when := pt.log_epoch(line)) is None or when >= math.floor(since)
+            ]
+            return pt.count_bots([*con.log_lines[first_line:], *file_lines]).missing_team() is None
 
         await con.send(pt.round_recipe(bots_per_team, security_bots))
         sent_at = self.clock()
