@@ -255,8 +255,9 @@ class ObjectiveStage:
     stage: str
     objective_done: bool
     spawns_moved: bool | None = None
-    # Cache stage: the last damage attempt (from 1; the one that destroyed the cache, when it did) and the
-    # game seconds after ``stage_start`` at which it was sent.
+    # The last attempt (from 1) of a stage the check tried: a cache's last damage attempt (the one that
+    # destroyed it, when it did), or 1 for a capture's one teleport. ``delay_seconds`` is the game seconds
+    # after ``stage_start`` at which a cache attempt was sent.
     attempt: int | None = None
     delay_seconds: float | None = None
     # Cache stage: the console lines of each attempt that name the cache, each prefixed ``attempt N: ``.
