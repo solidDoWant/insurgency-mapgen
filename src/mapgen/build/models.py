@@ -124,6 +124,10 @@ class RoundResult:
     insurgent_bots: int = 0
     # Stuck events per bot-minute; the workflow fills it in.
     stuck_rate: float | None = None
+    # Stuck episodes (see ``mapgen.build.stuck``), and their count per bot-minute; ``None`` in a summary
+    # written before episodes were counted.
+    stuck_episodes: int | None = None
+    stuck_episode_rate: float | None = None
     timescale: int = 1
     wall_minutes: float = 0.0
     # Server frame time in milliseconds, from the round's ``stats`` replies; ``None`` without a usable reply.
@@ -243,3 +247,10 @@ class SummaryInput:
 def builder_tag(environ: Mapping[str, str]) -> str | None:
     """The builder image tag the chart passed to this process, or ``None`` when unset."""
     return environ.get(BUILDER_TAG_ENV, "").strip() or None
+
+
+def stuck_episode_rate(round_: RoundResult) -> float | None:
+    """Stuck episodes / (bots x minutes the round ran); ``None`` without episodes, bots or time."""
+    if round_.stuck_episodes is None or round_.bots <= 0 or round_.minutes <= 0:
+        return None
+    return round(round_.stuck_episodes / (round_.bots * round_.minutes), 6)

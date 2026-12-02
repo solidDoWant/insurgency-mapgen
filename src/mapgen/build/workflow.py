@@ -30,6 +30,7 @@ from mapgen.build.models import (
     PlaytestInput,
     PlaytestResult,
     SummaryInput,
+    stuck_episode_rate,
     stuck_rate,
 )
 
@@ -143,7 +144,9 @@ async def _play(activity: str, build: BuildInput, summary: BuildSummary) -> None
             break
     assert played is not None
     summary.nav_area_count = played.nav_area_count
-    summary.rounds = [replace(r, stuck_rate=stuck_rate(r)) for r in played.rounds]
+    summary.rounds = [
+        replace(r, stuck_rate=stuck_rate(r), stuck_episode_rate=stuck_episode_rate(r)) for r in played.rounds
+    ]
     summary.patch_version = played.patch_version
     reached = [r.stages_reached for r in summary.rounds if r.stages_reached is not None]
     summary.stages_reached = max(reached) if reached else None
