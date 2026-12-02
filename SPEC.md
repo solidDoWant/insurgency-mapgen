@@ -128,8 +128,9 @@ CI time is a cost on every change: longer runs mean slower and more expensive de
 | 1. Measure | A report for each of the 13 official checkpoint maps, plus corpus-wide ranges for every metric | Phase 1 checklist below |
 | 2. Build | A hand-written spec becomes a playable checkpoint map: spec format, VMF writer with spec IDs, map-script writer, checkpoint validator, and a build service on the cluster for compile, nav and bot rounds (design: `docs/design/phase-2.md`) | `docs/acceptance/phase-2.md`: a hand-written spec loads on the server, bots play it, and its report reads inside the corpus ranges where intended |
 | 3. Tier 1, playable greybox | Director + Builder loop (headless Claude Code), solvers, plan critics, bot match farm with SourceMod telemetry (design: `docs/design/phase-3.md`) | `docs/acceptance/phase-3.md`: 20 generated maps in a row pass every automated gate with no human fixes |
-| 4. Tier 2, community-good | Asset catalog, themed module kits, lighting, screenshot rig, vision critics, ratings and `!fb` notes | Blind rating at or above the median Workshop checkpoint map |
-| 5. Tier 3, official-grade | Population search, pattern library, preference model, performance tuning, ship polish | Players can't tell it from official maps better than chance |
+| 4. Playtest model | A fast simulator built from each map's nav mesh and BSP, calibrated against the engine; puppet players driven by the same policies inside the real game; a simulator pre-screen in the generator (design: `docs/design/phase-4.md`) | `docs/acceptance/phase-4.md`: the simulator ranks the stock maps the way the engine does, and the generator scores in the simulator and confirms in the engine |
+| 5. Tier 2, community-good | Asset catalog, themed module kits, lighting, screenshot rig, vision critics, ratings and `!fb` notes | Blind rating at or above the median Workshop checkpoint map |
+| 6. Tier 3, official-grade | Population search, pattern library, preference model, performance tuning, ship polish | Players can't tell it from official maps better than chance |
 
 Later phases are listed at feature level. The planner breaks each one down when it starts, from the design doc.
 
