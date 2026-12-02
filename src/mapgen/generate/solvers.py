@@ -20,6 +20,8 @@ from mapgen.spec.lint import (
     MIN_WALKABLE_GAP,
     _graph,
     _place_openings,
+    attacker_route,
+    defender_area_candidates,
     lint_spec,
     near_miss_axis,
     objective_area,
@@ -31,7 +33,6 @@ from mapgen.spec.model import GRID, Box, Finding, Spec, Stage
 SOLVER_ORDER = ("grid", "openings", "ramps", "capture zones", "defender areas", "cover gaps", "spawns", "map name")
 MIN_OPENING_WIDTH = GRID
 SPAWN_SEARCH_LIMIT = 2000
-MIN_CLEAR_ZONE = 2 * GRID
 
 
 @dataclass(frozen=True)
@@ -374,7 +375,11 @@ def _relocate_cramped_spawns(edit: _Edit) -> None:
             if spawn.area != current or current not in graph:
                 continue
             distance = nx.single_source_shortest_path_length(graph, current)
-            candidates = sorted((a for a in areas if a in distance), key=lambda a: (distance[a], a))
+            barred: set[str] = set()
+            goal = objective_area(spec, stage)
+            if side == "defenders" and goal is not None:
+                barred = attacker_route(stage, goal, graph) | {goal.id}
+            candidates = sorted((a for a in areas if a in distance and a not in barred), key=lambda a: (distance[a], a))
             best = None
             for name in candidates:
                 trial_spawn = spawn.model_copy(update={"area": name, "zone": areas[name].box})
@@ -419,32 +424,17 @@ def _solve_defender_areas(edit: _Edit, spec: Spec) -> None:
     the zone is cut down to fit it and the spawn solver then finds room for the points.
     """
     graph = _graph(spec, _place_openings(spec, []))
-    areas = {area.id: area for area in spec.areas}
     stages = {stage.id: stage for stage in spec.stages}
     for ids in _names(lint_spec(spec), "defender-spawn-in-objective-area", "defender-spawn-on-attacker-route"):
         stage = stages[ids[0]]
         goal = objective_area(spec, stage)
         if goal is None or stage.defenders is None or stage.attackers is None or goal.id not in graph:
             continue
-        start = stage.attackers.area
-        route: set[str] = set()
-        if start in graph and nx.has_path(graph, start, goal.id):
-            route = {n for path in nx.all_shortest_paths(graph, start, goal.id) for n in path}
-        distance = nx.single_source_shortest_path_length(graph, goal.id)
         spawn = stage.defenders
-        fits = [
-            a
-            for a in areas.values()
-            if a.id in distance
-            and a.id not in route
-            and a.id != goal.id
-            and a.size[0] >= MIN_CLEAR_ZONE
-            and a.size[1] >= MIN_CLEAR_ZONE
-        ]
+        fits = [a for a, reason in defender_area_candidates(spec, stage, goal, graph) if reason is None]
         if not fits:
             continue
-        # prefer a different area than the attackers' own, then the nearest to the objective
-        target = min(fits, key=lambda a: (distance[a.id], a.id))
+        target = fits[0]
         node = edit.element(stage.id)
         assert node is not None
         edit.set(stage.id, node["defenders"], "area", "defenders.area", target.id)
