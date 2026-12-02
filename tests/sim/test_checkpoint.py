@@ -1,0 +1,302 @@
+"""The checkpoint rules on maps built in code."""
+
+from __future__ import annotations
+
+import json
+import math
+from dataclasses import replace
+
+import numpy as np
+import pytest
+
+from mapgen.sim.checkpoint import CheckpointRules, capture_seconds
+from mapgen.sim.core import TICK, AgentSpec, Batch, TickHook
+from mapgen.sim.engagement import Engagement
+from mapgen.sim.map import SimArea, SimEdge, SimMap, SimObjective, SimStage, SimZone, visibility_matrix
+from mapgen.sim.settings import OWNER_SERVER, ROUND_SERVER, GameSettings, SettingsError, profile
+
+ATTACK, DEFEND = 2, 3
+
+
+def _area(i: int) -> SimArea:
+    x0 = (i - 1) * 100.0
+    corners = ((x0, 0.0, 0.0), (x0 + 100, 0.0, 0.0), (x0 + 100, 100.0, 0.0), (x0, 100.0, 0.0))
+    return SimArea(i, (x0 + 50, 50.0, 0.0), 0, corners, None)
+
+
+def _stage(index: int, kind: str, zone_area: int, attack_spawn: int, defend_spawn: int) -> SimStage:
+    centre = (zone_area * 100.0 - 50, 50.0, 0.0)
+    return SimStage(
+        index,
+        SimObjective(kind, centre, (zone_area,)),
+        SimZone("a", ATTACK, ((attack_spawn * 100.0 - 50, 50.0, 0.0),), (attack_spawn,)),
+        SimZone("d", DEFEND, ((defend_spawn * 100.0 - 50, 50.0, 0.0),), (defend_spawn,)),
+    )
+
+
+def _map(kinds: tuple[str, ...] = ("capture_zone", "capture_zone"), sees_all: bool = False) -> SimMap:
+    areas = tuple(_area(i) for i in range(1, 9))
+    edges = tuple(SimEdge(s, t, 100.0, 100.0 / 220, "walk") for s in range(1, 9) for t in (s - 1, s + 1) if 1 <= t <= 8)
+    ids = [a.id for a in areas]
+    sees = {i: [j for j in ids if j != i] for i in ids} if sees_all else {}
+    spots = [(3, 1, 8), (5, 2, 7), (6, 1, 8)]
+    stages = tuple(_stage(i, kind, *spots[i]) for i, kind in enumerate(kinds))
+    return SimMap("code_map", ATTACK, areas, edges, visibility_matrix(ids, sees), stages)
+
+
+def _agents(attackers: int = 1, defenders: int = 1, attack_at: int = 3, defend_at: int = 8) -> list[AgentSpec]:
+    return [AgentSpec(ATTACK, ((attack_at,),)) for _ in range(attackers)] + [
+        AgentSpec(DEFEND, ((defend_at,),)) for _ in range(defenders)
+    ]
+
+
+def _play(
+    sim: SimMap,
+    agents: list[AgentSpec],
+    settings: GameSettings = ROUND_SERVER,
+    hooks: tuple[TickHook, ...] = (),
+    *,
+    rounds: int = 1,
+    limit: float | None = None,
+    seed: int = 1,
+) -> tuple[Batch, CheckpointRules]:
+    rules = CheckpointRules(sim, settings)
+    batch = Batch(
+        sim,
+        agents,
+        seed=seed,
+        rounds=rounds,
+        time_limit=limit or rules.time_limit,
+        hooks=(*hooks, rules),
+        ends_on_arrival=False,
+    )
+    batch.run()
+    return batch, rules
+
+
+def _kill_at(time: float, agent: int) -> TickHook:
+    def hook(batch: Batch, sight: object) -> None:
+        if abs(batch.time - time) < TICK / 2:
+            batch.alive[:, agent] = False
+
+    return hook
+
+
+def _outcome(batch: Batch, rules: CheckpointRules) -> dict[str, object]:
+    return rules.document(batch)["rounds"][0]  # type: ignore[index,no-any-return]
+
+
+@pytest.mark.parametrize(
+    ("attackers", "seconds"),
+    [(1, 30.0), (2, 24.0), (3, 20.0), (4, 30 / 1.75), (5, 15.0), (6, 15.0), (9, 15.0)],
+)
+def test_capture_time_follows_the_number_of_attackers_up_to_the_cap(attackers: int, seconds: float) -> None:
+    assert capture_seconds(attackers) == pytest.approx(seconds)
+    sim = _map(("capture_zone",))
+    batch, rules = _play(sim, _agents(attackers))
+    result = _outcome(batch, rules)
+    assert result["outcome"] == "attackers_win"
+    assert result["ended_at"] == pytest.approx(seconds, abs=TICK)
+
+
+def test_a_defender_in_the_zone_blocks_the_capture_and_the_round_runs_to_the_time_limit() -> None:
+    batch, rules = _play(_map(("capture_zone",)), _agents(2, 1, defend_at=3), limit=60.0)
+    result = _outcome(batch, rules)
+    assert result["stages_done"] == [None]
+    assert result["outcome"] == "time_limit"
+    assert result["ended_at"] == pytest.approx(60.0, abs=TICK)
+
+
+def test_the_capture_restarts_when_the_attacker_leaves_the_zone() -> None:
+    def leave_and_return(batch: Batch, sight: object) -> None:
+        # At 20 s the only attacker steps out of the zone for one tick.
+        if abs(batch.time - 20.0) < TICK / 2:
+            batch.place(np.array([[True, False]]), np.array([[2, 0]]))
+        if abs(batch.time - 20.1) < TICK / 2:
+            batch.place(np.array([[True, False]]), np.array([[3, 0]]))
+
+    batch, rules = _play(_map(("capture_zone",)), _agents(1), hooks=(leave_and_return,))
+    assert _outcome(batch, rules)["ended_at"] == pytest.approx(20.1 + 30.0, abs=2 * TICK)
+
+
+def test_a_cache_stage_completes_when_the_cache_is_destroyed() -> None:
+    settings = replace(ROUND_SERVER, cache_destroy_time=8.0)
+    batch, rules = _play(_map(("cache",)), _agents(1, 1, defend_at=3), settings)
+    result = _outcome(batch, rules)
+    assert result["outcome"] == "attackers_win"
+    assert result["ended_at"] == pytest.approx(8.0, abs=TICK)
+
+
+def test_a_cache_stage_does_not_complete_while_no_attacker_is_at_the_cache() -> None:
+    batch, rules = _play(_map(("cache",)), _agents(1, 1, attack_at=1), limit=60.0)
+    result = _outcome(batch, rules)
+    assert result["stages_done"] == [None]
+    assert result["outcome"] == "time_limit"
+
+
+def test_stages_advance_and_waves_respawn_at_the_new_spawn() -> None:
+    # Two attackers take stage 0 at 24 s. Attacker 0 dies at 40 s, which calls a wave:
+    # it must appear in stage 1's spawn (area 2), not stage 0's (area 1).
+    settings = replace(ROUND_SERVER, wave_dpr_attackers=0.5)
+    batch, rules = _play(_map(), _agents(2, 1), settings, hooks=(_kill_at(40.0, 0),), limit=45.0)
+    result = _outcome(batch, rules)
+    assert result["stages_done"][0] == pytest.approx(24.0, abs=TICK)  # type: ignore[index]
+    assert result["stage"] == 1
+    assert batch.alive[0, 0]
+    assert batch.area_ids[0, 0] == 2
+
+
+def test_the_first_wave_goes_to_the_first_stage_spawn() -> None:
+    settings = replace(ROUND_SERVER, wave_dpr_attackers=0.5)
+    batch, rules = _play(_map(), _agents(2, 1, attack_at=2), settings, hooks=(_kill_at(1.0, 0),), limit=2.0)
+    assert batch.area_ids[0, 0] == 1
+    assert batch.alive[0, 0]
+    assert rules.document(batch)["rounds"][0]["waves"] == [{"time": pytest.approx(1.0), "team": "attackers"}]  # type: ignore[index]
+
+
+def test_attacker_waves_stop_when_the_configured_count_is_used() -> None:
+    settings = replace(ROUND_SERVER, wave_dpr_attackers=0.5, wave_count_attackers=1)
+    hooks = (_kill_at(1.0, 0), _kill_at(2.0, 0))
+    batch, rules = _play(_map(), _agents(2, 1, attack_at=2), settings, hooks=hooks, limit=3.0)
+    assert len(_outcome(batch, rules)["waves"]) == 1  # type: ignore[arg-type]
+    assert not batch.alive[0, 0]
+
+
+def test_a_wave_waits_for_the_dead_ratio() -> None:
+    settings = replace(ROUND_SERVER, wave_dpr_attackers=0.6)
+    batch, rules = _play(_map(), _agents(2, 1, attack_at=2), settings, hooks=(_kill_at(1.0, 0),), limit=3.0)
+    assert _outcome(batch, rules)["waves"] == []
+    assert not batch.alive[0, 0]
+
+
+def test_the_last_stage_uses_the_finale_ratio() -> None:
+    settings = replace(ROUND_SERVER, wave_dpr_attackers=0.9, wave_dpr_attackers_finale=0.4, wave_count_attackers=3)
+    batch, rules = _play(
+        _map(("capture_zone",)), _agents(2, 1, attack_at=2), settings, hooks=(_kill_at(1.0, 0),), limit=3.0
+    )
+    assert len(_outcome(batch, rules)["waves"]) == 1  # type: ignore[arg-type]
+
+
+def test_defender_waves_are_limited_for_each_stage() -> None:
+    settings = replace(ROUND_SERVER, wave_dpr_defenders=0.5, wave_count_defenders_per_obj=1)
+    hooks = (_kill_at(1.0, 1), _kill_at(2.0, 1))
+    batch, rules = _play(_map(), _agents(1, 2, attack_at=1), settings, hooks=hooks, limit=3.0)
+    assert [w["team"] for w in _outcome(batch, rules)["waves"]] == ["defenders"]  # type: ignore[attr-defined]
+
+
+def test_a_capture_adds_the_configured_waves() -> None:
+    settings = replace(ROUND_SERVER, wave_dpr_attackers=0.5, wave_count_attackers=0, wave_capture_increment=1)
+    hooks = (_kill_at(35.0, 0),)
+    batch, rules = _play(_map(), _agents(2, 1), settings, hooks=hooks, limit=36.0)
+    assert len(_outcome(batch, rules)["waves"]) == 1  # type: ignore[arg-type]
+
+
+def _counter(**changes: object) -> GameSettings:
+    return replace(ROUND_SERVER, counterattack_disable=False, counterattack_always=True, **changes)  # type: ignore[arg-type]
+
+
+def test_counterattacks_are_off_in_the_default_profile() -> None:
+    batch, rules = _play(_map(), _agents(1, 1), limit=40.0)
+    result = _outcome(batch, rules)
+    assert result["stage"] == 1
+    assert result["stages_done"][0] == pytest.approx(30.0, abs=TICK)  # type: ignore[index]
+
+
+def test_a_held_zone_ends_the_counterattack_after_its_duration_and_the_stage_advances() -> None:
+    settings = _counter(counterattack_delay=12.0, counterattack_duration=20.0, wave_count_defenders=0)
+    batch, rules = _play(_map(), _agents(1, 1, defend_at=3), replace(settings, wave_count_defenders=0), limit=200.0)
+    # A defender stands in the zone: the attacker cannot capture, so stage 0 never ends.
+    assert _outcome(batch, rules)["stage"] == 0
+    batch, rules = _play(_map(), _agents(1, 1), settings, limit=200.0)
+    result = _outcome(batch, rules)
+    assert result["stages_done"][0] == pytest.approx(30.0, abs=TICK)  # type: ignore[index]
+    assert result["stage"] == 1
+    # Stage 1 is the last: its capture needs the attacker to walk there; the stage moved on at 30 + 12 + 20.
+    assert result["ended_at"] == pytest.approx(200.0, abs=TICK)
+
+
+def test_a_counterattack_waits_for_its_delay_before_the_defenders_can_retake_the_zone() -> None:
+    settings = _counter(counterattack_delay=12.0, counterattack_duration=65.0, wave_count_attackers=0)
+    # The attacker dies right after the capture, so the defender walks in and retakes the zone.
+    hooks = (_kill_at(31.0, 0), _place_defender(31.5, 3))
+    batch, rules = _play(_map(), _agents(1, 1), settings, hooks=hooks, limit=200.0)
+    result = _outcome(batch, rules)
+    # Delay 12 s, then twice as fast as 30 s with one defender: 15 s.
+    assert result["outcome"] == "defenders_win"
+    assert result["ended_at"] == pytest.approx(30.0 + 12.0 + 15.0, abs=2 * TICK)
+
+
+def _place_defender(time: float, area: int) -> TickHook:
+    def hook(batch: Batch, sight: object) -> None:
+        if abs(batch.time - time) < TICK / 2:
+            batch.place(np.array([[False, True]]), np.array([[0, area]]))
+
+    return hook
+
+
+def test_the_last_stage_uses_the_finale_counterattack_timing() -> None:
+    settings = _counter(counterattack_delay=1.0, counterattack_delay_finale=20.0, counterattack_duration_finale=40.0)
+    batch, rules = _play(_map(("capture_zone",)), _agents(1, 1), settings, limit=200.0)
+    result = _outcome(batch, rules)
+    assert result["outcome"] == "attackers_win"
+    assert result["ended_at"] == pytest.approx(30.0 + 20.0 + 40.0, abs=2 * TICK)
+
+
+def test_a_cache_has_no_counterattack() -> None:
+    batch, rules = _play(_map(("cache",)), _agents(1, 1), _counter(), limit=200.0)
+    assert _outcome(batch, rules)["ended_at"] == pytest.approx(5.0, abs=TICK)
+
+
+def test_the_chance_of_a_counterattack_follows_the_setting_when_not_always() -> None:
+    settings = replace(_counter(counterattack_chance=0.0), counterattack_always=False)
+    batch, rules = _play(_map(("capture_zone",)), _agents(1, 1), settings, limit=200.0)
+    assert _outcome(batch, rules)["ended_at"] == pytest.approx(30.0, abs=TICK)
+
+
+def test_the_round_ends_at_the_time_limit() -> None:
+    batch, rules = _play(_map(), _agents(1, 1, attack_at=1), limit=30.0)
+    result = _outcome(batch, rules)
+    assert result["outcome"] == "time_limit"
+    assert result["ended_at"] == pytest.approx(30.0, abs=TICK)
+
+
+def test_the_default_round_time_is_the_round_server_value() -> None:
+    assert CheckpointRules(_map()).time_limit == 900.0
+    assert profile("round-server") is ROUND_SERVER
+    assert profile("owner-server").counterattack_disable is False
+    with pytest.raises(SettingsError):
+        profile("nope")
+
+
+def test_bm2_respawn_puts_defenders_at_spawn_points_near_the_objective() -> None:
+    settings = replace(OWNER_SERVER, counterattack_disable=True, wave_dpr_defenders=0.5)
+    # The stage 0 objective is in area 3; spawn points of any team within 400 units: attacker spawn (area 1, 200 away).
+    batch, _ = _play(_map(), _agents(1, 2, attack_at=1), settings, hooks=(_kill_at(1.0, 1),), limit=2.0)
+    assert batch.alive[0, 1]
+    assert batch.area_ids[0, 1] in {1, 2, 4, 5, 6, 7}  # never the far defender spawn in area 8
+    assert batch.area_ids[0, 1] != 8
+
+
+def test_without_bm2_respawn_defenders_appear_in_the_defender_spawn_zone() -> None:
+    settings = replace(ROUND_SERVER, wave_dpr_defenders=0.5)
+    batch, _ = _play(_map(), _agents(1, 2, attack_at=1), settings, hooks=(_kill_at(1.0, 1),), limit=2.0)
+    assert batch.area_ids[0, 1] == 8
+
+
+def test_rule_results_are_the_same_bytes_on_every_run() -> None:
+    def run() -> bytes:
+        sim = _map(sees_all=True)
+        agents = _agents(3, 3, attack_at=3, defend_at=4)
+        engagement = Engagement(["rifle"] * 6)
+        batch, rules = _play(
+            sim, agents, replace(ROUND_SERVER, wave_dpr_attackers=0.3), (engagement,), rounds=6, limit=60.0, seed=5
+        )
+        return rules.document_bytes(batch)
+
+    first = run()
+    assert first == run()
+    assert json.loads(first)["schema"] == {"name": "sim_checkpoint", "version": 1}
+
+
+def test_capture_seconds_of_nobody_is_infinite() -> None:
+    assert math.isinf(capture_seconds(0))

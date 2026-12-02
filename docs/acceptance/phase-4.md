@@ -20,7 +20,7 @@ Each automated scenario lists its tests on its `Tests:` line, as pytest node IDs
 4. Movement follows the nav graph at the speeds in `navgraph.py`: an agent's time between two areas matches the path length over its speed within 5%, and no agent ever stands outside a nav area (x and y, with the vertical tolerance).
    Tests: `tests/sim/test_core.py::test_arrival_time_is_path_length_over_speed`, `tests/sim/test_core.py::test_no_agent_is_ever_outside_a_nav_area`, `tests/sim/test_core.py::test_an_agent_on_a_ladder_counts_as_inside_the_area_it_leaves`
 5. Checkpoint rules: a capture completes in the capture time for the number of attackers in the zone, a cache stage completes when the cache is destroyed, stages advance and spawns move, counterattacks and waves follow the settings profile (the default matches the round servers), and the round ends on the final objective or the time limit.
-   Tests:
+   Tests: `tests/sim/test_checkpoint.py::test_capture_time_follows_the_number_of_attackers_up_to_the_cap` `tests/sim/test_checkpoint.py::test_a_cache_stage_completes_when_the_cache_is_destroyed` `tests/sim/test_checkpoint.py::test_stages_advance_and_waves_respawn_at_the_new_spawn` `tests/sim/test_checkpoint.py::test_a_counterattack_waits_for_its_delay_before_the_defenders_can_retake_the_zone` `tests/sim/test_checkpoint.py::test_attacker_waves_stop_when_the_configured_count_is_used` `tests/sim/test_checkpoint.py::test_counterattacks_are_off_in_the_default_profile` `tests/sim/test_checkpoint.py::test_the_round_ends_at_the_time_limit`
 6. A batch of 1,000 rounds of 15 game minutes (0.1 game second tick, 6 v 6, `ministry_coop`, rays on) runs in under 60 seconds on the VM.
    Tests:
 

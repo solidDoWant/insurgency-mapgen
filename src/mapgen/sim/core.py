@@ -174,6 +174,7 @@ class Batch:
         time_limit: float,
         hooks: Sequence[TickHook] = (),
         refine_sight: SightRefiner = keep_nav_sight,
+        ends_on_arrival: bool = True,
     ) -> None:
         if seed < 0:
             raise SimCoreError("the seed must be zero or more")
@@ -189,6 +190,8 @@ class Batch:
         self.time_limit = time_limit
         self.hooks = tuple(hooks)
         self.refine_sight = refine_sight
+        # With the checkpoint rules the round ends on the objectives or the time limit, not on arrival.
+        self.ends_on_arrival = ends_on_arrival
         self.geometry = _Geometry(sim_map)
         self.generators = [np.random.default_rng(s) for s in _round_seeds(seed, rounds)]
         self.tick = 0
@@ -222,6 +225,8 @@ class Batch:
         self.progress = np.zeros((rounds, count), dtype=np.float64)
         self.arrived_at = np.where(self.route_length == 0, 0.0, np.nan)
         self.round_over = np.zeros(rounds, dtype=bool)
+        # A dead agent does not move, see or get seen until `place` puts it back.
+        self.alive = np.ones((rounds, count), dtype=bool)
         self.ended_at = np.full(rounds, np.nan)
         self.first_seen_time = np.full((rounds, count), np.nan)
         self.first_seen_enemy = np.full((rounds, count), -1, dtype=np.int64)
@@ -270,7 +275,7 @@ class Batch:
         self.tick += 1
         now = self.time
         live = ~self.round_over[:, None]
-        active = live & (self.step_index < self.route_length)
+        active = live & self.alive & (self.step_index < self.route_length)
         self.progress = np.where(active, self.progress + TICK, self.progress)
         while True:
             slot = np.minimum(self.step_index, self.route_edges.shape[2] - 1)
@@ -288,9 +293,27 @@ class Batch:
         sight = self._sight(now)
         for hook in self.hooks:
             hook(self, sight)
-        done = ~self.round_over & (~np.isnan(self.arrived_at).any(axis=1) | (now >= self.time_limit - TICK / 2))
+        arrived = ~np.isnan(self.arrived_at).any(axis=1) & self.ends_on_arrival
+        done = ~self.round_over & (arrived | (now >= self.time_limit - TICK / 2))
         self.ended_at = np.where(done, now, self.ended_at)
         self.round_over |= done
+
+    def place(self, mask: Bools, area_ids: Ints) -> None:
+        """Stand the agents of `mask` (R x A) still, alive, in the nav areas `area_ids` (R x A).
+
+        This is how spawns and respawns move agents; the agents keep no route.
+        """
+        index = self.geometry.index
+        goal = np.array(
+            [index[int(a)] if m else 0 for a, m in zip(area_ids.ravel(), mask.ravel(), strict=True)], dtype=np.int64
+        )
+        goal = goal.reshape(mask.shape)
+        self.goal = np.where(mask, goal, self.goal)
+        self.route_length = np.where(mask, 0, self.route_length)
+        self.step_index = np.where(mask, 0, self.step_index)
+        self.progress = np.where(mask, 0.0, self.progress)
+        self.alive = self.alive | mask
+        self._place()
 
     def _place(self) -> None:
         """Set positions and areas from each agent's edge and progress."""
@@ -329,7 +352,8 @@ class Batch:
         column = self.area_index[:, None, :]
         bits = packed[self.area_index[:, :, None], column >> 3] & (0x80 >> (column & 7)).astype(np.uint8)
         enemies = self.team[:, None] != self.team[None, :]
-        candidates = (bits != 0) & enemies[None] & ~self.round_over[:, None, None]
+        living = self.alive[:, :, None] & self.alive[:, None, :]
+        candidates = (bits != 0) & enemies[None] & living & ~self.round_over[:, None, None]
         sight = self.refine_sight(self.sim_map, self.positions, candidates)
         new = sight.any(axis=2) & np.isnan(self.first_seen_time)
         self.first_seen_time = np.where(new, now, self.first_seen_time)
@@ -385,6 +409,7 @@ def run_batch(
     time_limit: float,
     hooks: Sequence[TickHook] = (),
     refine_sight: SightRefiner = keep_nav_sight,
+    ends_on_arrival: bool = True,
 ) -> bytes:
     """Play a batch to the end and return its results as deterministic JSON bytes."""
     batch = Batch(
@@ -395,6 +420,7 @@ def run_batch(
         time_limit=time_limit,
         hooks=hooks,
         refine_sight=refine_sight,
+        ends_on_arrival=ends_on_arrival,
     )
     batch.run()
     return dumps(batch.document())

@@ -81,4 +81,4 @@ A `service` test sends real builds to the live build service. Agents never set t
 
 ## Acceptance tests
 
-The checklist for a phase is `docs/acceptance/phase-N.md`. Each scenario names its tests on a `Tests:` line, as pytest node IDs. `make scoreboard` runs those tests and prints which scenarios pass. A scenario whose tests are live shows `live: not run` when `MAPGEN_LIVE_TESTS` is not `1`. It is neither passing nor failing, and the scoreboard prints how many scenarios are in that state. A test name describes the behaviour that the test checks. It never names a scenario number.
+The checklist for a phase is `docs/acceptance/phase-N.md`. Each scenario names its tests on a `Tests:` line, as pytest node IDs. `make scoreboard` runs those tests and prints which scenarios pass. A scenario whose tests are live shows `live: not run` when `MAPGEN_LIVE_TESTS` is not `1`. It is neither passing nor failing, and the scoreboard prints how many scenarios are in that state. A test name describes the behaviour that the test checks. It never names a scenario number. [`sim-rules.md`](sim-rules.md) describes the engagement model and the checkpoint rules.
