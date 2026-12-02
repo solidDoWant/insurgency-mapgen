@@ -80,6 +80,9 @@ _ZONE = re.compile(r"^\[ins_spawnzone\] '(?P<zone>[^']+)' (?P<state>enabled|disa
 # The server's reply to a cvar change: ``"sv_cheats" = "1"``.
 _CHEATS_ON = re.compile(r'"sv_cheats" = "1"')
 _CAPTURED = re.compile(r'^L [^"]*Team "#Team_Security" triggered "obj_captured"')
+# The plugin's own record of a capture; the last stage's capture ends the round, and the game's
+# ``obj_captured`` line is not relied on there.
+_PLUGIN_CAPTURED = re.compile(r"^L [^\"]*mapgen_telemetry captured i=(?P<stage>\d+) team=2(?:\s|$)")
 _DESTROYED = re.compile(r"^L [^\"]*mapgen_telemetry destroyed i=(?P<stage>\d+)(?:\s|$)")
 _STAGE_START = re.compile(r"^L [^\"]*mapgen_telemetry stage_start i=(?P<stage>\d+)(?:\s|$)")
 _TELEPORTED = re.compile(r"mapgen_telemetry teleported uid=(?P<uid>\d+) team=(?P<team>\d+)(?:\s|$)")
@@ -152,9 +155,18 @@ def cheats_confirmed(line: str) -> bool:
     return _CHEATS_ON.search(line) is not None
 
 
-def captured(lines: Iterable[str]) -> bool:
-    """Whether Security captured a point in these game-log lines."""
-    return any(_CAPTURED.match(line) for line in lines)
+def captured(lines: Iterable[str], stage: int | None = None) -> bool:
+    """Whether Security captured a point in these game-log lines.
+
+    With ``stage`` (from 0), the plugin's ``captured i=<stage> team=2`` line counts too: the capture
+    of the last stage ends the round, so the game may log no ``obj_captured`` for it.
+    """
+    for line in lines:
+        if _CAPTURED.match(line):
+            return True
+        if stage is not None and (m := _PLUGIN_CAPTURED.match(line)) is not None and int(m["stage"]) == stage:
+            return True
+    return False
 
 
 def destroyed(lines: Iterable[str], stage: int) -> bool:
@@ -245,7 +257,7 @@ def stage_result(plan: Sequence[StagePlan], index: int, lines: Sequence[str]) ->
     stage = plan[index]
     last = index + 1 >= len(plan)
     moved = None if last else spawns_moved(zone_states(lines), stage.zone, plan[index + 1].zone)
-    done = captured(lines) if stage.kind == "capture" else destroyed(lines, index)
+    done = captured(lines, index) if stage.kind == "capture" else destroyed(lines, index)
     if stage.kind == "cache" and not done:
         return ObjectiveStage(
             stage=stage.stage, objective_done=False, developer_lines=cache_developer_lines(lines, stage.stage)

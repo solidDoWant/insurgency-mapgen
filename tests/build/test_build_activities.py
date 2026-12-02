@@ -298,6 +298,7 @@ TIMING = pt.RoundTiming(
     poll_seconds=0.05,
     cheats_wait_seconds=0.15,
     reply_seconds=0.02,
+    reply_wait_seconds=0.1,
     spawn_protection_seconds=0.1,
     cache_interval_seconds=0.05,
     candidate_seconds=0.3,
