@@ -30,6 +30,7 @@ from mapgen.model.mapscript import MapScript, read_map_script
 from mapgen.model.nav import NavMesh, load_nav
 from mapgen.model.navgraph import build_nav_graph, unreachable_targets
 from mapgen.model.objectives import TEAMS, AreaLocator, ObjectiveGraph, build_objective_graph
+from mapgen.spec.ring import RING_KEY, RING_RADIUS
 
 SCHEMA_VERSION = 1
 # A limit this full leaves too little room for the game's own entities.
@@ -260,11 +261,12 @@ def check_spawns(
 ) -> list[Finding]:
     """Spawn points lie in a zone of their team and keep their clearance."""
     ids_at = {e.origin: e.mapgen_id for e in raw if e.classname == "ins_spawnpoint"}
+    ring_at = {e.origin for e in raw if e.classname == "ins_spawnpoint" and RING_KEY in e.keys}
     found: list[Finding] = []
     points: list[tuple[Vec3, str | None]] = []
     for ent in entities.of_class("ins_spawnpoint"):
         spec = ids_at.get(ent.origin) or elements_at(ent.origin, elements)
-        if ent.orphaned:
+        if ent.orphaned and ent.origin not in ring_at:
             found.append(
                 Finding(
                     "spawn_outside_zone",
@@ -276,6 +278,43 @@ def check_spawns(
         else:
             points.append((ent.origin, spec))
     return found + check_spawn_clearance(points, _brush_list(bsp_path), elements)
+
+
+def validate_warnings(bsp_path: Path) -> list[str]:
+    """The warnings for the compiled map at `bsp_path`; none when its map script is missing."""
+    name = bsp_path.stem
+    script_path = bsp_path.parent / f"{name}.txt"
+    if not bsp_path.is_file() or not script_path.is_file():
+        return []
+    entities = merge_script_entities(read_bsp_entities(bsp_path, name), read_map_script(script_path, name))
+    return spawn_warnings(entities, _raw_entities(bsp_path))
+
+
+def spawn_warnings(entities: CheckpointEntities, raw: Sequence[RawEntity]) -> list[str]:
+    """Spawn points of one stage within `RING_RADIUS` of another stage's objective. They do not fail a map.
+
+    The respawn plugin teleports bots to any spawn point that close, whatever its zone.
+    """
+    owners = {e.origin: e.mapgen_id for e in raw if e.classname == "ins_spawnpoint"}
+    objectives: list[tuple[str, Vec3]] = []
+    for ent in entities.entities:
+        if ent.classname == "point_controlpoint" and ent.targetname:
+            objectives.append((ent.targetname, ent.origin))
+        elif ent.classname == "obj_weapon_cache":
+            name = dict(ent.links).get("controlpoint")
+            if name:
+                objectives.append((name, ent.origin))
+    found = []
+    for name, center in sorted(objectives):
+        for point in entities.of_class("ins_spawnpoint"):
+            owner = owners.get(point.origin)
+            gap = float(np.linalg.norm(np.subtract(point.origin, center)))
+            if owner and owner != name and gap <= RING_RADIUS:
+                found.append(
+                    f"objective {name}: a spawn point of {owner} at {_at(point.origin)} is {gap:.0f} units away, "
+                    f"inside the {RING_RADIUS} the respawn plugin searches"
+                )
+    return found
 
 
 def check_spawn_navigation(graph: ObjectiveGraph, mesh: NavMesh) -> list[Finding]:
@@ -317,13 +356,14 @@ def check_spawn_navigation(graph: ObjectiveGraph, mesh: NavMesh) -> list[Finding
     return found
 
 
-def validation_document(name: str, findings: Sequence[Finding]) -> dict[str, Any]:
+def validation_document(name: str, findings: Sequence[Finding], warnings: Sequence[str] = ()) -> dict[str, Any]:
     """The machine-readable result: the same findings always give the same document."""
     return {
         "schema_version": SCHEMA_VERSION,
         "map": name,
         "passed": not findings,
         "finding_count": len(findings),
+        "warnings": sorted(warnings),
         "findings": [
             {"code": f.code, "spec_ids": list(f.spec_ids), "stage": f.stage, "message": f.message} for f in findings
         ],
@@ -332,4 +372,5 @@ def validation_document(name: str, findings: Sequence[Finding]) -> dict[str, Any
 
 def render_findings(document: Mapping[str, Any]) -> list[str]:
     """Human lines drawn only from the document."""
-    return [f"{f['code']} [{', '.join(f['spec_ids']) or '-'}]: {f['message']}" for f in document["findings"]]
+    lines = [f"{f['code']} [{', '.join(f['spec_ids']) or '-'}]: {f['message']}" for f in document["findings"]]
+    return lines + [f"warning: {w}" for w in document.get("warnings", [])]

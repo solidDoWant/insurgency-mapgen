@@ -20,6 +20,7 @@ from mapgen.build.validate import (
     check_spawn_navigation,
     elements_at,
     validate_map,
+    validate_warnings,
     validation_document,
 )
 from mapgen.cli import main
@@ -256,3 +257,26 @@ def test_spawn_point_on_an_area_cut_off_from_the_objective_is_reported() -> None
     found = _fixture_graph(dataclasses.replace(mesh, areas=cut), FIXTURE / f"{NAME}.bsp")
     assert {f.code for f in found} == {"spawn_unconnected"}
     assert len(found) == 4
+
+
+def test_ring_spawn_point_outside_every_zone_is_not_reported(tmp_path: Path) -> None:
+    bsp = _copy_fixture(tmp_path)
+    _plant(bsp, "ins_spawnpoint", origin="400 0 0", TeamNum="2", mapgen_id="cp1", objective_ring="cp1")
+    assert [f for f in validate_map(bsp) if f.code == "spawn_outside_zone"] == []
+
+
+def test_spawn_point_of_one_stage_near_another_objective_is_a_warning_not_a_finding(tmp_path: Path) -> None:
+    bsp = _copy_fixture(tmp_path)
+    _plant(bsp, "ins_spawnpoint", origin="400 0 0", TeamNum="3", mapgen_id="cp1", objective_ring="cp1")
+    warnings = validate_warnings(bsp)
+    assert [w for w in warnings if w.startswith("objective cp2: a spawn point of cp1 at")] != []
+    assert not any(w.startswith("objective cp1") for w in warnings)
+    document = validation_document(NAME, validate_map(bsp), warnings)
+    assert document["warnings"] == sorted(warnings)
+    assert document["passed"] is True
+
+
+def test_spawn_point_just_beyond_400_units_of_another_objective_gives_no_warning(tmp_path: Path) -> None:
+    bsp = _copy_fixture(tmp_path)
+    _plant(bsp, "ins_spawnpoint", origin="913 0 0", TeamNum="3", mapgen_id="cp1", objective_ring="cp1")
+    assert validate_warnings(bsp) == []

@@ -1,0 +1,124 @@
+"""The ring of respawn points around each objective, and the check that finds a map without one."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from mapgen.spec import Spec, parse_spec
+from mapgen.spec.lint import load_yaml
+from mapgen.spec.ring import (
+    CAPPED_DISTANCE,
+    RING_MIN_POINTS,
+    RING_MIN_RADIUS,
+    RING_RADIUS,
+    cross_stage_warnings,
+    distance,
+    in_capture_zone,
+    objective_point,
+    ring_problems,
+    spawn_rings,
+)
+
+FIRST = Path(__file__).parents[2] / "specs" / "examples" / "first.yaml"
+
+
+def _spec() -> Spec:
+    spec, findings = parse_spec(load_yaml(FIRST.read_text(encoding="utf-8")))
+    assert spec is not None, findings
+    return spec
+
+
+def _ring_points(spec: Spec) -> list[tuple[tuple[int, int, int], str, bool]]:
+    return [(p, stage, True) for stage, ring in spawn_rings(spec).items() for p in ring]
+
+
+def test_each_objective_gets_a_ring_between_300_and_400_units_out_of_its_capture_zone() -> None:
+    spec = _spec()
+    rings = spawn_rings(spec)
+    previous = None
+    for stage in spec.stages:
+        center = objective_point(stage)
+        assert center is not None
+        assert len(rings[stage.id]) >= RING_MIN_POINTS
+        for point in rings[stage.id]:
+            assert RING_MIN_RADIUS <= distance(point, center) <= RING_RADIUS
+            assert not in_capture_zone(stage, point[0], point[1])
+            if previous is not None:
+                assert distance(point, previous) >= CAPPED_DISTANCE
+        previous = center
+
+
+def test_no_ring_point_stands_within_range_of_another_objective() -> None:
+    spec = _spec()
+    for stage_id, ring in spawn_rings(spec).items():
+        for stage in spec.stages:
+            if stage.id != stage_id:
+                center = objective_point(stage)
+                assert center is not None
+                assert all(distance(p, center) > RING_RADIUS for p in ring)
+
+
+def test_ring_points_are_the_same_on_every_run() -> None:
+    assert spawn_rings(_spec()) == spawn_rings(_spec())
+
+
+def test_a_map_with_only_ring_points_passes_the_ring_check() -> None:
+    spec = _spec()
+    assert ring_problems(spec, _ring_points(spec)) == []
+
+
+def test_a_stage_with_no_ring_points_is_reported() -> None:
+    spec = _spec()
+    kept = [p for p in _ring_points(spec) if p[1] != spec.stages[0].id]
+    assert any("0 usable ring spawn points" in text for text in ring_problems(spec, kept))
+
+
+def test_a_ring_point_in_the_capture_zone_is_reported() -> None:
+    spec = _spec()
+    stage = spec.stages[0]
+    center = objective_point(stage)
+    assert center is not None
+    inside = (center[0], center[1], 0)
+    problems = ring_problems(spec, [*_ring_points(spec), (inside, stage.id, True)])
+    assert any("inside the capture zone" in text for text in problems)
+
+
+def test_a_ring_point_off_400_units_is_reported() -> None:
+    spec = _spec()
+    stage = spec.stages[0]
+    center = objective_point(stage)
+    assert center is not None
+    far = (center[0] + RING_RADIUS + 16, center[1], 0)
+    problems = ring_problems(spec, [*_ring_points(spec), (far, stage.id, True)])
+    assert any("not 300 to 400" in text for text in problems)
+
+
+def test_a_point_of_another_stage_within_400_units_of_an_objective_is_reported() -> None:
+    spec = _spec()
+    stage, other = spec.stages[0], spec.stages[1]
+    center = objective_point(stage)
+    assert center is not None
+    near = (center[0] + RING_RADIUS, center[1], center[2])
+    points = [*_ring_points(spec), (near, other.id, False)]
+    warnings = cross_stage_warnings(spec, points)
+    assert any(text.startswith(f"stage {stage.id}: a spawn point of stage {other.id}") for text in warnings)
+    assert ring_problems(spec, points) == []
+
+
+def test_a_point_of_another_stage_just_beyond_400_units_is_not_reported() -> None:
+    spec = _spec()
+    stage, other = spec.stages[0], spec.stages[1]
+    center = objective_point(stage)
+    assert center is not None
+    far = (center[0] + RING_RADIUS + 1, center[1], center[2])
+    warnings = cross_stage_warnings(spec, [*_ring_points(spec), (far, other.id, False)])
+    assert not any(f"stage {stage.id}: a spawn point" in text for text in warnings)
+
+
+def test_a_ring_point_near_the_previous_objective_is_reported() -> None:
+    spec = _spec()
+    stage, previous = spec.stages[1], objective_point(spec.stages[0])
+    assert previous is not None
+    near = (previous[0], previous[1], 0)
+    problems = ring_problems(spec, [*_ring_points(spec), (near, stage.id, True)])
+    assert any("from the previous objective" in text for text in problems)

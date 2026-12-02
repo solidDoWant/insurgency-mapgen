@@ -16,7 +16,7 @@ The command prints a JSON document on stdout with `schema_version`, `map`, `pass
 | --- | --- |
 | `missing_file` | A sibling file is not next to the BSP. |
 | `stage_unresolved` | A stage does not resolve in the objective graph. The `spec_ids` hold the stage name. |
-| `spawn_outside_zone` | A spawn point is in no spawn zone of its team. |
+| `spawn_outside_zone` | A spawn point is in no spawn zone of its team. Ring points (key `objective_ring`) are exempt. |
 | `spawn_clearance` | The player hull of a spawn point is closer than 8 units to a wall, a ceiling or cover. The floor does not count. |
 | `spawn_off_nav` | A spawn point has no nav area within 16 units above or below it. A bot there has no path and stands still. |
 | `spawn_unconnected` | The nav area under a spawn point has no walkable path to the nav areas of its stage's objective. |

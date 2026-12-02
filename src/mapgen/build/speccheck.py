@@ -16,6 +16,7 @@ from mapgen.build.sky import SHIPPED_SKIES
 from mapgen.model.mapscript import MapScript, MapScriptError, ScriptEntity, parse_map_script
 from mapgen.spec.lint import CAPTURE_REACH
 from mapgen.spec.model import Spec
+from mapgen.spec.ring import RING_KEY, cross_stage_warnings, ring_problems
 
 MISMATCH_KIND = "written_map_mismatch"
 SKY_TEXTURE = "tools/toolsskybox"
@@ -60,6 +61,16 @@ def _zone_height_problems(spec: Spec, stage_id: str, vmf_ents: list[Entity]) -> 
                     f"which misses {CAPTURE_REACH} units above the floor ({floors[0]}), so it covers no nav area"
                 )
     return problems
+
+
+def _spawn_points(vmf_ents: list[Entity]) -> list[tuple[tuple[int, int, int], str, bool]]:
+    """Every written spawn point: its origin, its stage and whether it is a ring point."""
+    found = []
+    for ent in vmf_ents:
+        if ent["classname"] == "ins_spawnpoint":
+            x, y, z = (round(n) for n in Vec.from_str(ent["origin"]))
+            found.append(((x, y, z), ent[RING_KEY] or ent["mapgen_id"], bool(ent[RING_KEY])))
+    return found
 
 
 def _floating_problems(spec: Spec, vmf: VMF, script: MapScript, vmf_ents: list[Entity]) -> list[str]:
@@ -243,7 +254,17 @@ def check_written_map(spec: Spec, vmf_text: str, script_text: str, map_name: str
             problems.append(f"{where} (needs exactly one obj_weapon_cache tied to the stage's control point)")
     problems.extend(_floating_problems(spec, vmf, script, vmf_ents))
     problems.extend(_security_zone_problems(spec, script, vmf_ents))
+    problems.extend(ring_problems(spec, _spawn_points(vmf_ents)))
     return problems
+
+
+def written_map_warnings(spec: Spec, vmf_text: str) -> list[str]:
+    """Things in the written VMF worth a look that do not stop a build."""
+    try:
+        vmf = VMF.parse(Keyvalues.parse(vmf_text, filename="map.vmf"))
+    except ValueError:
+        return []
+    return cross_stage_warnings(spec, _spawn_points(list(vmf.entities)))
 
 
 def require_written_map(spec: Spec, vmf_text: str, script_text: str, map_name: str) -> None:

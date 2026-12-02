@@ -90,3 +90,9 @@ The spec-ID map is `<map>.ids.json` beside the BSP, or the file from `--ids`. It
 7. `map name`: set `map.name` from the brief.
 
 A solver changes numbers only, except the `defender areas` one. It never adds, deletes or renames an element. A finding it cannot fix stays in the lint output. Each log entry is `{solver, id, field, before, after}`, sorted by solver order and then ID. `change_log_document` turns the log into JSON with a schema version.
+
+## Respawn ring
+
+The tug2 `bm2_respawn` plugin ignores spawn zones. It moves a respawning bot to any `ins_spawnpoint` at most 400 units (`sm_botspawn_objmax`) from the active objective's control point (3D distance; the search widens by 50 units only when it finds none) and at least 500 units (`sm_botspawn_capped`) from the last captured objective. `entities.py` therefore writes, for each objective, up to 6 extra `ins_spawnpoint`s (team 3, key `objective_ring` set to the stage ID) on the spawn grid, 300 to 400 units from the objective, outside its capture zone, out of sight of the attackers' approach and at least 500 units from the previous objective. "Out of sight" means: in an area off the attackers' shortest route, or in the objective's area with cover between the point and every entrance on that route. The generator keeps ring points more than 400 units from every other objective. `src/mapgen/spec/ring.py` holds the rules.
+
+The written-map check (`check_written_map`) refuses a build when a stage has fewer than 2 usable ring points, or a ring point breaks one of the rules above. A spawn point of another stage (a ring point or a spawn zone point) within 400 units of an objective is only a warning: `mapgen remote-build` and `mapgen generate` print it as a `note:` line, and `mapgen validate` lists it under `warnings` in its JSON (it does not fail the map). Compact maps cannot always avoid it. Ring points are in no spawn zone, so `validate` accepts them as the only points allowed outside a zone.

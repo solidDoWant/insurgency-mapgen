@@ -48,6 +48,8 @@ def _spawn_origins(data: dict[str, Any]) -> list[tuple[float, float, float]]:
     vmf = VMF.parse(Keyvalues.parse(build_map(spec).vmf))
     origins = []
     for ent in vmf.by_class["ins_spawnpoint"]:
+        if ent["objective_ring"]:
+            continue
         x, y, z = (float(v) for v in ent["origin"].split())
         origins.append((x, y, z))
     return origins

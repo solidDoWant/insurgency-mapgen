@@ -12,7 +12,7 @@ from srctools.vmf import VMF
 
 from mapgen.build.layout import make_layout
 from mapgen.build.sky import SHIPPED_SKIES
-from mapgen.build.speccheck import SpecMismatch, check_written_map
+from mapgen.build.speccheck import SpecMismatch, check_written_map, written_map_warnings
 from mapgen.build.submit import prepare_build
 from mapgen.build.vmf import BuiltMap, build_map
 from mapgen.spec import Spec, parse_spec
@@ -287,6 +287,13 @@ def test_a_yard_with_no_sky_brush_above_it_is_reported() -> None:
     assert vmf != built.vmf
     problems = _problems(replace(built, vmf=vmf))
     assert any("sky" in p and "not sealed" in p for p in problems), problems
+
+
+def test_points_of_another_stage_near_an_objective_are_warned_about_not_refused() -> None:
+    built = build_map(_spec())
+    assert _problems(built) == []
+    warnings = written_map_warnings(_spec(), built.vmf)
+    assert any(w.startswith("stage stage_rear: a spawn point of stage stage_bunker") for w in warnings)
 
 
 def _room_ceiling_top(spec: Spec) -> tuple[str, float]:

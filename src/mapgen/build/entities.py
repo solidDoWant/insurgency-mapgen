@@ -12,6 +12,7 @@ from srctools.vmf import VMF, Entity, Solid
 
 from mapgen.spec.lint import objective_area, ramp_boxes, spawn_cells, written_capture_zone
 from mapgen.spec.model import Area, Box, Spec, Stage
+from mapgen.spec.ring import RING_KEY, spawn_rings
 
 SECURITY = 2
 INSURGENTS = 3
@@ -147,6 +148,20 @@ def add_entities(vmf: VMF, spec: Spec, make: BrushMaker) -> None:
             x, y = _center(area.box)
             _ent(vmf, "light", area.id, origin=_vec(x, y, area.box.max[2] - ROOM_LIGHT_DROP), _light=ROOM_LIGHT)
     first_start: tuple[int, int, int] | None = None
+    for stage_id, ring in spawn_rings(spec).items():
+        for x, y, z in ring:
+            _ent(
+                vmf,
+                "ins_spawnpoint",
+                stage_id,
+                origin=_vec(x, y, z),
+                angles="0 0 0",
+                model=SPAWN_MODELS[INSURGENTS],
+                TeamNum=str(INSURGENTS),
+                StartDisabled="0",
+                spawnflags=str(SPAWNPOINT_FLAGS),
+                **{RING_KEY: stage_id},
+            )
     for index, stage in enumerate(spec.stages):
         if stage.attackers is None or stage.defenders is None:
             continue
