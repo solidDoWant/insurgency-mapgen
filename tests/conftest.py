@@ -13,7 +13,7 @@ from mapgen.corpus.manifest import MANIFEST_NAME, read_manifest
 
 # Tests marked `corpus` or `service` run only when this variable is exactly "1".
 LIVE_ENV = "MAPGEN_LIVE_TESTS"
-LIVE_MARKERS = ("corpus", "service")
+LIVE_MARKERS = ("corpus", "service", "real_run")
 LIVE_SKIP_REASON = f"live test: set {LIVE_ENV}=1 to run it (see docs/dev/README.md)"
 
 # Space-separated map names `make corpus-check MAPS=...` limits the run to.

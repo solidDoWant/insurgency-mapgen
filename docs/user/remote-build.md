@@ -45,3 +45,5 @@ The command prints the `builder image tag` that ran the build. If the service no
 ## Check the service
 
 `make build-check` runs the tests that need the service. It asks `GET /healthz` first. If the service does not answer, the tests are skipped with a message, and the scenarios that need it are not passing. CI never runs this target.
+
+`make generate-check` runs one real `mapgen generate` on the brief in `tests/fixtures/real_run/`. It needs the service and a `claude` that is logged in. If either is missing, the tests are skipped with a message, and the two scenarios that use them are not passing. CI never runs this target.

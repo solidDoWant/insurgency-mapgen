@@ -1,0 +1,6 @@
+brief: {version: 1}
+seed: 1
+stages: 3
+objectives: [capture, capture, capture]
+size: small
+theme: outpost
