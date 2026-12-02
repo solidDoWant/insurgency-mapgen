@@ -49,8 +49,8 @@ def test_the_plugin_logs_every_documented_line() -> None:
         "mapgen_telemetry stage_end i=%d reason=%s",
         "mapgen_telemetry %s i=%d team=%d t=%.2f",
         "mapgen_telemetry pos uid=%d team=%d x=%.1f y=%.1f z=%.1f t=%.2f",
-        "mapgen_telemetry teleported i=%d x=%.1f y=%.1f z=%.1f",
-        "mapgen_telemetry teleport_failed i=%d reason=not_a_live_client",
+        "mapgen_telemetry teleported uid=%d team=%d x=%.1f y=%.1f z=%.1f",
+        "mapgen_telemetry teleport_failed reason=bad_arguments",
     ):
         assert line in source
     assert "#define SAMPLE_SECONDS 5.0" in source
@@ -372,3 +372,14 @@ def _function_body(source: str, signature: str) -> str:
 def test_director_drops_kept_action_addresses_when_a_bot_leaves_or_a_round_ends(signature: str) -> None:
     source = (SOURCEMOD / "mapgen_director.sp").read_text()
     assert "ForgetActions();" in _function_body(source, signature)
+
+
+def test_the_teleport_command_moves_only_live_security_bots_and_leaves_out_the_puppet() -> None:
+    source = (SOURCEMOD / "mapgen_telemetry.sp").read_text()
+    body = source[source.index("public Action Command_Teleport") : source.index("public void OnMapEnd")]
+    assert "GetClientTeam(client) == TEAM_SECURITY" in body
+    assert "#define TEAM_SECURITY 2" in source
+    assert "IsFakeClient(client)" in body
+    assert "!IsLeader(client)" in body
+    assert "IsPlayerAlive(client)" in body
+    assert "GetCmdArg(4" not in body
