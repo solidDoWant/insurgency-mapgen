@@ -137,3 +137,59 @@ def test_a_bad_tick_interval_is_skipped_and_counted() -> None:
     result = tm.parse_round([line("tick_interval", "s=0"), line("tick_interval", "s=abc"), line("tick_interval", "")])
     assert result.tick_interval is None
     assert result.skipped == 3
+
+
+STAMP = "L 01/02/2030 - 10:00:00: "
+
+
+def leader(uid: int) -> str:
+    return f"{STAMP}mapgen_director leader uid={uid} x=1.0 y=2.0 z=3.0 stage=0 t=1.00"
+
+
+def joined(name: str, slot: int, team: str) -> str:
+    return f'{STAMP}"{name}<{slot}><BOT><#Team_Unassigned>" joined team "#Team_{team}"'
+
+
+def entered(name: str, slot: int) -> str:
+    return f'{STAMP}"{name}<{slot}><BOT><>" entered the game'
+
+
+def killed(killer: str, victim: str) -> str:
+    return (
+        f'{STAMP}"{killer}<2><BOT><#Team_Insurgent>" killed "{victim}<9><BOT><#Team_Security>"'
+        ' with "weapon_ak74" at (1.0, 2.0, 3.0)'
+    )
+
+
+def stuck(bot: str) -> str:
+    return f'{STAMP}"{bot}<3><BOT><#Team_Security>" stuck (position "1.0 2.0 3.0") (duration "4.5")'
+
+
+def test_the_director_leader_is_not_a_measured_bot_in_the_round_result() -> None:
+    lines = [
+        entered("Bot A", 2),
+        joined("Bot A", 2, "Security"),
+        entered("Bot B", 3),
+        joined("Bot B", 3, "Insurgent"),
+        entered(pt.LEADER_NAME, 4),
+        joined(pt.LEADER_NAME, 4, "Security"),
+        leader(4),
+        killed("Bot B", "Bot A"),
+        killed("Bot B", pt.LEADER_NAME),
+        killed(pt.LEADER_NAME, "Bot B"),
+        stuck("Bot A"),
+        stuck(pt.LEADER_NAME),
+        pos(2, 5.0),
+        pos(4, 5.0),
+    ]
+    r = pt.round_result(lines, lines, 1.0, "time")
+    assert (r.bots, r.security_bots, r.insurgent_bots) == (2, 1, 1)
+    assert (r.kills, r.stuck_events) == (1, 1)
+    assert r.telemetry_samples == 1
+    counts = pt.count_bots(lines)
+    assert counts.entered == 2
+
+
+def test_the_telemetry_file_has_no_samples_of_the_director_leader() -> None:
+    samples = tm.parse_round([pos(2, 5.0), leader(4), pos(4, 5.0), pos(4, 10.0), pos(3, 10.0)]).samples
+    assert sorted(s.uid for s in samples) == [2, 3]

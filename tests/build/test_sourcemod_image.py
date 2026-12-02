@@ -84,14 +84,17 @@ def test_the_image_builds_the_director_disabled_with_its_gamedata() -> None:
 def test_the_director_logs_every_documented_line() -> None:
     source = (SOURCEMOD / "mapgen_director.sp").read_text()
     for line in (
-        "mapgen_director lever=bot_team_flip",
+        "mapgen_director lever=escort_leader",
         "mapgen_director unsupported reason=%s",
         "mapgen_director constructed action=%s team=%d i=%d uid=%d t=%.2f",
-        "mapgen_director gate answered=%d i=%d t=%.2f",
+        "mapgen_director leader uid=%d x=%.1f y=%.1f z=%.1f stage=%d t=%.2f",
+        "mapgen_director escort target=%d bot=%d t=%.2f",
     ):
         assert line in source
+    logged = set(re.findall(r'LogToGame\("mapgen_director (\w+)', source))
     readme = (SOURCEMOD / "README.md").read_text()
-    for event in ("lever", "unsupported", "constructed", "gate"):
+    assert logged == {"lever", "unsupported", "constructed", "leader", "escort"}
+    for event in logged:
         assert f"`mapgen_director {event}" in readme
 
 
@@ -101,19 +104,19 @@ def test_every_director_detour_is_in_its_gamedata_with_a_symbol_and_no_float_ret
     signatures = {kv.real_name: kv["linux"] for kv in insurgency.find_key("Signatures")}
     functions = {kv.real_name: kv for kv in insurgency.find_key("Functions")}
     source = (SOURCEMOD / "mapgen_director.sp").read_text()
-    detoured = set(re.findall(r'Detour\(conf, "([^"]+)"', source))
+    detoured = set(re.findall(r'Detour(?:Post)?\(conf, "([^"]+)"', source))
     assert detoured
     assert detoured == set(functions)
     for function in functions.values():
         assert signatures[function["signature"]].startswith("@_Z")
-        assert function["return"] in {"int", "void"}
+        assert function["return"] in {"int", "void", "bool"}
 
 
 def test_a_detour_with_a_return_value_takes_the_return_handle_first() -> None:
     games = Keyvalues.parse((SOURCEMOD / "mapgen_director.games.txt").read_text())
     functions = {kv.real_name: kv for kv in games.find_key("Games").find_key("insurgency").find_key("Functions")}
     source = (SOURCEMOD / "mapgen_director.sp").read_text()
-    callbacks = dict(re.findall(r'Detour\(conf, "([^"]+)", (\w+)\)', source))
+    callbacks = dict(re.findall(r'Detour(?:Post)?\(conf, "([^"]+)", (\w+)\)', source))
     assert set(callbacks) == set(functions)
     for name, function in functions.items():
         signature = re.search(rf"MRESReturn {callbacks[name]}\(([^)]*)\)", source)
@@ -126,10 +129,27 @@ def test_the_director_logs_the_lever_once_the_game_log_is_open() -> None:
     source = (SOURCEMOD / "mapgen_director.sp").read_text()
     start = re.search(r"void OnPluginStart\(\)(.*?)\n}", source, re.S)
     assert start is not None
-    assert "lever=bot_team_flip" not in start.group(1)
+    assert "lever=escort_leader" not in start.group(1)
     map_start = re.search(r"void OnMapStart\(\)(.*?)\n}", source, re.S)
     assert map_start is not None
-    assert "lever=bot_team_flip" in map_start.group(1)
+    assert "lever=escort_leader" in map_start.group(1)
+
+
+def test_the_telemetry_plugin_samples_no_position_of_the_director_leader() -> None:
+    name = re.compile(r'#define LEADER_NAME "([^"]+)"')
+    telemetry = (SOURCEMOD / "mapgen_telemetry.sp").read_text()
+    director = (SOURCEMOD / "mapgen_director.sp").read_text()
+    leader = name.search(director)
+    assert leader is not None
+    assert leader.group(1) == pt.LEADER_NAME
+    sampled = name.search(telemetry)
+    assert sampled is not None
+    assert sampled.group(1) == pt.LEADER_NAME
+    sample = re.search(r"Action Timer_Sample\(Handle timer\)(.*?)\n}", telemetry, re.S)
+    assert sample is not None
+    body = sample.group(1)
+    assert body.index("IsLeader(client)") < body.index("mapgen_telemetry pos")
+    assert "CreateFakeClient(LEADER_NAME)" in director
 
 
 def test_install_copies_the_addons_into_the_clone(tmp_path: Path) -> None:

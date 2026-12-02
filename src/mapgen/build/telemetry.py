@@ -18,6 +18,8 @@ from mapgen.build.models import Capture
 from mapgen.model.nav import NavFormatError, load_nav
 from mapgen.model.objectives import AreaLocator
 
+# The puppet leader that ``mapgen_director`` adds is not a measured bot; its uid comes from these lines.
+_LEADER = re.compile(r"^L \d\d/\d\d/\d{4} - \d\d:\d\d:\d\d: mapgen_director leader uid=(?P<uid>\d{1,10}) ")
 _LINE = re.compile(r"^L \d\d/\d\d/\d{4} - \d\d:\d\d:\d\d: mapgen_telemetry (?P<event>\S+)(?P<rest>.*)$")
 MAX_LINE = 512
 MAX_STAGE = 255
@@ -131,8 +133,11 @@ def parse_round(lines: Iterable[str]) -> RoundTelemetry:
 
     ``stages_reached`` counts the objectives completed (a capture or a destroyed cache) in each game round
     inside the round: a game round starts at ``stage_start i=0``, and a stage counts once per game round.
-    ``captures`` holds the first completion of each stage in each game round.
+    ``captures`` holds the first completion of each stage in each game round. ``samples`` leave out the
+    director's puppet leader.
     """
+    lines = list(lines)
+    leaders = {int(m["uid"]) for line in lines if (m := _LEADER.match(line)) is not None}
     result = RoundTelemetry()
     seen = False
     done: set[int] = set()
@@ -158,7 +163,7 @@ def parse_round(lines: Iterable[str]) -> RoundTelemetry:
             result.captures.append(Capture(stage=event.stage, t=round(event.t, 2)))
         elif event.kind == "tick_interval":
             result.tick_interval = event.seconds
-        elif event.sample is not None:
+        elif event.sample is not None and event.sample.uid not in leaders:
             result.samples.append(event.sample)
     if seen:
         result.stages_reached = total + len(done)

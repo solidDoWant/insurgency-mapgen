@@ -79,7 +79,12 @@ _MAP_NAME = re.compile(r"mg_[a-z0-9_]+_coop")
 # A stock map's name: a plain file stem, never one of this project's ``mg_`` names.
 STOCK_MAP_NAME = re.compile(r"(?!mg_)[a-z0-9_]{1,64}")
 _JOINED = re.compile(r'^L [^"]*"(?P<name>[^"<]*)<\d+><BOT><[^>]*>" joined team "#Team_(?P<team>\w+)"')
-_ENTERED = re.compile(r'^L [^"]*"[^"]*<\d+><BOT><[^>]*>" entered the game')
+_ENTERED = re.compile(r'^L [^"]*"(?P<name>[^"<]*)<\d+><BOT><[^>]*>" entered the game')
+# The puppet that mapgen_director adds as co-op's escort leader. It is not a measured bot, so it is
+# left out of bot counts, kills and stuck events.
+LEADER_NAME = "mapgen_leader"
+_LEADER_TAG = f'"{LEADER_NAME}<'
+
 _NEW_GAME = re.compile(r"Host_NewGame on map (?P<name>\S+)$")
 _LOADED_MARKERS = ("Gamerules: entering state", "CCrashHandler - Attached and ready")
 _LOG_STAMP = re.compile(r"^L (\d\d)/(\d\d)/(\d{4}) - (\d\d):(\d\d):(\d\d): ")
@@ -481,10 +486,10 @@ class BotCounts:
 
 
 def count_bots(lines: Iterable[str]) -> BotCounts:
-    """Bots from ``entered the game`` lines and, per team, from each bot's last ``joined team``."""
+    """Bots from ``entered the game`` lines and, per team, from each bot's last ``joined team``; never the leader."""
     entered = 0
     team_of: dict[str, str] = {}
-    for line in lines:
+    for line in without_leader(lines):
         if _ENTERED.match(line):
             entered += 1
         elif (m := _JOINED.match(line)) is not None:
@@ -493,6 +498,11 @@ def count_bots(lines: Iterable[str]) -> BotCounts:
     for team in sorted(team_of.values()):
         teams[team] = teams.get(team, 0) + 1
     return BotCounts(entered=entered, teams=teams)
+
+
+def without_leader(lines: Iterable[str]) -> list[str]:
+    """The log lines that do not name the director's puppet leader as a player."""
+    return [line for line in lines if _LEADER_TAG not in line]
 
 
 def server_logs(server_root: Path, since: float) -> list[Path]:
@@ -618,7 +628,7 @@ def round_result(
 
     The log's timestamps are wall-clock, so the round's game minutes are wall minutes x timescale.
     """
-    events = parse_log("\n".join(round_lines), {})
+    events = parse_log("\n".join(without_leader(round_lines)), {})
     bots = count_bots(all_lines)
     telemetry = parse_round(round_lines)
     return RoundResult(

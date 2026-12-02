@@ -25,15 +25,18 @@ The plugin writes to the game log with `LogToGame`. Each line is `mapgen_telemet
 
 `mapgen_director` is a test plugin. It checks if Security bots go to the objective when no humans play. The image puts it in `plugins/disabled`, which SourceMod does not load. The worker copies it into `plugins` only for a round with `director: true`. Its gamedata file is `mapgen_director.games.txt`.
 
-The reason the bots stay back, and the lever the plugin uses, are in the comment at the top of `mapgen_director.sp`. In short: the game sends every bot that is not on the "bot team" to follow a human. In co-op the bot team is the Insurgents. The plugin makes the game report Security as the bot team, for all of the game. Because of this, a director round has no normal defence: the Insurgent bots also follow nobody. The round only shows if Security bots move. It tells nothing about difficulty.
+The reason the bots stay back, and the lever the plugin uses, are in the comment at the top of `mapgen_director.sp`. In short: the game sends every Security bot to follow a human teammate, and with no humans the bots wait. The plugin adds one puppet player, `mapgen_leader`, to Security. The game takes the puppet for a human. The puppet takes no damage, blocks nothing and is not drawn, and bots do not see it. At the round start and after each objective, the plugin moves the puppet to the floor under the active objective. The plugin never moves a measured bot. Security bots walk to the puppet themselves.
+
+The puppet is not a measured bot. The telemetry plugin writes no `pos` lines for it. The build leaves it out of the bot counts, the kills, the stuck events and the telemetry file.
 
 The plugin writes these lines to the game log with `LogToGame`:
 
 | Line | When |
 | --- | --- |
-| `mapgen_director lever=bot_team_flip` | The plugin loaded and its main hook works. Logged once, at the first map start. |
-| `mapgen_director unsupported reason=R` | A hook could not be set up. `R` is the hook name, or `no_gamedata`. The plugin also writes the error to the SourceMod error log. |
+| `mapgen_director lever=escort_leader` | The plugin loaded and can spawn the puppet. Logged once, at the first map start. |
+| `mapgen_director unsupported reason=R` | A hook could not be set up, or the puppet could not be made. `R` is the hook name, `no_gamedata`, `leader_create`, `leader_spawn` or `no_active_objective`. The plugin also writes the error to the SourceMod error log. |
 | `mapgen_director constructed action=A team=T i=N uid=U t=S` | The game built the objective action `A` for a bot (`CINSBotCaptureCP`, `CINSBotGuardCP`, `CINSBotGuardDefensive` or `CINSBotEscort`). `T` and `U` are the bot's team and user ID. They are 0 when the bot is not known, which is always the case for `CINSBotEscort`. |
-| `mapgen_director gate answered=C i=N t=S` | Stage `N` ended, or the round ended. `C` is how many times the plugin answered the bot-team question since the last such line. |
+| `mapgen_director leader uid=U x=X y=Y z=Z stage=N t=S` | The plugin moved the puppet, user ID `U`, to the objective of stage `N`. |
+| `mapgen_director escort target=L bot=U t=S` | The bot with user ID `U` took the puppet, user ID `L`, as its leader. Logged once per bot and stage. |
 
 `i` and `t` mean the same as in the telemetry lines.

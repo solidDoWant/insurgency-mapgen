@@ -9,13 +9,6 @@
 	{
 		"Signatures"
 		{
-			// Called in CINSBotActionCheckpoint::Update right after the bot's own team number. A bot
-			// whose team differs is sent to CINSBotEscort before it reaches any objective action.
-			"CINSRules::GetBotTeam"
-			{
-				"library"	"server"
-				"linux"		"@_ZNK9CINSRules10GetBotTeamEv"
-			}
 			// Called with the bot in CINSBotActionCheckpoint::Update after the team gate and before
 			// the objective actions are constructed, so it marks which bot the next one is for.
 			"CINSNextBotManager::GetDesiredPushTypeObjective"
@@ -43,16 +36,27 @@
 				"library"	"server"
 				"linux"		"@_ZN13CINSBotEscortC1Ev"
 			}
+			// The bot is the only (stack) argument; there is no `this`. Returns a bool.
+			"CINSBotEscort::HasEscortTarget"
+			{
+				"library"	"server"
+				"linux"		"@_ZN13CINSBotEscort15HasEscortTargetEP11CINSNextBot"
+			}
+			// As in tug2's tug2.games.txt: whether a bot's vision skips an entity. Returns a bool.
+			"CINSBotVision::IsIgnored"
+			{
+				"library"	"server"
+				"linux"		"@_ZNK13CINSBotVision9IsIgnoredEP11CBaseEntity"
+			}
+			// Called with SDKCall, not detoured. The symbol of tug2's insurgency.games.txt.
+			"CINSPlayer::ForceRespawn"
+			{
+				"library"	"server"
+				"linux"		"@_ZN10CINSPlayer12ForceRespawnEv"
+			}
 		}
 		"Functions"
 		{
-			"CINSRules::GetBotTeam"
-			{
-				"signature"	"CINSRules::GetBotTeam"
-				"callconv"	"thiscall"
-				"return"	"int"
-				"this"		"ignore"
-			}
 			"CINSNextBotManager::GetDesiredPushTypeObjective"
 			{
 				"signature"	"CINSNextBotManager::GetDesiredPushTypeObjective"
@@ -123,6 +127,33 @@
 				"callconv"	"thiscall"
 				"return"	"void"
 				"this"		"ignore"
+			}
+			"CINSBotEscort::HasEscortTarget"
+			{
+				"signature"	"CINSBotEscort::HasEscortTarget"
+				"callconv"	"cdecl"
+				"return"	"bool"
+				"arguments"
+				{
+					"bot"
+					{
+						"type"	"int"
+					}
+				}
+			}
+			"CINSBotVision::IsIgnored"
+			{
+				"signature"	"CINSBotVision::IsIgnored"
+				"callconv"	"thiscall"
+				"return"	"bool"
+				"this"		"ignore"
+				"arguments"
+				{
+					"entity"
+					{
+						"type"	"int"
+					}
+				}
 			}
 		}
 	}

@@ -11,6 +11,8 @@
 #include <sdktools>
 
 #define SAMPLE_SECONDS 5.0
+// The puppet leader that mapgen_director adds is not a measured bot; it has no pos lines.
+#define LEADER_NAME "mapgen_leader"
 
 public Plugin myinfo =
 {
@@ -134,6 +136,13 @@ public void Event_Destroyed(Event event, const char[] name, bool dontBroadcast)
     ObjectiveDone("destroyed", "destroyed", event.GetInt("team"));
 }
 
+bool IsLeader(int client)
+{
+    char name[MAX_NAME_LENGTH];
+    GetClientName(client, name, sizeof(name));
+    return StrEqual(name, LEADER_NAME);
+}
+
 public Action Timer_Sample(Handle timer)
 {
     if (!g_running)
@@ -145,6 +154,10 @@ public Action Timer_Sample(Handle timer)
     for (int client = 1; client <= MaxClients; client++)
     {
         if (!IsClientInGame(client) || !IsFakeClient(client) || !IsPlayerAlive(client))
+        {
+            continue;
+        }
+        if (IsLeader(client))
         {
             continue;
         }
