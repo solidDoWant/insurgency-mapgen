@@ -121,3 +121,24 @@ def test_a_cache_stage_without_its_control_point_is_a_mismatch() -> None:
     script = built.script.replace(f'"targetname" "{stage}"', '"targetname" "orphan"')
     assert script != built.script
     assert any(stage in p for p in _problems(replace(built, script=script)))
+
+
+def _with_zone_height(low: int, size: int) -> Spec:
+    spec = _spec()
+    stage = spec.stages[0]
+    assert stage.objective is not None
+    assert stage.objective.zone is not None
+    zone = stage.objective.zone.model_copy(
+        update={"min": (*stage.objective.zone.min[:2], low), "size": (*stage.objective.zone.size[:2], size)}
+    )
+    objective = stage.objective.model_copy(update={"zone": zone})
+    stages = [stage.model_copy(update={"objective": objective}), *spec.stages[1:]]
+    return spec.model_copy(update={"stages": stages})
+
+
+@pytest.mark.parametrize(("low", "size", "bad"), [(0, 36, False), (0, 35, True), (36, 64, False), (37, 64, True)])
+def test_a_capture_zone_must_span_the_nav_check_height_above_the_floor(low: int, size: int, bad: bool) -> None:
+    spec = _with_zone_height(low, size)
+    built = build_map(spec)
+    problems = check_written_map(spec, built.vmf, built.script, built.name)
+    assert any("covers no nav area" in p for p in problems) is bad

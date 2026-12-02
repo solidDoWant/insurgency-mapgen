@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from mapgen.spec.lint import (
+    CAPTURE_REACH,
     MIN_ATTACKERS,
     MIN_CAPTURE_SIZE,
     MIN_DEFENDERS,
@@ -21,7 +22,7 @@ from mapgen.spec.lint import (
     ramp_boxes,
     spawn_capacity,
 )
-from mapgen.spec.model import GRID, Box, Finding, Spec
+from mapgen.spec.model import GRID, Box, Finding, Spec, Stage
 
 SOLVER_ORDER = ("grid", "openings", "ramps", "capture zones", "spawns", "map name")
 MIN_OPENING_WIDTH = GRID
@@ -152,8 +153,29 @@ def _clamp(low: int, size: int, area_low: int, area_size: int) -> int:
     return min(max(low, area_low), area_low + area_size - size)
 
 
+def _drop_zones_to_the_floor(edit: _Edit, spec: Spec, stages: dict[str, Stage]) -> None:
+    """Move a capture zone's bottom to its area's floor and make it tall enough to reach the nav check height."""
+    for ids in _names(lint_spec(spec), "capture-zone-off-floor"):
+        stage = stages.get(ids[0])
+        element = edit.element(ids[0])
+        if stage is None or element is None or stage.objective is None or stage.objective.zone is None:
+            continue
+        zone, node = stage.objective.zone, element["objective"]["zone"]
+        area = next((a for a in sorted(spec.areas, key=lambda a: a.id) if _contains(a.box, zone)), None)
+        if area is None:
+            continue
+        height = min(max(zone.size[2], -(-(CAPTURE_REACH + 1) // GRID) * GRID), area.size[2])
+        edit.set(ids[0], node["min"], 2, "objective.zone.min[2]", area.min[2])
+        edit.set(ids[0], node["size"], 2, "objective.zone.size[2]", height)
+
+
+def _contains(outer: Box, inner: Box) -> bool:
+    return all(outer.min[i] <= inner.min[i] and inner.max[i] <= outer.max[i] for i in range(3))
+
+
 def _solve_capture_zones(edit: _Edit, spec: Spec) -> None:
     stages = {stage.id: stage for stage in spec.stages}
+    _drop_zones_to_the_floor(edit, spec, stages)
     for ids in _names(lint_spec(spec), "capture-zone-too-small"):
         stage = stages.get(ids[0])
         element = edit.element(ids[0])

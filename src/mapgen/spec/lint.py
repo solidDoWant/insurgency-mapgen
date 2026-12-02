@@ -23,6 +23,8 @@ MIN_DOOR_HEIGHT = 96
 MIN_WINDOW_HEIGHT = 48
 MIN_ROOM_HEIGHT = 96
 MIN_CAPTURE_SIZE = 128
+# Height above the floor of the point the objective check tests against a capture zone's brush.
+CAPTURE_REACH = 36
 MIN_ATTACKERS = 8
 MIN_DEFENDERS = 16
 SPAWN_SPACING = 48
@@ -397,6 +399,11 @@ def spawn_capacity(zone: Box, area: Area, cover: list[Box]) -> int:
     return len(clear_spawn_cells(zone, area, cover))
 
 
+def capture_zone_reaches_floor(zone: Box, area: Area) -> bool:
+    """Whether the zone's brush spans the height 36 above the area's floor, where the nav is checked."""
+    return zone.min[2] <= area.min[2] + CAPTURE_REACH <= zone.max[2]
+
+
 def _objective_area(spec: Spec, stage: Stage, findings: list[Finding]) -> Area | None:
     """The area holding a stage's objective, with the size and placement findings."""
     objective = stage.objective
@@ -415,6 +422,13 @@ def _objective_area(spec: Spec, stage: Stage, findings: list[Finding]) -> Area |
                 f"capture zone of stage {stage.id} is {zone.size[0]} x {zone.size[1]}",
             )
         found = next((area for area in ordered if _inside(zone, area.box)), None)
+        if found is not None and not capture_zone_reaches_floor(zone, found):
+            _find(
+                findings,
+                "capture-zone-off-floor",
+                ids,
+                f"capture zone of stage {stage.id} does not cover {CAPTURE_REACH} units above the floor of {found.id}",
+            )
     elif objective.kind == "cache" and objective.position is not None:
         position = objective.position
         found = next((area for area in ordered if _point_inside(position, area.box)), None)

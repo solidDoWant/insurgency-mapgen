@@ -22,6 +22,8 @@ An opening between two floor heights must have a ramp. Without a ramp, reachabil
 
 Spawn points sit on a 48-unit grid. The grid starts 24 units in from the zone's `min` and fills x first, then y. A cell counts when the player hull (32 by 32 by 72, 1 unit above the floor) stays 8 units from the area's walls, its ceiling and all cover.
 
+`capture-zone-off-floor` means that the capture zone's brush does not span the height 36 units above the floor of its area. The objective check looks for nav areas at that height, so such a zone covers none. The solvers move the zone's bottom to the floor and make it at least 48 units tall.
+
 ## Finding codes
 
 | Group | Codes |
@@ -29,7 +31,7 @@ Spawn points sit on a 48-unit grid. The grid starts 24 units in from the zone's 
 | Reader | `bad-yaml`, `unknown-key`, `bad-id`, `duplicate-id`, `missing-value`, `bad-value` |
 | Structure | `off-grid`, `bad-size`, `unknown-reference`, `overlapping-areas`, `areas-too-close`, `sky-too-low`, `opening-not-on-shared-wall`, `opening-outside-shared-section`, `opening-too-tall`, `openings-overlap`, `window-without-sill`, `opening-needs-ramp`, `ramp-without-height-change`, `ramp-too-steep`, `ramp-too-long`, `cover-outside-area`, `cover-overlaps-cover`, `cover-blocks-path`, `bad-target-range` |
 | Player fit | `room-too-low`, `door-too-small`, `window-too-small` |
-| Objectives | `too-few-stages`, `missing-objective`, `missing-spawn`, `capture-zone-too-small`, `objective-outside-area`, `spawn-zone-outside-area` |
+| Objectives | `too-few-stages`, `missing-objective`, `missing-spawn`, `capture-zone-too-small`, `capture-zone-off-floor`, `objective-outside-area`, `spawn-zone-outside-area` |
 | Reachability | `unreachable-objective` |
 | Spawns | `too-few-spawn-points`, `spawn-zone-too-small` |
 

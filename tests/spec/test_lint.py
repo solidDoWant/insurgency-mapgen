@@ -296,3 +296,11 @@ def test_clean_spec_gives_an_empty_findings_document(capsys: pytest.CaptureFixtu
     assert main(["spec", "lint", str(FIRST)]) == 0
     document = json.loads(capsys.readouterr().out)
     assert document == {"schema_version": 1, "finding_count": 0, "findings": []}
+
+
+@pytest.mark.parametrize(("low", "size", "bad"), [(0, 36, False), (0, 35, True), (36, 64, False), (37, 64, True)])
+def test_capture_zone_spans_the_height_above_the_floor_that_the_nav_check_uses(low: int, size: int, bad: bool) -> None:
+    data = base()
+    zone = find(data["stages"], "stage_plaza")["objective"]["zone"]
+    zone["min"][2], zone["size"][2] = low, size
+    assert ("capture-zone-off-floor" in codes(data)) is bad

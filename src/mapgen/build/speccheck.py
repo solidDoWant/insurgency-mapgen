@@ -12,6 +12,7 @@ from srctools.vmf import VMF, Entity
 
 from mapgen.build.remote import RemoteBuildError
 from mapgen.model.mapscript import MapScript, MapScriptError, ScriptEntity, parse_map_script
+from mapgen.spec.lint import CAPTURE_REACH
 from mapgen.spec.model import Spec
 
 MISMATCH_KIND = "written_map_mismatch"
@@ -29,6 +30,32 @@ def _kind_found(zone: bool, caches: int) -> str:
     if caches:
         return "cache" if not zone else "capture and cache"
     return "capture" if zone else "nothing"
+
+
+def _zone_height_problems(spec: Spec, stage_id: str, vmf_ents: list[Entity]) -> list[str]:
+    """Problems with where the written capture zone of a stage sits above its floor.
+
+    The nav check finds a zone's areas at `CAPTURE_REACH` above the floor, so a brush that
+    does not span that height covers no nav area.
+    """
+    problems: list[str] = []
+    for ent in vmf_ents:
+        if ent["classname"] != "trigger_capture_zone" or ent["controlpoint"] != stage_id:
+            continue
+        for solid in ent.solids:
+            low, high = solid.get_bbox()
+            floors = [
+                a.min[2]
+                for a in spec.areas
+                if all(a.min[i] <= low[i] and high[i] <= a.min[i] + a.size[i] for i in range(2))
+                and a.min[2] <= low[2] <= a.min[2] + a.size[2]
+            ]
+            if floors and not any(low.z <= floor + CAPTURE_REACH <= high.z for floor in floors):
+                problems.append(
+                    f"stage {stage_id}: the written capture zone spans z {low.z:g} to {high.z:g}, "
+                    f"which misses {CAPTURE_REACH} units above the floor ({floors[0]}), so it covers no nav area"
+                )
+    return problems
 
 
 def check_written_map(spec: Spec, vmf_text: str, script_text: str, map_name: str) -> list[str]:
@@ -58,6 +85,8 @@ def check_written_map(spec: Spec, vmf_text: str, script_text: str, map_name: str
         point = any(e["classname"] == "point_controlpoint" and e["targetname"] == stage.id for e in vmf_ents) or any(
             e.classname.lower() == "point_controlpoint" and e.get("targetname") == stage.id for e in script.entities
         )
+        if expected == "capture" and capture_zone:
+            problems.extend(_zone_height_problems(spec, stage.id, vmf_ents))
         caches = sum(1 for e in script_caches if e.get("ControlPoint") == stage.id)
         caches += sum(1 for e in vmf_ents if e["classname"] == "obj_weapon_cache" and e["ControlPoint"] == stage.id)
         found = _kind_found(capture_zone, caches)
