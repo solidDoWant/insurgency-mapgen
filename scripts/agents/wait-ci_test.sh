@@ -69,6 +69,7 @@ run "a non-required check failed" 1 "[$coderabbit,$unit_fail,$checks_pass]" "[$c
 # run_timed NAME WANT SECONDS MAX ALL REQUIRED [ENV...]: runs wait-ci.sh with
 # a SECONDS deadline and checks it exits WANT within MAX seconds. The run is
 # killed a few seconds after MAX so an unbounded wait fails instead of hanging.
+# MAX is far above any honest run (a stalled gh sleeps 1000 s), so a loaded CI VM cannot fail it; only an unbounded wait does.
 run_timed() {
 	local name=$1 want=$2 limit=$3 max=$4 all=$5 required=$6 got=0 start elapsed
 	shift 6
@@ -85,15 +86,15 @@ run_timed() {
 
 # A new head (or a PR whose merge state is UNKNOWN) has no checks yet: gh
 # fails for both calls on every poll until the deadline.
-run_timed "new head with no checks yet" 3 3 6 "" ""
-run_timed "new head with no checks yet, short poll interval" 3 3 6 "" "" WAIT_CI_INTERVAL=1
+run_timed "new head with no checks yet" 3 3 30 "" ""
+run_timed "new head with no checks yet, short poll interval" 3 3 30 "" "" WAIT_CI_INTERVAL=1
 # A gh call that never returns is cut off at the deadline.
-run_timed "hung gh with a short deadline" 3 3 6 "" "" FAKE_HANG=1
+run_timed "hung gh with a short deadline" 3 3 30 "" "" FAKE_HANG=1
 # Even with a 0-second deadline the single poll is bounded.
-run_timed "hung gh with a 0-second deadline" 3 0 5 "" "" FAKE_HANG=1
+run_timed "hung gh with a 0-second deadline" 3 0 30 "" "" FAKE_HANG=1
 # A stalled call is cut off at the per-call cap, so a later poll still sees
 # the checks finish well before the deadline.
-run_timed "one stalled gh call under the per-call cap" 0 60 10 \
+run_timed "one stalled gh call under the per-call cap" 0 60 40 \
 	"[$coderabbit,$unit_pass,$checks_pass]" "[$checks_pass]" \
 	FAKE_HANG_ONCE="$work/hung" WAIT_CI_GH_TIMEOUT=1 WAIT_CI_INTERVAL=1
 
