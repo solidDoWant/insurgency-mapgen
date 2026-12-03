@@ -1060,16 +1060,10 @@ class JaxPolicies:
         unknown = [t for t in self.targets if t not in g.index]
         if unknown:
             raise SimCoreError(f"policy targets {unknown} are not areas of the map")
-        first = np.full((max(len(self.targets), 1), len(g.ids)), -1, dtype=np.int32)
-        hops = np.full(first.shape, -1, dtype=np.int32)
-        backwards = batch._graph.reverse(copy=False)
-        for row, target in enumerate(self.targets):
-            paths: dict[int, list[int]] = nx.single_source_dijkstra_path(backwards, target, weight="time")
-            for start, path in paths.items():
-                hops[row, g.index[start]] = len(path) - 1
-                if len(path) > 1:
-                    first[row, g.index[start]] = g.edge_index[(start, path[-2])]
-        return first, hops
+        if not self.targets:
+            empty = np.full((1, len(g.ids)), -1, dtype=np.int32)
+            return empty, empty.copy()
+        return batch.sim_map.next_hops(self.targets)
 
     def setup(self, batch: JaxBatch) -> State:
         g = batch.geometry
