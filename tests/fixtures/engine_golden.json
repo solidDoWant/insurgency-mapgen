@@ -91,6 +91,18 @@
       "status": "measured"
     },
     {
+      "name": "fire_control.blocked_shots",
+      "status": "pending"
+    },
+    {
+      "name": "fire_control.fired_when_clear",
+      "status": "pending"
+    },
+    {
+      "name": "fire_control.teammate_hits",
+      "status": "pending"
+    },
+    {
       "expected": 49.75,
       "name": "jump_apex",
       "status": "measured",

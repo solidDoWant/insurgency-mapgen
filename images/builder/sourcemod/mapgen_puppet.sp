@@ -377,6 +377,7 @@ int g_costBins[COST_CALLBACKS][COST_BINS + 1];
 char COST_NAMES[][] = {"run_cmd", "game_frame"};
 
 #include "mapgen_bullet.inc"
+#include "mapgen_fire_control.inc"
 
 public void OnPluginStart()
 {
@@ -385,6 +386,7 @@ public void OnPluginStart()
     g_turnRate = CreateConVar("mapgen_puppet_turn_rate", "360.0", "Largest view turn in degrees per game second", _, true, 1.0);
     g_fireAngles = CreateConVar("mapgen_puppet_fire_angles", "3", "Where the puppet's view is written besides the command and the player: 1 the eye-angle netprops, 2 the view model, 3 both, 0 neither", _, true, 0.0, true, 3.0);
     MeasureCreateConVars();
+    FireControlCreateConVars();
     MeasurePrepareSwitch();
     MeasurePrepareMagazines();
     BulletStart();
@@ -790,7 +792,8 @@ bool SeatPuppets()
         }
         i++;
         int from = GetClientTeam(client);
-        if (from == SECURITY_TEAM)
+        int want = PuppetTeam(client);
+        if (from == want)
         {
             if (!PuppetSpawned(client))
             {
@@ -800,12 +803,12 @@ bool SeatPuppets()
             continue;
         }
         seated = false;
-        ChangeClientTeam(client, SECURITY_TEAM);
+        ChangeClientTeam(client, want);
         char result[16];
         strcopy(result, sizeof(result), "change_team");
-        if (GetClientTeam(client) != SECURITY_TEAM)
+        if (GetClientTeam(client) != want)
         {
-            FakeClientCommand(client, "jointeam %d", SECURITY_TEAM);
+            FakeClientCommand(client, "jointeam %d", want);
             strcopy(result, sizeof(result), "jointeam");
         }
         int team = GetClientTeam(client);
@@ -815,7 +818,7 @@ bool SeatPuppets()
         SetupLog("mapgen_puppet seat uid=%d in_game=1 connected=%d from=%d team=%d result=%s squad=%d slot=%d netprop_squad=%d netprop_slot=%d alive=%d age=%.2f",
             userId, connected, from, team, result, g_pickedSquad[client], g_pickedSlot[client], netSquad, netSlot,
             IsPlayerAlive(client), age);
-        if (team == SECURITY_TEAM && !PuppetSpawned(client))
+        if (team == want && !PuppetSpawned(client))
         {
             SpawnPuppet(client, age);
         }
@@ -829,7 +832,7 @@ bool SlotTaken(int client, int squad, int slot)
 {
     for (int other = 1; other <= MaxClients; other++)
     {
-        if (other == client || !IsClientInGame(other) || GetClientTeam(other) != SECURITY_TEAM)
+        if (other == client || !IsClientInGame(other) || GetClientTeam(other) != PuppetTeam(client))
         {
             continue;
         }
@@ -1021,6 +1024,7 @@ public void Event_RoundStart(Event event, const char[] name, bool dontBroadcast)
     g_roundStart = GetGameTime();
     g_roundLive = true;
     MeasureReset();
+    FireControlReset();
     g_lastAnswer = GetGameTime();
     HoldLogDetail();
     int wanted = g_count.IntValue;
@@ -1120,7 +1124,7 @@ public void Event_PlayerSpawn(Event event, const char[] name, bool dontBroadcast
     {
         return;
     }
-    g_spawned[client] = GetClientTeam(client) == SECURITY_TEAM;
+    g_spawned[client] = GetClientTeam(client) == PuppetTeam(client);
 }
 
 public void Event_PlayerDeath(Event event, const char[] name, bool dontBroadcast)
@@ -1762,6 +1766,7 @@ public void OnPlayerRunCmdPost(int client, int buttons)
     if (Measuring())
     {
         MeasureRunCmdPost(client);
+        FireControlRunCmdPost(client);
     }
     else if (g_roundLive)
     {
@@ -2620,7 +2625,9 @@ public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3
     }
     g_costProfiler[COST_RUN_CMD].Start();
     BulletCommandStart(client);
-    if (Measuring())
+    // The shooter of the fire-control test runs the normal command path, so the real fire gate decides.
+    bool fireControl = FireControlShooting(client);
+    if (Measuring() && !fireControl)
     {
         Action measured = MeasureRunCmd(client, buttons, vel, angles);
         StopCost(COST_RUN_CMD);
@@ -2652,6 +2659,12 @@ public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3
         fire = fire && g_aimKind[client] == AIM_AGENT && EnemyInSight(client, g_aimAgent[client]);
     }
     CheckLineOfFire(client, eye, view, fire, dx, dy, scale);
+    if (fireControl)
+    {
+        // The test's shooter keeps its station: a sidestep would clear the line it tests.
+        dx = 0.0;
+        dy = 0.0;
+    }
     bool jump = GuardStuck(client, (dx != 0.0 || dy != 0.0) ? scale * MOVE_INPUT : 0.0, dx, dy);
     // A fake client's view is the engine's own: after a spawn its fix-angle flag stays set, as no
     // network client confirms it, and PlayerRunCommand then copies the player's old view over the

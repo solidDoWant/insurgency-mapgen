@@ -224,6 +224,12 @@ def displacement_room() -> tuple[VMF, str]:
 
 
 MEASURE_LEDGES = range(32, 129, 4)
+FIRE_CONTROL_STATIONS = (
+    ("measure_fire_shooter", -480, -700),
+    ("measure_fire_teammate", -384, -700),
+    ("measure_fire_target", -256, -700),
+    ("measure_fire_aside", -384, -572),
+)
 
 
 def measure_room() -> tuple[VMF, str]:
@@ -231,10 +237,15 @@ def measure_room() -> tuple[VMF, str]:
 
     Stations are `info_target` entities named `measure_jump`, `measure_reload` and `measure_mantle_<height>`.
     Each mantle station stands 64 units west of a ledge that is `<height>` units high, and faces east.
+    The fire-control stations stand on one line along +x, clear of the ledges: `measure_fire_shooter`,
+    `measure_fire_teammate` 96 units ahead of it and `measure_fire_target` 224 units ahead; the teammate
+    steps aside to `measure_fire_aside`, 128 units north of its station.
     """
     vmf = new_map((-512, -1248, 0), (256, 1248, 256))
     vmf.create_ent("info_target", origin="-448 0 8", angles="0 0 0", targetname="measure_jump")
     vmf.create_ent("info_target", origin="-448 300 8", angles="0 0 0", targetname="measure_reload")
+    for name, x, y in FIRE_CONTROL_STATIONS:
+        vmf.create_ent("info_target", origin=f"{x} {y} 8", angles="0 0 0", targetname=name)
     for i, height in enumerate(MEASURE_LEDGES):
         y = -1200 + 96 * i
         box(vmf, (-128, y - 32, 0), (0, y + 32, height))

@@ -36,6 +36,16 @@ AIM = "aim"
 Value = float | int | str
 
 
+# The list sections of the measurement document: the fields that name a row, and its quantities.
+_LISTS = (
+    ("mantle", ("variant",), ("highest_cleared",)),
+    ("fire", ("weapon",), ("cycle_seconds", "magazine", "mode")),
+    ("reload", ("weapon", "kind"), ("seconds", "clip_after")),
+    ("reload_round", ("weapon",), ("seconds",)),
+    ("round_by_round", ("weapon",), ("first_round_seconds", "round_seconds", "chamber_seconds")),
+)
+
+
 class GoldenError(ValueError):
     """A golden file or a results document the comparator cannot read."""
 
@@ -52,25 +62,22 @@ def flatten(document: Mapping[str, object]) -> dict[str, Value]:
 
     ``jump_apex``; ``mantle.VARIANT.highest_cleared``; ``fire.WEAPON.cycle_seconds|magazine|mode``;
     ``reload.WEAPON.KIND.seconds|clip_after``; ``reload_round.WEAPON.seconds``;
-    ``round_by_round.WEAPON.first_round_seconds|round_seconds|chamber_seconds``.
+    ``round_by_round.WEAPON.first_round_seconds|round_seconds|chamber_seconds``;
+    ``fire_control.blocked_shots|teammate_hits|fired_when_clear``.
     """
     out: dict[str, object] = {}
     apex = document.get("jump_apex")
     if isinstance(apex, Mapping):
         out["jump_apex"] = apex.get("value")
-    for row in _rows(document, "mantle"):
-        out[f"mantle.{row.get('variant')}.highest_cleared"] = row.get("highest_cleared")
-    for row in _rows(document, "fire"):
-        for key in ("cycle_seconds", "magazine", "mode"):
-            out[f"fire.{row.get('weapon')}.{key}"] = row.get(key)
-    for row in _rows(document, "reload"):
-        for key in ("seconds", "clip_after"):
-            out[f"reload.{row.get('weapon')}.{row.get('kind')}.{key}"] = row.get(key)
-    for row in _rows(document, "reload_round"):
-        out[f"reload_round.{row.get('weapon')}.seconds"] = row.get("seconds")
-    for row in _rows(document, "round_by_round"):
-        for key in ("first_round_seconds", "round_seconds", "chamber_seconds"):
-            out[f"round_by_round.{row.get('weapon')}.{key}"] = row.get(key)
+    for section, keys, quantities in _LISTS:
+        for row in _rows(document, section):
+            prefix = ".".join([section, *(str(row.get(key)) for key in keys)])
+            for quantity in quantities:
+                out[f"{prefix}.{quantity}"] = row.get(quantity)
+    control = document.get("fire_control")
+    if isinstance(control, Mapping):
+        for key in ("blocked_shots", "teammate_hits", "fired_when_clear"):
+            out[f"fire_control.{key}"] = control.get(key)
     values: dict[str, Value] = {}
     for name, value in out.items():
         if value is None:

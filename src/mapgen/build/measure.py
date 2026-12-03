@@ -33,6 +33,11 @@ document (``docs/dev/puppet-protocol.md``, "Measurement lines", is the contract)
   reloads that ended; it is null without both. ``interrupt`` gives the tries, how many stopped the reload
   (the shot came before the magazine was full again) and the median seconds from the press of fire to the
   shot; it is null when the weapon has no interrupt line.
+- ``fire_control``: the fire-control test, null without its line. ``blocked_shots`` and ``teammate_hits``
+  are the shots the puppet fired and the bullet hits it landed on its teammate while the teammate stood
+  in the line of fire, summed over the tries; ``fired_when_clear`` is ``yes`` when every try fired once
+  the teammate stepped aside, else ``no``. A gate that never fires would also give no blocked shots, so
+  the clear phase shows that the teammate is what held the shot.
 
 The weapon classnames come from the theater of the round server, so the class of each weapon comes from a
 table the operator returns with the values; a weapon that the table does not list is an error. The log is
@@ -53,7 +58,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 RELOAD_KINDS = ("empty", "tactical")
 FIRE_MODES = ("auto", "semi")
 WEAPON_CLASSES = ("lmg", "rifle", "shotgun", "smg", "sniper")
@@ -81,6 +86,16 @@ _FIELDS = {
     "fire": {"map", "uid", "weapon", "magazine", "cycle", "mode", "shots"},
     "reload_round": {"map", "uid", "weapon", "seconds"},
     "interrupt": {"map", "uid", "weapon", "loaded", "stopped", "seconds"},
+    "fire_control": {
+        "map",
+        "uid",
+        "teammate",
+        "target",
+        "commands",
+        "blocked_shots",
+        "teammate_hits",
+        "clear_shots",
+    },
 }
 
 
@@ -258,6 +273,7 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
     apexes: list[float] = []
     mantle: dict[str, list[tuple[float, bool]]] = {}
     weapons = _Weapons()
+    controls: list[tuple[int, int, int]] = []
     for text in lines:
         parsed = _parse_line(text.rstrip("\n"))
         if parsed is None:
@@ -273,6 +289,14 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
             x0, _, z0, x1, _, z1 = (_coord(fields, key) for key in _POSITION)
             cleared = mantle_cleared(height, (x0, z0), (x1, z1), on_ground)
             mantle.setdefault(_name(fields, "variant"), []).append((height, cleared))
+        elif kind == "fire_control":
+            for key in ("teammate", "target"):
+                _number(fields, key, 1e10)
+            _rounds(fields, "commands", 1)
+            blocked, hits, clear = (
+                _rounds(fields, key, 0) for key in ("blocked_shots", "teammate_hits", "clear_shots")
+            )
+            controls.append((blocked, hits, clear))
         else:
             weapon = _name(fields, "weapon")
             if weapon not in classes:
@@ -325,6 +349,14 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
             for weapon, times in by_class(weapons.rounds)
         ],
         "round_by_round": [weapons.round_by_round(weapon, classes) for weapon, _ in by_class(weapons.rounds)],
+        "fire_control": None
+        if not controls
+        else {
+            "tries": len(controls),
+            "blocked_shots": sum(c[0] for c in controls),
+            "teammate_hits": sum(c[1] for c in controls),
+            "fired_when_clear": "yes" if all(c[2] > 0 for c in controls) else "no",
+        },
     }
 
 

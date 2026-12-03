@@ -116,10 +116,31 @@ def test_measure_fixture_has_one_station_for_each_ledge_height_in_front_of_a_led
     vmf = load_vmf("fixture_measure")
     stations = {e["targetname"]: e for e in vmf.entities if e["classname"] == "info_target"}
     heights = list(range(32, 129, 4))
-    assert sorted(stations) == sorted(["measure_jump", "measure_reload", *(f"measure_mantle_{h}" for h in heights)])
+    fire = ["measure_fire_shooter", "measure_fire_teammate", "measure_fire_target", "measure_fire_aside"]
+    assert sorted(stations) == sorted(
+        ["measure_jump", "measure_reload", *fire, *(f"measure_mantle_{h}" for h in heights)]
+    )
     boxes = [b.get_bbox() for b in vmf.brushes]
     for height in heights:
         origin = stations[f"measure_mantle_{height}"].get_origin()
         ahead = [b for b in boxes if b[0].y < origin.y < b[1].y and b[0].x > origin.x and b[1].z < 200]
         assert [b[1].z for b in ahead] == [height]
         assert min(b[0].x for b in ahead) - origin.x == 64
+
+
+def test_measure_fixture_puts_the_teammate_between_the_shooter_and_the_target_and_its_aside_station_off_that_line() -> (
+    None
+):
+    vmf = load_vmf("fixture_measure")
+    stations = {e["targetname"]: e.get_origin() for e in vmf.entities if e["classname"] == "info_target"}
+    shooter, teammate = stations["measure_fire_shooter"], stations["measure_fire_teammate"]
+    target, aside = stations["measure_fire_target"], stations["measure_fire_aside"]
+    assert shooter.y == teammate.y == target.y
+    assert shooter.x < teammate.x < target.x
+    # A player hull is 32 units wide: the aside station leaves the line by far more than that.
+    assert aside.x == teammate.x
+    assert abs(aside.y - teammate.y) >= 96
+    # Nothing solid stands on the line, so only the teammate can block the shot.
+    for low, high in (b.get_bbox() for b in vmf.brushes):
+        crosses = low.x < target.x and high.x > shooter.x and low.y < shooter.y < high.y
+        assert not (crosses and high.z > 0 and low.z < 72)

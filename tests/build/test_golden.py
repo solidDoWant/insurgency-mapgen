@@ -156,3 +156,19 @@ def test_the_check_report_is_the_same_bytes_each_run_and_its_exit_code_follows_t
     assert '"schema_version": 1' in first.read_text(encoding="utf-8")
     measure.write_text(json.dumps(_measure(cycle=2.0)), encoding="utf-8")
     assert main([str(measure), "--golden", str(golden), "--out", str(first)]) == 1
+
+
+def test_the_fire_control_results_are_golden_values() -> None:
+    golden = _golden(
+        _measured("fire_control.blocked_shots", 0, 0),
+        _measured("fire_control.teammate_hits", 0, 0),
+        _measured("fire_control.fired_when_clear", "yes", None),
+    )
+    measure = _measure()
+    measure["fire_control"] = {"tries": 1, "blocked_shots": 0, "teammate_hits": 0, "fired_when_clear": "yes"}
+    assert compare(golden, measure, None)["pass"] is True
+    measure["fire_control"] = {"tries": 1, "blocked_shots": 1, "teammate_hits": 0, "fired_when_clear": "no"}
+    results = _results(compare(golden, measure, None))
+    assert results["fire_control.blocked_shots"] == "mismatch"
+    assert results["fire_control.fired_when_clear"] == "mismatch"
+    assert results["fire_control.teammate_hits"] == "ok"
