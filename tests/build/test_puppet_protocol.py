@@ -1,5 +1,6 @@
 """The puppet wire protocol, read and written on the Python side."""
 
+import inspect
 import json
 import math
 import re
@@ -13,16 +14,20 @@ from srctools import Keyvalues
 
 from mapgen.build.measure import read_measurements
 from mapgen.build.puppet_level0 import (
-    BARREL_GAIN,
+    BARREL_TRUST,
     LINE_OF_FIRE_RADIUS,
     LINE_OF_FIRE_RELEASE_MARGIN,
+    MAX_BARREL_OFFSET,
     MIN_FIRE_CONE,
+    OFFSET_GAIN,
+    PITCH_LIMIT,
     RECOVER_SECONDS,
     SHOTGUN_LINE_OF_FIRE_RADIUS,
     SHOTGUNS,
     STUCK_SECONDS,
     STUCK_SPEED,
     TARGET_HALF_WIDTH,
+    TickAim,
     fire_cone,
 )
 from mapgen.build.puppet_protocol import (
@@ -309,7 +314,10 @@ def test_the_plugin_runs_level_zero_with_the_simulator_s_constants() -> None:
     assert define("MAX_SPEED") == MAX_SPEED
     assert define("MAX_CROUCH_SPEED") == MAX_CROUCH_SPEED
     assert define("FIRE_CONE") == FIRE_CONE
-    assert define("BARREL_GAIN") == BARREL_GAIN
+    assert define("OFFSET_GAIN") == OFFSET_GAIN
+    assert define("MAX_BARREL_OFFSET") == MAX_BARREL_OFFSET
+    assert define("BARREL_TRUST") == BARREL_TRUST
+    assert define("PITCH_LIMIT") == PITCH_LIMIT
     assert define("TARGET_HALF_WIDTH") == TARGET_HALF_WIDTH
     assert define("MIN_FIRE_CONE") == MIN_FIRE_CONE
     assert define("CORNER_RADIUS") == CORNER_RADIUS
@@ -564,20 +572,48 @@ def test_the_plugin_turns_the_view_by_the_barrel_error_at_most_the_turn_rate() -
     read = steer.index("ShotPath(client, eye, view, muzzle, barrel);")
     assert read < steer.index("GetVectorAngles(barrel, barrelAngles);")
     assert "SubtractVectors(target, muzzle, direction);" in steer
-    # The turn is a share of the angle from the barrel to the target, cut to the tick's step.
-    turn_yaw = "float turnYaw = Clamp(BARREL_GAIN * WrapAngle(wanted[1] + errorYaw - barrelAngles[1]), -step, step);"
-    turn_pitch = (
-        "float turnPitch = Clamp(BARREL_GAIN * WrapAngle(wanted[0] - errorPitch - barrelAngles[0]), -step, step);"
-    )
-    assert read < steer.index(turn_yaw) < steer.index("view[1] = WrapAngle(view[1] + turnYaw);")
-    assert read < steer.index(turn_pitch) < steer.index("view[0] = Clamp(WrapAngle(view[0] + turnPitch), -89.0, 89.0);")
-    # The error is measured on the barrel read in this tick, not predicted from the turn: free aim moves
-    # the barrel only part of the way with the view, so the next tick turns again by what is left.
+    # The steps of TickAim.tick, in the same order: read the barrel off the view, reset or low-pass the
+    # offset estimate, aim the view at the aimed point less the estimate, and turn at most a step.
+    steps = [
+        "float readPitch = WrapAngle(barrelAngles[0] - view[0]);",
+        "float readYaw = WrapAngle(barrelAngles[1] - view[1]);",
+        "float missYaw = WrapAngle(aimed[1] - view[1] - readYaw);",
+        "if (FloatAbs(missYaw) > BARREL_TRUST || FloatAbs(missPitch) > BARREL_TRUST)",
+        "g_barrelOffset[client][0] = 0.0;",
+        "Clamp(g_barrelOffset[client][1] + OFFSET_GAIN * (readYaw - g_barrelOffset[client][1]),",
+        "-MAX_BARREL_OFFSET, MAX_BARREL_OFFSET);",
+        "float goalYaw = aimed[1] - g_barrelOffset[client][1];",
+        "float goalPitch = Clamp(aimed[0] - g_barrelOffset[client][0], -PITCH_LIMIT, PITCH_LIMIT);",
+        "view[1] = WrapAngle(view[1] + Clamp(WrapAngle(goalYaw - view[1]), -step, step));",
+        "view[0] = Clamp(view[0] + Clamp(WrapAngle(goalPitch - view[0]), -step, step), -PITCH_LIMIT, PITCH_LIMIT);",
+    ]
+    places = [steer.index(step) for step in steps]
+    assert read < places[0]
+    assert places == sorted(places)
+    mirror = inspect.getsource(TickAim.tick)
+    python_steps = [
+        "read_yaw = wrap(barrel[0])",
+        "miss_yaw = wrap(aimed_yaw - self.yaw - read_yaw)",
+        "if abs(miss_yaw) > BARREL_TRUST or abs(miss_pitch) > BARREL_TRUST:",
+        "self.offset_yaw + OFFSET_GAIN * (read_yaw - self.offset_yaw), -MAX_BARREL_OFFSET, MAX_BARREL_OFFSET",
+        "goal_yaw = aimed_yaw - self.offset_yaw",
+        "goal_pitch = _clamp(aimed_pitch - self.offset_pitch, -PITCH_LIMIT, PITCH_LIMIT)",
+        "self.yaw = wrap(self.yaw + _clamp(wrap(goal_yaw - self.yaw), -step, step))",
+        "_clamp(self.pitch + _clamp(wrap(goal_pitch - self.pitch), -step, step), -PITCH_LIMIT, PITCH_LIMIT)",
+    ]
+    python_places = [mirror.index(step) for step in python_steps]
+    assert python_places == sorted(python_places)
+    # The error is never integrated into the view: the view moves toward a goal, not by a share of the error.
+    assert "BARREL_GAIN" not in source
+    # The steer error is measured on the barrel read in this tick, before the turn.
     measure = steer.index("g_steerErr[client] = AimError(barrelAngles, aimedDirection);")
-    assert read < measure < steer.index(turn_yaw)
-    assert "aimed[0] = wanted[0] - errorPitch;" in steer
-    assert "aimed[1] = wanted[1] + errorYaw;" in steer
-    assert "offYaw" not in source
+    assert read < measure < places[-2]
+    assert "aimed[0] = WrapAngle(wanted[0] - errorPitch);" in steer
+    assert "aimed[1] = WrapAngle(wanted[1] + errorYaw);" in steer
+    # A new target starts a new estimate, for an intent and for a held command.
+    run_intent = _function(source, "RunIntent")
+    since = run_intent.index("g_aimSince[client] = now;")
+    assert run_intent.index("g_barrelOffset[client][0] = 0.0;") > since
 
     # Both the intent and a held command aim with it, at the turn rate of the convar.
     run = _function(source, "RunIntent")
@@ -600,19 +636,29 @@ def test_the_plugin_turns_the_view_by_the_barrel_error_at_most_the_turn_rate() -
     )
 
 
-def test_the_plugin_reads_a_muzzle_direction_that_is_not_a_unit_vector_as_angles() -> None:
+def test_the_plugin_takes_a_muzzle_direction_far_off_the_view_for_no_barrel() -> None:
     source = PLUGIN.read_text()
 
     path = _function(source, "ShotPath")
     call = path.index("SDKCall(g_findMuzzle, weapon, start, direction, false);")
-    unit = path.index("if (FloatAbs(length - 1.0) <= UNIT_LENGTH_TOLERANCE)")
-    angles = path.index("GetAngleVectors(angles, direction, NULL_VECTOR, NULL_VECTOR);")
-    assert call < unit < angles
-    assert "angles = direction;" in path[unit:angles]
-    found = re.search(r"#define UNIT_LENGTH_TOLERANCE (\S+)", source)
-    assert found is not None
-    # Angles of a real muzzle (yaw tens of degrees) can never pass for a unit vector.
-    assert 0.0 < float(found.group(1)) < 0.1
+    held = path.index("GetClientEyeAngles(client, held);")
+    axis = path.index("bool axis = direction[0] > 1.0 - AXIS_TOLERANCE;")
+    trusted = path.index("if (!axis && FloatAbs(WrapAngle(barrelAngles[0] - held[0])) <= BARREL_TRUST")
+    assert call < axis < trusted
+    fallback = path.index("start = eye;")
+    assert call < held < trusted < fallback
+    assert "&& FloatAbs(WrapAngle(barrelAngles[1] - held[1])) <= BARREL_TRUST)" in path
+    assert path.index("GetAngleVectors(view, direction, NULL_VECTOR, NULL_VECTOR);") > fallback
+
+
+def test_the_plugin_wraps_every_angle_into_minus_180_exclusive_to_180_inclusive() -> None:
+    source = PLUGIN.read_text()
+
+    wrap_angle = _function(source, "WrapAngle")
+    assert "while (angle > 180.0)" in wrap_angle
+    assert "while (angle <= -180.0)" in wrap_angle
+    check = _function(source, "CheckLineOfFire")
+    assert "g_targetAngles[client][1] = WrapAngle(g_targetAngles[client][1]);" in check
 
 
 @pytest.mark.parametrize(

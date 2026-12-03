@@ -122,7 +122,7 @@ The plugin calls `CINSWeapon::FindMuzzle` with `false` as the last argument (`us
 
 Nobody read the server binary to find out which code path `false` selects, because the agents do not have the binary. If a leaning puppet is added, look at `muzzle_offset` in its shot lines again.
 
-The second output of the call is not always a direction of length 1. In the aim check logs, it behaved like the angles of the muzzle. The plugin used these angles as a direction, so the barrel pitch read 0 at every view, and the view of a puppet turned up to -89 degrees. The plugin now uses the output as a direction only when its length is 1. In all other cases, it changes the angles into a direction (see [Barrel aim](../../../docs/dev/puppet-protocol.md#barrel-aim)).
+For the puppets, the direction that the call gives is exactly +x (yaw 0, pitch 0) at every view. In the aim check logs of two builds, `muzzle_err` on each `input` line was the angle from +x to the target. So the plugin uses the eye and the view when the direction is +x, or more than 30 degrees from the view (see [Barrel aim](../../../docs/dev/puppet-protocol.md#barrel-aim)). The earlier reading of this output as the angles of the muzzle was wrong.
 
 A 12 degree barrel error at 48 units passed the gate before this change. The gate used the angle that the barrel was going to have after the turn, and assumed that the barrel moves with the view. The gate now uses the barrel that the plugin reads in the same user command.
 

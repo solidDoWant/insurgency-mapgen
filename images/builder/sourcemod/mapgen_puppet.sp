@@ -113,10 +113,18 @@
 // Level 0 of intents, the same values as mapgen.sim.limits and mapgen.sim.kinematics.
 #define REACTION_SECONDS 0.3
 #define FIRE_CONE 5.0
-// The share of the angle from the barrel to the target that the view turns in one tick, as
-// mapgen.build.puppet_level0.BARREL_GAIN. Below 1, so the view does not overshoot while the game
-// moves the barrel inside the free-aim deadzone after a turn.
-#define BARREL_GAIN 0.5
+// The barrel offset estimate, as mapgen.build.puppet_level0: each tick it moves OFFSET_GAIN of the way
+// toward the offset read from the game and stays within MAX_BARREL_OFFSET degrees, the free-aim
+// deadzone. A barrel read more than BARREL_TRUST degrees off the view is not free aim, and one more
+// than BARREL_TRUST degrees off the aimed point resets the estimate. The view pitch stays within
+// PITCH_LIMIT degrees.
+#define OFFSET_GAIN 0.25
+#define MAX_BARREL_OFFSET 10.0
+#define BARREL_TRUST 30.0
+#define PITCH_LIMIT 89.0
+// CINSWeapon::FindMuzzle gave the puppets a direction of exactly +x, whatever their view: a direction
+// this close to the world x axis is that default, not a barrel.
+#define AXIS_TOLERANCE 0.0001
 // The puppet fires only when the barrel, read in the same tick, points within FireCone degrees of the
 // target: the angle that half a body (TARGET_HALF_WIDTH units) covers at the range, as
 // mapgen.build.puppet_level0.fire_cone, never wider than FIRE_CONE and never narrower than
@@ -126,9 +134,6 @@
 // After a new aim target the plugin logs one steer line per tick for this many game seconds, so a check
 // sees the barrel error shrink from tick to tick while the view turns onto the target.
 #define STEER_LOG_SECONDS 0.5
-// A direction from CINSWeapon::FindMuzzle whose length is this close to 1 is a unit vector; any other is
-// the muzzle's angles (pitch, yaw, roll in degrees).
-#define UNIT_LENGTH_TOLERANCE 0.01
 #define MAX_SPEED 220.0
 #define MAX_CROUCH_SPEED 70.0
 #define CORNER_RADIUS 60.0
@@ -310,6 +315,8 @@ float g_fireCone[MAXPLAYERS + 1];
 // The angle in degrees between the barrel, read before this tick's turn, and the point SteerBarrel
 // steers it to (the target plus the aim error); -1.0 when the puppet did not steer in this tick.
 float g_steerErr[MAXPLAYERS + 1];
+// The estimate of the barrel less the view (pitch downward, yaw) in degrees, see SteerBarrel.
+float g_barrelOffset[MAXPLAYERS + 1][2];
 // The target of the steer lines and the game time it became the target.
 int g_steerTarget[MAXPLAYERS + 1];
 float g_steerSince[MAXPLAYERS + 1];
@@ -1574,6 +1581,13 @@ int ApplyCommand(JSONObject command, char[] field, int fieldSize)
     g_move[client] = move;
     g_movePoint[client] = point;
     g_stance[client] = stance;
+    if (aimKind != g_aimKind[client] || aimAgent != g_aimAgent[client]
+        || (aimKind == AIM_POINT && GetVectorDistance(aimPoint, g_aimPoint[client]) > 0.0))
+    {
+        // A new target of a held command: the offset read for the old one does not hold.
+        g_barrelOffset[client][0] = 0.0;
+        g_barrelOffset[client][1] = 0.0;
+    }
     g_aimKind[client] = aimKind;
     g_aimAgent[client] = aimAgent;
     g_aimPoint[client] = aimPoint;
@@ -1873,27 +1887,29 @@ float Clamp(float value, float low, float high)
     return value < low ? low : (value > high ? high : value);
 }
 
-// The angle in degrees in [-180, 180).
+// The angle in degrees in (-180, 180].
 float WrapAngle(float angle)
 {
-    while (angle >= 180.0)
+    while (angle > 180.0)
     {
         angle -= 360.0;
     }
-    while (angle < -180.0)
+    while (angle <= -180.0)
     {
         angle += 360.0;
     }
     return angle;
 }
 
-// Turns the view `view` of `client` so that its barrel points at `target`, turned by the aim error
-// `errorYaw` and `errorPitch` (degrees, pitch upward). The bullets leave along the barrel, which free
-// aim and sway hold a few degrees off the view, so turning the view onto the target leaves the barrel
-// off it. Each tick the view turns by BARREL_GAIN times the angle from the barrel to the target, at
-// most `step` degrees on each axis. Free aim moves the barrel only part of the way with the view, so
-// the turn is not applied once: every tick reads the barrel again and turns by what is left.
-// Records in g_steerErr the angle from the barrel to that point before the turn.
+// Turns the view `view` of `client`, the view the engine holds, so that its barrel points at `target`
+// turned by the aim error `errorYaw` and `errorPitch` (degrees, pitch upward). The bullets leave along
+// the barrel, which free aim and sway hold a few degrees off the view. The view aims at that point less
+// an estimate of the barrel's offset from the view (g_barrelOffset), at most `step` degrees per axis.
+// The estimate moves OFFSET_GAIN of the way toward the offset read in this tick and stays within
+// MAX_BARREL_OFFSET; a barrel more than BARREL_TRUST degrees off the aimed point resets it. The error is
+// never added into the view, so a barrel that lags the view cannot wind the view up to the pitch clamp.
+// The same steps, in the same order, are mapgen.build.puppet_level0.TickAim.tick. Records in
+// g_steerErr the angle from the barrel to the aimed point before the turn.
 void SteerBarrel(int client, const float eye[3], const float target[3], float errorYaw, float errorPitch, float step,
     float view[3])
 {
@@ -1906,17 +1922,33 @@ void SteerBarrel(int client, const float eye[3], const float target[3], float er
     GetVectorAngles(barrel, barrelAngles);
     SubtractVectors(target, muzzle, direction);
     GetVectorAngles(direction, wanted);
+    // Source pitch grows downward; the aim error's pitch is upward, as in the simulator.
     float aimed[3];
-    aimed[0] = wanted[0] - errorPitch;
-    aimed[1] = wanted[1] + errorYaw;
+    aimed[0] = WrapAngle(wanted[0] - errorPitch);
+    aimed[1] = WrapAngle(wanted[1] + errorYaw);
     float aimedDirection[3];
     GetAngleVectors(aimed, aimedDirection, NULL_VECTOR, NULL_VECTOR);
     g_steerErr[client] = AimError(barrelAngles, aimedDirection);
-    // Source pitch grows downward; the aim error's pitch is upward, as in the simulator.
-    float turnYaw = Clamp(BARREL_GAIN * WrapAngle(wanted[1] + errorYaw - barrelAngles[1]), -step, step);
-    float turnPitch = Clamp(BARREL_GAIN * WrapAngle(wanted[0] - errorPitch - barrelAngles[0]), -step, step);
-    view[0] = Clamp(WrapAngle(view[0] + turnPitch), -89.0, 89.0);
-    view[1] = WrapAngle(view[1] + turnYaw);
+    float readPitch = WrapAngle(barrelAngles[0] - view[0]);
+    float readYaw = WrapAngle(barrelAngles[1] - view[1]);
+    float missPitch = WrapAngle(aimed[0] - view[0] - readPitch);
+    float missYaw = WrapAngle(aimed[1] - view[1] - readYaw);
+    if (FloatAbs(missYaw) > BARREL_TRUST || FloatAbs(missPitch) > BARREL_TRUST)
+    {
+        g_barrelOffset[client][0] = 0.0;
+        g_barrelOffset[client][1] = 0.0;
+    }
+    else
+    {
+        g_barrelOffset[client][1] = Clamp(g_barrelOffset[client][1] + OFFSET_GAIN * (readYaw - g_barrelOffset[client][1]),
+            -MAX_BARREL_OFFSET, MAX_BARREL_OFFSET);
+        g_barrelOffset[client][0] = Clamp(g_barrelOffset[client][0] + OFFSET_GAIN * (readPitch - g_barrelOffset[client][0]),
+            -MAX_BARREL_OFFSET, MAX_BARREL_OFFSET);
+    }
+    float goalYaw = aimed[1] - g_barrelOffset[client][1];
+    float goalPitch = Clamp(aimed[0] - g_barrelOffset[client][0], -PITCH_LIMIT, PITCH_LIMIT);
+    view[1] = WrapAngle(view[1] + Clamp(WrapAngle(goalYaw - view[1]), -step, step));
+    view[0] = Clamp(view[0] + Clamp(WrapAngle(goalPitch - view[0]), -step, step), -PITCH_LIMIT, PITCH_LIMIT);
     view[2] = 0.0;
 }
 
@@ -2032,6 +2064,8 @@ bool RunIntent(int client, const float origin[3], const float eye[3], float view
         g_heldAimAgent[client] = g_intentAimAgent[client];
         g_heldAimPoint[client] = g_intentAimPoint[client];
         g_aimSince[client] = now;
+        g_barrelOffset[client][0] = 0.0;
+        g_barrelOffset[client][1] = 0.0;
     }
     float target[3];
     bool aiming = false;
@@ -2247,30 +2281,31 @@ bool ShotReaches(int client, int other, const float eye[3])
 
 // Where the next bullet of `client` leaves from (`start`) and its unit direction (`direction`). The
 // game's CINSWeaponBallistic::FireBullet takes both from CINSWeapon::FindMuzzle, which follows lean,
-// sway and free aim, so a bullet can leave far from the eye and off the view. Without that call, or
-// without a weapon, the shot goes from `eye` along `view`. tug2's gg2_heavy_ammo.sp (TraceShot) makes
-// the same call. Its second output is not always a unit vector: the aim check logs showed a puppet's
-// view pitch creep by half the target's pitch every tick, as if the barrel's pitch read 0 at any view,
-// which is what the muzzle's angles read as a vector give. So a direction of length other than 1 is
-// taken as angles and turned into a vector.
+// sway and free aim, so a bullet can leave far from the eye and off the view. tug2's
+// gg2_heavy_ammo.sp (TraceShot) makes the same call. For a puppet the aim check logs showed the call
+// give the eye and a fixed direction along +x whatever the view, so that direction is not the barrel.
+// Free aim never holds the barrel more than a few degrees off the view, so a direction more than
+// BARREL_TRUST degrees off the view the engine holds is not the barrel either. In both cases, without
+// the call, or without a weapon, the shot goes from `eye` along `view`.
 void ShotPath(int client, const float eye[3], const float view[3], float start[3], float direction[3])
 {
     int weapon = GetEntPropEnt(client, Prop_Send, "m_hActiveWeapon");
     if (g_findMuzzle != null && weapon > MaxClients && IsValidEntity(weapon))
     {
         SDKCall(g_findMuzzle, weapon, start, direction, false);
-        float length = GetVectorLength(direction);
-        if (FloatAbs(length - 1.0) <= UNIT_LENGTH_TOLERANCE)
+        if (GetVectorLength(direction) > 0.0)
         {
             NormalizeVector(direction, direction);
-            return;
-        }
-        if (length > 0.0)
-        {
-            float angles[3];
-            angles = direction;
-            GetAngleVectors(angles, direction, NULL_VECTOR, NULL_VECTOR);
-            return;
+            bool axis = direction[0] > 1.0 - AXIS_TOLERANCE;
+            float barrelAngles[3];
+            float held[3];
+            GetVectorAngles(direction, barrelAngles);
+            GetClientEyeAngles(client, held);
+            if (!axis && FloatAbs(WrapAngle(barrelAngles[0] - held[0])) <= BARREL_TRUST
+                && FloatAbs(WrapAngle(barrelAngles[1] - held[1])) <= BARREL_TRUST)
+            {
+                return;
+            }
         }
     }
     start = eye;
@@ -2364,10 +2399,8 @@ void CheckLineOfFire(int client, const float eye[3], const float view[3], bool &
     g_targetPos[client] = target;
     SubtractVectors(target, eye, direction);
     GetVectorAngles(direction, g_targetAngles[client]);
-    if (g_targetAngles[client][0] >= 180.0)
-    {
-        g_targetAngles[client][0] -= 360.0;
-    }
+    g_targetAngles[client][0] = WrapAngle(g_targetAngles[client][0]);
+    g_targetAngles[client][1] = WrapAngle(g_targetAngles[client][1]);
     g_aimErr[client] = AimError(view, direction);
     g_los[client] = ShotReaches(client, other, eye) ? 1 : 0;
     // The bullet's own path: from the muzzle along the muzzle direction, as far as the target and the
