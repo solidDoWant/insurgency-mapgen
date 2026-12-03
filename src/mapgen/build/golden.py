@@ -1,0 +1,195 @@
+"""Comparing an engine check's results with the golden values in the repository.
+
+An engine check runs the measurement puppet (``mapgen.build.measure`` reads its lines into ``measure.json``)
+and the aim test (``mapgen.build.aim`` gives ``aim.json``). ``tests/fixtures/engine_golden.json`` holds,
+for each measured quantity, the expected value and a tolerance; it holds numbers only, never engine output.
+
+Each quantity has a dotted name into the measurement document (see ``flatten``) and a status:
+
+- ``measured``: the value must be in the results and within ``tolerance`` of ``expected`` (a string,
+  such as a fire mode, must be equal). A value that is missing fails the check, so a value that was
+  measured once cannot disappear without a failure.
+- ``pending``: not measured yet. The check reports it and does not fail on it.
+- ``known_failure``: wrong today for a known reason. The check reports it and does not fail on it while it
+  stays wrong. Once it is right, the check fails until the golden file marks it ``measured``, so the
+  value is guarded from then on.
+
+The aim test is one entry with the same statuses: it passes when the aim document passes. The output is
+sorted, so the same inputs give the same bytes.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import sys
+from collections.abc import Mapping
+from pathlib import Path
+
+SCHEMA_VERSION = 1
+STATUSES = ("known_failure", "measured", "pending")
+# Results that fail the check.
+FAILING = ("mismatch", "missing", "now_passes")
+AIM = "aim"
+
+Value = float | int | str
+
+
+class GoldenError(ValueError):
+    """A golden file or a results document the comparator cannot read."""
+
+
+def _rows(document: Mapping[str, object], key: str) -> list[Mapping[str, object]]:
+    rows = document.get(key) or []
+    if not isinstance(rows, list) or not all(isinstance(row, Mapping) for row in rows):
+        raise GoldenError(f"measure document: {key} is not a list of objects")
+    return rows
+
+
+def flatten(document: Mapping[str, object]) -> dict[str, Value]:
+    """The quantities of a measurement document by dotted name, nulls left out.
+
+    ``jump_apex``; ``mantle.VARIANT.highest_cleared``; ``fire.WEAPON.cycle_seconds|magazine|mode``;
+    ``reload.WEAPON.KIND.seconds|clip_after``; ``reload_round.WEAPON.seconds``;
+    ``round_by_round.WEAPON.first_round_seconds|round_seconds|chamber_seconds``.
+    """
+    out: dict[str, object] = {}
+    apex = document.get("jump_apex")
+    if isinstance(apex, Mapping):
+        out["jump_apex"] = apex.get("value")
+    for row in _rows(document, "mantle"):
+        out[f"mantle.{row.get('variant')}.highest_cleared"] = row.get("highest_cleared")
+    for row in _rows(document, "fire"):
+        for key in ("cycle_seconds", "magazine", "mode"):
+            out[f"fire.{row.get('weapon')}.{key}"] = row.get(key)
+    for row in _rows(document, "reload"):
+        for key in ("seconds", "clip_after"):
+            out[f"reload.{row.get('weapon')}.{row.get('kind')}.{key}"] = row.get(key)
+    for row in _rows(document, "reload_round"):
+        out[f"reload_round.{row.get('weapon')}.seconds"] = row.get("seconds")
+    for row in _rows(document, "round_by_round"):
+        for key in ("first_round_seconds", "round_seconds", "chamber_seconds"):
+            out[f"round_by_round.{row.get('weapon')}.{key}"] = row.get(key)
+    values: dict[str, Value] = {}
+    for name, value in out.items():
+        if value is None:
+            continue
+        if isinstance(value, bool) or not isinstance(value, int | float | str):
+            raise GoldenError(f"measure document: {name} is not a number or a string")
+        values[name] = value
+    return values
+
+
+def _check_entry(entry: object) -> Mapping[str, object]:
+    if not isinstance(entry, Mapping) or not isinstance(entry.get("name"), str):
+        raise GoldenError("golden: every value needs a name")
+    name = entry["name"]
+    status = entry.get("status")
+    if status not in STATUSES:
+        raise GoldenError(f"golden: {name} has status {status!r}, wants one of {STATUSES}")
+    if status == "pending" or name == AIM:
+        return entry
+    expected = entry.get("expected")
+    if isinstance(expected, str):
+        return entry
+    tolerance = entry.get("tolerance")
+    numbers = (expected, tolerance)
+    if any(isinstance(n, bool) or not isinstance(n, int | float) or not math.isfinite(n) for n in numbers):
+        raise GoldenError(f"golden: {name} needs a number or string expected and a number tolerance")
+    assert isinstance(tolerance, int | float)
+    if tolerance < 0:
+        raise GoldenError(f"golden: {name} has a negative tolerance")
+    return entry
+
+
+def _matches(entry: Mapping[str, object], actual: Value) -> bool:
+    expected = entry["expected"]
+    if isinstance(expected, str) or isinstance(actual, str):
+        return expected == actual
+    tolerance = entry["tolerance"]
+    assert isinstance(expected, int | float)
+    assert isinstance(tolerance, int | float)
+    return abs(actual - expected) <= tolerance
+
+
+def compare(
+    golden: Mapping[str, object], measure: Mapping[str, object], aim: Mapping[str, object] | None
+) -> dict[str, object]:
+    """The check report: one result per golden value, and whether the check passes."""
+    entries = golden.get("values")
+    if not isinstance(entries, list):
+        raise GoldenError("golden: values is not a list")
+    checked = [_check_entry(entry) for entry in entries]
+    names = [entry["name"] for entry in checked]
+    if len(set(names)) != len(names):
+        raise GoldenError("golden: a value is listed twice")
+    actuals = flatten(measure)
+    results: list[dict[str, object]] = []
+    for entry in sorted(checked, key=lambda e: str(e["name"])):
+        name = str(entry["name"])
+        status = entry["status"]
+        actual: Value | bool | None
+        if name == AIM:
+            actual = None if aim is None else aim.get("pass") is True
+            right = actual is True
+        else:
+            actual = actuals.get(name)
+            right = actual is not None and status != "pending" and _matches(entry, actual)
+        if status == "pending":
+            result = "pending"
+        elif status == "known_failure":
+            result = "now_passes" if right else "known_failure"
+        elif actual is None:
+            result = "missing"
+        else:
+            result = "ok" if right else "mismatch"
+        results.append(
+            {
+                "name": name,
+                "status": status,
+                "expected": entry.get("expected"),
+                "tolerance": entry.get("tolerance"),
+                "actual": actual,
+                "result": result,
+            }
+        )
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "pass": not any(row["result"] in FAILING for row in results),
+        "values": results,
+    }
+
+
+def to_json(document: Mapping[str, object]) -> str:
+    return json.dumps(document, indent=2, sort_keys=True) + "\n"
+
+
+def _load(path: Path) -> Mapping[str, object]:
+    document = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(document, dict):
+        raise GoldenError(f"{path} is not a JSON object")
+    return document
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Compare engine check results with the golden values.")
+    parser.add_argument("measure", type=Path, help="measure.json from mapgen.build.measure")
+    parser.add_argument("--aim", type=Path, help="aim.json from mapgen.build.aim")
+    parser.add_argument("--golden", type=Path, required=True, help="the golden values")
+    parser.add_argument("--out", type=Path, required=True)
+    args = parser.parse_args(argv)
+    try:
+        report = compare(_load(args.golden), _load(args.measure), None if args.aim is None else _load(args.aim))
+    except (OSError, ValueError) as exc:
+        print(f"golden: {exc}", file=sys.stderr)
+        return 2
+    args.out.write_text(to_json(report), encoding="utf-8")
+    for row in report["values"]:  # type: ignore[attr-defined]
+        if row["result"] in FAILING:
+            print(f"golden: {row['name']}: {row['result']} (expected {row['expected']}, got {row['actual']})")
+    return 0 if report["pass"] else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
