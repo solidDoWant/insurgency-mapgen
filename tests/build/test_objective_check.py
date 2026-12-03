@@ -346,6 +346,7 @@ def test_the_timed_round_loads_the_map_again_when_the_game_is_still_in_its_post_
                 ],
             },
         },
+        replies_before_next_command=True,
     )
     (folder / f"{act.MAP}.txt").write_text(built.script, encoding="utf-8")
     (folder / f"{act.MAP}.vmf").write_text(built.vmf, encoding="utf-8")
@@ -575,13 +576,15 @@ def _stamped(folder: Path) -> list[tuple[datetime.datetime, str]]:
     return sent
 
 
-def _check_round(tmp_path: Path, responses: dict[str, list[str]], rounds: int = 1) -> tuple[Path, str]:
-    folder, capture, _ = _check_round_result(tmp_path, responses, rounds)
+def _check_round(
+    tmp_path: Path, responses: dict[str, list[str]], rounds: int = 1, ordered: bool = False
+) -> tuple[Path, str]:
+    folder, capture, _ = _check_round_result(tmp_path, responses, rounds, ordered)
     return folder, capture
 
 
 def _check_round_result(
-    tmp_path: Path, responses: dict[str, list[str]], rounds: int = 1
+    tmp_path: Path, responses: dict[str, list[str]], rounds: int = 1, ordered: bool = False
 ) -> tuple[Path, str, PlaytestResult]:
     built = build_map(_first())
     plaza = obj.stage_plan(built.script, built.vmf, built.name)[0]
@@ -609,6 +612,7 @@ def _check_round_result(
                 **responses,
             },
         },
+        replies_before_next_command=ordered,
     )
     (folder / f"{act.MAP}.txt").write_text(built.script, encoding="utf-8")
     (folder / f"{act.MAP}.vmf").write_text(built.vmf, encoding="utf-8")
@@ -643,7 +647,7 @@ def test_bots_are_moved_only_after_spawn_protection_ends(tmp_path: Path) -> None
 
 
 def test_the_servers_reply_to_a_command_is_in_the_console_log_right_after_it(tmp_path: Path) -> None:
-    folder, _ = _check_round(tmp_path, {"nb_blind 1": ["reply to nb_blind"]})
+    folder, _ = _check_round(tmp_path, {"nb_blind 1": ["reply to nb_blind"]}, ordered=True)
     text = (folder / pt.ROUND_CONSOLE).read_text(encoding="utf-8").splitlines()
     at = next(i for i, ln in enumerate(text) if ln.endswith(f"{pt.SENT_MARKER} nb_blind 1"))
     assert text[at + 1] == "reply to nb_blind"

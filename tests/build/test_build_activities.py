@@ -284,6 +284,9 @@ SERVER = """
             ticks(plan.get("ticks", TICKS))
         elif command == "mp_restartround 1":
             ticks(plan.get("ticks_before_round", 0))
+        # Tells the test every reply to this command is in the pipe.
+        with pathlib.Path("answered.txt").open("a") as f:
+            f.write("x\\n")
         if command == "quit":
             break
 """
@@ -306,7 +309,14 @@ TIMING = pt.RoundTiming(
 )
 
 
-def server_setup(tmp_path: Path, plan: dict[str, Any]) -> tuple[BuildActivities, Path]:
+def server_setup(
+    tmp_path: Path, plan: dict[str, Any], *, replies_before_next_command: bool = False
+) -> tuple[BuildActivities, Path]:
+    """The worker with the fake server.
+
+    With ``replies_before_next_command``, the worker's pause after each command lasts until the server has
+    printed every reply to it, so the next step cannot overtake the reply on a busy machine.
+    """
     root = tmp_path / "server"
     write_tool(
         root / "srcds_linux",
@@ -334,8 +344,27 @@ def server_setup(tmp_path: Path, plan: dict[str, Any]) -> tuple[BuildActivities,
     def wall_clock() -> float:
         return STAMP_EPOCH + clock() - 1000.0
 
+    sent_count = 0
+
+    async def sleep(seconds: float) -> None:
+        nonlocal sent_count
+        if seconds != TIMING.line_gap_seconds:
+            await asyncio.sleep(seconds)
+            return
+        sent_count += 1
+        answered = root / "answered.txt"
+        # The bound only ends a hung server; the wait itself is for the server's answer.
+        for _ in range(60_000):
+            if answered.is_file() and len(answered.read_text().splitlines()) >= sent_count:
+                return
+            await asyncio.sleep(0.001)
+
     acts = BuildActivities(
-        paths(tmp_path, seconds_per_minute=1.0), clock=clock, wall_clock=wall_clock, round_timing=TIMING
+        paths(tmp_path, seconds_per_minute=1.0),
+        clock=clock,
+        wall_clock=wall_clock,
+        round_timing=TIMING,
+        sleep=sleep if replies_before_next_command else asyncio.sleep,
     )
     return acts, folder
 
