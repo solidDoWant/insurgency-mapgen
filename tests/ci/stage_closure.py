@@ -1,0 +1,139 @@
+"""Which files can change what a CI test stage runs: the import closure of its tests."""
+
+import ast
+import re
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+
+# Files that change what every stage installs or runs, besides imports.
+FIXTURES = "tests/fixtures/**"
+ENVIRONMENT_FILES = ("pyproject.toml", "uv.lock", "flake.nix", "flake.lock", "ci.yaml", "Makefile")
+
+
+def makefile_tests(variable: str) -> list[str]:
+    """The test paths a Makefile variable such as SIM_TESTS lists."""
+    match = re.search(rf"^{variable} := (.*)$", (ROOT / "Makefile").read_text(), re.MULTILINE)
+    assert match, variable
+    return match.group(1).split()
+
+
+def _module_file(module: str) -> Path | None:
+    parts = module.split(".")
+    base = ROOT.joinpath("src", *parts) if parts[0] == "mapgen" else ROOT.joinpath(*parts)
+    for candidate in (base.with_suffix(".py"), base / "__init__.py"):
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _imports(path: Path) -> set[str]:
+    relative = path.relative_to(ROOT)
+    package = relative.parts[1:-1] if relative.parts[0] == "src" else relative.parts[:-1]
+    found: set[str] = set()
+    for node in ast.walk(ast.parse(path.read_text())):
+        if isinstance(node, ast.Import):
+            found.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            if node.level:
+                base = list(package[: len(package) - node.level + 1])
+                name = ".".join(base + ([node.module] if node.module else []))
+            else:
+                name = node.module or ""
+            found.add(name)
+            found.update(f"{name}.{alias.name}" for alias in node.names)
+    return found
+
+
+def closure(test_paths: list[str]) -> set[str]:
+    """Repository-relative files the given tests import, directly or not, plus the tests and their conftest files."""
+    todo: list[Path] = []
+    for entry in test_paths:
+        target = ROOT / entry
+        todo.extend(sorted(target.rglob("*.py")) if target.is_dir() else [target])
+    todo.append(ROOT / "tests" / "conftest.py")
+    seen: set[Path] = set()
+    while todo:
+        path = todo.pop()
+        if path in seen:
+            continue
+        seen.add(path)
+        for module in _imports(path):
+            parts = module.split(".")
+            # Importing a module also runs the __init__ of each parent package.
+            for end in range(1, len(parts) + 1):
+                found = _module_file(".".join(parts[:end]))
+                if found:
+                    todo.append(found)
+        for parent in path.parents:
+            if parent == ROOT:
+                break
+            conftest = parent / "conftest.py"
+            if conftest.is_file():
+                todo.append(conftest)
+    return {str(path.relative_to(ROOT)) for path in seen}
+
+
+def covers(patterns: list[str], file: str) -> bool:
+    """Whether a path pattern ('dir/**', '**/*.ext' or an exact file) matches the file."""
+    for pattern in patterns:
+        if pattern.endswith("/**") and file.startswith(pattern[:-2]):
+            return True
+        if pattern == file:
+            return True
+    return False
+
+
+def stage_paths(stage: str) -> list[str]:
+    """The `paths` list of a stage in ci.yaml (read without a YAML library)."""
+    text = (ROOT / "ci.yaml").read_text()
+    block = re.search(rf"^  {stage}:\n((?:    .*\n|\n)*)", text, re.MULTILINE)
+    assert block, stage
+    listing = re.search(r"^    paths:\n((?:      .*\n)*)", block.group(1), re.MULTILINE)
+    assert listing, f"stage {stage} has no paths"
+    return [
+        re.sub(r"^\s*-\s*|\s*(#.*)?$", "", line).strip("\"'")
+        for line in listing.group(1).splitlines()
+        if line.strip().startswith("-")
+    ]
+
+
+def required_files(variable: str) -> set[str]:
+    """Every file whose change can alter what the tests of a Makefile variable do."""
+    tests = makefile_tests(variable)
+    wanted = closure(tests)
+    wanted.update(ENVIRONMENT_FILES)
+    wanted.update(t for t in tests if (ROOT / t).is_file())
+    # Data files the package ships; the fixtures the tests read are one glob (FIXTURES).
+    wanted.update(
+        str(p.relative_to(ROOT))
+        for p in (ROOT / "src/mapgen").rglob("*")
+        if p.is_file() and p.suffix not in {".py", ".pyc"} and "__pycache__" not in p.parts
+    )
+    return wanted
+
+
+def compress(files: set[str]) -> list[str]:
+    """A short `paths` list covering the files: a `dir/**` glob where the whole directory is in the set."""
+    out: set[str] = set()
+    directories = {str(Path(f).parent) for f in files}
+    for directory in directories:
+        everything = {
+            str(p.relative_to(ROOT))
+            for p in (ROOT / directory).rglob("*")
+            if p.is_file() and "__pycache__" not in p.parts and p.suffix != ".pyc"
+        }
+        if everything <= files:
+            out.add(f"{directory}/**")
+    out = {p for p in out if not any(o != p and p.startswith(o[:-2]) for o in out)}
+    out.update(f for f in files if not covers(sorted(out), f))
+    return sorted(out)
+
+
+if __name__ == "__main__":
+    import sys
+
+    for stage, variable in (("sim", "SIM_TESTS"), ("solve", "SOLVE_TESTS")):
+        if stage in sys.argv[1:]:
+            for pattern in sorted([*compress(required_files(variable)), FIXTURES]):
+                print(f'      - "{pattern}"')
