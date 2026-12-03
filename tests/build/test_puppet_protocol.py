@@ -549,16 +549,22 @@ def test_the_plugin_fires_only_when_the_bullet_from_the_muzzle_reaches_the_targe
     assert prep.count("PrepSDKCall_AddParameter(SDKType_Vector, SDKPass_ByRef, _, VENCODE_FLAG_COPYBACK);") >= 2
     assert "g_findMuzzle = EndPrepSDKCall();" in prep
 
-    path = _function(source, "ShotPath")
+    path = _function(source, "BulletPath")
     assert "SDKCall(g_findMuzzle, weapon, start, direction, false);" in path
+    # The gate takes the direction the game fires in as it is, even along +x or far off the view: the
+    # bullets follow it there too.
+    assert "AXIS_TOLERANCE" not in path
+    assert "BARREL_TRUST" not in path
+    assert "GetClientEyeAngles" not in path
     # Without the call, the shot goes from the eye along the view.
-    assert "start = eye;" in path
+    assert path.index("return;") < path.index("start = eye;")
     assert "GetAngleVectors(view, direction, NULL_VECTOR, NULL_VECTOR);" in path
 
     check = _function(source, "CheckLineOfFire")
     gate = check.index("if (blocker == 0 && muzzleHit != other)")
     trace = check.index("TR_TraceRayFilterEx(muzzle, muzzleEnd, MASK_SHOT, RayType_EndPoint, TraceSkipShooter, client)")
-    assert check.index("ShotPath(client, eye, view, muzzle, muzzleDirection);") < trace < gate
+    assert check.index("BulletPath(client, eye, view, muzzle, muzzleDirection);") < trace < gate
+    assert "ShotPath(" not in check
     assert check.index("fire = false;", gate) < check.index("return;", gate)
     # The teammate check runs along the bullet's path too, from the muzzle, before the gate.
     assert check.index("TeammateInLineOfFire(client, muzzle, target, muzzleEnd, radius, miss, traced)") < gate
@@ -633,6 +639,33 @@ def test_the_plugin_turns_the_view_by_the_barrel_error_at_most_the_turn_rate() -
     command = source[source.index("public Action OnPlayerRunCmd") :]
     assert command.index("fire = RunIntent(client, origin, eye, view, dx, dy, input);") < command.index(
         "CheckLineOfFire(client, eye, view, fire, dx, dy, scale);"
+    )
+
+
+def test_the_plugin_writes_the_view_where_the_weapon_may_read_its_fire_direction() -> None:
+    source = PLUGIN.read_text()
+    measure = (PLUGIN.parent / "mapgen_measure.inc").read_text()
+
+    assert re.search(r'CreateConVar\("mapgen_puppet_fire_angles", "3", "[^"]*", _, true, 0\.0, true, 3\.0\)', source)
+    assert "#define FIRE_ANGLES_EYE_PROP 1\n" in source
+    assert "#define FIRE_ANGLES_VIEWMODEL 2\n" in source
+    hold = _function(source, "HoldFireAngles")
+    eye_prop = hold.index("if ((mode & FIRE_ANGLES_EYE_PROP) != 0")
+    assert eye_prop < hold.index('SetEntPropFloat(client, Prop_Send, "m_angEyeAngles[0]", view[0]);')
+    assert eye_prop < hold.index('SetEntPropFloat(client, Prop_Send, "m_angEyeAngles[1]", view[1]);')
+    view_model = hold.index("if ((mode & FIRE_ANGLES_VIEWMODEL) != 0")
+    assert view_model < hold.index('int viewModel = GetEntPropEnt(client, Prop_Send, "m_hViewModel", 0);')
+    assert view_model < hold.index("TeleportEntity(viewModel, eye, view, NULL_VECTOR);")
+
+    # Every puppet command and every measuring command writes the view there, after the player's view.
+    run = source[source.index("public Action OnPlayerRunCmd(") :]
+    teleport = run.index("TeleportEntity(client, NULL_VECTOR, view, NULL_VECTOR);")
+    assert teleport < run.index("HoldFireAngles(client, view);") < run.index("buttons |= TriggerButtons(client, fire);")
+    measure_run = _function(measure, "MeasureRunCmd")
+    measure_teleport = measure_run.index("TeleportEntity(client, NULL_VECTOR, angles, NULL_VECTOR);")
+    assert measure_teleport < measure_run.index("HoldFireAngles(client, angles);")
+    assert measure_run.index("HoldFireAngles(client, angles);") < measure_run.index(
+        "if (client != g_measureClient || g_measureState == MEASURE_DONE)"
     )
 
 
@@ -1295,13 +1328,25 @@ def test_the_wall_test_fires_thirty_rounds_per_weapon_and_stance_at_fixed_view_a
     assert "#define MEASURE_WALL_ROUNDS 30\n" in measure
 
     begin = _function(measure, "MeasureBegin")
-    assert "for (int stance = 0; stance < sizeof(STANCE_NAMES); stance++)" in begin
-    assert "MeasureAdd(MEASURE_WALL, station, 0, stance, weapons[w]);" in begin
+    # Several views, separated by commas, each a pitch and a yaw separated by a space.
+    split = begin.index('int count = ExplodeString(text, ",", views, sizeof(views), sizeof(views[]));')
+    assert split < begin.index("for (int v = 0; v < count && v < MEASURE_WALL_MAX_VIEWS; v++)")
+    assert split < begin.index('ExplodeString(views[v], " ", parts, sizeof(parts), sizeof(parts[]));')
+    assert "g_wallAngles[g_wallViews][1] = StringToFloat(parts[1]);" in begin
+    # One try per weapon, view and stance; each try holds its own view.
+    views = begin.index("for (int v = 0; v < g_wallViews; v++)")
+    stances = begin.index("for (int stance = 0; stance < sizeof(STANCE_NAMES); stance++)")
+    add = begin.index("MeasureAdd(MEASURE_WALL, station, 0, stance, weapons[w]);")
+    assert views < stances < add < begin.index("g_tryView[g_measureTries - 1] = v;")
     assert '!wall && MeasureStation("measure_jump", station)' in begin
 
     run = _function(measure, "MeasureRunCmd")
     # The fixed view goes to the command and to the player.
-    assert run.index("angles = g_wallAngles;") < run.index("TeleportEntity(client, NULL_VECTOR, angles, NULL_VECTOR);")
+    held = run.index("int view = g_tryView[g_measureTry];")
+    assert held < run.index("angles[1] = g_wallAngles[view][1];")
+    assert run.index("angles[1] = g_wallAngles[view][1];") < run.index(
+        "TeleportEntity(client, NULL_VECTOR, angles, NULL_VECTOR);"
+    )
     assert "MeasureWallAct(client, buttons, elapsed);" in run
     act = _function(measure, "MeasureWallAct")
     assert "if (g_measureShots >= MEASURE_WALL_ROUNDS)" in act
@@ -1318,5 +1363,5 @@ def test_the_wall_test_fires_thirty_rounds_per_weapon_and_stance_at_fixed_view_a
     assert line is not None
     assert line.group(1) == (
         "mapgen_puppet wall_shot uid=%d weapon=%s stance=%s shot=%d clip=%d eye=%s view=%s"
-        " find_muzzle_false=%s find_muzzle_true=%s t=%.3f"
+        " find_muzzle_false=%s find_muzzle_true=%s fire_angles=%d t=%.3f"
     )

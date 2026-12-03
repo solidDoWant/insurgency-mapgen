@@ -126,6 +126,12 @@
 // CINSWeapon::FindMuzzle gave the puppets a direction of exactly +x, whatever their view: a direction
 // this close to the world x axis is that default, not a barrel.
 #define AXIS_TOLERANCE 0.0001
+// The bits of mapgen_puppet_fire_angles. Every puppet bullet flew along world +x whatever the view the
+// command and TeleportEntity set, so the weapon takes its direction from state that a fake client never
+// updates: no network client sends the eye angles, and no client positions the view model, whose muzzle
+// attachment then points along +x. One wall test per value tells which of the two the weapon reads.
+#define FIRE_ANGLES_EYE_PROP 1
+#define FIRE_ANGLES_VIEWMODEL 2
 // The puppet fires only when the barrel, read in the same tick, points within FireCone degrees of the
 // target: the angle that half a body (TARGET_HALF_WIDTH units) covers at the range, as
 // mapgen.build.puppet_level0.fire_cone, never wider than FIRE_CONE and never narrower than
@@ -201,6 +207,9 @@ char SHOTGUN_NAMES[][] = {"ksg", "m590", "spas12", "toz"};
 float DIRECTION_X[] = {0.0, 0.0, 0.70710678, 1.0, 0.70710678, 0.0, -0.70710678, -1.0, -0.70710678};
 float DIRECTION_Y[] = {0.0, 1.0, 0.70710678, 0.0, -0.70710678, -1.0, -0.70710678, 0.0, 0.70710678};
 
+// Which of the places the weapon may read its fire direction from the plugin also writes the view to,
+// on top of the command's angles and the player's angles (FIRE_ANGLES_EYE_PROP, FIRE_ANGLES_VIEWMODEL).
+ConVar g_fireAngles;
 #include "mapgen_measure.inc"
 
 ConVar g_count;
@@ -374,6 +383,7 @@ public void OnPluginStart()
     g_count = CreateConVar("mapgen_puppet_count", "0", "Number of Security puppets", _, true, 0.0, true, float(MAX_PUPPETS));
     g_url = CreateConVar("mapgen_puppet_url", "http://127.0.0.1:27080/step", "The brain's step URL");
     g_turnRate = CreateConVar("mapgen_puppet_turn_rate", "360.0", "Largest view turn in degrees per game second", _, true, 1.0);
+    g_fireAngles = CreateConVar("mapgen_puppet_fire_angles", "3", "Where the puppet's view is written besides the command and the player: 1 the eye-angle netprops, 2 the view model, 3 both, 0 neither", _, true, 0.0, true, 3.0);
     MeasureCreateConVars();
     MeasurePrepareSwitch();
     MeasurePrepareMagazines();
@@ -2325,6 +2335,49 @@ void ShotPath(int client, const float eye[3], const float view[3], float start[3
     GetAngleVectors(view, direction, NULL_VECTOR, NULL_VECTOR);
 }
 
+// Writes the view `view` of `client` to the places mapgen_puppet_fire_angles names, so the weapon fires
+// along the view: the eye-angle netprops a network client's commands set, and the view model, whose
+// muzzle attachment the weapon may take the bullet's direction from.
+void HoldFireAngles(int client, const float view[3])
+{
+    int mode = g_fireAngles.IntValue;
+    if ((mode & FIRE_ANGLES_EYE_PROP) != 0 && HasEntProp(client, Prop_Send, "m_angEyeAngles[0]")
+        && HasEntProp(client, Prop_Send, "m_angEyeAngles[1]"))
+    {
+        SetEntPropFloat(client, Prop_Send, "m_angEyeAngles[0]", view[0]);
+        SetEntPropFloat(client, Prop_Send, "m_angEyeAngles[1]", view[1]);
+    }
+    if ((mode & FIRE_ANGLES_VIEWMODEL) != 0 && HasEntProp(client, Prop_Send, "m_hViewModel"))
+    {
+        int viewModel = GetEntPropEnt(client, Prop_Send, "m_hViewModel", 0);
+        if (viewModel > MaxClients && IsValidEntity(viewModel))
+        {
+            float eye[3];
+            GetClientEyePosition(client, eye);
+            TeleportEntity(viewModel, eye, view, NULL_VECTOR);
+        }
+    }
+}
+
+// The path the next bullet of `client` takes, for the fire gate: CINSWeapon::FindMuzzle's start and
+// direction as the game's FireBullet reads them, whatever way they point, since the bullets follow
+// that direction even where it is not the view. Without the call or a weapon, the eye and the view.
+void BulletPath(int client, const float eye[3], const float view[3], float start[3], float direction[3])
+{
+    int weapon = GetEntPropEnt(client, Prop_Send, "m_hActiveWeapon");
+    if (g_findMuzzle != null && weapon > MaxClients && IsValidEntity(weapon))
+    {
+        SDKCall(g_findMuzzle, weapon, start, direction, false);
+        if (GetVectorLength(direction) > 0.0)
+        {
+            NormalizeVector(direction, direction);
+            return;
+        }
+    }
+    start = eye;
+    GetAngleVectors(view, direction, NULL_VECTOR, NULL_VECTOR);
+}
+
 // The largest angle in degrees between the barrel and a target `distance` units away that lets the
 // puppet fire: the angle half a body covers there, kept between MIN_FIRE_CONE and FIRE_CONE.
 float FireCone(float distance)
@@ -2416,14 +2469,14 @@ void CheckLineOfFire(int client, const float eye[3], const float view[3], bool &
     g_targetAngles[client][1] = WrapAngle(g_targetAngles[client][1]);
     g_aimErr[client] = AimError(view, direction);
     g_los[client] = ShotReaches(client, other, eye) ? 1 : 0;
-    // The bullet's own path: from the muzzle along the muzzle direction, as far as the target and the
-    // overshoot past it that ShotReaches uses.
+    // The bullet's own path: from the muzzle along the direction the game fires in, as far as the target
+    // and the overshoot past it that ShotReaches uses, and not the barrel the steering trusts.
     float muzzle[3];
     float muzzleDirection[3];
     float muzzleAngles[3];
     float muzzleEnd[3];
     float toTarget[3];
-    ShotPath(client, eye, view, muzzle, muzzleDirection);
+    BulletPath(client, eye, view, muzzle, muzzleDirection);
     SubtractVectors(target, muzzle, toTarget);
     GetVectorAngles(muzzleDirection, muzzleAngles);
     g_muzzleOffset[client] = GetVectorDistance(eye, muzzle);
@@ -2605,6 +2658,7 @@ public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3
     // command's angles, so the puppet would keep walking and shooting along its spawn view. Writing
     // the view to the player too makes the command's angles hold.
     TeleportEntity(client, NULL_VECTOR, view, NULL_VECTOR);
+    HoldFireAngles(client, view);
     angles = view;
 
     // World direction to the view's frame: ahead along the yaw, side positive to the right.

@@ -54,7 +54,20 @@ The barrel of the weapon does not point along the view. Insurgency has free aim 
 
 The offset estimate changes slowly. In each user command, it moves a quarter of the way (`OFFSET_GAIN`) toward the offset that the plugin reads. It is never more than 10 degrees (`MAX_BARREL_OFFSET`) on each axis. It goes back to 0 when the target changes, and when the barrel is more than 30 degrees (`BARREL_TRUST`) from the target plus the aim error, for example during a long turn. The plugin does not add the error to the view in each user command. The barrel follows the view one or two ticks late, and such a sum makes the view turn too far and keep turning. Every difference of two angles is wrapped to more than -180 and at most 180 degrees, so a target across the line where the yaw goes from 180 to -180 is not a full turn away.
 
-The plugin uses the direction from `FindMuzzle` only when it can be the barrel. For the puppets, the call gave a direction of exactly +x (yaw 0, pitch 0) at every view. So the plugin does not use a direction within 0.0001 of +x (`AXIS_TOLERANCE`), or a direction more than 30 degrees (`BARREL_TRUST`) from the view. In these cases the barrel is the view, as for a player without free aim. The shot traces then also start at the eye and go along the view. If the plugin cannot prepare the `FindMuzzle` call, the barrel is also the view.
+The plugin uses the direction from `FindMuzzle` only when it can be the barrel. For the puppets, the call gave a direction of exactly +x (yaw 0, pitch 0) at every view. So the plugin does not use a direction within 0.0001 of +x (`AXIS_TOLERANCE`), or a direction more than 30 degrees (`BARREL_TRUST`) from the view. In these cases the barrel is the view, as for a player without free aim. If the plugin cannot prepare the `FindMuzzle` call, the barrel is also the view.
+
+The fire gate does not use this rule. It traces from the start that `FindMuzzle` gives, along the direction that `FindMuzzle` gives, whatever that direction is. The game fires the bullet along this path. In the aim checks, every puppet bullet went along +x, the same as the `FindMuzzle` direction. So a gate on the view let puppets fire into their teammates. If the plugin cannot prepare the `FindMuzzle` call, the gate traces from the eye along the view.
+
+## Fire direction
+
+A fake client (a player that the server makes, with no network client) set its view with the angles of the user command and with `TeleportEntity`. But its bullets still went along +x. So the weapon reads its direction from a value that nothing updates for a fake client. In each user command, the plugin also writes the view to the places that `mapgen_puppet_fire_angles` names:
+
+- 1: the eye angle netprops of the player, `m_angEyeAngles[0]` and `m_angEyeAngles[1]`. The commands of a network client set them.
+- 2: the view model, at the eye position. The weapon can take the direction from the muzzle attachment of the view model. No client moves the view model of a fake client.
+- 3: both. This is the default.
+- 0: neither.
+
+The wall test writes the value on each `wall_shot` line. One wall test for each value shows which value makes the bullets follow the view.
 
 The puppet fires only when the barrel that the plugin reads in the same user command is inside the fire cone. The plugin measures this angle (`steer_err`) before it turns the view. It does not use the angle that the barrel will have after the turn, because the barrel moves less than the view. The fire cone is the angle that half of a body covers at the range of the target: 16 units (`TARGET_HALF_WIDTH`) seen from that range. The cone is at most 5 degrees (`FIRE_CONE`, the cone of the simulator) and at least 1.5 degrees (`MIN_FIRE_CONE`). Sway alone moves the barrel by about that much, so a smaller cone could stop all shots. So a target at 48 units has a cone of 5 degrees, a target at 300 units about 3 degrees, and a target farther than about 610 units 1.5 degrees. The Python form is `mapgen.build.puppet_level0.fire_cone`.
 
@@ -285,7 +298,7 @@ In a measurement run (the map `fixture_measure`, built by `tests/fixtures/src/bu
 
 The wall test writes two more lines, which the reader ignores:
 
-- `mapgen_puppet wall_shot uid=U weapon=W stance=P shot=N clip=C eye=X,Y,Z view=PITCH,YAW find_muzzle_false=F0 find_muzzle_true=F1 t=T`: one shot of the wall test. `P` is `stand`, `crouch` or `prone`. `N` is the number of shots in the try so far, from 1. `C` is the magazine after the shot. `F0` and `F1` are as on the [shot line](#shot-line). `T` is the game seconds since the puppet started to fire. The `bullet_impact` lines of the same shot come just before this line.
+- `mapgen_puppet wall_shot uid=U weapon=W stance=P shot=N clip=C eye=X,Y,Z view=PITCH,YAW find_muzzle_false=F0 find_muzzle_true=F1 fire_angles=A t=T`: one shot of the wall test. `P` is `stand`, `crouch` or `prone`. `N` is the number of shots in the try so far, from 1. `C` is the magazine after the shot. `F0` and `F1` are as on the [shot line](#shot-line). `A` is the value of `mapgen_puppet_fire_angles` (see [Fire direction](#fire-direction)). `T` is the game seconds since the puppet started to fire. The `bullet_impact` lines of the same shot come just before this line.
 - `mapgen_puppet wall_done uid=U weapon=W stance=P shots=N`: the try fired its 30 rounds.
 
 The plugin writes these lines only when `mapgen_puppet_measure` is 1. The plugin README (`images/builder/sourcemod/README.md`, "Measurement mode") tells how the puppet does each try. In each round, the puppet does 5 jumps, one try of each variant (`hold`, `double` and `crouch`) at each ledge, and 3 tactical and 3 empty tries for each weapon in `mapgen_puppet_measure_weapons`. After them, a weapon that loaded round by round gets 3 interrupt tries. Each weapon try fires one shot with a tap of the trigger, then fires with the trigger held (no more shots for a semi-automatic, bolt-action or pump-action weapon, 11 for an automatic one) and then reloads. An empty try fires the rest of the magazine before it reloads.
