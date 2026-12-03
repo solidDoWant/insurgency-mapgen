@@ -156,3 +156,14 @@ def test_a_brain_with_firing_off_never_fires_but_the_puppets_still_move() -> Non
     assert not any(c.fire for step in quiet for c in step)
     assert [[c.move for c in step] for step in quiet] == [[c.move for c in step] for step in loud]
     assert any(not isinstance(c.move, str) for step in quiet for c in step)
+
+
+def test_a_brain_in_hold_mode_sends_only_stop_commands_while_the_default_still_moves_and_fires() -> None:
+    default = attacker_brain(two_route_map(), SEED)
+    held = attacker_brain(two_route_map(), SEED, hold=True)
+    free = [read_response(default.handle(body)) for body in _requests()]
+    still = [read_response(held.handle(body)) for body in _requests()]
+
+    assert any(c.fire for step in free for c in step)
+    assert any(not isinstance(c.move, str) for step in free for c in step)
+    assert all((c.move, c.fire, c.aim) == ("stop", False, None) for step in still for c in step)

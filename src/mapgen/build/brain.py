@@ -33,7 +33,16 @@ from mapgen.build.puppet_protocol import (
     write_response,
 )
 from mapgen.sim.map import SimMap
-from mapgen.sim.policy import PathToArea, Policy, PolicyFactory, PolicyFormatError, StageState, Vec3, derive_seed
+from mapgen.sim.policy import (
+    Command,
+    PathToArea,
+    Policy,
+    PolicyFactory,
+    PolicyFormatError,
+    StageState,
+    Vec3,
+    derive_seed,
+)
 from mapgen.sim.scripted import ScriptedAttackerFactory
 
 RECORDING_SCHEMA_VERSION = 1
@@ -87,10 +96,13 @@ class _Round:
 class PuppetBrain:
     """The decisions: `handle` turns the body of one plugin request into the body of the answer."""
 
-    def __init__(self, sim_map: SimMap, factory: PolicyFactory, seed: int, *, fire: bool = True) -> None:
+    def __init__(
+        self, sim_map: SimMap, factory: PolicyFactory, seed: int, *, fire: bool = True, hold: bool = False
+    ) -> None:
         self.sim_map = sim_map
         self.seed = seed
         self._fire = fire
+        self._hold = hold
         self._factory = factory
         self._graph: nx.DiGraph[int] = sim_map.graph()
         self._locate = area_locator(sim_map)
@@ -107,6 +119,8 @@ class PuppetBrain:
             )
         self._last_time = step.time
         commands = [c if self._fire else replace(c, fire=False) for c in self._policy.act(step.observations)]
+        if self._hold:
+            commands = [Command() for _ in commands]
         if len(commands) != len(step.observations):
             raise PolicyFormatError(f"{len(commands)} commands for {len(step.observations)} puppets")
         areas = {o.player: o.nav_area for o in step.observations}
@@ -210,6 +224,6 @@ class BrainServer:
             self.recording.write_bytes(self.brain.recording())
 
 
-def attacker_brain(sim_map: SimMap, seed: int, *, fire: bool = True) -> PuppetBrain:
+def attacker_brain(sim_map: SimMap, seed: int, *, fire: bool = True, hold: bool = False) -> PuppetBrain:
     """The brain the build worker runs: scripted attackers with the default parameters."""
-    return PuppetBrain(sim_map, ScriptedAttackerFactory(), seed, fire=fire)
+    return PuppetBrain(sim_map, ScriptedAttackerFactory(), seed, fire=fire, hold=hold)

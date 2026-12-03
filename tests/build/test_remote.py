@@ -441,3 +441,21 @@ def test_remote_build_sends_puppet_fire_only_when_turned_off(
 def test_remote_build_refuses_more_puppets_than_the_plugin_holds() -> None:
     with pytest.raises(SystemExit):
         cli.build_parser().parse_args(["remote-build", "s.yaml", "--out", "o", "--puppets", "33"])
+
+
+def test_remote_build_sends_puppet_hold_only_when_asked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sent: dict[str, Any] = {}
+
+    def capture(name: str, vmf: bytes, script: bytes, options: dict[str, Any]) -> bytes:
+        sent.update(options)
+        raise RemoteBuildError("stop after packing")
+
+    monkeypatch.setenv(URL_ENV, "http://x")
+    monkeypatch.setenv(TOKEN_ENV, TOKEN)
+    monkeypatch.setattr(submit, "pack_request", capture)
+    args = ["remote-build", "specs/examples/first.yaml", "--out", str(tmp_path / "out"), "--puppets", "25"]
+    assert cli.main([*args, "--puppet-hold"]) == 1
+    assert sent["puppet_hold"] is True
+    sent.clear()
+    assert cli.main(args) == 1
+    assert "puppet_hold" not in sent
