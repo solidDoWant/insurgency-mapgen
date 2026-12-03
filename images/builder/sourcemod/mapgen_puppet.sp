@@ -127,6 +127,11 @@
 // A puppet that a teammate blocked holds fire until every teammate is this many units further from the
 // shot than the radius, so a teammate at the edge of the radius does not let it fire every other tick.
 #define LINE_OF_FIRE_RELEASE_MARGIN 32.0
+// The sight check before a shot traces to the target's eyes and to its chest, this share of the way
+// from its feet up to its eyes, and runs each trace this many units past the point, so the ray goes
+// into the hitbox around it instead of ending at the point.
+#define CHEST_HEIGHT_SHARE 0.7
+#define SHOT_TRACE_OVERSHOOT 16.0
 // A primitive steers to its point of the moment; closer than this it holds still.
 #define PRIMITIVE_ARRIVE 1.0
 #define PRIMITIVE_NONE -1
@@ -258,6 +263,10 @@ int g_blockedBy[MAXPLAYERS + 1];
 // The user id of the teammate that blocked the last tick's shot (0 for none), so the line_of_fire line
 // is written once per new blocker.
 int g_lastBlocker[MAXPLAYERS + 1];
+// Whether the engine's shot trace reached the aimed agent in the last user command (1, or 0), and the
+// angle in degrees between the view the puppet holds and the line from its eye to the target's eyes.
+int g_los[MAXPLAYERS + 1];
+float g_aimErr[MAXPLAYERS + 1];
 
 // Recent events of each client: kind, game time, position.
 char g_eventKind[MAXPLAYERS + 1][EVENTS_KEPT][16];
@@ -825,6 +834,14 @@ public void Event_PlayerHurt(Event event, const char[] name, bool dontBroadcast)
 {
     int victim = GetClientOfUserId(event.GetInt("userid"));
     int attacker = GetClientOfUserId(event.GetInt("attacker"));
+    if (g_roundLive && victim != 0 && attacker != 0 && attacker != victim && IsPuppet(attacker))
+    {
+        // Every hit a puppet lands, so a check can count hits per shot against the weapon_fire lines.
+        // The fields are the ones tug2's gg2_stats2.sp reads from player_hurt.
+        LogToGame("mapgen_puppet hit uid=%d victim=%d victim_team=%d damage=%d hitgroup=%d t=%.2f",
+            event.GetInt("attacker"), event.GetInt("userid"), GetClientTeam(victim), event.GetInt("dmg_health"),
+            event.GetInt("hitgroup"), RoundTime());
+    }
     if (victim == 0 || !IsPuppet(victim))
     {
         return;
@@ -1398,12 +1415,14 @@ public Action Timer_Diagnostic(Handle timer)
         {
             strcopy(move, sizeof(move), DIRECTION_NAMES[g_move[client]]);
         }
-        char aim[96];
+        char aim[160];
         if (g_targetUser[client] != 0)
         {
-            Format(aim, sizeof(aim), "agent:%d team=%d target=%.1f,%.1f,%.1f aim_angles=%.1f,%.1f blocked=%d",
+            Format(aim, sizeof(aim),
+                "agent:%d team=%d target=%.1f,%.1f,%.1f aim_angles=%.1f,%.1f blocked=%d los=%d aim_err=%.1f",
                 g_targetUser[client], g_targetTeam[client], g_targetPos[client][0], g_targetPos[client][1],
-                g_targetPos[client][2], g_targetAngles[client][0], g_targetAngles[client][1], g_blockedBy[client]);
+                g_targetPos[client][2], g_targetAngles[client][0], g_targetAngles[client][1], g_blockedBy[client],
+                g_los[client], g_aimErr[client]);
         }
         else
         {
@@ -1788,6 +1807,48 @@ void Sidestep(const float eye[3], const float target[3], const float blocker[3],
     dy = -side * lx / length;
 }
 
+// Whether a shot of `client` from `eye` reaches the player `other`: a MASK_SHOT trace, the shooter
+// skipped, to the eyes or to the chest of `other` hits `other` first. The puppet's own sight check
+// (`Sees`) counts only the world, so it sees through props, windows and teammates that stop a bullet.
+bool ShotReaches(int client, int other, const float eye[3])
+{
+    float feet[3];
+    float points[2][3];
+    GetClientAbsOrigin(other, feet);
+    GetClientEyePosition(other, points[0]);
+    for (int i = 0; i < 3; i++)
+    {
+        points[1][i] = feet[i] + (points[0][i] - feet[i]) * CHEST_HEIGHT_SHARE;
+    }
+    for (int p = 0; p < 2; p++)
+    {
+        float ray[3];
+        float end[3];
+        SubtractVectors(points[p], eye, ray);
+        NormalizeVector(ray, ray);
+        ScaleVector(ray, SHOT_TRACE_OVERSHOOT);
+        AddVectors(points[p], ray, end);
+        Handle trace = TR_TraceRayFilterEx(eye, end, MASK_SHOT, RayType_EndPoint, TraceSkipShooter, client);
+        int hit = TR_DidHit(trace) ? TR_GetEntityIndex(trace) : -1;
+        delete trace;
+        if (hit == other)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+// The angle in degrees between the view `view` and the direction `direction`.
+float AimError(const float view[3], const float direction[3])
+{
+    float heading[3];
+    float unit[3];
+    GetAngleVectors(view, heading, NULL_VECTOR, NULL_VECTOR);
+    NormalizeVector(direction, unit);
+    return RadToDeg(ArcCosine(Clamp(GetVectorDotProduct(heading, unit), -1.0, 1.0)));
+}
+
 // Records the agent `client` aims at for the diagnostic line, and holds the shot while a teammate
 // stands in the line of fire: `fire` turns false and the wished move (`dx`, `dy`, `scale`) steps
 // sideways out of the line.
@@ -1818,8 +1879,16 @@ void CheckLineOfFire(int client, const float eye[3], const float view[3], bool &
     {
         g_targetAngles[client][0] -= 360.0;
     }
+    g_aimErr[client] = AimError(view, direction);
+    g_los[client] = ShotReaches(client, other, eye) ? 1 : 0;
     if (!fire)
     {
+        return;
+    }
+    if (g_los[client] == 0)
+    {
+        // The shot would stop in a wall, a prop or a teammate before the target.
+        fire = false;
         return;
     }
     // The shot along the view the puppet holds, as far as the target.

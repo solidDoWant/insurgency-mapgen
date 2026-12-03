@@ -31,7 +31,7 @@ Once per game second, during a round, the plugin writes one line for each living
 `mapgen_puppet input uid=U move=M stance=S aim=A fire=F usercmds=C runcmds=N buttons=B vel=X,Y,Z angles=P,Y read_vel=VX,VY,VZ read_angles=RP,RY t=T`
 
 - `move`, `stance` and `fire` are the command that the puppet holds. `move` is `point` for a move to a point. `aim` is `none`, `agent` or `point`. For a command with an intent, `aim` is the aim of the intent. `fire` is the fire that the brain asked for. The plugin presses the fire button (bit 0 of `buttons`) only when the aim target is a living enemy that the puppet sees, the view is near the target, and no teammate is in the line of fire (see [Line of fire](#line-of-fire)).
-- When the puppet aims at a living player, `aim` is `agent:ID team=TEAM target=X,Y,Z aim_angles=P,Y blocked=B`. `ID` is the user id of the target and `TEAM` its team (2 is Security, 3 is Insurgents). `target` is the eye position of the target. `aim_angles` are the view angles (pitch, yaw) from the eye of the puppet to the target, without the aim error. `blocked` is the user id of the teammate that stopped the last shot, or 0.
+- When the puppet aims at a living player, `aim` is `agent:ID team=TEAM target=X,Y,Z aim_angles=P,Y blocked=B los=L aim_err=E`. `ID` is the user id of the target and `TEAM` its team (2 is Security, 3 is Insurgents). `target` is the eye position of the target. `aim_angles` are the view angles (pitch, yaw) from the eye of the puppet to the target, without the aim error. `blocked` is the user id of the teammate that stopped the last shot, or 0. `los` is 1 when the shot trace of the last user command reached the target, else 0 (see [Line of fire](#line-of-fire)). `aim_err` is the angle in degrees between the view that the puppet holds and the line from its eye to the eyes of the target.
 - `usercmds` is the number of user commands that the plugin gave the game for the puppet in the last second. A user command is the input of one player for one tick. No network client sends user commands for a puppet. So, in each game frame, the plugin gives the game one user command for each living puppet with `CBasePlayer::ProcessUsercmds`. The game bots get their user commands in the same way. If `usercmds` is 0 in a round, the plugin has no `ProcessUsercmds` (see `unsupported reason=no_usercmd_gamedata`).
 - `runcmds` is the number of times that `OnPlayerRunCmd` ran for the puppet in the last second. The engine calls `OnPlayerRunCmd` once for each user command that it runs for a player. If `runcmds` is 0, the engine ran no user command for the puppet, and the plugin cannot move it.
 - `buttons`, `vel` and `angles` are the last values that `OnPlayerRunCmd` set: the button bits, the move input (forward, side, up) and the view angles (pitch, yaw). They are 0 until `OnPlayerRunCmd` runs for the first time.
@@ -43,7 +43,9 @@ The move input is in the frame of the view: `vel` is forward and side (positive 
 
 ## Line of fire
 
-Before the plugin presses the fire button, it looks for a teammate in the line of fire. The plugin checks two lines. Both start at the eye of the puppet. The first line ends at the eye of its target. The second line goes along the view that the puppet holds, for the same length. The aim error turns the view off the target by up to 5 degrees (`FIRE_CONE`), and the bullets follow the view. A teammate blocks the shot in two cases:
+Before the plugin presses the fire button, it makes sure that a bullet can reach the target. It runs two engine traces with `MASK_SHOT` from the eye of the puppet, and the traces skip only the puppet. One trace goes to the eyes of the target and one to its chest. The chest is 0.7 (`CHEST_HEIGHT_SHARE`) of the way from the feet of the target up to its eyes. Each trace goes on 16 units (`SHOT_TRACE_OVERSHOOT`) past its point, into the hitbox of the target. The puppet fires only when one of the traces hits the target first. A wall, a prop, a window or a teammate in the way stops the shot. The sight check of the observation (`Sees`) counts only the world, so a puppet can see an enemy that it cannot hit.
+
+Then the plugin looks for a teammate in the line of fire. The plugin checks two lines. Both start at the eye of the puppet. The first line ends at the eye of its target. The second line goes along the view that the puppet holds, for the same length. The aim error turns the view off the target by up to 5 degrees (`FIRE_CONE`), and the bullets follow the view. A teammate blocks the shot in two cases:
 
 - The engine trace (`TR_TraceRayFilterEx` with `MASK_SHOT`, from the eye to the target) hits a teammate first. The trace skips only the shooter.
 - The body of a living teammate is closer to one of the two lines than the radius. The body is three points: the feet, the eyes, and the point between them. So a crouched teammate counts, and so does a low shot through the chest. The ends of the lines count too. A teammate that stands against the shooter, even a step behind its eyes, blocks the shot, because the bullets leave the gun there.
@@ -63,6 +65,16 @@ mapgen_puppet line_of_fire uid=U blocker=B team=T target=A miss=D trace=E t=S
 The brain applies the same radius check (along the line to the target, without the view) to the observation before it answers (`mapgen.build.puppet_level0.fire_decision`). The brain does not know the weapon, so it uses the 32-unit radius. A blocked command or intent gets `fire` false. A blocked command moves in the compass direction across the line. A blocked intent walks to a point 64 units (`SIDESTEP_DISTANCE`) across the line.
 
 The brain also spaces out puppets that walk in single file (`spaced_move_point`). A teammate counts when it is ahead of the puppet, at most 256 units (`SPACING_AHEAD`) along the walk, and less than 64 units (`LATERAL_SPACING`) to the side of the walk. The brain then moves the point of the walk to the other side, so that the walk passes that teammate 64 units to the side. This applies to a walk to a point, not to a primitive.
+
+## Hit line
+
+For each hit that a puppet lands on another player, the plugin writes one line from the `player_hurt` event:
+
+```
+mapgen_puppet hit uid=U victim=V victim_team=T damage=D hitgroup=G t=S
+```
+
+`U` is the user id of the puppet and `V` the user id of the player that it hit. `T` is the team of that player. `D` is the health that the hit took away (`dmg_health`). `G` is the hit group (1 is the head). To get the hits per shot of a round, divide the number of `hit` lines with `victim_team=3` by the number of `mapgen_telemetry weapon_fire` lines of the puppets.
 
 ## Stuck line
 
