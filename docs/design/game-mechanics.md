@@ -85,7 +85,7 @@ The column "Map evaluation" says **yes** if the mechanic can make one map play d
 | Lean | Lean offsets are 14, 11 and 8 (left) and 27, 25 and 8 (right) by stance. Lean speed is 3.8. | theater player: `lean/lean_left_offset_stance`, `lean_right_offset_stance`, `LeanSpeedByWeight`. | yes (peeking) | **Out** for now (design part 8). The "peek" primitive covers it. |
 | Crouch and prone | Speeds above. Prone limits the turn. Crouch gives the target factor 0.7 in the model. | theater player: `turning/*`. | yes (cover height) | **In** for stand and crouch. **Later** for prone. |
 | Slide | A sprint of 1.2 s or more can end in a slide with a distance and a speed by weight. | theater player: `slide/min_sprint_time`, `slide/DistanceByWeight`, `slide/SpeedByWeight`. | no | **Out.** |
-| Ladders, jump height, mantling | Climb speed is 120 units per second. Jump height and mantle height are engine constants with no cvar. | Engine cvars: `ladder_climb_speed` 120, `ladder_mountdot` 0.5, `ladder_horizon` -0.3. Jump and mantle heights: **pending engine measurement** (a puppet jumps and mantles against test brushes of known height). | yes (some maps use ladders) | **Later.** Nav links over ladders already use a fixed cost. Change it when the heights are measured. |
+| Ladders, jump height, mantling | Climb speed is 120 units per second. Jump height and mantle height are engine constants with no cvar. | Engine cvars: `ladder_climb_speed` 120, `ladder_mountdot` 0.5, `ladder_horizon` -0.3. Standing jump apex: **49.75 units, measured in the engine** by the measurement puppet on `fixture_measure` (builder `sha-fb647cef20d6`, 5 tries, #749). Mantle height: **pending engine measurement** (a puppet mantles against test brushes of known height). | yes (some maps use ladders) | **Later.** Nav links over ladders already use a fixed cost. Change it when the heights are measured. |
 
 ## Explosives (decision 72)
 
@@ -192,4 +192,4 @@ Pending operator:
 Pending engine measurement:
 
 - Base reload seconds per weapon class.
-- Jump height and mantle height.
+- Mantle height.
