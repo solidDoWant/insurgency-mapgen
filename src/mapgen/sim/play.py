@@ -36,7 +36,7 @@ from mapgen.sim.workload import RoundResults, Scenario, WorkloadError, summarize
 
 SUMMARY_SCHEMA: Final = "sim_play"
 SCHEMA_VERSION: Final = 2
-PHASES: Final = ("simulate", "summarise", "record", "render")
+PHASES: Final = ("simulate", "compile", "run", "summarise", "record", "render")
 
 
 class _Play:
@@ -93,6 +93,14 @@ class Rounds:
         return RoundResults(self.outcome, self.ended_at, self.stage_done)
 
 
+def play_rounds(scenario: Scenario, *, seed: int, rounds: int, first_round: int) -> RoundResults:
+    """Play `rounds` rounds from round `first_round` as one batch, as `play` does; return their results."""
+    _check(scenario, rounds)
+    run = _Play(scenario, seed=seed, rounds=rounds, first_round=first_round)
+    run.batch.run()
+    return run.results().results()
+
+
 def _check(scenario: Scenario, rounds: int) -> None:
     if rounds < 1:
         raise WorkloadError("rounds must be at least 1")
@@ -112,7 +120,8 @@ def play(
 
     `record` names the rounds to record; they are recorded inside the batch's own run, and the
     third value maps each of them to its `record_arrays`. When `timings` is given, it gets the
-    seconds of the `simulate` and `summarise` phases.
+    seconds of the `simulate` and `summarise` phases, and `simulate` split into `compile` (tracing
+    and compiling the batch loop, 0 when a loop kept from an earlier batch is used) and `run`.
 
     The arrays are `outcome`, `ended_at`, `stage_done`, `alive_at_end`, `positions_at_end` and `team`.
     """
@@ -154,6 +163,8 @@ def play(
             records[r] = record_arrays(scenario, run, one, seed=seed, round_index=r, results=results)
     if timings is not None:
         timings["simulate"] = simulated - start
+        timings["compile"] = run.batch.compile_seconds
+        timings["run"] = simulated - start - run.batch.compile_seconds
         timings["summarise"] = time.perf_counter() - simulated
     return document, arrays, records
 

@@ -20,10 +20,13 @@ from mapgen.sim import record as records
 from mapgen.sim.bench import measure, summary_block
 from mapgen.sim.checkpoint import OUTCOMES
 from mapgen.sim.core import TICK
+from mapgen.sim.jaxbatch import clear_loop_cache
 from mapgen.sim.map import write_sim_map
+from mapgen.sim.screen import load_sim_map
 from mapgen.sim.workload import RoundResults, Scenario, WorkloadError, objective_scenario, summarize
 from tests.sim.jax_support import corridor_map
 
+FIXTURE_BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
 SEED = 5
 ROUNDS = 2
 
@@ -248,5 +251,45 @@ def test_the_command_prints_the_time_of_each_phase_to_stderr(
     args = ["sim", "play", str(target), "--rounds", "2", "--agents", "2", "--time-limit", "30", "--size", "100"]
     assert main([*args, "--replay", str(gif)]) == 0
     line = next(x for x in capsys.readouterr().err.splitlines() if x.startswith("play: "))
-    for phase in ("device", "simulate", "summarise", "record", "render"):
+    for phase in ("device", "simulate", "compile", "run", "summarise", "record", "render"):
         assert phase in line
+
+
+def test_play_splits_the_simulate_time_into_compile_and_run() -> None:
+    clear_loop_cache()
+    first: dict[str, float] = {}
+    play.play(_scenario(), seed=SEED, rounds=ROUNDS, timings=first)
+    again: dict[str, float] = {}
+    play.play(_scenario(), seed=SEED + 1, rounds=ROUNDS, timings=again)
+    for timings in (first, again):
+        assert timings["compile"] + timings["run"] == pytest.approx(timings["simulate"])
+        assert timings["run"] > 0.0
+    assert first["compile"] > 0.0
+    assert again["compile"] == 0.0
+
+
+def test_bench_with_the_scripted_policies_plays_the_rounds_play_plays() -> None:
+    rounds = 4
+    record, _ = measure(_scenario(), "jax", seed=SEED, rounds=rounds, batch_size=2, policies="scripted")
+    document, _, _ = play.play(_scenario(), seed=SEED, rounds=rounds)
+    assert record["rounds"] == rounds
+    assert record["summary"] == {k: document["summary"][k] for k in ("objectives_per_round", "seconds_per_objective")}
+    walk, _ = measure(_scenario(), "jax", seed=SEED, rounds=rounds, batch_size=2)
+    assert walk["summary"] != record["summary"]
+
+
+def test_bench_refuses_the_policies_on_the_numpy_core() -> None:
+    with pytest.raises(WorkloadError, match="JAX"):
+        measure(_scenario(), "numpy", seed=SEED, rounds=2, batch_size=2, policies="scripted")
+
+
+def test_play_rounds_plays_the_rounds_from_its_first_round_as_play_does() -> None:
+    # On this map with three agents a side, rounds 0 and 1 end apart from rounds 2 and 3.
+    scenario = objective_scenario(load_sim_map(FIXTURE_BSP), 3, 3, time_limit=60.0)
+    _, arrays, _ = play.play(scenario, seed=SEED, rounds=2)
+    first = play.play_rounds(scenario, seed=SEED, rounds=2, first_round=0)
+    later = play.play_rounds(scenario, seed=SEED, rounds=2, first_round=2)
+    np.testing.assert_array_equal(first.outcome, arrays["outcome"])
+    np.testing.assert_array_equal(first.ended_at, arrays["ended_at"])
+    np.testing.assert_array_equal(first.stage_done, arrays["stage_done"])
+    assert not np.array_equal(later.ended_at, first.ended_at, equal_nan=True)

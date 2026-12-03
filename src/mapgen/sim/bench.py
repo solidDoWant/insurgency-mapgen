@@ -4,7 +4,9 @@ Both backends play the `mapgen.sim.workload` scenario with the same settings, in
 batches of one size. The report is JSON through the shared writer. It holds timings,
 so unlike the analyzers it differs from run to run; the `summary` block (objectives
 per round, seconds per objective) is the part to compare across backends. For JAX,
-the compile of each batch size is done once before the timed batches.
+the compile of each batch size is done once before the timed batches. With `policies`, the JAX
+backends play the batch `mapgen sim play` plays (the scripted attackers and defenders, engagement
+and the checkpoint rules) instead of the objective walk.
 """
 
 from __future__ import annotations
@@ -25,9 +27,10 @@ from mapgen.sim.core import TICK
 from mapgen.sim.workload import RoundResults, Scenario, Summary, WorkloadError, play_numpy, summarize
 
 SCHEMA_NAME: Final = "sim_bench"
-SCHEMA_VERSION: Final = 2
+SCHEMA_VERSION: Final = 3
 BACKENDS: Final = ("numpy", "jax", "gpu", "jax-gpu")
 GPU_BACKENDS: Final = ("gpu", "jax-gpu")
+POLICIES: Final = ("none", "scripted")
 DEFAULT_SWEEP: Final = (1, 4, 16, 64, 256, 1024)
 GPU_SWEEP: Final = (256, 1024, 4096, 16384)
 # A sweep run plays at most this many batches, so small batch sizes do not take most of the run.
@@ -93,15 +96,28 @@ def live_ticks(results: RoundResults) -> tuple[int, int]:
 
 
 def measure(
-    scenario: Scenario, backend: str, *, seed: int, rounds: int, batch_size: int
+    scenario: Scenario, backend: str, *, seed: int, rounds: int, batch_size: int, policies: str = "none"
 ) -> tuple[dict[str, Any], Summary]:
     """Time `rounds` rounds (rounded up to whole batches) in batches of `batch_size`."""
     if backend not in BACKENDS:
         raise WorkloadError(f"backend {backend!r} is not one of {list(BACKENDS)}")
+    if policies not in POLICIES:
+        raise WorkloadError(f"policies {policies!r} is not one of {list(POLICIES)}")
+    if policies != "none" and backend == "numpy":
+        raise WorkloadError("the policies run on the JAX backends only")
     if rounds < 1 or batch_size < 1:
         raise WorkloadError("rounds and batch size must be at least 1")
     batches = math.ceil(rounds / batch_size)
-    if backend != "numpy":
+    if policies != "none":
+        _device(backend)
+        from mapgen.sim.play import play_rounds  # noqa: PLC0415
+
+        _progress(f"compiling for batch {batch_size} with the {policies} policies...")
+        play_rounds(scenario, seed=seed, rounds=batch_size, first_round=0)  # compile outside the timed part
+
+        def play(first: int) -> RoundResults:
+            return play_rounds(scenario, seed=seed, rounds=batch_size, first_round=first)
+    elif backend != "numpy":
         _device(backend)  # the gpu backend fails here, before any timing, when JAX has no CUDA device
         from mapgen.sim.jaxcore import JaxSimulator  # noqa: PLC0415
 
@@ -157,19 +173,26 @@ def benchmark(
     rounds: int,
     batch_size: int,
     sweep: Sequence[int] = (),
+    policies: str = "none",
 ) -> dict[str, Any]:
     """The benchmark document: one run at `batch_size`, and one per size of `sweep`."""
-    main, summary = measure(scenario, backend, seed=seed, rounds=rounds, batch_size=batch_size)
+    main, summary = measure(scenario, backend, seed=seed, rounds=rounds, batch_size=batch_size, policies=policies)
     sizes = sorted(set(sweep))
     runs = [
-        measure(scenario, backend, seed=seed, rounds=max(size, min(rounds, size * SWEEP_MAX_BATCHES)), batch_size=size)[
-            0
-        ]
+        measure(
+            scenario,
+            backend,
+            seed=seed,
+            rounds=max(size, min(rounds, size * SWEEP_MAX_BATCHES)),
+            batch_size=size,
+            policies=policies,
+        )[0]
         for size in sizes
     ]
     return {
         "schema": {"name": SCHEMA_NAME, "version": SCHEMA_VERSION},
         "backend": backend,
+        "policies": policies,
         "device": _device(backend),
         "threads": _threads(),
         "versions": _versions(),

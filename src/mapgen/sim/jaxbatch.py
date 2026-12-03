@@ -47,6 +47,7 @@ import contextlib
 import functools
 import itertools
 import math
+import time
 from collections.abc import Callable, Hashable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final, Protocol, runtime_checkable
@@ -211,6 +212,8 @@ class JaxBatch:
         self.ends_on_arrival = ends_on_arrival
         self.geometry = g = _Geometry(sim_map)
         self.tick = 0
+        # Seconds the last `run` spent tracing and compiling its loop; 0 when a kept loop was used.
+        self.compile_seconds = 0.0
         self.limit_ticks = _ticks(time_limit)
         self.keys = round_keys(seed, first_round, rounds)
 
@@ -520,8 +523,11 @@ class JaxBatch:
                 _shapes((inputs, keys, carry)),
             )
             loop = _loops.get(cache_key)
+        self.compile_seconds = 0.0
         if loop is None:
-            loop = self._compile_loop(chosen if recording else None, probe)
+            began = time.perf_counter()
+            loop = self._compile_loop(chosen if recording else None, probe).lower(inputs, keys, carry).compile()
+            self.compile_seconds = time.perf_counter() - began
             if cache_key is not None:
                 _loops[cache_key] = loop
                 while len(_loops) > _LOOP_CACHE_SIZE:
@@ -536,9 +542,7 @@ class JaxBatch:
             return None
         return jax.tree_util.tree_map(np.asarray, jax.device_get(buf))
 
-    def _compile_loop(
-        self, chosen: np.ndarray[Any, Any] | None, probe: Callable[[State, list[State]], Any]
-    ) -> Callable[..., Any]:
+    def _compile_loop(self, chosen: np.ndarray[Any, Any] | None, probe: Callable[[State, list[State]], Any]) -> Any:
         """The jitted whole-batch loop over (device inputs, round keys, carry), traced on this batch's objects.
 
         It returns the final tick, core state, hook states and, when `chosen` names rounds to record,
