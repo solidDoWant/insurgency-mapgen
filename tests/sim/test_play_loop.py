@@ -70,3 +70,18 @@ def test_the_scripted_policies_play_the_same_bytes_as_full_walks() -> None:
         for name in RECORD_ARRAYS:
             digest.update(np.ascontiguousarray(records[r][name]).tobytes())
     assert digest.hexdigest() == PLAYED_SHA256
+
+
+def test_the_scripted_policies_add_no_distance_computation_to_the_compiled_play_loop() -> None:
+    # The policies aim at the nearest enemy and the engagement model shoots at it: both read the distance
+    # between every two agents, so the compiled loop computes it once a tick and the policies add no square root.
+    scenario = objective_scenario(corridor_map(), 2, 2, time_limit=30.0)
+    batch = play._Play(scenario, seed=5, rounds=2, first_round=0).batch
+    roots = re.compile(r"= \S+ sqrt\(")
+    with_policies = len(roots.findall(batch.loop_text()[1]))
+    policies = next(i for i, hook in enumerate(batch.hooks) if isinstance(hook, JaxPolicies))
+    batch.hooks = batch.hooks[:policies] + batch.hooks[policies + 1 :]
+    batch.hook_state = batch.hook_state[:policies] + batch.hook_state[policies + 1 :]
+    without = len(roots.findall(batch.loop_text()[1]))
+    assert without > 0
+    assert with_policies == without

@@ -11,7 +11,7 @@ import pytest
 
 from mapgen.analyze.output import dumps
 from mapgen.sim.core import AgentSpec
-from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules, JaxEngagement, loop_traces
+from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules, JaxEngagement, agent_distances, loop_traces
 from mapgen.sim.jaxstock import (
     FIT_PARAMETERS,
     HOLD_MAX,
@@ -84,6 +84,7 @@ def _obs(time: float, nav: list[int], *, stage: int = 0, seen_by: tuple[int, ...
         positions=jnp.asarray(positions),
         nav_area=jnp.asarray(nav, jnp.int32),
         enemies=jnp.asarray(enemies),
+        distance=agent_distances(jnp.asarray(positions))[jnp.asarray(DEFENDERS)],
         objective_index=jnp.int32(stage),
         counterattack=jnp.bool_(False),
     )
