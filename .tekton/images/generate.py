@@ -222,5 +222,7 @@ for image in IMAGES:
     for name, values in runs.items():
         push = values.pop("push")
         ca_workspace = CA_WORKSPACE if chart and push else ""
+        action_check = "" if push else ACTION_CHECK
         (here / name).write_text(RUN.format(
-            image=image, pipeline=pipeline_for(tag, chart and push), paths=paths, action_check=ACTION_CHECK if not push else "", ca_workspace=ca_workspace, **values))
+            image=image, pipeline=pipeline_for(tag, chart and push), paths=paths,
+            action_check=action_check, ca_workspace=ca_workspace, **values))
