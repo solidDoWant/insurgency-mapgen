@@ -12,7 +12,7 @@ The JAX port uses 32-bit floats and its own random streams. It agrees with NumPy
 
 ## Commands
 
-Run `mapgen sim bench MAP.simmap.json --backend numpy|jax`. The map needs a ray matrix. If it has none, pass `--bsp DIR/NAME.bsp` once. The command then computes the matrix and saves it next to the map file.
+Run `mapgen sim bench MAP.simmap.json --backend numpy|jax|gpu`. `jax` runs on the device JAX picks. `gpu` is the same code, and the command stops with an error unless JAX sees a CUDA device. The map needs a ray matrix. If it has none, pass `--bsp DIR/NAME.bsp` once. The command then computes the matrix and saves it next to the map file.
 
 - `--rounds N` and `--batch-size B`: time N rounds (rounded up to whole batches) in batches of B.
 - `--sweep-batch [SIZES]`: also time each batch size in a comma list, to find where the device stops getting faster.
@@ -23,4 +23,12 @@ The JSON has the schema `sim_bench`. It holds `backend`, `device`, `threads`, `v
 
 ## JAX on a GPU
 
-The lock file holds the CPU wheel of JAX. On a machine with an NVIDIA GPU, install the CUDA wheel in a separate environment with `uv pip install "jax[cuda12]"`. Then run the same command. The `device` field of the report shows the GPU.
+The lock file holds the CPU wheel of JAX. The GPU run happens in WSL2 Ubuntu, where the Windows driver provides `libcuda` from `/usr/lib/wsl/lib`. Run these steps from a fresh checkout:
+
+1. Install `uv`.
+2. In the checkout, run `uv sync`, then `uv pip install "jax[cuda12]"` to replace the CPU wheel with the CUDA wheel.
+3. Run `uv run python -c "import jax; print(jax.devices())"`. The list must show a CUDA device.
+4. Run `mapgen sim bench MAP.simmap.json --backend gpu --rounds N --sweep-batch --out gpu.json`.
+5. On the same machine, run the same command with `--backend numpy --out numpy.json`.
+
+Attach both JSON files. The go rule is that `rounds_per_minute` on the GPU is at least 10 times the NumPy figure.

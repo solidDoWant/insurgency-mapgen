@@ -1318,7 +1318,7 @@ def _add_sim_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParse
         default=None,
         help="the compiled .bsp; when the map has no ray matrix yet it is computed from it and saved next to the map",
     )
-    bench.add_argument("--backend", choices=("numpy", "jax"), default="numpy")
+    bench.add_argument("--backend", choices=("numpy", "jax", "gpu"), default="numpy")
     bench.add_argument("--rounds", type=int, default=1000, help="rounds to time (rounded up to whole batches)")
     bench.add_argument("--batch-size", type=int, default=250, help="rounds stepped together")
     bench.add_argument(

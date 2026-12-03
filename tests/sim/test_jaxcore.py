@@ -5,11 +5,13 @@ from __future__ import annotations
 import json
 import math
 
+import jax
 import numpy as np
+import pytest
 
 from mapgen.sim.bench import SCHEMA_NAME, SCHEMA_VERSION, benchmark_bytes
 from mapgen.sim.jaxcore import JaxSimulator, play_jax
-from mapgen.sim.workload import play_numpy, summarize
+from mapgen.sim.workload import WorkloadError, play_numpy, summarize
 from tests.sim.jax_support import corridor_scenario
 
 ROUNDS = 400
@@ -66,3 +68,10 @@ def test_the_benchmark_report_has_the_fields_for_both_backends() -> None:
         assert math.isfinite(document["rounds_per_minute"])
         assert [run["batch_size"] for run in document["sweep"]] == [1, 4]
         assert all(run["rounds_per_minute"] > 0 for run in document["sweep"])
+
+
+def test_the_gpu_backend_refuses_to_run_without_a_cuda_device() -> None:
+    if jax.devices()[0].platform in ("gpu", "cuda"):
+        pytest.skip("this machine has a CUDA device")
+    with pytest.raises(WorkloadError, match="CUDA"):
+        benchmark_bytes(corridor_scenario(time_limit=30.0), "gpu", seed=1, rounds=2, batch_size=2, sweep=[])
