@@ -206,15 +206,18 @@ def _pick(
     running sum is built once per call. A bot's draw is scaled to the free weight and then moved past each
     excluded area (its teammates' and, when it moves on, its own) in index order, so the cost of a pick does
     not grow with the number of candidates."""
+    # The weights of every stage depend on the tables and the params alone, not on the round, so they are
+    # built for all stages and then indexed: under `vmap` that work runs once per tick, not once per round.
+    size = tables.areas.shape[1]
+    every = jnp.arange(size)[None, :] < tables.counts[:, None]
+    nearest_all = jnp.min(jnp.where(every, tables.distance, jnp.inf), axis=1)
+    weights = jnp.where(every, jnp.exp(-(tables.distance - nearest_all[:, None]) / jnp.maximum(scale, 1e-3)), 0.0)
+    cdfs = jnp.cumsum(weights, axis=1)
     candidates = tables.areas[stage]
-    size = candidates.shape[0]
     count = tables.counts[stage]
-    valid = jnp.arange(size) < count
-    ordered = jnp.where(valid, candidates, 2**31 - 1)
-    distance = tables.distance[stage]
-    nearest = jnp.min(jnp.where(valid, distance, jnp.inf))
-    weight = jnp.where(valid, jnp.exp(-(distance - nearest) / jnp.maximum(scale, 1e-3)), 0.0)
-    cdf = jnp.cumsum(weight)
+    ordered = jnp.where(every, tables.areas, 2**31 - 1)[stage]
+    weight = weights[stage]
+    cdf = cdfs[stage]
     start = cdf - weight
     players = area.shape[0]
 
