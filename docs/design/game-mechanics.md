@@ -39,7 +39,7 @@ The column "Map evaluation" says **yes** if the mechanic can make one map play d
 | Bullet damage and range | Damage per bullet falls from 100 at distance 10 to 60 at distance 8000 (base ammo). | theater ammo: `default_m16a1/Damage`. | no | **Later.** The distance falloff of the kill rate is already fitted (`half_distance`). |
 | Armour | Armour gear scales the hit group multipliers: light armour 0.40 on chest and stomach, heavy armour 0.10. Head and limbs stay 1.00. | theater gear: `sec_light_armor/DamageHitgroups`, `sec_heavy_armor/DamageHitgroups`. | no | **Later**, with loadouts. A fixed armour value goes into the observation (loadout item). |
 | Wounds and fatal chance | A kill is "minor", "moderate" or "critical" by the damage taken: up to 100 is minor, up to 300 is moderate (live values). A kill is fatal (no revive) by chance 0.10, head 0.375. Fatal damage limits: chest 170, head 200, limb 180, burn 80, explosive 220. | respawn cfg: `sm_minor_wound_dmg`, `sm_moderate_wound_dmg`, `sm_respawn_fatal_chance`, `sm_respawn_fatal_head_chance`. Limits are code defaults in bm2_respawn: `sm_respawn_fatal_*_dmg`. | no | **Later**, together with revive (see plugins below). |
-| Bleeding | Not found in the files that agents can read. Insurgency has no bleed-out in the theater player block. | none found | no | **Out.** If the operator finds a bleed cvar, this row changes. Listed as pending operator. |
+| Bleeding | There is no bleed cvar (`find bleed` on the round server finds none), and the theater player block has no bleed-out. | none found | no | **Out.** |
 | Regeneration | The theater player block has an empty `health` key. Players do not regenerate. Only a medic, a medpack or a resupply restores health. | theater player: `health` (empty). | no | **In.** The simulator has no regeneration today, which matches. |
 | Bot damage scale | Bots deal 0.25 of normal damage on the owner's servers. | bots cfg: `bot_damage`. | no | **Later.** Needed when puppets and stock bots are compared with calibration. |
 | Penetration | Bullets pass through materials with a power per material (for example wood 30, concrete 50). Maximum distance 300. | theater player: `damage/BulletPenetrationPower/*`, `damage/max_penetration_distance`. | yes (thin walls) | **Later.** Sight lines already ignore it. Add it only if the engine confirmation shows kills through walls. |
@@ -60,9 +60,9 @@ The column "Map evaluation" says **yes** if the mechanic can make one map play d
 | Mechanic | What it does | Source | Map evaluation | Decision |
 |---|---|---|---|---|
 | Ammo and magazines | A player carries a count of magazines. The base ammo carries 12 magazines of 20 to 30 rounds. | theater ammo: `<ammo type>/carry`, `<ammo type>/magsize`, flag `AMMO_USE_MAGAZINES`. | yes (long fights drain ammo far from resupply) | **In**, with resupply (decision 72). The kit gives magazine count and size. |
-| Reload | A reload takes a fixed time per weapon and can be blocked in sprint, jump or crawl. | theater weapon: `player_restrictions/allow_reload_*`. Reload times: **pending operator** (weapon animation values). | no | **In**, a fixed time per weapon class. |
+| Reload | A reload takes a fixed time per weapon and can be blocked in sprint, jump or crawl. | theater weapon: `player_restrictions/allow_reload_*`. The theaters carry only a multiplier, `reload_speed` (1.25 to 2.0 by weapon), on the length of the reload animation. Base seconds: **pending engine measurement** (a puppet reloads each weapon class). | no | **In**, a fixed time per weapon class. |
 | Explosives carried | Frag 4, smoke grenade 3, M84 flash 4, molotov 2, incendiary 2, RPG 1, C4 1, 40 mm launcher rounds 3 to 5. | theater ammo: `grenade_*/carry`, `rocket_rpg7/carry`. | no | **In**, as a limited count (decision 72). |
-| Supply points | A player spends supply points on the kit. A class has a budget, and each item has a cost. The owner's servers give 120 (server) and the plugin sets 100 for players and 35 for bots. The class templates list the allowed items. | checkpoint cfg: `mp_supply_token_base`, `mp_supply_token_bot_base`. supply plugin: `plugins/sourcemod/scripting/gg2_supply.sp`, cvars `sm_supply_player_tokens`, `sm_supply_bot_tokens` (code defaults). Item cost: `weapon_cost` and `gear_cost` per item. Which of the two player values applies on the live server: **pending operator**. | no | **In** for the loadout stage (bot chooses the kit within the budget). |
+| Supply points | A player spends supply points on the kit. A class has a budget, and each item has a cost. The checkpoint cfg sets 120 for players and 120 for bots, so the plugin defaults (100 for players, 35 for bots) do not apply to the bot value. The class templates list the allowed items. | checkpoint cfg: `mp_supply_token_base`, `mp_supply_token_bot_base`. supply plugin: `plugins/sourcemod/scripting/gg2_supply.sp`, cvars `sm_supply_player_tokens`, `sm_supply_bot_tokens` (code defaults). Item cost: `weapon_cost` and `gear_cost` per item. The main config sets `mp_supply_token_base 120`. `sm_supply_player_tokens` is not set in any main `.cfg`, so the plugin default applies; the live value is **pending operator** (rcon). | no | **In** for the loadout stage (bot chooses the kit within the budget). |
 | Kits and classes | The security squads are two fireteams of 6 with a fixed list of class templates per slot. The insurgents have six cells of 8. | theater checkpoint: `teams/security/squads/*`, `teams/insurgents/squads/*`. Allowed items: `allowed_items` in `theater_tug_39_default.theater`. | no | **In** for the loadout stage. The team policy picks the class mix within these slots. |
 | Medpacks | A medpack gives 3 uses. | theater ammo: `healthkit/carry`. | no | **Later**, with revive and heal. |
 
@@ -71,7 +71,8 @@ The column "Map evaluation" says **yes** if the mechanic can make one map play d
 | Mechanic | What it does | Source | Map evaluation | Decision |
 |---|---|---|---|---|
 | Resupply zones | A player in a resupply zone gets health and ammo back and pending kit changes. The zones are map entities. The generator makes them too. | Map entities (the corpus). The cooldown is below. | **yes** (where the zones are, how far they are from the fight) | **In.** |
-| Resupply cooldown | The delay between two resupplies is 15 s (base and max, in co-op too, with penalty 0). | checkpoint cfg: `mp_player_resupply_delay_base`, `_max`, `_coop_delay_base`, `_coop_delay_max`, `_coop_delay_penalty`. | no | **In.** |
+| Resupply delay, penalty and grace | The engine uses a delay, a penalty and a grace period, not a flat cooldown. Engine defaults: co-op delay base 20 s, max 40 s, penalty 10 s per resupply, grace 15 s, initial grace 30 s, penalty reset after 45 s. The checkpoint cfg sets the co-op delay base to 15, the max to 15 and the penalty to 0, and these win. With penalty 0 the delay is a flat 15 s. The grace values (15, 30) and the penalty reset (45) stay at the engine defaults; they have no effect while the penalty is 0. | Engine cvars: `mp_player_resupply_coop_delay_base` 20, `_coop_delay_max` 40, `_coop_delay_penalty` 10, `_coop_grace` 15, `_coop_grace_initial` 30, `_coop_penalty_reset` 45. Checkpoint cfg: `mp_player_resupply_coop_delay_base`, `_coop_delay_max`, `_coop_delay_penalty` (and the non-co-op `mp_player_resupply_delay_base`, `_max`, all 15). | no | **In**, as a flat 15 s delay. |
+| Supply gain | Supply points a player earns: 1 per `mp_supply_gain`, and 1 each for an objective capture, a destroyed objective and a regroup. A kill assist gives 1 after 5 assists. The checkpoint cfg sets the four `mp_supply_rate_*` values to 0. | Engine cvars: `mp_supply_gain` 1, `mp_supply_kill_assist_threshold` 5, `_kill_assist_amount` 1, `_obj_cap` 1, `_obj_destroyed` 1, `_regroup` 1. Checkpoint cfg: `mp_supply_rate_*`. | no | **Later.** Add it with the loadout stage, when kit changes cost points. |
 | Ammo caches | A cache gives ammo to players within 80 units. A loop runs every 8 s. | bm2_respawn: `sm_ammo_resupply_range`, `sm_resupply_delay` (code defaults). Live override: none found in the cfg files. | yes | **Later.** Only the zones are in at first. |
 | Pending kit change | A kit change applies at the next respawn or resupply. | Game behaviour. Confirmed by the owner (decision 72, addendum). | no | **In.** |
 
@@ -84,7 +85,7 @@ The column "Map evaluation" says **yes** if the mechanic can make one map play d
 | Lean | Lean offsets are 14, 11 and 8 (left) and 27, 25 and 8 (right) by stance. Lean speed is 3.8. | theater player: `lean/lean_left_offset_stance`, `lean_right_offset_stance`, `LeanSpeedByWeight`. | yes (peeking) | **Out** for now (design part 8). The "peek" primitive covers it. |
 | Crouch and prone | Speeds above. Prone limits the turn. Crouch gives the target factor 0.7 in the model. | theater player: `turning/*`. | yes (cover height) | **In** for stand and crouch. **Later** for prone. |
 | Slide | A sprint of 1.2 s or more can end in a slide with a distance and a speed by weight. | theater player: `slide/min_sprint_time`, `slide/DistanceByWeight`, `slide/SpeedByWeight`. | no | **Out.** |
-| Ladders, jump height, mantling | Climb speed, jump height and the mantle rule come from the engine. | **Pending operator.** They are engine cvars or hard-coded values and are not in the files that agents can read. | yes (some maps use ladders) | **Later.** Nav links over ladders already use a fixed cost. Change it when the operator values arrive. |
+| Ladders, jump height, mantling | Climb speed is 120 units per second. Jump height and mantle height are engine constants with no cvar. | Engine cvars: `ladder_climb_speed` 120, `ladder_mountdot` 0.5, `ladder_horizon` -0.3. Jump and mantle heights: **pending engine measurement** (a puppet jumps and mantles against test brushes of known height). | yes (some maps use ladders) | **Later.** Nav links over ladders already use a fixed cost. Change it when the heights are measured. |
 
 ## Explosives (decision 72)
 
@@ -98,7 +99,7 @@ All numbers are in the theater explosives block, key `<entity>/<key>`. Keys: `De
 | AT4 (`rocket_at4`) | 230 | 1000 | impact | Top speed 3500. |
 | C4 and IED (`grenade_c4`, `grenade_ied`) | 380 | 1200 | 0.5 | Penetration radius 240. |
 | Flash (`grenade_m84`) | 6 | 1500 | 1.8 | Flash lasts 12 s (`DetonateFlashDuration`). |
-| Smoke (`grenade_m18`) | none | n/a | 3.5 | Smoke duration is **pending operator**. The `gg2_bot_smoke_suppress` default is 18 s (cvar `sm_bot_smoke_suppress_smoke_life`, not the game value). |
+| Smoke (`grenade_m18`) | none | n/a | 3.5 | Smoke cloud duration has no cvar; it is in the particle or effect definition: **pending operator**. The `gg2_bot_smoke_suppress` default is 18 s (cvar `sm_bot_smoke_suppress_smoke_life`, not the game value). |
 | Molotov (`grenade_molotov`) | 100 | 240 | 0 | Fire area radius 240 to 260 (`AreaDamageMinRadius`, `AreaDamageMaxRadius`). |
 | Incendiary (`grenade_anm14`) | 100 | 240 | 1.8 | Fire area radius 120 to 160. |
 | 40 mm incendiary (`grenade_m203_incid`) | 100 | 300 | 0 | |
@@ -110,10 +111,10 @@ What the map changes: whether a blast reaches around a corner, and where a throw
 
 | Mechanic | What it does | Source | Map evaluation | Decision |
 |---|---|---|---|---|
-| Capture time | One attacker needs 30 s. Progress does not decay (`deteriorate` 0). More attackers speed it up. | checkpoint cfg: `mp_cp_capture_time`, `mp_cp_deteriorate_time`. The speed-up rate and maximum are in the simulator settings. Their game source: **pending operator** (cvar values `mp_cp_speedup_*`). | yes | **In.** |
+| Capture time | One attacker needs 30 s. Progress does not decay (`deteriorate` 0). More attackers speed it up: rate 0.25 per extra attacker, up to 5. Players count for a capture within 3500 units. | checkpoint cfg: `mp_cp_capture_time` 30, `mp_cp_deteriorate_time` 0. Engine defaults on the round server: `mp_cp_speedup_rate` 0.25, `mp_cp_speedup_max` 5, `mp_cp_proximity_distance` 3500. The simulator defaults in `src/mapgen/sim/settings.py` (capture time 30) match; the cfg does not set the speed-up values. | yes | **In.** |
 | Contested capture | Defenders inside the zone stop the capture. | Game rule. The simulator checkpoint rules. | yes | **In.** |
 | Cache rules | A cache is destroyed by an attacker who stays at it (5 s in the model). Caches are frozen during a counterattack. | Cache freeze: `plugins/sourcemod/scripting/gg2_cache_protect.sp`. The 5 s is a model choice, not a game value. | yes | **In.** Ranged destroy with a launcher is **in** with explosives. |
-| Counterattack | After a capture, the defenders push back for a limited time. The owner's servers allow it. The round server turns it off. Durations: 40 to 150 s on the owner's servers (`sm_respawn_min_counter_dur_sec`, `sm_respawn_max_counter_dur_sec`), final counterattack 180 s (code default `sm_respawn_final_counter_dur_sec`). | respawn cfg: `sm_respawn_counterattack_type`, `sm_respawn_min_counter_dur_sec`, `sm_respawn_max_counter_dur_sec`. | yes | **In** as a switch. The simulator durations (65 s and 120 s) are the game's `mp_checkpoint_counterattack_duration` values: **pending operator** to confirm. |
+| Counterattack | After a capture, the defenders push back for a limited time. The owner's servers allow it. The round server turns it off. Durations: 40 to 150 s on the owner's servers (`sm_respawn_min_counter_dur_sec`, `sm_respawn_max_counter_dur_sec`), final counterattack 180 s (code default `sm_respawn_final_counter_dur_sec`). | respawn cfg: `sm_respawn_counterattack_type`, `sm_respawn_min_counter_dur_sec`, `sm_respawn_max_counter_dur_sec`. | yes | **In** as a switch. Engine defaults on the round server: `mp_checkpoint_counterattack_duration` 65 and `_duration_finale` 120, `_delay` 12 and `_delay_finale` 20, `_capture_speedup` 2.0, `_wave_finale` 60. The simulator settings (durations 65 and 120, delays 12 and 20, speed-up 2.0) match. |
 | Reinforcement waves | The defenders get lives by player count (15 per player on the owner's servers). Below a threshold, a reinforcement timer starts (360 s first, 300 s later; code defaults). | respawn cfg: `sm_respawn_lives_team_ins_player_count_NN`. bm2_respawn: `sm_respawn_reinforce_time`, `sm_respawn_reinforce_time_subsequent`, `sm_respawn_reinforce_multiplier`, `sm_respawn_reinforce_multiplier_base`. | yes | **In.** |
 | Player lives and respawn | Security has 1 life (`sm_respawn_lives_team_sec`). A downed player waits 25 s for a respawn. Defenders respawn after 1 s. | respawn cfg: `sm_respawn_lives_team_sec`, `sm_respawn_delay_team_sec`, `sm_respawn_delay_team_ins`. Round setting: `mp_roundlives 2` in server cfg. | yes | **In.** |
 | Round time | 900 s. | checkpoint cfg: `mp_roundtime`. | no | **In.** |
@@ -123,7 +124,7 @@ What the map changes: whether a blast reaches around a corner, and where a throw
 
 | Mechanic | What it does | Source | Map evaluation | Decision |
 |---|---|---|---|---|
-| Artillery and air strikes | A smoke or marker call brings shells on a point. Types set a spread, a shell count, a delay, a duration and a player cooldown (60 s default). Friendly damage is scaled by 0.5. The strike needs open sky above the target. | Plugin `plugins/sourcemod/scripting/FireSupport.sp`, doc `FireSupport.md`, cvar `sm_firesupport_team_damage_scale`. The type values are not in the repository cfg (the file `firesupport.cfg` in the server config is empty, and the plugin supplies its own). Type values: **pending operator**. | yes (open sky points, dug-in objectives) | **Later.** Add it after explosives, when the type values are known. |
+| Artillery and air strikes | A smoke or marker call brings shells on a point. Types set a spread, a shell count, a delay, a duration and a player cooldown (`player_cooldown` 60.0 s). Friendly damage is scaled by 0.5. The strike needs open sky above the target. Security smoke (`security_smoke`, `grenade_m777_us`): spread 400, 27 shells, delay 8.0 s, duration 13.33 s, jitter 0.3, `security_count` 12, with a polynomial cooldown scaling of exponent 0.3. Insurgent smoke (`insurgent_smoke`, `grenade_m777_ins`): spread 200, 8 shells, delay 10.0 s, duration 20.0 s, jitter 0.5, both counts 0, so it is effectively off. | Plugin `plugins/sourcemod/scripting/FireSupport.sp`, doc `FireSupport.md`, cvar `sm_firesupport_team_damage_scale`. Type values: the owner's main `addons/sourcemod/configs/firesupport.cfg` (read by the operator; the copy in the repository is empty). | yes (open sky points, dug-in objectives) | **Later.** Add it after explosives. |
 
 ## Owner server plugins
 
@@ -133,7 +134,7 @@ What the map changes: whether a blast reaches around a corner, and where a throw
 | Revive | A medic revives a downed player. Time 4 s (minor), 6 s (moderate), 8 s (critical). Revive health 70, 50, 35. A non-medic needs 10 s and a medpack, and gives 25 health. | respawn cfg: `sm_minor_revive_time`, `sm_moderate_revive_time`, `sm_critical_revive_time`, `sm_non_medic_revive_time`, `sm_non_medic_revive_hp`. bm2_respawn: `sm_medic_*_revive_hp`. | slightly | **Later.** Needed for the owner-server profile only. |
 | Heal | A medic heals 10 per 0.5 s with a medpack and 5 with paddles. A non-medic heals 3. Self-heal limit 80. | respawn cfg: `sm_heal_amount_medpack`, `sm_heal_amount_paddles`, `sm_non_medic_heal_amt`, `sm_non_medic_heal_self_max`. | no | **Later**, with revive. |
 | `sm_respawn_*` waves | See reinforcement waves above. | respawn cfg. | yes | **In.** |
-| Smoke-suppress AI | Bots fire into a smoke cloud with a chance (0.25 per check, every 2 s, range 1500, radius 250). Shipped disabled. The owner's servers: **pending operator** (the live value of `sm_bot_smoke_suppress_enabled`). | `plugins/sourcemod/scripting/gg2_bot_smoke_suppress.sp` and `.md`. | slightly | **Later.** Add it with smoke, only if the live server enables it. |
+| Smoke-suppress AI | Bots fire into a smoke cloud with a chance (0.25 per check, every 2 s, range 1500, radius 250). Shipped disabled. The main `.cfg` does not set `sm_bot_smoke_suppress_enabled`, so the plugin default applies; the live value is **pending operator** (rcon). | `plugins/sourcemod/scripting/gg2_bot_smoke_suppress.sp` and `.md`. | slightly | **Later.** Add it with smoke, only if the live server enables it. |
 | Bomber bots | A bomber bot runs at players and blows an IED within 250 units. Fuse 1 s. | `plugins/sourcemod/scripting/gg2_bomber.sp`: `gg_bomber_trigger_range`, `gg_bomber_fuse`. | no | **Out** at first. |
 | Heavy ammo | Special M107 rounds add blast and fire (radius 260 and 180). | `plugins/sourcemod/scripting/gg2_heavy_ammo.md`. | no | **Out.** |
 | Damage and burn plugins | Adjust one-shot weapons and ignite on fire damage. | `gg2_damage.sp`, `gg2_burn.sp`. | no | **Out.** |
@@ -142,8 +143,8 @@ What the map changes: whether a blast reaches around a corner, and where a throw
 
 | Mechanic | What it does | Source | Map evaluation | Decision |
 |---|---|---|---|---|
-| Footsteps and gunshots | Footsteps can be heard (`sv_footsteps 1`). Bots hear a friendly death within 200 and a spotted enemy within 400. A silenced weapon cuts sound by 0.65. | server cfg: `sv_footsteps`. bots cfg: `ins_bot_friendly_death_hearing_distance`, `ins_bot_enemy_seen_notify_distance`, `bot_hearing_silenced_weapon_sound_reduction`. Player hearing range: **pending operator**. | yes (it gives positions away) | **Out** at first (design part 8). Add it if the ranking test fails without it. |
-| Night and flashlights | The test server loads night-vision theaters (`theaters/src/theater_tug_nvg_default*.theater`). A cvar sets the share of bots that carry a flashlight. Whether the 13 stock maps or the generated maps are dark: **pending operator**. | `plugins/sourcemod/scripting/bot_flashlights.sp`. | yes, only on dark maps | **Out.** The generator makes lit greybox maps. |
+| Footsteps and gunshots | Footsteps can be heard (`sv_footsteps 1` in the server cfg, `mp_footsteps` 1 on the round server). Bots hear a spotted enemy notice within 400. Bot hearing, engine default and bots cfg value (the cfg wins on the owner's servers): friendly death 100 (cfg 200, wins), silenced weapon sound reduction 0.35 (cfg 0.65, wins). Engine only (the cfg does not set them): grenade hearing range 3000, radio range 2000, flashbang effect max distance 750 and max time 10 s. Player hearing has no distance cvar: it is the sound levels in the soundscripts, **pending operator**. | server cfg: `sv_footsteps`. Engine cvars: `ins_bot_friendly_death_hearing_distance`, `bot_hearing_silenced_weapon_sound_reduction`, `bot_hearing_grenade_hearing_range`, `ins_bot_radio_range`, `bot_hearing_flashbang_effect_max_distance`, `_max_time`. bots cfg: `ins_bot_friendly_death_hearing_distance`, `ins_bot_enemy_seen_notify_distance`, `bot_hearing_silenced_weapon_sound_reduction`. | yes (it gives positions away) | **Out** at first (design part 8). Add it if the ranking test fails without it. |
+| Night and flashlights | The test server loads night-vision theaters (`theaters/src/theater_tug_nvg_default*.theater`). A cvar sets the share of bots that carry a flashlight; the main `.cfg` does not set it (plugin default), and the live value is **pending operator** (rcon). `mp_flashlight` is 0 on the round server. Whether the 13 stock maps or the generated maps are dark: **pending operator**. | `plugins/sourcemod/scripting/bot_flashlights.sp`. | yes, only on dark maps | **Out.** The generator makes lit greybox maps. |
 
 ## Settings profiles
 
@@ -176,16 +177,19 @@ The switches of the curriculum stages come from the rows above. Each stage turns
 | stamina | sprint stamina by weight | later |
 | suppression, sound, lean | see the rows above | later or out |
 
-## Pending operator values
+## Pending values
 
-These rows wait for values that agents cannot read. The operator request lists where to find each one.
+Values that are still open. The operator reads the first group from the running game or its files. The second group waits for a measurement in the engine.
 
-- Reload times per weapon class.
-- Smoke grenade duration.
-- Ladder speed, jump height and the mantle rule.
-- `mp_cp_speedup_rate`, `mp_cp_speedup_max` and `mp_checkpoint_counterattack_duration` (and the finale value) on a running server.
-- Fire support type values (spread, shells, delay, duration).
-- Which supply value the live server uses for players.
-- The live value of `sm_bot_smoke_suppress_enabled`, and any bleed cvar.
-- Player hearing range for footsteps and shots.
+Pending operator:
+
+- Smoke cloud duration (particle or effect definition).
+- Footstep and gunshot sound levels (soundscripts).
+- Which supply value the live server uses for players (rcon).
+- The live values of `sm_bot_smoke_suppress_enabled` and the flashlight-bot cvar (rcon).
 - Whether any map is dark.
+
+Pending engine measurement:
+
+- Base reload seconds per weapon class.
+- Jump height and mantle height.
