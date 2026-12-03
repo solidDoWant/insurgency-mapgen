@@ -125,3 +125,16 @@ The simulator flags rounds that look broken. The code is `mapgen.sim.sanity`. Th
 The `flags` block of the `sim play` and `sim bench` summaries has, for each flag, `rounds`, `share` (of all rounds) and `round_ids` (sorted, at most 20). It also has `idle_share`, `suspect_share` (2 %) and `suspect`. `suspect` is true when the share of rounds of any one flag is above `suspect_share`. A suspect run must not be used for calibration, the screen or the exploit search.
 
 `sim play` records flagged rounds too. `--record-flagged-max N` (default 8) records the first N flagged rounds by round index, written as `FILE.round-N.npz` and listed in `record_files`. The flags are known only when the batch ends, so `play` then plays the batch again with those rounds in the record mask. The results do not change. `--record-flagged-max 0` turns it off. Flagged rounds are recorded only when `--out` or `--replay` gives a place to write them. `--replay` draws only the rounds from `--record-rounds`.
+
+## Inference cost on 2 CPU threads
+
+`mapgen sim infer-bench MAP.simmap.json` checks that one team of 16 bots can decide in real time on 2 CPU cores. The command pins JAX to the CPU with 2 threads before JAX starts. It then times one batched decision of the 16-bot team at each level, after a warm-up. Level 0 is the motor, level 1 is the skills and level 2 is the team commander. It uses the scripted policies.
+
+A game tick at 64 Hz runs level 0 every tick, level 1 about 10 times a second and level 2 about once a second. The cost of one tick is the sum of each level's time, weighted by how often the level runs. The command prints p50 and p99 for each level and for one tick. The tick p99 adds the p99 of the levels, so it is a safe upper bound.
+
+- `--repetitions N`: timed calls per level (default 200).
+- `--budget-ms X`: the limit for the p99 of one tick (default 2.0). The command exits with code 1 when the p99 is over it.
+- `--checkpoint FILE`: reserved for a trained policy. No checkpoint format exists yet, so the command refuses it.
+- `--out FILE`: write the JSON (schema `sim_infer_bench`, version 1).
+
+The timings change from machine to machine. The other fields (levels, team size, threads, schema) do not.

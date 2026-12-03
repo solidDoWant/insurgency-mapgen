@@ -1305,6 +1305,47 @@ def _add_bench_parser(sim_commands: "argparse._SubParsersAction[argparse.Argumen
     bench.set_defaults(handler=_sim_bench)
 
 
+def _sim_infer_bench(arguments: argparse.Namespace) -> int:
+    from mapgen.sim import inferbench  # noqa: PLC0415
+
+    try:
+        if arguments.checkpoint is not None:
+            raise inferbench.InferBenchError("no policy checkpoint format exists yet; omit --checkpoint")
+        inferbench.pin_cpu()
+        sim = read_sim_map(arguments.sim_map, None)
+        report = inferbench.run(sim, repetitions=arguments.repetitions, budget_ms=arguments.budget_ms)
+        data = inferbench.report_bytes(report)
+        if arguments.out is not None:
+            arguments.out.write_bytes(data)
+    except (inferbench.InferBenchError, SimMapError, *INPUT_ERRORS, OSError) as error:
+        print(f"mapgen: {error}", file=sys.stderr)
+        return 1
+    print("\n".join(inferbench.summary_lines(report)))
+    return 0 if report["within_budget"] else 1
+
+
+def _add_infer_bench_parser(sim_commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
+    parser = sim_commands.add_parser(
+        "infer-bench",
+        help="time one batched decision of a 16-bot team at each level on 2 CPU threads",
+        description=(
+            "Pin JAX to the CPU with 2 threads, then time one batched decision of a team of 16 bots at level 0 "
+            "(motor), level 1 (skills) and level 2 (team commander) of a simulator map, after a warm-up. Print p50 "
+            "and p99 per level and for one 64 Hz tick (level 0 every tick, level 1 at 10 Hz, level 2 at 1 Hz) and "
+            "write them as JSON. Exit 1 when the p99 of a tick is over --budget-ms. The timings differ from "
+            "machine to machine."
+        ),
+    )
+    parser.add_argument("sim_map", type=Path, help="the DIR/<name>.simmap.json of `mapgen sim map`")
+    parser.add_argument(
+        "--checkpoint", type=Path, default=None, help="a policy checkpoint (default: the scripted policies)"
+    )
+    parser.add_argument("--repetitions", type=int, default=200, help="timed calls per level")
+    parser.add_argument("--budget-ms", type=float, default=2.0, help="the p99 limit of one tick, in milliseconds")
+    parser.add_argument("--out", type=Path, default=None, help="the JSON file")
+    parser.set_defaults(handler=_sim_infer_bench)
+
+
 def _add_render_parser(sim_commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
     render = sim_commands.add_parser(
         "render",
@@ -1482,6 +1523,7 @@ def _add_sim_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParse
     _add_play_parser(sim_commands)
     _add_render_parser(sim_commands)
     _add_bench_parser(sim_commands)
+    _add_infer_bench_parser(sim_commands)
 
 
 def _point(text: str) -> tuple[float, float, float]:
