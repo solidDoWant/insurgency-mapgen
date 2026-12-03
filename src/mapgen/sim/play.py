@@ -13,6 +13,8 @@ target when it has one, else its last movement, else its last facing; the cone i
 from __future__ import annotations
 
 import math
+import sys
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -48,6 +50,7 @@ DEAD_COLOUR: Final = (150, 150, 150)
 OBJECTIVE_COLOURS: Final = ((240, 200, 60), (90, 200, 120))  # active, taken
 VIDEO_SUFFIXES: Final = (".mp4", ".gif")
 FPS: Final = 10
+PHASES: Final = ("simulate", "summarise", "record", "render")
 LEGEND_BAND: Final = 38  # pixels under the map
 
 
@@ -112,14 +115,20 @@ def _check(scenario: Scenario, rounds: int) -> None:
         raise WorkloadError("the simulator map has no ray matrix; pass --bsp once to compute it")
 
 
-def play(scenario: Scenario, *, seed: int, rounds: int) -> tuple[dict[str, Any], dict[str, np.ndarray[Any, Any]]]:
+def play(
+    scenario: Scenario, *, seed: int, rounds: int, timings: dict[str, float] | None = None
+) -> tuple[dict[str, Any], dict[str, np.ndarray[Any, Any]]]:
     """Play `rounds` rounds as one batch; return the summary document and the per-round arrays.
+
+    When `timings` is given, it gets the seconds of the `simulate` and `summarise` phases.
 
     The arrays are `outcome`, `ended_at`, `stage_done`, `alive_at_end`, `positions_at_end` and `team`.
     """
     _check(scenario, rounds)
     run = _Play(scenario, seed=seed, rounds=rounds, first_round=0)
+    start = time.perf_counter()
     run.batch.run()
+    simulated = time.perf_counter()
     results = run.results()
     summary = summarize(results.results())
     attackers_won = int((results.outcome == OUTCOMES.index("attackers_win")).sum())
@@ -132,6 +141,9 @@ def play(scenario: Scenario, *, seed: int, rounds: int) -> tuple[dict[str, Any],
         "summary": {**summary_block(summary), "attackers_win_rate": attackers_won / rounds},
         "outcomes": {name: int((results.outcome == i).sum()) for i, name in enumerate(OUTCOMES)},
     }
+    if timings is not None:
+        timings["simulate"] = simulated - start
+        timings["summarise"] = time.perf_counter() - simulated
     arrays = {
         "outcome": results.outcome,
         "ended_at": results.ended_at,
@@ -424,15 +436,29 @@ def run(
     if replay is not None and replay.suffix.lower() not in VIDEO_SUFFIXES:
         raise WorkloadError(f"the replay file must end in one of {list(VIDEO_SUFFIXES)}")
     chosen = parse_rounds(replay_rounds, rounds) if replay is not None or record is not None else []
-    summary, arrays = play(scenario, seed=seed, rounds=rounds)
+    timings: dict[str, float] = {}
+    summary, arrays = play(scenario, seed=seed, rounds=rounds, timings=timings)
     if rounds_file is not None:
         summary = {**summary, "rounds_file": rounds_file.name}
         np.savez(rounds_file, **arrays)  # type: ignore[arg-type]
     if chosen:
+        start = time.perf_counter()
         records = [record_round(scenario, seed=seed, round_index=r) for r in chosen]
+        timings["record"] = time.perf_counter() - start
         if record is not None:
             record.write_bytes(record_bytes(records))
         if replay is not None:
+            start = time.perf_counter()
             frames = [f for item in records for f in draw_frames(scenario.sim_map, item, size=size, step=step)]
             write_replay(frames, replay)
+            timings["render"] = time.perf_counter() - start
+    print(timing_line(timings), file=sys.stderr, flush=True)
     return dumps(summary)
+
+
+def timing_line(timings: dict[str, float]) -> str:
+    """One line for stderr: the device JAX runs on and the seconds of each phase that ran."""
+    import jax  # noqa: PLC0415
+
+    phases = ", ".join(f"{name} {timings[name]:.1f} s" for name in PHASES if name in timings)
+    return f"play: device {jax.default_backend()}; {phases}"

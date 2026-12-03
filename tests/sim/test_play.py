@@ -208,3 +208,20 @@ def test_every_frame_shows_the_legend_colours() -> None:
 
 def test_the_same_record_gives_the_same_pixels() -> None:
     assert _frame().tobytes() == _frame().tobytes()
+
+
+def test_the_command_prints_the_time_of_each_phase_to_stderr(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    target = write_sim_map(corridor_map(), tmp_path)
+    gif = tmp_path / "r.gif"
+    args = ["sim", "play", str(target), "--rounds", "2", "--agents", "2", "--time-limit", "30", "--size", "100"]
+    assert main([*args, "--replay", str(gif)]) == 0
+    line = next(x for x in capsys.readouterr().err.splitlines() if x.startswith("play: "))
+    for phase in ("device", "simulate", "summarise", "record", "render"):
+        assert phase in line
+    assert main(args) == 0
+    plain = next(x for x in capsys.readouterr().err.splitlines() if x.startswith("play: "))
+    assert "simulate" in plain
+    assert "render" not in plain
+    assert "record" not in plain

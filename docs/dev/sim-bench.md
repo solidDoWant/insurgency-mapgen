@@ -82,6 +82,8 @@ It writes:
 
 Flags: `--replay-rounds 0,5,9` names the rounds to replay (default `0`). The batch is played first. Then each named round is played again with recording on; the record is read on the device inside the same jitted loop, one entry for each tick. The same seed and round number give the same round, so the batch is not slowed down. A replay file holds the named rounds one after the other. `--size` is the picture width in pixels (default 768). The map keeps its aspect ratio and fills the width, so the frame is not square: its height is the map's height plus a legend band, rounded up to an even number for the MP4 encoder. A tall map is limited to about `--size` pixels of height. `--step` is the game ticks (0.1 s each) in one frame (default 5); the video shows 10 frames a second, so the default plays 5 times faster than the game. `--agents`, `--time-limit` and `--seed` are as for the bench.
 
+`play` prints one line to stderr, not into the JSON, so the JSON stays the same from run to run: `play: device cpu; simulate 36.9 s, summarise 0.0 s, record 3.1 s, render 12.0 s`. The device is `jax.default_backend()`. `simulate` includes the compile of the batch. `record` and `render` appear only with `--replay` or `--record`.
+
 The simulator has no facing for an agent. The cone points at the agent's aim target, else along its last move.
 
 To run it in WSL on the GPU, set up as in [JAX on a GPU](#jax-on-a-gpu) (`uv sync` and `uv pip install "jax[cuda12]"`), put the three simulator map files in one directory, then run `uv run mapgen sim play DIR/NAME.simmap.json --rounds 1000 --replay-rounds 0,1,2 --replay play.mp4 --out play.json`.
