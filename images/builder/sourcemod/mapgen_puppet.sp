@@ -99,6 +99,7 @@
 #define INS_RIGHT (1 << 10)
 #define INS_JUMP (1 << 1)
 #define INS_RELOAD (1 << 11)
+#define INS_FIREMODE (1 << 12)
 #define INS_SPRINT (1 << 15)
 
 #define MOVE_POINT -1
@@ -133,6 +134,8 @@
 // into the hitbox around it instead of ending at the point.
 #define CHEST_HEIGHT_SHARE 0.7
 #define SHOT_TRACE_OVERSHOOT 16.0
+// The hit logging level the plugin holds: 3 makes the game log an `attacked` line for each hit.
+#define LOG_DETAIL 3
 // A primitive steers to its point of the moment; closer than this it holds still.
 #define PRIMITIVE_ARRIVE 1.0
 #define PRIMITIVE_NONE -1
@@ -268,6 +271,18 @@ int g_lastBlocker[MAXPLAYERS + 1];
 // angle in degrees between the view the puppet holds and the line from its eye to the target's eyes.
 int g_los[MAXPLAYERS + 1];
 float g_aimErr[MAXPLAYERS + 1];
+// The distance from the eye of the puppet to the live aim point, or -1 with no target.
+float g_range[MAXPLAYERS + 1];
+// Where the brain last saw the target (its feet), as text for the diagnostic line, and how far the
+// target has moved since: -1 when the answered request did not show the target to the puppet.
+char g_targetBrain[MAXPLAYERS + 1][48];
+float g_brainShift[MAXPLAYERS + 1];
+// The feet of each player that each puppet saw in the request in flight ([puppet][other]), and the
+// copy for the request the brain answered last.
+float g_seenPos[MAXPLAYERS + 1][MAXPLAYERS + 1][3];
+bool g_seen[MAXPLAYERS + 1][MAXPLAYERS + 1];
+float g_brainPos[MAXPLAYERS + 1][MAXPLAYERS + 1][3];
+bool g_brainSeen[MAXPLAYERS + 1][MAXPLAYERS + 1];
 
 // The shots a puppet fires: the active weapon and its clip read before the user command ran, the
 // trigger and reload buttons of the last command, and the shots (clip drops) since the last
@@ -278,6 +293,11 @@ int g_clipAfter[MAXPLAYERS + 1];
 bool g_triggerDown[MAXPLAYERS + 1];
 bool g_reloadDown[MAXPLAYERS + 1];
 int g_shots[MAXPLAYERS + 1];
+// Rounds that left the gun since the last trigger press, and the weapon (an entity reference) that
+// fired more than one: a burst goes on after its press, so its weapon gets the fire-mode button.
+int g_roundsSincePress[MAXPLAYERS + 1];
+int g_switchMode[MAXPLAYERS + 1];
+bool g_fireModeDown[MAXPLAYERS + 1];
 bool g_sprinting[MAXPLAYERS + 1];
 
 // Recent events of each client: kind, game time, position.
@@ -300,6 +320,11 @@ public void OnPluginStart()
     HookEvent("player_death", Event_PlayerDeath, EventHookMode_Post);
     HookEvent("player_pick_squad", Event_PlayerPickSquad, EventHookMode_Post);
     HookEvent("player_spawn", Event_PlayerSpawn, EventHookMode_Post);
+    ConVar logDetail = FindConVar("mp_logdetail");
+    if (logDetail != null)
+    {
+        logDetail.AddChangeHook(LogDetailChanged);
+    }
 
     GameData conf = new GameData("mapgen_director.games");
     if (conf != null)
@@ -439,6 +464,9 @@ void ResetCommand(int client)
     g_readVel[client] = NULL_VECTOR;
     g_readAngles[client] = NULL_VECTOR;
     g_clipWeapon[client] = INVALID_ENT_REFERENCE;
+    g_switchMode[client] = INVALID_ENT_REFERENCE;
+    g_roundsSincePress[client] = 0;
+    g_fireModeDown[client] = false;
     g_clipBefore[client] = -1;
     g_clipAfter[client] = -1;
     g_triggerDown[client] = false;
@@ -777,14 +805,33 @@ bool ServerReady()
 // back on it.
 public void OnConfigsExecuted()
 {
-    // Level 3 logs every hit (the game's `attacked` lines), so a round's log tells a miss from a shot
-    // that was never fired. It runs after the server's own config, which may set a lower level.
-    ConVar logDetail = FindConVar("mp_logdetail");
-    if (logDetail != null)
-    {
-        logDetail.IntValue = 3;
-    }
+    HoldLogDetail();
     CreateTimer(CREATE_RETRY, Timer_CreatePuppets, _, TIMER_REPEAT | TIMER_FLAG_NO_MAPCHANGE);
+}
+
+// Sets mp_logdetail to LOG_DETAIL, so a round's log tells a miss from a shot that was never fired,
+// and logs the value it found and the value it holds. A server, map or mode config can lower it
+// after the plugin set it, so the plugin sets it again at each round start, and LogDetailChanged
+// puts it back whenever anything changes it.
+void HoldLogDetail()
+{
+    ConVar logDetail = FindConVar("mp_logdetail");
+    if (logDetail == null)
+    {
+        SetupLog("mapgen_puppet logdetail value=missing t=%.2f", RoundTime());
+        return;
+    }
+    int before = logDetail.IntValue;
+    logDetail.IntValue = LOG_DETAIL;
+    SetupLog("mapgen_puppet logdetail value=%d before=%d t=%.2f", logDetail.IntValue, before, RoundTime());
+}
+
+public void LogDetailChanged(ConVar convar, const char[] oldValue, const char[] newValue)
+{
+    if (convar.IntValue != LOG_DETAIL)
+    {
+        convar.IntValue = LOG_DETAIL;
+    }
 }
 
 public Action Timer_CreatePuppets(Handle timer)
@@ -810,6 +857,7 @@ public void Event_RoundStart(Event event, const char[] name, bool dontBroadcast)
     g_roundLive = true;
     MeasureReset();
     g_lastAnswer = GetGameTime();
+    HoldLogDetail();
     int wanted = g_count.IntValue;
     if (wanted > 0)
     {
@@ -959,6 +1007,7 @@ void AddContacts(JSONObject observation, int puppet)
     JSONArray allies = new JSONArray();
     for (int other = 1; other <= MaxClients; other++)
     {
+        g_seen[puppet][other] = false;
         if (other == puppet || !IsClientInGame(other) || !IsPlayerAlive(other) || !Sees(puppet, other))
         {
             continue;
@@ -970,6 +1019,8 @@ void AddContacts(JSONObject observation, int puppet)
         }
         float position[3];
         GetClientAbsOrigin(other, position);
+        g_seenPos[puppet][other] = position;
+        g_seen[puppet][other] = true;
         JSONObject contact = new JSONObject();
         contact.SetInt("id", GetClientUserId(other));
         JSONArray v = Vector(position);
@@ -1120,6 +1171,20 @@ public Action Timer_Step(Handle timer)
     delete request;
     g_inFlight = true;
     return Plugin_Continue;
+}
+
+// Keeps what each puppet saw in the request the brain has just answered: only one request is in
+// flight, so the positions noted while it was built belong to this answer.
+void KeepBrainView()
+{
+    for (int puppet = 1; puppet <= MaxClients; puppet++)
+    {
+        for (int other = 1; other <= MaxClients; other++)
+        {
+            g_brainPos[puppet][other] = g_seenPos[puppet][other];
+            g_brainSeen[puppet][other] = g_seen[puppet][other];
+        }
+    }
 }
 
 // Logs a failed answer at most once per FAILURE_LOG_SECONDS of game time; `failures` counts the
@@ -1398,6 +1463,7 @@ public void OnAnswer(HTTPResponse response, any value, const char[] error)
         AnswerFailed("no_commands", 200, "none");
         return;
     }
+    KeepBrainView();
     int bad = -1;
     char badField[16];
     for (int i = 0; i < commands.Length; i++)
@@ -1445,14 +1511,15 @@ public Action Timer_Diagnostic(Handle timer)
         {
             strcopy(move, sizeof(move), DIRECTION_NAMES[g_move[client]]);
         }
-        char aim[160];
+        char aim[256];
         if (g_targetUser[client] != 0)
         {
             Format(aim, sizeof(aim),
-                "agent:%d team=%d target=%.1f,%.1f,%.1f aim_angles=%.1f,%.1f blocked=%d los=%d aim_err=%.1f",
+                "agent:%d team=%d target_live=%.1f,%.1f,%.1f target_brain=%s brain_shift=%.1f range=%.1f aim_angles=%.1f,%.1f blocked=%d los=%d aim_err=%.1f",
                 g_targetUser[client], g_targetTeam[client], g_targetPos[client][0], g_targetPos[client][1],
-                g_targetPos[client][2], g_targetAngles[client][0], g_targetAngles[client][1], g_blockedBy[client],
-                g_los[client], g_aimErr[client]);
+                g_targetPos[client][2], g_targetBrain[client], g_brainShift[client], g_range[client],
+                g_targetAngles[client][0], g_targetAngles[client][1], g_blockedBy[client], g_los[client],
+                g_aimErr[client]);
         }
         else
         {
@@ -1581,12 +1648,27 @@ int TriggerButtons(int client, bool fire)
                 buttons |= INS_RELOAD;
             }
         }
+        else if (g_switchMode[client] == g_clipWeapon[client])
+        {
+            // The weapon fired more than one round for a press: a burst. Tap the fire-mode button,
+            // in place of the trigger, once the burst is over, until it fires one round per press.
+            if (!g_fireModeDown[client] && WeaponReady(weapon) && !InReload(weapon))
+            {
+                buttons |= INS_FIREMODE;
+                g_switchMode[client] = INVALID_ENT_REFERENCE;
+                char name[64];
+                GetClientWeapon(client, name, sizeof(name));
+                LogToGame("mapgen_puppet fire_mode uid=%d weapon=%s t=%.2f", GetClientUserId(client), name, RoundTime());
+            }
+        }
         else if (fire && !g_triggerDown[client] && WeaponReady(weapon))
         {
             buttons |= INS_ATTACK1;
+            g_roundsSincePress[client] = 0;
         }
     }
     g_triggerDown[client] = (buttons & INS_ATTACK1) != 0;
+    g_fireModeDown[client] = (buttons & INS_FIREMODE) != 0;
     g_reloadDown[client] = (buttons & INS_RELOAD) != 0;
     return buttons;
 }
@@ -1605,10 +1687,17 @@ void NoteShot(int client, int buttons)
         return;
     }
     g_shots[client] += g_clipBefore[client] - clip;
+    g_roundsSincePress[client] += g_clipBefore[client] - clip;
+    if (g_roundsSincePress[client] > 1)
+    {
+        g_switchMode[client] = ref;
+    }
     char name[64];
     GetClientWeapon(client, name, sizeof(name));
-    LogToGame("mapgen_puppet shot uid=%d weapon=%s clip_before=%d clip_after=%d sprint=%d t=%.2f",
-        GetClientUserId(client), name, g_clipBefore[client], clip, (buttons & INS_SPRINT) != 0, RoundTime());
+    // `target`, `los` and `range` are those of this command's line-of-fire check.
+    LogToGame("mapgen_puppet shot uid=%d weapon=%s clip_before=%d clip_after=%d sprint=%d target=%d los=%d range=%.1f t=%.2f",
+        GetClientUserId(client), name, g_clipBefore[client], clip, (buttons & INS_SPRINT) != 0, g_targetUser[client],
+        g_los[client], g_range[client], RoundTime());
 }
 
 // Turns `current` toward `wanted` by at most `step` degrees, the short way round.
@@ -1764,7 +1853,7 @@ bool RunIntent(int client, const float origin[3], const float eye[3], float view
         int other = GetClientOfUserId(g_intentAimAgent[client]);
         if (other != 0 && IsClientInGame(other) && IsPlayerAlive(other))
         {
-            GetClientEyePosition(other, target);
+            LiveTarget(other, target);
             aiming = true;
         }
     }
@@ -1932,8 +2021,26 @@ void Sidestep(const float eye[3], const float target[3], const float blocker[3],
     dy = -side * lx / length;
 }
 
+// Moves `point` on the body of `other` by one tick of its velocity: where it is when the user command
+// runs, not where the last tick left it.
+void Lead(int other, float point[3])
+{
+    float velocity[3];
+    GetEntPropVector(other, Prop_Data, "m_vecAbsVelocity", velocity);
+    ScaleVector(velocity, GetTickInterval());
+    AddVectors(point, velocity, point);
+}
+
+// The live aim point on `other`: its eyes, led by its velocity (see Lead). The view and the line of
+// fire use it in every tick, so a moving target is never aimed at where the brain last saw it.
+void LiveTarget(int other, float out[3])
+{
+    GetClientEyePosition(other, out);
+    Lead(other, out);
+}
+
 // Whether a shot of `client` from `eye` reaches the player `other`: a MASK_SHOT trace, the shooter
-// skipped, to the eyes or to the chest of `other` hits `other` first. The puppet's own sight check
+// skipped, to the eyes or to the chest of `other` (each led by its velocity) hits `other` first. The puppet's own sight check
 // (`Sees`) counts only the world, so it sees through props, windows and teammates that stop a bullet.
 bool ShotReaches(int client, int other, const float eye[3])
 {
@@ -1949,6 +2056,7 @@ bool ShotReaches(int client, int other, const float eye[3])
     {
         float ray[3];
         float end[3];
+        Lead(other, points[p]);
         SubtractVectors(points[p], eye, ray);
         NormalizeVector(ray, ray);
         ScaleVector(ray, SHOT_TRACE_OVERSHOOT);
@@ -1987,6 +2095,8 @@ void CheckLineOfFire(int client, const float eye[3], const float view[3], bool &
     g_targetUser[client] = 0;
     g_targetTeam[client] = 0;
     g_blockedBy[client] = 0;
+    g_los[client] = 0;
+    g_range[client] = -1.0;
     int other = userid != 0 ? GetClientOfUserId(userid) : 0;
     if (other == 0 || !IsClientInGame(other) || !IsPlayerAlive(other))
     {
@@ -1994,7 +2104,21 @@ void CheckLineOfFire(int client, const float eye[3], const float view[3], bool &
     }
     float target[3];
     float direction[3];
-    GetClientEyePosition(other, target);
+    LiveTarget(other, target);
+    g_range[client] = GetVectorDistance(eye, target);
+    if (g_brainSeen[client][other])
+    {
+        float feet[3];
+        GetClientAbsOrigin(other, feet);
+        g_brainShift[client] = GetVectorDistance(g_brainPos[client][other], feet);
+        Format(g_targetBrain[client], sizeof(g_targetBrain[]), "%.1f,%.1f,%.1f", g_brainPos[client][other][0],
+            g_brainPos[client][other][1], g_brainPos[client][other][2]);
+    }
+    else
+    {
+        g_brainShift[client] = -1.0;
+        strcopy(g_targetBrain[client], sizeof(g_targetBrain[]), "none");
+    }
     g_targetUser[client] = userid;
     g_targetTeam[client] = GetClientTeam(other);
     g_targetPos[client] = target;
@@ -2164,7 +2288,7 @@ public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3
     }
     // A puppet never sprints: a sprinting player cannot fire.
     buttons &= ~(INS_FORWARD | INS_BACKWARD | INS_LEFT | INS_RIGHT | INS_DUCK | INS_PRONE | INS_ATTACK1 | INS_JUMP
-        | INS_RELOAD | INS_SPRINT);
+        | INS_RELOAD | INS_SPRINT | INS_FIREMODE);
     if (jump)
     {
         buttons |= INS_JUMP;
@@ -2226,7 +2350,7 @@ void HeldCommandView(int client, const float eye[3], float dx, float dy, float v
         int other = GetClientOfUserId(g_aimAgent[client]);
         if (other != 0 && IsClientInGame(other) && IsPlayerAlive(other))
         {
-            GetClientEyePosition(other, target);
+            LiveTarget(other, target);
             aiming = true;
         }
     }

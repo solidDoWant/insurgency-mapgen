@@ -31,7 +31,7 @@ Once per game second, during a round, the plugin writes one line for each living
 `mapgen_puppet input uid=U move=M stance=S aim=A fire=F usercmds=C runcmds=N buttons=B vel=X,Y,Z angles=P,Y read_vel=VX,VY,VZ read_angles=RP,RY weapon=W clip=K shots=H sprint=R t=T`
 
 - `move`, `stance` and `fire` are the command that the puppet holds. `move` is `point` for a move to a point. `aim` is `none`, `agent` or `point`. For a command with an intent, `aim` is the aim of the intent. `fire` is the fire that the brain asked for. The plugin presses the fire button (bit 0 of `buttons`) only when the aim target is a living enemy that the puppet sees, the view is near the target, and no teammate is in the line of fire (see [Line of fire](#line-of-fire)).
-- When the puppet aims at a living player, `aim` is `agent:ID team=TEAM target=X,Y,Z aim_angles=P,Y blocked=B los=L aim_err=E`. `ID` is the user id of the target and `TEAM` its team (2 is Security, 3 is Insurgents). `target` is the eye position of the target. `aim_angles` are the view angles (pitch, yaw) from the eye of the puppet to the target, without the aim error. `blocked` is the user id of the teammate that stopped the last shot, or 0. `los` is 1 when the shot trace of the last user command reached the target, else 0 (see [Line of fire](#line-of-fire)). `aim_err` is the angle in degrees between the view that the puppet holds and the line from its eye to the eyes of the target.
+- When the puppet aims at a living player, `aim` is `agent:ID team=TEAM target_live=X,Y,Z target_brain=BX,BY,BZ brain_shift=D range=R aim_angles=P,Y blocked=B los=L aim_err=E`. `ID` is the user id of the target and `TEAM` its team (2 is Security, 3 is Insurgents). `target_live` is the live aim point (see [Live target](#live-target)). `target_brain` is the position of the feet of the target in the request that the brain answered last, or `none` when that request did not show the target to the puppet. `brain_shift` is the distance from that position to the feet of the target now, or -1.0 for `none`. `range` is the distance from the eye of the puppet to the live aim point. `aim_angles` are the view angles (pitch, yaw) from the eye of the puppet to the target, without the aim error. `blocked` is the user id of the teammate that stopped the last shot, or 0. `los` is 1 when the shot trace of the last user command reached the target, else 0 (see [Line of fire](#line-of-fire)). `aim_err` is the angle in degrees between the view that the puppet holds and the line from its eye to the live aim point.
 - `usercmds` is the number of user commands that the plugin gave the game for the puppet in the last second. A user command is the input of one player for one tick. No network client sends user commands for a puppet. So, in each game frame, the plugin gives the game one user command for each living puppet with `CBasePlayer::ProcessUsercmds`. The game bots get their user commands in the same way. If `usercmds` is 0 in a round, the plugin has no `ProcessUsercmds` (see `unsupported reason=no_usercmd_gamedata`).
 - `runcmds` is the number of times that `OnPlayerRunCmd` ran for the puppet in the last second. The engine calls `OnPlayerRunCmd` once for each user command that it runs for a player. If `runcmds` is 0, the engine ran no user command for the puppet, and the plugin cannot move it.
 - `buttons`, `vel` and `angles` are the last values that `OnPlayerRunCmd` set: the button bits, the move input (forward, side, up) and the view angles (pitch, yaw). They are 0 until `OnPlayerRunCmd` runs for the first time.
@@ -42,6 +42,10 @@ Once per game second, during a round, the plugin writes one line for each living
 The plugin also writes the view angles to the player, not only to the user command. A puppet is a fake client, and the game copies the old view of a fake client over the angles of its user command. Without this, the puppet keeps the view that it had at spawn. So `read_angles` must follow `angles`.
 
 The move input is in the frame of the view: `vel` is forward and side (positive to the right) along the yaw of `angles`. When the puppet has no aim target, it turns toward the direction that it wants to walk.
+
+## Live target
+
+The brain names the target by its user id, not by a position. In each tick, the plugin reads the live eye position of the target from the game. It adds the velocity of the target times one tick (`GetTickInterval`), because the target moves while the user command runs. This point is the live aim point. The view, the shot traces and the line-of-fire check use it. The chest point of the shot trace gets the same lead.
 
 ## Line of fire
 
@@ -78,6 +82,12 @@ A held fire button fires a semi-automatic or pump weapon only once. So the plugi
 
 Every weapon then fires at its own cycle rate. An automatic weapon fires in the same way.
 
+Some weapons start in burst mode, for example the M16A4. One press then fires more rounds in the next ticks, also after the shot trace failed. So the plugin counts the rounds since the last press. If more than one round leaves the gun after one press, the weapon fires on its own. When that weapon can fire again and does not reload, the plugin taps the fire-mode button (`INS_FIREMODE`) once, in place of the trigger. It does this again each time the weapon fires more than one round for a press. So every round leaves the gun in a tick in which the trace reached the target. For each tap, the plugin writes:
+
+```
+mapgen_puppet fire_mode uid=U weapon=W t=S
+```
+
 When the magazine of the active weapon is empty (`m_iClip1` is 0), the plugin presses the reload button for one user command. It does not press it again in the next command or while the weapon reloads (`m_bInReload`). The plugin clears the sprint button in every user command, because a sprinting player cannot fire.
 
 ## Shot line
@@ -85,14 +95,20 @@ When the magazine of the active weapon is empty (`m_iClip1` is 0), the plugin pr
 Before each user command, the plugin reads the active weapon and its magazine. After the command, it reads them again. When the weapon is the same and the magazine has fewer rounds, the puppet fired. The plugin then writes one line:
 
 ```
-mapgen_puppet shot uid=U weapon=W clip_before=A clip_after=B sprint=R t=S
+mapgen_puppet shot uid=U weapon=W clip_before=A clip_after=B sprint=R target=G los=L range=D t=S
 ```
 
-`U` is the user id of the puppet and `W` the classname of its weapon. `A` and `B` are the rounds in the magazine before and after the command. `R` is 1 when the command ran with the sprint button. A shot line is a round that left the gun. A `weapon_fire` line of the telemetry plugin does not prove this.
+`U` is the user id of the puppet and `W` the classname of its weapon. `A` and `B` are the rounds in the magazine before and after the command. `R` is 1 when the command ran with the sprint button. `G`, `L` and `D` come from the line-of-fire check of the same command: the user id of the target (0 for none), the result of the shot trace (1 when it reached the target), and the distance to the live aim point (-1.0 with no target). A shot line with `los=0` is a round that the gate did not stop. A shot line is a round that left the gun. A `weapon_fire` line of the telemetry plugin does not prove this.
 
 ## Hit logging
 
-The plugin sets `mp_logdetail 3` when the server has run its configuration files. So every round with puppets logs the `attacked` lines of the game, one line for each hit.
+The plugin sets `mp_logdetail 3` when the server has run its configuration files, and again at each round start. So every round with puppets logs the `attacked` lines of the game, one line for each hit. A server, map or mode configuration can set a lower value later. The plugin hooks the ConVar and puts it back to 3 after each change. Each time it sets the value, the plugin writes one line:
+
+```
+mapgen_puppet logdetail value=V before=B t=S
+```
+
+`V` is the value after the set and `B` the value before it. If the game has no `mp_logdetail`, the line is `mapgen_puppet logdetail value=missing t=S`.
 
 ## Hit line
 
