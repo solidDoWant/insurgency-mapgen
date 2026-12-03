@@ -2,7 +2,7 @@
 
 from typing import Any
 
-from mapgen.generate.solvers import Change, solve
+from mapgen.generate.solvers import HARD_SPAWN_CODES, Change, solve
 from mapgen.spec import Spec, parse_spec
 from mapgen.spec.lint import lint_spec
 from mapgen.spec.sightline import Zone, sightline_findings, zone_points
@@ -149,3 +149,45 @@ def test_the_lint_samples_the_zone_the_map_is_written_with_and_the_solver_clears
     assert [p[0] for p in zone_points(spec, Zone("s1", "capture"))][::3] == [256, 640, 1024]
     fixed, _ = solve(spec)
     assert sightline_findings(fixed) == []
+
+
+def doorway_reach_data() -> dict[str, Any]:
+    """A capture room as wide as its door's whole wall run, and a defenders' room whose zone is flush with that wall.
+
+    No door of any width or offset hides every capture point from every spawn point, and no stub in the spawn
+    room can stand between points that lie in the doorway, so only a smaller spawn zone ends the sight.
+    """
+    return {
+        "mapspec": 1,
+        "map": {"name": "t", "sky_height": 512, "light": LIGHT},
+        "areas": [
+            {"id": "c", "kind": "room", "min": [1024, 1536, 0], "size": [128, 128, 128]},
+            {"id": "w", "kind": "room", "min": [1024, 1680, 0], "size": [1024, 768, 128]},
+        ],
+        "openings": [_door("d", "c", "w", 32, 48)],
+        "stages": [
+            {
+                "id": "s1",
+                "objective": {"kind": "capture", "zone": {"min": [1024, 1536, 0], "size": [128, 128, 64]}},
+                "defenders": {"area": "w", "zone": {"min": [1024, 1680, 0], "size": [1024, 768, 128]}, "points": 4},
+            }
+        ],
+    }
+
+
+def test_a_capture_zone_that_reaches_the_doorway_is_hidden_by_a_smaller_spawn_zone() -> None:
+    spec = _spec(doorway_reach_data())
+    assert [f.code for f in sightline_findings(spec)] == ["spawn-sightline"]
+    base = {(f.code, f.ids) for f in lint_spec(spec)}
+    fixed, changes = solve(spec)
+    assert sightline_findings(fixed) == []
+    assert fixed.openings == spec.openings
+    assert fixed.cover == ()
+    assert fixed.stages[0].defenders is not None
+    assert spec.stages[0].defenders is not None
+    assert fixed.stages[0].defenders.zone.size[0] < spec.stages[0].defenders.zone.size[0]
+    new = {(f.code, f.ids) for f in lint_spec(fixed)} - base
+    assert {code for code, _ in new if code in HARD_SPAWN_CODES or code == "spawn-sightline"} == set()
+    logged = {c.field for c in changes if c.solver == "sightlines"}
+    assert not [f for f in logged if f.startswith("objective")]
+    assert {"defenders.zone.size[0]", "defenders.zone.size[1]"} <= logged
