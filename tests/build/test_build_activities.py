@@ -252,6 +252,7 @@ SERVER = """
         command = command.strip()
         if command == "mp_restartround 1":
             restarts += 1
+        time.sleep(plan.get("reply_delay", {}).get(command, 0))
         # Lines the server prints once, the first time it gets the command.
         for line in plan.get("responses", {}).pop(command, []):
             print(line, flush=True)

@@ -511,6 +511,21 @@ def test_a_cache_that_survives_every_attempt_records_the_last_attempt_and_the_li
     assert stage.developer_lines == [f"attempt 1: {line}"]
 
 
+def test_a_damage_reply_that_comes_after_every_attempt_keeps_the_last_attempt_prefix(tmp_path: Path) -> None:
+    command = obj.cache_commands("stage_bunker")[0]
+    line = (
+        "L 01/02/2030 - 10:00:00: mapgen_telemetry damage_cache stage=stage_bunker phase=before health=100 takedamage=2"
+    )
+    # The reply is slower than all the attempts together, so no attempt's own read window sees it.
+    slow = (act.TIMING.cache_attempts + 2) * (act.TIMING.cache_interval_seconds + act.TIMING.reply_seconds)
+    _, _, result = _check_round_result(
+        tmp_path, {command: [line, *[act.TICK_LINE] * STAGE_TICKS]}, reply_delay={command: slow}
+    )
+    assert result.objective_check is not None
+    stage = result.objective_check.stages[1]
+    assert stage.developer_lines == [f"attempt {act.TIMING.cache_attempts}: {line}"]
+
+
 def test_a_cache_whose_destroyed_line_never_comes_is_fired_nine_times_one_interval_apart_then_fails(
     tmp_path: Path,
 ) -> None:
@@ -584,7 +599,11 @@ def _check_round(
 
 
 def _check_round_result(
-    tmp_path: Path, responses: dict[str, list[str]], rounds: int = 1, ordered: bool = False
+    tmp_path: Path,
+    responses: dict[str, list[str]],
+    rounds: int = 1,
+    ordered: bool = False,
+    reply_delay: dict[str, float] | None = None,
 ) -> tuple[Path, str, PlaytestResult]:
     built = build_map(_first())
     plaza = obj.stage_plan(built.script, built.vmf, built.name)[0]
@@ -611,6 +630,7 @@ def _check_round_result(
                 obj.cache_commands("stage_bunker")[0]: [act.TICK_LINE] * STAGE_TICKS,
                 **responses,
             },
+            "reply_delay": reply_delay or {},
         },
         replies_before_next_command=ordered,
     )

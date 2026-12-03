@@ -225,6 +225,8 @@ class CacheAttempts:
     attempt: int
     delay_seconds: float
     lines: list[str]
+    # How many console lines were recorded when the attempts ended; later lines are late replies.
+    recorded_at_end: int = 0
 
 
 def cache_commands(stage: str) -> list[str]:
