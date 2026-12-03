@@ -316,6 +316,21 @@ class PlanTest(unittest.TestCase):
             expect = ([(10, "h" * 40)], []) if want_armed else ([], [10])
             self.assertEqual((plan.arms, plan.undone), expect, body)
 
+    def test_operator_step_pr_is_armed_only_when_it_closes_no_issue(self):
+        cfg = s.deep_merge(CFG, {"reviews": False})
+        tail = "\n\n## Not done\nNothing\n\n## After merge (operator)\nRun the aim check.\n\n## Changelog\nx"
+        for body, closing, want_armed in (
+            ("Refs #1" + tail, [], True),
+            ("Fixes #1" + tail, [], False),
+            ("Closes #1" + tail, [], False),
+            ("Refs #1" + tail, [1], False),
+        ):
+            p = pr(10, 1, body=body)
+            p.closing = closing
+            plan = plan_for(snap([issue(1, status="status:in-review")], [p]), cfg=cfg)
+            self.assertEqual(bool(plan.arms), want_armed, (body, closing))
+            self.assertEqual(keys(plan), [] if want_armed else ["worker:1"], (body, closing))
+
     def test_reviews_off_routes_prs_without_a_reviewer(self):
         cfg = s.deep_merge(CFG, {"reviews": False})
         # A finished PR with green CI is armed by the scheduler, with no reviewer job.

@@ -506,6 +506,10 @@ NOTHING_RE = re.compile(r"[\s*_`\-.]*(nothing|none|n/a)[\s*_`.]*", re.I)
 NOTHING_THEN_NOTE_RE = re.compile(r"[\s*_`\-]*(nothing|none|n/a)[*_`]*(?=[ \t]*(?:[.;,(]|\r?\n|$))", re.I)
 
 
+AFTER_MERGE_RE = re.compile(r"^#{1,6}[ \t]+after merge\b[^\n]*\boperator\b[^\n]*$", re.I | re.M)
+CLOSING_KEYWORD_RE = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)[ \t]*:?[ \t]+(?:[\w.-]+/[\w.-]+)?#\d+", re.I)
+
+
 def leaves_steps_undone(body: str) -> bool:
     """True when the PR body has a `## Not done` section with text other than "Nothing" (a note after it is fine)."""
     m = NOT_DONE_RE.search(body or "")
@@ -517,6 +521,19 @@ def leaves_steps_undone(body: str) -> bool:
     if not section.strip():
         return False
     return not (NOTHING_RE.fullmatch(section) or NOTHING_THEN_NOTE_RE.match(section))
+
+
+def closes_issue_needing_operator(pr) -> bool:
+    """True when the PR has a non-empty `## After merge (operator)` section and would still close an issue:
+    GitHub lists a closing reference (a linked branch, or `Fixes #N` in the body) or the body has a closing keyword."""
+    body = pr.body or ""
+    for m in AFTER_MERGE_RE.finditer(body):
+        rest = body[m.end():]
+        nxt = NEXT_HEADING_RE.search(rest)
+        section = rest[:nxt.start()] if nxt else rest
+        if section.strip() and not NOTHING_RE.fullmatch(section):
+            return bool(pr.closing) or bool(CLOSING_KEYWORD_RE.search(body))
+    return False
 
 
 class GitHub:
@@ -948,6 +965,12 @@ def build_plan(snap: Snapshot, state: dict, cfg: dict, holds: dict, now: dt.date
                         f"CI failed on your PR #{pr.number} at {pr.head_sha[:10]}. Failed jobs: {failed}. If it is a "
                         "flake, file it as a `bug` issue with the evidence and re-run the job; otherwise reproduce the "
                         "failing tests locally (only those), fix them, push once they pass.", issue, pr.number, claims))
+            elif pr.check == "success" and worker_key not in running and closes_issue_needing_operator(pr):
+                add(Job(worker_key, "issue-worker", 2, sort, "PR would close an issue that needs an operator check",
+                        f"Your PR #{pr.number} has an `## After merge (operator)` section but would close its issue "
+                        "(a closing keyword such as `Fixes #N`, or a linked branch). Change the body to `Refs #N`; if "
+                        "the branch is linked (`closingIssuesReferences` is not empty), push the work to a new unlinked "
+                        "branch and open a new PR.", issue, pr.number, claims))
             elif pr.check == "success" and worker_key not in running:
                 if leaves_steps_undone(pr.body):
                     plan.undone.append(pr.number)
