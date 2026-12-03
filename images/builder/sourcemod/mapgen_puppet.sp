@@ -204,9 +204,34 @@ void ResetCommand(int client)
     }
 }
 
-// The puppets, created up to mapgen_puppet_count and put on Security. It only adds the missing
-// ones, so the puppets of a round are the same ones after mp_restartround and every later round
-// start. False when the server makes no fake client.
+// Writes a setup line to the game log and to the server console. The puppets are made about a
+// second after the map config runs, before the server's `log on`, so a line only in the game log
+// would be lost.
+void SetupLog(const char[] format, any ...)
+{
+    char line[256];
+    VFormat(line, sizeof(line), format, 2);
+    LogToGame("%s", line);
+    PrintToServer("%s", line);
+}
+
+// The squad and slot the player resource holds for a client, -1 when it has none; read as tug2's
+// gg2_stats2.sp reads them. A Security player needs a squad slot to spawn.
+void SquadOf(int client, int &squad, int &slot)
+{
+    squad = -1;
+    slot = -1;
+    int resource = GetPlayerResourceEntity();
+    if (resource != -1 && HasEntProp(resource, Prop_Send, "m_iSquad"))
+    {
+        squad = GetEntProp(resource, Prop_Send, "m_iSquad", _, client);
+        slot = GetEntProp(resource, Prop_Send, "m_iSquadSlot", _, client);
+    }
+}
+
+// The puppets, created up to mapgen_puppet_count. It only adds the missing ones, so the puppets of
+// a round are the same ones after mp_restartround and every later round start. False when the
+// server makes no fake client.
 bool EnsurePuppets()
 {
     int wanted = g_count.IntValue;
@@ -219,7 +244,7 @@ bool EnsurePuppets()
         {
             if (!g_createFailed)
             {
-                LogToGame("mapgen_puppet unsupported reason=puppet_create");
+                SetupLog("mapgen_puppet unsupported reason=puppet_create");
             }
             g_createFailed = true;
             return false;
@@ -227,21 +252,63 @@ bool EnsurePuppets()
         g_puppets[g_puppetCount] = client;
         g_puppetCount++;
         ResetCommand(client);
-        LogToGame("mapgen_puppet created uid=%d", GetClientUserId(client));
-    }
-    for (int i = 0; i < g_puppetCount; i++)
-    {
-        if (GetClientTeam(g_puppets[i]) != SECURITY_TEAM)
-        {
-            ChangeClientTeam(g_puppets[i], SECURITY_TEAM);
-        }
+        SetupLog("mapgen_puppet created uid=%d", GetClientUserId(client));
     }
     return true;
 }
 
+// Puts every puppet that is in the game but not on Security on Security, and spawns it. Joining
+// the team is what takes a puppets-only round out of pregame. ChangeClientTeam is the move tug2's
+// gg2_spectator.sp and mapgen_director use; when the team is still not Security after it, the
+// puppet sends `jointeam`, the command a human client sends. Each join logs the team and squad
+// slot the puppet ended with, so a join the game refuses shows in the log. False while any puppet
+// is not on Security.
+bool SeatPuppets()
+{
+    bool seated = true;
+    for (int i = 0; i < g_puppetCount; i++)
+    {
+        int client = g_puppets[i];
+        if (!IsClientInGame(client))
+        {
+            seated = false;
+            continue;
+        }
+        int from = GetClientTeam(client);
+        if (from == SECURITY_TEAM)
+        {
+            continue;
+        }
+        ChangeClientTeam(client, SECURITY_TEAM);
+        char via[16];
+        strcopy(via, sizeof(via), "change_team");
+        if (GetClientTeam(client) != SECURITY_TEAM)
+        {
+            FakeClientCommand(client, "jointeam %d", SECURITY_TEAM);
+            strcopy(via, sizeof(via), "jointeam");
+        }
+        int team = GetClientTeam(client);
+        if (team == SECURITY_TEAM && !IsPlayerAlive(client) && g_forceRespawn != null)
+        {
+            SDKCall(g_forceRespawn, client);
+        }
+        int squad;
+        int slot;
+        SquadOf(client, squad, slot);
+        SetupLog("mapgen_puppet joined uid=%d from=%d team=%d via=%s squad=%d slot=%d alive=%d",
+            GetClientUserId(client), from, team, via, squad, slot, IsPlayerAlive(client));
+        if (team != SECURITY_TEAM)
+        {
+            seated = false;
+        }
+    }
+    return seated;
+}
+
 // A co-op round stays in pregame while Security has no players, so with puppets as Security's only
-// players the puppets must exist before the first round start. The timer starts once the config has
-// set mapgen_puppet_count and tries every second until all of them exist.
+// players the puppets must be on Security before the first round start. The timer starts once the
+// config has set mapgen_puppet_count and runs every second until the first round starts: it creates
+// the missing puppets and puts any puppet the game has left off Security back on it.
 public void OnConfigsExecuted()
 {
     CreateTimer(CREATE_RETRY, Timer_CreatePuppets, _, TIMER_REPEAT | TIMER_FLAG_NO_MAPCHANGE);
@@ -249,9 +316,13 @@ public void OnConfigsExecuted()
 
 public Action Timer_CreatePuppets(Handle timer)
 {
-    if (EnsurePuppets())
+    if (g_roundLive)
     {
         return Plugin_Stop;
+    }
+    if (EnsurePuppets())
+    {
+        SeatPuppets();
     }
     return Plugin_Continue;
 }
@@ -264,9 +335,10 @@ public void Event_RoundStart(Event event, const char[] name, bool dontBroadcast)
     int wanted = g_count.IntValue;
     if (wanted > 0)
     {
-        LogToGame("mapgen_puppet start count=%d", wanted);
+        SetupLog("mapgen_puppet start count=%d", wanted);
     }
     EnsurePuppets();
+    SeatPuppets();
     for (int i = 0; i < g_puppetCount; i++)
     {
         int client = g_puppets[i];
@@ -275,12 +347,12 @@ public void Event_RoundStart(Event event, const char[] name, bool dontBroadcast)
         {
             if (g_forceRespawn == null)
             {
-                LogToGame("mapgen_puppet unsupported reason=no_gamedata");
+                SetupLog("mapgen_puppet unsupported reason=no_gamedata");
                 continue;
             }
             SDKCall(g_forceRespawn, client);
         }
-        LogToGame("mapgen_puppet puppet uid=%d alive=%d t=%.2f", GetClientUserId(client), IsPlayerAlive(client), RoundTime());
+        SetupLog("mapgen_puppet puppet uid=%d team=%d alive=%d t=%.2f", GetClientUserId(client), GetClientTeam(client), IsPlayerAlive(client), RoundTime());
     }
 }
 
