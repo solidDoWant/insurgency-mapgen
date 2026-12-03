@@ -18,6 +18,7 @@ from mapgen.spec.lint import (
     MIN_CAPTURE_SIZE,
     MIN_DOOR_WIDTH,
     MIN_WALKABLE_GAP,
+    WALL,
     _graph,
     _inside,
     _intersects,
@@ -33,8 +34,8 @@ from mapgen.spec.lint import (
     spawn_capacity,
     taken_areas,
 )
-from mapgen.spec.model import GRID, Box, Finding, Spec, Stage
-from mapgen.spec.sightline import Sight, Zone, sightlines
+from mapgen.spec.model import GRID, Box, Cover, Finding, Opening, Spec, Stage
+from mapgen.spec.sightline import Scene, Sight, Zone, openings_on_ray, see_each_other, sightlines, zone_points
 
 SOLVER_ORDER = (
     "grid",
@@ -55,6 +56,8 @@ SPAWN_SEARCH_LIMIT = 2000
 # Zone positions tried inside each candidate area when moving a spawn out of sight, after the whole area.
 SIGHT_SPOT_STEP = 4 * GRID
 SIGHT_SPOT_LIMIT = 24
+# Lengths tried for the wall stub of an L-entry, shortest first.
+STUB_LENGTHS = tuple(range(2 * GRID, 13 * GRID, 2 * GRID))
 
 
 @dataclass(frozen=True)
@@ -730,12 +733,101 @@ def _sight_candidates(spec: Spec, zone: Zone, graph: "nx.Graph[str]") -> Iterato
             yield name, Box(min=(x, y, area.min[2]), size=size)
 
 
-def _solve_sightlines(edit: _Edit) -> None:
-    """Move a spawn zone until it no longer sees the zone it was found with.
+def _pair_blind(spec: Spec, sight: Sight) -> bool:
+    """Whether the two zones of a sight no longer see each other (a cheap check of that one pair)."""
+    first, second = zone_points(spec, sight.first), zone_points(spec, sight.second)
+    return see_each_other(Scene(spec), first, second) is None
 
-    The defenders move first, then the attackers; a capture zone never moves. A candidate is taken when
-    the pair no longer sees each other, no other pair starts to, and the spawn raises none of the hard spawn
-    lints nor a new route lint. When no place works the spawn stays and the lint finding remains.
+
+def _sight_fix_holds(trial: Spec, sight: Sight, before: set[Any], base: set[tuple[str, tuple[str, ...]]]) -> bool:
+    """Whether a changed spec ends the sight without a new sight line and without any new lint finding."""
+    if not _pair_blind(trial, sight):
+        return False
+    after = {_sight_key(s) for s in sightlines(trial)}
+    if after - before or _sight_key(sight) in after:
+        return False
+    return all((f.code, f.ids) in base for f in lint_spec(trial) if f.code != "spawn-sightline")
+
+
+def _opening_variants(item: Opening, length: int) -> Iterator[tuple[int, int]]:
+    """Other (offset, width) pairs for an opening on a wall `length` wide: the least narrowing and moving first."""
+    narrowest = MIN_OPENING_WIDTH if item.kind == "window" else MIN_DOOR_WIDTH
+    options = []
+    for width in range(narrowest, item.width + 1, GRID):
+        for offset in range(0, length - width + 1, GRID):
+            if (offset, width) != (item.offset, item.width):
+                options.append((item.width - width, abs(offset - item.offset), offset, width))
+    options.sort()
+    for _, _, offset, width in options:
+        yield offset, width
+
+
+def _narrow_opening(edit: _Edit, spec: Spec, sight: Sight, before: set[Any], base: set[Any]) -> bool:
+    """Narrow or move an opening on the sight's ray until the pair is blind. Returns whether one worked."""
+    placed = _place_openings(spec, [])
+    for ident in openings_on_ray(spec, sight.ray):
+        item = placed.get(ident)
+        if item is None:
+            continue
+        for offset, width in _opening_variants(item.opening, item.wall.length):
+            moved = item.opening.model_copy(update={"offset": offset, "width": width})
+            trial = spec.model_copy(update={"openings": tuple(moved if o.id == ident else o for o in spec.openings)})
+            if not _sight_fix_holds(trial, sight, before, base):
+                continue
+            element = edit.element(ident)
+            assert element is not None
+            edit.set(ident, element, "offset", "offset", offset)
+            edit.set(ident, element, "width", "width", width)
+            return True
+    return False
+
+
+def _stub_boxes(spec: Spec, ident: str) -> Iterator[tuple[str, Box]]:
+    """Wall stubs beside a door: ceiling-high, one wall thick, standing out from the wall at either edge of the door."""
+    item = _place_openings(spec, []).get(ident)
+    if item is None:
+        return
+    wall = item.wall
+    door = item.opening
+    for length in STUB_LENGTHS:
+        for area in sorted(item.areas, key=lambda a: a.id):
+            high_side = area.min[wall.normal] > min(a.min[wall.normal] for a in item.areas)
+            face = area.min[wall.normal] if high_side else area.box.max[wall.normal]
+            for start in (wall.start + door.offset - WALL, wall.start + door.offset + door.width):
+                low, size, high = [0, 0, area.min[2]], [0, 0, area.size[2]], area.box
+                low[wall.normal] = face if high_side else face - length
+                size[wall.normal] = length
+                low[wall.along], size[wall.along] = start, WALL
+                box = Box(min=(low[0], low[1], low[2]), size=(size[0], size[1], size[2]))
+                if all(high.min[i] <= box.min[i] and box.max[i] <= high.max[i] for i in range(3)):
+                    yield area.id, box
+
+
+def _add_l_entry(edit: _Edit, spec: Spec, sight: Sight, before: set[Any], base: set[Any]) -> bool:
+    """Add a wall stub beside a door on the ray (an L-entry) until the pair is blind. Returns whether one worked."""
+    taken = {c.id for c in spec.cover}
+    for ident in openings_on_ray(spec, sight.ray):
+        for area, box in _stub_boxes(spec, ident):
+            number = 1
+            while f"stub_{ident}_{number}" in taken:
+                number += 1
+            stub = Cover(id=f"stub_{ident}_{number}", area=area, min=box.min, size=box.size)
+            trial = spec.model_copy(update={"cover": (*spec.cover, stub)})
+            if not _sight_fix_holds(trial, sight, before, base):
+                continue
+            edit.data["cover"].append(stub.model_dump(mode="json"))
+            edit.log.append(Change(edit.solver, stub.id, "cover", None, stub.model_dump(mode="json")))
+            return True
+    return False
+
+
+def _solve_sightlines(edit: _Edit) -> None:
+    """End each sight line: narrow or move its opening, else add an L-entry, else move a spawn zone.
+
+    For the last, the defenders move first, then the attackers; a capture zone never moves. A candidate is
+    taken when the pair no longer sees each other, no other pair starts to, and the change raises no new lint
+    (a moved spawn: none of the hard spawn lints nor a new route lint). When nothing works the spec stays and
+    the lint finding remains.
     """
     for first_look in sightlines(edit.spec()):
         key = _sight_key(first_look)
@@ -743,34 +835,40 @@ def _solve_sightlines(edit: _Edit) -> None:
         before = {_sight_key(s) for s in sightlines(spec)}
         if key not in before:
             continue
-        movable = [z for z in (first_look.second, first_look.first) if z.role != "capture"]
-        movable.sort(key=lambda z: z.role != "defenders")
-        graph = _graph(spec, _place_openings(spec, []))
         base = {(f.code, f.ids) for f in lint_spec(spec)}
-        for zone in movable:
-            chosen = None
-            for name, box in _sight_candidates(spec, zone, graph):
-                trial = _with_zone(spec, zone, name, box)
-                after = {_sight_key(s) for s in sightlines(trial)}
-                if after - before or key in after:
-                    continue
-                found = lint_spec(trial)
-                if any((f.code, f.ids) not in base and f.code in HARD_SPAWN_CODES for f in found):
-                    continue
-                chosen = name, box
-                break
-            if chosen is None:
+        if _narrow_opening(edit, spec, first_look, before, base) or _add_l_entry(edit, spec, first_look, before, base):
+            continue
+        _move_spawn(edit, spec, first_look, before, key)
+
+
+def _move_spawn(edit: _Edit, spec: Spec, first_look: Sight, before: set[Any], key: Any) -> None:
+    """Move a spawn zone of the sight to another place where the pair is blind."""
+    movable = [z for z in (first_look.second, first_look.first) if z.role != "capture"]
+    movable.sort(key=lambda z: z.role != "defenders")
+    graph = _graph(spec, _place_openings(spec, []))
+    base = {(f.code, f.ids) for f in lint_spec(spec)}
+    for zone in movable:
+        chosen = None
+        for name, box in _sight_candidates(spec, zone, graph):
+            trial = _with_zone(spec, zone, name, box)
+            after = {_sight_key(s) for s in sightlines(trial)}
+            if after - before or key in after:
                 continue
-            node = edit.element(zone.stage)
-            assert node is not None
-            spawn = node[zone.role]
-            edit.set(zone.stage, spawn, "area", f"{zone.role}.area", chosen[0])
-            for axis in range(3):
-                edit.set(zone.stage, spawn["zone"]["min"], axis, f"{zone.role}.zone.min[{axis}]", chosen[1].min[axis])
-                edit.set(
-                    zone.stage, spawn["zone"]["size"], axis, f"{zone.role}.zone.size[{axis}]", chosen[1].size[axis]
-                )
+            found = lint_spec(trial)
+            if any((f.code, f.ids) not in base and f.code in HARD_SPAWN_CODES for f in found):
+                continue
+            chosen = name, box
             break
+        if chosen is None:
+            continue
+        node = edit.element(zone.stage)
+        assert node is not None
+        spawn = node[zone.role]
+        edit.set(zone.stage, spawn, "area", f"{zone.role}.area", chosen[0])
+        for axis in range(3):
+            edit.set(zone.stage, spawn["zone"]["min"], axis, f"{zone.role}.zone.min[{axis}]", chosen[1].min[axis])
+            edit.set(zone.stage, spawn["zone"]["size"], axis, f"{zone.role}.zone.size[{axis}]", chosen[1].size[axis])
+        break
 
 
 def solve(spec: Spec, name: str | None = None) -> tuple[Spec, list[Change]]:

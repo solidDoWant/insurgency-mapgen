@@ -1,0 +1,119 @@
+"""The sight-line step ends a sight line by changing the opening, then the entry, and only then the spawn zone."""
+
+from typing import Any
+
+from mapgen.generate.solvers import Change, solve
+from mapgen.spec import Spec, parse_spec
+from mapgen.spec.sightline import sightline_findings
+
+LIGHT = {"pitch": -60, "yaw": 45, "brightness": 200}
+
+
+def _door(ident: str, first: str, second: str, offset: int, width: int) -> dict[str, Any]:
+    return {"id": ident, "between": [first, second], "kind": "door", "offset": offset, "width": width, "height": 96}
+
+
+def _spec(data: dict[str, Any]) -> Spec:
+    spec, findings = parse_spec(data)
+    assert spec is not None, findings
+    return spec
+
+
+def two_ray_data() -> dict[str, Any]:
+    """Stage s2: a capture room and the defenders' room see each other; stage s3: the same for the attackers."""
+    return {
+        "mapspec": 1,
+        "map": {"name": "t", "sky_height": 512, "light": LIGHT},
+        "areas": [
+            {"id": "w2", "kind": "room", "min": [1616, -1360, 0], "size": [432, 528, 128]},
+            {"id": "m2", "kind": "yard", "min": [2064, -1008, 0], "size": [496, 560, 128]},
+            {"id": "c2", "kind": "room", "min": [2432, -432, 0], "size": [224, 208, 128]},
+            {"id": "w3", "kind": "room", "min": [1792, 1312, 0], "size": [256, 256, 128]},
+            {"id": "m3", "kind": "yard", "min": [2064, 1280, 0], "size": [496, 592, 128]},
+            {"id": "c3", "kind": "room", "min": [2576, 1680, 0], "size": [192, 192, 128]},
+        ],
+        "openings": [
+            _door("d2a", "w2", "m2", 80, 96),
+            _door("d2b", "m2", "c2", 0, 64),
+            _door("d3a", "w3", "m3", 96, 96),
+            _door("d3b", "m3", "c3", 0, 96),
+        ],
+        "stages": [
+            {
+                "id": "s2",
+                "objective": {"kind": "capture", "zone": {"min": [2464, -416, 0], "size": [128, 128, 64]}},
+                "defenders": {"area": "w2", "zone": {"min": [1616, -1360, 0], "size": [432, 528, 128]}, "points": 8},
+            },
+            {
+                "id": "s3",
+                "objective": {"kind": "capture", "zone": {"min": [2584, 1688, 0], "size": [176, 176, 64]}},
+                "attackers": {"area": "w3", "zone": {"min": [1792, 1312, 0], "size": [256, 256, 128]}, "points": 8},
+            },
+        ],
+    }
+
+
+def corridor_data() -> dict[str, Any]:
+    """A spawn room as wide as its one door (already the narrowest door), looking into a big room at a cache."""
+    return {
+        "mapspec": 1,
+        "map": {"name": "t", "sky_height": 512, "light": LIGHT, "min_spawn_points": 0},
+        "areas": [
+            {"id": "w", "kind": "room", "min": [0, 96, 0], "size": [256, 48, 128]},
+            {"id": "e", "kind": "room", "min": [272, 0, 0], "size": [528, 512, 128]},
+        ],
+        "openings": [_door("door", "w", "e", 0, 48)],
+        "stages": [
+            {
+                "id": "s1",
+                "objective": {"kind": "cache", "position": [704, 400, 0]},
+                "attackers": {"area": "w", "zone": {"min": [0, 96, 0], "size": [256, 48, 128]}, "points": 0},
+            }
+        ],
+    }
+
+
+def spawn_changes(changes: list[Change]) -> list[Change]:
+    return [c for c in changes if c.field.startswith(("attackers.", "defenders."))]
+
+
+def test_the_two_reported_sight_lines_are_both_gone_after_solving() -> None:
+    spec = _spec(two_ray_data())
+    assert [f.message for f in sightline_findings(spec)] == [
+        "in stage s2 the capture zone and the defenders spawn zone see each other: "
+        "the ray from (2480, -400, 64) to (1632, -1344, 64) is not blocked",
+        "in stage s3 the capture zone and the attackers spawn zone see each other: "
+        "the ray from (2600, 1704, 64) to (1808, 1328, 64) is not blocked",
+    ]
+    fixed, _ = solve(spec)
+    assert sightline_findings(fixed) == []
+
+
+def test_a_narrower_or_moved_opening_is_taken_before_moving_a_spawn_zone() -> None:
+    fixed, changes = solve(_spec(two_ray_data()))
+    sightlines = [c for c in changes if c.solver == "sightlines"]
+    assert sightlines
+    assert {c.id for c in sightlines} <= {"d2a", "d3a"}
+    assert spawn_changes(changes) == [c for c in changes if c.field.endswith("points")]
+    assert fixed.cover == ()
+
+
+def test_an_l_entry_is_added_when_no_opening_change_works_and_the_spawn_zone_stays() -> None:
+    spec = _spec(corridor_data())
+    assert [f.code for f in sightline_findings(spec)] == ["spawn-sightline"]
+    fixed, changes = solve(spec)
+    assert sightline_findings(fixed) == []
+    assert [c.id for c in changes if c.solver == "sightlines"] == [c.id for c in fixed.cover]
+    assert len(fixed.cover) == 1
+    stub = fixed.cover[0]
+    assert stub.box.max[2] == 128
+    assert fixed.openings == spec.openings
+    assert fixed.stages == spec.stages
+
+
+def test_sight_line_solving_gives_identical_bytes_on_two_runs() -> None:
+    for data in (two_ray_data(), corridor_data()):
+        first, log_a = solve(_spec(data))
+        second, log_b = solve(_spec(data))
+        assert first.model_dump_json() == second.model_dump_json()
+        assert [c.as_dict() for c in log_a] == [c.as_dict() for c in log_b]
