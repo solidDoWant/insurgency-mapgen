@@ -6,7 +6,7 @@ A puppet is a fake client on Security. The SourceMod plugin `mapgen_puppet` (`im
 
 ## When the puppets exist
 
-A co-op round stays in pregame while Security has no players. The plugin therefore creates the puppets before the first round starts. After each map start, when SourceMod has run `mapgen_puppet.cfg`, a timer tries every game second until `mapgen_puppet_count` puppets exist on Security. At each round start, including the restart by `mp_restartround`, the plugin keeps the same puppets. It creates only the missing ones and spawns the dead ones. A new map removes all fake clients, so the plugin creates a new set after a map change. The plugin sends no request before the first round start.
+A co-op round stays in pregame while Security has no players. The plugin therefore creates the puppets before the first round starts. After each map start, when SourceMod has run `mapgen_puppet.cfg`, a timer runs every game second until the first round starts. It creates the missing puppets, up to `mapgen_puppet_count`, and puts each puppet that is not on Security on Security and spawns it. The [builder plugin page](../../images/builder/sourcemod/README.md#the-puppets) lists the log lines of these steps. At each round start, including the restart by `mp_restartround`, the plugin keeps the same puppets. It creates only the missing ones and spawns the dead ones. A new map removes all fake clients, so the plugin creates a new set after a map change. The plugin sends no request before the first round start.
 
 ## Exchange
 

@@ -457,9 +457,50 @@ def test_the_puppets_are_created_once_the_config_is_executed_before_any_round_st
     assert "return Plugin_Stop;" in timer
     ensure = _function_body(source, "bool EnsurePuppets()")
     assert "int client = CreateFakeClient(name_);" in ensure
-    assert "ChangeClientTeam(g_puppets[i], SECURITY_TEAM);" in ensure
     # Puppets are made in one place only, so no hook can make them later than the timer does.
     assert source.count("CreateFakeClient(") == 1
+
+
+def test_the_setup_timer_keeps_putting_the_puppets_on_security_until_the_first_round_starts() -> None:
+    source = (SOURCEMOD / "mapgen_puppet.sp").read_text()
+    timer = _function_body(source, "public Action Timer_CreatePuppets(Handle timer)")
+    # Only a live round stops the timer: a puppet the game leaves off Security is put back on it.
+    stop = timer.index("return Plugin_Stop;")
+    assert "if (g_roundLive)" in timer[:stop]
+    assert timer.count("return Plugin_Stop;") == 1
+    assert timer.index("if (EnsurePuppets())") < timer.index("SeatPuppets();")
+    assert "SeatPuppets();" in _function_body(source, "public void Event_RoundStart(")
+
+
+def test_each_puppet_in_the_game_and_off_security_is_put_on_security_then_spawned() -> None:
+    seat = _function_body((SOURCEMOD / "mapgen_puppet.sp").read_text(), "bool SeatPuppets()")
+    in_game = seat.index("if (!IsClientInGame(client))")
+    change = seat.index("ChangeClientTeam(client, SECURITY_TEAM);")
+    fallback = seat.index('FakeClientCommand(client, "jointeam %d", SECURITY_TEAM);')
+    spawn = seat.index("SDKCall(g_forceRespawn, client);")
+    assert in_game < change < fallback < spawn
+    # The fallback runs only when the team change left the puppet off Security.
+    assert "if (GetClientTeam(client) != SECURITY_TEAM)" in seat[change:fallback]
+    assert "team == SECURITY_TEAM && !IsPlayerAlive(client)" in seat[fallback:spawn]
+    # A puppet already on Security is left alone, so a puppet killed in a round is not respawned.
+    assert "if (from == SECURITY_TEAM)" in seat[in_game:change]
+
+
+def test_the_puppet_setup_lines_go_to_the_console_as_well_as_the_game_log() -> None:
+    source = (SOURCEMOD / "mapgen_puppet.sp").read_text()
+    setup = _function_body(source, "void SetupLog(")
+    assert 'LogToGame("%s", line);' in setup
+    assert 'PrintToServer("%s", line);' in setup
+    for line in (
+        "mapgen_puppet created uid=%d",
+        "mapgen_puppet unsupported reason=puppet_create",
+        "mapgen_puppet joined uid=%d from=%d team=%d via=%s squad=%d slot=%d alive=%d",
+        "mapgen_puppet start count=%d",
+        "mapgen_puppet unsupported reason=no_gamedata",
+        "mapgen_puppet puppet uid=%d team=%d alive=%d t=%.2f",
+    ):
+        assert f'SetupLog("{line}"' in source
+        assert f'LogToGame("{line}"' not in source
 
 
 def test_a_round_start_keeps_the_same_puppets_and_adds_only_missing_ones() -> None:
@@ -538,6 +579,14 @@ def test_run_command_sets_the_view_the_move_input_and_the_buttons_of_the_held_co
         "return Plugin_Changed;",
     ):
         assert line in run
+
+
+def test_the_plugin_page_documents_the_puppet_setup_lines() -> None:
+    page = (SOURCEMOD / "README.md").read_text()
+    assert "`mapgen_puppet created uid=U`" in page
+    assert "`mapgen_puppet joined uid=U from=F team=T via=V squad=S slot=L alive=A`" in page
+    assert "`mapgen_puppet puppet uid=U team=T alive=A t=S`" in page
+    assert "server console" in page
 
 
 def test_the_puppet_protocol_page_documents_the_puppet_log_lines() -> None:
