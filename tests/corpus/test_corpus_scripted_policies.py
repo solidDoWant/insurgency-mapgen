@@ -26,6 +26,7 @@ from mapgen.sim.drive import PolicyDriver
 from mapgen.sim.engagement import Engagement
 from mapgen.sim.map import SimMap, build_sim_map
 from mapgen.sim.scripted import BatchAttackers, ScriptedAttackerFactory, ScriptedDefenderFactory, stage_routes
+from tests.corpus.passes import run_per_map
 
 pytestmark = pytest.mark.corpus
 
@@ -89,33 +90,36 @@ def _play(sim: SimMap, seed: int = 1) -> tuple[Batch, PolicyDriver, CheckpointRu
     return batch, driver, rules, tally
 
 
+def check_policies(corpus_dir: Path, name: str) -> str:
+    """The problems of the scripted policies on one map, joined; empty when there are none."""
+    sim = build_sim_map(corpus_dir / name / f"{name}.bsp")
+    sim = sim.with_ray_visibility(sim.collision_mesh())
+    _, driver, rules, tally = _play(sim)
+    routes = stage_routes(sim, 0)
+    problems = []
+    if len(routes) >= 2:
+        per_route = np.zeros(len(routes), dtype=int)
+        attackers = driver.team_policies[ATTACK]
+        assert isinstance(attackers, BatchAttackers)
+        for r in range(ROUNDS):
+            chosen = {attackers.route_choice(r, a, 0) for a in range(SIDE)} - {None}
+            for c in chosen:
+                per_route[c] += 1
+        used = int((per_route >= ROUTE_SHARE * ROUNDS).sum())
+        if used < 2:
+            problems.append(f"routes used per round counts {per_route.tolist()}")
+    first = int(np.count_nonzero(~np.isnan(rules.stage_done[:, 0])))
+    if first < FIRST_OBJECTIVE_SHARE * ROUNDS:
+        problems.append(f"first objective taken in {first} of {ROUNDS} rounds")
+    share = tally.near / max(tally.alive, 1)
+    if share < HOLD_SHARE:
+        problems.append(f"defenders near the objective {share:.2f} of alive time")
+    return "; ".join(problems)
+
+
 def test_scripted_attackers_spread_over_routes_take_the_first_objective_and_defenders_hold_near_it(
     corpus_dir: Path, corpus_maps: list[str]
 ) -> None:
-    failures: dict[str, str] = {}
-    for name in corpus_maps:
-        sim = build_sim_map(corpus_dir / name / f"{name}.bsp")
-        sim = sim.with_ray_visibility(sim.collision_mesh())
-        _, driver, rules, tally = _play(sim)
-        routes = stage_routes(sim, 0)
-        problems = []
-        if len(routes) >= 2:
-            per_route = np.zeros(len(routes), dtype=int)
-            attackers = driver.team_policies[ATTACK]
-            assert isinstance(attackers, BatchAttackers)
-            for r in range(ROUNDS):
-                chosen = {attackers.route_choice(r, a, 0) for a in range(SIDE)} - {None}
-                for c in chosen:
-                    per_route[c] += 1
-            used = int((per_route >= ROUTE_SHARE * ROUNDS).sum())
-            if used < 2:
-                problems.append(f"routes used per round counts {per_route.tolist()}")
-        first = int(np.count_nonzero(~np.isnan(rules.stage_done[:, 0])))
-        if first < FIRST_OBJECTIVE_SHARE * ROUNDS:
-            problems.append(f"first objective taken in {first} of {ROUNDS} rounds")
-        share = tally.near / max(tally.alive, 1)
-        if share < HOLD_SHARE:
-            problems.append(f"defenders near the objective {share:.2f} of alive time")
-        if problems:
-            failures[name] = "; ".join(problems)
+    results = run_per_map(check_policies, corpus_dir, corpus_maps)
+    failures = {name: problems for name, problems in results.items() if problems}
     assert not failures, failures
