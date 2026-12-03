@@ -11,13 +11,15 @@ document (``docs/dev/puppet-protocol.md``, "Measurement lines", is the contract)
   short of the ledge's face, which is ``LEDGE_AHEAD`` units east of the station. The plugin stops a try
   by the same rule.
 - ``reload``: for each weapon and each kind of reload, the median reload time: from ``+reload`` to the end of
-  the reload for a magazine weapon, and to the first loaded round for a weapon that reloads round by round. A
-  ``tactical`` reload starts with rounds left in the magazine; an ``empty`` reload starts after the puppet fired
-  the weapon dry. Each entry also gives ``clip_after``, the rounds in the magazine (``m_iClip1``) at the end of
-  the reload; every try of a weapon and kind must give the same value. A closed-bolt weapon can hold one more
-  round after a tactical reload than after an empty one, the round in the chamber.
-- ``fire``: for each weapon, the median fire cycle (``m_flNextPrimaryAttack`` after a shot less the game time
-  of the shot) and the magazine size; every try of a weapon must give the same magazine.
+  the reload, the same span for every weapon and kind. A ``tactical`` reload starts with rounds left in the
+  magazine; an ``empty`` reload starts after the puppet fired the weapon dry. Each entry also gives
+  ``clip_after``, the rounds in the magazine (``m_iClip1``) at the end of the reload; every try of a weapon
+  and kind must give the same value. A closed-bolt weapon can hold one more round after a tactical reload
+  than after an empty one, the round in the chamber.
+- ``fire``: for each weapon, the median fire cycle, the magazine size (from the weapon's data) and the fire
+  ``mode``. With the trigger held, an ``auto`` weapon keeps firing and its cycle is the mean interval between
+  its shots; a ``semi`` weapon fires once and its cycle is ``m_flNextPrimaryAttack`` after the shot less the
+  game time of the press. Every try of a weapon must give the same magazine and mode.
 - ``reload_round``: for each weapon that reloads round by round (tube-fed shotguns, the Mosin), the median
   time from one loaded round to the next. A weapon that loads its magazine at once has no entry.
 - ``round_by_round``: for each weapon with ``reload_round`` lines, its four numbers together:
@@ -50,8 +52,9 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 RELOAD_KINDS = ("empty", "tactical")
+FIRE_MODES = ("auto", "semi")
 WEAPON_CLASSES = ("lmg", "rifle", "shotgun", "smg", "sniper")
 MAX_LINE = 512
 MAX_HEIGHT = 1000.0
@@ -74,7 +77,7 @@ _FIELDS = {
     "jump_apex": {"map", "uid", "apex"},
     "mantle": {"map", "uid", "variant", "height", "on_ground", *_POSITION},
     "reload": {"map", "uid", "weapon", "kind", "seconds", "clip_after", "first", "last", "end", "ended"},
-    "fire": {"map", "uid", "weapon", "magazine", "cycle"},
+    "fire": {"map", "uid", "weapon", "magazine", "cycle", "mode", "shots"},
     "reload_round": {"map", "uid", "weapon", "seconds"},
     "interrupt": {"map", "uid", "weapon", "loaded", "stopped", "seconds"},
 }
@@ -184,6 +187,7 @@ class _Weapons:
     capacities: dict[tuple[str, str], int] = field(default_factory=dict)
     cycles: dict[str, list[float]] = field(default_factory=dict)
     magazines: dict[tuple[str, str], int] = field(default_factory=dict)
+    modes: dict[str, str] = field(default_factory=dict)
     rounds: dict[str, list[float]] = field(default_factory=dict)
     firsts: dict[tuple[str, str], list[float]] = field(default_factory=dict)
     overheads: dict[tuple[str, str], list[float]] = field(default_factory=dict)
@@ -209,6 +213,12 @@ class _Weapons:
             self.rounds.setdefault(weapon, []).append(_positive(fields, "seconds", MAX_CYCLE))
         else:
             _same(self.magazines, (weapon, "fire"), _rounds(fields, "magazine", 1), "magazines")
+            mode = fields["mode"]
+            if mode not in FIRE_MODES:
+                raise MeasureError(f"mode must be one of {list(FIRE_MODES)}: {mode!r}")
+            if self.modes.setdefault(weapon, mode) != mode:
+                raise MeasureError(f"weapon {weapon!r} gave fire modes of {self.modes[weapon]} and {mode}")
+            _rounds(fields, "shots", 1)
             self.cycles.setdefault(weapon, []).append(_positive(fields, "cycle", MAX_CYCLE))
 
     def _median(self, table: Mapping[tuple[str, str], list[float]], key: tuple[str, str]) -> float | None:
@@ -304,6 +314,7 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
                 "class": classes[weapon],
                 "cycle_seconds": statistics.median(times),
                 "magazine": weapons.magazines[(weapon, "fire")],
+                "mode": weapons.modes[weapon],
                 "tries": len(times),
             }
             for weapon, times in by_class(weapons.cycles)

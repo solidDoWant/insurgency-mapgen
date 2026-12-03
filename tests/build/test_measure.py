@@ -72,7 +72,7 @@ def test_tries_of_one_weapon_and_kind_that_disagree_on_the_clip_after_the_reload
 
 def test_document_names_the_map_and_schema_version() -> None:
     doc = read()
-    assert doc["schema_version"] == 4
+    assert doc["schema_version"] == 5
     assert doc["map"] == "fixture_measure"
 
 
@@ -243,21 +243,44 @@ def test_a_crouch_jump_try_is_decided_by_the_same_rule_from_its_positions() -> N
 
 def test_fire_reports_each_weapon_s_median_cycle_and_its_magazine() -> None:
     lines = [
-        f"{PREFIX} fire map=m uid=2 weapon=weapon_shotgun_a magazine=8 cycle=0.9",
-        f"{PREFIX} fire map=m uid=2 weapon=weapon_shotgun_a magazine=8 cycle=1.0",
-        f"{PREFIX} fire map=m uid=2 weapon=weapon_shotgun_a magazine=8 cycle=1.2",
-        f"{PREFIX} fire map=m uid=2 weapon=weapon_rifle_a magazine=30 cycle=0.08",
+        f"{PREFIX} fire map=m uid=2 weapon=weapon_shotgun_a magazine=8 cycle=0.9 mode=semi shots=1",
+        f"{PREFIX} fire map=m uid=2 weapon=weapon_shotgun_a magazine=8 cycle=1.0 mode=semi shots=1",
+        f"{PREFIX} fire map=m uid=2 weapon=weapon_shotgun_a magazine=8 cycle=1.2 mode=semi shots=1",
+        f"{PREFIX} fire map=m uid=2 weapon=weapon_rifle_a magazine=30 cycle=0.08 mode=auto shots=11",
     ]
     assert read_measurements(lines, CLASSES)["fire"] == [
-        {"weapon": "weapon_rifle_a", "class": "rifle", "cycle_seconds": 0.08, "magazine": 30, "tries": 1},
-        {"weapon": "weapon_shotgun_a", "class": "shotgun", "cycle_seconds": 1.0, "magazine": 8, "tries": 3},
+        {
+            "weapon": "weapon_rifle_a",
+            "class": "rifle",
+            "cycle_seconds": 0.08,
+            "magazine": 30,
+            "mode": "auto",
+            "tries": 1,
+        },
+        {
+            "weapon": "weapon_shotgun_a",
+            "class": "shotgun",
+            "cycle_seconds": 1.0,
+            "magazine": 8,
+            "mode": "semi",
+            "tries": 3,
+        },
     ]
 
 
 def test_a_weapon_whose_tries_disagree_on_the_magazine_is_rejected() -> None:
     lines = [
-        f"{PREFIX} fire map=m uid=2 weapon=weapon_rifle_a magazine=30 cycle=0.08",
-        f"{PREFIX} fire map=m uid=2 weapon=weapon_rifle_a magazine=29 cycle=0.08",
+        f"{PREFIX} fire map=m uid=2 weapon=weapon_rifle_a magazine=30 cycle=0.08 mode=semi shots=1",
+        f"{PREFIX} fire map=m uid=2 weapon=weapon_rifle_a magazine=29 cycle=0.08 mode=semi shots=1",
+    ]
+    with pytest.raises(MeasureError):
+        read_measurements(lines, CLASSES)
+
+
+def test_a_weapon_whose_tries_disagree_on_the_fire_mode_is_rejected() -> None:
+    lines = [
+        f"{PREFIX} fire map=m uid=2 weapon=weapon_rifle_a magazine=30 cycle=0.08 mode=auto shots=11",
+        f"{PREFIX} fire map=m uid=2 weapon=weapon_rifle_a magazine=30 cycle=0.11 mode=semi shots=1",
     ]
     with pytest.raises(MeasureError):
         read_measurements(lines, CLASSES)
@@ -278,14 +301,19 @@ def test_reload_round_reports_the_median_time_per_round_of_round_by_round_weapon
 @pytest.mark.parametrize(
     ("line", "ok"),
     [
-        (f"{PREFIX} fire map=m uid=2 weapon=weapon_rifle_a magazine=1000 cycle=60", True),
-        (f"{PREFIX} fire map=m uid=2 weapon=weapon_rifle_a magazine=1001 cycle=1", False),
-        (f"{PREFIX} fire map=m uid=2 weapon=weapon_rifle_a magazine=30 cycle=60.5", False),
-        (f"{PREFIX} fire map=m uid=2 weapon=weapon_rifle_a magazine=0 cycle=1", False),
-        (f"{PREFIX} fire map=m uid=2 weapon=weapon_rifle_a magazine=30 cycle=0", False),
-        (f"{PREFIX} fire map=m uid=2 weapon=weapon_rifle_a magazine=2.5 cycle=1", False),
-        (f"{PREFIX} fire map=m uid=2 weapon=weapon_unknown magazine=30 cycle=1", False),
+        (f"{PREFIX} fire map=m uid=2 weapon=weapon_rifle_a magazine=1000 cycle=60 mode=semi shots=1", True),
+        (f"{PREFIX} fire map=m uid=2 weapon=weapon_rifle_a magazine=1001 cycle=1 mode=semi shots=1", False),
+        (f"{PREFIX} fire map=m uid=2 weapon=weapon_rifle_a magazine=30 cycle=60.5 mode=semi shots=1", False),
+        (f"{PREFIX} fire map=m uid=2 weapon=weapon_rifle_a magazine=0 cycle=1 mode=semi shots=1", False),
+        (f"{PREFIX} fire map=m uid=2 weapon=weapon_rifle_a magazine=30 cycle=0 mode=semi shots=1", False),
+        (f"{PREFIX} fire map=m uid=2 weapon=weapon_rifle_a magazine=2.5 cycle=1 mode=semi shots=1", False),
+        (f"{PREFIX} fire map=m uid=2 weapon=weapon_unknown magazine=30 cycle=1 mode=semi shots=1", False),
         (f"{PREFIX} fire map=m uid=2 weapon=weapon_rifle_a magazine=30", False),
+        (f"{PREFIX} fire map=m uid=2 weapon=weapon_rifle_a magazine=30 cycle=1 mode=auto shots=1000", True),
+        (f"{PREFIX} fire map=m uid=2 weapon=weapon_rifle_a magazine=30 cycle=1 mode=auto shots=1001", False),
+        (f"{PREFIX} fire map=m uid=2 weapon=weapon_rifle_a magazine=30 cycle=1 mode=semi shots=0", False),
+        (f"{PREFIX} fire map=m uid=2 weapon=weapon_rifle_a magazine=30 cycle=1 mode=burst shots=3", False),
+        (f"{PREFIX} fire map=m uid=2 weapon=weapon_rifle_a magazine=30 cycle=1 shots=3", False),
         (f"{PREFIX} reload_round map=m uid=2 weapon=weapon_rifle_a seconds=60", True),
         (f"{PREFIX} reload_round map=m uid=2 weapon=weapon_rifle_a seconds=60.5", False),
         (f"{PREFIX} reload_round map=m uid=2 weapon=weapon_unknown seconds=1", False),

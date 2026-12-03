@@ -434,9 +434,11 @@ def test_the_plugin_s_measurement_lines_parse_with_the_measurement_reader() -> N
         formats["mantle"] % ("fixture_measure", 7, "double", 68, -192.0, 144.0, 0.0, -150.0, 144.0, 0.0, 1),
         formats["reload"] % ("fixture_measure", 7, "weapon_m4a1", "tactical", 2.5, 31, 2.5, 2.5, 2.5, 1),
         formats["reload"] % ("fixture_measure", 7, "weapon_m4a1", "empty", 3.25, 30, 3.25, 3.25, 3.25, 1),
-        formats["fire"] % ("fixture_measure", 7, "weapon_m590", 8, 0.95),
-        formats["reload"] % ("fixture_measure", 7, "weapon_m590", "tactical", 0.5, 8, 0.5, 0.5, 0.75, 1),
-        formats["reload"] % ("fixture_measure", 7, "weapon_m590", "empty", 1.0, 8, 1.0, 4.85, 5.85, 1),
+        formats["fire"] % ("fixture_measure", 7, "weapon_m590", 8, 0.95, "semi", 1),
+        formats["fire"] % ("fixture_measure", 7, "weapon_m4a1", 30, 0.0857, "auto", 11),
+        # The reload time is the press to the end of the reload for every kind, the same as `end`.
+        formats["reload"] % ("fixture_measure", 7, "weapon_m590", "tactical", 0.75, 8, 0.5, 0.5, 0.75, 1),
+        formats["reload"] % ("fixture_measure", 7, "weapon_m590", "empty", 5.85, 8, 1.0, 4.85, 5.85, 1),
         formats["reload_round"] % ("fixture_measure", 7, "weapon_m590", 0.55),
         formats["interrupt"] % ("fixture_measure", 7, "weapon_m590", 3, 1, 0.6),
     ]
@@ -450,11 +452,19 @@ def test_the_plugin_s_measurement_lines_parse_with_the_measurement_reader() -> N
     assert document["reload"] == [
         {"weapon": "weapon_m4a1", "class": "rifle", "kind": "empty", "seconds": 3.25, "clip_after": 30, "tries": 1},
         {"weapon": "weapon_m4a1", "class": "rifle", "kind": "tactical", "seconds": 2.5, "clip_after": 31, "tries": 1},
-        {"weapon": "weapon_m590", "class": "shotgun", "kind": "empty", "seconds": 1.0, "clip_after": 8, "tries": 1},
-        {"weapon": "weapon_m590", "class": "shotgun", "kind": "tactical", "seconds": 0.5, "clip_after": 8, "tries": 1},
+        {"weapon": "weapon_m590", "class": "shotgun", "kind": "empty", "seconds": 5.85, "clip_after": 8, "tries": 1},
+        {"weapon": "weapon_m590", "class": "shotgun", "kind": "tactical", "seconds": 0.75, "clip_after": 8, "tries": 1},
     ]
     assert document["fire"] == [
-        {"weapon": "weapon_m590", "class": "shotgun", "cycle_seconds": 0.95, "magazine": 8, "tries": 1}
+        {
+            "weapon": "weapon_m4a1",
+            "class": "rifle",
+            "cycle_seconds": 0.0857,
+            "magazine": 30,
+            "mode": "auto",
+            "tries": 1,
+        },
+        {"weapon": "weapon_m590", "class": "shotgun", "cycle_seconds": 0.95, "magazine": 8, "mode": "semi", "tries": 1},
     ]
     assert document["reload_round"] == [{"weapon": "weapon_m590", "class": "shotgun", "seconds": 0.55, "tries": 1}]
     assert document["round_by_round"] == [
@@ -481,7 +491,7 @@ def test_the_reader_takes_a_round_by_round_reload_logged_after_its_rounds_and_sk
         formats["reload_round"] % ("fixture_measure", 7, "weapon_m590", 0.5),
         clip.group(1) % (7, "weapon_m590", 1.3, 2, 148, 1),
         formats["reload_round"] % ("fixture_measure", 7, "weapon_m590", 0.75),
-        formats["reload"] % ("fixture_measure", 7, "weapon_m590", "empty", 0.718, 8, 0.718, 1.968, 2.2, 1),
+        formats["reload"] % ("fixture_measure", 7, "weapon_m590", "empty", 2.2, 8, 0.718, 1.968, 2.2, 1),
         clip.group(1) % (7, "weapon_m4a1", 2.0, 0, 0, 1),
         formats["reload"] % ("fixture_measure", 7, "weapon_m4a1", "empty", 3.1, 30, 3.1, 3.1, 3.1, 1),
     ]
@@ -489,7 +499,7 @@ def test_the_reader_takes_a_round_by_round_reload_logged_after_its_rounds_and_sk
 
     assert document["reload"] == [
         {"weapon": "weapon_m4a1", "class": "rifle", "kind": "empty", "seconds": 3.1, "clip_after": 30, "tries": 1},
-        {"weapon": "weapon_m590", "class": "shotgun", "kind": "empty", "seconds": 0.718, "clip_after": 8, "tries": 1},
+        {"weapon": "weapon_m590", "class": "shotgun", "kind": "empty", "seconds": 2.2, "clip_after": 8, "tries": 1},
     ]
     assert document["reload_round"] == [{"weapon": "weapon_m590", "class": "shotgun", "seconds": 0.625, "tries": 2}]
 
@@ -916,3 +926,95 @@ def test_the_reader_ignores_the_magazine_probe_lines() -> None:
     assert document["reload"] == [
         {"weapon": "weapon_m4a1", "class": "rifle", "kind": "empty", "seconds": 3.1, "clip_after": 30, "tries": 1},
     ]
+
+
+def _measure_source() -> str:
+    return (PLUGIN.parent / "mapgen_measure.inc").read_text()
+
+
+def _fire_part(run: str) -> str:
+    """The fire part of a weapon try in MeasureRunCmd: its first shot and the held trigger."""
+    start = run.index("if (g_measureStep == 0 && WeaponReady(weapon) && !InReload(weapon))")
+    return run[start : run.index("else if (g_measureStep == 4)")]
+
+
+def test_the_measured_magazine_size_comes_from_the_weapon_s_data() -> None:
+    games = Keyvalues.parse((PLUGIN.parent / "mapgen_director.games.txt").read_text())
+    offsets = {kv.real_name: kv["linux"] for kv in games.find_key("Games").find_key("insurgency").find_key("Offsets")}
+    # The Linux vtable index of CBaseCombatWeapon::GetMaxClip1 in tug2's corrected insurgency.games.txt.
+    assert offsets["CBaseCombatWeapon::GetMaxClip1"] == "324"
+    source = _measure_source()
+    prepare = _function(source, "MeasurePrepareMagazines")
+    max_clip = prepare.index('"CBaseCombatWeapon::GetMaxClip1"')
+    assert "StartPrepSDKCall(SDKCall_Entity);" in prepare[:max_clip]
+    assert "SDKConf_Virtual" in prepare[max_clip - 80 : max_clip]
+    assert "SDKCall(g_getMaxClip, weapon)" in _function(source, "MeasureMaxClip")
+    fire = _fire_part(_function(source, "MeasureRunCmd"))
+    assert "g_measureMagazine = MeasureMaxClip(weapon);" in fire
+    # The size is never a clip read.
+    assert "g_measureMagazine = clip" not in fire
+    assert 'MeasureFail(client, "no_max_clip");' in fire
+
+
+def test_the_measured_clips_are_read_only_while_the_weapon_is_idle() -> None:
+    run = _function(_measure_source(), "MeasureRunCmd")
+    # The first shot waits for an idle weapon before it reads the clip it compares.
+    assert "if (g_measureStep == 0 && WeaponReady(weapon) && !InReload(weapon))" in run
+    # The clip after a reload is logged only when the reload ended and the weapon can fire again.
+    assert "bool ended = g_measureEndAt >= 0.0 && WeaponReady(weapon);" in run
+    end = run.index("else if (g_measureEndAt < 0.0 && clip > 0 && g_measureRises > 0)")
+    assert "if (InReload(weapon))" in run[end - 120 : end]
+
+
+def test_the_measuring_puppet_holds_the_trigger_and_times_ten_shots_of_an_automatic_weapon() -> None:
+    source = _measure_source()
+    intervals = re.search(r"#define MEASURE_AUTO_INTERVALS (\d+)\n", source)
+    assert intervals is not None
+    assert int(intervals.group(1)) >= 10
+    fire = _fire_part(_function(source, "MeasureRunCmd"))
+    held = fire[fire.index("else if (g_measureStep == 1)") :]
+    # The trigger stays down until the timing is done, and each drop of the clip counts as a shot.
+    assert held.rstrip().endswith("buttons |= INS_ATTACK1;\n        }\n    }")
+    assert "if (clip >= 0 && clip < g_measureLastClip)" in held
+    assert "g_measureShots++;" in held
+    assert "bool timed = g_measureShots > MEASURE_AUTO_INTERVALS;" in held
+    assert "(g_measureLastShotAt - g_measureFirstShotAt) / float(g_measureShots - 1)" in held
+    line = re.search(r'LogToGame\("(mapgen_puppet measure fire [^"]*)"', held)
+    assert line is not None
+    assert line.group(1).endswith(" mode=%s shots=%d")
+    assert 'automatic ? "auto" : "semi"' in held
+
+
+def test_every_reload_kind_is_timed_from_the_press_to_the_end_of_the_reload() -> None:
+    run = _function(_measure_source(), "MeasureRunCmd")
+    assert "float seconds = ended ? g_measureEndAt - g_measureSince : elapsed;" in run
+    # No kind or weapon times a different span: the first round is its own field only.
+    assert "roundByRound ? g_measureFirstRound" not in run
+    line = re.search(r'LogToGame\("mapgen_puppet measure reload [^"]*", ([^;]*)\);', run)
+    assert line is not None
+    args = [a.strip() for a in line.group(1).split(",")]
+    # seconds and end are the same value.
+    assert args[4] == "seconds"
+    assert args[8] == "seconds"
+
+
+def test_a_reload_try_adds_loaded_magazines_and_waits_for_the_clip_to_rise() -> None:
+    games = Keyvalues.parse((PLUGIN.parent / "mapgen_director.games.txt").read_text())
+    signatures = {
+        kv.real_name: kv["linux"] for kv in games.find_key("Games").find_key("insurgency").find_key("Signatures")
+    }
+    # The Linux symbol tug2's insurgency.games.txt gives for AddMags.
+    assert signatures["CINSWeaponMagazines::AddMags"] == "@_ZN19CINSWeaponMagazines7AddMagsEi"
+    source = _measure_source()
+    prepare = _function(source, "MeasurePrepareMagazines")
+    add = prepare.index('"CINSWeaponMagazines::AddMags"')
+    assert "StartPrepSDKCall(SDKCall_Raw);" in prepare[add - 120 : add]
+    adds = _function(source, "MeasureAddMagazines")
+    assert "SDKCall(g_addMags, magazines, MEASURE_ADD_MAGAZINES);" in adds
+    run = _function(source, "MeasureRunCmd")
+    # The magazines go in before the reload press, so the game has a loaded one to swap in.
+    assert run.index("MeasureAddMagazines(client, weapon);") < run.index("buttons |= INS_RELOAD;")
+    # A reload that ended without a rise of the clip fails at once with its reason, and the reload
+    # line needs a rise: the try waits for the ammo change.
+    assert '"no_loaded_magazine"' in run
+    assert "else if (g_measureEndAt < 0.0 && clip > 0 && g_measureRises > 0)" in run
