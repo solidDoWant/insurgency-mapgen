@@ -506,14 +506,27 @@ NOTHING_RE = re.compile(r"[\s*_`\-.]*(nothing|none|n/a)[\s*_`.]*", re.I)
 NOTHING_THEN_NOTE_RE = re.compile(r"[\s*_`\-]*(nothing|none|n/a)[*_`]*(?=[ \t]*(?:[.;,(]|\r?\n|$))", re.I)
 
 
-def leaves_steps_undone(body: str) -> bool:
-    """True when the PR body has a `## Not done` section with text other than "Nothing" (a note after it is fine)."""
-    m = NOT_DONE_RE.search(body or "")
-    if not m:
-        return False
+AFTER_MERGE_RE = re.compile(r"^#{1,6}[ \t]+after merge\b[^\n]*\boperator\b[^\n]*$", re.I | re.M)
+
+
+def _section_after(body: str, m: re.Match) -> str:
     rest = body[m.end():]
     nxt = NEXT_HEADING_RE.search(rest)
-    section = rest[:nxt.start()] if nxt else rest
+    return rest[:nxt.start()] if nxt else rest
+
+
+def leaves_steps_undone(body: str) -> bool:
+    """True when the PR body leaves a step undone: a `## Not done` section with text other than
+    "Nothing" (a note after it is fine), or a non-empty `## After merge (operator)` section."""
+    body = body or ""
+    for m in AFTER_MERGE_RE.finditer(body):
+        section = _section_after(body, m)
+        if section.strip() and not NOTHING_RE.fullmatch(section):
+            return True
+    m = NOT_DONE_RE.search(body)
+    if not m:
+        return False
+    section = _section_after(body, m)
     if not section.strip():
         return False
     return not (NOTHING_RE.fullmatch(section) or NOTHING_THEN_NOTE_RE.match(section))
