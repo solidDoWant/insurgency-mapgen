@@ -1,0 +1,191 @@
+# Game mechanics inventory
+
+This page lists every game mechanic that can change how a checkpoint round plays out. For each one it says what the mechanic does, where the numbers come from, whether it changes how we evaluate a map, and whether the simulator models it. It is the base for the simulator's settings profiles and the curriculum's feature switches.
+
+## How to read this page
+
+Sources use short names. File names are relative to the tug2 reference repository, commit `9a2b630`.
+
+| Short name | Meaning |
+|---|---|
+| theater player | `theaters/vendor/tug-scripts-3.9/theater_tug_39_base_player.theater` |
+| theater weapon | `theaters/vendor/tug-scripts-3.9/theater_tug_39_base_weapon.theater` |
+| theater ammo | `theaters/vendor/tug-scripts-3.9/theater_tug_39_base_common_ammo.theater` |
+| theater explosives | `theaters/vendor/tug-scripts-3.9/theater_tug_39_default_weapon.theater`, block `explosives` |
+| theater gear | `theaters/vendor/tug-scripts-3.9/theater_tug_39_default_gear.theater` |
+| theater checkpoint | `theaters/vendor/tug-scripts-3.9/theater_tug_39_default_checkpoint.theater` |
+| server cfg | `server config/main/opt/insurgency-server/insurgency/cfg/server.cfg` |
+| checkpoint cfg | `server config/main/opt/insurgency-server/insurgency/cfg/server_checkpoint.cfg` |
+| bots cfg | `server config/main/opt/insurgency-server/insurgency/cfg/betterbots.cfg` |
+| respawn cfg | `server config/main/opt/insurgency-server/insurgency/cfg/sourcemod/plugin.respawn.cfg` |
+| bm2_respawn | `plugins/sourcemod/scripting/bm2_respawn.sp` (the cvar defaults in code) |
+
+The theater files are the TUG scripts that the owner's servers load. The page gives a number and its key only. It never copies theater text. Theater keys are written as `block/key`.
+
+Two rules about the numbers:
+
+- A plugin default in code is not the value on the live server. If the respawn cfg or the bots cfg sets the cvar, that value wins, and the page gives that one.
+- A value marked **pending operator** is not readable from the files that agents can see. The operator request for this page lists what to read.
+
+The decision column uses three words. **In** means the simulator models it now or in the next simulator step. **Later** means the simulator does not model it yet, and the page says what would make us add it. **Out** means we do not plan to model it.
+
+The column "Map evaluation" says **yes** if the mechanic can make one map play differently from another map. A mechanic that is the same on every map is **no**. It still can change the numbers, but it does not rank maps.
+
+## Health and damage
+
+| Mechanic | What it does | Source | Map evaluation | Decision |
+|---|---|---|---|---|
+| Damage by hit group | Each hit group multiplies the damage of a hit. Head 3, chest 3.00, stomach 2.50, arms 1.60 and 1.65, legs 0.70 and 0.75. | theater player: `damage/DamageHitgroups/*`. Each ammo type also has a table `DamageHitgroups` (all 1.00 in the base ammo). | no | **Later.** The engagement model gives a kill rate, not hits. Hit groups matter when weapon and armour choice is trained (loadout stage). |
+| Bullet damage and range | Damage per bullet falls from 100 at distance 10 to 60 at distance 8000 (base ammo). | theater ammo: `default_m16a1/Damage`. | no | **Later.** The distance falloff of the kill rate is already fitted (`half_distance`). |
+| Armour | Armour gear scales the hit group multipliers: light armour 0.40 on chest and stomach, heavy armour 0.10. Head and limbs stay 1.00. | theater gear: `sec_light_armor/DamageHitgroups`, `sec_heavy_armor/DamageHitgroups`. | no | **Later**, with loadouts. A fixed armour value goes into the observation (loadout item). |
+| Wounds and fatal chance | A kill is "minor", "moderate" or "critical" by the damage taken: up to 100 is minor, up to 300 is moderate (live values). A kill is fatal (no revive) by chance 0.10, head 0.375. Fatal damage limits: chest 170, head 200, limb 180, burn 80, explosive 220. | respawn cfg: `sm_minor_wound_dmg`, `sm_moderate_wound_dmg`, `sm_respawn_fatal_chance`, `sm_respawn_fatal_head_chance`. Limits are code defaults in bm2_respawn: `sm_respawn_fatal_*_dmg`. | no | **Later**, together with revive (see plugins below). |
+| Bleeding | Not found in the files that agents can read. Insurgency has no bleed-out in the theater player block. | none found | no | **Out.** If the operator finds a bleed cvar, this row changes. Listed as pending operator. |
+| Regeneration | The theater player block has an empty `health` key. Players do not regenerate. Only a medic, a medpack or a resupply restores health. | theater player: `health` (empty). | no | **In.** The simulator has no regeneration today, which matches. |
+| Bot damage scale | Bots deal 0.25 of normal damage on the owner's servers. | bots cfg: `bot_damage`. | no | **Later.** Needed when puppets and stock bots are compared with calibration. |
+| Penetration | Bullets pass through materials with a power per material (for example wood 30, concrete 50). Maximum distance 300. | theater player: `damage/BulletPenetrationPower/*`, `damage/max_penetration_distance`. | yes (thin walls) | **Later.** Sight lines already ignore it. Add it only if the engine confirmation shows kills through walls. |
+
+## Weapons
+
+| Mechanic | What it does | Source | Map evaluation | Decision |
+|---|---|---|---|---|
+| Recoil | Recoil grows by 2.5 per shot for up to 5 shots, and resets after 0.3 s. Stance and weight scale it (`Recoil*FracByWeight`). | theater weapon: `recoil/recoil_additional_rest_per_shot`, `recoil_rest_max_shots`, `recoil_shot_reset_time`. | no | **Later.** The kill rate folds recoil in. Per-weapon recoil comes with the loadout stage. |
+| Sway | The aim wanders. The radius is 0.2 in prone, 0.4 crouched and 1.0 standing, and it grows with low stamina, speed and suppression. | theater weapon: `sway/sway_radius_*_frac`, `SwayRadiusByStamina`, `SwayRadiusFracBySpeed`, `SwayRadiusBySuppression`. | no | **Later.** Stance factors in the engagement model stand in for it. |
+| Accuracy by stance and movement | Same keys as sway and recoil. Moving makes the aim worse. | theater weapon: see above. | slightly | **In** for stance (the model has stand and crouch). **Later** for movement. |
+| Suppression | Incoming fire raises a suppression value. It worsens sway (up to 3 times at 100). A player resists by 0.15 and recovers at 25 per second. Each bullet adds `SuppressionIncrement` (60 in the base ammo). | theater player: `suppression/suppression_resistance`, `suppression_recovery_rate`. theater ammo: `default_m16a1/SuppressionIncrement`. | yes (long open lanes) | **Later.** Design part 8 says to add it only if the ranking test fails without it. |
+| Weapon classes | Rate of fire, range and magazine size differ by weapon. | Weapon blocks in `theater_tug_39_default_weapon.theater` and the ammo types in theater ammo. | no | **In** as four classes (rifle, SMG, shotgun, sniper) in the engagement model. Real per-weapon values come with loadouts. |
+| Bot aim and reaction | Bots recognise a target after 0.8 s (normal), retarget in 0.4 to 0.75 s and fire bursts of 1 to 3 s. | bots cfg: `bot_vis_recognizetime_base`, `bot_attack_retarget_*`, `bot_attack_burst_*`. | no | **In.** `reaction_time` is fitted. These values are the prior for the stock-bot comparison. |
+
+## Inventory
+
+| Mechanic | What it does | Source | Map evaluation | Decision |
+|---|---|---|---|---|
+| Ammo and magazines | A player carries a count of magazines. The base ammo carries 12 magazines of 20 to 30 rounds. | theater ammo: `<ammo type>/carry`, `<ammo type>/magsize`, flag `AMMO_USE_MAGAZINES`. | yes (long fights drain ammo far from resupply) | **In**, with resupply (decision 72). The kit gives magazine count and size. |
+| Reload | A reload takes a fixed time per weapon and can be blocked in sprint, jump or crawl. | theater weapon: `player_restrictions/allow_reload_*`. Reload times: **pending operator** (weapon animation values). | no | **In**, a fixed time per weapon class. |
+| Explosives carried | Frag 4, smoke grenade 3, M84 flash 4, molotov 2, incendiary 2, RPG 1, C4 1, 40 mm launcher rounds 3 to 5. | theater ammo: `grenade_*/carry`, `rocket_rpg7/carry`. | no | **In**, as a limited count (decision 72). |
+| Supply points | A player spends supply points on the kit. A class has a budget, and each item has a cost. The owner's servers give 120 (server) and the plugin sets 100 for players and 35 for bots. The class templates list the allowed items. | checkpoint cfg: `mp_supply_token_base`, `mp_supply_token_bot_base`. supply plugin: `plugins/sourcemod/scripting/gg2_supply.sp`, cvars `sm_supply_player_tokens`, `sm_supply_bot_tokens` (code defaults). Item cost: `weapon_cost` and `gear_cost` per item. Which of the two player values applies on the live server: **pending operator**. | no | **In** for the loadout stage (bot chooses the kit within the budget). |
+| Kits and classes | The security squads are two fireteams of 6 with a fixed list of class templates per slot. The insurgents have six cells of 8. | theater checkpoint: `teams/security/squads/*`, `teams/insurgents/squads/*`. Allowed items: `allowed_items` in `theater_tug_39_default.theater`. | no | **In** for the loadout stage. The team policy picks the class mix within these slots. |
+| Medpacks | A medpack gives 3 uses. | theater ammo: `healthkit/carry`. | no | **Later**, with revive and heal. |
+
+## Resupply
+
+| Mechanic | What it does | Source | Map evaluation | Decision |
+|---|---|---|---|---|
+| Resupply zones | A player in a resupply zone gets health and ammo back and pending kit changes. The zones are map entities. The generator makes them too. | Map entities (the corpus). The cooldown is below. | **yes** (where the zones are, how far they are from the fight) | **In.** |
+| Resupply cooldown | The delay between two resupplies is 15 s (base and max, in co-op too, with penalty 0). | checkpoint cfg: `mp_player_resupply_delay_base`, `_max`, `_coop_delay_base`, `_coop_delay_max`, `_coop_delay_penalty`. | no | **In.** |
+| Ammo caches | A cache gives ammo to players within 80 units. A loop runs every 8 s. | bm2_respawn: `sm_ammo_resupply_range`, `sm_resupply_delay` (code defaults). Live override: none found in the cfg files. | yes | **Later.** Only the zones are in at first. |
+| Pending kit change | A kit change applies at the next respawn or resupply. | Game behaviour. Confirmed by the owner (decision 72, addendum). | no | **In.** |
+
+## Movement
+
+| Mechanic | What it does | Source | Map evaluation | Decision |
+|---|---|---|---|---|
+| Speeds | Prone 54, crouch walk 46, crouch run 108, walk 80, run 170, sprint 288 units per second. Side step 0.60, back step 0.65. Weight changes acceleration and friction a little. | theater player: `speed/speed_prone`, `speed_crouch_walk`, `speed_crouch_run`, `speed_walk`, `speed_run`, `speed_sprint`, `frac_side_move`, `frac_back_move`, `*ByWeight`. | **yes** | **In** (the movement speeds are a fixed human limit). |
+| Sprint stamina | Stamina is 120 for a light kit and 40 for the heaviest, between by weight. Sprint takes 2.5 per second, regain is 2.5 per second, a jump takes 15, damage takes 0.25 per point. | theater player: `stamina/StaminaMaxByWeight`, `stamina_sprint_take`, `stamina_regain`, `stamina_jump_take`, `stamina_dmg_take`. | yes (long open runs) | **Later.** Add it with the kit weight, because weight sets the stamina. |
+| Lean | Lean offsets are 14, 11 and 8 (left) and 27, 25 and 8 (right) by stance. Lean speed is 3.8. | theater player: `lean/lean_left_offset_stance`, `lean_right_offset_stance`, `LeanSpeedByWeight`. | yes (peeking) | **Out** for now (design part 8). The "peek" primitive covers it. |
+| Crouch and prone | Speeds above. Prone limits the turn. Crouch gives the target factor 0.7 in the model. | theater player: `turning/*`. | yes (cover height) | **In** for stand and crouch. **Later** for prone. |
+| Slide | A sprint of 1.2 s or more can end in a slide with a distance and a speed by weight. | theater player: `slide/min_sprint_time`, `slide/DistanceByWeight`, `slide/SpeedByWeight`. | no | **Out.** |
+| Ladders, jump height, mantling | Climb speed, jump height and the mantle rule come from the engine. | **Pending operator.** They are engine cvars or hard-coded values and are not in the files that agents can read. | yes (some maps use ladders) | **Later.** Nav links over ladders already use a fixed cost. Change it when the operator values arrive. |
+
+## Explosives (decision 72)
+
+All numbers are in the theater explosives block, key `<entity>/<key>`. Keys: `DetonateDamage` (damage), `DetonateDamageRadius` (radius), `FuseTime` (seconds).
+
+| Item (entity) | Damage | Radius | Fuse | Notes |
+|---|---|---|---|---|
+| Frag (`grenade_m67`, `grenade_f1`) | 160 | 750 | 4 | Penetration radius 40. |
+| 40 mm HE (`grenade_m203_he`) | 170 | 600 | 0 (impact) | |
+| RPG-7 (`rocket_rpg7`) | 230 | 1000 | impact | Top speed 2600. |
+| AT4 (`rocket_at4`) | 230 | 1000 | impact | Top speed 3500. |
+| C4 and IED (`grenade_c4`, `grenade_ied`) | 380 | 1200 | 0.5 | Penetration radius 240. |
+| Flash (`grenade_m84`) | 6 | 1500 | 1.8 | Flash lasts 12 s (`DetonateFlashDuration`). |
+| Smoke (`grenade_m18`) | none | n/a | 3.5 | Smoke duration is **pending operator**. The `gg2_bot_smoke_suppress` default is 18 s (cvar `sm_bot_smoke_suppress_smoke_life`, not the game value). |
+| Molotov (`grenade_molotov`) | 100 | 240 | 0 | Fire area radius 240 to 260 (`AreaDamageMinRadius`, `AreaDamageMaxRadius`). |
+| Incendiary (`grenade_anm14`) | 100 | 240 | 1.8 | Fire area radius 120 to 160. |
+| 40 mm incendiary (`grenade_m203_incid`) | 100 | 300 | 0 | |
+| Friendly fire | Explosives hurt teammates (`mp_friendlyfire_explosives 1`). | server cfg | | |
+
+What the map changes: whether a blast reaches around a corner, and where a thrown grenade can land. Map evaluation is **yes**. Decision: **in** (decision 72). Frags, launchers, C4 and IEDs, smoke, flash and fire are all modelled. The radius and damage above are fixed facts. Calibration fits only the usage parameters. The bomber-class IED bot (below) is **later**.
+
+## Objectives and the round
+
+| Mechanic | What it does | Source | Map evaluation | Decision |
+|---|---|---|---|---|
+| Capture time | One attacker needs 30 s. Progress does not decay (`deteriorate` 0). More attackers speed it up. | checkpoint cfg: `mp_cp_capture_time`, `mp_cp_deteriorate_time`. The speed-up rate and maximum are in the simulator settings. Their game source: **pending operator** (cvar values `mp_cp_speedup_*`). | yes | **In.** |
+| Contested capture | Defenders inside the zone stop the capture. | Game rule. The simulator checkpoint rules. | yes | **In.** |
+| Cache rules | A cache is destroyed by an attacker who stays at it (5 s in the model). Caches are frozen during a counterattack. | Cache freeze: `plugins/sourcemod/scripting/gg2_cache_protect.sp`. The 5 s is a model choice, not a game value. | yes | **In.** Ranged destroy with a launcher is **in** with explosives. |
+| Counterattack | After a capture, the defenders push back for a limited time. The owner's servers allow it. The round server turns it off. Durations: 40 to 150 s on the owner's servers (`sm_respawn_min_counter_dur_sec`, `sm_respawn_max_counter_dur_sec`), final counterattack 180 s (code default `sm_respawn_final_counter_dur_sec`). | respawn cfg: `sm_respawn_counterattack_type`, `sm_respawn_min_counter_dur_sec`, `sm_respawn_max_counter_dur_sec`. | yes | **In** as a switch. The simulator durations (65 s and 120 s) are the game's `mp_checkpoint_counterattack_duration` values: **pending operator** to confirm. |
+| Reinforcement waves | The defenders get lives by player count (15 per player on the owner's servers). Below a threshold, a reinforcement timer starts (360 s first, 300 s later; code defaults). | respawn cfg: `sm_respawn_lives_team_ins_player_count_NN`. bm2_respawn: `sm_respawn_reinforce_time`, `sm_respawn_reinforce_time_subsequent`, `sm_respawn_reinforce_multiplier`, `sm_respawn_reinforce_multiplier_base`. | yes | **In.** |
+| Player lives and respawn | Security has 1 life (`sm_respawn_lives_team_sec`). A downed player waits 25 s for a respawn. Defenders respawn after 1 s. | respawn cfg: `sm_respawn_lives_team_sec`, `sm_respawn_delay_team_sec`, `sm_respawn_delay_team_ins`. Round setting: `mp_roundlives 2` in server cfg. | yes | **In.** |
+| Round time | 900 s. | checkpoint cfg: `mp_roundtime`. | no | **In.** |
+| Bot count | 10 to 24 bots, scaled by player count (live range). | checkpoint cfg: `ins_bot_count_checkpoint_min`, `_max`. | no | **In** as the defender counts. |
+
+## Fire support
+
+| Mechanic | What it does | Source | Map evaluation | Decision |
+|---|---|---|---|---|
+| Artillery and air strikes | A smoke or marker call brings shells on a point. Types set a spread, a shell count, a delay, a duration and a player cooldown (60 s default). Friendly damage is scaled by 0.5. The strike needs open sky above the target. | Plugin `plugins/sourcemod/scripting/FireSupport.sp`, doc `FireSupport.md`, cvar `sm_firesupport_team_damage_scale`. The type values are not in the repository cfg (the file `firesupport.cfg` in the server config is empty, and the plugin supplies its own). Type values: **pending operator**. | yes (open sky points, dug-in objectives) | **Later.** Add it after explosives, when the type values are known. |
+
+## Owner server plugins
+
+| Plugin | What it does | Source | Map evaluation | Decision |
+|---|---|---|---|---|
+| `bm2_respawn` placement | Reinforcements appear near the active objective, at least 800 from players and from the objective, not in the stage spawn zone. A retry step widens the search. | respawn cfg: `sm_botspawns_min_player_distance`, `sm_botspawns_min_objective_distance`. bm2_respawn: `sm_botspawn_objmax` 400, `sm_botspawn_next`, `sm_botspawn_capped` 500. | **yes** (nav layout around the objective) | **In** (the `bm2_respawn` setting, owner profile). |
+| Revive | A medic revives a downed player. Time 4 s (minor), 6 s (moderate), 8 s (critical). Revive health 70, 50, 35. A non-medic needs 10 s and a medpack, and gives 25 health. | respawn cfg: `sm_minor_revive_time`, `sm_moderate_revive_time`, `sm_critical_revive_time`, `sm_non_medic_revive_time`, `sm_non_medic_revive_hp`. bm2_respawn: `sm_medic_*_revive_hp`. | slightly | **Later.** Needed for the owner-server profile only. |
+| Heal | A medic heals 10 per 0.5 s with a medpack and 5 with paddles. A non-medic heals 3. Self-heal limit 80. | respawn cfg: `sm_heal_amount_medpack`, `sm_heal_amount_paddles`, `sm_non_medic_heal_amt`, `sm_non_medic_heal_self_max`. | no | **Later**, with revive. |
+| `sm_respawn_*` waves | See reinforcement waves above. | respawn cfg. | yes | **In.** |
+| Smoke-suppress AI | Bots fire into a smoke cloud with a chance (0.25 per check, every 2 s, range 1500, radius 250). Shipped disabled. The owner's servers: **pending operator** (the live value of `sm_bot_smoke_suppress_enabled`). | `plugins/sourcemod/scripting/gg2_bot_smoke_suppress.sp` and `.md`. | slightly | **Later.** Add it with smoke, only if the live server enables it. |
+| Bomber bots | A bomber bot runs at players and blows an IED within 250 units. Fuse 1 s. | `plugins/sourcemod/scripting/gg2_bomber.sp`: `gg_bomber_trigger_range`, `gg_bomber_fuse`. | no | **Out** at first. |
+| Heavy ammo | Special M107 rounds add blast and fire (radius 260 and 180). | `plugins/sourcemod/scripting/gg2_heavy_ammo.md`. | no | **Out.** |
+| Damage and burn plugins | Adjust one-shot weapons and ignite on fire damage. | `gg2_damage.sp`, `gg2_burn.sp`. | no | **Out.** |
+
+## Sound, night and flashlights
+
+| Mechanic | What it does | Source | Map evaluation | Decision |
+|---|---|---|---|---|
+| Footsteps and gunshots | Footsteps can be heard (`sv_footsteps 1`). Bots hear a friendly death within 200 and a spotted enemy within 400. A silenced weapon cuts sound by 0.65. | server cfg: `sv_footsteps`. bots cfg: `ins_bot_friendly_death_hearing_distance`, `ins_bot_enemy_seen_notify_distance`, `bot_hearing_silenced_weapon_sound_reduction`. Player hearing range: **pending operator**. | yes (it gives positions away) | **Out** at first (design part 8). Add it if the ranking test fails without it. |
+| Night and flashlights | The test server loads night-vision theaters (`theaters/src/theater_tug_nvg_default*.theater`). A cvar sets the share of bots that carry a flashlight. Whether the 13 stock maps or the generated maps are dark: **pending operator**. | `plugins/sourcemod/scripting/bot_flashlights.sp`. | yes, only on dark maps | **Out.** The generator makes lit greybox maps. |
+
+## Settings profiles
+
+The simulator reads a profile of `GameSettings`. There are two.
+
+| Setting | `round-server` | `owner-server` | Why |
+|---|---|---|---|
+| Counterattacks | off | on | Our round servers turn them off. The owner's servers use `sm_respawn_counterattack_type 1`. |
+| `bm2_respawn` placement | off | on | Only the owner's servers run the plugin. |
+| Revive and heal | off | on, when the simulator models them | Same reason. |
+| Defender lives and waves | game defaults | respawn cfg values | The owner's servers set lives by player count. |
+
+All other mechanics are the same in both profiles.
+
+## Curriculum feature switches
+
+The switches of the curriculum stages come from the rows above. Each stage turns on only what it teaches.
+
+| Switch | Mechanics behind it | State |
+|---|---|---|
+| explosives by type | frag, launcher, C4 and IED, smoke, flash, fire | in |
+| ammo and reload | magazines, reload time, explosives count | in |
+| resupply | zones, cooldown, pending kit change | in |
+| loadout variety | class mix, kit within the supply budget, armour, optics | in (later stage) |
+| respawns and counterattacks | waves, lives, counterattack | in |
+| objectives | none, capture, cache | in |
+| smoke and flash | smoke cloud, flash blind | in |
+| teammates | squad, friendly fire | in |
+| revive and heal | wounds, medic rules | later |
+| stamina | sprint stamina by weight | later |
+| suppression, sound, lean | see the rows above | later or out |
+
+## Pending operator values
+
+These rows wait for values that agents cannot read. The operator request lists where to find each one.
+
+- Reload times per weapon class.
+- Smoke grenade duration.
+- Ladder speed, jump height and the mantle rule.
+- `mp_cp_speedup_rate`, `mp_cp_speedup_max` and `mp_checkpoint_counterattack_duration` (and the finale value) on a running server.
+- Fire support type values (spread, shells, delay, duration).
+- Which supply value the live server uses for players.
+- The live value of `sm_bot_smoke_suppress_enabled`, and any bleed cvar.
+- Player hearing range for footsteps and shots.
+- Whether any map is dark.
