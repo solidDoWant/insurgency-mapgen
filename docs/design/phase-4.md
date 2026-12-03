@@ -33,7 +33,7 @@ Phase 3's stock bots are poor playtesters: Security co-op bots only escort a hum
    - **Objectives.** Objectives follow the checkpoint rules: capture time scaled by the number of attackers in the zone, cache destruction, counterattacks and reinforcement waves. The `bm2_respawn` placement of the owner's servers is an option that is **off by default**.
    - **Fixed facts and fitted values.** Fixed facts come from the game: the speeds, the capture time, the counterattack and wave rules. They are read from the game by the operator (see Order of work) and recorded as numbers with their file and key. No theater text goes into git. Calibration fits only the engagement model and the policy parameters (Part 6).
    - **Settings profiles.** A profile is a named set of settings. The default profile, `round-server`, matches our round servers: counterattacks off (`mp_checkpoint_counterattack_disable 1`), bots per team as configured (`ins_bot_count_checkpoint`), timescale 4. Calibration and the gate use it. A second profile, `owner-server`, matches the owner's servers: `bm2_respawn` placement, about 25 bots, counterattacks on. The gate does not use it.
-   - **Determinism and speed.** The core is deterministic for a seed. It is CPU code, vectorised with NumPy, and plays many rounds in one batch. A JAX port replaces it only if the spike of Part 10 says go. The time step is **0.1 game seconds**. The seed of round `i` comes from `np.random.SeedSequence(seed).spawn(...)[i]`, so a round gives the same bytes in a batch of 1 and in a batch of 1,000. Floats in the result JSON are rounded to a stated precision. The speed workload is fixed: 1,000 rounds of 15 game minutes, 6 v 6, `ministry_coop`, rays on.
+   - **Determinism and speed.** The core is deterministic for a seed. It is CPU code, vectorised with NumPy, and plays many rounds in one batch. A PyTorch port (batched tensors on `cuda` or `cpu`) replaces it only if the spike of Part 10 says go. The time step is **0.1 game seconds**. The seed of round `i` comes from `np.random.SeedSequence(seed).spawn(...)[i]`, so a round gives the same bytes in a batch of 1 and in a batch of 1,000. Floats in the result JSON are rounded to a stated precision. The speed workload is fixed: 1,000 rounds of 15 game minutes, 6 v 6, `ministry_coop`, rays on.
    - **Library versions.** Ray results depend on the embree and trimesh versions. A bump of `uv.lock` can change the simulator's bytes, and it triggers recalibration.
 3. **Policy interface.** One interface for both worlds, and the simulator and the engine puppets run the same policy code.
    - **Build.** The policy is built once per round from the simulator map, the stage state and a seed derived from (round seed, team).
@@ -89,7 +89,7 @@ Phase 3's stock bots are poor playtesters: Security co-op bots only escort a hum
 
      The findings run in **shadow mode** until they agree with the engine. In shadow mode, the gate records the findings, but they do not block a map.
    - **Engine confirmation.** Puppets replay the top strategies of each map in the engine, with the same level-1 and level-2 code. Puppets also replay them on the stock maps from time to time. A disagreement between the engine and the simulator is a simulator error, and it goes back into calibration (the surrogate-exploitation guard).
-10. **Explosives, memory, the JAX spike, the curriculum and training (decision 72).** The owner extended decision 71. The scripted policies of Parts 4 and 9 stay as the first version of each level, and they are the source data for behaviour cloning. The JAX spike (item 3) gates the rest of the training infrastructure.
+10. **Explosives, memory, the PyTorch spike, the curriculum and training (decision 72, addendum 2 for the framework).** The owner extended decision 71. The scripted policies of Parts 4 and 9 stay as the first version of each level, and they are the source data for behaviour cloning. The spike (item 3) gates the rest of the training infrastructure.
     1. **Explosives in the simulator.** The owner said explosives are "too core to gameplay to skip". The simulator models frags, RPGs and grenade launchers, C4 and IEDs, smoke, flash, and molotovs and incendiaries.
        - **Per-map tables.** They are precomputed per map: the blast exposure of each area (a radius plus line of sight), and throw reachability between areas.
        - **Smoke.** A smoke grenade is a timed area mask that blocks sight.
@@ -98,16 +98,17 @@ Phase 3's stock bots are poor playtesters: Security co-op bots only escort a hum
        - **Fixed facts.** The radius, damage, fuse and smoke duration come from the game files. They are recorded as numbers with their file and key. No theater text goes into git. Calibration fits only the usage parameters (when and where the policies use explosives).
        - **Speed.** The speed cost of explosives is measured and reported.
     2. **Memory in the policies.** Level 2 (the team commander) and, in part, level 1 use history, not only the last tick. They use an attention or transformer model over a rolling event history: sightings, contacts, losses, objective state and the team's own assignments. The models are small, a few million parameters at most. Level 0 stays reactive, with a short state. Levels 1 and 2 become neural, and they are trained by gradient (reinforcement learning such as PPO or IMPALA-style). Evolution (Part 9) stays for the search of scripted parameters. Gradient training needs a GPU. The owner approved the use of their RTX 4090 for this in principle, and the operator is confirming the machine with the owner.
-    3. **The JAX spike.** The simulator is batched NumPy over rounds, so it maps onto JAX (`jit` and `vmap`, one codebase with a CPU and a GPU backend). A spike decides whether the simulator moves to JAX:
-       - It ports the core step to JAX: movement on the nav graph, visibility lookups, the engagement model and the checkpoint rules.
-       - It measures rounds per minute on the CPU (8 threads) and on the RTX 4090, against today's NumPy simulator at the same settings.
+    3. **The PyTorch spike.** The owner's GPU training runs natively on Windows, and Docker Desktop GPU passthrough is not available. JAX has no CUDA support on native Windows, and PyTorch does. So the GPU path is **PyTorch**: the simulator core as batched tensors on `cuda` or `cpu`, the policies in PyTorch, one codebase. A spike decides whether the simulator moves to PyTorch:
+       - It ports the core step: movement on the nav graph, visibility lookups, the engagement model and the checkpoint rules.
+       - It measures rounds per minute for three variants at the same settings: today's NumPy simulator, PyTorch on the CPU (8 threads), and PyTorch on CUDA. The CPU variants run on the VM. The owner measures CUDA on the RTX 4090 under native Windows.
        - It reports the batch size at which the GPU saturates.
+       - The code is vectorised eager code. It does not rely on `torch.compile` or Triton, which have limited support on Windows. `torch.compile` is an optional extra on Linux only.
 
-       **Go rule:** go if the GPU gives at least 10 times the rounds per minute of today's NumPy simulator. On go, the environment and the policies live on the same device with no host transfers, and training runs as one process on the RTX 4090. Transformer Engine and FP8 are not used. At a few million parameters, the simulator's throughput and the batch size limit training, not the matrix maths.
+       **Go rule:** go if CUDA gives at least 10 times the rounds per minute of today's NumPy simulator. On go, the environment and the policies live on the same device with no host transfers, and training runs as one process on the RTX 4090. Transformer Engine and FP8 are not used. At a few million parameters, the simulator's throughput and the batch size limit training, not the matrix maths.
     4. **Distributed batch workers.** They come only after the spike decides, and only if the CPU still matters or for evaluation and exploit search at scale.
        - **Work unit.** A work unit is one or more policy checkpoints, a map, seeds and a number of rounds. Its output is the results.
        - **Transport.** Item C says how the owner's machines run workers: by hand, with no Teleport agent and no cluster access. The Temporal transport below is **only a later option** for workers inside the cluster's reach. The owner's machines do not use it. The workers would use the project's existing Temporal, with a task queue for the simulator, and no new service.
-       - **Worker.** The CPU worker is the trainer's Linux container image (item C), and a single Windows `.exe` with a configuration file (the thread count, and a coordinator address and token only for the later Temporal option), built with PyInstaller or Nuitka, with embree from its wheel. Both run only the simulator. They need no game install, because the simulator maps are derived files that come with the work unit or the run configuration.
+       - **Worker.** The CPU worker is the trainer's Linux container image (item C), and the Windows zip folder of item C (`run.bat` and `config.yaml`; the thread count, and a coordinator address and token only for the later Temporal option). Both run only the simulator. They need no game install, because the simulator maps are derived files that come with the work unit or the run configuration.
        - **Limits.** Exposing Temporal or any other service outside the cluster is an infrastructure change. The operator makes it, and the owner approves it. Map generation stays in the cluster.
     5. **Curriculum.** The curriculum trains one or a few behaviours at a time, the lowest level first. The levels below the trained level are frozen.
 
@@ -185,18 +186,33 @@ Phase 3's stock bots are poor playtesters: Security co-op bots only escort a hum
 
     The engagement model takes the weapon and optics from the loadout. Loadouts are sampled from realistic distributions: first the game's class kits, as numbers from the game files (recorded with file and key, no theater text in git), and later the telemetry of the owner's servers. Early stages use one fixed kit. A later stage, per level, varies it (the loadout variety flag). The puppet plugin gives each puppet the sampled kit in the engine with `inventory` commands, so engine confirmation matches the simulator.
 
-    **C. Where training runs.** The owner starts training by hand on their own machines. No Teleport agent runs on them. The RTX 4090 is on the owner's Windows desktop (Docker Desktop on WSL2).
-    - **One container image.** The trainer is one Linux container image, run by hand: `docker run --gpus all -v <dir>:/run <image> train --config config.yaml`. It runs on the CPU only when it finds no GPU. The same image is the CPU simulator worker. A single Windows `.exe` with a configuration file gives CPU-only simulator workers on other Windows machines, with no Docker.
+    **C. Where training runs.** The owner starts training by hand on their own machines. No Teleport agent runs on them. The RTX 4090 is on the owner's Windows desktop. GPU training runs natively on Windows (decision 72, addendum 2); Docker Desktop GPU passthrough is not available there.
+    - **Windows: a zip folder.** The trainer and the CPU simulator worker are one zip folder with `run.bat` and `config.yaml`, a portable Python set up by `uv`, and the CUDA PyTorch wheel. A single `.exe` is impractical at about 2 to 3 GB with CUDA. The same folder serves GPU and CPU-only machines, and the device (`cuda` or `cpu`) is picked automatically.
+    - **Linux: the container.** Linux keeps one container image, run by hand: `docker run --gpus all -v <dir>:/run <image> train --config config.yaml`. It runs on the CPU only when it finds no GPU.
     - **Outbound only, and optional.** Every run writes a self-contained run folder: `config.yaml`, checkpoints, `metrics.jsonl`, exam results and replays. The first version needs no cluster access. The owner copies the folder back, or the trainer pushes it to Harbor as an OCI artifact, with a robot token from the configuration.
     - **Local dashboard.** See item 7.
-    - **No game files in the image.** Simulator maps are derived files, packed with the run configuration. The image goes to Harbor only, because it carries map-derived data. The owner pulls it with their login.
-    - **The GPU is not reachable yet.** On the owner's Docker Desktop, `docker run --gpus all` fails with `nvidia-container-cli: load library failed: libnvidia-ml.so.1`. The owner enables the GPU first (an NVIDIA driver with WSL support, checked with `nvidia-smi` in a WSL shell). The JAX spike's CPU half runs on the VM meanwhile.
+    - **No game files in the image.** Simulator maps are derived files, packed with the run configuration. The image and the zip folder carry map-derived data, so they go to the private Harbor only. The image goes to Harbor, because it carries map-derived data. The owner pulls it with their login.
+    - **GPU on Windows.** The owner measures the CUDA half of the spike on the RTX 4090 under native Windows, with the zip folder. The CPU half runs on the VM meanwhile.
+
+    **D. Loadout choice is trained (decision 72, addendum 2).** The loadout is a decision of the models, not only a sampled input:
+    - **Level 2 (team):** the class mix per stage, within the game's class and squad slot limits.
+    - **Level 1 (bot):** the kit within the class's supply points, and when to resupply or change kit.
+    - Changes apply at respawn or resupply, as in the game. Mid-round class changes are a later curriculum stage.
+
+    **E. Resupply and ammo in the simulator (decision 72, addendum 2).** The simulator has neither today. It gets:
+    - **Resupply zones,** from the map's resupply entities and the generator's resupply points (decision 63).
+    - **The cooldown.** A player in a zone gets the refresh once per cooldown.
+    - **The refresh:** health and ammo are refilled, and pending class or kit changes apply.
+    - **Pending kit changes,** held until the next respawn or resupply.
+    - **Ammo:** magazines, reloads, and a limited count of explosives.
+
+    The game-mechanics inventory (`docs/design/game-mechanics.md`) comes before these simulator features. It records which mechanics are in the simulator now, which are later and which are out, and it sets the settings profiles and the curriculum's feature switches.
 
 ## Won't do in Phase 4
 
 - GAN or GAIL training; pixel-based policies; a map-generating GAN.
 - A new cluster service. The simulator runs as a library and CLI (on the VM, in CI for small cases, and in the existing build service's workers). Puppets run inside the existing round servers. The training dashboard is a local page, with Grafana on the existing VictoriaMetrics later, and the owner's workers run by hand with no cluster access (Part 10).
-- GPU training on a machine the operator has not confirmed. The owner approved the RTX 4090 for training in principle (decision 72), and the operator is confirming the machine.
+- GPU training on a machine the operator has not confirmed. The owner approved the RTX 4090 for training in principle (decision 72); training runs natively on Windows (addendum 2).
 - Without the owner's approval: behaviour cloning from human traces.
 - The Workshop map corpus before calibration works on the 13 stock maps (Part 10).
 - A Teleport agent on the owner's machines, and exposing Temporal or any other cluster service outside the cluster without an operator change that the owner approves (Part 10).
@@ -228,14 +244,16 @@ The hierarchy of Part 9 (decision 71) adds these steps. The current calibration 
 13. Puppet confirmation loop into calibration.
 14. Neural policies trained on the RTX 4090 (decision 72, approved by the owner in principle) follow the order of Part 10 below. Later, and only with the owner's approval: behaviour cloning from human traces. Later, once calibration works on the 13 stock maps: the Workshop map corpus.
 
-Part 10 (decision 72) adds these steps. **The JAX spike (step 15) gates the rest of the training infrastructure.** The current calibration (#545) and the refactor of step 9 keep going, because they feed these steps.
+Part 10 (decision 72) adds these steps. **The game-mechanics inventory (step 15) comes before further simulator features** (resupply, ammo, loadouts, explosives). **The PyTorch spike (step 16) gates the rest of the training infrastructure.** The current calibration (#545) and the refactor of step 9 keep going, because they feed these steps.
 
-15. The JAX spike (Part 10, item 3).
-16. Explosives, in JAX if the spike says go.
-    - 16a. Curriculum feature flags (item A), before the level-0 curriculum.
-    - 16b. Loadouts (item B): the observation fields and the class-kit sampling, before the curriculum uses them in the engagement model and before engine confirmation (step 20). The puppet plugin's `inventory` commands come with step 20.
-17. The level-0 curriculum stage, with its exams, the local training dashboard (run folder and static page) and the replay video.
-18. The level-1 curriculum stages.
-19. The level-2 curriculum stages.
-20. Engine checkpoint runs with SourceTV demos.
-21. Distributed workers, only if still needed after the spike. The container image and the Windows `.exe` are the workers (item C). The Temporal transport is only for workers in the cluster's reach.
+15. The game-mechanics inventory (`docs/design/game-mechanics.md`).
+16. The PyTorch spike (Part 10, item 3): NumPy against PyTorch-CPU against PyTorch-CUDA.
+17. Explosives, in PyTorch if the spike says go.
+    - 17a. Curriculum feature flags (item A), before the level-0 curriculum.
+    - 17b. Loadouts (items B and D): the observation fields, the class-kit sampling and the trained class and kit choice, before the curriculum uses them in the engagement model and before engine confirmation (step 21). The puppet plugin's `inventory` commands come with step 21.
+    - 17c. Resupply and ammo (item E), after the inventory and before the curriculum stages that use them.
+18. The level-0 curriculum stage, with its exams, the local training dashboard (run folder and static page) and the replay video.
+19. The level-1 curriculum stages.
+20. The level-2 curriculum stages.
+21. Engine checkpoint runs with SourceTV demos.
+22. Distributed workers, only if still needed after the spike. The container image and the Windows zip folder are the workers (item C). The Temporal transport is only for workers in the cluster's reach.
