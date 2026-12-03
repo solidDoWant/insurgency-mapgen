@@ -140,5 +140,6 @@ def test_capture_points_include_the_corners_of_the_zone() -> None:
     assert zone is not None
     assert zone.zone is not None
     points = zone_points(spec, Zone("s0", "capture"))
-    assert (zone.zone.min[0], zone.zone.min[1], 0) in points
-    assert (zone.zone.max[0], zone.zone.max[1], 0) in points
+    # A room's zone is written 8 units inside its walls, and the points sit on that written zone.
+    assert (zone.zone.min[0] + 8, zone.zone.min[1] + 8, 0) in points
+    assert (zone.zone.max[0] - 8, zone.zone.max[1] - 8, 0) in points

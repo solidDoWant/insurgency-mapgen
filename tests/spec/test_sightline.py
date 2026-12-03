@@ -74,7 +74,7 @@ def test_a_wall_between_the_zones_gives_no_finding() -> None:
 def test_ceiling_high_cover_blocks_the_ray_but_low_cover_does_not() -> None:
     data = _spec()
     data["openings"] = [data["openings"][2]]
-    wall = {"id": "screen", "area": "cap", "min": [1008, 0, 0], "size": [16, 512, 192]}
+    wall = {"id": "screen", "area": "def", "min": [1056, 0, 0], "size": [16, 512, 192]}
     data["cover"] = [wall]
     assert [m for m in _sight(data) if "defenders" in m and "capture" in m] == []
     data["cover"] = [{**wall, "size": [16, 512, 64]}]

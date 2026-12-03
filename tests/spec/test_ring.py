@@ -220,7 +220,14 @@ def test_a_ring_is_placed_on_the_defenders_side_within_400_units() -> None:
 
 
 # The only hidden floor is a side room 400 to 750 units from the objective.
-FAR_SIDE_ROOM = SIDE_CORRIDOR.replace("zone: {min: [1072, 464, 0]", "zone: {min: [1072, 0, 0]")
+# A ceiling-high wall holds the written capture zone to the south end of the yard, as the zone is grown to the cover.
+FAR_SIDE_ROOM = (
+    SIDE_CORRIDOR.replace("zone: {min: [1072, 464, 0]", "zone: {min: [1072, 0, 0]")
+    + """
+cover:
+  - {id: screen, area: yard, min: [784, 200, 0], size: [768, 16, 256]}
+"""
+)
 
 
 def test_a_ring_is_placed_from_floor_400_to_750_units_out_when_nearer_floor_is_short() -> None:
