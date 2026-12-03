@@ -19,21 +19,25 @@
 //   only a few units forward, as the game lets a player gain little speed in the air, so it never
 //   reaches the face: the puppet first walks forward MEASURE_MANTLE_RUNUP units, then jumps while
 //   still moving forward. "hold" presses jump there and holds it; "double" taps jump there, and
-//   after the apex presses jump again and holds it. The try clears the ledge when the puppet stands
+//   after the apex presses jump again and holds it; "crouch" taps jump there, and from the apex
+//   holds duck to the end of the try, the crouch-jump that pulls a Source player's legs up. The try clears the ledge when the puppet stands
 //   on the floor, at least H - MEASURE_LEDGE_SLACK units above its standing height and with its
 //   origin past the face less half the player's width (the hull then rests on the ledge's top). The
 //   mantle line carries the standing and the end position, so the reader decides the same rule from
 //   the log; a measure_mantle_try line adds the velocities for the operator.
 // - reload: at measure_reload, for each weapon classname in mapgen_puppet_measure_weapons (the
 //   operator takes them from the round server's theater, so none is written here), the plugin
-//   removes the puppet's weapons, gives the weapon, switches to it with "use", sets m_iClip1 to 0,
+//   removes the puppet's weapons, gives the weapon, switches to it, sets m_iClip1 to 0,
 //   presses reload for one tick and logs the game seconds until m_iClip1 changes. The kit of the
 //   puppet's class fills the slot a given weapon needs, and the game does not equip a weapon into a
 //   full slot; removing the held weapons first is how tug2's gg2_bomber.sp and bm2_respawn.sp make
 //   room before they give or switch a weapon (RemovePlayerItem, then the "Kill" input). When the
-//   puppet does not own the given weapon, the plugin equips it with EquipPlayerWeapon. "use
-//   <classname>" is how tug2's gg2_bot_smoke_suppress.sp and gg2_bomber.sp make a bot switch
-//   weapons; the plugin sends it again every MEASURE_USE_SECONDS until the weapon is active. A
+//   puppet does not own the given weapon, the plugin equips it with EquipPlayerWeapon. The switch
+//   is a call of CBasePlayer::Weapon_Switch, at the virtual offset SourceMod's own sdkhooks.games
+//   gamedata keeps for Insurgency (the hook behind SDKHook_WeaponSwitch). A "use <classname>"
+//   command, which tug2's plugins send to the game's bots, never made the puppet's weapon active:
+//   the game owned the given weapon to the puppet and the active weapon stayed none. The plugin
+//   calls the switch again every MEASURE_SWITCH_SECONDS until the weapon is active. A
 //   measure_equip line names the active weapon before the reload is timed. Each step logs what it
 //   returned on a measure_equip_step line (the entity index or -1, the owner, the active weapon
 //   after it), so a run where the game refuses a weapon shows which step failed. After every reload
@@ -62,6 +66,7 @@
 #define MEASURE_RELOAD 2
 #define MEASURE_VARIANT_HOLD 0
 #define MEASURE_VARIANT_DOUBLE 1
+#define MEASURE_VARIANT_CROUCH 2
 #define MEASURE_MAX_TRIES 128
 #define MEASURE_MAX_WEAPONS 8
 #define MEASURE_JUMP_TRIES 5
@@ -73,7 +78,7 @@
 // A person's tap of the jump key lasts several ticks; the press lasts this long, then jump is let go.
 #define MEASURE_JUMP_PRESS_SECONDS 0.1
 #define MEASURE_TICK_LOG_SECONDS 1.0
-#define MEASURE_USE_SECONDS 1.0
+#define MEASURE_SWITCH_SECONDS 1.0
 #define MEASURE_JUMP_SECONDS 3.0
 #define MEASURE_MANTLE_SECONDS 3.0
 #define MEASURE_RELOAD_SECONDS 15.0
@@ -95,8 +100,8 @@
 #define MEASURE_ACT 2
 #define MEASURE_DONE 3
 
-// In MEASURE_VARIANT_HOLD, MEASURE_VARIANT_DOUBLE order.
-char MEASURE_VARIANTS[][] = {"hold", "double"};
+// In MEASURE_VARIANT_HOLD, MEASURE_VARIANT_DOUBLE, MEASURE_VARIANT_CROUCH order.
+char MEASURE_VARIANTS[][] = {"hold", "double", "crouch"};
 
 ConVar g_measure;
 ConVar g_measureWeapons;
@@ -118,8 +123,10 @@ float g_measureStart[3];
 float g_measureTop = 0.0;
 int g_measureStep = 0;
 int g_measureWeapon = INVALID_ENT_REFERENCE;
-// When the plugin next sends "use" for the weapon of a reload try.
-float g_measureNextUse = 0.0;
+// When the plugin next calls the switch to the weapon of a reload try.
+float g_measureNextSwitch = 0.0;
+// CBasePlayer::Weapon_Switch, null when SourceMod's gamedata has no offset for it.
+Handle g_weaponSwitch = null;
 // The classname of the weapon the puppet held when the measurements began.
 char g_measureFirst[64];
 // For the measure_mantle_try line: the x of the origin and the forward (+x) velocity when the
@@ -138,6 +145,37 @@ void MeasureCreateConVars()
 {
     g_measure = CreateConVar("mapgen_puppet_measure", "0", "1: the first ready puppet runs the engine measurements of fixture_measure and the brain gets no requests", _, true, 0.0, true, 1.0);
     g_measureWeapons = CreateConVar("mapgen_puppet_measure_weapons", "", "Comma-separated weapon classnames whose reload time the measurement takes");
+}
+
+// Prepares the call of CBasePlayer::Weapon_Switch(CBaseCombatWeapon *weapon, int viewmodelindex)
+// from the offset in SourceMod's sdkhooks.games gamedata.
+void MeasurePrepareSwitch()
+{
+    GameData conf = new GameData("sdkhooks.games");
+    if (conf == null)
+    {
+        return;
+    }
+    StartPrepSDKCall(SDKCall_Player);
+    if (PrepSDKCall_SetFromConf(conf, SDKConf_Virtual, "Weapon_Switch"))
+    {
+        PrepSDKCall_AddParameter(SDKType_CBaseEntity, SDKPass_Pointer);
+        PrepSDKCall_AddParameter(SDKType_PlainOldData, SDKPass_Plain);
+        PrepSDKCall_SetReturnInfo(SDKType_Bool, SDKPass_Plain);
+        g_weaponSwitch = EndPrepSDKCall();
+    }
+    delete conf;
+}
+
+// Makes `weapon` the puppet's active weapon. Returns `weapon` when the game switched to it, -1 when
+// it refused or the plugin has no Weapon_Switch call.
+int MeasureSwitch(int client, int weapon)
+{
+    if (g_weaponSwitch == null || weapon <= 0 || !IsValidEntity(weapon))
+    {
+        return -1;
+    }
+    return SDKCall(g_weaponSwitch, client, weapon, 0) ? weapon : -1;
 }
 
 bool Measuring()
@@ -226,6 +264,7 @@ void MeasureBegin(int client)
         GetEntPropVector(entity, Prop_Data, "m_vecAbsOrigin", station);
         MeasureAdd(MEASURE_MANTLE, station, height, MEASURE_VARIANT_HOLD, "");
         MeasureAdd(MEASURE_MANTLE, station, height, MEASURE_VARIANT_DOUBLE, "");
+        MeasureAdd(MEASURE_MANTLE, station, height, MEASURE_VARIANT_CROUCH, "");
     }
     if (MeasureStation("measure_reload", station))
     {
@@ -325,7 +364,7 @@ void MeasureRestoreWeapon(int client)
             MeasureLogStep(client, g_measureFirst, "restore_equip", weapon);
         }
     }
-    FakeClientCommand(client, "use %s", g_measureFirst);
+    MeasureLogStep(client, g_measureFirst, "restore_switch", MeasureSwitch(client, weapon));
     char held[64];
     MeasureActiveWeapon(client, held, sizeof(held));
     LogToGame("mapgen_puppet measure_restore uid=%d weapon=%s result=%d active=%s", GetClientUserId(client), g_measureFirst, weapon, held);
@@ -534,9 +573,8 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
                 EquipPlayerWeapon(client, weapon);
                 MeasureLogStep(client, g_tryWeapon[t], "equip", weapon);
             }
-            FakeClientCommand(client, "use %s", g_tryWeapon[t]);
-            MeasureLogStep(client, g_tryWeapon[t], "use", weapon);
-            g_measureNextUse = now + MEASURE_USE_SECONDS;
+            MeasureLogStep(client, g_tryWeapon[t], "switch", MeasureSwitch(client, weapon));
+            g_measureNextSwitch = now + MEASURE_SWITCH_SECONDS;
         }
         g_measureSince = now;
         g_measureState = MEASURE_SETTLE;
@@ -557,11 +595,10 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
                 MeasureFail(client, "equip");
                 return Plugin_Changed;
             }
-            if (!active && now >= g_measureNextUse)
+            if (!active && now >= g_measureNextSwitch)
             {
-                FakeClientCommand(client, "use %s", g_tryWeapon[t]);
-                MeasureLogStep(client, g_tryWeapon[t], "use", weapon);
-                g_measureNextUse = now + MEASURE_USE_SECONDS;
+                MeasureLogStep(client, g_tryWeapon[t], "switch", MeasureSwitch(client, weapon));
+                g_measureNextSwitch = now + MEASURE_SWITCH_SECONDS;
             }
             if (ready)
             {
@@ -657,17 +694,22 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
             buttons |= INS_JUMP;
             return Plugin_Changed;
         }
-        // The double: the first jump was a one-tick tap; wait for the rise, then for the apex.
+        // The double and the crouch: the first jump was a one-tick tap; wait for the rise, then for
+        // the apex.
         if (g_measureStep == 1 && velocity[2] > 0.0)
         {
             g_measureStep = 2;
         }
         else if (g_measureStep == 2 && velocity[2] <= 0.0)
         {
-            // Past the apex: jump again and hold it.
+            // Past the apex: the double jumps again, the crouch ducks; each holds its button.
             g_measureStep = 3;
         }
-        if (g_measureStep == 3)
+        if (g_measureStep == 3 && g_tryVariant[t] == MEASURE_VARIANT_CROUCH)
+        {
+            buttons |= INS_DUCK;
+        }
+        else if (g_measureStep == 3)
         {
             buttons |= INS_JUMP;
         }

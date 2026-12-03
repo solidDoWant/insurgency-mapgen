@@ -414,7 +414,7 @@ def test_the_plugin_s_measurement_lines_parse_with_the_measurement_reader() -> N
     assert re.search(r'CreateConVar\("mapgen_puppet_measure_weapons", ""', source)
     variants = re.search(r"MEASURE_VARIANTS(?:\[\])+\s*=\s*\{([^}]*)\}", source)
     assert variants is not None
-    assert re.findall(r'"(\w+)"', variants.group(1)) == ["hold", "double"]
+    assert re.findall(r'"(\w+)"', variants.group(1)) == ["hold", "double", "crouch"]
     formats = {f.split()[2]: f for f in re.findall(r'LogToGame\("(mapgen_puppet measure [^"]*)"', source)}
     assert sorted(formats) == ["jump_apex", "mantle", "reload"]
 
