@@ -400,6 +400,12 @@ def refs_only_issues(body: str) -> list:
     return sorted({int(n) for n in REFS_RE.findall(body or "")} - closing)
 
 
+def pr_fingerprint(pr, reason: str) -> str:
+    """Identifies what a worker saw when it handed back `pr-ready`: the PR head, the body and the reason it ran."""
+    body = hashlib.sha256((pr.body or "").encode()).hexdigest()[:16]
+    return f"{pr.head_sha}:{body}:{reason}"
+
+
 def parse_issue(node: dict) -> Issue:
     return Issue(
         number=node["number"],
@@ -534,14 +540,15 @@ def leaves_steps_undone(body: str) -> bool:
 
 def closes_issue_needing_operator(pr) -> bool:
     """True when the PR has a non-empty `## After merge (operator)` section and would still close an issue:
-    GitHub lists a closing reference (a linked branch, or `Fixes #N` in the body) or the body has a closing keyword."""
+    GitHub lists a closing reference (a linked branch, or a closing keyword it accepts in the body). Only GitHub's
+    own answer counts: a keyword in prose or in code that GitHub ignores must not trigger a relaunch."""
     body = pr.body or ""
     for m in AFTER_MERGE_RE.finditer(body):
         rest = body[m.end():]
         nxt = NEXT_HEADING_RE.search(rest)
         section = rest[:nxt.start()] if nxt else rest
         if section.strip() and not NOTHING_RE.fullmatch(section):
-            return bool(pr.closing) or bool(CLOSING_KEYWORD_RE.search(body))
+            return bool(pr.closing)
     return False
 
 
@@ -827,6 +834,13 @@ def build_plan(snap: Snapshot, state: dict, cfg: dict, holds: dict, now: dt.date
                 plan.skipped.append((job.key, f"gave up ({record['why'][:60]}); waiting for the planner"))
                 return
             plan.cleared.append(job.key)  # the planner lifted status:blocked
+        pr_seen = snap.prs.get(job.pr) if job.pr else None
+        sess = sessions.get(job.key) or {}
+        if (pr_seen and (sess.get("handoff") or {}).get("state") == "pr-ready"
+                and sess.get("pr_ready") == pr_fingerprint(pr_seen, job.reason)):
+            plan.skipped.append((job.key, f"worker already handed back pr-ready on this head and body for "
+                                          f"\"{job.reason}\"; planner decides"))
+            return
         keys.add(job.key)
         plan.jobs.append(job)
 
@@ -1595,6 +1609,10 @@ class Scheduler:
             sess["last_report"] = (info["result"] or "")[-8000:]
             handoff = parse_handoff(info["result"])
             sess["handoff"] = handoff
+            if handoff and handoff["state"] == "pr-ready" and run.get("fingerprint"):
+                sess["pr_ready"] = run["fingerprint"]
+            else:
+                sess.pop("pr_ready", None)
             for k in ("interrupted", "interrupted_started", "interrupted_logs"):
                 sess.pop(k, None)
             self.state["failures"].pop(key, None)
@@ -1817,6 +1835,8 @@ class Scheduler:
                "started": iso(now), "log": str(log), "worktree": str(wt), "mode": mode, "session_id": session_id,
                "trigger": job.trigger[:1000], "claims": list(job.claims), "locks": list(job.locks),
                "special_id": job.special_id, "tier": job.tier}
+        if job.pr and job.pr in snap.prs:
+            run["fingerprint"] = pr_fingerprint(snap.prs[job.pr], job.reason)
         # Record before spawning: a crash in between is recovered by marker.
         self.state["running"][job_id] = run
         self.save_state()
