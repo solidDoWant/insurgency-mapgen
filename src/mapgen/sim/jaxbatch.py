@@ -968,15 +968,29 @@ class JaxCheckpointRules:
 class JaxEngagement:
     """The engagement model of `mapgen.sim.engagement` as a JAX hook, with every target fully exposed.
 
-    Create one for each batch."""
+    `reactions` (seconds) and `rate_scales` (a multiplier on the kill rate), one per agent, replace the
+    shared reaction time and scale one side's aim, as the stock-defender model gives the defenders their
+    own; they are loop inputs, so new values reuse the compiled loop. Create one for each batch."""
 
-    def __init__(self, weapons: Sequence[str], params: EngagementParams = DEFAULT_PARAMS) -> None:
+    def __init__(
+        self,
+        weapons: Sequence[str],
+        params: EngagementParams = DEFAULT_PARAMS,
+        *,
+        reactions: Sequence[float] | None = None,
+        rate_scales: Sequence[float] | None = None,
+    ) -> None:
         known = {name for name, _ in params.base_rate}
         for weapon in weapons:
             if weapon not in known:
                 raise ValueError(f"weapon class {weapon!r} is not one of {sorted(known)}")
+        for name, values in (("reactions", reactions), ("rate_scales", rate_scales)):
+            if values is not None and len(values) != len(weapons):
+                raise ValueError(f"the engagement model needs one of {name} for each agent")
         self.weapons = tuple(weapons)
         self.params = params
+        self.reactions = None if reactions is None else tuple(float(v) for v in reactions)
+        self.rate_scales = None if rate_scales is None else tuple(float(v) for v in rate_scales)
 
     def setup(self, batch: JaxBatch) -> State:
         count = len(batch.agents)
@@ -985,17 +999,19 @@ class JaxEngagement:
         p = self.params
         f = jnp.float32
         stances = ["crouch" if spec.gait == "crouch" else "stand" for spec in batch.agents]
-        self._rate = jnp.asarray([p.lookup("base_rate", w) for w in self.weapons], f)
+        scales = self.rate_scales or (1.0,) * count
+        self._rate = jnp.asarray([p.lookup("base_rate", w) * k for w, k in zip(self.weapons, scales, strict=True)], f)
         self._half = jnp.asarray([p.lookup("half_distance", w) for w in self.weapons], f)
         self._shooter = jnp.asarray([p.lookup("shooter_stance", s) for s in stances], f)
         self._target = jnp.asarray([p.lookup("target_stance", s) for s in stances], f)
-        self._ready_at = jnp.float32(p.reaction_time - TICK / 2)
+        reactions = self.reactions or (p.reaction_time,) * count
+        self._ready_at = jnp.asarray([r - TICK / 2 for r in reactions], f)
         rounds = batch.alive.shape[0]
         return {"visible_for": np.zeros((rounds, count, count), dtype=np.float32)}
 
     def tick(self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any) -> tuple[State, State]:
         visible_for = jnp.where(sight, own["visible_for"] + TICK, 0.0)
-        ready = sight & (visible_for >= self._ready_at)
+        ready = sight & (visible_for >= self._ready_at[:, None])
         position = core["positions"]
         delta = position[:, None, :] - position[None, :, :]
         distance = jnp.sqrt((delta**2).sum(axis=2))
