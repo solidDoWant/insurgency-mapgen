@@ -69,7 +69,12 @@ ROUND_FILE_NAMES = tuple(
 ROUND_CLONE_DIR = ".rounds"
 # The x64 server's console.log, renamed inside the clone before the Linux server starts.
 CLONE_X64_CONSOLE = "console-x64.log"
-NAV_COMMANDS = ("sv_cheats 1", "nav_generate")
+# The grid step of nav_generate, and the longest side of an area in grid steps. Without the cap,
+# open flat floor becomes areas of 800 units, far coarser than the stock navs bots patrol on.
+NAV_GRID_UNITS = 25
+NAV_AREA_MAX_CELLS = 3
+NAV_AREA_MAX_SIDE = NAV_GRID_UNITS * NAV_AREA_MAX_CELLS
+NAV_COMMANDS = ("sv_cheats 1", f"nav_area_max_size {NAV_AREA_MAX_CELLS}", "nav_generate")
 # A round counts when it reaches its length, or ends with Round_Win after this long.
 MIN_ROUND_WIN_MINUTES = 5
 CONSOLE_TAIL_LINES = 50

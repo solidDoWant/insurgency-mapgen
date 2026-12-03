@@ -8,13 +8,14 @@ differ, as JSON that is the same for the same inputs.
 from __future__ import annotations
 
 import json
+import math
 from collections import Counter
 from collections.abc import Iterable
 from typing import Any, Final
 
 from mapgen.model.nav import AreaAttribute, HidingSpotFlag, NavMesh
 
-SCHEMA_VERSION: Final = 1
+SCHEMA_VERSION: Final = 2
 _SPOT_VALUES: Final = 8
 
 
@@ -35,11 +36,17 @@ def _top(values: Iterable[int | None], limit: int = _SPOT_VALUES) -> dict[str, i
     return dict(sorted(best))
 
 
+def hiding_spots_within(mesh: NavMesh, point: tuple[float, float, float], radius: float) -> int:
+    """How many hiding spots lie within ``radius`` units of ``point`` (straight-line distance)."""
+    return sum(1 for a in mesh.areas for s in a.hiding_spots if math.dist(s.position, point) <= radius)
+
+
 def describe(mesh: NavMesh) -> dict[str, Any]:
     """The features of one mesh that bots could read, as plain numbers."""
     areas = mesh.areas
     spots = [spot for area in areas for spot in area.hiding_spots]
     sizes = [(a.south_east[0] - a.north_west[0]) * (a.south_east[1] - a.north_west[1]) for a in areas]
+    sides = [max(a.south_east[0] - a.north_west[0], a.south_east[1] - a.north_west[1]) for a in areas]
     count = len(areas)
     return {
         "version": mesh.version,
@@ -48,6 +55,7 @@ def describe(mesh: NavMesh) -> dict[str, Any]:
         "area_count": count,
         "ladder_count": len(mesh.ladders),
         "area_size_mean": round(sum(sizes) / count, 1) if count else 0.0,
+        "area_side_max": round(max(sides), 1) if sides else 0.0,
         "area_size_max": round(max(sizes), 1) if sizes else 0.0,
         "area_attributes": _bit_counts((a.attributes for a in areas), {int(m): m.name.lower() for m in AreaAttribute}),
         "hiding_spot_count": len(spots),
@@ -63,12 +71,30 @@ def describe(mesh: NavMesh) -> dict[str, Any]:
     }
 
 
-def compare(ours: NavMesh, stock: NavMesh) -> dict[str, Any]:
-    """Both meshes' features, and the keys on which they differ."""
+def compare(
+    ours: NavMesh,
+    stock: NavMesh,
+    points: Iterable[tuple[float, float, float]] = (),
+    radius: float = 1500.0,
+) -> dict[str, Any]:
+    """Both meshes' features, and the keys on which they differ.
+
+    With ``points`` (for example control point positions), each mesh also lists how many
+    hiding spots lie within ``radius`` units of each point.
+    """
     a, b = describe(ours), describe(stock)
+    near = list(points)
+    if near:
+        for desc, mesh in ((a, ours), (b, stock)):
+            desc["hiding_spots_near_points"] = [hiding_spots_within(mesh, p, radius) for p in near]
     differences = {key: {"ours": a[key], "stock": b[key]} for key in sorted(a) if a[key] != b[key]}
     return {"schema_version": SCHEMA_VERSION, "ours": a, "stock": b, "differences": differences}
 
 
-def compare_json(ours: NavMesh, stock: NavMesh) -> str:
-    return json.dumps(compare(ours, stock), indent=2, sort_keys=True) + "\n"
+def compare_json(
+    ours: NavMesh,
+    stock: NavMesh,
+    points: Iterable[tuple[float, float, float]] = (),
+    radius: float = 1500.0,
+) -> str:
+    return json.dumps(compare(ours, stock, points, radius), indent=2, sort_keys=True) + "\n"
