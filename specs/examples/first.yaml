@@ -30,10 +30,14 @@ openings:
   - {id: gap_rear_room_b, between: [rear_yard, rear_room], kind: gap, offset: 320, width: 128, height: 192}
 cover:
   - {id: crate_plaza, area: plaza, min: [1040, 208, 0], size: [64, 64, 64]}
+  - {id: block_rear_west, area: rear_yard, min: [1728, 160, 0], size: [48, 192, 64]}
+  - {id: block_rear_east, area: rear_yard, min: [2000, 160, 0], size: [48, 192, 64]}
+  - {id: block_rear_south, area: rear_yard, min: [1792, 96, 0], size: [192, 48, 64]}
+  - {id: block_rear_north, area: rear_yard, min: [1792, 368, 0], size: [192, 48, 64]}
   - {id: crate_start, area: start, min: [256, 192, 0], size: [64, 128, 64]}
 stages:
   - id: stage_plaza
-    objective: {kind: capture, zone: {min: [1056, 160, 0], size: [192, 192, 128]}}
+    objective: {kind: capture, zone: {min: [808, 8, 0], size: [496, 496, 128]}}
     attackers: {area: start, zone: {min: [0, 0, 0], size: [512, 512, 128]}, points: 32}
     defenders: {area: armory, zone: {min: [800, 528, 0], size: [512, 256, 128]}, points: 32}
   - id: stage_bunker

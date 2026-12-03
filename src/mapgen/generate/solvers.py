@@ -23,6 +23,7 @@ from mapgen.spec.lint import (
     _intersects,
     _place_openings,
     attacker_route,
+    capture_zone_fit,
     cover_keep_clear,
     defender_area_candidates,
     lint_spec,
@@ -219,6 +220,25 @@ def _solve_capture_zones(edit: _Edit, spec: Spec) -> None:
             for axis in range(2):
                 edit.set(ids[0], node["min"], axis, f"objective.zone.min[{axis}]", new_min[axis])
                 edit.set(ids[0], node["size"], axis, f"objective.zone.size[{axis}]", new_size[axis])
+    _fit_zones_to_their_area(edit, edit.spec())
+
+
+def _fit_zones_to_their_area(edit: _Edit, spec: Spec) -> None:
+    """Grow each capture zone to the walls (room) or to the walls and cover around it (yard)."""
+    stages = {stage.id: stage for stage in spec.stages}
+    for ids in _names(lint_spec(spec), "capture-zone-not-flush"):
+        stage = stages.get(ids[0])
+        element = edit.element(ids[0])
+        if stage is None or element is None or stage.objective is None or stage.objective.zone is None:
+            continue
+        area = objective_area(spec, stage)
+        if area is None:
+            continue
+        node = element["objective"]["zone"]
+        fitted = capture_zone_fit(stage.objective.zone, area, [c.box for c in spec.cover if c.area == area.id])
+        for axis in range(2):
+            edit.set(ids[0], node["min"], axis, f"objective.zone.min[{axis}]", fitted.min[axis])
+            edit.set(ids[0], node["size"], axis, f"objective.zone.size[{axis}]", fitted.size[axis])
 
 
 def _spawn_sides(spec: Spec, ident: str) -> Iterator[str]:

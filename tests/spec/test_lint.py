@@ -348,6 +348,44 @@ def test_capture_zone_over_a_wall_is_reported() -> None:
     assert all_ids(data, "capture-zone-crosses-wall") == {("stage_plaza",)}
 
 
+def test_capture_zone_spilling_into_a_doorway_names_the_zone_and_the_wall() -> None:
+    data = base()
+    find(data["stages"], "stage_plaza")["objective"]["zone"] = {"min": [1056, 160, 0], "size": [256 + 16, 192, 128]}
+    found = [f for f in lint_data(data) if f.code == "capture-zone-crosses-wall"]
+    assert [f.ids for f in found] == [("stage_plaza",)]
+    assert "plaza" in found[0].message
+
+
+def _room_zone(data: dict[str, Any], low: int) -> None:
+    """Put the first stage's capture zone in the armory (x 800..1312), starting at `low` on x."""
+    stage = find(data["stages"], "stage_plaza")
+    stage["objective"]["zone"] = {"min": [low, 536, 0], "size": [1304 - low, 240, 128]}
+    stage["defenders"] = {"area": "hall_north", "zone": {"min": [528, 256, 0], "size": [256, 256, 128]}, "points": 32}
+
+
+@pytest.mark.parametrize(("low", "bad"), [(808, False), (824, False), (825, True), (864, True), (801, True)])
+def test_a_room_capture_zone_edge_must_be_near_its_wall(low: int, bad: bool) -> None:
+    data = base()
+    _room_zone(data, low)
+    found = [f for f in lint_data(data) if f.code == "capture-zone-not-flush"]
+    assert bool(found) is bad
+    if bad:
+        assert found[0].ids == ("stage_plaza",)
+        assert "west edge" in found[0].message
+
+
+@pytest.mark.parametrize(("low", "bad"), [(864, False), (865, True)])
+def test_a_yard_capture_zone_edge_must_be_near_a_wall_or_cover_face(low: int, bad: bool) -> None:
+    data = base()
+    data["cover"] = [c for c in data["cover"] if c["id"] != "crate_plaza"]
+    find(data["stages"], "stage_plaza")["objective"]["zone"] = {"min": [low, 8, 0], "size": [1304 - low, 496, 128]}
+    assert ("capture-zone-not-flush" in codes(data)) is bad
+
+
+def test_a_yard_capture_zone_edge_may_sit_near_a_cover_face() -> None:
+    assert "capture-zone-not-flush" not in codes(base())  # the rear zone is boxed in by cover 16 units from each edge
+
+
 def test_capture_zone_inside_its_area_is_not_reported_as_crossing_a_wall() -> None:
     assert "capture-zone-crosses-wall" not in codes(base())
 

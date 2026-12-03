@@ -182,7 +182,7 @@ def add_entities(vmf: VMF, spec: Spec, make: BrushMaker) -> None:
             written = goal.zone
             guarded = objective_area(spec, stage)
             if guarded is not None:
-                written = written_capture_zone(goal.zone, guarded)
+                written = written_capture_zone(goal.zone, guarded, [c.box for c in spec.cover if c.area == guarded.id])
             _ent(
                 vmf,
                 "point_controlpoint",

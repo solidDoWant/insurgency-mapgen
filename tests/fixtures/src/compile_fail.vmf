@@ -315356,7 +315356,7 @@ entity
 		side
 		{
 			"id" "157"
-			"plane" "(0 512 0) (0 512 128) (0 0 128)"
+			"plane" "(8 504 0) (8 504 128) (8 8 128)"
 			"material" "tools/toolstrigger"
 			"uaxis" "[0 1 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -315367,7 +315367,7 @@ entity
 		side
 		{
 			"id" "158"
-			"plane" "(288 512 128) (288 512 0) (288 0 0)"
+			"plane" "(504 504 128) (504 504 0) (504 8 0)"
 			"material" "tools/toolstrigger"
 			"uaxis" "[0 1 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -315378,7 +315378,7 @@ entity
 		side
 		{
 			"id" "159"
-			"plane" "(288 0 128) (288 0 0) (0 0 0)"
+			"plane" "(504 8 128) (504 8 0) (8 8 0)"
 			"material" "tools/toolstrigger"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -315389,7 +315389,7 @@ entity
 		side
 		{
 			"id" "160"
-			"plane" "(288 512 0) (288 512 128) (0 512 128)"
+			"plane" "(504 504 0) (504 504 128) (8 504 128)"
 			"material" "tools/toolstrigger"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -315400,7 +315400,7 @@ entity
 		side
 		{
 			"id" "161"
-			"plane" "(288 0 0) (288 512 0) (0 512 0)"
+			"plane" "(504 8 0) (504 504 0) (8 504 0)"
 			"material" "tools/toolstrigger"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 -1 0 0] 0.25"
@@ -315411,7 +315411,7 @@ entity
 		side
 		{
 			"id" "162"
-			"plane" "(288 512 128) (288 0 128) (0 0 128)"
+			"plane" "(504 504 128) (504 8 128) (8 8 128)"
 			"material" "tools/toolstrigger"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 -1 0 0] 0.25"
