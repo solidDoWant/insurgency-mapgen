@@ -65,7 +65,7 @@ Phase 3's stock bots are poor playtesters: Security co-op bots only escort a hum
      |---|---|---|---|---|
      | **0. Motor control** (per bot) | Every tick: 64 Hz in the engine plugin, the simulator's kinematics in the simulator | Low-level intents ("move to p", "aim at (x,y,z)") and primitives ("pie corner", "peek", "strafe-shoot") in, usercmds (engine) or kinematic steps (simulator) out | Scripted controllers: smooth aim with a human-like delay and error, corner slicing, peeking | The level-0 curriculum stage (Part 10), warm-started by behaviour cloning from the scripted controllers. It stays reactive, with a short state. Later, human traces (behaviour cloning). Human-likeness lives at this level, and it needs the least data. |
      | **1. Skills** (per bot) | About 10 Hz, the same code in the simulator and the engine | Goals ("clear room R", "move to the objective by a route", "hold an angle", "fall back") in, level-0 intents and primitives out | State machines or behaviour trees | Evolution of the skill parameters first. Then a neural policy, warm-started by behaviour cloning from the scripted skills and trained by gradient (PPO or IMPALA-style) in the level-1 curriculum stages (Part 10). It uses part of the event history. |
-     | **2. Team commander** (per team) | About 1 Hz, the same code in both | Team state (objective, known enemies, alive count) in, roles and goals per bot out ("3 cover the north door, 3 capture") | Scripted roles | Co-evolution and self-play of the scripted parameters first. Then a neural policy with an attention or transformer model over a rolling event history, warm-started by behaviour cloning from the scripted roles and trained by gradient in the level-2 curriculum stages (Part 10). |
+     | **2. Team commander** (per team) | About 1 Hz, the same code in both | Team state (objective, known enemies, alive count) in, roles and goals per bot out ("3 cover the north door, 3 capture") | Scripted roles | Co-evolution and self-play of the scripted parameters first. Then a neural policy with an attention or transformer model over a rolling event history, warm-started by behaviour cloning from the scripted roles and trained by gradient in the level-2 curriculum stages (Part 10). Its actions are composable orders, not named tactics (Part 10, item 10). |
 
      Only level 0 is different in the simulator and the engine. The puppet plugin runs the level-0 primitives tick by tick. It interpolates between the brain's 10 Hz intents.
    - **Human-likeness limits.** These limits are fixed. Evolution never changes them:
@@ -124,7 +124,7 @@ Phase 3's stock bots are poor playtesters: Security co-op bots only escort a hum
        | L2 counterattacks | | |
 
        - Each stage sets the feature flags of item A. Each stage turns on only what it teaches.
-       - Every stage from L0 on samples the skill knobs per agent and the team skill compositions of item 10 (decision 73). The knob values are model inputs.
+       - Every stage from L0 on samples the skill knobs per agent, the team skill compositions and, from level 2, the commander knobs of item 10 (decision 73). The knob values are model inputs.
        - Episodes are micro-scenarios a few seconds long, not 15-minute rounds, until the late stages.
        - Our own generator makes the training micro-maps: corridors, corners and room clusters at different sizes.
        - Each neural level starts from behaviour cloning of our scripted policies (warm start).
@@ -135,7 +135,7 @@ Phase 3's stock bots are poor playtesters: Security co-op bots only escort a hum
        - **L2:** the objective success against fixed defender benchmarks.
 
        Learning curves must improve against frozen benchmarks, not only against self-play opponents. Hold-out scenarios and maps are never used for training. A stage's exam runs with the same feature flags (item A) as its training.
-       - **Skill settings (decision 73).** Each stage's exam runs at low, mid, high and mixed skill settings. A pass needs monotone results: higher skill does at least as well as lower skill. It also needs sensible style at each setting, for example fewer peeks at high reaction time.
+       - **Skill settings (decision 73).** Each stage's exam runs at low, mid, high and mixed skill settings. A pass needs monotone results: higher skill does at least as well as lower skill. It also needs sensible style at each setting, for example fewer peeks at high reaction time. Level 2 exams also cross commander tiers with bot skills (item 10).
     7. **Training dashboard.** The dashboard is local first (item C). It shows:
        - the curriculum stage, the exam scores and Elo against the benchmarks;
        - the learning curves, rounds per minute and the worker count;
@@ -158,6 +158,23 @@ Phase 3's stock bots are poor playtesters: Security co-op bots only escort a hum
        - **Exams.** The exams of item 6 cover skill settings (see there).
        - **Outside the trained range.** If a setting falls outside the trained range, fine-tune from the checkpoint. Never retrain from scratch.
        - **Live play, later.** The difficulty setting of the server chooses the skill composition of the team, as one knob or as per-bot values. Nothing else changes.
+       - **Commander knobs (decision 73, addenda 1 and 2, from the owner).** The team commander (level 2) has its own difficulty knobs, independent of the per-bot skill. They follow the same rules: they are randomised in training, they are inputs to the level-2 model, they are runtime settings, and no retraining is needed inside the trained range.
+         - **Thinking speed.** The re-plan interval (1 s up to 10 to 30 s) and the decision latency (orders arrive late).
+         - **Information.** The commander knows only what its bots report. Reports have a delay and a chance of being dropped. A weaker commander has a foggier, older picture.
+         - **Memory and adaptation.** The length of the history window it attends over, and whether it adapts to the opponent's patterns within a round.
+         - **Decision noise.** The sampling temperature of its policy.
+         - **Coordination precision.** Timing jitter on coordinated orders. A simultaneous breach arrives staggered.
+         - **Limits on composition (addendum 2).** The maximum group count (1 means everyone together), whether sync is available, and the number of routes considered.
+       - **Emergent tactics over composable orders (decision 73, addendum 2, replaces the tactic masking of addendum 1).** The level-2 action space is a small vocabulary of composable orders, not named tactics:
+         - split the team into up to *N* groups;
+         - per group: go to area *X* by route *R* in posture *P* (aggressive, cautious, hold or overwatch);
+         - start at time *T*, optionally synchronised with group *G*;
+         - use smoke or explosives at a point.
+
+         Flank, split push, bait, fake push and staggered breach must emerge as combinations. Nothing named "flank" exists in the action space. Difficulty is a limit on composition, so a commander with 1 group and no sync cannot flank, and "fewer tactics" follows from the limits.
+       - **Tactic labels after the fact.** A tactic classifier tags the order patterns of each round (flank, split push, bait, rush, hold and so on). Today's scripted tactics are its labelled examples. A pattern that matches no label is reported as novel. The training dashboard (item 7) shows how often each tactic is used per checkpoint, novel patterns included, so learning is visible.
+       - **Warm start of level 2.** Clone the behaviour of the current scripted commander into level 2 first, expressed in the new orders. Then improve it by co-evolution or RL.
+       - **Commander exams.** The exams cover commander tiers crossed with bot skills: at least weak commander with strong bots, strong commander with weak bots, both weak and both strong. Results must be monotone in each commander knob. The style must match the limits: a commander limited to 1 group and no sync never produces flank or split patterns, as the classifier sees them. Live play later: the difficulty preset of the server sets both the commander tier and the skill mix of the bots.
 
 ## Scenario 7 terms
 
