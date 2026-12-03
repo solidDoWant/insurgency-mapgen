@@ -18,7 +18,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from mapgen.spec.lint import _place_openings, objective_area, ramp_boxes, spawn_cells
+from mapgen.spec.lint import _place_openings, objective_area, ramp_boxes, spawn_cells, written_capture_zone
 from mapgen.spec.model import Box, Finding, Spec, Stage
 from mapgen.spec.rays import Point, grid_axis, spread_points, zone_pairs, zone_rays
 
@@ -54,7 +54,11 @@ def _capture_points(spec: Spec, stage: Stage) -> list[Point]:
         return [goal.position] if goal.position is not None else []
     area = objective_area(spec, stage)
     floor = area.min[2] if area is not None else goal.zone.min[2]
-    return spread_points(_samples(goal.zone, floor, area.box if area is not None else None))
+    # The zone as built, which the map's own sightline check sees, not the smaller one in the spec.
+    zone = goal.zone
+    if area is not None:
+        zone = written_capture_zone(zone, area, [c.box for c in spec.cover if c.area == area.id])
+    return spread_points(_samples(zone, floor, area.box if area is not None else None))
 
 
 def _samples(zone: Box, floor: int, within: Box | None = None) -> list[Point]:
