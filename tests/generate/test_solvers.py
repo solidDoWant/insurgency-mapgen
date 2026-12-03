@@ -686,3 +686,28 @@ def test_spacing_move_of_attackers_keeps_untouched_defenders_off_the_new_route()
     again, changes = solve(fixed)
     assert again.model_dump(mode="json") == fixed.model_dump(mode="json")
     assert changes == []
+
+
+def test_defenders_behind_the_objective_move_beyond_it() -> None:
+    data = base()
+    find(data["stages"], "stage_bunker")["defenders"] = {
+        "area": "hall_south",
+        "zone": {"min": [528, 0, 0], "size": [256, 240, 128]},
+        "points": 16,
+    }
+    assert "defender-spawn-behind-objective" in {f.code for f in lint_data(data)}
+    fixed, _ = solve(spec_of(data))
+    assert [f.code for f in lint_spec(fixed) if f.code.startswith(("defender-spawn", "spawn-zone"))] == []
+
+
+def test_attackers_in_ground_not_yet_taken_move_into_taken_ground() -> None:
+    data = base()
+    find(data["stages"], "stage_bunker")["attackers"] = {
+        "area": "rear_yard",
+        "zone": {"min": [1600, 0, 0], "size": [512, 512, 128]},
+        "points": 32,
+    }
+    assert "attacker-spawn-not-taken" in {f.code for f in lint_data(data)}
+    fixed, changes = solve(spec_of(data))
+    assert [f.code for f in lint_spec(fixed) if f.code == "attacker-spawn-not-taken"] == []
+    assert any(c.solver == "attacker areas" for c in changes)
