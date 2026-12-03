@@ -171,6 +171,29 @@ class _Geometry:
         return result
 
 
+def expand_route(
+    graph: nx.DiGraph[int], index: dict[int, int], spec: AgentSpec, route: tuple[int, ...]
+) -> tuple[int, ...]:
+    """The area path an agent walks for `route`: its areas joined by the quickest walkable paths."""
+    if spec.gait not in GAIT_SPEEDS:
+        raise SimCoreError(f"gait {spec.gait!r} is not one of {sorted(GAIT_SPEEDS)}")
+    if not route:
+        raise SimCoreError("a route needs at least one area")
+    unknown = sorted({a for a in route if a not in index})
+    if unknown:
+        raise SimCoreError(f"route names areas that are not on the map: {unknown}")
+    path = [route[0]]
+    for goal in route[1:]:
+        if goal == path[-1]:
+            continue
+        try:
+            leg = nx.shortest_path(graph, path[-1], goal, weight="time")
+        except nx.NetworkXNoPath as error:
+            raise SimCoreError(f"no walkable path from area {path[-1]} to area {goal}") from error
+        path.extend(leg[1:])
+    return tuple(path)
+
+
 def _round_seeds(seed: int, first: int, rounds: int) -> list[np.random.SeedSequence]:
     return np.random.SeedSequence(seed).spawn(first + rounds)[first:]
 
@@ -275,23 +298,7 @@ class Batch:
         self._place()
 
     def _expand(self, graph: nx.DiGraph[int], spec: AgentSpec, route: tuple[int, ...]) -> tuple[int, ...]:
-        if spec.gait not in GAIT_SPEEDS:
-            raise SimCoreError(f"gait {spec.gait!r} is not one of {sorted(GAIT_SPEEDS)}")
-        if not route:
-            raise SimCoreError("a route needs at least one area")
-        unknown = sorted({a for a in route if a not in self.geometry.index})
-        if unknown:
-            raise SimCoreError(f"route names areas that are not on the map: {unknown}")
-        path = [route[0]]
-        for goal in route[1:]:
-            if goal == path[-1]:
-                continue
-            try:
-                leg = nx.shortest_path(graph, path[-1], goal, weight="time")
-            except nx.NetworkXNoPath as error:
-                raise SimCoreError(f"no walkable path from area {path[-1]} to area {goal}") from error
-            path.extend(leg[1:])
-        return tuple(path)
+        return expand_route(graph, self.geometry.index, spec, route)
 
     @property
     def time(self) -> float:

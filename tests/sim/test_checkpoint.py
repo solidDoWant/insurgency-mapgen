@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 from dataclasses import replace
+from typing import Any
 
 import numpy as np
 import pytest
@@ -14,7 +15,7 @@ from mapgen.sim.core import TICK, AgentSpec, Batch, TickHook
 from mapgen.sim.engagement import Engagement
 from mapgen.sim.map import SimArea, SimEdge, SimMap, SimObjective, SimStage, SimZone, visibility_matrix
 from mapgen.sim.settings import OWNER_SERVER, ROUND_SERVER, GameSettings, SettingsError, profile
-from tests.sim.support import OPEN_AIR, with_rays_like_nav
+from tests.sim.support import BACKENDS, checkpoint_rules, new_batch, with_rays_like_nav
 
 ATTACK, DEFEND = 2, 3
 
@@ -60,9 +61,11 @@ def _play(
     rounds: int = 1,
     limit: float | None = None,
     seed: int = 1,
-) -> tuple[Batch, CheckpointRules]:
-    rules = CheckpointRules(sim, settings)
-    batch = Batch(
+    backend: str = "numpy",
+) -> tuple[Any, Any]:
+    rules = checkpoint_rules(backend, sim, settings)
+    batch = new_batch(
+        backend,
         sim,
         agents,
         seed=seed,
@@ -70,7 +73,6 @@ def _play(
         time_limit=limit or rules.time_limit,
         hooks=(*hooks, rules),
         ends_on_arrival=False,
-        mesh=OPEN_AIR,
     )
     batch.run()
     return batch, rules
@@ -84,18 +86,22 @@ def _kill_at(time: float, agent: int) -> TickHook:
     return hook
 
 
-def _outcome(batch: Batch, rules: CheckpointRules) -> dict[str, object]:
-    return rules.document(batch)["rounds"][0]  # type: ignore[index,no-any-return]
+def _outcome(batch: Any, rules: Any) -> dict[str, object]:
+    result: dict[str, object] = rules.document(batch)["rounds"][0]
+    return result
 
 
 @pytest.mark.parametrize(
     ("attackers", "seconds"),
     [(1, 30.0), (2, 24.0), (3, 20.0), (4, 30 / 1.75), (5, 15.0), (6, 15.0), (9, 15.0)],
 )
-def test_capture_time_follows_the_number_of_attackers_up_to_the_cap(attackers: int, seconds: float) -> None:
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_capture_time_follows_the_number_of_attackers_up_to_the_cap(
+    backend: str, attackers: int, seconds: float
+) -> None:
     assert capture_seconds(attackers) == pytest.approx(seconds)
     sim = _map(("capture_zone",))
-    batch, rules = _play(sim, _agents(attackers))
+    batch, rules = _play(sim, _agents(attackers), backend=backend)
     result = _outcome(batch, rules)
     assert result["outcome"] == "attackers_win"
     assert result["ended_at"] == pytest.approx(seconds, abs=TICK)
@@ -121,9 +127,10 @@ def test_the_capture_restarts_when_the_attacker_leaves_the_zone() -> None:
     assert _outcome(batch, rules)["ended_at"] == pytest.approx(20.1 + 30.0, abs=2 * TICK)
 
 
-def test_a_cache_stage_completes_when_the_cache_is_destroyed() -> None:
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_a_cache_stage_completes_when_the_cache_is_destroyed(backend: str) -> None:
     settings = replace(ROUND_SERVER, cache_destroy_time=8.0)
-    batch, rules = _play(_map(("cache",)), _agents(1, 1, defend_at=3), settings)
+    batch, rules = _play(_map(("cache",)), _agents(1, 1, defend_at=3), settings, backend=backend)
     result = _outcome(batch, rules)
     assert result["outcome"] == "attackers_win"
     assert result["ended_at"] == pytest.approx(8.0, abs=TICK)
@@ -136,11 +143,12 @@ def test_a_cache_stage_does_not_complete_while_no_attacker_is_at_the_cache() -> 
     assert result["outcome"] == "time_limit"
 
 
-def test_stages_advance_and_waves_respawn_at_the_new_spawn() -> None:
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_stages_advance_and_waves_respawn_at_the_new_spawn(backend: str) -> None:
     # Two attackers take stage 0 at 24 s. Attacker 0 dies at 40 s, which calls a wave:
     # it must appear in stage 1's spawn (area 2), not stage 0's (area 1).
     settings = replace(ROUND_SERVER, wave_dpr_attackers=0.5)
-    batch, rules = _play(_map(), _agents(2, 1), settings, hooks=(_kill_at(40.0, 0),), limit=45.0)
+    batch, rules = _play(_map(), _agents(2, 1), settings, hooks=(_kill_at(40.0, 0),), limit=45.0, backend=backend)
     result = _outcome(batch, rules)
     assert result["stages_done"][0] == pytest.approx(24.0, abs=TICK)  # type: ignore[index]
     assert result["stage"] == 1
@@ -153,13 +161,14 @@ def test_the_first_wave_goes_to_the_first_stage_spawn() -> None:
     batch, rules = _play(_map(), _agents(2, 1, attack_at=2), settings, hooks=(_kill_at(1.0, 0),), limit=2.0)
     assert batch.area_ids[0, 0] == 1
     assert batch.alive[0, 0]
-    assert rules.document(batch)["rounds"][0]["waves"] == [{"time": pytest.approx(1.0), "team": "attackers"}]  # type: ignore[index]
+    assert rules.document(batch)["rounds"][0]["waves"] == [{"time": pytest.approx(1.0), "team": "attackers"}]
 
 
-def test_attacker_waves_stop_when_the_configured_count_is_used() -> None:
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_attacker_waves_stop_when_the_configured_count_is_used(backend: str) -> None:
     settings = replace(ROUND_SERVER, wave_dpr_attackers=0.5, wave_count_attackers=1)
     hooks = (_kill_at(1.0, 0), _kill_at(2.0, 0))
-    batch, rules = _play(_map(), _agents(2, 1, attack_at=2), settings, hooks=hooks, limit=3.0)
+    batch, rules = _play(_map(), _agents(2, 1, attack_at=2), settings, hooks=hooks, limit=3.0, backend=backend)
     assert len(_outcome(batch, rules)["waves"]) == 1  # type: ignore[arg-type]
     assert not batch.alive[0, 0]
 
@@ -197,8 +206,9 @@ def _counter(**changes: object) -> GameSettings:
     return replace(ROUND_SERVER, counterattack_disable=False, counterattack_always=True, **changes)  # type: ignore[arg-type]
 
 
-def test_counterattacks_are_off_in_the_default_profile() -> None:
-    batch, rules = _play(_map(), _agents(1, 1), limit=40.0)
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_counterattacks_are_off_in_the_default_profile(backend: str) -> None:
+    batch, rules = _play(_map(), _agents(1, 1), limit=40.0, backend=backend)
     result = _outcome(batch, rules)
     assert result["stage"] == 1
     assert result["stages_done"][0] == pytest.approx(30.0, abs=TICK)  # type: ignore[index]
@@ -217,11 +227,12 @@ def test_a_held_zone_ends_the_counterattack_after_its_duration_and_the_stage_adv
     assert result["ended_at"] == pytest.approx(200.0, abs=TICK)
 
 
-def test_a_counterattack_waits_for_its_delay_before_the_defenders_can_retake_the_zone() -> None:
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_a_counterattack_waits_for_its_delay_before_the_defenders_can_retake_the_zone(backend: str) -> None:
     settings = _counter(counterattack_delay=12.0, counterattack_duration=65.0, wave_count_attackers=0)
     # The attacker dies right after the capture, so the defender walks in and retakes the zone.
     hooks = (_kill_at(31.0, 0), _place_defender(31.5, 3))
-    batch, rules = _play(_map(), _agents(1, 1), settings, hooks=hooks, limit=200.0)
+    batch, rules = _play(_map(), _agents(1, 1), settings, hooks=hooks, limit=200.0, backend=backend)
     result = _outcome(batch, rules)
     # Delay 12 s, then twice as fast as 30 s with one defender: 15 s.
     assert result["outcome"] == "defenders_win"
@@ -255,8 +266,9 @@ def test_the_chance_of_a_counterattack_follows_the_setting_when_not_always() -> 
     assert _outcome(batch, rules)["ended_at"] == pytest.approx(30.0, abs=TICK)
 
 
-def test_the_round_ends_at_the_time_limit() -> None:
-    batch, rules = _play(_map(), _agents(1, 1, attack_at=1), limit=30.0)
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_the_round_ends_at_the_time_limit(backend: str) -> None:
+    batch, rules = _play(_map(), _agents(1, 1, attack_at=1), limit=30.0, backend=backend)
     result = _outcome(batch, rules)
     assert result["outcome"] == "time_limit"
     assert result["ended_at"] == pytest.approx(30.0, abs=TICK)
@@ -293,7 +305,8 @@ def test_rule_results_are_the_same_bytes_on_every_run() -> None:
         batch, rules = _play(
             sim, agents, replace(ROUND_SERVER, wave_dpr_attackers=0.3), (engagement,), rounds=6, limit=60.0, seed=5
         )
-        return rules.document_bytes(batch)
+        data: bytes = rules.document_bytes(batch)
+        return data
 
     first = run()
     assert first == run()

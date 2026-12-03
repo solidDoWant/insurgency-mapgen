@@ -2,7 +2,7 @@
 
 For: developers of the simulator and the operator who runs the GPU half.
 
-`mapgen sim bench` times the NumPy simulator and its JAX port on the same scenario. The code is `mapgen.sim.bench`, `mapgen.sim.workload` and `mapgen.sim.jaxcore`. The JAX port is a spike. The production simulator stays on NumPy until the result of the benchmark says otherwise.
+`mapgen sim bench` times the JAX simulator and the NumPy reference simulator on the same scenario. The code is `mapgen.sim.bench`, `mapgen.sim.workload` and `mapgen.sim.jaxcore`. The spike said go, so JAX is the default backend. The JAX core is described in [the simulator core](sim-core.md#the-jax-core).
 
 ## The scenario
 
@@ -12,7 +12,7 @@ The JAX port uses 32-bit floats and its own random streams. It agrees with NumPy
 
 ## Commands
 
-Run `mapgen sim bench MAP.simmap.json --backend numpy|jax|jax-gpu`. `jax` runs on the device JAX picks. `jax-gpu` (also spelled `gpu`) is the same code, and the command stops with an error unless JAX sees a CUDA device. The map needs a ray matrix. If it has none, pass `--bsp DIR/NAME.bsp` once. The command then computes the matrix and saves it next to the map file.
+Run `mapgen sim bench MAP.simmap.json --backend numpy|jax|jax-gpu`. Without `--backend`, the command uses `jax`. `jax` runs on the device JAX picks. `jax-gpu` (also spelled `gpu`) is the same code, and the command stops with an error unless JAX sees a CUDA device. The map needs a ray matrix. If it has none, pass `--bsp DIR/NAME.bsp` once. The command then computes the matrix and saves it next to the map file.
 
 - `--rounds N` and `--batch-size B`: time N rounds (rounded up to whole batches) in batches of B.
 - `--sweep-batch [SIZES]`: also time each batch size in a comma list, to find where the device stops getting faster. Without a list, the sizes are 1,4,16,64,256,1024, and for `jax-gpu` 256,1024,4096,16384. A sweep run plays at most 16 batches, so small sizes stay short.

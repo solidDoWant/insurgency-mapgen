@@ -90,6 +90,10 @@ class CheckpointRules:
         self._respawn = [self._respawn_areas(i) for i in range(len(self.stages))]
         self._ready = False
 
+    def respawn_areas(self, index: int) -> tuple[tuple[int, ...], tuple[int, ...]]:
+        """The nav areas attackers and defenders respawn in on stage `index`."""
+        return self._respawn[index]
+
     @property
     def time_limit(self) -> float:
         """The batch time limit that matches the settings."""
