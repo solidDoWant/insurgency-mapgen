@@ -1239,3 +1239,48 @@ def test_each_equip_step_is_checked_and_logged_and_the_first_weapon_is_given_bac
     readme = (SOURCEMOD / "README.md").read_text()
     assert "`mapgen_puppet measure_equip_step uid=U weapon=W step=S result=E owner=O active=A`" in readme
     assert "`mapgen_puppet measure_restore uid=U weapon=W result=E active=A`" in readme
+
+
+def test_a_reload_try_tops_up_the_reserve_and_presses_reload_once_the_weapon_is_ready() -> None:
+    measure = _measure_source()
+    run = _function_body(measure, _MEASURE_RUN)
+    act = run[run.index("int weapon = EntRefToEntIndex(g_measureWeapon);", run.index("float elapsed")) :]
+    press = act[act.index("if (g_measureStep == 0") :]
+    # A weapon given after the kit was stripped comes with no reserve, so the game had nothing to load.
+    order = [
+        "WeaponReady(weapon) && !InReload(weapon)",
+        "g_measureClipBefore = MeasureClip(weapon);",
+        "MeasureFillReserve(client, weapon);",
+        "g_measureReserveBefore = MeasureReserve(client, weapon);",
+        'SetEntProp(weapon, Prop_Send, "m_iClip1", 0);',
+        "buttons |= INS_RELOAD;",
+        "g_measureSince = now;",
+    ]
+    assert [press.index(step) for step in order] == sorted(press.index(step) for step in order)
+    ammo_type = _function_body(measure, "int MeasureAmmoType(int client, int weapon)")
+    # m_iPrimaryAmmoType is one byte: masked, then bounds-checked against the m_iAmmo array.
+    assert 'GetEntProp(weapon, Prop_Send, "m_iPrimaryAmmoType") & 0xFF' in ammo_type
+    assert 'if (type >= GetEntPropArraySize(client, Prop_Send, "m_iAmmo"))' in ammo_type
+    reserve = _function_body(measure, "int MeasureReserve(int client, int weapon)")
+    assert 'GetEntProp(client, Prop_Send, "m_iAmmo", _, type)' in reserve
+    fill = _function_body(measure, "void MeasureFillReserve(int client, int weapon)")
+    assert 'SetEntProp(client, Prop_Send, "m_iAmmo", MEASURE_RESERVE_ROUNDS, _, type);' in fill
+
+
+def test_every_reload_try_logs_the_ammo_read_before_and_after() -> None:
+    measure = _measure_source()
+    log = _function_body(measure, "void MeasureLogAmmo(int client)")
+    assert (
+        "mapgen_puppet measure_ammo uid=%d weapon=%s clip_before=%d clip_after=%d reserve_before=%d"
+        " reserve_after=%d in_reload=%d" in log
+    )
+    fail = _function_body(measure, "void MeasureFail(int client, const char[] reason)")
+    assert fail.index("MeasureLogAmmo(client);") < fail.index("mapgen_puppet measure_failed")
+    run = _function_body(measure, _MEASURE_RUN)
+    done = run.index('"mapgen_puppet measure reload map=%s uid=%d weapon=%s seconds=%.3f"')
+    assert "MeasureLogAmmo(client);" in run[run.index("float elapsed") : done]
+    readme = (SOURCEMOD / "README.md").read_text()
+    assert (
+        "`mapgen_puppet measure_ammo uid=U weapon=W clip_before=C clip_after=D reserve_before=R"
+        " reserve_after=S in_reload=L`" in readme
+    )

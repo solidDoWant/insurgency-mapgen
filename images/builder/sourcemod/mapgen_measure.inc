@@ -27,8 +27,14 @@
 //   the log; a measure_mantle_try line adds the velocities for the operator.
 // - reload: at measure_reload, for each weapon classname in mapgen_puppet_measure_weapons (the
 //   operator takes them from the round server's theater, so none is written here), the plugin
-//   removes the puppet's weapons, gives the weapon, switches to it, sets m_iClip1 to 0,
-//   presses reload for one tick and logs the game seconds until m_iClip1 changes. The kit of the
+//   removes the puppet's weapons, gives the weapon, switches to it, waits until the weapon can
+//   fire and does not reload, fills the reserve of the weapon's ammo type (m_iAmmo of the player at
+//   m_iPrimaryAmmoType, as tug2's gg2_bot_smoke_suppress.sp tops up its bots' reserve), sets
+//   m_iClip1 to 0, presses reload for one tick and logs the game seconds from the press until
+//   m_iClip1 changes. A weapon given after the kit was removed comes with no reserve, so without
+//   the fill the game has nothing to load and the magazine stays empty. Each reload try that got
+//   as far as the act logs a measure_ammo line before its result: the magazine and the reserve
+//   read at the press and at the end, and whether m_bInReload was ever set. The kit of the
 //   puppet's class fills the slot a given weapon needs, and the game does not equip a weapon into a
 //   full slot; removing the held weapons first is how tug2's gg2_bomber.sp and bm2_respawn.sp make
 //   room before they give or switch a weapon (RemovePlayerItem, then the "Kill" input). When the
@@ -82,6 +88,9 @@
 #define MEASURE_JUMP_SECONDS 3.0
 #define MEASURE_MANTLE_SECONDS 3.0
 #define MEASURE_RELOAD_SECONDS 15.0
+// The reserve a reload try gives the weapon's ammo type: the value tug2's gg2_bot_smoke_suppress.sp
+// tops its bots up to, more than any magazine takes.
+#define MEASURE_RESERVE_ROUNDS 150
 // How far below the ledge top a standing origin still counts as on the ledge.
 #define MEASURE_LEDGE_SLACK 2.0
 // How far east of its station each ledge's face is (fixture_measure, tests/fixtures/src).
@@ -123,6 +132,12 @@ float g_measureStart[3];
 float g_measureTop = 0.0;
 int g_measureStep = 0;
 int g_measureWeapon = INVALID_ENT_REFERENCE;
+// The ammo of the running reload try, for the measure_ammo line: the magazine before it was
+// emptied and the reserve after the fill, both read at the press (-1 before the press), and whether
+// the weapon was seen reloading.
+int g_measureClipBefore = -1;
+int g_measureReserveBefore = -1;
+bool g_measureReloading = false;
 // When the plugin next calls the switch to the weapon of a reload try.
 float g_measureNextSwitch = 0.0;
 // CBasePlayer::Weapon_Switch, null when SourceMod's gamedata has no offset for it.
@@ -390,10 +405,74 @@ void MeasureNext(int client)
 
 void MeasureFail(int client, const char[] reason)
 {
+    if (g_tryKind[g_measureTry] == MEASURE_RELOAD)
+    {
+        MeasureLogAmmo(client);
+    }
     char held[64];
     MeasureActiveWeapon(client, held, sizeof(held));
     LogToGame("mapgen_puppet measure_failed uid=%d kind=%d weapon=%s active=%s reason=%s", GetClientUserId(client), g_tryKind[g_measureTry], g_tryWeapon[g_measureTry], held, reason);
     MeasureNext(client);
+}
+
+// The magazine of `weapon`, -1 when it has none.
+int MeasureClip(int weapon)
+{
+    if (weapon <= 0 || !IsValidEntity(weapon) || !HasEntProp(weapon, Prop_Send, "m_iClip1"))
+    {
+        return -1;
+    }
+    return GetEntProp(weapon, Prop_Send, "m_iClip1");
+}
+
+// The index into the player's m_iAmmo of `weapon`'s ammo type, -1 when it has none. The type is one
+// byte, so it is masked back to unsigned before it is used as an index (tug2's LoadoutSaverSlots.sp).
+int MeasureAmmoType(int client, int weapon)
+{
+    if (weapon <= 0 || !IsValidEntity(weapon) || !HasEntProp(weapon, Prop_Send, "m_iPrimaryAmmoType"))
+    {
+        return -1;
+    }
+    int type = GetEntProp(weapon, Prop_Send, "m_iPrimaryAmmoType") & 0xFF;
+    if (type >= GetEntPropArraySize(client, Prop_Send, "m_iAmmo"))
+    {
+        return -1;
+    }
+    return type;
+}
+
+// The player's reserve of `weapon`'s ammo type, -1 when the weapon has no ammo type.
+int MeasureReserve(int client, int weapon)
+{
+    int type = MeasureAmmoType(client, weapon);
+    if (type < 0)
+    {
+        return -1;
+    }
+    return GetEntProp(client, Prop_Send, "m_iAmmo", _, type);
+}
+
+// Gives the player MEASURE_RESERVE_ROUNDS of `weapon`'s ammo type, so a reload has rounds to load.
+void MeasureFillReserve(int client, int weapon)
+{
+    int type = MeasureAmmoType(client, weapon);
+    if (type >= 0)
+    {
+        SetEntProp(client, Prop_Send, "m_iAmmo", MEASURE_RESERVE_ROUNDS, _, type);
+    }
+}
+
+// Logs the ammo of the running reload try: the values read at the press and the ones read now.
+void MeasureLogAmmo(int client)
+{
+    int weapon = EntRefToEntIndex(g_measureWeapon);
+    if (weapon == INVALID_ENT_REFERENCE)
+    {
+        weapon = -1;
+    }
+    LogToGame("mapgen_puppet measure_ammo uid=%d weapon=%s clip_before=%d clip_after=%d reserve_before=%d reserve_after=%d in_reload=%d",
+        GetClientUserId(client), g_tryWeapon[g_measureTry], g_measureClipBefore, MeasureClip(weapon),
+        g_measureReserveBefore, weapon == -1 ? -1 : MeasureReserve(client, weapon), g_measureReloading);
 }
 
 // The classname of the puppet's active weapon, "none" when it holds none.
@@ -558,6 +637,9 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
         TeleportEntity(client, g_tryStation[t], angles, still);
         if (g_tryKind[t] == MEASURE_RELOAD)
         {
+            g_measureClipBefore = -1;
+            g_measureReserveBefore = -1;
+            g_measureReloading = false;
             MeasureStripWeapons(client);
             MeasureLogStep(client, g_tryWeapon[t], "strip", 0);
             int weapon = GivePlayerItem(client, g_tryWeapon[t]);
@@ -722,15 +804,33 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
         MeasureFail(client, "weapon_gone");
         return Plugin_Changed;
     }
-    if (g_measureStep == 0)
+    if (g_measureStep == 1 && InReload(weapon))
     {
-        // The game reads the empty clip when it runs this command's reload press.
+        g_measureReloading = true;
+    }
+    if (g_measureStep == 0 && WeaponReady(weapon) && !InReload(weapon))
+    {
+        // The press counts only once the weapon can act: a weapon still drawing ignores it. The
+        // game reads the full reserve and the empty clip when it runs this command's reload press,
+        // and the time is counted from it.
+        g_measureClipBefore = MeasureClip(weapon);
+        MeasureFillReserve(client, weapon);
+        g_measureReserveBefore = MeasureReserve(client, weapon);
         SetEntProp(weapon, Prop_Send, "m_iClip1", 0);
         buttons |= INS_RELOAD;
+        g_measureSince = now;
         g_measureStep = 1;
+    }
+    else if (g_measureStep == 0)
+    {
+        if (elapsed >= MEASURE_RELOAD_SECONDS)
+        {
+            MeasureFail(client, "not_ready");
+        }
     }
     else if (GetEntProp(weapon, Prop_Send, "m_iClip1") != 0)
     {
+        MeasureLogAmmo(client);
         LogToGame("mapgen_puppet measure reload map=%s uid=%d weapon=%s seconds=%.3f", map, uid, g_tryWeapon[t], elapsed);
         MeasureNext(client);
     }
