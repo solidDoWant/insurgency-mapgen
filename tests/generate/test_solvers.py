@@ -156,18 +156,29 @@ def test_grid_rounding_ties_go_away_from_zero(value: int, expected: int) -> None
     assert round_to_grid(value) == expected
 
 
-def test_capture_zone_grows_around_the_centre_then_shifts_inside() -> None:
+def test_capture_zone_in_a_yard_grows_to_the_wall_and_the_cover_around_it() -> None:
     data = base()
-    # Area plaza spans x 800..1312; the zone sits at its right edge.
+    # Area plaza spans x 800..1312, y 0..512; crate_plaza ends at x 1104 and the zone sits at the right edge.
     find(data["stages"], "stage_plaza")["objective"]["zone"] = {"min": [1248, 160, 0], "size": [64, 64, 128]}
     fixed, changes = solve(spec_of(data))
     zone = next(s for s in fixed.stages if s.id == "stage_plaza").objective.zone  # type: ignore[union-attr]
     assert zone is not None
-    assert zone.size[:2] == (128, 128)
-    assert zone.min[0] == 1312 - 128  # grown to the left edge of the centre, then shifted in
-    assert zone.min[1] == 128  # grown evenly around the centre
+    assert zone.min[0] == 1104  # the crate's east face stops it
+    assert zone.max[0] == 1312 - 8  # 8 units inside the east wall
+    assert (zone.min[1], zone.max[1]) == (8, 512 - 8)
     assert {c.solver for c in changes} == {"capture zones"}
     assert lint_spec(fixed) == []
+
+
+def test_capture_zone_in_a_room_fills_it_8_units_inside_the_walls() -> None:
+    data = base()
+    data["stages"][0]["objective"]["zone"] = {"min": [816, 544, 0], "size": [128, 128, 128]}
+    data["stages"][0]["defenders"]["area"] = "hall_north"
+    data["stages"][0]["defenders"]["zone"] = {"min": [528, 256, 0], "size": [256, 256, 128]}
+    fixed, _ = solve(spec_of(data))
+    zone = fixed.stages[0].objective.zone  # type: ignore[union-attr]
+    assert zone is not None
+    assert (zone.min[:2], zone.max[:2]) == ((808, 536), (1304, 776))
 
 
 def test_clean_spec_is_unchanged() -> None:

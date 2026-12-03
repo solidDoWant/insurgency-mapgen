@@ -28,6 +28,10 @@ MIN_CAPTURE_SIZE = 128
 MAX_CAPTURE_HALF = 384
 # Height above the floor of the point the objective check tests against a capture zone's brush.
 CAPTURE_REACH = 36
+# A capture zone's edge sits this far inside the wall it faces.
+CAPTURE_INSET = 8
+# In a yard an edge may sit this far from the wall or cover face that bounds the zone.
+YARD_FLUSH_LIMIT = 64
 # Spawn points sit 64 units apart: the player hull (32 wide) plus a margin. Closer points let bots
 # that spawn on taken points overlap and stay stuck.
 SPAWN_SPACING = 64
@@ -117,7 +121,11 @@ def _grid_values(spec: Spec) -> Iterator[tuple[tuple[str, ...], str, int]]:
         yield from (((cover.id,), "size", n) for n in cover.size)
     for stage in spec.stages:
         for label, box in _stage_boxes(stage):
-            yield from (((stage.id,), label, n) for n in (*box.min, *box.size))
+            values: tuple[int, ...] = (*box.min, *box.size)
+            if label == "objective zone":
+                # A capture zone sits `CAPTURE_INSET` inside its walls, so only its height is on the grid.
+                values = (box.min[2], box.size[2])
+            yield from (((stage.id,), label, n) for n in values)
         if stage.objective is not None and stage.objective.position is not None:
             yield from (((stage.id,), "position", n) for n in stage.objective.position)
 
@@ -541,24 +549,75 @@ def capture_zone_reaches_floor(zone: Box, area: Area) -> bool:
     return zone.min[2] <= area.min[2] + CAPTURE_REACH <= zone.max[2]
 
 
-def written_capture_zone(zone: Box, area: Area) -> Box:
-    """The capture zone as written: the spec's zone grown about its centre to fill the area it guards.
+def _capture_limits(zone: Box, area: Area, cover: list[Box], axis: int, inset: int) -> tuple[int, int]:
+    """Where a capture zone stops growing along one axis: the nearest wall (inset) or cover face past each edge.
 
-    A room is filled to its walls; a larger yard is filled up to `MAX_CAPTURE_HALF` each way.
-    The zone never grows past the area's walls and never shrinks below the spec's zone, and its
-    centre (the control point) stays where the spec put it. Height is the spec's.
+    Cover counts only when it overlaps the zone on the other horizontal axis and in height, and lies
+    wholly past the zone's edge, so cover standing inside the zone does not stop it.
+    """
+    other = 1 - axis
+    low, high = area.min[axis] + inset, area.box.max[axis] - inset
+    for box in cover:
+        if not (box.min[other] < zone.max[other] and zone.min[other] < box.max[other]):
+            continue
+        if not (box.min[2] < zone.max[2] and zone.min[2] < box.max[2]):
+            continue
+        if box.max[axis] <= zone.min[axis]:
+            low = max(low, box.max[axis])
+        if box.min[axis] >= zone.max[axis]:
+            high = min(high, box.min[axis])
+    return low, high
+
+
+def capture_zone_fit(zone: Box, area: Area, cover: list[Box]) -> Box:
+    """The capture zone as it is written: the spec's zone grown to the walls, inset, or to the cover around it.
+
+    A room is filled to its walls. In a yard each edge grows until it meets a wall or a cover face,
+    but no further than `MAX_CAPTURE_HALF` from the zone's centre. The zone never crosses a wall.
+    If the walls and cover leave no room around the spec's centre, the spec's zone is kept. Height is the spec's.
     """
     low = list(zone.min)
     size = list(zone.size)
     for axis in (0, 1):
-        centre2 = 2 * zone.min[axis] + zone.size[axis]  # twice the centre, to stay in integers
-        reach2 = min(
-            2 * MAX_CAPTURE_HALF, centre2 - 2 * area.min[axis], 2 * (area.min[axis] + area.size[axis]) - centre2
-        )
-        half2 = max(zone.size[axis], reach2)
-        low[axis] = (centre2 - half2) // 2
-        size[axis] = half2
+        stop_low, stop_high = _capture_limits(zone, area, cover, axis, CAPTURE_INSET)
+        if area.kind == "yard":
+            centre2 = 2 * zone.min[axis] + zone.size[axis]  # twice the centre, to stay in integers
+            stop_low = max(stop_low, (centre2 - 2 * MAX_CAPTURE_HALF) // 2)
+            stop_high = min(stop_high, (centre2 + 2 * MAX_CAPTURE_HALF) // 2)
+        centre = zone.min[axis] + zone.size[axis] // 2
+        if stop_low < centre < stop_high:
+            low[axis], size[axis] = stop_low, stop_high - stop_low
     return Box(min=(low[0], low[1], low[2]), size=(size[0], size[1], size[2]))
+
+
+def written_capture_zone(zone: Box, area: Area, cover: list[Box] | None = None) -> Box:
+    """The capture zone as written to the map (see `capture_zone_fit`)."""
+    return capture_zone_fit(zone, area, cover or [])
+
+
+def _not_flush(zone: Box, area: Area, cover: list[Box]) -> list[str]:
+    """The zone's edges that sit too far from the wall (a room) or the wall or cover face (a yard)."""
+    names = (("west", "east"), ("south", "north"))
+    found = []
+    for axis in (0, 1):
+        if area.kind == "room":
+            gaps = (zone.min[axis] - area.min[axis], area.box.max[axis] - zone.max[axis])
+            limit = CAPTURE_INSET + GRID
+        else:
+            if zone.size[axis] >= 2 * MAX_CAPTURE_HALF:
+                continue
+            low, high = _capture_limits(zone, area, cover, axis, 0)
+            gaps = (zone.min[axis] - low, high - zone.max[axis])
+            limit = YARD_FLUSH_LIMIT
+        wall_gaps = (zone.min[axis] - area.min[axis], area.box.max[axis] - zone.max[axis])
+        for side, gap in enumerate(gaps):
+            if wall_gaps[side] < CAPTURE_INSET:
+                found.append(
+                    f"{names[axis][side]} edge is {wall_gaps[side]} units from its wall, under {CAPTURE_INSET}"
+                )
+            elif gap > limit:
+                found.append(f"{names[axis][side]} edge is {gap} units from its wall")
+    return found
 
 
 def _objective_area(spec: Spec, stage: Stage, findings: list[Finding]) -> Area | None:
@@ -584,8 +643,15 @@ def _objective_area(spec: Spec, stage: Stage, findings: list[Finding]) -> Area |
                 findings,
                 "capture-zone-crosses-wall",
                 ids,
-                f"capture zone of stage {stage.id} is not inside one area, so it crosses a wall",
+                f"capture zone of stage {stage.id} is not inside one area, so it crosses the wall of "
+                + ", ".join(a.id for a in ordered if _intersects(zone, a.box)),
             )
+        if found is not None:
+            cover = [c.box for c in spec.cover if c.area == found.id]
+            for edge in _not_flush(zone, found, cover):
+                _find(
+                    findings, "capture-zone-not-flush", ids, f"capture zone of stage {stage.id}: {edge} of {found.id}"
+                )
         if found is not None and not capture_zone_reaches_floor(zone, found):
             _find(
                 findings,

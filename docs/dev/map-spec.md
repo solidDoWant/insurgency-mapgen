@@ -24,7 +24,9 @@ Spawn points sit on a 64-unit grid: the player hull plus a margin, so two bots n
 
 `capture-zone-off-floor` means that the capture zone's brush does not span the height 36 units above the floor of its area. The objective check looks for nav areas at that height, so such a zone covers none. The solvers move the zone's bottom to the floor and make it at least 48 units tall.
 
-`capture-zone-crosses-wall` means that the capture zone is not inside one area, so a wall cuts through it. The map writer also grows the zone about its centre to fill the area it guards (up to 768 units across, the size of the larger official zones) and never past the area's walls. The spec check on the written VMF fails when a written zone is not inside one area.
+`capture-zone-crosses-wall` means that the capture zone is not inside one area, so a wall cuts through it. The message names the areas the zone touches. The spec check on the written VMF fails when a written zone is not inside one area.
+
+`capture-zone-not-flush` means that a capture zone edge is too far from what bounds it, or too close to a wall. In a room, an edge more than 24 units (the 8-unit inset plus one grid step) from its wall is a finding. In a yard, an edge more than 64 units from the wall or the cover face past it is a finding; a zone 768 units across or more is exempt on that axis. An edge less than 8 units from a wall is also a finding. The solvers set the zone to the room's interior, 8 units inside every wall. In a yard they grow each edge to 8 units inside the wall or to the cover face around the zone, up to 384 units each way from its centre. The map writer applies the same rule, so the written zone never crosses a wall. The grid check skips a capture zone's horizontal values, because of the 8-unit inset.
 
 ## Finding codes
 
@@ -33,7 +35,7 @@ Spawn points sit on a 64-unit grid: the player hull plus a margin, so two bots n
 | Reader | `bad-yaml`, `unknown-key`, `bad-id`, `duplicate-id`, `missing-value`, `bad-value` |
 | Structure | `off-grid`, `bad-size`, `unknown-reference`, `overlapping-areas`, `areas-too-close`, `sky-too-low`, `opening-not-on-shared-wall`, `opening-outside-shared-section`, `opening-too-tall`, `openings-overlap`, `window-without-sill`, `opening-needs-ramp`, `ramp-without-height-change`, `ramp-too-steep`, `ramp-too-long`, `cover-outside-area`, `cover-overlaps-cover`, `cover-blocks-path`, `cover-near-miss-gap`, `bad-target-range` |
 | Player fit | `room-too-low`, `door-too-small`, `window-too-small` |
-| Objectives | `too-few-stages`, `missing-objective`, `missing-spawn`, `capture-zone-too-small`, `capture-zone-off-floor`, `capture-zone-crosses-wall`, `objective-outside-area`, `spawn-zone-outside-area`, `spawn-zone-crosses-areas` |
+| Objectives | `too-few-stages`, `missing-objective`, `missing-spawn`, `capture-zone-too-small`, `capture-zone-off-floor`, `capture-zone-crosses-wall`, `capture-zone-not-flush`, `objective-outside-area`, `spawn-zone-outside-area`, `spawn-zone-crosses-areas` |
 | Reachability | `unreachable-objective` |
 | Spawns | `too-few-spawn-points`, `spawn-zone-too-small`, `defender-spawn-in-objective-area`, `defender-spawn-on-attacker-route`, `defender-spawn-behind-objective`, `attacker-spawn-not-taken`, `spawn-points-bunched`, `spawn-area-few-exits` |
 
