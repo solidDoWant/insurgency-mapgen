@@ -59,6 +59,7 @@
 
 #include <sourcemod>
 #include <sdktools>
+#include <profiler>
 #include <ripext>
 
 #pragma semicolon 1
@@ -154,6 +155,14 @@
 #define SHOT_TRACE_OVERSHOOT 16.0
 // The hit logging level the plugin holds: 3 makes the game log an `attacked` line for each hit.
 #define LOG_DETAIL 3
+// The plugin's own cost per call, summed over COST_SECONDS of game time into a fixed histogram of
+// COST_BINS bins COST_BIN_US microseconds wide; a call past the last bin counts in COST_BINS.
+#define COST_SECONDS 10.0
+#define COST_BINS 2000
+#define COST_BIN_US 1
+#define COST_RUN_CMD 0
+#define COST_GAME_FRAME 1
+#define COST_CALLBACKS 2
 // A primitive steers to its point of the moment; closer than this it holds still.
 #define PRIMITIVE_ARRIVE 1.0
 #define PRIMITIVE_NONE -1
@@ -339,6 +348,17 @@ float g_eventTime[MAXPLAYERS + 1][EVENTS_KEPT];
 float g_eventPos[MAXPLAYERS + 1][EVENTS_KEPT][3];
 int g_eventNext[MAXPLAYERS + 1];
 
+// The cost of OnPlayerRunCmd (per puppet call) and OnGameFrame since the last timing line. Each
+// callback has its own profiler: SourceMod's Profiler reads the high-resolution clock, while
+// GetEngineTime() is a 32-bit float of the seconds since the server started, whose step passes
+// 60 microseconds after 1000 seconds.
+Profiler g_costProfiler[COST_CALLBACKS];
+int g_costCalls[COST_CALLBACKS];
+float g_costSum[COST_CALLBACKS];
+float g_costMax[COST_CALLBACKS];
+int g_costBins[COST_CALLBACKS][COST_BINS + 1];
+char COST_NAMES[][] = {"run_cmd", "game_frame"};
+
 public void OnPluginStart()
 {
     g_count = CreateConVar("mapgen_puppet_count", "0", "Number of Security puppets", _, true, 0.0, true, float(MAX_PUPPETS));
@@ -395,6 +415,82 @@ public void OnPluginStart()
     }
     CreateTimer(DECISION_STEP, Timer_Step, _, TIMER_REPEAT);
     CreateTimer(DIAGNOSTIC_SECONDS, Timer_Diagnostic, _, TIMER_REPEAT);
+    for (int c = 0; c < COST_CALLBACKS; c++)
+    {
+        g_costProfiler[c] = new Profiler();
+    }
+    CreateTimer(COST_SECONDS, Timer_Cost, _, TIMER_REPEAT);
+}
+
+// Adds one call of `seconds` to the cost of callback `c`.
+void RecordCost(int c, float seconds)
+{
+    float us = seconds * 1000000.0;
+    int bin = RoundToFloor(us / float(COST_BIN_US));
+    if (bin < 0)
+    {
+        bin = 0;
+    }
+    else if (bin > COST_BINS)
+    {
+        bin = COST_BINS;
+    }
+    g_costBins[c][bin]++;
+    g_costCalls[c]++;
+    g_costSum[c] += us;
+    if (us > g_costMax[c])
+    {
+        g_costMax[c] = us;
+    }
+}
+
+// Stops the profiler of callback `c` and adds the call to its cost.
+void StopCost(int c)
+{
+    g_costProfiler[c].Stop();
+    RecordCost(c, g_costProfiler[c].Time);
+}
+
+// The upper edge in microseconds of the bin that holds the 99th percentile call of callback `c`,
+// or the largest call when that call is past the last bin.
+float CostP99(int c)
+{
+    // The rank of the 99th percentile call, counted from 1: ceil(0.99 * calls).
+    int rank = (g_costCalls[c] * 99 + 99) / 100;
+    int seen = 0;
+    for (int bin = 0; bin < COST_BINS; bin++)
+    {
+        seen += g_costBins[c][bin];
+        if (seen >= rank)
+        {
+            return float((bin + 1) * COST_BIN_US);
+        }
+    }
+    return g_costMax[c];
+}
+
+// Every COST_SECONDS of game time, one line per callback with its calls, mean, p99 and max
+// microseconds since the line before; then the histogram starts again.
+public Action Timer_Cost(Handle timer)
+{
+    for (int c = 0; c < COST_CALLBACKS; c++)
+    {
+        float mean = g_costCalls[c] > 0 ? g_costSum[c] / float(g_costCalls[c]) : 0.0;
+        float p99 = g_costCalls[c] > 0 ? CostP99(c) : 0.0;
+        if (g_roundLive)
+        {
+            LogToGame("mapgen_puppet timing callback=%s calls=%d mean_us=%.1f p99_us=%.1f max_us=%.1f t=%.2f",
+                COST_NAMES[c], g_costCalls[c], mean, p99, g_costMax[c], RoundTime());
+        }
+        g_costCalls[c] = 0;
+        g_costSum[c] = 0.0;
+        g_costMax[c] = 0.0;
+        for (int bin = 0; bin <= COST_BINS; bin++)
+        {
+            g_costBins[c][bin] = 0;
+        }
+    }
+    return Plugin_Continue;
 }
 
 public void OnMapStart()
@@ -1604,8 +1700,10 @@ void WriteCommandInt(int offset, int value)
 // PlayerRunCommand, where OnPlayerRunCmd fills it from the puppet's command.
 public void OnGameFrame()
 {
+    g_costProfiler[COST_GAME_FRAME].Start();
     if (!g_roundLive || g_processUsercmds == null)
     {
+        StopCost(COST_GAME_FRAME);
         return;
     }
     for (int i = 0; i < g_puppetCount; i++)
@@ -1620,6 +1718,7 @@ public void OnGameFrame()
             g_userCmds[client]++;
         }
     }
+    StopCost(COST_GAME_FRAME);
 }
 
 // The velocity and view the game gave a puppet once a user command ran.
@@ -2420,9 +2519,12 @@ public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3
     {
         return Plugin_Continue;
     }
+    g_costProfiler[COST_RUN_CMD].Start();
     if (Measuring())
     {
-        return MeasureRunCmd(client, buttons, vel, angles);
+        Action measured = MeasureRunCmd(client, buttons, vel, angles);
+        StopCost(COST_RUN_CMD);
+        return measured;
     }
     float eye[3];
     float origin[3];
@@ -2516,6 +2618,7 @@ public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3
     g_setButtons[client] = buttons;
     g_setVel[client] = vel;
     g_setAngles[client] = angles;
+    StopCost(COST_RUN_CMD);
     return Plugin_Changed;
 }
 
