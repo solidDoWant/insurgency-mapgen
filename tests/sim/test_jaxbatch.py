@@ -1,0 +1,87 @@
+"""The JAX simulator core against the NumPy core, in distribution, on the checkpoint fixture map."""
+
+from __future__ import annotations
+
+import statistics
+from pathlib import Path
+
+from mapgen.cli import build_parser
+from mapgen.sim.checkpoint import CheckpointRules
+from mapgen.sim.core import AgentSpec, Batch
+from mapgen.sim.engagement import Engagement
+from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules, JaxEngagement
+from mapgen.sim.map import SimMap
+from mapgen.sim.screen import load_sim_map
+from mapgen.sim.settings import ROUND_SERVER
+
+BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
+ROUNDS = 400
+TIME_LIMIT = 120.0
+# About a third of the rounds take the objective, so with 400 rounds each the standard error of the
+# difference of the two means is about 0.033 objectives; the times per objective spread by a few
+# seconds, about 0.4 seconds for the difference. Both tolerances allow about 3 standard errors.
+OBJECTIVES_TOLERANCE = 0.1
+SECONDS_TOLERANCE = 1.5
+
+
+def _agents(sim: SimMap) -> list[AgentSpec]:
+    stage = sim.stages[0]
+    assert sim.attacking_team is not None
+    assert stage.attacker_spawn is not None
+    assert stage.defender_spawn is not None
+    assert stage.objective is not None
+    attack = (stage.attacker_spawn.nav_areas[0], stage.objective.nav_areas[0])
+    defend = (stage.defender_spawn.nav_areas[0],)
+    defending_team = next(t for t in (2, 3) if t != sim.attacking_team)
+    return [AgentSpec(sim.attacking_team, (attack,)) for _ in range(3)] + [
+        AgentSpec(defending_team, (defend,)) for _ in range(3)
+    ]
+
+
+def _objectives_and_times(backend: str, seed: int) -> tuple[float, float]:
+    sim = load_sim_map(BSP)
+    weapons = ["rifle"] * 6
+    if backend == "jax":
+        jax_rules = JaxCheckpointRules(sim, ROUND_SERVER)
+        rules: CheckpointRules | JaxCheckpointRules = jax_rules
+        batch: Batch | JaxBatch = JaxBatch(
+            sim,
+            _agents(sim),
+            seed=seed,
+            rounds=ROUNDS,
+            time_limit=TIME_LIMIT,
+            hooks=(JaxEngagement(weapons), jax_rules),
+            ends_on_arrival=False,
+        )
+    else:
+        rules = CheckpointRules(sim, ROUND_SERVER)
+        # Both cores see through the ray matrix alone, so the comparison is about the rest of the core.
+        batch = Batch(
+            sim,
+            _agents(sim),
+            seed=seed,
+            rounds=ROUNDS,
+            time_limit=TIME_LIMIT,
+            hooks=(Engagement(weapons), rules),
+            ends_on_arrival=False,
+            refine_sight=lambda _map, _positions, candidates: candidates,
+        )
+    batch.run()
+    rounds = rules.document(batch)["rounds"]  # type: ignore[arg-type]
+    assert isinstance(rounds, list)
+    done = [t for r in rounds for t in r["stages_done"] if t is not None]
+    return len(done) / len(rounds), statistics.fmean(done)
+
+
+def test_the_jax_core_agrees_with_the_numpy_core_on_objectives_and_time_per_objective() -> None:
+    reference_objectives, reference_seconds = _objectives_and_times("numpy", seed=11)
+    objectives, seconds = _objectives_and_times("jax", seed=12)
+    # The rounds must both take objectives and fail to, or agreeing would mean little.
+    assert 0.1 < reference_objectives < 0.9
+    assert abs(objectives - reference_objectives) < OBJECTIVES_TOLERANCE
+    assert abs(seconds - reference_seconds) < SECONDS_TOLERANCE
+
+
+def test_the_bench_command_plays_on_the_jax_core_by_default() -> None:
+    arguments = build_parser().parse_args(["sim", "bench", "some_map.json"])
+    assert arguments.backend == "jax"

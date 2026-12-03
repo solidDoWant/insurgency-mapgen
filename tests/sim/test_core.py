@@ -10,9 +10,9 @@ import pytest
 
 from mapgen.analyze.output import dumps
 from mapgen.model.objectives import VERTICAL_TOLERANCE
-from mapgen.sim.core import AgentSpec, Batch, run_batch
+from mapgen.sim.core import AgentSpec
 from mapgen.sim.map import SimArea, SimEdge, SimMap, visibility_matrix
-from tests.sim.support import OPEN_AIR, with_rays_like_nav
+from tests.sim.support import BACKENDS, batch_bytes, new_batch, with_rays_like_nav
 
 Vec3 = tuple[float, float, float]
 
@@ -78,10 +78,11 @@ def _agents() -> list[AgentSpec]:
     ]
 
 
-def test_same_seed_gives_identical_bytes_and_another_seed_differs() -> None:
-    first = run_batch(_map(), _agents(), seed=7, rounds=40, time_limit=60.0, mesh=OPEN_AIR)
-    second = run_batch(_map(), _agents(), seed=7, rounds=40, time_limit=60.0, mesh=OPEN_AIR)
-    other = run_batch(_map(), _agents(), seed=8, rounds=40, time_limit=60.0, mesh=OPEN_AIR)
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_same_seed_gives_identical_bytes_and_another_seed_differs(backend: str) -> None:
+    first = batch_bytes(backend, _map(), _agents(), seed=7, rounds=40, time_limit=60.0)
+    second = batch_bytes(backend, _map(), _agents(), seed=7, rounds=40, time_limit=60.0)
+    other = batch_bytes(backend, _map(), _agents(), seed=8, rounds=40, time_limit=60.0)
     assert first == second
     rounds = json.loads(first)["rounds"]
     assert len({json.dumps(r["agents"]) for r in rounds}) > 1, "the rounds of one batch differ"
@@ -89,10 +90,11 @@ def test_same_seed_gives_identical_bytes_and_another_seed_differs() -> None:
     assert json.loads(first)["schema"] == {"name": "sim_rounds", "version": 1}
 
 
-def test_a_round_gives_the_same_bytes_in_a_batch_of_one_and_of_a_thousand() -> None:
-    single = Batch(_map(), _agents(), seed=11, rounds=1, time_limit=60.0, mesh=OPEN_AIR)
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_a_round_gives_the_same_bytes_in_a_batch_of_one_and_of_a_thousand(backend: str) -> None:
+    single = new_batch(backend, _map(), _agents(), seed=11, rounds=1, time_limit=60.0)
     single.run()
-    many = Batch(_map(), _agents(), seed=11, rounds=1000, time_limit=60.0, mesh=OPEN_AIR)
+    many = new_batch(backend, _map(), _agents(), seed=11, rounds=1000, time_limit=60.0)
     many.run()
     alone = single.document()["rounds"]
     together = many.document()["rounds"]
@@ -101,14 +103,13 @@ def test_a_round_gives_the_same_bytes_in_a_batch_of_one_and_of_a_thousand() -> N
     assert dumps({"round": alone[0]}) == dumps({"round": together[0]})
 
 
+@pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize("gait", ["sprint", "walk", "crouch"])
-def test_arrival_time_is_path_length_over_speed(gait: str) -> None:
+def test_arrival_time_is_path_length_over_speed(backend: str, gait: str) -> None:
     sim = _map()
-    batch = Batch(
-        sim, [AgentSpec(team=2, routes=((1, 4),), gait=gait)], seed=0, rounds=1, time_limit=60.0, mesh=OPEN_AIR
-    )
+    batch = new_batch(backend, sim, [AgentSpec(team=2, routes=((1, 4),), gait=gait)], seed=0, rounds=1, time_limit=60.0)
     batch.run()
-    agent = batch.document()["rounds"][0]["agents"][0]  # type: ignore[index]
+    agent = batch.document()["rounds"][0]["agents"][0]
     assert agent["route"] == [1, 2, 3, 4]
     distance = {(e.source, e.target): e.distance for e in sim.edges}
     length = sum(distance[pair] for pair in itertools.pairwise(agent["route"]))
@@ -124,8 +125,9 @@ def _inside(area_id: int, position: Vec3) -> bool:
     return min(z_north, z_south) - VERTICAL_TOLERANCE <= z <= max(z_north, z_south) + VERTICAL_TOLERANCE
 
 
-def test_no_agent_is_ever_outside_a_nav_area() -> None:
-    batch = Batch(_map(), _agents(), seed=3, rounds=30, time_limit=30.0, mesh=OPEN_AIR)
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_no_agent_is_ever_outside_a_nav_area(backend: str) -> None:
+    batch = new_batch(backend, _map(), _agents(), seed=3, rounds=30, time_limit=30.0)
     ticks = 0
     while not batch.finished:
         batch.step()
@@ -137,8 +139,9 @@ def test_no_agent_is_ever_outside_a_nav_area() -> None:
     assert ticks > 10
 
 
-def test_an_agent_on_a_ladder_counts_as_inside_the_area_it_leaves() -> None:
-    batch = Batch(_map(), [AgentSpec(team=2, routes=((5, 7),))], seed=0, rounds=1, time_limit=30.0, mesh=OPEN_AIR)
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_an_agent_on_a_ladder_counts_as_inside_the_area_it_leaves(backend: str) -> None:
+    batch = new_batch(backend, _map(), [AgentSpec(team=2, routes=((5, 7),))], seed=0, rounds=1, time_limit=30.0)
     areas = []
     while not batch.finished:
         batch.step()

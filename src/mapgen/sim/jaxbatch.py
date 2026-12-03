@@ -1,0 +1,763 @@
+"""The simulator core on JAX: many rounds on one simulator map, stepped together.
+
+`JaxBatch` has the public interface of `mapgen.sim.core.Batch` (agents with routes
+and gaits, `step`, `run`, `place`, `set_route`, `document`) and follows the same
+rules: movement on the walkable graph, sight from the map's ray matrix, and tick
+hooks after movement and sight. One tick of one round is a JAX function, `vmap`ped
+over the rounds and jitted; `jax.default_backend()` picks the GPU or the CPU.
+
+Randomness. Round `i` of a seed gets the key made of the two words of
+`np.random.SeedSequence(seed).spawn(...)[i].generate_state(2)`, the same child
+seed the NumPy core uses. Each tick folds the tick number into it and each hook
+folds its position in the hook list into that, so a round depends only on the
+seed and its index, never on the batch size. Route choice uses the round key
+folded with tick 0, which no tick uses.
+
+Hooks. A JAX hook (`JaxHook`: the checkpoint rules and the engagement model of
+this module) runs inside the jitted tick. Any other callable runs on the host
+between ticks, with the batch state as NumPy arrays it may change (as tests do
+to kill or move an agent). With JAX hooks only, `run` plays the whole batch in
+one `lax.while_loop` and nothing leaves the device until the end.
+
+Differences from the NumPy core, on purpose: floats are 32 bit, so times are kept
+as whole ticks (plus the part of a tick an agent arrived before its end), and
+floats in the documents are rounded to `TIME_DIGITS` decimals. Sight is the ray
+matrix alone: `JaxBatch._refine_sight` is where a check of each pair of agents
+against the collision mesh would go. The random numbers differ from NumPy's,
+so the two cores agree in distribution, not byte for byte. The same seed gives
+the same bytes on the same backend.
+"""
+
+from __future__ import annotations
+
+import itertools
+import math
+from collections.abc import Callable, Sequence
+from typing import Any, Final, Protocol, runtime_checkable
+
+import jax
+import jax.numpy as jnp
+import networkx as nx
+import numpy as np
+
+from mapgen.analyze.output import dumps
+from mapgen.sim.checkpoint import OUTCOMES, CheckpointRules
+from mapgen.sim.checkpoint import SCHEMA_NAME as RULES_SCHEMA_NAME
+from mapgen.sim.checkpoint import SCHEMA_VERSION as RULES_SCHEMA_VERSION
+from mapgen.sim.core import (
+    GAIT_SPEEDS,
+    SCHEMA_NAME,
+    SCHEMA_VERSION,
+    TICK,
+    AgentSpec,
+    SimCoreError,
+    _check_settings,
+    _Geometry,
+    _round_seeds,
+    expand_route,
+)
+from mapgen.sim.engagement import DEFAULT_PARAMS
+from mapgen.sim.map import SimMap
+from mapgen.sim.settings import ROUND_SERVER, EngagementParams, GameSettings
+
+# Decimals kept of every time in the documents. Float32 noise on a 15-minute round is about
+# 1e-4 seconds, below the rounding step, and a tick is 0.1 seconds, far above it.
+TIME_DIGITS: Final = 3
+
+# A capture counts as done at this progress; float32 sums of a few hundred steps miss 1 by about 1e-5.
+_DONE: Final = 1 - 1e-4
+_CAPTURING, _COUNTER_WAIT, _COUNTER = 0, 1, 2
+
+State = dict[str, Any]
+
+
+def _ticks(seconds: float) -> int:
+    """The first tick at which `seconds` have passed, with the NumPy core's half-tick tolerance."""
+    return math.ceil(seconds / TICK - 0.5 - 1e-9)
+
+
+def _time(tick: int) -> float | None:
+    return None if tick < 0 else round(tick * TICK, TIME_DIGITS)
+
+
+def round_keys(seed: int, first_round: int, rounds: int) -> np.ndarray[Any, np.dtype[np.uint32]]:
+    """The JAX key of each round, R x 2: the round's NumPy child seed, as two 32-bit words."""
+    return np.array([s.generate_state(2, np.uint32) for s in _round_seeds(seed, first_round, rounds)], dtype=np.uint32)
+
+
+@runtime_checkable
+class JaxHook(Protocol):
+    """A tick hook that runs inside the jitted tick, for one round at a time."""
+
+    def setup(self, batch: JaxBatch) -> State:
+        """The hook's own state for every round, as NumPy arrays with the rounds first."""
+        ...
+
+    def tick(self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any) -> tuple[State, State]:
+        """One tick of one round: the new core and own state."""
+        ...
+
+
+TickHook = Callable[["JaxBatch", Any], None] | JaxHook
+
+
+class JaxBatch:
+    """R rounds of the same agents on one map, stepped together on JAX."""
+
+    def __init__(
+        self,
+        sim_map: SimMap,
+        agents: Sequence[AgentSpec],
+        *,
+        seed: int,
+        rounds: int,
+        time_limit: float,
+        hooks: Sequence[TickHook] = (),
+        ends_on_arrival: bool = True,
+        first_round: int = 0,
+    ) -> None:
+        _check_settings(seed, rounds, first_round, time_limit, agents)
+        if sim_map.ray_visibility is None:
+            raise SimCoreError(f"simulator map {sim_map.map_name!r} has no ray visibility matrix")
+        if any(not spec.routes for spec in agents):
+            raise SimCoreError("every agent needs at least one route")
+        self.sim_map = sim_map
+        self.agents = tuple(agents)
+        self.seed = seed
+        self.first_round = first_round
+        self.time_limit = time_limit
+        self.hooks = tuple(hooks)
+        self.ends_on_arrival = ends_on_arrival
+        self.geometry = g = _Geometry(sim_map)
+        self.tick = 0
+        self.limit_ticks = _ticks(time_limit)
+        self.keys = round_keys(seed, first_round, rounds)
+
+        count = len(self.agents)
+        self.team = np.array([spec.team for spec in self.agents], dtype=np.int64)
+        self.speeds = np.array([GAIT_SPEEDS.get(spec.gait, 0.0) for spec in self.agents], dtype=np.float64)
+        self._graph = sim_map.graph()
+        self._routes: dict[tuple[int, int], list[int] | None] = {}
+        options = [[expand_route(self._graph, g.index, spec, route) for route in spec.routes] for spec in self.agents]
+        sizes = np.array([len(o) for o in options], dtype=np.int32)
+
+        def choose_one(key: Any) -> Any:
+            return jax.random.randint(jax.random.fold_in(key, 0), (count,), 0, sizes)
+
+        choose = jax.vmap(choose_one)
+        chosen = np.asarray(choose(jnp.asarray(self.keys)))
+        self.paths = [[options[a][int(c)] for a, c in enumerate(row)] for row in chosen]
+
+        self._tables(sim_map)
+        self._enemies = jnp.asarray(self.team[:, None] != self.team[None, :])
+
+        longest = max(len(p) - 1 for row in self.paths for p in row)
+        route_edges = np.zeros((rounds, count, max(longest, 1)), dtype=np.int32)
+        route_length = np.zeros((rounds, count), dtype=np.int32)
+        goal = np.zeros((rounds, count), dtype=np.int32)
+        for r, row in enumerate(self.paths):
+            for a, path in enumerate(row):
+                edges = [g.edge_index[(s, t)] for s, t in itertools.pairwise(path)]
+                route_edges[r, a, : len(edges)] = edges
+                route_length[r, a] = len(edges)
+                goal[r, a] = g.index[path[-1]]
+        self.state: State = {
+            "route_edges": route_edges,
+            "route_seconds": self._seconds(route_edges),
+            "route_length": route_length,
+            "step_index": np.zeros((rounds, count), dtype=np.int32),
+            "progress": np.zeros((rounds, count), dtype=np.float32),
+            "goal": goal,
+            "alive": np.ones((rounds, count), dtype=bool),
+            "round_over": np.zeros(rounds, dtype=bool),
+            "ended_tick": np.full(rounds, -1, dtype=np.int32),
+            "arrived_tick": np.where(route_length == 0, 0, -1).astype(np.int32),
+            "arrived_rest": np.zeros((rounds, count), dtype=np.float32),
+            "seen_tick": np.full((rounds, count), -1, dtype=np.int32),
+            "seen_enemy": np.full((rounds, count), -1, dtype=np.int32),
+            "positions": np.zeros((rounds, count, 3), dtype=np.float32),
+            "area_index": np.zeros((rounds, count), dtype=np.int32),
+        }
+        self.hook_state: list[State] = [h.setup(self) if isinstance(h, JaxHook) else {} for h in self.hooks]
+        self._jit_place = jax.jit(jax.vmap(self._place))
+        self._jit_sense = jax.jit(jax.vmap(self._sense, in_axes=(0, None)))
+        self._jit_hooks = {
+            i: jax.jit(jax.vmap(self._hook_fn(i), in_axes=(0, 0, 0, 0, None)))
+            for i, h in enumerate(self.hooks)
+            if isinstance(h, JaxHook)
+        }
+        self._jit_finish = jax.jit(jax.vmap(self._finish, in_axes=(0, None)))
+        self.state = self._host(self._jit_place(self.state))
+
+    def _tables(self, sim_map: SimMap) -> None:
+        """The map's per-edge and per-area arrays on the device."""
+        g = self.geometry
+        n = len(sim_map.areas)
+        # Edge tables, with one blank edge so a map without edges still indexes.
+        f = jnp.float32
+        pad = 1 if len(g.seconds) == 0 else 0
+        self._legs = jnp.asarray(np.concatenate([g.legs.reshape(-1, 3), np.zeros((pad, 3))]), f)
+        self._points = jnp.asarray(np.concatenate([g.points.reshape(-1, 4, 3), np.zeros((pad, 4, 3))]), f)
+        self._crossing = jnp.asarray(np.concatenate([g.crossing, np.zeros(pad, bool)]))
+        self._target = jnp.asarray(np.concatenate([g.target, np.zeros(pad, np.int64)]), jnp.int32)
+        self._source = jnp.asarray(np.concatenate([g.source, np.zeros(pad, np.int64)]), jnp.int32)
+        self._centers, self._rects, self._heights = (jnp.asarray(x, f) for x in (g.centers, g.rects, g.heights))
+        packed = sim_map.ray_visibility
+        assert packed is not None
+        self._vis = jnp.asarray(np.unpackbits(packed, axis=1)[:, :n].astype(bool))
+
+    # -- host helpers ----------------------------------------------------
+
+    def _seconds(self, route_edges: np.ndarray[Any, Any]) -> np.ndarray[Any, Any]:
+        g = self.geometry
+        if len(g.seconds) == 0:
+            return np.zeros(route_edges.shape, dtype=np.float32)
+        seconds: np.ndarray[Any, Any] = np.maximum(
+            g.seconds[route_edges], g.distance[route_edges] / self.speeds[None, :, None]
+        ).astype(np.float32)
+        return seconds
+
+    @staticmethod
+    def _host(state: State) -> State:
+        return {name: np.array(value) for name, value in state.items()}
+
+    @property
+    def time(self) -> float:
+        """Game seconds since round start."""
+        return self.tick * TICK
+
+    @property
+    def alive(self) -> np.ndarray[Any, np.dtype[np.bool_]]:
+        """Which agents are alive, R x A; a host hook may change it in place."""
+        result: np.ndarray[Any, np.dtype[np.bool_]] = self.state["alive"]
+        return result
+
+    @property
+    def round_over(self) -> np.ndarray[Any, np.dtype[np.bool_]]:
+        result: np.ndarray[Any, np.dtype[np.bool_]] = self.state["round_over"]
+        return result
+
+    @property
+    def positions(self) -> np.ndarray[Any, np.dtype[np.float32]]:
+        """Each agent's position, R x A x 3."""
+        result: np.ndarray[Any, np.dtype[np.float32]] = self.state["positions"]
+        return result
+
+    @property
+    def area_ids(self) -> np.ndarray[Any, np.dtype[np.int64]]:
+        """The nav area id each agent counts as inside, R x A."""
+        result: np.ndarray[Any, np.dtype[np.int64]] = self.geometry.ids[self.state["area_index"]]
+        return result
+
+    @property
+    def finished(self) -> bool:
+        return bool(self.round_over.all())
+
+    # -- one round, in JAX -------------------------------------------------
+
+    def _height_at(self, area: Any, xy: Any) -> Any:
+        rect = self._rects[area]
+        width, depth = rect[..., 2] - rect[..., 0], rect[..., 3] - rect[..., 1]
+        u = jnp.where(width > 0, (xy[..., 0] - rect[..., 0]) / jnp.where(width > 0, width, 1.0), 0.0)
+        v = jnp.where(depth > 0, (xy[..., 1] - rect[..., 1]) / jnp.where(depth > 0, depth, 1.0), 0.0)
+        u, v = jnp.clip(u, 0.0, 1.0), jnp.clip(v, 0.0, 1.0)
+        h = self._heights[area]
+        return h[..., 0] * (1 - u) * (1 - v) + h[..., 1] * u * (1 - v) + h[..., 2] * u * v + h[..., 3] * (1 - u) * v
+
+    def _current(self, s: State) -> tuple[Any, Any]:
+        """The edge each agent walks and how long it takes."""
+        slot = jnp.minimum(s["step_index"], s["route_edges"].shape[-1] - 1)
+        edge = jnp.take_along_axis(s["route_edges"], slot[:, None], axis=1)[:, 0]
+        duration = jnp.take_along_axis(s["route_seconds"], slot[:, None], axis=1)[:, 0]
+        return edge, duration
+
+    def _place(self, s: State) -> State:
+        """Positions and areas from each agent's edge and progress."""
+        moving = s["step_index"] < s["route_length"]
+        edge, duration = self._current(s)
+        fraction = jnp.where(duration > 0, s["progress"] / jnp.where(duration > 0, duration, 1.0), 0.0)
+        fraction = jnp.clip(fraction, 0, 1)
+        legs, points = self._legs[edge], self._points[edge]
+        travelled = fraction * legs.sum(axis=-1)
+        ends = jnp.cumsum(legs, axis=-1)
+        starts = ends - legs
+        leg = jnp.minimum((travelled[..., None] > ends).sum(axis=-1), 2)
+        leg_start = jnp.take_along_axis(starts, leg[..., None], axis=-1)[..., 0]
+        leg_length = jnp.take_along_axis(legs, leg[..., None], axis=-1)[..., 0]
+        safe = jnp.where(leg_length > 0, leg_length, 1.0)
+        t = jnp.clip(jnp.where(leg_length > 0, (travelled - leg_start) / safe, 0.0), 0, 1)
+        a = jnp.take_along_axis(points, leg[..., None, None], axis=-2)[..., 0, :]
+        b = jnp.take_along_axis(points, (leg + 1)[..., None, None], axis=-2)[..., 0, :]
+        on_edge = a + (b - a) * t[..., None]
+        passed = self._crossing[edge] & (travelled > legs[..., 0] + legs[..., 1] / 2)
+        edge_area = jnp.where(passed, self._target[edge], self._source[edge])
+        area = jnp.where(moving, edge_area, s["goal"])
+        xy = jnp.where(moving[..., None], on_edge[..., :2], self._centers[s["goal"]][..., :2])
+        rect = self._rects[area]
+        xy = jnp.clip(xy, rect[..., :2], rect[..., 2:])
+        position = jnp.concatenate([xy, self._height_at(area, xy)[..., None]], axis=-1)
+        return {**s, "area_index": area.astype(jnp.int32), "positions": position}
+
+    def _move(self, s: State, tick: Any) -> State:
+        live = ~s["round_over"]
+        active = live & s["alive"] & (s["step_index"] < s["route_length"])
+        progress = jnp.where(active, s["progress"] + TICK, s["progress"])
+
+        def pending(c: tuple[Any, ...]) -> Any:
+            step, prog, act = c[0], c[1], c[4]
+            _, duration = self._current({**s, "step_index": step})
+            return jnp.any(act & (prog >= duration))
+
+        def advance(c: tuple[Any, ...]) -> tuple[Any, ...]:
+            step, prog, arrived_tick, rest, act = c
+            _, duration = self._current({**s, "step_index": step})
+            over = act & (prog >= duration)
+            prog = jnp.where(over, prog - duration, prog)
+            step = jnp.where(over, step + 1, step)
+            arrived = over & (step >= s["route_length"])
+            arrived_tick = jnp.where(arrived, tick, arrived_tick)
+            rest = jnp.where(arrived, prog, rest)
+            prog = jnp.where(arrived, 0.0, prog)
+            return step, prog, arrived_tick, rest, act & ~arrived
+
+        step, progress, arrived_tick, rest, _ = jax.lax.while_loop(
+            pending, advance, (s["step_index"], progress, s["arrived_tick"], s["arrived_rest"], active)
+        )
+        s = {**s, "step_index": step, "progress": progress, "arrived_tick": arrived_tick, "arrived_rest": rest}
+        return self._place(s)
+
+    def _refine_sight(self, s: State, candidates: Any) -> Any:
+        """The pairs that really see each other. Sight is the ray matrix alone; a check of each
+        pair against the collision mesh would filter `candidates` here."""
+        return candidates
+
+    def _sight(self, s: State, tick: Any) -> tuple[State, Any]:
+        area = s["area_index"]
+        living = s["alive"][:, None] & s["alive"][None, :]
+        candidates = self._vis[area[:, None], area[None, :]] & self._enemies & living & ~s["round_over"]
+        sight = self._refine_sight(s, candidates)
+        new = sight.any(axis=1) & (s["seen_tick"] < 0)
+        seen_tick = jnp.where(new, tick, s["seen_tick"])
+        seen_enemy = jnp.where(new, jnp.argmax(sight, axis=1).astype(jnp.int32), s["seen_enemy"])
+        return {**s, "seen_tick": seen_tick, "seen_enemy": seen_enemy}, sight
+
+    def _sense(self, s: State, tick: Any) -> tuple[State, Any]:
+        return self._sight(self._move(s, tick), tick)
+
+    def _hook_fn(self, i: int) -> Callable[..., tuple[State, State]]:
+        hook = self.hooks[i]
+        assert isinstance(hook, JaxHook)
+
+        def run(core: State, own: State, sight: Any, key: Any, tick: Any) -> tuple[State, State]:
+            tick_key = jax.random.fold_in(jax.random.fold_in(key, tick), i)
+            return hook.tick(self, core, own, sight=sight, key=tick_key, tick=tick)
+
+        return run
+
+    def _finish(self, s: State, tick: Any) -> State:
+        arrived = jnp.all(s["arrived_tick"] >= 0) & self.ends_on_arrival
+        done = ~s["round_over"] & (arrived | (tick >= self.limit_ticks))
+        return {**s, "ended_tick": jnp.where(done, tick, s["ended_tick"]), "round_over": s["round_over"] | done}
+
+    def place_round(self, s: State, mask: Any, area_index: Any) -> State:
+        """`place` for one round inside a JAX hook: area indices, not ids."""
+        s = {
+            **s,
+            "goal": jnp.where(mask, area_index, s["goal"]).astype(jnp.int32),
+            "route_length": jnp.where(mask, 0, s["route_length"]),
+            "step_index": jnp.where(mask, 0, s["step_index"]),
+            "progress": jnp.where(mask, 0.0, s["progress"]),
+            "alive": s["alive"] | mask,
+        }
+        return self._place(s)
+
+    # -- stepping --------------------------------------------------------
+
+    def step(self) -> None:
+        """Advance every round that is not over by one tick."""
+        if self.finished:
+            return
+        self.tick += 1
+        keys = jnp.asarray(self.keys)
+        state, sight = self._jit_sense(self.state, self.tick)
+        for i, hook in enumerate(self.hooks):
+            if isinstance(hook, JaxHook):
+                state, own = self._jit_hooks[i](state, self.hook_state[i], sight, keys, self.tick)
+                self.hook_state[i] = self._host(own)
+            else:
+                self.state = self._host(state)
+                hook(self, np.asarray(sight))
+                state = self.state
+        self.state = self._host(self._jit_finish(state, self.tick))
+
+    def run(self) -> None:
+        """Step until every round is over; with JAX hooks only, in one jitted loop."""
+        if not all(isinstance(h, JaxHook) for h in self.hooks):
+            while not self.finished:
+                self.step()
+            return
+        hooks = [self._hook_fn(i) for i in range(len(self.hooks))]
+
+        def one(s: State, own: list[State], key: Any, tick: Any) -> tuple[State, list[State]]:
+            s, sight = self._sense(s, tick)
+            own = list(own)
+            for i, fn in enumerate(hooks):
+                s, own[i] = fn(s, own[i], sight, key, tick)
+            return self._finish(s, tick), own
+
+        every = jax.vmap(one, in_axes=(0, 0, 0, None))
+
+        def body(carry: tuple[Any, State, list[State]]) -> tuple[Any, State, list[State]]:
+            tick, s, own = carry
+            tick = tick + 1
+            s, own = every(s, own, keys, tick)
+            return tick, s, own
+
+        def going(carry: tuple[Any, State, list[State]]) -> Any:
+            return ~jnp.all(carry[1]["round_over"])
+
+        keys = jnp.asarray(self.keys)
+        loop = jax.jit(lambda c: jax.lax.while_loop(going, body, c))
+        tick, state, own = loop((jnp.asarray(self.tick, jnp.int32), self.state, self.hook_state))
+        self.tick = int(tick)
+        self.state = self._host(state)
+        self.hook_state = [self._host(o) for o in own]
+
+    def place(self, mask: np.ndarray[Any, Any], area_ids: np.ndarray[Any, Any]) -> None:
+        """Stand the agents of `mask` (R x A) still, alive, in the nav areas `area_ids` (R x A)."""
+        index = self.geometry.index
+        goal = np.array(
+            [index[int(a)] if m else 0 for a, m in zip(area_ids.ravel(), mask.ravel(), strict=True)], dtype=np.int32
+        ).reshape(mask.shape)
+        place = jax.vmap(self.place_round)
+        self.state = self._host(place(self.state, jnp.asarray(mask), jnp.asarray(goal)))
+
+    def set_route(self, r: int, a: int, target: int) -> bool:
+        """Send agent `a` of round `r` along the quickest walkable path from where it is to area `target`.
+
+        Returns False, changing nothing, when the area is unknown or cannot be reached."""
+        g = self.geometry
+        if target not in g.index:
+            return False
+        start = int(g.ids[self.state["area_index"][r, a]])
+        key = (start, target)
+        if key not in self._routes:
+            try:
+                path = [start] if start == target else nx.shortest_path(self._graph, start, target, weight="time")
+            except nx.NetworkXNoPath:
+                self._routes[key] = None
+            else:
+                self._routes[key] = [g.edge_index[(s, t)] for s, t in itertools.pairwise(path)]
+        edges = self._routes[key]
+        if edges is None:
+            return False
+        s = self.state
+        n = len(edges)
+        width = s["route_edges"].shape[2]
+        if n > width:
+            s["route_edges"] = np.pad(s["route_edges"], ((0, 0), (0, 0), (0, n - width)))
+            s["route_seconds"] = np.pad(s["route_seconds"], ((0, 0), (0, 0), (0, n - width)))
+        s["route_edges"][r, a, :] = 0
+        s["route_edges"][r, a, :n] = edges
+        s["route_seconds"][r, a, :] = 0.0
+        if n:
+            index = np.array(edges)
+            s["route_seconds"][r, a, :n] = np.maximum(g.seconds[index], g.distance[index] / self.speeds[a])
+        s["route_length"][r, a] = n
+        s["goal"][r, a] = g.index[target]
+        s["step_index"][r, a] = 0
+        s["progress"][r, a] = 0.0
+        return True
+
+    # -- results ---------------------------------------------------------
+
+    def document(self) -> dict[str, object]:
+        """The batch's results as plain JSON values, in a fixed order (the `sim_rounds` schema)."""
+        s = self.state
+        rounds = []
+        for r, row in enumerate(self.paths):
+            agents = []
+            for a, spec in enumerate(self.agents):
+                arrived = int(s["arrived_tick"][r, a])
+                arrived_at = (
+                    None if arrived < 0 else round(arrived * TICK - float(s["arrived_rest"][r, a]), TIME_DIGITS)
+                )
+                seen = _time(int(s["seen_tick"][r, a]))
+                agents.append(
+                    {
+                        "agent": a,
+                        "team": spec.team,
+                        "gait": spec.gait,
+                        "route": list(row[a]),
+                        "arrived_at": arrived_at,
+                        "first_seen": None if seen is None else {"time": seen, "enemy": int(s["seen_enemy"][r, a])},
+                    }
+                )
+            ended = _time(int(s["ended_tick"][r]))
+            rounds.append({"round": self.first_round + r, "ended_at": ended, "agents": agents})
+        return {
+            "schema": {"name": SCHEMA_NAME, "version": SCHEMA_VERSION},
+            "map": self.sim_map.map_name,
+            "nav_sha256": self.sim_map.nav_sha256,
+            "seed": self.seed,
+            "tick": TICK,
+            "time_limit": self.time_limit,
+            "rounds": rounds,
+        }
+
+
+def run_jax_batch(
+    sim_map: SimMap,
+    agents: Sequence[AgentSpec],
+    *,
+    seed: int,
+    rounds: int,
+    time_limit: float,
+    hooks: Sequence[TickHook] = (),
+    ends_on_arrival: bool = True,
+) -> bytes:
+    """Play a batch to the end on JAX and return its results as deterministic JSON bytes."""
+    batch = JaxBatch(
+        sim_map, agents, seed=seed, rounds=rounds, time_limit=time_limit, hooks=hooks, ends_on_arrival=ends_on_arrival
+    )
+    batch.run()
+    return dumps(batch.document())
+
+
+class JaxCheckpointRules:
+    """The checkpoint rules of `mapgen.sim.checkpoint` as a JAX hook; the same rules and documents.
+
+    The counterattack chance is drawn from the hook's tick key. Create one for each batch."""
+
+    def __init__(self, sim_map: SimMap, settings: GameSettings = ROUND_SERVER) -> None:
+        self._host_rules = CheckpointRules(sim_map, settings)
+        self.sim_map = sim_map
+        self.settings = settings
+        self.stages = sim_map.stages
+        self.attacking_team = sim_map.attacking_team
+
+    @property
+    def time_limit(self) -> float:
+        return self.settings.round_time
+
+    def setup(self, batch: JaxBatch) -> State:
+        s = self.settings
+        attacks = batch.team == self.attacking_team
+        if not attacks.any() or attacks.all():
+            raise SimCoreError("the agents need attackers and defenders")
+        g = batch.geometry
+        count = len(self.stages)
+        zone = np.zeros((count, len(g.ids)), dtype=bool)
+        for i, stage in enumerate(self.stages):
+            for area in stage.objective.nav_areas if stage.objective else ():
+                zone[i, g.index[area]] = True
+        places = [self._host_rules.respawn_areas(i) for i in range(count)]
+        width = max(1, *(len(side) for stage in places for side in stage))
+        table = np.zeros((count, 2, width), dtype=np.int32)
+        sizes = np.zeros((count, 2), dtype=np.int32)
+        for i, stage_places in enumerate(places):
+            for j, side in enumerate(stage_places):
+                table[i, j, : len(side)] = [g.index[a] for a in side]
+                sizes[i, j] = len(side)
+        self._attacks = jnp.asarray(attacks)
+        self._zone = jnp.asarray(zone)
+        self._places, self._sizes = jnp.asarray(table), jnp.asarray(sizes)
+        self._is_cache = jnp.asarray([bool(st.objective and st.objective.kind == "cache") for st in self.stages])
+        self._has_objective = jnp.asarray([st.objective is not None for st in self.stages])
+        self._can_counter = jnp.asarray(
+            [
+                not s.counterattack_disable and st.objective is not None and st.objective.kind != "cache"
+                for st in self.stages
+            ]
+        )
+        self._delay = (_ticks(s.counterattack_delay), _ticks(s.counterattack_delay_finale))
+        self._duration = (_ticks(s.counterattack_duration), _ticks(s.counterattack_duration_finale))
+        # Every wave is logged: attackers get their count plus one increment per stage, defenders their count.
+        self._log = max(1, s.wave_count_attackers + count * s.wave_capture_increment + s.wave_count_defenders)
+        rounds = batch.alive.shape[0]
+        return {
+            "stage": np.zeros(rounds, dtype=np.int32),
+            "phase": np.zeros(rounds, dtype=np.int32),
+            "since": np.zeros(rounds, dtype=np.int32),
+            "progress": np.zeros(rounds, dtype=np.float32),
+            "outcome": np.zeros(rounds, dtype=np.int32),
+            "stage_done": np.full((rounds, count), -1, dtype=np.int32),
+            "waves": np.tile(
+                np.array([s.wave_count_attackers, s.wave_count_defenders, s.wave_count_defenders_per_obj], np.int32),
+                (rounds, 1),
+            ),
+            "log_tick": np.full((rounds, self._log), -1, dtype=np.int32),
+            "log_side": np.zeros((rounds, self._log), dtype=np.int32),
+            "log_count": np.zeros(rounds, dtype=np.int32),
+        }
+
+    def tick(self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any) -> tuple[State, State]:
+        s = self.settings
+        last = len(self.stages) - 1
+        stage, phase, progress = own["stage"], own["phase"], own["progress"]
+        live = ~core["round_over"]
+        in_zone = self._zone[stage][core["area_index"]] & core["alive"]
+        attackers = (in_zone & self._attacks).sum()
+        defenders = (in_zone & ~self._attacks).sum()
+        n = jnp.minimum(attackers, s.speedup_max)
+        capture = s.capture_time / (1 + s.speedup_rate * jnp.maximum(n - 1, 0))
+        m = jnp.minimum(defenders, s.speedup_max)
+        counter = s.capture_time / (1 + s.speedup_rate * jnp.maximum(m - 1, 0)) / s.counterattack_capture_speedup
+
+        taking = live & self._has_objective[stage] & (phase == _CAPTURING)
+        cache_step = jnp.where(attackers > 0, TICK / s.cache_destroy_time, -progress)
+        zone_step = jnp.where(attackers == 0, -progress, jnp.where(defenders == 0, TICK / capture, 0.0))
+        progress = jnp.where(taking, progress + jnp.where(self._is_cache[stage], cache_step, zone_step), progress)
+        recapturing = live & (phase == _COUNTER)
+        recapture_step = jnp.where((defenders > 0) & (attackers == 0), TICK / counter, 0.0)
+        progress = jnp.where(recapturing, progress + recapture_step, progress)
+
+        finale = stage == last
+        delay = jnp.where(finale, self._delay[1], self._delay[0])
+        duration = jnp.where(finale, self._duration[1], self._duration[0])
+        captured = taking & (progress >= _DONE)
+        retaken = recapturing & (progress >= _DONE)
+        held = recapturing & ~retaken & (tick - own["since"] >= duration)
+        waited = live & (phase == _COUNTER_WAIT) & (tick - own["since"] >= delay)
+
+        chance = 1.0 if s.counterattack_always else s.counterattack_chance
+        counters = captured & self._can_counter[stage] & (jax.random.uniform(key) < chance)
+        advance = (captured & ~counters) | held
+        win = advance & finale
+        moves_on = advance & ~finale
+        lose = retaken
+        restart = counters | waited | moves_on
+
+        stage_done = jnp.where(captured, own["stage_done"].at[stage].set(tick), own["stage_done"])
+        phase = jnp.where(counters, _COUNTER_WAIT, jnp.where(waited, _COUNTER, jnp.where(moves_on, _CAPTURING, phase)))
+        waves = own["waves"]
+        waves = jnp.where(
+            moves_on, waves.at[0].add(s.wave_capture_increment).at[2].set(s.wave_count_defenders_per_obj), waves
+        )
+        ends = win | lose
+        own = {
+            **own,
+            "stage": jnp.where(moves_on, stage + 1, stage),
+            "phase": phase,
+            "since": jnp.where(restart, tick, own["since"]),
+            "progress": jnp.where(restart, 0.0, progress),
+            "outcome": jnp.where(win, 1, jnp.where(lose, 2, own["outcome"])),
+            "stage_done": stage_done,
+            "waves": waves,
+        }
+        core = {
+            **core,
+            "round_over": core["round_over"] | ends,
+            "ended_tick": jnp.where(ends, tick, core["ended_tick"]),
+        }
+        return self._waves(batch, core, own, tick)
+
+    def _waves(self, batch: JaxBatch, core: State, own: State, tick: Any) -> tuple[State, State]:
+        s = self.settings
+        dead = ~core["alive"]
+        stage = own["stage"]
+        finale = stage == len(self.stages) - 1
+        mask = jnp.zeros_like(dead)
+        area = jnp.zeros(dead.shape, jnp.int32)
+        waves = own["waves"]
+        log_tick, log_side, log_count = own["log_tick"], own["log_side"], own["log_count"]
+        for side in (0, 1):
+            members = self._attacks if side == 0 else ~self._attacks
+            ratio = (dead & members).sum() / members.sum()
+            if side == 0:
+                threshold = jnp.where(finale, s.wave_dpr_attackers_finale, s.wave_dpr_attackers)
+                budget = waves[0] > 0
+            else:
+                threshold = jnp.where(finale, s.wave_dpr_defenders_finale, s.wave_dpr_defenders)
+                budget = (waves[1] > 0) & (waves[2] > 0)
+            size = self._sizes[stage, side]
+            called = ~core["round_over"] & budget & (ratio > 0) & (ratio >= threshold - 1e-9) & (size > 0)
+            who = dead & members & called
+            rank = jnp.cumsum(dead & members) - 1
+            mask |= who
+            area = jnp.where(who, self._places[stage, side, rank % jnp.maximum(size, 1)], area)
+            spent = waves.at[0].add(-1) if side == 0 else waves.at[1].add(-1).at[2].add(-1)
+            waves = jnp.where(called, spent, waves)
+            slot = jnp.minimum(log_count, self._log - 1)
+            log_tick = jnp.where(called, log_tick.at[slot].set(tick), log_tick)
+            log_side = jnp.where(called, log_side.at[slot].set(side), log_side)
+            log_count = jnp.where(called, log_count + 1, log_count)
+        own = {**own, "waves": waves, "log_tick": log_tick, "log_side": log_side, "log_count": log_count}
+        return batch.place_round(core, mask, area), own
+
+    def document(self, batch: JaxBatch) -> dict[str, object]:
+        """The rule results of each round as plain JSON values (the `sim_checkpoint` schema)."""
+        own = batch.hook_state[batch.hooks.index(self)]
+        rounds = []
+        for r in range(len(own["outcome"])):
+            ended = bool(batch.round_over[r])
+            count = int(own["log_count"][r])
+            waves = [
+                {"time": _time(int(t)), "team": "attackers" if side == 0 else "defenders"}
+                for t, side in zip(own["log_tick"][r][:count], own["log_side"][r][:count], strict=True)
+            ]
+            rounds.append(
+                {
+                    "round": batch.first_round + r,
+                    "outcome": OUTCOMES[int(own["outcome"][r])] if ended else None,
+                    "ended_at": _time(int(batch.state["ended_tick"][r])),
+                    "stage": int(own["stage"][r]),
+                    "stages_done": [_time(int(t)) for t in own["stage_done"][r]],
+                    "waves": waves,
+                }
+            )
+        return {
+            "schema": {"name": RULES_SCHEMA_NAME, "version": RULES_SCHEMA_VERSION},
+            "map": self.sim_map.map_name,
+            "rounds": rounds,
+        }
+
+    def document_bytes(self, batch: JaxBatch) -> bytes:
+        return dumps(self.document(batch))
+
+
+class JaxEngagement:
+    """The engagement model of `mapgen.sim.engagement` as a JAX hook, with every target fully exposed.
+
+    Create one for each batch."""
+
+    def __init__(self, weapons: Sequence[str], params: EngagementParams = DEFAULT_PARAMS) -> None:
+        known = {name for name, _ in params.base_rate}
+        for weapon in weapons:
+            if weapon not in known:
+                raise ValueError(f"weapon class {weapon!r} is not one of {sorted(known)}")
+        self.weapons = tuple(weapons)
+        self.params = params
+
+    def setup(self, batch: JaxBatch) -> State:
+        count = len(batch.agents)
+        if len(self.weapons) != count:
+            raise ValueError("the engagement model needs one weapon class for each agent")
+        p = self.params
+        f = jnp.float32
+        stances = ["crouch" if spec.gait == "crouch" else "stand" for spec in batch.agents]
+        self._rate = jnp.asarray([p.lookup("base_rate", w) for w in self.weapons], f)
+        self._half = jnp.asarray([p.lookup("half_distance", w) for w in self.weapons], f)
+        self._shooter = jnp.asarray([p.lookup("shooter_stance", s) for s in stances], f)
+        self._target = jnp.asarray([p.lookup("target_stance", s) for s in stances], f)
+        rounds = batch.alive.shape[0]
+        return {"visible_for": np.zeros((rounds, count, count), dtype=np.float32)}
+
+    def tick(self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any) -> tuple[State, State]:
+        p = self.params
+        visible_for = jnp.where(sight, own["visible_for"] + TICK, 0.0)
+        ready = sight & (visible_for >= p.reaction_time - TICK / 2)
+        position = core["positions"]
+        delta = position[:, None, :] - position[None, :, :]
+        distance = jnp.sqrt((delta**2).sum(axis=2))
+        nearest = jnp.argmin(jnp.where(ready, distance, jnp.inf), axis=1)
+        has = ready.any(axis=1)
+        d = jnp.take_along_axis(distance, nearest[:, None], axis=1)[:, 0]
+        rate = self._rate * self._shooter * self._target[nearest] / (1 + (d / self._half) ** 2)
+        chance = jnp.where(has, 1 - jnp.exp(-rate * TICK), 0.0)
+        shot = has & (jax.random.uniform(key, (len(self.weapons),)) < chance) & ~core["round_over"]
+        hits = jnp.zeros(len(self.weapons), bool).at[nearest].max(shot)
+        return {**core, "alive": core["alive"] & ~hits}, {"visible_for": visible_for}
+
+
+__all__ = ["TIME_DIGITS", "JaxBatch", "JaxCheckpointRules", "JaxEngagement", "JaxHook", "round_keys", "run_jax_batch"]

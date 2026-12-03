@@ -39,3 +39,13 @@ A round ends when all its agents arrived (unless the batch has `ends_on_arrival=
 - `rounds`: one item for each round, with `round` (the index), `ended_at` (game seconds) and `agents`.
 
 Each agent item has `agent` (its index), `team`, `gait`, `route` (every area id of the walked path), `arrived_at` (game seconds, or null) and `first_seen`. `first_seen` is null, or `{"time", "enemy"}`: the first tick at which the agent saw an enemy, and the lowest index of the enemies it saw then.
+
+## The JAX core
+
+`mapgen.sim.jaxbatch.JaxBatch` is the simulator core on JAX. It has the interface of `Batch`: agents with routes and gaits, `step`, `run`, `place`, `set_route`, `area_ids`, `positions`, `alive` and `document`. It writes the same `sim_rounds` document. One tick of one round is a JAX function. The batch runs it for all rounds at once with `vmap`, compiled with `jit`. `jax.default_backend()` picks the GPU or the CPU. The NumPy core stays in the tree as a reference. `tests/sim/test_jaxbatch.py` compares the two cores in distribution on the checkpoint fixture map.
+
+Round `i` gets a JAX key from the two words of `np.random.SeedSequence(seed).spawn(...)[i].generate_state(2)`. This is the same child seed that the NumPy core uses. A round thus gives the same bytes in a batch of 1 and in a batch of 1,000. The random numbers differ from the NumPy numbers, so the two cores agree in distribution, not byte for byte.
+
+The checkpoint rules and the engagement model also exist as JAX hooks: `JaxCheckpointRules` and `JaxEngagement`. They run inside the compiled tick. `JaxCheckpointRules` writes the same `sim_checkpoint` document as `CheckpointRules`. `JaxEngagement` treats every target as fully exposed and keeps no list of kills. Any other hook is a Python callable. It runs on the host between two ticks and can change the batch state, as the tests do to kill or move an agent. With JAX hooks only, `run` plays the whole batch in one compiled loop.
+
+The JAX core uses 32-bit floats. It keeps times as whole ticks, so the times in its documents are rounded to `TIME_DIGITS` (3) decimals. Sight comes from the ray matrix alone. The core does not cast a ray for each pair of agents. `JaxBatch._refine_sight` is the place where such a check would go. The policies and the commands that play rounds (`sim calibrate`, `sim evolve`, the exploit search, `sim confirm`, the simulator screen) still use the NumPy core.
