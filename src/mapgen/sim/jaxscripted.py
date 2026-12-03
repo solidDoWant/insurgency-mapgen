@@ -43,6 +43,10 @@ _CROUCH = STANCES.index("crouch")
 # Times are float32 game seconds on decision steps: 5.2 - 2.2 comes out just under 3. A wait counts as
 # over when it is within this many seconds of its length, far below one decision step.
 _SLACK = 1e-3
+# Attackers that stand at the end of their route this long without the stage being taken start to sweep the
+# objective's areas, each for this long before the next.
+SWEEP_DELAY = 10.0
+SWEEP_PERIOD = 5.0
 
 PolicyFn = Callable[[TeamObservations, Any, Any, jax.Array], tuple[TeamOrders, Any]]
 
@@ -82,6 +86,7 @@ class AttackState(NamedTuple):
     first_seen: Any  # when it first saw an enemy, NaN when it sees none
     last_seen: Any
     stopped: Any
+    arrived_at: Any  # when the bot reached the end of its route, inf before
     group_route: Any  # S x P: the route of (stage, group), -1 before the group's first member asks
 
 
@@ -112,10 +117,13 @@ def _pad(rows: Sequence[Sequence[int]], width: int) -> np.ndarray[Any, np.dtype[
 
 
 class AttackTables(NamedTuple):
-    """The waypoints of every route of every stage: S x R x W padded with -1, and their counts S x R."""
+    """The waypoints of every route of every stage: S x R x W padded with -1, and their counts S x R, and the
+    nav areas of each stage's objective, which attackers that arrived sweep when the capture does not finish."""
 
     waypoints: Any
     lengths: Any
+    zone: Any  # S x Z: the objective's nav areas padded with -1
+    zone_counts: Any  # S
 
 
 class DefendTables(NamedTuple):
@@ -137,7 +145,13 @@ def attack_tables(sim_map: SimMap, book: RouteBook) -> AttackTables:
         if rows:
             table[s, : len(rows)] = _pad(rows, table.shape[2])
             lengths[s, : len(rows)] = [len(w) for w in rows]
-    return AttackTables(jnp.asarray(table), jnp.asarray(lengths))
+    zones = [list(st.objective.nav_areas) if st.objective else [] for st in sim_map.stages]
+    return AttackTables(
+        jnp.asarray(table),
+        jnp.asarray(lengths),
+        jnp.asarray(_pad(zones, max((len(z) for z in zones), default=0))),
+        jnp.asarray(np.array([len(z) for z in zones], dtype=np.int32)),
+    )
 
 
 def defend_tables(sim_map: SimMap, params: ScriptedParams) -> DefendTables:
@@ -161,6 +175,7 @@ def attack_state(players: int, stages: int) -> AttackState:
         first_seen=jnp.full(players, jnp.nan, jnp.float32),
         last_seen=jnp.full(players, -jnp.inf, jnp.float32),
         stopped=jnp.zeros(players, jnp.bool_),
+        arrived_at=jnp.full(players, jnp.inf, jnp.float32),
         group_route=jnp.full((max(stages, 1), players), -1, jnp.int32),
     )
 
@@ -224,6 +239,7 @@ def reset_dead_attackers(obs: TeamObservations, state: AttackState) -> AttackSta
         first_seen=jnp.where(dead, jnp.nan, state.first_seen),
         last_seen=jnp.where(dead, -jnp.inf, state.last_seen),
         stopped=jnp.where(dead, False, state.stopped),
+        arrived_at=jnp.where(dead, jnp.inf, state.arrived_at),
     )
 
 
@@ -267,13 +283,23 @@ def scripted_attackers(tables: AttackTables) -> PolicyFn:
 
         pointer = jax.lax.fori_loop(0, width, advance, pointer)
         current = jnp.take_along_axis(row, jnp.minimum(pointer, width - 1)[:, None], axis=1)[:, 0]
+        # At the end of the route: after a wait, sweep the objective's areas so that a defender who stands in
+        # the zone out of sight, and so stops the capture, is found. Each bot starts at its own area.
+        at_end = walking & (pointer == lengths - 1) & (obs.nav_area == current)
+        arrived_at = jnp.where(begin | ~at_end, jnp.inf, jnp.minimum(st.arrived_at, now))
+        zone_count = tables.zone_counts[safe_stage]
+        turn = jnp.floor((now - arrived_at - SWEEP_DELAY) / SWEEP_PERIOD).astype(jnp.int32)
+        sweep_index = (turn + obs.players) % jnp.maximum(zone_count, 1)
+        sweep_area = tables.zone[safe_stage, sweep_index]
+        sweeping = walking & (now - arrived_at >= SWEEP_DELAY - _SLACK) & (zone_count > 1)
+        goal_area = jnp.where(sweeping, sweep_area, current)
         orders = TeamOrders(
-            move_area=jnp.where(walking, current, obs.nav_area).astype(jnp.int32),
+            move_area=jnp.where(walking, goal_area, obs.nav_area).astype(jnp.int32),
             stance=jnp.where(live & stopped, _CROUCH, 0).astype(jnp.int32),
             aim_agent=_nearest_enemy(obs),
             fire=engaged & live,
         )
-        new = AttackState(stage_of, route, depart_at, pointer, first_seen, last_seen, stopped, group_route)
+        new = AttackState(stage_of, route, depart_at, pointer, first_seen, last_seen, stopped, arrived_at, group_route)
         return orders, new
 
     return act

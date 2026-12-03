@@ -37,7 +37,7 @@ from mapgen.sim.jaxscripted import (
     scripted_attackers,
     scripted_defenders,
 )
-from mapgen.sim.map import SimMap
+from mapgen.sim.map import SimArea, SimEdge, SimMap, visibility_matrix
 from mapgen.sim.policy import STANCES, TeamCommands, TeamPolicy, TeamStep, team_observations
 from mapgen.sim.routes import RouteBook
 from mapgen.sim.scripted import (
@@ -48,7 +48,7 @@ from mapgen.sim.scripted import (
     ScriptedParams,
     stage_routes,
 )
-from tests.sim.support import OPEN_AIR
+from tests.sim.support import OPEN_AIR, with_rays_like_nav
 from tests.sim.test_policy_levels import MAPS, PARAMS, SETTINGS, SIDE
 from tests.sim.test_scripted import ATTACK, DEFEND, two_route_map
 
@@ -272,3 +272,51 @@ def _record() -> None:
 
 if __name__ == "__main__":
     _record()
+
+
+def zone_pair_map() -> SimMap:
+    """`two_route_map` with a second objective area, 9, behind area 8, and sight only within an area."""
+    base = two_route_map()
+    stage = base.stages[0]
+    assert stage.objective is not None
+    area = SimArea(
+        9,
+        (550.0, 100.0, 0.0),
+        0,
+        ((500.0, 0.0, 0.0), (600.0, 0.0, 0.0), (600.0, 200.0, 0.0), (500.0, 200.0, 0.0)),
+        None,
+    )
+    edges = base.edges + tuple(SimEdge(s, t, 100.0, 100 / 220, "walk") for s, t in ((8, 9), (9, 8)))
+    areas = tuple(sorted((*base.areas, area), key=lambda a: a.id))
+    objective = replace(stage.objective, position=(550.0, 100.0, 0.0), nav_areas=(8, 9))
+    stages = (replace(stage, objective=objective),)
+    return with_rays_like_nav(
+        SimMap(
+            base.map_name,
+            base.attacking_team,
+            areas,
+            edges,
+            visibility_matrix([a.id for a in areas], {8: [8], 9: [9]}),
+            stages,
+        )
+    )
+
+
+def test_attackers_sweep_the_objective_for_a_defender_who_stops_the_capture_out_of_sight() -> None:
+    sim = zone_pair_map()
+    params = replace(NO_DRAW, hold_radius=1.0, spread=0.0)
+    agents = [AgentSpec(ATTACK, ((1,),)) for _ in range(4)] + [AgentSpec(DEFEND, ((9,),)) for _ in range(2)]
+    rules = CheckpointRules(sim, SETTINGS)
+    factories: dict[int, Any] = {ATTACK: JaxScriptedAttackerFactory(params), DEFEND: JaxScriptedDefenderFactory(params)}
+    batch = Batch(
+        sim,
+        agents,
+        seed=3,
+        rounds=2,
+        time_limit=240.0,
+        hooks=(PolicyDriver(sim, factories, rules), Engagement(["rifle"] * len(agents)), rules),
+        ends_on_arrival=False,
+        mesh=OPEN_AIR,
+    )
+    batch.run()
+    assert not np.isnan(rules.stage_done).any()
