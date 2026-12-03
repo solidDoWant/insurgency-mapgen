@@ -127,7 +127,9 @@ class Scene:
         steps = max(1, int(np.ceil(np.linalg.norm(b - a) / RAY_STEP)))
         t = np.linspace(0.0, 1.0, steps + 1)[:, None]
         points = a + (b - a) * t
-        return bool(_covered(points, self.free).all() and not _covered(points, self.blockers).any())
+        if not _covered(points, self.free).all():
+            return False
+        return not _covered(points, self.blockers).any()
 
 
 def _covered(points: np.ndarray, boxes: np.ndarray) -> np.ndarray:
@@ -164,8 +166,24 @@ def _pairs(spec: Spec) -> list[tuple[str, bool, Zone, Zone]]:
     return pairs
 
 
+_CACHE: dict[str, tuple[Sight, ...]] = {}
+CACHE_LIMIT = 64
+
+
 def sightlines(spec: Spec) -> list[Sight]:
-    """Every pair of zones, in every stage and counterattack, that see each other."""
+    """Every pair of zones, in every stage and counterattack, that see each other.
+
+    The solver and the lint ask about the same spec many times, so the answer is kept by the spec's JSON.
+    """
+    key = spec.model_dump_json()
+    if key not in _CACHE:
+        if len(_CACHE) >= CACHE_LIMIT:
+            _CACHE.clear()
+        _CACHE[key] = tuple(_sightlines(spec))
+    return list(_CACHE[key])
+
+
+def _sightlines(spec: Spec) -> list[Sight]:
     scene = Scene(spec)
     found = []
     for stage_id, counter, first, second in _pairs(spec):

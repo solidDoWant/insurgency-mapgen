@@ -751,9 +751,8 @@ def _solve_sightlines(edit: _Edit) -> None:
             chosen = None
             for name, box in _sight_candidates(spec, zone, graph):
                 trial = _with_zone(spec, zone, name, box)
-                if {_sight_key(s) for s in sightlines(trial)} - before or key in {
-                    _sight_key(s) for s in sightlines(trial)
-                }:
+                after = {_sight_key(s) for s in sightlines(trial)}
+                if after - before or key in after:
                     continue
                 found = lint_spec(trial)
                 if any((f.code, f.ids) not in base and f.code in HARD_SPAWN_CODES for f in found):
