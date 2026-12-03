@@ -71,6 +71,11 @@ spec:
         params:
           - name: script
             value: |
+              apk add --no-cache git >/dev/null
+              if ./scripts/ci/image-superseded.sh "$(params.revision)" images/builder images/image.mk .tekton/images src pyproject.toml uv.lock images/compile/bin; then
+                touch .git/superseded
+                exit 0
+              fi
               # The Makefile decides the image name and tag; the CLI image has no make.
               apk add --no-cache make >/dev/null
               cd "images/$(params.image)"
@@ -115,6 +120,7 @@ spec:
         params:
           - name: script
             value: |
+              if [ -e .git/superseded ]; then exit 0; fi
               apk add --no-cache bash git helm >/dev/null
               ./scripts/ci/publish-chart-run.sh "$(params.registry)" .git/registrygate-ca.crt
         workspaces:

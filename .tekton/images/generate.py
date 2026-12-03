@@ -67,7 +67,7 @@ PIPELINE = '''\
         params:
           - name: script
             value: |
-              # The Makefile decides the image name and tag; the CLI image has no make.
+@@SUPERSEDED@@              # The Makefile decides the image name and tag; the CLI image has no make.
               apk add --no-cache make >/dev/null
               cd "images/$(params.image)"
               make "$(params.target)" CONTAINER_REGISTRY="$(params.registry)"@@TAG@@
@@ -120,6 +120,7 @@ CHART_TASKS = '''\
         params:
           - name: script
             value: |
+              if [ -e .git/superseded ]; then exit 0; fi
               apk add --no-cache bash git helm >/dev/null
               ./scripts/ci/publish-chart-run.sh "$(params.registry)" .git/registrygate-ca.crt
         workspaces:
@@ -182,8 +183,21 @@ CA_WORKSPACE = '''\
 ACTION_CHECK = '      body.action != "ready_for_review" &&\n'
 
 
-def pipeline_for(tag: str, with_chart: bool) -> str:
+# First thing in a push run: when master already moved on and the newer commit changes this
+# image's inputs, the newer push builds it, so stop. The marker makes the later tasks stop too.
+# Pipelines-as-Code can not cancel the older run itself (it refuses to with a concurrency limit).
+SUPERSEDED = '''\
+              apk add --no-cache git >/dev/null
+              if ./scripts/ci/image-superseded.sh "$(params.revision)" @@INPUTS@@; then
+                touch .git/superseded
+                exit 0
+              fi
+'''
+
+
+def pipeline_for(tag: str, with_chart: bool, inputs: list[str] | None = None) -> str:
     text = PIPELINE.replace("@@TAG@@", tag)
+    text = text.replace("@@SUPERSEDED@@", SUPERSEDED.replace("@@INPUTS@@", " ".join(inputs)) if inputs else "")
     if with_chart:
         text = text.replace("@@CA_WS@@", "\n      - name: registrygate-ca")
         text = text.replace("@@CHART@@", CHART_TASKS.replace("@@UBUNTU@@", UBUNTU))
@@ -193,10 +207,9 @@ def pipeline_for(tag: str, with_chart: bool) -> str:
 here = Path(__file__).parent
 for image in IMAGES:
     tag = ' IMAGE_TAG="sha-$(echo $(params.revision) | cut -c1-12)"' if image in ROOT_BUILT else ""
-    paths = " || ".join(
-        f'"{path}".pathChanged()'
-        for path in [f"images/{image}/***", "images/image.mk", ".tekton/images/***", *ROOT_BUILT.get(image, [])]
-    )
+    input_globs = [f"images/{image}/***", "images/image.mk", ".tekton/images/***", *ROOT_BUILT.get(image, [])]
+    paths = " || ".join(f'"{path}".pathChanged()' for path in input_globs)
+    inputs = [glob.removesuffix("/***") for glob in input_globs]
     chart = image == "builder"
 
     runs = {
@@ -224,5 +237,5 @@ for image in IMAGES:
         ca_workspace = CA_WORKSPACE if chart and push else ""
         action_check = "" if push else ACTION_CHECK
         (here / name).write_text(RUN.format(
-            image=image, pipeline=pipeline_for(tag, chart and push), paths=paths,
+            image=image, pipeline=pipeline_for(tag, chart and push, inputs if push else None), paths=paths,
             action_check=action_check, ca_workspace=ca_workspace, **values))
