@@ -35,6 +35,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from mapgen.sim.intent import PEEK, STRAFE_SHOOT, Intent
+from mapgen.sim.kinematics import FIRE_CONE
 from mapgen.sim.limits import AIM_ERROR_DEG, MIN_REACTION, TURN_RATE
 from mapgen.sim.policy import Contact, Observation, Vec3
 
@@ -47,6 +48,13 @@ RECOVER_SECONDS = 0.5
 # The share of the angle from the barrel to the target that the view turns in one tick. Below 1, so the
 # view does not overshoot while the game moves the barrel inside the free-aim deadzone after a turn.
 BARREL_GAIN = 0.5
+
+# The puppet fires only when the barrel, read in the same tick, points within `fire_cone` degrees of the
+# target. The cone is the angle that half a body (TARGET_HALF_WIDTH units) covers at the range, so a
+# far target needs a closer aim, but never wider than the simulator's FIRE_CONE and never narrower
+# than MIN_FIRE_CONE, which sway alone can reach.
+TARGET_HALF_WIDTH = 16.0
+MIN_FIRE_CONE = 1.5
 
 AimKey = tuple[str, object] | None
 
@@ -149,6 +157,14 @@ class TickAim:
             self.yaw = wrap(self.yaw + max(-step, min(step, BARREL_GAIN * yaw_error)))
             self.pitch += max(-step, min(step, BARREL_GAIN * pitch_error))
         return self.yaw, self.pitch
+
+
+def fire_cone(distance: float) -> float:
+    """The largest angle in degrees between the barrel and a target `distance` units away that lets the puppet fire."""
+    if distance <= 0.0:
+        return FIRE_CONE
+    size = math.degrees(math.atan2(TARGET_HALF_WIDTH, distance))
+    return max(MIN_FIRE_CONE, min(FIRE_CONE, size))
 
 
 def view_frame_move(dx: float, dy: float, yaw: float) -> tuple[float, float]:
@@ -412,6 +428,8 @@ def stuck_from_input(lines: Iterable[str]) -> list[tuple[int, float]]:
 
 __all__ = [
     "BARREL_GAIN",
+    "MIN_FIRE_CONE",
+    "TARGET_HALF_WIDTH",
     "AimErrors",
     "AimKey",
     "FireDecision",
@@ -420,6 +438,7 @@ __all__ = [
     "TickAim",
     "aim_key",
     "fire_allowed",
+    "fire_cone",
     "fire_decision",
     "line_of_fire_blocker",
     "line_of_fire_radius",

@@ -745,7 +745,8 @@ def test_each_puppet_logs_its_command_and_its_run_command_input_once_per_game_se
     assert "CreateTimer(DIAGNOSTIC_SECONDS, Timer_Diagnostic, _, TIMER_REPEAT);" in start
     diagnostic = _function_body(source, "public Action Timer_Diagnostic(Handle timer)")
     assert (
-        "mapgen_puppet input uid=%d move=%s stance=%s aim=%s fire=%d usercmds=%d runcmds=%d buttons=%d "
+        "mapgen_puppet input uid=%d move=%s stance=%s aim=%s fire=%d muzzle_err=%.1f steer_err=%.1f fire_cone=%.1f "
+        "usercmds=%d runcmds=%d buttons=%d "
         "vel=%.1f,%.1f,%.1f angles=%.1f,%.1f read_vel=%.1f,%.1f,%.1f read_angles=%.1f,%.1f "
         "weapon=%s clip=%d shots=%d sprint=%d t=%.2f" in diagnostic
     )
@@ -797,13 +798,15 @@ def test_the_puppet_protocol_page_documents_the_puppet_log_lines() -> None:
     page = (ROOT / "docs" / "dev" / "puppet-protocol.md").read_text()
     assert "`mapgen_puppet answer_failed reason=R status=S detail=D failures=F t=T`" in page
     assert (
-        "`mapgen_puppet input uid=U move=M stance=S aim=A fire=F usercmds=C runcmds=N buttons=B vel=X,Y,Z angles=P,Y"
+        "`mapgen_puppet input uid=U move=M stance=S aim=A fire=F muzzle_err=ME steer_err=SE fire_cone=FC"
+        " usercmds=C runcmds=N buttons=B vel=X,Y,Z angles=P,Y"
         " read_vel=VX,VY,VZ read_angles=RP,RY weapon=W clip=K shots=H sprint=R t=T`" in page
     )
     assert (
         "mapgen_puppet shot uid=U weapon=W clip_before=A clip_after=B sprint=R target=G los=L muzzle_hit=M"
         " muzzle_offset=O muzzle_err=E range=D t=S" in page
     )
+    assert "mapgen_puppet steer uid=U target=A muzzle_err=ME steer_err=SE fire_cone=FC range=D since=S t=T" in page
     assert "mapgen_puppet hit uid=U victim=V victim_team=T damage=D hitgroup=G weapon=W t=S" in page
 
 
