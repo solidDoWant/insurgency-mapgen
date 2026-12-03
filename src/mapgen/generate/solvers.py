@@ -7,6 +7,7 @@ after}` entries, sorted by solver order and then ID. A finding a solver cannot f
 lint output.
 """
 
+import itertools
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Any
@@ -56,6 +57,8 @@ SPAWN_SEARCH_LIMIT = 2000
 # Zone positions tried inside each candidate area when moving a spawn out of sight, after the whole area.
 SIGHT_SPOT_STEP = 4 * GRID
 SIGHT_SPOT_LIMIT = 24
+# Fractions of a spawn zone's size tried when no whole-size place ends a sight line.
+SIGHT_SHRINK_DIVISORS = (2, 3, 4)
 # Lengths tried for the wall stub of an L-entry, shortest first.
 STUB_LENGTHS = tuple(range(2 * GRID, 13 * GRID, 2 * GRID))
 
@@ -741,6 +744,30 @@ def _sight_candidates(spec: Spec, zone: Zone, graph: "nx.Graph[str]") -> Iterato
             :SIGHT_SPOT_LIMIT
         ]:
             yield name, Box(min=(x, y, area.min[2]), size=size)
+    # Last resort: a smaller zone, so a spawn point can stand clear of a doorway the capture zone reaches.
+    for name in sorted(distance, key=lambda a: (distance[a], a)):
+        area = areas[name]
+        for divisors in sorted(
+            itertools.product((1, *SIGHT_SHRINK_DIVISORS), repeat=2), key=lambda d: (d[0] * d[1], d)
+        ):
+            if divisors == (1, 1):
+                continue
+            size = tuple(
+                max(GRID, min(spawn.zone.size[i], area.size[i]) // divisors[i] // GRID * GRID)
+                if i < 2
+                else min(spawn.zone.size[2], area.size[2])
+                for i in range(3)
+            )
+            fitted = Box(min=area.min, size=size)
+            spots = _spawn_spots(fitted, area.box)
+            blockers = [c.box for c in spec.cover if c.area == name] + ramp_boxes(spec).get(name, [])
+            for x, y in [s for s in spots if s[0] % SIGHT_SPOT_STEP == 0 and s[1] % SIGHT_SPOT_STEP == 0][
+                :SIGHT_SPOT_LIMIT
+            ]:
+                smaller = Box(min=(x, y, area.min[2]), size=size)
+                # A zone too small for the stage's spawn points would be grown back by the spawn step.
+                if spawn_capacity(smaller, area, blockers) >= spawn.points:
+                    yield name, smaller
 
 
 def _pair_blind(spec: Spec, sight: Sight) -> bool:
