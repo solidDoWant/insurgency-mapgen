@@ -7,15 +7,27 @@
 // are the contract with mapgen.build.measure (docs/dev/puppet-protocol.md, "Measurement lines"):
 //
 // - jump_apex: at measure_jump, one plain jump; the highest rise of the origin above its standing
-//   height until it lands again.
+//   height until it lands again. The try starts only with the puppet on the floor, not ducking, and
+//   with jump released for the whole settle, so the press is a rising edge. Jump is held for a short
+//   tap of MEASURE_JUMP_PRESS_SECONDS, as a person taps the key, then released. The height is read
+//   after each command ran (MeasureRunCmdPost), so the tick of the jump and every tick after it count.
+//   For the first MEASURE_TICK_LOG_SECONDS of a jump each tick logs a measure_tick line: the rise,
+//   m_vecVelocity[2], FL_ONGROUND, FL_DUCKING, the buttons sent and the stamina when the player has
+//   an m_flStamina netprop (-1 when it has none).
 // - mantle: at each measure_mantle_H, one try for each input variant: "hold" holds jump while it
 //   moves forward; "double" jumps once, and after the apex holds jump again. The try clears the
 //   ledge when the puppet stands on the floor H units above its standing height.
 // - reload: at measure_reload, for each weapon classname in mapgen_puppet_measure_weapons (the
-//   operator takes them from the round server's theater, so none is written here), the plugin gives
-//   the weapon, switches to it with "use", sets m_iClip1 to 0, presses reload for one tick and logs
-//   the game seconds until m_iClip1 changes. "use <classname>" is how tug2's
-//   gg2_bot_smoke_suppress.sp makes a bot switch weapons.
+//   operator takes them from the round server's theater, so none is written here), the plugin
+//   removes the puppet's weapons, gives the weapon, switches to it with "use", sets m_iClip1 to 0,
+//   presses reload for one tick and logs the game seconds until m_iClip1 changes. The kit of the
+//   puppet's class fills the slot a given weapon needs, and the game does not equip a weapon into a
+//   full slot; removing the held weapons first is how tug2's gg2_bomber.sp and bm2_respawn.sp make
+//   room before they give or switch a weapon (RemovePlayerItem, then the "Kill" input). When the
+//   puppet does not own the given weapon, the plugin equips it with EquipPlayerWeapon. "use
+//   <classname>" is how tug2's gg2_bot_smoke_suppress.sp and gg2_bomber.sp make a bot switch
+//   weapons; the plugin sends it again every MEASURE_USE_SECONDS until the weapon is active. A
+//   measure_equip line names the active weapon before the reload is timed.
 //
 // A try that cannot run (no weapon given, no switch, no ammo change in time) logs a measure_failed
 // line instead, which the reader ignores, and the plugin goes on with the next try.
@@ -33,6 +45,10 @@
 #define MEASURE_SETTLE_SECONDS 2.0
 #define MEASURE_EQUIP_SECONDS 5.0
 #define MEASURE_LANDED_AFTER 0.2
+// A person's tap of the jump key lasts several ticks; the press lasts this long, then jump is let go.
+#define MEASURE_JUMP_PRESS_SECONDS 0.1
+#define MEASURE_TICK_LOG_SECONDS 1.0
+#define MEASURE_USE_SECONDS 1.0
 #define MEASURE_JUMP_SECONDS 3.0
 #define MEASURE_MANTLE_SECONDS 3.0
 #define MEASURE_RELOAD_SECONDS 15.0
@@ -67,6 +83,10 @@ float g_measureStart[3];
 float g_measureTop = 0.0;
 int g_measureStep = 0;
 int g_measureWeapon = INVALID_ENT_REFERENCE;
+// When the plugin next sends "use" for the weapon of a reload try.
+float g_measureNextUse = 0.0;
+// The buttons the last measuring command sent, for the measure_tick line.
+int g_measureButtons = 0;
 
 void MeasureCreateConVars()
 {
@@ -212,8 +232,71 @@ void MeasureNext(int client)
 
 void MeasureFail(int client, const char[] reason)
 {
-    LogToGame("mapgen_puppet measure_failed uid=%d kind=%d weapon=%s reason=%s", GetClientUserId(client), g_tryKind[g_measureTry], g_tryWeapon[g_measureTry], reason);
+    char held[64];
+    MeasureActiveWeapon(client, held, sizeof(held));
+    LogToGame("mapgen_puppet measure_failed uid=%d kind=%d weapon=%s active=%s reason=%s", GetClientUserId(client), g_tryKind[g_measureTry], g_tryWeapon[g_measureTry], held, reason);
     MeasureNext(client);
+}
+
+// The classname of the puppet's active weapon, "none" when it holds none.
+void MeasureActiveWeapon(int client, char[] name, int size)
+{
+    int active = GetEntPropEnt(client, Prop_Send, "m_hActiveWeapon");
+    if (active <= 0 || !IsValidEntity(active))
+    {
+        strcopy(name, size, "none");
+        return;
+    }
+    GetEntityClassname(active, name, size);
+}
+
+// Removes every weapon the puppet holds, so the slot of a weapon it is given is free. The loop over
+// m_hMyWeapons, RemovePlayerItem and the "Kill" input are tug2's gg2_bomber.sp.
+void MeasureStripWeapons(int client)
+{
+    int slots = GetEntPropArraySize(client, Prop_Send, "m_hMyWeapons");
+    for (int i = 0; i < slots; i++)
+    {
+        int weapon = GetEntPropEnt(client, Prop_Send, "m_hMyWeapons", i);
+        if (weapon <= 0 || !IsValidEntity(weapon))
+        {
+            continue;
+        }
+        RemovePlayerItem(client, weapon);
+        AcceptEntityInput(weapon, "Kill");
+    }
+}
+
+// Runs after the game ran the measuring puppet's command: the origin and velocity it moved to. The
+// highest point of a try is taken here, so the tick of a jump and the ticks after it all count.
+void MeasureRunCmdPost(int client)
+{
+    if (client != g_measureClient || g_measureState != MEASURE_ACT)
+    {
+        return;
+    }
+    float origin[3];
+    GetClientAbsOrigin(client, origin);
+    if (origin[2] > g_measureTop)
+    {
+        g_measureTop = origin[2];
+    }
+    float elapsed = GetGameTime() - g_measureSince;
+    if (g_tryKind[g_measureTry] != MEASURE_JUMP || elapsed > MEASURE_TICK_LOG_SECONDS)
+    {
+        return;
+    }
+    float velocity[3];
+    GetEntPropVector(client, Prop_Data, "m_vecVelocity", velocity);
+    int flags = GetEntityFlags(client);
+    float stamina = -1.0;
+    if (HasEntProp(client, Prop_Send, "m_flStamina"))
+    {
+        stamina = GetEntPropFloat(client, Prop_Send, "m_flStamina");
+    }
+    LogToGame("mapgen_puppet measure_tick uid=%d try=%d t=%.3f buttons=%d rise=%.2f vz=%.1f on_ground=%d ducking=%d stamina=%.1f",
+        GetClientUserId(client), g_measureTry, elapsed, g_measureButtons, origin[2] - g_measureStart[2], velocity[2],
+        (flags & FL_ONGROUND) != 0, (flags & FL_DUCKING) != 0, stamina);
 }
 
 // Fills the user command of the measuring puppet. Other puppets get an empty command.
@@ -251,6 +334,7 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
         TeleportEntity(client, g_tryStation[t], angles, still);
         if (g_tryKind[t] == MEASURE_RELOAD)
         {
+            MeasureStripWeapons(client);
             int weapon = GivePlayerItem(client, g_tryWeapon[t]);
             if (weapon == -1)
             {
@@ -258,7 +342,12 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
                 return Plugin_Changed;
             }
             g_measureWeapon = EntIndexToEntRef(weapon);
+            if (GetEntPropEnt(weapon, Prop_Send, "m_hOwnerEntity") != client)
+            {
+                EquipPlayerWeapon(client, weapon);
+            }
             FakeClientCommand(client, "use %s", g_tryWeapon[t]);
+            g_measureNextUse = now + MEASURE_USE_SECONDS;
         }
         g_measureSince = now;
         g_measureState = MEASURE_SETTLE;
@@ -267,15 +356,28 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
 
     if (g_measureState == MEASURE_SETTLE)
     {
-        bool ready = onGround && now - g_measureSince >= MEASURE_SETTLE_SECONDS;
+        bool ducking = (GetEntityFlags(client) & FL_DUCKING) != 0;
+        bool ready = onGround && !ducking && now - g_measureSince >= MEASURE_SETTLE_SECONDS;
         if (g_tryKind[t] == MEASURE_RELOAD)
         {
             int weapon = EntRefToEntIndex(g_measureWeapon);
-            ready = ready && weapon != INVALID_ENT_REFERENCE && GetEntPropEnt(client, Prop_Send, "m_hActiveWeapon") == weapon;
+            bool active = weapon != INVALID_ENT_REFERENCE && GetEntPropEnt(client, Prop_Send, "m_hActiveWeapon") == weapon;
+            ready = ready && active;
             if (!ready && now - g_measureSince >= MEASURE_SETTLE_SECONDS + MEASURE_EQUIP_SECONDS)
             {
                 MeasureFail(client, "equip");
                 return Plugin_Changed;
+            }
+            if (!active && now >= g_measureNextUse)
+            {
+                FakeClientCommand(client, "use %s", g_tryWeapon[t]);
+                g_measureNextUse = now + MEASURE_USE_SECONDS;
+            }
+            if (ready)
+            {
+                char held[64];
+                MeasureActiveWeapon(client, held, sizeof(held));
+                LogToGame("mapgen_puppet measure_equip uid=%d weapon=%s active=%s", GetClientUserId(client), g_tryWeapon[t], held);
             }
         }
         if (ready)
@@ -300,9 +402,14 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
 
     if (g_tryKind[t] == MEASURE_JUMP)
     {
-        if (g_measureStep == 0)
+        if (g_measureStep == 0 && elapsed < MEASURE_JUMP_PRESS_SECONDS)
         {
+            // Pressed from the first tick of the act: the settle sent no jump, so this is a rising edge.
             buttons |= INS_JUMP;
+        }
+        else if (g_measureStep == 0)
+        {
+            // Let go, so the game sees press then release.
             g_measureStep = 1;
         }
         else if ((onGround && elapsed >= MEASURE_LANDED_AFTER) || elapsed >= MEASURE_JUMP_SECONDS)
@@ -310,6 +417,7 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
             LogToGame("mapgen_puppet measure jump_apex map=%s uid=%d apex=%.2f", map, uid, g_measureTop - g_measureStart[2]);
             MeasureNext(client);
         }
+        g_measureButtons = buttons;
         return Plugin_Changed;
     }
 

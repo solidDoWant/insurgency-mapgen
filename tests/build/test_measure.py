@@ -113,3 +113,15 @@ def test_the_command_fails_on_a_bad_log(tmp_path: Path) -> None:
     table = tmp_path / "classes.json"
     table.write_text("{}", encoding="utf-8")
     assert main([str(bad), str(table), "--out", str(tmp_path / "o.json")]) == 1
+
+
+def test_the_plugin_diagnostic_lines_are_ignored() -> None:
+    lines = [
+        "L 12/03/2026 - 10:00:00: mapgen_puppet measure_tick uid=2 try=0 t=0.015 buttons=2 rise=0.00 vz=0.0"
+        " on_ground=1 ducking=0 stamina=-1.0",
+        "L 12/03/2026 - 10:00:00: mapgen_puppet measure_equip uid=2 weapon=weapon_m4a1 active=weapon_m4a1",
+        "L 12/03/2026 - 10:00:00: mapgen_puppet measure_failed uid=2 kind=2 weapon=weapon_m4a1 active=none"
+        " reason=equip",
+        f"{PREFIX} jump_apex map=m uid=2 apex=40.25",
+    ]
+    assert read_measurements(lines, {})["jump_apex"] == {"value": 40.25, "tries": 1}
