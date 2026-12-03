@@ -33,6 +33,7 @@ from mapgen.build.gateway import (
     prune_builds,
     read_baseline_request,
     read_upload,
+    set_token,
     store_upload,
 )
 from mapgen.build.models import (
@@ -1003,3 +1004,22 @@ def test_the_puppet_strategy_option_defaults_to_off_and_takes_a_full_genome_insi
             read_upload(make_tar(good_files(puppet_strategy=bad)))
         with pytest.raises(UploadError):
             read_baseline_request(baseline_body(map="ministry", puppet_strategy=bad))
+
+
+def test_a_gateway_without_its_token_answers_503_and_is_not_ready(tmp_path: Path) -> None:
+    async def go() -> None:
+        env = await start_test_server()
+        async with env:
+            app = create_app(env.client, None, tmp_path)
+            async with TestClient(TestServer(app)) as http:
+                for header in (None, f"Bearer {TOKEN}"):
+                    headers = {} if header is None else {"Authorization": header}
+                    resp = await http.get("/builds/build-01JZZZZZZZZZZZZZZZZZZZZZZZ", headers=headers)
+                    assert resp.status == 503
+                assert (await http.get("/healthz")).status == 503
+                set_token(app, TOKEN)
+                assert (await http.get("/healthz")).status == 200
+                resp = await http.get("/builds/x/summary.json", headers={"Authorization": "Bearer wrong"})
+                assert resp.status == 401
+
+    asyncio.run(go())

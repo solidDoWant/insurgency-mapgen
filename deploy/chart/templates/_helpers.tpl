@@ -184,12 +184,19 @@ controllers:
           - name: http
             containerPort: {{ .Values.gateway.port }}
           {{- include "mapgen.ports" . | nindent 10 }}
+        # On stop the pod leaves the Service endpoints while it still serves, so
+        # requests in flight and the last routed ones finish before it stops.
+        lifecycle:
+          preStop:
+            sleep:
+              seconds: 10
         probes:
           readiness:
             enabled: true
             custom: true
             spec:
-              tcpSocket:
+              httpGet:
+                path: /healthz
                 port: http
   worker:
     # With KEDA on, the pod is rendered as a Job and common.yaml wraps its

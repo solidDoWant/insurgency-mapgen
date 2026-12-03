@@ -217,7 +217,7 @@ def test_a_client_error_answer_fails_at_once(tmp_path: Path) -> None:
     assert gateway.polls == 1
 
 
-def test_http_503_and_connection_errors_are_transient_and_404_is_not(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_http_503_and_connection_errors_are_transient_and_401_and_404_are_not(monkeypatch: pytest.MonkeyPatch) -> None:
     def raiser(error: Exception) -> Any:
         def fail(*_a: Any, **_k: Any) -> Any:
             raise error
@@ -225,7 +225,7 @@ def test_http_503_and_connection_errors_are_transient_and_404_is_not(monkeypatch
         return fail
 
     gateway = Gateway("http://x", "t")
-    for code, transient in ((502, True), (503, True), (504, True), (404, False), (500, False)):
+    for code, transient in ((502, True), (503, True), (504, True), (401, False), (404, False), (500, False)):
         err = urllib.error.HTTPError("http://x", code, "m", {}, io.BytesIO(b"x"))  # type: ignore[arg-type]
         monkeypatch.setattr(urllib.request, "urlopen", raiser(err))
         with pytest.raises(RemoteBuildError) as info:
