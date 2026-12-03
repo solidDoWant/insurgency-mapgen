@@ -62,7 +62,7 @@ def break_ramp(data: dict[str, Any]) -> None:
 
 
 def break_capture(data: dict[str, Any]) -> None:
-    find(data["stages"], "stage_plaza")["objective"]["zone"] = {"min": [1120, 200, 0], "size": [64, 64, 128]}
+    find(data["stages"], "stage_plaza")["objective"]["zone"] = {"min": [1200, 96, 0], "size": [64, 64, 128]}
 
 
 def break_spawn(data: dict[str, Any]) -> None:
