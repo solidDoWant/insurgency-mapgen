@@ -69,3 +69,20 @@ These scenarios are **drafts** for the owner to approve. The operator asked for 
 20. **Draft.** On a generated map, the per-map exploit search starts from the archive, finishes within its time budget of 2 to 5 minutes, and reports its four findings (attackers win too easily, defenders always hold, most kills at or near spawn zones, the outcome depends on one sight line or route) in shadow mode, where the findings do not block the map.
     Tests:
 21. **Draft. (O)** A confirmation run replays a map's top strategies with puppets in the engine, using the same level-1 and level-2 code, and its report compares the engine results with the simulator results for each strategy.
+
+**Explosives, the JAX spike, the curriculum and training (draft, decision 72)**
+
+These scenarios are **drafts** for the owner to approve. The operator asked for them. The design is Part 10 of `docs/design/phase-4.md`.
+
+22. **Draft. (O)** Given the core step ported to JAX, when the spike runs today's NumPy simulator and the JAX port at the same settings, the spike report gives rounds per minute on the CPU (8 threads) and on the RTX 4090, the batch size at which the GPU saturates, and a go or no-go by the rule "go if the GPU gives at least 10 times the rounds per minute of today's simulator".
+    Tests:
+23. **Draft.** Given a fixture map, the simulator builds per-map explosive tables (blast exposure per area from a radius plus line of sight, and throw reachability between areas); a smoke grenade blocks sight between areas behind its mask for its duration and not after it; a launcher destroys a cache from a sight line within its range and not from beyond it; the fixed explosive facts are numbers with their game file and key; and the speed test reports the speed cost of explosives.
+    Tests:
+24. **Draft. (O)** For each curriculum stage, the stage's exam runs a checkpoint against the frozen scripted benchmarks on hold-out scenarios and maps that training never used, and the stage passes only when its exam scores improve over the warm-start checkpoint (level 0: hit rate on moving targets within human limits and path-following error; level 1: win rate against the scripted benchmark and Elo against frozen past checkpoints; level 2: objective success against fixed defender benchmarks).
+    Tests:
+25. **Draft. (O)** While a training run is in progress, the Grafana dashboard on the existing VictoriaMetrics shows the curriculum stage, exam scores, Elo against the benchmarks, learning curves, rounds per minute, worker count and the list of checkpoints, and each checkpoint has a progress card with its stage, its exam results in plain words and links to its recordings.
+    Tests:
+26. **Draft. (O)** A chosen checkpoint drives the puppets in a real round in the engine, and the run gives an animated top-down replay (MP4 or GIF) of the simulator and the engine telemetry in the same view, and a SourceTV demo that plays in the game client; neither recording is in git.
+    Tests:
+27. **Draft. (O)** Given the same work unit (policy checkpoints, map, seeds, number of rounds), a distributed worker (the Windows `.exe` or the Linux container) connected through the existing Temporal gives byte-identical results to a local run of the same work unit.
+    Tests:
