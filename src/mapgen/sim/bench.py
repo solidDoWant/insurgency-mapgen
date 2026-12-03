@@ -24,7 +24,8 @@ from mapgen.sim.workload import RoundResults, Scenario, Summary, WorkloadError, 
 
 SCHEMA_NAME: Final = "sim_bench"
 SCHEMA_VERSION: Final = 1
-BACKENDS: Final = ("numpy", "jax", "gpu")
+BACKENDS: Final = ("numpy", "jax", "gpu", "jax-gpu")
+GPU_BACKENDS: Final = ("gpu", "jax-gpu")
 DEFAULT_SWEEP: Final = (1, 4, 16, 64, 256, 1024)
 
 
@@ -34,7 +35,7 @@ def _device(backend: str) -> str:
     import jax  # noqa: PLC0415
 
     device = jax.devices()[0]
-    if backend == "gpu" and device.platform not in ("gpu", "cuda"):
+    if backend in GPU_BACKENDS and device.platform not in ("gpu", "cuda"):
         raise WorkloadError(f"backend gpu needs a CUDA device, but JAX found {device.platform}")
     return f"{device.platform}:{device.device_kind}"
 

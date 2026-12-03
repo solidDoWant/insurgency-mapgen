@@ -12,7 +12,7 @@ The JAX port uses 32-bit floats and its own random streams. It agrees with NumPy
 
 ## Commands
 
-Run `mapgen sim bench MAP.simmap.json --backend numpy|jax|gpu`. `jax` runs on the device JAX picks. `gpu` is the same code, and the command stops with an error unless JAX sees a CUDA device. The map needs a ray matrix. If it has none, pass `--bsp DIR/NAME.bsp` once. The command then computes the matrix and saves it next to the map file.
+Run `mapgen sim bench MAP.simmap.json --backend numpy|jax|jax-gpu`. `jax` runs on the device JAX picks. `jax-gpu` (also spelled `gpu`) is the same code, and the command stops with an error unless JAX sees a CUDA device. The map needs a ray matrix. If it has none, pass `--bsp DIR/NAME.bsp` once. The command then computes the matrix and saves it next to the map file.
 
 - `--rounds N` and `--batch-size B`: time N rounds (rounded up to whole batches) in batches of B.
 - `--sweep-batch [SIZES]`: also time each batch size in a comma list, to find where the device stops getting faster.
@@ -23,12 +23,16 @@ The JSON has the schema `sim_bench`. It holds `backend`, `device`, `threads`, `v
 
 ## JAX on a GPU
 
-The lock file holds the CPU wheel of JAX. The GPU run happens in WSL2 Ubuntu, where the Windows driver provides `libcuda` from `/usr/lib/wsl/lib`. Run these steps from a fresh checkout:
+The lock file holds the CPU wheel of JAX. The GPU run happens in WSL2 Ubuntu, where the Windows driver provides `libcuda` from `/usr/lib/wsl/lib`. The simulator map files (`NAME.simmap.json`, `NAME.simvis.npy`, `NAME.simray.npy`) come from the operator. They are derived from game files, so they are not in the repository. Put the three files in one directory.
 
-1. Install `uv`.
-2. In the checkout, run `uv sync`, then `uv pip install "jax[cuda12]"` to replace the CPU wheel with the CUDA wheel.
-3. Run `uv run python -c "import jax; print(jax.devices())"`. The list must show a CUDA device.
-4. Run `mapgen sim bench MAP.simmap.json --backend gpu --rounds N --sweep-batch --out gpu.json`.
-5. On the same machine, run the same command with `--backend numpy --out numpy.json`.
+1. Install `uv` and clone the repository. Check out the branch.
+2. Run `scripts/bench-wsl.sh DIR/NAME.simmap.json 2000`.
 
-Attach both JSON files. The go rule is that `rounds_per_minute` on the GPU is at least 10 times the NumPy figure.
+The script does this:
+
+- It exports `UV_PYTHON_DOWNLOADS=automatic` and `UV_PYTHON_PREFERENCE=managed` once, for every `uv` command in the script. The repository settings suit the Nix shell and stop `uv` from fetching a Python.
+- It runs `uv sync` and `uv pip install "jax[cuda12]"`.
+- It stops with a message if `jax.devices()` lists no CUDA device.
+- It runs the NumPy bench and the `jax-gpu` bench with the batch sweep on the same map and round count. The reports are `bench-out/numpy.json` and `bench-out/jax-gpu.json`.
+
+If you run the commands by hand, export the two variables first, in the same shell. Attach both JSON files. The go rule is that `rounds_per_minute` on the GPU is at least 10 times the NumPy figure.
