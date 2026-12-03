@@ -28,12 +28,13 @@ from typing import Any, Final
 import numpy as np
 
 from mapgen.analyze.output import dumps
-from mapgen.sim.calibrate import ATTACK, DEFEND, RoundRecord, _objectives, ranking_metrics, unpack
+from mapgen.sim.calibrate import ATTACK, DEFEND, CalibrationError, RoundRecord, _objectives, ranking_metrics, unpack
 from mapgen.sim.jaxplay import DefenderTally, JaxPlayError, play, ray_map
 from mapgen.sim.jaxscripted import scripted_policies
+from mapgen.sim.jaxstock import FitInputs
 from mapgen.sim.map import SimMap, SimMapError, build_sim_map
 from mapgen.sim.parallel import play_split
-from mapgen.sim.routes import stage_routes
+from mapgen.sim.routes import DEFAULT_PARAMS, stage_routes
 from mapgen.sim.sanity import FLAGS, RoundFlags, flags_block
 
 THRESHOLDS_SCHEMA: Final = {"name": "sim-thresholds", "version": 1}
@@ -58,6 +59,14 @@ class ScreenError(ValueError):
     """The thresholds are missing or malformed, or the map cannot be played."""
 
 
+def fit_vector(vector: Sequence[float]) -> FitInputs:
+    """The inputs of a fitted parameter vector; a vector of another length (an older calibration) is refused."""
+    try:
+        return unpack(vector)
+    except CalibrationError as error:
+        raise ScreenError(str(error)) from error
+
+
 def parameters_sha256(vector: Sequence[float]) -> str:
     return hashlib.sha256(json.dumps([float(v) for v in vector]).encode("utf-8")).hexdigest()
 
@@ -67,20 +76,26 @@ def _play(
 ) -> list[dict[str, object]]:
     """`rounds` is (first round, count) of the seed; each round is reduced to what the metrics need."""
     first, count = rounds
+    inputs = fit_vector(vector)
     ray = ray_map(sim, mesh)
-    engagement_params, scripted = unpack(vector)
     tally = DefenderTally(ray, SIDE, NEAR)
     try:
+        # The fitted attackers against the scripted defenders at their own settings; the fitted defender
+        # reaction and kill-rate multiplier still apply in the engagement model.
         played = play(
             ray,
-            lambda agents: scripted_policies(ray, attackers=ATTACK, defenders=DEFEND, attack=scripted, defend=scripted),
+            lambda agents: scripted_policies(
+                ray, attackers=ATTACK, defenders=DEFEND, attack=inputs.attack, defend=DEFAULT_PARAMS
+            ),
             attackers=SIDE,
             defenders=SIDE,
             seed=seed,
             rounds=count,
             first_round=first,
-            engagement=engagement_params,
+            engagement=inputs.engagement,
             probes=(tally,),
+            reactions={ATTACK: inputs.attacker_reaction, DEFEND: inputs.defender_reaction},
+            rate_scales={DEFEND: inputs.defender_rate_scale},
         )
     except JaxPlayError as error:
         raise ScreenError(str(error)) from error
@@ -132,6 +147,7 @@ def play_screen(
     """The screen's values for the map and the sanity block of its rounds.
 
     `sim` needs its ray visibility; the collision mesh comes from its BSP."""
+    fit_vector(vector)
     mesh = sim.collision_mesh() if sim.ray_visibility is None else None
 
     def job(first: int, count: int) -> list[dict[str, object]]:
@@ -234,6 +250,10 @@ def read_thresholds(path: Path) -> dict[str, Any]:
         raise ScreenError(f"{path} was made for simulator version {data.get('simulator_version')}, not {SIM_VERSION}")
     if data.get("parameters_sha256") != parameters_sha256(data.get("parameters", [])):
         raise ScreenError(f"{path}: the parameters do not match their hash")
+    try:
+        fit_vector(data["parameters"])
+    except ScreenError as error:
+        raise ScreenError(f"{path}: {error}") from error
     return data
 
 

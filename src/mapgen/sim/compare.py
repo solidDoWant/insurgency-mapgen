@@ -30,18 +30,18 @@ from mapgen.model.botlog import parse_log
 from mapgen.sim.calibrate import (
     ATTACK,
     DEFEND,
+    DEFENDER_POLICY,
+    PARAMETERS,
     SAMPLE_SECONDS,
+    CalibrationError,
     MapInput,
     _read_samples,
     load_inputs,
     unpack,
 )
-from mapgen.sim.checkpoint import CheckpointRules
-from mapgen.sim.core import TICK, AgentSpec, Batch
-from mapgen.sim.drive import PolicyDriver
-from mapgen.sim.engagement import Engagement
-from mapgen.sim.scripted import ScriptedAttackerFactory, ScriptedDefenderFactory
-from mapgen.sim.settings import ROUND_SERVER
+from mapgen.sim.core import TICK
+from mapgen.sim.jaxplay import MAX_KILLS, KillLog, SampleLog, play, ray_map
+from mapgen.sim.jaxstock import stock_policies
 
 SCHEMA_NAME: Final = "sim-engine-comparison"
 SCHEMA_VERSION: Final = 1
@@ -50,7 +50,7 @@ NEAR_OBJECTIVE: Final = 800.0
 STILL_UNITS: Final = 25.0
 DEFAULT_ROUNDS: Final = 40
 # Midpoint of the fitted parameter bounds: the calibration's neutral start.
-DEFAULT_VECTOR: Final = (1.0, 1.0, 0.25, 0.5, 0.5, 600.0)
+DEFAULT_VECTOR: Final = tuple((low + high) / 2 for _, low, high in PARAMETERS)
 
 _POS = re.compile(r"^L (\d\d)/(\d\d)/(\d{4}) - (\d\d):(\d\d):(\d\d): mapgen_telemetry pos .* t=(?P<t>[\d.]+)\s*$")
 _WIN = re.compile(r'triggered "Round_Win"')
@@ -236,70 +236,47 @@ def engine_input_stats(run: Path) -> dict[str, float | None]:
 # -- simulator side ------------------------------------------------------------------
 
 
-class _Sampler:
-    """A tick hook (last) that samples living agents every `SAMPLE_SECONDS`, like the engine telemetry."""
-
-    def __init__(self, rules: CheckpointRules, engagement: Engagement, objectives: Sequence[tuple[float, float]]):
-        self.rules = rules
-        self.engagement = engagement
-        self.objectives = objectives
-        self.samples: list[list[Sample]] = []
-
-    def __call__(self, batch: Batch, sight: object) -> None:
-        if not self.samples:
-            self.samples = [[] for _ in range(batch.alive.shape[0])]
-        if batch.tick % round(SAMPLE_SECONDS / TICK):
-            return
-        t = batch.tick * TICK
-        for r in range(batch.alive.shape[0]):
-            if batch.round_over[r]:
-                continue
-            stage = min(int(self.rules.stage[r]), len(self.objectives) - 1)
-            where = self.objectives[stage] if self.objectives else None
-            for a in range(batch.alive.shape[1]):
-                if batch.alive[r, a]:
-                    x, y = batch.positions[r, a, :2]
-                    self.samples[r].append(Sample(t, a, int(batch.team[a]), float(x), float(y), where))
-
-
 def sim_traces(
     item: MapInput, vector: Sequence[float] = DEFAULT_VECTOR, *, rounds: int = DEFAULT_ROUNDS, seed: int = 1
 ) -> list[RoundTrace]:
-    """Simulated rounds of the map with the scripted policies, in the engine's team sizes."""
-    sim = item.sim_map
-    stage = sim.stages[0]
-    if stage.attacker_spawn is None or stage.defender_spawn is None:
-        raise ValueError(f"{item.name}: the first stage has no spawn zones")
-    a_areas, d_areas = stage.attacker_spawn.nav_areas, stage.defender_spawn.nav_areas
-    agents = [AgentSpec(ATTACK, ((a_areas[i % len(a_areas)],),)) for i in range(item.attackers)] + [
-        AgentSpec(DEFEND, ((d_areas[i % len(d_areas)],),)) for i in range(item.defenders)
-    ]
-    engagement_params, scripted = unpack(vector)
-    rules = CheckpointRules(sim)
-    driver = PolicyDriver(
-        sim, {ATTACK: ScriptedAttackerFactory(scripted), DEFEND: ScriptedDefenderFactory(scripted)}, rules
-    )
-    engagement = Engagement(["rifle"] * len(agents), engagement_params)
-    objectives = objective_positions(item)
-    sampler = _Sampler(rules, engagement, objectives)
-    batch = Batch(
+    """Simulated rounds of the map, in the engine's team sizes: the scripted attackers against the stock
+    defenders (the engine's defenders are stock bots), with a fitted vector in `PARAMETERS` order."""
+    inputs = unpack(vector)
+    sim = ray_map(item.sim_map, item.mesh)
+    samples, kill_log = SampleLog(SAMPLE_SECONDS), KillLog()
+    played = play(
         sim,
-        agents,
+        lambda agents: stock_policies(
+            sim, attackers=ATTACK, defenders=DEFEND, attack=inputs.attack, defend=inputs.defend
+        ),
+        attackers=item.attackers,
+        defenders=item.defenders,
         seed=seed,
         rounds=rounds,
-        time_limit=ROUND_SERVER.round_time,
-        hooks=(driver, engagement, rules, sampler),
-        ends_on_arrival=False,
-        mesh=item.mesh,
+        engagement=inputs.engagement,
+        probes=(samples, kill_log),
+        reactions={ATTACK: inputs.attacker_reaction, DEFEND: inputs.defender_reaction},
+        rate_scales={DEFEND: inputs.defender_rate_scale},
     )
-    batch.run()
-    teams = [spec.team for spec in agents]
+    teams = [ATTACK] * item.attackers + [DEFEND] * item.defenders
+    objectives = objective_positions(item)
+    own, killed = played.own(samples), played.own(kill_log)
     out = []
     for r in range(rounds):
-        end = float(batch.ended_at[r]) if not np.isnan(batch.ended_at[r]) else batch.time_limit
-        kills = tuple(KillEvent(k.time, teams[k.killer], teams[k.victim]) for k in engagement.kills[r])
-        done = int(np.sum(~np.isnan(rules.stage_done[r])))
-        out.append(RoundTrace(tuple(sampler.samples[r]), kills, end, done))
+        trace = []
+        for s in np.flatnonzero(own["live"][r]):
+            stage = min(int(own["stage"][r, s]), len(objectives) - 1)
+            where = objectives[stage] if objectives else None
+            for a in np.flatnonzero(own["alive"][r, s]):
+                x, y = own["xy"][r, s, a]
+                trace.append(Sample(float(s) * SAMPLE_SECONDS, int(a), teams[a], float(x), float(y), where))
+        kills = []
+        # Sight pairs enemies only, so the killer is always on the victim's opposing team.
+        for k in range(min(int(killed["count"][r]), MAX_KILLS)):
+            victim = teams[int(killed["victim"][r, k])]
+            killer = DEFEND if victim == ATTACK else ATTACK
+            kills.append(KillEvent(float(killed["tick"][r, k]) * TICK, killer, victim))
+        out.append(RoundTrace(tuple(trace), tuple(kills), played.ended(r), len(played.stages_done(r))))
     return out
 
 
@@ -312,9 +289,15 @@ def objective_positions(item: MapInput) -> list[tuple[float, float]]:
 
 
 def compare(
-    items: Iterable[MapInput], engine_dir: Path, *, rounds: int = DEFAULT_ROUNDS, seed: int = 1
+    items: Iterable[MapInput],
+    engine_dir: Path,
+    *,
+    vector: Sequence[float] = DEFAULT_VECTOR,
+    rounds: int = DEFAULT_ROUNDS,
+    seed: int = 1,
 ) -> dict[str, object]:
     """The table: for each map, the numbers of the pooled engine rounds and of the simulated rounds."""
+    unpack(vector)
     maps = []
     for item in sorted(items, key=lambda i: i.name):
         positions = objective_positions(item)
@@ -327,11 +310,19 @@ def compare(
             {
                 "name": item.name,
                 "engine": trace_metrics(engine),
-                "simulator": trace_metrics(sim_traces(item, rounds=rounds, seed=seed)),
+                "simulator": trace_metrics(sim_traces(item, vector, rounds=rounds, seed=seed)),
                 "engine_puppet_input": _merge(stats),
             }
         )
-    return {"schema": SCHEMA_NAME, "version": SCHEMA_VERSION, "rounds": rounds, "seed": seed, "maps": maps}
+    return {
+        "schema": SCHEMA_NAME,
+        "version": SCHEMA_VERSION,
+        "defender_policy": DEFENDER_POLICY,
+        "parameters": [float(v) for v in vector],
+        "rounds": rounds,
+        "seed": seed,
+        "maps": maps,
+    }
 
 
 def _merge(stats: Sequence[dict[str, float | None]]) -> dict[str, float | None]:
@@ -347,10 +338,18 @@ def main(argv: Sequence[str]) -> int:
     parser.add_argument("corpus_dir", type=Path)
     parser.add_argument("--rounds", type=int, default=DEFAULT_ROUNDS)
     parser.add_argument("--seed", type=int, default=1)
+    parser.add_argument(
+        "--vector", type=float, nargs="+", default=None, help="the fitted parameters, in calibration order"
+    )
     parser.add_argument("--maps", nargs="*", default=None, help="only these maps (default: every map)")
     args = parser.parse_args(argv)
     items = [i for i in load_inputs(args.engine_dir, args.corpus_dir) if args.maps is None or i.name in args.maps]
-    sys.stdout.buffer.write(dumps(compare(items, args.engine_dir, rounds=args.rounds, seed=args.seed)))
+    vector = DEFAULT_VECTOR if args.vector is None else tuple(args.vector)
+    try:
+        document = compare(items, args.engine_dir, vector=vector, rounds=args.rounds, seed=args.seed)
+    except CalibrationError as error:
+        parser.error(str(error))
+    sys.stdout.buffer.write(dumps(document))
     return 0
 
 

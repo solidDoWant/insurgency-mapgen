@@ -44,11 +44,9 @@ from mapgen.build.playtest import ROUND_LOGS, round_file
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.model.botlog import BotLogError, read_log
 from mapgen.sim.jaxplay import KillLog, Played, SampleLog, kills_of, play, ray_map
-from mapgen.sim.jaxscripted import scripted_policies
+from mapgen.sim.jaxstock import FIT_PARAMETERS, FitInputs, fit_inputs, stock_policies
 from mapgen.sim.map import SimMap
-from mapgen.sim.routes import ScriptedParams
 from mapgen.sim.sanity import RoundFlags, flags_block
-from mapgen.sim.settings import EngagementParams
 
 SCHEMA_NAME: Final = "sim-calibration"
 SCHEMA_VERSION: Final = 1
@@ -58,8 +56,8 @@ CELL: Final = 64.0
 FIT_CELL: Final = 256.0
 SIM_ROUNDS: Final = 200
 FIT_ROUNDS: Final = 20
-# Generations and population multiplier of the fit, kept low so a fit on 9 maps stays near two hours.
-FIT_ITERATIONS: Final = 8
+# Generations and population multiplier of the fit: with 10 parameters, 4 generations keep it near 100 evaluations.
+FIT_ITERATIONS: Final = 4
 FIT_POPULATION: Final = 2
 HELD_OUT: Final = 4
 SPLIT_SEED: Final = 1
@@ -71,15 +69,19 @@ MAX_SIDE: Final = 32
 DISTRIBUTIONS: Final = ("occupancy", "kills", "lifetimes", "objective_times")
 ATTACK, DEFEND = 2, 3
 
-# The fitted parameters and their bounds (low, high), in vector order.
-PARAMETERS: Final = (
-    ("rate_scale", 0.3, 3.0),  # multiplies every weapon's base kill rate
-    ("half_scale", 0.5, 2.0),  # multiplies every weapon's half-damage distance
-    ("reaction", 0.1, 1.0),  # seconds, in the engagement model and in the attackers' policy
-    ("spread", 0.0, 1.0),  # attackers' route spread
-    ("aggression", 0.0, 1.0),  # chance an engaged attacker keeps walking
-    ("hold_radius", 200.0, 1200.0),  # defenders' hold radius
-)
+# The fitted parameters and their bounds (name, low, high), in vector order: the scripted attackers' and the
+# stock defenders' numbers.
+PARAMETERS: Final = FIT_PARAMETERS
+# The defender policy the simulated rounds play: the model of the game's stock bots, which defend in the engine.
+DEFENDER_POLICY: Final = "stock"
+# One loss evaluation's time (simulated rounds and EMDs) on one map, with the scripted defenders and with
+# the stock defenders, and the full-fit estimate that follows; docs/dev/sim-calibrate.md says how they were measured.
+FIT_COST: Final = {
+    "measured_on": "ministry_coop, 20 rounds, 6 against 6, JAX on the VM's CPU, after the compile",
+    "scripted_defenders_seconds_per_map": 4.5,
+    "stock_defenders_seconds_per_map": 11.2,
+    "full_fit_estimate_hours": 2.8,
+}
 
 
 class CalibrationError(ValueError):
@@ -295,17 +297,15 @@ def sampled_records(played: Played, samples: SampleLog, kills: KillLog) -> list[
     return out
 
 
-def unpack(vector: Sequence[float] | npt.NDArray[np.float64]) -> tuple[EngagementParams, ScriptedParams]:
-    """The engagement and policy parameters for a parameter vector in `PARAMETERS` order."""
-    rate, half, reaction, spread, aggression, hold = (float(v) for v in vector)
-    base = EngagementParams()
-    engagement = EngagementParams(
-        base_rate=tuple((w, v * rate) for w, v in base.base_rate),
-        half_distance=tuple((w, v * half) for w, v in base.half_distance),
-        reaction_time=reaction,
-    )
-    scripted = ScriptedParams(spread=spread, aggression=aggression, reaction=reaction, hold_radius=hold)
-    return engagement, scripted
+def unpack(vector: Sequence[float] | npt.NDArray[np.float64]) -> FitInputs:
+    """The engagement and policy inputs of a parameter vector in `PARAMETERS` order; any other length is refused."""
+    if len(vector) != len(PARAMETERS):
+        names = ", ".join(name for name, _, _ in PARAMETERS)
+        raise CalibrationError(
+            f"a fitted parameter vector has {len(PARAMETERS)} values ({names}), not {len(vector)}: "
+            "run the calibration again"
+        )
+    return fit_inputs([float(v) for v in vector])
 
 
 def simulate(
@@ -316,20 +316,25 @@ def simulate(
     seed: int,
     flags: list[RoundFlags] | None = None,
 ) -> list[RoundRecord]:
-    """Play `rounds` simulated rounds of the map with the parameter vector, sampled like the engine.
-    When `flags` is given, the rounds' sanity flags are appended to it."""
-    engagement_params, scripted = unpack(vector)
+    """Play `rounds` simulated rounds of the map with the parameter vector, sampled like the engine: the
+    scripted attackers against the stock defenders. The vector reaches the compiled loop as traced inputs,
+    so every vector reuses one compile. When `flags` is given, the rounds' sanity flags are appended to it."""
+    inputs = unpack(vector)
     sim = ray_map(item.sim_map, item.mesh)
     samples, kills = SampleLog(SAMPLE_SECONDS), KillLog()
     played = play(
         sim,
-        lambda agents: scripted_policies(sim, attackers=ATTACK, defenders=DEFEND, attack=scripted, defend=scripted),
+        lambda agents: stock_policies(
+            sim, attackers=ATTACK, defenders=DEFEND, attack=inputs.attack, defend=inputs.defend
+        ),
         attackers=item.attackers,
         defenders=item.defenders,
         seed=seed,
         rounds=rounds,
-        engagement=engagement_params,
+        engagement=inputs.engagement,
         probes=(samples, kills),
+        reactions={ATTACK: inputs.attacker_reaction, DEFEND: inputs.defender_reaction},
+        rate_scales={DEFEND: inputs.defender_rate_scale},
     )
     if flags is not None:
         flags.append(played.flags())
@@ -542,6 +547,8 @@ def calibrate(
     return {
         **extra,
         "schema": {"name": SCHEMA_NAME, "version": SCHEMA_VERSION},
+        "defender_policy": DEFENDER_POLICY,
+        "fit_cost": dict(FIT_COST),
         "suspect": suspect,
         "suspect_maps": {n: _suspect_rounds(b) for n, b in suspect_maps.items()},
         "seed": seed,
@@ -564,7 +571,8 @@ def calibrate(
         "maps": per_map,
         "rank_agreement": agreement,
         "notes": [
-            "Puppets are the attackers and stock bots the defenders: the scripted defenders are fitted to bots.",
+            "Puppets are the attackers and stock bots the defenders: the simulated defenders play the stock-defender"
+            " model, fitted to the bots.",
             "Simulated agents never get stuck, so the stuck-episode EMD is null.",
         ],
     }

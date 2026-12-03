@@ -7,15 +7,19 @@ from pathlib import Path
 
 import pytest
 
+from mapgen.sim.calibrate import PARAMETERS, CalibrationError
 from mapgen.sim.compare import (
     KillEvent,
     RoundTrace,
     Sample,
+    compare,
     engine_input_stats,
     engine_kills,
     engine_traces,
+    sim_traces,
     trace_metrics,
 )
+from tests.sim.test_calibrate import build
 
 OBJ = (0.0, 0.0)
 
@@ -122,3 +126,19 @@ def test_the_active_objective_follows_the_captures(tmp_path: Path) -> None:
     (trace,) = engine_traces(tmp_path, [(100.0, 0.0), (0.0, 200.0)])
     assert [s.objective for s in trace.samples] == [(100.0, 0.0), (0.0, 200.0)]
     assert trace.objectives == 1
+
+
+def test_the_simulator_side_plays_a_ten_value_vector_with_the_stock_defenders(tmp_path: Path) -> None:
+    item = build(tmp_path)[1]
+    vector = [(lo + hi) / 2 for _, lo, hi in PARAMETERS]
+    traces = sim_traces(item, vector, rounds=3, seed=2)
+    assert {s.team for tr in traces for s in tr.samples} == {2, 3}
+    assert all(k.killer_team != k.victim_team for tr in traces for k in tr.kills)
+    document = compare([item], tmp_path, vector=vector, rounds=3, seed=2)
+    assert document["defender_policy"] == "stock"
+    assert document["parameters"] == vector
+
+
+def test_a_six_value_vector_is_refused_by_the_comparison(tmp_path: Path) -> None:
+    with pytest.raises(CalibrationError, match="10 values"):
+        compare([], tmp_path, vector=[1.0, 1.0, 0.3, 0.5, 0.5, 800.0])
