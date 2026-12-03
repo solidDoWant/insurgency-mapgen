@@ -198,16 +198,13 @@ def _pick(
     area: Any,
     avoid: Any,
     scale: Any,
-    key: jax.Array,
+    noise: jax.Array,
 ) -> jax.Array:
     """The hold areas after the bots in `pick` choose, one after another in agent order."""
     candidates = tables.areas[stage]
     valid = jnp.arange(candidates.shape[0]) < tables.counts[stage]
     # The log of the weight exp(-d / hold_scale).
     weight = -tables.distance[stage] / jnp.maximum(scale, 1e-3)
-    # Gumbel noise drawn once for every bot and candidate: the arg max of logits plus noise is a
-    # categorical draw, and the loop below then draws nothing.
-    noise = jax.random.gumbel(key, (area.shape[0], candidates.shape[0]))
 
     def choose(i: int, held: jax.Array) -> jax.Array:
         others = live & (jnp.arange(held.shape[0]) != i) & (held >= 0)
@@ -251,7 +248,11 @@ def _stock_defend(
     count = obs.alive.shape[0]
     live = obs.alive & obs.active
     stage = jnp.where(obs.objective_index >= 0, obs.objective_index, 0)
-    pick_key, hunt_key, wait_key = jax.random.split(key, 3)
+    # One draw of uniform numbers per call: column 0 is the hunt draw, column 1 the hold time, and the
+    # rest give Gumbel noise per candidate (the arg max of logits plus Gumbel noise is a categorical draw).
+    uniform = jax.random.uniform(
+        key, (count, tables.areas.shape[1] + 2), minval=jnp.finfo(jnp.float32).tiny, maxval=1.0
+    )
 
     # A dead bot forgets its order; it picks again when it respawns.
     mode = jnp.where(obs.alive, state.mode, 0)
@@ -281,7 +282,7 @@ def _stock_defend(
     sighting = known & ~state.known
     capture = capturing & ~state.capturing
     event = sighting | capture
-    draws = jax.random.uniform(hunt_key, (count,))
+    draws = uniform[:, 0]
     start_hunt = event & live & (mode == _HOLD) & ~seen & (draws < params.hunt_chance)
     nearest_hunt = jnp.argmin(((tables.hunt_xy - last_xy[None, :]) ** 2).sum(axis=1))
     hunt_area = jnp.where(sighting, tables.hunt_areas[nearest_hunt], tables.objective[stage])
@@ -300,7 +301,14 @@ def _stock_defend(
     avoid = jnp.where(moved_on, area, -1)
     holding_area = jnp.where(mode == _HUNT, -1, jnp.where(pick, -1, area))
     chosen = _pick(
-        tables, stage, pick=pick, live=live, area=holding_area, avoid=avoid, scale=params.hold_scale, key=pick_key
+        tables,
+        stage,
+        pick=pick,
+        live=live,
+        area=holding_area,
+        avoid=avoid,
+        scale=params.hold_scale,
+        noise=-jnp.log(-jnp.log(uniform[:, 2:])),
     )
     area = jnp.where(pick, chosen, area)
     mode = jnp.where(pick, _HOLD, mode)
@@ -308,7 +316,7 @@ def _stock_defend(
     picked_stage = jnp.where(pick | restage, stage, state.stage)
 
     # Arrival at a hold starts its exponential wait.
-    wait = jax.random.exponential(wait_key, (count,)) * params.hold_seconds
+    wait = -jnp.log(uniform[:, 1]) * params.hold_seconds
     arrived = live & (mode == _HOLD) & (obs.nav_area == area) & jnp.isinf(leave_at)
     leave_at = jnp.where(arrived, now + wait, leave_at)
 

@@ -31,7 +31,3 @@ When the active stage changes, every bot picks a hold area of the new stage.
 ## Fit vector
 
 `FIT_PARAMETERS` lists the 10 fitted parameters and their bounds, in vector order. `fit_inputs` turns a vector into the engagement params, the attackers' params, the defenders' params and the reaction and rate multiplier of each side. The defenders' params are inputs of the compiled loop, so one compiled loop plays every vector.
-
-## Cost
-
-On the checkpoint fixture map, the stock defenders and the scripted defenders cost about the same per round. The pull request that added the policy gives the measured numbers.
