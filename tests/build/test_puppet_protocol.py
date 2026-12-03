@@ -1307,6 +1307,26 @@ def test_the_plugin_logs_the_damage_position_of_each_bullet_a_puppet_lands() -> 
     assert "damagePosition[0],\n        damagePosition[1], damagePosition[2]" in damage
 
 
+def test_the_wall_test_fires_the_chosen_rounds_in_the_chosen_stances_only() -> None:
+    measure = (PLUGIN.parent / "mapgen_measure.inc").read_text()
+    assert re.search(
+        r'CreateConVar\("mapgen_puppet_measure_wall_rounds", "30", "[^"]*", _, true, 1\.0, true, '
+        r"float\(MEASURE_WALL_ROUNDS\)\);",
+        measure,
+    )
+    assert re.search(r'CreateConVar\("mapgen_puppet_measure_wall_stances", "stand,crouch,prone"', measure)
+
+    begin = _function(measure, "MeasureBegin")
+    assert "g_wallRounds = g_measureWallRounds.IntValue;" in begin
+    # Every stance starts off; only a stance the ConVar names turns on.
+    cleared = begin.index("g_wallStances[stance] = false;")
+    named = begin.index("int stance = IndexOf(stances[i], STANCE_NAMES, sizeof(STANCE_NAMES));")
+    assert cleared < named < begin.index("g_wallStances[stance] = true;")
+    skip = begin.index("if (!g_wallStances[stance])")
+    assert skip < begin.index("MeasureAdd(MEASURE_WALL, station, 0, stance, weapons[w]);")
+    assert "if (g_measureShots >= g_wallRounds)" in _function(measure, "MeasureWallAct")
+
+
 def test_each_shot_line_carries_both_find_muzzle_results() -> None:
     source = PLUGIN.read_text()
     muzzles = _function(_bullet_source(), "BulletMuzzles")
@@ -1335,7 +1355,7 @@ def test_the_wall_test_fires_thirty_rounds_per_weapon_and_stance_at_fixed_view_a
     assert "g_wallAngles[g_wallViews][1] = StringToFloat(parts[1]);" in begin
     # One try per weapon, view and stance; each try holds its own view.
     views = begin.index("for (int v = 0; v < g_wallViews; v++)")
-    stances = begin.index("for (int stance = 0; stance < sizeof(STANCE_NAMES); stance++)")
+    stances = begin.index("for (int stance = 0; stance < sizeof(STANCE_NAMES); stance++)", views)
     add = begin.index("MeasureAdd(MEASURE_WALL, station, 0, stance, weapons[w]);")
     assert views < stances < add < begin.index("g_tryView[g_measureTries - 1] = v;")
     assert '!wall && MeasureStation("measure_jump", station)' in begin
@@ -1349,7 +1369,7 @@ def test_the_wall_test_fires_thirty_rounds_per_weapon_and_stance_at_fixed_view_a
     )
     assert "MeasureWallAct(client, buttons, elapsed);" in run
     act = _function(measure, "MeasureWallAct")
-    assert "if (g_measureShots >= MEASURE_WALL_ROUNDS)" in act
+    assert "if (g_measureShots >= g_wallRounds)" in act
     assert "buttons |= INS_ATTACK1;" in act
     assert "buttons |= INS_RELOAD;" in act
     done = re.search(r'LogToGame\("(mapgen_puppet wall_done [^"]*)"', act)

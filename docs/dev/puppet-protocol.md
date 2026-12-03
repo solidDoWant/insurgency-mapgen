@@ -299,7 +299,7 @@ In a measurement run (the map `fixture_measure`, built by `tests/fixtures/src/bu
 The wall test writes two more lines, which the reader ignores:
 
 - `mapgen_puppet wall_shot uid=U weapon=W stance=P shot=N clip=C eye=X,Y,Z view=PITCH,YAW find_muzzle_false=F0 find_muzzle_true=F1 fire_angles=A t=T`: one shot of the wall test. `P` is `stand`, `crouch` or `prone`. `N` is the number of shots in the try so far, from 1. `C` is the magazine after the shot. `F0` and `F1` are as on the [shot line](#shot-line). `A` is the value of `mapgen_puppet_fire_angles` (see [Fire direction](#fire-direction)). `T` is the game seconds since the puppet started to fire. The `bullet_impact` lines of the same shot come just before this line.
-- `mapgen_puppet wall_done uid=U weapon=W stance=P shots=N`: the try fired its 30 rounds.
+- `mapgen_puppet wall_done uid=U weapon=W stance=P shots=N`: the try fired all its rounds (`mapgen_puppet_measure_wall_rounds`, 30 by default).
 
 The plugin writes these lines only when `mapgen_puppet_measure` is 1. The plugin README (`images/builder/sourcemod/README.md`, "Measurement mode") tells how the puppet does each try. In each round, the puppet does 5 jumps, one try of each variant (`hold`, `double` and `crouch`) at each ledge, and 3 tactical and 3 empty tries for each weapon in `mapgen_puppet_measure_weapons`. After them, a weapon that loaded round by round gets 3 interrupt tries. Each weapon try fires one shot with a tap of the trigger, then fires with the trigger held (no more shots for a semi-automatic, bolt-action or pump-action weapon, 11 for an automatic one) and then reloads. An empty try fires the rest of the magazine before it reloads.
 
@@ -311,7 +311,13 @@ python -m mapgen.build.measure GAME.log classes.json --out measure.json
 
 ### Aim test
 
-The aim test tells if each bullet flies where the puppet looks. Run a wall test (`mapgen_puppet_measure_wall 1`) with the views `0 0,0 90,0 180,0 270,-20 0,-20 90,-20 180,-20 270` in `mapgen_puppet_measure_wall_angles`. Then give the game log to `mapgen.build.aim`:
+The aim test tells if each bullet flies where the puppet looks. Run a wall test (`mapgen_puppet_measure_wall 1`) with these ConVars:
+
+- `mapgen_puppet_measure_wall_angles`: `0 0,0 90,0 180,0 270,-20 0,-20 90,-20 180,-20 270`
+- `mapgen_puppet_measure_wall_rounds`: `5`
+- `mapgen_puppet_measure_wall_stances`: `stand`
+
+Each weapon then fires 5 rounds at each of the 8 views, standing. From the station `measure_reload`, every view meets a wall or the ceiling of `fixture_measure`. Then give the game log to `mapgen.build.aim`:
 
 ```text
 python -m mapgen.build.aim GAME.log --out aim.json
