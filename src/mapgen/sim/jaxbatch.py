@@ -106,6 +106,11 @@ class JaxHook(Protocol):
 TickHook = Callable[["JaxBatch", Any], None] | JaxHook
 
 
+def _core_probe(core: State, own: list[State]) -> State:
+    """What `JaxBatch.run` records of a round by default: positions (x, y), who is alive, the stage."""
+    return {"positions": core["positions"][:, :2], "alive": core["alive"], "stage": core["stage"]}
+
+
 class JaxBatch:
     """R rounds of the same agents on one map, stepped together on JAX."""
 
@@ -398,26 +403,34 @@ class JaxBatch:
                 state = self.state
         self.state = self._host(self._jit_finish(state, self.tick))
 
-    def run(self) -> None:
-        """Step until every round is over; with JAX hooks only, in one jitted loop."""
+    def run(
+        self,
+        record: np.ndarray[Any, np.dtype[np.bool_]] | None = None,
+        probe: Callable[[State, list[State]], Any] | None = None,
+    ) -> Any:
+        """Step until every round is over; with JAX hooks only, in one jitted loop.
+
+        `record` is one bool for each round. The rounds it marks keep what `probe(core, hook
+        states)` reads from them after each tick, written into a buffer on the device inside the
+        same loop, so the other rounds pay only for the masked write. The probe sees one round
+        and returns a pytree of arrays; the default reads the positions (x, y), who is alive and
+        the stage. The result stacks its values with first axis ticks (the state before the
+        first tick is entry 0, the buffer runs to the time limit, past the batch's last tick it
+        holds zeros), then the recorded rounds in round order. It is copied to the host once.
+        Without a mask, or with an empty one, the result is None.
+        """
+        chosen = np.flatnonzero(np.zeros(0, bool) if record is None else np.asarray(record, dtype=bool))
+        if record is not None and np.asarray(record).shape != self.state["round_over"].shape:
+            raise ValueError("the record mask needs one bool for each round")
         if not all(isinstance(h, JaxHook) for h in self.hooks):
+            if chosen.size:
+                raise ValueError("recording needs JAX hooks only")
             while not self.finished:
                 self.step()
-            return
-        self._loop(None)
+            return None
+        return self._loop(chosen, probe or _core_probe)
 
-    def run_recorded(self, probe: Callable[[State, list[State]], Any]) -> Any:
-        """`run`, and return what `probe(core, hook states)` reads from each round after each tick.
-
-        The probe sees one round (the loop is vmapped over rounds) and returns a pytree of arrays.
-        The result stacks its values over the ticks played, first axis ticks (the state before the
-        first tick is entry 0), then rounds. The whole record is built on the device in one loop.
-        """
-        if not all(isinstance(h, JaxHook) for h in self.hooks):
-            raise ValueError("recording needs JAX hooks only")
-        return self._loop(probe)
-
-    def _loop(self, probe: Callable[[State, list[State]], Any] | None) -> Any:
+    def _loop(self, chosen: np.ndarray[Any, Any], probe: Callable[[State, list[State]], Any]) -> Any:
         hooks = [self._hook_fn(i) for i in range(len(self.hooks))]
 
         def one(s: State, own: list[State], key: Any, tick: Any) -> tuple[State, list[State]]:
@@ -431,7 +444,11 @@ class JaxBatch:
 
         keys = jnp.asarray(self.keys)
         start = (jnp.asarray(self.tick, jnp.int32), self.state, self.hook_state)
-        if probe is None:
+
+        def going(carry: tuple[Any, ...]) -> Any:
+            return ~jnp.all(carry[1]["round_over"])
+
+        if not chosen.size:
 
             def body(carry: tuple[Any, State, list[State]]) -> tuple[Any, State, list[State]]:
                 tick, s, own = carry
@@ -439,13 +456,15 @@ class JaxBatch:
                 s, own = every(s, own, keys, tick)
                 return tick, s, own
 
-            def going(carry: tuple[Any, State, list[State]]) -> Any:
-                return ~jnp.all(carry[1]["round_over"])
-
             tick, state, own = jax.jit(lambda c: jax.lax.while_loop(going, body, c))(start)
             recorded = None
         else:
-            read = jax.vmap(probe)
+            rows = jnp.asarray(chosen, dtype=jnp.int32)
+            vread = jax.vmap(probe)
+
+            def read(s: State, own: list[State]) -> Any:
+                return vread(*jax.tree_util.tree_map(lambda leaf: leaf[rows], (s, own)))
+
             first = jax.eval_shape(read, self.state, self.hook_state)
             size = self.limit_ticks + 1 - self.tick
 
@@ -461,15 +480,12 @@ class JaxBatch:
                 s, own = every(s, own, keys, tick)
                 return tick, s, own, put(buf, read(s, own), tick - start[0])
 
-            def rgoing(carry: Any) -> Any:
-                return ~jnp.all(carry[1]["round_over"])
-
             def rrun(c: Any) -> Any:
                 buf = put(jax.tree_util.tree_map(buffer, first), read(c[1], c[2]), 0)
-                return jax.lax.while_loop(rgoing, rbody, (*c, buf))
+                return jax.lax.while_loop(going, rbody, (*c, buf))
 
             tick, state, own, buf = jax.jit(rrun)(start)
-            recorded = jax.tree_util.tree_map(lambda b: np.asarray(b)[: int(tick) - self.tick + 1], buf)
+            recorded = jax.tree_util.tree_map(np.asarray, jax.device_get(buf))
         self.tick = int(tick)
         self.state = self._host(state)
         self.hook_state = [self._host(o) for o in own]

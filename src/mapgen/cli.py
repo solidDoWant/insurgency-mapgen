@@ -1084,6 +1084,12 @@ def _sim_bench(arguments: argparse.Namespace) -> int:
     return 0
 
 
+def _record_base(out: Path | None, replay: Path | None) -> Path | None:
+    """Record files go beside the summary (or, without one, the replay) and share its name."""
+    target = out if out is not None else replay
+    return None if target is None else target.with_suffix("")
+
+
 def _sim_play(arguments: argparse.Namespace) -> int:
     try:
         sim = read_sim_map(arguments.sim_map, arguments.bsp)
@@ -1096,9 +1102,9 @@ def _sim_play(arguments: argparse.Namespace) -> int:
             seed=arguments.seed,
             rounds=arguments.rounds,
             rounds_file=None if arguments.out is None else arguments.out.with_suffix(".npz"),
+            record_rounds=arguments.record_rounds,
+            record_base=_record_base(arguments.out, arguments.replay),
             replay=arguments.replay,
-            replay_rounds=arguments.replay_rounds,
-            record=arguments.record,
             size=arguments.size,
             step=arguments.step,
         )
@@ -1265,18 +1271,18 @@ def _add_play_parser(sim_commands: "argparse._SubParsersAction[argparse.Argument
         help="play rounds with the scripted policies on the JAX core and draw a top-down replay",
         description=(
             "Play ROUNDS rounds of the objective scenario with the scripted attackers and defenders on the JAX "
-            "core (jax.default_backend() picks the GPU or the CPU) and write the round summary as JSON. With "
-            "--replay it plays the rounds of --replay-rounds again with recording on and draws them as an "
-            "animation (.mp4 or .gif by the file name); --record writes the per-tick record as JSON. "
-            "The same seed gives the same bytes."
+            "core (jax.default_backend() picks the GPU or the CPU) and write the round summary as JSON, "
+            "with the per-round results beside it as OUT.npz. The rounds of --record-rounds keep their per-tick "
+            "state inside the same run and are written as OUT.round-N.npz. With --replay the recorded rounds "
+            "(round 0 when none are named) are drawn from their record files as an animation (.mp4 or .gif by "
+            "the file name). The same seed gives the same bytes."
         ),
     )
     play.add_argument("sim_map", type=Path, help="the DIR/<name>.simmap.json of `mapgen sim map`")
     play.add_argument("--bsp", type=Path, default=None, help="the compiled .bsp, to compute a missing ray matrix")
     play.add_argument("--rounds", type=int, default=100, help="rounds to play")
     play.add_argument("--replay", type=Path, default=None, help="the replay file, .mp4 or .gif")
-    play.add_argument("--replay-rounds", default="0", help="comma list of the round numbers to replay (default 0)")
-    play.add_argument("--record", type=Path, default=None, help="write the per-tick record of the replayed rounds")
+    play.add_argument("--record-rounds", default=None, help="comma list of the round numbers to record (default: none)")
     play.add_argument("--size", type=int, default=768, help="the replay picture size in pixels (square)")
     play.add_argument(
         "--step", type=int, default=5, help="game ticks (0.1 s) per replay frame; the video has 10 frames a second"

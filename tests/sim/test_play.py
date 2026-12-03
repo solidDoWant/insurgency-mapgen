@@ -1,4 +1,4 @@
-"""`mapgen sim play`: the summary, the per-tick record and the replay, on the code-built corridor map."""
+"""`mapgen sim play`: the summary, the round records and the replay, on the code-built corridor map."""
 
 from __future__ import annotations
 
@@ -18,6 +18,7 @@ from mapgen.cli import main
 from mapgen.sim import play
 from mapgen.sim.bench import measure, summary_block
 from mapgen.sim.checkpoint import OUTCOMES
+from mapgen.sim.core import TICK
 from mapgen.sim.map import write_sim_map
 from mapgen.sim.workload import RoundResults, Scenario, WorkloadError, objective_scenario, summarize
 from tests.sim.jax_support import corridor_map
@@ -30,25 +31,76 @@ def _scenario() -> Scenario:
     return objective_scenario(corridor_map(), 2, 2, time_limit=30.0)
 
 
-def test_the_replayed_round_matches_the_batch_rounds() -> None:
+def _run(folder: Path, record_rounds: str | None, rounds: int = ROUNDS) -> bytes:
+    folder.mkdir(exist_ok=True)
+    return play.run(
+        _scenario(),
+        seed=SEED,
+        rounds=rounds,
+        rounds_file=folder / "out.npz",
+        record_rounds=record_rounds,
+        record_base=folder / "out",
+    )
+
+
+def test_recording_rounds_leaves_the_round_results_unchanged(tmp_path: Path) -> None:
+    _run(tmp_path / "plain", None, rounds=4)
+    _run(tmp_path / "recorded", "0,3", rounds=4)
+    assert not list((tmp_path / "plain").glob("out.round-*"))
+    assert (tmp_path / "plain" / "out.npz").read_bytes() == (tmp_path / "recorded" / "out.npz").read_bytes()
+
+
+def test_only_the_named_rounds_are_recorded_and_each_matches_its_round_result(tmp_path: Path) -> None:
+    data = _run(tmp_path, "3,0", rounds=4)
+    assert sorted(p.name for p in tmp_path.glob("out.round-*")) == ["out.round-0.npz", "out.round-3.npz"]
+    assert json.loads(data)["record_files"] == ["out.round-0.npz", "out.round-3.npz"]
+    with np.load(tmp_path / "out.npz") as loaded:
+        results = {k: loaded[k] for k in loaded.files}
+    stages = len(_scenario().sim_map.stages)
+    ends = set()
+    for r in (0, 3):
+        record = play.read_record(tmp_path / f"out.round-{r}.npz")
+        assert int(record["round"]) == r
+        assert record["positions"].dtype == np.float16
+        assert record["facing"].dtype == np.uint16
+        end = round(float(results["ended_at"][r]) / TICK)
+        assert int(record["ended_tick"]) == end
+        assert len(record["stage"]) == len(record["alive"]) == end + 1
+        assert OUTCOMES[int(record["outcome"])] == OUTCOMES[int(results["outcome"][r])]
+        done = int(np.count_nonzero(~np.isnan(results["stage_done"][r])))
+        assert int(record["stage"].max()) == min(done, stages - 1)
+        assert record["alive"][-1].tolist() == results["alive_at_end"][r].tolist()
+        np.testing.assert_allclose(record["positions"][-1], results["positions_at_end"][r], rtol=1e-3, atol=0.5)
+        ends.add(record["positions"][-1].tobytes())
+    assert len(ends) == 2
+
+
+def test_a_record_file_of_another_schema_is_refused(tmp_path: Path) -> None:
+    path = tmp_path / "x.npz"
+    play.write_npz(path, {"schema": np.asarray("sim_other"), "version": np.asarray(3, dtype=np.int16)})
+    with pytest.raises(WorkloadError):
+        play.read_record(path)
+
+
+def test_recording_a_few_rounds_costs_a_bounded_multiple_of_the_same_batch_without(tmp_path: Path) -> None:
+    rounds = 64
     scenario = _scenario()
-    _, arrays = play.play(scenario, seed=SEED, rounds=ROUNDS)
-    for r in (1,):
-        record = play.record_round(scenario, seed=SEED, round_index=r)
-        assert record["round"] == r
-        assert record["outcome"] == OUTCOMES[int(arrays["outcome"][r])]
-        ended = arrays["ended_at"][r]
-        assert record["ended_at"] == (None if np.isnan(ended) else round(float(ended), 3))
-        assert record["stages_done"] == [None if np.isnan(t) else round(float(t), 3) for t in arrays["stage_done"][r]]
-        assert record["alive_at_end"] == arrays["alive_at_end"][r].tolist()
-        assert record["positions_at_end"] == record["ticks"][-1]["positions"]
-        np.testing.assert_allclose(record["positions_at_end"], arrays["positions_at_end"][r], atol=0.06)
-    assert len({arrays["positions_at_end"][r].tobytes() for r in range(ROUNDS)}) > 1
+
+    def timed(record: tuple[int, ...]) -> float:
+        start = time.perf_counter()
+        play.play(scenario, seed=SEED, rounds=rounds, record=record)
+        return time.perf_counter() - start
+
+    timed(())
+    timed((0, 3))
+    plain = timed(())
+    recorded = timed((0, 3))
+    assert recorded < 3 * plain + 2.0
 
 
 def _play_timed(rounds: int) -> tuple[float, dict[str, Any], dict[str, Any]]:
     start = time.perf_counter()
-    document, arrays = play.play(_scenario(), seed=SEED, rounds=rounds)
+    document, arrays, _ = play.play(_scenario(), seed=SEED, rounds=rounds)
     return time.perf_counter() - start, document, arrays
 
 
@@ -71,34 +123,23 @@ def test_play_costs_a_bounded_multiple_of_the_bench_time_and_reports_the_bench_s
     assert document["rounds"] == rounds
 
 
-def test_the_same_seed_gives_the_same_summary_record_bytes_and_npz_arrays(tmp_path: Path) -> None:
-    scenario = _scenario()
+def test_the_same_seed_gives_the_same_summary_record_and_result_bytes(tmp_path: Path) -> None:
     outputs = []
-    arrays = []
     for name in ("a", "b"):
-        (tmp_path / name).mkdir()
-        record = tmp_path / name / "rec.json"
-        file = tmp_path / name / "rounds.npz"
-        data = play.run(
-            scenario, seed=SEED, rounds=ROUNDS, rounds_file=file, record=record, replay_rounds="1", replay=None
-        )
-        outputs.append((data, record.read_bytes()))
-        with np.load(file) as loaded:
-            arrays.append({k: loaded[k] for k in loaded.files})
+        data = _run(tmp_path / name, "1")
+        files = sorted((tmp_path / name).iterdir())
+        outputs.append((data, [(f.name, f.read_bytes()) for f in files]))
     assert outputs[0] == outputs[1]
-    assert json.loads(outputs[0][1])["records"][0]["round"] == 1
-    assert sorted(arrays[0]) == ["alive_at_end", "ended_at", "outcome", "positions_at_end", "stage_done", "team"]
-    assert sorted(arrays[0]) == sorted(arrays[1])
-    for key in arrays[0]:
-        np.testing.assert_array_equal(arrays[0][key], arrays[1][key])
+    assert [name for name, _ in outputs[0][1]] == ["out.npz", "out.round-1.npz"]
+    with np.load(tmp_path / "a" / "out.npz") as loaded:
+        assert sorted(loaded.files) == ["alive_at_end", "ended_at", "outcome", "positions_at_end", "stage_done", "team"]
 
 
 def test_the_gif_has_one_frame_for_each_step_at_the_requested_size(tmp_path: Path) -> None:
     scenario = _scenario()
     gif = tmp_path / "out.gif"
-    record = tmp_path / "rec.json"
-    play.run(scenario, seed=SEED, rounds=2, replay=gif, record=record, size=200, step=7)
-    ticks = len(json.loads(record.read_bytes())["records"][0]["ticks"])
+    play.run(scenario, seed=SEED, rounds=2, replay=gif, record_base=tmp_path / "out", size=200, step=7)
+    ticks = len(play.read_record(tmp_path / "out.round-0.npz")["stage"])
     expected = len({*range(0, ticks, 7), ticks - 1})
     with Image.open(gif) as image:
         assert image.size[0] == 200
@@ -113,9 +154,8 @@ def test_the_mp4_opens_with_the_requested_size(tmp_path: Path) -> None:
     except RuntimeError:
         pytest.skip("no ffmpeg binary is available (the CI image has none; the wheel's own binary is used locally)")
     video = tmp_path / "out.mp4"
-    record = tmp_path / "rec.json"
-    play.run(_scenario(), seed=SEED, rounds=1, replay=video, record=record, size=128, step=10)
-    ticks = len(json.loads(record.read_bytes())["records"][0]["ticks"])
+    play.run(_scenario(), seed=SEED, rounds=1, replay=video, record_base=tmp_path / "out", size=128, step=10)
+    ticks = len(play.read_record(tmp_path / "out.round-0.npz")["stage"])
     reader = imageio.get_reader(str(video))
     frames = list(reader.iter_data())
     reader.close()
@@ -125,7 +165,7 @@ def test_the_mp4_opens_with_the_requested_size(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("text", ["", "x", "-1", "3"])
-def test_bad_replay_rounds_are_refused(text: str) -> None:
+def test_bad_record_rounds_are_refused(text: str) -> None:
     with pytest.raises(WorkloadError):
         play.parse_rounds(text, 3)
 
@@ -156,6 +196,7 @@ def test_the_command_writes_summary_and_replay(tmp_path: Path, capsys: pytest.Ca
     assert code == 0
     assert json.loads(out.read_bytes())["schema"] == {"name": "sim_play", "version": 2}
     assert (tmp_path / "summary.npz").stat().st_size > 0
+    assert (tmp_path / "summary.round-0.npz").stat().st_size > 0
     assert gif.stat().st_size > 0
 
 
@@ -164,19 +205,9 @@ def test_a_replay_file_with_another_suffix_is_refused(tmp_path: Path) -> None:
         play.run(_scenario(), seed=1, rounds=1, replay=tmp_path / "x.avi")
 
 
-def test_the_record_lists_each_death_at_the_tick_the_agent_stops_living() -> None:
-    record = play.record_round(_scenario(), seed=SEED, round_index=0)
-    ticks = record["ticks"]
-    assert record["deaths"]
-    for death in record["deaths"]:
-        at = next(i for i, t in enumerate(ticks) if t["tick"] == death["tick"])
-        assert ticks[at - 1]["alive"][death["agent"]]
-        assert not ticks[at]["alive"][death["agent"]]
-
-
 @functools.cache
 def _record() -> dict[str, Any]:
-    return play.record_round(_scenario(), seed=SEED, round_index=0)
+    return play.play(_scenario(), seed=SEED, rounds=1, record=(0,))[2][0]
 
 
 def _frame() -> Image.Image:
