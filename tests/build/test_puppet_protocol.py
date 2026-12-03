@@ -397,7 +397,7 @@ def test_the_plugin_widens_the_radius_by_the_release_margin_after_a_block() -> N
 def test_the_plugin_logs_the_aimed_agent_with_its_team_target_and_angles() -> None:
     source = PLUGIN.read_text()
 
-    assert '"agent:%d team=%d target=%.1f,%.1f,%.1f aim_angles=%.1f,%.1f blocked=%d"' in source
+    assert '"agent:%d team=%d target=%.1f,%.1f,%.1f aim_angles=%.1f,%.1f blocked=%d los=%d aim_err=%.1f"' in source
     assert "GetClientEyePosition(other, target);" in _function(source, "CheckLineOfFire")
     assert "GetVectorAngles(direction, g_targetAngles[client]);" in _function(source, "CheckLineOfFire")
 
@@ -431,3 +431,43 @@ def test_the_plugin_s_measurement_lines_parse_with_the_measurement_reader() -> N
         {"variant": "hold", "highest_cleared": 64.0, "tries": 1},
     ]
     assert document["reload"] == [{"weapon": "weapon_m4a1", "class": "rifle", "seconds": 2.5, "tries": 1}]
+
+
+def test_the_plugin_fires_only_when_the_engine_shot_trace_reaches_the_target() -> None:
+    source = PLUGIN.read_text()
+
+    reaches = _function(source, "ShotReaches")
+    # A shot trace, the shooter skipped, to the target's eyes and chest, run past each point.
+    assert "TR_TraceRayFilterEx(eye, end, MASK_SHOT, RayType_EndPoint, TraceSkipShooter, client)" in reaches
+    assert "GetClientEyePosition(other, points[0]);" in reaches
+    assert "(points[0][i] - feet[i]) * CHEST_HEIGHT_SHARE" in reaches
+    assert "ScaleVector(ray, SHOT_TRACE_OVERSHOOT);" in reaches
+    assert "if (hit == other)" in reaches
+
+    check = _function(source, "CheckLineOfFire")
+    gate = check.index("if (g_los[client] == 0)")
+    assert check.index("g_los[client] = ShotReaches(client, other, eye) ? 1 : 0;") < gate
+    assert check.index("fire = false;", gate) < check.index("TeammateInLineOfFire(")
+    # The gate runs in every user command, before the fire button is pressed.
+    run = source[source.index("public Action OnPlayerRunCmd") :]
+    assert run.index("CheckLineOfFire(client, eye, view, fire, dx, dy, scale);") < run.index("buttons |= INS_ATTACK1;")
+
+
+def test_the_plugin_logs_the_angle_between_the_view_and_the_target() -> None:
+    source = PLUGIN.read_text()
+
+    error = _function(source, "AimError")
+    assert "GetAngleVectors(view, heading, NULL_VECTOR, NULL_VECTOR);" in error
+    assert "RadToDeg(ArcCosine(Clamp(GetVectorDotProduct(heading, unit), -1.0, 1.0)))" in error
+    assert "g_aimErr[client] = AimError(view, direction);" in _function(source, "CheckLineOfFire")
+
+
+def test_the_plugin_logs_every_hit_a_puppet_lands() -> None:
+    hurt = _function(PLUGIN.read_text(), "Event_PlayerHurt")
+
+    assert '"mapgen_puppet hit uid=%d victim=%d victim_team=%d damage=%d hitgroup=%d t=%.2f"' in hurt
+    assert "IsPuppet(attacker)" in hurt
+    for field in ("attacker", "userid", "dmg_health", "hitgroup"):
+        assert f'event.GetInt("{field}")' in hurt
+    # The hit line comes before the return that skips victims that are not puppets.
+    assert hurt.index("mapgen_puppet hit") < hurt.index("if (victim == 0 || !IsPuppet(victim))")
