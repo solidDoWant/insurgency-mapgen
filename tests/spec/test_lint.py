@@ -556,6 +556,30 @@ def test_defender_spawn_beyond_the_objective_is_not_behind() -> None:
     assert all_ids(base(), "defender-spawn-behind-objective") == set()
 
 
+def test_defender_spawn_four_areas_from_the_objective_is_too_far() -> None:
+    data = base()
+    start = find(data["areas"], "start")
+    # The last objective is in rear_yard; start is 4 areas away by walking, rear_room is 1.
+    find(data["stages"], "stage_rear")["defenders"] = {
+        "area": "start",
+        "zone": {"min": start["min"], "size": [start["size"][0], start["size"][1], 128]},
+        "points": 16,
+    }
+    assert ("stage_rear", "start") in all_ids(data, "defender-spawn-too-far")
+
+
+def test_defender_spawn_three_areas_from_the_objective_is_near_enough() -> None:
+    data = base()
+    hall = find(data["areas"], "hall_south")
+    # hall_south is 3 areas from rear_yard.
+    find(data["stages"], "stage_rear")["defenders"] = {
+        "area": "hall_south",
+        "zone": {"min": hall["min"], "size": [hall["size"][0], hall["size"][1], 128]},
+        "points": 16,
+    }
+    assert all_ids(data, "defender-spawn-too-far") == set()
+
+
 def test_attacker_spawn_reached_only_through_its_objective_is_not_taken() -> None:
     data = base()
     stage = find(data["stages"], "stage_bunker")

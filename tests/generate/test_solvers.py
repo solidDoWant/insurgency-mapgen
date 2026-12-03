@@ -717,6 +717,20 @@ def test_defenders_behind_the_objective_move_beyond_it() -> None:
     assert [f.code for f in lint_spec(fixed) if f.code.startswith(("defender-spawn", "spawn-zone"))] == []
 
 
+def test_defenders_too_far_from_the_objective_move_closer() -> None:
+    data = base()
+    start = find(data["areas"], "start")
+    find(data["stages"], "stage_rear")["defenders"] = {
+        "area": "start",
+        "zone": {"min": start["min"], "size": [start["size"][0], start["size"][1], 128]},
+        "points": 16,
+    }
+    assert "defender-spawn-too-far" in {f.code for f in lint_data(data)}
+    fixed, changes = solve(spec_of(data))
+    assert "defender-spawn-too-far" not in {f.code for f in lint_spec(fixed)}
+    assert any(c.solver == "defender areas" for c in changes)
+
+
 def test_attackers_in_ground_not_yet_taken_move_into_taken_ground() -> None:
     data = base()
     find(data["stages"], "stage_bunker")["attackers"] = {

@@ -797,6 +797,12 @@ def _check_spawn(
         )
 
 
+# Most areas a walk from the objective's area to the defenders' area may cross. Defenders spawned
+# further out never meet the attackers: a plan with defenders 4 to 7 areas from every objective
+# played with no kill in any round.
+MAX_DEFENDER_HOPS = 3
+
+
 def attacker_route(stage: Stage, goal: Area, graph: "nx.Graph[str]") -> set[str]:
     """Every area on a shortest walk from the attackers' spawn area to the objective area."""
     if stage.attackers is None:
@@ -872,6 +878,8 @@ def defender_area_candidates(
             reason = "it is no further from the attackers than the objective"
         elif area.id not in distance:
             reason = "it does not join the objective by walking"
+        elif distance[area.id] > MAX_DEFENDER_HOPS:
+            reason = f"it is more than {MAX_DEFENDER_HOPS} areas from the objective"
         else:
             capacity = spawn_capacity(area.box, area, cover + ramps.get(area.id, []))
             if capacity < stage.defenders.points:
@@ -914,6 +922,18 @@ def _check_defender_placement(
             (stage.id, area),
             f"defenders of stage {stage.id} spawn in area {area}, which the attackers spawned in, captured or walked"
             f" through in an earlier stage; they must spawn in ground not yet taken, beyond the objective",
+        )
+    hops = nx.single_source_shortest_path_length(graph, goal.id).get(area) if goal.id in graph else None
+    if hops is not None and hops > MAX_DEFENDER_HOPS:
+        options = defender_area_candidates(spec, stage, goal, graph)
+        fits = [other.id for other, reason in options if reason is None]
+        advice = f"move them to area {fits[0]}" if fits else "no area within reach fits"
+        _find(
+            findings,
+            "defender-spawn-too-far",
+            (stage.id, area),
+            f"defenders of stage {stage.id} spawn in area {area}, {hops} areas from the objective in area {goal.id};"
+            f" they must be within {MAX_DEFENDER_HOPS} or the two teams never meet; {advice}",
         )
     if area in attacker_route(stage, goal, graph):
         options = defender_area_candidates(spec, stage, goal, graph)
