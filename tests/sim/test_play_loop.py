@@ -7,9 +7,10 @@ import hashlib
 import re
 
 import numpy as np
+import pytest
 
 from mapgen.sim import play
-from mapgen.sim.jaxbatch import JaxPolicies
+from mapgen.sim.jaxbatch import JaxBatch, JaxPolicies, clear_loop_cache
 from mapgen.sim.workload import objective_scenario
 from tests.sim.jax_support import corridor_map
 
@@ -61,6 +62,10 @@ def test_the_scripted_policies_add_no_loop_to_the_gpu_play_loop() -> None:
 
 
 def test_the_scripted_policies_play_the_same_bytes_as_full_walks() -> None:
+    assert _played_digest() == PLAYED_SHA256
+
+
+def _played_digest() -> str:
     scenario = objective_scenario(corridor_map(), 2, 2, time_limit=60.0)
     _, arrays, records = play.play(scenario, seed=5, rounds=4, record=[0, 3])
     digest = hashlib.sha256()
@@ -69,7 +74,46 @@ def test_the_scripted_policies_play_the_same_bytes_as_full_walks() -> None:
     for r in sorted(records):
         for name in RECORD_ARRAYS:
             digest.update(np.ascontiguousarray(records[r][name]).tobytes())
-    assert digest.hexdigest() == PLAYED_SHA256
+    return digest.hexdigest()
+
+
+def _run(monkeypatch: pytest.MonkeyPatch, *, chunked: bool) -> JaxBatch:
+    """The corridor batch of the hash above, played without recording by the chunked loop or one tick a pass."""
+    monkeypatch.setattr(JaxBatch, "CHUNKED", chunked)
+    scenario = objective_scenario(corridor_map(), 2, 2, time_limit=60.0)
+    batch = play._Play(scenario, seed=5, rounds=4, first_round=0).batch
+    batch.run()
+    return batch
+
+
+def _same_state(a: JaxBatch, b: JaxBatch) -> bool:
+    return a.state.keys() == b.state.keys() and all(
+        np.asarray(a.state[k]).tobytes() == np.asarray(b.state[k]).tobytes() for k in a.state
+    )
+
+
+def test_the_play_loop_returns_to_the_host_at_most_once_every_sixteen_ticks(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A GPU waits for the host at every pass of the outer loop, so the passes, not the ticks, set its pace.
+    # The CPU plays one tick a pass, so the check asks for the GPU's chunked loop.
+    batch = _run(monkeypatch, chunked=True)
+    assert batch.tick == int(batch.state["ended_tick"].max())
+    assert 0 < batch.loop_passes <= batch.tick / 16
+    assert batch.exact_chunks == 0
+    assert _same_state(batch, _run(monkeypatch, chunked=False))
+
+
+def test_the_exact_movement_path_plays_the_same_bytes(monkeypatch: pytest.MonkeyPatch) -> None:
+    # With no edge steps outside the movement loop, every chunk in which an agent walks is played again on
+    # the exact path; the rounds must not change.
+    clear_loop_cache()
+    monkeypatch.setattr(JaxBatch, "MOVE_PASSES", 0)
+    try:
+        batch = _run(monkeypatch, chunked=True)
+        assert batch.exact_chunks > 0
+        assert batch.tick == int(batch.state["ended_tick"].max())
+        assert _same_state(batch, _run(monkeypatch, chunked=False))
+    finally:
+        clear_loop_cache()
 
 
 def test_the_scripted_policies_add_no_distance_computation_to_the_compiled_play_loop() -> None:
