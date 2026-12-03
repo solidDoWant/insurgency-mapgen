@@ -681,12 +681,14 @@ class JaxBatch:
                 for passes in ((None, self.MOVE_PASSES) if chunked else (None,))
             }
 
-            def tick_once(c: tuple[Any, ...], passes: int | None) -> tuple[tuple[Any, ...], Any]:
-                """One tick, or nothing once every round is over; and whether the movement left work."""
+            def tick_once(c: tuple[Any, ...], passes: int | None, masked: bool = True) -> tuple[tuple[Any, ...], Any]:
+                """One tick, or nothing once every round is over; and whether the movement left work. Without
+                `masked` the caller knows a round is still being played, and the state is not copied."""
                 tick, s, own, buf = c
-                done = over(s)
+                done = over(s) if masked else jnp.asarray(False)
                 s2, own2, left = every[passes](s, own, keys, tick + 1)
-                s2, own2 = jax.tree_util.tree_map(lambda new, old: jnp.where(done, old, new), (s2, own2), (s, own))
+                if masked:
+                    s2, own2 = jax.tree_util.tree_map(lambda new, old: jnp.where(done, old, new), (s2, own2), (s, own))
                 if recording:
                     at = jnp.where(done, size, tick + 1 - carry[0])
                     buf = put(buf, read(s2, own2), at)
@@ -705,7 +707,7 @@ class JaxBatch:
             def body(c: tuple[Any, ...]) -> tuple[Any, ...]:
                 state, passes, redone = c[:4], c[4], c[5]
                 if not chunked:
-                    return (*tick_once(state, None)[0], passes + 1, redone)
+                    return (*tick_once(state, None, masked=False)[0], passes + 1, redone)
                 played, left = fast(state)
                 state = jax.lax.cond(left, lambda: exact(state), lambda: played)
                 return (*state, passes + 1, redone + left.astype(jnp.int32))
