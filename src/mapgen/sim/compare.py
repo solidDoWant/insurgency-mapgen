@@ -347,8 +347,9 @@ def main(argv: Sequence[str]) -> int:
     parser.add_argument("corpus_dir", type=Path)
     parser.add_argument("--rounds", type=int, default=DEFAULT_ROUNDS)
     parser.add_argument("--seed", type=int, default=1)
+    parser.add_argument("--maps", nargs="*", default=None, help="only these maps (default: every map)")
     args = parser.parse_args(argv)
-    items = load_inputs(args.engine_dir, args.corpus_dir)
+    items = [i for i in load_inputs(args.engine_dir, args.corpus_dir) if args.maps is None or i.name in args.maps]
     sys.stdout.buffer.write(dumps(compare(items, args.engine_dir, rounds=args.rounds, seed=args.seed)))
     return 0
 
