@@ -321,15 +321,37 @@ class PlanTest(unittest.TestCase):
         tail = "\n\n## Not done\nNothing\n\n## After merge (operator)\nRun the aim check.\n\n## Changelog\nx"
         for body, closing, want_armed in (
             ("Refs #1" + tail, [], True),
-            ("Fixes #1" + tail, [], False),
-            ("Closes #1" + tail, [], False),
+            ("Fixes #1" + tail, [1], False),
+            ("Closes #1" + tail, [1], False),
             ("Refs #1" + tail, [1], False),
+            ("Refs #1; the later stage (`Fixes #1`) comes in another PR" + tail, [], True),
         ):
             p = pr(10, 1, body=body)
             p.closing = closing
             plan = plan_for(snap([issue(1, status="status:in-review")], [p]), cfg=cfg)
             self.assertEqual(bool(plan.arms), want_armed, (body, closing))
             self.assertEqual(keys(plan), [] if want_armed else ["worker:1"], (body, closing))
+
+    def test_pr_ready_exit_on_an_unchanged_pr_is_not_relaunched(self):
+        cfg = s.deep_merge(CFG, {"reviews": False})
+        body = "Refs #1\n\n## Not done\nNothing\n\n## After merge (operator)\nRun it.\n"
+
+        def planned(head_body, state_extra):
+            p = pr(10, 1, body=head_body)
+            p.closing = [1]
+            st = {"sessions": {"worker:1": {"handoff": {"state": "pr-ready", "pr": None}, **state_extra}}}
+            return plan_for(snap([issue(1, status="status:in-review")], [p]), st, cfg=cfg), p
+
+        _, p = planned(body, {})
+        reason = "PR would close an issue that needs an operator check"
+        seen = {"pr_ready": s.pr_fingerprint(p, reason)}
+        plan, _ = planned(body, {})
+        self.assertEqual(keys(plan), ["worker:1"])
+        plan, _ = planned(body, seen)
+        self.assertEqual(keys(plan), [])
+        self.assertTrue(any("pr-ready" in why for _, why in plan.skipped))
+        plan, _ = planned(body + "more\n", seen)  # the body changed
+        self.assertEqual(keys(plan), ["worker:1"])
 
     def test_reviews_off_routes_prs_without_a_reviewer(self):
         cfg = s.deep_merge(CFG, {"reviews": False})
