@@ -11,6 +11,10 @@ document (``docs/dev/puppet-protocol.md``, "Measurement lines", is the contract)
   short of the ledge's face, which is ``LEDGE_AHEAD`` units east of the station. The plugin stops a try
   by the same rule.
 - ``reload``: for each weapon, the median time from ``+reload`` to the ammo count changing.
+- ``fire``: for each weapon, the median fire cycle (``m_flNextPrimaryAttack`` after a shot less the game time
+  of the shot) and the magazine size; every try of a weapon must give the same magazine.
+- ``reload_round``: for each weapon that reloads round by round (tube-fed shotguns, the Mosin), the median
+  time from one loaded round to the next. A weapon that loads its magazine at once has no entry.
 
 The weapon classnames come from the theater of the round server, so the class of each weapon comes from a
 table the operator returns with the values; a weapon that the table does not list is an error. The log is
@@ -30,12 +34,14 @@ import sys
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 WEAPON_CLASSES = ("lmg", "rifle", "shotgun", "smg", "sniper")
 MAX_LINE = 512
 MAX_HEIGHT = 1000.0
 MAX_SECONDS = 600.0
 MAX_COORD = 32768.0
+MAX_CYCLE = 60.0
+MAX_MAGAZINE = 1000
 # The ledges of fixture_measure: each face is LEDGE_AHEAD units east (+x) of its station. A standing
 # origin at most LEDGE_SLACK below the top, and no more than HALF_WIDTH (half a player's hull) short of
 # the face, rests on the ledge.
@@ -51,6 +57,8 @@ _FIELDS = {
     "jump_apex": {"map", "uid", "apex"},
     "mantle": {"map", "uid", "variant", "height", "on_ground", *_POSITION},
     "reload": {"map", "uid", "weapon", "seconds"},
+    "fire": {"map", "uid", "weapon", "magazine", "cycle"},
+    "reload_round": {"map", "uid", "weapon", "seconds"},
 }
 
 
@@ -76,6 +84,20 @@ def _coord(fields: Mapping[str, str], key: str) -> float:
     if not math.isfinite(value) or abs(value) > MAX_COORD:
         raise MeasureError(f"{key} is out of range: {fields[key]!r}")
     return value
+
+
+def _positive(fields: Mapping[str, str], key: str, upper: float) -> float:
+    value = _number(fields, key, upper)
+    if value == 0.0:
+        raise MeasureError(f"{key} must be above zero: {fields[key]!r}")
+    return value
+
+
+def _magazine(fields: Mapping[str, str]) -> int:
+    text = fields["magazine"]
+    if not text.isdigit() or not 1 <= int(text) <= MAX_MAGAZINE:
+        raise MeasureError(f"magazine is not a round count from 1 to {MAX_MAGAZINE}: {text!r}")
+    return int(text)
 
 
 def mantle_cleared(height: float, start: tuple[float, float], end: tuple[float, float], on_ground: bool) -> bool:
@@ -124,6 +146,9 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
     apexes: list[float] = []
     mantle: dict[str, list[tuple[float, bool]]] = {}
     reloads: dict[str, list[float]] = {}
+    cycles: dict[str, list[float]] = {}
+    magazines: dict[str, int] = {}
+    rounds: dict[str, list[float]] = {}
     for text in lines:
         parsed = _parse_line(text.rstrip("\n"))
         if parsed is None:
@@ -144,9 +169,21 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
             weapon = _name(fields, "weapon")
             if weapon not in classes:
                 raise MeasureError(f"weapon {weapon!r} has no class in the class table")
-            reloads.setdefault(weapon, []).append(_number(fields, "seconds", MAX_SECONDS))
+            if kind == "reload":
+                reloads.setdefault(weapon, []).append(_number(fields, "seconds", MAX_SECONDS))
+            elif kind == "reload_round":
+                rounds.setdefault(weapon, []).append(_positive(fields, "seconds", MAX_CYCLE))
+            else:
+                magazine = _magazine(fields)
+                if magazines.setdefault(weapon, magazine) != magazine:
+                    raise MeasureError(f"weapon {weapon!r} gave magazines of {magazines[weapon]} and {magazine}")
+                cycles.setdefault(weapon, []).append(_positive(fields, "cycle", MAX_CYCLE))
     if len(maps) > 1:
         raise MeasureError(f"the lines come from several maps: {sorted(maps)}")
+
+    def by_class(table: Mapping[str, list[float]]) -> list[tuple[str, list[float]]]:
+        return sorted(table.items(), key=lambda item: (classes[item[0]], item[0]))
+
     return {
         "schema_version": SCHEMA_VERSION,
         "map": next(iter(maps), None),
@@ -166,7 +203,21 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
                 "seconds": statistics.median(times),
                 "tries": len(times),
             }
-            for weapon, times in sorted(reloads.items(), key=lambda item: (classes[item[0]], item[0]))
+            for weapon, times in by_class(reloads)
+        ],
+        "fire": [
+            {
+                "weapon": weapon,
+                "class": classes[weapon],
+                "cycle_seconds": statistics.median(times),
+                "magazine": magazines[weapon],
+                "tries": len(times),
+            }
+            for weapon, times in by_class(cycles)
+        ],
+        "reload_round": [
+            {"weapon": weapon, "class": classes[weapon], "seconds": statistics.median(times), "tries": len(times)}
+            for weapon, times in by_class(rounds)
         ],
     }
 

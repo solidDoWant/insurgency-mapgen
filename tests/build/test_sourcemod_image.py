@@ -1287,3 +1287,25 @@ def test_every_reload_try_logs_the_ammo_read_before_and_after() -> None:
         "`mapgen_puppet measure_ammo uid=U weapon=W clip_before=C clip_after=D reserve_before=R"
         " reserve_after=S in_reload=L`" in readme
     )
+
+
+def test_a_weapon_try_fires_one_shot_and_logs_the_engine_s_next_fire_time_before_the_reload() -> None:
+    measure = _measure_source()
+    run = _function_body(measure, _MEASURE_RUN)
+    act = run[run.index("int weapon = EntRefToEntIndex(g_measureWeapon);", run.index("float elapsed")) :]
+    order = [
+        "g_measureMagazine = clip;",
+        "buttons |= INS_ATTACK1;",
+        "g_measureShot = now;",
+        'GetEntPropFloat(weapon, Prop_Send, "m_flNextPrimaryAttack") - g_measureShot',
+        '"mapgen_puppet measure fire map=%s uid=%d weapon=%s magazine=%d cycle=%.4f"',
+        "buttons |= INS_RELOAD;",
+        '"mapgen_puppet measure reload map=%s uid=%d weapon=%s seconds=%.3f"',
+        '"mapgen_puppet measure reload_round map=%s uid=%d weapon=%s seconds=%.4f"',
+    ]
+    assert [act.index(step) for step in order] == sorted(act.index(step) for step in order)
+    # The cycle is read only once the clip dropped: the shot left the gun.
+    fired = act.index("clip < g_measureMagazine")
+    assert fired < act.index("m_flNextPrimaryAttack")
+    # The round-by-round watch ends with the reload or a full magazine.
+    assert "if (!InReload(weapon) || clip >= g_measureMagazine || elapsed >= MEASURE_RELOAD_SECONDS)" in act

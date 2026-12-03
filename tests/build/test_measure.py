@@ -42,7 +42,7 @@ def test_reload_is_the_median_of_each_weapon_with_its_class() -> None:
 
 def test_document_names_the_map_and_schema_version() -> None:
     doc = read()
-    assert doc["schema_version"] == 1
+    assert doc["schema_version"] == 2
     assert doc["map"] == "fixture_measure"
 
 
@@ -59,6 +59,8 @@ def test_lines_without_measurements_give_an_empty_document() -> None:
     assert doc["jump_apex"] is None
     assert doc["mantle"] == []
     assert doc["reload"] == []
+    assert doc["fire"] == []
+    assert doc["reload_round"] == []
 
 
 @pytest.mark.parametrize(
@@ -203,3 +205,61 @@ def test_a_crouch_jump_try_is_decided_by_the_same_rule_from_its_positions() -> N
     ]
     doc = read_measurements(lines, {})
     assert doc["mantle"] == [{"variant": "crouch", "highest_cleared": 52.0, "tries": 3}]
+
+
+def test_fire_reports_each_weapon_s_median_cycle_and_its_magazine() -> None:
+    lines = [
+        f"{PREFIX} fire map=m uid=2 weapon=weapon_shotgun_a magazine=8 cycle=0.9",
+        f"{PREFIX} fire map=m uid=2 weapon=weapon_shotgun_a magazine=8 cycle=1.0",
+        f"{PREFIX} fire map=m uid=2 weapon=weapon_shotgun_a magazine=8 cycle=1.2",
+        f"{PREFIX} fire map=m uid=2 weapon=weapon_rifle_a magazine=30 cycle=0.08",
+    ]
+    assert read_measurements(lines, CLASSES)["fire"] == [
+        {"weapon": "weapon_rifle_a", "class": "rifle", "cycle_seconds": 0.08, "magazine": 30, "tries": 1},
+        {"weapon": "weapon_shotgun_a", "class": "shotgun", "cycle_seconds": 1.0, "magazine": 8, "tries": 3},
+    ]
+
+
+def test_a_weapon_whose_tries_disagree_on_the_magazine_is_rejected() -> None:
+    lines = [
+        f"{PREFIX} fire map=m uid=2 weapon=weapon_rifle_a magazine=30 cycle=0.08",
+        f"{PREFIX} fire map=m uid=2 weapon=weapon_rifle_a magazine=29 cycle=0.08",
+    ]
+    with pytest.raises(MeasureError):
+        read_measurements(lines, CLASSES)
+
+
+def test_reload_round_reports_the_median_time_per_round_of_round_by_round_weapons() -> None:
+    lines = [
+        f"{PREFIX} reload_round map=m uid=2 weapon=weapon_shotgun_a seconds=0.5",
+        f"{PREFIX} reload_round map=m uid=2 weapon=weapon_shotgun_a seconds=0.75",
+        f"{PREFIX} reload_round map=m uid=2 weapon=weapon_shotgun_a seconds=0.5",
+        f"{PREFIX} reload map=m uid=2 weapon=weapon_rifle_a seconds=2.5",
+    ]
+    assert read_measurements(lines, CLASSES)["reload_round"] == [
+        {"weapon": "weapon_shotgun_a", "class": "shotgun", "seconds": 0.5, "tries": 3},
+    ]
+
+
+@pytest.mark.parametrize(
+    ("line", "ok"),
+    [
+        (f"{PREFIX} fire map=m uid=2 weapon=weapon_rifle_a magazine=1000 cycle=60", True),
+        (f"{PREFIX} fire map=m uid=2 weapon=weapon_rifle_a magazine=1001 cycle=1", False),
+        (f"{PREFIX} fire map=m uid=2 weapon=weapon_rifle_a magazine=30 cycle=60.5", False),
+        (f"{PREFIX} fire map=m uid=2 weapon=weapon_rifle_a magazine=0 cycle=1", False),
+        (f"{PREFIX} fire map=m uid=2 weapon=weapon_rifle_a magazine=30 cycle=0", False),
+        (f"{PREFIX} fire map=m uid=2 weapon=weapon_rifle_a magazine=2.5 cycle=1", False),
+        (f"{PREFIX} fire map=m uid=2 weapon=weapon_unknown magazine=30 cycle=1", False),
+        (f"{PREFIX} fire map=m uid=2 weapon=weapon_rifle_a magazine=30", False),
+        (f"{PREFIX} reload_round map=m uid=2 weapon=weapon_rifle_a seconds=60", True),
+        (f"{PREFIX} reload_round map=m uid=2 weapon=weapon_rifle_a seconds=60.5", False),
+        (f"{PREFIX} reload_round map=m uid=2 weapon=weapon_unknown seconds=1", False),
+    ],
+)
+def test_fire_and_round_lines_are_bounded(line: str, ok: bool) -> None:
+    if ok:
+        read_measurements([line], CLASSES)
+    else:
+        with pytest.raises(MeasureError):
+            read_measurements([line], CLASSES)
