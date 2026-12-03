@@ -481,18 +481,27 @@ def test_each_puppet_in_the_game_and_off_security_is_put_on_security_then_spawne
     assert in_game < change < fallback < spawn
     # The fallback runs only when the team change left the puppet off Security.
     assert "if (GetClientTeam(client) != SECURITY_TEAM)" in seat[change:fallback]
-    assert "if (team == SECURITY_TEAM && !IsPlayerAlive(client))" in seat[fallback:spawn]
+    assert "if (team == SECURITY_TEAM && !PuppetSpawned(client))" in seat[fallback:spawn]
 
 
-def test_the_setup_keeps_spawning_a_puppet_on_security_until_it_is_alive() -> None:
+def test_the_setup_keeps_spawning_a_puppet_on_security_until_the_game_spawned_it_in_a_confirmed_slot() -> None:
     source = (SOURCEMOD / "mapgen_puppet.sp").read_text()
     seat = _function_body(source, "bool SeatPuppets()")
     on_security = seat.index("if (from == SECURITY_TEAM)")
     change = seat.index("ChangeClientTeam(client, SECURITY_TEAM);")
     branch = seat[on_security:change]
-    # A puppet on Security is not done until it is alive: it is spawned and keeps the timer going.
-    assert "if (!IsPlayerAlive(client))" in branch
+    # A puppet on Security is not done until it is ready: it is spawned and keeps the timer going.
+    assert "if (!PuppetSpawned(client))" in branch
     assert branch.index("seated = false;") < branch.index("SpawnPuppet(client, age);") < branch.index("continue;")
+    # Ready means a confirmed slot, a spawn the game made, and alive; alive alone is not enough.
+    ready = _function_body(source, "bool PuppetSpawned(int client)")
+    assert "return SlotConfirmed(client) && g_spawned[client] && IsPlayerAlive(client);" in ready
+    assert 'HookEvent("player_spawn", Event_PlayerSpawn, EventHookMode_Post);' in source
+    spawned = _function_body(source, "public void Event_PlayerSpawn(")
+    assert "g_spawned[client] = GetClientTeam(client) == SECURITY_TEAM;" in spawned
+    death = _function_body(source, "public void Event_PlayerDeath(")
+    assert death.index("g_spawned[victim] = false;") < death.index("return;")
+    assert "g_spawned[client] = false;" in _function_body(source, "void ForgetSquad(int client)")
     # Only the pregame timer and the round start set puppets up, so a puppet killed in a round stays dead.
     assert source.count("SeatPuppets();") == 2
     assert "SeatPuppets();" in _function_body(source, "public Action Timer_CreatePuppets(Handle timer)")
@@ -500,49 +509,104 @@ def test_the_setup_keeps_spawning_a_puppet_on_security_until_it_is_alive() -> No
     assert "if (g_roundLive)" in _function_body(source, "public Action Timer_CreatePuppets(Handle timer)")
 
 
-def test_a_puppet_on_security_takes_a_free_squad_slot_confirms_its_kit_then_spawns() -> None:
+def test_a_slot_counts_only_when_the_pick_event_and_the_netprops_read_back_the_chosen_slot() -> None:
     source = (SOURCEMOD / "mapgen_puppet.sp").read_text()
-    spawn = _function_body(source, "void SpawnPuppet(int client, float age)")
-    free = spawn.index("if (SlotTaken(client, candidate / SLOT_SEARCH, candidate % SLOT_SEARCH))")
-    join = spawn.index('FakeClientCommand(client, "joinsquad %d %d", chosenSquad, chosenSlot);')
-    kit = spawn.index('FakeClientCommand(client, "inventory_confirm");')
-    respawn = spawn.index("SDKCall(g_forceRespawn, client);")
-    assert free < join < kit < respawn
-    # A puppet that already has a slot sends no joinsquad; without one, it sends no kit or spawn.
-    assert "if (squad < 0 || slot < 0)" in spawn[:free]
-    assert "if (squad >= 0 && slot >= 0)" in spawn[join:kit]
-    # The game's spawn runs only for a puppet the kit step left dead.
-    assert "if (IsPlayerAlive(client))" in spawn[kit:respawn]
-    # A refused slot is skipped at the next attempt.
-    assert "g_squadTry[client] = (candidate + 1) % total;" in spawn[free:join]
-    # A slot is free when no other Security player holds it.
-    taken = _function_body(source, "bool SlotTaken(int client, int squad, int slot)")
-    assert "other == client || !IsClientInGame(other) || GetClientTeam(other) != SECURITY_TEAM" in taken
-    assert "if (otherSquad == squad && otherSlot == slot)" in taken
-    # The game's own record of a pick is what tells the plugin that the join worked.
+    confirmed = _function_body(source, "bool SlotConfirmed(int client)")
+    # Nothing chosen is never a slot, whatever the netprops read (their unset value is 0, 0).
+    assert confirmed.index("if (g_chosenSquad[client] < 0 || g_chosenSlot[client] < 0)") < confirmed.index(
+        "return false;"
+    )
+    assert (
+        "if (g_pickedSquad[client] != g_chosenSquad[client] || g_pickedSlot[client] != g_chosenSlot[client])"
+        in confirmed
+    )
+    assert "NetpropSquad(client, squad, slot);" in confirmed
+    assert "return squad == g_chosenSquad[client] && slot == g_chosenSlot[client];" in confirmed
+    netprop = _function_body(source, "void NetpropSquad(int client, int &squad, int &slot)")
+    assert 'squad = GetEntProp(resource, Prop_Send, "m_iSquad", _, client);' in netprop
+    assert 'slot = GetEntProp(resource, Prop_Send, "m_iSquadSlot", _, client);' in netprop
+    # The game's own record of a pick is one half of the read-back.
     assert 'HookEvent("player_pick_squad", Event_PlayerPickSquad, EventHookMode_Post);' in source
     pick = _function_body(source, "public void Event_PlayerPickSquad(")
     assert 'g_pickedSquad[client] = event.GetInt("squad");' in pick
     assert 'g_pickedSlot[client] = event.GetInt("squad_slot");' in pick
-    squad_of = _function_body(source, "void SquadOf(int client, int &squad, int &slot)")
-    assert squad_of.index("squad = g_pickedSquad[client];") < squad_of.index("GetPlayerResourceEntity()")
+    # The netprops are never read as a slot anywhere else.
+    assert source.count('"m_iSquad", _, client') == 1
+    assert source.count('"m_iSquadSlot", _, client') == 1
+    for name in ("g_chosenSquad[client] = -1;", "g_chosenSlot[client] = -1;", "g_pickedSquad[client] = -1;"):
+        assert name in _function_body(source, "void ForgetSquad(int client)")
 
 
-def test_each_spawn_attempt_logs_the_slot_the_squad_and_kit_results_the_team_and_whether_alive() -> None:
+def test_each_puppet_joins_its_own_free_slot_and_gets_its_kit_and_spawn_only_after_the_read_back() -> None:
+    source = (SOURCEMOD / "mapgen_puppet.sp").read_text()
+    spawn = _function_body(source, "void SpawnPuppet(int client, float age)")
+    # The squad step runs whenever the slot is not confirmed: no puppet is taken as already seated.
+    check = spawn.index("if (!SlotConfirmed(client))")
+    join = spawn.index("else if (!JoinFreeSlot(client))")
+    kit = spawn.index('FakeClientCommand(client, "inventory_confirm");')
+    respawn = spawn.index("SDKCall(g_forceRespawn, client);")
+    assert check < join < kit < respawn
+    # The kit and the spawn wait for the read-back.
+    assert spawn[join:kit].rstrip().endswith("if (SlotConfirmed(client))\n    {")
+    assert "has_slot" not in source
+    # The game's spawn runs for a puppet the game has not spawned and made alive.
+    assert "if (g_spawned[client] && IsPlayerAlive(client))" in spawn[kit:respawn]
+    # Each puppet always asks for a slot itself, through joinsquad, never one the netprops imply.
+    free = _function_body(source, "bool JoinFreeSlot(int client)")
+    reset = free.index("g_chosenSquad[client] = -1;")
+    taken = free.index("if (SlotTaken(client, candidate / SLOT_SEARCH, candidate % SLOT_SEARCH))")
+    command = free.index('FakeClientCommand(client, "joinsquad %d %d", g_chosenSquad[client], g_chosenSlot[client]);')
+    assert reset < taken < command
+    assert free.index("g_chosenSquad[client] = candidate / SLOT_SEARCH;") < command
+    assert free.index("g_squadTry[client] = (candidate + 1) % total;") < command
+    # A slot is free when no other Security player holds it and no other puppet asked for it.
+    taken_body = _function_body(source, "bool SlotTaken(int client, int squad, int slot)")
+    assert "other == client || !IsClientInGame(other) || GetClientTeam(other) != SECURITY_TEAM" in taken_body
+    assert "HeldSlot(other, otherSquad, otherSlot);" in taken_body
+    assert "if (otherSquad == squad && otherSlot == slot)" in taken_body
+    held = _function_body(source, "void HeldSlot(int client, int &squad, int &slot)")
+    assert held.index("squad = g_chosenSquad[client];") < held.index("squad = g_pickedSquad[client];")
+    assert "NetpropSquad" not in held
+
+
+def test_a_puppet_whose_read_back_does_not_match_tries_again_on_the_next_tick() -> None:
+    spawn = _function_body((SOURCEMOD / "mapgen_puppet.sp").read_text(), "void SpawnPuppet(int client, float age)")
+    squad_step = spawn[spawn.index("if (!SlotConfirmed(client))") : spawn.index("char inventory[16];")]
+    # A pick the game made for the chosen slot waits for the netprops; any other mismatch joins again.
+    assert "bool picked = g_chosenSquad[client] >= 0 && g_pickedSquad[client] == g_chosenSquad[client]" in squad_step
+    assert "&& g_pickedSlot[client] == g_chosenSlot[client];" in squad_step
+    assert squad_step.index("if (picked)") < squad_step.index('"wait_netprop"') < squad_step.index("JoinFreeSlot")
+    assert 'strcopy(joined, sizeof(joined), SlotConfirmed(client) ? "joined" : "mismatch");' in squad_step
+    # Each setup tick calls the squad step again for a puppet that is not ready.
+    seat = _function_body((SOURCEMOD / "mapgen_puppet.sp").read_text(), "bool SeatPuppets()")
+    assert seat.count("SpawnPuppet(client, age);") == 2
+
+
+def test_each_spawn_attempt_logs_the_values_read_back_and_the_position() -> None:
     spawn = _function_body((SOURCEMOD / "mapgen_puppet.sp").read_text(), "void SpawnPuppet(int client, float age)")
     line = (
         'SetupLog("mapgen_puppet squad uid=%d team=%d chosen_squad=%d chosen_slot=%d result=%s squad=%d slot=%d'
-        ' inventory=%s spawn=%s alive=%d age=%.2f",'
+        " netprop_squad=%d netprop_slot=%d inventory=%s spawn=%s alive=%d spawned=%d x=%.1f y=%.1f z=%.1f"
+        ' age=%.2f",'
     )
     assert line in spawn
     # The line is written on every attempt, after every step, whatever the steps did.
     log = spawn.index(line)
     assert log > spawn.index("SDKCall(g_forceRespawn, client);")
     assert spawn[log:].count("}") == 0
-    assert spawn[:log].endswith("\n    }\n    ")
     assert "return" not in spawn
-    assert "GetClientTeam(client), chosenSquad, chosenSlot, joined, squad, slot, inventory, spawn" in spawn[log:]
-    assert "IsPlayerAlive(client), age);" in spawn[log:]
+    # The values are read after the steps, from the game, not from what the plugin asked for.
+    assert spawn.index("NetpropSquad(client, netSquad, netSlot);") > spawn.index("SDKCall(g_forceRespawn, client);")
+    assert spawn.index("GetClientAbsOrigin(client, position);") < log
+    args = spawn[log + len(line) :]
+    assert (
+        "GetClientUserId(client), GetClientTeam(client), g_chosenSquad[client], g_chosenSlot[client], joined," in args
+    )
+    assert (
+        "g_pickedSquad[client], g_pickedSlot[client], netSquad, netSlot, inventory, spawn, IsPlayerAlive(client),"
+        in (args)
+    )
+    assert "g_spawned[client], position[0], position[1], position[2], age);" in args
 
 
 def test_the_puppet_setup_lines_go_to_the_console_as_well_as_the_game_log() -> None:
@@ -555,12 +619,13 @@ def test_the_puppet_setup_lines_go_to_the_console_as_well_as_the_game_log() -> N
         "mapgen_puppet unsupported reason=puppet_create",
         "mapgen_puppet waiting processing=%d insurgents=%d",
         "mapgen_puppet seat uid=%d in_game=0 connected=%d from=-1 team=-1 result=not_in_game"
-        " squad=-1 slot=-1 alive=0 age=%.2f",
+        " squad=-1 slot=-1 netprop_squad=-1 netprop_slot=-1 alive=0 age=%.2f",
         "mapgen_puppet seat uid=%d in_game=0 connected=%d from=-1 team=-1 result=recreate"
-        " squad=-1 slot=-1 alive=0 age=%.2f",
-        "mapgen_puppet seat uid=%d in_game=1 connected=%d from=%d team=%d result=%s squad=%d slot=%d alive=%d age=%.2f",
-        "mapgen_puppet squad uid=%d team=%d chosen_squad=%d chosen_slot=%d result=%s squad=%d slot=%d inventory=%s"
-        " spawn=%s alive=%d age=%.2f",
+        " squad=-1 slot=-1 netprop_squad=-1 netprop_slot=-1 alive=0 age=%.2f",
+        "mapgen_puppet seat uid=%d in_game=1 connected=%d from=%d team=%d result=%s squad=%d slot=%d"
+        " netprop_squad=%d netprop_slot=%d alive=%d age=%.2f",
+        "mapgen_puppet squad uid=%d team=%d chosen_squad=%d chosen_slot=%d result=%s squad=%d slot=%d"
+        " netprop_squad=%d netprop_slot=%d inventory=%s spawn=%s alive=%d spawned=%d x=%.1f y=%.1f z=%.1f age=%.2f",
         "mapgen_puppet start count=%d",
         "mapgen_puppet unsupported reason=no_gamedata",
         "mapgen_puppet puppet uid=%d team=%d alive=%d t=%.2f",
@@ -708,7 +773,12 @@ def test_the_plugin_page_documents_the_puppet_setup_lines() -> None:
     assert "`mapgen_puppet created uid=U`" in page
     assert "`mapgen_puppet waiting processing=P insurgents=N`" in page
     assert (
-        "`mapgen_puppet seat uid=U in_game=I connected=C from=F team=T result=R squad=S slot=L alive=A age=G`" in page
+        "`mapgen_puppet seat uid=U in_game=I connected=C from=F team=T result=R squad=S slot=L"
+        " netprop_squad=NS netprop_slot=NL alive=A age=G`" in page
+    )
+    assert (
+        "`mapgen_puppet squad uid=U team=T chosen_squad=Q chosen_slot=N result=R squad=S slot=L"
+        " netprop_squad=NS netprop_slot=NL inventory=I spawn=P alive=A spawned=W x=X y=Y z=Z age=G`" in page
     )
     assert "`mapgen_puppet puppet uid=U team=T alive=A t=S`" in page
     assert "server console" in page
