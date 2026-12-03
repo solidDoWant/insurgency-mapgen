@@ -168,8 +168,9 @@
 #define MEASURE_GAME_STATE_RUNNING 4
 #define MEASURE_WAIT_LOG_SECONDS 1.0
 #define MEASURE_KIT_SECONDS 3.0
-// The wall test fires this many rounds per weapon and stance, and fails a try that has not fired them
-// this long after it began to fire: reloads included, the slowest weapon fires them well inside it.
+// The wall test fires at most this many rounds per weapon and stance (mapgen_puppet_measure_wall_rounds
+// picks fewer), and fails a try that has not fired them this long after it began to fire: reloads
+// included, the slowest weapon fires them well inside it.
 #define MEASURE_WALL_ROUNDS 30
 #define MEASURE_WALL_SECONDS 120.0
 // The most views the wall test holds in one run, one set of tries each.
@@ -189,6 +190,12 @@ ConVar g_measure;
 ConVar g_measureWeapons;
 ConVar g_measureWall;
 ConVar g_measureWallAngles;
+ConVar g_measureWallRounds;
+ConVar g_measureWallStances;
+// The rounds of each wall try and the stances the wall test takes (STANCE_NAMES order), read from
+// their ConVars when the measurements begin.
+int g_wallRounds = MEASURE_WALL_ROUNDS;
+bool g_wallStances[3] = {true, true, true};
 // The fixed views (pitch, yaw) of the wall test, read from its ConVar when the measurements begin.
 float g_wallAngles[MEASURE_WALL_MAX_VIEWS][3];
 int g_wallViews = 0;
@@ -279,8 +286,10 @@ void MeasureCreateConVars()
 {
     g_measure = CreateConVar("mapgen_puppet_measure", "0", "1: the first ready puppet runs the engine measurements of fixture_measure and the brain gets no requests", _, true, 0.0, true, 1.0);
     g_measureWeapons = CreateConVar("mapgen_puppet_measure_weapons", "", "Comma-separated weapon classnames whose fire cycle, magazine and reload time the measurement takes");
-    g_measureWall = CreateConVar("mapgen_puppet_measure_wall", "0", "1: the measurement runs only the wall test, MEASURE_WALL_ROUNDS rounds per weapon and stance at fixed view angles", _, true, 0.0, true, 1.0);
+    g_measureWall = CreateConVar("mapgen_puppet_measure_wall", "0", "1: the measurement runs only the wall test, mapgen_puppet_measure_wall_rounds rounds per weapon and stance at fixed view angles", _, true, 0.0, true, 1.0);
     g_measureWallAngles = CreateConVar("mapgen_puppet_measure_wall_angles", "0 0", "The views the wall test holds, in turn: pitch and yaw in degrees, views separated by commas");
+    g_measureWallRounds = CreateConVar("mapgen_puppet_measure_wall_rounds", "30", "The rounds each wall try fires, at most MEASURE_WALL_ROUNDS", _, true, 1.0, true, float(MEASURE_WALL_ROUNDS));
+    g_measureWallStances = CreateConVar("mapgen_puppet_measure_wall_stances", "stand,crouch,prone", "The stances the wall test takes, separated by commas");
 }
 
 // Prepares the call of CBasePlayer::Weapon_Switch(CBaseCombatWeapon *weapon, int viewmodelindex)
@@ -444,6 +453,23 @@ void MeasureBegin(int client)
             g_wallAngles[g_wallViews][2] = 0.0;
             g_wallViews++;
         }
+        g_wallRounds = g_measureWallRounds.IntValue;
+        char stances[3][16];
+        g_measureWallStances.GetString(text, sizeof(text));
+        int named = ExplodeString(text, ",", stances, sizeof(stances), sizeof(stances[]));
+        for (int stance = 0; stance < sizeof(STANCE_NAMES); stance++)
+        {
+            g_wallStances[stance] = false;
+        }
+        for (int i = 0; i < named; i++)
+        {
+            TrimString(stances[i]);
+            int stance = IndexOf(stances[i], STANCE_NAMES, sizeof(STANCE_NAMES));
+            if (stance >= 0)
+            {
+                g_wallStances[stance] = true;
+            }
+        }
     }
     if (!wall && MeasureStation("measure_jump", station))
     {
@@ -486,11 +512,15 @@ void MeasureBegin(int client)
             }
             if (wall)
             {
-                // One try per view and stance, in the ConVar's order of views and STANCE_NAMES order.
+                // One try per view and chosen stance, in the ConVar's order of views and STANCE_NAMES order.
                 for (int v = 0; v < g_wallViews; v++)
                 {
                     for (int stance = 0; stance < sizeof(STANCE_NAMES); stance++)
                     {
+                        if (!g_wallStances[stance])
+                        {
+                            continue;
+                        }
                         MeasureAdd(MEASURE_WALL, station, 0, stance, weapons[w]);
                         if (g_measureTries > 0)
                         {
@@ -1457,7 +1487,7 @@ int MeasureWallStance(int client, int stance)
 
 // One command of a wall try: taps the trigger each time the weapon can fire, so every weapon fires
 // one round per press at its own cycle, and reloads an empty magazine with a filled reserve. The try
-// ends after MEASURE_WALL_ROUNDS shots (wall_done) or fails after MEASURE_WALL_SECONDS.
+// ends after g_wallRounds shots (wall_done) or fails after MEASURE_WALL_SECONDS.
 void MeasureWallAct(int client, int &buttons, float elapsed)
 {
     int t = g_measureTry;
@@ -1467,7 +1497,7 @@ void MeasureWallAct(int client, int &buttons, float elapsed)
         MeasureFail(client, "weapon_gone");
         return;
     }
-    if (g_measureShots >= MEASURE_WALL_ROUNDS)
+    if (g_measureShots >= g_wallRounds)
     {
         LogToGame("mapgen_puppet wall_done uid=%d weapon=%s stance=%s shots=%d", GetClientUserId(client), g_tryWeapon[t],
             STANCE_NAMES[g_tryVariant[t]], g_measureShots);
