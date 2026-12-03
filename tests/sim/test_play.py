@@ -55,6 +55,9 @@ def _play_timed(rounds: int) -> tuple[float, dict[str, Any], dict[str, Any]]:
 def test_play_costs_a_bounded_multiple_of_the_bench_time_and_reports_the_bench_summary() -> None:
     rounds = 256
     # Each call compiles its own batch, so the cost of one round is the fixed part; the rest scales with rounds.
+    # Both sizes run once before the timed calls, so the compile cache is warm for them.
+    _play_timed(1)
+    _play_timed(rounds)
     fixed = _play_timed(1)[0]
     played, document, arrays = _play_timed(rounds)
     record, _ = measure(_scenario(), "jax", seed=SEED, rounds=rounds, batch_size=rounds)

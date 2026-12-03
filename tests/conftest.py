@@ -2,6 +2,7 @@
 skip them when the official corpus is absent: CI has no game files."""
 
 import os
+import tempfile
 from functools import partial
 from pathlib import Path
 
@@ -10,6 +11,12 @@ import pytest
 from mapgen.analyze.cache import cache_from_environment
 from mapgen.corpus import CORPUS_ENV, default_corpus_dir
 from mapgen.corpus.manifest import MANIFEST_NAME, read_manifest
+
+# Many tests compile the same JAX program again. A shared on-disk cache makes each compile happen once for
+# every test worker. The variables are read when JAX is first imported, so they are set here, before any test.
+os.environ.setdefault("JAX_COMPILATION_CACHE_DIR", str(Path(tempfile.gettempdir()) / "mapgen-jax-test-cache"))
+os.environ.setdefault("JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS", "0")
+os.environ.setdefault("JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES", "0")
 
 # Tests marked `corpus` or `service` run only when this variable is exactly "1".
 LIVE_ENV = "MAPGEN_LIVE_TESTS"
