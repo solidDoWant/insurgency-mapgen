@@ -7,6 +7,7 @@ from pathlib import Path
 
 import networkx as nx
 import pytest
+from srctools.vpk import VPK
 
 from mapgen.build.leader_spots import LeaderSpot, choose_leader_area, leader_spots, spots_text, write_leader_spots
 
@@ -133,3 +134,45 @@ def test_the_plugin_names_each_reason_for_not_using_the_file() -> None:
     plugin = (Path(__file__).parents[2] / "images/builder/sourcemod/mapgen_director.sp").read_text()
     for reason in ("no_file", "empty_file", "no_stage_entry"):
         assert f'"{reason}"' in plugin
+
+
+FIXTURE = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint"
+NAME = "fixture_checkpoint"
+SPOTS = Path("insurgency") / "addons" / "sourcemod" / "data" / "mapgen_leader_spots.txt"
+
+
+def _stock_clone(tmp_path: Path, *, packed_script: bool) -> Path:
+    """A server clone whose maps folder has the fixture's BSP and nav; the script is loose or in a VPK."""
+    maps = tmp_path / "insurgency" / "maps"
+    maps.mkdir(parents=True)
+    for suffix in ("bsp", "nav"):
+        (maps / f"{NAME}.{suffix}").write_bytes((FIXTURE / f"{NAME}.{suffix}").read_bytes())
+    script = (FIXTURE / f"{NAME}.txt").read_bytes()
+    if packed_script:
+        vpk = VPK(tmp_path / "insurgency" / "insurgency_misc_dir.vpk", mode="w")
+        vpk.add_file(f"maps/{NAME}.txt", script)
+        vpk.write_dirfile()
+    else:
+        (maps / f"{NAME}.txt").write_bytes(script)
+    return maps
+
+
+def test_a_map_script_inside_a_vpk_gives_the_same_spots_as_a_loose_one(tmp_path: Path) -> None:
+    loose_root, packed_root = tmp_path / "loose", tmp_path / "packed"
+    loose = _stock_clone(loose_root, packed_script=False)
+    packed = _stock_clone(packed_root, packed_script=True)
+    count = write_leader_spots(loose_root, loose / f"{NAME}.nav", loose / f"{NAME}.bsp", loose / f"{NAME}.txt", NAME)
+    assert count > 0
+    assert (
+        write_leader_spots(packed_root, packed / f"{NAME}.nav", packed / f"{NAME}.bsp", packed / f"{NAME}.txt", NAME)
+        == count
+    )
+    assert (packed_root / SPOTS).read_text(encoding="utf-8") == (loose_root / SPOTS).read_text(encoding="utf-8")
+
+
+def test_the_warning_names_the_input_that_cannot_be_found(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    maps = _stock_clone(tmp_path, packed_script=False)
+    (maps / f"{NAME}.txt").unlink()
+    with caplog.at_level(logging.WARNING, logger="mapgen.build.leader_spots"):
+        assert write_leader_spots(tmp_path, maps / f"{NAME}.nav", maps / f"{NAME}.bsp", maps / f"{NAME}.txt", NAME) == 0
+    assert f"map script {NAME}.txt" in caplog.text
