@@ -557,30 +557,84 @@ def test_a_revision_the_linter_stops_still_has_its_plan_pictures(tmp_path: Path)
     ]
 
 
-def test_a_plan_with_no_room_beyond_the_last_objective_gets_one_before_the_builder_runs(tmp_path: Path) -> None:
+def test_a_plan_with_no_room_beyond_an_objective_gets_one_for_each_before_the_builder_runs(tmp_path: Path) -> None:
     result, llm = run(tmp_path, [DIRECTOR, BUILDER], [PASS])
     plan = parse_plan((result.folder / "plan.yaml").read_text(encoding="utf-8"))
     assert rooms_beyond_objectives(plan) == []
-    assert "beyond_room" in llm.prompts[1]
-    assert result.run["plan_repairs"] == [{"revision": 0, "added_room": "beyond_room"}]
+    assert "beyond_plaza" in llm.prompts[1]
+    assert result.run["plan_repairs"] == [
+        {"revision": 0, "added_room": room} for room in ("beyond_plaza", "beyond_bunker", "beyond_rear_yard")
+    ]
+
+
+# Each objective's area has its own vault, further from the attackers than the objective.
+BEYOND_EVERY_OBJECTIVE = (
+    PLAN.replace(
+        "areas:\n", "areas:\n" + "".join(f"  - {{id: vault_{n}, kind: room, role: defenders}}\n" for n in range(3))
+    )
+    + "links:\n"
+    + "".join(f"  - {{a: {area}, b: vault_{n}}}\n" for n, area in enumerate(("plaza", "bunker", "rear_yard")))
+)
 
 
 def test_a_plan_with_a_room_beyond_every_objective_is_unchanged() -> None:
-    plan = PLAN.replace("areas:\n", "areas:\n  - {id: vault, kind: room, role: defenders}\n")
-    assert add_rooms_beyond_objectives(plan) == (plan, [])
+    assert add_rooms_beyond_objectives(BEYOND_EVERY_OBJECTIVE) == (BEYOND_EVERY_OBJECTIVE, [])
+
+
+def test_a_room_beside_the_objective_and_as_near_the_attackers_is_not_beyond_it() -> None:
+    # The guard house is the objective; the supply shed joins the gate yard like it does, so it is no further away.
+    plan = """layout-plan: {version: 1}
+stages:
+  - {id: s1, objective: capture, area: guard_house}
+areas:
+  - {id: spawn_yard, kind: yard, role: start}
+  - {id: gate_yard, kind: yard, role: approach}
+  - {id: guard_house, kind: room, role: objective}
+  - {id: supply_shed, kind: room, role: side}
+routes:
+  - {stage: s1, areas: [spawn_yard, gate_yard, guard_house]}
+pace:
+  - {stage: s1, fight: open, distance: short}
+links:
+  - {a: gate_yard, b: supply_shed}
+  - {a: supply_shed, b: guard_house}
+"""
+    assert rooms_beyond_objectives(parse_plan(plan)) == ["s1"]
+    text, added = add_rooms_beyond_objectives(plan)
+    assert added == ["beyond_guard_house"]
+    assert rooms_beyond_objectives(parse_plan(text)) == []
+
+
+def test_a_room_off_the_route_and_further_than_the_objective_is_beyond_it() -> None:
+    plan = """layout-plan: {version: 1}
+stages:
+  - {id: s1, objective: capture, area: guard_house}
+areas:
+  - {id: spawn_yard, kind: yard, role: start}
+  - {id: guard_house, kind: room, role: objective}
+  - {id: closet, kind: room, role: behind}
+routes:
+  - {stage: s1, areas: [spawn_yard, guard_house]}
+pace:
+  - {stage: s1, fight: open, distance: short}
+links:
+  - {a: guard_house, b: closet}
+"""
+    assert rooms_beyond_objectives(parse_plan(plan)) == []
 
 
 def _links_of(plan_text: str, area: str) -> list[PlanLink]:
     return [link for link in parse_plan(plan_text).links if area in (link.a, link.b)]
 
 
-def test_the_added_room_has_two_exits_and_every_door_into_it_turns() -> None:
+def test_each_added_room_has_two_exits_and_every_door_into_it_turns() -> None:
     text, added = add_rooms_beyond_objectives(PLAN)
-    room_links = _links_of(text, added[0])
-    assert len(room_links) == 2
+    assert len(added) == 3
+    for room in added:
+        assert len(_links_of(text, room)) == 2
     assert {link.turn for link in parse_plan(text).links} == {"l-turn"}
-    # the room joins the last objective only through its halls
-    assert all("rear_yard" not in (link.a, link.b) for link in room_links)
+    # a room joins its objective only through its halls
+    assert all("rear_yard" not in (link.a, link.b) for link in _links_of(text, "beyond_rear_yard"))
     assert len(_links_of(text, "rear_yard")) == 2
 
 
