@@ -22,6 +22,15 @@ the policy driver as a JAX hook: it builds each team's observations and calls th
 JAX policy functions (`mapgen.sim.policy`) inside that loop, reading the stage and
 counterattack the checkpoint rules publish in the core state.
 
+Compiling. The whole-batch loop is compiled once and kept for later batches. Every
+device array of the batch and of its hooks (the map's tables, the hooks' tables, each
+policy's tables and params) goes into the loop as an input, so a new parameter vector
+reuses the compiled loop. The loop is kept under what the trace reads as Python values
+(each hook's `trace_key`, the time limit) and the shapes and dtypes of every input, so
+tables of another shape (another `max_routes` or `hold_radius` can change them) compile
+a loop of their own. A hook without `trace_key` compiles a new loop for each batch, and
+so does a recorded run, whose probe is part of the trace.
+
 Differences from the NumPy core, on purpose: floats are 32 bit, so times are kept
 as whole ticks (plus the part of a tick an agent arrived before its end), and
 floats in the documents are rounded to `TIME_DIGITS` decimals. Sight is the ray
@@ -33,9 +42,12 @@ the same bytes on the same backend.
 
 from __future__ import annotations
 
+import collections
+import contextlib
+import functools
 import itertools
 import math
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Hashable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final, Protocol, runtime_checkable
 
@@ -75,6 +87,59 @@ _CAPTURING, _COUNTER_WAIT, _COUNTER = 0, 1, 2
 
 State = dict[str, Any]
 
+# Compiled whole-batch loops, the most recently used last. Each holds its first batch's objects alive.
+_LOOP_CACHE_SIZE: Final = 32
+_loops: collections.OrderedDict[Hashable, Callable[..., Any]] = collections.OrderedDict()
+_traces = collections.Counter[str]()
+
+
+def loop_traces() -> int:
+    """How many times a whole-batch loop has been traced in this process; each trace is one compile."""
+    return _traces["loop"]
+
+
+def clear_loop_cache() -> None:
+    """Forget every compiled whole-batch loop, so the next run of each batch compiles again."""
+    _loops.clear()
+
+
+def _is_device_tree(value: Any) -> bool:
+    leaves = jax.tree_util.tree_leaves(value)
+    return bool(leaves) and all(isinstance(leaf, jax.Array) for leaf in leaves)
+
+
+def _device_inputs(owner: object) -> dict[str, Any]:
+    """The attributes of `owner` that are device arrays or pytrees of them, by name in sorted order."""
+    return {name: value for name, value in sorted(vars(owner).items()) if _is_device_tree(value)}
+
+
+@contextlib.contextmanager
+def _bound(owners: Sequence[object], inputs: Sequence[Mapping[str, Any]]) -> Iterator[None]:
+    """Set the attributes of `owners` to `inputs` (the traced arrays) while a loop is traced."""
+    saved = [{name: getattr(owner, name) for name in values} for owner, values in zip(owners, inputs, strict=True)]
+    try:
+        for owner, values in zip(owners, inputs, strict=True):
+            for name, value in values.items():
+                object.__setattr__(owner, name, value)
+        yield
+    finally:
+        for owner, values in zip(owners, saved, strict=True):
+            for name, value in values.items():
+                object.__setattr__(owner, name, value)
+
+
+def _dtype_name(value: Any) -> str:
+    dtype = value.dtype if hasattr(value, "dtype") else np.result_type(value)
+    return str(np.dtype(dtype).name)
+
+
+def _shapes(tree: Any) -> tuple[Any, ...]:
+    leaves, treedef = jax.tree_util.tree_flatten(tree)
+    return (
+        treedef,
+        tuple((np.shape(x), _dtype_name(x), bool(getattr(x, "weak_type", False))) for x in leaves),
+    )
+
 
 def _ticks(seconds: float) -> int:
     """The first tick at which `seconds` have passed, with the NumPy core's half-tick tolerance."""
@@ -101,6 +166,12 @@ class JaxHook(Protocol):
     def tick(self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any) -> tuple[State, State]:
         """One tick of one round: the new core and own state."""
         ...
+
+
+def _trace_key(hook: JaxHook) -> Hashable | None:
+    """What the hook's tick reads as Python values, or None when the hook does not say."""
+    method = getattr(hook, "trace_key", None)
+    return None if method is None else (type(hook), method())
 
 
 TickHook = Callable[["JaxBatch", Any], None] | JaxHook
@@ -431,6 +502,50 @@ class JaxBatch:
         return self._loop(chosen, probe or _core_probe)
 
     def _loop(self, chosen: np.ndarray[Any, Any], probe: Callable[[State, list[State]], Any]) -> Any:
+        recording = bool(chosen.size)
+        inputs = [_device_inputs(owner) for owner in (self, *self.hooks)]
+        keys = jnp.asarray(self.keys)
+        carry = (jnp.asarray(self.tick, jnp.int32), self.state, self.hook_state)
+        statics = [_trace_key(h) for h in self.hooks if isinstance(h, JaxHook)]
+        loop = None
+        cache_key: Hashable | None = None
+        if not recording and all(k is not None for k in statics):
+            cache_key = (
+                type(self),
+                self.sim_map.map_name,
+                self.sim_map.nav_sha256,
+                self.limit_ticks,
+                self.ends_on_arrival,
+                tuple(statics),
+                _shapes((inputs, keys, carry)),
+            )
+            loop = _loops.get(cache_key)
+        if loop is None:
+            loop = self._compile_loop(chosen if recording else None, probe)
+            if cache_key is not None:
+                _loops[cache_key] = loop
+                while len(_loops) > _LOOP_CACHE_SIZE:
+                    _loops.popitem(last=False)
+        else:
+            _loops.move_to_end(cache_key)
+        tick, state, own, buf = loop(inputs, keys, carry)
+        self.tick = int(tick)
+        self.state = self._host(state)
+        self.hook_state = [self._host(o) for o in own]
+        if not recording:
+            return None
+        return jax.tree_util.tree_map(np.asarray, jax.device_get(buf))
+
+    def _compile_loop(
+        self, chosen: np.ndarray[Any, Any] | None, probe: Callable[[State, list[State]], Any]
+    ) -> Callable[..., Any]:
+        """The jitted whole-batch loop over (device inputs, round keys, carry), traced on this batch's objects.
+
+        It returns the final tick, core state, hook states and, when `chosen` names rounds to record,
+        the record buffer (else None).
+        """
+        owners = (self, *self.hooks)
+        size = self.limit_ticks + 1 - self.tick
         hooks = [self._hook_fn(i) for i in range(len(self.hooks))]
 
         def one(s: State, own: list[State], key: Any, tick: Any) -> tuple[State, list[State]]:
@@ -442,54 +557,42 @@ class JaxBatch:
 
         every = jax.vmap(one, in_axes=(0, 0, 0, None))
 
-        keys = jnp.asarray(self.keys)
-        start = (jnp.asarray(self.tick, jnp.int32), self.state, self.hook_state)
-
-        def going(carry: tuple[Any, ...]) -> Any:
+        def going(carry: Any) -> Any:
             return ~jnp.all(carry[1]["round_over"])
 
-        if not chosen.size:
+        def put(buf: Any, frame: Any, at: Any) -> Any:
+            return jax.tree_util.tree_map(lambda b, f: b.at[at].set(f), buf, frame)
 
-            def body(carry: tuple[Any, State, list[State]]) -> tuple[Any, State, list[State]]:
-                tick, s, own = carry
+        vread = jax.vmap(probe)
+
+        def loop(inputs: list[dict[str, Any]], keys: Any, carry: tuple[Any, State, list[State]]) -> Any:
+            _traces["loop"] += 1
+
+            def body(c: tuple[Any, State, list[State]]) -> tuple[Any, State, list[State]]:
+                tick, s, own = c
                 tick = tick + 1
                 s, own = every(s, own, keys, tick)
                 return tick, s, own
 
-            tick, state, own = jax.jit(lambda c: jax.lax.while_loop(going, body, c))(start)
-            recorded = None
-        else:
-            rows = jnp.asarray(chosen, dtype=jnp.int32)
-            vread = jax.vmap(probe)
+            with _bound(owners, inputs):
+                if chosen is None:
+                    return (*jax.lax.while_loop(going, body, carry), None)
+                rows = jnp.asarray(chosen, dtype=jnp.int32)
 
-            def read(s: State, own: list[State]) -> Any:
-                return vread(*jax.tree_util.tree_map(lambda leaf: leaf[rows], (s, own)))
+                def read(s: State, own: list[State]) -> Any:
+                    return vread(*jax.tree_util.tree_map(lambda leaf: leaf[rows], (s, own)))
 
-            first = jax.eval_shape(read, self.state, self.hook_state)
-            size = self.limit_ticks + 1 - self.tick
+                first = read(carry[1], carry[2])
+                buf = jax.tree_util.tree_map(lambda leaf: jnp.zeros((size, *leaf.shape), leaf.dtype), first)
+                buf = put(buf, first, 0)
 
-            def buffer(leaf: Any) -> Any:
-                return jnp.zeros((size, *leaf.shape), leaf.dtype)
+                def rbody(c: Any) -> Any:
+                    tick, s, own = body(c[:3])
+                    return tick, s, own, put(c[3], read(s, own), tick - carry[0])
 
-            def put(buf: Any, frame: Any, at: Any) -> Any:
-                return jax.tree_util.tree_map(lambda b, f: b.at[at].set(f), buf, frame)
+                return jax.lax.while_loop(going, rbody, (*carry, buf))
 
-            def rbody(carry: Any) -> Any:
-                tick, s, own, buf = carry
-                tick = tick + 1
-                s, own = every(s, own, keys, tick)
-                return tick, s, own, put(buf, read(s, own), tick - start[0])
-
-            def rrun(c: Any) -> Any:
-                buf = put(jax.tree_util.tree_map(buffer, first), read(c[1], c[2]), 0)
-                return jax.lax.while_loop(going, rbody, (*c, buf))
-
-            tick, state, own, buf = jax.jit(rrun)(start)
-            recorded = jax.tree_util.tree_map(np.asarray, jax.device_get(buf))
-        self.tick = int(tick)
-        self.state = self._host(state)
-        self.hook_state = [self._host(o) for o in own]
-        return recorded
+        return jax.jit(loop)
 
     def place(self, mask: np.ndarray[Any, Any], area_ids: np.ndarray[Any, Any]) -> None:
         """Stand the agents of `mask` (R x A) still, alive, in the nav areas `area_ids` (R x A)."""
@@ -612,6 +715,9 @@ class JaxCheckpointRules:
     @property
     def time_limit(self) -> float:
         return self.settings.round_time
+
+    def trace_key(self) -> Hashable:
+        return (self.settings, len(self.stages), self._delay, self._duration, self._log)
 
     def setup(self, batch: JaxBatch) -> State:
         s = self.settings
@@ -815,13 +921,13 @@ class JaxEngagement:
         self._half = jnp.asarray([p.lookup("half_distance", w) for w in self.weapons], f)
         self._shooter = jnp.asarray([p.lookup("shooter_stance", s) for s in stances], f)
         self._target = jnp.asarray([p.lookup("target_stance", s) for s in stances], f)
+        self._ready_at = jnp.float32(p.reaction_time - TICK / 2)
         rounds = batch.alive.shape[0]
         return {"visible_for": np.zeros((rounds, count, count), dtype=np.float32)}
 
     def tick(self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any) -> tuple[State, State]:
-        p = self.params
         visible_for = jnp.where(sight, own["visible_for"] + TICK, 0.0)
-        ready = sight & (visible_for >= p.reaction_time - TICK / 2)
+        ready = sight & (visible_for >= self._ready_at)
         position = core["positions"]
         delta = position[:, None, :] - position[None, :, :]
         distance = jnp.sqrt((delta**2).sum(axis=2))
@@ -833,6 +939,16 @@ class JaxEngagement:
         shot = has & (jax.random.uniform(key, (len(self.weapons),)) < chance) & ~core["round_over"]
         hits = jnp.zeros(len(self.weapons), bool).at[nearest].max(shot)
         return {**core, "alive": core["alive"] & ~hits}, {"visible_for": visible_for}
+
+    def trace_key(self) -> Hashable:
+        return len(self.weapons)
+
+
+def _unbind(fn: Callable[..., Any]) -> tuple[Callable[..., Any], tuple[Any, ...]]:
+    """A policy function and the device arrays bound to it as leading arguments (none for other functions)."""
+    if isinstance(fn, functools.partial) and not fn.keywords and all(_is_device_tree(a) for a in fn.args):
+        return fn.func, tuple(fn.args)
+    return fn, ()
 
 
 @dataclass(frozen=True)
@@ -854,12 +970,28 @@ class JaxPolicies:
     are looked up in a table built before play with networkx, one shortest-path tree into each of
     `targets`, so a move to an area outside `targets` changes nothing. A team's key is the hook's tick key
     folded with the team. Put the hook before the checkpoint rules; create one for each batch.
+
+    A team function that is a `functools.partial` of device arrays (a policy bound to its map's tables)
+    gets those arrays as loop inputs, with its params, so another table or param value reuses the loop.
     """
 
     def __init__(self, sim_map: SimMap, teams: Mapping[int, JaxTeam], targets: Sequence[int]) -> None:
         self.sim_map = sim_map
         self.teams = dict(sorted(teams.items()))
         self.targets = tuple(sorted({int(t) for t in targets}))
+        self._fns = {team: _unbind(spec.fn) for team, spec in self.teams.items()}
+        self._team_inputs = {
+            team: jax.tree_util.tree_map(jnp.asarray, (self._fns[team][1], spec.params))
+            for team, spec in self.teams.items()
+        }
+
+    def trace_key(self) -> Hashable:
+        return (
+            self._every,
+            self._width,
+            tuple((team, tuple(int(p) for p in players)) for team, players in self._players.items()),
+            tuple((team, fn) for team, (fn, _) in self._fns.items()),
+        )
 
     def _walks(self, batch: JaxBatch) -> tuple[Any, Any, int]:
         """T x N: the first edge from each area towards each target (-1 at the target or with no walk),
@@ -971,11 +1103,13 @@ class JaxPolicies:
     def tick(self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any) -> tuple[State, State]:
         decide = tick % self._every == 0
         new_core, new_own = core, dict(own)
-        for team, spec in self.teams.items():
+        for team in self.teams:
             names = [f"state.{team}.{k}" for k in range(self._tree[team].num_leaves)]
             state = jax.tree_util.tree_unflatten(self._tree[team], [own[n] for n in names])
             observed = self.observations(core, sight, tick, team)
-            orders, state = spec.fn(observed, state, spec.params, jax.random.fold_in(key, team))
+            bound, params = self._team_inputs[team]
+            fn = self._fns[team][0]
+            orders, state = fn(*bound, observed, state, params, jax.random.fold_in(key, team))
             for n, leaf in zip(names, jax.tree_util.tree_leaves(state), strict=True):
                 new_own[n] = leaf
             for field in TeamOrders._fields:
@@ -994,6 +1128,8 @@ __all__ = [
     "JaxHook",
     "JaxPolicies",
     "JaxTeam",
+    "clear_loop_cache",
+    "loop_traces",
     "round_keys",
     "run_jax_batch",
 ]
