@@ -885,3 +885,100 @@ def test_a_measurement_run_logs_its_start_and_a_puppet_it_cannot_create() -> Non
     assert 'SetupLog("mapgen_puppet measure_start uid=%d tries=%d"' in begin
     readme = (SOURCEMOD / "README.md").read_text()
     assert "`mapgen_puppet measure_failed reason=puppet_create`" in readme
+
+
+def _measure_source() -> str:
+    return (SOURCEMOD / "mapgen_measure.inc").read_text()
+
+
+def _jump_act(run: str) -> str:
+    start = run.index("if (g_tryKind[t] == MEASURE_JUMP)")
+    return run[start : run.index("if (g_tryKind[t] == MEASURE_MANTLE)", start)]
+
+
+def test_the_measurement_jump_starts_standing_with_jump_released() -> None:
+    run = _function_body(
+        _measure_source(), "Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])"
+    )
+    # Every command starts with jump cleared, so the settle never holds it and the act's press is new.
+    cleared = run.index("buttons &= ~(")
+    assert "INS_JUMP" in run[cleared : run.index(";", cleared)]
+    assert cleared < run.index("if (g_measureState == MEASURE_SETTLE)")
+    settle = run[
+        run.index("if (g_measureState == MEASURE_SETTLE)") : run.index("float elapsed = now - g_measureSince;")
+    ]
+    assert "bool ducking = (GetEntityFlags(client) & FL_DUCKING) != 0;" in settle
+    assert "bool ready = onGround && !ducking && now - g_measureSince >= MEASURE_SETTLE_SECONDS;" in settle
+    # The standing height that the apex is measured from is taken when the act starts.
+    assert "g_measureStart = origin;" in settle
+
+
+def test_the_measurement_jump_is_pressed_for_a_tap_then_released() -> None:
+    measure = _measure_source()
+    assert re.search(r"^#define MEASURE_JUMP_PRESS_SECONDS 0\.1$", measure, re.MULTILINE)
+    jump = _jump_act(
+        _function_body(measure, "Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])")
+    )
+    press = jump.index("if (g_measureStep == 0 && elapsed < MEASURE_JUMP_PRESS_SECONDS)")
+    release = jump.index("else if (g_measureStep == 0)")
+    assert "buttons |= INS_JUMP;" in jump[press:release]
+    landed = jump.index("else if ((onGround")
+    assert "g_measureStep = 1;" in jump[release:landed]
+    assert "INS_JUMP" not in jump[release:]
+    assert 'apex=%.2f", map, uid, g_measureTop - g_measureStart[2]' in jump
+
+
+def test_the_measurement_apex_and_jump_ticks_are_read_after_each_command_ran() -> None:
+    post = _function_body(
+        (SOURCEMOD / "mapgen_puppet.sp").read_text(), "public void OnPlayerRunCmdPost(int client, int buttons)"
+    )
+    assert "MeasureRunCmdPost(client);" in post
+    body = _function_body(_measure_source(), "void MeasureRunCmdPost(int client)")
+    assert "if (origin[2] > g_measureTop)" in body
+    assert 'GetEntPropVector(client, Prop_Data, "m_vecVelocity", velocity);' in body
+    assert (
+        "mapgen_puppet measure_tick uid=%d try=%d t=%.3f buttons=%d rise=%.2f vz=%.1f"
+        " on_ground=%d ducking=%d stamina=%.1f" in body
+    )
+    assert "origin[2] - g_measureStart[2], velocity[2]" in body
+    assert "(flags & FL_ONGROUND) != 0, (flags & FL_DUCKING) != 0, stamina" in body
+    assert "g_tryKind[g_measureTry] != MEASURE_JUMP" in body
+
+
+def test_a_measured_weapon_is_given_into_a_free_slot_and_made_active_before_the_reload() -> None:
+    measure = _measure_source()
+    run = _function_body(measure, "Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])")
+    teleport = run[
+        run.index("if (g_measureState == MEASURE_TELEPORT)") : run.index("if (g_measureState == MEASURE_SETTLE)")
+    ]
+    order = [
+        "MeasureStripWeapons(client);",
+        "GivePlayerItem(client, g_tryWeapon[t]);",
+        "EquipPlayerWeapon(client, weapon);",
+        'FakeClientCommand(client, "use %s", g_tryWeapon[t]);',
+    ]
+    assert [teleport.index(step) for step in order] == sorted(teleport.index(step) for step in order)
+    strip = _function_body(measure, "void MeasureStripWeapons(int client)")
+    assert "RemovePlayerItem(client, weapon);" in strip
+    assert 'AcceptEntityInput(weapon, "Kill");' in strip
+    settle = run[
+        run.index("if (g_measureState == MEASURE_SETTLE)") : run.index("float elapsed = now - g_measureSince;")
+    ]
+    # "use" is sent again until the weapon is active, and the active weapon is logged before timing.
+    retry = settle.index("if (!active && now >= g_measureNextUse)")
+    assert 'FakeClientCommand(client, "use %s", g_tryWeapon[t]);' in settle[retry:]
+    equip = settle.index('"mapgen_puppet measure_equip uid=%d weapon=%s active=%s"')
+    assert "MeasureActiveWeapon(client, held, sizeof(held));" in settle[:equip]
+    assert equip < settle.index("g_measureState = MEASURE_ACT;")
+    fail = _function_body(measure, "void MeasureFail(int client, const char[] reason)")
+    assert "weapon=%s active=%s reason=%s" in fail
+
+
+def test_the_plugin_readme_lists_the_measurement_diagnostic_lines() -> None:
+    readme = (SOURCEMOD / "README.md").read_text()
+    for line in (
+        "`mapgen_puppet measure_tick uid=U try=N t=T buttons=B rise=H vz=V on_ground=G ducking=D stamina=S`",
+        "`mapgen_puppet measure_equip uid=U weapon=W active=A`",
+        "`mapgen_puppet measure_failed uid=U kind=K weapon=W active=A reason=R`",
+    ):
+        assert line in readme

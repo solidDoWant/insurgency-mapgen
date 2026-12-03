@@ -122,11 +122,11 @@ The measurement mode takes engine numbers in the test map `fixture_measure`: the
 
 The plugin does not wait for Insurgent bots in this mode. The map `fixture_measure` has no nav mesh, so no bot joins, and a server with no player in it does not run. About one second after the map config runs, the plugin creates the puppets. The puppet makes the server run. If a puppet is not in the game 5 game seconds after the plugin created it, the plugin removes it and creates a new one.
 
-In each round, the first puppet that is ready does a list of tries. For each try, the plugin moves the puppet to an `info_target` station of the map, facing +x. When the puppet stands on the floor for 2 game seconds, the plugin gives the input of the try:
+In each round, the first puppet that is ready does a list of tries. For each try, the plugin moves the puppet to an `info_target` station of the map, facing +x. When the puppet stands on the floor for 2 game seconds and is not crouched, the plugin gives the input of the try:
 
-1. At `measure_jump`, the puppet jumps 5 times. The plugin logs the highest rise of each jump.
+1. At `measure_jump`, the puppet jumps 5 times. The plugin presses jump for 0.1 game seconds and then releases it, as a person taps the key. Jump stays released while the puppet stands still, so the game sees a new press. The plugin reads the height after the game ran each command. It logs the highest rise of each jump above the standing height.
 2. At each `measure_mantle_H` station, the puppet moves forward to the ledge, `H` units high, in two tries. In the `hold` try, it holds jump. In the `double` try, it jumps once, and after the highest point it holds jump again. The try clears the ledge when the puppet stands on the ledge within 3 game seconds.
-3. At `measure_reload`, the plugin measures each weapon 3 times. It gives the weapon and switches to it with `use`. Then it sets the ammo in the magazine (`m_iClip1`) to 0 and presses reload for one tick. The plugin logs the game seconds until `m_iClip1` changes.
+3. At `measure_reload`, the plugin measures each weapon 3 times. It removes the weapons that the puppet holds, because the kit of the puppet fills the slot that the new weapon needs. Then it gives the weapon and switches to it with `use`. It sends `use` again each game second until the weapon is active. Then it sets the ammo in the magazine (`m_iClip1`) to 0 and presses reload for one tick. The plugin logs the game seconds until `m_iClip1` changes.
 
 The `mapgen_puppet measure` lines are in [`docs/dev/puppet-protocol.md`](../../../docs/dev/puppet-protocol.md). The plugin also writes these lines, which the reader ignores:
 
@@ -135,5 +135,7 @@ The `mapgen_puppet measure` lines are in [`docs/dev/puppet-protocol.md`](../../.
 | `mapgen_puppet measure_start uid=U tries=N` | The puppet with user id `U` starts `N` tries. The plugin also prints this line to the server console. |
 | `mapgen_puppet measure_failed uid=U reason=no_stations` | The map has no measurement station. |
 | `mapgen_puppet measure_failed reason=puppet_create` | The server made no fake client, so no puppet can measure. |
-| `mapgen_puppet measure_failed uid=U kind=K weapon=W reason=R` | A try did not give a value, and the plugin goes on with the next try. `K` is 0 for a jump, 1 for a mantle and 2 for a reload. `R` is `give` (the game gave no weapon `W`), `equip` (the puppet did not switch to it in 5 game seconds), `weapon_gone` or `no_ammo_change` (`m_iClip1` did not change in 15 game seconds). |
+| `mapgen_puppet measure_tick uid=U try=N t=T buttons=B rise=H vz=V on_ground=G ducking=D stamina=S` | Each tick of the first game second of a jump, after the game ran the command. `N` is the number of the try, from 0. `T` is the game seconds since the try started. `B` is the buttons that the plugin sent. `H` is the height above the standing height. `V` is `m_vecVelocity[2]`. `G` is 1 when `FL_ONGROUND` is set. `D` is 1 when `FL_DUCKING` is set. `S` is `m_flStamina`, or -1 when the player has no such property. |
+| `mapgen_puppet measure_equip uid=U weapon=W active=A` | Before the plugin times a reload. `A` is the classname of the active weapon. |
+| `mapgen_puppet measure_failed uid=U kind=K weapon=W active=A reason=R` | A try did not give a value, and the plugin goes on with the next try. `K` is 0 for a jump, 1 for a mantle and 2 for a reload. `A` is the classname of the active weapon, or `none`. `R` is `give` (the game gave no weapon `W`), `equip` (the puppet did not switch to it in 5 game seconds), `weapon_gone` or `no_ammo_change` (`m_iClip1` did not change in 15 game seconds). |
 | `mapgen_puppet measure_done uid=U tries=N` | The puppet finished all tries of the round. |

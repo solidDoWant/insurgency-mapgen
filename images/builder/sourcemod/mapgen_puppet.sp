@@ -1387,6 +1387,10 @@ public void OnPlayerRunCmdPost(int client, int buttons)
     {
         return;
     }
+    if (Measuring())
+    {
+        MeasureRunCmdPost(client);
+    }
     GetEntPropVector(client, Prop_Data, "m_vecAbsVelocity", g_readVel[client]);
     GetClientEyeAngles(client, g_readAngles[client]);
 }
