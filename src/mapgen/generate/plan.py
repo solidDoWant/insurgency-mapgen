@@ -4,6 +4,7 @@ The plan works at the level of areas and stages, never coordinates. Its ids matc
 Builder can reuse them as area and stage ids.
 """
 
+import io
 import re
 from typing import Annotated, Any, Literal
 
@@ -85,3 +86,40 @@ def parse_plan(text: str) -> LayoutPlan:
     except ValidationError as error:
         problems = [f"{'.'.join(str(p) for p in item['loc']) or 'plan'}: {item['msg']}" for item in error.errors()]
         raise AnswerError("; ".join(problems)) from error
+
+
+def rooms_beyond_objectives(plan: LayoutPlan) -> list[str]:
+    """The ids of the stages whose objective has no room beyond it.
+
+    A room is beyond stage N's objective when it is no stage's objective area and no route up to stage N uses it:
+    the attackers have not crossed it yet, so the defenders' spawn and ring points can sit there."""
+    objective_areas = {stage.area for stage in plan.stages}
+    rooms = [area.id for area in plan.areas if area.kind == "room" and area.id not in objective_areas]
+    used: set[str] = set()
+    missing: list[str] = []
+    for stage in plan.stages:
+        for route in plan.routes:
+            if route.stage == stage.id:
+                used.update(route.areas)
+        if not any(room not in used for room in rooms):
+            missing.append(stage.id)
+    return missing
+
+
+def add_rooms_beyond_objectives(text: str) -> tuple[str, list[str]]:
+    """The plan YAML `text` with a room added when some objective has none beyond it, and the ids of added rooms.
+
+    A plan that needs nothing comes back as the same text. The added room is on no route, so it lies beyond the
+    objective of every stage."""
+    plan = parse_plan(text)
+    if not rooms_beyond_objectives(plan):
+        return text, []
+    data = load_yaml(text)
+    room = "beyond_room"
+    taken = {area.id for area in plan.areas}
+    while room in taken:
+        room += "_x"
+    data["areas"].append({"id": room, "kind": "room", "role": "the defenders' spawn room, beyond every objective"})
+    out = io.StringIO()
+    YAML(typ="safe", pure=True).dump(data, out)
+    return out.getvalue(), [room]
