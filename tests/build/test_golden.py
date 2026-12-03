@@ -1,0 +1,158 @@
+"""Comparing engine check results with golden values."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from mapgen.build.golden import GoldenError, compare, main
+
+GOLDEN_FILE = Path(__file__).resolve().parents[1] / "fixtures" / "engine_golden.json"
+
+
+def _measure(cycle: float = 1.0, mode: str = "semi", apex: float | None = 50.0) -> dict[str, object]:
+    return {
+        "schema_version": 5,
+        "map": "fixture_measure",
+        "jump_apex": None if apex is None else {"value": apex, "tries": 5},
+        "mantle": [{"variant": "hold", "highest_cleared": 48.0, "tries": 26}],
+        "fire": [
+            {
+                "weapon": "weapon_m590",
+                "class": "shotgun",
+                "cycle_seconds": cycle,
+                "magazine": 8,
+                "mode": mode,
+                "tries": 9,
+            }
+        ],
+        "reload": [
+            {"weapon": "weapon_m4a1", "class": "rifle", "kind": "empty", "seconds": 2.5, "clip_after": 30, "tries": 3}
+        ],
+        "reload_round": [],
+        "round_by_round": [],
+    }
+
+
+def _golden(*values: dict[str, object]) -> dict[str, object]:
+    return {"schema_version": 1, "values": list(values)}
+
+
+def _measured(name: str, expected: object, tolerance: float | None = 0.25) -> dict[str, object]:
+    entry: dict[str, object] = {"name": name, "status": "measured", "expected": expected}
+    if tolerance is not None:
+        entry["tolerance"] = tolerance
+    return entry
+
+
+def _results(report: dict[str, object]) -> dict[str, str]:
+    rows = report["values"]
+    assert isinstance(rows, list)
+    return {row["name"]: row["result"] for row in rows}
+
+
+GOLDEN = _golden(
+    _measured("jump_apex", 50.0, 0.5),
+    _measured("mantle.hold.highest_cleared", 48.0, 0.0),
+    _measured("fire.weapon_m590.cycle_seconds", 1.0),
+    _measured("fire.weapon_m590.magazine", 8, 0),
+    _measured("fire.weapon_m590.mode", "semi", None),
+    {"name": "reload.weapon_m4a1.empty.seconds", "status": "pending"},
+    {"name": "reload.weapon_m4a1.tactical.seconds", "status": "pending"},
+)
+
+
+def test_results_that_match_every_golden_value_pass() -> None:
+    report = compare(GOLDEN, _measure(), None)
+    assert report["pass"] is True
+    assert _results(report)["fire.weapon_m590.cycle_seconds"] == "ok"
+
+
+@pytest.mark.parametrize(("cycle", "passes"), [(1.25, True), (0.75, True), (1.26, False), (0.74, False)])
+def test_a_value_outside_its_tolerance_fails_and_is_named(cycle: float, passes: bool) -> None:
+    report = compare(GOLDEN, _measure(cycle=cycle), None)
+    assert report["pass"] is passes
+    assert _results(report)["fire.weapon_m590.cycle_seconds"] == ("ok" if passes else "mismatch")
+
+
+def test_a_measured_value_that_disappears_fails() -> None:
+    measure = _measure()
+    measure["fire"] = []
+    report = compare(GOLDEN, measure, None)
+    assert report["pass"] is False
+    assert _results(report)["fire.weapon_m590.cycle_seconds"] == "missing"
+    assert _results(compare(GOLDEN, _measure(apex=None), None))["jump_apex"] == "missing"
+
+
+def test_a_different_fire_mode_fails() -> None:
+    report = compare(GOLDEN, _measure(mode="auto"), None)
+    assert report["pass"] is False
+    assert _results(report)["fire.weapon_m590.mode"] == "mismatch"
+
+
+def test_pending_values_do_not_fail_whether_present_or_not() -> None:
+    results = _results(compare(GOLDEN, _measure(), None))
+    assert results["reload.weapon_m4a1.empty.seconds"] == "pending"
+    assert results["reload.weapon_m4a1.tactical.seconds"] == "pending"
+
+
+@pytest.mark.parametrize(
+    ("status", "aim_pass", "result", "passes"),
+    [
+        ("known_failure", False, "known_failure", True),
+        ("known_failure", True, "now_passes", False),
+        ("measured", True, "ok", True),
+        ("measured", False, "mismatch", False),
+    ],
+)
+def test_the_aim_test_is_a_known_failure_until_it_passes(
+    status: str, aim_pass: bool, result: str, passes: bool
+) -> None:
+    golden = _golden({"name": "aim", "status": status})
+    report = compare(golden, _measure(), {"schema_version": 1, "pass": aim_pass, "views": []})
+    assert _results(report)["aim"] == result
+    assert report["pass"] is passes
+
+
+def test_a_measured_aim_test_with_no_aim_results_fails() -> None:
+    report = compare(_golden({"name": "aim", "status": "measured"}), _measure(), None)
+    assert _results(report)["aim"] == "missing"
+    assert report["pass"] is False
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        {"name": "jump_apex", "status": "guessed"},
+        {"name": "jump_apex", "status": "measured", "expected": 50.0},
+        {"name": "jump_apex", "status": "measured", "expected": 50.0, "tolerance": -1.0},
+        {"status": "measured", "expected": 50.0, "tolerance": 1.0},
+    ],
+)
+def test_a_malformed_golden_value_stops_the_check(entry: dict[str, object]) -> None:
+    with pytest.raises(GoldenError):
+        compare(_golden(entry), _measure(), None)
+
+
+def test_the_committed_golden_values_read_and_guard_the_aim_test() -> None:
+    golden = json.loads(GOLDEN_FILE.read_text(encoding="utf-8"))
+    assert golden["schema_version"] == 1
+    results = _results(compare(golden, {}, None))
+    assert results["aim"] == "known_failure"
+    assert results["fire.weapon_m590.cycle_seconds"] == "missing"
+    assert results["reload.weapon_m4a1.empty.seconds"] == "pending"
+
+
+def test_the_check_report_is_the_same_bytes_each_run_and_its_exit_code_follows_the_result(tmp_path: Path) -> None:
+    golden, measure = tmp_path / "golden.json", tmp_path / "measure.json"
+    golden.write_text(json.dumps(GOLDEN), encoding="utf-8")
+    measure.write_text(json.dumps(_measure()), encoding="utf-8")
+    first, second = tmp_path / "a.json", tmp_path / "b.json"
+    assert main([str(measure), "--golden", str(golden), "--out", str(first)]) == 0
+    assert main([str(measure), "--golden", str(golden), "--out", str(second)]) == 0
+    assert first.read_bytes() == second.read_bytes()
+    assert '"schema_version": 1' in first.read_text(encoding="utf-8")
+    measure.write_text(json.dumps(_measure(cycle=2.0)), encoding="utf-8")
+    assert main([str(measure), "--golden", str(golden), "--out", str(first)]) == 1

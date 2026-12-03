@@ -308,3 +308,13 @@ The reader returns, for the jump, the highest apex. For each mantle variant, it 
 ```text
 python -m mapgen.build.measure GAME.log classes.json --out measure.json
 ```
+
+### Aim test
+
+The aim test tells if each bullet flies where the puppet looks. Run a wall test (`mapgen_puppet_measure_wall 1`) with the views `0 0,0 90,0 180,0 270,-20 0,-20 90,-20 180,-20 270` in `mapgen_puppet_measure_wall_angles`. Then give the game log to `mapgen.build.aim`:
+
+```text
+python -m mapgen.build.aim GAME.log --out aim.json
+```
+
+The reader uses only the [`bullet_impact` lines](#bullet-lines). It groups them by weapon and by view. For each group, it takes the angle from the view to the direction `dir` of each bullet, in yaw and in pitch. The angles follow the engine: yaw turns from +x to +y, and a positive pitch looks down. A yaw of -90 and a yaw of 270 are the same view. The document gives one entry in `views` for each group: `weapon`, `view_pitch`, `view_yaw` (0 to 360), `impacts`, and the median errors `yaw_error` and `pitch_error` in degrees, rounded to 0.001. The median stops one stray pellet from failing a group. An entry passes when both errors are at most 2 degrees (`tolerance_degrees`). The document passes when it has at least one entry and every entry passes. A malformed `bullet_impact` line stops the read with an error. The document has schema version 1.

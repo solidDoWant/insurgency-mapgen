@@ -1,0 +1,210 @@
+{
+  "schema_version": 1,
+  "values": [
+    {
+      "name": "aim",
+      "status": "known_failure"
+    },
+    {
+      "expected": 0.0781,
+      "name": "fire.weapon_m249.cycle_seconds",
+      "status": "measured",
+      "tolerance": 0.016
+    },
+    {
+      "expected": 200,
+      "name": "fire.weapon_m249.magazine",
+      "status": "measured",
+      "tolerance": 0
+    },
+    {
+      "expected": "auto",
+      "name": "fire.weapon_m249.mode",
+      "status": "measured"
+    },
+    {
+      "expected": 1.7677,
+      "name": "fire.weapon_m40a1.cycle_seconds",
+      "status": "measured",
+      "tolerance": 0.016
+    },
+    {
+      "expected": 5,
+      "name": "fire.weapon_m40a1.magazine",
+      "status": "measured",
+      "tolerance": 0
+    },
+    {
+      "expected": "semi",
+      "name": "fire.weapon_m40a1.mode",
+      "status": "measured"
+    },
+    {
+      "expected": 0.0937,
+      "name": "fire.weapon_m4a1.cycle_seconds",
+      "status": "measured",
+      "tolerance": 0.016
+    },
+    {
+      "expected": 30,
+      "name": "fire.weapon_m4a1.magazine",
+      "status": "measured",
+      "tolerance": 0
+    },
+    {
+      "expected": "auto",
+      "name": "fire.weapon_m4a1.mode",
+      "status": "measured"
+    },
+    {
+      "expected": 0.9201,
+      "name": "fire.weapon_m590.cycle_seconds",
+      "status": "measured",
+      "tolerance": 0.016
+    },
+    {
+      "expected": 8,
+      "name": "fire.weapon_m590.magazine",
+      "status": "measured",
+      "tolerance": 0
+    },
+    {
+      "expected": "semi",
+      "name": "fire.weapon_m590.mode",
+      "status": "measured"
+    },
+    {
+      "expected": 0.1093,
+      "name": "fire.weapon_ump45.cycle_seconds",
+      "status": "measured",
+      "tolerance": 0.016
+    },
+    {
+      "expected": 25,
+      "name": "fire.weapon_ump45.magazine",
+      "status": "measured",
+      "tolerance": 0
+    },
+    {
+      "expected": "auto",
+      "name": "fire.weapon_ump45.mode",
+      "status": "measured"
+    },
+    {
+      "expected": 49.75,
+      "name": "jump_apex",
+      "status": "measured",
+      "tolerance": 0.5
+    },
+    {
+      "expected": 48.0,
+      "name": "mantle.crouch.highest_cleared",
+      "status": "measured",
+      "tolerance": 0.0
+    },
+    {
+      "expected": 48.0,
+      "name": "mantle.double.highest_cleared",
+      "status": "measured",
+      "tolerance": 0.0
+    },
+    {
+      "expected": 48.0,
+      "name": "mantle.hold.highest_cleared",
+      "status": "measured",
+      "tolerance": 0.0
+    },
+    {
+      "name": "reload.weapon_m249.empty.seconds",
+      "status": "pending"
+    },
+    {
+      "name": "reload.weapon_m249.tactical.seconds",
+      "status": "pending"
+    },
+    {
+      "expected": 4.953,
+      "name": "reload.weapon_m40a1.empty.seconds",
+      "status": "measured",
+      "tolerance": 0.05
+    },
+    {
+      "expected": 3.328,
+      "name": "reload.weapon_m40a1.tactical.seconds",
+      "status": "measured",
+      "tolerance": 0.05
+    },
+    {
+      "name": "reload.weapon_m4a1.empty.seconds",
+      "status": "pending"
+    },
+    {
+      "name": "reload.weapon_m4a1.tactical.seconds",
+      "status": "pending"
+    },
+    {
+      "expected": 5.859,
+      "name": "reload.weapon_m590.empty.seconds",
+      "status": "measured",
+      "tolerance": 0.05
+    },
+    {
+      "expected": 2.187,
+      "name": "reload.weapon_m590.tactical.seconds",
+      "status": "measured",
+      "tolerance": 0.05
+    },
+    {
+      "name": "reload.weapon_ump45.empty.seconds",
+      "status": "pending"
+    },
+    {
+      "name": "reload.weapon_ump45.tactical.seconds",
+      "status": "pending"
+    },
+    {
+      "expected": 0.8125,
+      "name": "reload_round.weapon_m40a1.seconds",
+      "status": "measured",
+      "tolerance": 0.016
+    },
+    {
+      "expected": 0.7343,
+      "name": "reload_round.weapon_m590.seconds",
+      "status": "measured",
+      "tolerance": 0.016
+    },
+    {
+      "name": "round_by_round.weapon_m40a1.chamber_seconds",
+      "status": "pending"
+    },
+    {
+      "expected": 1.25,
+      "name": "round_by_round.weapon_m40a1.first_round_seconds",
+      "status": "measured",
+      "tolerance": 0.05
+    },
+    {
+      "expected": 0.8125,
+      "name": "round_by_round.weapon_m40a1.round_seconds",
+      "status": "measured",
+      "tolerance": 0.016
+    },
+    {
+      "name": "round_by_round.weapon_m590.chamber_seconds",
+      "status": "pending"
+    },
+    {
+      "expected": 1.125,
+      "name": "round_by_round.weapon_m590.first_round_seconds",
+      "status": "measured",
+      "tolerance": 0.05
+    },
+    {
+      "expected": 0.7343,
+      "name": "round_by_round.weapon_m590.round_seconds",
+      "status": "measured",
+      "tolerance": 0.016
+    }
+  ]
+}
