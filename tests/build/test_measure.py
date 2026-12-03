@@ -6,6 +6,9 @@ import json
 from pathlib import Path
 
 import pytest
+from srctools import Vec
+from srctools.keyvalues import Keyvalues
+from srctools.vmf import VMF
 
 from mapgen.build.measure import MeasureError, main, read_measurements, to_json
 
@@ -44,7 +47,10 @@ def test_document_names_the_map_and_schema_version() -> None:
 
 
 def test_a_variant_with_no_cleared_try_has_no_height() -> None:
-    line = f"{PREFIX} mantle map=m uid=1 variant=hold height=32 cleared=0"
+    line = (
+        f"{PREFIX} mantle map=m uid=1 variant=hold height=32 start_x=-192 start_y=0 start_z=0 end_x=-150 end_y=0"
+        " end_z=0 on_ground=1"
+    )
     assert read_measurements([line], {})["mantle"] == [{"variant": "hold", "highest_cleared": None, "tries": 1}]
 
 
@@ -65,7 +71,11 @@ def test_lines_without_measurements_give_an_empty_document() -> None:
         f"{PREFIX} jump_apex map=m uid=1 apex=5 extra=1",
         f"{PREFIX} jump_apex map=m uid=1 apex=5 apex=6",
         f"{PREFIX} jump_apex map=m uid=1 apex",
-        f"{PREFIX} mantle map=m uid=1 variant=hold height=32 cleared=2",
+        f"{PREFIX} mantle map=m uid=1 variant=hold height=32 cleared=1",
+        f"{PREFIX} mantle map=m uid=1 variant=hold height=32 start_x=0 start_y=0 start_z=0 end_x=99999 end_y=0"
+        " end_z=32 on_ground=1",
+        f"{PREFIX} mantle map=m uid=1 variant=hold height=32 start_x=0 start_y=0 start_z=0 end_x=64 end_y=0"
+        " end_z=32 on_ground=2",
         f"{PREFIX} reload map=m uid=1 weapon=weapon_unknown seconds=2",
         f"{PREFIX} reload map=m uid=1 weapon=weapon_rifle_a seconds=601",
         f"{PREFIX} fly map=m uid=1 apex=5",
@@ -129,3 +139,53 @@ def test_the_plugin_diagnostic_lines_are_ignored() -> None:
         f"{PREFIX} jump_apex map=m uid=2 apex=40.25",
     ]
     assert read_measurements(lines, {})["jump_apex"] == {"value": 40.25, "tries": 1}
+
+
+VMF_PATH = Path(__file__).parent.parent / "fixtures" / "src" / "fixture_measure.vmf"
+
+
+def _ledge(height: int) -> tuple[float, float, float, float, float]:
+    """The station (x, y), the floor, the face x and the top of the fixture's ledge `height` units high."""
+    with VMF_PATH.open(encoding="utf-8") as handle:
+        vmf = VMF.parse(Keyvalues.parse(handle))
+    station = next(ent for ent in vmf.by_class["info_target"] if ent["targetname"] == f"measure_mantle_{height}")
+    origin = Vec.from_str(station["origin"])
+    for solid in vmf.brushes:
+        lo, hi = solid.get_bbox()
+        if lo.y <= origin.y <= hi.y and lo.x > origin.x and hi.z == height and lo.z == 0:
+            return origin.x, origin.y, lo.z, lo.x, hi.z
+    raise AssertionError(f"no ledge {height} units high in the fixture")
+
+
+def _mantle_line(height: int, end_x: float, end_z: float, on_ground: int = 1) -> str:
+    x, y, floor, _, _ = _ledge(height)
+    return (
+        f"{PREFIX} mantle map=fixture_measure uid=2 variant=hold height={height} start_x={x} start_y={y}"
+        f" start_z={floor} end_x={end_x} end_y={y} end_z={end_z} on_ground={on_ground}"
+    )
+
+
+def test_a_mantle_try_ending_on_the_ledge_top_clears_that_ledge() -> None:
+    _, _, _, face, top = _ledge(44)
+    doc = read_measurements([_mantle_line(44, face + 32, top)], {})
+    assert doc["mantle"] == [{"variant": "hold", "highest_cleared": 44.0, "tries": 1}]
+
+
+@pytest.mark.parametrize(
+    ("dx", "dz", "on_ground", "cleared"),
+    [
+        (-32.0, None, 1, False),  # at the foot of the face, on the floor
+        (32.0, -2.0, 1, True),  # 2 units below the top is still on it
+        (32.0, -2.5, 1, False),
+        (-16.0, 0.0, 1, True),  # half the hull past the face rests on the top
+        (-16.5, 0.0, 1, False),
+        (32.0, 0.0, 0, False),  # above the top but in the air
+    ],
+)
+def test_a_mantle_try_clears_its_ledge_only_when_it_ends_standing_on_the_top(
+    dx: float, dz: float | None, on_ground: int, cleared: bool
+) -> None:
+    _, _, floor, face, top = _ledge(44)
+    end_z = floor if dz is None else top + dz
+    doc = read_measurements([_mantle_line(44, face + dx, end_z, on_ground)], {})
+    assert doc["mantle"] == [{"variant": "hold", "highest_cleared": 44.0 if cleared else None, "tries": 1}]

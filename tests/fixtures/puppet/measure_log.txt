@@ -1,12 +1,12 @@
 L 12/03/2026 - 10:00:00: mapgen_puppet squad uid=2 team=2 result=ready
 L 12/03/2026 - 10:00:05: mapgen_puppet measure jump_apex map=fixture_measure uid=2 apex=49.5
 L 12/03/2026 - 10:00:09: mapgen_puppet measure jump_apex map=fixture_measure uid=2 apex=50.5
-L 12/03/2026 - 10:00:20: mapgen_puppet measure mantle map=fixture_measure uid=2 variant=hold height=32 cleared=1
-L 12/03/2026 - 10:00:22: mapgen_puppet measure mantle map=fixture_measure uid=2 variant=hold height=36 cleared=1
-L 12/03/2026 - 10:00:24: mapgen_puppet measure mantle map=fixture_measure uid=2 variant=hold height=40 cleared=0
-L 12/03/2026 - 10:00:26: mapgen_puppet measure mantle map=fixture_measure uid=2 variant=double height=32 cleared=1
-L 12/03/2026 - 10:00:28: mapgen_puppet measure mantle map=fixture_measure uid=2 variant=double height=40 cleared=1
-L 12/03/2026 - 10:00:30: mapgen_puppet measure mantle map=fixture_measure uid=2 variant=double height=44 cleared=0
+L 12/03/2026 - 10:00:20: mapgen_puppet measure mantle map=fixture_measure uid=2 variant=hold height=32 start_x=-192.0 start_y=-1200.0 start_z=0.0 end_x=-96.0 end_y=-1200.0 end_z=32.0 on_ground=1
+L 12/03/2026 - 10:00:22: mapgen_puppet measure mantle map=fixture_measure uid=2 variant=hold height=36 start_x=-192.0 start_y=-1104.0 start_z=0.0 end_x=-96.0 end_y=-1104.0 end_z=36.0 on_ground=1
+L 12/03/2026 - 10:00:24: mapgen_puppet measure mantle map=fixture_measure uid=2 variant=hold height=40 start_x=-192.0 start_y=-1008.0 start_z=0.0 end_x=-145.0 end_y=-1008.0 end_z=0.0 on_ground=1
+L 12/03/2026 - 10:00:26: mapgen_puppet measure mantle map=fixture_measure uid=2 variant=double height=32 start_x=-192.0 start_y=-1200.0 start_z=0.0 end_x=-96.0 end_y=-1200.0 end_z=32.0 on_ground=1
+L 12/03/2026 - 10:00:28: mapgen_puppet measure mantle map=fixture_measure uid=2 variant=double height=40 start_x=-192.0 start_y=-1008.0 start_z=0.0 end_x=-96.0 end_y=-1008.0 end_z=40.0 on_ground=1
+L 12/03/2026 - 10:00:30: mapgen_puppet measure mantle map=fixture_measure uid=2 variant=double height=44 start_x=-192.0 start_y=-912.0 start_z=0.0 end_x=-145.0 end_y=-912.0 end_z=0.0 on_ground=1
 L 12/03/2026 - 10:01:00: mapgen_puppet measure reload map=fixture_measure uid=2 weapon=weapon_rifle_a seconds=2.5
 L 12/03/2026 - 10:01:10: mapgen_puppet measure reload map=fixture_measure uid=2 weapon=weapon_rifle_a seconds=2.75
 L 12/03/2026 - 10:01:20: mapgen_puppet measure reload map=fixture_measure uid=2 weapon=weapon_rifle_a seconds=2.625

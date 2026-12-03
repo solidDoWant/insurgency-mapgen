@@ -5,7 +5,11 @@ mantles and reloads, and the plugin logs one line per try. This module turns tho
 document (``docs/dev/puppet-protocol.md``, "Measurement lines", is the contract):
 
 - ``jump_apex``: the highest rise of the puppet in a plain jump on flat ground, in units.
-- ``mantle``: for each input variant, the highest ledge height that a try cleared.
+- ``mantle``: for each input variant, the highest ledge height that a try cleared. A mantle line carries
+  the puppet's standing and end positions; the try cleared its ledge when the puppet ended on the floor,
+  at most ``LEDGE_SLACK`` units below the ledge's top and with its origin no more than ``HALF_WIDTH``
+  short of the ledge's face, which is ``LEDGE_AHEAD`` units east of the station. The plugin stops a try
+  by the same rule.
 - ``reload``: for each weapon, the median time from ``+reload`` to the ammo count changing.
 
 The weapon classnames come from the theater of the round server, so the class of each weapon comes from a
@@ -31,13 +35,21 @@ WEAPON_CLASSES = ("lmg", "rifle", "shotgun", "smg", "sniper")
 MAX_LINE = 512
 MAX_HEIGHT = 1000.0
 MAX_SECONDS = 600.0
+MAX_COORD = 32768.0
+# The ledges of fixture_measure: each face is LEDGE_AHEAD units east (+x) of its station. A standing
+# origin at most LEDGE_SLACK below the top, and no more than HALF_WIDTH (half a player's hull) short of
+# the face, rests on the ledge.
+LEDGE_AHEAD = 64.0
+LEDGE_SLACK = 2.0
+HALF_WIDTH = 16.0
+_POSITION = ("start_x", "start_y", "start_z", "end_x", "end_y", "end_z")
 
 _LINE = re.compile(r"mapgen_puppet measure (?P<kind>\S+)(?P<rest>.*)$")
 _PAIR = re.compile(r"^(?P<key>[a-z_]{1,16})=(?P<value>[A-Za-z0-9_.\-]{1,64})$")
 _NAME = re.compile(r"^[A-Za-z0-9_\-]{1,64}$")
 _FIELDS = {
     "jump_apex": {"map", "uid", "apex"},
-    "mantle": {"map", "uid", "variant", "height", "cleared"},
+    "mantle": {"map", "uid", "variant", "height", "on_ground", *_POSITION},
     "reload": {"map", "uid", "weapon", "seconds"},
 }
 
@@ -54,6 +66,23 @@ def _number(fields: Mapping[str, str], key: str, upper: float) -> float:
     if not math.isfinite(value) or not 0.0 <= value <= upper:
         raise MeasureError(f"{key} is out of range: {fields[key]!r}")
     return value
+
+
+def _coord(fields: Mapping[str, str], key: str) -> float:
+    try:
+        value = float(fields[key])
+    except ValueError as exc:
+        raise MeasureError(f"{key} is not a number: {fields[key]!r}") from exc
+    if not math.isfinite(value) or abs(value) > MAX_COORD:
+        raise MeasureError(f"{key} is out of range: {fields[key]!r}")
+    return value
+
+
+def mantle_cleared(height: float, start: tuple[float, float], end: tuple[float, float], on_ground: bool) -> bool:
+    """Whether a mantle try that started standing at ``start`` and ended at ``end`` (x, z) stands on its ledge."""
+    on_top = end[1] >= start[1] + height - LEDGE_SLACK
+    past_face = end[0] >= start[0] + LEDGE_AHEAD - HALF_WIDTH
+    return on_ground and on_top and past_face
 
 
 def _name(fields: Mapping[str, str], key: str) -> str:
@@ -105,10 +134,12 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
         if kind == "jump_apex":
             apexes.append(_number(fields, "apex", MAX_HEIGHT))
         elif kind == "mantle":
-            if fields["cleared"] not in ("0", "1"):
-                raise MeasureError(f"cleared must be 0 or 1: {fields['cleared']!r}")
+            if fields["on_ground"] not in ("0", "1"):
+                raise MeasureError(f"on_ground must be 0 or 1: {fields['on_ground']!r}")
             height = _number(fields, "height", MAX_HEIGHT)
-            mantle.setdefault(_name(fields, "variant"), []).append((height, fields["cleared"] == "1"))
+            x0, _, z0, x1, _, z1 = (_coord(fields, key) for key in _POSITION)
+            cleared = mantle_cleared(height, (x0, z0), (x1, z1), fields["on_ground"] == "1")
+            mantle.setdefault(_name(fields, "variant"), []).append((height, cleared))
         else:
             weapon = _name(fields, "weapon")
             if weapon not in classes:
