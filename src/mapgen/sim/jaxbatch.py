@@ -186,6 +186,11 @@ def _core_probe(core: State, own: list[State]) -> State:
 class JaxBatch:
     """R rounds of the same agents on one map, stepped together on JAX."""
 
+    # Ticks one pass of the whole-batch loop plays, and the edge steps each of them moves the agents by
+    # before the chunk falls back to the exact movement loop (`_compile_loop`).
+    CHUNK_TICKS: Final = 32
+    MOVE_PASSES: Final = 2
+
     def __init__(
         self,
         sim_map: SimMap,
@@ -214,6 +219,9 @@ class JaxBatch:
         self.tick = 0
         # Seconds the last `run` spent tracing and compiling its loop; 0 when a kept loop was used.
         self.compile_seconds = 0.0
+        # Passes of the last `run`'s loop, and the chunks of them played again on the exact movement path.
+        self.loop_passes = 0
+        self.exact_chunks = 0
         self.limit_ticks = _ticks(time_limit)
         self.keys = round_keys(seed, first_round, rounds)
 
@@ -407,7 +415,12 @@ class JaxBatch:
         position = jnp.concatenate([xy, self._height_at(area, xy)[..., None]], axis=-1)
         return {**s, "area_index": area.astype(jnp.int32), "positions": position}
 
-    def _move(self, s: State, tick: Any) -> State:
+    def _move(self, s: State, tick: Any, passes: int | None = None) -> tuple[State, Any]:
+        """Advance every agent by one tick along its edges; also whether an agent still has an edge to finish.
+
+        With `passes` None the edges are followed in a loop until none is finished, and the flag is False.
+        Otherwise exactly `passes` steps are taken, with no loop: a step where no edge is finished changes
+        nothing, so the result is the loop's whenever the flag is False."""
         live = ~s["round_over"]
         active = live & s["alive"] & (s["step_index"] < s["route_length"])
         progress = jnp.where(active, s["progress"] + TICK, s["progress"])
@@ -432,9 +445,14 @@ class JaxBatch:
             prog = jnp.where(arrived, 0.0, prog)
             return step, prog, arrived_tick, rest, act & ~arrived, start
 
-        step, progress, arrived_tick, rest, _, start = jax.lax.while_loop(
-            pending, advance, (s["step_index"], progress, s["arrived_tick"], s["arrived_rest"], active, s["walk_from"])
-        )
+        carry = (s["step_index"], progress, s["arrived_tick"], s["arrived_rest"], active, s["walk_from"])
+        if passes is None:
+            carry, left = jax.lax.while_loop(pending, advance, carry), jnp.asarray(False)
+        else:
+            for _ in range(passes):
+                carry = advance(carry)
+            left = pending(carry)
+        step, progress, arrived_tick, rest, _, start = carry
         s = {
             **s,
             "step_index": step,
@@ -443,7 +461,7 @@ class JaxBatch:
             "arrived_rest": rest,
             "walk_from": start,
         }
-        return self._place(s)
+        return self._place(s), left
 
     def _refine_sight(self, s: State, candidates: Any) -> Any:
         """The pairs that really see each other. Sight is the ray matrix alone; a check of each
@@ -460,8 +478,11 @@ class JaxBatch:
         seen_enemy = jnp.where(new, jnp.argmax(sight, axis=1).astype(jnp.int32), s["seen_enemy"])
         return {**s, "seen_tick": seen_tick, "seen_enemy": seen_enemy}, sight
 
-    def _sense(self, s: State, tick: Any) -> tuple[State, Any]:
-        return self._sight(self._move(s, tick), tick)
+    def _sense(self, s: State, tick: Any, passes: int | None = None) -> tuple[State, Any, Any]:
+        """Move (see `_move` for `passes` and the flag it returns), then look."""
+        moved, left = self._move(s, tick, passes)
+        s, sight = self._sight(moved, tick)
+        return s, sight, left
 
     def _hook_fn(self, i: int) -> Callable[..., tuple[State, State]]:
         hook = self.hooks[i]
@@ -499,7 +520,7 @@ class JaxBatch:
             return
         self.tick += 1
         keys = jnp.asarray(self.keys)
-        state, sight = self._jit_sense(self.state, self.tick)
+        state, sight, _ = self._jit_sense(self.state, self.tick)
         for i, hook in enumerate(self.hooks):
             if isinstance(hook, JaxHook):
                 state, own = self._jit_hooks[i](state, self.hook_state[i], sight, keys, self.tick)
@@ -578,8 +599,9 @@ class JaxBatch:
                     _loops.popitem(last=False)
         else:
             _loops.move_to_end(cache_key)
-        tick, state, own, buf = loop(inputs, keys, carry)
+        tick, state, own, buf, passes, redone = loop(inputs, keys, carry)
         self.tick = int(tick)
+        self.loop_passes, self.exact_chunks = int(passes), int(redone)
         self.state = self._host(state)
         self.hook_state = [self._host(o) for o in own]
         if not recording:
@@ -606,56 +628,84 @@ class JaxBatch:
     def _compile_loop(self, chosen: np.ndarray[Any, Any] | None, probe: Callable[[State, list[State]], Any]) -> Any:
         """The jitted whole-batch loop over (device inputs, round keys, carry), traced on this batch's objects.
 
-        It returns the final tick, core state, hook states and, when `chosen` names rounds to record,
-        the record buffer (else None).
+        It returns the final tick, core state, hook states, the record buffer when `chosen` names rounds
+        to record (else None), and the loop's passes and the chunks it played again on the exact path.
+
+        A GPU copies a loop's condition to the host at every pass, so one pass plays a chunk of
+        `CHUNK_TICKS` ticks. The chunk is a loop of a fixed count, which the GPU runs without that copy,
+        and each of its ticks moves the agents by `MOVE_PASSES` edge steps, with no loop.
+        A tick played once every round is over changes nothing. When an agent still had an edge to finish
+        after those steps, the chunk is played again from its start with the exact movement loop. So
+        the result is the same as one tick per pass, byte for byte.
         """
         owners = (self, *self.hooks)
         size = self.limit_ticks + 1 - self.tick
         hooks = [self._hook_fn(i) for i in range(len(self.hooks))]
+        recording = chosen is not None
+        rows = jnp.asarray(chosen if recording else np.zeros(0), dtype=jnp.int32)
+        vread = jax.vmap(probe)
 
-        def one(s: State, own: list[State], key: Any, tick: Any) -> tuple[State, list[State]]:
-            s, sight = self._sense(s, tick)
+        def one(s: State, own: list[State], key: Any, tick: Any, passes: int | None) -> tuple[State, list[State], Any]:
+            s, sight, left = self._sense(s, tick, passes)
             own = list(own)
             for i, fn in enumerate(hooks):
                 s, own[i] = fn(s, own[i], sight, key, tick)
-            return self._finish(s, tick), own
+            return self._finish(s, tick), own, left
 
-        every = jax.vmap(one, in_axes=(0, 0, 0, None))
+        def over(s: State) -> Any:
+            return jnp.all(s["round_over"])
 
-        def going(carry: Any) -> Any:
-            return ~jnp.all(carry[1]["round_over"])
+        def read(s: State, own: list[State]) -> Any:
+            return vread(*jax.tree_util.tree_map(lambda leaf: leaf[rows], (s, own)))
 
         def put(buf: Any, frame: Any, at: Any) -> Any:
-            return jax.tree_util.tree_map(lambda b, f: b.at[at].set(f), buf, frame)
-
-        vread = jax.vmap(probe)
+            return jax.tree_util.tree_map(lambda b, f: b.at[at].set(f, mode="drop"), buf, frame)
 
         def loop(inputs: list[dict[str, Any]], keys: Any, carry: tuple[Any, State, list[State]]) -> Any:
             _traces["loop"] += 1
+            every = {
+                passes: jax.vmap(functools.partial(one, passes=passes), in_axes=(0, 0, 0, None))
+                for passes in (None, self.MOVE_PASSES)
+            }
 
-            def body(c: tuple[Any, State, list[State]]) -> tuple[Any, State, list[State]]:
-                tick, s, own = c
-                tick = tick + 1
-                s, own = every(s, own, keys, tick)
-                return tick, s, own
+            def tick_once(c: tuple[Any, ...], passes: int | None) -> tuple[tuple[Any, ...], Any]:
+                """One tick, or nothing once every round is over; and whether the movement left work."""
+                tick, s, own, buf = c
+                done = over(s)
+                s2, own2, left = every[passes](s, own, keys, tick + 1)
+                s2, own2 = jax.tree_util.tree_map(lambda new, old: jnp.where(done, old, new), (s2, own2), (s, own))
+                if recording:
+                    at = jnp.where(done, size, tick + 1 - carry[0])
+                    buf = put(buf, read(s2, own2), at)
+                return (jnp.where(done, tick, tick + 1), s2, own2, buf), jnp.any(left) & ~done
+
+            def fast_tick(_: Any, c: tuple[tuple[Any, ...], Any]) -> tuple[tuple[Any, ...], Any]:
+                played, more = tick_once(c[0], self.MOVE_PASSES)
+                return played, c[1] | more
+
+            def fast(c: tuple[Any, ...]) -> Any:
+                return jax.lax.fori_loop(0, self.CHUNK_TICKS, fast_tick, (c, jnp.asarray(False)))
+
+            def exact(c: tuple[Any, ...]) -> Any:
+                return jax.lax.fori_loop(0, self.CHUNK_TICKS, lambda _, c: tick_once(c, None)[0], c)
+
+            def body(c: tuple[Any, ...]) -> tuple[Any, ...]:
+                state, passes, redone = c[:4], c[4], c[5]
+                played, left = fast(state)
+                state = jax.lax.cond(left, lambda: exact(state), lambda: played)
+                return (*state, passes + 1, redone + left.astype(jnp.int32))
+
+            def going(c: tuple[Any, ...]) -> Any:
+                return ~over(c[1])
 
             with _bound(owners, inputs):
-                if chosen is None:
-                    return (*jax.lax.while_loop(going, body, carry), None)
-                rows = jnp.asarray(chosen, dtype=jnp.int32)
-
-                def read(s: State, own: list[State]) -> Any:
-                    return vread(*jax.tree_util.tree_map(lambda leaf: leaf[rows], (s, own)))
-
-                first = read(carry[1], carry[2])
-                buf = jax.tree_util.tree_map(lambda leaf: jnp.zeros((size, *leaf.shape), leaf.dtype), first)
-                buf = put(buf, first, 0)
-
-                def rbody(c: Any) -> Any:
-                    tick, s, own = body(c[:3])
-                    return tick, s, own, put(c[3], read(s, own), tick - carry[0])
-
-                return jax.lax.while_loop(going, rbody, (*carry, buf))
+                buf = None
+                if recording:
+                    first = read(carry[1], carry[2])
+                    buf = jax.tree_util.tree_map(lambda leaf: jnp.zeros((size, *leaf.shape), leaf.dtype), first)
+                    buf = put(buf, first, 0)
+                zero = jnp.asarray(0, jnp.int32)
+                return jax.lax.while_loop(going, body, (*carry, buf, zero, zero))
 
         return jax.jit(loop)
 
