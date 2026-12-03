@@ -46,7 +46,16 @@
 //   magazine at once, and the reload line gives the seconds from the press to the end of the reload.
 //   A weapon whose clip rose more than once loads round by round: the reload line gives the seconds
 //   from the press to the first round, and each later rise logs a reload_round line with the seconds
-//   since the last round. From the press to the end of the try, a measure_clip line every
+//   since the last round. The reload line also gives the seconds from the press to the first round
+//   (first), to the last round (last) and to the end of the try (end), and whether the reload ended
+//   (ended: m_bInReload went back to 0 with a loaded clip; 0 when a round-by-round reload ran out of
+//   time): the reader takes the time an empty reload spends chambering from them. After a weapon's
+//   tactical and empty tries come its interrupt tries, only for a weapon whose reload loaded round
+//   by round (any other logs a measure_skip line). An interrupt try fires the weapon dry as an empty
+//   try does and reloads; after the second loaded round it presses fire and holds it until
+//   m_iClip1 drops. The interrupt line gives the rounds loaded at the shot, whether the reload
+//   stopped (the shot came before the magazine was full again) and the game seconds from the press
+//   of fire to the command that saw the clip drop. From the press to the end of the try, a measure_clip line every
 //   MEASURE_CLIP_LOG_SECONDS logs the clip, the reserve and m_bInReload, so a log shows what the game
 //   did. A weapon given after the kit was removed comes with no reserve, so without
 //   the fill the game has nothing to load and the magazine stays empty. Each reload try that got
@@ -92,6 +101,7 @@
 #define MEASURE_VARIANT_CROUCH 2
 #define MEASURE_RELOAD_TACTICAL 0
 #define MEASURE_RELOAD_EMPTY 1
+#define MEASURE_RELOAD_INTERRUPT 2
 #define MEASURE_MAX_TRIES 128
 #define MEASURE_MAX_WEAPONS 8
 #define MEASURE_JUMP_TRIES 5
@@ -136,8 +146,8 @@
 
 // In MEASURE_VARIANT_HOLD, MEASURE_VARIANT_DOUBLE, MEASURE_VARIANT_CROUCH order.
 char MEASURE_VARIANTS[][] = {"hold", "double", "crouch"};
-// In MEASURE_RELOAD_TACTICAL, MEASURE_RELOAD_EMPTY order.
-char MEASURE_RELOAD_KINDS[][] = {"tactical", "empty"};
+// In MEASURE_RELOAD_TACTICAL, MEASURE_RELOAD_EMPTY, MEASURE_RELOAD_INTERRUPT order.
+char MEASURE_RELOAD_KINDS[][] = {"tactical", "empty", "interrupt"};
 
 ConVar g_measure;
 ConVar g_measureWeapons;
@@ -178,6 +188,11 @@ float g_measureFirstRound = 0.0;
 float g_measureClipLogAt = 0.0;
 // Whether the previous command of an empty try pressed attack, so each press is a rising edge.
 bool g_measureTriggerDown = false;
+// The game time an interrupt try pressed fire after the second loaded round, -1 before the press.
+float g_measureFireAt = -1.0;
+// The last weapon whose reload loaded round by round in this run: only such a weapon gets its
+// interrupt tries.
+char g_measureRoundWeapon[64];
 // When the plugin next calls the switch to the weapon of a reload try.
 float g_measureNextSwitch = 0.0;
 // CBasePlayer::Weapon_Switch, null when SourceMod's gamedata has no offset for it.
@@ -339,8 +354,13 @@ void MeasureBegin(int client)
                 MeasureAdd(MEASURE_RELOAD, station, 0, MEASURE_RELOAD_TACTICAL, weapons[w]);
                 MeasureAdd(MEASURE_RELOAD, station, 0, MEASURE_RELOAD_EMPTY, weapons[w]);
             }
+            for (int i = 0; i < MEASURE_RELOAD_TRIES; i++)
+            {
+                MeasureAdd(MEASURE_RELOAD, station, 0, MEASURE_RELOAD_INTERRUPT, weapons[w]);
+            }
         }
     }
+    g_measureRoundWeapon[0] = '\0';
     char held[64];
     MeasureActiveWeapon(client, held, sizeof(held));
     strcopy(g_measureFirst, sizeof(g_measureFirst), held);
@@ -682,6 +702,16 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
 
     if (g_measureState == MEASURE_TELEPORT)
     {
+        // A weapon that loads its magazine at once has no round to interrupt after: its earlier tries
+        // never saw a round-by-round reload, so its interrupt tries are skipped.
+        if (g_tryKind[t] == MEASURE_RELOAD && g_tryVariant[t] == MEASURE_RELOAD_INTERRUPT
+            && !StrEqual(g_tryWeapon[t], g_measureRoundWeapon))
+        {
+            LogToGame("mapgen_puppet measure_skip uid=%d weapon=%s kind=%s reason=not_round_by_round",
+                GetClientUserId(client), g_tryWeapon[t], MEASURE_RELOAD_KINDS[g_tryVariant[t]]);
+            MeasureNext(client);
+            return Plugin_Changed;
+        }
         float still[3] = {0.0, 0.0, 0.0};
         TeleportEntity(client, g_tryStation[t], angles, still);
         if (g_tryKind[t] == MEASURE_RELOAD)
@@ -880,7 +910,7 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
             // as tug2's bm2_respawn.sp writes it, so the cycle is that time less the shot's.
             float cycle = GetEntPropFloat(weapon, Prop_Send, "m_flNextPrimaryAttack") - g_measureShot;
             LogToGame("mapgen_puppet measure fire map=%s uid=%d weapon=%s magazine=%d cycle=%.4f", map, uid, g_tryWeapon[t], g_measureMagazine, cycle);
-            g_measureStep = g_tryVariant[t] == MEASURE_RELOAD_EMPTY ? 4 : 2;
+            g_measureStep = g_tryVariant[t] == MEASURE_RELOAD_TACTICAL ? 2 : 4;
             g_measureTriggerDown = false;
             g_measureSince = now;
         }
@@ -895,7 +925,7 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
     }
     else if (g_measureStep == 4)
     {
-        // An empty try fires the weapon dry before its reload.
+        // An empty or an interrupt try fires the weapon dry before its reload.
         if (clip == 0)
         {
             g_measureStep = 2;
@@ -917,7 +947,7 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
     }
     else if (g_measureStep == 2 && WeaponReady(weapon) && !InReload(weapon))
     {
-        if (g_tryVariant[t] == MEASURE_RELOAD_EMPTY && clip != 0)
+        if (g_tryVariant[t] != MEASURE_RELOAD_TACTICAL && clip != 0)
         {
             MeasureFail(client, "not_empty");
             return Plugin_Changed;
@@ -935,6 +965,7 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
         g_measureRises = 0;
         g_measureFirstRound = 0.0;
         g_measureClipLogAt = now;
+        g_measureFireAt = -1.0;
         g_measureStep = 3;
     }
     else if (g_measureStep == 2)
@@ -950,6 +981,17 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
         {
             MeasureLogClip(client, weapon, elapsed);
             g_measureClipLogAt = now + MEASURE_CLIP_LOG_SECONDS;
+        }
+        bool interrupt = g_tryVariant[t] == MEASURE_RELOAD_INTERRUPT;
+        if (interrupt && g_measureFireAt >= 0.0 && clip >= 0 && clip < g_measureRoundClip)
+        {
+            // The interrupt's shot left the gun. The reload stopped when the shot came before the
+            // magazine was full again.
+            int loaded = g_measureRoundClip;
+            MeasureLogAmmo(client);
+            LogToGame("mapgen_puppet measure interrupt map=%s uid=%d weapon=%s loaded=%d stopped=%d seconds=%.3f", map, uid, g_tryWeapon[t], loaded, loaded < g_measureMagazine, now - g_measureFireAt);
+            MeasureNext(client);
+            return Plugin_Changed;
         }
         // A weapon that loads round by round raises the clip one round at a time while it reloads; a
         // magazine weapon fills it once.
@@ -973,12 +1015,47 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
             g_measureRoundClip = clip;
         }
         bool roundByRound = g_measureRises > 1;
-        if ((!InReload(weapon) && clip > 0 && g_measureRises > 0) || (roundByRound && elapsed >= MEASURE_RELOAD_SECONDS))
+        bool ended = !InReload(weapon) && clip > 0 && g_measureRises > 0;
+        if (interrupt)
+        {
+            // After the second loaded round the puppet presses fire and holds it until the shot, as a
+            // person does who needs to shoot in the middle of a reload.
+            if (g_measureFireAt < 0.0 && g_measureRises >= 2)
+            {
+                g_measureFireAt = now;
+            }
+            if (g_measureFireAt >= 0.0)
+            {
+                buttons |= INS_ATTACK1;
+                if (now - g_measureFireAt >= MEASURE_RELOAD_SECONDS)
+                {
+                    MeasureFail(client, "no_interrupt_shot");
+                }
+            }
+            else if (ended)
+            {
+                MeasureFail(client, "not_round_by_round");
+            }
+            else if (elapsed >= MEASURE_RELOAD_SECONDS)
+            {
+                MeasureFail(client, "no_second_round");
+            }
+            return Plugin_Changed;
+        }
+        if (ended || (roundByRound && elapsed >= MEASURE_RELOAD_SECONDS))
         {
             // Round by round: the time to the first round. A magazine: the time to the reload's end.
+            // The line also gives the press to the first round, to the last round and to the end of
+            // the reload: the reader takes the time a reload spends on more than its rounds, such as
+            // chambering after an empty gun, from them.
             float seconds = roundByRound ? g_measureFirstRound : elapsed;
+            float last = g_measureRoundAt - g_measureSince;
+            if (roundByRound)
+            {
+                strcopy(g_measureRoundWeapon, sizeof(g_measureRoundWeapon), g_tryWeapon[t]);
+            }
             MeasureLogAmmo(client);
-            LogToGame("mapgen_puppet measure reload map=%s uid=%d weapon=%s kind=%s seconds=%.3f clip_after=%d", map, uid, g_tryWeapon[t], MEASURE_RELOAD_KINDS[g_tryVariant[t]], seconds, clip);
+            LogToGame("mapgen_puppet measure reload map=%s uid=%d weapon=%s kind=%s seconds=%.3f clip_after=%d first=%.3f last=%.3f end=%.3f ended=%d", map, uid, g_tryWeapon[t], MEASURE_RELOAD_KINDS[g_tryVariant[t]], seconds, clip, g_measureFirstRound, last, elapsed, ended);
             MeasureNext(client);
         }
         else if (elapsed >= MEASURE_RELOAD_SECONDS && g_measureRises == 0)

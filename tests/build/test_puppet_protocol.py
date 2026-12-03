@@ -418,17 +418,20 @@ def test_the_plugin_s_measurement_lines_parse_with_the_measurement_reader() -> N
     assert variants is not None
     assert re.findall(r'"(\w+)"', variants.group(1)) == ["hold", "double", "crouch"]
     formats = {f.split()[2]: f for f in re.findall(r'LogToGame\("(mapgen_puppet measure [^"]*)"', source)}
-    assert sorted(formats) == ["fire", "jump_apex", "mantle", "reload", "reload_round"]
+    assert sorted(formats) == ["fire", "interrupt", "jump_apex", "mantle", "reload", "reload_round"]
 
     lines = [
         "L 12/03/2026 - 08:00:00: " + formats["jump_apex"] % ("fixture_measure", 7, 55.25),
         # Standing at -192, the face 64 units ahead: on top of the ledge, then at its foot.
         formats["mantle"] % ("fixture_measure", 7, "hold", 64, -192.0, 48.0, 0.0, -100.0, 48.0, 64.0, 1),
         formats["mantle"] % ("fixture_measure", 7, "double", 68, -192.0, 144.0, 0.0, -150.0, 144.0, 0.0, 1),
-        formats["reload"] % ("fixture_measure", 7, "weapon_m4a1", "tactical", 2.5, 31),
-        formats["reload"] % ("fixture_measure", 7, "weapon_m4a1", "empty", 3.25, 30),
+        formats["reload"] % ("fixture_measure", 7, "weapon_m4a1", "tactical", 2.5, 31, 2.5, 2.5, 2.5, 1),
+        formats["reload"] % ("fixture_measure", 7, "weapon_m4a1", "empty", 3.25, 30, 3.25, 3.25, 3.25, 1),
         formats["fire"] % ("fixture_measure", 7, "weapon_m590", 8, 0.95),
+        formats["reload"] % ("fixture_measure", 7, "weapon_m590", "tactical", 0.5, 8, 0.5, 0.5, 0.75, 1),
+        formats["reload"] % ("fixture_measure", 7, "weapon_m590", "empty", 1.0, 8, 1.0, 4.85, 5.85, 1),
         formats["reload_round"] % ("fixture_measure", 7, "weapon_m590", 0.55),
+        formats["interrupt"] % ("fixture_measure", 7, "weapon_m590", 3, 1, 0.6),
     ]
     document = read_measurements(lines, {"weapon_m4a1": "rifle", "weapon_m590": "shotgun"})
 
@@ -440,11 +443,23 @@ def test_the_plugin_s_measurement_lines_parse_with_the_measurement_reader() -> N
     assert document["reload"] == [
         {"weapon": "weapon_m4a1", "class": "rifle", "kind": "empty", "seconds": 3.25, "clip_after": 30, "tries": 1},
         {"weapon": "weapon_m4a1", "class": "rifle", "kind": "tactical", "seconds": 2.5, "clip_after": 31, "tries": 1},
+        {"weapon": "weapon_m590", "class": "shotgun", "kind": "empty", "seconds": 1.0, "clip_after": 8, "tries": 1},
+        {"weapon": "weapon_m590", "class": "shotgun", "kind": "tactical", "seconds": 0.5, "clip_after": 8, "tries": 1},
     ]
     assert document["fire"] == [
         {"weapon": "weapon_m590", "class": "shotgun", "cycle_seconds": 0.95, "magazine": 8, "tries": 1}
     ]
     assert document["reload_round"] == [{"weapon": "weapon_m590", "class": "shotgun", "seconds": 0.55, "tries": 1}]
+    assert document["round_by_round"] == [
+        {
+            "weapon": "weapon_m590",
+            "class": "shotgun",
+            "first_round_seconds": 0.5,
+            "round_seconds": 0.55,
+            "chamber_seconds": 1.25,
+            "interrupt": {"tries": 1, "stopped": 1, "seconds": 0.6},
+        }
+    ]
 
 
 def test_the_reader_takes_a_round_by_round_reload_logged_after_its_rounds_and_skips_the_clip_lines() -> None:
@@ -459,9 +474,9 @@ def test_the_reader_takes_a_round_by_round_reload_logged_after_its_rounds_and_sk
         formats["reload_round"] % ("fixture_measure", 7, "weapon_m590", 0.5),
         clip.group(1) % (7, "weapon_m590", 1.3, 2, 148, 1),
         formats["reload_round"] % ("fixture_measure", 7, "weapon_m590", 0.75),
-        formats["reload"] % ("fixture_measure", 7, "weapon_m590", "empty", 0.718, 8),
+        formats["reload"] % ("fixture_measure", 7, "weapon_m590", "empty", 0.718, 8, 0.718, 1.968, 2.2, 1),
         clip.group(1) % (7, "weapon_m4a1", 2.0, 0, 0, 1),
-        formats["reload"] % ("fixture_measure", 7, "weapon_m4a1", "empty", 3.1, 30),
+        formats["reload"] % ("fixture_measure", 7, "weapon_m4a1", "empty", 3.1, 30, 3.1, 3.1, 3.1, 1),
     ]
     document = read_measurements(lines, {"weapon_m4a1": "rifle", "weapon_m590": "shotgun"})
 

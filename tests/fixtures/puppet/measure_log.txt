@@ -7,9 +7,9 @@ L 12/03/2026 - 10:00:24: mapgen_puppet measure mantle map=fixture_measure uid=2 
 L 12/03/2026 - 10:00:26: mapgen_puppet measure mantle map=fixture_measure uid=2 variant=double height=32 start_x=-192.0 start_y=-1200.0 start_z=0.0 end_x=-96.0 end_y=-1200.0 end_z=32.0 on_ground=1
 L 12/03/2026 - 10:00:28: mapgen_puppet measure mantle map=fixture_measure uid=2 variant=double height=40 start_x=-192.0 start_y=-1008.0 start_z=0.0 end_x=-96.0 end_y=-1008.0 end_z=40.0 on_ground=1
 L 12/03/2026 - 10:00:30: mapgen_puppet measure mantle map=fixture_measure uid=2 variant=double height=44 start_x=-192.0 start_y=-912.0 start_z=0.0 end_x=-145.0 end_y=-912.0 end_z=0.0 on_ground=1
-L 12/03/2026 - 10:01:00: mapgen_puppet measure reload map=fixture_measure uid=2 weapon=weapon_rifle_a kind=tactical seconds=2.5 clip_after=31
-L 12/03/2026 - 10:01:10: mapgen_puppet measure reload map=fixture_measure uid=2 weapon=weapon_rifle_a kind=empty seconds=2.75 clip_after=30
-L 12/03/2026 - 10:01:20: mapgen_puppet measure reload map=fixture_measure uid=2 weapon=weapon_rifle_a kind=tactical seconds=2.25 clip_after=31
-L 12/03/2026 - 10:01:25: mapgen_puppet measure reload map=fixture_measure uid=2 weapon=weapon_rifle_a kind=empty seconds=3.25 clip_after=30
-L 12/03/2026 - 10:01:30: mapgen_puppet measure reload map=fixture_measure uid=2 weapon=weapon_shotgun_a kind=empty seconds=3.5 clip_after=8
-L 12/03/2026 - 10:01:40: mapgen_puppet measure reload map=fixture_measure uid=2 weapon=weapon_lmg_a kind=tactical seconds=5.25 clip_after=100
+L 12/03/2026 - 10:01:00: mapgen_puppet measure reload map=fixture_measure uid=2 weapon=weapon_rifle_a kind=tactical seconds=2.5 clip_after=31 first=2.5 last=2.5 end=2.5 ended=1
+L 12/03/2026 - 10:01:10: mapgen_puppet measure reload map=fixture_measure uid=2 weapon=weapon_rifle_a kind=empty seconds=2.75 clip_after=30 first=2.75 last=2.75 end=2.75 ended=1
+L 12/03/2026 - 10:01:20: mapgen_puppet measure reload map=fixture_measure uid=2 weapon=weapon_rifle_a kind=tactical seconds=2.25 clip_after=31 first=2.25 last=2.25 end=2.25 ended=1
+L 12/03/2026 - 10:01:25: mapgen_puppet measure reload map=fixture_measure uid=2 weapon=weapon_rifle_a kind=empty seconds=3.25 clip_after=30 first=3.25 last=3.25 end=3.25 ended=1
+L 12/03/2026 - 10:01:30: mapgen_puppet measure reload map=fixture_measure uid=2 weapon=weapon_shotgun_a kind=empty seconds=3.5 clip_after=8 first=3.5 last=3.5 end=3.5 ended=1
+L 12/03/2026 - 10:01:40: mapgen_puppet measure reload map=fixture_measure uid=2 weapon=weapon_lmg_a kind=tactical seconds=5.25 clip_after=100 first=5.25 last=5.25 end=5.25 ended=1
