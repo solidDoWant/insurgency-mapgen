@@ -1309,8 +1309,6 @@ def _sim_infer_bench(arguments: argparse.Namespace) -> int:
     from mapgen.sim import inferbench  # noqa: PLC0415
 
     try:
-        if arguments.checkpoint is not None:
-            raise inferbench.InferBenchError("no policy checkpoint format exists yet; omit --checkpoint")
         inferbench.pin_cpu()
         sim = read_sim_map(arguments.sim_map, None)
         report = inferbench.run(sim, repetitions=arguments.repetitions, budget_ms=arguments.budget_ms)
@@ -1337,9 +1335,6 @@ def _add_infer_bench_parser(sim_commands: "argparse._SubParsersAction[argparse.A
         ),
     )
     parser.add_argument("sim_map", type=Path, help="the DIR/<name>.simmap.json of `mapgen sim map`")
-    parser.add_argument(
-        "--checkpoint", type=Path, default=None, help="a policy checkpoint (default: the scripted policies)"
-    )
     parser.add_argument("--repetitions", type=int, default=200, help="timed calls per level")
     parser.add_argument("--budget-ms", type=float, default=2.0, help="the p99 limit of one tick, in milliseconds")
     parser.add_argument("--out", type=Path, default=None, help="the JSON file")

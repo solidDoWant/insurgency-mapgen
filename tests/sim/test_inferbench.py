@@ -45,7 +45,3 @@ def test_the_scripted_team_is_timed_per_level_and_per_tick_on_two_threads(
 
 def test_a_tick_over_the_budget_exits_non_zero(sim_map_file: Path) -> None:
     assert main(["sim", "infer-bench", str(sim_map_file), "--repetitions", "3", "--budget-ms", "0.000001"]) == 1
-
-
-def test_a_checkpoint_that_cannot_be_loaded_is_refused(sim_map_file: Path, tmp_path: Path) -> None:
-    assert main(["sim", "infer-bench", str(sim_map_file), "--checkpoint", str(tmp_path / "none.ckpt")]) == 1
