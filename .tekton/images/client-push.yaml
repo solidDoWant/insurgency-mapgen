@@ -70,6 +70,11 @@ spec:
         params:
           - name: script
             value: |
+              apk add --no-cache git >/dev/null
+              if ./scripts/ci/image-superseded.sh "$(params.revision)" images/client images/image.mk .tekton/images; then
+                touch .git/superseded
+                exit 0
+              fi
               # The Makefile decides the image name and tag; the CLI image has no make.
               apk add --no-cache make >/dev/null
               cd "images/$(params.image)"
