@@ -48,3 +48,23 @@ If you run the commands by hand, export the two variables first, in the same she
 Memory: JAX preallocates 75% of the GPU memory. On a desktop GPU that also drives the display, the log shows `bfc_allocator ... initial shared region is 3.70GiB`. This is harmless. If a large batch runs out of memory, set `XLA_PYTHON_CLIENT_PREALLOCATE=false`.
 
 Attach both JSON files. The go rule is that `rounds_per_minute` on the GPU is at least 10 times the NumPy figure.
+
+## Where the GPU stops getting faster
+
+A bigger batch makes the GPU faster only up to a point. The owner measured this on an RTX 4090 (JAX 0.12.1, `ministry_coop`, 6 v 6):
+
+| Batch | Rounds per minute |
+|---|---|
+| 4,096 | 170,756 |
+| 16,384 | 560,469 |
+| 32,768 | 988,745 |
+| 65,536 | about 1,342,000 |
+| 262,144 | about 1,352,000 |
+
+Batch 262,144 adds only about 10,000 rounds per minute over batch 65,536. The speed levels off near 1.35 million rounds per minute.
+
+Large batches do not change how the rounds play. At batch 65,536 a round has 4.406 objectives. At batch 250 it has 4.379. Seconds per objective are 44.07 in both runs.
+
+**Rule for the trainer's default batch.** On this GPU, use 32,768 to 65,536 rounds. Use a smaller batch when a training stage needs GPU memory for policy updates.
+
+**Find the point on another GPU.** Run the bench with `--sweep-batch` and a list of sizes that reaches past the point where the speed levels off. Pick the smallest batch whose `rounds_per_minute` is within about 5% of the largest `rounds_per_minute` in the sweep.
