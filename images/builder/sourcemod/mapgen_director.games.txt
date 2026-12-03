@@ -103,6 +103,20 @@
 				"library"	"server"
 				"linux"		"@_ZN10CINSWeapon10FindMuzzleER6VectorS1_b"
 			}
+			// Called with SDKCall by mapgen_puppet's measurement mode, not detoured: the player's
+			// CINSWeaponMagazines object for an ammo type, and its RoundCount. Both symbols come from
+			// tug2's plugins/sourcemod/gamedata/insurgency.games.txt (tug2 commit 62ee332). Args of
+			// GetMagazines: (this CINSPlayer*, int ammoType); RoundCount takes only `this`.
+			"CINSPlayer::GetMagazines"
+			{
+				"library"	"server"
+				"linux"		"@_ZN10CINSPlayer12GetMagazinesEi"
+			}
+			"CINSWeaponMagazines::RoundCount"
+			{
+				"library"	"server"
+				"linux"		"@_ZN19CINSWeaponMagazines10RoundCountEv"
+			}
 		}
 		"Functions"
 		{

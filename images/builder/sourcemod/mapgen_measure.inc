@@ -57,7 +57,12 @@
 //   stopped (the shot came before the magazine was full again) and the game seconds from the press
 //   of fire to the command that saw the clip drop. From the press to the end of the try, a measure_clip line every
 //   MEASURE_CLIP_LOG_SECONDS logs the clip, the reserve and m_bInReload, so a log shows what the game
-//   did. A weapon given after the kit was removed comes with no reserve, so without
+//   did. With each measure_clip line a measure_magazines line probes the player's magazine
+//   inventory: CINSPlayer::GetMagazines(ammo type) gives a CINSWeaponMagazines object, whose
+//   RoundCount() and first MEASURE_MAGAZINE_WORDS 32-bit words the line logs raw. The layout of the
+//   object is not known (tug2's gamedata names the two functions only), so the plugin decodes
+//   nothing: one operator run of these lines is what a decode reads. A weapon given after the kit
+//   was removed comes with no reserve, so without
 //   the fill the game has nothing to load and the magazine stays empty. Each reload try that got
 //   as far as the act logs a measure_ammo line before its result: the magazine and the reserve
 //   read at the press and at the end, and whether m_bInReload was ever set. The kit of the
@@ -120,6 +125,9 @@
 // well under it.
 #define MEASURE_RELOAD_SECONDS 15.0
 #define MEASURE_CLIP_LOG_SECONDS 0.1
+// How many 32-bit words of the CINSWeaponMagazines object a measure_magazines line dumps: a fixed
+// count, so the probe never reads further than this past the object's start.
+#define MEASURE_MAGAZINE_WORDS 16
 // Firing a full magazine dry one tap at a time fails after this long; the largest magazine at the
 // slowest cycle empties well inside it.
 #define MEASURE_DRY_SECONDS 60.0
@@ -197,6 +205,9 @@ char g_measureRoundWeapon[64];
 float g_measureNextSwitch = 0.0;
 // CBasePlayer::Weapon_Switch, null when SourceMod's gamedata has no offset for it.
 Handle g_weaponSwitch = null;
+// CINSPlayer::GetMagazines and CINSWeaponMagazines::RoundCount, null when the gamedata lacks them.
+Handle g_getMagazines = null;
+Handle g_roundCount = null;
 // The classname of the weapon the puppet held when the measurements began.
 char g_measureFirst[64];
 // For the measure_mantle_try line: the x of the origin and the forward (+x) velocity when the
@@ -233,6 +244,32 @@ void MeasurePrepareSwitch()
         PrepSDKCall_AddParameter(SDKType_PlainOldData, SDKPass_Plain);
         PrepSDKCall_SetReturnInfo(SDKType_Bool, SDKPass_Plain);
         g_weaponSwitch = EndPrepSDKCall();
+    }
+    delete conf;
+}
+
+// Prepares the calls of CINSPlayer::GetMagazines(int ammoType), which returns the player's
+// CINSWeaponMagazines object of that ammo type, and of CINSWeaponMagazines::RoundCount() on it,
+// from mapgen_director.games.
+void MeasurePrepareMagazines()
+{
+    GameData conf = new GameData("mapgen_director.games");
+    if (conf == null)
+    {
+        return;
+    }
+    StartPrepSDKCall(SDKCall_Player);
+    if (PrepSDKCall_SetFromConf(conf, SDKConf_Signature, "CINSPlayer::GetMagazines"))
+    {
+        PrepSDKCall_AddParameter(SDKType_PlainOldData, SDKPass_Plain);
+        PrepSDKCall_SetReturnInfo(SDKType_PlainOldData, SDKPass_Plain);
+        g_getMagazines = EndPrepSDKCall();
+    }
+    StartPrepSDKCall(SDKCall_Raw);
+    if (PrepSDKCall_SetFromConf(conf, SDKConf_Signature, "CINSWeaponMagazines::RoundCount"))
+    {
+        PrepSDKCall_SetReturnInfo(SDKType_PlainOldData, SDKPass_Plain);
+        g_roundCount = EndPrepSDKCall();
     }
     delete conf;
 }
@@ -542,6 +579,37 @@ void MeasureLogClip(int client, int weapon, float seconds)
     LogToGame("mapgen_puppet measure_clip uid=%d weapon=%s seconds=%.3f clip=%d reserve=%d in_reload=%d",
         GetClientUserId(client), g_tryWeapon[g_measureTry], seconds, MeasureClip(weapon),
         MeasureReserve(client, weapon), InReload(weapon));
+}
+
+// Logs the raw magazine inventory of `weapon`'s ammo type, `seconds` after the reload press: the
+// object's address (0 when the game or the gamedata gives none), its RoundCount (-1 without it) and
+// its first MEASURE_MAGAZINE_WORDS words in hex, separated by commas ("none" without the object).
+void MeasureLogMagazines(int client, int weapon, float seconds)
+{
+    int type = MeasureAmmoType(client, weapon);
+    Address magazines = Address_Null;
+    if (g_getMagazines != null && type >= 0)
+    {
+        magazines = view_as<Address>(SDKCall(g_getMagazines, client, type));
+    }
+    int rounds = -1;
+    char words[MEASURE_MAGAZINE_WORDS * 9 + 1];
+    strcopy(words, sizeof(words), "none");
+    if (magazines != Address_Null)
+    {
+        if (g_roundCount != null)
+        {
+            rounds = SDKCall(g_roundCount, magazines);
+        }
+        words[0] = '\0';
+        for (int i = 0; i < MEASURE_MAGAZINE_WORDS; i++)
+        {
+            int word = LoadFromAddress(magazines + view_as<Address>(4 * i), NumberType_Int32);
+            Format(words, sizeof(words), "%s%s%x", words, i == 0 ? "" : ",", word);
+        }
+    }
+    LogToGame("mapgen_puppet measure_magazines uid=%d weapon=%s seconds=%.3f type=%d address=%d rounds=%d words=%s",
+        GetClientUserId(client), g_tryWeapon[g_measureTry], seconds, type, view_as<int>(magazines), rounds, words);
 }
 
 // The classname of the puppet's active weapon, "none" when it holds none.
@@ -980,6 +1048,7 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
         if (now >= g_measureClipLogAt)
         {
             MeasureLogClip(client, weapon, elapsed);
+            MeasureLogMagazines(client, weapon, elapsed);
             g_measureClipLogAt = now + MEASURE_CLIP_LOG_SECONDS;
         }
         bool interrupt = g_tryVariant[t] == MEASURE_RELOAD_INTERRUPT;
