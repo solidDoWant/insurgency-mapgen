@@ -753,6 +753,7 @@ class FakeGitHub:
         self.writes = []
         self.comments = []  # what GitHub.pm_comments returns: /pm comments by the human
         self.comment_queries = []
+        self.new_issue_comments = []  # what GitHub.new_comments returns
         self.logs = {}  # check run id -> what GitHub.stage_report returns
         self.log_reads = []
 
@@ -762,6 +763,9 @@ class FakeGitHub:
     def pm_comments(self, since):
         self.comment_queries.append(since)
         return [c for c in self.comments if c["updated_at"] >= since]
+
+    def new_comments(self, numbers, since):
+        return [c for c in self.new_issue_comments if c["number"] in numbers and c["created_at"] > since]
 
     def retest(self, pr, run):
         self.writes.append(("retest", pr, run))
@@ -930,6 +934,31 @@ class SchedulerTest(unittest.TestCase):
         # The fake reports a cumulative session cost like claude does.
         self.assertEqual([e["cost_usd"] for e in self.events("exit")], [0.25, 0.25])
         self.assertEqual(self.sched.state["sessions"]["worker:1"]["cost_usd"], 0.5)
+
+    def resumed_prompt(self):
+        self.disable_planner()
+        self.sched.poll()
+        self.wait_idle()
+        self.gh.snap = snap([issue(1, status="status:in-review")],
+                            [pr(10, 1, head="a" * 40, reviews=[review("changes", "a" * 40)])])
+        self.sched.poll()
+        self.wait_idle()
+        argv = self.calls_made()[1]["argv"]
+        return argv[argv.index("-p") + 1]
+
+    def test_resume_prompt_shows_comments_posted_since_the_last_run(self):
+        self.gh.new_issue_comments = [
+            {"number": 1, "author": "app/ghgate", "created_at": "2999-01-01T00:00:00Z",
+             "body": "Planner: use option B. Do not hand back question again."}]
+        text = self.resumed_prompt()
+        self.assertIn("#1 by app/ghgate at 2999-01-01T00:00:00Z: Planner: use option B.", text)
+
+    def test_resume_prompt_without_new_comments_has_no_comment_section(self):
+        self.gh.new_issue_comments = [
+            {"number": 1, "author": "app/ghgate", "created_at": "2000-01-01T00:00:00Z", "body": "old comment"}]
+        text = self.resumed_prompt()
+        self.assertNotIn("old comment", text)
+        self.assertNotIn("Comments posted since", text)
 
     def test_large_context_starts_fresh_seeded_with_report(self):
         self.disable_planner()
