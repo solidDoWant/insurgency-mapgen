@@ -32,7 +32,7 @@ from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 
 import numpy as np
 import numpy.typing as npt
@@ -47,6 +47,7 @@ from mapgen.sim.jaxplay import KillLog, Played, SampleLog, kills_of, play, ray_m
 from mapgen.sim.jaxscripted import scripted_policies
 from mapgen.sim.map import SimMap
 from mapgen.sim.routes import ScriptedParams
+from mapgen.sim.sanity import RoundFlags, flags_block
 from mapgen.sim.settings import EngagementParams
 
 SCHEMA_NAME: Final = "sim-calibration"
@@ -308,9 +309,15 @@ def unpack(vector: Sequence[float] | npt.NDArray[np.float64]) -> tuple[Engagemen
 
 
 def simulate(
-    item: MapInput, vector: Sequence[float] | npt.NDArray[np.float64], *, rounds: int, seed: int
+    item: MapInput,
+    vector: Sequence[float] | npt.NDArray[np.float64],
+    *,
+    rounds: int,
+    seed: int,
+    flags: list[RoundFlags] | None = None,
 ) -> list[RoundRecord]:
-    """Play `rounds` simulated rounds of the map with the parameter vector, sampled like the engine."""
+    """Play `rounds` simulated rounds of the map with the parameter vector, sampled like the engine.
+    When `flags` is given, the rounds' sanity flags are appended to it."""
     engagement_params, scripted = unpack(vector)
     sim = ray_map(item.sim_map, item.mesh)
     samples, kills = SampleLog(SAMPLE_SECONDS), KillLog()
@@ -324,6 +331,8 @@ def simulate(
         engagement=engagement_params,
         probes=(samples, kills),
     )
+    if flags is not None:
+        flags.append(played.flags())
     return sampled_records(played, samples, kills)
 
 
@@ -445,6 +454,11 @@ def _spread(item: MapInput) -> dict[str, float | None]:
     return emd(distributions(item.runs[0].rounds), distributions(item.runs[1].rounds))
 
 
+def _suspect_rounds(block: dict[str, Any]) -> dict[str, list[int]]:
+    """The flagged round ids of each flag that makes a run suspect."""
+    return {k: v["round_ids"] for k, v in block.items() if isinstance(v, dict) and v["share"] > block["suspect_share"]}
+
+
 def calibrate(
     maps: Sequence[MapInput],
     *,
@@ -490,9 +504,12 @@ def calibrate(
     fitted = [float(v) for v in result.x]
     per_map: dict[str, object] = {}
     sim_metrics: dict[str, dict[str, float | None]] = {}
+    sanity: dict[str, dict[str, Any]] = {}
     for n in sorted(by_name):
         item = by_name[n]
-        sim_records = simulate(item, fitted, rounds=rounds, seed=seed)
+        played_flags: list[RoundFlags] = []
+        sim_records = simulate(item, fitted, rounds=rounds, seed=seed, flags=played_flags)
+        sanity[n] = flags_block(RoundFlags.join(played_flags))
         sim_metrics[n] = ranking_metrics(sim_records)
         pooled = _pooled(item)
         stuck = [r.stuck_episodes for r in pooled if r.stuck_episodes is not None]
@@ -506,13 +523,17 @@ def calibrate(
             "engine": ranking_metrics(pooled),
             "engine_runs": [ranking_metrics(run.rounds) for run in item.runs[:2]],
             "simulator": sim_metrics[n],
+            "sanity": sanity[n],
         }
+    suspect_maps = {n: sanity[n] for n in sorted(sanity) if sanity[n]["suspect"]}
+    suspect = bool(suspect_maps)
     agreement: dict[str, object] = {}
     for metric in ("objectives_per_round", "seconds_per_objective"):
         engine = [ranking_metrics(_pooled(by_name[n]))[metric] for n in held_names]
         pairs = [[ranking_metrics(r.rounds)[metric] for r in by_name[n].runs[:2]] for n in held_names]
         agreement[metric] = {
-            "simulator_vs_engine": tau([sim_metrics[n][metric] for n in held_names], engine),
+            # A suspect simulator run gives no τ.
+            "simulator_vs_engine": None if suspect else tau([sim_metrics[n][metric] for n in held_names], engine),
             "engine_vs_engine": tau([p[0] for p in pairs], [p[1] for p in pairs])
             if all(len(p) == 2 for p in pairs)
             else None,
@@ -521,6 +542,8 @@ def calibrate(
     return {
         **extra,
         "schema": {"name": SCHEMA_NAME, "version": SCHEMA_VERSION},
+        "suspect": suspect,
+        "suspect_maps": {n: _suspect_rounds(b) for n, b in suspect_maps.items()},
         "seed": seed,
         "split": {"seed": split_seed, "fit": fit_names, "held_out": held_names},
         "fit": {

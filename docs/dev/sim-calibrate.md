@@ -36,3 +36,13 @@ The occupancy EMD is an exact transport problem, so its cost grows with the squa
 ## The screen and its thresholds
 
 `mapgen.sim.screen` plays a compiled map with the fitted parameters of a calibration report and judges five values against the stock maps' ranges (the list is in [Generate a map from a brief](../user/generate.md)). `mapgen sim thresholds` writes the ranges with the parameters and their sha256. Bump `SIM_VERSION` when a change to the simulator or to the metrics moves the values: a thresholds file for another version is refused.
+
+## Suspect runs
+
+Every command that plays rounds also reads the sanity flags of its rounds (`mapgen.sim.sanity`, see [the bench page](sim-bench.md)). A run is suspect when more than 2 % of its rounds carry one flag. A suspect run gives no verdict. Each output says so, with the flagged round ids:
+
+- `mapgen sim calibrate`: every map has a `sanity` block. The report has `suspect` and `suspect_maps` (map, then flag, then round ids). When it is suspect, `simulator_vs_engine` is `null` in `rank_agreement`: no tau comes from it. The command also prints a line on stderr.
+- The screen: a suspect run gives `passed: null`, `suspect: true` and no violations, with the `sanity` block. The generator does not reject a revision on it. `mapgen sim thresholds` stops with an error when a stock map is suspect.
+- The exploit search: the document has `suspect` and `sanity`. When the run is suspect, `findings` is empty. Round ids count the rounds in the order played, pair by pair. `ExploitSettings.sanity` sets the thresholds.
+
+A clean run gives the same output as before, plus these fields.

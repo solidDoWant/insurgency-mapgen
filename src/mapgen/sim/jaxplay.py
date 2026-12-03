@@ -8,7 +8,8 @@ the reference the JAX core is tested against; these commands no longer use it.
 rules, adds the probes and plays the batch. A probe is a JAX hook that runs after the rules and keeps what a
 command measures in its own state: `SampleLog` (positions and alive flags sampled like the engine's logs),
 `KillLog` (where each kill happened), `RouteWatch` (which route the first attacker to reach the objective
-took) and `DefenderTally` (the defenders' alive ticks and those near the active objective).
+took) and `DefenderTally` (the defenders' alive ticks and those near the active objective). The sanity flags
+(`mapgen.sim.sanity`) are always computed, by the last hook; `Played.flags()` reads them.
 
 Sight is the map's ray matrix. The NumPy core refined it with rays on the collision mesh each tick; here the
 matrix is built once from the mesh when the map has none.
@@ -29,6 +30,7 @@ from mapgen.sim.core import TICK, AgentSpec
 from mapgen.sim.engagement import DEFAULT_PARAMS as ENGAGEMENT_DEFAULTS
 from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules, JaxEngagement, JaxPolicies
 from mapgen.sim.map import SimMap
+from mapgen.sim.sanity import DEFAULT_SANITY, JaxSanity, RoundFlags, SanitySettings
 from mapgen.sim.settings import ROUND_SERVER, EngagementParams
 
 State = dict[str, Any]
@@ -78,6 +80,7 @@ class Played:
     rules: JaxCheckpointRules
     policies: JaxPolicies
     probes: tuple[Any, ...]
+    sanity: JaxSanity
 
     @property
     def rounds(self) -> list[dict[str, Any]]:
@@ -103,6 +106,10 @@ class Played:
     def own(self, probe: Any) -> State:
         return self.batch.hook_state[self.batch.hooks.index(probe)]
 
+    def flags(self) -> RoundFlags:
+        """The sanity flags of the played rounds, in round order."""
+        return RoundFlags.of(self.own(self.sanity))
+
 
 def play(
     sim: SimMap,
@@ -116,11 +123,13 @@ def play(
     time_limit: float = ROUND_SERVER.round_time,
     engagement: EngagementParams = ENGAGEMENT_DEFAULTS,
     probes: Sequence[Any] = (),
+    sanity: SanitySettings = DEFAULT_SANITY,
 ) -> Played:
     """Play `rounds` rounds from `first_round` of `seed`. `policies(agents)` builds the policy hook."""
     agents = spawn_agents(sim, attackers, defenders)
     hook = policies(len(agents))
     rules = JaxCheckpointRules(sim)
+    watch = JaxSanity(sanity)
     batch = JaxBatch(
         sim,
         agents,
@@ -128,11 +137,11 @@ def play(
         rounds=rounds,
         first_round=first_round,
         time_limit=time_limit,
-        hooks=(hook, JaxEngagement(["rifle"] * len(agents), engagement), rules, *probes),
+        hooks=(hook, JaxEngagement(["rifle"] * len(agents), engagement), rules, *probes, watch),
         ends_on_arrival=False,
     )
     batch.run()
-    return Played(batch, rules, hook, tuple(probes))
+    return Played(batch, rules, hook, tuple(probes), watch)
 
 
 class SampleLog:

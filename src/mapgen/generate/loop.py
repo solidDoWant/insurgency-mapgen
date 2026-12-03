@@ -549,7 +549,9 @@ def _exploit_search(run: _Run, built: BuiltMap, number: int) -> None:
     document = run.exploit.findings(_compiled(run, built, number))
     run.write(f"r{number:02d}.exploit.json", dumps(document))
     fired = sorted(k for k, v in document["findings"].items() if v["fired"])
-    run.exploits.append({"revision": number, "fired": fired, "error": document.get("error")})
+    run.exploits.append(
+        {"revision": number, "fired": fired, "error": document.get("error"), "suspect": bool(document.get("suspect"))}
+    )
 
 
 def _screen(run: _Run, built: BuiltMap, number: int) -> dict[str, Any] | None:
@@ -634,7 +636,7 @@ def _revision(
     build_folder = run.folder / f"r{number:02d}.build"
     verdict = _screen(run, built, number)
     _exploit_search(run, built, number)
-    if verdict is not None and not verdict["passed"] and run.sim_mode == "screen":
+    if verdict is not None and verdict["passed"] is False and run.sim_mode == "screen":
         run.verdicts.append({"revision": number, "simulator": verdict, "engine": "skipped"})
         return [_sim_finding(verdict)], solved, change_log
     try:
