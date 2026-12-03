@@ -967,6 +967,9 @@ def lint_spec(spec: Spec) -> list[Finding]:
     _check_cover(spec, wedges + _approaches(placed), findings)
     _check_targets(spec, findings)
     _check_stages(spec, placed, findings)
+    from mapgen.spec.sightline import sightline_findings  # noqa: PLC0415  (it builds on this module)
+
+    findings.extend(sightline_findings(spec))
     return sorted(set(findings))
 
 

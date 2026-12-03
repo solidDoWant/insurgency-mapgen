@@ -34,6 +34,7 @@ from mapgen.spec.lint import (
     taken_areas,
 )
 from mapgen.spec.model import GRID, Box, Finding, Spec, Stage
+from mapgen.spec.sightline import Sight, Zone, sightlines
 
 SOLVER_ORDER = (
     "grid",
@@ -46,10 +47,14 @@ SOLVER_ORDER = (
     "cover gaps",
     "spawns",
     "spacing",
+    "sightlines",
     "map name",
 )
 MIN_OPENING_WIDTH = GRID
 SPAWN_SEARCH_LIMIT = 2000
+# Zone positions tried inside each candidate area when moving a spawn out of sight, after the whole area.
+SIGHT_SPOT_STEP = 4 * GRID
+SIGHT_SPOT_LIMIT = 24
 
 
 @dataclass(frozen=True)
@@ -691,6 +696,84 @@ def _spawn_spots(zone: Box, area: Box) -> list[tuple[int, int]]:
     return spots
 
 
+def _sight_key(sight: Sight) -> tuple[str, bool, Zone, Zone]:
+    return sight.stage, sight.counterattack, sight.first, sight.second
+
+
+def _with_zone(spec: Spec, zone: Zone, area: str, box: Box) -> Spec:
+    stages = []
+    for item in spec.stages:
+        if item.id == zone.stage:
+            spawn = getattr(item, zone.role).model_copy(update={"area": area, "zone": box})
+            item = item.model_copy(update={zone.role: spawn})  # noqa: PLW2901
+        stages.append(item)
+    return spec.model_copy(update={"stages": tuple(stages)})
+
+
+def _sight_candidates(spec: Spec, zone: Zone, graph: "nx.Graph[str]") -> Iterator[tuple[str, Box]]:
+    """Places for a spawn zone: each area it walks to, nearest first; the whole floor, then smaller positions."""
+    stage = next(s for s in spec.stages if s.id == zone.stage)
+    spawn = getattr(stage, zone.role)
+    areas = {a.id: a for a in spec.areas}
+    if spawn.area not in graph:
+        return
+    distance = nx.single_source_shortest_path_length(graph, spawn.area)
+    for name in sorted(distance, key=lambda a: (distance[a], a)):
+        area = areas[name]
+        yield name, area.box
+        size = tuple(min(spawn.zone.size[i], area.size[i]) for i in range(3))
+        fitted = Box(min=area.min, size=size)
+        spots = _spawn_spots(fitted, area.box)
+        for x, y in [s for s in spots if s[0] % SIGHT_SPOT_STEP == 0 and s[1] % SIGHT_SPOT_STEP == 0][
+            :SIGHT_SPOT_LIMIT
+        ]:
+            yield name, Box(min=(x, y, area.min[2]), size=size)
+
+
+def _solve_sightlines(edit: _Edit) -> None:
+    """Move a spawn zone until it no longer sees the zone it was found with.
+
+    The defenders move first, then the attackers; a capture zone never moves. A candidate is taken when
+    the pair no longer sees each other, no other pair starts to, and the spawn raises none of the hard spawn
+    lints nor a new route lint. When no place works the spawn stays and the lint finding remains.
+    """
+    for first_look in sightlines(edit.spec()):
+        key = _sight_key(first_look)
+        spec = edit.spec()
+        before = {_sight_key(s) for s in sightlines(spec)}
+        if key not in before:
+            continue
+        movable = [z for z in (first_look.second, first_look.first) if z.role != "capture"]
+        movable.sort(key=lambda z: z.role != "defenders")
+        graph = _graph(spec, _place_openings(spec, []))
+        base = {(f.code, f.ids) for f in lint_spec(spec)}
+        for zone in movable:
+            chosen = None
+            for name, box in _sight_candidates(spec, zone, graph):
+                trial = _with_zone(spec, zone, name, box)
+                if {_sight_key(s) for s in sightlines(trial)} - before or key in {
+                    _sight_key(s) for s in sightlines(trial)
+                }:
+                    continue
+                found = lint_spec(trial)
+                if any((f.code, f.ids) not in base and f.code in HARD_SPAWN_CODES for f in found):
+                    continue
+                chosen = name, box
+                break
+            if chosen is None:
+                continue
+            node = edit.element(zone.stage)
+            assert node is not None
+            spawn = node[zone.role]
+            edit.set(zone.stage, spawn, "area", f"{zone.role}.area", chosen[0])
+            for axis in range(3):
+                edit.set(zone.stage, spawn["zone"]["min"], axis, f"{zone.role}.zone.min[{axis}]", chosen[1].min[axis])
+                edit.set(
+                    zone.stage, spawn["zone"]["size"], axis, f"{zone.role}.zone.size[{axis}]", chosen[1].size[axis]
+                )
+            break
+
+
 def solve(spec: Spec, name: str | None = None) -> tuple[Spec, list[Change]]:
     """Fix a spec's mechanical problems. `name` is the brief's map name; None keeps the spec's own."""
     edit = _Edit(spec)
@@ -714,6 +797,9 @@ def solve(spec: Spec, name: str | None = None) -> tuple[Spec, list[Change]]:
     edit.solver = "spacing"
     _spread_bunched_spawns(edit)
     _relocate_cramped_spawns(edit)
+    # Last of the spawn solvers: it must see the zones where every earlier step left them.
+    edit.solver = "sightlines"
+    _solve_sightlines(edit)
     edit.solver = "map name"
     if name is not None:
         edit.set("map", edit.data["map"], "name", "name", name)
