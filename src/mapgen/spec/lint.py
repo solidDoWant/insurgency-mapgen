@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import networkx as nx
+import numpy as np
 from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError
 
@@ -441,32 +442,31 @@ def _check_targets(spec: Spec, findings: list[Finding]) -> None:
             _find(findings, "bad-target-range", (target.metric,), f"target {target.metric} has min above max")
 
 
-def _spawn_cells(zone: Box) -> Iterator[tuple[int, int]]:
-    """Spawn grid cells in fill order: anchored at the zone's min, x first, then y."""
-    y = zone.min[1] + SPAWN_ANCHOR
-    while y <= zone.max[1] - SPAWN_ANCHOR:
-        x = zone.min[0] + SPAWN_ANCHOR
-        while x <= zone.max[0] - SPAWN_ANCHOR:
-            yield x, y
-            x += SPAWN_SPACING
-        y += SPAWN_SPACING
-
-
 def clear_spawn_cells(zone: Box, area: Area, cover: list[Box]) -> list[tuple[int, int]]:
     """The grid cells, in fill order, that keep the player hull clear of the area's walls, ceiling, cover and ramps."""
     floor = area.min[2] + HULL_LIFT
     clear = SPAWN_CLEARANCE
     if floor + HULL_HEIGHT + clear > area.box.max[2]:
         return []
-    cells = []
-    for x, y in _spawn_cells(zone):
-        low = (x - HULL_HALF_WIDTH - clear, y - HULL_HALF_WIDTH - clear, floor)
-        high = (x + HULL_HALF_WIDTH + clear, y + HULL_HALF_WIDTH + clear, floor + HULL_HEIGHT + clear)
-        hull = _box(low, high)
-        inside = all(area.min[i] <= low[i] and high[i] <= area.box.max[i] for i in range(2))
-        if inside and not any(_intersects(hull, box) for box in cover):
-            cells.append((x, y))
-    return cells
+    xs = np.arange(zone.min[0] + SPAWN_ANCHOR, zone.max[0] - SPAWN_ANCHOR + 1, SPAWN_SPACING, dtype=np.int64)
+    ys = np.arange(zone.min[1] + SPAWN_ANCHOR, zone.max[1] - SPAWN_ANCHOR + 1, SPAWN_SPACING, dtype=np.int64)
+    if len(xs) == 0 or len(ys) == 0:
+        return []
+    # Fill order: x first, then y.
+    xy = np.stack([np.tile(xs, len(ys)), np.repeat(ys, len(xs))], axis=1)
+    cells = len(xy)
+    margin = HULL_HALF_WIDTH + clear
+    keep = np.ones(cells, dtype=bool)
+    for axis in range(2):
+        keep &= (xy[:, axis] - margin >= area.min[axis]) & (xy[:, axis] + margin <= area.box.max[axis])
+    z_low, z_high = floor, floor + HULL_HEIGHT + clear
+    for box in cover:
+        if box.min[2] < z_high and z_low < box.max[2]:
+            hit = np.ones(cells, dtype=bool)
+            for axis in range(2):
+                hit &= (xy[:, axis] - margin < box.max[axis]) & (box.min[axis] < xy[:, axis] + margin)
+            keep &= ~hit
+    return list(zip(xy[keep, 0].tolist(), xy[keep, 1].tolist(), strict=True))
 
 
 def ramp_boxes(spec: Spec) -> dict[str, list[Box]]:

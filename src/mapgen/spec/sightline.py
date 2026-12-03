@@ -147,26 +147,68 @@ class Scene:
             return False
         return not _covered(points, self.blockers).any()
 
+    def first_clear(self, rays: list[tuple[Point, Point]]) -> int | None:
+        """The index of the first ray that `clear` accepts.
+
+        Rays are tested in growing batches, so a pair that sees early costs few rays and a blocked pair
+        costs a handful of array passes.
+        """
+        done, size = 0, 4
+        while done < len(rays):
+            batch = rays[done : done + size]
+            found = self._first_clear_in(batch)
+            if found is not None:
+                return done + found
+            done += len(batch)
+            size *= 4
+        return None
+
+    def _first_clear_in(self, rays: list[tuple[Point, Point]]) -> int | None:
+        starts = np.array([r[0] for r in rays], dtype=np.float64)
+        ends = np.array([r[1] for r in rays], dtype=np.float64)
+        steps = np.maximum(1, np.ceil(np.linalg.norm(ends - starts, axis=1) / RAY_STEP).astype(np.int64))
+        counts = steps + 1
+        owner = np.repeat(np.arange(len(rays)), counts)
+        first = np.cumsum(counts) - counts
+        index = np.arange(len(owner)) - first[owner]
+        # Same points as np.linspace(0, 1, steps + 1) per ray.
+        t = (index / steps[owner].astype(np.float64))[:, None]
+        points = starts[owner] + (ends[owner] - starts[owner]) * t
+        bad = _uncovered(points, self.free) | _covered(points, self.blockers)
+        blocked = np.zeros(len(rays), dtype=bool)
+        blocked[owner[bad]] = True
+        clear = np.flatnonzero(~blocked)
+        return int(clear[0]) if len(clear) else None
+
+
+def _uncovered(points: np.ndarray, boxes: np.ndarray) -> np.ndarray:
+    """Per point: whether it lies outside every box. Points already inside a box drop out of later tests."""
+    outside = np.ones(len(points), dtype=bool)
+    left = np.arange(len(points))
+    for lx, ly, lz, hx, hy, hz in boxes.tolist():
+        if len(left) == 0:
+            break
+        x, y, z = points[left, 0], points[left, 1], points[left, 2]
+        inside = (x >= lx) & (x <= hx) & (y >= ly) & (y <= hy) & (z >= lz) & (z <= hz)
+        outside[left[inside]] = False
+        left = left[~inside]
+    return outside
+
 
 def _covered(points: np.ndarray, boxes: np.ndarray) -> np.ndarray:
     """Per point: whether it lies inside (or on the face of) any box."""
-    if len(boxes) == 0:
-        return np.zeros(len(points), dtype=bool)
-    low = boxes[None, :, :3]
-    high = boxes[None, :, 3:]
-    p = points[:, None, :]
-    return np.asarray(((p >= low) & (p <= high)).all(axis=2).any(axis=1))
+    covered = np.zeros(len(points), dtype=bool)
+    x, y, z = points[:, 0], points[:, 1], points[:, 2]
+    for lx, ly, lz, hx, hy, hz in boxes.tolist():
+        covered |= (x >= lx) & (x <= hx) & (y >= ly) & (y <= hy) & (z >= lz) & (z <= hz)
+    return covered
 
 
 def see_each_other(scene: Scene, first: list[Point], second: list[Point]) -> tuple[Point, Point] | None:
     """The first ray (standing, then crouched; sample pairs in order) that gets through, or None."""
-    for eye in EYE_HEIGHTS:
-        for a in first:
-            for b in second:
-                start, end = (a[0], a[1], a[2] + eye), (b[0], b[1], b[2] + eye)
-                if scene.clear(start, end):
-                    return start, end
-    return None
+    rays = [((a[0], a[1], a[2] + eye), (b[0], b[1], b[2] + eye)) for eye in EYE_HEIGHTS for a in first for b in second]
+    found = scene.first_clear(rays)
+    return None if found is None else rays[found]
 
 
 def _pairs(spec: Spec) -> list[tuple[str, bool, Zone, Zone]]:
