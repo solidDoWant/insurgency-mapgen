@@ -33,3 +33,7 @@ done
 
 # The defaults leave the image empty, so only the CI render can name one.
 python3 scripts/check-images.py --rendered "$out/ci.yaml"
+
+# The gateway turns ready only after it loads its token, and it drains before it stops.
+grep -q 'path: /healthz' "$out/ci.yaml" || { echo "the gateway readiness probe must call /healthz" >&2; exit 1; }
+grep -q 'preStop:' "$out/ci.yaml" || { echo "the gateway needs a preStop drain" >&2; exit 1; }

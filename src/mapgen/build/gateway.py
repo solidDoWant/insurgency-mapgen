@@ -104,7 +104,16 @@ REQUEST_FILE = "request.json"
 
 _CLIENT: web.AppKey[Client] = web.AppKey("client", Client)
 _ROOT: web.AppKey[Path] = web.AppKey("root", Path)
-_TOKEN: web.AppKey[str] = web.AppKey("token", str)
+
+
+class _TokenBox:
+    """The token, filled in after start; an app's own state is frozen once it runs."""
+
+    def __init__(self, value: str | None) -> None:
+        self.value = value
+
+
+_TOKEN: web.AppKey[_TokenBox] = web.AppKey("token", _TokenBox)
 _STARTED_ACTIVITY = EventType.EVENT_TYPE_ACTIVITY_TASK_STARTED
 
 
@@ -434,7 +443,11 @@ async def _require_token(
     request: web.Request, handler: Callable[[web.Request], Awaitable[web.StreamResponse]]
 ) -> web.StreamResponse:
     if request.path != "/healthz":
-        expected = f"Bearer {request.app[_TOKEN]}".encode()
+        token = request.app[_TOKEN].value
+        if token is None:
+            # Still starting: no valid token can be told from a wrong one yet.
+            return _error(503, "the gateway has not loaded its token yet")
+        expected = f"Bearer {token}".encode()
         given = request.headers.get("Authorization", "").encode()
         if not hmac.compare_digest(given, expected):
             return _error(401, "missing or wrong bearer token")
@@ -446,8 +459,10 @@ async def _healthz(request: web.Request) -> web.Response:
         up = await request.app[_CLIENT].service_client.check_health(timeout=timedelta(seconds=5))
     except Exception:  # any failure to reach Temporal means unhealthy
         up = False
-    body = {"status": "ok" if up else "temporal unreachable", "builder_tag": builder_tag(os.environ)}
-    return _json(body, 200 if up else 503)
+    loaded = request.app[_TOKEN].value is not None
+    status = "ok" if up and loaded else "temporal unreachable" if loaded else "token not loaded"
+    body = {"status": status, "builder_tag": builder_tag(os.environ)}
+    return _json(body, 200 if up and loaded else 503)
 
 
 async def _post_build(request: web.Request) -> web.Response:
@@ -631,13 +646,17 @@ async def _prune_forever(app: web.Application) -> AsyncIterator[None]:
         await task
 
 
-def create_app(client: Client, token: str, artifacts_root: Path = Path(ARTIFACTS_ROOT)) -> web.Application:
-    """The gateway app. ``token`` is the bearer token every call but ``/healthz`` needs."""
-    if not token:
+def create_app(client: Client, token: str | None, artifacts_root: Path = Path(ARTIFACTS_ROOT)) -> web.Application:
+    """The gateway app. ``token`` is the bearer token every call but ``/healthz`` needs.
+
+    With ``token=None`` the token is not loaded yet: every call answers 503 and ``/healthz``
+    reports not ready until ``set_token`` runs. A valid token is never answered with 401.
+    """
+    if token is not None and not token:
         raise ValueError("the gateway needs a non-empty token")
     app = web.Application(middlewares=[_require_token], client_max_size=MAX_UPLOAD_BYTES)
     app[_CLIENT] = client
-    app[_TOKEN] = token
+    app[_TOKEN] = _TokenBox(token)
     app[_ROOT] = artifacts_root
     app.cleanup_ctx.append(_prune_forever)
     app.router.add_get("/healthz", _healthz)
@@ -646,6 +665,13 @@ def create_app(client: Client, token: str, artifacts_root: Path = Path(ARTIFACTS
     app.router.add_get("/builds/{build_id}", _get_build)
     app.router.add_get("/builds/{build_id}/{name}", _get_artifact)
     return app
+
+
+def set_token(app: web.Application, token: str) -> None:
+    """Load the bearer token into a running app; the app turns ready."""
+    if not token:
+        raise ValueError("the gateway needs a non-empty token")
+    app[_TOKEN].value = token
 
 
 def read_token(path: Path) -> str:
@@ -657,10 +683,18 @@ async def serve(
     client: Client, token_file: Path, artifacts_root: Path = Path(ARTIFACTS_ROOT), port: int = PORT
 ) -> None:
     """Serve on ``port`` until cancelled, on the event loop the Temporal client uses."""
-    runner = web.AppRunner(create_app(client, read_token(token_file), artifacts_root))
+    app = create_app(client, None, artifacts_root)
+    runner = web.AppRunner(app)
     await runner.setup()
     try:
         await web.TCPSite(runner, port=port).start()
+        # Listen first and answer 503 until the token is read, so a client never meets a refused or 401 answer.
+        while True:
+            try:
+                set_token(app, read_token(token_file))
+                break
+            except (OSError, ValueError):
+                await asyncio.sleep(1.0)
         await asyncio.Event().wait()
     finally:
         await runner.cleanup()

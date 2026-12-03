@@ -60,3 +60,9 @@ When you update from a release that used a Deployment, the deploy removes the wo
 Every step of a build is a Temporal activity with a time limit. If an activity runs past its limit, or the worker stops reporting that it is alive for 2 minutes, Temporal stops it. It tries again, up to three times in all. Then the build fails with the reason `infrastructure`. You do not need to end a stuck build by hand. The limits are 60 minutes for the compile and `rounds × round minutes + 30` minutes for a playtest.
 
 The service accepts compile-only builds (`rounds: 0`) and a full build that reuses their BSP and nav (`from_build`). Both are in [the build gateway](../dev/build-gateway.md). A reusing build reads the earlier build's folder on the artifacts volume, so it works only while that folder exists (14 days).
+
+## Updates of the gateway
+
+The gateway never answers 401 to a valid token while it starts or stops. Until it has read the token file, every call answers 503 and `/healthz` answers 503. The readiness probe calls `/healthz`, so the new pod gets traffic only after it has its token and can reach Temporal. When a pod stops, a `preStop` wait of 10 seconds lets requests in flight finish. The build client retries 503 with a growing wait; it does not retry 401.
+
+After the next deploy, check that a merge to `master` during an aim check gives no 401 on the log fetches.
