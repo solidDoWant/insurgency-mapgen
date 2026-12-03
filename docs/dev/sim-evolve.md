@@ -2,7 +2,7 @@
 
 For: developers and operators of the simulator.
 
-`mapgen sim evolve --out DIR` makes an attacker population and a defender population play against each other. It keeps the best genomes. The code is `mapgen.sim.evolve`. It runs on the CPU only.
+`mapgen sim evolve --out DIR` makes an attacker population and a defender population play against each other. It keeps the best genomes. The code is `mapgen.sim.evolve`. It plays on the JAX core, on the device `jax.default_backend()` picks.
 
 ## Genomes
 

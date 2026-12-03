@@ -1,8 +1,11 @@
 """Shared fixtures. Corpus tests take `corpus_dir` (or `corpus_maps`), which
 skip them when the official corpus is absent: CI has no game files."""
 
+import gc
 import os
+import sys
 import tempfile
+from collections.abc import Iterator
 from functools import partial
 from pathlib import Path
 
@@ -36,6 +39,26 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
     for item in items:
         if any(item.get_closest_marker(name) for name in LIVE_MARKERS):
             item.add_marker(skip)
+
+
+@pytest.fixture(autouse=True, scope="module")
+def free_compiled_loops() -> Iterator[None]:
+    """Drop the module's compiled JAX loops when it ends.
+
+    Each cached loop keeps its first batch alive (the map, its ray matrix), so a pytest worker
+    that runs many simulator modules would otherwise hold dozens of them at once. Later modules
+    still reuse the compiles through JAX's on-disk cache.
+    """
+    yield
+    if "mapgen.sim.jaxbatch" not in sys.modules:
+        return
+    import jax  # noqa: PLC0415
+
+    from mapgen.sim.jaxbatch import clear_loop_cache  # noqa: PLC0415
+
+    clear_loop_cache()
+    jax.clear_caches()  # type: ignore[no-untyped-call]
+    gc.collect()
 
 
 @pytest.fixture(scope="session")

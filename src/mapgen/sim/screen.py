@@ -25,18 +25,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
 
-import numpy as np
-
 from mapgen.analyze.output import dumps
 from mapgen.sim.calibrate import ATTACK, DEFEND, RoundRecord, _objectives, ranking_metrics, unpack
-from mapgen.sim.checkpoint import CheckpointRules
-from mapgen.sim.core import AgentSpec, Batch
-from mapgen.sim.drive import PolicyDriver
-from mapgen.sim.engagement import Engagement
+from mapgen.sim.jaxplay import DefenderTally, JaxPlayError, play, ray_map
+from mapgen.sim.jaxscripted import scripted_policies
 from mapgen.sim.map import SimMap, SimMapError, build_sim_map
 from mapgen.sim.parallel import play_split
-from mapgen.sim.scripted import BatchAttackers, ScriptedAttackerFactory, ScriptedDefenderFactory, stage_routes
-from mapgen.sim.settings import ROUND_SERVER
+from mapgen.sim.routes import stage_routes
 
 THRESHOLDS_SCHEMA: Final = {"name": "sim-thresholds", "version": 1}
 VERDICT_SCHEMA: Final = {"name": "sim-verdict", "version": 1}
@@ -64,74 +59,43 @@ def parameters_sha256(vector: Sequence[float]) -> str:
     return hashlib.sha256(json.dumps([float(v) for v in vector]).encode("utf-8")).hexdigest()
 
 
-class _Alive:
-    """A tick hook: per round, the defenders' alive ticks and those within `NEAR` of the active objective."""
-
-    def __init__(self, sim: SimMap, rules: CheckpointRules, rounds: int) -> None:
-        self.sim = sim
-        self.rules = rules
-        self.alive = [0] * rounds
-        self.near = [0] * rounds
-
-    def __call__(self, batch: Batch, sight: object) -> None:
-        for r in range(batch.alive.shape[0]):
-            if batch.round_over[r]:
-                continue
-            objective = self.sim.stages[int(self.rules.stage[r])].objective
-            if objective is None:
-                continue
-            target = np.array(objective.position)
-            for a in range(SIDE, 2 * SIDE):
-                if batch.alive[r, a]:
-                    self.alive[r] += 1
-                    self.near[r] += int(np.linalg.norm(batch.positions[r, a] - target) <= NEAR)
-
-
 def _play(
     sim: SimMap, vector: Sequence[float], mesh: Any, seed: int, rounds: tuple[int, int]
 ) -> list[dict[str, object]]:
     """`rounds` is (first round, count) of the seed; each round is reduced to what the metrics need."""
     first, count = rounds
-    stage = sim.stages[0]
-    if stage.attacker_spawn is None or stage.defender_spawn is None:
-        raise ScreenError("the first stage has no spawn zones")
-    a_areas, d_areas = stage.attacker_spawn.nav_areas, stage.defender_spawn.nav_areas
-    agents = [AgentSpec(ATTACK, ((a_areas[i % len(a_areas)],),)) for i in range(SIDE)] + [
-        AgentSpec(DEFEND, ((d_areas[i % len(d_areas)],),)) for i in range(SIDE)
-    ]
+    ray = ray_map(sim, mesh)
     engagement_params, scripted = unpack(vector)
-    rules = CheckpointRules(sim)
-    driver = PolicyDriver(
-        sim, {ATTACK: ScriptedAttackerFactory(scripted), DEFEND: ScriptedDefenderFactory(scripted)}, rules
-    )
-    tally = _Alive(sim, rules, count)
-    batch = Batch(
-        sim,
-        agents,
-        seed=seed,
-        rounds=count,
-        first_round=first,
-        time_limit=ROUND_SERVER.round_time,
-        hooks=(driver, Engagement(["rifle"] * (2 * SIDE), engagement_params), rules, tally),
-        ends_on_arrival=False,
-        mesh=mesh,
-    )
-    batch.run()
-    attackers = driver.team_policies[ATTACK]
+    tally = DefenderTally(ray, SIDE, NEAR)
+    try:
+        played = play(
+            ray,
+            lambda agents: scripted_policies(ray, attackers=ATTACK, defenders=DEFEND, attack=scripted, defend=scripted),
+            attackers=SIDE,
+            defenders=SIDE,
+            seed=seed,
+            rounds=count,
+            first_round=first,
+            engagement=engagement_params,
+            probes=(tally,),
+        )
+    except JaxPlayError as error:
+        raise ScreenError(str(error)) from error
+    tallied = played.own(tally)
     routes = len(stage_routes(sim, 0))
+    # The attack policy keeps the route of each (stage, group); the first stage's row says which were chosen.
+    group_routes = played.team_state(ATTACK).group_route[:, 0, :]
     out: list[dict[str, object]] = []
     for r in range(count):
-        chosen: list[int] = []
-        if routes >= 2 and isinstance(attackers, BatchAttackers):
-            chosen = sorted({c for a in range(SIDE) if (c := attackers.route_choice(r, a, 0)) is not None})
-        end = float(batch.ended_at[r]) if not np.isnan(batch.ended_at[r]) else batch.time_limit
+        chosen = sorted({int(c) for c in group_routes[r] if c >= 0}) if routes >= 2 else []
+        done = played.stages_done(r)
         out.append(
             {
-                "done": [float(t) for t in rules.stage_done[r] if not np.isnan(t)],
-                "end": end,
-                "first_done": bool(not np.isnan(rules.stage_done[r, 0])),
-                "alive": tally.alive[r],
-                "near": tally.near[r],
+                "done": done,
+                "end": played.ended(r),
+                "first_done": played.rounds[r]["stages_done"][0] is not None,
+                "alive": int(tallied["alive"][r]),
+                "near": int(tallied["near"][r]),
                 "routes_chosen": chosen,
             }
         )
@@ -147,12 +111,12 @@ def play_metrics(
     processes: int | None = None,
 ) -> dict[str, float | None]:
     """The screen's values for the map. `sim` needs its ray visibility; the collision mesh comes from its BSP."""
-    mesh = sim.collision_mesh()
+    mesh = sim.collision_mesh() if sim.ray_visibility is None else None
 
     def job(first: int, count: int) -> list[dict[str, object]]:
         return [{"rounds": _play(sim, vector, mesh, seed, (first, count))}]
 
-    played: list[Any] = play_split(job, rounds=rounds, processes=processes)[0]["rounds"]  # type: ignore[assignment]
+    played: list[Any] = play_split(job, rounds=rounds, processes=1)[0]["rounds"]  # type: ignore[assignment]
     stages = len(sim.stages)
     records = []
     for item in played:

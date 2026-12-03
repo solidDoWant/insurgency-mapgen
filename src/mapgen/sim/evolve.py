@@ -35,10 +35,8 @@ from scipy.optimize import differential_evolution
 
 from mapgen.analyze.output import dumps
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.sim.checkpoint import CheckpointRules
-from mapgen.sim.core import AgentSpec, Batch
-from mapgen.sim.drive import PolicyDriver
-from mapgen.sim.layered import LayeredAttackerFactory, LayeredDefenderFactory
+from mapgen.sim.jaxlayered import layered_policies
+from mapgen.sim.jaxplay import JaxPlayError, play, ray_map
 from mapgen.sim.map import SimMap, SimMapError, build_sim_map, read_sim_map
 from mapgen.sim.routes import ScriptedParams
 from mapgen.sim.settings import ROUND_SERVER
@@ -181,36 +179,33 @@ def _derive(*parts: int) -> int:
 
 def play_match(item: EvolveMap, attackers: Genes, defenders: Genes, settings: EvolveSettings, seed: int) -> float:
     """The attackers' score in simulated rounds of the first stage's spawns on one map."""
-    sim = item.sim_map
-    stage = sim.stages[0]
-    if stage.attacker_spawn is None or stage.defender_spawn is None:
-        raise EvolveError(f"{item.name}: the first stage has no spawn zones")
+    sim = ray_map(item.sim_map, item.mesh)
     n = settings.side_size
-    a_areas, d_areas = stage.attacker_spawn.nav_areas, stage.defender_spawn.nav_areas
-    agents = [AgentSpec(ATTACK, ((a_areas[i % len(a_areas)],),)) for i in range(n)] + [
-        AgentSpec(DEFEND, ((d_areas[i % len(d_areas)],),)) for i in range(n)
-    ]
     a_params, a_skills = decode(ATTACK, attackers)
     d_params, d_skills = decode(DEFEND, defenders)
-    rules = CheckpointRules(sim)
-    driver = PolicyDriver(
-        sim,
-        {ATTACK: LayeredAttackerFactory(a_params, a_skills), DEFEND: LayeredDefenderFactory(d_params, d_skills)},
-        rules,
-    )
-    batch = Batch(
-        sim,
-        agents,
-        seed=seed,
-        rounds=settings.rounds,
-        time_limit=settings.time_limit,
-        hooks=(driver, rules),
-        ends_on_arrival=False,
-        mesh=item.mesh,
-    )
-    batch.run()
-    taken = (~np.isnan(rules.stage_done)).sum(axis=1) / len(sim.stages)
-    alive = batch.alive.astype(np.float64)
+    try:
+        played = play(
+            sim,
+            lambda agents: layered_policies(
+                sim,
+                attackers=ATTACK,
+                defenders=DEFEND,
+                agents=agents,
+                attack=a_params,
+                defend=d_params,
+                attack_skills=a_skills,
+                defend_skills=d_skills,
+            ),
+            attackers=n,
+            defenders=n,
+            seed=seed,
+            rounds=settings.rounds,
+            time_limit=settings.time_limit,
+        )
+    except JaxPlayError as error:
+        raise EvolveError(f"{item.name}: {error}") from error
+    taken = np.array([len(played.stages_done(r)) for r in range(settings.rounds)]) / len(sim.stages)
+    alive = played.batch.alive.astype(np.float64)
     survivors = 0.5 + 0.5 * (alive[:, :n].mean(axis=1) - alive[:, n:].mean(axis=1))
     return float(((1 - SURVIVOR_WEIGHT) * taken + SURVIVOR_WEIGHT * survivors).mean())
 

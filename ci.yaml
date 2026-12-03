@@ -54,7 +54,7 @@ stages:
     # 4.3 GB after, 4 workers).
     run: UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-unit JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax" JAX_COMPILATION_CACHE_MAX_SIZE=209715200 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=4 timeout -k 10 300 make test-unit-py || { rc=$?; [ "$rc" -ne 124 ] || echo "unit stage stopped after its limit of 300 s" >&2; exit "$rc"; }
   sim:
-    # The JAX simulator tests (tests/sim and the puppet brain tests), apart from
+    # The JAX simulator tests (tests/sim, the puppet brain tests and the generate tests that play the simulator), apart from
     # `unit` so that a change to a compiled JAX function, which misses the saved
     # compiles, cannot push `unit` past its limit. Same compile cache setup and
     # limits as `unit`; see the comment there. Both stages use 4 workers: they run

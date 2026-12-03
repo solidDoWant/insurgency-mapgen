@@ -26,22 +26,19 @@ from mapgen.analyze.output import dumps
 from mapgen.sim.calibrate import (
     ATTACK,
     DEFEND,
+    SAMPLE_SECONDS,
     CalibrationError,
-    Recorder,
     RoundRecord,
     distributions,
     emd,
     km_median,
     load_run,
+    sampled_records,
     side_counts,
 )
-from mapgen.sim.checkpoint import CheckpointRules
-from mapgen.sim.core import AgentSpec, Batch
-from mapgen.sim.drive import PolicyDriver
-from mapgen.sim.engagement import Engagement
 from mapgen.sim.evolve import EvolveError, EvolveMap, decode, default_vector, genome_vector, names
-from mapgen.sim.layered import LayeredAttackerFactory, LayeredDefenderFactory
-from mapgen.sim.settings import ROUND_SERVER
+from mapgen.sim.jaxlayered import layered_policies
+from mapgen.sim.jaxplay import JaxPlayError, KillLog, SampleLog, play, ray_map
 
 PLAN_SCHEMA: Final = "sim-confirmation-plan"
 REPORT_SCHEMA: Final = "sim-confirmation"
@@ -151,35 +148,32 @@ def simulate(
     item: EvolveMap, genome: Mapping[str, float], attackers: int, defenders: int, *, rounds: int, seed: int
 ) -> list[RoundRecord]:
     """The strategy's attackers against the default defenders, played in the simulator with the same code."""
-    stage = item.sim_map.stages[0]
-    if stage.attacker_spawn is None or stage.defender_spawn is None:
-        raise ConfirmError(f"{item.name}: the first stage has no spawn zones")
-    a_areas, d_areas = stage.attacker_spawn.nav_areas, stage.defender_spawn.nav_areas
-    agents = [AgentSpec(ATTACK, ((a_areas[i % len(a_areas)],),)) for i in range(attackers)] + [
-        AgentSpec(DEFEND, ((d_areas[i % len(d_areas)],),)) for i in range(defenders)
-    ]
     a_params, a_skills = decode(ATTACK, genome_vector(ATTACK, genome))
     d_params, d_skills = decode(DEFEND, default_vector(DEFEND))
-    rules = CheckpointRules(item.sim_map)
-    driver = PolicyDriver(
-        item.sim_map,
-        {ATTACK: LayeredAttackerFactory(a_params, a_skills), DEFEND: LayeredDefenderFactory(d_params, d_skills)},
-        rules,
-    )
-    engagement = Engagement(["rifle"] * len(agents))
-    recorder = Recorder(rules, engagement=engagement)
-    batch = Batch(
-        item.sim_map,
-        agents,
-        seed=seed,
-        rounds=rounds,
-        time_limit=ROUND_SERVER.round_time,
-        hooks=(driver, engagement, rules, recorder),
-        ends_on_arrival=False,
-        mesh=item.mesh,
-    )
-    batch.run()
-    return recorder.records(batch)
+    sim = ray_map(item.sim_map, item.mesh)
+    samples, kills = SampleLog(SAMPLE_SECONDS), KillLog()
+    try:
+        played = play(
+            sim,
+            lambda agents: layered_policies(
+                sim,
+                attackers=ATTACK,
+                defenders=DEFEND,
+                agents=agents,
+                attack=a_params,
+                defend=d_params,
+                attack_skills=a_skills,
+                defend_skills=d_skills,
+            ),
+            attackers=attackers,
+            defenders=defenders,
+            seed=seed,
+            rounds=rounds,
+            probes=(samples, kills),
+        )
+    except JaxPlayError as error:
+        raise ConfirmError(f"{item.name}: {error}") from error
+    return sampled_records(played, samples, kills)
 
 
 def _relative(engine: float | None, sim: float | None) -> float | None:
