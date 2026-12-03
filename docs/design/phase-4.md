@@ -55,6 +55,7 @@ Phase 3's stock bots are poor playtesters: Security co-op bots only escort a hum
    - **Gap.** The sim-to-real gap section below applies.
 7. **Gate integration.** `mapgen generate` gains a simulator pre-screen. Many simulated rounds score the revision, and only maps that pass the simulator's thresholds go to the engine. The engine build (objective check and puppet rounds) stays the final gate.
    - **Thresholds.** They come from the stock maps' simulated ranges, as Phase 1's ranges did for layout metrics. The simulator version and its thresholds join the values recorded in `gate/streak.json`.
+   - **Sensitivity to server settings (decision 74).** The pre-screen scores a revision at the centre settings and at samples across the server settings range (item 11). When the verdict changes across the range, the report says so, for example "balanced only with counterattacks off" or "too easy with fire support on". It runs in shadow mode at first, like the rest of the pre-screen.
    - **Failure.** A simulator failure is a blocking finding that goes back to the Builder, and it uses up a revision.
    - **Shadow mode.** With `--sim-shadow`, every revision goes to both the simulator and the engine. The run records both verdicts. The simulator pass/fail comparison against the engine (false negatives included) is measured in this mode.
 8. **Human data (later in this phase).** The owner is adding anonymized telemetry to the tug2 servers. This phase defines the trace format the simulator and calibration read, and ingests it when it exists. A trace holds a schema version, a random id per session (no names, no SteamIDs), positions in Hammer units at 16 Hz or better, view yaw and pitch in degrees, and events with times in seconds. To compare a trace with engine telemetry, both are resampled to 5 seconds. The fixture trace is synthetic or recorded by the operator on a project map. Traces from tug2 never enter git. Behaviour cloning from those traces (an MLMove-sized model, trained on the owner's RTX 4090 with limited access) comes after the scripted policies are calibrated. The owner approved, in principle, the use of their RTX 4090 for training (decision 72, Part 10). The operator is confirming the machine with the owner. No training job runs before the operator confirms the machine.
@@ -86,6 +87,8 @@ Phase 3's stock bots are poor playtesters: Security co-op bots only escort a hum
      - the best defenders always hold (the map is unwinnable);
      - most kills are at or near the spawn zones;
      - the outcome depends on one sight line or one route.
+
+     The search also reports **sensitivity** (decision 74): a finding that appears or goes away across the server settings range (item 11) is named with the setting, for example "too easy with fire support on".
 
      The findings run in **shadow mode** until they agree with the engine. In shadow mode, the gate records the findings, but they do not block a map.
    - **Engine confirmation.** Puppets replay the top strategies of each map in the engine, with the same level-1 and level-2 code. Puppets also replay them on the stock maps from time to time. A disagreement between the engine and the simulator is a simulator error, and it goes back into calibration (the surrogate-exploitation guard).
@@ -136,6 +139,7 @@ Phase 3's stock bots are poor playtesters: Security co-op bots only escort a hum
 
        Learning curves must improve against frozen benchmarks, not only against self-play opponents. Hold-out scenarios and maps are never used for training. A stage's exam runs with the same feature flags (item A) as its training.
        - **Skill settings (decision 73).** Each stage's exam runs at low, mid, high and mixed skill settings. A pass needs monotone results: higher skill does at least as well as lower skill. It also needs sensible style at each setting, for example fewer peeks at high reaction time. Level 2 exams also cross commander tiers with bot skills (item 10).
+       - **Server settings sweeps (decision 74).** Each stage's exam also sweeps the server settings of item 11: low end, centre and high end of each range, and each switch on and off. Results must stay sensible at the ends of each range, for example no collapse in objective success and no style that breaks the rules of the setting.
     7. **Training dashboard.** The dashboard is local first (item C). It shows:
        - the curriculum stage, the exam scores and Elo against the benchmarks;
        - the learning curves, rounds per minute and the worker count;
@@ -175,6 +179,22 @@ Phase 3's stock bots are poor playtesters: Security co-op bots only escort a hum
        - **Tactic labels after the fact.** A tactic classifier tags the order patterns of each round (flank, split push, bait, rush, hold and so on). Today's scripted tactics are its labelled examples. A pattern that matches no label is reported as novel. The training dashboard (item 7) shows how often each tactic is used per checkpoint, novel patterns included, so learning is visible.
        - **Warm start of level 2.** Clone the behaviour of the current scripted commander into level 2 first, expressed in the new orders. Then improve it by co-evolution or RL.
        - **Commander exams.** The exams cover commander tiers crossed with bot skills: at least weak commander with strong bots, strong commander with weak bots, both weak and both strong. Results must be monotone in each commander knob. The style must match the limits: a commander limited to 1 group and no sync never produces flank or split patterns, as the classifier sees them. Live play later: the difficulty preset of the server sets both the commander tier and the skill mix of the bots.
+    11. **Server settings as model inputs (decision 74, from the owner).** Server settings are randomised in training and given to the policies as inputs, in the same way as the skill knobs of item 10. A config change inside the trained range needs no retraining.
+       - **Settings.**
+         - Capture time and speed-up.
+         - Counterattacks: on or off, duration, delay and finale.
+         - Respawn waves and delays (`sm_respawn_*`).
+         - Bot count.
+         - Supply tokens, and the resupply delay, penalty and grace rules. These are a delay and a penalty, not a flat cooldown (`docs/design/game-mechanics.md`, Resupply).
+         - Fire support: on or off, and the cooldown and shells per type.
+         - Friendly fire (explosives).
+         - `bot_damage`.
+         - `bm2_respawn` placement: on or off, and the radius.
+       - **Sampled per episode, given as inputs.** Training samples the settings at the start of each episode. They are inputs to the level-1 and level-2 models, so the policies adapt, for example to longer respawn delays or to fire support being on.
+       - **Ranges.** Each range is centred on the owner's current main and test configs and on the round-server profile. Numeric values span about ±50% around the centre. Switches take both states. The ranges contain nothing absurd, so no training rounds are wasted.
+       - **Config sync tool.** `mapgen sim profile from-tug2 <server config dir>` reads the owner's tug2 configs: `server.cfg`, `server_checkpoint.cfg`, `betterbots.cfg`, `sourcemod/plugin.*.cfg` and `configs/firesupport.cfg`. It writes the `owner-server` profile and lists every value with its file and key. It warns when a value is outside the trained range. That case is for a fine-tune from the checkpoint, never a retrain.
+       - **Map evaluation across settings.** The simulator pre-screen and the exploit search report sensitivity to the settings (see item 7, Gate integration, and the per-map exploit search). Shadow mode at first, like the rest.
+       - **Exams.** The exams of item 6 include settings sweeps.
 
 ## Scenario 7 terms
 
