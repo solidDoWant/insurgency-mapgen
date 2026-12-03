@@ -998,11 +998,13 @@ class BuildActivities:
                     break
                 await con.next_line(max(0.01, min(self.round_timing.poll_seconds, until - self.clock())))
             if worked is not None:
+                # A reply slower than the attempts' read windows still belongs to the last attempt.
+                late = obj.attempt_lines(con.recorded[worked.recorded_at_end :], stage.stage, worked.attempt)
                 done = replace(
                     done,
                     attempt=worked.attempt,
                     delay_seconds=worked.delay_seconds,
-                    developer_lines=worked.lines or done.developer_lines,
+                    developer_lines=[*worked.lines, *late] or done.developer_lines,
                 )
             done = await self._with_objective_state(con, plan, index, done)
             if worked is None:
@@ -1114,7 +1116,9 @@ class BuildActivities:
         for attempt in range(1, timing.cache_attempts + 1):
             await self._read_for(con, wait, lambda line: obj.destroyed([line], index))
             if obj.destroyed(con.recorded, index):
-                return obj.CacheAttempts(attempt - 1, (attempt - 1) * interval, lines) if sent else None
+                if not sent:
+                    return None
+                return obj.CacheAttempts(attempt - 1, (attempt - 1) * interval, lines, len(con.recorded))
             mark = len(con.recorded)
             await self._checked(con, obj.cache_commands(stage))
             sent = attempt
@@ -1125,7 +1129,7 @@ class BuildActivities:
             mark = len(con.recorded)
             await self._read_for(con, wait, lambda line: obj.destroyed([line], index))
             lines += obj.attempt_lines(con.recorded[mark:], stage, sent)
-        return obj.CacheAttempts(sent, sent * interval, lines)
+        return obj.CacheAttempts(sent, sent * interval, lines, len(con.recorded))
 
     @staticmethod
     async def _read_for(con: _RoundConsole, seconds: float, until: Callable[[str], bool] | None = None) -> None:
