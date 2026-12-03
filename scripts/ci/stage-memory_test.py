@@ -1,0 +1,43 @@
+#!/usr/bin/env python3
+"""Tests scripts/ci/stage-memory.sh: it keeps the command's exit status and prints the cgroup peak."""
+
+import os
+import pathlib
+import subprocess
+import tempfile
+import unittest
+
+SCRIPT = pathlib.Path(__file__).resolve().parent / "stage-memory.sh"
+
+
+def run(cgroup: pathlib.Path, *command: str) -> subprocess.CompletedProcess[str]:
+    env = {**os.environ, "MEMORY_CGROUP_DIR": str(cgroup), "MEMORY_SAMPLE_AFTER": "0"}
+    return subprocess.run([str(SCRIPT), "unit", *command], env=env, capture_output=True, text=True)
+
+
+class StageMemory(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.cgroup = pathlib.Path(tmp.name)
+
+    def test_prints_the_peak_in_mebibytes(self) -> None:
+        (self.cgroup / "memory.peak").write_text(f"{3 * 1024 * 1024 * 1024 + 5}\n")
+        result = run(self.cgroup, "true")
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("::: peak memory of unit: 3072 MiB", result.stdout)
+
+    def test_keeps_the_exit_status_of_the_command(self) -> None:
+        (self.cgroup / "memory.peak").write_text("1048576\n")
+        result = run(self.cgroup, "sh", "-c", "exit 7")
+        self.assertEqual(result.returncode, 7)
+        self.assertIn("1 MiB", result.stdout)
+
+    def test_prints_nothing_when_the_peak_is_unreadable(self) -> None:
+        result = run(self.cgroup, "echo", "hi")
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "hi\n")
+
+
+if __name__ == "__main__":
+    unittest.main()
