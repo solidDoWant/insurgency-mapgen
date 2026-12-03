@@ -477,13 +477,72 @@ def test_each_puppet_in_the_game_and_off_security_is_put_on_security_then_spawne
     in_game = seat.index("if (!IsClientInGame(client))")
     change = seat.index("ChangeClientTeam(client, SECURITY_TEAM);")
     fallback = seat.index('FakeClientCommand(client, "jointeam %d", SECURITY_TEAM);')
-    spawn = seat.index("SDKCall(g_forceRespawn, client);")
+    spawn = seat.index("SpawnPuppet(client, age);", fallback)
     assert in_game < change < fallback < spawn
     # The fallback runs only when the team change left the puppet off Security.
     assert "if (GetClientTeam(client) != SECURITY_TEAM)" in seat[change:fallback]
-    assert "team == SECURITY_TEAM && !IsPlayerAlive(client)" in seat[fallback:spawn]
-    # A puppet already on Security is left alone, so a puppet killed in a round is not respawned.
-    assert "if (from == SECURITY_TEAM)" in seat[in_game:change]
+    assert "if (team == SECURITY_TEAM && !IsPlayerAlive(client))" in seat[fallback:spawn]
+
+
+def test_the_setup_keeps_spawning_a_puppet_on_security_until_it_is_alive() -> None:
+    source = (SOURCEMOD / "mapgen_puppet.sp").read_text()
+    seat = _function_body(source, "bool SeatPuppets()")
+    on_security = seat.index("if (from == SECURITY_TEAM)")
+    change = seat.index("ChangeClientTeam(client, SECURITY_TEAM);")
+    branch = seat[on_security:change]
+    # A puppet on Security is not done until it is alive: it is spawned and keeps the timer going.
+    assert "if (!IsPlayerAlive(client))" in branch
+    assert branch.index("seated = false;") < branch.index("SpawnPuppet(client, age);") < branch.index("continue;")
+    # Only the pregame timer and the round start set puppets up, so a puppet killed in a round stays dead.
+    assert source.count("SeatPuppets();") == 2
+    assert "SeatPuppets();" in _function_body(source, "public Action Timer_CreatePuppets(Handle timer)")
+    assert "SeatPuppets();" in _function_body(source, "public void Event_RoundStart(")
+    assert "if (g_roundLive)" in _function_body(source, "public Action Timer_CreatePuppets(Handle timer)")
+
+
+def test_a_puppet_on_security_takes_a_free_squad_slot_confirms_its_kit_then_spawns() -> None:
+    source = (SOURCEMOD / "mapgen_puppet.sp").read_text()
+    spawn = _function_body(source, "void SpawnPuppet(int client, float age)")
+    free = spawn.index("if (SlotTaken(client, candidate / SLOT_SEARCH, candidate % SLOT_SEARCH))")
+    join = spawn.index('FakeClientCommand(client, "joinsquad %d %d", chosenSquad, chosenSlot);')
+    kit = spawn.index('FakeClientCommand(client, "inventory_confirm");')
+    respawn = spawn.index("SDKCall(g_forceRespawn, client);")
+    assert free < join < kit < respawn
+    # A puppet that already has a slot sends no joinsquad; without one, it sends no kit or spawn.
+    assert "if (squad < 0 || slot < 0)" in spawn[:free]
+    assert "if (squad >= 0 && slot >= 0)" in spawn[join:kit]
+    # The game's spawn runs only for a puppet the kit step left dead.
+    assert "if (IsPlayerAlive(client))" in spawn[kit:respawn]
+    # A refused slot is skipped at the next attempt.
+    assert "g_squadTry[client] = (candidate + 1) % total;" in spawn[free:join]
+    # A slot is free when no other Security player holds it.
+    taken = _function_body(source, "bool SlotTaken(int client, int squad, int slot)")
+    assert "other == client || !IsClientInGame(other) || GetClientTeam(other) != SECURITY_TEAM" in taken
+    assert "if (otherSquad == squad && otherSlot == slot)" in taken
+    # The game's own record of a pick is what tells the plugin that the join worked.
+    assert 'HookEvent("player_pick_squad", Event_PlayerPickSquad, EventHookMode_Post);' in source
+    pick = _function_body(source, "public void Event_PlayerPickSquad(")
+    assert 'g_pickedSquad[client] = event.GetInt("squad");' in pick
+    assert 'g_pickedSlot[client] = event.GetInt("squad_slot");' in pick
+    squad_of = _function_body(source, "void SquadOf(int client, int &squad, int &slot)")
+    assert squad_of.index("squad = g_pickedSquad[client];") < squad_of.index("GetPlayerResourceEntity()")
+
+
+def test_each_spawn_attempt_logs_the_slot_the_squad_and_kit_results_the_team_and_whether_alive() -> None:
+    spawn = _function_body((SOURCEMOD / "mapgen_puppet.sp").read_text(), "void SpawnPuppet(int client, float age)")
+    line = (
+        'SetupLog("mapgen_puppet squad uid=%d team=%d chosen_squad=%d chosen_slot=%d result=%s squad=%d slot=%d'
+        ' inventory=%s spawn=%s alive=%d age=%.2f",'
+    )
+    assert line in spawn
+    # The line is written on every attempt, after every step, whatever the steps did.
+    log = spawn.index(line)
+    assert log > spawn.index("SDKCall(g_forceRespawn, client);")
+    assert spawn[log:].count("}") == 0
+    assert spawn[:log].endswith("\n    }\n    ")
+    assert "return" not in spawn
+    assert "GetClientTeam(client), chosenSquad, chosenSlot, joined, squad, slot, inventory, spawn" in spawn[log:]
+    assert "IsPlayerAlive(client), age);" in spawn[log:]
 
 
 def test_the_puppet_setup_lines_go_to_the_console_as_well_as_the_game_log() -> None:
@@ -500,6 +559,8 @@ def test_the_puppet_setup_lines_go_to_the_console_as_well_as_the_game_log() -> N
         "mapgen_puppet seat uid=%d in_game=0 connected=%d from=-1 team=-1 result=recreate"
         " squad=-1 slot=-1 alive=0 age=%.2f",
         "mapgen_puppet seat uid=%d in_game=1 connected=%d from=%d team=%d result=%s squad=%d slot=%d alive=%d age=%.2f",
+        "mapgen_puppet squad uid=%d team=%d chosen_squad=%d chosen_slot=%d result=%s squad=%d slot=%d inventory=%s"
+        " spawn=%s alive=%d age=%.2f",
         "mapgen_puppet start count=%d",
         "mapgen_puppet unsupported reason=no_gamedata",
         "mapgen_puppet puppet uid=%d team=%d alive=%d t=%.2f",

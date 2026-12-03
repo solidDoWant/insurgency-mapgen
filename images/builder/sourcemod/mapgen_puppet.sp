@@ -53,6 +53,10 @@
 #define PUPPET_JOIN_SECONDS 5.0
 #define DIAGNOSTIC_SECONDS 1.0
 #define FAILURE_LOG_SECONDS 1.0
+// Bounds of the search for a free squad slot. A theater has fewer squads and slots; a slot it does
+// not have is refused, and the next attempt tries the next one.
+#define SQUAD_SEARCH 4
+#define SLOT_SEARCH 8
 
 #define INS_ATTACK1 (1 << 0)
 #define INS_DUCK (1 << 2)
@@ -107,6 +111,12 @@ float g_lastFailureLog = -1000.0;
 bool g_createFailed = false;
 float g_lastAnswer = 0.0;
 
+// The squad slot the game last gave each client (player_pick_squad), -1 when none, and the next
+// slot, as squad * SLOT_SEARCH + slot, that a puppet without one tries.
+int g_pickedSquad[MAXPLAYERS + 1];
+int g_pickedSlot[MAXPLAYERS + 1];
+int g_squadTry[MAXPLAYERS + 1];
+
 // The current command of each client, indexed by client.
 int g_move[MAXPLAYERS + 1];  // index into DIRECTION_NAMES, or MOVE_POINT
 float g_movePoint[MAXPLAYERS + 1][3];
@@ -139,6 +149,7 @@ public void OnPluginStart()
     HookEvent("round_end", Event_RoundEnd, EventHookMode_PostNoCopy);
     HookEvent("player_hurt", Event_PlayerHurt, EventHookMode_Post);
     HookEvent("player_death", Event_PlayerDeath, EventHookMode_Post);
+    HookEvent("player_pick_squad", Event_PlayerPickSquad, EventHookMode_Post);
 
     GameData conf = new GameData("mapgen_director.games");
     if (conf != null)
@@ -161,10 +172,27 @@ public void OnMapStart()
     g_createFailed = false;
     g_roundLive = false;
     g_inFlight = false;
+    for (int client = 0; client <= MaxClients; client++)
+    {
+        ForgetSquad(client);
+    }
+}
+
+void ForgetSquad(int client)
+{
+    g_pickedSquad[client] = -1;
+    g_pickedSlot[client] = -1;
+    g_squadTry[client] = 0;
+}
+
+public void OnClientPutInServer(int client)
+{
+    ForgetSquad(client);
 }
 
 public void OnClientDisconnect(int client)
 {
+    ForgetSquad(client);
     for (int i = 0; i < g_puppetCount; i++)
     {
         if (g_puppets[i] == client)
@@ -229,10 +257,18 @@ void SetupLog(const char[] format, any ...)
     PrintToServer("%s", line);
 }
 
-// The squad and slot the player resource holds for a client, -1 when it has none; read as tug2's
-// gg2_stats2.sp reads them. A Security player needs a squad slot to spawn.
+// The squad and slot of a client, -1 when it has none. The player_pick_squad record comes first:
+// the game fires it inside the join, so it is current at once, while the player resource catches up
+// on its own think. Otherwise the player resource's values, read as tug2's gg2_stats2.sp reads them.
+// A Security player needs a squad slot to spawn.
 void SquadOf(int client, int &squad, int &slot)
 {
+    squad = g_pickedSquad[client];
+    slot = g_pickedSlot[client];
+    if (squad >= 0 && slot >= 0)
+    {
+        return;
+    }
     squad = -1;
     slot = -1;
     int resource = GetPlayerResourceEntity();
@@ -273,15 +309,18 @@ bool EnsurePuppets()
     return true;
 }
 
-// Puts every puppet that is in the game but not on Security on Security, and spawns it. Joining
-// the team is what takes a puppets-only round out of pregame. ChangeClientTeam is the move tug2's
+// Puts every puppet that is in the game but not on Security on Security, and spawns every puppet
+// on Security that is not alive (SpawnPuppet). A Security player counts for the round only once it
+// is in a squad slot with a kit and alive, so the team alone does not take a puppets-only round out
+// of pregame. Callers run this only before a round and at a round start, so a puppet killed in a
+// round stays dead. ChangeClientTeam is the move tug2's
 // gg2_spectator.sp and mapgen_director use; when the team is still not Security after it, the
 // puppet sends `jointeam`, the command a human client sends. Every attempt on a puppet that is not
 // on Security logs one `seat` line: whether the engine has it in game and connected, its team
 // before and after, and what the plugin did, so a puppet the plugin skips or the game refuses shows
 // in the log. A puppet that is not in game PUPPET_JOIN_SECONDS after it was made never finished
 // connecting: it is kicked, and EnsurePuppets makes it again. False while any puppet is not on
-// Security.
+// Security or not alive.
 bool SeatPuppets()
 {
     bool seated = true;
@@ -316,8 +355,14 @@ bool SeatPuppets()
         int from = GetClientTeam(client);
         if (from == SECURITY_TEAM)
         {
+            if (!IsPlayerAlive(client))
+            {
+                seated = false;
+                SpawnPuppet(client, age);
+            }
             continue;
         }
+        seated = false;
         ChangeClientTeam(client, SECURITY_TEAM);
         char result[16];
         strcopy(result, sizeof(result), "change_team");
@@ -327,21 +372,101 @@ bool SeatPuppets()
             strcopy(result, sizeof(result), "jointeam");
         }
         int team = GetClientTeam(client);
-        if (team == SECURITY_TEAM && !IsPlayerAlive(client) && g_forceRespawn != null)
-        {
-            SDKCall(g_forceRespawn, client);
-        }
         int squad;
         int slot;
         SquadOf(client, squad, slot);
         SetupLog("mapgen_puppet seat uid=%d in_game=1 connected=%d from=%d team=%d result=%s squad=%d slot=%d alive=%d age=%.2f",
             userId, connected, from, team, result, squad, slot, IsPlayerAlive(client), age);
-        if (team != SECURITY_TEAM)
+        if (team == SECURITY_TEAM && !IsPlayerAlive(client))
         {
-            seated = false;
+            SpawnPuppet(client, age);
         }
     }
     return seated;
+}
+
+// True when a Security player other than `client` holds squad slot (squad, slot).
+bool SlotTaken(int client, int squad, int slot)
+{
+    for (int other = 1; other <= MaxClients; other++)
+    {
+        if (other == client || !IsClientInGame(other) || GetClientTeam(other) != SECURITY_TEAM)
+        {
+            continue;
+        }
+        int otherSquad;
+        int otherSlot;
+        SquadOf(other, otherSquad, otherSlot);
+        if (otherSquad == squad && otherSlot == slot)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Makes a puppet on Security that is not alive count as a Security player, as a human does it: it
+// takes a squad slot, confirms its kit and spawns. A fake client gets none of this from the game.
+// The squad step sends `joinsquad S L`, the command that tug2.games.txt traces to
+// CINSPlayer::JoinSquad(int, int), for the first slot at or after the puppet's next try that no
+// other Security player holds; a refused slot is not tried again until the search wraps. The kit
+// step sends `inventory_confirm`, the command a human's loadout screen sends; tug2's LoadoutSaver.sp
+// sends its inventory_* commands to a client the same way. A puppet still not alive after that is
+// spawned with ForceRespawn. Every attempt logs one `squad` line.
+void SpawnPuppet(int client, float age)
+{
+    int squad;
+    int slot;
+    SquadOf(client, squad, slot);
+    int chosenSquad = -1;
+    int chosenSlot = -1;
+    char joined[16];
+    strcopy(joined, sizeof(joined), "has_slot");
+    if (squad < 0 || slot < 0)
+    {
+        strcopy(joined, sizeof(joined), "no_free_slot");
+        int total = SQUAD_SEARCH * SLOT_SEARCH;
+        for (int n = 0; n < total; n++)
+        {
+            int candidate = (g_squadTry[client] + n) % total;
+            if (SlotTaken(client, candidate / SLOT_SEARCH, candidate % SLOT_SEARCH))
+            {
+                continue;
+            }
+            chosenSquad = candidate / SLOT_SEARCH;
+            chosenSlot = candidate % SLOT_SEARCH;
+            g_squadTry[client] = (candidate + 1) % total;
+            FakeClientCommand(client, "joinsquad %d %d", chosenSquad, chosenSlot);
+            SquadOf(client, squad, slot);
+            strcopy(joined, sizeof(joined), squad >= 0 && slot >= 0 ? "joined" : "refused");
+            break;
+        }
+    }
+    char inventory[16];
+    strcopy(inventory, sizeof(inventory), "skipped");
+    char spawn[16];
+    strcopy(spawn, sizeof(spawn), "skipped");
+    if (squad >= 0 && slot >= 0)
+    {
+        FakeClientCommand(client, "inventory_confirm");
+        strcopy(inventory, sizeof(inventory), "confirm");
+        if (IsPlayerAlive(client))
+        {
+            strcopy(spawn, sizeof(spawn), "alive");
+        }
+        else if (g_forceRespawn == null)
+        {
+            strcopy(spawn, sizeof(spawn), "no_gamedata");
+        }
+        else
+        {
+            SDKCall(g_forceRespawn, client);
+            strcopy(spawn, sizeof(spawn), "force_respawn");
+        }
+    }
+    SetupLog("mapgen_puppet squad uid=%d team=%d chosen_squad=%d chosen_slot=%d result=%s squad=%d slot=%d inventory=%s spawn=%s alive=%d age=%.2f",
+        GetClientUserId(client), GetClientTeam(client), chosenSquad, chosenSlot, joined, squad, slot, inventory, spawn,
+        IsPlayerAlive(client), age);
 }
 
 // True once the server runs frames and an Insurgent player is in game. A fake client made earlier,
@@ -460,6 +585,17 @@ public void Event_PlayerHurt(Event event, const char[] name, bool dontBroadcast)
         GetClientAbsOrigin(victim, position);
     }
     AddEvent(victim, "damaged", position);
+}
+
+public void Event_PlayerPickSquad(Event event, const char[] name, bool dontBroadcast)
+{
+    int client = GetClientOfUserId(event.GetInt("userid"));
+    if (client == 0)
+    {
+        return;
+    }
+    g_pickedSquad[client] = event.GetInt("squad");
+    g_pickedSlot[client] = event.GetInt("squad_slot");
 }
 
 public void Event_PlayerDeath(Event event, const char[] name, bool dontBroadcast)
