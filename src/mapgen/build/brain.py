@@ -301,7 +301,9 @@ class PuppetBrain:
         if intents is not None:
             intents = [replace(i, aim_at=None if i.aim_at is None else self._slots.user[i.aim_at]) for i in intents]
             intents = [
-                _fire_intent(i, fire_decision(i.aim_at, o) if i.fire and self._fire else FireDecision(False), o.position)
+                _fire_intent(
+                    i, fire_decision(i.aim_at, o) if i.fire and self._fire else FireDecision(False), o.position
+                )
                 for o, i in zip(step.observations, intents, strict=True)
             ]
         if self._hold:

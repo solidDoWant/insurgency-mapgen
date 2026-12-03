@@ -30,7 +30,8 @@ Once per game second, during a round, the plugin writes one line for each living
 
 `mapgen_puppet input uid=U move=M stance=S aim=A fire=F usercmds=C runcmds=N buttons=B vel=X,Y,Z angles=P,Y read_vel=VX,VY,VZ read_angles=RP,RY t=T`
 
-- `move`, `stance` and `fire` are the command that the puppet holds. `move` is `point` for a move to a point. `aim` is `none`, `agent` or `point`. For a command with an intent, `aim` is the aim of the intent. `fire` is the fire that the brain asked for. The plugin presses the fire button (bit 0 of `buttons`) only when the aim target is a living enemy that the puppet sees and the view is near the target.
+- `move`, `stance` and `fire` are the command that the puppet holds. `move` is `point` for a move to a point. `aim` is `none`, `agent` or `point`. For a command with an intent, `aim` is the aim of the intent. `fire` is the fire that the brain asked for. The plugin presses the fire button (bit 0 of `buttons`) only when the aim target is a living enemy that the puppet sees, the view is near the target, and no teammate is in the line of fire (see [Line of fire](#line-of-fire)).
+- When the puppet aims at a living player, `aim` is `agent:ID team=TEAM target=X,Y,Z aim_angles=P,Y blocked=B`. `ID` is the user id of the target and `TEAM` its team (2 is Security, 3 is Insurgents). `target` is the eye position of the target. `aim_angles` are the view angles (pitch, yaw) from the eye of the puppet to the target, without the aim error. `blocked` is the user id of the teammate that stopped the last shot, or 0.
 - `usercmds` is the number of user commands that the plugin gave the game for the puppet in the last second. A user command is the input of one player for one tick. No network client sends user commands for a puppet. So, in each game frame, the plugin gives the game one user command for each living puppet with `CBasePlayer::ProcessUsercmds`. The game bots get their user commands in the same way. If `usercmds` is 0 in a round, the plugin has no `ProcessUsercmds` (see `unsupported reason=no_usercmd_gamedata`).
 - `runcmds` is the number of times that `OnPlayerRunCmd` ran for the puppet in the last second. The engine calls `OnPlayerRunCmd` once for each user command that it runs for a player. If `runcmds` is 0, the engine ran no user command for the puppet, and the plugin cannot move it.
 - `buttons`, `vel` and `angles` are the last values that `OnPlayerRunCmd` set: the button bits, the move input (forward, side, up) and the view angles (pitch, yaw). They are 0 until `OnPlayerRunCmd` runs for the first time.
@@ -39,6 +40,19 @@ Once per game second, during a round, the plugin writes one line for each living
 The plugin also writes the view angles to the player, not only to the user command. A puppet is a fake client, and the game copies the old view of a fake client over the angles of its user command. Without this, the puppet keeps the view that it had at spawn. So `read_angles` must follow `angles`.
 
 The move input is in the frame of the view: `vel` is forward and side (positive to the right) along the yaw of `angles`. When the puppet has no aim target, it turns toward the direction that it wants to walk.
+
+## Line of fire
+
+Before the plugin presses the fire button, it looks for a teammate in the line of fire. The line of fire is the line from the eye of the puppet to the eye of its target. A teammate blocks the shot in two cases:
+
+- The engine trace (`TR_TraceRayFilterEx` with `MASK_SHOT`, from the eye to the target) hits a teammate first.
+- The eyes of a living teammate are closer to the line than the radius, between the puppet and the target.
+
+The radius is 32 units (`LINE_OF_FIRE_RADIUS`). For a shotgun (`ksg`, `m590`, `spas12`, `toz`), it is 64 units (`SHOTGUN_LINE_OF_FIRE_RADIUS`), because the pellets spread. When a teammate blocks the shot, the puppet does not fire. It walks sideways at full speed, away from the side of the teammate, and tries again in the next tick.
+
+The brain applies the same radius check to the observation before it answers (`mapgen.build.puppet_level0.fire_decision`). The brain does not know the weapon, so it uses the 32-unit radius. A blocked command or intent gets `fire` false. A blocked command moves in the compass direction across the line. A blocked intent walks to a point 64 units (`SIDESTEP_DISTANCE`) across the line.
+
+The brain also spaces out puppets that walk in single file (`spaced_move_point`). A teammate counts when it is ahead of the puppet, at most 256 units (`SPACING_AHEAD`) along the walk, and less than 64 units (`LATERAL_SPACING`) to the side of the walk. The brain then moves the point of the walk to the other side, so that the walk passes that teammate 64 units to the side. This applies to a walk to a point, not to a primitive.
 
 ## Stuck line
 
@@ -117,7 +131,7 @@ When no good answer comes for 1.0 game second, the plugin stops the walk, the pr
 
 ## From policy commands to the wire
 
-A policy command (`mapgen.sim.policy.Command`) can move along a path to a nav area (`PathToArea`). The plugin cannot find a path on the nav mesh. So the brain turns the path into a point with `to_wire`: `next_waypoint(graph, area, target)` gives the center of the next area on the shortest walk on the nav graph of the simulator map. The walk uses networkx with the edge `distance` as the weight. Directions, stances and aim targets go to the wire unchanged. The brain keeps `fire` only when the aim target is an enemy in the observation, that is an enemy that the puppet sees (`mapgen.build.puppet_level0.fire_allowed`). It drops all other fire, for commands and for intents.
+A policy command (`mapgen.sim.policy.Command`) can move along a path to a nav area (`PathToArea`). The plugin cannot find a path on the nav mesh. So the brain turns the path into a point with `to_wire`: `next_waypoint(graph, area, target)` gives the center of the next area on the shortest walk on the nav graph of the simulator map. The walk uses networkx with the edge `distance` as the weight. Directions, stances and aim targets go to the wire unchanged. The brain keeps `fire` only when the aim target is an enemy in the observation, that is an enemy that the puppet sees (`mapgen.build.puppet_level0.fire_allowed`), and no teammate is in the line of fire (see [Line of fire](#line-of-fire)). It drops all other fire, for commands and for intents.
 
 Comparisons of the engine and the simulator use the policy commands, not the wire documents. The same recorded observations must give the same policy commands in both.
 

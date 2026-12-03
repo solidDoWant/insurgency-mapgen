@@ -23,9 +23,9 @@ from mapgen.build.brain import (
     replay_recording,
 )
 from mapgen.build.puppet_level0 import (
-    SIDESTEP_DISTANCE,
     INSURGENT_TEAM,
     SECURITY_TEAM,
+    SIDESTEP_DISTANCE,
     EnginePlayer,
     aim_player,
     contacts,

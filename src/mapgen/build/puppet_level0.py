@@ -229,7 +229,9 @@ def fire_decision(aim_at: int | None, observation: Observation, weapon: str = ""
     if not fire_allowed(aim_at, observation):
         return FireDecision(fire=False)
     target = next(c for c in observation.enemies if c.id == aim_at)
-    blocker = line_of_fire_blocker(observation.position, target.position, observation.allies, line_of_fire_radius(weapon))
+    blocker = line_of_fire_blocker(
+        observation.position, target.position, observation.allies, line_of_fire_radius(weapon)
+    )
     if blocker is None:
         return FireDecision(fire=True)
     return FireDecision(fire=False, step=sidestep(observation.position, target.position, blocker.position))
@@ -252,9 +254,9 @@ def spaced_move_point(position: Vec3, move_point: Vec3, allies: Iterable[Contact
         ox, oy = ally.position[0] - position[0], ally.position[1] - position[1]
         along = ox * ux + oy * uy
         lateral = uy * ox - ux * oy  # positive: the teammate is to the right of the move
-        if 0.0 < along <= SPACING_AHEAD and abs(lateral) < LATERAL_SPACING:
-            if nearest is None or (along, ally.id) < (nearest[0], nearest[1]):
-                nearest = (along, ally.id, lateral)
+        close = 0.0 < along <= SPACING_AHEAD and abs(lateral) < LATERAL_SPACING
+        if close and (nearest is None or (along, ally.id) < (nearest[0], nearest[1])):
+            nearest = (along, ally.id, lateral)
     if nearest is None:
         return move_point
     along, _, lateral = nearest
@@ -341,18 +343,18 @@ def stuck_from_input(lines: Iterable[str]) -> list[tuple[int, float]]:
 __all__ = [
     "AimErrors",
     "AimKey",
+    "FireDecision",
     "Recovery",
     "StuckGuard",
     "TickAim",
     "aim_key",
-    "FireDecision",
     "fire_allowed",
     "fire_decision",
     "line_of_fire_blocker",
     "line_of_fire_radius",
+    "recovery_direction",
     "sidestep",
     "spaced_move_point",
-    "recovery_direction",
     "stuck_from_input",
     "turn_toward",
     "view_frame_move",
