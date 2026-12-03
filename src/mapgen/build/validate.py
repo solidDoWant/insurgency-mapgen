@@ -23,14 +23,16 @@ from scipy.optimize import linprog
 
 from mapgen.analyze import MapFiles
 from mapgen.analyze.limits import bsp_limits
-from mapgen.geometry.collision import BrushPlanes, collision_brushes
+from mapgen.geometry.collision import BrushPlanes, CollisionMesh, collision_brushes, load_collision_mesh
 from mapgen.model.bsp_entities import CheckpointEntities, merge_script_entities, read_bsp_entities
 from mapgen.model.bsp_file import open_bsp
 from mapgen.model.mapscript import MapScript, read_map_script
 from mapgen.model.nav import NavMesh, load_nav
 from mapgen.model.navgraph import build_nav_graph, unreachable_targets
-from mapgen.model.objectives import TEAMS, AreaLocator, ObjectiveGraph, build_objective_graph
+from mapgen.model.objectives import TEAMS, AreaLocator, ObjectiveGraph, SpawnZone, build_objective_graph
+from mapgen.sim.map import EYE_HEIGHT
 from mapgen.spec.ring import RING_KEY, RING_RADIUS
+from mapgen.spec.sightline import EYE_CROUCHED, SAMPLES_PER_AXIS
 
 SCHEMA_VERSION = 1
 # A limit this full leaves too little room for the game's own entities.
@@ -253,6 +255,7 @@ def validate_map(bsp_path: Path) -> list[Finding]:
         findings += check_entities(raw, graph, script)
         findings += check_spawns(entities, raw, bsp_path, elements)
         findings += check_spawn_navigation(graph, mesh)
+        findings += check_sightlines(graph, load_collision_mesh(bsp_path))
     return sorted(findings, key=lambda f: (f.code, f.spec_ids, f.stage or "", f.message))
 
 
@@ -353,6 +356,96 @@ def check_spawn_navigation(graph: ObjectiveGraph, mesh: NavMesh) -> list[Finding
                             f"which has no path to the objective",
                         )
                     )
+    return found
+
+
+# Most spawn points of a zone used as ray ends, picked evenly from the sorted points.
+MAX_ZONE_POINTS = 9
+_CROUCH_DROP = EYE_HEIGHT - EYE_CROUCHED
+
+
+def _spread(points: Iterable[Vec3]) -> list[Vec3]:
+    ordered = sorted(set(points))
+    if len(ordered) <= MAX_ZONE_POINTS:
+        return ordered
+    return [ordered[i * (len(ordered) - 1) // (MAX_ZONE_POINTS - 1)] for i in range(MAX_ZONE_POINTS)]
+
+
+def _capture_points(stage: Any) -> list[Vec3]:
+    goal = stage.objective
+    if goal is None:
+        return []
+    points = [goal.position]
+    if goal.footprint is not None:
+        (x0, y0, _), (x1, y1, _) = goal.footprint
+        z = goal.position[2]
+        steps = SAMPLES_PER_AXIS - 1
+        points += [
+            (x0 + (x1 - x0) * i / steps, y0 + (y1 - y0) * j / steps, z)
+            for i in range(SAMPLES_PER_AXIS)
+            for j in range(SAMPLES_PER_AXIS)
+        ]
+    return _spread(points)
+
+
+def _first_clear_ray(mesh: CollisionMesh, first: Sequence[Vec3], second: Sequence[Vec3]) -> tuple[Vec3, Vec3] | None:
+    """The first unblocked ray (standing eyes, then crouched) between two point sets, or None."""
+    if not first or not second:
+        return None
+    for drop in (0.0, _CROUCH_DROP):
+        rays = [
+            ((a[0], a[1], a[2] + EYE_HEIGHT - drop), (b[0], b[1], b[2] + EYE_HEIGHT - drop))
+            for a in first
+            for b in second
+        ]
+        clear = mesh.visible_many(np.array(rays, dtype=np.float64))
+        if clear.any():
+            return rays[int(np.argmax(clear))]
+    return None
+
+
+def check_sightlines(graph: ObjectiveGraph, mesh: CollisionMesh) -> list[Finding]:
+    """No spawn zone sees the other team's zone or the capture zone of its stage, nor the next stage's attackers.
+
+    Eyes are at standing and crouched height. The counterattack after a stage pairs its defenders' zone with the
+    next stage's attackers' zone, as the spec's sight test does; the last stage adds no counterattack pair.
+    """
+    found: list[Finding] = []
+
+    def test(stage: Any, phase: str, left: tuple[str, str, list[Vec3]], right: tuple[str, str, list[Vec3]]) -> None:
+        ray = _first_clear_ray(mesh, left[2], right[2])
+        if ray is None:
+            return
+        name = stage.objective.control_point if stage.objective else f"stage {stage.index}"
+        start, end = ray
+        found.append(
+            Finding(
+                "spawn_sightline",
+                _ids(name, left[1], right[1]),
+                name,
+                f"in {phase} the {left[0]} and the {right[0]} see each other: "
+                f"the ray from {_at(start)} to {_at(end)} is not blocked",
+            )
+        )
+
+    def spawn(zone: SpawnZone | None, label: str) -> tuple[str, str, list[Vec3]] | None:
+        if zone is None:
+            return None
+        return (f"{label} spawn zone {zone.name}", zone.name, _spread(zone.spawn_points))
+
+    stages = graph.stages
+    for index, stage in enumerate(stages):
+        name = stage.objective.control_point if stage.objective else f"stage {stage.index}"
+        attackers, defenders = spawn(stage.attacker_spawn, "attackers"), spawn(stage.defender_spawn, "defenders")
+        capture = (f"capture zone {name}", name, _capture_points(stage))
+        phase = f"stage {name}"
+        for pair in ((capture, attackers), (capture, defenders), (attackers, defenders)):
+            if pair[0] is not None and pair[1] is not None:
+                test(stage, phase, pair[0], pair[1])
+        if index + 1 < len(stages) and defenders is not None:
+            after = spawn(stages[index + 1].attacker_spawn, "attackers")
+            if after is not None:
+                test(stage, f"the counterattack after stage {name}", defenders, after)
     return found
 
 

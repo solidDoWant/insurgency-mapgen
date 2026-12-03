@@ -20,6 +20,7 @@ The command prints a JSON document on stdout with `schema_version`, `map`, `pass
 | `spawn_clearance` | The player hull of a spawn point is closer than 8 units to a wall, a ceiling or cover. The floor does not count. |
 | `spawn_off_nav` | A spawn point has no nav area within 16 units above or below it. A bot there has no path and stands still. |
 | `spawn_unconnected` | The nav area under a spawn point has no walkable path to the nav areas of its stage's objective. |
+| `spawn_sightline` | A spawn zone sees the other team's spawn zone or the capture zone of its stage, or, in the counterattack after a stage, its defenders' zone sees the next stage's attackers' zone. The check casts BSP rays between the spawn points and the capture zone points, with eyes standing and crouched. The message names the stage or the counterattack, both zones and one ray's end points. |
 | `bad_team` | A spawn zone or spawn point has a team other than 2 or 3. |
 | `capture_zone_unlinked` | A capture zone links to a control point that does not exist. |
 | `viewpoint_count` | The map has no `ins_viewpoint`, or more than one. |

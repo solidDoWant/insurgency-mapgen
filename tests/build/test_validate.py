@@ -30,6 +30,13 @@ from mapgen.model.mapscript import MapScript, read_map_script
 from mapgen.model.nav import NavMesh, load_nav
 from mapgen.model.objectives import ObjectiveGraph, Stage, build_objective_graph
 
+
+@pytest.fixture(autouse=True)
+def _open_fixture_layout(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The compiled fixture is a small open box: its zones see each other. These tests check the other rules."""
+    monkeypatch.setattr("mapgen.build.validate.check_sightlines", lambda graph, mesh: [])
+
+
 FIXTURE = Path(__file__).parent.parent / "fixtures" / "fixture_checkpoint"
 NAME = "fixture_checkpoint"
 
