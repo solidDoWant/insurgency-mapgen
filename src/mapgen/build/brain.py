@@ -2,10 +2,11 @@
 
 The brain runs in the build worker's process. For each request of the plugin
 (`mapgen.build.puppet_protocol`) it gives the observations to the scripted
-attacker policy of `mapgen.sim.scripted`, the same code the simulator runs, and
-answers with the policy's commands in wire form. A policy is built once per
-round, from the brain's seed, the round number and the team. A request whose
-time is lower than the one before starts the next round.
+attacker policy of `mapgen.sim.scripted` (the team commander, the skills and
+motor control), the same code the simulator runs, and answers with the
+policy's commands in wire form. A policy is built once per round, from the
+brain's seed, the round number and the team. A request whose time is lower
+than the one before starts the next round.
 
 Every request and answer is kept, so a round can be replayed offline
 (`replay_recording`) and must give the same answers byte for byte.
