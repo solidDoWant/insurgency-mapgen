@@ -139,7 +139,7 @@ metadata:
     pipelinesascode.tekton.dev/on-cel-expression: >-
       event == "{event}" &&
       target_branch == "master" &&
-      ({paths})
+{action_check}      ({paths})
     pipelinesascode.tekton.dev/max-keep-runs: "5"
     # A newer run of the same PipelineRun makes an older pending or running one useless: only
     # the newest commit's image and chart matter, and the old build holds a CI slot.
@@ -176,6 +176,11 @@ CA_WORKSPACE = '''\
       configMap:
         name: registrygate-ca
 '''
+
+# Marking a draft ready sends a pull_request event with the same commit: skip it, as the main
+# pull request run does. A new commit arrives as a different action and still builds.
+ACTION_CHECK = '      body.action != "ready_for_review" &&\n'
+
 
 def pipeline_for(tag: str, with_chart: bool) -> str:
     text = PIPELINE.replace("@@TAG@@", tag)
@@ -218,4 +223,4 @@ for image in IMAGES:
         push = values.pop("push")
         ca_workspace = CA_WORKSPACE if chart and push else ""
         (here / name).write_text(RUN.format(
-            image=image, pipeline=pipeline_for(tag, chart and push), paths=paths, ca_workspace=ca_workspace, **values))
+            image=image, pipeline=pipeline_for(tag, chart and push), paths=paths, action_check=ACTION_CHECK if not push else "", ca_workspace=ca_workspace, **values))
