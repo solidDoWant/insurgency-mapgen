@@ -8,6 +8,7 @@ from pathlib import Path
 
 import networkx as nx
 import pytest
+from srctools import Keyvalues
 
 from mapgen.build.measure import read_measurements
 from mapgen.build.puppet_level0 import (
@@ -764,3 +765,64 @@ def test_the_plugin_logs_the_live_target_the_brain_s_target_and_the_range() -> N
         "mapgen_puppet shot uid=%d weapon=%s clip_before=%d clip_after=%d sprint=%d target=%d los=%d"
         " muzzle_hit=%d muzzle_offset=%.1f muzzle_err=%.1f range=%.1f t=%.2f"
     )
+
+
+def test_the_measuring_puppet_calls_the_magazine_inventory_through_its_gamedata() -> None:
+    games = Keyvalues.parse((PLUGIN.parent / "mapgen_director.games.txt").read_text())
+    signatures = {
+        kv.real_name: kv["linux"] for kv in games.find_key("Games").find_key("insurgency").find_key("Signatures")
+    }
+    # The Linux symbols tug2's insurgency.games.txt gives for these two functions.
+    assert signatures["CINSPlayer::GetMagazines"] == "@_ZN10CINSPlayer12GetMagazinesEi"
+    assert signatures["CINSWeaponMagazines::RoundCount"] == "@_ZN19CINSWeaponMagazines10RoundCountEv"
+    prepare = _function((PLUGIN.parent / "mapgen_measure.inc").read_text(), "MeasurePrepareMagazines")
+    assert 'new GameData("mapgen_director.games")' in prepare
+    get = prepare.index('"CINSPlayer::GetMagazines"')
+    assert "StartPrepSDKCall(SDKCall_Player);" in prepare[:get]
+    count = prepare.index('"CINSWeaponMagazines::RoundCount"')
+    assert "StartPrepSDKCall(SDKCall_Raw);" in prepare[get:count]
+    assert "MeasurePrepareMagazines();" in PLUGIN.read_text()
+
+
+def test_the_magazine_probe_dumps_a_bounded_number_of_words_of_the_object() -> None:
+    source = (PLUGIN.parent / "mapgen_measure.inc").read_text()
+    words = re.search(r"#define MEASURE_MAGAZINE_WORDS (\d+)\n", source)
+    assert words is not None
+    assert 0 < int(words.group(1)) <= 32
+    probe = _function(source, "MeasureLogMagazines")
+    assert "for (int i = 0; i < MEASURE_MAGAZINE_WORDS; i++)" in probe
+    assert "LoadFromAddress(magazines + view_as<Address>(4 * i), NumberType_Int32)" in probe
+    # A null object or a missing call is logged, never read.
+    assert probe.index("if (magazines != Address_Null)") < probe.index("LoadFromAddress(")
+    assert "SDKCall(g_roundCount, magazines)" in probe
+    line = re.search(r'"(mapgen_puppet measure_magazines [^"]*)"', probe)
+    assert line is not None
+    assert "rounds=%d" in line.group(1)
+    assert "words=%s" in line.group(1)
+
+
+def test_the_magazine_probe_logs_with_every_clip_line_of_a_reload() -> None:
+    source = (PLUGIN.parent / "mapgen_measure.inc").read_text()
+    run = _function(source, "MeasureRunCmd")
+    clip = run.index("MeasureLogClip(client, weapon, elapsed);")
+    probe = run.index("MeasureLogMagazines(client, weapon, elapsed);")
+    due = run.index("g_measureClipLogAt = now + MEASURE_CLIP_LOG_SECONDS;")
+    assert clip < probe < due
+    assert "#define MEASURE_CLIP_LOG_SECONDS 0.1" in source
+
+
+def test_the_reader_ignores_the_magazine_probe_lines() -> None:
+    source = (PLUGIN.parent / "mapgen_measure.inc").read_text()
+    formats = {f.split()[2]: f for f in re.findall(r'LogToGame\("(mapgen_puppet measure [^"]*)"', source)}
+    probe = re.search(r'"(mapgen_puppet measure_magazines [^"]*)"', source)
+    assert probe is not None
+    fields = (7, "weapon_m4a1", 0.1, 3, 123456, 30, "1e,0,ff")
+    lines = [
+        probe.group(1) % fields,
+        formats["reload"] % ("fixture_measure", 7, "weapon_m4a1", "empty", 3.1, 30, 3.1, 3.1, 3.1, 1),
+    ]
+    document = read_measurements(lines, {"weapon_m4a1": "rifle"})
+
+    assert document["reload"] == [
+        {"weapon": "weapon_m4a1", "class": "rifle", "kind": "empty", "seconds": 3.1, "clip_after": 30, "tries": 1},
+    ]
