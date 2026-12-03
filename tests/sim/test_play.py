@@ -58,27 +58,6 @@ def test_the_summary_is_the_bench_summary_of_the_same_rounds_with_the_win_rate()
     assert document["rounds"] == ROUNDS
 
 
-def test_the_same_seed_gives_the_same_npz_arrays(tmp_path: Path) -> None:
-    scenario = _scenario()
-    loaded = []
-    for name in ("a", "b"):
-        file = tmp_path / f"{name}.npz"
-        play.run(scenario, seed=SEED, rounds=ROUNDS, rounds_file=file)
-        with np.load(file) as data:
-            loaded.append({k: data[k] for k in data.files})
-    assert sorted(loaded[0]) == sorted(loaded[1])
-    assert sorted(loaded[0]) == [
-        "alive_at_end",
-        "ended_at",
-        "outcome",
-        "positions_at_end",
-        "stage_done",
-        "team",
-    ]
-    for key in loaded[0]:
-        np.testing.assert_array_equal(loaded[0][key], loaded[1][key])
-
-
 def _seconds(rounds: int) -> float:
     start = time.perf_counter()
     play.play(_scenario(), seed=SEED, rounds=rounds)
@@ -87,23 +66,33 @@ def _seconds(rounds: int) -> float:
 
 def test_play_costs_a_bounded_multiple_of_the_bench_time_for_the_same_rounds() -> None:
     rounds = 256
-    _seconds(1)  # the first call loads the libraries
     # Each call compiles its own batch, so the cost of one round is the fixed part; the rest scales with rounds.
-    fixed = min(_seconds(1) for _ in range(2))
+    fixed = _seconds(1)
     played = _seconds(rounds)
     record, _ = measure(_scenario(), "jax", seed=SEED, rounds=rounds, batch_size=rounds)
     assert played - fixed < 20 * record["seconds"] + 1.0
 
 
-def test_the_same_seed_gives_the_same_summary_and_record_bytes(tmp_path: Path) -> None:
+def test_the_same_seed_gives_the_same_summary_record_bytes_and_npz_arrays(tmp_path: Path) -> None:
     scenario = _scenario()
     outputs = []
+    arrays = []
     for name in ("a", "b"):
-        record = tmp_path / f"{name}.json"
-        data = play.run(scenario, seed=SEED, rounds=ROUNDS, record=record, replay_rounds="0,1", replay=None)
+        (tmp_path / name).mkdir()
+        record = tmp_path / name / "rec.json"
+        file = tmp_path / name / "rounds.npz"
+        data = play.run(
+            scenario, seed=SEED, rounds=ROUNDS, rounds_file=file, record=record, replay_rounds="0,1", replay=None
+        )
         outputs.append((data, record.read_bytes()))
+        with np.load(file) as loaded:
+            arrays.append({k: loaded[k] for k in loaded.files})
     assert outputs[0] == outputs[1]
     assert json.loads(outputs[0][1])["records"][1]["round"] == 1
+    assert sorted(arrays[0]) == ["alive_at_end", "ended_at", "outcome", "positions_at_end", "stage_done", "team"]
+    assert sorted(arrays[0]) == sorted(arrays[1])
+    for key in arrays[0]:
+        np.testing.assert_array_equal(arrays[0][key], arrays[1][key])
 
 
 def test_the_gif_has_one_frame_for_each_step_at_the_requested_size(tmp_path: Path) -> None:
