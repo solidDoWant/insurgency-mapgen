@@ -4,6 +4,7 @@ The streak counts passing maps in seed order and falls to 0 on any failure; the 
 It records what produced the maps (git commit, prompt versions, model, Claude Code version, builder image tag
 and baseline set). When any of those differs from the current value, the old results are dropped and a new
 streak starts, because a change to the code or prompts makes the old maps say nothing about the new ones.
+The exploit search (shadow mode) records its findings in each map's folder and never changes an outcome.
 An `error` outcome stops the gate and records nothing, so that seed runs again when the gate resumes.
 """
 
@@ -23,6 +24,7 @@ from mapgen.generate.brief import Brief, new_brief
 from mapgen.generate.llm import LLM, MODEL, USAGE_KEYS, sum_usage
 from mapgen.generate.loop import BuildOutcome, BuildRunner, GenerateError, RunResult, SimMode, generate
 from mapgen.generate.prompt import prompt_versions
+from mapgen.sim.exploit import ExploitSearch
 from mapgen.sim.screen import SIM_VERSION, SimScreen
 
 STREAK_SCHEMA = {"name": "gate-streak", "version": 1}
@@ -171,6 +173,7 @@ def run_gate(
     sim_mode: SimMode = "off",
     screen: SimScreen | None = None,
     parallel: int = 1,
+    exploit: ExploitSearch | None = None,
 ) -> GateResult:
     """Run briefs from consecutive seeds until the streak reaches `target`, `max_maps` ran, or an error.
 
@@ -227,6 +230,7 @@ def run_gate(
             progress=progress,
             sim_mode=sim_mode,
             screen=screen,
+            exploit=exploit,
         ),
         runner=runner,
         brief_for=brief_for,

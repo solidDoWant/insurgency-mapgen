@@ -47,6 +47,7 @@ from mapgen.generate.plan import AnswerError, add_rooms_beyond_objectives, fence
 from mapgen.generate.prompt import builder_prompt, director_prompt, prompt_versions
 from mapgen.generate.solvers import lint_solved, solve
 from mapgen.report.spec_plan import write_spec_plans
+from mapgen.sim.exploit import ExploitSearch
 from mapgen.sim.screen import SIM_VERSION, ScreenError, SimScreen
 from mapgen.spec.model import Spec, parse_spec
 from mapgen.spec.ring import ring_shortages
@@ -328,6 +329,9 @@ class _Run:
         self.plan_repairs: list[dict[str, Any]] = []
         self.sim_mode: SimMode = "off"
         self.screen: SimScreen | None = None
+        self.exploit: ExploitSearch | None = None
+        self.exploits: list[dict[str, Any]] = []
+        self.compiled: dict[int, Path] = {}
         self.verdicts: list[dict[str, Any]] = []
 
     def write(self, name: str, content: str | bytes) -> None:
@@ -441,6 +445,7 @@ def generate(
     progress: Callable[[str], None] = lambda _message: None,
     sim_mode: SimMode = "off",
     screen: SimScreen | None = None,
+    exploit: ExploitSearch | None = None,
 ) -> RunResult:
     """Run the loop for one brief and write its records to `<out>/<map>/`."""
     if max_revisions < 1:
@@ -459,7 +464,7 @@ def generate(
     run.write("brief.yaml", brief_text)
     run.brief_text = brief_text
     run.progress = progress
-    run.sim_mode, run.screen = sim_mode, screen
+    run.sim_mode, run.screen, run.exploit = sim_mode, screen, exploit
     revisions = 0
     outcome: Outcome = "failed"
     error: str | None = None
@@ -520,6 +525,7 @@ def generate(
             "thresholds_sha256": screen.thresholds_sha256 if screen is not None else None,
             "revisions": run.verdicts,
         },
+        "exploit_search": {"mode": "shadow" if exploit is not None else "off", "revisions": run.exploits},
         "wall_seconds": round(clock() - started, 3),
         "tokens": run.tokens(),
     }
@@ -528,12 +534,30 @@ def generate(
     return RunResult(outcome, revisions, folder, error, document)
 
 
+def _compiled(run: _Run, built: BuiltMap, number: int) -> Path:
+    """The compiled map of a revision, compiled once."""
+    if number not in run.compiled:
+        run.compiled[number] = run.runner.compile(built, run.folder / f"r{number:02d}.compile")
+    return run.compiled[number]
+
+
+def _exploit_search(run: _Run, built: BuiltMap, number: int) -> None:
+    """Shadow mode: search the revision for exploits and record the findings; nothing here blocks the revision."""
+    if run.exploit is None:
+        return
+    run.progress(f"revision {number}: exploit search")
+    document = run.exploit.findings(_compiled(run, built, number))
+    run.write(f"r{number:02d}.exploit.json", dumps(document))
+    fired = sorted(k for k, v in document["findings"].items() if v["fired"])
+    run.exploits.append({"revision": number, "fired": fired, "error": document.get("error")})
+
+
 def _screen(run: _Run, built: BuiltMap, number: int) -> dict[str, Any] | None:
     """Compile the revision and score it in the simulator; `None` when the simulator is off."""
     if run.screen is None:
         return None
     run.progress(f"revision {number}: simulator")
-    bsp = run.runner.compile(built, run.folder / f"r{number:02d}.compile")
+    bsp = _compiled(run, built, number)
     try:
         verdict = run.screen.verdict(bsp)
     except ScreenError as failure:
@@ -609,6 +633,7 @@ def _revision(
     built = build_map(solved)
     build_folder = run.folder / f"r{number:02d}.build"
     verdict = _screen(run, built, number)
+    _exploit_search(run, built, number)
     if verdict is not None and not verdict["passed"] and run.sim_mode == "screen":
         run.verdicts.append({"revision": number, "simulator": verdict, "engine": "skipped"})
         return [_sim_finding(verdict)], solved, change_log

@@ -91,6 +91,19 @@ The flags exclude each other. Without a flag, the simulator is off. Keep it off 
 
 A revision fails when one of these values is outside the lowest-to-highest range of the 13 stock maps: attackers' objectives per round, the median seconds per objective, the share of rounds that take the first objective, the share of the defenders' alive time within 800 units of the objective, and how many of the first stage's routes at least 15% of rounds use (only for maps with 2 or more routes). A median that does not exist also fails.
 
+### Exploit search (shadow mode)
+
+Add `--exploit-search` to `mapgen generate` or `mapgen gate` to search each compiled revision for exploits. The search plays about 2000 simulated rounds. It stops starting new matches after 180 seconds. It starts from the best genomes (sets of policy parameters) in a co-evolution archive: pass one with `--exploit-archive archive.json`. Without it, the search uses the default policies.
+
+It writes `rNN.exploit.json` in the map's folder and lists the findings that fired in `run.json`. It reports four findings, each with its numbers:
+
+- `attackers_win_too_easily`: the best attackers take every objective in at least 90% of their rounds.
+- `defenders_always_hold`: the best defenders stop the attackers in at least 90% of their rounds.
+- `kills_at_spawn`: at least half of the kills (and at least 10) happen within 800 units of a spawn point.
+- `one_route_decides`: on a stage with 2 or more routes, one route is the way in for at least 90% of the rounds that reach the objective (at least 10 rounds).
+
+These findings never block a map. The design gives no numbers for them. The 90% and 50% limits are first values. The shadow runs record the numbers, so the limits can be set from the stock maps' range later.
+
 Make the thresholds file after each calibration, with the fitted parameters of the calibration report:
 
 ```

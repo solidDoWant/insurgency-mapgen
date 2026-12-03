@@ -100,6 +100,7 @@ from mapgen.sim.calibrate import (
     write_report,
 )
 from mapgen.sim.calibrate import calibrate as calibrate_maps
+from mapgen.sim.exploit import ExploitSearch, read_archive
 from mapgen.sim.map import SIM_CACHE_ENV, SimMapError, build_sim_map, sim_cache_dir, write_sim_map
 from mapgen.sim.screen import SCREEN_ROUNDS, ScreenError, SimScreen, read_thresholds, thresholds_from_corpus
 from mapgen.spec import findings_document, lint_file, lint_text, parse_spec, render_findings
@@ -179,11 +180,32 @@ def _add_sim_options(parser: argparse.ArgumentParser) -> None:
         help="send every revision to the simulator and the engine, and record both verdicts",
     )
     parser.add_argument(
+        "--exploit-search",
+        action="store_true",
+        help="after each revision compiles, search the map for exploits and record the findings (shadow mode: "
+        "they never block a map)",
+    )
+    parser.add_argument(
+        "--exploit-archive",
+        type=Path,
+        help="the co-evolution archive.json the exploit search starts from (default: the default policies)",
+    )
+    parser.add_argument(
         "--sim-thresholds",
         type=Path,
         default=DEFAULT_SIM_THRESHOLDS,
         help=f"the simulator thresholds file (default: {DEFAULT_SIM_THRESHOLDS.name} in the package)",
     )
+
+
+def _exploit_choice(arguments: argparse.Namespace) -> ExploitSearch | None:
+    """The shadow-mode exploit search of the flags, started from the archive file when one is given."""
+    if arguments.exploit_archive is not None and not arguments.exploit_search:
+        raise ValueError("--exploit-archive needs --exploit-search")
+    if not arguments.exploit_search:
+        return None
+    archive = None if arguments.exploit_archive is None else read_archive(arguments.exploit_archive)
+    return ExploitSearch(archive)
 
 
 def _sim_choice(arguments: argparse.Namespace) -> tuple[SimMode, SimScreen | None]:
@@ -197,6 +219,7 @@ def _generate(arguments: argparse.Namespace) -> int:
     progress = lambda message: print(message, file=sys.stderr)  # noqa: E731
     try:
         sim_mode, screen = _sim_choice(arguments)
+        exploit = _exploit_choice(arguments)
         brief = load_brief(arguments.brief)
         baselines = json.loads(arguments.baselines.read_text(encoding="utf-8"))["stuck_baselines"]
         llm: LanguageModel
@@ -224,6 +247,7 @@ def _generate(arguments: argparse.Namespace) -> int:
             progress=progress,
             sim_mode=sim_mode,
             screen=screen,
+            exploit=exploit,
         )
     except (BriefError, GenerateError, LLMError, RemoteBuildError, OSError, ValueError, KeyError) as error:
         print(f"mapgen: {error}", file=sys.stderr)
@@ -264,6 +288,7 @@ def _gate(arguments: argparse.Namespace) -> int:
     progress = lambda message: print(message, file=sys.stderr)  # noqa: E731
     try:
         sim_mode, screen = _sim_choice(arguments)
+        exploit = _exploit_choice(arguments)
         baselines = json.loads(arguments.baselines.read_text(encoding="utf-8"))["stuck_baselines"]
         claude = ClaudeCodeLLM()
         version = claude.version()
@@ -283,6 +308,7 @@ def _gate(arguments: argparse.Namespace) -> int:
             progress=progress,
             sim_mode=sim_mode,
             screen=screen,
+            exploit=exploit,
             parallel=arguments.parallel,
         )
     except (BriefError, GenerateError, LLMError, RemoteBuildError, OSError, ValueError, KeyError) as error:

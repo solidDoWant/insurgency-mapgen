@@ -354,14 +354,14 @@ def load_maps(cache: Path, corpus: Path, stock: Sequence[str], generated: Sequen
     try:
         for name in names:
             sim = read_sim_map(cache / f"{name}.simmap.json", corpus / name / f"{name}.bsp")
-            loaded.append(_with_rays(sim))
+            loaded.append(with_rays(sim))
         for bsp in generated:
-            loaded.append(_with_rays(build_sim_map(bsp)))
+            loaded.append(with_rays(build_sim_map(bsp)))
     except (SimMapError, OSError, ValueError, KeyError) as error:
         raise EvolveError(str(error)) from error
     return loaded
 
 
-def _with_rays(sim: SimMap) -> EvolveMap:
+def with_rays(sim: SimMap) -> EvolveMap:
     mesh = sim.collision_mesh()
     return EvolveMap(sim.map_name, sim if sim.ray_visibility is not None else sim.with_ray_visibility(mesh), mesh)
