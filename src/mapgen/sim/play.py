@@ -71,7 +71,7 @@ class _Play:
             rounds=rounds,
             first_round=first_round,
             time_limit=scenario.time_limit,
-            hooks=(self.policies, JaxEngagement(scenario.weapons, scenario.params), self.rules),
+            hooks=(self.policies, JaxEngagement(scenario.weapons, scenario.params), self.rules, self.sanity),
             ends_on_arrival=False,
         )
 

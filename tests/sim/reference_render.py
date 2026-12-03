@@ -120,7 +120,13 @@ def draw_frames(sim_map: SimMap, record: dict[str, Any], *, size: int, step: int
         draw.text(
             (view.pad, 4),
             f"round {int(record['round'])}  {seconds:6.1f} s  stage {stage + 1}  "
-            f"alive {int(alive[i].sum())}/{len(teams)}",
+            f"alive {int(alive[i].sum())}/{len(teams)}  flags: "
+            + (
+                ",".join(
+                    n for n, on in zip(("stall", "idle", "camping", "impossible"), record["flags"], strict=True) if on
+                )
+                or "none"
+            ),
             fill=(230, 230, 230, 255),
         )
         frames.append(image)
