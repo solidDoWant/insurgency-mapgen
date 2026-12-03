@@ -502,17 +502,21 @@ def parse_pr(node: dict, cfg: dict) -> PR:
 NOT_DONE_RE = re.compile(r"^#{1,6}[ \t]+not done[ \t]*:?[ \t]*$", re.I | re.M)
 NEXT_HEADING_RE = re.compile(r"^#{1,6}[ \t]", re.M)
 NOTHING_RE = re.compile(r"[\s*_`\-.]*(nothing|none|n/a)[\s*_`.]*", re.I)
+# "Nothing" that ends its clause, then a note: "Nothing. (note)", "Nothing (note)", "Nothing;".
+NOTHING_THEN_NOTE_RE = re.compile(r"[\s*_`\-]*(nothing|none|n/a)[*_`]*(?=[ \t]*(?:[.;,(]|\r?\n|$))", re.I)
 
 
 def leaves_steps_undone(body: str) -> bool:
-    """True when the PR body has a `## Not done` section with text other than "Nothing"."""
+    """True when the PR body has a `## Not done` section with text other than "Nothing" (a note after it is fine)."""
     m = NOT_DONE_RE.search(body or "")
     if not m:
         return False
     rest = body[m.end():]
     nxt = NEXT_HEADING_RE.search(rest)
     section = rest[:nxt.start()] if nxt else rest
-    return bool(section.strip()) and not NOTHING_RE.fullmatch(section)
+    if not section.strip():
+        return False
+    return not (NOTHING_RE.fullmatch(section) or NOTHING_THEN_NOTE_RE.match(section))
 
 
 class GitHub:
