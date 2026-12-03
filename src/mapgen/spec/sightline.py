@@ -9,8 +9,8 @@ Zones in play. A stage has its attackers' zone, its defenders' zone and the capt
 script names one `spawnzone_<n>` per stage, enabling both teams' zones of the stage together. When
 the attackers capture a point the script moves on to the next stage, so during the counterattack
 that follows, the attackers respawn in the next stage's attackers' zone while the defenders still
-come from the captured stage's defenders' zone and the capture zone is still the point they hold.
-The last stage has no next zone: its counterattack uses the stage's own zones and adds no pair.
+come from the captured stage's defenders' zone. The next attackers' zone normally lies at the
+captured point, so the capture zone is not paired with it. The last stage has no next zone: its counterattack uses the stage's own zones and adds no pair.
 """
 
 from dataclasses import dataclass
@@ -154,7 +154,6 @@ def _pairs(spec: Spec) -> list[tuple[str, bool, Zone, Zone]]:
         pairs.append((stage.id, False, Zone(stage.id, "attackers"), Zone(stage.id, "defenders")))
         if index + 1 < len(stages):
             after = stages[index + 1].id
-            pairs.append((stage.id, True, Zone(stage.id, "capture"), Zone(after, "attackers")))
             pairs.append((stage.id, True, Zone(stage.id, "defenders"), Zone(after, "attackers")))
     return pairs
 

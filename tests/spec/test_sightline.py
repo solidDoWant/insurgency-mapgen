@@ -24,21 +24,22 @@ def _zone(x: int, y: int, w: int = 512, h: int = 512) -> dict[str, Any]:
 
 
 def _spec(**changes: Any) -> dict[str, Any]:
-    """Attackers south of the capture room, defenders east of it, and a side room north of the defenders."""
+    """Attackers two turns south-west of the capture room, defenders east of it, and a side room north of the defenders."""
     data: dict[str, Any] = {
         "mapspec": 1,
         "map": {"name": "sight", "sky_height": 512, "light": {"pitch": -60, "yaw": 45, "brightness": 200}},
-        "areas": [_area("att", 528, -528), _area("cap", 528, 0), _area("def", 1056, 0), _area("side", 1056, 528)],
+        "areas": [_area("att", 0, -528), _area("hall", 528, -528), _area("cap", 528, 0), _area("def", 1056, 0), _area("side", 1056, 528)],
         "openings": [
-            _door("door_att_cap", "att", "cap", offset=0, width=48),
+            _door("door_att_hall", "att", "hall", offset=0, width=48),
+            _door("door_hall_cap", "hall", "cap", offset=0, width=48),
             _door("door_cap_def", "cap", "def", offset=0),
-            _door("door_def_side", "def", "side", offset=304),
+            _door("door_def_side", "def", "side", offset=0),
         ],
         "stages": [
             {
                 "id": "s0",
                 "objective": {"kind": "capture", "zone": _zone(880, 128, 128, 128)},
-                "attackers": {"area": "att", "zone": _zone(528, -528), "points": 32},
+                "attackers": {"area": "att", "zone": _zone(0, -528), "points": 32},
                 "defenders": {"area": "def", "zone": _zone(1056, 0), "points": 32},
             }
         ],
@@ -60,14 +61,13 @@ def test_aligned_doorway_names_the_stage_both_zones_and_a_ray() -> None:
 
 def test_a_wall_between_the_zones_gives_no_finding() -> None:
     data = _spec()
-    data["openings"] = [data["openings"][2]]
+    data["openings"] = [o for o in data["openings"] if o["id"] != "door_cap_def"]
     assert _sight(data) == []
 
 
 def test_ceiling_high_cover_blocks_the_ray_but_low_cover_does_not() -> None:
     data = _spec()
-    data["openings"] = [data["openings"][1]]
-    data["areas"][1]["size"] = [512, 512, 192]
+    data["openings"] = [data["openings"][2]]
     wall = {"id": "screen", "area": "cap", "min": [1008, 0, 0], "size": [16, 512, 192]}
     data["cover"] = [wall]
     assert [m for m in _sight(data) if "defenders" in m and "capture" in m] == []
@@ -110,8 +110,8 @@ def test_solver_turns_the_spawn_away_behind_a_wall() -> None:
 
 def test_solver_leaves_the_finding_when_no_place_works() -> None:
     data = _spec()
-    data["areas"] = data["areas"][:3]
-    data["openings"] = data["openings"][:2]
+    data["areas"] = data["areas"][:4]
+    data["openings"] = data["openings"][:3]
     spec, _ = parse_spec(data)
     assert spec is not None
     fixed, _ = solve(spec)
