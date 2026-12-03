@@ -43,7 +43,7 @@ from mapgen.generate.llm import (
     recorded_call_from_json,
     sum_usage,
 )
-from mapgen.generate.plan import AnswerError, fenced_yaml, load_yaml, parse_plan
+from mapgen.generate.plan import AnswerError, add_rooms_beyond_objectives, fenced_yaml, load_yaml
 from mapgen.generate.prompt import builder_prompt, director_prompt, prompt_versions
 from mapgen.generate.solvers import lint_solved, solve
 from mapgen.report.spec_plan import write_spec_plans
@@ -325,6 +325,7 @@ class _Run:
         self.progress: Callable[[str], None] = lambda _message: None
         self.replanned: list[int] = []
         self.repairs: list[dict[str, Any]] = []
+        self.plan_repairs: list[dict[str, Any]] = []
         self.sim_mode: SimMode = "off"
         self.screen: SimScreen | None = None
         self.verdicts: list[dict[str, Any]] = []
@@ -393,7 +394,7 @@ def _ask_plan(run: _Run, number: int, findings: Sequence[Mapping[str, object]] =
         answer = run.ask("director", director_prompt(run.brief_text, findings=findings, repair=repair)).text
         try:
             text = fenced_yaml(answer)
-            parse_plan(text)
+            text, added = add_rooms_beyond_objectives(text)
         except AnswerError as failure:
             if attempt == MAX_SCHEMA_REPAIRS:
                 raise
@@ -401,6 +402,9 @@ def _ask_plan(run: _Run, number: int, findings: Sequence[Mapping[str, object]] =
             run.repairs.append({"role": "director", "revision": number, "attempt": attempt + 1, "error": repair})
             run.progress(f"revision {number}: the plan did not parse; asking the Director to repair it ({attempt + 1})")
         else:
+            for room in added:
+                run.plan_repairs.append({"revision": number, "added_room": room})
+                run.progress(f"revision {number}: no room lay beyond every objective; added {room} to the plan")
             return text
     raise AssertionError("unreachable")  # pragma: no cover
 
@@ -506,6 +510,7 @@ def generate(
         "replans": len(run.replanned),
         "replanned": run.replanned,
         "schema_repairs": run.repairs,
+        "plan_repairs": run.plan_repairs,
         "outcome": outcome,
         "error": error,
         "pipeline_fault": pipeline_fault,

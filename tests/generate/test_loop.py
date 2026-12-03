@@ -25,7 +25,13 @@ from mapgen.generate.loop import (
     check_map_name,
     generate,
 )
-from mapgen.generate.plan import AnswerError, fenced_yaml, parse_plan
+from mapgen.generate.plan import (
+    AnswerError,
+    add_rooms_beyond_objectives,
+    fenced_yaml,
+    parse_plan,
+    rooms_beyond_objectives,
+)
 from tests.spec.test_ring import CROWDED
 
 FIRST = Path(__file__).resolve().parents[2] / "specs" / "examples" / "first.yaml"
@@ -548,3 +554,16 @@ def test_a_revision_the_linter_stops_still_has_its_plan_pictures(tmp_path: Path)
     assert sorted(p.name for p in result.folder.glob("r01.plan-stage-*.png")) == [
         f"r01.plan-stage-{n}.png" for n in (1, 2, 3)
     ]
+
+
+def test_a_plan_with_no_room_beyond_the_last_objective_gets_one_before_the_builder_runs(tmp_path: Path) -> None:
+    result, llm = run(tmp_path, [DIRECTOR, BUILDER], [PASS])
+    plan = parse_plan((result.folder / "plan.yaml").read_text(encoding="utf-8"))
+    assert rooms_beyond_objectives(plan) == []
+    assert "beyond_room" in llm.prompts[1]
+    assert result.run["plan_repairs"] == [{"revision": 0, "added_room": "beyond_room"}]
+
+
+def test_a_plan_with_a_room_beyond_every_objective_is_unchanged() -> None:
+    plan = PLAN.replace("areas:\n", "areas:\n  - {id: vault, kind: room, role: defenders}\n")
+    assert add_rooms_beyond_objectives(plan) == (plan, [])
