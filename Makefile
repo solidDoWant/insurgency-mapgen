@@ -6,7 +6,7 @@ SHELL = /usr/bin/env bash -o pipefail
 UV_RUN := uv run --locked
 
 # pytest worker processes. 4 suits the agents' VM, where agents share the CPUs;
-# CI sets 8, the CPU budget of its unit stage.
+# CI sets 4 for each of its two test stages.
 PYTEST_WORKERS ?= 4
 
 # The phase whose checklist `make scoreboard` scores (docs/acceptance/phase-$(PHASE).md).
