@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 from srctools import Vec
@@ -15,6 +16,8 @@ from mapgen.build.measure import MeasureError, main, read_measurements, to_json
 LOG = Path(__file__).parent.parent / "fixtures" / "puppet" / "measure_log.txt"
 CLASSES = {"weapon_rifle_a": "rifle", "weapon_shotgun_a": "shotgun", "weapon_lmg_a": "lmg"}
 PREFIX = "L 12/03/2026 - 10:00:00: mapgen_puppet measure"
+# The times a reload line gives besides its reload time, for the tests that do not look at them.
+TIMES = " first=0.5 last=0.5 end=3 ended=1"
 
 
 def read() -> dict[str, object]:
@@ -57,19 +60,19 @@ def test_reload_is_the_median_of_each_weapon_and_kind_with_the_clip_after_it() -
 
 def test_tries_of_one_weapon_and_kind_that_disagree_on_the_clip_after_the_reload_are_rejected() -> None:
     lines = [
-        f"{PREFIX} reload map=m uid=2 weapon=weapon_rifle_a kind=tactical seconds=2.5 clip_after=31",
-        f"{PREFIX} reload map=m uid=2 weapon=weapon_rifle_a kind=tactical seconds=2.5 clip_after=30",
+        f"{PREFIX} reload map=m uid=2 weapon=weapon_rifle_a kind=tactical seconds=2.5 clip_after=31" + TIMES,
+        f"{PREFIX} reload map=m uid=2 weapon=weapon_rifle_a kind=tactical seconds=2.5 clip_after=30" + TIMES,
     ]
     with pytest.raises(MeasureError):
         read_measurements(lines, CLASSES)
     # The two kinds of one weapon may end with different clips: the chambered round.
-    lines[1] = f"{PREFIX} reload map=m uid=2 weapon=weapon_rifle_a kind=empty seconds=2.5 clip_after=30"
+    lines[1] = f"{PREFIX} reload map=m uid=2 weapon=weapon_rifle_a kind=empty seconds=2.5 clip_after=30" + TIMES
     assert [row["clip_after"] for row in read_measurements(lines, CLASSES)["reload"]] == [30, 31]  # type: ignore[attr-defined]
 
 
 def test_document_names_the_map_and_schema_version() -> None:
     doc = read()
-    assert doc["schema_version"] == 3
+    assert doc["schema_version"] == 4
     assert doc["map"] == "fixture_measure"
 
 
@@ -88,6 +91,7 @@ def test_lines_without_measurements_give_an_empty_document() -> None:
     assert doc["reload"] == []
     assert doc["fire"] == []
     assert doc["reload_round"] == []
+    assert doc["round_by_round"] == []
 
 
 @pytest.mark.parametrize(
@@ -105,11 +109,11 @@ def test_lines_without_measurements_give_an_empty_document() -> None:
         " end_z=32 on_ground=1",
         f"{PREFIX} mantle map=m uid=1 variant=hold height=32 start_x=0 start_y=0 start_z=0 end_x=64 end_y=0"
         " end_z=32 on_ground=2",
-        f"{PREFIX} reload map=m uid=1 weapon=weapon_unknown kind=empty seconds=2 clip_after=30",
-        f"{PREFIX} reload map=m uid=1 weapon=weapon_rifle_a kind=empty seconds=601 clip_after=30",
+        f"{PREFIX} reload map=m uid=1 weapon=weapon_unknown kind=empty seconds=2 clip_after=30" + TIMES,
+        f"{PREFIX} reload map=m uid=1 weapon=weapon_rifle_a kind=empty seconds=601 clip_after=30" + TIMES,
         f"{PREFIX} reload map=m uid=1 weapon=weapon_rifle_a seconds=2",
         f"{PREFIX} reload map=m uid=1 weapon=weapon_rifle_a kind=empty seconds=2",
-        f"{PREFIX} reload map=m uid=1 weapon=weapon_rifle_a kind=dry seconds=2 clip_after=30",
+        f"{PREFIX} reload map=m uid=1 weapon=weapon_rifle_a kind=dry seconds=2 clip_after=30" + TIMES,
         f"{PREFIX} fly map=m uid=1 apex=5",
         f"{PREFIX} jump_apex map=m uid=1 apex=5" + " " * 600,
     ],
@@ -264,7 +268,7 @@ def test_reload_round_reports_the_median_time_per_round_of_round_by_round_weapon
         f"{PREFIX} reload_round map=m uid=2 weapon=weapon_shotgun_a seconds=0.5",
         f"{PREFIX} reload_round map=m uid=2 weapon=weapon_shotgun_a seconds=0.75",
         f"{PREFIX} reload_round map=m uid=2 weapon=weapon_shotgun_a seconds=0.5",
-        f"{PREFIX} reload map=m uid=2 weapon=weapon_rifle_a kind=tactical seconds=2.5 clip_after=31",
+        f"{PREFIX} reload map=m uid=2 weapon=weapon_rifle_a kind=tactical seconds=2.5 clip_after=31" + TIMES,
     ]
     assert read_measurements(lines, CLASSES)["reload_round"] == [
         {"weapon": "weapon_shotgun_a", "class": "shotgun", "seconds": 0.5, "tries": 3},
@@ -285,14 +289,120 @@ def test_reload_round_reports_the_median_time_per_round_of_round_by_round_weapon
         (f"{PREFIX} reload_round map=m uid=2 weapon=weapon_rifle_a seconds=60", True),
         (f"{PREFIX} reload_round map=m uid=2 weapon=weapon_rifle_a seconds=60.5", False),
         (f"{PREFIX} reload_round map=m uid=2 weapon=weapon_unknown seconds=1", False),
-        (f"{PREFIX} reload map=m uid=2 weapon=weapon_rifle_a kind=empty seconds=2 clip_after=0", True),
-        (f"{PREFIX} reload map=m uid=2 weapon=weapon_rifle_a kind=tactical seconds=2 clip_after=1000", True),
-        (f"{PREFIX} reload map=m uid=2 weapon=weapon_rifle_a kind=tactical seconds=2 clip_after=1001", False),
-        (f"{PREFIX} reload map=m uid=2 weapon=weapon_rifle_a kind=tactical seconds=2 clip_after=-1", False),
-        (f"{PREFIX} reload map=m uid=2 weapon=weapon_rifle_a kind=tactical seconds=2 clip_after=30.5", False),
+        (
+            f"{PREFIX} reload map=m uid=2 weapon=weapon_rifle_a kind=empty seconds=2 clip_after=0" + TIMES,
+            True,
+        ),
+        (
+            f"{PREFIX} reload map=m uid=2 weapon=weapon_rifle_a kind=tactical seconds=2 clip_after=1000" + TIMES,
+            True,
+        ),
+        (
+            f"{PREFIX} reload map=m uid=2 weapon=weapon_rifle_a kind=tactical seconds=2 clip_after=1001" + TIMES,
+            False,
+        ),
+        (
+            f"{PREFIX} reload map=m uid=2 weapon=weapon_rifle_a kind=tactical seconds=2 clip_after=-1" + TIMES,
+            False,
+        ),
+        (
+            f"{PREFIX} reload map=m uid=2 weapon=weapon_rifle_a kind=tactical seconds=2 clip_after=30.5" + TIMES,
+            False,
+        ),
     ],
 )
 def test_fire_and_round_lines_are_bounded(line: str, ok: bool) -> None:
+    if ok:
+        read_measurements([line], CLASSES)
+    else:
+        with pytest.raises(MeasureError):
+            read_measurements([line], CLASSES)
+
+
+def _round_by_round(lines: list[str]) -> dict[str, Any]:
+    """The only round-by-round entry of the document of ``lines``."""
+    entries = read_measurements(lines, CLASSES)["round_by_round"]
+    assert isinstance(entries, list)
+    [entry] = entries
+    assert isinstance(entry, dict)
+    return entry
+
+
+def _shotgun_reload(kind: str, first: float, last: float, end: float, ended: int = 1) -> str:
+    return (
+        f"{PREFIX} reload map=m uid=2 weapon=weapon_shotgun_a kind={kind} seconds={first} clip_after=8"
+        f" first={first} last={last} end={end} ended={ended}"
+    )
+
+
+def test_round_by_round_gives_the_first_round_and_the_time_per_round_of_each_such_weapon() -> None:
+    lines = [
+        _shotgun_reload("tactical", 0.6, 0.6, 0.9),
+        _shotgun_reload("tactical", 0.8, 0.8, 1.1),
+        _shotgun_reload("empty", 1.5, 4.5, 5.0),
+        f"{PREFIX} reload_round map=m uid=2 weapon=weapon_shotgun_a seconds=0.5",
+        f"{PREFIX} reload_round map=m uid=2 weapon=weapon_shotgun_a seconds=0.75",
+        f"{PREFIX} reload_round map=m uid=2 weapon=weapon_shotgun_a seconds=0.5",
+        # A magazine weapon has no round-by-round entry.
+        f"{PREFIX} reload map=m uid=2 weapon=weapon_rifle_a kind=tactical seconds=2.5 clip_after=31"
+        " first=2.5 last=2.5 end=2.5 ended=1",
+    ]
+    entry = _round_by_round(lines)
+    assert entry["weapon"] == "weapon_shotgun_a"
+    assert entry["class"] == "shotgun"
+    # The first round of a reload with rounds left, not of one from empty.
+    assert entry["first_round_seconds"] == 0.7
+    assert entry["round_seconds"] == 0.5
+
+
+def test_the_chamber_time_is_the_extra_time_an_empty_reload_spends_beyond_its_rounds() -> None:
+    lines = [
+        # Tactical: 0.5 to the first round, 0.25 from the last round to the end: 0.75 beyond the rounds.
+        _shotgun_reload("tactical", 0.5, 1.0, 1.25),
+        # Empty: 1.0 to the first round, 0.75 after the last: 1.75 beyond the rounds.
+        _shotgun_reload("empty", 1.0, 4.0, 4.75),
+        # A reload that ran out of time has no known end and does not count.
+        _shotgun_reload("empty", 1.0, 4.0, 15.0, ended=0),
+        f"{PREFIX} reload_round map=m uid=2 weapon=weapon_shotgun_a seconds=0.5",
+    ]
+    entry = _round_by_round(lines)
+    assert entry["chamber_seconds"] == 1.0
+    # Without an ended reload of both kinds there is nothing to compare.
+    entry = _round_by_round(lines[1:])
+    assert entry["chamber_seconds"] is None
+
+
+def test_the_interrupt_gives_its_tries_how_many_stopped_the_reload_and_the_seconds_to_the_shot() -> None:
+    lines = [
+        f"{PREFIX} reload_round map=m uid=2 weapon=weapon_shotgun_a seconds=0.5",
+        f"{PREFIX} interrupt map=m uid=2 weapon=weapon_shotgun_a loaded=3 stopped=1 seconds=0.6",
+        f"{PREFIX} interrupt map=m uid=2 weapon=weapon_shotgun_a loaded=3 stopped=1 seconds=0.8",
+        f"{PREFIX} interrupt map=m uid=2 weapon=weapon_shotgun_a loaded=8 stopped=0 seconds=3.5",
+    ]
+    entry = _round_by_round(lines)
+    assert entry["interrupt"] == {"tries": 3, "stopped": 2, "seconds": 0.8}
+    entry = _round_by_round(lines[:1])
+    assert entry["interrupt"] is None
+
+
+@pytest.mark.parametrize(
+    ("line", "ok"),
+    [
+        (_shotgun_reload("empty", 600, 600, 600), True),
+        (_shotgun_reload("empty", 1, 1, 600.5), False),
+        (_shotgun_reload("empty", 2, 1, 3), False),
+        (_shotgun_reload("empty", 1, 3, 2), False),
+        (_shotgun_reload("empty", 1, 2, 3, ended=2), False),
+        (f"{PREFIX} reload map=m uid=2 weapon=weapon_shotgun_a kind=empty seconds=1 clip_after=8", False),
+        (f"{PREFIX} interrupt map=m uid=2 weapon=weapon_shotgun_a loaded=1000 stopped=0 seconds=600", True),
+        (f"{PREFIX} interrupt map=m uid=2 weapon=weapon_shotgun_a loaded=1001 stopped=0 seconds=1", False),
+        (f"{PREFIX} interrupt map=m uid=2 weapon=weapon_shotgun_a loaded=3 stopped=0 seconds=600.5", False),
+        (f"{PREFIX} interrupt map=m uid=2 weapon=weapon_shotgun_a loaded=3 stopped=0 seconds=0", False),
+        (f"{PREFIX} interrupt map=m uid=2 weapon=weapon_shotgun_a loaded=3 stopped=2 seconds=1", False),
+        (f"{PREFIX} interrupt map=m uid=2 weapon=weapon_unknown loaded=3 stopped=1 seconds=1", False),
+    ],
+)
+def test_reload_times_and_interrupt_lines_are_bounded(line: str, ok: bool) -> None:
     if ok:
         read_measurements([line], CLASSES)
     else:
