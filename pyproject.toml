@@ -30,6 +30,7 @@ mapgen = "mapgen.cli:main"
 
 [dependency-groups]
 dev = [
+    "filelock>=4.3.2",
     "hypothesis>=6.120",
     "mypy>=1.15",
     "pathspec>=1.1.1",
