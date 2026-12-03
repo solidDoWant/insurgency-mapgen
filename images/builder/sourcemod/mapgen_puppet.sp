@@ -49,6 +49,8 @@
 #define MOVE_INPUT 400.0
 #define STANCE_PRONE 2
 #define CREATE_RETRY 1.0
+// Game seconds a puppet may take to enter the game before the plugin kicks it and makes it again.
+#define PUPPET_JOIN_SECONDS 5.0
 #define DIAGNOSTIC_SECONDS 1.0
 #define FAILURE_LOG_SECONDS 1.0
 
@@ -92,7 +94,11 @@ ConVar g_turnRate;
 Handle g_forceRespawn = null;
 
 int g_puppets[MAX_PUPPETS];
+// The game time each puppet in g_puppets was made, in the same order.
+float g_puppetCreated[MAX_PUPPETS];
 int g_puppetCount = 0;
+// Puppets made on this map, for their names: a puppet made again gets a new name.
+int g_puppetsMade = 0;
 bool g_roundLive = false;
 float g_roundStart = 0.0;
 bool g_inFlight = false;
@@ -151,6 +157,7 @@ public void OnPluginStart()
 public void OnMapStart()
 {
     g_puppetCount = 0;
+    g_puppetsMade = 0;
     g_createFailed = false;
     g_roundLive = false;
     g_inFlight = false;
@@ -162,11 +169,18 @@ public void OnClientDisconnect(int client)
     {
         if (g_puppets[i] == client)
         {
-            g_puppets[i] = g_puppets[g_puppetCount - 1];
-            g_puppetCount--;
+            ForgetPuppet(i);
             return;
         }
     }
+}
+
+// Drops puppet `i` from the list; the last puppet takes its place.
+void ForgetPuppet(int i)
+{
+    g_puppets[i] = g_puppets[g_puppetCount - 1];
+    g_puppetCreated[i] = g_puppetCreated[g_puppetCount - 1];
+    g_puppetCount--;
 }
 
 float RoundTime()
@@ -204,7 +218,7 @@ void ResetCommand(int client)
     }
 }
 
-// Writes a setup line to the game log and to the server console. The puppets are made about a
+// Writes a setup line to the game log and to the server console. The setup timer starts about a
 // second after the map config runs, before the server's `log on`, so a line only in the game log
 // would be lost.
 void SetupLog(const char[] format, any ...)
@@ -238,7 +252,8 @@ bool EnsurePuppets()
     while (g_puppetCount < wanted)
     {
         char name_[32];
-        Format(name_, sizeof(name_), "mapgen_puppet_%d", g_puppetCount + 1);
+        g_puppetsMade++;
+        Format(name_, sizeof(name_), "mapgen_puppet_%d", g_puppetsMade);
         int client = CreateFakeClient(name_);
         if (client == 0)
         {
@@ -250,6 +265,7 @@ bool EnsurePuppets()
             return false;
         }
         g_puppets[g_puppetCount] = client;
+        g_puppetCreated[g_puppetCount] = GetGameTime();
         g_puppetCount++;
         ResetCommand(client);
         SetupLog("mapgen_puppet created uid=%d", GetClientUserId(client));
@@ -260,32 +276,55 @@ bool EnsurePuppets()
 // Puts every puppet that is in the game but not on Security on Security, and spawns it. Joining
 // the team is what takes a puppets-only round out of pregame. ChangeClientTeam is the move tug2's
 // gg2_spectator.sp and mapgen_director use; when the team is still not Security after it, the
-// puppet sends `jointeam`, the command a human client sends. Each join logs the team and squad
-// slot the puppet ended with, so a join the game refuses shows in the log. False while any puppet
-// is not on Security.
+// puppet sends `jointeam`, the command a human client sends. Every attempt on a puppet that is not
+// on Security logs one `seat` line: whether the engine has it in game and connected, its team
+// before and after, and what the plugin did, so a puppet the plugin skips or the game refuses shows
+// in the log. A puppet that is not in game PUPPET_JOIN_SECONDS after it was made never finished
+// connecting: it is kicked, and EnsurePuppets makes it again. False while any puppet is not on
+// Security.
 bool SeatPuppets()
 {
     bool seated = true;
-    for (int i = 0; i < g_puppetCount; i++)
+    float now = GetGameTime();
+    int i = 0;
+    while (i < g_puppetCount)
     {
         int client = g_puppets[i];
+        float age = now - g_puppetCreated[i];
+        bool connected = IsClientConnected(client);
+        int userId = connected ? GetClientUserId(client) : 0;
         if (!IsClientInGame(client))
         {
             seated = false;
+            if (age < PUPPET_JOIN_SECONDS)
+            {
+                SetupLog("mapgen_puppet seat uid=%d in_game=0 connected=%d from=-1 team=-1 result=not_in_game squad=-1 slot=-1 alive=0 age=%.2f",
+                    userId, connected, age);
+                i++;
+                continue;
+            }
+            SetupLog("mapgen_puppet seat uid=%d in_game=0 connected=%d from=-1 team=-1 result=recreate squad=-1 slot=-1 alive=0 age=%.2f",
+                userId, connected, age);
+            ForgetPuppet(i);
+            if (connected)
+            {
+                KickClient(client, "mapgen_puppet did not enter the game");
+            }
             continue;
         }
+        i++;
         int from = GetClientTeam(client);
         if (from == SECURITY_TEAM)
         {
             continue;
         }
         ChangeClientTeam(client, SECURITY_TEAM);
-        char via[16];
-        strcopy(via, sizeof(via), "change_team");
+        char result[16];
+        strcopy(result, sizeof(result), "change_team");
         if (GetClientTeam(client) != SECURITY_TEAM)
         {
             FakeClientCommand(client, "jointeam %d", SECURITY_TEAM);
-            strcopy(via, sizeof(via), "jointeam");
+            strcopy(result, sizeof(result), "jointeam");
         }
         int team = GetClientTeam(client);
         if (team == SECURITY_TEAM && !IsPlayerAlive(client) && g_forceRespawn != null)
@@ -295,8 +334,8 @@ bool SeatPuppets()
         int squad;
         int slot;
         SquadOf(client, squad, slot);
-        SetupLog("mapgen_puppet joined uid=%d from=%d team=%d via=%s squad=%d slot=%d alive=%d",
-            GetClientUserId(client), from, team, via, squad, slot, IsPlayerAlive(client));
+        SetupLog("mapgen_puppet seat uid=%d in_game=1 connected=%d from=%d team=%d result=%s squad=%d slot=%d alive=%d age=%.2f",
+            userId, connected, from, team, result, squad, slot, IsPlayerAlive(client), age);
         if (team != SECURITY_TEAM)
         {
             seated = false;
@@ -305,10 +344,34 @@ bool SeatPuppets()
     return seated;
 }
 
+// True once the server runs frames and an Insurgent player is in game. A fake client made earlier,
+// about a second after the map config, never finished connecting: it stayed out of the game and off
+// every team. The Insurgent bots that ins_bot_add puts in during pregame are the sign that the
+// server takes clients. Each second the server is not ready, the timer logs why.
+bool ServerReady()
+{
+    bool processing = IsServerProcessing();
+    int insurgents = 0;
+    for (int client = 1; client <= MaxClients; client++)
+    {
+        if (IsClientInGame(client) && !IsPuppet(client) && GetClientTeam(client) == INSURGENT_TEAM)
+        {
+            insurgents++;
+        }
+    }
+    if (processing && insurgents > 0)
+    {
+        return true;
+    }
+    SetupLog("mapgen_puppet waiting processing=%d insurgents=%d", processing, insurgents);
+    return false;
+}
+
 // A co-op round stays in pregame while Security has no players, so with puppets as Security's only
 // players the puppets must be on Security before the first round start. The timer starts once the
-// config has set mapgen_puppet_count and runs every second until the first round starts: it creates
-// the missing puppets and puts any puppet the game has left off Security back on it.
+// config has set mapgen_puppet_count and runs every second until the first round starts: once the
+// server is ready it creates the missing puppets and puts any puppet the game has left off Security
+// back on it.
 public void OnConfigsExecuted()
 {
     CreateTimer(CREATE_RETRY, Timer_CreatePuppets, _, TIMER_REPEAT | TIMER_FLAG_NO_MAPCHANGE);
@@ -319,6 +382,10 @@ public Action Timer_CreatePuppets(Handle timer)
     if (g_roundLive)
     {
         return Plugin_Stop;
+    }
+    if (g_count.IntValue == 0 || !ServerReady())
+    {
+        return Plugin_Continue;
     }
     if (EnsurePuppets())
     {
@@ -343,6 +410,11 @@ public void Event_RoundStart(Event event, const char[] name, bool dontBroadcast)
     {
         int client = g_puppets[i];
         ResetCommand(client);
+        if (!IsClientInGame(client))
+        {
+            // SeatPuppets logged it, and makes it again once it is late to enter the game.
+            continue;
+        }
         if (!IsPlayerAlive(client))
         {
             if (g_forceRespawn == null)

@@ -494,13 +494,74 @@ def test_the_puppet_setup_lines_go_to_the_console_as_well_as_the_game_log() -> N
     for line in (
         "mapgen_puppet created uid=%d",
         "mapgen_puppet unsupported reason=puppet_create",
-        "mapgen_puppet joined uid=%d from=%d team=%d via=%s squad=%d slot=%d alive=%d",
+        "mapgen_puppet waiting processing=%d insurgents=%d",
+        "mapgen_puppet seat uid=%d in_game=0 connected=%d from=-1 team=-1 result=not_in_game"
+        " squad=-1 slot=-1 alive=0 age=%.2f",
+        "mapgen_puppet seat uid=%d in_game=0 connected=%d from=-1 team=-1 result=recreate"
+        " squad=-1 slot=-1 alive=0 age=%.2f",
+        "mapgen_puppet seat uid=%d in_game=1 connected=%d from=%d team=%d result=%s squad=%d slot=%d alive=%d age=%.2f",
         "mapgen_puppet start count=%d",
         "mapgen_puppet unsupported reason=no_gamedata",
         "mapgen_puppet puppet uid=%d team=%d alive=%d t=%.2f",
     ):
         assert f'SetupLog("{line}"' in source
         assert f'LogToGame("{line}"' not in source
+
+
+def test_the_setup_timer_creates_puppets_only_once_the_server_runs_and_an_insurgent_is_in_game() -> None:
+    source = (SOURCEMOD / "mapgen_puppet.sp").read_text()
+    timer = _function_body(source, "public Action Timer_CreatePuppets(Handle timer)")
+    gate = timer.index("if (g_count.IntValue == 0 || !ServerReady())")
+    assert gate < timer.index("if (EnsurePuppets())")
+    assert "return Plugin_Continue;" in timer[gate : timer.index("if (EnsurePuppets())")]
+    ready = _function_body(source, "bool ServerReady()")
+    assert "bool processing = IsServerProcessing();" in ready
+    assert "GetClientTeam(client) == INSURGENT_TEAM" in ready
+    assert "if (processing && insurgents > 0)" in ready
+    # A server that is not ready says why each second, so a stalled setup is never silent.
+    assert ready.index("return true;") < ready.index('SetupLog("mapgen_puppet waiting')
+
+
+def test_a_puppet_not_in_game_after_the_wait_is_kicked_and_made_again() -> None:
+    source = (SOURCEMOD / "mapgen_puppet.sp").read_text()
+    assert "#define PUPPET_JOIN_SECONDS 5.0" in source
+    seat = _function_body(source, "bool SeatPuppets()")
+    not_in_game = seat.index("if (!IsClientInGame(client))")
+    wait = seat.index("if (age < PUPPET_JOIN_SECONDS)")
+    waiting_line = seat.index("result=not_in_game")
+    recreate_line = seat.index("result=recreate")
+    forget = seat.index("ForgetPuppet(i);")
+    kick = seat.index("KickClient(client,")
+    assert not_in_game < wait < waiting_line < recreate_line < forget < kick
+    assert "float age = now - g_puppetCreated[i];" in seat
+    # The forgotten slot is filled from EnsurePuppets on the next attempt, with a new name.
+    ensure = _function_body(source, "bool EnsurePuppets()")
+    assert "g_puppetCreated[g_puppetCount] = GetGameTime();" in ensure
+    assert '"mapgen_puppet_%d", g_puppetsMade' in ensure
+    forget_body = _function_body(source, "void ForgetPuppet(int i)")
+    assert "g_puppetCreated[i] = g_puppetCreated[g_puppetCount - 1];" in forget_body
+
+
+def test_every_setup_attempt_on_a_puppet_off_security_logs_its_state_and_the_result() -> None:
+    seat = _function_body((SOURCEMOD / "mapgen_puppet.sp").read_text(), "bool SeatPuppets()")
+    lines = [line for line in seat.splitlines() if "SetupLog(" in line]
+    assert len(lines) == 3
+    for line in lines:
+        assert 'SetupLog("mapgen_puppet seat uid=%d in_game=' in line
+        assert "connected=%d" in line
+        assert "team=" in line
+        assert "result=" in line
+    # Each branch that does not seat a puppet logs before it moves on.
+    skip = seat.index("result=not_in_game")
+    assert skip < seat.index("continue;", skip)
+    join = seat.index("result=%s")
+    assert seat.index('strcopy(result, sizeof(result), "jointeam");') < join
+    assert seat.index("int team = GetClientTeam(client);") < join
+
+
+def test_a_round_start_skips_a_puppet_that_is_not_in_game() -> None:
+    round_start = _function_body((SOURCEMOD / "mapgen_puppet.sp").read_text(), "public void Event_RoundStart(")
+    assert round_start.index("if (!IsClientInGame(client))") < round_start.index("if (!IsPlayerAlive(client))")
 
 
 def test_a_round_start_keeps_the_same_puppets_and_adds_only_missing_ones() -> None:
@@ -584,7 +645,10 @@ def test_run_command_sets_the_view_the_move_input_and_the_buttons_of_the_held_co
 def test_the_plugin_page_documents_the_puppet_setup_lines() -> None:
     page = (SOURCEMOD / "README.md").read_text()
     assert "`mapgen_puppet created uid=U`" in page
-    assert "`mapgen_puppet joined uid=U from=F team=T via=V squad=S slot=L alive=A`" in page
+    assert "`mapgen_puppet waiting processing=P insurgents=N`" in page
+    assert (
+        "`mapgen_puppet seat uid=U in_game=I connected=C from=F team=T result=R squad=S slot=L alive=A age=G`" in page
+    )
     assert "`mapgen_puppet puppet uid=U team=T alive=A t=S`" in page
     assert "server console" in page
 
