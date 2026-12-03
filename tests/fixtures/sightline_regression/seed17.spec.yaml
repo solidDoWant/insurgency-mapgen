@@ -1,0 +1,592 @@
+areas:
+- id: attacker_start
+  kind: yard
+  min:
+  - 528
+  - 0
+  - 0
+  size:
+  - 512
+  - 512
+  - 256
+- id: gate_yard
+  kind: yard
+  min:
+  - 1056
+  - 0
+  - 0
+  size:
+  - 512
+  - 512
+  - 256
+- id: rail_lane
+  kind: yard
+  min:
+  - 528
+  - 528
+  - 0
+  size:
+  - 512
+  - 512
+  - 256
+- id: loading_dock
+  kind: yard
+  min:
+  - 1056
+  - 528
+  - 0
+  size:
+  - 512
+  - 512
+  - 256
+- id: crate_alley
+  kind: yard
+  min:
+  - 1584
+  - 528
+  - 0
+  size:
+  - 512
+  - 512
+  - 256
+- id: maintenance_hall
+  kind: room
+  min:
+  - 1056
+  - 1056
+  - 0
+  size:
+  - 512
+  - 512
+  - 256
+- id: switch_house
+  kind: room
+  min:
+  - 1584
+  - 1056
+  - 0
+  size:
+  - 512
+  - 512
+  - 256
+- id: boiler_room
+  kind: room
+  min:
+  - 1056
+  - 1584
+  - 0
+  size:
+  - 512
+  - 512
+  - 256
+- id: turntable_yard
+  kind: yard
+  min:
+  - 1584
+  - 1584
+  - 0
+  size:
+  - 512
+  - 512
+  - 256
+- id: freight_shed
+  kind: room
+  min:
+  - 1056
+  - 2112
+  - 0
+  size:
+  - 1040
+  - 512
+  - 256
+- id: stair_passage
+  kind: room
+  min:
+  - 528
+  - 1584
+  - 0
+  size:
+  - 512
+  - 512
+  - 256
+- id: coal_yard
+  kind: yard
+  min:
+  - 528
+  - 2112
+  - 0
+  size:
+  - 512
+  - 512
+  - 256
+- id: control_tower
+  kind: room
+  min:
+  - 0
+  - 1584
+  - 0
+  size:
+  - 512
+  - 1040
+  - 256
+- id: beyond_room
+  kind: room
+  min:
+  - 0
+  - 1056
+  - 0
+  size:
+  - 512
+  - 512
+  - 256
+cover:
+- area: attacker_start
+  id: c_start_1
+  min:
+  - 720
+  - 192
+  - 0
+  size:
+  - 128
+  - 64
+  - 64
+- area: gate_yard
+  id: c_gate_1
+  min:
+  - 1248
+  - 192
+  - 0
+  size:
+  - 128
+  - 64
+  - 64
+- area: rail_lane
+  id: c_rail_1
+  min:
+  - 720
+  - 720
+  - 0
+  size:
+  - 64
+  - 128
+  - 64
+- area: loading_dock
+  id: c_dock_1
+  min:
+  - 1152
+  - 640
+  - 0
+  size:
+  - 64
+  - 64
+  - 64
+- area: loading_dock
+  id: c_dock_2
+  min:
+  - 1408
+  - 864
+  - 0
+  size:
+  - 64
+  - 64
+  - 64
+- area: crate_alley
+  id: c_alley_1
+  min:
+  - 1760
+  - 720
+  - 0
+  size:
+  - 64
+  - 128
+  - 96
+- area: turntable_yard
+  id: c_turn_1
+  min:
+  - 1760
+  - 1760
+  - 0
+  size:
+  - 128
+  - 128
+  - 64
+- area: coal_yard
+  id: c_coal_1
+  min:
+  - 640
+  - 2240
+  - 0
+  size:
+  - 128
+  - 128
+  - 64
+- area: coal_yard
+  id: c_coal_2
+  min:
+  - 832
+  - 2400
+  - 0
+  size:
+  - 96
+  - 96
+  - 64
+- area: freight_shed
+  id: c_shed_1
+  min:
+  - 1152
+  - 2256
+  - 0
+  size:
+  - 64
+  - 192
+  - 96
+- area: freight_shed
+  id: c_shed_2
+  min:
+  - 1888
+  - 2256
+  - 0
+  size:
+  - 64
+  - 192
+  - 96
+- area: switch_house
+  id: c_switch_1
+  min:
+  - 1728
+  - 1200
+  - 0
+  size:
+  - 96
+  - 64
+  - 64
+map:
+  light:
+    brightness: 200
+    pitch: -45
+    yaw: 45
+  min_spawn_points: 32
+  name: gen0017c
+  sky_height: 512
+mapspec: 1
+openings:
+- between:
+  - attacker_start
+  - gate_yard
+  height: 128
+  id: o_start_gate
+  kind: gap
+  offset: 16
+  sill: null
+  width: 96
+- between:
+  - gate_yard
+  - loading_dock
+  height: 128
+  id: o_gate_dock
+  kind: gap
+  offset: 368
+  sill: null
+  width: 96
+- between:
+  - attacker_start
+  - rail_lane
+  height: 128
+  id: o_start_rail
+  kind: gap
+  offset: 16
+  sill: null
+  width: 96
+- between:
+  - rail_lane
+  - loading_dock
+  height: 128
+  id: o_rail_dock
+  kind: gap
+  offset: 384
+  sill: null
+  width: 96
+- between:
+  - loading_dock
+  - crate_alley
+  height: 128
+  id: o_dock_alley
+  kind: gap
+  offset: 16
+  sill: null
+  width: 64
+- between:
+  - crate_alley
+  - switch_house
+  height: 128
+  id: o_alley_switch
+  kind: door
+  offset: 400
+  sill: null
+  width: 96
+- between:
+  - loading_dock
+  - maintenance_hall
+  height: 128
+  id: o_dock_hall
+  kind: door
+  offset: 16
+  sill: null
+  width: 96
+- between:
+  - maintenance_hall
+  - switch_house
+  height: 128
+  id: o_hall_switch
+  kind: door
+  offset: 384
+  sill: null
+  width: 96
+- between:
+  - switch_house
+  - turntable_yard
+  height: 128
+  id: o_switch_turntable
+  kind: door
+  offset: 416
+  sill: null
+  width: 80
+- between:
+  - turntable_yard
+  - freight_shed
+  height: 128
+  id: o_turntable_shed
+  kind: door
+  offset: 16
+  sill: null
+  width: 96
+- between:
+  - maintenance_hall
+  - boiler_room
+  height: 128
+  id: o_hall_boiler
+  kind: door
+  offset: 16
+  sill: null
+  width: 96
+- between:
+  - boiler_room
+  - freight_shed
+  height: 128
+  id: o_boiler_shed
+  kind: door
+  offset: 416
+  sill: null
+  width: 80
+- between:
+  - coal_yard
+  - freight_shed
+  height: 128
+  id: o_coal_shed
+  kind: door
+  offset: 80
+  sill: null
+  width: 128
+- between:
+  - coal_yard
+  - control_tower
+  height: 128
+  id: o_coal_tower
+  kind: door
+  offset: 208
+  sill: null
+  width: 128
+- between:
+  - boiler_room
+  - stair_passage
+  height: 128
+  id: o_boiler_stair
+  kind: door
+  offset: 192
+  sill: null
+  width: 128
+- between:
+  - stair_passage
+  - control_tower
+  height: 128
+  id: o_stair_tower
+  kind: door
+  offset: 192
+  sill: null
+  width: 128
+- between:
+  - control_tower
+  - beyond_room
+  height: 128
+  id: o_tower_beyond
+  kind: door
+  offset: 192
+  sill: null
+  width: 128
+ramps: []
+stages:
+- attackers:
+    area: attacker_start
+    points: 32
+    zone:
+      min:
+      - 592
+      - 64
+      - 0
+      size:
+      - 384
+      - 384
+      - 128
+  block_zones: []
+  defenders:
+    area: turntable_yard
+    points: 32
+    zone:
+      min:
+      - 1584
+      - 1584
+      - 0
+      size:
+      - 512
+      - 512
+      - 256
+  id: s1
+  objective:
+    kind: capture
+    position:
+    - 1312
+    - 784
+    - 32
+    zone:
+      min:
+      - 1064
+      - 536
+      - 0
+      size:
+      - 496
+      - 496
+      - 128
+- attackers:
+    area: loading_dock
+    points: 32
+    zone:
+      min:
+      - 1088
+      - 544
+      - 0
+      size:
+      - 384
+      - 384
+      - 128
+  block_zones: []
+  defenders:
+    area: freight_shed
+    points: 32
+    zone:
+      min:
+      - 1056
+      - 2112
+      - 0
+      size:
+      - 1040
+      - 512
+      - 256
+  id: s2
+  objective:
+    kind: capture
+    position:
+    - 1840
+    - 1312
+    - 32
+    zone:
+      min:
+      - 1592
+      - 1064
+      - 0
+      size:
+      - 496
+      - 496
+      - 128
+- attackers:
+    area: switch_house
+    points: 32
+    zone:
+      min:
+      - 1600
+      - 1072
+      - 0
+      size:
+      - 384
+      - 384
+      - 128
+  block_zones: []
+  defenders:
+    area: control_tower
+    points: 32
+    zone:
+      min:
+      - 0
+      - 1584
+      - 0
+      size:
+      - 512
+      - 1040
+      - 256
+  id: s3
+  objective:
+    kind: capture
+    position:
+    - 1584
+    - 2368
+    - 32
+    zone:
+      min:
+      - 1064
+      - 2120
+      - 0
+      size:
+      - 1024
+      - 496
+      - 128
+- attackers:
+    area: freight_shed
+    points: 32
+    zone:
+      min:
+      - 1056
+      - 2112
+      - 0
+      size:
+      - 1040
+      - 512
+      - 256
+  block_zones: []
+  defenders:
+    area: loading_dock
+    points: 32
+    zone:
+      min:
+      - 1056
+      - 528
+      - 0
+      size:
+      - 512
+      - 512
+      - 256
+  id: s4
+  objective:
+    kind: capture
+    position:
+    - 256
+    - 2112
+    - 32
+    zone:
+      min:
+      - 8
+      - 1592
+      - 0
+      size:
+      - 496
+      - 1024
+      - 128
+targets: []

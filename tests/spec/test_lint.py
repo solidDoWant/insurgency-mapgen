@@ -272,14 +272,22 @@ def test_attacker_point_minimum(points: int, bad: bool) -> None:
 def test_spawn_zone_must_have_room_at_spacing(width: int, bad: bool) -> None:
     data = base()
     # 32 defenders need 8 x 4 cells; cells start 32 in from the zone, end 32 before its far edge and are 64 apart
-    find(data["stages"], "stage_plaza")["defenders"]["zone"] = {"min": [800, 528, 0], "size": [width, 256, 128]}
+    find(data["stages"], "stage_plaza")["defenders"] = {
+        "area": "armory",
+        "points": 32,
+        "zone": {"min": [800, 528, 0], "size": [width, 256, 128]},
+    }
     assert ("spawn-zone-too-small" in codes(data)) is bad
 
 
 def test_spawn_cells_keep_clear_of_cover() -> None:
     data = base()
     # the zone holds exactly 32 cells, so a pillar on one of them leaves too few
-    find(data["stages"], "stage_plaza")["defenders"]["zone"] = {"min": [800, 528, 0], "size": [512, 256, 128]}
+    find(data["stages"], "stage_plaza")["defenders"] = {
+        "area": "armory",
+        "points": 32,
+        "zone": {"min": [800, 528, 0], "size": [512, 256, 128]},
+    }
     data["cover"].append({"id": "pillar", "area": "armory", "min": [1008, 608, 0], "size": [16, 16, 64]})
     assert all_ids(data, "spawn-zone-too-small") == {("stage_plaza", "armory")}
 
@@ -393,7 +401,7 @@ def test_capture_zone_inside_its_area_is_not_reported_as_crossing_a_wall() -> No
 def test_spawn_points_spread_over_the_zone() -> None:
     data = base()
     stage = find(data["stages"], "stage_plaza")
-    stage["defenders"]["zone"] = {"min": [800, 528, 0], "size": [512, 256, 128]}
+    stage["defenders"] = {"area": "armory", "points": 32, "zone": {"min": [800, 528, 0], "size": [512, 256, 128]}}
     spec = Spec.model_validate(data)
     defenders = spec.stages[0].defenders
     assert defenders is not None
@@ -407,8 +415,7 @@ def test_spawn_points_spread_over_the_zone() -> None:
 def test_points_bunched_in_a_small_zone_are_reported() -> None:
     data = base()
     stage = find(data["stages"], "stage_plaza")
-    stage["defenders"]["zone"] = {"min": [816, 544, 0], "size": [192, 192, 128]}
-    stage["defenders"]["points"] = 4
+    stage["defenders"] = {"area": "armory", "points": 4, "zone": {"min": [816, 544, 0], "size": [192, 192, 128]}}
     assert all_ids(data, "spawn-points-bunched") == {("stage_plaza", "armory")}
 
 

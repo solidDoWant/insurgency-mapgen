@@ -114,7 +114,7 @@ def test_spawn_in_cover_moves_the_zone_and_keeps_points() -> None:
     fixed, changes = solve(spec_of(data))
     assert lint_spec(fixed) == []
     assert changes
-    assert {c.solver for c in changes} == {"spawns"}
+    assert {c.solver for c in changes} - {"sightlines"} == {"spawns"}
     stage = next(s for s in fixed.stages if s.id == "stage_plaza")
     assert stage.attackers is not None
     assert stage.attackers.points == 32
@@ -342,8 +342,8 @@ def test_near_miss_gaps_beside_cover_are_closed() -> None:
     assert any(f.code == "cover-near-miss-gap" for f in lint_data(data))
     fixed, changes = solve(spec_of(data))
     assert not [f for f in lint_spec(fixed) if f.code == "cover-near-miss-gap"]
-    assert {c.solver for c in changes} == {"cover gaps"}
-    assert {c.id for c in changes} == {"block_b", "block_c"}
+    assert {c.solver for c in changes} - {"sightlines"} == {"cover gaps"}
+    assert {c.id for c in changes if c.solver == "cover gaps"} == {"block_b", "block_c"}
 
 
 SPAWN_LINTS = {"spawn-zone-too-small", "spawn-points-bunched"}

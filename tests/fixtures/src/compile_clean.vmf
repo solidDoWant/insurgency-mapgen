@@ -1980,12 +1980,12 @@ entity
 	"id" "6"
 	"StartDisabled" "0"
 	"TeamNum" "3"
-	"angles" "0 -169 0"
+	"angles" "0 -177 0"
 	"classname" "ins_spawnpoint"
 	"mapgen_id" "stage"
 	"model" "models/characters/insurgent_light.mdl"
 	"objective_ring" "stage"
-	"origin" "624 352 0"
+	"origin" "688 288 0"
 	"spawnflags" "1"
 	editor
 	{
@@ -2000,12 +2000,12 @@ entity
 	"id" "7"
 	"StartDisabled" "0"
 	"TeamNum" "3"
-	"angles" "0 -164 0"
+	"angles" "0 -171 0"
 	"classname" "ins_spawnpoint"
 	"mapgen_id" "stage"
 	"model" "models/characters/insurgent_light.mdl"
 	"objective_ring" "stage"
-	"origin" "688 416 0"
+	"origin" "752 352 0"
 	"spawnflags" "1"
 	editor
 	{
@@ -2020,12 +2020,12 @@ entity
 	"id" "8"
 	"StartDisabled" "0"
 	"TeamNum" "3"
-	"angles" "0 -160 0"
+	"angles" "0 -167 0"
 	"classname" "ins_spawnpoint"
 	"mapgen_id" "stage"
 	"model" "models/characters/insurgent_light.mdl"
 	"objective_ring" "stage"
-	"origin" "752 480 0"
+	"origin" "560 352 0"
 	"spawnflags" "1"
 	editor
 	{
@@ -2040,12 +2040,12 @@ entity
 	"id" "9"
 	"StartDisabled" "0"
 	"TeamNum" "3"
-	"angles" "0 -159 0"
+	"angles" "0 -162 0"
 	"classname" "ins_spawnpoint"
 	"mapgen_id" "stage"
 	"model" "models/characters/insurgent_light.mdl"
 	"objective_ring" "stage"
-	"origin" "560 416 0"
+	"origin" "624 416 0"
 	"spawnflags" "1"
 	editor
 	{
@@ -2060,12 +2060,12 @@ entity
 	"id" "10"
 	"StartDisabled" "0"
 	"TeamNum" "3"
-	"angles" "0 -155 0"
+	"angles" "0 -158 0"
 	"classname" "ins_spawnpoint"
 	"mapgen_id" "stage"
 	"model" "models/characters/insurgent_light.mdl"
 	"objective_ring" "stage"
-	"origin" "624 480 0"
+	"origin" "688 480 0"
 	"spawnflags" "1"
 	editor
 	{
