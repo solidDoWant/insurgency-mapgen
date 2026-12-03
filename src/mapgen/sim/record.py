@@ -14,7 +14,7 @@ import numpy as np
 from mapgen.sim.workload import WorkloadError
 
 RECORD_SCHEMA: Final = "sim_record"
-RECORD_VERSION: Final = 3
+RECORD_VERSION: Final = 4
 ANGLE_STEPS: Final = 1 << 16  # facing in [0, 360) degrees, quantised to a uint16
 ZIP_TIME: Final = (1980, 1, 1, 0, 0, 0)  # the earliest zip time, so the bytes do not depend on the clock
 

@@ -22,6 +22,7 @@ from mapgen.sim.checkpoint import OUTCOMES
 from mapgen.sim.core import TICK
 from mapgen.sim.jaxbatch import clear_loop_cache
 from mapgen.sim.map import write_sim_map
+from mapgen.sim.sanity import SanitySettings
 from mapgen.sim.screen import load_sim_map
 from mapgen.sim.workload import RoundResults, Scenario, WorkloadError, objective_scenario, summarize
 from tests.sim.jax_support import corridor_map
@@ -123,7 +124,7 @@ def test_play_costs_a_bounded_multiple_of_the_bench_time_and_reports_the_bench_s
     assert document["summary"]["seconds_per_objective"] == summary_block(summarize(results))["seconds_per_objective"]
     wins = int((arrays["outcome"] == OUTCOMES.index("attackers_win")).sum())
     assert document["summary"]["attackers_win_rate"] == wins / rounds
-    assert document["schema"] == {"name": "sim_play", "version": 2}
+    assert document["schema"] == {"name": "sim_play", "version": 3}
     assert document["rounds"] == rounds
 
 
@@ -136,7 +137,15 @@ def test_the_same_seed_gives_the_same_summary_record_and_result_bytes(tmp_path: 
     assert outputs[0] == outputs[1]
     assert [name for name, _ in outputs[0][1]] == ["out.npz", "out.round-1.npz"]
     with np.load(tmp_path / "a" / "out.npz") as loaded:
-        assert sorted(loaded.files) == ["alive_at_end", "ended_at", "outcome", "positions_at_end", "stage_done", "team"]
+        assert sorted(loaded.files) == [
+            "alive_at_end",
+            "ended_at",
+            "flags",
+            "outcome",
+            "positions_at_end",
+            "stage_done",
+            "team",
+        ]
 
 
 def test_the_gif_has_one_frame_for_each_step_at_the_requested_size(tmp_path: Path) -> None:
@@ -198,7 +207,7 @@ def test_the_command_writes_summary_and_replay(tmp_path: Path, capsys: pytest.Ca
         ]
     )
     assert code == 0
-    assert json.loads(out.read_bytes())["schema"] == {"name": "sim_play", "version": 2}
+    assert json.loads(out.read_bytes())["schema"] == {"name": "sim_play", "version": 3}
     assert (tmp_path / "summary.npz").stat().st_size > 0
     assert (tmp_path / "summary.round-0.npz").stat().st_size > 0
     assert gif.stat().st_size > 0
@@ -293,3 +302,49 @@ def test_play_rounds_plays_the_rounds_from_its_first_round_as_play_does() -> Non
     np.testing.assert_array_equal(first.ended_at, arrays["ended_at"])
     np.testing.assert_array_equal(first.stage_done, arrays["stage_done"])
     assert not np.array_equal(later.ended_at, first.ended_at, equal_nan=True)
+
+
+STRICT = SanitySettings(stall_seconds=2.0, idle_seconds=1.0, camp_seconds=1.0)
+
+
+def test_the_summary_carries_the_flags_and_a_normal_batch_is_not_suspect() -> None:
+    document, arrays, records = play.play(_scenario(), seed=SEED, rounds=4, record_flagged_max=8)
+    flags = document["flags"]
+    assert flags["suspect"] is False
+    assert flags["stall"] == {"rounds": 0, "share": 0.0, "round_ids": []}
+    assert arrays["flags"].shape == (4, 4)
+    assert records == {}
+
+
+def test_a_suspect_batch_says_so_lists_its_rounds_and_records_the_first_flagged_ones(tmp_path: Path) -> None:
+    data = play.run(
+        _scenario(),
+        seed=SEED,
+        rounds=6,
+        rounds_file=tmp_path / "out.npz",
+        record_base=tmp_path / "out",
+        sanity=STRICT,
+        record_flagged_max=2,
+    )
+    document = json.loads(data)
+    assert document["flags"]["suspect"] is True
+    flagged = document["flags"]["stall"]["round_ids"]
+    assert len(flagged) >= 3
+    assert flagged == sorted(flagged)
+    assert document["record_files"] == [f"out.round-{r}.npz" for r in flagged[:2]]
+    record = records.read_record(tmp_path / f"out.round-{flagged[1]}.npz")
+    assert record["flags"].tolist() == [True, False, False, False]
+    plain = play.run(_scenario(), seed=SEED, rounds=6, rounds_file=tmp_path / "p.npz", sanity=STRICT)
+    assert json.loads(plain)["outcomes"] == document["outcomes"]
+    assert (tmp_path / "p.npz").read_bytes() == (tmp_path / "out.npz").read_bytes()
+
+
+def test_flagged_rounds_are_not_recorded_when_the_cap_is_zero(tmp_path: Path) -> None:
+    data = play.run(_scenario(), seed=SEED, rounds=3, record_base=tmp_path / "out", sanity=STRICT, record_flagged_max=0)
+    assert "record_files" not in json.loads(data)
+    assert not list(tmp_path.glob("out.round-*"))
+
+
+def test_the_replay_caption_names_the_flags_of_the_round(tmp_path: Path) -> None:
+    _, _, records = play.play(_scenario(), seed=SEED, rounds=1, record=(0,), sanity=STRICT)
+    assert records[0]["flags"].tolist() == [True, False, False, False]

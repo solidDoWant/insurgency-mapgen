@@ -1108,6 +1108,7 @@ def _sim_play(arguments: argparse.Namespace) -> int:
             replay=arguments.replay,
             size=arguments.size,
             step=arguments.step,
+            record_flagged_max=arguments.record_flagged_max,
         )
         if arguments.out is None:
             sys.stdout.write(data.decode("utf-8"))
@@ -1337,6 +1338,12 @@ def _add_play_parser(sim_commands: "argparse._SubParsersAction[argparse.Argument
     play.add_argument("--rounds", type=int, default=100, help="rounds to play")
     play.add_argument("--replay", type=Path, default=None, help="the replay file, .mp4 or .gif")
     play.add_argument("--record-rounds", default=None, help="comma list of the round numbers to record (default: none)")
+    play.add_argument(
+        "--record-flagged-max",
+        type=int,
+        default=8,
+        help="also record up to this many rounds that the sanity checks flag, the first by round index (default: 8)",
+    )
     play.add_argument("--size", type=int, default=768, help="the replay picture size in pixels (square)")
     play.add_argument(
         "--step", type=int, default=5, help="game ticks (0.1 s) per replay frame; the video has 10 frames a second"

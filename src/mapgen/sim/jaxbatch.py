@@ -264,6 +264,11 @@ class JaxBatch:
             # Published by the checkpoint rules for the policies: the active stage and its counterattack.
             "stage": np.zeros(rounds, dtype=np.int32),
             "counterattack": np.zeros(rounds, dtype=bool),
+            # Also published by the checkpoint rules: the active objective's progress and the stages taken.
+            "objective_progress": np.zeros(rounds, dtype=np.float32),
+            "stages_done": np.zeros(rounds, dtype=np.int32),
+            # Published by the policies: whether an agent's order is to stay in the area it is in.
+            "holding": np.zeros((rounds, count), dtype=bool),
         }
         self.hook_state: list[State] = [h.setup(self) if isinstance(h, JaxHook) else {} for h in self.hooks]
         self._jit_place = jax.jit(jax.vmap(self._place))
@@ -847,6 +852,8 @@ class JaxCheckpointRules:
             "ended_tick": jnp.where(ends, tick, core["ended_tick"]),
             "stage": own["stage"],
             "counterattack": own["phase"] == _COUNTER,
+            "objective_progress": own["progress"],
+            "stages_done": (stage_done >= 0).sum().astype(jnp.int32),
         }
         return self._waves(batch, core, own, tick)
 
@@ -1132,6 +1139,8 @@ class JaxPolicies:
             for field in TeamOrders._fields:
                 new_own[f"{field}.{team}"] = getattr(orders, field).astype(own[f"{field}.{team}"].dtype)
             new_core = self._walk(new_core, jnp.asarray(self._players[team]), orders.move_area)
+            stays = (orders.move_area == observed.nav_area) & observed.alive
+            new_core = {**new_core, "holding": new_core["holding"].at[jnp.asarray(self._players[team])].set(stays)}
         new_core = jax.tree_util.tree_map(lambda new, old: jnp.where(decide, new, old), new_core, core)
         new_own = jax.tree_util.tree_map(lambda new, old: jnp.where(decide, new, old), new_own, own)
         return new_core, new_own

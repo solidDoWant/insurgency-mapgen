@@ -30,6 +30,15 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.sim.core import GAIT_SPEEDS, TICK, AgentSpec, Batch, _Geometry
+from mapgen.sim.sanity import (
+    DEFAULT_SANITY,
+    RoundFlags,
+    SanitySettings,
+    neighbour_lists,
+    sanity_init,
+    sanity_tables,
+    sanity_tick,
+)
 from mapgen.sim.workload import RoundResults, Scenario, WorkloadError, guidance
 
 
@@ -49,6 +58,7 @@ class _State(NamedTuple):
     outcome: Any
     stage_done: Any  # S, tick a stage was taken or -1
     waves: Any  # 3: attacker waves, defender waves, defender waves of the stage
+    sanity: Any  # the sanity rule's state (`mapgen.sim.sanity`)
 
 
 _EPS_DONE = 1 - 1e-6
@@ -57,7 +67,7 @@ _EPS_DONE = 1 - 1e-6
 class JaxSimulator:
     """Jitted rounds of one scenario. Build once; each new batch size compiles once."""
 
-    def __init__(self, scenario: Scenario) -> None:
+    def __init__(self, scenario: Scenario, sanity: SanitySettings = DEFAULT_SANITY) -> None:
         self.scenario = scenario
         sim = scenario.sim_map
         agents = [AgentSpec(t, ((s,),)) for t, s in zip(scenario.teams, scenario.spawns, strict=True)]
@@ -116,6 +126,14 @@ class JaxSimulator:
         self.shooter = jnp.full(count, p.lookup("shooter_stance", "stand"), f)
         self.target_stance = jnp.full(count, p.lookup("target_stance", "stand"), f)
         self.ticks = math.ceil(scenario.time_limit / TICK - 0.5)
+        self.sanity_tables = sanity_tables(
+            attackers=scenario.attackers,
+            zone=zone,
+            neighbours=neighbour_lists(g.source, g.target, n),
+            has_objective=np.array([st.objective is not None for st in sim.stages]),
+            rects=np.asarray(g.rects),
+            settings=sanity,
+        )
         self._run = jax.jit(self._play, static_argnames=("rounds",))
 
     # -- one round ------------------------------------------------------
@@ -286,6 +304,22 @@ class JaxSimulator:
         s = self._engage(s, jax.random.fold_in(round_key, tick))
         s = self._rules(s, tick)
         s = self._walk_orders(s)
+        seen = (s.visible_for > 0).any(axis=1)
+        sanity = sanity_tick(
+            self.sanity_tables,
+            s.sanity,
+            tick=tick,
+            live=~s.over,
+            alive=s.alive,
+            position=s.position,
+            area=s.area,
+            seeing=seen,
+            holding=~self.team_attacks,  # the scenario's defenders stand where they spawn
+            stage=s.stage,
+            progress=s.capture,
+            stages_done=(s.stage_done >= 0).sum(),
+        )
+        s = s._replace(sanity=sanity)
         timeout = ~s.over & (tick >= self.ticks)
         return s._replace(over=s.over | timeout, ended=jnp.where(timeout, tick, s.ended))
 
@@ -315,10 +349,11 @@ class JaxSimulator:
             outcome=jnp.asarray(0, jnp.int32),
             stage_done=jnp.full(self.stages, -1, jnp.int32),
             waves=waves,
+            sanity={k: jnp.asarray(v) for k, v in sanity_init(count).items()},
         )
         return self._place(s)
 
-    def _play(self, seed: Any, first_round: Any, rounds: int) -> tuple[Any, Any, Any]:
+    def _play(self, seed: Any, first_round: Any, rounds: int) -> tuple[Any, Any, Any, Any]:
         base = jax.random.PRNGKey(seed)
         keys = jax.vmap(lambda i: jax.random.fold_in(base, i))(first_round + jnp.arange(rounds))
         init = jax.vmap(lambda _: self._init())(jnp.arange(rounds))
@@ -333,14 +368,14 @@ class JaxSimulator:
             return ~jnp.all(carry[1].over)
 
         _, final = jax.lax.while_loop(keep_going, body, (jnp.asarray(0, jnp.int32), init))
-        return final.outcome, final.ended, final.stage_done
+        return final.outcome, final.ended, final.stage_done, final.sanity
 
     def play(self, *, seed: int, rounds: int, first_round: int = 0) -> RoundResults:
         """Play `rounds` rounds from round `first_round` of `seed`; blocks until the results are ready."""
-        outcome, ended, done = self._run(seed, first_round, rounds=rounds)
+        outcome, ended, done, sanity = self._run(seed, first_round, rounds=rounds)
         ended_at = np.where(np.asarray(ended) < 0, np.nan, np.asarray(ended, dtype=np.float64) * TICK)
         stage_done = np.where(np.asarray(done) < 0, np.nan, np.asarray(done, dtype=np.float64) * TICK)
-        return RoundResults(np.asarray(outcome, dtype=np.int64), ended_at, stage_done)
+        return RoundResults(np.asarray(outcome, dtype=np.int64), ended_at, stage_done, RoundFlags.of(sanity))
 
 
 def play_jax(scenario: Scenario, *, seed: int, rounds: int, first_round: int = 0) -> RoundResults:
