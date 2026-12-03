@@ -7,10 +7,15 @@ and refuses every input that would break it.
 """
 
 from collections.abc import Callable
+from math import atan2, degrees
 
+import networkx as nx
 from srctools.vmf import VMF, Entity, Solid
 
 from mapgen.spec.lint import (
+    _against_wall,
+    _graph,
+    _place_openings,
     objective_area,
     ramp_boxes,
     spawn_cells,
@@ -18,7 +23,7 @@ from mapgen.spec.lint import (
     written_spawn_zone,
 )
 from mapgen.spec.model import Area, Box, Spec, Stage
-from mapgen.spec.ring import RING_KEY, spawn_rings
+from mapgen.spec.ring import RING_KEY, objective_point, spawn_rings
 
 SECURITY = 2
 INSURGENTS = 3
@@ -107,6 +112,42 @@ def _zone_brush(vmf: VMF, make: BrushMaker, classname: str, stage: Stage, zone: 
     return ent
 
 
+def _yaw(origin: tuple[float, float], target: tuple[float, float] | None) -> int:
+    """The whole-degree yaw that looks from `origin` at `target`; 0 when there is no target or it is underfoot."""
+    if target is None or target == origin:
+        return 0
+    return round(degrees(atan2(target[1] - origin[1], target[0] - origin[0])))
+
+
+def _facing(spec: Spec, stage: Stage, area: Area) -> tuple[float, float] | None:
+    """Where spawn points of a stage in `area` look: the door on the shortest route to the objective.
+
+    In the objective's own area, or with no walkable route, they look at the objective itself.
+    """
+    point = objective_point(stage)
+    target = None if point is None else (float(point[0]), float(point[1]))
+    goal = objective_area(spec, stage)
+    if goal is None or goal.id == area.id:
+        return target
+    placed = _place_openings(spec, [])
+    graph = _graph(spec, placed)
+    if area.id not in graph or goal.id not in graph or not nx.has_path(graph, area.id, goal.id):
+        return target
+    path = min(nx.all_shortest_paths(graph, area.id, goal.id))
+    doors = sorted(
+        (
+            item
+            for item in placed.values()
+            if item.opening.kind != "window" and set(item.opening.between) == set(path[:2])
+        ),
+        key=lambda item: item.opening.id,
+    )
+    if not doors:
+        return target
+    box = _against_wall(doors[0], area, 0, (area.min[2], area.box.max[2]))
+    return (box.min[0] + box.size[0] / 2, box.min[1] + box.size[1] / 2)
+
+
 def _spawn(
     vmf: VMF, make: BrushMaker, spec: Spec, index: int, stage: Stage, *, team: int
 ) -> tuple[int, int, int] | None:
@@ -127,13 +168,14 @@ def _spawn(
         StartDisabled="1",
         spawnflags=str(SPAWNZONE_FLAGS),
     )
+    look = _facing(spec, stage, area)
     for x, y in cells:
         _ent(
             vmf,
             "ins_spawnpoint",
             stage.id,
             origin=_vec(x, y, area.min[2]),
-            angles="0 0 0",
+            angles=f"0 {_yaw((x, y), look)} 0",
             model=SPAWN_MODELS[team],
             TeamNum=str(team),
             StartDisabled="0",
@@ -155,13 +197,15 @@ def add_entities(vmf: VMF, spec: Spec, make: BrushMaker) -> None:
             _ent(vmf, "light", area.id, origin=_vec(x, y, area.box.max[2] - ROOM_LIGHT_DROP), _light=ROOM_LIGHT)
     first_start: tuple[int, int, int] | None = None
     for stage_id, ring in spawn_rings(spec).items():
+        focus = next((objective_point(st) for st in spec.stages if st.id == stage_id), None)
+        look = None if focus is None else (float(focus[0]), float(focus[1]))
         for x, y, z in ring:
             _ent(
                 vmf,
                 "ins_spawnpoint",
                 stage_id,
                 origin=_vec(x, y, z),
-                angles="0 0 0",
+                angles=f"0 {_yaw((x, y), look)} 0",
                 model=SPAWN_MODELS[INSURGENTS],
                 TeamNum=str(INSURGENTS),
                 StartDisabled="0",
