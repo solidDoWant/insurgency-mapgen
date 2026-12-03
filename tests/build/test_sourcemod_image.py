@@ -855,3 +855,33 @@ def test_the_velocity_and_view_are_read_back_after_the_command_ran() -> None:
         "g_readAngles[client][0], g_readAngles[client][1]",
     ):
         assert value in diagnostic
+
+
+def test_a_measurement_run_creates_its_puppet_without_waiting_for_insurgents_or_server_frames() -> None:
+    source = (SOURCEMOD / "mapgen_puppet.sp").read_text()
+    ready = _function_body(source, "bool ServerReady()")
+    measuring = ready.index("if (Measuring())")
+    # The measurement map has no nav mesh, so no Insurgent bot joins and the server runs no frames
+    # until the puppet is in it: the check returns before it reads either.
+    assert "return true;" in ready[measuring : ready.index("}", measuring)]
+    assert measuring < ready.index("IsServerProcessing()")
+    assert measuring < ready.index("INSURGENT_TEAM")
+    assert measuring < ready.index('SetupLog("mapgen_puppet waiting')
+    # The normal mode still waits for both.
+    assert "if (processing && insurgents > 0)" in ready
+    timer = _function_body(source, "public Action Timer_CreatePuppets(Handle timer)")
+    assert timer.index("ServerReady()") < timer.index("EnsurePuppets()")
+
+
+def test_a_measurement_run_logs_its_start_and_a_puppet_it_cannot_create() -> None:
+    puppet = (SOURCEMOD / "mapgen_puppet.sp").read_text()
+    ensure = _function_body(puppet, "bool EnsurePuppets()")
+    failed = ensure.index("if (client == 0)")
+    create_failed = ensure[failed : ensure.index("return false;", failed)]
+    assert "if (Measuring())" in create_failed
+    assert 'SetupLog("mapgen_puppet measure_failed reason=puppet_create");' in create_failed
+    measure = (SOURCEMOD / "mapgen_measure.inc").read_text()
+    begin = _function_body(measure, "void MeasureBegin(int client)")
+    assert 'SetupLog("mapgen_puppet measure_start uid=%d tries=%d"' in begin
+    readme = (SOURCEMOD / "README.md").read_text()
+    assert "`mapgen_puppet measure_failed reason=puppet_create`" in readme

@@ -446,6 +446,10 @@ bool EnsurePuppets()
             if (!g_createFailed)
             {
                 SetupLog("mapgen_puppet unsupported reason=puppet_create");
+                if (Measuring())
+                {
+                    SetupLog("mapgen_puppet measure_failed reason=puppet_create");
+                }
             }
             g_createFailed = true;
             return false;
@@ -649,8 +653,16 @@ void SpawnPuppet(int client, float age)
 // about a second after the map config, never finished connecting: it stayed out of the game and off
 // every team. The Insurgent bots that ins_bot_add puts in during pregame are the sign that the
 // server takes clients. Each second the server is not ready, the timer logs why.
+// A measurement run is the exception: its map has no nav mesh, so no Insurgent bot ever joins, and
+// with no client in the game the server never runs frames. There the puppet is made at once and its
+// own fake client makes the server run frames; a puppet that does not enter the game in
+// PUPPET_JOIN_SECONDS is kicked and made again by SeatPuppets.
 bool ServerReady()
 {
+    if (Measuring())
+    {
+        return true;
+    }
     bool processing = IsServerProcessing();
     int insurgents = 0;
     for (int client = 1; client <= MaxClients; client++)
