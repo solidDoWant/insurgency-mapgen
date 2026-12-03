@@ -1119,6 +1119,32 @@ def _sim_play(arguments: argparse.Namespace) -> int:
     return 0
 
 
+def _sim_render(arguments: argparse.Namespace) -> int:
+    from mapgen.sim import render  # noqa: PLC0415
+
+    try:
+        if (arguments.all is None) != (arguments.out is not None or bool(arguments.records)):
+            raise WorkloadError("give record files and --out, or --all FOLDER")
+        if arguments.all is None and (arguments.out is None or not arguments.records):
+            raise WorkloadError("give the record files and the video file with --out")
+        render.check_video_suffix(arguments.out if arguments.all is None else Path(f"x{arguments.format}"))
+        sim = read_sim_map(arguments.sim_map, None)
+        if arguments.all is None:
+            jobs = [render.RenderJob(arguments.records, arguments.out)]
+        else:
+            files = sorted(arguments.all.glob("*.round-*.npz"))
+            if not files:
+                raise WorkloadError(f"no record files (*.round-N.npz) in {arguments.all}")
+            jobs = [render.RenderJob([f], f.with_suffix(arguments.format)) for f in files]
+        render.render_jobs(jobs, sim, size=arguments.size, step=arguments.step, workers=arguments.workers)
+        for job in jobs:
+            print(job.video)
+    except (WorkloadError, SimMapError, ValueError, *INPUT_ERRORS, OSError) as error:
+        print(f"mapgen: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def _sim_calibrate(arguments: argparse.Namespace) -> int:
     try:
         inputs = load_inputs(arguments.engine_dir, arguments.corpus or default_corpus_dir())
@@ -1263,6 +1289,27 @@ def _add_bench_parser(sim_commands: "argparse._SubParsersAction[argparse.Argumen
     bench.add_argument("--seed", type=int, default=1)
     bench.add_argument("--out", type=Path, default=None, help="the JSON file (default: print to stdout)")
     bench.set_defaults(handler=_sim_bench)
+
+
+def _add_render_parser(sim_commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
+    render = sim_commands.add_parser(
+        "render",
+        help="draw recorded rounds (the OUT.round-N.npz files of `sim play`) as a top-down video on the CPU",
+        description=(
+            "Draw record files as one animation (.mp4 or .gif by the --out name), or with --all FOLDER draw every "
+            "*.round-N.npz in the folder to its own video beside it, several in parallel processes. The map is the "
+            "DIR/<name>.simmap.json the records were played on. The same record gives the same pictures."
+        ),
+    )
+    render.add_argument("records", type=Path, nargs="*", help="record files, drawn one after the other")
+    render.add_argument("--map", dest="sim_map", type=Path, required=True, help="the DIR/<name>.simmap.json of the run")
+    render.add_argument("--out", type=Path, default=None, help="the video file, .mp4 or .gif")
+    render.add_argument("--all", type=Path, default=None, help="render every record in this folder")
+    render.add_argument("--format", default=".mp4", help="with --all, the video suffix (.mp4 or .gif)")
+    render.add_argument("--workers", type=int, default=os.cpu_count() or 1, help="processes for --all")
+    render.add_argument("--size", type=int, default=768, help="the picture width in pixels")
+    render.add_argument("--step", type=int, default=5, help="game ticks (0.1 s) per frame")
+    render.set_defaults(handler=_sim_render)
 
 
 def _add_play_parser(sim_commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
@@ -1413,6 +1460,7 @@ def _add_sim_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParse
     thresholds.add_argument("--rounds", type=int, default=SCREEN_ROUNDS, help="simulated rounds for each map")
     thresholds.set_defaults(handler=_sim_thresholds)
     _add_play_parser(sim_commands)
+    _add_render_parser(sim_commands)
     _add_bench_parser(sim_commands)
 
 

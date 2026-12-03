@@ -15,7 +15,8 @@ import pytest
 from PIL import Image
 
 from mapgen.cli import main
-from mapgen.sim import play
+from mapgen.sim import play, render
+from mapgen.sim import record as records
 from mapgen.sim.bench import measure, summary_block
 from mapgen.sim.checkpoint import OUTCOMES
 from mapgen.sim.core import TICK
@@ -59,7 +60,7 @@ def test_only_the_named_rounds_are_recorded_and_each_matches_its_round_result(tm
     stages = len(_scenario().sim_map.stages)
     ends = set()
     for r in (0, 3):
-        record = play.read_record(tmp_path / f"out.round-{r}.npz")
+        record = records.read_record(tmp_path / f"out.round-{r}.npz")
         assert int(record["round"]) == r
         assert record["positions"].dtype == np.float16
         assert record["facing"].dtype == np.uint16
@@ -77,9 +78,9 @@ def test_only_the_named_rounds_are_recorded_and_each_matches_its_round_result(tm
 
 def test_a_record_file_of_another_schema_is_refused(tmp_path: Path) -> None:
     path = tmp_path / "x.npz"
-    play.write_npz(path, {"schema": np.asarray("sim_other"), "version": np.asarray(3, dtype=np.int16)})
+    records.write_npz(path, {"schema": np.asarray("sim_other"), "version": np.asarray(3, dtype=np.int16)})
     with pytest.raises(WorkloadError):
-        play.read_record(path)
+        records.read_record(path)
 
 
 def test_recording_a_few_rounds_costs_a_bounded_multiple_of_the_same_batch_without(tmp_path: Path) -> None:
@@ -139,7 +140,7 @@ def test_the_gif_has_one_frame_for_each_step_at_the_requested_size(tmp_path: Pat
     scenario = _scenario()
     gif = tmp_path / "out.gif"
     play.run(scenario, seed=SEED, rounds=2, replay=gif, record_base=tmp_path / "out", size=200, step=7)
-    ticks = len(play.read_record(tmp_path / "out.round-0.npz")["stage"])
+    ticks = len(records.read_record(tmp_path / "out.round-0.npz")["stage"])
     expected = len({*range(0, ticks, 7), ticks - 1})
     with Image.open(gif) as image:
         assert image.size[0] == 200
@@ -155,7 +156,7 @@ def test_the_mp4_opens_with_the_requested_size(tmp_path: Path) -> None:
         pytest.skip("no ffmpeg binary is available (the CI image has none; the wheel's own binary is used locally)")
     video = tmp_path / "out.mp4"
     play.run(_scenario(), seed=SEED, rounds=1, replay=video, record_base=tmp_path / "out", size=128, step=10)
-    ticks = len(play.read_record(tmp_path / "out.round-0.npz")["stage"])
+    ticks = len(records.read_record(tmp_path / "out.round-0.npz")["stage"])
     reader = imageio.get_reader(str(video))
     frames = list(reader.iter_data())
     reader.close()
@@ -211,15 +212,15 @@ def _record() -> dict[str, Any]:
 
 
 def _frame() -> Image.Image:
-    return play.draw_frames(_scenario().sim_map, _record(), size=400, step=1000)[0]
+    return next(render.iter_frames(_scenario().sim_map, _record(), size=400, step=1000))
 
 
 def test_a_wide_map_fills_the_frame_width_without_stretching() -> None:
     image = _frame()
-    area = {play.AREA_FILL, play.AREA_EDGE}
+    area = {render.AREA_FILL, render.AREA_EDGE}
     pixels = image.load()
     assert pixels is not None
-    legend_top = image.size[1] - play.LEGEND_BAND
+    legend_top = image.size[1] - render.LEGEND_BAND
     points = [(x, y) for y in range(legend_top) for x in range(image.size[0]) if pixels[x, y] in area]
     width = max(x for x, _ in points) - min(x for x, _ in points) + 1
     depth = max(y for _, y in points) - min(y for _, y in points) + 1
@@ -229,9 +230,9 @@ def test_a_wide_map_fills_the_frame_width_without_stretching() -> None:
 
 def test_every_frame_shows_the_legend_colours() -> None:
     image = _frame()
-    legend = image.crop((0, image.size[1] - play.LEGEND_BAND, image.size[0], image.size[1]))
+    legend = image.crop((0, image.size[1] - render.LEGEND_BAND, image.size[0], image.size[1]))
     colours = {c for _, c in legend.getcolors(maxcolors=1 << 20) or []}
-    for colour in (*play.TEAM_COLOURS, play.DEAD_COLOUR, *play.OBJECTIVE_COLOURS):
+    for colour in (*render.TEAM_COLOURS, render.DEAD_COLOUR, *render.OBJECTIVE_COLOURS):
         assert colour in colours
 
 
