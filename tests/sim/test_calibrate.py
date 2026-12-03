@@ -170,3 +170,13 @@ def test_the_report_header_records_the_fit_and_report_cell_sizes(report: Any) ->
     assert report["report_cell"] == 64.0
     assert report["fit"]["max_iterations"] == 1
     assert report["fit"]["population"] == 2
+
+
+def test_a_confirmation_is_carried_into_the_report_and_leaves_the_fit_unchanged(tmp_path: Path, report: Any) -> None:
+    confirmation = {"reports": 1, "maps": [{"map": "alpha", "strategies": 2, "disagreements": []}]}
+    with_it = calibrate(
+        build(tmp_path), rounds=3, fit_rounds=2, max_iterations=1, population=2, held_out=2, confirmation=confirmation
+    )
+    assert with_it["confirmation"] == confirmation
+    assert "confirmation" not in report
+    assert {k: v for k, v in with_it.items() if k != "confirmation"} == report

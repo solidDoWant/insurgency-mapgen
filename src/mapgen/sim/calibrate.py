@@ -503,8 +503,13 @@ def calibrate(
     fit_rounds: int = FIT_ROUNDS,
     max_iterations: int = FIT_ITERATIONS,
     population: int = FIT_POPULATION,
+    confirmation: dict[str, object] | None = None,
 ) -> dict[str, object]:
-    """Fit on the fit maps, then report every map and the ranking agreement on the held-out maps."""
+    """Fit on the fit maps, then report every map and the ranking agreement on the held-out maps.
+
+    `confirmation` (from `mapgen.sim.confirm.calibration_input`) is carried into the report unchanged: the
+    engine's disagreements with simulated strategies are read next to the fit and do not change it.
+    """
     by_name = {m.name: m for m in maps}
     if len(by_name) != len(maps) or len(maps) < 2:
         raise CalibrationError("calibration needs at least two maps with different names")
@@ -560,7 +565,9 @@ def calibrate(
             if all(len(p) == 2 for p in pairs)
             else None,
         }
+    extra: dict[str, object] = {} if confirmation is None else {"confirmation": confirmation}
     return {
+        **extra,
         "schema": {"name": SCHEMA_NAME, "version": SCHEMA_VERSION},
         "seed": seed,
         "split": {"seed": split_seed, "fit": fit_names, "held_out": held_names},

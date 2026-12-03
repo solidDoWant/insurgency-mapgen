@@ -83,6 +83,8 @@ class BuildInput:
     puppet_hold: bool = False
     # True plays the puppets through the layered skills; the plugin runs their level-0 intents every tick.
     puppet_intents: bool = False
+    # An attackers' genome of the co-evolution, by parameter name; the puppets replay that strategy (layered skills).
+    puppet_strategy: dict[str, float] | None = None
     mode: RoundMode = "checkpoint"
     # The caller's hash of what the build compiles; the gateway compares it with the one of ``from_build``.
     spec_sha256: str | None = None
@@ -129,6 +131,7 @@ class PlaytestInput:
     puppet_fire: bool = True
     puppet_hold: bool = False
     puppet_intents: bool = False
+    puppet_strategy: dict[str, float] | None = None
     from_build: str | None = None
     schema_version: int = SCHEMA_VERSION
 

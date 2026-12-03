@@ -86,6 +86,7 @@ from mapgen.report.built import (
 )
 from mapgen.report.html import INDEX_FILE, REPORT_FILE, render_index, render_report
 from mapgen.report.plan import PlanError, read_events, read_heat, render_plan, write_plans
+from mapgen.sim import confirm as sim_confirm
 from mapgen.sim import evolve as sim_evolve
 from mapgen.sim.calibrate import (
     FIT_ITERATIONS,
@@ -100,6 +101,7 @@ from mapgen.sim.calibrate import (
     write_report,
 )
 from mapgen.sim.calibrate import calibrate as calibrate_maps
+from mapgen.sim.confirm import calibration_input, read_genome, read_report
 from mapgen.sim.exploit import ExploitSearch, read_archive
 from mapgen.sim.map import SIM_CACHE_ENV, SimMapError, build_sim_map, sim_cache_dir, write_sim_map
 from mapgen.sim.screen import SCREEN_ROUNDS, ScreenError, SimScreen, read_thresholds, thresholds_from_corpus
@@ -380,6 +382,7 @@ def _remote_build(arguments: argparse.Namespace) -> int:
             puppet_fire=not arguments.no_puppet_fire,
             puppet_hold=arguments.puppet_hold,
             puppet_intents=arguments.puppet_intents,
+            puppet_strategy=read_genome(arguments.puppet_strategy) if arguments.puppet_strategy else None,
         )
         result = remote_build(
             gateway,
@@ -388,7 +391,7 @@ def _remote_build(arguments: argparse.Namespace) -> int:
             wait_seconds=arguments.wait_minutes * 60.0,
             progress=lambda message: print(message, file=sys.stderr),
         )
-    except (RemoteBuildError, OSError) as error:
+    except (RemoteBuildError, sim_confirm.ConfirmError, OSError) as error:
         print(f"mapgen: {error}", file=sys.stderr)
         return 1
     for path in result.files:
@@ -472,6 +475,7 @@ def _loop(arguments: argparse.Namespace, registry: Registry) -> int:
         no_puppet_fire=False,
         puppet_hold=False,
         puppet_intents=False,
+        puppet_strategy=None,
     )
     report = argparse.Namespace(
         map=name,
@@ -1020,6 +1024,16 @@ def _add_remote_build_parser(commands: "argparse._SubParsersAction[argparse.Argu
         action="store_true",
         help="with --puppets, the brain sends level-0 intents of the layered skills, which the plugin runs every tick",
     )
+    remote.add_argument(
+        "--puppet-strategy",
+        type=Path,
+        default=None,
+        metavar="GENOME",
+        help=(
+            "with --puppets, replay this attackers' genome (a `strategy-N.genome.json` of `mapgen sim confirm plan`) "
+            "through the layered skills; it implies --puppet-intents"
+        ),
+    )
     remote.add_argument("--vmf", type=Path, default=None, help="send this VMF instead of the built one (tests only)")
     remote.add_argument("--wait-minutes", type=float, default=240.0, help="give up waiting after this long")
     remote.set_defaults(handler=_remote_build)
@@ -1047,12 +1061,55 @@ def _sim_calibrate(arguments: argparse.Namespace) -> int:
             fit_rounds=arguments.fit_rounds,
             max_iterations=arguments.max_iterations,
             population=arguments.population,
+            confirmation=calibration_input([read_report(p) for p in arguments.confirmation])
+            if arguments.confirmation
+            else None,
         )
         write_report(document, arguments.out)
     except (CalibrationError, *INPUT_ERRORS, OSError) as error:
         print(f"mapgen: {error}", file=sys.stderr)
         return 1
     print(arguments.out)
+    return 0
+
+
+def _sim_confirm_plan(arguments: argparse.Namespace) -> int:
+    try:
+        archive = json.loads(arguments.archive.read_text(encoding="utf-8"))
+        paths = sim_confirm.write_plan(sim_confirm.plan(archive, arguments.map, arguments.count), arguments.out)
+    except (sim_confirm.ConfirmError, *INPUT_ERRORS, OSError) as error:
+        print(f"mapgen: {error}", file=sys.stderr)
+        return 1
+    for path in paths:
+        print(path)
+    return 0
+
+
+def _sim_confirm_report(arguments: argparse.Namespace) -> int:
+    try:
+        if (arguments.stock is None) == (arguments.bsp is None):
+            raise sim_confirm.ConfirmError("give the map with exactly one of --stock and --bsp")
+        item = sim_evolve.load_maps(
+            arguments.cache or sim_cache_dir(),
+            arguments.corpus or default_corpus_dir(),
+            [arguments.stock] if arguments.stock else [],
+            [arguments.bsp] if arguments.bsp else [],
+        )[0]
+        document = sim_confirm.report(
+            json.loads(arguments.plan.read_text(encoding="utf-8")),
+            item,
+            arguments.engine_dir,
+            rounds=arguments.rounds,
+            seed=arguments.seed,
+        )
+        arguments.out.parent.mkdir(parents=True, exist_ok=True)
+        arguments.out.write_bytes(dumps(document))
+    except (sim_confirm.ConfirmError, sim_evolve.EvolveError, *INPUT_ERRORS, OSError) as error:
+        print(f"mapgen: {error}", file=sys.stderr)
+        return 1
+    print(arguments.out)
+    for run in document["disagreements"]:
+        print(f"disagreement: {run}")
     return 0
 
 
@@ -1096,6 +1153,36 @@ def _sim_thresholds(arguments: argparse.Namespace) -> int:
     return 0
 
 
+def _add_confirm_parser(sim_commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
+    confirm = sim_commands.add_parser(
+        "confirm",
+        help="replay a map's top strategies in the engine and compare with the simulator",
+        description=(
+            "`plan` picks the best attacker strategies of an archive and writes plan.json and one genome file for "
+            "each, which `mapgen remote-build --puppets N --puppet-strategy` replays in the engine. `report` compares "
+            "the engine runs (folders named in the plan) with the simulator and marks each disagreement."
+        ),
+    )
+    confirm_commands = confirm.add_subparsers(dest="confirm_command", required=True, metavar="COMMAND")
+    plan = confirm_commands.add_parser("plan", help="pick the top strategies of an archive and write the replay files")
+    plan.add_argument("archive", type=Path, help="the archive.json of `mapgen sim evolve`")
+    plan.add_argument("--map", required=True, help="the map the strategies were evolved on")
+    plan.add_argument("--count", type=int, default=sim_confirm.DEFAULT_COUNT, help="strategies to replay")
+    plan.add_argument("--out", type=Path, required=True, help="output directory")
+    plan.set_defaults(handler=_sim_confirm_plan)
+    compare = confirm_commands.add_parser("report", help="compare the engine runs of a plan with the simulator")
+    compare.add_argument("plan", type=Path, help="the plan.json")
+    compare.add_argument("engine_dir", type=Path, help="the folder with one run folder for each strategy of the plan")
+    compare.add_argument("--stock", default=None, metavar="NAME", help="the map is a stock map in the sim cache")
+    compare.add_argument("--bsp", type=Path, default=None, help="the map is this generated BSP")
+    compare.add_argument("--cache", type=Path, default=None, help=f"the sim cache (default: ${SIM_CACHE_ENV})")
+    compare.add_argument("--corpus", type=Path, default=None, help="the corpus directory (for a stock map's BSP)")
+    compare.add_argument("--rounds", type=int, default=sim_confirm.SIM_ROUNDS, help="simulated rounds")
+    compare.add_argument("--seed", type=int, default=sim_confirm.SIM_SEED)
+    compare.add_argument("--out", type=Path, default=Path("confirmation.json"), help="the report file")
+    compare.set_defaults(handler=_sim_confirm_report)
+
+
 def _add_sim_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
     sim = commands.add_parser("sim", help="the playtest simulator")
     sim_commands = sim.add_subparsers(dest="sim_command", required=True, metavar="COMMAND")
@@ -1136,7 +1223,16 @@ def _add_sim_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParse
     calibrate.add_argument("--fit-rounds", type=int, default=FIT_ROUNDS, help="simulated rounds in each fit evaluation")
     calibrate.add_argument("--max-iterations", type=int, default=FIT_ITERATIONS, help="generations of the fit")
     calibrate.add_argument("--population", type=int, default=FIT_POPULATION, help="population multiplier of the fit")
+    calibrate.add_argument(
+        "--confirmation",
+        action="append",
+        default=[],
+        type=Path,
+        metavar="REPORT",
+        help="a `mapgen sim confirm report` file; its disagreements are listed in the report (the fit is unchanged)",
+    )
     calibrate.set_defaults(handler=_sim_calibrate)
+    _add_confirm_parser(sim_commands)
     evolve = sim_commands.add_parser(
         "evolve",
         help="co-evolve attacker and defender policies and write the archive and hall of fame",
