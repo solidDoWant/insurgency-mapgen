@@ -16,7 +16,7 @@ matrix is built once from the mesh when the map has none.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Hashable, Sequence
 from dataclasses import dataclass
 from typing import Any, Final
 
@@ -141,6 +141,9 @@ class SampleLog:
     def __init__(self, period: float) -> None:
         self.every = round(period / TICK)
 
+    def trace_key(self) -> Hashable:
+        return self.every
+
     def setup(self, batch: JaxBatch) -> State:
         rounds, agents = batch.alive.shape
         count = batch.limit_ticks // self.every + 1
@@ -164,6 +167,9 @@ class SampleLog:
 
 class KillLog:
     """The position of every victim, in the order the deaths happened."""
+
+    def trace_key(self) -> Hashable:
+        return MAX_KILLS
 
     def setup(self, batch: JaxBatch) -> State:
         rounds, agents = batch.alive.shape
@@ -203,6 +209,9 @@ class RouteWatch:
         self.exclusive = {a: k for k, route in enumerate(routes) for a in route if counts[a] == 1}
         self.side = side
 
+    def trace_key(self) -> Hashable:
+        return self.side
+
     def setup(self, batch: JaxBatch) -> State:
         ids = batch.geometry.ids
         self._route_of = jnp.asarray([self.exclusive.get(int(a), -1) for a in ids], jnp.int32)
@@ -233,6 +242,9 @@ class DefenderTally:
         self.objectives = np.array([st.objective.position if st.objective else none for st in sim.stages] or [none])
         self.first = first_defender
         self.near = near
+
+    def trace_key(self) -> Hashable:
+        return (self.first, self.near)
 
     def setup(self, batch: JaxBatch) -> State:
         rounds = batch.alive.shape[0]
