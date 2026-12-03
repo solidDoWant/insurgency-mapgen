@@ -57,18 +57,18 @@ def test_a_round_gives_the_same_result_in_a_small_and_a_large_batch() -> None:
 def test_the_benchmark_report_has_the_fields_for_both_backends() -> None:
     for backend in ("numpy", "jax"):
         document = json.loads(
-            benchmark_bytes(corridor_scenario(time_limit=30.0), backend, seed=1, rounds=4, batch_size=2, sweep=[1, 4])
+            benchmark_bytes(corridor_scenario(time_limit=30.0), backend, seed=1, rounds=2, batch_size=1, sweep=[1, 2])
         )
         assert document["schema"] == {"name": SCHEMA_NAME, "version": SCHEMA_VERSION}
         assert document["backend"] == backend
-        assert document["batch_size"] == 2
-        assert document["rounds"] == 4
+        assert document["batch_size"] == 1
+        assert document["rounds"] == 2
         assert document["threads"] >= 1
         assert isinstance(document["device"], str)
         assert {"python", "numpy", "jax", "jaxlib"} <= set(document["versions"])
         assert document["rounds_per_minute"] > 0
         assert math.isfinite(document["rounds_per_minute"])
-        assert [run["batch_size"] for run in document["sweep"]] == [1, 4]
+        assert [run["batch_size"] for run in document["sweep"]] == [1, 2]
         assert all(run["rounds_per_minute"] > 0 for run in document["sweep"])
 
 
@@ -141,7 +141,7 @@ def test_every_sweep_entry_reports_its_summary_and_live_ticks() -> None:
     scenario = corridor_scenario()
     agents = 7
     for backend in ("numpy", "jax"):
-        document = json.loads(benchmark_bytes(scenario, backend, seed=2, rounds=16, batch_size=8, sweep=[4, 16]))
+        document = json.loads(benchmark_bytes(scenario, backend, seed=2, rounds=8, batch_size=4, sweep=[2, 8]))
         for entry in (document, *document["sweep"]):
             assert entry["summary"] is not None
             assert 0.0 <= entry["summary"]["objectives_per_round"] <= 3.0

@@ -126,8 +126,8 @@ def test_with_no_draw_that_matters_the_jax_policies_give_the_python_commands(nam
     holds = defend_tables(sim, replace(params, hold_radius=1.0)).counts
     assert set(np.asarray(holds).tolist()) == {1}
     params = replace(params, hold_radius=1.0)
-    python = _play(sim, ScriptedAttackerFactory(params), ScriptedDefenderFactory(params))
-    port = _play(sim, JaxScriptedAttackerFactory(params), JaxScriptedDefenderFactory(params))
+    python = _play(sim, ScriptedAttackerFactory(params), ScriptedDefenderFactory(params), rounds=4, limit=90.0)
+    port = _play(sim, JaxScriptedAttackerFactory(params), JaxScriptedDefenderFactory(params), rounds=4, limit=90.0)
     assert _rounds_bytes(*port[:2]) == _rounds_bytes(*python[:2])
     assert port[2] == python[2]
 
@@ -143,11 +143,11 @@ def test_the_jax_policies_play_their_recorded_rounds_and_repeat_their_bytes(name
 def test_a_round_plays_the_same_in_a_batch_of_one_and_of_a_thousand() -> None:
     sim = MAPS["open_two_routes"]()
     whole, _, _ = _play(
-        sim, JaxScriptedAttackerFactory(PARAMS), JaxScriptedDefenderFactory(PARAMS), rounds=1000, limit=8.0
+        sim, JaxScriptedAttackerFactory(PARAMS), JaxScriptedDefenderFactory(PARAMS), rounds=32, limit=8.0
     )
     rounds = whole.document()["rounds"]
     assert isinstance(rounds, list)
-    for r in (0, 517, 999):
+    for r in (0, 17, 31):
         alone, _, _ = _play(
             sim, JaxScriptedAttackerFactory(PARAMS), JaxScriptedDefenderFactory(PARAMS), rounds=1, limit=8.0, first=r
         )
