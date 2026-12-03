@@ -295,3 +295,33 @@ def test_enough_points_on_the_defenders_side_are_kept_identically_on_every_run()
     first = spawn_rings(parse_spec(load_yaml(LOBBY))[0])  # type: ignore[arg-type]
     assert first == spawn_rings(parse_spec(load_yaml(LOBBY))[0])  # type: ignore[arg-type]
     assert len(first["only"]) >= RING_MIN_POINTS
+
+
+# The objective's yard and a lobby both join the attackers' start, so the lobby is as near the
+# attackers as the objective is and no area lies behind the objective.
+TIED_LOBBY = """
+mapspec: 1
+map: {name: tied, sky_height: 512, light: {pitch: -60, yaw: 45, brightness: 200}}
+areas:
+  - {id: start, kind: yard, min: [0, 0, 0], size: [768, 768, 256]}
+  - {id: yard, kind: yard, min: [784, 0, 0], size: [768, 768, 256]}
+  - {id: lobby, kind: room, min: [0, 784, 0], size: [768, 768, 256]}
+openings:
+  - {id: door, between: [start, yard], kind: door, offset: 64, width: 96, height: 128}
+  - {id: hall, between: [start, lobby], kind: door, offset: 64, width: 96, height: 128}
+stages:
+  - id: only
+    objective: {kind: capture, zone: {min: [1072, 304, 0], size: [192, 192, 128]}}
+    attackers: {area: start, zone: {min: [0, 0, 0], size: [768, 768, 128]}, points: 8}
+    defenders: {area: lobby, zone: {min: [0, 784, 0], size: [768, 768, 128]}, points: 8}
+"""
+
+
+def test_a_ring_shortage_names_the_nearby_areas_and_the_rule_that_turned_each_away() -> None:
+    spec, errors = parse_spec(load_yaml(TIED_LOBBY))
+    assert spec is not None, errors
+    [finding] = [f for f in ring_shortages(spec) if f.code == "ring-points-short"]
+    assert "area lobby: " in finding.message
+    assert "attackers' side" in finding.message.split("area lobby: ")[1].split(";")[0]
+    assert "area start: " in finding.message
+    assert "attackers' route" in finding.message.split("area start: ")[1].split(";")[0]
