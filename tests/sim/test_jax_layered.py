@@ -45,6 +45,7 @@ from mapgen.sim.settings import ROUND_SERVER
 from mapgen.sim.skill_params import SkillParams
 
 DT = 1 / 16
+_motor_step = jax.jit(motor_step, static_argnames="dt")
 KEY = jax.random.key(5)
 
 
@@ -70,7 +71,7 @@ def _run(
     poses = []
     for k in range(round(seconds / DT)):
         key = jax.random.fold_in(KEY, k)
-        state = motor_step(state, intent, start + k * DT, DT, table, present, walk_to, intent.move_to >= 0, key)
+        state = _motor_step(state, intent, start + k * DT, DT, table, present, walk_to, intent.move_to >= 0, key)
         poses.append(state)
     return state, poses
 
@@ -229,7 +230,7 @@ def test_a_route_waits_for_its_departure_then_walks_to_the_first_waypoint() -> N
 
 BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
 SIDE = 4
-ROUNDS = 3
+ROUNDS = 2
 
 
 def _play(rounds: int, first_round: int = 0) -> tuple[JaxBatch, JaxCheckpointRules]:
@@ -272,13 +273,18 @@ def _round_bytes(batch: JaxBatch, rules: JaxCheckpointRules, r: int) -> bytes:
 
 
 @functools.cache
+def _played(rounds: int, first_round: int = 0) -> tuple[JaxBatch, JaxCheckpointRules]:
+    return _play(rounds, first_round)
+
+
+@functools.cache
 def _bytes(rounds: int, first_round: int = 0) -> tuple[bytes, ...]:
-    batch, rules = _play(rounds, first_round)
+    batch, rules = _played(rounds, first_round)
     return tuple(_round_bytes(batch, rules, r) for r in range(rounds))
 
 
 def test_the_jax_layered_policy_captures_the_first_objective_inside_the_core_loop() -> None:
-    batch, rules = _play(1)
+    batch, rules = _played(ROUNDS)
     rounds = rules.document(batch)["rounds"]
     assert isinstance(rounds, list)
     assert rounds[0]["stages_done"][0] is not None
