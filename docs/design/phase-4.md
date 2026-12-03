@@ -124,6 +124,7 @@ Phase 3's stock bots are poor playtesters: Security co-op bots only escort a hum
        | L2 counterattacks | | |
 
        - Each stage sets the feature flags of item A. Each stage turns on only what it teaches.
+       - Every stage from L0 on samples the skill knobs per agent and the team skill compositions of item 10 (decision 73). The knob values are model inputs.
        - Episodes are micro-scenarios a few seconds long, not 15-minute rounds, until the late stages.
        - Our own generator makes the training micro-maps: corridors, corners and room clusters at different sizes.
        - Each neural level starts from behaviour cloning of our scripted policies (warm start).
@@ -134,6 +135,7 @@ Phase 3's stock bots are poor playtesters: Security co-op bots only escort a hum
        - **L2:** the objective success against fixed defender benchmarks.
 
        Learning curves must improve against frozen benchmarks, not only against self-play opponents. Hold-out scenarios and maps are never used for training. A stage's exam runs with the same feature flags (item A) as its training.
+       - **Skill settings (decision 73).** Each stage's exam runs at low, mid, high and mixed skill settings. A pass needs monotone results: higher skill does at least as well as lower skill. It also needs sensible style at each setting, for example fewer peeks at high reaction time.
     7. **Training dashboard.** The dashboard is local first (item C). It shows:
        - the curriculum stage, the exam scores and Elo against the benchmarks;
        - the learning curves, rounds per minute and the worker count;
@@ -148,6 +150,14 @@ Phase 3's stock bots are poor playtesters: Security co-op bots only escort a hum
 
        Recordings stay on the VM and in Harbor, never in git.
     9. **Later: the Workshop map corpus.** The owner's main and test servers have hundreds of Workshop maps. They join calibration and training (for generalisation) once calibration works on the 13 stock maps. Workshop content stays in Harbor and on the VM, never in git. Navs are generated where they are missing, and maps whose objective scripts fail are skipped.
+    10. **Skill knobs as model inputs and mixed-skill teams (decision 73, from the owner).** Difficulty is a set of settings, not a set of models. One trained model covers easy to hard.
+       - **Knobs at level 0.** Each agent has skill knobs at level 0. They are limits on top of the learned decisions: reaction time, aim error (spread and tracking lag), decision-timing noise, and optionally sight range and awareness delay. They are runtime settings. Changing them never needs retraining.
+       - **Training across the range (domain randomisation).** Training samples the knobs per agent at the start of each episode. For example, reaction time is 150 to 600 ms, and aim error runs from low to high.
+       - **Knobs as inputs.** Each agent's own knob values are an input to its level-1 model. The knob values of the whole team, per agent, are an input to level 2. The policies adapt their style to their skill. Slow or inaccurate bots hold angles and avoid peeks. Fast and accurate bots push.
+       - **Team skill compositions.** Each episode samples one composition for the teams: all low, all high, mixed (a random blend, for example 2 high, 3 mid and 1 low), or uneven sides (strong attackers against weak defenders, and the reverse). Level 2 sees the skill of each agent. So it can learn to give hard jobs (entry, flank) to strong bots and easy jobs (cover, hold) to weak bots.
+       - **Exams.** The exams of item 6 cover skill settings (see there).
+       - **Outside the trained range.** If a setting falls outside the trained range, fine-tune from the checkpoint. Never retrain from scratch.
+       - **Live play, later.** The difficulty setting of the server chooses the skill composition of the team, as one knob or as per-bot values. Nothing else changes.
 
 ## Scenario 7 terms
 
