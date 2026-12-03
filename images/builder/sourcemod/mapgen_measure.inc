@@ -178,7 +178,7 @@ void MeasureBegin(int client)
             }
         }
     }
-    LogToGame("mapgen_puppet measure_start uid=%d tries=%d", GetClientUserId(client), g_measureTries);
+    SetupLog("mapgen_puppet measure_start uid=%d tries=%d", GetClientUserId(client), g_measureTries);
     g_measureState = g_measureTries > 0 ? MEASURE_TELEPORT : MEASURE_DONE;
     if (g_measureTries == 0)
     {
