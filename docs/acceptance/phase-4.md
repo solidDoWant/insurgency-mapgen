@@ -55,3 +55,17 @@ Each automated scenario lists its tests on its `Tests:` line, as pytest node IDs
 
 16. The trace format (schema version, random per-session ids with no names or SteamIDs, positions at 16 Hz or better, view direction, events) is documented, and a synthetic or operator-recorded fixture trace loads into the same occupancy, kill-location and lifetime distributions the calibration compares.
     Tests: `tests/sim/test_trace.py::test_fixture_matches_the_distributions_of_the_same_events_as_engine_samples`, `tests/sim/test_trace.py::test_identifying_player_field_is_refused`, `tests/sim/test_trace.py::test_out_of_range_value_is_refused`
+
+**Hierarchical policies (draft, decision 71)**
+
+These scenarios are **drafts** for the owner to approve. The operator asked for them. The design is Part 9 of `docs/design/phase-4.md`.
+
+17. **Draft.** After the scripted policies are split into level 0 (motor control), level 1 (skills) and level 2 (team commander), the same map, settings and seed give the same simulated rounds as before the split: the scenario 7 and 9 tests still pass, and the calibration gives the same results.
+    Tests:
+18. **Draft.** Given the same observations, the level-0 primitives and the level-1 skills give the same commands in the simulator and through the puppet brain (a recorded observation stream replays to identical commands).
+    Tests:
+19. **Draft.** Adversarial co-evolution of an attacker and a defender population with the same seed gives byte-identical results, and the run keeps a hall of fame of past champions and a MAP-Elites archive by style (route, aggression, group size).
+    Tests:
+20. **Draft.** On a generated map, the per-map exploit search starts from the archive, finishes within its time budget of 2 to 5 minutes, and reports its four findings (attackers win too easily, defenders always hold, most kills at or near spawn zones, the outcome depends on one sight line or route) in shadow mode, where the findings do not block the map.
+    Tests:
+21. **Draft. (O)** A confirmation run replays a map's top strategies with puppets in the engine, using the same level-1 and level-2 code, and its report compares the engine results with the simulator results for each strategy.
