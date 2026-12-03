@@ -85,6 +85,14 @@
 				"library"	"server"
 				"linux"		"@_ZN10CINSPlayer12ForceRespawnEv"
 			}
+			// Called with SDKCall by mapgen_puppet, not detoured: queues user commands for a player,
+			// which its PhysicsSimulate then runs through PlayerRunCommand. The game's NextBot
+			// players feed their own commands the same way.
+			"CBasePlayer::ProcessUsercmds"
+			{
+				"library"	"server"
+				"linux"		"@_ZN11CBasePlayer15ProcessUsercmdsEP8CUserCmdiiib"
+			}
 		}
 		"Functions"
 		{

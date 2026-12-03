@@ -28,11 +28,13 @@ For each bad answer, the plugin writes `mapgen_puppet answer_failed reason=R sta
 
 Once per game second, during a round, the plugin writes one line for each living puppet:
 
-`mapgen_puppet input uid=U move=M stance=S aim=A fire=F runcmds=N buttons=B vel=X,Y,Z angles=P,Y t=T`
+`mapgen_puppet input uid=U move=M stance=S aim=A fire=F usercmds=C runcmds=N buttons=B vel=X,Y,Z angles=P,Y read_vel=VX,VY,VZ read_angles=RP,RY t=T`
 
 - `move`, `stance` and `fire` are the command that the puppet holds. `move` is `point` for a move to a point. `aim` is `none`, `agent` or `point`.
+- `usercmds` is the number of user commands that the plugin gave the game for the puppet in the last second. A user command is the input of one player for one tick. No network client sends user commands for a puppet. So, in each game frame, the plugin gives the game one user command for each living puppet with `CBasePlayer::ProcessUsercmds`. The game bots get their user commands in the same way. If `usercmds` is 0 in a round, the plugin has no `ProcessUsercmds` (see `unsupported reason=no_usercmd_gamedata`).
 - `runcmds` is the number of times that `OnPlayerRunCmd` ran for the puppet in the last second. The engine calls `OnPlayerRunCmd` once for each user command that it runs for a player. If `runcmds` is 0, the engine ran no user command for the puppet, and the plugin cannot move it.
 - `buttons`, `vel` and `angles` are the last values that `OnPlayerRunCmd` set: the button bits, the move input (forward, side, up) and the view angles (pitch, yaw). They are 0 until `OnPlayerRunCmd` runs for the first time.
+- `read_vel` and `read_angles` are the velocity of the puppet (x, y, z, in units per second) and its view angles (pitch, yaw). The plugin reads them from the game after the last user command ran. They show if the game moved and turned the puppet. They are 0 until a user command runs.
 
 ## Request
 

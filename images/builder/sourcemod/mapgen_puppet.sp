@@ -2,7 +2,15 @@
 //
 // The plugin adds mapgen_puppet_count fake clients to Security and drives them every tick through
 // OnPlayerRunCmd. Fake clients made by CreateFakeClient are not NextBots, so the game runs no bot
-// behaviour on them and does not overwrite their input. Every 0.1 game seconds the plugin POSTs the
+// behaviour on them and does not overwrite their input. The engine also runs no user command for a
+// fake client on its own: no network client sends one, so OnPlayerRunCmd would never run. Each game
+// frame the plugin therefore queues one user command for each living puppet with
+// CBasePlayer::ProcessUsercmds, the call the game's NextBot players use to feed their own commands.
+// The player's PhysicsSimulate runs it through PlayerRunCommand in the same tick, so the game's own
+// movement and weapon code acts on it. The command the plugin passes is zero except its command
+// number and tick (the first two fields after the vtable pointer, as in every Source engine
+// CUserCmd); OnPlayerRunCmd then sets the move input, view angles and buttons from the brain's
+// command through SourceMod, which knows the game's CUserCmd layout. Every 0.1 game seconds the plugin POSTs the
 // puppets' observations as one JSON document to mapgen_puppet_url (the brain, an HTTP server on
 // 127.0.0.1 in the round server's pod) and applies the commands it gets back. HTTP and JSON come
 // from the sm-ripext extension, which tug2's Dockerfile installs the same way. The protocol is in
@@ -14,8 +22,9 @@
 // player that is not a puppet is skipped and does not make the answer bad, so a brain may answer
 // for more players than there are puppets.
 //
-// Once per game second the plugin logs, for each puppet, the command it holds and what
-// OnPlayerRunCmd last set (buttons, move input, view angles) and how often it ran in that second.
+// Once per game second the plugin logs, for each puppet, the command it holds, how many user
+// commands it queued, what OnPlayerRunCmd last set (buttons, move input, view angles) and how often
+// it ran in that second, and the velocity and view angles read back after the last command ran.
 // It logs from a timer, not from OnPlayerRunCmd, so the line also shows a puppet whose user
 // commands the engine never runs.
 //
@@ -57,6 +66,12 @@
 // not have is refused, and the next attempt tries the next one.
 #define SQUAD_SEARCH 4
 #define SLOT_SEARCH 8
+// Bytes of the user command passed to ProcessUsercmds: more than any Source engine CUserCmd, so the
+// game's copy reads only zeroes past the fields the plugin sets. The byte offsets of its command
+// number and tick count follow the vtable pointer of the 32-bit server.
+#define USERCMD_BYTES 1024
+#define USERCMD_COMMAND_NUMBER 4
+#define USERCMD_TICK_COUNT 8
 
 #define INS_ATTACK1 (1 << 0)
 #define INS_DUCK (1 << 2)
@@ -96,6 +111,11 @@ ConVar g_count;
 ConVar g_url;
 ConVar g_turnRate;
 Handle g_forceRespawn = null;
+Handle g_processUsercmds = null;
+// The user command each puppet gets every frame; the game copies it, so it stays zero except for
+// the command number and tick written before each call.
+char g_userCmd[USERCMD_BYTES];
+int g_commandNumber = 0;
 
 int g_puppets[MAX_PUPPETS];
 // The game time each puppet in g_puppets was made, in the same order.
@@ -137,6 +157,11 @@ int g_runCmds[MAXPLAYERS + 1];
 int g_setButtons[MAXPLAYERS + 1];
 float g_setVel[MAXPLAYERS + 1][3];
 float g_setAngles[MAXPLAYERS + 1][3];
+// User commands queued for each client since the last diagnostic line, and its velocity and view
+// angles read back after the last command ran.
+int g_userCmds[MAXPLAYERS + 1];
+float g_readVel[MAXPLAYERS + 1][3];
+float g_readAngles[MAXPLAYERS + 1][3];
 
 // Recent events of each client: kind, game time, position.
 char g_eventKind[MAXPLAYERS + 1][EVENTS_KEPT][16];
@@ -164,6 +189,17 @@ public void OnPluginStart()
         if (PrepSDKCall_SetFromConf(conf, SDKConf_Signature, "CINSPlayer::ForceRespawn"))
         {
             g_forceRespawn = EndPrepSDKCall();
+        }
+        StartPrepSDKCall(SDKCall_Player);
+        if (PrepSDKCall_SetFromConf(conf, SDKConf_Signature, "CBasePlayer::ProcessUsercmds"))
+        {
+            // A plugin string is passed as a pointer to the plugin's own bytes: the CUserCmd array.
+            PrepSDKCall_AddParameter(SDKType_String, SDKPass_Pointer);
+            PrepSDKCall_AddParameter(SDKType_PlainOldData, SDKPass_Plain);
+            PrepSDKCall_AddParameter(SDKType_PlainOldData, SDKPass_Plain);
+            PrepSDKCall_AddParameter(SDKType_PlainOldData, SDKPass_Plain);
+            PrepSDKCall_AddParameter(SDKType_Bool, SDKPass_Plain);
+            g_processUsercmds = EndPrepSDKCall();
         }
         delete conf;
     }
@@ -248,6 +284,9 @@ void ResetCommand(int client)
     g_setButtons[client] = 0;
     g_setVel[client] = NULL_VECTOR;
     g_setAngles[client] = NULL_VECTOR;
+    g_userCmds[client] = 0;
+    g_readVel[client] = NULL_VECTOR;
+    g_readAngles[client] = NULL_VECTOR;
     g_eventNext[client] = 0;
     for (int e = 0; e < EVENTS_KEPT; e++)
     {
@@ -597,6 +636,10 @@ public void Event_RoundStart(Event event, const char[] name, bool dontBroadcast)
     if (wanted > 0)
     {
         SetupLog("mapgen_puppet start count=%d", wanted);
+        if (g_processUsercmds == null)
+        {
+            SetupLog("mapgen_puppet unsupported reason=no_usercmd_gamedata");
+        }
     }
     EnsurePuppets();
     SeatPuppets();
@@ -1088,13 +1131,58 @@ public Action Timer_Diagnostic(Handle timer)
         {
             strcopy(move, sizeof(move), DIRECTION_NAMES[g_move[client]]);
         }
-        LogToGame("mapgen_puppet input uid=%d move=%s stance=%s aim=%s fire=%d runcmds=%d buttons=%d vel=%.1f,%.1f,%.1f angles=%.1f,%.1f t=%.2f",
+        LogToGame("mapgen_puppet input uid=%d move=%s stance=%s aim=%s fire=%d usercmds=%d runcmds=%d buttons=%d vel=%.1f,%.1f,%.1f angles=%.1f,%.1f read_vel=%.1f,%.1f,%.1f read_angles=%.1f,%.1f t=%.2f",
             GetClientUserId(client), move, STANCE_NAMES[g_stance[client]], AIM_NAMES[g_aimKind[client]], g_fire[client],
-            g_runCmds[client], g_setButtons[client], g_setVel[client][0], g_setVel[client][1], g_setVel[client][2],
-            g_setAngles[client][0], g_setAngles[client][1], RoundTime());
+            g_userCmds[client], g_runCmds[client], g_setButtons[client], g_setVel[client][0], g_setVel[client][1],
+            g_setVel[client][2], g_setAngles[client][0], g_setAngles[client][1],
+            g_readVel[client][0], g_readVel[client][1], g_readVel[client][2],
+            g_readAngles[client][0], g_readAngles[client][1], RoundTime());
         g_runCmds[client] = 0;
+        g_userCmds[client] = 0;
     }
     return Plugin_Continue;
+}
+
+// Writes `value` little-endian at byte `offset` of the user command.
+void WriteCommandInt(int offset, int value)
+{
+    for (int b = 0; b < 4; b++)
+    {
+        g_userCmd[offset + b] = (value >> (8 * b)) & 0xFF;
+    }
+}
+
+// Queues one user command for each living puppet in a live round. The game runs it through
+// PlayerRunCommand, where OnPlayerRunCmd fills it from the puppet's command.
+public void OnGameFrame()
+{
+    if (!g_roundLive || g_processUsercmds == null)
+    {
+        return;
+    }
+    for (int i = 0; i < g_puppetCount; i++)
+    {
+        int client = g_puppets[i];
+        if (IsClientInGame(client) && IsPlayerAlive(client))
+        {
+            g_commandNumber++;
+            WriteCommandInt(USERCMD_COMMAND_NUMBER, g_commandNumber);
+            WriteCommandInt(USERCMD_TICK_COUNT, GetGameTickCount());
+            SDKCall(g_processUsercmds, client, g_userCmd, 1, 1, 0, false);
+            g_userCmds[client]++;
+        }
+    }
+}
+
+// The velocity and view the game gave a puppet once a user command ran.
+public void OnPlayerRunCmdPost(int client, int buttons)
+{
+    if (!IsPuppet(client) || !IsPlayerAlive(client))
+    {
+        return;
+    }
+    GetEntPropVector(client, Prop_Data, "m_vecAbsVelocity", g_readVel[client]);
+    GetClientEyeAngles(client, g_readAngles[client]);
 }
 
 // Turns `current` toward `wanted` by at most `step` degrees, the short way round.
