@@ -117,10 +117,28 @@ When the magazine of the active weapon is empty (`m_iClip1` is 0), the plugin pr
 Before each user command, the plugin reads the active weapon and its magazine. After the command, it reads them again. When the weapon is the same and the magazine has fewer rounds, the puppet fired. The plugin then writes one line:
 
 ```
-mapgen_puppet shot uid=U weapon=W clip_before=A clip_after=B sprint=R target=G los=L muzzle_hit=M muzzle_offset=O muzzle_err=E range=D t=S
+mapgen_puppet shot uid=U weapon=W clip_before=A clip_after=B sprint=R target=G los=L muzzle_hit=M muzzle_offset=O muzzle_err=E range=D find_muzzle_false=F0 find_muzzle_true=F1 t=S
 ```
 
 `U` is the user id of the puppet and `W` the classname of its weapon. `A` and `B` are the rounds in the magazine before and after the command. `R` is 1 when the command ran with the sprint button. `G`, `L` and `D` come from the line-of-fire check of the same command: the user id of the target (0 for none), the result of the shot trace (1 when it reached the target), and the distance to the live aim point (-1.0 with no target). `M`, `O` and `E` describe the trace from the muzzle (see [Line of fire](#line-of-fire)). `M` is the user id of the player that the trace hit first, or 0 when it hit no player. `O` is the distance in units from the eye to the muzzle. `E` is the angle in degrees between the muzzle direction and the line from the muzzle to the live aim point. `O` and `E` are -1.0 with no target. A shot line with `los=0` is a round that the gate did not stop. A shot line is a round that left the gun. A `weapon_fire` line of the telemetry plugin does not prove this.
+
+`F0` and `F1` are the two results of `CINSWeapon::FindMuzzle` for the active weapon, read after the command fired. The plugin calls it with `false` as the last argument for `F0`, and with `true` for `F1`. Each value is `X,Y,Z/DX,DY,DZ`: the start point that the call gave, then the direction. The value is `none` when the plugin has no gamedata for the call or no weapon. The gate does not use `F1`. The line shows it so that a reader can compare both results with the real path of the bullet (see [Bullet lines](#bullet-lines)).
+
+## Bullet lines
+
+The game picks the start, the direction and the spread of each bullet in `CINSWeaponBallistic::FireBullet`. The plugin does not hook that function. No gamedata names its symbol and arguments: tug2 names only `CINSWeapon::FindMuzzle`, and the agents do not have the server binary. A wrong hook stops the round server. The plugin logs two other lines instead. Each line also gives the eye position (`eye=X,Y,Z`) and the view (`view=PITCH,YAW`) of the puppet in the same tick, so a reader compares the real path with the eye ray.
+
+```
+mapgen_puppet bullet_impact uid=U weapon=W start=X,Y,Z dir=DX,DY,DZ end=X,Y,Z eye=X,Y,Z view=P,Y t=S
+```
+
+The Source engine sends an `Impact` effect (the `EffectDispatch` temporary entity) where the trace of a bullet ends, on a wall and on a player. `start` is where the trace began, `end` is where it ended, and `dir` is the unit vector from `start` to `end`. The plugin writes the line only during a user command of a puppet, so the bullet is the bullet of that puppet. It writes at most 16 lines for each command, because a shotgun fires more than one pellet. If the game sends no `Impact` effect, the plugin writes no `bullet_impact` line.
+
+```
+mapgen_puppet bullet_hit uid=U weapon=W victim=V victim_team=T damage=D pos=X,Y,Z eye=X,Y,Z view=P,Y t=S
+```
+
+For each hit with bullet damage that a puppet lands on a player, SDKHooks gives the damage position (`OnTakeDamagePost`). `pos` is that position. `V` is the user id of the player that the puppet hit and `T` is its team. `D` is the damage.
 
 ## Hit logging
 
@@ -264,6 +282,11 @@ In a measurement run (the map `fixture_measure`, built by `tests/fixtures/src/bu
 - `mapgen_puppet measure interrupt map=M uid=U weapon=W loaded=N stopped=P seconds=S`: one interrupt try of a weapon that loads one round at a time. The puppet fired the weapon until the magazine was empty and pressed reload. After the second loaded round, it pressed fire and held it. `N` is the ammo in the magazine just before the shot. `P` is 1 when the reload stopped: `N` is less than the magazine of the `fire` line. `S` is the game seconds from the press of fire to the first user command that sees the drop of `m_iClip1`.
 - `mapgen_puppet measure fire map=M uid=U weapon=W magazine=N cycle=S mode=O shots=H`: the shots of the weapon `W` before its reload. The puppet presses fire for one tick, then holds fire when the weapon can fire again. `N` is the magazine size in the data of the weapon (`CBaseCombatWeapon::GetMaxClip1`). `O` is `auto` when the weapon kept firing with the trigger held, and `semi` when the held trigger fired no second shot. `H` is the number of shots that the plugin saw, the first shot included. For `auto`, `S` is the mean interval between the held shots, over at most 10 intervals. For `semi`, `S` is the next fire time of the weapon (`m_flNextPrimaryAttack`) after the first shot, less the game time of the first press. Both are in game seconds. All tries of one weapon must give the same `N` and the same `O`.
 - `mapgen_puppet measure reload_round map=M uid=U weapon=W seconds=S`: for a weapon that loads one round at a time (a tube-fed shotgun, the Mosin), the game seconds from one loaded round to the next. A weapon that loads a full magazine at once gives no such line.
+
+The wall test writes two more lines, which the reader ignores:
+
+- `mapgen_puppet wall_shot uid=U weapon=W stance=P shot=N clip=C eye=X,Y,Z view=PITCH,YAW find_muzzle_false=F0 find_muzzle_true=F1 t=T`: one shot of the wall test. `P` is `stand`, `crouch` or `prone`. `N` is the number of shots in the try so far, from 1. `C` is the magazine after the shot. `F0` and `F1` are as on the [shot line](#shot-line). `T` is the game seconds since the puppet started to fire. The `bullet_impact` lines of the same shot come just before this line.
+- `mapgen_puppet wall_done uid=U weapon=W stance=P shots=N`: the try fired its 30 rounds.
 
 The plugin writes these lines only when `mapgen_puppet_measure` is 1. The plugin README (`images/builder/sourcemod/README.md`, "Measurement mode") tells how the puppet does each try. In each round, the puppet does 5 jumps, one try of each variant (`hold`, `double` and `crouch`) at each ledge, and 3 tactical and 3 empty tries for each weapon in `mapgen_puppet_measure_weapons`. After them, a weapon that loaded round by round gets 3 interrupt tries. Each weapon try fires one shot with a tap of the trigger, then fires with the trigger held (no more shots for a semi-automatic, bolt-action or pump-action weapon, 11 for an automatic one) and then reloads. An empty try fires the rest of the magazine before it reloads.
 

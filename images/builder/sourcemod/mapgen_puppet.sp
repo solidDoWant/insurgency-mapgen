@@ -59,6 +59,7 @@
 
 #include <sourcemod>
 #include <sdktools>
+#include <sdkhooks>
 #include <profiler>
 #include <ripext>
 
@@ -366,6 +367,8 @@ float g_costMax[COST_CALLBACKS];
 int g_costBins[COST_CALLBACKS][COST_BINS + 1];
 char COST_NAMES[][] = {"run_cmd", "game_frame"};
 
+#include "mapgen_bullet.inc"
+
 public void OnPluginStart()
 {
     g_count = CreateConVar("mapgen_puppet_count", "0", "Number of Security puppets", _, true, 0.0, true, float(MAX_PUPPETS));
@@ -374,6 +377,7 @@ public void OnPluginStart()
     MeasureCreateConVars();
     MeasurePrepareSwitch();
     MeasurePrepareMagazines();
+    BulletStart();
     AutoExecConfig(true, "mapgen_puppet");
     HookEvent("round_start", Event_RoundStart, EventHookMode_PostNoCopy);
     HookEvent("round_end", Event_RoundEnd, EventHookMode_PostNoCopy);
@@ -502,6 +506,7 @@ public Action Timer_Cost(Handle timer)
 
 public void OnMapStart()
 {
+    BulletMapStart();
     g_puppetCount = 0;
     g_puppetsMade = 0;
     g_createFailed = false;
@@ -526,6 +531,7 @@ void ForgetSquad(int client)
 public void OnClientPutInServer(int client)
 {
     ForgetSquad(client);
+    BulletHookClient(client);
 }
 
 public void OnClientDisconnect(int client)
@@ -1738,6 +1744,7 @@ public void OnGameFrame()
 // The velocity and view the game gave a puppet once a user command ran.
 public void OnPlayerRunCmdPost(int client, int buttons)
 {
+    BulletCommandEnd();
     if (!IsPuppet(client) || !IsPlayerAlive(client))
     {
         return;
@@ -1853,10 +1860,16 @@ void NoteShot(int client, int buttons)
     }
     char name[64];
     GetClientWeapon(client, name, sizeof(name));
+    // Both FindMuzzle results, read once the command fired, so a reader sees which one the bullet
+    // (the bullet_impact line of the same command) follows.
+    char muzzleFalse[96];
+    char muzzleTrue[96];
+    BulletMuzzles(client, muzzleFalse, muzzleTrue, sizeof(muzzleFalse));
     // `target`, `los`, the muzzle fields and `range` are those of this command's line-of-fire check.
-    LogToGame("mapgen_puppet shot uid=%d weapon=%s clip_before=%d clip_after=%d sprint=%d target=%d los=%d muzzle_hit=%d muzzle_offset=%.1f muzzle_err=%.1f range=%.1f t=%.2f",
+    LogToGame("mapgen_puppet shot uid=%d weapon=%s clip_before=%d clip_after=%d sprint=%d target=%d los=%d muzzle_hit=%d muzzle_offset=%.1f muzzle_err=%.1f range=%.1f find_muzzle_false=%s find_muzzle_true=%s t=%.2f",
         GetClientUserId(client), name, g_clipBefore[client], clip, (buttons & INS_SPRINT) != 0, g_targetUser[client],
-        g_los[client], g_muzzleHit[client], g_muzzleOffset[client], g_muzzleErr[client], g_range[client], RoundTime());
+        g_los[client], g_muzzleHit[client], g_muzzleOffset[client], g_muzzleErr[client], g_range[client], muzzleFalse,
+        muzzleTrue, RoundTime());
 }
 
 // Turns `current` toward `wanted` by at most `step` degrees, the short way round.
@@ -2553,6 +2566,7 @@ public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3
         return Plugin_Continue;
     }
     g_costProfiler[COST_RUN_CMD].Start();
+    BulletCommandStart(client);
     if (Measuring())
     {
         Action measured = MeasureRunCmd(client, buttons, vel, angles);
