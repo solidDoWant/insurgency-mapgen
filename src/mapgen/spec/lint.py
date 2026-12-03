@@ -826,6 +826,22 @@ def taken_areas(spec: Spec, stage_index: int, graph: "nx.Graph[str]") -> set[str
     return set(nx.node_connected_component(graph.subgraph(set(graph) - barred), first.area))
 
 
+def held_areas(spec: Spec, stage_index: int, graph: "nx.Graph[str]") -> set[str]:
+    """The areas the attackers hold before a stage: where they spawned, captured or walked in earlier stages.
+
+    A defender spawn belongs in ground not yet taken, so it never sits in one of these.
+    """
+    held: set[str] = set()
+    for earlier in spec.stages[:stage_index]:
+        if earlier.attackers is not None:
+            held.add(earlier.attackers.area)
+        goal = objective_area(spec, earlier)
+        if goal is not None:
+            held.add(goal.id)
+            held |= attacker_route(earlier, goal, graph)
+    return held
+
+
 def defender_area_candidates(
     spec: Spec, stage: Stage, goal: Area, graph: "nx.Graph[str]"
 ) -> list[tuple[Area, str | None]]:
@@ -837,6 +853,7 @@ def defender_area_candidates(
     if stage.defenders is None:
         return []
     route = attacker_route(stage, goal, graph)
+    held = held_areas(spec, spec.stages.index(stage), graph)
     attacker_distance = _distance_from(graph, stage.attackers.area) if stage.attackers is not None else {}
     distance = nx.single_source_shortest_path_length(graph, goal.id) if goal.id in graph else {}
     cover = [c.box for c in spec.cover]
@@ -849,6 +866,8 @@ def defender_area_candidates(
             reason = "it holds the objective"
         elif area.id in route:
             reason = "it is on an attacker route"
+        elif area.id in held:
+            reason = "the attackers hold it from an earlier stage"
         elif attacker_distance and attacker_distance.get(area.id, 0) <= attacker_distance.get(goal.id, 0):
             reason = "it is no further from the attackers than the objective"
         elif area.id not in distance:
@@ -886,6 +905,15 @@ def _check_defender_placement(
             (stage.id, area),
             f"defenders of stage {stage.id} spawn in area {area}, which is no further from the attackers"
             f" than the objective in area {goal.id}; they must spawn beyond the objective",
+        )
+    index = spec.stages.index(stage)
+    if area in held_areas(spec, index, graph):
+        _find(
+            findings,
+            "defender-spawn-in-held-territory",
+            (stage.id, area),
+            f"defenders of stage {stage.id} spawn in area {area}, which the attackers spawned in, captured or walked"
+            f" through in an earlier stage; they must spawn in ground not yet taken, beyond the objective",
         )
     if area in attacker_route(stage, goal, graph):
         options = defender_area_candidates(spec, stage, goal, graph)
