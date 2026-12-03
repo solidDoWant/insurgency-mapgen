@@ -67,7 +67,7 @@ The design is Part 9 of `docs/design/phase-4.md`.
 19. Adversarial co-evolution of an attacker and a defender population with the same seed gives byte-identical results, and the run keeps a hall of fame of past champions and a MAP-Elites archive by style (route, aggression, group size).
     Tests: `tests/sim/test_evolve.py::test_the_same_seed_gives_byte_identical_archive_and_hall_of_fame`, `tests/sim/test_evolve.py::test_the_hall_of_fame_keeps_each_generations_champion_and_the_archive_one_genome_per_cell`, `tests/sim/test_evolve.py::test_no_genome_reaches_a_human_likeness_limit`
 20. On a generated map, the per-map exploit search starts from the archive, finishes within its time budget of 2 to 5 minutes, and reports its four findings (attackers win too easily, defenders always hold, most kills at or near spawn zones, the outcome depends on one sight line or route) in shadow mode, where the findings do not block the map.
-    Tests:
+    Tests: `tests/sim/test_exploit.py::test_the_search_reports_the_four_findings_in_shadow_mode_with_a_schema_version`, `tests/sim/test_exploit.py::test_the_search_starts_from_the_archives_fittest_genomes`, `tests/sim/test_exploit.py::test_one_route_that_decides_every_round_fires_the_route_finding`, `tests/sim/test_exploit.py::test_the_same_seed_gives_the_same_bytes`, `tests/generate/test_exploit_shadow.py::test_the_findings_are_recorded_and_the_map_still_passes`
 21. **(O)** A confirmation run replays a map's top strategies with puppets in the engine, using the same level-1 and level-2 code, and its report compares the engine results with the simulator results for each strategy.
 
 **Explosives, the JAX spike, the curriculum and training**
