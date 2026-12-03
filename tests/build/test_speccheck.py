@@ -229,7 +229,7 @@ def test_a_written_capture_zone_over_a_wall_is_reported() -> None:
     built = build_map(_spec())
     vmf = VMF.parse(Keyvalues.parse(built.vmf))
     ent = next(e for e in vmf.by_class["trigger_capture_zone"] if e["controlpoint"] == "stage_rear")
-    ent.solids[0].translate(Vec(-200, 0, 0))  # past the west wall of the yard
+    ent.solids[0].translate(Vec(-400, 0, 0))  # past the west wall of the yard
     out = StringIO()
     vmf.export(out)
     problems = _problems(replace(built, vmf=out.getvalue()))

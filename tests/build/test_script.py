@@ -70,7 +70,7 @@ def test_script_places_a_cache_only_for_cache_stages_even_when_a_capture_has_a_p
 
 def test_first_stage_cache_control_point_has_no_team_key() -> None:
     data = load_yaml(FIRST.read_text(encoding="utf-8"))
-    data["stages"][0]["objective"] = {"kind": "cache", "position": [1008, 256, 16]}
+    data["stages"][0]["objective"] = {"kind": "cache", "position": [816, 208, 16]}
     assert lint_data(data) == []
     spec, findings = parse_spec(data)
     assert spec is not None, findings

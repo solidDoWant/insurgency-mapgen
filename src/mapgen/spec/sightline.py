@@ -10,7 +10,8 @@ script names one `spawnzone_<n>` per stage, enabling both teams' zones of the st
 the attackers capture a point the script moves on to the next stage, so during the counterattack
 that follows, the attackers respawn in the next stage's attackers' zone while the defenders still
 come from the captured stage's defenders' zone. The next attackers' zone normally lies at the
-captured point, so the capture zone is not paired with it. The last stage has no next zone: its counterattack uses the stage's own zones and adds no pair.
+captured point, so the capture zone is not paired with it. The last stage has no next zone:
+its counterattack uses the stage's own zones and adds no pair.
 """
 
 from dataclasses import dataclass

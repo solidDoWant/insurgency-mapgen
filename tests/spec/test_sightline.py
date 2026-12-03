@@ -24,11 +24,17 @@ def _zone(x: int, y: int, w: int = 512, h: int = 512) -> dict[str, Any]:
 
 
 def _spec(**changes: Any) -> dict[str, Any]:
-    """Attackers two turns south-west of the capture room, defenders east of it, and a side room north of the defenders."""
+    """Attackers two turns from the capture room, defenders east of it, a side room north of them."""
     data: dict[str, Any] = {
         "mapspec": 1,
         "map": {"name": "sight", "sky_height": 512, "light": {"pitch": -60, "yaw": 45, "brightness": 200}},
-        "areas": [_area("att", 0, -528), _area("hall", 528, -528), _area("cap", 528, 0), _area("def", 1056, 0), _area("side", 1056, 528)],
+        "areas": [
+            _area("att", 0, -528),
+            _area("hall", 528, -528),
+            _area("cap", 528, 0),
+            _area("def", 1056, 0),
+            _area("side", 1056, 528),
+        ],
         "openings": [
             _door("door_att_hall", "att", "hall", offset=0, width=48),
             _door("door_hall_cap", "hall", "cap", offset=0, width=48),
