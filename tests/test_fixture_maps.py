@@ -12,11 +12,11 @@ from srctools import Keyvalues, Vec
 from srctools.vmf import VMF
 
 SRC = Path(__file__).parent / "fixtures" / "src"
-NAMES = ["fixture_box", "fixture_rooms", "fixture_checkpoint", "fixture_ladder", "fixture_slope"]
+NAMES = ["fixture_box", "fixture_rooms", "fixture_checkpoint", "fixture_ladder", "fixture_slope", "fixture_measure"]
 STOCK_PREFIXES = ("tools/", "dev/")
 STOCK_ENTITIES = {
     "light", "info_player_start", "ins_spawnzone", "ins_spawnpoint", "ins_blockzone",
-    "point_controlpoint", "trigger_capture_zone", "ins_viewpoint", "func_ladder",
+    "point_controlpoint", "trigger_capture_zone", "ins_viewpoint", "func_ladder", "info_target",
 }  # fmt: skip
 
 
@@ -110,3 +110,16 @@ def test_slope_fixture_has_a_displacement_that_rises() -> None:
     heights = {side[x, y].distance for x in range(side.disp_size) for y in range(side.disp_size)}
     assert min(heights) == 0
     assert max(heights) == 64
+
+
+def test_measure_fixture_has_one_station_for_each_ledge_height_in_front_of_a_ledge_of_that_height() -> None:
+    vmf = load_vmf("fixture_measure")
+    stations = {e["targetname"]: e for e in vmf.entities if e["classname"] == "info_target"}
+    heights = list(range(32, 129, 4))
+    assert sorted(stations) == sorted(["measure_jump", "measure_reload", *(f"measure_mantle_{h}" for h in heights)])
+    boxes = [b.get_bbox() for b in vmf.brushes]
+    for height in heights:
+        origin = stations[f"measure_mantle_{height}"].get_origin()
+        ahead = [b for b in boxes if b[0].y < origin.y < b[1].y and b[0].x > origin.x and b[1].z < 200]
+        assert [b[1].z for b in ahead] == [height]
+        assert min(b[0].x for b in ahead) - origin.x == 64

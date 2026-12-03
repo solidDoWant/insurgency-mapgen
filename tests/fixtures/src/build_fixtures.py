@@ -223,12 +223,45 @@ def displacement_room() -> tuple[VMF, str]:
     return vmf, script("security", [], ["spawnzone_1"])
 
 
+MEASURE_LEDGES = range(32, 129, 4)
+
+
+def measure_room() -> tuple[VMF, str]:
+    """A hall for the engine measurements: a flat jump station, a reload station and a row of ledges.
+
+    Stations are `info_target` entities named `measure_jump`, `measure_reload` and `measure_mantle_<height>`.
+    Each mantle station stands 64 units west of a ledge that is `<height>` units high, and faces east.
+    """
+    vmf = new_map((-512, -1248, 0), (256, 1248, 256))
+    vmf.create_ent("info_target", origin="-448 0 8", angles="0 0 0", targetname="measure_jump")
+    vmf.create_ent("info_target", origin="-448 300 8", angles="0 0 0", targetname="measure_reload")
+    for i, height in enumerate(MEASURE_LEDGES):
+        y = -1200 + 96 * i
+        box(vmf, (-128, y - 32, 0), (0, y + 32, height))
+        vmf.create_ent("info_target", origin=f"-192 {y} 8", angles="0 0 0", targetname=f"measure_mantle_{height}")
+    spawn_zone(vmf, "spawnzone_1", SECURITY, (-496, 600, 0), (-300, 1216, 128))
+    spawn_zone(vmf, "spawnzone_1", INSURGENTS, (32, -1216, 0), (224, 1216, 128))
+    vmf.create_ent("point_controlpoint", origin="128 0 72", targetname="cp1", default_owner="0")
+    trigger(
+        vmf,
+        "trigger_capture_zone",
+        (64, -64, 0),
+        (192, 64, 96),
+        targetname="cap1",
+        controlpoint="cp1",
+        StartDisabled="0",
+        spawnflags="4097",
+    )
+    return vmf, script("security", ["cp1"], ["spawnzone_1"])
+
+
 MAPS: dict[str, Callable[[], tuple[VMF, str]]] = {
     "fixture_box": sealed_box,
     "fixture_rooms": two_rooms,
     "fixture_checkpoint": checkpoint,
     "fixture_ladder": ladder_room,
     "fixture_slope": displacement_room,
+    "fixture_measure": measure_room,
 }
 
 
