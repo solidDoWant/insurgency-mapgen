@@ -4,7 +4,8 @@ The brain runs in the build worker's process. For each request of the plugin
 (`mapgen.build.puppet_protocol`) it gives the observations to a JAX policy
 function (`mapgen.sim.jaxscripted` or `mapgen.sim.jaxlayered`), the same
 function the simulator calls, as a batch of one round on the CPU backend, and
-answers with the policy's commands in wire form. The function is compiled once,
+answers with the policy's commands in wire form. A puppet's fire is dropped unless
+it aims at an enemy it sees (`mapgen.build.puppet_level0.fire_allowed`). The function is compiled once,
 when the brain starts; each round restarts it from a seed made of the brain's
 seed, the round number and the team. A request whose time is lower than the
 one before starts the next round.
@@ -32,7 +33,7 @@ import networkx as nx
 import numpy as np
 
 from mapgen.analyze.output import dumps
-from mapgen.build.puppet_level0 import AimErrors
+from mapgen.build.puppet_level0 import AimErrors, fire_allowed
 from mapgen.build.puppet_protocol import (
     MAX_REQUEST_BYTES,
     STEP_PATH,
@@ -117,6 +118,10 @@ def area_locator(sim_map: SimMap) -> Callable[[Vec3], int]:
 @dataclass
 class _Round:
     steps: list[tuple[str, bytes]]
+
+
+def _aim_agent(command: Command) -> int | None:
+    return command.aim.agent if isinstance(command.aim, AimAgent) else None
 
 
 def _wire_intent(player: int, intent: Intent, waypoint: Callable[[int, PathToArea], Vec3]) -> Intent:
@@ -251,11 +256,16 @@ class PuppetBrain:
         self._last_time = step.time
         slotted = self._slots.observations(step.observations)
         commands, intents = brain_step(self._policy(step.team), slotted)
-        commands = [self._user_ids(c) if self._fire else replace(self._user_ids(c), fire=False) for c in commands]
+        commands = [self._user_ids(c) for c in commands]
+        commands = [
+            c if c.fire and self._fire and fire_allowed(_aim_agent(c), o) else replace(c, fire=False)
+            for o, c in zip(step.observations, commands, strict=True)
+        ]
         if intents is not None:
+            intents = [replace(i, aim_at=None if i.aim_at is None else self._slots.user[i.aim_at]) for i in intents]
             intents = [
-                replace(i, aim_at=None if i.aim_at is None else self._slots.user[i.aim_at], fire=i.fire and self._fire)
-                for i in intents
+                i if i.fire and self._fire and fire_allowed(i.aim_at, o) else replace(i, fire=False)
+                for o, i in zip(step.observations, intents, strict=True)
             ]
         if self._hold:
             commands = [Command() for _ in commands]

@@ -10,6 +10,7 @@ from srctools.keyvalues import Keyvalues
 
 from mapgen.build import playtest as pt
 from mapgen.build.leader_spots import LEADER_SPOTS_FILE
+from mapgen.build.puppet_level0 import INSURGENT_TEAM, SECURITY_TEAM
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCEMOD = ROOT / "images" / "builder" / "sourcemod"
@@ -982,3 +983,59 @@ def test_the_plugin_readme_lists_the_measurement_diagnostic_lines() -> None:
         "`mapgen_puppet measure_failed uid=U kind=K weapon=W active=A reason=R`",
     ):
         assert line in readme
+
+
+def test_run_command_writes_the_view_to_the_player_before_the_move_is_put_in_its_frame() -> None:
+    run = _function_body((SOURCEMOD / "mapgen_puppet.sp").read_text(), "public Action OnPlayerRunCmd(")
+    # The game copies a fake client's old view over the command's angles unless the player has the view too.
+    teleport = run.index("TeleportEntity(client, NULL_VECTOR, view, NULL_VECTOR);")
+    assert run.index("RunIntent(client, origin, eye, view, dx, dy, input);") < teleport
+    assert run.index("HeldCommandView(client, eye, dx, dy, view);") < teleport
+    assert teleport < run.index("angles = view;") < run.index("float yaw = DegToRad(view[1]);")
+    assert "float ahead = dx * Cosine(yaw) + dy * Sine(yaw);" in run
+    assert "float side = dx * Sine(yaw) - dy * Cosine(yaw);" in run
+
+
+def test_a_puppet_fires_only_at_a_living_enemy_in_sight() -> None:
+    source = (SOURCEMOD / "mapgen_puppet.sp").read_text()
+    sight = _function_body(source, "bool EnemyInSight(int client, int userid)")
+    for check in ("IsPlayerAlive(other)", "GetClientTeam(other) != GetClientTeam(client)", "Sees(client, other)"):
+        assert check in sight
+    intent = _function_body(source, "bool RunIntent(")
+    assert (
+        "return g_intentFire[client] && kind == AIM_AGENT && EnemyInSight(client, g_intentAimAgent[client])" in intent
+    )
+    run = _function_body(source, "public Action OnPlayerRunCmd(")
+    assert "fire = fire && g_aimKind[client] == AIM_AGENT && EnemyInSight(client, g_aimAgent[client]);" in run
+
+
+def test_a_stuck_puppet_jumps_and_steps_aside_and_logs_it() -> None:
+    source = (SOURCEMOD / "mapgen_puppet.sp").read_text()
+    run = _function_body(source, "public Action OnPlayerRunCmd(")
+    guard = run.index("bool jump = GuardStuck(client, ")
+    assert guard < run.index("float yaw = DegToRad(view[1]);")
+    assert run.index("buttons |= INS_JUMP;") > guard
+    stuck = _function_body(source, "bool GuardStuck(int client, float wished, float &dx, float &dy)")
+    assert "read >= STUCK_SPEED" in stuck
+    assert "now - g_blockedSince[client] < STUCK_SECONDS" in stuck
+    assert "g_recoverUntil[client] = now + RECOVER_SECONDS;" in stuck
+    assert "mapgen_puppet stuck uid=%d side=%d x=%.1f y=%.1f z=%.1f t=%.2f" in stuck
+    page = (ROOT / "docs" / "dev" / "puppet-protocol.md").read_text()
+    assert "`mapgen_puppet stuck uid=U side=S x=X y=Y z=Z t=T`" in page
+
+
+def test_the_plugin_names_players_by_userid_and_sorts_them_by_team_as_the_python_mirror_does() -> None:
+    source = (SOURCEMOD / "mapgen_puppet.sp").read_text()
+    assert f"#define SECURITY_TEAM {SECURITY_TEAM}" in source
+    assert f"#define INSURGENT_TEAM {INSURGENT_TEAM}" in source
+    add = _function_body(source, "void AddContacts(JSONObject observation, int puppet)")
+    assert 'contact.SetInt("id", GetClientUserId(other));' in add
+    assert (
+        add.index("if (team == SECURITY_TEAM)")
+        < add.index("allies.Push(contact);")
+        < add.index("enemies.Push(contact);")
+    )
+    assert 'observation.SetInt("player", GetClientUserId(client));' in source
+    intent = _function_body(source, "bool RunIntent(")
+    assert "int other = GetClientOfUserId(g_intentAimAgent[client]);" in intent
+    assert "GetVectorAngles(direction, wanted);" in intent

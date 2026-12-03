@@ -3,10 +3,23 @@
 import math
 from itertools import pairwise
 
+import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from mapgen.build.puppet_level0 import AimErrors, TickAim, aim_key, wrap
+from mapgen.build.puppet_level0 import (
+    RECOVER_SECONDS,
+    STUCK_SECONDS,
+    STUCK_SPEED,
+    AimErrors,
+    StuckGuard,
+    TickAim,
+    aim_key,
+    recovery_direction,
+    stuck_from_input,
+    view_frame_move,
+    wrap,
+)
 from mapgen.sim.intent import PEEK, Intent, Primitive
 from mapgen.sim.kinematics import look_at
 from mapgen.sim.limits import MIN_REACTION, TURN_RATE
@@ -83,3 +96,91 @@ def test_the_brain_draws_one_aim_error_per_new_target() -> None:
     assert errors.error(1, peek) != first
     assert errors.error(1, Intent()) == (0.0, 0.0)
     assert AimErrors(3).error(1, Intent(aim_at=4)) == first
+
+
+@pytest.mark.parametrize(
+    ("yaw", "move", "expected"),
+    [
+        (0.0, (1.0, 0.0), (1.0, 0.0)),  # facing east, walking east: straight ahead
+        (90.0, (1.0, 0.0), (0.0, 1.0)),  # facing north, walking east: to the right
+        (90.0, (-1.0, 0.0), (0.0, -1.0)),  # facing north, walking west: to the left
+        (90.0, (0.0, -1.0), (-1.0, 0.0)),  # facing north, walking south: backward
+        (180.0, (0.0, 1.0), (0.0, 1.0)),  # facing west, walking north: to the right
+        (45.0, (math.sqrt(0.5), math.sqrt(0.5)), (1.0, 0.0)),
+    ],
+)
+def test_a_wished_move_goes_into_the_user_command_in_the_frame_of_its_view(
+    yaw: float, move: tuple[float, float], expected: tuple[float, float]
+) -> None:
+    ahead, side = view_frame_move(move[0], move[1], yaw)
+
+    assert ahead == pytest.approx(expected[0], abs=1e-9)
+    assert side == pytest.approx(expected[1], abs=1e-9)
+
+
+def _sample(uid: int, t: float, vel: tuple[float, float], read: tuple[float, float]) -> str:
+    return (
+        f"L 12/02/2026 - 22:28:06: mapgen_puppet input uid={uid} move=point stance=stand aim=none fire=0 "
+        f"usercmds=64 runcmds=64 buttons=528 vel={vel[0]:.1f},{vel[1]:.1f},0.0 angles=0.0,20.0 "
+        f"read_vel={read[0]:.1f},{read[1]:.1f},0.0 read_angles=0.0,20.0 t={t:.2f}"
+    )
+
+
+def test_a_puppet_whose_wished_move_does_not_move_it_is_stuck_after_the_stuck_time() -> None:
+    blocked = [_sample(8, 10.0 + n * 0.5, (358.7, -176.9), (0.0, 0.0)) for n in range(4)]
+
+    started = stuck_from_input(blocked)
+
+    assert started == [(8, 10.0 + STUCK_SECONDS)]
+
+
+def test_a_puppet_that_moves_or_wishes_no_move_is_never_stuck() -> None:
+    walking = [_sample(8, 10.0 + n, (400.0, 0.0), (STUCK_SPEED + 0.1, 0.0)) for n in range(10)]
+    standing = [_sample(9, 10.0 + n, (0.0, 0.0), (0.0, 0.0)) for n in range(10)]
+
+    assert stuck_from_input(walking + standing) == []
+
+
+def test_a_read_speed_at_the_floor_counts_as_moving_and_just_below_it_as_stuck() -> None:
+    at_floor = [_sample(8, 10.0 + n, (400.0, 0.0), (STUCK_SPEED, 0.0)) for n in range(3)]
+    below = [_sample(9, 10.0 + n, (400.0, 0.0), (STUCK_SPEED - 0.1, 0.0)) for n in range(3)]
+
+    assert stuck_from_input(at_floor) == []
+    assert stuck_from_input(below) == [(9, 11.0)]
+
+
+def test_one_blocked_sample_short_of_the_stuck_time_is_not_stuck() -> None:
+    guard = StuckGuard()
+
+    assert guard.tick(0.0, 400.0, 0.0) is None
+    assert guard.tick(STUCK_SECONDS - 0.01, 400.0, 0.0) is None
+    assert guard.tick(STUCK_SECONDS - 0.01 + 0.5, 400.0, 30.0) is None
+    assert guard.tick(STUCK_SECONDS + 0.6, 400.0, 0.0) is None
+
+
+def test_a_stuck_puppet_jumps_once_steps_aside_and_then_tries_the_other_side() -> None:
+    guard = StuckGuard()
+    tick = 1.0 / 64.0
+    plan = []
+    now = 0.0
+    while now < 2 * (STUCK_SECONDS + RECOVER_SECONDS) + 4 * tick:
+        plan.append((now, guard.tick(now, 400.0, 0.0)))
+        now += tick
+    recoveries = [(t, r) for t, r in plan if r is not None]
+    jumps = [(t, r.side) for t, r in recoveries if r.jump]
+
+    assert len(jumps) == 2
+    assert jumps[0][0] == pytest.approx(STUCK_SECONDS, abs=tick)
+    assert {side for _, side in jumps} == {-1, 1}
+    first = [t for t, r in recoveries if r.side == jumps[0][1] and t < jumps[1][0]]
+    assert max(first) - min(first) == pytest.approx(RECOVER_SECONDS, abs=tick)
+
+
+def test_a_recovering_puppet_walks_half_ahead_and_half_aside() -> None:
+    right = recovery_direction(0.0, 1.0, 1)
+    left = recovery_direction(0.0, 1.0, -1)
+
+    assert right == pytest.approx((math.sqrt(0.5), math.sqrt(0.5)))
+    assert left == pytest.approx((-math.sqrt(0.5), math.sqrt(0.5)))
+    # Facing the wished move, the recovery is half to the asked side.
+    assert view_frame_move(*right, 90.0) == pytest.approx((math.sqrt(0.5), math.sqrt(0.5)))
