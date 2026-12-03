@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 
 import networkx as nx
+import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
@@ -121,3 +122,23 @@ def graphs(draw: st.DrawFn) -> SimMap:
 @given(graphs())
 def test_every_walk_on_a_random_map_is_a_shortest_path(sim: SimMap) -> None:
     assert walk_problems(sim, [a.id for a in sim.areas]) == []
+
+
+def test_a_map_builds_each_targets_walks_once_and_reuses_them(monkeypatch: pytest.MonkeyPatch) -> None:
+    sim = tied_map()
+    targets = [a.id for a in sim.areas]
+    first, hops = sim.next_hops(targets)
+    fresh = tied_map().next_hops(targets[::-1])
+
+    def no_search(*args: object, **kwargs: object) -> None:
+        raise AssertionError("the walks were searched again")
+
+    monkeypatch.setattr(nx, "single_source_dijkstra_path", no_search)
+    again_first, again_hops = sim.next_hops(targets[::-1])
+    assert (again_first == first[::-1]).all()
+    assert (again_hops == hops[::-1]).all()
+    assert (again_first == fresh[0]).all()
+    assert (again_hops == fresh[1]).all()
+    subset = sim.next_hops(targets[:1])
+    assert (subset[0] == first[:1]).all()
+    assert (subset[1] == hops[:1]).all()

@@ -201,22 +201,36 @@ class SimMap:
         The first holds the index into `edges` of the first edge from area i towards target t (-1 at the
         target or with no walk), the second the number of edges of that walk (-1 with no walk). Following the
         first table edge by edge from any area walks one shortest path, since the walks of one target come
-        from one shortest-path tree. With two edges between the same areas, the later one is the graph's."""
+        from one shortest-path tree. With two edges between the same areas, the later one is the graph's. Each
+        target's row is computed once and kept with the map, so later batches on the map reuse it."""
         index = self._index
         unknown = [t for t in targets if t not in index]
         if unknown:
             raise SimMapError(f"targets {unknown} are not areas of the map")
-        edge_index = {(e.source, e.target): i for i, e in enumerate(self.edges)}
-        first = np.full((len(targets), len(self.areas)), -1, dtype=np.int32)
-        hops = np.full(first.shape, -1, dtype=np.int32)
-        backwards = self.graph().reverse(copy=False)
-        for row, target in enumerate(targets):
-            paths: dict[int, list[int]] = nx.single_source_dijkstra_path(backwards, target, weight="time")
-            for start, path in paths.items():
-                hops[row, index[start]] = len(path) - 1
-                if len(path) > 1:
-                    first[row, index[start]] = edge_index[(start, path[-2])]
-        return first, hops
+        rows = self._next_hop_rows
+        missing = [t for t in dict.fromkeys(targets) if t not in rows]
+        if missing:
+            edge_index = {(e.source, e.target): i for i, e in enumerate(self.edges)}
+            backwards = self.graph().reverse(copy=False)
+            for target in missing:
+                first = np.full(len(self.areas), -1, dtype=np.int32)
+                hops = np.full(len(self.areas), -1, dtype=np.int32)
+                paths: dict[int, list[int]] = nx.single_source_dijkstra_path(backwards, target, weight="time")
+                for start, path in paths.items():
+                    hops[index[start]] = len(path) - 1
+                    if len(path) > 1:
+                        first[index[start]] = edge_index[(start, path[-2])]
+                first.flags.writeable = hops.flags.writeable = False
+                rows[target] = (first, hops)
+        shape = (len(targets), len(self.areas))
+        if not targets:
+            return np.full(shape, -1, dtype=np.int32), np.full(shape, -1, dtype=np.int32)
+        return np.stack([rows[t][0] for t in targets]), np.stack([rows[t][1] for t in targets])
+
+    @cached_property
+    def _next_hop_rows(self) -> dict[int, tuple[npt.NDArray[np.int32], npt.NDArray[np.int32]]]:
+        """The `next_hops` rows of each target already computed: the walk table is built once per map."""
+        return {}
 
     def sees(self, source: int, target: int) -> bool:
         """Whether the nav says `source` can see `target`."""
