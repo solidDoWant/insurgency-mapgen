@@ -80,9 +80,17 @@ These scenarios are **drafts** for the owner to approve. The operator asked for 
     Tests:
 24. **Draft. (O)** For each curriculum stage, the stage's exam runs a checkpoint against the frozen scripted benchmarks on hold-out scenarios and maps that training never used, and the stage passes only when its exam scores improve over the warm-start checkpoint (level 0: hit rate on moving targets within human limits and path-following error; level 1: win rate against the scripted benchmark and Elo against frozen past checkpoints; level 2: objective success against fixed defender benchmarks).
     Tests:
-25. **Draft. (O)** While a training run is in progress, the Grafana dashboard on the existing VictoriaMetrics shows the curriculum stage, exam scores, Elo against the benchmarks, learning curves, rounds per minute, worker count and the list of checkpoints, and each checkpoint has a progress card with its stage, its exam results in plain words and links to its recordings.
+25. **Draft. (O)** While a training run is in progress, `trainer dashboard <run dir>` serves a local page that shows the curriculum stage, exam scores, Elo against the benchmarks, learning curves, rounds per minute, worker count, the list of checkpoints and the replays, and each checkpoint has a progress card with its stage, its exam results in plain words and links to its recordings.
     Tests:
 26. **Draft. (O)** A chosen checkpoint drives the puppets in a real round in the engine, and the run gives an animated top-down replay (MP4 or GIF) of the simulator and the engine telemetry in the same view, and a SourceTV demo that plays in the game client; neither recording is in git.
     Tests:
-27. **Draft. (O)** Given the same work unit (policy checkpoints, map, seeds, number of rounds), a distributed worker (the Windows `.exe` or the Linux container) connected through the existing Temporal gives byte-identical results to a local run of the same work unit.
+27. **Draft. (O)** Given the same work unit (policy checkpoints, map, seeds, number of rounds), a CPU simulator worker (the Windows `.exe` with its configuration file, or the trainer's Linux container image) gives byte-identical results to a local run of the same work unit.
+    Tests:
+28. **Draft.** Given a scenario with a feature flag off (explosives of a type, respawns, counterattacks, objectives, smoke, flash, teammates or loadout variety), the simulator run has none of that feature; and a stage's exam runs with the same flags as that stage's training.
+    Tests:
+29. **Draft.** Given the game's class kits as numbers with their game file and key, sampled loadouts follow the class-kit distribution; each agent's observation holds its loadout (weapon class and stats, optics, secondary, explosives and count, armour); and changing the loadout changes the engagement model's result.
+    Tests:
+30. **Draft.** Given a training run, the run folder holds `config.yaml`, checkpoints, `metrics.jsonl`, exam results and replays and nothing else is needed to read it; and the dashboard page written from the folder opens as a plain HTML file without a server.
+    Tests:
+31. **Draft. (O)** Given a sampled loadout, the puppets in the engine get that kit through `inventory` commands, and the engine round shows the same weapons, optics, explosives and armour as the simulator's loadout.
     Tests:
