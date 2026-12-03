@@ -29,7 +29,7 @@ reuses the compiled loop. The loop is kept under what the trace reads as Python 
 (each hook's `trace_key`, the time limit) and the shapes and dtypes of every input, so
 tables of another shape (another `max_routes` or `hold_radius` can change them) compile
 a loop of their own. A hook without `trace_key` compiles a new loop for each batch, and
-so does a recorded run, whose probe is part of the trace.
+so does a recorded run without a `probe_key`, since its probe is part of the trace.
 
 Differences from the NumPy core, on purpose: floats are 32 bit, so times are kept
 as whole ticks (plus the part of a tick an agent arrived before its end), and
@@ -481,6 +481,7 @@ class JaxBatch:
         self,
         record: np.ndarray[Any, np.dtype[np.bool_]] | None = None,
         probe: Callable[[State, list[State]], Any] | None = None,
+        probe_key: Hashable | None = None,
     ) -> Any:
         """Step until every round is over; with JAX hooks only, in one jitted loop.
 
@@ -491,7 +492,9 @@ class JaxBatch:
         the stage. The result stacks its values with first axis ticks (the state before the
         first tick is entry 0, the buffer runs to the time limit, past the batch's last tick it
         holds zeros), then the recorded rounds in round order. It is copied to the host once.
-        Without a mask, or with an empty one, the result is None.
+        Without a mask, or with an empty one, the result is None. `probe_key` names what `probe`
+        reads as Python values, so a later recorded run with an equal key, the same rounds and the
+        same shapes reuses the compiled loop; without it a recorded run compiles its own loop.
         """
         chosen = np.flatnonzero(np.zeros(0, bool) if record is None else np.asarray(record, dtype=bool))
         if record is not None and np.asarray(record).shape != self.state["round_over"].shape:
@@ -502,17 +505,26 @@ class JaxBatch:
             while not self.finished:
                 self.step()
             return None
-        return self._loop(chosen, probe or _core_probe)
+        if probe is None:
+            probe, probe_key = _core_probe, _core_probe
+        return self._loop(chosen, probe, probe_key)
 
-    def _loop(self, chosen: np.ndarray[Any, Any], probe: Callable[[State, list[State]], Any]) -> Any:
+    def _loop(
+        self,
+        chosen: np.ndarray[Any, Any],
+        probe: Callable[[State, list[State]], Any],
+        probe_key: Hashable | None,
+    ) -> Any:
         recording = bool(chosen.size)
+        # A recorded loop also bakes in the probe, the recorded rounds and the buffer's length.
+        recorded = (probe_key, tuple(int(r) for r in chosen), self.limit_ticks + 1 - self.tick) if recording else None
         inputs = [_device_inputs(owner) for owner in (self, *self.hooks)]
         keys = jnp.asarray(self.keys)
         carry = (jnp.asarray(self.tick, jnp.int32), self.state, self.hook_state)
         statics = [_trace_key(h) for h in self.hooks if isinstance(h, JaxHook)]
         loop = None
         cache_key: Hashable | None = None
-        if not recording and all(k is not None for k in statics):
+        if (not recording or probe_key is not None) and all(k is not None for k in statics):
             cache_key = (
                 type(self),
                 self.sim_map.map_name,
@@ -520,6 +532,7 @@ class JaxBatch:
                 self.limit_ticks,
                 self.ends_on_arrival,
                 tuple(statics),
+                recorded,
                 _shapes((inputs, keys, carry)),
             )
             loop = _loops.get(cache_key)

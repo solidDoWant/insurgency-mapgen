@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import sys
 import time
-from collections.abc import Sequence
+from collections.abc import Hashable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
@@ -133,7 +133,7 @@ def play(
     mask = np.zeros(rounds, dtype=bool)
     mask[chosen] = True
     start = time.perf_counter()
-    frames = run.batch.run(record=mask, probe=_probe(run))
+    frames = run.batch.run(record=mask, probe=_probe(run), probe_key=_probe_key(run))
     simulated = time.perf_counter()
     results = run.results()
     summary = summarize(results.results())
@@ -167,6 +167,12 @@ def play(
         timings["run"] = simulated - start - run.batch.compile_seconds
         timings["summarise"] = time.perf_counter() - simulated
     return document, arrays, records
+
+
+def _probe_key(run: _Play) -> Hashable:
+    """What `_probe(run)` reads as Python values: the rules hook's index and each team's players."""
+    players = tuple((team, tuple(int(p) for p in ids)) for team, ids in sorted(run.policies._players.items()))
+    return ("play", run.batch.hooks.index(run.rules), len(run.batch.agents), players)
 
 
 def _probe(run: _Play) -> Any:
