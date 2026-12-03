@@ -1004,7 +1004,7 @@ def test_a_measured_weapon_is_given_into_a_free_slot_and_made_active_before_the_
 
 _MEASURE_RUN = "Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])"
 RELOAD_LINE = (
-    '"mapgen_puppet measure reload map=%s uid=%d weapon=%s kind=%s seconds=%.3f clip_after=%d'
+    '"mapgen_puppet measure reload map=%s uid=%d weapon=%s kind=%s seconds=%.3f clip_after=%d full=%d'
     ' first=%.3f last=%.3f end=%.3f ended=%d"'
 )
 
@@ -1366,7 +1366,8 @@ def test_a_reload_try_ends_only_once_the_weapon_left_the_reload_with_a_loaded_cl
     assert "bool roundByRound = g_measureRises > 1;" in watch
     # A rise counts from the lowest clip since the last rise: a tactical reload starts with rounds
     # left and drops them to 0 before the new magazine goes in.
-    lowest = watch.index("if (clip >= 0 && clip < g_measureRoundClip)")
+    assert "bool dropped = clip >= 0 && clip < g_measureRoundClip;" in watch
+    lowest = watch.index("if (dropped)")
     assert lowest < watch.index("g_measureRoundClip = clip;") < watch.index("else if (clip > g_measureRoundClip)")
     assert "float seconds = ended ? g_measureEndAt - g_measureSince : elapsed;" in watch
     assert "if (g_measureRises == 0)\n            {\n                g_measureFirstRound = elapsed;" in watch
@@ -1409,11 +1410,14 @@ def test_each_weapon_gets_a_tactical_and_an_empty_reload_try_and_the_reload_line
     assert "#define MEASURE_RELOAD_TACTICAL 0" in measure
     assert "#define MEASURE_RELOAD_EMPTY 1" in measure
     watch = _reload_watch()
-    assert "MEASURE_RELOAD_KINDS[g_tryVariant[t]], seconds, clip, g_measureFirstRound, last, seconds, ended);" in watch
+    assert (
+        "MEASURE_RELOAD_KINDS[g_tryVariant[t]], seconds, clip, full, g_measureFirstRound, last, seconds, ended);"
+        in watch
+    )
     protocol = (ROOT / "docs" / "dev" / "puppet-protocol.md").read_text()
     assert (
-        "`mapgen_puppet measure reload map=M uid=U weapon=W kind=K seconds=S clip_after=C first=F last=L end=E"
-        " ended=D`" in protocol
+        "`mapgen_puppet measure reload map=M uid=U weapon=W kind=K seconds=S clip_after=C full=P first=F last=L"
+        " end=E ended=D`" in protocol
     )
     readme = (SOURCEMOD / "README.md").read_text()
     assert "`not_dry`" in readme
@@ -1520,13 +1524,17 @@ def test_the_steps_convar_chooses_the_steps_a_run_takes() -> None:
 def test_an_interrupt_try_holds_fire_after_the_second_round_and_logs_the_shot() -> None:
     watch = _reload_watch()
     assert "g_measureFireAt = -1.0;" in watch[: watch.index("}")]
-    shot = watch.index("if (interrupt && g_measureFireAt >= 0.0 && clip >= 0 && clip < g_measureRoundClip)")
+    assert "g_measureFiredAt = -1.0;" in watch[: watch.index("}")]
+    # The shot is the puppet's fire event or a drop of the clip: a pump weapon whose trigger stays
+    # down fires without its clip dropping.
+    shot = watch.index("if (interrupt && g_measureFireAt >= 0.0 && (g_measureFiredAt >= 0.0 || dropped))")
     line = watch.index(
         '"mapgen_puppet measure interrupt map=%s uid=%d weapon=%s loaded=%d stopped=%d seconds=%.3f"', shot
     )
     # The shot is taken before the drop of the clip counts as the lowest clip of a reload.
-    assert shot < line < watch.index("if (clip >= 0 && clip < g_measureRoundClip)")
-    assert "loaded < g_measureMagazine, now - g_measureFireAt);" in watch[line:]
+    assert shot < line < watch.index("if (dropped)")
+    assert "float shotAt = g_measureFiredAt >= 0.0 ? g_measureFiredAt : now;" in watch[shot:line]
+    assert "loaded < g_measureMagazine, shotAt - g_measureFireAt);" in watch[line:]
     assert watch.index("MeasureLogAmmo(client);", shot) < line < watch.index("MeasureNext(client);", line)
     hold = watch[watch.index("if (interrupt)\n") :]
     order = [
@@ -1548,6 +1556,18 @@ def test_an_interrupt_try_holds_fire_after_the_second_round_and_logs_the_shot() 
     assert "`mapgen_puppet measure_skip uid=U weapon=W kind=interrupt reason=not_round_by_round`" in readme
     for reason in ("`no_second_round`", "`not_round_by_round`", "`no_interrupt_shot`"):
         assert reason in readme
+
+
+def test_the_puppet_s_fire_event_after_the_interrupt_press_marks_the_interrupt_shot() -> None:
+    puppet = (SOURCEMOD / "mapgen_puppet.sp").read_text()
+    assert 'HookEvent("weapon_fire", Event_WeaponFire, EventHookMode_Post);' in puppet
+    handler = _function_body(puppet, "public void Event_WeaponFire(Event event, const char[] name, bool dontBroadcast)")
+    assert 'MeasureWeaponFire(GetClientOfUserId(event.GetInt("userid")));' in handler
+    fire = _function_body(_measure_source(), "void MeasureWeaponFire(int client)")
+    # Only the measuring puppet's first shot after the press of fire counts.
+    for check in ("client == g_measureClient", "g_measureFireAt >= 0.0", "g_measureFiredAt < 0.0"):
+        assert check in fire
+    assert "g_measureFiredAt = GetGameTime();" in fire
 
 
 def test_the_reload_line_times_the_first_round_the_last_round_and_the_end() -> None:

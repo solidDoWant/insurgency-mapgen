@@ -49,7 +49,9 @@
 //   magazine weapon follows the count of magazines in it), and the inventory keeps a magazine a
 //   reload put back across the weapons a run gives: the fill is CINSWeaponMagazines::AddMags
 //   (MEASURE_ADD_MAGAZINES magazines), or CINSPlayer::Resupply, the game's own refill, when the
-//   gamedata has no AddMags. measure_start logs which of these calls the plugin could prepare. The try then watches the reload until
+//   gamedata has no AddMags, or a checked write of full magazines into the inventory when neither
+//   resolves (MeasureWriteMagazines). measure_calls logs which of these calls the plugin could
+//   prepare. The try then watches the reload until
 //   m_bInReload is 0 again and m_iClip1 rose and is above 0: Insurgency drops the clip to 0 when a
 //   magazine reload starts and fills it only at the end, so a change of the clip alone is not the
 //   end. Each rise of m_iClip1 above its lowest value since the last rise is counted. The reload line
@@ -59,17 +61,20 @@
 //   reload, the first command with m_bInReload 0 and a loaded clip. A weapon whose clip rose once
 //   loads its magazine at once. A weapon whose clip rose more than once loads round by round: each
 //   later rise logs a reload_round line with the seconds since the last round. A reload that ends
-//   with no rise loaded an empty magazine and fails the try; one whose single rise left the clip below
-//   the weapon's magazine size loaded a magazine that was not full and fails the try too. The reload line also gives the seconds from the press to the first round
+//   with no rise loaded an empty magazine and fails the try. One whose clip ends below the weapon's
+//   magazine size loaded a magazine that was not full (the fill failed and an earlier reload put a
+//   part-used one back): its line is still written, as its time is the reload's time, with full=0,
+//   and the reader takes no clip_after from it. The reload line also gives the seconds from the press to the first round
 //   (first), to the last round (last) and to the end of the reload (end, the same as seconds), and whether the reload ended
 //   (ended: m_bInReload went back to 0 with a loaded clip; 0 when a round-by-round reload ran out of
 //   time): the reader takes the time an empty reload spends chambering from them. After a weapon's
 //   tactical and empty tries come its interrupt tries; a weapon whose interrupt reload ends before a
 //   second round loads at once, logs a measure_skip line and skips its other interrupt tries. An interrupt try fires the weapon dry as an empty
-//   try does and reloads; after the second loaded round it presses fire and holds it until
-//   m_iClip1 drops. The interrupt line gives the rounds loaded at the shot, whether the reload
-//   stopped (the shot came before the magazine was full again) and the game seconds from the press
-//   of fire to the command that saw the clip drop. From the press to the end of the try, a measure_clip line every
+//   try does and reloads; after the second loaded round it presses fire and holds it until the
+//   shot: the puppet's weapon_fire event, or m_iClip1 dropping (a pump or bolt weapon drops its clip
+//   only when the trigger is released). The interrupt line gives the rounds loaded at the shot,
+//   whether the reload stopped (the shot came before the magazine was full again) and the game
+//   seconds from the press of fire to the shot. From the press to the end of the try, a measure_clip line every
 //   MEASURE_CLIP_LOG_SECONDS logs the clip, the reserve and m_bInReload, so a log shows what the game
 //   did. With each measure_clip line a measure_magazines line probes the player's magazine
 //   inventory: CINSPlayer::GetMagazines(ammo type) gives a CINSWeaponMagazines object, whose
@@ -157,6 +162,9 @@
 #define MEASURE_RESERVE_ROUNDS 150
 // How many magazines a reload try adds to the player's magazine inventory before it presses reload.
 #define MEASURE_ADD_MAGAZINES 3
+// The largest allocation count of the magazine list that the direct write accepts: a larger value
+// means the words read are not that list.
+#define MEASURE_MAGAZINE_SLOTS 64
 // The cycle of an automatic weapon is timed over this many intervals between shots, trigger held.
 #define MEASURE_AUTO_INTERVALS 10
 // A held trigger that fires no further shot this long past the cycle of its first shot is on a
@@ -273,6 +281,8 @@ float g_measureClipLogAt = 0.0;
 bool g_measureTriggerDown = false;
 // The game time an interrupt try pressed fire after the second loaded round, -1 before the press.
 float g_measureFireAt = -1.0;
+// The game time of the puppet's first weapon_fire event after that press, -1 before the shot.
+float g_measureFiredAt = -1.0;
 // When the plugin next calls the switch to the weapon of a reload try.
 float g_measureNextSwitch = 0.0;
 // CBasePlayer::Weapon_Switch, null when SourceMod's gamedata has no offset for it.
@@ -836,6 +846,17 @@ void MeasureFillReserve(int client, int weapon)
     }
 }
 
+// Notes the game time of the measuring puppet's first weapon_fire event after an interrupt try
+// pressed fire: the shot of the interrupt, whether or not the clip shows it yet.
+void MeasureWeaponFire(int client)
+{
+    if (client != 0 && client == g_measureClient && g_measureState != MEASURE_DONE
+        && g_measureFireAt >= 0.0 && g_measureFiredAt < 0.0)
+    {
+        g_measureFiredAt = GetGameTime();
+    }
+}
+
 // Logs the ammo of the running reload try: the values read at the press and the ones read now.
 void MeasureLogAmmo(int client)
 {
@@ -884,8 +905,9 @@ Address MeasureMagazines(int client, int weapon)
 // magazine in the gun for one from that inventory, not from m_iAmmo: a weapon given after the kit was
 // removed has none there, so without the fill a tactical reload loads an empty magazine and an empty
 // reload loads the part-used one an earlier reload put back. The fill is AddMags with
-// MEASURE_ADD_MAGAZINES magazines; without that call, the game's own CINSPlayer::Resupply. Logs the
-// call made ("add_mags", "resupply" or "none") and the inventory's RoundCount before and after.
+// MEASURE_ADD_MAGAZINES magazines; without that call, the game's own CINSPlayer::Resupply; without
+// either, MeasureWriteMagazines. Logs the call made ("add_mags", "resupply", "write" or "none") and
+// the inventory's RoundCount before and after.
 void MeasureAddMagazines(int client, int weapon)
 {
     Address magazines = MeasureMagazines(client, weapon);
@@ -906,6 +928,10 @@ void MeasureAddMagazines(int client, int weapon)
         SDKCall(g_resupply, client);
         strcopy(call, sizeof(call), "resupply");
     }
+    else if (magazines != Address_Null && MeasureWriteMagazines(magazines, MEASURE_ADD_MAGAZINES, g_measureMagazine))
+    {
+        strcopy(call, sizeof(call), "write");
+    }
     // Resupply may give the player a new inventory object: read the count from the one there now.
     magazines = MeasureMagazines(client, weapon);
     if (magazines != Address_Null && g_roundCount != null)
@@ -914,6 +940,49 @@ void MeasureAddMagazines(int client, int weapon)
     }
     LogToGame("mapgen_puppet measure_add_mags uid=%d weapon=%s count=%d call=%s rounds_before=%d rounds_after=%d",
         GetClientUserId(client), g_tryWeapon[g_measureTry], MEASURE_ADD_MAGAZINES, call, before, after);
+}
+
+// Replaces the magazines in the inventory `magazines` with `count` full magazines of `size` rounds,
+// by a write into the object, and returns whether it kept the write. Neither AddMags nor Resupply
+// resolves in the game's server_srv.so. The measure_magazines probe of an operator run shows, from
+// word 2 of the object, the layout of a CUtlVector of round counts, one per magazine: the memory
+// pointer (word 2), its allocation count (word 3, 13), its grow size (word 4), the count of magazines
+// (word 5, 0 and then 1 once a reload put a 17-round magazine back, when RoundCount read 17) and the
+// element pointer (word 6, equal to word 2). The write runs only when the words read have that
+// shape and the memory holds `count` entries, and it is kept only when the game's own RoundCount
+// then reads `count` times `size`; otherwise the old entries and count are written back.
+bool MeasureWriteMagazines(Address magazines, int count, int size)
+{
+    if (g_roundCount == null || size <= 0 || count <= 0 || count > MEASURE_ADD_MAGAZINES)
+    {
+        return false;
+    }
+    Address memory = view_as<Address>(LoadFromAddress(magazines + view_as<Address>(8), NumberType_Int32));
+    int allocated = LoadFromAddress(magazines + view_as<Address>(12), NumberType_Int32);
+    int used = LoadFromAddress(magazines + view_as<Address>(20), NumberType_Int32);
+    Address elements = view_as<Address>(LoadFromAddress(magazines + view_as<Address>(24), NumberType_Int32));
+    if (memory == Address_Null || memory != elements || allocated < count || allocated > MEASURE_MAGAZINE_SLOTS
+        || used < 0 || used > allocated)
+    {
+        return false;
+    }
+    int old[MEASURE_ADD_MAGAZINES];
+    for (int i = 0; i < count; i++)
+    {
+        old[i] = LoadFromAddress(memory + view_as<Address>(4 * i), NumberType_Int32);
+        StoreToAddress(memory + view_as<Address>(4 * i), size, NumberType_Int32);
+    }
+    StoreToAddress(magazines + view_as<Address>(20), count, NumberType_Int32);
+    if (SDKCall(g_roundCount, magazines) == count * size)
+    {
+        return true;
+    }
+    for (int i = 0; i < count; i++)
+    {
+        StoreToAddress(memory + view_as<Address>(4 * i), old[i], NumberType_Int32);
+    }
+    StoreToAddress(magazines + view_as<Address>(20), used, NumberType_Int32);
+    return false;
 }
 
 // Logs which game calls of the measurement the plugin prepared from the gamedata (1) and which it
@@ -1468,6 +1537,7 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
         g_measureFirstRound = 0.0;
         g_measureClipLogAt = now;
         g_measureFireAt = -1.0;
+        g_measureFiredAt = -1.0;
         g_measureEndAt = -1.0;
         g_measureStep = 3;
     }
@@ -1487,19 +1557,24 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
             g_measureClipLogAt = now + MEASURE_CLIP_LOG_SECONDS;
         }
         bool interrupt = g_tryVariant[t] == MEASURE_RELOAD_INTERRUPT;
-        if (interrupt && g_measureFireAt >= 0.0 && clip >= 0 && clip < g_measureRoundClip)
+        bool dropped = clip >= 0 && clip < g_measureRoundClip;
+        if (interrupt && g_measureFireAt >= 0.0 && (g_measureFiredAt >= 0.0 || dropped))
         {
-            // The interrupt's shot left the gun. The reload stopped when the shot came before the
-            // magazine was full again.
+            // The interrupt's shot left the gun: the game sent the puppet's weapon_fire event, or the
+            // clip dropped. A pump or bolt weapon drops its clip only when the trigger is released,
+            // and the trigger stays down, so the event is what shows its shot. Where the bullet
+            // lands plays no part. The reload stopped when the shot came before the magazine was
+            // full again.
             int loaded = g_measureRoundClip;
+            float shotAt = g_measureFiredAt >= 0.0 ? g_measureFiredAt : now;
             MeasureLogAmmo(client);
-            LogToGame("mapgen_puppet measure interrupt map=%s uid=%d weapon=%s loaded=%d stopped=%d seconds=%.3f", map, uid, g_tryWeapon[t], loaded, loaded < g_measureMagazine, now - g_measureFireAt);
+            LogToGame("mapgen_puppet measure interrupt map=%s uid=%d weapon=%s loaded=%d stopped=%d seconds=%.3f", map, uid, g_tryWeapon[t], loaded, loaded < g_measureMagazine, shotAt - g_measureFireAt);
             MeasureNext(client);
             return Plugin_Changed;
         }
         // A weapon that loads round by round raises the clip one round at a time while it reloads; a
         // magazine weapon fills it once.
-        if (clip >= 0 && clip < g_measureRoundClip)
+        if (dropped)
         {
             // A magazine reload drops the clip to 0 first; the rise that counts is from the lowest.
             g_measureRoundClip = clip;
@@ -1558,13 +1633,7 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
             }
             return Plugin_Changed;
         }
-        if (ended && !roundByRound && clip < g_measureMagazine)
-        {
-            // A magazine reload that left the clip below the weapon's magazine size loaded a magazine
-            // that was not full: one an earlier reload put back in the inventory.
-            MeasureFail(client, "partial_magazine");
-        }
-        else if (ended || (roundByRound && elapsed >= MEASURE_RELOAD_SECONDS))
+        if (ended || (roundByRound && elapsed >= MEASURE_RELOAD_SECONDS))
         {
             // The same span for every weapon and kind: from the press to the end of the reload (to
             // the end of the try when a round-by-round reload ran out of time). The line also gives
@@ -1572,8 +1641,12 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
             // spends on more than its rounds, such as chambering after an empty gun, from them.
             float seconds = ended ? g_measureEndAt - g_measureSince : elapsed;
             float last = g_measureRoundAt - g_measureSince;
+            // A magazine weapon whose inventory could not be filled loads a part-used magazine that
+            // an earlier reload put back. Its time is still the reload's time, so the line is
+            // written; full=0 tells the reader its clip is not the magazine size.
+            bool full = clip >= g_measureMagazine;
             MeasureLogAmmo(client);
-            LogToGame("mapgen_puppet measure reload map=%s uid=%d weapon=%s kind=%s seconds=%.3f clip_after=%d first=%.3f last=%.3f end=%.3f ended=%d", map, uid, g_tryWeapon[t], MEASURE_RELOAD_KINDS[g_tryVariant[t]], seconds, clip, g_measureFirstRound, last, seconds, ended);
+            LogToGame("mapgen_puppet measure reload map=%s uid=%d weapon=%s kind=%s seconds=%.3f clip_after=%d full=%d first=%.3f last=%.3f end=%.3f ended=%d", map, uid, g_tryWeapon[t], MEASURE_RELOAD_KINDS[g_tryVariant[t]], seconds, clip, full, g_measureFirstRound, last, seconds, ended);
             MeasureNext(client);
         }
         else if (g_measureReloading && !InReload(weapon) && g_measureRises == 0 && WeaponReady(weapon))

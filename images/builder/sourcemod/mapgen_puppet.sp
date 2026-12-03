@@ -396,6 +396,7 @@ public void OnPluginStart()
     HookEvent("player_death", Event_PlayerDeath, EventHookMode_Post);
     HookEvent("player_pick_squad", Event_PlayerPickSquad, EventHookMode_Post);
     HookEvent("player_spawn", Event_PlayerSpawn, EventHookMode_Post);
+    HookEvent("weapon_fire", Event_WeaponFire, EventHookMode_Post);
     ConVar logDetail = FindConVar("mp_logdetail");
     if (logDetail != null)
     {
@@ -1122,6 +1123,12 @@ public void Event_PlayerSpawn(Event event, const char[] name, bool dontBroadcast
         return;
     }
     g_spawned[client] = GetClientTeam(client) == SECURITY_TEAM;
+}
+
+// A shot the game fired: the measurement times the shot of an interrupt try from it.
+public void Event_WeaponFire(Event event, const char[] name, bool dontBroadcast)
+{
+    MeasureWeaponFire(GetClientOfUserId(event.GetInt("userid")));
 }
 
 public void Event_PlayerDeath(Event event, const char[] name, bool dontBroadcast)

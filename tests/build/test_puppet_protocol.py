@@ -440,13 +440,13 @@ def test_the_plugin_s_measurement_lines_parse_with_the_measurement_reader() -> N
         # Standing at -192, the face 64 units ahead: on top of the ledge, then at its foot.
         formats["mantle"] % ("fixture_measure", 7, "hold", 64, -192.0, 48.0, 0.0, -100.0, 48.0, 64.0, 1),
         formats["mantle"] % ("fixture_measure", 7, "double", 68, -192.0, 144.0, 0.0, -150.0, 144.0, 0.0, 1),
-        formats["reload"] % ("fixture_measure", 7, "weapon_m4a1", "tactical", 2.5, 31, 2.5, 2.5, 2.5, 1),
-        formats["reload"] % ("fixture_measure", 7, "weapon_m4a1", "empty", 3.25, 30, 3.25, 3.25, 3.25, 1),
+        formats["reload"] % ("fixture_measure", 7, "weapon_m4a1", "tactical", 2.5, 31, 1, 2.5, 2.5, 2.5, 1),
+        formats["reload"] % ("fixture_measure", 7, "weapon_m4a1", "empty", 3.25, 30, 1, 3.25, 3.25, 3.25, 1),
         formats["fire"] % ("fixture_measure", 7, "weapon_m590", 8, 0.95, "semi", 1),
         formats["fire"] % ("fixture_measure", 7, "weapon_m4a1", 30, 0.0857, "auto", 11),
         # The reload time is the press to the end of the reload for every kind, the same as `end`.
-        formats["reload"] % ("fixture_measure", 7, "weapon_m590", "tactical", 0.75, 8, 0.5, 0.5, 0.75, 1),
-        formats["reload"] % ("fixture_measure", 7, "weapon_m590", "empty", 5.85, 8, 1.0, 4.85, 5.85, 1),
+        formats["reload"] % ("fixture_measure", 7, "weapon_m590", "tactical", 0.75, 8, 1, 0.5, 0.5, 0.75, 1),
+        formats["reload"] % ("fixture_measure", 7, "weapon_m590", "empty", 5.85, 8, 1, 1.0, 4.85, 5.85, 1),
         formats["reload_round"] % ("fixture_measure", 7, "weapon_m590", 0.55),
         formats["interrupt"] % ("fixture_measure", 7, "weapon_m590", 3, 1, 0.6),
         formats["step"] % ("fixture_measure", 7, "jump", "none", "ok", "none", 1, 0),
@@ -514,9 +514,9 @@ def test_the_reader_takes_a_round_by_round_reload_logged_after_its_rounds_and_sk
         formats["reload_round"] % ("fixture_measure", 7, "weapon_m590", 0.5),
         clip.group(1) % (7, "weapon_m590", 1.3, 2, 148, 1),
         formats["reload_round"] % ("fixture_measure", 7, "weapon_m590", 0.75),
-        formats["reload"] % ("fixture_measure", 7, "weapon_m590", "empty", 2.2, 8, 0.718, 1.968, 2.2, 1),
+        formats["reload"] % ("fixture_measure", 7, "weapon_m590", "empty", 2.2, 8, 1, 0.718, 1.968, 2.2, 1),
         clip.group(1) % (7, "weapon_m4a1", 2.0, 0, 0, 1),
-        formats["reload"] % ("fixture_measure", 7, "weapon_m4a1", "empty", 3.1, 30, 3.1, 3.1, 3.1, 1),
+        formats["reload"] % ("fixture_measure", 7, "weapon_m4a1", "empty", 3.1, 30, 1, 3.1, 3.1, 3.1, 1),
     ]
     document = read_measurements(lines, {"weapon_m4a1": "rifle", "weapon_m590": "shotgun"})
 
@@ -1013,7 +1013,7 @@ def test_the_reader_ignores_the_magazine_probe_lines() -> None:
     fields = (7, "weapon_m4a1", 0.1, 3, 123456, 30, "1e,0,ff")
     lines = [
         probe.group(1) % fields,
-        formats["reload"] % ("fixture_measure", 7, "weapon_m4a1", "empty", 3.1, 30, 3.1, 3.1, 3.1, 1),
+        formats["reload"] % ("fixture_measure", 7, "weapon_m4a1", "empty", 3.1, 30, 1, 3.1, 3.1, 3.1, 1),
     ]
     document = read_measurements(lines, {"weapon_m4a1": "rifle"})
 
@@ -1109,7 +1109,7 @@ def test_every_reload_kind_is_timed_from_the_press_to_the_end_of_the_reload() ->
     args = [a.strip() for a in line.group(1).split(",")]
     # seconds and end are the same value.
     assert args[4] == "seconds"
-    assert args[8] == "seconds"
+    assert args[9] == "seconds"
 
 
 def test_a_reload_try_adds_loaded_magazines_and_waits_for_the_clip_to_rise() -> None:
@@ -1167,13 +1167,49 @@ def test_the_measurement_logs_which_game_calls_it_prepared() -> None:
     assert "`mapgen_puppet measure_calls uid=U weapon_switch=S get_magazines=G round_count=R add_mags=A" in readme
 
 
-def test_a_magazine_reload_that_loads_a_part_used_magazine_fails_the_try() -> None:
+def test_a_reload_that_loads_a_part_used_magazine_is_still_logged_and_marked_not_full() -> None:
     run = _function(_measure_source(), "MeasureRunCmd")
-    partial = run.index("if (ended && !roundByRound && clip < g_measureMagazine)")
-    # The check comes before the reload line, so a part-used magazine never gives a clip_after.
-    assert partial < run.index('MeasureFail(client, "partial_magazine");') < run.index("mapgen_puppet measure reload ")
+    # A failed fill leaves only a part-used magazine to load: the reload's time still counts, so the
+    # try is not failed for it, and the line says the clip is not the magazine size.
+    assert "partial_magazine" not in run
+    full = run.index("bool full = clip >= g_measureMagazine;")
+    line = re.search(r'LogToGame\("(mapgen_puppet measure reload [^"]*)", ([^;]*)\);', run)
+    assert line is not None
+    assert " clip_after=%d full=%d " in line.group(1)
+    args = [a.strip() for a in line.group(2).split(",")]
+    assert args[5:7] == ["clip", "full"]
+    assert full < run.index("mapgen_puppet measure reload ")
     readme = (PLUGIN.parent / "README.md").read_text()
-    assert "`partial_magazine`" in readme
+    assert "`partial_magazine`" not in readme
+
+
+def test_without_either_fill_call_a_reload_try_writes_full_magazines_and_keeps_only_a_checked_write() -> None:
+    source = _measure_source()
+    adds = _function(source, "MeasureAddMagazines")
+    resupply = adds.index("else if (g_resupply != null)")
+    write = adds.index("MeasureWriteMagazines(magazines, MEASURE_ADD_MAGAZINES, g_measureMagazine)")
+    assert resupply < write < adds.index('strcopy(call, sizeof(call), "write");')
+    body = _function(source, "MeasureWriteMagazines")
+    # The words read must have the shape of the list before anything is written.
+    for check in (
+        "memory == Address_Null",
+        "memory != elements",
+        "allocated < count",
+        "allocated > MEASURE_MAGAZINE_SLOTS",
+        "used > allocated",
+        "count > MEASURE_ADD_MAGAZINES",
+    ):
+        assert check in body
+    guard = body.index("return false;", body.index("memory != elements"))
+    assert guard < body.index("StoreToAddress(")
+    # The game's own count decides whether the write stays; otherwise the old values go back.
+    kept = body.index("if (SDKCall(g_roundCount, magazines) == count * size)")
+    assert body.index("StoreToAddress(magazines + view_as<Address>(20), count, NumberType_Int32);") < kept
+    restore = body[kept:]
+    assert "StoreToAddress(memory + view_as<Address>(4 * i), old[i], NumberType_Int32);" in restore
+    assert "StoreToAddress(magazines + view_as<Address>(20), used, NumberType_Int32);" in restore
+    readme = (PLUGIN.parent / "README.md").read_text()
+    assert "`write`" in readme
 
 
 TIMING_LINE = "mapgen_puppet timing callback=%s calls=%d mean_us=%.1f p99_us=%.1f max_us=%.1f t=%.2f"
