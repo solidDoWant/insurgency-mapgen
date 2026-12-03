@@ -33,7 +33,7 @@ Phase 3's stock bots are poor playtesters: Security co-op bots only escort a hum
    - **Objectives.** Objectives follow the checkpoint rules: capture time scaled by the number of attackers in the zone, cache destruction, counterattacks and reinforcement waves. The `bm2_respawn` placement of the owner's servers is an option that is **off by default**.
    - **Fixed facts and fitted values.** Fixed facts come from the game: the speeds, the capture time, the counterattack and wave rules. They are read from the game by the operator (see Order of work) and recorded as numbers with their file and key. No theater text goes into git. Calibration fits only the engagement model and the policy parameters (Part 6).
    - **Settings profiles.** A profile is a named set of settings. The default profile, `round-server`, matches our round servers: counterattacks off (`mp_checkpoint_counterattack_disable 1`), bots per team as configured (`ins_bot_count_checkpoint`), timescale 4. Calibration and the gate use it. A second profile, `owner-server`, matches the owner's servers: `bm2_respawn` placement, about 25 bots, counterattacks on. The gate does not use it.
-   - **Determinism and speed.** The core is deterministic for a seed. It is CPU code, vectorised with NumPy, and plays many rounds in one batch. The time step is **0.1 game seconds**. The seed of round `i` comes from `np.random.SeedSequence(seed).spawn(...)[i]`, so a round gives the same bytes in a batch of 1 and in a batch of 1,000. Floats in the result JSON are rounded to a stated precision. The speed workload is fixed: 1,000 rounds of 15 game minutes, 6 v 6, `ministry_coop`, rays on.
+   - **Determinism and speed.** The core is deterministic for a seed. It is CPU code, vectorised with NumPy, and plays many rounds in one batch. A JAX port replaces it only if the spike of Part 10 says go. The time step is **0.1 game seconds**. The seed of round `i` comes from `np.random.SeedSequence(seed).spawn(...)[i]`, so a round gives the same bytes in a batch of 1 and in a batch of 1,000. Floats in the result JSON are rounded to a stated precision. The speed workload is fixed: 1,000 rounds of 15 game minutes, 6 v 6, `ministry_coop`, rays on.
    - **Library versions.** Ray results depend on the embree and trimesh versions. A bump of `uv.lock` can change the simulator's bytes, and it triggers recalibration.
 3. **Policy interface.** One interface for both worlds, and the simulator and the engine puppets run the same policy code.
    - **Build.** The policy is built once per round from the simulator map, the stage state and a seed derived from (round seed, team).
@@ -57,15 +57,15 @@ Phase 3's stock bots are poor playtesters: Security co-op bots only escort a hum
    - **Thresholds.** They come from the stock maps' simulated ranges, as Phase 1's ranges did for layout metrics. The simulator version and its thresholds join the values recorded in `gate/streak.json`.
    - **Failure.** A simulator failure is a blocking finding that goes back to the Builder, and it uses up a revision.
    - **Shadow mode.** With `--sim-shadow`, every revision goes to both the simulator and the engine. The run records both verdicts. The simulator pass/fail comparison against the engine (false negatives included) is measured in this mode.
-8. **Human data (later in this phase).** The owner is adding anonymized telemetry to the tug2 servers. This phase defines the trace format the simulator and calibration read, and ingests it when it exists. A trace holds a schema version, a random id per session (no names, no SteamIDs), positions in Hammer units at 16 Hz or better, view yaw and pitch in degrees, and events with times in seconds. To compare a trace with engine telemetry, both are resampled to 5 seconds. The fixture trace is synthetic or recorded by the operator on a project map. Traces from tug2 never enter git. Behaviour cloning from those traces (an MLMove-sized model, trained on the owner's RTX 4090 with limited access) comes after the scripted policies are calibrated. Running any training job needs the owner's approval first, because it is a new workload.
+8. **Human data (later in this phase).** The owner is adding anonymized telemetry to the tug2 servers. This phase defines the trace format the simulator and calibration read, and ingests it when it exists. A trace holds a schema version, a random id per session (no names, no SteamIDs), positions in Hammer units at 16 Hz or better, view yaw and pitch in degrees, and events with times in seconds. To compare a trace with engine telemetry, both are resampled to 5 seconds. The fixture trace is synthetic or recorded by the operator on a project map. Traces from tug2 never enter git. Behaviour cloning from those traces (an MLMove-sized model, trained on the owner's RTX 4090 with limited access) comes after the scripted policies are calibrated. The owner approved, in principle, the use of their RTX 4090 for training (decision 72, Part 10). The operator is confirming the machine with the owner. No training job runs before the operator confirms the machine.
 9. **Hierarchical policies, co-evolution and engine confirmation (decision 71).** The owner decided that the policies become a hierarchy of three levels. The hierarchy replaces the flat team policy of Parts 3 and 4. The shared policy interface (Part 3) stays.
    - **Policy hierarchy.**
 
      | Level | Cadence | Input and output | First version | Learned later from |
      |---|---|---|---|---|
-     | **0. Motor control** (per bot) | Every tick: 64 Hz in the engine plugin, the simulator's kinematics in the simulator | Low-level intents ("move to p", "aim at (x,y,z)") and primitives ("pie corner", "peek", "strafe-shoot") in, usercmds (engine) or kinematic steps (simulator) out | Scripted controllers: smooth aim with a human-like delay and error, corner slicing, peeking | Human traces (behaviour cloning). Human-likeness lives at this level, and it needs the least data. |
-     | **1. Skills** (per bot) | About 10 Hz, the same code in the simulator and the engine | Goals ("clear room R", "move to the objective by a route", "hold an angle", "fall back") in, level-0 intents and primitives out | State machines or behaviour trees | Evolution of the skill parameters, later behaviour cloning |
-     | **2. Team commander** (per team) | About 1 Hz, the same code in both | Team state (objective, known enemies, alive count) in, roles and goals per bot out ("3 cover the north door, 3 capture") | Scripted roles | Co-evolution and self-play (a small search space) |
+     | **0. Motor control** (per bot) | Every tick: 64 Hz in the engine plugin, the simulator's kinematics in the simulator | Low-level intents ("move to p", "aim at (x,y,z)") and primitives ("pie corner", "peek", "strafe-shoot") in, usercmds (engine) or kinematic steps (simulator) out | Scripted controllers: smooth aim with a human-like delay and error, corner slicing, peeking | The level-0 curriculum stage (Part 10), warm-started by behaviour cloning from the scripted controllers. It stays reactive, with a short state. Later, human traces (behaviour cloning). Human-likeness lives at this level, and it needs the least data. |
+     | **1. Skills** (per bot) | About 10 Hz, the same code in the simulator and the engine | Goals ("clear room R", "move to the objective by a route", "hold an angle", "fall back") in, level-0 intents and primitives out | State machines or behaviour trees | Evolution of the skill parameters first. Then a neural policy, warm-started by behaviour cloning from the scripted skills and trained by gradient (PPO or IMPALA-style) in the level-1 curriculum stages (Part 10). It uses part of the event history. |
+     | **2. Team commander** (per team) | About 1 Hz, the same code in both | Team state (objective, known enemies, alive count) in, roles and goals per bot out ("3 cover the north door, 3 capture") | Scripted roles | Co-evolution and self-play of the scripted parameters first. Then a neural policy with an attention or transformer model over a rolling event history, warm-started by behaviour cloning from the scripted roles and trained by gradient in the level-2 curriculum stages (Part 10). |
 
      Only level 0 is different in the simulator and the engine. The puppet plugin runs the level-0 primitives tick by tick. It interpolates between the brain's 10 Hz intents.
    - **Human-likeness limits.** These limits are fixed. Evolution never changes them:
@@ -74,7 +74,7 @@ Phase 3's stock bots are poor playtesters: Security co-op bots only escort a hum
      - sight only through real visibility;
      - teammates share a sighting only after a delay;
      - noise on the timing of decisions.
-   - **Adversarial co-evolution.** It runs on the CPU only.
+   - **Adversarial co-evolution.** It runs on the CPU only. It searches the parameters of the scripted policies. The neural levels of Part 10 are trained by gradient, not by evolution.
      - There are two populations: attackers and defenders. A genome holds level-2 parameters and level-1 parameters.
      - Each genome is scored against samples of the other population and against a **hall of fame** of past champions, as OpenAI Five played 20% of its games against past opponents. The hall of fame prevents cycling.
      - A **MAP-Elites archive** keeps the best genome for each style (route, aggression, group size). Maps are then tested against varied play.
@@ -89,6 +89,62 @@ Phase 3's stock bots are poor playtesters: Security co-op bots only escort a hum
 
      The findings run in **shadow mode** until they agree with the engine. In shadow mode, the gate records the findings, but they do not block a map.
    - **Engine confirmation.** Puppets replay the top strategies of each map in the engine, with the same level-1 and level-2 code. Puppets also replay them on the stock maps from time to time. A disagreement between the engine and the simulator is a simulator error, and it goes back into calibration (the surrogate-exploitation guard).
+10. **Explosives, memory, the JAX spike, the curriculum and training (decision 72).** The owner extended decision 71. The scripted policies of Parts 4 and 9 stay as the first version of each level, and they are the source data for behaviour cloning. The JAX spike (item 3) gates the rest of the training infrastructure.
+    1. **Explosives in the simulator.** The owner said explosives are "too core to gameplay to skip". The simulator models frags, RPGs and grenade launchers, C4 and IEDs, smoke, flash, and molotovs and incendiaries.
+       - **Per-map tables.** They are precomputed per map: the blast exposure of each area (a radius plus line of sight), and throw reachability between areas.
+       - **Smoke.** A smoke grenade is a timed area mask that blocks sight.
+       - **Ranged cache destroy.** A launcher destroys a cache from a sight line within the launcher's range.
+       - **Throws.** Throws follow real trajectories, with a few dozen rays per throw.
+       - **Fixed facts.** The radius, damage, fuse and smoke duration come from the game files. They are recorded as numbers with their file and key. No theater text goes into git. Calibration fits only the usage parameters (when and where the policies use explosives).
+       - **Speed.** The speed cost of explosives is measured and reported.
+    2. **Memory in the policies.** Level 2 (the team commander) and, in part, level 1 use history, not only the last tick. They use an attention or transformer model over a rolling event history: sightings, contacts, losses, objective state and the team's own assignments. The models are small, a few million parameters at most. Level 0 stays reactive, with a short state. Levels 1 and 2 become neural, and they are trained by gradient (reinforcement learning such as PPO or IMPALA-style). Evolution (Part 9) stays for the search of scripted parameters. Gradient training needs a GPU. The owner approved the use of their RTX 4090 for this in principle, and the operator is confirming the machine with the owner.
+    3. **The JAX spike.** The simulator is batched NumPy over rounds, so it maps onto JAX (`jit` and `vmap`, one codebase with a CPU and a GPU backend). A spike decides whether the simulator moves to JAX:
+       - It ports the core step to JAX: movement on the nav graph, visibility lookups, the engagement model and the checkpoint rules.
+       - It measures rounds per minute on the CPU (8 threads) and on the RTX 4090, against today's NumPy simulator at the same settings.
+       - It reports the batch size at which the GPU saturates.
+
+       **Go rule:** go if the GPU gives at least 10 times the rounds per minute of today's NumPy simulator. On go, the environment and the policies live on the same device with no host transfers, and training runs as one process on the RTX 4090. Transformer Engine and FP8 are not used. At a few million parameters, the simulator's throughput and the batch size limit training, not the matrix maths.
+    4. **Distributed batch workers.** They come only after the spike decides, and only if the CPU still matters or for evaluation and exploit search at scale.
+       - **Work unit.** A work unit is one or more policy checkpoints, a map, seeds and a number of rounds. Its output is the results.
+       - **Transport.** The workers use the project's existing Temporal, with a task queue for the simulator. Workers anywhere connect to the Temporal frontend through Teleport. There is no new service.
+       - **Worker.** The worker is a single Windows `.exe` with a configuration file (the coordinator address, a token and the thread count), built with PyInstaller or Nuitka, with embree from its wheel. It is also a Linux container. Both run only the simulator. They need no game install, because the simulator maps are derived files that come with the work unit.
+       - **Limits.** Exposing Temporal or any other service outside the cluster is an infrastructure change. The operator makes it, and the owner approves it. Map generation stays in the cluster.
+    5. **Curriculum.** The curriculum trains one or a few behaviours at a time, the lowest level first. The levels below the trained level are frozen.
+
+       | Stage | Trains | Scenarios |
+       |---|---|---|
+       | L0 | Movement and path following; aim tracking within human limits; corner slicing; peeking; strafe-shoot; grenade and RPG use | Short micro-scenarios |
+       | L1 1v1 | Engage, take cover, clear a room, hold an angle | Small synthetic rooms and corridors |
+       | L1 many-v-many | The same skills with teammates | |
+       | L1 many-v-many with respawns | | |
+       | L2 many-v-many with respawns | Team roles | |
+       | L2 one checkpoint | | |
+       | L2 several checkpoints | | |
+       | L2 caches | | |
+       | L2 counterattacks | | |
+
+       - Episodes are micro-scenarios a few seconds long, not 15-minute rounds, until the late stages.
+       - Our own generator makes the training micro-maps: corridors, corners and room clusters at different sizes.
+       - Each neural level starts from behaviour cloning of our scripted policies (warm start).
+       - Other methods: early termination of episodes, episodes that start in the middle of a round from saved states, population-based training, and reward shaping per stage. Level 2 uses the "team spirit" ramp of OpenAI Five.
+    6. **Exams.** Training must show that it works before the owner deploys workers on other machines. Each curriculum stage has an exam: a fixed set of scripted benchmarks. A stage passes only when its exam shows learning.
+       - **L0:** the hit rate on moving targets within the human reaction and aim limits, and the path-following error.
+       - **L1:** the win rate against the scripted benchmark, and Elo against frozen past checkpoints.
+       - **L2:** the objective success against fixed defender benchmarks.
+
+       Learning curves must improve against frozen benchmarks, not only against self-play opponents. Hold-out scenarios and maps are never used for training.
+    7. **Training dashboard.** The dashboard uses the cluster's existing VictoriaMetrics and Grafana. There is no new service. The trainer pushes these metrics:
+       - the curriculum stage, the exam scores and Elo against the benchmarks;
+       - the learning curves, rounds per minute and the worker count;
+       - the list of checkpoints.
+
+       Each checkpoint also gets a progress card. It gives the stage, the exam results in plain words (for example "aim: hits 62% of moving targets at human reaction times, was 31%") and links to the recordings.
+    8. **Checkpoints in the engine, with recordings.** Any checkpoint can drive the puppets in the engine (Part 5). The level-1 and level-2 code is shared, and level 0 runs on the engine side. There are two kinds of recording:
+       - an animated top-down replay (`mapgen plan` extended to MP4 or GIF) of the simulator telemetry and of the engine telemetry. It shows agents, sight cones, shots, explosions and the objective state, in the same view for both worlds, so checkpoints can be compared side by side;
+       - SourceTV demos (`tv_enable 1`, `tv_record`) of engine rounds, which play in the game client.
+
+       Recordings stay on the VM and in Harbor, never in git.
+    9. **Later: the Workshop map corpus.** The owner's main and test servers have hundreds of Workshop maps. They join calibration and training (for generalisation) once calibration works on the 13 stock maps. Workshop content stays in Harbor and on the VM, never in git. Navs are generated where they are missing, and maps whose objective scripts fail are skipped.
 
 ## Scenario 7 terms
 
@@ -104,14 +160,16 @@ Phase 3's stock bots are poor playtesters: Security co-op bots only escort a hum
 - Calibration reruns whenever the simulator, the policies or the builder image change, and on a schedule against a fixed sample of generated maps, so an optimizer can't drift into the simulator's blind spots (the surrogate-exploitation failure).
 - The engine confirmation loop (Part 9) is part of this guard. Puppets replay the top strategies in the engine, and each disagreement with the simulator goes back into calibration.
 - A bump of `uv.lock` can change the simulator's bytes and triggers recalibration.
-- Out of scope at first: grenades, suppression, sound, peeking and leaning. Each is added only if the ranking test fails without it.
+- Out of scope at first: suppression, sound and leaning. Each is added only if the ranking test fails without it. Explosives are in scope (Part 10), and peeking is a level-0 primitive (Part 9).
 
 ## Won't do in Phase 4
 
 - GAN or GAIL training; pixel-based policies; a map-generating GAN.
-- A new cluster service. The simulator runs as a library and CLI (on the VM, in CI for small cases, and in the existing build service's workers). Puppets run inside the existing round servers.
-- GPU training before the owner approves it.
-- Without the owner's approval: neural level-0 and level-1 policies (trained on the owner's RTX 4090), behaviour cloning from human traces, and the Workshop map corpus (Part 9).
+- A new cluster service. The simulator runs as a library and CLI (on the VM, in CI for small cases, and in the existing build service's workers). Puppets run inside the existing round servers. The training dashboard uses the existing VictoriaMetrics and Grafana, and the distributed workers use the existing Temporal (Part 10).
+- GPU training on a machine the operator has not confirmed. The owner approved the RTX 4090 for training in principle (decision 72), and the operator is confirming the machine.
+- Without the owner's approval: behaviour cloning from human traces.
+- The Workshop map corpus before calibration works on the 13 stock maps (Part 10).
+- Exposing Temporal or any other cluster service outside the cluster without an operator change that the owner approves (Part 10).
 - Art, textures, props and lighting (Phase 5, the old Tier 2).
 
 ## CI
@@ -138,4 +196,14 @@ The hierarchy of Part 9 (decision 71) adds these steps. The current calibration 
 11. Co-evolution harness, MAP-Elites archive and hall of fame.
 12. Per-map exploit search in the gate, in shadow mode.
 13. Puppet confirmation loop into calibration.
-14. Later, and only with the owner's approval: neural level-0 and level-1 policies trained on the RTX 4090, behaviour cloning from human traces, and the Workshop map corpus.
+14. Neural policies trained on the RTX 4090 (decision 72, approved by the owner in principle) follow the order of Part 10 below. Later, and only with the owner's approval: behaviour cloning from human traces. Later, once calibration works on the 13 stock maps: the Workshop map corpus.
+
+Part 10 (decision 72) adds these steps. **The JAX spike (step 15) gates the rest of the training infrastructure.** The current calibration (#545) and the refactor of step 9 keep going, because they feed these steps.
+
+15. The JAX spike (Part 10, item 3).
+16. Explosives, in JAX if the spike says go.
+17. The level-0 curriculum stage, with its exams, the training dashboard and the replay video.
+18. The level-1 curriculum stages.
+19. The level-2 curriculum stages.
+20. Engine checkpoint runs with SourceTV demos.
+21. Distributed workers, only if still needed after the spike.
