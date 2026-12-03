@@ -79,6 +79,8 @@ class BuildInput:
     puppets: int = 0
     # False sends every puppet command with fire off; the puppets still walk their route.
     puppet_fire: bool = True
+    # True keeps the puppets where they spawn, with fire off.
+    puppet_hold: bool = False
     mode: RoundMode = "checkpoint"
     # The caller's hash of what the build compiles; the gateway compares it with the one of ``from_build``.
     spec_sha256: str | None = None
@@ -123,6 +125,7 @@ class PlaytestInput:
     director_security_bots: int = DIRECTOR_SECURITY_BOTS
     puppets: int = 0
     puppet_fire: bool = True
+    puppet_hold: bool = False
     from_build: str | None = None
     schema_version: int = SCHEMA_VERSION
 

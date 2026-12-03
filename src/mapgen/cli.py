@@ -16,7 +16,7 @@ from mapgen.analyze import analyze as run_analyzer
 from mapgen.analyze.cache import cache_from_environment
 from mapgen.analyze.output import dumps
 from mapgen.analyze.ranges import compute_ranges, load_documents
-from mapgen.build import gate, navcompare
+from mapgen.build import gate, navcompare, spawn_stay
 from mapgen.build import idle as bot_idle
 from mapgen.build import playtest as pt
 from mapgen.build import telemetry as round_telemetry
@@ -70,9 +70,9 @@ from mapgen.generate.loop import (
 from mapgen.geometry.displacement import DisplacementError
 from mapgen.geometry.phy import PhyError
 from mapgen.model.botlog import BotLogError, read_log
-from mapgen.model.bsp_entities import BspEntityError
+from mapgen.model.bsp_entities import BspEntityError, merge_script_entities, read_bsp_entities
 from mapgen.model.bsp_file import BspFormatError
-from mapgen.model.mapscript import MapScriptError
+from mapgen.model.mapscript import MapScriptError, read_map_script
 from mapgen.model.nav import NavFormatError, load_nav
 from mapgen.report.built import (
     BuiltReportError,
@@ -349,6 +349,7 @@ def _remote_build(arguments: argparse.Namespace) -> int:
             director=director,
             puppets=arguments.puppets,
             puppet_fire=not arguments.no_puppet_fire,
+            puppet_hold=arguments.puppet_hold,
         )
         result = remote_build(
             gateway,
@@ -439,6 +440,7 @@ def _loop(arguments: argparse.Namespace, registry: Registry) -> int:
         director_security_bots=DIRECTOR_SECURITY_BOTS,
         puppets=0,
         no_puppet_fire=False,
+        puppet_hold=False,
     )
     report = argparse.Namespace(
         map=name,
@@ -894,6 +896,7 @@ def _add_build_command(commands: "argparse._SubParsersAction[argparse.ArgumentPa
     _add_validate_parser(commands)
     _add_nav_compare_parser(commands)
     _add_bot_idle_parser(commands)
+    _add_spawn_stay_parser(commands)
 
 
 def _add_remote_build_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
@@ -974,6 +977,11 @@ def _add_remote_build_parser(commands: "argparse._SubParsersAction[argparse.Argu
         "--no-puppet-fire",
         action="store_true",
         help="with --puppets, the puppets walk their route but never fire",
+    )
+    remote.add_argument(
+        "--puppet-hold",
+        action="store_true",
+        help="with --puppets, the puppets stay where they spawn and never fire",
     )
     remote.add_argument("--vmf", type=Path, default=None, help="send this VMF instead of the built one (tests only)")
     remote.add_argument("--wait-minutes", type=float, default=240.0, help="give up waiting after this long")
@@ -1104,6 +1112,42 @@ def _bot_idle(arguments: argparse.Namespace) -> int:
         return 1
     sys.stdout.write(bot_idle.measure_json(round_telemetry.parse_round(lines).samples))
     return 0
+
+
+def _spawn_stay(arguments: argparse.Namespace) -> int:
+    try:
+        script = read_map_script(arguments.script, arguments.bsp.stem)
+        entities = merge_script_entities(read_bsp_entities(arguments.bsp, arguments.bsp.stem), script)
+        rounds = [
+            round_telemetry.parse_round(log.read_text(encoding="utf-8", errors="replace").splitlines()).samples
+            for log in arguments.logs
+        ]
+    except (*INPUT_ERRORS, OSError) as error:
+        print(f"mapgen: {error}", file=sys.stderr)
+        return 1
+    boxes = spawn_stay.defender_boxes(entities.entities, script, arguments.stage)
+    if not boxes:
+        print(f"mapgen: stage {arguments.stage} has no defender spawn zone", file=sys.stderr)
+        return 1
+    sys.stdout.write(spawn_stay.measure_json(rounds, boxes, arguments.stage))
+    return 0
+
+
+def _add_spawn_stay_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
+    parser = commands.add_parser(
+        "spawn-stay",
+        help="count the defenders still in their spawn zone 30 s and 60 s into puppet-hold rounds",
+        description=(
+            "Read the mapgen_telemetry position lines of each round's server log and print JSON with the "
+            "number of Insurgent bots inside the defender spawn zone of the stage at 30 s and at 60 s, per "
+            "round and per map."
+        ),
+    )
+    parser.add_argument("bsp", type=Path, help="the map's .bsp")
+    parser.add_argument("script", type=Path, help="the map's script (.txt)")
+    parser.add_argument("logs", type=Path, nargs="+", help="one server log file per round")
+    parser.add_argument("--stage", type=int, default=0, help="the active stage (default 0)")
+    parser.set_defaults(handler=_spawn_stay)
 
 
 def _add_nav_compare_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:

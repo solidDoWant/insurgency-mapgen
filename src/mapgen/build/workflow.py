@@ -136,6 +136,7 @@ async def _play(activity: str, build: BuildInput, summary: BuildSummary) -> None
         director_security_bots=build.director_security_bots,
         puppets=build.puppets,
         puppet_fire=build.puppet_fire,
+        puppet_hold=build.puppet_hold,
         from_build=build.from_build,
     )
     played: PlaytestResult | None = None
