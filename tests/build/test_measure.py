@@ -122,6 +122,10 @@ def test_the_plugin_diagnostic_lines_are_ignored() -> None:
         "L 12/03/2026 - 10:00:00: mapgen_puppet measure_equip uid=2 weapon=weapon_m4a1 active=weapon_m4a1",
         "L 12/03/2026 - 10:00:00: mapgen_puppet measure_failed uid=2 kind=2 weapon=weapon_m4a1 active=none"
         " reason=equip",
+        "L 12/03/2026 - 10:00:00: mapgen_puppet measure_wait uid=2 reason=round_not_running action=none alive=1"
+        " weapon=weapon_m4a1 flags=65 frozen=1 movetype=0 game_state=3",
+        "L 12/03/2026 - 10:00:00: mapgen_puppet measure_start uid=2 tries=60 alive=1 weapon=weapon_m4a1 flags=1"
+        " frozen=0 on_ground=1 movetype=2 game_state=4",
         f"{PREFIX} jump_apex map=m uid=2 apex=40.25",
     ]
     assert read_measurements(lines, {})["jump_apex"] == {"value": 40.25, "tries": 1}

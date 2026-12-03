@@ -29,6 +29,20 @@
 //   weapons; the plugin sends it again every MEASURE_USE_SECONDS until the weapon is active. A
 //   measure_equip line names the active weapon before the reload is timed.
 //
+// The puppet that measures is the first one that is ready (MeasureReady): the normal join, squad,
+// kit and spawn path of mapgen_puppet.sp put it in a confirmed squad slot and the game spawned it
+// alive; the round is running past its freeze (m_iGameState 4, the value tug2's gg2_stats2.sp and
+// gg2_hostname_rounds.sp read off a live server; round_start fires in preround, state 3, while
+// players are still frozen); it is not frozen (FL_FROZEN, MOVETYPE_NONE); and it holds an active
+// weapon. Until then it logs a measure_wait line each MEASURE_WAIT_LOG_SECONDS with the first reason
+// it is not ready. A puppet that lacks its slot or spawn runs SpawnPuppet again, the same step as at
+// the round start; a puppet that is alive without a weapon confirms its kit and is spawned again
+// with ForceRespawn, as the game gives the kit at a spawn. Both run at most once each
+// MEASURE_KIT_SECONDS. measure_start logs what the gate read.
+//
+// Every measuring command writes its view to the player too: the engine copies a fake client's old
+// view over the command's angles otherwise (OnPlayerRunCmd in mapgen_puppet.sp has the reason).
+//
 // A try that cannot run (no weapon given, no switch, no ammo change in time) logs a measure_failed
 // line instead, which the reader ignores, and the plugin goes on with the next try.
 
@@ -54,6 +68,10 @@
 #define MEASURE_RELOAD_SECONDS 15.0
 // How far below the ledge top a standing origin still counts as on the ledge.
 #define MEASURE_LEDGE_SLACK 2.0
+// m_iGameState once the round runs past its freeze.
+#define MEASURE_GAME_STATE_RUNNING 4
+#define MEASURE_WAIT_LOG_SECONDS 1.0
+#define MEASURE_KIT_SECONDS 3.0
 
 #define MEASURE_TELEPORT 0
 #define MEASURE_SETTLE 1
@@ -87,6 +105,10 @@ int g_measureWeapon = INVALID_ENT_REFERENCE;
 float g_measureNextUse = 0.0;
 // The buttons the last measuring command sent, for the measure_tick line.
 int g_measureButtons = 0;
+// When the plugin last logged a measure_wait line and last ran the spawn or kit step of a waiting
+// puppet.
+float g_measureWaitLog = -1000.0;
+float g_measureKit = -1000.0;
 
 void MeasureCreateConVars()
 {
@@ -106,6 +128,8 @@ void MeasureReset()
     g_measureTries = 0;
     g_measureTry = 0;
     g_measureWeapon = INVALID_ENT_REFERENCE;
+    g_measureWaitLog = -1000.0;
+    g_measureKit = -1000.0;
 }
 
 void MeasureForget(int client)
@@ -198,7 +222,12 @@ void MeasureBegin(int client)
             }
         }
     }
-    SetupLog("mapgen_puppet measure_start uid=%d tries=%d", GetClientUserId(client), g_measureTries);
+    char held[64];
+    MeasureActiveWeapon(client, held, sizeof(held));
+    int flags = GetEntityFlags(client);
+    SetupLog("mapgen_puppet measure_start uid=%d tries=%d alive=%d weapon=%s flags=%d frozen=%d on_ground=%d movetype=%d game_state=%d",
+        GetClientUserId(client), g_measureTries, IsPlayerAlive(client), held, flags, (flags & FL_FROZEN) != 0,
+        (flags & FL_ONGROUND) != 0, view_as<int>(GetEntityMoveType(client)), GameRules_GetProp("m_iGameState"));
     g_measureState = g_measureTries > 0 ? MEASURE_TELEPORT : MEASURE_DONE;
     if (g_measureTries == 0)
     {
@@ -299,13 +328,77 @@ void MeasureRunCmdPost(int client)
         (flags & FL_ONGROUND) != 0, (flags & FL_DUCKING) != 0, stamina);
 }
 
+// True when `client` may start the measurements; otherwise `reason` names the first thing missing.
+bool MeasureReady(int client, char[] reason, int size)
+{
+    int flags = GetEntityFlags(client);
+    if (!PuppetSpawned(client))
+    {
+        strcopy(reason, size, "not_spawned");
+    }
+    else if (GameRules_GetProp("m_iGameState") != MEASURE_GAME_STATE_RUNNING)
+    {
+        strcopy(reason, size, "round_not_running");
+    }
+    else if ((flags & FL_FROZEN) != 0 || GetEntityMoveType(client) == MOVETYPE_NONE)
+    {
+        strcopy(reason, size, "frozen");
+    }
+    else if (GetEntPropEnt(client, Prop_Send, "m_hActiveWeapon") <= 0)
+    {
+        strcopy(reason, size, "no_weapon");
+    }
+    else
+    {
+        return true;
+    }
+    return false;
+}
+
+// One command of a puppet that is not ready to measure: logs why, and runs the spawn or kit step
+// again when that is what it lacks.
+void MeasureWait(int client, const char[] reason)
+{
+    float now = GetGameTime();
+    char action[16];
+    strcopy(action, sizeof(action), "none");
+    if (now - g_measureKit >= MEASURE_KIT_SECONDS)
+    {
+        if (StrEqual(reason, "not_spawned"))
+        {
+            g_measureKit = now;
+            SpawnPuppet(client, PuppetAge(client));
+            strcopy(action, sizeof(action), "spawn");
+        }
+        else if (StrEqual(reason, "no_weapon"))
+        {
+            g_measureKit = now;
+            FakeClientCommand(client, "inventory_confirm");
+            strcopy(action, sizeof(action), ForceRespawnPuppet(client) ? "kit" : "no_gamedata");
+        }
+    }
+    if (now - g_measureWaitLog < MEASURE_WAIT_LOG_SECONDS)
+    {
+        return;
+    }
+    g_measureWaitLog = now;
+    char held[64];
+    MeasureActiveWeapon(client, held, sizeof(held));
+    int flags = GetEntityFlags(client);
+    LogToGame("mapgen_puppet measure_wait uid=%d reason=%s action=%s alive=%d weapon=%s flags=%d frozen=%d movetype=%d game_state=%d",
+        GetClientUserId(client), reason, action, IsPlayerAlive(client), held, flags, (flags & FL_FROZEN) != 0,
+        view_as<int>(GetEntityMoveType(client)), GameRules_GetProp("m_iGameState"));
+}
+
 // Fills the user command of the measuring puppet. Other puppets get an empty command.
 Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
 {
     if (g_measureClient == 0)
     {
-        if (!PuppetSpawned(client))
+        char reason[32];
+        if (!MeasureReady(client, reason, sizeof(reason)))
         {
+            MeasureWait(client, reason);
             return Plugin_Continue;
         }
         MeasureBegin(client);
@@ -317,6 +410,8 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
     angles[0] = 0.0;
     angles[1] = 0.0;
     angles[2] = 0.0;
+    // The view goes to the player as well as to the command, or the engine keeps the old view.
+    TeleportEntity(client, NULL_VECTOR, angles, NULL_VECTOR);
     if (client != g_measureClient || g_measureState == MEASURE_DONE)
     {
         return Plugin_Changed;

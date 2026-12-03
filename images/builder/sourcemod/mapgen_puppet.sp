@@ -334,6 +334,30 @@ void ForgetPuppet(int i)
     g_puppetCount--;
 }
 
+// Game seconds since `client` was made as a puppet, 0 when it is not a puppet.
+float PuppetAge(int client)
+{
+    for (int i = 0; i < g_puppetCount; i++)
+    {
+        if (g_puppets[i] == client)
+        {
+            return GetGameTime() - g_puppetCreated[i];
+        }
+    }
+    return 0.0;
+}
+
+// Spawns `client` again with the game's ForceRespawn; false when the gamedata has no such call.
+bool ForceRespawnPuppet(int client)
+{
+    if (g_forceRespawn == null)
+    {
+        return false;
+    }
+    SDKCall(g_forceRespawn, client);
+    return true;
+}
+
 float RoundTime()
 {
     return GetGameTime() - g_roundStart;

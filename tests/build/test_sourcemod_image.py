@@ -883,7 +883,7 @@ def test_a_measurement_run_logs_its_start_and_a_puppet_it_cannot_create() -> Non
     assert 'SetupLog("mapgen_puppet measure_failed reason=puppet_create");' in create_failed
     measure = (SOURCEMOD / "mapgen_measure.inc").read_text()
     begin = _function_body(measure, "void MeasureBegin(int client)")
-    assert 'SetupLog("mapgen_puppet measure_start uid=%d tries=%d"' in begin
+    assert 'SetupLog("mapgen_puppet measure_start uid=%d tries=%d' in begin
     readme = (SOURCEMOD / "README.md").read_text()
     assert "`mapgen_puppet measure_failed reason=puppet_create`" in readme
 
@@ -975,12 +975,73 @@ def test_a_measured_weapon_is_given_into_a_free_slot_and_made_active_before_the_
     assert "weapon=%s active=%s reason=%s" in fail
 
 
+_MEASURE_RUN = "Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])"
+
+
+def test_the_measurement_starts_only_with_the_puppet_spawned_armed_unfrozen_and_the_round_running() -> None:
+    measure = _measure_source()
+    run = _function_body(measure, _MEASURE_RUN)
+    gate = run.index("if (!MeasureReady(client, reason, sizeof(reason)))")
+    assert gate < run.index("MeasureWait(client, reason);") < run.index("MeasureBegin(client);")
+    # m_iGameState is 3 in preround, while the players are frozen, and 4 once the round runs.
+    assert re.search(r"^#define MEASURE_GAME_STATE_RUNNING 4$", measure, re.MULTILINE)
+    ready = _function_body(measure, "bool MeasureReady(int client, char[] reason, int size)")
+    checks = [
+        "if (!PuppetSpawned(client))",
+        'else if (GameRules_GetProp("m_iGameState") != MEASURE_GAME_STATE_RUNNING)',
+        "else if ((flags & FL_FROZEN) != 0 || GetEntityMoveType(client) == MOVETYPE_NONE)",
+        'else if (GetEntPropEnt(client, Prop_Send, "m_hActiveWeapon") <= 0)',
+    ]
+    assert [ready.index(check) for check in checks] == sorted(ready.index(check) for check in checks)
+    assert ready.count("return true;") == 1
+    assert ready.index("return true;") > ready.index(checks[-1])
+
+
+def test_a_waiting_measurement_puppet_runs_the_normal_spawn_and_kit_steps_again() -> None:
+    wait = _function_body(_measure_source(), "void MeasureWait(int client, const char[] reason)")
+    spawn = wait.index('if (StrEqual(reason, "not_spawned"))')
+    kit = wait.index('else if (StrEqual(reason, "no_weapon"))')
+    assert "SpawnPuppet(client, PuppetAge(client));" in wait[spawn:kit]
+    rekit = wait[kit:]
+    assert rekit.index('FakeClientCommand(client, "inventory_confirm");') < rekit.index("ForceRespawnPuppet(client)")
+    assert wait.index("if (now - g_measureKit >= MEASURE_KIT_SECONDS)") < spawn
+    assert (
+        "mapgen_puppet measure_wait uid=%d reason=%s action=%s alive=%d weapon=%s flags=%d frozen=%d"
+        " movetype=%d game_state=%d" in wait
+    )
+    puppet = (SOURCEMOD / "mapgen_puppet.sp").read_text()
+    assert "SDKCall(g_forceRespawn, client);" in _function_body(puppet, "bool ForceRespawnPuppet(int client)")
+
+
+def test_measure_start_logs_alive_weapon_flags_and_movetype() -> None:
+    begin = _function_body(_measure_source(), "void MeasureBegin(int client)")
+    assert (
+        "mapgen_puppet measure_start uid=%d tries=%d alive=%d weapon=%s flags=%d frozen=%d on_ground=%d"
+        " movetype=%d game_state=%d" in begin
+    )
+    assert "MeasureActiveWeapon(client, held, sizeof(held));" in begin
+    assert "(flags & FL_FROZEN) != 0" in begin
+    assert "(flags & FL_ONGROUND) != 0" in begin
+    assert "view_as<int>(GetEntityMoveType(client))" in begin
+
+
+def test_every_measuring_command_writes_its_view_to_the_player() -> None:
+    run = _function_body(_measure_source(), _MEASURE_RUN)
+    view = run.index("TeleportEntity(client, NULL_VECTOR, angles, NULL_VECTOR);")
+    assert run.index("angles[2] = 0.0;") < view
+    assert view < run.index("if (client != g_measureClient || g_measureState == MEASURE_DONE)")
+
+
 def test_the_plugin_readme_lists_the_measurement_diagnostic_lines() -> None:
     readme = (SOURCEMOD / "README.md").read_text()
     for line in (
         "`mapgen_puppet measure_tick uid=U try=N t=T buttons=B rise=H vz=V on_ground=G ducking=D stamina=S`",
         "`mapgen_puppet measure_equip uid=U weapon=W active=A`",
         "`mapgen_puppet measure_failed uid=U kind=K weapon=W active=A reason=R`",
+        "`mapgen_puppet measure_start uid=U tries=N alive=L weapon=A flags=F frozen=Z on_ground=G movetype=M"
+        " game_state=S`",
+        "`mapgen_puppet measure_wait uid=U reason=R action=C alive=L weapon=A flags=F frozen=Z movetype=M"
+        " game_state=S`",
     ):
         assert line in readme
 
