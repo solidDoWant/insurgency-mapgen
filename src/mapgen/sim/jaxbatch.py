@@ -17,7 +17,10 @@ Hooks. A JAX hook (`JaxHook`: the checkpoint rules and the engagement model of
 this module) runs inside the jitted tick. Any other callable runs on the host
 between ticks, with the batch state as NumPy arrays it may change (as tests do
 to kill or move an agent). With JAX hooks only, `run` plays the whole batch in
-one `lax.while_loop` and nothing leaves the device until the end.
+one `lax.while_loop` and nothing leaves the device until the end. `JaxPolicies` is
+the policy driver as a JAX hook: it builds each team's observations and calls the
+JAX policy functions (`mapgen.sim.policy`) inside that loop, reading the stage and
+counterattack the checkpoint rules publish in the core state.
 
 Differences from the NumPy core, on purpose: floats are 32 bit, so times are kept
 as whole ticks (plus the part of a tick an agent arrived before its end), and
@@ -32,7 +35,8 @@ from __future__ import annotations
 
 import itertools
 import math
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any, Final, Protocol, runtime_checkable
 
 import jax
@@ -58,6 +62,7 @@ from mapgen.sim.core import (
 )
 from mapgen.sim.engagement import DEFAULT_PARAMS
 from mapgen.sim.map import SimMap
+from mapgen.sim.policy import DECISION_STEP, TeamObservations, TeamOrders
 from mapgen.sim.settings import ROUND_SERVER, EngagementParams, GameSettings
 
 # Decimals kept of every time in the documents. Float32 noise on a 15-minute round is about
@@ -177,6 +182,9 @@ class JaxBatch:
             "seen_enemy": np.full((rounds, count), -1, dtype=np.int32),
             "positions": np.zeros((rounds, count, 3), dtype=np.float32),
             "area_index": np.zeros((rounds, count), dtype=np.int32),
+            # Published by the checkpoint rules for the policies: the active stage and its counterattack.
+            "stage": np.zeros(rounds, dtype=np.int32),
+            "counterattack": np.zeros(rounds, dtype=bool),
         }
         self.hook_state: list[State] = [h.setup(self) if isinstance(h, JaxHook) else {} for h in self.hooks]
         self._jit_place = jax.jit(jax.vmap(self._place))
@@ -432,6 +440,14 @@ class JaxBatch:
         place = jax.vmap(self.place_round)
         self.state = self._host(place(self.state, jnp.asarray(mask), jnp.asarray(goal)))
 
+    def widen_routes(self, width: int) -> None:
+        """Make room for routes of up to `width` edges."""
+        s = self.state
+        extra = width - s["route_edges"].shape[2]
+        if extra > 0:
+            s["route_edges"] = np.pad(s["route_edges"], ((0, 0), (0, 0), (0, extra)))
+            s["route_seconds"] = np.pad(s["route_seconds"], ((0, 0), (0, 0), (0, extra)))
+
     def set_route(self, r: int, a: int, target: int) -> bool:
         """Send agent `a` of round `r` along the quickest walkable path from where it is to area `target`.
 
@@ -451,12 +467,9 @@ class JaxBatch:
         edges = self._routes[key]
         if edges is None:
             return False
-        s = self.state
         n = len(edges)
-        width = s["route_edges"].shape[2]
-        if n > width:
-            s["route_edges"] = np.pad(s["route_edges"], ((0, 0), (0, 0), (0, n - width)))
-            s["route_seconds"] = np.pad(s["route_seconds"], ((0, 0), (0, 0), (0, n - width)))
+        self.widen_routes(n)
+        s = self.state
         s["route_edges"][r, a, :] = 0
         s["route_edges"][r, a, :n] = edges
         s["route_seconds"][r, a, :] = 0.0
@@ -649,6 +662,8 @@ class JaxCheckpointRules:
             **core,
             "round_over": core["round_over"] | ends,
             "ended_tick": jnp.where(ends, tick, core["ended_tick"]),
+            "stage": own["stage"],
+            "counterattack": own["phase"] == _COUNTER,
         }
         return self._waves(batch, core, own, tick)
 
@@ -760,4 +775,165 @@ class JaxEngagement:
         return {**core, "alive": core["alive"] & ~hits}, {"visible_for": visible_for}
 
 
-__all__ = ["TIME_DIGITS", "JaxBatch", "JaxCheckpointRules", "JaxEngagement", "JaxHook", "round_keys", "run_jax_batch"]
+@dataclass(frozen=True)
+class JaxTeam:
+    """One team's JAX policy (`mapgen.sim.policy`): the function, its state for P players, and its params."""
+
+    fn: Callable[[TeamObservations, Any, Any, Any], tuple[TeamOrders, Any]]
+    init: Callable[[int], Any]
+    params: Any
+
+
+class JaxPolicies:
+    """The policies of every team as a JAX hook: `mapgen.sim.drive.PolicyDriver` on the device.
+
+    Every decision step each team's policy gets its players' observations, built from the core state, the
+    sight matrix and the stage the checkpoint rules publish, and its `PathToArea` moves are applied: a new
+    target sends the agent on the quickest walk from its area. Stance, aim and fire are kept in the hook's
+    state (with each team's policy state) but not applied: the engagement model decides shooting. The walks
+    are looked up in a table built before play with networkx, one shortest-path tree into each of
+    `targets`, so a move to an area outside `targets` changes nothing. A team's key is the hook's tick key
+    folded with the team. Put the hook before the checkpoint rules; create one for each batch.
+    """
+
+    def __init__(self, sim_map: SimMap, teams: Mapping[int, JaxTeam], targets: Sequence[int]) -> None:
+        self.sim_map = sim_map
+        self.teams = dict(sorted(teams.items()))
+        self.targets = tuple(sorted({int(t) for t in targets}))
+
+    def _walks(self, batch: JaxBatch) -> tuple[Any, Any, int]:
+        """T x N: the first edge from each area towards each target (-1 at the target or with no walk),
+        whether a walk exists, and the most edges of any walk."""
+        g = batch.geometry
+        unknown = [t for t in self.targets if t not in g.index]
+        if unknown:
+            raise SimCoreError(f"policy targets {unknown} are not areas of the map")
+        first = np.full((max(len(self.targets), 1), len(g.ids)), -1, dtype=np.int32)
+        reach = np.zeros(first.shape, dtype=bool)
+        longest = 0
+        backwards = batch._graph.reverse(copy=False)
+        for row, target in enumerate(self.targets):
+            paths: dict[int, list[int]] = nx.single_source_dijkstra_path(backwards, target, weight="time")
+            for start, path in paths.items():
+                reach[row, g.index[start]] = True
+                if len(path) > 1:
+                    first[row, g.index[start]] = g.edge_index[(start, path[-2])]
+                    longest = max(longest, len(path) - 1)
+        return jnp.asarray(first), jnp.asarray(reach), max(longest, 1)
+
+    def setup(self, batch: JaxBatch) -> State:
+        g = batch.geometry
+        rounds = batch.alive.shape[0]
+        self._players = {team: np.flatnonzero(batch.team == team).astype(np.int32) for team in self.teams}
+        self._first, self._reach, self._width = self._walks(batch)
+        batch.widen_routes(self._width)
+        self._target_ids = jnp.asarray(np.array(self.targets or (-1,), dtype=np.int32))
+        self._target_index = jnp.asarray(np.array([g.index[t] for t in self.targets] or [0], dtype=np.int32))
+        self._ids = jnp.asarray(g.ids.astype(np.int32))
+        self._has_objective = jnp.asarray([st.objective is not None for st in self.sim_map.stages] or [False])
+        self._seconds = jnp.asarray(np.concatenate([g.seconds, np.zeros(1 if len(g.seconds) == 0 else 0)]), jnp.float32)
+        self._distance = jnp.asarray(
+            np.concatenate([g.distance, np.zeros(1 if len(g.distance) == 0 else 0)]), jnp.float32
+        )
+        self._speeds = jnp.asarray(batch.speeds, jnp.float32)
+        self._edge_target = batch._target
+        self._every = max(1, round(DECISION_STEP / TICK))
+        self._tree: dict[int, Any] = {}
+        own: State = {}
+        for team, players in self._players.items():
+            leaves, self._tree[team] = jax.tree_util.tree_flatten(self.teams[team].init(len(players)))
+            for k, leaf in enumerate(leaves):
+                value = np.asarray(leaf)
+                own[f"state.{team}.{k}"] = np.broadcast_to(value, (rounds, *value.shape)).copy()
+            p = len(players)
+            own[f"move_area.{team}"] = np.full((rounds, p), -1, dtype=np.int32)
+            own[f"stance.{team}"] = np.zeros((rounds, p), dtype=np.int32)
+            own[f"aim_agent.{team}"] = np.full((rounds, p), -1, dtype=np.int32)
+            own[f"fire.{team}"] = np.zeros((rounds, p), dtype=bool)
+        return own
+
+    def observations(self, core: State, sight: Any, tick: Any, team: int) -> TeamObservations:
+        """What one team's players observe in one round."""
+        players = jnp.asarray(self._players[team])
+        stage = core["stage"]
+        return TeamObservations(
+            time=jnp.asarray(tick, jnp.float32) * jnp.float32(TICK),
+            players=players,
+            active=~core["round_over"],
+            alive=core["alive"][players],
+            positions=core["positions"],
+            nav_area=self._ids[core["area_index"][players]],
+            enemies=sight[players],
+            objective_index=jnp.where(self._has_objective[stage], stage, -1).astype(jnp.int32),
+            counterattack=core["counterattack"],
+        )
+
+    def _walk(self, core: State, players: Any, move: Any) -> State:
+        """Send `players` towards the area ids `move` (-1 to keep walking), as `JaxBatch.set_route` does."""
+        row = jnp.clip(jnp.searchsorted(self._target_ids, move), 0, len(self._target_ids) - 1)
+        start = core["area_index"][players]
+        target = self._target_index[row]
+        live = core["alive"][players] & ~core["round_over"]
+        change = live & (move >= 0) & (self._target_ids[row] == move) & self._reach[row, start]
+        change &= target != core["goal"][players]
+
+        def fill(k: int, carry: tuple[Any, Any, Any]) -> tuple[Any, Any, Any]:
+            edges, length, area = carry
+            edge = self._first[row, area]
+            going = edge >= 0
+            edges = edges.at[:, k].set(jnp.where(going, edge, 0))
+            area = jnp.where(going, self._edge_target[jnp.maximum(edge, 0)], area)
+            return edges, length + going, area
+
+        width = core["route_edges"].shape[-1]
+        count = players.shape[0]
+        edges, length, _ = jax.lax.fori_loop(
+            0, self._width, fill, (jnp.zeros((count, width), jnp.int32), jnp.zeros(count, jnp.int32), start)
+        )
+        speed = self._speeds[players][:, None]
+        used = jnp.arange(width)[None, :] < length[:, None]
+        seconds = jnp.where(used, jnp.maximum(self._seconds[edges], self._distance[edges] / speed), 0.0)
+
+        def put(name: str, value: Any) -> Any:
+            mask = change.reshape(change.shape + (1,) * (value.ndim - 1))
+            return core[name].at[players].set(jnp.where(mask, value, core[name][players]))
+
+        return {
+            **core,
+            "route_edges": put("route_edges", edges),
+            "route_seconds": put("route_seconds", seconds.astype(jnp.float32)),
+            "route_length": put("route_length", length),
+            "goal": put("goal", target),
+            "step_index": put("step_index", jnp.zeros(count, jnp.int32)),
+            "progress": put("progress", jnp.zeros(count, jnp.float32)),
+        }
+
+    def tick(self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any) -> tuple[State, State]:
+        decide = tick % self._every == 0
+        new_core, new_own = core, dict(own)
+        for team, spec in self.teams.items():
+            names = [f"state.{team}.{k}" for k in range(self._tree[team].num_leaves)]
+            state = jax.tree_util.tree_unflatten(self._tree[team], [own[n] for n in names])
+            observed = self.observations(core, sight, tick, team)
+            orders, state = spec.fn(observed, state, spec.params, jax.random.fold_in(key, team))
+            for n, leaf in zip(names, jax.tree_util.tree_leaves(state), strict=True):
+                new_own[n] = leaf
+            for field in TeamOrders._fields:
+                new_own[f"{field}.{team}"] = getattr(orders, field).astype(own[f"{field}.{team}"].dtype)
+            new_core = self._walk(new_core, jnp.asarray(self._players[team]), orders.move_area)
+        new_core = jax.tree_util.tree_map(lambda new, old: jnp.where(decide, new, old), new_core, core)
+        new_own = jax.tree_util.tree_map(lambda new, old: jnp.where(decide, new, old), new_own, own)
+        return new_core, new_own
+
+
+__all__ = [
+    "TIME_DIGITS",
+    "JaxBatch",
+    "JaxCheckpointRules",
+    "JaxEngagement",
+    "JaxHook",
+    "JaxPolicies",
+    "JaxTeam",
+    "round_keys",
+    "run_jax_batch",
+]
