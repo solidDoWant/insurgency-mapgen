@@ -122,7 +122,18 @@ The measurement mode takes engine numbers in the test map `fixture_measure`: the
 
 The plugin does not wait for Insurgent bots in this mode. The map `fixture_measure` has no nav mesh, so no bot joins, and a server with no player in it does not run. About one second after the map config runs, the plugin creates the puppets. The puppet makes the server run. If a puppet is not in the game 5 game seconds after the plugin created it, the plugin removes it and creates a new one.
 
-In each round, the first puppet that is ready does a list of tries. For each try, the plugin moves the puppet to an `info_target` station of the map, facing +x. When the puppet stands on the floor for 2 game seconds and is not crouched, the plugin gives the input of the try:
+The puppet joins Security, takes a squad slot, confirms its kit and spawns in the same way as in a normal round. In each round, the first puppet that is ready does a list of tries. A puppet is ready when all of these are true:
+
+- It holds a confirmed squad slot, and the game spawned it alive.
+- The round runs, after the freeze time: the game rules property `m_iGameState` is 4. The `round_start` event comes before this, in state 3, while the players cannot move.
+- It is not frozen: `FL_FROZEN` is not set, and its movetype is not `MOVETYPE_NONE`.
+- It holds an active weapon.
+
+While the puppet is not ready, the plugin writes a `measure_wait` line each game second. If the puppet has no slot or no spawn, the plugin does the squad, kit and spawn step again. If the puppet is alive with no weapon, the plugin confirms its kit again and spawns it again with `ForceRespawn`, because the game gives the kit at a spawn. The plugin does each of these at most once in 3 game seconds.
+
+With every command, the plugin also writes the view angles of the command to the puppet. If it does not, the game keeps the old view of the fake client.
+
+For each try, the plugin moves the puppet to an `info_target` station of the map, facing +x. When the puppet stands on the floor for 2 game seconds and is not crouched, the plugin gives the input of the try:
 
 1. At `measure_jump`, the puppet jumps 5 times. The plugin presses jump for 0.1 game seconds and then releases it, as a person taps the key. Jump stays released while the puppet stands still, so the game sees a new press. The plugin reads the height after the game ran each command. It logs the highest rise of each jump above the standing height.
 2. At each `measure_mantle_H` station, the puppet moves forward to the ledge, `H` units high, in two tries. In the `hold` try, it holds jump. In the `double` try, it jumps once, and after the highest point it holds jump again. The try clears the ledge when the puppet stands on the ledge within 3 game seconds.
@@ -132,7 +143,8 @@ The `mapgen_puppet measure` lines are in [`docs/dev/puppet-protocol.md`](../../.
 
 | Line | When |
 | --- | --- |
-| `mapgen_puppet measure_start uid=U tries=N` | The puppet with user id `U` starts `N` tries. The plugin also prints this line to the server console. |
+| `mapgen_puppet measure_wait uid=U reason=R action=C alive=L weapon=A flags=F frozen=Z movetype=M game_state=S` | Each game second while the puppet is not ready to measure. `R` is the first missing condition: `not_spawned`, `round_not_running`, `frozen` or `no_weapon`. `C` is what the plugin did: `spawn` (the squad, kit and spawn step), `kit` (kit confirmed and `ForceRespawn`), `no_gamedata` (kit confirmed, but no `ForceRespawn` in the gamedata) or `none`. The other fields are as in `measure_start`. |
+| `mapgen_puppet measure_start uid=U tries=N alive=L weapon=A flags=F frozen=Z on_ground=G movetype=M game_state=S` | The puppet with user id `U` starts `N` tries. `L` is 1 when the puppet is alive. `A` is the classname of the active weapon, or `none`. `F` is `m_fFlags`. `Z` is 1 when `FL_FROZEN` is set. `G` is 1 when `FL_ONGROUND` is set. `M` is the movetype number. `S` is `m_iGameState`. The plugin also prints this line to the server console. |
 | `mapgen_puppet measure_failed uid=U reason=no_stations` | The map has no measurement station. |
 | `mapgen_puppet measure_failed reason=puppet_create` | The server made no fake client, so no puppet can measure. |
 | `mapgen_puppet measure_tick uid=U try=N t=T buttons=B rise=H vz=V on_ground=G ducking=D stamina=S` | Each tick of the first game second of a jump, after the game ran the command. `N` is the number of the try, from 0. `T` is the game seconds since the try started. `B` is the buttons that the plugin sent. `H` is the height above the standing height. `V` is `m_vecVelocity[2]`. `G` is 1 when `FL_ONGROUND` is set. `D` is 1 when `FL_DUCKING` is set. `S` is `m_flStamina`, or -1 when the player has no such property. |
