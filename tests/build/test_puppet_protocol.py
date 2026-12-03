@@ -321,7 +321,7 @@ def test_the_plugin_runs_level_zero_with_the_simulator_s_constants() -> None:
 
 def _function(source: str, name: str) -> str:
     """The body of the plugin function `name`, up to the next top-level closing brace."""
-    found = re.search(rf"\n\w+ {name}\([^)]*\)\n\{{\n(.*?)\n\}}\n", source, re.S)
+    found = re.search(rf"\n[\w ]+ {name}\([^)]*\)\n\{{\n(.*?)\n\}}\n", source, re.S)
     assert found is not None, name
     return found.group(1)
 
@@ -340,7 +340,8 @@ def test_the_plugin_holds_fire_while_the_engine_trace_or_the_radius_finds_a_team
     assert frozenset(re.findall(r'"(\w+)"', names.group(1))) == SHOTGUNS
 
     blocker = _function(source, "TeammateInLineOfFire")
-    assert re.search(r"TR_TraceRayFilterEx\(eye, target, MASK_SHOT,", blocker)
+    assert "TR_TraceRayFilterEx(eye, target, MASK_SHOT, RayType_EndPoint, TraceSkipShooter, client)" in blocker
+    assert "return entity != shooter;" in _function(source, "TraceSkipShooter")
     assert "TR_GetEntityIndex(trace)" in blocker
     assert "GetClientTeam(hit) == team" in blocker
     assert "GetClientTeam(other) != team" in blocker
