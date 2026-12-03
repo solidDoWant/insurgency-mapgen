@@ -1,0 +1,179 @@
+"""The round-server runs of an engine check, and the results of their logs."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from mapgen.build import aim as aim_reader
+from mapgen.build import measure as measure_reader
+from mapgen.build.engine_check import EngineCheckError, EngineRun, bsp_cache_key, plan, results
+
+GOLDEN_FILE = Path(__file__).resolve().parents[1] / "fixtures" / "engine_golden.json"
+WEAPONS = {
+    "weapon_m249": "lmg",
+    "weapon_m40a1": "sniper",
+    "weapon_m4a1": "rifle",
+    "weapon_m590": "shotgun",
+    "weapon_ump45": "smg",
+}
+PREFIX = "L 12/03/2026 - 10:00:00: mapgen_puppet"
+
+
+def _convars(run: EngineRun) -> dict[str, str]:
+    return dict(run.convars)
+
+
+def _runs(lanes: list[list[EngineRun]]) -> dict[str, EngineRun]:
+    return {run.name: run for lane in lanes for run in lane}
+
+
+def test_the_check_uses_at_most_three_round_servers() -> None:
+    lanes = plan(WEAPONS)
+    assert len(lanes) == 3
+    assert [[run.name for run in lane] for lane in lanes] == [["measure-1"], ["measure-2"], ["aim", "fire-control"]]
+
+
+def test_each_weapon_is_measured_in_exactly_one_measurement_run() -> None:
+    runs = _runs(plan(WEAPONS))
+    measured = [
+        weapon
+        for name in ("measure-1", "measure-2")
+        for weapon in _convars(runs[name])["mapgen_puppet_measure_weapons"].split(",")
+    ]
+    assert sorted(measured) == sorted(WEAPONS)
+    assert len(measured) == len(set(measured))
+
+
+def test_jump_and_mantle_run_once_and_every_reload_step_runs_in_both_measurement_runs() -> None:
+    runs = _runs(plan(WEAPONS))
+    first = _convars(runs["measure-1"])["mapgen_puppet_measure_steps"].split(",")
+    second = _convars(runs["measure-2"])["mapgen_puppet_measure_steps"].split(",")
+    reloads = ["reload_tactical", "reload_empty", "reload_interrupt"]
+    assert first == ["jump", "mantle", *reloads]
+    assert second == reloads
+
+
+def test_one_weapon_needs_only_two_round_servers() -> None:
+    lanes = plan({"weapon_m4a1": "rifle"})
+    assert [[run.name for run in lane] for lane in lanes] == [["measure-1"], ["aim", "fire-control"]]
+
+
+def test_every_run_plays_at_timescale_4() -> None:
+    for run in _runs(plan(WEAPONS)).values():
+        assert run.config_lines()[-1] == "host_timescale 4"
+        assert sum(line.startswith("host_timescale") for line in run.config_lines()) == 1
+
+
+def test_the_aim_run_holds_four_yaws_at_two_pitches_with_five_standing_rounds_per_weapon() -> None:
+    convars = _convars(_runs(plan(WEAPONS))["aim"])
+    assert convars["mapgen_puppet_measure_wall"] == "1"
+    views = convars["mapgen_puppet_measure_wall_angles"].split(",")
+    assert sorted(views) == sorted(f"{p} {y}" for p in (0, -20) for y in (0, 90, 180, 270))
+    assert convars["mapgen_puppet_measure_wall_rounds"] == "5"
+    assert convars["mapgen_puppet_measure_wall_stances"] == "stand"
+    assert sorted(convars["mapgen_puppet_measure_weapons"].split(",")) == sorted(WEAPONS)
+
+
+def test_the_fire_control_run_starts_three_puppets_and_the_others_one() -> None:
+    runs = _runs(plan(WEAPONS))
+    assert runs["fire-control"].puppets == 3
+    assert _convars(runs["fire-control"])["mapgen_puppet_measure_fire_control"] == "1"
+    assert {name: run.puppets for name, run in runs.items() if name != "fire-control"} == {
+        "measure-1": 1,
+        "measure-2": 1,
+        "aim": 1,
+    }
+
+
+def test_eight_weapons_are_planned_and_nine_are_refused() -> None:
+    eight = {f"weapon_w{i}": "rifle" for i in range(8)}
+    assert len(_convars(_runs(plan(eight))["aim"])["mapgen_puppet_measure_weapons"].split(",")) == 8
+    with pytest.raises(EngineCheckError):
+        plan({**eight, "weapon_w8": "rifle"})
+
+
+@pytest.mark.parametrize(
+    "weapons",
+    [{}, {"weapon_m4a1": "pistol"}, {"m4a1": "rifle"}, {'weapon_m4a1" ; quit': "rifle"}],
+)
+def test_a_bad_weapon_table_is_refused(weapons: dict[str, str]) -> None:
+    with pytest.raises(EngineCheckError):
+        plan(weapons)
+
+
+def test_the_plan_does_not_depend_on_the_table_order() -> None:
+    assert plan(WEAPONS) == plan(dict(reversed(list(WEAPONS.items()))))
+
+
+def test_the_golden_file_names_the_weapons_the_check_measures() -> None:
+    golden = json.loads(GOLDEN_FILE.read_text(encoding="utf-8"))
+    weapons = golden["weapons"]
+    named = {entry["name"].split(".")[1] for entry in golden["values"] if entry["name"].startswith("fire.")}
+    assert set(weapons) == named
+    assert plan(weapons)
+
+
+def test_the_cache_key_changes_with_the_vmf_and_with_the_compile_image() -> None:
+    key = bsp_cache_key(b"versioninfo {}", "harbor/compile:1@sha256:aa")
+    assert key == bsp_cache_key(b"versioninfo {}", "harbor/compile:1@sha256:aa")
+    assert key != bsp_cache_key(b"versioninfo { }", "harbor/compile:1@sha256:aa")
+    assert key != bsp_cache_key(b"versioninfo {}", "harbor/compile:1@sha256:ab")
+    assert bsp_cache_key(b"ab", "c") != bsp_cache_key(b"a", "bc")
+
+
+def _step(name: str, weapon: str = "none") -> str:
+    return (
+        f"{PREFIX} measure step map=fixture_measure uid=2 name={name} weapon={weapon} "
+        "status=ok reason=none tries=3 failed=0"
+    )
+
+
+def _bullet(yaw: float) -> str:
+    # A bullet along world +x, with the view's yaw logged beside it.
+    return (
+        f"{PREFIX} bullet_impact uid=2 weapon=weapon_m4a1 start=0.0,0.0,64.0 dir=1.00000000,0.00000000,0.00000000 "
+        f"end=100.0,0.0,64.0 eye=0.0,0.0,64.0 view=0.00,{yaw:.2f} t=1.25"
+    )
+
+
+def _logs() -> dict[str, list[str]]:
+    return {
+        "measure-1": [f"{PREFIX} measure jump_apex map=fixture_measure uid=2 apex=49.75", _step("jump")],
+        "measure-2": [_step("reload_tactical", "weapon_m590"), _bullet(90.0)],
+        "aim": [_bullet(0.0)] * 5,
+    }
+
+
+def test_measure_json_holds_the_values_of_every_run() -> None:
+    measure, _ = results(plan(WEAPONS), _logs(), WEAPONS)
+    assert measure["jump_apex"] == {"value": 49.75, "tries": 1}
+    steps = measure["steps"]
+    assert isinstance(steps, list)
+    assert [(s["name"], s["weapon"]) for s in steps] == [("jump", None), ("reload_tactical", "weapon_m590")]
+
+
+def test_aim_json_reads_only_the_aim_run() -> None:
+    # measure-2 fires along +x while it looks at yaw 90; that is not an aim result.
+    _, aim = results(plan(WEAPONS), _logs(), WEAPONS)
+    assert aim is not None
+    assert aim["pass"] is True
+
+
+def test_without_the_aim_run_s_log_there_is_no_aim_document() -> None:
+    logs = _logs()
+    del logs["aim"]
+    measure, aim = results(plan(WEAPONS), logs, WEAPONS)
+    assert aim is None
+    assert measure["jump_apex"] is not None
+
+
+def test_the_results_are_the_same_bytes_twice() -> None:
+    first = results(plan(WEAPONS), _logs(), WEAPONS)
+    second = results(plan(WEAPONS), _logs(), WEAPONS)
+    assert measure_reader.to_json(first[0]) == measure_reader.to_json(second[0])
+    assert first[1] is not None
+    assert second[1] is not None
+    assert aim_reader.to_json(first[1]) == aim_reader.to_json(second[1])
