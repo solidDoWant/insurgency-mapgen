@@ -12,7 +12,9 @@ from mapgen.spec.ring import (
     RING_MIN_POINTS,
     RING_MIN_RADIUS,
     RING_RADIUS,
+    Approaches,
     _contains,
+    _ring_candidates,
     cross_stage_warnings,
     distance,
     in_capture_zone,
@@ -149,7 +151,7 @@ def test_ring_points_stand_in_areas_next_to_the_objective_area() -> None:
 
 
 # One 768-unit yard with the objective in its middle and a neighbour a wall away: the yard has
-# no cover, so every floor cell within 400 units is in sight, and the neighbour is out of reach.
+# no cover, so every floor cell within 400 units is in the capture room, and the neighbour is out of reach.
 CROWDED = """
 mapspec: 1
 map: {name: crowded, sky_height: 512, light: {pitch: -60, yaw: 45, brightness: 200}}
@@ -174,7 +176,7 @@ def test_a_spec_with_no_hidden_floor_near_the_objective_gets_a_design_finding() 
     assert finding.code == "ring-points-short"
     assert finding.ids == ("only",)
     assert "0 floor cells" in finding.message
-    assert "in sight" in finding.message
+    assert "capture room" in finding.message
 
 
 def test_ring_shortages_are_the_same_on_every_run() -> None:
@@ -192,9 +194,11 @@ areas:
   - {id: start, kind: yard, min: [0, 0, 0], size: [768, 768, 256]}
   - {id: yard, kind: yard, min: [784, 0, 0], size: [768, 768, 256]}
   - {id: side, kind: room, min: [1072, 784, 0], size: [192, 96, 256]}
+  - {id: back, kind: room, min: [1280, 784, 0], size: [384, 192, 256]}
 openings:
   - {id: door, between: [start, yard], kind: door, offset: 64, width: 96, height: 128}
   - {id: gap, between: [yard, side], kind: door, offset: 64, width: 96, height: 128}
+  - {id: turn, between: [side, back], kind: door, offset: 0, width: 96, height: 128}
 stages:
   - id: only
     objective: {kind: capture, zone: {min: [1072, 464, 0], size: [192, 192, 128]}}
@@ -203,7 +207,7 @@ stages:
 """
 
 
-def test_a_shortage_in_the_usual_ring_is_made_up_from_nearer_floor_on_the_defenders_side() -> None:
+def test_a_ring_is_placed_on_the_defenders_side_within_400_units() -> None:
     spec, errors = parse_spec(load_yaml(SIDE_CORRIDOR))
     assert spec is not None, errors
     assert ring_shortages(spec) == []
@@ -212,7 +216,7 @@ def test_a_shortage_in_the_usual_ring_is_made_up_from_nearer_floor_on_the_defend
     assert center is not None
     assert len(ring) >= RING_MIN_POINTS
     assert all(p[1] >= 784 and distance(p, center) <= RING_RADIUS for p in ring)
-    assert any(distance(p, center) < RING_MIN_RADIUS for p in ring)
+    assert all(distance(p, center) >= RING_MIN_RADIUS for p in ring)
 
 
 # The only hidden floor is a side room 400 to 750 units from the objective.
@@ -233,7 +237,9 @@ def test_a_ring_is_placed_from_floor_400_to_750_units_out_when_nearer_floor_is_s
 
 
 def test_floor_beyond_750_units_is_not_used_for_the_ring() -> None:
-    moved = FAR_SIDE_ROOM.replace("min: [1072, 784, 0]", "min: [1072, 1100, 0]")
+    moved = FAR_SIDE_ROOM.replace("min: [1072, 784, 0]", "min: [1072, 1100, 0]").replace(
+        "min: [1280, 784, 0]", "min: [1280, 1100, 0]"
+    )
     spec, errors = parse_spec(load_yaml(moved))
     assert spec is not None, errors
     ring = spawn_rings(spec)["only"]
@@ -241,3 +247,51 @@ def test_floor_beyond_750_units_is_not_used_for_the_ring() -> None:
     assert center is not None
     assert ring == []
     assert [f.code for f in ring_shortages(spec)] == ["ring-points-short"]
+
+
+# SIDE_CORRIDOR plus a lobby beside the attackers' spawn: it joins `start` as `yard` does, so it is
+# no further from the attackers than the objective, yet it lies within 750 units of it.
+LOBBY = SIDE_CORRIDOR.replace(
+    "  - {id: side,", "  - {id: lobby, kind: room, min: [0, 784, 0], size: [768, 768, 256]}\n  - {id: side,"
+).replace(
+    "openings:\n",
+    "openings:\n  - {id: hall, between: [start, lobby], kind: door, offset: 64, width: 96, height: 128}\n",
+)
+
+
+def test_ring_candidates_leave_out_the_capture_room_the_route_and_the_attackers_side() -> None:
+    spec, errors = parse_spec(load_yaml(LOBBY))
+    assert spec is not None, errors
+    stage = spec.stages[0]
+    cells, refused = _ring_candidates(spec, stage, Approaches(spec), None, min_radius=0, max_radius=RING_MAX_RADIUS)
+    assert refused["capture room"] > 0
+    assert refused["attackers' route"] > 0
+    assert refused["attackers' side"] > 0
+    # Only the side rooms (x from 1072, y from 784) is left.
+    assert cells
+    assert all(x >= 1072 and y >= 784 for x, y, _ in cells)
+
+
+def test_a_ring_point_the_capture_zone_sees_through_an_opening_is_not_kept_and_is_named() -> None:
+    spec, errors = parse_spec(load_yaml(SIDE_CORRIDOR))
+    assert spec is not None, errors
+    seen, hidden = (1168, 816, 0), (1440, 816, 0)
+    assert seen not in spawn_rings(spec)["only"]
+    assert hidden in spawn_rings(spec)["only"]
+    problems = ring_problems(spec, [(seen, "only", True), (hidden, "only", True)])
+    assert any(str(seen) in text and "in sight" in text for text in problems)
+    assert not any(str(hidden) in text for text in problems)
+
+
+def test_ring_points_in_the_capture_room_or_on_the_route_are_named() -> None:
+    spec, errors = parse_spec(load_yaml(SIDE_CORRIDOR))
+    assert spec is not None, errors
+    problems = ring_problems(spec, [((1168, 100, 0), "only", True), ((100, 100, 0), "only", True)])
+    assert any("(1168, 100, 0)" in t and "capture room" in t for t in problems)
+    assert any("(100, 100, 0)" in t and "route" in t for t in problems)
+
+
+def test_enough_points_on_the_defenders_side_are_kept_identically_on_every_run() -> None:
+    first = spawn_rings(parse_spec(load_yaml(LOBBY))[0])  # type: ignore[arg-type]
+    assert first == spawn_rings(parse_spec(load_yaml(LOBBY))[0])  # type: ignore[arg-type]
+    assert len(first["only"]) >= RING_MIN_POINTS
