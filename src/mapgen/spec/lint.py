@@ -817,6 +817,17 @@ def _distance_from(graph: "nx.Graph[str]", source: str) -> dict[str, int]:
     return dict(nx.single_source_shortest_path_length(graph, source)) if source in graph else {}
 
 
+def is_beyond_objective(from_attackers: dict[str, int], from_goal: dict[str, int], goal: str, area: str) -> bool:
+    """Whether the objective lies on a shortest walk from the attackers' spawn area to the area.
+
+    An area further away by distance alone can still be reached around the objective, on the
+    approach to a later one; defenders there are not beyond this objective.
+    """
+    if area not in from_attackers or goal not in from_attackers or area not in from_goal:
+        return True
+    return from_attackers[area] == from_attackers[goal] + from_goal[area] and area != goal
+
+
 def taken_areas(spec: Spec, stage_index: int, graph: "nx.Graph[str]") -> set[str]:
     """The areas reached from the map start without passing through the objective area of this stage or a later one."""
     first = spec.stages[0].attackers
@@ -861,7 +872,7 @@ def defender_area_candidates(
     route = attacker_route(stage, goal, graph)
     held = held_areas(spec, spec.stages.index(stage), graph)
     attacker_distance = _distance_from(graph, stage.attackers.area) if stage.attackers is not None else {}
-    distance = nx.single_source_shortest_path_length(graph, goal.id) if goal.id in graph else {}
+    distance = _distance_from(graph, goal.id)
     cover = [c.box for c in spec.cover]
     ramps = ramp_boxes(spec)
     ordered = sorted(spec.areas, key=lambda a: (distance.get(a.id, len(spec.areas) + 1), a.id))
@@ -874,8 +885,8 @@ def defender_area_candidates(
             reason = "it is on an attacker route"
         elif area.id in held:
             reason = "the attackers hold it from an earlier stage"
-        elif attacker_distance and attacker_distance.get(area.id, 0) <= attacker_distance.get(goal.id, 0):
-            reason = "it is no further from the attackers than the objective"
+        elif attacker_distance and not is_beyond_objective(attacker_distance, distance, goal.id, area.id):
+            reason = "it is not beyond the objective: no shortest walk from the attackers to it crosses the objective"
         elif area.id not in distance:
             reason = "it does not join the objective by walking"
         elif distance[area.id] > MAX_DEFENDER_HOPS:
@@ -906,13 +917,13 @@ def _check_defender_placement(
     if stage.attackers is None:
         return
     from_attackers = _distance_from(graph, stage.attackers.area)
-    if area in from_attackers and goal.id in from_attackers and from_attackers[area] <= from_attackers[goal.id]:
+    if not is_beyond_objective(from_attackers, _distance_from(graph, goal.id), goal.id, area):
         _find(
             findings,
             "defender-spawn-behind-objective",
             (stage.id, area),
-            f"defenders of stage {stage.id} spawn in area {area}, which is no further from the attackers"
-            f" than the objective in area {goal.id}; they must spawn beyond the objective",
+            f"defenders of stage {stage.id} spawn in area {area}, which no shortest walk from the"
+            f" attackers crosses the objective in area {goal.id} to reach; they must spawn beyond the objective",
         )
     index = spec.stages.index(stage)
     if area in held_areas(spec, index, graph):

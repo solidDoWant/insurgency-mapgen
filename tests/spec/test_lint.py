@@ -7,11 +7,20 @@ import re
 from pathlib import Path
 from typing import Any
 
+import networkx as nx
 import pytest
 
 from mapgen.cli import main
 from mapgen.spec import lint_file, lint_text, parse_spec
-from mapgen.spec.lint import MIN_SPAWN_SPREAD, clear_spawn_cells, lint_data, load_yaml, spawn_cells, spawn_spread
+from mapgen.spec.lint import (
+    MIN_SPAWN_SPREAD,
+    clear_spawn_cells,
+    is_beyond_objective,
+    lint_data,
+    load_yaml,
+    spawn_cells,
+    spawn_spread,
+)
 from mapgen.spec.model import Spec
 
 FIRST = Path(__file__).resolve().parents[2] / "specs" / "examples" / "first.yaml"
@@ -590,3 +599,31 @@ def test_attacker_spawn_reached_only_through_its_objective_is_not_taken() -> Non
 
 def test_attacker_spawn_in_ground_already_taken_is_accepted() -> None:
     assert all_ids(base(), "attacker-spawn-not-taken") == set()
+
+
+def _loop_map_distances(attackers: str, goal: str) -> tuple[dict[str, int], dict[str, int]]:
+    edges = [
+        ("gatehouse", "rail_siding"),
+        ("gatehouse", "warehouse_aisle"),
+        ("rail_siding", "loading_dock"),
+        ("warehouse_aisle", "loading_dock"),
+        ("warehouse_aisle", "control_room"),
+        ("loading_dock", "maintenance_corridor"),
+        ("maintenance_corridor", "office_stairs"),
+        ("control_room", "office_stairs"),
+        ("office_stairs", "tunnel_underpass"),
+    ]
+    graph = nx.Graph(edges)
+    return (
+        dict(nx.single_source_shortest_path_length(graph, attackers)),
+        dict(nx.single_source_shortest_path_length(graph, goal)),
+    )
+
+
+def test_an_area_reached_around_the_objective_is_not_beyond_it() -> None:
+    from_attackers, from_goal = _loop_map_distances("gatehouse", "loading_dock")
+    # The tunnel is further from the attackers than the objective, but the walk to it skips the objective.
+    assert from_attackers["tunnel_underpass"] > from_attackers["loading_dock"]
+    assert not is_beyond_objective(from_attackers, from_goal, "loading_dock", "tunnel_underpass")
+    assert is_beyond_objective(from_attackers, from_goal, "loading_dock", "maintenance_corridor")
+    assert not is_beyond_objective(from_attackers, from_goal, "loading_dock", "gatehouse")
