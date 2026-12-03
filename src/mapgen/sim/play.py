@@ -1,12 +1,14 @@
-"""Play rounds with the scripted JAX policies and draw an animated top-down replay of some of them.
+"""Play rounds with the scripted JAX policies, record some of them and draw an animated top-down replay.
 
 `play` runs the batch on the JAX core (`jax.default_backend()` picks the device) and returns the
-aggregate summary and the per-round arrays. `record_round` plays one round again with recording on,
-read on the device in the same loop: the same seed and round index give the same round, so the
-batch is not slowed down. The record is plain
-JSON (`sim_record`); `draw_frames` and `write_replay` draw the video from it alone.
+aggregate summary, the per-round arrays and the records of the rounds in its record mask. The
+records are kept on the device inside the batch's own jitted loop, so a round recorded is the same
+round as in the results. `record_arrays` packs one record as compact arrays (float16 positions,
+facing quantised to 16 bits, small integers for the rest) and `write_npz` writes them with fixed
+zip timestamps, so the same inputs give the same bytes. `draw_frames` and `write_replay` draw the
+video from a record file alone (`read_record`).
 
-Agents have no facing in the simulator. The drawn facing is the direction to the agent's aim
+Agents have no facing in the simulator. The recorded facing is the direction to the agent's aim
 target when it has one, else its last movement, else its last facing; the cone is a drawing aid.
 """
 
@@ -15,6 +17,7 @@ from __future__ import annotations
 import math
 import sys
 import time
+import zipfile
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -29,7 +32,7 @@ from mapgen.analyze.output import dumps
 from mapgen.sim.bench import summary_block
 from mapgen.sim.checkpoint import OUTCOMES
 from mapgen.sim.core import TICK, AgentSpec
-from mapgen.sim.jaxbatch import TIME_DIGITS, JaxBatch, JaxCheckpointRules, JaxEngagement, JaxPolicies
+from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules, JaxEngagement, JaxPolicies
 from mapgen.sim.jaxscripted import scripted_policies
 from mapgen.sim.map import SimMap
 from mapgen.sim.workload import RoundResults, Scenario, WorkloadError, summarize
@@ -37,7 +40,9 @@ from mapgen.sim.workload import RoundResults, Scenario, WorkloadError, summarize
 SUMMARY_SCHEMA: Final = "sim_play"
 RECORD_SCHEMA: Final = "sim_record"
 SCHEMA_VERSION: Final = 2
-POSITION_DIGITS: Final = 1
+RECORD_VERSION: Final = 3
+ANGLE_STEPS: Final = 1 << 16  # facing in [0, 360) degrees, quantised to a uint16
+ZIP_TIME: Final = (1980, 1, 1, 0, 0, 0)  # the earliest zip time, so the bytes do not depend on the clock
 MIN_SIZE: Final = 64
 MAX_SIZE: Final = 4096
 CONE_HALF_ANGLE: Final = 30.0
@@ -51,6 +56,7 @@ OBJECTIVE_COLOURS: Final = ((240, 200, 60), (90, 200, 120))  # active, taken
 VIDEO_SUFFIXES: Final = (".mp4", ".gif")
 FPS: Final = 10
 PHASES: Final = ("simulate", "summarise", "record", "render")
+DEATH_MARK_TICKS: Final = 30  # a cross stays where an agent died for 3 game seconds
 LEGEND_BAND: Final = 38  # pixels under the map
 
 
@@ -116,18 +122,30 @@ def _check(scenario: Scenario, rounds: int) -> None:
 
 
 def play(
-    scenario: Scenario, *, seed: int, rounds: int, timings: dict[str, float] | None = None
-) -> tuple[dict[str, Any], dict[str, np.ndarray[Any, Any]]]:
-    """Play `rounds` rounds as one batch; return the summary document and the per-round arrays.
+    scenario: Scenario,
+    *,
+    seed: int,
+    rounds: int,
+    record: Sequence[int] = (),
+    timings: dict[str, float] | None = None,
+) -> tuple[dict[str, Any], dict[str, np.ndarray[Any, Any]], dict[int, dict[str, np.ndarray[Any, Any]]]]:
+    """Play `rounds` rounds as one batch; return the summary, the per-round arrays and the records.
 
-    When `timings` is given, it gets the seconds of the `simulate` and `summarise` phases.
+    `record` names the rounds to record; they are recorded inside the batch's own run, and the
+    third value maps each of them to its `record_arrays`. When `timings` is given, it gets the
+    seconds of the `simulate` and `summarise` phases.
 
     The arrays are `outcome`, `ended_at`, `stage_done`, `alive_at_end`, `positions_at_end` and `team`.
     """
     _check(scenario, rounds)
+    chosen = sorted(set(record))
+    if chosen and (chosen[0] < 0 or chosen[-1] >= rounds):
+        raise WorkloadError(f"the recorded rounds must be from 0 to {rounds - 1}")
     run = _Play(scenario, seed=seed, rounds=rounds, first_round=0)
+    mask = np.zeros(rounds, dtype=bool)
+    mask[chosen] = True
     start = time.perf_counter()
-    run.batch.run()
+    frames = run.batch.run(record=mask, probe=_probe(run))
     simulated = time.perf_counter()
     results = run.results()
     summary = summarize(results.results())
@@ -141,9 +159,6 @@ def play(
         "summary": {**summary_block(summary), "attackers_win_rate": attackers_won / rounds},
         "outcomes": {name: int((results.outcome == i).sum()) for i, name in enumerate(OUTCOMES)},
     }
-    if timings is not None:
-        timings["simulate"] = simulated - start
-        timings["summarise"] = time.perf_counter() - simulated
     arrays = {
         "outcome": results.outcome,
         "ended_at": results.ended_at,
@@ -152,21 +167,22 @@ def play(
         "positions_at_end": results.positions_at_end,
         "team": np.asarray(run.batch.team, dtype=np.int64),
     }
-    return document, arrays
+    records = {}
+    if frames is not None:
+        ended = run.batch.state["ended_tick"]
+        for column, r in enumerate(chosen):
+            one = {name: value[: int(ended[r]) + 1, column] for name, value in frames.items()}
+            records[r] = record_arrays(scenario, run, one, seed=seed, round_index=r, results=results)
+    if timings is not None:
+        timings["simulate"] = simulated - start
+        timings["summarise"] = time.perf_counter() - simulated
+    return document, arrays, records
 
 
-def record_round(scenario: Scenario, *, seed: int, round_index: int) -> dict[str, Any]:
-    """Play round `round_index` of `seed` again with recording on and return its per-tick record.
-
-    The record is read on the device inside the batch loop, so a round costs about as much as in the batch.
-    """
-    _check(scenario, 1)
-    if round_index < 0:
-        raise WorkloadError("a round index is not negative")
-    run = _Play(scenario, seed=seed, rounds=1, first_round=round_index)
-    batch = run.batch
-    stage_hook = batch.hooks.index(run.rules)
-    count = len(batch.agents)
+def _probe(run: _Play) -> Any:
+    """What a recorded round keeps after each tick: stage, capture progress, alive, positions, fire target."""
+    stage_hook = run.batch.hooks.index(run.rules)
+    count = len(run.batch.agents)
 
     def orders(own: dict[str, Any], name: str, fill: int) -> Any:
         out = jnp.full(count, fill, dtype=jnp.int32)
@@ -186,52 +202,91 @@ def record_round(scenario: Scenario, *, seed: int, round_index: int) -> dict[str
             "aim": jnp.where((fire != 0) & alive, aim, -1),
         }
 
-    frames = batch.run_recorded(probe)
-    frames = {name: value[:, 0] for name, value in frames.items()}
-    count_ticks = frames["alive"].shape[0]
-    alive_rows = frames["alive"].tolist()
-    stage_rows = frames["stage"].tolist()
-    progress_rows = np.round(frames["progress"].astype(np.float64), 3).tolist()
-    position_rows = np.round(frames["positions"].astype(np.float64), POSITION_DIGITS).tolist()
-    aim_rows = frames["aim"].tolist()
-    ticks = [
-        {
-            "tick": i,
-            "stage": stage_rows[i],
-            "progress": progress_rows[i],
-            "alive": alive_rows[i],
-            "positions": position_rows[i],
-            "aim": aim_rows[i],
-        }
-        for i in range(count_ticks)
-    ]
-    died = frames["alive"][:-1] & ~frames["alive"][1:]
-    deaths = [{"tick": int(t) + 1, "agent": int(a)} for t, a in np.argwhere(died)]
-    results = run.results()
+    return probe
+
+
+def facings(positions: npt.NDArray[np.floating[Any]], aim: npt.NDArray[np.integer[Any]]) -> npt.NDArray[np.float64]:
+    """The facing in degrees of each agent at each tick (T x A), from the positions (T x A x 2) and aim targets.
+
+    Towards the aim target when there is one, else along the last movement, else the last facing (0 at first).
+    """
+    ticks, count = aim.shape
+    xy = positions.astype(np.float64)
+    target = np.take_along_axis(xy, np.maximum(aim, 0)[:, :, None], axis=1) - xy
+    moved = np.diff(xy, axis=0, prepend=xy[:1])
+    delta = np.where((aim >= 0)[:, :, None], target, moved)
+    turns = (delta[:, :, 0] != 0) | (delta[:, :, 1] != 0)
+    angle = np.degrees(np.arctan2(delta[:, :, 1], delta[:, :, 0]))
+    last = np.maximum.accumulate(np.where(turns, np.arange(ticks)[:, None], -1), axis=0)
+    return np.where(last >= 0, angle[np.maximum(last, 0), np.arange(count)[None, :]], 0.0)
+
+
+def record_arrays(
+    scenario: Scenario,
+    run: _Play,
+    frames: dict[str, np.ndarray[Any, Any]],
+    *,
+    seed: int,
+    round_index: int,
+    results: Rounds,
+) -> dict[str, np.ndarray[Any, Any]]:
+    """One recorded round as compact arrays, first axis ticks (entry 0 is the state before the first tick)."""
+    count = len(run.batch.agents)
+    if count > np.iinfo(np.int8).max:
+        raise WorkloadError(f"a record holds at most {np.iinfo(np.int8).max} agents")
+    positions = frames["positions"].astype(np.float32)
+    aim = frames["aim"].astype(np.int8)
+    angle = np.mod(facings(positions, aim), 360.0)
+    quantised = np.mod(np.round(angle * (ANGLE_STEPS / 360.0)), ANGLE_STEPS).astype(np.uint16)
+    done = run.batch.hook_state[run.batch.hooks.index(run.rules)]["stage_done"][round_index]
     return {
-        "schema": {"name": RECORD_SCHEMA, "version": SCHEMA_VERSION},
-        "map": scenario.sim_map.map_name,
-        "seed": seed,
-        "round": round_index,
-        "tick_seconds": TICK,
-        "teams": [int(t) for t in batch.team],
-        "attacking_team": run.attackers,
-        "outcome": OUTCOMES[int(results.outcome[0])],
-        "ended_at": _seconds(results.ended_at[0]),
-        "stages_done": [_seconds(t) for t in results.stage_done[0]],
-        "alive_at_end": [bool(x) for x in results.alive_at_end[0]],
-        "positions_at_end": position_rows[-1],
-        "deaths": deaths,
-        "ticks": ticks,
+        "schema": np.asarray(RECORD_SCHEMA),
+        "version": np.asarray(RECORD_VERSION, dtype=np.int16),
+        "map": np.asarray(scenario.sim_map.map_name),
+        "seed": np.asarray(seed, dtype=np.int64),
+        "round": np.asarray(round_index, dtype=np.int32),
+        "tick_seconds": np.asarray(TICK, dtype=np.float32),
+        "team": np.asarray(run.batch.team, dtype=np.int8),
+        "attacking_team": np.asarray(run.attackers, dtype=np.int8),
+        "outcome": np.asarray(results.outcome[round_index], dtype=np.int8),
+        "ended_tick": np.asarray(run.batch.state["ended_tick"][round_index], dtype=np.int32),
+        "stage_done_tick": np.asarray(done, dtype=np.int32),
+        "stage": frames["stage"].astype(np.int8),
+        "progress": frames["progress"].astype(np.float16),
+        "alive": frames["alive"].astype(np.bool_),
+        "positions": positions.astype(np.float16),
+        "facing": quantised,
+        "aim": aim,
     }
 
 
-def _seconds(value: Any) -> float | None:
-    return None if math.isnan(value) else round(float(value), TIME_DIGITS)
+def write_npz(path: Path, arrays: dict[str, np.ndarray[Any, Any]]) -> None:
+    """Write `arrays` as an `.npz` that `numpy.load` reads, with the same bytes for the same arrays.
+
+    `numpy.savez` stamps each member with the clock; this writes the members in name order with a fixed time.
+    """
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for name in sorted(arrays):
+            info = zipfile.ZipInfo(f"{name}.npy", date_time=ZIP_TIME)
+            info.compress_type = zipfile.ZIP_DEFLATED
+            with archive.open(info, "w", force_zip64=True) as member:
+                np.lib.format.write_array(member, np.asarray(arrays[name]), allow_pickle=False)
 
 
-def record_bytes(records: Sequence[dict[str, Any]]) -> bytes:
-    return dumps({"schema": {"name": RECORD_SCHEMA + "s", "version": SCHEMA_VERSION}, "records": list(records)})
+def read_record(path: Path) -> dict[str, np.ndarray[Any, Any]]:
+    """A record file's arrays, checked for the schema name and version."""
+    with np.load(path, allow_pickle=False) as loaded:
+        arrays = {name: loaded[name] for name in loaded.files}
+    if "schema" not in arrays or str(arrays["schema"]) != RECORD_SCHEMA:
+        raise WorkloadError(f"{path} is not a {RECORD_SCHEMA} file")
+    if "version" not in arrays or int(arrays["version"]) != RECORD_VERSION:
+        raise WorkloadError(f"{path} is not version {RECORD_VERSION} of {RECORD_SCHEMA}")
+    return arrays
+
+
+def record_path(base: Path, round_index: int) -> Path:
+    """The record file of a round: `BASE.round-N.npz` beside the run's other output."""
+    return base.with_name(f"{base.name}.round-{round_index}.npz")
 
 
 @dataclass(frozen=True)
@@ -294,26 +349,6 @@ def _legend(draw: ImageDraw.ImageDraw, view: View) -> None:
         x += 14 + 6 * len(label) + 12
 
 
-def _facings(record: dict[str, Any]) -> list[list[float]]:
-    """The drawn facing, in degrees, of each agent at each tick."""
-    ticks = record["ticks"]
-    facing = [0.0] * len(record["teams"])
-    out = []
-    previous = ticks[0]["positions"]
-    for t in ticks:
-        for a, pos in enumerate(t["positions"]):
-            target = t["aim"][a]
-            if target >= 0:
-                dx, dy = t["positions"][target][0] - pos[0], t["positions"][target][1] - pos[1]
-            else:
-                dx, dy = pos[0] - previous[a][0], pos[1] - previous[a][1]
-            if dx or dy:
-                facing[a] = math.degrees(math.atan2(dy, dx))
-        previous = t["positions"]
-        out.append(list(facing))
-    return out
-
-
 def _base(sim_map: SimMap, view: View) -> Image.Image:
     image = Image.new("RGB", (view.width, view.height), BACKGROUND)
     draw = ImageDraw.Draw(image)
@@ -331,53 +366,60 @@ def draw_frames(sim_map: SimMap, record: dict[str, Any], *, size: int, step: int
         raise WorkloadError("the frame step must be at least 1 tick")
     view = View.of(sim_map, size)
     base = _base(sim_map, view)
-    facings = _facings(record)
-    ticks = record["ticks"]
-    chosen = sorted({*range(0, len(ticks), step), len(ticks) - 1})
-    marks = {d["agent"]: d["tick"] for d in record["deaths"]}
+    positions = record["positions"].astype(np.float64)
+    alive, aim, stages = record["alive"], record["aim"], record["stage"]
+    progress = record["progress"].astype(np.float64)
+    facing = record["facing"].astype(np.float64) * (360.0 / ANGLE_STEPS)
+    teams = record["team"].tolist()
+    attacking = int(record["attacking_team"])
+    died = np.zeros_like(alive)
+    died[1:] = alive[:-1] & ~alive[1:]
+    ticks = len(alive)
+    chosen = sorted({*range(0, ticks, step), ticks - 1})
     frames = []
     for i in chosen:
-        t = ticks[i]
+        stage = int(stages[i])
         image = base.copy()
         draw = ImageDraw.Draw(image, "RGBA")
-        for s, stage in enumerate(sim_map.stages):
-            if stage.objective is None or s < t["stage"] - 1:
+        for s, objective_stage in enumerate(sim_map.stages):
+            if objective_stage.objective is None or s < stage - 1:
                 continue
-            x, y = view.point(stage.objective.position[0], stage.objective.position[1])
-            colour = OBJECTIVE_COLOURS[0 if s >= t["stage"] else 1]
+            x, y = view.point(objective_stage.objective.position[0], objective_stage.objective.position[1])
+            colour = OBJECTIVE_COLOURS[0 if s >= stage else 1]
             r = 14 * size / 512
             draw.ellipse((x - r, y - r, x + r, y + r), outline=colour, width=max(1, size // 256))
-            if s == t["stage"]:
+            if s == stage:
                 draw.pieslice(
-                    (x - r, y - r, x + r, y + r), -90, -90 + 360 * min(1.0, t["progress"]), fill=(*colour, 160)
+                    (x - r, y - r, x + r, y + r), -90, -90 + 360 * min(1.0, float(progress[i])), fill=(*colour, 160)
                 )
-        for a, team in enumerate(record["teams"]):
-            colour = TEAM_COLOURS[0 if team == record["attacking_team"] else 1]
-            x, y = view.point(*t["positions"][a])
-            if t["alive"][a]:
+        recent = died[max(0, i - DEATH_MARK_TICKS + 1) : i + 1].any(axis=0)
+        for a, team in enumerate(teams):
+            colour = TEAM_COLOURS[0 if team == attacking else 1]
+            x, y = view.point(*positions[i, a])
+            if alive[i, a]:
                 reach = CONE_RANGE * view.scale
-                angle = -facings[i][a]
+                angle = -facing[i, a]
                 draw.pieslice(
                     (x - reach, y - reach, x + reach, y + reach),
                     angle - CONE_HALF_ANGLE,
                     angle + CONE_HALF_ANGLE,
                     fill=(*colour, 50),
                 )
-                if t["aim"][a] >= 0:
-                    tx, ty = view.point(*t["positions"][t["aim"][a]])
+                if aim[i, a] >= 0:
+                    tx, ty = view.point(*positions[i, int(aim[i, a])])
                     draw.line((x, y, tx, ty), fill=(255, 255, 255, 220), width=max(1, size // 256))
                 r = 5 * size / 512
                 draw.ellipse((x - r, y - r, x + r, y + r), fill=colour)
-            elif a in marks and ticks[i]["tick"] - marks[a] < 30:
+            elif recent[a]:
                 r = 7 * size / 512
                 draw.line((x - r, y - r, x + r, y + r), fill=DEAD_COLOUR, width=max(2, size // 200))
                 draw.line((x - r, y + r, x + r, y - r), fill=DEAD_COLOUR, width=max(2, size // 200))
         _legend(ImageDraw.Draw(image), view)
-        seconds = t["tick"] * record["tick_seconds"]
+        seconds = i * float(record["tick_seconds"])
         draw.text(
             (view.pad, 4),
-            f"round {record['round']}  {seconds:6.1f} s  stage {t['stage'] + 1}  alive "
-            f"{sum(t['alive'])}/{len(t['alive'])}",
+            f"round {int(record['round'])}  {seconds:6.1f} s  stage {stage + 1}  "
+            f"alive {int(alive[i].sum())}/{len(teams)}",
             fill=(230, 230, 230, 255),
         )
         frames.append(image)
@@ -406,13 +448,13 @@ def write_replay(frames: Sequence[Image.Image], path: Path) -> None:
 
 
 def parse_rounds(text: str, total: int) -> list[int]:
-    """The rounds named by `--replay-rounds`: a comma list of round indexes, each below `total`."""
+    """The rounds named by `--record-rounds`: a comma list of round indexes, each below `total`."""
     try:
         rounds = sorted({int(part) for part in text.split(",") if part.strip()})
     except ValueError as error:
-        raise WorkloadError(f"--replay-rounds is a comma list of round numbers, not {text!r}") from error
+        raise WorkloadError(f"--record-rounds is a comma list of round numbers, not {text!r}") from error
     if not rounds or rounds[0] < 0 or rounds[-1] >= total:
-        raise WorkloadError(f"--replay-rounds must name rounds from 0 to {total - 1}")
+        raise WorkloadError(f"--record-rounds must name rounds from 0 to {total - 1}")
     return rounds
 
 
@@ -422,34 +464,42 @@ def run(
     seed: int,
     rounds: int,
     rounds_file: Path | None = None,
+    record_rounds: str | None = None,
+    record_base: Path | None = None,
     replay: Path | None = None,
-    replay_rounds: str = "0",
-    record: Path | None = None,
     size: int = 768,
     step: int = 5,
 ) -> bytes:
-    """Play the batch, then replay the chosen rounds with recording on. Returns the summary JSON bytes.
+    """Play the batch, recording the rounds of `record_rounds` in it. Returns the summary JSON bytes.
 
-    `rounds_file` gets the per-round arrays as an `.npz`. The replay and the record files are
-    written when asked for. A replay file holds the chosen rounds one after the other.
+    `rounds_file` gets the per-round arrays as an `.npz`. Each recorded round is written to
+    `record_path(record_base, round)`. With `replay`, the recorded rounds (round 0 when none are
+    named) are drawn from their record files, one after the other.
     """
     if replay is not None and replay.suffix.lower() not in VIDEO_SUFFIXES:
         raise WorkloadError(f"the replay file must end in one of {list(VIDEO_SUFFIXES)}")
-    chosen = parse_rounds(replay_rounds, rounds) if replay is not None or record is not None else []
+    if record_rounds is None and replay is not None:
+        record_rounds = "0"
+    chosen = [] if record_rounds is None else parse_rounds(record_rounds, rounds)
+    if chosen and record_base is None:
+        raise WorkloadError("recorded rounds need a folder and a file name to be written to")
     timings: dict[str, float] = {}
-    summary, arrays = play(scenario, seed=seed, rounds=rounds, timings=timings)
+    summary, arrays, records = play(scenario, seed=seed, rounds=rounds, record=chosen, timings=timings)
     if rounds_file is not None:
         summary = {**summary, "rounds_file": rounds_file.name}
-        np.savez(rounds_file, **arrays)  # type: ignore[arg-type]
-    if chosen:
+        write_npz(rounds_file, arrays)
+    if record_base is not None and records:
         start = time.perf_counter()
-        records = [record_round(scenario, seed=seed, round_index=r) for r in chosen]
+        paths = [record_path(record_base, r) for r in chosen]
+        for r, path in zip(chosen, paths, strict=True):
+            write_npz(path, records[r])
+        summary = {**summary, "record_files": [path.name for path in paths]}
         timings["record"] = time.perf_counter() - start
-        if record is not None:
-            record.write_bytes(record_bytes(records))
         if replay is not None:
             start = time.perf_counter()
-            frames = [f for item in records for f in draw_frames(scenario.sim_map, item, size=size, step=step)]
+            frames = [
+                f for path in paths for f in draw_frames(scenario.sim_map, read_record(path), size=size, step=step)
+            ]
             write_replay(frames, replay)
             timings["render"] = time.perf_counter() - start
     print(timing_line(timings), file=sys.stderr, flush=True)
