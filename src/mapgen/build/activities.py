@@ -24,6 +24,7 @@ import os
 import re
 import secrets
 import shutil
+import tempfile
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import asdict, dataclass, replace
@@ -461,7 +462,7 @@ class BuildActivities:
             maps = pt.maps_dir(root)
             leader_spots.write_leader_spots(
                 root,
-                maps / f"{request.map_name}.nav",
+                pt.stock_nav(root, request.map_name) or maps / f"{request.map_name}.nav",
                 maps / f"{request.map_name}.bsp",
                 maps / f"{request.map_name}.txt",
                 request.map_name,
@@ -605,12 +606,29 @@ class BuildActivities:
         result.errors.append("nav_generate saved no nav in time")
         return None
 
+    @staticmethod
+    def _build_puppet_sim_map(map_name: str, root: Path) -> SimMap:
+        """The simulator map of a map in the clone; a stock map's script may only be inside a VPK."""
+        maps = pt.maps_dir(root)
+        bsp = maps / f"{map_name}.bsp"
+        nav = maps / f"{map_name}.nav"
+        if not nav.is_file():
+            nav = pt.stock_nav(root, map_name) or nav
+        script = maps / f"{map_name}.txt"
+        with tempfile.TemporaryDirectory() as scratch:
+            if not script.is_file():
+                packed = leader_spots.packed_map_script(root, map_name)
+                if packed is not None:
+                    script = Path(scratch) / f"{map_name}.txt"
+                    script.write_bytes(packed)
+            return build_sim_map(bsp, nav, script)
+
     async def _puppet_sim_map(self, request: PlaytestInput, root: Path) -> SimMap | None:
         """The simulator map the puppet brains play on; ``None`` without puppets."""
         if not request.puppets:
             return None
         try:
-            return await asyncio.to_thread(build_sim_map, pt.maps_dir(root) / f"{request.map_name}.bsp")
+            return await asyncio.to_thread(self._build_puppet_sim_map, request.map_name, root)
         except (OSError, ValueError, LookupError) as exc:
             raise infrastructure(f"could not build the simulator map for the puppets: {exc}") from exc
 
@@ -635,7 +653,7 @@ class BuildActivities:
         # A build keeps its nav in the folder; a baseline plays the nav that ships with the stock map.
         nav = folder / f"{request.map_name}.nav"
         if not nav.is_file():
-            nav = pt.maps_dir(root) / f"{request.map_name}.nav"
+            nav = pt.stock_nav(root, request.map_name) or pt.maps_dir(root) / f"{request.map_name}.nav"
         locator = telemetry.locate(nav)
         sim_map = await self._puppet_sim_map(request, root)
         outcomes = [PlaytestResult(status="ok") for _ in roots]

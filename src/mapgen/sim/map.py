@@ -299,14 +299,15 @@ class SimMap:
         )
 
 
-def build_sim_map(bsp_path: Path) -> SimMap:
+def build_sim_map(bsp_path: Path, nav_path: Path | None = None, script_path: Path | None = None) -> SimMap:
     """Build the simulator map of the compiled map at `bsp_path`.
 
-    The nav (`<name>.nav`) and the map script (`<name>.txt`) sit next to the BSP."""
+    The nav (`<name>.nav`) and the map script (`<name>.txt`) sit next to the BSP unless
+    `nav_path` or `script_path` names them."""
     name = bsp_path.stem
-    nav_bytes = bsp_path.with_suffix(".nav").read_bytes()
+    nav_bytes = (bsp_path.with_suffix(".nav") if nav_path is None else nav_path).read_bytes()
     nav = read_nav(nav_bytes)
-    script = read_map_script(bsp_path.with_suffix(".txt"), name)
+    script = read_map_script(bsp_path.with_suffix(".txt") if script_path is None else script_path, name)
     entities = merge_script_entities(read_bsp_entities(bsp_path, name), script)
     return sim_map_from_parts(
         name, nav, build_objective_graph(entities, script, nav), bsp_path, hashlib.sha256(nav_bytes).hexdigest()

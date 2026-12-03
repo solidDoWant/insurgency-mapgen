@@ -346,15 +346,35 @@ def check_stock_map_name(map_name: str) -> None:
         raise ValueError(f"not a stock map name: {map_name!r}")
 
 
-def stock_map_present(server_root: Path, map_name: str) -> bool:
-    """Whether the clone ships ``<map>.bsp`` and ``<map>.nav`` as regular files in its maps folder."""
-    check_stock_map_name(map_name)
+def _regular_in_maps(maps: Path, name: str) -> Path | None:
+    path = maps / name
+    if path.is_symlink() or not path.is_file() or path.resolve().parent != maps.resolve():
+        return None
+    return path
+
+
+def stock_nav(server_root: Path, map_name: str) -> Path | None:
+    """The nav the game loads for a stock map: ``<map>.nav``, else the base map's (``contact.nav``).
+
+    ``None`` when neither is a regular file in the maps folder, or the name is not a stock map's.
+    """
+    if STOCK_MAP_NAME.fullmatch(map_name) is None:
+        return None
     maps = maps_dir(server_root)
-    for name in (f"{map_name}.bsp", f"{map_name}.nav"):
-        path = maps / name
-        if path.is_symlink() or not path.is_file() or path.resolve().parent != maps.resolve():
-            return False
-    return True
+    for name in (f"{map_name}.nav", f"{_base_name(map_name)}.nav"):
+        path = _regular_in_maps(maps, name)
+        if path is not None:
+            return path
+    return None
+
+
+def stock_map_present(server_root: Path, map_name: str) -> bool:
+    """Whether the clone ships the stock map's BSP and a nav as regular files in its maps folder."""
+    check_stock_map_name(map_name)
+    return (
+        _regular_in_maps(maps_dir(server_root), f"{map_name}.bsp") is not None
+        and stock_nav(server_root, map_name) is not None
+    )
 
 
 def prepare_clone(server_root: Path, map_name: str, bsp: Path, script: Path) -> Path:
