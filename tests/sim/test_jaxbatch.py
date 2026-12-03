@@ -2,17 +2,30 @@
 
 from __future__ import annotations
 
+import dataclasses
 import statistics
 from pathlib import Path
 
+from mapgen.analyze.output import dumps
 from mapgen.cli import build_parser
 from mapgen.sim.checkpoint import CheckpointRules
 from mapgen.sim.core import AgentSpec, Batch
+from mapgen.sim.engagement import DEFAULT_PARAMS as ENGAGEMENT_PARAMS
 from mapgen.sim.engagement import Engagement
-from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules, JaxEngagement
+from mapgen.sim.jaxbatch import (
+    JaxBatch,
+    JaxCheckpointRules,
+    JaxEngagement,
+    clear_loop_cache,
+    loop_traces,
+)
+from mapgen.sim.jaxscripted import scripted_policies
 from mapgen.sim.map import SimMap
+from mapgen.sim.routes import DEFAULT_PARAMS as SCRIPTED_PARAMS
+from mapgen.sim.routes import ScriptedParams
 from mapgen.sim.screen import load_sim_map
-from mapgen.sim.settings import ROUND_SERVER
+from mapgen.sim.settings import ROUND_SERVER, EngagementParams
+from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
 
 BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
 ROUNDS = 400
@@ -85,3 +98,38 @@ def test_the_jax_core_agrees_with_the_numpy_core_on_objectives_and_time_per_obje
 def test_the_bench_command_plays_on_the_jax_core_by_default() -> None:
     arguments = build_parser().parse_args(["sim", "bench", "some_map.json"])
     assert arguments.backend == "jax"
+
+
+# A time limit no other test uses, so the first play of the vectors below compiles its own loop.
+_UNSHARED_LIMIT = 61.7
+
+
+def _play_corridor(attack: ScriptedParams, engagement: EngagementParams) -> bytes:
+    sim = corridor_map()
+    agents = [AgentSpec(ATTACK, ((1,),))] * 3 + [AgentSpec(DEFEND, ((10,),))] * 3
+    rules = JaxCheckpointRules(sim, ROUND_SERVER)
+    hooks = (
+        scripted_policies(sim, attackers=ATTACK, defenders=DEFEND, attack=attack),
+        JaxEngagement(["rifle"] * len(agents), engagement),
+        rules,
+    )
+    batch = JaxBatch(sim, agents, seed=11, rounds=4, time_limit=_UNSHARED_LIMIT, hooks=hooks, ends_on_arrival=False)
+    batch.run()
+    state = b"".join(batch.state[name].tobytes() for name in sorted(batch.state))
+    return dumps({"batch": batch.document(), "rules": rules.document(batch)}) + state
+
+
+def test_two_parameter_vectors_share_one_compiled_loop_and_each_plays_as_a_fresh_run() -> None:
+    first = (SCRIPTED_PARAMS, ENGAGEMENT_PARAMS)
+    second = (
+        dataclasses.replace(SCRIPTED_PARAMS, aggression=0.1, spread=0.6, reaction=0.9, spacing_seconds=2.5),
+        dataclasses.replace(ENGAGEMENT_PARAMS, reaction_time=1.2),
+    )
+    clear_loop_cache()
+    before = loop_traces()
+    shared = [_play_corridor(*first), _play_corridor(*second)]
+    assert loop_traces() - before == 1
+    # The first play compiled from an empty cache, so it already is a fresh run; replay only the second.
+    clear_loop_cache()
+    assert shared[1] == _play_corridor(*second)
+    assert shared[0] != shared[1]

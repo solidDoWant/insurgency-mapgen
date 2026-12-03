@@ -14,6 +14,7 @@ draw changes anything (spread 0, aggression 0 or 1, one hold position) the comma
 
 from __future__ import annotations
 
+import functools
 from collections.abc import Callable, Sequence
 from typing import Any, NamedTuple
 
@@ -245,64 +246,64 @@ def reset_dead_attackers(obs: TeamObservations, state: AttackState) -> AttackSta
 
 def scripted_attackers(tables: AttackTables) -> PolicyFn:
     """The scripted attackers' policy on a map's routes."""
+    return functools.partial(_scripted_attack, tables)
 
-    def act(
-        obs: TeamObservations, state: AttackState, params: JaxScriptedParams, key: jax.Array
-    ) -> tuple[TeamOrders, AttackState]:
-        now = obs.time
-        count = obs.alive.shape[0]
-        live = obs.alive & obs.active
-        st = reset_dead_attackers(obs, state)
-        route_key, react_key = jax.random.split(key)
-        commanded = attack_commander(tables, obs, st, params, route_key)
-        begin, stage_of, route, depart_at, group_route = commanded
-        pointer = jnp.where(begin, 0, st.pointer)
-        stopped = jnp.where(begin, False, st.stopped)
-        # Skill: who has seen an enemy for the reaction time.
-        seen = obs.enemies.any(axis=1)
-        first_seen = jnp.where(seen, jnp.where(jnp.isnan(st.first_seen), now, st.first_seen), jnp.nan)
-        last_seen = jnp.where(seen, now, st.last_seen)
-        engaged = ~jnp.isnan(first_seen) & (now - first_seen >= params.reaction - _SLACK)
-        draw = live & engaged & ~stopped
-        # Skill: an engaged, walking bot stops unless the aggression draw keeps it walking.
-        keep = jax.random.uniform(react_key, (count,)) < params.aggression
-        stopped = stopped | (draw & ~keep)
-        stopped = stopped & ~(now - last_seen >= params.calm_seconds - _SLACK)
-        safe_stage = jnp.maximum(stage_of, 0)
-        safe_route = jnp.maximum(route, 0)
-        has_route = live & (route >= 0) & (stage_of >= 0)
-        lengths = jnp.where(has_route, tables.lengths[safe_stage, safe_route], 0)
-        row = jnp.where(has_route[:, None], tables.waypoints[safe_stage, safe_route], -1)
-        walking = live & ~stopped & (now >= depart_at - _SLACK) & (lengths > 0)
-        width = row.shape[1]
 
-        def advance(_: int, p: jax.Array) -> jax.Array:
-            current = jnp.take_along_axis(row, jnp.minimum(p, width - 1)[:, None], axis=1)[:, 0]
-            moved: jax.Array = p + (walking & (p < lengths - 1) & (obs.nav_area == current))
-            return moved
+def _scripted_attack(
+    tables: AttackTables, obs: TeamObservations, state: AttackState, params: JaxScriptedParams, key: jax.Array
+) -> tuple[TeamOrders, AttackState]:
+    now = obs.time
+    count = obs.alive.shape[0]
+    live = obs.alive & obs.active
+    st = reset_dead_attackers(obs, state)
+    route_key, react_key = jax.random.split(key)
+    commanded = attack_commander(tables, obs, st, params, route_key)
+    begin, stage_of, route, depart_at, group_route = commanded
+    pointer = jnp.where(begin, 0, st.pointer)
+    stopped = jnp.where(begin, False, st.stopped)
+    # Skill: who has seen an enemy for the reaction time.
+    seen = obs.enemies.any(axis=1)
+    first_seen = jnp.where(seen, jnp.where(jnp.isnan(st.first_seen), now, st.first_seen), jnp.nan)
+    last_seen = jnp.where(seen, now, st.last_seen)
+    engaged = ~jnp.isnan(first_seen) & (now - first_seen >= params.reaction - _SLACK)
+    draw = live & engaged & ~stopped
+    # Skill: an engaged, walking bot stops unless the aggression draw keeps it walking.
+    keep = jax.random.uniform(react_key, (count,)) < params.aggression
+    stopped = stopped | (draw & ~keep)
+    stopped = stopped & ~(now - last_seen >= params.calm_seconds - _SLACK)
+    safe_stage = jnp.maximum(stage_of, 0)
+    safe_route = jnp.maximum(route, 0)
+    has_route = live & (route >= 0) & (stage_of >= 0)
+    lengths = jnp.where(has_route, tables.lengths[safe_stage, safe_route], 0)
+    row = jnp.where(has_route[:, None], tables.waypoints[safe_stage, safe_route], -1)
+    walking = live & ~stopped & (now >= depart_at - _SLACK) & (lengths > 0)
+    width = row.shape[1]
 
-        pointer = jax.lax.fori_loop(0, width, advance, pointer)
-        current = jnp.take_along_axis(row, jnp.minimum(pointer, width - 1)[:, None], axis=1)[:, 0]
-        # At the end of the route: after a wait, sweep the objective's areas so that a defender who stands in
-        # the zone out of sight, and so stops the capture, is found. Each bot starts at its own area.
-        at_end = walking & (pointer == lengths - 1) & (obs.nav_area == current)
-        arrived_at = jnp.where(begin | ~at_end, jnp.inf, jnp.minimum(st.arrived_at, now))
-        zone_count = tables.zone_counts[safe_stage]
-        turn = jnp.floor((now - arrived_at - SWEEP_DELAY) / SWEEP_PERIOD).astype(jnp.int32)
-        sweep_index = (turn + obs.players) % jnp.maximum(zone_count, 1)
-        sweep_area = tables.zone[safe_stage, sweep_index]
-        sweeping = walking & (now - arrived_at >= SWEEP_DELAY - _SLACK) & (zone_count > 1)
-        goal_area = jnp.where(sweeping, sweep_area, current)
-        orders = TeamOrders(
-            move_area=jnp.where(walking, goal_area, obs.nav_area).astype(jnp.int32),
-            stance=jnp.where(live & stopped, _CROUCH, 0).astype(jnp.int32),
-            aim_agent=_nearest_enemy(obs),
-            fire=engaged & live,
-        )
-        new = AttackState(stage_of, route, depart_at, pointer, first_seen, last_seen, stopped, arrived_at, group_route)
-        return orders, new
+    def advance(_: int, p: jax.Array) -> jax.Array:
+        current = jnp.take_along_axis(row, jnp.minimum(p, width - 1)[:, None], axis=1)[:, 0]
+        moved: jax.Array = p + (walking & (p < lengths - 1) & (obs.nav_area == current))
+        return moved
 
-    return act
+    pointer = jax.lax.fori_loop(0, width, advance, pointer)
+    current = jnp.take_along_axis(row, jnp.minimum(pointer, width - 1)[:, None], axis=1)[:, 0]
+    # At the end of the route: after a wait, sweep the objective's areas so that a defender who stands in
+    # the zone out of sight, and so stops the capture, is found. Each bot starts at its own area.
+    at_end = walking & (pointer == lengths - 1) & (obs.nav_area == current)
+    arrived_at = jnp.where(begin | ~at_end, jnp.inf, jnp.minimum(st.arrived_at, now))
+    zone_count = tables.zone_counts[safe_stage]
+    turn = jnp.floor((now - arrived_at - SWEEP_DELAY) / SWEEP_PERIOD).astype(jnp.int32)
+    sweep_index = (turn + obs.players) % jnp.maximum(zone_count, 1)
+    sweep_area = tables.zone[safe_stage, sweep_index]
+    sweeping = walking & (now - arrived_at >= SWEEP_DELAY - _SLACK) & (zone_count > 1)
+    goal_area = jnp.where(sweeping, sweep_area, current)
+    orders = TeamOrders(
+        move_area=jnp.where(walking, goal_area, obs.nav_area).astype(jnp.int32),
+        stance=jnp.where(live & stopped, _CROUCH, 0).astype(jnp.int32),
+        aim_agent=_nearest_enemy(obs),
+        fire=engaged & live,
+    )
+    new = AttackState(stage_of, route, depart_at, pointer, first_seen, last_seen, stopped, arrived_at, group_route)
+    return orders, new
 
 
 class DefendOrders(NamedTuple):
@@ -343,22 +344,22 @@ def defend_commander(
 
 def scripted_defenders(tables: DefendTables) -> PolicyFn:
     """The scripted defenders' policy on a map's hold positions."""
+    return functools.partial(_scripted_defend, tables)
 
-    def act(
-        obs: TeamObservations, state: DefendState, params: JaxScriptedParams, key: jax.Array
-    ) -> tuple[TeamOrders, DefendState]:
-        live = obs.alive & obs.active
-        decided = defend_commander(tables, obs, state, params, key)
-        seen = obs.enemies.any(axis=1)
-        orders = TeamOrders(
-            move_area=decided.area,
-            stance=jnp.where(decided.holding & seen, _CROUCH, 0).astype(jnp.int32),
-            aim_agent=_nearest_enemy(obs),
-            fire=seen & live,
-        )
-        return orders, decided.state
 
-    return act
+def _scripted_defend(
+    tables: DefendTables, obs: TeamObservations, state: DefendState, params: JaxScriptedParams, key: jax.Array
+) -> tuple[TeamOrders, DefendState]:
+    live = obs.alive & obs.active
+    decided = defend_commander(tables, obs, state, params, key)
+    seen = obs.enemies.any(axis=1)
+    orders = TeamOrders(
+        move_area=decided.area,
+        stance=jnp.where(decided.holding & seen, _CROUCH, 0).astype(jnp.int32),
+        aim_agent=_nearest_enemy(obs),
+        fire=seen & live,
+    )
+    return orders, decided.state
 
 
 def round_keys(seeds: Sequence[int]) -> jax.Array:

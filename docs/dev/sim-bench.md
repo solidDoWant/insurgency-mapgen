@@ -17,10 +17,11 @@ Run `mapgen sim bench MAP.simmap.json --backend numpy|jax|jax-gpu`. Without `--b
 - `--rounds N` and `--batch-size B`: time N rounds (rounded up to whole batches) in batches of B.
 - `--sweep-batch [SIZES]`: also time each batch size in a comma list, to find where the device stops getting faster. Without a list, the sizes are 1,4,16,64,256,1024, and for `jax-gpu` 256,1024,4096,16384. A sweep run plays at most 16 batches, so small sizes stay short.
 - Progress goes to stderr: the batch size, rounds done, rounds per minute and the ETA, about every 5 seconds. JAX prints `compiling for batch N...` first. stdout holds only the JSON when `--out` is not set.
+- `--policies scripted`: play the rounds that `mapgen sim play` plays, with the scripted attackers and defenders, engagement and the checkpoint rules. The default `none` plays the objective walk. The policies run only on the JAX backends. Compare this run with the default run to find the cost of the policies in each round.
 - `--agents`, `--time-limit`, `--seed`: scenario settings.
 - `--out FILE`: write the JSON to a file instead of stdout.
 
-The JSON has the schema `sim_bench`, version 2. It holds `backend`, `device`, `threads`, `versions`, `batch_size`, `rounds`, `seconds`, `rounds_per_minute` and `sweep` with one entry per batch size. The main run and every sweep entry carry the same checks of the run:
+The JSON has the schema `sim_bench`, version 3. It holds `backend`, `policies`, `device`, `threads`, `versions`, `batch_size`, `rounds`, `seconds`, `rounds_per_minute` and `sweep` with one entry per batch size. The main run and every sweep entry carry the same checks of the run:
 
 - `summary`: `objectives_per_round` and `seconds_per_objective` (null when no objective was taken). Compare them across batch sizes and backends. If a large batch gives fewer objectives than a small one, the batch is wrong.
 - `live_round_ticks`: the total of the ticks in which a round had not yet ended, over all rounds. It comes from the end time of each round.
@@ -98,7 +99,7 @@ The results file and the record files are zip files with a fixed time stamp, so 
 
 Flags: `--size` is the picture width in pixels (default 768). The map keeps its aspect ratio and fills the width, so the frame is not square: its height is the map's height plus a legend band, rounded up to an even number for the MP4 encoder. A tall map is limited to about `--size` pixels of height. `--step` is the game ticks (0.1 s each) in one frame (default 5); the video shows 10 frames a second, so the default plays 5 times faster than the game. `--agents`, `--time-limit` and `--seed` are as for the bench.
 
-`play` prints one line to stderr, not into the JSON, so the JSON stays the same from run to run: `play: device cpu; simulate 36.9 s, summarise 0.0 s, record 3.1 s, render 12.0 s`. The device is `jax.default_backend()`. `simulate` includes the compile of the batch. `simulate` includes the recording. `record` is the time to write the record files and appears only when rounds are recorded. `render` appears only with `--replay`.
+`play` prints one line to stderr, not into the JSON, so the JSON stays the same from run to run: `play: device cpu; simulate 36.9 s, compile 9.2 s, run 27.7 s, summarise 0.0 s, record 3.1 s, render 12.0 s`. The device is `jax.default_backend()`. `simulate` is `compile` plus `run`. `compile` is the time to trace and compile the batch loop. It is 0 when the process already compiled a loop of the same shapes. `simulate` includes the recording. `record` is the time to write the record files and appears only when rounds are recorded. `render` appears only with `--replay`.
 
 ### Drawing records: `mapgen sim render`
 

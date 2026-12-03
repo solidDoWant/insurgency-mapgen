@@ -1072,6 +1072,7 @@ def _sim_bench(arguments: argparse.Namespace) -> int:
             rounds=arguments.rounds,
             batch_size=arguments.batch_size,
             sweep=sizes,
+            policies=arguments.policies,
         )
         if arguments.out is None:
             sys.stdout.write(data.decode("utf-8"))
@@ -1283,6 +1284,12 @@ def _add_bench_parser(sim_commands: "argparse._SubParsersAction[argparse.Argumen
         default=None,
         metavar="SIZES",
         help="also time each batch size of this comma list (default 1,4,16,64,256,1024; GPU 256,1024,4096,16384)",
+    )
+    bench.add_argument(
+        "--policies",
+        choices=("none", "scripted"),
+        default="none",
+        help="none (default): the objective walk; scripted: the batch `mapgen sim play` plays (JAX backends only)",
     )
     bench.add_argument("--agents", type=int, default=6, help="attackers, and defenders, in each round")
     bench.add_argument("--time-limit", type=float, default=900.0, help="game seconds in a round")

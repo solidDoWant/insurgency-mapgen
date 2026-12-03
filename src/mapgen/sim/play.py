@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import sys
 import time
-from collections.abc import Sequence
+from collections.abc import Hashable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
@@ -36,7 +36,7 @@ from mapgen.sim.workload import RoundResults, Scenario, WorkloadError, summarize
 
 SUMMARY_SCHEMA: Final = "sim_play"
 SCHEMA_VERSION: Final = 2
-PHASES: Final = ("simulate", "summarise", "record", "render")
+PHASES: Final = ("simulate", "compile", "run", "summarise", "record", "render")
 
 
 class _Play:
@@ -93,6 +93,14 @@ class Rounds:
         return RoundResults(self.outcome, self.ended_at, self.stage_done)
 
 
+def play_rounds(scenario: Scenario, *, seed: int, rounds: int, first_round: int) -> RoundResults:
+    """Play `rounds` rounds from round `first_round` as one batch, as `play` does; return their results."""
+    _check(scenario, rounds)
+    run = _Play(scenario, seed=seed, rounds=rounds, first_round=first_round)
+    run.batch.run()
+    return run.results().results()
+
+
 def _check(scenario: Scenario, rounds: int) -> None:
     if rounds < 1:
         raise WorkloadError("rounds must be at least 1")
@@ -112,7 +120,8 @@ def play(
 
     `record` names the rounds to record; they are recorded inside the batch's own run, and the
     third value maps each of them to its `record_arrays`. When `timings` is given, it gets the
-    seconds of the `simulate` and `summarise` phases.
+    seconds of the `simulate` and `summarise` phases, and `simulate` split into `compile` (tracing
+    and compiling the batch loop, 0 when a loop kept from an earlier batch is used) and `run`.
 
     The arrays are `outcome`, `ended_at`, `stage_done`, `alive_at_end`, `positions_at_end` and `team`.
     """
@@ -124,7 +133,7 @@ def play(
     mask = np.zeros(rounds, dtype=bool)
     mask[chosen] = True
     start = time.perf_counter()
-    frames = run.batch.run(record=mask, probe=_probe(run))
+    frames = run.batch.run(record=mask, probe=_probe(run), probe_key=_probe_key(run))
     simulated = time.perf_counter()
     results = run.results()
     summary = summarize(results.results())
@@ -154,8 +163,16 @@ def play(
             records[r] = record_arrays(scenario, run, one, seed=seed, round_index=r, results=results)
     if timings is not None:
         timings["simulate"] = simulated - start
+        timings["compile"] = run.batch.compile_seconds
+        timings["run"] = simulated - start - run.batch.compile_seconds
         timings["summarise"] = time.perf_counter() - simulated
     return document, arrays, records
+
+
+def _probe_key(run: _Play) -> Hashable:
+    """What `_probe(run)` reads as Python values: the rules hook's index and each team's players."""
+    players = tuple((team, tuple(int(p) for p in ids)) for team, ids in sorted(run.policies._players.items()))
+    return ("play", run.batch.hooks.index(run.rules), len(run.batch.agents), players)
 
 
 def _probe(run: _Play) -> Any:

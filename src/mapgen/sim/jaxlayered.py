@@ -13,6 +13,7 @@ the same shapes from a checkpoint replace them with no change to the code.
 
 from __future__ import annotations
 
+import functools
 from collections.abc import Callable, Sequence
 from typing import Any, NamedTuple
 
@@ -93,66 +94,81 @@ def orders_of(intent_fn: IntentFn) -> PolicyFn:
 
 def layered_attackers(tables: AttackTables) -> PolicyFn:
     """The layered attackers' policy on a map's routes."""
-    return orders_of(layered_attacker_intents(tables))
+    return functools.partial(_layered_attack, tables)
 
 
 def layered_defenders(tables: DefendTables, looks: Any) -> PolicyFn:
     """The layered defenders' policy on a map's hold positions; `looks` (S x 3) is each stage's objective position."""
-    return orders_of(layered_defender_intents(tables, looks))
+    return functools.partial(_layered_defend, (tables, looks))
 
 
 def layered_attacker_intents(tables: AttackTables) -> IntentFn:
     """The layered attackers on a map's routes, giving the level-1 intents."""
-    width = tables.waypoints.shape[2]
-
-    def act(
-        obs: TeamObservations, state: LayeredState, params: LayeredParams, key: jax.Array
-    ) -> tuple[Any, LayeredState]:
-        commander_key, skill_key = jax.random.split(key)
-        players = obs.alive.shape[0]
-        live = obs.alive & obs.active
-        before: AttackState = reset_dead_attackers(obs, state.commander)
-        decided = attack_commander(tables, obs, before, params.commander, commander_key)
-        stage = jnp.maximum(decided.stage_of, 0)
-        route = jnp.maximum(decided.route, 0)
-        has_route = live & (decided.route >= 0) & (decided.stage_of >= 0)
-        count = jnp.where(has_route, tables.lengths[stage, route], 0)
-        row = jnp.where(has_route[:, None], tables.waypoints[stage, route], -1)
-        goals = no_goals(players, width)._replace(
-            kind=jnp.where(live, FOLLOW_ROUTE, NO_GOAL).astype(jnp.int32),
-            waypoints=row.astype(jnp.int32),
-            count=count.astype(jnp.int32),
-            depart_at=decided.depart_at,
-        )
-        intents, skill = skills(obs, goals, state.skills, params.skills, skill_key)
-        new_commander = before._replace(
-            stage=decided.stage_of, route=decided.route, depart_at=decided.depart_at, group_route=decided.group_route
-        )
-        return intents, LayeredState(new_commander, skill)
-
-    return act
+    return functools.partial(_layered_attack_intents, tables)
 
 
 def layered_defender_intents(tables: DefendTables, looks: Any) -> IntentFn:
     """The layered defenders on a map's hold positions, giving the level-1 intents."""
+    return functools.partial(_layered_defend_intents, (tables, looks))
 
-    def act(
-        obs: TeamObservations, state: LayeredState, params: LayeredParams, key: jax.Array
-    ) -> tuple[Any, LayeredState]:
-        commander_key, skill_key = jax.random.split(key)
-        players = obs.alive.shape[0]
-        decided = defend_commander(tables, obs, state.commander, params.commander, commander_key)
-        stage = _stage(obs)
-        own = obs.positions[obs.players]
-        look = jnp.where(jnp.isnan(looks[stage][0]), own, jnp.broadcast_to(looks[stage], own.shape))
-        kind = jnp.where(decided.counter, MOVE_TO, jnp.where(decided.holding, HOLD_ANGLE, NO_GOAL))
-        goals: Goals = no_goals(players, 1)._replace(
-            kind=kind.astype(jnp.int32), area=decided.area, point=look.astype(jnp.float32)
-        )
-        intents, skill = skills(obs, goals, state.skills, params.skills, skill_key)
-        return intents, LayeredState(decided.state, skill)
 
-    return act
+def _layered_attack(
+    tables: AttackTables, obs: TeamObservations, state: LayeredState, params: LayeredParams, key: jax.Array
+) -> tuple[Any, LayeredState]:
+    intents, new = _layered_attack_intents(tables, obs, state, params, key)
+    return command(intents), new
+
+
+def _layered_defend(
+    bound: tuple[DefendTables, Any], obs: TeamObservations, state: LayeredState, params: LayeredParams, key: jax.Array
+) -> tuple[Any, LayeredState]:
+    intents, new = _layered_defend_intents(bound, obs, state, params, key)
+    return command(intents), new
+
+
+def _layered_attack_intents(
+    tables: AttackTables, obs: TeamObservations, state: LayeredState, params: LayeredParams, key: jax.Array
+) -> tuple[IntentArrays, LayeredState]:
+    width = tables.waypoints.shape[2]
+    commander_key, skill_key = jax.random.split(key)
+    players = obs.alive.shape[0]
+    live = obs.alive & obs.active
+    before: AttackState = reset_dead_attackers(obs, state.commander)
+    decided = attack_commander(tables, obs, before, params.commander, commander_key)
+    stage = jnp.maximum(decided.stage_of, 0)
+    route = jnp.maximum(decided.route, 0)
+    has_route = live & (decided.route >= 0) & (decided.stage_of >= 0)
+    count = jnp.where(has_route, tables.lengths[stage, route], 0)
+    row = jnp.where(has_route[:, None], tables.waypoints[stage, route], -1)
+    goals = no_goals(players, width)._replace(
+        kind=jnp.where(live, FOLLOW_ROUTE, NO_GOAL).astype(jnp.int32),
+        waypoints=row.astype(jnp.int32),
+        count=count.astype(jnp.int32),
+        depart_at=decided.depart_at,
+    )
+    intents, skill = skills(obs, goals, state.skills, params.skills, skill_key)
+    new_commander = before._replace(
+        stage=decided.stage_of, route=decided.route, depart_at=decided.depart_at, group_route=decided.group_route
+    )
+    return intents, LayeredState(new_commander, skill)
+
+
+def _layered_defend_intents(
+    bound: tuple[DefendTables, Any], obs: TeamObservations, state: LayeredState, params: LayeredParams, key: jax.Array
+) -> tuple[IntentArrays, LayeredState]:
+    tables, looks = bound
+    commander_key, skill_key = jax.random.split(key)
+    players = obs.alive.shape[0]
+    decided = defend_commander(tables, obs, state.commander, params.commander, commander_key)
+    stage = _stage(obs)
+    own = obs.positions[obs.players]
+    look = jnp.where(jnp.isnan(looks[stage][0]), own, jnp.broadcast_to(looks[stage], own.shape))
+    kind = jnp.where(decided.counter, MOVE_TO, jnp.where(decided.holding, HOLD_ANGLE, NO_GOAL))
+    goals: Goals = no_goals(players, 1)._replace(
+        kind=kind.astype(jnp.int32), area=decided.area, point=look.astype(jnp.float32)
+    )
+    intents, skill = skills(obs, goals, state.skills, params.skills, skill_key)
+    return intents, LayeredState(decided.state, skill)
 
 
 def layered_policies(
