@@ -1018,3 +1018,92 @@ def test_a_reload_try_adds_loaded_magazines_and_waits_for_the_clip_to_rise() -> 
     # line needs a rise: the try waits for the ammo change.
     assert '"no_loaded_magazine"' in run
     assert "else if (g_measureEndAt < 0.0 && clip > 0 && g_measureRises > 0)" in run
+
+
+TIMING_LINE = "mapgen_puppet timing callback=%s calls=%d mean_us=%.1f p99_us=%.1f max_us=%.1f t=%.2f"
+
+
+@pytest.mark.parametrize(
+    ("callback", "kind", "work"),
+    [
+        ("OnPlayerRunCmd", "COST_RUN_CMD", "buttons |= TriggerButtons(client, fire);"),
+        ("OnGameFrame", "COST_GAME_FRAME", "SDKCall(g_processUsercmds, client, g_userCmd, 1, 1, 0, false);"),
+    ],
+)
+def test_the_plugin_times_its_own_work_in_each_callback(callback: str, kind: str, work: str) -> None:
+    source = PLUGIN.read_text()
+    timed = _function(source, callback)
+    start = timed.index(f"g_costProfiler[{kind}].Start();")
+    # Every way out of the callback after the start stops its profiler first, so each call counts.
+    exits = [m.start() for m in re.finditer(r"\breturn\b[^;]*;", timed) if m.start() > start]
+    assert exits
+    for end in exits:
+        assert timed.rfind(f"StopCost({kind});", start, end) > timed.rfind("return", start, end - 1)
+    # The callback's work runs between the start and the last stop, also when no return ends it.
+    assert start < timed.index(work) < timed.rindex(f"StopCost({kind});")
+    last = timed.rstrip().splitlines()[-1].strip()
+    assert last.startswith("return") or last == f"StopCost({kind});"
+    stop = _function(source, "StopCost")
+    assert stop.index("g_costProfiler[c].Stop();") < stop.index("RecordCost(c, g_costProfiler[c].Time);")
+
+
+def test_the_run_cmd_cost_counts_only_calls_for_a_living_puppet_in_a_live_round() -> None:
+    timed = _function(PLUGIN.read_text(), "OnPlayerRunCmd")
+    guard = timed.index("if (!g_roundLive || !IsPuppet(client) || !IsPlayerAlive(client))")
+    assert guard < timed.index("return Plugin_Continue;") < timed.index("g_costProfiler[COST_RUN_CMD].Start();")
+
+
+def test_the_plugin_keeps_its_cost_in_a_fixed_histogram_that_does_not_grow_with_the_round() -> None:
+    source = PLUGIN.read_text()
+    assert "int g_costBins[COST_CALLBACKS][COST_BINS + 1];" in source
+    record = _function(source, "RecordCost")
+    # A call longer than the histogram counts in the last bin instead of past the array.
+    assert "else if (bin > COST_BINS)\n    {\n        bin = COST_BINS;" in record
+    assert "if (bin < 0)\n    {\n        bin = 0;" in record
+    assert "g_costBins[c][bin]++;" in record
+    # No list or growing buffer holds the calls.
+    cost_code = record + _function(source, "Timer_Cost") + _function(source, "CostP99")
+    assert not re.search(r"ArrayList|\.Push\(|PushArray", cost_code)
+
+
+def test_the_plugin_reports_its_cost_every_ten_game_seconds_and_starts_a_new_window() -> None:
+    source = PLUGIN.read_text()
+    seconds = re.search(r"#define COST_SECONDS (\S+)", source)
+    assert seconds is not None
+    assert float(seconds.group(1)) == 10.0
+    # A plugin timer runs on game time.
+    assert "CreateTimer(COST_SECONDS, Timer_Cost, _, TIMER_REPEAT);" in _function(source, "OnPluginStart")
+    report = _function(source, "Timer_Cost")
+    assert "for (int c = 0; c < COST_CALLBACKS; c++)" in report
+    assert report.index("LogToGame(") < report.index("g_costCalls[c] = 0;")
+    for cleared in ("g_costSum[c] = 0.0;", "g_costMax[c] = 0.0;", "g_costBins[c][bin] = 0;"):
+        assert cleared in report
+
+
+def test_the_timing_line_names_each_callback_with_its_calls_mean_p99_and_max() -> None:
+    source = PLUGIN.read_text()
+    report = _function(source, "Timer_Cost")
+    assert f'LogToGame("{TIMING_LINE}",' in report
+    assert 'char COST_NAMES[][] = {"run_cmd", "game_frame"};' in source
+    line = TIMING_LINE % ("run_cmd", 3000, 12.25, 31.0, 140.5, 42.5)
+    fields = dict(field.split("=") for field in line.split()[2:])
+    assert fields == {
+        "callback": "run_cmd",
+        "calls": "3000",
+        "mean_us": "12.2",
+        "p99_us": "31.0",
+        "max_us": "140.5",
+        "t": "42.50",
+    }
+    # The documented line is the one the plugin writes.
+    doc = (Path(__file__).parents[2] / "docs" / "dev" / "puppet-protocol.md").read_text()
+    assert "`mapgen_puppet timing callback=C calls=N mean_us=M p99_us=P max_us=X t=T`" in doc
+
+
+def test_the_timing_p99_is_the_bin_of_the_ninety_ninth_percentile_call() -> None:
+    p99 = _function(PLUGIN.read_text(), "CostP99")
+    assert "int rank = (g_costCalls[c] * 99 + 99) / 100;" in p99
+    assert "if (seen >= rank)" in p99
+    assert "return float((bin + 1) * COST_BIN_US);" in p99
+    # A 99th percentile call past the last bin reads as the largest call.
+    assert p99.rstrip().endswith("return g_costMax[c];")

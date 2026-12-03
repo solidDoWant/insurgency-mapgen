@@ -154,6 +154,20 @@ A puppet is stuck when it wants to walk, but its horizontal speed stays below 20
 
 `mapgen.build.puppet_level0.stuck_from_input` runs the same rule on the `input` lines of a log. These lines come only once per second, so the result is approximate.
 
+## Timing line
+
+The plugin measures its own cost. It times the work of `OnPlayerRunCmd` for each user command of a living puppet in a live round, and the work of `OnGameFrame` in each game frame. Every 10 game seconds, during a round, it writes one line for each of the two callbacks:
+
+`mapgen_puppet timing callback=C calls=N mean_us=M p99_us=P max_us=X t=T`
+
+- `callback` is `run_cmd` (`OnPlayerRunCmd`) or `game_frame` (`OnGameFrame`).
+- `calls` is the number of timed calls in the last 10 game seconds.
+- `mean_us` and `max_us` are the mean and the largest time of one call, in microseconds.
+- `p99_us` is the 99th percentile of the time of one call, in microseconds. The plugin counts the calls in a histogram of 2000 bins of 1 microsecond each, so `p99_us` is the upper edge of a bin. If the 99th percentile call took more than 2000 microseconds, `p99_us` is the same as `max_us`. The histogram has a fixed size, so a long round does not use more memory.
+- `t` is the round time in seconds.
+
+After each line, the plugin starts a new 10-second window. All values are 0 when a callback had no timed call. The plugin uses the SourceMod `Profiler`, which reads a high-resolution clock. `GetEngineTime()` is not precise enough: it is a 32-bit float of the seconds since the server started, so its step is more than 60 microseconds after 1000 seconds.
+
 ## Request
 
 The plugin sends this document. `schema_version` is the version of the wire format (now 1). It is not the version of `mapgen.sim.policy`.
