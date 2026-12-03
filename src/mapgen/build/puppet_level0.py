@@ -10,6 +10,10 @@ same constants. It follows the shared aim model of `mapgen.sim.kinematics`:
 - The aim error is drawn by the brain once per new target (`AimErrors`), so the plugin needs no random
   source of its own and a recorded stream replays the same errors.
 - The puppet fires only at an enemy it sees (`fire_allowed`); the brain drops any other fire.
+- It holds fire while a teammate stands in its line of fire (`line_of_fire_blocker`) and steps sideways
+  out of the line instead (`sidestep`); a shotgun's spread needs the wider `SHOTGUN_LINE_OF_FIRE_RADIUS`.
+- A puppet that walks close behind a teammate keeps `LATERAL_SPACING` to its side (`spaced_move_point`),
+  so a file of puppets in a corridor does not stand in each other's line of fire.
 - Every player id on the wire is the engine's userid: the observation lists a seen player under its
   userid, Insurgents as enemies and Security as allies (`contacts`), and the plugin finds the player an
   aim names by that userid (`aim_player`) and turns to its eyes (`view_angles`).
@@ -38,6 +42,19 @@ STUCK_SECONDS = 1.0
 RECOVER_SECONDS = 0.5
 
 AimKey = tuple[str, object] | None
+
+# A teammate closer than this many units to the line from the eye to the target, before the target,
+# blocks the shot. A body is about 32 units wide; the rest is room for the aim error.
+LINE_OF_FIRE_RADIUS = 32.0
+# A shotgun's pellets spread wider, so its line of fire is wider.
+SHOTGUN_LINE_OF_FIRE_RADIUS = 64.0
+# The game's shotguns, by the weapon name of the kill log (`weapon_` prefix removed).
+SHOTGUNS = frozenset({"ksg", "m590", "spas12", "toz"})
+# How far a blocked puppet steps sideways, in units, before it tries the shot again.
+SIDESTEP_DISTANCE = 64.0
+# A puppet walking within SPACING_AHEAD units behind a teammate keeps LATERAL_SPACING units to its side.
+LATERAL_SPACING = 64.0
+SPACING_AHEAD = 256.0
 
 # The engine's team numbers; the puppets play Security.
 SECURITY_TEAM = 2
@@ -163,6 +180,90 @@ def fire_allowed(aim_at: int | None, observation: Observation) -> bool:
     return aim_at is not None and any(c.id == aim_at for c in observation.enemies)
 
 
+def line_of_fire_radius(weapon: str) -> float:
+    """The line-of-fire radius of `weapon` (a kill-log name, with or without the `weapon_` prefix)."""
+    return SHOTGUN_LINE_OF_FIRE_RADIUS if weapon.removeprefix("weapon_") in SHOTGUNS else LINE_OF_FIRE_RADIUS
+
+
+def line_of_fire_blocker(eye: Vec3, target: Vec3, allies: Iterable[Contact], radius: float) -> Contact | None:
+    """The nearest teammate within `radius` of the line from `eye` to `target`, before the target, or None."""
+    start = np.asarray(eye, dtype=np.float64)
+    line = np.asarray(target, dtype=np.float64) - start
+    length2 = float(line @ line)
+    if length2 <= 0.0:
+        return None
+    nearest: tuple[float, int, Contact] | None = None
+    for ally in allies:
+        offset = np.asarray(ally.position, dtype=np.float64) - start
+        along = float(offset @ line) / length2
+        if along <= 0.0 or along >= 1.0:
+            continue
+        miss = float(np.linalg.norm(offset - along * line))
+        if miss < radius and (nearest is None or (along, ally.id) < (nearest[0], nearest[1])):
+            nearest = (along, ally.id, ally)
+    return None if nearest is None else nearest[2]
+
+
+def sidestep(eye: Vec3, target: Vec3, blocker: Vec3) -> tuple[float, float]:
+    """The unit move on the map plane across the line of fire, to the side away from `blocker`."""
+    lx, ly = target[0] - eye[0], target[1] - eye[1]
+    length = math.hypot(lx, ly)
+    if length <= 0.0:
+        return (0.0, 0.0)
+    left = (-ly / length, lx / length)
+    cross = lx * (blocker[1] - eye[1]) - ly * (blocker[0] - eye[0])
+    # The blocker on the left (or on the line) sends the puppet right.
+    return (-left[0], -left[1]) if cross >= 0.0 else left
+
+
+@dataclass(frozen=True)
+class FireDecision:
+    """Whether a puppet fires this step, and the sideways move (`dx`, `dy`) it makes instead, if any."""
+
+    fire: bool
+    step: tuple[float, float] | None = None
+
+
+def fire_decision(aim_at: int | None, observation: Observation, weapon: str = "") -> FireDecision:
+    """Fire only at an enemy in sight with no teammate in the line of fire; a blocked puppet steps aside."""
+    if not fire_allowed(aim_at, observation):
+        return FireDecision(fire=False)
+    target = next(c for c in observation.enemies if c.id == aim_at)
+    blocker = line_of_fire_blocker(observation.position, target.position, observation.allies, line_of_fire_radius(weapon))
+    if blocker is None:
+        return FireDecision(fire=True)
+    return FireDecision(fire=False, step=sidestep(observation.position, target.position, blocker.position))
+
+
+def spaced_move_point(position: Vec3, move_point: Vec3, allies: Iterable[Contact]) -> Vec3:
+    """`move_point`, moved sideways to keep `LATERAL_SPACING` from a teammate just ahead on the way there.
+
+    A teammate counts when it stands ahead within `SPACING_AHEAD` units and closer than
+    `LATERAL_SPACING` to the line of the move. The point moves to the side of the line away from the
+    nearest such teammate, so that teammate is `LATERAL_SPACING` from the new line at its own distance.
+    """
+    dx, dy = move_point[0] - position[0], move_point[1] - position[1]
+    length = math.hypot(dx, dy)
+    if length <= 0.0:
+        return move_point
+    ux, uy = dx / length, dy / length
+    nearest: tuple[float, int, float] | None = None
+    for ally in allies:
+        ox, oy = ally.position[0] - position[0], ally.position[1] - position[1]
+        along = ox * ux + oy * uy
+        lateral = uy * ox - ux * oy  # positive: the teammate is to the right of the move
+        if 0.0 < along <= SPACING_AHEAD and abs(lateral) < LATERAL_SPACING:
+            if nearest is None or (along, ally.id) < (nearest[0], nearest[1]):
+                nearest = (along, ally.id, lateral)
+    if nearest is None:
+        return move_point
+    along, _, lateral = nearest
+    side = -1.0 if lateral >= 0.0 else 1.0  # -1 steps left, away from a teammate on the right
+    # The new line passes the teammate's spot at LATERAL_SPACING from it, on the chosen side.
+    shift = (lateral + side * LATERAL_SPACING) * max(1.0, length / along)
+    return (move_point[0] + shift * uy, move_point[1] - shift * ux, move_point[2])
+
+
 @dataclass(frozen=True)
 class Recovery:
     """A stuck puppet's way out: jump once at the start, then step aside to `side` (1 right, -1 left)."""
@@ -244,7 +345,13 @@ __all__ = [
     "StuckGuard",
     "TickAim",
     "aim_key",
+    "FireDecision",
     "fire_allowed",
+    "fire_decision",
+    "line_of_fire_blocker",
+    "line_of_fire_radius",
+    "sidestep",
+    "spaced_move_point",
     "recovery_direction",
     "stuck_from_input",
     "turn_toward",

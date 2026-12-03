@@ -23,6 +23,7 @@ from mapgen.build.brain import (
     replay_recording,
 )
 from mapgen.build.puppet_level0 import (
+    SIDESTEP_DISTANCE,
     INSURGENT_TEAM,
     SECURITY_TEAM,
     EnginePlayer,
@@ -362,8 +363,9 @@ class _FireAtSlot:
 
 def _contacts_steps() -> list[bytes]:
     # Puppet 12 first sees ally 13 and enemies 90 and 91, then 91 drops out of sight. The brain gives the
-    # puppet slot 0 and the other players the slots after the puppets' ones, in order of id.
-    ally = (Contact(13, (60.0, 100.0, 0.0)),)
+    # puppet slot 0 and the other players the slots after the puppets' ones, in order of id. The ally
+    # stands off the line of fire, so only who the puppet aims at decides whether it fires.
+    ally = (Contact(13, (60.0, 200.0, 0.0)),)
     first = replace(
         _observation(12, 0.1, 50.0, seen=True),
         enemies=(Contact(90, (400.0, 100.0, 0.0)), Contact(91, (400.0, 0.0, 0.0))),
@@ -446,3 +448,21 @@ def test_the_brain_s_aim_resolved_as_the_plugin_resolves_it_points_at_the_only_e
         assert abs(wrap(yaw - toward_enemy[1])) < 1e-9
         assert abs(pitch - toward_enemy[0]) < 1e-9
         assert abs(wrap(yaw - toward_teammate[1])) > 45.0
+
+
+@pytest.mark.parametrize("intents", [True, False])
+def test_the_brain_holds_fire_and_steps_sideways_while_a_teammate_stands_in_the_line_of_fire(intents: bool) -> None:
+    # Puppet 12 at (50, 100) aims at enemy 90 at (400, 100); teammate 13 stands 10 units ahead on that line.
+    seen = replace(_observation(12, 0.1, 50.0, seen=True), allies=(Contact(13, (60.0, 100.0, 0.0)),))
+    brain = PuppetBrain(two_route_map(), _FireAtSlot(PUPPET_SLOTS + 1, intents), SEED)
+    wire = read_response(brain.handle(write_request(PuppetStep(ATTACK, seen.time, (seen,)))))[0]
+
+    assert not wire.fire
+    if intents:
+        assert wire.intent is not None
+        assert wire.intent.fire is False
+        assert wire.intent.move_point is not None
+        assert wire.intent.move_point[0] == pytest.approx(50.0)
+        assert abs(wire.intent.move_point[1] - 100.0) == pytest.approx(SIDESTEP_DISTANCE)
+    else:
+        assert wire.move in ("n", "s")

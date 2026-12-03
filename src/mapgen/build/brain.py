@@ -5,7 +5,9 @@ The brain runs in the build worker's process. For each request of the plugin
 function (`mapgen.sim.jaxscripted` or `mapgen.sim.jaxlayered`), the same
 function the simulator calls, as a batch of one round on the CPU backend, and
 answers with the policy's commands in wire form. A puppet's fire is dropped unless
-it aims at an enemy it sees (`mapgen.build.puppet_level0.fire_allowed`). The function is compiled once,
+it aims at an enemy it sees with no teammate in the line of fire; a puppet with a teammate in the line
+steps sideways instead (`mapgen.build.puppet_level0.fire_decision`). A walk to a point keeps its
+sideways spacing from the teammates just ahead (`spaced_move_point`). The function is compiled once,
 when the brain starts; each round restarts it from a seed made of the brain's
 seed, the round number and the team. A request whose time is lower than the
 one before starts the next round.
@@ -21,6 +23,7 @@ Every request and answer is kept, so a round can be replayed offline
 
 import hashlib
 import json
+import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -33,7 +36,13 @@ import networkx as nx
 import numpy as np
 
 from mapgen.analyze.output import dumps
-from mapgen.build.puppet_level0 import AimErrors, fire_allowed
+from mapgen.build.puppet_level0 import (
+    SIDESTEP_DISTANCE,
+    AimErrors,
+    FireDecision,
+    fire_decision,
+    spaced_move_point,
+)
 from mapgen.build.puppet_protocol import (
     MAX_REQUEST_BYTES,
     STEP_PATH,
@@ -130,6 +139,34 @@ def _wire_intent(player: int, intent: Intent, waypoint: Callable[[int, PathToAre
         return intent
     point = intent.move_point if intent.move_point is not None else waypoint(player, PathToArea(intent.move_to))
     return replace(intent, move_to=None, move_point=point)
+
+
+def _compass(step: tuple[float, float]) -> str:
+    """The compass move (`DIRECTIONS`, north along +y) nearest to the map-plane move `step`."""
+    names = ("e", "ne", "n", "nw", "w", "sw", "s", "se")
+    return names[round(math.degrees(math.atan2(step[1], step[0])) / 45.0) % 8]
+
+
+def _fire_command(command: Command, decision: FireDecision) -> Command:
+    if decision.step is None:
+        return command if command.fire == decision.fire else replace(command, fire=decision.fire)
+    return replace(command, fire=False, move=_compass(decision.step))
+
+
+def _fire_intent(intent: Intent, decision: FireDecision, position: Vec3) -> Intent:
+    if decision.step is None:
+        return intent if intent.fire == decision.fire else replace(intent, fire=decision.fire)
+    dx, dy = decision.step
+    point = (position[0] + dx * SIDESTEP_DISTANCE, position[1] + dy * SIDESTEP_DISTANCE, position[2])
+    return replace(intent, fire=False, move_to=None, move_point=point, primitive=None)
+
+
+def _spaced(intent: Intent, observation: Observation) -> Intent:
+    """A walk to a point keeps its sideways spacing from the teammates just ahead; a primitive keeps its own path."""
+    if intent.move_point is None or intent.primitive is not None:
+        return intent
+    point = spaced_move_point(observation.position, intent.move_point, observation.allies)
+    return intent if point == intent.move_point else replace(intent, move_point=point)
 
 
 class _Slots:
@@ -258,13 +295,13 @@ class PuppetBrain:
         commands, intents = brain_step(self._policy(step.team), slotted)
         commands = [self._user_ids(c) for c in commands]
         commands = [
-            c if c.fire and self._fire and fire_allowed(_aim_agent(c), o) else replace(c, fire=False)
+            _fire_command(c, fire_decision(_aim_agent(c), o) if c.fire and self._fire else FireDecision(False))
             for o, c in zip(step.observations, commands, strict=True)
         ]
         if intents is not None:
             intents = [replace(i, aim_at=None if i.aim_at is None else self._slots.user[i.aim_at]) for i in intents]
             intents = [
-                i if i.fire and self._fire and fire_allowed(i.aim_at, o) else replace(i, fire=False)
+                _fire_intent(i, fire_decision(i.aim_at, o) if i.fire and self._fire else FireDecision(False), o.position)
                 for o, i in zip(step.observations, intents, strict=True)
             ]
         if self._hold:
@@ -283,7 +320,11 @@ class PuppetBrain:
         ]
         if intents is not None:
             wire = [
-                replace(w, intent=_wire_intent(o.player, i, waypoint), aim_error=self._aim_errors.error(o.player, i))
+                replace(
+                    w,
+                    intent=_spaced(_wire_intent(o.player, i, waypoint), o),
+                    aim_error=self._aim_errors.error(o.player, i),
+                )
                 for o, i, w in zip(step.observations, intents, wire, strict=True)
             ]
         answer = write_response(wire)
