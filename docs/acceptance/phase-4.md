@@ -1,6 +1,6 @@
 # Phase 4 acceptance checklist: playtest model
 
-**Draft, pending owner approval.** Agents never add to it. The design is `docs/design/phase-4.md`.
+Approved by the owner on 2026-12-03. Agents never add to it; any change needs the owner. The design is `docs/design/phase-4.md`.
 
 Each automated scenario lists its tests on its `Tests:` line, as pytest node IDs (see `scripts/acceptance-scoreboard.py`). An empty `Tests:` line means the scenario is not passing yet. Scenarios that need the corpus, the build service or an LLM pass only on the agents' VM; CI shows them `not run`.
 
@@ -56,41 +56,49 @@ Each automated scenario lists its tests on its `Tests:` line, as pytest node IDs
 16. The trace format (schema version, random per-session ids with no names or SteamIDs, positions at 16 Hz or better, view direction, events) is documented, and a synthetic or operator-recorded fixture trace loads into the same occupancy, kill-location and lifetime distributions the calibration compares.
     Tests: `tests/sim/test_trace.py::test_fixture_matches_the_distributions_of_the_same_events_as_engine_samples`, `tests/sim/test_trace.py::test_identifying_player_field_is_refused`, `tests/sim/test_trace.py::test_out_of_range_value_is_refused`
 
-**Hierarchical policies (draft, decision 71)**
+**Hierarchical policies**
 
-These scenarios are **drafts** for the owner to approve. The operator asked for them. The design is Part 9 of `docs/design/phase-4.md`.
+The design is Part 9 of `docs/design/phase-4.md`.
 
-17. **Draft.** After the scripted policies are split into level 0 (motor control), level 1 (skills) and level 2 (team commander), the same map, settings and seed give the same simulated rounds as before the split: the scenario 7 and 9 tests still pass, and the calibration gives the same results.
+17. After the scripted policies are split into level 0 (motor control), level 1 (skills) and level 2 (team commander), the same map, settings and seed give the same simulated rounds as before the split: the scenario 7 and 9 tests still pass, and the calibration gives the same results.
     Tests: `tests/sim/test_policy_levels.py::test_the_split_policies_play_the_rounds_recorded_before_the_split`, `tests/sim/test_policy_levels.py::test_a_bot_that_starts_a_stage_while_engaged_draws_its_route_before_its_reaction_in_both_forms`, `tests/sim/test_policy_levels.py::test_the_attack_commander_gives_every_bot_an_assault_role_and_a_route_to_the_objective`, `tests/sim/test_policy_levels.py::test_the_defend_commander_holds_near_the_objective_and_counterattacks_onto_it`, `tests/sim/test_policy_levels.py::test_the_route_skill_waits_for_its_departure_then_walks_and_stops_when_engaged`, `tests/sim/test_policy_levels.py::test_the_go_to_skill_holds_crouched_under_fire_and_moves_upright`, `tests/sim/test_policy_levels.py::test_motor_control_passes_an_intent_through_as_a_command`
-18. **Draft.** Given the same observations, the level-0 primitives and the level-1 skills give the same commands in the simulator and through the puppet brain (a recorded observation stream replays to identical commands).
+18. Given the same observations, the level-0 primitives and the level-1 skills give the same commands in the simulator and through the puppet brain (a recorded observation stream replays to identical commands).
     Tests: `tests/sim/test_level_skills.py::test_a_recorded_stream_gives_the_same_intents_in_the_simulator_and_the_puppet_brain`, `tests/sim/test_level_skills.py::test_aim_never_reaches_a_target_before_the_reaction_delay`, `tests/sim/test_level_skills.py::test_a_bot_fires_no_sooner_than_the_reaction_time_whatever_its_parameter`, `tests/sim/test_level_skills.py::test_a_skill_never_asks_for_more_than_the_game_speed`, `tests/sim/test_level_skills.py::test_motor_never_moves_faster_than_the_game_speed`, `tests/sim/test_level_skills.py::test_the_same_seed_gives_the_same_bytes_and_decision_timing_noise_follows_the_seed`, `tests/sim/test_level_skills.py::test_the_layered_policy_captures_the_objective_and_repeats_its_bytes`
-19. **Draft.** Adversarial co-evolution of an attacker and a defender population with the same seed gives byte-identical results, and the run keeps a hall of fame of past champions and a MAP-Elites archive by style (route, aggression, group size).
+19. Adversarial co-evolution of an attacker and a defender population with the same seed gives byte-identical results, and the run keeps a hall of fame of past champions and a MAP-Elites archive by style (route, aggression, group size).
     Tests:
-20. **Draft.** On a generated map, the per-map exploit search starts from the archive, finishes within its time budget of 2 to 5 minutes, and reports its four findings (attackers win too easily, defenders always hold, most kills at or near spawn zones, the outcome depends on one sight line or route) in shadow mode, where the findings do not block the map.
+20. On a generated map, the per-map exploit search starts from the archive, finishes within its time budget of 2 to 5 minutes, and reports its four findings (attackers win too easily, defenders always hold, most kills at or near spawn zones, the outcome depends on one sight line or route) in shadow mode, where the findings do not block the map.
     Tests:
-21. **Draft. (O)** A confirmation run replays a map's top strategies with puppets in the engine, using the same level-1 and level-2 code, and its report compares the engine results with the simulator results for each strategy.
+21. **(O)** A confirmation run replays a map's top strategies with puppets in the engine, using the same level-1 and level-2 code, and its report compares the engine results with the simulator results for each strategy.
 
-**Explosives, the JAX spike, the curriculum and training (draft, decision 72)**
+**Explosives, the JAX spike, the curriculum and training**
 
-These scenarios are **drafts** for the owner to approve. The operator asked for them. The design is Part 10 of `docs/design/phase-4.md`.
+The design is Part 10 of `docs/design/phase-4.md`.
 
-22. **Draft. (O)** Given the core step ported to JAX, when the spike runs today's NumPy simulator and the JAX port at the same settings, the spike report gives rounds per minute on the CPU (8 threads) and on the RTX 4090, the batch size at which the GPU saturates, and a go or no-go by the rule "go if the GPU gives at least 10 times the rounds per minute of today's simulator".
+22. **(O)** Given the core step ported to JAX, when the spike runs today's NumPy simulator and the JAX port at the same settings, the spike report gives rounds per minute on the CPU (8 threads) and on the RTX 4090, the batch size at which the GPU saturates, and a go or no-go by the rule "go if the GPU gives at least 10 times the rounds per minute of today's simulator".
     Tests:
-23. **Draft.** Given a fixture map, the simulator builds per-map explosive tables (blast exposure per area from a radius plus line of sight, and throw reachability between areas); a smoke grenade blocks sight between areas behind its mask for its duration and not after it; a launcher destroys a cache from a sight line within its range and not from beyond it; the fixed explosive facts are numbers with their game file and key; and the speed test reports the speed cost of explosives.
+23. Given a fixture map, the simulator builds per-map explosive tables (blast exposure per area from a radius plus line of sight, and throw reachability between areas); a smoke grenade blocks sight between areas behind its mask for its duration and not after it; a launcher destroys a cache from a sight line within its range and not from beyond it; the fixed explosive facts are numbers with their game file and key; and the speed test reports the speed cost of explosives.
     Tests:
-24. **Draft. (O)** For each curriculum stage, the stage's exam runs a checkpoint against the frozen scripted benchmarks on hold-out scenarios and maps that training never used, and the stage passes only when its exam scores improve over the warm-start checkpoint (level 0: hit rate on moving targets within human limits and path-following error; level 1: win rate against the scripted benchmark and Elo against frozen past checkpoints; level 2: objective success against fixed defender benchmarks).
+24. **(O)** For each curriculum stage, the stage's exam runs a checkpoint against the frozen scripted benchmarks on hold-out scenarios and maps that training never used, and the stage passes only when its exam scores improve over the warm-start checkpoint (level 0: hit rate on moving targets within human limits and path-following error; level 1: win rate against the scripted benchmark and Elo against frozen past checkpoints; level 2: objective success against fixed defender benchmarks).
     Tests:
-25. **Draft. (O)** While a training run is in progress, `trainer dashboard <run dir>` serves a local page that shows the curriculum stage, exam scores, Elo against the benchmarks, learning curves, rounds per minute, worker count, the list of checkpoints and the replays, and each checkpoint has a progress card with its stage, its exam results in plain words and links to its recordings.
+25. **(O)** While a training run is in progress, `trainer dashboard <run dir>` serves a local page that shows the curriculum stage, exam scores, Elo against the benchmarks, learning curves, rounds per minute, worker count, the list of checkpoints and the replays, and each checkpoint has a progress card with its stage, its exam results in plain words and links to its recordings.
     Tests:
-26. **Draft. (O)** A chosen checkpoint drives the puppets in a real round in the engine, and the run gives an animated top-down replay (MP4 or GIF) of the simulator and the engine telemetry in the same view, and a SourceTV demo that plays in the game client; neither recording is in git.
+26. **(O)** A chosen checkpoint drives the puppets in a real round in the engine, and the run gives an animated top-down replay (MP4 or GIF) of the simulator and the engine telemetry in the same view, and a SourceTV demo that plays in the game client; neither recording is in git.
     Tests:
-27. **Draft. (O)** Given the same work unit (policy checkpoints, map, seeds, number of rounds), a CPU simulator worker (the Windows `.exe` with its configuration file, or the trainer's Linux container image) gives byte-identical results to a local run of the same work unit.
+27. **(O)** Given the same work unit (policy checkpoints, map, seeds, number of rounds), a CPU simulator worker (a native-Windows zip with `run.bat` and its configuration file using JAX's CPU build, or the trainer's Linux container image) gives byte-identical results to a local run of the same work unit.
     Tests:
-28. **Draft.** Given a scenario with a feature flag off (explosives of a type, respawns, counterattacks, objectives, smoke, flash, teammates or loadout variety), the simulator run has none of that feature; and a stage's exam runs with the same flags as that stage's training.
+28. Given a scenario with a feature flag off (explosives of a type, respawns, counterattacks, objectives, smoke, flash, teammates or loadout variety), the simulator run has none of that feature; and a stage's exam runs with the same flags as that stage's training.
     Tests:
-29. **Draft.** Given the game's class kits as numbers with their game file and key, sampled loadouts follow the class-kit distribution; each agent's observation holds its loadout (weapon class and stats, optics, secondary, explosives and count, armour); and changing the loadout changes the engagement model's result.
+29. Given the game's class kits as numbers with their game file and key, sampled loadouts follow the class-kit distribution; each agent's observation holds its loadout (weapon class and stats, optics, secondary, explosives and count, armour); and changing the loadout changes the engagement model's result.
     Tests:
-30. **Draft.** Given a training run, the run folder holds `config.yaml`, checkpoints, `metrics.jsonl`, exam results and replays and nothing else is needed to read it; and the dashboard page written from the folder opens as a plain HTML file without a server.
+30. Given a training run, the run folder holds `config.yaml`, checkpoints, `metrics.jsonl`, exam results and replays and nothing else is needed to read it; and the dashboard page written from the folder opens as a plain HTML file without a server.
     Tests:
-31. **Draft. (O)** Given a sampled loadout, the puppets in the engine get that kit through `inventory` commands, and the engine round shows the same weapons, optics, explosives and armour as the simulator's loadout.
+31. **(O)** Given a sampled loadout, the puppets in the engine get that kit through `inventory` commands, and the engine round shows the same weapons, optics, explosives and armour as the simulator's loadout.
+    Tests:
+32. In the simulator, magazines, reloads and limited explosives count down: a weapon fires only while its magazine has rounds, a reload takes its reload time and refills the magazine from the reserve, and a thrown or fired explosive reduces the agent's count. A resupply zone, with its cooldown, refreshes health and ammo and applies pending kit changes.
+    Tests:
+33. In the simulator, the level-2 class mix respects the class and squad slot limits, the level-1 kit choice stays within the class's supply points, and a kit change applies only at respawn or at a resupply.
+    Tests:
+34. The game-mechanics inventory (`docs/design/game-mechanics.md`) lists each mechanic with its source and an in, later or out decision, and the `round-server` and `owner-server` profiles follow it.
+    Tests:
+35. **(O)** The trainer runs on the owner's WSL2 Ubuntu with JAX and CUDA (started with `run.sh` and a configuration file), and gives rounds per minute on the owner's GPU in its first report.
     Tests:
