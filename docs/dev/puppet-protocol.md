@@ -28,7 +28,7 @@ For each bad answer, the plugin writes `mapgen_puppet answer_failed reason=R sta
 
 Once per game second, during a round, the plugin writes one line for each living puppet:
 
-`mapgen_puppet input uid=U move=M stance=S aim=A fire=F usercmds=C runcmds=N buttons=B vel=X,Y,Z angles=P,Y read_vel=VX,VY,VZ read_angles=RP,RY t=T`
+`mapgen_puppet input uid=U move=M stance=S aim=A fire=F usercmds=C runcmds=N buttons=B vel=X,Y,Z angles=P,Y read_vel=VX,VY,VZ read_angles=RP,RY weapon=W clip=K shots=H sprint=R t=T`
 
 - `move`, `stance` and `fire` are the command that the puppet holds. `move` is `point` for a move to a point. `aim` is `none`, `agent` or `point`. For a command with an intent, `aim` is the aim of the intent. `fire` is the fire that the brain asked for. The plugin presses the fire button (bit 0 of `buttons`) only when the aim target is a living enemy that the puppet sees, the view is near the target, and no teammate is in the line of fire (see [Line of fire](#line-of-fire)).
 - When the puppet aims at a living player, `aim` is `agent:ID team=TEAM target=X,Y,Z aim_angles=P,Y blocked=B los=L aim_err=E`. `ID` is the user id of the target and `TEAM` its team (2 is Security, 3 is Insurgents). `target` is the eye position of the target. `aim_angles` are the view angles (pitch, yaw) from the eye of the puppet to the target, without the aim error. `blocked` is the user id of the teammate that stopped the last shot, or 0. `los` is 1 when the shot trace of the last user command reached the target, else 0 (see [Line of fire](#line-of-fire)). `aim_err` is the angle in degrees between the view that the puppet holds and the line from its eye to the eyes of the target.
@@ -36,6 +36,8 @@ Once per game second, during a round, the plugin writes one line for each living
 - `runcmds` is the number of times that `OnPlayerRunCmd` ran for the puppet in the last second. The engine calls `OnPlayerRunCmd` once for each user command that it runs for a player. If `runcmds` is 0, the engine ran no user command for the puppet, and the plugin cannot move it.
 - `buttons`, `vel` and `angles` are the last values that `OnPlayerRunCmd` set: the button bits, the move input (forward, side, up) and the view angles (pitch, yaw). They are 0 until `OnPlayerRunCmd` runs for the first time.
 - `read_vel` and `read_angles` are the velocity of the puppet (x, y, z, in units per second) and its view angles (pitch, yaw). The plugin reads them from the game after the last user command ran. They show if the game moved and turned the puppet. They are 0 until a user command runs.
+
+- `weapon` is the classname of the active weapon (for example `weapon_m14`), or `none`. `clip` is the number of rounds in its magazine (`m_iClip1`) after the last user command, or -1 when the weapon has no magazine. `shots` is the number of shots in the last second (see [Shot line](#shot-line)). `sprint` is 1 when the last user command ran with the sprint button (`INS_SPRINT`), else 0. The plugin never presses the sprint button, so `sprint` is always 0 unless another plugin presses it.
 
 The plugin also writes the view angles to the player, not only to the user command. A puppet is a fake client, and the game copies the old view of a fake client over the angles of its user command. Without this, the puppet keeps the view that it had at spawn. So `read_angles` must follow `angles`.
 
@@ -66,15 +68,41 @@ The brain applies the same radius check (along the line to the target, without t
 
 The brain also spaces out puppets that walk in single file (`spaced_move_point`). A teammate counts when it is ahead of the puppet, at most 256 units (`SPACING_AHEAD`) along the walk, and less than 64 units (`LATERAL_SPACING`) to the side of the walk. The brain then moves the point of the walk to the other side, so that the walk passes that teammate 64 units to the side. This applies to a walk to a point, not to a primitive.
 
+## Trigger and reload
+
+A held fire button fires a semi-automatic or pump weapon only once. So the plugin taps the button. In a user command, it presses the fire button only when all of these are true:
+
+- The puppet must fire in this tick (see [Line of fire](#line-of-fire)).
+- The fire button was up in the previous user command.
+- The weapon can fire again: its `m_flNextPrimaryAttack` is not later than the game time.
+
+Every weapon then fires at its own cycle rate. An automatic weapon fires in the same way.
+
+When the magazine of the active weapon is empty (`m_iClip1` is 0), the plugin presses the reload button for one user command. It does not press it again in the next command or while the weapon reloads (`m_bInReload`). The plugin clears the sprint button in every user command, because a sprinting player cannot fire.
+
+## Shot line
+
+Before each user command, the plugin reads the active weapon and its magazine. After the command, it reads them again. When the weapon is the same and the magazine has fewer rounds, the puppet fired. The plugin then writes one line:
+
+```
+mapgen_puppet shot uid=U weapon=W clip_before=A clip_after=B sprint=R t=S
+```
+
+`U` is the user id of the puppet and `W` the classname of its weapon. `A` and `B` are the rounds in the magazine before and after the command. `R` is 1 when the command ran with the sprint button. A shot line is a round that left the gun. A `weapon_fire` line of the telemetry plugin does not prove this.
+
+## Hit logging
+
+The plugin sets `mp_logdetail 3` when the server has run its configuration files. So every round with puppets logs the `attacked` lines of the game, one line for each hit.
+
 ## Hit line
 
 For each hit that a puppet lands on another player, the plugin writes one line from the `player_hurt` event:
 
 ```
-mapgen_puppet hit uid=U victim=V victim_team=T damage=D hitgroup=G t=S
+mapgen_puppet hit uid=U victim=V victim_team=T damage=D hitgroup=G weapon=W t=S
 ```
 
-`U` is the user id of the puppet and `V` the user id of the player that it hit. `T` is the team of that player. `D` is the health that the hit took away (`dmg_health`). `G` is the hit group (1 is the head). To get the hits per shot of a round, divide the number of `hit` lines with `victim_team=3` by the number of `mapgen_telemetry weapon_fire` lines of the puppets.
+`U` is the user id of the puppet and `V` the user id of the player that it hit. `T` is the team of that player. `D` is the health that the hit took away (`dmg_health`). `G` is the hit group (1 is the head). `W` is the classname of the active weapon of the puppet. To get the hits per shot of a weapon, divide the number of `hit` lines with `victim_team=3` and that weapon by the number of `shot` lines with that weapon. A shotgun shot can give more than one hit.
 
 ## Stuck line
 

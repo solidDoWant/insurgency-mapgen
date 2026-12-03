@@ -99,6 +99,7 @@
 #define INS_RIGHT (1 << 10)
 #define INS_JUMP (1 << 1)
 #define INS_RELOAD (1 << 11)
+#define INS_SPRINT (1 << 15)
 
 #define MOVE_POINT -1
 #define AIM_NONE 0
@@ -268,6 +269,17 @@ int g_lastBlocker[MAXPLAYERS + 1];
 int g_los[MAXPLAYERS + 1];
 float g_aimErr[MAXPLAYERS + 1];
 
+// The shots a puppet fires: the active weapon and its clip read before the user command ran, the
+// trigger and reload buttons of the last command, and the shots (clip drops) since the last
+// diagnostic line.
+int g_clipWeapon[MAXPLAYERS + 1];  // entity reference, or INVALID_ENT_REFERENCE
+int g_clipBefore[MAXPLAYERS + 1];
+int g_clipAfter[MAXPLAYERS + 1];
+bool g_triggerDown[MAXPLAYERS + 1];
+bool g_reloadDown[MAXPLAYERS + 1];
+int g_shots[MAXPLAYERS + 1];
+bool g_sprinting[MAXPLAYERS + 1];
+
 // Recent events of each client: kind, game time, position.
 char g_eventKind[MAXPLAYERS + 1][EVENTS_KEPT][16];
 float g_eventTime[MAXPLAYERS + 1][EVENTS_KEPT];
@@ -425,6 +437,13 @@ void ResetCommand(int client)
     g_userCmds[client] = 0;
     g_readVel[client] = NULL_VECTOR;
     g_readAngles[client] = NULL_VECTOR;
+    g_clipWeapon[client] = INVALID_ENT_REFERENCE;
+    g_clipBefore[client] = -1;
+    g_clipAfter[client] = -1;
+    g_triggerDown[client] = false;
+    g_reloadDown[client] = false;
+    g_shots[client] = 0;
+    g_sprinting[client] = false;
     g_eventNext[client] = 0;
     for (int e = 0; e < EVENTS_KEPT; e++)
     {
@@ -757,6 +776,13 @@ bool ServerReady()
 // back on it.
 public void OnConfigsExecuted()
 {
+    // Level 3 logs every hit (the game's `attacked` lines), so a round's log tells a miss from a shot
+    // that was never fired. It runs after the server's own config, which may set a lower level.
+    ConVar logDetail = FindConVar("mp_logdetail");
+    if (logDetail != null)
+    {
+        logDetail.IntValue = 3;
+    }
     CreateTimer(CREATE_RETRY, Timer_CreatePuppets, _, TIMER_REPEAT | TIMER_FLAG_NO_MAPCHANGE);
 }
 
@@ -837,10 +863,13 @@ public void Event_PlayerHurt(Event event, const char[] name, bool dontBroadcast)
     if (g_roundLive && victim != 0 && attacker != 0 && attacker != victim && IsPuppet(attacker))
     {
         // Every hit a puppet lands, so a check can count hits per shot against the weapon_fire lines.
-        // The fields are the ones tug2's gg2_stats2.sp reads from player_hurt.
-        LogToGame("mapgen_puppet hit uid=%d victim=%d victim_team=%d damage=%d hitgroup=%d t=%.2f",
+        // The fields are the ones tug2's gg2_stats2.sp reads from player_hurt. The weapon is the
+        // puppet's active weapon, the one whose clip drops give the shot lines.
+        char weapon[64];
+        GetClientWeapon(attacker, weapon, sizeof(weapon));
+        LogToGame("mapgen_puppet hit uid=%d victim=%d victim_team=%d damage=%d hitgroup=%d weapon=%s t=%.2f",
             event.GetInt("attacker"), event.GetInt("userid"), GetClientTeam(victim), event.GetInt("dmg_health"),
-            event.GetInt("hitgroup"), RoundTime());
+            event.GetInt("hitgroup"), weapon, RoundTime());
     }
     if (victim == 0 || !IsPuppet(victim))
     {
@@ -1428,13 +1457,21 @@ public Action Timer_Diagnostic(Handle timer)
         {
             strcopy(aim, sizeof(aim), AIM_NAMES[g_hasIntent[client] ? g_intentAimKind[client] : g_aimKind[client]]);
         }
-        LogToGame("mapgen_puppet input uid=%d move=%s stance=%s aim=%s fire=%d usercmds=%d runcmds=%d buttons=%d vel=%.1f,%.1f,%.1f angles=%.1f,%.1f read_vel=%.1f,%.1f,%.1f read_angles=%.1f,%.1f t=%.2f",
+        char weapon[64];
+        GetClientWeapon(client, weapon, sizeof(weapon));
+        if (weapon[0] == '\0')
+        {
+            strcopy(weapon, sizeof(weapon), "none");
+        }
+        LogToGame("mapgen_puppet input uid=%d move=%s stance=%s aim=%s fire=%d usercmds=%d runcmds=%d buttons=%d vel=%.1f,%.1f,%.1f angles=%.1f,%.1f read_vel=%.1f,%.1f,%.1f read_angles=%.1f,%.1f weapon=%s clip=%d shots=%d sprint=%d t=%.2f",
             GetClientUserId(client), move, STANCE_NAMES[g_stance[client]], aim, g_fire[client],
             g_userCmds[client], g_runCmds[client], g_setButtons[client], g_setVel[client][0], g_setVel[client][1],
             g_setVel[client][2], g_setAngles[client][0], g_setAngles[client][1],
             g_readVel[client][0], g_readVel[client][1], g_readVel[client][2],
-            g_readAngles[client][0], g_readAngles[client][1], RoundTime());
+            g_readAngles[client][0], g_readAngles[client][1], weapon, g_clipAfter[client], g_shots[client],
+            g_sprinting[client], RoundTime());
         g_runCmds[client] = 0;
+        g_shots[client] = 0;
         g_userCmds[client] = 0;
     }
     return Plugin_Continue;
@@ -1482,8 +1519,95 @@ public void OnPlayerRunCmdPost(int client, int buttons)
     {
         MeasureRunCmdPost(client);
     }
+    else if (g_roundLive)
+    {
+        NoteShot(client, buttons);
+    }
     GetEntPropVector(client, Prop_Data, "m_vecAbsVelocity", g_readVel[client]);
     GetClientEyeAngles(client, g_readAngles[client]);
+}
+
+// The active weapon of `client`, or -1, and its clip in `clip`: -1 when the weapon has none.
+// The netprops are the ones tug2's gg2_mstats2.sp reads to check its shot counts.
+int ActiveWeapon(int client, int &clip)
+{
+    clip = -1;
+    int weapon = GetEntPropEnt(client, Prop_Send, "m_hActiveWeapon");
+    if (weapon == -1 || !IsValidEntity(weapon))
+    {
+        return -1;
+    }
+    if (HasEntProp(weapon, Prop_Send, "m_iClip1"))
+    {
+        clip = GetEntProp(weapon, Prop_Send, "m_iClip1");
+    }
+    return weapon;
+}
+
+// True when `weapon` can fire again: its next primary attack time has come.
+bool WeaponReady(int weapon)
+{
+    if (!HasEntProp(weapon, Prop_Send, "m_flNextPrimaryAttack"))
+    {
+        return true;
+    }
+    return GetEntPropFloat(weapon, Prop_Send, "m_flNextPrimaryAttack") <= GetGameTime();
+}
+
+// True while `weapon` reloads (smlib's Weapon_IsReloading reads the same netprop).
+bool InReload(int weapon)
+{
+    return HasEntProp(weapon, Prop_Data, "m_bInReload") && GetEntProp(weapon, Prop_Data, "m_bInReload") != 0;
+}
+
+// The trigger and reload buttons of one user command. A held trigger fires a semi-automatic or pump
+// weapon only once, so the trigger goes down only when it was up in the previous command and the
+// weapon can fire again: every weapon then fires at its own cycle rate, an automatic one too. An
+// empty magazine gets a tap of the reload button. The clip read here is the one NoteShot compares.
+int TriggerButtons(int client, bool fire)
+{
+    int clip;
+    int weapon = ActiveWeapon(client, clip);
+    g_clipWeapon[client] = weapon == -1 ? INVALID_ENT_REFERENCE : EntIndexToEntRef(weapon);
+    g_clipBefore[client] = clip;
+    int buttons = 0;
+    if (weapon != -1)
+    {
+        if (clip == 0)
+        {
+            if (!g_reloadDown[client] && !InReload(weapon))
+            {
+                buttons |= INS_RELOAD;
+            }
+        }
+        else if (fire && !g_triggerDown[client] && WeaponReady(weapon))
+        {
+            buttons |= INS_ATTACK1;
+        }
+    }
+    g_triggerDown[client] = (buttons & INS_ATTACK1) != 0;
+    g_reloadDown[client] = (buttons & INS_RELOAD) != 0;
+    return buttons;
+}
+
+// A drop of the active weapon's clip over one user command is a shot that left the gun. `buttons` are
+// the buttons the command ran with.
+void NoteShot(int client, int buttons)
+{
+    int clip;
+    int weapon = ActiveWeapon(client, clip);
+    int ref = weapon == -1 ? INVALID_ENT_REFERENCE : EntIndexToEntRef(weapon);
+    g_clipAfter[client] = clip;
+    g_sprinting[client] = (buttons & INS_SPRINT) != 0;
+    if (ref != g_clipWeapon[client] || clip < 0 || clip >= g_clipBefore[client])
+    {
+        return;
+    }
+    g_shots[client] += g_clipBefore[client] - clip;
+    char name[64];
+    GetClientWeapon(client, name, sizeof(name));
+    LogToGame("mapgen_puppet shot uid=%d weapon=%s clip_before=%d clip_after=%d sprint=%d t=%.2f",
+        GetClientUserId(client), name, g_clipBefore[client], clip, (buttons & INS_SPRINT) != 0, RoundTime());
 }
 
 // Turns `current` toward `wanted` by at most `step` degrees, the short way round.
@@ -2037,7 +2161,9 @@ public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3
         ahead = 0.0;
         side = 0.0;
     }
-    buttons &= ~(INS_FORWARD | INS_BACKWARD | INS_LEFT | INS_RIGHT | INS_DUCK | INS_PRONE | INS_ATTACK1 | INS_JUMP);
+    // A puppet never sprints: a sprinting player cannot fire.
+    buttons &= ~(INS_FORWARD | INS_BACKWARD | INS_LEFT | INS_RIGHT | INS_DUCK | INS_PRONE | INS_ATTACK1 | INS_JUMP
+        | INS_RELOAD | INS_SPRINT);
     if (jump)
     {
         buttons |= INS_JUMP;
@@ -2075,10 +2201,7 @@ public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3
     {
         buttons |= INS_DUCK;
     }
-    if (fire)
-    {
-        buttons |= INS_ATTACK1;
-    }
+    buttons |= TriggerButtons(client, fire);
     g_runCmds[client]++;
     g_setButtons[client] = buttons;
     g_setVel[client] = vel;
