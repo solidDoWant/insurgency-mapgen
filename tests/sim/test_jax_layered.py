@@ -15,7 +15,7 @@ import pytest
 
 from mapgen.analyze.output import dumps
 from mapgen.sim.core import AgentSpec
-from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules, JaxEngagement
+from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules, JaxEngagement, agent_distances
 from mapgen.sim.jaxlayered import layered_policies
 from mapgen.sim.jaxmotor import (
     PEEK,
@@ -143,6 +143,7 @@ def _obs(time: float, enemy: int | None, seen_by: tuple[int, ...] = (0,), area: 
         positions=jnp.asarray(positions),
         nav_area=jnp.full(len(PLAYERS), area, jnp.int32),
         enemies=jnp.asarray(enemies),
+        distance=agent_distances(jnp.asarray(positions))[jnp.asarray(PLAYERS)],
         objective_index=jnp.int32(0),
         counterattack=jnp.bool_(False),
     )
@@ -216,6 +217,7 @@ def test_a_route_waits_for_its_departure_then_walks_to_the_first_waypoint() -> N
         positions=jnp.zeros((AGENTS, 3), jnp.float32),
         nav_area=jnp.asarray([1], jnp.int32),
         enemies=jnp.zeros((1, AGENTS), jnp.bool_),
+        distance=jnp.zeros((1, AGENTS), jnp.float32),
         objective_index=jnp.int32(0),
         counterattack=jnp.bool_(False),
     )

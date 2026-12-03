@@ -441,6 +441,31 @@ def test_the_plugin_s_measurement_lines_parse_with_the_measurement_reader() -> N
     assert document["reload_round"] == [{"weapon": "weapon_m590", "class": "shotgun", "seconds": 0.55, "tries": 1}]
 
 
+def test_the_reader_takes_a_round_by_round_reload_logged_after_its_rounds_and_skips_the_clip_lines() -> None:
+    source = (PLUGIN.parent / "mapgen_measure.inc").read_text()
+    formats = {f.split()[2]: f for f in re.findall(r'LogToGame\("(mapgen_puppet measure [^"]*)"', source)}
+    clip = re.search(r'"(mapgen_puppet measure_clip [^"]*)"', source)
+    assert clip is not None
+    # The plugin logs a round-by-round weapon's reload line once its reload ended, after its rounds,
+    # with the clip lines of the reload before them.
+    lines = [
+        clip.group(1) % (7, "weapon_m590", 0.1, 0, 150, 1),
+        formats["reload_round"] % ("fixture_measure", 7, "weapon_m590", 0.5),
+        clip.group(1) % (7, "weapon_m590", 1.3, 2, 148, 1),
+        formats["reload_round"] % ("fixture_measure", 7, "weapon_m590", 0.75),
+        formats["reload"] % ("fixture_measure", 7, "weapon_m590", 0.718),
+        clip.group(1) % (7, "weapon_m4a1", 2.0, 0, 0, 1),
+        formats["reload"] % ("fixture_measure", 7, "weapon_m4a1", 3.1),
+    ]
+    document = read_measurements(lines, {"weapon_m4a1": "rifle", "weapon_m590": "shotgun"})
+
+    assert document["reload"] == [
+        {"weapon": "weapon_m4a1", "class": "rifle", "seconds": 3.1, "tries": 1},
+        {"weapon": "weapon_m590", "class": "shotgun", "seconds": 0.718, "tries": 1},
+    ]
+    assert document["reload_round"] == [{"weapon": "weapon_m590", "class": "shotgun", "seconds": 0.625, "tries": 2}]
+
+
 def test_the_plugin_fires_only_when_the_engine_shot_trace_reaches_the_target() -> None:
     source = PLUGIN.read_text()
 

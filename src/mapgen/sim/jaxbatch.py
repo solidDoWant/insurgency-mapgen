@@ -1077,9 +1077,7 @@ class JaxEngagement:
     def tick(self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any) -> tuple[State, State]:
         visible_for = jnp.where(sight, own["visible_for"] + TICK, 0.0)
         ready = sight & (visible_for >= self._ready_at[:, None])
-        position = core["positions"]
-        delta = position[:, None, :] - position[None, :, :]
-        distance = jnp.sqrt((delta**2).sum(axis=2))
+        distance = agent_distances(core["positions"])
         nearest = jnp.argmin(jnp.where(ready, distance, jnp.inf), axis=1)
         has = ready.any(axis=1)
         d = jnp.take_along_axis(distance, nearest[:, None], axis=1)[:, 0]
@@ -1091,6 +1089,13 @@ class JaxEngagement:
 
     def trace_key(self) -> Hashable:
         return len(self.weapons)
+
+
+def agent_distances(positions: Any) -> Any:
+    """A x A: the distance between every two agents of one round. The engagement model and the policy
+    hook both call this on the same positions, so the compiler computes it once a tick for both."""
+    delta = positions[:, None, :] - positions[None, :, :]
+    return jnp.sqrt((delta**2).sum(axis=2))
 
 
 def _unbind(fn: Callable[..., Any]) -> tuple[Callable[..., Any], tuple[Any, ...]]:
@@ -1184,8 +1189,8 @@ class JaxPolicies:
             own[f"fire.{team}"] = np.zeros((rounds, p), dtype=bool)
         return own
 
-    def observations(self, core: State, sight: Any, tick: Any, team: int) -> TeamObservations:
-        """What one team's players observe in one round."""
+    def observations(self, core: State, sight: Any, tick: Any, team: int, distance: Any) -> TeamObservations:
+        """What one team's players observe in one round; `distance` is `agent_distances` of the positions."""
         players = jnp.asarray(self._players[team])
         stage = core["stage"]
         return TeamObservations(
@@ -1196,6 +1201,7 @@ class JaxPolicies:
             positions=core["positions"],
             nav_area=self._ids[core["area_index"][players]],
             enemies=sight[players],
+            distance=distance[players],
             objective_index=jnp.where(self._has_objective[stage], stage, -1).astype(jnp.int32),
             counterattack=core["counterattack"],
         )
@@ -1232,10 +1238,11 @@ class JaxPolicies:
         new_own = dict(own)
         moves: list[Any] = []
         stays: list[Any] = []
+        distance = agent_distances(core["positions"])
         for team in self.teams:
             names = [f"state.{team}.{k}" for k in range(self._tree[team].num_leaves)]
             state = jax.tree_util.tree_unflatten(self._tree[team], [own[n] for n in names])
-            observed = self.observations(core, sight, tick, team)
+            observed = self.observations(core, sight, tick, team, distance)
             bound, params = self._team_inputs[team]
             fn = self._fns[team][0]
             orders, state = fn(*bound, observed, state, params, jax.random.fold_in(key, team))
@@ -1264,6 +1271,7 @@ __all__ = [
     "JaxHook",
     "JaxPolicies",
     "JaxTeam",
+    "agent_distances",
     "clear_loop_cache",
     "loop_traces",
     "round_keys",
