@@ -108,6 +108,7 @@
 #define MEASURE_JUMP 0
 #define MEASURE_MANTLE 1
 #define MEASURE_RELOAD 2
+#define MEASURE_WALL 3
 #define MEASURE_VARIANT_HOLD 0
 #define MEASURE_VARIANT_DOUBLE 1
 #define MEASURE_VARIANT_CROUCH 2
@@ -160,6 +161,10 @@
 #define MEASURE_GAME_STATE_RUNNING 4
 #define MEASURE_WAIT_LOG_SECONDS 1.0
 #define MEASURE_KIT_SECONDS 3.0
+// The wall test fires this many rounds per weapon and stance, and fails a try that has not fired them
+// this long after it began to fire: reloads included, the slowest weapon fires them well inside it.
+#define MEASURE_WALL_ROUNDS 30
+#define MEASURE_WALL_SECONDS 120.0
 
 #define MEASURE_TELEPORT 0
 #define MEASURE_SETTLE 1
@@ -173,6 +178,12 @@ char MEASURE_RELOAD_KINDS[][] = {"tactical", "empty", "interrupt"};
 
 ConVar g_measure;
 ConVar g_measureWeapons;
+ConVar g_measureWall;
+ConVar g_measureWallAngles;
+// The fixed view (pitch, yaw) of the wall test, read from its ConVar when the measurements begin.
+float g_wallAngles[3];
+// Whether the last command of a wall try pressed prone, so each press is a rising edge.
+bool g_wallProneDown = false;
 
 // The puppet that measures in this round, 0 before one is chosen.
 int g_measureClient = 0;
@@ -253,6 +264,8 @@ void MeasureCreateConVars()
 {
     g_measure = CreateConVar("mapgen_puppet_measure", "0", "1: the first ready puppet runs the engine measurements of fixture_measure and the brain gets no requests", _, true, 0.0, true, 1.0);
     g_measureWeapons = CreateConVar("mapgen_puppet_measure_weapons", "", "Comma-separated weapon classnames whose fire cycle, magazine and reload time the measurement takes");
+    g_measureWall = CreateConVar("mapgen_puppet_measure_wall", "0", "1: the measurement runs only the wall test, MEASURE_WALL_ROUNDS rounds per weapon and stance at fixed view angles", _, true, 0.0, true, 1.0);
+    g_measureWallAngles = CreateConVar("mapgen_puppet_measure_wall_angles", "0 0", "The view pitch and yaw in degrees the wall test holds");
 }
 
 // Prepares the call of CBasePlayer::Weapon_Switch(CBaseCombatWeapon *weapon, int viewmodelindex)
@@ -387,7 +400,18 @@ void MeasureBegin(int client)
     g_measureTries = 0;
     g_measureTry = 0;
     float station[3];
-    if (MeasureStation("measure_jump", station))
+    bool wall = g_measureWall.BoolValue;
+    if (wall)
+    {
+        char text[64];
+        char parts[2][16];
+        g_measureWallAngles.GetString(text, sizeof(text));
+        ExplodeString(text, " ", parts, sizeof(parts), sizeof(parts[]));
+        g_wallAngles[0] = StringToFloat(parts[0]);
+        g_wallAngles[1] = StringToFloat(parts[1]);
+        g_wallAngles[2] = 0.0;
+    }
+    if (!wall && MeasureStation("measure_jump", station))
     {
         for (int i = 0; i < MEASURE_JUMP_TRIES; i++)
         {
@@ -399,7 +423,7 @@ void MeasureBegin(int client)
     while ((entity = FindEntityByClassname(entity, "info_target")) != -1)
     {
         GetEntPropString(entity, Prop_Data, "m_iName", name, sizeof(name));
-        if (StrContains(name, "measure_mantle_") != 0)
+        if (wall || StrContains(name, "measure_mantle_") != 0)
         {
             continue;
         }
@@ -424,6 +448,15 @@ void MeasureBegin(int client)
             TrimString(weapons[w]);
             if (weapons[w][0] == '\0')
             {
+                continue;
+            }
+            if (wall)
+            {
+                // One try per stance, in STANCE_NAMES order.
+                for (int stance = 0; stance < sizeof(STANCE_NAMES); stance++)
+                {
+                    MeasureAdd(MEASURE_WALL, station, 0, stance, weapons[w]);
+                }
                 continue;
             }
             for (int i = 0; i < MEASURE_RELOAD_TRIES; i++)
@@ -525,7 +558,7 @@ void MeasureRestoreWeapon(int client)
 
 void MeasureNext(int client)
 {
-    bool gave = g_tryKind[g_measureTry] == MEASURE_RELOAD;
+    bool gave = g_tryKind[g_measureTry] == MEASURE_RELOAD || g_tryKind[g_measureTry] == MEASURE_WALL;
     MeasureDropWeapon(client);
     if (gave)
     {
@@ -741,6 +774,11 @@ void MeasureRunCmdPost(int client)
         g_measureTop = origin[2];
     }
     float elapsed = GetGameTime() - g_measureSince;
+    if (g_tryKind[g_measureTry] == MEASURE_WALL)
+    {
+        MeasureWallShot(client);
+        return;
+    }
     if (g_tryKind[g_measureTry] != MEASURE_JUMP || elapsed > MEASURE_TICK_LOG_SECONDS)
     {
         return;
@@ -840,6 +878,11 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
     angles[0] = 0.0;
     angles[1] = 0.0;
     angles[2] = 0.0;
+    if (client == g_measureClient && g_measureState != MEASURE_DONE && g_tryKind[g_measureTry] == MEASURE_WALL)
+    {
+        angles = g_wallAngles;
+        buttons |= MeasureWallStance(client, g_tryVariant[g_measureTry]);
+    }
     // The view goes to the player as well as to the command, or the engine keeps the old view.
     TeleportEntity(client, NULL_VECTOR, angles, NULL_VECTOR);
     if (client != g_measureClient || g_measureState == MEASURE_DONE)
@@ -867,7 +910,7 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
         }
         float still[3] = {0.0, 0.0, 0.0};
         TeleportEntity(client, g_tryStation[t], angles, still);
-        if (g_tryKind[t] == MEASURE_RELOAD)
+        if (g_tryKind[t] == MEASURE_RELOAD || g_tryKind[t] == MEASURE_WALL)
         {
             g_measureClipBefore = -1;
             g_measureReserveBefore = -1;
@@ -899,7 +942,18 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
     {
         bool ducking = (GetEntityFlags(client) & FL_DUCKING) != 0;
         bool ready = onGround && !ducking && now - g_measureSince >= MEASURE_SETTLE_SECONDS;
-        if (g_tryKind[t] == MEASURE_RELOAD)
+        if (g_tryKind[t] == MEASURE_WALL)
+        {
+            // A wall try settles in its own stance, ducking or prone.
+            bool inStance = GetEntProp(client, Prop_Send, "m_iCurrentStance") == g_tryVariant[t];
+            ready = onGround && inStance && now - g_measureSince >= MEASURE_SETTLE_SECONDS;
+            if (!inStance && now - g_measureSince >= MEASURE_SETTLE_SECONDS + MEASURE_EQUIP_SECONDS)
+            {
+                MeasureFail(client, "stance");
+                return Plugin_Changed;
+            }
+        }
+        if (g_tryKind[t] == MEASURE_RELOAD || g_tryKind[t] == MEASURE_WALL)
         {
             int weapon = EntRefToEntIndex(g_measureWeapon);
             bool active = weapon != INVALID_ENT_REFERENCE && GetEntPropEnt(client, Prop_Send, "m_hActiveWeapon") == weapon;
@@ -926,6 +980,8 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
             g_measureStart = origin;
             g_measureTop = origin[2];
             g_measureStep = 0;
+            g_measureShots = 0;
+            g_measureTriggerDown = false;
             g_measureJumpX = origin[0];
             g_measureJumpVx = 0.0;
             g_measureMaxVx = 0.0;
@@ -1027,6 +1083,12 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
         {
             buttons |= INS_JUMP;
         }
+        return Plugin_Changed;
+    }
+
+    if (g_tryKind[t] == MEASURE_WALL)
+    {
+        MeasureWallAct(client, buttons, elapsed);
         return Plugin_Changed;
     }
 
@@ -1276,4 +1338,92 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
         }
     }
     return Plugin_Changed;
+}
+
+// The stance buttons of a wall try in `stance` (STANCE_NAMES order): duck held to crouch, and one
+// press of prone, released in the next command, while the puppet is not prone yet.
+int MeasureWallStance(int client, int stance)
+{
+    int buttons = 0;
+    if (stance == 1)
+    {
+        buttons |= INS_DUCK;
+    }
+    bool prone = GetEntProp(client, Prop_Send, "m_iCurrentStance") == STANCE_PRONE;
+    if (stance == STANCE_PRONE && !prone && !g_wallProneDown)
+    {
+        buttons |= INS_PRONE;
+    }
+    g_wallProneDown = (buttons & INS_PRONE) != 0;
+    return buttons;
+}
+
+// One command of a wall try: taps the trigger each time the weapon can fire, so every weapon fires
+// one round per press at its own cycle, and reloads an empty magazine with a filled reserve. The try
+// ends after MEASURE_WALL_ROUNDS shots (wall_done) or fails after MEASURE_WALL_SECONDS.
+void MeasureWallAct(int client, int &buttons, float elapsed)
+{
+    int t = g_measureTry;
+    int weapon = EntRefToEntIndex(g_measureWeapon);
+    if (weapon == INVALID_ENT_REFERENCE)
+    {
+        MeasureFail(client, "weapon_gone");
+        return;
+    }
+    if (g_measureShots >= MEASURE_WALL_ROUNDS)
+    {
+        LogToGame("mapgen_puppet wall_done uid=%d weapon=%s stance=%s shots=%d", GetClientUserId(client), g_tryWeapon[t],
+            STANCE_NAMES[g_tryVariant[t]], g_measureShots);
+        MeasureNext(client);
+        return;
+    }
+    if (elapsed >= MEASURE_WALL_SECONDS)
+    {
+        MeasureFail(client, "wall_timeout");
+        return;
+    }
+    int clip = MeasureClip(weapon);
+    // g_measureStep is 1 when the last command pressed reload, g_measureTriggerDown when it pressed
+    // the trigger: each press is a rising edge.
+    bool reloadDown = g_measureStep == 1;
+    bool triggerDown = g_measureTriggerDown;
+    g_measureStep = 0;
+    g_measureTriggerDown = false;
+    if (clip == 0 && !InReload(weapon) && !reloadDown)
+    {
+        MeasureFillReserve(client, weapon);
+        MeasureAddMagazines(client, weapon);
+        buttons |= INS_RELOAD;
+        g_measureStep = 1;
+    }
+    else if (clip > 0 && !triggerDown && WeaponReady(weapon) && !InReload(weapon))
+    {
+        buttons |= INS_ATTACK1;
+        g_measureTriggerDown = true;
+    }
+    g_measureLastClip = clip;
+}
+
+// After a command of a wall try: each drop of the clip is a shot, logged with the view the puppet held
+// and both CINSWeapon::FindMuzzle results. The bullet_impact lines of the same command come first.
+void MeasureWallShot(int client)
+{
+    int t = g_measureTry;
+    int weapon = EntRefToEntIndex(g_measureWeapon);
+    int clip = weapon == INVALID_ENT_REFERENCE ? -1 : MeasureClip(weapon);
+    if (clip < 0 || clip >= g_measureLastClip)
+    {
+        return;
+    }
+    g_measureShots += g_measureLastClip - clip;
+    g_measureLastClip = clip;
+    char eyeText[64];
+    char viewText[32];
+    char muzzleFalse[96];
+    char muzzleTrue[96];
+    BulletEyeText(client, eyeText, sizeof(eyeText), viewText, sizeof(viewText));
+    BulletMuzzles(client, muzzleFalse, muzzleTrue, sizeof(muzzleFalse));
+    LogToGame("mapgen_puppet wall_shot uid=%d weapon=%s stance=%s shot=%d clip=%d eye=%s view=%s find_muzzle_false=%s find_muzzle_true=%s t=%.3f",
+        GetClientUserId(client), g_tryWeapon[t], STANCE_NAMES[g_tryVariant[t]], g_measureShots, clip, eyeText, viewText,
+        muzzleFalse, muzzleTrue, GetGameTime() - g_measureSince);
 }

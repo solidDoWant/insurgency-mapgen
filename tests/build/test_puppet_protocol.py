@@ -909,7 +909,7 @@ def test_the_plugin_logs_the_live_target_the_brain_s_target_and_the_range() -> N
     assert line is not None
     assert line.group(1) == (
         "mapgen_puppet shot uid=%d weapon=%s clip_before=%d clip_after=%d sprint=%d target=%d los=%d"
-        " muzzle_hit=%d muzzle_offset=%.1f muzzle_err=%.1f range=%.1f t=%.2f"
+        " muzzle_hit=%d muzzle_offset=%.1f muzzle_err=%.1f range=%.1f find_muzzle_false=%s find_muzzle_true=%s t=%.2f"
     )
 
 
@@ -1153,3 +1153,108 @@ def test_the_timing_p99_is_the_bin_of_the_ninety_ninth_percentile_call() -> None
     assert "return float((bin + 1) * COST_BIN_US);" in p99
     # A 99th percentile call past the last bin reads as the largest call.
     assert p99.rstrip().endswith("return g_costMax[c];")
+
+
+def _bullet_source() -> str:
+    return (PLUGIN.parent / "mapgen_bullet.inc").read_text()
+
+
+def test_the_plugin_logs_each_bullet_s_real_start_direction_and_impact_point() -> None:
+    source = PLUGIN.read_text()
+    bullet = _bullet_source()
+    assert '#include "mapgen_bullet.inc"' in source
+    assert "images/builder/sourcemod/mapgen_bullet.inc" in (PLUGIN.parents[1] / "Dockerfile").read_text()
+    assert "BulletStart();" in _function(source, "OnPluginStart")
+    assert 'AddTempEntHook("EffectDispatch", BulletEffect);' in _function(bullet, "BulletStart")
+    assert 'FindStringTable("EffectDispatch")' in _function(bullet, "BulletMapStart")
+    assert "BulletMapStart();" in _function(source, "OnMapStart")
+
+    # The bullets of the command that is running belong to the puppet that runs it.
+    run = _function(source, "OnPlayerRunCmd")
+    assert run.index("IsPuppet(client)") < run.index("BulletCommandStart(client);") < run.index("Measuring()")
+    post = _function(source, "OnPlayerRunCmdPost")
+    assert post.index("BulletCommandEnd();") < post.index("IsPuppet(client)")
+
+    effect = _function(bullet, "BulletEffect")
+    assert 'StrEqual(effect, "Impact")' in effect
+    assert 'BulletReadVector("m_vStart", start)' in effect
+    assert 'BulletReadVector("m_vOrigin", end)' in effect
+    assert "SubtractVectors(end, start, direction);" in effect
+    # Bounded: at most a fixed number of lines per command, and no trace of its own.
+    assert "g_bulletLines >= BULLET_LINES_PER_COMMAND" in effect
+    assert "g_bulletLines++;" in effect
+    assert "TR_" not in bullet
+    assert re.search(r"#define BULLET_LINES_PER_COMMAND (\d+)", bullet)
+    line = re.search(r'LogToGame\("(mapgen_puppet bullet_impact [^"]*)"', effect)
+    assert line is not None
+    assert line.group(1) == (
+        "mapgen_puppet bullet_impact uid=%d weapon=%s start=%.1f,%.1f,%.1f dir=%.4f,%.4f,%.4f"
+        " end=%.1f,%.1f,%.1f eye=%s view=%s t=%.2f"
+    )
+
+
+def test_the_plugin_logs_the_damage_position_of_each_bullet_a_puppet_lands() -> None:
+    source = PLUGIN.read_text()
+    bullet = _bullet_source()
+    assert "#include <sdkhooks>" in source
+    assert "BulletHookClient(client);" in _function(source, "OnClientPutInServer")
+    assert "SDKHook(client, SDKHook_OnTakeDamagePost, BulletDamage);" in _function(bullet, "BulletHookClient")
+    damage = _function(bullet, "BulletDamage")
+    assert "(damagetype & BULLET_DAMAGE) == 0" in damage
+    assert "!IsPuppet(attacker)" in damage
+    assert "#define BULLET_DAMAGE (1 << 1)" in bullet
+    line = re.search(r'LogToGame\("(mapgen_puppet bullet_hit [^"]*)"', damage)
+    assert line is not None
+    assert line.group(1) == (
+        "mapgen_puppet bullet_hit uid=%d weapon=%s victim=%d victim_team=%d damage=%.1f pos=%.1f,%.1f,%.1f"
+        " eye=%s view=%s t=%.2f"
+    )
+    assert "damagePosition[0],\n        damagePosition[1], damagePosition[2]" in damage
+
+
+def test_each_shot_line_carries_both_find_muzzle_results() -> None:
+    source = PLUGIN.read_text()
+    muzzles = _function(_bullet_source(), "BulletMuzzles")
+    assert muzzles.index("SDKCall(g_findMuzzle, weapon, start, direction, false);") < muzzles.index(
+        "Format(eyeFalse, size,"
+    )
+    assert muzzles.index("SDKCall(g_findMuzzle, weapon, start, direction, true);") < muzzles.index(
+        "Format(eyeTrue, size,"
+    )
+    shot = _function(source, "NoteShot")
+    assert "BulletMuzzles(client, muzzleFalse, muzzleTrue, sizeof(muzzleFalse));" in shot
+    assert "muzzleFalse,\n        muzzleTrue, RoundTime());" in shot
+
+
+def test_the_wall_test_fires_thirty_rounds_per_weapon_and_stance_at_fixed_view_angles() -> None:
+    measure = (PLUGIN.parent / "mapgen_measure.inc").read_text()
+    assert re.search(r'CreateConVar\("mapgen_puppet_measure_wall", "0"', measure)
+    assert re.search(r'CreateConVar\("mapgen_puppet_measure_wall_angles", "0 0"', measure)
+    assert "#define MEASURE_WALL_ROUNDS 30\n" in measure
+
+    begin = _function(measure, "MeasureBegin")
+    assert "for (int stance = 0; stance < sizeof(STANCE_NAMES); stance++)" in begin
+    assert "MeasureAdd(MEASURE_WALL, station, 0, stance, weapons[w]);" in begin
+    assert '!wall && MeasureStation("measure_jump", station)' in begin
+
+    run = _function(measure, "MeasureRunCmd")
+    # The fixed view goes to the command and to the player.
+    assert run.index("angles = g_wallAngles;") < run.index("TeleportEntity(client, NULL_VECTOR, angles, NULL_VECTOR);")
+    assert "MeasureWallAct(client, buttons, elapsed);" in run
+    act = _function(measure, "MeasureWallAct")
+    assert "if (g_measureShots >= MEASURE_WALL_ROUNDS)" in act
+    assert "buttons |= INS_ATTACK1;" in act
+    assert "buttons |= INS_RELOAD;" in act
+    done = re.search(r'LogToGame\("(mapgen_puppet wall_done [^"]*)"', act)
+    assert done is not None
+    assert done.group(1) == "mapgen_puppet wall_done uid=%d weapon=%s stance=%s shots=%d"
+
+    assert "MeasureWallShot(client);" in _function(measure, "MeasureRunCmdPost")
+    shot = _function(measure, "MeasureWallShot")
+    assert "g_measureShots += g_measureLastClip - clip;" in shot
+    line = re.search(r'LogToGame\("(mapgen_puppet wall_shot [^"]*)"', shot)
+    assert line is not None
+    assert line.group(1) == (
+        "mapgen_puppet wall_shot uid=%d weapon=%s stance=%s shot=%d clip=%d eye=%s view=%s"
+        " find_muzzle_false=%s find_muzzle_true=%s t=%.3f"
+    )
