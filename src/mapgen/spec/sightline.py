@@ -94,23 +94,39 @@ def zone_points(spec: Spec, zone: Zone) -> list[Point]:
     return _spawn_points(spec, stage, zone.role)
 
 
+def _opening_boxes(spec: Spec) -> dict[str, tuple[int, ...]]:
+    """The free space cut through the wall by each opening, as (min x, y, z, max x, y, z), by opening ID."""
+    boxes: dict[str, tuple[int, ...]] = {}
+    for ident, item in _place_openings(spec, []).items():
+        opening, wall = item.opening, item.wall
+        low_area, high_area = sorted(item.areas, key=lambda a: a.min[wall.normal])
+        lo = [0, 0, 0]
+        hi = [0, 0, 0]
+        lo[wall.normal], hi[wall.normal] = low_area.box.max[wall.normal], high_area.min[wall.normal]
+        lo[wall.along] = wall.start + opening.offset
+        hi[wall.along] = lo[wall.along] + opening.width
+        lo[2] = item.bottom + (opening.sill or 0)
+        hi[2] = item.top
+        boxes[ident] = (*lo, *hi)
+    return boxes
+
+
+def openings_on_ray(spec: Spec, ray: tuple[Point, Point]) -> list[str]:
+    """The IDs, sorted, of the openings a ray passes through."""
+    a = np.array(ray[0], dtype=np.float64)
+    b = np.array(ray[1], dtype=np.float64)
+    steps = max(1, int(np.ceil(np.linalg.norm(b - a) / RAY_STEP)))
+    points = a + (b - a) * np.linspace(0.0, 1.0, steps + 1)[:, None]
+    boxes = _opening_boxes(spec)
+    return sorted(i for i, box in boxes.items() if _covered(points, np.array([box], dtype=np.int64)).any())
+
+
 class Scene:
     """The free space and the ceiling-high blockers of a spec, as boxes for a vectorised ray test."""
 
     def __init__(self, spec: Spec) -> None:
         free: list[tuple[int, ...]] = [(*a.box.min, *a.box.max) for a in spec.areas]
-        placed = _place_openings(spec, [])
-        for item in placed.values():
-            opening, wall = item.opening, item.wall
-            low_area, high_area = sorted(item.areas, key=lambda a: a.min[wall.normal])
-            lo = [0, 0, 0]
-            hi = [0, 0, 0]
-            lo[wall.normal], hi[wall.normal] = low_area.box.max[wall.normal], high_area.min[wall.normal]
-            lo[wall.along] = wall.start + opening.offset
-            hi[wall.along] = lo[wall.along] + opening.width
-            lo[2] = item.bottom + (opening.sill or 0)
-            hi[2] = item.top
-            free.append((*lo, *hi))
+        free.extend(_opening_boxes(spec).values())
         blockers = []
         areas = {a.id: a for a in spec.areas}
         for cover in spec.cover:
@@ -225,4 +241,13 @@ def sightline_findings(spec: Spec) -> list[Finding]:
     return findings
 
 
-__all__ = ["Scene", "Sight", "Zone", "see_each_other", "sightline_findings", "sightlines", "zone_points"]
+__all__ = [
+    "Scene",
+    "Sight",
+    "Zone",
+    "openings_on_ray",
+    "see_each_other",
+    "sightline_findings",
+    "sightlines",
+    "zone_points",
+]

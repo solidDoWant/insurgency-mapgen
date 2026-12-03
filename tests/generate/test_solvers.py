@@ -130,7 +130,9 @@ def test_opening_moves_before_it_shrinks() -> None:
     data = base()
     find(data["openings"], "door_start_north").update({"offset": 192, "width": 96})  # wall is 256
     fixed, changes = solve(spec_of(data))
-    assert changes == [Change("openings", "door_start_north", "offset", 192, 160)]
+    assert [c for c in changes if c.solver == "openings"] == [
+        Change("openings", "door_start_north", "offset", 192, 160)
+    ]
     assert [f for f in lint_spec(fixed) if f.code != "spawn-sightline"] == []
 
 
@@ -140,7 +142,8 @@ def test_opening_shrinks_but_never_below_the_door_minimum() -> None:
     fixed, changes = solve(spec_of(data))
     assert [(c.field, c.after) for c in changes if c.solver == "openings"] == [("width", 256)]
     opening = next(o for o in fixed.openings if o.id == "door_start_north")
-    assert opening.width == 256
+    # the sight-line step may narrow it further afterwards, never below the door minimum
+    assert 48 <= opening.width <= 256
     # A shared wall narrower than a door cannot be fixed: the finding stays.
     area = find(data["areas"], "hall_north")
     area["size"][1] = 32
