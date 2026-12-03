@@ -40,7 +40,7 @@ stages:
     # master run carries it and mypy only rechecks what changed.
     run: UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-lint MYPY_CACHE_DIR="$(uv cache dir)/mypy" make lint
   unit:
-    # pytest without the corpus tests and without the JAX simulator tests (the `sim` stage). One test may run 120 s (make test-py,
+    # pytest without the corpus tests and without the JAX simulator tests (the `sim` stage) and the solver property tests (the `solve` stage). One test may run 120 s (make test-py,
     # which names the test when it fails) and the stage 300 s; a normal run
     # takes 55 to 107 s, so only a runaway test hits them.
     # The JAX tests' XLA compiles go to a cache beside uv's, so the golden cache
@@ -56,6 +56,12 @@ stages:
     # limits as `unit`; see the comment there. Both stages use 4 workers: they run
     # at once in one pod, and two sets of 8 JAX workers ran the pod out of memory.
     run: UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax" JAX_COMPILATION_CACHE_MAX_SIZE=209715200 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 PYTEST_WORKERS=4 timeout -k 10 300 make test-sim-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim stage stopped after its limit of 300 s" >&2; exit "$rc"; }
+  solve:
+    # The solver property tests (tests/generate/test_solvers.py and
+    # test_held_territory.py), the slowest in the suite, apart from `unit` so a
+    # slow runner cannot push `unit` past its limit. They use no JAX, so 4
+    # workers add no memory pressure beside the 4 + 4 of `unit` and `sim`.
+    run: UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-solve PYTEST_WORKERS=4 timeout -k 10 300 make test-solve-py || { rc=$?; [ "$rc" -ne 124 ] || echo "solve stage stopped after its limit of 300 s" >&2; exit "$rc"; }
   scripts:
     # The agent, CI and check scripts' tests; they don't use the mapgen venv.
     run: make test-scripts
