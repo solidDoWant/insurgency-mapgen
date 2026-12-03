@@ -6,7 +6,7 @@ SHELL = /usr/bin/env bash -o pipefail
 UV_RUN := uv run --locked
 
 # pytest worker processes. 4 suits the agents' VM, where agents share the CPUs;
-# CI sets 8, the CPU budget of its unit stage.
+# CI sets 4 for each of its two test stages.
 PYTEST_WORKERS ?= 4
 
 # The phase whose checklist `make scoreboard` scores (docs/acceptance/phase-$(PHASE).md).
@@ -52,10 +52,26 @@ lint: ## Run every linter and check (ruff lint and format, mypy --strict, shellc
 # Seconds one unit test may run; the slowest normal test takes 25 s under load.
 TEST_TIMEOUT ?= 120
 
+# The tests that compile the JAX simulator loop. CI runs them in their own stage
+# (`sim`) so a cold compile cache cannot use up the `unit` stage's time limit.
+SIM_TESTS := tests/sim tests/build/test_puppet_brain.py
+SIM_IGNORE := $(foreach t,$(SIM_TESTS),--ignore=$(t))
+PYTEST_ARGS = -n $(PYTEST_WORKERS) --dist worksteal --timeout=$(TEST_TIMEOUT) -m "not corpus and not service and not real_run" --durations=10
+
 .PHONY: test-py
-test-py: ## Run the unit and property tests (pytest, corpus tests excluded). Prints the time of each step and the 10 slowest tests.
+test-py: ## Run all the unit, property and JAX simulator tests (pytest, corpus tests excluded). Prints the time of each step and the 10 slowest tests.
 	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" uv sync --locked
-	./scripts/ci/timed.sh pytest $(UV_RUN) pytest -n $(PYTEST_WORKERS) --dist worksteal --timeout=$(TEST_TIMEOUT) -m "not corpus and not service and not real_run" --durations=10
+	./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS)
+
+.PHONY: test-unit-py
+test-unit-py: ## Like test-py, without the JAX simulator tests (the CI `unit` stage).
+	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" uv sync --locked
+	./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) $(SIM_IGNORE)
+
+.PHONY: test-sim-py
+test-sim-py: ## Run only the JAX simulator tests (the CI `sim` stage).
+	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" uv sync --locked
+	./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) $(SIM_TESTS)
 
 .PHONY: test-scripts
 test-scripts: ## Run the tests of the agent, CI and check scripts (the two slow ones in parallel). Prints the time of each.
