@@ -43,14 +43,22 @@ The move input is in the frame of the view: `vel` is forward and side (positive 
 
 ## Line of fire
 
-Before the plugin presses the fire button, it looks for a teammate in the line of fire. The line of fire is the line from the eye of the puppet to the eye of its target. A teammate blocks the shot in two cases:
+Before the plugin presses the fire button, it looks for a teammate in the line of fire. The plugin checks two lines. Both start at the eye of the puppet. The first line ends at the eye of its target. The second line goes along the view that the puppet holds, for the same length. The aim error turns the view off the target by up to 5 degrees (`FIRE_CONE`), and the bullets follow the view. A teammate blocks the shot in two cases:
 
-- The engine trace (`TR_TraceRayFilterEx` with `MASK_SHOT`, from the eye to the target) hits a teammate first.
-- The eyes of a living teammate are closer to the line than the radius, between the puppet and the target.
+- The engine trace (`TR_TraceRayFilterEx` with `MASK_SHOT`, from the eye to the target) hits a teammate first. The trace skips only the shooter.
+- The body of a living teammate is closer to one of the two lines than the radius. The body is three points: the feet, the eyes, and the point between them. So a crouched teammate counts, and so does a low shot through the chest. The ends of the lines count too. A teammate that stands against the shooter, even a step behind its eyes, blocks the shot, because the bullets leave the gun there.
 
 The radius is 32 units (`LINE_OF_FIRE_RADIUS`). For a shotgun (`ksg`, `m590`, `spas12`, `toz`), it is 64 units (`SHOTGUN_LINE_OF_FIRE_RADIUS`), because the pellets spread. When a teammate blocks the shot, the puppet does not fire. It walks sideways at full speed, away from the side of the teammate, and tries again in the next tick.
 
-The brain applies the same radius check to the observation before it answers (`mapgen.build.puppet_level0.fire_decision`). The brain does not know the weapon, so it uses the 32-unit radius. A blocked command or intent gets `fire` false. A blocked command moves in the compass direction across the line. A blocked intent walks to a point 64 units (`SIDESTEP_DISTANCE`) across the line.
+Each time a new teammate starts to block the shot of a puppet, the plugin writes one line:
+
+```
+mapgen_puppet line_of_fire uid=U blocker=B team=T target=A miss=D trace=E t=S
+```
+
+`U` is the user id of the puppet and `B` the user id of the teammate that blocks. `T` is the team of that teammate. `A` is the user id of the target. `D` is the distance in units from the body of the teammate to the nearest line (0 when the trace hit it). `E` is the entity index that the trace hit, or -1 when it hit nothing. Count these lines to see how often the check holds the fire. The `blocked=` field of the `input` line is a user id, not a flag. It shows only the tick in which the plugin wrote the line.
+
+The brain applies the same radius check (along the line to the target, without the view) to the observation before it answers (`mapgen.build.puppet_level0.fire_decision`). The brain does not know the weapon, so it uses the 32-unit radius. A blocked command or intent gets `fire` false. A blocked command moves in the compass direction across the line. A blocked intent walks to a point 64 units (`SIDESTEP_DISTANCE`) across the line.
 
 The brain also spaces out puppets that walk in single file (`spaced_move_point`). A teammate counts when it is ahead of the puppet, at most 256 units (`SPACING_AHEAD`) along the walk, and less than 64 units (`LATERAL_SPACING`) to the side of the walk. The brain then moves the point of the walk to the other side, so that the walk passes that teammate 64 units to the side. This applies to a walk to a point, not to a primitive.
 

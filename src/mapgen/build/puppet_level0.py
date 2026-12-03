@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
 import numpy as np
@@ -43,7 +43,7 @@ RECOVER_SECONDS = 0.5
 
 AimKey = tuple[str, object] | None
 
-# A teammate closer than this many units to the line from the eye to the target, before the target,
+# A teammate whose body comes closer than this many units to the shot, from the eye to the target,
 # blocks the shot. A body is about 32 units wide; the rest is room for the aim error.
 LINE_OF_FIRE_RADIUS = 32.0
 # A shotgun's pellets spread wider, so its line of fire is wider.
@@ -185,8 +185,26 @@ def line_of_fire_radius(weapon: str) -> float:
     return SHOTGUN_LINE_OF_FIRE_RADIUS if weapon.removeprefix("weapon_") in SHOTGUNS else LINE_OF_FIRE_RADIUS
 
 
-def line_of_fire_blocker(eye: Vec3, target: Vec3, allies: Iterable[Contact], radius: float) -> Contact | None:
-    """The nearest teammate within `radius` of the line from `eye` to `target`, before the target, or None."""
+def _segment_miss(point: np.ndarray, start: np.ndarray, line: np.ndarray, length2: float) -> float:
+    """The distance from `point` to the segment from `start` along `line`, its ends included."""
+    along = min(max(float((point - start) @ line) / length2, 0.0), 1.0)
+    return float(np.linalg.norm(point - (start + along * line)))
+
+
+def line_of_fire_blocker(
+    eye: Vec3,
+    target: Vec3,
+    allies: Iterable[Contact],
+    radius: float,
+    eyes: Mapping[int, Vec3] | None = None,
+) -> Contact | None:
+    """The teammate nearest the shooter whose body comes within `radius` of the shot, or None.
+
+    The shot is the segment from `eye` to `target`, its ends included: a teammate pressed against the
+    shooter, even a step behind its eyes, stands where the bullets leave the gun. A teammate's body is
+    its feet (`position`), its eyes (`eyes[id]`, the feet when not given) and the point between, so
+    a low shot through the chest of a standing teammate, or a crouched one, is caught too.
+    """
     start = np.asarray(eye, dtype=np.float64)
     line = np.asarray(target, dtype=np.float64) - start
     length2 = float(line @ line)
@@ -194,13 +212,14 @@ def line_of_fire_blocker(eye: Vec3, target: Vec3, allies: Iterable[Contact], rad
         return None
     nearest: tuple[float, int, Contact] | None = None
     for ally in allies:
-        offset = np.asarray(ally.position, dtype=np.float64) - start
-        along = float(offset @ line) / length2
-        if along <= 0.0 or along >= 1.0:
+        feet = np.asarray(ally.position, dtype=np.float64)
+        head = np.asarray((eyes or {}).get(ally.id, ally.position), dtype=np.float64)
+        miss = min(_segment_miss(point, start, line, length2) for point in (feet, (feet + head) / 2.0, head))
+        if miss >= radius:
             continue
-        miss = float(np.linalg.norm(offset - along * line))
-        if miss < radius and (nearest is None or (along, ally.id) < (nearest[0], nearest[1])):
-            nearest = (along, ally.id, ally)
+        distance = float(np.linalg.norm(feet - start))
+        if nearest is None or (distance, ally.id) < (nearest[0], nearest[1]):
+            nearest = (distance, ally.id, ally)
     return None if nearest is None else nearest[2]
 
 

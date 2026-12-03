@@ -252,6 +252,9 @@ int g_targetTeam[MAXPLAYERS + 1];
 float g_targetPos[MAXPLAYERS + 1][3];
 float g_targetAngles[MAXPLAYERS + 1][3];
 int g_blockedBy[MAXPLAYERS + 1];
+// The user id of the teammate that blocked the last tick's shot (0 for none), so the line_of_fire line
+// is written once per new blocker.
+int g_lastBlocker[MAXPLAYERS + 1];
 
 // Recent events of each client: kind, game time, position.
 char g_eventKind[MAXPLAYERS + 1][EVENTS_KEPT][16];
@@ -400,6 +403,7 @@ void ResetCommand(int client)
     g_heldAimKind[client] = AIM_NONE;
     g_heldPrimitive[client] = PRIMITIVE_NONE;
     g_blockedSince[client] = -1.0;
+    g_lastBlocker[client] = 0;
     g_recoverUntil[client] = -1000.0;
     g_recoverSide[client] = -1;
     g_runCmds[client] = 0;
@@ -1674,51 +1678,88 @@ float LineOfFireRadius(int client)
     return LINE_OF_FIRE_RADIUS;
 }
 
-// The teammate of `client` in its line of fire from `eye` to `target`, or 0: the first player the
-// engine trace hits on the way when it is a teammate, else the nearest living teammate whose eyes are
-// closer than `radius` to the line before the target. mapgen.build.puppet_level0.line_of_fire_blocker
-// is the Python form of the radius check.
-int TeammateInLineOfFire(int client, const float eye[3], const float target[3], float radius)
+// The distance from `point` to the segment from `start` to `end`, its ends included, as
+// mapgen.build.puppet_level0._segment_miss.
+float SegmentMiss(const float point[3], const float start[3], const float end[3])
+{
+    float line[3];
+    float offset[3];
+    SubtractVectors(end, start, line);
+    SubtractVectors(point, start, offset);
+    float length2 = GetVectorDotProduct(line, line);
+    float along = length2 > 0.0 ? Clamp(GetVectorDotProduct(offset, line) / length2, 0.0, 1.0) : 0.0;
+    ScaleVector(line, along);
+    return GetVectorDistance(offset, line);
+}
+
+// How close the body of `other` comes to the shot from `start` to `end`: the least distance of its
+// feet, its eyes and the point between, so a crouched teammate and a low shot through a chest count.
+float BodyMiss(int other, const float start[3], const float end[3])
+{
+    float feet[3];
+    float head[3];
+    float middle[3];
+    GetClientAbsOrigin(other, feet);
+    GetClientEyePosition(other, head);
+    AddVectors(feet, head, middle);
+    ScaleVector(middle, 0.5);
+    float miss = SegmentMiss(feet, start, end);
+    float m = SegmentMiss(middle, start, end);
+    if (m < miss)
+    {
+        miss = m;
+    }
+    m = SegmentMiss(head, start, end);
+    return m < miss ? m : miss;
+}
+
+// The teammate of `client` in its line of fire, or 0. The shot is checked along two segments from
+// `eye`: to the eyes of the target (`target`) and along the view the puppet holds (`aimed`, the same
+// length), since the aim error turns the view off the target by up to FIRE_CONE degrees. A teammate
+// blocks when the engine trace to the target hits it first, or when its body comes closer than
+// `radius` to either segment, the ends included: a teammate pressed against the shooter, even a step
+// behind its eyes, stands where the bullets leave the gun. Of the blockers, the one nearest the
+// shooter is returned; `miss` gets its distance to the shot and `traced` the entity the trace hit
+// (-1 for none). mapgen.build.puppet_level0.line_of_fire_blocker is the Python form.
+int TeammateInLineOfFire(int client, const float eye[3], const float target[3], const float aimed[3], float radius,
+    float &miss, int &traced)
 {
     int team = GetClientTeam(client);
     Handle trace = TR_TraceRayFilterEx(eye, target, MASK_SHOT, RayType_EndPoint, TraceSkipShooter, client);
     int hit = TR_DidHit(trace) ? TR_GetEntityIndex(trace) : -1;
     delete trace;
+    traced = hit;
+    miss = 0.0;
     if (hit > 0 && hit <= MaxClients && IsClientInGame(hit) && GetClientTeam(hit) == team)
     {
         return hit;
     }
-    float line[3];
-    SubtractVectors(target, eye, line);
-    float length2 = GetVectorDotProduct(line, line);
-    if (length2 <= 0.0)
-    {
-        return 0;
-    }
     int nearest = 0;
-    float nearestAlong = 2.0;
+    float nearestDistance = 0.0;
     for (int other = 1; other <= MaxClients; other++)
     {
         if (other == client || !IsClientInGame(other) || !IsPlayerAlive(other) || GetClientTeam(other) != team)
         {
             continue;
         }
-        float at[3];
-        float offset[3];
-        GetClientEyePosition(other, at);
-        SubtractVectors(at, eye, offset);
-        float along = GetVectorDotProduct(offset, line) / length2;
-        if (along <= 0.0 || along >= 1.0)
+        float m = BodyMiss(other, eye, target);
+        float viewMiss = BodyMiss(other, eye, aimed);
+        if (viewMiss < m)
+        {
+            m = viewMiss;
+        }
+        if (m >= radius)
         {
             continue;
         }
-        float closest[3];
-        closest = line;
-        ScaleVector(closest, along);
-        if (GetVectorDistance(offset, closest) < radius && along < nearestAlong)
+        float feet[3];
+        GetClientAbsOrigin(other, feet);
+        float distance = GetVectorDistance(feet, eye);
+        if (nearest == 0 || distance < nearestDistance)
         {
             nearest = other;
-            nearestAlong = along;
+            nearestDistance = distance;
+            miss = m;
         }
     }
     return nearest;
@@ -1747,7 +1788,7 @@ void Sidestep(const float eye[3], const float target[3], const float blocker[3],
 // Records the agent `client` aims at for the diagnostic line, and holds the shot while a teammate
 // stands in the line of fire: `fire` turns false and the wished move (`dx`, `dy`, `scale`) steps
 // sideways out of the line.
-void CheckLineOfFire(int client, const float eye[3], bool &fire, float &dx, float &dy, float &scale)
+void CheckLineOfFire(int client, const float eye[3], const float view[3], bool &fire, float &dx, float &dy, float &scale)
 {
     int userid = 0;
     if (g_hasIntent[client] ? g_intentAimKind[client] == AIM_AGENT : g_aimKind[client] == AIM_AGENT)
@@ -1778,15 +1819,31 @@ void CheckLineOfFire(int client, const float eye[3], bool &fire, float &dx, floa
     {
         return;
     }
-    int blocker = TeammateInLineOfFire(client, eye, target, LineOfFireRadius(client));
+    // The shot along the view the puppet holds, as far as the target.
+    float heading[3];
+    float aimed[3];
+    GetAngleVectors(view, heading, NULL_VECTOR, NULL_VECTOR);
+    ScaleVector(heading, GetVectorLength(direction));
+    AddVectors(eye, heading, aimed);
+    float miss;
+    int traced;
+    int blocker = TeammateInLineOfFire(client, eye, target, aimed, LineOfFireRadius(client), miss, traced);
     if (blocker == 0)
     {
+        g_lastBlocker[client] = 0;
         return;
     }
     float at[3];
     GetClientEyePosition(blocker, at);
     fire = false;
     g_blockedBy[client] = GetClientUserId(blocker);
+    if (g_lastBlocker[client] != g_blockedBy[client])
+    {
+        // One line each time a new teammate starts to block, not one per tick.
+        g_lastBlocker[client] = g_blockedBy[client];
+        LogToGame("mapgen_puppet line_of_fire uid=%d blocker=%d team=%d target=%d miss=%.1f trace=%d t=%.2f",
+            GetClientUserId(client), g_blockedBy[client], GetClientTeam(blocker), userid, miss, traced, RoundTime());
+    }
     Sidestep(eye, target, at, dx, dy);
     scale = 1.0;
 }
@@ -1880,7 +1937,7 @@ public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3
         HeldCommandView(client, eye, dx, dy, view);
         fire = fire && g_aimKind[client] == AIM_AGENT && EnemyInSight(client, g_aimAgent[client]);
     }
-    CheckLineOfFire(client, eye, fire, dx, dy, scale);
+    CheckLineOfFire(client, eye, view, fire, dx, dy, scale);
     bool jump = GuardStuck(client, (dx != 0.0 || dy != 0.0) ? scale * MOVE_INPUT : 0.0, dx, dy);
     // A fake client's view is the engine's own: after a spawn its fix-angle flag stays set, as no
     // network client confirms it, and PlayerRunCommand then copies the player's old view over the

@@ -22,6 +22,7 @@ from mapgen.build.puppet_level0 import (
     TickAim,
     aim_key,
     fire_decision,
+    line_of_fire_blocker,
     recovery_direction,
     spaced_move_point,
     stuck_from_input,
@@ -245,6 +246,43 @@ def test_a_teammate_behind_the_puppet_or_beyond_the_target_does_not_block_the_sh
     ally: tuple[float, float, float],
 ) -> None:
     assert fire_decision(90, _aiming(ally)) == FireDecision(fire=True)
+
+
+@pytest.mark.parametrize("eye_height", [64.0, 40.0], ids=["standing", "crouched"])
+def test_a_teammate_pressed_against_the_shooter_blocks_the_shot(eye_height: float) -> None:
+    # The teammate stands a few units behind and beside the shooter, so its body is where the shot starts.
+    ally = Contact(13, (-4.0, 6.0, 0.0))
+
+    blocker = line_of_fire_blocker(
+        (0.0, 0.0, 64.0), (800.0, 0.0, 64.0), [ally], LINE_OF_FIRE_RADIUS, {13: (-4.0, 6.0, eye_height)}
+    )
+
+    assert blocker == ally
+
+
+def test_a_teammate_whose_body_crosses_the_line_below_its_eyes_blocks_the_shot() -> None:
+    # The line of fire runs low, 40 units under the teammate's eyes but through its chest.
+    ally = Contact(13, (300.0, 0.0, 0.0))
+
+    blocker = line_of_fire_blocker(
+        (0.0, 0.0, 24.0), (800.0, 0.0, 24.0), [ally], LINE_OF_FIRE_RADIUS, {13: (300.0, 0.0, 64.0)}
+    )
+
+    assert blocker == ally
+
+
+def test_a_teammate_beside_the_shooter_outside_the_radius_does_not_block_the_shot() -> None:
+    ally = Contact(13, (-4.0, LINE_OF_FIRE_RADIUS + 0.5, 0.0))
+
+    blocker = line_of_fire_blocker(
+        (0.0, 0.0, 64.0),
+        (800.0, 0.0, 64.0),
+        [ally],
+        LINE_OF_FIRE_RADIUS,
+        {13: (-4.0, LINE_OF_FIRE_RADIUS + 0.5, 64.0)},
+    )
+
+    assert blocker is None
 
 
 def test_a_shotgun_has_a_wider_line_of_fire_than_a_rifle() -> None:

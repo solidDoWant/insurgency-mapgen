@@ -345,15 +345,39 @@ def test_the_plugin_holds_fire_while_the_engine_trace_or_the_radius_finds_a_team
     assert "TR_GetEntityIndex(trace)" in blocker
     assert "GetClientTeam(hit) == team" in blocker
     assert "GetClientTeam(other) != team" in blocker
-    assert "< radius" in blocker
+    assert ">= radius" in blocker
+    # The body of each teammate is checked against the shot to the target and the shot along the view.
+    assert "BodyMiss(other, eye, target)" in blocker
+    assert "BodyMiss(other, eye, aimed)" in blocker
+    body = _function(source, "BodyMiss")
+    assert "GetClientAbsOrigin(other, feet);" in body
+    assert "GetClientEyePosition(other, head);" in body
+    for point in ("feet", "middle", "head"):
+        assert f"SegmentMiss({point}, start, end)" in body
+    # The segment's ends count: a teammate pressed against the shooter, even behind its eyes, blocks.
+    assert "Clamp(GetVectorDotProduct(offset, line) / length2, 0.0, 1.0)" in _function(source, "SegmentMiss")
 
     check = _function(source, "CheckLineOfFire")
-    assert "TeammateInLineOfFire(client, eye, target, LineOfFireRadius(client))" in check
+    assert "GetAngleVectors(view, heading, NULL_VECTOR, NULL_VECTOR);" in check
+    assert "TeammateInLineOfFire(client, eye, target, aimed, LineOfFireRadius(client), miss, traced)" in check
     assert "fire = false;" in check
     assert "Sidestep(eye, target, at, dx, dy);" in check
     run = source[source.index("public Action OnPlayerRunCmd") :]
     assert "GetClientEyePosition(client, eye);" in run
-    assert run.index("CheckLineOfFire(client, eye, fire, dx, dy, scale);") < run.index("INS_ATTACK1")
+    # Both the intent path and the held-command path set `fire` before the one check, which comes
+    # before the fire button is pressed.
+    checked = run.index("CheckLineOfFire(client, eye, view, fire, dx, dy, scale);")
+    assert run.index("fire = RunIntent(") < checked
+    assert run.index("fire = fire && g_aimKind[client] == AIM_AGENT") < checked
+    assert checked < run.index("buttons |= INS_ATTACK1;")
+    assert run.count("INS_ATTACK1;") == 1
+
+
+def test_the_plugin_logs_a_line_each_time_a_teammate_starts_to_block_the_shot() -> None:
+    check = _function(PLUGIN.read_text(), "CheckLineOfFire")
+
+    assert '"mapgen_puppet line_of_fire uid=%d blocker=%d team=%d target=%d miss=%.1f trace=%d t=%.2f"' in check
+    assert "if (g_lastBlocker[client] != g_blockedBy[client])" in check
 
 
 def test_the_plugin_logs_the_aimed_agent_with_its_team_target_and_angles() -> None:
