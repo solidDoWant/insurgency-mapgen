@@ -123,11 +123,13 @@ def _ring_candidates(
     *,
     min_radius: float = RING_MIN_RADIUS,
     max_radius: float = RING_RADIUS,
+    by_area: dict[str, dict[str, int]] | None = None,
 ) -> tuple[list[Point], dict[str, int]]:
     """The floor cells a ring point of the stage may stand on, and how many cells each rule turned away.
 
     Every area is searched, the objective's own and its neighbours alike. A cell counts under the
-    first rule that turns it away.
+    first rule that turns it away. `by_area`, when given, also collects those counts per area, leaving
+    out the cells that only lie too far.
     """
     point = objective_point(stage)
     if point is None:
@@ -148,23 +150,33 @@ def _ring_candidates(
         blocks = _covers(spec, area) + ramp_boxes(spec).get(area.id, [])
         for x, y in clear_spawn_cells(area.box, area, blocks):
             cell = (x, y, area.min[2])
+            rule: str | None
             if not min_radius <= distance(cell, point) <= max_radius:
-                refused["radius"] += 1
+                rule = "radius"
             elif in_capture_zone(stage, x, y):
-                refused["capture zone"] += 1
+                rule = "capture zone"
             elif previous is not None and distance(cell, previous) < CAPPED_DISTANCE:
-                refused["previous objective"] += 1
+                rule = "previous objective"
             elif any(distance(cell, other) <= RING_RADIUS for other in others):
-                refused["other objective"] += 1
-            elif (why := approaches.refusal(stage, area, x, y)) is not None:
-                refused[why] += 1
+                rule = "other objective"
             else:
+                rule = approaches.refusal(stage, area, x, y)
+            if rule is None:
                 cells.append(cell)
+                continue
+            refused[rule] += 1
+            if by_area is not None and rule != "radius":
+                tally = by_area.setdefault(area.id, {})
+                tally[rule] = tally.get(rule, 0) + 1
     return cells, refused
 
 
 def _ring_search(
-    spec: Spec, stage: Stage, approaches: Approaches, previous: Point | None
+    spec: Spec,
+    stage: Stage,
+    approaches: Approaches,
+    previous: Point | None,
+    by_area: dict[str, dict[str, int]] | None = None,
 ) -> tuple[list[Point], dict[str, int]]:
     """The ring cells of the stage: the 300 to 400 unit search, then all floor within 400, then within 750.
 
@@ -177,7 +189,13 @@ def _ring_search(
     if len(cells) >= RING_MIN_POINTS:
         return cells, refused
     return _ring_candidates(
-        spec, stage, approaches, previous, min_radius=RING_WIDE_MIN_RADIUS, max_radius=RING_MAX_RADIUS
+        spec,
+        stage,
+        approaches,
+        previous,
+        min_radius=RING_WIDE_MIN_RADIUS,
+        max_radius=RING_MAX_RADIUS,
+        by_area=by_area,
     )
 
 
@@ -198,8 +216,13 @@ def ring_shortages(spec: Spec) -> list[Finding]:
         point = objective_point(stage)
         if point is None:
             continue
-        cells, refused = _ring_search(spec, stage, approaches, previous)
+        by_area: dict[str, dict[str, int]] = {}
+        cells, refused = _ring_search(spec, stage, approaches, previous, by_area)
         if len(cells) < RING_MIN_POINTS:
+            areas = "; ".join(
+                f"area {name}: " + ", ".join(f"{n} {rule}" for rule, n in tally.items())
+                for name, tally in sorted(by_area.items())
+            )
             reasons = ", ".join(f"{n} {name}" for name, n in refused.items() if n)
             findings.append(
                 Finding(
@@ -207,7 +230,9 @@ def ring_shortages(spec: Spec) -> list[Finding]:
                     (stage.id,),
                     f"stage {stage.id}: {len(cells)} floor cells around the objective can hold a ring spawn point, "
                     f"needs {RING_MIN_POINTS}. Floor cells turned away, by the first rule they break: "
-                    f"{reasons or 'none'}. Give an area on the defenders' side of the objective, "
+                    f"{reasons or 'none'}. "
+                    f"Floor within {RING_MAX_RADIUS} units, by area: {areas or 'none'}. "
+                    f"Give an area on the defenders' side of the objective, "
                     f"off the attackers' route and out of their sight, floor within {RING_MAX_RADIUS} units "
                     f"of the objective.",
                 )
