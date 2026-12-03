@@ -54,7 +54,7 @@ TEST_TIMEOUT ?= 120
 
 # The tests that compile the JAX simulator loop. CI runs them in their own stage
 # (`sim`) so a cold compile cache cannot use up the `unit` stage's time limit.
-SIM_TESTS := tests/sim tests/build/test_puppet_brain.py
+SIM_TESTS := tests/sim tests/build/test_puppet_brain.py tests/generate/test_sim_screen.py tests/generate/test_exploit_shadow.py
 # The slow solver property tests run in their own stage (`solve`), in parallel with `unit`.
 SOLVE_TESTS := tests/generate/test_solvers.py tests/generate/test_held_territory.py
 SPLIT_IGNORE := $(foreach t,$(SIM_TESTS) $(SOLVE_TESTS),--ignore=$(t))
