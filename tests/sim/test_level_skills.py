@@ -91,7 +91,8 @@ def test_strafe_shoot_fires_only_with_the_view_on_target() -> None:
     target = (500.0, 0.0, 0.0)
     intent = Intent(fire=True, primitive=Primitive(STRAFE_SHOOT, target))
     early = run(m, intent, 0.2)
-    assert not m.fired and early
+    assert early
+    assert not m.fired
     run(m, intent, 1.5, start=0.2)
     assert m.fired
     ys = {round(p.position[1], 3) for p in run(m, intent, 1.5, start=1.7)}
@@ -147,7 +148,7 @@ def test_a_teammate_hears_of_a_sighting_only_after_the_share_delay() -> None:
     aims = []
     for k in range(12):
         t = k * 0.1
-        a, c = b.act(
+        _, c = b.act(
             [obs(1, t, 1, enemies=enemy), obs(2, t, 1)],
             {1: HoldAngle(1, (1.0, 1.0, 0.0)), 2: HoldAngle(1, (1.0, 1.0, 0.0))},
         )
@@ -166,7 +167,8 @@ def test_clear_room_stops_at_each_area_and_pies_the_next_corner() -> None:
         (i,) = b.act([obs(1, k * 0.1, 5)], {1: goal})
         seen.append(i)
     assert seen[0].primitive == Primitive(PIE_CORNER, centers[6])
-    assert seen[-1].primitive is None and seen[-1].move_to == 6
+    assert seen[-1].primitive is None
+    assert seen[-1].move_to == 6
 
 
 def test_hold_angle_peeks_every_peek_period_and_crouches_between() -> None:
@@ -176,7 +178,8 @@ def test_hold_angle_peeks_every_peek_period_and_crouches_between() -> None:
     for k in range(40):
         (i,) = b.act([obs(1, k * 0.1, 1)], {1: goal})
         kinds.append(None if i.primitive is None else i.primitive.kind)
-    assert kinds[0] is None and PEEK in kinds[15:]
+    assert kinds[0] is None
+    assert PEEK in kinds[15:]
 
 
 def test_a_wounded_bot_falls_back() -> None:
@@ -186,7 +189,8 @@ def test_a_wounded_bot_falls_back() -> None:
     (hurt,) = SkillBrain(two_route_map(), SkillParams(fall_back_health=30), 3).act(
         [obs(1, 0.0, 1, health=29)], {1: goal}
     )
-    assert healthy.move_to == 1 and hurt.move_to == 8
+    assert healthy.move_to == 1
+    assert hurt.move_to == 8
 
 
 def stream() -> list[list[Observation]]:
