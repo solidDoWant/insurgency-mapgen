@@ -419,6 +419,25 @@ def test_remote_build_sends_the_puppets_option_only_when_set(
     assert {k: v for k, v in sent.items() if k == "puppets"} == expected
 
 
+@pytest.mark.parametrize(
+    ("flags", "expected"), [(["--puppets", "6", "--no-puppet-fire"], {"puppet_fire": False}), (["--puppets", "6"], {})]
+)
+def test_remote_build_sends_puppet_fire_only_when_turned_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flags: list[str], expected: dict[str, Any]
+) -> None:
+    sent: dict[str, Any] = {}
+
+    def capture(name: str, vmf: bytes, script: bytes, options: dict[str, Any]) -> bytes:
+        sent.update(options)
+        raise RemoteBuildError("stop after packing")
+
+    monkeypatch.setenv(URL_ENV, "http://x")
+    monkeypatch.setenv(TOKEN_ENV, TOKEN)
+    monkeypatch.setattr(submit, "pack_request", capture)
+    assert cli.main(["remote-build", "specs/examples/first.yaml", "--out", str(tmp_path / "out"), *flags]) == 1
+    assert {k: v for k, v in sent.items() if k == "puppet_fire"} == expected
+
+
 def test_remote_build_refuses_more_puppets_than_the_plugin_holds() -> None:
     with pytest.raises(SystemExit):
         cli.build_parser().parse_args(["remote-build", "s.yaml", "--out", "o", "--puppets", "33"])

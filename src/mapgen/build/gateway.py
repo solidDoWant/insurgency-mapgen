@@ -137,6 +137,7 @@ class BuildOptions(pydantic.BaseModel):
         default=DIRECTOR_SECURITY_BOTS, ge=DIRECTOR_SECURITY_BOTS_MIN, le=DIRECTOR_SECURITY_BOTS_MAX
     )
     puppets: int = pydantic.Field(default=0, ge=0, le=PUPPETS_MAX)
+    puppet_fire: bool = True
 
     @pydantic.model_validator(mode="after")
     def _consistent_rounds(self) -> BuildOptions:
@@ -181,6 +182,7 @@ class BaselineRequest(pydantic.BaseModel):
         default=DIRECTOR_SECURITY_BOTS, ge=DIRECTOR_SECURITY_BOTS_MIN, le=DIRECTOR_SECURITY_BOTS_MAX
     )
     puppets: int = pydantic.Field(default=0, ge=0, le=PUPPETS_MAX)
+    puppet_fire: bool = True
 
     @pydantic.field_validator("map")
     @classmethod
@@ -472,6 +474,7 @@ async def _post_baseline(request: web.Request) -> web.Response:
         director_cache_seconds=baseline.director_cache_seconds,
         director_security_bots=baseline.director_security_bots,
         puppets=baseline.puppets,
+        puppet_fire=baseline.puppet_fire,
     )
     return await _start(request, "Baseline", folder, build, kind="baseline")
 
@@ -503,6 +506,8 @@ async def _start(
         stored["director_security_bots"] = build.director_security_bots
     if build.puppets:
         stored["puppets"] = build.puppets
+    if not build.puppet_fire:
+        stored["puppet_fire"] = False
     if kind != "build":
         stored["kind"] = kind
     (folder / REQUEST_FILE).write_text(json.dumps(stored, indent=2, sort_keys=True) + "\n")

@@ -144,3 +144,15 @@ def test_a_body_that_is_not_a_request_is_refused() -> None:
 
 def test_each_round_server_has_its_own_brain_port() -> None:
     assert [brain_port(n) for n in (1, 2, 3)] == [27080, 27081, 27082]
+
+
+def test_a_brain_with_firing_off_never_fires_but_the_puppets_still_move() -> None:
+    firing = PuppetBrain(two_route_map(), ScriptedAttackerFactory(), SEED)
+    silent = attacker_brain(two_route_map(), SEED, fire=False)
+    loud = [read_response(firing.handle(body)) for body in _requests()]
+    quiet = [read_response(silent.handle(body)) for body in _requests()]
+
+    assert any(c.fire for step in loud for c in step)
+    assert not any(c.fire for step in quiet for c in step)
+    assert [[c.move for c in step] for step in quiet] == [[c.move for c in step] for step in loud]
+    assert any(not isinstance(c.move, str) for step in quiet for c in step)

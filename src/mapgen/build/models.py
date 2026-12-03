@@ -77,6 +77,8 @@ class BuildInput:
     director_security_bots: int = DIRECTOR_SECURITY_BOTS
     # Security puppet players the puppet brain drives; 0 plays Security with bots.
     puppets: int = 0
+    # False sends every puppet command with fire off; the puppets still walk their route.
+    puppet_fire: bool = True
     mode: RoundMode = "checkpoint"
     # The caller's hash of what the build compiles; the gateway compares it with the one of ``from_build``.
     spec_sha256: str | None = None
@@ -120,6 +122,7 @@ class PlaytestInput:
     director_cache_seconds: int = DIRECTOR_CACHE_SECONDS
     director_security_bots: int = DIRECTOR_SECURITY_BOTS
     puppets: int = 0
+    puppet_fire: bool = True
     from_build: str | None = None
     schema_version: int = SCHEMA_VERSION
 

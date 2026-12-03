@@ -711,7 +711,7 @@ class BuildActivities:
         with contextlib.ExitStack() as brains:
             if request.puppets and sim_map is not None:
                 brain = BrainServer(
-                    attacker_brain(sim_map, brain_seed(request.build_id, number)),
+                    attacker_brain(sim_map, brain_seed(request.build_id, number), fire=request.puppet_fire),
                     brain_port(number),
                     folder / recording_name(number),
                 )
