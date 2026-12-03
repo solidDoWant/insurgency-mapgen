@@ -10,8 +10,12 @@ document (``docs/dev/puppet-protocol.md``, "Measurement lines", is the contract)
   at most ``LEDGE_SLACK`` units below the ledge's top and with its origin no more than ``HALF_WIDTH``
   short of the ledge's face, which is ``LEDGE_AHEAD`` units east of the station. The plugin stops a try
   by the same rule.
-- ``reload``: for each weapon, the median reload time: from ``+reload`` to the end of the reload for a magazine
-  weapon, and to the first loaded round for a weapon that reloads round by round.
+- ``reload``: for each weapon and each kind of reload, the median reload time: from ``+reload`` to the end of
+  the reload for a magazine weapon, and to the first loaded round for a weapon that reloads round by round. A
+  ``tactical`` reload starts with rounds left in the magazine; an ``empty`` reload starts after the puppet fired
+  the weapon dry. Each entry also gives ``clip_after``, the rounds in the magazine (``m_iClip1``) at the end of
+  the reload; every try of a weapon and kind must give the same value. A closed-bolt weapon can hold one more
+  round after a tactical reload than after an empty one, the round in the chamber.
 - ``fire``: for each weapon, the median fire cycle (``m_flNextPrimaryAttack`` after a shot less the game time
   of the shot) and the magazine size; every try of a weapon must give the same magazine.
 - ``reload_round``: for each weapon that reloads round by round (tube-fed shotguns, the Mosin), the median
@@ -35,7 +39,8 @@ import sys
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
+RELOAD_KINDS = ("empty", "tactical")
 WEAPON_CLASSES = ("lmg", "rifle", "shotgun", "smg", "sniper")
 MAX_LINE = 512
 MAX_HEIGHT = 1000.0
@@ -57,7 +62,7 @@ _NAME = re.compile(r"^[A-Za-z0-9_\-]{1,64}$")
 _FIELDS = {
     "jump_apex": {"map", "uid", "apex"},
     "mantle": {"map", "uid", "variant", "height", "on_ground", *_POSITION},
-    "reload": {"map", "uid", "weapon", "seconds"},
+    "reload": {"map", "uid", "weapon", "kind", "seconds", "clip_after"},
     "fire": {"map", "uid", "weapon", "magazine", "cycle"},
     "reload_round": {"map", "uid", "weapon", "seconds"},
 }
@@ -94,11 +99,16 @@ def _positive(fields: Mapping[str, str], key: str, upper: float) -> float:
     return value
 
 
-def _magazine(fields: Mapping[str, str]) -> int:
-    text = fields["magazine"]
-    if not text.isdigit() or not 1 <= int(text) <= MAX_MAGAZINE:
-        raise MeasureError(f"magazine is not a round count from 1 to {MAX_MAGAZINE}: {text!r}")
+def _rounds(fields: Mapping[str, str], key: str, lowest: int) -> int:
+    text = fields[key]
+    if not text.isdigit() or not lowest <= int(text) <= MAX_MAGAZINE:
+        raise MeasureError(f"{key} is not a round count from {lowest} to {MAX_MAGAZINE}: {text!r}")
     return int(text)
+
+
+def _same(table: dict[tuple[str, str], int], key: tuple[str, str], value: int, what: str) -> None:
+    if table.setdefault(key, value) != value:
+        raise MeasureError(f"weapon {key[0]!r} gave {what} of {table[key]} and {value}")
 
 
 def mantle_cleared(height: float, start: tuple[float, float], end: tuple[float, float], on_ground: bool) -> bool:
@@ -146,9 +156,10 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
     maps: set[str] = set()
     apexes: list[float] = []
     mantle: dict[str, list[tuple[float, bool]]] = {}
-    reloads: dict[str, list[float]] = {}
+    reloads: dict[tuple[str, str], list[float]] = {}
+    capacities: dict[tuple[str, str], int] = {}
     cycles: dict[str, list[float]] = {}
-    magazines: dict[str, int] = {}
+    magazines: dict[tuple[str, str], int] = {}
     rounds: dict[str, list[float]] = {}
     for text in lines:
         parsed = _parse_line(text.rstrip("\n"))
@@ -171,13 +182,15 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
             if weapon not in classes:
                 raise MeasureError(f"weapon {weapon!r} has no class in the class table")
             if kind == "reload":
-                reloads.setdefault(weapon, []).append(_number(fields, "seconds", MAX_SECONDS))
+                reload_kind = fields["kind"]
+                if reload_kind not in RELOAD_KINDS:
+                    raise MeasureError(f"kind must be one of {list(RELOAD_KINDS)}: {reload_kind!r}")
+                _same(capacities, (weapon, reload_kind), _rounds(fields, "clip_after", 0), "clip_after values")
+                reloads.setdefault((weapon, reload_kind), []).append(_number(fields, "seconds", MAX_SECONDS))
             elif kind == "reload_round":
                 rounds.setdefault(weapon, []).append(_positive(fields, "seconds", MAX_CYCLE))
             else:
-                magazine = _magazine(fields)
-                if magazines.setdefault(weapon, magazine) != magazine:
-                    raise MeasureError(f"weapon {weapon!r} gave magazines of {magazines[weapon]} and {magazine}")
+                _same(magazines, (weapon, "fire"), _rounds(fields, "magazine", 1), "magazines")
                 cycles.setdefault(weapon, []).append(_positive(fields, "cycle", MAX_CYCLE))
     if len(maps) > 1:
         raise MeasureError(f"the lines come from several maps: {sorted(maps)}")
@@ -201,17 +214,21 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
             {
                 "weapon": weapon,
                 "class": classes[weapon],
+                "kind": reload_kind,
                 "seconds": statistics.median(times),
+                "clip_after": capacities[(weapon, reload_kind)],
                 "tries": len(times),
             }
-            for weapon, times in by_class(reloads)
+            for (weapon, reload_kind), times in sorted(
+                reloads.items(), key=lambda item: (classes[item[0][0]], item[0][0], item[0][1])
+            )
         ],
         "fire": [
             {
                 "weapon": weapon,
                 "class": classes[weapon],
                 "cycle_seconds": statistics.median(times),
-                "magazine": magazines[weapon],
+                "magazine": magazines[(weapon, "fire")],
                 "tries": len(times),
             }
             for weapon, times in by_class(cycles)
