@@ -373,8 +373,10 @@ def test_the_plugin_holds_fire_while_the_engine_trace_or_the_radius_finds_a_team
     checked = run.index("CheckLineOfFire(client, eye, view, fire, dx, dy, scale);")
     assert run.index("fire = RunIntent(") < checked
     assert run.index("fire = fire && g_aimKind[client] == AIM_AGENT") < checked
-    assert checked < run.index("buttons |= INS_ATTACK1;")
-    assert run.count("INS_ATTACK1;") == 1
+    assert checked < run.index("buttons |= TriggerButtons(client, fire);")
+    # The fire button is pressed in one place only, after the check.
+    assert run.count("TriggerButtons(") == 1
+    assert "INS_ATTACK1;" not in run
 
 
 def test_the_plugin_logs_a_line_each_time_a_teammate_starts_to_block_the_shot() -> None:
@@ -450,7 +452,9 @@ def test_the_plugin_fires_only_when_the_engine_shot_trace_reaches_the_target() -
     assert check.index("fire = false;", gate) < check.index("TeammateInLineOfFire(")
     # The gate runs in every user command, before the fire button is pressed.
     run = source[source.index("public Action OnPlayerRunCmd") :]
-    assert run.index("CheckLineOfFire(client, eye, view, fire, dx, dy, scale);") < run.index("buttons |= INS_ATTACK1;")
+    assert run.index("CheckLineOfFire(client, eye, view, fire, dx, dy, scale);") < run.index(
+        "buttons |= TriggerButtons(client, fire);"
+    )
 
 
 def test_the_plugin_logs_the_angle_between_the_view_and_the_target() -> None:
@@ -465,9 +469,75 @@ def test_the_plugin_logs_the_angle_between_the_view_and_the_target() -> None:
 def test_the_plugin_logs_every_hit_a_puppet_lands() -> None:
     hurt = _function(PLUGIN.read_text(), "Event_PlayerHurt")
 
-    assert '"mapgen_puppet hit uid=%d victim=%d victim_team=%d damage=%d hitgroup=%d t=%.2f"' in hurt
+    assert '"mapgen_puppet hit uid=%d victim=%d victim_team=%d damage=%d hitgroup=%d weapon=%s t=%.2f"' in hurt
+    assert "GetClientWeapon(attacker, weapon, sizeof(weapon));" in hurt
     assert "IsPuppet(attacker)" in hurt
     for field in ("attacker", "userid", "dmg_health", "hitgroup"):
         assert f'event.GetInt("{field}")' in hurt
     # The hit line comes before the return that skips victims that are not puppets.
     assert hurt.index("mapgen_puppet hit") < hurt.index("if (victim == 0 || !IsPuppet(victim))")
+
+
+def test_the_plugin_turns_on_hit_logging_in_every_round_it_runs() -> None:
+    configs = _function(PLUGIN.read_text(), "OnConfigsExecuted")
+
+    assert 'FindConVar("mp_logdetail")' in configs
+    assert ".IntValue = 3;" in configs
+
+
+def test_the_plugin_taps_the_trigger_at_the_weapon_s_cycle_rate() -> None:
+    source = PLUGIN.read_text()
+    # Insurgency's own button bits, as tug2's insurgencydy.inc defines them.
+    assert "#define INS_ATTACK1 (1 << 0)" in source
+    assert "#define INS_SPRINT (1 << 15)" in source
+
+    trigger = _function(source, "TriggerButtons")
+    # The trigger goes down only when it was up in the previous command and the weapon can fire again,
+    # so a semi-automatic or pump weapon sees press, release, press.
+    assert "fire && !g_triggerDown[client] && WeaponReady(weapon)" in trigger
+    assert "g_triggerDown[client] = (buttons & INS_ATTACK1) != 0;" in trigger
+    ready = _function(source, "WeaponReady")
+    assert 'return GetEntPropFloat(weapon, Prop_Send, "m_flNextPrimaryAttack") <= GetGameTime();' in ready
+
+    run = _function(source, "OnPlayerRunCmd")
+    cleared = re.search(r"buttons &= ~\(([^)]*)\);", run)
+    assert cleared is not None
+    assert {"INS_ATTACK1", "INS_RELOAD", "INS_SPRINT"} <= {b.strip() for b in cleared.group(1).split("|")}
+    assert "buttons |= TriggerButtons(client, fire);" in run
+    # The fire button is pressed nowhere else: a held trigger fires a semi-automatic weapon only once.
+    assert "buttons |= INS_ATTACK1;" not in run
+    assert run.index("CheckLineOfFire(client, eye, view, fire, dx, dy, scale);") < run.index("TriggerButtons(")
+
+
+def test_the_plugin_reloads_an_empty_magazine() -> None:
+    trigger = _function(PLUGIN.read_text(), "TriggerButtons")
+
+    empty = trigger.index("if (clip == 0)")
+    assert empty < trigger.index("buttons |= INS_RELOAD;") < trigger.index("buttons |= INS_ATTACK1;")
+    # A tap, not a hold, and not again while the weapon reloads.
+    assert "!g_reloadDown[client] && !InReload(weapon)" in trigger
+    assert "g_reloadDown[client] = (buttons & INS_RELOAD) != 0;" in trigger
+
+
+def test_the_plugin_logs_each_drop_of_the_magazine_as_a_shot() -> None:
+    source = PLUGIN.read_text()
+
+    clip = _function(source, "ActiveWeapon")
+    assert 'GetEntPropEnt(client, Prop_Send, "m_hActiveWeapon")' in clip
+    assert 'GetEntProp(weapon, Prop_Send, "m_iClip1")' in clip
+    # The clip before the command is read where the buttons are set, the clip after once it ran.
+    assert "g_clipBefore[client] = clip;" in _function(source, "TriggerButtons")
+    assert "NoteShot(client, buttons);" in _function(source, "OnPlayerRunCmdPost")
+
+    shot = _function(source, "NoteShot")
+    assert "clip < 0 || clip >= g_clipBefore[client]" in shot
+    assert "g_shots[client] += g_clipBefore[client] - clip;" in shot
+    line = re.search(r'LogToGame\("(mapgen_puppet shot [^"]*)"', shot)
+    assert line is not None
+    assert line.group(1) == "mapgen_puppet shot uid=%d weapon=%s clip_before=%d clip_after=%d sprint=%d t=%.2f"
+    assert "(buttons & INS_SPRINT) != 0" in shot
+
+    diagnostic = re.search(r'LogToGame\("(mapgen_puppet input [^"]*)"', source)
+    assert diagnostic is not None
+    assert " weapon=%s clip=%d shots=%d sprint=%d t=%.2f" in diagnostic.group(1)
+    assert "g_shots[client] = 0;" in _function(source, "Timer_Diagnostic")

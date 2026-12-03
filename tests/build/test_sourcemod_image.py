@@ -746,13 +746,14 @@ def test_each_puppet_logs_its_command_and_its_run_command_input_once_per_game_se
     diagnostic = _function_body(source, "public Action Timer_Diagnostic(Handle timer)")
     assert (
         "mapgen_puppet input uid=%d move=%s stance=%s aim=%s fire=%d usercmds=%d runcmds=%d buttons=%d "
-        "vel=%.1f,%.1f,%.1f angles=%.1f,%.1f read_vel=%.1f,%.1f,%.1f read_angles=%.1f,%.1f t=%.2f" in diagnostic
+        "vel=%.1f,%.1f,%.1f angles=%.1f,%.1f read_vel=%.1f,%.1f,%.1f read_angles=%.1f,%.1f "
+        "weapon=%s clip=%d shots=%d sprint=%d t=%.2f" in diagnostic
     )
     assert "g_runCmds[client] = 0;" in diagnostic
     assert "g_userCmds[client] = 0;" in diagnostic
     run = _function_body(source, "public Action OnPlayerRunCmd(")
     # The record is taken after the last change to the input, so it is what the engine gets.
-    tail = run[run.index("buttons |= INS_ATTACK1;") :]
+    tail = run[run.index("buttons |= TriggerButtons(client, fire);") :]
     for record in (
         "g_runCmds[client]++;",
         "g_setButtons[client] = buttons;",
@@ -770,7 +771,7 @@ def test_run_command_sets_the_view_the_move_input_and_the_buttons_of_the_held_co
         "vel[0] = ahead * MOVE_INPUT;",
         "vel[1] = side * MOVE_INPUT;",
         "buttons |= INS_FORWARD;",
-        "buttons |= INS_ATTACK1;",
+        "buttons |= TriggerButtons(client, fire);",
         "return Plugin_Changed;",
     ):
         assert line in run
@@ -797,8 +798,10 @@ def test_the_puppet_protocol_page_documents_the_puppet_log_lines() -> None:
     assert "`mapgen_puppet answer_failed reason=R status=S detail=D failures=F t=T`" in page
     assert (
         "`mapgen_puppet input uid=U move=M stance=S aim=A fire=F usercmds=C runcmds=N buttons=B vel=X,Y,Z angles=P,Y"
-        " read_vel=VX,VY,VZ read_angles=RP,RY t=T`" in page
+        " read_vel=VX,VY,VZ read_angles=RP,RY weapon=W clip=K shots=H sprint=R t=T`" in page
     )
+    assert "mapgen_puppet shot uid=U weapon=W clip_before=A clip_after=B sprint=R t=S" in page
+    assert "mapgen_puppet hit uid=U victim=V victim_team=T damage=D hitgroup=G weapon=W t=S" in page
 
 
 def test_each_living_puppet_gets_one_user_command_run_every_game_frame() -> None:
