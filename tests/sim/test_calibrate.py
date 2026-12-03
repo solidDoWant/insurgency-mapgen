@@ -21,6 +21,7 @@ from mapgen.sim.calibrate import (
     engine_round,
     km_median,
     load_engine_runs,
+    read_kills,
     split,
     tau,
 )
@@ -180,3 +181,29 @@ def test_a_confirmation_is_carried_into_the_report_and_leaves_the_fit_unchanged(
     assert with_it["confirmation"] == confirmation
     assert "confirmation" not in report
     assert {k: v for k, v in with_it.items() if k != "confirmation"} == report
+
+
+def _log_kill(second: int, x: float) -> str:
+    return (
+        f"L 11/30/2026 - 11:45:{second:02d}: "
+        f'"BOT A<2><BOT><#Team_Insurgent>" killed "BOT B<3><BOT><#Team_Security>" '
+        f'with "akm<9>" at ({x}, 5.5, -3.0)'
+    )
+
+
+def _log_win(second: int) -> str:
+    return f'L 11/30/2026 - 11:45:{second:02d}: World triggered "Round_Win" (winner "#Team_Insurgent")'
+
+
+def test_only_the_kills_before_the_first_round_end_are_read(tmp_path: Path) -> None:
+    log = tmp_path / "server-logs.log"
+    log.write_text("\n".join([_log_kill(1, 10.0), _log_kill(2, 20.0), _log_win(3), _log_kill(5, 30.0), _log_win(8)]))
+    assert read_kills(log) == [(10.0, 5.5), (20.0, 5.5)]
+
+
+def test_a_one_round_log_gives_all_its_kills(tmp_path: Path) -> None:
+    log = tmp_path / "server-logs.log"
+    log.write_text("\n".join([_log_kill(1, 10.0), _log_kill(2, 20.0), _log_win(3)]))
+    assert read_kills(log) == [(10.0, 5.5), (20.0, 5.5)]
+    log.write_text("\n".join([_log_kill(1, 10.0), _log_kill(2, 20.0)]))
+    assert read_kills(log) == [(10.0, 5.5), (20.0, 5.5)]

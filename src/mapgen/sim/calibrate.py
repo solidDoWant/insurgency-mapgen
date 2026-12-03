@@ -198,12 +198,21 @@ def _read_samples(path: Path) -> tuple[list[tuple[int, float, float, float]], di
 
 
 def read_kills(path: Path) -> list[tuple[float, float]]:
-    """The victim positions of the `killed` lines of a round's server log, read with the shared log parser."""
+    """The victim positions of the `killed` lines of a round's server log, read with the shared log parser.
+
+    A log can hold several rounds while the round's telemetry covers only the first, so only the kills up to the
+    first round end count."""
     try:
         document = read_log(path, {})
     except BotLogError as error:
         raise CalibrationError(str(error)) from error
-    return [(float(k["victim_position"][0]), float(k["victim_position"][1])) for k in document["kills"]]
+    ends = [r["second"] for r in document["rounds"]]
+    last = min(ends) if ends else None
+    return [
+        (float(k["victim_position"][0]), float(k["victim_position"][1]))
+        for k in document["kills"]
+        if last is None or k["second"] <= last
+    ]
 
 
 def load_run(directory: Path, stages: int) -> EngineRun:
