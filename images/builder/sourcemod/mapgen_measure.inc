@@ -14,9 +14,16 @@
 //   For the first MEASURE_TICK_LOG_SECONDS of a jump each tick logs a measure_tick line: the rise,
 //   m_vecVelocity[2], FL_ONGROUND, FL_DUCKING, the buttons sent and the stamina when the player has
 //   an m_flStamina netprop (-1 when it has none).
-// - mantle: at each measure_mantle_H, one try for each input variant: "hold" holds jump while it
-//   moves forward; "double" jumps once, and after the apex holds jump again. The try clears the
-//   ledge when the puppet stands on the floor H units above its standing height.
+// - mantle: at each measure_mantle_H, one try for each input variant. The station stands
+//   MEASURE_LEDGE_AHEAD units west of the ledge's face. A jump from standing still moves the puppet
+//   only a few units forward, as the game lets a player gain little speed in the air, so it never
+//   reaches the face: the puppet first walks forward MEASURE_MANTLE_RUNUP units, then jumps while
+//   still moving forward. "hold" presses jump there and holds it; "double" taps jump there, and
+//   after the apex presses jump again and holds it. The try clears the ledge when the puppet stands
+//   on the floor, at least H - MEASURE_LEDGE_SLACK units above its standing height and with its
+//   origin past the face less half the player's width (the hull then rests on the ledge's top). The
+//   mantle line carries the standing and the end position, so the reader decides the same rule from
+//   the log; a measure_mantle_try line adds the velocities for the operator.
 // - reload: at measure_reload, for each weapon classname in mapgen_puppet_measure_weapons (the
 //   operator takes them from the round server's theater, so none is written here), the plugin
 //   removes the puppet's weapons, gives the weapon, switches to it with "use", sets m_iClip1 to 0,
@@ -27,7 +34,11 @@
 //   puppet does not own the given weapon, the plugin equips it with EquipPlayerWeapon. "use
 //   <classname>" is how tug2's gg2_bot_smoke_suppress.sp and gg2_bomber.sp make a bot switch
 //   weapons; the plugin sends it again every MEASURE_USE_SECONDS until the weapon is active. A
-//   measure_equip line names the active weapon before the reload is timed.
+//   measure_equip line names the active weapon before the reload is timed. Each step logs what it
+//   returned on a measure_equip_step line (the entity index or -1, the owner, the active weapon
+//   after it), so a run where the game refuses a weapon shows which step failed. After every reload
+//   try the plugin removes the given weapon and gives back the weapon the puppet started with when
+//   it no longer owns one of that class (measure_restore), so a failed try never leaves it unarmed.
 //
 // The puppet that measures is the first one that is ready (MeasureReady): the normal join, squad,
 // kit and spawn path of mapgen_puppet.sp put it in a confirmed squad slot and the game spawned it
@@ -68,6 +79,12 @@
 #define MEASURE_RELOAD_SECONDS 15.0
 // How far below the ledge top a standing origin still counts as on the ledge.
 #define MEASURE_LEDGE_SLACK 2.0
+// How far east of its station each ledge's face is (fixture_measure, tests/fixtures/src).
+#define MEASURE_LEDGE_AHEAD 64.0
+// Half the width of a player's hull: an origin this far short of the face still rests on the top.
+#define MEASURE_HALF_WIDTH 16.0
+// How far the puppet walks before it jumps at a ledge: its front is then 24 units from the face.
+#define MEASURE_MANTLE_RUNUP 24.0
 // m_iGameState once the round runs past its freeze.
 #define MEASURE_GAME_STATE_RUNNING 4
 #define MEASURE_WAIT_LOG_SECONDS 1.0
@@ -103,6 +120,13 @@ int g_measureStep = 0;
 int g_measureWeapon = INVALID_ENT_REFERENCE;
 // When the plugin next sends "use" for the weapon of a reload try.
 float g_measureNextUse = 0.0;
+// The classname of the weapon the puppet held when the measurements began.
+char g_measureFirst[64];
+// For the measure_mantle_try line: the x of the origin and the forward (+x) velocity when the
+// puppet jumped, and the highest forward velocity of the try.
+float g_measureJumpX = 0.0;
+float g_measureJumpVx = 0.0;
+float g_measureMaxVx = 0.0;
 // The buttons the last measuring command sent, for the measure_tick line.
 int g_measureButtons = 0;
 // When the plugin last logged a measure_wait line and last ran the spawn or kit step of a waiting
@@ -224,6 +248,7 @@ void MeasureBegin(int client)
     }
     char held[64];
     MeasureActiveWeapon(client, held, sizeof(held));
+    strcopy(g_measureFirst, sizeof(g_measureFirst), held);
     int flags = GetEntityFlags(client);
     SetupLog("mapgen_puppet measure_start uid=%d tries=%d alive=%d weapon=%s flags=%d frozen=%d on_ground=%d movetype=%d game_state=%d",
         GetClientUserId(client), g_measureTries, IsPlayerAlive(client), held, flags, (flags & FL_FROZEN) != 0,
@@ -246,9 +271,74 @@ void MeasureDropWeapon(int client)
     }
 }
 
+// The puppet's weapon of class `name`, -1 when it owns none.
+int MeasureOwnedWeapon(int client, const char[] name)
+{
+    int slots = GetEntPropArraySize(client, Prop_Send, "m_hMyWeapons");
+    char found[64];
+    for (int i = 0; i < slots; i++)
+    {
+        int weapon = GetEntPropEnt(client, Prop_Send, "m_hMyWeapons", i);
+        if (weapon <= 0 || !IsValidEntity(weapon))
+        {
+            continue;
+        }
+        GetEntityClassname(weapon, found, sizeof(found));
+        if (StrEqual(found, name))
+        {
+            return weapon;
+        }
+    }
+    return -1;
+}
+
+// Logs one step of giving or equipping a weapon: what it returned and the active weapon after it.
+void MeasureLogStep(int client, const char[] weapon, const char[] step, int result)
+{
+    char held[64];
+    MeasureActiveWeapon(client, held, sizeof(held));
+    int owner = -1;
+    if (result > 0 && IsValidEntity(result))
+    {
+        owner = GetEntPropEnt(result, Prop_Send, "m_hOwnerEntity");
+    }
+    LogToGame("mapgen_puppet measure_equip_step uid=%d weapon=%s step=%s result=%d owner=%d active=%s",
+        GetClientUserId(client), weapon, step, result, owner, held);
+}
+
+// Gives the puppet back the weapon it began with when it owns none of that class, and makes it
+// active. The same steps as for a measured weapon, each logged.
+void MeasureRestoreWeapon(int client)
+{
+    if (g_measureFirst[0] == '\0' || StrEqual(g_measureFirst, "none"))
+    {
+        return;
+    }
+    int weapon = MeasureOwnedWeapon(client, g_measureFirst);
+    if (weapon == -1)
+    {
+        weapon = GivePlayerItem(client, g_measureFirst);
+        MeasureLogStep(client, g_measureFirst, "restore_give", weapon);
+        if (weapon != -1 && GetEntPropEnt(weapon, Prop_Send, "m_hOwnerEntity") != client)
+        {
+            EquipPlayerWeapon(client, weapon);
+            MeasureLogStep(client, g_measureFirst, "restore_equip", weapon);
+        }
+    }
+    FakeClientCommand(client, "use %s", g_measureFirst);
+    char held[64];
+    MeasureActiveWeapon(client, held, sizeof(held));
+    LogToGame("mapgen_puppet measure_restore uid=%d weapon=%s result=%d active=%s", GetClientUserId(client), g_measureFirst, weapon, held);
+}
+
 void MeasureNext(int client)
 {
+    bool gave = g_tryKind[g_measureTry] == MEASURE_RELOAD;
     MeasureDropWeapon(client);
+    if (gave)
+    {
+        MeasureRestoreWeapon(client);
+    }
     g_measureTry++;
     if (g_measureTry >= g_measureTries)
     {
@@ -430,7 +520,9 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
         if (g_tryKind[t] == MEASURE_RELOAD)
         {
             MeasureStripWeapons(client);
+            MeasureLogStep(client, g_tryWeapon[t], "strip", 0);
             int weapon = GivePlayerItem(client, g_tryWeapon[t]);
+            MeasureLogStep(client, g_tryWeapon[t], "give", weapon);
             if (weapon == -1)
             {
                 MeasureFail(client, "give");
@@ -440,8 +532,10 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
             if (GetEntPropEnt(weapon, Prop_Send, "m_hOwnerEntity") != client)
             {
                 EquipPlayerWeapon(client, weapon);
+                MeasureLogStep(client, g_tryWeapon[t], "equip", weapon);
             }
             FakeClientCommand(client, "use %s", g_tryWeapon[t]);
+            MeasureLogStep(client, g_tryWeapon[t], "use", weapon);
             g_measureNextUse = now + MEASURE_USE_SECONDS;
         }
         g_measureSince = now;
@@ -466,6 +560,7 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
             if (!active && now >= g_measureNextUse)
             {
                 FakeClientCommand(client, "use %s", g_tryWeapon[t]);
+                MeasureLogStep(client, g_tryWeapon[t], "use", weapon);
                 g_measureNextUse = now + MEASURE_USE_SECONDS;
             }
             if (ready)
@@ -480,6 +575,9 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
             g_measureStart = origin;
             g_measureTop = origin[2];
             g_measureStep = 0;
+            g_measureJumpX = origin[0];
+            g_measureJumpVx = 0.0;
+            g_measureMaxVx = 0.0;
             g_measureSince = now;
             g_measureState = MEASURE_ACT;
         }
@@ -518,29 +616,49 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
 
     if (g_tryKind[t] == MEASURE_MANTLE)
     {
-        bool stood = onGround && origin[2] >= g_measureStart[2] + float(g_tryHeight[t]) - MEASURE_LEDGE_SLACK;
+        float velocity[3];
+        GetEntPropVector(client, Prop_Data, "m_vecAbsVelocity", velocity);
+        if (velocity[0] > g_measureMaxVx)
+        {
+            g_measureMaxVx = velocity[0];
+        }
+        bool onTop = origin[2] >= g_measureStart[2] + float(g_tryHeight[t]) - MEASURE_LEDGE_SLACK
+            && origin[0] >= g_measureStart[0] + MEASURE_LEDGE_AHEAD - MEASURE_HALF_WIDTH;
+        bool stood = onGround && onTop;
         if (stood || elapsed >= MEASURE_MANTLE_SECONDS)
         {
-            LogToGame("mapgen_puppet measure mantle map=%s uid=%d variant=%s height=%d cleared=%d", map, uid, MEASURE_VARIANTS[g_tryVariant[t]], g_tryHeight[t], stood ? 1 : 0);
+            LogToGame("mapgen_puppet measure mantle map=%s uid=%d variant=%s height=%d start_x=%.1f start_y=%.1f start_z=%.1f end_x=%.1f end_y=%.1f end_z=%.1f on_ground=%d",
+                map, uid, MEASURE_VARIANTS[g_tryVariant[t]], g_tryHeight[t], g_measureStart[0], g_measureStart[1],
+                g_measureStart[2], origin[0], origin[1], origin[2], onGround ? 1 : 0);
+            LogToGame("mapgen_puppet measure_mantle_try uid=%d try=%d variant=%s height=%d step=%d t=%.3f jump_x=%.1f jump_vx=%.1f max_vx=%.1f end_vx=%.1f end_vz=%.1f rise=%.2f",
+                uid, t, MEASURE_VARIANTS[g_tryVariant[t]], g_tryHeight[t], g_measureStep, elapsed, g_measureJumpX,
+                g_measureJumpVx, g_measureMaxVx, velocity[0], velocity[2], g_measureTop - g_measureStart[2]);
             MeasureNext(client);
             return Plugin_Changed;
         }
+        // Forward input on every tick of the try, in the air as on the floor.
         vel[0] = MOVE_INPUT;
         buttons |= INS_FORWARD;
+        if (g_measureStep == 0)
+        {
+            // The run-up: jump released, so the press at its end is a rising edge.
+            if (origin[0] - g_measureStart[0] < MEASURE_MANTLE_RUNUP)
+            {
+                return Plugin_Changed;
+            }
+            g_measureJumpX = origin[0];
+            g_measureJumpVx = velocity[0];
+            buttons |= INS_JUMP;
+            g_measureStep = 1;
+            return Plugin_Changed;
+        }
         if (g_tryVariant[t] == MEASURE_VARIANT_HOLD)
         {
             buttons |= INS_JUMP;
             return Plugin_Changed;
         }
-        float velocity[3];
-        GetEntPropVector(client, Prop_Data, "m_vecAbsVelocity", velocity);
-        if (g_measureStep == 0)
-        {
-            // The first jump: pressed for one tick.
-            buttons |= INS_JUMP;
-            g_measureStep = 1;
-        }
-        else if (g_measureStep == 1 && velocity[2] > 0.0)
+        // The double: the first jump was a one-tick tap; wait for the rise, then for the apex.
+        if (g_measureStep == 1 && velocity[2] > 0.0)
         {
             g_measureStep = 2;
         }

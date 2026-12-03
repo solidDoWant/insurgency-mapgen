@@ -10,6 +10,7 @@ from srctools.keyvalues import Keyvalues
 
 from mapgen.build import playtest as pt
 from mapgen.build.leader_spots import LEADER_SPOTS_FILE
+from mapgen.build.measure import HALF_WIDTH, LEDGE_AHEAD, LEDGE_SLACK
 from mapgen.build.puppet_level0 import INSURGENT_TEAM, SECURITY_TEAM
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -1100,3 +1101,92 @@ def test_the_plugin_names_players_by_userid_and_sorts_them_by_team_as_the_python
     intent = _function_body(source, "bool RunIntent(")
     assert "int other = GetClientOfUserId(g_intentAimAgent[client]);" in intent
     assert "GetVectorAngles(direction, wanted);" in intent
+
+
+def _mantle_branch() -> str:
+    run = _function_body(_measure_source(), _MEASURE_RUN)
+    start = run.index("if (g_tryKind[t] == MEASURE_MANTLE)")
+    return run[start : run.index("int weapon = EntRefToEntIndex(g_measureWeapon);", start)]
+
+
+def test_each_mantle_try_logs_its_start_and_end_position_vertical_and_forward_velocity() -> None:
+    mantle = _mantle_branch()
+    assert (
+        "mantle map=%s uid=%d variant=%s height=%d start_x=%.1f start_y=%.1f start_z=%.1f end_x=%.1f"
+        " end_y=%.1f end_z=%.1f on_ground=%d" in mantle
+    )
+    assert (
+        "g_measureStart[0], g_measureStart[1],\n                g_measureStart[2], origin[0], origin[1], origin[2]"
+        in (mantle)
+    )
+    assert 'LogToGame("mapgen_puppet measure mantle map=' in mantle
+    assert 'LogToGame("mapgen_puppet measure_mantle_try uid=' in mantle
+    assert (
+        "mapgen_puppet measure_mantle_try uid=%d try=%d variant=%s height=%d step=%d t=%.3f jump_x=%.1f"
+        " jump_vx=%.1f max_vx=%.1f end_vx=%.1f end_vz=%.1f rise=%.2f" in mantle
+    )
+    assert "velocity[0], velocity[2], g_measureTop - g_measureStart[2]" in mantle
+    readme = (SOURCEMOD / "README.md").read_text()
+    assert (
+        "`mapgen_puppet measure_mantle_try uid=U try=N variant=V height=H step=P t=T jump_x=X jump_vx=J"
+        " max_vx=M end_vx=E end_vz=Z rise=R`" in readme
+    )
+
+
+def test_a_mantle_try_runs_up_with_forward_held_then_jumps_and_stops_on_the_ledge_top() -> None:
+    measure = _measure_source()
+    for name, value in (
+        ("MEASURE_LEDGE_AHEAD", LEDGE_AHEAD),
+        ("MEASURE_LEDGE_SLACK", LEDGE_SLACK),
+        ("MEASURE_HALF_WIDTH", HALF_WIDTH),
+    ):
+        found = re.search(rf"^#define {name} ([\d.]+)$", measure, re.MULTILINE)
+        assert found is not None
+        assert float(found.group(1)) == value
+    mantle = _mantle_branch()
+    # The face check and the height check both decide a stand, as the reader does.
+    assert "origin[2] >= g_measureStart[2] + float(g_tryHeight[t]) - MEASURE_LEDGE_SLACK" in mantle
+    assert "origin[0] >= g_measureStart[0] + MEASURE_LEDGE_AHEAD - MEASURE_HALF_WIDTH" in mantle
+    assert "bool stood = onGround && onTop;" in mantle
+    # Forward is sent on every tick, before any step: on the floor and in the air.
+    forward = mantle.index("vel[0] = MOVE_INPUT;")
+    assert mantle.index("buttons |= INS_FORWARD;") < mantle.index("if (g_measureStep == 0)")
+    assert forward < mantle.index("if (g_measureStep == 0)")
+    runup = mantle[
+        mantle.index("if (g_measureStep == 0)") : mantle.index("if (g_tryVariant[t] == MEASURE_VARIANT_HOLD)")
+    ]
+    assert runup.index("if (origin[0] - g_measureStart[0] < MEASURE_MANTLE_RUNUP)") < runup.index(
+        "buttons |= INS_JUMP;"
+    )
+    assert "return Plugin_Changed;" in runup[: runup.index("buttons |= INS_JUMP;")]
+    assert re.search(r"^#define MEASURE_MANTLE_RUNUP ([\d.]+)$", measure, re.MULTILINE)
+
+
+def test_each_equip_step_is_checked_and_logged_and_the_first_weapon_is_given_back() -> None:
+    measure = _measure_source()
+    run = _function_body(measure, _MEASURE_RUN)
+    teleport = run[
+        run.index("if (g_measureState == MEASURE_TELEPORT)") : run.index("if (g_measureState == MEASURE_SETTLE)")
+    ]
+    for step in ('"strip", 0', '"give", weapon', '"equip", weapon', '"use", weapon'):
+        assert f"MeasureLogStep(client, g_tryWeapon[t], {step});" in teleport
+    give = teleport.index("int weapon = GivePlayerItem(client, g_tryWeapon[t]);")
+    logged = teleport.index('MeasureLogStep(client, g_tryWeapon[t], "give", weapon);')
+    assert give < logged < teleport.index("if (weapon == -1)")
+    log = _function_body(measure, "void MeasureLogStep(")
+    assert "mapgen_puppet measure_equip_step uid=%d weapon=%s step=%s result=%d owner=%d active=%s" in log
+    # The weapon the puppet began with is kept, and given back after every reload try, failed or not.
+    begin = _function_body(measure, "void MeasureBegin(int client)")
+    assert "strcopy(g_measureFirst, sizeof(g_measureFirst), held);" in begin
+    after = _function_body(measure, "void MeasureNext(int client)")
+    assert after.index("MeasureDropWeapon(client);") < after.index("MeasureRestoreWeapon(client);")
+    assert "MeasureNext(client);" in _function_body(measure, "void MeasureFail(int client, const char[] reason)")
+    restore = _function_body(measure, "void MeasureRestoreWeapon(int client)")
+    owned = restore.index("int weapon = MeasureOwnedWeapon(client, g_measureFirst);")
+    assert owned < restore.index("if (weapon == -1)") < restore.index("GivePlayerItem(client, g_measureFirst);")
+    assert 'MeasureLogStep(client, g_measureFirst, "restore_give", weapon);' in restore
+    assert 'FakeClientCommand(client, "use %s", g_measureFirst);' in restore
+    assert "mapgen_puppet measure_restore uid=%d weapon=%s result=%d active=%s" in restore
+    readme = (SOURCEMOD / "README.md").read_text()
+    assert "`mapgen_puppet measure_equip_step uid=U weapon=W step=S result=E owner=O active=A`" in readme
+    assert "`mapgen_puppet measure_restore uid=U weapon=W result=E active=A`" in readme

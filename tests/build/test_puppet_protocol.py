@@ -328,8 +328,9 @@ def test_the_plugin_s_measurement_lines_parse_with_the_measurement_reader() -> N
 
     lines = [
         "L 12/03/2026 - 08:00:00: " + formats["jump_apex"] % ("fixture_measure", 7, 55.25),
-        formats["mantle"] % ("fixture_measure", 7, "hold", 64, 1),
-        formats["mantle"] % ("fixture_measure", 7, "double", 68, 0),
+        # Standing at -192, the face 64 units ahead: on top of the ledge, then at its foot.
+        formats["mantle"] % ("fixture_measure", 7, "hold", 64, -192.0, 48.0, 0.0, -100.0, 48.0, 64.0, 1),
+        formats["mantle"] % ("fixture_measure", 7, "double", 68, -192.0, 144.0, 0.0, -150.0, 144.0, 0.0, 1),
         formats["reload"] % ("fixture_measure", 7, "weapon_m4a1", 2.5),
     ]
     document = read_measurements(lines, {"weapon_m4a1": "rifle"})
