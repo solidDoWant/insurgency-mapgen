@@ -483,3 +483,41 @@ def test_range_limit_is_exact() -> None:
     assert (stage["id"],) not in all_ids(data, "out-of-range")
     zone["size"] = [16400, 16384, 128]
     assert (stage["id"],) in all_ids(data, "out-of-range")
+
+
+def test_spawn_zone_written_over_two_areas_is_reported() -> None:
+    data = base()
+    # A room that overlaps the start yard: the zone, kept inside the yard, also covers part of the room.
+    data["areas"].append({"id": "annex", "kind": "room", "min": [256, 0, 0], "size": [256, 256, 192]})
+    assert ("stage_plaza", "start") in all_ids(data, "spawn-zone-crosses-areas")
+    message = next(f.message for f in lint_data(data) if f.code == "spawn-zone-crosses-areas")
+    assert "annex" in message
+    assert "start" in message
+
+
+def test_spawn_zone_in_one_area_is_not_reported_as_crossing() -> None:
+    assert all_ids(base(), "spawn-zone-crosses-areas") == set()
+
+
+def test_defender_spawn_on_the_attackers_side_of_the_objective_is_reported() -> None:
+    data = base()
+    stage = find(data["stages"], "stage_bunker")
+    # Attackers spawn in the plaza, the objective is in the bunker; the hall is behind the attackers.
+    stage["defenders"] = {"area": "hall_south", "zone": {"min": [528, 0, 0], "size": [256, 240, 128]}, "points": 16}
+    assert ("stage_bunker", "hall_south") in all_ids(data, "defender-spawn-behind-objective")
+
+
+def test_defender_spawn_beyond_the_objective_is_not_behind() -> None:
+    assert all_ids(base(), "defender-spawn-behind-objective") == set()
+
+
+def test_attacker_spawn_reached_only_through_its_objective_is_not_taken() -> None:
+    data = base()
+    stage = find(data["stages"], "stage_bunker")
+    # The rear yard is reached only through the bunker, the objective of the last-but-one stage.
+    stage["attackers"] = {"area": "rear_yard", "zone": {"min": [1600, 0, 0], "size": [512, 512, 128]}, "points": 32}
+    assert ("stage_bunker", "rear_yard") in all_ids(data, "attacker-spawn-not-taken")
+
+
+def test_attacker_spawn_in_ground_already_taken_is_accepted() -> None:
+    assert all_ids(base(), "attacker-spawn-not-taken") == set()

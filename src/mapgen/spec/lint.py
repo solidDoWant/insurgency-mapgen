@@ -501,6 +501,28 @@ def spawn_cells(zone: Box, area: Area, cover: list[Box], count: int) -> list[tup
     return [clear[round(i * (len(clear) - 1) / (count - 1))] for i in range(count)]
 
 
+def written_spawn_zone(zone: Box, area: Area, cells: list[tuple[int, int]]) -> Box:
+    """The spawn zone as written to the map: the spec's zone grown to hold every spawn point.
+
+    Points stand on the area's floor, so a zone that starts above the floor would miss them. The
+    zone also takes a margin around the outermost points; it never shrinks.
+    """
+    if not cells:
+        return zone
+    low = [
+        min(zone.min[0], min(c[0] for c in cells) - SPAWN_ANCHOR),
+        min(zone.min[1], min(c[1] for c in cells) - SPAWN_ANCHOR),
+    ]
+    high = [
+        max(zone.max[0], max(c[0] for c in cells) + SPAWN_ANCHOR),
+        max(zone.max[1], max(c[1] for c in cells) + SPAWN_ANCHOR),
+    ]
+    floor = area.min[2]
+    low.append(min(zone.min[2], floor))
+    high.append(max(zone.max[2], floor + 1))
+    return Box(min=(low[0], low[1], low[2]), size=(high[0] - low[0], high[1] - low[1], high[2] - low[2]))
+
+
 def spawn_spread(cells: list[tuple[int, int]]) -> int:
     """The longest side of the box around the spawn points."""
     if not cells:
@@ -653,6 +675,21 @@ def _check_spawn(
             ids,
             f"{label} zone of stage {stage.id} is not inside area {spawn.area}",
         )
+    cover = [cover.box for cover in spec.cover] + ramp_boxes(spec).get(area.id, [])
+    written = written_spawn_zone(spawn.zone, area, spawn_cells(spawn.zone, area, cover, spawn.points))
+    touched = sorted(
+        item.id
+        for item in spec.areas
+        if all(item.min[i] < written.max[i] and written.min[i] < item.box.max[i] for i in range(3))
+    )
+    if len(touched) > 1 or (touched and touched[0] != spawn.area) or not _inside(written, area.box):
+        _find(
+            findings,
+            "spawn-zone-crosses-areas",
+            ids,
+            f"{label} zone of stage {stage.id}, as written to the map, covers areas {', '.join(touched) or '-'}; "
+            f"it must stay in area {spawn.area}",
+        )
     if spawn.points < minimum:
         _find(
             findings,
@@ -660,7 +697,6 @@ def _check_spawn(
             (stage.id,),
             f"stage {stage.id} has {spawn.points} {label} points, needs {minimum}",
         )
-    cover = [cover.box for cover in spec.cover] + ramp_boxes(spec).get(area.id, [])
     capacity = spawn_capacity(spawn.zone, area, cover)
     if spawn.points > capacity:
         _find(
@@ -705,6 +741,25 @@ def attacker_route(stage: Stage, goal: Area, graph: "nx.Graph[str]") -> set[str]
     return {node for path in nx.all_shortest_paths(graph, start, goal.id) for node in path}
 
 
+def _distance_from(graph: "nx.Graph[str]", source: str) -> dict[str, int]:
+    return dict(nx.single_source_shortest_path_length(graph, source)) if source in graph else {}
+
+
+def taken_areas(spec: Spec, stage_index: int, graph: "nx.Graph[str]") -> set[str]:
+    """The areas reached from the map start without passing through the objective area of this stage or a later one."""
+    first = spec.stages[0].attackers
+    if first is None or first.area not in graph:
+        return set()
+    barred: set[str] = set()
+    for later in spec.stages[stage_index:]:
+        area = objective_area(spec, later)
+        if area is not None:
+            barred.add(area.id)
+    if first.area in barred:
+        return set()
+    return set(nx.node_connected_component(graph.subgraph(set(graph) - barred), first.area))
+
+
 def defender_area_candidates(
     spec: Spec, stage: Stage, goal: Area, graph: "nx.Graph[str]"
 ) -> list[tuple[Area, str | None]]:
@@ -716,6 +771,7 @@ def defender_area_candidates(
     if stage.defenders is None:
         return []
     route = attacker_route(stage, goal, graph)
+    attacker_distance = _distance_from(graph, stage.attackers.area) if stage.attackers is not None else {}
     distance = nx.single_source_shortest_path_length(graph, goal.id) if goal.id in graph else {}
     cover = [c.box for c in spec.cover]
     ramps = ramp_boxes(spec)
@@ -727,6 +783,8 @@ def defender_area_candidates(
             reason = "it holds the objective"
         elif area.id in route:
             reason = "it is on an attacker route"
+        elif attacker_distance and attacker_distance.get(area.id, 0) <= attacker_distance.get(goal.id, 0):
+            reason = "it is no further from the attackers than the objective"
         elif area.id not in distance:
             reason = "it does not join the objective by walking"
         else:
@@ -754,6 +812,15 @@ def _check_defender_placement(
         return
     if stage.attackers is None:
         return
+    from_attackers = _distance_from(graph, stage.attackers.area)
+    if area in from_attackers and goal.id in from_attackers and from_attackers[area] <= from_attackers[goal.id]:
+        _find(
+            findings,
+            "defender-spawn-behind-objective",
+            (stage.id, area),
+            f"defenders of stage {stage.id} spawn in area {area}, which is no further from the attackers"
+            f" than the objective in area {goal.id}; they must spawn beyond the objective",
+        )
     if area in attacker_route(stage, goal, graph):
         options = defender_area_candidates(spec, stage, goal, graph)
         fits = [other.id for other, reason in options if reason is None]
@@ -765,6 +832,22 @@ def _check_defender_placement(
             (stage.id, area),
             f"defenders of stage {stage.id} spawn in area {area}, on the attackers' shortest route to the objective;"
             f" {advice}",
+        )
+
+
+def _check_attacker_taken(
+    spec: Spec, stage: Stage, index: int, graph: "nx.Graph[str]", findings: list[Finding]
+) -> None:
+    """An attacker spawn is in ground already taken: reached from the map start before this stage's objective."""
+    if stage.attackers is None or index == 0 or stage.attackers.area not in graph:
+        return
+    if stage.attackers.area not in taken_areas(spec, index, graph):
+        _find(
+            findings,
+            "attacker-spawn-not-taken",
+            (stage.id, stage.attackers.area),
+            f"attackers of stage {stage.id} spawn in area {stage.attackers.area}, which is reached from the map"
+            f" start only through the objective of stage {stage.id} or a later one",
         )
 
 
@@ -790,11 +873,12 @@ def _check_stages(spec: Spec, placed: dict[str, _Placed], findings: list[Finding
     graph = _graph(spec, placed)
     ramped = {ramp.opening for ramp in spec.ramps}
     exits = {area.id: _exits(area, placed, ramped) for area in spec.areas}
-    for stage in spec.stages:
+    for index, stage in enumerate(spec.stages):
         goal = _objective_area(spec, stage, findings)
         _check_spawn(spec, stage, attackers=True, goal=goal, graph=graph, exits=exits, findings=findings)
         _check_spawn(spec, stage, attackers=False, goal=goal, graph=graph, exits=exits, findings=findings)
         _check_defender_placement(spec, stage, goal, graph, findings)
+        _check_attacker_taken(spec, stage, index, graph, findings)
 
 
 def cover_keep_clear(spec: Spec) -> list[tuple[str, Box]]:

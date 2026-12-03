@@ -33,11 +33,13 @@ Spawn points sit on a 64-unit grid: the player hull plus a margin, so two bots n
 | Reader | `bad-yaml`, `unknown-key`, `bad-id`, `duplicate-id`, `missing-value`, `bad-value` |
 | Structure | `off-grid`, `bad-size`, `unknown-reference`, `overlapping-areas`, `areas-too-close`, `sky-too-low`, `opening-not-on-shared-wall`, `opening-outside-shared-section`, `opening-too-tall`, `openings-overlap`, `window-without-sill`, `opening-needs-ramp`, `ramp-without-height-change`, `ramp-too-steep`, `ramp-too-long`, `cover-outside-area`, `cover-overlaps-cover`, `cover-blocks-path`, `cover-near-miss-gap`, `bad-target-range` |
 | Player fit | `room-too-low`, `door-too-small`, `window-too-small` |
-| Objectives | `too-few-stages`, `missing-objective`, `missing-spawn`, `capture-zone-too-small`, `capture-zone-off-floor`, `capture-zone-crosses-wall`, `objective-outside-area`, `spawn-zone-outside-area` |
+| Objectives | `too-few-stages`, `missing-objective`, `missing-spawn`, `capture-zone-too-small`, `capture-zone-off-floor`, `capture-zone-crosses-wall`, `objective-outside-area`, `spawn-zone-outside-area`, `spawn-zone-crosses-areas` |
 | Reachability | `unreachable-objective` |
-| Spawns | `too-few-spawn-points`, `spawn-zone-too-small`, `defender-spawn-in-objective-area`, `defender-spawn-on-attacker-route`, `spawn-points-bunched`, `spawn-area-few-exits` |
+| Spawns | `too-few-spawn-points`, `spawn-zone-too-small`, `defender-spawn-in-objective-area`, `defender-spawn-on-attacker-route`, `defender-spawn-behind-objective`, `attacker-spawn-not-taken`, `spawn-points-bunched`, `spawn-area-few-exits` |
 
-A stage's defenders spawn in another area than its objective, and in no area on a shortest route from the attackers' area to the objective's area. The `defender areas` solver moves a spawn that breaks this into the nearest area that does not.
+A stage's defenders spawn in another area than its objective, and in no area on a shortest route from the attackers' area to the objective's area. A defenders spawn is also further from the attackers' area than the objective is, never behind the attackers (`defender-spawn-behind-objective`). The `defender areas` solver moves a spawn that breaks these rules into the nearest area that does not.
+
+A spawn zone, as written to the map, stays inside its own area and touches no other (`spawn-zone-crosses-areas`). From the second stage on, the attackers spawn in ground already taken: the area is reached from the first stage's attacker area without passing the objective area of this stage or a later one (`attacker-spawn-not-taken`). The `attacker areas` solver moves the spawn into the nearest taken area that holds its points. When no area fits, the finding stays in the lint output.
 
 `spawn-points-bunched` means the points of a team, spaced evenly through the clear cells of its zone, span less than 160 units (attackers) or 420 units (defenders) along their longest side. `spawn-area-few-exits` means the area has fewer than 2 openings a player can walk through (windows do not count); its message names an area that shares a wall with it and is not yet joined, as the place for a second exit. Both limits come from the official maps' spawn points.
 

@@ -30,6 +30,7 @@ from mapgen.spec.lint import (
     objective_area,
     ramp_boxes,
     spawn_capacity,
+    taken_areas,
 )
 from mapgen.spec.model import GRID, Box, Finding, Spec, Stage
 
@@ -38,6 +39,7 @@ SOLVER_ORDER = (
     "openings",
     "ramps",
     "capture zones",
+    "attacker areas",
     "defender areas",
     "cover blocks",
     "cover gaps",
@@ -469,11 +471,20 @@ HARD_SPAWN_CODES = (
     "spawn-zone-outside-area",
     "defender-spawn-in-objective-area",
     "defender-spawn-on-attacker-route",
+    "defender-spawn-behind-objective",
+    "attacker-spawn-not-taken",
+    "spawn-zone-crosses-areas",
     "unreachable-objective",
 )
 
 
-ROUTE_CODES = ("defender-spawn-in-objective-area", "defender-spawn-on-attacker-route", "unreachable-objective")
+ROUTE_CODES = (
+    "defender-spawn-in-objective-area",
+    "defender-spawn-on-attacker-route",
+    "defender-spawn-behind-objective",
+    "attacker-spawn-not-taken",
+    "unreachable-objective",
+)
 
 
 def _new_route_findings(findings: list[Finding], before: set[tuple[str, tuple[str, ...]]], ident: str) -> bool:
@@ -595,7 +606,8 @@ def _solve_defender_areas(edit: _Edit, spec: Spec) -> None:
     """
     graph = _graph(spec, _place_openings(spec, []))
     stages = {stage.id: stage for stage in spec.stages}
-    for ids in _names(lint_spec(spec), "defender-spawn-in-objective-area", "defender-spawn-on-attacker-route"):
+    codes = ("defender-spawn-in-objective-area", "defender-spawn-on-attacker-route", "defender-spawn-behind-objective")
+    for ids in _names(lint_spec(spec), *codes):
         stage = stages[ids[0]]
         goal = objective_area(spec, stage)
         if goal is None or stage.defenders is None or stage.attackers is None or goal.id not in graph:
@@ -612,6 +624,39 @@ def _solve_defender_areas(edit: _Edit, spec: Spec) -> None:
             size = min(spawn.zone.size[axis], target.size[axis])
             edit.set(stage.id, node["defenders"]["zone"]["size"], axis, f"defenders.zone.size[{axis}]", size)
             edit.set(stage.id, node["defenders"]["zone"]["min"], axis, f"defenders.zone.min[{axis}]", target.min[axis])
+
+
+def _solve_attacker_areas(edit: _Edit, spec: Spec) -> None:
+    """Move an attacker spawn into ground already taken: the nearest such area to the objective that holds the points.
+
+    A stage with no such area keeps its finding.
+    """
+    graph = _graph(spec, _place_openings(spec, []))
+    cover = [c.box for c in spec.cover]
+    ramps = ramp_boxes(spec)
+    for ids in _names(lint_spec(spec), "attacker-spawn-not-taken"):
+        index = next(i for i, s in enumerate(spec.stages) if s.id == ids[0])
+        stage = spec.stages[index]
+        goal = objective_area(spec, stage)
+        if goal is None or stage.attackers is None or goal.id not in graph:
+            continue
+        taken = taken_areas(spec, index, graph)
+        distance = nx.single_source_shortest_path_length(graph, goal.id)
+        fits = sorted(
+            (a for a in spec.areas if a.id in taken and a.id in distance),
+            key=lambda a: (distance[a.id], a.id),
+        )
+        fits = [a for a in fits if spawn_capacity(a.box, a, cover + ramps.get(a.id, [])) >= stage.attackers.points]
+        if not fits:
+            continue
+        target = fits[0]
+        node = edit.element(stage.id)
+        assert node is not None
+        edit.set(stage.id, node["attackers"], "area", "attackers.area", target.id)
+        for axis in range(3):
+            size = min(stage.attackers.zone.size[axis], target.size[axis])
+            edit.set(stage.id, node["attackers"]["zone"]["size"], axis, f"attackers.zone.size[{axis}]", size)
+            edit.set(stage.id, node["attackers"]["zone"]["min"], axis, f"attackers.zone.min[{axis}]", target.min[axis])
 
 
 def _spawn_spots(zone: Box, area: Box) -> list[tuple[int, int]]:
@@ -635,6 +680,7 @@ def solve(spec: Spec, name: str | None = None) -> tuple[Spec, list[Change]]:
         ("openings", _solve_openings),
         ("ramps", _solve_ramps),
         ("capture zones", _solve_capture_zones),
+        ("attacker areas", _solve_attacker_areas),
         ("defender areas", _solve_defender_areas),
         ("cover blocks", _solve_cover_blocks),
         ("cover gaps", _solve_cover_gaps),
