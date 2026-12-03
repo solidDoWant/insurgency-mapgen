@@ -121,6 +121,10 @@ The plugin calls `CINSWeapon::FindMuzzle` with `false` as the last argument (`us
 
 Nobody read the server binary to find out which code path `false` selects, because the agents do not have the binary. If a leaning puppet is added, look at `muzzle_offset` in its shot lines again.
 
+The second output of the call is not always a direction of length 1. In the aim check logs, it behaved like the angles of the muzzle. The plugin used these angles as a direction, so the barrel pitch read 0 at every view, and the view of a puppet turned up to -89 degrees. The plugin now uses the output as a direction only when its length is 1. In all other cases, it changes the angles into a direction (see [Barrel aim](../../../docs/dev/puppet-protocol.md#barrel-aim)).
+
+A 12 degree barrel error at 48 units passed the gate before this change. The gate used the angle that the barrel was going to have after the turn, and assumed that the barrel moves with the view. The gate now uses the barrel that the plugin reads in the same user command.
+
 ### Measurement mode
 
 The measurement mode takes engine numbers in the test map `fixture_measure`: the jump height, the highest ledge that a mantle clears, and the fire cycle, magazine size and reload time of weapons. The code is in `mapgen_measure.inc`. The operator runs the round server by hand with these ConVars:

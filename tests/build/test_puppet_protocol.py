@@ -1,6 +1,7 @@
 """The puppet wire protocol, read and written on the Python side."""
 
 import json
+import math
 import re
 import urllib.error
 import urllib.request
@@ -15,11 +16,14 @@ from mapgen.build.puppet_level0 import (
     BARREL_GAIN,
     LINE_OF_FIRE_RADIUS,
     LINE_OF_FIRE_RELEASE_MARGIN,
+    MIN_FIRE_CONE,
     RECOVER_SECONDS,
     SHOTGUN_LINE_OF_FIRE_RADIUS,
     SHOTGUNS,
     STUCK_SECONDS,
     STUCK_SPEED,
+    TARGET_HALF_WIDTH,
+    fire_cone,
 )
 from mapgen.build.puppet_protocol import (
     PuppetStep,
@@ -306,6 +310,8 @@ def test_the_plugin_runs_level_zero_with_the_simulator_s_constants() -> None:
     assert define("MAX_CROUCH_SPEED") == MAX_CROUCH_SPEED
     assert define("FIRE_CONE") == FIRE_CONE
     assert define("BARREL_GAIN") == BARREL_GAIN
+    assert define("TARGET_HALF_WIDTH") == TARGET_HALF_WIDTH
+    assert define("MIN_FIRE_CONE") == MIN_FIRE_CONE
     assert define("CORNER_RADIUS") == CORNER_RADIUS
     assert define("PIE_SWEEP") == PIE_SWEEP
     assert define("PEEK_OFFSET") == PEEK_OFFSET
@@ -555,29 +561,113 @@ def test_the_plugin_turns_the_view_by_the_barrel_error_at_most_the_turn_rate() -
     )
     assert read < steer.index(turn_yaw) < steer.index("view[1] = WrapAngle(view[1] + turnYaw);")
     assert read < steer.index(turn_pitch) < steer.index("view[0] = Clamp(WrapAngle(view[0] + turnPitch), -89.0, 89.0);")
-    assert "offYaw = WrapAngle(barrelAngles[1] + turnYaw - wanted[1]);" in steer
-    assert "offPitch = WrapAngle(barrelAngles[0] + turnPitch - wanted[0]);" in steer
+    # The error is measured on the barrel read in this tick, not predicted from the turn: free aim moves
+    # the barrel only part of the way with the view, so the next tick turns again by what is left.
+    measure = steer.index("g_steerErr[client] = AimError(barrelAngles, aimedDirection);")
+    assert read < measure < steer.index(turn_yaw)
+    assert "aimed[0] = wanted[0] - errorPitch;" in steer
+    assert "aimed[1] = wanted[1] + errorYaw;" in steer
+    assert "offYaw" not in source
 
     # Both the intent and a held command aim with it, at the turn rate of the convar.
     run = _function(source, "RunIntent")
     assert "float step = g_turnRate.FloatValue * tick;" in run
-    assert re.search(
-        r"SteerBarrel\(client, eye, target, g_intentAimError\[client\]\[0\], g_intentAimError\[client\]\[1\], step, "
-        r"view, offYaw,\s+offPitch\);",
-        run,
+    assert (
+        "SteerBarrel(client, eye, target, g_intentAimError[client][0], g_intentAimError[client][1], step, view);" in run
     )
-    # The fire cone holds the barrel, not the view, to the target.
-    assert "FloatAbs(offYaw) <= FIRE_CONE && FloatAbs(offPitch) <= FIRE_CONE" in run
     assert "TurnToward(view[1], wanted[1]" not in run
     held = _function(source, "HeldCommandView")
-    assert (
-        "SteerBarrel(client, eye, target, 0.0, 0.0, g_turnRate.FloatValue * GetTickInterval(), view, offYaw, offPitch);"
-        in held
+    assert "SteerBarrel(client, eye, target, 0.0, 0.0, g_turnRate.FloatValue * GetTickInterval(), view);" in held
+    # Each command starts with no steer error, so a tick that does not steer cannot fire on an old one.
+    command_start = source[source.index("public Action OnPlayerRunCmd") :]
+    assert command_start.index("g_steerErr[client] = -1.0;") < command_start.index(
+        "fire = RunIntent(client, origin, eye, view, dx, dy, input);"
     )
     # The muzzle gate still runs on the view the command carries, after the turn.
     command = source[source.index("public Action OnPlayerRunCmd") :]
     assert command.index("fire = RunIntent(client, origin, eye, view, dx, dy, input);") < command.index(
         "CheckLineOfFire(client, eye, view, fire, dx, dy, scale);"
+    )
+
+
+def test_the_plugin_reads_a_muzzle_direction_that_is_not_a_unit_vector_as_angles() -> None:
+    source = PLUGIN.read_text()
+
+    path = _function(source, "ShotPath")
+    call = path.index("SDKCall(g_findMuzzle, weapon, start, direction, false);")
+    unit = path.index("if (FloatAbs(length - 1.0) <= UNIT_LENGTH_TOLERANCE)")
+    angles = path.index("GetAngleVectors(angles, direction, NULL_VECTOR, NULL_VECTOR);")
+    assert call < unit < angles
+    assert "angles = direction;" in path[unit:angles]
+    found = re.search(r"#define UNIT_LENGTH_TOLERANCE (\S+)", source)
+    assert found is not None
+    # Angles of a real muzzle (yaw tens of degrees) can never pass for a unit vector.
+    assert 0.0 < float(found.group(1)) < 0.1
+
+
+@pytest.mark.parametrize(
+    ("distance", "cone"),
+    [
+        (48.0, FIRE_CONE),
+        (16.0 / math.tan(math.radians(FIRE_CONE)), FIRE_CONE),
+        (
+            16.0 / math.tan(math.radians(FIRE_CONE)) + 1.0,
+            math.degrees(math.atan2(16.0, 16.0 / math.tan(math.radians(FIRE_CONE)) + 1.0)),
+        ),
+        (300.0, math.degrees(math.atan2(16.0, 300.0))),
+        (16.0 / math.tan(math.radians(1.5)), 1.5),
+        (16.0 / math.tan(math.radians(1.5)) + 1.0, 1.5),
+        (5000.0, 1.5),
+        (0.0, FIRE_CONE),
+    ],
+)
+def test_the_fire_cone_is_the_angle_half_a_body_covers_between_one_and_a_half_and_five_degrees(
+    distance: float, cone: float
+) -> None:
+    assert fire_cone(distance) == pytest.approx(cone, abs=1e-9)
+
+
+def test_the_plugin_fires_only_when_the_barrel_read_in_the_tick_is_inside_the_fire_cone() -> None:
+    source = PLUGIN.read_text()
+
+    cone = _function(source, "FireCone")
+    assert "float size = RadToDeg(ArcTangent2(TARGET_HALF_WIDTH, distance));" in cone
+    assert "return Clamp(size, MIN_FIRE_CONE, FIRE_CONE);" in cone
+    check = _function(source, "CheckLineOfFire")
+    measured = check.index("g_fireCone[client] = FireCone(GetVectorLength(toTarget));")
+    gate = check.index("if (g_steerErr[client] < 0.0 || g_steerErr[client] > g_fireCone[client])")
+    assert measured < gate < check.index("if (g_los[client] == 0)")
+    assert check.index("if (!fire)") < gate
+    assert "fire = false;" in check[gate : check.index("if (g_los[client] == 0)")]
+
+
+def test_the_plugin_logs_the_barrel_error_on_every_input_line_and_each_tick_after_a_new_target() -> None:
+    source = PLUGIN.read_text()
+
+    diagnostic = _function(source, "Timer_Diagnostic")
+    line = re.search(r'LogToGame\("(mapgen_puppet input [^"]*)"', diagnostic)
+    assert line is not None
+    assert " fire=%d muzzle_err=%.1f steer_err=%.1f fire_cone=%.1f usercmds=%d " in line.group(1)
+    assert (
+        "g_fire[client],\n            g_muzzleErr[client], g_steerErr[client], g_fireCone[client], g_userCmds[client],"
+        in (diagnostic)
+    )
+
+    steer = _function(source, "LogSteer")
+    line = re.search(r'LogToGame\("(mapgen_puppet steer [^"]*)"', steer)
+    assert line is not None
+    assert line.group(1) == (
+        "mapgen_puppet steer uid=%d target=%d muzzle_err=%.1f steer_err=%.1f fire_cone=%.1f range=%.1f "
+        "since=%.3f t=%.2f"
+    )
+    assert "if (now - g_steerSince[client] <= STEER_LOG_SECONDS)" in steer
+    assert "g_steerSince[client] = now;" in steer[steer.index("if (g_steerTarget[client] != userid)") :]
+    # Every tick with a living target writes it, after the barrel error of that tick is known.
+    check = _function(source, "CheckLineOfFire")
+    assert (
+        check.index("g_fireCone[client] = FireCone(")
+        < check.index("LogSteer(client, userid);")
+        < check.index("if (!fire)")
     )
 
 
