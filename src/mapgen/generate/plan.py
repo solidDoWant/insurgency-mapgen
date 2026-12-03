@@ -8,6 +8,7 @@ import io
 import re
 from typing import Annotated, Any, Literal
 
+import networkx as nx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError
@@ -98,49 +99,75 @@ def parse_plan(text: str) -> LayoutPlan:
         raise AnswerError("; ".join(problems)) from error
 
 
-def rooms_beyond_objectives(plan: LayoutPlan) -> list[str]:
-    """The ids of the stages whose objective has no room beyond it.
+def _walk_graph(plan: LayoutPlan) -> "nx.Graph[str]":
+    """The areas joined by the plan's links and by each step of a route."""
+    graph: nx.Graph[str] = nx.Graph()
+    graph.add_nodes_from(area.id for area in plan.areas)
+    graph.add_edges_from((link.a, link.b) for link in plan.links)
+    for route in plan.routes:
+        graph.add_edges_from(zip(route.areas, route.areas[1:], strict=False))
+    return graph
 
-    A room is beyond stage N's objective when it is no stage's objective area and no route up to stage N uses it:
-    the attackers have not crossed it yet, so the defenders' spawn and ring points can sit there."""
+
+def rooms_beyond_objectives(plan: LayoutPlan) -> list[str]:
+    """The ids of the stages whose objective area has no area beyond it.
+
+    An area is beyond a stage's objective when it joins the objective's area, is no stage's objective area, is
+    off the stage's own route and lies further (by walking) from the route's first area than the objective's
+    area does. The defenders' spawn and the ring points of the stage can then stand there. The plan holds no
+    coordinates, so a joined area stands for one within the ring's reach."""
+    graph = _walk_graph(plan)
     objective_areas = {stage.area for stage in plan.stages}
-    rooms = [area.id for area in plan.areas if area.kind == "room" and area.id not in objective_areas]
-    used: set[str] = set()
     missing: list[str] = []
     for stage in plan.stages:
-        for route in plan.routes:
-            if route.stage == stage.id:
-                used.update(route.areas)
-        if not any(room not in used for room in rooms):
+        route = next((r.areas for r in plan.routes if r.stage == stage.id), None)
+        if route is None or route[0] not in graph or stage.area not in graph:
+            continue
+        distance = nx.single_source_shortest_path_length(graph, route[0])
+        if stage.area not in distance:
+            continue
+        beyond = [
+            n
+            for n in graph.neighbors(stage.area)
+            if n not in objective_areas and n not in route and distance.get(n, 0) > distance[stage.area]
+        ]
+        if not beyond:
             missing.append(stage.id)
     return missing
 
 
 def add_rooms_beyond_objectives(text: str) -> tuple[str, list[str]]:
-    """The plan YAML `text` with a room added when some objective has none beyond it, and the ids of added rooms.
+    """The plan YAML `text` with a room added behind each objective that has none beyond it, and the added ids.
 
-    A plan that needs nothing comes back as the same text. The added room is on no route, so it lies beyond the
-    objective of every stage. It is not a dead end behind one door in line with the objective: two halls, each
-    joined through an L-turn, make a loop from the last objective through the room and back, so the room has two
-    exits and no straight sight line into the objective."""
+    A plan that needs nothing comes back as the same text. Each added room joins only its own objective's area,
+    so it is on no route and shortens none. It is not a dead end behind one door in line with the objective: two
+    halls, each joined through an L-turn, make a loop from the objective through the room and back, so the room
+    has two exits and no straight sight line into the objective."""
     plan = parse_plan(text)
-    if not rooms_beyond_objectives(plan):
+    missing = rooms_beyond_objectives(plan)
+    if not missing:
         return text, []
     data = load_yaml(text)
-    room = "beyond_room"
     taken = {area.id for area in plan.areas}
-    while room in taken or f"{room}_hall_a" in taken or f"{room}_hall_b" in taken:
-        room += "_x"
-    halls = (f"{room}_hall_a", f"{room}_hall_b")
-    objective = plan.stages[-1].area
-    data["areas"].append({"id": room, "kind": "room", "role": "the defenders' spawn room, beyond every objective"})
-    for hall in halls:
-        data["areas"].append({"id": hall, "kind": "room", "role": f"a hall with a corner from {objective} to {room}"})
     links = data.get("links") or []
-    for hall in halls:
-        links.append({"a": objective, "b": hall, "turn": "l-turn"})
-        links.append({"a": hall, "b": room, "turn": "l-turn"})
+    added: list[str] = []
+    for stage in plan.stages:
+        if stage.id not in missing:
+            continue
+        room = f"beyond_{stage.area}"
+        while room in taken or f"{room}_hall_a" in taken or f"{room}_hall_b" in taken:
+            room += "_x"
+        halls = (f"{room}_hall_a", f"{room}_hall_b")
+        taken.update((room, *halls))
+        data["areas"].append({"id": room, "kind": "room", "role": f"the defenders' room, beyond {stage.area}"})
+        for hall in halls:
+            data["areas"].append(
+                {"id": hall, "kind": "room", "role": f"a hall with a corner from {stage.area} to {room}"}
+            )
+            links.append({"a": stage.area, "b": hall, "turn": "l-turn"})
+            links.append({"a": hall, "b": room, "turn": "l-turn"})
+        added.append(room)
     data["links"] = links
     out = io.StringIO()
     YAML(typ="safe", pure=True).dump(data, out)
-    return out.getvalue(), [room]
+    return out.getvalue(), added
