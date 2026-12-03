@@ -72,3 +72,12 @@ def build_service() -> tuple[str, str]:
     if not service_reachable(url):
         pytest.skip(f"the build service at {url} did not answer GET /healthz")
     return url, token
+
+
+def pytest_terminal_summary(terminalreporter: pytest.TerminalReporter) -> None:
+    """Report the size of JAX's persistent compile cache, so a CI log shows that it was used."""
+    directory = os.environ.get("JAX_COMPILATION_CACHE_DIR")
+    if not directory or not Path(directory).is_dir():
+        return
+    sizes = [f.stat().st_size for f in Path(directory).rglob("*") if f.is_file()]
+    terminalreporter.write_line(f"jax compilation cache {directory}: {len(sizes)} files, {sum(sizes)} bytes")
