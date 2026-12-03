@@ -1,0 +1,228 @@
+"""Line of sight between a spawn zone and the other team's spawn zone or the capture zone.
+
+A player must never see the other team's spawn, nor a spawn the capture zone. The test works on the spec's
+geometry: free space is the inside of every area plus the opening cut through each shared wall;
+everything else (wall slabs, floors, ceilings) blocks. Cover blocks only when it reaches its area's
+ceiling. Sample points, eye heights and the ray step are fixed, so the same spec gives the same rays.
+
+Zones in play. A stage has its attackers' zone, its defenders' zone and the capture zone. The map
+script names one `spawnzone_<n>` per stage, enabling both teams' zones of the stage together. When
+the attackers capture a point the script moves on to the next stage, so during the counterattack
+that follows, the attackers respawn in the next stage's attackers' zone while the defenders still
+come from the captured stage's defenders' zone. The next attackers' zone normally lies at the
+captured point, so the capture zone is not paired with it. The last stage has no next zone:
+its counterattack uses the stage's own zones and adds no pair.
+"""
+
+from dataclasses import dataclass
+
+import numpy as np
+
+from mapgen.spec.lint import _place_openings, objective_area
+from mapgen.spec.model import Box, Finding, Spec, Stage
+
+EYE_STANDING = 64
+EYE_CROUCHED = 46
+EYE_HEIGHTS = (EYE_STANDING, EYE_CROUCHED)
+# A wall slab is 16 thick; stepping by 8 cannot jump over one.
+RAY_STEP = 8
+SAMPLE_INSET = 16
+SAMPLES_PER_AXIS = 3
+
+Point = tuple[int, int, int]
+
+
+@dataclass(frozen=True, order=True)
+class Zone:
+    """One zone in a pair: which stage it belongs to and its role (`attackers`, `defenders`, `capture`)."""
+
+    stage: str
+    role: str
+
+
+@dataclass(frozen=True, order=True)
+class Sight:
+    """A pair of zones with a clear line between them, and one ray that gets through."""
+
+    stage: str
+    counterattack: bool
+    first: Zone
+    second: Zone
+    ray: tuple[Point, Point]
+
+
+def _capture_points(spec: Spec, stage: Stage) -> list[Point]:
+    goal = stage.objective
+    if goal is None:
+        return []
+    if goal.zone is None:
+        return [goal.position] if goal.position is not None else []
+    area = objective_area(spec, stage)
+    floor = area.min[2] if area is not None else goal.zone.min[2]
+    return _samples(goal.zone, floor, area.box if area is not None else None)
+
+
+def _samples(zone: Box, floor: int, within: Box | None = None) -> list[Point]:
+    """Sample points of a zone, kept inside `within` so a zone far outside its area costs no more rays."""
+    axes = []
+    for axis in range(2):
+        low, high = zone.min[axis] + SAMPLE_INSET, zone.max[axis] - SAMPLE_INSET
+        if within is not None:
+            low, high = max(low, within.min[axis]), min(high, within.max[axis])
+        if high <= low:
+            low = high = (zone.min[axis] + zone.max[axis]) // 2
+            if within is not None:
+                low = high = min(max(low, within.min[axis]), within.max[axis])
+        steps = SAMPLES_PER_AXIS - 1
+        axes.append(sorted({low + (high - low) * i // steps for i in range(SAMPLES_PER_AXIS)}))
+    return [(x, y, floor) for x in axes[0] for y in axes[1]]
+
+
+def _spawn_points(spec: Spec, stage: Stage, role: str) -> list[Point]:
+    spawn = stage.attackers if role == "attackers" else stage.defenders
+    if spawn is None:
+        return []
+    area = next((a for a in spec.areas if a.id == spawn.area), None)
+    return _samples(spawn.zone, area.min[2] if area is not None else spawn.zone.min[2], area.box if area else None)
+
+
+def zone_points(spec: Spec, zone: Zone) -> list[Point]:
+    """The fixed floor sample points of a zone."""
+    stage = next(s for s in spec.stages if s.id == zone.stage)
+    if zone.role == "capture":
+        return _capture_points(spec, stage)
+    return _spawn_points(spec, stage, zone.role)
+
+
+class Scene:
+    """The free space and the ceiling-high blockers of a spec, as boxes for a vectorised ray test."""
+
+    def __init__(self, spec: Spec) -> None:
+        free: list[tuple[int, ...]] = [(*a.box.min, *a.box.max) for a in spec.areas]
+        placed = _place_openings(spec, [])
+        for item in placed.values():
+            opening, wall = item.opening, item.wall
+            low_area, high_area = sorted(item.areas, key=lambda a: a.min[wall.normal])
+            lo = [0, 0, 0]
+            hi = [0, 0, 0]
+            lo[wall.normal], hi[wall.normal] = low_area.box.max[wall.normal], high_area.min[wall.normal]
+            lo[wall.along] = wall.start + opening.offset
+            hi[wall.along] = lo[wall.along] + opening.width
+            lo[2] = item.bottom + (opening.sill or 0)
+            hi[2] = item.top
+            free.append((*lo, *hi))
+        blockers = []
+        areas = {a.id: a for a in spec.areas}
+        for cover in spec.cover:
+            area = areas.get(cover.area)
+            if area is not None and cover.box.max[2] >= area.box.max[2]:
+                blockers.append((*cover.box.min, *cover.box.max))
+        self.free = np.array(free, dtype=np.int64).reshape(-1, 6)
+        self.blockers = np.array(blockers, dtype=np.int64).reshape(-1, 6)
+
+    def clear(self, start: Point, end: Point) -> bool:
+        """Whether a straight ray between two points stays in free space and misses every blocker."""
+        a = np.array(start, dtype=np.float64)
+        b = np.array(end, dtype=np.float64)
+        steps = max(1, int(np.ceil(np.linalg.norm(b - a) / RAY_STEP)))
+        t = np.linspace(0.0, 1.0, steps + 1)[:, None]
+        points = a + (b - a) * t
+        if not _covered(points, self.free).all():
+            return False
+        return not _covered(points, self.blockers).any()
+
+
+def _covered(points: np.ndarray, boxes: np.ndarray) -> np.ndarray:
+    """Per point: whether it lies inside (or on the face of) any box."""
+    if len(boxes) == 0:
+        return np.zeros(len(points), dtype=bool)
+    low = boxes[None, :, :3]
+    high = boxes[None, :, 3:]
+    p = points[:, None, :]
+    return np.asarray(((p >= low) & (p <= high)).all(axis=2).any(axis=1))
+
+
+def see_each_other(scene: Scene, first: list[Point], second: list[Point]) -> tuple[Point, Point] | None:
+    """The first ray (standing, then crouched; sample pairs in order) that gets through, or None."""
+    for eye in EYE_HEIGHTS:
+        for a in first:
+            for b in second:
+                start, end = (a[0], a[1], a[2] + eye), (b[0], b[1], b[2] + eye)
+                if scene.clear(start, end):
+                    return start, end
+    return None
+
+
+def _pairs(spec: Spec) -> list[tuple[str, bool, Zone, Zone]]:
+    pairs = []
+    stages = spec.stages
+    for index, stage in enumerate(stages):
+        pairs.append((stage.id, False, Zone(stage.id, "capture"), Zone(stage.id, "attackers")))
+        pairs.append((stage.id, False, Zone(stage.id, "capture"), Zone(stage.id, "defenders")))
+        pairs.append((stage.id, False, Zone(stage.id, "attackers"), Zone(stage.id, "defenders")))
+        if index + 1 < len(stages):
+            after = stages[index + 1].id
+            pairs.append((stage.id, True, Zone(stage.id, "defenders"), Zone(after, "attackers")))
+    return pairs
+
+
+_CACHE: dict[str, tuple[Sight, ...]] = {}
+CACHE_LIMIT = 64
+
+
+def sightlines(spec: Spec) -> list[Sight]:
+    """Every pair of zones, in every stage and counterattack, that see each other.
+
+    The solver and the lint ask about the same spec many times, so the answer is kept by the spec's JSON.
+    """
+    key = spec.model_dump_json()
+    if key not in _CACHE:
+        if len(_CACHE) >= CACHE_LIMIT:
+            _CACHE.clear()
+        _CACHE[key] = tuple(_sightlines(spec))
+    return list(_CACHE[key])
+
+
+def _sightlines(spec: Spec) -> list[Sight]:
+    scene = Scene(spec)
+    found = []
+    for stage_id, counter, first, second in _pairs(spec):
+        ray = see_each_other(scene, zone_points(spec, first), zone_points(spec, second))
+        if ray is not None:
+            found.append(Sight(stage_id, counter, first, second, ray))
+    return sorted(found)
+
+
+def _area_of(spec: Spec, zone: Zone) -> str:
+    stage = next(s for s in spec.stages if s.id == zone.stage)
+    if zone.role == "capture":
+        area = objective_area(spec, stage)
+        return area.id if area is not None else zone.stage
+    spawn = stage.attackers if zone.role == "attackers" else stage.defenders
+    return spawn.area if spawn is not None else zone.stage
+
+
+def _label(zone: Zone, stage_id: str) -> str:
+    suffix = "" if zone.stage == stage_id else f" of stage {zone.stage}"
+    return ("capture zone" if zone.role == "capture" else f"{zone.role} spawn zone") + suffix
+
+
+def sightline_findings(spec: Spec) -> list[Finding]:
+    """One `spawn-sightline` finding per seeing pair, naming the stage or counterattack, both zones and a ray."""
+    findings = []
+    for sight in sightlines(spec):
+        phase = f"the counterattack after stage {sight.stage}" if sight.counterattack else f"stage {sight.stage}"
+        ids = (sight.stage, _area_of(spec, sight.first), _area_of(spec, sight.second))
+        start, end = sight.ray
+        findings.append(
+            Finding(
+                "spawn-sightline",
+                ids,
+                f"in {phase} the {_label(sight.first, sight.stage)} and the {_label(sight.second, sight.stage)} "
+                f"see each other: the ray from {start} to {end} is not blocked",
+            )
+        )
+    return findings
+
+
+__all__ = ["Scene", "Sight", "Zone", "see_each_other", "sightline_findings", "sightlines", "zone_points"]

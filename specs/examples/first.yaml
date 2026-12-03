@@ -15,26 +15,32 @@ areas:
   - {id: rear_yard, kind: yard, min: [1600, 0, 0], size: [512, 512, 256]}
   - {id: rear_room, kind: room, min: [1600, 528, 0], size: [512, 256, 192]}
 openings:
-  - {id: door_start_north, between: [start, hall_north], kind: door, offset: 0, width: 96, height: 128}
-  - {id: door_start_south, between: [start, hall_south], kind: door, offset: 64, width: 96, height: 128}
+  - {id: door_start_north, between: [start, hall_north], kind: door, offset: 96, width: 48, height: 128}
+  - {id: door_start_south, between: [start, hall_south], kind: door, offset: 0, width: 48, height: 128}
   - {id: door_north_plaza, between: [hall_north, plaza], kind: door, offset: 64, width: 96, height: 128}
-  - {id: door_south_plaza, between: [hall_south, plaza], kind: door, offset: 64, width: 96, height: 128}
-  - {id: door_plaza_armory, between: [plaza, armory], kind: door, offset: 192, width: 96, height: 128}
-  - {id: door_plaza_armory_b, between: [plaza, armory], kind: door, offset: 384, width: 96, height: 128}
-  - {id: window_plaza_armory, between: [plaza, armory], kind: window, offset: 0, width: 64, height: 64, sill: 64}
-  - {id: door_plaza_bunker_a, between: [plaza, bunker], kind: door, offset: 64, width: 96, height: 128}
-  - {id: door_plaza_bunker_b, between: [plaza, bunker], kind: door, offset: 320, width: 96, height: 128}
-  - {id: door_bunker_rear_a, between: [bunker, rear_yard], kind: door, offset: 64, width: 96, height: 128}
-  - {id: door_bunker_rear_b, between: [bunker, rear_yard], kind: door, offset: 320, width: 96, height: 128}
-  - {id: gap_rear_room, between: [rear_yard, rear_room], kind: gap, offset: 128, width: 128, height: 192}
-  - {id: gap_rear_room_b, between: [rear_yard, rear_room], kind: gap, offset: 320, width: 128, height: 192}
+  - {id: door_south_plaza, between: [hall_south, plaza], kind: door, offset: 48, width: 48, height: 128}
+  - {id: door_plaza_armory, between: [plaza, armory], kind: door, offset: 192, width: 48, height: 128}
+  - {id: door_plaza_armory_b, between: [plaza, armory], kind: door, offset: 128, width: 48, height: 128}
+  - {id: window_plaza_armory, between: [plaza, armory], kind: window, offset: 336, width: 32, height: 64, sill: 64}
+  - {id: door_plaza_bunker_a, between: [plaza, bunker], kind: door, offset: 112, width: 48, height: 128}
+  - {id: door_plaza_bunker_b, between: [plaza, bunker], kind: door, offset: 352, width: 48, height: 128}
+  - {id: door_bunker_rear_a, between: [bunker, rear_yard], kind: door, offset: 128, width: 48, height: 128}
+  - {id: door_bunker_rear_b, between: [bunker, rear_yard], kind: door, offset: 336, width: 48, height: 128}
+  - {id: gap_rear_room, between: [rear_yard, rear_room], kind: gap, offset: 192, width: 32, height: 192}
+  - {id: gap_rear_room_b, between: [rear_yard, rear_room], kind: gap, offset: 0, width: 32, height: 192}
 cover:
   - {id: crate_plaza, area: plaza, min: [1040, 208, 0], size: [64, 64, 64]}
-  - {id: block_rear_west, area: rear_yard, min: [1728, 160, 0], size: [48, 192, 64]}
+  - {id: block_rear_west, area: rear_yard, min: [1808, 192, 0], size: [48, 96, 64]}
   - {id: block_rear_east, area: rear_yard, min: [2000, 160, 0], size: [48, 192, 64]}
   - {id: block_rear_south, area: rear_yard, min: [1792, 96, 0], size: [192, 48, 64]}
-  - {id: block_rear_north, area: rear_yard, min: [1792, 368, 0], size: [192, 48, 64]}
+  - {id: block_rear_north, area: rear_yard, min: [1824, 336, 0], size: [128, 48, 64]}
   - {id: crate_start, area: start, min: [256, 192, 0], size: [64, 128, 64]}
+  - {id: wall_0, area: rear_yard, min: [1664, 192, 0], size: [16, 320, 256]}
+  - {id: wall_1, area: plaza, min: [800, 256, 0], size: [192, 16, 256]}
+  - {id: wall_2, area: rear_yard, min: [1664, 0, 0], size: [16, 192, 256]}
+  - {id: wall_3, area: plaza, min: [1056, 320, 0], size: [16, 192, 256]}
+  - {id: wallb_0, area: plaza, min: [800, 416, 0], size: [192, 16, 256]}
+  - {id: wall_4, area: rear_yard, min: [1776, 432, 0], size: [144, 16, 256]}
 stages:
   - id: stage_plaza
     objective: {kind: capture, zone: {min: [808, 8, 0], size: [496, 496, 128]}}
@@ -45,7 +51,7 @@ stages:
     attackers: {area: plaza, zone: {min: [800, 0, 0], size: [512, 512, 128]}, points: 32}
     defenders: {area: rear_yard, zone: {min: [1600, 0, 0], size: [512, 512, 128]}, points: 32}
   - id: stage_rear
-    objective: {kind: capture, zone: {min: [1792, 160, 0], size: [192, 192, 128]}}
+    objective: {kind: capture, zone: {min: [1856, 160, 0], size: [192, 272, 128]}}
     attackers: {area: bunker, zone: {min: [1328, 0, 0], size: [256, 512, 128]}, points: 32}
     defenders: {area: rear_room, zone: {min: [1600, 528, 0], size: [512, 256, 128]}, points: 32}
 # Walk from the attacker spawn to the objective, in Hammer units. Each range lies inside the corpus range.
