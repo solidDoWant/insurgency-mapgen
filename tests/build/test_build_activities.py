@@ -353,11 +353,12 @@ def server_setup(
             return
         sent_count += 1
         answered = root / "answered.txt"
-        # The bound only ends a hung server; the wait itself is for the server's answer.
+        # The bound only ends a server that never answers; the wait itself is for the server's answer.
         for _ in range(60_000):
             if answered.is_file() and len(answered.read_text().splitlines()) >= sent_count:
                 return
             await asyncio.sleep(0.001)
+        raise AssertionError(f"the fake server did not answer command {sent_count}")
 
     acts = BuildActivities(
         paths(tmp_path, seconds_per_minute=1.0),
