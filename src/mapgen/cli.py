@@ -88,6 +88,7 @@ from mapgen.report.html import INDEX_FILE, REPORT_FILE, render_index, render_rep
 from mapgen.report.plan import PlanError, read_events, read_heat, render_plan, write_plans
 from mapgen.sim import confirm as sim_confirm
 from mapgen.sim import evolve as sim_evolve
+from mapgen.sim import play as sim_play
 from mapgen.sim.bench import benchmark_bytes, default_sweep
 from mapgen.sim.calibrate import (
     FIT_ITERATIONS,
@@ -1083,6 +1084,34 @@ def _sim_bench(arguments: argparse.Namespace) -> int:
     return 0
 
 
+def _sim_play(arguments: argparse.Namespace) -> int:
+    try:
+        sim = read_sim_map(arguments.sim_map, arguments.bsp)
+        if sim.ray_visibility is None and arguments.bsp is not None:
+            sim = sim.with_ray_visibility(sim.collision_mesh())
+            write_sim_map(sim, arguments.sim_map.parent)
+        scenario = objective_scenario(sim, arguments.agents, arguments.agents, time_limit=arguments.time_limit)
+        data = sim_play.run(
+            scenario,
+            seed=arguments.seed,
+            rounds=arguments.rounds,
+            replay=arguments.replay,
+            replay_rounds=arguments.replay_rounds,
+            record=arguments.record,
+            size=arguments.size,
+            step=arguments.step,
+        )
+        if arguments.out is None:
+            sys.stdout.write(data.decode("utf-8"))
+        else:
+            arguments.out.write_bytes(data)
+            print(arguments.out)
+    except (WorkloadError, SimMapError, ValueError, *INPUT_ERRORS, OSError) as error:
+        print(f"mapgen: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def _sim_calibrate(arguments: argparse.Namespace) -> int:
     try:
         inputs = load_inputs(arguments.engine_dir, arguments.corpus or default_corpus_dir())
@@ -1185,6 +1214,77 @@ def _sim_thresholds(arguments: argparse.Namespace) -> int:
         return 1
     print(arguments.out)
     return 0
+
+
+def _add_bench_parser(sim_commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
+    bench = sim_commands.add_parser(
+        "bench",
+        help="time the simulator on the JAX core (the default) or the NumPy reference core",
+        description=(
+            "Play ROUNDS rounds of the objective scenario (attackers walk to the active objective, defenders hold) "
+            "of a simulator map in batches of --batch-size, and write the rounds per minute with the batch size, "
+            "backend, device, thread count and library versions as JSON. With --sweep-batch it also times each "
+            "batch size of the list, to show where the device saturates. The map needs the ray matrix "
+            "(`mapgen sim map`). The timings differ from run to run."
+        ),
+    )
+    bench.add_argument("sim_map", type=Path, help="the DIR/<name>.simmap.json of `mapgen sim map`")
+    bench.add_argument(
+        "--bsp",
+        type=Path,
+        default=None,
+        help="the compiled .bsp; when the map has no ray matrix yet it is computed from it and saved next to the map",
+    )
+    bench.add_argument(
+        "--backend",
+        choices=("numpy", "jax", "gpu", "jax-gpu"),
+        default="jax",
+        help="the simulator core: jax (default; jax.default_backend() picks the device), numpy, or gpu to require CUDA",
+    )
+    bench.add_argument("--rounds", type=int, default=1000, help="rounds to time (rounded up to whole batches)")
+    bench.add_argument("--batch-size", type=int, default=250, help="rounds stepped together")
+    bench.add_argument(
+        "--sweep-batch",
+        nargs="?",
+        const="",
+        default=None,
+        metavar="SIZES",
+        help="also time each batch size of this comma list (default 1,4,16,64,256,1024; GPU 256,1024,4096,16384)",
+    )
+    bench.add_argument("--agents", type=int, default=6, help="attackers, and defenders, in each round")
+    bench.add_argument("--time-limit", type=float, default=900.0, help="game seconds in a round")
+    bench.add_argument("--seed", type=int, default=1)
+    bench.add_argument("--out", type=Path, default=None, help="the JSON file (default: print to stdout)")
+    bench.set_defaults(handler=_sim_bench)
+
+
+def _add_play_parser(sim_commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
+    play = sim_commands.add_parser(
+        "play",
+        help="play rounds with the scripted policies on the JAX core and draw a top-down replay",
+        description=(
+            "Play ROUNDS rounds of the objective scenario with the scripted attackers and defenders on the JAX "
+            "core (jax.default_backend() picks the GPU or the CPU) and write the round summary as JSON. With "
+            "--replay it plays the rounds of --replay-rounds again with recording on and draws them as an "
+            "animation (.mp4 or .gif by the file name); --record writes the per-tick record as JSON. "
+            "The same seed gives the same bytes."
+        ),
+    )
+    play.add_argument("sim_map", type=Path, help="the DIR/<name>.simmap.json of `mapgen sim map`")
+    play.add_argument("--bsp", type=Path, default=None, help="the compiled .bsp, to compute a missing ray matrix")
+    play.add_argument("--rounds", type=int, default=100, help="rounds to play")
+    play.add_argument("--replay", type=Path, default=None, help="the replay file, .mp4 or .gif")
+    play.add_argument("--replay-rounds", default="0", help="comma list of the round numbers to replay (default 0)")
+    play.add_argument("--record", type=Path, default=None, help="write the per-tick record of the replayed rounds")
+    play.add_argument("--size", type=int, default=768, help="the replay picture size in pixels (square)")
+    play.add_argument(
+        "--step", type=int, default=5, help="game ticks (0.1 s) per replay frame; the video has 10 frames a second"
+    )
+    play.add_argument("--agents", type=int, default=6, help="attackers, and defenders, in each round")
+    play.add_argument("--time-limit", type=float, default=900.0, help="game seconds in a round")
+    play.add_argument("--seed", type=int, default=1)
+    play.add_argument("--out", type=Path, default=None, help="the summary JSON file (default: print to stdout)")
+    play.set_defaults(handler=_sim_play)
 
 
 def _add_confirm_parser(sim_commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
@@ -1305,45 +1405,8 @@ def _add_sim_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParse
     thresholds.add_argument("--out", type=Path, default=DEFAULT_SIM_THRESHOLDS, help="the thresholds file")
     thresholds.add_argument("--rounds", type=int, default=SCREEN_ROUNDS, help="simulated rounds for each map")
     thresholds.set_defaults(handler=_sim_thresholds)
-    bench = sim_commands.add_parser(
-        "bench",
-        help="time the simulator on the JAX core (the default) or the NumPy reference core",
-        description=(
-            "Play ROUNDS rounds of the objective scenario (attackers walk to the active objective, defenders hold) "
-            "of a simulator map in batches of --batch-size, and write the rounds per minute with the batch size, "
-            "backend, device, thread count and library versions as JSON. With --sweep-batch it also times each "
-            "batch size of the list, to show where the device saturates. The map needs the ray matrix "
-            "(`mapgen sim map`). The timings differ from run to run."
-        ),
-    )
-    bench.add_argument("sim_map", type=Path, help="the DIR/<name>.simmap.json of `mapgen sim map`")
-    bench.add_argument(
-        "--bsp",
-        type=Path,
-        default=None,
-        help="the compiled .bsp; when the map has no ray matrix yet it is computed from it and saved next to the map",
-    )
-    bench.add_argument(
-        "--backend",
-        choices=("numpy", "jax", "gpu", "jax-gpu"),
-        default="jax",
-        help="the simulator core: jax (default; jax.default_backend() picks the device), numpy, or gpu to require CUDA",
-    )
-    bench.add_argument("--rounds", type=int, default=1000, help="rounds to time (rounded up to whole batches)")
-    bench.add_argument("--batch-size", type=int, default=250, help="rounds stepped together")
-    bench.add_argument(
-        "--sweep-batch",
-        nargs="?",
-        const="",
-        default=None,
-        metavar="SIZES",
-        help="also time each batch size of this comma list (default 1,4,16,64,256,1024; GPU 256,1024,4096,16384)",
-    )
-    bench.add_argument("--agents", type=int, default=6, help="attackers, and defenders, in each round")
-    bench.add_argument("--time-limit", type=float, default=900.0, help="game seconds in a round")
-    bench.add_argument("--seed", type=int, default=1)
-    bench.add_argument("--out", type=Path, default=None, help="the JSON file (default: print to stdout)")
-    bench.set_defaults(handler=_sim_bench)
+    _add_play_parser(sim_commands)
+    _add_bench_parser(sim_commands)
 
 
 def _point(text: str) -> tuple[float, float, float]:
