@@ -1965,7 +1965,7 @@ entity
 	"mapgen_id" "stage"
 	"model" "models/characters/insurgent_light.mdl"
 	"objective_ring" "stage"
-	"origin" "352 32 0"
+	"origin" "560 224 0"
 	"spawnflags" "1"
 	editor
 	{
@@ -1985,7 +1985,7 @@ entity
 	"mapgen_id" "stage"
 	"model" "models/characters/insurgent_light.mdl"
 	"objective_ring" "stage"
-	"origin" "416 96 0"
+	"origin" "624 352 0"
 	"spawnflags" "1"
 	editor
 	{
@@ -2005,7 +2005,7 @@ entity
 	"mapgen_id" "stage"
 	"model" "models/characters/insurgent_light.mdl"
 	"objective_ring" "stage"
-	"origin" "480 160 0"
+	"origin" "688 416 0"
 	"spawnflags" "1"
 	editor
 	{
@@ -2025,7 +2025,7 @@ entity
 	"mapgen_id" "stage"
 	"model" "models/characters/insurgent_light.mdl"
 	"objective_ring" "stage"
-	"origin" "480 288 0"
+	"origin" "752 480 0"
 	"spawnflags" "1"
 	editor
 	{
@@ -2045,7 +2045,7 @@ entity
 	"mapgen_id" "stage"
 	"model" "models/characters/insurgent_light.mdl"
 	"objective_ring" "stage"
-	"origin" "480 416 0"
+	"origin" "560 416 0"
 	"spawnflags" "1"
 	editor
 	{
@@ -2065,7 +2065,7 @@ entity
 	"mapgen_id" "stage"
 	"model" "models/characters/insurgent_light.mdl"
 	"objective_ring" "stage"
-	"origin" "416 480 0"
+	"origin" "624 480 0"
 	"spawnflags" "1"
 	editor
 	{
