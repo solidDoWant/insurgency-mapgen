@@ -38,7 +38,7 @@ Phase 3's stock bots are poor playtesters: Security co-op bots only escort a hum
 3. **Policy interface.** One interface for both worlds, and the simulator and the engine puppets run the same policy code.
    - **Build.** The policy is built once per round from the simulator map, the stage state and a seed derived from (round seed, team).
    - **Call.** It is called every 0.1 game seconds, for one team at a time. This 0.1-second call is the level-1 (skills) rate of the policy hierarchy (Part 9), and level 2 (the team commander) decides about once a game second. A call takes the observations of that team's agents and returns one command per agent. The policy keeps state (rotation, group spacing and route choice need memory and the team's view). A recorded stream starts at round start, so replaying it from the start gives the same commands. The call has two forms (decision 75). The one-round form takes the observations of one round, and the puppets use it. The batch form takes one team in every round of a batch at once, as NumPy arrays in and out, and the simulator uses it. The scripted policies have both forms, with no Python loop over agents on the hot path. Both forms give the same commands on the same observations, and a test shows it. To use all CPUs, the simulator splits the rounds of a seed into one batch per CPU. Each round keeps its own seed, so the split does not change the results.
-   - **Observation.** Own position (Hammer units, map frame), nav area id, view yaw and pitch (degrees), health (0 to 100), visible enemies and allies with positions, objective state, and recent events. Times are game seconds since round start.
+   - **Observation.** Own position (Hammer units, map frame), nav area id, view yaw and pitch (degrees), health (0 to 100), visible enemies and allies with positions, objective state, recent events and the agent's loadout (Part 10, item B). Times are game seconds since round start.
    - **Command.** A move: one of 8 directions, stop, or "path to area `id`". A stance: stand, crouch or prone. An aim target: an agent id or a world point in Hammer units. Fire: yes or no. In the hierarchy (Part 9), these commands are the level-0 intents. Level 1 sends them, and the level-0 primitives ("pie corner", "peek", "strafe-shoot") join them in Order of work step 10.
 4. **Scripted policies (first).** Attackers pick a route to the active objective (one of Phase 1's `approaches` for the stage), with spread across the routes, move in loose groups with spacing, take cover when engaged, and capture. Defenders hold positions near the objective, rotate between them, and counterattack when the settings allow it. Parameters (spread, aggression, reaction) are a small set that calibration fits. Aim is rule-based: the nearest visible enemy, a reaction delay and an aim-error model. The simulator and the puppets use the same aim model. These scripted policies become the first versions of levels 0 to 2 (Part 9). Order of work step 9 splits them into the three levels with no change in behaviour.
 5. **Puppet players in the engine.** A SourceMod plugin (`mapgen_puppet`) creates fake clients and drives them each tick through `OnPlayerRunCmd`. Fake clients are not NextBots, so the engine does not override their input (tug2's notes). The plugin sends observations to an external **brain** and applies its commands.
@@ -106,8 +106,8 @@ Phase 3's stock bots are poor playtesters: Security co-op bots only escort a hum
        **Go rule:** go if the GPU gives at least 10 times the rounds per minute of today's NumPy simulator. On go, the environment and the policies live on the same device with no host transfers, and training runs as one process on the RTX 4090. Transformer Engine and FP8 are not used. At a few million parameters, the simulator's throughput and the batch size limit training, not the matrix maths.
     4. **Distributed batch workers.** They come only after the spike decides, and only if the CPU still matters or for evaluation and exploit search at scale.
        - **Work unit.** A work unit is one or more policy checkpoints, a map, seeds and a number of rounds. Its output is the results.
-       - **Transport.** The workers use the project's existing Temporal, with a task queue for the simulator. Workers anywhere connect to the Temporal frontend through Teleport. There is no new service.
-       - **Worker.** The worker is a single Windows `.exe` with a configuration file (the coordinator address, a token and the thread count), built with PyInstaller or Nuitka, with embree from its wheel. It is also a Linux container. Both run only the simulator. They need no game install, because the simulator maps are derived files that come with the work unit.
+       - **Transport.** Item C says how the owner's machines run workers: by hand, with no Teleport agent and no cluster access. The Temporal transport below is **only a later option** for workers inside the cluster's reach. The owner's machines do not use it. The workers would use the project's existing Temporal, with a task queue for the simulator, and no new service.
+       - **Worker.** The CPU worker is the trainer's Linux container image (item C), and a single Windows `.exe` with a configuration file (the thread count, and a coordinator address and token only for the later Temporal option), built with PyInstaller or Nuitka, with embree from its wheel. Both run only the simulator. They need no game install, because the simulator maps are derived files that come with the work unit or the run configuration.
        - **Limits.** Exposing Temporal or any other service outside the cluster is an infrastructure change. The operator makes it, and the owner approves it. Map generation stays in the cluster.
     5. **Curriculum.** The curriculum trains one or a few behaviours at a time, the lowest level first. The levels below the trained level are frozen.
 
@@ -123,6 +123,7 @@ Phase 3's stock bots are poor playtesters: Security co-op bots only escort a hum
        | L2 caches | | |
        | L2 counterattacks | | |
 
+       - Each stage sets the feature flags of item A. Each stage turns on only what it teaches.
        - Episodes are micro-scenarios a few seconds long, not 15-minute rounds, until the late stages.
        - Our own generator makes the training micro-maps: corridors, corners and room clusters at different sizes.
        - Each neural level starts from behaviour cloning of our scripted policies (warm start).
@@ -132,11 +133,13 @@ Phase 3's stock bots are poor playtesters: Security co-op bots only escort a hum
        - **L1:** the win rate against the scripted benchmark, and Elo against frozen past checkpoints.
        - **L2:** the objective success against fixed defender benchmarks.
 
-       Learning curves must improve against frozen benchmarks, not only against self-play opponents. Hold-out scenarios and maps are never used for training.
-    7. **Training dashboard.** The dashboard uses the cluster's existing VictoriaMetrics and Grafana. There is no new service. The trainer pushes these metrics:
+       Learning curves must improve against frozen benchmarks, not only against self-play opponents. Hold-out scenarios and maps are never used for training. A stage's exam runs with the same feature flags (item A) as its training.
+    7. **Training dashboard.** The dashboard is local first (item C). It shows:
        - the curriculum stage, the exam scores and Elo against the benchmarks;
        - the learning curves, rounds per minute and the worker count;
-       - the list of checkpoints.
+       - the list of checkpoints, and the replays.
+
+       `trainer dashboard <run dir>` serves one static page on localhost. The same page is also written as a plain HTML file that opens without a server. Grafana on the cluster's existing VictoriaMetrics, from metrics the trainer pushes, is second and comes later. There is no new service.
 
        Each checkpoint also gets a progress card. It gives the stage, the exam results in plain words (for example "aim: hits 62% of moving targets at human reaction times, was 31%") and links to the recordings.
     8. **Checkpoints in the engine, with recordings.** Any checkpoint can drive the puppets in the engine (Part 5). The level-1 and level-2 code is shared, and level 0 runs on the engine side. There are two kinds of recording:
@@ -162,14 +165,41 @@ Phase 3's stock bots are poor playtesters: Security co-op bots only escort a hum
 - A bump of `uv.lock` can change the simulator's bytes and triggers recalibration.
 - Out of scope at first: suppression, sound and leaning. Each is added only if the ranking test fails without it. Explosives are in scope (Part 10), and peeking is a level-0 primitive (Part 9).
 
+    The owner added three items to decision 72 (A, B and C below). Where item C disagrees with items 4 and 7, item C wins, and those items say so.
+
+    **A. Curriculum feature flags.** The simulator gets per-scenario switches, and each curriculum stage enables only what it teaches:
+    - explosives, by type;
+    - respawns and counterattacks;
+    - objectives: none, capture or cache;
+    - smoke and flash;
+    - teammates;
+    - loadout variety (item B).
+
+    For example, aim and finding enemies have no explosives. Room clearing has frags and flashes. A flag that is off means the scenario has none of that feature. A stage's exam runs with the same switches as its training.
+
+    **B. Loadouts are part of the model.** Bots do not share one generic kit. Each agent's observation includes its loadout:
+    - the primary weapon class and its stats: rate of fire, recoil and accuracy class, effective range and magazine size;
+    - the optics, and the secondary weapon;
+    - the explosives in hand, and how many;
+    - the armour.
+
+    The engagement model takes the weapon and optics from the loadout. Loadouts are sampled from realistic distributions: first the game's class kits, as numbers from the game files (recorded with file and key, no theater text in git), and later the telemetry of the owner's servers. Early stages use one fixed kit. A later stage, per level, varies it (the loadout variety flag). The puppet plugin gives each puppet the sampled kit in the engine with `inventory` commands, so engine confirmation matches the simulator.
+
+    **C. Where training runs.** The owner starts training by hand on their own machines. No Teleport agent runs on them. The RTX 4090 is on the owner's Windows desktop (Docker Desktop on WSL2).
+    - **One container image.** The trainer is one Linux container image, run by hand: `docker run --gpus all -v <dir>:/run <image> train --config config.yaml`. It runs on the CPU only when it finds no GPU. The same image is the CPU simulator worker. A single Windows `.exe` with a configuration file gives CPU-only simulator workers on other Windows machines, with no Docker.
+    - **Outbound only, and optional.** Every run writes a self-contained run folder: `config.yaml`, checkpoints, `metrics.jsonl`, exam results and replays. The first version needs no cluster access. The owner copies the folder back, or the trainer pushes it to Harbor as an OCI artifact, with a robot token from the configuration.
+    - **Local dashboard.** See item 7.
+    - **No game files in the image.** Simulator maps are derived files, packed with the run configuration. The image goes to Harbor only, because it carries map-derived data. The owner pulls it with their login.
+    - **The GPU is not reachable yet.** On the owner's Docker Desktop, `docker run --gpus all` fails with `nvidia-container-cli: load library failed: libnvidia-ml.so.1`. The owner enables the GPU first (an NVIDIA driver with WSL support, checked with `nvidia-smi` in a WSL shell). The JAX spike's CPU half runs on the VM meanwhile.
+
 ## Won't do in Phase 4
 
 - GAN or GAIL training; pixel-based policies; a map-generating GAN.
-- A new cluster service. The simulator runs as a library and CLI (on the VM, in CI for small cases, and in the existing build service's workers). Puppets run inside the existing round servers. The training dashboard uses the existing VictoriaMetrics and Grafana, and the distributed workers use the existing Temporal (Part 10).
+- A new cluster service. The simulator runs as a library and CLI (on the VM, in CI for small cases, and in the existing build service's workers). Puppets run inside the existing round servers. The training dashboard is a local page, with Grafana on the existing VictoriaMetrics later, and the owner's workers run by hand with no cluster access (Part 10).
 - GPU training on a machine the operator has not confirmed. The owner approved the RTX 4090 for training in principle (decision 72), and the operator is confirming the machine.
 - Without the owner's approval: behaviour cloning from human traces.
 - The Workshop map corpus before calibration works on the 13 stock maps (Part 10).
-- Exposing Temporal or any other cluster service outside the cluster without an operator change that the owner approves (Part 10).
+- A Teleport agent on the owner's machines, and exposing Temporal or any other cluster service outside the cluster without an operator change that the owner approves (Part 10).
 - Art, textures, props and lighting (Phase 5, the old Tier 2).
 
 ## CI
@@ -202,8 +232,10 @@ Part 10 (decision 72) adds these steps. **The JAX spike (step 15) gates the rest
 
 15. The JAX spike (Part 10, item 3).
 16. Explosives, in JAX if the spike says go.
-17. The level-0 curriculum stage, with its exams, the training dashboard and the replay video.
+    - 16a. Curriculum feature flags (item A), before the level-0 curriculum.
+    - 16b. Loadouts (item B): the observation fields and the class-kit sampling, before the curriculum uses them in the engagement model and before engine confirmation (step 20). The puppet plugin's `inventory` commands come with step 20.
+17. The level-0 curriculum stage, with its exams, the local training dashboard (run folder and static page) and the replay video.
 18. The level-1 curriculum stages.
 19. The level-2 curriculum stages.
 20. Engine checkpoint runs with SourceTV demos.
-21. Distributed workers, only if still needed after the spike.
+21. Distributed workers, only if still needed after the spike. The container image and the Windows `.exe` are the workers (item C). The Temporal transport is only for workers in the cluster's reach.
