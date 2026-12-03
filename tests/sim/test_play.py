@@ -4,18 +4,22 @@ from __future__ import annotations
 
 import functools
 import json
+import time
 from pathlib import Path
 from typing import Any
 
 import imageio.v2 as imageio
 import imageio_ffmpeg  # type: ignore[import-untyped]
+import numpy as np
 import pytest
 from PIL import Image
 
 from mapgen.cli import main
 from mapgen.sim import play
+from mapgen.sim.bench import measure, summary_block
+from mapgen.sim.checkpoint import OUTCOMES
 from mapgen.sim.map import write_sim_map
-from mapgen.sim.workload import Scenario, WorkloadError, objective_scenario
+from mapgen.sim.workload import RoundResults, Scenario, WorkloadError, objective_scenario, summarize
 from tests.sim.jax_support import corridor_map
 
 SEED = 5
@@ -26,19 +30,69 @@ def _scenario() -> Scenario:
     return objective_scenario(corridor_map(), 2, 2, time_limit=30.0)
 
 
-def test_the_replayed_round_matches_the_batch_summary() -> None:
+def test_the_replayed_round_matches_the_batch_rounds() -> None:
     scenario = _scenario()
-    summary = play.play(scenario, seed=SEED, rounds=ROUNDS)
+    _, arrays = play.play(scenario, seed=SEED, rounds=ROUNDS)
     for r in range(ROUNDS):
         record = play.record_round(scenario, seed=SEED, round_index=r)
-        row = summary["rounds"][r]
-        assert record["round"] == row["round"] == r
-        assert record["outcome"] == row["outcome"]
-        assert record["ended_at"] == row["ended_at"]
-        assert record["stages_done"] == row["stages_done"]
-        assert record["alive_at_end"] == row["alive_at_end"]
-        assert record["positions_at_end"] == row["positions_at_end"] == record["ticks"][-1]["positions"]
-    assert len({json.dumps(row) for row in summary["rounds"]}) > 1
+        assert record["round"] == r
+        assert record["outcome"] == OUTCOMES[int(arrays["outcome"][r])]
+        ended = arrays["ended_at"][r]
+        assert record["ended_at"] == (None if np.isnan(ended) else round(float(ended), 3))
+        assert record["stages_done"] == [None if np.isnan(t) else round(float(t), 3) for t in arrays["stage_done"][r]]
+        assert record["alive_at_end"] == arrays["alive_at_end"][r].tolist()
+        assert record["positions_at_end"] == record["ticks"][-1]["positions"]
+        np.testing.assert_allclose(record["positions_at_end"], arrays["positions_at_end"][r], atol=0.06)
+    assert len({arrays["positions_at_end"][r].tobytes() for r in range(ROUNDS)}) > 1
+
+
+def test_the_summary_is_the_bench_summary_of_the_same_rounds_with_the_win_rate() -> None:
+    scenario = _scenario()
+    document, arrays = play.play(scenario, seed=SEED, rounds=ROUNDS)
+    results = RoundResults(arrays["outcome"], arrays["ended_at"], arrays["stage_done"])
+    assert document["summary"]["objectives_per_round"] == summarize(results).objectives_per_round
+    assert document["summary"]["seconds_per_objective"] == summary_block(summarize(results))["seconds_per_objective"]
+    wins = int((arrays["outcome"] == OUTCOMES.index("attackers_win")).sum())
+    assert document["summary"]["attackers_win_rate"] == wins / ROUNDS
+    assert document["schema"] == {"name": "sim_play", "version": 2}
+    assert document["rounds"] == ROUNDS
+
+
+def test_the_same_seed_gives_the_same_npz_arrays(tmp_path: Path) -> None:
+    scenario = _scenario()
+    loaded = []
+    for name in ("a", "b"):
+        file = tmp_path / f"{name}.npz"
+        play.run(scenario, seed=SEED, rounds=ROUNDS, rounds_file=file)
+        with np.load(file) as data:
+            loaded.append({k: data[k] for k in data.files})
+    assert sorted(loaded[0]) == sorted(loaded[1])
+    assert sorted(loaded[0]) == [
+        "alive_at_end",
+        "ended_at",
+        "outcome",
+        "positions_at_end",
+        "stage_done",
+        "team",
+    ]
+    for key in loaded[0]:
+        np.testing.assert_array_equal(loaded[0][key], loaded[1][key])
+
+
+def _seconds(rounds: int) -> float:
+    start = time.perf_counter()
+    play.play(_scenario(), seed=SEED, rounds=rounds)
+    return time.perf_counter() - start
+
+
+def test_play_costs_a_bounded_multiple_of_the_bench_time_for_the_same_rounds() -> None:
+    rounds = 256
+    _seconds(1)  # the first call loads the libraries
+    # Each call compiles its own batch, so the cost of one round is the fixed part; the rest scales with rounds.
+    fixed = min(_seconds(1) for _ in range(2))
+    played = _seconds(rounds)
+    record, _ = measure(_scenario(), "jax", seed=SEED, rounds=rounds, batch_size=rounds)
+    assert played - fixed < 20 * record["seconds"] + 1.0
 
 
 def test_the_same_seed_gives_the_same_summary_and_record_bytes(tmp_path: Path) -> None:
@@ -113,7 +167,8 @@ def test_the_command_writes_summary_and_replay(tmp_path: Path, capsys: pytest.Ca
         ]
     )
     assert code == 0
-    assert json.loads(out.read_bytes())["schema"] == {"name": "sim_play", "version": 1}
+    assert json.loads(out.read_bytes())["schema"] == {"name": "sim_play", "version": 2}
+    assert (tmp_path / "summary.npz").stat().st_size > 0
     assert gif.stat().st_size > 0
 
 

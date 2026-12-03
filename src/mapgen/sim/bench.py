@@ -78,7 +78,7 @@ def _merge(parts: Sequence[RoundResults]) -> RoundResults:
     )
 
 
-def _summary_block(summary: Summary) -> dict[str, Any]:
+def summary_block(summary: Summary) -> dict[str, Any]:
     nan_safe = None if math.isnan(summary.seconds_per_objective) else summary.seconds_per_objective
     return {"objectives_per_round": summary.objectives_per_round, "seconds_per_objective": nan_safe}
 
@@ -141,7 +141,7 @@ def measure(
         "rounds": played,
         "seconds": seconds,
         "rounds_per_minute": played / seconds * 60.0,
-        "summary": _summary_block(summary),
+        "summary": summary_block(summary),
         "live_round_ticks": live,
         "loop_ticks": loop,
         "agent_updates_per_second": live * agents / seconds,
@@ -181,7 +181,7 @@ def benchmark(
         "rounds": main["rounds"],
         "seconds": main["seconds"],
         "rounds_per_minute": main["rounds_per_minute"],
-        "summary": _summary_block(summary),
+        "summary": summary_block(summary),
         "live_round_ticks": main["live_round_ticks"],
         "loop_ticks": main["loop_ticks"],
         "agent_updates_per_second": main["agent_updates_per_second"],
