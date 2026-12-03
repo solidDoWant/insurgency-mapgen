@@ -1,8 +1,9 @@
 """Play rounds with the scripted JAX policies and draw an animated top-down replay of some of them.
 
 `play` runs the batch on the JAX core (`jax.default_backend()` picks the device) and returns the
-round summary. `record_round` plays one round again, tick by tick, with recording on: the same
-seed and round index give the same round, so the batch is not slowed down. The record is plain
+aggregate summary and the per-round arrays. `record_round` plays one round again with recording on,
+read on the device in the same loop: the same seed and round index give the same round, so the
+batch is not slowed down. The record is plain
 JSON (`sim_record`); `draw_frames` and `write_replay` draw the video from it alone.
 
 Agents have no facing in the simulator. The drawn facing is the direction to the agent's aim
@@ -11,26 +12,31 @@ target when it has one, else its last movement, else its last facing; the cone i
 
 from __future__ import annotations
 
-import itertools
 import math
+import sys
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
 
+import jax.numpy as jnp
 import numpy as np
+import numpy.typing as npt
 from PIL import Image, ImageDraw
 
 from mapgen.analyze.output import dumps
+from mapgen.sim.bench import summary_block
+from mapgen.sim.checkpoint import OUTCOMES
 from mapgen.sim.core import TICK, AgentSpec
-from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules, JaxEngagement, JaxPolicies
+from mapgen.sim.jaxbatch import TIME_DIGITS, JaxBatch, JaxCheckpointRules, JaxEngagement, JaxPolicies
 from mapgen.sim.jaxscripted import scripted_policies
 from mapgen.sim.map import SimMap
-from mapgen.sim.workload import Scenario, WorkloadError
+from mapgen.sim.workload import RoundResults, Scenario, WorkloadError, summarize
 
 SUMMARY_SCHEMA: Final = "sim_play"
 RECORD_SCHEMA: Final = "sim_record"
-SCHEMA_VERSION: Final = 1
+SCHEMA_VERSION: Final = 2
 POSITION_DIGITS: Final = 1
 MIN_SIZE: Final = 64
 MAX_SIZE: Final = 4096
@@ -44,6 +50,7 @@ DEAD_COLOUR: Final = (150, 150, 150)
 OBJECTIVE_COLOURS: Final = ((240, 200, 60), (90, 200, 120))  # active, taken
 VIDEO_SUFFIXES: Final = (".mp4", ".gif")
 FPS: Final = 10
+PHASES: Final = ("simulate", "summarise", "record", "render")
 LEGEND_BAND: Final = 38  # pixels under the map
 
 
@@ -72,35 +79,33 @@ class _Play:
             ends_on_arrival=False,
         )
 
-    def orders(self, name: str, fill: int) -> np.ndarray[Any, Any]:
-        """The last order `name` of each agent of round 0 (`fill` for agents with none), from the policy hook."""
-        own = self.batch.hook_state[0]
-        out = np.full(len(self.batch.agents), fill, dtype=np.int64)
-        for team, players in self.policies._players.items():
-            out[players] = own[f"{name}.{team}"][0]
-        return out
+    def results(self) -> Rounds:
+        """The finished batch as arrays, one row for each round."""
+        batch = self.batch
+        ruled = batch.hook_state[batch.hooks.index(self.rules)]
+        ended_ticks = batch.state["ended_tick"].astype(np.int64)
+        done_ticks = ruled["stage_done"].astype(np.int64)
+        return Rounds(
+            outcome=ruled["outcome"].astype(np.int64),
+            ended_at=np.where(ended_ticks < 0, np.nan, ended_ticks * TICK),
+            stage_done=np.where(done_ticks < 0, np.nan, done_ticks * TICK),
+            alive_at_end=np.asarray(batch.alive, dtype=np.bool_),
+            positions_at_end=np.asarray(batch.positions[:, :, :2], dtype=np.float32),
+        )
 
-    def summary_rounds(self) -> list[dict[str, Any]]:
-        played = self.batch.document()["rounds"]
-        ruled = self.rules.document(self.batch)["rounds"]
-        assert isinstance(played, list)
-        assert isinstance(ruled, list)
-        rounds = []
-        for r, (a, b) in enumerate(zip(played, ruled, strict=True)):
-            rounds.append(
-                {
-                    "round": b["round"],
-                    "outcome": b["outcome"],
-                    "ended_at": b["ended_at"],
-                    "stages_done": b["stages_done"],
-                    "alive_at_end": [bool(x) for x in self.batch.alive[r]],
-                    "positions_at_end": [
-                        [round(float(v), POSITION_DIGITS) for v in p[:2]] for p in self.batch.positions[r]
-                    ],
-                    "agents": [{"agent": x["agent"], "team": x["team"]} for x in a["agents"]],
-                }
-            )
-        return rounds
+
+@dataclass(frozen=True)
+class Rounds:
+    """What each round of a batch ended with. Times are game seconds, NaN when it did not happen."""
+
+    outcome: npt.NDArray[np.int64]  # index into `mapgen.sim.checkpoint.OUTCOMES`
+    ended_at: npt.NDArray[np.float64]
+    stage_done: npt.NDArray[np.float64]  # R x S
+    alive_at_end: npt.NDArray[np.bool_]  # R x A
+    positions_at_end: npt.NDArray[np.float32]  # R x A x 2
+
+    def results(self) -> RoundResults:
+        return RoundResults(self.outcome, self.ended_at, self.stage_done)
 
 
 def _check(scenario: Scenario, rounds: int) -> None:
@@ -110,53 +115,99 @@ def _check(scenario: Scenario, rounds: int) -> None:
         raise WorkloadError("the simulator map has no ray matrix; pass --bsp once to compute it")
 
 
-def play(scenario: Scenario, *, seed: int, rounds: int) -> dict[str, Any]:
-    """Play `rounds` rounds as one batch and return the summary document."""
+def play(
+    scenario: Scenario, *, seed: int, rounds: int, timings: dict[str, float] | None = None
+) -> tuple[dict[str, Any], dict[str, np.ndarray[Any, Any]]]:
+    """Play `rounds` rounds as one batch; return the summary document and the per-round arrays.
+
+    When `timings` is given, it gets the seconds of the `simulate` and `summarise` phases.
+
+    The arrays are `outcome`, `ended_at`, `stage_done`, `alive_at_end`, `positions_at_end` and `team`.
+    """
     _check(scenario, rounds)
     run = _Play(scenario, seed=seed, rounds=rounds, first_round=0)
+    start = time.perf_counter()
     run.batch.run()
-    return {
+    simulated = time.perf_counter()
+    results = run.results()
+    summary = summarize(results.results())
+    attackers_won = int((results.outcome == OUTCOMES.index("attackers_win")).sum())
+    document = {
         "schema": {"name": SUMMARY_SCHEMA, "version": SCHEMA_VERSION},
         "map": scenario.sim_map.map_name,
         "seed": seed,
         "time_limit": scenario.time_limit,
-        "rounds": run.summary_rounds(),
+        "rounds": rounds,
+        "summary": {**summary_block(summary), "attackers_win_rate": attackers_won / rounds},
+        "outcomes": {name: int((results.outcome == i).sum()) for i, name in enumerate(OUTCOMES)},
     }
+    if timings is not None:
+        timings["simulate"] = simulated - start
+        timings["summarise"] = time.perf_counter() - simulated
+    arrays = {
+        "outcome": results.outcome,
+        "ended_at": results.ended_at,
+        "stage_done": results.stage_done,
+        "alive_at_end": results.alive_at_end,
+        "positions_at_end": results.positions_at_end,
+        "team": np.asarray(run.batch.team, dtype=np.int64),
+    }
+    return document, arrays
 
 
 def record_round(scenario: Scenario, *, seed: int, round_index: int) -> dict[str, Any]:
-    """Play round `round_index` of `seed` again, one tick at a time, and return its per-tick record."""
+    """Play round `round_index` of `seed` again with recording on and return its per-tick record.
+
+    The record is read on the device inside the batch loop, so a round costs about as much as in the batch.
+    """
     _check(scenario, 1)
     if round_index < 0:
         raise WorkloadError("a round index is not negative")
     run = _Play(scenario, seed=seed, rounds=1, first_round=round_index)
     batch = run.batch
     stage_hook = batch.hooks.index(run.rules)
+    count = len(batch.agents)
 
-    def frame() -> dict[str, Any]:
-        fire = run.orders("fire", 0)
-        aim = run.orders("aim_agent", -1)
-        alive = batch.alive[0]
+    def orders(own: dict[str, Any], name: str, fill: int) -> Any:
+        out = jnp.full(count, fill, dtype=jnp.int32)
+        for team, players in run.policies._players.items():
+            out = out.at[jnp.asarray(players)].set(own[f"{name}.{team}"].astype(jnp.int32))
+        return out
+
+    def probe(core: dict[str, Any], own: list[dict[str, Any]]) -> dict[str, Any]:
+        alive = core["alive"]
+        fire = orders(own[0], "fire", 0)
+        aim = orders(own[0], "aim_agent", -1)
         return {
-            "tick": batch.tick,
-            "stage": int(batch.hook_state[stage_hook]["stage"][0]),
-            "progress": round(float(batch.hook_state[stage_hook]["progress"][0]), 3),
-            "alive": [bool(x) for x in alive],
-            "positions": [[round(float(v), POSITION_DIGITS) for v in p[:2]] for p in batch.positions[0]],
-            "aim": [int(a) if f and live else -1 for a, f, live in zip(aim, fire, alive, strict=True)],
+            "stage": own[stage_hook]["stage"],
+            "progress": own[stage_hook]["progress"],
+            "alive": alive,
+            "positions": core["positions"][:, :2],
+            "aim": jnp.where((fire != 0) & alive, aim, -1),
         }
 
-    ticks = [frame()]
-    while not batch.finished:
-        batch.step()
-        ticks.append(frame())
-    deaths = [
-        {"tick": b["tick"], "agent": a}
-        for prev, b in itertools.pairwise(ticks)
-        for a, (was, now) in enumerate(zip(prev["alive"], b["alive"], strict=True))
-        if was and not now
+    frames = batch.run_recorded(probe)
+    frames = {name: value[:, 0] for name, value in frames.items()}
+    count_ticks = frames["alive"].shape[0]
+    alive_rows = frames["alive"].tolist()
+    stage_rows = frames["stage"].tolist()
+    progress_rows = np.round(frames["progress"].astype(np.float64), 3).tolist()
+    position_rows = np.round(frames["positions"].astype(np.float64), POSITION_DIGITS).tolist()
+    aim_rows = frames["aim"].tolist()
+    ticks = [
+        {
+            "tick": i,
+            "stage": stage_rows[i],
+            "progress": progress_rows[i],
+            "alive": alive_rows[i],
+            "positions": position_rows[i],
+            "aim": aim_rows[i],
+        }
+        for i in range(count_ticks)
     ]
-    summary = run.summary_rounds()[0]
+    died = frames["alive"][:-1] & ~frames["alive"][1:]
+    deaths = [{"tick": int(t) + 1, "agent": int(a)} for t, a in np.argwhere(died)]
+    results = run.results()
     return {
         "schema": {"name": RECORD_SCHEMA, "version": SCHEMA_VERSION},
         "map": scenario.sim_map.map_name,
@@ -165,14 +216,18 @@ def record_round(scenario: Scenario, *, seed: int, round_index: int) -> dict[str
         "tick_seconds": TICK,
         "teams": [int(t) for t in batch.team],
         "attacking_team": run.attackers,
-        "outcome": summary["outcome"],
-        "ended_at": summary["ended_at"],
-        "stages_done": summary["stages_done"],
-        "alive_at_end": summary["alive_at_end"],
-        "positions_at_end": summary["positions_at_end"],
+        "outcome": OUTCOMES[int(results.outcome[0])],
+        "ended_at": _seconds(results.ended_at[0]),
+        "stages_done": [_seconds(t) for t in results.stage_done[0]],
+        "alive_at_end": [bool(x) for x in results.alive_at_end[0]],
+        "positions_at_end": position_rows[-1],
         "deaths": deaths,
         "ticks": ticks,
     }
+
+
+def _seconds(value: Any) -> float | None:
+    return None if math.isnan(value) else round(float(value), TIME_DIGITS)
 
 
 def record_bytes(records: Sequence[dict[str, Any]]) -> bytes:
@@ -366,6 +421,7 @@ def run(
     *,
     seed: int,
     rounds: int,
+    rounds_file: Path | None = None,
     replay: Path | None = None,
     replay_rounds: str = "0",
     record: Path | None = None,
@@ -374,18 +430,35 @@ def run(
 ) -> bytes:
     """Play the batch, then replay the chosen rounds with recording on. Returns the summary JSON bytes.
 
-    The replay and the record files are written when asked for. A replay file holds the chosen
-    rounds one after the other.
+    `rounds_file` gets the per-round arrays as an `.npz`. The replay and the record files are
+    written when asked for. A replay file holds the chosen rounds one after the other.
     """
     if replay is not None and replay.suffix.lower() not in VIDEO_SUFFIXES:
         raise WorkloadError(f"the replay file must end in one of {list(VIDEO_SUFFIXES)}")
     chosen = parse_rounds(replay_rounds, rounds) if replay is not None or record is not None else []
-    summary = play(scenario, seed=seed, rounds=rounds)
+    timings: dict[str, float] = {}
+    summary, arrays = play(scenario, seed=seed, rounds=rounds, timings=timings)
+    if rounds_file is not None:
+        summary = {**summary, "rounds_file": rounds_file.name}
+        np.savez(rounds_file, **arrays)  # type: ignore[arg-type]
     if chosen:
+        start = time.perf_counter()
         records = [record_round(scenario, seed=seed, round_index=r) for r in chosen]
+        timings["record"] = time.perf_counter() - start
         if record is not None:
             record.write_bytes(record_bytes(records))
         if replay is not None:
+            start = time.perf_counter()
             frames = [f for item in records for f in draw_frames(scenario.sim_map, item, size=size, step=step)]
             write_replay(frames, replay)
+            timings["render"] = time.perf_counter() - start
+    print(timing_line(timings), file=sys.stderr, flush=True)
     return dumps(summary)
+
+
+def timing_line(timings: dict[str, float]) -> str:
+    """One line for stderr: the device JAX runs on and the seconds of each phase that ran."""
+    import jax  # noqa: PLC0415
+
+    phases = ", ".join(f"{name} {timings[name]:.1f} s" for name in PHASES if name in timings)
+    return f"play: device {jax.default_backend()}; {phases}"

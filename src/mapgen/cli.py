@@ -1095,6 +1095,7 @@ def _sim_play(arguments: argparse.Namespace) -> int:
             scenario,
             seed=arguments.seed,
             rounds=arguments.rounds,
+            rounds_file=None if arguments.out is None else arguments.out.with_suffix(".npz"),
             replay=arguments.replay,
             replay_rounds=arguments.replay_rounds,
             record=arguments.record,

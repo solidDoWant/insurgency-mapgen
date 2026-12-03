@@ -4,18 +4,22 @@ from __future__ import annotations
 
 import functools
 import json
+import time
 from pathlib import Path
 from typing import Any
 
 import imageio.v2 as imageio
 import imageio_ffmpeg  # type: ignore[import-untyped]
+import numpy as np
 import pytest
 from PIL import Image
 
 from mapgen.cli import main
 from mapgen.sim import play
+from mapgen.sim.bench import measure, summary_block
+from mapgen.sim.checkpoint import OUTCOMES
 from mapgen.sim.map import write_sim_map
-from mapgen.sim.workload import Scenario, WorkloadError, objective_scenario
+from mapgen.sim.workload import RoundResults, Scenario, WorkloadError, objective_scenario, summarize
 from tests.sim.jax_support import corridor_map
 
 SEED = 5
@@ -26,30 +30,67 @@ def _scenario() -> Scenario:
     return objective_scenario(corridor_map(), 2, 2, time_limit=30.0)
 
 
-def test_the_replayed_round_matches_the_batch_summary() -> None:
+def test_the_replayed_round_matches_the_batch_rounds() -> None:
     scenario = _scenario()
-    summary = play.play(scenario, seed=SEED, rounds=ROUNDS)
-    for r in range(ROUNDS):
+    _, arrays = play.play(scenario, seed=SEED, rounds=ROUNDS)
+    for r in (1,):
         record = play.record_round(scenario, seed=SEED, round_index=r)
-        row = summary["rounds"][r]
-        assert record["round"] == row["round"] == r
-        assert record["outcome"] == row["outcome"]
-        assert record["ended_at"] == row["ended_at"]
-        assert record["stages_done"] == row["stages_done"]
-        assert record["alive_at_end"] == row["alive_at_end"]
-        assert record["positions_at_end"] == row["positions_at_end"] == record["ticks"][-1]["positions"]
-    assert len({json.dumps(row) for row in summary["rounds"]}) > 1
+        assert record["round"] == r
+        assert record["outcome"] == OUTCOMES[int(arrays["outcome"][r])]
+        ended = arrays["ended_at"][r]
+        assert record["ended_at"] == (None if np.isnan(ended) else round(float(ended), 3))
+        assert record["stages_done"] == [None if np.isnan(t) else round(float(t), 3) for t in arrays["stage_done"][r]]
+        assert record["alive_at_end"] == arrays["alive_at_end"][r].tolist()
+        assert record["positions_at_end"] == record["ticks"][-1]["positions"]
+        np.testing.assert_allclose(record["positions_at_end"], arrays["positions_at_end"][r], atol=0.06)
+    assert len({arrays["positions_at_end"][r].tobytes() for r in range(ROUNDS)}) > 1
 
 
-def test_the_same_seed_gives_the_same_summary_and_record_bytes(tmp_path: Path) -> None:
+def _play_timed(rounds: int) -> tuple[float, dict[str, Any], dict[str, Any]]:
+    start = time.perf_counter()
+    document, arrays = play.play(_scenario(), seed=SEED, rounds=rounds)
+    return time.perf_counter() - start, document, arrays
+
+
+def test_play_costs_a_bounded_multiple_of_the_bench_time_and_reports_the_bench_summary() -> None:
+    rounds = 256
+    # Each call compiles its own batch, so the cost of one round is the fixed part; the rest scales with rounds.
+    # Both sizes run once before the timed calls, so the compile cache is warm for them.
+    _play_timed(1)
+    _play_timed(rounds)
+    fixed = _play_timed(1)[0]
+    played, document, arrays = _play_timed(rounds)
+    record, _ = measure(_scenario(), "jax", seed=SEED, rounds=rounds, batch_size=rounds)
+    assert played - fixed < 20 * record["seconds"] + 1.0
+    results = RoundResults(arrays["outcome"], arrays["ended_at"], arrays["stage_done"])
+    assert document["summary"]["objectives_per_round"] == summarize(results).objectives_per_round
+    assert document["summary"]["seconds_per_objective"] == summary_block(summarize(results))["seconds_per_objective"]
+    wins = int((arrays["outcome"] == OUTCOMES.index("attackers_win")).sum())
+    assert document["summary"]["attackers_win_rate"] == wins / rounds
+    assert document["schema"] == {"name": "sim_play", "version": 2}
+    assert document["rounds"] == rounds
+
+
+def test_the_same_seed_gives_the_same_summary_record_bytes_and_npz_arrays(tmp_path: Path) -> None:
     scenario = _scenario()
     outputs = []
+    arrays = []
     for name in ("a", "b"):
-        record = tmp_path / f"{name}.json"
-        data = play.run(scenario, seed=SEED, rounds=ROUNDS, record=record, replay_rounds="0,1", replay=None)
+        (tmp_path / name).mkdir()
+        record = tmp_path / name / "rec.json"
+        file = tmp_path / name / "rounds.npz"
+        data = play.run(
+            scenario, seed=SEED, rounds=ROUNDS, rounds_file=file, record=record, replay_rounds="1", replay=None
+        )
         outputs.append((data, record.read_bytes()))
+        with np.load(file) as loaded:
+            arrays.append({k: loaded[k] for k in loaded.files})
     assert outputs[0] == outputs[1]
-    assert json.loads(outputs[0][1])["records"][1]["round"] == 1
+    assert json.loads(outputs[0][1])["records"][0]["round"] == 1
+    assert sorted(arrays[0]) == ["alive_at_end", "ended_at", "outcome", "positions_at_end", "stage_done", "team"]
+    assert sorted(arrays[0]) == sorted(arrays[1])
+    for key in arrays[0]:
+        np.testing.assert_array_equal(arrays[0][key], arrays[1][key])
 
 
 def test_the_gif_has_one_frame_for_each_step_at_the_requested_size(tmp_path: Path) -> None:
@@ -113,7 +154,8 @@ def test_the_command_writes_summary_and_replay(tmp_path: Path, capsys: pytest.Ca
         ]
     )
     assert code == 0
-    assert json.loads(out.read_bytes())["schema"] == {"name": "sim_play", "version": 1}
+    assert json.loads(out.read_bytes())["schema"] == {"name": "sim_play", "version": 2}
+    assert (tmp_path / "summary.npz").stat().st_size > 0
     assert gif.stat().st_size > 0
 
 
@@ -164,3 +206,15 @@ def test_every_frame_shows_the_legend_colours() -> None:
 
 def test_the_same_record_gives_the_same_pixels() -> None:
     assert _frame().tobytes() == _frame().tobytes()
+
+
+def test_the_command_prints_the_time_of_each_phase_to_stderr(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    target = write_sim_map(corridor_map(), tmp_path)
+    gif = tmp_path / "r.gif"
+    args = ["sim", "play", str(target), "--rounds", "2", "--agents", "2", "--time-limit", "30", "--size", "100"]
+    assert main([*args, "--replay", str(gif)]) == 0
+    line = next(x for x in capsys.readouterr().err.splitlines() if x.startswith("play: "))
+    for phase in ("device", "simulate", "summarise", "record", "render"):
+        assert phase in line

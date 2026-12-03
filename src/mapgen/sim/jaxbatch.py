@@ -404,6 +404,20 @@ class JaxBatch:
             while not self.finished:
                 self.step()
             return
+        self._loop(None)
+
+    def run_recorded(self, probe: Callable[[State, list[State]], Any]) -> Any:
+        """`run`, and return what `probe(core, hook states)` reads from each round after each tick.
+
+        The probe sees one round (the loop is vmapped over rounds) and returns a pytree of arrays.
+        The result stacks its values over the ticks played, first axis ticks (the state before the
+        first tick is entry 0), then rounds. The whole record is built on the device in one loop.
+        """
+        if not all(isinstance(h, JaxHook) for h in self.hooks):
+            raise ValueError("recording needs JAX hooks only")
+        return self._loop(probe)
+
+    def _loop(self, probe: Callable[[State, list[State]], Any] | None) -> Any:
         hooks = [self._hook_fn(i) for i in range(len(self.hooks))]
 
         def one(s: State, own: list[State], key: Any, tick: Any) -> tuple[State, list[State]]:
@@ -415,21 +429,51 @@ class JaxBatch:
 
         every = jax.vmap(one, in_axes=(0, 0, 0, None))
 
-        def body(carry: tuple[Any, State, list[State]]) -> tuple[Any, State, list[State]]:
-            tick, s, own = carry
-            tick = tick + 1
-            s, own = every(s, own, keys, tick)
-            return tick, s, own
-
-        def going(carry: tuple[Any, State, list[State]]) -> Any:
-            return ~jnp.all(carry[1]["round_over"])
-
         keys = jnp.asarray(self.keys)
-        loop = jax.jit(lambda c: jax.lax.while_loop(going, body, c))
-        tick, state, own = loop((jnp.asarray(self.tick, jnp.int32), self.state, self.hook_state))
+        start = (jnp.asarray(self.tick, jnp.int32), self.state, self.hook_state)
+        if probe is None:
+
+            def body(carry: tuple[Any, State, list[State]]) -> tuple[Any, State, list[State]]:
+                tick, s, own = carry
+                tick = tick + 1
+                s, own = every(s, own, keys, tick)
+                return tick, s, own
+
+            def going(carry: tuple[Any, State, list[State]]) -> Any:
+                return ~jnp.all(carry[1]["round_over"])
+
+            tick, state, own = jax.jit(lambda c: jax.lax.while_loop(going, body, c))(start)
+            recorded = None
+        else:
+            read = jax.vmap(probe)
+            first = jax.eval_shape(read, self.state, self.hook_state)
+            size = self.limit_ticks + 1 - self.tick
+
+            def buffer(leaf: Any) -> Any:
+                return jnp.zeros((size, *leaf.shape), leaf.dtype)
+
+            def put(buf: Any, frame: Any, at: Any) -> Any:
+                return jax.tree_util.tree_map(lambda b, f: b.at[at].set(f), buf, frame)
+
+            def rbody(carry: Any) -> Any:
+                tick, s, own, buf = carry
+                tick = tick + 1
+                s, own = every(s, own, keys, tick)
+                return tick, s, own, put(buf, read(s, own), tick - start[0])
+
+            def rgoing(carry: Any) -> Any:
+                return ~jnp.all(carry[1]["round_over"])
+
+            def rrun(c: Any) -> Any:
+                buf = put(jax.tree_util.tree_map(buffer, first), read(c[1], c[2]), 0)
+                return jax.lax.while_loop(rgoing, rbody, (*c, buf))
+
+            tick, state, own, buf = jax.jit(rrun)(start)
+            recorded = jax.tree_util.tree_map(lambda b: np.asarray(b)[: int(tick) - self.tick + 1], buf)
         self.tick = int(tick)
         self.state = self._host(state)
         self.hook_state = [self._host(o) for o in own]
+        return recorded
 
     def place(self, mask: np.ndarray[Any, Any], area_ids: np.ndarray[Any, Any]) -> None:
         """Stand the agents of `mask` (R x A) still, alive, in the nav areas `area_ids` (R x A)."""
