@@ -19,6 +19,7 @@ from mapgen.analyze.ranges import compute_ranges, load_documents
 from mapgen.build import gate, navcompare, spawn_stay
 from mapgen.build import idle as bot_idle
 from mapgen.build import playtest as pt
+from mapgen.build import reaction as bot_reaction
 from mapgen.build import telemetry as round_telemetry
 from mapgen.build.loop import Step, loop_document, run_steps, write_loop
 from mapgen.build.models import (
@@ -67,6 +68,7 @@ from mapgen.generate.loop import (
     Transcript,
     generate,
 )
+from mapgen.geometry.collision import load_collision_mesh
 from mapgen.geometry.displacement import DisplacementError
 from mapgen.geometry.phy import PhyError
 from mapgen.model.botlog import BotLogError, read_log
@@ -897,6 +899,7 @@ def _add_build_command(commands: "argparse._SubParsersAction[argparse.ArgumentPa
     _add_nav_compare_parser(commands)
     _add_bot_idle_parser(commands)
     _add_spawn_stay_parser(commands)
+    _add_bot_reaction_parser(commands)
 
 
 def _add_remote_build_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
@@ -1148,6 +1151,35 @@ def _add_spawn_stay_parser(commands: "argparse._SubParsersAction[argparse.Argume
     parser.add_argument("logs", type=Path, nargs="+", help="one server log file per round")
     parser.add_argument("--stage", type=int, default=0, help="the active stage (default 0)")
     parser.set_defaults(handler=_spawn_stay)
+
+
+def _bot_reaction(arguments: argparse.Namespace) -> int:
+    try:
+        mesh = load_collision_mesh(arguments.bsp)
+        rounds = []
+        for log in arguments.logs:
+            lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
+            parsed = round_telemetry.parse_round(lines)
+            rounds.append(bot_reaction.measure(parsed.samples, parsed.fires, parsed.deaths, mesh))
+    except (*INPUT_ERRORS, OSError) as error:
+        print(f"mapgen: {error}", file=sys.stderr)
+        return 1
+    sys.stdout.write(bot_reaction.measure_json(rounds))
+    return 0
+
+
+def _add_bot_reaction_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
+    parser = commands.add_parser(
+        "bot-reaction",
+        help="measure how long Insurgent bots take to react after they see a puppet",
+        description=(
+            "Read the telemetry lines of rounds on one map and print JSON with each Insurgent bot's time from "
+            "its first sight of a Security puppet to its first turn, move or shot, and a summary."
+        ),
+    )
+    parser.add_argument("--bsp", type=Path, required=True, help="the compiled map the rounds were played on")
+    parser.add_argument("logs", type=Path, nargs="+", help="one server log file per round")
+    parser.set_defaults(handler=_bot_reaction)
 
 
 def _add_nav_compare_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:

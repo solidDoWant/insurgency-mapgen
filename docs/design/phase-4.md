@@ -37,14 +37,14 @@ Phase 3's stock bots are poor playtesters: Security co-op bots only escort a hum
    - **Library versions.** Ray results depend on the embree and trimesh versions. A bump of `uv.lock` can change the simulator's bytes, and it triggers recalibration.
 3. **Policy interface.** One interface for both worlds, and the simulator and the engine puppets run the same policy code.
    - **Build.** The policy is built once per round from the simulator map, the stage state and a seed derived from (round seed, team).
-   - **Call.** It is called every 0.1 game seconds, for one team at a time. A call takes the observations of that team's agents and returns one command per agent. The policy keeps state (rotation, group spacing and route choice need memory and the team's view). A recorded stream starts at round start, so replaying it from the start gives the same commands. The call has two forms (decision 75). The one-round form takes the observations of one round, and the puppets use it. The batch form takes one team in every round of a batch at once, as NumPy arrays in and out, and the simulator uses it. The scripted policies have both forms, with no Python loop over agents on the hot path. Both forms give the same commands on the same observations, and a test shows it. To use all CPUs, the simulator splits the rounds of a seed into one batch per CPU. Each round keeps its own seed, so the split does not change the results.
+   - **Call.** It is called every 0.1 game seconds, for one team at a time. This 0.1-second call is the level-1 (skills) rate of the policy hierarchy (Part 9), and level 2 (the team commander) decides about once a game second. A call takes the observations of that team's agents and returns one command per agent. The policy keeps state (rotation, group spacing and route choice need memory and the team's view). A recorded stream starts at round start, so replaying it from the start gives the same commands. The call has two forms (decision 75). The one-round form takes the observations of one round, and the puppets use it. The batch form takes one team in every round of a batch at once, as NumPy arrays in and out, and the simulator uses it. The scripted policies have both forms, with no Python loop over agents on the hot path. Both forms give the same commands on the same observations, and a test shows it. To use all CPUs, the simulator splits the rounds of a seed into one batch per CPU. Each round keeps its own seed, so the split does not change the results.
    - **Observation.** Own position (Hammer units, map frame), nav area id, view yaw and pitch (degrees), health (0 to 100), visible enemies and allies with positions, objective state, and recent events. Times are game seconds since round start.
-   - **Command.** A move: one of 8 directions, stop, or "path to area `id`". A stance: stand, crouch or prone. An aim target: an agent id or a world point in Hammer units. Fire: yes or no.
-4. **Scripted policies (first).** Attackers pick a route to the active objective (one of Phase 1's `approaches` for the stage), with spread across the routes, move in loose groups with spacing, take cover when engaged, and capture. Defenders hold positions near the objective, rotate between them, and counterattack when the settings allow it. Parameters (spread, aggression, reaction) are a small set that calibration fits. Aim is rule-based: the nearest visible enemy, a reaction delay and an aim-error model. The simulator and the puppets use the same aim model.
+   - **Command.** A move: one of 8 directions, stop, or "path to area `id`". A stance: stand, crouch or prone. An aim target: an agent id or a world point in Hammer units. Fire: yes or no. In the hierarchy (Part 9), these commands are the level-0 intents. Level 1 sends them, and the level-0 primitives ("pie corner", "peek", "strafe-shoot") join them in Order of work step 10.
+4. **Scripted policies (first).** Attackers pick a route to the active objective (one of Phase 1's `approaches` for the stage), with spread across the routes, move in loose groups with spacing, take cover when engaged, and capture. Defenders hold positions near the objective, rotate between them, and counterattack when the settings allow it. Parameters (spread, aggression, reaction) are a small set that calibration fits. Aim is rule-based: the nearest visible enemy, a reaction delay and an aim-error model. The simulator and the puppets use the same aim model. These scripted policies become the first versions of levels 0 to 2 (Part 9). Order of work step 9 splits them into the three levels with no change in behaviour.
 5. **Puppet players in the engine.** A SourceMod plugin (`mapgen_puppet`) creates fake clients and drives them each tick through `OnPlayerRunCmd`. Fake clients are not NextBots, so the engine does not override their input (tug2's notes). The plugin sends observations to an external **brain** and applies its commands.
    - **Teams.** Puppets play Security (the attackers). Stock bots play the Insurgents (the defenders). Counterattacks are off and the timescale is 4. The sim's scripted defenders are therefore calibrated against stock bots, and Part 6 says so in its report.
    - **Brain.** The brain runs inside the build worker's Python process in the round server's pod. It talks to the plugin over a local socket. The 32-bit round-server image gets no new Python, so the builder image needs no new Python. The brain loads the simulator map of the map being played.
-   - **Rate.** The brain decides every 0.1 game seconds, so at timescale 4 it decides every 0.025 wall seconds. The rate is in game time, as in the simulator.
+   - **Rate.** The brain decides every 0.1 game seconds, so at timescale 4 it decides every 0.025 wall seconds. The rate is in game time, as in the simulator. The brain runs levels 1 and 2 (Part 9). The plugin runs level 0 every tick: it carries out the brain's intents and primitives and interpolates between the brain's 10 Hz intents.
    - **Aim.** The plugin does not snap the view to the target. It follows the shared aim model, including the reaction delay and the aim error.
    - **Option.** Puppets run on the existing build service's round servers as a build option (`puppets: N`). There is no new service.
 6. **Calibration (`mapgen sim calibrate`).**
@@ -58,6 +58,37 @@ Phase 3's stock bots are poor playtesters: Security co-op bots only escort a hum
    - **Failure.** A simulator failure is a blocking finding that goes back to the Builder, and it uses up a revision.
    - **Shadow mode.** With `--sim-shadow`, every revision goes to both the simulator and the engine. The run records both verdicts. The simulator pass/fail comparison against the engine (false negatives included) is measured in this mode.
 8. **Human data (later in this phase).** The owner is adding anonymized telemetry to the tug2 servers. This phase defines the trace format the simulator and calibration read, and ingests it when it exists. A trace holds a schema version, a random id per session (no names, no SteamIDs), positions in Hammer units at 16 Hz or better, view yaw and pitch in degrees, and events with times in seconds. To compare a trace with engine telemetry, both are resampled to 5 seconds. The fixture trace is synthetic or recorded by the operator on a project map. Traces from tug2 never enter git. Behaviour cloning from those traces (an MLMove-sized model, trained on the owner's RTX 4090 with limited access) comes after the scripted policies are calibrated. Running any training job needs the owner's approval first, because it is a new workload.
+9. **Hierarchical policies, co-evolution and engine confirmation (decision 71).** The owner decided that the policies become a hierarchy of three levels. The hierarchy replaces the flat team policy of Parts 3 and 4. The shared policy interface (Part 3) stays.
+   - **Policy hierarchy.**
+
+     | Level | Cadence | Input and output | First version | Learned later from |
+     |---|---|---|---|---|
+     | **0. Motor control** (per bot) | Every tick: 64 Hz in the engine plugin, the simulator's kinematics in the simulator | Low-level intents ("move to p", "aim at (x,y,z)") and primitives ("pie corner", "peek", "strafe-shoot") in, usercmds (engine) or kinematic steps (simulator) out | Scripted controllers: smooth aim with a human-like delay and error, corner slicing, peeking | Human traces (behaviour cloning). Human-likeness lives at this level, and it needs the least data. |
+     | **1. Skills** (per bot) | About 10 Hz, the same code in the simulator and the engine | Goals ("clear room R", "move to the objective by a route", "hold an angle", "fall back") in, level-0 intents and primitives out | State machines or behaviour trees | Evolution of the skill parameters, later behaviour cloning |
+     | **2. Team commander** (per team) | About 1 Hz, the same code in both | Team state (objective, known enemies, alive count) in, roles and goals per bot out ("3 cover the north door, 3 capture") | Scripted roles | Co-evolution and self-play (a small search space) |
+
+     Only level 0 is different in the simulator and the engine. The puppet plugin runs the level-0 primitives tick by tick. It interpolates between the brain's 10 Hz intents.
+   - **Human-likeness limits.** These limits are fixed. Evolution never changes them:
+     - the game's movement speeds;
+     - the reaction time and the aim error from the calibrated engagement model;
+     - sight only through real visibility;
+     - teammates share a sighting only after a delay;
+     - noise on the timing of decisions.
+   - **Adversarial co-evolution.** It runs on the CPU only.
+     - There are two populations: attackers and defenders. A genome holds level-2 parameters and level-1 parameters.
+     - Each genome is scored against samples of the other population and against a **hall of fame** of past champions, as OpenAI Five played 20% of its games against past opponents. The hall of fame prevents cycling.
+     - A **MAP-Elites archive** keeps the best genome for each style (route, aggression, group size). Maps are then tested against varied play.
+     - The search uses CMA-ES or differential evolution.
+     - Genomes are scored across many maps: the 13 stock maps and generated maps that rotate. Later, hundreds of Workshop maps from the owner's main and test servers join them. The Workshop corpus is a separate later item. Workshop content stays on Harbor and the VM, never in git. Navs are generated where they are missing, and maps whose objective scripts fail are skipped.
+     - The simulator's parameters stay frozen at their calibrated values while the populations evolve.
+   - **Per-map exploit search.** On a generated map, the exploit search plays a few thousand simulated rounds in 2 to 5 minutes. It starts from the archive. It reports four findings:
+     - the best attackers win too easily (the map is indefensible);
+     - the best defenders always hold (the map is unwinnable);
+     - most kills are at or near the spawn zones;
+     - the outcome depends on one sight line or one route.
+
+     The findings run in **shadow mode** until they agree with the engine. In shadow mode, the gate records the findings, but they do not block a map.
+   - **Engine confirmation.** Puppets replay the top strategies of each map in the engine, with the same level-1 and level-2 code. Puppets also replay them on the stock maps from time to time. A disagreement between the engine and the simulator is a simulator error, and it goes back into calibration (the surrogate-exploitation guard).
 
 ## Scenario 7 terms
 
@@ -71,6 +102,7 @@ Phase 3's stock bots are poor playtesters: Security co-op bots only escort a hum
 
 - The **engine is the referee.** The simulator never passes a map on its own.
 - Calibration reruns whenever the simulator, the policies or the builder image change, and on a schedule against a fixed sample of generated maps, so an optimizer can't drift into the simulator's blind spots (the surrogate-exploitation failure).
+- The engine confirmation loop (Part 9) is part of this guard. Puppets replay the top strategies in the engine, and each disagreement with the simulator goes back into calibration.
 - A bump of `uv.lock` can change the simulator's bytes and triggers recalibration.
 - Out of scope at first: grenades, suppression, sound, peeking and leaning. Each is added only if the ranking test fails without it.
 
@@ -79,6 +111,7 @@ Phase 3's stock bots are poor playtesters: Security co-op bots only escort a hum
 - GAN or GAIL training; pixel-based policies; a map-generating GAN.
 - A new cluster service. The simulator runs as a library and CLI (on the VM, in CI for small cases, and in the existing build service's workers). Puppets run inside the existing round servers.
 - GPU training before the owner approves it.
+- Without the owner's approval: neural level-0 and level-1 policies (trained on the owner's RTX 4090), behaviour cloning from human traces, and the Workshop map corpus (Part 9).
 - Art, textures, props and lighting (Phase 5, the old Tier 2).
 
 ## CI
@@ -97,3 +130,12 @@ Simulator tests run on small fixture maps (Phase 2's fixtures compiled with nav)
 6. Calibration and the rank-agreement report on the stock maps.
 7. Simulator pre-screen and shadow mode in `mapgen generate`.
 8. Human-trace format and ingest; behaviour cloning after owner approval of training.
+
+The hierarchy of Part 9 (decision 71) adds these steps. The current calibration (#545) keeps running on today's policies.
+
+9. Refactor today's scripted policies into the three levels, with **no change in behaviour**: the scenario 7 and 9 tests still pass, and the calibration from #545 gives the same results.
+10. Level-0 primitives (simulator and plugin) and level-1 skills.
+11. Co-evolution harness, MAP-Elites archive and hall of fame.
+12. Per-map exploit search in the gate, in shadow mode.
+13. Puppet confirmation loop into calibration.
+14. Later, and only with the owner's approval: neural level-0 and level-1 policies trained on the RTX 4090, behaviour cloning from human traces, and the Workshop map corpus.
