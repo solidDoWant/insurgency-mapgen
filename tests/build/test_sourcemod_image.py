@@ -1131,7 +1131,9 @@ def test_the_plugin_names_players_by_userid_and_sorts_them_by_team_as_the_python
     assert 'observation.SetInt("player", GetClientUserId(client));' in source
     intent = _function_body(source, "bool RunIntent(")
     assert "int other = GetClientOfUserId(g_intentAimAgent[client]);" in intent
-    assert "GetVectorAngles(direction, wanted);" in intent
+    assert "SteerBarrel(client, eye, target, " in intent
+    steer = _function_body(source, "void SteerBarrel(")
+    assert "GetVectorAngles(direction, wanted);" in steer
 
 
 def _mantle_branch() -> str:

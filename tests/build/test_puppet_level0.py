@@ -87,6 +87,47 @@ def test_a_new_aim_target_waits_the_reaction_time_before_the_view_turns() -> Non
     assert yaws[switch + react] != held
 
 
+def _hold(aim: TickAim, wanted: tuple[float, float], barrel: tuple[float, float], ticks: int) -> list[float]:
+    """Tick a held target from the end of the reaction time; the barrel sits `barrel` degrees off the view."""
+    yaws = []
+    for n in range(ticks):
+        yaw, _ = aim.tick(("point", (0.0, 0.0, 0.0)), wanted, (0.0, 0.0), MIN_REACTION + n * TICK, TICK, barrel=barrel)
+        yaws.append(yaw)
+    return yaws
+
+
+def test_the_view_turns_until_the_barrel_not_the_view_points_at_the_target() -> None:
+    # Free aim and sway hold the barrel 7 degrees of yaw and -3 degrees of pitch off the view.
+    aim = TickAim()
+    aim.tick(("point", (0.0, 0.0, 0.0)), (0.0, 0.0), (0.0, 0.0), 0.0, TICK)
+    barrel = (7.0, -3.0)
+    for n in range(64):
+        aim.tick(("point", (0.0, 0.0, 0.0)), (0.0, 0.0), (0.0, 0.0), MIN_REACTION + n * TICK, TICK, barrel=barrel)
+
+    assert abs(wrap(aim.yaw + barrel[0])) < 0.1
+    assert abs(aim.pitch + barrel[1]) < 0.1
+
+
+def test_the_turn_toward_the_barrel_error_is_limited_to_the_turn_rate() -> None:
+    aim = TickAim()
+    aim.tick(("point", (0.0, 0.0, 0.0)), (0.0, 0.0), (0.0, 0.0), 0.0, TICK)
+    # The barrel points straight back: the largest error there is.
+    yaws = [0.0, *_hold(aim, (0.0, 0.0), (179.0, 0.0), 32)]
+    steps = [abs(wrap(b - a)) for a, b in pairwise(yaws)]
+
+    assert TURN_RATE * TICK * 0.99 < max(steps) <= TURN_RATE * TICK + 1e-9
+
+
+def test_a_small_barrel_error_is_closed_over_several_ticks_not_at_once() -> None:
+    aim = TickAim()
+    aim.tick(("point", (0.0, 0.0, 0.0)), (0.0, 0.0), (0.0, 0.0), 0.0, TICK)
+    first = _hold(aim, (0.0, 0.0), (2.0, 0.0), 1)[0]
+
+    # Within one tick's turn, yet the view turns only part of the way.
+    assert TURN_RATE * TICK > 2.0
+    assert -2.0 < first < 0.0
+
+
 @given(
     st.lists(st.tuples(st.floats(-2000, 2000), st.floats(-2000, 2000), st.floats(-500, 500)), min_size=2, max_size=12)
 )

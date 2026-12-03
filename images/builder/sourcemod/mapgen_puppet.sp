@@ -28,8 +28,10 @@
 // It logs from a timer, not from OnPlayerRunCmd, so the line also shows a puppet whose user
 // commands the engine never runs.
 //
-// The view turns toward the aim target at most mapgen_puppet_turn_rate degrees per game second, so
-// it never snaps; with no aim target it turns toward the wished move. The brain applies the aim
+// The view turns so that the barrel, not the view, points at the aim target: free aim and sway hold
+// the barrel a few degrees off the view, and the bullets follow the barrel (SteerBarrel). It turns at
+// most mapgen_puppet_turn_rate degrees per game second, so it never snaps; with no aim target it
+// turns toward the wished move. The brain applies the aim
 // model (reaction delay, aim error) when it picks the target. OnPlayerRunCmd writes the view to the
 // player as well as to the user command, and converts the wished move into the command's forward and
 // side input in the frame of that view. A puppet fires only at a living enemy whose eyes it sees.
@@ -43,9 +45,9 @@
 // every tick, between the brain's 10 Hz answers, as mapgen.sim.kinematics does in the simulator:
 // walk to a point at the asked speed, cut to the game's speed; the primitives pie_corner, peek and
 // strafe_shoot, with the simulator's constants; and smooth aim, which turns to a new aim target only
-// REACTION_SECONDS after the plugin first holds it, then at most the turn rate toward the target
-// plus the aim error the brain drew for it, and fires only with the view within FIRE_CONE degrees
-// of the target. mapgen.build.puppet_level0 is the Python form of this aim. A command without an
+// REACTION_SECONDS after the plugin first holds it, then at most the turn rate so that the barrel
+// points at the target plus the aim error the brain drew for it, and fires only with the barrel
+// within FIRE_CONE degrees of the target. mapgen.build.puppet_level0 is the Python form of this aim. A command without an
 // intent runs as before.
 //
 // The puppets keep FL_FAKECLIENT, so mapgen_telemetry logs their positions like any bot's.
@@ -110,6 +112,10 @@
 // Level 0 of intents, the same values as mapgen.sim.limits and mapgen.sim.kinematics.
 #define REACTION_SECONDS 0.3
 #define FIRE_CONE 5.0
+// The share of the angle from the barrel to the target that the view turns in one tick, as
+// mapgen.build.puppet_level0.BARREL_GAIN. Below 1, so the view does not overshoot while the game
+// moves the barrel inside the free-aim deadzone after a turn.
+#define BARREL_GAIN 0.5
 #define MAX_SPEED 220.0
 #define MAX_CROUCH_SPEED 70.0
 #define CORNER_RADIUS 60.0
@@ -1748,6 +1754,48 @@ float Clamp(float value, float low, float high)
     return value < low ? low : (value > high ? high : value);
 }
 
+// The angle in degrees in [-180, 180).
+float WrapAngle(float angle)
+{
+    while (angle >= 180.0)
+    {
+        angle -= 360.0;
+    }
+    while (angle < -180.0)
+    {
+        angle += 360.0;
+    }
+    return angle;
+}
+
+// Turns the view `view` of `client` so that its barrel points at `target`, turned by the aim error
+// `errorYaw` and `errorPitch` (degrees, pitch upward). The bullets leave along the barrel, which free
+// aim and sway hold a few degrees off the view, so turning the view onto the target leaves the barrel
+// off it. Each tick the view turns by BARREL_GAIN times the angle from the barrel to the target, at
+// most `step` degrees on each axis. `offYaw` and `offPitch` get the angles from the target to the
+// barrel after the turn, the barrel moved with the view.
+void SteerBarrel(int client, const float eye[3], const float target[3], float errorYaw, float errorPitch, float step,
+    float view[3], float &offYaw, float &offPitch)
+{
+    float muzzle[3];
+    float barrel[3];
+    float barrelAngles[3];
+    float direction[3];
+    float wanted[3];
+    ShotPath(client, eye, view, muzzle, barrel);
+    GetVectorAngles(barrel, barrelAngles);
+    SubtractVectors(target, muzzle, direction);
+    GetVectorAngles(direction, wanted);
+    // Source pitch grows downward; the aim error's pitch is upward, as in the simulator.
+    float turnYaw = Clamp(BARREL_GAIN * WrapAngle(wanted[1] + errorYaw - barrelAngles[1]), -step, step);
+    float turnPitch = Clamp(BARREL_GAIN * WrapAngle(wanted[0] - errorPitch - barrelAngles[0]), -step, step);
+    view[0] = Clamp(WrapAngle(view[0] + turnPitch), -89.0, 89.0);
+    view[1] = WrapAngle(view[1] + turnYaw);
+    view[2] = 0.0;
+    offYaw = WrapAngle(barrelAngles[1] + turnYaw - wanted[1]);
+    offPitch = WrapAngle(barrelAngles[0] + turnPitch - wanted[0]);
+}
+
 // The point a primitive steers to `t` seconds after it started, as mapgen.sim.kinematics places it.
 void PrimitivePosition(int client, float speed, float t, float out[3])
 {
@@ -1880,29 +1928,12 @@ bool RunIntent(int client, const float origin[3], const float eye[3], float view
     float step = g_turnRate.FloatValue * tick;
     if (aiming && now >= g_aimSince[client] + REACTION_SECONDS - 0.0001)
     {
-        float direction[3];
-        float wanted[3];
-        SubtractVectors(target, eye, direction);
-        GetVectorAngles(direction, wanted);
-        if (wanted[0] >= 180.0)
-        {
-            wanted[0] -= 360.0;
-        }
-        // Source pitch grows downward; the aim error's pitch is upward, as in the simulator.
-        view[0] = Clamp(TurnToward(view[0], wanted[0] - g_intentAimError[client][1], step), -89.0, 89.0);
-        view[1] = TurnToward(view[1], wanted[1] + g_intentAimError[client][0], step);
-        view[2] = 0.0;
-        float yawOff = view[1] - wanted[1];
-        while (yawOff > 180.0)
-        {
-            yawOff -= 360.0;
-        }
-        while (yawOff < -180.0)
-        {
-            yawOff += 360.0;
-        }
+        float offYaw;
+        float offPitch;
+        SteerBarrel(client, eye, target, g_intentAimError[client][0], g_intentAimError[client][1], step, view, offYaw,
+            offPitch);
         return g_intentFire[client] && kind == AIM_AGENT && EnemyInSight(client, g_intentAimAgent[client])
-            && FloatAbs(yawOff) <= FIRE_CONE && FloatAbs(view[0] - wanted[0]) <= FIRE_CONE;
+            && FloatAbs(offYaw) <= FIRE_CONE && FloatAbs(offPitch) <= FIRE_CONE;
     }
     if (kind == AIM_NONE && input > 0.0)
     {
@@ -2413,8 +2444,8 @@ public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3
     return Plugin_Changed;
 }
 
-// The view of a held command without an intent: turned toward its aim target at the turn rate, or
-// with no aim target toward its wished move (`dx`, `dy`).
+// The view of a held command without an intent: turned at the turn rate so that the barrel points at
+// its aim target, or with no aim target toward its wished move (`dx`, `dy`).
 void HeldCommandView(int client, const float eye[3], float dx, float dy, float view[3])
 {
     float target[3];
@@ -2435,19 +2466,9 @@ void HeldCommandView(int client, const float eye[3], float dx, float dy, float v
     }
     if (aiming)
     {
-        float direction[3];
-        float wanted[3];
-        SubtractVectors(target, eye, direction);
-        GetVectorAngles(direction, wanted);
-        float step = g_turnRate.FloatValue * GetTickInterval();
-        view[0] = TurnToward(view[0], wanted[0], step);
-        view[1] = TurnToward(view[1], wanted[1], step);
-        // GetVectorAngles gives pitch in [0, 360); the view wants it in [-180, 180).
-        if (view[0] >= 180.0)
-        {
-            view[0] -= 360.0;
-        }
-        view[2] = 0.0;
+        float offYaw;
+        float offPitch;
+        SteerBarrel(client, eye, target, 0.0, 0.0, g_turnRate.FloatValue * GetTickInterval(), view, offYaw, offPitch);
     }
     else if (g_aimKind[client] == AIM_NONE && (dx != 0.0 || dy != 0.0))
     {
