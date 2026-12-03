@@ -416,7 +416,7 @@ def test_the_plugin_s_measurement_lines_parse_with_the_measurement_reader() -> N
     assert variants is not None
     assert re.findall(r'"(\w+)"', variants.group(1)) == ["hold", "double", "crouch"]
     formats = {f.split()[2]: f for f in re.findall(r'LogToGame\("(mapgen_puppet measure [^"]*)"', source)}
-    assert sorted(formats) == ["jump_apex", "mantle", "reload"]
+    assert sorted(formats) == ["fire", "jump_apex", "mantle", "reload", "reload_round"]
 
     lines = [
         "L 12/03/2026 - 08:00:00: " + formats["jump_apex"] % ("fixture_measure", 7, 55.25),
@@ -424,8 +424,10 @@ def test_the_plugin_s_measurement_lines_parse_with_the_measurement_reader() -> N
         formats["mantle"] % ("fixture_measure", 7, "hold", 64, -192.0, 48.0, 0.0, -100.0, 48.0, 64.0, 1),
         formats["mantle"] % ("fixture_measure", 7, "double", 68, -192.0, 144.0, 0.0, -150.0, 144.0, 0.0, 1),
         formats["reload"] % ("fixture_measure", 7, "weapon_m4a1", 2.5),
+        formats["fire"] % ("fixture_measure", 7, "weapon_m590", 8, 0.95),
+        formats["reload_round"] % ("fixture_measure", 7, "weapon_m590", 0.55),
     ]
-    document = read_measurements(lines, {"weapon_m4a1": "rifle"})
+    document = read_measurements(lines, {"weapon_m4a1": "rifle", "weapon_m590": "shotgun"})
 
     assert document["jump_apex"] == {"value": 55.25, "tries": 1}
     assert document["mantle"] == [
@@ -433,6 +435,10 @@ def test_the_plugin_s_measurement_lines_parse_with_the_measurement_reader() -> N
         {"variant": "hold", "highest_cleared": 64.0, "tries": 1},
     ]
     assert document["reload"] == [{"weapon": "weapon_m4a1", "class": "rifle", "seconds": 2.5, "tries": 1}]
+    assert document["fire"] == [
+        {"weapon": "weapon_m590", "class": "shotgun", "cycle_seconds": 0.95, "magazine": 8, "tries": 1}
+    ]
+    assert document["reload_round"] == [{"weapon": "weapon_m590", "class": "shotgun", "seconds": 0.55, "tries": 1}]
 
 
 def test_the_plugin_fires_only_when_the_engine_shot_trace_reaches_the_target() -> None:

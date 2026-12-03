@@ -28,10 +28,14 @@
 // - reload: at measure_reload, for each weapon classname in mapgen_puppet_measure_weapons (the
 //   operator takes them from the round server's theater, so none is written here), the plugin
 //   removes the puppet's weapons, gives the weapon, switches to it, waits until the weapon can
-//   fire and does not reload, fills the reserve of the weapon's ammo type (m_iAmmo of the player at
-//   m_iPrimaryAmmoType, as tug2's gg2_bot_smoke_suppress.sp tops up its bots' reserve), sets
-//   m_iClip1 to 0, presses reload for one tick and logs the game seconds from the press until
-//   m_iClip1 changes. A weapon given after the kit was removed comes with no reserve, so without
+//   fire, presses attack for one tick and, once m_iClip1 dropped, logs a fire line: the magazine
+//   read before the shot and the cycle, m_flNextPrimaryAttack less the game time of the shot. Once
+//   the weapon can fire again and does not reload, it fills the reserve of the weapon's ammo type
+//   (m_iAmmo of the player at m_iPrimaryAmmoType, as tug2's gg2_bot_smoke_suppress.sp tops up its
+//   bots' reserve), sets m_iClip1 to 0, presses reload for one tick and logs the game seconds from
+//   the press until m_iClip1 changes. It then watches the reload until it ends or the magazine is
+//   full; each later rise of m_iClip1 logs a reload_round line with the seconds since the last
+//   round, so a weapon that loads round by round gives its time per round. A weapon given after the kit was removed comes with no reserve, so without
 //   the fill the game has nothing to load and the magazine stays empty. Each reload try that got
 //   as far as the act logs a measure_ammo line before its result: the magazine and the reserve
 //   read at the press and at the end, and whether m_bInReload was ever set. The kit of the
@@ -138,6 +142,12 @@ int g_measureWeapon = INVALID_ENT_REFERENCE;
 int g_measureClipBefore = -1;
 int g_measureReserveBefore = -1;
 bool g_measureReloading = false;
+// The fire part of a weapon try: the magazine of the given weapon, read before its shot, and the game
+// time of the command that fired it. The reload part: the time and the clip of the last loaded round.
+int g_measureMagazine = 0;
+float g_measureShot = 0.0;
+float g_measureRoundAt = 0.0;
+int g_measureRoundClip = 0;
 // When the plugin next calls the switch to the weapon of a reload try.
 float g_measureNextSwitch = 0.0;
 // CBasePlayer::Weapon_Switch, null when SourceMod's gamedata has no offset for it.
@@ -159,7 +169,7 @@ float g_measureKit = -1000.0;
 void MeasureCreateConVars()
 {
     g_measure = CreateConVar("mapgen_puppet_measure", "0", "1: the first ready puppet runs the engine measurements of fixture_measure and the brain gets no requests", _, true, 0.0, true, 1.0);
-    g_measureWeapons = CreateConVar("mapgen_puppet_measure_weapons", "", "Comma-separated weapon classnames whose reload time the measurement takes");
+    g_measureWeapons = CreateConVar("mapgen_puppet_measure_weapons", "", "Comma-separated weapon classnames whose fire cycle, magazine and reload time the measurement takes");
 }
 
 // Prepares the call of CBasePlayer::Weapon_Switch(CBaseCombatWeapon *weapon, int viewmodelindex)
@@ -804,39 +814,93 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
         MeasureFail(client, "weapon_gone");
         return Plugin_Changed;
     }
-    if (g_measureStep == 1 && InReload(weapon))
+    if (g_measureStep >= 3 && InReload(weapon))
     {
         g_measureReloading = true;
     }
+    int clip = MeasureClip(weapon);
     if (g_measureStep == 0 && WeaponReady(weapon) && !InReload(weapon))
     {
-        // The press counts only once the weapon can act: a weapon still drawing ignores it. The
-        // game reads the full reserve and the empty clip when it runs this command's reload press,
-        // and the time is counted from it.
+        // One shot from the full magazine of the given weapon. The attack button was cleared in every
+        // earlier command, so this press is a rising edge and a semi-automatic weapon fires too.
+        g_measureMagazine = clip;
+        if (clip <= 0)
+        {
+            MeasureFail(client, "empty");
+            return Plugin_Changed;
+        }
+        buttons |= INS_ATTACK1;
+        g_measureShot = now;
+        g_measureStep = 1;
+    }
+    else if (g_measureStep == 0 || g_measureStep == 1)
+    {
+        if (g_measureStep == 1 && clip >= 0 && clip < g_measureMagazine)
+        {
+            // The game set the next fire time when the shot left the gun: as an absolute game time,
+            // as tug2's bm2_respawn.sp writes it, so the cycle is that time less the shot's.
+            float cycle = GetEntPropFloat(weapon, Prop_Send, "m_flNextPrimaryAttack") - g_measureShot;
+            LogToGame("mapgen_puppet measure fire map=%s uid=%d weapon=%s magazine=%d cycle=%.4f", map, uid, g_tryWeapon[t], g_measureMagazine, cycle);
+            g_measureStep = 2;
+        }
+        else if (elapsed >= MEASURE_RELOAD_SECONDS && g_measureStep == 0)
+        {
+            MeasureFail(client, "not_ready");
+        }
+        else if (elapsed >= MEASURE_RELOAD_SECONDS)
+        {
+            MeasureFail(client, "no_shot");
+        }
+    }
+    else if (g_measureStep == 2 && WeaponReady(weapon) && !InReload(weapon))
+    {
+        // The press counts only once the weapon can act: a weapon still drawing or working its
+        // action ignores it. The game reads the full reserve and the empty clip when it runs this
+        // command's reload press, and the time is counted from it.
         g_measureClipBefore = MeasureClip(weapon);
         MeasureFillReserve(client, weapon);
         g_measureReserveBefore = MeasureReserve(client, weapon);
         SetEntProp(weapon, Prop_Send, "m_iClip1", 0);
         buttons |= INS_RELOAD;
         g_measureSince = now;
-        g_measureStep = 1;
+        g_measureStep = 3;
     }
-    else if (g_measureStep == 0)
+    else if (g_measureStep == 2)
     {
         if (elapsed >= MEASURE_RELOAD_SECONDS)
         {
             MeasureFail(client, "not_ready");
         }
     }
-    else if (GetEntProp(weapon, Prop_Send, "m_iClip1") != 0)
+    else if (g_measureStep == 3 && clip != 0)
     {
         MeasureLogAmmo(client);
         LogToGame("mapgen_puppet measure reload map=%s uid=%d weapon=%s seconds=%.3f", map, uid, g_tryWeapon[t], elapsed);
-        MeasureNext(client);
+        g_measureRoundAt = now;
+        g_measureRoundClip = clip;
+        g_measureStep = 4;
     }
-    else if (elapsed >= MEASURE_RELOAD_SECONDS)
+    else if (g_measureStep == 3)
     {
-        MeasureFail(client, "no_ammo_change");
+        if (elapsed >= MEASURE_RELOAD_SECONDS)
+        {
+            MeasureFail(client, "no_ammo_change");
+        }
+    }
+    else
+    {
+        // A weapon that loads round by round raises the clip one round at a time until the reload
+        // ends: each rise is the time of one round. A magazine weapon is full at the first change.
+        if (clip > g_measureRoundClip)
+        {
+            LogToGame("mapgen_puppet measure reload_round map=%s uid=%d weapon=%s seconds=%.4f", map, uid, g_tryWeapon[t], now - g_measureRoundAt);
+            g_measureRoundAt = now;
+            g_measureRoundClip = clip;
+        }
+        if (!InReload(weapon) || clip >= g_measureMagazine || elapsed >= MEASURE_RELOAD_SECONDS)
+        {
+            MeasureNext(client);
+        }
     }
     return Plugin_Changed;
 }
