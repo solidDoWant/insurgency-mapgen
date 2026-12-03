@@ -55,7 +55,9 @@ TEST_TIMEOUT ?= 120
 # The tests that compile the JAX simulator loop. CI runs them in their own stage
 # (`sim`) so a cold compile cache cannot use up the `unit` stage's time limit.
 SIM_TESTS := tests/sim tests/build/test_puppet_brain.py
-SIM_IGNORE := $(foreach t,$(SIM_TESTS),--ignore=$(t))
+# The slow solver property tests run in their own stage (`solve`), in parallel with `unit`.
+SOLVE_TESTS := tests/generate/test_solvers.py tests/generate/test_held_territory.py
+SPLIT_IGNORE := $(foreach t,$(SIM_TESTS) $(SOLVE_TESTS),--ignore=$(t))
 PYTEST_ARGS = -n $(PYTEST_WORKERS) --dist worksteal --timeout=$(TEST_TIMEOUT) -m "not corpus and not service and not real_run" --durations=10
 
 .PHONY: test-py
@@ -64,14 +66,19 @@ test-py: ## Run all the unit, property and JAX simulator tests (pytest, corpus t
 	./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS)
 
 .PHONY: test-unit-py
-test-unit-py: ## Like test-py, without the JAX simulator tests (the CI `unit` stage).
+test-unit-py: ## Like test-py, without the JAX simulator tests (the CI `unit` stage). Also leaves out the solver tests (the `solve` stage).
 	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" uv sync --locked
-	./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) $(SIM_IGNORE)
+	./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) $(SPLIT_IGNORE)
 
 .PHONY: test-sim-py
 test-sim-py: ## Run only the JAX simulator tests (the CI `sim` stage).
 	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" uv sync --locked
 	./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) $(SIM_TESTS)
+
+.PHONY: test-solve-py
+test-solve-py: ## Run only the slow solver property tests (the CI `solve` stage).
+	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" uv sync --locked
+	./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) $(SOLVE_TESTS)
 
 .PHONY: test-scripts
 test-scripts: ## Run the tests of the agent, CI and check scripts (the two slow ones in parallel). Prints the time of each.
