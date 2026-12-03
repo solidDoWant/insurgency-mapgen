@@ -1252,16 +1252,21 @@ def test_a_reload_try_tops_up_the_reserve_and_presses_reload_once_the_weapon_is_
     act = run[run.index("int weapon = EntRefToEntIndex(g_measureWeapon);", run.index("float elapsed")) :]
     press = act[act.index("if (g_measureStep == 0") :]
     # A weapon given after the kit was stripped comes with no reserve, so the game had nothing to load.
+    reload = press[press.index("else if (g_measureStep == 2 && WeaponReady(weapon) && !InReload(weapon))") :]
     order = [
         "WeaponReady(weapon) && !InReload(weapon)",
+        "if (g_tryVariant[t] == MEASURE_RELOAD_EMPTY && clip != 0)",
+        'MeasureFail(client, "not_empty");',
         "g_measureClipBefore = MeasureClip(weapon);",
         "MeasureFillReserve(client, weapon);",
         "g_measureReserveBefore = MeasureReserve(client, weapon);",
-        'SetEntProp(weapon, Prop_Send, "m_iClip1", 0);',
         "buttons |= INS_RELOAD;",
         "g_measureSince = now;",
+        "g_measureRoundClip = g_measureClipBefore;",
     ]
-    assert [press.index(step) for step in order] == sorted(press.index(step) for step in order)
+    assert [reload.index(step) for step in order] == sorted(reload.index(step) for step in order)
+    # The game empties the gun itself: the plugin never writes the clip.
+    assert 'SetEntProp(weapon, Prop_Send, "m_iClip1"' not in measure
     ammo_type = _function_body(measure, "int MeasureAmmoType(int client, int weapon)")
     # m_iPrimaryAmmoType is one byte: masked, then bounds-checked against the m_iAmmo array.
     assert 'GetEntProp(weapon, Prop_Send, "m_iPrimaryAmmoType") & 0xFF' in ammo_type
@@ -1282,7 +1287,7 @@ def test_every_reload_try_logs_the_ammo_read_before_and_after() -> None:
     fail = _function_body(measure, "void MeasureFail(int client, const char[] reason)")
     assert fail.index("MeasureLogAmmo(client);") < fail.index("mapgen_puppet measure_failed")
     run = _function_body(measure, _MEASURE_RUN)
-    done = run.index('"mapgen_puppet measure reload map=%s uid=%d weapon=%s seconds=%.3f"')
+    done = run.index('"mapgen_puppet measure reload map=%s uid=%d weapon=%s kind=%s seconds=%.3f clip_after=%d"')
     assert "MeasureLogAmmo(client);" in run[run.index("float elapsed") : done]
     readme = (SOURCEMOD / "README.md").read_text()
     assert (
@@ -1303,7 +1308,7 @@ def test_a_weapon_try_fires_one_shot_and_logs_the_engine_s_next_fire_time_before
         '"mapgen_puppet measure fire map=%s uid=%d weapon=%s magazine=%d cycle=%.4f"',
         "buttons |= INS_RELOAD;",
         '"mapgen_puppet measure reload_round map=%s uid=%d weapon=%s seconds=%.4f"',
-        '"mapgen_puppet measure reload map=%s uid=%d weapon=%s seconds=%.3f"',
+        '"mapgen_puppet measure reload map=%s uid=%d weapon=%s kind=%s seconds=%.3f clip_after=%d"',
     ]
     assert [act.index(step) for step in order] == sorted(act.index(step) for step in order)
     # The cycle is read only once the clip dropped: the shot left the gun.
@@ -1323,14 +1328,22 @@ def test_a_reload_try_ends_only_once_the_weapon_left_the_reload_with_a_loaded_cl
     # clip changing alone is not the end of the reload.
     assert "clip != 0" not in watch
     end = re.search(
-        r"if \(\(!InReload\(weapon\) && clip > 0\) \|\| \(roundByRound && elapsed >= MEASURE_RELOAD_SECONDS\)\)", watch
+        r"if \(\(!InReload\(weapon\) && clip > 0 && g_measureRises > 0\) \|\| "
+        r"\(roundByRound && elapsed >= MEASURE_RELOAD_SECONDS\)\)",
+        watch,
     )
     assert end is not None
-    done = watch.index('"mapgen_puppet measure reload map=%s uid=%d weapon=%s seconds=%.3f"', end.end())
+    done = watch.index(
+        '"mapgen_puppet measure reload map=%s uid=%d weapon=%s kind=%s seconds=%.3f clip_after=%d"', end.end()
+    )
     assert "MeasureNext(client);" in watch[done:]
     # A weapon whose clip rose more than once loads round by round and gives the time to its first
     # round; a magazine weapon gives the time to the end of its reload.
     assert "bool roundByRound = g_measureRises > 1;" in watch
+    # A rise counts from the lowest clip since the last rise: a tactical reload starts with rounds
+    # left and drops them to 0 before the new magazine goes in.
+    lowest = watch.index("if (clip >= 0 && clip < g_measureRoundClip)")
+    assert lowest < watch.index("g_measureRoundClip = clip;") < watch.index("else if (clip > g_measureRoundClip)")
     assert "float seconds = roundByRound ? g_measureFirstRound : elapsed;" in watch
     assert "if (g_measureRises == 0)\n            {\n                g_measureFirstRound = elapsed;" in watch
     seconds = re.search(r"#define MEASURE_RELOAD_SECONDS (\d+(?:\.\d+)?)", _measure_source())
@@ -1358,3 +1371,42 @@ def test_a_reload_try_logs_the_clip_every_tenth_of_a_game_second() -> None:
     )
     readme = (SOURCEMOD / "README.md").read_text()
     assert "`mapgen_puppet measure_clip uid=U weapon=W seconds=T clip=C reserve=R in_reload=L`" in readme
+
+
+def test_each_weapon_gets_a_tactical_and_an_empty_reload_try_and_the_reload_line_names_them() -> None:
+    measure = _measure_source()
+    begin = _function_body(measure, "void MeasureBegin(int client)")
+    tactical = begin.index("MeasureAdd(MEASURE_RELOAD, station, 0, MEASURE_RELOAD_TACTICAL, weapons[w]);")
+    assert tactical < begin.index("MeasureAdd(MEASURE_RELOAD, station, 0, MEASURE_RELOAD_EMPTY, weapons[w]);")
+    kinds = re.search(r"MEASURE_RELOAD_KINDS(?:\[\])+\s*=\s*\{([^}]*)\}", measure)
+    assert kinds is not None
+    assert re.findall(r'"(\w+)"', kinds.group(1)) == ["tactical", "empty"]
+    assert "#define MEASURE_RELOAD_TACTICAL 0" in measure
+    assert "#define MEASURE_RELOAD_EMPTY 1" in measure
+    watch = _reload_watch()
+    assert "MEASURE_RELOAD_KINDS[g_tryVariant[t]], seconds, clip);" in watch
+    protocol = (ROOT / "docs" / "dev" / "puppet-protocol.md").read_text()
+    assert "`mapgen_puppet measure reload map=M uid=U weapon=W kind=K seconds=S clip_after=C`" in protocol
+    readme = (SOURCEMOD / "README.md").read_text()
+    assert "`not_dry`" in readme
+    assert "`not_empty`" in readme
+
+
+def test_an_empty_try_taps_attack_until_the_game_emptied_the_clip_before_it_reloads() -> None:
+    run = _function_body(_measure_source(), _MEASURE_RUN)
+    act = run[run.index("int weapon = EntRefToEntIndex(g_measureWeapon);", run.index("float elapsed")) :]
+    fired = act.index('"mapgen_puppet measure fire map=%s uid=%d weapon=%s magazine=%d cycle=%.4f"')
+    assert "g_measureStep = g_tryVariant[t] == MEASURE_RELOAD_EMPTY ? 4 : 2;" in act[fired : fired + 300]
+    dry = act[act.index("else if (g_measureStep == 4)") : act.index("else if (g_measureStep == 2 && WeaponReady")]
+    order = [
+        "if (clip == 0)",
+        "g_measureStep = 2;",
+        "else if (elapsed >= MEASURE_DRY_SECONDS)",
+        'MeasureFail(client, "not_dry");',
+        "else if (!g_measureTriggerDown && WeaponReady(weapon) && !InReload(weapon))",
+        "buttons |= INS_ATTACK1;",
+        "g_measureTriggerDown = true;",
+        "g_measureTriggerDown = false;",
+    ]
+    assert [dry.index(step) for step in order] == sorted(dry.index(step) for step in order)
+    assert "INS_RELOAD" not in dry

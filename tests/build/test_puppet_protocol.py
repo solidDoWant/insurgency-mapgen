@@ -425,7 +425,8 @@ def test_the_plugin_s_measurement_lines_parse_with_the_measurement_reader() -> N
         # Standing at -192, the face 64 units ahead: on top of the ledge, then at its foot.
         formats["mantle"] % ("fixture_measure", 7, "hold", 64, -192.0, 48.0, 0.0, -100.0, 48.0, 64.0, 1),
         formats["mantle"] % ("fixture_measure", 7, "double", 68, -192.0, 144.0, 0.0, -150.0, 144.0, 0.0, 1),
-        formats["reload"] % ("fixture_measure", 7, "weapon_m4a1", 2.5),
+        formats["reload"] % ("fixture_measure", 7, "weapon_m4a1", "tactical", 2.5, 31),
+        formats["reload"] % ("fixture_measure", 7, "weapon_m4a1", "empty", 3.25, 30),
         formats["fire"] % ("fixture_measure", 7, "weapon_m590", 8, 0.95),
         formats["reload_round"] % ("fixture_measure", 7, "weapon_m590", 0.55),
     ]
@@ -436,7 +437,10 @@ def test_the_plugin_s_measurement_lines_parse_with_the_measurement_reader() -> N
         {"variant": "double", "highest_cleared": None, "tries": 1},
         {"variant": "hold", "highest_cleared": 64.0, "tries": 1},
     ]
-    assert document["reload"] == [{"weapon": "weapon_m4a1", "class": "rifle", "seconds": 2.5, "tries": 1}]
+    assert document["reload"] == [
+        {"weapon": "weapon_m4a1", "class": "rifle", "kind": "empty", "seconds": 3.25, "clip_after": 30, "tries": 1},
+        {"weapon": "weapon_m4a1", "class": "rifle", "kind": "tactical", "seconds": 2.5, "clip_after": 31, "tries": 1},
+    ]
     assert document["fire"] == [
         {"weapon": "weapon_m590", "class": "shotgun", "cycle_seconds": 0.95, "magazine": 8, "tries": 1}
     ]
@@ -455,15 +459,15 @@ def test_the_reader_takes_a_round_by_round_reload_logged_after_its_rounds_and_sk
         formats["reload_round"] % ("fixture_measure", 7, "weapon_m590", 0.5),
         clip.group(1) % (7, "weapon_m590", 1.3, 2, 148, 1),
         formats["reload_round"] % ("fixture_measure", 7, "weapon_m590", 0.75),
-        formats["reload"] % ("fixture_measure", 7, "weapon_m590", 0.718),
+        formats["reload"] % ("fixture_measure", 7, "weapon_m590", "empty", 0.718, 8),
         clip.group(1) % (7, "weapon_m4a1", 2.0, 0, 0, 1),
-        formats["reload"] % ("fixture_measure", 7, "weapon_m4a1", 3.1),
+        formats["reload"] % ("fixture_measure", 7, "weapon_m4a1", "empty", 3.1, 30),
     ]
     document = read_measurements(lines, {"weapon_m4a1": "rifle", "weapon_m590": "shotgun"})
 
     assert document["reload"] == [
-        {"weapon": "weapon_m4a1", "class": "rifle", "seconds": 3.1, "tries": 1},
-        {"weapon": "weapon_m590", "class": "shotgun", "seconds": 0.718, "tries": 1},
+        {"weapon": "weapon_m4a1", "class": "rifle", "kind": "empty", "seconds": 3.1, "clip_after": 30, "tries": 1},
+        {"weapon": "weapon_m590", "class": "shotgun", "kind": "empty", "seconds": 0.718, "clip_after": 8, "tries": 1},
     ]
     assert document["reload_round"] == [{"weapon": "weapon_m590", "class": "shotgun", "seconds": 0.625, "tries": 2}]
 
