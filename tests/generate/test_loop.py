@@ -128,6 +128,9 @@ def test_a_run_writes_the_brief_prompts_responses_specs_summaries_findings_and_r
         "plan.yaml",
         "r01.changes.json",
         "r01.findings.json",
+        "r01.plan-stage-1.png",
+        "r01.plan-stage-2.png",
+        "r01.plan-stage-3.png",
         "r01.spec.yaml",
         "r01.summary.json",
         "r01.validation.json",
@@ -534,3 +537,14 @@ def test_a_spec_with_a_huge_spawn_zone_ends_the_revision_and_writes_run_json(tmp
     result, _ = run(tmp_path, [DIRECTOR, *[fenced(huge)] * 8], [PASS] * 4)
     assert (result.folder / "run.json").is_file()
     assert "out-of-range" in (result.folder / "r01.findings.json").read_text()
+
+
+def test_a_revision_the_linter_stops_still_has_its_plan_pictures(tmp_path: Path) -> None:
+    spec = FIRST.read_text(encoding="utf-8")
+    assert "sky_height: 512" in spec
+    stopped = fenced(spec.replace("sky_height: 512", "sky_height: 512\n  min_spawn_points: 100000", 1))
+    result, _ = run(tmp_path, [DIRECTOR, stopped], [PASS], max_revisions=1)
+    assert not (result.folder / "r01.summary.json").exists()
+    assert sorted(p.name for p in result.folder.glob("r01.plan-stage-*.png")) == [
+        f"r01.plan-stage-{n}.png" for n in (1, 2, 3)
+    ]

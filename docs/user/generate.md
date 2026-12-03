@@ -53,6 +53,7 @@ The command writes all records to `<out>/<map>/`. The map name contains only `a`
 | `NN-builder.prompt.md`, `NN-builder.response.md` | The prompt and the answer of a Builder call. |
 | `plan.yaml` | The layout plan (`layout-plan` version 1). |
 | `rNN.spec.yaml` | The spec of revision `NN`, after the solvers. |
+| `rNN.plan-stage-N.png` | A top-down picture of stage `N` of revision `NN`, drawn from its spec: rooms and yards, openings, cover, the objective, both spawn zones and the ring points. It is there even when the linter stopped the revision. |
 | `rNN.changes.json` | The changes that the solvers made to revision `NN`. |
 | `rNN.summary.json` | The build summary of revision `NN`. It is missing when the linter stopped the revision. |
 | `rNN.validation.json` | The validation findings of the compiled map. |
