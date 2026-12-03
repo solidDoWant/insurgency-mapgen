@@ -8,6 +8,18 @@
 {
 	"insurgency"
 	{
+		"Offsets"
+		{
+			// Called with SDKCall by mapgen_puppet's measurement mode: the virtual
+			// CBaseCombatWeapon::GetMaxClip1(), the magazine size in the weapon's script data. The
+			// Linux index is tug2's plugins/sourcemod/gamedata/insurgency.games.txt (tug2 commit
+			// 62ee332), whose header records that its bare CBaseCombatWeapon offsets were checked
+			// against _ZTV17CBaseCombatWeapon of server_srv.so.
+			"CBaseCombatWeapon::GetMaxClip1"
+			{
+				"linux"		"324"
+			}
+		}
 		"Signatures"
 		{
 			// Called with the bot in CINSBotActionCheckpoint::Update after the team gate and before
@@ -116,6 +128,13 @@
 			{
 				"library"	"server"
 				"linux"		"@_ZN19CINSWeaponMagazines10RoundCountEv"
+			}
+			// CINSWeaponMagazines::AddMags(int count): gives the player `count` magazines of the
+			// object's ammo type. The symbol comes from the same tug2 gamedata file and commit.
+			"CINSWeaponMagazines::AddMags"
+			{
+				"library"	"server"
+				"linux"		"@_ZN19CINSWeaponMagazines7AddMagsEi"
 			}
 		}
 		"Functions"
