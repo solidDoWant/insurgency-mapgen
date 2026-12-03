@@ -16,8 +16,10 @@ from mapgen.analyze import analyze as run_analyzer
 from mapgen.analyze.cache import cache_from_environment
 from mapgen.analyze.output import dumps
 from mapgen.analyze.ranges import compute_ranges, load_documents
-from mapgen.build import gate
+from mapgen.build import gate, navcompare
+from mapgen.build import idle as bot_idle
 from mapgen.build import playtest as pt
+from mapgen.build import telemetry as round_telemetry
 from mapgen.build.loop import Step, loop_document, run_steps, write_loop
 from mapgen.build.models import (
     DIRECTOR_CACHE_RANGE,
@@ -888,6 +890,8 @@ def _add_build_command(commands: "argparse._SubParsersAction[argparse.ArgumentPa
     build.set_defaults(handler=_build)
     _add_remote_build_parser(commands)
     _add_validate_parser(commands)
+    _add_nav_compare_parser(commands)
+    _add_bot_idle_parser(commands)
 
 
 def _add_remote_build_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
@@ -1071,6 +1075,55 @@ def _add_sim_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParse
     thresholds.add_argument("--out", type=Path, default=DEFAULT_SIM_THRESHOLDS, help="the thresholds file")
     thresholds.add_argument("--rounds", type=int, default=SCREEN_ROUNDS, help="simulated rounds for each map")
     thresholds.set_defaults(handler=_sim_thresholds)
+
+
+def _nav_compare(arguments: argparse.Namespace) -> int:
+    try:
+        text = navcompare.compare_json(load_nav(arguments.ours), load_nav(arguments.stock))
+    except (*INPUT_ERRORS, OSError) as error:
+        print(f"mapgen: {error}", file=sys.stderr)
+        return 1
+    sys.stdout.write(text)
+    return 0
+
+
+def _bot_idle(arguments: argparse.Namespace) -> int:
+    try:
+        lines = [
+            line for log in arguments.logs for line in log.read_text(encoding="utf-8", errors="replace").splitlines()
+        ]
+    except OSError as error:
+        print(f"mapgen: {error}", file=sys.stderr)
+        return 1
+    sys.stdout.write(bot_idle.measure_json(round_telemetry.parse_round(lines).samples))
+    return 0
+
+
+def _add_nav_compare_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
+    parser = commands.add_parser(
+        "nav-compare",
+        help="compare our nav with a stock map's",
+        description=(
+            "Print JSON with the features bots read from each nav (areas, attributes, hiding spots, encounter "
+            "paths, place names, Insurgency area data) and the ones that differ."
+        ),
+    )
+    parser.add_argument("ours", type=Path, help="our .nav file")
+    parser.add_argument("stock", type=Path, help="a stock map's .nav file")
+    parser.set_defaults(handler=_nav_compare)
+
+
+def _add_bot_idle_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
+    parser = commands.add_parser(
+        "bot-idle",
+        help="measure how long bots take to first move in a round",
+        description=(
+            "Read the mapgen_telemetry position lines of a round's server log and print JSON with each bot's "
+            "time to first move and the fraction of bots idle for more than 30 s."
+        ),
+    )
+    parser.add_argument("logs", type=Path, nargs="+", help="server log files of one round")
+    parser.set_defaults(handler=_bot_idle)
 
 
 def _add_validate_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
