@@ -1332,7 +1332,7 @@ def _add_sim_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParse
         const="",
         default=None,
         metavar="SIZES",
-        help="also time each batch size of this comma list (default list: 1,4,16,64,256,1024; for the GPU 256,1024,4096,16384)",
+        help="also time each batch size of this comma list (default 1,4,16,64,256,1024; GPU 256,1024,4096,16384)",
     )
     bench.add_argument("--agents", type=int, default=6, help="attackers, and defenders, in each round")
     bench.add_argument("--time-limit", type=float, default=900.0, help="game seconds in a round")
