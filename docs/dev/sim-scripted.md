@@ -36,6 +36,14 @@ A stage has up to `max_routes` routes from the attackers' spawn areas to the obj
 
 A defender picks one hold position: a nav area within `hold_radius` of the objective. It walks there. Every `rotate_seconds` (with a random jitter of half to one and a half times) it picks another. On a `counterattack` event it goes to the objective.
 
+## The JAX form
+
+`mapgen.sim.jaxscripted` holds the same attackers and defenders as pure JAX functions. Each function takes the observations of one team in one round, the policy state, the params and a JAX key. It returns the commands and the new state (the array contract is `TeamObservations` and `TeamOrders` in `mapgen.sim.policy`). `jax.vmap` runs it over many rounds. The routes and the hold positions are found once for each map, before play, with the same code as the Python classes.
+
+The random draws come from JAX keys, not from NumPy. So the same seed plays other rounds than the Python classes. If no draw changes the result (`spread` 0, `aggression` 0 or 1, one hold position), the commands are the same. If draws matter, the rates of the route picks, the stops, the hold picks and the hold times match the Python classes. The rounds in `tests/fixtures/sim_rounds/jax/` were recorded from the JAX functions. To record them again, run `python -m tests.sim.test_jax_scripted`. The Python classes stay until the NumPy simulator core is removed.
+
+Times in the JAX form are float32. A wait counts as over when it is within 1 ms of its length.
+
 ## Parameters
 
 `ScriptedParams` holds every number, with the defaults in the code comments. Calibration fits them later.
