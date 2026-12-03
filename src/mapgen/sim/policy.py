@@ -15,7 +15,7 @@ All times are game seconds since round start.
 import json
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Any, NamedTuple, Protocol
 
 import numpy as np
 import numpy.typing as npt
@@ -513,3 +513,60 @@ def nearest_enemy(step: TeamStep) -> Ints:
     nearest = np.argmin(np.where(step.enemies, distance, np.inf), axis=2)
     result: Ints = np.where(step.enemies.any(axis=2), nearest, -1).astype(np.int64)
     return result
+
+
+# The array form of the contract, for policies written as pure JAX functions. Each is a pytree (a
+# NamedTuple of arrays) for one team in one round; `jax.vmap` adds a leading rounds axis. A policy is a
+# function `(TeamObservations, state, params, key) -> (TeamOrders, state)`, where the state and the params
+# are pytrees the policy defines and the key is a JAX PRNG key, its only source of randomness. Params from a
+# checkpoint replace the scripted ones with no code change, as long as they have the same pytree structure.
+
+
+class TeamObservations(NamedTuple):
+    """`TeamStep` for one round (P players, A agents), as arrays a JAX function takes."""
+
+    time: Any  # scalar, game seconds
+    players: Any  # P: the team's agent ids, ascending
+    active: Any  # scalar bool: the round is being played
+    alive: Any  # P
+    positions: Any  # A x 3, every agent; only the seen enemies' rows and the team's own are read
+    nav_area: Any  # P
+    enemies: Any  # P x A: the player sees that agent
+    objective_index: Any  # scalar: the stage index, or -1 when the stage has no objective
+    counterattack: Any  # scalar bool
+
+
+class TeamOrders(NamedTuple):
+    """`TeamCommands` for one round, P each: a `PathToArea` area id or -1 for "stop", a `STANCES` index,
+    the aimed agent or -1, and fire."""
+
+    move_area: Any
+    stance: Any
+    aim_agent: Any
+    fire: Any
+
+
+def team_observations(step: TeamStep) -> TeamObservations:
+    """The array form of a batch step, with a leading rounds axis (R)."""
+    rounds = len(step.active)
+    return TeamObservations(
+        time=np.full(rounds, step.time, dtype=np.float32),
+        players=np.broadcast_to(np.asarray(step.players, dtype=np.int32), (rounds, len(step.players))),
+        active=np.asarray(step.active, dtype=np.bool_),
+        alive=np.asarray(step.alive, dtype=np.bool_),
+        positions=np.asarray(step.positions, dtype=np.float32),
+        nav_area=np.asarray(step.nav_area, dtype=np.int32),
+        enemies=np.asarray(step.enemies, dtype=np.bool_),
+        objective_index=np.asarray(step.objective_index, dtype=np.int32),
+        counterattack=np.asarray(step.counterattack, dtype=np.bool_),
+    )
+
+
+def team_commands(orders: TeamOrders) -> TeamCommands:
+    """The batch commands of array orders with a leading rounds axis."""
+    return TeamCommands(
+        move_area=np.asarray(orders.move_area, dtype=np.int64),
+        stance=np.asarray(orders.stance, dtype=np.int64),
+        aim_agent=np.asarray(orders.aim_agent, dtype=np.int64),
+        fire=np.asarray(orders.fire, dtype=np.bool_),
+    )

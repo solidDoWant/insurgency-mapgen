@@ -1,0 +1,2011 @@
+{
+  "batch": {
+    "map": "two_routes",
+    "nav_sha256": null,
+    "rounds": [
+      {
+        "agents": [
+          {
+            "agent": 0,
+            "arrived_at": 0.0,
+            "first_seen": {
+              "enemy": 6,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              1
+            ],
+            "team": 2
+          },
+          {
+            "agent": 1,
+            "arrived_at": 0.0,
+            "first_seen": {
+              "enemy": 6,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              1
+            ],
+            "team": 2
+          },
+          {
+            "agent": 2,
+            "arrived_at": 8.054545,
+            "first_seen": {
+              "enemy": 6,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              1
+            ],
+            "team": 2
+          },
+          {
+            "agent": 3,
+            "arrived_at": 8.054545,
+            "first_seen": {
+              "enemy": 6,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              1
+            ],
+            "team": 2
+          },
+          {
+            "agent": 4,
+            "arrived_at": 8.054545,
+            "first_seen": {
+              "enemy": 6,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              1
+            ],
+            "team": 2
+          },
+          {
+            "agent": 5,
+            "arrived_at": 8.054545,
+            "first_seen": {
+              "enemy": 6,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              1
+            ],
+            "team": 2
+          },
+          {
+            "agent": 6,
+            "arrived_at": 1.509091,
+            "first_seen": {
+              "enemy": 0,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              8
+            ],
+            "team": 3
+          },
+          {
+            "agent": 7,
+            "arrived_at": 0.0,
+            "first_seen": {
+              "enemy": 0,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              8
+            ],
+            "team": 3
+          },
+          {
+            "agent": 8,
+            "arrived_at": 1.763636,
+            "first_seen": {
+              "enemy": 0,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              8
+            ],
+            "team": 3
+          },
+          {
+            "agent": 9,
+            "arrived_at": 0.0,
+            "first_seen": {
+              "enemy": 0,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              8
+            ],
+            "team": 3
+          },
+          {
+            "agent": 10,
+            "arrived_at": 1.009091,
+            "first_seen": {
+              "enemy": 0,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              8
+            ],
+            "team": 3
+          },
+          {
+            "agent": 11,
+            "arrived_at": 1.918182,
+            "first_seen": {
+              "enemy": 0,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              8
+            ],
+            "team": 3
+          }
+        ],
+        "ended_at": 164.9,
+        "round": 0
+      },
+      {
+        "agents": [
+          {
+            "agent": 0,
+            "arrived_at": 7.654545,
+            "first_seen": {
+              "enemy": 6,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              1
+            ],
+            "team": 2
+          },
+          {
+            "agent": 1,
+            "arrived_at": 7.654545,
+            "first_seen": {
+              "enemy": 6,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              1
+            ],
+            "team": 2
+          },
+          {
+            "agent": 2,
+            "arrived_at": 7.654545,
+            "first_seen": {
+              "enemy": 6,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              1
+            ],
+            "team": 2
+          },
+          {
+            "agent": 3,
+            "arrived_at": 7.654545,
+            "first_seen": {
+              "enemy": 6,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              1
+            ],
+            "team": 2
+          },
+          {
+            "agent": 4,
+            "arrived_at": 7.654545,
+            "first_seen": {
+              "enemy": 6,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              1
+            ],
+            "team": 2
+          },
+          {
+            "agent": 5,
+            "arrived_at": 7.654545,
+            "first_seen": {
+              "enemy": 6,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              1
+            ],
+            "team": 2
+          },
+          {
+            "agent": 6,
+            "arrived_at": 0.854545,
+            "first_seen": {
+              "enemy": 0,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              8
+            ],
+            "team": 3
+          },
+          {
+            "agent": 7,
+            "arrived_at": 1.054545,
+            "first_seen": {
+              "enemy": 0,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              8
+            ],
+            "team": 3
+          },
+          {
+            "agent": 8,
+            "arrived_at": 0.0,
+            "first_seen": {
+              "enemy": 0,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              8
+            ],
+            "team": 3
+          },
+          {
+            "agent": 9,
+            "arrived_at": 0.0,
+            "first_seen": {
+              "enemy": 0,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              8
+            ],
+            "team": 3
+          },
+          {
+            "agent": 10,
+            "arrived_at": 2.263636,
+            "first_seen": {
+              "enemy": 0,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              8
+            ],
+            "team": 3
+          },
+          {
+            "agent": 11,
+            "arrived_at": 0.0,
+            "first_seen": {
+              "enemy": 0,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              8
+            ],
+            "team": 3
+          }
+        ],
+        "ended_at": 162.3,
+        "round": 1
+      },
+      {
+        "agents": [
+          {
+            "agent": 0,
+            "arrived_at": 7.154545,
+            "first_seen": {
+              "enemy": 6,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              1
+            ],
+            "team": 2
+          },
+          {
+            "agent": 1,
+            "arrived_at": 7.154545,
+            "first_seen": {
+              "enemy": 6,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              1
+            ],
+            "team": 2
+          },
+          {
+            "agent": 2,
+            "arrived_at": 7.154545,
+            "first_seen": {
+              "enemy": 6,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              1
+            ],
+            "team": 2
+          },
+          {
+            "agent": 3,
+            "arrived_at": 7.154545,
+            "first_seen": {
+              "enemy": 6,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              1
+            ],
+            "team": 2
+          },
+          {
+            "agent": 4,
+            "arrived_at": 7.154545,
+            "first_seen": {
+              "enemy": 6,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              1
+            ],
+            "team": 2
+          },
+          {
+            "agent": 5,
+            "arrived_at": 7.154545,
+            "first_seen": {
+              "enemy": 6,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              1
+            ],
+            "team": 2
+          },
+          {
+            "agent": 6,
+            "arrived_at": 1.054545,
+            "first_seen": {
+              "enemy": 0,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              8
+            ],
+            "team": 3
+          },
+          {
+            "agent": 7,
+            "arrived_at": 0.0,
+            "first_seen": {
+              "enemy": 0,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              8
+            ],
+            "team": 3
+          },
+          {
+            "agent": 8,
+            "arrived_at": 0.0,
+            "first_seen": {
+              "enemy": 0,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              8
+            ],
+            "team": 3
+          },
+          {
+            "agent": 9,
+            "arrived_at": 0.0,
+            "first_seen": {
+              "enemy": 0,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              8
+            ],
+            "team": 3
+          },
+          {
+            "agent": 10,
+            "arrived_at": 0.554545,
+            "first_seen": {
+              "enemy": 0,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              8
+            ],
+            "team": 3
+          },
+          {
+            "agent": 11,
+            "arrived_at": 0.554545,
+            "first_seen": {
+              "enemy": 0,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              8
+            ],
+            "team": 3
+          }
+        ],
+        "ended_at": 161.8,
+        "round": 2
+      },
+      {
+        "agents": [
+          {
+            "agent": 0,
+            "arrived_at": 6.954545,
+            "first_seen": {
+              "enemy": 6,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              1
+            ],
+            "team": 2
+          },
+          {
+            "agent": 1,
+            "arrived_at": 6.954545,
+            "first_seen": {
+              "enemy": 6,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              1
+            ],
+            "team": 2
+          },
+          {
+            "agent": 2,
+            "arrived_at": 6.954545,
+            "first_seen": {
+              "enemy": 6,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              1
+            ],
+            "team": 2
+          },
+          {
+            "agent": 3,
+            "arrived_at": 6.954545,
+            "first_seen": {
+              "enemy": 6,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              1
+            ],
+            "team": 2
+          },
+          {
+            "agent": 4,
+            "arrived_at": 6.954545,
+            "first_seen": {
+              "enemy": 6,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              1
+            ],
+            "team": 2
+          },
+          {
+            "agent": 5,
+            "arrived_at": 6.954545,
+            "first_seen": {
+              "enemy": 6,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              1
+            ],
+            "team": 2
+          },
+          {
+            "agent": 6,
+            "arrived_at": 0.0,
+            "first_seen": {
+              "enemy": 0,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              8
+            ],
+            "team": 3
+          },
+          {
+            "agent": 7,
+            "arrived_at": 0.0,
+            "first_seen": {
+              "enemy": 0,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              8
+            ],
+            "team": 3
+          },
+          {
+            "agent": 8,
+            "arrived_at": 0.0,
+            "first_seen": {
+              "enemy": 0,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              8
+            ],
+            "team": 3
+          },
+          {
+            "agent": 9,
+            "arrived_at": 0.0,
+            "first_seen": {
+              "enemy": 0,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              8
+            ],
+            "team": 3
+          },
+          {
+            "agent": 10,
+            "arrived_at": 0.0,
+            "first_seen": {
+              "enemy": 0,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              8
+            ],
+            "team": 3
+          },
+          {
+            "agent": 11,
+            "arrived_at": 0.0,
+            "first_seen": {
+              "enemy": 0,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              8
+            ],
+            "team": 3
+          }
+        ],
+        "ended_at": 161.6,
+        "round": 3
+      },
+      {
+        "agents": [
+          {
+            "agent": 0,
+            "arrived_at": 6.854545,
+            "first_seen": {
+              "enemy": 6,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              1
+            ],
+            "team": 2
+          },
+          {
+            "agent": 1,
+            "arrived_at": 6.854545,
+            "first_seen": {
+              "enemy": 6,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              1
+            ],
+            "team": 2
+          },
+          {
+            "agent": 2,
+            "arrived_at": 6.854545,
+            "first_seen": {
+              "enemy": 6,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              1
+            ],
+            "team": 2
+          },
+          {
+            "agent": 3,
+            "arrived_at": 6.854545,
+            "first_seen": {
+              "enemy": 6,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              1
+            ],
+            "team": 2
+          },
+          {
+            "agent": 4,
+            "arrived_at": 6.854545,
+            "first_seen": {
+              "enemy": 6,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              1
+            ],
+            "team": 2
+          },
+          {
+            "agent": 5,
+            "arrived_at": 6.854545,
+            "first_seen": {
+              "enemy": 6,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              1
+            ],
+            "team": 2
+          },
+          {
+            "agent": 6,
+            "arrived_at": 0.0,
+            "first_seen": {
+              "enemy": 0,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              8
+            ],
+            "team": 3
+          },
+          {
+            "agent": 7,
+            "arrived_at": 0.0,
+            "first_seen": {
+              "enemy": 0,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              8
+            ],
+            "team": 3
+          },
+          {
+            "agent": 8,
+            "arrived_at": 0.0,
+            "first_seen": {
+              "enemy": 0,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              8
+            ],
+            "team": 3
+          },
+          {
+            "agent": 9,
+            "arrived_at": 0.0,
+            "first_seen": {
+              "enemy": 0,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              8
+            ],
+            "team": 3
+          },
+          {
+            "agent": 10,
+            "arrived_at": 0.0,
+            "first_seen": {
+              "enemy": 0,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              8
+            ],
+            "team": 3
+          },
+          {
+            "agent": 11,
+            "arrived_at": 0.554545,
+            "first_seen": {
+              "enemy": 0,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              8
+            ],
+            "team": 3
+          }
+        ],
+        "ended_at": 161.5,
+        "round": 4
+      },
+      {
+        "agents": [
+          {
+            "agent": 0,
+            "arrived_at": 7.354545,
+            "first_seen": {
+              "enemy": 6,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              1
+            ],
+            "team": 2
+          },
+          {
+            "agent": 1,
+            "arrived_at": 7.354545,
+            "first_seen": {
+              "enemy": 6,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              1
+            ],
+            "team": 2
+          },
+          {
+            "agent": 2,
+            "arrived_at": 7.354545,
+            "first_seen": {
+              "enemy": 6,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              1
+            ],
+            "team": 2
+          },
+          {
+            "agent": 3,
+            "arrived_at": 7.354545,
+            "first_seen": {
+              "enemy": 6,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              1
+            ],
+            "team": 2
+          },
+          {
+            "agent": 4,
+            "arrived_at": 7.354545,
+            "first_seen": {
+              "enemy": 6,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              1
+            ],
+            "team": 2
+          },
+          {
+            "agent": 5,
+            "arrived_at": 7.354545,
+            "first_seen": {
+              "enemy": 6,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              1
+            ],
+            "team": 2
+          },
+          {
+            "agent": 6,
+            "arrived_at": 2.409091,
+            "first_seen": {
+              "enemy": 0,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              8
+            ],
+            "team": 3
+          },
+          {
+            "agent": 7,
+            "arrived_at": 2.209091,
+            "first_seen": {
+              "enemy": 0,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              8
+            ],
+            "team": 3
+          },
+          {
+            "agent": 8,
+            "arrived_at": 0.0,
+            "first_seen": {
+              "enemy": 0,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              8
+            ],
+            "team": 3
+          },
+          {
+            "agent": 9,
+            "arrived_at": 0.554545,
+            "first_seen": {
+              "enemy": 0,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              8
+            ],
+            "team": 3
+          },
+          {
+            "agent": 10,
+            "arrived_at": 0.0,
+            "first_seen": {
+              "enemy": 0,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              8
+            ],
+            "team": 3
+          },
+          {
+            "agent": 11,
+            "arrived_at": 0.554545,
+            "first_seen": {
+              "enemy": 0,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              8
+            ],
+            "team": 3
+          }
+        ],
+        "ended_at": 162.0,
+        "round": 5
+      },
+      {
+        "agents": [
+          {
+            "agent": 0,
+            "arrived_at": 0.0,
+            "first_seen": {
+              "enemy": 6,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              1
+            ],
+            "team": 2
+          },
+          {
+            "agent": 1,
+            "arrived_at": 7.154545,
+            "first_seen": {
+              "enemy": 6,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              1
+            ],
+            "team": 2
+          },
+          {
+            "agent": 2,
+            "arrived_at": 7.154545,
+            "first_seen": {
+              "enemy": 6,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              1
+            ],
+            "team": 2
+          },
+          {
+            "agent": 3,
+            "arrived_at": 7.154545,
+            "first_seen": {
+              "enemy": 6,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              1
+            ],
+            "team": 2
+          },
+          {
+            "agent": 4,
+            "arrived_at": 7.154545,
+            "first_seen": {
+              "enemy": 6,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              1
+            ],
+            "team": 2
+          },
+          {
+            "agent": 5,
+            "arrived_at": 7.154545,
+            "first_seen": {
+              "enemy": 6,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              1
+            ],
+            "team": 2
+          },
+          {
+            "agent": 6,
+            "arrived_at": 0.0,
+            "first_seen": {
+              "enemy": 0,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              8
+            ],
+            "team": 3
+          },
+          {
+            "agent": 7,
+            "arrived_at": 1.454545,
+            "first_seen": {
+              "enemy": 0,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              8
+            ],
+            "team": 3
+          },
+          {
+            "agent": 8,
+            "arrived_at": 0.554545,
+            "first_seen": {
+              "enemy": 0,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              8
+            ],
+            "team": 3
+          },
+          {
+            "agent": 9,
+            "arrived_at": 0.554545,
+            "first_seen": {
+              "enemy": 0,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              8
+            ],
+            "team": 3
+          },
+          {
+            "agent": 10,
+            "arrived_at": 0.0,
+            "first_seen": {
+              "enemy": 0,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              8
+            ],
+            "team": 3
+          },
+          {
+            "agent": 11,
+            "arrived_at": 0.0,
+            "first_seen": {
+              "enemy": 0,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              8
+            ],
+            "team": 3
+          }
+        ],
+        "ended_at": 161.8,
+        "round": 6
+      },
+      {
+        "agents": [
+          {
+            "agent": 0,
+            "arrived_at": 7.054545,
+            "first_seen": {
+              "enemy": 6,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              1
+            ],
+            "team": 2
+          },
+          {
+            "agent": 1,
+            "arrived_at": 7.054545,
+            "first_seen": {
+              "enemy": 6,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              1
+            ],
+            "team": 2
+          },
+          {
+            "agent": 2,
+            "arrived_at": 7.054545,
+            "first_seen": {
+              "enemy": 6,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              1
+            ],
+            "team": 2
+          },
+          {
+            "agent": 3,
+            "arrived_at": 7.054545,
+            "first_seen": {
+              "enemy": 6,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              1
+            ],
+            "team": 2
+          },
+          {
+            "agent": 4,
+            "arrived_at": 7.054545,
+            "first_seen": {
+              "enemy": 6,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              1
+            ],
+            "team": 2
+          },
+          {
+            "agent": 5,
+            "arrived_at": 7.054545,
+            "first_seen": {
+              "enemy": 6,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              1
+            ],
+            "team": 2
+          },
+          {
+            "agent": 6,
+            "arrived_at": 1.054545,
+            "first_seen": {
+              "enemy": 0,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              8
+            ],
+            "team": 3
+          },
+          {
+            "agent": 7,
+            "arrived_at": 0.0,
+            "first_seen": {
+              "enemy": 0,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              8
+            ],
+            "team": 3
+          },
+          {
+            "agent": 8,
+            "arrived_at": 0.0,
+            "first_seen": {
+              "enemy": 0,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              8
+            ],
+            "team": 3
+          },
+          {
+            "agent": 9,
+            "arrived_at": 0.554545,
+            "first_seen": {
+              "enemy": 0,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              8
+            ],
+            "team": 3
+          },
+          {
+            "agent": 10,
+            "arrived_at": 1.009091,
+            "first_seen": {
+              "enemy": 0,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              8
+            ],
+            "team": 3
+          },
+          {
+            "agent": 11,
+            "arrived_at": 1.009091,
+            "first_seen": {
+              "enemy": 0,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              8
+            ],
+            "team": 3
+          }
+        ],
+        "ended_at": 161.7,
+        "round": 7
+      },
+      {
+        "agents": [
+          {
+            "agent": 0,
+            "arrived_at": 7.054545,
+            "first_seen": {
+              "enemy": 6,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              1
+            ],
+            "team": 2
+          },
+          {
+            "agent": 1,
+            "arrived_at": 7.054545,
+            "first_seen": {
+              "enemy": 6,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              1
+            ],
+            "team": 2
+          },
+          {
+            "agent": 2,
+            "arrived_at": 7.054545,
+            "first_seen": {
+              "enemy": 6,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              1
+            ],
+            "team": 2
+          },
+          {
+            "agent": 3,
+            "arrived_at": 7.054545,
+            "first_seen": {
+              "enemy": 6,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              1
+            ],
+            "team": 2
+          },
+          {
+            "agent": 4,
+            "arrived_at": 7.054545,
+            "first_seen": {
+              "enemy": 6,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              1
+            ],
+            "team": 2
+          },
+          {
+            "agent": 5,
+            "arrived_at": 7.054545,
+            "first_seen": {
+              "enemy": 6,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              1
+            ],
+            "team": 2
+          },
+          {
+            "agent": 6,
+            "arrived_at": 0.0,
+            "first_seen": {
+              "enemy": 0,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              8
+            ],
+            "team": 3
+          },
+          {
+            "agent": 7,
+            "arrived_at": 0.954545,
+            "first_seen": {
+              "enemy": 0,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              8
+            ],
+            "team": 3
+          },
+          {
+            "agent": 8,
+            "arrived_at": 1.154545,
+            "first_seen": {
+              "enemy": 0,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              8
+            ],
+            "team": 3
+          },
+          {
+            "agent": 9,
+            "arrived_at": 0.0,
+            "first_seen": {
+              "enemy": 0,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              8
+            ],
+            "team": 3
+          },
+          {
+            "agent": 10,
+            "arrived_at": 0.554545,
+            "first_seen": {
+              "enemy": 0,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              8
+            ],
+            "team": 3
+          },
+          {
+            "agent": 11,
+            "arrived_at": 0.0,
+            "first_seen": {
+              "enemy": 0,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              8
+            ],
+            "team": 3
+          }
+        ],
+        "ended_at": 161.7,
+        "round": 8
+      },
+      {
+        "agents": [
+          {
+            "agent": 0,
+            "arrived_at": 7.754545,
+            "first_seen": {
+              "enemy": 6,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              1
+            ],
+            "team": 2
+          },
+          {
+            "agent": 1,
+            "arrived_at": 7.754545,
+            "first_seen": {
+              "enemy": 6,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              1
+            ],
+            "team": 2
+          },
+          {
+            "agent": 2,
+            "arrived_at": 7.754545,
+            "first_seen": {
+              "enemy": 6,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              1
+            ],
+            "team": 2
+          },
+          {
+            "agent": 3,
+            "arrived_at": 7.754545,
+            "first_seen": {
+              "enemy": 6,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              1
+            ],
+            "team": 2
+          },
+          {
+            "agent": 4,
+            "arrived_at": 7.754545,
+            "first_seen": {
+              "enemy": 6,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              1
+            ],
+            "team": 2
+          },
+          {
+            "agent": 5,
+            "arrived_at": 7.754545,
+            "first_seen": {
+              "enemy": 6,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              1
+            ],
+            "team": 2
+          },
+          {
+            "agent": 6,
+            "arrived_at": 0.0,
+            "first_seen": {
+              "enemy": 0,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              8
+            ],
+            "team": 3
+          },
+          {
+            "agent": 7,
+            "arrived_at": 0.554545,
+            "first_seen": {
+              "enemy": 0,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              8
+            ],
+            "team": 3
+          },
+          {
+            "agent": 8,
+            "arrived_at": 0.0,
+            "first_seen": {
+              "enemy": 0,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              8
+            ],
+            "team": 3
+          },
+          {
+            "agent": 9,
+            "arrived_at": 0.554545,
+            "first_seen": {
+              "enemy": 0,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              8
+            ],
+            "team": 3
+          },
+          {
+            "agent": 10,
+            "arrived_at": 1.009091,
+            "first_seen": {
+              "enemy": 0,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              8
+            ],
+            "team": 3
+          },
+          {
+            "agent": 11,
+            "arrived_at": 1.009091,
+            "first_seen": {
+              "enemy": 0,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              8
+            ],
+            "team": 3
+          }
+        ],
+        "ended_at": 162.4,
+        "round": 9
+      },
+      {
+        "agents": [
+          {
+            "agent": 0,
+            "arrived_at": 6.854545,
+            "first_seen": {
+              "enemy": 6,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              1
+            ],
+            "team": 2
+          },
+          {
+            "agent": 1,
+            "arrived_at": 6.854545,
+            "first_seen": {
+              "enemy": 6,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              1
+            ],
+            "team": 2
+          },
+          {
+            "agent": 2,
+            "arrived_at": 6.854545,
+            "first_seen": {
+              "enemy": 6,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              1
+            ],
+            "team": 2
+          },
+          {
+            "agent": 3,
+            "arrived_at": 6.854545,
+            "first_seen": {
+              "enemy": 6,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              1
+            ],
+            "team": 2
+          },
+          {
+            "agent": 4,
+            "arrived_at": 6.854545,
+            "first_seen": {
+              "enemy": 6,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              1
+            ],
+            "team": 2
+          },
+          {
+            "agent": 5,
+            "arrived_at": 6.854545,
+            "first_seen": {
+              "enemy": 6,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              1
+            ],
+            "team": 2
+          },
+          {
+            "agent": 6,
+            "arrived_at": 0.0,
+            "first_seen": {
+              "enemy": 0,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              8
+            ],
+            "team": 3
+          },
+          {
+            "agent": 7,
+            "arrived_at": 0.0,
+            "first_seen": {
+              "enemy": 0,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              8
+            ],
+            "team": 3
+          },
+          {
+            "agent": 8,
+            "arrived_at": 0.554545,
+            "first_seen": {
+              "enemy": 0,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              8
+            ],
+            "team": 3
+          },
+          {
+            "agent": 9,
+            "arrived_at": 0.0,
+            "first_seen": {
+              "enemy": 0,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              8
+            ],
+            "team": 3
+          },
+          {
+            "agent": 10,
+            "arrived_at": 0.0,
+            "first_seen": {
+              "enemy": 0,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              8
+            ],
+            "team": 3
+          },
+          {
+            "agent": 11,
+            "arrived_at": 0.0,
+            "first_seen": {
+              "enemy": 0,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              8
+            ],
+            "team": 3
+          }
+        ],
+        "ended_at": 161.5,
+        "round": 10
+      },
+      {
+        "agents": [
+          {
+            "agent": 0,
+            "arrived_at": 7.654545,
+            "first_seen": {
+              "enemy": 6,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              1
+            ],
+            "team": 2
+          },
+          {
+            "agent": 1,
+            "arrived_at": 7.654545,
+            "first_seen": {
+              "enemy": 6,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              1
+            ],
+            "team": 2
+          },
+          {
+            "agent": 2,
+            "arrived_at": 7.654545,
+            "first_seen": {
+              "enemy": 6,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              1
+            ],
+            "team": 2
+          },
+          {
+            "agent": 3,
+            "arrived_at": 7.654545,
+            "first_seen": {
+              "enemy": 6,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              1
+            ],
+            "team": 2
+          },
+          {
+            "agent": 4,
+            "arrived_at": 7.654545,
+            "first_seen": {
+              "enemy": 6,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              1
+            ],
+            "team": 2
+          },
+          {
+            "agent": 5,
+            "arrived_at": 7.654545,
+            "first_seen": {
+              "enemy": 6,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              1
+            ],
+            "team": 2
+          },
+          {
+            "agent": 6,
+            "arrived_at": 0.0,
+            "first_seen": {
+              "enemy": 0,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              8
+            ],
+            "team": 3
+          },
+          {
+            "agent": 7,
+            "arrived_at": 0.0,
+            "first_seen": {
+              "enemy": 0,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              8
+            ],
+            "team": 3
+          },
+          {
+            "agent": 8,
+            "arrived_at": 0.0,
+            "first_seen": {
+              "enemy": 0,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              8
+            ],
+            "team": 3
+          },
+          {
+            "agent": 9,
+            "arrived_at": 0.554545,
+            "first_seen": {
+              "enemy": 0,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              8
+            ],
+            "team": 3
+          },
+          {
+            "agent": 10,
+            "arrived_at": 0.554545,
+            "first_seen": {
+              "enemy": 0,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              8
+            ],
+            "team": 3
+          },
+          {
+            "agent": 11,
+            "arrived_at": 0.554545,
+            "first_seen": {
+              "enemy": 0,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              8
+            ],
+            "team": 3
+          }
+        ],
+        "ended_at": 162.3,
+        "round": 11
+      }
+    ],
+    "schema": {
+      "name": "sim_rounds",
+      "version": 1
+    },
+    "seed": 11,
+    "tick": 0.1,
+    "time_limit": 240.0
+  },
+  "outcome": [
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1
+  ],
+  "stage_done": [
+    [
+      24.9
+    ],
+    [
+      22.3
+    ],
+    [
+      21.8
+    ],
+    [
+      21.6
+    ],
+    [
+      21.5
+    ],
+    [
+      22.0
+    ],
+    [
+      21.8
+    ],
+    [
+      21.7
+    ],
+    [
+      21.7
+    ],
+    [
+      22.4
+    ],
+    [
+      21.5
+    ],
+    [
+      22.3
+    ]
+  ]
+}
