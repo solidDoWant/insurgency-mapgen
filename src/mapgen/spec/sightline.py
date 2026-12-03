@@ -59,15 +59,20 @@ def _capture_points(spec: Spec, stage: Stage) -> list[Point]:
         return [goal.position] if goal.position is not None else []
     area = objective_area(spec, stage)
     floor = area.min[2] if area is not None else goal.zone.min[2]
-    return _samples(goal.zone, floor)
+    return _samples(goal.zone, floor, area.box if area is not None else None)
 
 
-def _samples(zone: Box, floor: int) -> list[Point]:
+def _samples(zone: Box, floor: int, within: Box | None = None) -> list[Point]:
+    """Sample points of a zone, kept inside `within` so a zone far outside its area costs no more rays."""
     axes = []
     for axis in range(2):
         low, high = zone.min[axis] + SAMPLE_INSET, zone.max[axis] - SAMPLE_INSET
+        if within is not None:
+            low, high = max(low, within.min[axis]), min(high, within.max[axis])
         if high <= low:
             low = high = (zone.min[axis] + zone.max[axis]) // 2
+            if within is not None:
+                low = high = min(max(low, within.min[axis]), within.max[axis])
         steps = SAMPLES_PER_AXIS - 1
         axes.append(sorted({low + (high - low) * i // steps for i in range(SAMPLES_PER_AXIS)}))
     return [(x, y, floor) for x in axes[0] for y in axes[1]]
@@ -78,7 +83,7 @@ def _spawn_points(spec: Spec, stage: Stage, role: str) -> list[Point]:
     if spawn is None:
         return []
     area = next((a for a in spec.areas if a.id == spawn.area), None)
-    return _samples(spawn.zone, area.min[2] if area is not None else spawn.zone.min[2])
+    return _samples(spawn.zone, area.min[2] if area is not None else spawn.zone.min[2], area.box if area else None)
 
 
 def zone_points(spec: Spec, zone: Zone) -> list[Point]:
