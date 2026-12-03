@@ -57,6 +57,7 @@ docs/dev/
   sim-policy.md            The policy interface that the simulator and the puppet players share.
   puppet-protocol.md       The HTTP protocol between the puppet plugin and the brain.
   sim-core.md              The simulator core: rounds, movement, sight and the result JSON.
+  sim-bench.md             The speed benchmark of the simulator and its JAX port.
   sim-rules.md             The engagement model, the checkpoint rules and the game settings they read.
   sim-scripted.md          The scripted attacker and defender policies and the driver that runs them.
   sim-calibrate.md        Calibrating the simulator against engine telemetry and the rank-agreement report.
