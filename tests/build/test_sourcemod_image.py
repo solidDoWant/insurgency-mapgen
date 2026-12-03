@@ -1300,12 +1300,59 @@ def test_a_weapon_try_fires_one_shot_and_logs_the_engine_s_next_fire_time_before
         'GetEntPropFloat(weapon, Prop_Send, "m_flNextPrimaryAttack") - g_measureShot',
         '"mapgen_puppet measure fire map=%s uid=%d weapon=%s magazine=%d cycle=%.4f"',
         "buttons |= INS_RELOAD;",
-        '"mapgen_puppet measure reload map=%s uid=%d weapon=%s seconds=%.3f"',
         '"mapgen_puppet measure reload_round map=%s uid=%d weapon=%s seconds=%.4f"',
+        '"mapgen_puppet measure reload map=%s uid=%d weapon=%s seconds=%.3f"',
     ]
     assert [act.index(step) for step in order] == sorted(act.index(step) for step in order)
     # The cycle is read only once the clip dropped: the shot left the gun.
     fired = act.index("clip < g_measureMagazine")
     assert fired < act.index("m_flNextPrimaryAttack")
-    # The round-by-round watch ends with the reload or a full magazine.
-    assert "if (!InReload(weapon) || clip >= g_measureMagazine || elapsed >= MEASURE_RELOAD_SECONDS)" in act
+
+
+def _reload_watch() -> str:
+    """The part of the measuring command that runs after the reload press."""
+    run = _function_body(_measure_source(), _MEASURE_RUN)
+    return run[run.index("buttons |= INS_RELOAD;") :]
+
+
+def test_a_reload_try_ends_only_once_the_weapon_left_the_reload_with_a_loaded_clip() -> None:
+    watch = _reload_watch()
+    # Insurgency drops the clip to 0 when a magazine reload starts and fills it at the end, so the
+    # clip changing alone is not the end of the reload.
+    assert "clip != 0" not in watch
+    end = re.search(
+        r"if \(\(!InReload\(weapon\) && clip > 0\) \|\| \(roundByRound && elapsed >= MEASURE_RELOAD_SECONDS\)\)", watch
+    )
+    assert end is not None
+    done = watch.index('"mapgen_puppet measure reload map=%s uid=%d weapon=%s seconds=%.3f"', end.end())
+    assert "MeasureNext(client);" in watch[done:]
+    # A weapon whose clip rose more than once loads round by round and gives the time to its first
+    # round; a magazine weapon gives the time to the end of its reload.
+    assert "bool roundByRound = g_measureRises > 1;" in watch
+    assert "float seconds = roundByRound ? g_measureFirstRound : elapsed;" in watch
+    assert "if (g_measureRises == 0)\n            {\n                g_measureFirstRound = elapsed;" in watch
+    seconds = re.search(r"#define MEASURE_RELOAD_SECONDS (\d+(?:\.\d+)?)", _measure_source())
+    assert seconds is not None
+    assert float(seconds.group(1)) >= 6.0
+    assert 'MeasureFail(client, "no_ammo_change");' in watch
+    assert 'MeasureFail(client, "reload_not_done");' in watch
+
+
+def test_a_reload_try_logs_the_clip_every_tenth_of_a_game_second() -> None:
+    measure = _measure_source()
+    period = re.search(r"#define MEASURE_CLIP_LOG_SECONDS (\d+(?:\.\d+)?)", measure)
+    assert period is not None
+    assert float(period.group(1)) == 0.1
+    log = _function_body(measure, "void MeasureLogClip(int client, int weapon, float seconds)")
+    assert "mapgen_puppet measure_clip uid=%d weapon=%s seconds=%.3f clip=%d reserve=%d in_reload=%d" in log
+    assert "InReload(weapon)" in log
+    watch = _reload_watch()
+    assert "g_measureClipLogAt = now;" in watch[: watch.index("}")]
+    due = watch.index("if (now >= g_measureClipLogAt)")
+    assert (
+        due
+        < watch.index("MeasureLogClip(client, weapon, elapsed);")
+        < watch.index("g_measureClipLogAt = now + MEASURE_CLIP_LOG_SECONDS;")
+    )
+    readme = (SOURCEMOD / "README.md").read_text()
+    assert "`mapgen_puppet measure_clip uid=U weapon=W seconds=T clip=C reserve=R in_reload=L`" in readme

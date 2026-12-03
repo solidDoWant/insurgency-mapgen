@@ -10,7 +10,8 @@ document (``docs/dev/puppet-protocol.md``, "Measurement lines", is the contract)
   at most ``LEDGE_SLACK`` units below the ledge's top and with its origin no more than ``HALF_WIDTH``
   short of the ledge's face, which is ``LEDGE_AHEAD`` units east of the station. The plugin stops a try
   by the same rule.
-- ``reload``: for each weapon, the median time from ``+reload`` to the ammo count changing.
+- ``reload``: for each weapon, the median reload time: from ``+reload`` to the end of the reload for a magazine
+  weapon, and to the first loaded round for a weapon that reloads round by round.
 - ``fire``: for each weapon, the median fire cycle (``m_flNextPrimaryAttack`` after a shot less the game time
   of the shot) and the magazine size; every try of a weapon must give the same magazine.
 - ``reload_round``: for each weapon that reloads round by round (tube-fed shotguns, the Mosin), the median
