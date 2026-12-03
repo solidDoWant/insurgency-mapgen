@@ -1,12 +1,17 @@
 """The puppet brain: scripted policies behind the plugin's HTTP protocol, recorded and replayable."""
 
+import statistics
+import time
 import urllib.request
 from dataclasses import replace
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from mapgen.build.brain import (
+    AGENT_SLOTS,
+    PUPPET_SLOTS,
     BrainServer,
     PuppetBrain,
     area_locator,
@@ -17,6 +22,7 @@ from mapgen.build.brain import (
 )
 from mapgen.build.puppet_protocol import (
     PuppetStep,
+    WireCommand,
     next_waypoint,
     read_request,
     read_response,
@@ -25,10 +31,13 @@ from mapgen.build.puppet_protocol import (
     write_response,
 )
 from mapgen.sim import evolve
-from mapgen.sim.intent import IntentPolicy
-from mapgen.sim.layered import LayeredAttackerFactory
+from mapgen.sim.intent import PRIMITIVES, Intent, Primitive
+from mapgen.sim.jaxlayered import JaxLayeredAttackerFactory
+from mapgen.sim.jaxscripted import JaxScriptedAttackerFactory
+from mapgen.sim.map import SimMap
 from mapgen.sim.policy import (
     AimAgent,
+    Command,
     Contact,
     ObjectiveState,
     Observation,
@@ -37,9 +46,8 @@ from mapgen.sim.policy import (
     StageState,
     Vec3,
     derive_seed,
-    replay,
+    team_step,
 )
-from mapgen.sim.scripted import ScriptedAttackerFactory
 from tests.sim.test_scripted import ATTACK, two_route_map
 
 SEED = 11
@@ -86,35 +94,104 @@ def test_a_recorded_stream_replays_to_the_commands_the_brain_sent(tmp_path: Path
     answers, recording = _serve(tmp_path, _requests(rounds=2))
     data = recording.read_bytes()
 
-    replayed = replay_recording(data, two_route_map(), ScriptedAttackerFactory())
+    replayed = replay_recording(data, two_route_map(), JaxScriptedAttackerFactory())
 
     assert [a for round_ in replayed for a in round_] == answers
     assert recorded_answers(data) == replayed
 
 
+# The brain gives the round's puppets the first slots and every other player the slots after them, in order
+# of appearance; the simulator's policy sees the same agent numbers.
+SLOT = {12: 0, 13: 1, 90: PUPPET_SLOTS}
+
+
+def _slotted(o: Observation) -> Observation:
+    def moved(cs: tuple[Contact, ...]) -> tuple[Contact, ...]:
+        return tuple(replace(c, id=SLOT[c.id]) for c in cs)
+
+    return replace(o, player=SLOT[o.player], enemies=moved(o.enemies), allies=moved(o.allies))
+
+
+def _row(values: object, p: int) -> object:
+    return np.asarray(values)[0, p]
+
+
+def _point(values: object, p: int) -> Vec3:
+    x, y, z = (float(v) for v in np.asarray(_row(values, p)))
+    return (x, y, z)
+
+
+def _simulated(
+    sim: SimMap, factory: JaxScriptedAttackerFactory | JaxLayeredAttackerFactory, bodies: list[bytes]
+) -> list[list[tuple[Command, Intent | None]]]:
+    """The simulator's form of the JAX policy (one round of a batch) on the observations of the requests,
+    with agent numbers given back as user ids."""
+    user = {slot: player for player, slot in SLOT.items()}
+    policy = factory.batch(sim, StageState(0), [derive_seed(SEED, ATTACK)], ATTACK)
+    locate = area_locator(sim)
+    out = []
+    for body in bodies:
+        observations = [_slotted(o) for o in read_request(body, locate).observations]
+        commands = policy.act_batch(team_step([observations], range(PUPPET_SLOTS), AGENT_SLOTS))
+        step = []
+        for o in observations:
+            p = o.player
+            c = commands.command(0, p)
+            if isinstance(c.aim, AimAgent):
+                c = replace(c, aim=AimAgent(user[c.aim.agent]))
+            intent = None
+            arrays = policy.intents
+            if arrays is not None:
+                kind = int(_row(arrays.primitive, p))  # type: ignore[call-overload]
+                aim = int(_row(arrays.aim_at, p))  # type: ignore[call-overload]
+                move = int(_row(arrays.move_to, p))  # type: ignore[call-overload]
+                speed = float(_row(arrays.speed, p))  # type: ignore[arg-type]
+                intent = Intent(
+                    move_to=None if move < 0 else move,
+                    crouch=bool(_row(arrays.crouch, p)),
+                    aim_at=None if aim < 0 else user[aim],
+                    fire=bool(_row(arrays.fire, p)),
+                    move_point=_point(arrays.move_point, p) if _row(arrays.has_move_point, p) else None,
+                    aim_point=_point(arrays.aim_point, p) if _row(arrays.has_aim_point, p) else None,
+                    speed=None if np.isnan(speed) else speed,
+                    primitive=None
+                    if kind == 0
+                    else Primitive(
+                        PRIMITIVES[kind - 1],
+                        _point(arrays.primitive_point, p),
+                        int(_row(arrays.primitive_side, p)),  # type: ignore[call-overload]
+                    ),
+                )
+            step.append((c, intent))
+        out.append(step)
+    return out
+
+
+def _expected_wire(sim: SimMap, body: bytes, decided: list[tuple[Command, Intent | None]]) -> list[WireCommand]:
+    graph = sim.graph()
+    observations = read_request(body, area_locator(sim)).observations
+    areas = {o.player: o.nav_area for o in observations}
+
+    def waypoint(player: int, path: PathToArea) -> Vec3:
+        return next_waypoint(graph, areas[player], path.area)
+
+    return [to_wire(o.player, c, waypoint) for o, (c, _) in zip(observations, decided, strict=True)]
+
+
 def test_the_brain_gives_the_commands_the_simulator_policy_gives_for_the_same_observations() -> None:
     sim = two_route_map()
-    brain = PuppetBrain(sim, ScriptedAttackerFactory(), SEED)
-    locate = area_locator(sim)
+    brain = PuppetBrain(sim, JaxScriptedAttackerFactory(), SEED)
     bodies = _requests()
-    graph = sim.graph()
-    steps = [list(read_request(body, locate).observations) for body in bodies]
 
-    expected = replay(ScriptedAttackerFactory(), sim, StageState(0), round_seed=SEED, team=ATTACK, steps=steps)
+    expected = _simulated(sim, JaxScriptedAttackerFactory(), bodies)
 
-    for body, observations, commands in zip(bodies, steps, expected, strict=True):
-        wire = read_response(brain.handle(body))
-        areas = {o.player: o.nav_area for o in observations}
-
-        def waypoint(player: int, path: PathToArea, areas: dict[int, int] = areas) -> Vec3:
-            return next_waypoint(graph, areas[player], path.area)
-
-        want = [to_wire(o.player, c, waypoint) for o, c in zip(observations, commands, strict=True)]
-        assert wire == read_response(write_response(want))
+    for body, decided in zip(bodies, expected, strict=True):
+        assert read_response(brain.handle(body)) == read_response(write_response(_expected_wire(sim, body, decided)))
+    assert any(c.fire for step in expected for c, _ in step)
 
 
 def test_a_request_that_goes_back_in_time_starts_a_new_round_with_a_new_policy() -> None:
-    brain = PuppetBrain(two_route_map(), ScriptedAttackerFactory(), SEED)
+    brain = PuppetBrain(two_route_map(), JaxScriptedAttackerFactory(), SEED)
     for body in _requests(rounds=2):
         brain.handle(body)
 
@@ -132,7 +209,7 @@ def test_the_recording_is_the_same_bytes_in_two_runs(tmp_path: Path) -> None:
 
 
 def test_a_puppet_walks_toward_the_objective_and_fires_at_the_enemy_it_sees() -> None:
-    brain = PuppetBrain(two_route_map(), ScriptedAttackerFactory(), SEED)
+    brain = PuppetBrain(two_route_map(), JaxScriptedAttackerFactory(), SEED)
     answers = [read_response(brain.handle(body)) for body in _requests()]
 
     assert (answers[2][0].aim, answers[2][0].fire) == (None, False)
@@ -141,7 +218,7 @@ def test_a_puppet_walks_toward_the_objective_and_fires_at_the_enemy_it_sees() ->
 
 
 def test_a_body_that_is_not_a_request_is_refused() -> None:
-    brain = PuppetBrain(two_route_map(), ScriptedAttackerFactory(), SEED)
+    brain = PuppetBrain(two_route_map(), JaxScriptedAttackerFactory(), SEED)
     with pytest.raises(PolicyFormatError):
         brain.handle(b"{}")
 
@@ -151,7 +228,7 @@ def test_each_round_server_has_its_own_brain_port() -> None:
 
 
 def test_a_brain_with_firing_off_never_fires_but_the_puppets_still_move() -> None:
-    firing = PuppetBrain(two_route_map(), ScriptedAttackerFactory(), SEED)
+    firing = PuppetBrain(two_route_map(), JaxScriptedAttackerFactory(), SEED)
     silent = attacker_brain(two_route_map(), SEED, fire=False)
     loud = [read_response(firing.handle(body)) for body in _requests()]
     quiet = [read_response(silent.handle(body)) for body in _requests()]
@@ -173,23 +250,27 @@ def test_a_brain_in_hold_mode_sends_only_stop_commands_while_the_default_still_m
     assert all((c.move, c.fire, c.aim) == ("stop", False, None) for step in still for c in step)
 
 
-def test_a_brain_with_intents_sends_the_layered_policy_s_intents_in_wire_form() -> None:
-    sim = two_route_map()
-    brain = attacker_brain(sim, SEED, intents=True)
-    policy = LayeredAttackerFactory()(sim, StageState(0), derive_seed(SEED, ATTACK), ATTACK)
-    assert isinstance(policy, IntentPolicy)
+def _check_intents(sim: SimMap, brain: PuppetBrain, factory: JaxLayeredAttackerFactory) -> list[WireCommand]:
+    """Every wire command of the brain carries the simulator policy's intent and command."""
     locate = area_locator(sim)
     graph = sim.graph()
+    bodies = _requests()
     sent = []
-    for body in _requests():
+    for body, decided in zip(bodies, _simulated(sim, factory, bodies), strict=True):
         observations = read_request(body, locate).observations
         wire = read_response(brain.handle(body))
-        intents = policy.act_intents(observations)
-        for o, w, i in zip(observations, wire, intents, strict=True):
+        for o, w, (c, i) in zip(observations, wire, decided, strict=True):
+            assert i is not None
             point = None if i.move_to is None else next_waypoint(graph, o.nav_area, i.move_to)
             assert w.intent == replace(i, move_to=None, move_point=point if i.move_point is None else i.move_point)
-            assert (w.stance, w.fire) == ("crouch" if i.crouch else "stand", i.fire)
+            assert (w.stance, w.fire, w.aim) == (c.stance, c.fire, c.aim)
             sent.append(w)
+    return sent
+
+
+def test_a_brain_with_intents_sends_the_layered_policy_s_intents_in_wire_form() -> None:
+    sim = two_route_map()
+    sent = _check_intents(sim, attacker_brain(sim, SEED, intents=True), JaxLayeredAttackerFactory())
 
     assert any(w.intent is not None and w.intent.move_point is not None for w in sent)
     assert any(w.intent is not None and w.intent.aim_at is not None and w.aim_error != (0.0, 0.0) for w in sent)
@@ -206,21 +287,9 @@ def test_a_brain_with_a_strategy_plays_the_layered_attackers_of_that_genome_in_w
     names = evolve.names(evolve.ATTACK)
     genes = {n: high for n, (_, high) in zip(names, evolve.bounds(evolve.ATTACK), strict=True)}
     brain = attacker_brain(sim, SEED, strategy=genes)
-    policy = LayeredAttackerFactory(*evolve.decode(evolve.ATTACK, [genes[n] for n in names]))(
-        sim, StageState(0), derive_seed(SEED, ATTACK), ATTACK
-    )
-    assert isinstance(policy, IntentPolicy)
-    locate = area_locator(sim)
-    graph = sim.graph()
-    sent = 0
-    for body in _requests():
-        observations = read_request(body, locate).observations
-        wire = read_response(brain.handle(body))
-        for o, w, i in zip(observations, wire, policy.act_intents(observations), strict=True):
-            point = None if i.move_to is None else next_waypoint(graph, o.nav_area, i.move_to)
-            assert w.intent == replace(i, move_to=None, move_point=point if i.move_point is None else i.move_point)
-            sent += 1
-    assert sent
+    factory = JaxLayeredAttackerFactory(*evolve.decode(evolve.ATTACK, [genes[n] for n in names]))
+
+    assert _check_intents(sim, brain, factory)
 
 
 def test_a_strategy_outside_the_parameter_bounds_is_refused_by_the_brain() -> None:
@@ -228,3 +297,32 @@ def test_a_strategy_outside_the_parameter_bounds_is_refused_by_the_brain() -> No
     genes[evolve.names(evolve.ATTACK)[0]] = 1e9
     with pytest.raises(evolve.EvolveError):
         attacker_brain(two_route_map(), SEED, strategy=genes)
+
+
+# The plugin waits 2 game seconds for an answer; a tick must stay far inside that on any test machine.
+ANSWER_TIMEOUT_SECONDS = 2.0
+
+
+@pytest.mark.parametrize("intents", [False, True])
+def test_a_tick_for_twenty_five_puppets_is_answered_well_inside_the_plugin_timeout(intents: bool) -> None:
+    brain = attacker_brain(two_route_map(), SEED, intents=intents)
+    bodies = []
+    for i in range(40):
+        t = round(0.1 * (i + 1), 1)
+        players = tuple(_observation(100 + k, t, 50.0 + i + k, seen=k % 5 == 0 and i >= 10) for k in range(25))
+        bodies.append(write_request(PuppetStep(ATTACK, t, players)))
+    for body in bodies[:5]:
+        brain.handle(body)
+
+    times = []
+    for body in bodies[5:]:
+        start = time.perf_counter()
+        brain.handle(body)
+        times.append(time.perf_counter() - start)
+
+    median = statistics.median(times)
+    print(
+        f"per-tick latency for 25 puppets (intents={intents}): "
+        f"median {median * 1000:.1f} ms, max {max(times) * 1000:.1f} ms"
+    )
+    assert max(times) < ANSWER_TIMEOUT_SECONDS / 4

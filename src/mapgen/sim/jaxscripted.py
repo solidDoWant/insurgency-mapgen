@@ -23,6 +23,7 @@ import numpy as np
 
 from mapgen.sim.commander import DefendCommander
 from mapgen.sim.jaxbatch import JaxPolicies, JaxTeam
+from mapgen.sim.jaxmotor import IntentArrays, command
 from mapgen.sim.map import SimMap
 from mapgen.sim.policy import (
     DECISION_STEP,
@@ -346,25 +347,46 @@ class JaxTeamPolicy:
     """A JAX policy as a `TeamPolicy` for the NumPy batch: one jitted call per decision step over every round.
 
     Each round has its own key from its seed; a step's key folds in the decision step's number, so a round
-    plays the same in a batch of any size. The state is built on the first call, from the team's size.
+    plays the same in a batch of any size. The state is built on the first call, from the team's size and
+    the number of agents. With `intents`, the function gives level-1 intents (`IntentArrays`); the commands
+    are level 0's for them, and `intents` holds the last step's intents (R x P).
     """
 
-    def __init__(self, fn: PolicyFn, init: Callable[[int], Any], params: Any, seeds: Sequence[int]) -> None:
+    def __init__(
+        self,
+        fn: Callable[[TeamObservations, Any, Any, jax.Array], tuple[Any, Any]],
+        init: Callable[..., Any],
+        params: Any,
+        seeds: Sequence[int],
+        *,
+        intents: bool = False,
+    ) -> None:
         self.params = params
         self.init = init
         self.state: Any = None
-        self.keys = round_keys(seeds)
+        self.intents: IntentArrays | None = None
+        self._intent_form = intents
         self._call = jax.jit(jax.vmap(fn, in_axes=(0, 0, None, 0)))
+        self.restart(seeds)
+
+    def restart(self, seeds: Sequence[int]) -> None:
+        """Play new rounds from these seeds with the same compiled function: the state starts afresh."""
+        self.keys = round_keys(seeds)
+        self.state = None
+        self.intents = None
         self._rounds = len(seeds)
 
     def act_batch(self, step: TeamStep) -> TeamCommands:
         if self.state is None:
-            one = self.init(len(step.players))
+            one = self.init(len(step.players), step.positions.shape[1])
             self.state = jax.tree_util.tree_map(lambda leaf: jnp.broadcast_to(leaf, (self._rounds, *leaf.shape)), one)
         number = round(step.time / DECISION_STEP)
         keys = jax.vmap(jax.random.fold_in, in_axes=(0, None))(self.keys, number)
-        orders, self.state = self._call(team_observations(step), self.state, self.params, keys)
-        return team_commands(orders)
+        out, self.state = self._call(team_observations(step), self.state, self.params, keys)
+        if self._intent_form:
+            self.intents = jax.tree_util.tree_map(np.asarray, out)
+            out = command(out)
+        return team_commands(out)
 
 
 class JaxScriptedAttackerFactory:
@@ -380,7 +402,7 @@ class JaxScriptedAttackerFactory:
     def batch(self, sim_map: SimMap, stage: StageState, seeds: Sequence[int], team: int) -> JaxTeamPolicy:
         stages = len(sim_map.stages)
         fn = scripted_attackers(attack_tables(sim_map, self.book))
-        return JaxTeamPolicy(fn, lambda players: attack_state(players, stages), jax_params(self.params), seeds)
+        return JaxTeamPolicy(fn, lambda players, _: attack_state(players, stages), jax_params(self.params), seeds)
 
 
 class JaxScriptedDefenderFactory:
@@ -394,7 +416,7 @@ class JaxScriptedDefenderFactory:
 
     def batch(self, sim_map: SimMap, stage: StageState, seeds: Sequence[int], team: int) -> JaxTeamPolicy:
         fn = scripted_defenders(defend_tables(sim_map, self.params))
-        return JaxTeamPolicy(fn, defend_state, jax_params(self.params), seeds)
+        return JaxTeamPolicy(fn, lambda players, _: defend_state(players), jax_params(self.params), seeds)
 
 
 def scripted_policies(

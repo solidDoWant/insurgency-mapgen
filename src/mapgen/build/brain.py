@@ -1,12 +1,18 @@
-"""The puppet brain: scripted policies for the `mapgen_puppet` plugin, served over local HTTP.
+"""The puppet brain: the JAX policies for the `mapgen_puppet` plugin, served over local HTTP.
 
 The brain runs in the build worker's process. For each request of the plugin
-(`mapgen.build.puppet_protocol`) it gives the observations to the scripted
-attacker policy of `mapgen.sim.scripted` (the team commander, the skills and
-motor control), the same code the simulator runs, and answers with the
-policy's commands in wire form. A policy is built once per round, from the
-brain's seed, the round number and the team. A request whose time is lower
-than the one before starts the next round.
+(`mapgen.build.puppet_protocol`) it gives the observations to a JAX policy
+function (`mapgen.sim.jaxscripted` or `mapgen.sim.jaxlayered`), the same
+function the simulator calls, as a batch of one round on the CPU backend, and
+answers with the policy's commands in wire form. The function is compiled once,
+when the brain starts; each round restarts it from a seed made of the brain's
+seed, the round number and the team. A request whose time is lower than the
+one before starts the next round.
+
+The policy functions index players by agent number, so the game's user ids
+are given fixed slots for the round: puppets first, in the order they appear,
+then every other player. The array shapes therefore never change and the
+function is never compiled again.
 
 Every request and answer is kept, so a round can be replayed offline
 (`replay_recording`) and must give the same answers byte for byte.
@@ -19,7 +25,9 @@ from dataclasses import dataclass, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Lock, Thread
+from typing import Protocol
 
+import jax
 import networkx as nx
 import numpy as np
 
@@ -34,28 +42,40 @@ from mapgen.build.puppet_protocol import (
     to_wire,
     write_response,
 )
-from mapgen.sim import motor
 from mapgen.sim.evolve import ATTACK, decode, genome_vector
-from mapgen.sim.intent import Intent, IntentPolicy
-from mapgen.sim.layered import LayeredAttackerFactory
+from mapgen.sim.intent import PRIMITIVES, Intent, Primitive
+from mapgen.sim.jaxlayered import JaxLayeredAttackerFactory
+from mapgen.sim.jaxmotor import IntentArrays
+from mapgen.sim.jaxscripted import JaxScriptedAttackerFactory, JaxTeamPolicy
 from mapgen.sim.map import SimMap
 from mapgen.sim.policy import (
+    AimAgent,
     Command,
+    Contact,
+    Observation,
     PathToArea,
-    Policy,
-    PolicyFactory,
     PolicyFormatError,
     StageState,
     Vec3,
     derive_seed,
+    team_step,
 )
-from mapgen.sim.scripted import ScriptedAttackerFactory
 
 RECORDING_SCHEMA_VERSION = 1
 # The first port of a round's brain; round N listens on this port plus N minus 1.
 BRAIN_PORT = 27080
 # Name of a round's recording in the build folder.
 RECORDING_FILE = "puppets-round-{number}.json"
+# The slots of a round: puppets take the first `PUPPET_SLOTS`, every other player the rest. A Source server
+# holds at most 64 players.
+PUPPET_SLOTS = 32
+AGENT_SLOTS = 64
+
+
+class JaxPolicyFactory(Protocol):
+    """A JAX policy in batch form (`mapgen.sim.jaxscripted.JaxScriptedAttackerFactory` and its kind)."""
+
+    def batch(self, sim_map: SimMap, stage: StageState, seeds: Sequence[int], team: int) -> JaxTeamPolicy: ...
 
 
 def recording_name(number: int) -> str:
@@ -107,11 +127,92 @@ def _wire_intent(player: int, intent: Intent, waypoint: Callable[[int, PathToAre
     return replace(intent, move_to=None, move_point=point)
 
 
+class _Slots:
+    """The slot of every user id of a round: puppets in `0..PUPPET_SLOTS-1`, others after, in order of appearance."""
+
+    def __init__(self) -> None:
+        self.of: dict[int, int] = {}
+        self.user: dict[int, int] = {}
+        self._next = [0, PUPPET_SLOTS]
+        self._limit = [PUPPET_SLOTS, AGENT_SLOTS]
+
+    def take(self, user: int, puppet: bool) -> int:
+        if user in self.of:
+            if puppet and self.of[user] >= PUPPET_SLOTS:
+                raise PolicyFormatError(f"player {user} is a puppet but was seen as another player first")
+            return self.of[user]
+        kind = 0 if puppet else 1
+        if self._next[kind] >= self._limit[kind]:
+            raise PolicyFormatError(f"more than {PUPPET_SLOTS} {'puppets' if puppet else 'other players'} in a round")
+        slot = self._next[kind]
+        self._next[kind] += 1
+        self.of[user], self.user[slot] = slot, user
+        return slot
+
+    def observations(self, observations: Sequence[Observation]) -> list[Observation]:
+        """The observations with every user id replaced by its slot."""
+        for o in sorted(observations, key=lambda o: o.player):
+            self.take(o.player, True)
+        contacts = sorted({c.id for o in observations for c in (*o.enemies, *o.allies)})
+        for user in contacts:
+            self.take(user, False)
+
+        def moved(cs: tuple[Contact, ...]) -> tuple[Contact, ...]:
+            return tuple(replace(c, id=self.of[c.id]) for c in cs)
+
+        return [
+            replace(o, player=self.of[o.player], enemies=moved(o.enemies), allies=moved(o.allies)) for o in observations
+        ]
+
+
+def _intent(row: IntentArrays, p: int) -> Intent:
+    """Player `p`'s intent in a batch of one round of intent arrays."""
+
+    def vec(points: object) -> Vec3:
+        x, y, z = (float(v) for v in np.asarray(points)[0, p])
+        return (x, y, z)
+
+    def flag(values: object) -> bool:
+        return bool(np.asarray(values)[0, p])
+
+    def integer(values: object) -> int:
+        return int(np.asarray(values)[0, p])
+
+    speed = float(np.asarray(row.speed)[0, p])
+    kind = integer(row.primitive)
+    return Intent(
+        move_to=None if integer(row.move_to) < 0 else integer(row.move_to),
+        crouch=flag(row.crouch),
+        aim_at=None if integer(row.aim_at) < 0 else integer(row.aim_at),
+        fire=flag(row.fire),
+        move_point=vec(row.move_point) if flag(row.has_move_point) else None,
+        aim_point=vec(row.aim_point) if flag(row.has_aim_point) else None,
+        speed=None if np.isnan(speed) else speed,
+        primitive=None
+        if kind == 0
+        else Primitive(PRIMITIVES[kind - 1], vec(row.primitive_point), integer(row.primitive_side)),
+    )
+
+
+def brain_step(policy: JaxTeamPolicy, observations: Sequence[Observation]) -> tuple[list[Command], list[Intent] | None]:
+    """One decision of a JAX team policy for one round's observations, whose players are slots of `_Slots`.
+
+    The commands (and, for an intent policy, the intents) of each observation, in its order.
+    """
+    with jax.default_device(jax.devices("cpu")[0]):
+        commands = policy.act_batch(team_step([observations], range(PUPPET_SLOTS), AGENT_SLOTS))
+    rows = [o.player for o in observations]
+    intents = None
+    if policy.intents is not None:
+        intents = [_intent(policy.intents, p) for p in rows]
+    return [commands.command(0, p) for p in rows], intents
+
+
 class PuppetBrain:
     """The decisions: `handle` turns the body of one plugin request into the body of the answer."""
 
     def __init__(
-        self, sim_map: SimMap, factory: PolicyFactory, seed: int, *, fire: bool = True, hold: bool = False
+        self, sim_map: SimMap, factory: JaxPolicyFactory, seed: int, *, fire: bool = True, hold: bool = False
     ) -> None:
         self.sim_map = sim_map
         self.seed = seed
@@ -120,31 +221,45 @@ class PuppetBrain:
         self._factory = factory
         self._graph: nx.DiGraph[int] = sim_map.graph()
         self._locate = area_locator(sim_map)
-        self._policy: Policy | None = None
+        self._policies: dict[int, JaxTeamPolicy] = {}
+        self._team = -1
+        self._slots = _Slots()
         self._aim_errors = AimErrors(seed)
         self._last_time = -1.0
         self._rounds: list[_Round] = []
+        # Compile the attackers' policy now, so the first request of a round is not late.
+        brain_step(self._policy(ATTACK), [])
+
+    def _policy(self, team: int) -> JaxTeamPolicy:
+        if team not in self._policies:
+            self._policies[team] = self._factory.batch(self.sim_map, StageState(0), [self.seed], team)
+        return self._policies[team]
 
     def handle(self, body: bytes) -> bytes:
         step = read_request(body, self._locate)
-        if self._policy is None or step.time < self._last_time:
+        if self._team < 0 or step.time < self._last_time:
             self._rounds.append(_Round([]))
             round_seed = derive_seed(self.seed + len(self._rounds) - 1, step.team)
-            self._policy = self._factory(self.sim_map, StageState(0), round_seed, step.team)
+            for policy in self._policies.values():
+                policy.restart([round_seed])
+            self._policy(step.team).restart([round_seed])
+            self._team = step.team
+            self._slots = _Slots()
             self._aim_errors = AimErrors(round_seed + 2)
+        if step.team != self._team:
+            raise PolicyFormatError(f"request.team: {step.team} in a round of team {self._team}")
         self._last_time = step.time
-        intents: list[Intent] | None = None
-        if isinstance(self._policy, IntentPolicy):
-            intents = [i if self._fire else replace(i, fire=False) for i in self._policy.act_intents(step.observations)]
-            if self._hold:
-                intents = [Intent() for _ in intents]
-            commands = [motor.command(i) for i in intents]
-        else:
-            commands = [c if self._fire else replace(c, fire=False) for c in self._policy.act(step.observations)]
-            if self._hold:
-                commands = [Command() for _ in commands]
-        if len(commands) != len(step.observations):
-            raise PolicyFormatError(f"{len(commands)} commands for {len(step.observations)} puppets")
+        slotted = self._slots.observations(step.observations)
+        commands, intents = brain_step(self._policy(step.team), slotted)
+        commands = [self._user_ids(c) if self._fire else replace(self._user_ids(c), fire=False) for c in commands]
+        if intents is not None:
+            intents = [
+                replace(i, aim_at=None if i.aim_at is None else self._slots.user[i.aim_at], fire=i.fire and self._fire)
+                for i in intents
+            ]
+        if self._hold:
+            commands = [Command() for _ in commands]
+            intents = None if intents is None else [Intent() for _ in intents]
         areas = {o.player: o.nav_area for o in step.observations}
 
         def waypoint(player: int, path: PathToArea) -> Vec3:
@@ -165,6 +280,11 @@ class PuppetBrain:
         self._rounds[-1].steps.append((body.decode("utf-8"), answer))
         return answer
 
+    def _user_ids(self, command: Command) -> Command:
+        if not isinstance(command.aim, AimAgent):
+            return command
+        return replace(command, aim=AimAgent(self._slots.user[command.aim.agent]))
+
     def recording(self) -> bytes:
         """Every request and answer of every round as deterministic JSON bytes.
 
@@ -182,7 +302,7 @@ class PuppetBrain:
         )
 
 
-def replay_recording(data: bytes, sim_map: SimMap, factory: PolicyFactory) -> list[list[bytes]]:
+def replay_recording(data: bytes, sim_map: SimMap, factory: JaxPolicyFactory) -> list[list[bytes]]:
     """Feed the requests of a recording to a new brain; the answers per round, as the brain wrote them."""
     document = json.loads(data)
     if not isinstance(document, Mapping) or document.get("schema_version") != RECORDING_SCHEMA_VERSION:
@@ -260,16 +380,16 @@ def attacker_brain(
     intents: bool = False,
     strategy: Mapping[str, float] | None = None,
 ) -> PuppetBrain:
-    """The brain the build worker runs: scripted attackers with the default parameters.
+    """The brain the build worker runs: the JAX scripted attackers with the default parameters.
 
-    With `intents`, the attackers play through the layered skills (`mapgen.sim.layered`) and the brain
+    With `intents`, the attackers play through the JAX layered skills (`mapgen.sim.jaxlayered`) and the brain
     sends their level-0 intents, which the plugin carries out every tick. A `strategy` (an attackers' genome
     of the co-evolution, by parameter name) sets the level-1 and level-2 parameters of those layered attackers
     and so implies `intents`; it replays a simulated strategy in the engine with the same code.
     """
-    factory: PolicyFactory
+    factory: JaxPolicyFactory
     if strategy is not None:
-        factory = LayeredAttackerFactory(*decode(ATTACK, genome_vector(ATTACK, strategy)))
+        factory = JaxLayeredAttackerFactory(*decode(ATTACK, genome_vector(ATTACK, strategy)))
     else:
-        factory = LayeredAttackerFactory() if intents else ScriptedAttackerFactory()
+        factory = JaxLayeredAttackerFactory() if intents else JaxScriptedAttackerFactory()
     return PuppetBrain(sim_map, factory, seed, fire=fire, hold=hold)
