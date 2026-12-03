@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
 
@@ -22,9 +22,11 @@ from mapgen.sim.calibrate import (
     km_median,
     load_engine_runs,
     read_kills,
+    simulate,
     split,
     tau,
 )
+from mapgen.sim.jaxbatch import loop_traces
 from tests.sim.support import OPEN_AIR
 from tests.sim.test_scripted import two_route_map
 
@@ -207,3 +209,47 @@ def test_a_one_round_log_gives_all_its_kills(tmp_path: Path) -> None:
     assert read_kills(log) == [(10.0, 5.5), (20.0, 5.5)]
     log.write_text("\n".join([_log_kill(1, 10.0), _log_kill(2, 20.0)]))
     assert read_kills(log) == [(10.0, 5.5), (20.0, 5.5)]
+
+
+MIDDLE = [(lo + hi) / 2 for _, lo, hi in PARAMETERS]
+
+
+def _records_bytes(item: MapInput, vector: list[float], seed: int = 3) -> bytes:
+    return dumps({"records": [asdict(r) for r in simulate(item, vector, rounds=4, seed=seed)]})
+
+
+def test_simulating_twice_with_the_same_vector_and_seed_gives_identical_bytes(tmp_path: Path) -> None:
+    item = build(tmp_path)[1]
+    assert _records_bytes(item, MIDDLE) == _records_bytes(item, MIDDLE)
+
+
+def test_two_vectors_simulate_one_after_the_other_with_one_compile(tmp_path: Path) -> None:
+    item = build(tmp_path)[1]
+    first = _records_bytes(item, MIDDLE)
+    before = loop_traces()
+    other = [lo + (hi - lo) * 0.25 for _, lo, hi in PARAMETERS]
+    assert _records_bytes(item, other) != first
+    assert loop_traces() == before
+
+
+def test_the_simulated_defenders_follow_the_stock_defender_parameters(tmp_path: Path) -> None:
+    item = build(tmp_path)[1]
+    names = [name for name, _, _ in PARAMETERS]
+    near, far = list(MIDDLE), list(MIDDLE)
+    near[names.index("hold_scale")], far[names.index("hold_scale")] = 100.0, 4000.0
+    near[names.index("hunt_chance")], far[names.index("hunt_chance")] = 0.0, 1.0
+    assert _records_bytes(item, near) != _records_bytes(item, far)
+
+
+def test_the_report_header_names_the_stock_defender_policy_and_the_fit_cost(report: Any) -> None:
+    assert report["defender_policy"] == "stock"
+    cost = report["fit_cost"]
+    assert cost["scripted_defenders_seconds_per_map"] > 0
+    assert cost["stock_defenders_seconds_per_map"] > 0
+    assert cost["full_fit_estimate_hours"] > 0
+
+
+def test_a_six_value_vector_is_refused(tmp_path: Path) -> None:
+    item = build(tmp_path)[1]
+    with pytest.raises(CalibrationError, match="10 values"):
+        simulate(item, [1.0, 1.0, 0.3, 0.5, 0.5, 800.0], rounds=1, seed=1)

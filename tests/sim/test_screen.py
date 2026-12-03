@@ -22,7 +22,7 @@ from mapgen.sim.screen import (
 )
 
 BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
-VECTOR = [1.0, 1.0, 0.3, 0.5, 0.5, 800.0]
+VECTOR = [1.0, 1.0, 0.3, 0.5, 0.5, 0.3, 1.0, 1000.0, 30.0, 0.3]
 ROUNDS = 2
 
 
@@ -103,3 +103,17 @@ def test_a_map_inside_its_own_ranges_passes_and_one_outside_fails_with_its_value
         "passed": False,
         "violations": judge(verdict["values"], outside),
     }
+
+
+SIX_VALUES = [1.0, 1.0, 0.3, 0.5, 0.5, 800.0]
+
+
+def test_a_screen_with_a_ten_value_vector_plays_and_a_six_value_vector_is_refused(tmp_path: Path) -> None:
+    sim = load_sim_map(BSP)
+    assert set(play_metrics(sim, VECTOR, rounds=1, processes=1)) == set(METRICS)
+    with pytest.raises(ScreenError, match="10 values"):
+        play_metrics(sim, SIX_VALUES, rounds=1, processes=1)
+    path = tmp_path / "t.json"
+    path.write_bytes(dumps(thresholds_document(wide_stock(), SIX_VALUES, rounds=ROUNDS, seed=1)))
+    with pytest.raises(ScreenError, match="10 values"):
+        read_thresholds(path)

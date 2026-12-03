@@ -15,7 +15,7 @@ from tests.generate.test_gate import Router
 from tests.generate.test_loop import BUILDER, DIRECTOR, PASS, ScriptedLLM, brief, clock
 
 BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
-VECTOR = [1.0, 1.0, 0.3, 0.5, 0.5, 800.0]
+VECTOR = [1.0, 1.0, 0.3, 0.5, 0.5, 0.3, 1.0, 1000.0, 30.0, 0.3]
 
 
 def screen(*, passes: bool) -> SimScreen:

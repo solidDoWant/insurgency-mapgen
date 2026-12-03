@@ -17,7 +17,7 @@ matrix is built once from the mesh when the map has none.
 
 from __future__ import annotations
 
-from collections.abc import Hashable, Sequence
+from collections.abc import Hashable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final
 
@@ -124,10 +124,22 @@ def play(
     engagement: EngagementParams = ENGAGEMENT_DEFAULTS,
     probes: Sequence[Any] = (),
     sanity: SanitySettings = DEFAULT_SANITY,
+    reactions: Mapping[int, float] | None = None,
+    rate_scales: Mapping[int, float] | None = None,
 ) -> Played:
-    """Play `rounds` rounds from `first_round` of `seed`. `policies(agents)` builds the policy hook."""
+    """Play `rounds` rounds from `first_round` of `seed`. `policies(agents)` builds the policy hook.
+
+    `reactions` (seconds) and `rate_scales` (kill-rate multipliers), by team, give a side its own values in
+    the engagement model; a team they leave out keeps the shared reaction time and a multiplier of 1."""
     agents = spawn_agents(sim, attackers, defenders)
     hook = policies(len(agents))
+    teams = [spec.team for spec in agents]
+    engage = JaxEngagement(
+        ["rifle"] * len(agents),
+        engagement,
+        reactions=None if reactions is None else [reactions.get(t, engagement.reaction_time) for t in teams],
+        rate_scales=None if rate_scales is None else [rate_scales.get(t, 1.0) for t in teams],
+    )
     rules = JaxCheckpointRules(sim)
     watch = JaxSanity(sanity)
     batch = JaxBatch(
@@ -137,7 +149,7 @@ def play(
         rounds=rounds,
         first_round=first_round,
         time_limit=time_limit,
-        hooks=(hook, JaxEngagement(["rifle"] * len(agents), engagement), rules, *probes, watch),
+        hooks=(hook, engage, rules, *probes, watch),
         ends_on_arrival=False,
     )
     batch.run()
@@ -145,7 +157,8 @@ def play(
 
 
 class SampleLog:
-    """Positions and alive flags of every agent, sampled every `period` seconds while the round runs."""
+    """Positions and alive flags of every agent, and the active stage, sampled every `period` seconds while
+    the round runs."""
 
     def __init__(self, period: float) -> None:
         self.every = round(period / TICK)
@@ -160,6 +173,7 @@ class SampleLog:
             "xy": np.zeros((rounds, count, agents, 2), np.float32),
             "alive": np.zeros((rounds, count, agents), bool),
             "live": np.zeros((rounds, count), bool),
+            "stage": np.zeros((rounds, count), np.int32),
         }
 
     def tick(self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any) -> tuple[State, State]:
@@ -171,11 +185,12 @@ class SampleLog:
             "xy": own["xy"].at[index].set(xy),
             "alive": own["alive"].at[index].set(alive),
             "live": own["live"].at[index].set(due | own["live"][index]),
+            "stage": own["stage"].at[index].set(jnp.where(due, core["stage"], own["stage"][index])),
         }
 
 
 class KillLog:
-    """The position of every victim, in the order the deaths happened."""
+    """The position, the agent index and the tick of every victim, in the order the deaths happened."""
 
     def trace_key(self) -> Hashable:
         return MAX_KILLS
@@ -186,6 +201,8 @@ class KillLog:
             "was_alive": np.ones((rounds, agents), bool),
             "count": np.zeros(rounds, np.int32),
             "xy": np.zeros((rounds, MAX_KILLS, 2), np.float32),
+            "victim": np.full((rounds, MAX_KILLS), -1, np.int32),
+            "tick": np.zeros((rounds, MAX_KILLS), np.int32),
         }
 
     def tick(self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any) -> tuple[State, State]:
@@ -193,7 +210,15 @@ class KillLog:
         slot = own["count"] + jnp.cumsum(died) - 1
         slot = jnp.where(died & (slot < MAX_KILLS), slot, MAX_KILLS)
         xy = own["xy"].at[slot].set(core["positions"][:, :2], mode="drop")
-        return core, {"was_alive": core["alive"], "count": own["count"] + died.sum(), "xy": xy}
+        victim = own["victim"].at[slot].set(jnp.arange(died.shape[0], dtype=jnp.int32), mode="drop")
+        when = own["tick"].at[slot].set(jnp.full(died.shape[0], tick, jnp.int32), mode="drop")
+        return core, {
+            "was_alive": core["alive"],
+            "count": own["count"] + died.sum(),
+            "xy": xy,
+            "victim": victim,
+            "tick": when,
+        }
 
 
 def kills_of(own: State, r: int) -> list[tuple[float, float]]:
