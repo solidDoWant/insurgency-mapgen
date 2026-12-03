@@ -9,6 +9,7 @@ import re
 import numpy as np
 
 from mapgen.sim import play
+from mapgen.sim.jaxbatch import JaxPolicies
 from mapgen.sim.workload import objective_scenario
 from tests.sim.jax_support import corridor_map
 
@@ -44,6 +45,19 @@ def test_the_play_loop_has_the_same_loops_and_ops_for_more_agents() -> None:
     assert len(re.findall(r"stablehlo\.while", small)) == len(re.findall(r"stablehlo\.while", large))
     assert len(re.findall(r"\bwhile\(", small_compiled)) == len(re.findall(r"\bwhile\(", large_compiled))
     assert len(re.findall(r"= stablehlo\.", small)) == len(re.findall(r"= stablehlo\.", large))
+
+
+def test_the_scripted_policies_add_no_loop_to_the_gpu_play_loop() -> None:
+    # A loop inside the tick costs the GPU a device-to-host copy of its condition at every pass. The CPU
+    # lowering rolls the random draws into loops, the GPU's does not, so the check reads the GPU's lowering.
+    scenario = objective_scenario(corridor_map(), 2, 2, time_limit=30.0)
+    batch = play._Play(scenario, seed=5, rounds=2, first_round=0).batch
+    with_policies = batch.lowered_loop_text("cuda")
+    policies = next(i for i, hook in enumerate(batch.hooks) if isinstance(hook, JaxPolicies))
+    batch.hooks = batch.hooks[:policies] + batch.hooks[policies + 1 :]
+    batch.hook_state = batch.hook_state[:policies] + batch.hook_state[policies + 1 :]
+    without = batch.lowered_loop_text("cuda")
+    assert with_policies.count("stablehlo.while") == without.count("stablehlo.while")
 
 
 def test_the_scripted_policies_play_the_same_bytes_as_full_walks() -> None:

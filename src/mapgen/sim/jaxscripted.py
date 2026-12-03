@@ -279,23 +279,11 @@ def _scripted_attack(
     walking = live & ~stopped & (now >= depart_at - _SLACK) & (lengths > 0)
     width = row.shape[1]
 
-    # A bot passes every waypoint it stands in, one at a time; the loop stops as soon as no pointer moves,
-    # since a step that moves nobody would move nobody again.
-    def passes(p: jax.Array) -> jax.Array:
-        current = jnp.take_along_axis(row, jnp.minimum(p, width - 1)[:, None], axis=1)[:, 0]
-        moves: jax.Array = walking & (p < lengths - 1) & (obs.nav_area == current)
-        return moves
-
-    def moving(c: tuple[jax.Array, jax.Array, jax.Array]) -> jax.Array:
-        k, _, moves = c
-        return (k < width) & jnp.any(moves)
-
-    def advance(c: tuple[jax.Array, jax.Array, jax.Array]) -> tuple[jax.Array, jax.Array, jax.Array]:
-        k, p, moves = c
-        p = p + moves
-        return k + 1, p, passes(p)
-
-    _, pointer, _ = jax.lax.while_loop(moving, advance, (jnp.int32(0), pointer, passes(pointer)))
+    # A bot passes every waypoint it stands in, one after another, up to its route's last: its pointer moves to
+    # the first waypoint from it on that is another area, or to the last. One pass over the row, no loop.
+    k = jnp.arange(width)
+    stops = (k[None, :] >= pointer[:, None]) & ((row != obs.nav_area[:, None]) | (k[None, :] >= lengths[:, None] - 1))
+    pointer = jnp.where(walking, jnp.where(stops, k, width).min(axis=1).astype(jnp.int32), pointer)
     current = jnp.take_along_axis(row, jnp.minimum(pointer, width - 1)[:, None], axis=1)[:, 0]
     # At the end of the route: after a wait, sweep the objective's areas so that a defender who stands in
     # the zone out of sight, and so stops the capture, is found. Each bot starts at its own area.
