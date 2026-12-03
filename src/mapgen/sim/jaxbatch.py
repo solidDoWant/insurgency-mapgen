@@ -58,6 +58,7 @@ import networkx as nx
 import numpy as np
 
 from mapgen.analyze.output import dumps
+from mapgen.sim import jaxcache
 from mapgen.sim.checkpoint import OUTCOMES, CheckpointRules
 from mapgen.sim.checkpoint import SCHEMA_NAME as RULES_SCHEMA_NAME
 from mapgen.sim.checkpoint import SCHEMA_VERSION as RULES_SCHEMA_VERSION
@@ -77,6 +78,8 @@ from mapgen.sim.engagement import DEFAULT_PARAMS
 from mapgen.sim.map import SimMap
 from mapgen.sim.policy import DECISION_STEP, TeamObservations, TeamOrders
 from mapgen.sim.settings import ROUND_SERVER, EngagementParams, GameSettings
+
+jaxcache.configure()
 
 # Decimals kept of every time in the documents. Float32 noise on a 15-minute round is about
 # 1e-4 seconds, below the rounding step, and a tick is 0.1 seconds, far above it.

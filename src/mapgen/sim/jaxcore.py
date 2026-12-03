@@ -29,6 +29,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from mapgen.sim import jaxcache
 from mapgen.sim.core import GAIT_SPEEDS, TICK, AgentSpec, Batch, _Geometry
 from mapgen.sim.sanity import (
     DEFAULT_SANITY,
@@ -40,6 +41,8 @@ from mapgen.sim.sanity import (
     sanity_tick,
 )
 from mapgen.sim.workload import RoundResults, Scenario, WorkloadError, guidance
+
+jaxcache.configure()
 
 
 class _State(NamedTuple):

@@ -19,6 +19,7 @@ from typing import Any, NamedTuple
 import jax
 import jax.numpy as jnp
 
+from mapgen.sim import jaxcache
 from mapgen.sim.kinematics import (
     CORNER_RADIUS,
     FIRE_CONE,
@@ -30,6 +31,8 @@ from mapgen.sim.kinematics import (
 )
 from mapgen.sim.limits import AIM_ERROR_DEG, MAX_CROUCH_SPEED, MAX_SPEED, MIN_REACTION, TURN_RATE
 from mapgen.sim.policy import STANCES, TeamOrders
+
+jaxcache.configure()
 
 _CROUCH = STANCES.index("crouch")
 # Times are float32: a wait is over when it is within this many seconds of its length.
