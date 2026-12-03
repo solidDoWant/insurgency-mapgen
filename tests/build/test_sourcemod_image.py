@@ -1395,8 +1395,9 @@ def test_a_reload_try_logs_the_clip_every_tenth_of_a_game_second() -> None:
 def test_each_weapon_gets_a_tactical_and_an_empty_reload_try_and_the_reload_line_names_them() -> None:
     measure = _measure_source()
     begin = _function_body(measure, "void MeasureBegin(int client)")
-    tactical = begin.index("MeasureAdd(MEASURE_RELOAD, station, 0, MEASURE_RELOAD_TACTICAL, weapons[w]);")
-    assert tactical < begin.index("MeasureAdd(MEASURE_RELOAD, station, 0, MEASURE_RELOAD_EMPTY, weapons[w]);")
+    # Every reload kind from tactical to interrupt gets its tries; empty lies between them.
+    kinds_loop = "for (int reload = MEASURE_RELOAD_TACTICAL; reload <= MEASURE_RELOAD_INTERRUPT; reload++)"
+    assert begin.index(kinds_loop) < begin.index("MeasureAdd(MEASURE_RELOAD, station, 0, reload, weapons[w]);")
     kinds = re.search(r"MEASURE_RELOAD_KINDS(?:\[\])+\s*=\s*\{([^}]*)\}", measure)
     assert kinds is not None
     assert re.findall(r'"(\w+)"', kinds.group(1)) == ["tactical", "empty", "interrupt"]
@@ -1434,29 +1435,81 @@ def test_an_empty_try_taps_attack_until_the_game_emptied_the_clip_before_it_relo
     assert "INS_RELOAD" not in dry
 
 
-def test_each_weapon_gets_its_interrupt_tries_after_its_tactical_and_empty_tries() -> None:
+def test_each_weapon_runs_its_tactical_then_empty_then_interrupt_tries_one_step_each() -> None:
     measure = _measure_source()
     assert "#define MEASURE_RELOAD_INTERRUPT 2" in measure
     begin = _function_body(measure, "void MeasureBegin(int client)")
     weapon_loop = begin[begin.index("for (int w = 0; w < count; w++)") :]
-    order = [
-        "MeasureAdd(MEASURE_RELOAD, station, 0, MEASURE_RELOAD_TACTICAL, weapons[w]);",
-        "MeasureAdd(MEASURE_RELOAD, station, 0, MEASURE_RELOAD_EMPTY, weapons[w]);",
-        "MeasureAdd(MEASURE_RELOAD, station, 0, MEASURE_RELOAD_INTERRUPT, weapons[w]);",
-    ]
-    assert [weapon_loop.index(step) for step in order] == sorted(weapon_loop.index(step) for step in order)
-    # The interrupt tries have their own loop, after the loop of the tactical and empty tries.
-    assert weapon_loop.count("for (int i = 0; i < MEASURE_RELOAD_TRIES; i++)") == 2
-    assert "g_measureRoundWeapon[0] = '\\0';" in begin
-    # A weapon that never loaded round by round skips its interrupt tries before anything is given.
-    run = _function_body(measure, _MEASURE_RUN)
-    teleport = run[run.index("if (g_measureState == MEASURE_TELEPORT)") :]
-    skip = teleport.index("!StrEqual(g_tryWeapon[t], g_measureRoundWeapon)")
-    assert skip < teleport.index("mapgen_puppet measure_skip uid=%d weapon=%s kind=%s reason=not_round_by_round")
-    assert skip < teleport.index("MeasureNext(client);") < teleport.index("TeleportEntity(client, g_tryStation[t]")
+    # The reload kinds are the outer loop, so the tries of one kind (one step) run one after another.
+    kinds = weapon_loop.index(
+        "for (int reload = MEASURE_RELOAD_TACTICAL; reload <= MEASURE_RELOAD_INTERRUPT; reload++)"
+    )
+    tries = weapon_loop.index("for (int i = 0; i < MEASURE_RELOAD_TRIES; i++)", kinds)
+    assert kinds < tries < weapon_loop.index("MeasureAdd(MEASURE_RELOAD, station, 0, reload, weapons[w]);", tries)
+    assert weapon_loop.count("MeasureAdd(MEASURE_RELOAD,") == 1
+    assert '"tactical", "empty", "interrupt"' in measure
+    # No step depends on what another step saw: the interrupt tries are not chosen by the earlier
+    # reload tries.
+    assert "g_measureRoundWeapon" not in measure
+
+
+def _step_source() -> str:
+    return _function_body(_measure_source(), "void MeasureNext(int client)")
+
+
+def test_the_last_try_of_each_step_logs_the_step_with_its_status_and_reason() -> None:
+    measure = _measure_source()
+    assert (
+        'char MEASURE_STEP_NAMES[][] = {"jump", "mantle", "reload_tactical", "reload_empty", "reload_interrupt",'
+        ' "wall"};' in measure
+    )
+    of = _function_body(measure, "int MeasureStepOf(int kind, int input)")
+    assert "return MEASURE_STEP_RELOAD + input;" in of
+    same = _function_body(measure, "bool MeasureSameStep(int a, int b)")
+    assert "StrEqual(g_tryWeapon[a], g_tryWeapon[b])" in same
+    end = _function_body(measure, "void MeasureEndStep(int client, int t)")
+    assert '"mapgen_puppet measure step map=%s uid=%d name=%s weapon=%s status=%s reason=%s tries=%d failed=%d"' in end
+    order = ["if (g_stepSkip)", '"skipped"', "else if (g_stepFailed > 0)", '"failed"']
+    assert [end.index(step) for step in order] == sorted(end.index(step) for step in order)
+    assert "MeasureClearStep();" in end
+    step = _step_source()
+    # The step ends when the next try belongs to another step or there is none.
+    assert "if (next >= g_measureTries || !MeasureSameStep(t, next))" in step
+    assert step.index("g_stepTries++;") < step.index("MeasureEndStep(client, t);") < step.index("g_measureTry = next;")
+    fail = _function_body(measure, "void MeasureFail(int client, const char[] reason)")
+    # A failed try counts against its step and the step goes on with its next try.
+    assert fail.index("g_stepFailed++;") < fail.index("strcopy(g_stepReason") < fail.index("MeasureNext(client);")
+    assert "MeasureClearStep();" in _function_body(measure, "void MeasureBegin(int client)")
+    protocol = (ROOT / "docs" / "dev" / "puppet-protocol.md").read_text()
+    assert "`mapgen_puppet measure step map=M uid=U name=N weapon=W status=S reason=R tries=T failed=F`" in protocol
+
+
+def test_an_interrupt_try_of_a_magazine_weapon_skips_only_its_own_step() -> None:
+    measure = _measure_source()
+    skip = _function_body(measure, "void MeasureSkipStep(int client, const char[] reason)")
+    assert '"mapgen_puppet measure_skip uid=%d weapon=%s kind=%s reason=%s"' in skip
+    assert skip.index("g_stepSkip = true;") < skip.index("MeasureNext(client);")
+    step = _step_source()
+    # Only the tries of the same step are dropped.
+    assert "while (g_stepSkip && next < g_measureTries && MeasureSameStep(t, next))" in step
     watch = _reload_watch()
-    remember = watch.index("strcopy(g_measureRoundWeapon, sizeof(g_measureRoundWeapon), g_tryWeapon[t]);")
-    assert watch.rindex("if (roundByRound)", 0, remember) > watch.index("if (ended ||")
+    assert 'MeasureSkipStep(client, "not_round_by_round");' in watch
+    assert 'MeasureFail(client, "not_round_by_round");' not in watch
+
+
+def test_the_steps_convar_chooses_the_steps_a_run_takes() -> None:
+    measure = _measure_source()
+    assert 'g_measureSteps = CreateConVar("mapgen_puppet_measure_steps", ""' in measure
+    chosen = _function_body(measure, "bool MeasureStepChosen(int step)")
+    # An empty list runs every step.
+    assert chosen.index("if (list[0] == '\\0')") < chosen.index("return true;")
+    assert "StrEqual(names[i], MEASURE_STEP_NAMES[step])" in chosen
+    add = _function_body(
+        measure, "void MeasureAdd(int kind, const float station[3], int height, int input, const char[] weapon)"
+    )
+    assert "!MeasureStepChosen(MeasureStepOf(kind, input))" in add[: add.index("return;")]
+    readme = (SOURCEMOD / "README.md").read_text()
+    assert "`mapgen_puppet_measure_steps`" in readme
 
 
 def test_an_interrupt_try_holds_fire_after_the_second_round_and_logs_the_shot() -> None:
@@ -1476,7 +1529,7 @@ def test_an_interrupt_try_holds_fire_after_the_second_round_and_logs_the_shot() 
         "g_measureFireAt = now;",
         "buttons |= INS_ATTACK1;",
         'MeasureFail(client, "no_interrupt_shot");',
-        'MeasureFail(client, "not_round_by_round");',
+        'MeasureSkipStep(client, "not_round_by_round");',
         'MeasureFail(client, "no_second_round");',
         "return Plugin_Changed;",
         "if (ended ||",

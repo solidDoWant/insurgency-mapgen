@@ -38,6 +38,11 @@ document (``docs/dev/puppet-protocol.md``, "Measurement lines", is the contract)
   in the line of fire, summed over the tries; ``fired_when_clear`` is ``yes`` when every try fired once
   the teammate stepped aside, else ``no``. A gate that never fires would also give no blocked shots, so
   the clear phase shows that the teammate is what held the shot.
+- ``steps``: one entry per ``step`` line, the end of one group of tries that measure one thing: its
+  ``name`` (``STEP_NAMES``), its ``weapon`` (null for ``jump`` and ``mantle``), its ``status`` (``ok``,
+  ``failed`` when a try failed, ``skipped`` when the step does not apply to the weapon), the ``reason`` of
+  the first failure or of the skip (null without one), and the ``tries`` it did and the tries that
+  ``failed``. The plugin runs each step on its own, so a failed step shows here and does not hide another.
 
 The weapon classnames come from the theater of the round server, so the class of each weapon comes from a
 table the operator returns with the values; a weapon that the table does not list is an error. The log is
@@ -58,7 +63,11 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
+STEP_NAMES = ("jump", "mantle", "reload_tactical", "reload_empty", "reload_interrupt", "wall")
+STEP_STATUSES = ("failed", "ok", "skipped")
+# The order of the steps in the document: by name, then weapon; the other fields only break ties.
+_STEP_ORDER = ("name", "weapon", "status", "reason", "tries", "failed")
 RELOAD_KINDS = ("empty", "tactical")
 FIRE_MODES = ("auto", "semi")
 WEAPON_CLASSES = ("lmg", "rifle", "shotgun", "smg", "sniper")
@@ -96,6 +105,7 @@ _FIELDS = {
         "teammate_hits",
         "clear_shots",
     },
+    "step": {"map", "uid", "name", "weapon", "status", "reason", "tries", "failed"},
 }
 
 
@@ -189,6 +199,28 @@ def _parse_line(text: str) -> tuple[str, dict[str, str]] | None:
     return kind, fields
 
 
+def _step(fields: Mapping[str, str], classes: Mapping[str, str]) -> dict[str, object]:
+    name, weapon, status, reason = (_name(fields, key) for key in ("name", "weapon", "status", "reason"))
+    if name not in STEP_NAMES:
+        raise MeasureError(f"unknown step {name!r}")
+    if status not in STEP_STATUSES:
+        raise MeasureError(f"a step status must be one of {STEP_STATUSES}, got {status!r}")
+    if weapon != "none" and weapon not in classes:
+        raise MeasureError(f"weapon {weapon!r} has no class in the class table")
+    tries = _rounds(fields, "tries", 0)
+    failed = _rounds(fields, "failed", 0)
+    if failed > tries:
+        raise MeasureError(f"step {name!r} failed {failed} of {tries} tries")
+    return {
+        "name": name,
+        "weapon": None if weapon == "none" else weapon,
+        "status": status,
+        "reason": None if reason == "none" else reason,
+        "tries": tries,
+        "failed": failed,
+    }
+
+
 def check_classes(classes: Mapping[str, str]) -> None:
     for weapon, name in classes.items():
         if name not in WEAPON_CLASSES:
@@ -274,6 +306,7 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
     mantle: dict[str, list[tuple[float, bool]]] = {}
     weapons = _Weapons()
     controls: list[tuple[int, int, int]] = []
+    steps: list[dict[str, object]] = []
     for text in lines:
         parsed = _parse_line(text.rstrip("\n"))
         if parsed is None:
@@ -297,6 +330,8 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
                 _rounds(fields, key, 0) for key in ("blocked_shots", "teammate_hits", "clear_shots")
             )
             controls.append((blocked, hits, clear))
+        elif kind == "step":
+            steps.append(_step(fields, classes))
         else:
             weapon = _name(fields, "weapon")
             if weapon not in classes:
@@ -357,6 +392,7 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
             "teammate_hits": sum(c[1] for c in controls),
             "fired_when_clear": "yes" if all(c[2] > 0 for c in controls) else "no",
         },
+        "steps": sorted(steps, key=lambda s: tuple("" if s[key] is None else str(s[key]) for key in _STEP_ORDER)),
     }
 
 

@@ -433,7 +433,7 @@ def test_the_plugin_s_measurement_lines_parse_with_the_measurement_reader() -> N
     assert variants is not None
     assert re.findall(r'"(\w+)"', variants.group(1)) == ["hold", "double", "crouch"]
     formats = {f.split()[2]: f for f in re.findall(r'LogToGame\("(mapgen_puppet measure [^"]*)"', source)}
-    assert sorted(formats) == ["fire", "interrupt", "jump_apex", "mantle", "reload", "reload_round"]
+    assert sorted(formats) == ["fire", "interrupt", "jump_apex", "mantle", "reload", "reload_round", "step"]
 
     lines = [
         "L 12/03/2026 - 08:00:00: " + formats["jump_apex"] % ("fixture_measure", 7, 55.25),
@@ -449,6 +449,9 @@ def test_the_plugin_s_measurement_lines_parse_with_the_measurement_reader() -> N
         formats["reload"] % ("fixture_measure", 7, "weapon_m590", "empty", 5.85, 8, 1.0, 4.85, 5.85, 1),
         formats["reload_round"] % ("fixture_measure", 7, "weapon_m590", 0.55),
         formats["interrupt"] % ("fixture_measure", 7, "weapon_m590", 3, 1, 0.6),
+        formats["step"] % ("fixture_measure", 7, "jump", "none", "ok", "none", 1, 0),
+        formats["step"]
+        % ("fixture_measure", 7, "reload_interrupt", "weapon_m4a1", "skipped", "not_round_by_round", 1, 0),
     ]
     document = read_measurements(lines, {"weapon_m4a1": "rifle", "weapon_m590": "shotgun"})
 
@@ -484,6 +487,17 @@ def test_the_plugin_s_measurement_lines_parse_with_the_measurement_reader() -> N
             "chamber_seconds": 1.25,
             "interrupt": {"tries": 1, "stopped": 1, "seconds": 0.6},
         }
+    ]
+    assert document["steps"] == [
+        {"name": "jump", "weapon": None, "status": "ok", "reason": None, "tries": 1, "failed": 0},
+        {
+            "name": "reload_interrupt",
+            "weapon": "weapon_m4a1",
+            "status": "skipped",
+            "reason": "not_round_by_round",
+            "tries": 1,
+            "failed": 0,
+        },
     ]
 
 
