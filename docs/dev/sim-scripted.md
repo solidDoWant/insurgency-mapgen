@@ -16,6 +16,18 @@ Each policy is built from the three levels of the policy hierarchy. `mapgen.sim.
 
 Each level has a one-round form and a batch form (`BatchAttackCommander`, `BatchFollowRouteSkill`, `TeamIntents`). The policy asks the commander on every decision step. The commander changes an order only when the stage changes, a bot respawns or a defender's rotation time comes. The levels share the seeded generator of the round and team. For each bot in turn, the commander draws first and then the skill. The routes and `ScriptedParams` are in `mapgen.sim.routes`.
 
+## Level-0 primitives, level-1 skills and the limits
+
+The new levels are in four modules. The default policies above do not use them, so calibration is unchanged. `mapgen.sim.layered` (`LayeredAttackerFactory`, `LayeredDefenderFactory`) is the opt-in policy: the same scripted commanders, played through `SkillBrain`. It has only the one-round form.
+
+- `mapgen.sim.intent.Intent` is the one data type that level 1 sends to level 0. The puppet plugin runs the same intents. Fields: `move_to` (nav area), `move_point`, `speed`, `crouch`, `aim_at` (agent id), `aim_point`, `fire` and `primitive`. A `Primitive` has a `kind` (`pie_corner`, `peek` or `strafe_shoot`), a `point` and a `side` (1 right, -1 left). `to_dict` and `from_dict` give the JSON form, with `schema_version` 1.
+- `mapgen.sim.kinematics.Motor` is level 0 for one bot: `step(intent, now, dt, agents, areas)` moves it and turns its view. Aim turns smoothly, starts `MIN_REACTION` seconds after a new target and has a seeded error. The bot fires only with the view on the target.
+- `mapgen.sim.team_skills.SkillBrain` is level 1: goals `FollowRoute` (move to the objective by a route), `MoveTo`, `ClearRoom`, `HoldAngle` and `FallBack` in, intents out. It needs only observations, so a recorded stream gives the same intents in the simulator and in the puppet brain.
+- `mapgen.sim.skill_params.SkillParams` lists the skill parameters with their bounds (`BOUNDS`). Evolution changes these and nothing else.
+- `mapgen.sim.limits` holds the human-likeness limits. Skill parameters cannot change them: the game speeds, the reaction time of the engagement model (`MIN_REACTION`), the aim error, the delay before a teammate knows a sighting (`SHARE_DELAY`) and the timing noise of decisions (`DECISION_NOISE`). Sight comes only from the observation, which the simulator builds from visibility.
+
+The batch core does not model the view, so `PolicyDriver` still applies only `PathToArea`. `Motor` is the level-0 step that the puppet plugin repeats in the engine.
+
 ## Attackers
 
 A stage has up to `max_routes` routes from the attackers' spawn areas to the objective areas. A route is a path of the walkable graph. Routes share no nav area between their ends, and none is more than `detour_limit` times as long as the shortest. Attackers walk in groups of `group_size`. Each group picks one route. With `spread` 0 it is always the shortest; with `spread` 1 every route has the same chance. Group members leave the spawn `spacing_seconds` apart, so they keep a gap. After an enemy has been in view for `reaction` seconds, an attacker keeps walking with chance `aggression`. Otherwise it stops and crouches until no enemy has been in view for `calm_seconds`. Attackers stay on the objective's areas and capture.

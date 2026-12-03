@@ -1,0 +1,111 @@
+"""The level-0 intent: the one data type that level 1 (skills) sends to level 0 (motor control).
+
+The simulator's level 0 (`mapgen.sim.kinematics`) and the puppet plugin's level 0 both carry out
+intents, so the type has a JSON form with a schema version. Every field is optional; an empty intent
+stands still and looks nowhere.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+
+from mapgen.sim.policy import PolicyFormatError, Vec3, _int, _mapping, _number, _vec
+
+INTENT_SCHEMA_VERSION = 1
+
+PIE_CORNER = "pie_corner"
+PEEK = "peek"
+STRAFE_SHOOT = "strafe_shoot"
+PRIMITIVES = (PIE_CORNER, PEEK, STRAFE_SHOOT)
+
+
+@dataclass(frozen=True)
+class Primitive:
+    """A named level-0 move.
+
+    `pie_corner`: slice around the corner at `point` on an arc, looking along the way.
+    `peek`: step sideways out of cover to see `point`, hold, then step back.
+    `strafe_shoot`: sidestep from side to side while firing at `point`.
+    `side` is 1 for right and -1 for left.
+    """
+
+    kind: str
+    point: Vec3
+    side: int = 1
+
+    def __post_init__(self) -> None:
+        if self.kind not in PRIMITIVES:
+            raise PolicyFormatError(f"primitive: {self.kind!r} is not one of {PRIMITIVES}")
+        if self.side not in (-1, 1):
+            raise PolicyFormatError("primitive.side: expected -1 or 1")
+
+
+@dataclass(frozen=True)
+class Intent:
+    """What one bot means to do next.
+
+    `move_to` is a nav area to walk to (None stops), `move_point` a world point to walk to; `speed`
+    asks for a speed in units per second, which level 0 cuts to the game's speed. `aim_at` is an agent
+    id and `aim_point` a world point. `primitive` replaces the movement while it runs.
+    """
+
+    move_to: int | None = None
+    crouch: bool = False
+    aim_at: int | None = None
+    fire: bool = False
+    move_point: Vec3 | None = None
+    aim_point: Vec3 | None = None
+    speed: float | None = None
+    primitive: Primitive | None = None
+
+    def to_dict(self) -> dict[str, object]:
+        p = self.primitive
+        return {
+            "aim_at": self.aim_at,
+            "aim_point": None if self.aim_point is None else list(self.aim_point),
+            "crouch": self.crouch,
+            "fire": self.fire,
+            "move_point": None if self.move_point is None else list(self.move_point),
+            "move_to": self.move_to,
+            "primitive": None if p is None else {"kind": p.kind, "point": list(p.point), "side": p.side},
+            "schema_version": INTENT_SCHEMA_VERSION,
+            "speed": self.speed,
+        }
+
+    @classmethod
+    def from_dict(cls, data: object, where: str = "intent") -> Intent:
+        d: Mapping[str, object] = _mapping(data, where)
+        if d.get("schema_version") != INTENT_SCHEMA_VERSION:
+            raise PolicyFormatError(f"{where}: schema_version must be {INTENT_SCHEMA_VERSION}")
+        for key in ("crouch", "fire"):
+            if not isinstance(d.get(key), bool):
+                raise PolicyFormatError(f"{where}.{key}: expected a boolean")
+
+        def opt_int(key: str) -> int | None:
+            return None if d.get(key) is None else _int(d[key], f"{where}.{key}")
+
+        def opt_vec(key: str) -> Vec3 | None:
+            return None if d.get(key) is None else _vec(d[key], f"{where}.{key}")
+
+        raw = d.get("primitive")
+        primitive = None
+        if raw is not None:
+            m = _mapping(raw, f"{where}.primitive")
+            kind = m.get("kind")
+            if not isinstance(kind, str):
+                raise PolicyFormatError(f"{where}.primitive.kind: expected a string")
+            primitive = Primitive(kind, _vec(m.get("point"), f"{where}.primitive.point"), _int(m.get("side"), "side"))
+        return cls(
+            move_to=opt_int("move_to"),
+            crouch=bool(d["crouch"]),
+            aim_at=opt_int("aim_at"),
+            fire=bool(d["fire"]),
+            move_point=opt_vec("move_point"),
+            aim_point=opt_vec("aim_point"),
+            speed=None if d.get("speed") is None else _number(d["speed"], f"{where}.speed"),
+            primitive=primitive,
+        )
+
+
+__all__ = ["INTENT_SCHEMA_VERSION", "PEEK", "PIE_CORNER", "PRIMITIVES", "STRAFE_SHOOT", "Intent", "Primitive"]

@@ -1,0 +1,176 @@
+"""Level 0 in the simulator: one bot's intents turned into kinematic steps.
+
+`Motor.step` moves a bot and turns its view for a time step. Movement is a straight walk at the speed
+the game allows (`mapgen.sim.limits`), or a primitive:
+
+- `pie_corner`: an arc of radius `CORNER_RADIUS` around the corner, swept through `PIE_SWEEP` degrees.
+- `peek`: `PEEK_OFFSET` units sideways, `PEEK_HOLD` seconds in the open, then back.
+- `strafe_shoot`: sidesteps that change direction every `STRAFE_PERIOD` seconds, firing.
+
+Aim is smooth. A new aim target is not looked at until `MIN_REACTION` seconds after it appeared. The view
+then turns at most `TURN_RATE` degrees per second toward the target plus a random error that is drawn once
+for each new target. The bot fires only with the view within `FIRE_CONE` degrees of the target.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+
+import numpy as np
+
+from mapgen.sim.intent import PEEK, PIE_CORNER, STRAFE_SHOOT, Intent, Primitive
+from mapgen.sim.limits import AIM_ERROR_DEG, MIN_REACTION, TURN_RATE, limit_speed
+from mapgen.sim.policy import Vec3
+
+CORNER_RADIUS = 60.0
+PIE_SWEEP = 90.0
+PEEK_OFFSET = 40.0
+PEEK_HOLD = 0.4
+STRAFE_PERIOD = 0.6
+STRAFE_SPEED_FACTOR = 0.5
+FIRE_CONE = 5.0
+
+
+@dataclass(frozen=True)
+class Pose:
+    """Where a bot is and where it looks (yaw and pitch in degrees)."""
+
+    position: Vec3
+    yaw: float
+    pitch: float
+
+
+def look_at(origin: Vec3, target: Vec3) -> tuple[float, float]:
+    """The yaw and pitch, in degrees, from `origin` to `target`."""
+    dx, dy, dz = (t - o for t, o in zip(target, origin, strict=True))
+    return math.degrees(math.atan2(dy, dx)), math.degrees(math.atan2(dz, math.hypot(dx, dy)))
+
+
+def _wrap(angle: float) -> float:
+    return (angle + 180.0) % 360.0 - 180.0
+
+
+def _toward(a: Vec3, b: Vec3, distance: float) -> Vec3:
+    """The point `distance` from `a` toward `b`, or `b` if it is closer."""
+    d = math.dist(a, b)
+    if d <= distance or d == 0.0:
+        return b
+    f = distance / d
+    return (a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f)
+
+
+class Motor:
+    """Level 0 for one bot. Its random draws come from `rng`, which is the bot's own seeded generator."""
+
+    def __init__(self, pose: Pose, rng: np.random.Generator) -> None:
+        self.pose = pose
+        self.rng = rng
+        self._aim_key: object = None
+        self._aim_since = 0.0
+        self._error = (0.0, 0.0)
+        self._primitive: Primitive | None = None
+        self._primitive_since = 0.0
+        self._origin: Vec3 = pose.position
+        self.fired = False
+
+    def _aim_target(self, intent: Intent, agents: dict[int, Vec3]) -> tuple[object, Vec3 | None]:
+        p = intent.primitive
+        if intent.aim_at is not None and intent.aim_at in agents:
+            return ("agent", intent.aim_at), agents[intent.aim_at]
+        if intent.aim_point is not None:
+            return ("point", intent.aim_point), intent.aim_point
+        if p is not None and p.kind in (PEEK, STRAFE_SHOOT):
+            return ("point", p.point), p.point
+        return None, None
+
+    def _turn(self, intent: Intent, agents: dict[int, Vec3], now: float, dt: float, pos: Vec3) -> bool:
+        """Turn the view for the step; True if it is on the target."""
+        key, target = self._aim_target(intent, agents)
+        if key != self._aim_key:
+            self._aim_key = key
+            self._aim_since = now
+            self._error = (
+                float(self.rng.normal(0.0, AIM_ERROR_DEG)),
+                float(self.rng.normal(0.0, AIM_ERROR_DEG)),
+            )
+        if target is None or now < self._aim_since + MIN_REACTION - 1e-9:
+            return False
+        yaw, pitch = look_at(pos, target)
+        yaw, pitch = yaw + self._error[0], pitch + self._error[1]
+        limit = TURN_RATE * dt
+        dyaw = max(-limit, min(limit, _wrap(yaw - self.pose.yaw)))
+        dpitch = max(-limit, min(limit, pitch - self.pose.pitch))
+        self.pose = Pose(pos, self.pose.yaw + dyaw, self.pose.pitch + dpitch)
+        true_yaw, true_pitch = look_at(pos, target)
+        return abs(_wrap(true_yaw - self.pose.yaw)) <= FIRE_CONE and abs(true_pitch - self.pose.pitch) <= FIRE_CONE
+
+    def _walk(self, intent: Intent, areas: dict[int, Vec3], dt: float) -> Vec3:
+        pos = self.pose.position
+        goal = intent.move_point
+        if goal is None and intent.move_to is not None:
+            goal = areas.get(intent.move_to)
+        if goal is None:
+            return pos
+        return _toward(pos, goal, limit_speed(intent.speed, intent.crouch) * dt)
+
+    def _primitive_position(self, p: Primitive, intent: Intent, now: float, dt: float) -> Vec3:
+        speed = limit_speed(intent.speed, intent.crouch)
+        t = now - self._primitive_since
+        ox, oy, oz = self._origin
+        if p.kind == PIE_CORNER:
+            cx, cy = p.point[0], p.point[1]
+            start = math.atan2(oy - cy, ox - cx)
+            sweep = math.radians(PIE_SWEEP) * p.side
+            angle = start + max(-1.0, min(1.0, speed * t / (CORNER_RADIUS * abs(sweep)))) * sweep
+            return (cx + CORNER_RADIUS * math.cos(angle), cy + CORNER_RADIUS * math.sin(angle), oz)
+        yaw, _ = look_at(self._origin, p.point)
+        right = (math.sin(math.radians(yaw)), -math.cos(math.radians(yaw)))
+        if p.kind == PEEK:
+            out = PEEK_OFFSET / max(speed, 1e-9)
+            if t < out:
+                offset = speed * t
+            elif t < out + PEEK_HOLD:
+                offset = PEEK_OFFSET
+            else:
+                offset = max(0.0, PEEK_OFFSET - speed * (t - out - PEEK_HOLD))
+            offset *= p.side
+        else:  # strafe_shoot
+            width = speed * STRAFE_SPEED_FACTOR * STRAFE_PERIOD
+            phase = (t / STRAFE_PERIOD) % 2.0
+            offset = p.side * width * (phase if phase <= 1.0 else 2.0 - phase)
+        return (ox + right[0] * offset, oy + right[1] * offset, oz)
+
+    def step(self, intent: Intent, now: float, dt: float, agents: dict[int, Vec3], areas: dict[int, Vec3]) -> Pose:
+        """Move and turn for the step that ends at `now + dt`; `agents` and `areas` give positions by id."""
+        pos = self.pose.position
+        if intent.primitive != self._primitive:
+            self._primitive = intent.primitive
+            self._primitive_since = now
+            self._origin = pos
+        if intent.primitive is not None:
+            new = self._primitive_position(intent.primitive, intent, now + dt, dt)
+            cap = limit_speed(intent.speed, intent.crouch) * dt
+            new = _toward(pos, new, cap)
+        else:
+            new = self._walk(intent, areas, dt)
+        on_target = self._turn(intent, agents, now, dt, new)
+        if intent.primitive is not None and intent.primitive.kind == PIE_CORNER and self._aim_key is None:
+            yaw = look_at(pos, new)[0] if new != pos else self.pose.yaw
+            self.pose = Pose(new, yaw, self.pose.pitch)
+        self.pose = Pose(new, self.pose.yaw, self.pose.pitch)
+        self.fired = intent.fire and on_target
+        return self.pose
+
+
+__all__ = [
+    "CORNER_RADIUS",
+    "FIRE_CONE",
+    "PEEK_HOLD",
+    "PEEK_OFFSET",
+    "PIE_SWEEP",
+    "STRAFE_PERIOD",
+    "Motor",
+    "Pose",
+    "look_at",
+]
