@@ -27,6 +27,7 @@ def request_options(
     objective_check: bool = False,
     director: Mapping[str, int] | None = None,
     puppets: int = 0,
+    puppet_fire: bool = True,
 ) -> dict[str, int]:
     """The ``options.json`` members; optional ones are left out when unset."""
     options: dict[str, int] = {"rounds": rounds, "round_minutes": round_minutes, "timescale": timescale}
@@ -41,6 +42,8 @@ def request_options(
         options.update(director)
     if puppets:
         options["puppets"] = puppets
+    if not puppet_fire:
+        options["puppet_fire"] = False
     return options
 
 

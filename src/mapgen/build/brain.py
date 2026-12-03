@@ -14,7 +14,7 @@ Every request and answer is kept, so a round can be replayed offline
 import hashlib
 import json
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Lock, Thread
@@ -87,9 +87,10 @@ class _Round:
 class PuppetBrain:
     """The decisions: `handle` turns the body of one plugin request into the body of the answer."""
 
-    def __init__(self, sim_map: SimMap, factory: PolicyFactory, seed: int) -> None:
+    def __init__(self, sim_map: SimMap, factory: PolicyFactory, seed: int, *, fire: bool = True) -> None:
         self.sim_map = sim_map
         self.seed = seed
+        self._fire = fire
         self._factory = factory
         self._graph: nx.DiGraph[int] = sim_map.graph()
         self._locate = area_locator(sim_map)
@@ -105,7 +106,7 @@ class PuppetBrain:
                 self.sim_map, StageState(0), derive_seed(self.seed + len(self._rounds) - 1, step.team), step.team
             )
         self._last_time = step.time
-        commands = list(self._policy.act(step.observations))
+        commands = [c if self._fire else replace(c, fire=False) for c in self._policy.act(step.observations)]
         if len(commands) != len(step.observations):
             raise PolicyFormatError(f"{len(commands)} commands for {len(step.observations)} puppets")
         areas = {o.player: o.nav_area for o in step.observations}
@@ -209,6 +210,6 @@ class BrainServer:
             self.recording.write_bytes(self.brain.recording())
 
 
-def attacker_brain(sim_map: SimMap, seed: int) -> PuppetBrain:
+def attacker_brain(sim_map: SimMap, seed: int, *, fire: bool = True) -> PuppetBrain:
     """The brain the build worker runs: scripted attackers with the default parameters."""
-    return PuppetBrain(sim_map, ScriptedAttackerFactory(), seed)
+    return PuppetBrain(sim_map, ScriptedAttackerFactory(), seed, fire=fire)

@@ -967,3 +967,10 @@ def test_small_gzip_with_huge_pax_header_is_rejected_without_reading_it_all() ->
         read_upload(data)
     grown_kb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before
     assert grown_kb < 300 * 1024
+
+
+def test_the_puppet_fire_option_defaults_to_on_and_accepts_off() -> None:
+    assert read_upload(make_tar(good_files()))[0].puppet_fire is True
+    assert read_baseline_request(baseline_body(map="ministry")).puppet_fire is True
+    assert read_upload(make_tar(good_files(puppet_fire=False)))[0].puppet_fire is False
+    assert read_baseline_request(baseline_body(map="ministry", puppet_fire=False)).puppet_fire is False

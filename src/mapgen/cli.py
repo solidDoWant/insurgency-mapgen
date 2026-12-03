@@ -348,6 +348,7 @@ def _remote_build(arguments: argparse.Namespace) -> int:
             objective_check=arguments.objective_check,
             director=director,
             puppets=arguments.puppets,
+            puppet_fire=not arguments.no_puppet_fire,
         )
         result = remote_build(
             gateway,
@@ -437,6 +438,7 @@ def _loop(arguments: argparse.Namespace, registry: Registry) -> int:
         director_cache_seconds=DIRECTOR_CACHE_SECONDS,
         director_security_bots=DIRECTOR_SECURITY_BOTS,
         puppets=0,
+        no_puppet_fire=False,
     )
     report = argparse.Namespace(
         map=name,
@@ -967,6 +969,11 @@ def _add_remote_build_parser(commands: "argparse._SubParsersAction[argparse.Argu
         choices=range(0, PUPPETS_MAX + 1),
         metavar=f"{{0..{PUPPETS_MAX}}}",
         help="Security puppet players that the puppet brain drives; they replace the Security bots (default 0)",
+    )
+    remote.add_argument(
+        "--no-puppet-fire",
+        action="store_true",
+        help="with --puppets, the puppets walk their route but never fire",
     )
     remote.add_argument("--vmf", type=Path, default=None, help="send this VMF instead of the built one (tests only)")
     remote.add_argument("--wait-minutes", type=float, default=240.0, help="give up waiting after this long")
