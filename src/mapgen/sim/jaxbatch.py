@@ -596,6 +596,13 @@ class JaxBatch:
         lowered = self._compile_loop(None, _core_probe).lower(*self._loop_args())
         return lowered.as_text(), lowered.compile().as_text()
 
+    def lowered_loop_text(self, platform: str) -> str:
+        """The whole-batch loop of `run` (no recording) as StableHLO text lowered for `platform` ("cuda",
+        "cpu"), which needs no such device here: the GPU's own lowering of a loop can differ from the CPU's."""
+        traced = self._compile_loop(None, _core_probe).trace(*self._loop_args())
+        text: str = traced.lower(lowering_platforms=(platform,)).as_text()
+        return text
+
     def _compile_loop(self, chosen: np.ndarray[Any, Any] | None, probe: Callable[[State, list[State]], Any]) -> Any:
         """The jitted whole-batch loop over (device inputs, round keys, carry), traced on this batch's objects.
 
@@ -1077,6 +1084,11 @@ class JaxPolicies:
         self._ids = jnp.asarray(g.ids.astype(np.int32))
         self._has_objective = jnp.asarray([st.objective is not None for st in self.sim_map.stages] or [False])
         self._every = max(1, round(DECISION_STEP / TICK))
+        order = np.concatenate([np.zeros(0, np.int32), *self._players.values()])
+        slot = np.full(batch.alive.shape[1], len(order), dtype=np.int32)
+        slot[order] = np.arange(len(order), dtype=np.int32)
+        self._slot = jnp.asarray(slot)
+        self._in_team = jnp.asarray(slot < len(order))
         self._tree: dict[int, Any] = {}
         own: State = {}
         for team, players in self._players.items():
@@ -1107,22 +1119,23 @@ class JaxPolicies:
             counterattack=core["counterattack"],
         )
 
-    def _walk(self, core: State, players: Any, move: Any) -> State:
-        """Send `players` towards the area ids `move` (-1 to keep walking), as `JaxBatch.set_route` does.
+    def _walk(self, core: State, move: Any) -> State:
+        """Send every agent towards its area id in `move` (-1 to keep walking), as `JaxBatch.set_route` does.
 
-        The walk is a row of the batch's next-hop table, read one edge at a time as the agent moves."""
-        row = jnp.clip(jnp.searchsorted(self._target_ids, move), 0, len(self._target_ids) - 1)
-        start = core["area_index"][players]
+        The walk is a row of the batch's next-hop table, read one edge at a time as the agent moves. The
+        search over the targets is unrolled: a loop inside the tick costs the GPU a host round trip a pass."""
+        row = jnp.clip(jnp.searchsorted(self._target_ids, move, method="scan_unrolled"), 0, len(self._target_ids) - 1)
+        start = core["area_index"]
         target = self._target_index[row]
         length = self._hops[row, start]
-        live = core["alive"][players] & ~core["round_over"]
+        live = core["alive"] & ~core["round_over"]
         change = live & (move >= 0) & (self._target_ids[row] == move) & (length >= 0)
-        change &= target != core["goal"][players]
+        change &= target != core["goal"]
 
         def put(name: str, value: Any) -> Any:
-            return core[name].at[players].set(jnp.where(change, value, core[name][players]))
+            return jnp.where(change, value, core[name])
 
-        count = players.shape[0]
+        count = move.shape[0]
         return {
             **core,
             "walk": put("walk", row.astype(jnp.int32)),
@@ -1135,7 +1148,9 @@ class JaxPolicies:
 
     def tick(self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any) -> tuple[State, State]:
         decide = tick % self._every == 0
-        new_core, new_own = core, dict(own)
+        new_own = dict(own)
+        moves: list[Any] = []
+        stays: list[Any] = []
         for team in self.teams:
             names = [f"state.{team}.{k}" for k in range(self._tree[team].num_leaves)]
             state = jax.tree_util.tree_unflatten(self._tree[team], [own[n] for n in names])
@@ -1147,9 +1162,14 @@ class JaxPolicies:
                 new_own[n] = leaf
             for field in TeamOrders._fields:
                 new_own[f"{field}.{team}"] = getattr(orders, field).astype(own[f"{field}.{team}"].dtype)
-            new_core = self._walk(new_core, jnp.asarray(self._players[team]), orders.move_area)
-            stays = (orders.move_area == observed.nav_area) & observed.alive
-            new_core = {**new_core, "holding": new_core["holding"].at[jnp.asarray(self._players[team])].set(stays)}
+            moves.append(orders.move_area.astype(jnp.int32))
+            stays.append((orders.move_area == observed.nav_area) & observed.alive)
+        # The teams' orders in agent order, gathered once rather than scattered team by team; an agent of no
+        # team keeps walking and keeps its holding flag.
+        move = jnp.concatenate([*moves, jnp.full(1, -1, jnp.int32)])[self._slot]
+        held = jnp.concatenate([*stays, jnp.zeros(1, jnp.bool_)])[self._slot]
+        new_core = self._walk(core, move)
+        new_core = {**new_core, "holding": jnp.where(self._in_team, held, core["holding"])}
         new_core = jax.tree_util.tree_map(lambda new, old: jnp.where(decide, new, old), new_core, core)
         new_own = jax.tree_util.tree_map(lambda new, old: jnp.where(decide, new, old), new_own, own)
         return new_core, new_own
