@@ -13,8 +13,9 @@ from math import atan2
 
 import networkx as nx
 
-from mapgen.spec.lint import _against_wall, _graph, _place_openings, clear_spawn_cells, objective_area, ramp_boxes
+from mapgen.spec.lint import _graph, _place_openings, clear_spawn_cells, objective_area, ramp_boxes
 from mapgen.spec.model import Area, Box, Finding, Spec, Stage
+from mapgen.spec.sightline import Scene, Zone, see_each_other, zone_points
 
 RING_RADIUS = 400
 # The furthest the plugin's widened search reaches (400 plus 350). The solver and the validator share it.
@@ -62,31 +63,17 @@ def in_capture_zone(stage: Stage, x: float, y: float) -> bool:
     return zone.min[0] <= x <= zone.max[0] and zone.min[1] <= y <= zone.max[1]
 
 
-def _blocks(box: Box, start: tuple[float, float], end: tuple[float, float]) -> bool:
-    """Whether the segment from `start` to `end` crosses the box, seen from above."""
-    low, high = 0.0, 1.0
-    for axis in range(2):
-        delta = end[axis] - start[axis]
-        if delta == 0:
-            if not box.min[axis] <= start[axis] <= box.max[axis]:
-                return False
-            continue
-        near, far = sorted(((box.min[axis] - start[axis]) / delta, (box.max[axis] - start[axis]) / delta))
-        low, high = max(low, near), min(high, far)
-        if low > high:
-            return False
-    return True
-
-
 class Approaches:
-    """What the attackers walk to reach each objective: the areas on their route and where they come in."""
+    """What the attackers walk to reach each objective, and which floor they or the capture zone can see."""
 
     def __init__(self, spec: Spec) -> None:
         self.spec = spec
         placed = _place_openings(spec, [])
         graph = _graph(spec, placed)
         self.route: dict[str, set[str]] = {}
-        self.entries: dict[str, list[tuple[float, float]]] = {}
+        self.from_attackers: dict[str, dict[str, int]] = {}
+        self.scene = Scene(spec)
+        self._watchers: dict[str, list[Point]] = {}
         for stage in spec.stages:
             goal = objective_area(spec, stage)
             if goal is None or stage.attackers is None:
@@ -94,31 +81,34 @@ class Approaches:
             start = stage.attackers.area
             if start not in graph or goal.id not in graph or not nx.has_path(graph, start, goal.id):
                 continue
-            route = {node for path in nx.all_shortest_paths(graph, start, goal.id) for node in path}
-            self.route[stage.id] = route
-            found: list[tuple[float, float]] = []
-            for item in placed.values():
-                if goal.id not in item.opening.between or item.opening.kind == "window":
-                    continue
-                other = next(name for name in item.opening.between if name != goal.id)
-                if other in route:
-                    box = _against_wall(item, goal, 0, (goal.min[2], goal.box.max[2]))
-                    found.append((box.min[0] + box.size[0] / 2, box.min[1] + box.size[1] / 2))
-            self.entries[stage.id] = sorted(found)
+            self.route[stage.id] = {node for path in nx.all_shortest_paths(graph, start, goal.id) for node in path}
+            self.from_attackers[stage.id] = dict(nx.single_source_shortest_path_length(graph, start))
+            self._watchers[stage.id] = zone_points(spec, Zone(stage.id, "attackers")) + zone_points(
+                spec, Zone(stage.id, "capture")
+            )
 
-    def hidden(self, stage: Stage, area: Area, x: float, y: float, cover: list[Box]) -> bool:
-        """Whether a point is out of sight of the attackers' approach.
+    def refusal(self, stage: Stage, area: Area, x: float, y: float) -> str | None:
+        """Why a point may not hold a ring spawn, or None when it may.
 
-        Another area than the objective's, off the route, is behind walls. In the objective's
-        own area a point is hidden when cover stands between it and every entrance on the route.
+        It must lie on the defenders' side: not in the objective's area (the capture room), not in
+        an area the attackers cross, and in an area further from their spawn than the objective.
+        No sight line may join it to the attackers' spawn zone or the capture zone, whose points
+        come from the shared sight test.
         """
         route = self.route.get(stage.id)
         goal = objective_area(self.spec, stage)
         if route is None or goal is None:
-            return True
-        if area.id != goal.id:
-            return area.id not in route
-        return all(any(_blocks(box, entry, (x, y)) for box in cover) for entry in self.entries.get(stage.id, []))
+            return None
+        if area.id == goal.id:
+            return "capture room"
+        if area.id in route:
+            return "attackers' route"
+        distances = self.from_attackers[stage.id]
+        if area.id in distances and distances[area.id] <= distances[goal.id]:
+            return "attackers' side"
+        if see_each_other(self.scene, self._watchers[stage.id], [(round(x), round(y), area.min[2])]) is not None:
+            return "in sight"
+        return None
 
 
 def _covers(spec: Spec, area: Area) -> list[Box]:
@@ -144,7 +134,16 @@ def _ring_candidates(
         return [], {}
     others = [p for s in spec.stages if s.id != stage.id and (p := objective_point(s)) is not None]
     cells: list[Point] = []
-    refused = {"radius": 0, "capture zone": 0, "previous objective": 0, "other objective": 0, "in sight": 0}
+    refused = {
+        "radius": 0,
+        "capture zone": 0,
+        "previous objective": 0,
+        "other objective": 0,
+        "capture room": 0,
+        "attackers' route": 0,
+        "attackers' side": 0,
+        "in sight": 0,
+    }
     for area in sorted(spec.areas, key=lambda a: a.id):
         blocks = _covers(spec, area) + ramp_boxes(spec).get(area.id, [])
         for x, y in clear_spawn_cells(area.box, area, blocks):
@@ -157,10 +156,10 @@ def _ring_candidates(
                 refused["previous objective"] += 1
             elif any(distance(cell, other) <= RING_RADIUS for other in others):
                 refused["other objective"] += 1
-            elif approaches.hidden(stage, area, x, y, _covers(spec, area)):
-                cells.append(cell)
+            elif (why := approaches.refusal(stage, area, x, y)) is not None:
+                refused[why] += 1
             else:
-                refused["in sight"] += 1
+                cells.append(cell)
     return cells, refused
 
 
@@ -208,9 +207,9 @@ def ring_shortages(spec: Spec) -> list[Finding]:
                     (stage.id,),
                     f"stage {stage.id}: {len(cells)} floor cells around the objective can hold a ring spawn point, "
                     f"needs {RING_MIN_POINTS}. Floor cells turned away, by the first rule they break: "
-                    f"{reasons or 'none'}. Give the objective's area or an adjacent area hidden floor "
-                    f"within {RING_MAX_RADIUS} units of the objective (for example cover between it "
-                    f"and the attackers' entrances).",
+                    f"{reasons or 'none'}. Give an area on the defenders' side of the objective, "
+                    f"off the attackers' route and out of their sight, floor within {RING_MAX_RADIUS} units "
+                    f"of the objective.",
                 )
             )
         previous = point
@@ -239,8 +238,8 @@ def ring_problems(spec: Spec, points: list[tuple[Point, str, bool]]) -> list[str
 
     `points` holds every `ins_spawnpoint` as its origin, its stage and whether it is a ring point
     (not a point of a team spawn zone). Each objective needs at least `RING_MIN_POINTS` ring
-    points within `RING_MAX_RADIUS` of it, outside its capture zone, out of sight of
-    the attackers' approach and `CAPPED_DISTANCE` from the previous objective. Points of other
+    points within `RING_MAX_RADIUS` of it, outside its capture zone and the capture room, off the
+    attackers' route and side, out of their sight and `CAPPED_DISTANCE` from the previous objective. Points of other
     stages near an objective are only reported, by `cross_stage_warnings`.
     """
     approaches = Approaches(spec)
@@ -263,8 +262,11 @@ def ring_problems(spec: Spec, points: list[tuple[Point, str, bool]]) -> list[str
                 reasons.append("inside the capture zone")
             if previous is not None and distance(origin, previous) < CAPPED_DISTANCE:
                 reasons.append(f"less than {CAPPED_DISTANCE} units from the previous objective")
-            if area is None or not approaches.hidden(stage, area, origin[0], origin[1], _covers(spec, area)):
-                reasons.append("in sight of the attackers' approach")
+            why = approaches.refusal(stage, area, origin[0], origin[1]) if area is not None else "outside every area"
+            if why is not None:
+                reasons.append(
+                    why if why == "in sight" else f"in the {why}" if why == "capture room" else f"on the {why}"
+                )
             if reasons:
                 problems.append(f"stage {stage.id}: ring spawn point at {origin} is " + ", ".join(reasons))
             else:
