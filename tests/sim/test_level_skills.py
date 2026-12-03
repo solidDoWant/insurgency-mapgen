@@ -10,14 +10,19 @@ import numpy as np
 import pytest
 
 from mapgen.analyze.output import dumps
+from mapgen.sim.checkpoint import CheckpointRules
 from mapgen.sim.commander import FollowRoute, MoveTo
+from mapgen.sim.core import AgentSpec, Batch
+from mapgen.sim.drive import PolicyDriver
 from mapgen.sim.intent import PEEK, PIE_CORNER, STRAFE_SHOOT, Intent, Primitive
 from mapgen.sim.kinematics import CORNER_RADIUS, PEEK_OFFSET, Motor, Pose, look_at
+from mapgen.sim.layered import LayeredAttackerFactory, LayeredDefenderFactory
 from mapgen.sim.limits import MAX_CROUCH_SPEED, MAX_SPEED, MIN_REACTION
 from mapgen.sim.policy import Contact, Observation, Vec3, read_observations, write_observations
 from mapgen.sim.skill_params import BOUNDS, SkillParams
 from mapgen.sim.team_skills import ClearRoom, HoldAngle, SkillBrain, SkillGoal
-from tests.sim.test_scripted import two_route_map
+from tests.sim.support import OPEN_AIR
+from tests.sim.test_scripted import ATTACK, DEFEND, two_route_map
 
 DT = 1 / 16
 ORIGIN = (0.0, 0.0, 0.0)
@@ -239,3 +244,23 @@ def test_an_intent_survives_its_json_form() -> None:
     assert Intent.from_dict(i.to_dict()) == i
     assert Intent.from_dict(Intent().to_dict()) == Intent()
     assert replace(i, fire=True) != i
+
+
+def play_layered(seed: int = 7) -> tuple[Batch, CheckpointRules]:
+    sim = two_route_map()
+    agents = [AgentSpec(ATTACK, ((1,),)) for _ in range(6)] + [AgentSpec(DEFEND, ((8,),)) for _ in range(2)]
+    rules = CheckpointRules(sim)
+    driver = PolicyDriver(sim, {ATTACK: LayeredAttackerFactory(), DEFEND: LayeredDefenderFactory()}, rules)
+    batch = Batch(
+        sim, agents, seed=seed, rounds=3, time_limit=200.0, hooks=(driver, rules), ends_on_arrival=False, mesh=OPEN_AIR
+    )
+    batch.run()
+    return batch, rules
+
+
+def test_the_layered_policy_captures_the_objective_and_repeats_its_bytes() -> None:
+    first, rules = play_layered()
+    second, _ = play_layered()
+    assert (rules.outcome == 1).all()
+    assert first.positions.tobytes() == second.positions.tobytes()
+    assert not hasattr(LayeredAttackerFactory(), "batch")

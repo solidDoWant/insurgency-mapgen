@@ -18,7 +18,7 @@ Each level has a one-round form and a batch form (`BatchAttackCommander`, `Batch
 
 ## Level-0 primitives, level-1 skills and the limits
 
-The new levels are in four modules, and the scripted policies above do not use them yet, so their play is unchanged.
+The new levels are in four modules. The default policies above do not use them, so calibration is unchanged. `mapgen.sim.layered` (`LayeredAttackerFactory`, `LayeredDefenderFactory`) is the opt-in policy: the same scripted commanders, played through `SkillBrain`. It has only the one-round form.
 
 - `mapgen.sim.intent.Intent` is the one data type that level 1 sends to level 0. The puppet plugin runs the same intents. Fields: `move_to` (nav area), `move_point`, `speed`, `crouch`, `aim_at` (agent id), `aim_point`, `fire` and `primitive`. A `Primitive` has a `kind` (`pie_corner`, `peek` or `strafe_shoot`), a `point` and a `side` (1 right, -1 left). `to_dict` and `from_dict` give the JSON form, with `schema_version` 1.
 - `mapgen.sim.kinematics.Motor` is level 0 for one bot: `step(intent, now, dt, agents, areas)` moves it and turns its view. Aim turns smoothly, starts `MIN_REACTION` seconds after a new target and has a seeded error. The bot fires only with the view on the target.
