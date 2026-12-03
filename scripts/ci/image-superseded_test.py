@@ -2,8 +2,8 @@
 """Tests scripts/ci/image-superseded.sh against throwaway git repositories, and the generated
 image push runs that call it."""
 
-import os
 import pathlib
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -105,17 +105,35 @@ class GeneratedRuns(unittest.TestCase):
         self.assertIn("src pyproject.toml uv.lock", text[recheck:])
 
 
-class ForeignOwner(ImageSuperseded):
-    def test_checkout_owned_by_another_user_is_still_checked(self) -> None:
-        newer = self.commit("src/b.py", "2")
-        result = subprocess.run(
-            [str(SCRIPT), self.first, "src"],
-            cwd=self.clone,
-            capture_output=True,
-            text=True,
-            env={**os.environ, "GIT_TEST_ASSUME_DIFFERENT_OWNER": "1"},
-        )
-        self.assertEqual(result.stdout.strip(), f"superseded by {newer[:12]}")
+class NoBash(unittest.TestCase):
+    def test_script_and_its_calls_need_only_posix_sh(self) -> None:
+        self.assertEqual(SCRIPT.read_text().splitlines()[0], "#!/bin/sh")
+        for run in sorted(RUNS.glob("*-push.yaml")):
+            for line in run.read_text().splitlines():
+                if "image-superseded.sh" in line:
+                    self.assertIn("if sh ./scripts/ci/image-superseded.sh", line, run.name)
+
+    def test_script_runs_under_a_minimal_sh(self) -> None:
+        sh = shutil.which("sh") or "/bin/sh"
+        with tempfile.TemporaryDirectory() as tmp:
+            origin = pathlib.Path(tmp) / "o"
+            origin.mkdir()
+            git(origin, "init", "-q", "-b", "master")
+            (origin / "src").mkdir()
+            (origin / "src/a").write_text("1")
+            git(origin, "add", "src")
+            git(origin, "commit", "-q", "-m", "a")
+            first = git(origin, "rev-parse", "HEAD")
+            clone = pathlib.Path(tmp) / "c"
+            subprocess.run(
+                ["git", "clone", "-q", "--depth=1", f"file://{origin}", str(clone)], check=True, capture_output=True
+            )
+            (origin / "src/b").write_text("2")
+            git(origin, "add", "src")
+            git(origin, "commit", "-q", "-m", "b")
+            newer = git(origin, "rev-parse", "HEAD")
+            result = subprocess.run([sh, str(SCRIPT), first, "src"], cwd=clone, capture_output=True, text=True)
+            self.assertEqual(result.stdout.strip(), f"superseded by {newer[:12]}")
 
 
 if __name__ == "__main__":

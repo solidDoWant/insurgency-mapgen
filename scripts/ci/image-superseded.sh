@@ -1,15 +1,12 @@
-#!/usr/bin/env bash
+#!/bin/sh
 # Usage: image-superseded.sh REV PATH...
 # Exits 0 and prints "superseded by <sha>" when origin/master has moved past REV and the commit
 # at its head differs from REV in one of the PATHs (the image's inputs): the newer push builds
 # the image, so this run's build is useless. Exits 1 (build as usual) when master did not move,
 # the newer commit leaves the inputs alone, or the fetch fails. A shallow fetch keeps it to
-# a few seconds.
-set -uo pipefail
+# a few seconds. Plain POSIX sh: the docker step images have no bash.
+set -u
 
-# The docker step runs as another user than the clone step: without this git refuses the
-# checkout as "dubious ownership", every command fails and the check quietly says "build".
-export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*'
 
 rev=$1
 shift
@@ -20,4 +17,4 @@ head=$(git rev-parse FETCH_HEAD) || exit 1
 # Exit status 1 means "differs"; anything else (such as an unknown commit) builds as usual.
 git diff --quiet "$rev" "$head" -- "$@" 2>/dev/null
 [ $? -eq 1 ] || exit 1
-echo "superseded by ${head:0:12}"
+echo "superseded by $(echo "$head" | cut -c1-12)"

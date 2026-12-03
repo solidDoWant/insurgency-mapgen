@@ -71,7 +71,7 @@ spec:
           - name: script
             value: |
               apk add --no-cache git >/dev/null
-              if ./scripts/ci/image-superseded.sh "$(params.revision)" images/client images/image.mk .tekton/images; then
+              if sh ./scripts/ci/image-superseded.sh "$(params.revision)" images/client images/image.mk .tekton/images; then
                 touch .git/superseded
                 exit 0
               fi

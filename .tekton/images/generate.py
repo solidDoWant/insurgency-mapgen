@@ -188,7 +188,7 @@ ACTION_CHECK = '      body.action != "ready_for_review" &&\n'
 # Pipelines-as-Code can not cancel the older run itself (it refuses to with a concurrency limit).
 SUPERSEDED = '''\
               apk add --no-cache git >/dev/null
-              if ./scripts/ci/image-superseded.sh "$(params.revision)" @@INPUTS@@; then
+              if sh ./scripts/ci/image-superseded.sh "$(params.revision)" @@INPUTS@@; then
                 touch .git/superseded
                 exit 0
               fi
@@ -197,7 +197,7 @@ SUPERSEDED = '''\
 
 # The publish pod can wait minutes for node resources after the build: look again.
 RECHECK = '''\
-              if ./scripts/ci/image-superseded.sh "$(params.revision)" @@INPUTS@@; then
+              if sh ./scripts/ci/image-superseded.sh "$(params.revision)" @@INPUTS@@; then
                 exit 0
               fi
 '''
