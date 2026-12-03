@@ -1165,6 +1165,27 @@ def test_a_mantle_try_runs_up_with_forward_held_then_jumps_and_stops_on_the_ledg
     assert re.search(r"^#define MEASURE_MANTLE_RUNUP ([\d.]+)$", measure, re.MULTILINE)
 
 
+def test_a_crouch_mantle_try_taps_jump_then_holds_duck_from_the_apex() -> None:
+    measure = _measure_source()
+    begin = _function_body(measure, "void MeasureBegin(int client)")
+    assert 'MeasureAdd(MEASURE_MANTLE, station, height, MEASURE_VARIANT_CROUCH, "");' in begin
+    mantle = _mantle_branch()
+    after_runup = mantle[mantle.index("if (g_tryVariant[t] == MEASURE_VARIANT_HOLD)") :]
+    # Only the hold variant keeps jump held after the press; the crouch falls through to the steps.
+    hold = after_runup[: after_runup.index("}")]
+    assert "buttons |= INS_JUMP;" in hold
+    rise = after_runup.index("if (g_measureStep == 1 && velocity[2] > 0.0)")
+    apex = after_runup.index("else if (g_measureStep == 2 && velocity[2] <= 0.0)")
+    duck = after_runup.index("if (g_measureStep == 3 && g_tryVariant[t] == MEASURE_VARIANT_CROUCH)")
+    assert rise < apex < duck
+    ducked = after_runup[duck:]
+    assert ducked.index("buttons |= INS_DUCK;") < ducked.index("else if (g_measureStep == 3)")
+    # Duck replaces the second jump: the crouch never presses jump after the apex.
+    assert "buttons |= INS_JUMP;" not in ducked[: ducked.index("else if (g_measureStep == 3)")]
+    readme = (SOURCEMOD / "README.md").read_text()
+    assert "In the `crouch` try" in readme
+
+
 def test_each_equip_step_is_checked_and_logged_and_the_first_weapon_is_given_back() -> None:
     measure = _measure_source()
     run = _function_body(measure, _MEASURE_RUN)

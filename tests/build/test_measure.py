@@ -157,10 +157,10 @@ def _ledge(height: int) -> tuple[float, float, float, float, float]:
     raise AssertionError(f"no ledge {height} units high in the fixture")
 
 
-def _mantle_line(height: int, end_x: float, end_z: float, on_ground: int = 1) -> str:
+def _mantle_line(height: int, end_x: float, end_z: float, on_ground: int = 1, variant: str = "hold") -> str:
     x, y, floor, _, _ = _ledge(height)
     return (
-        f"{PREFIX} mantle map=fixture_measure uid=2 variant=hold height={height} start_x={x} start_y={y}"
+        f"{PREFIX} mantle map=fixture_measure uid=2 variant={variant} height={height} start_x={x} start_y={y}"
         f" start_z={floor} end_x={end_x} end_y={y} end_z={end_z} on_ground={on_ground}"
     )
 
@@ -189,3 +189,17 @@ def test_a_mantle_try_clears_its_ledge_only_when_it_ends_standing_on_the_top(
     end_z = floor if dz is None else top + dz
     doc = read_measurements([_mantle_line(44, face + dx, end_z, on_ground)], {})
     assert doc["mantle"] == [{"variant": "hold", "highest_cleared": 44.0 if cleared else None, "tries": 1}]
+
+
+def test_a_crouch_jump_try_is_decided_by_the_same_rule_from_its_positions() -> None:
+    _, _, floor, face, top = _ledge(52)
+    lines = [
+        # On the top of the 52-unit ledge: cleared.
+        _mantle_line(52, face + 8, top, variant="crouch"),
+        # Back on the floor at the foot of the 56-unit ledge: not cleared.
+        _mantle_line(56, _ledge(56)[3] - 20, floor, variant="crouch"),
+        # Past the face of the 60-unit ledge but 3 units below its top: not cleared.
+        _mantle_line(60, _ledge(60)[3] + 8, _ledge(60)[4] - 3, variant="crouch"),
+    ]
+    doc = read_measurements(lines, {})
+    assert doc["mantle"] == [{"variant": "crouch", "highest_cleared": 52.0, "tries": 3}]

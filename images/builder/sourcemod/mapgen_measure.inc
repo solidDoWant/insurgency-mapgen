@@ -19,7 +19,8 @@
 //   only a few units forward, as the game lets a player gain little speed in the air, so it never
 //   reaches the face: the puppet first walks forward MEASURE_MANTLE_RUNUP units, then jumps while
 //   still moving forward. "hold" presses jump there and holds it; "double" taps jump there, and
-//   after the apex presses jump again and holds it. The try clears the ledge when the puppet stands
+//   after the apex presses jump again and holds it; "crouch" taps jump there, and from the apex
+//   holds duck to the end of the try, the crouch-jump that pulls a Source player's legs up. The try clears the ledge when the puppet stands
 //   on the floor, at least H - MEASURE_LEDGE_SLACK units above its standing height and with its
 //   origin past the face less half the player's width (the hull then rests on the ledge's top). The
 //   mantle line carries the standing and the end position, so the reader decides the same rule from
@@ -62,6 +63,7 @@
 #define MEASURE_RELOAD 2
 #define MEASURE_VARIANT_HOLD 0
 #define MEASURE_VARIANT_DOUBLE 1
+#define MEASURE_VARIANT_CROUCH 2
 #define MEASURE_MAX_TRIES 128
 #define MEASURE_MAX_WEAPONS 8
 #define MEASURE_JUMP_TRIES 5
@@ -95,8 +97,8 @@
 #define MEASURE_ACT 2
 #define MEASURE_DONE 3
 
-// In MEASURE_VARIANT_HOLD, MEASURE_VARIANT_DOUBLE order.
-char MEASURE_VARIANTS[][] = {"hold", "double"};
+// In MEASURE_VARIANT_HOLD, MEASURE_VARIANT_DOUBLE, MEASURE_VARIANT_CROUCH order.
+char MEASURE_VARIANTS[][] = {"hold", "double", "crouch"};
 
 ConVar g_measure;
 ConVar g_measureWeapons;
@@ -226,6 +228,7 @@ void MeasureBegin(int client)
         GetEntPropVector(entity, Prop_Data, "m_vecAbsOrigin", station);
         MeasureAdd(MEASURE_MANTLE, station, height, MEASURE_VARIANT_HOLD, "");
         MeasureAdd(MEASURE_MANTLE, station, height, MEASURE_VARIANT_DOUBLE, "");
+        MeasureAdd(MEASURE_MANTLE, station, height, MEASURE_VARIANT_CROUCH, "");
     }
     if (MeasureStation("measure_reload", station))
     {
@@ -657,17 +660,22 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
             buttons |= INS_JUMP;
             return Plugin_Changed;
         }
-        // The double: the first jump was a one-tick tap; wait for the rise, then for the apex.
+        // The double and the crouch: the first jump was a one-tick tap; wait for the rise, then for
+        // the apex.
         if (g_measureStep == 1 && velocity[2] > 0.0)
         {
             g_measureStep = 2;
         }
         else if (g_measureStep == 2 && velocity[2] <= 0.0)
         {
-            // Past the apex: jump again and hold it.
+            // Past the apex: the double jumps again, the crouch ducks; each holds its button.
             g_measureStep = 3;
         }
-        if (g_measureStep == 3)
+        if (g_measureStep == 3 && g_tryVariant[t] == MEASURE_VARIANT_CROUCH)
+        {
+            buttons |= INS_DUCK;
+        }
+        else if (g_measureStep == 3)
         {
             buttons |= INS_JUMP;
         }
