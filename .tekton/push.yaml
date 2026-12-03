@@ -5,9 +5,15 @@ kind: PipelineRun
 metadata:
   # A fixed name collides with the previous run, which Pipelines-as-Code keeps.
   generateName: insurgency-mapgen-push-
+  # The run starts unless every changed file is one that ci.yaml lists under
+  # not-code (keep the two lists the same). A push with no file list also runs.
   annotations:
     pipelinesascode.tekton.dev/on-cel-expression: >-
-      event == "push" && target_branch == "master"
+      event == "push" && target_branch == "master" &&
+      (files.all.size() == 0 ||
+       files.all.exists(f, !(f.endsWith(".md") || f.startsWith("docs/") || f.startsWith(".claude/") ||
+         f == "LICENSE" || f == ".github/renovate.json5" || f.startsWith(".github/renovate/") ||
+         f.startsWith("spikes/"))))
     pipelinesascode.tekton.dev/max-keep-runs: "10"
 spec:
   pipelineRef:
