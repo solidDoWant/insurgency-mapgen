@@ -501,6 +501,7 @@ HARD_SPAWN_CODES = (
     "defender-spawn-on-attacker-route",
     "defender-spawn-behind-objective",
     "defender-spawn-in-held-territory",
+    "defender-spawn-too-far",
     "attacker-spawn-not-taken",
     "spawn-zone-crosses-areas",
     "unreachable-objective",
@@ -512,6 +513,7 @@ ROUTE_CODES = (
     "defender-spawn-on-attacker-route",
     "defender-spawn-behind-objective",
     "defender-spawn-in-held-territory",
+    "defender-spawn-too-far",
     "attacker-spawn-not-taken",
     "unreachable-objective",
 )
@@ -641,6 +643,7 @@ def _solve_defender_areas(edit: _Edit, spec: Spec) -> None:
         "defender-spawn-on-attacker-route",
         "defender-spawn-behind-objective",
         "defender-spawn-in-held-territory",
+        "defender-spawn-too-far",
     )
     for ids in _names(lint_spec(spec), *codes):
         stage = stages[ids[0]]
