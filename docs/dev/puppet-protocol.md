@@ -51,9 +51,12 @@ The brain names the target by its user id, not by a position. In each tick, the 
 
 Before the plugin presses the fire button, it makes sure that a bullet can reach the target. It runs two engine traces with `MASK_SHOT` from the eye of the puppet, and the traces skip only the puppet. One trace goes to the eyes of the target and one to its chest. The chest is 0.7 (`CHEST_HEIGHT_SHARE`) of the way from the feet of the target up to its eyes. Each trace goes on 16 units (`SHOT_TRACE_OVERSHOOT`) past its point, into the hitbox of the target. The puppet fires only when one of the traces hits the target first. A wall, a prop, a window or a teammate in the way stops the shot. The sight check of the observation (`Sees`) counts only the world, so a puppet can see an enemy that it cannot hit.
 
+The bullets of the game do not leave from the eye. The game takes the start and the direction of each bullet from `CINSWeapon::FindMuzzle`: the muzzle of the weapon and the direction that it points. The muzzle follows lean, sway and free aim, so it can be far from the eye and off the view. The plugin calls this function in every user command (the signature is in `mapgen_director.games.txt`). It runs one more `MASK_SHOT` trace, from the muzzle along the muzzle direction, as far as the target plus 16 units. The puppet fires only when this trace hits the target first. If the plugin cannot prepare the call, it logs an error and uses the eye and the view in its place.
+
 Then the plugin looks for a teammate in the line of fire. The plugin checks two lines. Both start at the eye of the puppet. The first line ends at the eye of its target. The second line goes along the view that the puppet holds, for the same length. The aim error turns the view off the target by up to 5 degrees (`FIRE_CONE`), and the bullets follow the view. A teammate blocks the shot in two cases:
 
 - The engine trace (`TR_TraceRayFilterEx` with `MASK_SHOT`, from the eye to the target) hits a teammate first. The trace skips only the shooter.
+- The same two checks run a second time from the muzzle: the trace from the muzzle to the target, and the line from the muzzle along the muzzle direction.
 - The body of a living teammate is closer to one of the two lines than the radius. The body is three points: the feet, the eyes, and the point between them. So a crouched teammate counts, and so does a low shot through the chest. The ends of the lines count too. A teammate that stands against the shooter, even a step behind its eyes, blocks the shot, because the bullets leave the gun there.
 
 The radius is 32 units (`LINE_OF_FIRE_RADIUS`). For a shotgun (`ksg`, `m590`, `spas12`, `toz`), it is 64 units (`SHOTGUN_LINE_OF_FIRE_RADIUS`), because the pellets spread. When a teammate blocks the shot, the puppet does not fire. It walks sideways at full speed, away from the side of the teammate, and tries again in the next tick.
@@ -95,10 +98,10 @@ When the magazine of the active weapon is empty (`m_iClip1` is 0), the plugin pr
 Before each user command, the plugin reads the active weapon and its magazine. After the command, it reads them again. When the weapon is the same and the magazine has fewer rounds, the puppet fired. The plugin then writes one line:
 
 ```
-mapgen_puppet shot uid=U weapon=W clip_before=A clip_after=B sprint=R target=G los=L range=D t=S
+mapgen_puppet shot uid=U weapon=W clip_before=A clip_after=B sprint=R target=G los=L muzzle_hit=M muzzle_offset=O muzzle_err=E range=D t=S
 ```
 
-`U` is the user id of the puppet and `W` the classname of its weapon. `A` and `B` are the rounds in the magazine before and after the command. `R` is 1 when the command ran with the sprint button. `G`, `L` and `D` come from the line-of-fire check of the same command: the user id of the target (0 for none), the result of the shot trace (1 when it reached the target), and the distance to the live aim point (-1.0 with no target). A shot line with `los=0` is a round that the gate did not stop. A shot line is a round that left the gun. A `weapon_fire` line of the telemetry plugin does not prove this.
+`U` is the user id of the puppet and `W` the classname of its weapon. `A` and `B` are the rounds in the magazine before and after the command. `R` is 1 when the command ran with the sprint button. `G`, `L` and `D` come from the line-of-fire check of the same command: the user id of the target (0 for none), the result of the shot trace (1 when it reached the target), and the distance to the live aim point (-1.0 with no target). `M`, `O` and `E` describe the trace from the muzzle (see [Line of fire](#line-of-fire)). `M` is the user id of the player that the trace hit first, or 0 when it hit no player. `O` is the distance in units from the eye to the muzzle. `E` is the angle in degrees between the muzzle direction and the line from the muzzle to the live aim point. `O` and `E` are -1.0 with no target. A shot line with `los=0` is a round that the gate did not stop. A shot line is a round that left the gun. A `weapon_fire` line of the telemetry plugin does not prove this.
 
 ## Hit logging
 

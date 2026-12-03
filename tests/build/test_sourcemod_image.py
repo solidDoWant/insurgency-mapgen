@@ -800,7 +800,10 @@ def test_the_puppet_protocol_page_documents_the_puppet_log_lines() -> None:
         "`mapgen_puppet input uid=U move=M stance=S aim=A fire=F usercmds=C runcmds=N buttons=B vel=X,Y,Z angles=P,Y"
         " read_vel=VX,VY,VZ read_angles=RP,RY weapon=W clip=K shots=H sprint=R t=T`" in page
     )
-    assert "mapgen_puppet shot uid=U weapon=W clip_before=A clip_after=B sprint=R target=G los=L range=D t=S" in page
+    assert (
+        "mapgen_puppet shot uid=U weapon=W clip_before=A clip_after=B sprint=R target=G los=L muzzle_hit=M"
+        " muzzle_offset=O muzzle_err=E range=D t=S" in page
+    )
     assert "mapgen_puppet hit uid=U victim=V victim_team=T damage=D hitgroup=G weapon=W t=S" in page
 
 
