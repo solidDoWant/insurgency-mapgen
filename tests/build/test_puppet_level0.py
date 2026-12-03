@@ -111,8 +111,8 @@ def test_the_view_turns_until_the_barrel_not_the_view_points_at_the_target() -> 
 def test_the_turn_toward_the_barrel_error_is_limited_to_the_turn_rate() -> None:
     aim = TickAim()
     aim.tick(("point", (0.0, 0.0, 0.0)), (0.0, 0.0), (0.0, 0.0), 0.0, TICK)
-    # The barrel points straight back: the largest error there is.
-    yaws = [0.0, *_hold(aim, (0.0, 0.0), (179.0, 0.0), 32)]
+    # The target is straight back: the largest turn there is.
+    yaws = [0.0, *_hold(aim, (179.0, 0.0), (2.0, 0.0), 32)]
     steps = [abs(wrap(b - a)) for a, b in pairwise(yaws)]
 
     assert TURN_RATE * TICK * 0.99 < max(steps) <= TURN_RATE * TICK + 1e-9
@@ -126,6 +126,117 @@ def test_a_small_barrel_error_is_closed_over_several_ticks_not_at_once() -> None
     # Within one tick's turn, yet the view turns only part of the way.
     assert TURN_RATE * TICK > 2.0
     assert -2.0 < first < 0.0
+
+
+def _lagged(
+    start: tuple[float, float], target: tuple[float, float], ticks: int, *, lag: int = 2, deadzone: float = 5.0
+) -> tuple[list[float], list[float]]:
+    """Steer at `target` while the game's barrel is the view of `lag` ticks ago plus `deadzone` degrees on each axis.
+
+    Returns the barrel's error from the target after each tick and the view pitch after each tick.
+    """
+    aim = TickAim(yaw=start[0], pitch=start[1])
+    key = ("point", (0.0, 0.0, 0.0))
+    aim.tick(key, None, (0.0, 0.0), 0.0, TICK)
+    views = [(aim.yaw, aim.pitch)] * (lag + 1)
+    errors = []
+    pitches = []
+    for n in range(ticks):
+        barrel_yaw, barrel_pitch = views[-1 - lag][0] + deadzone, views[-1 - lag][1] + deadzone
+        read = (wrap(barrel_yaw - aim.yaw), wrap(barrel_pitch - aim.pitch))
+        aim.tick(key, target, (0.0, 0.0), MIN_REACTION + n * TICK, TICK, barrel=read)
+        views.append((aim.yaw, aim.pitch))
+        barrel_yaw, barrel_pitch = views[-1 - lag][0] + deadzone, views[-1 - lag][1] + deadzone
+        errors.append(max(abs(wrap(target[0] - barrel_yaw)), abs(wrap(target[1] - barrel_pitch))))
+        pitches.append(aim.pitch)
+    return errors, pitches
+
+
+@pytest.mark.parametrize(
+    ("start", "target"),
+    [
+        ((0.0, 0.0), (20.0, -10.0)),
+        ((0.0, 0.0), (-25.0, 12.0)),
+        # Across the seam where yaw jumps from 180 to -180.
+        ((175.0, 0.0), (-170.0, 3.0)),
+        ((-178.0, 0.0), (179.0, -4.0)),
+    ],
+)
+def test_a_lagging_barrel_with_a_deadzone_offset_settles_on_the_target_within_the_reaction_window(
+    start: tuple[float, float], target: tuple[float, float]
+) -> None:
+    window = round(0.3 / TICK)
+    errors, _ = _lagged(start, target, window + 64)
+
+    assert max(errors[window:]) < 1.5
+
+
+def test_a_lagging_barrel_never_drives_the_view_past_the_pitch_clamp() -> None:
+    # The target sits near the top of the clamp, and the deadzone holds the barrel below the view, so the
+    # view would have to go past the clamp to put the barrel on the target.
+    _, pitches = _lagged((0.0, 80.0), (0.0, 88.0), 128, deadzone=-5.0)
+
+    assert max(abs(p) for p in pitches) <= 89.0
+    _, pitches = _lagged((0.0, -80.0), (0.0, -88.0), 128)
+
+    assert max(abs(p) for p in pitches) <= 89.0
+
+
+@pytest.mark.parametrize(("start", "target"), [(0.0, 83.0), (-170.0, 175.0)])
+def test_a_barrel_reading_far_off_the_view_is_ignored_and_the_view_aims_itself(start: float, target: float) -> None:
+    # The game reads the barrel along +x whatever the view: no free aim moves it that far.
+    aim = TickAim(yaw=start)
+    key = ("point", (0.0, 0.0, 0.0))
+    aim.tick(key, None, (0.0, 0.0), 0.0, TICK)
+    for n in range(64):
+        aim.tick(
+            key, (target, 2.0), (0.0, 0.0), MIN_REACTION + n * TICK, TICK, barrel=(wrap(0.0 - aim.yaw), -aim.pitch)
+        )
+
+    assert abs(wrap(aim.yaw - target)) < 1e-6
+    assert abs(aim.pitch - 2.0) < 1e-6
+
+
+def test_a_barrel_reading_past_the_trust_limit_does_not_move_the_offset_estimate() -> None:
+    # The reading stays 31 degrees off the view while the target is 35 degrees away: close enough to
+    # the reading that only the trust limit keeps it out of the estimate.
+    aim = TickAim()
+    key = ("point", (0.0, 0.0, 0.0))
+    aim.tick(key, None, (0.0, 0.0), 0.0, TICK)
+    for n in range(64):
+        aim.tick(key, (35.0, 0.0), (0.0, 0.0), MIN_REACTION + n * TICK, TICK, barrel=(31.0, 0.0))
+
+    assert aim.offset_yaw == 0.0
+    assert abs(aim.yaw - 35.0) < 1e-6
+
+
+def test_the_offset_estimate_never_grows_past_the_deadzone() -> None:
+    aim = TickAim()
+    key = ("point", (0.0, 0.0, 0.0))
+    aim.tick(key, None, (0.0, 0.0), 0.0, TICK)
+    for n in range(64):
+        aim.tick(key, (0.0, 0.0), (0.0, 0.0), MIN_REACTION + n * TICK, TICK, barrel=(25.0, -25.0))
+
+    assert aim.offset_yaw == 10.0
+    assert aim.offset_pitch == -10.0
+
+
+def test_the_offset_estimate_restarts_with_each_new_target() -> None:
+    aim = TickAim()
+    aim.tick(("point", (0.0, 0.0, 0.0)), None, (0.0, 0.0), 0.0, TICK)
+    for n in range(32):
+        aim.tick(("point", (0.0, 0.0, 0.0)), (0.0, 0.0), (0.0, 0.0), MIN_REACTION + n * TICK, TICK, barrel=(5.0, 5.0))
+    assert aim.offset_yaw > 4.0
+    aim.tick(("agent", 7), (0.0, 0.0), (0.0, 0.0), 2.0, TICK, barrel=(5.0, 5.0))
+
+    assert (aim.offset_yaw, aim.offset_pitch) == (0.0, 0.0)
+
+
+@pytest.mark.parametrize(
+    ("angle", "wrapped"), [(180.0, 180.0), (-180.0, 180.0), (540.0, 180.0), (184.2, -175.8), (-179.9, -179.9)]
+)
+def test_angles_wrap_into_minus_180_exclusive_to_180_inclusive(angle: float, wrapped: float) -> None:
+    assert wrap(angle) == pytest.approx(wrapped)
 
 
 @given(

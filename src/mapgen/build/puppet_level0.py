@@ -8,8 +8,10 @@ same constants. It follows the shared aim model of `mapgen.sim.kinematics`:
 - A new aim target is not turned to until `MIN_REACTION` seconds after the plugin first holds it.
 - The view then turns at most `TURN_RATE` degrees per second so that the barrel, not the view, points at
   the target plus the aim error. Free aim and sway hold the barrel a few degrees off the view, and the
-  bullets follow the barrel. Each tick the view turns by `BARREL_GAIN` times the angle from the barrel
-  to the target, so it closes a small error over a few ticks and never snaps.
+  bullets follow the barrel. The view aims at the target less an estimate of that offset, which each
+  tick moves `OFFSET_GAIN` of the way toward the offset read from the game and never grows past
+  `MAX_BARREL_OFFSET` (`TickAim`). The error is never integrated into the view, so a barrel that lags
+  the view cannot wind the view up.
 - The aim error is drawn by the brain once per new target (`AimErrors`), so the plugin needs no random
   source of its own and a recorded stream replays the same errors.
 - The puppet fires only at an enemy it sees (`fire_allowed`); the brain drops any other fire.
@@ -45,9 +47,16 @@ STUCK_SECONDS = 1.0
 # How long a stuck puppet steps aside before it walks its wished move again.
 RECOVER_SECONDS = 0.5
 
-# The share of the angle from the barrel to the target that the view turns in one tick. Below 1, so the
-# view does not overshoot while the game moves the barrel inside the free-aim deadzone after a turn.
-BARREL_GAIN = 0.5
+# The estimate of the barrel's offset from the view moves this share of the way toward the offset read
+# in each tick, so a barrel that lags the view by a tick or two only nudges it.
+OFFSET_GAIN = 0.25
+# The free-aim deadzone holds the barrel at most this many degrees off the view on each axis.
+MAX_BARREL_OFFSET = 10.0
+# A barrel read further than this from the view on either axis is not free aim: the view is used as the
+# barrel. A barrel further than this from the aimed point resets the estimate, as during a long turn.
+BARREL_TRUST = 30.0
+# The view pitch the engine allows, in degrees either way.
+PITCH_LIMIT = 89.0
 
 # The puppet fires only when the barrel, read in the same tick, points within `fire_cone` degrees of the
 # target. The cone is the angle that half a body (TARGET_HALF_WIDTH units) covers at the range, so a
@@ -95,8 +104,8 @@ def aim_key(intent: Intent) -> AimKey:
 
 
 def wrap(angle: float) -> float:
-    """The angle in degrees in [-180, 180)."""
-    return (angle + 180.0) % 360.0 - 180.0
+    """The angle in degrees in (-180, 180]."""
+    return -((180.0 - angle) % 360.0 - 180.0)
 
 
 def turn_toward(current: float, wanted: float, step: float) -> float:
@@ -126,10 +135,15 @@ class AimErrors:
 
 @dataclass
 class TickAim:
-    """One puppet's view between intents: `tick` runs once per game tick, as `OnPlayerRunCmd` does."""
+    """One puppet's view between intents: `tick` runs once per game tick, as `OnPlayerRunCmd` does.
+
+    `offset_yaw` and `offset_pitch` are the estimate of the barrel less the view, in degrees.
+    """
 
     yaw: float = 0.0
     pitch: float = 0.0
+    offset_yaw: float = 0.0
+    offset_pitch: float = 0.0
     _key: AimKey = None
     _since: float = 0.0
 
@@ -145,18 +159,48 @@ class TickAim:
     ) -> tuple[float, float]:
         """Turn for the tick at `now`; `wanted` is the (yaw, pitch) to the target, or None when it is gone.
 
-        `barrel` is the (yaw, pitch) of the barrel less that of the view, read before the turn.
+        `barrel` is the (yaw, pitch) of the barrel less that of the view, read before the turn. Pitch
+        grows upward.
         """
         if key != self._key:
             self._key = key
             self._since = now
-        if wanted is not None and now >= self._since + MIN_REACTION - 1e-9:
-            step = TURN_RATE * dt
-            yaw_error = wrap(wanted[0] + error[0] - self.yaw - barrel[0])
-            pitch_error = wanted[1] + error[1] - self.pitch - barrel[1]
-            self.yaw = wrap(self.yaw + max(-step, min(step, BARREL_GAIN * yaw_error)))
-            self.pitch += max(-step, min(step, BARREL_GAIN * pitch_error))
+            self.offset_yaw = 0.0
+            self.offset_pitch = 0.0
+        if wanted is None or now < self._since + MIN_REACTION - 1e-9:
+            return self.yaw, self.pitch
+        step = TURN_RATE * dt
+        read_yaw = wrap(barrel[0])
+        read_pitch = wrap(barrel[1])
+        if abs(read_yaw) > BARREL_TRUST or abs(read_pitch) > BARREL_TRUST:
+            # Not free aim: the reading is not a barrel, so the view is the barrel.
+            read_yaw = 0.0
+            read_pitch = 0.0
+        aimed_yaw = wanted[0] + error[0]
+        aimed_pitch = wanted[1] + error[1]
+        miss_yaw = wrap(aimed_yaw - self.yaw - read_yaw)
+        miss_pitch = wrap(aimed_pitch - self.pitch - read_pitch)
+        if abs(miss_yaw) > BARREL_TRUST or abs(miss_pitch) > BARREL_TRUST:
+            self.offset_yaw = 0.0
+            self.offset_pitch = 0.0
+        else:
+            self.offset_yaw = _clamp(
+                self.offset_yaw + OFFSET_GAIN * (read_yaw - self.offset_yaw), -MAX_BARREL_OFFSET, MAX_BARREL_OFFSET
+            )
+            self.offset_pitch = _clamp(
+                self.offset_pitch + OFFSET_GAIN * (read_pitch - self.offset_pitch),
+                -MAX_BARREL_OFFSET,
+                MAX_BARREL_OFFSET,
+            )
+        goal_yaw = aimed_yaw - self.offset_yaw
+        goal_pitch = _clamp(aimed_pitch - self.offset_pitch, -PITCH_LIMIT, PITCH_LIMIT)
+        self.yaw = wrap(self.yaw + _clamp(wrap(goal_yaw - self.yaw), -step, step))
+        self.pitch = _clamp(self.pitch + _clamp(wrap(goal_pitch - self.pitch), -step, step), -PITCH_LIMIT, PITCH_LIMIT)
         return self.yaw, self.pitch
+
+
+def _clamp(value: float, low: float, high: float) -> float:
+    return max(low, min(high, value))
 
 
 def fire_cone(distance: float) -> float:
@@ -427,8 +471,11 @@ def stuck_from_input(lines: Iterable[str]) -> list[tuple[int, float]]:
 
 
 __all__ = [
-    "BARREL_GAIN",
+    "BARREL_TRUST",
+    "MAX_BARREL_OFFSET",
     "MIN_FIRE_CONE",
+    "OFFSET_GAIN",
+    "PITCH_LIMIT",
     "TARGET_HALF_WIDTH",
     "AimErrors",
     "AimKey",
