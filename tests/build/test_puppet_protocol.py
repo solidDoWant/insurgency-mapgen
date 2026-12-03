@@ -10,7 +10,14 @@ import networkx as nx
 import pytest
 
 from mapgen.build.measure import read_measurements
-from mapgen.build.puppet_level0 import RECOVER_SECONDS, STUCK_SECONDS, STUCK_SPEED
+from mapgen.build.puppet_level0 import (
+    LINE_OF_FIRE_RADIUS,
+    RECOVER_SECONDS,
+    SHOTGUN_LINE_OF_FIRE_RADIUS,
+    SHOTGUNS,
+    STUCK_SECONDS,
+    STUCK_SPEED,
+)
 from mapgen.build.puppet_protocol import (
     PuppetStep,
     StandInBrain,
@@ -310,6 +317,51 @@ def test_the_plugin_runs_level_zero_with_the_simulator_s_constants() -> None:
     primitives = re.search(r"PRIMITIVE_NAMES(?:\[\])+\s*=\s*\{([^}]*)\}", source)
     assert primitives is not None
     assert tuple(re.findall(r'"(\w+)"', primitives.group(1))) == PRIMITIVES
+
+
+def _function(source: str, name: str) -> str:
+    """The body of the plugin function `name`, up to the next top-level closing brace."""
+    found = re.search(rf"\n[\w ]+ {name}\([^)]*\)\n\{{\n(.*?)\n\}}\n", source, re.S)
+    assert found is not None, name
+    return found.group(1)
+
+
+def test_the_plugin_holds_fire_while_the_engine_trace_or_the_radius_finds_a_teammate_in_the_line() -> None:
+    source = PLUGIN.read_text()
+
+    rifle = re.search(r"#define LINE_OF_FIRE_RADIUS (\S+)", source)
+    assert rifle is not None
+    assert float(rifle.group(1)) == LINE_OF_FIRE_RADIUS
+    shotgun = re.search(r"#define SHOTGUN_LINE_OF_FIRE_RADIUS (\S+)", source)
+    assert shotgun is not None
+    assert float(shotgun.group(1)) == SHOTGUN_LINE_OF_FIRE_RADIUS
+    names = re.search(r"SHOTGUN_NAMES(?:\[\])+\s*=\s*\{([^}]*)\}", source)
+    assert names is not None
+    assert frozenset(re.findall(r'"(\w+)"', names.group(1))) == SHOTGUNS
+
+    blocker = _function(source, "TeammateInLineOfFire")
+    assert "TR_TraceRayFilterEx(eye, target, MASK_SHOT, RayType_EndPoint, TraceSkipShooter, client)" in blocker
+    assert "return entity != shooter;" in _function(source, "TraceSkipShooter")
+    assert "TR_GetEntityIndex(trace)" in blocker
+    assert "GetClientTeam(hit) == team" in blocker
+    assert "GetClientTeam(other) != team" in blocker
+    assert "< radius" in blocker
+
+    check = _function(source, "CheckLineOfFire")
+    assert "TeammateInLineOfFire(client, eye, target, LineOfFireRadius(client))" in check
+    assert "fire = false;" in check
+    assert "Sidestep(eye, target, at, dx, dy);" in check
+    run = source[source.index("public Action OnPlayerRunCmd") :]
+    assert "GetClientEyePosition(client, eye);" in run
+    assert run.index("CheckLineOfFire(client, eye, fire, dx, dy, scale);") < run.index("INS_ATTACK1")
+
+
+def test_the_plugin_logs_the_aimed_agent_with_its_team_target_and_angles() -> None:
+    source = PLUGIN.read_text()
+
+    assert '"agent:%d team=%d target=%.1f,%.1f,%.1f aim_angles=%.1f,%.1f blocked=%d"' in source
+    assert "GetClientEyePosition(other, target);" in _function(source, "CheckLineOfFire")
+    assert "GetVectorAngles(direction, g_targetAngles[client]);" in _function(source, "CheckLineOfFire")
 
 
 def test_the_plugin_s_measurement_lines_parse_with_the_measurement_reader() -> None:

@@ -8,14 +8,22 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from mapgen.build.puppet_level0 import (
+    LATERAL_SPACING,
+    LINE_OF_FIRE_RADIUS,
     RECOVER_SECONDS,
+    SHOTGUN_LINE_OF_FIRE_RADIUS,
+    SHOTGUNS,
+    SPACING_AHEAD,
     STUCK_SECONDS,
     STUCK_SPEED,
     AimErrors,
+    FireDecision,
     StuckGuard,
     TickAim,
     aim_key,
+    fire_decision,
     recovery_direction,
+    spaced_move_point,
     stuck_from_input,
     view_frame_move,
     wrap,
@@ -23,6 +31,7 @@ from mapgen.build.puppet_level0 import (
 from mapgen.sim.intent import PEEK, Intent, Primitive
 from mapgen.sim.kinematics import look_at
 from mapgen.sim.limits import MIN_REACTION, TURN_RATE
+from mapgen.sim.policy import Contact, Observation
 
 TICK = 1.0 / 64.0
 DECISION = 0.1
@@ -184,3 +193,97 @@ def test_a_recovering_puppet_walks_half_ahead_and_half_aside() -> None:
     assert left == pytest.approx((-math.sqrt(0.5), math.sqrt(0.5)))
     # Facing the wished move, the recovery is half to the asked side.
     assert view_frame_move(*right, 90.0) == pytest.approx((math.sqrt(0.5), math.sqrt(0.5)))
+
+
+def _aiming(ally: tuple[float, float, float]) -> Observation:
+    """A puppet at the origin that sees enemy 90 at (500, 0) and teammate 13 at `ally`."""
+    return Observation(
+        time=1.0,
+        player=12,
+        position=(0.0, 0.0, 0.0),
+        nav_area=0,
+        view=(0.0, 0.0),
+        health=100,
+        enemies=(Contact(90, (500.0, 0.0, 0.0)),),
+        allies=(Contact(13, ally),),
+    )
+
+
+def test_a_teammate_on_the_line_of_fire_stops_the_shot_and_the_puppet_steps_sideways_away_from_it() -> None:
+    decision = fire_decision(90, _aiming((200.0, 10.0, 0.0)), "m16a4")
+
+    assert not decision.fire
+    assert decision.step is not None
+    dx, dy = decision.step
+    assert dx == pytest.approx(0.0, abs=1e-9)
+    assert dy == pytest.approx(-1.0)
+
+
+@pytest.mark.parametrize(
+    ("offset", "weapon", "fires"),
+    [
+        (LINE_OF_FIRE_RADIUS - 0.5, "m16a4", False),
+        (LINE_OF_FIRE_RADIUS, "m16a4", True),
+        (LINE_OF_FIRE_RADIUS + 0.5, "m16a4", True),
+        (SHOTGUN_LINE_OF_FIRE_RADIUS - 0.5, "m590", False),
+        (SHOTGUN_LINE_OF_FIRE_RADIUS - 0.5, "weapon_toz", False),
+        (SHOTGUN_LINE_OF_FIRE_RADIUS, "m590", True),
+        (SHOTGUN_LINE_OF_FIRE_RADIUS - 0.5, "m16a4", True),
+    ],
+)
+def test_a_teammate_outside_the_weapons_line_of_fire_radius_lets_the_puppet_fire(
+    offset: float, weapon: str, fires: bool
+) -> None:
+    decision = fire_decision(90, _aiming((200.0, -offset, 0.0)), weapon)
+
+    assert decision.fire is fires
+    assert (decision.step is None) is fires
+
+
+@pytest.mark.parametrize("ally", [(-100.0, 0.0, 0.0), (600.0, 0.0, 0.0)])
+def test_a_teammate_behind_the_puppet_or_beyond_the_target_does_not_block_the_shot(
+    ally: tuple[float, float, float],
+) -> None:
+    assert fire_decision(90, _aiming(ally)) == FireDecision(fire=True)
+
+
+def test_a_shotgun_has_a_wider_line_of_fire_than_a_rifle() -> None:
+    assert SHOTGUN_LINE_OF_FIRE_RADIUS > LINE_OF_FIRE_RADIUS
+    assert {"m590", "toz"} <= SHOTGUNS
+
+
+def _lateral(a: tuple[float, float, float], b: tuple[float, float, float]) -> float:
+    return abs(a[1] - b[1])
+
+
+def test_puppets_in_single_file_down_a_corridor_spread_out_sideways() -> None:
+    # Four puppets walk east in single file, 80 units apart, down a corridor toward (3000, 0).
+    goal = (3000.0, 0.0, 0.0)
+    positions = [(400.0 - 80.0 * n, 0.0, 0.0) for n in range(4)]
+    speed = 20.0
+    for _ in range(60):
+        moved = []
+        for n, here in enumerate(positions):
+            allies = [Contact(m, p) for m, p in enumerate(positions) if m != n]
+            point = spaced_move_point(here, goal, allies)
+            dx, dy = point[0] - here[0], point[1] - here[1]
+            length = math.hypot(dx, dy)
+            moved.append((here[0] + speed * dx / length, here[1] + speed * dy / length, 0.0))
+        positions = moved
+
+    for n, a in enumerate(positions):
+        for b in positions[n + 1 :]:
+            assert _lateral(a, b) >= LATERAL_SPACING - 1.0 or abs(a[0] - b[0]) > SPACING_AHEAD
+
+
+def test_a_walk_with_no_teammate_close_ahead_keeps_its_point() -> None:
+    here = (0.0, 0.0, 0.0)
+    goal = (1000.0, 0.0, 0.0)
+    beside = Contact(2, (100.0, LATERAL_SPACING, 0.0))
+    behind = Contact(3, (-50.0, 0.0, 0.0))
+    far = Contact(4, (SPACING_AHEAD + 1.0, 0.0, 0.0))
+
+    assert spaced_move_point(here, goal, [beside, behind, far]) == goal
+    point = spaced_move_point(here, goal, [Contact(5, (SPACING_AHEAD, 0.0, 0.0))])
+    line_at_ally = point[1] * SPACING_AHEAD / point[0]
+    assert abs(line_at_ally) == pytest.approx(LATERAL_SPACING)
