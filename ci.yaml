@@ -46,7 +46,8 @@ stages:
     # The JAX tests' XLA compiles go to a cache beside uv's, so the golden cache
     # of the last good master run carries it. JAX stores only compiles of 1 s or
     # more by default, so the minimums are 0 to keep the short ones too. It stops
-    # growing at 200 MB; the test summary prints its size and file count.
+    # growing at 200 MB (JAX needs the filelock package for that limit and writes
+    # nothing without it); the test summary prints its size and file count.
     run: UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-unit JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax" JAX_COMPILATION_CACHE_MAX_SIZE=209715200 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 PYTEST_WORKERS=8 timeout -k 10 300 make test-py || { rc=$?; [ "$rc" -ne 124 ] || echo "unit stage stopped after its limit of 300 s" >&2; exit "$rc"; }
   scripts:
     # The agent, CI and check scripts' tests; they don't use the mapgen venv.
