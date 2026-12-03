@@ -25,6 +25,7 @@ publish the stage, the objective progress and the agents' holds in the core stat
 
 from __future__ import annotations
 
+from collections.abc import Hashable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
@@ -221,7 +222,7 @@ class JaxSanity:
         for i, stage in enumerate(stages):
             for area in stage.objective.nav_areas if stage.objective else ():
                 zone[i, g.index[area]] = True
-        self._tables = sanity_tables(
+        tables = sanity_tables(
             attackers=batch.team == batch.sim_map.attacking_team,
             zone=zone,
             neighbours=neighbour_lists(g.source, g.target, n),
@@ -229,13 +230,27 @@ class JaxSanity:
             rects=np.asarray(g.rects),
             settings=self.settings,
         )
+        # Only the arrays are device inputs of the compiled loop; the tick counts are part of `trace_key`.
+        self.arrays = (tables.attackers, tables.near, tables.has_objective, tables.rects, tables.bounds)
         rounds, count = batch.alive.shape
         one = sanity_init(count)
         return {k: np.broadcast_to(v, (rounds, *v.shape)).copy() for k, v in one.items()}
 
+    def trace_key(self) -> Hashable:
+        s = self.settings
+        return (_ticks_over(s.stall_seconds), _ticks_over(s.idle_seconds), _ticks_over(s.camp_seconds), s.idle_radius)
+
     def tick(self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any) -> tuple[State, State]:
+        s = self.settings
+        tables = SanityTables(
+            *self.arrays,
+            _ticks_over(s.stall_seconds),
+            _ticks_over(s.idle_seconds),
+            _ticks_over(s.camp_seconds),
+            s.idle_radius,
+        )
         new = sanity_tick(
-            self._tables,
+            tables,
             own,
             tick=tick,
             live=~core["round_over"],
