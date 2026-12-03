@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 
 import imageio.v2 as imageio
+import imageio_ffmpeg  # type: ignore[import-untyped]
 import pytest
 from PIL import Image
 
@@ -63,6 +64,10 @@ def test_the_gif_has_one_frame_for_each_step_at_the_requested_size(tmp_path: Pat
 
 
 def test_the_mp4_opens_with_the_requested_size(tmp_path: Path) -> None:
+    try:
+        imageio_ffmpeg.get_ffmpeg_exe()
+    except RuntimeError:
+        pytest.skip("no ffmpeg binary is available (the CI image has none; the wheel's own binary is used locally)")
     video = tmp_path / "out.mp4"
     record = tmp_path / "rec.json"
     play.run(_scenario(), seed=SEED, rounds=1, replay=video, record=record, size=128, step=10)
