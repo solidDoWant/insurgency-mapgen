@@ -1,7 +1,5 @@
 """The guard in tests/conftest.py: `corpus`, `service` and `real_run` tests run only with MAPGEN_LIVE_TESTS=1."""
 
-from pathlib import Path
-
 import pytest
 
 pytest_plugins = ["pytester"]
@@ -31,11 +29,10 @@ def run(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch, value: str |
         monkeypatch.delenv("MAPGEN_LIVE_TESTS", raising=False)
     else:
         monkeypatch.setenv("MAPGEN_LIVE_TESTS", value)
-    monkeypatch.setenv("PYTHONPATH", str(Path(__file__).resolve().parent.parent))
     pytester.makeconftest("from tests.conftest import pytest_collection_modifyitems  # noqa: F401\n")
     pytester.makepyfile(TESTS)
     # `-m ""` selects every test, as the scoreboard does.
-    return pytester.runpytest_subprocess("-m", "", "-p", "no:cacheprovider", "-rs")
+    return pytester.runpytest_inprocess("-m", "", "-p", "no:cacheprovider", "-rs")
 
 
 @pytest.mark.parametrize("value", [None, "0", "", "true", "yes"])
