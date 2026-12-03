@@ -40,8 +40,10 @@ stages:
     # master run carries it and mypy only rechecks what changed.
     run: UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-lint MYPY_CACHE_DIR="$(uv cache dir)/mypy" make lint
   unit:
-    # pytest without the corpus tests.
-    run: UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-unit PYTEST_WORKERS=8 make test-py
+    # pytest without the corpus tests. One test may run 120 s (make test-py,
+    # which names the test when it fails) and the stage 300 s; a normal run
+    # takes 55 to 107 s, so only a runaway test hits them.
+    run: UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-unit PYTEST_WORKERS=8 timeout -k 10 300 make test-py || { rc=$?; [ "$rc" -ne 124 ] || echo "unit stage stopped: it ran longer than its limit of 300 s" >&2; exit "$rc"; }
   scripts:
     # The agent, CI and check scripts' tests; they don't use the mapgen venv.
     run: make test-scripts

@@ -31,6 +31,7 @@ dev = [
     "mypy>=1.15",
     "pathspec>=1.1.1",
     "pytest>=8.3",
+    "pytest-timeout>=2.4.0",
     "pytest-xdist>=3.8.0",
     "scipy-stubs>=1.18.1.1",
     "types-networkx>=3.6.1.20261126",
