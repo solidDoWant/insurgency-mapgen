@@ -252,6 +252,10 @@ class JaxBatch:
             "step_index": np.zeros((rounds, count), dtype=np.int32),
             "progress": np.zeros((rounds, count), dtype=np.float32),
             "goal": goal,
+            # A walk of the policies' next-hop table instead of `route_edges`: its row, -1 for none, and
+            # the area the agent's current edge starts from.
+            "walk": np.full((rounds, count), -1, dtype=np.int32),
+            "walk_from": np.zeros((rounds, count), dtype=np.int32),
             "alive": np.ones((rounds, count), dtype=bool),
             "round_over": np.zeros(rounds, dtype=bool),
             "ended_tick": np.full(rounds, -1, dtype=np.int32),
@@ -294,6 +298,10 @@ class JaxBatch:
         self._target = jnp.asarray(np.concatenate([g.target, np.zeros(pad, np.int64)]), jnp.int32)
         self._source = jnp.asarray(np.concatenate([g.source, np.zeros(pad, np.int64)]), jnp.int32)
         self._centers, self._rects, self._heights = (jnp.asarray(x, f) for x in (g.centers, g.rects, g.heights))
+        self._edge_seconds = jnp.asarray(np.concatenate([g.seconds, np.zeros(pad)]), f)
+        self._edge_distance = jnp.asarray(np.concatenate([g.distance, np.zeros(pad)]), f)
+        self._agent_speeds = jnp.asarray(self.speeds, f)
+        self._next_edge = jnp.full((1, 1), -1, jnp.int32)
         packed = sim_map.ray_visibility
         assert packed is not None
         self._vis = jnp.asarray(np.unpackbits(packed, axis=1)[:, :n].astype(bool))
@@ -357,11 +365,20 @@ class JaxBatch:
         return h[..., 0] * (1 - u) * (1 - v) + h[..., 1] * u * (1 - v) + h[..., 2] * u * v + h[..., 3] * (1 - u) * v
 
     def _current(self, s: State) -> tuple[Any, Any]:
-        """The edge each agent walks and how long it takes."""
+        """The edge each agent walks and how long it takes: from its route, or on a walk from the next-hop table."""
         slot = jnp.minimum(s["step_index"], s["route_edges"].shape[-1] - 1)
         edge = jnp.take_along_axis(s["route_edges"], slot[:, None], axis=1)[:, 0]
         duration = jnp.take_along_axis(s["route_seconds"], slot[:, None], axis=1)[:, 0]
-        return edge, duration
+        walking = s["walk"] >= 0
+        hop = jnp.maximum(self._next_edge[jnp.maximum(s["walk"], 0), s["walk_from"]], 0)
+        hop_seconds = jnp.maximum(self._edge_seconds[hop], self._edge_distance[hop] / self._agent_speeds)
+        return jnp.where(walking, hop, edge), jnp.where(walking, hop_seconds, duration)
+
+    def use_walks(self, next_edge: Any) -> None:
+        """Let hooks send agents on walks: `next_edge` is T x N, the first edge from each area on the walk
+        to each of T targets (-1 at the target). A hook starts a walk by setting the agent's `walk` row,
+        `walk_from` (its area), `route_length` (the walk's edges) and `step_index` 0."""
+        self._next_edge = jnp.asarray(next_edge, jnp.int32)
 
     def _place(self, s: State) -> State:
         """Positions and areas from each agent's edge and progress."""
@@ -395,27 +412,37 @@ class JaxBatch:
         active = live & s["alive"] & (s["step_index"] < s["route_length"])
         progress = jnp.where(active, s["progress"] + TICK, s["progress"])
 
+        walking = s["walk"] >= 0
+
         def pending(c: tuple[Any, ...]) -> Any:
-            step, prog, act = c[0], c[1], c[4]
-            _, duration = self._current({**s, "step_index": step})
+            step, prog, act, start = c[0], c[1], c[4], c[5]
+            _, duration = self._current({**s, "step_index": step, "walk_from": start})
             return jnp.any(act & (prog >= duration))
 
         def advance(c: tuple[Any, ...]) -> tuple[Any, ...]:
-            step, prog, arrived_tick, rest, act = c
-            _, duration = self._current({**s, "step_index": step})
+            step, prog, arrived_tick, rest, act, start = c
+            edge, duration = self._current({**s, "step_index": step, "walk_from": start})
             over = act & (prog >= duration)
             prog = jnp.where(over, prog - duration, prog)
             step = jnp.where(over, step + 1, step)
+            start = jnp.where(over & walking, self._target[edge], start)
             arrived = over & (step >= s["route_length"])
             arrived_tick = jnp.where(arrived, tick, arrived_tick)
             rest = jnp.where(arrived, prog, rest)
             prog = jnp.where(arrived, 0.0, prog)
-            return step, prog, arrived_tick, rest, act & ~arrived
+            return step, prog, arrived_tick, rest, act & ~arrived, start
 
-        step, progress, arrived_tick, rest, _ = jax.lax.while_loop(
-            pending, advance, (s["step_index"], progress, s["arrived_tick"], s["arrived_rest"], active)
+        step, progress, arrived_tick, rest, _, start = jax.lax.while_loop(
+            pending, advance, (s["step_index"], progress, s["arrived_tick"], s["arrived_rest"], active, s["walk_from"])
         )
-        s = {**s, "step_index": step, "progress": progress, "arrived_tick": arrived_tick, "arrived_rest": rest}
+        s = {
+            **s,
+            "step_index": step,
+            "progress": progress,
+            "arrived_tick": arrived_tick,
+            "arrived_rest": rest,
+            "walk_from": start,
+        }
         return self._place(s)
 
     def _refine_sight(self, s: State, candidates: Any) -> Any:
@@ -457,6 +484,7 @@ class JaxBatch:
             **s,
             "goal": jnp.where(mask, area_index, s["goal"]).astype(jnp.int32),
             "route_length": jnp.where(mask, 0, s["route_length"]),
+            "walk": jnp.where(mask, -1, s["walk"]),
             "step_index": jnp.where(mask, 0, s["step_index"]),
             "progress": jnp.where(mask, 0.0, s["progress"]),
             "alive": s["alive"] | mask,
@@ -523,9 +551,7 @@ class JaxBatch:
         recording = bool(chosen.size)
         # A recorded loop also bakes in the probe, the recorded rounds and the buffer's length.
         recorded = (probe_key, tuple(int(r) for r in chosen), self.limit_ticks + 1 - self.tick) if recording else None
-        inputs = [_device_inputs(owner) for owner in (self, *self.hooks)]
-        keys = jnp.asarray(self.keys)
-        carry = (jnp.asarray(self.tick, jnp.int32), self.state, self.hook_state)
+        inputs, keys, carry = self._loop_args()
         statics = [_trace_key(h) for h in self.hooks if isinstance(h, JaxHook)]
         loop = None
         cache_key: Hashable | None = None
@@ -559,6 +585,16 @@ class JaxBatch:
         if not recording:
             return None
         return jax.tree_util.tree_map(np.asarray, jax.device_get(buf))
+
+    def _loop_args(self) -> tuple[list[dict[str, Any]], Any, tuple[Any, State, list[State]]]:
+        inputs = [_device_inputs(owner) for owner in (self, *self.hooks)]
+        return inputs, jnp.asarray(self.keys), (jnp.asarray(self.tick, jnp.int32), self.state, self.hook_state)
+
+    def loop_text(self) -> tuple[str, str]:
+        """The whole-batch loop of `run` (no recording) as lowered StableHLO text and as compiled HLO text,
+        for checks that it keeps its work on the device."""
+        lowered = self._compile_loop(None, _core_probe).lower(*self._loop_args())
+        return lowered.as_text(), lowered.compile().as_text()
 
     def _compile_loop(self, chosen: np.ndarray[Any, Any] | None, probe: Callable[[State, list[State]], Any]) -> Any:
         """The jitted whole-batch loop over (device inputs, round keys, carry), traced on this batch's objects.
@@ -662,6 +698,7 @@ class JaxBatch:
             index = np.array(edges)
             s["route_seconds"][r, a, :n] = np.maximum(g.seconds[index], g.distance[index] / self.speeds[a])
         s["route_length"][r, a] = n
+        s["walk"][r, a] = -1
         s["goal"][r, a] = g.index[target]
         s["step_index"][r, a] = 0
         s["progress"][r, a] = 0.0
@@ -1012,47 +1049,39 @@ class JaxPolicies:
     def trace_key(self) -> Hashable:
         return (
             self._every,
-            self._width,
             tuple((team, tuple(int(p) for p in players)) for team, players in self._players.items()),
             tuple((team, fn) for team, (fn, _) in self._fns.items()),
         )
 
-    def _walks(self, batch: JaxBatch) -> tuple[Any, Any, int]:
+    def _walks(self, batch: JaxBatch) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any]]:
         """T x N: the first edge from each area towards each target (-1 at the target or with no walk),
-        whether a walk exists, and the most edges of any walk."""
+        and the edges of the walk (-1 with no walk)."""
         g = batch.geometry
         unknown = [t for t in self.targets if t not in g.index]
         if unknown:
             raise SimCoreError(f"policy targets {unknown} are not areas of the map")
         first = np.full((max(len(self.targets), 1), len(g.ids)), -1, dtype=np.int32)
-        reach = np.zeros(first.shape, dtype=bool)
-        longest = 0
+        hops = np.full(first.shape, -1, dtype=np.int32)
         backwards = batch._graph.reverse(copy=False)
         for row, target in enumerate(self.targets):
             paths: dict[int, list[int]] = nx.single_source_dijkstra_path(backwards, target, weight="time")
             for start, path in paths.items():
-                reach[row, g.index[start]] = True
+                hops[row, g.index[start]] = len(path) - 1
                 if len(path) > 1:
                     first[row, g.index[start]] = g.edge_index[(start, path[-2])]
-                    longest = max(longest, len(path) - 1)
-        return jnp.asarray(first), jnp.asarray(reach), max(longest, 1)
+        return first, hops
 
     def setup(self, batch: JaxBatch) -> State:
         g = batch.geometry
         rounds = batch.alive.shape[0]
         self._players = {team: np.flatnonzero(batch.team == team).astype(np.int32) for team in self.teams}
-        self._first, self._reach, self._width = self._walks(batch)
-        batch.widen_routes(self._width)
+        first, hops = self._walks(batch)
+        batch.use_walks(first)
+        self._hops = jnp.asarray(hops)
         self._target_ids = jnp.asarray(np.array(self.targets or (-1,), dtype=np.int32))
         self._target_index = jnp.asarray(np.array([g.index[t] for t in self.targets] or [0], dtype=np.int32))
         self._ids = jnp.asarray(g.ids.astype(np.int32))
         self._has_objective = jnp.asarray([st.objective is not None for st in self.sim_map.stages] or [False])
-        self._seconds = jnp.asarray(np.concatenate([g.seconds, np.zeros(1 if len(g.seconds) == 0 else 0)]), jnp.float32)
-        self._distance = jnp.asarray(
-            np.concatenate([g.distance, np.zeros(1 if len(g.distance) == 0 else 0)]), jnp.float32
-        )
-        self._speeds = jnp.asarray(batch.speeds, jnp.float32)
-        self._edge_target = batch._target
         self._every = max(1, round(DECISION_STEP / TICK))
         self._tree: dict[int, Any] = {}
         own: State = {}
@@ -1085,39 +1114,25 @@ class JaxPolicies:
         )
 
     def _walk(self, core: State, players: Any, move: Any) -> State:
-        """Send `players` towards the area ids `move` (-1 to keep walking), as `JaxBatch.set_route` does."""
+        """Send `players` towards the area ids `move` (-1 to keep walking), as `JaxBatch.set_route` does.
+
+        The walk is a row of the batch's next-hop table, read one edge at a time as the agent moves."""
         row = jnp.clip(jnp.searchsorted(self._target_ids, move), 0, len(self._target_ids) - 1)
         start = core["area_index"][players]
         target = self._target_index[row]
+        length = self._hops[row, start]
         live = core["alive"][players] & ~core["round_over"]
-        change = live & (move >= 0) & (self._target_ids[row] == move) & self._reach[row, start]
+        change = live & (move >= 0) & (self._target_ids[row] == move) & (length >= 0)
         change &= target != core["goal"][players]
 
-        def fill(k: int, carry: tuple[Any, Any, Any]) -> tuple[Any, Any, Any]:
-            edges, length, area = carry
-            edge = self._first[row, area]
-            going = edge >= 0
-            edges = edges.at[:, k].set(jnp.where(going, edge, 0))
-            area = jnp.where(going, self._edge_target[jnp.maximum(edge, 0)], area)
-            return edges, length + going, area
-
-        width = core["route_edges"].shape[-1]
-        count = players.shape[0]
-        edges, length, _ = jax.lax.fori_loop(
-            0, self._width, fill, (jnp.zeros((count, width), jnp.int32), jnp.zeros(count, jnp.int32), start)
-        )
-        speed = self._speeds[players][:, None]
-        used = jnp.arange(width)[None, :] < length[:, None]
-        seconds = jnp.where(used, jnp.maximum(self._seconds[edges], self._distance[edges] / speed), 0.0)
-
         def put(name: str, value: Any) -> Any:
-            mask = change.reshape(change.shape + (1,) * (value.ndim - 1))
-            return core[name].at[players].set(jnp.where(mask, value, core[name][players]))
+            return core[name].at[players].set(jnp.where(change, value, core[name][players]))
 
+        count = players.shape[0]
         return {
             **core,
-            "route_edges": put("route_edges", edges),
-            "route_seconds": put("route_seconds", seconds.astype(jnp.float32)),
+            "walk": put("walk", row.astype(jnp.int32)),
+            "walk_from": put("walk_from", start),
             "route_length": put("route_length", length),
             "goal": put("goal", target),
             "step_index": put("step_index", jnp.zeros(count, jnp.int32)),
