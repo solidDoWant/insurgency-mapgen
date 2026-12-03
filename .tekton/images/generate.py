@@ -122,7 +122,7 @@ CHART_TASKS = '''\
             value: |
               if [ -e .git/superseded ]; then exit 0; fi
               apk add --no-cache bash git helm >/dev/null
-              ./scripts/ci/publish-chart-run.sh "$(params.registry)" .git/registrygate-ca.crt
+@@RECHECK@@              ./scripts/ci/publish-chart-run.sh "$(params.registry)" .git/registrygate-ca.crt
         workspaces:
           - name: source
             workspace: source
@@ -188,8 +188,16 @@ ACTION_CHECK = '      body.action != "ready_for_review" &&\n'
 # Pipelines-as-Code can not cancel the older run itself (it refuses to with a concurrency limit).
 SUPERSEDED = '''\
               apk add --no-cache git >/dev/null
-              if ./scripts/ci/image-superseded.sh "$(params.revision)" @@INPUTS@@; then
+              if sh ./scripts/ci/image-superseded.sh "$(params.revision)" @@INPUTS@@; then
                 touch .git/superseded
+                exit 0
+              fi
+'''
+
+
+# The publish pod can wait minutes for node resources after the build: look again.
+RECHECK = '''\
+              if sh ./scripts/ci/image-superseded.sh "$(params.revision)" @@INPUTS@@; then
                 exit 0
               fi
 '''
@@ -200,7 +208,8 @@ def pipeline_for(tag: str, with_chart: bool, inputs: list[str] | None = None) ->
     text = text.replace("@@SUPERSEDED@@", SUPERSEDED.replace("@@INPUTS@@", " ".join(inputs)) if inputs else "")
     if with_chart:
         text = text.replace("@@CA_WS@@", "\n      - name: registrygate-ca")
-        text = text.replace("@@CHART@@", CHART_TASKS.replace("@@UBUNTU@@", UBUNTU))
+        text = text.replace("@@CHART@@", CHART_TASKS.replace("@@UBUNTU@@", UBUNTU).replace(
+            "@@RECHECK@@", RECHECK.replace("@@INPUTS@@", " ".join(inputs or []))))
     return text.replace("@@CA_WS@@", "").replace("@@CHART@@", "")
 
 
