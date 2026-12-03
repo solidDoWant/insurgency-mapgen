@@ -9,7 +9,7 @@ import jax
 import numpy as np
 import pytest
 
-from mapgen.sim.bench import SCHEMA_NAME, SCHEMA_VERSION, benchmark_bytes
+from mapgen.sim.bench import SCHEMA_NAME, SCHEMA_VERSION, benchmark_bytes, default_sweep
 from mapgen.sim.jaxcore import JaxSimulator, play_jax
 from mapgen.sim.workload import WorkloadError, play_numpy, summarize
 from tests.sim.jax_support import corridor_scenario
@@ -75,3 +75,25 @@ def test_the_gpu_backend_refuses_to_run_without_a_cuda_device() -> None:
         pytest.skip("this machine has a CUDA device")
     with pytest.raises(WorkloadError, match="CUDA"):
         benchmark_bytes(corridor_scenario(time_limit=30.0), "gpu", seed=1, rounds=2, batch_size=2, sweep=[])
+
+
+def test_small_sweep_batches_play_at_most_sixteen_batches() -> None:
+    document = json.loads(
+        benchmark_bytes(
+            corridor_scenario(time_limit=10.0), "numpy", seed=1, rounds=100, batch_size=50, sweep=[1, 4, 256]
+        )
+    )
+    assert [run["rounds"] for run in document["sweep"]] == [16, 64, 256]
+
+
+def test_the_gpu_sweep_starts_at_large_batches() -> None:
+    assert default_sweep("jax-gpu") == (256, 1024, 4096, 16384)
+    assert default_sweep("numpy") == (1, 4, 16, 64, 256, 1024)
+
+
+def test_progress_goes_to_stderr_and_the_report_stays_on_stdout(capsys: pytest.CaptureFixture[str]) -> None:
+    data = benchmark_bytes(corridor_scenario(time_limit=10.0), "numpy", seed=1, rounds=4, batch_size=2, sweep=[])
+    captured = capsys.readouterr()
+    assert "batch 2: 4/4 rounds" in captured.err
+    assert captured.out == ""
+    assert json.loads(data)["rounds"] == 4

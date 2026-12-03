@@ -88,7 +88,7 @@ from mapgen.report.html import INDEX_FILE, REPORT_FILE, render_index, render_rep
 from mapgen.report.plan import PlanError, read_events, read_heat, render_plan, write_plans
 from mapgen.sim import confirm as sim_confirm
 from mapgen.sim import evolve as sim_evolve
-from mapgen.sim.bench import benchmark_bytes
+from mapgen.sim.bench import benchmark_bytes, default_sweep
 from mapgen.sim.calibrate import (
     FIT_ITERATIONS,
     FIT_POPULATION,
@@ -1053,7 +1053,12 @@ def _sim_map(arguments: argparse.Namespace) -> int:
 
 def _sim_bench(arguments: argparse.Namespace) -> int:
     try:
-        sizes = [int(part) for part in arguments.sweep_batch.split(",")] if arguments.sweep_batch else []
+        if arguments.sweep_batch is None:
+            sizes: list[int] = []
+        elif arguments.sweep_batch:
+            sizes = [int(part) for part in arguments.sweep_batch.split(",")]
+        else:
+            sizes = list(default_sweep(arguments.backend))
         sim = read_sim_map(arguments.sim_map, arguments.bsp)
         if sim.ray_visibility is None and arguments.bsp is not None:
             sim = sim.with_ray_visibility(sim.collision_mesh())
@@ -1324,10 +1329,10 @@ def _add_sim_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParse
     bench.add_argument(
         "--sweep-batch",
         nargs="?",
-        const="1,4,16,64,256,1024",
+        const="",
         default=None,
         metavar="SIZES",
-        help="also time each batch size of this comma list (default list: 1,4,16,64,256,1024)",
+        help="also time each batch size of this comma list (default list: 1,4,16,64,256,1024; for the GPU 256,1024,4096,16384)",
     )
     bench.add_argument("--agents", type=int, default=6, help="attackers, and defenders, in each round")
     bench.add_argument("--time-limit", type=float, default=900.0, help="game seconds in a round")

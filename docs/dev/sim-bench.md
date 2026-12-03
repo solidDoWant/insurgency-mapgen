@@ -15,7 +15,8 @@ The JAX port uses 32-bit floats and its own random streams. It agrees with NumPy
 Run `mapgen sim bench MAP.simmap.json --backend numpy|jax|jax-gpu`. `jax` runs on the device JAX picks. `jax-gpu` (also spelled `gpu`) is the same code, and the command stops with an error unless JAX sees a CUDA device. The map needs a ray matrix. If it has none, pass `--bsp DIR/NAME.bsp` once. The command then computes the matrix and saves it next to the map file.
 
 - `--rounds N` and `--batch-size B`: time N rounds (rounded up to whole batches) in batches of B.
-- `--sweep-batch [SIZES]`: also time each batch size in a comma list, to find where the device stops getting faster.
+- `--sweep-batch [SIZES]`: also time each batch size in a comma list, to find where the device stops getting faster. Without a list, the sizes are 1,4,16,64,256,1024, and for `jax-gpu` 256,1024,4096,16384. A sweep run plays at most 16 batches, so small sizes stay short.
+- Progress goes to stderr: the batch size, rounds done, rounds per minute and the ETA, about every 5 seconds. JAX prints `compiling for batch N...` first. stdout holds only the JSON when `--out` is not set.
 - `--agents`, `--time-limit`, `--seed`: scenario settings.
 - `--out FILE`: write the JSON to a file instead of stdout.
 
@@ -35,4 +36,8 @@ The script does this:
 - It stops with a message if `jax.devices()` lists no CUDA device.
 - It runs the NumPy bench and the `jax-gpu` bench with the batch sweep on the same map and round count. The reports are `bench-out/numpy.json` and `bench-out/jax-gpu.json`.
 
-If you run the commands by hand, export the two variables first, in the same shell. Attach both JSON files. The go rule is that `rounds_per_minute` on the GPU is at least 10 times the NumPy figure.
+If you run the commands by hand, export the two variables first, in the same shell. For a long GPU run, call the bench by hand with `--batch-size 1024 --rounds 4096`, and again with `--sweep-batch`.
+
+Memory: JAX preallocates 75% of the GPU memory. On a desktop GPU that also drives the display, the log shows `bfc_allocator ... initial shared region is 3.70GiB`. This is harmless. If a large batch runs out of memory, set `XLA_PYTHON_CLIENT_PREALLOCATE=false`.
+
+Attach both JSON files. The go rule is that `rounds_per_minute` on the GPU is at least 10 times the NumPy figure.

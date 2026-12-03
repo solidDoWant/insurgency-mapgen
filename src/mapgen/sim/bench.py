@@ -13,6 +13,7 @@ import importlib.metadata
 import math
 import os
 import platform
+import sys
 import time
 from collections.abc import Sequence
 from typing import Any, Final
@@ -27,6 +28,19 @@ SCHEMA_VERSION: Final = 1
 BACKENDS: Final = ("numpy", "jax", "gpu", "jax-gpu")
 GPU_BACKENDS: Final = ("gpu", "jax-gpu")
 DEFAULT_SWEEP: Final = (1, 4, 16, 64, 256, 1024)
+GPU_SWEEP: Final = (256, 1024, 4096, 16384)
+# A sweep run plays at most this many batches, so small batch sizes do not take most of the run.
+SWEEP_MAX_BATCHES: Final = 16
+PROGRESS_SECONDS: Final = 5.0
+
+
+def default_sweep(backend: str) -> tuple[int, ...]:
+    """The batch sizes `--sweep-batch` times when it has no list."""
+    return GPU_SWEEP if backend in GPU_BACKENDS else DEFAULT_SWEEP
+
+
+def _progress(message: str) -> None:
+    print(message, file=sys.stderr, flush=True)
 
 
 def _device(backend: str) -> str:
@@ -76,6 +90,7 @@ def measure(
         _device(backend)  # the gpu backend fails here, before any timing, when JAX has no CUDA device
         from mapgen.sim.jaxcore import JaxSimulator  # noqa: PLC0415
 
+        _progress(f"compiling for batch {batch_size}...")
         simulator = JaxSimulator(scenario)
         simulator.play(seed=seed, rounds=batch_size)  # compile outside the timed part
 
@@ -87,7 +102,19 @@ def measure(
             return play_numpy(scenario, seed=seed, rounds=batch_size, first_round=first)
 
     start = time.perf_counter()
-    parts = [play(i * batch_size) for i in range(batches)]
+    parts = []
+    last_report = start
+    for i in range(batches):
+        parts.append(play(i * batch_size))
+        now = time.perf_counter()
+        if i + 1 == batches or now - last_report >= PROGRESS_SECONDS:
+            last_report = now
+            done = (i + 1) * batch_size
+            rate = done / (now - start) * 60.0
+            eta = (batches - i - 1) * batch_size / rate * 60.0
+            _progress(
+                f"batch {batch_size}: {done}/{batches * batch_size} rounds, {rate:.0f} rounds/min, ETA {eta:.0f} s"
+            )
     seconds = time.perf_counter() - start
     played = batches * batch_size
     record = {
@@ -111,7 +138,12 @@ def benchmark(
     """The benchmark document: one run at `batch_size`, and one per size of `sweep`."""
     main, summary = measure(scenario, backend, seed=seed, rounds=rounds, batch_size=batch_size)
     sizes = sorted(set(sweep))
-    runs = [measure(scenario, backend, seed=seed, rounds=max(rounds, size), batch_size=size)[0] for size in sizes]
+    runs = [
+        measure(scenario, backend, seed=seed, rounds=max(size, min(rounds, size * SWEEP_MAX_BATCHES)), batch_size=size)[
+            0
+        ]
+        for size in sizes
+    ]
     nan_safe = None if math.isnan(summary.seconds_per_objective) else summary.seconds_per_objective
     return {
         "schema": {"name": SCHEMA_NAME, "version": SCHEMA_VERSION},
