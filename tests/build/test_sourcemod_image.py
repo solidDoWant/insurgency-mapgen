@@ -738,10 +738,11 @@ def test_each_puppet_logs_its_command_and_its_run_command_input_once_per_game_se
     assert "CreateTimer(DIAGNOSTIC_SECONDS, Timer_Diagnostic, _, TIMER_REPEAT);" in start
     diagnostic = _function_body(source, "public Action Timer_Diagnostic(Handle timer)")
     assert (
-        "mapgen_puppet input uid=%d move=%s stance=%s aim=%s fire=%d runcmds=%d buttons=%d "
-        "vel=%.1f,%.1f,%.1f angles=%.1f,%.1f t=%.2f" in diagnostic
+        "mapgen_puppet input uid=%d move=%s stance=%s aim=%s fire=%d usercmds=%d runcmds=%d buttons=%d "
+        "vel=%.1f,%.1f,%.1f angles=%.1f,%.1f read_vel=%.1f,%.1f,%.1f read_angles=%.1f,%.1f t=%.2f" in diagnostic
     )
     assert "g_runCmds[client] = 0;" in diagnostic
+    assert "g_userCmds[client] = 0;" in diagnostic
     run = _function_body(source, "public Action OnPlayerRunCmd(")
     # The record is taken after the last change to the input, so it is what the engine gets.
     tail = run[run.index("buttons |= INS_ATTACK1;") :]
@@ -788,5 +789,64 @@ def test_the_puppet_protocol_page_documents_the_puppet_log_lines() -> None:
     page = (ROOT / "docs" / "dev" / "puppet-protocol.md").read_text()
     assert "`mapgen_puppet answer_failed reason=R status=S detail=D failures=F t=T`" in page
     assert (
-        "`mapgen_puppet input uid=U move=M stance=S aim=A fire=F runcmds=N buttons=B vel=X,Y,Z angles=P,Y t=T`" in page
+        "`mapgen_puppet input uid=U move=M stance=S aim=A fire=F usercmds=C runcmds=N buttons=B vel=X,Y,Z angles=P,Y"
+        " read_vel=VX,VY,VZ read_angles=RP,RY t=T`" in page
     )
+
+
+def test_each_living_puppet_gets_one_user_command_run_every_game_frame() -> None:
+    source = (SOURCEMOD / "mapgen_puppet.sp").read_text()
+    start = _function_body(source, "public void OnPluginStart()")
+    assert 'PrepSDKCall_SetFromConf(conf, SDKConf_Signature, "CBasePlayer::ProcessUsercmds")' in start
+    # The command, then the command count, the total, the dropped packets and the paused flag.
+    params = start[start.index('"CBasePlayer::ProcessUsercmds"') :]
+    for parameter in (
+        "PrepSDKCall_AddParameter(SDKType_String, SDKPass_Pointer);",
+        "PrepSDKCall_AddParameter(SDKType_PlainOldData, SDKPass_Plain);",
+        "PrepSDKCall_AddParameter(SDKType_Bool, SDKPass_Plain);",
+    ):
+        assert parameter in params
+    assert params.count("PrepSDKCall_AddParameter(SDKType_PlainOldData, SDKPass_Plain);") == 3
+    frame = _function_body(source, "public void OnGameFrame()")
+    assert "for (int i = 0; i < g_puppetCount; i++)" in frame
+    assert "IsClientInGame(client) && IsPlayerAlive(client)" in frame
+    assert "SDKCall(g_processUsercmds, client, g_userCmd, 1, 1, 0, false);" in frame
+    assert "g_userCmds[client]++;" in frame
+    # No usercmd outside a live round or without the call.
+    head = frame[: frame.index("for (int i = 0;")]
+    assert "!g_roundLive" in head
+    assert "g_processUsercmds == null" in head
+    # The command the game copies holds a fresh command number and the current tick; the rest is
+    # zero and OnPlayerRunCmd fills it from the brain's command.
+    assert "WriteCommandInt(USERCMD_COMMAND_NUMBER, g_commandNumber);" in frame
+    assert "WriteCommandInt(USERCMD_TICK_COUNT, GetGameTickCount());" in frame
+
+
+def test_the_user_command_symbol_is_in_the_gamedata() -> None:
+    games = Keyvalues.parse((SOURCEMOD / "mapgen_director.games.txt").read_text())
+    signature = (
+        games.find_key("Games").find_key("insurgency").find_key("Signatures").find_key("CBasePlayer::ProcessUsercmds")
+    )
+    assert signature["linux"] == "@_ZN11CBasePlayer15ProcessUsercmdsEP8CUserCmdiiib"
+    assert signature["library"] == "server"
+
+
+def test_a_round_without_the_user_command_call_logs_it_as_unsupported() -> None:
+    round_start = _function_body((SOURCEMOD / "mapgen_puppet.sp").read_text(), "public void Event_RoundStart(")
+    assert 'SetupLog("mapgen_puppet unsupported reason=no_usercmd_gamedata");' in round_start
+    page = (SOURCEMOD / "README.md").read_text()
+    assert "`no_usercmd_gamedata`" in page
+
+
+def test_the_velocity_and_view_are_read_back_after_the_command_ran() -> None:
+    source = (SOURCEMOD / "mapgen_puppet.sp").read_text()
+    post = _function_body(source, "public void OnPlayerRunCmdPost(")
+    assert "!IsPuppet(client)" in post
+    assert 'GetEntPropVector(client, Prop_Data, "m_vecAbsVelocity", g_readVel[client]);' in post
+    assert "GetClientEyeAngles(client, g_readAngles[client]);" in post
+    diagnostic = _function_body(source, "public Action Timer_Diagnostic(Handle timer)")
+    for value in (
+        "g_readVel[client][0], g_readVel[client][1], g_readVel[client][2]",
+        "g_readAngles[client][0], g_readAngles[client][1]",
+    ):
+        assert value in diagnostic
