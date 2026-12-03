@@ -1,0 +1,281 @@
+"""Level 0 as pure JAX functions: one bot's intent in, its next pose out.
+
+This is `mapgen.sim.kinematics.Motor` and `mapgen.sim.motor` written as functions of arrays, with the
+same rules and the same constants: the speed limits of `mapgen.sim.limits`, the three primitives
+(pie corner, peek, strafe and shoot) and a view that turns at most `TURN_RATE` degrees per second, not
+before `MIN_REACTION` seconds after a new aim target appeared, with an error drawn once for each new
+target. `motor_step` works on one bot; `jax.vmap` plays it over bots and rounds. The draw comes from the
+key, so JAX's numbers differ from the NumPy generator's.
+
+The intent is an `IntentArrays`: the fields of `mapgen.sim.intent.Intent` as arrays, with -1 for "none"
+in the ids and NaN for "no requested speed".
+"""
+
+from __future__ import annotations
+
+import math
+from typing import Any, NamedTuple
+
+import jax
+import jax.numpy as jnp
+
+from mapgen.sim.kinematics import (
+    CORNER_RADIUS,
+    FIRE_CONE,
+    PEEK_HOLD,
+    PEEK_OFFSET,
+    PIE_SWEEP,
+    STRAFE_PERIOD,
+    STRAFE_SPEED_FACTOR,
+)
+from mapgen.sim.limits import AIM_ERROR_DEG, MAX_CROUCH_SPEED, MAX_SPEED, MIN_REACTION, TURN_RATE
+from mapgen.sim.policy import STANCES, TeamOrders
+
+_CROUCH = STANCES.index("crouch")
+# Times are float32: a wait is over when it is within this many seconds of its length.
+SLACK = 1e-3
+
+NO_PRIMITIVE, PIE_CORNER, PEEK, STRAFE_SHOOT = 0, 1, 2, 3
+AIM_NONE, AIM_AGENT, AIM_POINT = 0, 1, 2
+
+
+class IntentArrays(NamedTuple):
+    """`Intent` as arrays; a leading axis of players, or none for one bot."""
+
+    move_to: Any  # nav area id or -1
+    crouch: Any
+    aim_at: Any  # agent id or -1
+    fire: Any
+    has_move_point: Any
+    move_point: Any  # 3
+    has_aim_point: Any
+    aim_point: Any  # 3
+    speed: Any  # NaN for none
+    primitive: Any  # NO_PRIMITIVE, PIE_CORNER, PEEK or STRAFE_SHOOT
+    primitive_point: Any  # 3
+    primitive_side: Any  # -1 or 1
+
+
+def idle_intents(players: int) -> IntentArrays:
+    """The empty intent of every one of `players` bots: stand still and look nowhere."""
+    zeros = jnp.zeros((players, 3), jnp.float32)
+    return IntentArrays(
+        move_to=jnp.full(players, -1, jnp.int32),
+        crouch=jnp.zeros(players, jnp.bool_),
+        aim_at=jnp.full(players, -1, jnp.int32),
+        fire=jnp.zeros(players, jnp.bool_),
+        has_move_point=jnp.zeros(players, jnp.bool_),
+        move_point=zeros,
+        has_aim_point=jnp.zeros(players, jnp.bool_),
+        aim_point=zeros,
+        speed=jnp.full(players, jnp.nan, jnp.float32),
+        primitive=jnp.zeros(players, jnp.int32),
+        primitive_point=zeros,
+        primitive_side=jnp.ones(players, jnp.int32),
+    )
+
+
+def command(intents: IntentArrays) -> TeamOrders:
+    """Level 0's command for a team's intents: the move, stance, aim and fire pass through."""
+    return TeamOrders(
+        move_area=intents.move_to.astype(jnp.int32),
+        stance=jnp.where(intents.crouch, _CROUCH, 0).astype(jnp.int32),
+        aim_agent=intents.aim_at.astype(jnp.int32),
+        fire=intents.fire,
+    )
+
+
+class MotorState(NamedTuple):
+    """One bot's pose and the memory of its aim and primitive."""
+
+    position: Any  # 3
+    yaw: Any
+    pitch: Any
+    aim_kind: Any  # AIM_NONE, AIM_AGENT or AIM_POINT
+    aim_id: Any
+    aim_point: Any  # 3
+    aim_since: Any
+    error: Any  # 2: yaw and pitch error of the current target
+    primitive: Any
+    primitive_point: Any  # 3
+    primitive_side: Any
+    primitive_since: Any
+    origin: Any  # 3: where the current primitive began
+    fired: Any
+
+
+def motor_state(position: Any, yaw: Any = 0.0, pitch: Any = 0.0) -> MotorState:
+    """A bot standing at `position` looking along `yaw` and `pitch` (degrees), with no aim target."""
+    pos = jnp.asarray(position, jnp.float32)
+    zero3 = jnp.zeros(3, jnp.float32)
+    return MotorState(
+        position=pos,
+        yaw=jnp.float32(yaw),
+        pitch=jnp.float32(pitch),
+        aim_kind=jnp.int32(AIM_NONE),
+        aim_id=jnp.int32(-1),
+        aim_point=zero3,
+        aim_since=jnp.float32(0.0),
+        error=jnp.zeros(2, jnp.float32),
+        primitive=jnp.int32(NO_PRIMITIVE),
+        primitive_point=zero3,
+        primitive_side=jnp.int32(1),
+        primitive_since=jnp.float32(0.0),
+        origin=pos,
+        fired=jnp.bool_(False),
+    )
+
+
+def limit_speed(requested: Any, crouched: Any) -> jax.Array:
+    """The speed a bot can go: the request cut to the game's speed for its stance, never below 0."""
+    cap = jnp.where(crouched, MAX_CROUCH_SPEED, MAX_SPEED)
+    return jnp.where(jnp.isnan(requested), cap, jnp.minimum(jnp.maximum(requested, 0.0), cap))
+
+
+def look_at(origin: Any, target: Any) -> tuple[jax.Array, jax.Array]:
+    """The yaw and pitch, in degrees, from `origin` to `target`."""
+    d = target - origin
+    return jnp.degrees(jnp.arctan2(d[1], d[0])), jnp.degrees(jnp.arctan2(d[2], jnp.hypot(d[0], d[1])))
+
+
+def _wrap(angle: jax.Array) -> jax.Array:
+    return (angle + 180.0) % 360.0 - 180.0
+
+
+def _toward(a: jax.Array, b: jax.Array, distance: jax.Array) -> jax.Array:
+    """The point `distance` from `a` toward `b`, or `b` if it is closer."""
+    d = jnp.sqrt(((b - a) ** 2).sum())
+    near = (d <= distance) | (d == 0.0)
+    result: jax.Array = jnp.where(near, b, a + (b - a) * (distance / jnp.where(near, 1.0, d)))
+    return result
+
+
+def _primitive_position(  # noqa: PLR0917
+    kind: Any, point: Any, side: Any, origin: Any, speed: Any, t: Any, yaw_to_point: Any
+) -> jax.Array:
+    ox, oy, oz = origin[0], origin[1], origin[2]
+    start = jnp.arctan2(oy - point[1], ox - point[0])
+    sweep = math.radians(PIE_SWEEP) * side
+    fraction = jnp.clip(speed * t / (CORNER_RADIUS * jnp.abs(sweep)), -1.0, 1.0)
+    angle = start + fraction * sweep
+    pie = jnp.stack([point[0] + CORNER_RADIUS * jnp.cos(angle), point[1] + CORNER_RADIUS * jnp.sin(angle), oz])
+    radians = jnp.radians(yaw_to_point)
+    right = jnp.stack([jnp.sin(radians), -jnp.cos(radians)])
+    out = PEEK_OFFSET / jnp.maximum(speed, 1e-9)
+    peek = jnp.where(
+        t < out,
+        speed * t,
+        jnp.where(t < out + PEEK_HOLD, PEEK_OFFSET, jnp.maximum(0.0, PEEK_OFFSET - speed * (t - out - PEEK_HOLD))),
+    )
+    width = speed * STRAFE_SPEED_FACTOR * STRAFE_PERIOD
+    phase = (t / STRAFE_PERIOD) % 2.0
+    strafe = width * jnp.where(phase <= 1.0, phase, 2.0 - phase)
+    offset = side * jnp.where(kind == PEEK, peek, strafe)
+    sideways = jnp.stack([ox + right[0] * offset, oy + right[1] * offset, oz])
+    result: jax.Array = jnp.where(kind == PIE_CORNER, pie, sideways)
+    return result
+
+
+def motor_step(  # noqa: PLR0917
+    state: MotorState,
+    intent: IntentArrays,
+    now: Any,
+    dt: float,
+    agents: Any,
+    present: Any,
+    walk_to: Any,
+    has_walk_to: Any,
+    key: jax.Array,
+) -> MotorState:
+    """Move and turn one bot for the step that ends at `now + dt`.
+
+    `agents` (A x 3) and `present` (A) give every agent's position and whether it can be aimed at;
+    `walk_to` is the point of the intent's `move_to` area when `has_walk_to`.
+    """
+    pos = state.position
+    same_primitive = (
+        (intent.primitive == state.primitive)
+        & (intent.primitive_side == state.primitive_side)
+        & jnp.all(intent.primitive_point == state.primitive_point)
+    ) | ((intent.primitive == NO_PRIMITIVE) & (state.primitive == NO_PRIMITIVE))
+    since = jnp.where(same_primitive, state.primitive_since, now)
+    origin = jnp.where(same_primitive, state.origin, pos)
+    speed = limit_speed(intent.speed, intent.crouch)
+    cap = speed * dt
+    # Movement: a primitive replaces the walk.
+    yaw_to_point, _ = look_at(origin, intent.primitive_point)
+    on_path = _primitive_position(
+        intent.primitive,
+        intent.primitive_point,
+        intent.primitive_side,
+        origin,
+        speed,
+        now + dt - since,
+        yaw_to_point,
+    )
+    goal = jnp.where(intent.has_move_point, intent.move_point, walk_to)
+    has_goal = intent.has_move_point | ((intent.move_to >= 0) & has_walk_to)
+    walked = jnp.where(has_goal, _toward(pos, goal, cap), pos)
+    new = jnp.where(intent.primitive != NO_PRIMITIVE, _toward(pos, on_path, cap), walked)
+    # Aim: the target, by agent, then point, then a peek or strafe's point.
+    agent_ok = (intent.aim_at >= 0) & present[jnp.maximum(intent.aim_at, 0)]
+    point_aim = intent.has_aim_point
+    prim_aim = (intent.primitive == PEEK) | (intent.primitive == STRAFE_SHOOT)
+    kind = jnp.where(agent_ok, AIM_AGENT, jnp.where(point_aim | prim_aim, AIM_POINT, AIM_NONE))
+    target_point = jnp.where(point_aim, intent.aim_point, intent.primitive_point)
+    target = jnp.where(agent_ok, agents[jnp.maximum(intent.aim_at, 0)], target_point)
+    aim_id = jnp.where(kind == AIM_AGENT, intent.aim_at, -1)
+    aim_point = jnp.where(kind == AIM_POINT, target_point, 0.0)
+    same_aim = (kind == state.aim_kind) & (aim_id == state.aim_id) & jnp.all(aim_point == state.aim_point)
+    fresh = jax.random.normal(key, (2,)) * AIM_ERROR_DEG
+    aim_since = jnp.where(same_aim, state.aim_since, now)
+    error = jnp.where(same_aim, state.error, fresh)
+    turning = (kind != AIM_NONE) & (now >= aim_since + MIN_REACTION - SLACK)
+    yaw_t, pitch_t = look_at(new, target)
+    limit = TURN_RATE * dt
+    dyaw = jnp.clip(_wrap(yaw_t + error[0] - state.yaw), -limit, limit)
+    dpitch = jnp.clip(pitch_t + error[1] - state.pitch, -limit, limit)
+    yaw = jnp.where(turning, state.yaw + dyaw, state.yaw)
+    pitch = jnp.where(turning, state.pitch + dpitch, state.pitch)
+    on_target = turning & (jnp.abs(_wrap(yaw_t - yaw)) <= FIRE_CONE) & (jnp.abs(pitch_t - pitch) <= FIRE_CONE)
+    # A pie-corner with nothing to aim at looks along the way.
+    path_yaw, _ = look_at(pos, new)
+    moved = jnp.any(new != pos)
+    face_path = (intent.primitive == PIE_CORNER) & (kind == AIM_NONE)
+    yaw = jnp.where(face_path, jnp.where(moved, path_yaw, state.yaw), yaw)
+    return MotorState(
+        position=new,
+        yaw=yaw,
+        pitch=pitch,
+        aim_kind=kind.astype(jnp.int32),
+        aim_id=aim_id.astype(jnp.int32),
+        aim_point=aim_point,
+        aim_since=aim_since,
+        error=error,
+        primitive=intent.primitive.astype(jnp.int32),
+        primitive_point=intent.primitive_point,
+        primitive_side=intent.primitive_side.astype(jnp.int32),
+        primitive_since=since,
+        origin=origin,
+        fired=intent.fire & on_target,
+    )
+
+
+__all__ = [
+    "AIM_AGENT",
+    "AIM_NONE",
+    "AIM_POINT",
+    "NO_PRIMITIVE",
+    "PEEK",
+    "PIE_CORNER",
+    "SLACK",
+    "STRAFE_SHOOT",
+    "IntentArrays",
+    "MotorState",
+    "command",
+    "idle_intents",
+    "limit_speed",
+    "look_at",
+    "motor_state",
+    "motor_step",
+]

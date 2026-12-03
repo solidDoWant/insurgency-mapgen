@@ -169,6 +169,63 @@ def defend_state(players: int) -> DefendState:
     return DefendState(hold=jnp.full(players, -1, jnp.int32), next_move=jnp.zeros(players, jnp.float32))
 
 
+class AttackOrders(NamedTuple):
+    """What the attack commander decides in one call, P each (`group_route` is S x P)."""
+
+    begin: Any  # the bot starts a stage now
+    stage_of: Any  # the stage of the bot's order, -1 for none
+    route: Any
+    depart_at: Any
+    group_route: Any
+
+
+def attack_commander(
+    tables: AttackTables, obs: TeamObservations, st: AttackState, params: JaxScriptedParams, key: jax.Array
+) -> AttackOrders:
+    """The attack commander: a bot whose stage changed starts it, leaving with its group's spacing and on its
+    group's route, which the first member of the group that starts the stage picks. `st` is the state after
+    a dead player's reset."""
+    now = obs.time
+    count = obs.alive.shape[0]
+    live = obs.alive & obs.active
+    rank = jnp.cumsum(live) - 1
+    stage = _stage(obs)
+    begin = live & (st.stage != stage)
+    depart_at = jnp.where(begin, now + (rank % params.group_size) * params.spacing_seconds, st.depart_at)
+    stage_of = jnp.where(begin, stage, st.stage)
+    routes = (tables.lengths[stage] > 0).sum()
+    k = jnp.arange(tables.lengths.shape[1])
+    weights = jnp.where(k < routes, params.spread / jnp.maximum(routes, 1), 0.0) + jnp.where(
+        k == 0, 1.0 - params.spread, 0.0
+    )
+    picks = jax.random.categorical(key, jnp.log(weights), shape=(count,))
+    group = rank // params.group_size
+    same = begin[None, :] & (group[None, :] == group[:, None])
+    leader = jnp.argmax(same, axis=1)
+    known = st.group_route[stage, group]
+    chosen = jnp.where(known >= 0, known, picks[leader]).astype(jnp.int32)
+    chosen = jnp.where(routes > 0, chosen, -1)
+    route = jnp.where(begin, chosen, st.route)
+    rows = jnp.where(begin, group, count)
+    group_route = st.group_route.at[stage, rows].set(chosen, mode="drop")
+    return AttackOrders(begin, stage_of, route, depart_at, group_route)
+
+
+def reset_dead_attackers(obs: TeamObservations, state: AttackState) -> AttackState:
+    """A player that died starts over when it respawns."""
+    live = obs.alive & obs.active
+    dead = ~obs.alive & live.any()
+    return state._replace(
+        stage=jnp.where(dead, -1, state.stage),
+        route=jnp.where(dead, -1, state.route),
+        depart_at=jnp.where(dead, 0.0, state.depart_at),
+        pointer=jnp.where(dead, 0, state.pointer),
+        first_seen=jnp.where(dead, jnp.nan, state.first_seen),
+        last_seen=jnp.where(dead, -jnp.inf, state.last_seen),
+        stopped=jnp.where(dead, False, state.stopped),
+    )
+
+
 def scripted_attackers(tables: AttackTables) -> PolicyFn:
     """The scripted attackers' policy on a map's routes."""
 
@@ -178,23 +235,10 @@ def scripted_attackers(tables: AttackTables) -> PolicyFn:
         now = obs.time
         count = obs.alive.shape[0]
         live = obs.alive & obs.active
-        # A player that died starts over when it respawns.
-        dead = ~obs.alive & live.any()
-        st = state._replace(
-            stage=jnp.where(dead, -1, state.stage),
-            route=jnp.where(dead, -1, state.route),
-            depart_at=jnp.where(dead, 0.0, state.depart_at),
-            pointer=jnp.where(dead, 0, state.pointer),
-            first_seen=jnp.where(dead, jnp.nan, state.first_seen),
-            last_seen=jnp.where(dead, -jnp.inf, state.last_seen),
-            stopped=jnp.where(dead, False, state.stopped),
-        )
-        rank = jnp.cumsum(live) - 1
-        # Commander: a bot whose stage changed starts it, leaving with its group's spacing.
-        stage = _stage(obs)
-        begin = live & (st.stage != stage)
-        depart_at = jnp.where(begin, now + (rank % params.group_size) * params.spacing_seconds, st.depart_at)
-        stage_of = jnp.where(begin, stage, st.stage)
+        st = reset_dead_attackers(obs, state)
+        route_key, react_key = jax.random.split(key)
+        commanded = attack_commander(tables, obs, st, params, route_key)
+        begin, stage_of, route, depart_at, group_route = commanded
         pointer = jnp.where(begin, 0, st.pointer)
         stopped = jnp.where(begin, False, st.stopped)
         # Skill: who has seen an enemy for the reaction time.
@@ -203,23 +247,6 @@ def scripted_attackers(tables: AttackTables) -> PolicyFn:
         last_seen = jnp.where(seen, now, st.last_seen)
         engaged = ~jnp.isnan(first_seen) & (now - first_seen >= params.reaction - _SLACK)
         draw = live & engaged & ~stopped
-        route_key, react_key = jax.random.split(key)
-        # Commander: the group's route, picked by the first member of the group that starts the stage.
-        routes = (tables.lengths[stage] > 0).sum()
-        k = jnp.arange(tables.lengths.shape[1])
-        weights = jnp.where(k < routes, params.spread / jnp.maximum(routes, 1), 0.0) + jnp.where(
-            k == 0, 1.0 - params.spread, 0.0
-        )
-        picks = jax.random.categorical(route_key, jnp.log(weights), shape=(count,))
-        group = rank // params.group_size
-        same = begin[None, :] & (group[None, :] == group[:, None])
-        leader = jnp.argmax(same, axis=1)
-        known = st.group_route[stage, group]
-        chosen = jnp.where(known >= 0, known, picks[leader]).astype(jnp.int32)
-        chosen = jnp.where(routes > 0, chosen, -1)
-        route = jnp.where(begin, chosen, st.route)
-        rows = jnp.where(begin, group, count)
-        group_route = st.group_route.at[stage, rows].set(chosen, mode="drop")
         # Skill: an engaged, walking bot stops unless the aggression draw keeps it walking.
         keep = jax.random.uniform(react_key, (count,)) < params.aggression
         stopped = stopped | (draw & ~keep)
@@ -251,38 +278,58 @@ def scripted_attackers(tables: AttackTables) -> PolicyFn:
     return act
 
 
+class DefendOrders(NamedTuple):
+    """What the defend commander decides in one call, P each: the area to hold or to counterattack to (-1
+    for none), and which of the two it is."""
+
+    area: Any
+    holding: Any
+    counter: Any
+    state: DefendState
+
+
+def defend_commander(
+    tables: DefendTables, obs: TeamObservations, state: DefendState, params: JaxScriptedParams, key: jax.Array
+) -> DefendOrders:
+    """The defend commander: each defender holds one hold position and rotates; in a counterattack all go
+    to the objective."""
+    now = obs.time
+    count = obs.alive.shape[0]
+    live = obs.alive & obs.active
+    gone = ~obs.alive & live.any()
+    hold = jnp.where(gone, -1, state.hold)
+    next_move = jnp.where(gone, 0.0, state.next_move)
+    stage = _stage(obs)
+    holds = tables.counts[stage]
+    here = live & obs.active & (holds > 0)
+    counter = here & obs.counterattack & (obs.objective_index >= 0)
+    holding = here & ~counter
+    pick = holding & ((hold < 0) | (now >= next_move - _SLACK))
+    index_key, wait_key = jax.random.split(key)
+    index = jax.random.randint(index_key, (count,), 0, jnp.maximum(holds, 1))
+    wait = jax.random.uniform(wait_key, (count,))
+    hold = jnp.where(pick, tables.holds[stage, index], hold)
+    next_move = jnp.where(pick, now + params.rotate_seconds * (0.5 + wait), next_move)
+    area = jnp.where(counter, tables.objective[stage], jnp.where(holding, hold, -1))
+    return DefendOrders(area.astype(jnp.int32), holding, counter, DefendState(hold, next_move))
+
+
 def scripted_defenders(tables: DefendTables) -> PolicyFn:
     """The scripted defenders' policy on a map's hold positions."""
 
     def act(
         obs: TeamObservations, state: DefendState, params: JaxScriptedParams, key: jax.Array
     ) -> tuple[TeamOrders, DefendState]:
-        now = obs.time
-        count = obs.alive.shape[0]
         live = obs.alive & obs.active
-        gone = ~obs.alive & live.any()
-        hold = jnp.where(gone, -1, state.hold)
-        next_move = jnp.where(gone, 0.0, state.next_move)
-        stage = _stage(obs)
-        holds = tables.counts[stage]
-        here = live & obs.active & (holds > 0)
-        counter = here & obs.counterattack & (obs.objective_index >= 0)
-        holding = here & ~counter
-        pick = holding & ((hold < 0) | (now >= next_move - _SLACK))
-        index_key, wait_key = jax.random.split(key)
-        index = jax.random.randint(index_key, (count,), 0, jnp.maximum(holds, 1))
-        wait = jax.random.uniform(wait_key, (count,))
-        hold = jnp.where(pick, tables.holds[stage, index], hold)
-        next_move = jnp.where(pick, now + params.rotate_seconds * (0.5 + wait), next_move)
-        area = jnp.where(counter, tables.objective[stage], jnp.where(holding, hold, -1))
+        decided = defend_commander(tables, obs, state, params, key)
         seen = obs.enemies.any(axis=1)
         orders = TeamOrders(
-            move_area=area.astype(jnp.int32),
-            stance=jnp.where(holding & seen, _CROUCH, 0).astype(jnp.int32),
+            move_area=decided.area,
+            stance=jnp.where(decided.holding & seen, _CROUCH, 0).astype(jnp.int32),
             aim_agent=_nearest_enemy(obs),
             fire=seen & live,
         )
-        return orders, DefendState(hold, next_move)
+        return orders, decided.state
 
     return act
 
