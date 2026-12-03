@@ -14,6 +14,8 @@ from mapgen.cli import main
 from mapgen.spec import lint_file, lint_text, parse_spec
 from mapgen.spec.lint import (
     MIN_SPAWN_SPREAD,
+    _not_flush,
+    capture_zone_fit,
     clear_spawn_cells,
     is_beyond_objective,
     lint_data,
@@ -21,7 +23,7 @@ from mapgen.spec.lint import (
     spawn_cells,
     spawn_spread,
 )
-from mapgen.spec.model import Spec
+from mapgen.spec.model import Area, Box, Spec
 
 FIRST = Path(__file__).resolve().parents[2] / "specs" / "examples" / "first.yaml"
 
@@ -627,3 +629,19 @@ def test_an_area_reached_around_the_objective_is_not_beyond_it() -> None:
     assert not is_beyond_objective(from_attackers, from_goal, "loading_dock", "tunnel_underpass")
     assert is_beyond_objective(from_attackers, from_goal, "loading_dock", "maintenance_corridor")
     assert not is_beyond_objective(from_attackers, from_goal, "loading_dock", "gatehouse")
+
+
+def test_fitted_yard_zone_with_cover_on_one_side_is_flush_and_stable() -> None:
+    yard = Area(id="yard", kind="yard", min=(656, 0, 0), size=(640, 1296, 384))
+    cover = [Box(min=(1104, 304, 0), size=(96, 160, 64))]
+    fitted = capture_zone_fit(Box(min=(900, 600, 0), size=(388, 400, 128)), yard, cover)
+    assert _not_flush(fitted, yard, cover) == []
+    assert capture_zone_fit(fitted, yard, cover) == fitted
+
+
+def test_fitted_room_zone_fills_to_the_walls_past_cover() -> None:
+    room = Area(id="hall", kind="room", min=(3280, 0, 0), size=(640, 1296, 384))
+    cover = [Box(min=(3400, 100, 0), size=(96, 96, 64)), Box(min=(3400, 1000, 0), size=(96, 96, 64))]
+    fitted = capture_zone_fit(Box(min=(3288, 336, 0), size=(624, 560, 128)), room, cover)
+    assert (fitted.min[1], fitted.size[1]) == (8, 1280)
+    assert _not_flush(fitted, room, cover) == []

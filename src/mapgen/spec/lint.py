@@ -573,18 +573,22 @@ def capture_zone_fit(zone: Box, area: Area, cover: list[Box]) -> Box:
     """The capture zone as it is written: the spec's zone grown to the walls, inset, or to the cover around it.
 
     A room is filled to its walls. In a yard each edge grows until it meets a wall or a cover face,
-    but no further than `MAX_CAPTURE_HALF` from the zone's centre. The zone never crosses a wall.
+    but no longer than twice `MAX_CAPTURE_HALF`; a longer free run is cut to that length, as near the zone's
+    centre as the run allows. The zone never crosses a wall.
     If the walls and cover leave no room around the spec's centre, the spec's zone is kept. Height is the spec's.
     """
     low = list(zone.min)
     size = list(zone.size)
     for axis in (0, 1):
-        stop_low, stop_high = _capture_limits(zone, area, cover, axis, CAPTURE_INSET)
-        if area.kind == "yard":
-            centre2 = 2 * zone.min[axis] + zone.size[axis]  # twice the centre, to stay in integers
-            stop_low = max(stop_low, (centre2 - 2 * MAX_CAPTURE_HALF) // 2)
-            stop_high = min(stop_high, (centre2 + 2 * MAX_CAPTURE_HALF) // 2)
+        # Only a yard stops at cover; a room fills to its walls, as the lint asks.
+        stop_low, stop_high = _capture_limits(zone, area, cover if area.kind == "yard" else [], axis, CAPTURE_INSET)
         centre = zone.min[axis] + zone.size[axis] // 2
+        if area.kind == "yard" and stop_high - stop_low > 2 * MAX_CAPTURE_HALF and stop_low < centre < stop_high:
+            # Too long to fill: keep the longest allowed span, slid along the free run so
+            # that a wall or cover face on one side does not shorten it.
+            span = 2 * MAX_CAPTURE_HALF
+            start = min(max(centre - MAX_CAPTURE_HALF, stop_low), stop_high - span)
+            stop_low, stop_high = start, start + span
         if stop_low < centre < stop_high:
             low[axis], size[axis] = stop_low, stop_high - stop_low
     return Box(min=(low[0], low[1], low[2]), size=(size[0], size[1], size[2]))
