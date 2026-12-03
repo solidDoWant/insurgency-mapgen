@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import functools
 import json
 from pathlib import Path
+from typing import Any
 
 import imageio.v2 as imageio
 import imageio_ffmpeg  # type: ignore[import-untyped]
@@ -130,10 +132,13 @@ def test_the_record_lists_each_death_at_the_tick_the_agent_stops_living() -> Non
         assert not ticks[at]["alive"][death["agent"]]
 
 
+@functools.cache
+def _record() -> dict[str, Any]:
+    return play.record_round(_scenario(), seed=SEED, round_index=0)
+
+
 def _frame() -> Image.Image:
-    scenario = _scenario()
-    record = play.record_round(scenario, seed=SEED, round_index=0)
-    return play.draw_frames(scenario.sim_map, record, size=400, step=1000)[0]
+    return play.draw_frames(_scenario().sim_map, _record(), size=400, step=1000)[0]
 
 
 def test_a_wide_map_fills_the_frame_width_without_stretching() -> None:
