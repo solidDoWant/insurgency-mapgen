@@ -4,7 +4,8 @@ from typing import Any
 
 from mapgen.generate.solvers import Change, solve
 from mapgen.spec import Spec, parse_spec
-from mapgen.spec.sightline import sightline_findings
+from mapgen.spec.lint import lint_spec
+from mapgen.spec.sightline import Zone, sightline_findings, zone_points
 
 LIGHT = {"pitch": -60, "yaw": 45, "brightness": 200}
 
@@ -84,7 +85,7 @@ def test_the_two_reported_sight_lines_are_both_gone_after_solving() -> None:
     spec = _spec(two_ray_data())
     assert [f.message for f in sightline_findings(spec)] == [
         "in stage s2 the capture zone and the defenders spawn zone see each other: "
-        "the ray from (2464, -416, 64) to (1648, -1328, 64) is not blocked",
+        "the ray from (2544, -328, 64) to (1648, -1328, 64) is not blocked",
         "in stage s3 the capture zone and the attackers spawn zone see each other: "
         "the ray from (2584, 1776, 64) to (1824, 1344, 64) is not blocked",
     ]
@@ -120,3 +121,31 @@ def test_sight_line_solving_gives_identical_bytes_on_two_runs() -> None:
         second, log_b = solve(_spec(data))
         assert first.model_dump_json() == second.model_dump_json()
         assert [c.as_dict() for c in log_a] == [c.as_dict() for c in log_b]
+
+
+def long_yard_data() -> dict[str, Any]:
+    """A yard capture zone 1280 long, of which the build keeps a 768 window, and a room that sees only that window."""
+    return {
+        "mapspec": 1,
+        "map": {"name": "t", "sky_height": 512, "light": LIGHT, "min_spawn_points": 0},
+        "areas": [
+            {"id": "yard", "kind": "yard", "min": [0, 0, 0], "size": [1280, 512, 256]},
+            {"id": "room", "kind": "room", "min": [208, -528, 0], "size": [320, 512, 256]},
+        ],
+        "openings": [_door("door", "room", "yard", 160, 96)],
+        "stages": [
+            {
+                "id": "s1",
+                "objective": {"kind": "capture", "zone": {"min": [0, 0, 0], "size": [1280, 512, 128]}},
+                "defenders": {"area": "room", "zone": {"min": [208, -528, 0], "size": [320, 512, 128]}, "points": 4},
+            }
+        ],
+    }
+
+
+def test_the_lint_samples_the_zone_the_map_is_written_with_and_the_solver_clears_it() -> None:
+    spec = _spec(long_yard_data())
+    assert [f.code for f in lint_spec(spec) if f.code == "spawn-sightline"] == ["spawn-sightline"]
+    assert [p[0] for p in zone_points(spec, Zone("s1", "capture"))][::3] == [256, 640, 1024]
+    fixed, _ = solve(spec)
+    assert sightline_findings(fixed) == []

@@ -18,7 +18,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from mapgen.spec.lint import _place_openings, objective_area, ramp_boxes, spawn_cells
+from mapgen.spec.lint import _place_openings, objective_area, ramp_boxes, spawn_cells, written_capture_zone
 from mapgen.spec.model import Box, Finding, Spec, Stage
 from mapgen.spec.rays import Point, grid_axis, spread_points, zone_pairs, zone_rays
 
@@ -53,8 +53,11 @@ def _capture_points(spec: Spec, stage: Stage) -> list[Point]:
     if goal.zone is None:
         return [goal.position] if goal.position is not None else []
     area = objective_area(spec, stage)
-    floor = area.min[2] if area is not None else goal.zone.min[2]
-    return spread_points(_samples(goal.zone, floor, area.box if area is not None else None))
+    if area is None:
+        return spread_points(_samples(goal.zone, goal.zone.min[2]))
+    # The zone the map is built with, not the spec's: the two differ when the fit cuts a long yard zone.
+    zone = written_capture_zone(goal.zone, area, [c.box for c in spec.cover if c.area == area.id])
+    return spread_points(_samples(zone, area.min[2], area.box))
 
 
 def _samples(zone: Box, floor: int, within: Box | None = None) -> list[Point]:
