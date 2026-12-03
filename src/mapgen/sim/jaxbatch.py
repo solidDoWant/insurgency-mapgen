@@ -190,6 +190,12 @@ class JaxBatch:
     # before the chunk falls back to the exact movement loop (`_compile_loop`).
     CHUNK_TICKS: Final = 32
     MOVE_PASSES: Final = 2
+    # Whether the loop plays chunks: None plays them on every backend but the CPU, which never waits for the
+    # host at a loop pass and so only pays for the chunk's extra work and its second trace of the tick.
+    CHUNKED: bool | None = None
+
+    def _chunked(self, platform: str) -> bool:
+        return self.CHUNKED if self.CHUNKED is not None else platform != "cpu"
 
     def __init__(
         self,
@@ -572,6 +578,7 @@ class JaxBatch:
         recording = bool(chosen.size)
         # A recorded loop also bakes in the probe, the recorded rounds and the buffer's length.
         recorded = (probe_key, tuple(int(r) for r in chosen), self.limit_ticks + 1 - self.tick) if recording else None
+        chunked = self._chunked(jax.default_backend())
         inputs, keys, carry = self._loop_args()
         statics = [_trace_key(h) for h in self.hooks if isinstance(h, JaxHook)]
         loop = None
@@ -585,13 +592,16 @@ class JaxBatch:
                 self.ends_on_arrival,
                 tuple(statics),
                 recorded,
+                chunked,
                 _shapes((inputs, keys, carry)),
             )
             loop = _loops.get(cache_key)
         self.compile_seconds = 0.0
         if loop is None:
             began = time.perf_counter()
-            loop = self._compile_loop(chosen if recording else None, probe).lower(inputs, keys, carry).compile()
+            loop = (
+                self._compile_loop(chosen if recording else None, probe, chunked).lower(inputs, keys, carry).compile()
+            )
             self.compile_seconds = time.perf_counter() - began
             if cache_key is not None:
                 _loops[cache_key] = loop
@@ -615,17 +625,19 @@ class JaxBatch:
     def loop_text(self) -> tuple[str, str]:
         """The whole-batch loop of `run` (no recording) as lowered StableHLO text and as compiled HLO text,
         for checks that it keeps its work on the device."""
-        lowered = self._compile_loop(None, _core_probe).lower(*self._loop_args())
+        lowered = self._compile_loop(None, _core_probe, self._chunked(jax.default_backend())).lower(*self._loop_args())
         return lowered.as_text(), lowered.compile().as_text()
 
     def lowered_loop_text(self, platform: str) -> str:
         """The whole-batch loop of `run` (no recording) as StableHLO text lowered for `platform` ("cuda",
         "cpu"), which needs no such device here: the GPU's own lowering of a loop can differ from the CPU's."""
-        traced = self._compile_loop(None, _core_probe).trace(*self._loop_args())
+        traced = self._compile_loop(None, _core_probe, self._chunked(platform)).trace(*self._loop_args())
         text: str = traced.lower(lowering_platforms=(platform,)).as_text()
         return text
 
-    def _compile_loop(self, chosen: np.ndarray[Any, Any] | None, probe: Callable[[State, list[State]], Any]) -> Any:
+    def _compile_loop(
+        self, chosen: np.ndarray[Any, Any] | None, probe: Callable[[State, list[State]], Any], chunked: bool
+    ) -> Any:
         """The jitted whole-batch loop over (device inputs, round keys, carry), traced on this batch's objects.
 
         It returns the final tick, core state, hook states, the record buffer when `chosen` names rounds
@@ -636,7 +648,8 @@ class JaxBatch:
         and each of its ticks moves the agents by `MOVE_PASSES` edge steps, with no loop.
         A tick played once every round is over changes nothing. When an agent still had an edge to finish
         after those steps, the chunk is played again from its start with the exact movement loop. So
-        the result is the same as one tick per pass, byte for byte.
+        the result is the same as one tick per pass, byte for byte. Without `chunked`, a pass plays one tick
+        with the exact movement loop.
         """
         owners = (self, *self.hooks)
         size = self.limit_ticks + 1 - self.tick
@@ -665,7 +678,7 @@ class JaxBatch:
             _traces["loop"] += 1
             every = {
                 passes: jax.vmap(functools.partial(one, passes=passes), in_axes=(0, 0, 0, None))
-                for passes in (None, self.MOVE_PASSES)
+                for passes in ((None, self.MOVE_PASSES) if chunked else (None,))
             }
 
             def tick_once(c: tuple[Any, ...], passes: int | None) -> tuple[tuple[Any, ...], Any]:
@@ -691,6 +704,8 @@ class JaxBatch:
 
             def body(c: tuple[Any, ...]) -> tuple[Any, ...]:
                 state, passes, redone = c[:4], c[4], c[5]
+                if not chunked:
+                    return (*tick_once(state, None)[0], passes + 1, redone)
                 played, left = fast(state)
                 state = jax.lax.cond(left, lambda: exact(state), lambda: played)
                 return (*state, passes + 1, redone + left.astype(jnp.int32))

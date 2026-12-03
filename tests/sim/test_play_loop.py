@@ -77,20 +77,24 @@ def _played_digest() -> str:
     return digest.hexdigest()
 
 
-def test_the_play_loop_returns_to_the_host_at_most_once_every_sixteen_ticks() -> None:
+def test_the_play_loop_returns_to_the_host_at_most_once_every_sixteen_ticks(monkeypatch: pytest.MonkeyPatch) -> None:
     # A GPU waits for the host at every pass of the outer loop, so the passes, not the ticks, set its pace.
+    # The CPU plays one tick a pass, so the check asks for the GPU's chunked loop.
+    monkeypatch.setattr(JaxBatch, "CHUNKED", True)
     scenario = objective_scenario(corridor_map(), 2, 2, time_limit=60.0)
     batch = play._Play(scenario, seed=5, rounds=4, first_round=0).batch
     batch.run()
     assert batch.tick == int(batch.state["ended_tick"].max())
     assert 0 < batch.loop_passes <= batch.tick / 16
     assert batch.exact_chunks == 0
+    assert _played_digest() == PLAYED_SHA256
 
 
 def test_the_exact_movement_path_plays_the_same_bytes(monkeypatch: pytest.MonkeyPatch) -> None:
     # With no edge steps outside the movement loop, every chunk in which an agent walks is played again on
     # the exact path; the rounds must not change.
     clear_loop_cache()
+    monkeypatch.setattr(JaxBatch, "CHUNKED", True)
     monkeypatch.setattr(JaxBatch, "MOVE_PASSES", 0)
     try:
         scenario = objective_scenario(corridor_map(), 2, 2, time_limit=60.0)
