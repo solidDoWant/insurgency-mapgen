@@ -1,0 +1,58 @@
+"""The `play` batch loop keeps its work on the device, its size does not grow with the agents, and the scripted
+policies play the same rounds as before their walks became next-hop lookups."""
+
+from __future__ import annotations
+
+import hashlib
+import re
+
+import numpy as np
+
+from mapgen.sim import play
+from mapgen.sim.workload import objective_scenario
+from tests.sim.jax_support import corridor_map
+
+# The ops that leave the device in a loop: host transfers, and custom calls (a Python callback is one). Only op
+# names match: the text also holds source names and stack frames.
+HOST_WORK = re.compile(
+    r"\b(?:infeed|outfeed|send|send-done|recv|recv-done|custom-call)\(|stablehlo\.(?:infeed|outfeed|send|recv|custom_call)\b"
+)
+
+# The SHA-256 of what the walks decide in `play` on the corridor map (2 against 2, seed 5, 4 rounds of 60 s):
+# the per-round arrays and two rounds' per-tick records named below, as the scripted policies played them when
+# every walk was written out edge by edge.
+ROUND_ARRAYS = ("outcome", "ended_at", "stage_done", "alive_at_end", "positions_at_end")
+RECORD_ARRAYS = ("stage", "progress", "alive", "positions", "aim")
+PLAYED_SHA256 = "362028cffa4919ce3c7a4f34f383264680ec17fc6b17358cf112b8069b11a8ad"
+
+
+def _loop_text(agents: int) -> tuple[str, str]:
+    scenario = objective_scenario(corridor_map(), agents, agents, time_limit=30.0)
+    run = play._Play(scenario, seed=5, rounds=2, first_round=0)
+    return run.batch.loop_text()
+
+
+def test_the_play_loop_has_no_host_transfer_or_callback() -> None:
+    lowered, compiled = _loop_text(2)
+    assert HOST_WORK.findall(lowered) == []
+    assert HOST_WORK.findall(compiled) == []
+
+
+def test_the_play_loop_has_the_same_loops_and_ops_for_more_agents() -> None:
+    small, small_compiled = _loop_text(2)
+    large, large_compiled = _loop_text(4)
+    assert len(re.findall(r"stablehlo\.while", small)) == len(re.findall(r"stablehlo\.while", large))
+    assert len(re.findall(r"\bwhile\(", small_compiled)) == len(re.findall(r"\bwhile\(", large_compiled))
+    assert len(re.findall(r"= stablehlo\.", small)) == len(re.findall(r"= stablehlo\.", large))
+
+
+def test_the_scripted_policies_play_the_same_bytes_as_full_walks() -> None:
+    scenario = objective_scenario(corridor_map(), 2, 2, time_limit=60.0)
+    _, arrays, records = play.play(scenario, seed=5, rounds=4, record=[0, 3])
+    digest = hashlib.sha256()
+    for name in ROUND_ARRAYS:
+        digest.update(np.ascontiguousarray(arrays[name]).tobytes())
+    for r in sorted(records):
+        for name in RECORD_ARRAYS:
+            digest.update(np.ascontiguousarray(records[r][name]).tobytes())
+    assert digest.hexdigest() == PLAYED_SHA256
