@@ -8,6 +8,7 @@ import networkx as nx
 import pytest
 
 from mapgen.sim.map import MAX_RANGE, PAIR_SAMPLE, SimMap, SimStage, build_sim_map
+from tests.corpus.passes import run_per_map
 
 pytestmark = pytest.mark.corpus
 
@@ -58,30 +59,39 @@ def test_every_stock_map_builds_and_its_stages_resolve(corpus_dir: Path, corpus_
     assert not failures, failures
 
 
+def ray_checks(corpus_dir: Path, name: str) -> tuple[str, int | None]:
+    """The agreement report line of one map and its nav-only pair count when that is over the gate.
+    Fails when a sampled pair's ray matrix entry differs from the direct ray check."""
+    sim = build_sim_map(corpus_dir / name / f"{name}.bsp")
+    mesh = sim.collision_mesh(corpus_dir / "models")
+    result = sim.ray_agreement(mesh, PAIR_SAMPLE)
+    assert result.pairs == PAIR_SAMPLE, name
+    line = (
+        f"ray agreement {name}: {result.share:.4f} "
+        f"(pairs {result.pairs}, nav-only {result.nav_only}, ray-only {result.ray_only})"
+    )
+    over = result.nav_only if result.nav_only * 100 > result.pairs else None
+    rayed = sim.with_ray_visibility(mesh)
+    # The matrix is the per-pair check, limited to the sight range, on a sample of pairs.
+    pairs = sim.sample_area_pairs(200, seed=1)
+    centers = {a.id: a.center for a in sim.areas}
+    for a, b in pairs:
+        near = sum((x - y) ** 2 for x, y in zip(centers[a], centers[b], strict=True)) <= MAX_RANGE**2
+        assert rayed.ray_visible(a, b) == (near and sim.ray_sees(mesh, a, b)), (name, a, b)
+    return line, over
+
+
 def test_ray_matrix_builds_and_the_nav_rarely_sees_what_rays_block(
     corpus_dir: Path, corpus_maps: list[str], capsys: pytest.CaptureFixture[str]
 ) -> None:
     """A nav-visible pair that rays block points to a reader or mesh bug, so those pairs are gated at 1% of the
     sample (20 of 2000), the limit the operator set. The agreement share is only reported: the nav lists less than
-    the rays see."""
+    the rays see. Maps run in parallel processes."""
+    results = run_per_map(ray_checks, corpus_dir, corpus_maps)
     failures: dict[str, int] = {}
-    for name in corpus_maps:
-        sim = build_sim_map(corpus_dir / name / f"{name}.bsp")
-        mesh = sim.collision_mesh(corpus_dir / "models")
-        result = sim.ray_agreement(mesh, PAIR_SAMPLE)
-        assert result.pairs == PAIR_SAMPLE, name
+    for name, (line, over) in results.items():
         with capsys.disabled():
-            print(
-                f"\nray agreement {name}: {result.share:.4f} "
-                f"(pairs {result.pairs}, nav-only {result.nav_only}, ray-only {result.ray_only})"
-            )
-        if result.nav_only * 100 > result.pairs:
-            failures[name] = result.nav_only
-        rayed = sim.with_ray_visibility(mesh)
-        # The matrix is the per-pair check, limited to the sight range, on a sample of pairs.
-        pairs = sim.sample_area_pairs(200, seed=1)
-        centers = {a.id: a.center for a in sim.areas}
-        for a, b in pairs:
-            near = sum((x - y) ** 2 for x, y in zip(centers[a], centers[b], strict=True)) <= MAX_RANGE**2
-            assert rayed.ray_visible(a, b) == (near and sim.ray_sees(mesh, a, b)), (name, a, b)
+            print(f"\n{line}")
+        if over is not None:
+            failures[name] = over
     assert not failures, failures
