@@ -104,7 +104,7 @@ def test_opening_on_wall_not_shared() -> None:
     assert all_ids(data, "opening-not-on-shared-wall") == {("door_start_north", "start", "rear_yard")}
 
 
-@pytest.mark.parametrize(("offset", "bad"), [(144, False), (160, True)])
+@pytest.mark.parametrize(("offset", "bad"), [(192, False), (208, True)])
 def test_opening_inside_shared_section(offset: int, bad: bool) -> None:
     data = base()
     # the shared section of start and hall_south is 240 wide
@@ -217,7 +217,7 @@ def test_ramp_slope_and_length(run: int, code: str | None) -> None:
 def test_cover_overlap_rules() -> None:
     data = base()
     data["cover"].append({"id": "crate_twin", "area": "plaza", "min": [1072, 208, 0], "size": [64, 64, 64]})
-    data["cover"].append({"id": "crate_door", "area": "plaza", "min": [1248, 64, 0], "size": [32, 32, 32]})
+    data["cover"].append({"id": "crate_door", "area": "plaza", "min": [1248, 112, 0], "size": [32, 32, 32]})
     assert all_ids(data, "cover-overlaps-cover") == {("crate_plaza", "crate_twin")}
     assert all_ids(data, "cover-blocks-path") == {("crate_door", "door_plaza_bunker_a")}
 
@@ -477,7 +477,7 @@ def test_few_exits_message_names_the_area_and_a_neighbour_to_join() -> None:
 
 def test_cover_blocks_path_message_names_the_opening_and_a_move_that_clears_it() -> None:
     data = base()
-    data["cover"].append({"id": "crate_door", "area": "plaza", "min": [1248, 64, 0], "size": [32, 32, 32]})
+    data["cover"].append({"id": "crate_door", "area": "plaza", "min": [1248, 112, 0], "size": [32, 32, 32]})
     (finding,) = [f for f in lint_data(data) if f.code == "cover-blocks-path"]
     match = re.search(
         r"blocks opening door_plaza_bunker_a; move it (\d+) units toward ([-+])([xy]) to clear it", finding.message
