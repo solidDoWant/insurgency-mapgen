@@ -17,6 +17,7 @@ import numpy as np
 
 from mapgen.sim import motor
 from mapgen.sim.commander import AttackCommander, DefendCommander, FollowRoute, HoldArea, MoveTo, Order
+from mapgen.sim.intent import Intent
 from mapgen.sim.map import SimMap
 from mapgen.sim.policy import Command, Observation, Policy, StageState
 from mapgen.sim.routes import DEFAULT_PARAMS, RouteBook, ScriptedParams
@@ -51,6 +52,10 @@ class _Layered:
         raise NotImplementedError
 
     def act(self, observations: Sequence[Observation]) -> Sequence[Command]:
+        return [motor.command(i) for i in self.act_intents(observations)]
+
+    def act_intents(self, observations: Sequence[Observation]) -> Sequence[Intent]:
+        """The level-0 intents of one step; `act` gives the same step as commands."""
         here = {o.player for o in observations}
         gone = sorted(self._previous - here)
         self._previous = here
@@ -59,7 +64,7 @@ class _Layered:
         self._forget(gone)
         ranks = {o.player: i for i, o in enumerate(sorted(observations, key=lambda o: o.player))}
         goals = {o.player: _goal(self.sim_map, o, self._order(o, ranks[o.player])) for o in observations}
-        return [motor.command(i) for i in self.brain.act(observations, goals)]
+        return self.brain.act(observations, goals)
 
 
 class LayeredAttackers(_Layered):

@@ -21,7 +21,7 @@ If an answer is late, a puppet keeps its last command. If the plugin gets no goo
 For each bad answer, the plugin writes `mapgen_puppet answer_failed reason=R status=S detail=D failures=F t=T` to the game log. It writes this line at most once per game second:
 
 - `R` is `status`, `schema_version`, `no_commands` or `bad_command`.
-- `D` gives more about the failure. For `status`, it is the error text of the HTTP client, with `_` in place of spaces, or `none`. For `bad_command`, it is `command_I.FIELD`: the index of the first bad command in `commands` and the field that the plugin could not read (`move`, `stance` or `aim`). It is `none` for the other reasons.
+- `D` gives more about the failure. For `status`, it is the error text of the HTTP client, with `_` in place of spaces, or `none`. For `bad_command`, it is `command_I.FIELD`: the index of the first bad command in `commands` and the field that the plugin could not read (`move`, `stance`, `aim` or `intent`). It is `none` for the other reasons.
 - `F` is the number of bad answers since the line before, this one included. The lines therefore count every bad answer, also when the plugin does not write a line for each one.
 
 ## Diagnostic line
@@ -73,7 +73,31 @@ The brain sends this document:
 - `aim` is `null`, `{"agent": userid}` or `{"point": [x, y, z]}`. The view turns toward the eyes of the agent or toward the point. It turns at most `mapgen_puppet_turn_rate` degrees per game second (360 by default), so it does not jump. The brain adds the reaction delay and the aim error of the aim model when it picks the target.
 - `fire` is `true` or `false`.
 
+- `intent` is optional. When a command has it, the plugin runs the intent every tick (see [Intents](#intents)). The other fields of the command must still be valid.
+
 `read_response` applies the rules that the plugin applies. The plugin drops a command for a player that is not a puppet, and a command it cannot read.
+
+## Intents
+
+An intent is the level-0 order of one bot (`mapgen.sim.intent.Intent`): where to walk, how fast, the stance, where to aim, whether to fire, and a primitive. A primitive is a short move: `pie_corner`, `peek` or `strafe_shoot`. The brain sends intents only with the build option `puppet_intents`. Then it plays the attackers with the layered skills (`mapgen.sim.layered`), and each command carries the intent of its puppet:
+
+```text
+"intent": {"schema_version": 1, "move_to": null, "move_point": [x, y, z], "speed": 150.0,
+  "crouch": false, "aim_at": 4, "aim_point": null, "fire": true,
+  "primitive": {"kind": "peek", "point": [x, y, z], "side": 1}, "aim_error": [1.2, -0.4]}
+```
+
+- The fields are those of `Intent.to_dict`, with two differences. `move_to` is always `null`, because the plugin cannot read the nav mesh. The brain puts the next waypoint toward the area in `move_point`, as `to_wire` does for a command.
+- `aim_error` is the error of the aim model, in degrees of yaw and of pitch (up is positive). The brain draws it once for each new aim target of a puppet, with a seeded generator, so a recording replays the same errors.
+- The command fields hold the same orders (`mapgen.sim.motor.command`). A plugin that does not read intents still moves the puppets.
+
+The plugin keeps the last intent of each puppet. In each tick, in `OnPlayerRunCmd`, it runs level 0 as the simulator does (`mapgen.sim.kinematics`). The brain decides 10 times per game second, and the server runs 64 ticks per game second, so the plugin fills the ticks between two answers:
+
+- Move. The puppet walks toward `move_point` at `speed`. The speed is cut to the speed of the game for the stance. A primitive replaces the walk. The plugin computes the point where the primitive puts the puppet in this tick, with the constants of the simulator, and steers to it.
+- Aim. The aim target is `aim_at`, then `aim_point`, then the point of a `peek` or a `strafe_shoot`. When the target changes, the view does not turn for the reaction time of the aim model (0.3 game seconds). Then it turns toward the target plus `aim_error`, at most `mapgen_puppet_turn_rate` degrees per game second. The view never jumps.
+- Fire. The puppet fires only when `fire` is true and the view is within 5 degrees of the target.
+
+When no good answer comes for 1.0 game second, the plugin stops the walk, the primitive and the fire of the intent. The aim stays. `mapgen.build.puppet_level0` is the Python form of the aim in each tick. Its tests show that the view turns no faster than the aim model allows. A test also makes sure that the constants in the plugin source are the constants of the simulator.
 
 ## From policy commands to the wire
 
@@ -94,6 +118,6 @@ Comparisons of the engine and the simulator use the policy commands, not the wir
 - It loads the plugin `mapgen_puppet` into the round server and adds no Security bots.
 - When the round ends, it writes `puppets-round-N.json` into the build folder.
 
-The brain builds one scripted attacker policy for each round. The seed comes from the build id, the round number and the team. A request with a time lower than the one before starts a new round, with a new policy. The brain finds the nav area of each puppet from its position, and gives the policy the observations. The aim rules (nearest visible enemy, reaction delay) are in the policy, so they are the code the simulator runs.
+The brain builds one scripted attacker policy for each round. With `puppet_intents`, it builds the layered attacker policy (`mapgen.sim.layered`) and sends its intents (see [Intents](#intents)). The seed comes from the build id, the round number and the team. A request with a time lower than the one before starts a new round, with a new policy. The brain finds the nav area of each puppet from its position, and gives the policy the observations. The aim rules (nearest visible enemy, reaction delay) are in the policy, so they are the code the simulator runs.
 
 The recording holds `schema_version`, the brain's `seed` and a list of `rounds`. Each round has `steps`, and each step has the `request` (the text that the plugin sent) and the `response` (the answer of the brain). `replay_recording` feeds the requests to a new brain and must give the same answers, byte for byte.

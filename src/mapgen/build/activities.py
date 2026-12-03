@@ -716,6 +716,7 @@ class BuildActivities:
                         brain_seed(request.build_id, number),
                         fire=request.puppet_fire,
                         hold=request.puppet_hold,
+                        intents=request.puppet_intents,
                     ),
                     brain_port(number),
                     folder / recording_name(number),

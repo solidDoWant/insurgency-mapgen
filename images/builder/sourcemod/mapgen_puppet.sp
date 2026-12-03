@@ -32,6 +32,15 @@
 // it never snaps. The brain applies the aim model (reaction delay, aim error) when it picks the
 // target.
 //
+// A command may carry a level-0 intent (mapgen.sim.intent). The plugin then runs level 0 itself in
+// every tick, between the brain's 10 Hz answers, as mapgen.sim.kinematics does in the simulator:
+// walk to a point at the asked speed, cut to the game's speed; the primitives pie_corner, peek and
+// strafe_shoot, with the simulator's constants; and smooth aim, which turns to a new aim target only
+// REACTION_SECONDS after the plugin first holds it, then at most the turn rate toward the target
+// plus the aim error the brain drew for it, and fires only with the view within FIRE_CONE degrees
+// of the target. mapgen.build.puppet_level0 is the Python form of this aim. A command without an
+// intent runs as before.
+//
 // The puppets keep FL_FAKECLIENT, so mapgen_telemetry logs their positions like any bot's.
 //
 // Button bits are Insurgency's, not the Source SDK's: they come from tug2's
@@ -47,6 +56,7 @@
 #pragma newdecls required
 
 #define WIRE_SCHEMA_VERSION 1
+#define INTENT_SCHEMA_VERSION 1
 #define SECURITY_TEAM 2
 #define INSURGENT_TEAM 3
 #define MAX_PUPPETS 32
@@ -86,6 +96,24 @@
 #define AIM_AGENT 1
 #define AIM_POINT 2
 
+// Level 0 of intents, the same values as mapgen.sim.limits and mapgen.sim.kinematics.
+#define REACTION_SECONDS 0.3
+#define FIRE_CONE 5.0
+#define MAX_SPEED 220.0
+#define MAX_CROUCH_SPEED 70.0
+#define CORNER_RADIUS 60.0
+#define PIE_SWEEP 90.0
+#define PEEK_OFFSET 40.0
+#define PEEK_HOLD 0.4
+#define STRAFE_PERIOD 0.6
+#define STRAFE_SPEED_FACTOR 0.5
+// A primitive steers to its point of the moment; closer than this it holds still.
+#define PRIMITIVE_ARRIVE 1.0
+#define PRIMITIVE_NONE -1
+#define PRIMITIVE_PIE_CORNER 0
+#define PRIMITIVE_PEEK 1
+#define PRIMITIVE_STRAFE_SHOOT 2
+
 #define COMMAND_APPLIED 0
 #define COMMAND_NOT_PUPPET 1
 #define COMMAND_BAD 2
@@ -101,6 +129,8 @@ public Plugin myinfo =
 
 char DIRECTION_NAMES[][] = {"stop", "n", "ne", "e", "se", "s", "sw", "w", "nw"};
 char STANCE_NAMES[][] = {"stand", "crouch", "prone"};
+// In PRIMITIVE_PIE_CORNER, PRIMITIVE_PEEK, PRIMITIVE_STRAFE_SHOOT order.
+char PRIMITIVE_NAMES[][] = {"pie_corner", "peek", "strafe_shoot"};
 // In AIM_NONE, AIM_AGENT, AIM_POINT order, for the diagnostic line.
 char AIM_NAMES[][] = {"none", "agent", "point"};
 // Unit vectors on the map plane, in DIRECTION_NAMES order: +x is east, +y is north.
@@ -151,6 +181,32 @@ int g_aimAgent[MAXPLAYERS + 1];
 float g_aimPoint[MAXPLAYERS + 1][3];
 bool g_fire[MAXPLAYERS + 1];
 bool g_pronePressed[MAXPLAYERS + 1];
+
+// The intent a puppet holds, when its last command carried one.
+bool g_hasIntent[MAXPLAYERS + 1];
+bool g_intentMove[MAXPLAYERS + 1];
+float g_intentMovePoint[MAXPLAYERS + 1][3];
+float g_intentSpeed[MAXPLAYERS + 1];  // negative: as fast as the stance allows
+bool g_intentCrouch[MAXPLAYERS + 1];
+bool g_intentFire[MAXPLAYERS + 1];
+int g_intentAimKind[MAXPLAYERS + 1];
+int g_intentAimAgent[MAXPLAYERS + 1];
+float g_intentAimPoint[MAXPLAYERS + 1][3];
+float g_intentAimError[MAXPLAYERS + 1][2];  // yaw, pitch up, in degrees
+int g_intentPrimitive[MAXPLAYERS + 1];
+float g_intentPrimitivePoint[MAXPLAYERS + 1][3];
+int g_intentPrimitiveSide[MAXPLAYERS + 1];
+// Level-0 state across ticks: the aim target held and since when, the primitive running, since
+// when and from where.
+int g_heldAimKind[MAXPLAYERS + 1];
+int g_heldAimAgent[MAXPLAYERS + 1];
+float g_heldAimPoint[MAXPLAYERS + 1][3];
+float g_aimSince[MAXPLAYERS + 1];
+int g_heldPrimitive[MAXPLAYERS + 1];
+float g_heldPrimitivePoint[MAXPLAYERS + 1][3];
+int g_heldPrimitiveSide[MAXPLAYERS + 1];
+float g_primitiveSince[MAXPLAYERS + 1];
+float g_primitiveOrigin[MAXPLAYERS + 1][3];
 
 // What OnPlayerRunCmd last set for each client, and how often it ran since the last diagnostic line.
 int g_runCmds[MAXPLAYERS + 1];
@@ -280,6 +336,9 @@ void ResetCommand(int client)
     g_aimKind[client] = AIM_NONE;
     g_fire[client] = false;
     g_pronePressed[client] = false;
+    g_hasIntent[client] = false;
+    g_heldAimKind[client] = AIM_NONE;
+    g_heldPrimitive[client] = PRIMITIVE_NONE;
     g_runCmds[client] = 0;
     g_setButtons[client] = 0;
     g_setVel[client] = NULL_VECTOR;
@@ -891,6 +950,9 @@ public Action Timer_Step(Handle timer)
         {
             g_move[g_puppets[i]] = 0;
             g_fire[g_puppets[i]] = false;
+            g_intentMove[g_puppets[i]] = false;
+            g_intentPrimitive[g_puppets[i]] = PRIMITIVE_NONE;
+            g_intentFire[g_puppets[i]] = false;
         }
     }
     if (g_inFlight)
@@ -974,6 +1036,115 @@ bool ReadVector(JSONObject parent, const char[] key, float out[3])
     return ok;
 }
 
+// Reads an optional vector: true when `key` is null or absent (`present` false) or a good vector.
+bool ReadOptionalVector(JSONObject parent, const char[] key, float out[3], bool &present)
+{
+    present = parent.HasKey(key) && !parent.IsNull(key);
+    return !present || ReadVector(parent, key, out);
+}
+
+// Reads a command's intent into the puppet's intent slots; false, with nothing changed that the
+// puppet runs on, when the intent is malformed. The plugin reads no nav areas, so a `move_to` is bad.
+bool ReadIntent(JSONObject intent, int client)
+{
+    if (intent.GetInt("schema_version") != INTENT_SCHEMA_VERSION)
+    {
+        return false;
+    }
+    if (intent.HasKey("move_to") && !intent.IsNull("move_to"))
+    {
+        return false;
+    }
+    bool move;
+    float movePoint[3];
+    bool aimAtPoint;
+    float aimPoint[3];
+    if (!ReadOptionalVector(intent, "move_point", movePoint, move)
+        || !ReadOptionalVector(intent, "aim_point", aimPoint, aimAtPoint))
+    {
+        return false;
+    }
+    float speed = -1.0;
+    if (intent.HasKey("speed") && !intent.IsNull("speed"))
+    {
+        speed = intent.GetFloat("speed");
+        if (speed < 0.0)
+        {
+            speed = 0.0;
+        }
+    }
+    int primitive = PRIMITIVE_NONE;
+    float primitivePoint[3];
+    int side = 1;
+    if (intent.HasKey("primitive") && !intent.IsNull("primitive"))
+    {
+        JSONObject raw = view_as<JSONObject>(intent.Get("primitive"));
+        if (raw == null)
+        {
+            return false;
+        }
+        char kind[16];
+        bool ok = raw.GetString("kind", kind, sizeof(kind)) && ReadVector(raw, "point", primitivePoint);
+        primitive = IndexOf(kind, PRIMITIVE_NAMES, sizeof(PRIMITIVE_NAMES));
+        side = raw.GetInt("side");
+        delete raw;
+        if (!ok || primitive < 0 || (side != 1 && side != -1))
+        {
+            return false;
+        }
+    }
+    float aimError[2];
+    if (intent.HasKey("aim_error"))
+    {
+        JSONArray error = view_as<JSONArray>(intent.Get("aim_error"));
+        if (error == null)
+        {
+            return false;
+        }
+        bool ok = error.Length == 2;
+        if (ok)
+        {
+            aimError[0] = error.GetFloat(0);
+            aimError[1] = error.GetFloat(1);
+        }
+        delete error;
+        if (!ok)
+        {
+            return false;
+        }
+    }
+    int aimKind = AIM_NONE;
+    int aimAgent = 0;
+    if (intent.HasKey("aim_at") && !intent.IsNull("aim_at"))
+    {
+        aimKind = AIM_AGENT;
+        aimAgent = intent.GetInt("aim_at");
+    }
+    else if (aimAtPoint)
+    {
+        aimKind = AIM_POINT;
+    }
+    else if (primitive == PRIMITIVE_PEEK || primitive == PRIMITIVE_STRAFE_SHOOT)
+    {
+        aimKind = AIM_POINT;
+        aimPoint = primitivePoint;
+    }
+    g_intentMove[client] = move;
+    g_intentMovePoint[client] = movePoint;
+    g_intentSpeed[client] = speed;
+    g_intentCrouch[client] = intent.GetBool("crouch");
+    g_intentFire[client] = intent.GetBool("fire");
+    g_intentAimKind[client] = aimKind;
+    g_intentAimAgent[client] = aimAgent;
+    g_intentAimPoint[client] = aimPoint;
+    g_intentAimError[client][0] = aimError[0];
+    g_intentAimError[client][1] = aimError[1];
+    g_intentPrimitive[client] = primitive;
+    g_intentPrimitivePoint[client] = primitivePoint;
+    g_intentPrimitiveSide[client] = side;
+    return true;
+}
+
 // Applies one command. COMMAND_NOT_PUPPET when its player is not a puppet and COMMAND_BAD when it
 // is malformed, with the field at fault in `field`; nothing of it is applied then.
 int ApplyCommand(JSONObject command, char[] field, int fieldSize)
@@ -1050,6 +1221,19 @@ int ApplyCommand(JSONObject command, char[] field, int fieldSize)
             return COMMAND_BAD;
         }
     }
+    bool hasIntent = command.HasKey("intent") && !command.IsNull("intent");
+    if (hasIntent)
+    {
+        JSONObject intent = view_as<JSONObject>(command.Get("intent"));
+        bool ok = intent != null && ReadIntent(intent, client);
+        delete intent;
+        if (!ok)
+        {
+            strcopy(field, fieldSize, "intent");
+            return COMMAND_BAD;
+        }
+    }
+    g_hasIntent[client] = hasIntent;
     g_move[client] = move;
     g_movePoint[client] = point;
     g_stance[client] = stance;
@@ -1208,6 +1392,175 @@ float TurnToward(float current, float wanted, float step)
     return current + delta;
 }
 
+float Clamp(float value, float low, float high)
+{
+    return value < low ? low : (value > high ? high : value);
+}
+
+// The point a primitive steers to `t` seconds after it started, as mapgen.sim.kinematics places it.
+void PrimitivePosition(int client, float speed, float t, float out[3])
+{
+    float origin[3];
+    origin = g_primitiveOrigin[client];
+    float point[3];
+    point = g_heldPrimitivePoint[client];
+    float side = float(g_heldPrimitiveSide[client]);
+    out[2] = origin[2];
+    if (g_heldPrimitive[client] == PRIMITIVE_PIE_CORNER)
+    {
+        float start = ArcTangent2(origin[1] - point[1], origin[0] - point[0]);
+        float sweep = DegToRad(PIE_SWEEP) * side;
+        float angle = start + Clamp(speed * t / (CORNER_RADIUS * FloatAbs(sweep)), -1.0, 1.0) * sweep;
+        out[0] = point[0] + CORNER_RADIUS * Cosine(angle);
+        out[1] = point[1] + CORNER_RADIUS * Sine(angle);
+        return;
+    }
+    float yaw = ArcTangent2(point[1] - origin[1], point[0] - origin[0]);
+    float rightX = Sine(yaw);
+    float rightY = -Cosine(yaw);
+    float offset;
+    if (g_heldPrimitive[client] == PRIMITIVE_PEEK)
+    {
+        float outTime = PEEK_OFFSET / (speed > 0.000001 ? speed : 0.000001);
+        if (t < outTime)
+        {
+            offset = speed * t;
+        }
+        else if (t < outTime + PEEK_HOLD)
+        {
+            offset = PEEK_OFFSET;
+        }
+        else
+        {
+            offset = PEEK_OFFSET - speed * (t - outTime - PEEK_HOLD);
+            if (offset < 0.0)
+            {
+                offset = 0.0;
+            }
+        }
+        offset *= side;
+    }
+    else
+    {
+        float width = speed * STRAFE_SPEED_FACTOR * STRAFE_PERIOD;
+        float phase = t / STRAFE_PERIOD;
+        phase -= 2.0 * float(RoundToFloor(phase / 2.0));
+        offset = side * width * (phase <= 1.0 ? phase : 2.0 - phase);
+    }
+    out[0] = origin[0] + rightX * offset;
+    out[1] = origin[1] + rightY * offset;
+}
+
+// Level 0 of an intent for one tick: sets the view in `view`, the wished move on the map plane in
+// `dx`, `dy` (a unit vector or zero) with its speed in `input`, and returns whether to fire.
+bool RunIntent(int client, const float origin[3], const float eye[3], float view[3], float &dx, float &dy, float &input)
+{
+    float now = GetGameTime();
+    float tick = GetTickInterval();
+    int primitive = g_intentPrimitive[client];
+    if (primitive != g_heldPrimitive[client] || g_intentPrimitiveSide[client] != g_heldPrimitiveSide[client]
+        || GetVectorDistance(g_intentPrimitivePoint[client], g_heldPrimitivePoint[client]) > 0.0)
+    {
+        g_heldPrimitive[client] = primitive;
+        g_heldPrimitivePoint[client] = g_intentPrimitivePoint[client];
+        g_heldPrimitiveSide[client] = g_intentPrimitiveSide[client];
+        g_primitiveSince[client] = now;
+        g_primitiveOrigin[client] = origin;
+    }
+    float cap = g_intentCrouch[client] ? MAX_CROUCH_SPEED : MAX_SPEED;
+    float speed = g_intentSpeed[client] < 0.0 ? cap : Clamp(g_intentSpeed[client], 0.0, cap);
+
+    dx = 0.0;
+    dy = 0.0;
+    input = 0.0;
+    float goal[3];
+    bool moving = false;
+    float arrive = ARRIVE_DISTANCE;
+    if (primitive != PRIMITIVE_NONE)
+    {
+        PrimitivePosition(client, speed, now - g_primitiveSince[client] + tick, goal);
+        moving = true;
+        arrive = PRIMITIVE_ARRIVE;
+    }
+    else if (g_intentMove[client])
+    {
+        goal = g_intentMovePoint[client];
+        moving = true;
+    }
+    if (moving)
+    {
+        float gx = goal[0] - origin[0];
+        float gy = goal[1] - origin[1];
+        float length = SquareRoot(gx * gx + gy * gy);
+        if (length >= arrive)
+        {
+            dx = gx / length;
+            dy = gy / length;
+            // A primitive steers to where it is due this tick and no farther.
+            input = primitive != PRIMITIVE_NONE && length / tick < speed ? length / tick : speed;
+        }
+    }
+
+    int kind = g_intentAimKind[client];
+    if (kind != g_heldAimKind[client] || (kind == AIM_AGENT && g_intentAimAgent[client] != g_heldAimAgent[client])
+        || (kind == AIM_POINT && GetVectorDistance(g_intentAimPoint[client], g_heldAimPoint[client]) > 0.0))
+    {
+        g_heldAimKind[client] = kind;
+        g_heldAimAgent[client] = g_intentAimAgent[client];
+        g_heldAimPoint[client] = g_intentAimPoint[client];
+        g_aimSince[client] = now;
+    }
+    float target[3];
+    bool aiming = false;
+    if (kind == AIM_POINT)
+    {
+        target = g_intentAimPoint[client];
+        aiming = true;
+    }
+    else if (kind == AIM_AGENT)
+    {
+        int other = GetClientOfUserId(g_intentAimAgent[client]);
+        if (other != 0 && IsClientInGame(other) && IsPlayerAlive(other))
+        {
+            GetClientEyePosition(other, target);
+            aiming = true;
+        }
+    }
+    float step = g_turnRate.FloatValue * tick;
+    if (aiming && now >= g_aimSince[client] + REACTION_SECONDS - 0.0001)
+    {
+        float direction[3];
+        float wanted[3];
+        SubtractVectors(target, eye, direction);
+        GetVectorAngles(direction, wanted);
+        if (wanted[0] >= 180.0)
+        {
+            wanted[0] -= 360.0;
+        }
+        // Source pitch grows downward; the aim error's pitch is upward, as in the simulator.
+        view[0] = Clamp(TurnToward(view[0], wanted[0] - g_intentAimError[client][1], step), -89.0, 89.0);
+        view[1] = TurnToward(view[1], wanted[1] + g_intentAimError[client][0], step);
+        view[2] = 0.0;
+        float yawOff = view[1] - wanted[1];
+        while (yawOff > 180.0)
+        {
+            yawOff -= 360.0;
+        }
+        while (yawOff < -180.0)
+        {
+            yawOff += 360.0;
+        }
+        return g_intentFire[client] && FloatAbs(yawOff) <= FIRE_CONE && FloatAbs(view[0] - wanted[0]) <= FIRE_CONE;
+    }
+    if (kind == AIM_NONE && primitive == PRIMITIVE_PIE_CORNER && input > 0.0)
+    {
+        // Slicing a corner with nothing to aim at, the puppet looks where it goes.
+        view[1] = TurnToward(view[1], RadToDeg(ArcTangent2(dy, dx)), step);
+        view[2] = 0.0;
+    }
+    return false;
+}
+
 public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3], float angles[3], int &weapon)
 {
     if (!g_roundLive || !IsPuppet(client) || !IsPlayerAlive(client))
@@ -1221,63 +1574,24 @@ public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3
     GetClientAbsOrigin(client, origin);
     GetClientEyeAngles(client, view);
 
-    float target[3];
-    bool aiming = false;
-    if (g_aimKind[client] == AIM_POINT)
-    {
-        target = g_aimPoint[client];
-        aiming = true;
-    }
-    else if (g_aimKind[client] == AIM_AGENT)
-    {
-        int other = GetClientOfUserId(g_aimAgent[client]);
-        if (other != 0 && IsClientInGame(other) && IsPlayerAlive(other))
-        {
-            GetClientEyePosition(other, target);
-            aiming = true;
-        }
-    }
-    if (aiming)
-    {
-        float direction[3];
-        float wanted[3];
-        SubtractVectors(target, eye, direction);
-        GetVectorAngles(direction, wanted);
-        float step = g_turnRate.FloatValue * GetTickInterval();
-        view[0] = TurnToward(view[0], wanted[0], step);
-        view[1] = TurnToward(view[1], wanted[1], step);
-        // GetVectorAngles gives pitch in [0, 360); the view wants it in [-180, 180).
-        if (view[0] >= 180.0)
-        {
-            view[0] -= 360.0;
-        }
-        view[2] = 0.0;
-    }
-    angles = view;
-
     float dx = 0.0;
     float dy = 0.0;
-    if (g_move[client] == MOVE_POINT)
+    // The move input as a share of MOVE_INPUT; an intent asks for its own speed.
+    float scale = 1.0;
+    bool fire = g_fire[client];
+    if (g_hasIntent[client])
     {
-        dx = g_movePoint[client][0] - origin[0];
-        dy = g_movePoint[client][1] - origin[1];
-        float length = SquareRoot(dx * dx + dy * dy);
-        if (length < ARRIVE_DISTANCE)
-        {
-            dx = 0.0;
-            dy = 0.0;
-        }
-        else
-        {
-            dx /= length;
-            dy /= length;
-        }
+        float input;
+        fire = RunIntent(client, origin, eye, view, dx, dy, input);
+        scale = input / MOVE_INPUT;
     }
     else
     {
-        dx = DIRECTION_X[g_move[client]];
-        dy = DIRECTION_Y[g_move[client]];
+        HeldCommandView(client, eye, view);
+        HeldCommandMove(client, origin, dx, dy);
     }
+    angles = view;
+
     // World direction to the view's frame: ahead along the yaw, side positive to the right.
     float yaw = DegToRad(view[1]);
     float ahead = dx * Cosine(yaw) + dy * Sine(yaw);
@@ -1285,6 +1599,12 @@ public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3
     vel[0] = ahead * MOVE_INPUT;
     vel[1] = side * MOVE_INPUT;
     vel[2] = 0.0;
+    ScaleVector(vel, scale);
+    if (scale <= 0.0)
+    {
+        ahead = 0.0;
+        side = 0.0;
+    }
     buttons &= ~(INS_FORWARD | INS_BACKWARD | INS_LEFT | INS_RIGHT | INS_DUCK | INS_PRONE | INS_ATTACK1);
     if (ahead > 0.1)
     {
@@ -1319,7 +1639,7 @@ public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3
     {
         buttons |= INS_DUCK;
     }
-    if (g_fire[client])
+    if (fire)
     {
         buttons |= INS_ATTACK1;
     }
@@ -1328,4 +1648,67 @@ public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3
     g_setVel[client] = vel;
     g_setAngles[client] = angles;
     return Plugin_Changed;
+}
+
+// The view of a held command without an intent: turned toward its aim target at the turn rate.
+void HeldCommandView(int client, const float eye[3], float view[3])
+{
+    float target[3];
+    bool aiming = false;
+    if (g_aimKind[client] == AIM_POINT)
+    {
+        target = g_aimPoint[client];
+        aiming = true;
+    }
+    else if (g_aimKind[client] == AIM_AGENT)
+    {
+        int other = GetClientOfUserId(g_aimAgent[client]);
+        if (other != 0 && IsClientInGame(other) && IsPlayerAlive(other))
+        {
+            GetClientEyePosition(other, target);
+            aiming = true;
+        }
+    }
+    if (aiming)
+    {
+        float direction[3];
+        float wanted[3];
+        SubtractVectors(target, eye, direction);
+        GetVectorAngles(direction, wanted);
+        float step = g_turnRate.FloatValue * GetTickInterval();
+        view[0] = TurnToward(view[0], wanted[0], step);
+        view[1] = TurnToward(view[1], wanted[1], step);
+        // GetVectorAngles gives pitch in [0, 360); the view wants it in [-180, 180).
+        if (view[0] >= 180.0)
+        {
+            view[0] -= 360.0;
+        }
+        view[2] = 0.0;
+    }
+}
+
+// The wished move on the map plane of a held command without an intent: a unit vector or zero.
+void HeldCommandMove(int client, const float origin[3], float &dx, float &dy)
+{
+    if (g_move[client] == MOVE_POINT)
+    {
+        dx = g_movePoint[client][0] - origin[0];
+        dy = g_movePoint[client][1] - origin[1];
+        float length = SquareRoot(dx * dx + dy * dy);
+        if (length < ARRIVE_DISTANCE)
+        {
+            dx = 0.0;
+            dy = 0.0;
+        }
+        else
+        {
+            dx /= length;
+            dy /= length;
+        }
+    }
+    else
+    {
+        dx = DIRECTION_X[g_move[client]];
+        dy = DIRECTION_Y[g_move[client]];
+    }
 }

@@ -81,6 +81,8 @@ class BuildInput:
     puppet_fire: bool = True
     # True keeps the puppets where they spawn, with fire off.
     puppet_hold: bool = False
+    # True plays the puppets through the layered skills; the plugin runs their level-0 intents every tick.
+    puppet_intents: bool = False
     mode: RoundMode = "checkpoint"
     # The caller's hash of what the build compiles; the gateway compares it with the one of ``from_build``.
     spec_sha256: str | None = None
@@ -126,6 +128,7 @@ class PlaytestInput:
     puppets: int = 0
     puppet_fire: bool = True
     puppet_hold: bool = False
+    puppet_intents: bool = False
     from_build: str | None = None
     schema_version: int = SCHEMA_VERSION
 
