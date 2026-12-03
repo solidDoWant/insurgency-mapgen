@@ -298,6 +298,24 @@ class PlanTest(unittest.TestCase):
             plan = plan_for(snap([issue(1, status="status:in-review")], [pr(10, 1, body=body)]), cfg=cfg)
             self.assertEqual((plan.arms, plan.undone), ([(10, "h" * 40)], []), body)
 
+    def test_nothing_followed_by_a_note_is_armed_but_nothing_in_code_is_held(self):
+        cfg = s.deep_merge(CFG, {"reviews": False})
+        armed = (
+            "## Not done\nNothing. Director baselines are not re-run, by the planner's decision on the issue.\n",
+            "## Not done\nNothing\n\nThe builder Makefile has no IMAGE_REVISION.\n\n## Changelog\nx",
+            "## Not done\nNothing (behaviour cloning is out of scope).\n",
+            "## Not done\nNothing; the operator measured the rates.\n",
+        )
+        held = (
+            "## Not done\nNothing in code. The operator must confirm live behaviour.\n",
+            "## Not done\n- Nothing is wired up yet\n",
+            "## Not done\nNone of the tests run.\n",
+        )
+        for body, want_armed in [(b, True) for b in armed] + [(b, False) for b in held]:
+            plan = plan_for(snap([issue(1, status="status:in-review")], [pr(10, 1, body=body)]), cfg=cfg)
+            expect = ([(10, "h" * 40)], []) if want_armed else ([], [10])
+            self.assertEqual((plan.arms, plan.undone), expect, body)
+
     def test_reviews_off_routes_prs_without_a_reviewer(self):
         cfg = s.deep_merge(CFG, {"reviews": False})
         # A finished PR with green CI is armed by the scheduler, with no reviewer job.
