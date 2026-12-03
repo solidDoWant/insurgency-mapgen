@@ -30,7 +30,7 @@ import json
 import math
 from collections import Counter
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
@@ -43,13 +43,11 @@ from mapgen.analyze.output import dumps
 from mapgen.build.playtest import ROUND_LOGS, round_file
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.model.botlog import BotLogError, read_log
-from mapgen.sim.checkpoint import CheckpointRules
-from mapgen.sim.core import TICK, AgentSpec, Batch
-from mapgen.sim.drive import PolicyDriver
-from mapgen.sim.engagement import Engagement
+from mapgen.sim.jaxplay import KillLog, Played, SampleLog, kills_of, play, ray_map
+from mapgen.sim.jaxscripted import scripted_policies
 from mapgen.sim.map import SimMap
-from mapgen.sim.scripted import ScriptedAttackerFactory, ScriptedDefenderFactory, ScriptedParams
-from mapgen.sim.settings import ROUND_SERVER, EngagementParams
+from mapgen.sim.routes import ScriptedParams
+from mapgen.sim.settings import EngagementParams
 
 SCHEMA_NAME: Final = "sim-calibration"
 SCHEMA_VERSION: Final = 1
@@ -273,69 +271,27 @@ def load_engine_runs(root: Path, name: str, stages: int) -> tuple[tuple[EngineRu
 # -- simulator side ------------------------------------------------------------------
 
 
-@dataclass
-class Recorder:
-    """A tick hook (put it last) that samples the batch like the engine does and builds `RoundRecord`s."""
-
-    rules: CheckpointRules
-    cells: list[list[tuple[float, float]]] = field(default_factory=list)
-    lives: list[list[float]] = field(default_factory=list)
-    kills: list[list[tuple[float, float]]] = field(default_factory=list)
-    engagement: Engagement | None = None
-    _count: npt.NDArray[np.int64] | None = None
-    _last: npt.NDArray[np.float64] | None = None
-    _seen: list[int] = field(default_factory=list)
-
-    def __call__(self, batch: Batch, sight: object) -> None:
-        rounds, agents = batch.alive.shape
-        if self._count is None:
-            self._count = np.zeros((rounds, agents), dtype=np.int64)
-            self._last = np.zeros((rounds, agents, 2))
-            self.cells = [[] for _ in range(rounds)]
-            self.lives = [[] for _ in range(rounds)]
-            self.kills = [[] for _ in range(rounds)]
-            self._seen = [0] * rounds
-        assert self._last is not None
-        if self.engagement is not None:
-            for r in range(rounds):
-                for kill in self.engagement.kills[r][self._seen[r] :]:
-                    x, y = batch.positions[r, kill.victim, :2]
-                    self.kills[r].append((float(x), float(y)))
-                self._seen[r] = len(self.engagement.kills[r])
-        if batch.tick % round(SAMPLE_SECONDS / TICK):
-            return
-        for r in range(rounds):
-            if batch.round_over[r]:
-                continue
-            for a in range(agents):
-                if batch.alive[r, a]:
-                    self._count[r, a] += 1
-                    self._last[r, a] = batch.positions[r, a, :2]
-                    self.cells[r].append((float(self._last[r, a, 0]), float(self._last[r, a, 1])))
-                elif self._count[r, a]:
-                    self._close(r, a)
-
-    def _close(self, r: int, a: int) -> None:
-        assert self._count is not None
-        assert self._last is not None
-        self.lives[r].append(float(self._count[r, a]) * SAMPLE_SECONDS)
-        self._count[r, a] = 0
-
-    def records(self, batch: Batch) -> list[RoundRecord]:
-        assert self._count is not None
-        out = []
-        stages = len(self.rules.stages)
-        for r in range(batch.alive.shape[0]):
-            for a in range(batch.alive.shape[1]):
-                if self._count[r, a]:
-                    self._close(r, a)
-            end = float(batch.ended_at[r]) if not np.isnan(batch.ended_at[r]) else batch.time_limit
-            done = [float(t) for t in self.rules.stage_done[r] if not np.isnan(t)]
-            durations, censored = _objectives(done, end, stages)
-            out.append(
-                RoundRecord(tuple(self.cells[r]), tuple(self.lives[r]), tuple(self.kills[r]), durations, censored)
-            )
-        return out
+def sampled_records(played: Played, samples: SampleLog, kills: KillLog) -> list[RoundRecord]:
+    """The `RoundRecord` of each played round, from the probes' samples and kill log."""
+    own, killed = played.own(samples), played.own(kills)
+    stages = len(played.rules.stages)
+    out = []
+    for r in range(played.batch.alive.shape[0]):
+        cells: list[tuple[float, float]] = []
+        lives: list[float] = []
+        count = np.zeros(own["alive"].shape[2], dtype=np.int64)
+        for s in np.flatnonzero(own["live"][r]):
+            for a, alive in enumerate(own["alive"][r, s]):
+                if alive:
+                    count[a] += 1
+                    cells.append((float(own["xy"][r, s, a, 0]), float(own["xy"][r, s, a, 1])))
+                elif count[a]:
+                    lives.append(float(count[a]) * SAMPLE_SECONDS)
+                    count[a] = 0
+        lives.extend(float(c) * SAMPLE_SECONDS for c in count if c)
+        durations, censored = _objectives(played.stages_done(r), played.ended(r), stages)
+        out.append(RoundRecord(tuple(cells), tuple(lives), tuple(kills_of(killed, r)), durations, censored))
+    return out
 
 
 def unpack(vector: Sequence[float] | npt.NDArray[np.float64]) -> tuple[EngagementParams, ScriptedParams]:
@@ -355,33 +311,20 @@ def simulate(
     item: MapInput, vector: Sequence[float] | npt.NDArray[np.float64], *, rounds: int, seed: int
 ) -> list[RoundRecord]:
     """Play `rounds` simulated rounds of the map with the parameter vector, sampled like the engine."""
-    sim = item.sim_map
-    stage = sim.stages[0]
-    if stage.attacker_spawn is None or stage.defender_spawn is None:
-        raise CalibrationError(f"{item.name}: the first stage has no spawn zones")
-    a_areas, d_areas = stage.attacker_spawn.nav_areas, stage.defender_spawn.nav_areas
-    agents = [AgentSpec(ATTACK, ((a_areas[i % len(a_areas)],),)) for i in range(item.attackers)] + [
-        AgentSpec(DEFEND, ((d_areas[i % len(d_areas)],),)) for i in range(item.defenders)
-    ]
     engagement_params, scripted = unpack(vector)
-    rules = CheckpointRules(sim)
-    driver = PolicyDriver(
-        sim, {ATTACK: ScriptedAttackerFactory(scripted), DEFEND: ScriptedDefenderFactory(scripted)}, rules
-    )
-    engagement = Engagement(["rifle"] * len(agents), engagement_params)
-    recorder = Recorder(rules, engagement=engagement)
-    batch = Batch(
+    sim = ray_map(item.sim_map, item.mesh)
+    samples, kills = SampleLog(SAMPLE_SECONDS), KillLog()
+    played = play(
         sim,
-        agents,
+        lambda agents: scripted_policies(sim, attackers=ATTACK, defenders=DEFEND, attack=scripted, defend=scripted),
+        attackers=item.attackers,
+        defenders=item.defenders,
         seed=seed,
         rounds=rounds,
-        time_limit=ROUND_SERVER.round_time,
-        hooks=(driver, engagement, rules, recorder),
-        ends_on_arrival=False,
-        mesh=item.mesh,
+        engagement=engagement_params,
+        probes=(samples, kills),
     )
-    batch.run()
-    return recorder.records(batch)
+    return sampled_records(played, samples, kills)
 
 
 # -- distributions and ranking -------------------------------------------------------
