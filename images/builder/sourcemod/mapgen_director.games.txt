@@ -136,6 +136,14 @@
 				"library"	"server"
 				"linux"		"@_ZN19CINSWeaponMagazines7AddMagsEi"
 			}
+			// CINSPlayer::Resupply(): the game's own refill of a player's ammo, the fill of the
+			// magazine inventory when AddMags does not resolve. Args: (this CINSPlayer*). The symbol
+			// comes from the same tug2 gamedata file and commit.
+			"CINSPlayer::Resupply"
+			{
+				"library"	"server"
+				"linux"		"@_ZN10CINSPlayer8ResupplyEv"
+			}
 		}
 		"Functions"
 		{
