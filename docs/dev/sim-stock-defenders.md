@@ -31,3 +31,7 @@ When the active stage changes, every bot picks a hold area of the new stage.
 ## Fit vector
 
 `FIT_PARAMETERS` lists the 10 fitted parameters and their bounds, in vector order. `fit_inputs` turns a vector into the engagement params, the attackers' params, the defenders' params and the reaction and rate multiplier of each side. The defenders' params are inputs of the compiled loop, so one compiled loop plays every vector.
+
+## Cost
+
+The design allows the policy at most 3 times the simulator time of the scripted defenders on the speed workload. The stock bots walk much more than the scripted defenders, and the core pays for each walking agent. The hold weights of all stages depend only on the tables and the params, so the policy computes them once per tick for all rounds of a batch.
