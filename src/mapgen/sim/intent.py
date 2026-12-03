@@ -7,10 +7,11 @@ stands still and looks nowhere.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from typing import Protocol, runtime_checkable
 
-from mapgen.sim.policy import PolicyFormatError, Vec3, _int, _mapping, _number, _vec
+from mapgen.sim.policy import Observation, PolicyFormatError, Vec3, _int, _mapping, _number, _vec
 
 INTENT_SCHEMA_VERSION = 1
 
@@ -108,4 +109,23 @@ class Intent:
         )
 
 
-__all__ = ["INTENT_SCHEMA_VERSION", "PEEK", "PIE_CORNER", "PRIMITIVES", "STRAFE_SHOOT", "Intent", "Primitive"]
+@runtime_checkable
+class IntentPolicy(Protocol):
+    """A policy that can also give its level-0 intents, one per observation, in place of commands.
+
+    The puppet brain sends these to the plugin, which runs level 0 in the engine.
+    """
+
+    def act_intents(self, observations: Sequence[Observation]) -> Sequence[Intent]: ...
+
+
+__all__ = [
+    "INTENT_SCHEMA_VERSION",
+    "PEEK",
+    "PIE_CORNER",
+    "PRIMITIVES",
+    "STRAFE_SHOOT",
+    "Intent",
+    "IntentPolicy",
+    "Primitive",
+]

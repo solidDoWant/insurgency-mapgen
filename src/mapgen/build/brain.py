@@ -24,6 +24,7 @@ import networkx as nx
 import numpy as np
 
 from mapgen.analyze.output import dumps
+from mapgen.build.puppet_level0 import AimErrors
 from mapgen.build.puppet_protocol import (
     MAX_REQUEST_BYTES,
     STEP_PATH,
@@ -33,6 +34,9 @@ from mapgen.build.puppet_protocol import (
     to_wire,
     write_response,
 )
+from mapgen.sim import motor
+from mapgen.sim.intent import Intent, IntentPolicy
+from mapgen.sim.layered import LayeredAttackerFactory
 from mapgen.sim.map import SimMap
 from mapgen.sim.policy import (
     Command,
@@ -94,6 +98,14 @@ class _Round:
     steps: list[tuple[str, bytes]]
 
 
+def _wire_intent(player: int, intent: Intent, waypoint: Callable[[int, PathToArea], Vec3]) -> Intent:
+    """The intent as the plugin reads it: a walk to a nav area becomes a walk to its next waypoint."""
+    if intent.move_to is None:
+        return intent
+    point = intent.move_point if intent.move_point is not None else waypoint(player, PathToArea(intent.move_to))
+    return replace(intent, move_to=None, move_point=point)
+
+
 class PuppetBrain:
     """The decisions: `handle` turns the body of one plugin request into the body of the answer."""
 
@@ -108,6 +120,7 @@ class PuppetBrain:
         self._graph: nx.DiGraph[int] = sim_map.graph()
         self._locate = area_locator(sim_map)
         self._policy: Policy | None = None
+        self._aim_errors = AimErrors(seed)
         self._last_time = -1.0
         self._rounds: list[_Round] = []
 
@@ -115,13 +128,20 @@ class PuppetBrain:
         step = read_request(body, self._locate)
         if self._policy is None or step.time < self._last_time:
             self._rounds.append(_Round([]))
-            self._policy = self._factory(
-                self.sim_map, StageState(0), derive_seed(self.seed + len(self._rounds) - 1, step.team), step.team
-            )
+            round_seed = derive_seed(self.seed + len(self._rounds) - 1, step.team)
+            self._policy = self._factory(self.sim_map, StageState(0), round_seed, step.team)
+            self._aim_errors = AimErrors(round_seed + 2)
         self._last_time = step.time
-        commands = [c if self._fire else replace(c, fire=False) for c in self._policy.act(step.observations)]
-        if self._hold:
-            commands = [Command() for _ in commands]
+        intents: list[Intent] | None = None
+        if isinstance(self._policy, IntentPolicy):
+            intents = [i if self._fire else replace(i, fire=False) for i in self._policy.act_intents(step.observations)]
+            if self._hold:
+                intents = [Intent() for _ in intents]
+            commands = [motor.command(i) for i in intents]
+        else:
+            commands = [c if self._fire else replace(c, fire=False) for c in self._policy.act(step.observations)]
+            if self._hold:
+                commands = [Command() for _ in commands]
         if len(commands) != len(step.observations):
             raise PolicyFormatError(f"{len(commands)} commands for {len(step.observations)} puppets")
         areas = {o.player: o.nav_area for o in step.observations}
@@ -135,6 +155,11 @@ class PuppetBrain:
         wire: list[WireCommand] = [
             to_wire(o.player, c, waypoint) for o, c in zip(step.observations, commands, strict=True)
         ]
+        if intents is not None:
+            wire = [
+                replace(w, intent=_wire_intent(o.player, i, waypoint), aim_error=self._aim_errors.error(o.player, i))
+                for o, i, w in zip(step.observations, intents, wire, strict=True)
+            ]
         answer = write_response(wire)
         self._rounds[-1].steps.append((body.decode("utf-8"), answer))
         return answer
@@ -225,6 +250,13 @@ class BrainServer:
             self.recording.write_bytes(self.brain.recording())
 
 
-def attacker_brain(sim_map: SimMap, seed: int, *, fire: bool = True, hold: bool = False) -> PuppetBrain:
-    """The brain the build worker runs: scripted attackers with the default parameters."""
-    return PuppetBrain(sim_map, ScriptedAttackerFactory(), seed, fire=fire, hold=hold)
+def attacker_brain(
+    sim_map: SimMap, seed: int, *, fire: bool = True, hold: bool = False, intents: bool = False
+) -> PuppetBrain:
+    """The brain the build worker runs: scripted attackers with the default parameters.
+
+    With `intents`, the attackers play through the layered skills (`mapgen.sim.layered`) and the brain
+    sends their level-0 intents, which the plugin carries out every tick.
+    """
+    factory: PolicyFactory = LayeredAttackerFactory() if intents else ScriptedAttackerFactory()
+    return PuppetBrain(sim_map, factory, seed, fire=fire, hold=hold)

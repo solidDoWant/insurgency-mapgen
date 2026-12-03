@@ -1,6 +1,7 @@
 """The puppet brain: scripted policies behind the plugin's HTTP protocol, recorded and replayable."""
 
 import urllib.request
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -23,6 +24,8 @@ from mapgen.build.puppet_protocol import (
     write_request,
     write_response,
 )
+from mapgen.sim.intent import IntentPolicy
+from mapgen.sim.layered import LayeredAttackerFactory
 from mapgen.sim.policy import (
     AimAgent,
     Contact,
@@ -167,3 +170,31 @@ def test_a_brain_in_hold_mode_sends_only_stop_commands_while_the_default_still_m
     assert any(c.fire for step in free for c in step)
     assert any(not isinstance(c.move, str) for step in free for c in step)
     assert all((c.move, c.fire, c.aim) == ("stop", False, None) for step in still for c in step)
+
+
+def test_a_brain_with_intents_sends_the_layered_policy_s_intents_in_wire_form() -> None:
+    sim = two_route_map()
+    brain = attacker_brain(sim, SEED, intents=True)
+    policy = LayeredAttackerFactory()(sim, StageState(0), derive_seed(SEED, ATTACK), ATTACK)
+    assert isinstance(policy, IntentPolicy)
+    locate = area_locator(sim)
+    graph = sim.graph()
+    sent = []
+    for body in _requests():
+        observations = read_request(body, locate).observations
+        wire = read_response(brain.handle(body))
+        intents = policy.act_intents(observations)
+        for o, w, i in zip(observations, wire, intents, strict=True):
+            point = None if i.move_to is None else next_waypoint(graph, o.nav_area, i.move_to)
+            assert w.intent == replace(i, move_to=None, move_point=point if i.move_point is None else i.move_point)
+            assert (w.stance, w.fire) == ("crouch" if i.crouch else "stand", i.fire)
+            sent.append(w)
+
+    assert any(w.intent is not None and w.intent.move_point is not None for w in sent)
+    assert any(w.intent is not None and w.intent.aim_at is not None and w.aim_error != (0.0, 0.0) for w in sent)
+
+
+def test_the_default_brain_sends_no_intents() -> None:
+    brain = attacker_brain(two_route_map(), SEED)
+
+    assert all(c.intent is None for body in _requests() for c in read_response(brain.handle(body)))

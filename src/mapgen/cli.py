@@ -352,6 +352,7 @@ def _remote_build(arguments: argparse.Namespace) -> int:
             puppets=arguments.puppets,
             puppet_fire=not arguments.no_puppet_fire,
             puppet_hold=arguments.puppet_hold,
+            puppet_intents=arguments.puppet_intents,
         )
         result = remote_build(
             gateway,
@@ -443,6 +444,7 @@ def _loop(arguments: argparse.Namespace, registry: Registry) -> int:
         puppets=0,
         no_puppet_fire=False,
         puppet_hold=False,
+        puppet_intents=False,
     )
     report = argparse.Namespace(
         map=name,
@@ -985,6 +987,11 @@ def _add_remote_build_parser(commands: "argparse._SubParsersAction[argparse.Argu
         "--puppet-hold",
         action="store_true",
         help="with --puppets, the puppets stay where they spawn and never fire",
+    )
+    remote.add_argument(
+        "--puppet-intents",
+        action="store_true",
+        help="with --puppets, the brain sends level-0 intents of the layered skills, which the plugin runs every tick",
     )
     remote.add_argument("--vmf", type=Path, default=None, help="send this VMF instead of the built one (tests only)")
     remote.add_argument("--wait-minutes", type=float, default=240.0, help="give up waiting after this long")

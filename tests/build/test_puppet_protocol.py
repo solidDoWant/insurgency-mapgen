@@ -20,6 +20,17 @@ from mapgen.build.puppet_protocol import (
     write_request,
     write_response,
 )
+from mapgen.sim.intent import INTENT_SCHEMA_VERSION, PEEK, PIE_CORNER, PRIMITIVES, STRAFE_SHOOT, Intent, Primitive
+from mapgen.sim.kinematics import (
+    CORNER_RADIUS,
+    FIRE_CONE,
+    PEEK_HOLD,
+    PEEK_OFFSET,
+    PIE_SWEEP,
+    STRAFE_PERIOD,
+    STRAFE_SPEED_FACTOR,
+)
+from mapgen.sim.limits import MAX_CROUCH_SPEED, MAX_SPEED, MIN_REACTION, TURN_RATE
 from mapgen.sim.policy import (
     AimAgent,
     AimPoint,
@@ -215,3 +226,82 @@ def test_the_stand_in_brain_refuses_a_malformed_request() -> None:
 
     assert error.value.code == 400
     assert brain.requests == []
+
+
+def test_a_recorded_intent_stream_parses_on_the_plugin_s_format() -> None:
+    answers = [read_response(line) for line in _lines("intent_responses.jsonl")]
+
+    first = answers[0][0]
+    assert first.intent == Intent(move_point=(-384.0, 1152.0, 64.0), speed=150.0, aim_at=4, fire=True)
+    assert first.aim_error == (1.25, -0.5)
+    pie, peek = answers[1]
+    assert pie.intent == Intent(primitive=Primitive(PIE_CORNER, (0.0, 512.0, 64.0), -1))
+    assert peek.intent == Intent(crouch=True, primitive=Primitive(PEEK, (256.0, 2048.0, 72.0), 1))
+    assert peek.aim_error == (-2.0, 0.75)
+    strafe, plain = answers[2]
+    assert strafe.intent is not None
+    assert strafe.intent.primitive == Primitive(STRAFE_SHOOT, (256.0, 2048.0, 72.0))
+    # A command without an intent runs on the old command path.
+    assert (plain.intent, plain.move) == (None, "e")
+
+
+def test_the_brain_s_intent_encoder_and_the_plugin_s_parser_agree() -> None:
+    for line in _lines("intent_responses.jsonl"):
+        wire = read_response(line)
+
+        assert read_response(write_response(wire)) == wire
+        assert write_response(read_response(write_response(wire))) == write_response(wire)
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        (lambda i: i.update(move_to=7), "move_to"),
+        (lambda i: i.update(schema_version=2), "schema_version"),
+        (lambda i: i.update(primitive={"kind": "lean", "point": [0, 0, 0], "side": 1}), "lean"),
+        (lambda i: i.update(primitive={"kind": "peek", "point": [0, 0, 0], "side": 0}), "side"),
+        (lambda i: i.update(aim_error=[1.0]), "aim_error"),
+        (lambda i: i.update(aim_point=[1.0, 2.0]), "aim_point"),
+        (lambda i: i.update(crouch=None), "crouch"),
+    ],
+)
+def test_an_intent_the_plugin_would_refuse_does_not_parse(change: object, message: str) -> None:
+    document = json.loads(_lines("intent_responses.jsonl")[0])
+    change(document["commands"][0]["intent"])  # type: ignore[operator]
+
+    with pytest.raises(PolicyFormatError, match=message):
+        read_response(json.dumps(document).encode())
+
+
+def test_the_brain_never_writes_a_nav_area_into_a_wire_intent() -> None:
+    wire = WireCommand(12, "stop", "stand", None, False, intent=Intent(move_to=9))
+
+    with pytest.raises(PolicyFormatError, match="move_to"):
+        write_response([wire])
+
+
+def test_the_plugin_runs_level_zero_with_the_simulator_s_constants() -> None:
+    source = PLUGIN.read_text()
+
+    def define(name: str) -> float:
+        found = re.search(rf"#define {name} (\S+)", source)
+        assert found is not None, name
+        return float(found.group(1))
+
+    assert define("INTENT_SCHEMA_VERSION") == INTENT_SCHEMA_VERSION
+    assert define("REACTION_SECONDS") == MIN_REACTION
+    assert define("MAX_SPEED") == MAX_SPEED
+    assert define("MAX_CROUCH_SPEED") == MAX_CROUCH_SPEED
+    assert define("FIRE_CONE") == FIRE_CONE
+    assert define("CORNER_RADIUS") == CORNER_RADIUS
+    assert define("PIE_SWEEP") == PIE_SWEEP
+    assert define("PEEK_OFFSET") == PEEK_OFFSET
+    assert define("PEEK_HOLD") == PEEK_HOLD
+    assert define("STRAFE_PERIOD") == STRAFE_PERIOD
+    assert define("STRAFE_SPEED_FACTOR") == STRAFE_SPEED_FACTOR
+    turn = re.search(r'"mapgen_puppet_turn_rate", "([\d.]+)"', source)
+    assert turn is not None
+    assert float(turn.group(1)) == TURN_RATE
+    primitives = re.search(r"PRIMITIVE_NAMES(?:\[\])+\s*=\s*\{([^}]*)\}", source)
+    assert primitives is not None
+    assert tuple(re.findall(r'"(\w+)"', primitives.group(1))) == PRIMITIVES

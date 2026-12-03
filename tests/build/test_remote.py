@@ -459,3 +459,21 @@ def test_remote_build_sends_puppet_hold_only_when_asked(tmp_path: Path, monkeypa
     sent.clear()
     assert cli.main(args) == 1
     assert "puppet_hold" not in sent
+
+
+def test_remote_build_sends_puppet_intents_only_when_asked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sent: dict[str, Any] = {}
+
+    def capture(name: str, vmf: bytes, script: bytes, options: dict[str, Any]) -> bytes:
+        sent.update(options)
+        raise RemoteBuildError("stop after packing")
+
+    monkeypatch.setenv(URL_ENV, "http://x")
+    monkeypatch.setenv(TOKEN_ENV, TOKEN)
+    monkeypatch.setattr(submit, "pack_request", capture)
+    args = ["remote-build", "specs/examples/first.yaml", "--out", str(tmp_path / "out"), "--puppets", "25"]
+    assert cli.main([*args, "--puppet-intents"]) == 1
+    assert sent["puppet_intents"] is True
+    sent.clear()
+    assert cli.main(args) == 1
+    assert "puppet_intents" not in sent

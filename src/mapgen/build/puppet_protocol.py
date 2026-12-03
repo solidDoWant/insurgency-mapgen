@@ -11,6 +11,12 @@ SourceMod cannot read the nav mesh: a wire observation has no `nav_area` (the
 brain finds it from the position), and a wire move is a direction, "stop" or a
 world point (the brain turns a policy's "path to area" into the next waypoint
 on the nav graph). Everything else is the policy's own JSON.
+
+A command may also carry a level-0 intent (`mapgen.sim.intent`), which the plugin then
+carries out every tick instead of the command. A wire intent has no nav area either:
+the brain sends `move_point` (the next waypoint) and leaves `move_to` empty, and it
+adds the aim error it drew for the intent's aim target (`aim_error`, yaw and pitch
+in degrees). The command fields stay, so a plugin without intents still runs.
 """
 
 import json
@@ -22,6 +28,7 @@ from threading import Lock, Thread
 import networkx as nx
 
 from mapgen.analyze.output import dumps
+from mapgen.sim.intent import Intent
 from mapgen.sim.policy import (
     DIRECTIONS,
     STANCES,
@@ -62,6 +69,8 @@ class WireCommand:
     stance: str
     aim: AimAgent | AimPoint | None
     fire: bool
+    intent: Intent | None = None  # the level-0 intent the plugin runs every tick, when given
+    aim_error: tuple[float, float] = (0.0, 0.0)  # degrees of yaw and pitch added to the intent's aim
 
 
 def _load(data: bytes, where: str) -> Mapping[str, object]:
@@ -151,7 +160,12 @@ def write_response(commands: Sequence[WireCommand]) -> bytes:
         elif isinstance(c.aim, AimPoint):
             aim = {"point": list(c.aim.point)}
         move: object = c.move if isinstance(c.move, str) else {"point": list(c.move)}
-        out.append({"aim": aim, "fire": c.fire, "move": move, "player": c.player, "stance": c.stance})
+        command: dict[str, object] = {"aim": aim, "fire": c.fire, "move": move, "player": c.player, "stance": c.stance}
+        if c.intent is not None:
+            if c.intent.move_to is not None:
+                raise PolicyFormatError(f"command for {c.player}: a wire intent has no move_to")
+            command["intent"] = {**c.intent.to_dict(), "aim_error": list(c.aim_error)}
+        out.append(command)
     return dumps({"commands": out, "schema_version": WIRE_SCHEMA_VERSION})
 
 
@@ -188,6 +202,7 @@ def read_response(data: bytes) -> list[WireCommand]:
         fire = raw.get("fire")
         if not isinstance(fire, bool):
             raise PolicyFormatError(f"{where}.fire: expected a boolean")
+        intent, aim_error = _read_intent(raw.get("intent"), f"{where}.intent")
         commands.append(
             WireCommand(
                 player=_int(raw.get("player"), f"{where}.player"),
@@ -195,9 +210,28 @@ def read_response(data: bytes) -> list[WireCommand]:
                 stance=str(stance),
                 aim=aim,
                 fire=fire,
+                intent=intent,
+                aim_error=aim_error,
             )
         )
     return commands
+
+
+def _read_intent(raw: object, where: str) -> tuple[Intent | None, tuple[float, float]]:
+    """A command's wire intent and its aim error, by the rules the plugin applies."""
+    if raw is None:
+        return None, (0.0, 0.0)
+    if not isinstance(raw, Mapping):
+        raise PolicyFormatError(f"{where}: expected an object")
+    fields = dict(raw)
+    items = _list(fields.pop("aim_error", [0.0, 0.0]), f"{where}.aim_error")
+    if len(items) != 2:
+        raise PolicyFormatError(f"{where}.aim_error: expected two numbers")
+    error = (_number(items[0], f"{where}.aim_error"), _number(items[1], f"{where}.aim_error"))
+    intent = Intent.from_dict(fields, where)
+    if intent.move_to is not None:
+        raise PolicyFormatError(f"{where}.move_to: the plugin reads no nav areas; send move_point")
+    return intent, error
 
 
 def next_waypoint(graph: "nx.DiGraph[int]", source: int, target: int) -> Vec3:

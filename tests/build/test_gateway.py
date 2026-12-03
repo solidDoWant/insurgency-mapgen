@@ -981,3 +981,10 @@ def test_the_puppet_hold_option_defaults_to_off_and_accepts_on() -> None:
     assert read_baseline_request(baseline_body(map="ministry")).puppet_hold is False
     assert read_upload(make_tar(good_files(puppet_hold=True)))[0].puppet_hold is True
     assert read_baseline_request(baseline_body(map="ministry", puppet_hold=True)).puppet_hold is True
+
+
+def test_the_puppet_intents_option_defaults_to_off_and_accepts_on() -> None:
+    assert read_upload(make_tar(good_files()))[0].puppet_intents is False
+    assert read_baseline_request(baseline_body(map="ministry")).puppet_intents is False
+    assert read_upload(make_tar(good_files(puppet_intents=True)))[0].puppet_intents is True
+    assert read_baseline_request(baseline_body(map="ministry", puppet_intents=True)).puppet_intents is True
