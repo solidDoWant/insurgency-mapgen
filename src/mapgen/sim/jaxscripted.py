@@ -22,6 +22,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.sim.commander import DefendCommander
+from mapgen.sim.jaxbatch import JaxPolicies, JaxTeam
 from mapgen.sim.map import SimMap
 from mapgen.sim.policy import (
     DECISION_STEP,
@@ -349,6 +350,30 @@ class JaxScriptedDefenderFactory:
         return JaxTeamPolicy(fn, defend_state, jax_params(self.params), seeds)
 
 
+def scripted_policies(
+    sim_map: SimMap,
+    *,
+    attackers: int,
+    defenders: int,
+    attack: ScriptedParams = DEFAULT_PARAMS,
+    defend: ScriptedParams = DEFAULT_PARAMS,
+) -> JaxPolicies:
+    """The scripted attackers and defenders as the JAX core's policy hook, with a walk to every area they name."""
+    attack_table = attack_tables(sim_map, RouteBook(attack))
+    defend_table = defend_tables(sim_map, defend)
+    named = np.concatenate(
+        [np.asarray(t).ravel() for t in (attack_table.waypoints, defend_table.holds, defend_table.objective)]
+    )
+    stages = len(sim_map.stages)
+    teams = {
+        attackers: JaxTeam(
+            scripted_attackers(attack_table), lambda players: attack_state(players, stages), jax_params(attack)
+        ),
+        defenders: JaxTeam(scripted_defenders(defend_table), defend_state, jax_params(defend)),
+    }
+    return JaxPolicies(sim_map, teams, sorted({int(a) for a in named if a >= 0}))
+
+
 __all__ = [
     "AttackState",
     "AttackTables",
@@ -366,4 +391,5 @@ __all__ = [
     "round_keys",
     "scripted_attackers",
     "scripted_defenders",
+    "scripted_policies",
 ]
