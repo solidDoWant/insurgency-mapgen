@@ -22,8 +22,8 @@ from mapgen.sim.checkpoint import OUTCOMES
 from mapgen.sim.core import TICK
 from mapgen.sim.jaxbatch import clear_loop_cache
 from mapgen.sim.map import write_sim_map
-from mapgen.sim.screen import load_sim_map
 from mapgen.sim.sanity import SanitySettings
+from mapgen.sim.screen import load_sim_map
 from mapgen.sim.workload import RoundResults, Scenario, WorkloadError, objective_scenario, summarize
 from tests.sim.jax_support import corridor_map
 
@@ -302,6 +302,8 @@ def test_play_rounds_plays_the_rounds_from_its_first_round_as_play_does() -> Non
     np.testing.assert_array_equal(first.ended_at, arrays["ended_at"])
     np.testing.assert_array_equal(first.stage_done, arrays["stage_done"])
     assert not np.array_equal(later.ended_at, first.ended_at, equal_nan=True)
+
+
 STRICT = SanitySettings(stall_seconds=2.0, idle_seconds=1.0, camp_seconds=1.0)
 
 
