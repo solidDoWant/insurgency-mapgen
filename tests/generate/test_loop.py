@@ -27,6 +27,7 @@ from mapgen.generate.loop import (
 )
 from mapgen.generate.plan import (
     AnswerError,
+    PlanLink,
     add_rooms_beyond_objectives,
     fenced_yaml,
     parse_plan,
@@ -567,3 +568,23 @@ def test_a_plan_with_no_room_beyond_the_last_objective_gets_one_before_the_build
 def test_a_plan_with_a_room_beyond_every_objective_is_unchanged() -> None:
     plan = PLAN.replace("areas:\n", "areas:\n  - {id: vault, kind: room, role: defenders}\n")
     assert add_rooms_beyond_objectives(plan) == (plan, [])
+
+
+def _links_of(plan_text: str, area: str) -> list[PlanLink]:
+    return [link for link in parse_plan(plan_text).links if area in (link.a, link.b)]
+
+
+def test_the_added_room_has_two_exits_and_every_door_into_it_turns() -> None:
+    text, added = add_rooms_beyond_objectives(PLAN)
+    room_links = _links_of(text, added[0])
+    assert len(room_links) == 2
+    assert {link.turn for link in parse_plan(text).links} == {"l-turn"}
+    # the room joins the last objective only through its halls
+    assert all("rear_yard" not in (link.a, link.b) for link in room_links)
+    assert len(_links_of(text, "rear_yard")) == 2
+
+
+def test_adding_a_room_twice_is_byte_identical_and_a_repaired_plan_is_unchanged() -> None:
+    first = add_rooms_beyond_objectives(PLAN)
+    assert add_rooms_beyond_objectives(PLAN) == first
+    assert add_rooms_beyond_objectives(first[0]) == (first[0], [])

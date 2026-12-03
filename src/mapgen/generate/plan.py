@@ -54,12 +54,22 @@ class PlanPace(_Model):
     distance: Literal["short", "medium", "long"]
 
 
+class PlanLink(_Model):
+    """A door or opening between two areas. `turn` says how the two areas meet: `straight` puts the door in line
+    with the room behind it, so a sight line runs through; `l-turn` offsets the door or adds a corner, so none does."""
+
+    a: PlanId
+    b: PlanId
+    turn: Literal["straight", "l-turn"] = "straight"
+
+
 class LayoutPlan(_Model):
     layout_plan: Annotated[_Header, Field(alias="layout-plan")]
     stages: Annotated[list[PlanStage], Field(min_length=1)]
     areas: Annotated[list[PlanArea], Field(min_length=1)]
     routes: list[PlanRoute]
     pace: list[PlanPace]
+    links: list[PlanLink] = []
 
 
 def fenced_yaml(text: str) -> str:
@@ -110,16 +120,27 @@ def add_rooms_beyond_objectives(text: str) -> tuple[str, list[str]]:
     """The plan YAML `text` with a room added when some objective has none beyond it, and the ids of added rooms.
 
     A plan that needs nothing comes back as the same text. The added room is on no route, so it lies beyond the
-    objective of every stage."""
+    objective of every stage. It is not a dead end behind one door in line with the objective: two halls, each
+    joined through an L-turn, make a loop from the last objective through the room and back, so the room has two
+    exits and no straight sight line into the objective."""
     plan = parse_plan(text)
     if not rooms_beyond_objectives(plan):
         return text, []
     data = load_yaml(text)
     room = "beyond_room"
     taken = {area.id for area in plan.areas}
-    while room in taken:
+    while room in taken or f"{room}_hall_a" in taken or f"{room}_hall_b" in taken:
         room += "_x"
+    halls = (f"{room}_hall_a", f"{room}_hall_b")
+    objective = plan.stages[-1].area
     data["areas"].append({"id": room, "kind": "room", "role": "the defenders' spawn room, beyond every objective"})
+    for hall in halls:
+        data["areas"].append({"id": hall, "kind": "room", "role": f"a hall with a corner from {objective} to {room}"})
+    links = data.get("links") or []
+    for hall in halls:
+        links.append({"a": objective, "b": hall, "turn": "l-turn"})
+        links.append({"a": hall, "b": room, "turn": "l-turn"})
+    data["links"] = links
     out = io.StringIO()
     YAML(typ="safe", pure=True).dump(data, out)
     return out.getvalue(), [room]
