@@ -116,6 +116,8 @@ The plugin writes these lines to the game log. The game log is not open yet when
 
 The measurement mode takes engine numbers in the test map `fixture_measure`: the jump height, the highest ledge that a mantle clears, and the fire cycle, magazine size and reload time of weapons. The code is in `mapgen_measure.inc`. The operator runs the round server by hand with these ConVars:
 
+The operator also takes the list of stock weapon upgrades that change magazines or reloads. In the builder image, run `mapgen theater-upgrades <game>/insurgency/insurgency_misc_dir.vpk > theater_upgrades.json` and keep the file next to `measure.json`. The command reads the stock theater (`scripts/theaters/default*.theater`, with its `#base` files) from the archive. For each weapon in the stock kits, it lists the upgrades that the weapon may use and their fields for magazines, magazine size and reload. It also says which upgrades the bot kits use. The file is derived from game files: never commit it.
+
 - `mapgen_puppet_measure`: 1 turns the mode on. The default is 0. In this mode, the plugin sends no requests to the brain.
 - `mapgen_puppet_measure_weapons`: the weapon classnames whose fire cycle, magazine and reload time the plugin measures, separated by commas, 8 at most. The operator takes them from the theater of the round server. The plugin contains no weapon names.
 - `mapgen_puppet_count`: must be 1 or more, because a puppet does the measurements.

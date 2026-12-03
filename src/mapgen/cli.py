@@ -16,7 +16,7 @@ from mapgen.analyze import analyze as run_analyzer
 from mapgen.analyze.cache import cache_from_environment
 from mapgen.analyze.output import dumps
 from mapgen.analyze.ranges import compute_ranges, load_documents
-from mapgen.build import gate, navcompare, spawn_stay
+from mapgen.build import gate, navcompare, spawn_stay, theater_upgrades
 from mapgen.build import idle as bot_idle
 from mapgen.build import playtest as pt
 from mapgen.build import reaction as bot_reaction
@@ -935,6 +935,7 @@ def _add_build_command(commands: "argparse._SubParsersAction[argparse.ArgumentPa
     _add_nav_compare_parser(commands)
     _add_bot_idle_parser(commands)
     _add_spawn_stay_parser(commands)
+    _add_theater_upgrades_parser(commands)
     _add_bot_reaction_parser(commands)
 
 
@@ -1532,6 +1533,28 @@ def _spawn_stay(arguments: argparse.Namespace) -> int:
         return 1
     sys.stdout.write(spawn_stay.measure_json(rounds, boxes, arguments.stage))
     return 0
+
+
+def _theater_upgrades(arguments: argparse.Namespace) -> int:
+    try:
+        sys.stdout.write(theater_upgrades.read_stock_upgrades(arguments.vpk))
+    except (theater_upgrades.TheaterError, OSError, ValueError) as error:
+        print(f"mapgen: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def _add_theater_upgrades_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
+    parser = commands.add_parser(
+        "theater-upgrades",
+        help="list the stock weapon upgrades that change magazines or reloads",
+        description=(
+            "Read the stock theater from the game's insurgency_misc_dir.vpk and print JSON with each weapon "
+            "of the stock kits, its upgrades that change magazines or reloads, and which upgrades the bot kits use."
+        ),
+    )
+    parser.add_argument("vpk", type=Path, help="the game's insurgency_misc_dir.vpk")
+    parser.set_defaults(handler=_theater_upgrades)
 
 
 def _add_spawn_stay_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
