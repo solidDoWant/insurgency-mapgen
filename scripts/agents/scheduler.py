@@ -391,6 +391,15 @@ def closed_issue_needs_planner(info: dict | None, snap: "Snapshot") -> bool:
         i.milestone == milestone and i.sub_issues == 0 for i in snap.issues.values())
 
 
+REFS_RE = re.compile(r"\brefs?[ \t]*:?[ \t]+#(\d+)", re.I)
+
+
+def refs_only_issues(body: str) -> list:
+    """Issue numbers a PR body names with `Refs #N` and no closing keyword: the issues that stay open when it merges."""
+    closing = {int(n) for m in CLOSING_KEYWORD_RE.finditer(body or "") for n in re.findall(r"#(\d+)", m.group(0))}
+    return sorted({int(n) for n in REFS_RE.findall(body or "")} - closing)
+
+
 def parse_issue(node: dict) -> Issue:
     return Issue(
         number=node["number"],
@@ -614,6 +623,9 @@ class GitHub:
             found.append({"id": c["id"], "url": c["html_url"], "updated_at": c["updated_at"],
                           "line": c["body"].strip().splitlines()[0][:200]})
         return found
+
+    def pr_merged(self, number: int) -> bool:
+        return self._gh("pr", "view", str(number), "--repo", self.cfg["repo"], "--json", "state", "--jq", ".state").strip() == "MERGED"
 
     def new_comments(self, numbers: list, since: str) -> list:
         """Conversation comments on these issues or PRs created after `since`
@@ -1861,6 +1873,7 @@ class Scheduler:
             for n in sorted(prev_open - set(snap.issues)):
                 if closed_issue_needs_planner(info.get(str(n)), snap):
                     self.planner_reason(f"#{n} closed: re-check the issues it blocked and the phase")
+        self.refs_merge_triggers(snap)
         p["open_issues"] = sorted(snap.issues)
         p["open_info"] = {
             str(i.number): {"milestone": i.milestone,
@@ -1892,6 +1905,21 @@ class Scheduler:
                 p["seen_comments"] = sorted(seen)[-200:]
             except Exception as err:  # noqa: BLE001
                 self.event("github_error", op="pm_comments", error=str(err))
+
+    def refs_merge_triggers(self, snap: Snapshot) -> None:
+        """A PR that referenced an issue without closing it has merged: the issue stays open, so the planner must ask
+        the operator for the check. The PRs seen open last poll are kept in state; one that vanished is looked up."""
+        p = self.state["planner"]
+        tracked = p.get("open_prs", {})
+        for pr_s, issues in sorted(tracked.items(), key=lambda kv: int(kv[0])):
+            if int(pr_s) in snap.prs:
+                continue
+            open_refs = [n for n in issues if n in snap.issues]
+            if open_refs and self.github.pr_merged(int(pr_s)):
+                for n in open_refs:
+                    self.planner_reason(f"PR #{pr_s} merged with Refs #{n}: ask the operator for the check")
+        p["open_prs"] = {str(pr.number): refs_only_issues(pr.body) for pr in snap.prs.values()
+                         if refs_only_issues(pr.body)}
 
     def planner_job(self, reasons: list) -> Job:
         status = self.status_text(brief=True)

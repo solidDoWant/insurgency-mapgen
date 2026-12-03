@@ -771,6 +771,7 @@ class FakeGitHub:
         self.new_issue_comments = []  # what GitHub.new_comments returns
         self.logs = {}  # check run id -> what GitHub.stage_report returns
         self.log_reads = []
+        self.merged_prs = set()
 
     def snapshot(self):
         return self.snap
@@ -778,6 +779,9 @@ class FakeGitHub:
     def pm_comments(self, since):
         self.comment_queries.append(since)
         return [c for c in self.comments if c["updated_at"] >= since]
+
+    def pr_merged(self, number):
+        return number in self.merged_prs
 
     def new_comments(self, numbers, since):
         return [c for c in self.new_issue_comments if c["number"] in numbers and c["created_at"] > since]
@@ -1199,6 +1203,37 @@ class SchedulerTest(unittest.TestCase):
     def test_epic_does_not_keep_a_milestone_open_for_the_phase_check(self):
         before = [issue(1), issue(2, sub_issues=2)]
         self.assertEqual(len(self.closed_reasons(before, before[1:])), 1)
+
+    def refs_reasons(self):
+        return [r for r in self.sched.state["planner"].get("pending", []) if "merged with Refs" in r]
+
+    def refs_poll(self, issues, prs, merged=()):
+        self.gh.merged_prs = set(merged)
+        self.sched.planner_triggers(snap(issues, prs), None)
+
+    def test_merged_refs_pr_adds_one_reason_naming_issue_and_pr(self):
+        open_pr = pr(9, 4)
+        open_pr.body = "Refs #4\n"
+        self.refs_poll([issue(4, status="status:in-review")], [open_pr])
+        self.refs_poll([issue(4, status="status:in-review")], [], merged={9})
+        self.assertEqual(self.refs_reasons(), ["PR #9 merged with Refs #4: ask the operator for the check"])
+        self.sched.state["planner"]["pending"] = []
+        self.refs_poll([issue(4, status="status:in-review")], [], merged={9})
+        self.assertEqual(self.refs_reasons(), [])
+
+    def test_closed_unmerged_refs_pr_adds_no_reason(self):
+        open_pr = pr(9, 4)
+        open_pr.body = "Refs #4\n"
+        self.refs_poll([issue(4)], [open_pr])
+        self.refs_poll([issue(4)], [])
+        self.assertEqual(self.refs_reasons(), [])
+
+    def test_merged_pr_that_closes_its_issue_adds_no_refs_reason(self):
+        open_pr = pr(9, 4)
+        open_pr.body = "Fixes #4\n"
+        self.refs_poll([issue(4)], [open_pr])
+        self.refs_poll([], [], merged={9})
+        self.assertEqual(self.refs_reasons(), [])
 
     def test_fix_at_a_later_head_is_not_a_flake(self):
         self.sched.state["ci_reruns"]["10"] = {"sha": "a" * 40, "jobs": ["stage: e2e"], "at": "x"}
