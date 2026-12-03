@@ -40,6 +40,7 @@ The comparator exits with 0 when the check passes, 1 when it fails, and 2 when i
 - `reload.WEAPON.KIND.seconds` and `reload.WEAPON.KIND.clip_after`
 - `reload_round.WEAPON.seconds`
 - `round_by_round.WEAPON.first_round_seconds`, `round_by_round.WEAPON.round_seconds` and `round_by_round.WEAPON.chamber_seconds`
+- `fire_control.blocked_shots`, `fire_control.teammate_hits` and `fire_control.fired_when_clear`: the fire-control test (see [`puppet-protocol.md`](puppet-protocol.md), "Measurement lines"). The gate is right when the first two are 0 and the last is `yes`.
 - `aim`: the aim test. It is right when `aim.json` passes.
 
 The result is one of these:

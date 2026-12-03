@@ -1385,3 +1385,57 @@ def test_the_wall_test_fires_thirty_rounds_per_weapon_and_stance_at_fixed_view_a
         "mapgen_puppet wall_shot uid=%d weapon=%s stance=%s shot=%d clip=%d eye=%s view=%s"
         " find_muzzle_false=%s find_muzzle_true=%s fire_angles=%d t=%.3f"
     )
+
+
+def test_the_fire_control_shooter_runs_the_real_fire_gate_from_its_station() -> None:
+    source = PLUGIN.read_text()
+    control = (PLUGIN.parent / "mapgen_fire_control.inc").read_text()
+    assert '#include "mapgen_fire_control.inc"' in source
+    assert re.search(r'CreateConVar\("mapgen_puppet_measure_fire_control", "0"', control)
+    run = _function(source, "OnPlayerRunCmd")
+    # The shooter skips the measurement command and takes the normal path, the brain's, gate included.
+    shooting = run.index("bool fireControl = FireControlShooting(client);")
+    assert shooting < run.index("if (Measuring() && !fireControl)")
+    gate = run.index("CheckLineOfFire(client, eye, view, fire, dx, dy, scale);")
+    held = run.index("if (fireControl)", gate)
+    assert gate < held < run.index("dx = 0.0;", held) < run.index("dy = 0.0;", held) < run.index("GuardStuck(")
+    command = _function(control, "FireControlShooting")
+    for line in (
+        "g_hasIntent[client] = false;",
+        "g_move[client] = 0;",
+        "g_aimKind[client] = AIM_AGENT;",
+        "g_aimAgent[client] = GetClientUserId(target);",
+        "g_fire[client] = true;",
+    ):
+        assert line in command
+    assert "(g_fcState != FIRE_CONTROL_BLOCKED && g_fcState != FIRE_CONTROL_CLEAR)" in command
+    measure = (PLUGIN.parent / "mapgen_measure.inc").read_text()
+    begin = _function(measure, "MeasureRunCmd")
+    assert begin.index("return FireControlRunCmd(client, buttons, vel, angles);") < begin.index("MeasureBegin(client);")
+
+
+def test_the_fire_control_test_counts_shots_with_the_teammate_in_line_and_after_it_steps_aside() -> None:
+    source = PLUGIN.read_text()
+    control = (PLUGIN.parent / "mapgen_fire_control.inc").read_text()
+    assert "#define FIRE_CONTROL_COMMANDS 192\n" in control
+    for station in ("measure_fire_shooter", "measure_fire_teammate", "measure_fire_target", "measure_fire_aside"):
+        assert f'MeasureStation("{station}"' in control
+    post = _function(control, "FireControlRunCmdPost")
+    assert "g_fcBlockedShots += g_fcClip - clip;" in post
+    assert "g_fcClearShots += g_fcClip - clip;" in post
+    # After the blocked phase the teammate leaves the line; only after the clear phase is the line logged.
+    aside = post.index("FIRE_CONTROL_ASIDE")
+    line = re.search(r'LogToGame\("(mapgen_puppet measure fire_control [^"]*)"', post)
+    assert line is not None
+    assert aside < post.index(line.group(0))
+    assert line.group(1) == (
+        "mapgen_puppet measure fire_control map=%s uid=%d teammate=%d target=%d commands=%d"
+        " blocked_shots=%d teammate_hits=%d clear_shots=%d"
+    )
+    hit = _function(control, "FireControlHit")
+    assert "g_fcState == FIRE_CONTROL_BLOCKED" in hit
+    assert "victim == FireControlPuppet(FIRE_CONTROL_TEAMMATE)" in hit
+    assert "g_fcTeammateHits++;" in hit
+    assert "FireControlHit(victim, attacker);" in _function(_bullet_source(), "BulletDamage")
+    assert "FireControlRunCmdPost(client);" in _function(source, "OnPlayerRunCmdPost")
+    assert "FireControlReset();" in _function(source, "Event_RoundStart")

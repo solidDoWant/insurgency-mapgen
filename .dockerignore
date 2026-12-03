@@ -14,6 +14,7 @@
 !images/builder/sourcemod/mapgen_puppet.sp
 !images/builder/sourcemod/mapgen_measure.inc
 !images/builder/sourcemod/mapgen_bullet.inc
+!images/builder/sourcemod/mapgen_fire_control.inc
 **/*.bsp
 **/*.nav
 **/*.vpk

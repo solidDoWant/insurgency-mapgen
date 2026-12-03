@@ -952,6 +952,10 @@ void MeasureWait(int client, const char[] reason)
 // Fills the user command of the measuring puppet. Other puppets get an empty command.
 Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
 {
+    if (FireControlOn())
+    {
+        return FireControlRunCmd(client, buttons, vel, angles);
+    }
     if (g_measureClient == 0)
     {
         char reason[32];

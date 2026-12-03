@@ -156,6 +156,7 @@ public void BulletDamage(int victim, int attacker, int inflictor, float damage, 
     {
         return;
     }
+    FireControlHit(victim, attacker);
     char name[64];
     GetClientWeapon(attacker, name, sizeof(name));
     char eyeText[64];
