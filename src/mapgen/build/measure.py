@@ -17,9 +17,10 @@ document (``docs/dev/puppet-protocol.md``, "Measurement lines", is the contract)
   and kind must give the same value. A closed-bolt weapon can hold one more round after a tactical reload
   than after an empty one, the round in the chamber.
 - ``fire``: for each weapon, the median fire cycle, the magazine size (from the weapon's data) and the fire
-  ``mode``. With the trigger held, an ``auto`` weapon keeps firing and its cycle is the mean interval between
-  its shots; a ``semi`` weapon fires once and its cycle is ``m_flNextPrimaryAttack`` after the shot less the
-  game time of the press. Every try of a weapon must give the same magazine and mode.
+  ``mode``. The puppet taps the trigger once, then holds it: an ``auto`` weapon keeps firing and its cycle is
+  the mean interval between its held shots; a ``semi`` weapon fires no second shot and its cycle is
+  ``m_flNextPrimaryAttack`` after the tapped shot less the game time of the tap. Every try of a weapon must
+  give the same magazine and mode.
 - ``reload_round``: for each weapon that reloads round by round (tube-fed shotguns, the Mosin), the median
   time from one loaded round to the next. A weapon that loads its magazine at once has no entry.
 - ``round_by_round``: for each weapon with ``reload_round`` lines, its four numbers together:

@@ -1012,23 +1012,43 @@ def test_the_measured_clips_are_read_only_while_the_weapon_is_idle() -> None:
     assert "if (InReload(weapon))" in run[end - 120 : end]
 
 
+def test_the_measuring_puppet_taps_the_first_shot_so_a_bolt_or_pump_weapon_shows_it() -> None:
+    fire = _fire_part(_function(_measure_source(), "MeasureRunCmd"))
+    first = fire[: fire.index("else if (g_measureStep == 0)")]
+    wait = fire[fire.index("else if (g_measureStep == 1)") : fire.index("else if (g_measureStep == 5)")]
+    # Attack goes down in the command of the first press only: a bolt or pump weapon drops its clip
+    # when the trigger is released, so the wait for the first shot sends no attack.
+    assert "buttons |= INS_ATTACK1;" in first
+    assert "INS_ATTACK1" not in wait
+    assert "if (clip >= 0 && clip < g_measureLastClip)" in wait
+    assert 'g_measureSemiCycle = GetEntPropFloat(weapon, Prop_Send, "m_flNextPrimaryAttack") - g_measureShot;' in wait
+    assert "g_measureStep = 5;" in wait
+    assert 'MeasureFail(client, "no_shot");' in wait
+
+
 def test_the_measuring_puppet_holds_the_trigger_and_times_ten_shots_of_an_automatic_weapon() -> None:
     source = _measure_source()
     intervals = re.search(r"#define MEASURE_AUTO_INTERVALS (\d+)\n", source)
     assert intervals is not None
     assert int(intervals.group(1)) >= 10
     fire = _fire_part(_function(source, "MeasureRunCmd"))
-    held = fire[fire.index("else if (g_measureStep == 1)") :]
+    held = fire[fire.index("else if (g_measureStep == 5)") :]
+    # The hold starts only once the weapon can fire again after the tapped shot.
+    ready = held.index("if (g_measureHoldAt < 0.0 && !(WeaponReady(weapon) && !InReload(weapon)))")
+    assert ready < held.index("g_measureHoldAt = now;")
     # The trigger stays down until the timing is done, and each drop of the clip counts as a shot.
     assert held.rstrip().endswith("buttons |= INS_ATTACK1;\n        }\n    }")
     assert "if (clip >= 0 && clip < g_measureLastClip)" in held
     assert "g_measureShots++;" in held
     assert "bool timed = g_measureShots > MEASURE_AUTO_INTERVALS;" in held
+    # A held trigger that fires nothing ends too: a bolt or pump weapon shows no held shot.
+    assert "float quiet = g_measureShots > 0 ? g_measureLastShotAt : g_measureHoldAt;" in held
+    assert "now - quiet >= g_measureSemiCycle + MEASURE_SEMI_WAIT" in held
     assert "(g_measureLastShotAt - g_measureFirstShotAt) / float(g_measureShots - 1)" in held
-    line = re.search(r'LogToGame\("(mapgen_puppet measure fire [^"]*)"', held)
+    line = re.search(r'LogToGame\("(mapgen_puppet measure fire [^"]*)", ([^;]*)\);', held)
     assert line is not None
     assert line.group(1).endswith(" mode=%s shots=%d")
-    assert 'automatic ? "auto" : "semi"' in held
+    assert line.group(2).endswith('automatic ? "auto" : "semi", g_measureShots + 1')
 
 
 def test_every_reload_kind_is_timed_from_the_press_to_the_end_of_the_reload() -> None:
@@ -1064,6 +1084,48 @@ def test_a_reload_try_adds_loaded_magazines_and_waits_for_the_clip_to_rise() -> 
     # line needs a rise: the try waits for the ammo change.
     assert '"no_loaded_magazine"' in run
     assert "else if (g_measureEndAt < 0.0 && clip > 0 && g_measureRises > 0)" in run
+
+
+def test_without_add_mags_a_reload_try_fills_the_magazines_with_the_game_s_resupply() -> None:
+    games = Keyvalues.parse((PLUGIN.parent / "mapgen_director.games.txt").read_text())
+    signatures = {
+        kv.real_name: kv["linux"] for kv in games.find_key("Games").find_key("insurgency").find_key("Signatures")
+    }
+    # The Linux symbol tug2's insurgency.games.txt gives for Resupply.
+    assert signatures["CINSPlayer::Resupply"] == "@_ZN10CINSPlayer8ResupplyEv"
+    source = _measure_source()
+    prepare = _function(source, "MeasurePrepareMagazines")
+    resupply = prepare.index('"CINSPlayer::Resupply"')
+    assert "StartPrepSDKCall(SDKCall_Player);" in prepare[resupply - 120 : resupply]
+    assert "g_resupply = EndPrepSDKCall();" in prepare[resupply:]
+    adds = _function(source, "MeasureAddMagazines")
+    add = adds.index("if (magazines != Address_Null && g_addMags != null)")
+    assert add < adds.index("else if (g_resupply != null)") < adds.index("SDKCall(g_resupply, client);")
+    # The count after is read from the object the player holds after the call.
+    assert adds.rindex("magazines = MeasureMagazines(client, weapon);") > adds.index("SDKCall(g_resupply, client);")
+    line = re.search(r'"(mapgen_puppet measure_add_mags [^"]*)"', adds)
+    assert line is not None
+    assert " call=%s " in line.group(1)
+
+
+def test_the_measurement_logs_which_game_calls_it_prepared() -> None:
+    source = _measure_source()
+    calls = _function(source, "MeasureLogCalls")
+    for handle in ("g_weaponSwitch", "g_getMagazines", "g_roundCount", "g_addMags", "g_resupply", "g_getMaxClip"):
+        assert f"{handle} != null" in calls
+    begin = _function(source, "MeasureBegin")
+    assert begin.index("mapgen_puppet measure_start") < begin.index("MeasureLogCalls(client);")
+    readme = (PLUGIN.parent / "README.md").read_text()
+    assert "`mapgen_puppet measure_calls uid=U weapon_switch=S get_magazines=G round_count=R add_mags=A" in readme
+
+
+def test_a_magazine_reload_that_loads_a_part_used_magazine_fails_the_try() -> None:
+    run = _function(_measure_source(), "MeasureRunCmd")
+    partial = run.index("if (ended && !roundByRound && clip < g_measureMagazine)")
+    # The check comes before the reload line, so a part-used magazine never gives a clip_after.
+    assert partial < run.index('MeasureFail(client, "partial_magazine");') < run.index("mapgen_puppet measure reload ")
+    readme = (PLUGIN.parent / "README.md").read_text()
+    assert "`partial_magazine`" in readme
 
 
 TIMING_LINE = "mapgen_puppet timing callback=%s calls=%d mean_us=%.1f p99_us=%.1f max_us=%.1f t=%.2f"
