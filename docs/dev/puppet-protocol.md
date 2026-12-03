@@ -50,6 +50,8 @@ Before the plugin presses the fire button, it looks for a teammate in the line o
 
 The radius is 32 units (`LINE_OF_FIRE_RADIUS`). For a shotgun (`ksg`, `m590`, `spas12`, `toz`), it is 64 units (`SHOTGUN_LINE_OF_FIRE_RADIUS`), because the pellets spread. When a teammate blocks the shot, the puppet does not fire. It walks sideways at full speed, away from the side of the teammate, and tries again in the next tick.
 
+After a teammate blocks the shot, the puppet holds fire for longer. The radius grows by 32 units (`LINE_OF_FIRE_RELEASE_MARGIN`) until no teammate comes within it. A rifle then fires again only when every teammate is at least 64 units from the shot, and a shotgun when every teammate is at least 96 units from it. Without this margin, a teammate at the edge of the radius let the puppet fire in every second tick. The Python form is `mapgen.build.puppet_level0.LineOfFireHold`.
+
 Each time a new teammate starts to block the shot of a puppet, the plugin writes one line:
 
 ```

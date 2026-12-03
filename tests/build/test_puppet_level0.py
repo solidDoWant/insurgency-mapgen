@@ -10,6 +10,7 @@ from hypothesis import strategies as st
 from mapgen.build.puppet_level0 import (
     LATERAL_SPACING,
     LINE_OF_FIRE_RADIUS,
+    LINE_OF_FIRE_RELEASE_MARGIN,
     RECOVER_SECONDS,
     SHOTGUN_LINE_OF_FIRE_RADIUS,
     SHOTGUNS,
@@ -18,6 +19,7 @@ from mapgen.build.puppet_level0 import (
     STUCK_SPEED,
     AimErrors,
     FireDecision,
+    LineOfFireHold,
     StuckGuard,
     TickAim,
     aim_key,
@@ -283,6 +285,40 @@ def test_a_teammate_beside_the_shooter_outside_the_radius_does_not_block_the_sho
     )
 
     assert blocker is None
+
+
+def _beside_the_shot(offset: float) -> list[Contact]:
+    return [Contact(13, (300.0, offset, 64.0))]
+
+
+def test_a_blocked_puppet_holds_fire_until_the_teammate_clears_the_release_margin() -> None:
+    hold = LineOfFireHold()
+    eye, target = (0.0, 0.0, 64.0), (800.0, 0.0, 64.0)
+    release = LINE_OF_FIRE_RADIUS + LINE_OF_FIRE_RELEASE_MARGIN
+
+    # A teammate at the edge of the radius blocks; one step out it still blocks, as the puppet holds.
+    assert hold.check(eye, target, _beside_the_shot(LINE_OF_FIRE_RADIUS - 0.5)) is not None
+    assert hold.check(eye, target, _beside_the_shot(LINE_OF_FIRE_RADIUS + 0.5)) is not None
+    assert hold.check(eye, target, _beside_the_shot(release - 0.5)) is not None
+    # Clear of the margin, the puppet fires again, and the plain radius applies to the next block.
+    assert hold.check(eye, target, _beside_the_shot(release)) is None
+    assert hold.check(eye, target, _beside_the_shot(LINE_OF_FIRE_RADIUS + 0.5)) is None
+
+
+def test_a_puppet_never_blocked_fires_past_the_plain_radius() -> None:
+    hold = LineOfFireHold()
+
+    assert hold.check((0.0, 0.0, 64.0), (800.0, 0.0, 64.0), _beside_the_shot(LINE_OF_FIRE_RADIUS + 0.5)) is None
+
+
+def test_a_shotgun_holds_fire_past_its_wider_radius_plus_the_margin() -> None:
+    hold = LineOfFireHold()
+    eye, target = (0.0, 0.0, 64.0), (800.0, 0.0, 64.0)
+
+    assert hold.check(eye, target, _beside_the_shot(SHOTGUN_LINE_OF_FIRE_RADIUS - 0.5), "m590") is not None
+    release = SHOTGUN_LINE_OF_FIRE_RADIUS + LINE_OF_FIRE_RELEASE_MARGIN
+    assert hold.check(eye, target, _beside_the_shot(release - 0.5), "m590") is not None
+    assert hold.check(eye, target, _beside_the_shot(release), "m590") is None
 
 
 def test_a_shotgun_has_a_wider_line_of_fire_than_a_rifle() -> None:

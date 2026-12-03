@@ -48,6 +48,9 @@ AimKey = tuple[str, object] | None
 LINE_OF_FIRE_RADIUS = 32.0
 # A shotgun's pellets spread wider, so its line of fire is wider.
 SHOTGUN_LINE_OF_FIRE_RADIUS = 64.0
+# A puppet that a teammate blocked holds fire until every teammate is this many units further from the
+# shot than the radius, so a teammate at the edge of the radius does not let it fire every other tick.
+LINE_OF_FIRE_RELEASE_MARGIN = 32.0
 # The game's shotguns, by the weapon name of the kill log (`weapon_` prefix removed).
 SHOTGUNS = frozenset({"ksg", "m590", "spas12", "toz"})
 # How far a blocked puppet steps sideways, in units, before it tries the shot again.
@@ -180,9 +183,38 @@ def fire_allowed(aim_at: int | None, observation: Observation) -> bool:
     return aim_at is not None and any(c.id == aim_at for c in observation.enemies)
 
 
-def line_of_fire_radius(weapon: str) -> float:
-    """The line-of-fire radius of `weapon` (a kill-log name, with or without the `weapon_` prefix)."""
-    return SHOTGUN_LINE_OF_FIRE_RADIUS if weapon.removeprefix("weapon_") in SHOTGUNS else LINE_OF_FIRE_RADIUS
+def line_of_fire_radius(weapon: str, held: bool = False) -> float:
+    """The line-of-fire radius of `weapon` (a kill-log name, with or without the `weapon_` prefix).
+
+    `held` is whether a teammate blocked the puppet's last check: the radius then grows by
+    `LINE_OF_FIRE_RELEASE_MARGIN` until no teammate blocks.
+    """
+    radius = SHOTGUN_LINE_OF_FIRE_RADIUS if weapon.removeprefix("weapon_") in SHOTGUNS else LINE_OF_FIRE_RADIUS
+    return radius + LINE_OF_FIRE_RELEASE_MARGIN if held else radius
+
+
+@dataclass
+class LineOfFireHold:
+    """The per-tick line-of-fire check of one puppet, as the plugin's `CheckLineOfFire` keeps it.
+
+    After a teammate blocks a shot, the puppet holds fire until no teammate comes within the radius
+    plus `LINE_OF_FIRE_RELEASE_MARGIN` of the shot.
+    """
+
+    _held: bool = False
+
+    def check(
+        self,
+        eye: Vec3,
+        target: Vec3,
+        allies: Iterable[Contact],
+        weapon: str = "",
+        eyes: Mapping[int, Vec3] | None = None,
+    ) -> Contact | None:
+        """The teammate that blocks this tick's shot, or None when the puppet may fire."""
+        blocker = line_of_fire_blocker(eye, target, allies, line_of_fire_radius(weapon, self._held), eyes)
+        self._held = blocker is not None
+        return blocker
 
 
 def _segment_miss(point: np.ndarray, start: np.ndarray, line: np.ndarray, length2: float) -> float:

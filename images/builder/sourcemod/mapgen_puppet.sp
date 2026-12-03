@@ -124,6 +124,9 @@
 // to the line from the eye to the target, before the target, blocks the shot; a shotgun's is wider.
 #define LINE_OF_FIRE_RADIUS 32.0
 #define SHOTGUN_LINE_OF_FIRE_RADIUS 64.0
+// A puppet that a teammate blocked holds fire until every teammate is this many units further from the
+// shot than the radius, so a teammate at the edge of the radius does not let it fire every other tick.
+#define LINE_OF_FIRE_RELEASE_MARGIN 32.0
 // A primitive steers to its point of the moment; closer than this it holds still.
 #define PRIMITIVE_ARRIVE 1.0
 #define PRIMITIVE_NONE -1
@@ -1827,7 +1830,13 @@ void CheckLineOfFire(int client, const float eye[3], const float view[3], bool &
     AddVectors(eye, heading, aimed);
     float miss;
     int traced;
-    int blocker = TeammateInLineOfFire(client, eye, target, aimed, LineOfFireRadius(client), miss, traced);
+    float radius = LineOfFireRadius(client);
+    if (g_lastBlocker[client] != 0)
+    {
+        // Blocked in the last tick: hold until the teammates clear the margin too.
+        radius += LINE_OF_FIRE_RELEASE_MARGIN;
+    }
+    int blocker = TeammateInLineOfFire(client, eye, target, aimed, radius, miss, traced);
     if (blocker == 0)
     {
         g_lastBlocker[client] = 0;

@@ -12,6 +12,7 @@ import pytest
 from mapgen.build.measure import read_measurements
 from mapgen.build.puppet_level0 import (
     LINE_OF_FIRE_RADIUS,
+    LINE_OF_FIRE_RELEASE_MARGIN,
     RECOVER_SECONDS,
     SHOTGUN_LINE_OF_FIRE_RADIUS,
     SHOTGUNS,
@@ -338,6 +339,9 @@ def test_the_plugin_holds_fire_while_the_engine_trace_or_the_radius_finds_a_team
     names = re.search(r"SHOTGUN_NAMES(?:\[\])+\s*=\s*\{([^}]*)\}", source)
     assert names is not None
     assert frozenset(re.findall(r'"(\w+)"', names.group(1))) == SHOTGUNS
+    margin = re.search(r"#define LINE_OF_FIRE_RELEASE_MARGIN (\S+)", source)
+    assert margin is not None
+    assert float(margin.group(1)) == LINE_OF_FIRE_RELEASE_MARGIN
 
     blocker = _function(source, "TeammateInLineOfFire")
     assert "TR_TraceRayFilterEx(eye, target, MASK_SHOT, RayType_EndPoint, TraceSkipShooter, client)" in blocker
@@ -359,7 +363,7 @@ def test_the_plugin_holds_fire_while_the_engine_trace_or_the_radius_finds_a_team
 
     check = _function(source, "CheckLineOfFire")
     assert "GetAngleVectors(view, heading, NULL_VECTOR, NULL_VECTOR);" in check
-    assert "TeammateInLineOfFire(client, eye, target, aimed, LineOfFireRadius(client), miss, traced)" in check
+    assert "TeammateInLineOfFire(client, eye, target, aimed, radius, miss, traced)" in check
     assert "fire = false;" in check
     assert "Sidestep(eye, target, at, dx, dy);" in check
     run = source[source.index("public Action OnPlayerRunCmd") :]
@@ -378,6 +382,16 @@ def test_the_plugin_logs_a_line_each_time_a_teammate_starts_to_block_the_shot() 
 
     assert '"mapgen_puppet line_of_fire uid=%d blocker=%d team=%d target=%d miss=%.1f trace=%d t=%.2f"' in check
     assert "if (g_lastBlocker[client] != g_blockedBy[client])" in check
+
+
+def test_the_plugin_widens_the_radius_by_the_release_margin_after_a_block() -> None:
+    check = _function(PLUGIN.read_text(), "CheckLineOfFire")
+
+    widen = check.index("radius += LINE_OF_FIRE_RELEASE_MARGIN;")
+    assert check.index("if (g_lastBlocker[client] != 0)") < widen
+    assert widen < check.index("TeammateInLineOfFire(client, eye, target, aimed, radius, miss, traced)")
+    # Clearing the block resets the hold, so the plain radius applies again.
+    assert "g_lastBlocker[client] = 0;" in check
 
 
 def test_the_plugin_logs_the_aimed_agent_with_its_team_target_and_angles() -> None:
