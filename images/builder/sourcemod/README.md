@@ -112,6 +112,15 @@ The plugin writes these lines to the game log. The game log is not open yet when
 | `mapgen_puppet unsupported reason=R` | `R` is `puppet_create` (the server made no fake client), `no_gamedata` (no `ForceRespawn`, so a dead puppet cannot spawn) or `no_usercmd_gamedata` (no `CBasePlayer::ProcessUsercmds`, so the puppets get no user commands and cannot move, turn or fire). The plugin writes `no_usercmd_gamedata` at each round start with puppets. |
 | `mapgen_puppet answer_failed reason=R status=S t=T` | The first bad answer from the brain after a good one. The protocol page lists the reasons. |
 
+### Where the bullets start
+
+The plugin calls `CINSWeapon::FindMuzzle` with `false` as the last argument (`useEyeData`). tug2's `gg2_heavy_ammo.sp` (`TraceShot`) makes the same call. The shot lines of the puppets show `muzzle_offset=0.0`, so the start point that the call gives for a puppet is the eye. This start point is correct for a puppet:
+
+- tug2 found that the muzzle start moves away from the eye only when the player leans. A puppet never leans.
+- The free-aim and sway error is in the direction of the barrel, not in its start point. The plugin aims the barrel to remove this error (see [Barrel aim](../../../docs/dev/puppet-protocol.md#barrel-aim)).
+
+Nobody read the server binary to find out which code path `false` selects, because the agents do not have the binary. If a leaning puppet is added, look at `muzzle_offset` in its shot lines again.
+
 ### Measurement mode
 
 The measurement mode takes engine numbers in the test map `fixture_measure`: the jump height, the highest ledge that a mantle clears, and the fire cycle, magazine size and reload time of weapons. The code is in `mapgen_measure.inc`. The operator runs the round server by hand with these ConVars:

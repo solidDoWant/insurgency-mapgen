@@ -11,6 +11,7 @@ import pytest
 
 from mapgen.build.measure import read_measurements
 from mapgen.build.puppet_level0 import (
+    BARREL_GAIN,
     LINE_OF_FIRE_RADIUS,
     LINE_OF_FIRE_RELEASE_MARGIN,
     RECOVER_SECONDS,
@@ -303,6 +304,7 @@ def test_the_plugin_runs_level_zero_with_the_simulator_s_constants() -> None:
     assert define("MAX_SPEED") == MAX_SPEED
     assert define("MAX_CROUCH_SPEED") == MAX_CROUCH_SPEED
     assert define("FIRE_CONE") == FIRE_CONE
+    assert define("BARREL_GAIN") == BARREL_GAIN
     assert define("CORNER_RADIUS") == CORNER_RADIUS
     assert define("PIE_SWEEP") == PIE_SWEEP
     assert define("PEEK_OFFSET") == PEEK_OFFSET
@@ -516,6 +518,47 @@ def test_the_plugin_fires_only_when_the_bullet_from_the_muzzle_reaches_the_targe
     assert check.index("fire = false;", gate) < check.index("return;", gate)
     # The teammate check runs along the bullet's path too, from the muzzle, before the gate.
     assert check.index("TeammateInLineOfFire(client, muzzle, target, muzzleEnd, radius, miss, traced)") < gate
+
+
+def test_the_plugin_turns_the_view_by_the_barrel_error_at_most_the_turn_rate() -> None:
+    source = PLUGIN.read_text()
+
+    steer = _function(source, "SteerBarrel")
+    # The barrel is where the bullets leave from and the way they go, read before the turn.
+    read = steer.index("ShotPath(client, eye, view, muzzle, barrel);")
+    assert read < steer.index("GetVectorAngles(barrel, barrelAngles);")
+    assert "SubtractVectors(target, muzzle, direction);" in steer
+    # The turn is a share of the angle from the barrel to the target, cut to the tick's step.
+    turn_yaw = "float turnYaw = Clamp(BARREL_GAIN * WrapAngle(wanted[1] + errorYaw - barrelAngles[1]), -step, step);"
+    turn_pitch = (
+        "float turnPitch = Clamp(BARREL_GAIN * WrapAngle(wanted[0] - errorPitch - barrelAngles[0]), -step, step);"
+    )
+    assert read < steer.index(turn_yaw) < steer.index("view[1] = WrapAngle(view[1] + turnYaw);")
+    assert read < steer.index(turn_pitch) < steer.index("view[0] = Clamp(WrapAngle(view[0] + turnPitch), -89.0, 89.0);")
+    assert "offYaw = WrapAngle(barrelAngles[1] + turnYaw - wanted[1]);" in steer
+    assert "offPitch = WrapAngle(barrelAngles[0] + turnPitch - wanted[0]);" in steer
+
+    # Both the intent and a held command aim with it, at the turn rate of the convar.
+    run = _function(source, "RunIntent")
+    assert "float step = g_turnRate.FloatValue * tick;" in run
+    assert re.search(
+        r"SteerBarrel\(client, eye, target, g_intentAimError\[client\]\[0\], g_intentAimError\[client\]\[1\], step, "
+        r"view, offYaw,\s+offPitch\);",
+        run,
+    )
+    # The fire cone holds the barrel, not the view, to the target.
+    assert "FloatAbs(offYaw) <= FIRE_CONE && FloatAbs(offPitch) <= FIRE_CONE" in run
+    assert "TurnToward(view[1], wanted[1]" not in run
+    held = _function(source, "HeldCommandView")
+    assert (
+        "SteerBarrel(client, eye, target, 0.0, 0.0, g_turnRate.FloatValue * GetTickInterval(), view, offYaw, offPitch);"
+        in held
+    )
+    # The muzzle gate still runs on the view the command carries, after the turn.
+    command = source[source.index("public Action OnPlayerRunCmd") :]
+    assert command.index("fire = RunIntent(client, origin, eye, view, dx, dy, input);") < command.index(
+        "CheckLineOfFire(client, eye, view, fire, dx, dy, scale);"
+    )
 
 
 def test_the_plugin_logs_where_the_bullet_leaves_from_on_each_shot() -> None:

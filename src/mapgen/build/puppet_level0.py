@@ -6,7 +6,10 @@ the Python form of the plugin's per-tick aim, so its rules can be tested; the pl
 same constants. It follows the shared aim model of `mapgen.sim.kinematics`:
 
 - A new aim target is not turned to until `MIN_REACTION` seconds after the plugin first holds it.
-- The view then turns at most `TURN_RATE` degrees per second toward the target plus the aim error.
+- The view then turns at most `TURN_RATE` degrees per second so that the barrel, not the view, points at
+  the target plus the aim error. Free aim and sway hold the barrel a few degrees off the view, and the
+  bullets follow the barrel. Each tick the view turns by `BARREL_GAIN` times the angle from the barrel
+  to the target, so it closes a small error over a few ticks and never snaps.
 - The aim error is drawn by the brain once per new target (`AimErrors`), so the plugin needs no random
   source of its own and a recorded stream replays the same errors.
 - The puppet fires only at an enemy it sees (`fire_allowed`); the brain drops any other fire.
@@ -40,6 +43,10 @@ STUCK_SPEED = 20.0
 STUCK_SECONDS = 1.0
 # How long a stuck puppet steps aside before it walks its wished move again.
 RECOVER_SECONDS = 0.5
+
+# The share of the angle from the barrel to the target that the view turns in one tick. Below 1, so the
+# view does not overshoot while the game moves the barrel inside the free-aim deadzone after a turn.
+BARREL_GAIN = 0.5
 
 AimKey = tuple[str, object] | None
 
@@ -119,16 +126,28 @@ class TickAim:
     _since: float = 0.0
 
     def tick(
-        self, key: AimKey, wanted: tuple[float, float] | None, error: tuple[float, float], now: float, dt: float
+        self,
+        key: AimKey,
+        wanted: tuple[float, float] | None,
+        error: tuple[float, float],
+        now: float,
+        dt: float,
+        *,
+        barrel: tuple[float, float] = (0.0, 0.0),
     ) -> tuple[float, float]:
-        """Turn for the tick at `now`; `wanted` is the (yaw, pitch) to the target, or None when it is gone."""
+        """Turn for the tick at `now`; `wanted` is the (yaw, pitch) to the target, or None when it is gone.
+
+        `barrel` is the (yaw, pitch) of the barrel less that of the view, read before the turn.
+        """
         if key != self._key:
             self._key = key
             self._since = now
         if wanted is not None and now >= self._since + MIN_REACTION - 1e-9:
             step = TURN_RATE * dt
-            self.yaw = wrap(turn_toward(self.yaw, wanted[0] + error[0], step))
-            self.pitch = turn_toward(self.pitch, wanted[1] + error[1], step)
+            yaw_error = wrap(wanted[0] + error[0] - self.yaw - barrel[0])
+            pitch_error = wanted[1] + error[1] - self.pitch - barrel[1]
+            self.yaw = wrap(self.yaw + max(-step, min(step, BARREL_GAIN * yaw_error)))
+            self.pitch += max(-step, min(step, BARREL_GAIN * pitch_error))
         return self.yaw, self.pitch
 
 
@@ -392,6 +411,7 @@ def stuck_from_input(lines: Iterable[str]) -> list[tuple[int, float]]:
 
 
 __all__ = [
+    "BARREL_GAIN",
     "AimErrors",
     "AimKey",
     "FireDecision",
