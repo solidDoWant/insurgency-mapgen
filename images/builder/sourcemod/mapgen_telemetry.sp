@@ -25,7 +25,7 @@ public Plugin myinfo =
 {
     name = "mapgen_telemetry",
     author = "insurgency-mapgen",
-    description = "Logs stages, objectives and bot positions of a round",
+    description = "Logs stages, objectives, bot positions, shots and deaths of a round",
     version = "1.0.0",
     url = ""
 };
@@ -56,6 +56,9 @@ public void OnPluginStart()
     HookEvent("round_end", Event_RoundEnd, EventHookMode_PostNoCopy);
     HookEvent("controlpoint_captured", Event_Captured, EventHookMode_Post);
     HookEvent("object_destroyed", Event_Destroyed, EventHookMode_Post);
+    // Both events carry the player's "userid", as tug2's gg2_mstats2.sp reads them.
+    HookEvent("weapon_fire", Event_WeaponFire, EventHookMode_Post);
+    HookEvent("player_death", Event_PlayerDeath, EventHookMode_Post);
     RegServerCmd("mapgen_teleport", Command_Teleport, "mapgen_teleport <x> <y> <z> [max_radius]");
     RegServerCmd("mapgen_objective_state", Command_ObjectiveState, "mapgen_objective_state");
     RegServerCmd("mapgen_damage_cache", Command_DamageCache, "mapgen_damage_cache <stage id>");
@@ -394,6 +397,32 @@ public void Event_Destroyed(Event event, const char[] name, bool dontBroadcast)
     ObjectiveDone("destroyed", "destroyed", event.GetInt("team"));
 }
 
+// One line per weapon_fire or player_death event of a round, for every player but the director's puppet.
+void PlayerEventLine(const char[] kind, Event event)
+{
+    if (!g_running)
+    {
+        return;
+    }
+    int uid = event.GetInt("userid");
+    int client = GetClientOfUserId(uid);
+    if (client <= 0 || !IsClientInGame(client) || IsLeader(client))
+    {
+        return;
+    }
+    LogToGame("mapgen_telemetry %s uid=%d team=%d t=%.2f", kind, uid, GetClientTeam(client), RoundTime());
+}
+
+public void Event_WeaponFire(Event event, const char[] name, bool dontBroadcast)
+{
+    PlayerEventLine("weapon_fire", event);
+}
+
+public void Event_PlayerDeath(Event event, const char[] name, bool dontBroadcast)
+{
+    PlayerEventLine("death", event);
+}
+
 bool IsLeader(int client)
 {
     char name[MAX_NAME_LENGTH];
@@ -420,9 +449,11 @@ public Action Timer_Sample(Handle timer)
             continue;
         }
         float origin[3];
+        float angles[3];
         GetClientAbsOrigin(client, origin);
-        LogToGame("mapgen_telemetry pos uid=%d team=%d x=%.1f y=%.1f z=%.1f t=%.2f",
-            GetClientUserId(client), GetClientTeam(client), origin[0], origin[1], origin[2], t);
+        GetClientEyeAngles(client, angles);
+        LogToGame("mapgen_telemetry pos uid=%d team=%d x=%.1f y=%.1f z=%.1f pitch=%.1f yaw=%.1f t=%.2f",
+            GetClientUserId(client), GetClientTeam(client), origin[0], origin[1], origin[2], angles[0], angles[1], t);
     }
     return Plugin_Continue;
 }

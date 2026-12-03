@@ -22,9 +22,13 @@ The plugin writes to the game log with `LogToGame`. Each line is `mapgen_telemet
 | `damage_cache_failed stage=S reason=R` | The command had bad arguments (`bad_arguments`) or no cache (`no_cache`). |
 | `cleared uid=U team=3 x=X y=Y z=Z` | `mapgen_teleport` first kills each live Insurgent bot that stands inside the `trigger_capture_zone` holding the target point: an enemy in the zone holds the capture. |
 | `objective_state ...` | The server command `mapgen_objective_state` (the objective check sends it when a capture does not complete). Lines: `active=A num=N` (the objective resource's active push point and point count), `cp=I type=T owner=O pos=X Y Z` per control point (type -1 is a capture point), `point=NAME pos=X Y Z` per `point_controlpoint`, and `zone=NAME controlpoint=NAME disabled=D security_inside=S insurgents_inside=I` per `trigger_capture_zone` (`controlpoint` is empty when the plugin cannot read the key; `disabled` is -1 when the entity has no such field). `resource=none` when the game has no objective resource. |
-| `pos uid=U team=T x=X y=Y z=Z t=S` | A live bot's position. One line per bot per sample. |
+| `pos uid=U team=T x=X y=Y z=Z pitch=P yaw=W t=S` | A live bot's position and view direction. One line per bot per sample. `P` and `W` are the eye angles in degrees (`GetClientEyeAngles`). Pitch is from -90 to 90 and is positive when the bot looks down. Older logs have no `pitch` and `yaw`. The reader accepts those lines and gives the sample no view direction. |
+| `weapon_fire uid=U team=T t=S` | The player with user id `U` fired once (the game's `weapon_fire` event). The game raises the event once for each round that a gun fires. |
+| `death uid=U team=T t=S` | The player with user id `U` died (the game's `player_death` event). |
 
 `t` is `GetGameTime()` minus the round start, in game seconds with 2 decimals. The sample timer runs every 5.0 game seconds from the round start. The plugin logs no nav areas; the reader finds them from the map's nav file.
+
+The plugin writes `weapon_fire` and `death` lines for every player, bots, puppets and humans, but not for the director's puppet leader. It writes them only while a round runs. The reader (`mapgen.build.telemetry`) lists them in the round's `fires` and `deaths`.
 
 ## The director
 

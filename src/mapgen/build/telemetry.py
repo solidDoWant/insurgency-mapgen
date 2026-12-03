@@ -6,6 +6,8 @@ the director plugin's ``mapgen_director wave ...`` lines give the reinforcement 
 ``mapgen_director leader_area ...`` lines name the nav area of the puppet leader in each stage, and its
 ``mapgen_director bot_timeline ...`` lines give each Security bot's action, distance to the leader and
 escort-target state every few game seconds.
+A ``pos`` line may carry the bot's eye angles (``pitch`` and ``yaw``, in degrees); lines from before the plugin
+logged them have neither and still read. ``weapon_fire`` and ``death`` lines list when a player fired and died.
 The log is untrusted input: a line that does not parse, or has a missing, non-finite or out-of-range
 value, is skipped and counted, and never stops the build.
 """
@@ -36,12 +38,18 @@ MAX_STAGE = 255
 MAX_AREA = 4_294_967_295
 MAX_COORD = 1_000_000.0
 MAX_TIME = 10_000_000.0
+MAX_UID = 1_000_000_000
+# Source eye angles: pitch is clamped to +-90 degrees; yaw is a heading, at most one turn either way.
+MAX_PITCH = 90.0
+MAX_YAW = 360.0
 _REQUIRED: dict[str, tuple[str, ...]] = {
     "stage_start": ("i",),
     "stage_end": ("i", "reason"),
     "captured": ("i", "team", "t"),
     "destroyed": ("i", "team", "t"),
     "tick_interval": ("s",),
+    "weapon_fire": ("uid", "team", "t"),
+    "death": ("uid", "team", "t"),
     "pos": ("uid", "team", "x", "y", "z", "t"),
     "wave": ("n", "respawned", "stage", "t"),
     "cache_charge": ("stage", "bot", "t"),
@@ -60,6 +68,17 @@ class Sample:
     y: float
     z: float
     t: float
+    pitch: float | None = None
+    yaw: float | None = None
+
+
+@dataclass
+class PlayerEvent:
+    """A ``weapon_fire`` or ``death`` line: the player's user id and team, and the round time."""
+
+    uid: int
+    team: int
+    t: float
 
 
 @dataclass
@@ -75,6 +94,8 @@ class RoundTelemetry:
     caches: list[CacheFall] = field(default_factory=list)
     bot_timeline: list[BotTimeline] = field(default_factory=list)
     leader_areas: list[LeaderArea] = field(default_factory=list)
+    fires: list[PlayerEvent] = field(default_factory=list)
+    deaths: list[PlayerEvent] = field(default_factory=list)
 
 
 @dataclass
@@ -126,6 +147,16 @@ class _Event:
     t: float = 0.0
     sample: Sample | None = None
     seconds: float | None = None
+    player: PlayerEvent | None = None
+
+
+def _angles(fields: dict[str, str]) -> tuple[float | None, float | None]:
+    """The eye angles of a ``pos`` line: both or neither, each within its limit."""
+    if "pitch" not in fields and "yaw" not in fields:
+        return None, None
+    if "pitch" not in fields or "yaw" not in fields:
+        raise _Bad("angles")
+    return _number(fields, "pitch", MAX_PITCH), _number(fields, "yaw", MAX_YAW)
 
 
 def _read(line: str, match: re.Match[str]) -> _Event:
@@ -135,15 +166,27 @@ def _read(line: str, match: re.Match[str]) -> _Event:
         raise _Bad(line[:40])
     fields = _fields(event, match["rest"])
     if event == "pos":
+        pitch, yaw = _angles(fields)
         sample = Sample(
-            uid=_integer(fields, "uid", 1_000_000_000),
+            uid=_integer(fields, "uid", MAX_UID),
             team=_integer(fields, "team", 255),
             x=_number(fields, "x", MAX_COORD),
             y=_number(fields, "y", MAX_COORD),
             z=_number(fields, "z", MAX_COORD),
             t=_number(fields, "t", MAX_TIME),
+            pitch=pitch,
+            yaw=yaw,
         )
         return _Event(event, sample=sample)
+    if event in ("weapon_fire", "death"):
+        player = PlayerEvent(
+            uid=_integer(fields, "uid", MAX_UID),
+            team=_integer(fields, "team", 255),
+            t=_number(fields, "t", MAX_TIME),
+        )
+        if player.uid < 0 or player.team < 0 or player.t < 0:
+            raise _Bad(event)
+        return _Event(event, player=player)
     if event == "tick_interval":
         seconds = _number(fields, "s", 1.0)
         if seconds <= 0:
@@ -298,7 +341,8 @@ def parse_round(lines: Iterable[str]) -> RoundTelemetry:
     respawned per stage over the game rounds, sorted by stage. ``caches`` holds each counted ``destroyed``
     stage, in log order, with ``by`` ``charge`` when a ``cache_charge`` line of that stage came earlier in
     the same game round and ``damage`` otherwise. ``bot_timeline`` summarises the director's per-bot
-    timeline lines (see ``summarise_timeline``); a line that does not parse counts in ``skipped``.
+    timeline lines (see ``summarise_timeline``). ``fires`` and ``deaths`` list the ``weapon_fire`` and
+    ``death`` lines in log order, without the puppet leader. A line that does not parse counts in ``skipped``.
     """
     lines = list(lines)
     leaders = {int(m["uid"]) for line in lines if (m := _LEADER.match(line)) is not None}
@@ -336,6 +380,8 @@ def parse_round(lines: Iterable[str]) -> RoundTelemetry:
                 result.caches.append(CacheFall(stage=event.stage, t=round(event.t, 2), by=by))
         elif event.kind == "tick_interval":
             result.tick_interval = event.seconds
+        elif event.player is not None and event.player.uid not in leaders:
+            (result.fires if event.kind == "weapon_fire" else result.deaths).append(event.player)
         elif event.sample is not None and event.sample.uid not in leaders:
             result.samples.append(event.sample)
     if seen:
