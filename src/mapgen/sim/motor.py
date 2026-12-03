@@ -9,19 +9,10 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from mapgen.sim.intent import Intent
 from mapgen.sim.policy import STANCES, AimAgent, Bools, Command, Ints, PathToArea, TeamCommands
 
 _CROUCH = STANCES.index("crouch")
-
-
-@dataclass(frozen=True)
-class Intent:
-    """What one bot means to do next."""
-
-    move_to: int | None = None  # the nav area to walk to; None stops
-    crouch: bool = False
-    aim_at: int | None = None  # an agent id
-    fire: bool = False
 
 
 def command(intent: Intent) -> Command:
