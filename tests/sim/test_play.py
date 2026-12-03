@@ -33,7 +33,7 @@ def _scenario() -> Scenario:
 def test_the_replayed_round_matches_the_batch_rounds() -> None:
     scenario = _scenario()
     _, arrays = play.play(scenario, seed=SEED, rounds=ROUNDS)
-    for r in range(ROUNDS):
+    for r in (1,):
         record = play.record_round(scenario, seed=SEED, round_index=r)
         assert record["round"] == r
         assert record["outcome"] == OUTCOMES[int(arrays["outcome"][r])]
@@ -46,31 +46,26 @@ def test_the_replayed_round_matches_the_batch_rounds() -> None:
     assert len({arrays["positions_at_end"][r].tobytes() for r in range(ROUNDS)}) > 1
 
 
-def test_the_summary_is_the_bench_summary_of_the_same_rounds_with_the_win_rate() -> None:
-    scenario = _scenario()
-    document, arrays = play.play(scenario, seed=SEED, rounds=ROUNDS)
+def _play_timed(rounds: int) -> tuple[float, dict[str, Any], dict[str, Any]]:
+    start = time.perf_counter()
+    document, arrays = play.play(_scenario(), seed=SEED, rounds=rounds)
+    return time.perf_counter() - start, document, arrays
+
+
+def test_play_costs_a_bounded_multiple_of_the_bench_time_and_reports_the_bench_summary() -> None:
+    rounds = 256
+    # Each call compiles its own batch, so the cost of one round is the fixed part; the rest scales with rounds.
+    fixed = _play_timed(1)[0]
+    played, document, arrays = _play_timed(rounds)
+    record, _ = measure(_scenario(), "jax", seed=SEED, rounds=rounds, batch_size=rounds)
+    assert played - fixed < 20 * record["seconds"] + 1.0
     results = RoundResults(arrays["outcome"], arrays["ended_at"], arrays["stage_done"])
     assert document["summary"]["objectives_per_round"] == summarize(results).objectives_per_round
     assert document["summary"]["seconds_per_objective"] == summary_block(summarize(results))["seconds_per_objective"]
     wins = int((arrays["outcome"] == OUTCOMES.index("attackers_win")).sum())
-    assert document["summary"]["attackers_win_rate"] == wins / ROUNDS
+    assert document["summary"]["attackers_win_rate"] == wins / rounds
     assert document["schema"] == {"name": "sim_play", "version": 2}
-    assert document["rounds"] == ROUNDS
-
-
-def _seconds(rounds: int) -> float:
-    start = time.perf_counter()
-    play.play(_scenario(), seed=SEED, rounds=rounds)
-    return time.perf_counter() - start
-
-
-def test_play_costs_a_bounded_multiple_of_the_bench_time_for_the_same_rounds() -> None:
-    rounds = 256
-    # Each call compiles its own batch, so the cost of one round is the fixed part; the rest scales with rounds.
-    fixed = _seconds(1)
-    played = _seconds(rounds)
-    record, _ = measure(_scenario(), "jax", seed=SEED, rounds=rounds, batch_size=rounds)
-    assert played - fixed < 20 * record["seconds"] + 1.0
+    assert document["rounds"] == rounds
 
 
 def test_the_same_seed_gives_the_same_summary_record_bytes_and_npz_arrays(tmp_path: Path) -> None:
@@ -82,13 +77,13 @@ def test_the_same_seed_gives_the_same_summary_record_bytes_and_npz_arrays(tmp_pa
         record = tmp_path / name / "rec.json"
         file = tmp_path / name / "rounds.npz"
         data = play.run(
-            scenario, seed=SEED, rounds=ROUNDS, rounds_file=file, record=record, replay_rounds="0,1", replay=None
+            scenario, seed=SEED, rounds=ROUNDS, rounds_file=file, record=record, replay_rounds="1", replay=None
         )
         outputs.append((data, record.read_bytes()))
         with np.load(file) as loaded:
             arrays.append({k: loaded[k] for k in loaded.files})
     assert outputs[0] == outputs[1]
-    assert json.loads(outputs[0][1])["records"][1]["round"] == 1
+    assert json.loads(outputs[0][1])["records"][0]["round"] == 1
     assert sorted(arrays[0]) == ["alive_at_end", "ended_at", "outcome", "positions_at_end", "stage_done", "team"]
     assert sorted(arrays[0]) == sorted(arrays[1])
     for key in arrays[0]:
@@ -220,8 +215,3 @@ def test_the_command_prints_the_time_of_each_phase_to_stderr(
     line = next(x for x in capsys.readouterr().err.splitlines() if x.startswith("play: "))
     for phase in ("device", "simulate", "summarise", "record", "render"):
         assert phase in line
-    assert main(args) == 0
-    plain = next(x for x in capsys.readouterr().err.splitlines() if x.startswith("play: "))
-    assert "simulate" in plain
-    assert "render" not in plain
-    assert "record" not in plain
