@@ -652,7 +652,7 @@ def test_nav_server_is_the_x64_server_in_gui_mode_with_rcon(tmp_path: Path) -> N
     i = command.index("+sv_hibernate_when_empty")
     assert command[i + 1] == "0"
     assert pt.xvfb_command() == ["Xvfb", ":99", "-screen", "0", "1024x768x24"]
-    assert pt.NAV_COMMANDS == ("sv_cheats 1", "nav_generate")
+    assert pt.NAV_COMMANDS == ("sv_cheats 1", "nav_area_max_size 3", "nav_generate")
 
 
 def test_round_server_is_srcds_linux_with_its_libraries(tmp_path: Path) -> None:
@@ -1502,3 +1502,10 @@ def test_from_build_naming_a_folder_without_the_nav_is_infrastructure(tmp_path: 
     with pytest.raises(ApplicationError) as caught:
         run(acts.playtest, replace(request(rounds=0), from_build=SOURCE_BUILD))
     assert caught.value.type == "infrastructure"
+
+
+def test_nav_generation_caps_area_sides_at_the_stock_grain() -> None:
+    assert f"nav_area_max_size {pt.NAV_AREA_MAX_SIDE // pt.NAV_GRID_UNITS}" in pt.NAV_COMMANDS
+    assert pt.NAV_COMMANDS.index("nav_generate") > pt.NAV_COMMANDS.index("sv_cheats 1")
+    assert pt.NAV_COMMANDS[-1] == "nav_generate"
+    assert pt.NAV_AREA_MAX_SIDE == 75

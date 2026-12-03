@@ -1084,9 +1084,19 @@ def _add_sim_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParse
     thresholds.set_defaults(handler=_sim_thresholds)
 
 
+def _point(text: str) -> tuple[float, float, float]:
+    try:
+        x, y, z = (float(part) for part in text.split(","))
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(f"expected X,Y,Z numbers, got {text!r}") from error
+    return (x, y, z)
+
+
 def _nav_compare(arguments: argparse.Namespace) -> int:
     try:
-        text = navcompare.compare_json(load_nav(arguments.ours), load_nav(arguments.stock))
+        text = navcompare.compare_json(
+            load_nav(arguments.ours), load_nav(arguments.stock), arguments.point, arguments.radius
+        )
     except (*INPUT_ERRORS, OSError) as error:
         print(f"mapgen: {error}", file=sys.stderr)
         return 1
@@ -1117,6 +1127,15 @@ def _add_nav_compare_parser(commands: "argparse._SubParsersAction[argparse.Argum
     )
     parser.add_argument("ours", type=Path, help="our .nav file")
     parser.add_argument("stock", type=Path, help="a stock map's .nav file")
+    parser.add_argument(
+        "--point",
+        type=_point,
+        action="append",
+        default=[],
+        metavar="X,Y,Z",
+        help="a position (a control point) to count hiding spots around; repeat for more",
+    )
+    parser.add_argument("--radius", type=float, default=1500.0, help="units around each --point (default 1500)")
     parser.set_defaults(handler=_nav_compare)
 
 

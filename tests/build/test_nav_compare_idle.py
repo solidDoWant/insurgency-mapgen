@@ -112,3 +112,29 @@ def test_command_reads_position_lines_from_a_log(tmp_path, capsys: pytest.Captur
     out = json.loads(capsys.readouterr().out)
     assert out["idle_bots"] == 1
     assert out["bots"][0]["bot"] == 7
+
+
+def test_hiding_spots_are_counted_within_the_radius_of_each_point() -> None:
+    near = HidingSpot(id=1, position=(100.0, 0.0, 0.0), flags=1, insurgency_data=0)
+    far = HidingSpot(id=2, position=(1501.0, 0.0, 0.0), flags=1, insurgency_data=0)
+    on_edge = HidingSpot(id=3, position=(1500.0, 0.0, 0.0), flags=1, insurgency_data=0)
+    ours = mesh([dataclasses.replace(area(1, 0.0), hiding_spots=(near, far, on_edge))])
+    result = navcompare.compare(ours, rich_mesh(), points=[(0.0, 0.0, 0.0), (10000.0, 0.0, 0.0)])
+    assert result["ours"]["hiding_spots_near_points"] == [2, 0]
+    assert result["stock"]["hiding_spots_near_points"] == [1, 0]
+    assert "hiding_spots_near_points" not in navcompare.compare(ours, rich_mesh())["ours"]
+
+
+def test_command_counts_hiding_spots_around_points(tmp_path, capsys: pytest.CaptureFixture[str]) -> None:  # type: ignore[no-untyped-def]
+    ours, stock = tmp_path / "a.nav", tmp_path / "b.nav"
+    ours.write_bytes(write_nav(mesh([area(1, 0.0)])))
+    stock.write_bytes(write_nav(rich_mesh()))
+    assert main(["nav-compare", str(ours), str(stock), "--point", "0,0,0", "--radius", "50"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["ours"]["hiding_spots_near_points"] == [0]
+    assert out["stock"]["hiding_spots_near_points"] == [1]
+
+
+def test_area_side_max_is_the_longest_side_of_any_area() -> None:
+    wide = dataclasses.replace(area(2, 100.0), south_east=(500.0, 100.0, 0.0))
+    assert navcompare.describe(mesh([area(1, 0.0), wide]))["area_side_max"] == 400.0
