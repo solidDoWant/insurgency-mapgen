@@ -1,0 +1,379 @@
+// Measurement mode of mapgen_puppet: engine numbers taken by a puppet in the map fixture_measure.
+//
+// With mapgen_puppet_measure 1 the plugin sends no requests to the brain. The first puppet that is
+// ready in a round runs a fixed list of tries, one after another, each at an info_target station of
+// the map: the plugin teleports it to the station, facing +x, waits until it stands still on the
+// floor, then gives the input of the try and logs one "mapgen_puppet measure" line. The line formats
+// are the contract with mapgen.build.measure (docs/dev/puppet-protocol.md, "Measurement lines"):
+//
+// - jump_apex: at measure_jump, one plain jump; the highest rise of the origin above its standing
+//   height until it lands again.
+// - mantle: at each measure_mantle_H, one try for each input variant: "hold" holds jump while it
+//   moves forward; "double" jumps once, and after the apex holds jump again. The try clears the
+//   ledge when the puppet stands on the floor H units above its standing height.
+// - reload: at measure_reload, for each weapon classname in mapgen_puppet_measure_weapons (the
+//   operator takes them from the round server's theater, so none is written here), the plugin gives
+//   the weapon, switches to it with "use", sets m_iClip1 to 0, presses reload for one tick and logs
+//   the game seconds until m_iClip1 changes. "use <classname>" is how tug2's
+//   gg2_bot_smoke_suppress.sp makes a bot switch weapons.
+//
+// A try that cannot run (no weapon given, no switch, no ammo change in time) logs a measure_failed
+// line instead, which the reader ignores, and the plugin goes on with the next try.
+
+#define MEASURE_JUMP 0
+#define MEASURE_MANTLE 1
+#define MEASURE_RELOAD 2
+#define MEASURE_VARIANT_HOLD 0
+#define MEASURE_VARIANT_DOUBLE 1
+#define MEASURE_MAX_TRIES 128
+#define MEASURE_MAX_WEAPONS 8
+#define MEASURE_JUMP_TRIES 5
+#define MEASURE_RELOAD_TRIES 3
+// Long enough for the stamina a jump costs to come back before the next try.
+#define MEASURE_SETTLE_SECONDS 2.0
+#define MEASURE_EQUIP_SECONDS 5.0
+#define MEASURE_LANDED_AFTER 0.2
+#define MEASURE_JUMP_SECONDS 3.0
+#define MEASURE_MANTLE_SECONDS 3.0
+#define MEASURE_RELOAD_SECONDS 15.0
+// How far below the ledge top a standing origin still counts as on the ledge.
+#define MEASURE_LEDGE_SLACK 2.0
+
+#define MEASURE_TELEPORT 0
+#define MEASURE_SETTLE 1
+#define MEASURE_ACT 2
+#define MEASURE_DONE 3
+
+// In MEASURE_VARIANT_HOLD, MEASURE_VARIANT_DOUBLE order.
+char MEASURE_VARIANTS[][] = {"hold", "double"};
+
+ConVar g_measure;
+ConVar g_measureWeapons;
+
+// The puppet that measures in this round, 0 before one is chosen.
+int g_measureClient = 0;
+int g_measureState = MEASURE_DONE;
+int g_measureTry = 0;
+int g_measureTries = 0;
+int g_tryKind[MEASURE_MAX_TRIES];
+int g_tryHeight[MEASURE_MAX_TRIES];
+int g_tryVariant[MEASURE_MAX_TRIES];
+float g_tryStation[MEASURE_MAX_TRIES][3];
+char g_tryWeapon[MEASURE_MAX_TRIES][64];
+// The state of the running try: when its state began, the standing origin, the highest origin
+// height, the step inside the act, and the weapon given for a reload.
+float g_measureSince = 0.0;
+float g_measureStart[3];
+float g_measureTop = 0.0;
+int g_measureStep = 0;
+int g_measureWeapon = INVALID_ENT_REFERENCE;
+
+void MeasureCreateConVars()
+{
+    g_measure = CreateConVar("mapgen_puppet_measure", "0", "1: the first ready puppet runs the engine measurements of fixture_measure and the brain gets no requests", _, true, 0.0, true, 1.0);
+    g_measureWeapons = CreateConVar("mapgen_puppet_measure_weapons", "", "Comma-separated weapon classnames whose reload time the measurement takes");
+}
+
+bool Measuring()
+{
+    return g_measure.BoolValue;
+}
+
+void MeasureReset()
+{
+    g_measureClient = 0;
+    g_measureState = MEASURE_DONE;
+    g_measureTries = 0;
+    g_measureTry = 0;
+    g_measureWeapon = INVALID_ENT_REFERENCE;
+}
+
+void MeasureForget(int client)
+{
+    if (client == g_measureClient)
+    {
+        MeasureReset();
+    }
+}
+
+// The origin of the info_target named `name`; false when the map has none.
+bool MeasureStation(const char[] name, float origin[3])
+{
+    int entity = -1;
+    char found[64];
+    while ((entity = FindEntityByClassname(entity, "info_target")) != -1)
+    {
+        GetEntPropString(entity, Prop_Data, "m_iName", found, sizeof(found));
+        if (StrEqual(found, name))
+        {
+            GetEntPropVector(entity, Prop_Data, "m_vecAbsOrigin", origin);
+            return true;
+        }
+    }
+    return false;
+}
+
+void MeasureAdd(int kind, const float station[3], int height, int input, const char[] weapon)
+{
+    if (g_measureTries >= MEASURE_MAX_TRIES)
+    {
+        return;
+    }
+    g_tryKind[g_measureTries] = kind;
+    g_tryStation[g_measureTries] = station;
+    g_tryHeight[g_measureTries] = height;
+    g_tryVariant[g_measureTries] = input;
+    strcopy(g_tryWeapon[g_measureTries], sizeof(g_tryWeapon[]), weapon);
+    g_measureTries++;
+}
+
+// Builds the list of tries from the stations of the map and the weapon ConVar.
+void MeasureBegin(int client)
+{
+    g_measureClient = client;
+    g_measureTries = 0;
+    g_measureTry = 0;
+    float station[3];
+    if (MeasureStation("measure_jump", station))
+    {
+        for (int i = 0; i < MEASURE_JUMP_TRIES; i++)
+        {
+            MeasureAdd(MEASURE_JUMP, station, 0, 0, "");
+        }
+    }
+    int entity = -1;
+    char name[64];
+    while ((entity = FindEntityByClassname(entity, "info_target")) != -1)
+    {
+        GetEntPropString(entity, Prop_Data, "m_iName", name, sizeof(name));
+        if (StrContains(name, "measure_mantle_") != 0)
+        {
+            continue;
+        }
+        int height = StringToInt(name[15]);
+        if (height <= 0)
+        {
+            continue;
+        }
+        GetEntPropVector(entity, Prop_Data, "m_vecAbsOrigin", station);
+        MeasureAdd(MEASURE_MANTLE, station, height, MEASURE_VARIANT_HOLD, "");
+        MeasureAdd(MEASURE_MANTLE, station, height, MEASURE_VARIANT_DOUBLE, "");
+    }
+    if (MeasureStation("measure_reload", station))
+    {
+        char list[512];
+        char weapons[MEASURE_MAX_WEAPONS][64];
+        g_measureWeapons.GetString(list, sizeof(list));
+        int count = ExplodeString(list, ",", weapons, MEASURE_MAX_WEAPONS, sizeof(weapons[]));
+        for (int w = 0; w < count; w++)
+        {
+            TrimString(weapons[w]);
+            if (weapons[w][0] == '\0')
+            {
+                continue;
+            }
+            for (int i = 0; i < MEASURE_RELOAD_TRIES; i++)
+            {
+                MeasureAdd(MEASURE_RELOAD, station, 0, 0, weapons[w]);
+            }
+        }
+    }
+    LogToGame("mapgen_puppet measure_start uid=%d tries=%d", GetClientUserId(client), g_measureTries);
+    g_measureState = g_measureTries > 0 ? MEASURE_TELEPORT : MEASURE_DONE;
+    if (g_measureTries == 0)
+    {
+        LogToGame("mapgen_puppet measure_failed uid=%d reason=no_stations", GetClientUserId(client));
+    }
+}
+
+void MeasureDropWeapon(int client)
+{
+    int weapon = EntRefToEntIndex(g_measureWeapon);
+    g_measureWeapon = INVALID_ENT_REFERENCE;
+    if (weapon != INVALID_ENT_REFERENCE && weapon > 0)
+    {
+        RemovePlayerItem(client, weapon);
+        AcceptEntityInput(weapon, "Kill");
+    }
+}
+
+void MeasureNext(int client)
+{
+    MeasureDropWeapon(client);
+    g_measureTry++;
+    if (g_measureTry >= g_measureTries)
+    {
+        g_measureState = MEASURE_DONE;
+        LogToGame("mapgen_puppet measure_done uid=%d tries=%d", GetClientUserId(client), g_measureTries);
+        return;
+    }
+    g_measureState = MEASURE_TELEPORT;
+}
+
+void MeasureFail(int client, const char[] reason)
+{
+    LogToGame("mapgen_puppet measure_failed uid=%d kind=%d weapon=%s reason=%s", GetClientUserId(client), g_tryKind[g_measureTry], g_tryWeapon[g_measureTry], reason);
+    MeasureNext(client);
+}
+
+// Fills the user command of the measuring puppet. Other puppets get an empty command.
+Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
+{
+    if (g_measureClient == 0)
+    {
+        if (!PuppetSpawned(client))
+        {
+            return Plugin_Continue;
+        }
+        MeasureBegin(client);
+    }
+    buttons &= ~(INS_FORWARD | INS_BACKWARD | INS_LEFT | INS_RIGHT | INS_DUCK | INS_PRONE | INS_ATTACK1 | INS_JUMP | INS_RELOAD);
+    vel[0] = 0.0;
+    vel[1] = 0.0;
+    vel[2] = 0.0;
+    angles[0] = 0.0;
+    angles[1] = 0.0;
+    angles[2] = 0.0;
+    if (client != g_measureClient || g_measureState == MEASURE_DONE)
+    {
+        return Plugin_Changed;
+    }
+
+    int t = g_measureTry;
+    float now = GetGameTime();
+    float origin[3];
+    GetClientAbsOrigin(client, origin);
+    bool onGround = (GetEntityFlags(client) & FL_ONGROUND) != 0;
+
+    if (g_measureState == MEASURE_TELEPORT)
+    {
+        float still[3] = {0.0, 0.0, 0.0};
+        TeleportEntity(client, g_tryStation[t], angles, still);
+        if (g_tryKind[t] == MEASURE_RELOAD)
+        {
+            int weapon = GivePlayerItem(client, g_tryWeapon[t]);
+            if (weapon == -1)
+            {
+                MeasureFail(client, "give");
+                return Plugin_Changed;
+            }
+            g_measureWeapon = EntIndexToEntRef(weapon);
+            FakeClientCommand(client, "use %s", g_tryWeapon[t]);
+        }
+        g_measureSince = now;
+        g_measureState = MEASURE_SETTLE;
+        return Plugin_Changed;
+    }
+
+    if (g_measureState == MEASURE_SETTLE)
+    {
+        bool ready = onGround && now - g_measureSince >= MEASURE_SETTLE_SECONDS;
+        if (g_tryKind[t] == MEASURE_RELOAD)
+        {
+            int weapon = EntRefToEntIndex(g_measureWeapon);
+            ready = ready && weapon != INVALID_ENT_REFERENCE && GetEntPropEnt(client, Prop_Send, "m_hActiveWeapon") == weapon;
+            if (!ready && now - g_measureSince >= MEASURE_SETTLE_SECONDS + MEASURE_EQUIP_SECONDS)
+            {
+                MeasureFail(client, "equip");
+                return Plugin_Changed;
+            }
+        }
+        if (ready)
+        {
+            g_measureStart = origin;
+            g_measureTop = origin[2];
+            g_measureStep = 0;
+            g_measureSince = now;
+            g_measureState = MEASURE_ACT;
+        }
+        return Plugin_Changed;
+    }
+
+    float elapsed = now - g_measureSince;
+    char map[64];
+    GetCurrentMap(map, sizeof(map));
+    int uid = GetClientUserId(client);
+    if (origin[2] > g_measureTop)
+    {
+        g_measureTop = origin[2];
+    }
+
+    if (g_tryKind[t] == MEASURE_JUMP)
+    {
+        if (g_measureStep == 0)
+        {
+            buttons |= INS_JUMP;
+            g_measureStep = 1;
+        }
+        else if ((onGround && elapsed >= MEASURE_LANDED_AFTER) || elapsed >= MEASURE_JUMP_SECONDS)
+        {
+            LogToGame("mapgen_puppet measure jump_apex map=%s uid=%d apex=%.2f", map, uid, g_measureTop - g_measureStart[2]);
+            MeasureNext(client);
+        }
+        return Plugin_Changed;
+    }
+
+    if (g_tryKind[t] == MEASURE_MANTLE)
+    {
+        bool stood = onGround && origin[2] >= g_measureStart[2] + float(g_tryHeight[t]) - MEASURE_LEDGE_SLACK;
+        if (stood || elapsed >= MEASURE_MANTLE_SECONDS)
+        {
+            LogToGame("mapgen_puppet measure mantle map=%s uid=%d variant=%s height=%d cleared=%d", map, uid, MEASURE_VARIANTS[g_tryVariant[t]], g_tryHeight[t], stood ? 1 : 0);
+            MeasureNext(client);
+            return Plugin_Changed;
+        }
+        vel[0] = MOVE_INPUT;
+        buttons |= INS_FORWARD;
+        if (g_tryVariant[t] == MEASURE_VARIANT_HOLD)
+        {
+            buttons |= INS_JUMP;
+            return Plugin_Changed;
+        }
+        float velocity[3];
+        GetEntPropVector(client, Prop_Data, "m_vecAbsVelocity", velocity);
+        if (g_measureStep == 0)
+        {
+            // The first jump: pressed for one tick.
+            buttons |= INS_JUMP;
+            g_measureStep = 1;
+        }
+        else if (g_measureStep == 1 && velocity[2] > 0.0)
+        {
+            g_measureStep = 2;
+        }
+        else if (g_measureStep == 2 && velocity[2] <= 0.0)
+        {
+            // Past the apex: jump again and hold it.
+            g_measureStep = 3;
+        }
+        if (g_measureStep == 3)
+        {
+            buttons |= INS_JUMP;
+        }
+        return Plugin_Changed;
+    }
+
+    int weapon = EntRefToEntIndex(g_measureWeapon);
+    if (weapon == INVALID_ENT_REFERENCE)
+    {
+        MeasureFail(client, "weapon_gone");
+        return Plugin_Changed;
+    }
+    if (g_measureStep == 0)
+    {
+        // The game reads the empty clip when it runs this command's reload press.
+        SetEntProp(weapon, Prop_Send, "m_iClip1", 0);
+        buttons |= INS_RELOAD;
+        g_measureStep = 1;
+    }
+    else if (GetEntProp(weapon, Prop_Send, "m_iClip1") != 0)
+    {
+        LogToGame("mapgen_puppet measure reload map=%s uid=%d weapon=%s seconds=%.3f", map, uid, g_tryWeapon[t], elapsed);
+        MeasureNext(client);
+    }
+    else if (elapsed >= MEASURE_RELOAD_SECONDS)
+    {
+        MeasureFail(client, "no_ammo_change");
+    }
+    return Plugin_Changed;
+}

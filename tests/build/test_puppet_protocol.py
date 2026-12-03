@@ -9,6 +9,7 @@ from pathlib import Path
 import networkx as nx
 import pytest
 
+from mapgen.build.measure import read_measurements
 from mapgen.build.puppet_protocol import (
     PuppetStep,
     StandInBrain,
@@ -305,3 +306,33 @@ def test_the_plugin_runs_level_zero_with_the_simulator_s_constants() -> None:
     primitives = re.search(r"PRIMITIVE_NAMES(?:\[\])+\s*=\s*\{([^}]*)\}", source)
     assert primitives is not None
     assert tuple(re.findall(r'"(\w+)"', primitives.group(1))) == PRIMITIVES
+
+
+def test_the_plugin_s_measurement_lines_parse_with_the_measurement_reader() -> None:
+    source = PLUGIN.read_text() + (PLUGIN.parent / "mapgen_measure.inc").read_text()
+    assert '#include "mapgen_measure.inc"' in source
+    # Insurgency's own button bits, as tug2's insurgencydy.inc defines them.
+    assert "#define INS_JUMP (1 << 1)" in source
+    assert "#define INS_RELOAD (1 << 11)" in source
+    assert re.search(r'CreateConVar\("mapgen_puppet_measure", "0"', source)
+    assert re.search(r'CreateConVar\("mapgen_puppet_measure_weapons", ""', source)
+    variants = re.search(r"MEASURE_VARIANTS(?:\[\])+\s*=\s*\{([^}]*)\}", source)
+    assert variants is not None
+    assert re.findall(r'"(\w+)"', variants.group(1)) == ["hold", "double"]
+    formats = {f.split()[2]: f for f in re.findall(r'LogToGame\("(mapgen_puppet measure [^"]*)"', source)}
+    assert sorted(formats) == ["jump_apex", "mantle", "reload"]
+
+    lines = [
+        "L 12/03/2026 - 08:00:00: " + formats["jump_apex"] % ("fixture_measure", 7, 55.25),
+        formats["mantle"] % ("fixture_measure", 7, "hold", 64, 1),
+        formats["mantle"] % ("fixture_measure", 7, "double", 68, 0),
+        formats["reload"] % ("fixture_measure", 7, "weapon_m4a1", 2.5),
+    ]
+    document = read_measurements(lines, {"weapon_m4a1": "rifle"})
+
+    assert document["jump_apex"] == {"value": 55.25, "tries": 1}
+    assert document["mantle"] == [
+        {"variant": "double", "highest_cleared": None, "tries": 1},
+        {"variant": "hold", "highest_cleared": 64.0, "tries": 1},
+    ]
+    assert document["reload"] == [{"weapon": "weapon_m4a1", "class": "rifle", "seconds": 2.5, "tries": 1}]

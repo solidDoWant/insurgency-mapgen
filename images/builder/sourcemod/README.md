@@ -2,7 +2,7 @@
 
 The builder image installs MetaMod:Source and SourceMod (both GPL, neither is game content) for the 32-bit Linux round server, and the project plugin `mapgen_telemetry`. The versions are the `MMSOURCE_BUILD` and `SOURCEMOD_BUILD` arguments of `../Dockerfile`. `SHA256SUMS` holds the checksum of each download; the image build stops if one does not match. To move to a newer version, change the argument and the sum together.
 
-The image build compiles `mapgen_telemetry.sp` and `mapgen_director.sp`, which both include `mapgen_cache.inc`, with the 64-bit `spcomp64` that ships in the SourceMod archive. The worker copies the addons into the server clone before it starts a round (`mapgen.build.playtest.install_sourcemod`).
+The image build compiles `mapgen_telemetry.sp` and `mapgen_director.sp`, which both include `mapgen_cache.inc`, and `mapgen_puppet.sp`, which includes `mapgen_measure.inc`, with the 64-bit `spcomp64` that ships in the SourceMod archive. The worker copies the addons into the server clone before it starts a round (`mapgen.build.playtest.install_sourcemod`).
 
 ## Log lines
 
@@ -111,3 +111,26 @@ The plugin writes these lines to the game log. The game log is not open yet when
 | `mapgen_puppet puppet uid=U team=T alive=A t=S` | At each round start, for each puppet. `T` is its team. `A` is 1 when it is alive. |
 | `mapgen_puppet unsupported reason=R` | `R` is `puppet_create` (the server made no fake client), `no_gamedata` (no `ForceRespawn`, so a dead puppet cannot spawn) or `no_usercmd_gamedata` (no `CBasePlayer::ProcessUsercmds`, so the puppets get no user commands and cannot move, turn or fire). The plugin writes `no_usercmd_gamedata` at each round start with puppets. |
 | `mapgen_puppet answer_failed reason=R status=S t=T` | The first bad answer from the brain after a good one. The protocol page lists the reasons. |
+
+### Measurement mode
+
+The measurement mode takes engine numbers in the test map `fixture_measure`: the jump height, the highest ledge that a mantle clears, and the reload time of weapons. The code is in `mapgen_measure.inc`. The operator runs the round server by hand with these ConVars:
+
+- `mapgen_puppet_measure`: 1 turns the mode on. The default is 0. In this mode, the plugin sends no requests to the brain.
+- `mapgen_puppet_measure_weapons`: the weapon classnames whose reload time the plugin measures, separated by commas, 8 at most. The operator takes them from the theater of the round server. The plugin contains no weapon names.
+- `mapgen_puppet_count`: must be 1 or more, because a puppet does the measurements.
+
+In each round, the first puppet that is ready does a list of tries. For each try, the plugin moves the puppet to an `info_target` station of the map, facing +x. When the puppet stands on the floor for 2 game seconds, the plugin gives the input of the try:
+
+1. At `measure_jump`, the puppet jumps 5 times. The plugin logs the highest rise of each jump.
+2. At each `measure_mantle_H` station, the puppet moves forward to the ledge, `H` units high, in two tries. In the `hold` try, it holds jump. In the `double` try, it jumps once, and after the highest point it holds jump again. The try clears the ledge when the puppet stands on the ledge within 3 game seconds.
+3. At `measure_reload`, the plugin measures each weapon 3 times. It gives the weapon and switches to it with `use`. Then it sets the ammo in the magazine (`m_iClip1`) to 0 and presses reload for one tick. The plugin logs the game seconds until `m_iClip1` changes.
+
+The `mapgen_puppet measure` lines are in [`docs/dev/puppet-protocol.md`](../../../docs/dev/puppet-protocol.md). The plugin also writes these lines, which the reader ignores:
+
+| Line | When |
+| --- | --- |
+| `mapgen_puppet measure_start uid=U tries=N` | The puppet with user id `U` starts `N` tries. |
+| `mapgen_puppet measure_failed uid=U reason=no_stations` | The map has no measurement station. |
+| `mapgen_puppet measure_failed uid=U kind=K weapon=W reason=R` | A try did not give a value, and the plugin goes on with the next try. `K` is 0 for a jump, 1 for a mantle and 2 for a reload. `R` is `give` (the game gave no weapon `W`), `equip` (the puppet did not switch to it in 5 game seconds), `weapon_gone` or `no_ammo_change` (`m_iClip1` did not change in 15 game seconds). |
+| `mapgen_puppet measure_done uid=U tries=N` | The puppet finished all tries of the round. |

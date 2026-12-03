@@ -130,6 +130,8 @@ In a measurement run (the map `fixture_measure`, built by `tests/fixtures/src/bu
 - `mapgen_puppet measure mantle map=M uid=U variant=V height=H cleared=C`: one try at the ledge `H` units high, from the station `measure_mantle_H`. `V` names the input that the plugin used (for example `hold` for jump held while moving forward, `double` for a jump and a second jump held after the apex). `C` is 1 when the puppet stood on the ledge, else 0.
 - `mapgen_puppet measure reload map=M uid=U weapon=W seconds=S`: the game seconds from `+reload` to the ammo count changing, at the station `measure_reload`. `W` is the weapon classname.
 
+The plugin writes these lines only when `mapgen_puppet_measure` is 1. The plugin README (`images/builder/sourcemod/README.md`, "Measurement mode") tells how the puppet does each try. In each round, the puppet does 5 jumps, one try of each variant (`hold` and `double`) at each ledge, and 3 reloads for each weapon in `mapgen_puppet_measure_weapons`.
+
 The reader returns, for the jump, the highest apex. For each mantle variant, it returns the highest height with `C` = 1. For each weapon, it returns the median time. The weapon class (`rifle`, `smg`, `shotgun`, `sniper` or `lmg`) of each classname comes from a JSON table that the operator returns with the values. A malformed line, a weapon that is not in the table, or lines from two maps stop the read with an error.
 
 ```text
