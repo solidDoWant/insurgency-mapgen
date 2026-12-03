@@ -399,8 +399,8 @@ def test_the_plugin_widens_the_radius_by_the_release_margin_after_a_block() -> N
 def test_the_plugin_logs_the_aimed_agent_with_its_team_target_and_angles() -> None:
     source = PLUGIN.read_text()
 
-    assert '"agent:%d team=%d target=%.1f,%.1f,%.1f aim_angles=%.1f,%.1f blocked=%d los=%d aim_err=%.1f"' in source
-    assert "GetClientEyePosition(other, target);" in _function(source, "CheckLineOfFire")
+    assert "agent:%d team=%d target_live=" in _function(source, "Timer_Diagnostic")
+    assert "LiveTarget(other, target);" in _function(source, "CheckLineOfFire")
     assert "GetVectorAngles(direction, g_targetAngles[client]);" in _function(source, "CheckLineOfFire")
 
 
@@ -481,8 +481,8 @@ def test_the_plugin_logs_every_hit_a_puppet_lands() -> None:
 def test_the_plugin_turns_on_hit_logging_in_every_round_it_runs() -> None:
     configs = _function(PLUGIN.read_text(), "OnConfigsExecuted")
 
-    assert 'FindConVar("mp_logdetail")' in configs
-    assert ".IntValue = 3;" in configs
+    assert "HoldLogDetail();" in configs
+    assert ".IntValue = LOG_DETAIL;" in _function(PLUGIN.read_text(), "HoldLogDetail")
 
 
 def test_the_plugin_taps_the_trigger_at_the_weapon_s_cycle_rate() -> None:
@@ -534,10 +534,96 @@ def test_the_plugin_logs_each_drop_of_the_magazine_as_a_shot() -> None:
     assert "g_shots[client] += g_clipBefore[client] - clip;" in shot
     line = re.search(r'LogToGame\("(mapgen_puppet shot [^"]*)"', shot)
     assert line is not None
-    assert line.group(1) == "mapgen_puppet shot uid=%d weapon=%s clip_before=%d clip_after=%d sprint=%d t=%.2f"
+    assert line.group(1).startswith("mapgen_puppet shot uid=%d weapon=%s clip_before=%d clip_after=%d sprint=%d ")
     assert "(buttons & INS_SPRINT) != 0" in shot
 
     diagnostic = re.search(r'LogToGame\("(mapgen_puppet input [^"]*)"', source)
     assert diagnostic is not None
     assert " weapon=%s clip=%d shots=%d sprint=%d t=%.2f" in diagnostic.group(1)
     assert "g_shots[client] = 0;" in _function(source, "Timer_Diagnostic")
+
+
+def test_the_plugin_holds_hit_logging_at_level_three_and_logs_it_each_round() -> None:
+    source = PLUGIN.read_text()
+
+    assert "#define LOG_DETAIL 3" in source
+    # The value is set again at each round start, and put back whenever a config changes it.
+    assert "HoldLogDetail();" in _function(source, "OnConfigsExecuted")
+    assert "HoldLogDetail();" in _function(source, "Event_RoundStart")
+    assert "AddChangeHook(LogDetailChanged)" in _function(source, "OnPluginStart")
+    assert "convar.IntValue = LOG_DETAIL;" in _function(source, "LogDetailChanged")
+    hold = _function(source, "HoldLogDetail")
+    assert 'FindConVar("mp_logdetail")' in hold
+    assert '"mapgen_puppet logdetail value=%d before=%d t=%.2f"' in hold
+    assert '"mapgen_puppet logdetail value=missing t=%.2f"' in hold
+
+
+def test_the_plugin_switches_a_weapon_that_fires_on_its_own_to_one_round_per_press() -> None:
+    source = PLUGIN.read_text()
+    # Insurgency's own button bit, as tug2's insurgencydy.inc defines it.
+    assert "#define INS_FIREMODE (1 << 12)" in source
+
+    shot = _function(source, "NoteShot")
+    # More than one round from one trigger press: a burst, which goes on after the trace fails.
+    assert "g_roundsSincePress[client] += g_clipBefore[client] - clip;" in shot
+    assert "if (g_roundsSincePress[client] > 1)" in shot
+    assert "g_switchMode[client] = ref;" in shot
+
+    trigger = _function(source, "TriggerButtons")
+    switch = trigger.index("buttons |= INS_FIREMODE;")
+    assert trigger.index("g_switchMode[client] == g_clipWeapon[client]") < switch
+    # The switch takes the place of the trigger in that command.
+    assert switch < trigger.index("buttons |= INS_ATTACK1;")
+    assert "g_roundsSincePress[client] = 0;" in trigger
+    assert '"mapgen_puppet fire_mode uid=%d weapon=%s t=%.2f"' in trigger
+
+    run = _function(source, "OnPlayerRunCmd")
+    cleared = re.search(r"buttons &= ~\(([^)]*)\);", run)
+    assert cleared is not None
+    assert "INS_FIREMODE" in {b.strip() for b in cleared.group(1).split("|")}
+
+
+def test_the_plugin_aims_and_traces_at_the_live_target_led_by_its_velocity() -> None:
+    source = PLUGIN.read_text()
+
+    lead = _function(source, "Lead")
+    assert 'GetEntPropVector(other, Prop_Data, "m_vecAbsVelocity", velocity);' in lead
+    assert "ScaleVector(velocity, GetTickInterval());" in lead
+    live = _function(source, "LiveTarget")
+    assert "GetClientEyePosition(other, out);" in live
+    assert "Lead(other, out);" in live
+    # Every tick, the view and the line of fire use the led eye position of the target.
+    assert "LiveTarget(other, target);" in _function(source, "RunIntent")
+    assert "LiveTarget(other, target);" in _function(source, "HeldCommandView")
+    assert "LiveTarget(other, target);" in _function(source, "CheckLineOfFire")
+    reaches = _function(source, "ShotReaches")
+    assert "Lead(other, points[p]);" in reaches
+    assert reaches.index("CHEST_HEIGHT_SHARE") < reaches.index("Lead(other, points[p]);")
+
+
+def test_the_plugin_logs_the_live_target_the_brain_s_target_and_the_range() -> None:
+    source = PLUGIN.read_text()
+
+    diagnostic = _function(source, "Timer_Diagnostic")
+    assert (
+        '"agent:%d team=%d target_live=%.1f,%.1f,%.1f target_brain=%s brain_shift=%.1f range=%.1f '
+        'aim_angles=%.1f,%.1f blocked=%d los=%d aim_err=%.1f"'
+    ) in diagnostic
+    # The brain's target is the position the answered request showed it, kept when the answer comes.
+    contacts = _function(source, "AddContacts")
+    assert "g_seenPos[puppet][other] = position;" in contacts
+    assert "g_seen[puppet][other] = true;" in contacts
+    answer = _function(source, "OnAnswer")
+    assert answer.index("KeepBrainView();") < answer.index("ApplyCommand(")
+    check = _function(source, "CheckLineOfFire")
+    assert "g_range[client] = GetVectorDistance(eye, target);" in check
+    assert "GetVectorDistance(g_brainPos[client][other], feet)" in check
+    assert "g_los[client] = 0;" in check
+    assert check.index("g_los[client] = 0;") < check.index("if (other == 0")
+
+    shot = _function(source, "NoteShot")
+    line = re.search(r'LogToGame\("(mapgen_puppet shot [^"]*)"', shot)
+    assert line is not None
+    assert line.group(1) == (
+        "mapgen_puppet shot uid=%d weapon=%s clip_before=%d clip_after=%d sprint=%d target=%d los=%d range=%.1f t=%.2f"
+    )
