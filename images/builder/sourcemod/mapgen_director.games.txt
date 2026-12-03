@@ -93,6 +93,16 @@
 				"library"	"server"
 				"linux"		"@_ZN11CBasePlayer15ProcessUsercmdsEP8CUserCmdiiib"
 			}
+			// Called with SDKCall by mapgen_puppet, not detoured: where a weapon's bullets leave from
+			// and which way they go. CINSWeaponBallistic::FireBullet fires from the position and along
+			// the direction it returns, which follow lean, sway and free aim, not the eye and the view.
+			// Args: (this CINSWeapon*, Vector& pos, Vector& dir, bool useEyeData). The entry and its
+			// use come from tug2.games.txt and gg2_heavy_ammo.sp (TraceShot) in the tug2 repository.
+			"CINSWeapon::FindMuzzle"
+			{
+				"library"	"server"
+				"linux"		"@_ZN10CINSWeapon10FindMuzzleER6VectorS1_b"
+			}
 		}
 		"Functions"
 		{

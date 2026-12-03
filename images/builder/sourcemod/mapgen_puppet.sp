@@ -175,6 +175,8 @@ ConVar g_url;
 ConVar g_turnRate;
 Handle g_forceRespawn = null;
 Handle g_processUsercmds = null;
+// CINSWeapon::FindMuzzle: where the bullets of a weapon leave from and which way they go.
+Handle g_findMuzzle = null;
 // The user command each puppet gets every frame; the game copies it, so it stays zero except for
 // the command number and tick written before each call.
 char g_userCmd[USERCMD_BYTES];
@@ -271,6 +273,12 @@ int g_lastBlocker[MAXPLAYERS + 1];
 // angle in degrees between the view the puppet holds and the line from its eye to the target's eyes.
 int g_los[MAXPLAYERS + 1];
 float g_aimErr[MAXPLAYERS + 1];
+// The bullet's path in the last user command (see ShotPath): the user id of the player that a trace
+// from the muzzle along its direction hit first (0 for none), the distance from the eye to the muzzle,
+// and the angle in degrees between the muzzle direction and the line from the muzzle to the target.
+int g_muzzleHit[MAXPLAYERS + 1];
+float g_muzzleOffset[MAXPLAYERS + 1];
+float g_muzzleErr[MAXPLAYERS + 1];
 // The distance from the eye of the puppet to the live aim point, or -1 with no target.
 float g_range[MAXPLAYERS + 1];
 // Where the brain last saw the target (its feet), as text for the diagnostic line, and how far the
@@ -345,7 +353,19 @@ public void OnPluginStart()
             PrepSDKCall_AddParameter(SDKType_Bool, SDKPass_Plain);
             g_processUsercmds = EndPrepSDKCall();
         }
+        StartPrepSDKCall(SDKCall_Entity);
+        if (PrepSDKCall_SetFromConf(conf, SDKConf_Signature, "CINSWeapon::FindMuzzle"))
+        {
+            PrepSDKCall_AddParameter(SDKType_Vector, SDKPass_ByRef, _, VENCODE_FLAG_COPYBACK);
+            PrepSDKCall_AddParameter(SDKType_Vector, SDKPass_ByRef, _, VENCODE_FLAG_COPYBACK);
+            PrepSDKCall_AddParameter(SDKType_Bool, SDKPass_Plain);
+            g_findMuzzle = EndPrepSDKCall();
+        }
         delete conf;
+    }
+    if (g_findMuzzle == null)
+    {
+        LogError("Could not prepare CINSWeapon::FindMuzzle: the line-of-fire check traces from the eye along the view");
     }
     CreateTimer(DECISION_STEP, Timer_Step, _, TIMER_REPEAT);
     CreateTimer(DIAGNOSTIC_SECONDS, Timer_Diagnostic, _, TIMER_REPEAT);
@@ -1694,10 +1714,10 @@ void NoteShot(int client, int buttons)
     }
     char name[64];
     GetClientWeapon(client, name, sizeof(name));
-    // `target`, `los` and `range` are those of this command's line-of-fire check.
-    LogToGame("mapgen_puppet shot uid=%d weapon=%s clip_before=%d clip_after=%d sprint=%d target=%d los=%d range=%.1f t=%.2f",
+    // `target`, `los`, the muzzle fields and `range` are those of this command's line-of-fire check.
+    LogToGame("mapgen_puppet shot uid=%d weapon=%s clip_before=%d clip_after=%d sprint=%d target=%d los=%d muzzle_hit=%d muzzle_offset=%.1f muzzle_err=%.1f range=%.1f t=%.2f",
         GetClientUserId(client), name, g_clipBefore[client], clip, (buttons & INS_SPRINT) != 0, g_targetUser[client],
-        g_los[client], g_range[client], RoundTime());
+        g_los[client], g_muzzleHit[client], g_muzzleOffset[client], g_muzzleErr[client], g_range[client], RoundTime());
 }
 
 // Turns `current` toward `wanted` by at most `step` degrees, the short way round.
@@ -2072,6 +2092,27 @@ bool ShotReaches(int client, int other, const float eye[3])
     return false;
 }
 
+// Where the next bullet of `client` leaves from (`start`) and its unit direction (`direction`). The
+// game's CINSWeaponBallistic::FireBullet takes both from CINSWeapon::FindMuzzle, which follows lean,
+// sway and free aim, so a bullet can leave far from the eye and off the view. Without that call, or
+// without a weapon, the shot goes from `eye` along `view`. tug2's gg2_heavy_ammo.sp (TraceShot) traces
+// shots the same way.
+void ShotPath(int client, const float eye[3], const float view[3], float start[3], float direction[3])
+{
+    int weapon = GetEntPropEnt(client, Prop_Send, "m_hActiveWeapon");
+    if (g_findMuzzle != null && weapon > MaxClients && IsValidEntity(weapon))
+    {
+        SDKCall(g_findMuzzle, weapon, start, direction, false);
+        if (GetVectorLength(direction) > 0.0)
+        {
+            NormalizeVector(direction, direction);
+            return;
+        }
+    }
+    start = eye;
+    GetAngleVectors(view, direction, NULL_VECTOR, NULL_VECTOR);
+}
+
 // The angle in degrees between the view `view` and the direction `direction`.
 float AimError(const float view[3], const float direction[3])
 {
@@ -2096,6 +2137,9 @@ void CheckLineOfFire(int client, const float eye[3], const float view[3], bool &
     g_targetTeam[client] = 0;
     g_blockedBy[client] = 0;
     g_los[client] = 0;
+    g_muzzleHit[client] = 0;
+    g_muzzleOffset[client] = -1.0;
+    g_muzzleErr[client] = -1.0;
     g_range[client] = -1.0;
     int other = userid != 0 ? GetClientOfUserId(userid) : 0;
     if (other == 0 || !IsClientInGame(other) || !IsPlayerAlive(other))
@@ -2130,6 +2174,28 @@ void CheckLineOfFire(int client, const float eye[3], const float view[3], bool &
     }
     g_aimErr[client] = AimError(view, direction);
     g_los[client] = ShotReaches(client, other, eye) ? 1 : 0;
+    // The bullet's own path: from the muzzle along the muzzle direction, as far as the target and the
+    // overshoot past it that ShotReaches uses.
+    float muzzle[3];
+    float muzzleDirection[3];
+    float muzzleAngles[3];
+    float muzzleEnd[3];
+    float toTarget[3];
+    ShotPath(client, eye, view, muzzle, muzzleDirection);
+    SubtractVectors(target, muzzle, toTarget);
+    GetVectorAngles(muzzleDirection, muzzleAngles);
+    g_muzzleOffset[client] = GetVectorDistance(eye, muzzle);
+    g_muzzleErr[client] = AimError(muzzleAngles, toTarget);
+    muzzleEnd = muzzleDirection;
+    ScaleVector(muzzleEnd, GetVectorLength(toTarget) + SHOT_TRACE_OVERSHOOT);
+    AddVectors(muzzle, muzzleEnd, muzzleEnd);
+    Handle trace = TR_TraceRayFilterEx(muzzle, muzzleEnd, MASK_SHOT, RayType_EndPoint, TraceSkipShooter, client);
+    int muzzleHit = TR_DidHit(trace) ? TR_GetEntityIndex(trace) : -1;
+    delete trace;
+    if (muzzleHit > 0 && muzzleHit <= MaxClients && IsClientInGame(muzzleHit))
+    {
+        g_muzzleHit[client] = GetClientUserId(muzzleHit);
+    }
     if (!fire)
     {
         return;
@@ -2155,6 +2221,19 @@ void CheckLineOfFire(int client, const float eye[3], const float view[3], bool &
         radius += LINE_OF_FIRE_RELEASE_MARGIN;
     }
     int blocker = TeammateInLineOfFire(client, eye, target, aimed, radius, miss, traced);
+    if (blocker == 0)
+    {
+        // The bullet leaves from the muzzle: a teammate between the muzzle and the target, or near
+        // that path, blocks it too.
+        blocker = TeammateInLineOfFire(client, muzzle, target, muzzleEnd, radius, miss, traced);
+    }
+    if (blocker == 0 && muzzleHit != other)
+    {
+        // The bullet from the muzzle would stop in a wall or a prop, or go wide of the target.
+        g_lastBlocker[client] = 0;
+        fire = false;
+        return;
+    }
     if (blocker == 0)
     {
         g_lastBlocker[client] = 0;

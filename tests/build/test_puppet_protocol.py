@@ -457,6 +457,49 @@ def test_the_plugin_fires_only_when_the_engine_shot_trace_reaches_the_target() -
     )
 
 
+def test_the_plugin_fires_only_when_the_bullet_from_the_muzzle_reaches_the_target() -> None:
+    source = PLUGIN.read_text()
+    gamedata = (PLUGIN.parent / "mapgen_director.games.txt").read_text()
+
+    # The game's FireBullet takes the bullet's start and direction from this function.
+    entry = re.search(r'"CINSWeapon::FindMuzzle"\s*\{([^}]*)\}', gamedata)
+    assert entry is not None
+    assert '"linux"\t\t"@_ZN10CINSWeapon10FindMuzzleER6VectorS1_b"' in entry.group(1)
+    start = source[source.index("public void OnPluginStart()") :]
+    start = start[: start.index("\n}\n")]
+    prep = start[start.index('"CINSWeapon::FindMuzzle"') - 200 :]
+    assert "StartPrepSDKCall(SDKCall_Entity);" in prep
+    assert prep.count("PrepSDKCall_AddParameter(SDKType_Vector, SDKPass_ByRef, _, VENCODE_FLAG_COPYBACK);") >= 2
+    assert "g_findMuzzle = EndPrepSDKCall();" in prep
+
+    path = _function(source, "ShotPath")
+    assert "SDKCall(g_findMuzzle, weapon, start, direction, false);" in path
+    # Without the call, the shot goes from the eye along the view.
+    assert "start = eye;" in path
+    assert "GetAngleVectors(view, direction, NULL_VECTOR, NULL_VECTOR);" in path
+
+    check = _function(source, "CheckLineOfFire")
+    gate = check.index("if (blocker == 0 && muzzleHit != other)")
+    trace = check.index("TR_TraceRayFilterEx(muzzle, muzzleEnd, MASK_SHOT, RayType_EndPoint, TraceSkipShooter, client)")
+    assert check.index("ShotPath(client, eye, view, muzzle, muzzleDirection);") < trace < gate
+    assert check.index("fire = false;", gate) < check.index("return;", gate)
+    # The teammate check runs along the bullet's path too, from the muzzle, before the gate.
+    assert check.index("TeammateInLineOfFire(client, muzzle, target, muzzleEnd, radius, miss, traced)") < gate
+
+
+def test_the_plugin_logs_where_the_bullet_leaves_from_on_each_shot() -> None:
+    source = PLUGIN.read_text()
+
+    check = _function(source, "CheckLineOfFire")
+    assert "g_muzzleOffset[client] = GetVectorDistance(eye, muzzle);" in check
+    assert "g_muzzleErr[client] = AimError(muzzleAngles, toTarget);" in check
+    shot = _function(source, "NoteShot")
+    line = re.search(r'LogToGame\("(mapgen_puppet shot [^"]*)"', shot)
+    assert line is not None
+    assert "los=%d muzzle_hit=%d muzzle_offset=%.1f muzzle_err=%.1f range=%.1f" in line.group(1)
+    assert "g_los[client], g_muzzleHit[client], g_muzzleOffset[client], g_muzzleErr[client], g_range[client]" in shot
+
+
 def test_the_plugin_logs_the_angle_between_the_view_and_the_target() -> None:
     source = PLUGIN.read_text()
 
@@ -625,5 +668,6 @@ def test_the_plugin_logs_the_live_target_the_brain_s_target_and_the_range() -> N
     line = re.search(r'LogToGame\("(mapgen_puppet shot [^"]*)"', shot)
     assert line is not None
     assert line.group(1) == (
-        "mapgen_puppet shot uid=%d weapon=%s clip_before=%d clip_after=%d sprint=%d target=%d los=%d range=%.1f t=%.2f"
+        "mapgen_puppet shot uid=%d weapon=%s clip_before=%d clip_after=%d sprint=%d target=%d los=%d"
+        " muzzle_hit=%d muzzle_offset=%.1f muzzle_err=%.1f range=%.1f t=%.2f"
     )
