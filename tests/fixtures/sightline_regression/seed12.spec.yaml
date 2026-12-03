@@ -1,0 +1,791 @@
+areas:
+- id: attacker_start
+  kind: yard
+  min:
+  - 208
+  - 0
+  - 0
+  size:
+  - 640
+  - 640
+  - 256
+- id: loading_yard
+  kind: yard
+  min:
+  - 864
+  - 0
+  - 0
+  size:
+  - 400
+  - 1296
+  - 256
+- id: side_lane
+  kind: yard
+  min:
+  - 0
+  - 0
+  - 0
+  size:
+  - 192
+  - 1936
+  - 256
+- id: carding_room
+  kind: room
+  min:
+  - 208
+  - 656
+  - 0
+  size:
+  - 640
+  - 640
+  - 256
+- id: spinning_hall
+  kind: room
+  min:
+  - 208
+  - 1312
+  - 0
+  size:
+  - 320
+  - 416
+  - 256
+- id: boiler_room
+  kind: room
+  min:
+  - 544
+  - 1312
+  - 0
+  size:
+  - 720
+  - 416
+  - 256
+- id: pipe_corridor
+  kind: room
+  min:
+  - 208
+  - 1744
+  - 0
+  size:
+  - 1056
+  - 192
+  - 256
+- id: mill_floor
+  kind: room
+  min:
+  - 1280
+  - 1744
+  - 0
+  size:
+  - 1024
+  - 816
+  - 384
+- id: canal_yard
+  kind: yard
+  min:
+  - 1280
+  - 1312
+  - 0
+  size:
+  - 640
+  - 416
+  - 256
+- id: warehouse
+  kind: room
+  min:
+  - 1936
+  - 1312
+  - 0
+  size:
+  - 864
+  - 416
+  - 384
+- id: loft_stairs
+  kind: room
+  min:
+  - 2320
+  - 1744
+  - 0
+  size:
+  - 320
+  - 816
+  - 256
+- id: back_hall
+  kind: room
+  min:
+  - 2656
+  - 1744
+  - 0
+  size:
+  - 144
+  - 816
+  - 256
+- id: gatehouse_yard
+  kind: yard
+  min:
+  - 2816
+  - 1312
+  - 0
+  size:
+  - 512
+  - 416
+  - 256
+- id: office_block
+  kind: room
+  min:
+  - 2816
+  - 1744
+  - 0
+  size:
+  - 768
+  - 816
+  - 256
+- id: beyond_room
+  kind: room
+  min:
+  - 3600
+  - 1744
+  - 0
+  size:
+  - 512
+  - 512
+  - 256
+cover:
+- area: attacker_start
+  id: cv_as_1
+  min:
+  - 432
+  - 224
+  - 0
+  size:
+  - 96
+  - 96
+  - 64
+- area: attacker_start
+  id: cv_as_2
+  min:
+  - 640
+  - 432
+  - 0
+  size:
+  - 96
+  - 96
+  - 64
+- area: loading_yard
+  id: cv_ly_1
+  min:
+  - 960
+  - 368
+  - 0
+  size:
+  - 96
+  - 192
+  - 96
+- area: loading_yard
+  id: cv_ly_2
+  min:
+  - 1008
+  - 880
+  - 0
+  size:
+  - 128
+  - 96
+  - 64
+- area: side_lane
+  id: cv_sl_1
+  min:
+  - 64
+  - 1008
+  - 0
+  size:
+  - 64
+  - 64
+  - 64
+- area: carding_room
+  id: cv_cr_1
+  min:
+  - 400
+  - 800
+  - 0
+  size:
+  - 96
+  - 96
+  - 64
+- area: carding_room
+  id: cv_cr_2
+  min:
+  - 640
+  - 1008
+  - 0
+  size:
+  - 96
+  - 96
+  - 96
+- area: spinning_hall
+  id: cv_sh_1
+  min:
+  - 320
+  - 1472
+  - 0
+  size:
+  - 96
+  - 64
+  - 64
+- area: boiler_room
+  id: cv_br_1
+  min:
+  - 704
+  - 1600
+  - 0
+  size:
+  - 128
+  - 64
+  - 96
+- area: boiler_room
+  id: cv_br_2
+  min:
+  - 944
+  - 1536
+  - 0
+  size:
+  - 128
+  - 96
+  - 96
+- area: boiler_room
+  id: cv_br_3
+  min:
+  - 1088
+  - 1376
+  - 0
+  size:
+  - 96
+  - 96
+  - 96
+- area: pipe_corridor
+  id: cv_pc_1
+  min:
+  - 736
+  - 1808
+  - 0
+  size:
+  - 64
+  - 64
+  - 64
+- area: canal_yard
+  id: cv_cy_1
+  min:
+  - 1472
+  - 1456
+  - 0
+  size:
+  - 96
+  - 96
+  - 64
+- area: canal_yard
+  id: cv_cy_2
+  min:
+  - 1664
+  - 1568
+  - 0
+  size:
+  - 128
+  - 96
+  - 96
+- area: mill_floor
+  id: cv_mf_1
+  min:
+  - 1536
+  - 2000
+  - 0
+  size:
+  - 128
+  - 128
+  - 128
+- area: mill_floor
+  id: cv_mf_2
+  min:
+  - 1856
+  - 2208
+  - 0
+  size:
+  - 128
+  - 128
+  - 128
+- area: mill_floor
+  id: cv_mf_3
+  min:
+  - 1792
+  - 1856
+  - 0
+  size:
+  - 96
+  - 96
+  - 64
+- area: warehouse
+  id: cv_wh_1
+  min:
+  - 2112
+  - 1440
+  - 0
+  size:
+  - 128
+  - 128
+  - 96
+- area: warehouse
+  id: cv_wh_2
+  min:
+  - 2336
+  - 1536
+  - 0
+  size:
+  - 128
+  - 128
+  - 128
+- area: warehouse
+  id: cv_wh_3
+  min:
+  - 2528
+  - 1408
+  - 0
+  size:
+  - 96
+  - 96
+  - 96
+- area: loft_stairs
+  id: cv_ls_1
+  min:
+  - 2432
+  - 2048
+  - 0
+  size:
+  - 96
+  - 96
+  - 64
+- area: back_hall
+  id: cv_bh_1
+  min:
+  - 2656
+  - 2272
+  - 0
+  size:
+  - 96
+  - 64
+  - 64
+- area: gatehouse_yard
+  id: cv_gy_1
+  min:
+  - 3040
+  - 1440
+  - 0
+  size:
+  - 96
+  - 96
+  - 64
+- area: gatehouse_yard
+  id: cv_gy_2
+  min:
+  - 3200
+  - 1584
+  - 0
+  size:
+  - 128
+  - 96
+  - 64
+- area: office_block
+  id: cv_ob_1
+  min:
+  - 3040
+  - 2048
+  - 0
+  size:
+  - 128
+  - 128
+  - 96
+- area: office_block
+  id: cv_ob_2
+  min:
+  - 3312
+  - 2288
+  - 0
+  size:
+  - 128
+  - 96
+  - 96
+- area: beyond_room
+  id: cv_by_1
+  min:
+  - 3792
+  - 1936
+  - 0
+  size:
+  - 96
+  - 96
+  - 64
+map:
+  light:
+    brightness: 200
+    pitch: -50
+    yaw: 200
+  min_spawn_points: 32
+  name: gen0012c
+  sky_height: 768
+mapspec: 1
+openings:
+- between:
+  - attacker_start
+  - loading_yard
+  height: 192
+  id: o_as_ly
+  kind: gap
+  offset: 192
+  sill: null
+  width: 192
+- between:
+  - loading_yard
+  - carding_room
+  height: 128
+  id: o_ly_cr
+  kind: door
+  offset: 320
+  sill: null
+  width: 128
+- between:
+  - attacker_start
+  - side_lane
+  height: 192
+  id: o_as_sl
+  kind: gap
+  offset: 384
+  sill: null
+  width: 128
+- between:
+  - side_lane
+  - carding_room
+  height: 128
+  id: o_sl_cr
+  kind: door
+  offset: 64
+  sill: null
+  width: 128
+- between:
+  - carding_room
+  - spinning_hall
+  height: 128
+  id: o_cr_sh
+  kind: door
+  offset: 64
+  sill: null
+  width: 128
+- between:
+  - spinning_hall
+  - boiler_room
+  height: 128
+  id: o_sh_br
+  kind: door
+  offset: 160
+  sill: null
+  width: 128
+- between:
+  - side_lane
+  - pipe_corridor
+  height: 128
+  id: o_sl_pc
+  kind: door
+  offset: 32
+  sill: null
+  width: 128
+- between:
+  - pipe_corridor
+  - boiler_room
+  height: 128
+  id: o_pc_br
+  kind: door
+  offset: 64
+  sill: null
+  width: 128
+- between:
+  - pipe_corridor
+  - mill_floor
+  height: 128
+  id: o_pc_mf
+  kind: door
+  offset: 32
+  sill: null
+  width: 128
+- between:
+  - boiler_room
+  - canal_yard
+  height: 192
+  id: o_br_cy
+  kind: gap
+  offset: 272
+  sill: null
+  width: 80
+- between:
+  - canal_yard
+  - mill_floor
+  height: 192
+  id: o_cy_mf
+  kind: gap
+  offset: 128
+  sill: null
+  width: 128
+- between:
+  - canal_yard
+  - warehouse
+  height: 192
+  id: o_cy_wh
+  kind: gap
+  offset: 192
+  sill: null
+  width: 192
+- between:
+  - mill_floor
+  - loft_stairs
+  height: 128
+  id: o_mf_ls
+  kind: door
+  offset: 560
+  sill: null
+  width: 48
+- between:
+  - loft_stairs
+  - warehouse
+  height: 128
+  id: o_ls_wh
+  kind: door
+  offset: 96
+  sill: null
+  width: 128
+- between:
+  - warehouse
+  - gatehouse_yard
+  height: 192
+  id: o_wh_gy
+  kind: gap
+  offset: 16
+  sill: null
+  width: 128
+- between:
+  - gatehouse_yard
+  - office_block
+  height: 128
+  id: o_gy_ob
+  kind: door
+  offset: 224
+  sill: null
+  width: 128
+- between:
+  - loft_stairs
+  - back_hall
+  height: 128
+  id: o_ls_bh
+  kind: door
+  offset: 656
+  sill: null
+  width: 128
+- between:
+  - back_hall
+  - office_block
+  height: 128
+  id: o_bh_ob
+  kind: door
+  offset: 336
+  sill: null
+  width: 128
+- between:
+  - office_block
+  - beyond_room
+  height: 128
+  id: o_ob_by
+  kind: door
+  offset: 192
+  sill: null
+  width: 128
+ramps: []
+stages:
+- attackers:
+    area: attacker_start
+    points: 32
+    zone:
+      min:
+      - 224
+      - 16
+      - 0
+      size:
+      - 400
+      - 400
+      - 128
+  block_zones: []
+  defenders:
+    area: boiler_room
+    points: 32
+    zone:
+      min:
+      - 544
+      - 1312
+      - 0
+      size:
+      - 720
+      - 416
+      - 256
+  id: s1
+  objective:
+    kind: capture
+    position: null
+    zone:
+      min:
+      - 216
+      - 664
+      - 0
+      size:
+      - 624
+      - 624
+      - 128
+- attackers:
+    area: carding_room
+    points: 32
+    zone:
+      min:
+      - 208
+      - 672
+      - 0
+      size:
+      - 400
+      - 400
+      - 128
+  block_zones: []
+  defenders:
+    area: office_block
+    points: 32
+    zone:
+      min:
+      - 2816
+      - 1744
+      - 0
+      size:
+      - 768
+      - 816
+      - 256
+  id: s2
+  objective:
+    kind: cache
+    position:
+    - 1040
+    - 1488
+    - 16
+    zone: null
+- attackers:
+    area: carding_room
+    points: 32
+    zone:
+      min:
+      - 208
+      - 656
+      - 0
+      size:
+      - 640
+      - 640
+      - 256
+  block_zones: []
+  defenders:
+    area: loft_stairs
+    points: 32
+    zone:
+      min:
+      - 2320
+      - 1744
+      - 0
+      size:
+      - 320
+      - 816
+      - 256
+  id: s3
+  objective:
+    kind: capture
+    position: null
+    zone:
+      min:
+      - 1288
+      - 1752
+      - 0
+      size:
+      - 1008
+      - 800
+      - 128
+- attackers:
+    area: mill_floor
+    points: 32
+    zone:
+      min:
+      - 1280
+      - 1744
+      - 0
+      size:
+      - 1024
+      - 816
+      - 384
+  block_zones: []
+  defenders:
+    area: office_block
+    points: 32
+    zone:
+      min:
+      - 2816
+      - 1744
+      - 0
+      size:
+      - 768
+      - 816
+      - 256
+  id: s4
+  objective:
+    kind: capture
+    position: null
+    zone:
+      min:
+      - 1944
+      - 1320
+      - 0
+      size:
+      - 848
+      - 400
+      - 128
+- attackers:
+    area: warehouse
+    points: 32
+    zone:
+      min:
+      - 1952
+      - 1328
+      - 0
+      size:
+      - 752
+      - 384
+      - 128
+  block_zones: []
+  defenders:
+    area: side_lane
+    points: 32
+    zone:
+      min:
+      - 0
+      - 0
+      - 0
+      size:
+      - 192
+      - 1936
+      - 256
+  id: s5
+  objective:
+    kind: capture
+    position: null
+    zone:
+      min:
+      - 2824
+      - 1752
+      - 0
+      size:
+      - 752
+      - 800
+      - 128
+targets: []

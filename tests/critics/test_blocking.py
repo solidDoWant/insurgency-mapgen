@@ -148,7 +148,7 @@ def test_objective_check_reports_spawns_that_did_not_move() -> None:
 def test_no_kills_over_all_rounds_names_stage_one_spawns_and_objective() -> None:
     found = run(summary=summary(rounds=rounds(kills=0)))
     assert [(f.kind, f.item) for f in found] == [("no_kills", 5)]
-    assert found[0].spec_ids == ("armory", "plaza", "stage_plaza", "start")
+    assert found[0].spec_ids == ("plaza", "rear_yard", "stage_plaza", "start")
 
 
 def test_one_kill_in_total_is_enough() -> None:

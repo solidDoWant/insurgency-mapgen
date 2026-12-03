@@ -18,18 +18,13 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from mapgen.spec.lint import _place_openings, objective_area
+from mapgen.spec.lint import _place_openings, objective_area, ramp_boxes, spawn_cells
 from mapgen.spec.model import Box, Finding, Spec, Stage
+from mapgen.spec.rays import Point, grid_axis, spread_points, zone_pairs, zone_rays
 
-EYE_STANDING = 64
-EYE_CROUCHED = 46
-EYE_HEIGHTS = (EYE_STANDING, EYE_CROUCHED)
 # A wall slab is 16 thick; stepping by 8 cannot jump over one.
 RAY_STEP = 8
-SAMPLE_INSET = 16
-SAMPLES_PER_AXIS = 3
-
-Point = tuple[int, int, int]
+SAMPLE_INSET = 0
 
 
 @dataclass(frozen=True, order=True)
@@ -59,7 +54,7 @@ def _capture_points(spec: Spec, stage: Stage) -> list[Point]:
         return [goal.position] if goal.position is not None else []
     area = objective_area(spec, stage)
     floor = area.min[2] if area is not None else goal.zone.min[2]
-    return _samples(goal.zone, floor, area.box if area is not None else None)
+    return spread_points(_samples(goal.zone, floor, area.box if area is not None else None))
 
 
 def _samples(zone: Box, floor: int, within: Box | None = None) -> list[Point]:
@@ -73,17 +68,31 @@ def _samples(zone: Box, floor: int, within: Box | None = None) -> list[Point]:
             low = high = (zone.min[axis] + zone.max[axis]) // 2
             if within is not None:
                 low = high = min(max(low, within.min[axis]), within.max[axis])
-        steps = SAMPLES_PER_AXIS - 1
-        axes.append(sorted({low + (high - low) * i // steps for i in range(SAMPLES_PER_AXIS)}))
+        axes.append(grid_axis(low, high))
     return [(x, y, floor) for x in axes[0] for y in axes[1]]
 
 
+def _clip(zone: Box, within: Box) -> Box | None:
+    low = [max(zone.min[i], within.min[i]) for i in range(3)]
+    high = [min(zone.max[i], within.max[i]) for i in range(3)]
+    if any(h < lo for lo, h in zip(low, high, strict=True)):
+        return None
+    return Box(min=(low[0], low[1], low[2]), size=(high[0] - low[0], high[1] - low[1], high[2] - low[2]))
+
+
 def _spawn_points(spec: Spec, stage: Stage, role: str) -> list[Point]:
+    """The spawn points the build lays in the zone, spread as the compiled check spreads them."""
     spawn = stage.attackers if role == "attackers" else stage.defenders
     if spawn is None:
         return []
     area = next((a for a in spec.areas if a.id == spawn.area), None)
-    return _samples(spawn.zone, area.min[2] if area is not None else spawn.zone.min[2], area.box if area else None)
+    if area is None:
+        return _samples(spawn.zone, spawn.zone.min[2])
+    covers = [c.box for c in spec.cover if c.area == area.id] + ramp_boxes(spec).get(area.id, [])
+    # Cells outside the area are never clear, so a zone far larger than its area costs no more cells.
+    inside = _clip(spawn.zone, area.box)
+    cells = spawn_cells(inside, area, covers, spawn.points) if inside is not None else []
+    return spread_points([(x, y, area.min[2]) for x, y in cells])
 
 
 def zone_points(spec: Spec, zone: Zone) -> list[Point]:
@@ -205,23 +214,17 @@ def _covered(points: np.ndarray, boxes: np.ndarray) -> np.ndarray:
 
 
 def see_each_other(scene: Scene, first: list[Point], second: list[Point]) -> tuple[Point, Point] | None:
-    """The first ray (standing, then crouched; sample pairs in order) that gets through, or None."""
-    rays = [((a[0], a[1], a[2] + eye), (b[0], b[1], b[2] + eye)) for eye in EYE_HEIGHTS for a in first for b in second]
+    """The first ray (standing, zone top, crouched; sample pairs in order) that gets through, or None."""
+    rays = [((int(a[0]), int(a[1]), int(a[2])), (int(b[0]), int(b[1]), int(b[2]))) for a, b in zone_rays(first, second)]
     found = scene.first_clear(rays)
     return None if found is None else rays[found]
 
 
 def _pairs(spec: Spec) -> list[tuple[str, bool, Zone, Zone]]:
-    pairs = []
-    stages = spec.stages
-    for index, stage in enumerate(stages):
-        pairs.append((stage.id, False, Zone(stage.id, "capture"), Zone(stage.id, "attackers")))
-        pairs.append((stage.id, False, Zone(stage.id, "capture"), Zone(stage.id, "defenders")))
-        pairs.append((stage.id, False, Zone(stage.id, "attackers"), Zone(stage.id, "defenders")))
-        if index + 1 < len(stages):
-            after = stages[index + 1].id
-            pairs.append((stage.id, True, Zone(stage.id, "defenders"), Zone(after, "attackers")))
-    return pairs
+    ids = [stage.id for stage in spec.stages]
+    return [
+        (ids[i], counter, Zone(ids[x[0]], x[1]), Zone(ids[y[0]], y[1])) for i, counter, x, y in zone_pairs(len(ids))
+    ]
 
 
 _CACHE: dict[str, tuple[Sight, ...]] = {}

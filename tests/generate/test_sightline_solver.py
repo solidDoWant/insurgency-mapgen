@@ -54,20 +54,23 @@ def two_ray_data() -> dict[str, Any]:
 
 
 def corridor_data() -> dict[str, Any]:
-    """A spawn room as wide as its one door (already the narrowest door), looking into a big room at a cache."""
+    """A spawn room two doors wide with the narrowest door, its spawn points on two rows, looking at a cache.
+
+    One narrow door cannot hide both rows from the cache, whatever its offset, so only an L-entry ends the sight.
+    """
     return {
         "mapspec": 1,
         "map": {"name": "t", "sky_height": 512, "light": LIGHT, "min_spawn_points": 0},
         "areas": [
-            {"id": "w", "kind": "room", "min": [0, 96, 0], "size": [256, 48, 128]},
+            {"id": "w", "kind": "room", "min": [0, 96, 0], "size": [256, 128, 128]},
             {"id": "e", "kind": "room", "min": [272, 0, 0], "size": [528, 512, 128]},
         ],
         "openings": [_door("door", "w", "e", 0, 48)],
         "stages": [
             {
                 "id": "s1",
-                "objective": {"kind": "cache", "position": [704, 400, 0]},
-                "attackers": {"area": "w", "zone": {"min": [0, 96, 0], "size": [256, 48, 128]}, "points": 0},
+                "objective": {"kind": "cache", "position": [704, 160, 0]},
+                "attackers": {"area": "w", "zone": {"min": [0, 96, 0], "size": [256, 128, 128]}, "points": 4},
             }
         ],
     }
@@ -81,9 +84,9 @@ def test_the_two_reported_sight_lines_are_both_gone_after_solving() -> None:
     spec = _spec(two_ray_data())
     assert [f.message for f in sightline_findings(spec)] == [
         "in stage s2 the capture zone and the defenders spawn zone see each other: "
-        "the ray from (2480, -400, 64) to (1632, -1344, 64) is not blocked",
+        "the ray from (2464, -416, 64) to (1648, -1328, 64) is not blocked",
         "in stage s3 the capture zone and the attackers spawn zone see each other: "
-        "the ray from (2600, 1704, 64) to (1808, 1328, 64) is not blocked",
+        "the ray from (2584, 1776, 64) to (1824, 1344, 64) is not blocked",
     ]
     fixed, _ = solve(spec)
     assert sightline_findings(fixed) == []
