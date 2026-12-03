@@ -58,7 +58,8 @@ def test_the_gif_has_one_frame_for_each_step_at_the_requested_size(tmp_path: Pat
     ticks = len(json.loads(record.read_bytes())["records"][0]["ticks"])
     expected = len({*range(0, ticks, 7), ticks - 1})
     with Image.open(gif) as image:
-        assert image.size == (200, 200)
+        assert image.size[0] == 200
+        assert image.size[1] % 2 == 0
         assert getattr(image, "n_frames", 0) == expected
     assert ticks > 7
 
@@ -76,7 +77,8 @@ def test_the_mp4_opens_with_the_requested_size(tmp_path: Path) -> None:
     frames = list(reader.iter_data())
     reader.close()
     assert len(frames) == len({*range(0, ticks, 10), ticks - 1})
-    assert frames[0].shape[:2] == (128, 128)
+    assert frames[0].shape[1] == 128
+    assert frames[0].shape[0] % 2 == 0
 
 
 @pytest.mark.parametrize("text", ["", "x", "-1", "3"])
@@ -126,3 +128,34 @@ def test_the_record_lists_each_death_at_the_tick_the_agent_stops_living() -> Non
         at = next(i for i, t in enumerate(ticks) if t["tick"] == death["tick"])
         assert ticks[at - 1]["alive"][death["agent"]]
         assert not ticks[at]["alive"][death["agent"]]
+
+
+def _frame() -> Image.Image:
+    scenario = _scenario()
+    record = play.record_round(scenario, seed=SEED, round_index=0)
+    return play.draw_frames(scenario.sim_map, record, size=400, step=1000)[0]
+
+
+def test_a_wide_map_fills_the_frame_width_without_stretching() -> None:
+    image = _frame()
+    area = {play.AREA_FILL, play.AREA_EDGE}
+    pixels = image.load()
+    assert pixels is not None
+    legend_top = image.size[1] - play.LEGEND_BAND
+    points = [(x, y) for y in range(legend_top) for x in range(image.size[0]) if pixels[x, y] in area]
+    width = max(x for x, _ in points) - min(x for x, _ in points) + 1
+    depth = max(y for _, y in points) - min(y for _, y in points) + 1
+    assert width >= 0.9 * image.size[0]
+    assert width / depth == pytest.approx(10.0, rel=0.05)  # the map is ten times as wide as deep
+
+
+def test_every_frame_shows_the_legend_colours() -> None:
+    image = _frame()
+    legend = image.crop((0, image.size[1] - play.LEGEND_BAND, image.size[0], image.size[1]))
+    colours = {c for _, c in legend.getcolors(maxcolors=1 << 20) or []}
+    for colour in (*play.TEAM_COLOURS, play.DEAD_COLOUR, *play.OBJECTIVE_COLOURS):
+        assert colour in colours
+
+
+def test_the_same_record_gives_the_same_pixels() -> None:
+    assert _frame().tobytes() == _frame().tobytes()

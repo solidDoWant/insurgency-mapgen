@@ -44,6 +44,7 @@ DEAD_COLOUR: Final = (150, 150, 150)
 OBJECTIVE_COLOURS: Final = ((240, 200, 60), (90, 200, 120))  # active, taken
 VIDEO_SUFFIXES: Final = (".mp4", ".gif")
 FPS: Final = 10
+LEGEND_BAND: Final = 38  # pixels under the map
 
 
 class _Play:
@@ -180,23 +181,62 @@ def record_bytes(records: Sequence[dict[str, Any]]) -> bytes:
 
 @dataclass(frozen=True)
 class View:
-    """Where the map's areas fall in a `size` x `size` picture."""
+    """Where the map's areas fall in the picture.
+
+    The picture is `width` pixels wide. The map keeps its aspect ratio and fills the width (or, for a
+    tall map, the `size` height limit), centred. Under the map is a band for the legend, so the
+    height follows the map. Both sizes are even for the MP4 encoder.
+    """
 
     scale: float
     min_x: float
     max_y: float
     pad: float
+    left: float
+    width: int
+    height: int
+    band: int
 
     @classmethod
     def of(cls, sim_map: SimMap, size: int) -> View:
         xs = [c[0] for a in sim_map.areas for c in a.corners]
         ys = [c[1] for a in sim_map.areas for c in a.corners]
         pad = size * 0.04
-        span = max(max(xs) - min(xs), max(ys) - min(ys), 1.0)
-        return cls((size - 2 * pad) / span, min(xs), max(ys), pad)
+        band = LEGEND_BAND
+        dx, dy = max(max(xs) - min(xs), 1.0), max(max(ys) - min(ys), 1.0)
+        scale = min((size - 2 * pad) / dx, max(size - 2 * pad - band, 1.0) / dy)
+        width = size - size % 2
+        height = math.ceil(2 * pad + dy * scale + band)
+        height += height % 2
+        left = (width - dx * scale) / 2
+        return cls(scale, min(xs), max(ys), pad, left, width, height, band)
 
     def point(self, x: float, y: float) -> tuple[float, float]:
-        return self.pad + (x - self.min_x) * self.scale, self.pad + (self.max_y - y) * self.scale
+        return self.left + (x - self.min_x) * self.scale, self.pad + (self.max_y - y) * self.scale
+
+
+def _legend(draw: ImageDraw.ImageDraw, view: View) -> None:
+    """Colour keys in the band under the map: teams, the death cross and the objective circles."""
+    top = view.height - view.band
+    text = (230, 230, 230)
+    draw.rectangle((0, top, view.width, view.height), fill=BACKGROUND)  # hides the cones that reach into it
+    x, y = view.pad, top + 4
+    for i, (colour, label) in enumerate(
+        ((TEAM_COLOURS[0], "attackers"), (TEAM_COLOURS[1], "defenders"), (DEAD_COLOUR, "death"))
+    ):
+        cx, cy = x + 5, y + 6
+        if i < 2:
+            draw.ellipse((cx - 4, cy - 4, cx + 4, cy + 4), fill=colour)
+        else:
+            draw.line((cx - 4, cy - 4, cx + 4, cy + 4), fill=colour, width=2)
+            draw.line((cx - 4, cy + 4, cx + 4, cy - 4), fill=colour, width=2)
+        draw.text((x + 14, y), label, fill=text)
+        x += 14 + 6 * len(label) + 12
+    x, y = view.pad, top + 20
+    for colour, label in ((OBJECTIVE_COLOURS[0], "objective (active)"), (OBJECTIVE_COLOURS[1], "objective (taken)")):
+        draw.ellipse((x + 1, y + 2, x + 9, y + 10), outline=colour, width=2)
+        draw.text((x + 14, y), label, fill=text)
+        x += 14 + 6 * len(label) + 12
 
 
 def _facings(record: dict[str, Any]) -> list[list[float]]:
@@ -219,8 +259,8 @@ def _facings(record: dict[str, Any]) -> list[list[float]]:
     return out
 
 
-def _base(sim_map: SimMap, view: View, size: int) -> Image.Image:
-    image = Image.new("RGB", (size, size), BACKGROUND)
+def _base(sim_map: SimMap, view: View) -> Image.Image:
+    image = Image.new("RGB", (view.width, view.height), BACKGROUND)
     draw = ImageDraw.Draw(image)
     for area in sim_map.areas:
         polygon = [view.point(c[0], c[1]) for c in area.corners]
@@ -235,7 +275,7 @@ def draw_frames(sim_map: SimMap, record: dict[str, Any], *, size: int, step: int
     if step < 1:
         raise WorkloadError("the frame step must be at least 1 tick")
     view = View.of(sim_map, size)
-    base = _base(sim_map, view, size)
+    base = _base(sim_map, view)
     facings = _facings(record)
     ticks = record["ticks"]
     chosen = sorted({*range(0, len(ticks), step), len(ticks) - 1})
@@ -277,6 +317,7 @@ def draw_frames(sim_map: SimMap, record: dict[str, Any], *, size: int, step: int
                 r = 7 * size / 512
                 draw.line((x - r, y - r, x + r, y + r), fill=DEAD_COLOUR, width=max(2, size // 200))
                 draw.line((x - r, y + r, x + r, y - r), fill=DEAD_COLOUR, width=max(2, size // 200))
+        _legend(ImageDraw.Draw(image), view)
         seconds = t["tick"] * record["tick_seconds"]
         draw.text(
             (view.pad, 4),
