@@ -32,6 +32,9 @@
 // it never snaps. The brain applies the aim model (reaction delay, aim error) when it picks the
 // target.
 //
+// With mapgen_puppet_measure 1 the plugin talks to no brain: one puppet runs the engine
+// measurements of mapgen_measure.inc instead.
+//
 // A command may carry a level-0 intent (mapgen.sim.intent). The plugin then runs level 0 itself in
 // every tick, between the brain's 10 Hz answers, as mapgen.sim.kinematics does in the simulator:
 // walk to a point at the asked speed, cut to the game's speed; the primitives pie_corner, peek and
@@ -45,7 +48,7 @@
 //
 // Button bits are Insurgency's, not the Source SDK's: they come from tug2's
 // plugins/sourcemod/scripting/include/insurgencydy.inc (INS_ATTACK1, INS_DUCK, INS_PRONE,
-// INS_FORWARD, INS_BACKWARD, INS_LEFT, INS_RIGHT). m_iCurrentStance is 2 when prone, as tug2's
+// INS_FORWARD, INS_BACKWARD, INS_LEFT, INS_RIGHT, INS_JUMP, INS_RELOAD). m_iCurrentStance is 2 when prone, as tug2's
 // gg2_burn.sp reads it. ForceRespawn comes from mapgen_director.games.txt, as mapgen_director uses it.
 
 #include <sourcemod>
@@ -90,6 +93,8 @@
 #define INS_BACKWARD (1 << 5)
 #define INS_LEFT (1 << 9)
 #define INS_RIGHT (1 << 10)
+#define INS_JUMP (1 << 1)
+#define INS_RELOAD (1 << 11)
 
 #define MOVE_POINT -1
 #define AIM_NONE 0
@@ -136,6 +141,8 @@ char AIM_NAMES[][] = {"none", "agent", "point"};
 // Unit vectors on the map plane, in DIRECTION_NAMES order: +x is east, +y is north.
 float DIRECTION_X[] = {0.0, 0.0, 0.70710678, 1.0, 0.70710678, 0.0, -0.70710678, -1.0, -0.70710678};
 float DIRECTION_Y[] = {0.0, 1.0, 0.70710678, 0.0, -0.70710678, -1.0, -0.70710678, 0.0, 0.70710678};
+
+#include "mapgen_measure.inc"
 
 ConVar g_count;
 ConVar g_url;
@@ -230,6 +237,7 @@ public void OnPluginStart()
     g_count = CreateConVar("mapgen_puppet_count", "0", "Number of Security puppets", _, true, 0.0, true, float(MAX_PUPPETS));
     g_url = CreateConVar("mapgen_puppet_url", "http://127.0.0.1:27080/step", "The brain's step URL");
     g_turnRate = CreateConVar("mapgen_puppet_turn_rate", "360.0", "Largest view turn in degrees per game second", _, true, 1.0);
+    MeasureCreateConVars();
     AutoExecConfig(true, "mapgen_puppet");
     HookEvent("round_start", Event_RoundStart, EventHookMode_PostNoCopy);
     HookEvent("round_end", Event_RoundEnd, EventHookMode_PostNoCopy);
@@ -294,6 +302,7 @@ public void OnClientPutInServer(int client)
 public void OnClientDisconnect(int client)
 {
     ForgetSquad(client);
+    MeasureForget(client);
     for (int i = 0; i < g_puppetCount; i++)
     {
         if (g_puppets[i] == client)
@@ -690,6 +699,7 @@ public void Event_RoundStart(Event event, const char[] name, bool dontBroadcast)
 {
     g_roundStart = GetGameTime();
     g_roundLive = true;
+    MeasureReset();
     g_lastAnswer = GetGameTime();
     int wanted = g_count.IntValue;
     if (wanted > 0)
@@ -940,7 +950,7 @@ JSONObject Observe(int client, float t)
 
 public Action Timer_Step(Handle timer)
 {
-    if (!g_roundLive || g_puppetCount == 0)
+    if (!g_roundLive || g_puppetCount == 0 || Measuring())
     {
         return Plugin_Continue;
     }
@@ -1566,6 +1576,10 @@ public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3
     if (!g_roundLive || !IsPuppet(client) || !IsPlayerAlive(client))
     {
         return Plugin_Continue;
+    }
+    if (Measuring())
+    {
+        return MeasureRunCmd(client, buttons, vel, angles);
     }
     float eye[3];
     float origin[3];

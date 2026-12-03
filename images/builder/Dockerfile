@@ -48,7 +48,8 @@ ARG RIPEXT_DIGEST=c3afa6173b2d5210110e139b00cfb03f04c5615f44840d83be46aa60fc4976
 WORKDIR /build
 COPY images/builder/sourcemod/SHA256SUMS images/builder/sourcemod/mapgen_telemetry.sp \
      images/builder/sourcemod/mapgen_director.sp images/builder/sourcemod/mapgen_director.games.txt \
-     images/builder/sourcemod/mapgen_cache.inc images/builder/sourcemod/mapgen_puppet.sp ./
+     images/builder/sourcemod/mapgen_cache.inc images/builder/sourcemod/mapgen_puppet.sp \
+     images/builder/sourcemod/mapgen_measure.inc ./
 RUN <<EOT
 curl -fsSLO "https://mms.alliedmods.net/mmsdrop/${MMSOURCE_BUILD%.*}/mmsource-${MMSOURCE_BUILD}-linux.tar.gz"
 curl -fsSLO "https://sm.alliedmods.net/smdrop/${SOURCEMOD_BUILD%.*}/sourcemod-${SOURCEMOD_BUILD}-linux.tar.gz"
