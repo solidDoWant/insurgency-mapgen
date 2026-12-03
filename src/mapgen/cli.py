@@ -86,6 +86,7 @@ from mapgen.report.built import (
 )
 from mapgen.report.html import INDEX_FILE, REPORT_FILE, render_index, render_report
 from mapgen.report.plan import PlanError, read_events, read_heat, render_plan, write_plans
+from mapgen.sim import evolve as sim_evolve
 from mapgen.sim.calibrate import (
     FIT_ITERATIONS,
     FIT_POPULATION,
@@ -1022,6 +1023,30 @@ def _sim_calibrate(arguments: argparse.Namespace) -> int:
     return 0
 
 
+def _sim_evolve(arguments: argparse.Namespace) -> int:
+    try:
+        maps = sim_evolve.load_maps(
+            arguments.cache or sim_cache_dir(),
+            arguments.corpus or default_corpus_dir(),
+            arguments.stock,
+            arguments.map,
+        )
+        settings = sim_evolve.EvolveSettings(
+            seed=arguments.seed,
+            population=arguments.population,
+            generations=arguments.generations,
+            opponents=arguments.opponents,
+            rounds=arguments.rounds,
+        )
+        paths = sim_evolve.write_documents(sim_evolve.evolve(maps, settings), arguments.out)
+    except (sim_evolve.EvolveError, *INPUT_ERRORS, OSError) as error:
+        print(f"mapgen: {error}", file=sys.stderr)
+        return 1
+    for path in paths:
+        print(path)
+    return 0
+
+
 def _sim_thresholds(arguments: argparse.Namespace) -> int:
     try:
         report = json.loads(arguments.report.read_text(encoding="utf-8"))
@@ -1079,6 +1104,30 @@ def _add_sim_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParse
     calibrate.add_argument("--max-iterations", type=int, default=FIT_ITERATIONS, help="generations of the fit")
     calibrate.add_argument("--population", type=int, default=FIT_POPULATION, help="population multiplier of the fit")
     calibrate.set_defaults(handler=_sim_calibrate)
+    evolve = sim_commands.add_parser(
+        "evolve",
+        help="co-evolve attacker and defender policies and write the archive and hall of fame",
+        description=(
+            "Evolve two populations of the layered policies' parameters against each other on the stock maps "
+            "of the sim cache and the generated maps given with --map. Writes archive.json, hall-of-fame.json "
+            "and summary.json to --out and prints their paths. The same seed, maps and settings give the same bytes."
+        ),
+    )
+    evolve.add_argument("--out", type=Path, required=True, help="output directory")
+    evolve.add_argument(
+        "--stock", action="append", default=[], metavar="NAME", help="a stock map (default: all in the cache)"
+    )
+    evolve.add_argument(
+        "--map", action="append", default=[], type=Path, metavar="BSP", help="a generated map's BSP; repeatable"
+    )
+    evolve.add_argument("--cache", type=Path, default=None, help=f"the sim cache (default: ${SIM_CACHE_ENV})")
+    evolve.add_argument("--corpus", type=Path, default=None, help="the corpus directory (for the stock maps' BSPs)")
+    evolve.add_argument("--seed", type=int, default=1)
+    evolve.add_argument("--population", type=int, default=sim_evolve.EvolveSettings.population)
+    evolve.add_argument("--generations", type=int, default=sim_evolve.EvolveSettings.generations)
+    evolve.add_argument("--opponents", type=int, default=sim_evolve.EvolveSettings.opponents)
+    evolve.add_argument("--rounds", type=int, default=sim_evolve.EvolveSettings.rounds, help="rounds in one match")
+    evolve.set_defaults(handler=_sim_evolve)
     thresholds = sim_commands.add_parser(
         "thresholds",
         help="play the stock maps with the fitted parameters and write the simulator thresholds",

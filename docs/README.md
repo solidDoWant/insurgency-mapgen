@@ -60,6 +60,7 @@ docs/dev/
   sim-rules.md             The engagement model, the checkpoint rules and the game settings they read.
   sim-scripted.md          The scripted attacker and defender policies and the driver that runs them.
   sim-calibrate.md        Calibrating the simulator against engine telemetry and the rank-agreement report.
+  sim-evolve.md           Co-evolving the attacker and defender policies: hall of fame and style archive.
   human-trace.md          The anonymised human-trace format and how the simulator reads it.
   build-worker.md          The build worker: its activities, retries and how it starts.
 
