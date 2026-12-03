@@ -47,6 +47,7 @@ from mapgen.build.models import (
 )
 from mapgen.build.summary import write_summary
 from mapgen.build.workflow import Baseline, BuildMap
+from mapgen.sim import evolve
 from tests.build.temporal_server import start_test_server
 
 STOCK = "ministry_coop"
@@ -988,3 +989,17 @@ def test_the_puppet_intents_option_defaults_to_off_and_accepts_on() -> None:
     assert read_baseline_request(baseline_body(map="ministry")).puppet_intents is False
     assert read_upload(make_tar(good_files(puppet_intents=True)))[0].puppet_intents is True
     assert read_baseline_request(baseline_body(map="ministry", puppet_intents=True)).puppet_intents is True
+
+
+def test_the_puppet_strategy_option_defaults_to_off_and_takes_a_full_genome_inside_the_bounds() -> None:
+    names = evolve.names(evolve.ATTACK)
+    genome = {n: float(v) for n, v in zip(names, evolve.default_vector(evolve.ATTACK), strict=True)}
+    assert read_upload(make_tar(good_files()))[0].puppet_strategy is None
+    assert read_upload(make_tar(good_files(puppet_strategy=genome)))[0].puppet_strategy == genome
+    assert read_baseline_request(baseline_body(map="ministry", puppet_strategy=genome)).puppet_strategy == genome
+    high = evolve.bounds(evolve.ATTACK)[0][1]
+    for bad in ({**genome, names[0]: high + 1.0}, {k: v for k, v in genome.items() if k != names[0]}, {"x": 1.0}):
+        with pytest.raises(UploadError):
+            read_upload(make_tar(good_files(puppet_strategy=bad)))
+        with pytest.raises(UploadError):
+            read_baseline_request(baseline_body(map="ministry", puppet_strategy=bad))

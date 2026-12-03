@@ -74,6 +74,7 @@ from mapgen.build.playtest import (
     check_stock_map_name,
 )
 from mapgen.build.summary import summary_json
+from mapgen.sim.evolve import ATTACK, EvolveError, genome_vector
 
 GATEWAY_SCHEMA_VERSION = 1
 PORT = 8080
@@ -105,6 +106,16 @@ _CLIENT: web.AppKey[Client] = web.AppKey("client", Client)
 _ROOT: web.AppKey[Path] = web.AppKey("root", Path)
 _TOKEN: web.AppKey[str] = web.AppKey("token", str)
 _STARTED_ACTIVITY = EventType.EVENT_TYPE_ACTIVITY_TASK_STARTED
+
+
+def _checked_strategy(value: dict[str, float] | None) -> dict[str, float] | None:
+    """A strategy must be a full attackers' genome inside the parameter bounds."""
+    if value is not None:
+        try:
+            genome_vector(ATTACK, value)
+        except EvolveError as error:
+            raise ValueError(f"puppet_strategy: {error}") from error
+    return value
 
 
 class BuildOptions(pydantic.BaseModel):
@@ -140,6 +151,12 @@ class BuildOptions(pydantic.BaseModel):
     puppet_fire: bool = True
     puppet_hold: bool = False
     puppet_intents: bool = False
+    puppet_strategy: dict[str, float] | None = None
+
+    @pydantic.field_validator("puppet_strategy")
+    @classmethod
+    def _known_strategy(cls, value: dict[str, float] | None) -> dict[str, float] | None:
+        return _checked_strategy(value)
 
     @pydantic.model_validator(mode="after")
     def _consistent_rounds(self) -> BuildOptions:
@@ -187,6 +204,12 @@ class BaselineRequest(pydantic.BaseModel):
     puppet_fire: bool = True
     puppet_hold: bool = False
     puppet_intents: bool = False
+    puppet_strategy: dict[str, float] | None = None
+
+    @pydantic.field_validator("puppet_strategy")
+    @classmethod
+    def _known_strategy(cls, value: dict[str, float] | None) -> dict[str, float] | None:
+        return _checked_strategy(value)
 
     @pydantic.field_validator("map")
     @classmethod
@@ -481,6 +504,7 @@ async def _post_baseline(request: web.Request) -> web.Response:
         puppet_fire=baseline.puppet_fire,
         puppet_hold=baseline.puppet_hold,
         puppet_intents=baseline.puppet_intents,
+        puppet_strategy=baseline.puppet_strategy,
     )
     return await _start(request, "Baseline", folder, build, kind="baseline")
 
@@ -518,6 +542,8 @@ async def _start(
         stored["puppet_hold"] = True
     if build.puppet_intents:
         stored["puppet_intents"] = True
+    if build.puppet_strategy is not None:
+        stored["puppet_strategy"] = build.puppet_strategy
     if kind != "build":
         stored["kind"] = kind
     (folder / REQUEST_FILE).write_text(json.dumps(stored, indent=2, sort_keys=True) + "\n")

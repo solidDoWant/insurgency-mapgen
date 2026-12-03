@@ -11,6 +11,7 @@ import hashlib
 import sys
 from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
 from mapgen.build.remote import pack_request
 from mapgen.build.speccheck import require_written_map, written_map_warnings
@@ -30,9 +31,10 @@ def request_options(
     puppet_fire: bool = True,
     puppet_hold: bool = False,
     puppet_intents: bool = False,
-) -> dict[str, int]:
+    puppet_strategy: Mapping[str, float] | None = None,
+) -> dict[str, Any]:
     """The ``options.json`` members; optional ones are left out when unset."""
-    options: dict[str, int] = {"rounds": rounds, "round_minutes": round_minutes, "timescale": timescale}
+    options: dict[str, Any] = {"rounds": rounds, "round_minutes": round_minutes, "timescale": timescale}
     if tickrate is not None:
         options["tickrate"] = tickrate
     if bots_per_team is not None:
@@ -50,6 +52,8 @@ def request_options(
         options["puppet_hold"] = True
     if puppet_intents:
         options["puppet_intents"] = True
+    if puppet_strategy is not None:
+        options["puppet_strategy"] = dict(puppet_strategy)
     return options
 
 

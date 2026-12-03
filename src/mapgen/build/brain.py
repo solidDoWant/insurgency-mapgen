@@ -35,6 +35,7 @@ from mapgen.build.puppet_protocol import (
     write_response,
 )
 from mapgen.sim import motor
+from mapgen.sim.evolve import ATTACK, decode, genome_vector
 from mapgen.sim.intent import Intent, IntentPolicy
 from mapgen.sim.layered import LayeredAttackerFactory
 from mapgen.sim.map import SimMap
@@ -251,12 +252,24 @@ class BrainServer:
 
 
 def attacker_brain(
-    sim_map: SimMap, seed: int, *, fire: bool = True, hold: bool = False, intents: bool = False
+    sim_map: SimMap,
+    seed: int,
+    *,
+    fire: bool = True,
+    hold: bool = False,
+    intents: bool = False,
+    strategy: Mapping[str, float] | None = None,
 ) -> PuppetBrain:
     """The brain the build worker runs: scripted attackers with the default parameters.
 
     With `intents`, the attackers play through the layered skills (`mapgen.sim.layered`) and the brain
-    sends their level-0 intents, which the plugin carries out every tick.
+    sends their level-0 intents, which the plugin carries out every tick. A `strategy` (an attackers' genome
+    of the co-evolution, by parameter name) sets the level-1 and level-2 parameters of those layered attackers
+    and so implies `intents`; it replays a simulated strategy in the engine with the same code.
     """
-    factory: PolicyFactory = LayeredAttackerFactory() if intents else ScriptedAttackerFactory()
+    factory: PolicyFactory
+    if strategy is not None:
+        factory = LayeredAttackerFactory(*decode(ATTACK, genome_vector(ATTACK, strategy)))
+    else:
+        factory = LayeredAttackerFactory() if intents else ScriptedAttackerFactory()
     return PuppetBrain(sim_map, factory, seed, fire=fire, hold=hold)

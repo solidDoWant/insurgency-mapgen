@@ -24,7 +24,7 @@ and settings give the same JSON bytes.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Final
@@ -105,6 +105,20 @@ def bounds(side: int) -> list[tuple[float, float]]:
 def default_vector(side: int) -> Vector:
     defaults = {**vars(ScriptedParams()), **vars(SkillParams())}
     return np.array([defaults[n] for n in names(side)], dtype=np.float64)
+
+
+def genome_vector(side: int, genome: Mapping[str, float]) -> Vector:
+    """The vector of a genome given by parameter name; every name must be present and inside its bounds."""
+    expected = names(side)
+    if set(genome) != set(expected):
+        raise EvolveError(f"a {SIDES[side]} genome has exactly the parameters {', '.join(expected)}")
+    vector = np.array([genome[n] for n in expected], dtype=np.float64)
+    if not np.all(np.isfinite(vector)):
+        raise EvolveError("a genome parameter is not a finite number")
+    for n, value, (low, high) in zip(expected, vector, bounds(side), strict=True):
+        if not low <= value <= high:
+            raise EvolveError(f"{n} is {value}, outside {low} to {high}")
+    return vector
 
 
 def clip(side: int, vector: Genes) -> Vector:

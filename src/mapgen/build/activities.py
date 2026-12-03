@@ -717,6 +717,7 @@ class BuildActivities:
                         fire=request.puppet_fire,
                         hold=request.puppet_hold,
                         intents=request.puppet_intents,
+                        strategy=request.puppet_strategy,
                     ),
                     brain_port(number),
                     folder / recording_name(number),

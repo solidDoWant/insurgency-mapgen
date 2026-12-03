@@ -24,6 +24,7 @@ from mapgen.build.puppet_protocol import (
     write_request,
     write_response,
 )
+from mapgen.sim import evolve
 from mapgen.sim.intent import IntentPolicy
 from mapgen.sim.layered import LayeredAttackerFactory
 from mapgen.sim.policy import (
@@ -198,3 +199,32 @@ def test_the_default_brain_sends_no_intents() -> None:
     brain = attacker_brain(two_route_map(), SEED)
 
     assert all(c.intent is None for body in _requests() for c in read_response(brain.handle(body)))
+
+
+def test_a_brain_with_a_strategy_plays_the_layered_attackers_of_that_genome_in_wire_form() -> None:
+    sim = two_route_map()
+    names = evolve.names(evolve.ATTACK)
+    genes = {n: high for n, (_, high) in zip(names, evolve.bounds(evolve.ATTACK), strict=True)}
+    brain = attacker_brain(sim, SEED, strategy=genes)
+    policy = LayeredAttackerFactory(*evolve.decode(evolve.ATTACK, [genes[n] for n in names]))(
+        sim, StageState(0), derive_seed(SEED, ATTACK), ATTACK
+    )
+    assert isinstance(policy, IntentPolicy)
+    locate = area_locator(sim)
+    graph = sim.graph()
+    sent = 0
+    for body in _requests():
+        observations = read_request(body, locate).observations
+        wire = read_response(brain.handle(body))
+        for o, w, i in zip(observations, wire, policy.act_intents(observations), strict=True):
+            point = None if i.move_to is None else next_waypoint(graph, o.nav_area, i.move_to)
+            assert w.intent == replace(i, move_to=None, move_point=point if i.move_point is None else i.move_point)
+            sent += 1
+    assert sent
+
+
+def test_a_strategy_outside_the_parameter_bounds_is_refused_by_the_brain() -> None:
+    genes = dict.fromkeys(evolve.names(evolve.ATTACK), 0.0)
+    genes[evolve.names(evolve.ATTACK)[0]] = 1e9
+    with pytest.raises(evolve.EvolveError):
+        attacker_brain(two_route_map(), SEED, strategy=genes)
