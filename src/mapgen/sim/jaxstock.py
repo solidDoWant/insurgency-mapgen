@@ -250,9 +250,7 @@ def _stock_defend(
     stage = jnp.where(obs.objective_index >= 0, obs.objective_index, 0)
     # One draw of uniform numbers per call: column 0 is the hunt draw, column 1 the hold time, and the
     # rest give Gumbel noise per candidate (the arg max of logits plus Gumbel noise is a categorical draw).
-    uniform = jax.random.uniform(
-        key, (count, tables.areas.shape[1] + 2), minval=jnp.finfo(jnp.float32).tiny, maxval=1.0
-    )
+    uniform = jax.random.uniform(key, (count, tables.areas.shape[1] + 2), minval=1e-30, maxval=1.0)
 
     # A dead bot forgets its order; it picks again when it respawns.
     mode = jnp.where(obs.alive, state.mode, 0)
