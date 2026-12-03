@@ -514,9 +514,12 @@ def test_gateway_rolls_out_surge_first_and_the_worker_keeps_its_strategy(docs: l
     assert "rollingUpdate" not in deployment(fixed, "worker")["spec"]["strategy"]
 
 
-def test_gateway_is_ready_only_when_its_http_port_accepts_connections(docs: list[dict[str, Any]]) -> None:
+def test_gateway_is_ready_only_when_its_health_check_passes_and_it_drains_before_stopping(
+    docs: list[dict[str, Any]],
+) -> None:
     (container,) = [c for c in pod(docs, "gateway")["containers"] if c["name"] == "gateway"]
-    assert container["readinessProbe"]["tcpSocket"]["port"] == "http"
+    assert container["readinessProbe"]["httpGet"] == {"path": "/healthz", "port": "http"}
+    assert container["lifecycle"]["preStop"]["sleep"]["seconds"] > 0
 
 
 @pytest.mark.parametrize("controller", ["gateway", "worker"])
