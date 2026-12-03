@@ -72,7 +72,7 @@ def test_tries_of_one_weapon_and_kind_that_disagree_on_the_clip_after_the_reload
 
 def test_document_names_the_map_and_schema_version() -> None:
     doc = read()
-    assert doc["schema_version"] == 6
+    assert doc["schema_version"] == 7
     assert doc["map"] == "fixture_measure"
 
 
@@ -469,3 +469,71 @@ def test_a_fire_control_line_with_a_missing_or_bad_count_is_rejected() -> None:
         read_measurements([_fire_control(0, 0, 1).replace(" clear_shots=1", "")], CLASSES)
     with pytest.raises(MeasureError):
         read_measurements([_fire_control(0, 0, 1).replace("blocked_shots=0", "blocked_shots=-1")], CLASSES)
+
+
+def _step(name: str, weapon: str, status: str, reason: str, *, tries: int, failed: int) -> str:
+    return (
+        f"{PREFIX} step map=m uid=2 name={name} weapon={weapon} status={status} reason={reason}"
+        f" tries={tries} failed={failed}"
+    )
+
+
+def test_every_step_is_reported_and_a_failed_one_with_its_reason() -> None:
+    lines = [
+        _step("reload_tactical", "weapon_rifle_a", "failed", "partial_magazine", tries=3, failed=1),
+        _step("jump", "none", "ok", "none", tries=5, failed=0),
+        _step("reload_interrupt", "weapon_rifle_a", "skipped", "not_round_by_round", tries=1, failed=0),
+        _step("reload_empty", "weapon_rifle_a", "ok", "none", tries=3, failed=0),
+        _step("mantle", "none", "failed", "timeout", tries=9, failed=2),
+    ]
+    steps = read_measurements(lines, CLASSES)["steps"]
+    assert steps == [
+        {"name": "jump", "weapon": None, "status": "ok", "reason": None, "tries": 5, "failed": 0},
+        {"name": "mantle", "weapon": None, "status": "failed", "reason": "timeout", "tries": 9, "failed": 2},
+        {"name": "reload_empty", "weapon": "weapon_rifle_a", "status": "ok", "reason": None, "tries": 3, "failed": 0},
+        {
+            "name": "reload_interrupt",
+            "weapon": "weapon_rifle_a",
+            "status": "skipped",
+            "reason": "not_round_by_round",
+            "tries": 1,
+            "failed": 0,
+        },
+        {
+            "name": "reload_tactical",
+            "weapon": "weapon_rifle_a",
+            "status": "failed",
+            "reason": "partial_magazine",
+            "tries": 3,
+            "failed": 1,
+        },
+    ]
+    # The same steps in another order give the same document.
+    assert read_measurements(list(reversed(lines)), CLASSES)["steps"] == steps
+
+
+def test_a_run_without_step_lines_reports_no_steps() -> None:
+    assert read_measurements([], CLASSES)["steps"] == []
+
+
+@pytest.mark.parametrize(
+    ("line", "ok"),
+    [
+        (_step("mantle", "none", "ok", "none", tries=9, failed=0), True),
+        (_step("wall", "weapon_lmg_a", "failed", "stance", tries=2, failed=2), True),
+        (_step("wall", "weapon_lmg_a", "failed", "stance", tries=2, failed=3), False),
+        (_step("crawl", "none", "ok", "none", tries=1, failed=0), False),
+        (_step("jump", "none", "done", "none", tries=1, failed=0), False),
+        (_step("reload_empty", "weapon_unknown", "ok", "none", tries=3, failed=0), False),
+        (_step("jump", "none", "ok", "none", tries=-1, failed=0), False),
+        (_step("jump", "none", "ok", "none", tries=1, failed=0).replace(" failed=0", ""), False),
+    ],
+)
+def test_a_step_line_needs_a_known_step_status_and_weapon_and_failed_tries_within_its_tries(
+    line: str, ok: bool
+) -> None:
+    if ok:
+        read_measurements([line], CLASSES)
+    else:
+        with pytest.raises(MeasureError):
+            read_measurements([line], CLASSES)

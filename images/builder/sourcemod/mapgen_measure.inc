@@ -64,8 +64,8 @@
 //   (first), to the last round (last) and to the end of the reload (end, the same as seconds), and whether the reload ended
 //   (ended: m_bInReload went back to 0 with a loaded clip; 0 when a round-by-round reload ran out of
 //   time): the reader takes the time an empty reload spends chambering from them. After a weapon's
-//   tactical and empty tries come its interrupt tries, only for a weapon whose reload loaded round
-//   by round (any other logs a measure_skip line). An interrupt try fires the weapon dry as an empty
+//   tactical and empty tries come its interrupt tries; a weapon whose interrupt reload ends before a
+//   second round loads at once, logs a measure_skip line and skips its other interrupt tries. An interrupt try fires the weapon dry as an empty
 //   try does and reloads; after the second loaded round it presses fire and holds it until
 //   m_iClip1 drops. The interrupt line gives the rounds loaded at the shot, whether the reload
 //   stopped (the shot came before the magazine was full again) and the game seconds from the press
@@ -111,6 +111,12 @@
 //
 // A try that cannot run (no weapon given, no switch, no ammo change in time) logs a measure_failed
 // line instead, which the reader ignores, and the plugin goes on with the next try.
+//
+// The tries are grouped in steps (MEASURE_STEP_NAMES): jump, mantle, and for each weapon one step per
+// reload kind (or the wall step). The tries of a step run one after another, and the last one logs a
+// "mapgen_puppet measure step" line with the step's status. No step reads what another step saw, so
+// a failed try never skips or changes another step. mapgen_puppet_measure_steps chooses the steps of
+// a run, so the build service can split a run over several round servers.
 
 #define MEASURE_JUMP 0
 #define MEASURE_MANTLE 1
@@ -185,6 +191,13 @@
 char MEASURE_VARIANTS[][] = {"hold", "double", "crouch"};
 // In MEASURE_RELOAD_TACTICAL, MEASURE_RELOAD_EMPTY, MEASURE_RELOAD_INTERRUPT order.
 char MEASURE_RELOAD_KINDS[][] = {"tactical", "empty", "interrupt"};
+// The steps of a run, in the order they run for a weapon. A reload step is MEASURE_STEP_RELOAD plus
+// the reload kind, so the names follow MEASURE_RELOAD_KINDS.
+#define MEASURE_STEP_JUMP 0
+#define MEASURE_STEP_MANTLE 1
+#define MEASURE_STEP_RELOAD 2
+#define MEASURE_STEP_WALL 5
+char MEASURE_STEP_NAMES[][] = {"jump", "mantle", "reload_tactical", "reload_empty", "reload_interrupt", "wall"};
 
 ConVar g_measure;
 ConVar g_measureWeapons;
@@ -192,6 +205,13 @@ ConVar g_measureWall;
 ConVar g_measureWallAngles;
 ConVar g_measureWallRounds;
 ConVar g_measureWallStances;
+ConVar g_measureSteps;
+// The tries the running step ran and failed, the reason of its first failure ("" without one), and
+// whether a try ended the step early (MeasureSkipStep).
+int g_stepTries = 0;
+int g_stepFailed = 0;
+char g_stepReason[32];
+bool g_stepSkip = false;
 // The rounds of each wall try and the stances the wall test takes (STANCE_NAMES order), read from
 // their ConVars when the measurements begin.
 int g_wallRounds = MEASURE_WALL_ROUNDS;
@@ -253,9 +273,6 @@ float g_measureClipLogAt = 0.0;
 bool g_measureTriggerDown = false;
 // The game time an interrupt try pressed fire after the second loaded round, -1 before the press.
 float g_measureFireAt = -1.0;
-// The last weapon whose reload loaded round by round in this run: only such a weapon gets its
-// interrupt tries.
-char g_measureRoundWeapon[64];
 // When the plugin next calls the switch to the weapon of a reload try.
 float g_measureNextSwitch = 0.0;
 // CBasePlayer::Weapon_Switch, null when SourceMod's gamedata has no offset for it.
@@ -290,6 +307,7 @@ void MeasureCreateConVars()
     g_measureWallAngles = CreateConVar("mapgen_puppet_measure_wall_angles", "0 0", "The views the wall test holds, in turn: pitch and yaw in degrees, views separated by commas");
     g_measureWallRounds = CreateConVar("mapgen_puppet_measure_wall_rounds", "30", "The rounds each wall try fires, at most MEASURE_WALL_ROUNDS", _, true, 1.0, true, float(MEASURE_WALL_ROUNDS));
     g_measureWallStances = CreateConVar("mapgen_puppet_measure_wall_stances", "stand,crouch,prone", "The stances the wall test takes, separated by commas");
+    g_measureSteps = CreateConVar("mapgen_puppet_measure_steps", "", "Comma-separated measurement steps to run (jump, mantle, reload_tactical, reload_empty, reload_interrupt, wall); empty runs every step");
 }
 
 // Prepares the call of CBasePlayer::Weapon_Switch(CBaseCombatWeapon *weapon, int viewmodelindex)
@@ -408,9 +426,98 @@ bool MeasureStation(const char[] name, float origin[3])
     return false;
 }
 
+// The step of a try of `kind` with `input` (the reload kind of a reload try).
+int MeasureStepOf(int kind, int input)
+{
+    if (kind == MEASURE_JUMP)
+    {
+        return MEASURE_STEP_JUMP;
+    }
+    if (kind == MEASURE_MANTLE)
+    {
+        return MEASURE_STEP_MANTLE;
+    }
+    if (kind == MEASURE_RELOAD)
+    {
+        return MEASURE_STEP_RELOAD + input;
+    }
+    return MEASURE_STEP_WALL;
+}
+
+// Whether mapgen_puppet_measure_steps names `step`; an empty list names every step.
+bool MeasureStepChosen(int step)
+{
+    char list[256];
+    char names[sizeof(MEASURE_STEP_NAMES)][32];
+    g_measureSteps.GetString(list, sizeof(list));
+    TrimString(list);
+    if (list[0] == '\0')
+    {
+        return true;
+    }
+    int count = ExplodeString(list, ",", names, sizeof(names), sizeof(names[]));
+    for (int i = 0; i < count; i++)
+    {
+        TrimString(names[i]);
+        if (StrEqual(names[i], MEASURE_STEP_NAMES[step]))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Whether tries `a` and `b` belong to one step: the same step and the same weapon.
+bool MeasureSameStep(int a, int b)
+{
+    return MeasureStepOf(g_tryKind[a], g_tryVariant[a]) == MeasureStepOf(g_tryKind[b], g_tryVariant[b])
+        && StrEqual(g_tryWeapon[a], g_tryWeapon[b]);
+}
+
+void MeasureClearStep()
+{
+    g_stepTries = 0;
+    g_stepFailed = 0;
+    g_stepReason[0] = '\0';
+    g_stepSkip = false;
+}
+
+// Logs the result of the step of try `t`, which ran its last try, and clears the step's counts.
+void MeasureEndStep(int client, int t)
+{
+    char map[64];
+    GetCurrentMap(map, sizeof(map));
+    char status[16] = "ok";
+    if (g_stepSkip)
+    {
+        strcopy(status, sizeof(status), "skipped");
+    }
+    else if (g_stepFailed > 0)
+    {
+        strcopy(status, sizeof(status), "failed");
+    }
+    LogToGame("mapgen_puppet measure step map=%s uid=%d name=%s weapon=%s status=%s reason=%s tries=%d failed=%d",
+        map, GetClientUserId(client), MEASURE_STEP_NAMES[MeasureStepOf(g_tryKind[t], g_tryVariant[t])],
+        g_tryWeapon[t][0] == '\0' ? "none" : g_tryWeapon[t], status, g_stepReason[0] == '\0' ? "none" : g_stepReason,
+        g_stepTries, g_stepFailed);
+    MeasureClearStep();
+}
+
+// Ends the running try and the rest of its step without a failure: the try found that the step does
+// not apply to its weapon.
+void MeasureSkipStep(int client, const char[] reason)
+{
+    int t = g_measureTry;
+    LogToGame("mapgen_puppet measure_skip uid=%d weapon=%s kind=%s reason=%s",
+        GetClientUserId(client), g_tryWeapon[t], MEASURE_RELOAD_KINDS[g_tryVariant[t]], reason);
+    g_stepSkip = true;
+    strcopy(g_stepReason, sizeof(g_stepReason), reason);
+    MeasureNext(client);
+}
+
 void MeasureAdd(int kind, const float station[3], int height, int input, const char[] weapon)
 {
-    if (g_measureTries >= MEASURE_MAX_TRIES)
+    if (g_measureTries >= MEASURE_MAX_TRIES || !MeasureStepChosen(MeasureStepOf(kind, input)))
     {
         return;
     }
@@ -530,18 +637,17 @@ void MeasureBegin(int client)
                 }
                 continue;
             }
-            for (int i = 0; i < MEASURE_RELOAD_TRIES; i++)
+            // One step per reload kind: its tries run one after another, tactical, empty, then interrupt.
+            for (int reload = MEASURE_RELOAD_TACTICAL; reload <= MEASURE_RELOAD_INTERRUPT; reload++)
             {
-                MeasureAdd(MEASURE_RELOAD, station, 0, MEASURE_RELOAD_TACTICAL, weapons[w]);
-                MeasureAdd(MEASURE_RELOAD, station, 0, MEASURE_RELOAD_EMPTY, weapons[w]);
-            }
-            for (int i = 0; i < MEASURE_RELOAD_TRIES; i++)
-            {
-                MeasureAdd(MEASURE_RELOAD, station, 0, MEASURE_RELOAD_INTERRUPT, weapons[w]);
+                for (int i = 0; i < MEASURE_RELOAD_TRIES; i++)
+                {
+                    MeasureAdd(MEASURE_RELOAD, station, 0, reload, weapons[w]);
+                }
             }
         }
     }
-    g_measureRoundWeapon[0] = '\0';
+    MeasureClearStep();
     char held[64];
     MeasureActiveWeapon(client, held, sizeof(held));
     strcopy(g_measureFirst, sizeof(g_measureFirst), held);
@@ -628,15 +734,29 @@ void MeasureRestoreWeapon(int client)
     LogToGame("mapgen_puppet measure_restore uid=%d weapon=%s result=%d active=%s", GetClientUserId(client), g_measureFirst, weapon, held);
 }
 
+// Ends the running try. The last try of a step logs the step's line; a skipped step drops its
+// remaining tries. The next step starts from the same reset as every try: a weapon try strips the
+// puppet and gives a new weapon, and a reload fills the reserve and the magazines at its press.
 void MeasureNext(int client)
 {
-    bool gave = g_tryKind[g_measureTry] == MEASURE_RELOAD || g_tryKind[g_measureTry] == MEASURE_WALL;
+    int t = g_measureTry;
+    bool gave = g_tryKind[t] == MEASURE_RELOAD || g_tryKind[t] == MEASURE_WALL;
     MeasureDropWeapon(client);
     if (gave)
     {
         MeasureRestoreWeapon(client);
     }
-    g_measureTry++;
+    g_stepTries++;
+    int next = t + 1;
+    while (g_stepSkip && next < g_measureTries && MeasureSameStep(t, next))
+    {
+        next++;
+    }
+    if (next >= g_measureTries || !MeasureSameStep(t, next))
+    {
+        MeasureEndStep(client, t);
+    }
+    g_measureTry = next;
     if (g_measureTry >= g_measureTries)
     {
         g_measureState = MEASURE_DONE;
@@ -655,6 +775,11 @@ void MeasureFail(int client, const char[] reason)
     char held[64];
     MeasureActiveWeapon(client, held, sizeof(held));
     LogToGame("mapgen_puppet measure_failed uid=%d kind=%d weapon=%s active=%s reason=%s", GetClientUserId(client), g_tryKind[g_measureTry], g_tryWeapon[g_measureTry], held, reason);
+    g_stepFailed++;
+    if (g_stepReason[0] == '\0')
+    {
+        strcopy(g_stepReason, sizeof(g_stepReason), reason);
+    }
     MeasureNext(client);
 }
 
@@ -996,16 +1121,6 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
 
     if (g_measureState == MEASURE_TELEPORT)
     {
-        // A weapon that loads its magazine at once has no round to interrupt after: its earlier tries
-        // never saw a round-by-round reload, so its interrupt tries are skipped.
-        if (g_tryKind[t] == MEASURE_RELOAD && g_tryVariant[t] == MEASURE_RELOAD_INTERRUPT
-            && !StrEqual(g_tryWeapon[t], g_measureRoundWeapon))
-        {
-            LogToGame("mapgen_puppet measure_skip uid=%d weapon=%s kind=%s reason=not_round_by_round",
-                GetClientUserId(client), g_tryWeapon[t], MEASURE_RELOAD_KINDS[g_tryVariant[t]]);
-            MeasureNext(client);
-            return Plugin_Changed;
-        }
         float still[3] = {0.0, 0.0, 0.0};
         TeleportEntity(client, g_tryStation[t], angles, still);
         if (g_tryKind[t] == MEASURE_RELOAD || g_tryKind[t] == MEASURE_WALL)
@@ -1424,7 +1539,9 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
             }
             else if (ended)
             {
-                MeasureFail(client, "not_round_by_round");
+                // A weapon that loads its magazine at once has no round to interrupt after: the step
+                // does not apply to it, and its other interrupt tries are dropped.
+                MeasureSkipStep(client, "not_round_by_round");
             }
             else if (elapsed >= MEASURE_RELOAD_SECONDS)
             {
@@ -1446,10 +1563,6 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
             // spends on more than its rounds, such as chambering after an empty gun, from them.
             float seconds = ended ? g_measureEndAt - g_measureSince : elapsed;
             float last = g_measureRoundAt - g_measureSince;
-            if (roundByRound)
-            {
-                strcopy(g_measureRoundWeapon, sizeof(g_measureRoundWeapon), g_tryWeapon[t]);
-            }
             MeasureLogAmmo(client);
             LogToGame("mapgen_puppet measure reload map=%s uid=%d weapon=%s kind=%s seconds=%.3f clip_after=%d first=%.3f last=%.3f end=%.3f ended=%d", map, uid, g_tryWeapon[t], MEASURE_RELOAD_KINDS[g_tryVariant[t]], seconds, clip, g_measureFirstRound, last, seconds, ended);
             MeasureNext(client);
