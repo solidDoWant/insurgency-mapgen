@@ -198,26 +198,52 @@ def _pick(
     area: Any,
     avoid: Any,
     scale: Any,
-    noise: jax.Array,
+    draw: jax.Array,
 ) -> jax.Array:
-    """The hold areas after the bots in `pick` choose, one after another in agent order."""
+    """The hold areas after the bots in `pick` choose, one after another in agent order.
+
+    A bot draws from the weights of the free candidates with one uniform number (`draw`, P). The weights'
+    running sum is built once per call. A bot's draw is scaled to the free weight and then moved past each
+    excluded area (its teammates' and, when it moves on, its own) in index order, so the cost of a pick does
+    not grow with the number of candidates."""
     candidates = tables.areas[stage]
-    valid = jnp.arange(candidates.shape[0]) < tables.counts[stage]
-    # The log of the weight exp(-d / hold_scale).
-    weight = -tables.distance[stage] / jnp.maximum(scale, 1e-3)
+    size = candidates.shape[0]
+    count = tables.counts[stage]
+    valid = jnp.arange(size) < count
+    ordered = jnp.where(valid, candidates, 2**31 - 1)
+    distance = tables.distance[stage]
+    nearest = jnp.min(jnp.where(valid, distance, jnp.inf))
+    weight = jnp.where(valid, jnp.exp(-(distance - nearest) / jnp.maximum(scale, 1e-3)), 0.0)
+    cdf = jnp.cumsum(weight)
+    start = cdf - weight
+    players = area.shape[0]
 
     def choose(i: int, held: jax.Array) -> jax.Array:
-        others = live & (jnp.arange(held.shape[0]) != i) & (held >= 0)
-        taken = (candidates[:, None] == jnp.where(others, held, -2)[None, :]).any(axis=1)
-        own = candidates == avoid[i]
-        free = valid & ~taken & ~own
-        allowed = jnp.where(free.any(), free, jnp.where((valid & ~own).any(), valid & ~own, valid))
-        logits = jnp.where(allowed, weight, -jnp.inf)
-        index = jnp.argmax(logits + noise[i])
-        new = jnp.where(allowed.any(), candidates[index], -1)
+        others = live & (jnp.arange(players) != i) & (held >= 0)
+        ids = jnp.concatenate([jnp.where(others, held, -1), avoid[i][None]])
+        pos = jnp.clip(jnp.searchsorted(ordered, ids), 0, size - 1)
+        hit = (ids >= 0) & (ordered[pos] == ids)
+        # One entry per excluded area, in index order; repeats count once.
+        pos = jnp.sort(jnp.where(hit, pos, size))
+        hit = pos < size
+        hit = hit & jnp.concatenate([jnp.ones(1, bool), pos[1:] != pos[:-1]])
+        own = hit & (pos == jnp.searchsorted(ordered, avoid[i])) & (avoid[i] >= 0)
+        safe = jnp.clip(pos, 0, size - 1)
+        # Exclude the teammates' areas and its own while any candidate stays free, then only its own.
+        use = jnp.where(hit.sum() < count, hit, jnp.where(own.sum() < count, own, False))
+        w = jnp.where(use, weight[safe], 0.0)
+        x = draw[i] * (cdf[-1] - w.sum())
+
+        def skip(k: int, x: jax.Array) -> jax.Array:
+            moved: jax.Array = jnp.where(use[k] & (start[safe[k]] <= x), x + w[k], x)
+            return moved
+
+        x = jax.lax.fori_loop(0, pos.shape[0], skip, x, unroll=True)
+        index = jnp.clip(jnp.searchsorted(cdf, x, side="right"), 0, jnp.maximum(count - 1, 0))
+        new = jnp.where(count > 0, candidates[index], -1)
         return held.at[i].set(jnp.where(pick[i], new, held[i]))
 
-    chosen: jax.Array = jax.lax.fori_loop(0, area.shape[0], choose, area, unroll=True)
+    chosen: jax.Array = jax.lax.fori_loop(0, players, choose, area, unroll=True)
     return chosen
 
 
@@ -248,9 +274,8 @@ def _stock_defend(
     count = obs.alive.shape[0]
     live = obs.alive & obs.active
     stage = jnp.where(obs.objective_index >= 0, obs.objective_index, 0)
-    # One draw of uniform numbers per call: column 0 is the hunt draw, column 1 the hold time, and the
-    # rest give Gumbel noise per candidate (the arg max of logits plus Gumbel noise is a categorical draw).
-    uniform = jax.random.uniform(key, (count, tables.areas.shape[1] + 2), minval=1e-30, maxval=1.0)
+    # One draw of uniform numbers per call: the hunt draw, the hold time and the hold pick.
+    uniform = jax.random.uniform(key, (count, 3), minval=1e-30, maxval=1.0)
 
     # A dead bot forgets its order; it picks again when it respawns.
     mode = jnp.where(obs.alive, state.mode, 0)
@@ -306,7 +331,7 @@ def _stock_defend(
         area=holding_area,
         avoid=avoid,
         scale=params.hold_scale,
-        noise=-jnp.log(-jnp.log(uniform[:, 2:])),
+        draw=uniform[:, 2],
     )
     area = jnp.where(pick, chosen, area)
     mode = jnp.where(pick, _HOLD, mode)
