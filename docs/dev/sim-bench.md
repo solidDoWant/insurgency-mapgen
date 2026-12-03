@@ -68,3 +68,19 @@ Large batches do not change how the rounds play. At batch 65,536 a round has 4.4
 **Rule for the trainer's default batch.** On this GPU, use 32,768 to 65,536 rounds. Use a smaller batch when a training stage needs GPU memory for policy updates.
 
 **Find the point on another GPU.** Run the bench with `--sweep-batch` and a list of sizes that reaches past the point where the speed levels off. Pick the smallest batch whose `rounds_per_minute` is within about 5% of the largest `rounds_per_minute` in the sweep.
+
+## Playing rounds and watching a replay
+
+`mapgen sim play MAP.simmap.json --rounds N --replay out.mp4` plays N rounds of the objective scenario with the scripted attackers and defenders on the JAX core. `jax.default_backend()` picks the GPU when JAX sees one. The code is `mapgen.sim.play`. The map needs the ray matrix, as for the bench (`--bsp` computes it once).
+
+It writes:
+
+- The round summary, JSON with the schema `sim_play`, version 1, to `--out` (or stdout): for each round the outcome, the end time, the time each stage was taken, and which agents were alive and where they stood at the end. The same seed gives the same bytes.
+- With `--replay FILE`, an animated top-down view. The suffix picks the format: `.gif` (Pillow) or `.mp4` (imageio with its bundled ffmpeg). It draws the nav areas, the agents by team (orange attackers, blue defenders), a cone in front of each living agent, a white line for each agent that fires at a target, a cross where an agent died, the objectives (yellow active, with a progress pie; green taken), and a caption with the round, the game time and the stage.
+- With `--record FILE`, the per-tick record of the replayed rounds as JSON (`sim_records`, version 1). The video is drawn from this record only. Each tick holds the stage, the capture progress, who is alive, the positions and the aim target of each agent that fires.
+
+Flags: `--replay-rounds 0,5,9` names the rounds to replay (default `0`). The batch is played first. Then each named round is played again, one tick at a time, with recording on. The same seed and round number give the same round, so the batch is not slowed down. A replay file holds the named rounds one after the other. `--size` is the picture size in pixels (default 768). `--step` is the game ticks (0.1 s each) in one frame (default 5); the video shows 10 frames a second, so the default plays 5 times faster than the game. `--agents`, `--time-limit` and `--seed` are as for the bench.
+
+The simulator has no facing for an agent. The cone points at the agent's aim target, else along its last move.
+
+To run it in WSL on the GPU, set up as in [JAX on a GPU](#jax-on-a-gpu) (`uv sync` and `uv pip install "jax[cuda12]"`), put the three simulator map files in one directory, then run `uv run mapgen sim play DIR/NAME.simmap.json --rounds 1000 --replay-rounds 0,1,2 --replay play.mp4 --out play.json`. A replay runs one tick at a time and takes a few minutes for a 900 s round.
