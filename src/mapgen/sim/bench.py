@@ -21,10 +21,11 @@ from typing import Any, Final
 import numpy as np
 
 from mapgen.analyze.output import dumps
+from mapgen.sim.core import TICK
 from mapgen.sim.workload import RoundResults, Scenario, Summary, WorkloadError, play_numpy, summarize
 
 SCHEMA_NAME: Final = "sim_bench"
-SCHEMA_VERSION: Final = 1
+SCHEMA_VERSION: Final = 2
 BACKENDS: Final = ("numpy", "jax", "gpu", "jax-gpu")
 GPU_BACKENDS: Final = ("gpu", "jax-gpu")
 DEFAULT_SWEEP: Final = (1, 4, 16, 64, 256, 1024)
@@ -77,6 +78,20 @@ def _merge(parts: Sequence[RoundResults]) -> RoundResults:
     )
 
 
+def _summary_block(summary: Summary) -> dict[str, Any]:
+    nan_safe = None if math.isnan(summary.seconds_per_objective) else summary.seconds_per_objective
+    return {"objectives_per_round": summary.objectives_per_round, "seconds_per_objective": nan_safe}
+
+
+def live_ticks(results: RoundResults) -> tuple[int, int]:
+    """The ticks in which a round had not yet ended, summed over rounds, and the longest round's ticks.
+
+    The second number is the tick count of the batch loop when the rounds run to the end.
+    """
+    ticks = np.rint(np.nan_to_num(results.ended_at, nan=0.0) / TICK).astype(np.int64)
+    return int(ticks.sum()), int(ticks.max(initial=0))
+
+
 def measure(
     scenario: Scenario, backend: str, *, seed: int, rounds: int, batch_size: int
 ) -> tuple[dict[str, Any], Summary]:
@@ -117,13 +132,21 @@ def measure(
             )
     seconds = time.perf_counter() - start
     played = batches * batch_size
+    summary = summarize(_merge(parts))
+    live = sum(live_ticks(part)[0] for part in parts)
+    loop = sum(live_ticks(part)[1] for part in parts)
+    agents = len(scenario.teams)
     record = {
         "batch_size": batch_size,
         "rounds": played,
         "seconds": seconds,
         "rounds_per_minute": played / seconds * 60.0,
+        "summary": _summary_block(summary),
+        "live_round_ticks": live,
+        "loop_ticks": loop,
+        "agent_updates_per_second": live * agents / seconds,
     }
-    return record, summarize(_merge(parts))
+    return record, summary
 
 
 def benchmark(
@@ -144,7 +167,6 @@ def benchmark(
         ]
         for size in sizes
     ]
-    nan_safe = None if math.isnan(summary.seconds_per_objective) else summary.seconds_per_objective
     return {
         "schema": {"name": SCHEMA_NAME, "version": SCHEMA_VERSION},
         "backend": backend,
@@ -159,10 +181,10 @@ def benchmark(
         "rounds": main["rounds"],
         "seconds": main["seconds"],
         "rounds_per_minute": main["rounds_per_minute"],
-        "summary": {
-            "objectives_per_round": summary.objectives_per_round,
-            "seconds_per_objective": nan_safe,
-        },
+        "summary": _summary_block(summary),
+        "live_round_ticks": main["live_round_ticks"],
+        "loop_ticks": main["loop_ticks"],
+        "agent_updates_per_second": main["agent_updates_per_second"],
         "sweep": runs,
     }
 
