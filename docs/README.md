@@ -60,6 +60,7 @@ docs/dev/
   sim-bench.md             The speed benchmark of the simulator and its JAX port.
   sim-rules.md             The engagement model, the checkpoint rules and the game settings they read.
   sim-scripted.md          The scripted attacker and defender policies and the driver that runs them.
+  sim-stock-defenders.md   The policy that models the game's stock defender bots for calibration.
   sim-calibrate.md        Calibrating the simulator against engine telemetry and the rank-agreement report.
   sim-evolve.md           Co-evolving the attacker and defender policies: hall of fame and style archive.
   sim-confirm.md          Replaying top strategies in the engine and comparing them with the simulator.
