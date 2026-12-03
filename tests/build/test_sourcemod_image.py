@@ -48,7 +48,10 @@ def test_the_plugin_logs_every_documented_line() -> None:
         "mapgen_telemetry stage_start i=%d",
         "mapgen_telemetry stage_end i=%d reason=%s",
         "mapgen_telemetry %s i=%d team=%d t=%.2f",
-        "mapgen_telemetry pos uid=%d team=%d x=%.1f y=%.1f z=%.1f t=%.2f",
+        "mapgen_telemetry pos uid=%d team=%d x=%.1f y=%.1f z=%.1f pitch=%.1f yaw=%.1f t=%.2f",
+        "mapgen_telemetry %s uid=%d team=%d t=%.2f",
+        'PlayerEventLine("weapon_fire", event)',
+        'PlayerEventLine("death", event)',
         "mapgen_telemetry teleported uid=%d team=%d x=%.1f y=%.1f z=%.1f",
         "mapgen_telemetry teleport_failed reason=bad_arguments",
         "mapgen_telemetry objective_state active=%d num=%d",
@@ -68,6 +71,8 @@ def test_the_plugin_logs_every_documented_line() -> None:
         "teleport_failed",
         "objective_state",
         "cleared",
+        "weapon_fire",
+        "death",
     ):
         assert f"`{event} " in readme
 

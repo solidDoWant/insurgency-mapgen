@@ -325,3 +325,70 @@ def test_malformed_leader_area_lines_are_skipped_and_counted() -> None:
     result = tm.parse_round([*bad, leader_area(0, 3, 1.0)])
     assert result.skipped == len(bad)
     assert len(result.leader_areas) == 1
+
+
+def test_samples_carry_the_view_direction_and_fire_and_death_events_are_listed() -> None:
+    lines = [
+        line("pos", "uid=4 team=3 x=1.0 y=2.0 z=3.0 pitch=-12.5 yaw=135.0 t=5.00"),
+        line("weapon_fire", "uid=4 team=3 t=6.25"),
+        line("death", "uid=9 team=2 t=7.50"),
+        line("weapon_fire", "uid=5 team=3 t=8.00"),
+    ]
+    result = tm.parse_round(lines)
+    assert result.skipped == 0
+    assert result.samples == [tm.Sample(uid=4, team=3, x=1.0, y=2.0, z=3.0, t=5.0, pitch=-12.5, yaw=135.0)]
+    assert result.fires == [tm.PlayerEvent(uid=4, team=3, t=6.25), tm.PlayerEvent(uid=5, team=3, t=8.0)]
+    assert result.deaths == [tm.PlayerEvent(uid=9, team=2, t=7.5)]
+
+
+def test_old_pos_lines_without_angles_read_as_before() -> None:
+    result = tm.parse_round([pos(3, 5.0, x=7.0)])
+    assert result.skipped == 0
+    assert result.samples == [tm.Sample(uid=3, team=2, x=7.0, y=10.0, z=15.0, t=5.0)]
+    assert result.samples[0].pitch is None
+    assert result.samples[0].yaw is None
+    assert result.fires == []
+    assert result.deaths == []
+
+
+def test_the_view_direction_accepts_its_limits() -> None:
+    lines = [
+        line("pos", "uid=1 team=3 x=0 y=0 z=0 pitch=90 yaw=360 t=1"),
+        line("pos", "uid=2 team=3 x=0 y=0 z=0 pitch=-90 yaw=-360 t=1"),
+    ]
+    result = tm.parse_round(lines)
+    assert result.skipped == 0
+    assert [(s.pitch, s.yaw) for s in result.samples] == [(90.0, 360.0), (-90.0, -360.0)]
+
+
+def test_malformed_angles_fire_and_death_lines_are_skipped_and_counted() -> None:
+    bad = [
+        line("pos", "uid=1 team=3 x=0 y=0 z=0 pitch=90.1 yaw=0 t=1"),
+        line("pos", "uid=1 team=3 x=0 y=0 z=0 pitch=0 yaw=360.1 t=1"),
+        line("pos", "uid=1 team=3 x=0 y=0 z=0 pitch=0 yaw=-360.1 t=1"),
+        line("pos", "uid=1 team=3 x=0 y=0 z=0 pitch=nan yaw=0 t=1"),
+        line("pos", "uid=1 team=3 x=0 y=0 z=0 pitch=0 yaw=inf t=1"),
+        line("pos", "uid=1 team=3 x=0 y=0 z=0 pitch=0 t=1"),  # yaw missing
+        line("pos", "uid=1 team=3 x=0 y=0 z=0 yaw=0 t=1"),  # pitch missing
+        line("weapon_fire", "uid=1 team=3"),  # no time
+        line("weapon_fire", "uid=x team=3 t=1"),
+        line("weapon_fire", "uid=-1 team=3 t=1"),
+        line("weapon_fire", "uid=1 team=3 t=-1"),
+        line("weapon_fire", "uid=1 team=256 t=1"),
+        line("death", "uid=1 team=3 t=nan"),
+        line("death", "team=3 t=1"),  # no uid
+        line("death", "uid=1.5 team=3 t=1"),
+    ]
+    result = tm.parse_round([*bad, line("death", "uid=2 team=3 t=1")])
+    assert result.skipped == len(bad)
+    assert result.samples == []
+    assert result.fires == []
+    assert result.deaths == [tm.PlayerEvent(uid=2, team=3, t=1.0)]
+
+
+def test_the_director_leader_has_no_fire_or_death_events() -> None:
+    leader = "L 01/02/2030 - 10:00:00: mapgen_director leader uid=7 x=0 y=0 z=0 stage=0 point=0 t=0.00"
+    lines = [leader, line("weapon_fire", "uid=7 team=2 t=1"), line("death", "uid=7 team=2 t=2")]
+    result = tm.parse_round(lines)
+    assert result.fires == []
+    assert result.deaths == []
