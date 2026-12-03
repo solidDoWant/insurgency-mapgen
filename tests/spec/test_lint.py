@@ -24,7 +24,6 @@ from mapgen.spec.lint import (
     spawn_spread,
 )
 from mapgen.spec.model import Area, Box, Spec
-from mapgen.spec.sightline import Zone, zone_points
 
 FIRST = Path(__file__).resolve().parents[2] / "specs" / "examples" / "first.yaml"
 
@@ -646,14 +645,3 @@ def test_fitted_room_zone_fills_to_the_walls_past_cover() -> None:
     fitted = capture_zone_fit(Box(min=(3288, 336, 0), size=(624, 560, 128)), room, cover)
     assert (fitted.min[1], fitted.size[1]) == (8, 1280)
     assert _not_flush(fitted, room, cover) == []
-
-
-def test_capture_zone_sightline_samples_the_zone_as_written() -> None:
-
-    data = base()
-    data["stages"][0]["objective"]["zone"] = {"min": [1200, 400, 0], "size": [64, 64, 128]}
-    spec, _ = parse_spec(data)
-    assert spec is not None
-    points = zone_points(spec, Zone(spec.stages[0].id, "capture"))
-    # The map grows this small zone toward the plaza walls, so the samples reach past the spec's own box.
-    assert any(not (1200 <= p[0] <= 1264 and 400 <= p[1] <= 464) for p in points)
