@@ -88,6 +88,7 @@ from mapgen.report.html import INDEX_FILE, REPORT_FILE, render_index, render_rep
 from mapgen.report.plan import PlanError, read_events, read_heat, render_plan, write_plans
 from mapgen.sim import confirm as sim_confirm
 from mapgen.sim import evolve as sim_evolve
+from mapgen.sim.bench import benchmark_bytes
 from mapgen.sim.calibrate import (
     FIT_ITERATIONS,
     FIT_POPULATION,
@@ -103,8 +104,9 @@ from mapgen.sim.calibrate import (
 from mapgen.sim.calibrate import calibrate as calibrate_maps
 from mapgen.sim.confirm import calibration_input, read_genome, read_report
 from mapgen.sim.exploit import ExploitSearch, read_archive
-from mapgen.sim.map import SIM_CACHE_ENV, SimMapError, build_sim_map, sim_cache_dir, write_sim_map
+from mapgen.sim.map import SIM_CACHE_ENV, SimMapError, build_sim_map, read_sim_map, sim_cache_dir, write_sim_map
 from mapgen.sim.screen import SCREEN_ROUNDS, ScreenError, SimScreen, read_thresholds, thresholds_from_corpus
+from mapgen.sim.workload import WorkloadError, objective_scenario
 from mapgen.spec import findings_document, lint_file, lint_text, parse_spec, render_findings
 from mapgen.spec.lint import load_yaml
 
@@ -1049,6 +1051,33 @@ def _sim_map(arguments: argparse.Namespace) -> int:
     return 0
 
 
+def _sim_bench(arguments: argparse.Namespace) -> int:
+    try:
+        sizes = [int(part) for part in arguments.sweep_batch.split(",")] if arguments.sweep_batch else []
+        sim = read_sim_map(arguments.sim_map, arguments.bsp)
+        if sim.ray_visibility is None and arguments.bsp is not None:
+            sim = sim.with_ray_visibility(sim.collision_mesh())
+            write_sim_map(sim, arguments.sim_map.parent)
+        scenario = objective_scenario(sim, arguments.agents, arguments.agents, time_limit=arguments.time_limit)
+        data = benchmark_bytes(
+            scenario,
+            arguments.backend,
+            seed=arguments.seed,
+            rounds=arguments.rounds,
+            batch_size=arguments.batch_size,
+            sweep=sizes,
+        )
+        if arguments.out is None:
+            sys.stdout.write(data.decode("utf-8"))
+        else:
+            arguments.out.write_bytes(data)
+            print(arguments.out)
+    except (WorkloadError, SimMapError, ValueError, *INPUT_ERRORS, OSError) as error:
+        print(f"mapgen: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def _sim_calibrate(arguments: argparse.Namespace) -> int:
     try:
         inputs = load_inputs(arguments.engine_dir, arguments.corpus or default_corpus_dir())
@@ -1271,6 +1300,40 @@ def _add_sim_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParse
     thresholds.add_argument("--out", type=Path, default=DEFAULT_SIM_THRESHOLDS, help="the thresholds file")
     thresholds.add_argument("--rounds", type=int, default=SCREEN_ROUNDS, help="simulated rounds for each map")
     thresholds.set_defaults(handler=_sim_thresholds)
+    bench = sim_commands.add_parser(
+        "bench",
+        help="time the NumPy simulator or its JAX port on the same scenario",
+        description=(
+            "Play ROUNDS rounds of the objective scenario (attackers walk to the active objective, defenders hold) "
+            "of a simulator map in batches of --batch-size, and write the rounds per minute with the batch size, "
+            "backend, device, thread count and library versions as JSON. With --sweep-batch it also times each "
+            "batch size of the list, to show where the device saturates. The map needs the ray matrix "
+            "(`mapgen sim map`). The timings differ from run to run."
+        ),
+    )
+    bench.add_argument("sim_map", type=Path, help="the DIR/<name>.simmap.json of `mapgen sim map`")
+    bench.add_argument(
+        "--bsp",
+        type=Path,
+        default=None,
+        help="the compiled .bsp; when the map has no ray matrix yet it is computed from it and saved next to the map",
+    )
+    bench.add_argument("--backend", choices=("numpy", "jax"), default="numpy")
+    bench.add_argument("--rounds", type=int, default=1000, help="rounds to time (rounded up to whole batches)")
+    bench.add_argument("--batch-size", type=int, default=250, help="rounds stepped together")
+    bench.add_argument(
+        "--sweep-batch",
+        nargs="?",
+        const="1,4,16,64,256,1024",
+        default=None,
+        metavar="SIZES",
+        help="also time each batch size of this comma list (default list: 1,4,16,64,256,1024)",
+    )
+    bench.add_argument("--agents", type=int, default=6, help="attackers, and defenders, in each round")
+    bench.add_argument("--time-limit", type=float, default=900.0, help="game seconds in a round")
+    bench.add_argument("--seed", type=int, default=1)
+    bench.add_argument("--out", type=Path, default=None, help="the JSON file (default: print to stdout)")
+    bench.set_defaults(handler=_sim_bench)
 
 
 def _point(text: str) -> tuple[float, float, float]:

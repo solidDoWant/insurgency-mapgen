@@ -1,0 +1,43 @@
+"""A small simulator map and scenario for the JAX port's tests."""
+
+from __future__ import annotations
+
+from mapgen.sim.map import SimArea, SimEdge, SimMap, SimObjective, SimStage, SimZone, visibility_matrix
+from mapgen.sim.settings import ROUND_SERVER
+from mapgen.sim.workload import Scenario, objective_scenario
+from tests.sim.support import with_rays_like_nav
+
+ATTACK, DEFEND = 2, 3
+
+
+def _area(i: int) -> SimArea:
+    x0 = (i - 1) * 100.0
+    corners = ((x0, 0.0, 0.0), (x0 + 100, 0.0, 0.0), (x0 + 100, 100.0, 0.0), (x0, 100.0, 0.0))
+    return SimArea(i, (x0 + 50, 50.0, 0.0), 0, corners, None)
+
+
+def _stage(index: int, zone_area: int, attack_spawn: int, defend_spawn: int) -> SimStage:
+    centre = (zone_area * 100.0 - 50, 50.0, 0.0)
+    return SimStage(
+        index,
+        SimObjective("capture_zone", centre, (zone_area,)),
+        SimZone("a", ATTACK, ((attack_spawn * 100.0 - 50, 50.0, 0.0),), (attack_spawn,)),
+        SimZone("d", DEFEND, ((defend_spawn * 100.0 - 50, 50.0, 0.0),), (defend_spawn,)),
+    )
+
+
+def corridor_map() -> SimMap:
+    """Ten areas in a row where everyone sees everyone, three stages, attackers from the west."""
+    areas = tuple(_area(i) for i in range(1, 11))
+    edges = tuple(
+        SimEdge(s, t, 100.0, 100.0 / 220, "walk") for s in range(1, 11) for t in (s - 1, s + 1) if 1 <= t <= 10
+    )
+    ids = [a.id for a in areas]
+    sees = {i: [j for j in ids if j != i] for i in ids}
+    spots = [(3, 1, 10), (6, 1, 10), (9, 1, 10)]
+    stages = tuple(_stage(i, *spots[i]) for i in range(3))
+    return with_rays_like_nav(SimMap("code_map", ATTACK, areas, edges, visibility_matrix(ids, sees), stages))
+
+
+def corridor_scenario(time_limit: float = 240.0) -> Scenario:
+    return objective_scenario(corridor_map(), 4, 3, settings=ROUND_SERVER, time_limit=time_limit)
