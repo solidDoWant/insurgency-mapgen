@@ -7,6 +7,10 @@
 # a few seconds.
 set -uo pipefail
 
+# The docker step runs as another user than the clone step: without this git refuses the
+# checkout as "dubious ownership", every command fails and the check quietly says "build".
+export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*'
+
 rev=$1
 shift
 

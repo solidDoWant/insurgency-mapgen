@@ -122,6 +122,9 @@ spec:
             value: |
               if [ -e .git/superseded ]; then exit 0; fi
               apk add --no-cache bash git helm >/dev/null
+              if ./scripts/ci/image-superseded.sh "$(params.revision)" images/builder images/image.mk .tekton/images src pyproject.toml uv.lock images/compile/bin; then
+                exit 0
+              fi
               ./scripts/ci/publish-chart-run.sh "$(params.registry)" .git/registrygate-ca.crt
         workspaces:
           - name: source

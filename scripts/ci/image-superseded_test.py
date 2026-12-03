@@ -2,6 +2,7 @@
 """Tests scripts/ci/image-superseded.sh against throwaway git repositories, and the generated
 image push runs that call it."""
 
+import os
 import pathlib
 import subprocess
 import tempfile
@@ -95,6 +96,26 @@ class GeneratedRuns(unittest.TestCase):
         self.assertLess(text.index("touch .git/superseded"), text.index("-e .git/superseded"))
         self.assertIn("-e .git/superseded", text)
         self.assertLess(text.index("-e .git/superseded"), text.index("publish-chart-run.sh"))
+
+    def test_builder_chart_publish_checks_again_before_publishing(self) -> None:
+        text = (RUNS / "builder-push.yaml").read_text()
+        recheck = text.rindex("image-superseded.sh")
+        self.assertLess(text.index("-e .git/superseded"), recheck)
+        self.assertLess(recheck, text.index("publish-chart-run.sh"))
+        self.assertIn("src pyproject.toml uv.lock", text[recheck:])
+
+
+class ForeignOwner(ImageSuperseded):
+    def test_checkout_owned_by_another_user_is_still_checked(self) -> None:
+        newer = self.commit("src/b.py", "2")
+        result = subprocess.run(
+            [str(SCRIPT), self.first, "src"],
+            cwd=self.clone,
+            capture_output=True,
+            text=True,
+            env={**os.environ, "GIT_TEST_ASSUME_DIFFERENT_OWNER": "1"},
+        )
+        self.assertEqual(result.stdout.strip(), f"superseded by {newer[:12]}")
 
 
 if __name__ == "__main__":
