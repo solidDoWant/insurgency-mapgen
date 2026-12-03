@@ -29,8 +29,12 @@
 // commands the engine never runs.
 //
 // The view turns toward the aim target at most mapgen_puppet_turn_rate degrees per game second, so
-// it never snaps. The brain applies the aim model (reaction delay, aim error) when it picks the
-// target.
+// it never snaps; with no aim target it turns toward the wished move. The brain applies the aim
+// model (reaction delay, aim error) when it picks the target. OnPlayerRunCmd writes the view to the
+// player as well as to the user command, and converts the wished move into the command's forward and
+// side input in the frame of that view. A puppet fires only at a living enemy whose eyes it sees.
+// A wished move that leaves the puppet still for STUCK_SECONDS makes it jump and step aside for
+// RECOVER_SECONDS (mapgen_puppet stuck line); mapgen.build.puppet_level0 has the Python form.
 //
 // With mapgen_puppet_measure 1 the plugin talks to no brain: one puppet runs the engine
 // measurements of mapgen_measure.inc instead.
@@ -112,6 +116,10 @@
 #define PEEK_HOLD 0.4
 #define STRAFE_PERIOD 0.6
 #define STRAFE_SPEED_FACTOR 0.5
+// Stuck detection and recovery, the same values as mapgen.build.puppet_level0.
+#define STUCK_SPEED 20.0
+#define STUCK_SECONDS 1.0
+#define RECOVER_SECONDS 0.5
 // A primitive steers to its point of the moment; closer than this it holds still.
 #define PRIMITIVE_ARRIVE 1.0
 #define PRIMITIVE_NONE -1
@@ -214,6 +222,11 @@ float g_heldPrimitivePoint[MAXPLAYERS + 1][3];
 int g_heldPrimitiveSide[MAXPLAYERS + 1];
 float g_primitiveSince[MAXPLAYERS + 1];
 float g_primitiveOrigin[MAXPLAYERS + 1][3];
+// Stuck state: since when a wished move has not moved the puppet (-1 when it moves), until when it
+// recovers and to which side (1 right, -1 left).
+float g_blockedSince[MAXPLAYERS + 1];
+float g_recoverUntil[MAXPLAYERS + 1];
+int g_recoverSide[MAXPLAYERS + 1];
 
 // What OnPlayerRunCmd last set for each client, and how often it ran since the last diagnostic line.
 int g_runCmds[MAXPLAYERS + 1];
@@ -348,6 +361,9 @@ void ResetCommand(int client)
     g_hasIntent[client] = false;
     g_heldAimKind[client] = AIM_NONE;
     g_heldPrimitive[client] = PRIMITIVE_NONE;
+    g_blockedSince[client] = -1.0;
+    g_recoverUntil[client] = -1000.0;
+    g_recoverSide[client] = -1;
     g_runCmds[client] = 0;
     g_setButtons[client] = 0;
     g_setVel[client] = NULL_VECTOR;
@@ -1338,7 +1354,8 @@ public Action Timer_Diagnostic(Handle timer)
             strcopy(move, sizeof(move), DIRECTION_NAMES[g_move[client]]);
         }
         LogToGame("mapgen_puppet input uid=%d move=%s stance=%s aim=%s fire=%d usercmds=%d runcmds=%d buttons=%d vel=%.1f,%.1f,%.1f angles=%.1f,%.1f read_vel=%.1f,%.1f,%.1f read_angles=%.1f,%.1f t=%.2f",
-            GetClientUserId(client), move, STANCE_NAMES[g_stance[client]], AIM_NAMES[g_aimKind[client]], g_fire[client],
+            GetClientUserId(client), move, STANCE_NAMES[g_stance[client]],
+            AIM_NAMES[g_hasIntent[client] ? g_intentAimKind[client] : g_aimKind[client]], g_fire[client],
             g_userCmds[client], g_runCmds[client], g_setButtons[client], g_setVel[client][0], g_setVel[client][1],
             g_setVel[client][2], g_setAngles[client][0], g_setAngles[client][1],
             g_readVel[client][0], g_readVel[client][1], g_readVel[client][2],
@@ -1576,15 +1593,71 @@ bool RunIntent(int client, const float origin[3], const float eye[3], float view
         {
             yawOff += 360.0;
         }
-        return g_intentFire[client] && FloatAbs(yawOff) <= FIRE_CONE && FloatAbs(view[0] - wanted[0]) <= FIRE_CONE;
+        return g_intentFire[client] && kind == AIM_AGENT && EnemyInSight(client, g_intentAimAgent[client])
+            && FloatAbs(yawOff) <= FIRE_CONE && FloatAbs(view[0] - wanted[0]) <= FIRE_CONE;
     }
-    if (kind == AIM_NONE && primitive == PRIMITIVE_PIE_CORNER && input > 0.0)
+    if (kind == AIM_NONE && input > 0.0)
     {
-        // Slicing a corner with nothing to aim at, the puppet looks where it goes.
+        // With nothing to aim at, the puppet looks where it goes, so it walks forward at full speed.
         view[1] = TurnToward(view[1], RadToDeg(ArcTangent2(dy, dx)), step);
         view[2] = 0.0;
     }
     return false;
+}
+
+// Whether `client` may fire at the player of user id `userid`: a living player of the other team
+// whose eyes it sees.
+bool EnemyInSight(int client, int userid)
+{
+    int other = GetClientOfUserId(userid);
+    return other != 0 && other != client && IsClientInGame(other) && IsPlayerAlive(other)
+        && GetClientTeam(other) != GetClientTeam(client) && Sees(client, other);
+}
+
+// Stuck detection for one user command: a wished move whose read speed stayed below STUCK_SPEED
+// for STUCK_SECONDS starts a recovery of RECOVER_SECONDS, each to the other side. Turns the wished
+// move (`dx`, `dy`) half aside while the puppet recovers, and returns whether to jump: on the first
+// tick of a recovery only. mapgen.build.puppet_level0.StuckGuard is the Python form.
+bool GuardStuck(int client, float wished, float &dx, float &dy)
+{
+    float now = GetGameTime();
+    bool jump = false;
+    if (now >= g_recoverUntil[client])
+    {
+        float read = SquareRoot(g_readVel[client][0] * g_readVel[client][0] + g_readVel[client][1] * g_readVel[client][1]);
+        if (wished <= 0.0 || read >= STUCK_SPEED)
+        {
+            g_blockedSince[client] = -1.0;
+            return false;
+        }
+        if (g_blockedSince[client] < 0.0)
+        {
+            g_blockedSince[client] = now;
+            return false;
+        }
+        if (now - g_blockedSince[client] < STUCK_SECONDS - 0.000001)
+        {
+            return false;
+        }
+        g_blockedSince[client] = -1.0;
+        g_recoverSide[client] = -g_recoverSide[client];
+        g_recoverUntil[client] = now + RECOVER_SECONDS;
+        jump = true;
+        float origin[3];
+        GetClientAbsOrigin(client, origin);
+        LogToGame("mapgen_puppet stuck uid=%d side=%d x=%.1f y=%.1f z=%.1f t=%.2f", GetClientUserId(client),
+            g_recoverSide[client], origin[0], origin[1], origin[2], RoundTime());
+    }
+    float side = float(g_recoverSide[client]);
+    float x = dx + dy * side;
+    float y = dy - dx * side;
+    float length = SquareRoot(x * x + y * y);
+    if (length > 0.0)
+    {
+        dx = x / length;
+        dy = y / length;
+    }
+    return jump;
 }
 
 public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3], float angles[3], int &weapon)
@@ -1617,9 +1690,16 @@ public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3
     }
     else
     {
-        HeldCommandView(client, eye, view);
         HeldCommandMove(client, origin, dx, dy);
+        HeldCommandView(client, eye, dx, dy, view);
+        fire = fire && g_aimKind[client] == AIM_AGENT && EnemyInSight(client, g_aimAgent[client]);
     }
+    bool jump = GuardStuck(client, (dx != 0.0 || dy != 0.0) ? scale * MOVE_INPUT : 0.0, dx, dy);
+    // A fake client's view is the engine's own: after a spawn its fix-angle flag stays set, as no
+    // network client confirms it, and PlayerRunCommand then copies the player's old view over the
+    // command's angles, so the puppet would keep walking and shooting along its spawn view. Writing
+    // the view to the player too makes the command's angles hold.
+    TeleportEntity(client, NULL_VECTOR, view, NULL_VECTOR);
     angles = view;
 
     // World direction to the view's frame: ahead along the yaw, side positive to the right.
@@ -1635,7 +1715,11 @@ public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3
         ahead = 0.0;
         side = 0.0;
     }
-    buttons &= ~(INS_FORWARD | INS_BACKWARD | INS_LEFT | INS_RIGHT | INS_DUCK | INS_PRONE | INS_ATTACK1);
+    buttons &= ~(INS_FORWARD | INS_BACKWARD | INS_LEFT | INS_RIGHT | INS_DUCK | INS_PRONE | INS_ATTACK1 | INS_JUMP);
+    if (jump)
+    {
+        buttons |= INS_JUMP;
+    }
     if (ahead > 0.1)
     {
         buttons |= INS_FORWARD;
@@ -1680,8 +1764,9 @@ public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3
     return Plugin_Changed;
 }
 
-// The view of a held command without an intent: turned toward its aim target at the turn rate.
-void HeldCommandView(int client, const float eye[3], float view[3])
+// The view of a held command without an intent: turned toward its aim target at the turn rate, or
+// with no aim target toward its wished move (`dx`, `dy`).
+void HeldCommandView(int client, const float eye[3], float dx, float dy, float view[3])
 {
     float target[3];
     bool aiming = false;
@@ -1713,6 +1798,11 @@ void HeldCommandView(int client, const float eye[3], float view[3])
         {
             view[0] -= 360.0;
         }
+        view[2] = 0.0;
+    }
+    else if (g_aimKind[client] == AIM_NONE && (dx != 0.0 || dy != 0.0))
+    {
+        view[1] = TurnToward(view[1], RadToDeg(ArcTangent2(dy, dx)), g_turnRate.FloatValue * GetTickInterval());
         view[2] = 0.0;
     }
 }

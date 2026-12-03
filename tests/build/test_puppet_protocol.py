@@ -10,6 +10,7 @@ import networkx as nx
 import pytest
 
 from mapgen.build.measure import read_measurements
+from mapgen.build.puppet_level0 import RECOVER_SECONDS, STUCK_SECONDS, STUCK_SPEED
 from mapgen.build.puppet_protocol import (
     PuppetStep,
     StandInBrain,
@@ -300,6 +301,9 @@ def test_the_plugin_runs_level_zero_with_the_simulator_s_constants() -> None:
     assert define("PEEK_HOLD") == PEEK_HOLD
     assert define("STRAFE_PERIOD") == STRAFE_PERIOD
     assert define("STRAFE_SPEED_FACTOR") == STRAFE_SPEED_FACTOR
+    assert define("STUCK_SPEED") == STUCK_SPEED
+    assert define("STUCK_SECONDS") == STUCK_SECONDS
+    assert define("RECOVER_SECONDS") == RECOVER_SECONDS
     turn = re.search(r'"mapgen_puppet_turn_rate", "([\d.]+)"', source)
     assert turn is not None
     assert float(turn.group(1)) == TURN_RATE

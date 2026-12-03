@@ -3,9 +3,11 @@
 import statistics
 import time
 import urllib.request
+from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
 
+import jax.numpy as jnp
 import numpy as np
 import pytest
 
@@ -20,6 +22,15 @@ from mapgen.build.brain import (
     recorded_answers,
     replay_recording,
 )
+from mapgen.build.puppet_level0 import (
+    INSURGENT_TEAM,
+    SECURITY_TEAM,
+    EnginePlayer,
+    aim_player,
+    contacts,
+    view_angles,
+    wrap,
+)
 from mapgen.build.puppet_protocol import (
     PuppetStep,
     WireCommand,
@@ -33,7 +44,8 @@ from mapgen.build.puppet_protocol import (
 from mapgen.sim import evolve
 from mapgen.sim.intent import PRIMITIVES, Intent, Primitive
 from mapgen.sim.jaxlayered import JaxLayeredAttackerFactory
-from mapgen.sim.jaxscripted import JaxScriptedAttackerFactory
+from mapgen.sim.jaxmotor import idle_intents
+from mapgen.sim.jaxscripted import JaxScriptedAttackerFactory, JaxTeamPolicy
 from mapgen.sim.map import SimMap
 from mapgen.sim.policy import (
     AimAgent,
@@ -44,6 +56,7 @@ from mapgen.sim.policy import (
     PathToArea,
     PolicyFormatError,
     StageState,
+    TeamOrders,
     Vec3,
     derive_seed,
     team_step,
@@ -326,3 +339,110 @@ def test_a_tick_for_twenty_five_puppets_is_answered_well_inside_the_plugin_timeo
         f"median {median * 1000:.1f} ms, max {max(times) * 1000:.1f} ms"
     )
     assert max(times) < ANSWER_TIMEOUT_SECONDS / 4
+
+
+class _FireAtSlot:
+    """A JAX policy factory whose every puppet aims at agent slot `slot` and fires."""
+
+    def __init__(self, slot: int, intents: bool) -> None:
+        self.slot = slot
+        self.intents = intents
+
+    def batch(self, sim_map: SimMap, stage: StageState, seeds: Sequence[int], team: int) -> JaxTeamPolicy:
+        def fn(obs: object, state: object, params: object, key: object) -> tuple[object, object]:
+            aim = jnp.full(PUPPET_SLOTS, self.slot, jnp.int32)
+            fire = jnp.ones(PUPPET_SLOTS, jnp.bool_)
+            if self.intents:
+                return idle_intents(PUPPET_SLOTS)._replace(aim_at=aim, fire=fire), state
+            stop = jnp.full(PUPPET_SLOTS, -1, jnp.int32)
+            return TeamOrders(stop, jnp.zeros(PUPPET_SLOTS, jnp.int32), aim, fire), state
+
+        return JaxTeamPolicy(fn, lambda players, agents: jnp.zeros(()), None, seeds, intents=self.intents)
+
+
+def _contacts_steps() -> list[bytes]:
+    # Puppet 12 first sees ally 13 and enemies 90 and 91, then 91 drops out of sight. The brain gives the
+    # puppet slot 0 and the other players the slots after the puppets' ones, in order of id.
+    ally = (Contact(13, (60.0, 100.0, 0.0)),)
+    first = replace(
+        _observation(12, 0.1, 50.0, seen=True),
+        enemies=(Contact(90, (400.0, 100.0, 0.0)), Contact(91, (400.0, 0.0, 0.0))),
+        allies=ally,
+    )
+    second = replace(_observation(12, 0.2, 50.0, seen=True), allies=ally)
+    return [write_request(PuppetStep(ATTACK, o.time, (o,))) for o in (first, second)]
+
+
+@pytest.mark.parametrize("intents", [True, False])
+@pytest.mark.parametrize(
+    ("slot", "aimed", "fires"),
+    [(PUPPET_SLOTS + 1, 90, True), (PUPPET_SLOTS + 2, 91, False), (PUPPET_SLOTS, 13, False), (0, 12, False)],
+)
+def test_the_brain_sends_fire_only_at_an_enemy_the_puppet_sees(
+    slot: int, aimed: int, fires: bool, intents: bool
+) -> None:
+    brain = PuppetBrain(two_route_map(), _FireAtSlot(slot, intents), SEED)
+    first, second = (read_response(brain.handle(body)) for body in _contacts_steps())
+
+    assert first[0].fire is (aimed in (90, 91))
+    wire = second[0]
+    assert wire.fire is fires
+    if intents:
+        assert wire.intent is not None
+        assert (wire.intent.aim_at, wire.intent.fire) == (aimed, fires)
+    else:
+        assert wire.aim == AimAgent(aimed)
+
+
+def _engine_player(client: int, userid: int, team: int, x: float, y: float) -> EnginePlayer:
+    return EnginePlayer(client, userid, team, (x, y, 0.0), (x, y, 64.0))
+
+
+# Client indexes and userids differ, and the enemy's userid is the teammate's client index, so a
+# mix-up of the two id spaces turns the aim onto the teammate.
+PUPPET = _engine_player(1, 12, SECURITY_TEAM, 50.0, 100.0)
+TEAMMATE = _engine_player(2, 3, SECURITY_TEAM, 50.0, 300.0)
+ENEMY = _engine_player(3, 2, INSURGENT_TEAM, 400.0, 100.0)
+
+
+@pytest.mark.parametrize("intents", [False, True])
+def test_the_brain_s_aim_resolved_as_the_plugin_resolves_it_points_at_the_only_enemy_in_sight(intents: bool) -> None:
+    players = (PUPPET, TEAMMATE, ENEMY)
+    brain = attacker_brain(two_route_map(), SEED, intents=intents)
+    enemies, allies = contacts(PUPPET, players)
+    aims = []
+    for i in range(40):
+        t = round(0.1 * (i + 1), 1)
+        observation = Observation(
+            time=t,
+            player=PUPPET.userid,
+            position=PUPPET.origin,
+            nav_area=0,
+            view=(0.0, 0.0),
+            health=100,
+            enemies=enemies,
+            allies=allies,
+            objective=ObjectiveState(0, (450.0, 100.0, 0.0), 0.0, False),
+        )
+        [wire] = read_response(brain.handle(write_request(PuppetStep(ATTACK, t, (observation,)))))
+        if wire.intent is not None:
+            aim = wire.intent.aim_at
+        else:
+            aim = wire.aim.agent if isinstance(wire.aim, AimAgent) else None
+        if aim is not None:
+            aims.append((aim, wire.fire))
+
+    assert any(fire for _, fire in aims)
+    toward_enemy = view_angles(PUPPET.eye, ENEMY.eye)
+    toward_teammate = view_angles(PUPPET.eye, TEAMMATE.eye)
+    assert toward_enemy == pytest.approx((0.0, 0.0))
+    assert toward_teammate == pytest.approx((0.0, 90.0))
+    # Source pitch grows downward: a target up and ahead at 45 degrees is pitch -45.
+    assert view_angles((0.0, 0.0, 0.0), (100.0, 0.0, 100.0)) == pytest.approx((-45.0, 0.0))
+    for aim, _ in aims:
+        target = aim_player(aim, players)
+        assert target is not None
+        pitch, yaw = view_angles(PUPPET.eye, target.eye)
+        assert abs(wrap(yaw - toward_enemy[1])) < 1e-9
+        assert abs(pitch - toward_enemy[0]) < 1e-9
+        assert abs(wrap(yaw - toward_teammate[1])) > 45.0
