@@ -13,6 +13,7 @@ the same shapes from a checkpoint replace them with no change to the code.
 
 from __future__ import annotations
 
+from collections.abc import Callable, Sequence
 from typing import Any, NamedTuple
 
 import jax
@@ -20,12 +21,13 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.sim.jaxbatch import JaxPolicies, JaxTeam
-from mapgen.sim.jaxmotor import command
+from mapgen.sim.jaxmotor import IntentArrays, command
 from mapgen.sim.jaxscripted import (
     AttackState,
     AttackTables,
     DefendTables,
     JaxScriptedParams,
+    JaxTeamPolicy,
     PolicyFn,
     attack_commander,
     attack_state,
@@ -50,9 +52,11 @@ from mapgen.sim.jaxskills import (
     skills,
 )
 from mapgen.sim.map import SimMap
-from mapgen.sim.policy import TeamObservations
+from mapgen.sim.policy import Policy, StageState, TeamObservations
 from mapgen.sim.routes import DEFAULT_PARAMS, RouteBook, ScriptedParams
 from mapgen.sim.skill_params import SkillParams
+
+IntentFn = Callable[[TeamObservations, Any, Any, jax.Array], tuple[IntentArrays, Any]]
 
 
 class LayeredParams(NamedTuple):
@@ -77,8 +81,28 @@ def _stage(obs: TeamObservations) -> jax.Array:
     return jnp.where(obs.objective_index >= 0, obs.objective_index, 0)
 
 
+def orders_of(intent_fn: IntentFn) -> PolicyFn:
+    """The policy that gives level 0's commands (`mapgen.sim.jaxmotor.command`) for an intent policy's intents."""
+
+    def act(obs: TeamObservations, state: Any, params: Any, key: jax.Array) -> tuple[Any, Any]:
+        intents, new = intent_fn(obs, state, params, key)
+        return command(intents), new
+
+    return act
+
+
 def layered_attackers(tables: AttackTables) -> PolicyFn:
     """The layered attackers' policy on a map's routes."""
+    return orders_of(layered_attacker_intents(tables))
+
+
+def layered_defenders(tables: DefendTables, looks: Any) -> PolicyFn:
+    """The layered defenders' policy on a map's hold positions; `looks` (S x 3) is each stage's objective position."""
+    return orders_of(layered_defender_intents(tables, looks))
+
+
+def layered_attacker_intents(tables: AttackTables) -> IntentFn:
+    """The layered attackers on a map's routes, giving the level-1 intents."""
     width = tables.waypoints.shape[2]
 
     def act(
@@ -104,13 +128,13 @@ def layered_attackers(tables: AttackTables) -> PolicyFn:
         new_commander = before._replace(
             stage=decided.stage_of, route=decided.route, depart_at=decided.depart_at, group_route=decided.group_route
         )
-        return command(intents), LayeredState(new_commander, skill)
+        return intents, LayeredState(new_commander, skill)
 
     return act
 
 
-def layered_defenders(tables: DefendTables, looks: Any) -> PolicyFn:
-    """The layered defenders' policy on a map's hold positions; `looks` (S x 3) is each stage's objective position."""
+def layered_defender_intents(tables: DefendTables, looks: Any) -> IntentFn:
+    """The layered defenders on a map's hold positions, giving the level-1 intents."""
 
     def act(
         obs: TeamObservations, state: LayeredState, params: LayeredParams, key: jax.Array
@@ -126,7 +150,7 @@ def layered_defenders(tables: DefendTables, looks: Any) -> PolicyFn:
             kind=kind.astype(jnp.int32), area=decided.area, point=look.astype(jnp.float32)
         )
         intents, skill = skills(obs, goals, state.skills, params.skills, skill_key)
-        return command(intents), LayeredState(decided.state, skill)
+        return intents, LayeredState(decided.state, skill)
 
     return act
 
@@ -172,11 +196,39 @@ def layered_policies(
     return JaxPolicies(sim_map, teams, sorted({int(a) for a in named if a >= 0}))
 
 
+class JaxLayeredAttackerFactory:
+    """The JAX layered attackers in batch form, giving their intents as well as their commands."""
+
+    def __init__(self, params: ScriptedParams = DEFAULT_PARAMS, skills: SkillParams | None = None) -> None:
+        self.book = RouteBook(params)
+        self.params = params
+        self.skills = skills or SkillParams()
+
+    def __call__(self, sim_map: SimMap, stage: StageState, seed: int, team: int) -> Policy:
+        raise NotImplementedError("the JAX policies play one round as a batch of one")
+
+    def batch(self, sim_map: SimMap, stage: StageState, seeds: Sequence[int], team: int) -> JaxTeamPolicy:
+        tables = attack_tables(sim_map, self.book)
+        stages, width = len(sim_map.stages), tables.waypoints.shape[2]
+
+        def init(players: int, agents: int) -> LayeredState:
+            return LayeredState(attack_state(players, stages), skill_state(players, agents, width))
+
+        return JaxTeamPolicy(
+            layered_attacker_intents(tables), init, layered_params(self.params, self.skills), seeds, intents=True
+        )
+
+
 __all__ = [
+    "IntentFn",
+    "JaxLayeredAttackerFactory",
     "LayeredParams",
     "LayeredState",
+    "layered_attacker_intents",
     "layered_attackers",
+    "layered_defender_intents",
     "layered_defenders",
     "layered_params",
     "layered_policies",
+    "orders_of",
 ]
