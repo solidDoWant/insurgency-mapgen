@@ -25,6 +25,7 @@ from PIL import Image, ImageDraw
 
 from mapgen.sim.map import SimMap
 from mapgen.sim.record import ANGLE_STEPS, read_record
+from mapgen.sim.sanity import flag_names
 from mapgen.sim.workload import WorkloadError
 
 MIN_SIZE: Final = 64
@@ -189,6 +190,7 @@ def iter_frames(sim_map: SimMap, record: dict[str, Any], *, size: int, step: int
     objective_radius, agent_radius, cross_radius = 14 * size / 512, 5 * size / 512, 7 * size / 512
     tick_seconds = float(record["tick_seconds"])
     round_number = int(record["round"])
+    flags_text = ",".join(flag_names(record["flags"])) or "none"
     for n, i in enumerate(chosen):
         stage = int(stages[i])
         image = base.copy()
@@ -218,7 +220,8 @@ def iter_frames(sim_map: SimMap, record: dict[str, Any], *, size: int, step: int
         image.paste(legend_band, (0, view.height - view.band))
         draw.text(
             (view.pad, 4),
-            f"round {round_number}  {i * tick_seconds:6.1f} s  stage {stage + 1}  alive {int(living[i])}/{agents}",
+            f"round {round_number}  {i * tick_seconds:6.1f} s  stage {stage + 1}  "
+            f"alive {int(living[i])}/{agents}  flags: {flags_text}",
             fill=(230, 230, 230, 255),
         )
         yield image

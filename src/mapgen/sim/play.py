@@ -32,17 +32,27 @@ from mapgen.sim.core import TICK, AgentSpec
 from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules, JaxEngagement, JaxPolicies
 from mapgen.sim.jaxscripted import scripted_policies
 from mapgen.sim.record import ANGLE_STEPS, RECORD_SCHEMA, RECORD_VERSION, record_path, write_npz
+from mapgen.sim.sanity import (
+    DEFAULT_RECORD_FLAGGED_MAX,
+    DEFAULT_SANITY,
+    JaxSanity,
+    RoundFlags,
+    SanitySettings,
+    flags_block,
+)
 from mapgen.sim.workload import RoundResults, Scenario, WorkloadError, summarize
 
 SUMMARY_SCHEMA: Final = "sim_play"
-SCHEMA_VERSION: Final = 2
+SCHEMA_VERSION: Final = 3
 PHASES: Final = ("simulate", "compile", "run", "summarise", "record", "render")
 
 
 class _Play:
     """The batch of a scenario with its hooks, built once for each batch."""
 
-    def __init__(self, scenario: Scenario, *, seed: int, rounds: int, first_round: int) -> None:
+    def __init__(
+        self, scenario: Scenario, *, seed: int, rounds: int, first_round: int, sanity: SanitySettings = DEFAULT_SANITY
+    ) -> None:
         sim = scenario.sim_map
         attackers = int(sim.attacking_team or 0)
         others = sorted({t for t in scenario.teams if t != attackers})
@@ -53,6 +63,7 @@ class _Play:
         self.attackers = attackers
         self.policies: JaxPolicies = scripted_policies(sim, attackers=attackers, defenders=defenders)
         self.rules = JaxCheckpointRules(sim, scenario.settings)
+        self.sanity = JaxSanity(sanity)
         self.batch = JaxBatch(
             sim,
             agents,
@@ -76,6 +87,7 @@ class _Play:
             stage_done=np.where(done_ticks < 0, np.nan, done_ticks * TICK),
             alive_at_end=np.asarray(batch.alive, dtype=np.bool_),
             positions_at_end=np.asarray(batch.positions[:, :, :2], dtype=np.float32),
+            flags=RoundFlags.of(batch.hook_state[batch.hooks.index(self.sanity)]),
         )
 
 
@@ -88,6 +100,7 @@ class Rounds:
     stage_done: npt.NDArray[np.float64]  # R x S
     alive_at_end: npt.NDArray[np.bool_]  # R x A
     positions_at_end: npt.NDArray[np.float32]  # R x A x 2
+    flags: RoundFlags
 
     def results(self) -> RoundResults:
         return RoundResults(self.outcome, self.ended_at, self.stage_done)
@@ -115,6 +128,8 @@ def play(
     rounds: int,
     record: Sequence[int] = (),
     timings: dict[str, float] | None = None,
+    sanity: SanitySettings = DEFAULT_SANITY,
+    record_flagged_max: int = 0,
 ) -> tuple[dict[str, Any], dict[str, np.ndarray[Any, Any]], dict[int, dict[str, np.ndarray[Any, Any]]]]:
     """Play `rounds` rounds as one batch; return the summary, the per-round arrays and the records.
 
@@ -123,19 +138,34 @@ def play(
     seconds of the `simulate` and `summarise` phases, and `simulate` split into `compile` (tracing
     and compiling the batch loop, 0 when a loop kept from an earlier batch is used) and `run`.
 
+    The summary carries the sanity flags of the rounds (`mapgen.sim.sanity`). The first
+    `record_flagged_max` flagged rounds, by round index, are recorded too. The flags are known only
+    when the batch ends, so those rounds are played again with the record mask set; a round does not
+    depend on the batch, so the second run gives the same results.
+
     The arrays are `outcome`, `ended_at`, `stage_done`, `alive_at_end`, `positions_at_end` and `team`.
     """
     _check(scenario, rounds)
     chosen = sorted(set(record))
     if chosen and (chosen[0] < 0 or chosen[-1] >= rounds):
         raise WorkloadError(f"the recorded rounds must be from 0 to {rounds - 1}")
-    run = _Play(scenario, seed=seed, rounds=rounds, first_round=0)
+    run = _Play(scenario, seed=seed, rounds=rounds, first_round=0, sanity=sanity)
     mask = np.zeros(rounds, dtype=bool)
     mask[chosen] = True
     start = time.perf_counter()
     frames = run.batch.run(record=mask, probe=_probe(run), probe_key=_probe_key(run))
-    simulated = time.perf_counter()
     results = run.results()
+    compiled = run.batch.compile_seconds
+    extra = [int(r) for r in results.flags.flagged()[: max(record_flagged_max, 0)] if int(r) not in chosen]
+    if extra:
+        chosen = sorted({*chosen, *extra})
+        del run, frames  # free the first batch's device buffers before the second is built
+        run = _Play(scenario, seed=seed, rounds=rounds, first_round=0, sanity=sanity)
+        mask[chosen] = True
+        frames = run.batch.run(record=mask, probe=_probe(run), probe_key=_probe_key(run))
+        results = run.results()
+        compiled += run.batch.compile_seconds
+    simulated = time.perf_counter()
     summary = summarize(results.results())
     attackers_won = int((results.outcome == OUTCOMES.index("attackers_win")).sum())
     document = {
@@ -145,6 +175,7 @@ def play(
         "time_limit": scenario.time_limit,
         "rounds": rounds,
         "summary": {**summary_block(summary), "attackers_win_rate": attackers_won / rounds},
+        "flags": flags_block(results.flags, sanity),
         "outcomes": {name: int((results.outcome == i).sum()) for i, name in enumerate(OUTCOMES)},
     }
     arrays = {
@@ -154,6 +185,7 @@ def play(
         "alive_at_end": results.alive_at_end,
         "positions_at_end": results.positions_at_end,
         "team": np.asarray(run.batch.team, dtype=np.int64),
+        "flags": results.flags.flags,
     }
     records = {}
     if frames is not None:
@@ -163,8 +195,8 @@ def play(
             records[r] = record_arrays(scenario, run, one, seed=seed, round_index=r, results=results)
     if timings is not None:
         timings["simulate"] = simulated - start
-        timings["compile"] = run.batch.compile_seconds
-        timings["run"] = simulated - start - run.batch.compile_seconds
+        timings["compile"] = compiled
+        timings["run"] = simulated - start - compiled
         timings["summarise"] = time.perf_counter() - simulated
     return document, arrays, records
 
@@ -253,6 +285,7 @@ def record_arrays(
         "positions": positions.astype(np.float16),
         "facing": quantised,
         "aim": aim,
+        "flags": results.flags.flags[round_index].astype(np.bool_),
     }
 
 
@@ -278,12 +311,16 @@ def run(
     replay: Path | None = None,
     size: int = 768,
     step: int = 5,
+    sanity: SanitySettings = DEFAULT_SANITY,
+    record_flagged_max: int = DEFAULT_RECORD_FLAGGED_MAX,
 ) -> bytes:
     """Play the batch, recording the rounds of `record_rounds` in it. Returns the summary JSON bytes.
 
     `rounds_file` gets the per-round arrays as an `.npz`. Each recorded round is written to
     `record_path(record_base, round)`. With `replay`, the recorded rounds (round 0 when none are
     named) are drawn from their record files, one after the other, by `mapgen.sim.render` in a worker process.
+    The first `record_flagged_max` flagged rounds are recorded as well when there is a place to write
+    them, and are not drawn.
     """
     from mapgen.sim.render import RenderJob, check_video_suffix, render_jobs  # noqa: PLC0415
 
@@ -295,20 +332,29 @@ def run(
     if chosen and record_base is None:
         raise WorkloadError("recorded rounds need a folder and a file name to be written to")
     timings: dict[str, float] = {}
-    summary, arrays, records = play(scenario, seed=seed, rounds=rounds, record=chosen, timings=timings)
+    summary, arrays, records = play(
+        scenario,
+        seed=seed,
+        rounds=rounds,
+        record=chosen,
+        timings=timings,
+        sanity=sanity,
+        record_flagged_max=record_flagged_max if record_base is not None else 0,
+    )
     if rounds_file is not None:
         summary = {**summary, "rounds_file": rounds_file.name}
         write_npz(rounds_file, arrays)
     if record_base is not None and records:
         start = time.perf_counter()
-        paths = [record_path(record_base, r) for r in chosen]
-        for r, path in zip(chosen, paths, strict=True):
+        recorded = sorted(records)
+        paths = {r: record_path(record_base, r) for r in recorded}
+        for r, path in paths.items():
             write_npz(path, records[r])
-        summary = {**summary, "record_files": [path.name for path in paths]}
+        summary = {**summary, "record_files": [paths[r].name for r in recorded]}
         timings["record"] = time.perf_counter() - start
         if replay is not None:
             start = time.perf_counter()
-            render_jobs([RenderJob(paths, replay)], scenario.sim_map, size=size, step=step)
+            render_jobs([RenderJob([paths[r] for r in chosen], replay)], scenario.sim_map, size=size, step=step)
             timings["render"] = time.perf_counter() - start
     print(timing_line(timings), file=sys.stderr, flush=True)
     return dumps(summary)

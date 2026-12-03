@@ -24,10 +24,11 @@ import numpy as np
 
 from mapgen.analyze.output import dumps
 from mapgen.sim.core import TICK
+from mapgen.sim.sanity import RoundFlags, flags_block
 from mapgen.sim.workload import RoundResults, Scenario, Summary, WorkloadError, play_numpy, summarize
 
 SCHEMA_NAME: Final = "sim_bench"
-SCHEMA_VERSION: Final = 3
+SCHEMA_VERSION: Final = 4
 BACKENDS: Final = ("numpy", "jax", "gpu", "jax-gpu")
 GPU_BACKENDS: Final = ("gpu", "jax-gpu")
 POLICIES: Final = ("none", "scripted")
@@ -78,6 +79,7 @@ def _merge(parts: Sequence[RoundResults]) -> RoundResults:
         np.concatenate([p.outcome for p in parts]),
         np.concatenate([p.ended_at for p in parts]),
         np.concatenate([p.stage_done for p in parts]),
+        RoundFlags.join([p.flags for p in parts if p.flags is not None]) if all(p.flags for p in parts) else None,
     )
 
 
@@ -148,7 +150,8 @@ def measure(
             )
     seconds = time.perf_counter() - start
     played = batches * batch_size
-    summary = summarize(_merge(parts))
+    merged = _merge(parts)
+    summary = summarize(merged)
     live = sum(live_ticks(part)[0] for part in parts)
     loop = sum(live_ticks(part)[1] for part in parts)
     agents = len(scenario.teams)
@@ -158,6 +161,7 @@ def measure(
         "seconds": seconds,
         "rounds_per_minute": played / seconds * 60.0,
         "summary": summary_block(summary),
+        "flags": None if merged.flags is None else flags_block(merged.flags),
         "live_round_ticks": live,
         "loop_ticks": loop,
         "agent_updates_per_second": live * agents / seconds,
@@ -205,6 +209,7 @@ def benchmark(
         "seconds": main["seconds"],
         "rounds_per_minute": main["rounds_per_minute"],
         "summary": summary_block(summary),
+        "flags": main["flags"],
         "live_round_ticks": main["live_round_ticks"],
         "loop_ticks": main["loop_ticks"],
         "agent_updates_per_second": main["agent_updates_per_second"],

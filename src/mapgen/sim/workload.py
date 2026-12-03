@@ -29,6 +29,7 @@ from mapgen.sim.checkpoint import CheckpointRules
 from mapgen.sim.core import AgentSpec, Batch, Bools, Floats, SimCoreError, _Geometry
 from mapgen.sim.engagement import DEFAULT_PARAMS, Engagement
 from mapgen.sim.map import SimMap
+from mapgen.sim.sanity import RoundFlags
 from mapgen.sim.settings import ROUND_SERVER, EngagementParams, GameSettings
 
 # The speed workload: 6 v 6 for a full round.
@@ -130,6 +131,7 @@ class RoundResults:
     outcome: npt.NDArray[np.int64]  # index into `mapgen.sim.checkpoint.OUTCOMES`
     ended_at: npt.NDArray[np.float64]
     stage_done: npt.NDArray[np.float64]  # R x S, game seconds a stage's objective was taken, NaN when not
+    flags: RoundFlags | None = None  # the sanity flags, for a backend that computes them
 
 
 @dataclass(frozen=True)

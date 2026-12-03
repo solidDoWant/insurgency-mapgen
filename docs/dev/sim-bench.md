@@ -21,9 +21,10 @@ Run `mapgen sim bench MAP.simmap.json --backend numpy|jax|jax-gpu`. Without `--b
 - `--agents`, `--time-limit`, `--seed`: scenario settings.
 - `--out FILE`: write the JSON to a file instead of stdout.
 
-The JSON has the schema `sim_bench`, version 3. It holds `backend`, `policies`, `device`, `threads`, `versions`, `batch_size`, `rounds`, `seconds`, `rounds_per_minute` and `sweep` with one entry per batch size. The main run and every sweep entry carry the same checks of the run:
+The JSON has the schema `sim_bench`, version 4. It holds `backend`, `policies`, `device`, `threads`, `versions`, `batch_size`, `rounds`, `seconds`, `rounds_per_minute` and `sweep` with one entry per batch size. The main run and every sweep entry carry the same checks of the run:
 
 - `summary`: `objectives_per_round` and `seconds_per_objective` (null when no objective was taken). Compare them across batch sizes and backends. If a large batch gives fewer objectives than a small one, the batch is wrong.
+- `flags`: the sanity flags of the rounds, as in [Sanity flags](#sanity-flags). The JAX backends report them. For `numpy` the value is null, because the NumPy simulator does not compute them. The bench scenario has defenders that stand where they spawn, so the bench counts them as holding.
 - `live_round_ticks`: the total of the ticks in which a round had not yet ended, over all rounds. It comes from the end time of each round.
 - `loop_ticks`: the ticks the batch loop ran, summed over batches. The loop runs until the longest round of a batch ends.
 - `agent_updates_per_second`: `live_round_ticks` times the agents in a round, over `seconds`.
@@ -76,16 +77,16 @@ Large batches do not change how the rounds play. At batch 65,536 a round has 4.4
 
 It writes:
 
-- The summary, JSON with the schema `sim_play`, version 2, to `--out` (or stdout): the map, seed, round count, the same `summary` block as the bench (`objectives_per_round`, `seconds_per_objective`) plus `attackers_win_rate`, and the count of each outcome. It has no row for each round. The same seed gives the same bytes. `play` uses the scripted policies, so its numbers match the bench only where the bench's simple attackers play the same way.
-- With `--out FILE.json`, the per-round results next to it as `FILE.npz` (an `.npz` that `numpy.load` reads, named by the `--out` file with the suffix changed; the JSON names it in `rounds_file`). The arrays have one row for each round: `outcome` (index into `time_limit`, `attackers_win`, `defenders_win`), `ended_at` (game seconds, NaN if the round did not end), `stage_done` (rounds by stages, game seconds, NaN if not taken), `alive_at_end` (rounds by agents), `positions_at_end` (rounds by agents by x and y) and `team` (the team of each agent). The same seed gives equal arrays. Without `--out` no `.npz` is written.
+- The summary, JSON with the schema `sim_play`, version 3, to `--out` (or stdout): the map, seed, round count, the same `summary` block as the bench (`objectives_per_round`, `seconds_per_objective`) plus `attackers_win_rate`, the count of each outcome and the `flags` block of the [sanity flags](#sanity-flags). It has no row for each round. The same seed gives the same bytes. `play` uses the scripted policies, so its numbers match the bench only where the bench's simple attackers play the same way.
+- With `--out FILE.json`, the per-round results next to it as `FILE.npz` (an `.npz` that `numpy.load` reads, named by the `--out` file with the suffix changed; the JSON names it in `rounds_file`). The arrays have one row for each round: `outcome` (index into `time_limit`, `attackers_win`, `defenders_win`), `ended_at` (game seconds, NaN if the round did not end), `stage_done` (rounds by stages, game seconds, NaN if not taken), `alive_at_end` (rounds by agents), `positions_at_end` (rounds by agents by x and y), `team` (the team of each agent) and `flags` (rounds by the four sanity flags). The same seed gives equal arrays. Without `--out` no `.npz` is written.
 - With `--record-rounds 0,5,9`, a record file for each named round, next to the `--out` file as `FILE.round-N.npz` (without `--out`, next to the `--replay` file and named after it). The JSON lists the file names in `record_files`. No round is recorded by default. The batch keeps the per-tick state of the named rounds in a buffer on the device, inside its own jitted run. So a recorded round is the same round as in the results, and the results do not change when you record. The batch copies the buffer to the host once, at its end.
-- With `--replay FILE`, an animated top-down view of the recorded rounds, one after the other. If `--record-rounds` is not given, round 0 is recorded. The video is drawn from the record files only, by `mapgen sim render` (see below), which `play` starts in a worker process and waits for. The suffix picks the format: `.gif` (Pillow) or `.mp4` (imageio with its bundled ffmpeg). It draws the nav areas, the agents by team (orange attackers, blue defenders), a cone in front of each living agent, a white line for each agent that fires at a target, a cross for 3 seconds where an agent died, the objectives (yellow active, with a progress pie; green taken), a caption with the round, the game time and the stage, and a legend under the map (team colours, the death cross, the objective colours).
+- With `--replay FILE`, an animated top-down view of the recorded rounds, one after the other. If `--record-rounds` is not given, round 0 is recorded. The video is drawn from the record files only, by `mapgen sim render` (see below), which `play` starts in a worker process and waits for. The suffix picks the format: `.gif` (Pillow) or `.mp4` (imageio with its bundled ffmpeg). It draws the nav areas, the agents by team (orange attackers, blue defenders), a cone in front of each living agent, a white line for each agent that fires at a target, a cross for 3 seconds where an agent died, the objectives (yellow active, with a progress pie; green taken), a caption with the round, the game time, the stage and the sanity flags of the round, and a legend under the map (team colours, the death cross, the objective colours).
 
 The results file and the record files are zip files with a fixed time stamp, so the same seed gives the same bytes. A record file holds these arrays. T is the number of ticks of the round plus one: entry 0 is the state before the first tick, and the last entry is the tick the round ended. A is the number of agents.
 
 | Array | Type | Shape | Meaning |
 | --- | --- | --- | --- |
-| `schema`, `version` | text, int16 | one value | `sim_record` and 3 |
+| `schema`, `version` | text, int16 | one value | `sim_record` and 4 |
 | `map`, `seed`, `round` | text, int64, int32 | one value | the map name, the seed and the round number |
 | `tick_seconds` | float32 | one value | game seconds in a tick (0.1) |
 | `team`, `attacking_team` | int8 | A, one value | the team of each agent and the attacking team |
@@ -96,6 +97,7 @@ The results file and the record files are zip files with a fixed time stamp, so 
 | `positions` | float16 | T x A x 2 | x and y in game units. float16 keeps about 3 significant digits: the error is at most 4 units for a coordinate up to 16384 units from the origin. |
 | `facing` | uint16 | T x A | the drawn facing: 65536 steps for 360 degrees, counterclockwise from +x |
 | `aim` | int8 | T x A | the agent that each agent fires at, or -1 |
+| `flags` | bool | 4 | the sanity flags of the round, in the order `stall`, `idle`, `camping`, `impossible` |
 
 Flags: `--size` is the picture width in pixels (default 768). The map keeps its aspect ratio and fills the width, so the frame is not square: its height is the map's height plus a legend band, rounded up to an even number for the MP4 encoder. A tall map is limited to about `--size` pixels of height. `--step` is the game ticks (0.1 s each) in one frame (default 5); the video shows 10 frames a second, so the default plays 5 times faster than the game. `--agents`, `--time-limit` and `--seed` are as for the bench.
 
@@ -110,3 +112,16 @@ The nav areas and the legend are drawn once; each frame copies that picture and 
 The simulator has no facing for an agent. The recorded facing points at the agent's aim target, else along its last move, else it keeps the last facing.
 
 To run it in WSL on the GPU, set up as in [JAX on a GPU](#jax-on-a-gpu) (`uv sync` and `uv pip install "jax[cuda12]"`), put the three simulator map files in one directory, then run `uv run mapgen sim play DIR/NAME.simmap.json --rounds 1000 --record-rounds 0,1,2 --replay play.mp4 --out play.json`.
+
+## Sanity flags
+
+The simulator flags rounds that look broken. The code is `mapgen.sim.sanity`. The JAX core computes the flags for each round inside the jitted loop, from what it already tracks. The thresholds are the fields of `SanitySettings`. These are the defaults:
+
+- `stall`: for more than 60 game seconds there is no objective progress, no kill and no stage taken, while both teams have living agents.
+- `idle`: a living agent stays within 128 units of one place for more than 30 game seconds. It sees no enemy and has no hold order from its policy. `idle_share` is the share of living agent-time that agents spend in this state.
+- `camping`: attackers are in, or one nav edge from, the active objective's zone for more than 20 game seconds, and the objective makes no progress.
+- `impossible`: a position that is not a number, is outside the map or is outside its nav area, an area index that is not in the nav graph, or a stage that changes by other than 0 or 1 in one tick. The core has no ammo and no health, only alive or dead, so these cannot be negative and are not checked.
+
+The `flags` block of the `sim play` and `sim bench` summaries has, for each flag, `rounds`, `share` (of all rounds) and `round_ids` (sorted, at most 20). It also has `idle_share`, `suspect_share` (2 %) and `suspect`. `suspect` is true when the share of rounds of any one flag is above `suspect_share`. A suspect run must not be used for calibration, the screen or the exploit search.
+
+`sim play` records flagged rounds too. `--record-flagged-max N` (default 8) records the first N flagged rounds by round index, written as `FILE.round-N.npz` and listed in `record_files`. The flags are known only when the batch ends, so `play` then plays the batch again with those rounds in the record mask. The results do not change. `--record-flagged-max 0` turns it off. Flagged rounds are recorded only when `--out` or `--replay` gives a place to write them. `--replay` draws only the rounds from `--record-rounds`.
