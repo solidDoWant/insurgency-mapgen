@@ -121,3 +121,17 @@ Comparisons of the engine and the simulator use the policy commands, not the wir
 The brain builds one scripted attacker policy for each round. With `puppet_intents`, it builds the layered attacker policy (`mapgen.sim.layered`) and sends its intents (see [Intents](#intents)). The seed comes from the build id, the round number and the team. A request with a time lower than the one before starts a new round, with a new policy. The brain finds the nav area of each puppet from its position, and gives the policy the observations. The aim rules (nearest visible enemy, reaction delay) are in the policy, so they are the code the simulator runs.
 
 The recording holds `schema_version`, the brain's `seed` and a list of `rounds`. Each round has `steps`, and each step has the `request` (the text that the plugin sent) and the `response` (the answer of the brain). `replay_recording` feeds the requests to a new brain and must give the same answers, byte for byte.
+
+## Measurement lines
+
+In a measurement run (the map `fixture_measure`, built by `tests/fixtures/src/build_fixtures.py`), the plugin writes one game-log line for each try. `mapgen.build.measure` reads them. These lines are the contract: the plugin must write them as shown. Every field is `key=value`, and a line has exactly these fields:
+
+- `mapgen_puppet measure jump_apex map=M uid=U apex=H`: a plain jump on flat ground at the station `measure_jump`. `H` is the highest rise of the puppet above its standing position, in units.
+- `mapgen_puppet measure mantle map=M uid=U variant=V height=H cleared=C`: one try at the ledge `H` units high, from the station `measure_mantle_H`. `V` names the input that the plugin used (for example `hold` for jump held while moving forward, `double` for a jump and a second jump held after the apex). `C` is 1 when the puppet stood on the ledge, else 0.
+- `mapgen_puppet measure reload map=M uid=U weapon=W seconds=S`: the game seconds from `+reload` to the ammo count changing, at the station `measure_reload`. `W` is the weapon classname.
+
+The reader returns, for the jump, the highest apex. For each mantle variant, it returns the highest height with `C` = 1. For each weapon, it returns the median time. The weapon class (`rifle`, `smg`, `shotgun`, `sniper` or `lmg`) of each classname comes from a JSON table that the operator returns with the values. A malformed line, a weapon that is not in the table, or lines from two maps stop the read with an error.
+
+```text
+python -m mapgen.build.measure GAME.log classes.json --out measure.json
+```
