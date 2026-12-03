@@ -960,7 +960,7 @@ def test_a_measured_weapon_is_given_into_a_free_slot_and_made_active_before_the_
         "MeasureStripWeapons(client);",
         "GivePlayerItem(client, g_tryWeapon[t]);",
         "EquipPlayerWeapon(client, weapon);",
-        'FakeClientCommand(client, "use %s", g_tryWeapon[t]);',
+        'MeasureLogStep(client, g_tryWeapon[t], "switch", MeasureSwitch(client, weapon));',
     ]
     assert [teleport.index(step) for step in order] == sorted(teleport.index(step) for step in order)
     strip = _function_body(measure, "void MeasureStripWeapons(int client)")
@@ -969,9 +969,9 @@ def test_a_measured_weapon_is_given_into_a_free_slot_and_made_active_before_the_
     settle = run[
         run.index("if (g_measureState == MEASURE_SETTLE)") : run.index("float elapsed = now - g_measureSince;")
     ]
-    # "use" is sent again until the weapon is active, and the active weapon is logged before timing.
-    retry = settle.index("if (!active && now >= g_measureNextUse)")
-    assert 'FakeClientCommand(client, "use %s", g_tryWeapon[t]);' in settle[retry:]
+    # The switch is called again until the weapon is active, and the active weapon is logged before timing.
+    retry = settle.index("if (!active && now >= g_measureNextSwitch)")
+    assert 'MeasureLogStep(client, g_tryWeapon[t], "switch", MeasureSwitch(client, weapon));' in settle[retry:]
     equip = settle.index('"mapgen_puppet measure_equip uid=%d weapon=%s active=%s"')
     assert "MeasureActiveWeapon(client, held, sizeof(held));" in settle[:equip]
     assert equip < settle.index("g_measureState = MEASURE_ACT;")
@@ -980,6 +980,31 @@ def test_a_measured_weapon_is_given_into_a_free_slot_and_made_active_before_the_
 
 
 _MEASURE_RUN = "Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])"
+
+
+def test_the_puppet_switches_weapons_with_the_game_s_weapon_switch_not_a_use_command() -> None:
+    measure = _measure_source()
+    # A "use" command never made a given weapon active on the puppet; the game's own switch does.
+    assert 'FakeClientCommand(client, "use' not in measure
+    prepare = _function_body(measure, "void MeasurePrepareSwitch()")
+    assert 'new GameData("sdkhooks.games")' in prepare
+    assert 'PrepSDKCall_SetFromConf(conf, SDKConf_Virtual, "Weapon_Switch")' in prepare
+    params = [
+        "PrepSDKCall_AddParameter(SDKType_CBaseEntity, SDKPass_Pointer);",
+        "PrepSDKCall_AddParameter(SDKType_PlainOldData, SDKPass_Plain);",
+        "PrepSDKCall_SetReturnInfo(SDKType_Bool, SDKPass_Plain);",
+        "g_weaponSwitch = EndPrepSDKCall();",
+    ]
+    assert [prepare.index(p) for p in params] == sorted(prepare.index(p) for p in params)
+    switch = _function_body(measure, "int MeasureSwitch(int client, int weapon)")
+    assert "if (g_weaponSwitch == null || weapon <= 0 || !IsValidEntity(weapon))" in switch
+    assert "return SDKCall(g_weaponSwitch, client, weapon, 0) ? weapon : -1;" in switch
+    start = _function_body((SOURCEMOD / "mapgen_puppet.sp").read_text(), "public void OnPluginStart()")
+    assert "MeasurePrepareSwitch();" in start
+    # SourceMod ships the offset for Insurgency in the gamedata this call loads.
+    readme = (SOURCEMOD / "README.md").read_text()
+    assert "`Weapon_Switch`" in readme
+    assert "`switch` (`CBasePlayer::Weapon_Switch`" in readme
 
 
 def test_the_measurement_starts_only_with_the_puppet_spawned_armed_unfrozen_and_the_round_running() -> None:
@@ -1192,7 +1217,7 @@ def test_each_equip_step_is_checked_and_logged_and_the_first_weapon_is_given_bac
     teleport = run[
         run.index("if (g_measureState == MEASURE_TELEPORT)") : run.index("if (g_measureState == MEASURE_SETTLE)")
     ]
-    for step in ('"strip", 0', '"give", weapon', '"equip", weapon', '"use", weapon'):
+    for step in ('"strip", 0', '"give", weapon', '"equip", weapon', '"switch", MeasureSwitch(client, weapon)'):
         assert f"MeasureLogStep(client, g_tryWeapon[t], {step});" in teleport
     give = teleport.index("int weapon = GivePlayerItem(client, g_tryWeapon[t]);")
     logged = teleport.index('MeasureLogStep(client, g_tryWeapon[t], "give", weapon);')
@@ -1209,7 +1234,7 @@ def test_each_equip_step_is_checked_and_logged_and_the_first_weapon_is_given_bac
     owned = restore.index("int weapon = MeasureOwnedWeapon(client, g_measureFirst);")
     assert owned < restore.index("if (weapon == -1)") < restore.index("GivePlayerItem(client, g_measureFirst);")
     assert 'MeasureLogStep(client, g_measureFirst, "restore_give", weapon);' in restore
-    assert 'FakeClientCommand(client, "use %s", g_measureFirst);' in restore
+    assert 'MeasureLogStep(client, g_measureFirst, "restore_switch", MeasureSwitch(client, weapon));' in restore
     assert "mapgen_puppet measure_restore uid=%d weapon=%s result=%d active=%s" in restore
     readme = (SOURCEMOD / "README.md").read_text()
     assert "`mapgen_puppet measure_equip_step uid=U weapon=W step=S result=E owner=O active=A`" in readme
