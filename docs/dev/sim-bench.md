@@ -20,7 +20,14 @@ Run `mapgen sim bench MAP.simmap.json --backend numpy|jax|jax-gpu`. `jax` runs o
 - `--agents`, `--time-limit`, `--seed`: scenario settings.
 - `--out FILE`: write the JSON to a file instead of stdout.
 
-The JSON has the schema `sim_bench`. It holds `backend`, `device`, `threads`, `versions`, `batch_size`, `rounds`, `seconds`, `rounds_per_minute`, a `summary` to compare the backends, and `sweep` with one entry per batch size. The timings change from run to run. For JAX, the compile of each batch size happens before the timed batches.
+The JSON has the schema `sim_bench`, version 2. It holds `backend`, `device`, `threads`, `versions`, `batch_size`, `rounds`, `seconds`, `rounds_per_minute` and `sweep` with one entry per batch size. The main run and every sweep entry carry the same checks of the run:
+
+- `summary`: `objectives_per_round` and `seconds_per_objective` (null when no objective was taken). Compare them across batch sizes and backends. If a large batch gives fewer objectives than a small one, the batch is wrong.
+- `live_round_ticks`: the total of the ticks in which a round had not yet ended, over all rounds. It comes from the end time of each round.
+- `loop_ticks`: the ticks the batch loop ran, summed over batches. The loop runs until the longest round of a batch ends.
+- `agent_updates_per_second`: `live_round_ticks` times the agents in a round, over `seconds`.
+
+The timings change from run to run. For JAX, the compile of each batch size happens before the timed batches. A round does not depend on the batch size: the same seed and round index give the same outcome, end time and stage times in a batch of any size. A test checks this on the CPU, and on a GPU for a batch of 65,536 rounds.
 
 ## JAX on a GPU
 

@@ -4,14 +4,16 @@ from __future__ import annotations
 
 import json
 import math
+from typing import Any
 
 import jax
 import numpy as np
+import numpy.typing as npt
 import pytest
 
-from mapgen.sim.bench import SCHEMA_NAME, SCHEMA_VERSION, benchmark_bytes, default_sweep
+from mapgen.sim.bench import SCHEMA_NAME, SCHEMA_VERSION, benchmark_bytes, default_sweep, live_ticks
 from mapgen.sim.jaxcore import JaxSimulator, play_jax
-from mapgen.sim.workload import WorkloadError, play_numpy, summarize
+from mapgen.sim.workload import RoundResults, WorkloadError, play_numpy, summarize
 from tests.sim.jax_support import corridor_scenario
 
 ROUNDS = 400
@@ -97,3 +99,64 @@ def test_progress_goes_to_stderr_and_the_report_stays_on_stdout(capsys: pytest.C
     assert "batch 2: 4/4 rounds" in captured.err
     assert captured.out == ""
     assert json.loads(data)["rounds"] == 4
+
+
+def _same(a: npt.NDArray[Any], b: npt.NDArray[Any]) -> bool:
+    return bool(np.array_equal(a, b, equal_nan=True))
+
+
+def _batch_size_independent(simulator: JaxSimulator, seed: int, large: int, small: int) -> None:
+    whole = simulator.play(seed=seed, rounds=large)
+    # The scenario must play real rounds, or equal results would prove nothing.
+    assert float(np.nanmax(whole.ended_at)) > 5.0
+    assert np.isfinite(whole.stage_done).any()
+    for first in range(0, large, small):
+        part = simulator.play(seed=seed, rounds=small, first_round=first)
+        end = first + small
+        assert _same(part.outcome, whole.outcome[first:end])
+        assert _same(part.ended_at, whole.ended_at[first:end])
+        assert _same(part.stage_done, whole.stage_done[first:end])
+
+
+def test_a_batch_gives_the_same_outcome_end_time_and_stage_times_as_smaller_batches() -> None:
+    _batch_size_independent(_SIMULATOR, seed=3, large=48, small=16)
+    _batch_size_independent(_SIMULATOR, seed=4, large=48, small=3)
+
+
+def test_a_batch_of_65536_rounds_gives_the_same_results_as_smaller_batches_on_the_gpu() -> None:
+    if jax.devices()[0].platform not in ("gpu", "cuda"):
+        pytest.skip("JAX sees no CUDA device")
+    simulator = JaxSimulator(corridor_scenario())
+    whole = simulator.play(seed=3, rounds=65536)
+    assert float(np.nanmax(whole.ended_at)) > 5.0
+    for first in (0, 4096, 30000, 61440):
+        part = simulator.play(seed=3, rounds=4096, first_round=first)
+        end = first + 4096
+        assert _same(part.outcome, whole.outcome[first:end])
+        assert _same(part.ended_at, whole.ended_at[first:end])
+        assert _same(part.stage_done, whole.stage_done[first:end])
+
+
+def test_every_sweep_entry_reports_its_summary_and_live_ticks() -> None:
+    scenario = corridor_scenario()
+    agents = 7
+    for backend in ("numpy", "jax"):
+        document = json.loads(benchmark_bytes(scenario, backend, seed=2, rounds=16, batch_size=8, sweep=[4, 16]))
+        for entry in (document, *document["sweep"]):
+            assert entry["summary"] is not None
+            assert 0.0 <= entry["summary"]["objectives_per_round"] <= 3.0
+            rounds = entry["rounds"]
+            # A live round has at least one tick, and none has more than the time limit allows.
+            assert rounds <= entry["live_round_ticks"] <= rounds * 2400
+            assert entry["loop_ticks"] <= entry["live_round_ticks"]
+            expected = entry["live_round_ticks"] * agents / entry["seconds"]
+            assert entry["agent_updates_per_second"] == pytest.approx(expected, rel=1e-3)
+
+
+def test_live_ticks_count_each_round_until_it_ended() -> None:
+    results = RoundResults(
+        np.array([0, 1, 0]),
+        np.array([0.3, 2.5, np.nan]),
+        np.full((3, 1), np.nan),
+    )
+    assert live_ticks(results) == (28, 25)
