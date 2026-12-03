@@ -172,6 +172,8 @@
 // this long after it began to fire: reloads included, the slowest weapon fires them well inside it.
 #define MEASURE_WALL_ROUNDS 30
 #define MEASURE_WALL_SECONDS 120.0
+// The most views the wall test holds in one run, one set of tries each.
+#define MEASURE_WALL_MAX_VIEWS 8
 
 #define MEASURE_TELEPORT 0
 #define MEASURE_SETTLE 1
@@ -187,8 +189,11 @@ ConVar g_measure;
 ConVar g_measureWeapons;
 ConVar g_measureWall;
 ConVar g_measureWallAngles;
-// The fixed view (pitch, yaw) of the wall test, read from its ConVar when the measurements begin.
-float g_wallAngles[3];
+// The fixed views (pitch, yaw) of the wall test, read from its ConVar when the measurements begin.
+float g_wallAngles[MEASURE_WALL_MAX_VIEWS][3];
+int g_wallViews = 0;
+// The index into g_wallAngles of each wall try.
+int g_tryView[MEASURE_MAX_TRIES];
 // Whether the last command of a wall try pressed prone, so each press is a rising edge.
 bool g_wallProneDown = false;
 
@@ -275,7 +280,7 @@ void MeasureCreateConVars()
     g_measure = CreateConVar("mapgen_puppet_measure", "0", "1: the first ready puppet runs the engine measurements of fixture_measure and the brain gets no requests", _, true, 0.0, true, 1.0);
     g_measureWeapons = CreateConVar("mapgen_puppet_measure_weapons", "", "Comma-separated weapon classnames whose fire cycle, magazine and reload time the measurement takes");
     g_measureWall = CreateConVar("mapgen_puppet_measure_wall", "0", "1: the measurement runs only the wall test, MEASURE_WALL_ROUNDS rounds per weapon and stance at fixed view angles", _, true, 0.0, true, 1.0);
-    g_measureWallAngles = CreateConVar("mapgen_puppet_measure_wall_angles", "0 0", "The view pitch and yaw in degrees the wall test holds");
+    g_measureWallAngles = CreateConVar("mapgen_puppet_measure_wall_angles", "0 0", "The views the wall test holds, in turn: pitch and yaw in degrees, views separated by commas");
 }
 
 // Prepares the call of CBasePlayer::Weapon_Switch(CBaseCombatWeapon *weapon, int viewmodelindex)
@@ -404,6 +409,7 @@ void MeasureAdd(int kind, const float station[3], int height, int input, const c
     g_tryStation[g_measureTries] = station;
     g_tryHeight[g_measureTries] = height;
     g_tryVariant[g_measureTries] = input;
+    g_tryView[g_measureTries] = 0;
     strcopy(g_tryWeapon[g_measureTries], sizeof(g_tryWeapon[]), weapon);
     g_measureTries++;
 }
@@ -418,13 +424,26 @@ void MeasureBegin(int client)
     bool wall = g_measureWall.BoolValue;
     if (wall)
     {
-        char text[64];
+        char text[256];
+        char views[MEASURE_WALL_MAX_VIEWS][32];
         char parts[2][16];
         g_measureWallAngles.GetString(text, sizeof(text));
-        ExplodeString(text, " ", parts, sizeof(parts), sizeof(parts[]));
-        g_wallAngles[0] = StringToFloat(parts[0]);
-        g_wallAngles[1] = StringToFloat(parts[1]);
-        g_wallAngles[2] = 0.0;
+        int count = ExplodeString(text, ",", views, sizeof(views), sizeof(views[]));
+        g_wallViews = 0;
+        for (int v = 0; v < count && v < MEASURE_WALL_MAX_VIEWS; v++)
+        {
+            TrimString(views[v]);
+            if (views[v][0] == '\0')
+            {
+                continue;
+            }
+            parts[1][0] = '\0';
+            ExplodeString(views[v], " ", parts, sizeof(parts), sizeof(parts[]));
+            g_wallAngles[g_wallViews][0] = StringToFloat(parts[0]);
+            g_wallAngles[g_wallViews][1] = StringToFloat(parts[1]);
+            g_wallAngles[g_wallViews][2] = 0.0;
+            g_wallViews++;
+        }
     }
     if (!wall && MeasureStation("measure_jump", station))
     {
@@ -467,10 +486,17 @@ void MeasureBegin(int client)
             }
             if (wall)
             {
-                // One try per stance, in STANCE_NAMES order.
-                for (int stance = 0; stance < sizeof(STANCE_NAMES); stance++)
+                // One try per view and stance, in the ConVar's order of views and STANCE_NAMES order.
+                for (int v = 0; v < g_wallViews; v++)
                 {
-                    MeasureAdd(MEASURE_WALL, station, 0, stance, weapons[w]);
+                    for (int stance = 0; stance < sizeof(STANCE_NAMES); stance++)
+                    {
+                        MeasureAdd(MEASURE_WALL, station, 0, stance, weapons[w]);
+                        if (g_measureTries > 0)
+                        {
+                            g_tryView[g_measureTries - 1] = v;
+                        }
+                    }
                 }
                 continue;
             }
@@ -915,11 +941,14 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
     angles[2] = 0.0;
     if (client == g_measureClient && g_measureState != MEASURE_DONE && g_tryKind[g_measureTry] == MEASURE_WALL)
     {
-        angles = g_wallAngles;
+        int view = g_tryView[g_measureTry];
+        angles[0] = g_wallAngles[view][0];
+        angles[1] = g_wallAngles[view][1];
         buttons |= MeasureWallStance(client, g_tryVariant[g_measureTry]);
     }
     // The view goes to the player as well as to the command, or the engine keeps the old view.
     TeleportEntity(client, NULL_VECTOR, angles, NULL_VECTOR);
+    HoldFireAngles(client, angles);
     if (client != g_measureClient || g_measureState == MEASURE_DONE)
     {
         return Plugin_Changed;
@@ -1491,7 +1520,7 @@ void MeasureWallShot(int client)
     char muzzleTrue[96];
     BulletEyeText(client, eyeText, sizeof(eyeText), viewText, sizeof(viewText));
     BulletMuzzles(client, muzzleFalse, muzzleTrue, sizeof(muzzleFalse));
-    LogToGame("mapgen_puppet wall_shot uid=%d weapon=%s stance=%s shot=%d clip=%d eye=%s view=%s find_muzzle_false=%s find_muzzle_true=%s t=%.3f",
+    LogToGame("mapgen_puppet wall_shot uid=%d weapon=%s stance=%s shot=%d clip=%d eye=%s view=%s find_muzzle_false=%s find_muzzle_true=%s fire_angles=%d t=%.3f",
         GetClientUserId(client), g_tryWeapon[t], STANCE_NAMES[g_tryVariant[t]], g_measureShots, clip, eyeText, viewText,
-        muzzleFalse, muzzleTrue, GetGameTime() - g_measureSince);
+        muzzleFalse, muzzleTrue, g_fireAngles.IntValue, GetGameTime() - g_measureSince);
 }
