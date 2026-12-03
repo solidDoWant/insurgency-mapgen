@@ -25,6 +25,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
 
+import numpy as np
+
 from mapgen.analyze.output import dumps
 from mapgen.sim.calibrate import ATTACK, DEFEND, RoundRecord, _objectives, ranking_metrics, unpack
 from mapgen.sim.jaxplay import DefenderTally, JaxPlayError, play, ray_map
@@ -32,6 +34,7 @@ from mapgen.sim.jaxscripted import scripted_policies
 from mapgen.sim.map import SimMap, SimMapError, build_sim_map
 from mapgen.sim.parallel import play_split
 from mapgen.sim.routes import stage_routes
+from mapgen.sim.sanity import FLAGS, RoundFlags, flags_block
 
 THRESHOLDS_SCHEMA: Final = {"name": "sim-thresholds", "version": 1}
 VERDICT_SCHEMA: Final = {"name": "sim-verdict", "version": 1}
@@ -85,6 +88,7 @@ def _play(
     routes = len(stage_routes(sim, 0))
     # The attack policy keeps the route of each (stage, group); the first stage's row says which were chosen.
     group_routes = played.team_state(ATTACK).group_route[:, 0, :]
+    flags = played.flags()
     out: list[dict[str, object]] = []
     for r in range(count):
         chosen = sorted({int(c) for c in group_routes[r] if c >= 0}) if routes >= 2 else []
@@ -97,6 +101,9 @@ def _play(
                 "alive": int(tallied["alive"][r]),
                 "near": int(tallied["near"][r]),
                 "routes_chosen": chosen,
+                "flags": [bool(f) for f in flags.flags[r]],
+                "idle_ticks": int(flags.idle_agent_ticks[r]),
+                "agent_ticks": int(flags.agent_ticks[r]),
             }
         )
     return out
@@ -110,13 +117,32 @@ def play_metrics(
     seed: int = SCREEN_SEED,
     processes: int | None = None,
 ) -> dict[str, float | None]:
-    """The screen's values for the map. `sim` needs its ray visibility; the collision mesh comes from its BSP."""
+    """The screen's values for the map (see `play_screen`, which also returns the sanity block)."""
+    return play_screen(sim, vector, rounds=rounds, seed=seed, processes=processes)[0]
+
+
+def play_screen(
+    sim: SimMap,
+    vector: Sequence[float],
+    *,
+    rounds: int = SCREEN_ROUNDS,
+    seed: int = SCREEN_SEED,
+    processes: int | None = None,
+) -> tuple[dict[str, float | None], dict[str, Any]]:
+    """The screen's values for the map and the sanity block of its rounds.
+
+    `sim` needs its ray visibility; the collision mesh comes from its BSP."""
     mesh = sim.collision_mesh() if sim.ray_visibility is None else None
 
     def job(first: int, count: int) -> list[dict[str, object]]:
         return [{"rounds": _play(sim, vector, mesh, seed, (first, count))}]
 
     played: list[Any] = play_split(job, rounds=rounds, processes=1)[0]["rounds"]  # type: ignore[assignment]
+    found = RoundFlags(
+        np.array([item["flags"] for item in played], dtype=bool).reshape(len(played), len(FLAGS)),
+        np.array([item["idle_ticks"] for item in played], dtype=np.int64),
+        np.array([item["agent_ticks"] for item in played], dtype=np.int64),
+    )
     stages = len(sim.stages)
     records = []
     for item in played:
@@ -129,13 +155,23 @@ def play_metrics(
         per_route = [sum(1 for item in played if k in item["routes_chosen"]) for k in range(routes)]
         used = float(sum(1 for n in per_route if n >= ROUTE_SHARE * rounds))
     alive = sum(item["alive"] for item in played)
-    return {
+    metrics = {
         "objectives_per_round": values["objectives_per_round"],
         "seconds_per_objective": values["seconds_per_objective"],
         "first_objective_share": sum(1 for item in played if item["first_done"]) / rounds,
         "hold_share": sum(item["near"] for item in played) / alive if alive else 0.0,
         "routes_used": used,
     }
+    return metrics, flags_block(found)
+
+
+def _where(sanity: Mapping[str, Any]) -> str:
+    """The flags over the suspect share and their round ids, as text."""
+    return "; ".join(
+        f"{name} in rounds {block['round_ids']}"
+        for name, block in sanity.items()
+        if isinstance(block, dict) and block["share"] > sanity["suspect_share"]
+    )
 
 
 def load_sim_map(bsp: Path) -> SimMap:
@@ -172,7 +208,14 @@ def thresholds_document(
 def thresholds_from_corpus(
     bsps: Sequence[Path], vector: Sequence[float], *, rounds: int = SCREEN_ROUNDS, seed: int = SCREEN_SEED
 ) -> dict[str, Any]:
-    stock = {bsp.stem: play_metrics(load_sim_map(bsp), vector, rounds=rounds, seed=seed) for bsp in bsps}
+    stock: dict[str, Mapping[str, float | None]] = {}
+    for bsp in bsps:
+        values, sanity = play_screen(load_sim_map(bsp), vector, rounds=rounds, seed=seed)
+        if sanity["suspect"]:
+            raise ScreenError(
+                f"{bsp.name}: the simulated rounds are suspect, so no thresholds come from it: {_where(sanity)}"
+            )
+        stock[bsp.stem] = values
     return thresholds_document(stock, vector, rounds=rounds, seed=seed)
 
 
@@ -219,19 +262,23 @@ class SimScreen:
         return hashlib.sha256(dumps(dict(self.thresholds))).hexdigest()
 
     def verdict(self, bsp: Path) -> dict[str, Any]:
-        values = play_metrics(
+        values, sanity = play_screen(
             load_sim_map(bsp),
             self.thresholds["parameters"],
             rounds=int(self.thresholds["rounds"]),
             seed=int(self.thresholds["seed"]),
             processes=self.processes,
         )
-        problems = judge(values, self.thresholds)
+        suspect = bool(sanity["suspect"])
+        # A suspect run gives no verdict: the map neither passes nor fails on it.
+        problems = [] if suspect else judge(values, self.thresholds)
         return {
             "schema": VERDICT_SCHEMA,
             "simulator_version": SIM_VERSION,
             "thresholds_sha256": self.thresholds_sha256,
-            "passed": not problems,
+            "passed": None if suspect else not problems,
+            "suspect": suspect,
             "values": values,
             "violations": problems,
+            "sanity": sanity,
         }

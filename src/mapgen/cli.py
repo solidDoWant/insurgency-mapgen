@@ -1168,6 +1168,11 @@ def _sim_calibrate(arguments: argparse.Namespace) -> int:
         print(f"mapgen: {error}", file=sys.stderr)
         return 1
     print(arguments.out)
+    if document["suspect"]:
+        print(
+            f"mapgen: the simulated rounds are suspect, so the report has no τ: {document['suspect_maps']}",
+            file=sys.stderr,
+        )
     return 0
 
 
