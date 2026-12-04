@@ -60,7 +60,7 @@ The column "Map evaluation" says **yes** if the mechanic can make one map play d
 | Mechanic | What it does | Source | Map evaluation | Decision |
 |---|---|---|---|---|
 | Ammo and magazines | A player carries a count of magazines. The base ammo carries 12 magazines of 20 to 30 rounds. | theater ammo: `<ammo type>/carry`, `<ammo type>/magsize`, flag `AMMO_USE_MAGAZINES`. | yes (long fights drain ammo far from resupply) | **In**, with resupply (decision 72). The kit gives magazine count and size. |
-| Reload | A reload takes a fixed time per weapon and can be blocked in sprint, jump or crawl. | theater weapon: `player_restrictions/allow_reload_*`. The theaters carry only a multiplier, `reload_speed` (1.25 to 2.0 by weapon), on the length of the reload animation. Base seconds: **pending engine measurement** (a puppet reloads each weapon class). | no | **In**, a fixed time per weapon class. |
+| Reload | A reload takes a fixed time per weapon and can be blocked in sprint, jump or crawl. | theater weapon: `player_restrictions/allow_reload_*`. The theaters carry only a multiplier, `reload_speed` (1.25 to 2.0 by weapon), on the length of the reload animation. Base seconds: **measured** for five weapons, see "Measured weapon values". | no | **In**, a fixed time per weapon class. |
 | Explosives carried | Frag 4, smoke grenade 3, M84 flash 4, molotov 2, incendiary 2, RPG 1, C4 1, 40 mm launcher rounds 3 to 5. | theater ammo: `grenade_*/carry`, `rocket_rpg7/carry`. | no | **In**, as a limited count (decision 72). |
 | Supply points | A player spends supply points on the kit. A class has a budget, and each item has a cost. The checkpoint cfg sets 120 for players and 120 for bots, so the plugin defaults (100 for players, 35 for bots) do not apply to the bot value. The class templates list the allowed items. | checkpoint cfg: `mp_supply_token_base`, `mp_supply_token_bot_base`. supply plugin: `plugins/sourcemod/scripting/gg2_supply.sp`, cvars `sm_supply_player_tokens`, `sm_supply_bot_tokens` (code defaults). Item cost: `weapon_cost` and `gear_cost` per item. The main config sets `mp_supply_token_base 120`. `sm_supply_player_tokens` is not set in any main `.cfg`, so the plugin default applies; the live value is **pending operator** (rcon). | no | **In** for the loadout stage (bot chooses the kit within the budget). |
 | Kits and classes | The security squads are two fireteams of 6 with a fixed list of class templates per slot. The insurgents have six cells of 8. | theater checkpoint: `teams/security/squads/*`, `teams/insurgents/squads/*`. Allowed items: `allowed_items` in `theater_tug_39_default.theater`. | no | **In** for the loadout stage. The team policy picks the class mix within these slots. |
@@ -248,6 +248,44 @@ The switches of the curriculum stages come from the rows above. Each stage turns
 | slide | the slide (L0 movement skill) | in, when measured |
 | suppression, sound, lean | see the rows above | later or out |
 
+## Measured weapon values
+
+The measurement puppet measured these values in the running game on the map `fixture_measure`. They come from the operator run `measure12` (builder `sha-8e2485e`) for the fire cycle, the reload times and the round-by-round values, and from the run `measure14` (builder `sha-807b311`) for the magazine layout and the choice rule. The logs are `measure.json` and `game.log` in `/workspace/ops-logs/measure12/` and `/workspace/ops-logs/measure14/` on the VM. They are not in git. The `measure14` run gives the same times as `measure12` for every value below that both runs measured. The values are the measurement only. The simulator does not use them yet.
+
+| Weapon | Fire cycle (s) | Magazine (rounds) | Empty reload (s) | Tactical reload (s) | Chambered +1 after a tactical reload |
+|---|---|---|---|---|---|
+| `weapon_m4a1` | 0.0937 | 30 | 2.843 | 2.843 | no |
+| `weapon_ump45` | 0.1093 | 25 | 2.546 | 2.546 | no |
+| `weapon_m249` | 0.0781 | 200 | 9.281 | 7.187 | no |
+| `weapon_m590` | 0.9201 | 8 | 5.859 | 2.187 | round by round, see below |
+| `weapon_m40a1` | 1.7677 | 5 | 4.953 | 3.328 | round by round, see below |
+
+- The m4a1 and the ump45 have a tactical reload time that equals the empty reload time to the millisecond, in both runs. We record it as measured. The `measure14` run shows that the tactical try did start with rounds in the clip (17 for the m4a1, 12 for the ump45, 188 for the m249), so the two times are not one span that the plugin timed twice. The game does not reload these two weapons faster when the clip is not empty. The m249 reload is faster when the clip is not empty.
+- A tactical reload gives no chambered +1 for the m4a1, the ump45 and the m249: the clip after the reload is the magazine size (30, 25 and 200), not the magazine size plus 1. The `measure14` run shows `chambered_round` is `no` for these three weapons.
+- The first try of each magazine weapon fails in `measure14` with the reason `no_loaded_magazine`; the later tries give the values above.
+
+### Round-by-round weapons
+
+The m590 and the m40a1 load one round at a time. Their ammo has no magazine object in the game.
+
+| Weapon | First round (s) | Each next round (s) | Interrupt: time from the press to the shot (s) | Chamber result |
+|---|---|---|---|---|
+| `weapon_m590` | 1.125 | 0.7343 | 0.953 (3 of 3 tries stopped) | no value: the measured time was negative |
+| `weapon_m40a1` | 1.25 | 0.8125 | 1.515 (3 of 3 tries stopped) | 0.0 s |
+
+The interrupt time is how long after the fire press the shot comes, when the press stops a reload. The source is the `round_by_round` entry in `measure.json` of `measure14` (the same numbers are in `measure12`).
+
+### Magazine layout and the choice rule
+
+For a weapon with magazines, the game keeps one list of round counts, one number for each magazine that the player carries. A tactical reload takes the **fullest** magazine from this list and puts the old clip back in the list as a magazine. The evidence is `measure.json` of `measure14`: `next_magazine` has `rule` `fullest`. For the m4a1 the plugin wrote magazines of 29, 30 and 28 rounds. After the tactical reload the clip held 30 rounds, and the list held 29, 28 and the old clip of 17. The ump45 and the m249 show the same result. An empty reload takes one magazine and keeps none: the number of magazines goes down by one.
+
+### Sources
+
+| Value | Run | Builder | File |
+|---|---|---|---|
+| Fire cycle, magazine, empty and tactical reload, round-by-round, interrupt, chamber | `measure12` | `sha-8e2485e` | `measure.json`, `game.log` |
+| Same values, magazine layout, `fullest` rule, `chambered_round` | `measure14` | `sha-807b311` | `measure.json`, `game.log` |
+
 ## Pending values
 
 Values that are still open. The operator reads the first group from the running game or its files. The second group waits for a measurement in the engine.
@@ -262,5 +300,5 @@ Pending operator:
 
 Pending engine measurement:
 
-- Base reload seconds per weapon class.
+- Base reload seconds for the weapon classes that the measurement did not cover (the five weapons above are measured).
 - The slide: distance, duration, speed over time, eye height, the stance at the end, the pause between slides, a slope, and the netprop that shows a slide.
