@@ -54,8 +54,8 @@ from mapgen.geometry.collision import CollisionMesh
 from mapgen.memory import device_free_bytes, memory_budget, peak_bytes, resident_bytes
 from mapgen.model.botlog import BotLogError, parse_log, read_log
 from mapgen.sim.calibration_inputs import inputs_block, summary_inputs
-from mapgen.sim.jaxcache import cache_summary, count_cache_events
 from mapgen.sim.jaxbatch import clear_loop_cache
+from mapgen.sim.jaxcache import cache_summary, count_cache_events
 from mapgen.sim.jaxplay import KillLog, Played, SampleLog, kills_of, play_together, prepare, ray_map
 from mapgen.sim.jaxstock import FIT_PARAMETERS, FitInputs, fit_inputs, stock_policies
 from mapgen.sim.map import SimMap
