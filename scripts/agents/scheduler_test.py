@@ -129,6 +129,46 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(keys(plan), ["reviewer:pr-12", "reviewer:pr-10", "worker:3", "worker:1"])
         self.assertIn(("PR #13", "CI pending"), plan.skipped)
 
+    def infra_failed(self):
+        return [{"name": "Tekton CI / engine-check", "url": "https://x/1", "run": "run-5", "infra": True}]
+
+    def test_infrastructure_failure_is_rerun_not_sent_to_the_worker(self):
+        sn = snap([issue(2, status="status:in-review")], [pr(10, 2, check="failure", failed=self.infra_failed())])
+        plan = plan_for(sn)
+        self.assertEqual(plan.reruns, [(10, ["run-5"], ["Tekton CI / engine-check"])])
+        self.assertEqual(keys(plan), [])
+
+    def test_infrastructure_rerun_waits_between_runs(self):
+        sn = snap([issue(2, status="status:in-review")], [pr(10, 2, check="failure", failed=self.infra_failed())])
+        wait = CFG["infra_rerun_wait_s"]
+        for gap, expect_rerun in ((wait - 1, False), (wait, True)):
+            at = s.iso(NOW - dt.timedelta(seconds=gap))
+            plan = plan_for(sn, {"infra_reruns": {"10": {"sha": "h" * 40, "count": 1, "at": at}}})
+            self.assertEqual(bool(plan.reruns), expect_rerun)
+            self.assertEqual(keys(plan), [])
+
+    def test_infrastructure_reruns_are_bounded_then_the_worker_gets_the_pr(self):
+        sn = snap([issue(2, status="status:in-review")], [pr(10, 2, check="failure", failed=self.infra_failed())])
+        at = s.iso(NOW - dt.timedelta(hours=1))
+        last = CFG["infra_rerun_max"]
+        plan = plan_for(sn, {"infra_reruns": {"10": {"sha": "h" * 40, "count": last - 1, "at": at}}})
+        self.assertEqual(len(plan.reruns), 1)
+        plan = plan_for(sn, {"infra_reruns": {"10": {"sha": "h" * 40, "count": last, "at": at}}})
+        self.assertEqual(plan.reruns, [])
+        self.assertEqual(keys(plan), ["worker:2"])
+
+    def test_infrastructure_reruns_count_per_head(self):
+        sn = snap([issue(2, status="status:in-review")], [pr(10, 2, check="failure", failed=self.infra_failed())])
+        old = {"sha": "o" * 40, "count": CFG["infra_rerun_max"], "at": s.iso(NOW)}
+        self.assertEqual(len(plan_for(sn, {"infra_reruns": {"10": old}}).reruns), 1)
+
+    def test_a_real_failure_next_to_an_infrastructure_one_goes_to_the_worker(self):
+        failed = self.infra_failed() + [{"name": "stage: lint", "url": "https://x/2", "run": "run-5"}]
+        sn = snap([issue(2, status="status:in-review")], [pr(10, 2, check="failure", failed=failed)])
+        plan = plan_for(sn)
+        self.assertEqual(plan.reruns, [])
+        self.assertEqual(keys(plan), ["worker:2"])
+
     def test_armed_ci_failure_reruns_once_then_worker(self):
         failed = [{"name": "stage: e2e", "url": "https://x/1", "run": "run-99"}]
         sn = snap([issue(2, status="status:in-review")], [pr(10, 2, check="failure", auto=True, failed=failed)])
@@ -904,6 +944,26 @@ class SchedulerTest(unittest.TestCase):
         self.assertEqual(self.sched.state["ci_logs"], {"7": True})
         self.sched.poll()
         self.assertEqual(self.gh.log_reads, [7])  # read once, then cached
+
+    def test_queued_build_report_triggers_a_counted_infrastructure_rerun(self):
+        failed = [{"name": "Tekton CI / engine-check", "url": "https://x/1", "run": "run-99", "check_id": 7,
+                   "conclusion": "FAILURE"}]
+        self.gh.snap = snap([issue(2, status="status:in-review")], [pr(10, 2, check="failure", failed=failed)])
+        self.gh.logs = {7: "INFRA: build queued: build-X waited 420 s for a worker\n"}
+        self.sched.poll()
+        self.assertEqual(self.gh.writes.count(("retest", 10, "run-99")), 1)
+        record = self.sched.state["infra_reruns"]["10"]
+        self.assertEqual((record["sha"], record["count"]), ("h" * 40, 1))
+        self.sched.poll()  # inside the wait: no second re-run
+        self.assertEqual(self.gh.writes.count(("retest", 10, "run-99")), 1)
+
+    def test_engine_check_failure_without_the_queue_line_goes_to_the_worker(self):
+        failed = [{"name": "Tekton CI / engine-check", "url": "https://x/1", "run": "run-99", "check_id": 7,
+                   "conclusion": "FAILURE"}]
+        self.gh.snap = snap([issue(2, status="status:in-review")], [pr(10, 2, check="failure", failed=failed)])
+        self.gh.logs = {7: "FAIL: the results do not match the golden values\n"}
+        self.sched.poll()
+        self.assertNotIn(("retest", 10, "run-99"), self.gh.writes)
 
     def test_environment_failure_report_keeps_the_rerun(self):
         failed = [{"name": "stage: e2e", "url": "https://x/1", "run": "run-99", "check_id": 7, "conclusion": "FAILURE"}]

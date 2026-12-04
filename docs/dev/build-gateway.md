@@ -91,6 +91,10 @@ A failed build is still readable. It gives its failure and the files it produced
 
 When Temporal no longer knows a build, the gateway reads the build's `summary.json` from its folder. If the build is unknown, the gateway returns 404.
 
+## Cancel a queued build
+
+`POST /builds/<build id>/cancel` (empty body, same token) stops a build that no worker has started. It returns 200. The build then reads as `failed` with the failure `infrastructure`. A build that is already running or finished is left alone: the answer is 409. An unknown build gets 404. The engine-check stage uses this when its build stays queued, so it does not hold a place in the queue.
+
 ## Download a file
 
 `GET /builds/<build id>/<file>` returns one file. The gateway serves only these names, and only as regular files directly in the build's folder: `<map>.bsp`, `<map>.nav`, `<map>.lin`, `compile.log`, `server.log`, `console-linux.log`, `console.log`, `server-logs.log` (and the same four with `-2` and `-3` before `.log`), `telemetry-1.jsonl` to `telemetry-3.jsonl` and `summary.json`. For a baseline, it serves only those four server files and `summary.json`, because the map and its nav are game files. For an engine check, it serves `compile.log`, `plugin-compile.log`, `measure.json`, `aim.json`, `summary.json`, and for each run (`measure-1`, `measure-2`, `aim` and `fire-control`) `engine-<run>.log` and `engine-<run>-console.txt`. Any other name, a link or a path gets 404.

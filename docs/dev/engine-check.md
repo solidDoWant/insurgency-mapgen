@@ -80,6 +80,13 @@ The stage runs `python -m mapgen.build.engine_gate` in a plain Python image. Onl
 
 The check runs on the build service, not on the CI VMs. It takes about 5 minutes. The stage runs at the same time as the other CI stages, so it adds about that time to a pull request that starts it. The owner's limit is 8 minutes.
 
+The gate exits with one of these codes:
+
+- 0: the check passed.
+- 1: the check failed, the service did not run the plugin of the branch, or a golden value failed.
+- 2: the gate could not use the service (no token, no answer, a refused request).
+- 3: the build stayed in the queue for the whole wait (7 minutes). The gate cancels the build and prints `INFRA: build queued: BUILD ID waited N s for a worker`. This is a busy service, not a problem in the branch. The scheduler re-runs the stage on this line, at least 5 minutes after the last run and at most 3 times for one commit. After that it sends the pull request to its worker.
+
 The stage fails in these cases:
 
 - The check failed, for example because the plugin source did not compile. The log gives the errors of the summary.
