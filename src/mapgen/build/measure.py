@@ -63,8 +63,20 @@ document (``docs/dev/puppet-protocol.md``, "Measurement lines", is the contract)
   that tested them (``-1`` on the line means untested). Values are null when no try slid.
 - ``slide_thresholds``: the shortest sprint of a try that slid and the longest of one that did not, from the
   tries with no slide before them; and the same bounds for the gap since the previous slide.
+- ``rack``: for each weapon, source (``RACK_SOURCES``: how the puppet got the weapon) and input variant, the
+  tries and the medians of ``ready`` (seconds from the draw until the weapon can fire), ``press`` (from the
+  draw to the press of fire), ``shot`` (from the press to the shot) and ``first_shot`` (from the draw to the
+  shot, ``press`` plus ``shot``), each over the tries that have it (``-1`` on the line means none); null
+  without one.
+- ``rack_extra``: for each weapon and source with a ``redraw`` row (a weapon that already fired, drawn
+  again: the racked baseline), ``draw_seconds``, the ``ready`` of the ``wait`` row less the ``ready`` of
+  the ``redraw`` row (a first draw that racks takes longer), and ``fire_seconds``, the ``first_shot`` of the
+  ``fire`` row less the ``ready`` and the ``shot`` of the ``redraw`` row (a first press of fire that racks
+  shoots later than a racked weapon could). Each is null without both rows' values.
+- ``rack_kit``: for each kit and source, the tries, the weapons in the kit (every try must give the same
+  count) and the median seconds to rack every weapon of the kit by drawing them in turn.
 - ``steps``: one entry per ``step`` line, the end of one group of tries that measure one thing: its
-  ``name`` (``STEP_NAMES``), its ``weapon`` (null for ``jump``, ``mantle`` and ``fire_control``), its
+  ``name`` (``STEP_NAMES``), its ``weapon`` (null for ``jump``, ``mantle``, ``fire_control`` and ``rack_kit``), its
   ``status`` (``ok``,
   ``failed`` when a try failed, ``skipped`` when the step does not apply to the weapon), the ``reason`` of
   the first failure or of the skip (null without one), and the ``tries`` it did and the tries that
@@ -89,7 +101,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 13
 STEP_NAMES = (
     "jump",
     "mantle",
@@ -99,6 +111,8 @@ STEP_NAMES = (
     "wall",
     "fire_control",
     "slide",
+    "rack",
+    "rack_kit",
 )
 STEP_STATUSES = ("failed", "ok", "skipped")
 # The order of the steps in the document: by name, then weapon; the other fields only break ties.
@@ -129,6 +143,16 @@ MAX_SPEED_SAMPLES = 15
 MAX_SPEED = 999.0
 # Player stances as the game numbers them (m_iCurrentStance): standing, crouched, prone.
 STANCES = (0, 1, 2)
+# How the puppet got the weapon of a rack try: the plugin's strip and give (as the fire and reload steps
+# get theirs), a pickup from the floor, a resupply, or a spawn.
+RACK_SOURCES = ("give", "pickup", "resupply", "spawn")
+# The inputs that rack_extra compares: draw and wait, press fire at the draw, and draw again a weapon
+# that already fired.
+RACK_WAIT = "wait"
+RACK_FIRE = "fire"
+RACK_REDRAW = "redraw"
+# The most weapons a kit holds.
+MAX_KIT = 16
 _POSITION = ("start_x", "start_y", "start_z", "end_x", "end_y", "end_z")
 
 _LINE = re.compile(r"mapgen_puppet measure (?P<kind>\S+)(?P<rest>.*)$")
@@ -174,6 +198,8 @@ _FIELDS = {
         "aim",
         "state",
     },
+    "rack": {"map", "uid", "weapon", "source", "variant", "ready", "press", "shot"},
+    "rack_kit": {"map", "uid", "kit", "source", "weapons", "seconds"},
 }
 # Fields a line may leave out, with the value that the absence means. A plugin that writes no ``full``
 # field only logs reloads that loaded a full magazine.
@@ -469,6 +495,85 @@ def _slide_thresholds(tries: list[_SlideTry]) -> dict[str, object]:
     }
 
 
+def _optional_seconds(fields: Mapping[str, str], key: str) -> float | None:
+    """Game seconds, or None for ``-1`` (the try has no such time)."""
+    return None if fields[key] == "-1" else _number(fields, key, MAX_SECONDS)
+
+
+def _source(fields: Mapping[str, str]) -> str:
+    source = fields["source"]
+    if source not in RACK_SOURCES:
+        raise MeasureError(f"source must be one of {list(RACK_SOURCES)}: {source!r}")
+    return source
+
+
+@dataclass(frozen=True)
+class _RackTry:
+    """One ``rack`` line: a weapon drawn, and the times until it could fire and until it fired."""
+
+    ready: float | None
+    press: float | None
+    shot: float | None
+
+    @classmethod
+    def read(cls, fields: Mapping[str, str]) -> _RackTry:
+        press = _optional_seconds(fields, "press")
+        shot = _optional_seconds(fields, "shot")
+        if shot is not None and press is None:
+            raise MeasureError("a rack line with a shot needs the press of fire")
+        return cls(ready=_optional_seconds(fields, "ready"), press=press, shot=shot)
+
+    @property
+    def first_shot(self) -> float | None:
+        return None if self.press is None or self.shot is None else self.press + self.shot
+
+
+def _median(values: list[float]) -> float | None:
+    return round(statistics.median(values), 4) if values else None
+
+
+def _rack_row(key: tuple[str, str, str], weapon_class: str, tries: list[_RackTry]) -> dict[str, object]:
+    return {
+        "weapon": key[0],
+        "class": weapon_class,
+        "source": key[1],
+        "variant": key[2],
+        "tries": len(tries),
+        "ready": _median([t.ready for t in tries if t.ready is not None]),
+        "press": _median([t.press for t in tries if t.press is not None]),
+        "shot": _median([t.shot for t in tries if t.shot is not None]),
+        "first_shot": _median([t.first_shot for t in tries if t.first_shot is not None]),
+    }
+
+
+def _difference(left: object, *right: object) -> float | None:
+    if not isinstance(left, float) or not all(isinstance(r, float) for r in right):
+        return None
+    return round(left - sum(r for r in right if isinstance(r, float)), 4)
+
+
+def _rack_extra(rows: list[dict[str, object]]) -> list[dict[str, object]]:
+    """For each weapon and source with a redraw row, how much longer a first draw and a first shot take."""
+    by_key = {(str(r["weapon"]), str(r["source"]), str(r["variant"])): r for r in rows}
+    out: list[dict[str, object]] = []
+    for row in rows:
+        if row["variant"] != RACK_REDRAW:
+            continue
+        weapon, source = str(row["weapon"]), str(row["source"])
+        wait = by_key.get((weapon, source, RACK_WAIT), {})
+        fire = by_key.get((weapon, source, RACK_FIRE), {})
+        out.append(
+            {
+                "weapon": weapon,
+                "class": row["class"],
+                "source": source,
+                "draw_seconds": _difference(wait.get("ready"), row["ready"]),
+                "fire_seconds": _difference(fire.get("first_shot"), row["ready"], row["shot"]),
+            }
+        )
+    return out
+
+
 def mantle_cleared(height: float, start: tuple[float, float], end: tuple[float, float], on_ground: bool) -> bool:
     """Whether a mantle try that started standing at ``start`` and ended at ``end`` (x, z) stands on its ledge."""
     on_top = end[1] >= start[1] + height - LEDGE_SLACK
@@ -613,17 +718,76 @@ class _Weapons:
         }
 
 
+@dataclass
+class _Kits:
+    """The ``rack_kit`` lines read so far, by kit and source."""
+
+    seconds: dict[tuple[str, str], list[float]] = field(default_factory=dict)
+    sizes: dict[tuple[str, str], int] = field(default_factory=dict)
+
+    def add(self, fields: Mapping[str, str]) -> None:
+        key = (_name(fields, "kit"), _source(fields))
+        size = _rounds(fields, "weapons", 1)
+        if size > MAX_KIT:
+            raise MeasureError(f"weapons must be at most {MAX_KIT}: {size}")
+        if self.sizes.setdefault(key, size) != size:
+            raise MeasureError(f"kit {key[0]!r} gave {self.sizes[key]} and {size} weapons")
+        self.seconds.setdefault(key, []).append(_number(fields, "seconds", MAX_SECONDS))
+
+    def rows(self) -> list[dict[str, object]]:
+        return [
+            {
+                "kit": kit,
+                "source": source,
+                "weapons": self.sizes[(kit, source)],
+                "tries": len(times),
+                "seconds": _median(times),
+            }
+            for (kit, source), times in sorted(self.seconds.items())
+        ]
+
+
+@dataclass
+class _WeaponLines:
+    """The lines of one weapon read so far: fire and reloads, magazines, slides and racks."""
+
+    weapons: _Weapons = field(default_factory=_Weapons)
+    magazines: dict[str, list[_MagazineTry]] = field(default_factory=dict)
+    slides: dict[tuple[str, str, str], list[_SlideTry]] = field(default_factory=dict)
+    racks: dict[tuple[str, str, str], list[_RackTry]] = field(default_factory=dict)
+
+    def add(self, kind: str, fields: Mapping[str, str], classes: Mapping[str, str]) -> None:
+        weapon = _name(fields, "weapon")
+        if weapon not in classes:
+            raise MeasureError(f"weapon {weapon!r} has no class in the class table")
+        if kind == "magazines":
+            self.magazines.setdefault(weapon, []).append(_MagazineTry.read(fields))
+        elif kind == "slide":
+            self.slides.setdefault(_slide_key(fields, weapon), []).append(_SlideTry.read(fields))
+        elif kind == "rack":
+            key = (weapon, _source(fields), _name(fields, "variant"))
+            self.racks.setdefault(key, []).append(_RackTry.read(fields))
+        else:
+            self.weapons.add(kind, weapon, fields)
+
+    def rack_rows(self, classes: Mapping[str, str]) -> list[dict[str, object]]:
+        return [
+            _rack_row(key, classes[key[0]], tries)
+            for key, tries in sorted(self.racks.items(), key=lambda item: (classes[item[0][0]], *item[0]))
+        ]
+
+
 def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[str, object]:
     """The measurement document of the lines. ``classes`` maps a weapon classname to its weapon class."""
     check_classes(classes)
     maps: set[str] = set()
     apexes: list[float] = []
     mantle: dict[str, list[tuple[float, bool]]] = {}
-    weapons = _Weapons()
+    per_weapon = _WeaponLines()
+    weapons = per_weapon.weapons
+    kits = _Kits()
     controls: list[tuple[int, int, int, int]] = []
     steps: list[dict[str, object]] = []
-    magazines: dict[str, list[_MagazineTry]] = {}
-    slides: dict[tuple[str, str, str], list[_SlideTry]] = {}
     for text in lines:
         parsed = _parse_line(text.rstrip("\n"))
         if parsed is None:
@@ -648,22 +812,18 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
             controls.append((blocked, hits, clear, in_line))
         elif kind == "step":
             steps.append(_step(fields, classes))
+        elif kind == "rack_kit":
+            kits.add(fields)
         else:
-            weapon = _name(fields, "weapon")
-            if weapon not in classes:
-                raise MeasureError(f"weapon {weapon!r} has no class in the class table")
-            if kind == "magazines":
-                magazines.setdefault(weapon, []).append(_MagazineTry.read(fields))
-            elif kind == "slide":
-                slides.setdefault(_slide_key(fields, weapon), []).append(_SlideTry.read(fields))
-            else:
-                weapons.add(kind, weapon, fields)
+            per_weapon.add(kind, fields, classes)
     if len(maps) > 1:
         raise MeasureError(f"the lines come from several maps: {sorted(maps)}")
 
     def by_class[T](table: Mapping[str, T]) -> list[tuple[str, T]]:
         return sorted(table.items(), key=lambda item: (classes[item[0]], item[0]))
 
+    magazines, slides = per_weapon.magazines, per_weapon.slides
+    rack = per_weapon.rack_rows(classes)
     return {
         "schema_version": SCHEMA_VERSION,
         "map": next(iter(maps), None),
@@ -723,6 +883,9 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
             )
         ],
         "slide_thresholds": _slide_thresholds([t for _, tries in sorted(slides.items()) for t in tries]),
+        "rack": rack,
+        "rack_extra": _rack_extra(rack),
+        "rack_kit": kits.rows(),
         "steps": sorted(steps, key=lambda s: tuple("" if s[key] is None else str(s[key]) for key in _STEP_ORDER)),
     }
 

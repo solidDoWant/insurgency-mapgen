@@ -16,3 +16,9 @@ L 12/03/2026 - 10:01:40: mapgen_puppet measure reload map=fixture_measure uid=2 
 L 12/03/2026 - 10:02:00: mapgen_puppet measure slide map=fixture_measure uid=2 weapon=weapon_rifle_a variant=hold ground=flat sprint=2 gap=-1 slid=1 start_speed=288 end_speed=108 speeds=288_310_260_200_150_110 seconds=0.55 distance=120.5 eye=40 crouch_eye=40 stance_end=1 shots=-1 aim=-1 state=none
 L 12/03/2026 - 10:02:10: mapgen_puppet measure slide map=fixture_measure uid=2 weapon=weapon_rifle_a variant=hold ground=flat sprint=0.5 gap=-1 slid=0 start_speed=250 end_speed=108 speeds=250_150 seconds=0.1 distance=20 eye=40 crouch_eye=40 stance_end=1 shots=-1 aim=-1 state=none
 L 12/03/2026 - 10:02:15: mapgen_puppet measure step map=fixture_measure uid=2 name=slide weapon=weapon_rifle_a status=ok reason=none tries=2 failed=0
+L 12/03/2026 - 10:03:00: mapgen_puppet measure rack map=fixture_measure uid=2 weapon=weapon_rifle_a source=give variant=wait ready=1.5 press=1.5 shot=0.05
+L 12/03/2026 - 10:03:05: mapgen_puppet measure rack map=fixture_measure uid=2 weapon=weapon_rifle_a source=give variant=fire ready=1.5 press=0 shot=1.55
+L 12/03/2026 - 10:03:10: mapgen_puppet measure rack map=fixture_measure uid=2 weapon=weapon_rifle_a source=give variant=redraw ready=0.5 press=0.5 shot=0.05
+L 12/03/2026 - 10:03:15: mapgen_puppet measure step map=fixture_measure uid=2 name=rack weapon=weapon_rifle_a status=ok reason=none tries=3 failed=0
+L 12/03/2026 - 10:03:30: mapgen_puppet measure rack_kit map=fixture_measure uid=2 kit=class source=spawn weapons=2 seconds=3.25
+L 12/03/2026 - 10:03:35: mapgen_puppet measure step map=fixture_measure uid=2 name=rack_kit weapon=none status=ok reason=none tries=1 failed=0
