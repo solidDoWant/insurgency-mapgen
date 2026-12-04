@@ -27,9 +27,10 @@ from mapgen.sim.trace_fields import items as _list
 from mapgen.sim.trace_fields import keys as _keys
 from mapgen.sim.trace_fields import number as _number
 from mapgen.sim.trace_fields import obj as _object
+from mapgen.sim.trace_parquet import is_parquet, prefix_of, read_document, write_copy
 from mapgen.sim.trace_v2 import IDENTITY_EXEMPT, HumanTrace, parse_v2, round_record
 
-__all__ = ["HumanTrace", "TraceError", "load_trace", "parse", "read_trace"]
+__all__ = ["HumanTrace", "TraceError", "convert_trace", "load_trace", "parse", "read_trace"]
 
 SCHEMA_NAME: Final = "human-trace"
 SCHEMA_VERSION: Final = 1
@@ -171,7 +172,12 @@ def _parse_v1(top: Mapping[str, object]) -> RoundRecord:
 
 
 def _document(path: Path) -> object:
-    """The JSON document in the file at `path`, gzip-compressed or plain, at most `MAX_FILE_BYTES` of JSON."""
+    """The document in the file at `path`: gzip-compressed or plain JSON (at most `MAX_FILE_BYTES`) or a Parquet copy."""
+    if is_parquet(path):
+        try:
+            return read_document(path)
+        except TraceError as error:
+            raise TraceError(f"{path}: {error}") from error
     try:
         with path.open("rb") as raw:
             compressed = raw.read(2) == GZIP_MAGIC
@@ -197,8 +203,7 @@ def read_trace(path: Path) -> RoundRecord:
         raise TraceError(f"{path}: {error}") from error
 
 
-def load_trace(path: Path) -> HumanTrace:
-    """The whole version 2 trace at `path`: samples, kits, settings and events."""
+def _load_v2(path: Path) -> tuple[Mapping[str, object], HumanTrace]:
     document = _document(path)
     try:
         top, version = _version(document)
@@ -206,6 +211,20 @@ def load_trace(path: Path) -> HumanTrace:
             raise TraceError("version: only version 2 holds the full trace")
         trace = parse_v2(top)
         refuse_identities(top, "", IDENTITY_EXEMPT)
-        return trace
+        return top, trace
     except TraceError as error:
         raise TraceError(f"{path}: {error}") from error
+
+
+def load_trace(path: Path) -> HumanTrace:
+    """The whole version 2 trace at `path` (JSON or a Parquet copy): samples, kits, settings and events."""
+    return _load_v2(path)[1]
+
+
+def convert_trace(source: Path, out: Path) -> list[Path]:
+    """Check the version 2 trace at `source` and write its Parquet copy at the prefix `out`; the files written.
+
+    `out` is the shared prefix of the three files; a path ending in `.trace.parquet` names the same prefix.
+    """
+    top, _ = _load_v2(source)
+    return write_copy(top, prefix_of(out))

@@ -15,6 +15,7 @@ dependencies = [
     "networkx>=3.4",
     "numpy>=2.2",
     "pillow>=13.0.0",
+    "pyarrow>=26.0.1",
     "pydantic>=2.14.4",
     "python-ulid>=4.2.0",
     "rcon>=2.4",

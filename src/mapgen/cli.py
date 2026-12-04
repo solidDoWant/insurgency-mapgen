@@ -72,6 +72,7 @@ from mapgen.geometry.collision import load_collision_mesh
 from mapgen.geometry.displacement import DisplacementError
 from mapgen.geometry.phy import PhyError
 from mapgen.model.botlog import BotLogError, read_log
+from mapgen.sim.trace import TraceError, convert_trace
 from mapgen.model.bsp_entities import BspEntityError, merge_script_entities, read_bsp_entities
 from mapgen.model.bsp_file import BspFormatError
 from mapgen.model.mapscript import MapScriptError, read_map_script
@@ -938,6 +939,7 @@ def _add_build_command(commands: "argparse._SubParsersAction[argparse.ArgumentPa
     _add_bot_idle_parser(commands)
     _add_spawn_stay_parser(commands)
     _add_theater_upgrades_parser(commands)
+    _add_trace_parser(commands)
     _add_bot_reaction_parser(commands)
 
 
@@ -1594,6 +1596,33 @@ def _theater_upgrades(arguments: argparse.Namespace) -> int:
         print(f"mapgen: {error}", file=sys.stderr)
         return 1
     return 0
+
+
+def _trace_convert(arguments: argparse.Namespace) -> int:
+    try:
+        written = convert_trace(arguments.source, arguments.out)
+    except (TraceError, OSError) as error:
+        print(f"mapgen: {error}", file=sys.stderr)
+        return 1
+    for path in written:
+        print(path)
+    return 0
+
+
+def _add_trace_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
+    trace = commands.add_parser("trace", help="work with human traces")
+    trace_commands = trace.add_subparsers(dest="trace_command", required=True, metavar="COMMAND")
+    convert = trace_commands.add_parser(
+        "convert",
+        help="check a version 2 human trace and write its Parquet copy",
+        description=(
+            "Read and check a version 2 human trace (gzip or plain JSON), then write its Parquet copy as "
+            "OUT.samples.parquet, OUT.events.parquet and OUT.players.parquet. OUT may also end in .trace.parquet."
+        ),
+    )
+    convert.add_argument("source", type=Path, help="the trace, <round>.trace.json.gz")
+    convert.add_argument("out", type=Path, help="the shared prefix of the three Parquet files")
+    convert.set_defaults(handler=_trace_convert)
 
 
 def _add_theater_upgrades_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
