@@ -2,10 +2,12 @@
 
 This is `mapgen.sim.kinematics.Motor` and `mapgen.sim.motor` written as functions of arrays, with the
 same rules and the same constants: the speed limits of `mapgen.sim.limits`, the three primitives
-(pie corner, peek, strafe and shoot) and a view that turns at most `TURN_RATE` degrees per second, not
-before `MIN_REACTION` seconds after a new aim target appeared, with an error drawn once for each new
-target. `motor_step` works on one bot; `jax.vmap` plays it over bots and rounds. The draw comes from the
-key, so JAX's numbers differ from the NumPy generator's.
+(pie corner, peek, strafe and shoot) and a view that follows the bot's level-0 knobs: it turns at most
+`turn_rate` degrees per second toward where the target was `tracking_lag` seconds ago, not before
+`reaction_time` seconds after a new aim target appeared, with an error of standard deviation `aim_spread`
+drawn once for each new target. The knobs live in the bot's `MotorState`, so each bot has its own.
+`motor_step` works on one bot; `jax.vmap` plays it over bots and rounds. The draw comes from the key, so
+JAX's numbers differ from the NumPy generator's.
 
 The intent is an `IntentArrays`: the fields of `mapgen.sim.intent.Intent` as arrays, with -1 for "none"
 in the ids and NaN for "no requested speed".
@@ -28,9 +30,11 @@ from mapgen.sim.kinematics import (
     PIE_SWEEP,
     STRAFE_PERIOD,
     STRAFE_SPEED_FACTOR,
+    TRACK_HISTORY,
 )
-from mapgen.sim.limits import AIM_ERROR_DEG, MAX_CROUCH_SPEED, MAX_SPEED, MIN_REACTION, TURN_RATE
+from mapgen.sim.limits import MAX_CROUCH_SPEED, MAX_SPEED
 from mapgen.sim.policy import STANCES, TeamOrders
+from mapgen.sim.settings import DEFAULT_KNOBS, Level0Knobs
 
 jaxcache.configure()
 
@@ -105,10 +109,17 @@ class MotorState(NamedTuple):
     primitive_since: Any
     origin: Any  # 3: where the current primitive began
     fired: Any
+    track_times: Any  # TRACK_HISTORY: times of the aim target's last positions, newest first, NaN when empty
+    track_points: Any  # TRACK_HISTORY x 3
+    reaction_time: Any  # the level-0 knobs of `mapgen.sim.settings.Level0Knobs`
+    aim_spread: Any
+    tracking_lag: Any
+    turn_rate: Any
 
 
-def motor_state(position: Any, yaw: Any = 0.0, pitch: Any = 0.0) -> MotorState:
-    """A bot standing at `position` looking along `yaw` and `pitch` (degrees), with no aim target."""
+def motor_state(position: Any, yaw: Any = 0.0, pitch: Any = 0.0, knobs: Level0Knobs = DEFAULT_KNOBS) -> MotorState:
+    """A bot standing at `position` looking along `yaw` and `pitch` (degrees), with no aim target, that
+    reacts and aims by `knobs`."""
     pos = jnp.asarray(position, jnp.float32)
     zero3 = jnp.zeros(3, jnp.float32)
     return MotorState(
@@ -126,6 +137,12 @@ def motor_state(position: Any, yaw: Any = 0.0, pitch: Any = 0.0) -> MotorState:
         primitive_since=jnp.float32(0.0),
         origin=pos,
         fired=jnp.bool_(False),
+        track_times=jnp.full(TRACK_HISTORY, jnp.nan, jnp.float32),
+        track_points=jnp.zeros((TRACK_HISTORY, 3), jnp.float32),
+        reaction_time=jnp.float32(knobs.reaction_time),
+        aim_spread=jnp.float32(knobs.aim_spread),
+        tracking_lag=jnp.float32(knobs.tracking_lag),
+        turn_rate=jnp.float32(knobs.turn_rate),
     )
 
 
@@ -143,6 +160,22 @@ def look_at(origin: Any, target: Any) -> tuple[jax.Array, jax.Array]:
 
 def _wrap(angle: jax.Array) -> jax.Array:
     return (angle + 180.0) % 360.0 - 180.0
+
+
+def lagged_point(times: Any, points: Any, when: Any) -> jax.Array:
+    """The position at time `when` from samples newest first (`times` NaN where empty), as
+    `mapgen.sim.kinematics.lagged_point`: interpolated between the samples around `when`, the newest if
+    `when` is not before it, the oldest if `when` is before every sample."""
+    filled = jnp.isfinite(times)
+    reached = filled & (times <= when + SLACK)
+    found = jnp.any(reached)
+    i = jnp.where(found, jnp.argmax(reached), jnp.maximum(filled.sum() - 1, 0))
+    newer = jnp.maximum(i - 1, 0)
+    span = times[newer] - times[i]
+    interpolate = found & (i > 0) & (span > 0.0)
+    w = jnp.where(interpolate, jnp.clip((when - times[i]) / jnp.where(interpolate, span, 1.0), 0.0, 1.0), 0.0)
+    result: jax.Array = points[i] + (points[newer] - points[i]) * w
+    return result
 
 
 def _toward(a: jax.Array, b: jax.Array, distance: jax.Array) -> jax.Array:
@@ -230,14 +263,19 @@ def motor_step(  # noqa: PLR0917
     aim_id = jnp.where(kind == AIM_AGENT, intent.aim_at, -1)
     aim_point = jnp.where(kind == AIM_POINT, target_point, 0.0)
     same_aim = (kind == state.aim_kind) & (aim_id == state.aim_id) & jnp.all(aim_point == state.aim_point)
-    fresh = jax.random.normal(key, (2,)) * AIM_ERROR_DEG
+    fresh = jax.random.normal(key, (2,)) * state.aim_spread
     aim_since = jnp.where(same_aim, state.aim_since, now)
     error = jnp.where(same_aim, state.error, fresh)
-    turning = (kind != AIM_NONE) & (now >= aim_since + MIN_REACTION - SLACK)
+    # The target's positions, newest first; a new target starts a new history.
+    kept_times = jnp.where(same_aim, jnp.roll(state.track_times, 1), jnp.nan)
+    track_times = kept_times.at[0].set(jnp.where(kind != AIM_NONE, now, jnp.nan))
+    track_points = jnp.roll(state.track_points, 1, axis=0).at[0].set(target)
+    turning = (kind != AIM_NONE) & (now >= aim_since + state.reaction_time - SLACK)
+    yaw_l, pitch_l = look_at(new, lagged_point(track_times, track_points, now - state.tracking_lag))
     yaw_t, pitch_t = look_at(new, target)
-    limit = TURN_RATE * dt
-    dyaw = jnp.clip(_wrap(yaw_t + error[0] - state.yaw), -limit, limit)
-    dpitch = jnp.clip(pitch_t + error[1] - state.pitch, -limit, limit)
+    limit = state.turn_rate * dt
+    dyaw = jnp.clip(_wrap(yaw_l + error[0] - state.yaw), -limit, limit)
+    dpitch = jnp.clip(pitch_l + error[1] - state.pitch, -limit, limit)
     yaw = jnp.where(turning, state.yaw + dyaw, state.yaw)
     pitch = jnp.where(turning, state.pitch + dpitch, state.pitch)
     on_target = turning & (jnp.abs(_wrap(yaw_t - yaw)) <= FIRE_CONE) & (jnp.abs(pitch_t - pitch) <= FIRE_CONE)
@@ -261,6 +299,12 @@ def motor_step(  # noqa: PLR0917
         primitive_since=since,
         origin=origin,
         fired=intent.fire & on_target,
+        track_times=track_times,
+        track_points=track_points,
+        reaction_time=state.reaction_time,
+        aim_spread=state.aim_spread,
+        tracking_lag=state.tracking_lag,
+        turn_rate=state.turn_rate,
     )
 
 
@@ -277,6 +321,7 @@ __all__ = [
     "MotorState",
     "command",
     "idle_intents",
+    "lagged_point",
     "limit_speed",
     "look_at",
     "motor_state",

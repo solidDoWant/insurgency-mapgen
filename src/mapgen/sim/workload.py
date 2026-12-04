@@ -18,7 +18,7 @@ turn them on.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Final
 
 import networkx as nx
@@ -30,7 +30,7 @@ from mapgen.sim.core import AgentSpec, Batch, Bools, Floats, Ints, SimCoreError,
 from mapgen.sim.engagement import DEFAULT_PARAMS, Engagement
 from mapgen.sim.map import SimMap
 from mapgen.sim.sanity import RoundFlags
-from mapgen.sim.settings import ROUND_SERVER, EngagementParams, GameSettings
+from mapgen.sim.settings import ROUND_SERVER, EngagementParams, GameSettings, Level0Knobs
 
 # The speed workload: 6 v 6 for a full round.
 DEFAULT_AGENTS: Final = 6
@@ -50,6 +50,9 @@ class Scenario:
     settings: GameSettings = ROUND_SERVER
     params: EngagementParams = DEFAULT_PARAMS
     time_limit: float = ROUND_SERVER.round_time
+    # Per agent: the level-0 skill knobs. Empty gives every agent the defaults, with the engagement model's
+    # reaction time.
+    level0: tuple[Level0Knobs, ...] = ()
 
     def __post_init__(self) -> None:
         if self.settings.counterattack_disable is False or self.settings.bm2_respawn:
@@ -58,6 +61,14 @@ class Scenario:
             raise WorkloadError("the scenario needs a map with an attacking team and stages")
         if not (len(self.teams) == len(self.spawns) == len(self.weapons)):
             raise WorkloadError("teams, spawns and weapons need one entry for each agent")
+        if self.level0 and len(self.level0) != len(self.teams):
+            raise WorkloadError("level0 needs one set of knobs for each agent, or none")
+
+    def agent_knobs(self) -> tuple[Level0Knobs, ...]:
+        """The level-0 knobs of every agent, in agent order."""
+        if self.level0:
+            return self.level0
+        return (replace(Level0Knobs(), reaction_time=self.params.reaction_time),) * len(self.teams)
 
     @property
     def attackers(self) -> npt.NDArray[np.bool_]:

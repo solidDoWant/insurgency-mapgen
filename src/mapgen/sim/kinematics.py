@@ -7,21 +7,28 @@ the game allows (`mapgen.sim.limits`), or a primitive:
 - `peek`: `PEEK_OFFSET` units sideways, `PEEK_HOLD` seconds in the open, then back.
 - `strafe_shoot`: sidesteps that change direction every `STRAFE_PERIOD` seconds, firing.
 
-Aim is smooth. A new aim target is not looked at until `MIN_REACTION` seconds after it appeared. The view
-then turns at most `TURN_RATE` degrees per second toward the target plus a random error that is drawn once
-for each new target. The bot fires only with the view within `FIRE_CONE` degrees of the target.
+Aim is smooth and follows the bot's level-0 knobs (`mapgen.sim.settings.Level0Knobs`). A new aim target
+is not looked at until `reaction_time` seconds after it appeared. The view then turns at most `turn_rate`
+degrees per second toward where the target was `tracking_lag` seconds ago, plus a random error with the
+standard deviation `aim_spread` that is drawn once for each new target. The lagged point comes from the
+last `TRACK_HISTORY` positions of the target, interpolated in time; before the target has been held that
+long, the oldest position is used. The bot fires only with the view within `FIRE_CONE` degrees of the
+target's true position.
 """
 
 from __future__ import annotations
 
 import math
+from collections import deque
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 import numpy as np
 
 from mapgen.sim.intent import PEEK, PIE_CORNER, STRAFE_SHOOT, Intent, Primitive
-from mapgen.sim.limits import AIM_ERROR_DEG, MIN_REACTION, TURN_RATE, limit_speed
+from mapgen.sim.limits import limit_speed
 from mapgen.sim.policy import Vec3
+from mapgen.sim.settings import DEFAULT_KNOBS, Level0Knobs
 
 CORNER_RADIUS = 60.0
 PIE_SWEEP = 90.0
@@ -30,6 +37,10 @@ PEEK_HOLD = 0.4
 STRAFE_PERIOD = 0.6
 STRAFE_SPEED_FACTOR = 0.5
 FIRE_CONE = 5.0
+# Positions of the aim target a bot remembers for its tracking lag, one for each step.
+TRACK_HISTORY = 64
+# Times are compared with this slack, so a sample exactly at the lagged time counts as reached.
+_TIME_SLACK = 1e-6
 
 
 @dataclass(frozen=True)
@@ -47,6 +58,22 @@ def look_at(origin: Vec3, target: Vec3) -> tuple[float, float]:
     return math.degrees(math.atan2(dy, dx)), math.degrees(math.atan2(dz, math.hypot(dx, dy)))
 
 
+def lagged_point(samples: Sequence[tuple[float, Vec3]], when: float) -> Vec3:
+    """The position at time `when` from `(time, position)` samples, newest first.
+
+    It interpolates between the two samples around `when`; the newest sample if `when` is not before it,
+    and the oldest if `when` is before every sample.
+    """
+    for i, (t, p) in enumerate(samples):
+        if t <= when + _TIME_SLACK:
+            if i == 0:
+                return p
+            t_new, p_new = samples[i - 1]
+            w = (when - t) / (t_new - t)
+            return (p[0] + (p_new[0] - p[0]) * w, p[1] + (p_new[1] - p[1]) * w, p[2] + (p_new[2] - p[2]) * w)
+    return samples[-1][1]
+
+
 def _wrap(angle: float) -> float:
     return (angle + 180.0) % 360.0 - 180.0
 
@@ -61,11 +88,14 @@ def _toward(a: Vec3, b: Vec3, distance: float) -> Vec3:
 
 
 class Motor:
-    """Level 0 for one bot. Its random draws come from `rng`, which is the bot's own seeded generator."""
+    """Level 0 for one bot. Its random draws come from `rng`, which is the bot's own seeded generator, and
+    its reaction and aim follow its own `knobs`."""
 
-    def __init__(self, pose: Pose, rng: np.random.Generator) -> None:
+    def __init__(self, pose: Pose, rng: np.random.Generator, knobs: Level0Knobs = DEFAULT_KNOBS) -> None:
         self.pose = pose
         self.rng = rng
+        self.knobs = knobs
+        self._track: deque[tuple[float, Vec3]] = deque(maxlen=TRACK_HISTORY)
         self._aim_key: object = None
         self._aim_since = 0.0
         self._error = (0.0, 0.0)
@@ -86,19 +116,23 @@ class Motor:
 
     def _turn(self, intent: Intent, agents: dict[int, Vec3], now: float, dt: float, pos: Vec3) -> bool:
         """Turn the view for the step; True if it is on the target."""
+        knobs = self.knobs
         key, target = self._aim_target(intent, agents)
         if key != self._aim_key:
             self._aim_key = key
             self._aim_since = now
+            self._track.clear()
             self._error = (
-                float(self.rng.normal(0.0, AIM_ERROR_DEG)),
-                float(self.rng.normal(0.0, AIM_ERROR_DEG)),
+                float(self.rng.normal(0.0, knobs.aim_spread)),
+                float(self.rng.normal(0.0, knobs.aim_spread)),
             )
-        if target is None or now < self._aim_since + MIN_REACTION - 1e-9:
+        if target is not None:
+            self._track.appendleft((now, target))
+        if target is None or now < self._aim_since + knobs.reaction_time - 1e-9:
             return False
-        yaw, pitch = look_at(pos, target)
+        yaw, pitch = look_at(pos, lagged_point(self._track, now - knobs.tracking_lag))
         yaw, pitch = yaw + self._error[0], pitch + self._error[1]
-        limit = TURN_RATE * dt
+        limit = knobs.turn_rate * dt
         dyaw = max(-limit, min(limit, _wrap(yaw - self.pose.yaw)))
         dpitch = max(-limit, min(limit, pitch - self.pose.pitch))
         self.pose = Pose(pos, self.pose.yaw + dyaw, self.pose.pitch + dpitch)
@@ -170,7 +204,9 @@ __all__ = [
     "PEEK_OFFSET",
     "PIE_SWEEP",
     "STRAFE_PERIOD",
+    "TRACK_HISTORY",
     "Motor",
     "Pose",
+    "lagged_point",
     "look_at",
 ]

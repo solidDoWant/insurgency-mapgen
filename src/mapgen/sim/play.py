@@ -44,7 +44,7 @@ from mapgen.sim.sanity import (
 from mapgen.sim.workload import RoundResults, Scenario, WorkloadError, summarize
 
 SUMMARY_SCHEMA: Final = "sim_play"
-SCHEMA_VERSION: Final = 3
+SCHEMA_VERSION: Final = 4
 PHASES: Final = ("simulate", "compile", "run", "summarise", "record", "render")
 # Seeds `run` takes, and draws when none is given: below 2**32. With 64-bit types off, as this project
 # runs JAX, `jax.random.PRNGKey` keeps only the low 32 bits of a wider seed, so two wider seeds could
@@ -87,9 +87,15 @@ class _Play:
             rounds=rounds,
             first_round=first_round,
             time_limit=scenario.time_limit,
-            hooks=(self.policies, JaxEngagement(scenario.weapons, scenario.params), self.rules, self.sanity),
+            hooks=(self.policies, self._engagement(scenario), self.rules, self.sanity),
             ends_on_arrival=False,
         )
+
+    @staticmethod
+    def _engagement(scenario: Scenario) -> JaxEngagement:
+        """The engagement model, with each agent's own reaction time from its level-0 knobs."""
+        reactions = [k.reaction_time for k in scenario.agent_knobs()] if scenario.level0 else None
+        return JaxEngagement(scenario.weapons, scenario.params, reactions=reactions)
 
     def results(self) -> Rounds:
         """The finished batch as arrays, one row for each round."""
@@ -154,7 +160,8 @@ def play(
     seconds of the `simulate` and `summarise` phases, and `simulate` split into `compile` (tracing
     and compiling the batch loop, 0 when a loop kept from an earlier batch is used) and `run`.
 
-    The summary carries the sanity flags of the rounds (`mapgen.sim.sanity`). The first
+    The summary carries the level-0 knobs of every agent (`level0`, in agent order) and the sanity flags of
+    the rounds (`mapgen.sim.sanity`). The first
     `record_flagged_max` flagged rounds, by round index, are recorded too. The flags are known only
     when the batch ends, so those rounds are played again with the record mask set; a round does not
     depend on the batch, so the second run gives the same results.
@@ -190,6 +197,7 @@ def play(
         "seed": seed,
         "time_limit": scenario.time_limit,
         "rounds": rounds,
+        "level0": [knobs.as_dict() for knobs in scenario.agent_knobs()],
         "summary": {**summary_block(summary), "attackers_win_rate": attackers_won / rounds},
         "flags": flags_block(results.flags, sanity),
         "outcomes": {name: int((results.outcome == i).sum()) for i, name in enumerate(OUTCOMES)},

@@ -14,12 +14,13 @@ them in one place.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, replace
 from typing import Final
 
 
 class SettingsError(ValueError):
-    """The profile name is not known."""
+    """The profile name is not known, or a setting is out of range."""
 
 
 @dataclass(frozen=True)
@@ -110,3 +111,40 @@ class EngagementParams:
     def lookup(self, table: str, key: str) -> float:
         value: float = dict(getattr(self, table))[key]
         return value
+
+
+@dataclass(frozen=True)
+class Level0Knobs:
+    """One agent's level-0 skill knobs: the limits on how it reacts and aims, set at run time.
+
+    The defaults are interim values until calibration fits them on the puppet baselines.
+    """
+
+    # Seconds from a new aim target to the first turn toward it.
+    reaction_time: float = EngagementParams().reaction_time
+    # Standard deviation, in degrees, of the error drawn for every new aim target.
+    aim_spread: float = 1.5
+    # Seconds: the agent aims at where the target was this long ago.
+    tracking_lag: float = 0.1
+    # Degrees per second the view turns at most.
+    turn_rate: float = 360.0
+
+    def __post_init__(self) -> None:
+        for name in ("reaction_time", "aim_spread", "tracking_lag"):
+            value = getattr(self, name)
+            if not (math.isfinite(value) and value >= 0.0):
+                raise SettingsError(f"{name} must be a finite number of at least 0, not {value!r}")
+        if not (math.isfinite(self.turn_rate) and self.turn_rate > 0.0):
+            raise SettingsError(f"turn_rate must be a finite number above 0, not {self.turn_rate!r}")
+
+    def as_dict(self) -> dict[str, float]:
+        """The knobs by name, for the JSON outputs."""
+        return {
+            "reaction_time": self.reaction_time,
+            "aim_spread": self.aim_spread,
+            "tracking_lag": self.tracking_lag,
+            "turn_rate": self.turn_rate,
+        }
+
+
+DEFAULT_KNOBS: Final = Level0Knobs()
