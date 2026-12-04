@@ -37,6 +37,7 @@ from mapgen.build.models import (
     stuck_episode_rate,
     stuck_rate,
 )
+from mapgen.build.rules import sent_rules
 
 COMPILE_MINUTES = 60
 PLAYTEST_EXTRA_MINUTES = 30
@@ -73,6 +74,14 @@ async def _run_with_summary(
         kind=kind,
         rounds_requested=build.rounds,
         timescale=build.timescale,
+        rules=None
+        if kind == "engine_check"
+        else sent_rules(
+            bots_per_team=build.bots_per_team,
+            round_minutes=build.round_minutes,
+            director=build.director,
+            wave_seconds=build.director_wave_seconds,
+        ),
     )
     try:
         await steps(summary)

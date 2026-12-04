@@ -33,7 +33,16 @@ from tests.sim.test_scripted import two_route_map
 NAMES = ("alpha", "bravo", "charlie", "delta")
 
 
-def write_run(root: Path, name: str, run: str, rounds: int, *, capture: float | None, shift: float) -> None:
+def write_run(
+    root: Path,
+    name: str,
+    run: str,
+    rounds: int,
+    *,
+    capture: float | None,
+    shift: float,
+    rules: dict[str, Any] | None = None,
+) -> None:
     folder = root / name / run
     folder.mkdir(parents=True)
     entries = []
@@ -49,7 +58,7 @@ def write_run(root: Path, name: str, run: str, rounds: int, *, capture: float | 
         log = f"L 12/02/2026 - 10:00:{index:02d}: {kill % (300 + index)}\n"
         (folder / ("server-logs.log" if index == 1 else f"server-logs-{index}.log")).write_text(log)
         entries.append({"minutes": 1.0, "captures": [] if capture is None else [{"stage": 0, "t": capture + index}]})
-    (folder / "summary.json").write_text(json.dumps({"rounds": entries}))
+    (folder / "summary.json").write_text(json.dumps({"rounds": entries, **({"rules": rules} if rules else {})}))
 
 
 def build(root: Path) -> list[MapInput]:
@@ -93,7 +102,7 @@ def test_a_different_distribution_has_a_positive_distance(tmp_path: Path) -> Non
 
 
 def test_the_report_names_the_split_the_fit_and_every_map(report: Any) -> None:
-    assert report["schema"] == {"name": "sim-calibration", "version": 1}
+    assert report["schema"] == {"name": "sim-calibration", "version": 2}
     assert report["split"]["fit"] == split(NAMES, 1, 2)[0]
     assert report["split"]["held_out"] == split(NAMES, 1, 2)[1]
     assert len(report["split"]["held_out"]) == 2
@@ -253,3 +262,67 @@ def test_a_six_value_vector_is_refused(tmp_path: Path) -> None:
     item = build(tmp_path)[1]
     with pytest.raises(CalibrationError, match="10 values"):
         simulate(item, [1.0, 1.0, 0.3, 0.5, 0.5, 800.0], rounds=1, seed=1)
+
+
+def _recorded(**overrides: Any) -> dict[str, Any]:
+    from dataclasses import asdict  # noqa: PLC0415
+
+    from mapgen.build.rules import sent_rules  # noqa: PLC0415
+
+    block = asdict(sent_rules(bots_per_team=6, round_minutes=15, director=False, wave_seconds=0))
+    for name, value in overrides.items():
+        block["rules"][name]["value"] = value
+    return block
+
+
+def test_a_baseline_played_under_the_simulator_rules_loads(tmp_path: Path) -> None:
+    write_run(tmp_path, "m", "run-1", 1, capture=30.0, shift=0.0, rules=_recorded())
+    runs, _, _ = load_engine_runs(tmp_path, "m", 1)
+    assert runs[0].rules_recorded
+
+
+@pytest.mark.parametrize("rule", ["counterattack_disabled", "reinforcement_waves", "bots_scale_with_players"])
+def test_a_baseline_with_other_rules_is_refused_and_names_the_rule(tmp_path: Path, rule: str) -> None:
+    other = not {"counterattack_disabled": True, "reinforcement_waves": False, "bots_scale_with_players": False}[rule]
+    write_run(tmp_path, "m", "run-1", 1, capture=30.0, shift=0.0, rules=_recorded(**{rule: other}))
+    with pytest.raises(CalibrationError, match=rule):
+        load_engine_runs(tmp_path, "m", 1)
+
+
+def test_a_baseline_of_another_profile_is_refused(tmp_path: Path) -> None:
+    block = _recorded()
+    block["profile"] = "owner-server"
+    write_run(tmp_path, "m", "run-1", 1, capture=30.0, shift=0.0, rules=block)
+    with pytest.raises(CalibrationError, match="profile"):
+        load_engine_runs(tmp_path, "m", 1)
+
+
+def test_a_summary_without_rules_loads_and_is_marked_unrecorded(tmp_path: Path) -> None:
+    write_run(tmp_path, "m", "run-1", 1, capture=30.0, shift=0.0)
+    runs, _, _ = load_engine_runs(tmp_path, "m", 1)
+    assert not runs[0].rules_recorded
+
+
+def test_the_summary_records_the_profile_and_each_rule_with_its_source() -> None:
+    from mapgen.build.rules import RULE_NAMES, sent_rules  # noqa: PLC0415
+
+    rules = sent_rules(bots_per_team=8, round_minutes=10, director=True, wave_seconds=90)
+    assert rules.profile == "round-server"
+    assert list(rules.rules) == list(RULE_NAMES)
+    assert (rules.rules["bots_per_team"].value, rules.rules["bots_per_team"].source) == (8, "sent")
+    assert rules.rules["round_seconds"].value == 600
+    assert rules.rules["reinforcement_waves"].value is True
+    assert rules.rules["wave_seconds"].value == 90
+    assert rules.rules["counterattack_seconds"].source == "unset"
+    off = sent_rules(bots_per_team=6, round_minutes=15, director=False, wave_seconds=90)
+    assert (off.rules["reinforcement_waves"].value, off.rules["wave_seconds"].value) == (False, None)
+
+
+def test_the_report_names_the_profile_and_the_rules_it_compared(report: Any) -> None:
+    assert report["rules"]["profile"] == "round-server"
+    assert report["rules"]["played"] == {
+        "counterattack_disabled": True,
+        "reinforcement_waves": False,
+        "bots_scale_with_players": False,
+    }
+    assert report["rules"]["runs_without_recorded_rules"]

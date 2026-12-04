@@ -111,7 +111,7 @@ def test_round_result_carries_the_telemetry_counts() -> None:
 def test_the_summary_json_has_the_new_fields_and_the_telemetry_files_are_allowed() -> None:
     doc = json.loads(summary_json(BuildSummary("b", "mg_x_coop", "succeeded", stages_reached=2)))
     assert doc["stages_reached"] == 2
-    assert doc["schema_version"] == 13
+    assert doc["schema_version"] == 14
     assert {"telemetry-1.jsonl", "telemetry-2.jsonl", "telemetry-3.jsonl"} <= pt.artifact_names("mg_x_coop")
 
 
