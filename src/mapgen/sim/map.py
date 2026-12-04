@@ -24,12 +24,22 @@ resolved visibility as `np.packbits` rows in area order. Both record the sha256
 of the input `.nav`, and a pair whose hashes differ is refused. The BSP's
 collision data for exact line-of-sight rays is not copied: the model keeps the
 path of the BSP and builds the collision mesh from it on request.
+
+The map also keeps what players use that the nav leaves out, apart from the
+played areas and edges: the BSP ladders the nav does not join and the
+surfaces a jump reaches (`mapgen.analyze.climbs`). Each ladder gives a ladder
+edge each way between the area at its bottom and the area at its top; each
+surface gives a new area with a jump edge up from the area it is reached from
+and a drop edge back. Stock bots follow the nav only, so every one of these
+edges is marked as not usable by them. `mapgen.sim.climbs` adds them to the
+played map behind curriculum flags.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -42,21 +52,29 @@ import numpy as np
 import numpy.typing as npt
 from srctools.bsp import BSP
 
-from mapgen.analyze.doors import crossing_connections, read_items
+from mapgen.analyze.climbs import MAX_JUMP_HEIGHT, match_nav_ladders, reachable_surfaces
+from mapgen.analyze.doors import crossing_connections, read_items, read_ladders
 from mapgen.analyze.output import dumps
 from mapgen.geometry.collision import CollisionMesh, load_collision_mesh
 from mapgen.model.bsp_entities import merge_script_entities, read_bsp_entities
 from mapgen.model.exposure import CROUCH_EYE_HEIGHT
 from mapgen.model.mapscript import read_map_script
 from mapgen.model.nav import AreaAttribute, NavMesh, Vec3, read_nav
-from mapgen.model.navgraph import area_center, build_nav_graph
-from mapgen.model.objectives import ObjectiveGraph, SpawnZone, build_objective_graph
+from mapgen.model.navgraph import (
+    GRAVITY,
+    JUMP_PENALTY,
+    LADDER_SPEED,
+    SPRINT_SPEED,
+    area_center,
+    build_nav_graph,
+)
+from mapgen.model.objectives import VERTICAL_TOLERANCE, ObjectiveGraph, SpawnZone, build_objective_graph
 from mapgen.sim.lighting import LightSource, area_lighting
 
 SCHEMA_NAME: Final = "sim_map"
-SCHEMA_VERSION: Final = 5
-# Older map files are refused: they have no light level per area, so they need a
-# rebuild with `mapgen sim map`.
+SCHEMA_VERSION: Final = 6
+# Older map files are refused: they have no ladders and surfaces outside the nav,
+# so they need a rebuild with `mapgen sim map`.
 _READABLE_VERSIONS: Final = (SCHEMA_VERSION,)
 
 # Where simulator files of stock maps are kept, outside the repository.
@@ -76,6 +94,10 @@ SAMPLE_SEED: Final = 20_141_031
 _MAP_SUFFIX: Final = ".simmap.json"
 _VISIBILITY_SUFFIX: Final = ".simvis.npy"
 _RAY_SUFFIX: Final = ".simray.npy"
+
+# A ladder's end belongs to the area whose box, widened by this, holds it in x and y
+# and whose floor is nearest its height, within `VERTICAL_TOLERANCE`.
+LADDER_REACH: Final = 32.0
 
 
 class SimMapError(ValueError):
@@ -105,6 +127,8 @@ class SimEdge:
     distance: float  # units
     seconds: float  # walking time at the game's speeds
     kind: str  # walk, jump, drop or ladder
+    # False for the ladders and surfaces outside the nav: stock bots never use them.
+    stock_bots: bool = True
 
 
 @dataclass(frozen=True)
@@ -230,6 +254,10 @@ class SimMap:
     ray_visibility: npt.NDArray[np.uint8] | None = None
     # Doors, glass and thin breakables of the map, by entity index.
     doors: tuple[SimDoor, ...] = ()
+    # The areas of the surfaces outside the nav, and the ladder and surface edges the nav
+    # leaves out; not played until `mapgen.sim.climbs.apply_climbs` adds them.
+    climb_areas: tuple[SimArea, ...] = ()
+    climb_edges: tuple[SimEdge, ...] = ()
 
     @cached_property
     def _index(self) -> dict[int, int]:
@@ -411,7 +439,90 @@ def build_sim_map(bsp_path: Path, nav_path: Path | None = None, script_path: Pat
     sim = sim_map_from_parts(
         name, nav, build_objective_graph(entities, script, nav), bsp_path, hashlib.sha256(nav_bytes).hexdigest()
     )
-    return replace(with_lighting(sim, BSP(bsp_path), load_collision_mesh(bsp_path)), doors=read_doors(bsp_path, nav))
+    mesh = load_collision_mesh(bsp_path)
+    ladders = read_ladders(bsp_path)
+    match_nav_ladders(ladders, nav)
+    lit = replace(with_lighting(sim, BSP(bsp_path), mesh), doors=read_doors(bsp_path, nav))
+    return with_climbs(lit, ladders, reachable_surfaces(mesh, nav))
+
+
+def _finite(values: object, size: int) -> tuple[float, ...] | None:
+    """`values` as `size` finite floats, or None when it is not such a list."""
+    if not isinstance(values, (list, tuple)) or len(values) != size:
+        return None
+    if not all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in values):
+        return None
+    return tuple(float(v) for v in values)
+
+
+def _area_at(areas: Sequence[SimArea], point: Sequence[float]) -> SimArea | None:
+    """The area whose box, widened by `LADDER_REACH`, holds the point in x and y and whose floor is nearest its
+    height, within `VERTICAL_TOLERANCE`; the lowest id breaks ties."""
+    best: tuple[float, int, SimArea] | None = None
+    for area in areas:
+        xs = [c[0] for c in area.corners]
+        ys = [c[1] for c in area.corners]
+        if not (min(xs) - LADDER_REACH <= point[0] <= max(xs) + LADDER_REACH):
+            continue
+        if not (min(ys) - LADDER_REACH <= point[1] <= max(ys) + LADDER_REACH):
+            continue
+        gap = abs(area.center[2] - point[2])
+        if gap <= VERTICAL_TOLERANCE and (best is None or (gap, area.id) < best[:2]):
+            best = (gap, area.id, area)
+    return None if best is None else best[2]
+
+
+def with_climbs(sim: SimMap, ladders: Sequence[Mapping[str, Any]], surfaces: Sequence[Mapping[str, Any]]) -> SimMap:
+    """A copy that holds the ladders the nav does not join and the surfaces a jump reaches, as `climb_areas` and
+    `climb_edges` (all marked as not usable by stock bots).
+
+    `ladders` and `surfaces` are the lists of `mapgen.analyze.climbs`. Both come from untrusted map files: an
+    entry with a missing or non-finite value, a surface whose area is not on the map or whose size or height is
+    out of range, and a ladder whose ends do not reach two different areas are left out. A ladder between two
+    areas the nav already links is left out as well."""
+    areas = sim.areas
+    by_id = {a.id: a for a in areas}
+    linked = {(e.source, e.target) for e in sim.edges}
+    edges: list[SimEdge] = []
+    for ladder in ladders:
+        if ladder.get("joined_by_nav") is not False:
+            continue
+        bottom_point, top_point = _finite(ladder.get("bottom"), 3), _finite(ladder.get("top"), 3)
+        if bottom_point is None or top_point is None or top_point[2] <= bottom_point[2]:
+            continue
+        bottom, top = _area_at(areas, bottom_point), _area_at(areas, top_point)
+        if bottom is None or top is None or bottom.id == top.id or (bottom.id, top.id) in linked:
+            continue
+        length = top_point[2] - bottom_point[2]
+        approach = math.dist(bottom.center, bottom_point) + math.dist(top_point, top.center)
+        seconds = approach / SPRINT_SPEED + length / LADDER_SPEED
+        for source, target in ((bottom.id, top.id), (top.id, bottom.id)):
+            edges.append(SimEdge(source, target, approach + length, seconds, "ladder", stock_bots=False))
+            linked.add((source, target))
+    new_areas: list[SimArea] = []
+    next_id = max((a.id for a in areas), default=0) + 1
+    for surface in surfaces:
+        position, size = _finite(surface.get("position"), 3), _finite(surface.get("size"), 2)
+        height = _finite([surface.get("height")], 1)
+        nav_area = surface.get("nav_area")
+        start = by_id.get(nav_area) if isinstance(nav_area, int) else None
+        if position is None or size is None or height is None or start is None:
+            continue
+        if min(size) <= 0 or not 0 < height[0] <= MAX_JUMP_HEIGHT:
+            continue
+        x, y, z = position
+        hx, hy = size[0] / 2, size[1] / 2
+        corners = ((x - hx, y - hy, z), (x + hx, y - hy, z), (x + hx, y + hy, z), (x - hx, y + hy, z))
+        area = SimArea(next_id, (x, y, z), 0, corners, start.place, start.light, start.glare)
+        next_id += 1
+        new_areas.append(area)
+        distance = math.dist(start.center, area.center)
+        walk = distance / SPRINT_SPEED
+        edges.append(SimEdge(start.id, area.id, distance, walk + JUMP_PENALTY, "jump", stock_bots=False))
+        edges.append(
+            SimEdge(area.id, start.id, distance, walk + math.sqrt(2 * height[0] / GRAVITY), "drop", stock_bots=False)
+        )
+    return replace(sim, climb_areas=tuple(new_areas), climb_edges=tuple(edges))
 
 
 def with_lighting(sim: SimMap, bsp: BSP, mesh: CollisionMesh) -> SimMap:
@@ -540,27 +651,34 @@ def sim_map_document(sim: SimMap) -> dict[str, object]:
             "nav_areas": list(z.nav_areas),
         }
 
+    def area(a: SimArea) -> object:
+        return {
+            "id": a.id,
+            "center": list(a.center),
+            "attributes": a.attributes,
+            "corners": [list(c) for c in a.corners],
+            "place": a.place,
+            "light": a.light,
+            "glare": [{"kind": g.kind, "position": list(g.position), "light": g.light} for g in a.glare],
+        }
+
+    def edge(e: SimEdge) -> object:
+        return {
+            "from": e.source,
+            "to": e.target,
+            "distance": e.distance,
+            "seconds": e.seconds,
+            "kind": e.kind,
+            "stock_bots": e.stock_bots,
+        }
+
     return {
         "schema": {"name": SCHEMA_NAME, "version": SCHEMA_VERSION},
         "map": sim.map_name,
         "nav_sha256": sim.nav_sha256,
         "attacking_team": sim.attacking_team,
-        "areas": [
-            {
-                "id": a.id,
-                "center": list(a.center),
-                "attributes": a.attributes,
-                "corners": [list(c) for c in a.corners],
-                "place": a.place,
-                "light": a.light,
-                "glare": [{"kind": g.kind, "position": list(g.position), "light": g.light} for g in a.glare],
-            }
-            for a in sim.areas
-        ],
-        "edges": [
-            {"from": e.source, "to": e.target, "distance": e.distance, "seconds": e.seconds, "kind": e.kind}
-            for e in sim.edges
-        ],
+        "areas": [area(a) for a in sim.areas],
+        "edges": [edge(e) for e in sim.edges],
         "stages": [
             {
                 "stage": s.index,
@@ -590,6 +708,8 @@ def sim_map_document(sim: SimMap) -> dict[str, object]:
             }
             for d in sim.doors
         ],
+        "climb_areas": [area(a) for a in sim.climb_areas],
+        "climb_edges": [edge(e) for e in sim.climb_edges],
     }
 
 
@@ -674,8 +794,8 @@ def read_sim_map(path: Path, bsp_path: Path | None = None) -> SimMap:
                 return None
             return SimZone(z["name"], z["team"], tuple(vec(p) for p in z["spawn_points"]), tuple(z["nav_areas"]))
 
-        areas = tuple(
-            SimArea(
+        def area(a: dict[str, Any]) -> SimArea:
+            return SimArea(
                 a["id"],
                 vec(a["center"]),
                 a["attributes"],
@@ -684,9 +804,25 @@ def read_sim_map(path: Path, bsp_path: Path | None = None) -> SimMap:
                 float(a["light"]),
                 tuple(LightSource(g["kind"], vec(g["position"]), float(g["light"])) for g in a["glare"]),
             )
-            for a in doc["areas"]
-        )
-        edges = tuple(SimEdge(e["from"], e["to"], e["distance"], e["seconds"], e["kind"]) for e in doc["edges"])
+
+        def edge(e: dict[str, Any]) -> SimEdge:
+            return SimEdge(e["from"], e["to"], e["distance"], e["seconds"], e["kind"], bool(e["stock_bots"]))
+
+        areas = tuple(area(a) for a in doc["areas"])
+        edges = tuple(edge(e) for e in doc["edges"])
+        climb_areas = tuple(area(a) for a in doc["climb_areas"])
+        climb_edges = tuple(edge(e) for e in doc["climb_edges"])
+        known = {a.id for a in areas + climb_areas}
+        if len(known) != len(areas) + len(climb_areas):
+            raise SimMapError(f"{path}: two areas share an id")
+        strays = sorted({end for e in climb_edges for end in (e.source, e.target) if end not in known})
+        if strays:
+            raise SimMapError(f"{path}: climb edges name areas that are not on the map: {strays}")
+        played = {a.id for a in areas}
+        reached = {e.target for e in climb_edges if e.kind == "jump" and e.source in played}
+        unreached = sorted(a.id for a in climb_areas if a.id not in reached)
+        if unreached:
+            raise SimMapError(f"{path}: climb areas without a jump edge from a nav area: {unreached}")
         stages = tuple(
             SimStage(
                 s["stage"],
@@ -719,7 +855,18 @@ def read_sim_map(path: Path, bsp_path: Path | None = None) -> SimMap:
             for d in doc.get("doors", [])
         )
         return SimMap(
-            doc["map"], doc["attacking_team"], areas, edges, visibility, stages, bsp_path, nav_sha256, rays, doors
+            doc["map"],
+            doc["attacking_team"],
+            areas,
+            edges,
+            visibility,
+            stages,
+            bsp_path,
+            nav_sha256,
+            rays,
+            doors,
+            climb_areas,
+            climb_edges,
         )
     except (KeyError, IndexError, TypeError, json.JSONDecodeError) as error:
         raise SimMapError(f"{path}: not a simulator map file ({error!r})") from error
