@@ -1,6 +1,7 @@
 // mapgen_puppet: Security players driven by an external brain.
 //
-// The plugin adds mapgen_puppet_count fake clients to Security and drives them every tick through
+// The plugin adds mapgen_puppet_count fake clients to Security and mapgen_puppet_insurgent_count to
+// the Insurgents, and drives them every tick through
 // OnPlayerRunCmd. Fake clients made by CreateFakeClient are not NextBots, so the game runs no bot
 // behaviour on them and does not overwrite their input. The engine also runs no user command for a
 // fake client on its own: no network client sends one, so OnPlayerRunCmd would never run. Each game
@@ -223,9 +224,12 @@ ConVar g_fireAngles;
 #include "mapgen_measure.inc"
 
 ConVar g_count;
+ConVar g_insurgentCount;
 ConVar g_url;
 ConVar g_turnRate;
 Handle g_forceRespawn = null;
+// CINSPlayer::ForceChangeTeam(int): seats an Insurgent puppet, which the co-op join rules refuse.
+Handle g_forceChangeTeam = null;
 Handle g_processUsercmds = null;
 // CINSWeapon::FindMuzzle: where the bullets of a weapon leave from and which way they go.
 Handle g_findMuzzle = null;
@@ -235,6 +239,8 @@ char g_userCmd[USERCMD_BYTES];
 int g_commandNumber = 0;
 
 int g_puppets[MAX_PUPPETS];
+// The team each puppet in g_puppets plays on (SECURITY_TEAM or INSURGENT_TEAM), in the same order.
+int g_puppetTeam[MAX_PUPPETS];
 // The game time each puppet in g_puppets was made, in the same order.
 float g_puppetCreated[MAX_PUPPETS];
 int g_puppetCount = 0;
@@ -395,6 +401,7 @@ char COST_NAMES[][] = {"run_cmd", "game_frame"};
 public void OnPluginStart()
 {
     g_count = CreateConVar("mapgen_puppet_count", "0", "Number of Security puppets", _, true, 0.0, true, float(MAX_PUPPETS));
+    g_insurgentCount = CreateConVar("mapgen_puppet_insurgent_count", "0", "Number of Insurgent puppets", _, true, 0.0, true, float(MAX_PUPPETS));
     g_url = CreateConVar("mapgen_puppet_url", "http://127.0.0.1:27080/step", "The brain's step URL");
     g_turnRate = CreateConVar("mapgen_puppet_turn_rate", "360.0", "Largest view turn in degrees per game second", _, true, 1.0);
     g_fireAngles = CreateConVar("mapgen_puppet_fire_angles", "3", "Where the puppet's view is written besides the command and the player: 1 the eye-angle netprops, 2 the view model, 3 both, 0 neither", _, true, 0.0, true, 3.0);
@@ -423,6 +430,12 @@ public void OnPluginStart()
         if (PrepSDKCall_SetFromConf(conf, SDKConf_Signature, "CINSPlayer::ForceRespawn"))
         {
             g_forceRespawn = EndPrepSDKCall();
+        }
+        StartPrepSDKCall(SDKCall_Player);
+        if (PrepSDKCall_SetFromConf(conf, SDKConf_Signature, "CINSPlayer::ForceChangeTeam"))
+        {
+            PrepSDKCall_AddParameter(SDKType_PlainOldData, SDKPass_Plain);
+            g_forceChangeTeam = EndPrepSDKCall();
         }
         StartPrepSDKCall(SDKCall_Player);
         if (PrepSDKCall_SetFromConf(conf, SDKConf_Signature, "CBasePlayer::ProcessUsercmds"))
@@ -577,6 +590,7 @@ void ForgetPuppet(int i)
 {
     g_puppets[i] = g_puppets[g_puppetCount - 1];
     g_puppetCreated[i] = g_puppetCreated[g_puppetCount - 1];
+    g_puppetTeam[i] = g_puppetTeam[g_puppetCount - 1];
     g_puppetCount--;
 }
 
@@ -611,14 +625,20 @@ float RoundTime()
 
 bool IsPuppet(int client)
 {
+    return PuppetTeam(client) != 0;
+}
+
+// The team puppet `client` plays on, 0 when it is not a puppet.
+int PuppetTeam(int client)
+{
     for (int i = 0; i < g_puppetCount; i++)
     {
         if (g_puppets[i] == client)
         {
-            return true;
+            return g_puppetTeam[i];
         }
     }
-    return false;
+    return 0;
 }
 
 void ResetCommand(int client)
@@ -703,7 +723,7 @@ public Action Timer_CreatePuppets(Handle timer)
     {
         return Plugin_Stop;
     }
-    if (g_count.IntValue == 0 || !ServerReady())
+    if (PuppetsWanted() == 0 || !ServerReady())
     {
         return Plugin_Continue;
     }
@@ -722,7 +742,7 @@ public void Event_RoundStart(Event event, const char[] name, bool dontBroadcast)
     FireControlReset();
     g_lastAnswer = GetGameTime();
     HoldLogDetail();
-    int wanted = g_count.IntValue;
+    int wanted = PuppetsWanted();
     if (wanted > 0)
     {
         SetupLog("mapgen_puppet start count=%d", wanted);
@@ -811,7 +831,8 @@ public void Event_PlayerPickSquad(Event event, const char[] name, bool dontBroad
     g_pickedSlot[client] = event.GetInt("squad_slot");
 }
 
-// A spawn the game made on Security: the proof, with alive, that a puppet is really in the round.
+// A spawn the game made on the puppet's own team: the proof, with alive, that a puppet is really in
+// the round.
 public void Event_PlayerSpawn(Event event, const char[] name, bool dontBroadcast)
 {
     int client = GetClientOfUserId(event.GetInt("userid"));
@@ -819,7 +840,8 @@ public void Event_PlayerSpawn(Event event, const char[] name, bool dontBroadcast
     {
         return;
     }
-    g_spawned[client] = GetClientTeam(client) == SECURITY_TEAM;
+    int want = PuppetTeam(client);
+    g_spawned[client] = want != 0 && GetClientTeam(client) == want;
 }
 
 // A shot the game fired: the measurement times the shot of an interrupt try from it.
@@ -896,7 +918,7 @@ void AddContacts(JSONObject observation, int puppet)
         JSONArray v = Vector(position);
         contact.Set("position", v);
         delete v;
-        if (team == SECURITY_TEAM)
+        if (team == PuppetTeam(puppet))
         {
             allies.Push(contact);
         }
@@ -973,6 +995,7 @@ JSONObject Observe(int client, float t)
     GetClientAbsOrigin(client, position);
     GetClientEyeAngles(client, angles);
     observation.SetInt("player", GetClientUserId(client));
+    observation.SetInt("team", PuppetTeam(client));
     observation.SetFloat("time", t);
     JSONArray v = Vector(position);
     observation.Set("position", v);
