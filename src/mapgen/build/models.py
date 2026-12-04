@@ -12,22 +12,29 @@ from typing import Literal
 
 from mapgen.build.rules import ServerRules
 
-SCHEMA_VERSION = 15
+SCHEMA_VERSION = 16
 BUILDER_TAG_ENV = "MAPGEN_BUILDER_TAG"
 TASK_QUEUE = "mapgen-build"
 # Baselines and engine checks run on their own queues, each served by its own worker group, so a
 # crowd of long baselines can neither starve a playtest nor an engine check.
 BASELINE_TASK_QUEUE = f"{TASK_QUEUE}-baseline"
 ENGINE_CHECK_TASK_QUEUE = f"{TASK_QUEUE}-engine-check"
+# Calibration fits on the CPU cores of a big pod, so it has its own queue and worker group too.
+CALIBRATE_TASK_QUEUE = f"{TASK_QUEUE}-calibrate"
 # Set to ``1`` where one worker group serves every workflow (the chart without KEDA).
 SINGLE_QUEUE_ENV = "MAPGEN_SINGLE_QUEUE"
 
 
 def task_queue_for(kind: str, environ: Mapping[str, str]) -> str:
-    """The task queue a workflow of this kind starts on: ``build``, ``baseline`` or ``engine_check``."""
+    """The task queue a workflow of this kind starts on: ``build``, ``baseline``, ``engine_check`` or ``calibrate``."""
     if environ.get(SINGLE_QUEUE_ENV) == "1":
         return TASK_QUEUE
-    return {"baseline": BASELINE_TASK_QUEUE, "engine_check": ENGINE_CHECK_TASK_QUEUE}.get(kind, TASK_QUEUE)
+    queues = {
+        "baseline": BASELINE_TASK_QUEUE,
+        "engine_check": ENGINE_CHECK_TASK_QUEUE,
+        "calibrate": CALIBRATE_TASK_QUEUE,
+    }
+    return queues.get(kind, TASK_QUEUE)
 
 
 ARTIFACTS_ROOT = "/artifacts"
@@ -53,8 +60,8 @@ PUPPETS_MAX = 32
 
 BuildState = Literal["queued", "running", "succeeded", "failed"]
 # A build compiles our map; a baseline plays a stock map with its shipped nav; an engine check plays the
-# measurement fixture with the measurement puppet.
-BuildKind = Literal["build", "baseline", "engine_check"]
+# measurement fixture with the measurement puppet; a calibration fits the simulator to stored baselines.
+BuildKind = Literal["build", "baseline", "engine_check", "calibrate"]
 # Which puppet plugin an engine check ran: the image's, or one compiled from the upload's source.
 PluginOrigin = Literal["baked", "tar"]
 # The game mode a round server starts: ``push`` is for stock-map baselines only.
@@ -68,6 +75,7 @@ FailureKind = Literal[
     "bot_round_failed",
     "objective_check_failed",
     "engine_check_failed",
+    "calibrate_failed",
     "infrastructure",
 ]
 
@@ -446,6 +454,10 @@ class BuildSummary:
     # Why the timed rounds were not played; ``None`` when they were.
     rounds_skipped: Literal["objective_check_failed"] | None = None
     patch_version: str | None = None
+    # Calibrations only: the fit's wall seconds, peak memory (MiB) and the cores it ran on.
+    fit_seconds: float | None = None
+    peak_rss_mib: float | None = None
+    cores: int | None = None
     # Engine checks only: each round-server run, and whether the compiled fixture came from the cache.
     engine_runs: list[EngineRunResult] = field(default_factory=list)
     bsp_cached: bool | None = None
@@ -473,6 +485,36 @@ class EngineCheckInput:
     map_name: str
     # The weapons the check measures: classname to weapon class, from the golden file.
     weapons: dict[str, str]
+    schema_version: int = SCHEMA_VERSION
+
+
+@dataclass
+class CalibrateInput:
+    """What the gateway hands to Calibrate: the stored baselines to fit on and the options of ``calibrate``.
+
+    ``baselines`` maps a stock map name to run folder names, each the id of a finished baseline build.
+    ``options`` holds the ``mapgen sim calibrate`` flags by long name without the dashes (for example
+    ``max_iterations``); the activity checks the names.
+    """
+
+    build_id: str
+    baselines: dict[str, dict[str, str]]
+    options: dict[str, int] = field(default_factory=dict)
+    schema_version: int = SCHEMA_VERSION
+
+
+@dataclass
+class CalibrateResult:
+    """``calibration.json`` is in ``files`` when the fit finished."""
+
+    status: Literal["ok", "failed"]
+    # Wall seconds of the fit and the peak resident memory of the process, in MiB; ``None`` when it did not run.
+    fit_seconds: float | None = None
+    peak_rss_mib: float | None = None
+    cores: int | None = None
+    files: list[str] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
+    started_epoch: float | None = None
     schema_version: int = SCHEMA_VERSION
 
 

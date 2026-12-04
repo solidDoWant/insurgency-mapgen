@@ -17,7 +17,22 @@ ScaledObject could only switch between 0 and 1.
   {{- end -}}
   {{- /* An unset idle exit renders nothing, so the worker keeps its own default. */ -}}
   {{- if not (kindIs "invalid" $q.idle) }}{{ $env = append $env (dict "name" "MAPGEN_WORKER_IDLE_EXIT_AFTER" "value" (toString $q.idle)) }}{{ end -}}
+  {{- /* The calibration pod fits on CPU cores: its own size, JAX on the CPU, the corpus claim, no game clones. */ -}}
+  {{- if $q.calibrate -}}
+    {{- if $root.Values.volumes.corpus }}{{ $env = append $env (dict "name" "MAPGEN_CORPUS" "value" "/corpus") }}{{ end -}}
+    {{- $_ := set $c "resources" (include "mapgen.resources" $root.Values.worker.calibrateResources | fromYaml) -}}
+    {{- $mounts := list -}}
+    {{- range $m := $c.volumeMounts }}{{ if not (has $m.name (list "client-windows" "server")) }}{{ $mounts = append $mounts $m }}{{ end }}{{ end -}}
+    {{- if $root.Values.volumes.corpus }}{{ $mounts = append $mounts (dict "name" "corpus" "mountPath" "/corpus" "readOnly" true) }}{{ end -}}
+    {{- $_ := set $c "volumeMounts" $mounts -}}
+  {{- end -}}
   {{- $_ := set $c "env" $env -}}
+{{- end -}}
+{{- if $q.calibrate -}}
+  {{- $volumes := list -}}
+  {{- range $v := $template.spec.volumes }}{{ if not (has $v.name (list "client-windows" "server")) }}{{ $volumes = append $volumes $v }}{{ end }}{{ end -}}
+  {{- if $root.Values.volumes.corpus }}{{ $volumes = append $volumes (dict "name" "corpus" "persistentVolumeClaim" (dict "claimName" $root.Values.volumes.corpus "readOnly" true)) }}{{ end -}}
+  {{- $_ := set $template.spec "volumes" $volumes -}}
 {{- end -}}
 {{- $apiKey := $t.keda.apiKey.secretKeyRef -}}
 {{- $ca := dict -}}

@@ -38,7 +38,7 @@ from mapgen.build.gateway import PORT as GATEWAY_PORT
 from mapgen.build.gateway import serve
 from mapgen.build.ingest_schedule import IngestActivities, ensure_schedule
 from mapgen.build.models import TASK_QUEUE
-from mapgen.build.workflow import Baseline, BuildMap, EngineCheck, IngestTraces
+from mapgen.build.workflow import Baseline, BuildMap, Calibrate, EngineCheck, IngestTraces
 
 HEALTH_PORT = 8081
 # Just under the chart's terminationGracePeriodSeconds, which is longer than the longest playtest.
@@ -159,7 +159,7 @@ async def run_worker(environ: Mapping[str, str]) -> None:
     worker = Worker(
         client,
         task_queue=environ.get("TEMPORAL_TASK_QUEUE", TASK_QUEUE),
-        workflows=[BuildMap, Baseline, EngineCheck, IngestTraces],
+        workflows=[BuildMap, Baseline, EngineCheck, Calibrate, IngestTraces],
         activities=[*BuildActivities().activities(), *IngestActivities(environ).activities()],
         max_concurrent_activities=1,
         graceful_shutdown_timeout=GRACEFUL_SHUTDOWN,

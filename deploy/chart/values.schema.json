@@ -257,6 +257,8 @@
         "maxReplicas",
         "baselineMaxReplicas",
         "engineCheckMaxReplicas",
+        "calibrateMaxReplicas",
+        "calibrateResources",
         "keda",
         "scalingStrategy",
         "terminationGracePeriodSeconds",
@@ -274,6 +276,18 @@
         "engineCheckMaxReplicas": {
           "type": "integer",
           "minimum": 1
+        },
+        "calibrateMaxReplicas": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "calibrateMinReplicas": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "calibrateIdleExitSeconds": {
+          "type": ["integer", "null"],
+          "minimum": 0
         },
         "minReplicas": {
           "type": "integer",
@@ -310,6 +324,25 @@
         "terminationGracePeriodSeconds": {
           "type": "integer",
           "minimum": 0
+        },
+        "calibrateResources": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "cpu",
+            "memory"
+          ],
+          "properties": {
+            "cpu": {
+              "type": [
+                "string",
+                "number"
+              ]
+            },
+            "memory": {
+              "$ref": "#/definitions/name"
+            }
+          }
         },
         "resources": {
           "type": "object",
@@ -365,6 +398,9 @@
         "artifacts"
       ],
       "properties": {
+        "corpus": {
+          "type": "string"
+        },
         "clientWindows": {
           "$ref": "#/definitions/name"
         },

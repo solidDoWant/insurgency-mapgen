@@ -615,3 +615,59 @@ def test_min_replica_count_follows_each_pool_value_and_defaults_to_zero() -> Non
         "worker.engineCheckMinReplicas=1",
     )
     assert [scaled_job(docs, s)["spec"]["minReplicaCount"] for s in ("", "-baseline", "-engine-check")] == [1, 2, 1]
+
+
+def calibrate_pod(*extra: str) -> dict[str, Any]:
+    docs = render_defaults("--set", "worker.keda.enabled=true", *extra)
+    job = scaled_job(docs, "-calibrate")
+    spec: dict[str, Any] = job["spec"]["jobTargetRef"]["template"]["spec"]
+    return spec
+
+
+def test_calibration_has_its_own_capped_worker_group_on_its_own_queue() -> None:
+    docs = render_defaults("--set", "worker.keda.enabled=true")
+    job = scaled_job(docs, "-calibrate")
+    assert job["spec"]["maxReplicaCount"] == 1
+    assert job["spec"]["minReplicaCount"] == 0
+    assert job["spec"]["triggers"][0]["metadata"]["taskQueue"] == "mapgen-build-calibrate"
+    assert worker_env(docs, "-calibrate")["TEMPORAL_TASK_QUEUE"] == "mapgen-build-calibrate"
+    # No other group polls the calibration queue.
+    for suffix in ("", "-baseline", "-engine-check"):
+        assert worker_env(docs, suffix)["TEMPORAL_TASK_QUEUE"] != "mapgen-build-calibrate"
+
+
+def test_the_calibration_pod_asks_for_its_own_cpu_and_memory_and_the_others_keep_theirs() -> None:
+    docs = render_defaults("--set", "worker.keda.enabled=true")
+    (container,) = calibrate_pod()["containers"]
+    assert container["resources"] == {
+        "requests": {"cpu": "16", "memory": "16Gi"},
+        "limits": {"memory": "16Gi"},
+    }
+    (other,) = scaled_job(docs, "-baseline")["spec"]["jobTargetRef"]["template"]["spec"]["containers"]
+    assert other["resources"]["requests"] == {"cpu": "4", "memory": "8Gi"}
+    sized = calibrate_pod("--set", "worker.calibrateResources.cpu=8", "--set", "worker.calibrateResources.memory=12Gi")
+    assert sized["containers"][0]["resources"]["requests"] == {"cpu": "8", "memory": "12Gi"}
+
+
+def test_the_calibration_pod_clones_no_game_volume() -> None:
+    spec = calibrate_pod()
+    text = json.dumps(spec)
+    assert CLIENT_VOLUME not in text
+    assert SERVER_VOLUME not in text
+    assert all("ephemeral" not in v for v in spec["volumes"])
+    assert {v["name"] for v in spec["volumes"]} >= {"artifacts"}
+    mounts = {m["mountPath"] for c in spec["containers"] for m in c.get("volumeMounts", [])}
+    assert "/artifacts" in mounts
+    assert not any(path.startswith("/game") for path in mounts)
+
+
+def test_the_corpus_claim_is_mounted_read_only_in_the_calibration_pod_only() -> None:
+    docs = render_defaults("--set", "worker.keda.enabled=true", "--set", "volumes.corpus=official-corpus")
+    spec = scaled_job(docs, "-calibrate")["spec"]["jobTargetRef"]["template"]["spec"]
+    (volume,) = [v for v in spec["volumes"] if v["name"] == "corpus"]
+    assert volume["persistentVolumeClaim"] == {"claimName": "official-corpus", "readOnly": True}
+    (container,) = spec["containers"]
+    assert {"name": "corpus", "mountPath": "/corpus", "readOnly": True} in container["volumeMounts"]
+    assert worker_env(docs, "-calibrate")["MAPGEN_CORPUS"] == "/corpus"
+    assert "corpus" not in json.dumps(scaled_job(docs, "-baseline"))
+    assert "MAPGEN_CORPUS" not in worker_env(render_defaults("--set", "worker.keda.enabled=true"), "-calibrate")
