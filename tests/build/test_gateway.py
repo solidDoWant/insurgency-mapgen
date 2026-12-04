@@ -50,6 +50,7 @@ from mapgen.build.models import (
     RoundResult,
     SummaryInput,
 )
+from mapgen.build.plugin_source import source_sha256
 from mapgen.build.summary import write_summary
 from mapgen.build.workflow import Baseline, BuildMap, EngineCheck
 from mapgen.sim import evolve
@@ -89,6 +90,7 @@ FROM_BUILD: dict[str, str | None] = {}
 ROUNDS_ASKED: dict[str, int] = {}
 # The weapon table the engine_check activity received, by build id.
 ENGINE_WEAPONS: dict[str, dict[str, str]] = {}
+PLUGIN_HASH = "ab" * 32
 
 
 def good_files(**options: Any) -> dict[str, bytes]:
@@ -161,6 +163,8 @@ def activities(root: Path, compile_status: str) -> list[Callable[..., Any]]:
             runs=runs,
             files=["aim.json", "engine-aim.log", "measure.json"],
             errors=["aim: crashed: the server exited"] if failed else [],
+            plugin="tar" if (folder / "plugin").is_dir() else "baked",
+            plugin_sha256=PLUGIN_HASH if (folder / "plugin").is_dir() else None,
         )
 
     @activity.defn(name="write_summary")
@@ -1132,6 +1136,87 @@ def test_an_engine_check_upload_takes_exactly_the_fixture_s_vmf_and_map_script()
     del files[f"{FIXTURE}.txt"]
     with pytest.raises(UploadError):
         read_engine_check_upload(make_tar(files))
-    options, members = read_engine_check_upload(make_tar(engine_check_files()))
+    options, members, plugin = read_engine_check_upload(make_tar(engine_check_files()))
     assert options.weapons == CHECK_WEAPONS
     assert sorted(members) == [f"{FIXTURE}.txt", f"{FIXTURE}.vmf"]
+    assert plugin == {}
+
+
+PLUGIN_SOURCE = {
+    "plugin/mapgen_puppet.sp": b'#include "mapgen_measure.inc"\n',
+    "plugin/mapgen_measure.inc": b"// measure\n",
+    "plugin/mapgen_director.games.txt": b'"Games" {}\n',
+}
+
+
+def test_an_engine_check_upload_carries_the_plugin_source_by_plain_name() -> None:
+    _, members, plugin = read_engine_check_upload(make_tar({**engine_check_files(), **PLUGIN_SOURCE}))
+    assert sorted(members) == [f"{FIXTURE}.txt", f"{FIXTURE}.vmf"]
+    assert plugin == {name.removeprefix("plugin/"): data for name, data in PLUGIN_SOURCE.items()}
+
+
+@pytest.mark.parametrize(
+    ("files", "message"),
+    [
+        ({"plugin/mapgen_puppet.smx": b"smx"}, "compiled plugin"),
+        ({"plugin/rip.ext.so": b"ELF"}, "compiled plugin"),
+        ({"plugin/mapgen_bullet.inc": b"\x7fELF\x00\x00"}, "binary"),
+        ({"plugin/../mapgen_bullet.inc": b"x"}, "not plugin source"),
+        ({"plugin/sub/mapgen_bullet.inc": b"x"}, "not plugin source"),
+        ({"plugin/notes.md": b"x"}, "not plugin source"),
+        ({"plugin/.sp": b"x"}, "not plugin source"),
+    ],
+)
+def test_an_engine_check_upload_refuses_anything_but_plugin_source(files: dict[str, bytes], message: str) -> None:
+    with pytest.raises(UploadError, match=message):
+        read_engine_check_upload(make_tar({**engine_check_files(), **PLUGIN_SOURCE, **files}))
+
+
+def test_plugin_source_without_the_puppet_plugin_is_refused() -> None:
+    source = {name: data for name, data in PLUGIN_SOURCE.items() if not name.endswith(".sp")}
+    with pytest.raises(UploadError, match=r"mapgen_puppet\.sp"):
+        read_engine_check_upload(make_tar({**engine_check_files(), **source}))
+
+
+def test_an_engine_check_upload_takes_at_most_sixteen_plugin_files() -> None:
+    def source(count: int) -> dict[str, bytes]:
+        extra = {f"plugin/part_{i}.inc": b"//\n" for i in range(count - 1)}
+        return {"plugin/mapgen_puppet.sp": b"//\n", **extra}
+
+    _, _, plugin = read_engine_check_upload(make_tar({**engine_check_files(), **source(16)}))
+    assert len(plugin) == 16
+    with pytest.raises(UploadError, match="more than"):
+        read_engine_check_upload(make_tar({**engine_check_files(), **source(17)}))
+
+
+def test_an_engine_check_with_plugin_source_stores_it_and_records_its_hash(tmp_path: Path) -> None:
+    async def go() -> None:
+        async with gateway(tmp_path) as (http, client):
+            data = make_tar({**engine_check_files(), **PLUGIN_SOURCE})
+            resp = await http.post("/engine-checks", data=data, headers=AUTH)
+            assert resp.status == 202, await resp.text()
+            build_id = (await resp.json())["build_id"]
+            for name, content in PLUGIN_SOURCE.items():
+                assert (tmp_path / build_id / name).read_bytes() == content
+            request = json.loads((tmp_path / build_id / "request.json").read_text())
+            assert request["plugin_sha256"] == source_sha256(
+                {name.removeprefix("plugin/"): content for name, content in PLUGIN_SOURCE.items()}
+            )
+            body = await finished(http, client, build_id)
+            assert body["summary"]["plugin"] == "tar"
+            assert body["summary"]["plugin_sha256"] == PLUGIN_HASH
+
+    asyncio.run(go())
+
+
+def test_an_engine_check_without_plugin_source_runs_the_baked_plugin(tmp_path: Path) -> None:
+    async def go() -> None:
+        async with gateway(tmp_path) as (http, client):
+            resp = await http.post("/engine-checks", data=make_tar(engine_check_files()), headers=AUTH)
+            build_id = (await resp.json())["build_id"]
+            assert not (tmp_path / build_id / "plugin").exists()
+            body = await finished(http, client, build_id)
+            assert body["summary"]["plugin"] == "baked"
+            assert body["summary"]["plugin_sha256"] is None
+
+    asyncio.run(go())

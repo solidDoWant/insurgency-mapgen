@@ -40,6 +40,7 @@ from mapgen.build import engine_check as ec
 from mapgen.build import leader_spots, telemetry
 from mapgen.build import objective as obj
 from mapgen.build import playtest as pt
+from mapgen.build import plugin_source as ps
 from mapgen.build.aim import to_json as aim_json
 from mapgen.build.brain import BrainServer, attacker_brain, brain_port, brain_seed, recording_name
 from mapgen.build.compile_log import read_compile_log, spec_ids_of_faults
@@ -77,6 +78,14 @@ OBJECTIVE_STAGE_SECONDS = 120.0
 STOP_SECONDS = 30.0
 # The compiled measurement fixtures, by cache key, on the artifacts volume; build ids never start with a dot.
 ENGINE_BSP_CACHE = ".engine-bsp-cache"
+# Where an engine check compiles the upload's plugin, inside the check's folder; never served.
+PLUGIN_BUILD = ".plugin-build"
+SOURCEMOD_SCRIPTING = Path("addons") / "sourcemod" / "scripting"
+SOURCEMOD_GAMEDATA = Path("addons") / "sourcemod" / "gamedata"
+SPCOMP = "spcomp64"
+PLUGIN_COMPILE_SECONDS = 120.0
+# The most spcomp error lines the summary quotes; the whole output is in the compile log.
+PLUGIN_ERROR_LINES = 5
 # The measurement puppet asks the brain for nothing; the plugin still wants a URL.
 NO_BRAIN_URL = "http://127.0.0.1:9/"
 _SAFE_NAME = re.compile(r"[a-z0-9_]{1,64}")
@@ -119,6 +128,37 @@ def map_result(result: CompileResult | PlaytestResult) -> ApplicationError:
 
 def infrastructure(message: str) -> ApplicationError:
     return ApplicationError(message, type="infrastructure", non_retryable=False)
+
+
+def _install_upload_plugin(root: Path, folder: Path, plugin: Path | None) -> list[str]:
+    """Put the plugin compiled from the upload, and its gamedata files, in place of the baked ones.
+
+    Returns the gamedata file names it wrote, for ``_restore_gamedata``.
+    """
+    if plugin is None:
+        return []
+    game = root / pt.GAME
+    shutil.copyfile(plugin, game / pt.SOURCEMOD_PLUGINS / pt.PUPPET_PLUGIN)
+    gamedata = game / SOURCEMOD_GAMEDATA
+    gamedata.mkdir(parents=True, exist_ok=True)
+    names = sorted(p.name for p in (folder / ps.PLUGIN_DIR).glob("*" + ps.GAMEDATA_SUFFIX) if p.is_file())
+    for name in names:
+        shutil.copyfile(folder / ps.PLUGIN_DIR / name, gamedata / name)
+    return names
+
+
+def _restore_gamedata(root: Path, sourcemod_home: Path, names: list[str]) -> None:
+    """Put back the image's gamedata files that a check's upload replaced, and remove the ones it added.
+
+    The server folder outlives the check, so later rounds must not read an upload's gamedata.
+    """
+    for name in names:
+        baked = sourcemod_home / SOURCEMOD_GAMEDATA / name
+        target = root / pt.GAME / SOURCEMOD_GAMEDATA / name
+        if baked.is_file():
+            shutil.copyfile(baked, target)
+        else:
+            target.unlink(missing_ok=True)
 
 
 @contextlib.asynccontextmanager
@@ -1355,20 +1395,13 @@ class BuildActivities:
         except ec.EngineCheckError as exc:
             raise ApplicationError(str(exc), non_retryable=True) from exc
         result = EngineCheckResult(status="ok")
+        plugin = await self._engine_plugin(folder, result)
+        if result.status != "ok":
+            return result
         if not await self._engine_bsp(request, folder, result):
             return result
         root = self.paths.server_root
-        try:
-            pt.prepare_clone(
-                root, request.map_name, folder / f"{request.map_name}.bsp", folder / f"{request.map_name}.txt"
-            )
-            pt.install_sourcemod(root, self.paths.sourcemod_home, puppets=True)
-            x64_console = pt.console_log(root)
-            if x64_console.is_file() and not x64_console.is_symlink():
-                x64_console.replace(x64_console.with_name(pt.CLONE_X64_CONSOLE))
-            roots = [pt.clone_for_round(root, number) for number in range(1, len(lanes) + 1)]
-        except OSError as exc:
-            raise infrastructure(f"could not prepare the round servers: {exc}") from exc
+        roots, gamedata = self._engine_servers(request.map_name, folder, plugin, len(lanes))
         logs: dict[str, list[str]] = {}
         runs: dict[str, EngineRunResult] = {}
 
@@ -1383,6 +1416,7 @@ class BuildActivities:
                 await asyncio.gather(*(play_lane(n, lane) for n, lane in enumerate(lanes, start=1)))
         finally:
             pt.remove_round_clones(root)
+            _restore_gamedata(root, self.paths.sourcemod_home, gamedata)
         order = [run.name for lane in lanes for run in lane]
         result.runs = [runs[name] for name in order if name in runs]
         result.files += [name for n in order for name in ec.run_files(n) if (folder / name).is_file()]
@@ -1402,6 +1436,73 @@ class BuildActivities:
             (folder / ec.AIM_FILE).write_text(aim_json(aim), encoding="utf-8")
             result.files.append(ec.AIM_FILE)
         return result
+
+    def _engine_servers(
+        self, map_name: str, folder: Path, plugin: Path | None, count: int
+    ) -> tuple[list[Path], list[str]]:
+        """Prepare the server folder with the check's plugin and clone it ``count`` times.
+
+        Returns the clones and the gamedata file names the upload's plugin put in place.
+        """
+        root = self.paths.server_root
+        try:
+            pt.prepare_clone(root, map_name, folder / f"{map_name}.bsp", folder / f"{map_name}.txt")
+            pt.install_sourcemod(root, self.paths.sourcemod_home, puppets=True)
+            gamedata = _install_upload_plugin(root, folder, plugin)
+            x64_console = pt.console_log(root)
+            if x64_console.is_file() and not x64_console.is_symlink():
+                x64_console.replace(x64_console.with_name(pt.CLONE_X64_CONSOLE))
+            return [pt.clone_for_round(root, number) for number in range(1, count + 1)], gamedata
+        except OSError as exc:
+            raise infrastructure(f"could not prepare the round servers: {exc}") from exc
+
+    async def _engine_plugin(self, folder: Path, result: EngineCheckResult) -> Path | None:
+        """Compile the upload's plugin source, if it has any; the compiled plugin, or None for the baked one.
+
+        Records which plugin runs in ``result``. A compile error sets ``plugin_compile_failed`` and
+        names spcomp's error lines.
+        """
+        source = folder / ps.PLUGIN_DIR
+        if not source.is_dir() or source.is_symlink():
+            return None
+        files = {p.name: p.read_bytes() for p in sorted(source.iterdir()) if p.is_file() and not p.is_symlink()}
+        result.plugin = "tar"
+        result.plugin_sha256 = ps.source_sha256(files)
+        scripting = self.paths.sourcemod_home / SOURCEMOD_SCRIPTING
+        spcomp = scripting / SPCOMP
+        if not spcomp.is_file():
+            raise infrastructure(f"the image has no {spcomp} to compile the check's plugin")
+        out = folder / PLUGIN_BUILD / pt.PUPPET_PLUGIN
+        out.parent.mkdir(exist_ok=True)
+        out.unlink(missing_ok=True)
+        command = [
+            str(spcomp),
+            f"-i{source}",
+            f"-i{scripting / 'include'}",
+            "-o",
+            str(out),
+            str(source / ps.PLUGIN_MAIN),
+        ]
+        process = await _start(
+            *command, cwd=scripting, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT
+        )
+        try:
+            output, _ = await asyncio.wait_for(process.communicate(), PLUGIN_COMPILE_SECONDS)
+        except TimeoutError:
+            await _stop(process)
+            raise infrastructure(f"spcomp did not finish in {PLUGIN_COMPILE_SECONDS:g} s") from None
+        text = output.decode("utf-8", "replace")
+        (folder / ps.PLUGIN_COMPILE_LOG).write_text(text, encoding="utf-8")
+        result.files.append(ps.PLUGIN_COMPILE_LOG)
+        if process.returncode != 0 or not out.is_file():
+            errors = [line.strip() for line in text.splitlines() if "error" in line.lower()]
+            result.status = "plugin_compile_failed"
+            result.errors.append(
+                f"the plugin source did not compile (spcomp exit {process.returncode}): "
+                + ("; ".join(errors[:PLUGIN_ERROR_LINES]) or "no error line, see " + ps.PLUGIN_COMPILE_LOG)
+            )
+            return None
+        return out
 
     async def _engine_run(
         self, run: ec.EngineRun, map_name: str, number: int, root: Path, folder: Path

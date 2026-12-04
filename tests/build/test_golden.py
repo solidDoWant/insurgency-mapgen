@@ -132,6 +132,15 @@ def test_an_aim_test_with_no_data_fails_and_is_never_a_known_failure(
     assert report["pass"] is False
 
 
+@pytest.mark.parametrize("status", ["known_failure", "measured"])
+def test_an_aim_test_with_a_planned_view_missing_has_no_data(status: str) -> None:
+    # The views it has are all wrong, as a known failure expects, but one planned view has no bullet.
+    aim = {**_aim(False), "missing": [{"weapon": "weapon_m4a1", "view_pitch": -20.0, "view_yaw": 270.0}]}
+    report = compare(_golden({"name": "aim", "status": status}), _measure(), aim)
+    assert _results(report)["aim"] == "no_data"
+    assert report["pass"] is False
+
+
 def test_a_known_failure_value_with_no_data_fails() -> None:
     golden = _golden({"name": "jump_apex", "status": "known_failure", "expected": 50.0, "tolerance": 0.5})
     report = compare(golden, _measure(apex=None), None)

@@ -4,7 +4,7 @@ For: developers who change the puppet plugin, the puppet brain, the measurement 
 
 The engine check runs the measurement puppet and the aim test in the round server. Then it compares the results with the golden values in `tests/fixtures/engine_golden.json`. A golden value is a number (or a fire mode) that the operator confirmed in the engine, and a tolerance. The file holds only these numbers, never engine output.
 
-The build service runs the check (`POST /engine-checks`, see [build-gateway.md](build-gateway.md)). CI does not ask for it yet. You can also run the two readers and the comparator on the logs of a measurement run.
+The build service runs the check (`POST /engine-checks`, see [build-gateway.md](build-gateway.md)). CI does not ask for it yet. The check can run the plugin of your branch: the upload carries its source, and the service compiles it. You can also run the two readers and the comparator on the logs of a measurement run.
 
 ## The runs of one check
 
@@ -44,6 +44,22 @@ A run ends at the plugin's last line, `measure_done`. The fire-control test also
 
 3. Read the build with `GET /builds/<build id>` until its state is `succeeded` or `failed`. Then download `measure.json` and `aim.json`, and compare them with the golden values as in step 3 below.
 
+## Test the plugin of your branch
+
+The builder image holds a compiled puppet plugin. To test the plugin of your branch instead, add its source to the tar under `plugin/`:
+
+```text
+mkdir check/plugin
+cp images/builder/sourcemod/*.sp images/builder/sourcemod/*.inc images/builder/sourcemod/*.games.txt check/plugin/
+cd check && tar -czf ../check.tar.gz fixture_measure.vmf fixture_measure.txt options.json plugin/*.* && cd ..
+```
+
+The tar must hold only files, not the `plugin/` folder entry, so name the files with `plugin/*.*`. The service compiles `plugin/mapgen_puppet.sp` with the `spcomp` of the builder image. Then every run of the check loads that plugin. The gamedata files go into the gamedata folder of SourceMod for this check only. The service does not take a compiled plugin (`.smx`) or an extension (`.so`).
+
+In `summary.json`, `plugin` is `tar` and `plugin_sha256` is the hash of the source. Without plugin source, `plugin` is `baked`. If the source does not compile, the check fails with `engine_check_failed`. Its `errors` give the first error lines of spcomp, and `plugin-compile.log` holds the full output.
+
+The check does not test a change to the builder image itself, for example a new SourceMod version or a new extension. The service always runs the deployed builder image. A change to the image shows in the check only after its merge and deploy.
+
 ## Run the check on a log
 
 You need the game log of a measurement run on `fixture_measure` and the weapon class table that the operator returns with it (see [`puppet-protocol.md`](puppet-protocol.md), "Measurement lines").
@@ -79,7 +95,7 @@ The comparator exits with 0 when the check passes, 1 when it fails, and 2 when i
 - `reload_round.WEAPON.seconds`
 - `round_by_round.WEAPON.first_round_seconds`, `round_by_round.WEAPON.round_seconds` and `round_by_round.WEAPON.chamber_seconds`
 - `fire_control.shots_in_line`, `fire_control.teammate_hits` and `fire_control.fired_when_clear`: the fire-control test (see [`puppet-protocol.md`](puppet-protocol.md), "Measurement lines"). The gate is right when the first two are 0 and the last is `yes`. These values count only if the teammate stood in the line of fire in at least one command of the blocked phase (`fire_control.in_line_commands` in `measure.json`).
-- `aim`: the aim test. It is right when `aim.json` passes.
+- `aim`: the aim test. It is right when `aim.json` passes. The check plans one group for each weapon and each of the 8 views. If a planned group has no bullet on the aim wall, `aim.json` lists it in `missing` and the result is `no_data`.
 
 The result is one of these:
 

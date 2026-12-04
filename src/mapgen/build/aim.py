@@ -7,7 +7,9 @@ position ``pos``, and the puppet's eye ``eye`` and view ``view=PITCH,YAW`` in th
 direction is the one from the eye to where it struck. This module groups those lines by weapon and view
 and gives, for each group, the median angle from the view to the bullet, in yaw and in pitch. A group passes when both
 medians are at most ``TOLERANCE_DEGREES`` from zero. The median keeps one stray shotgun pellet or one
-spread-wide round from failing a group.
+spread-wide round from failing a group. Given the groups a check planned, a planned group with no
+bullet on the wall is listed in ``missing`` and fails the document: a view without data could hide a
+wrong aim.
 
 Angles follow the Source engine: yaw turns from +x towards +y, and a positive pitch looks down, so a
 direction ``(dx, dy, dz)`` has yaw ``atan2(dy, dx)`` and pitch ``-asin(dz)``. A yaw error is wrapped to
@@ -28,7 +30,7 @@ import sys
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 TOLERANCE_DEGREES = 2.0
 # Errors are rounded to this many decimals before the pass rule reads them, so a bullet exactly on the
 # tolerance passes whatever the last bits of the logged direction are.
@@ -92,8 +94,17 @@ def _bullet_angles(eye: tuple[float, ...], struck: tuple[float, ...]) -> tuple[f
     return -math.degrees(math.asin(max(-1.0, min(1.0, dz)))), math.degrees(math.atan2(dy, dx))
 
 
-def read_aim(lines: Iterable[str]) -> dict[str, object]:
-    """The aim document of the lines: per weapon and view, the median bullet error and whether it passes."""
+def view_key(weapon: str, pitch: float, yaw: float) -> tuple[str, float, float]:
+    """A group's key: the weapon, the pitch and the yaw in 0..360, rounded so equal views match."""
+    return weapon, round(pitch, 2) + 0.0, round(yaw % 360.0, 2) % 360.0 + 0.0
+
+
+def read_aim(lines: Iterable[str], planned: Iterable[tuple[str, float, float]] = ()) -> dict[str, object]:
+    """The aim document of the lines: per weapon and view, the median bullet error and whether it passes.
+
+    ``planned`` holds the ``(weapon, pitch, yaw)`` groups the test fired at; each one without a bullet on
+    the wall is listed in ``missing``, and the document then fails.
+    """
     groups: dict[tuple[str, float, float], tuple[list[float], list[float]]] = {}
     for text in lines:
         fields = _fields(text.rstrip("\n"))
@@ -106,7 +117,7 @@ def read_aim(lines: Iterable[str]) -> dict[str, object]:
         if not -90.0 <= view_pitch <= 90.0:
             raise AimError(f"view pitch {view_pitch} is outside -90..90")
         bullet_pitch, bullet_yaw = _bullet_angles(_numbers(fields["eye"], 3, "eye"), _numbers(fields["pos"], 3, "pos"))
-        key = (weapon, round(view_pitch, 2) + 0.0, round(view_yaw % 360.0, 2) % 360.0 + 0.0)
+        key = view_key(weapon, view_pitch, view_yaw)
         yaw_errors, pitch_errors = groups.setdefault(key, ([], []))
         yaw_errors.append(_wrap(bullet_yaw - view_yaw))
         pitch_errors.append(bullet_pitch - view_pitch)
@@ -125,11 +136,14 @@ def read_aim(lines: Iterable[str]) -> dict[str, object]:
                 "pass": abs(yaw_error) <= TOLERANCE_DEGREES and abs(pitch_error) <= TOLERANCE_DEGREES,
             }
         )
+    gaps = sorted({view_key(*group) for group in planned} - set(groups))
+    missing = [{"weapon": weapon, "view_pitch": pitch, "view_yaw": yaw} for weapon, pitch, yaw in gaps]
     return {
         "schema_version": SCHEMA_VERSION,
         "tolerance_degrees": TOLERANCE_DEGREES,
         "views": views,
-        "pass": bool(views) and all(entry["pass"] for entry in views),
+        "missing": missing,
+        "pass": bool(views) and not missing and all(entry["pass"] for entry in views),
     }
 
 

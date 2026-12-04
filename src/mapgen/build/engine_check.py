@@ -191,6 +191,12 @@ def bsp_cache_key(vmf: bytes, compile_image: str) -> str:
     return digest.hexdigest()
 
 
+def aim_groups(weapons: Mapping[str, str]) -> list[tuple[str, float, float]]:
+    """The ``(weapon, pitch, yaw)`` groups the aim run fires at: every weapon at every view."""
+    views = [tuple(float(part) for part in view.split()) for view in AIM_VIEWS]
+    return [(weapon, pitch, yaw) for weapon in sorted(weapons) for pitch, yaw in views]
+
+
 def results(
     lanes: Sequence[Sequence[EngineRun]], logs: Mapping[str, Sequence[str]], weapons: Mapping[str, str]
 ) -> tuple[dict[str, object], dict[str, object] | None]:
@@ -202,5 +208,5 @@ def results(
     order = [run.name for lane in lanes for run in lane]
     lines = [line for name in order for line in logs.get(name, ())]
     measure = read_measurements(lines, weapons)
-    aim = read_aim(logs[AIM_RUN]) if AIM_RUN in logs else None
+    aim = read_aim(logs[AIM_RUN], aim_groups(weapons)) if AIM_RUN in logs else None
     return measure, aim

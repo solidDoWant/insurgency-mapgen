@@ -23,7 +23,7 @@ value of the golden file then has the result ``teammate_never_in_line``, which f
 the value's status.
 
 The aim test is one entry with the same statuses: it passes when the aim document passes. An aim
-document with no view, or no aim document, has no data. The output is
+document with no view or with a planned view in ``missing``, or no aim document, has no data. The output is
 sorted, so the same inputs give the same bytes.
 """
 
@@ -155,7 +155,8 @@ def compare(
         actual: Value | bool | None
         if name == AIM:
             views = None if aim is None else aim.get("views")
-            actual = aim.get("pass") is True if aim is not None and views else None
+            # A planned view without a bullet on the wall is no data, so a known failure cannot hide there.
+            actual = aim.get("pass") is True if aim is not None and views and not aim.get("missing") else None
             right = actual is True
         else:
             actual = actuals.get(name)

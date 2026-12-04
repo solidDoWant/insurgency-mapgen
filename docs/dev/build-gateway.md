@@ -66,12 +66,13 @@ The gateway cannot see the server copy. The worker makes sure that `<map>.bsp` a
 
 An engine check plays the measurement map `fixture_measure` with the measurement puppet. [The engine check](engine-check.md) describes the runs and the results.
 
-`POST /engine-checks` takes a tar, the same as `POST /builds`, with the same token and the same limits. The tar holds exactly three files:
+`POST /engine-checks` takes a tar, the same as `POST /builds`, with the same token and the same limits. The tar holds these files:
 
 - `fixture_measure.vmf` and `fixture_measure.txt`: the files in `tests/fixtures/src/`.
 - `options.json`: `{"map_name": "fixture_measure", "weapons": {...}}`. `weapons` is the `weapons` table of `tests/fixtures/engine_golden.json`: 1 to 8 weapon classnames, each with its weapon class.
+- Optionally, the source of the puppet plugin, at most 16 files under `plugin/`: `plugin/NAME.sp`, `plugin/NAME.inc` and `plugin/NAME.games.txt`. `NAME` has only letters, digits and `_`. The files must include `plugin/mapgen_puppet.sp`. The check then compiles this source and runs it in place of the plugin in the builder image ([the engine check](engine-check.md#test-the-plugin-of-your-branch)).
 
-The gateway refuses another map name, a weapon table that the check cannot plan, any other key and any other file with 400, and stores nothing. If the upload is good, the gateway writes `request.json` with `"kind": "engine_check"`, starts the `EngineCheck` workflow and returns 202 with the same JSON as `POST /builds`.
+The gateway refuses these uploads with 400 and stores nothing: another map name, a weapon table that the check cannot plan, any other key, any other file, a compiled plugin or extension (`.smx`, `.so`), and a plugin file that holds a zero byte. If the upload is good, the gateway writes `request.json` with `"kind": "engine_check"` (and `plugin_sha256` when the tar has plugin source), starts the `EngineCheck` workflow and returns 202 with the same JSON as `POST /builds`.
 
 ## Read a build
 
@@ -90,7 +91,7 @@ When Temporal no longer knows a build, the gateway reads the build's `summary.js
 
 ## Download a file
 
-`GET /builds/<build id>/<file>` returns one file. The gateway serves only these names, and only as regular files directly in the build's folder: `<map>.bsp`, `<map>.nav`, `<map>.lin`, `compile.log`, `server.log`, `console-linux.log`, `console.log`, `server-logs.log` (and the same four with `-2` and `-3` before `.log`), `telemetry-1.jsonl` to `telemetry-3.jsonl` and `summary.json`. For a baseline, it serves only those four server files and `summary.json`, because the map and its nav are game files. For an engine check, it serves `compile.log`, `measure.json`, `aim.json`, `summary.json`, and for each run (`measure-1`, `measure-2`, `aim` and `fire-control`) `engine-<run>.log` and `engine-<run>-console.txt`. Any other name, a link or a path gets 404.
+`GET /builds/<build id>/<file>` returns one file. The gateway serves only these names, and only as regular files directly in the build's folder: `<map>.bsp`, `<map>.nav`, `<map>.lin`, `compile.log`, `server.log`, `console-linux.log`, `console.log`, `server-logs.log` (and the same four with `-2` and `-3` before `.log`), `telemetry-1.jsonl` to `telemetry-3.jsonl` and `summary.json`. For a baseline, it serves only those four server files and `summary.json`, because the map and its nav are game files. For an engine check, it serves `compile.log`, `plugin-compile.log`, `measure.json`, `aim.json`, `summary.json`, and for each run (`measure-1`, `measure-2`, `aim` and `fire-control`) `engine-<run>.log` and `engine-<run>-console.txt`. Any other name, a link or a path gets 404.
 
 ## Retention
 

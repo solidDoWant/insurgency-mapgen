@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 
 import pytest
@@ -151,11 +152,28 @@ def _bullet(yaw: float) -> str:
     )
 
 
+def _straight(weapon: str, pitch: float, yaw: float) -> str:
+    # A bullet that struck the aim wall 100 units along the view.
+    p, y = math.radians(pitch), math.radians(yaw)
+    x, yy, z = 100 * math.cos(p) * math.cos(y), 100 * math.cos(p) * math.sin(y), 64 - 100 * math.sin(p)
+    return (
+        f"{PREFIX} wall_hit uid=2 weapon={weapon} pos={x:.2f},{yy:.2f},{z:.2f} eye=0.00,0.00,64.00 "
+        f"view={pitch:.2f},{yaw:.2f} t=1.25"
+    )
+
+
+def _aim_log(skip: tuple[str, float, float] | None = None) -> list[str]:
+    # Five straight bullets at each of the eight views, for every weapon of the check.
+    views = [(pitch, yaw) for pitch in (0.0, -20.0) for yaw in (0.0, 90.0, 180.0, 270.0)]
+    groups = [(weapon, pitch, yaw) for weapon in sorted(WEAPONS) for pitch, yaw in views]
+    return [_straight(*group) for group in groups if group != skip for _ in range(5)]
+
+
 def _logs() -> dict[str, list[str]]:
     return {
         "measure-1": [f"{PREFIX} measure jump_apex map=fixture_measure uid=2 apex=49.75", _step("jump")],
         "measure-2": [_step("reload_tactical", "weapon_m590"), _bullet(90.0)],
-        "aim": [_bullet(0.0)] * 5,
+        "aim": _aim_log(),
     }
 
 
@@ -172,6 +190,15 @@ def test_aim_json_reads_only_the_aim_run() -> None:
     _, aim = results(plan(WEAPONS), _logs(), WEAPONS)
     assert aim is not None
     assert aim["pass"] is True
+
+
+def test_a_planned_aim_view_without_a_bullet_on_the_wall_fails_the_aim_test() -> None:
+    weapon = sorted(WEAPONS)[0]
+    logs = {**_logs(), "aim": _aim_log(skip=(weapon, -20.0, 270.0))}
+    _, aim = results(plan(WEAPONS), logs, WEAPONS)
+    assert aim is not None
+    assert aim["missing"] == [{"weapon": weapon, "view_pitch": -20.0, "view_yaw": 270.0}]
+    assert aim["pass"] is False
 
 
 def test_without_the_aim_run_s_log_there_is_no_aim_document() -> None:

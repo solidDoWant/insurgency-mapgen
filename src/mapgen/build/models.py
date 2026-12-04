@@ -10,7 +10,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Literal
 
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 BUILDER_TAG_ENV = "MAPGEN_BUILDER_TAG"
 TASK_QUEUE = "mapgen-build"
 ARTIFACTS_ROOT = "/artifacts"
@@ -38,6 +38,8 @@ BuildState = Literal["queued", "running", "succeeded", "failed"]
 # A build compiles our map; a baseline plays a stock map with its shipped nav; an engine check plays the
 # measurement fixture with the measurement puppet.
 BuildKind = Literal["build", "baseline", "engine_check"]
+# Which puppet plugin an engine check ran: the image's, or one compiled from the upload's source.
+PluginOrigin = Literal["baked", "tar"]
 # The game mode a round server starts: ``push`` is for stock-map baselines only.
 RoundMode = Literal["checkpoint", "push"]
 FailureKind = Literal[
@@ -345,6 +347,10 @@ class BuildSummary:
     # Engine checks only: each round-server run, and whether the compiled fixture came from the cache.
     engine_runs: list[EngineRunResult] = field(default_factory=list)
     bsp_cached: bool | None = None
+    # Engine checks only: which puppet plugin ran (the image's, or one compiled from the upload's
+    # source) and, for the upload's, the hash of its source.
+    plugin: PluginOrigin | None = None
+    plugin_sha256: str | None = None
     # The builder image tag of the worker that ran the build (``None`` when the worker did not know it).
     builder_tag: str | None = None
     files: list[str] = field(default_factory=list)
@@ -378,9 +384,12 @@ class EngineRunResult:
 
 @dataclass
 class EngineCheckResult:
-    """``compile_failed`` when the fixture did not compile; ``measure.json`` and ``aim.json`` are in ``files``."""
+    """``compile_failed`` when the fixture did not compile and ``plugin_compile_failed`` when the upload's
+    plugin source did not; ``measure.json`` and ``aim.json`` are in ``files``."""
 
-    status: Literal["ok", "compile_failed", "runs_failed", "unreadable"]
+    status: Literal["ok", "compile_failed", "plugin_compile_failed", "runs_failed", "unreadable"]
+    plugin: PluginOrigin = "baked"
+    plugin_sha256: str | None = None
     # True when the compiled fixture came from the cache.
     bsp_cached: bool = False
     compile_seconds: float = 0.0
