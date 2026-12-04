@@ -110,6 +110,7 @@ stages:
       - "src/mapgen/build/puppet_stuck.py"
       - "src/mapgen/build/reaction.py"
       - "src/mapgen/build/remote.py"
+      - "src/mapgen/build/rules.py"
       - "src/mapgen/build/script.py"
       - "src/mapgen/build/sky.py"
       - "src/mapgen/build/spawn_stay.py"
