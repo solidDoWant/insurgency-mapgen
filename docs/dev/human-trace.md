@@ -110,7 +110,7 @@ A sample is an array of 15 values, in this order:
 | 0–2 | `x`, `y`, `z` | float | Position (feet), rounded to 0.1. |
 | 3, 4 | `yaw`, `pitch` | float | View angles, rounded to 0.1. |
 | 5–7 | `vx`, `vy`, `vz` | float | Velocity in units per second, rounded to 0.1. |
-| 8 | `stance` | int | 0 standing, 1 crouched, 2 prone. |
+| 8 | `stance` | int | 0 standing, 1 crouched, 2 prone, 3 sliding. The plugin writes 3 while the game reports a slide. If the game has no such state, the plugin writes 1 during the slide, and a reader may infer a slide from crouch plus high speed right after a sprint. The reader in this repo does not infer it yet. |
 | 9 | `lean` | int | -1 left, 0 none, 1 right. |
 | 10 | `sprint` | int | 1 while sprinting, else 0. |
 | 11 | `buttons` | int | Bit flags of buttons held: 1 fire, 2 aim down sights, 4 reload, 8 use. |

@@ -107,7 +107,7 @@ class Sample(NamedTuple):
     vx: float
     vy: float
     vz: float
-    stance: int  # 0 stand, 1 crouch, 2 prone
+    stance: int  # 0 stand, 1 crouch, 2 prone, 3 sliding
     lean: int  # -1 left, 0 none, 1 right
     sprint: int  # 0 or 1
     buttons: int  # bit flags: 1 fire, 2 aim down sights, 4 reload, 8 use
@@ -281,7 +281,7 @@ def _sample(raw: object, where: str) -> Sample:
         number(row[5], where + " vx", -MAX_SPEED, MAX_SPEED),
         number(row[6], where + " vy", -MAX_SPEED, MAX_SPEED),
         number(row[7], where + " vz", -MAX_SPEED, MAX_SPEED),
-        integer(row[8], where + " stance", 0, 2),
+        integer(row[8], where + " stance", 0, 3),
         integer(row[9], where + " lean", -1, 1),
         integer(row[10], where + " sprint", 0, 1),
         integer(row[11], where + " buttons", 0, BUTTON_BITS),
