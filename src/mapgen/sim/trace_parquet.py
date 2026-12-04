@@ -80,6 +80,7 @@ EVENT_COLUMNS: Final[tuple[tuple[str, pa.DataType], ...]] = (
     ("stage", pa.int8()),
     ("attackers_alive", pa.int16()),
     ("reason", pa.string()),
+    ("cooked", _F64),
 )
 _EVENT_FIELDS: list[tuple[str, pa.DataType]] = [
     ("t", _F64),

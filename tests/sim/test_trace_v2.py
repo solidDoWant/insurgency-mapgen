@@ -12,6 +12,7 @@ import pytest
 
 from mapgen.sim.calibrate import RoundRecord
 from mapgen.sim.trace import TraceError, load_trace, parse, read_trace
+from mapgen.sim.trace_v2 import parse_v2 as parse_trace
 
 FIXTURES = Path(__file__).parents[1] / "fixtures" / "human_trace"
 V2 = FIXTURES / "round_v2.json.gz"
@@ -266,3 +267,53 @@ def test_the_documented_example_reads() -> None:
     doc_text = (Path(__file__).parents[2] / "docs" / "dev" / "human-trace.md").read_text()
     example = doc_text.split("## Example", 1)[1].split("```json", 1)[1].split("```", 1)[0]
     assert len(parse(json.loads(example)).cells) == 1
+
+
+def with_grenade_events() -> dict[str, Any]:
+    """The fixture plus a rack, a pin pull, a cancelled throw and a cooked throw, kept in time order."""
+    doc = copy.deepcopy(document())
+    a = doc["players"][0]["id"]
+    at = next(i for i, e in enumerate(doc["events"]) if e["type"] == "throw")
+    extra = [
+        {"t": 8.5, "type": "rack", "player": a, "weapon": "weapon_m4a1"},
+        {"t": 8.6, "type": "pin_pulled", "player": a, "weapon": "weapon_m67"},
+        {"t": 8.8, "type": "throw_cancelled", "player": a, "weapon": "weapon_m67"},
+    ]
+    doc["events"][at:at] = extra
+    doc["events"][at + 3]["cooked"] = 2.5
+    return doc
+
+
+def test_new_grenade_events_and_cooked_read() -> None:
+    trace = parse_trace(with_grenade_events())
+    by_type = {e.type: e for e in trace.events if e.type in {"rack", "pin_pulled", "throw_cancelled", "throw"}}
+    assert by_type["rack"].weapon == "weapon_m4a1"
+    assert by_type["pin_pulled"].weapon == "weapon_m67"
+    assert by_type["throw_cancelled"].player == trace.players[0].id
+    assert by_type["throw"].cooked == 2.5
+
+
+def test_throw_without_cooked_reads_as_zero() -> None:
+    throws = [e for e in load_trace(V2).events if e.type == "throw"]
+    assert throws
+    assert all(e.cooked == 0.0 for e in throws)
+
+
+@pytest.mark.parametrize("kind", ["rack", "pin_pulled", "throw_cancelled"])
+def test_new_event_without_weapon_is_refused_with_its_path(kind: str) -> None:
+    doc = with_grenade_events()
+    event = next(e for e in doc["events"] if e["type"] == kind)
+    del event["weapon"]
+    assert refused(doc).startswith("events[")
+    assert "weapon" in refused(doc)
+
+
+@pytest.mark.parametrize(("cooked", "ok"), [(0, True), (10, True), (-0.1, False), (10.1, False)])
+def test_cooked_bounds(cooked: float, ok: bool) -> None:
+    doc = with_grenade_events()
+    at = next(i for i, e in enumerate(doc["events"]) if e["type"] == "throw")
+    doc["events"][at]["cooked"] = cooked
+    if ok:
+        parse(doc)
+    else:
+        assert refused(doc).startswith(f"events[{at}].cooked:")

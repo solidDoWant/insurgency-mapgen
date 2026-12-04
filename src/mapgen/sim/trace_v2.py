@@ -49,6 +49,7 @@ MAX_ITEMS: Final = 64
 MAX_PELLETS: Final = 64
 MAX_DAMAGE: Final = 100_000.0
 MAX_SPREAD: Final = 180.0
+MAX_COOKED: Final = 10.0  # seconds a grenade fuse can burn before the throw
 MAX_HITGROUP: Final = 7
 BUTTON_BITS: Final = 0b1111
 SAMPLE_FIELDS: Final = 15
@@ -190,6 +191,7 @@ class Event:
     stage: int | None = None
     attackers_alive: int | None = None
     reason: str | None = None
+    cooked: float | None = None  # throw only: seconds the fuse had burnt at release, 0 when not written
 
 
 @dataclass(frozen=True)
@@ -428,6 +430,7 @@ _FIELDS: Final[dict[str, Checker]] = {
     "kit": lambda v, w, _: _kit(v, w),
     "stage": _stage,
     "attackers_alive": _ALIVE,
+    "cooked": lambda v, w, _: number(v, w, 0.0, MAX_COOKED),
     "reason": _choice("capture", "wipe", "time", "other"),
 }
 _RELOAD_KIND: Final = _choice("tactical", "empty")
@@ -446,7 +449,10 @@ EVENTS: Final = {
     "shot": _spec("player weapon origin dir spread", "pellets"),
     "damage": _spec("attacker victim weapon hitgroup amount"),
     "kill": _spec("attacker victim weapon"),
-    "throw": _spec("player weapon origin dir"),
+    "throw": _spec("player weapon origin dir", "cooked"),
+    "rack": _spec("player weapon"),
+    "pin_pulled": _spec("player weapon"),
+    "throw_cancelled": _spec("player weapon"),
     "detonate": _spec("weapon pos", "player"),
     "reload_start": _spec("player weapon kind clip", kind=_RELOAD_KIND),
     "reload_end": _spec("player weapon clip interrupted", "mag_out mag_in"),
@@ -478,6 +484,8 @@ def _event(raw: object, where: str, end: float, ctx: _Context) -> Event:
     for field in sorted(set(event) - {"t", "type"}):
         check = kind_check if field == "kind" and kind_check is not None else _FIELDS[field]
         values[field] = check(event[field], f"{where}.{field}", ctx)
+    if kind == "throw":
+        values.setdefault("cooked", 0.0)
     return Event(number(event["t"], where + ".t", 0.0, end), kind, **values)  # type: ignore[arg-type]
 
 

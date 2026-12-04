@@ -119,3 +119,24 @@ def test_field_an_event_type_does_not_have_is_refused(tmp_path: Path) -> None:
     pq.write_table(table.set_column(index, "reason", pa.array(reasons, pa.string())), path)
     with pytest.raises(TraceError, match="events table row 0: round_start has no field 'reason'"):
         read_trace(path)
+
+
+def test_grenade_events_cooked_and_sliding_round_trip(tmp_path: Path) -> None:
+    doc = document()
+    a = doc["players"][0]["id"]
+    at = next(i for i, e in enumerate(doc["events"]) if e["type"] == "throw")
+    doc["events"][at:at] = [
+        {"t": 8.5, "type": "rack", "player": a, "weapon": "weapon_m4a1"},
+        {"t": 8.6, "type": "pin_pulled", "player": a, "weapon": "weapon_m67"},
+        {"t": 8.8, "type": "throw_cancelled", "player": a, "weapon": "weapon_m67"},
+    ]
+    doc["events"][at + 3]["cooked"] = 2.5
+    doc["players"][0]["lives"][0]["samples"][3][8] = 3
+    source = tmp_path / "in.json"
+    source.write_text(json.dumps(doc))
+    written = convert_trace(source, tmp_path / "round")
+    expected = load_trace(source)
+    assert expected.events[at + 3].cooked == 2.5
+    for path in written:
+        assert load_trace(path) == expected
+    assert pq.read_table(tmp_path / "round.events.parquet").schema.field("cooked").nullable
