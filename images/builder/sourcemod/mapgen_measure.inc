@@ -78,9 +78,12 @@
 //   MEASURE_CLIP_LOG_SECONDS logs the clip, the reserve and m_bInReload, so a log shows what the game
 //   did. With each measure_clip line a measure_magazines line probes the player's magazine
 //   inventory: CINSPlayer::GetMagazines(ammo type) gives a CINSWeaponMagazines object, whose
-//   RoundCount() and first MEASURE_MAGAZINE_WORDS 32-bit words the line logs raw. The layout of the
-//   object is not known (tug2's gamedata names the two functions only), so the plugin decodes
-//   nothing: one operator run of these lines is what a decode reads. A weapon given after the kit
+//   RoundCount() and first MEASURE_MAGAZINE_WORDS 32-bit words the line logs raw. Those words show a
+//   CUtlVector of round counts, one per magazine, from byte 8 (MeasureReadMagazines). A tactical
+//   try writes its magazines with different round counts (MEASURE_TACTICAL_SHORT), so the magazine
+//   the reload takes shows which one the game picks, and its magazines line gives the decoded list
+//   before the press and at the end, the clip at the press and the seconds to the first tick in a
+//   reload and to the end. A weapon given after the kit
 //   was removed comes with no reserve, so without
 //   the fill the game has nothing to load and the magazine stays empty. Each reload try that got
 //   as far as the act logs a measure_ammo line before its result: the magazine and the reserve
@@ -165,6 +168,12 @@
 // The largest allocation count of the magazine list that the direct write accepts: a larger value
 // means the words read are not that list.
 #define MEASURE_MAGAZINE_SLOTS 64
+// The most magazines a magazines line lists; a longer list is not logged. The reader accepts no more.
+#define MEASURE_LIST_MAGAZINES 8
+// The rounds short of full of each magazine that a tactical try writes, by position in the list: the
+// fullest sits between two others, so taking the first, the last or the fullest loads a magazine
+// with a different count.
+int MEASURE_TACTICAL_SHORT[MEASURE_ADD_MAGAZINES] = {1, 0, 2};
 // The cycle of an automatic weapon is timed over this many intervals between shots, trigger held.
 #define MEASURE_AUTO_INTERVALS 10
 // A held trigger that fires no further shot this long past the cycle of its first shot is on a
@@ -255,6 +264,10 @@ int g_measureWeapon = INVALID_ENT_REFERENCE;
 int g_measureClipBefore = -1;
 int g_measureReserveBefore = -1;
 bool g_measureReloading = false;
+// The seconds from the press to the first command that saw the weapon in a reload (-1 before), and
+// the decoded magazine list read just after the fill at the press ("" when it could not be read).
+float g_measureInReloadAt = -1.0;
+char g_measureListBefore[MEASURE_LIST_MAGAZINES * 5 + 1];
 // The fire part of a weapon try: the cycle of the tapped first shot (m_flNextPrimaryAttack less the
 // press), then with the trigger held: when the hold began (-1 before), how many shots it saw, the
 // game time of the first and the last, and the clip after the last.
@@ -906,9 +919,10 @@ Address MeasureMagazines(int client, int weapon)
 // removed has none there, so without the fill a tactical reload loads an empty magazine and an empty
 // reload loads the part-used one an earlier reload put back. The fill is AddMags with
 // MEASURE_ADD_MAGAZINES magazines; without that call, the game's own CINSPlayer::Resupply; without
-// either, MeasureWriteMagazines. Logs the call made ("add_mags", "resupply", "write" or "none") and
+// either, MeasureWriteMagazines; with `staggered`, the write gives each magazine
+// MEASURE_TACTICAL_SHORT fewer rounds than full. Logs the call made ("add_mags", "resupply", "write" or "none") and
 // the inventory's RoundCount before and after.
-void MeasureAddMagazines(int client, int weapon)
+void MeasureAddMagazines(int client, int weapon, bool staggered)
 {
     Address magazines = MeasureMagazines(client, weapon);
     int before = -1;
@@ -928,7 +942,7 @@ void MeasureAddMagazines(int client, int weapon)
         SDKCall(g_resupply, client);
         strcopy(call, sizeof(call), "resupply");
     }
-    else if (magazines != Address_Null && MeasureWriteMagazines(magazines, MEASURE_ADD_MAGAZINES, g_measureMagazine))
+    else if (magazines != Address_Null && MeasureWriteMagazines(magazines, MEASURE_ADD_MAGAZINES, g_measureMagazine, staggered))
     {
         strcopy(call, sizeof(call), "write");
     }
@@ -942,16 +956,16 @@ void MeasureAddMagazines(int client, int weapon)
         GetClientUserId(client), g_tryWeapon[g_measureTry], MEASURE_ADD_MAGAZINES, call, before, after);
 }
 
-// Replaces the magazines in the inventory `magazines` with `count` full magazines of `size` rounds,
-// by a write into the object, and returns whether it kept the write. Neither AddMags nor Resupply
+// Replaces the magazines in the inventory `magazines` with `count` full magazines of `size` rounds
+// (with `staggered`, each MEASURE_TACTICAL_SHORT rounds short of full when `size` allows), by a write into the object, and returns whether it kept the write. Neither AddMags nor Resupply
 // resolves in the game's server_srv.so. The measure_magazines probe of an operator run shows, from
 // word 2 of the object, the layout of a CUtlVector of round counts, one per magazine: the memory
 // pointer (word 2), its allocation count (word 3, 13), its grow size (word 4), the count of magazines
 // (word 5, 0 and then 1 once a reload put a 17-round magazine back, when RoundCount read 17) and the
 // element pointer (word 6, equal to word 2). The write runs only when the words read have that
 // shape and the memory holds `count` entries, and it is kept only when the game's own RoundCount
-// then reads `count` times `size`; otherwise the old entries and count are written back.
-bool MeasureWriteMagazines(Address magazines, int count, int size)
+// then reads the rounds written; otherwise the old entries and count are written back.
+bool MeasureWriteMagazines(Address magazines, int count, int size, bool staggered)
 {
     if (g_roundCount == null || size <= 0 || count <= 0 || count > MEASURE_ADD_MAGAZINES)
     {
@@ -967,13 +981,20 @@ bool MeasureWriteMagazines(Address magazines, int count, int size)
         return false;
     }
     int old[MEASURE_ADD_MAGAZINES];
+    int total = 0;
     for (int i = 0; i < count; i++)
     {
+        int rounds = size;
+        if (staggered && size > MEASURE_TACTICAL_SHORT[i])
+        {
+            rounds = size - MEASURE_TACTICAL_SHORT[i];
+        }
         old[i] = LoadFromAddress(memory + view_as<Address>(4 * i), NumberType_Int32);
-        StoreToAddress(memory + view_as<Address>(4 * i), size, NumberType_Int32);
+        StoreToAddress(memory + view_as<Address>(4 * i), rounds, NumberType_Int32);
+        total += rounds;
     }
     StoreToAddress(magazines + view_as<Address>(20), count, NumberType_Int32);
-    if (SDKCall(g_roundCount, magazines) == count * size)
+    if (SDKCall(g_roundCount, magazines) == total)
     {
         return true;
     }
@@ -983,6 +1004,62 @@ bool MeasureWriteMagazines(Address magazines, int count, int size)
     }
     StoreToAddress(magazines + view_as<Address>(20), used, NumberType_Int32);
     return false;
+}
+
+// Decodes the magazine list of the inventory `magazines` into `out` as round counts separated by
+// "_" in list order ("none" for no magazine), and returns whether it could. The list is the
+// CUtlVector that MeasureWriteMagazines writes: element pointer at byte 24 (equal to the memory
+// pointer at byte 8), count at byte 20, one 32-bit round count per magazine. A pointer pair that
+// differs, a count outside 0 to the allocation count, or more than MEASURE_LIST_MAGAZINES magazines
+// means the words are not that list, and nothing is read through the pointer.
+bool MeasureReadMagazines(Address magazines, char[] out, int size)
+{
+    if (magazines == Address_Null)
+    {
+        return false;
+    }
+    Address memory = view_as<Address>(LoadFromAddress(magazines + view_as<Address>(8), NumberType_Int32));
+    int allocated = LoadFromAddress(magazines + view_as<Address>(12), NumberType_Int32);
+    int used = LoadFromAddress(magazines + view_as<Address>(20), NumberType_Int32);
+    Address elements = view_as<Address>(LoadFromAddress(magazines + view_as<Address>(24), NumberType_Int32));
+    if (memory != elements || used < 0 || used > allocated || allocated > MEASURE_MAGAZINE_SLOTS
+        || used > MEASURE_LIST_MAGAZINES || (used > 0 && memory == Address_Null))
+    {
+        return false;
+    }
+    strcopy(out, size, used == 0 ? "none" : "");
+    for (int i = 0; i < used; i++)
+    {
+        int rounds = LoadFromAddress(memory + view_as<Address>(4 * i), NumberType_Int32);
+        if (rounds < 0 || rounds > 1000)
+        {
+            return false;
+        }
+        Format(out, size, "%s%s%d", out, i == 0 ? "" : "_", rounds);
+    }
+    return true;
+}
+
+// Logs the magazines line of a tactical try that ended: the clip at the press and now, the seconds
+// from the press to the first command in a reload (-1 when none was) and to the end, and the decoded
+// list read at the press and now. Writes nothing when the list now cannot be read.
+void MeasureLogMagazineList(int client, int weapon, int clip, float seconds)
+{
+    char after[MEASURE_LIST_MAGAZINES * 5 + 1];
+    if (!MeasureReadMagazines(MeasureMagazines(client, weapon), after, sizeof(after)))
+    {
+        return;
+    }
+    char start[16] = "-1";
+    if (g_measureInReloadAt >= 0.0)
+    {
+        Format(start, sizeof(start), "%.3f", g_measureInReloadAt);
+    }
+    char map[64];
+    GetCurrentMap(map, sizeof(map));
+    LogToGame("mapgen_puppet measure magazines map=%s uid=%d weapon=%s clip_before=%d clip_after=%d start=%s end=%.3f before=%s after=%s",
+        map, GetClientUserId(client), g_tryWeapon[g_measureTry], g_measureClipBefore, clip, start, seconds,
+        g_measureListBefore, after);
 }
 
 // Logs which game calls of the measurement the plugin prepared from the gamedata (1) and which it
@@ -1391,6 +1468,10 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
     }
     if (g_measureStep == 3 && InReload(weapon))
     {
+        if (!g_measureReloading)
+        {
+            g_measureInReloadAt = GetGameTime() - g_measureSince;
+        }
         g_measureReloading = true;
     }
     int clip = MeasureClip(weapon);
@@ -1526,7 +1607,13 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
         // action ignores it. The game reads the full reserve and the clip the try left when it runs
         // this command's reload press, and the time is counted from it.
         g_measureClipBefore = MeasureClip(weapon);
-        MeasureAddMagazines(client, weapon);
+        bool tactical = g_tryVariant[t] == MEASURE_RELOAD_TACTICAL;
+        MeasureAddMagazines(client, weapon, tactical);
+        if (!tactical || !MeasureReadMagazines(MeasureMagazines(client, weapon), g_measureListBefore, sizeof(g_measureListBefore)))
+        {
+            g_measureListBefore[0] = '\0';
+        }
+        g_measureInReloadAt = -1.0;
         MeasureFillReserve(client, weapon);
         g_measureReserveBefore = MeasureReserve(client, weapon);
         buttons |= INS_RELOAD;
@@ -1646,6 +1733,10 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
             // written; full=0 tells the reader its clip is not the magazine size.
             bool full = clip >= g_measureMagazine;
             MeasureLogAmmo(client);
+            if (ended && g_measureListBefore[0] != '\0')
+            {
+                MeasureLogMagazineList(client, weapon, clip, seconds);
+            }
             LogToGame("mapgen_puppet measure reload map=%s uid=%d weapon=%s kind=%s seconds=%.3f clip_after=%d full=%d first=%.3f last=%.3f end=%.3f ended=%d", map, uid, g_tryWeapon[t], MEASURE_RELOAD_KINDS[g_tryVariant[t]], seconds, clip, full, g_measureFirstRound, last, seconds, ended);
             MeasureNext(client);
         }
@@ -1718,7 +1809,7 @@ void MeasureWallAct(int client, int &buttons, float elapsed)
     if (clip == 0 && !InReload(weapon) && !reloadDown)
     {
         MeasureFillReserve(client, weapon);
-        MeasureAddMagazines(client, weapon);
+        MeasureAddMagazines(client, weapon, false);
         buttons |= INS_RELOAD;
         g_measureStep = 1;
     }

@@ -13,7 +13,7 @@ import networkx as nx
 import pytest
 from srctools import Keyvalues
 
-from mapgen.build.measure import read_measurements
+from mapgen.build.measure import MAX_INVENTORY, read_measurements
 from mapgen.build.puppet_level0 import (
     BARREL_TRUST,
     LINE_OF_FIRE_RADIUS,
@@ -452,7 +452,16 @@ def test_the_plugin_s_measurement_lines_parse_with_the_measurement_reader() -> N
     assert variants is not None
     assert re.findall(r'"(\w+)"', variants.group(1)) == ["hold", "double", "crouch"]
     formats = {f.split()[2]: f for f in re.findall(r'LogToGame\("(mapgen_puppet measure [^"]*)"', source)}
-    assert sorted(formats) == ["fire", "interrupt", "jump_apex", "mantle", "reload", "reload_round", "step"]
+    assert sorted(formats) == [
+        "fire",
+        "interrupt",
+        "jump_apex",
+        "magazines",
+        "mantle",
+        "reload",
+        "reload_round",
+        "step",
+    ]
 
     lines = [
         "L 12/03/2026 - 08:00:00: " + formats["jump_apex"] % ("fixture_measure", 7, 55.25),
@@ -461,6 +470,8 @@ def test_the_plugin_s_measurement_lines_parse_with_the_measurement_reader() -> N
         formats["mantle"] % ("fixture_measure", 7, "double", 68, -192.0, 144.0, 0.0, -150.0, 144.0, 0.0, 1),
         formats["reload"] % ("fixture_measure", 7, "weapon_m4a1", "tactical", 2.5, 31, 1, 2.5, 2.5, 2.5, 1),
         formats["reload"] % ("fixture_measure", 7, "weapon_m4a1", "empty", 3.25, 30, 1, 3.25, 3.25, 3.25, 1),
+        # The tactical reload took the fullest magazine and put the 17-round one back in its place.
+        formats["magazines"] % ("fixture_measure", 7, "weapon_m4a1", 17, 31, "0.016", 2.5, "29_30_28", "29_17_28"),
         formats["fire"] % ("fixture_measure", 7, "weapon_m590", 8, 0.95, "semi", 1),
         formats["fire"] % ("fixture_measure", 7, "weapon_m4a1", 30, 0.0857, "auto", 11),
         # The reload time is the press to the end of the reload for every kind, the same as `end`.
@@ -497,6 +508,8 @@ def test_the_plugin_s_measurement_lines_parse_with_the_measurement_reader() -> N
         {"weapon": "weapon_m590", "class": "shotgun", "cycle_seconds": 0.95, "magazine": 8, "mode": "semi", "tries": 1},
     ]
     assert document["reload_round"] == [{"weapon": "weapon_m590", "class": "shotgun", "seconds": 0.55, "tries": 1}]
+    assert document["next_magazine"] == {"rule": "fullest", "reason": None, "tries": 1}
+    assert document["magazines"][0]["chambered_round"] == "yes"  # type: ignore[index]
     assert document["round_by_round"] == [
         {
             "weapon": "weapon_m590",
@@ -519,6 +532,46 @@ def test_the_plugin_s_measurement_lines_parse_with_the_measurement_reader() -> N
             "failed": 0,
         },
     ]
+
+
+def test_the_magazines_of_a_tactical_try_make_each_next_magazine_rule_load_a_different_one() -> None:
+    source = (PLUGIN.parent / "mapgen_measure.inc").read_text()
+    found = re.search(r"MEASURE_TACTICAL_SHORT\[MEASURE_ADD_MAGAZINES\]\s*=\s*\{([^}]*)\}", source)
+    assert found is not None
+    size = 30
+    rounds = [size - int(short) for short in found.group(1).split(",")]
+    picks = {
+        "first": rounds[0],
+        "last": rounds[-1],
+        "fullest": max(rounds),
+    }
+    assert len(set(picks.values())) == len(picks)
+    assert rounds.count(max(rounds)) == 1
+    # The write the tactical try makes uses these counts; other tries write full magazines.
+    write = _function(source, "MeasureWriteMagazines")
+    assert "MEASURE_TACTICAL_SHORT[i]" in write
+    assert "MeasureAddMagazines(client, weapon, tactical);" in source
+    assert "MeasureAddMagazines(client, weapon, false);" in source
+
+
+def test_the_magazine_list_is_read_only_through_a_pointer_with_the_shape_of_the_list() -> None:
+    source = _measure_source()
+    body = _function(source, "MeasureReadMagazines")
+    for check in (
+        "memory != elements",
+        "used < 0",
+        "used > allocated",
+        "allocated > MEASURE_MAGAZINE_SLOTS",
+        "used > MEASURE_LIST_MAGAZINES",
+    ):
+        assert check in body
+    guard = body.index("return false;", body.index("memory != elements"))
+    assert guard < body.index("LoadFromAddress(memory")
+    # The list is logged only for a tactical try that ended, with the list read at the press.
+    run = _function(source, "MeasureRunCmd")
+    assert "if (ended && g_measureListBefore[0] != '\\0')" in run
+    assert "if (!tactical || !MeasureReadMagazines(" in run
+    assert f"#define MEASURE_LIST_MAGAZINES {MAX_INVENTORY}\n" in source
 
 
 def test_the_reader_takes_a_round_by_round_reload_logged_after_its_rounds_and_skips_the_clip_lines() -> None:
@@ -1155,7 +1208,7 @@ def test_a_reload_try_adds_loaded_magazines_and_waits_for_the_clip_to_rise() -> 
     assert "SDKCall(g_addMags, magazines, MEASURE_ADD_MAGAZINES);" in adds
     run = _function(source, "MeasureRunCmd")
     # The magazines go in before the reload press, so the game has a loaded one to swap in.
-    assert run.index("MeasureAddMagazines(client, weapon);") < run.index("buttons |= INS_RELOAD;")
+    assert run.index("MeasureAddMagazines(client, weapon, tactical);") < run.index("buttons |= INS_RELOAD;")
     # A reload that ended without a rise of the clip fails at once with its reason, and the reload
     # line needs a rise: the try waits for the ammo change.
     assert '"no_loaded_magazine"' in run
@@ -1215,7 +1268,7 @@ def test_without_either_fill_call_a_reload_try_writes_full_magazines_and_keeps_o
     source = _measure_source()
     adds = _function(source, "MeasureAddMagazines")
     resupply = adds.index("else if (g_resupply != null)")
-    write = adds.index("MeasureWriteMagazines(magazines, MEASURE_ADD_MAGAZINES, g_measureMagazine)")
+    write = adds.index("MeasureWriteMagazines(magazines, MEASURE_ADD_MAGAZINES, g_measureMagazine, staggered)")
     assert resupply < write < adds.index('strcopy(call, sizeof(call), "write");')
     body = _function(source, "MeasureWriteMagazines")
     # The words read must have the shape of the list before anything is written.
@@ -1231,7 +1284,9 @@ def test_without_either_fill_call_a_reload_try_writes_full_magazines_and_keeps_o
     guard = body.index("return false;", body.index("memory != elements"))
     assert guard < body.index("StoreToAddress(")
     # The game's own count decides whether the write stays; otherwise the old values go back.
-    kept = body.index("if (SDKCall(g_roundCount, magazines) == count * size)")
+    # The rounds compared are the ones written: full magazines, or the staggered ones of a tactical try.
+    assert "total += rounds;" in body
+    kept = body.index("if (SDKCall(g_roundCount, magazines) == total)")
     assert body.index("StoreToAddress(magazines + view_as<Address>(20), count, NumberType_Int32);") < kept
     restore = body[kept:]
     assert "StoreToAddress(memory + view_as<Address>(4 * i), old[i], NumberType_Int32);" in restore

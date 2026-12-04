@@ -196,7 +196,20 @@ An interrupt try does not give a `measure reload` line. After the second loaded 
 
 If the reload does not end in 15 game seconds, the try fails. A round-by-round weapon that loaded more than one round still gives its `reload` line. From the press to the end of the try, the plugin logs a `measure_clip` line each 0.1 game seconds. Before the result of each reload try, the plugin logs a `measure_ammo` line with the ammo values that it read.
 
-With each `measure_clip` line, the plugin also logs a `measure_magazines` line. This line is a raw probe of the magazines that the player carries. The game keeps them in a `CINSWeaponMagazines` object for each ammo type. The plugin gets the object with the game function `CINSPlayer::GetMagazines` and calls `CINSWeaponMagazines::RoundCount` on it. The symbols of both functions are in `mapgen_director.games.txt` and come from the tug2 gamedata. The layout of the object is not known, so the plugin also logs its first 16 words of 32 bits as they are. The plugin does not decode them. A later change decodes the layout from the log of an operator run.
+With each `measure_clip` line, the plugin also logs a `measure_magazines` line. This line is a raw probe of the magazines that the player carries. The game keeps them in a `CINSWeaponMagazines` object for each ammo type. The plugin gets the object with the game function `CINSPlayer::GetMagazines` and calls `CINSWeaponMagazines::RoundCount` on it. The symbols of both functions are in `mapgen_director.games.txt` and come from the tug2 gamedata. The plugin also logs the first 16 words of 32 bits of the object as they are.
+
+The words show the layout of the magazine list. From word 2 (byte 8), the object holds a list of round counts, one number of 32 bits for each magazine:
+
+| Word | Byte | Meaning |
+| --- | --- | --- |
+| 2 | 8 | The address of the numbers. |
+| 3 | 12 | How many numbers the memory holds (13 in the run). |
+| 5 | 20 | The number of magazines. |
+| 6 | 24 | The address of the first magazine, the same value as word 2. |
+
+The evidence is the `game.log` of the operator run `measure12`. At line 970, after the plugin wrote 3 full magazines of the `m4a1`, word 5 is 3 and `RoundCount` is 90. At line 1028, during a tactical reload from a clip of 17, word 5 is still 3 and `RoundCount` is 77. The reload took one magazine of 30 and put the magazine of 17 back. At line 1364, during an empty reload, word 5 is 2 and `RoundCount` is 60. The reload took one magazine and kept none. Line 5627 shows the same for the `m249` (2 magazines, 400 rounds). The round counts themselves are at the address in word 6, so the `measure_magazines` line does not show them. In that run, the clip at the press of each tactical try was more than 0 (17 for the `m4a1`, 12 for the `ump45`, line 1788), and the clip kept that value until the end of the reload.
+
+For each tactical try, the plugin reads the list at the press and at the end of the reload, and writes a `measure magazines` line ([protocol](../../../docs/dev/puppet-protocol.md#measurement-lines)). The plugin reads through the address only when word 2 and word 6 are equal, the number of magazines is from 0 to the count in word 3, word 3 is 64 or less, and there are 8 magazines or less. Otherwise it writes no `measure magazines` line. When the plugin writes the magazines of a tactical try itself (`call=write`), it gives them different round counts: 1 round short of full, full, and 2 rounds short of full, in that order. So each rule (the first magazine, the last magazine, the fullest magazine) loads a magazine with a different count, and the line shows which magazine the game took. If the game does not take the fullest magazine, the clip after the reload is less than the magazine size, and the `measure reload` line has `full=0`. The reload time still counts.
 
 Insurgency (2014) probably has no action to check the magazine. The plugin does not measure one. In the next measurement run, the operator makes sure that the game has no such action.
 
