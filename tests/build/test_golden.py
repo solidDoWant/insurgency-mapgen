@@ -173,7 +173,10 @@ def test_the_committed_golden_values_read_and_guard_the_aim_test() -> None:
     golden = json.loads(GOLDEN_FILE.read_text(encoding="utf-8"))
     assert golden["schema_version"] == 1
     results = _results(compare(golden, {}, None))
-    assert results["aim"] == "no_data"
+    # The aim test is measured: a check without its document, or with bullets off the view, fails.
+    assert results["aim"] == "missing"
+    assert _results(compare(golden, {}, _aim(False)))["aim"] == "mismatch"
+    assert _results(compare(golden, {}, _aim(True)))["aim"] == "ok"
     assert results["fire.weapon_m590.cycle_seconds"] == "missing"
     assert results["reload.weapon_m4a1.empty.seconds"] == "pending"
 
