@@ -302,3 +302,81 @@ Pending engine measurement:
 
 - Base reload seconds for the weapon classes that the measurement did not cover (the five weapons above are measured).
 - The slide: distance, duration, speed over time, eye height, the stance at the end, the pause between slides, a slope, and the netprop that shows a slide.
+
+## Weapon numbers from the theater report
+
+The theater defines every weapon (decision of the owner). These numbers come from the report of the theater reader (`mapgen theater-records`), which the operator ran on the stock theater. The report is `theater_records.json` in `/workspace/ops-logs/1004/` on the VM, builder `sha-cf4080091d81`, theater `sha256` `20a058fc...2749`, 46 weapons. It is not in git. Only numbers and key paths are here.
+
+How to read the table:
+
+- **Key.** Each value has a source key in the report. For a weapon `<w>`, the key is `theater/weapons/<w>/<field>`, with the fields named in the column heads: `rounds_per_minute`, `ammo_clip/clip_max_rounds`, `ammo_clip/clip_default`, `ammo_clip/clip_max`, `ballistics/bulletcount`, `ballistics/maxrange`, `ammo_clip/ammo_type`. The report names the file and the exact key of every value, so a value that a weapon inherits shows the key of its parent block. For the firearms below, every key is the one in the template.
+- **Ammo values.** The ammo type of a weapon gives its damage and penetration. The key is `theater/ammo/<block>/damage/<distance>` and `theater/ammo/<block>/penetrationpower/<distance>`. The reader merges an ammo type with its parent blocks, so the points of one curve can come from different blocks (for example `default`, `556x45` and `556x45_car`). The report gives the block of each point. A curve is written `distance:value`, in game units. Damage is per bullet before the hit group factor. A shotgun has no `bulletcount` in the report, so the pellet count is not in the theater values here.
+- **Mags carried** is `clip_default` / `clip_max`: the magazines a player starts with, and the most the ammo box fills.
+- **In kit** says whether the weapon is in the `allowed_items` of any stock player template (`theater/player_templates/*/allowed_items/weapon`).
+- **Spread.** The report holds no `ballistics/spread` for any of the 46 weapons, and no `ballistics/firemodes/*`. Spread is not set in the theater files that the reader reads. The aim of a shot comes from the recoil and sway keys (see Weapons above), which the report holds for every weapon (`recoil/*`) and the upgrades (`recoil/*`, `sway/*`).
+- **Rate of fire.** 21 weapons have no `rounds_per_minute` in the report, among them the shotguns `weapon_m590` and `weapon_toz` and the bolt-action rifles `weapon_m40a1` and `weapon_mosin`. The theater does not set their cycle time. Take it from the measurement (below).
+
+| Weapon | In kit | Rounds per minute | Rounds per mag | Mags carried | Bullets per shot | Max range | Ammo type | Damage by distance | Penetration power by distance |
+|---|---|---|---|---|---|---|---|---|---|
+| `weapon_m9` | no | 600 | 15 | 2 / 10 | 1 | 6000 | `9x19mm` | 1:60, 10:100, 100:60, 5000:32, 8000:60 | 10:200, 8000:135 |
+| `weapon_model10` | no | 380 | 6 | 6 / 6 | 1 | 6000 | `38special` | 1:70, 10:100, 100:70, 5000:24, 8000:60 | 10:125, 8000:75 |
+| `weapon_m45` | no | 600 | 7 | 2 / 10 | 1 | 6000 | `45acp_pistol` | 1:76, 10:76, 100:76, 5000:32, 8000:32 | 10:200, 8000:135 |
+| `weapon_makarov` | no | 700 | 8 | 2 / 10 | 1 | 6000 | `9x18mm` | 1:60, 10:100, 100:60, 5000:32, 8000:60 | 10:200, 8000:135 |
+| `weapon_m1911` | no | 600 | 7 | 2 / 10 | 1 | 6000 | `45acp_pistol` | 1:76, 10:76, 100:76, 5000:32, 8000:32 | 10:200, 8000:135 |
+| `weapon_m16a4` | yes | 780 | 30 | 3 / 12 | 1 | 10000 | `556_stanag` | 10:110, 2700:80, 8000:60, 12000:46 | 10:600, 8000:135, 12000:175 |
+| `weapon_mk18` | yes | 740 | 30 | 3 / 12 | 1 | 10000 | `556_stanag_m4` | 10:110, 450:80, 2700:80, 8000:60, 10000:46, 12000:46 | 10:600, 8000:135, 12000:175 |
+| `weapon_m4a1` | yes | 740 | 30 | 3 / 12 | 1 | 10000 | `556_stanag_m4` | 10:110, 450:80, 2700:80, 8000:60, 10000:46, 12000:46 | 10:600, 8000:135, 12000:175 |
+| `weapon_galil` | yes | 650 | 30 | 3 / 12 | 1 | 10000 | `556_35box` | 10:110, 450:80, 2700:80, 8000:60, 10000:46, 12000:46 | 10:600, 8000:135, 12000:175 |
+| `weapon_galil_sar` | yes | 650 | 30 | 3 / 12 | 1 | 10000 | `556_35box` | 10:110, 450:80, 2700:80, 8000:60, 10000:46, 12000:46 | 10:600, 8000:135, 12000:175 |
+| `weapon_akm` | yes | 600 | 30 | 3 / 12 | 1 | 10000 | `762x38_box` | 10:100, 8000:60, 12000:80 | 10:750, 8000:135, 12000:350 |
+| `weapon_ak74` | yes | 650 | 30 | 3 / 12 | 1 | 10000 | `545x39` | 10:82, 8000:50 | 10:150, 8000:90 |
+| `weapon_fal` | yes | 620 | 20 | 3 / 12 | 1 | 10000 | `762x51_box_20rnd` | 10:160, 8000:60, 20000:100 | 10:1100, 8000:135, 20000:600 |
+| `weapon_l1a1` | yes | 620 | 20 | 3 / 12 | 1 | 10000 | `762x51_box_20rnd` | 10:160, 8000:60, 20000:100 | 10:1100, 8000:135, 20000:600 |
+| `weapon_mini14` | yes | 720 | 20 | 3 / 12 | 1 | 10000 | `556_box` | 10:110, 2700:80, 8000:60, 12000:46 | 10:600, 8000:135, 12000:175 |
+| `weapon_m14` | yes | 710 | 20 | 3 / 12 | 1 | 10000 | `762x51_mag` | 10:160, 8000:60, 20000:100 | 10:1100, 8000:135, 20000:600 |
+| `weapon_m1a1` | yes | 600 | 15 | 3 / 12 | 1 | 10000 | `30_carbine` | 10:100, 8000:60, 12000:80 | 10:600, 8000:135, 12000:175 |
+| `weapon_sks` | yes | 600 | 20 | 3 / 12 | 1 | 12000 | `762x38mm_clip` | 10:100, 8000:60, 12000:80 | 10:750, 8000:135, 12000:350 |
+| `weapon_mp5` | yes | 900 | 30 | 3 / 12 | 1 | 8000 | `9x19mm_smg` | 1:60, 10:60, 100:60, 5000:32, 8000:60, 16000:32 | 10:200, 8000:135 |
+| `weapon_mp40` | yes | 500 | 32 | 3 / 12 | 1 | 8000 | `9x19mm_smg` | 1:60, 10:60, 100:60, 5000:32, 8000:60, 16000:32 | 10:200, 8000:135 |
+| `weapon_sterling` | yes | 600 | 34 | 3 / 12 | 1 | 8000 | `9x19mm_smg` | 1:60, 10:60, 100:60, 5000:32, 8000:60, 16000:32 | 10:200, 8000:135 |
+| `weapon_ump45` | yes | 600 | 25 | 3 / 12 | 1 | 8000 | `45acp` | 10:76, 8000:32 | 10:200, 8000:135 |
+| `weapon_aks74u` | yes | 700 | 30 | 3 / 12 | 1 | 8000 | `545x39` | 10:82, 8000:50 | 10:150, 8000:90 |
+| `weapon_m590` | yes | - | 8 | 24 / 48 | - | 3000 | `buckshot` | 10:100, 800:27, 2000:14, 7000:4, 8000:60 | 10:200, 1000:100, 8000:10 |
+| `weapon_toz` | yes | - | 6 | 18 / 48 | - | 5000 | `buckshot` | 10:100, 800:27, 2000:14, 7000:4, 8000:60 | 10:200, 1000:100, 8000:10 |
+| `weapon_m249` | yes | 775 | 200 | 1 / 4 | 1 | 8000 | `556_m27` | 10:110, 2700:80, 8000:60, 12000:46 | 10:600, 8000:135, 12000:175 |
+| `weapon_rpk` | yes | 600 | 75 | 1 / 4 | 1 | 10000 | `762x38_drum` | 10:100, 8000:60, 12000:80 | 10:750, 8000:135, 12000:350 |
+| `weapon_m40a1` | yes | - | 5 | 15 / 60 | 1 | 40000 | `762x51mm` | 10:160, 8000:60, 20000:100 | 10:1100, 8000:135, 20000:600 |
+| `weapon_mosin` | yes | - | 5 | 15 / 60 | 1 | 20000 | `762x54mm` | 10:160, 8000:60, 20000:100 | 10:1100, 8000:135, 20000:600 |
+
+The explosives (grenades, rockets, C4) are not in this table. Their numbers are in the explosives table above.
+
+### Upgrades
+
+The report holds 106 weapon upgrades, each with a cost (`upgrade_cost`), the weapons it fits (`allowed_weapons`, a list of `weapon:<name>`) and, depending on the upgrade, an ammo type (`ammo_type_override`), a magazine size (`magsize_override`), recoil factors (`recoil/*`) and sway factors (`sway/*`). The key is `theater/weapon_upgrades/<upgrade>/<field>`. The values of a weapon with an upgrade are the weapon values above with these fields applied. For example, the upgrade `ammo_slugs` sets `ammo_type_override` to `slugs` for `weapon_m590` and `weapon_toz`, at `upgrade_cost` 2.
+
+### Measured and theater values side by side
+
+The five weapons of "Measured weapon values" are the ones the engine measured. The theater value of the fire cycle is `60 / rounds_per_minute`. The comparison of the engine check is not in this table yet.
+
+| Weapon | Fire cycle, measured (s) | Fire cycle, theater (s) | Rounds per mag, measured | Rounds per mag, theater |
+|---|---|---|---|---|
+| `weapon_m4a1` | 0.0937 | 0.0811 (740 rpm) | 30 | 30 |
+| `weapon_ump45` | 0.1093 | 0.1000 (600 rpm) | 25 | 25 |
+| `weapon_m249` | 0.0781 | 0.0774 (775 rpm) | 200 | 200 |
+| `weapon_m590` | 0.9201 | none in the report | 8 | 8 |
+| `weapon_m40a1` | 1.7677 | none in the report | 5 | 5 |
+
+The reload times and the tactical reload rule have no theater value (the theater holds only a multiplier on the animation), so they stay as measured.
+
+### Numbers the simulator uses now
+
+The engagement model (`mapgen.sim.settings.EngagementParams`) does not read the theater yet. It has four weapon classes, with these values:
+
+| Class | `base_rate` (kills per second at point blank) | `half_distance` (units) |
+|---|---|---|
+| rifle | 0.9 | 1200 |
+| smg | 0.8 | 700 |
+| shotgun | 1.2 | 350 |
+| sniper | 0.6 | 3000 |
+
+These are fitted values. The theater has no field with these names. Switching the simulator to the per-weapon values in the table above is the loadout work.
