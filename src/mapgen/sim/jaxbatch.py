@@ -1083,10 +1083,11 @@ class JaxEngagement:
     def tick(self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any) -> tuple[State, State]:
         visible_for = jnp.where(sight, own["visible_for"] + TICK, 0.0)
         ready = sight & (visible_for >= self._ready_at[:, None])
-        distance = agent_distances(core["positions"])
-        nearest = jnp.argmin(jnp.where(ready, distance, jnp.inf), axis=1)
+        squared = agent_squared_distances(core["positions"])
+        nearest = jnp.argmin(jnp.where(ready, squared, jnp.inf), axis=1)
         has = ready.any(axis=1)
-        d = jnp.take_along_axis(distance, nearest[:, None], axis=1)[:, 0]
+        # The square root of the one distance each shooter's rate needs, not of the whole matrix.
+        d = jnp.sqrt(jnp.take_along_axis(squared, nearest[:, None], axis=1)[:, 0])
         rate = self._rate * self._shooter * self._target[nearest] / (1 + (d / self._half) ** 2)
         chance = jnp.where(has, 1 - jnp.exp(-rate * TICK), 0.0)
         shot = has & (jax.random.uniform(key, (len(self.weapons),)) < chance) & ~core["round_over"]
@@ -1097,11 +1098,12 @@ class JaxEngagement:
         return len(self.weapons)
 
 
-def agent_distances(positions: Any) -> Any:
-    """A x A: the distance between every two agents of one round. The engagement model and the policy
-    hook both call this on the same positions, so the compiler computes it once a tick for both."""
+def agent_squared_distances(positions: Any) -> Any:
+    """A x A: the squared distance between every two agents of one round. The engagement model and the
+    policy hook both call this on the same positions, so the compiler computes it once a tick for both.
+    Both only compare these values, and a square root keeps their order."""
     delta = positions[:, None, :] - positions[None, :, :]
-    return jnp.sqrt((delta**2).sum(axis=2))
+    return (delta**2).sum(axis=2)
 
 
 def _unbind(fn: Callable[..., Any]) -> tuple[Callable[..., Any], tuple[Any, ...]]:
@@ -1195,8 +1197,8 @@ class JaxPolicies:
             own[f"fire.{team}"] = np.zeros((rounds, p), dtype=bool)
         return own
 
-    def observations(self, core: State, sight: Any, tick: Any, team: int, distance: Any) -> TeamObservations:
-        """What one team's players observe in one round; `distance` is `agent_distances` of the positions."""
+    def observations(self, core: State, sight: Any, tick: Any, team: int, squared: Any) -> TeamObservations:
+        """What one team's players observe in one round; `squared` is `agent_squared_distances` of the positions."""
         players = jnp.asarray(self._players[team])
         stage = core["stage"]
         return TeamObservations(
@@ -1207,7 +1209,7 @@ class JaxPolicies:
             positions=core["positions"],
             nav_area=self._ids[core["area_index"][players]],
             enemies=sight[players],
-            distance=distance[players],
+            squared_distance=squared[players],
             objective_index=jnp.where(self._has_objective[stage], stage, -1).astype(jnp.int32),
             counterattack=core["counterattack"],
         )
@@ -1244,12 +1246,12 @@ class JaxPolicies:
         new_own = dict(own)
         moves: list[Any] = []
         stays: list[Any] = []
-        distance = agent_distances(core["positions"])
+        squared = agent_squared_distances(core["positions"])
         team_keys = jax.random.split(key, len(self.teams))
         for t, team in enumerate(self.teams):
             names = [f"state.{team}.{k}" for k in range(self._tree[team].num_leaves)]
             state = jax.tree_util.tree_unflatten(self._tree[team], [own[n] for n in names])
-            observed = self.observations(core, sight, tick, team, distance)
+            observed = self.observations(core, sight, tick, team, squared)
             bound, params = self._team_inputs[team]
             fn = self._fns[team][0]
             orders, state = fn(*bound, observed, state, params, team_keys[t])
@@ -1278,7 +1280,7 @@ __all__ = [
     "JaxHook",
     "JaxPolicies",
     "JaxTeam",
-    "agent_distances",
+    "agent_squared_distances",
     "clear_loop_cache",
     "loop_traces",
     "round_keys",

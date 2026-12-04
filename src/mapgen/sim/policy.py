@@ -504,20 +504,21 @@ def team_step(steps: Sequence[Sequence[Observation]], players: Sequence[int], ag
     )
 
 
-def player_distances(step: TeamStep, dtype: npt.DTypeLike | None = None) -> npt.NDArray[Any]:
-    """R x P x A: the distance from each player to every agent, from the positions as `dtype` (theirs by default)."""
+def player_squared_distances(step: TeamStep, dtype: npt.DTypeLike | None = None) -> npt.NDArray[Any]:
+    """R x P x A: the squared distance from each player to every agent, from the positions as `dtype` (theirs
+    by default)."""
     positions = np.asarray(step.positions, dtype=dtype)
     count = len(step.players)
     own = positions[:, list(step.players)] if count else np.zeros((len(step.active), 0, 3), dtype=dtype)
     delta = positions[:, None, :, :] - own[:, :, None, :]
-    result: npt.NDArray[Any] = np.sqrt((delta**2).sum(axis=3))
+    result: npt.NDArray[Any] = (delta**2).sum(axis=3)
     return result
 
 
 def nearest_enemy(step: TeamStep) -> Ints:
     """R x P: the id of each player's nearest seen enemy (ties to the lower id), or -1 when it sees none."""
-    distance = player_distances(step)
-    nearest = np.argmin(np.where(step.enemies, distance, np.inf), axis=2)
+    squared = player_squared_distances(step)
+    nearest = np.argmin(np.where(step.enemies, squared, np.inf), axis=2)
     result: Ints = np.where(step.enemies.any(axis=2), nearest, -1).astype(np.int64)
     return result
 
@@ -539,7 +540,7 @@ class TeamObservations(NamedTuple):
     positions: Any  # A x 3, every agent; only the seen enemies' rows and the team's own are read
     nav_area: Any  # P
     enemies: Any  # P x A: the player sees that agent
-    distance: Any  # P x A: from the player to that agent, the same values as `positions` give
+    squared_distance: Any  # P x A: the squared distance from the player to that agent, as `positions` give it
     objective_index: Any  # scalar: the stage index, or -1 when the stage has no objective
     counterattack: Any  # scalar bool
 
@@ -565,7 +566,7 @@ def team_observations(step: TeamStep) -> TeamObservations:
         positions=np.asarray(step.positions, dtype=np.float32),
         nav_area=np.asarray(step.nav_area, dtype=np.int32),
         enemies=np.asarray(step.enemies, dtype=np.bool_),
-        distance=player_distances(step, np.float32),
+        squared_distance=player_squared_distances(step, np.float32),
         objective_index=np.asarray(step.objective_index, dtype=np.int32),
         counterattack=np.asarray(step.counterattack, dtype=np.bool_),
     )
