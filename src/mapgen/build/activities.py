@@ -929,10 +929,15 @@ class BuildActivities:
         security_bots = _security_bots(request)
         try:
             started = (
-                await self._start_push_bots(con, _insurgent_bots(request), since, security_bots)
+                await self._start_push_bots(con, _insurgent_bots(request), since, security_bots, request.round_minutes)
                 if request.mode == "push"
                 else await self._start_bots(
-                    con, _insurgent_bots(request), since, security_bots, puppets=request.puppets > 0
+                    con,
+                    _insurgent_bots(request),
+                    since,
+                    security_bots,
+                    puppets=request.puppets > 0,
+                    round_minutes=request.round_minutes,
                 )
             )
             if not started:
@@ -965,7 +970,7 @@ class BuildActivities:
             began_at = self.wall_clock()
             reason = None
             while reason is None:
-                left = request.round_minutes * minute / scale - (clock() - began)
+                left = (request.round_minutes + pt.CUTOFF_MARGIN_SECONDS / 60) * minute / scale - (clock() - began)
                 line = await con.next_line(max(0.0, min(left, HEARTBEAT_SECONDS, stats_at - clock())))
                 if clock() >= stats_at:
                     await con.send(["stats"])
@@ -1119,7 +1124,13 @@ class BuildActivities:
         await self._await_quiet(con)
         security_bots = _security_bots(request)
         if not await self._start_bots(
-            con, _insurgent_bots(request), reloaded_at, security_bots, first_line, puppets=request.puppets > 0
+            con,
+            _insurgent_bots(request),
+            reloaded_at,
+            security_bots,
+            first_line,
+            puppets=request.puppets > 0,
+            round_minutes=request.round_minutes,
         ):
             result.status = "bot_round_failed"
             result.errors.append("no bot joined after the map was loaded again; console tail:\n" + "\n".join(con.tail))
@@ -1252,6 +1263,7 @@ class BuildActivities:
         security_bots: int | None = None,
         first_line: int = 0,
         puppets: bool = False,
+        round_minutes: int = 15,
     ) -> bool:
         """Send the recipe, and re-send the round start until both teams have a bot; ``False`` on timeout.
 
@@ -1269,7 +1281,7 @@ class BuildActivities:
             ]
             return pt.count_bots([*con.log_lines[first_line:], *file_lines]).missing_team(puppets) is None
 
-        await con.send(pt.round_recipe(bots_per_team, security_bots))
+        await con.send(pt.round_recipe(bots_per_team, security_bots, round_minutes))
         sent_at = self.clock()
         next_check = sent_at + timing.join_check_seconds
         resends = 0
@@ -1286,7 +1298,12 @@ class BuildActivities:
         return True
 
     async def _start_push_bots(
-        self, con: _RoundConsole, bots_per_team: int, since: float, security_bots: int | None = None
+        self,
+        con: _RoundConsole,
+        bots_per_team: int,
+        since: float,
+        security_bots: int | None = None,
+        round_minutes: int = 15,
     ) -> bool:
         """The push recipe: one bot, the nav-load restart, the setup again, then bots to each short team.
 
@@ -1315,7 +1332,7 @@ class BuildActivities:
         while self.clock() < quiet_by:
             if await con.next_line(min(timing.quiet_seconds, max(0.01, quiet_by - self.clock()))) is None:
                 break
-        await con.send(pt.push_setup_commands())
+        await con.send(pt.push_setup_commands(round_minutes))
         await self._read_for(con, timing.reply_seconds)
         for _ in range(4 * max(bots_per_team, security_bots or 0)):
             team = pt.short_team(pt.count_bots(joined_lines()), bots_per_team, security_bots)

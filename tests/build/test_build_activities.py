@@ -42,6 +42,7 @@ BUILD = "build-01TESTBUILD"
 RECIPE = [
     "log on",
     "sv_logecho 1",
+    "mp_roundtime 60",
     "mp_checkpoint_counterattack_disable 1",
     "ins_bot_count_checkpoint 4",
     "mp_coop_ai_teammates 1",
@@ -209,8 +210,9 @@ def test_compile_tool_that_cannot_start_raises_a_retryable_error(tmp_path: Path)
 # The round clock moves only when the fake server prints a tick line: one tick is this many seconds.
 TICK_SECONDS = 0.5
 TICK_LINE = "fake-server clock tick"
-# Ticks that end a round (1 s at one second per minute) and that pass the no-bots limit (1.5 s).
-TICKS_PER_ROUND_END = 2
+# Ticks that end a round (the 1-minute limit plus the 1-minute cutoff margin, at 1 s per minute) and that
+# pass the no-bots limit (1.5 s).
+TICKS_PER_ROUND_END = 4
 TICKS_PAST_NO_BOTS_LIMIT = 3
 
 SERVER = """
@@ -386,7 +388,7 @@ def play(acts: BuildActivities, folder: Path, req: PlaytestInput) -> PlaytestRes
 
 
 def test_round_recipe_is_the_linux_server_recipe() -> None:
-    assert pt.round_recipe(6) == RECIPE
+    assert pt.round_recipe(6, round_minutes=1) == RECIPE
 
 
 def test_recipe_is_sent_once_after_setting_breakpad_and_the_round_is_logged(tmp_path: Path) -> None:
@@ -421,13 +423,14 @@ def test_timescale_is_sent_after_the_recipe_and_the_round_ends_in_a_fraction_of_
     req = PlaytestInput(build_id=BUILD, map_name=MAP, rounds=1, round_minutes=4, bots_per_team=6, timescale=4)
     result = play(acts, folder, req)
     sent = (tmp_path / "server" / "stdin.txt").read_text().splitlines()
-    assert sent == [*RECIPE, "sv_cheats 1", "host_timescale 4", "log off", "quit"]
+    recipe = [("mp_roundtime 240" if c == "mp_roundtime 60" else c) for c in RECIPE]
+    assert sent == [*recipe, "sv_cheats 1", "host_timescale 4", "log off", "quit"]
     console = (folder / pt.ROUND_CONSOLE).read_text()
     assert f"{pt.SENT_MARKER} host_timescale 4" in console
     r = result.rounds[0]
     assert r.timescale == 4
     assert r.minutes == pytest.approx(4 * r.wall_minutes, rel=0.01)
-    assert 0.9 < r.wall_minutes < 1.5  # one wall minute, plus the last poll
+    assert 1.1 < r.wall_minutes < 1.6  # the limit plus the cutoff margin (5 game minutes), plus the last poll
 
 
 def test_every_console_line_is_kept_in_the_console_file(tmp_path: Path) -> None:
@@ -527,8 +530,8 @@ def test_every_sent_command_is_logged_with_a_timestamp_in_the_console_file(tmp_p
 
 def test_stats_is_sent_once_each_interval_during_a_round_and_the_recipe_is_unchanged(tmp_path: Path) -> None:
     acts, folder = server_setup(tmp_path, {"round": bot_lines(6, 6)})
-    # One tick of the fake clock is 0.5 s: with a 1 s interval a two-tick round sends stats once.
-    acts.round_timing = replace(TIMING, stats_seconds=1.0)
+    # The round lasts 2 s (the limit plus the cutoff margin): a 1.5 s interval sends stats once.
+    acts.round_timing = replace(TIMING, stats_seconds=1.5)
     result = play(acts, folder, request())
     assert result.status == "ok"
     marked = [ln for ln in (folder / pt.ROUND_CONSOLE).read_text().splitlines() if f" {pt.SENT_MARKER} " in ln]
@@ -663,10 +666,17 @@ def test_bots_are_counted_from_entered_and_joined_team_lines() -> None:
         (299, f'{STAMP}Team "#Team_Security" triggered "Round_Win"', None),
         (300, f'{STAMP}Team "#Team_Security" triggered "Round_Win"', "round_win"),
         (899, None, None),
-        (900, None, "time"),
+        (900, None, None),
+        (959, None, None),
+        (960, None, "time"),
+        (894, f'{STAMP}Team "#Team_Insurgent" triggered "Round_Win"', "round_win"),
+        (895, f'{STAMP}Team "#Team_Insurgent" triggered "Round_Win"', "time"),
+        (900, f'{STAMP}Team "#Team_Insurgent" triggered "Round_Win"', "time"),
     ],
 )
-def test_a_round_ends_at_its_length_or_a_win_after_five_minutes(seconds: int, line: str | None, reason: str) -> None:
+def test_the_game_ends_the_round_at_its_limit_and_our_cutoff_comes_a_minute_later(
+    seconds: int, line: str | None, reason: str
+) -> None:
     assert pt.round_over(seconds, 15, line) == reason
 
 
@@ -1282,6 +1292,7 @@ def test_push_sends_one_bot_then_the_setup_after_the_restart_then_balances_to_si
         "ins_bot_add 1",
         "log on",
         "sv_logecho 1",
+        "mp_roundtime 60",
         "find ins_bot",
         *adds,
         "find mp_",
@@ -1574,3 +1585,10 @@ def test_insurgent_puppets_take_places_from_the_insurgent_bots(insurgent_puppets
         build_id=BUILD, map_name=MAP, rounds=1, round_minutes=1, bots_per_team=6, puppets_insurgent=insurgent_puppets
     )
     assert act._insurgent_bots(req) == bots
+
+
+@pytest.mark.parametrize("minutes", [5, 15, 30])
+def test_the_round_time_limit_is_set_from_the_round_minutes_and_our_cutoff_is_above_it(minutes: int) -> None:
+    assert f"mp_roundtime {minutes * 60}" in pt.round_recipe(6, round_minutes=minutes)
+    assert f"mp_roundtime {minutes * 60}" in pt.push_setup_commands(minutes)
+    assert pt.round_over(minutes * 60, minutes, None) is None

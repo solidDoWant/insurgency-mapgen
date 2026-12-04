@@ -118,6 +118,7 @@ What the map changes: whether a blast reaches around a corner, and where a throw
 | Reinforcement waves | The defenders get lives by player count (15 per player on the owner's servers). Below a threshold, a reinforcement timer starts (360 s first, 300 s later; code defaults). | respawn cfg: `sm_respawn_lives_team_ins_player_count_NN`. bm2_respawn: `sm_respawn_reinforce_time`, `sm_respawn_reinforce_time_subsequent`, `sm_respawn_reinforce_multiplier`, `sm_respawn_reinforce_multiplier_base`. | yes | **In.** |
 | Player lives and respawn | Security has 1 life (`sm_respawn_lives_team_sec`). A downed player waits 25 s for a respawn. Defenders respawn after 1 s. | respawn cfg: `sm_respawn_lives_team_sec`, `sm_respawn_delay_team_sec`, `sm_respawn_delay_team_ins`. Round setting: `mp_roundlives 2` in server cfg. | yes | **In.** |
 | Round time | 900 s. | checkpoint cfg: `mp_roundtime`. | no | **In.** |
+| Time added per capture | None found. | No cvar adds time per capture in the stock checkpoint cfg or in tug2 (the trace's cvar list holds `mp_roundtime` and `mp_timer_` only). The owner's servers are not yet confirmed. | no | **Out** until a cvar is found. |
 | Bot count | 10 to 24 bots, scaled by player count (live range). | checkpoint cfg: `ins_bot_count_checkpoint_min`, `_max`. | no | **In** as the defender counts. |
 
 ## Doors and breakable objects
