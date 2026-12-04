@@ -44,7 +44,7 @@ from typing import IO, Any, cast
 
 import pydantic
 from aiohttp import web
-from temporalio.api.enums.v1 import EventType
+from temporalio.api.enums.v1 import EventType, PendingActivityState
 from temporalio.client import Client, WorkflowExecutionStatus
 from temporalio.service import RPCError, RPCStatusCode
 from ulid import ULID
@@ -133,6 +133,7 @@ class _TokenBox:
 
 _TOKEN: web.AppKey[_TokenBox] = web.AppKey("token", _TokenBox)
 _STARTED_ACTIVITY = EventType.EVENT_TYPE_ACTIVITY_TASK_STARTED
+_STARTED_PENDING = PendingActivityState.PENDING_ACTIVITY_STATE_STARTED
 
 
 def _checked_strategy(value: dict[str, float] | None) -> dict[str, float] | None:
@@ -714,6 +715,10 @@ async def _workflow_state(client: Client, build_id: str) -> tuple[str, dict[str,
             return None
         raise
     if described.status == WorkflowExecutionStatus.RUNNING:
+        # An activity with a retry policy writes its started event only when it ends; while it runs it shows
+        # up only as a pending activity.
+        if any(a.state == _STARTED_PENDING for a in described.raw_description.pending_activities):
+            return "running", None
         async for event in handle.fetch_history_events():
             if event.event_type == _STARTED_ACTIVITY:
                 return "running", None
