@@ -326,3 +326,15 @@ def test_the_report_names_the_profile_and_the_rules_it_compared(report: Any) -> 
         "bots_scale_with_players": False,
     }
     assert report["rules"]["runs_without_recorded_rules"]
+def test_a_suspect_baseline_is_left_out_of_the_fit_and_listed_with_its_reasons(tmp_path: Path) -> None:
+    maps = build(tmp_path)
+    summary = tmp_path / "alpha" / "run-2" / "summary.json"
+    document = json.loads(summary.read_text())
+    summary.write_text(json.dumps({**document, "suspect": True, "suspect_reasons": ["stacked"]}))
+    runs, _, _ = load_engine_runs(tmp_path, "alpha", 1)
+    maps[0] = replace(maps[0], runs=runs)
+    result = quick(maps)
+    assert result["suspect_baselines"] == {"alpha": {"run-2": ["stacked"]}}
+    assert result["maps"]["alpha"]["engine_rounds"] == 2
+    assert len(result["maps"]["alpha"]["engine_runs"]) == 1
+    assert result["suspect_baselines"] != quick(build(tmp_path / "again"))["suspect_baselines"]

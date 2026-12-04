@@ -752,6 +752,11 @@ def round_result(
         wall_minutes=round(wall_minutes, 2),
         end_reason=end_reason,
         kills=len(events["kills"]),
+        security_kills=sum(1 for k in events["kills"] if k["killer_team"] == SECURITY and k["victim_team"] != SECURITY),
+        security_deaths=sum(
+            1 for k in events["kills"] if k["victim_team"] == SECURITY and k["killer_team"] != SECURITY
+        ),
+        winner=next((r["winner"] for r in reversed(events["rounds"])), None),
         friendly_fire=friendly_fire(without_leader(round_lines)),
         stuck_events=len(events["stuck"]),
         stuck_episodes=count_stuck_episodes(without_leader(round_lines)),

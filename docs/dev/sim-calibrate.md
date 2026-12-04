@@ -58,6 +58,8 @@ With ten parameters and a population multiplier of 2, scipy's population has 20 
 
 ## Suspect runs
 
+`mapgen sim calibrate` leaves out an engine run whose `summary.json` has `suspect: true` (a stacked baseline, see [the build summary](../user/build-summary.md)). The fit, the spreads and the per-map numbers use only the other runs. A map with no other run is left out whole. The report lists the left-out runs in `suspect_baselines` (map, then run folder, then the reasons from the summary).
+
 Every command that plays rounds also reads the sanity flags of its rounds (`mapgen.sim.sanity`, see [the bench page](sim-bench.md)). A run is suspect when more than 2 % of its rounds carry one flag. A suspect run gives no verdict. Each output says so, with the flagged round ids:
 
 - `mapgen sim calibrate`: every map has a `sanity` block. The report has `suspect` and `suspect_maps` (map, then flag, then round ids). When it is suspect, `simulator_vs_engine` is `null` in `rank_agreement`: no tau comes from it. The command also prints a line on stderr.
