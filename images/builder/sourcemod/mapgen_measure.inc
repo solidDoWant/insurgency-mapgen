@@ -109,8 +109,9 @@
 //   speed sample every MEASURE_SLIDE_SAMPLE seconds, the seconds and the horizontal distance to the end
 //   of the slide (the speed down to MEASURE_SLIDE_END_SPEED), the lowest eye height while sliding and
 //   the eye height crouched still afterwards, m_iCurrentStance at the end, the shots and the aim of the
-//   fire input, and the slide-state netprop the plugin found (MeasureSlideProp). The tries with a short
-//   sprint and the gap tries, which slide twice, bound the sprint and the pause a slide needs.
+//   fire input, and whether the slide bit of m_iPlayerFlags was set while sliding (MeasureSliding).
+//   The tries with a short sprint and the gap tries, which slide twice, bound the sprint and the
+//   pause a slide needs.
 //
 // The puppet that measures is the first one that is ready (MeasureReady): the normal join, squad,
 // kit and spawn path of mapgen_puppet.sp put it in a confirmed squad slot and the game spawned it
@@ -287,10 +288,12 @@ float MEASURE_SLIDE_PAUSES[] = {0.0, 0.5, 1.0, 2.0};
 #define MEASURE_SLIDE_TURN 30.0
 #define MEASURE_SLIDE_TURN_SECONDS 0.5
 #define MEASURE_SLIDE_AIM_DEGREES 2.0
-// Netprops of the player that could hold a slide state. No source the project can read names one (tug2
-// reads only m_iCurrentStance), so the plugin probes these names; the slide line names the first that
-// exists and is not zero while the player slides, or m_iCurrentStance when that takes a value past prone.
-char MEASURE_SLIDE_PROPS[][] = {"m_bIsSliding", "m_bSliding", "m_iSlideState", "m_flSlideStartTime", "m_flSlideTime"};
+// The slide state. The netprops of the Insurgency player, dumped from the game, have no slide-state
+// prop of its own. The slide is bit 0x40 of m_iPlayerFlags (CINSPlayerShared), as tug2 read it from
+// server_srv.so; the other bits are 0x1 iron sights, 0x2 bipod, 0x4 sprint and 0x20 focus. The slide
+// line names the bit when it was set while the player slid, or none.
+#define MEASURE_SLIDE_FLAG 0x40
+#define MEASURE_SLIDE_STATE "m_iPlayerFlags_0x40"
 
 ConVar g_measure;
 ConVar g_measureWeapons;
@@ -340,7 +343,7 @@ float g_tryPause[MEASURE_MAX_TRIES];
 // The running slide try: when its sprint began and how long it lasts, the press of duck (-1 before),
 // the end of a gap try's first slide (-1 before), the position, speed and clip at the press, the speed
 // samples, the lowest eye height, whether it slid, the values at the end of the slide, the largest
-// difference between the view after a command and the view sent, and the slide-state netprop seen.
+// difference between the view after a command and the view sent, and the slide state seen.
 float g_slidePhaseAt = 0.0;
 float g_slideSprintFor = 0.0;
 float g_slidePressAt = -1.0;
@@ -2176,36 +2179,10 @@ float MeasureEyeHeight(int client)
     return eye[2] - feet[2];
 }
 
-// The first netprop of MEASURE_SLIDE_PROPS that the player has and that is not zero, or m_iCurrentStance
-// past prone; "" for none.
-void MeasureSlideProp(int client, char[] name, int size)
+// Whether the slide bit of m_iPlayerFlags is set.
+bool MeasureSliding(int client)
 {
-    name[0] = '\0';
-    char netclass[64];
-    if (!GetEntityNetClass(client, netclass, sizeof(netclass)))
-    {
-        return;
-    }
-    for (int i = 0; i < sizeof(MEASURE_SLIDE_PROPS); i++)
-    {
-        PropFieldType type;
-        if (FindSendPropInfo(netclass, MEASURE_SLIDE_PROPS[i], type) <= 0)
-        {
-            continue;
-        }
-        bool set = type == PropField_Float
-            ? GetEntPropFloat(client, Prop_Send, MEASURE_SLIDE_PROPS[i]) != 0.0
-            : GetEntProp(client, Prop_Send, MEASURE_SLIDE_PROPS[i]) != 0;
-        if (set)
-        {
-            strcopy(name, size, MEASURE_SLIDE_PROPS[i]);
-            return;
-        }
-    }
-    if (GetEntProp(client, Prop_Send, "m_iCurrentStance") > STANCE_PRONE)
-    {
-        strcopy(name, size, "m_iCurrentStance");
-    }
+    return (GetEntProp(client, Prop_Send, "m_iPlayerFlags") & MEASURE_SLIDE_FLAG) != 0;
 }
 
 // Adds a speed sample, a whole number of at most three digits, to the speeds of the slide.
@@ -2275,9 +2252,9 @@ void MeasureSlideAct(int client, int &buttons, float vel[3], float now, const fl
         {
             g_slideMinEye = eye;
         }
-        if (g_slideState[0] == '\0')
+        if (g_slideState[0] == '\0' && MeasureSliding(client))
         {
-            MeasureSlideProp(client, g_slideState, sizeof(g_slideState));
+            strcopy(g_slideState, sizeof(g_slideState), MEASURE_SLIDE_STATE);
         }
         if (since >= MEASURE_SLIDE_SAMPLE * float(g_slideSamples))
         {

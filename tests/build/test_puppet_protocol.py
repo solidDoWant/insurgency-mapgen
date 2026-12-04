@@ -528,7 +528,7 @@ def test_the_plugin_s_measurement_lines_parse_with_the_measurement_reader() -> N
             1,
             -1,
             -1,
-            "m_bIsSliding",
+            "m_iPlayerFlags_0x40",
         ),
     ]
     document = read_measurements(lines, {"weapon_m4a1": "rifle", "weapon_m590": "shotgun"})
@@ -1856,3 +1856,43 @@ def test_a_round_that_ends_mid_run_resumes_at_the_step_it_cut_short() -> None:
     assert "MeasureSameStep(first - 1, g_measureTry)" in reset
     begin = _function(measure, "MeasureBegin")
     assert begin.index("MeasureClearStep();") < begin.index("g_measureTry = g_measureResume;")
+
+
+def test_the_slide_state_is_bit_0x40_of_the_player_flags() -> None:
+    # The Insurgency player has no slide-state netprop of its own: the slide is a bit of m_iPlayerFlags.
+    measure = _measure_source()
+    for guessed in ("m_bIsSliding", "m_bSliding", "m_iSlideState", "m_flSlideStartTime"):
+        assert guessed not in measure
+    assert "MEASURE_SLIDE_PROPS" not in measure
+    assert "#define MEASURE_SLIDE_FLAG 0x40\n" in measure
+    sliding = _function(measure, "MeasureSliding")
+    assert 'GetEntProp(client, Prop_Send, "m_iPlayerFlags") & MEASURE_SLIDE_FLAG' in sliding
+    assert '#define MEASURE_SLIDE_STATE "m_iPlayerFlags_0x40"\n' in measure
+    act = _function(measure, "MeasureSlideAct")
+    assert "if (g_slideState[0] == '\\0' && MeasureSliding(client))" in act
+    assert "strcopy(g_slideState, sizeof(g_slideState), MEASURE_SLIDE_STATE);" in act
+    # The reader takes the logged name as the slide state.
+    formats = {f.split()[2]: f for f in re.findall(r'LogToGame\("(mapgen_puppet measure [^"]*)"', measure)}
+    line = formats["slide"] % (
+        "fixture_measure",
+        7,
+        "weapon_m4a1",
+        "hold",
+        "flat",
+        2.0,
+        "-1",
+        1,
+        287.5,
+        110.0,
+        "288_300_240",
+        0.55,
+        120.5,
+        40.0,
+        40.0,
+        1,
+        -1,
+        -1,
+        "m_iPlayerFlags_0x40",
+    )
+    document = read_measurements([line], {"weapon_m4a1": "rifle"})
+    assert [row["state"] for row in document["slide"]] == ["m_iPlayerFlags_0x40"]  # type: ignore[attr-defined]
