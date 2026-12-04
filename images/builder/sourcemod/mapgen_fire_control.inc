@@ -234,6 +234,14 @@ void FireControlRunCmdPost(int client)
     }
     g_fcClip = clip;
     g_fcCommands++;
+    // How far the teammate's body is from the line from the shooter's eye to the target, against the
+    // gate's radius: a blocked phase that fires nothing means something only while this stays inside it.
+    float eye[3];
+    GetClientEyePosition(client, eye);
+    LogToGame("mapgen_puppet fire_control_command uid=%d phase=%s command=%d teammate_miss=%.1f radius=%.1f clip=%d",
+        GetClientUserId(client), g_fcState == FIRE_CONTROL_BLOCKED ? "blocked" : "clear", g_fcCommands,
+        BodyMiss(FireControlPuppet(FIRE_CONTROL_TEAMMATE), eye, g_fcStations[FIRE_CONTROL_TARGET]),
+        LineOfFireRadius(client), clip);
     if (g_fcCommands < FIRE_CONTROL_COMMANDS)
     {
         return;

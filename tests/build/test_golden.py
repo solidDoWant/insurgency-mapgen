@@ -111,9 +111,33 @@ def test_the_aim_test_is_a_known_failure_until_it_passes(
     status: str, aim_pass: bool, result: str, passes: bool
 ) -> None:
     golden = _golden({"name": "aim", "status": status})
-    report = compare(golden, _measure(), {"schema_version": 1, "pass": aim_pass, "views": []})
+    report = compare(golden, _measure(), _aim(aim_pass))
     assert _results(report)["aim"] == result
     assert report["pass"] is passes
+
+
+def _aim(passes: bool) -> dict[str, object]:
+    view = {"weapon": "weapon_m4a1", "view_pitch": 0.0, "view_yaw": 90.0, "impacts": 5, "pass": passes}
+    return {"schema_version": 1, "pass": passes, "views": [view]}
+
+
+@pytest.mark.parametrize("status", ["known_failure", "measured"])
+@pytest.mark.parametrize("aim", [None, {"schema_version": 1, "pass": False, "views": []}])
+def test_an_aim_test_with_no_data_fails_and_is_never_a_known_failure(
+    status: str, aim: dict[str, object] | None
+) -> None:
+    report = compare(_golden({"name": "aim", "status": status}), _measure(), aim)
+    expected = "missing" if status == "measured" and aim is None else "no_data"
+    assert _results(report)["aim"] == expected
+    assert report["pass"] is False
+
+
+def test_a_known_failure_value_with_no_data_fails() -> None:
+    golden = _golden({"name": "jump_apex", "status": "known_failure", "expected": 50.0, "tolerance": 0.5})
+    report = compare(golden, _measure(apex=None), None)
+    assert _results(report)["jump_apex"] == "no_data"
+    assert report["pass"] is False
+    assert _results(compare(golden, _measure(apex=60.0), None))["jump_apex"] == "known_failure"
 
 
 def test_a_measured_aim_test_with_no_aim_results_fails() -> None:
@@ -140,7 +164,7 @@ def test_the_committed_golden_values_read_and_guard_the_aim_test() -> None:
     golden = json.loads(GOLDEN_FILE.read_text(encoding="utf-8"))
     assert golden["schema_version"] == 1
     results = _results(compare(golden, {}, None))
-    assert results["aim"] == "known_failure"
+    assert results["aim"] == "no_data"
     assert results["fire.weapon_m590.cycle_seconds"] == "missing"
     assert results["reload.weapon_m4a1.empty.seconds"] == "pending"
 
