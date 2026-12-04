@@ -118,3 +118,31 @@ def current_simulator_inputs() -> dict[str, object]:
     from mapgen.sim.calibrate import played_rules_block  # noqa: PLC0415
 
     return {"simulator_model_version": simulator_model_version(), "simulator_rules": played_rules_block()}
+
+
+REFIT_SCHEMA: Final = {"name": "sim-calibration-refit", "version": 1}
+
+# The engine-side inputs of a baseline. The simulator model and its rules are not here: a refit changes them.
+ENGINE_KEYS: Final = ("builder_tag", "theater_merged_sha256", "rules")
+
+
+def _engine_key(run: Mapping[str, object]) -> dict[str, object]:
+    return {k: run.get(k) for k in ENGINE_KEYS}
+
+
+def mismatched_maps(recorded: object, found: Mapping[str, Mapping[str, Mapping[str, object]]]) -> list[str]:
+    """The maps whose stored baselines no longer match the report's: another builder tag, theater or rules in a
+    run, or a run that only one side has. Sorted. A report with no `inputs` block matches no map."""
+    block = recorded.get("baselines") if isinstance(recorded, dict) else None
+    old: Mapping[str, Any] = block if isinstance(block, dict) else {}
+    changed = []
+    for name in sorted(old.keys() | found.keys()):
+        before = old.get(name)
+        before_runs: Mapping[str, Any] = before if isinstance(before, dict) else {}
+        after = found.get(name, {})
+        if before_runs.keys() != after.keys() or any(
+            _engine_key(before_runs[r] if isinstance(before_runs[r], dict) else {}) != _engine_key(after[r])
+            for r in after
+        ):
+            changed.append(name)
+    return changed

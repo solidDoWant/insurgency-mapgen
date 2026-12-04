@@ -33,6 +33,15 @@ The report has an `inputs` block with what it was made from:
 
 `mapgen sim thresholds` copies the `inputs` block into the thresholds file as `calibration_inputs`. `mapgen generate --sim` and `--sim-shadow` compare the simulator inputs at the start and print a warning on stderr that names what changed. The warning never stops the run. `mapgen sim evolve` does not read a calibration, so it does not warn.
 
+## Refit from stored baselines
+
+`mapgen sim calibrate ENGINE_DIR --refit REPORT` refits the simulator against the baselines in `ENGINE_DIR` and starts no engine round. It first checks that the baselines still match the report. The key of a baseline is its map, and in each run its `builder_tag`, `theater_merged_sha256` and `rules` (profile and values). The command reads them from `summary.json` and never moves or changes a stored file.
+
+- Only the simulator changed (its hash or rules differ, the baselines match): the command fits as usual and writes `--out`.
+- A baseline key differs, or a run was added or removed: the command does not fit. It prints JSON (schema `sim-calibration-refit`) with `"refit": false` and `rebaseline`, the sorted list of the maps that need new baselines, and exits 1. A map whose baselines match is not listed, so a fix of one map re-runs one map. Requesting the new baselines is the operator's job.
+
+It exits 2 when the report cannot be read.
+
 ## The simulated players
 
 In the engine, the puppets are the attackers and the game's stock bots are the defenders. So every simulated round plays the scripted attackers against the stock-defender policy ([Stock defenders](sim-stock-defenders.md)), on the JAX core. The report header names the defender policy in `defender_policy` (`"stock"`). The parameter vector goes through `fit_inputs` into the compiled loop as inputs, so all vectors of a fit use one compile. A vector that does not have ten values stops the command with an error that names the ten parameters. A report from an older calibration with six values cannot be used. Run the calibration again.

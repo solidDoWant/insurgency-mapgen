@@ -112,8 +112,10 @@ from mapgen.sim.calibrate import (
 )
 from mapgen.sim.calibrate import calibrate as calibrate_maps
 from mapgen.sim.calibration_inputs import (
+    REFIT_SCHEMA,
     STATUS_SCHEMA,
     current_simulator_inputs,
+    mismatched_maps,
     read_baselines,
     stale_inputs,
 )
@@ -1190,6 +1192,17 @@ def _sim_calibrate(arguments: argparse.Namespace) -> int:
     if arguments.engine_dir is None:
         print("mapgen: calibrate needs ENGINE_DIR (or --status REPORT)", file=sys.stderr)
         return 2
+    if arguments.refit is not None:
+        try:
+            report = json.loads(arguments.refit.read_text(encoding="utf-8"))
+            recorded = report.get("inputs") if isinstance(report, dict) else None
+            rebaseline = mismatched_maps(recorded, read_baselines(arguments.engine_dir))
+        except (*INPUT_ERRORS, OSError) as error:
+            print(f"mapgen: {error}", file=sys.stderr)
+            return 2
+        if rebaseline:
+            sys.stdout.buffer.write(dumps({"schema": REFIT_SCHEMA, "refit": False, "rebaseline": rebaseline}))
+            return 1
     try:
         inputs = load_inputs(arguments.engine_dir, arguments.corpus or default_corpus_dir())
         document = calibrate_maps(
@@ -1541,6 +1554,16 @@ def _add_sim_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParse
         help=(
             "do not fit: compare the current inputs with the inputs of this calibration report and print the ones "
             "that changed as JSON; exits 1 when one changed. With ENGINE_DIR it also compares the baselines"
+        ),
+    )
+    calibrate.add_argument(
+        "--refit",
+        type=Path,
+        metavar="REPORT",
+        help=(
+            "refit from the stored baselines only when none of their engine-side inputs (builder tag, theater, "
+            "rules) differ from this report's. Otherwise do not fit: print the maps that need new baselines as "
+            "JSON and exit 1"
         ),
     )
     calibrate.add_argument("--corpus", type=Path, default=None, help="the corpus folder (default: the usual corpus)")
