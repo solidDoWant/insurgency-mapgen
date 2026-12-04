@@ -37,6 +37,7 @@ EVENT_TYPES = {
     "capture_interrupted",
     "capture_end",
     "cache_destroyed",
+    "cache_damaged",
     "counterattack_start",
     "counterattack_end",
     "round_start",
@@ -201,13 +202,13 @@ def test_wrong_version_is_refused(version: object) -> None:
         (("events", 1, "stage"), 2, "events[1].stage"),
         (("events", 6, "kind"), "partial", "events[6].kind"),
         (("events", 5, "hitgroup"), 8, "events[5].hitgroup"),
-        (("events", 30, "reason"), "objectives_done", "events[30].reason"),
+        (("events", 32, "reason"), "objectives_done", "events[32].reason"),
         (("players", 0, "lives", 0, "samples", 3, 13), -2, "players[0].lives[0].samples[3] clip"),
         (("players", 0, "lives", 0, "samples", 3, 12), 3, "players[0].lives[0].samples[3] weapon"),
         (("players", 0, "lives", 0, "died"), 1, "players[0].lives[0].died"),
         (("players", 0, "lives", 0, "kit", "armor"), None, "players[0].lives[0].kit.armor"),
         (("settings", "tickrate"), 64.5, "settings.tickrate"),
-        (("events", 30, "t"), 20.5, "events[30].t"),
+        (("events", 32, "t"), 20.5, "events[32].t"),
     ],
 )
 def test_out_of_range_value_is_refused_with_its_path(path: tuple[str | int, ...], value: object, field: str) -> None:
@@ -519,3 +520,44 @@ def test_times_are_measured_from_the_round_start_event_not_the_freeze() -> None:
     assert record.objective_seconds == (6.0, 11.5)
     assert record.lives == (5.0, 5.0, 15.0)
     assert record.censored_seconds is None
+
+
+def test_cache_damaged_reads_its_fields_and_a_null_or_missing_by() -> None:
+    doc = document()
+    damaged = [e for e in doc["events"] if e["type"] == "cache_damaged"]
+    del damaged[1]["by"]
+    events = [e for e in parse_trace(doc).events if e.type == "cache_damaged"]
+    assert [(e.stage, e.amount, e.weapon, e.by) for e in events] == [
+        (1, 150.5, "weapon_m67", D),
+        (1, 40.0, "env_fire", None),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("stage", 2),
+        ("stage", -1),
+        ("amount", -1.0),
+        ("amount", 100_001.0),
+        ("amount", "5"),
+        ("weapon", 3),
+        ("by", "f" * 32),
+    ],
+)
+def test_cache_damaged_refuses_bad_values(field: str, value: object) -> None:
+    doc = document()
+    next(e for e in doc["events"] if e["type"] == "cache_damaged")[field] = value
+    assert "events[" in refused(doc)
+
+
+def test_cache_damaged_amount_accepts_the_largest_damage() -> None:
+    doc = document()
+    next(e for e in doc["events"] if e["type"] == "cache_damaged")["amount"] = 100_000.0
+    parse(doc)
+
+
+def test_trace_without_cache_damaged_still_reads() -> None:
+    doc = document()
+    doc["events"] = [e for e in doc["events"] if e["type"] != "cache_damaged"]
+    parse(doc)

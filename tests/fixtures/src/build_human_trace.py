@@ -162,6 +162,8 @@ def document() -> dict[str, Any]:
             "pellets": [[9.0, 1.0], [10.5, -0.5], [11.0, 0.5], [9.5, 0.0]],
         },
         {"t": 17.0, "type": "round_loaded", "player": D, "weapon": "weapon_toz", "clip": 6},
+        {"t": 19.0, "type": "cache_damaged", "stage": 1, "amount": 150.5, "weapon": "weapon_m67", "by": D},
+        {"t": 19.2, "type": "cache_damaged", "stage": 1, "amount": 40.0, "weapon": "env_fire", "by": None},
         {"t": 19.5, "type": "cache_destroyed", "stage": 1, "by": D, "weapon": "weapon_toz"},
         {"t": 20.0, "type": "round_end", "reason": "capture"},
     ]
