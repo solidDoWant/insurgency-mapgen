@@ -1189,6 +1189,9 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
             }
             if (ready)
             {
+                // Count shots from this weapon's own clip: the last clip seen belongs to the try
+                // before, often another weapon, and a fuller one would read as shots never fired.
+                g_measureLastClip = MeasureClip(weapon);
                 char held[64];
                 MeasureActiveWeapon(client, held, sizeof(held));
                 LogToGame("mapgen_puppet measure_equip uid=%d weapon=%s active=%s", GetClientUserId(client), g_tryWeapon[t], held);

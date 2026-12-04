@@ -4,7 +4,7 @@ For: developers who change the puppet plugin, the puppet brain, the measurement 
 
 The engine check runs the measurement puppet and the aim test in the round server. Then it compares the results with the golden values in `tests/fixtures/engine_golden.json`. A golden value is a number (or a fire mode) that the operator confirmed in the engine, and a tolerance. The file holds only these numbers, never engine output.
 
-The build service runs the check (`POST /engine-checks`, see [build-gateway.md](build-gateway.md)). CI does not ask for it yet. The check can run the plugin of your branch: the upload carries its source, and the service compiles it. You can also run the two readers and the comparator on the logs of a measurement run.
+The build service runs the check (`POST /engine-checks`, see [build-gateway.md](build-gateway.md)). A pull request runs it as a CI stage when the pull request changes what the check tests (see "The CI stage"). The check can run the plugin of your branch: the upload carries its source, and the service compiles it. You can also run the two readers and the comparator on the logs of a measurement run.
 
 ## The runs of one check
 
@@ -59,6 +59,36 @@ The tar must hold only files, not the `plugin/` folder entry, so name the files 
 In `summary.json`, `plugin` is `tar` and `plugin_sha256` is the hash of the source. Without plugin source, `plugin` is `baked`. If the source does not compile, the check fails with `engine_check_failed`. Its `errors` give the first error lines of spcomp, and `plugin-compile.log` holds the full output.
 
 The check does not test a change to the builder image itself, for example a new SourceMod version or a new extension. The service always runs the deployed builder image. A change to the image shows in the check only after its merge and deploy.
+
+## The CI stage
+
+The CI stage is its own PipelineRun, `.tekton/engine-check.yaml`. Its check on the pull request is named `Tekton CI / insurgency-mapgen-engine-check-...`. The stage runs only when the pull request changes one of these files:
+
+- The plugin source in `images/builder/sourcemod/`.
+- The fixture: `tests/fixtures/src/fixture_measure.vmf` and `tests/fixtures/src/fixture_measure.txt`.
+- The golden values: `tests/fixtures/engine_golden.json`.
+- The gate and the modules that it imports: `src/mapgen/build/engine_gate.py`, `golden.py`, `plugin_source.py` and `remote.py`.
+- The stage itself: `.tekton/engine-check.yaml`.
+
+Other pull requests do not start the stage, so they do not wait for it. A pull request from Renovate does not start the stage either, so the token of the build service never goes to third-party code.
+
+The stage runs `python -m mapgen.build.engine_gate` in a plain Python image. Only this step gets the `mapgen-build` secret (`MAPGEN_BUILD_URL` and `MAPGEN_BUILD_TOKEN`). The gate does these steps:
+
+1. It makes the tar of the branch: the fixture, the `weapons` table of the golden file, and the plugin source, as in "Test the plugin of your branch".
+2. It sends the tar to the build service and waits for the check, for 7 minutes at most.
+3. It downloads `summary.json`, `measure.json` and `aim.json`, and compares them with the golden values of the branch.
+
+The check runs on the build service, not on the CI VMs. It takes about 5 minutes. The stage runs at the same time as the other CI stages, so it adds about that time to a pull request that starts it. The owner's limit is 8 minutes.
+
+The stage fails in these cases:
+
+- The check failed, for example because the plugin source did not compile. The log gives the errors of the summary.
+- The service did not run the plugin of the branch: `plugin` is not `tar`, or `plugin_sha256` is not the hash of the source in the branch.
+- A golden value fails, as in "Read the report". The log gives one line for each value, and a line with `FAIL` for each one that fails.
+
+The log also gives the build id and the URL of its files. Download `report.json` and the run logs from there with the token (see [build-gateway.md](build-gateway.md)). The last log line gives the time of the stage.
+
+The stage tests the plugin source, the fixture and the golden values of the branch. It does not test a change to the Python code of the build worker, for example `engine_check.py`, `measure.py` or `aim.py`, or to the builder image. The service always runs the deployed worker. Such a change shows in the check only after its merge and deploy.
 
 ## Run the check on a log
 

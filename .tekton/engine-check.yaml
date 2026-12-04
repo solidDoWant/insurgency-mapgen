@@ -1,0 +1,117 @@
+---
+# The engine check gate (docs/dev/engine-check.md): on a pull request that changes the puppet
+# plugin's source, the measurement fixture, the golden values or the gate itself, run the engine check
+# with the branch's plugin on the build service and compare the results with the branch's golden
+# values. The check runs on the build service, not in this pod, so it adds no load to the CI VMs.
+# Other pull requests do not start this run and pay nothing.
+#
+# Only the step that calls the build service gets its token (the mapgen-build secret). A pull request
+# from Renovate does not start this run (and the gate skips it again), so third-party code never sees
+# the token.
+apiVersion: tekton.dev/v1
+kind: PipelineRun
+metadata:
+  generateName: insurgency-mapgen-engine-check-
+  annotations:
+    pipelinesascode.tekton.dev/on-cel-expression: >-
+      event == "pull_request" &&
+      target_branch == "master" &&
+      body.action != "ready_for_review" &&
+      !body.sender.login.matches("(?i)renovate") &&
+      ("images/builder/sourcemod/***".pathChanged() || "tests/fixtures/src/fixture_measure.*".pathChanged() || "tests/fixtures/engine_golden.json".pathChanged() || "src/mapgen/build/engine_gate.py".pathChanged() || "src/mapgen/build/golden.py".pathChanged() || "src/mapgen/build/plugin_source.py".pathChanged() || "src/mapgen/build/remote.py".pathChanged() || ".tekton/engine-check.yaml".pathChanged())
+    pipelinesascode.tekton.dev/max-keep-runs: "5"
+    # Only the newest commit's check matters; an older one holds a slot on the build service.
+    pipelinesascode.tekton.dev/cancel-in-progress: "true"
+spec:
+  pipelineSpec:
+    params:
+      - name: repo_url
+        type: string
+      - name: revision
+        type: string
+      - name: sender
+        type: string
+    workspaces:
+      - name: source
+    tasks:
+      - name: clone
+        taskRef:
+          resolver: cluster
+          params:
+            - name: kind
+              value: task
+            - name: name
+              value: git-clone
+            - name: namespace
+              value: ci-tekton
+        params:
+          - name: url
+            value: $(params.repo_url)
+          - name: revision
+            value: $(params.revision)
+        workspaces:
+          - name: output
+            workspace: source
+      - name: engine-check
+        runAfter:
+          - clone
+        # The gate waits at most 7 minutes for the check (mapgen.build.engine_gate.WAIT_SECONDS);
+        # the owner's limit for this stage is 8.
+        timeout: 9m
+        params:
+          - name: sender
+            value: $(params.sender)
+        workspaces:
+          - name: source
+            workspace: source
+        taskSpec:
+          params:
+            - name: sender
+              type: string
+          workspaces:
+            - name: source
+          steps:
+            - name: check
+              # The gate uses only the standard library, so a plain Python runs it from the source tree.
+              image: mirror.gcr.io/library/python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+              workingDir: $(workspaces.source.path)
+              envFrom:
+                - secretRef:
+                    name: mapgen-build
+              env:
+                - name: SENDER
+                  value: $(params.sender)
+                - name: PYTHONPATH
+                  value: src
+                - name: PYTHONDONTWRITEBYTECODE
+                  value: "1"
+                # Print the gate's progress as it happens, not only when it ends.
+                - name: PYTHONUNBUFFERED
+                  value: "1"
+              script: |
+                #!/bin/sh
+                set -eu
+                start=$(date +%s)
+                status=0
+                python3 -m mapgen.build.engine_gate --out /tmp/engine-check --sender "$SENDER" || status=$?
+                echo "engine check stage: $(( $(date +%s) - start )) s, exit $status"
+                exit "$status"
+  params:
+    - name: repo_url
+      value: "{{ repo_url }}"
+    - name: revision
+      value: "{{ revision }}"
+    - name: sender
+      value: "{{ sender }}"
+  timeouts:
+    pipeline: 20m
+  workspaces:
+    - name: source
+      volumeClaimTemplate:
+        spec:
+          accessModes:
+            - ReadWriteOnce
+          storageClassName: ssd-replicated-3x
+          resources:
+            requests:
+              storage: 1Gi

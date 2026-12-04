@@ -1,0 +1,216 @@
+"""The engine check's pull request gate against a stand-in build service."""
+
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from mapgen.build.engine_gate import is_renovate, main, pack_check, run_gate
+from mapgen.build.gateway import read_engine_check_upload
+from mapgen.build.plugin_source import source_sha256
+from mapgen.build.remote import Gateway
+
+REPO = Path(__file__).resolve().parents[2]
+BUILD = "build-" + "0" * 26
+PLUGIN = {"mapgen_puppet.sp": b"// puppet\n", "mapgen_bullet.inc": b"// bullet\n"}
+GOLDEN = {
+    "schema_version": 1,
+    "weapons": {"weapon_m4a1": "rifle"},
+    "values": [
+        {"name": "aim", "status": "known_failure"},
+        {"name": "jump_apex", "status": "measured", "expected": 49.75, "tolerance": 0.5},
+        {"name": "reload.weapon_m4a1.tactical.seconds", "status": "pending"},
+    ],
+}
+WRONG_AIM = {
+    "schema_version": 3,
+    "missing": [],
+    "pass": False,
+    "views": [{"weapon": "weapon_m4a1", "view_pitch": 0.0, "view_yaw": 90.0, "impacts": 5, "pass": False}],
+}
+
+
+def _repo(tmp_path: Path) -> Path:
+    repo = tmp_path / "repo"
+    (repo / "tests" / "fixtures" / "src").mkdir(parents=True)
+    (repo / "tests" / "fixtures" / "src" / "fixture_measure.vmf").write_text("versioninfo {}\n")
+    (repo / "tests" / "fixtures" / "src" / "fixture_measure.txt").write_text('"theaters" {}\n')
+    (repo / "tests" / "fixtures" / "engine_golden.json").write_text(json.dumps(GOLDEN))
+    plugin = repo / "images" / "builder" / "sourcemod"
+    plugin.mkdir(parents=True)
+    for name, data in PLUGIN.items():
+        (plugin / name).write_bytes(data)
+    (plugin / "README.md").write_text("not plugin source\n")
+    (plugin / "SHA256SUMS").write_text("0  x\n")
+    return repo
+
+
+class Service(Gateway):
+    """A build service that answers one engine check with the given state and files."""
+
+    def __init__(self, state: str = "succeeded", **files: Any) -> None:
+        super().__init__("http://service", "token")
+        self.state = state
+        self.files = files
+        self.sent: list[tuple[str, bytes]] = []
+
+    def json(self, path: str, data: bytes | None = None) -> dict[str, Any]:
+        if data is not None:
+            self.sent.append((path, data))
+            return {"build_id": BUILD}
+        return {"state": self.state, "files": sorted(self.files), "builder_tag": "sha-0123456789ab"}
+
+    def download(self, path: str, target: Path) -> None:
+        target.write_text(json.dumps(self.files[path.rsplit("/", 1)[1]]))
+
+
+def _summary(plugin: str = "tar", sha: str | None = None, **fields: Any) -> dict[str, Any]:
+    return {"plugin": plugin, "plugin_sha256": source_sha256(PLUGIN) if sha is None else sha, **fields}
+
+
+def _gate(tmp_path: Path, service: Service) -> tuple[bool, list[str]]:
+    said: list[str] = []
+    passed = run_gate(service, _repo(tmp_path), tmp_path / "out", sleep=lambda _s: None, say=said.append)
+    return passed, said
+
+
+def _files(apex: float = 49.75, summary: dict[str, Any] | None = None) -> dict[str, Any]:
+    return {
+        "summary.json": _summary() if summary is None else summary,
+        "measure.json": {"jump_apex": {"value": apex, "tries": 3}},
+        "aim.json": WRONG_AIM,
+    }
+
+
+def test_a_check_that_matches_the_golden_values_passes_the_gate(tmp_path: Path) -> None:
+    service = Service(**_files())
+    passed, said = _gate(tmp_path, service)
+    assert passed, said
+    assert [path for path, _ in service.sent] == ["/engine-checks"]
+    report = json.loads((tmp_path / "out" / "report.json").read_text())
+    assert {row["name"]: row["result"] for row in report["values"]} == {
+        "aim": "known_failure",
+        "jump_apex": "ok",
+        "reload.weapon_m4a1.tactical.seconds": "pending",
+    }
+    assert f"result files: http://service/builds/{BUILD}" in said
+
+
+def test_a_value_outside_its_tolerance_fails_the_gate_and_is_named(tmp_path: Path) -> None:
+    passed, said = _gate(tmp_path, Service(**_files(apex=40.0)))
+    assert not passed
+    assert "FAIL jump_apex: mismatch (expected 49.75, got 40.0)" in said
+
+
+def test_a_planned_aim_view_without_data_fails_the_gate(tmp_path: Path) -> None:
+    files = _files()
+    files["aim.json"] = {**WRONG_AIM, "missing": [{"weapon": "weapon_m4a1", "view_pitch": 0.0, "view_yaw": 0.0}]}
+    passed, said = _gate(tmp_path, Service(**files))
+    assert not passed
+    assert any(line.startswith("FAIL aim: no_data") for line in said)
+
+
+@pytest.mark.parametrize("summary", [_summary(plugin="baked", sha=None), _summary(sha="ab" * 32)])
+def test_a_check_that_did_not_run_this_branch_s_plugin_fails_the_gate(tmp_path: Path, summary: dict[str, Any]) -> None:
+    if summary["plugin"] == "baked":
+        summary["plugin_sha256"] = None
+    passed, said = _gate(tmp_path, Service(**_files(summary=summary)))
+    assert not passed
+    assert any("did not run this branch's plugin source" in line for line in said)
+
+
+def test_a_failed_check_fails_the_gate_and_shows_its_errors(tmp_path: Path) -> None:
+    summary = _summary(errors=["the plugin source did not compile (spcomp exit 1): error 017"])
+    service = Service("failed", **{**_files(summary=summary)})
+    passed, said = _gate(tmp_path, service)
+    assert not passed
+    assert "  the plugin source did not compile (spcomp exit 1): error 017" in said
+
+
+def test_the_upload_holds_the_fixture_the_golden_weapons_and_only_the_plugin_source(tmp_path: Path) -> None:
+    options, members, plugin = read_engine_check_upload(pack_check(_repo(tmp_path)))
+    assert options.weapons == GOLDEN["weapons"]
+    assert members == {"fixture_measure.vmf": b"versioninfo {}\n", "fixture_measure.txt": b'"theaters" {}\n'}
+    assert plugin == PLUGIN
+
+
+def test_the_repository_s_own_check_is_an_upload_the_service_accepts() -> None:
+    _, _, plugin = read_engine_check_upload(pack_check(REPO))
+    assert "mapgen_puppet.sp" in plugin
+    sources = REPO / "images" / "builder" / "sourcemod"
+    assert set(plugin) == {
+        p.name for p in sources.iterdir() if p.suffix in {".sp", ".inc"} or p.name.endswith(".games.txt")
+    }
+
+
+@pytest.mark.parametrize("sender", ["renovate[bot]", "infra-mk3-renovate-operator[bot]", "Renovate"])
+def test_a_pull_request_from_renovate_skips_the_gate_without_reading_the_token(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], sender: str
+) -> None:
+    monkeypatch.delenv("MAPGEN_BUILD_URL", raising=False)
+    monkeypatch.delenv("MAPGEN_BUILD_TOKEN", raising=False)
+    assert is_renovate(sender)
+    assert main(["--repo", str(_repo(tmp_path)), "--out", str(tmp_path / "out"), "--sender", sender]) == 0
+    assert "engine check skipped" in capsys.readouterr().out
+    assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize("sender", ["ghgate[bot]", "solidDoWant", ""])
+def test_any_other_sender_runs_the_gate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sender: str) -> None:
+    monkeypatch.delenv("MAPGEN_BUILD_URL", raising=False)
+    monkeypatch.delenv("MAPGEN_BUILD_TOKEN", raising=False)
+    assert not is_renovate(sender)
+    # Without the service's variables the gate cannot run, and it fails instead of passing.
+    assert main(["--repo", str(_repo(tmp_path)), "--out", str(tmp_path / "out"), "--sender", sender]) == 2
+
+
+def _trigger_globs() -> list[str]:
+    text = (REPO / ".tekton" / "engine-check.yaml").read_text()
+    return re.findall(r'"([^"]+)"\.pathChanged\(\)', text)
+
+
+def _triggers(path: str) -> bool:
+    # Pipelines-as-Code globs: "***" spans folders, "*" stays inside one.
+    def pattern(glob: str) -> str:
+        return "".join(
+            ".*" if part == "***" else "[^/]*" if part == "*" else re.escape(part)
+            for part in re.split(r"(\*\*\*|\*)", glob)
+        )
+
+    return any(re.fullmatch(pattern(glob), path) for glob in _trigger_globs())
+
+
+def test_the_stage_runs_for_every_file_the_gate_sends_or_reads() -> None:
+    sent = [p.relative_to(REPO).as_posix() for p in (REPO / "images" / "builder" / "sourcemod").iterdir()]
+    gate = ["src/mapgen/build/" + name for name in ("engine_gate.py", "golden.py", "plugin_source.py", "remote.py")]
+    fixtures = ["tests/fixtures/src/fixture_measure.vmf", "tests/fixtures/src/fixture_measure.txt"]
+    for path in [*sent, *gate, *fixtures, "tests/fixtures/engine_golden.json", ".tekton/engine-check.yaml"]:
+        assert _triggers(path), path
+
+
+@pytest.mark.parametrize(
+    "path", ["docs/dev/engine-check.md", "README.md", "src/mapgen/build/vmf.py", "tests/fixtures/src/fixture_box.vmf"]
+)
+def test_the_stage_does_not_run_for_other_files(path: str) -> None:
+    assert not _triggers(path)
+
+
+def test_the_gate_imports_only_what_its_stage_triggers_on() -> None:
+    # The stage runs the gate from the source tree with a plain Python, so the gate's mapgen imports
+    # must be stdlib-only modules, and a change to any of them must start the stage.
+    source = (REPO / "src" / "mapgen" / "build" / "engine_gate.py").read_text()
+    for module in re.findall(r"^from mapgen\.build(?:\.(\w+))? import (\w+)", source, re.MULTILINE):
+        name = module[0] or module[1]
+        assert _triggers(f"src/mapgen/build/{name}.py"), name
+
+
+def test_the_gate_runs_without_any_installed_package() -> None:
+    # -S leaves site-packages out, as in the stage's plain Python image.
+    code = f"import sys; sys.path.insert(0, {str(REPO / 'src')!r}); import mapgen.build.engine_gate"
+    subprocess.run([sys.executable, "-S", "-c", code], check=True, cwd=REPO)
