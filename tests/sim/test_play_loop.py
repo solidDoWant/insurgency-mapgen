@@ -21,11 +21,11 @@ HOST_WORK = re.compile(
 )
 
 # The SHA-256 of what the walks decide in `play` on the corridor map (2 against 2, seed 5, 4 rounds of 60 s):
-# the per-round arrays and two rounds' per-tick records named below, as the scripted policies played them when
-# every walk was written out edge by edge.
+# the per-round arrays and two rounds' per-tick records named below. The walks were checked against walks written
+# out edge by edge with the same random draws; the pin keeps the bytes from changing unnoticed since.
 ROUND_ARRAYS = ("outcome", "ended_at", "stage_done", "alive_at_end", "positions_at_end")
 RECORD_ARRAYS = ("stage", "progress", "alive", "positions", "aim")
-PLAYED_SHA256 = "362028cffa4919ce3c7a4f34f383264680ec17fc6b17358cf112b8069b11a8ad"
+PLAYED_SHA256 = "523f75585463915d0d8792ec1236728d7dae8ec54eda27698bf6bc7fe17436ad"
 
 
 def _loop_text(agents: int) -> tuple[str, str]:

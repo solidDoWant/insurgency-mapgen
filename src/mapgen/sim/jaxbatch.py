@@ -498,7 +498,8 @@ class JaxBatch:
         assert isinstance(hook, JaxHook)
 
         def run(core: State, own: State, sight: Any, key: Any, tick: Any) -> tuple[State, State]:
-            tick_key = jax.random.fold_in(jax.random.fold_in(key, tick), i)
+            # One split a tick gives every hook its key; XLA computes it once for all of them.
+            tick_key = jax.random.split(jax.random.fold_in(key, tick), len(self.hooks))[i]
             return hook.tick(self, core, own, sight=sight, key=tick_key, tick=tick)
 
         return run
@@ -1244,13 +1245,14 @@ class JaxPolicies:
         moves: list[Any] = []
         stays: list[Any] = []
         distance = agent_distances(core["positions"])
-        for team in self.teams:
+        team_keys = jax.random.split(key, len(self.teams))
+        for t, team in enumerate(self.teams):
             names = [f"state.{team}.{k}" for k in range(self._tree[team].num_leaves)]
             state = jax.tree_util.tree_unflatten(self._tree[team], [own[n] for n in names])
             observed = self.observations(core, sight, tick, team, distance)
             bound, params = self._team_inputs[team]
             fn = self._fns[team][0]
-            orders, state = fn(*bound, observed, state, params, jax.random.fold_in(key, team))
+            orders, state = fn(*bound, observed, state, params, team_keys[t])
             for n, leaf in zip(names, jax.tree_util.tree_leaves(state), strict=True):
                 new_own[n] = leaf
             for field in TeamOrders._fields:

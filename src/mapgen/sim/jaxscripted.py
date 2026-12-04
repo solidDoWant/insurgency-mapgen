@@ -194,6 +194,14 @@ class AttackOrders(NamedTuple):
     group_route: Any
 
 
+def pick_weighted(key: jax.Array, weights: jax.Array, count: int) -> jax.Array:
+    """`count` indexes into `weights`, each drawn with chance in proportion to its weight. One uniform number
+    a pick, read against the cumulative weights, in place of a Gumbel number for every weight of every pick."""
+    cumulative = jnp.cumsum(weights)
+    u = jax.random.uniform(key, (count,)) * cumulative[-1]
+    return jnp.argmax(cumulative[None, :] > u[:, None], axis=1).astype(jnp.int32)
+
+
 def attack_commander(
     tables: AttackTables, obs: TeamObservations, st: AttackState, params: JaxScriptedParams, key: jax.Array
 ) -> AttackOrders:
@@ -213,7 +221,7 @@ def attack_commander(
     weights = jnp.where(k < routes, params.spread / jnp.maximum(routes, 1), 0.0) + jnp.where(
         k == 0, 1.0 - params.spread, 0.0
     )
-    picks = jax.random.categorical(key, jnp.log(weights), shape=(count,))
+    picks = pick_weighted(key, weights, count)
     group = rank // params.group_size
     same = begin[None, :] & (group[None, :] == group[:, None])
     leader = jnp.argmax(same, axis=1)
@@ -330,9 +338,10 @@ def defend_commander(
     counter = here & obs.counterattack & (obs.objective_index >= 0)
     holding = here & ~counter
     pick = holding & ((hold < 0) | (now >= next_move - _SLACK))
-    index_key, wait_key = jax.random.split(key)
-    index = jax.random.randint(index_key, (count,), 0, jnp.maximum(holds, 1))
-    wait = jax.random.uniform(wait_key, (count,))
+    # One draw a player for both choices: the hold position and the wait.
+    draw = jax.random.uniform(key, (2, count))
+    index = jnp.minimum(jnp.floor(draw[0] * holds), jnp.maximum(holds, 1) - 1).astype(jnp.int32)
+    wait = draw[1]
     hold = jnp.where(pick, tables.holds[stage, index], hold)
     next_move = jnp.where(pick, now + params.rotate_seconds * (0.5 + wait), next_move)
     area = jnp.where(counter, tables.objective[stage], jnp.where(holding, hold, -1))

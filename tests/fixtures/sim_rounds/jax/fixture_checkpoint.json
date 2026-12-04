@@ -7,7 +7,7 @@
         "agents": [
           {
             "agent": 0,
-            "arrived_at": 0.0,
+            "arrived_at": 9.841178,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
@@ -20,7 +20,7 @@
           },
           {
             "agent": 1,
-            "arrived_at": 0.0,
+            "arrived_at": 12.841178,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
@@ -33,7 +33,7 @@
           },
           {
             "agent": 2,
-            "arrived_at": 0.0,
+            "arrived_at": 12.841178,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
@@ -46,7 +46,7 @@
           },
           {
             "agent": 3,
-            "arrived_at": 0.0,
+            "arrived_at": 12.841178,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
@@ -59,7 +59,7 @@
           },
           {
             "agent": 4,
-            "arrived_at": 0.0,
+            "arrived_at": 12.841178,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
@@ -72,7 +72,7 @@
           },
           {
             "agent": 5,
-            "arrived_at": 0.0,
+            "arrived_at": 12.841178,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
@@ -85,7 +85,7 @@
           },
           {
             "agent": 6,
-            "arrived_at": 236.09885,
+            "arrived_at": 236.836364,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
@@ -98,7 +98,7 @@
           },
           {
             "agent": 7,
-            "arrived_at": 237.927273,
+            "arrived_at": 237.536364,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
@@ -111,7 +111,7 @@
           },
           {
             "agent": 8,
-            "arrived_at": 236.49885,
+            "arrived_at": 237.536364,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
@@ -124,7 +124,7 @@
           },
           {
             "agent": 9,
-            "arrived_at": 234.29885,
+            "arrived_at": 233.236364,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
@@ -137,7 +137,7 @@
           },
           {
             "agent": 10,
-            "arrived_at": 6.39885,
+            "arrived_at": 239.836364,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
@@ -150,7 +150,7 @@
           },
           {
             "agent": 11,
-            "arrived_at": 238.79885,
+            "arrived_at": 215.936364,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
@@ -169,7 +169,7 @@
         "agents": [
           {
             "agent": 0,
-            "arrived_at": 0.0,
+            "arrived_at": 13.29885,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
@@ -221,7 +221,7 @@
           },
           {
             "agent": 4,
-            "arrived_at": 0.0,
+            "arrived_at": 14.441178,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
@@ -234,7 +234,7 @@
           },
           {
             "agent": 5,
-            "arrived_at": 9.741178,
+            "arrived_at": 14.441178,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
@@ -260,7 +260,7 @@
           },
           {
             "agent": 7,
-            "arrived_at": 226.29885,
+            "arrived_at": 1.293182,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
@@ -273,7 +273,7 @@
           },
           {
             "agent": 8,
-            "arrived_at": 236.59885,
+            "arrived_at": 2.893182,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
@@ -286,7 +286,7 @@
           },
           {
             "agent": 9,
-            "arrived_at": 238.093182,
+            "arrived_at": 1.293182,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
@@ -299,7 +299,7 @@
           },
           {
             "agent": 10,
-            "arrived_at": 1.99885,
+            "arrived_at": 236.392031,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
@@ -312,7 +312,7 @@
           },
           {
             "agent": 11,
-            "arrived_at": 236.427273,
+            "arrived_at": 1.293182,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
@@ -331,7 +331,7 @@
         "agents": [
           {
             "agent": 0,
-            "arrived_at": 9.741178,
+            "arrived_at": 7.041178,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
@@ -344,7 +344,7 @@
           },
           {
             "agent": 1,
-            "arrived_at": 23.941178,
+            "arrived_at": 108.529545,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
@@ -357,7 +357,7 @@
           },
           {
             "agent": 2,
-            "arrived_at": 10.341178,
+            "arrived_at": 108.529545,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
@@ -370,7 +370,7 @@
           },
           {
             "agent": 3,
-            "arrived_at": 10.341178,
+            "arrived_at": 108.529545,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
@@ -383,7 +383,7 @@
           },
           {
             "agent": 4,
-            "arrived_at": 10.341178,
+            "arrived_at": 108.529545,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
@@ -396,7 +396,7 @@
           },
           {
             "agent": 5,
-            "arrived_at": 10.341178,
+            "arrived_at": 108.529545,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
@@ -409,7 +409,7 @@
           },
           {
             "agent": 6,
-            "arrived_at": 1.293182,
+            "arrived_at": 3.193182,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
@@ -422,7 +422,7 @@
           },
           {
             "agent": 7,
-            "arrived_at": 0.0,
+            "arrived_at": 1.293182,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
@@ -448,7 +448,7 @@
           },
           {
             "agent": 9,
-            "arrived_at": 33.292031,
+            "arrived_at": 1.293182,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
@@ -461,7 +461,7 @@
           },
           {
             "agent": 10,
-            "arrived_at": 1.293182,
+            "arrived_at": 0.0,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
@@ -486,14 +486,14 @@
             "team": 3
           }
         ],
-        "ended_at": 51.6,
+        "ended_at": 240.0,
         "round": 2
       },
       {
         "agents": [
           {
             "agent": 0,
-            "arrived_at": 11.341178,
+            "arrived_at": 0.0,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
@@ -506,7 +506,7 @@
           },
           {
             "agent": 1,
-            "arrived_at": 13.341178,
+            "arrived_at": 11.741178,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
@@ -519,7 +519,7 @@
           },
           {
             "agent": 2,
-            "arrived_at": 15.041178,
+            "arrived_at": 11.741178,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
@@ -532,7 +532,7 @@
           },
           {
             "agent": 3,
-            "arrived_at": 15.041178,
+            "arrived_at": 11.741178,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
@@ -545,7 +545,7 @@
           },
           {
             "agent": 4,
-            "arrived_at": 15.041178,
+            "arrived_at": 11.741178,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
@@ -558,7 +558,7 @@
           },
           {
             "agent": 5,
-            "arrived_at": 15.041178,
+            "arrived_at": 11.741178,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
@@ -571,7 +571,7 @@
           },
           {
             "agent": 6,
-            "arrived_at": 239.436364,
+            "arrived_at": 1.293182,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
@@ -584,19 +584,6 @@
           },
           {
             "agent": 7,
-            "arrived_at": 231.436364,
-            "first_seen": {
-              "enemy": 0,
-              "time": 0.1
-            },
-            "gait": "sprint",
-            "route": [
-              1
-            ],
-            "team": 3
-          },
-          {
-            "agent": 8,
             "arrived_at": 0.0,
             "first_seen": {
               "enemy": 0,
@@ -609,8 +596,21 @@
             "team": 3
           },
           {
+            "agent": 8,
+            "arrived_at": 233.736364,
+            "first_seen": {
+              "enemy": 0,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              1
+            ],
+            "team": 3
+          },
+          {
             "agent": 9,
-            "arrived_at": 215.836364,
+            "arrived_at": 234.836364,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
@@ -623,7 +623,7 @@
           },
           {
             "agent": 10,
-            "arrived_at": 217.136364,
+            "arrived_at": 0.0,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
@@ -636,7 +636,7 @@
           },
           {
             "agent": 11,
-            "arrived_at": 235.036364,
+            "arrived_at": 230.536364,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
@@ -655,7 +655,7 @@
         "agents": [
           {
             "agent": 0,
-            "arrived_at": 15.741178,
+            "arrived_at": 0.0,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
@@ -668,7 +668,7 @@
           },
           {
             "agent": 1,
-            "arrived_at": 15.741178,
+            "arrived_at": 0.0,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
@@ -681,7 +681,7 @@
           },
           {
             "agent": 2,
-            "arrived_at": 12.141178,
+            "arrived_at": 0.0,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
@@ -694,7 +694,7 @@
           },
           {
             "agent": 3,
-            "arrived_at": 12.141178,
+            "arrived_at": 0.0,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
@@ -707,7 +707,7 @@
           },
           {
             "agent": 4,
-            "arrived_at": 12.141178,
+            "arrived_at": 0.0,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
@@ -720,7 +720,7 @@
           },
           {
             "agent": 5,
-            "arrived_at": 12.141178,
+            "arrived_at": 0.0,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
@@ -733,7 +733,7 @@
           },
           {
             "agent": 6,
-            "arrived_at": 2.393182,
+            "arrived_at": 1.293182,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
@@ -759,7 +759,7 @@
           },
           {
             "agent": 8,
-            "arrived_at": 238.09885,
+            "arrived_at": 233.992031,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
@@ -772,7 +772,7 @@
           },
           {
             "agent": 9,
-            "arrived_at": 1.993182,
+            "arrived_at": 239.19885,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
@@ -798,7 +798,7 @@
           },
           {
             "agent": 11,
-            "arrived_at": 1.293182,
+            "arrived_at": 237.29885,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
@@ -817,7 +817,7 @@
         "agents": [
           {
             "agent": 0,
-            "arrived_at": 12.041178,
+            "arrived_at": 13.241178,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
@@ -830,7 +830,7 @@
           },
           {
             "agent": 1,
-            "arrived_at": 14.941178,
+            "arrived_at": 113.029545,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
@@ -843,7 +843,7 @@
           },
           {
             "agent": 2,
-            "arrived_at": 14.941178,
+            "arrived_at": 113.029545,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
@@ -856,7 +856,7 @@
           },
           {
             "agent": 3,
-            "arrived_at": 14.941178,
+            "arrived_at": 113.029545,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
@@ -869,7 +869,7 @@
           },
           {
             "agent": 4,
-            "arrived_at": 14.941178,
+            "arrived_at": 113.029545,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
@@ -882,7 +882,7 @@
           },
           {
             "agent": 5,
-            "arrived_at": 14.941178,
+            "arrived_at": 113.029545,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
@@ -947,7 +947,7 @@
           },
           {
             "agent": 10,
-            "arrived_at": 239.536364,
+            "arrived_at": 7.593182,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
@@ -960,7 +960,7 @@
           },
           {
             "agent": 11,
-            "arrived_at": 1.293182,
+            "arrived_at": 0.0,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
@@ -979,7 +979,7 @@
         "agents": [
           {
             "agent": 0,
-            "arrived_at": 9.641178,
+            "arrived_at": 15.241178,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
@@ -992,7 +992,7 @@
           },
           {
             "agent": 1,
-            "arrived_at": 15.541178,
+            "arrived_at": 15.241178,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
@@ -1005,7 +1005,7 @@
           },
           {
             "agent": 2,
-            "arrived_at": 15.541178,
+            "arrived_at": 15.641178,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
@@ -1018,7 +1018,7 @@
           },
           {
             "agent": 3,
-            "arrived_at": 14.39885,
+            "arrived_at": 17.041178,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
@@ -1031,7 +1031,7 @@
           },
           {
             "agent": 4,
-            "arrived_at": 14.39885,
+            "arrived_at": 17.041178,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
@@ -1044,7 +1044,7 @@
           },
           {
             "agent": 5,
-            "arrived_at": 14.39885,
+            "arrived_at": 9.441178,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
@@ -1057,7 +1057,7 @@
           },
           {
             "agent": 6,
-            "arrived_at": 0.0,
+            "arrived_at": 233.593182,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
@@ -1070,7 +1070,7 @@
           },
           {
             "agent": 7,
-            "arrived_at": 236.936364,
+            "arrived_at": 0.0,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
@@ -1083,7 +1083,7 @@
           },
           {
             "agent": 8,
-            "arrived_at": 234.536364,
+            "arrived_at": 0.0,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
@@ -1096,7 +1096,7 @@
           },
           {
             "agent": 9,
-            "arrived_at": 1.293182,
+            "arrived_at": 0.0,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
@@ -1122,7 +1122,7 @@
           },
           {
             "agent": 11,
-            "arrived_at": 228.236364,
+            "arrived_at": 0.0,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
@@ -1141,7 +1141,7 @@
         "agents": [
           {
             "agent": 0,
-            "arrived_at": 16.441178,
+            "arrived_at": 13.741178,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
@@ -1154,7 +1154,7 @@
           },
           {
             "agent": 1,
-            "arrived_at": 14.541178,
+            "arrived_at": 13.741178,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
@@ -1167,7 +1167,7 @@
           },
           {
             "agent": 2,
-            "arrived_at": 11.641178,
+            "arrived_at": 13.741178,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
@@ -1180,7 +1180,7 @@
           },
           {
             "agent": 3,
-            "arrived_at": 11.641178,
+            "arrived_at": 13.741178,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
@@ -1193,7 +1193,7 @@
           },
           {
             "agent": 4,
-            "arrived_at": 11.641178,
+            "arrived_at": 13.741178,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
@@ -1206,7 +1206,7 @@
           },
           {
             "agent": 5,
-            "arrived_at": 11.641178,
+            "arrived_at": 13.741178,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
@@ -1219,7 +1219,7 @@
           },
           {
             "agent": 6,
-            "arrived_at": 238.892031,
+            "arrived_at": 222.436364,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
@@ -1232,7 +1232,7 @@
           },
           {
             "agent": 7,
-            "arrived_at": 2.493182,
+            "arrived_at": 238.636364,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
@@ -1245,7 +1245,7 @@
           },
           {
             "agent": 8,
-            "arrived_at": 0.0,
+            "arrived_at": 218.136364,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
@@ -1258,7 +1258,7 @@
           },
           {
             "agent": 9,
-            "arrived_at": 1.293182,
+            "arrived_at": 0.0,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
@@ -1271,7 +1271,7 @@
           },
           {
             "agent": 10,
-            "arrived_at": 0.0,
+            "arrived_at": 235.536364,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
@@ -1284,7 +1284,7 @@
           },
           {
             "agent": 11,
-            "arrived_at": 0.0,
+            "arrived_at": 234.936364,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
@@ -1303,7 +1303,7 @@
         "agents": [
           {
             "agent": 0,
-            "arrived_at": 0.0,
+            "arrived_at": 30.841178,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
@@ -1316,7 +1316,7 @@
           },
           {
             "agent": 1,
-            "arrived_at": 14.841178,
+            "arrived_at": 30.841178,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
@@ -1329,7 +1329,7 @@
           },
           {
             "agent": 2,
-            "arrived_at": 14.841178,
+            "arrived_at": 11.241178,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
@@ -1342,7 +1342,7 @@
           },
           {
             "agent": 3,
-            "arrived_at": 0.0,
+            "arrived_at": 11.241178,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
@@ -1355,7 +1355,7 @@
           },
           {
             "agent": 4,
-            "arrived_at": 0.0,
+            "arrived_at": 11.241178,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
@@ -1368,7 +1368,7 @@
           },
           {
             "agent": 5,
-            "arrived_at": 14.841178,
+            "arrived_at": 11.241178,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
@@ -1381,7 +1381,7 @@
           },
           {
             "agent": 6,
-            "arrived_at": 231.536364,
+            "arrived_at": 2.993182,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
@@ -1394,7 +1394,7 @@
           },
           {
             "agent": 7,
-            "arrived_at": 213.036364,
+            "arrived_at": 234.293182,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
@@ -1407,7 +1407,7 @@
           },
           {
             "agent": 8,
-            "arrived_at": 234.536364,
+            "arrived_at": 0.0,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
@@ -1420,7 +1420,7 @@
           },
           {
             "agent": 9,
-            "arrived_at": 239.836364,
+            "arrived_at": 0.0,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
@@ -1433,7 +1433,7 @@
           },
           {
             "agent": 10,
-            "arrived_at": 235.436364,
+            "arrived_at": 1.293182,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
@@ -1446,7 +1446,7 @@
           },
           {
             "agent": 11,
-            "arrived_at": 236.936364,
+            "arrived_at": 0.0,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
@@ -1465,7 +1465,7 @@
         "agents": [
           {
             "agent": 0,
-            "arrived_at": 0.0,
+            "arrived_at": 16.241178,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
@@ -1478,7 +1478,7 @@
           },
           {
             "agent": 1,
-            "arrived_at": 13.441178,
+            "arrived_at": 16.241178,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
@@ -1491,7 +1491,7 @@
           },
           {
             "agent": 2,
-            "arrived_at": 13.441178,
+            "arrived_at": 14.241178,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
@@ -1504,7 +1504,7 @@
           },
           {
             "agent": 3,
-            "arrived_at": 13.441178,
+            "arrived_at": 14.241178,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
@@ -1517,7 +1517,7 @@
           },
           {
             "agent": 4,
-            "arrived_at": 13.441178,
+            "arrived_at": 14.241178,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
@@ -1530,7 +1530,7 @@
           },
           {
             "agent": 5,
-            "arrived_at": 13.441178,
+            "arrived_at": 14.241178,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
@@ -1556,7 +1556,7 @@
           },
           {
             "agent": 7,
-            "arrived_at": 1.293182,
+            "arrived_at": 216.792031,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
@@ -1569,7 +1569,7 @@
           },
           {
             "agent": 8,
-            "arrived_at": 234.336364,
+            "arrived_at": 1.293182,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
@@ -1582,7 +1582,7 @@
           },
           {
             "agent": 9,
-            "arrived_at": 228.636364,
+            "arrived_at": 1.293182,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
@@ -1595,7 +1595,7 @@
           },
           {
             "agent": 10,
-            "arrived_at": 239.836364,
+            "arrived_at": 0.0,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
@@ -1608,7 +1608,7 @@
           },
           {
             "agent": 11,
-            "arrived_at": 0.0,
+            "arrived_at": 3.093182,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
@@ -1640,7 +1640,7 @@
           },
           {
             "agent": 1,
-            "arrived_at": 11.441178,
+            "arrived_at": 0.0,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
@@ -1653,7 +1653,7 @@
           },
           {
             "agent": 2,
-            "arrived_at": 11.441178,
+            "arrived_at": 0.0,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
@@ -1666,7 +1666,7 @@
           },
           {
             "agent": 3,
-            "arrived_at": 11.441178,
+            "arrived_at": 0.0,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
@@ -1679,7 +1679,7 @@
           },
           {
             "agent": 4,
-            "arrived_at": 11.441178,
+            "arrived_at": 0.0,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
@@ -1692,7 +1692,7 @@
           },
           {
             "agent": 5,
-            "arrived_at": 11.441178,
+            "arrived_at": 0.0,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
@@ -1718,7 +1718,7 @@
           },
           {
             "agent": 7,
-            "arrived_at": 1.293182,
+            "arrived_at": 0.0,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
@@ -1731,7 +1731,7 @@
           },
           {
             "agent": 8,
-            "arrived_at": 0.0,
+            "arrived_at": 233.627273,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
@@ -1744,19 +1744,6 @@
           },
           {
             "agent": 9,
-            "arrived_at": 1.293182,
-            "first_seen": {
-              "enemy": 0,
-              "time": 0.1
-            },
-            "gait": "sprint",
-            "route": [
-              1
-            ],
-            "team": 3
-          },
-          {
-            "agent": 10,
             "arrived_at": 0.0,
             "first_seen": {
               "enemy": 0,
@@ -1769,8 +1756,21 @@
             "team": 3
           },
           {
+            "agent": 10,
+            "arrived_at": 230.79885,
+            "first_seen": {
+              "enemy": 0,
+              "time": 0.1
+            },
+            "gait": "sprint",
+            "route": [
+              1
+            ],
+            "team": 3
+          },
+          {
             "agent": 11,
-            "arrived_at": 239.393182,
+            "arrived_at": 230.993182,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
@@ -1789,7 +1789,7 @@
         "agents": [
           {
             "agent": 0,
-            "arrived_at": 9.941178,
+            "arrived_at": 0.0,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
@@ -1802,7 +1802,7 @@
           },
           {
             "agent": 1,
-            "arrived_at": 13.141178,
+            "arrived_at": 12.341178,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
@@ -1815,7 +1815,7 @@
           },
           {
             "agent": 2,
-            "arrived_at": 13.141178,
+            "arrived_at": 12.341178,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
@@ -1828,7 +1828,7 @@
           },
           {
             "agent": 3,
-            "arrived_at": 13.141178,
+            "arrived_at": 12.341178,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
@@ -1841,7 +1841,7 @@
           },
           {
             "agent": 4,
-            "arrived_at": 13.141178,
+            "arrived_at": 12.341178,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
@@ -1854,7 +1854,7 @@
           },
           {
             "agent": 5,
-            "arrived_at": 13.141178,
+            "arrived_at": 12.341178,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
@@ -1867,7 +1867,7 @@
           },
           {
             "agent": 6,
-            "arrived_at": 2.193182,
+            "arrived_at": 1.293182,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
@@ -1880,7 +1880,7 @@
           },
           {
             "agent": 7,
-            "arrived_at": 237.536364,
+            "arrived_at": 1.293182,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
@@ -1893,7 +1893,7 @@
           },
           {
             "agent": 8,
-            "arrived_at": 218.636364,
+            "arrived_at": 1.293182,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
@@ -1906,7 +1906,7 @@
           },
           {
             "agent": 9,
-            "arrived_at": 236.036364,
+            "arrived_at": 0.0,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
@@ -1919,7 +1919,7 @@
           },
           {
             "agent": 10,
-            "arrived_at": 221.836364,
+            "arrived_at": 238.09885,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
@@ -1932,7 +1932,7 @@
           },
           {
             "agent": 11,
-            "arrived_at": 236.436364,
+            "arrived_at": 0.0,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
@@ -1959,7 +1959,7 @@
   "outcome": [
     0,
     0,
-    2,
+    0,
     0,
     0,
     0,
@@ -1972,6 +1972,38 @@
   ],
   "stage_done": [
     [
+      25.1,
+      null
+    ],
+    [
+      null,
+      null
+    ],
+    [
+      24.2,
+      122.4
+    ],
+    [
+      25.5,
+      null
+    ],
+    [
+      null,
+      null
+    ],
+    [
+      27.0,
+      126.9
+    ],
+    [
+      null,
+      null
+    ],
+    [
+      27.5,
+      null
+    ],
+    [
       null,
       null
     ],
@@ -1980,43 +2012,11 @@
       null
     ],
     [
-      24.6,
-      null
-    ],
-    [
-      26.8,
-      null
-    ],
-    [
       null,
       null
     ],
     [
-      27.3,
-      null
-    ],
-    [
-      26.5,
-      null
-    ],
-    [
       null,
-      null
-    ],
-    [
-      33.6,
-      null
-    ],
-    [
-      27.2,
-      null
-    ],
-    [
-      null,
-      null
-    ],
-    [
-      25.3,
       null
     ]
   ]
