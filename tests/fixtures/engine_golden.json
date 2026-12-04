@@ -91,16 +91,21 @@
       "status": "measured"
     },
     {
-      "name": "fire_control.blocked_shots",
-      "status": "pending"
-    },
-    {
+      "expected": "yes",
       "name": "fire_control.fired_when_clear",
-      "status": "pending"
+      "status": "measured"
     },
     {
+      "expected": 0,
+      "name": "fire_control.shots_in_line",
+      "status": "measured",
+      "tolerance": 0
+    },
+    {
+      "expected": 0,
       "name": "fire_control.teammate_hits",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0
     },
     {
       "expected": 49.75,

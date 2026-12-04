@@ -73,7 +73,7 @@ def flatten(document: Mapping[str, object]) -> dict[str, Value]:
     ``jump_apex``; ``mantle.VARIANT.highest_cleared``; ``fire.WEAPON.cycle_seconds|magazine|mode``;
     ``reload.WEAPON.KIND.seconds|clip_after``; ``reload_round.WEAPON.seconds``;
     ``round_by_round.WEAPON.first_round_seconds|round_seconds|chamber_seconds``;
-    ``fire_control.blocked_shots|teammate_hits|fired_when_clear``.
+    ``fire_control.shots_in_line|teammate_hits|fired_when_clear``.
     """
     out: dict[str, object] = {}
     apex = document.get("jump_apex")
@@ -86,7 +86,7 @@ def flatten(document: Mapping[str, object]) -> dict[str, Value]:
                 out[f"{prefix}.{quantity}"] = row.get(quantity)
     control = document.get("fire_control")
     if isinstance(control, Mapping):
-        for key in ("blocked_shots", "teammate_hits", "fired_when_clear"):
+        for key in ("shots_in_line", "teammate_hits", "fired_when_clear"):
             out[f"fire_control.{key}"] = control.get(key)
     values: dict[str, Value] = {}
     for name, value in out.items():

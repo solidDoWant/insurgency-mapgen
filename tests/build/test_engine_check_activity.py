@@ -133,7 +133,7 @@ def _bullet(yaw: float) -> str:
 DONE = f"{STAMP} measure_done uid=2 tries=3"
 FIRE_CONTROL = (
     f"{STAMP} measure fire_control map={MAP} uid=2 teammate=3 commands=192 "
-    "blocked_shots=0 teammate_hits=0 clear_shots=4 in_line=192"
+    "shots_in_line=0 teammate_hits=0 clear_shots=4 in_line=192"
 )
 RUNS: dict[str, Any] = {
     "measure-1": [f"{STAMP} measure jump_apex map={MAP} uid=2 apex=49.75", _step("jump"), DONE],
@@ -160,7 +160,7 @@ def test_every_run_plays_with_its_settings_and_the_results_hold_every_run(tmp_pa
     assert "mapgen_puppet_count 2" in seen["fire-control"]
     measure = json.loads((folder / "measure.json").read_text())
     assert measure["jump_apex"]["value"] == 49.75
-    assert measure["fire_control"]["blocked_shots"] == 0
+    assert measure["fire_control"]["shots_in_line"] == 0
     assert [s["name"] for s in measure["steps"]] == ["fire_control", "jump", "reload_tactical"]
     # measure-2's bullet along +x at view yaw 90 is not part of the aim result.
     assert json.loads((folder / "aim.json").read_text())["pass"] is True
