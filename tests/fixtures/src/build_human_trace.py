@@ -34,7 +34,7 @@ A = "a1b2c3d4e5f60718a1b2c3d4e5f60718"
 B = "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0"
 D = "d00dd00dd00dd00dd00dd00dd00dd00d"
 
-RIFLE_KIT = {
+RIFLE_KIT: dict[str, Any] = {
     "class": "template_rifleman_security",
     "primary": "weapon_m4a1",
     "primary_attachments": ["optic_aimpoint", "foregrip"],
@@ -42,7 +42,7 @@ RIFLE_KIT = {
     "explosives": {"weapon_m67": 2, "weapon_m18": 1},
     "armor": "light_armor",
 }
-BOT_KIT = {
+BOT_KIT: dict[str, Any] = {
     "class": "template_rifleman_insurgent_bot",
     "primary": "weapon_akm",
     "primary_attachments": [],
@@ -50,7 +50,7 @@ BOT_KIT = {
     "explosives": {},
     "armor": None,
 }
-SHOTGUN_KIT = {
+SHOTGUN_KIT: dict[str, Any] = {
     "class": "template_breacher_security",
     "primary": "weapon_toz",
     "primary_attachments": [],
@@ -60,16 +60,16 @@ SHOTGUN_KIT = {
 }
 
 
-def samples(start: float, end: float, rate: int, x0: float, speed: float, clip: int) -> list[list[float | int]]:
+def samples(start: float, end: float, rate: int, x0: float, speed: float) -> list[list[float | int]]:
     """One sample a tick from `start` to `end`, moving along x from `x0` at `speed`."""
     rows: list[list[float | int]] = []
     for i in range(round((end - start) * rate) + 1):
         t = i / rate
         firing = 1 if i % 4 == 0 else 0
-        rows.append(
-            [x0 + speed * t, 200.0 if speed else 0.0, 64.0, 0.0 if speed > 0 else 180.0, -2.5]
-            + [speed, 0.0, 0.0, i % 3, (i % 3) - 1, 1 if speed > 30 else 0, firing | 2, 0, clip, 100 - i % 50]
-        )
+        heading = 0.0 if speed > 0 else 180.0
+        clip = 30 if speed else 7
+        state = [i % 3, (i % 3) - 1, 1 if speed > 30 else 0, firing | 2, 0, clip, 100 - i % 50]
+        rows.append([x0 + speed * t, 200.0 if speed else 0.0, 64.0, heading, -2.5, speed, 0.0, 0.0, *state])
     return rows
 
 
@@ -203,7 +203,7 @@ def document() -> dict[str, Any]:
                         "start": 0.0,
                         "end": 12.0,
                         "kit": RIFLE_KIT,
-                        "samples": samples(0.0, 12.0, RATE, 100.0, 40.0, 30),
+                        "samples": samples(0.0, 12.0, RATE, 100.0, 40.0),
                         "mags": [[float(t), [30, 30, 30]] for t in range(12)],
                     }
                 ],
@@ -217,7 +217,7 @@ def document() -> dict[str, Any]:
                         "start": 2.5,
                         "end": 11.0,
                         "kit": BOT_KIT,
-                        "samples": samples(2.5, 11.0, BOT_RATE, 500.0, -20.0, 30),
+                        "samples": samples(2.5, 11.0, BOT_RATE, 500.0, -20.0),
                         "mags": [[2.5 + t, [30, 30]] for t in range(8)],
                     }
                 ],
@@ -231,7 +231,7 @@ def document() -> dict[str, Any]:
                         "start": 15.0,
                         "end": 20.0,
                         "kit": SHOTGUN_KIT,
-                        "samples": samples(15.0, 20.0, RATE, 0.0, 0.0, 7),
+                        "samples": samples(15.0, 20.0, RATE, 0.0, 0.0),
                         "mags": [[15.0 + t, []] for t in range(5)],
                     }
                 ],

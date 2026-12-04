@@ -71,7 +71,8 @@ def test_v2_fixture_exposes_samples_kits_settings_and_every_event_type() -> None
     trace = load_trace(V2)
     assert {event.type for event in trace.events} == EVENT_TYPES
     rifleman, bot, shotgunner = trace.players
-    assert bot.bot and len(bot.lives[0].samples) == 8.5 * 8 + 1
+    assert bot.bot
+    assert len(bot.lives[0].samples) == 8.5 * 8 + 1
     assert len(rifleman.lives[0].samples) == 12 * 16 + 1
     assert rifleman.lives[0].kit.items == ("weapon_m4a1", "weapon_m9", "weapon_m18", "weapon_m67")
     assert shotgunner.lives[0].mags[0] == (15.0, ())
@@ -118,10 +119,8 @@ def test_identity_key_is_refused_at_any_depth(key: str, where: tuple[str | int, 
     target: Any = doc
     for step in where:
         target = target[step]
-    target[key] = "x"
-    message = refused(doc)
-    assert key in message
-    assert "'x'" not in message
+    target[key] = 1  # a value every place accepts, so only the key is wrong
+    assert f"unknown field {key!r}" in refused(doc)
 
 
 @pytest.mark.parametrize(
