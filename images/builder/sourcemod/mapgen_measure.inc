@@ -155,21 +155,22 @@
 // well under it.
 #define MEASURE_RELOAD_SECONDS 15.0
 #define MEASURE_CLIP_LOG_SECONDS 0.1
-// The player's magazine inventory: a CUtlMap<int, CINSWeaponMagazines*> at this offset in CINSPlayer,
-// keyed by the weapon's ammo type. The offset is the one tug2 reads on the live server. The map's
-// layout is tug2's gg2_theater_items.sp (commit 8efcdc4), which reads a CUtlMap<int, T*> of this same
-// server build: the element array at +0x08 and the root at +0x14. Around them the Source SDK 2013
-// CUtlRBTree keeps the allocation count (+0x0c), the last allocated slot (+0x20) and a second copy
-// of the element pointer (+0x24). A node is 24 bytes: left link at +0x00 (a free node links to
-// itself), key at +0x10, value at +0x14.
+// The player's magazine inventory: a CUtlMap<int, CINSWeaponMagazines*, unsigned short> at this
+// offset in CINSPlayer, keyed by the weapon's ammo type. The offset is the one tug2 reads on the live
+// server. The layout is the Source SDK 2013 CUtlRBTree with 16-bit indices, as a dump of these words
+// on the build service's round server showed: the less function (+0x00), the element pointer
+// (+0x04), the allocation count (+0x08), the grow size (+0x0c), the root and the element count
+// (16 bits each, +0x10), the first free and the last allocated slot (16 bits each, +0x14, 0xffff for
+// none) and a second copy of the element pointer (+0x18). A node is 16 bytes: four 16-bit links
+// (left first; a free node links left to itself), then the key (+0x08) and the value (+0x0c).
 #define MEASURE_MAGAZINE_MAP 0x17d8
-#define MEASURE_MAP_ELEMENTS 0x08
-#define MEASURE_MAP_ALLOCATED 0x0c
-#define MEASURE_MAP_LAST 0x20
-#define MEASURE_MAP_MIRROR 0x24
-#define MEASURE_NODE_SIZE 24
-#define MEASURE_NODE_KEY 0x10
-#define MEASURE_NODE_VALUE 0x14
+#define MEASURE_MAP_ELEMENTS 0x04
+#define MEASURE_MAP_ALLOCATED 0x08
+#define MEASURE_MAP_LAST 0x16
+#define MEASURE_MAP_MIRROR 0x18
+#define MEASURE_NODE_SIZE 16
+#define MEASURE_NODE_KEY 0x08
+#define MEASURE_NODE_VALUE 0x0c
 // The largest allocation count of the magazine map the probe accepts: a player has one entry per
 // ammo type of the weapons it carried, and a larger count means the words read are not the map.
 #define MEASURE_MAGAZINE_NODES 256
@@ -937,17 +938,17 @@ Address MeasureMagazines(int client, int weapon)
     Address map = player + view_as<Address>(MEASURE_MAGAZINE_MAP);
     int elements = LoadFromAddress(map + view_as<Address>(MEASURE_MAP_ELEMENTS), NumberType_Int32);
     int allocated = LoadFromAddress(map + view_as<Address>(MEASURE_MAP_ALLOCATED), NumberType_Int32);
-    int last = LoadFromAddress(map + view_as<Address>(MEASURE_MAP_LAST), NumberType_Int32);
+    int last = LoadFromAddress(map + view_as<Address>(MEASURE_MAP_LAST), NumberType_Int16) & 0xFFFF;
     int mirror = LoadFromAddress(map + view_as<Address>(MEASURE_MAP_MIRROR), NumberType_Int32);
     if (!MeasureIsPointer(elements) || elements != mirror || allocated <= 0 || allocated > MEASURE_MAGAZINE_NODES
-        || last < 0 || last >= allocated)
+        || last >= allocated)
     {
         return Address_Null;
     }
     for (int slot = 0; slot <= last; slot++)
     {
         Address node = view_as<Address>(elements) + view_as<Address>(slot * MEASURE_NODE_SIZE);
-        int left = LoadFromAddress(node, NumberType_Int32);
+        int left = LoadFromAddress(node, NumberType_Int16) & 0xFFFF;
         if (left == slot || LoadFromAddress(node + view_as<Address>(MEASURE_NODE_KEY), NumberType_Int32) != type)
         {
             continue;

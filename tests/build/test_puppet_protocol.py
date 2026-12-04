@@ -1060,6 +1060,19 @@ def test_the_measuring_puppet_never_calls_get_magazines() -> None:
 def test_the_magazine_probe_reads_the_players_magazine_map_bounded_by_its_last_slot() -> None:
     source = _measure_source()
     assert "#define MEASURE_MAGAZINE_MAP 0x17d8" in source
+    # The map's node numbers are 16 bits wide, as the words of the map on the round server show: the
+    # last allocated slot shares its word with the first free one, and a node is four 16-bit links,
+    # the key and the value.
+    for define in (
+        "#define MEASURE_MAP_ELEMENTS 0x04",
+        "#define MEASURE_MAP_ALLOCATED 0x08",
+        "#define MEASURE_MAP_LAST 0x16",
+        "#define MEASURE_MAP_MIRROR 0x18",
+        "#define MEASURE_NODE_SIZE 16",
+        "#define MEASURE_NODE_KEY 0x08",
+        "#define MEASURE_NODE_VALUE 0x0c",
+    ):
+        assert define in source
     find = _function(source, "MeasureMagazines")
     assert "GetEntityAddress(client)" in find
     assert "MEASURE_MAGAZINE_MAP" in find
@@ -1073,6 +1086,8 @@ def test_the_magazine_probe_reads_the_players_magazine_map_bounded_by_its_last_s
     assert find.index("MeasureIsPointer(elements)") < walk
     # A free slot links left to itself and is skipped; the value is followed only when it is a pointer.
     assert "left == slot" in find[walk:]
+    assert "MEASURE_MAP_LAST), NumberType_Int16) & 0xFFFF" in find
+    assert "LoadFromAddress(node, NumberType_Int16) & 0xFFFF" in find
     assert find.index("MeasureIsPointer(value)", walk) < find.index("LoadFromAddress(view_as<Address>(value)", walk)
     pointer = _function(source, "MeasureIsPointer")
     assert "0x10000" in pointer
