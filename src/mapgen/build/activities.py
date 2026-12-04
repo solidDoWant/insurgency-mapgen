@@ -353,6 +353,10 @@ class _RoundConsole:
             await self.sleep(self.line_gap_seconds)
 
 
+# How many times an engine-check run's server is started when it dies before the plugin's first line.
+ENGINE_START_ATTEMPTS = 3
+
+
 class BuildActivities:
     """The activities; ``clock``, ``sleep`` and ``rcon_call`` are injected so tests never wait."""
 
@@ -1444,9 +1448,14 @@ class BuildActivities:
 
         async def play_lane(number: int, lane: Sequence[ec.EngineRun]) -> None:
             for run in lane:
-                runs[run.name], logs[run.name] = await self._engine_run(
-                    run, request.map_name, number, roots[number - 1], folder
-                )
+                # A server that dies before the plugin says anything never played; the game
+                # sometimes loses its Steam handshake when servers start together.
+                for _ in range(ENGINE_START_ATTEMPTS):
+                    runs[run.name], logs[run.name] = await self._engine_run(
+                        run, request.map_name, number, roots[number - 1], folder
+                    )
+                    if runs[run.name].status != "crashed" or any(ec.PLUGIN_LINE in n for n in logs[run.name]):
+                        break
 
         try:
             async with heartbeating():
