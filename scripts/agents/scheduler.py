@@ -244,6 +244,7 @@ class Issue:
     parent: int | None = None
     blocked_by: list = field(default_factory=list)  # [(number, "OPEN"|"CLOSED")]
     sub_issues: int = 0  # > 0: an epic or tracker, never worked directly
+    comments: int = 0
 
     @property
     def status(self) -> str | None:
@@ -336,6 +337,7 @@ query($owner: String!, $name: String!, $cursor: String) {
         parent { number }
         blockedBy(first: 30) { nodes { number state } }
         subIssuesSummary { total }
+        comments { totalCount }
       }
     }
   }
@@ -420,6 +422,12 @@ def ci_failure_fingerprint(pr) -> str:
     return f"{pr.head_sha}:{','.join(runs)}"
 
 
+def stalled_state(pr, issue) -> dict:
+    """What a blocked or question hand-back left behind: the failed check runs, the issue status and its comment count."""
+    return {"fp": ci_failure_fingerprint(pr), "status": issue.status if issue else None,
+            "comments": issue.comments if issue else 0}
+
+
 def parse_issue(node: dict) -> Issue:
     return Issue(
         number=node["number"],
@@ -430,6 +438,7 @@ def parse_issue(node: dict) -> Issue:
         parent=(node.get("parent") or {}).get("number"),
         blocked_by=[(b["number"], b["state"]) for b in node["blockedBy"]["nodes"]],
         sub_issues=((node.get("subIssuesSummary") or {}).get("total") or 0),
+        comments=((node.get("comments") or {}).get("totalCount") or 0),
     )
 
 
@@ -939,13 +948,19 @@ def build_plan(snap: Snapshot, state: dict, cfg: dict, holds: dict, now: dt.date
         return None
 
     def own_failure_handled(key, pr):
-        """True when the worker already handed back `wait-pr` on this PR for this very failure (same head and
+        """True when the worker already handed back `blocked` or `question` and nothing changed since, or
+        handed back `wait-pr` on this PR for this very failure (same head and
         failed check runs) less than `wait_own_pr_s` ago: it waits for a re-run, so a poll must not start it again.
         A new check run, a new head or the time limit makes the PR routable again."""
         sess = sessions.get(key) or {}
         handoff = sess.get("handoff") or {}
         seen = sess.get("wait_own") or {}
         at = parse_iso(seen.get("at"))
+        stalled = sess.get("stalled_on")
+        if handoff.get("state") in ("blocked", "question") and stalled:
+            # Nothing changed since the hand-back: a resume would only repeat it. The planner's answer changes
+            # the issue status or adds a comment, and a push or re-run changes the failed check runs.
+            return stalled == stalled_state(pr, snap.issues.get(pr_issue(pr)))
         return bool(handoff.get("state") == "wait-pr" and handoff.get("pr") == pr.number
                     and seen.get("fp") == ci_failure_fingerprint(pr)
                     and at and (now - at).total_seconds() < cfg["wait_own_pr_s"])
@@ -1676,6 +1691,7 @@ class Scheduler:
             sess["last_report"] = (info["result"] or "")[-8000:]
             handoff = parse_handoff(info["result"])
             sess["handoff"] = handoff
+            sess.pop("stalled_on", None)  # recorded by the next poll, from a fresh snapshot
             if handoff and handoff["state"] == "pr-ready" and run.get("fingerprint"):
                 sess["pr_ready"] = run["fingerprint"]
             else:
@@ -2249,6 +2265,16 @@ class Scheduler:
         if hasattr(self.github, "cfg"):
             self.github.cfg = cfg
 
+    def record_stalled(self, snap: Snapshot) -> None:
+        """Remembers the PR and issue state a worker handed back `blocked` or `question` on, so the plan does not
+        resume it on the same failure. Taken at the first poll after the hand-back, before routing."""
+        for sess in self.state["sessions"].values():
+            if (sess.get("handoff") or {}).get("state") not in ("blocked", "question") or sess.get("stalled_on"):
+                continue
+            pr = snap.prs.get(sess.get("pr"))
+            if pr and pr.check == "failure":
+                sess["stalled_on"] = stalled_state(pr, snap.issues.get(pr_issue(pr)))
+
     def poll(self) -> None:
         self.reload_config()
         now = now_utc()
@@ -2263,6 +2289,7 @@ class Scheduler:
             self.say(f"{iso(now)} GitHub snapshot failed: {err}")
             self.save_state()
             return
+        self.record_stalled(snap)
         prev_open = set(self.state["planner"].get("open_issues", [])) or None
         self.planner_triggers(snap, prev_open)
         self.cleanup_closed(snap)
