@@ -132,7 +132,8 @@ Every event has `t` (float) and `type` (string), plus the fields of its type. `p
 | `capture_start` | `stage`, `attackers_alive` (int) | Attackers start capturing. |
 | `capture_interrupted` | `stage`, `attackers_alive` | The capture stops before it completes. |
 | `capture_end` | `stage`, `attackers_alive` | The capture completes. |
-| `cache_destroyed` | `stage`, `by`, `weapon` (string) | A cache is destroyed. `weapon` is what destroyed it. |
+| `cache_destroyed` | `stage`, `by`, `weapon` (string) | A cache is destroyed. `weapon` is what destroyed it. `by` can be a **defender**: caches take damage from either team's explosives and fire. |
+| `cache_damaged` | `stage`, `amount` (float), `weapon` (string); *optional* `by` | A cache takes damage, from either team. A writer may skip it. |
 | `counterattack_start`, `counterattack_end` | `stage` | A counterattack starts or ends. |
 | `shot` | `player`, `weapon`, `origin`, `dir`, `spread` (float, degrees); *optional* `pellets` (list of `[yaw, pitch]`) | A shot is fired. `origin` and `dir` are where the bullet really starts and goes, as the game fires it: after free aim, sway, lean and recoil, not the view. `spread` is the cone the game applied. For a shotgun, `pellets` gives each pellet's direction when the server can read them. |
 | `damage` | `attacker`, `victim`, `weapon` (string), `hitgroup` (int), `amount` (float) | A player takes damage. `weapon` also names explosive sources: `obj_weapon_cache` for a cache blast, and the grenade or rocket item name. `hitgroup` is the engine's hit group (0 generic, 1 head, 2 chest, 3 stomach, 4 left arm, 5 right arm, 6 left leg, 7 right leg). |
@@ -183,6 +184,8 @@ A server that stores traces in object storage also writes one database row per r
 The engine logs one position every 5 seconds. The reader takes the same steps: at each multiple of 5 seconds while the player lives, it takes the position of that tick. A life is the number of those steps times 5 seconds. A kill location is the victim's position at the kill time. Both counts start at the `round_start` event: a life counts 5-second steps from there (a life that began in the freeze counts from `round_start`), and an objective's time is measured from `round_start` (or from the previous objective). Objective times come from the `capture` events (version 1) or the `capture_end` and `cache_destroyed` events (version 2), with the same censoring as the calibration.
 
 Any error raises `TraceError` with the file and the field.
+
+The `cache_damaged` event is new; the reader accepts it once #1179 merges.
 
 `read_trace` reads version 1 and version 2 JSON, plain or gzip-compressed, and the Parquet copy of version 2. To read a Parquet copy, give the path of one of its three files or `<round>.trace.parquet`. `load_trace` reads all of a version 2 file into typed structures (`mapgen_trace.v2.HumanTrace`). The synthetic fixture `tests/fixtures/human_trace/round_v2.json.gz` has every event type. `tests/fixtures/src/build_human_trace.py` writes it.
 
