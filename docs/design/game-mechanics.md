@@ -120,6 +120,18 @@ What the map changes: whether a blast reaches around a corner, and where a throw
 | Round time | 900 s. | checkpoint cfg: `mp_roundtime`. | no | **In.** |
 | Bot count | 10 to 24 bots, scaled by player count (live range). | checkpoint cfg: `ins_bot_count_checkpoint_min`, `_max`. | no | **In** as the defender counts. |
 
+## Doors and breakable objects
+
+The `doors` analyzer lists them for each map (`mapgen analyze doors`). Flag meanings come from the Source SDK FGD for each class, not from the game files; the operator confirms them in game.
+
+| Mechanic | What it does | Source | Map evaluation | Decision |
+|---|---|---|---|---|
+| Doors | `prop_door_rotating`, `func_door` and `func_door_rotating`. A player opens one by touch, by use, or not at all (a trigger or script opens it). It may close by itself after a delay, may start locked or open, and swings or slides at a set speed. Sight is blocked while it is closed. | `doors` analyzer output: `opening_modes`, `auto_close_delay`, `locked`, `speed`, `open_angle`. | yes (a closed door blocks sight and costs time) | **In**, for the simulator map and the puppets. The map gets a state per door, closed or open. Sight is blocked while it is closed. A closed door costs time to pass, by its opening mode. |
+| Breakable glass and thin breakables | `func_breakable_surf` and `func_breakable` with glass or a thin material. Bullets or explosives break them, by health and material. | `doors` analyzer output: `breakables`, `broken_by`, `material`, `health`. | yes (sight and cover) | **In** with sight going **through** them, as today. A flag makes them block sight until broken. |
+| Destructible cover | Breakable props and brushes that explosives destroy. | `doors` analyzer output: `breakables`. | yes | **Later.** |
+
+Open question for the owner: should generated maps place doors or breakable objects at all? No decision yet. The generator places none today.
+
 ## Fire support
 
 | Mechanic | What it does | Source | Map evaluation | Decision |

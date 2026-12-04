@@ -37,6 +37,7 @@ Each metric has `count`, `min`, `q1`, `median`, `q3`, `max`, `min_at` and `max_a
 | --- | --- | --- | --- |
 | `approaches` | 1 | `<map>.nav`, `objectives` output | Per stage, the approaches to the objective (paths sharing no region) and ranked chokepoints. |
 | `bsp-limits` | 1 | `<map>.bsp` | Each BSP lump and the edict count as percent of the engine limit, and the top entity classes. |
+| `doors` | 1 | `<map>.bsp`, `<map>.nav`, `<map>.txt`, `objectives` output, `routes` output | Every door and breakable: how it opens or breaks, where it sits, its objectives and routes. |
 | `entity-counts` | 1 | `<map>.bsp` | Number of BSP entities of each classname, and the total. |
 | `exposure` | 2 | `<map>.bsp`, `<map>.nav`, `approaches` output, `objectives` output, `routes` output | Per approach: share of its length that defenders near the objective see, and share with cover. |
 | `objective-profile` | 3 | `<map>.bsp`, `<map>.nav`, `objectives` output | Per stage: objective footprint, number of entrances and the defender-side nav areas that see it. |
