@@ -46,6 +46,16 @@ document (``docs/dev/puppet-protocol.md``, "Measurement lines", is the contract)
   the clear phase shows that the teammate is what held the shot. ``in_line_commands`` is the number of
   commands of the blocked phases in which the teammate stood in the line (closer to it than the gate's
   radius), summed over the tries: a teammate that never reached the line also gives no blocked shots.
+- ``magazines``: for each weapon with ``magazines`` lines (one per tactical reload, with the round counts
+  of each magazine in the inventory before the press and at the end of the reload), the tries, the lowest
+  clip at the press, the median seconds from the press to the first tick in a reload and to the end, the
+  lists of each try, the rounds of the magazine each try loaded (``loaded_magazines``: the entry of the
+  list before that, swapped for the clip at the press, gives the list after; null when none does) and
+  ``chambered_round``: ``yes`` when the clip after the reload is above the loaded magazine in every try
+  (a round stayed in the chamber), ``no`` when it is in none, ``mixed`` otherwise.
+- ``next_magazine``: the rule of ``NEXT_MAGAZINE_RULES`` that explains every tactical reload of every
+  weapon, or a null rule and the ``reason``: ``missing`` without lines, ``mixed`` when no rule explains
+  them all, ``ambiguous`` when several do (full magazines fit every rule).
 - ``steps``: one entry per ``step`` line, the end of one group of tries that measure one thing: its
   ``name`` (``STEP_NAMES``), its ``weapon`` (null for ``jump``, ``mantle`` and ``fire_control``), its
   ``status`` (``ok``,
@@ -72,7 +82,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 STEP_NAMES = ("jump", "mantle", "reload_tactical", "reload_empty", "reload_interrupt", "wall", "fire_control")
 STEP_STATUSES = ("failed", "ok", "skipped")
 # The order of the steps in the document: by name, then weapon; the other fields only break ties.
@@ -86,6 +96,9 @@ MAX_SECONDS = 600.0
 MAX_COORD = 32768.0
 MAX_CYCLE = 60.0
 MAX_MAGAZINE = 1000
+# The most magazines a magazines line lists in one inventory; the plugin logs no more than this.
+MAX_INVENTORY = 8
+NEXT_MAGAZINE_RULES = ("first", "fullest", "last")
 # The ledges of fixture_measure: each face is LEDGE_AHEAD units east (+x) of its station. A standing
 # origin at most LEDGE_SLACK below the top, and no more than HALF_WIDTH (half a player's hull) short of
 # the face, rests on the ledge.
@@ -115,6 +128,7 @@ _FIELDS = {
         "in_line",
     },
     "step": {"map", "uid", "name", "weapon", "status", "reason", "tries", "failed"},
+    "magazines": {"map", "uid", "weapon", "clip_before", "clip_after", "start", "end", "before", "after"},
 }
 # Fields a line may leave out, with the value that the absence means. A plugin that writes no ``full``
 # field only logs reloads that loaded a full magazine.
@@ -176,6 +190,112 @@ def _overhead(fields: Mapping[str, str]) -> float:
     if not first <= last <= end:
         raise MeasureError(f"a reload line needs first <= last <= end, got {first}, {last}, {end}")
     return first + end - last
+
+
+def _inventory(fields: Mapping[str, str], key: str) -> list[int]:
+    """The round counts of a magazine list such as ``30_29_17``; ``none`` is the empty list."""
+    text = fields[key]
+    if text == "none":
+        return []
+    parts = text.split("_")
+    if len(parts) > MAX_INVENTORY or not all(part.isdigit() and len(part) <= 4 for part in parts):
+        raise MeasureError(f"{key} is not a list of at most {MAX_INVENTORY} round counts: {text!r}")
+    rounds = [int(part) for part in parts]
+    if max(rounds) > MAX_MAGAZINE:
+        raise MeasureError(f"{key} has a magazine of more than {MAX_MAGAZINE} rounds: {text!r}")
+    return rounds
+
+
+def loaded_magazines(before: list[int], after: list[int], clip_before: int) -> list[int]:
+    """The indices into ``before`` of the magazines that a tactical reload may have loaded.
+
+    The reload takes one magazine out of the inventory and puts the magazine from the gun, with
+    ``clip_before`` rounds, back: so an index fits when ``before`` without it, plus ``clip_before``, holds
+    the same round counts as ``after``. Several indices fit when they hold the same count.
+    """
+    wanted = sorted(after)
+    return [i for i in range(len(before)) if sorted([*before[:i], *before[i + 1 :], clip_before]) == wanted]
+
+
+def next_magazine_rules(before: list[int], indices: list[int]) -> set[str]:
+    """The rules of ``NEXT_MAGAZINE_RULES`` under which a reload loads one of ``indices`` of ``before``."""
+    rules: set[str] = set()
+    for i in indices:
+        if i == 0:
+            rules.add("first")
+        if i == len(before) - 1:
+            rules.add("last")
+        if before[i] == max(before):
+            rules.add("fullest")
+    return rules
+
+
+@dataclass(frozen=True)
+class _MagazineTry:
+    """One ``magazines`` line: a tactical reload with the magazine inventory before and after it."""
+
+    clip_before: int
+    clip_after: int
+    start: float | None
+    end: float
+    before: list[int]
+    after: list[int]
+
+    @classmethod
+    def read(cls, fields: Mapping[str, str]) -> _MagazineTry:
+        end = _number(fields, "end", MAX_SECONDS)
+        start: float | None = _number(fields, "start", MAX_SECONDS) if fields["start"] != "-1" else None
+        if start is not None and not 0.0 <= start <= end:
+            raise MeasureError(f"start must be -1 or between 0 and end: {fields['start']!r}")
+        return cls(
+            clip_before=_rounds(fields, "clip_before", 0),
+            clip_after=_rounds(fields, "clip_after", 0),
+            start=start,
+            end=end,
+            before=_inventory(fields, "before"),
+            after=_inventory(fields, "after"),
+        )
+
+    @property
+    def indices(self) -> list[int]:
+        return loaded_magazines(self.before, self.after, self.clip_before)
+
+    @property
+    def loaded(self) -> int | None:
+        """The rounds in the magazine that the reload loaded, None when no magazine fits."""
+        indices = self.indices
+        return self.before[indices[0]] if indices else None
+
+
+def _magazine_row(weapon: str, weapon_class: str, tries: list[_MagazineTry]) -> dict[str, object]:
+    extras = {t.clip_after > t.loaded for t in tries if t.loaded is not None}
+    starts = [t.start for t in tries if t.start is not None]
+    return {
+        "weapon": weapon,
+        "class": weapon_class,
+        "tries": len(tries),
+        "lowest_clip_before": min(t.clip_before for t in tries),
+        "start_seconds": round(statistics.median(starts), 4) if starts else None,
+        "end_seconds": round(statistics.median(t.end for t in tries), 4),
+        "before": [t.before for t in tries],
+        "after": [t.after for t in tries],
+        "loaded": [t.loaded for t in tries],
+        "chambered_round": None if not extras else "mixed" if len(extras) > 1 else "yes" if True in extras else "no",
+    }
+
+
+def _next_magazine(tries: list[_MagazineTry]) -> dict[str, object]:
+    """The one rule that explains every tactical reload, or None and why there is none."""
+    if not tries:
+        return {"rule": None, "reason": "missing", "tries": 0}
+    rules = set(NEXT_MAGAZINE_RULES)
+    for t in tries:
+        rules &= next_magazine_rules(t.before, t.indices)
+    if not rules:
+        return {"rule": None, "reason": "mixed", "tries": len(tries)}
+    if len(rules) > 1:
+        return {"rule": None, "reason": "ambiguous", "tries": len(tries)}
+    return {"rule": rules.pop(), "reason": None, "tries": len(tries)}
 
 
 def mantle_cleared(height: float, start: tuple[float, float], end: tuple[float, float], on_ground: bool) -> bool:
@@ -331,6 +451,7 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
     weapons = _Weapons()
     controls: list[tuple[int, int, int, int]] = []
     steps: list[dict[str, object]] = []
+    magazines: dict[str, list[_MagazineTry]] = {}
     for text in lines:
         parsed = _parse_line(text.rstrip("\n"))
         if parsed is None:
@@ -359,11 +480,14 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
             weapon = _name(fields, "weapon")
             if weapon not in classes:
                 raise MeasureError(f"weapon {weapon!r} has no class in the class table")
-            weapons.add(kind, weapon, fields)
+            if kind == "magazines":
+                magazines.setdefault(weapon, []).append(_MagazineTry.read(fields))
+            else:
+                weapons.add(kind, weapon, fields)
     if len(maps) > 1:
         raise MeasureError(f"the lines come from several maps: {sorted(maps)}")
 
-    def by_class(table: Mapping[str, list[float]]) -> list[tuple[str, list[float]]]:
+    def by_class[T](table: Mapping[str, T]) -> list[tuple[str, T]]:
         return sorted(table.items(), key=lambda item: (classes[item[0]], item[0]))
 
     return {
@@ -416,6 +540,8 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
             "fired_when_clear": "yes" if all(c[2] > 0 for c in controls) else "no",
             "in_line_commands": sum(c[3] for c in controls),
         },
+        "magazines": [_magazine_row(weapon, classes[weapon], tries) for weapon, tries in by_class(magazines)],
+        "next_magazine": _next_magazine([t for _, tries in sorted(magazines.items()) for t in tries]),
         "steps": sorted(steps, key=lambda s: tuple("" if s[key] is None else str(s[key]) for key in _STEP_ORDER)),
     }
 
