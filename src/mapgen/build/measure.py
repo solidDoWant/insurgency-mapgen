@@ -72,7 +72,8 @@ document (``docs/dev/puppet-protocol.md``, "Measurement lines", is the contract)
   again: the racked baseline) or a failed try, ``draw_seconds``, the ``ready`` of the ``wait`` row less the
   ``ready`` of the ``redraw`` row (a first draw that racks takes longer), and ``fire_seconds``, the
   ``first_shot`` of the ``fire`` row less the ``ready`` and the ``shot`` of the ``redraw`` row (a first press
-  of fire that racks shoots later than a racked weapon could). Each is null without both rows' values.
+  of fire that racks shoots later than a racked weapon could), never below 0. Each is null without both
+  rows' values.
   ``reason`` is the reason of the first failed try of the weapon and source, null when none failed.
 - ``rack_kit``: for each kit and source with a try or a failed try, the tries, the weapons in the kit (every
   try must give the same count; null without a try), the median seconds to rack every weapon of the kit by
@@ -566,6 +567,12 @@ def _difference(left: object, *right: object) -> float | None:
     return round(left - sum(r for r in right if isinstance(r, float)), 4)
 
 
+def _not_negative(value: float | None) -> float | None:
+    """``value``, or 0 when it is below 0. A held trigger fires in the tick that the weapon can fire, but a
+    press at that tick shoots a tick later, so a weapon that needs no rack can seem to shoot early."""
+    return None if value is None else max(value, 0.0)
+
+
 def _rack_extra(
     rows: list[dict[str, object]], failures: Mapping[tuple[str, str], str], classes: Mapping[str, str]
 ) -> list[dict[str, object]]:
@@ -584,7 +591,9 @@ def _rack_extra(
                 "class": classes[weapon],
                 "source": source,
                 "draw_seconds": _difference(wait.get("ready"), redraw.get("ready")),
-                "fire_seconds": _difference(fire.get("first_shot"), redraw.get("ready"), redraw.get("shot")),
+                "fire_seconds": _not_negative(
+                    _difference(fire.get("first_shot"), redraw.get("ready"), redraw.get("shot"))
+                ),
                 "reason": failures.get((weapon, source)),
             }
         )

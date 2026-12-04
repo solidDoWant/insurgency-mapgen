@@ -365,3 +365,20 @@ def test_failed_lines_of_other_tries_or_without_a_source_are_not_rack_failures()
 def test_a_malformed_rack_failure_line_is_rejected(line: str) -> None:
     with pytest.raises(MeasureError):
         read_measurements([line], CLASSES)
+
+
+def test_a_first_shot_one_tick_before_a_racked_shot_gives_no_negative_fire_time() -> None:
+    tick = "0.015625"
+    lines = [
+        rack_line(variant="wait", ready="0.90625"),
+        rack_line(variant="fire", ready="-1", press=tick, shot="0.90625"),
+        rack_line(variant="redraw", ready="0.90625", press="0.90625", shot="0.03125"),
+    ]
+    (extra,) = section(lines, "rack_extra")
+    assert extra["fire_seconds"] == 0.0
+
+
+def test_a_resupply_that_does_not_refill_keeps_its_own_reason_in_rack_extra() -> None:
+    lines = [failed_line(variant=variant, reason="no_refill") for variant in ("wait", "fire", "redraw")]
+    (extra,) = section(lines, "rack_extra")
+    assert (extra["source"], extra["reason"]) == ("resupply", "no_refill")
