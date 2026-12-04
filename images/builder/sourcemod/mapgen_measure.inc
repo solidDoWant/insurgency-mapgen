@@ -112,6 +112,22 @@
 //   fire input, and whether the slide bit of m_iPlayerFlags was set while sliding (MeasureSliding).
 //   The tries with a short sprint and the gap tries, which slide twice, bound the sprint and the
 //   pause a slide needs.
+// - rack: for each weapon, at measure_reload, one try for each source and input (MeasureRackAct). The
+//   try removes the puppet's weapons and settles with no weapon, then gets the weapon by its source:
+//   give (GivePlayerItem, then the switch, as the fire and reload tries get theirs), pickup (given,
+//   dropped to the floor with SDKHooks_DropWeapon, then picked up with EquipPlayerWeapon and the
+//   switch) or resupply (given, drawn and fired once, then CINSPlayer::Resupply). The draw is the
+//   switch, or the resupply call for that source. wait waits until the weapon can fire
+//   (m_flNextPrimaryAttack at or before the game time, no reload) and taps fire; fire presses fire
+//   from the draw, every other command, as a player who keeps pressing; redraw fires the weapon once,
+//   takes it out of the inventory and gives the same weapon back with the switch (a weapon that
+//   already fired, the racked baseline), then waits and taps as wait does. The shot is the weapon_fire
+//   event or a drop of m_iClip1. The rack line gives the seconds from the draw until the weapon could
+//   fire, from the draw to the first press and from the press to the shot.
+// - rack_kit: the first tries of a run, before the jump, while the puppet still holds the kit of its
+//   class from its spawn: it switches to each weapon with a magazine in turn and waits until it can
+//   fire (source spawn); then CINSPlayer::Resupply and the same again (source resupply). The rack_kit
+//   line gives the weapons and the seconds from the first switch until the last one could fire.
 //
 // The puppet that measures is the first one that is ready (MeasureReady): the normal join, squad,
 // kit and spawn path of mapgen_puppet.sp put it in a confirmed squad slot and the game spawned it
@@ -141,6 +157,8 @@
 #define MEASURE_RELOAD 2
 #define MEASURE_WALL 3
 #define MEASURE_SLIDE 4
+#define MEASURE_RACK 5
+#define MEASURE_RACK_KIT 6
 #define MEASURE_VARIANT_HOLD 0
 #define MEASURE_VARIANT_DOUBLE 1
 #define MEASURE_VARIANT_CROUCH 2
@@ -247,7 +265,24 @@ char MEASURE_RELOAD_KINDS[][] = {"tactical", "empty", "interrupt"};
 #define MEASURE_STEP_RELOAD 2
 #define MEASURE_STEP_WALL 5
 #define MEASURE_STEP_SLIDE 6
-char MEASURE_STEP_NAMES[][] = {"jump", "mantle", "reload_tactical", "reload_empty", "reload_interrupt", "wall", "slide"};
+#define MEASURE_STEP_RACK 7
+#define MEASURE_STEP_RACK_KIT 8
+char MEASURE_STEP_NAMES[][] = {"jump", "mantle", "reload_tactical", "reload_empty", "reload_interrupt", "wall", "slide", "rack", "rack_kit"};
+
+// The inputs of a rack try (MeasureRackAct) and how the puppet gets the weapon, as the rack line names them.
+#define MEASURE_RACK_WAIT 0
+#define MEASURE_RACK_FIRE 1
+#define MEASURE_RACK_REDRAW 2
+char MEASURE_RACK_VARIANTS[][] = {"wait", "fire", "redraw"};
+#define MEASURE_SOURCE_GIVE 0
+#define MEASURE_SOURCE_PICKUP 1
+#define MEASURE_SOURCE_RESUPPLY 2
+#define MEASURE_SOURCE_SPAWN 3
+char MEASURE_RACK_SOURCES[][] = {"give", "pickup", "resupply", "spawn"};
+// A rack try ends this long after its draw; a kit try after this long per weapon.
+#define MEASURE_RACK_SECONDS 15.0
+// The most weapons of a kit the kit try cycles through (the reader's limit).
+#define MEASURE_KIT_WEAPONS 16
 
 // The inputs of a slide try. hold keeps duck held after the press, tap presses it for one command, fire
 // holds duck and fire and turns the view while the player slides, and gap slides once, lets go of every
@@ -340,6 +375,19 @@ char g_tryWeapon[MEASURE_MAX_TRIES][64];
 int g_tryGround[MEASURE_MAX_TRIES];
 float g_trySprint[MEASURE_MAX_TRIES];
 float g_tryPause[MEASURE_MAX_TRIES];
+// How a rack or kit try gets its weapons (MEASURE_RACK_SOURCES).
+int g_trySource[MEASURE_MAX_TRIES];
+// The running rack try: the game time of the draw, of the first command the weapon could fire, of the
+// first press of fire (-1 before each) and the clip at that press. The running kit try: its weapons,
+// the one it waits for and the game time of the first switch.
+float g_rackDrawAt = -1.0;
+float g_rackReadyAt = -1.0;
+float g_rackPressAt = -1.0;
+int g_rackClip = -1;
+int g_kitWeapons[MEASURE_KIT_WEAPONS];
+int g_kitCount = 0;
+int g_kitIndex = 0;
+float g_kitStart = 0.0;
 // The running slide try: when its sprint began and how long it lasts, the press of duck (-1 before),
 // the end of a gap try's first slide (-1 before), the position, speed and clip at the press, the speed
 // samples, the lowest eye height, whether it slid, the values at the end of the slide, the largest
@@ -442,7 +490,7 @@ void MeasureCreateConVars()
     g_measureWallAngles = CreateConVar("mapgen_puppet_measure_wall_angles", "0 0", "The views the wall test holds, in turn: pitch and yaw in degrees, views separated by commas");
     g_measureWallRounds = CreateConVar("mapgen_puppet_measure_wall_rounds", "30", "The rounds each wall try fires, at most MEASURE_WALL_ROUNDS", _, true, 1.0, true, float(MEASURE_WALL_ROUNDS));
     g_measureWallStances = CreateConVar("mapgen_puppet_measure_wall_stances", "stand,crouch,prone", "The stances the wall test takes, separated by commas");
-    g_measureSteps = CreateConVar("mapgen_puppet_measure_steps", "", "Comma-separated measurement steps to run (jump, mantle, reload_tactical, reload_empty, reload_interrupt, wall, slide); empty runs every step");
+    g_measureSteps = CreateConVar("mapgen_puppet_measure_steps", "", "Comma-separated measurement steps to run (jump, mantle, reload_tactical, reload_empty, reload_interrupt, wall, slide, rack, rack_kit); empty runs every step");
 }
 
 // Prepares the call of CBasePlayer::Weapon_Switch(CBaseCombatWeapon *weapon, int viewmodelindex)
@@ -584,6 +632,14 @@ int MeasureStepOf(int kind, int input)
     {
         return MEASURE_STEP_SLIDE;
     }
+    if (kind == MEASURE_RACK)
+    {
+        return MEASURE_STEP_RACK;
+    }
+    if (kind == MEASURE_RACK_KIT)
+    {
+        return MEASURE_STEP_RACK_KIT;
+    }
     return MEASURE_STEP_WALL;
 }
 
@@ -673,6 +729,7 @@ void MeasureAdd(int kind, const float station[3], int height, int input, const c
     g_tryGround[g_measureTries] = MEASURE_GROUND_FLAT;
     g_trySprint[g_measureTries] = MEASURE_SLIDE_SPRINT;
     g_tryPause[g_measureTries] = -1.0;
+    g_trySource[g_measureTries] = MEASURE_SOURCE_GIVE;
     strcopy(g_tryWeapon[g_measureTries], sizeof(g_tryWeapon[]), weapon);
     g_measureTries++;
 }
@@ -686,6 +743,16 @@ void MeasureAddSlide(const float station[3], int ground, int input, float sprint
         g_tryGround[before] = ground;
         g_trySprint[before] = sprint;
         g_tryPause[before] = pause;
+    }
+}
+
+void MeasureAddRack(int kind, const float station[3], int input, int source, const char[] weapon)
+{
+    int before = g_measureTries;
+    MeasureAdd(kind, station, 0, input, weapon);
+    if (g_measureTries > before)
+    {
+        g_trySource[before] = source;
     }
 }
 
@@ -768,6 +835,12 @@ void MeasureBegin(int client)
             }
         }
     }
+    if (!wall && MeasureStation("measure_reload", station))
+    {
+        // First, while the puppet holds the kit its spawn gave it and no try has drawn its weapons.
+        MeasureAddRack(MEASURE_RACK_KIT, station, 0, MEASURE_SOURCE_SPAWN, "");
+        MeasureAddRack(MEASURE_RACK_KIT, station, 0, MEASURE_SOURCE_RESUPPLY, "");
+    }
     if (!wall && MeasureStation("measure_jump", station))
     {
         for (int i = 0; i < MEASURE_JUMP_TRIES; i++)
@@ -838,6 +911,13 @@ void MeasureBegin(int client)
             }
             MeasureAddSlides(weapons[w], slideFirst);
             slideFirst = false;
+            for (int source = MEASURE_SOURCE_GIVE; source <= MEASURE_SOURCE_RESUPPLY; source++)
+            {
+                for (int input = MEASURE_RACK_WAIT; input <= MEASURE_RACK_REDRAW; input++)
+                {
+                    MeasureAddRack(MEASURE_RACK, station, input, source, weapons[w]);
+                }
+            }
         }
     }
     MeasureClearStep();
@@ -944,7 +1024,8 @@ void MeasureRestoreWeapon(int client)
 void MeasureNext(int client)
 {
     int t = g_measureTry;
-    bool gave = g_tryKind[t] == MEASURE_RELOAD || g_tryKind[t] == MEASURE_WALL || g_tryKind[t] == MEASURE_SLIDE;
+    bool gave = g_tryKind[t] == MEASURE_RELOAD || g_tryKind[t] == MEASURE_WALL || g_tryKind[t] == MEASURE_SLIDE
+        || g_tryKind[t] == MEASURE_RACK;
     MeasureDropWeapon(client);
     if (gave)
     {
@@ -1538,6 +1619,13 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
             MeasureLogStep(client, g_tryWeapon[t], "switch", MeasureSwitch(client, weapon));
             g_measureNextSwitch = now + MEASURE_SWITCH_SECONDS;
         }
+        else if (g_tryKind[t] == MEASURE_RACK)
+        {
+            // The try gets its weapon only when it acts, so the draw is part of what it times.
+            MeasureStripWeapons(client);
+            MeasureLogStep(client, g_tryWeapon[t], "strip", 0);
+            g_measureWeapon = INVALID_ENT_REFERENCE;
+        }
         g_measureSince = now;
         g_measureState = MEASURE_SETTLE;
         return Plugin_Changed;
@@ -1600,6 +1688,14 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
                 MeasureSlideBegin(now, g_trySprint[t]);
                 g_slideFirstEnd = -1.0;
             }
+            g_rackDrawAt = -1.0;
+            g_rackReadyAt = -1.0;
+            g_rackPressAt = -1.0;
+            g_rackClip = -1;
+            g_kitCount = 0;
+            g_kitIndex = 0;
+            g_measureFireAt = -1.0;
+            g_measureFiredAt = -1.0;
         }
         return Plugin_Changed;
     }
@@ -1709,6 +1805,18 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
     if (g_tryKind[t] == MEASURE_WALL)
     {
         MeasureWallAct(client, buttons, elapsed);
+        return Plugin_Changed;
+    }
+
+    if (g_tryKind[t] == MEASURE_RACK)
+    {
+        MeasureRackAct(client, buttons, now, map, uid);
+        return Plugin_Changed;
+    }
+
+    if (g_tryKind[t] == MEASURE_RACK_KIT)
+    {
+        MeasureKitAct(client, now, map, uid);
         return Plugin_Changed;
     }
 
@@ -2333,5 +2441,268 @@ void MeasureSlideAct(int client, int &buttons, float vel[3], float now, const fl
         map, uid, g_tryWeapon[t], MEASURE_SLIDE_VARIANTS[input], MEASURE_GROUNDS[g_tryGround[t]], g_slideSprintFor, gap,
         g_slideSlid ? 1 : 0, g_slideStartSpeed, g_slideEndSpeed, g_slideSpeeds, g_slideSeconds, g_slideDistance,
         g_slideMinEye, MeasureEyeHeight(client), g_slideStanceEnd, shots, aim, g_slideState[0] == '\0' ? "none" : g_slideState);
+    MeasureNext(client);
+}
+
+// Seconds for a rack line: "-1" for a time the try does not have (below 0), else four decimals.
+void MeasureRackSeconds(float seconds, char[] out, int size)
+{
+    if (seconds < 0.0)
+    {
+        strcopy(out, size, "-1");
+        return;
+    }
+    Format(out, size, "%.4f", seconds);
+}
+
+// Whether `weapon` is the puppet's active weapon and can fire: m_flNextPrimaryAttack is at or before
+// the game time and it does not reload.
+bool MeasureRackReady(int client, int weapon)
+{
+    return GetEntPropEnt(client, Prop_Send, "m_hActiveWeapon") == weapon && WeaponReady(weapon) && !InReload(weapon);
+}
+
+// Presses fire in this command and notes the press: the clip, and the weapon_fire event to wait for.
+void MeasureRackPress(int &buttons, int weapon, float now)
+{
+    buttons |= INS_ATTACK1;
+    g_measureTriggerDown = true;
+    if (g_rackPressAt < 0.0)
+    {
+        g_rackPressAt = now;
+        g_rackClip = MeasureClip(weapon);
+        g_measureFireAt = now;
+        g_measureFiredAt = -1.0;
+    }
+}
+
+// The game time of the shot after the press, -1 before it: the weapon_fire event, or a drop of the clip
+// (a bolt or pump weapon drops its clip only when the trigger is let go).
+float MeasureRackShot(int weapon, float now)
+{
+    if (g_rackPressAt < 0.0)
+    {
+        return -1.0;
+    }
+    if (g_measureFiredAt >= 0.0)
+    {
+        return g_measureFiredAt;
+    }
+    int clip = MeasureClip(weapon);
+    return clip >= 0 && g_rackClip >= 0 && clip < g_rackClip ? now : -1.0;
+}
+
+// Draws `weapon` again: out of the inventory, back in and switched to. The draw starts the timed part.
+void MeasureRackDraw(int client, int weapon, float now, bool again)
+{
+    if (again)
+    {
+        RemovePlayerItem(client, weapon);
+        EquipPlayerWeapon(client, weapon);
+    }
+    MeasureLogStep(client, g_tryWeapon[g_measureTry], again ? "redraw" : "switch", MeasureSwitch(client, weapon));
+    g_rackDrawAt = now;
+    g_measureNextSwitch = now + MEASURE_SWITCH_SECONDS;
+}
+
+// One command of a rack try. Steps: 0 gets the weapon by the try's source, 1 picks a dropped weapon up,
+// 2 to 4 fire it once before a redraw or a resupply (wait until it can fire, tap, wait for the shot and
+// until it can fire again), 10 times the drawn weapon until its shot and logs the rack line.
+void MeasureRackAct(int client, int &buttons, float now, const char[] map, int uid)
+{
+    int t = g_measureTry;
+    int source = g_trySource[t];
+    int input = g_tryVariant[t];
+    if (g_measureStep == 0)
+    {
+        int given = GivePlayerItem(client, g_tryWeapon[t]);
+        MeasureLogStep(client, g_tryWeapon[t], "give", given);
+        if (given == -1)
+        {
+            MeasureFail(client, "give");
+            return;
+        }
+        g_measureWeapon = EntIndexToEntRef(given);
+        if (GetEntPropEnt(given, Prop_Send, "m_hOwnerEntity") != client)
+        {
+            EquipPlayerWeapon(client, given);
+        }
+        if (source == MEASURE_SOURCE_PICKUP)
+        {
+            SDKHooks_DropWeapon(client, given, NULL_VECTOR, NULL_VECTOR);
+            MeasureLogStep(client, g_tryWeapon[t], "drop", given);
+            g_measureSince = now;
+            g_measureStep = 1;
+            return;
+        }
+        MeasureRackDraw(client, given, now, false);
+        g_measureStep = source == MEASURE_SOURCE_RESUPPLY || input == MEASURE_RACK_REDRAW ? 2 : 10;
+        return;
+    }
+    int weapon = EntRefToEntIndex(g_measureWeapon);
+    if (weapon == INVALID_ENT_REFERENCE)
+    {
+        MeasureFail(client, "weapon_gone");
+        return;
+    }
+    if (g_measureStep == 1)
+    {
+        EquipPlayerWeapon(client, weapon);
+        MeasureLogStep(client, g_tryWeapon[t], "pickup", weapon);
+        MeasureRackDraw(client, weapon, now, false);
+        g_measureStep = input == MEASURE_RACK_REDRAW ? 2 : 10;
+        return;
+    }
+    if (now - g_rackDrawAt >= MEASURE_RACK_SECONDS)
+    {
+        MeasureFail(client, g_measureStep == 10 ? "no_shot" : "not_ready");
+        return;
+    }
+    if (GetEntPropEnt(client, Prop_Send, "m_hActiveWeapon") != weapon && now >= g_measureNextSwitch)
+    {
+        MeasureLogStep(client, g_tryWeapon[t], "switch", MeasureSwitch(client, weapon));
+        g_measureNextSwitch = now + MEASURE_SWITCH_SECONDS;
+    }
+    bool ready = MeasureRackReady(client, weapon);
+    // The trigger goes down only when it was up in the command before, so every press is a rising edge.
+    bool wasDown = g_measureTriggerDown;
+    g_measureTriggerDown = false;
+    if (g_measureStep == 2)
+    {
+        if (ready && !wasDown)
+        {
+            MeasureRackPress(buttons, weapon, now);
+            g_measureStep = 3;
+        }
+        return;
+    }
+    if (g_measureStep == 3)
+    {
+        if (MeasureRackShot(weapon, now) >= 0.0)
+        {
+            g_measureStep = 4;
+        }
+        return;
+    }
+    if (g_measureStep == 4)
+    {
+        if (!ready)
+        {
+            return;
+        }
+        g_rackPressAt = -1.0;
+        g_measureFireAt = -1.0;
+        if (input == MEASURE_RACK_REDRAW)
+        {
+            MeasureRackDraw(client, weapon, now, true);
+        }
+        else
+        {
+            if (g_resupply == null)
+            {
+                MeasureFail(client, "no_resupply");
+                return;
+            }
+            SDKCall(g_resupply, client);
+            MeasureLogStep(client, g_tryWeapon[t], "resupply", weapon);
+            g_rackDrawAt = now;
+        }
+        g_measureStep = 10;
+        return;
+    }
+    if (ready && g_rackReadyAt < 0.0)
+    {
+        g_rackReadyAt = now;
+    }
+    float shot = MeasureRackShot(weapon, now);
+    if (shot >= 0.0)
+    {
+        char readyText[16], pressText[16], shotText[16];
+        MeasureRackSeconds(g_rackReadyAt < 0.0 ? -1.0 : g_rackReadyAt - g_rackDrawAt, readyText, sizeof(readyText));
+        MeasureRackSeconds(g_rackPressAt - g_rackDrawAt, pressText, sizeof(pressText));
+        MeasureRackSeconds(shot - g_rackPressAt, shotText, sizeof(shotText));
+        LogToGame("mapgen_puppet measure rack map=%s uid=%d weapon=%s source=%s variant=%s ready=%s press=%s shot=%s",
+            map, uid, g_tryWeapon[t], MEASURE_RACK_SOURCES[source], MEASURE_RACK_VARIANTS[input], readyText, pressText, shotText);
+        MeasureNext(client);
+        return;
+    }
+    if (wasDown)
+    {
+        return;
+    }
+    if (input == MEASURE_RACK_FIRE || (ready && g_rackPressAt < 0.0))
+    {
+        // fire keeps pressing from the draw until the shot; wait and redraw tap once the weapon can fire.
+        MeasureRackPress(buttons, weapon, now);
+    }
+}
+
+// One command of a kit try: step 0 lists the weapons with a magazine (after a resupply for that source)
+// and switches to the first, step 1 waits until each can fire and switches to the next.
+void MeasureKitAct(int client, float now, const char[] map, int uid)
+{
+    int t = g_measureTry;
+    if (g_measureStep == 0)
+    {
+        if (g_trySource[t] == MEASURE_SOURCE_RESUPPLY)
+        {
+            if (g_resupply == null)
+            {
+                MeasureFail(client, "no_resupply");
+                return;
+            }
+            SDKCall(g_resupply, client);
+        }
+        g_kitCount = 0;
+        int slots = GetEntPropArraySize(client, Prop_Send, "m_hMyWeapons");
+        for (int i = 0; i < slots && g_kitCount < MEASURE_KIT_WEAPONS; i++)
+        {
+            int weapon = GetEntPropEnt(client, Prop_Send, "m_hMyWeapons", i);
+            if (weapon > 0 && IsValidEntity(weapon) && MeasureMaxClip(weapon) > 0)
+            {
+                g_kitWeapons[g_kitCount++] = weapon;
+            }
+        }
+        if (g_kitCount == 0)
+        {
+            MeasureFail(client, "no_kit");
+            return;
+        }
+        g_kitIndex = 0;
+        g_kitStart = now;
+        MeasureSwitch(client, g_kitWeapons[0]);
+        g_measureNextSwitch = now + MEASURE_SWITCH_SECONDS;
+        g_measureStep = 1;
+        return;
+    }
+    if (now - g_kitStart >= MEASURE_RACK_SECONDS * float(g_kitCount))
+    {
+        MeasureFail(client, "kit_timeout");
+        return;
+    }
+    int weapon = g_kitWeapons[g_kitIndex];
+    if (!IsValidEntity(weapon))
+    {
+        MeasureFail(client, "weapon_gone");
+        return;
+    }
+    if (!MeasureRackReady(client, weapon))
+    {
+        if (GetEntPropEnt(client, Prop_Send, "m_hActiveWeapon") != weapon && now >= g_measureNextSwitch)
+        {
+            MeasureSwitch(client, weapon);
+            g_measureNextSwitch = now + MEASURE_SWITCH_SECONDS;
+        }
+        return;
+    }
+    g_kitIndex++;
+    if (g_kitIndex < g_kitCount)
+    {
+        MeasureSwitch(client, g_kitWeapons[g_kitIndex]);
+        g_measureNextSwitch = now + MEASURE_SWITCH_SECONDS;
+        return;
+    }
+    LogToGame("mapgen_puppet measure rack_kit map=%s uid=%d kit=class source=%s weapons=%d seconds=%.4f",
+        map, uid, MEASURE_RACK_SOURCES[g_trySource[t]], g_kitCount, now - g_kitStart);
     MeasureNext(client);
 }

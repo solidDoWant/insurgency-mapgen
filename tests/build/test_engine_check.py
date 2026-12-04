@@ -59,20 +59,22 @@ def test_each_weapon_is_measured_in_exactly_one_measurement_run() -> None:
     assert len(measured) == len(set(measured))
 
 
-def test_jump_and_mantle_run_once_and_every_reload_and_slide_step_runs_for_every_measured_weapon() -> None:
+def test_the_body_steps_run_once_and_every_weapon_step_runs_for_every_measured_weapon() -> None:
     runs = _runs(plan(WEAPONS))
-    weapon_steps = ["reload_tactical", "reload_empty", "reload_interrupt", "slide"]
+    weapon_steps = ["reload_tactical", "reload_empty", "reload_interrupt", "slide", "rack"]
     steps = [_convars(runs[name])["mapgen_puppet_measure_steps"].split(",") for name in ("measure-1", "measure-2")]
-    assert sorted(step for run in steps for step in run if step not in weapon_steps) == ["jump", "mantle"]
-    assert all(run[-4:] == weapon_steps for run in steps)
+    assert sorted(step for run in steps for step in run if step not in weapon_steps) == ["jump", "mantle", "rack_kit"]
+    assert all(run[-5:] == weapon_steps for run in steps)
 
 
 def test_no_lane_plans_more_than_the_mean_plus_its_largest_step() -> None:
     lanes = plan(WEAPONS)
     costs = [planned_seconds(lane) for lane in lanes]
     mean = sum(costs) / len(costs)
-    # The largest single step is one weapon's reload and slide steps taken together.
-    largest = sum(STEP_COST_SECONDS[step] for step in ("reload_tactical", "reload_empty", "reload_interrupt", "slide"))
+    # The largest single step is one weapon's reload, slide and rack steps taken together.
+    largest = sum(
+        STEP_COST_SECONDS[step] for step in ("reload_tactical", "reload_empty", "reload_interrupt", "slide", "rack")
+    )
     assert max(costs) <= mean + largest
     # The old split put three weapons and both body steps on one lane.
     assert max(costs) < 40 + 3 * largest + 32

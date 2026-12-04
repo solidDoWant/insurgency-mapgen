@@ -10,7 +10,7 @@ The build service runs the check (`POST /engine-checks`, see [build-gateway.md](
 
 One round server takes too long to do every measurement. So `mapgen.build.engine_check` splits the check into runs on at most 3 round servers. The round servers play at the same time. These are the runs:
 
-- `measure-1` and `measure-2` do the measurement steps: the reloads and the slide of each weapon. They split the weapons, the jump try and the mantle try between them, longest first, so each lane has about the same planned time (the cost table in `engine_check.py`). The log prints each step's game time (`phase step` lines).
+- `measure-1` and `measure-2` do the measurement steps: the reloads, the slide and the rack of each weapon. They split the weapons, the jump try, the mantle try and the kit rack try between them, longest first, so each lane has about the same planned time (the cost table in `engine_check.py`). The log prints each step's game time (`phase step` lines).
 - `aim` does the aim test: 5 standing rounds for each weapon at 8 views (the yaws 0, 90, 180 and 270, at the pitches 0 and -20). The bullets strike the aim wall, a wall of `fixture_measure` that takes bullet damage. The plugin logs where each bullet strikes it. After it, `fire-control` does the fire-control test on the same round server, with 2 puppets. The target of that test is a point on a wall, because coop keeps every puppet on Security.
 
 Every run plays at `host_timescale 4`. The plugin measures in game time, so the values do not change with the timescale.
