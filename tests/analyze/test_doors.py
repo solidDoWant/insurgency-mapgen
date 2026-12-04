@@ -167,5 +167,5 @@ def test_doors_analyzer_on_a_fixture_is_byte_identical_across_runs(tmp_path: Pat
     second = write(analyzer, FIXTURES, "fixture_checkpoint", tmp_path / "b").read_bytes()
     assert first == second
     document = json.loads(first)
-    assert document["results"].keys() == {"doors", "breakables"}
-    assert document["schema"] == {"name": "doors", "version": 2}
+    assert document["results"].keys() == {"doors", "breakables", "ladders", "surfaces_outside_nav"}
+    assert document["schema"] == {"name": "doors", "version": 3}

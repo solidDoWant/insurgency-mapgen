@@ -7,7 +7,7 @@ does, and `make docs-check` fails when the committed page differs.
 import sys
 from pathlib import Path
 
-from mapgen.analyze import INPUT_FILES, Registry, approaches, registered
+from mapgen.analyze import INPUT_FILES, Registry, approaches, climbs, registered
 from mapgen.analyze import exposure as exposure_analyzer
 from mapgen.analyze import objective_profile as profile
 from mapgen.analyze.output import FLOAT_PLACES
@@ -224,6 +224,29 @@ def _exposure_section() -> str:
     )
 
 
+def _climbs_section() -> str:
+    return (
+        "\n## Ladders and surfaces outside the nav\n\n"
+        "The `doors` analyzer lists every `func_ladder` and `func_simpleladder` brush with its top, bottom and "
+        f"length. A ladder is joined by the nav when a nav ladder has its top or bottom within "
+        f"{climbs.LADDER_MARGIN:g} "
+        "units of the brush.\n\n"
+        "It also lists flat, upward-facing tops in the collision mesh (brushes, and static props that have a "
+        "physics model) that the nav does not cover. A top is listed when all of these are true:\n\n"
+        f"- It is {climbs.MIN_HEIGHT:g} to {climbs.MAX_JUMP_HEIGHT:g} units above a nav area whose box is within "
+        f"{climbs.ADJACENT_MARGIN:g} units of it in x and y. {climbs.MAX_JUMP_HEIGHT:g} is the highest ledge a jump "
+        "clears (`docs/design/game-mechanics.md`). A nav area's height is the mean of its corners. The lowest "
+        "such rise is reported, with that area's id.\n"
+        f"- It is at least {climbs.HULL_WIDTH:g} by {climbs.HULL_WIDTH:g} units: both sides of its box are "
+        f"{climbs.HULL_WIDTH:g} or more, and its area is at least {climbs.HULL_WIDTH**2:g}.\n"
+        f"- The player hull height is free above it: {climbs.HULL_HEIGHT:g} units, the Source SDK standing hull. "
+        f"Rays go straight up from the centre and from four points inset {climbs.HULL_WIDTH / 2:g} units from the "
+        "box corners.\n"
+        f"- No nav area covers its centre within {climbs.STEP_HEIGHT:g} units (a step) in height.\n\n"
+        "Player clip brushes are not in the collision mesh, so a top that the game blocks with clip can be listed.\n"
+    )
+
+
 def render(registry: Registry) -> str:
     """The metrics page for every analyzer in registry."""
     lines = [_HEADER.replace("{places}", str(FLOAT_PLACES))]
@@ -241,6 +264,7 @@ def render(registry: Registry) -> str:
         + _approaches_section()
         + _sightlines_section()
         + _exposure_section()
+        + _climbs_section()
     )
 
 

@@ -37,7 +37,7 @@ Each metric has `count`, `min`, `q1`, `median`, `q3`, `max`, `min_at` and `max_a
 | --- | --- | --- | --- |
 | `approaches` | 1 | `<map>.nav`, `objectives` output | Per stage, the approaches to the objective (paths sharing no region) and ranked chokepoints. |
 | `bsp-limits` | 1 | `<map>.bsp` | Each BSP lump and the edict count as percent of the engine limit, and the top entity classes. |
-| `doors` | 2 | `<map>.bsp`, `<map>.nav`, `<map>.txt`, `objectives` output, `routes` output | Every door and breakable: how it opens or breaks, where it sits, its objectives and routes; for glass and breakable brushes, the nav connections that cross them. |
+| `doors` | 3 | `<map>.bsp`, `<map>.nav`, `<map>.txt`, `objectives` output, `routes` output | Every door and breakable: how it opens or breaks, where it sits, its objectives and routes; for glass and breakable brushes, the nav connections that cross them. Also the ladders and the surfaces a jump reaches that the nav leaves out. |
 | `entity-counts` | 1 | `<map>.bsp` | Number of BSP entities of each classname, and the total. |
 | `exposure` | 2 | `<map>.bsp`, `<map>.nav`, `approaches` output, `objectives` output, `routes` output | Per approach: share of its length that defenders near the objective see, and share with cover. |
 | `objective-profile` | 3 | `<map>.bsp`, `<map>.nav`, `objectives` output | Per stage: objective footprint, number of entrances and the defender-side nav areas that see it. |
@@ -114,3 +114,16 @@ The `exposure` analyzer walks each `approaches` polyline in steps of 64 units an
 **Cover.** For each step the analyzer tests the step and 8 directions at 64, 128 units (so within 128 units). A spot counts when the walk from the step to it, 18 units above the floor, is clear and its eye is not in solid geometry. A spot is full cover when a standing eye there is hidden from every defender position. It is crouch cover when a standing eye is seen but a crouching eye (40 units) is hidden from all of them. A step has full cover if any spot gives it, otherwise crouch cover if any spot gives it. `covered_share` is the steps with either, divided by all steps.
 
 Cover is geometry in the collision mesh (`mapgen.geometry.collision`). It stops sight and bullets alike. Doors, breakable objects and glass are not in it. There is no material penetration model. Displacements are in it. Solid static props are in it as their physics models (see Sightlines). Spots take the height of the step, so cover on a slope is approximate.
+
+## Ladders and surfaces outside the nav
+
+The `doors` analyzer lists every `func_ladder` and `func_simpleladder` brush with its top, bottom and length. A ladder is joined by the nav when a nav ladder has its top or bottom within 32 units of the brush.
+
+It also lists flat, upward-facing tops in the collision mesh (brushes, and static props that have a physics model) that the nav does not cover. A top is listed when all of these are true:
+
+- It is 1 to 48 units above a nav area whose box is within 24 units of it in x and y. 48 is the highest ledge a jump clears (`docs/design/game-mechanics.md`). A nav area's height is the mean of its corners. The lowest such rise is reported, with that area's id.
+- It is at least 32 by 32 units: both sides of its box are 32 or more, and its area is at least 1024.
+- The player hull height is free above it: 72 units, the Source SDK standing hull. Rays go straight up from the centre and from four points inset 16 units from the box corners.
+- No nav area covers its centre within 18 units (a step) in height.
+
+Player clip brushes are not in the collision mesh, so a top that the game blocks with clip can be listed.
