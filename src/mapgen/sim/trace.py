@@ -1,8 +1,10 @@
 """Reading anonymised human traces into the calibration's round records.
 
-A trace is one JSON document for one round (format: `docs/dev/human-trace.md`).
-It holds only random ids, so any key the format does not list (a name or a
-SteamID field, for example) is an error, as is a value outside its range.
+A trace is one JSON document for one round, plain or gzip-compressed (format:
+`docs/dev/human-trace.md`). It holds only random ids, so any key the format
+does not list (a name or a SteamID field, for example) is an error, as is a
+value outside its range. Version 1 holds positions and view angles; version 2
+(`mapgen.sim.trace_v2`) adds full samples, kits, settings and game events.
 The reader resamples the positions to `SAMPLE_SECONDS`, like the engine's
 telemetry, and returns a `RoundRecord`, so `distributions` compares it with
 engine and simulated rounds.
@@ -10,69 +12,38 @@ engine and simulated rounds.
 
 from __future__ import annotations
 
+import gzip
 import json
 import math
-import re
+import zlib
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Final
 
 from mapgen.sim.calibrate import SAMPLE_SECONDS, RoundRecord, _objectives
+from mapgen.sim.trace_fields import MAX_COORDINATE, MAX_SECONDS, TraceError, refuse_identities
+from mapgen.sim.trace_fields import identifier as _identifier
+from mapgen.sim.trace_fields import items as _list
+from mapgen.sim.trace_fields import keys as _keys
+from mapgen.sim.trace_fields import number as _number
+from mapgen.sim.trace_fields import obj as _object
+from mapgen.sim.trace_v2 import IDENTITY_EXEMPT, HumanTrace, parse_v2, round_record
+
+__all__ = ["HumanTrace", "TraceError", "load_trace", "parse", "read_trace"]
 
 SCHEMA_NAME: Final = "human-trace"
 SCHEMA_VERSION: Final = 1
+VERSIONS: Final = (1, 2)
 MIN_RATE: Final = 16.0
 MAX_RATE: Final = 128.0
 MAX_PLAYERS: Final = 64
 MAX_SAMPLES: Final = 2_000_000
 MAX_EVENTS: Final = 100_000
-MAX_COORDINATE: Final = 65536.0
-MAX_SECONDS: Final = 86_400.0
-ID_PATTERN: Final = re.compile(r"[0-9a-f]{32}")
+MAX_FILE_BYTES: Final = 1 << 30
+GZIP_MAGIC: Final = b"\x1f\x8b"
 TOP_KEYS: Final = frozenset({"schema", "version", "session", "rate_hz", "stages", "round_seconds", "players", "events"})
 PLAYER_KEYS: Final = frozenset({"id", "team", "start", "samples"})
 EVENT_KEYS: Final = {"kill": frozenset({"type", "t", "victim"}), "capture": frozenset({"type", "t"})}
-
-
-class TraceError(ValueError):
-    """The trace is malformed, carries identifying data or has values out of range."""
-
-
-def _number(value: object, where: str, low: float, high: float) -> float:
-    if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value):
-        raise TraceError(f"{where}: {value!r} is not a number")
-    if not low <= value <= high:
-        raise TraceError(f"{where}: {value!r} is outside {low} to {high}")
-    return float(value)
-
-
-def _keys(item: Mapping[str, object], allowed: frozenset[str], where: str) -> None:
-    extra = sorted(set(item) - allowed)
-    if extra:
-        raise TraceError(f"{where}: unknown field {extra[0]!r} (a trace holds no names or SteamIDs)")
-    missing = sorted(allowed - set(item))
-    if missing:
-        raise TraceError(f"{where}: missing field {missing[0]!r}")
-
-
-def _identifier(value: object, where: str) -> str:
-    if not isinstance(value, str) or not ID_PATTERN.fullmatch(value):
-        raise TraceError(f"{where}: must be a random lowercase hex id of 32 digits")
-    return value
-
-
-def _object(value: object, where: str) -> Mapping[str, object]:
-    if not isinstance(value, dict):
-        raise TraceError(f"{where}: not an object")
-    return value
-
-
-def _list(value: object, where: str, limit: int) -> Sequence[object]:
-    if not isinstance(value, list):
-        raise TraceError(f"{where}: not a list")
-    if len(value) > limit:
-        raise TraceError(f"{where}: more than {limit} entries")
-    return value
 
 
 def _player(raw: object, where: str, end: float, rate: float) -> tuple[str, float, list[tuple[float, float]]]:
@@ -139,12 +110,32 @@ def _event(
     return kind, t, rows[index]
 
 
-def parse(document: object) -> RoundRecord:
-    """The round record of a trace document already parsed from JSON."""
+def _version(document: object) -> tuple[Mapping[str, object], int]:
+    """The document as an object and its version."""
     top = _object(document, "trace")
+    if top.get("schema") != SCHEMA_NAME:
+        raise TraceError(f"schema: must be {SCHEMA_NAME!r}")
+    version = top.get("version")
+    if isinstance(version, bool) or version not in VERSIONS:
+        raise TraceError(f"version: must be one of {', '.join(map(str, VERSIONS))}")
+    assert isinstance(version, int)
+    return top, version
+
+
+def parse(document: object) -> RoundRecord:
+    """The round record of a trace document of either version, already parsed from JSON."""
+    top, version = _version(document)
+    if version == 2:
+        trace = parse_v2(top)
+        refuse_identities(top, "", IDENTITY_EXEMPT)
+        return round_record(trace)
+    record = _parse_v1(top)
+    refuse_identities(top, "", IDENTITY_EXEMPT)
+    return record
+
+
+def _parse_v1(top: Mapping[str, object]) -> RoundRecord:
     _keys(top, TOP_KEYS, "trace")
-    if top["schema"] != SCHEMA_NAME or top["version"] != SCHEMA_VERSION:
-        raise TraceError(f"trace: schema must be {SCHEMA_NAME} version {SCHEMA_VERSION}")
     _identifier(top["session"], "session")
     rate = _number(top["rate_hz"], "rate_hz", MIN_RATE, MAX_RATE)
     stages = int(_number(top["stages"], "stages", 1, 64))
@@ -179,15 +170,42 @@ def parse(document: object) -> RoundRecord:
     return RoundRecord(tuple(cells), tuple(sorted(lives)), tuple(kills), durations, censored)
 
 
-def read_trace(path: Path) -> RoundRecord:
-    """The round record of the trace file at `path`."""
+def _document(path: Path) -> object:
+    """The JSON document in the file at `path`, gzip-compressed or plain, at most `MAX_FILE_BYTES` of JSON."""
     try:
-        document = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError) as error:
+        with path.open("rb") as raw:
+            compressed = raw.read(2) == GZIP_MAGIC
+        with gzip.open(path, "rb") if compressed else path.open("rb") as stream:
+            data = stream.read(MAX_FILE_BYTES + 1)
+        if len(data) > MAX_FILE_BYTES:
+            raise TraceError(f"{path}: more than {MAX_FILE_BYTES} bytes of JSON")
+        return json.loads(data.decode("utf-8"))
+    except TraceError:
+        raise
+    except (OSError, EOFError, zlib.error, UnicodeError) as error:
         raise TraceError(f"{path}: {error}") from error
     except ValueError as error:
         raise TraceError(f"{path}: not JSON") from error
+
+
+def read_trace(path: Path) -> RoundRecord:
+    """The round record of the trace file at `path`, of either version."""
+    document = _document(path)
     try:
         return parse(document)
+    except TraceError as error:
+        raise TraceError(f"{path}: {error}") from error
+
+
+def load_trace(path: Path) -> HumanTrace:
+    """The whole version 2 trace at `path`: samples, kits, settings and events."""
+    document = _document(path)
+    try:
+        top, version = _version(document)
+        if version != 2:
+            raise TraceError("version: only version 2 holds the full trace")
+        trace = parse_v2(top)
+        refuse_identities(top, "", IDENTITY_EXEMPT)
+        return trace
     except TraceError as error:
         raise TraceError(f"{path}: {error}") from error

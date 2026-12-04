@@ -54,7 +54,7 @@ Each automated scenario lists its tests on its `Tests:` line, as pytest node IDs
 **Human traces**
 
 16. The trace format (schema version, random per-session ids with no names or SteamIDs, positions at 16 Hz or better, view direction, events) is documented, and a synthetic or operator-recorded fixture trace loads into the same occupancy, kill-location and lifetime distributions the calibration compares.
-    Tests: `tests/sim/test_trace.py::test_fixture_matches_the_distributions_of_the_same_events_as_engine_samples`, `tests/sim/test_trace.py::test_identifying_player_field_is_refused`, `tests/sim/test_trace.py::test_out_of_range_value_is_refused`
+    Tests: `tests/sim/test_trace.py::test_fixture_matches_the_distributions_of_the_same_events_as_engine_samples`, `tests/sim/test_trace.py::test_identifying_player_field_is_refused`, `tests/sim/test_trace.py::test_out_of_range_value_is_refused`, `tests/sim/test_trace_v2.py::test_v2_fixture_reads_to_the_round_record_of_its_paths`, `tests/sim/test_trace_v2.py::test_identity_key_is_refused_at_any_depth`, `tests/sim/test_trace_v2.py::test_out_of_range_value_is_refused_with_its_path`
 
 **Hierarchical policies**
 
