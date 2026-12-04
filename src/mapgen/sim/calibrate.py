@@ -486,7 +486,7 @@ def km_median(records: Sequence[RoundRecord]) -> float | None:
     for t, p in zip(survival.quantiles, survival.probabilities, strict=True):
         if p <= 0.5:
             return float(t)
-    return read_winner(directory / round_file(ROUND_LOGS, index))
+    return None
 
 
 def objectives_per_round(records: Sequence[RoundRecord]) -> float:
