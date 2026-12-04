@@ -342,6 +342,21 @@ class PushCandidate:
 
 
 @dataclass
+class PuppetAim:
+    """The aim knobs the puppets of a build ran with, and which aim path ran.
+
+    `path` is `intents` when the brain sent level-0 intents and `commands` when it sent plain commands.
+    The knobs have the simulator's names and units: seconds, degrees, seconds, degrees per second.
+    """
+
+    path: Literal["intents", "commands"]
+    reaction_time: float
+    aim_spread: float
+    tracking_lag: float
+    turn_rate: float
+
+
+@dataclass
 class PlaytestResult:
     """``map_load_crashed`` means the server crashed loading the map, or did not load it in time.
 
@@ -357,6 +372,8 @@ class PlaytestResult:
     objective_check: ObjectiveCheck | None = None
     # Push rounds only: each setting tried to start the round, in the order tried.
     push_candidates: list[PushCandidate] = field(default_factory=list)
+    # Rounds with puppets only: the aim knobs the puppets ran with.
+    puppet_aim: PuppetAim | None = None
     schema_version: int = SCHEMA_VERSION
 
 
@@ -402,6 +419,8 @@ class BuildSummary:
     plugin_compile_seconds: float | None = None
     # The builder image tag of the worker that ran the build (``None`` when the worker did not know it).
     builder_tag: str | None = None
+    # Rounds with puppets only: the aim knobs the puppets ran with, so the simulator can run at the same ones.
+    puppet_aim: PuppetAim | None = None
     files: list[str] = field(default_factory=list)
     schema_version: int = SCHEMA_VERSION
 

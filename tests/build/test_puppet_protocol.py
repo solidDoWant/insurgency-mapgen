@@ -28,6 +28,7 @@ from mapgen.build.puppet_level0 import (
     STUCK_SECONDS,
     STUCK_SPEED,
     TARGET_HALF_WIDTH,
+    AimKnobs,
     TickAim,
     fire_cone,
 )
@@ -329,7 +330,6 @@ def test_the_plugin_runs_level_zero_with_the_simulator_s_constants() -> None:
         return float(found.group(1))
 
     assert define("INTENT_SCHEMA_VERSION") == INTENT_SCHEMA_VERSION
-    assert define("REACTION_SECONDS") == MIN_REACTION
     assert define("MAX_SPEED") == MAX_SPEED
     assert define("MAX_CROUCH_SPEED") == MAX_CROUCH_SPEED
     assert define("FIRE_CONE") == FIRE_CONE
@@ -351,6 +351,9 @@ def test_the_plugin_runs_level_zero_with_the_simulator_s_constants() -> None:
     turn = re.search(r'"mapgen_puppet_turn_rate", "([\d.]+)"', source)
     assert turn is not None
     assert float(turn.group(1)) == TURN_RATE
+    reaction = re.search(r'"mapgen_puppet_reaction_time", "([\d.]+)"', source)
+    assert reaction is not None
+    assert float(reaction.group(1)) == MIN_REACTION
     primitives = re.search(r"PRIMITIVE_NAMES(?:\[\])+\s*=\s*\{([^}]*)\}", source)
     assert primitives is not None
     assert tuple(re.findall(r'"(\w+)"', primitives.group(1))) == PRIMITIVES
@@ -712,7 +715,8 @@ def test_the_plugin_turns_the_view_by_the_barrel_error_at_most_the_turn_rate() -
     )
     assert "TurnToward(view[1], wanted[1]" not in run
     held = _function(source, "HeldCommandView")
-    assert "SteerBarrel(client, eye, target, 0.0, 0.0, g_turnRate.FloatValue * GetTickInterval(), view);" in held
+    # A command without an intent steers to its target plus the aim error the brain drew, as an intent does.
+    assert "SteerBarrel(client, eye, target, g_aimError[client][0], g_aimError[client][1], step, view);" in held
     # Each command starts with no steer error, so a tick that does not steer cannot fire on an old one.
     command_start = source[source.index("public Action OnPlayerRunCmd") :]
     assert command_start.index("g_steerErr[client] = -1.0;") < command_start.index(
@@ -995,7 +999,7 @@ def test_the_plugin_switches_a_weapon_that_fires_on_its_own_to_one_round_per_pre
     assert "INS_FIREMODE" in {b.strip() for b in cleared.group(1).split("|")}
 
 
-def test_the_plugin_aims_and_traces_at_the_live_target_led_by_its_velocity() -> None:
+def test_the_plugin_aims_the_view_at_the_lagged_target_and_traces_at_the_live_one() -> None:
     source = puppet_source()
 
     lead = _function(source, "Lead")
@@ -1004,10 +1008,15 @@ def test_the_plugin_aims_and_traces_at_the_live_target_led_by_its_velocity() -> 
     live = _function(source, "LiveTarget")
     assert "GetClientEyePosition(other, out);" in live
     assert "Lead(other, out);" in live
-    # Every tick, the view and the line of fire use the led eye position of the target.
-    assert "LiveTarget(other, target);" in _function(source, "RunIntent")
-    assert "LiveTarget(other, target);" in _function(source, "HeldCommandView")
+    # The view trails the target by the tracking lag on both paths; the line of fire checks the live target.
+    for view in ("RunIntent", "HeldCommandView"):
+        body = _function(source, view)
+        assert "LaggedTarget(other, target);" in body
+        assert "LiveTarget(" not in body
     assert "LiveTarget(other, target);" in _function(source, "CheckLineOfFire")
+    lagged = _function(source, "LaggedTarget")
+    assert "g_trackingLag.FloatValue" in lagged
+    assert "RecordEyeHistory();" in _function(source, "OnGameFrame")
     reaches = _function(source, "ShotReaches")
     assert "Lead(other, points[p]);" in reaches
     assert reaches.index("CHEST_HEIGHT_SHARE") < reaches.index("Lead(other, points[p]);")
@@ -1704,3 +1713,53 @@ def test_an_observation_names_its_own_team_and_a_team_other_than_security_or_ins
     bad["observations"][1]["team"] = 4
     with pytest.raises(PolicyFormatError, match="team"):
         read_request(json.dumps(bad).encode(), lambda _: 0)
+
+
+def test_the_plugin_s_aim_settings_default_to_the_aim_knobs() -> None:
+    source = puppet_source()
+    knobs = AimKnobs()
+
+    def default(name: str) -> float:
+        found = re.search(rf'"mapgen_puppet_{name}", "([\d.]+)"', source)
+        assert found is not None, name
+        return float(found.group(1))
+
+    assert default("reaction_time") == knobs.reaction_time
+    assert default("tracking_lag") == knobs.tracking_lag
+    assert default("turn_rate") == knobs.turn_rate
+    # Each line the build writes sets a setting the plugin creates.
+    for line in knobs.convar_lines():
+        assert f'CreateConVar("{line.split()[0]}"' in source
+
+
+def test_both_aim_paths_wait_the_reaction_time_from_when_the_target_is_in_sight() -> None:
+    source = puppet_source()
+
+    waits = _function(source, "AimWaits")
+    assert "if (!Sees(client, other))" in waits
+    assert "since = -1.0;" in waits
+    assert "since + g_reactionTime.FloatValue" in waits
+    assert "AimWaits(client, other, now, g_aimSince[client])" in _function(source, "RunIntent")
+    held = _function(source, "HeldCommandView")
+    assert "AimWaits(client, other, now, g_commandAimSince[client])" in held
+    assert "if (aiming && !waits)" in held
+    assert "g_commandAimSince[client] = GetGameTime();" in _function(source, "ApplyCommand")
+
+
+def test_a_command_without_an_intent_carries_its_aim_error_to_the_plugin() -> None:
+    aimed = WireCommand(player=3, move="stop", stance="stand", aim=AimAgent(9), fire=True, aim_error=(1.25, -0.5))
+    idle = WireCommand(player=4, move="stop", stance="stand", aim=None, fire=False)
+
+    body = write_response([aimed, idle])
+    sent = json.loads(body)["commands"]
+
+    assert sent[0]["aim_error"] == [1.25, -0.5]
+    assert "aim_error" not in sent[1]
+    assert read_response(body) == [aimed, idle]
+    sent[0]["aim_error"] = [1.25]
+    short = json.dumps({"commands": sent, "schema_version": 1}).encode()
+    with pytest.raises(PolicyFormatError, match="aim_error"):
+        read_response(short)
+    apply = _function(puppet_source(), "ApplyCommand")
+    assert "if (!ReadAimError(command, aimError))" in apply
+    assert "g_aimError[client][0] = aimError[0];" in apply

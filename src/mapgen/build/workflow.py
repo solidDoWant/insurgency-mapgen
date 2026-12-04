@@ -239,6 +239,7 @@ async def _play(activity: str, build: BuildInput, summary: BuildSummary) -> None
     summary.stages_reached = max(reached) if reached else None
     summary.objective_check = played.objective_check
     summary.push_candidates = played.push_candidates
+    summary.puppet_aim = played.puppet_aim
     summary.files += played.files
     if played.status == "ok":
         summary.state = "succeeded"

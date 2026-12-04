@@ -1,6 +1,7 @@
 """The puppets' per-tick level 0: aim between the brain's 10 Hz intents follows the aim model."""
 
 import math
+import statistics
 from itertools import pairwise
 
 import pytest
@@ -18,9 +19,11 @@ from mapgen.build.puppet_level0 import (
     STUCK_SECONDS,
     STUCK_SPEED,
     AimErrors,
+    AimKnobs,
     FireDecision,
     LineOfFireHold,
     StuckGuard,
+    TargetHistory,
     TickAim,
     aim_key,
     fire_decision,
@@ -513,3 +516,87 @@ def test_a_walk_with_no_teammate_close_ahead_keeps_its_point() -> None:
     point = spaced_move_point(here, goal, [Contact(5, (SPACING_AHEAD, 0.0, 0.0))])
     line_at_ally = point[1] * SPACING_AHEAD / point[0]
     assert abs(line_at_ally) == pytest.approx(LATERAL_SPACING)
+
+
+def _approach(aim: TickAim, appear: float, seconds: float, target: tuple[float, float]) -> list[tuple[float, float]]:
+    """Tick an agent target that is out of sight until `appear` and then in sight; the view after each tick."""
+    views = []
+    for n in range(round(seconds / TICK)):
+        now = n * TICK
+        views.append(aim.tick(("agent", 7), target if now >= appear - 1e-9 else None, (0.0, 0.0), now, TICK))
+    return views
+
+
+@pytest.mark.parametrize("reaction", [0.15, 0.3, 0.6])
+def test_a_target_that_comes_into_sight_is_not_turned_to_before_the_reaction_time(reaction: float) -> None:
+    appear = 1.0
+    views = _approach(TickAim(knobs=AimKnobs(reaction_time=reaction)), appear, 2.5, (40.0, 0.0))
+    first = round(appear / TICK)
+    react = math.ceil(reaction / TICK - 1e-9)
+
+    # The aim key was held the whole time: only sight starts the reaction time.
+    assert all(v == (0.0, 0.0) for v in views[: first + react])
+    assert views[first + react] != (0.0, 0.0)
+
+
+def test_a_target_that_leaves_sight_waits_the_reaction_time_again_when_it_comes_back() -> None:
+    aim = TickAim()
+    for n in range(64):
+        aim.tick(("agent", 7), (40.0, 0.0), (0.0, 0.0), n * TICK, TICK)
+    held = (aim.yaw, aim.pitch)
+    aim.tick(("agent", 7), None, (0.0, 0.0), 64 * TICK, TICK)
+    back = [aim.tick(("agent", 7), (-40.0, 0.0), (0.0, 0.0), (65 + n) * TICK, TICK) for n in range(40)]
+    react = math.ceil(MIN_REACTION / TICK - 1e-9)
+
+    assert all(v == held for v in back[: react - 1])
+    assert back[react] != held
+
+
+@pytest.mark.parametrize("rate", [90.0, 360.0, 720.0])
+def test_the_view_turns_no_faster_than_the_turn_rate_knob(rate: float) -> None:
+    aim = TickAim(knobs=AimKnobs(reaction_time=0.0, turn_rate=rate))
+    yaws = [aim.tick(("point", (0.0, 0.0, 0.0)), (170.0, 0.0), (0.0, 0.0), n * TICK, TICK)[0] for n in range(32)]
+    steps = [abs(wrap(b - a)) for a, b in pairwise([0.0, *yaws])]
+
+    assert max(steps) == pytest.approx(rate * TICK)
+
+
+def test_the_view_settles_on_the_target_plus_the_aim_error() -> None:
+    aim = TickAim(knobs=AimKnobs(reaction_time=0.0))
+    for n in range(128):
+        view = aim.tick(("agent", 7), (30.0, 5.0), (2.5, -1.25), n * TICK, TICK)
+
+    assert view == pytest.approx((32.5, 3.75))
+
+
+@pytest.mark.parametrize("spread", [0.5, 1.5, 4.0])
+def test_the_aim_errors_spread_as_the_aim_spread_knob(spread: float) -> None:
+    errors = AimErrors(11, spread)
+    draws = [errors.error_for(1, ("agent", n)) for n in range(4000)]
+    yaws = [d[0] for d in draws]
+    pitches = [d[1] for d in draws]
+
+    assert statistics.pstdev(yaws) == pytest.approx(spread, rel=0.05)
+    assert statistics.pstdev(pitches) == pytest.approx(spread, rel=0.05)
+
+
+@pytest.mark.parametrize(("lag", "seen"), [(0.0, 64.0), (TICK, 63.0), (0.1, 57.0), (2.0, 1.0)])
+def test_the_view_aims_at_where_the_target_was_the_tracking_lag_ago(lag: float, seen: float) -> None:
+    history = TargetHistory()
+    # The target walks one unit along x per tick; at tick 64 it stands at x = 64.
+    for n in range(65):
+        history.record(n * TICK, (float(n), 0.0, 0.0))
+
+    # Tick 0 is no longer kept: 64 samples reach back to tick 1.
+    assert history.at(64 * TICK, lag) == (seen, 0.0, 0.0)
+
+
+def test_the_aim_knobs_set_the_plugin_settings_and_default_to_the_simulator_s_values() -> None:
+    knobs = AimKnobs()
+
+    assert knobs.to_dict() == {"reaction_time": 0.3, "aim_spread": 1.5, "tracking_lag": 0.1, "turn_rate": 360.0}
+    assert AimKnobs(reaction_time=0.25, tracking_lag=0.05, turn_rate=180.0).convar_lines() == [
+        "mapgen_puppet_reaction_time 0.25",
+        "mapgen_puppet_tracking_lag 0.05",
+        "mapgen_puppet_turn_rate 180.0",
+    ]

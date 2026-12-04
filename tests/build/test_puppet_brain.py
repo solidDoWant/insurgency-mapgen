@@ -29,6 +29,8 @@ from mapgen.build.puppet_level0 import (
     INSURGENT_TEAM,
     SECURITY_TEAM,
     SIDESTEP_DISTANCE,
+    AimErrors,
+    AimKey,
     EnginePlayer,
     aim_player,
     contacts,
@@ -54,6 +56,7 @@ from mapgen.sim.jaxscripted import JaxScriptedAttackerFactory, JaxTeamPolicy
 from mapgen.sim.map import SimMap
 from mapgen.sim.policy import (
     AimAgent,
+    AimPoint,
     Command,
     Contact,
     ObjectiveState,
@@ -185,6 +188,14 @@ def _simulated(
     return out
 
 
+def _wire_aim_key(command: WireCommand) -> AimKey:
+    if isinstance(command.aim, AimAgent):
+        return ("agent", command.aim.agent)
+    if isinstance(command.aim, AimPoint):
+        return ("point", command.aim.point)
+    return None
+
+
 def _expected_wire(sim: SimMap, body: bytes, decided: list[tuple[Command, Intent | None]]) -> list[WireCommand]:
     graph = sim.graph()
     observations = read_request(body, area_locator(sim)).observations
@@ -202,9 +213,15 @@ def test_the_brain_gives_the_commands_the_simulator_policy_gives_for_the_same_ob
     bodies = _requests()
 
     expected = _simulated(sim, JaxScriptedAttackerFactory(), bodies)
+    # The brain adds the aim error of the round's draw to each command, as it does to an intent.
+    errors = AimErrors(derive_seed(SEED, ATTACK) + 2)
 
     for body, decided in zip(bodies, expected, strict=True):
-        assert read_response(brain.handle(body)) == read_response(write_response(_expected_wire(sim, body, decided)))
+        wire = [
+            replace(w, aim_error=errors.error_for(w.player, _wire_aim_key(w)))
+            for w in _expected_wire(sim, body, decided)
+        ]
+        assert read_response(brain.handle(body)) == read_response(write_response(wire))
     assert any(c.fire for step in expected for c, _ in step)
 
 

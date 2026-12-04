@@ -39,8 +39,9 @@
 // The view turns so that the barrel, not the view, points at the aim target: free aim and sway hold
 // the barrel a few degrees off the view, and the bullets follow the barrel (SteerBarrel). It turns at
 // most mapgen_puppet_turn_rate degrees per game second, so it never snaps; with no aim target it
-// turns toward the wished move. The brain applies the aim
-// model (reaction delay, aim error) when it picks the target. OnPlayerRunCmd writes the view to the
+// turns toward the wished move. A new target, or one that comes back into sight, is turned to only
+// mapgen_puppet_reaction_time game seconds later, and the view aims at where the target was
+// mapgen_puppet_tracking_lag game seconds ago. The brain draws the aim error for each target. OnPlayerRunCmd writes the view to the
 // player as well as to the user command, and converts the wished move into the command's forward and
 // side input in the frame of that view. A puppet fires only at a living enemy whose eyes it sees.
 // A wished move that leaves the puppet still for STUCK_SECONDS makes it jump and step aside for
@@ -53,7 +54,7 @@
 // every tick, between the brain's 10 Hz answers, as mapgen.sim.kinematics does in the simulator:
 // walk to a point at the asked speed, cut to the game's speed; the primitives pie_corner, peek and
 // strafe_shoot, with the simulator's constants; and smooth aim, which turns to a new aim target only
-// REACTION_SECONDS after the plugin first holds it, then at most the turn rate so that the barrel
+// mapgen_puppet_reaction_time after the plugin first holds it in sight, then at most the turn rate so that the barrel
 // points at the target plus the aim error the brain drew for it, and fires only with the barrel
 // within FIRE_CONE degrees of the target. mapgen.build.puppet_level0 is the Python form of this aim. A command without an
 // intent runs as before.
@@ -136,7 +137,9 @@
 #define AIM_POINT 2
 
 // Level 0 of intents, the same values as mapgen.sim.limits and mapgen.sim.kinematics.
-#define REACTION_SECONDS 0.3
+// The eye positions kept for each player, one per game frame: enough for a tracking lag of one second
+// at 64 ticks per second, as mapgen.build.puppet_level0.TargetHistory keeps them.
+#define HISTORY_TICKS 64
 #define FIRE_CONE 5.0
 // The barrel offset estimate, as mapgen.build.puppet_level0: each tick it moves OFFSET_GAIN of the way
 // toward the offset read from the game and stays within MAX_BARREL_OFFSET degrees, the free-aim
@@ -236,6 +239,8 @@ ConVar g_count;
 ConVar g_insurgentCount;
 ConVar g_url;
 ConVar g_turnRate;
+ConVar g_reactionTime;
+ConVar g_trackingLag;
 Handle g_forceRespawn = null;
 // CINSPlayer::ForceChangeTeam(int): seats an Insurgent puppet, which the co-op join rules refuse.
 Handle g_forceChangeTeam = null;
@@ -309,6 +314,16 @@ int g_heldAimKind[MAXPLAYERS + 1];
 int g_heldAimAgent[MAXPLAYERS + 1];
 float g_heldAimPoint[MAXPLAYERS + 1][3];
 float g_aimSince[MAXPLAYERS + 1];
+// A held command's aim error (yaw, pitch up, in degrees) and the game time its target was first held
+// in sight.
+float g_aimError[MAXPLAYERS + 1][2];
+float g_commandAimSince[MAXPLAYERS + 1];
+// The eye position of every player in each of the last HISTORY_TICKS game frames, and its game time;
+// g_historyNext is the slot written next and g_historyCount how many slots hold a sample.
+float g_historyEye[MAXPLAYERS + 1][HISTORY_TICKS][3];
+float g_historyTime[MAXPLAYERS + 1][HISTORY_TICKS];
+int g_historyNext[MAXPLAYERS + 1];
+int g_historyCount[MAXPLAYERS + 1];
 int g_heldPrimitive[MAXPLAYERS + 1];
 float g_heldPrimitivePoint[MAXPLAYERS + 1][3];
 int g_heldPrimitiveSide[MAXPLAYERS + 1];
@@ -418,6 +433,8 @@ public void OnPluginStart()
     g_insurgentCount = CreateConVar("mapgen_puppet_insurgent_count", "0", "Number of Insurgent puppets", _, true, 0.0, true, float(MAX_PUPPETS));
     g_url = CreateConVar("mapgen_puppet_url", "http://127.0.0.1:27080/step", "The brain's step URL");
     g_turnRate = CreateConVar("mapgen_puppet_turn_rate", "360.0", "Largest view turn in degrees per game second", _, true, 1.0);
+    g_reactionTime = CreateConVar("mapgen_puppet_reaction_time", "0.3", "Game seconds from a target coming into sight to the first turn toward it", _, true, 0.0, true, 5.0);
+    g_trackingLag = CreateConVar("mapgen_puppet_tracking_lag", "0.1", "Game seconds the view trails a moving target by", _, true, 0.0, true, 0.9);
     g_fireAngles = CreateConVar("mapgen_puppet_fire_angles", "3", "Where the puppet's view is written besides the command and the player: 1 the eye-angle netprops, 2 the view model, 3 both, 0 neither", _, true, 0.0, true, 3.0);
     MeasureCreateConVars();
     FireControlCreateConVars();
@@ -665,6 +682,8 @@ void ResetCommand(int client)
     g_pronePressed[client] = false;
     g_hasIntent[client] = false;
     g_heldAimKind[client] = AIM_NONE;
+    g_aimError[client][0] = 0.0;
+    g_aimError[client][1] = 0.0;
     g_heldPrimitive[client] = PRIMITIVE_NONE;
     g_blockedSince[client] = -1.0;
     g_lastBlocker[client] = 0;
@@ -1233,24 +1252,9 @@ bool ReadIntent(JSONObject intent, int client)
         }
     }
     float aimError[2];
-    if (intent.HasKey("aim_error"))
+    if (!ReadAimError(intent, aimError))
     {
-        JSONArray error = view_as<JSONArray>(intent.Get("aim_error"));
-        if (error == null)
-        {
-            return false;
-        }
-        bool ok = error.Length == 2;
-        if (ok)
-        {
-            aimError[0] = error.GetFloat(0);
-            aimError[1] = error.GetFloat(1);
-        }
-        delete error;
-        if (!ok)
-        {
-            return false;
-        }
+        return false;
     }
     int aimKind = AIM_NONE;
     int aimAgent = 0;
@@ -1286,6 +1290,31 @@ bool ReadIntent(JSONObject intent, int client)
 
 // Applies one command. COMMAND_NOT_PUPPET when its player is not a puppet and COMMAND_BAD when it
 // is malformed, with the field at fault in `field`; nothing of it is applied then.
+// Reads the optional `aim_error` of `object` (yaw, pitch up, in degrees) into `error`, 0 when absent;
+// false when it is not a list of two numbers.
+bool ReadAimError(JSONObject object, float error[2])
+{
+    error[0] = 0.0;
+    error[1] = 0.0;
+    if (!object.HasKey("aim_error"))
+    {
+        return true;
+    }
+    JSONArray list = view_as<JSONArray>(object.Get("aim_error"));
+    if (list == null)
+    {
+        return false;
+    }
+    bool ok = list.Length == 2;
+    if (ok)
+    {
+        error[0] = list.GetFloat(0);
+        error[1] = list.GetFloat(1);
+    }
+    delete list;
+    return ok;
+}
+
 int ApplyCommand(JSONObject command, char[] field, int fieldSize)
 {
     int client = GetClientOfUserId(command.GetInt("player"));
@@ -1360,6 +1389,12 @@ int ApplyCommand(JSONObject command, char[] field, int fieldSize)
             return COMMAND_BAD;
         }
     }
+    float aimError[2];
+    if (!ReadAimError(command, aimError))
+    {
+        strcopy(field, fieldSize, "aim_error");
+        return COMMAND_BAD;
+    }
     bool hasIntent = command.HasKey("intent") && !command.IsNull("intent");
     if (hasIntent)
     {
@@ -1379,10 +1414,14 @@ int ApplyCommand(JSONObject command, char[] field, int fieldSize)
     if (aimKind != g_aimKind[client] || aimAgent != g_aimAgent[client]
         || (aimKind == AIM_POINT && GetVectorDistance(aimPoint, g_aimPoint[client]) > 0.0))
     {
-        // A new target of a held command: the offset read for the old one does not hold.
+        // A new target of a held command: the offset read for the old one does not hold, and the
+        // reaction time starts again.
         g_barrelOffset[client][0] = 0.0;
         g_barrelOffset[client][1] = 0.0;
+        g_commandAimSince[client] = GetGameTime();
     }
+    g_aimError[client][0] = aimError[0];
+    g_aimError[client][1] = aimError[1];
     g_aimKind[client] = aimKind;
     g_aimAgent[client] = aimAgent;
     g_aimPoint[client] = aimPoint;

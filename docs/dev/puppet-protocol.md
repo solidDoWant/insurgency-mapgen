@@ -31,7 +31,7 @@ Once per game second, during a round, the plugin writes one line for each living
 `mapgen_puppet input uid=U move=M stance=S aim=A fire=F muzzle_err=ME steer_err=SE fire_cone=FC usercmds=C runcmds=N buttons=B vel=X,Y,Z angles=P,Y read_vel=VX,VY,VZ read_angles=RP,RY weapon=W clip=K shots=H sprint=R t=T`
 
 - `move`, `stance` and `fire` are the command that the puppet holds. `move` is `point` for a move to a point. `aim` is `none`, `agent` or `point`. For a command with an intent, `aim` is the aim of the intent. `fire` is the fire that the brain asked for. The plugin presses the fire button (bit 0 of `buttons`) only when the aim target is a living enemy that the puppet sees, the barrel is inside the fire cone (see [Barrel aim](#barrel-aim)), and no teammate is in the line of fire (see [Line of fire](#line-of-fire)).
-- `muzzle_err`, `steer_err` and `fire_cone` are the values of the last user command, in degrees (see [Barrel aim](#barrel-aim)). `muzzle_err` is the angle between the barrel and the line from the muzzle to the live aim point. `steer_err` is the angle between the barrel and the point that the plugin steers it to: the target plus the aim error. `fire_cone` is the largest `steer_err` that lets the puppet fire. Each value is -1.0 when the puppet has no living target. `steer_err` is also -1.0 when the puppet did not turn toward its target in that user command, for example during the reaction time.
+- `muzzle_err`, `steer_err` and `fire_cone` are the values of the last user command, in degrees (see [Barrel aim](#barrel-aim)). `muzzle_err` is the angle between the barrel and the line from the muzzle to the live aim point. `steer_err` is the angle between the barrel and the point that the plugin steers it to: the lagged target plus the aim error. `fire_cone` is the largest `steer_err` that lets the puppet fire. Each value is -1.0 when the puppet has no living target. `steer_err` is also -1.0 when the puppet did not turn toward its target in that user command, for example during the reaction time.
 - When the puppet aims at a living player, `aim` is `agent:ID team=TEAM target_live=X,Y,Z target_brain=BX,BY,BZ brain_shift=D range=R aim_angles=P,Y blocked=B los=L aim_err=E`. `ID` is the user id of the target and `TEAM` its team (2 is Security, 3 is Insurgents). `target_live` is the live aim point (see [Live target](#live-target)). `target_brain` is the position of the feet of the target in the request that the brain answered last, or `none` when that request did not show the target to the puppet. `brain_shift` is the distance from that position to the feet of the target now, or -1.0 for `none`. `range` is the distance from the eye of the puppet to the live aim point. `aim_angles` are the view angles (pitch, yaw) from the eye of the puppet to the target, without the aim error. `blocked` is the user id of the teammate that stopped the last shot, or 0. `los` is 1 when the shot trace of the last user command reached the target, else 0 (see [Line of fire](#line-of-fire)). `aim_err` is the angle in degrees between the view that the puppet holds and the line from its eye to the live aim point.
 - `usercmds` is the number of user commands that the plugin gave the game for the puppet in the last second. A user command is the input of one player for one tick. No network client sends user commands for a puppet. So, in each game frame, the plugin gives the game one user command for each living puppet with `CBasePlayer::ProcessUsercmds`. The game bots get their user commands in the same way. If `usercmds` is 0 in a round, the plugin has no `ProcessUsercmds` (see `unsupported reason=no_usercmd_gamedata`).
 - `runcmds` is the number of times that `OnPlayerRunCmd` ran for the puppet in the last second. The engine calls `OnPlayerRunCmd` once for each user command that it runs for a player. If `runcmds` is 0, the engine ran no user command for the puppet, and the plugin cannot move it.
@@ -46,7 +46,24 @@ The move input is in the frame of the view: `vel` is forward and side (positive 
 
 ## Live target
 
-The brain names the target by its user id, not by a position. In each tick, the plugin reads the live eye position of the target from the game. It adds the velocity of the target times one tick (`GetTickInterval`), because the target moves while the user command runs. This point is the live aim point. The view, the shot traces and the line-of-fire check use it. The chest point of the shot trace gets the same lead.
+The brain names the target by its user id, not by a position. In each tick, the plugin reads the live eye position of the target from the game. It adds the velocity of the target times one tick (`GetTickInterval`), because the target moves while the user command runs. This point is the live aim point. The shot traces and the line-of-fire check use it. The chest point of the shot trace gets the same lead.
+
+The view does not use the live aim point. It aims at the lagged aim point: the eyes of the target where they were `mapgen_puppet_tracking_lag` game seconds ago (see [Aim knobs](#aim-knobs)). In each game frame, the plugin records the eye position of every living player and keeps the last 64. The lagged aim point is the newest record at or before the lag, or the oldest record when none is that old. `mapgen.build.puppet_level0.TargetHistory` is the Python form. So the view trails a moving target, and the barrel reaches the fire cone of the live target later or not at all.
+
+## Aim knobs
+
+Four knobs set how human the aim of a puppet is. They have the names and the units of the level-0 knobs of the simulator. `mapgen.build.puppet_level0.AimKnobs` holds them. The build worker writes the plugin settings into `mapgen_puppet.cfg` and gives the aim spread to the brain. The build summary records the values in `puppet_aim` (see the [build summary](../user/build-summary.md)).
+
+| Knob | Unit | Default | Plugin setting | What it does |
+| --- | --- | --- | --- | --- |
+| `reaction_time` | s | 0.3 | `mapgen_puppet_reaction_time` | The view holds still for this time after the target changes, or after an agent target comes into sight again. The plugin checks sight in each tick, with the sight rule of the request (world geometry only). |
+| `aim_spread` | degrees | 1.5 | none (the brain) | The standard deviation of the aim error on each axis. The brain draws one error for each new target of a puppet. |
+| `tracking_lag` | s | 0.1 | `mapgen_puppet_tracking_lag` | The view aims at where the target was this long ago (see [Live target](#live-target)). |
+| `turn_rate` | degrees per s | 360 | `mapgen_puppet_turn_rate` | The largest turn of the view on each axis. |
+
+The defaults are interim values, with no measured source. No human traces exist yet. The reaction time, the aim spread and the turn rate are the values of the simulator (`mapgen.sim.limits`), so that calibration runs the simulator and the puppets with the same values. The reaction time is in the 150 to 600 ms range that training samples (decision 73 of the playtest-model design). The tracking lag is the planner's interim value. No published human-factors value is cited for any knob. Human traces replace the values when they exist.
+
+The same knobs apply to a command with an intent and to one without. The puppet fires only after the reaction time, because it fires only when the barrel is inside the fire cone of the point it steers to.
 
 ## Barrel aim
 
@@ -237,7 +254,8 @@ The brain sends this document:
 
 - `move` is one of `stop`, `n`, `ne`, `e`, `se`, `s`, `sw`, `w` or `nw`, or `{"point": [x, y, z]}`. A direction is a compass direction on the map plane. `+x` is east and `+y` is north. The puppet walks toward a point. It stops when it is less than 16 units away in x and y.
 - `stance` is `stand`, `crouch` or `prone`.
-- `aim` is `null`, `{"agent": userid}` or `{"point": [x, y, z]}`. The view turns so that the barrel points at the eyes of the agent or at the point (see [Barrel aim](#barrel-aim)). It turns at most `mapgen_puppet_turn_rate` degrees per game second (360 by default), so it does not jump. The brain adds the reaction delay and the aim error of the aim model when it picks the target.
+- `aim` is `null`, `{"agent": userid}` or `{"point": [x, y, z]}`. After the reaction time, the view turns so that the barrel points at the lagged eyes of the agent, or at the point, plus `aim_error` (see [Aim knobs](#aim-knobs) and [Barrel aim](#barrel-aim)). It turns at most `mapgen_puppet_turn_rate` degrees per game second, so it does not jump.
+- `aim_error` is in a command with an `aim` and no `intent`. It has the form and the meaning of the `aim_error` of an intent (see [Intents](#intents)). It is optional for the plugin, and 0 when it is not there.
 - `fire` is `true` or `false`.
 
 - `intent` is optional. When a command has it, the plugin runs the intent every tick (see [Intents](#intents)). The other fields of the command must still be valid.
@@ -261,7 +279,7 @@ An intent is the level-0 order of one bot (`mapgen.sim.intent.Intent`): where to
 The plugin keeps the last intent of each puppet. In each tick, in `OnPlayerRunCmd`, it runs level 0 as the simulator does (`mapgen.sim.kinematics`). The brain decides 10 times per game second, and the server runs 64 ticks per game second, so the plugin fills the ticks between two answers:
 
 - Move. The puppet walks toward `move_point` at `speed`. The speed is cut to the speed of the game for the stance. A primitive replaces the walk. The plugin computes the point where the primitive puts the puppet in this tick, with the constants of the simulator, and steers to it.
-- Aim. The aim target is `aim_at`, then `aim_point`, then the point of a `peek` or a `strafe_shoot`. When the target changes, the view does not turn for the reaction time of the aim model (0.3 game seconds). Then it turns so that the barrel points at the target plus `aim_error` (see [Barrel aim](#barrel-aim)), at most `mapgen_puppet_turn_rate` degrees per game second. The view never jumps. The puppet fires only when the barrel points inside the fire cone (see [Barrel aim](#barrel-aim)).
+- Aim. The aim target is `aim_at`, then `aim_point`, then the point of a `peek` or a `strafe_shoot`. When the target changes, or an agent target comes back into sight, the view does not turn for `mapgen_puppet_reaction_time` game seconds. Then it turns so that the barrel points at the lagged target plus `aim_error` (see [Barrel aim](#barrel-aim)), at most `mapgen_puppet_turn_rate` degrees per game second. The view never jumps. The puppet fires only when the barrel points inside the fire cone (see [Barrel aim](#barrel-aim)).
 - Fire. The puppet fires only when `fire` is true, the target is an `aim_at` player of the other team that is alive and in sight, and the view is within 5 degrees of the target.
 
 When no good answer comes for 1.0 game second, the plugin stops the walk, the primitive and the fire of the intent. The aim stays. `mapgen.build.puppet_level0` is the Python form of the aim in each tick. Its tests show that the view turns no faster than the aim model allows. A test also makes sure that the constants in the plugin source are the constants of the simulator.
@@ -283,7 +301,7 @@ Comparisons of the engine and the simulator use the policy commands, not the wir
 `mapgen.build.brain` is the brain. With `puppets: N` in the build options, the worker does this for each round server:
 
 - It builds the simulator map of the played map once, from the BSP, the nav and the map script in the server's `maps` folder.
-- It starts a `BrainServer` on `127.0.0.1`, on port 27080 for round 1, 27081 for round 2, and so on. It writes `mapgen_puppet.cfg` for that round server, with `mapgen_puppet_count` and `mapgen_puppet_url`.
+- It starts a `BrainServer` on `127.0.0.1`, on port 27080 for round 1, 27081 for round 2, and so on. It writes `mapgen_puppet.cfg` for that round server, with `mapgen_puppet_count`, `mapgen_puppet_url` and the plugin settings of the [aim knobs](#aim-knobs).
 - It loads the plugin `mapgen_puppet` into the round server and adds no Security bots.
 - When the round ends, it writes `puppets-round-N.json` into the build folder.
 

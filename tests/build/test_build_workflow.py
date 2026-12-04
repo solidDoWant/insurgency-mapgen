@@ -32,6 +32,7 @@ from mapgen.build.models import (
     ObjectiveStage,
     PlaytestInput,
     PlaytestResult,
+    PuppetAim,
     RoundResult,
     SummaryInput,
 )
@@ -426,3 +427,21 @@ def test_a_failed_objective_check_ends_the_build_with_the_check_and_no_rounds() 
 def test_a_build_that_played_its_rounds_does_not_skip_them() -> None:
     summary, _ = run(Fakes())
     assert summary.rounds_skipped is None
+
+
+def test_the_baseline_summary_holds_the_aim_knobs_the_puppets_used() -> None:
+    aim = PuppetAim(path="commands", reaction_time=0.3, aim_spread=1.5, tracking_lag=0.1, turn_rate=360.0)
+    played = PlaytestResult(status="ok", rounds=[OK_ROUND], files=["server.log"], puppet_aim=aim)
+
+    summary, _ = run_baseline(Fakes(baseline_results=[played]))
+
+    assert summary.puppet_aim == aim
+    assert json.loads(summary_json(summary))["puppet_aim"] == {
+        "path": "commands",
+        "reaction_time": 0.3,
+        "aim_spread": 1.5,
+        "tracking_lag": 0.1,
+        "turn_rate": 360.0,
+    }
+    stock, _ = run_baseline(Fakes())
+    assert stock.puppet_aim is None
