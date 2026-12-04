@@ -114,13 +114,14 @@ def _number(ent: Entity, key: str) -> float:
 
 
 def _direction(ent: Entity) -> npt.NDArray[np.float64]:
-    """The unit vector an entity points along, from `angles` (pitch yaw roll) with `pitch` overriding the pitch."""
+    """The unit vector a light points along, from `angles` (pitch yaw roll) with `pitch` overriding the pitch."""
     pitch, yaw, _ = _floats(ent["angles", "0 0 0"], 3)
     if ent["pitch", ""].strip():
         pitch = _number(ent, "pitch")
     p, y = math.radians(pitch), math.radians(yaw)
-    # Source's pitch is positive downwards.
-    return np.array([math.cos(p) * math.cos(y), math.cos(p) * math.sin(y), -math.sin(p)], dtype=np.float64)
+    # Lights read the pitch with the opposite sign of other entities: -90 points straight down
+    # (the stock ceiling spots and every stock sun have a negative pitch).
+    return np.array([math.cos(p) * math.cos(y), math.cos(p) * math.sin(y), math.sin(p)], dtype=np.float64)
 
 
 def _point_light(ent: Entity) -> _PointLight | None:

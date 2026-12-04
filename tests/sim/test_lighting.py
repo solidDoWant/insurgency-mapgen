@@ -22,13 +22,15 @@ WEST_ROOM_X = (-640.0, -256.0)
 EAST_ROOM_X = (256.0, 640.0)
 
 
-def _rooms_with_light_at(tmp_path: Path, origin: str) -> SimMap:
+def _rooms_with_light_at(tmp_path: Path, origin: str, **keys: str) -> SimMap:
     """The two-room fixture's nav areas lit by its one light moved to `origin`.
 
     The fixture has no objective, so its areas go into a map built in code."""
     bsp = ReadBsp(ROOMS / "fixture_rooms.bsp")
     (light,) = bsp.ents.by_class["light"]
     light["origin"] = origin
+    for key, value in keys.items():
+        light[key] = value
     target = tmp_path / "fixture_rooms.bsp"
     bsp.save(str(target))
     nav = read_nav((ROOMS / "fixture_rooms.nav").read_bytes())
@@ -74,6 +76,14 @@ def test_the_light_table_is_byte_identical_on_two_runs() -> None:
     second = build_sim_map(CHECKPOINT)
     assert any(a.light > 0 for a in first.areas)
     assert dumps(sim_map_document(first)) == dumps(sim_map_document(second))
+
+
+@pytest.mark.parametrize(("pitch", "lit"), [("-90", True), ("90", False)])
+def test_a_spot_with_a_negative_pitch_points_down_at_the_floor(tmp_path: Path, pitch: str, lit: bool) -> None:
+    keys = {"classname": "light_spot", "pitch": pitch, "angles": f"{pitch} 0 0", "_cone": "45", "_inner_cone": "30"}
+    sim = _rooms_with_light_at(tmp_path, "-448 0 160", **keys)
+    (below,) = (a for a in sim.areas if WEST_ROOM_X[0] < a.center[0] < WEST_ROOM_X[1])
+    assert (below.light > 0) is lit
 
 
 @pytest.mark.parametrize(
