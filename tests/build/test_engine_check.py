@@ -78,15 +78,26 @@ def test_the_aim_run_holds_four_yaws_at_two_pitches_with_five_standing_rounds_pe
     assert sorted(convars["mapgen_puppet_measure_weapons"].split(",")) == sorted(WEAPONS)
 
 
-def test_the_fire_control_run_starts_three_puppets_and_the_others_one() -> None:
+def test_the_fire_control_run_starts_two_puppets_and_the_others_one() -> None:
     runs = _runs(plan(WEAPONS))
-    assert runs["fire-control"].puppets == 3
+    assert runs["fire-control"].puppets == 2
     assert _convars(runs["fire-control"])["mapgen_puppet_measure_fire_control"] == "1"
     assert {name: run.puppets for name, run in runs.items() if name != "fire-control"} == {
         "measure-1": 1,
         "measure-2": 1,
         "aim": 1,
     }
+
+
+def test_the_fire_control_run_ends_at_the_plugin_s_last_line_also_when_the_test_failed() -> None:
+    run = _runs(plan(WEAPONS))["fire-control"]
+    stamp = "L 12/03/2026 - 10:00:00: "
+    result = f"{stamp}mapgen_puppet measure fire_control map=fixture_measure uid=2 teammate=3 commands=192"
+    failed = f"{stamp}mapgen_puppet measure_failed uid=2 reason=fire_control_wait"
+    # The step line and the result come before the end; only measure_done ends the run.
+    assert not run.finished(result)
+    assert not run.finished(failed)
+    assert run.finished(f"{stamp}mapgen_puppet measure_done uid=2 tries=1")
 
 
 def test_eight_weapons_are_planned_and_nine_are_refused() -> None:

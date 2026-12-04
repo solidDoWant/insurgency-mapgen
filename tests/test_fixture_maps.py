@@ -144,3 +144,19 @@ def test_measure_fixture_puts_the_teammate_between_the_shooter_and_the_target_an
     for low, high in (b.get_bbox() for b in vmf.brushes):
         crosses = low.x < target.x and high.x > shooter.x and low.y < shooter.y < high.y
         assert not (crosses and high.z > 0 and low.z < 72)
+
+
+def test_measure_fixture_puts_the_fire_control_target_on_the_face_of_a_wall_the_shooter_sees() -> None:
+    vmf = load_vmf("fixture_measure")
+    stations = {e["targetname"]: e.get_origin() for e in vmf.entities if e["classname"] == "info_target"}
+    shooter, target = stations["measure_fire_shooter"], stations["measure_fire_target"]
+    # The target point lies on the west face of a solid brush, the face that looks at the shooter.
+    walls = [
+        (low, high)
+        for low, high in (b.get_bbox() for b in vmf.brushes)
+        if low.x == target.x and low.y < target.y < high.y and low.z < target.z < high.z
+    ]
+    assert len(walls) == 1
+    assert shooter.x < target.x
+    # Chest height above the floor, where a standing shooter's view meets the wall.
+    assert 32 <= target.z <= 72

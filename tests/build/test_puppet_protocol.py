@@ -1417,12 +1417,64 @@ def test_the_fire_control_shooter_runs_the_real_fire_gate_from_its_station() -> 
     for line in (
         "g_hasIntent[client] = false;",
         "g_move[client] = 0;",
-        "g_aimKind[client] = AIM_AGENT;",
-        "g_aimAgent[client] = GetClientUserId(target);",
+        "g_aimKind[client] = AIM_POINT;",
+        "g_aimPoint[client] = g_fcStations[FIRE_CONTROL_TARGET];",
         "g_fire[client] = true;",
     ):
         assert line in command
     assert "(g_fcState != FIRE_CONTROL_BLOCKED && g_fcState != FIRE_CONTROL_CLEAR)" in command
+    # No enemy stands at the point, so the enemy check is skipped for the shooter, and the line of fire decides.
+    enemy = run.index("fire = fire && g_aimKind[client] == AIM_AGENT && EnemyInSight(client, g_aimAgent[client]);")
+    point = run.index("if (fireControl)", enemy)
+    assert point < run.index("fire = g_fire[client];", point) < gate
+
+
+def test_the_fire_control_gate_checks_the_line_to_the_point_on_the_wall_in_place_of_a_target_player() -> None:
+    source = PLUGIN.read_text()
+    control = (PLUGIN.parent / "mapgen_fire_control.inc").read_text()
+    target = _function(control, "FireControlTarget")
+    assert target.index("if (!FireControlShooting(client))") < target.index(
+        "target = g_fcStations[FIRE_CONTROL_TARGET];"
+    )
+    check = _function(source, "CheckLineOfFire")
+    point = check.index("bool point = FireControlTarget(client, target);")
+    assert point < check.index("if (!point)") < check.index("if (other == 0 || !IsClientInGame(other)")
+    # The eye's trace must stop in the wall at the point, and so must the bullet from the muzzle.
+    los = check.index("if (point)\n    {\n        g_los[client] = PointReached(client, eye, target) ? 1 : 0;")
+    assert los < check.index("if (g_los[client] == 0)")
+    # A point target has no player: `other` is 0, the world, so only a muzzle stop in the wall at the point
+    # keeps the muzzle hit equal to it.
+    assert "int other = userid != 0 ? GetClientOfUserId(userid) : 0;" in check
+    off = check.index("if (point && GetVectorDistance(muzzleStop, target) > FIRE_CONTROL_TARGET_RADIUS)")
+    assert off < check.index("muzzleHit = -1;", off) < check.index("if (blocker == 0 && muzzleHit != other)")
+    assert "if (g_los[client] == 0)" in check
+    reached = _function(source, "PointReached")
+    assert "TR_TraceRayFilterEx(from, end, MASK_SHOT, RayType_EndPoint, TraceSkipShooter, client);" in reached
+    assert "return hit == 0 && GetVectorDistance(stop, target) <= FIRE_CONTROL_TARGET_RADIUS;" in reached
+
+
+def test_the_fire_control_test_fails_with_its_reason_instead_of_waiting_out_the_run() -> None:
+    control = (PLUGIN.parent / "mapgen_fire_control.inc").read_text()
+    assert "#define FIRE_CONTROL_WAIT_SECONDS 60.0\n" in control
+    assert "g_fcSince = GetGameTime();" in _function(control, "FireControlReset")
+    run = _function(control, "FireControlRunCmd")
+    # Every puppet's command checks the limit, before the commands of all but the shooter return.
+    limit = run.index("if (g_fcState == FIRE_CONTROL_WAIT && now - g_fcSince >= FIRE_CONTROL_WAIT_SECONDS)")
+    assert (
+        limit
+        < run.index('FireControlFail(client, "fire_control_wait");')
+        < run.index("if (client != FireControlPuppet(FIRE_CONTROL_SHOOTER))")
+    )
+    assert 'FireControlFail(client, "fire_control_stations");' in run
+    assert "fire_control_team" not in control
+    fail = _function(control, "FireControlFail")
+    step = fail.index(
+        "mapgen_puppet measure step map=%s uid=%d name=fire_control weapon=none status=failed"
+        " reason=%s tries=1 failed=1"
+    )
+    assert (
+        step < fail.index('"mapgen_puppet measure_done uid=%d tries=1"') < fail.index("g_fcState = FIRE_CONTROL_DONE;")
+    )
     measure = (PLUGIN.parent / "mapgen_measure.inc").read_text()
     begin = _function(measure, "MeasureRunCmd")
     assert begin.index("return FireControlRunCmd(client, buttons, vel, angles);") < begin.index("MeasureBegin(client);")
@@ -1443,9 +1495,14 @@ def test_the_fire_control_test_counts_shots_with_the_teammate_in_line_and_after_
     assert line is not None
     assert aside < post.index(line.group(0))
     assert line.group(1) == (
-        "mapgen_puppet measure fire_control map=%s uid=%d teammate=%d target=%d commands=%d"
+        "mapgen_puppet measure fire_control map=%s uid=%d teammate=%d commands=%d"
         " blocked_shots=%d teammate_hits=%d clear_shots=%d"
     )
+    # Then the step line and the end of the run.
+    ok = post.index(
+        "mapgen_puppet measure step map=%s uid=%d name=fire_control weapon=none status=ok reason=none tries=1 failed=0"
+    )
+    assert post.index(line.group(0)) < ok < post.index('"mapgen_puppet measure_done uid=%d tries=1"')
     hit = _function(control, "FireControlHit")
     assert "g_fcState == FIRE_CONTROL_BLOCKED" in hit
     assert "victim == FireControlPuppet(FIRE_CONTROL_TEAMMATE)" in hit

@@ -39,7 +39,8 @@ document (``docs/dev/puppet-protocol.md``, "Measurement lines", is the contract)
   the teammate stepped aside, else ``no``. A gate that never fires would also give no blocked shots, so
   the clear phase shows that the teammate is what held the shot.
 - ``steps``: one entry per ``step`` line, the end of one group of tries that measure one thing: its
-  ``name`` (``STEP_NAMES``), its ``weapon`` (null for ``jump`` and ``mantle``), its ``status`` (``ok``,
+  ``name`` (``STEP_NAMES``), its ``weapon`` (null for ``jump``, ``mantle`` and ``fire_control``), its
+  ``status`` (``ok``,
   ``failed`` when a try failed, ``skipped`` when the step does not apply to the weapon), the ``reason`` of
   the first failure or of the skip (null without one), and the ``tries`` it did and the tries that
   ``failed``. The plugin runs each step on its own, so a failed step shows here and does not hide another.
@@ -64,7 +65,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 SCHEMA_VERSION = 7
-STEP_NAMES = ("jump", "mantle", "reload_tactical", "reload_empty", "reload_interrupt", "wall")
+STEP_NAMES = ("jump", "mantle", "reload_tactical", "reload_empty", "reload_interrupt", "wall", "fire_control")
 STEP_STATUSES = ("failed", "ok", "skipped")
 # The order of the steps in the document: by name, then weapon; the other fields only break ties.
 _STEP_ORDER = ("name", "weapon", "status", "reason", "tries", "failed")
@@ -99,7 +100,6 @@ _FIELDS = {
         "map",
         "uid",
         "teammate",
-        "target",
         "commands",
         "blocked_shots",
         "teammate_hits",
@@ -323,8 +323,7 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
             cleared = mantle_cleared(height, (x0, z0), (x1, z1), on_ground)
             mantle.setdefault(_name(fields, "variant"), []).append((height, cleared))
         elif kind == "fire_control":
-            for key in ("teammate", "target"):
-                _number(fields, key, 1e10)
+            _number(fields, "teammate", 1e10)
             _rounds(fields, "commands", 1)
             blocked, hits, clear = (
                 _rounds(fields, key, 0) for key in ("blocked_shots", "teammate_hits", "clear_shots")

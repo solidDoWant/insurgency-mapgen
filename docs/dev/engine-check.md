@@ -11,7 +11,7 @@ The build service runs the check (`POST /engine-checks`, see [build-gateway.md](
 One round server takes too long to do every measurement. So `mapgen.build.engine_check` splits the check into runs on at most 3 round servers. The round servers play at the same time. These are the runs:
 
 - `measure-1` and `measure-2` do the measurement steps. They split the weapons between them. `measure-1` also does the jump and mantle tries.
-- `aim` does the aim test: 5 standing rounds for each weapon at 8 views (the yaws 0, 90, 180 and 270, at the pitches 0 and -20). After it, `fire-control` does the fire-control test on the same round server, with 3 puppets.
+- `aim` does the aim test: 5 standing rounds for each weapon at 8 views (the yaws 0, 90, 180 and 270, at the pitches 0 and -20). After it, `fire-control` does the fire-control test on the same round server, with 2 puppets. The target of that test is a point on a wall, because coop keeps every puppet on Security.
 
 Every run plays at `host_timescale 4`. The plugin measures in game time, so the values do not change with the timescale.
 
@@ -21,7 +21,7 @@ The weapons that the check measures, and their weapon classes, are the `weapons`
 
 The build service keeps the compiled `fixture_measure` map. It compiles the map again only when the VMF, the `compile-map` script or the patch version of the game client changes.
 
-A run ends at the plugin's last line: `measure_done`, or the `fire_control` line in the `fire-control` run. A run that has no last line after 10 minutes is a `timeout`. A failed run fails the check, and the summary names it. The other runs still play, and the service writes `measure.json` and `aim.json` from the runs that finished.
+A run ends at the plugin's last line, `measure_done`. The fire-control test also writes it, after its `fire_control` line and its `step` line. If the test cannot start within 60 game seconds, or a station is missing, its `step` line has the status `failed` and the reason (`fire_control_wait` or `fire_control_stations`), and the run ends. A run that has no last line after 10 minutes is a `timeout`. A failed run fails the check, and the summary names it. The other runs still play, and the service writes `measure.json` and `aim.json` from the runs that finished.
 
 ## Run the check on the build service
 

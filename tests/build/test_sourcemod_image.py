@@ -482,24 +482,24 @@ def test_the_setup_timer_keeps_putting_the_puppets_on_security_until_the_first_r
 def test_each_puppet_in_the_game_and_off_security_is_put_on_security_then_spawned() -> None:
     seat = _function_body((SOURCEMOD / "mapgen_puppet.sp").read_text(), "bool SeatPuppets()")
     in_game = seat.index("if (!IsClientInGame(client))")
-    want = seat.index("int want = PuppetTeam(client);")
-    change = seat.index("ChangeClientTeam(client, want);")
-    fallback = seat.index('FakeClientCommand(client, "jointeam %d", want);')
+    change = seat.index("ChangeClientTeam(client, SECURITY_TEAM);")
+    fallback = seat.index('FakeClientCommand(client, "jointeam %d", SECURITY_TEAM);')
     spawn = seat.index("SpawnPuppet(client, age);", fallback)
-    assert in_game < want < change < fallback < spawn
-    # The fallback runs only when the team change left the puppet off its team.
-    assert "if (GetClientTeam(client) != want)" in seat[change:fallback]
-    assert "if (team == want && !PuppetSpawned(client))" in seat[fallback:spawn]
-    # Every puppet's team is Security, except the target of the fire-control test.
-    team = _function_body((SOURCEMOD / "mapgen_fire_control.inc").read_text(), "int FireControlTeam(int index)")
-    assert "return FireControlOn() && index == FIRE_CONTROL_TARGET ? INSURGENT_TEAM : SECURITY_TEAM;" in team
+    assert in_game < change < fallback < spawn
+    # The fallback runs only when the team change left the puppet off Security.
+    assert "if (GetClientTeam(client) != SECURITY_TEAM)" in seat[change:fallback]
+    assert "if (team == SECURITY_TEAM && !PuppetSpawned(client))" in seat[fallback:spawn]
+    # Coop keeps every puppet on Security, so no puppet asks for another team.
+    plugin = "".join(path.read_text() for path in sorted(SOURCEMOD.glob("mapgen_*")) if path.suffix in {".sp", ".inc"})
+    assert re.findall(r"ChangeClientTeam\(client, (\w+)\)", plugin) == ["SECURITY_TEAM"]
+    assert re.findall(r'"jointeam %d", (\w+)\)', plugin) == ["SECURITY_TEAM"]
 
 
 def test_the_setup_keeps_spawning_a_puppet_on_security_until_the_game_spawned_it_in_a_confirmed_slot() -> None:
     source = (SOURCEMOD / "mapgen_puppet.sp").read_text()
     seat = _function_body(source, "bool SeatPuppets()")
-    on_security = seat.index("if (from == want)")
-    change = seat.index("ChangeClientTeam(client, want);")
+    on_security = seat.index("if (from == SECURITY_TEAM)")
+    change = seat.index("ChangeClientTeam(client, SECURITY_TEAM);")
     branch = seat[on_security:change]
     # A puppet on Security is not done until it is ready: it is spawned and keeps the timer going.
     assert "if (!PuppetSpawned(client))" in branch
@@ -509,7 +509,7 @@ def test_the_setup_keeps_spawning_a_puppet_on_security_until_the_game_spawned_it
     assert "return SlotConfirmed(client) && g_spawned[client] && IsPlayerAlive(client);" in ready
     assert 'HookEvent("player_spawn", Event_PlayerSpawn, EventHookMode_Post);' in source
     spawned = _function_body(source, "public void Event_PlayerSpawn(")
-    assert "g_spawned[client] = GetClientTeam(client) == PuppetTeam(client);" in spawned
+    assert "g_spawned[client] = GetClientTeam(client) == SECURITY_TEAM;" in spawned
     death = _function_body(source, "public void Event_PlayerDeath(")
     assert death.index("g_spawned[victim] = false;") < death.index("return;")
     assert "g_spawned[client] = false;" in _function_body(source, "void ForgetSquad(int client)")
@@ -570,9 +570,9 @@ def test_each_puppet_joins_its_own_free_slot_and_gets_its_kit_and_spawn_only_aft
     assert reset < taken < command
     assert free.index("g_chosenSquad[client] = candidate / SLOT_SEARCH;") < command
     assert free.index("g_squadTry[client] = (candidate + 1) % total;") < command
-    # A slot is free when no other player of the puppet's team holds it and no other puppet asked for it.
+    # A slot is free when no other Security player holds it and no other puppet asked for it.
     taken_body = _function_body(source, "bool SlotTaken(int client, int squad, int slot)")
-    assert "other == client || !IsClientInGame(other) || GetClientTeam(other) != PuppetTeam(client)" in taken_body
+    assert "other == client || !IsClientInGame(other) || GetClientTeam(other) != SECURITY_TEAM" in taken_body
     assert "HeldSlot(other, otherSquad, otherSlot);" in taken_body
     assert "if (otherSquad == squad && otherSlot == slot)" in taken_body
     held = _function_body(source, "void HeldSlot(int client, int &squad, int &slot)")
