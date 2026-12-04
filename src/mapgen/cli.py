@@ -1321,7 +1321,12 @@ def _add_bench_parser(sim_commands: "argparse._SubParsersAction[argparse.Argumen
         help="none (default): the objective walk; scripted: the batch `mapgen sim play` plays (JAX backends only)",
     )
     bench.add_argument("--agents", type=int, default=6, help="attackers, and defenders, in each round")
-    bench.add_argument("--time-limit", type=float, default=900.0, help="game seconds in a round")
+    bench.add_argument(
+        "--time-limit",
+        type=float,
+        default=None,
+        help="game seconds a round may last (default: the round clock decides)",
+    )
     bench.add_argument("--seed", type=int, default=1)
     bench.add_argument("--out", type=Path, default=None, help="the JSON file (default: print to stdout)")
     bench.set_defaults(handler=_sim_bench)
@@ -1413,7 +1418,12 @@ def _add_play_parser(sim_commands: "argparse._SubParsersAction[argparse.Argument
         "--step", type=int, default=5, help="game ticks (0.1 s) per replay frame; the video has 10 frames a second"
     )
     play.add_argument("--agents", type=int, default=6, help="attackers, and defenders, in each round")
-    play.add_argument("--time-limit", type=float, default=900.0, help="game seconds in a round")
+    play.add_argument(
+        "--time-limit",
+        type=float,
+        default=None,
+        help="game seconds a round may last (default: the round clock decides)",
+    )
     play.add_argument(
         "--seed",
         type=int,

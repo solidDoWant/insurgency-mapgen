@@ -45,6 +45,9 @@ class GameSettings:
     # mp_checkpoint_counterattack_duration, _duration_finale: seconds a counterattack lasts.
     counterattack_duration: float = 65.0
     counterattack_duration_finale: float = 120.0
+    # Observed in the game, not a cvar: the round clock during a counterattack runs about this many seconds
+    # past the counterattack's delay and duration, so a counterattack ends before its clock does.
+    counterattack_clock_extra: float = 10.0
     # mp_wave_count_attackers, mp_wave_count_defenders, mp_wave_count_defenders_per_obj: reinforcement waves.
     wave_count_attackers: int = 10
     wave_count_defenders: int = 20
@@ -59,6 +62,9 @@ class GameSettings:
     # mp_roundtime: seconds for each objective (the game resets the clock at each capture; the game default is
     # 210, our servers use 900).
     round_time: float = 900.0
+    # mp_timer_preround: seconds of the freeze before a round starts (kept for the profiles; the simulated
+    # round starts after it).
+    preround_time: float = 15.0
     # Model choice: seconds an attacker must stay at a cache to destroy it.
     cache_destroy_time: float = 5.0
     # bm2_respawn placement of the defenders' waves (the owner's servers). Off: they appear in the stage's spawn zone.
@@ -71,7 +77,7 @@ class GameSettings:
 
 
 ROUND_SERVER: Final = GameSettings()
-OWNER_SERVER: Final = replace(GameSettings(), counterattack_disable=False, bm2_respawn=True)
+OWNER_SERVER: Final = replace(GameSettings(), counterattack_disable=False, bm2_respawn=True, preround_time=7.0)
 PROFILES: Final[dict[str, GameSettings]] = {"round-server": ROUND_SERVER, "owner-server": OWNER_SERVER}
 
 

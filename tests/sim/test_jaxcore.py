@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+from dataclasses import replace
 from typing import Any
 
 import jax
@@ -13,8 +14,9 @@ import pytest
 
 from mapgen.sim.bench import SCHEMA_NAME, SCHEMA_VERSION, benchmark_bytes, default_sweep, live_ticks
 from mapgen.sim.jaxcore import JaxSimulator, play_jax
-from mapgen.sim.workload import RoundResults, WorkloadError, play_numpy, summarize
-from tests.sim.jax_support import corridor_scenario
+from mapgen.sim.settings import ROUND_SERVER
+from mapgen.sim.workload import RoundResults, WorkloadError, objective_scenario, play_numpy, summarize
+from tests.sim.jax_support import corridor_map, corridor_scenario
 
 ROUNDS = 400
 # With 400 rounds each, the standard error of the difference of two means is about 0.08 objectives
@@ -160,3 +162,18 @@ def test_live_ticks_count_each_round_until_it_ended() -> None:
         np.full((3, 1), np.nan),
     )
     assert live_ticks(results) == (28, 25)
+
+
+@pytest.mark.parametrize("backend", ["numpy", "jax"])
+def test_the_ported_round_clock_resets_at_each_capture(backend: str) -> None:
+    settings = replace(ROUND_SERVER, round_time=25.0)
+    scenario = objective_scenario(corridor_map(), 4, 3, settings=settings)
+    play = play_jax if backend == "jax" else play_numpy
+    results = play(scenario, seed=3, rounds=16)
+    on_time = results.outcome == 0
+    last_capture = np.where(np.isnan(results.stage_done), 0.0, results.stage_done).max(axis=1)
+    # A round that ends on time ends a full round time after its last capture (or the start).
+    assert on_time.any()
+    assert np.allclose(results.ended_at[on_time], last_capture[on_time] + 25.0, atol=0.15)
+    # Some of them took an objective, so they ran past one round time.
+    assert (results.ended_at[on_time] > 25.0 + 0.15).any()

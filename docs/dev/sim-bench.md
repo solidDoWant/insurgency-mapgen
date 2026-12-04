@@ -6,7 +6,7 @@ For: developers of the simulator and the operator who runs the GPU half.
 
 ## The scenario
 
-Both backends play the same rounds on one simulator map. Attackers walk to the objective of the active stage by the quickest path and wait there. Defenders stand where they spawn. By default each side has 6 agents with rifles, and a round lasts 900 game seconds. Sight is the ray matrix of the map, with no ray refinement. Counterattacks and `bm2_respawn` are not ported, so a scenario refuses settings that turn them on. The JAX port includes movement, sight, the engagement model, captures, caches, stages and waves.
+Both backends play the same rounds on one simulator map. Attackers walk to the objective of the active stage by the quickest path and wait there. Defenders stand where they spawn. By default each side has 6 agents with rifles. Each objective gets 900 game seconds: the round clock resets at each capture. Sight is the ray matrix of the map, with no ray refinement. Counterattacks and `bm2_respawn` are not ported, so a scenario refuses settings that turn them on. The JAX port includes movement, sight, the engagement model, captures, caches, stages and waves.
 
 The JAX port uses 32-bit floats and its own random streams. It agrees with NumPy in distribution (objectives per round, seconds per objective), not byte for byte. The same seed gives the same bytes on the same backend and device. A round depends on the seed and its index only, not on the batch size.
 
@@ -18,7 +18,7 @@ Run `mapgen sim bench MAP.simmap.json --backend numpy|jax|jax-gpu`. Without `--b
 - `--sweep-batch [SIZES]`: also time each batch size in a comma list, to find where the device stops getting faster. Without a list, the sizes are 1,4,16,64,256,1024, and for `jax-gpu` 256,1024,4096,16384. A sweep run plays at most 16 batches, so small sizes stay short.
 - Progress goes to stderr: the batch size, rounds done, rounds per minute and the ETA, about every 5 seconds. JAX prints `compiling for batch N...` first. stdout holds only the JSON when `--out` is not set.
 - `--policies scripted`: play the rounds that `mapgen sim play` plays, with the scripted attackers and defenders, engagement and the checkpoint rules. The default `none` plays the objective walk. The policies run only on the JAX backends. Compare this run with the default run to find the cost of the policies in each round.
-- `--agents`, `--time-limit`, `--seed`: scenario settings.
+- `--agents`, `--time-limit`, `--seed`: scenario settings. Without `--time-limit`, the round clock of the checkpoint rules ends each round (a full `round_time` for each objective).
 - `--out FILE`: write the JSON to a file instead of stdout.
 
 The JSON has the schema `sim_bench`, version 4. It holds `backend`, `policies`, `device`, `threads`, `versions`, `batch_size`, `rounds`, `seconds`, `rounds_per_minute` and `sweep` with one entry per batch size. The main run and every sweep entry carry the same checks of the run:

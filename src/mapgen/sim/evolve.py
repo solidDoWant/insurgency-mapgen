@@ -39,7 +39,6 @@ from mapgen.sim.jaxlayered import layered_policies
 from mapgen.sim.jaxplay import JaxPlayError, play, ray_map
 from mapgen.sim.map import SimMap, SimMapError, build_sim_map, read_sim_map
 from mapgen.sim.routes import ScriptedParams
-from mapgen.sim.settings import ROUND_SERVER
 from mapgen.sim.skill_params import BOUNDS as SKILL_BOUNDS
 from mapgen.sim.skill_params import SkillParams
 
@@ -170,7 +169,8 @@ class EvolveSettings:
     rounds: int = 2
     # Agents on each side.
     side_size: int = 6
-    time_limit: float = ROUND_SERVER.round_time
+    # Game seconds a match round may last at most; None: the longest round the round clock allows.
+    time_limit: float | None = None
 
 
 def _derive(*parts: int) -> int:
