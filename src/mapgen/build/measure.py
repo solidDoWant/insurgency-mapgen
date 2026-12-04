@@ -56,6 +56,13 @@ document (``docs/dev/puppet-protocol.md``, "Measurement lines", is the contract)
 - ``next_magazine``: the rule of ``NEXT_MAGAZINE_RULES`` that explains every tactical reload of every
   weapon, or a null rule and the ``reason``: ``missing`` without lines, ``mixed`` when no rule explains
   them all, ``ambiguous`` when several do (full magazines fit every rule).
+- ``slide``: for each input variant, ground (``SLIDE_GROUNDS``) and weapon, the tries and the tries that slid, and
+  over the tries that slid the median distance, seconds, start and end speed, eye height and crouched eye
+  height, the median speed at each 0.1 s sample, and the stance at the end and the slide-state netprop
+  (one value, or ``mixed``). ``fires`` and ``aims`` are ``yes``, ``no`` or ``mixed`` over the sliding tries
+  that tested them (``-1`` on the line means untested). Values are null when no try slid.
+- ``slide_thresholds``: the shortest sprint of a try that slid and the longest of one that did not, from the
+  tries with no slide before them; and the same bounds for the gap since the previous slide.
 - ``steps``: one entry per ``step`` line, the end of one group of tries that measure one thing: its
   ``name`` (``STEP_NAMES``), its ``weapon`` (null for ``jump``, ``mantle`` and ``fire_control``), its
   ``status`` (``ok``,
@@ -82,8 +89,17 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
-SCHEMA_VERSION = 11
-STEP_NAMES = ("jump", "mantle", "reload_tactical", "reload_empty", "reload_interrupt", "wall", "fire_control")
+SCHEMA_VERSION = 12
+STEP_NAMES = (
+    "jump",
+    "mantle",
+    "reload_tactical",
+    "reload_empty",
+    "reload_interrupt",
+    "wall",
+    "fire_control",
+    "slide",
+)
 STEP_STATUSES = ("failed", "ok", "skipped")
 # The order of the steps in the document: by name, then weapon; the other fields only break ties.
 _STEP_ORDER = ("name", "weapon", "status", "reason", "tries", "failed")
@@ -105,6 +121,14 @@ NEXT_MAGAZINE_RULES = ("first", "fullest", "last")
 LEDGE_AHEAD = 64.0
 LEDGE_SLACK = 2.0
 HALF_WIDTH = 16.0
+# The ground under a slide try: flat, or the slope of the fixture climbed (up) or descended (down).
+SLIDE_GROUNDS = ("down", "flat", "up")
+# A slide line samples the speed every 0.1 game seconds from the press of crouch, at most this many
+# times; the sprint speed is 288, so a speed has at most three digits.
+MAX_SPEED_SAMPLES = 15
+MAX_SPEED = 999.0
+# Player stances as the game numbers them (m_iCurrentStance): standing, crouched, prone.
+STANCES = (0, 1, 2)
 _POSITION = ("start_x", "start_y", "start_z", "end_x", "end_y", "end_z")
 
 _LINE = re.compile(r"mapgen_puppet measure (?P<kind>\S+)(?P<rest>.*)$")
@@ -129,6 +153,27 @@ _FIELDS = {
     },
     "step": {"map", "uid", "name", "weapon", "status", "reason", "tries", "failed"},
     "magazines": {"map", "uid", "weapon", "clip_before", "clip_after", "start", "end", "before", "after"},
+    "slide": {
+        "map",
+        "uid",
+        "weapon",
+        "variant",
+        "ground",
+        "sprint",
+        "gap",
+        "slid",
+        "start_speed",
+        "end_speed",
+        "speeds",
+        "seconds",
+        "distance",
+        "eye",
+        "crouch_eye",
+        "stance_end",
+        "shots",
+        "aim",
+        "state",
+    },
 }
 # Fields a line may leave out, with the value that the absence means. A plugin that writes no ``full``
 # field only logs reloads that loaded a full magazine.
@@ -298,6 +343,132 @@ def _next_magazine(tries: list[_MagazineTry]) -> dict[str, object]:
     return {"rule": rules.pop(), "reason": None, "tries": len(tries)}
 
 
+def _speeds(fields: Mapping[str, str]) -> list[float]:
+    """The speed samples of a slide line such as ``288_300_250``: whole units per second."""
+    parts = fields["speeds"].split("_")
+    if len(parts) > MAX_SPEED_SAMPLES or not all(part.isdigit() and len(part) <= 3 for part in parts):
+        raise MeasureError(f"speeds is not a list of at most {MAX_SPEED_SAMPLES} speeds: {fields['speeds']!r}")
+    return [float(part) for part in parts]
+
+
+def _optional_count(fields: Mapping[str, str], key: str, upper: int) -> int | None:
+    """A count from 0 to ``upper``, or None for ``-1`` (the try did not test it)."""
+    text = fields[key]
+    if text == "-1":
+        return None
+    if not text.isdigit() or int(text) > upper:
+        raise MeasureError(f"{key} must be -1 or a count from 0 to {upper}: {text!r}")
+    return int(text)
+
+
+@dataclass(frozen=True)
+class _SlideTry:
+    """One ``slide`` line: a sprint, then a press of crouch, and what the player did after it."""
+
+    sprint: float
+    gap: float | None
+    slid: bool
+    start_speed: float
+    end_speed: float
+    speeds: list[float]
+    seconds: float
+    distance: float
+    eye: float
+    crouch_eye: float
+    stance_end: int
+    shots: int | None
+    aim: int | None
+    state: str | None
+
+    @classmethod
+    def read(cls, fields: Mapping[str, str]) -> _SlideTry:
+        stance = fields["stance_end"]
+        if stance not in {str(s) for s in STANCES}:
+            raise MeasureError(f"stance_end must be one of {list(STANCES)}: {stance!r}")
+        state = _name(fields, "state")
+        return cls(
+            sprint=_number(fields, "sprint", MAX_SECONDS),
+            gap=None if fields["gap"] == "-1" else _number(fields, "gap", MAX_SECONDS),
+            slid=_flag(fields, "slid"),
+            start_speed=_number(fields, "start_speed", MAX_SPEED),
+            end_speed=_number(fields, "end_speed", MAX_SPEED),
+            speeds=_speeds(fields),
+            seconds=_number(fields, "seconds", MAX_SECONDS),
+            distance=_number(fields, "distance", MAX_COORD),
+            eye=_number(fields, "eye", MAX_HEIGHT),
+            crouch_eye=_number(fields, "crouch_eye", MAX_HEIGHT),
+            stance_end=int(stance),
+            shots=_optional_count(fields, "shots", MAX_MAGAZINE),
+            aim=_optional_count(fields, "aim", 1),
+            state=None if state == "none" else state,
+        )
+
+
+def _slide_key(fields: Mapping[str, str], weapon: str) -> tuple[str, str, str]:
+    """The variant, ground and weapon of a slide line."""
+    ground = fields["ground"]
+    if ground not in SLIDE_GROUNDS:
+        raise MeasureError(f"ground must be one of {list(SLIDE_GROUNDS)}: {ground!r}")
+    return _name(fields, "variant"), ground, weapon
+
+
+def _one(values: list[object]) -> object:
+    """The value every entry has, ``mixed`` when they differ, None without entries."""
+    distinct = {repr(v): v for v in values}
+    if not distinct:
+        return None
+    return next(iter(distinct.values())) if len(distinct) == 1 else "mixed"
+
+
+def _yes_no(values: list[bool]) -> str | None:
+    return None if not values else "yes" if all(values) else "no" if not any(values) else "mixed"
+
+
+def _slide_row(key: tuple[str, str, str], weapon_class: str, tries: list[_SlideTry]) -> dict[str, object]:
+    slid = [t for t in tries if t.slid]
+
+    def median(values: list[float]) -> float | None:
+        return round(statistics.median(values), 4) if values else None
+
+    longest = max((len(t.speeds) for t in slid), default=0)
+    return {
+        "variant": key[0],
+        "ground": key[1],
+        "weapon": key[2],
+        "class": weapon_class,
+        "tries": len(tries),
+        "slid": len(slid),
+        "distance": median([t.distance for t in slid]),
+        "seconds": median([t.seconds for t in slid]),
+        "start_speed": median([t.start_speed for t in slid]),
+        "end_speed": median([t.end_speed for t in slid]),
+        "speeds": [median([t.speeds[i] for t in slid if i < len(t.speeds)]) for i in range(longest)],
+        "eye": median([t.eye for t in slid]),
+        "crouch_eye": median([t.crouch_eye for t in slid]),
+        "stance_end": _one([t.stance_end for t in slid]),
+        "fires": _yes_no([t.shots > 0 for t in slid if t.shots is not None]),
+        "aims": _yes_no([t.aim == 1 for t in slid if t.aim is not None]),
+        "state": _one([t.state for t in slid]),
+    }
+
+
+def _bounds(pairs: list[tuple[float, bool]]) -> dict[str, float | None]:
+    """The shortest value of a try that slid and the longest of a try that did not."""
+    return {
+        "shortest_slid": min((v for v, ok in pairs if ok), default=None),
+        "longest_failed": max((v for v, ok in pairs if not ok), default=None),
+    }
+
+
+def _slide_thresholds(tries: list[_SlideTry]) -> dict[str, object]:
+    # The sprint bounds come only from tries with no slide before them, so the gap cannot stop the slide;
+    # the gap bounds come from the tries that followed a slide.
+    return {
+        "sprint": _bounds([(t.sprint, t.slid) for t in tries if t.gap is None]),
+        "gap": _bounds([(t.gap, t.slid) for t in tries if t.gap is not None]),
+    }
+
+
 def mantle_cleared(height: float, start: tuple[float, float], end: tuple[float, float], on_ground: bool) -> bool:
     """Whether a mantle try that started standing at ``start`` and ended at ``end`` (x, z) stands on its ledge."""
     on_top = end[1] >= start[1] + height - LEDGE_SLACK
@@ -452,6 +623,7 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
     controls: list[tuple[int, int, int, int]] = []
     steps: list[dict[str, object]] = []
     magazines: dict[str, list[_MagazineTry]] = {}
+    slides: dict[tuple[str, str, str], list[_SlideTry]] = {}
     for text in lines:
         parsed = _parse_line(text.rstrip("\n"))
         if parsed is None:
@@ -482,6 +654,8 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
                 raise MeasureError(f"weapon {weapon!r} has no class in the class table")
             if kind == "magazines":
                 magazines.setdefault(weapon, []).append(_MagazineTry.read(fields))
+            elif kind == "slide":
+                slides.setdefault(_slide_key(fields, weapon), []).append(_SlideTry.read(fields))
             else:
                 weapons.add(kind, weapon, fields)
     if len(maps) > 1:
@@ -542,6 +716,13 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
         },
         "magazines": [_magazine_row(weapon, classes[weapon], tries) for weapon, tries in by_class(magazines)],
         "next_magazine": _next_magazine([t for _, tries in sorted(magazines.items()) for t in tries]),
+        "slide": [
+            _slide_row(key, classes[key[2]], tries)
+            for key, tries in sorted(
+                slides.items(), key=lambda item: (item[0][0], item[0][1], classes[item[0][2]], item[0][2])
+            )
+        ],
+        "slide_thresholds": _slide_thresholds([t for _, tries in sorted(slides.items()) for t in tries]),
         "steps": sorted(steps, key=lambda s: tuple("" if s[key] is None else str(s[key]) for key in _STEP_ORDER)),
     }
 
