@@ -163,7 +163,7 @@ def eye_height(area: SimArea) -> float:
 
 def crouch_only(sim: SimMap) -> npt.NDArray[np.bool_]:
     """For each area, in area order, whether it is crouch-only (attribute `CROUCH`): a player there is crouched."""
-    return np.array([bool(a.attributes & AreaAttribute.CROUCH) for a in sim.areas], dtype=np.bool_)
+    return sim.crouch_areas
 
 
 def _ray_matrix(sim: SimMap, mesh: CollisionMesh, max_range: float) -> npt.NDArray[np.uint8]:
@@ -174,7 +174,7 @@ def _ray_matrix(sim: SimMap, mesh: CollisionMesh, max_range: float) -> npt.NDArr
         return np.zeros((0, 0), dtype=np.uint8)
     centers = np.array([a.center for a in sim.areas], dtype=np.float64)
     points = np.stack([_sample_points(a) for a in sim.areas])  # (areas, samples, 3)
-    points[:, :, 2] += np.array([eye_height(a) for a in sim.areas], dtype=np.float64)[:, None]
+    points[:, :, 2] += sim.eye_heights[:, None]
     samples = points.shape[1]
     for i in range(count - 1):
         near = np.flatnonzero(np.linalg.norm(centers[i + 1 :] - centers[i], axis=1) <= max_range) + i + 1
@@ -227,6 +227,20 @@ class SimMap:
     @cached_property
     def _index(self) -> dict[int, int]:
         return {area.id: i for i, area in enumerate(self.areas)}
+
+    @cached_property
+    def crouch_areas(self) -> npt.NDArray[np.bool_]:
+        """Read-only, in area order: whether each area is crouch-only. Built once, because every tick reads it."""
+        flags = np.array([bool(a.attributes & AreaAttribute.CROUCH) for a in self.areas], dtype=np.bool_)
+        flags.flags.writeable = False
+        return flags
+
+    @cached_property
+    def eye_heights(self) -> npt.NDArray[np.float64]:
+        """Read-only, in area order: each area's `eye_height`. Built once, because every tick reads it."""
+        heights = np.array([eye_height(a) for a in self.areas], dtype=np.float64)
+        heights.flags.writeable = False
+        return heights
 
     def graph(self) -> nx.DiGraph[int]:
         """The walkable graph: node = area id, edge attributes `distance`, `time` and `kind`."""

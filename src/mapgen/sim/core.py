@@ -50,7 +50,7 @@ import numpy.typing as npt
 from mapgen.analyze.output import dumps
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.model.navgraph import CROUCH_SPEED, SPRINT_SPEED, WALK_SPEED
-from mapgen.sim.map import SimArea, SimMap, eye_height
+from mapgen.sim.map import SimArea, SimMap
 
 SCHEMA_NAME: Final = "sim_rounds"
 SCHEMA_VERSION: Final = 1
@@ -109,9 +109,8 @@ def ray_sight_refiner(mesh: CollisionMesh) -> SightRefiner:
         r, i, j = np.nonzero(candidates)
         if len(r) == 0:
             return sight
-        heights = np.array([eye_height(a) for a in sim_map.areas], dtype=np.float64)
         eyes = positions.copy()
-        eyes[..., 2] += heights[areas]
+        eyes[..., 2] += sim_map.eye_heights[areas]
         segments = np.stack([eyes[r, i], eyes[r, j]], axis=1)
         sight[r, i, j] = mesh.visible_many(segments)
         return sight
