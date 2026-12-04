@@ -326,6 +326,8 @@ def test_the_report_names_the_profile_and_the_rules_it_compared(report: Any) -> 
         "bots_scale_with_players": False,
     }
     assert report["rules"]["runs_without_recorded_rules"]
+
+
 def test_a_suspect_baseline_is_left_out_of_the_fit_and_listed_with_its_reasons(tmp_path: Path) -> None:
     maps = build(tmp_path)
     summary = tmp_path / "alpha" / "run-2" / "summary.json"
