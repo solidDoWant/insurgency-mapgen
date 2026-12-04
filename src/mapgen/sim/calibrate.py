@@ -78,8 +78,10 @@ FIT_ROUNDS: Final = 20
 # memory grows with its candidates, not with its rounds (the loop plays them one after the other). Before a
 # map's first batch is measured, a candidate is taken to need this much; docs/dev/sim-calibrate.md has the
 # measured values (about 35 MiB on ministry_coop and 45 MiB on market_coop, with the map's tables shared).
-# The loss of a candidate does not depend on the batch size.
-FIT_CANDIDATE_BYTES: Final = 256 * 1024 * 1024
+# This start is above both, with margin. A start far above them splits a population that fits into smaller
+# batches, and each new batch size compiles the loop again. The loss of a candidate does not depend on the
+# batch size.
+FIT_CANDIDATE_BYTES: Final = 64 * 1024 * 1024
 # A measured estimate below this is taken as this: a batch that added nothing says little about the next.
 FIT_CANDIDATE_FLOOR: Final = 16 * 1024 * 1024
 # Generations and population multiplier of the fit: with 10 parameters, 4 generations keep it near 100 evaluations.
