@@ -21,6 +21,7 @@ from mapgen.build.brain import (
     area_locator,
     attacker_brain,
     brain_port,
+    escape_area,
     recorded_answers,
     replay_recording,
 )
@@ -35,6 +36,7 @@ from mapgen.build.puppet_level0 import (
     wrap,
 )
 from mapgen.build.puppet_protocol import (
+    PlantedCharge,
     PuppetStep,
     WireCommand,
     next_waypoint,
@@ -538,3 +540,82 @@ def test_a_two_team_recording_replays_to_the_same_bytes() -> None:
     replayed = replay_recording(brain.recording(), two_route_map(), JaxScriptedAttackerFactory())
 
     assert replayed == answers
+
+
+# The cache of the two-route map's objective, and a blast radius that areas 3, 4, 6, 7 and 8 lie in
+# while areas 1, 2 and 5 lie outside it.
+CACHE: Vec3 = (450.0, 100.0, 0.0)
+BLAST = PlantedCharge(CACHE, 250.0)
+
+
+def _at_cache(player: int, t: float, position: Vec3) -> Observation:
+    return Observation(
+        time=t,
+        player=player,
+        position=position,
+        nav_area=0,
+        view=(0.0, 0.0),
+        health=100,
+        objective=ObjectiveState(0, CACHE, 0.0, False),
+    )
+
+
+def _walk_point(command: WireCommand) -> Vec3:
+    if command.intent is not None:
+        assert command.intent.move_point is not None
+        assert command.intent.primitive is None
+        return command.intent.move_point
+    assert not isinstance(command.move, str)
+    return command.move
+
+
+def _distance(a: Vec3, b: Vec3) -> float:
+    return float(np.linalg.norm(np.subtract(a, b)))
+
+
+@pytest.mark.parametrize("intents", [False, True])
+def test_a_puppet_at_a_planted_cache_walks_out_of_the_blast_radius_until_the_charge_is_gone(intents: bool) -> None:
+    sim = two_route_map()
+    assert SECURITY_TEAM == ATTACK
+    brain = attacker_brain(sim, SEED, intents=intents)
+    position: Vec3 = (440.0, 100.0, 0.0)
+    t = 0.1
+    for _ in range(30):
+        step = PuppetStep(SECURITY_TEAM, t, (_at_cache(12, t, position),), charge=BLAST)
+        (command,) = read_response(brain.handle(write_request(step)))
+        point = _walk_point(command)
+        if _distance(position, CACHE) > BLAST.radius:
+            # Outside the radius the puppet holds there and never steps back in.
+            assert _distance(point, CACHE) > BLAST.radius
+        position = point
+        t = round(t + 0.1, 1)
+    assert _distance(position, CACHE) > BLAST.radius
+    # The two areas just outside the radius, the nearest walk from the cache.
+    assert position in {(150.0, 150.0, 0.0), (150.0, 50.0, 0.0)}
+
+    # Once the charge is gone from the requests the policy leads the puppet back to the objective.
+    step = PuppetStep(SECURITY_TEAM, t, (_at_cache(12, t, position),))
+    (command,) = read_response(brain.handle(write_request(step)))
+    assert _distance(_walk_point(command), CACHE) < _distance(position, CACHE)
+
+
+def test_a_planted_charge_leaves_the_commands_of_the_insurgent_puppets_alone() -> None:
+    sim = two_route_map()
+    planted = PuppetBrain(sim, JaxScriptedAttackerFactory(), SEED)
+    plain = PuppetBrain(sim, JaxScriptedAttackerFactory(), SEED)
+    # The Insurgent puppets walk west to area 1, into this radius; a Security puppet would turn east.
+    charge = PlantedCharge((50.0, 100.0, 0.0), 150.0)
+    for i in range(5):
+        t = round(0.1 * (i + 1), 1)
+        observations = (_at_cache(22, t, (150.0, 150.0, 0.0)),)
+        with_charge = PuppetStep(INSURGENT_TEAM, t, observations, charge=charge)
+        without = PuppetStep(INSURGENT_TEAM, t, observations)
+        assert planted.handle(write_request(with_charge)) == plain.handle(write_request(without))
+
+
+def test_escape_area_is_the_nearest_walk_out_of_the_radius_with_ties_to_the_lower_id() -> None:
+    graph = two_route_map().graph()
+
+    assert escape_area(graph, 8, BLAST) == 2
+    assert escape_area(graph, 1, BLAST) == 1
+    assert escape_area(graph, 8, PlantedCharge(CACHE, 10_000.0)) is None

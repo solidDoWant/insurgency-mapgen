@@ -7,7 +7,10 @@ function the simulator calls, as a batch of one round on the CPU backend, and
 answers with the policy's commands in wire form. A puppet's fire is dropped unless
 it aims at an enemy it sees with no teammate in the line of fire; a puppet with a teammate in the line
 steps sideways instead (`mapgen.build.puppet_level0.fire_decision`). A walk to a point keeps its
-sideways spacing from the teammates just ahead (`spaced_move_point`). The function is compiled once,
+sideways spacing from the teammates just ahead (`spaced_move_point`). While a request carries a
+planted charge, a Security puppet inside its blast radius, or one whose walk leads into it, walks
+instead to the nearest nav area outside the radius (`escape_area`), as a player leaves a charge
+they planted. The function is compiled once,
 when the brain starts; each round restarts it from a seed made of the brain's
 seed, the round number and the team. A request whose time is lower than the
 one before starts the next round.
@@ -37,6 +40,7 @@ import numpy as np
 
 from mapgen.analyze.output import dumps
 from mapgen.build.puppet_level0 import (
+    SECURITY_TEAM,
     SIDESTEP_DISTANCE,
     AimErrors,
     FireDecision,
@@ -46,6 +50,7 @@ from mapgen.build.puppet_level0 import (
 from mapgen.build.puppet_protocol import (
     MAX_REQUEST_BYTES,
     STEP_PATH,
+    PlantedCharge,
     WireCommand,
     next_waypoint,
     read_request,
@@ -167,6 +172,33 @@ def _spaced(intent: Intent, observation: Observation) -> Intent:
         return intent
     point = spaced_move_point(observation.position, intent.move_point, observation.allies)
     return intent if point == intent.move_point else replace(intent, move_point=point)
+
+
+def escape_area(graph: "nx.DiGraph[int]", source: int, charge: PlantedCharge) -> int | None:
+    """The area nearest to `source` by walking distance whose centre lies outside the charge's blast radius.
+
+    Ties go to the lower area id. None when no such area can be reached.
+    """
+    lengths: dict[int, float] = nx.single_source_dijkstra_path_length(graph, source, weight="distance")
+    centre = np.asarray(charge.position, dtype=np.float64)
+    outside = [
+        (length, area)
+        for area, length in lengths.items()
+        if float(np.linalg.norm(np.asarray(graph.nodes[area]["position"], dtype=np.float64) - centre)) > charge.radius
+    ]
+    return min(outside)[1] if outside else None
+
+
+def _inside(point: Vec3, charge: PlantedCharge) -> bool:
+    return float(np.linalg.norm(np.subtract(point, charge.position))) <= charge.radius
+
+
+def _leave_blast(wire: WireCommand, observation: Observation, point: Vec3) -> WireCommand:
+    """The command with its walk replaced by a walk to `point`; aim, stance and fire stay."""
+    intent = wire.intent
+    if intent is not None:
+        intent = replace(intent, move_to=None, move_point=point, primitive=None)
+    return replace(wire, move=point, intent=intent)
 
 
 class _Slots:
@@ -296,7 +328,10 @@ class PuppetBrain:
         for team in sorted({step.team_of(i) for i in range(len(step.observations))}):
             rows = [i for i in range(len(step.observations)) if step.team_of(i) == team]
             for i, command in zip(rows, self._team_commands(team, [step.observations[i] for i in rows]), strict=True):
-                wire[i] = command
+                if team == SECURITY_TEAM and step.charge is not None and not self._hold:
+                    wire[i] = self._clear_blast(command, step.observations[i], step.charge)
+                else:
+                    wire[i] = command
         answer = write_response([w for w in wire if w is not None])
         self._rounds[-1].steps.append((body.decode("utf-8"), answer))
         return answer
@@ -345,6 +380,21 @@ class PuppetBrain:
                 for o, i, w in zip(observations, intents, wire, strict=True)
             ]
         return wire
+
+    def _clear_blast(self, wire: WireCommand, observation: Observation, charge: PlantedCharge) -> WireCommand:
+        """Sends a puppet inside the blast radius, or walking into it, toward the nearest area outside it."""
+        target = wire.intent.move_point if wire.intent is not None else None
+        if target is None and not isinstance(wire.move, str):
+            target = wire.move
+        if not _inside(observation.position, charge) and (target is None or not _inside(target, charge)):
+            return wire
+        source = observation.nav_area
+        if source not in self._graph:
+            return wire
+        escape = escape_area(self._graph, source, charge)
+        if escape is None:
+            return wire
+        return _leave_blast(wire, observation, next_waypoint(self._graph, source, escape))
 
     @staticmethod
     def _user_ids(slots: _Slots, command: Command) -> Command:
