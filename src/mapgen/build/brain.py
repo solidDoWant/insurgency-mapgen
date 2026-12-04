@@ -264,8 +264,10 @@ class PuppetBrain:
         self._graph: nx.DiGraph[int] = sim_map.graph()
         self._locate = area_locator(sim_map)
         self._policies: dict[int, JaxTeamPolicy] = {}
-        self._team = -1
-        self._slots = _Slots()
+        self._started = False
+        self._round_base = seed
+        self._restarted: set[int] = set()
+        self._slots: dict[int, _Slots] = {}
         self._aim_errors = AimErrors(seed)
         self._last_time = -1.0
         self._rounds: list[_Round] = []
@@ -279,37 +281,52 @@ class PuppetBrain:
 
     def handle(self, body: bytes) -> bytes:
         step = read_request(body, self._locate)
-        if self._team < 0 or step.time < self._last_time:
+        if not self._started or step.time < self._last_time:
             self._rounds.append(_Round([]))
-            round_seed = derive_seed(self.seed + len(self._rounds) - 1, step.team)
-            for policy in self._policies.values():
-                policy.restart([round_seed])
-            self._policy(step.team).restart([round_seed])
-            self._team = step.team
-            self._slots = _Slots()
-            self._aim_errors = AimErrors(round_seed + 2)
-        if step.team != self._team:
-            raise PolicyFormatError(f"request.team: {step.team} in a round of team {self._team}")
+            self._round_base = self.seed + len(self._rounds) - 1
+            self._started = True
+            self._restarted = set()
+            self._slots = {}
+            self._aim_errors = AimErrors(derive_seed(self._round_base, step.team) + 2)
+            for team, policy in self._policies.items():
+                policy.restart([derive_seed(self._round_base, team)])
+                self._restarted.add(team)
         self._last_time = step.time
-        slotted = self._slots.observations(step.observations)
-        commands, intents = brain_step(self._policy(step.team), slotted)
-        commands = [self._user_ids(c) for c in commands]
+        wire: list[WireCommand | None] = [None] * len(step.observations)
+        for team in sorted({step.team_of(i) for i in range(len(step.observations))}):
+            rows = [i for i in range(len(step.observations)) if step.team_of(i) == team]
+            for i, command in zip(rows, self._team_commands(team, [step.observations[i] for i in rows]), strict=True):
+                wire[i] = command
+        answer = write_response([w for w in wire if w is not None])
+        self._rounds[-1].steps.append((body.decode("utf-8"), answer))
+        return answer
+
+    def _team_commands(self, team: int, observations: Sequence[Observation]) -> list[WireCommand]:
+        """The wire commands of one team's puppets, from that team's own policy and slots."""
+        policy = self._policy(team)
+        if team not in self._restarted:
+            policy.restart([derive_seed(self._round_base, team)])
+            self._restarted.add(team)
+        slots = self._slots.setdefault(team, _Slots())
+        slotted = slots.observations(observations)
+        commands, intents = brain_step(policy, slotted)
+        commands = [self._user_ids(slots, c) for c in commands]
         commands = [
             _fire_command(c, fire_decision(_aim_agent(c), o) if c.fire and self._fire else FireDecision(False))
-            for o, c in zip(step.observations, commands, strict=True)
+            for o, c in zip(observations, commands, strict=True)
         ]
         if intents is not None:
-            intents = [replace(i, aim_at=None if i.aim_at is None else self._slots.user[i.aim_at]) for i in intents]
+            intents = [replace(i, aim_at=None if i.aim_at is None else slots.user[i.aim_at]) for i in intents]
             intents = [
                 _fire_intent(
                     i, fire_decision(i.aim_at, o) if i.fire and self._fire else FireDecision(False), o.position
                 )
-                for o, i in zip(step.observations, intents, strict=True)
+                for o, i in zip(observations, intents, strict=True)
             ]
         if self._hold:
             commands = [Command() for _ in commands]
             intents = None if intents is None else [Intent() for _ in intents]
-        areas = {o.player: o.nav_area for o in step.observations}
+        areas = {o.player: o.nav_area for o in observations}
 
         def waypoint(player: int, path: PathToArea) -> Vec3:
             try:
@@ -317,9 +334,7 @@ class PuppetBrain:
             except (nx.NetworkXNoPath, nx.NodeNotFound):
                 return self._graph.nodes[areas[player]]["position"]  # type: ignore[no-any-return]
 
-        wire: list[WireCommand] = [
-            to_wire(o.player, c, waypoint) for o, c in zip(step.observations, commands, strict=True)
-        ]
+        wire: list[WireCommand] = [to_wire(o.player, c, waypoint) for o, c in zip(observations, commands, strict=True)]
         if intents is not None:
             wire = [
                 replace(
@@ -327,16 +342,15 @@ class PuppetBrain:
                     intent=_spaced(_wire_intent(o.player, i, waypoint), o),
                     aim_error=self._aim_errors.error(o.player, i),
                 )
-                for o, i, w in zip(step.observations, intents, wire, strict=True)
+                for o, i, w in zip(observations, intents, wire, strict=True)
             ]
-        answer = write_response(wire)
-        self._rounds[-1].steps.append((body.decode("utf-8"), answer))
-        return answer
+        return wire
 
-    def _user_ids(self, command: Command) -> Command:
+    @staticmethod
+    def _user_ids(slots: _Slots, command: Command) -> Command:
         if not isinstance(command.aim, AimAgent):
             return command
-        return replace(command, aim=AimAgent(self._slots.user[command.aim.agent]))
+        return replace(command, aim=AimAgent(slots.user[command.aim.agent]))
 
     def recording(self) -> bytes:
         """Every request and answer of every round as deterministic JSON bytes.

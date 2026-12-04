@@ -64,6 +64,7 @@ from mapgen.sim.policy import (
     PolicyFormatError,
 )
 from tests.build.puppet_source import puppet_source
+from tests.build.test_puppet_brain import _observation
 
 FIXTURES = Path(__file__).parent.parent / "fixtures" / "puppet"
 PLUGIN = Path(__file__).parents[2] / "images" / "builder" / "sourcemod" / "mapgen_puppet.sp"
@@ -1587,3 +1588,15 @@ def test_the_fire_control_test_counts_shots_with_the_teammate_in_line_and_after_
     assert "FireControlHit(victim, attacker);" in _function(_bullet_source(), "BulletDamage")
     assert "FireControlRunCmdPost(client);" in _function(source, "OnPlayerRunCmdPost")
     assert "FireControlReset();" in _function(source, "Event_RoundStart")
+
+
+def test_an_observation_names_its_own_team_and_a_team_other_than_security_or_insurgents_is_refused() -> None:
+    step = PuppetStep(2, 1.0, (_observation(1, 1.0, 0.0, False), _observation(2, 1.0, 5.0, False)), (2, 3))
+
+    read = read_request(write_request(step), lambda _: 0)
+
+    assert [read.team_of(0), read.team_of(1)] == [2, 3]
+    bad = json.loads(write_request(step))
+    bad["observations"][1]["team"] = 4
+    with pytest.raises(PolicyFormatError, match="team"):
+        read_request(json.dumps(bad).encode(), lambda _: 0)
