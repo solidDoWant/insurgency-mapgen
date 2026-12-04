@@ -508,8 +508,11 @@ def test_a_round_that_reaches_running_plays_normally(tmp_path: Path) -> None:
 
 
 def test_the_recipe_waits_for_a_quiet_console_and_goes_one_line_per_write(tmp_path: Path) -> None:
-    plan = {"round": bot_lines(6, 6), "chatter": 15, "chatter_gap": 0.02}
+    # The quiet wait is 100 times the chatter gap, so a loaded machine that delays the fake server's
+    # chatter thread by many gaps still does not look quiet.
+    plan = {"round": bot_lines(6, 6), "chatter": 15, "chatter_gap": 0.01}
     acts, folder = server_setup(tmp_path, plan)
+    acts.round_timing = replace(TIMING, quiet_seconds=1.0)
     result = play(acts, folder, request())
     assert result.status == "ok"
     left = [int(x) for x in (tmp_path / "server" / "chatter-left-at-command.txt").read_text().split()]
