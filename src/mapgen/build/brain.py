@@ -43,6 +43,8 @@ from mapgen.build.puppet_level0 import (
     SECURITY_TEAM,
     SIDESTEP_DISTANCE,
     AimErrors,
+    AimKey,
+    AimKnobs,
     FireDecision,
     fire_decision,
     spaced_move_point,
@@ -66,6 +68,7 @@ from mapgen.sim.jaxscripted import JaxScriptedAttackerFactory, JaxTeamPolicy
 from mapgen.sim.map import SimMap
 from mapgen.sim.policy import (
     AimAgent,
+    AimPoint,
     Command,
     Contact,
     Observation,
@@ -151,6 +154,15 @@ class _Round:
 
 def _aim_agent(command: Command) -> int | None:
     return command.aim.agent if isinstance(command.aim, AimAgent) else None
+
+
+def _command_aim_key(command: WireCommand) -> AimKey:
+    """What a command without an intent aims at, in the form of `aim_key`."""
+    if isinstance(command.aim, AimAgent):
+        return ("agent", command.aim.agent)
+    if isinstance(command.aim, AimPoint):
+        return ("point", command.aim.point)
+    return None
 
 
 def _wire_intent(player: int, intent: Intent, waypoint: Callable[[int, PathToArea], Vec3]) -> Intent:
@@ -301,9 +313,17 @@ class PuppetBrain:
     """The decisions: `handle` turns the body of one plugin request into the body of the answer."""
 
     def __init__(
-        self, sim_map: SimMap, factory: JaxPolicyFactory, seed: int, *, fire: bool = True, hold: bool = False
+        self,
+        sim_map: SimMap,
+        factory: JaxPolicyFactory,
+        seed: int,
+        *,
+        fire: bool = True,
+        hold: bool = False,
+        knobs: AimKnobs | None = None,
     ) -> None:
         self.sim_map = sim_map
+        self.knobs = knobs or AimKnobs()
         self.seed = seed
         self._fire = fire
         self._hold = hold
@@ -318,7 +338,8 @@ class PuppetBrain:
         self._blocked: set[tuple[int, int]] = set()
         # Per (team, player): the area of the last walk order and the puppet's (time, x, y) since then.
         self._walks: dict[tuple[int, int], _Walk] = {}
-        self._aim_errors = AimErrors(seed)
+        # Each team's aim errors of the round, from the team's own seed, so one team's draws never shift the other's.
+        self._aim_errors: dict[int, AimErrors] = {}
         self._last_time = -1.0
         self._rounds: list[_Round] = []
         # Compile the attackers' policy now, so the first request of a round is not late.
@@ -339,7 +360,7 @@ class PuppetBrain:
             self._slots = {}
             self._blocked = set()
             self._walks = {}
-            self._aim_errors = AimErrors(derive_seed(self._round_base, step.team) + 2)
+            self._aim_errors = {}
             for team, policy in self._policies.items():
                 policy.restart([derive_seed(self._round_base, team)])
                 self._restarted.add(team)
@@ -363,6 +384,9 @@ class PuppetBrain:
             policy.restart([derive_seed(self._round_base, team)])
             self._restarted.add(team)
         slots = self._slots.setdefault(team, _Slots())
+        if team not in self._aim_errors:
+            self._aim_errors[team] = AimErrors(derive_seed(self._round_base, team) + 2, self.knobs.aim_spread)
+        aim_errors = self._aim_errors[team]
         slotted = slots.observations(observations)
         commands, intents = brain_step(policy, slotted)
         commands = [self._user_ids(slots, c) for c in commands]
@@ -401,10 +425,13 @@ class PuppetBrain:
                 replace(
                     w,
                     intent=_spaced(_wire_intent(o.player, i, waypoint), o),
-                    aim_error=self._aim_errors.error(o.player, i),
+                    aim_error=aim_errors.error(o.player, i),
                 )
                 for o, i, w in zip(observations, intents, wire, strict=True)
             ]
+        else:
+            # A command without an intent gets the same aim error as an intent with its target.
+            wire = [replace(w, aim_error=aim_errors.error_for(w.player, _command_aim_key(w))) for w in wire]
         return wire
 
     def _held(self, key: tuple[int, int], area: int, o: Observation) -> bool:
@@ -540,6 +567,7 @@ def attacker_brain(
     hold: bool = False,
     intents: bool = False,
     strategy: Mapping[str, float] | None = None,
+    knobs: AimKnobs | None = None,
 ) -> PuppetBrain:
     """The brain the build worker runs: the JAX scripted attackers with the default parameters.
 
@@ -553,4 +581,4 @@ def attacker_brain(
         factory = JaxLayeredAttackerFactory(*decode(ATTACK, genome_vector(ATTACK, strategy)))
     else:
         factory = JaxLayeredAttackerFactory() if intents else JaxScriptedAttackerFactory()
-    return PuppetBrain(sim_map, factory, seed, fire=fire, hold=hold)
+    return PuppetBrain(sim_map, factory, seed, fire=fire, hold=hold, knobs=knobs)

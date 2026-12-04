@@ -5,14 +5,21 @@ and turns it into a user command in every tick of `OnPlayerRunCmd` (64 per game 
 the Python form of the plugin's per-tick aim, so its rules can be tested; the plugin source carries the
 same constants. It follows the shared aim model of `mapgen.sim.kinematics`:
 
-- A new aim target is not turned to until `MIN_REACTION` seconds after the plugin first holds it.
-- The view then turns at most `TURN_RATE` degrees per second so that the barrel, not the view, points at
+- The aim knobs (`AimKnobs`) set how human the aim is: the reaction time, the aim spread, the tracking
+  lag and the turn rate. The build writes them into the plugin's settings and records them in the build
+  summary. They have the names and units of the simulator's level-0 knobs.
+- A new aim target, or one that comes back into sight, is not turned to until `reaction_time` seconds
+  after the plugin first holds it in sight.
+- The view aims at where the target was `tracking_lag` seconds ago (`TargetHistory`), so it trails a
+  moving target as a person's aim does.
+- The view then turns at most `turn_rate` degrees per second so that the barrel, not the view, points at
   the target plus the aim error. Free aim and sway hold the barrel a few degrees off the view, and the
   bullets follow the barrel. The view aims at the target less an estimate of that offset, which each
   tick moves `OFFSET_GAIN` of the way toward the offset read from the game and never grows past
   `MAX_BARREL_OFFSET` (`TickAim`). The error is never integrated into the view, so a barrel that lags
   the view cannot wind the view up.
-- The aim error is drawn by the brain once per new target (`AimErrors`), so the plugin needs no random
+- The aim error is drawn by the brain once per new target (`AimErrors`, standard deviation `aim_spread`
+  on each axis), for a command with an intent and for one without, so the plugin needs no random
   source of its own and a recorded stream replays the same errors.
 - The puppet fires only at an enemy it sees (`fire_allowed`); the brain drops any other fire.
 - It holds fire while a teammate stands in its line of fire (`line_of_fire_blocker`) and steps sideways
@@ -31,8 +38,9 @@ from __future__ import annotations
 
 import math
 import re
+from collections import deque
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, field
 
 import numpy as np
 
@@ -83,6 +91,37 @@ SIDESTEP_DISTANCE = 64.0
 LATERAL_SPACING = 64.0
 SPACING_AHEAD = 256.0
 
+# Seconds the view trails a moving target by. An interim value with no measured source, as the other
+# aim knobs (`AimKnobs`), until human traces measure it.
+TRACKING_LAG = 0.1
+
+
+@dataclass(frozen=True)
+class AimKnobs:
+    """How human a puppet's aim is: the level-0 skill knobs, in the simulator's names and units.
+
+    `reaction_time` is in seconds, `aim_spread` the standard deviation of the aim error in degrees on each
+    axis, `tracking_lag` in seconds and `turn_rate` in degrees per game second. The defaults are the
+    simulator's values (`mapgen.sim.limits`): interim, with no measured source yet.
+    """
+
+    reaction_time: float = MIN_REACTION
+    aim_spread: float = AIM_ERROR_DEG
+    tracking_lag: float = TRACKING_LAG
+    turn_rate: float = TURN_RATE
+
+    def to_dict(self) -> dict[str, float]:
+        return asdict(self)
+
+    def convar_lines(self) -> list[str]:
+        """The plugin settings that apply the knobs the plugin runs; the brain applies `aim_spread`."""
+        return [
+            f"mapgen_puppet_reaction_time {self.reaction_time!r}",
+            f"mapgen_puppet_tracking_lag {self.tracking_lag!r}",
+            f"mapgen_puppet_turn_rate {self.turn_rate!r}",
+        ]
+
+
 # The engine's team numbers; the puppets play Security.
 SECURITY_TEAM = 2
 INSURGENT_TEAM = 3
@@ -115,22 +154,57 @@ def turn_toward(current: float, wanted: float, step: float) -> float:
 
 
 class AimErrors:
-    """The brain's aim errors: one (yaw, pitch) draw in degrees per player for each new aim target."""
+    """The brain's aim errors: one (yaw, pitch) draw in degrees per player for each new aim target.
 
-    def __init__(self, seed: int) -> None:
+    Each axis is normal with the standard deviation `spread`.
+    """
+
+    def __init__(self, seed: int, spread: float = AIM_ERROR_DEG) -> None:
         self._rng = np.random.default_rng(seed)
+        self._spread = spread
         self._held: dict[int, tuple[AimKey, tuple[float, float]]] = {}
 
     def error(self, player: int, intent: Intent) -> tuple[float, float]:
-        key = aim_key(intent)
+        """The error for the aim target of an intent."""
+        return self.error_for(player, aim_key(intent))
+
+    def error_for(self, player: int, key: AimKey) -> tuple[float, float]:
+        """The error for the aim target `key`; the same as before while the player keeps the target."""
         held = self._held.get(player)
         if held is not None and held[0] == key:
             return held[1]
         error = (0.0, 0.0)
         if key is not None:
-            error = (float(self._rng.normal(0.0, AIM_ERROR_DEG)), float(self._rng.normal(0.0, AIM_ERROR_DEG)))
+            error = (float(self._rng.normal(0.0, self._spread)), float(self._rng.normal(0.0, self._spread)))
         self._held[player] = (key, error)
         return error
+
+
+@dataclass
+class TargetHistory:
+    """The recent positions of one player, as the plugin keeps them each game frame.
+
+    `at(now, lag)` is the newest position recorded at or before `now - lag`, or the oldest one kept.
+    `kept` positions are kept, enough for a lag of `kept` ticks.
+    """
+
+    kept: int = 64
+    _samples: deque[tuple[float, Vec3]] = field(default_factory=deque)
+
+    def record(self, now: float, position: Vec3) -> None:
+        self._samples.append((now, position))
+        while len(self._samples) > self.kept:
+            self._samples.popleft()
+
+    def at(self, now: float, lag: float) -> Vec3 | None:
+        if not self._samples:
+            return None
+        found = self._samples[0][1]
+        for time, position in self._samples:
+            if time > now - lag + 1e-9:
+                break
+            found = position
+        return found
 
 
 @dataclass
@@ -144,8 +218,10 @@ class TickAim:
     pitch: float = 0.0
     offset_yaw: float = 0.0
     offset_pitch: float = 0.0
+    knobs: AimKnobs = field(default_factory=AimKnobs)
     _key: AimKey = None
     _since: float = 0.0
+    _unseen: bool = False
 
     def tick(
         self,
@@ -157,7 +233,10 @@ class TickAim:
         *,
         barrel: tuple[float, float] = (0.0, 0.0),
     ) -> tuple[float, float]:
-        """Turn for the tick at `now`; `wanted` is the (yaw, pitch) to the target, or None when it is gone.
+        """Turn for the tick at `now`; `wanted` is the (yaw, pitch) to the target, or None when it is out of sight.
+
+        An agent target out of sight starts the reaction time again: the view turns to it only
+        `reaction_time` seconds after it is back in sight.
 
         `barrel` is the (yaw, pitch) of the barrel less that of the view, read before the turn. Pitch
         grows upward.
@@ -165,11 +244,19 @@ class TickAim:
         if key != self._key:
             self._key = key
             self._since = now
+            self._unseen = False
             self.offset_yaw = 0.0
             self.offset_pitch = 0.0
-        if wanted is None or now < self._since + MIN_REACTION - 1e-9:
+        if wanted is None:
+            # Only a player leaves sight; the plugin checks no sight to a point.
+            self._unseen = key is not None and key[0] == "agent"
             return self.yaw, self.pitch
-        step = TURN_RATE * dt
+        if self._unseen:
+            self._unseen = False
+            self._since = now
+        if now < self._since + self.knobs.reaction_time - 1e-9:
+            return self.yaw, self.pitch
+        step = self.knobs.turn_rate * dt
         read_yaw = wrap(barrel[0])
         read_pitch = wrap(barrel[1])
         if abs(read_yaw) > BARREL_TRUST or abs(read_pitch) > BARREL_TRUST:
@@ -477,11 +564,14 @@ __all__ = [
     "OFFSET_GAIN",
     "PITCH_LIMIT",
     "TARGET_HALF_WIDTH",
+    "TRACKING_LAG",
     "AimErrors",
     "AimKey",
+    "AimKnobs",
     "FireDecision",
     "Recovery",
     "StuckGuard",
+    "TargetHistory",
     "TickAim",
     "aim_key",
     "fire_allowed",

@@ -22,6 +22,7 @@ public void OnGameFrame()
         StopCost(COST_GAME_FRAME);
         return;
     }
+    RecordEyeHistory();
     for (int i = 0; i < g_puppetCount; i++)
     {
         int client = g_puppets[i];
@@ -395,19 +396,19 @@ bool RunIntent(int client, const float origin[3], const float eye[3], float view
     if (kind == AIM_POINT)
     {
         target = g_intentAimPoint[client];
-        aiming = true;
+        aiming = now >= g_aimSince[client] + g_reactionTime.FloatValue - 0.0001;
     }
     else if (kind == AIM_AGENT)
     {
         int other = GetClientOfUserId(g_intentAimAgent[client]);
         if (other != 0 && IsClientInGame(other) && IsPlayerAlive(other))
         {
-            LiveTarget(other, target);
-            aiming = true;
+            LaggedTarget(other, target);
+            aiming = !AimWaits(client, other, now, g_aimSince[client]);
         }
     }
     float step = g_turnRate.FloatValue * tick;
-    if (aiming && now >= g_aimSince[client] + REACTION_SECONDS - 0.0001)
+    if (aiming)
     {
         SteerBarrel(client, eye, target, g_intentAimError[client][0], g_intentAimError[client][1], step, view);
         // The fire cone is checked against the barrel the game reads in CheckLineOfFire, not against
@@ -559,6 +560,74 @@ void Lead(int other, float point[3])
     GetEntPropVector(other, Prop_Data, "m_vecAbsVelocity", velocity);
     ScaleVector(velocity, GetTickInterval());
     AddVectors(point, velocity, point);
+}
+
+// Records the eye position of every living player for this game frame (see LaggedTarget).
+void RecordEyeHistory()
+{
+    float now = GetGameTime();
+    for (int client = 1; client <= MaxClients; client++)
+    {
+        if (!IsClientInGame(client) || !IsPlayerAlive(client))
+        {
+            g_historyCount[client] = 0;
+            continue;
+        }
+        int slot = g_historyNext[client];
+        GetClientEyePosition(client, g_historyEye[client][slot]);
+        g_historyTime[client][slot] = now;
+        g_historyNext[client] = (slot + 1) % HISTORY_TICKS;
+        if (g_historyCount[client] < HISTORY_TICKS)
+        {
+            g_historyCount[client]++;
+        }
+    }
+}
+
+// The point the view aims at on `other`: its eyes where they were mapgen_puppet_tracking_lag game
+// seconds ago, the newest sample at or before then, or the oldest sample kept. With no sample yet it
+// is the eyes now. mapgen.build.puppet_level0.TargetHistory is the Python form.
+void LaggedTarget(int other, float out[3])
+{
+    int count = g_historyCount[other];
+    if (count == 0)
+    {
+        GetClientEyePosition(other, out);
+        return;
+    }
+    float cutoff = GetGameTime() - g_trackingLag.FloatValue + 0.000001;
+    int oldest = (g_historyNext[other] - count + HISTORY_TICKS) % HISTORY_TICKS;
+    int found = oldest;
+    for (int i = 1; i < count; i++)
+    {
+        int slot = (oldest + i) % HISTORY_TICKS;
+        if (g_historyTime[other][slot] > cutoff)
+        {
+            break;
+        }
+        found = slot;
+    }
+    for (int axis = 0; axis < 3; axis++)
+    {
+        out[axis] = g_historyEye[other][found][axis];
+    }
+}
+
+// Whether the aim of `client` at `other` waits its reaction time at `now`: `since` is the game time
+// the target was first held in sight, -1 while it is out of sight, so the reaction time starts again
+// in the first tick it is back in sight.
+bool AimWaits(int client, int other, float now, float &since)
+{
+    if (!Sees(client, other))
+    {
+        since = -1.0;
+        return true;
+    }
+    if (since < 0.0)
+    {
+        since = now;
+    }
+    return now < since + g_reactionTime.FloatValue - 0.0001;
 }
 
 // The live aim point on `other`: its eyes, led by its velocity (see Lead). The view and the line of
@@ -1031,29 +1100,36 @@ public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3
     return Plugin_Changed;
 }
 
-// The view of a held command without an intent: turned at the turn rate so that the barrel points at
-// its aim target, or with no aim target toward its wished move (`dx`, `dy`).
+// The view of a held command without an intent, with the same aim rules as an intent: after the
+// reaction time, turned at the turn rate so that the barrel points at the lagged aim target plus the
+// command's aim error, or with no aim target toward its wished move (`dx`, `dy`). While the reaction
+// time runs the view holds.
 void HeldCommandView(int client, const float eye[3], float dx, float dy, float view[3])
 {
+    float now = GetGameTime();
     float target[3];
     bool aiming = false;
+    bool waits = false;
     if (g_aimKind[client] == AIM_POINT)
     {
         target = g_aimPoint[client];
         aiming = true;
+        waits = now < g_commandAimSince[client] + g_reactionTime.FloatValue - 0.0001;
     }
     else if (g_aimKind[client] == AIM_AGENT)
     {
         int other = GetClientOfUserId(g_aimAgent[client]);
         if (other != 0 && IsClientInGame(other) && IsPlayerAlive(other))
         {
-            LiveTarget(other, target);
+            LaggedTarget(other, target);
             aiming = true;
+            waits = AimWaits(client, other, now, g_commandAimSince[client]);
         }
     }
-    if (aiming)
+    if (aiming && !waits)
     {
-        SteerBarrel(client, eye, target, 0.0, 0.0, g_turnRate.FloatValue * GetTickInterval(), view);
+        float step = g_turnRate.FloatValue * GetTickInterval();
+        SteerBarrel(client, eye, target, g_aimError[client][0], g_aimError[client][1], step, view);
     }
     else if (g_aimKind[client] == AIM_NONE && (dx != 0.0 || dy != 0.0))
     {

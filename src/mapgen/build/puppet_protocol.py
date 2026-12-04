@@ -91,7 +91,8 @@ class WireCommand:
     aim: AimAgent | AimPoint | None
     fire: bool
     intent: Intent | None = None  # the level-0 intent the plugin runs every tick, when given
-    aim_error: tuple[float, float] = (0.0, 0.0)  # degrees of yaw and pitch added to the intent's aim
+    # Degrees of yaw and pitch added to the aim: the intent's when there is one, else the command's.
+    aim_error: tuple[float, float] = (0.0, 0.0)
 
 
 def _load(data: bytes, where: str) -> Mapping[str, object]:
@@ -213,6 +214,8 @@ def write_response(commands: Sequence[WireCommand]) -> bytes:
             if c.intent.move_to is not None:
                 raise PolicyFormatError(f"command for {c.player}: a wire intent has no move_to")
             command["intent"] = {**c.intent.to_dict(), "aim_error": list(c.aim_error)}
+        elif c.aim is not None:
+            command["aim_error"] = list(c.aim_error)
         out.append(command)
     return dumps({"commands": out, "schema_version": WIRE_SCHEMA_VERSION})
 
@@ -250,7 +253,7 @@ def read_response(data: bytes) -> list[WireCommand]:
         fire = raw.get("fire")
         if not isinstance(fire, bool):
             raise PolicyFormatError(f"{where}.fire: expected a boolean")
-        intent, aim_error = _read_intent(raw.get("intent"), f"{where}.intent")
+        intent, aim_error = _read_aim(raw, where)
         commands.append(
             WireCommand(
                 player=_int(raw.get("player"), f"{where}.player"),
@@ -265,6 +268,22 @@ def read_response(data: bytes) -> list[WireCommand]:
     return commands
 
 
+def _read_aim(raw: Mapping[str, object], where: str) -> tuple[Intent | None, tuple[float, float]]:
+    """A command's intent and its aim error: the intent's when it has one, else the command's own."""
+    intent, error = _read_intent(raw.get("intent"), f"{where}.intent")
+    if intent is None:
+        error = _read_aim_error(raw.get("aim_error", [0.0, 0.0]), f"{where}.aim_error")
+    return intent, error
+
+
+def _read_aim_error(raw: object, where: str) -> tuple[float, float]:
+    """An aim error: a list of two numbers, yaw and pitch in degrees."""
+    items = _list(raw, where)
+    if len(items) != 2:
+        raise PolicyFormatError(f"{where}: expected two numbers")
+    return (_number(items[0], where), _number(items[1], where))
+
+
 def _read_intent(raw: object, where: str) -> tuple[Intent | None, tuple[float, float]]:
     """A command's wire intent and its aim error, by the rules the plugin applies."""
     if raw is None:
@@ -272,10 +291,7 @@ def _read_intent(raw: object, where: str) -> tuple[Intent | None, tuple[float, f
     if not isinstance(raw, Mapping):
         raise PolicyFormatError(f"{where}: expected an object")
     fields = dict(raw)
-    items = _list(fields.pop("aim_error", [0.0, 0.0]), f"{where}.aim_error")
-    if len(items) != 2:
-        raise PolicyFormatError(f"{where}.aim_error: expected two numbers")
-    error = (_number(items[0], f"{where}.aim_error"), _number(items[1], f"{where}.aim_error"))
+    error = _read_aim_error(fields.pop("aim_error", [0.0, 0.0]), f"{where}.aim_error")
     intent = Intent.from_dict(fields, where)
     if intent.move_to is not None:
         raise PolicyFormatError(f"{where}.move_to: the plugin reads no nav areas; send move_point")

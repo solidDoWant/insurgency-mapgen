@@ -57,10 +57,12 @@ from mapgen.build.models import (
     ObjectiveStage,
     PlaytestInput,
     PlaytestResult,
+    PuppetAim,
     PushCandidate,
     SummaryInput,
     builder_tag,
 )
+from mapgen.build.puppet_level0 import AimKnobs
 from mapgen.build.summary import write_summary
 from mapgen.model.mapscript import parse_map_script
 from mapgen.model.nav import NavFormatError, load_nav
@@ -68,6 +70,8 @@ from mapgen.model.objectives import AreaLocator
 from mapgen.sim.map import SimMap, build_sim_map
 
 HEARTBEAT_SECONDS = 30.0
+# The aim knobs of every puppet round: the plugin settings and the brain's aim spread come from them.
+PUPPET_AIM_KNOBS = AimKnobs()
 RCON_WAIT_SECONDS = 300.0
 MAP_LOAD_SECONDS = 300.0
 POLL_SECONDS = 5.0
@@ -266,6 +270,12 @@ def _security_bots(request: PlaytestInput) -> int:
     if request.puppets:
         return 0
     return request.director_security_bots if request.director else request.bots_per_team
+
+
+def puppet_aim(request: PlaytestInput) -> PuppetAim:
+    """The aim knobs the puppets of `request` run with, and their aim path; a strategy implies intents."""
+    intents = request.puppet_intents or request.puppet_strategy is not None
+    return PuppetAim(path="intents" if intents else "commands", **PUPPET_AIM_KNOBS.to_dict())
 
 
 def _has_puppets(request: PlaytestInput) -> bool:
@@ -761,6 +771,7 @@ class BuildActivities:
             result.files += outcome.files
             result.errors += outcome.errors
             result.push_candidates += outcome.push_candidates
+            result.puppet_aim = result.puppet_aim or outcome.puppet_aim
             if result.status == "ok":
                 result.status = outcome.status
         result.objective_check = outcomes[0].objective_check
@@ -790,6 +801,7 @@ class BuildActivities:
                         hold=request.puppet_hold,
                         intents=request.puppet_intents,
                         strategy=request.puppet_strategy,
+                        knobs=PUPPET_AIM_KNOBS,
                     ),
                     brain_port(number),
                     folder / recording_name(number),
@@ -798,7 +810,14 @@ class BuildActivities:
                     brains.enter_context(brain)
                 except OSError as exc:
                     raise infrastructure(f"the puppet brain could not listen: {exc}") from exc
-                pt.write_puppet_config(root, request.puppets, brain.url, insurgent_count=request.puppets_insurgent)
+                pt.write_puppet_config(
+                    root,
+                    request.puppets,
+                    brain.url,
+                    PUPPET_AIM_KNOBS.convar_lines(),
+                    insurgent_count=request.puppets_insurgent,
+                )
+                result.puppet_aim = puppet_aim(request)
                 result.files.append(recording_name(number))
             await self._play_round_server(request, folder, number, root, result, locator)
 

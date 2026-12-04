@@ -32,6 +32,7 @@ from mapgen.build.models import (
     CompileInput,
     PlaytestInput,
     PlaytestResult,
+    PuppetAim,
     PushCandidate,
     SummaryInput,
 )
@@ -1483,6 +1484,36 @@ def test_a_puppet_round_starts_the_brain_with_the_round_server_and_keeps_its_rec
     config = (tmp_path / "server" / pt.GAME / pt.PUPPET_CONFIG).read_text()
     assert "mapgen_puppet_count 3" in config
     assert "http://127.0.0.1:27080/step" in config
+
+
+@pytest.mark.parametrize(("intents", "path"), [(False, "commands"), (True, "intents")])
+def test_a_puppet_round_sets_the_aim_knobs_and_records_them_with_its_aim_path(
+    tmp_path: Path, intents: bool, path: str
+) -> None:
+    acts, folder = server_setup(tmp_path, {"round": [*bot_lines(0, 4), KILL]})
+
+    async def sim_map(request: PlaytestInput, root: Path) -> Any:
+        return two_route_map()
+
+    acts._puppet_sim_map = sim_map  # type: ignore[method-assign]
+    req = PlaytestInput(
+        build_id=BUILD, map_name=MAP, rounds=1, round_minutes=1, bots_per_team=6, puppets=3, puppet_intents=intents
+    )
+
+    result = play(acts, folder, req)
+
+    assert result.status == "ok", result.errors
+    assert result.puppet_aim == PuppetAim(
+        path=path,  # type: ignore[arg-type]
+        reaction_time=0.3,
+        aim_spread=1.5,
+        tracking_lag=0.1,
+        turn_rate=360.0,
+    )
+    config = (tmp_path / "server" / pt.GAME / pt.PUPPET_CONFIG).read_text()
+    assert "mapgen_puppet_reaction_time 0.3\n" in config
+    assert "mapgen_puppet_tracking_lag 0.1\n" in config
+    assert "mapgen_puppet_turn_rate 360.0\n" in config
 
 
 def test_security_and_insurgent_puppets_set_both_cvars_and_the_insurgent_bots_fill_the_rest(tmp_path: Path) -> None:
