@@ -284,6 +284,13 @@ def test_a_queue_timeout_still_has_its_exit_code_when_the_cancel_fails(
     assert "could not cancel" in capsys.readouterr().err
 
 
+def test_the_queue_wait_in_the_summary_is_printed_and_an_older_summary_prints_none() -> None:
+    assert engine_gate.phase_lines({"queue_seconds": 12.34}) == ["phase queue: 12.3 s"]
+    assert engine_gate.phase_lines({"queue_seconds": 0.0}) == ["phase queue: 0.0 s"]
+    assert engine_gate.phase_lines({"compile_seconds": 1.0}) == ["phase fixture compile: 1.0 s"]
+    assert engine_gate.phase_lines({"queue_seconds": None}) == []
+
+
 def _theater_gate(tmp_path: Path, capacity: int) -> tuple[bool, list[str]]:
     theater = tmp_path / "theater.json"
     value = {"file": "f", "key": "k", "value": capacity}

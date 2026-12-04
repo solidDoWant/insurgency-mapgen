@@ -100,6 +100,8 @@ def phase_lines(summary: Mapping[str, object]) -> list[str]:
     A field the service did not record (an older service) is left out, not shown as zero.
     """
     lines: list[str] = []
+    if isinstance(summary.get("queue_seconds"), int | float):
+        lines.append(f"phase queue: {summary['queue_seconds']:.1f} s")
     if summary.get("bsp_cached") is True:
         lines.append("phase fixture compile: cached")
     elif isinstance(summary.get("compile_seconds"), int | float):

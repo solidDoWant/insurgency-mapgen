@@ -18,6 +18,7 @@ import asyncio
 import collections
 import contextlib
 import datetime
+import functools
 import hashlib
 import logging
 import math
@@ -125,8 +126,30 @@ class WorkerPaths:
     seconds_per_minute: float = 60.0
 
 
+def started_epoch() -> float | None:
+    """When this activity started, by the Temporal server's clock; ``None`` outside an activity."""
+    try:
+        return activity.info().started_time.timestamp()
+    except RuntimeError:
+        return None
+
+
+def stamp_start[F: Callable[..., Awaitable[Any]]](func: F) -> F:
+    """Make the activity's result carry ``started_epoch``, so the workflow can work out the queue wait."""
+
+    @functools.wraps(func)
+    async def wrapper(*args: Any, **kwargs: Any) -> Any:
+        result = await func(*args, **kwargs)
+        if getattr(result, "started_epoch", 0) is None:
+            result.started_epoch = started_epoch()
+        return result
+
+    return wrapper  # type: ignore[return-value]
+
+
 def map_result(result: CompileResult | PlaytestResult) -> ApplicationError:
     """The non-retryable error that carries a map result to the workflow."""
+    result.started_epoch = started_epoch()
     message = "; ".join(result.errors) or result.status
     return ApplicationError(message, asdict(result), type=result.status, non_retryable=True)
 
@@ -403,6 +426,7 @@ class BuildActivities:
         return [self.compile, self.playtest, self.baseline, self.engine_check, self.write_summary]
 
     @activity.defn(name="compile")
+    @stamp_start
     async def compile(self, request: CompileInput) -> CompileResult:
         folder = self.folder(request.build_id)
         if _SAFE_NAME.fullmatch(request.map_name) is None:
@@ -470,6 +494,7 @@ class BuildActivities:
         return target
 
     @activity.defn(name="playtest")
+    @stamp_start
     async def playtest(self, request: PlaytestInput) -> PlaytestResult:
         if request.mode != pt.MODE:
             raise ApplicationError(f"mode {request.mode!r} is for stock-map baselines only", non_retryable=True)
@@ -516,6 +541,7 @@ class BuildActivities:
         return result
 
     @activity.defn(name="baseline")
+    @stamp_start
     async def baseline(self, request: PlaytestInput) -> PlaytestResult:
         try:
             pt.check_stock_map_name(request.map_name)
@@ -1439,6 +1465,7 @@ class BuildActivities:
         return True
 
     @activity.defn(name="engine_check")
+    @stamp_start
     async def engine_check(self, request: EngineCheckInput) -> EngineCheckResult:
         """Play the engine check's runs on up to three round servers at once and read their logs.
 

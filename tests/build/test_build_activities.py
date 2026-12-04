@@ -25,11 +25,12 @@ from temporalio.testing import ActivityEnvironment
 
 from mapgen.build import activities as act
 from mapgen.build import playtest as pt
-from mapgen.build.activities import BuildActivities, WorkerPaths
+from mapgen.build.activities import BuildActivities, WorkerPaths, map_result
 from mapgen.build.compile_log import read_compile_log
 from mapgen.build.models import (
     BuildSummary,
     CompileInput,
+    CompileResult,
     PlaytestInput,
     PlaytestResult,
     PuppetAim,
@@ -1631,3 +1632,8 @@ def test_the_round_time_limit_is_set_from_the_round_minutes_and_our_cutoff_is_ab
     assert f"mp_roundtime {minutes * 60}" in pt.round_recipe(6, round_minutes=minutes)
     assert f"mp_roundtime {minutes * 60}" in pt.push_setup_commands(minutes)
     assert pt.round_over(minutes * 60, minutes, None) is None
+
+
+def test_activity_results_carry_no_start_time_outside_an_activity() -> None:
+    error = map_result(CompileResult(status="leak", errors=["x"]))
+    assert error.details[0]["started_epoch"] is None
