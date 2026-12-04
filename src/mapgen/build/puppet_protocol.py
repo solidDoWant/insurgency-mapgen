@@ -24,7 +24,7 @@ puppets out of that radius until the charge is gone from the requests.
 """
 
 import json
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Lock, Thread
@@ -282,15 +282,30 @@ def _read_intent(raw: object, where: str) -> tuple[Intent | None, tuple[float, f
     return intent, error
 
 
-def next_waypoint(graph: "nx.DiGraph[int]", source: int, target: int) -> Vec3:
-    """The centre of the next area on the shortest walk from `source` to `target` (by edge `distance`).
+def next_area(graph: "nx.DiGraph[int]", source: int, target: int, blocked: Collection[tuple[int, int]] = ()) -> int:
+    """The next area on the shortest walk from `source` to `target` (by edge `distance`); `source` itself
+    when it is the target.
 
-    The target's own centre when the walker is already in it. Raises `networkx.NetworkXNoPath`
-    when the target cannot be reached.
+    `blocked` lists edges the walk avoids when another walk exists; without one the walk uses them.
+    Raises `networkx.NetworkXNoPath` when the target cannot be reached.
     """
-    path: list[int] = nx.shortest_path(graph, source, target, weight="distance")
-    step = path[1] if len(path) > 1 else path[0]
-    x, y, z = graph.nodes[step]["position"]
+    path: list[int] = []
+    if blocked:
+        view = nx.restricted_view(graph, [], [e for e in blocked if graph.has_edge(*e)])
+        try:
+            path = nx.shortest_path(view, source, target, weight="distance")
+        except (nx.NetworkXNoPath, nx.NodeNotFound):
+            path = []
+    if not path:
+        path = nx.shortest_path(graph, source, target, weight="distance")
+    return path[1] if len(path) > 1 else path[0]
+
+
+def next_waypoint(
+    graph: "nx.DiGraph[int]", source: int, target: int, blocked: Collection[tuple[int, int]] = ()
+) -> Vec3:
+    """The centre of `next_area`: the target's own centre when the walker is already in it."""
+    x, y, z = graph.nodes[next_area(graph, source, target, blocked)]["position"]
     return (float(x), float(y), float(z))
 
 

@@ -619,3 +619,41 @@ def test_escape_area_is_the_nearest_walk_out_of_the_radius_with_ties_to_the_lowe
     assert escape_area(graph, 8, BLAST) == 2
     assert escape_area(graph, 1, BLAST) == 1
     assert escape_area(graph, 8, PlantedCharge(CACHE, 10_000.0)) is None
+
+
+def _standing_requests(seconds: float, x: float = 50.0, start: float = 0.0) -> list[bytes]:
+    """One puppet that never moves, asked every tenth of a second."""
+    out = []
+    for i in range(int(seconds * 10)):
+        t = round(start + 0.1 * (i + 1), 1)
+        out.append(write_request(PuppetStep(ATTACK, t, (_observation(12, t, x, False),))))
+    return out
+
+
+def _walk_targets(brain: PuppetBrain, bodies: list[bytes]) -> list[Vec3]:
+    return [c.move for body in bodies for c in read_response(brain.handle(body)) if not isinstance(c.move, str)]
+
+
+def test_a_puppet_that_stands_still_on_a_walk_is_sent_by_another_neighbour() -> None:
+    brain = PuppetBrain(two_route_map(), JaxScriptedAttackerFactory(), SEED)
+    targets = _walk_targets(brain, _standing_requests(20.0))
+
+    assert targets
+    graph = two_route_map().graph()
+    shortest, other = (tuple(graph.nodes[a]["position"]) for a in (5, 2))
+    assert targets[0] == shortest
+    assert other in targets
+    assert targets.index(other) >= 55  # not before the puppet has stood still for the window
+
+
+def test_a_puppet_that_keeps_walking_keeps_its_route() -> None:
+    brain = PuppetBrain(two_route_map(), JaxScriptedAttackerFactory(), SEED)
+    bodies = []
+    for i in range(200):
+        t = round(0.1 * (i + 1), 1)
+        walker = replace(_observation(12, t, 50.0, False), position=(50.0, 10.0 + 0.9 * i, 0.0))
+        bodies.append(write_request(PuppetStep(ATTACK, t, (walker,))))
+    targets = _walk_targets(brain, bodies)
+
+    assert targets
+    assert len(set(targets)) == 1

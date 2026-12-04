@@ -52,6 +52,7 @@ from mapgen.build.puppet_protocol import (
     STEP_PATH,
     PlantedCharge,
     WireCommand,
+    next_area,
     next_waypoint,
     read_request,
     to_wire,
@@ -84,6 +85,11 @@ RECORDING_FILE = "puppets-round-{number}.json"
 # The slots of a round: puppets take the first `PUPPET_SLOTS`, every other player the rest. A Source server
 # holds at most 64 players.
 PUPPET_SLOTS = 32
+# A puppet that is told to walk to the next nav area and moves less than `BLOCKED_UNITS` in `BLOCKED_SECONDS`
+# is held by something the nav mesh does not show (a prop in a doorway, say): the edge it tried is
+# avoided for the rest of the round, so the walk takes another way when there is one.
+BLOCKED_SECONDS = 6.0
+BLOCKED_UNITS = 24.0
 AGENT_SLOTS = 64
 
 
@@ -300,6 +306,9 @@ class PuppetBrain:
         self._round_base = seed
         self._restarted: set[int] = set()
         self._slots: dict[int, _Slots] = {}
+        self._blocked: set[tuple[int, int]] = set()
+        # Per (team, player): the edge of the last walk order, where the puppet was and since when.
+        self._walks: dict[tuple[int, int], tuple[tuple[int, int], Vec3, float, float]] = {}
         self._aim_errors = AimErrors(seed)
         self._last_time = -1.0
         self._rounds: list[_Round] = []
@@ -319,6 +328,8 @@ class PuppetBrain:
             self._started = True
             self._restarted = set()
             self._slots = {}
+            self._blocked = set()
+            self._walks = {}
             self._aim_errors = AimErrors(derive_seed(self._round_base, step.team) + 2)
             for team, policy in self._policies.items():
                 policy.restart([derive_seed(self._round_base, team)])
@@ -361,13 +372,19 @@ class PuppetBrain:
         if self._hold:
             commands = [Command() for _ in commands]
             intents = None if intents is None else [Intent() for _ in intents]
-        areas = {o.player: o.nav_area for o in observations}
+        by_player = {o.player: o for o in observations}
 
         def waypoint(player: int, path: PathToArea) -> Vec3:
+            o = by_player[player]
             try:
-                return next_waypoint(self._graph, areas[player], path.area)
+                step = next_area(self._graph, o.nav_area, path.area, self._blocked)
+                if step != o.nav_area and self._held((team, player), (o.nav_area, step), o):
+                    self._blocked.add((o.nav_area, step))
+                    step = next_area(self._graph, o.nav_area, path.area, self._blocked)
+                    self._walks.pop((team, player), None)
+                return next_waypoint(self._graph, step, step)
             except (nx.NetworkXNoPath, nx.NodeNotFound):
-                return self._graph.nodes[areas[player]]["position"]  # type: ignore[no-any-return]
+                return self._graph.nodes[o.nav_area]["position"]  # type: ignore[no-any-return]
 
         wire: list[WireCommand] = [to_wire(o.player, c, waypoint) for o, c in zip(observations, commands, strict=True)]
         if intents is not None:
@@ -380,6 +397,16 @@ class PuppetBrain:
                 for o, i, w in zip(observations, intents, wire, strict=True)
             ]
         return wire
+
+    def _held(self, key: tuple[int, int], edge: tuple[int, int], o: Observation) -> bool:
+        """Whether the puppet has been told to take `edge` for `BLOCKED_SECONDS` without leaving its place."""
+        walk = self._walks.get(key)
+        # A gap in the orders means the puppet was told something else meanwhile: start counting again.
+        if walk is None or walk[0] != edge or o.time - walk[3] > 1.0 or math.dist(walk[1], o.position) >= BLOCKED_UNITS:
+            self._walks[key] = (edge, o.position, o.time, o.time)
+            return False
+        self._walks[key] = (edge, walk[1], walk[2], o.time)
+        return o.time - walk[2] >= BLOCKED_SECONDS
 
     def _clear_blast(self, wire: WireCommand, observation: Observation, charge: PlantedCharge) -> WireCommand:
         """Sends a puppet inside the blast radius, or walking into it, toward the nearest area outside it."""
