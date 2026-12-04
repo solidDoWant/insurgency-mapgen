@@ -1,8 +1,9 @@
 """The simulator map: one deterministic description of a map to play on.
 
 It holds every nav area with its connections and walking costs, the nav's
-precomputed area-to-area visibility, and each stage's spawn zones, spawn
-points and objective resolved to nav areas. It is built from a compiled map's
+precomputed area-to-area visibility, each area's light level and light sources
+(`mapgen.sim.lighting`), and each stage's spawn zones, spawn points and
+objective resolved to nav areas. It is built from a compiled map's
 `.bsp` and `.nav` (and the map script next to them) with the existing readers:
 the nav parser, the nav graph and the objective graph. Nothing is parsed again.
 
@@ -39,6 +40,7 @@ from typing import Any, Final
 import networkx as nx
 import numpy as np
 import numpy.typing as npt
+from srctools.bsp import BSP
 
 from mapgen.analyze.doors import crossing_connections, read_items
 from mapgen.analyze.output import dumps
@@ -49,11 +51,12 @@ from mapgen.model.mapscript import read_map_script
 from mapgen.model.nav import AreaAttribute, NavMesh, Vec3, read_nav
 from mapgen.model.navgraph import area_center, build_nav_graph
 from mapgen.model.objectives import ObjectiveGraph, SpawnZone, build_objective_graph
+from mapgen.sim.lighting import LightSource, area_lighting
 
 SCHEMA_NAME: Final = "sim_map"
-SCHEMA_VERSION: Final = 4
-# Older map files are refused: their ray matrices put every eye at the standing
-# height, also in crouch-only areas, so they need a rebuild with `mapgen sim map`.
+SCHEMA_VERSION: Final = 5
+# Older map files are refused: they have no light level per area, so they need a
+# rebuild with `mapgen sim map`.
 _READABLE_VERSIONS: Final = (SCHEMA_VERSION,)
 
 # Where simulator files of stock maps are kept, outside the repository.
@@ -87,6 +90,10 @@ class SimArea:
     # Corners: north-west, north-east, south-east, south-west.
     corners: tuple[Vec3, Vec3, Vec3, Vec3]
     place: str | None
+    # The light at the area's eye (`mapgen.sim.lighting`); 0.0 for maps built in code without one.
+    light: float = 0.0
+    # The strongest light sources a viewer in the area faces, strongest first.
+    glare: tuple[LightSource, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -404,7 +411,15 @@ def build_sim_map(bsp_path: Path, nav_path: Path | None = None, script_path: Pat
     sim = sim_map_from_parts(
         name, nav, build_objective_graph(entities, script, nav), bsp_path, hashlib.sha256(nav_bytes).hexdigest()
     )
-    return replace(sim, doors=read_doors(bsp_path, nav))
+    return replace(with_lighting(sim, BSP(bsp_path), load_collision_mesh(bsp_path)), doors=read_doors(bsp_path, nav))
+
+
+def with_lighting(sim: SimMap, bsp: BSP, mesh: CollisionMesh) -> SimMap:
+    """A copy whose areas hold their light level and glare sources from `bsp`'s lights, shadowed by `mesh`."""
+    eyes = [(a.center[0], a.center[1], a.center[2] + eye_height(a)) for a in sim.areas]
+    levels, glare = area_lighting(bsp, mesh, eyes)
+    areas = tuple(replace(a, light=level, glare=g) for a, level, g in zip(sim.areas, levels, glare, strict=True))
+    return replace(sim, areas=areas)
 
 
 def read_doors(bsp_path: Path, nav: NavMesh) -> tuple[SimDoor, ...]:
@@ -537,6 +552,8 @@ def sim_map_document(sim: SimMap) -> dict[str, object]:
                 "attributes": a.attributes,
                 "corners": [list(c) for c in a.corners],
                 "place": a.place,
+                "light": a.light,
+                "glare": [{"kind": g.kind, "position": list(g.position), "light": g.light} for g in a.glare],
             }
             for a in sim.areas
         ],
@@ -664,6 +681,8 @@ def read_sim_map(path: Path, bsp_path: Path | None = None) -> SimMap:
                 a["attributes"],
                 (vec(a["corners"][0]), vec(a["corners"][1]), vec(a["corners"][2]), vec(a["corners"][3])),
                 a["place"],
+                float(a["light"]),
+                tuple(LightSource(g["kind"], vec(g["position"]), float(g["light"])) for g in a["glare"]),
             )
             for a in doc["areas"]
         )

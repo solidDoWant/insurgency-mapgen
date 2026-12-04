@@ -211,6 +211,7 @@ stages:
       - "src/mapgen/sim/engagement.py"
       - "src/mapgen/sim/jaxbatch.py"
       - "src/mapgen/sim/jaxcache.py"
+      - "src/mapgen/sim/lighting.py"
       - "src/mapgen/sim/map.py"
       - "src/mapgen/sim/policy.py"
       - "src/mapgen/sim/settings.py"
