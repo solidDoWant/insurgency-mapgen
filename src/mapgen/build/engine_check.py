@@ -79,15 +79,17 @@ STAMP_PATTERN = re.compile(r"L \d\d/\d\d/\d{4} - (?P<h>\d\d):(?P<m>\d\d):(?P<s>\
 # What one planned item costs in wall seconds at ``TIMESCALE``, used only to balance the lanes. They are
 # fitted to the measured play time of the runs (a lane of three rifle, smg and lmg weapons, a lane of a
 # sniper and a shotgun with the jump and mantle tries, the aim run and the fire-control run); the log
-# prints each step's real game time so they can be refreshed. The rack steps are not yet measured.
+# prints each step's real game time so they can be refreshed. The rack steps are not yet measured: rack
+# adds a shot to each pickup and resupply try and a buy and a resupply to each resupply try, and rack_kit
+# adds a respawn and a second firearm, over the costs of the earlier rack tries.
 RUN_START_SECONDS = 8
 STEP_COST_SECONDS = {
     "reload_tactical": 13,
     "reload_empty": 17,
     "reload_interrupt": 15,
     "slide": 16,
-    "rack": 14,
-    "rack_kit": 6,
+    "rack": 16,
+    "rack_kit": 9,
     "jump": 30,
     "mantle": 52,
 }
@@ -172,7 +174,8 @@ def check_weapons(weapons: Mapping[str, str]) -> list[str]:
     return sorted(weapons)
 
 
-def _measure_run(name: str, steps: Sequence[str], weapons: Sequence[str]) -> EngineRun:
+def _measure_run(name: str, steps: Sequence[str], weapons: Sequence[str], kit: Sequence[str]) -> EngineRun:
+    # The kit tries buy from the whole table: a lane's own weapons may not fill every firearm slot.
     return EngineRun(
         name=name,
         puppets=MEASURE_PUPPETS,
@@ -180,6 +183,7 @@ def _measure_run(name: str, steps: Sequence[str], weapons: Sequence[str]) -> Eng
             ("mapgen_puppet_measure", "1"),
             ("mapgen_puppet_measure_steps", ",".join(steps)),
             ("mapgen_puppet_measure_weapons", ",".join(weapons)),
+            ("mapgen_puppet_measure_kit", ",".join(kit)),
         ),
     )
 
@@ -216,7 +220,7 @@ def plan(weapons: Mapping[str, str]) -> list[list[EngineRun]]:
     """The lanes of one check; each lane is a list of runs played one after the other."""
     names = check_weapons(weapons)
     lanes = [
-        [_measure_run(f"measure-{number}", (*bodies, *WEAPON_STEPS), lane_weapons)]
+        [_measure_run(f"measure-{number}", (*bodies, *WEAPON_STEPS), lane_weapons, names)]
         for number, (bodies, lane_weapons) in enumerate(_split_measure_work(weapons), start=1)
         if lane_weapons
     ]

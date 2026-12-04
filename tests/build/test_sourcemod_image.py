@@ -1844,3 +1844,29 @@ def test_the_reload_line_times_the_first_round_the_last_round_and_the_end() -> N
     assert watch.index("float last", end) < watch.index(RELOAD_LINE, end)
     readme = (SOURCEMOD / "README.md").read_text()
     assert "to the first round (`first`), to the last round (`last`) and to the end of the reload (`end`" in readme
+
+
+def test_the_rack_tries_resupply_and_buy_their_kit_with_the_commands_a_player_sends() -> None:
+    measure = _measure_source()
+    rack = _function_body(
+        measure, "void MeasureRackAct(int client, int &buttons, float now, const char[] map, int uid)"
+    )
+    kit = _function_body(measure, "void MeasureKitAct(int client, float now, const char[] map, int uid)")
+    # The game's own refill is not how a player resupplies; the command works only in a resupply zone.
+    assert "g_resupply" not in rack
+    assert "g_resupply" not in kit
+    assert 'FakeClientCommand(client, "inventory_resupply");' in _function_body(
+        measure, "void MeasureResupply(int client)"
+    )
+    assert "MeasureResupply(client);" in rack
+    assert "MeasureResupply(client);" in kit
+    assert 'FakeClientCommand(client, "inventory_buy_weapon %d -1 0 -1", id);' in measure
+    assert '"no_resupply_zone"' in rack
+    assert '"not_in_kit"' in rack
+    # The spawn kit try respawns and times from the respawn.
+    assert "ForceRespawnPuppet(client)" in kit
+    # A pickup drops the weapon only after the shot that used it.
+    assert rack.index("SDKHooks_DropWeapon") > rack.index("if (g_measureStep == 4)")
+    fail = _function_body(measure, "void MeasureFail(int client, const char[] reason)")
+    assert '" source=%s variant=%s"' in fail
+    assert '" source=%s"' in fail

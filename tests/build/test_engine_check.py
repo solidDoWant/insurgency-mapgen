@@ -275,3 +275,10 @@ def test_the_results_are_the_same_bytes_twice() -> None:
 
 def test_the_summary_records_the_timescale_the_runs_play_at() -> None:
     assert ENGINE_TIMESCALE == TIMESCALE
+
+
+def test_every_measurement_run_buys_its_kit_from_the_whole_weapon_table() -> None:
+    # A lane holds only some weapons, but the kit tries need one for each firearm slot of the class.
+    runs = _runs(plan(WEAPONS))
+    for name in ("measure-1", "measure-2"):
+        assert _convars(runs[name])["mapgen_puppet_measure_kit"].split(",") == sorted(WEAPONS)
