@@ -73,7 +73,7 @@ Large batches do not change how the rounds play. At batch 65,536 a round has 4.4
 
 ## Playing rounds and watching a replay
 
-`mapgen sim play MAP.simmap.json --rounds N --out play.json` plays N rounds of the objective scenario with the scripted attackers and defenders on the JAX core. `jax.default_backend()` picks the GPU when JAX sees one. The code is `mapgen.sim.play`. The map needs the ray matrix, as for the bench (`--bsp` computes it once).
+`mapgen sim play MAP.simmap.json --rounds N --out play.json` plays N rounds of the objective scenario with the scripted attackers and defenders on the JAX core. `jax.default_backend()` picks the GPU when JAX sees one. The code is `mapgen.sim.play`. The map needs the ray matrix, as for the bench (`--bsp` computes it once). `--seed` takes a number from 0 to 2^32 - 1. If you do not give `--seed`, the command draws a seed from the entropy of the operating system. The summary (`seed`) and the `play:` line on stderr give the seed that the run used. Give that seed with `--seed` to play the same bytes again. The limit is 32 bits because JAX keeps only the low 32 bits of a larger seed when 64-bit types are off.
 
 It writes:
 

@@ -14,6 +14,7 @@ target when it has one, else its last movement, else its last facing; the cone i
 
 from __future__ import annotations
 
+import secrets
 import sys
 import time
 from collections.abc import Hashable, Sequence
@@ -45,6 +46,21 @@ from mapgen.sim.workload import RoundResults, Scenario, WorkloadError, summarize
 SUMMARY_SCHEMA: Final = "sim_play"
 SCHEMA_VERSION: Final = 3
 PHASES: Final = ("simulate", "compile", "run", "summarise", "record", "render")
+# Seeds `run` takes, and draws when none is given: below 2**32. With 64-bit types off, as this project
+# runs JAX, `jax.random.PRNGKey` keeps only the low 32 bits of a wider seed, so two wider seeds could
+# give the same rounds.
+SEED_BITS: Final = 32
+
+
+def draw_seed() -> int:
+    """A seed from the operating system's entropy, in the range `run` takes."""
+    return secrets.randbits(SEED_BITS)
+
+
+def check_seed(seed: int) -> None:
+    """Refuse a seed outside 0 to 2**SEED_BITS - 1."""
+    if not 0 <= seed < 2**SEED_BITS:
+        raise WorkloadError(f"the seed must be from 0 to {2**SEED_BITS - 1}, not {seed}")
 
 
 class _Play:
@@ -324,6 +340,7 @@ def run(
     """
     from mapgen.sim.render import RenderJob, check_video_suffix, render_jobs  # noqa: PLC0415
 
+    check_seed(seed)
     if replay is not None:
         check_video_suffix(replay)
     if record_rounds is None and replay is not None:
@@ -356,13 +373,13 @@ def run(
             start = time.perf_counter()
             render_jobs([RenderJob([paths[r] for r in chosen], replay)], scenario.sim_map, size=size, step=step)
             timings["render"] = time.perf_counter() - start
-    print(timing_line(timings), file=sys.stderr, flush=True)
+    print(timing_line(timings, seed), file=sys.stderr, flush=True)
     return dumps(summary)
 
 
-def timing_line(timings: dict[str, float]) -> str:
-    """One line for stderr: the device JAX runs on and the seconds of each phase that ran."""
+def timing_line(timings: dict[str, float], seed: int) -> str:
+    """One line for stderr: the seed, the device JAX runs on and the seconds of each phase that ran."""
     import jax  # noqa: PLC0415
 
     phases = ", ".join(f"{name} {timings[name]:.1f} s" for name in PHASES if name in timings)
-    return f"play: device {jax.default_backend()}; {phases}"
+    return f"play: seed {seed}; device {jax.default_backend()}; {phases}"
