@@ -20,6 +20,10 @@ Rules, per defender:
   `HUNT_LIMIT` seconds; then it picks a hold area.
 - next stage: when the active stage changes, every defender picks a hold area of the new stage.
 
+The stock bots follow the nav only: the policy is marked as a stock-bot policy
+(`mapgen.sim.climbs.movement_of`), so its team walks the stock bots' graph, without the ladders and
+surfaces the nav leaves out, and its hold areas are those that graph reaches.
+
 The capture cue reads the attackers' positions against the objective's nav areas (x-y rectangles): the
 game announces a capture to the whole team, so it needs no sight. Every draw comes from the key.
 """
@@ -36,8 +40,10 @@ import jax.numpy as jnp
 import networkx as nx
 import numpy as np
 
+from mapgen.sim.climbs import stock_bot_policy
 from mapgen.sim.jaxbatch import JaxPolicies, JaxTeam
 from mapgen.sim.jaxscripted import (
+    JaxTeamPolicy,
     PolicyFn,
     attack_state,
     attack_tables,
@@ -46,7 +52,7 @@ from mapgen.sim.jaxscripted import (
 )
 from mapgen.sim.limits import SHARE_DELAY
 from mapgen.sim.map import SimMap
-from mapgen.sim.policy import STANCES, TeamObservations, TeamOrders
+from mapgen.sim.policy import STANCES, Policy, StageState, TeamObservations, TeamOrders
 from mapgen.sim.routes import DEFAULT_PARAMS, RouteBook, ScriptedParams
 from mapgen.sim.settings import EngagementParams
 
@@ -136,7 +142,7 @@ def hold_candidates(sim_map: SimMap, stage: int) -> list[tuple[int, float]]:
     st = sim_map.stages[stage]
     if st.objective is None or st.defender_spawn is None:
         return []
-    graph = sim_map.graph()
+    graph = sim_map.graph("stock_bot")
     spawn = [a for a in st.defender_spawn.nav_areas if a in graph]
     reached: set[int] = set()
     for source in spawn:
@@ -268,6 +274,7 @@ def stock_defenders(tables: StockTables) -> PolicyFn:
     return functools.partial(_stock_defend, tables)
 
 
+@stock_bot_policy
 def _stock_defend(
     tables: StockTables, obs: TeamObservations, state: StockState, params: StockParams, key: jax.Array
 ) -> tuple[TeamOrders, StockState]:
@@ -391,6 +398,24 @@ def stock_policies(
     return JaxPolicies(sim_map, teams, sorted({int(a) for a in named if a >= 0}))
 
 
+@stock_bot_policy
+class StockDefenderFactory:
+    """The stock defenders for the NumPy core's `PolicyDriver`, batch form only; tables are built once per map."""
+
+    def __init__(self, params: StockParams | None = None) -> None:
+        self.params = params if params is not None else stock_params()
+
+    def __call__(self, sim_map: SimMap, stage: StageState, seed: int, team: int) -> Policy:
+        raise NotImplementedError("the JAX policies play one round as a batch of one")
+
+    def tables(self, sim_map: SimMap) -> StockTables:
+        return stock_tables(sim_map)
+
+    def batch(self, sim_map: SimMap, stage: StageState, seeds: Sequence[int], team: int) -> JaxTeamPolicy:
+        fn = stock_defenders(self.tables(sim_map))
+        return JaxTeamPolicy(fn, lambda players, _: stock_state(players), self.params, seeds)
+
+
 # The calibration fit vector with the stock defenders: (name, low, high), in vector order. The defender
 # bounds wait on the engine rerun with working puppets, except `hold_scale`, which the engine's defender
 # distances from the objective support.
@@ -449,6 +474,7 @@ __all__ = [
     "HUNT_LIMIT",
     "SIGHT_MEMORY",
     "FitInputs",
+    "StockDefenderFactory",
     "StockParams",
     "StockState",
     "StockTables",

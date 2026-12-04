@@ -349,6 +349,7 @@ stages:
       - "src/mapgen/report/templates/**"
       - "src/mapgen/sim/__init__.py"
       - "src/mapgen/sim/checkpoint.py"
+      - "src/mapgen/sim/climbs.py"
       - "src/mapgen/sim/core.py"
       - "src/mapgen/sim/engagement.py"
       - "src/mapgen/sim/jaxbatch.py"

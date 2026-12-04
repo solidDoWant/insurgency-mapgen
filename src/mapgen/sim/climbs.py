@@ -17,16 +17,35 @@ what a player in it sees.
 
 from __future__ import annotations
 
+import functools
 from dataclasses import dataclass, replace
-from typing import Final, Literal
 
 import numpy as np
 import numpy.typing as npt
 
-from mapgen.sim.map import SimMap
+from mapgen.sim.map import MOVEMENT_CLASSES, Movement, SimMap
 
-Movement = Literal["human", "stock_bot"]
-MOVEMENT_CLASSES: Final[tuple[Movement, ...]] = ("human", "stock_bot")
+__all__ = ["MOVEMENT_CLASSES", "ClimbFeatures", "Movement", "apply_climbs", "movement_of", "stock_bot_policy"]
+
+# The policies that model the game's stock bots: their functions and factory classes.
+_STOCK_BOT_POLICIES: list[object] = []
+
+
+def stock_bot_policy[P](policy: P) -> P:
+    """Mark a policy function or factory class as a model of the stock bots, which follow the nav only."""
+    _STOCK_BOT_POLICIES.append(policy)
+    return policy
+
+
+def movement_of(policy: object) -> Movement:
+    """The movement class of the team a policy plays: a stock bot for the stock-defender policy, else human-like.
+
+    The policy decides it: a function bound with `functools.partial` is its function's, and a factory is its
+    class's."""
+    while isinstance(policy, functools.partial):
+        policy = policy.func
+    marked = any(policy is p or (isinstance(p, type) and isinstance(policy, p)) for p in _STOCK_BOT_POLICIES)
+    return "stock_bot" if marked else "human"
 
 
 @dataclass(frozen=True)

@@ -50,7 +50,7 @@ import numpy.typing as npt
 from mapgen.analyze.output import dumps
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.model.navgraph import CROUCH_SPEED, SPRINT_SPEED, WALK_SPEED
-from mapgen.sim.map import SimArea, SimMap
+from mapgen.sim.map import Movement, SimArea, SimMap
 
 SCHEMA_NAME: Final = "sim_rounds"
 SCHEMA_VERSION: Final = 1
@@ -277,8 +277,8 @@ class Batch:
         self.goal = np.zeros((rounds, count), dtype=np.int64)
         speeds = np.array([GAIT_SPEEDS[spec.gait] for spec in self.agents], dtype=np.float64)
         self.speeds = speeds
-        self._graph = graph
-        self._routes: dict[tuple[int, int], Ints | None] = {}
+        self._graphs: dict[Movement, nx.DiGraph[int]] = {"human": graph}
+        self._routes: dict[tuple[int, int, Movement], Ints | None] = {}
         for r, row in enumerate(self.paths):
             for a, path in enumerate(row):
                 edges = [self.geometry.edge_index[(s, t)] for s, t in itertools.pairwise(path)]
@@ -368,16 +368,17 @@ class Batch:
         self.alive = self.alive | mask
         self._place()
 
-    def set_route(self, r: int, a: int, target: int) -> bool:
+    def set_route(self, r: int, a: int, target: int, movement: Movement = "human") -> bool:
         """Send agent `a` of round `r` along the quickest walkable path from where it is to area `target`.
 
         This is how a policy's `PathToArea` command takes effect. The agent starts from the area it counts
-        as inside. Returns False, changing nothing, when the area is unknown or cannot be reached."""
+        as inside and walks the graph of its team's movement class (`SimMap.graph`). Returns False, changing
+        nothing, when the area is unknown or cannot be reached."""
         g = self.geometry
         if target not in g.index:
             return False
         start = int(g.ids[self.area_index[r, a]])
-        index = self._route(start, target)
+        index = self._route(start, target, movement)
         if index is None:
             return False
         n = len(index)
@@ -395,15 +396,19 @@ class Batch:
         self.progress[r, a] = 0.0
         return True
 
-    def _route(self, start: int, target: int) -> Ints | None:
-        """The edge indices of the quickest walk from area `start` to `target`, or None when there is none.
+    def _route(self, start: int, target: int, movement: Movement = "human") -> Ints | None:
+        """The edge indices of the quickest walk from area `start` to `target` on the graph of the movement
+        class, or None when there is none.
 
-        The graph does not change during a batch, so each (start, target) pair is searched once."""
-        key = (start, target)
+        The graphs do not change during a batch, so each (start, target, class) is searched once."""
+        key = (start, target, movement)
         if key not in self._routes:
             g = self.geometry
+            if movement not in self._graphs:
+                self._graphs[movement] = self.sim_map.graph(movement)
+            graph = self._graphs[movement]
             try:
-                path = [start] if start == target else nx.shortest_path(self._graph, start, target, weight="time")
+                path = [start] if start == target else nx.shortest_path(graph, start, target, weight="time")
             except nx.NetworkXNoPath:
                 self._routes[key] = None
             else:

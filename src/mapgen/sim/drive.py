@@ -4,7 +4,8 @@ Every `DECISION_STEP` the hook gives each team's living agents' observations
 (built from the batch state: positions, the sight matrix, the active stage of
 the checkpoint rules) to that team's policy of that round, and applies the
 commands. A `PathToArea` command sends the agent on the quickest walk to the
-area, once; the same target again changes nothing. Direction moves, stance, aim
+area, once; the same target again changes nothing. The walk is on the graph of
+the team's movement class, which its policy decides (`mapgen.sim.climbs.movement_of`). Direction moves, stance, aim
 and fire are not applied: the engagement model decides shooting. Each
 (round, team) has its own policy, built from a seed derived from the batch
 seed, the round and the team, so a round's play does not depend on the batch size.
@@ -15,6 +16,7 @@ from __future__ import annotations
 import numpy as np
 
 from mapgen.sim.checkpoint import CheckpointRules
+from mapgen.sim.climbs import movement_of
 from mapgen.sim.core import TICK, Batch, Bools
 from mapgen.sim.map import SimMap
 from mapgen.sim.policy import (
@@ -111,13 +113,14 @@ class PolicyDriver:
             counterattack=np.asarray(counter, dtype=np.bool_),
         )
 
-    def _apply(self, batch: Batch, step: TeamStep, commands: TeamCommands) -> None:
+    def _apply(self, batch: Batch, step: TeamStep, commands: TeamCommands, team: int) -> None:
+        movement = movement_of(self.factories[team])
         columns = np.array(step.players, dtype=np.int64)
         goal = batch.geometry.ids[batch.goal[:, columns]]
         move = commands.move_area
         change = step.alive & step.active[:, None] & (move >= 0) & (move != goal)
         for r, p in zip(*np.nonzero(change), strict=True):
-            batch.set_route(int(r), int(columns[p]), int(move[r, p]))
+            batch.set_route(int(r), int(columns[p]), int(move[r, p]), movement)
 
     def __call__(self, batch: Batch, sight: Bools) -> None:
         if batch.tick % _EVERY:
@@ -130,7 +133,7 @@ class PolicyDriver:
                 continue
             players = tuple(int(a) for a in np.flatnonzero(batch.team == team))
             step = self._team_step(batch, sight, players)
-            self._apply(batch, step, policy.act_batch(step))
+            self._apply(batch, step, policy.act_batch(step), team)
         if one_round:
             self._one_round(batch, sight, one_round)
 
@@ -176,4 +179,4 @@ class PolicyDriver:
                 for a, command in zip(members, commands, strict=True):
                     move = command.move
                     if isinstance(move, PathToArea) and move.area != int(batch.geometry.ids[batch.goal[r, a]]):
-                        batch.set_route(r, a, move.area)
+                        batch.set_route(r, a, move.area, movement_of(self.factories[team]))

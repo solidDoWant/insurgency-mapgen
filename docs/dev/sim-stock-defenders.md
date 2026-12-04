@@ -9,7 +9,7 @@ The policy is in `mapgen.sim.jaxstock`. It is a pure JAX function with the same 
 The candidate hold areas of a stage are the nav areas that obey two rules:
 
 1. The x-y distance from the objective is at most `HOLD_MAX` (4,000 units).
-2. The defender spawn of the stage reaches the area on the nav graph.
+2. The defender spawn of the stage reaches the area on the graph of the stock bots. That graph has no ladder or surface edge that the nav leaves out (`SimMap.graph("stock_bot")`).
 
 `hold_candidates` lists them. The bots pick in agent order. Each bot picks a candidate with the weight `exp(-d / hold_scale)`, where `d` is the distance from the objective. A bot does not pick an area that a living teammate holds or walks to, unless no other candidate is free. When a bot arrives, it holds the area for a random time. The time has an exponential distribution with the mean `hold_seconds`. Then the bot picks a new area, but not its current area.
 
