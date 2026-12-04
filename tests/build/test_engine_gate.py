@@ -316,3 +316,8 @@ def test_a_measurement_that_differs_from_the_theater_fails_the_gate_and_is_named
     passed, said = _theater_gate(tmp_path, 20)
     assert not passed
     assert any("weapon_m4a1" in line and "theater 20" in line and "measured 30" in line for line in said)
+
+
+def test_phase_lines_print_each_step_s_game_time() -> None:
+    summary = {"engine_runs": [{"name": "measure-2", "seconds": 90.0, "step_seconds": {"slide weapon_m590": 20.0}}]}
+    assert "phase step measure-2 slide weapon_m590: 20 game s" in engine_gate.phase_lines(summary)

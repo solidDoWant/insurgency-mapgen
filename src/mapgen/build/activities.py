@@ -1647,7 +1647,14 @@ class BuildActivities:
         merged = pt.merge_log_lines(pt.read_server_log_lines(pt.server_logs(root, since)), log_lines)
         (folder / log_name).write_text("".join(line + "\n" for line in merged), encoding="utf-8")
         seconds = round(self.clock() - began, 1)
-        result = EngineRunResult(name=run.name, status=status, seconds=seconds, error=error, start_seconds=started)
+        result = EngineRunResult(
+            name=run.name,
+            status=status,
+            seconds=seconds,
+            error=error,
+            start_seconds=started,
+            step_seconds=ec.step_game_seconds(merged),
+        )
         return result, merged
 
     async def _engine_run_lines(

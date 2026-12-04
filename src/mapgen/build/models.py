@@ -472,6 +472,8 @@ class EngineRunResult:
     error: str | None = None
     # Wall seconds from the server start until the server took the run's start commands.
     start_seconds: float = 0.0
+    # Game seconds of each measurement step, ``"name weapon"`` to seconds, from the log stamps.
+    step_seconds: dict[str, float] = field(default_factory=dict)
 
 
 @dataclass

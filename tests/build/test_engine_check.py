@@ -10,7 +10,17 @@ import pytest
 
 from mapgen.build import aim as aim_reader
 from mapgen.build import measure as measure_reader
-from mapgen.build.engine_check import TIMESCALE, EngineCheckError, EngineRun, bsp_cache_key, plan, results
+from mapgen.build.engine_check import (
+    STEP_COST_SECONDS,
+    TIMESCALE,
+    EngineCheckError,
+    EngineRun,
+    bsp_cache_key,
+    plan,
+    planned_seconds,
+    results,
+    step_game_seconds,
+)
 from mapgen.build.workflow import ENGINE_TIMESCALE
 
 GOLDEN_FILE = Path(__file__).resolve().parents[1] / "fixtures" / "engine_golden.json"
@@ -49,13 +59,43 @@ def test_each_weapon_is_measured_in_exactly_one_measurement_run() -> None:
     assert len(measured) == len(set(measured))
 
 
-def test_jump_and_mantle_run_once_and_every_reload_and_slide_step_runs_in_both_measurement_runs() -> None:
+def test_jump_and_mantle_run_once_and_every_reload_and_slide_step_runs_for_every_measured_weapon() -> None:
     runs = _runs(plan(WEAPONS))
-    first = _convars(runs["measure-1"])["mapgen_puppet_measure_steps"].split(",")
-    second = _convars(runs["measure-2"])["mapgen_puppet_measure_steps"].split(",")
     weapon_steps = ["reload_tactical", "reload_empty", "reload_interrupt", "slide"]
-    assert first == ["jump", "mantle", *weapon_steps]
-    assert second == weapon_steps
+    steps = [_convars(runs[name])["mapgen_puppet_measure_steps"].split(",") for name in ("measure-1", "measure-2")]
+    assert sorted(step for run in steps for step in run if step not in weapon_steps) == ["jump", "mantle"]
+    assert all(run[-4:] == weapon_steps for run in steps)
+
+
+def test_no_lane_plans_more_than_the_mean_plus_its_largest_step() -> None:
+    lanes = plan(WEAPONS)
+    costs = [planned_seconds(lane) for lane in lanes]
+    mean = sum(costs) / len(costs)
+    # The largest single step is one weapon's reload and slide steps taken together.
+    largest = sum(STEP_COST_SECONDS[step] for step in ("reload_tactical", "reload_empty", "reload_interrupt", "slide"))
+    assert max(costs) <= mean + largest
+    # The old split put three weapons and both body steps on one lane.
+    assert max(costs) < 40 + 3 * largest + 32
+
+
+def test_a_new_weapon_goes_to_the_lane_with_the_least_planned_work() -> None:
+    eight = {f"weapon_w{n}": "rifle" for n in range(8)}
+    counts = [
+        len(_convars(run)["mapgen_puppet_measure_weapons"].split(","))
+        for run in _runs(plan(eight)).values()
+        if run.name.startswith("measure")
+    ]
+    assert sorted(counts) == [4, 4]
+
+
+def test_step_game_seconds_are_the_stamp_differences_times_the_timescale() -> None:
+    lines = [
+        "L 12/03/2026 - 10:00:00: mapgen_puppet measure begin",
+        _step("jump").replace(PREFIX, "L 12/03/2026 - 10:00:07: mapgen_puppet"),
+        "L 12/03/2026 - 10:00:09: unrelated line",
+        _step("slide", "weapon_m4a1").replace(PREFIX, "L 12/03/2026 - 10:00:12: mapgen_puppet"),
+    ]
+    assert step_game_seconds(lines) == {"jump none": 28.0, "slide weapon_m4a1": 20.0}
 
 
 def test_one_weapon_needs_only_two_round_servers() -> None:
