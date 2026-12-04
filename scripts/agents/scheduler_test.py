@@ -353,6 +353,19 @@ class PlanTest(unittest.TestCase):
         plan, _ = planned(body + "more\n", seen)  # the body changed
         self.assertEqual(keys(plan), ["worker:1"])
 
+    def test_merge_fixer_push_is_armed_only_after_every_check_passes(self):
+        cfg = s.deep_merge(CFG, {"reviews": False})
+        iss = [issue(1, status="status:in-review")]
+        # The conflict job tells the merge-fixer to disarm and not to arm.
+        plan = plan_for(snap(iss, [pr(10, 1, mergeable="CONFLICTING", auto=True)]), cfg=cfg)
+        trigger = plan.jobs[0].trigger
+        self.assertNotIn("arm auto-merge on", trigger)
+        self.assertIn("do not arm it again", trigger)
+        # After the push the PR is unarmed: not armed while checks run, armed once they pass.
+        for check in ("pending", "failure"):
+            self.assertEqual(plan_for(snap(iss, [pr(10, 1, check=check)]), cfg=cfg).arms, [])
+        self.assertEqual(plan_for(snap(iss, [pr(10, 1, check="success")]), cfg=cfg).arms, [(10, "h" * 40)])
+
     def test_reviews_off_routes_prs_without_a_reviewer(self):
         cfg = s.deep_merge(CFG, {"reviews": False})
         # A finished PR with green CI is armed by the scheduler, with no reviewer job.
