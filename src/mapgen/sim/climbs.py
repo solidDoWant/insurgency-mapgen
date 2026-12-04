@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import functools
 from dataclasses import dataclass, replace
-from typing import TypeVar
 
 import numpy as np
 import numpy.typing as npt
@@ -28,12 +27,11 @@ from mapgen.sim.map import MOVEMENT_CLASSES, Movement, SimMap
 
 __all__ = ["MOVEMENT_CLASSES", "ClimbFeatures", "Movement", "apply_climbs", "movement_of", "stock_bot_policy"]
 
-_P = TypeVar("_P")
 # The policies that model the game's stock bots: their functions and factory classes.
 _STOCK_BOT_POLICIES: list[object] = []
 
 
-def stock_bot_policy(policy: _P) -> _P:
+def stock_bot_policy[P](policy: P) -> P:
     """Mark a policy function or factory class as a model of the stock bots, which follow the nav only."""
     _STOCK_BOT_POLICIES.append(policy)
     return policy

@@ -62,6 +62,7 @@ from mapgen.sim import jaxcache
 from mapgen.sim.checkpoint import OUTCOMES, CheckpointRules
 from mapgen.sim.checkpoint import SCHEMA_NAME as RULES_SCHEMA_NAME
 from mapgen.sim.checkpoint import SCHEMA_VERSION as RULES_SCHEMA_VERSION
+from mapgen.sim.climbs import movement_of
 from mapgen.sim.core import (
     GAIT_SPEEDS,
     SCHEMA_NAME,
@@ -75,7 +76,6 @@ from mapgen.sim.core import (
     expand_route,
 )
 from mapgen.sim.engagement import DEFAULT_PARAMS
-from mapgen.sim.climbs import movement_of
 from mapgen.sim.map import Movement, SimMap, crouch_only
 from mapgen.sim.policy import DECISION_STEP, TeamObservations, TeamOrders
 from mapgen.sim.settings import ROUND_SERVER, EngagementParams, GameSettings

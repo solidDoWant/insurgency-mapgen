@@ -96,7 +96,7 @@ def _hooks(backend: str, sim: SimMap, target: int, stock_fn: Any = None) -> list
     if backend == "jax":
         stock = stock_fn if stock_fn is not None else stock_defenders(_tables_holding(target))
         teams = {
-            HUMAN: JaxTeam(_go_to(target), lambda players: jnp.zeros(players), jnp.float32(0)),
+            HUMAN: JaxTeam(_go_to(target), jnp.zeros, jnp.float32(0)),
             STOCK: JaxTeam(stock, stock_state, stock_params()),
         }
         return [JaxPolicies(sim, teams, [target])]
