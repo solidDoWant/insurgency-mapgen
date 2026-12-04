@@ -247,6 +247,11 @@ class RoundResult:
     kills: int
     stuck_events: int
     bots: int
+    # Kills by Security (the attackers) and Security deaths, from the round's `killed` lines.
+    security_kills: int = 0
+    security_deaths: int = 0
+    # The team of the round's last `Round_Win` line; ``None`` when the round had none.
+    winner: str | None = None
     # Friendly kills and hits by cause; ``None`` in a summary written before they were counted.
     friendly_fire: FriendlyFire | None = None
     # The bots per team, from each bot's last team join; ``bots`` is their sum.
@@ -369,6 +374,11 @@ class BuildSummary:
     # The engine time scale the rounds ran at, so a gate compares like with like.
     timescale: int = 1
     rounds: list[RoundResult] = field(default_factory=list)
+    # The game's time limit for each objective, in minutes.
+    round_minutes: int = 0
+    # A baseline whose result says little about the map (see ``mapgen.build.suspect``), and why.
+    suspect: bool = False
+    suspect_reasons: list[str] = field(default_factory=list)
     # The most objectives any round completed; ``None`` when no round has telemetry.
     stages_reached: int | None = None
     # ``None`` unless the build asked for the scripted objective check.
