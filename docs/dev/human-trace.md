@@ -110,7 +110,7 @@ A sample is an array of 15 values, in this order:
 | 0–2 | `x`, `y`, `z` | float | Position (feet), rounded to 0.1. |
 | 3, 4 | `yaw`, `pitch` | float | View angles, rounded to 0.1. |
 | 5–7 | `vx`, `vy`, `vz` | float | Velocity in units per second, rounded to 0.1. |
-| 8 | `stance` | int | 0 standing, 1 crouched, 2 prone, 3 sliding. The plugin writes 3 while the game reports a slide. If the game has no such state, the plugin writes 1 during the slide, and a reader may infer a slide from crouch plus high speed right after a sprint. The reader in this repo does not infer it yet. |
+| 8 | `stance` | int | 0 standing, 1 crouched, 2 prone, 3 sliding, 4 on a ladder. The plugin writes 4 while the player's move type is ladder, and 3 while the game reports a slide. If the game has no such state, the plugin writes 1 during the slide, and a reader may infer a slide from crouch plus high speed right after a sprint. The reader in this repo does not infer it yet. |
 | 9 | `lean` | int | -1 left, 0 none, 1 right. |
 | 10 | `sprint` | int | 1 while sprinting, else 0. |
 | 11 | `buttons` | int | Bit flags of buttons held: 1 fire, 2 aim down sights, 4 reload, 8 use. |
@@ -152,6 +152,7 @@ Every event has `t` (float) and `type` (string), plus the fields of its type. `p
 | `reload_start` | `player`, `weapon`, `kind` (`tactical` or `empty`), `clip` (int) | A reload starts. `tactical` means rounds were left in the weapon. |
 | `reload_end` | `player`, `weapon`, `clip` (int), `interrupted` (bool); *optional* `mag_out` (int), `mag_in` (int) | A reload ends. `mag_out` is the rounds left in the magazine taken out, `mag_in` the rounds in the magazine put in. `interrupted` is `true` if the player fired or switched before it finished. |
 | `round_loaded` | `player`, `weapon`, `clip` (int) | One round is loaded into a weapon loaded round by round (pump shotguns, bolt-action rifles). |
+| `jump` | `player`, `pos` (position at take-off) | A player jumps. With the samples after it, this shows jumps onto objects and ledges the nav mesh doesn't cover. |
 | `resupply` | `player` | The player resupplies. |
 | `kit_change` | `player`, `kit` (as in a life) | The player's kit changes during a life. |
 
@@ -178,6 +179,8 @@ A server that stores traces in object storage also writes one database row per r
 The engine logs one position every 5 seconds. The reader takes the same steps: at each multiple of 5 seconds while the player lives, it takes the position of that tick. A life is the number of those steps times 5 seconds. A kill location is the victim's position at the kill time. Objective times come from the `capture` events (version 1) or the `capture_end` and `cache_destroyed` events (version 2), with the same censoring as the calibration.
 
 Any error raises `TraceError` with the file and the field.
+
+`stance` 4 and the `jump` event are new; the reader accepts them once #1027 merges.
 
 `read_trace` reads version 1 and version 2 JSON, plain or gzip-compressed, and the Parquet copy of version 2. To read a Parquet copy, give the path of one of its three files or `<round>.trace.parquet`. `mapgen.sim.trace.load_trace` reads all of a version 2 file into typed structures (`mapgen.sim.trace_v2.HumanTrace`). The synthetic fixture `tests/fixtures/human_trace/round_v2.json.gz` has every event type. `tests/fixtures/src/build_human_trace.py` writes it.
 
