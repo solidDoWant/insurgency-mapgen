@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
-from mapgen.build.models import RoundResult
+import json
+
+from mapgen.build.models import BuildSummary, RoundResult
 from mapgen.build.playtest import round_result
+from mapgen.build.summary import summary_json
 from mapgen.build.suspect import suspect_reasons
 
 
@@ -72,3 +75,29 @@ def test_round_result_counts_attacker_kills_deaths_and_winner() -> None:
     ]
     result = round_result(lines, lines, 1.0, "round_win")
     assert (result.security_kills, result.security_deaths, result.winner) == (2, 1, "security")
+
+
+def test_a_defender_win_in_a_round_with_no_stages_clears_the_fast_win_rule() -> None:
+    rounds = [rnd(5, 5, 3.0, stages=0), rnd(5, 5, 3.0, winner="insurgent", stages=0)]
+    assert suspect_reasons(rounds, 15) == []
+    assert suspect_reasons([rnd(5, 5, 3.0, stages=0)], 15)
+
+
+def test_round_result_winner_follows_the_last_round_win_line_and_is_none_without_one() -> None:
+    stamp = "L 05/01/2026 - 12:00:00: "
+    win = '{}Team "#Team_{}" triggered "Round_Win"'
+    both = [win.format(stamp, "Security"), win.format(stamp, "Insurgent")]
+    assert round_result(both, both, 1.0, "round_win").winner == "insurgent"
+    assert round_result(both[:1], both[:1], 1.0, "round_win").winner == "security"
+    assert round_result([], [], 1.0, "time").winner is None
+
+
+def test_the_summary_with_winners_is_byte_identical_over_two_runs() -> None:
+    summary = BuildSummary("b", "mg_x_coop", "succeeded", rounds=[rnd(5, 5, 3.0), rnd(1, 2, 4.0, winner=None)])
+    first = summary_json(summary)
+    assert first == summary_json(summary)
+    assert [r["winner"] for r in json.loads(first)["rounds"]] == ["security", None]
+
+
+def test_an_older_round_without_winner_still_loads() -> None:
+    assert RoundResult(minutes=1.0, end_reason="round_win", kills=0, stuck_events=0, bots=0).winner is None

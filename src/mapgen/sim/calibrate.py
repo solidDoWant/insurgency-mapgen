@@ -40,10 +40,12 @@ from scipy.optimize import differential_evolution
 from scipy.stats import CensoredData, ecdf, kendalltau, wasserstein_distance, wasserstein_distance_nd
 
 from mapgen.analyze.output import dumps
+from mapgen.build.models import RoundResult
 from mapgen.build.playtest import ROUND_LOGS, round_file
 from mapgen.build.rules import ROUND_SERVER, ServerRules, rule_mismatches, rule_values, sent_rules
+from mapgen.build.suspect import suspect_reasons
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.model.botlog import BotLogError, read_log
+from mapgen.model.botlog import BotLogError, parse_log, read_log
 from mapgen.sim.jaxplay import KillLog, Played, SampleLog, kills_of, play, ray_map
 from mapgen.sim.jaxstock import FIT_PARAMETERS, FitInputs, fit_inputs, stock_policies
 from mapgen.sim.map import SimMap
@@ -126,6 +128,8 @@ class EngineRun:
     rules_recorded: bool = True
     # Why the run's summary flags it as suspect (a stacked baseline); empty for a normal run.
     suspect_reasons: tuple[str, ...] = ()
+    # The team that won each round (`security`, `insurgent`), `None` for a round with no Round_Win line.
+    winners: tuple[str | None, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -226,6 +230,54 @@ def read_kills(path: Path) -> list[tuple[float, float]]:
     ]
 
 
+def read_winner(path: Path) -> str | None:
+    """The team of the last `Round_Win` line of a round's server log; `None` without one or without the file."""
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    return next((r["winner"] for r in reversed(parse_log(text, {})["rounds"])), None)
+
+
+def round_winner(directory: Path, index: int, entry: dict[str, Any]) -> str | None:
+    """The winner of round `index` (1-based): the summary's own value, or for a baseline stored before summaries
+    recorded it, the round's server log."""
+    if "winner" in entry:
+        winner = entry["winner"]
+        return winner if isinstance(winner, str) else None
+    return read_winner(directory / round_file(ROUND_LOGS, index))
+
+
+def _stored_suspect(
+    summary: dict[str, Any], rounds: Sequence[dict[str, Any]], winners: Sequence[str | None]
+) -> tuple[str, ...]:
+    """Why the baseline is suspect. A summary whose rounds lack `winner` gets its flag recomputed with the winners
+    read from the logs, and the reasons found add to the recorded ones; any other summary keeps its recorded flag."""
+    reasons = summary.get("suspect_reasons") if summary.get("suspect") is True else None
+    flagged = tuple(str(r) for r in reasons) if isinstance(reasons, list) else ()
+    if summary.get("suspect") is True and not flagged:
+        flagged = ("flagged suspect",)
+    if all("winner" in r for r in rounds):
+        return flagged
+    minutes = summary.get("round_minutes")
+    results = [
+        RoundResult(
+            minutes=float(r.get("minutes") or 0),
+            end_reason=str(r.get("end_reason", "")),
+            kills=0,
+            stuck_events=0,
+            bots=0,
+            security_kills=int(r.get("security_kills") or 0),
+            security_deaths=int(r.get("security_deaths") or 0),
+            winner=w,
+            stages_reached=r.get("stages_reached") if isinstance(r.get("stages_reached"), int) else None,
+        )
+        for r, w in zip(rounds, winners, strict=True)
+    ]
+    found = suspect_reasons(results, minutes if isinstance(minutes, int) else 0)
+    return flagged + tuple(r for r in found if r not in flagged)
+
+
 def load_run(directory: Path, stages: int) -> EngineRun:
     """A run folder: `summary.json` and one `telemetry-N.jsonl` for each round of the summary."""
     try:
@@ -263,11 +315,9 @@ def load_run(directory: Path, stages: int) -> EngineRun:
                 samples, captures, end, stages, kills=kills, stuck_episodes=stuck if isinstance(stuck, int) else None
             )
         )
-    reasons = summary.get("suspect_reasons") if summary.get("suspect") is True else None
-    flagged = tuple(str(r) for r in reasons) if isinstance(reasons, list) else ()
-    if summary.get("suspect") is True and not flagged:
-        flagged = ("flagged suspect",)
-    return EngineRun(directory.name, tuple(records), rule_values(summary) is not None, flagged)
+    winners = tuple(round_winner(directory, i, e) for i, e in enumerate(rounds, 1))
+    flagged = _stored_suspect(summary, rounds, winners)
+    return EngineRun(directory.name, tuple(records), rule_values(summary) is not None, flagged, winners)
 
 
 def side_counts(directory: Path) -> tuple[int, int]:
