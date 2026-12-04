@@ -389,3 +389,17 @@ def test_an_old_baseline_in_which_the_attackers_win_fast_is_suspect_after_the_wi
     (folder / "server-logs-2.log").write_text(_team_win("Insurgent") + "\n")
     runs, _, _ = load_engine_runs(tmp_path, "m", 1)
     assert runs[0].suspect_reasons == ()
+
+
+def test_the_fit_reads_the_first_game_round_of_each_engine_round(tmp_path: Path) -> None:
+    write_run(tmp_path, "m", "run-1", 1, capture=30.0, shift=0.0)
+    path = tmp_path / "m" / "run-1" / "summary.json"
+    document = json.loads(path.read_text())
+    document["rounds"][0]["game_rounds"] = [
+        {"minutes": 0.5, "captures": [{"stage": 0, "t": 20.0}]},
+        {"minutes": 0.5, "captures": [{"stage": 0, "t": 4.0}]},
+    ]
+    path.write_text(json.dumps(document))
+    runs, _, _ = load_engine_runs(tmp_path, "m", 1)
+    record = runs[0].rounds[0]
+    assert record.objective_seconds == (20.0,)

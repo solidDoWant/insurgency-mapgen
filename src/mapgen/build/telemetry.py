@@ -31,6 +31,8 @@ _WAVE = re.compile(r"^L \d\d/\d\d/\d{4} - \d\d:\d\d:\d\d: mapgen_director wave(?
 _CHARGE = re.compile(r"^L \d\d/\d\d/\d{4} - \d\d:\d\d:\d\d: mapgen_director cache_charge(?P<rest>.*)$")
 _LEADER_AREA = re.compile(r"^L \d\d/\d\d/\d{4} - \d\d:\d\d:\d\d: mapgen_director leader_area(?P<rest>.*)$")
 _TIMELINE = re.compile(r"^L \d\d/\d\d/\d{4} - \d\d:\d\d:\d\d: mapgen_director bot_timeline(?P<rest>.*)$")
+_ROUND_WIN = re.compile(r'^L \d\d/\d\d/\d{4} - \d\d:\d\d:\d\d: .*"Round_Win"')
+_WIN_TEAM = re.compile(r"#Team_(\w+)")
 _ACTION = re.compile(r"^[A-Za-z0-9_]{1,40}$")
 _LINE = re.compile(r"^L \d\d/\d\d/\d{4} - \d\d:\d\d:\d\d: mapgen_telemetry (?P<event>\S+)(?P<rest>.*)$")
 MAX_LINE = 512
@@ -82,8 +84,28 @@ class PlayerEvent:
 
 
 @dataclass
+class GameRoundSpan:
+    """One game round inside a round's lines: ``lines[start:end]`` of the list given to ``parse_round``.
+
+    ``winner`` is the team of the round's ``Round_Win`` line and ``ended`` is ``round_win`` when there was one;
+    a game round the log cut off has ``ended`` ``open`` and no winner. A game round that ended with a win stops at
+    that line.
+    """
+
+    stages_reached: int
+    captures: list[Capture]
+    winner: str | None
+    ended: str
+    start: int
+    end: int
+
+
+@dataclass
 class RoundTelemetry:
-    """What one round's lines say; ``stages_reached`` is ``None`` when the round has no valid plugin line."""
+    """What one round's lines say; ``stages_reached`` is ``None`` when the round has no valid plugin line.
+
+    ``stages_reached`` is the count of the first full game round (the first that begins at ``stage_start i=0``).
+    """
 
     stages_reached: int | None = None
     captures: list[Capture] = field(default_factory=list)
@@ -96,6 +118,7 @@ class RoundTelemetry:
     leader_areas: list[LeaderArea] = field(default_factory=list)
     fires: list[PlayerEvent] = field(default_factory=list)
     deaths: list[PlayerEvent] = field(default_factory=list)
+    game_rounds: list[GameRoundSpan] = field(default_factory=list)
 
 
 @dataclass
@@ -331,13 +354,70 @@ def _director_line(
     return True
 
 
+class _GameTracker:
+    """The game round being read: its completed stages, captures, win and first line."""
+
+    def __init__(self) -> None:
+        self.done: set[int] = set()
+        self.captures: list[Capture] = []
+        self.winner: str | None = None
+        self.won_at: int | None = None
+        self.begin = 0
+        self.started = False
+        self.zero = False
+        # For each closed game round: whether it began at ``stage_start i=0``.
+        self.from_zero: list[bool] = []
+
+    def win(self, line: str, index: int) -> None:
+        if self.won_at is None:
+            team = _WIN_TEAM.search(line)
+            self.winner = None if team is None else team[1].lower()
+            self.won_at = index
+
+    def complete(self, result: RoundTelemetry, event: _Event, charged: set[int]) -> None:
+        """Counts the first completion of ``event.stage`` in this game round."""
+        self.done.add(event.stage)
+        capture = Capture(stage=event.stage, t=round(event.t, 2))
+        self.captures.append(capture)
+        result.captures.append(capture)
+        if event.kind == "destroyed":
+            by: CacheCause = "charge" if event.stage in charged else "damage"
+            result.caches.append(CacheFall(stage=event.stage, t=round(event.t, 2), by=by))
+
+    def restarts(self, stage: int) -> bool:
+        return stage == 0 and bool(self.started or self.done)
+
+    def start(self, stage: int) -> None:
+        self.zero = self.zero or stage == 0
+        self.started = True
+
+    def close(self, result: RoundTelemetry, end: int) -> None:
+        """Ends the game round at line ``end`` (or its win line) and begins the next one there."""
+        result.game_rounds.append(
+            GameRoundSpan(
+                stages_reached=len(self.done),
+                captures=self.captures,
+                winner=self.winner,
+                ended="open" if self.won_at is None else "round_win",
+                start=self.begin,
+                end=end if self.won_at is None else self.won_at + 1,
+            )
+        )
+        self.from_zero.append(self.zero)
+        self.done, self.captures, self.winner, self.won_at = set(), [], None, None
+        self.begin, self.zero = end, True
+
+
 def parse_round(lines: Iterable[str]) -> RoundTelemetry:
     """Stages reached, captures and position samples from one round's log lines, in log order.
 
-    ``stages_reached`` counts the objectives completed (a capture or a destroyed cache) in each game round
-    inside the round: a game round starts at ``stage_start i=0``, and a stage counts once per game round.
-    ``captures`` holds the first completion of each stage in each game round. ``samples`` leave out the
-    director's puppet leader. ``waves`` sums the director's reinforcement waves and the bots they
+    A game round starts at ``stage_start i=0``; the game restarts after a win, and one round of the engine can hold
+    several. ``game_rounds`` lists them in log order, each with its own ``stages_reached`` (the objectives completed:
+    a capture or a destroyed cache, each stage once; a counterattack stage is a stage like any other), its
+    captures, its ``Round_Win`` winner and where it ends. ``stages_reached`` is the count of the first game round
+    that began at ``stage_start i=0``, or of the first one when none did, so that it counts what the simulator's one
+    game round counts. ``captures`` holds the first completion of each stage in each game round. ``samples`` leave
+    out the director's puppet leader. ``waves`` sums the director's reinforcement waves and the bots they
     respawned per stage over the game rounds, sorted by stage. ``caches`` holds each counted ``destroyed``
     stage, in log order, with ``by`` ``charge`` when a ``cache_charge`` line of that stage came earlier in
     the same game round and ``damage`` otherwise. ``bot_timeline`` summarises the director's per-bot
@@ -348,14 +428,15 @@ def parse_round(lines: Iterable[str]) -> RoundTelemetry:
     leaders = {int(m["uid"]) for line in lines if (m := _LEADER.match(line)) is not None}
     result = RoundTelemetry()
     seen = False
-    done: set[int] = set()
-    total = 0
-    started = False
+    games = _GameTracker()
     waves: dict[int, tuple[int, int]] = {}
     charged: set[int] = set()
     timeline: list[_TimelineSample] = []
-    for line in lines:
+    for index, line in enumerate(lines):
         if _director_line(line, result, waves, charged, timeline):
+            continue
+        if _ROUND_WIN.match(line) is not None:
+            games.win(line, index)
             continue
         match = _LINE.match(line)
         if match is None:
@@ -367,17 +448,12 @@ def parse_round(lines: Iterable[str]) -> RoundTelemetry:
             continue
         seen = True
         if event.kind == "stage_start":
-            if event.stage == 0 and (started or done):
-                total += len(done)
-                done = set()
+            if games.restarts(event.stage):
+                games.close(result, index)
                 charged.clear()
-            started = True
-        elif event.kind in ("captured", "destroyed") and event.stage not in done:
-            done.add(event.stage)
-            result.captures.append(Capture(stage=event.stage, t=round(event.t, 2)))
-            if event.kind == "destroyed":
-                by: CacheCause = "charge" if event.stage in charged else "damage"
-                result.caches.append(CacheFall(stage=event.stage, t=round(event.t, 2), by=by))
+            games.start(event.stage)
+        elif event.kind in ("captured", "destroyed") and event.stage not in games.done:
+            games.complete(result, event, charged)
         elif event.kind == "tick_interval":
             result.tick_interval = event.seconds
         elif event.player is not None and event.player.uid not in leaders:
@@ -385,7 +461,9 @@ def parse_round(lines: Iterable[str]) -> RoundTelemetry:
         elif event.sample is not None and event.sample.uid not in leaders:
             result.samples.append(event.sample)
     if seen:
-        result.stages_reached = total + len(done)
+        games.close(result, len(lines))
+        full = [g for g, zero in zip(result.game_rounds, games.from_zero, strict=True) if zero]
+        result.stages_reached = (full or result.game_rounds)[0].stages_reached
     result.bot_timeline = summarise_timeline(timeline)
     result.leader_areas.sort(key=lambda found: found.stage)
     result.waves = [StageWaves(stage=s, waves=w, respawned=r) for s, (w, r) in sorted(waves.items())]

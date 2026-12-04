@@ -278,6 +278,17 @@ def _stored_suspect(
     return flagged + tuple(r for r in found if r not in flagged)
 
 
+def first_game_round(entry: dict[str, Any]) -> dict[str, Any] | None:
+    """The first game round of a summary round, or ``None`` for a summary written before game rounds were listed.
+
+    The simulator plays one game round, so the fit compares it with the first game round of each engine round.
+    """
+    game_rounds = entry.get("game_rounds")
+    if isinstance(game_rounds, list) and game_rounds and isinstance(game_rounds[0], dict):
+        return game_rounds[0]
+    return None
+
+
 def load_run(directory: Path, stages: int) -> EngineRun:
     """A run folder: `summary.json` and one `telemetry-N.jsonl` for each round of the summary."""
     try:
@@ -300,13 +311,17 @@ def load_run(directory: Path, stages: int) -> EngineRun:
         samples, _ = _read_samples(directory / f"telemetry-{index}.jsonl")
         if not samples:
             raise CalibrationError(f"{directory}: telemetry-{index}.jsonl has no samples")
+        game = first_game_round(entry)
         captures = [
             _finite(c.get("t"), f"{directory} round {index} capture", 1e7)
-            for c in entry.get("captures") or []
+            for c in (game or entry).get("captures") or []
             if isinstance(c, dict)
         ]
-        minutes = entry.get("minutes")
+        minutes = (game or entry).get("minutes")
         end = _finite(minutes, f"{directory} round {index} minutes", 1e5) * 60.0 if minutes is not None else 0.0
+        if game is not None:
+            # The samples of a later game round restart their clock: only the first game round is compared.
+            samples = [row for row in samples if row[3] <= end] or samples
         end = max(end, max(s[3] for s in samples) + SAMPLE_SECONDS)
         stuck = entry.get("stuck_episodes")
         kills = read_kills(directory / round_file(ROUND_LOGS, index))

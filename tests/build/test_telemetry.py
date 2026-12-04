@@ -32,20 +32,69 @@ def test_stages_reached_counts_the_objectives_completed_in_the_round() -> None:
     assert result.captures == [Capture(0, 61.5), Capture(1, 130.25)]
 
 
-def test_stages_reached_adds_up_across_the_game_rounds_inside_a_round() -> None:
-    lines = [
-        line("stage_start", "i=0"),
-        line("captured", "i=0 team=2 t=50.00"),
-        line("stage_start", "i=1"),
-        line("captured", "i=1 team=2 t=90.00"),
+def win(team: str, second: int) -> str:
+    return f'L 01/02/2030 - 10:00:{second:02d}: Team "#Team_{team}" triggered "Round_Win"'
+
+
+def two_game_rounds() -> list[str]:
+    return [
+        line("stage_start", "i=0", 0),
+        line("captured", "i=0 team=2 t=50.00", 10),
+        line("stage_start", "i=1", 11),
+        line("captured", "i=1 team=2 t=90.00", 30),
+        win("Insurgent", 40),
         # The game restarts: stage 0 begins again and is completed again.
+        line("stage_start", "i=0", 45),
+        line("captured", "i=0 team=2 t=40.00", 50),
+        line("captured", "i=0 team=2 t=41.00", 51),
+        win("Security", 55),
+    ]
+
+
+def test_one_round_with_two_game_rounds_lists_each_and_counts_the_first() -> None:
+    result = tm.parse_round(two_game_rounds())
+    assert result.stages_reached == 2
+    assert [(g.stages_reached, g.winner, g.ended) for g in result.game_rounds] == [
+        (2, "insurgent", "round_win"),
+        (1, "security", "round_win"),
+    ]
+    assert [c.t for g in result.game_rounds for c in g.captures] == [50.0, 90.0, 40.0]
+    assert [c.t for c in result.captures] == [50.0, 90.0, 40.0]
+
+
+def test_a_game_round_the_log_cut_off_has_no_winner_and_is_open() -> None:
+    result = tm.parse_round(two_game_rounds()[:-1])
+    assert [(g.winner, g.ended) for g in result.game_rounds] == [("insurgent", "round_win"), (None, "open")]
+
+
+def test_the_top_level_count_is_the_first_game_round_that_began_at_stage_zero() -> None:
+    lines = [
+        line("captured", "i=3 team=2 t=5.00"),
+        line("captured", "i=4 team=2 t=6.00"),
         line("stage_start", "i=0"),
-        line("captured", "i=0 team=2 t=40.00"),
-        line("captured", "i=0 team=2 t=41.00"),
+        line("captured", "i=0 team=2 t=9.00"),
     ]
     result = tm.parse_round(lines)
-    assert result.stages_reached == 3
-    assert [c.t for c in result.captures] == [50.0, 90.0, 40.0]
+    assert [g.stages_reached for g in result.game_rounds] == [2, 1]
+    assert result.stages_reached == 1
+
+
+def test_a_counterattack_stage_counts_like_any_other_stage() -> None:
+    lines = [
+        line("stage_start", "i=0"),
+        line("destroyed", "i=0 team=2 t=60.00"),
+        line("stage_start", "i=1"),
+        line("captured", "i=1 team=3 t=100.00"),
+        line("captured", "i=1 team=3 t=101.00"),
+    ]
+    assert tm.parse_round(lines).stages_reached == 2
+
+
+def test_the_game_round_minutes_come_from_the_log_stamps_up_to_the_win_line() -> None:
+    lines = two_game_rounds()
+    result = pt.round_result(lines, lines, 9.0, "round_win", timescale=2)
+    assert [(g.minutes, g.winner) for g in result.game_rounds] == [(1.33, "insurgent"), (0.33, "security")]
+    assert result.stages_reached == 2
 
 
 def test_a_round_without_a_completed_objective_reached_zero_and_one_without_lines_is_unknown() -> None:
@@ -111,7 +160,7 @@ def test_round_result_carries_the_telemetry_counts() -> None:
 def test_the_summary_json_has_the_new_fields_and_the_telemetry_files_are_allowed() -> None:
     doc = json.loads(summary_json(BuildSummary("b", "mg_x_coop", "succeeded", stages_reached=2)))
     assert doc["stages_reached"] == 2
-    assert doc["schema_version"] == 14
+    assert doc["schema_version"] == 15
     assert {"telemetry-1.jsonl", "telemetry-2.jsonl", "telemetry-3.jsonl"} <= pt.artifact_names("mg_x_coop")
 
 

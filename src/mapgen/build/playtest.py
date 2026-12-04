@@ -21,7 +21,13 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from mapgen.build.friendly_fire import friendly_fire
-from mapgen.build.models import DIRECTOR_CACHE_RANGE, DIRECTOR_CACHE_SECONDS, DIRECTOR_WAVE_SECONDS, RoundResult
+from mapgen.build.models import (
+    DIRECTOR_CACHE_RANGE,
+    DIRECTOR_CACHE_SECONDS,
+    DIRECTOR_WAVE_SECONDS,
+    GameRound,
+    RoundResult,
+)
 from mapgen.build.puppet_stuck import count_puppet_stuck
 from mapgen.build.stuck import count_stuck_episodes
 from mapgen.build.telemetry import parse_round
@@ -678,6 +684,12 @@ def log_span_minutes(lines: Sequence[str]) -> float | None:
     return max(0.0, wins[-1] - stamps[0][1]) / 60
 
 
+def log_minutes(lines: Sequence[str]) -> float:
+    """Wall minutes from the first to the last time-stamped line; 0 with fewer than two."""
+    stamps = [e for line in lines if (e := log_epoch(line)) is not None]
+    return max(0.0, stamps[-1] - stamps[0]) / 60 if stamps else 0.0
+
+
 def split_rounds(lines: Sequence[str], windows: Sequence[tuple[float, float]]) -> list[list[str]]:
     """Give each log line to the round whose ``(start, end)`` wall-clock window holds its time stamp.
 
@@ -785,6 +797,16 @@ def round_result(
         security_bots=bots.teams.get(SECURITY, 0),
         insurgent_bots=bots.teams.get(INSURGENT, 0),
         stages_reached=telemetry.stages_reached,
+        game_rounds=[
+            GameRound(
+                stages_reached=g.stages_reached,
+                captures=g.captures,
+                winner=g.winner,
+                ended=g.ended,
+                minutes=round(log_minutes(round_lines[g.start : g.end]) * timescale, 2),
+            )
+            for g in telemetry.game_rounds
+        ],
         captures=telemetry.captures,
         waves=telemetry.waves,
         caches=telemetry.caches,
