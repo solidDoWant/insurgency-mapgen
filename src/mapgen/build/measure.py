@@ -58,7 +58,7 @@ document (``docs/dev/puppet-protocol.md``, "Measurement lines", is the contract)
   them all, ``ambiguous`` when several do (full magazines fit every rule).
 - ``slide``: for each input variant, ground (``SLIDE_GROUNDS``) and weapon, the tries and the tries that slid, and
   over the tries that slid the median distance, seconds, start and end speed, eye height and crouched eye
-  height, the median speed at each 0.1 s sample, and the stance at the end and the slide-state netprop
+  height, the median speed at each 0.1 s sample, and the stance at the end and the slide state
   (one value, or ``mixed``). ``fires`` and ``aims`` are ``yes``, ``no`` or ``mixed`` over the sliding tries
   that tested them (``-1`` on the line means untested). Values are null when no try slid.
 - ``slide_thresholds``: the shortest sprint of a try that slid and the longest of one that did not, from the
