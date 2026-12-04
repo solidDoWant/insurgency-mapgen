@@ -224,220 +224,297 @@
       "tolerance": 0.016
     },
     {
+      "expected": "yes",
       "name": "slide.fire.flat.weapon_m4a1.aims",
-      "status": "pending"
+      "status": "measured"
     },
     {
+      "expected": "no",
       "name": "slide.fire.flat.weapon_m4a1.fires",
-      "status": "pending"
+      "status": "measured"
     },
     {
+      "expected": 136.7,
       "name": "slide.hold.down.weapon_m4a1.distance",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 2.0
     },
     {
+      "expected": 108.0,
       "name": "slide.hold.down.weapon_m4a1.end_speed",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 2.0
     },
     {
+      "expected": 0.531,
       "name": "slide.hold.down.weapon_m4a1.seconds",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": 236.1,
       "name": "slide.hold.down.weapon_m4a1.start_speed",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 2.0
     },
     {
+      "expected": 44.0,
       "name": "slide.hold.flat.weapon_m249.crouch_eye",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.5
     },
     {
+      "expected": 136.7,
       "name": "slide.hold.flat.weapon_m249.distance",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 2.0
     },
     {
+      "expected": 108.0,
       "name": "slide.hold.flat.weapon_m249.end_speed",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 2.0
     },
     {
+      "expected": 44.0,
       "name": "slide.hold.flat.weapon_m249.eye",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.5
     },
     {
+      "expected": 0.531,
       "name": "slide.hold.flat.weapon_m249.seconds",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": 1,
       "name": "slide.hold.flat.weapon_m249.stance_end",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0
     },
     {
+      "expected": 236.0,
       "name": "slide.hold.flat.weapon_m249.start_speed",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 2.0
     },
     {
+      "expected": "m_iPlayerFlags_0x40",
       "name": "slide.hold.flat.weapon_m249.state",
-      "status": "pending"
+      "status": "measured"
     },
     {
+      "expected": 44.0,
       "name": "slide.hold.flat.weapon_m40a1.crouch_eye",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.5
     },
     {
+      "expected": 136.7,
       "name": "slide.hold.flat.weapon_m40a1.distance",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 2.0
     },
     {
+      "expected": 108.0,
       "name": "slide.hold.flat.weapon_m40a1.end_speed",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 2.0
     },
     {
+      "expected": 44.0,
       "name": "slide.hold.flat.weapon_m40a1.eye",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.5
     },
     {
+      "expected": 0.531,
       "name": "slide.hold.flat.weapon_m40a1.seconds",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": 1,
       "name": "slide.hold.flat.weapon_m40a1.stance_end",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0
     },
     {
+      "expected": 236.0,
       "name": "slide.hold.flat.weapon_m40a1.start_speed",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 2.0
     },
     {
+      "expected": "m_iPlayerFlags_0x40",
       "name": "slide.hold.flat.weapon_m40a1.state",
-      "status": "pending"
+      "status": "measured"
     },
     {
+      "expected": 44.0,
       "name": "slide.hold.flat.weapon_m4a1.crouch_eye",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.5
     },
     {
+      "expected": 136.7,
       "name": "slide.hold.flat.weapon_m4a1.distance",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 2.0
     },
     {
+      "expected": 108.0,
       "name": "slide.hold.flat.weapon_m4a1.end_speed",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 2.0
     },
     {
+      "expected": 44.0,
       "name": "slide.hold.flat.weapon_m4a1.eye",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.5
     },
     {
+      "expected": 0.531,
       "name": "slide.hold.flat.weapon_m4a1.seconds",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": 1,
       "name": "slide.hold.flat.weapon_m4a1.stance_end",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0
     },
     {
+      "expected": 236.1,
       "name": "slide.hold.flat.weapon_m4a1.start_speed",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 2.0
     },
     {
+      "expected": "m_iPlayerFlags_0x40",
       "name": "slide.hold.flat.weapon_m4a1.state",
-      "status": "pending"
+      "status": "measured"
     },
     {
+      "expected": 44.0,
       "name": "slide.hold.flat.weapon_m590.crouch_eye",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.5
     },
     {
+      "expected": 136.7,
       "name": "slide.hold.flat.weapon_m590.distance",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 2.0
     },
     {
+      "expected": 108.0,
       "name": "slide.hold.flat.weapon_m590.end_speed",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 2.0
     },
     {
+      "expected": 44.0,
       "name": "slide.hold.flat.weapon_m590.eye",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.5
     },
     {
+      "expected": 0.531,
       "name": "slide.hold.flat.weapon_m590.seconds",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": 1,
       "name": "slide.hold.flat.weapon_m590.stance_end",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0
     },
     {
+      "expected": 236.1,
       "name": "slide.hold.flat.weapon_m590.start_speed",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 2.0
     },
     {
+      "expected": "m_iPlayerFlags_0x40",
       "name": "slide.hold.flat.weapon_m590.state",
-      "status": "pending"
+      "status": "measured"
     },
     {
+      "expected": 44.0,
       "name": "slide.hold.flat.weapon_ump45.crouch_eye",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.5
     },
     {
+      "expected": 136.7,
       "name": "slide.hold.flat.weapon_ump45.distance",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 2.0
     },
     {
+      "expected": 108.0,
       "name": "slide.hold.flat.weapon_ump45.end_speed",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 2.0
     },
     {
+      "expected": 44.0,
       "name": "slide.hold.flat.weapon_ump45.eye",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.5
     },
     {
+      "expected": 0.531,
       "name": "slide.hold.flat.weapon_ump45.seconds",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": 1,
       "name": "slide.hold.flat.weapon_ump45.stance_end",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0
     },
     {
+      "expected": 236.1,
       "name": "slide.hold.flat.weapon_ump45.start_speed",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 2.0
     },
     {
+      "expected": "m_iPlayerFlags_0x40",
       "name": "slide.hold.flat.weapon_ump45.state",
-      "status": "pending"
+      "status": "measured"
     },
     {
-      "name": "slide.hold.up.weapon_m4a1.distance",
-      "status": "pending"
+      "expected": 0,
+      "name": "slide.hold.up.weapon_m4a1.slid",
+      "status": "measured",
+      "tolerance": 0
     },
     {
-      "name": "slide.hold.up.weapon_m4a1.end_speed",
-      "status": "pending"
-    },
-    {
-      "name": "slide.hold.up.weapon_m4a1.seconds",
-      "status": "pending"
-    },
-    {
-      "name": "slide.hold.up.weapon_m4a1.start_speed",
-      "status": "pending"
-    },
-    {
-      "name": "slide_thresholds.gap.longest_failed",
-      "status": "pending"
-    },
-    {
+      "expected": 1.515,
       "name": "slide_thresholds.gap.shortest_slid",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.0
     },
     {
+      "expected": 2.0,
       "name": "slide_thresholds.sprint.longest_failed",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.0
     },
     {
+      "expected": 1.5,
       "name": "slide_thresholds.sprint.shortest_slid",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.0
     }
   ],
   "weapons": {

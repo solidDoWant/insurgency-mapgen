@@ -247,3 +247,16 @@ def test_the_slide_lines_of_the_fixture_log_read_into_the_slide_section() -> Non
     assert (row["tries"], row["slid"], row["distance"], row["seconds"]) == (2, 1, 120.5, 0.55)
     assert row["speeds"] == [288.0, 310.0, 260.0, 200.0, 150.0, 110.0]
     assert doc["slide_thresholds"]["sprint"] == {"shortest_slid": 2.0, "longest_failed": 0.5}  # type: ignore[index]
+
+
+def test_a_ground_where_no_try_slides_is_a_golden_value() -> None:
+    doc = read_measurements([slide_line(ground="up", slid="0")], CLASSES)
+    values = flatten(doc)
+    assert values["slide.hold.up.weapon_rifle_a.slid"] == 0
+    golden = {
+        "schema_version": 1,
+        "values": [{"name": "slide.hold.up.weapon_rifle_a.slid", "status": "measured", "expected": 0, "tolerance": 0}],
+    }
+    assert compare(golden, doc, None)["pass"] is True
+    sliding = read_measurements([slide_line(ground="up")], CLASSES)
+    assert compare(golden, sliding, None)["pass"] is False
