@@ -585,9 +585,18 @@ def test_the_plugin_s_measurement_lines_parse_with_the_measurement_reader() -> N
     )
     assert document["slide_thresholds"]["gap"] == {"shortest_slid": None, "longest_failed": 2.25}  # type: ignore[index]
     assert document["rack_extra"] == [
-        {"weapon": "weapon_m4a1", "class": "rifle", "source": "give", "draw_seconds": 1.0, "fire_seconds": 1.1}
+        {
+            "weapon": "weapon_m4a1",
+            "class": "rifle",
+            "source": "give",
+            "draw_seconds": 1.0,
+            "fire_seconds": 1.1,
+            "reason": None,
+        }
     ]
-    assert document["rack_kit"] == [{"kit": "class", "source": "spawn", "weapons": 2, "tries": 1, "seconds": 3.25}]
+    assert document["rack_kit"] == [
+        {"kit": "class", "source": "spawn", "weapons": 2, "tries": 1, "seconds": 3.25, "reason": None}
+    ]
     assert document["steps"] == [
         {"name": "jump", "weapon": None, "status": "ok", "reason": None, "tries": 1, "failed": 0},
         {
