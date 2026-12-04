@@ -75,6 +75,7 @@ The JSON has these keys:
 - `theater`: `file` (the entry file), `sha256` (the hash of the bytes of the entry file), `merged_sha256` (the hash of the merged result in a fixed text form, so that comments and layout do not change it), and `files` (each file that was read, with its hash).
 - `fields`: for each section, the fields that a record of that section can hold. A field that ends in `/*` takes each value of that block, for example the damage curve of an ammo type.
 - `records`: for `weapons`, `ammo`, `explosives`, `weapon_upgrades` and `player_templates`, one record for each definition, in theater order. A record has `name`, `values` (each with `value`, the source `file` and the `key` path in that file), `lists` (the items of `buy_order`, `allowed_items` and `allowed_weapons` as `kind:name`), and `missing` (the fields that the theater does not hold for that definition).
+- `light_items` (with `light_item_fields`): the flashlight, laser and night-vision definitions of `weapon_upgrades` and `gear`, found by a name that holds `flashlight`, `laser`, `nightvision` or `nvg`. Each has a `kind` (`flashlight`, `laser` or `night_vision`), its `section`, and a record like the ones above. Its `values` hold every number written in the definition, and `lists` holds the weapons an attachment fits.
 
 The report holds only numbers, definition names and key paths. It never holds other text from the theater. The report comes from game files: do not commit it.
 
