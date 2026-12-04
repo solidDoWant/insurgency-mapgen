@@ -81,15 +81,16 @@ STAMP_PATTERN = re.compile(r"L \d\d/\d\d/\d{4} - (?P<h>\d\d):(?P<m>\d\d):(?P<s>\
 # sniper and a shotgun with the jump and mantle tries, the aim run and the fire-control run); the log
 # prints each step's real game time so they can be refreshed. The rack steps are not yet measured: rack
 # adds a shot to each pickup and resupply try and a buy and a resupply to each resupply try, and rack_kit
-# adds a respawn and a second firearm, over the costs of the earlier rack tries.
+# adds a respawn and a second firearm, over the costs of the earlier rack tries. The resupply tries now
+# resupply twice without the game's delay, and the kit holds the class's secondary as well.
 RUN_START_SECONDS = 8
 STEP_COST_SECONDS = {
     "reload_tactical": 13,
     "reload_empty": 17,
     "reload_interrupt": 15,
     "slide": 16,
-    "rack": 16,
-    "rack_kit": 9,
+    "rack": 18,
+    "rack_kit": 10,
     "jump": 30,
     "mantle": 52,
 }

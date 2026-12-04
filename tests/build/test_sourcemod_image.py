@@ -1870,3 +1870,43 @@ def test_the_rack_tries_resupply_and_buy_their_kit_with_the_commands_a_player_se
     fail = _function_body(measure, "void MeasureFail(int client, const char[] reason)")
     assert '" source=%s variant=%s"' in fail
     assert '" source=%s"' in fail
+
+
+def test_a_resupply_that_does_not_refill_fails_with_its_own_reason() -> None:
+    measure = _measure_source()
+    rack = _function_body(
+        measure, "void MeasureRackAct(int client, int &buttons, float now, const char[] map, int uid)"
+    )
+    kit = _function_body(measure, "void MeasureKitAct(int client, float now, const char[] map, int uid)")
+    for body in (rack, kit):
+        # no_resupply_zone only when the map has no zone; a resupply in the zone that gave nothing is no_refill.
+        assert body.count('"no_resupply_zone"') == 1
+        assert body.index('"no_resupply_zone"') > body.index("if (!g_zoneFound)")
+        assert '"no_refill"' in body
+    assert 'MeasureFail(client, MeasureListKit(client) > 0 ? "not_in_kit" : "no_refill");' in rack
+    protocol = (ROOT / "docs" / "dev" / "puppet-protocol.md").read_text()
+    assert "`no_refill`" in protocol
+
+
+def test_the_measurement_turns_off_the_resupply_delay() -> None:
+    measure = _measure_source()
+    delay = _function_body(measure, "void MeasureNoResupplyDelay()")
+    assert "cvar.SetInt(0);" in delay
+    for name in ("mp_player_resupply_coop_delay_base", "mp_player_resupply_coop_delay_max"):
+        assert f'"{name}"' in measure
+    assert "MeasureNoResupplyDelay();" in measure
+
+
+def test_the_kit_tries_buy_back_the_class_firearms_and_log_their_slots() -> None:
+    measure = _measure_source()
+    buy = _function_body(measure, "void MeasureBuyKit(int client)")
+    sell = buy.index('FakeClientCommand(client, "inventory_sell_all");')
+    # The class's firearms are read before the sale and bought after the listed weapons.
+    assert buy.index("MeasureListKit(client)") < sell
+    assert buy.index("MeasureBuy(client, weapons[w]);") < buy.index("MeasureBuy(client, held[k]);")
+    assert sell < buy.index("MeasureBuy(client, weapons[w]);")
+    kit = _function_body(measure, "void MeasureKitAct(int client, float now, const char[] map, int uid)")
+    assert kit.count("MeasureLogKit(client);") == 2
+    assert "GetPlayerWeaponSlot(client, slot)" in _function_body(
+        measure, "int MeasureWeaponSlot(int client, int weapon)"
+    )

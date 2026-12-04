@@ -856,6 +856,7 @@ void MeasureBegin(int client)
     // one they stand at measure_reload and fail with no_resupply_zone.
     float zone[3];
     g_zoneFound = MeasureResupplyZone(zone);
+    MeasureNoResupplyDelay();
     if (!wall && MeasureStation("measure_reload", station))
     {
         if (!g_zoneFound)
@@ -2573,6 +2574,32 @@ bool MeasureResupplyZone(float out[3])
     return false;
 }
 
+// The co-op resupply delay cvars (design/game-mechanics.md, "Resupply delay"). The checkpoint cfg makes
+// the delay a flat 15 s, and a player who resupplied must wait that long before the next resupply. The
+// game ignores a resupply in the delay, and the rack resupply tries resupply twice within seconds.
+char MEASURE_RESUPPLY_DELAY_CVARS[][] = {
+    "mp_player_resupply_coop_delay_base",
+    "mp_player_resupply_coop_delay_max",
+    "mp_player_resupply_coop_delay_penalty",
+    "mp_player_resupply_delay_base",
+    "mp_player_resupply_delay_max",
+};
+
+// Sets the resupply delay to 0 for the measurement, so that every inventory_resupply in a spawn zone
+// refills. The resupply tries time the rack, not the delay. Logs each cvar that it set.
+void MeasureNoResupplyDelay()
+{
+    for (int i = 0; i < sizeof(MEASURE_RESUPPLY_DELAY_CVARS); i++)
+    {
+        ConVar cvar = FindConVar(MEASURE_RESUPPLY_DELAY_CVARS[i]);
+        if (cvar != null)
+        {
+            cvar.SetInt(0);
+            LogToGame("mapgen_puppet measure_setting name=%s value=%d", MEASURE_RESUPPLY_DELAY_CVARS[i], cvar.IntValue);
+        }
+    }
+}
+
 // The theater id of weapon `classname`, 0 when the game cannot give it: the plugin gives the weapon,
 // reads m_hWeaponDefinitionHandle (the id that tug2's LoadoutSaverSlots.sp reads off a held weapon and
 // passes to inventory_buy_weapon) and removes the weapon again.
@@ -2674,7 +2701,7 @@ void MeasureRackAct(int client, int &buttons, float now, const char[] map, int u
             if (given == -1)
             {
                 // Without a refill the puppet holds nothing; with one, the class did not take the weapon.
-                MeasureFail(client, MeasureListKit(client) > 0 ? "not_in_kit" : "no_resupply_zone");
+                MeasureFail(client, MeasureListKit(client) > 0 ? "not_in_kit" : "no_refill");
                 return;
             }
         }
@@ -2768,7 +2795,7 @@ void MeasureRackAct(int client, int &buttons, float now, const char[] map, int u
             if (refilled == -1 || MeasureClip(refilled) < MeasureMaxClip(refilled))
             {
                 // The shot left the magazine one round short: a resupply that ran fills it.
-                MeasureFail(client, "no_resupply_zone");
+                MeasureFail(client, "no_refill");
                 return;
             }
             weapon = refilled;
@@ -2814,9 +2841,10 @@ void MeasureRackAct(int client, int &buttons, float now, const char[] map, int u
 }
 
 // Buys the kit of the kit tries: every weapon of mapgen_puppet_measure_kit (or, when it is empty,
-// mapgen_puppet_measure_weapons) in turn, after selling the kit the class gave. The game keeps one weapon
-// for each slot the class has room for and refuses the rest, so the kit holds every firearm slot of
-// the class that a listed weapon fits.
+// mapgen_puppet_measure_weapons) in turn, after selling the kit the class gave, then the firearms of
+// that kit again. The game keeps one weapon for each slot the class has room for and refuses the rest.
+// The listed weapons are primaries, so the class's own kit fills the other firearm slots (the
+// secondary): the kit holds a firearm in every firearm slot of the class.
 void MeasureBuyKit(int client)
 {
     char list[512];
@@ -2827,6 +2855,12 @@ void MeasureBuyKit(int client)
         g_measureWeapons.GetString(list, sizeof(list));
     }
     int count = ExplodeString(list, ",", weapons, MEASURE_MAX_WEAPONS, sizeof(weapons[]));
+    char held[MEASURE_KIT_WEAPONS][64];
+    int owned = MeasureListKit(client);
+    for (int k = 0; k < owned; k++)
+    {
+        GetEntityClassname(g_kitWeapons[k], held[k], sizeof(held[]));
+    }
     FakeClientCommand(client, "inventory_sell_all");
     for (int w = 0; w < count; w++)
     {
@@ -2835,6 +2869,37 @@ void MeasureBuyKit(int client)
         {
             MeasureBuy(client, weapons[w]);
         }
+    }
+    for (int k = 0; k < owned; k++)
+    {
+        MeasureBuy(client, held[k]);
+    }
+}
+
+// The weapon slot of `weapon`: the bucket in which GetPlayerWeaponSlot finds it (the SourceMod call that
+// tug2's LoadoutSaverSlots.sp reads slots 0, 1 and 3 with), or -1 when it is not the first of a bucket.
+int MeasureWeaponSlot(int client, int weapon)
+{
+    for (int slot = 0; slot < 6; slot++)
+    {
+        if (GetPlayerWeaponSlot(client, slot) == weapon)
+        {
+            return slot;
+        }
+    }
+    return -1;
+}
+
+// Logs each firearm of the kit that the kit try racks, with its weapon slot (MeasureWeaponSlot), on a
+// measure_equip_step line with step kit_slot_N.
+void MeasureLogKit(int client)
+{
+    char weapon[64], step[32];
+    for (int k = 0; k < g_kitCount; k++)
+    {
+        GetEntityClassname(g_kitWeapons[k], weapon, sizeof(weapon));
+        Format(step, sizeof(step), "kit_slot_%d", MeasureWeaponSlot(client, g_kitWeapons[k]));
+        MeasureLogStep(client, weapon, step, g_kitWeapons[k]);
     }
 }
 
@@ -2877,9 +2942,10 @@ void MeasureKitAct(int client, float now, const char[] map, int uid)
         MeasureResupply(client);
         if (MeasureListKit(client) == 0)
         {
-            MeasureFail(client, "no_resupply_zone");
+            MeasureFail(client, "no_refill");
             return;
         }
+        MeasureLogKit(client);
         MeasureKitStart(client, now);
         return;
     }
@@ -2892,6 +2958,7 @@ void MeasureKitAct(int client, float now, const char[] map, int uid)
         }
         if (IsPlayerAlive(client) && MeasureListKit(client) > 0)
         {
+            MeasureLogKit(client);
             MeasureKitStart(client, now);
         }
         return;
