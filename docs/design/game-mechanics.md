@@ -356,15 +356,15 @@ The report holds 106 weapon upgrades, each with a cost (`upgrade_cost`), the wea
 
 ### Measured and theater values side by side
 
-The five weapons of "Measured weapon values" are the ones the engine measured. The theater value of the fire cycle is `60 / rounds_per_minute`. The comparison of the engine check is not in this table yet.
+The five weapons of "Measured weapon values" are the ones the engine measured. The theater value of the fire cycle is `60 / rounds_per_minute`. The last column is the result of the engine check comparison (`mapgen.build.theater_compare`, see `docs/dev/engine-check.md`): the cycle must be within 1/64 s (one server tick) and the capacity must be equal. The engine rounds a cycle up to whole ticks, so a measured cycle is a little above the theater value.
 
-| Weapon | Fire cycle, measured (s) | Fire cycle, theater (s) | Rounds per mag, measured | Rounds per mag, theater |
-|---|---|---|---|---|
-| `weapon_m4a1` | 0.0937 | 0.0811 (740 rpm) | 30 | 30 |
-| `weapon_ump45` | 0.1093 | 0.1000 (600 rpm) | 25 | 25 |
-| `weapon_m249` | 0.0781 | 0.0774 (775 rpm) | 200 | 200 |
-| `weapon_m590` | 0.9201 | none in the report | 8 | 8 |
-| `weapon_m40a1` | 1.7677 | none in the report | 5 | 5 |
+| Weapon | Fire cycle, measured (s) | Fire cycle, theater (s) | Rounds per mag, measured | Rounds per mag, theater | Comparison |
+|---|---|---|---|---|---|
+| `weapon_m4a1` | 0.0937 | 0.0811 (740 rpm) | 30 | 30 | cycle pass (+0.0126 s), capacity pass |
+| `weapon_ump45` | 0.1093 | 0.1000 (600 rpm) | 25 | 25 | cycle pass (+0.0093 s), capacity pass |
+| `weapon_m249` | 0.0781 | 0.0774 (775 rpm) | 200 | 200 | cycle pass (+0.0007 s), capacity pass |
+| `weapon_m590` | 0.9201 | none in the report | 8 | 8 | capacity pass; no cycle to compare |
+| `weapon_m40a1` | 1.7677 | none in the report | 5 | 5 | capacity pass; no cycle to compare |
 
 The reload times and the tactical reload rule have no theater value (the theater holds only a multiplier on the animation), so they stay as measured.
 

@@ -282,3 +282,30 @@ def test_a_queue_timeout_still_has_its_exit_code_when_the_cancel_fails(
     _queued_gate(monkeypatch, RemoteBuildError("HTTP 404"))
     assert main(["--repo", str(_repo(tmp_path)), "--out", str(tmp_path / "out")]) == EXIT_QUEUED
     assert "could not cancel" in capsys.readouterr().err
+
+
+def _theater_gate(tmp_path: Path, capacity: int) -> tuple[bool, list[str]]:
+    theater = tmp_path / "theater.json"
+    value = {"file": "f", "key": "k", "value": capacity}
+    theater.write_text(
+        json.dumps({"records": {"weapons": [{"name": "weapon_m4a1", "values": {"ammo_clip/clip_max_rounds": value}}]}})
+    )
+    files = _files()
+    files["measure.json"]["fire"] = [{"weapon": "weapon_m4a1", "cycle_seconds": 0.09, "magazine": 30}]
+    said: list[str] = []
+    passed = run_gate(
+        Service(**files), _repo(tmp_path), tmp_path / "out", sleep=lambda _s: None, say=said.append, theater=theater
+    )
+    return passed, said
+
+
+def test_a_measurement_that_matches_the_theater_passes_the_gate(tmp_path: Path) -> None:
+    passed, said = _theater_gate(tmp_path, 30)
+    assert passed, said
+    assert (tmp_path / "out" / "theater_compare.json").is_file()
+
+
+def test_a_measurement_that_differs_from_the_theater_fails_the_gate_and_is_named(tmp_path: Path) -> None:
+    passed, said = _theater_gate(tmp_path, 20)
+    assert not passed
+    assert any("weapon_m4a1" in line and "theater 20" in line and "measured 30" in line for line in said)
