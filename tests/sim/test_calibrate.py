@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import gc
 import json
 from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
 
+import jax
 import numpy as np
 import pytest
 
+import mapgen.sim.calibrate as calibrate_module
 from mapgen.analyze.output import dumps
 from mapgen.sim.calibrate import (
     FIT_CANDIDATE_BYTES,
@@ -32,7 +35,8 @@ from mapgen.sim.calibrate import (
     warm_population,
     write_timing,
 )
-from mapgen.sim.jaxbatch import loop_traces
+from mapgen.sim.jaxbatch import clear_loop_cache, loop_traces
+from mapgen.sim.jaxplay import play_together
 from mapgen_trace.record import RoundRecord
 from tests.sim.support import OPEN_AIR
 from tests.sim.test_scripted import two_route_map
@@ -273,6 +277,41 @@ def test_a_population_played_together_gives_each_vector_the_records_it_gets_alon
         dumps({"records": [asdict(r) for r in records]}) for records in alone
     ]
     assert len({dumps({"records": [asdict(r) for r in records]}) for records in alone}) == 2
+
+
+def test_candidates_played_together_share_one_copy_of_the_map_tables_and_match_their_own_copies(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    item = build(tmp_path)[1]
+    areas = len(item.sim_map.areas)
+    copies: list[tuple[int, int]] = []
+
+    def counting(prepared: Any) -> Any:
+        gc.collect()
+        live = jax.live_arrays()  # type: ignore[no-untyped-call]
+        sight = [a for a in live if a.shape == (areas, areas) and a.dtype == bool]
+        rows = len(prepared[0].policies.targets)
+        walks = [a for a in live if a.shape in {(rows, areas), (2 * rows, areas)} and a.dtype == np.int32]
+        copies.append((len(sight), len(walks)))
+        return play_together(prepared)
+
+    clear_loop_cache()
+    monkeypatch.setattr(calibrate_module, "play_together", counting)
+    together = simulate_many(item, [*_candidates(), MIDDLE], rounds=2, seed=3)
+    clear_loop_cache()
+    simulate_many(item, [MIDDLE], rounds=2, seed=3)
+    monkeypatch.undo()
+    # One sight matrix and one set of walk tables, whether one candidate plays or three.
+    assert copies[0][0] == 1
+    assert copies[0][1] >= 1
+    assert copies[0] == copies[1]
+    alone = []
+    for vector in [*_candidates(), MIDDLE]:
+        clear_loop_cache()
+        alone.append(simulate(item, vector, rounds=2, seed=3))
+    assert [dumps({"records": [asdict(r) for r in records]}) for records in together] == [
+        dumps({"records": [asdict(r) for r in records]}) for records in alone
+    ]
 
 
 def test_the_batched_loss_equals_the_loss_of_each_candidate_scored_alone(tmp_path: Path) -> None:
