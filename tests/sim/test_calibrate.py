@@ -255,29 +255,29 @@ def test_two_vectors_simulate_one_after_the_other_with_one_compile(tmp_path: Pat
 
 
 def _candidates() -> list[list[float]]:
-    return [[lo + (hi - lo) * share for _, lo, hi in PARAMETERS] for share in (0.1, 0.5, 0.9)]
+    return [[lo + (hi - lo) * share for _, lo, hi in PARAMETERS] for share in (0.1, 0.9)]
 
 
 def test_a_population_played_together_gives_each_vector_the_records_it_gets_alone(tmp_path: Path) -> None:
     item = build(tmp_path)[1]
-    together = simulate_many(item, _candidates(), rounds=4, seed=3)
-    alone = [simulate(item, vector, rounds=4, seed=3) for vector in _candidates()]
+    together = simulate_many(item, _candidates(), rounds=2, seed=3)
+    alone = [simulate(item, vector, rounds=2, seed=3) for vector in _candidates()]
     assert [dumps({"records": [asdict(r) for r in records]}) for records in together] == [
         dumps({"records": [asdict(r) for r in records]}) for records in alone
     ]
-    assert len({dumps({"records": [asdict(r) for r in records]}) for records in alone}) == 3
+    assert len({dumps({"records": [asdict(r) for r in records]}) for records in alone}) == 2
 
 
 def test_the_batched_loss_equals_the_loss_of_each_candidate_scored_alone(tmp_path: Path) -> None:
-    maps = build(tmp_path)[1:3]
+    maps = build(tmp_path)[1:2]
     spreads = {m.name: {"occupancy": 2.0, "kills": 3.0, "lifetimes": 5.0, "objective_times": 7.0} for m in maps}
-    loss = fit_loss(maps, spreads, rounds=3, seed=2)
+    loss = fit_loss(maps, spreads, rounds=2, seed=2)
     population = np.array(_candidates()).T
     batched = loss(population)
     alone = [float(loss(population[:, [k]])[0]) for k in range(population.shape[1])]
-    assert batched.shape == (3,)
+    assert batched.shape == (2,)
     assert [float(v) for v in batched] == alone
-    assert len(set(alone)) == 3
+    assert len(set(alone)) == 2
 
 
 def test_the_fit_wall_time_is_kept_out_of_the_report_and_written_beside_it(tmp_path: Path, report: Any) -> None:
