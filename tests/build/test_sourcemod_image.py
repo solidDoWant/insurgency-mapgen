@@ -346,6 +346,69 @@ def test_the_director_round_gets_its_cache_charge_options_in_the_plugin_config(t
     assert re.search(r'"mapgen_director_cache_seconds", "10",\s*"[^"]*", _, true, 1\.0, true, 120\.0\)', plugin)
 
 
+def director_function(source: str, signature: str) -> str:
+    body = re.search(rf"{re.escape(signature)}\n{{(.*?)\n}}", source, re.S)
+    assert body is not None, signature
+    return body.group(1)
+
+
+def test_a_puppet_round_loads_the_director_in_charge_only_mode_with_the_build_cache_options(
+    tmp_path: Path,
+) -> None:
+    source = image_with_director(tmp_path)
+    (source / "addons" / "sourcemod" / "plugins" / "disabled" / "mapgen_puppet.smx").write_bytes(b"p")
+    root = tmp_path / "server"
+    plugin = root / "insurgency" / "addons" / "sourcemod" / "plugins" / "mapgen_director.smx"
+    config = root / "insurgency" / "cfg" / "sourcemod" / "mapgen_director.cfg"
+
+    assert pt.install_sourcemod(root, source, puppets=True, cache_range=250, cache_seconds=7)
+    assert plugin.read_bytes() == b"d"
+    text = config.read_text()
+    assert "mapgen_director_charge_only 1\n" in text
+    assert "mapgen_director_cache_range 250\n" in text
+    assert "mapgen_director_cache_seconds 7\n" in text
+
+    # A director round with puppets keeps the full director; the engine check's runs load none.
+    assert pt.install_sourcemod(root, source, director=True, puppets=True)
+    assert "mapgen_director_charge_only 0\n" in config.read_text()
+    assert pt.install_sourcemod(root, source, puppets=True, puppet_charges=False)
+    assert not plugin.exists()
+
+
+def test_the_director_in_charge_only_mode_makes_no_leader_and_no_waves() -> None:
+    plugin = (SOURCEMOD / "mapgen_director.sp").read_text()
+    assert re.search(r'"mapgen_director_charge_only", "0",\s*"[^"]*", _, true, 0\.0, true, 1\.0\)', plugin)
+    # The leader is placed (and made) only by Timer_PlaceLeader, which only these two events start.
+    assert plugin.count("CreateTimer(MOVE_DELAY, Timer_PlaceLeader") == 2
+    for event in ("Event_RoundStart", "Event_StageDone"):
+        body = director_function(plugin, f"public void {event}(Event event, const char[] name, bool dontBroadcast)")
+        assert re.search(r"if \(!ChargeOnly\(\)\)\s*{\s*CreateTimer\(MOVE_DELAY, Timer_PlaceLeader", body), event
+    place = director_function(plugin, "public Action Timer_PlaceLeader(Handle timer)")
+    assert place.lstrip().startswith("if (ChargeOnly() ||")
+    assert "EnsureLeader()" in place
+    assert plugin.count("CreateFakeClient(LEADER_NAME)") == 1
+    waves = director_function(plugin, "public Action Timer_Wave(Handle timer)")
+    assert waves.lstrip().startswith("if (ChargeOnly() ||")
+
+
+def test_the_director_in_charge_only_mode_lets_a_puppet_plant_the_charge() -> None:
+    plugin = (SOURCEMOD / "mapgen_director.sp").read_text()
+    charge = director_function(plugin, "public Action Timer_Charge(Handle timer)")
+    assert "!CanPlantCharge(client) || !IsPlayerAlive(client) || !NearCache(client, cache)" in charge
+    assert "IsReinforcement(" not in charge
+    can_plant = director_function(plugin, "bool CanPlantCharge(int client)")
+    branch = re.search(r"if \(ChargeOnly\(\)\)\s*{(.*?)}", can_plant, re.S)
+    assert branch is not None
+    # Every living Security fake client: the puppets are fake clients and are not the leader.
+    assert "IsFakeClient(client)" in branch.group(1)
+    assert "GetClientTeam(client) == SECURITY_TEAM" in branch.group(1)
+    assert "g_leader" not in branch.group(1)
+    assert can_plant.rstrip().endswith("return IsReinforcement(client);")
+    puppet = (SOURCEMOD / "mapgen_puppet.sp").read_text() + (SOURCEMOD / "mapgen_seating.inc").read_text()
+    assert "CreateFakeClient(" in puppet
+    assert "FL_FAKECLIENT" not in puppet.replace("keep FL_FAKECLIENT", "")
+
+
 def test_both_plugins_blast_the_cache_with_the_one_shared_helper() -> None:
     director = (SOURCEMOD / "mapgen_director.sp").read_text()
     telemetry = (SOURCEMOD / "mapgen_telemetry.sp").read_text()
@@ -362,8 +425,15 @@ def test_the_charge_is_planted_only_by_a_living_security_bot_never_the_puppet() 
     plugin = (SOURCEMOD / "mapgen_director.sp").read_text()
     charge = re.search(r"Action Timer_Charge\(Handle timer\)(.*?)\n}", plugin, re.S)
     assert charge is not None
-    assert "!IsReinforcement(client) || !IsPlayerAlive(client) || !NearCache(client, cache)" in charge.group(1)
+    assert "!CanPlantCharge(client) || !IsPlayerAlive(client) || !NearCache(client, cache)" in charge.group(1)
     assert "BlastCache(cache, client)" in charge.group(1)
+    # Outside charge-only mode a planter is a reinforcement bot, which is never the leader.
+    can_plant = re.search(r"bool CanPlantCharge\(int client\)(.*?)\n}", plugin, re.S)
+    assert can_plant is not None
+    assert can_plant.group(1).rstrip().endswith("return IsReinforcement(client);")
+    reinforcement = re.search(r"bool IsReinforcement\(int client\)(.*?)\n}", plugin, re.S)
+    assert reinforcement is not None
+    assert "client != g_leader" in reinforcement.group(1)
 
 
 def test_director_places_the_leader_on_the_nav_area_the_worker_wrote() -> None:
@@ -424,6 +494,7 @@ def test_the_puppet_plugin_is_loaded_only_for_puppet_rounds(tmp_path: Path) -> N
     disabled.mkdir(parents=True)
     (source / "addons").mkdir(exist_ok=True)
     (disabled / pt.PUPPET_PLUGIN).write_bytes(b"puppet")
+    (disabled / pt.DIRECTOR_PLUGIN).write_bytes(b"d")
     root = tmp_path / "server"
     plugin = root / pt.GAME / pt.SOURCEMOD_PLUGINS / pt.PUPPET_PLUGIN
 

@@ -1447,7 +1447,7 @@ class BuildActivities:
         root = self.paths.server_root
         try:
             pt.prepare_clone(root, map_name, folder / f"{map_name}.bsp", folder / f"{map_name}.txt")
-            pt.install_sourcemod(root, self.paths.sourcemod_home, puppets=True)
+            pt.install_sourcemod(root, self.paths.sourcemod_home, puppets=True, puppet_charges=False)
             gamedata = _install_upload_plugin(root, folder, plugin)
             x64_console = pt.console_log(root)
             if x64_console.is_file() and not x64_console.is_symlink():
