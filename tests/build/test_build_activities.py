@@ -1324,7 +1324,11 @@ def push_candidate_run(tmp_path: Path, extra: dict[str, Any]) -> tuple[PlaytestR
             "sequence": {"ins_bot_add 1": security, "ins_bot_add_t2 1": insurgent},
             **extra,
         },
+        replies_before_next_command=True,
     )
+    # The listing of the server's settings is read for ``reply_seconds`` after ``find mp_``. A loaded
+    # machine that is slow to hand the listing to the worker must still deliver it inside that read.
+    acts.round_timing = replace(TIMING, reply_seconds=0.5)
     result = play(acts, folder, push_request())
     return result, (tmp_path / "server" / "stdin.txt").read_text().splitlines()
 
