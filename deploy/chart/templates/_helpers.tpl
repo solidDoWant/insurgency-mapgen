@@ -178,6 +178,11 @@ controllers:
             value: {{ .Values.gateway.port | quote }}
           - name: MAPGEN_GATEWAY_TOKEN_FILE
             value: /var/run/mapgen/token/token
+          {{- if not .Values.worker.keda.enabled }}
+          # One Deployment serves every workflow, so they all start on its queue.
+          - name: MAPGEN_SINGLE_QUEUE
+            value: "1"
+          {{- end }}
         resources:
           {{- include "mapgen.resources" .Values.gateway.resources | nindent 10 }}
         ports:

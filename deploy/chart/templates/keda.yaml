@@ -7,13 +7,23 @@ ScaledObject could only switch between 0 and 1.
 {{- define "mapgen.scaledJob" -}}
 {{- $root := .root -}}
 {{- $t := $root.Values.config.temporal -}}
+{{- $q := .queue -}}
+{{- /* The worker group's own queue: the pod polls it, and KEDA scales on it. */ -}}
+{{- $template := deepCopy .job.spec.template -}}
+{{- range $c := $template.spec.containers -}}
+  {{- $env := list -}}
+  {{- range $e := $c.env -}}
+    {{- if eq $e.name "TEMPORAL_TASK_QUEUE" }}{{ $env = append $env (dict "name" $e.name "value" $q.name) }}{{ else }}{{ $env = append $env $e }}{{ end -}}
+  {{- end -}}
+  {{- $_ := set $c "env" $env -}}
+{{- end -}}
 {{- $apiKey := $t.keda.apiKey.secretKeyRef -}}
 {{- $ca := dict -}}
 {{- if $t.tls.enabled }}{{ $ca = $t.tls.caCert.secretKeyRef | default dict }}{{ end -}}
 apiVersion: keda.sh/v1alpha1
 kind: ScaledJob
 metadata:
-  name: insurgency-mapgen-worker
+  name: insurgency-mapgen-worker{{ $q.suffix }}
   labels:
     {{- .job.metadata.labels | toYaml | nindent 4 }}
 spec:
@@ -23,7 +33,7 @@ spec:
     backoffLimit: 0
     ttlSecondsAfterFinished: 900
     template:
-      {{- .job.spec.template | toYaml | nindent 6 }}
+      {{- $template | toYaml | nindent 6 }}
   rollout:
     strategy: {{ $root.Values.worker.keda.rolloutStrategy | quote }}
   # A Job runs one activity and never polls again, so a running Job never takes
@@ -32,13 +42,13 @@ spec:
   scalingStrategy:
     strategy: {{ $root.Values.worker.scalingStrategy | quote }}
   pollingInterval: 30
-  maxReplicaCount: {{ $root.Values.worker.maxReplicas }}
+  maxReplicaCount: {{ $q.max }}
   triggers:
     - type: temporal
       metadata:
         endpoint: {{ $t.address | quote }}
         namespace: {{ $t.namespace | quote }}
-        taskQueue: {{ $t.taskQueue | quote }}
+        taskQueue: {{ $q.name | quote }}
         queueTypes: workflow,activity
         targetQueueSize: "1"
         activationTargetQueueSize: "0"

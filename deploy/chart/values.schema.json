@@ -255,6 +255,8 @@
       "required": [
         "replicas",
         "maxReplicas",
+        "baselineMaxReplicas",
+        "engineCheckMaxReplicas",
         "keda",
         "scalingStrategy",
         "terminationGracePeriodSeconds",
@@ -262,6 +264,14 @@
       ],
       "properties": {
         "maxReplicas": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "baselineMaxReplicas": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "engineCheckMaxReplicas": {
           "type": "integer",
           "minimum": 1
         },

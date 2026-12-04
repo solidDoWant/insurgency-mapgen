@@ -66,13 +66,13 @@ from mapgen.build.models import (
     DIRECTOR_WAVE_SECONDS_MAX,
     DIRECTOR_WAVE_SECONDS_MIN,
     PUPPETS_MAX,
-    TASK_QUEUE,
     BuildInput,
     BuildKind,
     BuildSummary,
     EngineCheckInput,
     RoundMode,
     builder_tag,
+    task_queue_for,
 )
 from mapgen.build.playtest import (
     NAV_SERVER_LOG,
@@ -652,7 +652,9 @@ async def _post_engine_check(request: web.Request) -> web.Response:
         stored["plugin_sha256"] = ps.source_sha256(plugin)
     (folder / REQUEST_FILE).write_text(json.dumps(stored, indent=2, sort_keys=True) + "\n")
     check = EngineCheckInput(build_id=build_id, map_name=options.map_name, weapons=options.weapons)
-    await request.app[_CLIENT].start_workflow("EngineCheck", check, id=build_id, task_queue=TASK_QUEUE)
+    await request.app[_CLIENT].start_workflow(
+        "EngineCheck", check, id=build_id, task_queue=task_queue_for("engine_check", os.environ)
+    )
     return _json({"build_id": build_id, "state": "queued"}, 202)
 
 
@@ -696,7 +698,9 @@ async def _start(
     if kind != "build":
         stored["kind"] = kind
     (folder / REQUEST_FILE).write_text(json.dumps(stored, indent=2, sort_keys=True) + "\n")
-    await request.app[_CLIENT].start_workflow(workflow, build, id=build.build_id, task_queue=TASK_QUEUE)
+    await request.app[_CLIENT].start_workflow(
+        workflow, build, id=build.build_id, task_queue=task_queue_for(kind, os.environ)
+    )
     return _json({"build_id": build.build_id, "state": "queued"}, 202)
 
 
