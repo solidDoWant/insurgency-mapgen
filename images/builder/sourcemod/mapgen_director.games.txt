@@ -97,6 +97,14 @@
 				"library"	"server"
 				"linux"		"@_ZN10CINSPlayer12ForceRespawnEv"
 			}
+			// Called with SDKCall by mapgen_puppet, not detoured: puts a player on a team without the
+			// join rules that keep a fake client off the Insurgents in co-op. The symbol of tug2's
+			// plugins/sourcemod/gamedata/insurgency.games.txt (tug2 commit 7c9b1bd).
+			"CINSPlayer::ForceChangeTeam"
+			{
+				"library"	"server"
+				"linux"		"@_ZN10CINSPlayer15ForceChangeTeamEi"
+			}
 			// Called with SDKCall by mapgen_puppet, not detoured: queues user commands for a player,
 			// which its PhysicsSimulate then runs through PlayerRunCommand. The game's NextBot
 			// players feed their own commands the same way.

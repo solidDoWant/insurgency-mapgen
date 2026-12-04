@@ -489,17 +489,125 @@ def test_each_puppet_in_the_game_and_off_security_is_put_on_security_then_spawne
     assert in_game < change < fallback < spawn
     # The fallback runs only when the team change left the puppet off Security.
     assert "if (GetClientTeam(client) != SECURITY_TEAM)" in seat[change:fallback]
-    assert "if (team == SECURITY_TEAM && !PuppetSpawned(client))" in seat[fallback:spawn]
+    assert "if (team == want && !PuppetSpawned(client))" in seat[fallback:spawn]
     # Coop keeps every puppet on Security, so no puppet asks for another team.
     plugin = "".join(path.read_text() for path in sorted(SOURCEMOD.glob("mapgen_*")) if path.suffix in {".sp", ".inc"})
     assert re.findall(r"ChangeClientTeam\(client, (\w+)\)", plugin) == ["SECURITY_TEAM"]
     assert re.findall(r'"jointeam %d", (\w+)\)', plugin) == ["SECURITY_TEAM"]
 
 
+def _plugin_files() -> str:
+    return "".join(path.read_text() for path in sorted(SOURCEMOD.glob("mapgen_*")) if path.suffix in {".sp", ".inc"})
+
+
+def test_the_insurgent_puppet_count_is_its_own_convar_and_security_keeps_mapgen_puppet_count() -> None:
+    source = puppet_source()
+    start = _function_body(source, "public void OnPluginStart()")
+    assert (
+        'g_count = CreateConVar("mapgen_puppet_count", "0", "Number of Security puppets", _, true, 0.0, true,'
+        " float(MAX_PUPPETS));" in start
+    )
+    assert (
+        'g_insurgentCount = CreateConVar("mapgen_puppet_insurgent_count", "0", "Number of Insurgent puppets", _,'
+        " true, 0.0, true, float(MAX_PUPPETS));" in start
+    )
+    wanted_on = _function_body(source, "int WantedOn(int team)")
+    assert "int security = g_count.IntValue;" in wanted_on
+    assert "int insurgents = g_insurgentCount.IntValue;" in wanted_on
+    # The two counts together never pass the size of the puppet list.
+    assert "if (security + insurgents > MAX_PUPPETS)" in wanted_on
+    assert "insurgents = MAX_PUPPETS - security;" in wanted_on
+    assert "return WantedOn(SECURITY_TEAM) + WantedOn(INSURGENT_TEAM);" in _function_body(source, "int PuppetsWanted()")
+    # Both the setup timer and the round start ask for the puppets of both teams.
+    assert "if (PuppetsWanted() == 0 || !ServerReady())" in _function_body(
+        source, "public Action Timer_CreatePuppets(Handle timer)"
+    )
+    assert "int wanted = PuppetsWanted();" in _function_body(source, "public void Event_RoundStart(")
+    assert "g_count.IntValue" not in _function_body(source, "public Action Timer_CreatePuppets(Handle timer)")
+
+
+def test_each_puppet_is_made_for_a_team_and_keeps_it_when_the_list_is_compacted() -> None:
+    source = puppet_source()
+    ensure = _function_body(source, "bool EnsurePuppets()")
+    first = ensure.index("int team = NextPuppetTeam();")
+    loop = ensure.index("while (team != 0)")
+    record = ensure.index("g_puppetTeam[g_puppetCount] = team;")
+    grow = ensure.index("g_puppetCount++;")
+    again = ensure.index("team = NextPuppetTeam();", grow)
+    assert first < loop < record < grow < again
+    # Security is filled first, so the measurement and fire-control puppets keep their places in the list.
+    following = _function_body(source, "int NextPuppetTeam()")
+    security = following.index("if (PuppetsOn(SECURITY_TEAM) < WantedOn(SECURITY_TEAM))")
+    insurgents = following.index("if (PuppetsOn(INSURGENT_TEAM) < WantedOn(INSURGENT_TEAM))")
+    assert security < insurgents < following.index("return 0;")
+    assert "if (g_puppetTeam[i] == team)" in _function_body(source, "int PuppetsOn(int team)")
+    assert "g_puppetTeam[i] = g_puppetTeam[g_puppetCount - 1];" in _function_body(source, "void ForgetPuppet(int i)")
+    team_of = _function_body(source, "int PuppetTeam(int client)")
+    assert "return g_puppetTeam[i];" in team_of
+    assert team_of.rstrip().endswith("return 0;")
+    assert "return PuppetTeam(client) != 0;" in _function_body(source, "bool IsPuppet(int client)")
+
+
+def test_an_insurgent_puppet_is_forced_onto_the_insurgents_and_only_a_puppet_is() -> None:
+    source = puppet_source()
+    seat = _function_body(source, "bool SeatPuppets()")
+    # The wanted team is the puppet's own, read from the puppet list, before the loop moves on.
+    want = seat.index("int want = g_puppetTeam[i];")
+    assert want < seat.index("i++;", want) < seat.index("if (from == want)")
+    security = seat.index("if (want == SECURITY_TEAM)")
+    change = seat.index("ChangeClientTeam(client, SECURITY_TEAM);")
+    other = seat.index("else", change)
+    force = seat.index("ForceInsurgent(client, result, sizeof(result));")
+    log = seat.index('SetupLog("mapgen_puppet seat uid=%d in_game=1')
+    assert security < change < other < force < log
+    # The team change and `jointeam` of Security never run for an Insurgent puppet.
+    assert 'FakeClientCommand(client, "jointeam %d", SECURITY_TEAM);' in seat[security:other]
+    # The forced change is called from nowhere else, and is the plugin's only SDKCall to it.
+    plugin = _plugin_files()
+    assert plugin.count("ForceInsurgent(") == 2
+    assert plugin.count("g_forceChangeTeam, ") == 1
+    forced = _function_body(source, "void ForceInsurgent(int client, char[] result, int size)")
+    missing = forced.index("if (g_forceChangeTeam == null)")
+    no_gamedata = forced.index('strcopy(result, size, "no_gamedata");')
+    call = forced.index("SDKCall(g_forceChangeTeam, client, INSURGENT_TEAM);")
+    assert missing < no_gamedata < forced.index("return;") < call
+    assert forced.index('strcopy(result, size, "force_change_team");') > call
+    # The seat line's result holds the longest value.
+    assert "char result[24];" in seat
+    assert len("force_change_team") < 24
+
+
+def test_the_forced_team_change_is_prepared_from_the_gamedata_with_one_int_argument() -> None:
+    start = _function_body(puppet_source(), "public void OnPluginStart()")
+    prepare = start.index('PrepSDKCall_SetFromConf(conf, SDKConf_Signature, "CINSPlayer::ForceChangeTeam")')
+    assert start.rindex("StartPrepSDKCall(SDKCall_Player);", 0, prepare) > start.index("CINSPlayer::ForceRespawn")
+    block = start[prepare : start.index("}", prepare)]
+    assert block.count("PrepSDKCall_AddParameter(") == 1
+    assert "PrepSDKCall_AddParameter(SDKType_PlainOldData, SDKPass_Plain);" in block
+    assert "g_forceChangeTeam = EndPrepSDKCall();" in block
+    games = Keyvalues.parse((SOURCEMOD / "mapgen_director.games.txt").read_text())
+    signatures = games.find_key("Games").find_key("insurgency").find_key("Signatures")
+    entry = signatures.find_key("CINSPlayer::ForceChangeTeam")
+    assert entry["library"] == "server"
+    assert entry["linux"] == "@_ZN10CINSPlayer15ForceChangeTeamEi"
+
+
+def test_each_observation_names_the_puppet_s_team_and_its_contacts_are_sorted_by_that_team() -> None:
+    source = puppet_source()
+    observe = _function_body(source, "JSONObject Observe(int client, float t)")
+    assert 'observation.SetInt("team", PuppetTeam(client));' in observe
+    # The request's own team stays Security: a reader without per-observation teams reads it as before.
+    assert 'request.SetInt("team", SECURITY_TEAM);' in _function_body(source, "public Action Timer_Step(Handle timer)")
+    contacts = _function_body(source, "void AddContacts(JSONObject observation, int puppet)")
+    ally = contacts.index("if (team == PuppetTeam(puppet))")
+    assert ally < contacts.index("allies.Push(contact);") < contacts.index("enemies.Push(contact);")
+    assert "if (team == SECURITY_TEAM)" not in contacts
+
+
 def test_the_setup_keeps_spawning_a_puppet_on_security_until_the_game_spawned_it_in_a_confirmed_slot() -> None:
     source = puppet_source()
     seat = _function_body(source, "bool SeatPuppets()")
-    on_security = seat.index("if (from == SECURITY_TEAM)")
+    on_security = seat.index("if (from == want)")
     change = seat.index("ChangeClientTeam(client, SECURITY_TEAM);")
     branch = seat[on_security:change]
     # A puppet on Security is not done until it is ready: it is spawned and keeps the timer going.
@@ -510,7 +618,8 @@ def test_the_setup_keeps_spawning_a_puppet_on_security_until_the_game_spawned_it
     assert "return SlotConfirmed(client) && g_spawned[client] && IsPlayerAlive(client);" in ready
     assert 'HookEvent("player_spawn", Event_PlayerSpawn, EventHookMode_Post);' in source
     spawned = _function_body(source, "public void Event_PlayerSpawn(")
-    assert "g_spawned[client] = GetClientTeam(client) == SECURITY_TEAM;" in spawned
+    assert "int want = PuppetTeam(client);" in spawned
+    assert "g_spawned[client] = want != 0 && GetClientTeam(client) == want;" in spawned
     death = _function_body(source, "public void Event_PlayerDeath(")
     assert death.index("g_spawned[victim] = false;") < death.index("return;")
     assert "g_spawned[client] = false;" in _function_body(source, "void ForgetSquad(int client)")
@@ -571,9 +680,10 @@ def test_each_puppet_joins_its_own_free_slot_and_gets_its_kit_and_spawn_only_aft
     assert reset < taken < command
     assert free.index("g_chosenSquad[client] = candidate / SLOT_SEARCH;") < command
     assert free.index("g_squadTry[client] = (candidate + 1) % total;") < command
-    # A slot is free when no other Security player holds it and no other puppet asked for it.
+    # A slot is free when no other player of the puppet's team holds it and no other puppet asked for it.
     taken_body = _function_body(source, "bool SlotTaken(int client, int squad, int slot)")
-    assert "other == client || !IsClientInGame(other) || GetClientTeam(other) != SECURITY_TEAM" in taken_body
+    assert "int team = GetClientTeam(client);" in taken_body
+    assert "other == client || !IsClientInGame(other) || GetClientTeam(other) != team" in taken_body
     assert "HeldSlot(other, otherSquad, otherSlot);" in taken_body
     assert "if (otherSquad == squad && otherSlot == slot)" in taken_body
     held = _function_body(source, "void HeldSlot(int client, int &squad, int &slot)")
@@ -649,12 +759,14 @@ def test_the_puppet_setup_lines_go_to_the_console_as_well_as_the_game_log() -> N
 def test_the_setup_timer_creates_puppets_only_once_the_server_runs_and_an_insurgent_is_in_game() -> None:
     source = puppet_source()
     timer = _function_body(source, "public Action Timer_CreatePuppets(Handle timer)")
-    gate = timer.index("if (g_count.IntValue == 0 || !ServerReady())")
+    gate = timer.index("if (PuppetsWanted() == 0 || !ServerReady())")
     assert gate < timer.index("if (EnsurePuppets())")
     assert "return Plugin_Continue;" in timer[gate : timer.index("if (EnsurePuppets())")]
     ready = _function_body(source, "bool ServerReady()")
     assert "bool processing = IsServerProcessing();" in ready
     assert "GetClientTeam(client) == INSURGENT_TEAM" in ready
+    # An Insurgent puppet is not the sign that the server takes clients: only the game's own players count.
+    assert "IsClientInGame(client) && !IsPuppet(client) && GetClientTeam(client) == INSURGENT_TEAM" in ready
     assert "if (processing && insurgents > 0)" in ready
     # A server that is not ready says why each second, so a stalled setup is never silent.
     assert ready.index("return true;") < ready.index('SetupLog("mapgen_puppet waiting')
@@ -705,7 +817,9 @@ def test_a_round_start_skips_a_puppet_that_is_not_in_game() -> None:
 def test_a_round_start_keeps_the_same_puppets_and_adds_only_missing_ones() -> None:
     source = puppet_source()
     ensure = _function_body(source, "bool EnsurePuppets()")
-    assert "while (g_puppetCount < wanted)" in ensure
+    # It makes a puppet only while a team has fewer than it asked for.
+    assert "while (team != 0)" in ensure
+    assert "return 0;" in _function_body(source, "int NextPuppetTeam()")
     assert "g_puppetCount = 0" not in ensure
     round_start = _function_body(source, "public void Event_RoundStart(")
     assert "EnsurePuppets();" in round_start
@@ -1147,7 +1261,7 @@ def test_the_plugin_names_players_by_userid_and_sorts_them_by_team_as_the_python
     add = _function_body(source, "void AddContacts(JSONObject observation, int puppet)")
     assert 'contact.SetInt("id", GetClientUserId(other));' in add
     assert (
-        add.index("if (team == SECURITY_TEAM)")
+        add.index("if (team == PuppetTeam(puppet))")
         < add.index("allies.Push(contact);")
         < add.index("enemies.Push(contact);")
     )

@@ -62,7 +62,7 @@ bool SlotConfirmed(int client)
     return squad == g_chosenSquad[client] && slot == g_chosenSlot[client];
 }
 
-// True when a puppet on Security is ready for the round: its slot is confirmed, the game spawned it
+// True when a puppet on its team is ready for the round: its slot is confirmed, the game spawned it
 // (player_spawn) and it is alive. Alive alone is not enough: right after ForceRespawn a puppet the
 // game did not spawn can read alive.
 bool PuppetSpawned(int client)
@@ -70,13 +70,65 @@ bool PuppetSpawned(int client)
     return SlotConfirmed(client) && g_spawned[client] && IsPlayerAlive(client);
 }
 
-// The puppets, created up to mapgen_puppet_count. It only adds the missing ones, so the puppets of
-// a round are the same ones after mp_restartround and every later round start. False when the
-// server makes no fake client.
+// The puppets asked for: mapgen_puppet_count on Security and mapgen_puppet_insurgent_count on the
+// Insurgents, at most MAX_PUPPETS in all.
+int PuppetsWanted()
+{
+    return WantedOn(SECURITY_TEAM) + WantedOn(INSURGENT_TEAM);
+}
+
+// The puppets asked for on `team`. Security's come first when the two counts pass MAX_PUPPETS.
+int WantedOn(int team)
+{
+    int security = g_count.IntValue;
+    if (team == SECURITY_TEAM)
+    {
+        return security;
+    }
+    int insurgents = g_insurgentCount.IntValue;
+    if (security + insurgents > MAX_PUPPETS)
+    {
+        insurgents = MAX_PUPPETS - security;
+    }
+    return insurgents;
+}
+
+// The puppets in g_puppets that play on `team`.
+int PuppetsOn(int team)
+{
+    int count = 0;
+    for (int i = 0; i < g_puppetCount; i++)
+    {
+        if (g_puppetTeam[i] == team)
+        {
+            count++;
+        }
+    }
+    return count;
+}
+
+// The team of the next puppet to make: Security until it has its count, then the Insurgents; 0 when
+// every puppet asked for exists.
+int NextPuppetTeam()
+{
+    if (PuppetsOn(SECURITY_TEAM) < WantedOn(SECURITY_TEAM))
+    {
+        return SECURITY_TEAM;
+    }
+    if (PuppetsOn(INSURGENT_TEAM) < WantedOn(INSURGENT_TEAM))
+    {
+        return INSURGENT_TEAM;
+    }
+    return 0;
+}
+
+// The puppets, created up to the count of each team (PuppetsWanted). It only adds the missing ones,
+// so the puppets of a round are the same ones after mp_restartround and every later round start.
+// False when the server makes no fake client.
 bool EnsurePuppets()
 {
-    int wanted = g_count.IntValue;
-    while (g_puppetCount < wanted)
+    int team = NextPuppetTeam();
+    while (team != 0)
     {
         char name_[32];
         g_puppetsMade++;
@@ -97,25 +149,27 @@ bool EnsurePuppets()
         }
         g_puppets[g_puppetCount] = client;
         g_puppetCreated[g_puppetCount] = GetGameTime();
+        g_puppetTeam[g_puppetCount] = team;
         g_puppetCount++;
         ResetCommand(client);
         SetupLog("mapgen_puppet created uid=%d", GetClientUserId(client));
+        team = NextPuppetTeam();
     }
     return true;
 }
 
-// Puts every puppet that is in the game but not on Security on Security, and spawns every puppet
-// on Security that is not alive (SpawnPuppet). A Security player counts for the round only once it
-// is in a squad slot with a kit and alive, so the team alone does not take a puppets-only round out
-// of pregame. Callers run this only before a round and at a round start, so a puppet killed in a
-// round stays dead. ChangeClientTeam is the move tug2's
+// Puts every puppet that is in the game but not on its own team (g_puppetTeam) on that team, and
+// spawns every puppet on its team that is not alive (SpawnPuppet). A Security player counts for the
+// round only once it is in a squad slot with a kit and alive, so the team alone does not take a
+// puppets-only round out of pregame. Callers run this only before a round and at a round start, so a
+// puppet killed in a round stays dead. For Security, ChangeClientTeam is the move tug2's
 // gg2_spectator.sp and mapgen_director use; when the team is still not Security after it, the
-// puppet sends `jointeam`, the command a human client sends. Every attempt on a puppet that is not
-// on Security logs one `seat` line: whether the engine has it in game and connected, its team
-// before and after, and what the plugin did, so a puppet the plugin skips or the game refuses shows
-// in the log. A puppet that is not in game PUPPET_JOIN_SECONDS after it was made never finished
-// connecting: it is kicked, and EnsurePuppets makes it again. False while any puppet is not on
-// Security or not alive.
+// puppet sends `jointeam`, the command a human client sends. An Insurgent puppet is moved with
+// ForceInsurgent. Every attempt on a puppet that is not on its team logs one `seat` line: whether
+// the engine has it in game and connected, its team before and after, and what the plugin did, so a
+// puppet the plugin skips or the game refuses shows in the log. A puppet that is not in game
+// PUPPET_JOIN_SECONDS after it was made never finished connecting: it is kicked, and EnsurePuppets
+// makes it again. False while any puppet is not on its team or not alive.
 bool SeatPuppets()
 {
     bool seated = true;
@@ -146,9 +200,10 @@ bool SeatPuppets()
             }
             continue;
         }
+        int want = g_puppetTeam[i];
         i++;
         int from = GetClientTeam(client);
-        if (from == SECURITY_TEAM)
+        if (from == want)
         {
             if (!PuppetSpawned(client))
             {
@@ -158,13 +213,20 @@ bool SeatPuppets()
             continue;
         }
         seated = false;
-        ChangeClientTeam(client, SECURITY_TEAM);
-        char result[16];
-        strcopy(result, sizeof(result), "change_team");
-        if (GetClientTeam(client) != SECURITY_TEAM)
+        char result[24];
+        if (want == SECURITY_TEAM)
         {
-            FakeClientCommand(client, "jointeam %d", SECURITY_TEAM);
-            strcopy(result, sizeof(result), "jointeam");
+            ChangeClientTeam(client, SECURITY_TEAM);
+            strcopy(result, sizeof(result), "change_team");
+            if (GetClientTeam(client) != SECURITY_TEAM)
+            {
+                FakeClientCommand(client, "jointeam %d", SECURITY_TEAM);
+                strcopy(result, sizeof(result), "jointeam");
+            }
+        }
+        else
+        {
+            ForceInsurgent(client, result, sizeof(result));
         }
         int team = GetClientTeam(client);
         int netSquad;
@@ -173,7 +235,7 @@ bool SeatPuppets()
         SetupLog("mapgen_puppet seat uid=%d in_game=1 connected=%d from=%d team=%d result=%s squad=%d slot=%d netprop_squad=%d netprop_slot=%d alive=%d age=%.2f",
             userId, connected, from, team, result, g_pickedSquad[client], g_pickedSlot[client], netSquad, netSlot,
             IsPlayerAlive(client), age);
-        if (team == SECURITY_TEAM && !PuppetSpawned(client))
+        if (team == want && !PuppetSpawned(client))
         {
             SpawnPuppet(client, age);
         }
@@ -181,13 +243,31 @@ bool SeatPuppets()
     return seated;
 }
 
-// True when a Security player other than `client` holds or is taking squad slot (squad, slot), so
-// no two puppets ask for the same slot and none asks for the slot of another Security player.
+// Puts an Insurgent puppet on the Insurgents with CINSPlayer::ForceChangeTeam, which skips the join
+// rules: in co-op the game keeps every player that is not a bot off the Insurgents, so ChangeClientTeam
+// and `jointeam` leave a fake client where it is. Only SeatPuppets calls it, for a puppet whose own
+// team is the Insurgents, so no other client is ever moved past the rules. `result` gets
+// `force_change_team`, or `no_gamedata` when the gamedata has no such call.
+void ForceInsurgent(int client, char[] result, int size)
+{
+    if (g_forceChangeTeam == null)
+    {
+        strcopy(result, size, "no_gamedata");
+        return;
+    }
+    SDKCall(g_forceChangeTeam, client, INSURGENT_TEAM);
+    strcopy(result, size, "force_change_team");
+}
+
+// True when a player on the team of `client`, other than `client`, holds or is taking squad slot
+// (squad, slot), so no two puppets ask for the same slot and none asks for the slot of another player
+// of its team. Each team has its own squads.
 bool SlotTaken(int client, int squad, int slot)
 {
+    int team = GetClientTeam(client);
     for (int other = 1; other <= MaxClients; other++)
     {
-        if (other == client || !IsClientInGame(other) || GetClientTeam(other) != SECURITY_TEAM)
+        if (other == client || !IsClientInGame(other) || GetClientTeam(other) != team)
         {
             continue;
         }
@@ -202,8 +282,8 @@ bool SlotTaken(int client, int squad, int slot)
     return false;
 }
 
-// Asks for the first slot at or after the puppet's next try that no other Security player holds or
-// is taking, with `joinsquad S L`, the command that tug2.games.txt traces to
+// Asks for the first slot at or after the puppet's next try that no other player of its team holds
+// or is taking, with `joinsquad S L`, the command that tug2.games.txt traces to
 // CINSPlayer::JoinSquad(int, int). A slot that was not confirmed is not tried again until the search
 // wraps. Returns false when every slot searched is taken.
 bool JoinFreeSlot(int client)
@@ -227,7 +307,7 @@ bool JoinFreeSlot(int client)
     return false;
 }
 
-// Makes a puppet on Security count as a Security player, as a human does it: it takes a squad slot,
+// Makes a puppet on its team count as a player of that team, as a human does it: it takes a squad slot,
 // confirms its kit and spawns. A fake client gets none of this from the game. The squad step always
 // chooses the puppet's own free slot and sends `joinsquad`, then reads the slot back
 // (SlotConfirmed); until the read-back matches, the puppet gets no kit and no spawn, and the next
