@@ -53,7 +53,24 @@ _LISTS = (
     ("reload", ("weapon", "kind"), ("seconds", "clip_after")),
     ("reload_round", ("weapon",), ("seconds",)),
     ("round_by_round", ("weapon",), ("first_round_seconds", "round_seconds", "chamber_seconds")),
+    (
+        "slide",
+        ("variant", "ground", "weapon"),
+        (
+            "distance",
+            "seconds",
+            "start_speed",
+            "end_speed",
+            "eye",
+            "crouch_eye",
+            "stance_end",
+            "fires",
+            "aims",
+            "state",
+        ),
+    ),
 )
+_SLIDE_THRESHOLDS = ("sprint", "gap")
 
 
 class GoldenError(ValueError):
@@ -67,13 +84,28 @@ def _rows(document: Mapping[str, object], key: str) -> list[Mapping[str, object]
     return rows
 
 
+def _slide_thresholds(document: Mapping[str, object]) -> dict[str, object]:
+    thresholds = document.get("slide_thresholds")
+    if not isinstance(thresholds, Mapping):
+        return {}
+    out: dict[str, object] = {}
+    for what in _SLIDE_THRESHOLDS:
+        bounds = thresholds.get(what)
+        if isinstance(bounds, Mapping):
+            for key in ("shortest_slid", "longest_failed"):
+                out[f"slide_thresholds.{what}.{key}"] = bounds.get(key)
+    return out
+
+
 def flatten(document: Mapping[str, object]) -> dict[str, Value]:
     """The quantities of a measurement document by dotted name, nulls left out.
 
     ``jump_apex``; ``mantle.VARIANT.highest_cleared``; ``fire.WEAPON.cycle_seconds|magazine|mode``;
     ``reload.WEAPON.KIND.seconds|clip_after``; ``reload_round.WEAPON.seconds``;
     ``round_by_round.WEAPON.first_round_seconds|round_seconds|chamber_seconds``;
-    ``fire_control.shots_in_line|teammate_hits|fired_when_clear``.
+    ``fire_control.shots_in_line|teammate_hits|fired_when_clear``;
+    ``slide.VARIANT.GROUND.WEAPON.distance|seconds|start_speed|end_speed|eye|crouch_eye|stance_end|fires|aims|state``;
+    ``slide_thresholds.sprint|gap.shortest_slid|longest_failed``.
     """
     out: dict[str, object] = {}
     apex = document.get("jump_apex")
@@ -88,6 +120,7 @@ def flatten(document: Mapping[str, object]) -> dict[str, Value]:
     if isinstance(control, Mapping):
         for key in ("shots_in_line", "teammate_hits", "fired_when_clear"):
             out[f"fire_control.{key}"] = control.get(key)
+    out.update(_slide_thresholds(document))
     values: dict[str, Value] = {}
     for name, value in out.items():
         if value is None:

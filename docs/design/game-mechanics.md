@@ -84,7 +84,7 @@ The column "Map evaluation" says **yes** if the mechanic can make one map play d
 | Sprint stamina | Stamina is 120 for a light kit and 40 for the heaviest, between by weight. Sprint takes 2.5 per second, regain is 2.5 per second, a jump takes 15, damage takes 0.25 per point. | theater player: `stamina/StaminaMaxByWeight`, `stamina_sprint_take`, `stamina_regain`, `stamina_jump_take`, `stamina_dmg_take`. | yes (long open runs) | **Later.** Add it with the kit weight, because weight sets the stamina. |
 | Lean | Lean offsets are 14, 11 and 8 (left) and 27, 25 and 8 (right) by stance. Lean speed is 3.8. | theater player: `lean/lean_left_offset_stance`, `lean_right_offset_stance`, `LeanSpeedByWeight`. | yes (peeking) | **Out** for now (design part 8). The "peek" primitive covers it. |
 | Crouch and prone | Speeds above. Prone limits the turn. Crouch gives the target factor 0.7 in the model. | theater player: `turning/*`. | yes (cover height) | **In** for stand and crouch. **Later** for prone. |
-| Slide | A sprint of 1.2 s or more can end in a slide with a distance and a speed by weight. | theater player: `slide/min_sprint_time`, `slide/DistanceByWeight`, `slide/SpeedByWeight`. | no | **Out.** |
+| Slide | A sprint of 1.2 s or more, then crouch, ends in a slide (the "baseball slide"). The theaters set a distance and a speed by weight. | The owner. theater player: `slide/min_sprint_time`, `slide/DistanceByWeight`, `slide/SpeedByWeight`. Distance, duration, speed over time, eye height, stance at the end, fire and aim while sliding, the pause between slides and the effect of a slope: **pending engine measurement** (the measurement puppet's `slide` lines). The game state that shows a slide (a netprop) is not known yet. tug2 reads only `m_iCurrentStance` (0, 1 or 2). | yes (open gaps) | **Later** for the simulator core. **In** for the curriculum's L0 movement skills when the values are measured. |
 | Ladders, jump height, mantling | Climb speed is 120 units per second. Jump height is an engine constant with no cvar. The game has no mantle. | Engine cvars: `ladder_climb_speed` 120, `ladder_mountdot` 0.5, `ladder_horizon` -0.3. Standing jump apex: **49.75 units, measured in the engine** by the measurement puppet on `fixture_measure` (builder `sha-fb647cef20d6`, 5 tries, #749). The game has no mantle or vault: the `hold` and `double` mantle inputs clear exactly the ledges a standing jump clears. The highest ledge a standing jump clears is **48 units** (ledges at 32, 36, 40, 44 and 48 cleared; 52 to 88 not), measured by the measurement puppet on `fixture_measure` (builder `sha-91b5397`, #749). A crouch-jump clears **48 units**, the same as a standing jump: the `hold`, `double` and `crouch` inputs all clear 48 and none clears 52 or more (builder `sha-4b8bc62`, #749). **Ledge rule for the generator:** the maximum climbable ledge is 48 units. Cover, steps and ledges a player must climb are at most 48 units high, or clearly unclimbable (64 units or more); heights from 49 to 63 are not allowed on a route. | yes (some maps use ladders) | **Later.** Nav links over ladders already use a fixed cost. Change it when the heights are measured. |
 
 ## Explosives (decision 72)
@@ -175,6 +175,7 @@ The switches of the curriculum stages come from the rows above. Each stage turns
 | teammates | squad, friendly fire | in |
 | revive and heal | wounds, medic rules | later |
 | stamina | sprint stamina by weight | later |
+| slide | the slide (L0 movement skill) | in, when measured |
 | suppression, sound, lean | see the rows above | later or out |
 
 ## Pending values
@@ -192,3 +193,4 @@ Pending operator:
 Pending engine measurement:
 
 - Base reload seconds per weapon class.
+- The slide: distance, duration, speed over time, eye height, the stance at the end, the pause between slides, a slope, and the netprop that shows a slide.
