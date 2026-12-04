@@ -134,6 +134,8 @@ The comparator exits with 0 when the check passes, 1 when it fails, and 2 when i
 - `reload_round.WEAPON.seconds`
 - `round_by_round.WEAPON.first_round_seconds`, `round_by_round.WEAPON.round_seconds` and `round_by_round.WEAPON.chamber_seconds`
 - `fire_control.shots_in_line`, `fire_control.teammate_hits` and `fire_control.fired_when_clear`: the fire-control test (see [`puppet-protocol.md`](puppet-protocol.md), "Measurement lines"). The gate is right when the first two are 0 and the last is `yes`. These values count only if the teammate stood in the line of fire in at least one command of the blocked phase (`fire_control.in_line_commands` in `measure.json`).
+- `slide.VARIANT.GROUND.WEAPON.distance`, `.seconds`, `.start_speed`, `.end_speed`, `.eye`, `.crouch_eye`, `.stance_end`, `.fires`, `.aims` and `.state`: the slide tries (see [`puppet-protocol.md`](puppet-protocol.md), "Measurement lines").
+- `slide_thresholds.sprint.shortest_slid`, `slide_thresholds.sprint.longest_failed`, `slide_thresholds.gap.shortest_slid` and `slide_thresholds.gap.longest_failed`: the shortest sprint and the shortest pause between slides that gave a slide, and the longest ones that did not.
 - `aim`: the aim test. It is right when `aim.json` passes. The check plans one group for each weapon and each of the 8 views. If a planned group has no bullet on the aim wall, `aim.json` lists it in `missing` and the result is `no_data`.
 
 The result is one of these:

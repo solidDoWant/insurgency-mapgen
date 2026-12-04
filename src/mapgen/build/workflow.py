@@ -37,6 +37,8 @@ from mapgen.build.models import (
     stuck_episode_rate,
     stuck_rate,
 )
+from mapgen.build.rules import sent_rules
+from mapgen.build.suspect import suspect_reasons
 
 COMPILE_MINUTES = 60
 PLAYTEST_EXTRA_MINUTES = 30
@@ -44,6 +46,8 @@ PLAYTEST_EXTRA_MINUTES = 30
 ENGINE_CHECK_MINUTES = 60
 # The engine check's host_timescale (``mapgen.build.engine_check.TIMESCALE``); workflow code imports no worker code.
 ENGINE_TIMESCALE = 4
+# One pass converts each new round; a backlog may take a while.
+INGEST_MINUTES = 30
 HEARTBEAT = timedelta(minutes=2)
 MAX_ATTEMPTS = 3
 # A crash while loading the map retries once on a fresh clone, then it is the result.
@@ -70,7 +74,16 @@ async def _run_with_summary(
         state="running",
         kind=kind,
         rounds_requested=build.rounds,
+        round_minutes=build.round_minutes,
         timescale=build.timescale,
+        rules=None
+        if kind == "engine_check"
+        else sent_rules(
+            bots_per_team=build.bots_per_team,
+            round_minutes=build.round_minutes,
+            director=build.director,
+            wave_seconds=build.director_wave_seconds,
+        ),
     )
     try:
         await steps(summary)
@@ -133,6 +146,20 @@ class EngineCheck:
     async def run(self, check: EngineCheckInput) -> BuildSummary:
         build = BuildInput(build_id=check.build_id, map_name=check.map_name, rounds=0, timescale=ENGINE_TIMESCALE)
         return await _run_with_summary(build, "engine_check", lambda summary: _engine_check(check, summary))
+
+
+@workflow.defn(name="IngestTraces")
+class IngestTraces:
+    """One pass over the trace bucket; a schedule starts it. No retry: the next pass is the retry."""
+
+    @workflow.run
+    async def run(self) -> dict[str, int]:
+        result: dict[str, int] = await workflow.execute_activity(
+            "ingest_traces",
+            start_to_close_timeout=timedelta(minutes=INGEST_MINUTES),
+            retry_policy=RetryPolicy(maximum_attempts=1),
+        )
+        return result
 
 
 async def _engine_check(check: EngineCheckInput, summary: BuildSummary) -> None:
@@ -205,10 +232,14 @@ async def _play(activity: str, build: BuildInput, summary: BuildSummary) -> None
         replace(r, stuck_rate=stuck_rate(r), stuck_episode_rate=stuck_episode_rate(r)) for r in played.rounds
     ]
     summary.patch_version = played.patch_version
+    if summary.kind == "baseline":
+        summary.suspect_reasons = suspect_reasons(summary.rounds, build.round_minutes)
+        summary.suspect = bool(summary.suspect_reasons)
     reached = [r.stages_reached for r in summary.rounds if r.stages_reached is not None]
     summary.stages_reached = max(reached) if reached else None
     summary.objective_check = played.objective_check
     summary.push_candidates = played.push_candidates
+    summary.puppet_aim = played.puppet_aim
     summary.files += played.files
     if played.status == "ok":
         summary.state = "succeeded"

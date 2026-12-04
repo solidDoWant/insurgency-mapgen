@@ -13,3 +13,6 @@ L 12/03/2026 - 10:01:20: mapgen_puppet measure reload map=fixture_measure uid=2 
 L 12/03/2026 - 10:01:25: mapgen_puppet measure reload map=fixture_measure uid=2 weapon=weapon_rifle_a kind=empty seconds=3.25 clip_after=30 first=3.25 last=3.25 end=3.25 ended=1
 L 12/03/2026 - 10:01:30: mapgen_puppet measure reload map=fixture_measure uid=2 weapon=weapon_shotgun_a kind=empty seconds=3.5 clip_after=8 first=3.5 last=3.5 end=3.5 ended=1
 L 12/03/2026 - 10:01:40: mapgen_puppet measure reload map=fixture_measure uid=2 weapon=weapon_lmg_a kind=tactical seconds=5.25 clip_after=100 first=5.25 last=5.25 end=5.25 ended=1
+L 12/03/2026 - 10:02:00: mapgen_puppet measure slide map=fixture_measure uid=2 weapon=weapon_rifle_a variant=hold ground=flat sprint=2 gap=-1 slid=1 start_speed=288 end_speed=108 speeds=288_310_260_200_150_110 seconds=0.55 distance=120.5 eye=40 crouch_eye=40 stance_end=1 shots=-1 aim=-1 state=none
+L 12/03/2026 - 10:02:10: mapgen_puppet measure slide map=fixture_measure uid=2 weapon=weapon_rifle_a variant=hold ground=flat sprint=0.5 gap=-1 slid=0 start_speed=250 end_speed=108 speeds=250_150 seconds=0.1 distance=20 eye=40 crouch_eye=40 stance_end=1 shots=-1 aim=-1 state=none
+L 12/03/2026 - 10:02:15: mapgen_puppet measure step map=fixture_measure uid=2 name=slide weapon=weapon_rifle_a status=ok reason=none tries=2 failed=0

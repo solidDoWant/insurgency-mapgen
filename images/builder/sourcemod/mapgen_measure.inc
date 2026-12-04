@@ -77,9 +77,10 @@
 //   seconds from the press of fire to the shot. From the press to the end of the try, a measure_clip line every
 //   MEASURE_CLIP_LOG_SECONDS logs the clip, the reserve and m_bInReload, so a log shows what the game
 //   did. With each measure_clip line a measure_magazines line probes the player's magazine
-//   inventory: CINSPlayer::GetMagazines(ammo type) gives a CINSWeaponMagazines object, whose
-//   RoundCount() and first MEASURE_MAGAZINE_WORDS 32-bit words the line logs raw. Those words show a
-//   CUtlVector of round counts, one per magazine, from byte 8 (MeasureReadMagazines). A tactical
+//   inventory: the player's map of CINSWeaponMagazines objects by ammo type (MeasureMagazines), read
+//   without any game call that could add an entry, gives the object, whose RoundCount() and decoded
+//   round counts the line logs. The object holds a CUtlVector of round counts, one per magazine, from
+//   byte 8 (MeasureReadMagazines). A tactical
 //   try writes its magazines with different round counts (MEASURE_TACTICAL_SHORT), so the magazine
 //   the reload takes shows which one the game picks, and its magazines line gives the decoded list
 //   before the press and at the end, the clip at the press and the seconds to the first tick in a
@@ -154,9 +155,25 @@
 // well under it.
 #define MEASURE_RELOAD_SECONDS 15.0
 #define MEASURE_CLIP_LOG_SECONDS 0.1
-// How many 32-bit words of the CINSWeaponMagazines object a measure_magazines line dumps: a fixed
-// count, so the probe never reads further than this past the object's start.
-#define MEASURE_MAGAZINE_WORDS 16
+// The player's magazine inventory: a CUtlMap<int, CINSWeaponMagazines*, unsigned short> at this
+// offset in CINSPlayer, keyed by the weapon's ammo type. The offset is the one tug2 reads on the live
+// server. The layout is the Source SDK 2013 CUtlRBTree with 16-bit indices, as a dump of these words
+// on the build service's round server showed: the less function (+0x00), the element pointer
+// (+0x04), the allocation count (+0x08), the grow size (+0x0c), the root and the element count
+// (16 bits each, +0x10), the first free and the last allocated slot (16 bits each, +0x14, 0xffff for
+// none) and a second copy of the element pointer (+0x18). A node is 16 bytes: four 16-bit links
+// (left first; a free node links left to itself), then the key (+0x08) and the value (+0x0c).
+#define MEASURE_MAGAZINE_MAP 0x17d8
+#define MEASURE_MAP_ELEMENTS 0x04
+#define MEASURE_MAP_ALLOCATED 0x08
+#define MEASURE_MAP_LAST 0x16
+#define MEASURE_MAP_MIRROR 0x18
+#define MEASURE_NODE_SIZE 16
+#define MEASURE_NODE_KEY 0x08
+#define MEASURE_NODE_VALUE 0x0c
+// The largest allocation count of the magazine map the probe accepts: a player has one entry per
+// ammo type of the weapons it carried, and a larger count means the words read are not the map.
+#define MEASURE_MAGAZINE_NODES 256
 // Firing a full magazine dry one tap at a time fails after this long; the largest magazine at the
 // slowest cycle empties well inside it.
 #define MEASURE_DRY_SECONDS 60.0
@@ -300,8 +317,7 @@ float g_measureFiredAt = -1.0;
 float g_measureNextSwitch = 0.0;
 // CBasePlayer::Weapon_Switch, null when SourceMod's gamedata has no offset for it.
 Handle g_weaponSwitch = null;
-// CINSPlayer::GetMagazines and CINSWeaponMagazines::RoundCount, null when the gamedata lacks them.
-Handle g_getMagazines = null;
+// CINSWeaponMagazines::RoundCount, null when the gamedata lacks it.
 Handle g_roundCount = null;
 // CINSWeaponMagazines::AddMags, CINSPlayer::Resupply and CBaseCombatWeapon::GetMaxClip1, null when
 // the gamedata lacks them.
@@ -353,9 +369,8 @@ void MeasurePrepareSwitch()
     delete conf;
 }
 
-// Prepares the calls of CINSPlayer::GetMagazines(int ammoType), which returns the player's
-// CINSWeaponMagazines object of that ammo type, of CINSWeaponMagazines::RoundCount() and
-// AddMags(int count) on it, of CINSPlayer::Resupply() and of the weapon's
+// Prepares the calls of CINSWeaponMagazines::RoundCount() and AddMags(int count) on the player's
+// magazine object of an ammo type (MeasureMagazines), of CINSPlayer::Resupply() and of the weapon's
 // CBaseCombatWeapon::GetMaxClip1(), from mapgen_director.games.
 void MeasurePrepareMagazines()
 {
@@ -363,13 +378,6 @@ void MeasurePrepareMagazines()
     if (conf == null)
     {
         return;
-    }
-    StartPrepSDKCall(SDKCall_Player);
-    if (PrepSDKCall_SetFromConf(conf, SDKConf_Signature, "CINSPlayer::GetMagazines"))
-    {
-        PrepSDKCall_AddParameter(SDKType_PlainOldData, SDKPass_Plain);
-        PrepSDKCall_SetReturnInfo(SDKType_PlainOldData, SDKPass_Plain);
-        g_getMagazines = EndPrepSDKCall();
     }
     StartPrepSDKCall(SDKCall_Raw);
     if (PrepSDKCall_SetFromConf(conf, SDKConf_Signature, "CINSWeaponMagazines::RoundCount"))
@@ -903,21 +911,64 @@ int MeasureMaxClip(int weapon)
     return SDKCall(g_getMaxClip, weapon);
 }
 
-// The player's CINSWeaponMagazines object of `weapon`'s ammo type, Address_Null without one.
+// Whether `address` can be an address to read: SourcePawn ints are signed, so a high address arrives
+// negative, and only the null page is rejected (tug2's gg2_theater_items.sp).
+bool MeasureIsPointer(int address)
+{
+    return address < 0 || address >= 0x10000;
+}
+
+// The player's CINSWeaponMagazines object of `weapon`'s ammo type, Address_Null without one. It is
+// read from the player's magazine map (MEASURE_MAGAZINE_MAP), never through
+// CINSPlayer::GetMagazines: that call creates the entry it is asked for, so a probe calling it
+// changes the inventory it measures. A read past the map's last used slot crashed tug2's test
+// server, so the map is followed only when its words have the map's shape: the element pointer
+// equals the tree's own copy of it, the allocation count is in range and the last allocated slot is
+// inside it. Then only slots 0 to the last allocated one are read, a free slot is skipped, and the
+// value is taken only when it is a pointer to an object whose first word is the same ammo type, as
+// in every object an operator run dumped.
 Address MeasureMagazines(int client, int weapon)
 {
     int type = MeasureAmmoType(client, weapon);
-    if (g_getMagazines == null || type < 0)
+    Address player = GetEntityAddress(client);
+    if (type < 0 || !MeasureIsPointer(view_as<int>(player)))
     {
         return Address_Null;
     }
-    return view_as<Address>(SDKCall(g_getMagazines, client, type));
+    Address map = player + view_as<Address>(MEASURE_MAGAZINE_MAP);
+    int elements = LoadFromAddress(map + view_as<Address>(MEASURE_MAP_ELEMENTS), NumberType_Int32);
+    int allocated = LoadFromAddress(map + view_as<Address>(MEASURE_MAP_ALLOCATED), NumberType_Int32);
+    int last = LoadFromAddress(map + view_as<Address>(MEASURE_MAP_LAST), NumberType_Int16) & 0xFFFF;
+    int mirror = LoadFromAddress(map + view_as<Address>(MEASURE_MAP_MIRROR), NumberType_Int32);
+    if (!MeasureIsPointer(elements) || elements != mirror || allocated <= 0 || allocated > MEASURE_MAGAZINE_NODES
+        || last >= allocated)
+    {
+        return Address_Null;
+    }
+    for (int slot = 0; slot <= last; slot++)
+    {
+        Address node = view_as<Address>(elements) + view_as<Address>(slot * MEASURE_NODE_SIZE);
+        int left = LoadFromAddress(node, NumberType_Int16) & 0xFFFF;
+        if (left == slot || LoadFromAddress(node + view_as<Address>(MEASURE_NODE_KEY), NumberType_Int32) != type)
+        {
+            continue;
+        }
+        int value = LoadFromAddress(node + view_as<Address>(MEASURE_NODE_VALUE), NumberType_Int32);
+        if (MeasureIsPointer(value) && LoadFromAddress(view_as<Address>(value), NumberType_Int32) == type)
+        {
+            return view_as<Address>(value);
+        }
+        return Address_Null;
+    }
+    return Address_Null;
 }
 
 // Fills the player's magazine inventory of `weapon`'s ammo type. A magazine reload swaps the
 // magazine in the gun for one from that inventory, not from m_iAmmo: a weapon given after the kit was
 // removed has none there, so without the fill a tactical reload loads an empty magazine and an empty
-// reload loads the part-used one an earlier reload put back. The fill is AddMags with
+// reload loads the part-used one an earlier reload put back. The fill never adds an entry to the
+// player's magazine map: without one (the game adds it on its own first use of that ammo type),
+// AddMags and the write have no object and the line says "none". The fill is AddMags with
 // MEASURE_ADD_MAGAZINES magazines; without that call, the game's own CINSPlayer::Resupply; without
 // either, MeasureWriteMagazines; with `staggered`, the write gives each magazine
 // MEASURE_TACTICAL_SHORT fewer rounds than full. Logs the call made ("add_mags", "resupply", "write" or "none") and
@@ -975,7 +1026,7 @@ bool MeasureWriteMagazines(Address magazines, int count, int size, bool staggere
     int allocated = LoadFromAddress(magazines + view_as<Address>(12), NumberType_Int32);
     int used = LoadFromAddress(magazines + view_as<Address>(20), NumberType_Int32);
     Address elements = view_as<Address>(LoadFromAddress(magazines + view_as<Address>(24), NumberType_Int32));
-    if (memory == Address_Null || memory != elements || allocated < count || allocated > MEASURE_MAGAZINE_SLOTS
+    if (!MeasureIsPointer(view_as<int>(memory)) || memory != elements || allocated < count || allocated > MEASURE_MAGAZINE_SLOTS
         || used < 0 || used > allocated)
     {
         return false;
@@ -1023,7 +1074,7 @@ bool MeasureReadMagazines(Address magazines, char[] out, int size)
     int used = LoadFromAddress(magazines + view_as<Address>(20), NumberType_Int32);
     Address elements = view_as<Address>(LoadFromAddress(magazines + view_as<Address>(24), NumberType_Int32));
     if (memory != elements || used < 0 || used > allocated || allocated > MEASURE_MAGAZINE_SLOTS
-        || used > MEASURE_LIST_MAGAZINES || (used > 0 && memory == Address_Null))
+        || used > MEASURE_LIST_MAGAZINES || (used > 0 && !MeasureIsPointer(view_as<int>(memory))))
     {
         return false;
     }
@@ -1066,36 +1117,35 @@ void MeasureLogMagazineList(int client, int weapon, int clip, float seconds)
 // could not (0): a fill or a probe that never ran shows here, not only as a missing value.
 void MeasureLogCalls(int client)
 {
-    LogToGame("mapgen_puppet measure_calls uid=%d weapon_switch=%d get_magazines=%d round_count=%d add_mags=%d resupply=%d max_clip=%d",
-        GetClientUserId(client), g_weaponSwitch != null, g_getMagazines != null, g_roundCount != null,
+    LogToGame("mapgen_puppet measure_calls uid=%d weapon_switch=%d round_count=%d add_mags=%d resupply=%d max_clip=%d",
+        GetClientUserId(client), g_weaponSwitch != null, g_roundCount != null,
         g_addMags != null, g_resupply != null, g_getMaxClip != null);
 }
 
-// Logs the raw magazine inventory of `weapon`'s ammo type, `seconds` after the reload press: the
-// object's address (0 when the game or the gamedata gives none), its RoundCount (-1 without it) and
-// its first MEASURE_MAGAZINE_WORDS words in hex, separated by commas ("none" without the object).
+// Logs the magazine inventory of `weapon`'s ammo type, `seconds` after the reload press: the
+// object's address (0 when the player's magazine map has none), its RoundCount (-1 without it) and
+// the round count of each magazine separated by "_" ("none" without a magazine or an object,
+// "unreadable" when the list does not have the shape MeasureReadMagazines checks).
 void MeasureLogMagazines(int client, int weapon, float seconds)
 {
     int type = MeasureAmmoType(client, weapon);
     Address magazines = MeasureMagazines(client, weapon);
     int rounds = -1;
-    char words[MEASURE_MAGAZINE_WORDS * 9 + 1];
-    strcopy(words, sizeof(words), "none");
+    char list[MEASURE_LIST_MAGAZINES * 5 + 1];
+    strcopy(list, sizeof(list), "none");
     if (magazines != Address_Null)
     {
         if (g_roundCount != null)
         {
             rounds = SDKCall(g_roundCount, magazines);
         }
-        words[0] = '\0';
-        for (int i = 0; i < MEASURE_MAGAZINE_WORDS; i++)
+        if (!MeasureReadMagazines(magazines, list, sizeof(list)))
         {
-            int word = LoadFromAddress(magazines + view_as<Address>(4 * i), NumberType_Int32);
-            Format(words, sizeof(words), "%s%s%x", words, i == 0 ? "" : ",", word);
+            strcopy(list, sizeof(list), "unreadable");
         }
     }
-    LogToGame("mapgen_puppet measure_magazines uid=%d weapon=%s seconds=%.3f type=%d address=%d rounds=%d words=%s",
-        GetClientUserId(client), g_tryWeapon[g_measureTry], seconds, type, view_as<int>(magazines), rounds, words);
+    LogToGame("mapgen_puppet measure_magazines uid=%d weapon=%s seconds=%.3f type=%d address=%d rounds=%d magazines=%s",
+        GetClientUserId(client), g_tryWeapon[g_measureTry], seconds, type, view_as<int>(magazines), rounds, list);
 }
 
 // The classname of the puppet's active weapon, "none" when it holds none.

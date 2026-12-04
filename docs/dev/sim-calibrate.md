@@ -17,6 +17,8 @@ The command reads two things.
 2. It fits ten parameters with scipy `differential_evolution` and the seed `--seed`. The parameters and their bounds are in `PARAMETERS` (the same table as `FIT_PARAMETERS` in `mapgen.sim.jaxstock`) and in the report. Five are for the scripted attackers and the shared engagement model. Five are for the stock defenders. The loss is the sum of the EMDs of the fit maps. The fit measures occupancy and kill locations on 256-unit cells, and the report measures them on 64-unit cells. The report header records both cell sizes, and the generations and population of the fit (4 and 2 by default). Each EMD is divided by the EMD between the two engine runs of the same map.
 3. It plays `--rounds` simulated rounds (200) on every map with the fitted values, and writes the report to `--out`.
 
+Each run folder's `summary.json` records the server rules of the baseline (`rules`, see `docs/user/build-summary.md`). The simulator plays the `round-server` profile: counterattacks off, no reinforcement waves, a fixed number of bots. The command refuses a run folder whose recorded profile, `counterattack_disabled`, `reinforcement_waves` or `bots_scale_with_players` differs, and names the rule. It does not fit such a baseline. A summary written before the rules were recorded loads, and the report lists it under `rules.runs_without_recorded_rules`. Bot counts and the round time follow the engine runs and are not compared.
+
 The report is JSON through the shared writer, with the schema `sim-calibration` and a version. For each map it holds the EMD of occupancy (64-unit cells), kill locations, lifetimes and time per objective. The stuck-episode entry is `null`, because simulated agents never get stuck. The report also holds the engine's stuck episodes for each round.
 
 ## The simulated players
@@ -55,6 +57,8 @@ With ten parameters and a population multiplier of 2, scipy's population has 20 
 `mapgen.sim.screen` plays a compiled map with the fitted parameters of a calibration report and judges five values against the stock maps' ranges (the list is in [Generate a map from a brief](../user/generate.md)). `mapgen sim thresholds` writes the ranges with the parameters and their sha256. Bump `SIM_VERSION` when a change to the simulator or to the metrics moves the values: a thresholds file for another version is refused.
 
 ## Suspect runs
+
+`mapgen sim calibrate` leaves out an engine run whose `summary.json` has `suspect: true` (a stacked baseline, see [the build summary](../user/build-summary.md)). The fit, the spreads and the per-map numbers use only the other runs. A map with no other run is left out whole. The report lists the left-out runs in `suspect_baselines` (map, then run folder, then the reasons from the summary).
 
 Every command that plays rounds also reads the sanity flags of its rounds (`mapgen.sim.sanity`, see [the bench page](sim-bench.md)). A run is suspect when more than 2 % of its rounds carry one flag. A suspect run gives no verdict. Each output says so, with the flagged round ids:
 

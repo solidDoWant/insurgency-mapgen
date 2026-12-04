@@ -36,8 +36,9 @@ from temporalio.worker import (
 from mapgen.build.activities import BuildActivities
 from mapgen.build.gateway import PORT as GATEWAY_PORT
 from mapgen.build.gateway import serve
+from mapgen.build.ingest_schedule import IngestActivities, ensure_schedule
 from mapgen.build.models import TASK_QUEUE
-from mapgen.build.workflow import Baseline, BuildMap, EngineCheck
+from mapgen.build.workflow import Baseline, BuildMap, EngineCheck, IngestTraces
 
 HEALTH_PORT = 8081
 # Just under the chart's terminationGracePeriodSeconds, which is longer than the longest playtest.
@@ -158,12 +159,14 @@ async def run_worker(environ: Mapping[str, str]) -> None:
     worker = Worker(
         client,
         task_queue=environ.get("TEMPORAL_TASK_QUEUE", TASK_QUEUE),
-        workflows=[BuildMap, Baseline, EngineCheck],
-        activities=BuildActivities().activities(),
+        workflows=[BuildMap, Baseline, EngineCheck, IngestTraces],
+        activities=[*BuildActivities().activities(), *IngestActivities(environ).activities()],
         max_concurrent_activities=1,
         graceful_shutdown_timeout=GRACEFUL_SHUTDOWN,
         interceptors=[_TrackActivities(tracker)],
     )
+    if environ.get("MAPGEN_TRACE_BUCKET"):
+        await ensure_schedule(client, environ)
     loop = asyncio.get_running_loop()
     loop.add_signal_handler(signal.SIGTERM, lambda: asyncio.ensure_future(worker.shutdown()))
     health = web.Application()

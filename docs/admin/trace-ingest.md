@@ -1,0 +1,25 @@
+# Trace ingest
+
+For: the operator.
+
+The build workers check the human traces that the tug2 server plugin uploads to a bucket. For each round, a worker writes a Parquet copy next to the JSON. The key layout is in [the trace format](../dev/human-trace.md#ingest-from-the-bucket).
+
+## What the workers need
+
+Set these environment variables on the worker pods in the `insurgency-mapgen` namespace:
+
+- `MAPGEN_TRACE_BUCKET`: the bucket name. The ingest stays off while it is empty.
+- `MAPGEN_TRACE_ENDPOINT`: the S3 endpoint URL of the bucket.
+- `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`: read from a Secret in the `insurgency-mapgen` namespace. The key needs list, read and write access to the bucket. It does not need delete access.
+- `MAPGEN_TRACE_PREFIX`: optional. The default is `v2/`.
+- `MAPGEN_TRACE_INGEST_MINUTES`: optional. The default is 5.
+
+## The schedule
+
+When a worker starts with `MAPGEN_TRACE_BUCKET` set, it creates the Temporal schedule `trace-ingest` if it does not exist. The schedule runs the `IngestTraces` workflow every 5 minutes and skips a run if the last one is still running. The workflow runs on the normal task queue. Change the interval in Temporal. A worker never changes an existing schedule.
+
+## Metrics and status
+
+Each pass sets the gauges `mapgen_trace_ingested`, `mapgen_trace_pending` and `mapgen_trace_rejected`. They appear when the worker runtime exports Temporal metrics. To read the counts by hand, run `mapgen trace ingest-status` with the same variables.
+
+A rejected round is a real error: read `rejected/<round>.json` in the bucket. A pending round waits for the next builder release. The service never deletes anything.

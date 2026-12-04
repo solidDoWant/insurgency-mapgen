@@ -5,5 +5,6 @@ them without the simulator's dependencies; this module keeps mapgen's own caller
 """
 
 from mapgen_trace import HumanTrace, TraceError, convert_trace, load_trace, parse, read_trace
+from mapgen_trace.fields import UnknownFieldError
 
-__all__ = ["HumanTrace", "TraceError", "convert_trace", "load_trace", "parse", "read_trace"]
+__all__ = ["HumanTrace", "TraceError", "UnknownFieldError", "convert_trace", "load_trace", "parse", "read_trace"]

@@ -54,6 +54,10 @@ class TraceError(ValueError):
     """The trace is malformed, carries identifying data or has values out of range."""
 
 
+class UnknownFieldError(TraceError):
+    """The trace has an event type or a field this reader does not know yet (a newer writer, not a bad file)."""
+
+
 def identity_key(key: str) -> bool:
     """Whether a key's name says it holds something that maps back to a person."""
     lowered = key.lower()
@@ -115,6 +119,8 @@ def keys(
 ) -> None:
     extra = sorted(set(item) - required - optional)
     if extra:
+        if not identity_key(extra[0]):
+            raise UnknownFieldError(f"{where}: unknown field {extra[0]!r}")
         raise TraceError(f"{where}: unknown field {extra[0]!r} (a trace holds no names or SteamIDs)")
     missing = sorted(required - set(item))
     if missing:

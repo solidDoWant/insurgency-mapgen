@@ -10,7 +10,9 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Literal
 
-SCHEMA_VERSION = 13
+from mapgen.build.rules import ServerRules
+
+SCHEMA_VERSION = 14
 BUILDER_TAG_ENV = "MAPGEN_BUILDER_TAG"
 TASK_QUEUE = "mapgen-build"
 ARTIFACTS_ROOT = "/artifacts"
@@ -247,6 +249,11 @@ class RoundResult:
     kills: int
     stuck_events: int
     bots: int
+    # Kills by Security (the attackers) and Security deaths, from the round's `killed` lines.
+    security_kills: int = 0
+    security_deaths: int = 0
+    # The team of the round's last `Round_Win` line; ``None`` when the round had none.
+    winner: str | None = None
     # Friendly kills and hits by cause; ``None`` in a summary written before they were counted.
     friendly_fire: FriendlyFire | None = None
     # The bots per team, from each bot's last team join; ``bots`` is their sum.
@@ -335,6 +342,21 @@ class PushCandidate:
 
 
 @dataclass
+class PuppetAim:
+    """The aim knobs the puppets of a build ran with, and which aim path ran.
+
+    `path` is `intents` when the brain sent level-0 intents and `commands` when it sent plain commands.
+    The knobs have the simulator's names and units: seconds, degrees, seconds, degrees per second.
+    """
+
+    path: Literal["intents", "commands"]
+    reaction_time: float
+    aim_spread: float
+    tracking_lag: float
+    turn_rate: float
+
+
+@dataclass
 class PlaytestResult:
     """``map_load_crashed`` means the server crashed loading the map, or did not load it in time.
 
@@ -350,6 +372,8 @@ class PlaytestResult:
     objective_check: ObjectiveCheck | None = None
     # Push rounds only: each setting tried to start the round, in the order tried.
     push_candidates: list[PushCandidate] = field(default_factory=list)
+    # Rounds with puppets only: the aim knobs the puppets ran with.
+    puppet_aim: PuppetAim | None = None
     schema_version: int = SCHEMA_VERSION
 
 
@@ -368,7 +392,14 @@ class BuildSummary:
     rounds_requested: int = 0
     # The engine time scale the rounds ran at, so a gate compares like with like.
     timescale: int = 1
+    # The server rules the rounds were played under (``mapgen.build.rules``); ``None`` for an engine check.
+    rules: ServerRules | None = None
     rounds: list[RoundResult] = field(default_factory=list)
+    # The game's time limit for each objective, in minutes.
+    round_minutes: int = 0
+    # A baseline whose result says little about the map (see ``mapgen.build.suspect``), and why.
+    suspect: bool = False
+    suspect_reasons: list[str] = field(default_factory=list)
     # The most objectives any round completed; ``None`` when no round has telemetry.
     stages_reached: int | None = None
     # ``None`` unless the build asked for the scripted objective check.
@@ -388,6 +419,8 @@ class BuildSummary:
     plugin_compile_seconds: float | None = None
     # The builder image tag of the worker that ran the build (``None`` when the worker did not know it).
     builder_tag: str | None = None
+    # Rounds with puppets only: the aim knobs the puppets ran with, so the simulator can run at the same ones.
+    puppet_aim: PuppetAim | None = None
     files: list[str] = field(default_factory=list)
     schema_version: int = SCHEMA_VERSION
 

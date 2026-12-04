@@ -32,6 +32,7 @@ from mapgen.build.models import (
     ObjectiveStage,
     PlaytestInput,
     PlaytestResult,
+    PuppetAim,
     RoundResult,
     SummaryInput,
 )
@@ -99,7 +100,13 @@ def infra_error() -> ApplicationError:
 
 
 async def run_build(
-    fakes: Fakes, rounds: int = 1, round_minutes: int = 15, map_name: str = "mg_first_coop", workflow: str = "BuildMap"
+    fakes: Fakes,
+    *,
+    rounds: int = 1,
+    round_minutes: int = 15,
+    map_name: str = "mg_first_coop",
+    workflow: str = "BuildMap",
+    bots_per_team: int = 6,
 ) -> tuple[BuildSummary, list[Any]]:
     env = await start_test_server()
     async with env:
@@ -118,6 +125,7 @@ async def run_build(
                     map_name=map_name,
                     rounds=rounds,
                     round_minutes=round_minutes,
+                    bots_per_team=bots_per_team,
                 ),
                 id=build_id,
                 task_queue=TASK_QUEUE,
@@ -242,7 +250,7 @@ def test_summary_json_is_versioned_and_byte_identical(tmp_path: Path) -> None:
     first = summary_json(summary)
     assert first == summary_json(summary)
     doc = json.loads(first)
-    assert doc["schema_version"] == 13
+    assert doc["schema_version"] == 14
     assert doc["failure"] == "leak"
     path = write_summary(summary, tmp_path / "build-X")
     assert path.read_text(encoding="utf-8") == first
@@ -320,6 +328,18 @@ def test_baseline_plays_the_stock_map_without_compile_or_nav_generation() -> Non
     play = scheduled(events, "baseline")
     assert play.start_to_close_timeout.ToTimedelta() == timedelta(minutes=2 * 15 + 30)
     assert play.retry_policy.maximum_attempts == 3
+
+
+def test_baseline_summary_records_the_profile_and_the_rules_in_force() -> None:
+    summary, _ = run_baseline(Fakes(), rounds=1, round_minutes=10, bots_per_team=8)
+    assert summary.rules is not None
+    assert summary.rules.profile == "round-server"
+    rules = summary.rules.rules
+    assert (rules["bots_per_team"].value, rules["bots_per_team"].source) == (8, "sent")
+    assert rules["round_seconds"].value == 600
+    assert rules["counterattack_disabled"].value is True
+    assert rules["reinforcement_waves"].value is False
+    assert "round-server" in json.dumps(asdict(summary))
 
 
 def test_build_summary_says_it_is_a_build() -> None:
@@ -407,3 +427,21 @@ def test_a_failed_objective_check_ends_the_build_with_the_check_and_no_rounds() 
 def test_a_build_that_played_its_rounds_does_not_skip_them() -> None:
     summary, _ = run(Fakes())
     assert summary.rounds_skipped is None
+
+
+def test_the_baseline_summary_holds_the_aim_knobs_the_puppets_used() -> None:
+    aim = PuppetAim(path="commands", reaction_time=0.3, aim_spread=1.5, tracking_lag=0.1, turn_rate=360.0)
+    played = PlaytestResult(status="ok", rounds=[OK_ROUND], files=["server.log"], puppet_aim=aim)
+
+    summary, _ = run_baseline(Fakes(baseline_results=[played]))
+
+    assert summary.puppet_aim == aim
+    assert json.loads(summary_json(summary))["puppet_aim"] == {
+        "path": "commands",
+        "reaction_time": 0.3,
+        "aim_spread": 1.5,
+        "tracking_lag": 0.1,
+        "turn_rate": 360.0,
+    }
+    stock, _ = run_baseline(Fakes())
+    assert stock.puppet_aim is None
