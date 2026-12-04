@@ -45,6 +45,7 @@ docs/user/
 docs/admin/
   README.md                The pages for the operator: the corpus, fixtures and requests from agents.
   build-service-chart.md   The Helm chart of the build service: what CI publishes and what the HelmRelease sets.
+  trace-ingest.md           The ingest of human traces from the trace bucket: variables, schedule, metrics.
 
 docs/dev/
   README.md                The layout, the commands, the test tiers and how to add an analyzer.

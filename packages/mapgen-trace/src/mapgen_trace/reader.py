@@ -178,7 +178,7 @@ def _document(path: Path) -> object:
         try:
             return read_document(path)
         except TraceError as error:
-            raise TraceError(f"{path}: {error}") from error
+            raise type(error)(f"{path}: {error}") from error
     try:
         with path.open("rb") as raw:
             compressed = raw.read(2) == GZIP_MAGIC
@@ -201,7 +201,7 @@ def read_trace(path: Path) -> RoundRecord:
     try:
         return parse(document)
     except TraceError as error:
-        raise TraceError(f"{path}: {error}") from error
+        raise type(error)(f"{path}: {error}") from error
 
 
 def _load_v2(path: Path) -> tuple[Mapping[str, object], HumanTrace]:
@@ -214,7 +214,7 @@ def _load_v2(path: Path) -> tuple[Mapping[str, object], HumanTrace]:
         refuse_identities(top, "", IDENTITY_EXEMPT)
         return top, trace
     except TraceError as error:
-        raise TraceError(f"{path}: {error}") from error
+        raise type(error)(f"{path}: {error}") from error
 
 
 def load_trace(path: Path) -> HumanTrace:
