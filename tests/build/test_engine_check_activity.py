@@ -25,9 +25,11 @@ STAMP = "L 12/03/2026 - 10:00:00: mapgen_puppet"
 TIMING = pt.RoundTiming(quiet_seconds=0.2, quiet_limit_seconds=2.0, line_gap_seconds=0.0)
 
 # The stand-in server reads the puppet settings the worker wrote, prints the lines the plan gives that
-# run once it gets host_timescale, and quits on quit. It records its stdin and its settings.
+# run once it gets host_timescale, and quits on quit. Like the game, it prints a game log line ("L ...")
+# only after log on and sv_logecho 1; a "sleep:S" entry waits S seconds. It records its stdin and its
+# settings.
 SERVER = """
-    import json, pathlib, sys
+    import json, pathlib, sys, time
     plan = json.loads(pathlib.Path("plan.json").read_text())
     cfg = pathlib.Path("insurgency/cfg/sourcemod/mapgen_puppet.cfg").read_text()
     if "mapgen_puppet_measure_fire_control" in cfg:
@@ -45,13 +47,19 @@ SERVER = """
     if what == "crash":
         sys.exit(139)
     print("Setting breakpad minidump AppID = 222880", flush=True)
+    sent = set()
     for command in sys.stdin:
         with open(plan["stdin"], "a") as f:
             f.write(run + " " + command)
         command = command.strip()
+        sent.add(command)
+        echo = {"log on", "sv_logecho 1"} <= sent
         if command.startswith("host_timescale") and what != "hang":
             for line in what:
-                print(line, flush=True)
+                if line.startswith("sleep:"):
+                    time.sleep(float(line[len("sleep:") :]))
+                elif echo or not line.startswith("L "):
+                    print(line, flush=True)
         if command == "quit":
             break
 """
@@ -79,7 +87,9 @@ def _sourcemod(home: Path) -> None:
     (plugins / pt.PUPPET_PLUGIN).write_bytes(b"smx")
 
 
-def _setup(tmp_path: Path, runs: dict[str, Any], run_seconds: float = 30.0) -> tuple[BuildActivities, Path]:
+def _setup(
+    tmp_path: Path, runs: dict[str, Any], run_seconds: float = 30.0, step_seconds: float = 30.0
+) -> tuple[BuildActivities, Path]:
     root = tmp_path / "server"
     _tool(root / "srcds_linux", SERVER)
     (root / "insurgency" / "maps").mkdir(parents=True)
@@ -98,6 +108,7 @@ def _setup(tmp_path: Path, runs: dict[str, Any], run_seconds: float = 30.0) -> t
         compile_map=str(_tool(tmp_path / "bin" / "compile-map", COMPILE)),
         sourcemod_home=tmp_path / "sourcemod",
         engine_run_seconds=run_seconds,
+        engine_step_seconds=step_seconds,
     )
     return BuildActivities(paths, round_timing=TIMING), folder
 
@@ -172,6 +183,16 @@ def test_every_run_is_sped_up_to_timescale_4(tmp_path: Path) -> None:
         assert f"{run} sv_cheats 1" in sent
 
 
+def test_every_run_turns_the_game_log_on_before_the_puppets_measure(tmp_path: Path) -> None:
+    acts, _ = _setup(tmp_path, RUNS)
+    _check(acts)
+    sent = (tmp_path / "stdin.txt").read_text().splitlines()
+    for run in RUNS:
+        speed_up = sent.index(f"{run} host_timescale 4")
+        assert sent.index(f"{run} log on") < speed_up
+        assert sent.index(f"{run} sv_logecho 1") < speed_up
+
+
 def test_a_second_check_of_the_same_vmf_takes_the_bsp_from_the_cache(tmp_path: Path) -> None:
     acts, _ = _setup(tmp_path, RUNS)
     first = _check(acts)
@@ -214,12 +235,44 @@ def test_a_run_that_crashes_fails_only_itself(tmp_path: Path) -> None:
 
 
 def test_a_run_without_its_last_line_times_out(tmp_path: Path) -> None:
-    acts, _ = _setup(tmp_path, {**RUNS, "aim": "hang"}, run_seconds=3.0)
+    acts, _ = _setup(tmp_path, {**RUNS, "aim": "hang"}, step_seconds=3.0)
     result = _check(acts)
     assert result.status == "runs_failed"
-    assert {run.name: run.status for run in result.runs}["aim"] == "timeout"
+    aim = {run.name: run for run in result.runs}["aim"]
+    assert aim.status == "timeout"
+    assert aim.error == "no step ended within 3 s, before the first step ended; last plugin line: none"
     # The aim lane's second run still plays.
     assert {run.name: run.status for run in result.runs}["fire-control"] == "ok"
+
+
+def test_a_stalled_run_names_its_last_step_and_the_plugins_last_line(tmp_path: Path) -> None:
+    last = f"{STAMP} measure_equip uid=2 weapon=weapon_m590 active=weapon_m590"
+    stalled = [_step("reload_tactical", "weapon_m4a1"), last]
+    acts, _ = _setup(tmp_path, {**RUNS, "measure-2": stalled}, step_seconds=2.0)
+    result = _check(acts)
+    error = {run.name: run.error for run in result.runs}["measure-2"]
+    assert error is not None
+    assert error.startswith("no step ended within 2 s, after step reload_tactical weapon=weapon_m4a1 status=ok;")
+    assert error.endswith(f"last plugin line: {last}")
+    assert f"measure-2: timeout: {error}" in result.errors
+
+
+def test_the_timeout_is_per_step_so_a_run_longer_than_one_step_finishes(tmp_path: Path) -> None:
+    # Five steps 0.6 s apart: the run takes 3 s, longer than the 2 s one step may take.
+    steps = [entry for n in range(5) for entry in ("sleep:0.6", _step("reload_empty", f"weapon_m{n}"))]
+    acts, _ = _setup(tmp_path, {**RUNS, "measure-2": [*steps, DONE]}, step_seconds=2.0)
+    result = _check(acts)
+    assert {run.name: run.status for run in result.runs}["measure-2"] == "ok", result.errors
+
+
+def test_a_run_that_keeps_ending_steps_stops_at_the_run_limit(tmp_path: Path) -> None:
+    steps = [entry for n in range(8) for entry in ("sleep:0.5", _step("reload_empty", f"weapon_m{n}"))]
+    acts, _ = _setup(tmp_path, {**RUNS, "measure-2": [*steps, DONE]}, run_seconds=2.0, step_seconds=30.0)
+    result = _check(acts)
+    run = {run.name: run for run in result.runs}["measure-2"]
+    assert run.status == "timeout"
+    assert run.error is not None
+    assert run.error.startswith("the run passed 2 s, after step reload_empty")
 
 
 @pytest.mark.parametrize("weapons", [{}, {"weapon_m4a1": "pistol"}])

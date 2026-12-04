@@ -102,7 +102,8 @@ class WorkerPaths:
     # Where Xvfb creates its display socket, and how long to wait for it before the server starts.
     x11_socket_dir: Path = Path("/tmp/.X11-unix")
     display_wait_seconds: float = 20.0
-    # Wall seconds one engine-check run may take, from the server start to the plugin's last line.
+    # Wall seconds an engine-check run may go without a step ending, and the most one run may take in all.
+    engine_step_seconds: float = ec.STEP_SECONDS
     engine_run_seconds: float = 600.0
     # Where the image keeps SourceMod and the project's plugins.
     sourcemod_home: Path = pt.SOURCEMOD_HOME
@@ -1455,17 +1456,30 @@ class BuildActivities:
     async def _engine_run_lines(
         self, run: ec.EngineRun, con: _RoundConsole, began: float
     ) -> tuple[EngineRunStatus, str | None]:
-        """Read the run's console until the plugin's last line; the run's status and error."""
+        """Read the run's console until the plugin's last line; the run's status and error.
+
+        The run times out when no step ends for ``engine_step_seconds`` (counted from the start commands)
+        or the whole run passes ``engine_run_seconds``.
+        """
+        progress = ec.RunProgress()
         try:
             await self._await_quiet_console(con)
-            await con.send(pt.timescale_commands(ec.TIMESCALE))
-            while (left := began + self.paths.engine_run_seconds - self.clock()) > 0:
+            await con.send(list(ec.START_COMMANDS))
+            step_by = self.clock() + self.paths.engine_step_seconds
+            run_by = began + self.paths.engine_run_seconds
+            while (left := min(step_by, run_by) - self.clock()) > 0:
                 line = await con.next_line(min(left, HEARTBEAT_SECONDS))
-                if line is not None and run.finished(line):
+                if line is None:
+                    continue
+                if run.finished(line):
                     return "ok", None
+                if progress.read(line):
+                    step_by = self.clock() + self.paths.engine_step_seconds
         except EOFError:
             return "crashed", "the server exited:\n" + "\n".join(con.tail)
-        return "timeout", f"no last line within {self.paths.engine_run_seconds:g} s"
+        if self.clock() >= run_by:
+            return "timeout", f"the run passed {self.paths.engine_run_seconds:g} s, {progress.where()}"
+        return "timeout", progress.timeout_error(self.paths.engine_step_seconds)
 
     @activity.defn(name="write_summary")
     async def write_summary(self, request: SummaryInput) -> None:

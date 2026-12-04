@@ -15,13 +15,15 @@ One round server takes too long to do every measurement. So `mapgen.build.engine
 
 Every run plays at `host_timescale 4`. The plugin measures in game time, so the values do not change with the timescale.
 
+Before the round starts, each run sends `log on` and `sv_logecho 1` to the server. The plugin writes its measurement lines only to the game log. Without `log on`, the server drops them. `sv_logecho 1` copies them to the console, which the run reads.
+
 `measure.json` comes from the lines of all runs. `aim.json` comes only from the `aim` run, because the other runs do not fire at fixed views.
 
 The weapons that the check measures, and their weapon classes, are the `weapons` table of `tests/fixtures/engine_golden.json`. The table holds at most 8 weapons, because the `aim` run gives all of them to one round server.
 
 The build service keeps the compiled `fixture_measure` map. It compiles the map again only when the VMF, the `compile-map` script or the patch version of the game client changes.
 
-A run ends at the plugin's last line, `measure_done`. The fire-control test also writes it, after its `fire_control` line and its `step` line. If the test cannot start within 60 game seconds, or a station is missing, its `step` line has the status `failed` and the reason (`fire_control_wait` or `fire_control_stations`), and the run ends. A run that has no last line after 10 minutes is a `timeout`. A failed run fails the check, and the summary names it. The other runs still play, and the service writes `measure.json` and `aim.json` from the runs that finished.
+A run ends at the plugin's last line, `measure_done`. The fire-control test also writes it, after its `fire_control` line and its `step` line. If the test cannot start within 60 game seconds, or a station is missing, its `step` line has the status `failed` and the reason (`fire_control_wait` or `fire_control_stations`), and the run ends. A run times out when no step ends for 120 seconds (480 game seconds at the timescale of 4), or when the run takes more than 10 minutes in total. The error of a `timeout` names the last step that ended and the last `mapgen_puppet` line of the run. If no step and no measurement puppet line ever came, look for `log on` in the console file of the run. If the plugin has no try to do, because the map has no station or `mapgen_puppet_measure_steps` names no step, it writes `measure_failed` with the reason `no_stations` and ends the run at once. A failed run fails the check, and the summary names it. The other runs still play, and the service writes `measure.json` and `aim.json` from the runs that finished.
 
 ## Run the check on the build service
 
