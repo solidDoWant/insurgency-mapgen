@@ -7,11 +7,10 @@ from pathlib import Path
 
 import pytest
 
-from mapgen.analyze.output import dumps
 from mapgen.sim import calibrate as calibrate_module
 from mapgen.sim.calibrate import MapInput, calibrate, load_inputs
-from mapgen.sim.map import SimMap, build_sim_map
-from tests.sim.test_calibrate import NAMES, build, quick, write_run
+from mapgen.sim.map import SimMap, build_sim_map, write_sim_map
+from tests.sim.test_calibrate import build, write_run
 
 FIXTURE = Path(__file__).parent.parent / "fixtures" / "fixture_checkpoint"
 
@@ -62,7 +61,7 @@ def test_the_second_load_reads_the_cache_and_a_changed_map_is_rebuilt(
     second = load_inputs(engine, corpus, cache, builder)
     assert len(calls) == 1
     assert "read from the cache" in capsys.readouterr().err
-    assert dumps(quick_report(first)) == dumps(quick_report(second))
+    assert _map_bytes(first, tmp_path / "first") == _map_bytes(second, tmp_path / "second")
 
     nav = corpus / "fixture_checkpoint" / "fixture_checkpoint.nav"
     nav.write_bytes(nav.read_bytes() + b"\0")
@@ -77,9 +76,8 @@ def test_the_second_load_reads_the_cache_and_a_changed_map_is_rebuilt(
     assert len(rebuilt) == 1
 
 
-def quick_report(inputs: list[MapInput]) -> dict[str, object]:
-    from dataclasses import replace  # noqa: PLC0415
-
-    maps = [replace(inputs[0], name=n, sim_map=replace(inputs[0].sim_map, map_name=n)) for n in NAMES]
-    report: dict[str, object] = quick(maps)
-    return report
+def _map_bytes(inputs: list[MapInput], folder: Path) -> dict[str, bytes]:
+    """The simulator map file of each input, written the way the cache writes it."""
+    for item in inputs:
+        write_sim_map(item.sim_map, folder)
+    return {p.name: p.read_bytes() for p in sorted(folder.iterdir())}
