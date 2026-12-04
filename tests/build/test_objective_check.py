@@ -292,6 +292,7 @@ def test_the_timed_round_loads_the_map_again_when_the_check_ended_the_game(tmp_p
                 ],
             },
         },
+        replies_before_next_command=True,
     )
     (folder / f"{act.MAP}.txt").write_text(built.script, encoding="utf-8")
     (folder / f"{act.MAP}.vmf").write_text(built.vmf, encoding="utf-8")
@@ -395,6 +396,7 @@ def test_bots_of_the_check_do_not_count_as_joined_after_the_map_is_loaded_again(
                 f"changelevel {act.MAP}": [running, *[act.TICK_LINE] * act.TICKS_PAST_NO_BOTS_LIMIT],
             },
         },
+        replies_before_next_command=True,
     )
     (folder / f"{act.MAP}.txt").write_text(built.script, encoding="utf-8")
     (folder / f"{act.MAP}.vmf").write_text(built.vmf, encoding="utf-8")
