@@ -93,6 +93,7 @@ stages:
       - "src/mapgen/build/brain.py"
       - "src/mapgen/build/compile_log.py"
       - "src/mapgen/build/entities.py"
+      - "src/mapgen/build/friendly_fire.py"
       - "src/mapgen/build/gate.py"
       - "src/mapgen/build/idle.py"
       - "src/mapgen/build/layout.py"
