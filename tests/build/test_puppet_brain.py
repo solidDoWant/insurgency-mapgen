@@ -1,5 +1,6 @@
 """The puppet brain: scripted policies behind the plugin's HTTP protocol, recorded and replayable."""
 
+import json
 import statistics
 import time
 import urllib.request
@@ -11,6 +12,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from mapgen.analyze.output import dumps
 from mapgen.build.brain import (
     AGENT_SLOTS,
     PUPPET_SLOTS,
@@ -466,3 +468,73 @@ def test_the_brain_holds_fire_and_steps_sideways_while_a_teammate_stands_in_the_
         assert abs(wire.intent.move_point[1] - 100.0) == pytest.approx(SIDESTEP_DISTANCE)
     else:
         assert wire.move in ("n", "s")
+
+
+DEFEND = 3
+
+
+def _two_team_requests(rounds: int = 1) -> list[bytes]:
+    """Puppets 12 and 13 of Security and 22 and 23 of Insurgents, as one request per step."""
+    out = []
+    for _ in range(rounds):
+        for i in range(60):
+            t = round(0.1 * (i + 1), 1)
+            seen = 30 <= i < 45
+            observations = (
+                _observation(12, t, 50.0 + i, seen),
+                _observation(22, t, 300.0 - i, False),
+                _observation(13, t, 60.0 + i, False),
+                _observation(23, t, 310.0 - i, seen),
+            )
+            out.append(write_request(PuppetStep(ATTACK, t, observations, (ATTACK, DEFEND, ATTACK, DEFEND))))
+    return out
+
+
+def _only(body: bytes, team: int) -> bytes:
+    """The request of `body` cut to the puppets of one team, sent as that team's own request."""
+    step = read_request(body, lambda _: 0)
+    keep = [i for i in range(len(step.observations)) if step.team_of(i) == team]
+    return write_request(PuppetStep(team, step.time, tuple(step.observations[i] for i in keep)))
+
+
+def test_an_observation_without_a_team_takes_the_team_of_the_request() -> None:
+    bodies = _requests()
+    plain = PuppetBrain(two_route_map(), JaxScriptedAttackerFactory(), SEED)
+    other = PuppetBrain(two_route_map(), JaxScriptedAttackerFactory(), SEED)
+    with_team = []
+    for body in bodies:
+        d = json.loads(body)
+        for o in d["observations"]:
+            o["team"] = ATTACK
+        with_team.append(dumps(d))
+    assert [plain.handle(b) for b in bodies] == [other.handle(b) for b in with_team]
+
+
+def test_puppets_on_both_teams_get_the_commands_of_their_own_sides_policy_in_the_order_asked() -> None:
+    sim = two_route_map()
+    bodies = _two_team_requests()
+    mixed = PuppetBrain(sim, JaxScriptedAttackerFactory(), SEED)
+    again = PuppetBrain(sim, JaxScriptedAttackerFactory(), SEED)
+    solo = {team: PuppetBrain(sim, JaxScriptedAttackerFactory(), SEED) for team in (ATTACK, DEFEND)}
+
+    fired = False
+    for body in bodies:
+        answer = mixed.handle(body)
+        assert answer == again.handle(body)
+        by_player = {c.player: c for c in read_response(answer)}
+        assert [c.player for c in read_response(answer)] == [12, 22, 13, 23]
+        for team, brain in solo.items():
+            for c in read_response(brain.handle(_only(body, team))):
+                assert by_player[c.player] == c
+                fired = fired or c.fire
+    assert fired
+
+
+def test_a_two_team_recording_replays_to_the_same_bytes() -> None:
+    brain = PuppetBrain(two_route_map(), JaxScriptedAttackerFactory(), SEED)
+    answers = [[brain.handle(b) for b in _two_team_requests()]]
+    answers.append([brain.handle(b) for b in _two_team_requests()])
+
+    replayed = replay_recording(brain.recording(), two_route_map(), JaxScriptedAttackerFactory())
+
+    assert replayed == answers

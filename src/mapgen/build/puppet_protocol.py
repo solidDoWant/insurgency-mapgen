@@ -47,6 +47,8 @@ from mapgen.sim.policy import (
 WIRE_SCHEMA_VERSION = 1
 # The path the plugin POSTs to.
 STEP_PATH = "/step"
+# The teams a puppet can be on: Security and Insurgents.
+TEAMS = (2, 3)
 # Larger request bodies are refused; 64 puppets with full contact lists fit well inside it.
 MAX_REQUEST_BYTES = 1 << 20
 
@@ -55,9 +57,15 @@ MAX_REQUEST_BYTES = 1 << 20
 class PuppetStep:
     """One decision step as the plugin reports it."""
 
-    team: int
+    team: int  # the request's team: the team of every observation that names none
     time: float  # game seconds since round start
     observations: tuple[Observation, ...]
+    # The team of each observation, in order. Empty means every observation is of `team`.
+    observation_teams: tuple[int, ...] = ()
+
+    def team_of(self, index: int) -> int:
+        """The team (2 or 3) of the puppet that observation `index` belongs to."""
+        return self.observation_teams[index] if self.observation_teams else self.team
 
 
 @dataclass(frozen=True)
@@ -114,7 +122,9 @@ def _vec(value: object, where: str) -> Vec3:
 def read_request(data: bytes, locate_area: Callable[[Vec3], int]) -> PuppetStep:
     """Parse a plugin request into policy observations; `locate_area` gives the nav area of a position."""
     document = _load(data, "request")
+    team = _int(document.get("team"), "request.team")
     observations = []
+    teams = []
     for i, raw in enumerate(_list(document.get("observations"), "request.observations")):
         where = f"request.observations[{i}]"
         if not isinstance(raw, Mapping):
@@ -122,22 +132,29 @@ def read_request(data: bytes, locate_area: Callable[[Vec3], int]) -> PuppetStep:
         if "nav_area" in raw:
             raise PolicyFormatError(f"{where}: the plugin sends no nav_area")
         position = _vec(raw.get("position"), f"{where}.position")
+        own_team = _int(raw["team"], f"{where}.team") if "team" in raw else team
+        if own_team not in TEAMS:
+            raise PolicyFormatError(f"{where}.team: expected one of {TEAMS}")
+        teams.append(own_team)
         full = {**raw, "nav_area": locate_area(position), "schema_version": POLICY_SCHEMA_VERSION}
         observations.append(Observation.from_dict(full, where))
     return PuppetStep(
-        team=_int(document.get("team"), "request.team"),
+        team=team,
         time=_number(document.get("time"), "request.time"),
         observations=tuple(observations),
+        observation_teams=tuple(teams) if any(t != team for t in teams) else (),
     )
 
 
 def write_request(step: PuppetStep) -> bytes:
     """A request as the plugin sends it; the stand-in plugin of tests uses it."""
     observations = []
-    for observation in step.observations:
+    for i, observation in enumerate(step.observations):
         d = observation.to_dict()
         del d["nav_area"]
         del d["schema_version"]
+        if step.team_of(i) != step.team:
+            d["team"] = step.team_of(i)
         observations.append(d)
     return dumps(
         {"observations": observations, "schema_version": WIRE_SCHEMA_VERSION, "team": step.team, "time": step.time}
