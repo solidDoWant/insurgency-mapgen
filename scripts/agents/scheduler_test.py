@@ -286,6 +286,27 @@ class PlanTest(unittest.TestCase):
             plan = plan_for(sn, {"sessions": sessions}, cfg=cfg)
             self.assertEqual(keys(plan), ["worker:1"])
 
+    def test_failure_already_waited_on_is_not_relaunched_until_it_changes(self):
+        cfg = s.deep_merge(CFG, {"reviews": False})
+        run = lambda n: {"name": "stage: unit", "url": f"u{n}", "run": "r", "check_id": n, "conclusion": "FAILURE"}
+        for auto in (False, True):
+            first = pr(10, 1, check="failure", auto=auto, failed=[run(1)])
+            seen = {"fp": s.ci_failure_fingerprint(first), "at": s.iso(NOW - dt.timedelta(seconds=60))}
+            sessions = {"worker:1": {"role": "issue-worker", "issue": 1, "wait_own": seen,
+                                     "handoff": {"state": "wait-pr", "pr": 10}}}
+            issues = [issue(1, status="status:in-review")]
+            # Same head and same failed run, over several polls: never started.
+            for _ in range(3):
+                plan = plan_for(snap(issues, [first]), {"sessions": sessions}, cfg=cfg)
+                self.assertEqual(keys(plan), [])
+            # A new check run, a new head, or the time limit: routed again.
+            new_run = pr(10, 1, check="failure", auto=auto, failed=[run(2)])
+            new_head = pr(10, 1, head="g" * 40, check="failure", auto=auto, failed=[run(1)])
+            for changed in (new_run, new_head):
+                self.assertEqual(keys(plan_for(snap(issues, [changed]), {"sessions": sessions}, cfg=cfg)), ["worker:1"])
+            old = {"worker:1": dict(sessions["worker:1"], wait_own={**seen, "at": s.iso(NOW - dt.timedelta(seconds=1800))})}
+            self.assertEqual(keys(plan_for(snap(issues, [first]), {"sessions": old}, cfg=cfg)), ["worker:1"])
+
     def test_pr_listing_undone_steps_is_not_armed_and_goes_to_the_planner(self):
         cfg = s.deep_merge(CFG, {"reviews": False})
         body = "Refs #1\n\n## Not done\n- the integration test\n\n## Changelog\nx"
