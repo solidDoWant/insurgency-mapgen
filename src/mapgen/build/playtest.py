@@ -664,6 +664,20 @@ def log_epoch(line: str) -> float | None:
         return None
 
 
+def log_span_minutes(lines: Sequence[str]) -> float | None:
+    """Wall minutes from a round's first time-stamped line to its ``Round_Win`` line, or ``None``.
+
+    The game's console output can reach us in late batches, so the time we read the ``Round_Win``
+    line is not the time the game wrote it; the stamps are. Lines after it (the log closing) are
+    not part of the round.
+    """
+    stamps = [(line, e) for line in lines if (e := log_epoch(line)) is not None]
+    wins = [e for line, e in stamps if is_round_win(line)]
+    if not wins:
+        return None
+    return max(0.0, wins[-1] - stamps[0][1]) / 60
+
+
 def split_rounds(lines: Sequence[str], windows: Sequence[tuple[float, float]]) -> list[list[str]]:
     """Give each log line to the round whose ``(start, end)`` wall-clock window holds its time stamp.
 
@@ -740,8 +754,13 @@ def round_result(
 ) -> RoundResult:
     """Kills and stuck events of one round's log lines; bots from the log up to its end.
 
-    The log's timestamps are wall-clock, so the round's game minutes are wall minutes x timescale.
+    The log's timestamps are wall-clock, so the round's game minutes are wall minutes x timescale. A round the game won
+    takes its wall minutes from the log's own stamps; ``wall_minutes`` (when we read the round's end from
+    the console) is the fallback, because console output can arrive late.
     """
+    span = log_span_minutes(round_lines) if end_reason == "round_win" else None
+    if span is not None:
+        wall_minutes = span
     events = parse_log("\n".join(without_leader(round_lines)), {})
     bots = count_bots(all_lines)
     telemetry = parse_round(round_lines)
