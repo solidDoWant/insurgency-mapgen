@@ -136,8 +136,8 @@ Every event has `t` (float) and `type` (string), plus the fields of its type. `p
 | `shot` | `player`, `weapon`, `origin`, `dir`, `spread` (float, degrees); *optional* `pellets` (list of `[yaw, pitch]`) | A shot is fired. `origin` and `dir` are where the bullet really starts and goes, as the game fires it: after free aim, sway, lean and recoil, not the view. `spread` is the cone the game applied. For a shotgun, `pellets` gives each pellet's direction when the server can read them. |
 | `damage` | `attacker`, `victim`, `weapon` (string), `hitgroup` (int), `amount` (float) | A player takes damage. `weapon` also names explosive sources: `obj_weapon_cache` for a cache blast, and the grenade or rocket item name. `hitgroup` is the engine's hit group (0 generic, 1 head, 2 chest, 3 stomach, 4 left arm, 5 right arm, 6 left leg, 7 right leg). |
 | `kill` | `attacker`, `victim`, `weapon` (string) | A player is killed. |
-| `throw` | `player`, `type` (string, item name), `origin`, `dir` | A grenade is thrown, or a rocket or launcher round fired. |
-| `detonate` | `type` (string), `pos`; *optional* `player` | It goes off. |
+| `throw` | `player`, `weapon` (string, item name), `origin`, `dir` | A grenade is thrown, or a rocket or launcher round fired. The item is in `weapon` because `type` is already the event type. |
+| `detonate` | `weapon` (string), `pos`; *optional* `player` | It goes off. |
 | `reload_start` | `player`, `weapon`, `kind` (`tactical` or `empty`), `clip` (int) | A reload starts. `tactical` means rounds were left in the weapon. |
 | `reload_end` | `player`, `weapon`, `clip` (int), `interrupted` (bool); *optional* `mag_out` (int), `mag_in` (int) | A reload ends. `mag_out` is the rounds left in the magazine taken out, `mag_in` the rounds in the magazine put in. `interrupted` is `true` if the player fired or switched before it finished. |
 | `round_loaded` | `player`, `weapon`, `clip` (int) | One round is loaded into a weapon loaded round by round (pump shotguns, bolt-action rifles). |
@@ -164,4 +164,79 @@ The engine logs one position every 5 seconds. The reader takes the same steps: a
 
 Any error raises `TraceError` with the file and the field.
 
-Reading version 2 and the Parquet layout is being added in issue #981. Until it merges, `read_trace` reads version 1 only.
+`read_trace` reads version 1 and version 2 JSON, plain or gzip-compressed. It does not read the Parquet copy yet. `mapgen.sim.trace.load_trace` reads all of a version 2 file into typed structures (`mapgen.sim.trace_v2.HumanTrace`). The synthetic fixture `tests/fixtures/human_trace/round_v2.json.gz` has every event type. `tests/fixtures/src/build_human_trace.py` writes it.
+
+## Limits the reader checks
+
+A trace comes from a server, so the reader checks every value. If a value is wrong, the reader raises `TraceError`. The message gives the file and the path of the field, for example `players[0].lives[0].samples[3] health: outside 0 to 100`. The message never repeats the refused value.
+
+- The file is plain JSON or gzip-compressed JSON (the reader looks at the first two bytes). The JSON text is at most 1 GiB.
+- The reader refuses any key that the tables do not list.
+- The reader refuses an identity key at any depth, also in `cvars` and `explosives`. An identity key is `name`, `nickname`, `steamid`, `steam_id`, `accountid`, `userid`, `ip`, `ip_address`, `email` and similar, or a key with one of these words between underscores (`player_name`). The one exception is `settings.theater.name`.
+- The reader refuses any string that contains a SteamID (`STEAM_0:1:123`, `[U:1:123]`, or a 17-digit SteamID64 that starts with `7656119`) or an IPv4 address.
+- A string is printable and at most 256 characters. A name (`class`, `weapon`, a cvar value) can be `""` only where the tables allow it.
+- `map` and `mode` are 1 to 64 letters, digits, `_`, `.` or `-`. `started_at` has a UTC offset of zero.
+- `round_seconds` is from 0 to 86400. `tickrate` is from 1 to 1000. Every `t` is from 0 to `round_seconds`.
+- Each player has at most 1024 lives. A life starts at or after the end of the life before it, and ends at or before `round_seconds`. Sample `i` of a life is at `start + i / rate`, and the last sample is not later than `end`. The whole file has at most 8,000,000 samples and 2,000,000 events.
+- Velocities are from -10000 to 10000. `buttons` is from 0 to 15. `clip`, `mag_out`, `mag_in` and magazine rounds are at most 1000. A life carries at most 64 magazines. A kit has at most 64 attachments and 64 explosive items, each with a count from 0 to 1000.
+- `mags` entries are in time order, within the life.
+- Events are in time order. A player field names a player in `players`. A `stage` is from 0 to `stages` - 1. `spread` is from 0 to 180. `pellets` has at most 64 directions. `amount` is from 0 to 100000. `attackers_alive` is from 0 to 128.
+- A kill needs a victim alive at its time. If the victim has no samples (a bot when `bot_rate_hz` is 0), the kill adds no kill location.
+
+## Example
+
+A short synthetic round: one person, one life of two samples at 16 samples a second, and three events.
+
+```json
+{
+  "schema": "human-trace",
+  "version": 2,
+  "round": "0123456789abcdef0123456789abcdef",
+  "session": "5c0ffee5c0ffee5c5c0ffee5c0ffee5c",
+  "map": "ministry_coop",
+  "mode": "checkpoint",
+  "started_at": "2026-12-04T06:30:00Z",
+  "rate_hz": 16,
+  "bot_rate_hz": 8,
+  "round_seconds": 1.0,
+  "stages": 1,
+  "settings": {
+    "tickrate": 64,
+    "theater": {"name": "default_checkpoint", "sha256": "abababababababababababababababababababababababababababababababab"},
+    "cvars": {"mp_cp_capture_time": "30", "sm_respawn_delay_team_ins": "15"}
+  },
+  "players": [
+    {
+      "id": "a1b2c3d4e5f60718a1b2c3d4e5f60718",
+      "bot": false,
+      "team": 2,
+      "lives": [
+        {
+          "start": 0.0,
+          "end": 1.0,
+          "died": false,
+          "kit": {
+            "class": "template_rifleman_security",
+            "primary": "weapon_m4a1",
+            "primary_attachments": ["optic_aimpoint"],
+            "secondary": "weapon_m9",
+            "explosives": {"weapon_m67": 2},
+            "armor": ""
+          },
+          "samples": [
+            [100.0, 200.0, 64.0, 0.0, -2.5, 40.0, 0.0, 0.0, 0, 0, 1, 2, "weapon_m4a1", 30, 100],
+            [102.5, 200.0, 64.0, 0.5, -2.5, 40.0, 0.0, 0.0, 0, 0, 1, 3, "weapon_m4a1", 29, 100]
+          ],
+          "mags": [[0.0, [30, 30, 30]], [1.0, [30, 30, 30]]]
+        }
+      ]
+    }
+  ],
+  "events": [
+    {"t": 0.0, "type": "round_start"},
+    {"t": 0.0625, "type": "shot", "player": "a1b2c3d4e5f60718a1b2c3d4e5f60718", "weapon": "weapon_m4a1",
+     "origin": [102.5, 200.0, 128.0], "dir": [0.7, -2.1], "spread": 0.35},
+    {"t": 1.0, "type": "round_end", "reason": "time"}
+  ]
+}
+```

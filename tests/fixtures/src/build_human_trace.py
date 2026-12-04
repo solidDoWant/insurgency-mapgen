@@ -46,29 +46,30 @@ BOT_KIT: dict[str, Any] = {
     "class": "template_rifleman_insurgent_bot",
     "primary": "weapon_akm",
     "primary_attachments": [],
-    "secondary": None,
+    "secondary": "",
     "explosives": {},
-    "armor": None,
+    "armor": "",
 }
 SHOTGUN_KIT: dict[str, Any] = {
     "class": "template_breacher_security",
     "primary": "weapon_toz",
     "primary_attachments": [],
-    "secondary": None,
+    "secondary": "",
     "explosives": {},
-    "armor": None,
+    "armor": "",
 }
 
 
-def samples(start: float, end: float, rate: int, x0: float, speed: float) -> list[list[float | int]]:
+def samples(start: float, end: float, rate: int, x0: float, speed: float) -> list[list[float | int | str]]:
     """One sample a tick from `start` to `end`, moving along x from `x0` at `speed`."""
-    rows: list[list[float | int]] = []
+    rows: list[list[float | int | str]] = []
     for i in range(round((end - start) * rate) + 1):
         t = i / rate
         firing = 1 if i % 4 == 0 else 0
         heading = 0.0 if speed > 0 else 180.0
         clip = 30 if speed else 7
-        state = [i % 3, (i % 3) - 1, 1 if speed > 30 else 0, firing | 2, 0, clip, 100 - i % 50]
+        weapon = "weapon_toz" if not speed else "weapon_m4a1" if speed > 0 else "weapon_akm"
+        state = [i % 3, (i % 3) - 1, 1 if speed > 30 else 0, firing | 2, weapon, clip, 100 - i % 50]
         rows.append([x0 + speed * t, 200.0 if speed else 0.0, 64.0, heading, -2.5, speed, 0.0, 0.0, *state])
     return rows
 
@@ -162,7 +163,7 @@ def document() -> dict[str, Any]:
         },
         {"t": 17.0, "type": "round_loaded", "player": D, "weapon": "weapon_toz", "clip": 6},
         {"t": 19.5, "type": "cache_destroyed", "stage": 1, "by": D, "weapon": "weapon_toz"},
-        {"t": 20.0, "type": "round_end", "reason": "objectives_done"},
+        {"t": 20.0, "type": "round_end", "reason": "capture"},
     ]
     return {
         "schema": "human-trace",
@@ -202,6 +203,7 @@ def document() -> dict[str, Any]:
                     {
                         "start": 0.0,
                         "end": 12.0,
+                        "died": True,
                         "kit": RIFLE_KIT,
                         "samples": samples(0.0, 12.0, RATE, 100.0, 40.0),
                         "mags": [[float(t), [30, 30, 30]] for t in range(12)],
@@ -216,6 +218,7 @@ def document() -> dict[str, Any]:
                     {
                         "start": 2.5,
                         "end": 11.0,
+                        "died": True,
                         "kit": BOT_KIT,
                         "samples": samples(2.5, 11.0, BOT_RATE, 500.0, -20.0),
                         "mags": [[2.5 + t, [30, 30]] for t in range(8)],
@@ -230,6 +233,7 @@ def document() -> dict[str, Any]:
                     {
                         "start": 15.0,
                         "end": 20.0,
+                        "died": False,
                         "kit": SHOTGUN_KIT,
                         "samples": samples(15.0, 20.0, RATE, 0.0, 0.0),
                         "mags": [[15.0 + t, []] for t in range(5)],

@@ -74,7 +74,10 @@ def test_v2_fixture_exposes_samples_kits_settings_and_every_event_type() -> None
     assert bot.bot
     assert len(bot.lives[0].samples) == 8.5 * 8 + 1
     assert len(rifleman.lives[0].samples) == 12 * 16 + 1
-    assert rifleman.lives[0].kit.items == ("weapon_m4a1", "weapon_m9", "weapon_m18", "weapon_m67")
+    assert rifleman.lives[0].kit.explosives == (("weapon_m18", 1), ("weapon_m67", 2))
+    assert {s.weapon for s in shotgunner.lives[0].samples} == {"weapon_toz"}
+    assert bot.lives[0].kit.secondary == ""
+    assert [life.died for player in trace.players for life in player.lives] == [True, True, False]
     assert shotgunner.lives[0].mags[0] == (15.0, ())
     assert {e.kind for e in trace.events if e.type == "reload_start"} == {"tactical", "empty"}
     pellets = [e.pellets for e in trace.events if e.type == "shot" and e.pellets]
@@ -151,7 +154,8 @@ def test_wrong_version_is_refused(version: object) -> None:
         (("rate_hz",), 15.9, "rate_hz"),
         (("rate_hz",), 128.5, "rate_hz"),
         (("bot_rate_hz",), -1, "bot_rate_hz"),
-        (("bot_rate_hz",), 16.5, "bot_rate_hz"),
+        (("bot_rate_hz",), 17, "bot_rate_hz"),
+        (("bot_rate_hz",), 8.5, "bot_rate_hz"),
         (("stages",), 0, "stages"),
         (("stages",), 65, "stages"),
         (("players", 0, "team"), 4, "players[0].team"),
@@ -166,7 +170,13 @@ def test_wrong_version_is_refused(version: object) -> None:
         (("events", 4, "spread"), -0.1, "events[4].spread"),
         (("events", 1, "stage"), 2, "events[1].stage"),
         (("events", 6, "kind"), "partial", "events[6].kind"),
-        (("events", 5, "hitgroup"), 11, "events[5].hitgroup"),
+        (("events", 5, "hitgroup"), 8, "events[5].hitgroup"),
+        (("events", 30, "reason"), "objectives_done", "events[30].reason"),
+        (("players", 0, "lives", 0, "samples", 3, 13), -2, "players[0].lives[0].samples[3] clip"),
+        (("players", 0, "lives", 0, "samples", 3, 12), 3, "players[0].lives[0].samples[3] weapon"),
+        (("players", 0, "lives", 0, "died"), 1, "players[0].lives[0].died"),
+        (("players", 0, "lives", 0, "kit", "armor"), None, "players[0].lives[0].kit.armor"),
+        (("settings", "tickrate"), 64.5, "settings.tickrate"),
         (("events", 30, "t"), 20.5, "events[30].t"),
     ],
 )
@@ -248,5 +258,5 @@ def test_truncated_gzip_names_the_path(tmp_path: Path) -> None:
 
 def test_the_documented_example_reads() -> None:
     doc_text = (Path(__file__).parents[2] / "docs" / "dev" / "human-trace.md").read_text()
-    example = doc_text.split("### Example", 1)[1].split("```json", 1)[1].split("```", 1)[0]
+    example = doc_text.split("## Example", 1)[1].split("```json", 1)[1].split("```", 1)[0]
     assert len(parse(json.loads(example)).cells) == 1

@@ -34,8 +34,8 @@ from mapgen.sim.trace_fields import (
 )
 
 VERSION: Final = 2
-MIN_RATE: Final = 16.0
-MAX_RATE: Final = 128.0
+MIN_RATE: Final = 16
+MAX_RATE: Final = 128
 MAX_PLAYERS: Final = 128
 MAX_STAGES: Final = 64
 MAX_LIVES: Final = 1024
@@ -49,7 +49,7 @@ MAX_ITEMS: Final = 64
 MAX_PELLETS: Final = 64
 MAX_DAMAGE: Final = 100_000.0
 MAX_SPREAD: Final = 180.0
-MAX_HITGROUP: Final = 10
+MAX_HITGROUP: Final = 7
 BUTTON_BITS: Final = 0b1111
 SAMPLE_FIELDS: Final = 15
 CVAR_PREFIXES: Final = (
@@ -63,6 +63,7 @@ CVAR_PREFIXES: Final = (
     "bot_",
     "mp_friendlyfire",
     "mp_friendly_fire_",
+    "mp_fire_support_",
     "sm_firesupport_",
 )
 SLUG: Final = re.compile(r"[A-Za-z0-9_.-]{1,64}")
@@ -89,7 +90,7 @@ TOP_KEYS: Final = frozenset(
 SETTINGS_KEYS: Final = frozenset({"cvars", "theater", "tickrate"})
 THEATER_KEYS: Final = frozenset({"name", "sha256"})
 PLAYER_KEYS: Final = frozenset({"id", "bot", "team", "lives"})
-LIFE_KEYS: Final = frozenset({"start", "end", "kit", "samples", "mags"})
+LIFE_KEYS: Final = frozenset({"start", "end", "died", "kit", "samples", "mags"})
 KIT_KEYS: Final = frozenset({"class", "primary", "primary_attachments", "secondary", "explosives", "armor"})
 # The key paths exempt from the identity-key check: the theater file's name is not a person's.
 IDENTITY_EXEMPT: Final = frozenset({"settings.theater.name"})
@@ -110,8 +111,8 @@ class Sample(NamedTuple):
     lean: int  # -1 left, 0 none, 1 right
     sprint: int  # 0 or 1
     buttons: int  # bit flags: 1 fire, 2 aim down sights, 4 reload, 8 use
-    weapon: int  # index into the kit's items, -1 for none
-    clip: int
+    weapon: str  # item name of the weapon in hand, "" for none
+    clip: int  # -1 for a weapon with no magazine
     health: int
 
 
@@ -120,16 +121,11 @@ class Kit:
     """What a player carries: game item names."""
 
     player_class: str
-    primary: str | None
+    primary: str  # "" for none, as for secondary and armor
     primary_attachments: tuple[str, ...]
-    secondary: str | None
-    explosives: tuple[tuple[str, int], ...]  # (type, count), sorted by type
-    armor: str | None
-
-    @property
-    def items(self) -> tuple[str | None, ...]:
-        """The items a sample's `weapon` indexes: primary, secondary, then the explosive types sorted."""
-        return (self.primary, self.secondary, *(kind for kind, _ in self.explosives))
+    secondary: str
+    explosives: tuple[tuple[str, int], ...]  # (item, count), sorted by item
+    armor: str
 
 
 @dataclass(frozen=True)
@@ -138,6 +134,7 @@ class Life:
 
     start: float
     end: float
+    died: bool
     kit: Kit
     samples: tuple[Sample, ...]
     mags: tuple[tuple[float, tuple[int, ...]], ...]  # (t, rounds in each carried magazine of the primary)
@@ -163,7 +160,7 @@ class Theater:
 class Settings:
     cvars: tuple[tuple[str, str], ...]  # sorted by name
     theater: Theater
-    tickrate: float
+    tickrate: int
 
 
 @dataclass(frozen=True)
@@ -204,8 +201,8 @@ class HumanTrace:
     map: str
     mode: str
     started_at: str
-    rate_hz: float
-    bot_rate_hz: float
+    rate_hz: int
+    bot_rate_hz: int
     round_seconds: float
     stages: int
     settings: Settings
@@ -221,8 +218,9 @@ class _Context:
         self.stages = stages
 
 
-def _optional_text(value: object, where: str) -> str | None:
-    return None if value is None else text(value, where)
+def _item(value: object, where: str) -> str:
+    """A game item name, or "" for none."""
+    return "" if value == "" else text(value, where)
 
 
 def _slug(value: object, where: str) -> str:
@@ -251,8 +249,8 @@ def _kit(raw: object, where: str) -> Kit:
         for i, a in enumerate(items(kit["primary_attachments"], where + ".primary_attachments", MAX_ITEMS))
     )
     explosives_raw = obj(kit["explosives"], where + ".explosives")
-    if len(explosives_raw) > MAX_ITEMS - 2:
-        raise TraceError(f"{where}.explosives: more than {MAX_ITEMS - 2} types")
+    if len(explosives_raw) > MAX_ITEMS:
+        raise TraceError(f"{where}.explosives: more than {MAX_ITEMS} items")
     explosives = tuple(
         sorted(
             (text(kind, f"{where}.explosives"), integer(count, f"{where}.explosives.{kind}", 0, MAX_ROUNDS))
@@ -261,11 +259,11 @@ def _kit(raw: object, where: str) -> Kit:
     )
     return Kit(
         text(kit["class"], where + ".class"),
-        _optional_text(kit["primary"], where + ".primary"),
+        _item(kit["primary"], where + ".primary"),
         attachments,
-        _optional_text(kit["secondary"], where + ".secondary"),
+        _item(kit["secondary"], where + ".secondary"),
         explosives,
-        _optional_text(kit["armor"], where + ".armor"),
+        _item(kit["armor"], where + ".armor"),
     )
 
 
@@ -287,8 +285,8 @@ def _sample(raw: object, where: str) -> Sample:
         integer(row[9], where + " lean", -1, 1),
         integer(row[10], where + " sprint", 0, 1),
         integer(row[11], where + " buttons", 0, BUTTON_BITS),
-        integer(row[12], where + " weapon", -1, MAX_ITEMS - 1),
-        integer(row[13], where + " clip", 0, MAX_ROUNDS),
+        _item(row[12], where + " weapon"),
+        integer(row[13], where + " clip", -1, MAX_ROUNDS),
         integer(row[14], where + " health", 0, 100),
     )
 
@@ -322,7 +320,9 @@ def _life(raw: object, where: str, end: float, rate: float, budget: list[int]) -
             integer(r, f"{at}[1][{i}]", 0, MAX_ROUNDS) for i, r in enumerate(items(pair[1], at + "[1]", MAX_MAGS))
         )
         mags.append((t, rounds))
-    return Life(start, stop, _kit(life["kit"], where + ".kit"), samples, tuple(mags))
+    return Life(
+        start, stop, boolean(life["died"], where + ".died"), _kit(life["kit"], where + ".kit"), samples, tuple(mags)
+    )
 
 
 def _player(raw: object, where: str, end: float, rates: tuple[float, float], budget: list[int]) -> Player:
@@ -365,7 +365,7 @@ def _settings(raw: object) -> Settings:
     return Settings(
         tuple(sorted(cvars)),
         Theater(text(theater["name"], "settings.theater.name"), sha),
-        number(settings["tickrate"], "settings.tickrate", 1.0, 1000.0),
+        integer(settings["tickrate"], "settings.tickrate", 1, 1000),
     )
 
 
@@ -428,7 +428,7 @@ _FIELDS: Final[dict[str, Checker]] = {
     "kit": lambda v, w, _: _kit(v, w),
     "stage": _stage,
     "attackers_alive": _ALIVE,
-    "reason": _TEXT,
+    "reason": _choice("capture", "wipe", "time", "other"),
 }
 _RELOAD_KIND: Final = _choice("tactical", "empty")
 _OBJECTIVE_KIND: Final = _choice("capture", "cache")
@@ -484,8 +484,8 @@ def _event(raw: object, where: str, end: float, ctx: _Context) -> Event:
 def parse_v2(top: Mapping[str, object]) -> HumanTrace:
     """A version 2 trace document, already parsed from JSON and with its schema and version checked."""
     keys(top, TOP_KEYS, "trace")
-    rate = number(top["rate_hz"], "rate_hz", MIN_RATE, MAX_RATE)
-    bot_rate = number(top["bot_rate_hz"], "bot_rate_hz", 0.0, rate)
+    rate = integer(top["rate_hz"], "rate_hz", MIN_RATE, MAX_RATE)
+    bot_rate = integer(top["bot_rate_hz"], "bot_rate_hz", 0, rate)
     end = number(top["round_seconds"], "round_seconds", 0.0, MAX_SECONDS)
     stages = integer(top["stages"], "stages", 1, MAX_STAGES)
     settings = _settings(top["settings"])
