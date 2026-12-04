@@ -12,6 +12,7 @@ import pytest
 
 from mapgen.sim.calibrate import RoundRecord
 from mapgen.sim.trace import TraceError, load_trace, parse, read_trace
+from mapgen.sim.trace_v2 import parse_v2 as parse_trace
 
 FIXTURES = Path(__file__).parents[1] / "fixtures" / "human_trace"
 V2 = FIXTURES / "round_v2.json.gz"
@@ -266,3 +267,153 @@ def test_the_documented_example_reads() -> None:
     doc_text = (Path(__file__).parents[2] / "docs" / "dev" / "human-trace.md").read_text()
     example = doc_text.split("## Example", 1)[1].split("```json", 1)[1].split("```", 1)[0]
     assert len(parse(json.loads(example)).cells) == 1
+
+
+def with_grenade_events() -> dict[str, Any]:
+    """The fixture plus a rack, a pin pull, a cancelled throw and a cooked throw, kept in time order."""
+    doc = copy.deepcopy(document())
+    a = doc["players"][0]["id"]
+    at = next(i for i, e in enumerate(doc["events"]) if e["type"] == "throw")
+    extra = [
+        {"t": 8.5, "type": "rack", "player": a, "weapon": "weapon_m4a1"},
+        {"t": 8.6, "type": "pin_pulled", "player": a, "weapon": "weapon_m67"},
+        {"t": 8.8, "type": "throw_cancelled", "player": a, "weapon": "weapon_m67"},
+    ]
+    doc["events"][at:at] = extra
+    doc["events"][at + 3]["cooked"] = 2.5
+    return doc
+
+
+def test_new_grenade_events_and_cooked_read() -> None:
+    trace = parse_trace(with_grenade_events())
+    by_type = {e.type: e for e in trace.events if e.type in {"rack", "pin_pulled", "throw_cancelled", "throw"}}
+    assert by_type["rack"].weapon == "weapon_m4a1"
+    assert by_type["pin_pulled"].weapon == "weapon_m67"
+    assert by_type["throw_cancelled"].player == trace.players[0].id
+    assert by_type["throw"].cooked == 2.5
+
+
+def test_throw_without_cooked_reads_as_zero() -> None:
+    throws = [e for e in load_trace(V2).events if e.type == "throw"]
+    assert throws
+    assert all(e.cooked == 0.0 for e in throws)
+
+
+@pytest.mark.parametrize("kind", ["rack", "pin_pulled", "throw_cancelled"])
+def test_new_event_without_weapon_is_refused_with_its_path(kind: str) -> None:
+    doc = with_grenade_events()
+    event = next(e for e in doc["events"] if e["type"] == kind)
+    del event["weapon"]
+    assert refused(doc).startswith("events[")
+    assert "weapon" in refused(doc)
+
+
+@pytest.mark.parametrize(("cooked", "ok"), [(0, True), (10, True), (-0.1, False), (10.1, False)])
+def test_cooked_bounds(cooked: float, ok: bool) -> None:
+    doc = with_grenade_events()
+    at = next(i for i, e in enumerate(doc["events"]) if e["type"] == "throw")
+    doc["events"][at]["cooked"] = cooked
+    if ok:
+        parse(doc)
+    else:
+        assert refused(doc).startswith(f"events[{at}].cooked:")
+
+
+def test_dropped_throw_reads_without_dir_and_defaults_to_false() -> None:
+    doc = with_grenade_events()
+    at = next(i for i, e in enumerate(doc["events"]) if e["type"] == "throw")
+    doc["events"][at]["dropped"] = True
+    del doc["events"][at]["dir"]
+    throws = [e for e in parse_trace(doc).events if e.type == "throw"]
+    assert throws[0].dropped is True
+    assert throws[0].dir is None
+    assert all(e.dropped is False for e in load_trace(V2).events if e.type == "throw")
+
+
+def test_throw_without_dir_is_refused_unless_dropped() -> None:
+    doc = with_grenade_events()
+    at = next(i for i, e in enumerate(doc["events"]) if e["type"] == "throw")
+    del doc["events"][at]["dir"]
+    assert refused(doc).startswith(f"events[{at}].dir:")
+
+
+@pytest.mark.parametrize("value", [1, "true", None])
+def test_non_boolean_dropped_is_refused_with_its_path(value: object) -> None:
+    doc = with_grenade_events()
+    at = next(i for i, e in enumerate(doc["events"]) if e["type"] == "throw")
+    doc["events"][at]["dropped"] = value
+    assert refused(doc).startswith(f"events[{at}].dropped:")
+
+
+def with_item_and_misc_events() -> dict[str, Any]:
+    """The fixture plus the item, door, break, fire support, fire mode and bipod events."""
+    doc = copy.deepcopy(document())
+    a = doc["players"][0]["id"]
+    at = next(i for i, e in enumerate(doc["events"]) if e["type"] == "throw")
+    doc["events"][at:at] = [
+        {"t": 8.1, "type": "drop", "player": a, "item": "weapon_m9", "pos": [1.0, 2.0, 3.0], "clip": 7},
+        {"t": 8.1, "type": "drop", "player": a, "item": "item_kevlar", "pos": [1.0, 2.0, 3.0]},
+        {"t": 8.2, "type": "pickup", "player": a, "item": "weapon_m9", "clip": 0, "replaced": "weapon_makarov"},
+        {"t": 8.2, "type": "pickup", "player": a, "item": "item_kevlar", "clip": 0},
+        {"t": 8.3, "type": "door", "entity": 11, "state": "open"},
+        {"t": 8.3, "type": "door", "entity": 11, "state": "closed", "player": a},
+        {"t": 8.4, "type": "break", "entity": 12, "class": "func_breakable"},
+        {
+            "t": 8.4,
+            "type": "break",
+            "entity": 13,
+            "class": "func_breakable",
+            "player": a,
+            "weapon": "weapon_m4a1",
+        },
+        {"t": 8.5, "type": "fire_support_call", "player": a, "kind": "mortar", "target": [5.0, 6.0, 7.0]},
+        {"t": 8.5, "type": "fire_support_impact", "kind": "mortar", "pos": [5.0, 6.0, 7.0]},
+        {"t": 8.5, "type": "fire_mode", "player": a, "weapon": "weapon_m4a1", "mode": "burst"},
+        {"t": 8.5, "type": "bipod", "player": a, "weapon": "weapon_m249", "deployed": True},
+    ]
+    return doc
+
+
+def test_item_door_break_support_mode_and_bipod_events_read() -> None:
+    events = {(e.type, e.player is None): e for e in parse_trace(with_item_and_misc_events()).events}
+    assert events[("drop", False)].item in {"weapon_m9", "item_kevlar"}
+    assert events[("pickup", False)].replaced in {None, "weapon_makarov"}
+    assert events[("door", True)].state == "open"
+    assert events[("break", False)].klass == "func_breakable"
+    assert events[("fire_support_call", False)].kind == "mortar"
+    assert events[("fire_mode", False)].mode == "burst"
+    assert events[("bipod", False)].deployed is True
+
+
+@pytest.mark.parametrize(
+    ("kind", "field", "value"),
+    [
+        ("drop", "pos", None),
+        ("drop", "clip", -1),
+        ("pickup", "clip", None),
+        ("pickup", "clip", -1),
+        ("door", "state", "ajar"),
+        ("door", "entity", "door_1"),
+        ("door", "entity", -1),
+        ("fire_mode", "mode", "single"),
+        ("bipod", "deployed", 1),
+        ("break", "class", None),
+    ],
+)
+def test_bad_item_or_misc_event_field_is_refused_with_its_path(kind: str, field: str, value: object) -> None:
+    doc = with_item_and_misc_events()
+    at = next(i for i, e in enumerate(doc["events"]) if e["type"] == kind)
+    if value is None and field in {"pos", "clip"} and kind in {"drop", "pickup"}:
+        del doc["events"][at][field]
+    else:
+        doc["events"][at][field] = value
+    assert refused(doc).startswith(f"events[{at}]")
+    assert field in refused(doc)
+
+
+def test_round_time_cvars_are_recorded() -> None:
+    doc = document()
+    doc["settings"]["cvars"].update({"mp_roundtime": "900", "mp_timer_preround": "5"})
+    cvars = dict(parse_trace(doc).settings.cvars)
+    assert cvars["mp_roundtime"] == "900"
+    assert cvars["mp_timer_preround"] == "5"
