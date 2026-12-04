@@ -15,6 +15,8 @@ from pathlib import Path
 from mapgen.build.models import CalibrateInput
 
 CALIBRATE_REPORT = "calibration.json"
+# The child's progress lines, written to the build folder while the fit runs.
+CALIBRATE_LOG = "calibrate.log"
 BUILD_ID = re.compile(r"build-[0-9A-Z]{26}")
 NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}")
 # The ``mapgen sim calibrate`` flags a request may set, all whole numbers.

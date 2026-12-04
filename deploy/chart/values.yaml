@@ -108,6 +108,10 @@ volumes:
   # /corpus in the calibration pods only. Empty mounts nothing; the calibration then needs the
   # corpus some other way.
   corpus: ""
+  # A claim for the simulator maps that `mapgen sim calibrate` builds from the corpus, mounted
+  # read-write at /sim-cache in the calibration pods only, with MAPGEN_SIM_CACHE set to it. Empty
+  # mounts nothing; each job then rebuilds the maps and loses them when the pod exits.
+  simCache: ""
 # An HTTPRoute to the gateway Service. Needs the Gateway API CRDs.
 route:
   enabled: false
