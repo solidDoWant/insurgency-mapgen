@@ -165,8 +165,8 @@ stages:
     # limits as `unit`; see the comment there. `sim` uses 3 workers and this stage 2: the stages
     # run at once in one pod with a 6.5 GiB limit, and with 3 + 3 workers a master run peaked at
     # 5.8 GiB (sim 2.3, sim-slow 2.2, unit 1.6, solve 0.6), close enough that one more peak
-    # OOM-killed the sidecar. This stage ends before `sim` even with 2 workers, so the run
-    # takes no longer.
+    # OOM-killed the sidecar. The calibration tests that share one fitted report run in one
+    # xdist group (--dist loadgroup), so the report is built once, not once per worker.
     run: UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-slow JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax" JAX_COMPILATION_CACHE_MAX_SIZE=209715200 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=2 ./scripts/ci/stage-memory.sh sim-slow timeout -k 10 300 make test-sim-slow-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-slow stage stopped after its limit of 300 s" >&2; exit "$rc"; }
     # A pull request runs this stage only when it changes a file the tests can reach: the import
     # closure of the stage's tests, its data and the build inputs. A master run always runs it

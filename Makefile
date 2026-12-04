@@ -82,7 +82,7 @@ test-sim-py: ## Run the JAX simulator tests except the slowest files (the CI `si
 .PHONY: test-sim-slow-py
 test-sim-slow-py: ## Run only the slowest JAX simulator test files (the CI `sim-slow` stage).
 	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" uv sync --locked
-	./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) $(SIM_SLOW_TESTS)
+	./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) --dist loadgroup $(SIM_SLOW_TESTS)
 
 .PHONY: test-solve-py
 test-solve-py: ## Run only the slow solver property tests (the CI `solve` stage).

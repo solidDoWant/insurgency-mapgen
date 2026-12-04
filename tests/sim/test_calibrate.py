@@ -88,10 +88,12 @@ def report(tmp_path_factory: pytest.TempPathFactory) -> Any:
     return quick(build(tmp_path_factory.mktemp("calibrate")))
 
 
+@pytest.mark.xdist_group("calibrate_report")
 def test_calibrating_twice_with_the_same_seed_writes_identical_bytes(tmp_path: Path, report: Any) -> None:
     assert dumps(quick(build(tmp_path))) == dumps(report)
 
 
+@pytest.mark.xdist_group("calibrate_report")
 def test_the_report_records_its_inputs(report: Any) -> None:
     inputs = report["inputs"]
     assert inputs["maps"] == sorted(NAMES)
@@ -115,6 +117,7 @@ def test_a_different_distribution_has_a_positive_distance(tmp_path: Path) -> Non
     assert emd(a, b)["objective_times"] is None
 
 
+@pytest.mark.xdist_group("calibrate_report")
 def test_the_report_names_the_split_the_fit_and_every_map(report: Any) -> None:
     assert report["schema"] == {"name": "sim-calibration", "version": 4}
     assert report["split"]["fit"] == split(NAMES, 1, 2)[0]
@@ -191,6 +194,7 @@ def test_coarse_and_fine_cells_rank_two_different_occupancy_maps_in_the_same_ord
         assert close < distant
 
 
+@pytest.mark.xdist_group("calibrate_report")
 def test_the_report_header_records_the_fit_and_report_cell_sizes(report: Any) -> None:
     assert report["fit"]["cell"] == 256.0
     assert report["report_cell"] == 64.0
@@ -198,6 +202,7 @@ def test_the_report_header_records_the_fit_and_report_cell_sizes(report: Any) ->
     assert report["fit"]["population"] == 2
 
 
+@pytest.mark.xdist_group("calibrate_report")
 def test_a_confirmation_is_carried_into_the_report_and_leaves_the_fit_unchanged(tmp_path: Path, report: Any) -> None:
     confirmation = {"reports": 1, "maps": [{"map": "alpha", "strategies": 2, "disagreements": []}]}
     with_it = calibrate(
@@ -281,6 +286,7 @@ def test_the_batched_loss_equals_the_loss_of_each_candidate_scored_alone(tmp_pat
     assert len(set(alone)) == 2
 
 
+@pytest.mark.xdist_group("calibrate_report")
 def test_the_fit_wall_time_is_kept_out_of_the_report_and_written_beside_it(tmp_path: Path, report: Any) -> None:
     timing: dict[str, float] = {}
     document = calibrate(
@@ -302,6 +308,7 @@ def test_the_simulated_defenders_follow_the_stock_defender_parameters(tmp_path: 
     assert _records_bytes(item, near) != _records_bytes(item, far)
 
 
+@pytest.mark.xdist_group("calibrate_report")
 def test_the_report_header_names_the_stock_defender_policy_and_the_fit_cost(report: Any) -> None:
     assert report["defender_policy"] == "stock"
     cost = report["fit_cost"]
@@ -370,6 +377,7 @@ def test_the_summary_records_the_profile_and_each_rule_with_its_source() -> None
     assert (off.rules["reinforcement_waves"].value, off.rules["wave_seconds"].value) == (False, None)
 
 
+@pytest.mark.xdist_group("calibrate_report")
 def test_the_report_names_the_profile_and_the_rules_it_compared(report: Any) -> None:
     assert report["rules"]["profile"] == "round-server"
     assert report["rules"]["played"] == {
@@ -380,6 +388,7 @@ def test_the_report_names_the_profile_and_the_rules_it_compared(report: Any) -> 
     assert report["rules"]["runs_without_recorded_rules"]
 
 
+@pytest.mark.xdist_group("calibrate_report")
 def test_a_suspect_baseline_is_left_out_of_the_fit_and_listed_with_its_reasons(tmp_path: Path, report: Any) -> None:
     maps = build(tmp_path)
     summary = tmp_path / "alpha" / "run-2" / "summary.json"
@@ -502,6 +511,7 @@ def test_a_warm_start_reaches_the_loss_of_its_source_with_fewer_evaluations(tmp_
     assert warm["fit"]["search"]["source_inputs_sha256"]
 
 
+@pytest.mark.xdist_group("calibrate_report")
 def test_a_warm_start_twice_writes_identical_bytes(tmp_path: Path, report: Any) -> None:
     maps = build(tmp_path)
     first, second = (
@@ -525,6 +535,7 @@ def _edited(report: Any, edit: Any) -> Any:
     return copy
 
 
+@pytest.mark.xdist_group("calibrate_report")
 @pytest.mark.parametrize(
     "edit",
     [
@@ -541,6 +552,7 @@ def test_a_warm_start_report_that_is_missing_or_out_of_bounds_is_an_error(
         calibrate(build(tmp_path), rounds=3, fit_rounds=2, held_out=2, warm_start=_edited(report, edit))
 
 
+@pytest.mark.xdist_group("calibrate_report")
 def test_a_warm_start_value_on_its_bound_is_accepted(tmp_path: Path, report: Any) -> None:
     on_bound = _edited(report, lambda p: p[0].__setitem__("fitted", p[0]["high"]))
     calibrate(build(tmp_path), rounds=3, fit_rounds=2, held_out=2, max_iterations=1, warm_start=on_bound)
