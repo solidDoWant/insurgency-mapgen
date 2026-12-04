@@ -275,6 +275,30 @@
           "type": "integer",
           "minimum": 1
         },
+        "minReplicas": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "baselineMinReplicas": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "engineCheckMinReplicas": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "idleExitSeconds": {
+          "type": ["integer", "null"],
+          "minimum": 0
+        },
+        "baselineIdleExitSeconds": {
+          "type": ["integer", "null"],
+          "minimum": 0
+        },
+        "engineCheckIdleExitSeconds": {
+          "type": ["integer", "null"],
+          "minimum": 0
+        },
         "scalingStrategy": {
           "enum": [
             "default",
