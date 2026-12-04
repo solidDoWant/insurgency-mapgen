@@ -41,6 +41,7 @@ from scipy.stats import CensoredData, ecdf, kendalltau, wasserstein_distance, wa
 
 from mapgen.analyze.output import dumps
 from mapgen.build.playtest import ROUND_LOGS, round_file
+from mapgen.build.rules import ROUND_SERVER, ServerRules, rule_mismatches, rule_values, sent_rules
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.model.botlog import BotLogError, read_log
 from mapgen.sim.jaxplay import KillLog, Played, SampleLog, kills_of, play, ray_map
@@ -51,7 +52,7 @@ from mapgen_trace.record import SAMPLE_SECONDS, RoundRecord
 from mapgen_trace.record import objectives as _objectives
 
 SCHEMA_NAME: Final = "sim-calibration"
-SCHEMA_VERSION: Final = 1
+SCHEMA_VERSION: Final = 2
 CELL: Final = 64.0
 # The fit measures occupancy and kills on coarser cells: the exact transport cost grows with the cells squared.
 FIT_CELL: Final = 256.0
@@ -85,6 +86,32 @@ FIT_COST: Final = {
 }
 
 
+# The simulator plays the round-server profile: no counterattack, no reinforcement waves, fixed bot counts.
+SIM_ROUND_SECONDS: Final = 15 * 60
+
+
+def simulator_rules(bots_per_team: int, round_seconds: int = SIM_ROUND_SECONDS) -> ServerRules:
+    return sent_rules(bots_per_team=bots_per_team, round_minutes=round_seconds // 60, director=False, wave_seconds=0)
+
+
+# The rules that must match; the bot count and round time follow the engine runs and are not compared.
+COMPARED_RULES: Final = (
+    "counterattack_disabled",
+    "reinforcement_waves",
+    "bots_scale_with_players",
+)
+
+
+def run_rule_mismatches(summary: object, played: ServerRules) -> list[str]:
+    """What differs between the rules a baseline summary records and the rules the simulator plays.
+
+    A summary without a rules block is from before the rules were recorded: it has no mismatch to report."""
+    recorded = rule_values(summary)
+    if recorded is None:
+        return []
+    return [m for m in rule_mismatches(recorded, played) if m.split(":")[0] in ("profile", *COMPARED_RULES)]
+
+
 class CalibrationError(ValueError):
     """The engine data is missing or malformed."""
 
@@ -95,6 +122,8 @@ class EngineRun:
 
     name: str
     rounds: tuple[RoundRecord, ...]
+    # False for a summary written before baselines recorded their server rules.
+    rules_recorded: bool = True
     # Why the run's summary flags it as suspect (a stacked baseline); empty for a normal run.
     suspect_reasons: tuple[str, ...] = ()
 
@@ -203,6 +232,12 @@ def load_run(directory: Path, stages: int) -> EngineRun:
         summary = json.loads((directory / "summary.json").read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
         raise CalibrationError(f"{directory}: summary.json unreadable: {error}") from error
+    mismatches = run_rule_mismatches(summary, simulator_rules(1))
+    if mismatches:
+        raise CalibrationError(
+            f"{directory}: the baseline was not played under the simulator's rules ({'; '.join(mismatches)}); "
+            "the simulator is not fitted to it"
+        )
     rounds = summary.get("rounds") if isinstance(summary, dict) else None
     if not isinstance(rounds, list) or not 0 < len(rounds) <= MAX_ROUNDS:
         raise CalibrationError(f"{directory}: summary.json has no usable rounds list")
@@ -232,7 +267,7 @@ def load_run(directory: Path, stages: int) -> EngineRun:
     flagged = tuple(str(r) for r in reasons) if isinstance(reasons, list) else ()
     if summary.get("suspect") is True and not flagged:
         flagged = ("flagged suspect",)
-    return EngineRun(directory.name, tuple(records), flagged)
+    return EngineRun(directory.name, tuple(records), rule_values(summary) is not None, flagged)
 
 
 def side_counts(directory: Path) -> tuple[int, int]:
@@ -563,6 +598,14 @@ def calibrate(
         "report_cell": CELL,
         "sample_seconds": SAMPLE_SECONDS,
         "team_sizes": "from the players present at the first telemetry sample of the first run of each map",
+        "rules": {
+            "profile": ROUND_SERVER,
+            "compared": list(COMPARED_RULES),
+            "played": {n: simulator_rules(1).rules[n].value for n in COMPARED_RULES},
+            "runs_without_recorded_rules": sorted(
+                f"{n}/{run.name}" for n in sorted(by_name) for run in by_name[n].runs if not run.rules_recorded
+            ),
+        },
         "maps": per_map,
         "rank_agreement": agreement,
         "notes": [

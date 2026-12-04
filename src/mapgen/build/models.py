@@ -10,7 +10,9 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Literal
 
-SCHEMA_VERSION = 13
+from mapgen.build.rules import ServerRules
+
+SCHEMA_VERSION = 14
 BUILDER_TAG_ENV = "MAPGEN_BUILDER_TAG"
 TASK_QUEUE = "mapgen-build"
 ARTIFACTS_ROOT = "/artifacts"
@@ -373,6 +375,8 @@ class BuildSummary:
     rounds_requested: int = 0
     # The engine time scale the rounds ran at, so a gate compares like with like.
     timescale: int = 1
+    # The server rules the rounds were played under (``mapgen.build.rules``); ``None`` for an engine check.
+    rules: ServerRules | None = None
     rounds: list[RoundResult] = field(default_factory=list)
     # The game's time limit for each objective, in minutes.
     round_minutes: int = 0
