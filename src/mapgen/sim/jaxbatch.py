@@ -249,6 +249,8 @@ class JaxBatch:
         self.tick = 0
         # Seconds the last `run` spent tracing and compiling its loop; 0 when a kept loop was used.
         self.compile_seconds = 0.0
+        # Called with a line before and after each compile of the whole-batch loop, so a long compile shows.
+        self.compile_log: Callable[[str], None] | None = None
         # Passes of the last `run`'s loop, and the chunks of them played again on the exact movement path.
         self.loop_passes = 0
         self.exact_chunks = 0
@@ -639,9 +641,12 @@ class JaxBatch:
         self.compile_seconds = 0.0
         if loop is None:
             began = time.perf_counter()
-            loop = (
-                self._compile_loop(chosen if recording else None, probe, chunked).lower(inputs, keys, carry).compile()
-            )
+            with _logged_compile(self):
+                loop = (
+                    self._compile_loop(chosen if recording else None, probe, chunked)
+                    .lower(inputs, keys, carry)
+                    .compile()
+                )
             self.compile_seconds = time.perf_counter() - began
             if cache_key is not None:
                 _loops[cache_key] = loop
@@ -876,6 +881,19 @@ class JaxBatch:
         }
 
 
+@contextlib.contextmanager
+def _logged_compile(batch: JaxBatch) -> Iterator[None]:
+    """Log `compiling <map>` before the block and `compiled in Ns` after it, through the batch's `compile_log`."""
+    log = batch.compile_log
+    if log is None:
+        yield
+        return
+    log(f"compiling {batch.sim_map.map_name}")
+    began = time.perf_counter()
+    yield
+    log(f"compiled in {time.perf_counter() - began:.1f}s")
+
+
 def run_jax_batch(
     sim_map: SimMap,
     agents: Sequence[AgentSpec],
@@ -936,7 +954,8 @@ def run_together(batches: Sequence[JaxBatch]) -> None:
     if loop is None:
         inputs, keys, carry = jax.tree_util.tree_unflatten(tree, stacked)
         mapped = jax.jit(jax.vmap(first._compile_loop(None, _core_probe, chunked), in_axes=tuple(axes)))
-        loop = mapped.lower(inputs, keys, carry).compile()
+        with _logged_compile(first):
+            loop = mapped.lower(inputs, keys, carry).compile()
         _loops[cache_key] = loop
         while len(_loops) > _LOOP_CACHE_SIZE:
             _loops.popitem(last=False)

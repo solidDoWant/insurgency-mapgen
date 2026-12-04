@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import gc
 import json
+import re
 from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
@@ -547,6 +548,35 @@ def test_the_fit_loss_is_identical_for_any_fit_chunk_size(tmp_path: Path) -> Non
     # The fit's search sees only these losses, so equal losses give the same report. Chunks of 1, of 2 (2 and 1)
     # and the whole population.
     assert run(1) == run(2) == run(3)
+
+
+def test_a_short_last_batch_reuses_the_loop_of_the_full_batches_and_keeps_the_losses(tmp_path: Path) -> None:
+    maps = build(tmp_path)[1:3]
+    spreads = {m.name: {"occupancy": 2.0, "kills": 3.0, "lifetimes": 5.0, "objective_times": 7.0} for m in maps}
+    population = np.array([[lo + (hi - lo) * share for _, lo, hi in PARAMETERS] for share in (0.1, 0.5, 0.9)]).T
+    clear_loop_cache()
+    before = loop_traces()
+    # Batches of 2 and 1 candidates: the short one is filled up to 2.
+    split_up = [float(v) for v in fit_loss(maps, spreads, rounds=2, seed=2, chunk=2)(population)]
+    assert loop_traces() - before == len(maps)
+    whole = [float(v) for v in fit_loss(maps, spreads, rounds=2, seed=2, chunk=3)(population)]
+    assert split_up == whole
+    assert len(set(whole)) == 3
+
+
+def test_each_compile_of_the_fit_logs_a_line_before_and_after_it(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    maps = build(tmp_path)[1:3]
+    spreads = {m.name: {"occupancy": 2.0, "kills": 3.0, "lifetimes": 5.0, "objective_times": 7.0} for m in maps}
+    clear_loop_cache()
+    capsys.readouterr()
+    fit_loss(maps, spreads, rounds=2, seed=2, chunk=2)(np.array(_candidates()).T)
+    lines = [line.split("] ", 1)[1] for line in capsys.readouterr().err.splitlines()]
+    compiles = [i for i, line in enumerate(lines) if line.startswith("calibrate: compiling ")]
+    assert [lines[i] for i in compiles] == [f"calibrate: compiling {m.name}" for m in maps]
+    for i in compiles:
+        assert re.fullmatch(r"calibrate: compiled in \d+\.\ds", lines[i + 1])
 
 
 def test_the_fit_sizes_each_chunk_from_the_budget_read_before_it_and_logs_it(

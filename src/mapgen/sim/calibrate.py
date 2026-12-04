@@ -511,7 +511,8 @@ def simulate_many(
 ) -> list[list[RoundRecord]]:
     """`simulate` for each parameter vector, played as one batched loop over the vectors: the same rounds
     and seed for each, so each vector's records are those `simulate` gives it alone. When `flags` is given,
-    each vector's sanity flags are appended to it, in vector order."""
+    each vector's sanity flags are appended to it, in vector order. A compile of the loop logs a progress line
+    before and after it."""
     sim = ray_map(item.sim_map, item.mesh)
     prepared = []
     for vector in vectors:
@@ -533,6 +534,8 @@ def simulate_many(
                 rate_scales={DEFEND: inputs.defender_rate_scale},
             )
         )
+    for p in prepared:
+        p.batch.compile_log = progress
     out = []
     for played in play_together(prepared):
         if flags is not None:
@@ -709,18 +712,23 @@ def fit_loss(
             while first < len(vectors):
                 free = read_budget()
                 estimate = estimates.get(m.name, FIT_CANDIDATE_BYTES)
-                size = chunk if chunk is not None else max(1, free // estimate)
+                size = min(chunk if chunk is not None else max(1, free // estimate), len(vectors))
                 batch = list(vectors[first : first + size])
+                # A short last batch is filled up to the batch size with the population's first candidates, so it
+                # reuses the loop the full batches compiled; their records are dropped. Copies of its own last
+                # candidate would not do: a batch whose candidates are all equal compiles a loop of its own.
+                padded = batch + list(vectors[: size - len(batch)])
                 before = resident_bytes()
-                for k, records in enumerate(simulate_many(m, batch, rounds=rounds, seed=seed), start=first):
+                played = simulate_many(m, padded, rounds=rounds, seed=seed)[: len(batch)]
+                for k, records in enumerate(played, start=first):
                     for key, value in emd(engine[m.name], distributions(records, FIT_CELL), FIT_CELL).items():
                         if value is not None:
                             totals[k] += value / max(spreads[m.name][key] or 0.0, SPREAD_FLOOR)
-                grown = max(peak_bytes() - before, 0) // len(batch)
+                grown = max(peak_bytes() - before, 0) // len(padded)
                 estimates[m.name] = max(grown, estimates.get(m.name, 0), FIT_CANDIDATE_FLOOR)
                 progress(
                     f"fit: {m.name} candidates {first + 1}-{first + len(batch)} of {len(vectors)} done "
-                    f"(chunk of {len(batch)}, {rounds} rounds each; budget {free // MIB} MiB, "
+                    f"(chunk of {len(padded)}, {rounds} rounds each; budget {free // MIB} MiB, "
                     f"{estimate // MIB} MiB per candidate estimated, {grown // MIB} MiB measured), "
                     f"peak RSS {_peak_mib()} MiB"
                 )
