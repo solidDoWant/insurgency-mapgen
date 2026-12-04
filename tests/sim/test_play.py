@@ -24,8 +24,8 @@ from mapgen.sim.core import TICK
 from mapgen.sim.jaxbatch import clear_loop_cache
 from mapgen.sim.map import write_sim_map
 from mapgen.sim.sanity import SanitySettings
-from mapgen.sim.settings import Level0Knobs
 from mapgen.sim.screen import load_sim_map
+from mapgen.sim.settings import Level0Knobs
 from mapgen.sim.workload import RoundResults, Scenario, WorkloadError, objective_scenario, summarize
 from tests.sim.jax_support import corridor_map
 
