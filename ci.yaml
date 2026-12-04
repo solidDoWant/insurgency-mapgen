@@ -9,6 +9,11 @@
 #
 # The images under images/ are built by their own runs (.tekton/images/),
 # triggered by their own paths; this file doesn't build them.
+#
+# The engine check gate is its own run too (.tekton/engine-check.yaml): it needs
+# the build service's token, which no stage here may see, and it runs only on
+# pull requests that change the puppet plugin, the measurement fixture or the
+# golden values (docs/dev/engine-check.md, "The CI stage").
 version: 1
 image:
   # Files the CI image depends on besides flake.nix and flake.lock (each cut

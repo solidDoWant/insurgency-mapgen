@@ -160,8 +160,9 @@ def remote_build(
     clock: Callable[[], float] = time.monotonic,
     progress: Callable[[str], None] = lambda _message: None,
     retry_seconds: float = RETRY_SECONDS,
+    endpoint: str = "/builds",
 ) -> RemoteResult:
-    """Send ``request``, wait for the build to finish and download its files into ``out``.
+    """Send ``request`` to ``endpoint``, wait for the build to finish and download its files into ``out``.
 
     A failed build still downloads its files; the result carries its ``failure``.
     Polls and downloads retry transient errors with backoff for up to ``retry_seconds``
@@ -186,7 +187,7 @@ def remote_build(
                 sleep(delay)
                 delay = min(delay * 2, RETRY_MAX_SECONDS)
 
-    build_id = gateway.json("/builds", request).get("build_id")
+    build_id = gateway.json(endpoint, request).get("build_id")
     if not isinstance(build_id, str) or not re.fullmatch(r"build-[0-9A-Z]{26}", build_id):
         raise RemoteBuildError("the service did not return a build id")
     progress(f"submitted {build_id}")

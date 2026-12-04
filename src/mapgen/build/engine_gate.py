@@ -1,0 +1,161 @@
+"""The pull request gate of the engine check: send the branch's fixture and plugin source, compare the results.
+
+CI runs this module (``.tekton/engine-check.yaml``) on a pull request that changes the puppet plugin,
+the measurement code, the fixture or the golden values. It packs ``fixture_measure``, the weapons table
+of the golden file and the plugin source of ``images/builder/sourcemod/`` into one tar, sends it to the
+build service (``POST /engine-checks``), waits for the check, downloads its results and compares them
+with the golden values of the branch (``mapgen.build.golden``). The gate fails when the comparison
+fails, when the check failed, or when the service did not run the branch's plugin.
+
+A pull request sent by Renovate skips the gate before it reads the token: a dependency bump does not
+touch the plugin, and third-party code never gets the build service's token.
+
+The module uses only the standard library and the stdlib-only parts of ``mapgen.build``, so CI runs it
+with a plain Python image and ``PYTHONPATH=src``, without the project's virtualenv.
+"""
+
+from __future__ import annotations
+
+import argparse
+import io
+import json
+import sys
+import tarfile
+import time
+from collections.abc import Callable, Mapping
+from pathlib import Path
+
+from mapgen.build import golden
+from mapgen.build import plugin_source as ps
+from mapgen.build.remote import Gateway, RemoteBuildError, remote_build, service_from_environment
+
+MAP_NAME = "fixture_measure"
+FIXTURE_DIR = Path("tests/fixtures/src")
+GOLDEN_FILE = Path("tests/fixtures/engine_golden.json")
+PLUGIN_SOURCE_DIR = Path("images/builder/sourcemod")
+ENDPOINT = "/engine-checks"
+# The owner's limit on the extra time a pull request may wait for the gate is 8 minutes; the check
+# itself takes about 5. The CI step's timeout stops a hung gate.
+WAIT_SECONDS = 7 * 60.0
+POLL_SECONDS = 10.0
+REPORT_FILE = "report.json"
+SUMMARY_FILE = "summary.json"
+MEASURE_FILE = "measure.json"
+AIM_FILE = "aim.json"
+
+
+def is_renovate(sender: str) -> bool:
+    """True for a login with ``renovate`` in it: ``renovate[bot]`` and the self-hosted
+    ``infra-mk3-renovate-operator[bot]`` that opens this repository's dependency pull requests."""
+    return "renovate" in sender.lower()
+
+
+def plugin_files(repo: Path) -> dict[str, bytes]:
+    """The plugin source of the branch, by plain name: every file the service would compile, in name order."""
+    folder = repo / PLUGIN_SOURCE_DIR
+    return {
+        path.name: path.read_bytes()
+        for path in sorted(folder.iterdir())
+        if path.is_file() and ps.SOURCE_NAME.fullmatch(path.name)
+    }
+
+
+def pack_check(repo: Path) -> bytes:
+    """The engine-check tar of the branch: the fixture, ``options.json`` and the plugin source."""
+    table = json.loads((repo / GOLDEN_FILE).read_text(encoding="utf-8"))
+    options = json.dumps({"map_name": MAP_NAME, "weapons": table["weapons"]}, sort_keys=True).encode()
+    members = {
+        f"{MAP_NAME}.vmf": (repo / FIXTURE_DIR / f"{MAP_NAME}.vmf").read_bytes(),
+        f"{MAP_NAME}.txt": (repo / FIXTURE_DIR / f"{MAP_NAME}.txt").read_bytes(),
+        "options.json": options,
+        **{f"{ps.PLUGIN_DIR}/{name}": data for name, data in plugin_files(repo).items()},
+    }
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
+        for name, data in members.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    return buffer.getvalue()
+
+
+def _load(path: Path) -> Mapping[str, object] | None:
+    if not path.is_file():
+        return None
+    document = json.loads(path.read_text(encoding="utf-8"))
+    return document if isinstance(document, dict) else None
+
+
+def run_gate(
+    gateway: Gateway,
+    repo: Path,
+    out: Path,
+    *,
+    wait_seconds: float = WAIT_SECONDS,
+    poll_seconds: float = POLL_SECONDS,
+    sleep: Callable[[float], None] | None = None,
+    say: Callable[[str], None] = print,
+) -> bool:
+    """Run the check of the branch in ``repo`` on the service and say why it fails; True when it passes."""
+    expected_hash = ps.source_sha256(plugin_files(repo))
+    result = remote_build(
+        gateway,
+        pack_check(repo),
+        out,
+        endpoint=ENDPOINT,
+        wait_seconds=wait_seconds,
+        poll_seconds=poll_seconds,
+        progress=say,
+        sleep=time.sleep if sleep is None else sleep,
+    )
+    say(f"engine check {result.build_id}: {result.state} on builder {result.builder_tag}")
+    say(f"result files: {gateway.url}/builds/{result.build_id}")
+    summary = _load(out / SUMMARY_FILE) or {}
+    passed = True
+    if result.state != "succeeded":
+        passed = False
+        say(f"FAIL: the check failed: {result.failure}")
+        errors = summary.get("errors")
+        for error in errors if isinstance(errors, list) else []:
+            say(f"  {error}")
+    if summary.get("plugin") != "tar" or summary.get("plugin_sha256") != expected_hash:
+        passed = False
+        say(
+            f"FAIL: the service did not run this branch's plugin source (plugin {summary.get('plugin')}, "
+            f"hash {summary.get('plugin_sha256')}, expected {expected_hash})"
+        )
+    measure = _load(out / MEASURE_FILE)
+    if measure is None:
+        say(f"FAIL: the check returned no {MEASURE_FILE}")
+        return False
+    golden_values = golden._load(repo / GOLDEN_FILE)
+    report = golden.compare(golden_values, measure, _load(out / AIM_FILE))
+    (out / REPORT_FILE).write_text(golden.to_json(report), encoding="utf-8")
+    for row in report["values"]:  # type: ignore[attr-defined]
+        mark = "FAIL" if row["result"] in golden.FAILING else "    "
+        say(f"{mark} {row['name']}: {row['result']} (expected {row['expected']}, got {row['actual']})")
+    if not report["pass"]:
+        passed = False
+        say("FAIL: the results do not match the golden values")
+    return passed
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Run the engine check of this branch on the build service.")
+    parser.add_argument("--repo", type=Path, default=Path(), help="the checkout of the branch")
+    parser.add_argument("--out", type=Path, required=True, help="where the check's files go")
+    parser.add_argument("--sender", default="", help="the login that sent the pull request")
+    args = parser.parse_args(argv)
+    if is_renovate(args.sender):
+        print(f"engine check skipped: the pull request is from {args.sender}")
+        return 0
+    try:
+        url, token = service_from_environment()
+        return 0 if run_gate(Gateway(url, token), args.repo, args.out) else 1
+    except (RemoteBuildError, OSError, ValueError, KeyError) as exc:
+        print(f"FAIL: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
