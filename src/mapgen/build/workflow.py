@@ -176,6 +176,7 @@ async def _play(activity: str, build: BuildInput, summary: BuildSummary) -> None
         director_cache_seconds=build.director_cache_seconds,
         director_security_bots=build.director_security_bots,
         puppets=build.puppets,
+        puppets_insurgent=build.puppets_insurgent,
         puppet_fire=build.puppet_fire,
         puppet_hold=build.puppet_hold,
         puppet_intents=build.puppet_intents,

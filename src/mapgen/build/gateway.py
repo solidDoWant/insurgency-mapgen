@@ -145,6 +145,16 @@ def _checked_strategy(value: dict[str, float] | None) -> dict[str, float] | None
     return value
 
 
+def _merged_puppet_counts(options: BuildOptions | BaselineRequest) -> None:
+    """Fold ``puppets_security`` into ``puppets`` and check the Insurgent count leaves a bot place."""
+    if options.puppets_security is not None:
+        if options.puppets and options.puppets != options.puppets_security:
+            raise ValueError("puppets and puppets_security give different counts; send only puppets_security")
+        options.puppets = options.puppets_security
+    if options.puppets_insurgent >= options.bots_per_team:
+        raise ValueError("puppets_insurgent must be less than bots_per_team: the bots fill the other places")
+
+
 class BuildOptions(pydantic.BaseModel):
     """``options.json`` in an upload."""
 
@@ -175,6 +185,9 @@ class BuildOptions(pydantic.BaseModel):
         default=DIRECTOR_SECURITY_BOTS, ge=DIRECTOR_SECURITY_BOTS_MIN, le=DIRECTOR_SECURITY_BOTS_MAX
     )
     puppets: int = pydantic.Field(default=0, ge=0, le=PUPPETS_MAX)
+    # ``puppets`` is the older name of ``puppets_security``; both give the Security puppet count.
+    puppets_security: int | None = pydantic.Field(default=None, ge=0, le=PUPPETS_MAX, exclude=True)
+    puppets_insurgent: int = pydantic.Field(default=0, ge=0, le=PUPPETS_MAX)
     puppet_fire: bool = True
     puppet_hold: bool = False
     puppet_intents: bool = False
@@ -184,6 +197,11 @@ class BuildOptions(pydantic.BaseModel):
     @classmethod
     def _known_strategy(cls, value: dict[str, float] | None) -> dict[str, float] | None:
         return _checked_strategy(value)
+
+    @pydantic.model_validator(mode="after")
+    def _consistent_puppets(self) -> BuildOptions:
+        _merged_puppet_counts(self)
+        return self
 
     @pydantic.model_validator(mode="after")
     def _consistent_rounds(self) -> BuildOptions:
@@ -228,6 +246,9 @@ class BaselineRequest(pydantic.BaseModel):
         default=DIRECTOR_SECURITY_BOTS, ge=DIRECTOR_SECURITY_BOTS_MIN, le=DIRECTOR_SECURITY_BOTS_MAX
     )
     puppets: int = pydantic.Field(default=0, ge=0, le=PUPPETS_MAX)
+    # ``puppets`` is the older name of ``puppets_security``; both give the Security puppet count.
+    puppets_security: int | None = pydantic.Field(default=None, ge=0, le=PUPPETS_MAX, exclude=True)
+    puppets_insurgent: int = pydantic.Field(default=0, ge=0, le=PUPPETS_MAX)
     puppet_fire: bool = True
     puppet_hold: bool = False
     puppet_intents: bool = False
@@ -237,6 +258,11 @@ class BaselineRequest(pydantic.BaseModel):
     @classmethod
     def _known_strategy(cls, value: dict[str, float] | None) -> dict[str, float] | None:
         return _checked_strategy(value)
+
+    @pydantic.model_validator(mode="after")
+    def _consistent_puppets(self) -> BaselineRequest:
+        _merged_puppet_counts(self)
+        return self
 
     @pydantic.field_validator("map")
     @classmethod
@@ -594,6 +620,7 @@ async def _post_baseline(request: web.Request) -> web.Response:
         director_cache_seconds=baseline.director_cache_seconds,
         director_security_bots=baseline.director_security_bots,
         puppets=baseline.puppets,
+        puppets_insurgent=baseline.puppets_insurgent,
         puppet_fire=baseline.puppet_fire,
         puppet_hold=baseline.puppet_hold,
         puppet_intents=baseline.puppet_intents,
@@ -656,6 +683,8 @@ async def _start(
         stored["director_security_bots"] = build.director_security_bots
     if build.puppets:
         stored["puppets"] = build.puppets
+    if build.puppets_insurgent:
+        stored["puppets_insurgent"] = build.puppets_insurgent
     if not build.puppet_fire:
         stored["puppet_fire"] = False
     if build.puppet_hold:

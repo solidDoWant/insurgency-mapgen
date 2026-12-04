@@ -267,6 +267,16 @@ def _security_bots(request: PlaytestInput) -> int:
     return request.director_security_bots if request.director else request.bots_per_team
 
 
+def _has_puppets(request: PlaytestInput) -> bool:
+    """Whether the round loads the puppet plugin and runs the brain: puppets on either team."""
+    return request.puppets > 0 or request.puppets_insurgent > 0
+
+
+def _insurgent_bots(request: PlaytestInput) -> int:
+    """How many bots play Insurgent: the stock count less the Insurgent puppets."""
+    return max(1, request.bots_per_team - request.puppets_insurgent)
+
+
 class _RoundConsole:
     """The round server's console: lines read from its stdout, commands written to its stdin."""
 
@@ -465,7 +475,7 @@ class BuildActivities:
                 wave_seconds=request.director_wave_seconds,
                 cache_range=request.director_cache_range,
                 cache_seconds=request.director_cache_seconds,
-                puppets=request.puppets > 0,
+                puppets=_has_puppets(request),
             )
         except OSError as exc:
             raise infrastructure(f"could not prepare the server clone: {exc}") from exc
@@ -511,7 +521,7 @@ class BuildActivities:
                 wave_seconds=request.director_wave_seconds,
                 cache_range=request.director_cache_range,
                 cache_seconds=request.director_cache_seconds,
-                puppets=request.puppets > 0,
+                puppets=_has_puppets(request),
             )
         except OSError as exc:
             raise infrastructure(f"could not install SourceMod into the server clone: {exc}") from exc
@@ -682,7 +692,7 @@ class BuildActivities:
 
     async def _puppet_sim_map(self, request: PlaytestInput, root: Path) -> SimMap | None:
         """The simulator map the puppet brains play on; ``None`` without puppets."""
-        if not request.puppets:
+        if not _has_puppets(request):
             return None
         try:
             return await asyncio.to_thread(self._build_puppet_sim_map, request.map_name, root)
@@ -766,7 +776,7 @@ class BuildActivities:
         to the build folder.
         """
         with contextlib.ExitStack() as brains:
-            if request.puppets and sim_map is not None:
+            if _has_puppets(request) and sim_map is not None:
                 brain = BrainServer(
                     attacker_brain(
                         sim_map,
@@ -783,7 +793,7 @@ class BuildActivities:
                     brains.enter_context(brain)
                 except OSError as exc:
                     raise infrastructure(f"the puppet brain could not listen: {exc}") from exc
-                pt.write_puppet_config(root, request.puppets, brain.url)
+                pt.write_puppet_config(root, request.puppets, brain.url, insurgent_count=request.puppets_insurgent)
                 result.files.append(recording_name(number))
             await self._play_round_server(request, folder, number, root, result, locator)
 
@@ -919,10 +929,10 @@ class BuildActivities:
         security_bots = _security_bots(request)
         try:
             started = (
-                await self._start_push_bots(con, request.bots_per_team, since, security_bots)
+                await self._start_push_bots(con, _insurgent_bots(request), since, security_bots)
                 if request.mode == "push"
                 else await self._start_bots(
-                    con, request.bots_per_team, since, security_bots, puppets=request.puppets > 0
+                    con, _insurgent_bots(request), since, security_bots, puppets=request.puppets > 0
                 )
             )
             if not started:
@@ -1109,7 +1119,7 @@ class BuildActivities:
         await self._await_quiet(con)
         security_bots = _security_bots(request)
         if not await self._start_bots(
-            con, request.bots_per_team, reloaded_at, security_bots, first_line, puppets=request.puppets > 0
+            con, _insurgent_bots(request), reloaded_at, security_bots, first_line, puppets=request.puppets > 0
         ):
             result.status = "bot_round_failed"
             result.errors.append("no bot joined after the map was loaded again; console tail:\n" + "\n".join(con.tail))

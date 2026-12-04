@@ -81,6 +81,8 @@ class BuildInput:
     director_security_bots: int = DIRECTOR_SECURITY_BOTS
     # Security puppet players the puppet brain drives; 0 plays Security with bots.
     puppets: int = 0
+    # Insurgent puppet players; the Insurgent bots fill the other places up to ``bots_per_team``.
+    puppets_insurgent: int = 0
     # False sends every puppet command with fire off; the puppets still walk their route.
     puppet_fire: bool = True
     # True keeps the puppets where they spawn, with fire off.
@@ -132,6 +134,7 @@ class PlaytestInput:
     director_cache_seconds: int = DIRECTOR_CACHE_SECONDS
     director_security_bots: int = DIRECTOR_SECURITY_BOTS
     puppets: int = 0
+    puppets_insurgent: int = 0
     puppet_fire: bool = True
     puppet_hold: bool = False
     puppet_intents: bool = False

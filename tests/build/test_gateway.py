@@ -1220,3 +1220,50 @@ def test_an_engine_check_without_plugin_source_runs_the_baked_plugin(tmp_path: P
             assert body["summary"]["plugin_sha256"] is None
 
     asyncio.run(go())
+
+
+def test_puppets_security_is_the_same_option_as_puppets() -> None:
+    assert read_upload(make_tar(good_files(puppets_security=6)))[0].puppets == 6
+    assert read_baseline_request(baseline_body(map="ministry", puppets_security=6)).puppets == 6
+    assert read_upload(make_tar(good_files(puppets=6, puppets_security=6)))[0].puppets == 6
+
+
+def test_puppets_and_puppets_security_with_different_counts_are_refused() -> None:
+    with pytest.raises(UploadError):
+        read_upload(make_tar(good_files(puppets=3, puppets_security=6)))
+    with pytest.raises(UploadError):
+        read_baseline_request(baseline_body(map="ministry", puppets=3, puppets_security=6))
+
+
+@pytest.mark.parametrize("value", [-1, 33, "2", True])
+def test_the_puppets_insurgent_option_refuses_values_outside_its_limits(value: object) -> None:
+    with pytest.raises(UploadError):
+        read_upload(make_tar(good_files(puppets_insurgent=value)))
+    with pytest.raises(UploadError):
+        read_baseline_request(baseline_body(map="ministry", puppets_insurgent=value))
+
+
+def test_the_puppets_insurgent_option_leaves_a_place_for_a_bot() -> None:
+    assert read_upload(make_tar(good_files(bots_per_team=6, puppets_insurgent=5)))[0].puppets_insurgent == 5
+    with pytest.raises(UploadError):
+        read_upload(make_tar(good_files(bots_per_team=6, puppets_insurgent=6)))
+    with pytest.raises(UploadError):
+        read_baseline_request(baseline_body(map="ministry", bots_per_team=6, puppets_insurgent=6))
+
+
+def test_the_puppets_insurgent_option_reaches_the_request_record_and_defaults_to_none(tmp_path: Path) -> None:
+    assert read_upload(make_tar(good_files()))[0].puppets_insurgent == 0
+    assert read_baseline_request(baseline_body(map="ministry")).puppets_insurgent == 0
+
+    async def go() -> None:
+        async with gateway(tmp_path) as (http, client):
+            resp = await http.post(
+                "/baselines", data=baseline_body(map="ministry", puppets_security=6, puppets_insurgent=2), headers=AUTH
+            )
+            assert resp.status == 202, await resp.text()
+            build_id = (await resp.json())["build_id"]
+            await finished(http, client, build_id)
+            stored = json.loads((tmp_path / build_id / "request.json").read_text())
+            assert (stored["puppets"], stored["puppets_insurgent"]) == (6, 2)
+
+    asyncio.run(go())

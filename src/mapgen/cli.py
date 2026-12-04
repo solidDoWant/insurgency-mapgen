@@ -382,6 +382,7 @@ def _remote_build(arguments: argparse.Namespace) -> int:
             objective_check=arguments.objective_check,
             director=director,
             puppets=arguments.puppets,
+            puppets_insurgent=arguments.puppets_insurgent,
             puppet_fire=not arguments.no_puppet_fire,
             puppet_hold=arguments.puppet_hold,
             puppet_intents=arguments.puppet_intents,
@@ -475,6 +476,7 @@ def _loop(arguments: argparse.Namespace, registry: Registry) -> int:
         director_cache_seconds=DIRECTOR_CACHE_SECONDS,
         director_security_bots=DIRECTOR_SECURITY_BOTS,
         puppets=0,
+        puppets_insurgent=0,
         no_puppet_fire=False,
         puppet_hold=False,
         puppet_intents=False,
@@ -1004,6 +1006,14 @@ def _add_remote_build_parser(commands: "argparse._SubParsersAction[argparse.Argu
         choices=range(DIRECTOR_SECURITY_BOTS_MIN, DIRECTOR_SECURITY_BOTS_MAX + 1),
         metavar=f"{{{DIRECTOR_SECURITY_BOTS_MIN}..{DIRECTOR_SECURITY_BOTS_MAX}}}",
         help=f"with --director, how many Security bots play the round (default {DIRECTOR_SECURITY_BOTS})",
+    )
+    remote.add_argument(
+        "--puppets-insurgent",
+        type=int,
+        default=0,
+        choices=range(0, PUPPETS_MAX + 1),
+        metavar=f"{{0..{PUPPETS_MAX}}}",
+        help="Insurgent puppet players; the Insurgent bots fill the other places of --bots-per-team (default 0)",
     )
     remote.add_argument(
         "--puppets",
