@@ -85,9 +85,12 @@ RECORDING_FILE = "puppets-round-{number}.json"
 # The slots of a round: puppets take the first `PUPPET_SLOTS`, every other player the rest. A Source server
 # holds at most 64 players.
 PUPPET_SLOTS = 32
-# A puppet that is told to walk to the next nav area and moves less than `BLOCKED_UNITS` in `BLOCKED_SECONDS`
-# is held by something the nav mesh does not show (a prop in a doorway, say): the edge it tried is
-# avoided for the rest of the round, so the walk takes another way when there is one.
+# A puppet that is told to walk toward the same area for `BLOCKED_SECONDS` and is then less than `BLOCKED_UNITS`
+# from where it stood `BLOCKED_SECONDS` before, on the floor plan, is held by something the nav mesh does not
+# show (a prop in a doorway, say): the edge it tries is avoided for the rest of the round, so the walk takes
+# another way when there is one. The plugin's stuck recovery makes a held puppet jump and step aside and
+# come back, and can take it into the next nav area and back: neither the height, nor the way it went
+# meanwhile, nor the area it stands in counts.
 BLOCKED_SECONDS = 6.0
 BLOCKED_UNITS = 24.0
 AGENT_SLOTS = 64
@@ -133,6 +136,12 @@ def area_locator(sim_map: SimMap) -> Callable[[Vec3], int]:
         return int(ids[np.lexsort((ids, height, np.round(gap, 3)))[0]])
 
     return locate
+
+
+@dataclass
+class _Walk:
+    area: int
+    samples: list[tuple[float, float, float]]
 
 
 @dataclass
@@ -307,8 +316,8 @@ class PuppetBrain:
         self._restarted: set[int] = set()
         self._slots: dict[int, _Slots] = {}
         self._blocked: set[tuple[int, int]] = set()
-        # Per (team, player): the edge of the last walk order, where the puppet was and since when.
-        self._walks: dict[tuple[int, int], tuple[tuple[int, int], Vec3, float, float]] = {}
+        # Per (team, player): the area of the last walk order and the puppet's (time, x, y) since then.
+        self._walks: dict[tuple[int, int], _Walk] = {}
         self._aim_errors = AimErrors(seed)
         self._last_time = -1.0
         self._rounds: list[_Round] = []
@@ -378,7 +387,7 @@ class PuppetBrain:
             o = by_player[player]
             try:
                 step = next_area(self._graph, o.nav_area, path.area, self._blocked)
-                if step != o.nav_area and self._held((team, player), (o.nav_area, step), o):
+                if step != o.nav_area and self._held((team, player), path.area, o):
                     self._blocked.add((o.nav_area, step))
                     step = next_area(self._graph, o.nav_area, path.area, self._blocked)
                     self._walks.pop((team, player), None)
@@ -398,15 +407,23 @@ class PuppetBrain:
             ]
         return wire
 
-    def _held(self, key: tuple[int, int], edge: tuple[int, int], o: Observation) -> bool:
-        """Whether the puppet has been told to take `edge` for `BLOCKED_SECONDS` without leaving its place."""
+    def _held(self, key: tuple[int, int], area: int, o: Observation) -> bool:
+        """Whether the puppet, told to walk toward `area` for `BLOCKED_SECONDS`, is still within `BLOCKED_UNITS`
+        of where it stood then, on the floor plan."""
         walk = self._walks.get(key)
         # A gap in the orders means the puppet was told something else meanwhile: start counting again.
-        if walk is None or walk[0] != edge or o.time - walk[3] > 1.0 or math.dist(walk[1], o.position) >= BLOCKED_UNITS:
-            self._walks[key] = (edge, o.position, o.time, o.time)
+        if walk is None or walk.area != area or o.time - walk.samples[-1][0] > 1.0:
+            self._walks[key] = _Walk(area, [(o.time, o.position[0], o.position[1])])
             return False
-        self._walks[key] = (edge, walk[1], walk[2], o.time)
-        return o.time - walk[2] >= BLOCKED_SECONDS
+        samples = walk.samples
+        samples.append((o.time, o.position[0], o.position[1]))
+        since = o.time - BLOCKED_SECONDS + 1e-6
+        while len(samples) > 1 and samples[1][0] <= since:
+            samples.pop(0)
+        then = samples[0]
+        if then[0] > since:
+            return False
+        return math.hypot(o.position[0] - then[1], o.position[1] - then[2]) < BLOCKED_UNITS
 
     def _clear_blast(self, wire: WireCommand, observation: Observation, charge: PlantedCharge) -> WireCommand:
         """Sends a puppet inside the blast radius, or walking into it, toward the nearest area outside it."""
