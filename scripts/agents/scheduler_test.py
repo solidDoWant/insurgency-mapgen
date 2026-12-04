@@ -33,9 +33,9 @@ MILESTONES = {MS1: 1, MS2: 2}
 
 
 def issue(n, title=None, status="status:todo", milestone=MS1, labels=(), parent=None, blocked_by=(), author="solidDoWant",
-          sub_issues=0):
+          sub_issues=0, comments=0):
     lab = set(labels) | ({status} if status else set())
-    return s.Issue(n, title or f"feat(x): issue {n}", author, lab, milestone, parent, list(blocked_by), sub_issues)
+    return s.Issue(n, title or f"feat(x): issue {n}", author, lab, milestone, parent, list(blocked_by), sub_issues, comments)
 
 
 def review(verdict, commit, url="https://example/r", headline=""):
@@ -346,6 +346,26 @@ class PlanTest(unittest.TestCase):
                 self.assertEqual(keys(plan_for(snap(issues, [changed]), {"sessions": sessions}, cfg=cfg)), ["worker:1"])
             old = {"worker:1": dict(sessions["worker:1"], wait_own={**seen, "at": s.iso(NOW - dt.timedelta(seconds=1800))})}
             self.assertEqual(keys(plan_for(snap(issues, [first]), {"sessions": old}, cfg=cfg)), ["worker:1"])
+
+    def test_blocked_or_question_hand_back_is_not_resumed_on_the_same_failure(self):
+        cfg = s.deep_merge(CFG, {"reviews": False})
+        run = lambda n: {"name": "stage: unit", "url": f"u{n}", "run": "r", "check_id": n, "conclusion": "FAILURE"}
+        for auto in (False, True):
+            for state in ("blocked", "question"):
+                first = pr(10, 1, check="failure", auto=auto, failed=[run(1)])
+                issues = [issue(1, status="status:in-review", comments=2)]
+                stalled = s.stalled_state(first, issues[0])
+                sessions = {"worker:1": {"role": "issue-worker", "issue": 1, "stalled_on": stalled,
+                                         "handoff": {"state": state}}}
+                for _ in range(3):
+                    self.assertEqual(keys(plan_for(snap(issues, [first]), {"sessions": sessions}, cfg=cfg)), [])
+                # A new check run, a new head, a new status or a new comment routes the PR again.
+                new_run = pr(10, 1, check="failure", auto=auto, failed=[run(2)])
+                new_head = pr(10, 1, head="g" * 40, check="failure", auto=auto, failed=[run(1)])
+                for changed in (new_run, new_head):
+                    self.assertEqual(keys(plan_for(snap(issues, [changed]), {"sessions": sessions}, cfg=cfg)), ["worker:1"])
+                for other in (issue(1, status="status:todo", comments=2), issue(1, status="status:in-review", comments=3)):
+                    self.assertEqual(keys(plan_for(snap([other], [first]), {"sessions": sessions}, cfg=cfg)), ["worker:1"])
 
     def test_pr_listing_undone_steps_is_not_armed_and_goes_to_the_planner(self):
         cfg = s.deep_merge(CFG, {"reviews": False})
