@@ -14,8 +14,9 @@ The command reads two things.
 ## What the command does
 
 1. It picks the held-out maps (4 by default) with `--split-seed`. The other maps are the fit maps.
-2. It fits ten parameters with scipy `differential_evolution` and the seed `--seed`. The parameters and their bounds are in `PARAMETERS` (the same table as `FIT_PARAMETERS` in `mapgen.sim.jaxstock`) and in the report. Five are for the scripted attackers and the shared engagement model. Five are for the stock defenders. The loss is the sum of the EMDs of the fit maps. The fit measures occupancy and kill locations on 256-unit cells, and the report measures them on 64-unit cells. The report header records both cell sizes, and the generations and population of the fit (4 and 2 by default). Each EMD is divided by the EMD between the two engine runs of the same map.
+2. It fits ten parameters with scipy `differential_evolution` and the seed `--seed`. The parameters and their bounds are in `PARAMETERS` (the same table as `FIT_PARAMETERS` in `mapgen.sim.jaxstock`) and in the report. Five are for the scripted attackers and the shared engagement model. Five are for the stock defenders. The loss is the sum of the EMDs of the fit maps. The fit measures occupancy and kill locations on 256-unit cells, and the report measures them on 64-unit cells. The report header records both cell sizes, and the generations and population of the fit (4 and 2 by default). Each EMD is divided by the EMD between the two engine runs of the same map. scipy gives the loss the whole population of a generation at once (`vectorized=True`, `updating="deferred"`). On each fit map, the command plays all the candidates in one batched loop (`jax.vmap` over the parameter vectors). Each candidate gets the same rounds and the same loss as when it plays alone.
 3. It plays `--rounds` simulated rounds (200) on every map with the fitted values, and writes the report to `--out`. It plays each map in batches of `REPORT_CHUNK` rounds (25), so the peak memory does not grow with `--rounds`. The rounds and their seeds do not depend on the batch size, so the report is the same for any size. It prints a line to stderr when each map starts and when each batch ends, with the elapsed seconds and the peak memory of the process.
+4. It writes the wall time of the fit in seconds (`fit_seconds`) to `<report name>.timing.json` beside the report, for example `calibration.timing.json`, and prints it on stderr. The time is not in the report, so the same inputs and seed give the same report bytes.
 
 ## Memory
 
@@ -82,6 +83,12 @@ One loss evaluation on one map was measured before and after the change to the s
 The stock defenders spread out further from the objective, so the simulator's samples cover more cells and the EMDs take longer. The first batch on a map also builds the walk table and compiles the loop, which takes about a minute.
 
 With ten parameters and a population multiplier of 2, scipy's population has 20 members. With 4 generations, a fit makes about 100 evaluations. On 9 fit maps of the size of `ministry_coop`, that is about 2.8 hours on the VM's CPU (100 times 9 times 11.2 seconds), plus about one minute per map for the first batch. The report header records these numbers in `fit_cost`. If the fit is too slow, use fewer generations first, and then a lower multiplier.
+
+### The batched fit
+
+The fit plays the population of each generation as one batched loop on each fit map. Each candidate gets the same rounds and the same loss as when it plays alone.
+
+On the VM, the fit was not timed before and after this change. A timing run on 4 shared CPUs used the 26 baselines of 13 maps. It took 1447 seconds only to load the 13 maps, and its fit did not end in 72 minutes. The operator times the fit on the calibration pool, and the numbers are in the calibration issue on GitHub.
 
 ## The screen and its thresholds
 

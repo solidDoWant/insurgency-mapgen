@@ -32,11 +32,11 @@ import resource
 import sys
 import time
 from collections import Counter
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, cast
 
 import numpy as np
 import numpy.typing as npt
@@ -51,7 +51,7 @@ from mapgen.build.suspect import suspect_reasons
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.model.botlog import BotLogError, parse_log, read_log
 from mapgen.sim.calibration_inputs import inputs_block, summary_inputs
-from mapgen.sim.jaxplay import KillLog, Played, SampleLog, kills_of, play, ray_map
+from mapgen.sim.jaxplay import KillLog, Played, SampleLog, kills_of, play_together, prepare, ray_map
 from mapgen.sim.jaxstock import FIT_PARAMETERS, FitInputs, fit_inputs, stock_policies
 from mapgen.sim.map import SimMap
 from mapgen.sim.sanity import RoundFlags, flags_block
@@ -471,27 +471,49 @@ def simulate(
     scripted attackers against the stock defenders. The vector reaches the compiled loop as traced inputs,
     so every vector reuses one compile. The rounds are numbered from `first_round`.
     When `flags` is given, the rounds' sanity flags are appended to it."""
-    inputs = unpack(vector)
+    return simulate_many(item, [vector], rounds=rounds, seed=seed, first_round=first_round, flags=flags)[0]
+
+
+def simulate_many(
+    item: MapInput,
+    vectors: Sequence[Sequence[float] | npt.NDArray[np.float64]],
+    *,
+    rounds: int,
+    seed: int,
+    first_round: int = 0,
+    flags: list[RoundFlags] | None = None,
+) -> list[list[RoundRecord]]:
+    """`simulate` for each parameter vector, played as one batched loop over the vectors: the same rounds
+    and seed for each, so each vector's records are those `simulate` gives it alone. When `flags` is given,
+    each vector's sanity flags are appended to it, in vector order."""
     sim = ray_map(item.sim_map, item.mesh)
-    samples, kills = SampleLog(SAMPLE_SECONDS), KillLog()
-    played = play(
-        sim,
-        lambda agents: stock_policies(
-            sim, attackers=ATTACK, defenders=DEFEND, attack=inputs.attack, defend=inputs.defend
-        ),
-        attackers=item.attackers,
-        defenders=item.defenders,
-        seed=seed,
-        rounds=rounds,
-        first_round=first_round,
-        engagement=inputs.engagement,
-        probes=(samples, kills),
-        reactions={ATTACK: inputs.attacker_reaction, DEFEND: inputs.defender_reaction},
-        rate_scales={DEFEND: inputs.defender_rate_scale},
-    )
-    if flags is not None:
-        flags.append(played.flags())
-    return sampled_records(played, samples, kills)
+    prepared = []
+    for vector in vectors:
+        inputs = unpack(vector)
+        prepared.append(
+            prepare(
+                sim,
+                lambda agents, inputs=inputs: stock_policies(
+                    sim, attackers=ATTACK, defenders=DEFEND, attack=inputs.attack, defend=inputs.defend
+                ),
+                attackers=item.attackers,
+                defenders=item.defenders,
+                seed=seed,
+                rounds=rounds,
+                first_round=first_round,
+                engagement=inputs.engagement,
+                probes=(SampleLog(SAMPLE_SECONDS), KillLog()),
+                reactions={ATTACK: inputs.attacker_reaction, DEFEND: inputs.defender_reaction},
+                rate_scales={DEFEND: inputs.defender_rate_scale},
+            )
+        )
+    out = []
+    for played in play_together(prepared):
+        if flags is not None:
+            flags.append(played.flags())
+        samples, kills = played.probes
+        out.append(sampled_records(played, samples, kills))
+    return out
 
 
 # -- distributions and ranking -------------------------------------------------------
@@ -622,6 +644,37 @@ def _suspect_rounds(block: dict[str, Any]) -> dict[str, list[int]]:
     return {k: v["round_ids"] for k, v in block.items() if isinstance(v, dict) and v["share"] > block["suspect_share"]}
 
 
+def fit_loss(
+    fit_maps: Sequence[MapInput],
+    spreads: Mapping[str, Mapping[str, float | None]],
+    *,
+    rounds: int,
+    seed: int,
+    log: FitLog | None = None,
+) -> Callable[[npt.NDArray[np.float64]], npt.NDArray[np.float64]]:
+    """The fit's loss over a population: a (parameters, candidates) array gives one loss per candidate, the
+    sum over the fit maps of each EMD on `FIT_CELL` cells divided by that map's engine spread (`spreads`).
+    Each map plays the whole population as one batched loop. With `log`, each candidate gets a progress line
+    with the time of the whole population."""
+    engine = {m.name: distributions(_pooled(m), FIT_CELL) for m in fit_maps}
+
+    def loss(population: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
+        began = time.monotonic()
+        vectors = np.asarray(population, dtype=np.float64).reshape(len(PARAMETERS), -1).T
+        totals = np.zeros(len(vectors), dtype=np.float64)
+        for m in fit_maps:
+            for k, records in enumerate(simulate_many(m, list(vectors), rounds=rounds, seed=seed)):
+                for key, value in emd(engine[m.name], distributions(records, FIT_CELL), FIT_CELL).items():
+                    if value is not None:
+                        totals[k] += value / max(spreads[m.name][key] or 0.0, SPREAD_FLOOR)
+        if log is not None:
+            for total in totals:
+                log.evaluated(float(total), began)
+        return totals
+
+    return loss
+
+
 def calibrate(
     maps: Sequence[MapInput],
     *,
@@ -634,8 +687,12 @@ def calibrate(
     population: int = FIT_POPULATION,
     confirmation: dict[str, object] | None = None,
     report_chunk: int = REPORT_CHUNK,
+    timing: dict[str, float] | None = None,
 ) -> dict[str, object]:
     """Fit on the fit maps, then report every map and the ranking agreement on the held-out maps.
+
+    `timing`, when given, gets the fit's wall time in seconds (`fit_seconds`). It is kept out of the report,
+    so the same inputs and seed still give the same bytes (`write_timing` writes it beside the report).
 
     `confirmation` (from `mapgen.sim.confirm.calibration_input`) is carried into the report unchanged: the
     engine's disagreements with simulated strategies are read next to the fit and do not change it.
@@ -657,31 +714,23 @@ def calibrate(
     progress(f"baselines loaded: {len(maps)} maps")
     fit_names, held_names = split(sorted(by_name), split_seed, held_out)
     spreads = {n: _spread(by_name[n]) for n in sorted(by_name)}
-    engine_pooled = {n: distributions(_pooled(by_name[n]), FIT_CELL) for n in fit_names}
-
     fit_log = FitLog()
-
-    def loss(vector: npt.NDArray[np.float64]) -> float:
-        began = time.monotonic()
-        total = 0.0
-        for n in fit_names:
-            sim = distributions(simulate(by_name[n], vector, rounds=fit_rounds, seed=seed), FIT_CELL)
-            for key, value in emd(engine_pooled[n], sim, FIT_CELL).items():
-                if value is not None:
-                    total += value / max(spreads[n][key] or 0.0, SPREAD_FLOOR)
-        fit_log.evaluated(total, began)
-        return total
-
+    began = time.perf_counter()
     result = differential_evolution(
-        loss,
+        # scipy's stubs type only the one-candidate loss.
+        cast(Any, fit_loss([by_name[n] for n in fit_names], spreads, rounds=fit_rounds, seed=seed, log=fit_log)),
         [(lo, hi) for _, lo, hi in PARAMETERS],
         seed=seed,
         maxiter=max_iterations,
         popsize=population,
         polish=False,
-        updating="immediate",
         callback=fit_log.generation,
+        # The loss gets the whole population of a generation at once and plays it as one batched loop.
+        vectorized=True,
+        updating="deferred",
     )
+    if timing is not None:
+        timing["fit_seconds"] = time.perf_counter() - began
     fitted = [float(v) for v in result.x]
     progress("report: simulating each map")
     per_map: dict[str, object] = {}
@@ -775,6 +824,27 @@ def calibrate(
 def write_report(document: dict[str, object], path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(dumps(document))
+
+
+TIMING_SCHEMA_NAME: Final = "sim-calibration-timing"
+TIMING_SCHEMA_VERSION: Final = 1
+
+
+def timing_path(report: Path) -> Path:
+    """Where the wall times of the report at `report` go: beside it, `<stem>.timing.json`."""
+    return report.with_name(f"{report.stem}.timing.json")
+
+
+def write_timing(timing: dict[str, float], report: Path) -> Path:
+    """Write the wall times of a calibration beside its report; they differ from run to run."""
+    path = timing_path(report)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(
+        dumps(
+            {"schema": {"name": TIMING_SCHEMA_NAME, "version": TIMING_SCHEMA_VERSION}, **dict(sorted(timing.items()))}
+        )
+    )
+    return path
 
 
 def load_inputs(
