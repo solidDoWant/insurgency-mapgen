@@ -5,9 +5,9 @@ compares the results with ``tests/fixtures/engine_golden.json``. One round serve
 measurement takes too long, so the check splits the work into runs on up to ``LANES`` round servers that
 play at the same time (a lane plays its runs one after the other):
 
-- ``measure-1`` and ``measure-2``: the measurement steps (``mapgen_puppet_measure_steps``). The weapons
-  are split between them, in sorted order, every other weapon; ``measure-1`` also does the jump and the
-  mantle tries.
+- ``measure-1`` and ``measure-2``: the measurement steps (``mapgen_puppet_measure_steps``): the reloads and
+  the slide of each weapon. The weapons are split between them, in sorted order, every other weapon;
+  ``measure-1`` also does the jump and the mantle tries.
 - ``aim`` then ``fire-control``: the aim test (``mapgen_puppet_measure_wall``: ``AIM_ROUNDS`` standing
   rounds at each of the views of ``AIM_VIEWS``) and the fire-control test, which needs two puppets.
 
@@ -51,6 +51,8 @@ AIM_STANCES = "stand"
 FIRE_CONTROL_PUPPETS = 2
 MEASURE_PUPPETS = 1
 RELOAD_STEPS = ("reload_tactical", "reload_empty", "reload_interrupt")
+# The steps each measurement run does for each of its weapons: the reloads, then the slide.
+WEAPON_STEPS = (*RELOAD_STEPS, "slide")
 BODY_STEPS = ("jump", "mantle")
 AIM_RUN = "aim"
 FIRE_CONTROL_RUN = "fire-control"
@@ -158,9 +160,9 @@ def plan(weapons: Mapping[str, str]) -> list[list[EngineRun]]:
     """The lanes of one check; each lane is a list of runs played one after the other."""
     names = check_weapons(weapons)
     first, second = names[0::2], names[1::2]
-    lanes = [[_measure_run("measure-1", (*BODY_STEPS, *RELOAD_STEPS), first)]]
+    lanes = [[_measure_run("measure-1", (*BODY_STEPS, *WEAPON_STEPS), first)]]
     if second:
-        lanes.append([_measure_run("measure-2", RELOAD_STEPS, second)])
+        lanes.append([_measure_run("measure-2", WEAPON_STEPS, second)])
     aim = EngineRun(
         name=AIM_RUN,
         puppets=MEASURE_PUPPETS,

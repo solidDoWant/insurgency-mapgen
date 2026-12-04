@@ -121,8 +121,9 @@ def test_measure_fixture_has_one_station_for_each_ledge_height_in_front_of_a_led
     stations = {e["targetname"]: e for e in vmf.entities if e["classname"] == "info_target"}
     heights = list(range(32, 129, 4))
     fire = ["measure_fire_shooter", "measure_fire_teammate", "measure_fire_target", "measure_fire_aside"]
+    slide = ["measure_slide", "measure_slide_up", "measure_slide_down"]
     assert sorted(stations) == sorted(
-        ["measure_jump", "measure_reload", *fire, *(f"measure_mantle_{h}" for h in heights)]
+        ["measure_jump", "measure_reload", *fire, *slide, *(f"measure_mantle_{h}" for h in heights)]
     )
     boxes = [b.get_bbox() for b in vmf.brushes]
     for height in heights:
@@ -205,3 +206,25 @@ def test_every_aim_view_from_the_wall_test_station_strikes_the_damageable_aim_wa
         to_wall = _first_hit(aim, eye, direction)
         # Far enough that a few units between the eye and the muzzle shift the angle little.
         assert 120.0 <= to_wall < _first_hit(world, eye, direction), (pitch, yaw)
+
+
+def test_measure_fixture_has_a_clear_slide_lane_and_a_ramp_to_slide_up_and_down() -> None:
+    vmf = load_vmf("fixture_measure")
+    stations = {e["targetname"]: e for e in vmf.entities if e["classname"] == "info_target"}
+    flat = stations["measure_slide"].get_origin()
+    # Two sprints and two slides fit: 1600 units east of the station with nothing standing in a player's
+    # path (32 units wide, 72 high).
+    for low, high in (b.get_bbox() for b in vmf.brushes):
+        crosses = low.x < flat.x + 1600 and high.x > flat.x and low.y < flat.y + 16 and high.y > flat.y - 16
+        assert not (crosses and high.z > 0 and low.z < 72)
+    sides = [s for b in vmf.brushes for s in b.sides if s.is_disp]
+    (ramp,) = sides
+    heights = [ramp[x, 0].distance for x in range(ramp.disp_size)]
+    assert heights[0] == 0
+    assert heights[-1] == 160
+    assert heights == sorted(heights)
+    up, down = stations["measure_slide_up"], stations["measure_slide_down"]
+    assert up.get_origin().y == down.get_origin().y
+    assert down["angles"] == "0 180 0"
+    # The down station stands on the platform at the ramp's top: 16 units of slab under the 160 of rise.
+    assert down.get_origin().z == 16 + 160 + 8

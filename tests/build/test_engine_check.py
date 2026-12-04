@@ -49,13 +49,13 @@ def test_each_weapon_is_measured_in_exactly_one_measurement_run() -> None:
     assert len(measured) == len(set(measured))
 
 
-def test_jump_and_mantle_run_once_and_every_reload_step_runs_in_both_measurement_runs() -> None:
+def test_jump_and_mantle_run_once_and_every_reload_and_slide_step_runs_in_both_measurement_runs() -> None:
     runs = _runs(plan(WEAPONS))
     first = _convars(runs["measure-1"])["mapgen_puppet_measure_steps"].split(",")
     second = _convars(runs["measure-2"])["mapgen_puppet_measure_steps"].split(",")
-    reloads = ["reload_tactical", "reload_empty", "reload_interrupt"]
-    assert first == ["jump", "mantle", *reloads]
-    assert second == reloads
+    weapon_steps = ["reload_tactical", "reload_empty", "reload_interrupt", "slide"]
+    assert first == ["jump", "mantle", *weapon_steps]
+    assert second == weapon_steps
 
 
 def test_one_weapon_needs_only_two_round_servers() -> None:
