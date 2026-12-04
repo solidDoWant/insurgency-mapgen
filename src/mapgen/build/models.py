@@ -35,8 +35,9 @@ DIRECTOR_SECURITY_BOTS_MAX = 8
 PUPPETS_MAX = 32
 
 BuildState = Literal["queued", "running", "succeeded", "failed"]
-# A build compiles our map; a baseline plays a stock map with its shipped nav.
-BuildKind = Literal["build", "baseline"]
+# A build compiles our map; a baseline plays a stock map with its shipped nav; an engine check plays the
+# measurement fixture with the measurement puppet.
+BuildKind = Literal["build", "baseline", "engine_check"]
 # The game mode a round server starts: ``push`` is for stock-map baselines only.
 RoundMode = Literal["checkpoint", "push"]
 FailureKind = Literal[
@@ -47,6 +48,7 @@ FailureKind = Literal[
     "map_load_failed",
     "bot_round_failed",
     "objective_check_failed",
+    "engine_check_failed",
     "infrastructure",
 ]
 
@@ -340,9 +342,51 @@ class BuildSummary:
     # Why the timed rounds were not played; ``None`` when they were.
     rounds_skipped: Literal["objective_check_failed"] | None = None
     patch_version: str | None = None
+    # Engine checks only: each round-server run, and whether the compiled fixture came from the cache.
+    engine_runs: list[EngineRunResult] = field(default_factory=list)
+    bsp_cached: bool | None = None
     # The builder image tag of the worker that ran the build (``None`` when the worker did not know it).
     builder_tag: str | None = None
     files: list[str] = field(default_factory=list)
+    schema_version: int = SCHEMA_VERSION
+
+
+@dataclass
+class EngineCheckInput:
+    """What the gateway hands to EngineCheck. The fixture's VMF and map script are already in the build folder."""
+
+    build_id: str
+    map_name: str
+    # The weapons the check measures: classname to weapon class, from the golden file.
+    weapons: dict[str, str]
+    schema_version: int = SCHEMA_VERSION
+
+
+# How one round-server run of an engine check ended: ``crashed`` when the server exited or never
+# became ready, ``timeout`` when the plugin did not finish in time.
+EngineRunStatus = Literal["ok", "crashed", "timeout"]
+
+
+@dataclass
+class EngineRunResult:
+    name: str
+    status: EngineRunStatus
+    # Wall seconds from the server start to the end of the run.
+    seconds: float
+    error: str | None = None
+
+
+@dataclass
+class EngineCheckResult:
+    """``compile_failed`` when the fixture did not compile; ``measure.json`` and ``aim.json`` are in ``files``."""
+
+    status: Literal["ok", "compile_failed", "runs_failed", "unreadable"]
+    # True when the compiled fixture came from the cache.
+    bsp_cached: bool = False
+    compile_seconds: float = 0.0
+    runs: list[EngineRunResult] = field(default_factory=list)
+    files: list[str] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
     schema_version: int = SCHEMA_VERSION
 
 

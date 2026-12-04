@@ -32,6 +32,7 @@ from mapgen.build.gateway import (
     create_app,
     prune_builds,
     read_baseline_request,
+    read_engine_check_upload,
     read_upload,
     set_token,
     store_upload,
@@ -41,13 +42,16 @@ from mapgen.build.models import (
     BuildSummary,
     CompileInput,
     CompileResult,
+    EngineCheckInput,
+    EngineCheckResult,
+    EngineRunResult,
     PlaytestInput,
     PlaytestResult,
     RoundResult,
     SummaryInput,
 )
 from mapgen.build.summary import write_summary
-from mapgen.build.workflow import Baseline, BuildMap
+from mapgen.build.workflow import Baseline, BuildMap, EngineCheck
 from mapgen.sim import evolve
 from tests.build.temporal_server import start_test_server
 
@@ -83,6 +87,8 @@ PUPPETS: dict[str, int] = {}
 COMPILED: list[str] = []
 FROM_BUILD: dict[str, str | None] = {}
 ROUNDS_ASKED: dict[str, int] = {}
+# The weapon table the engine_check activity received, by build id.
+ENGINE_WEAPONS: dict[str, dict[str, str]] = {}
 
 
 def good_files(**options: Any) -> dict[str, bytes]:
@@ -141,12 +147,28 @@ def activities(root: Path, compile_status: str) -> list[Callable[..., Any]]:
         rounds = [RoundResult(minutes=15.0, end_reason="time", kills=30, stuck_events=3, bots=12)] * arg.rounds
         return PlaytestResult(status="ok", rounds=rounds, files=["server.log"])
 
+    @activity.defn(name="engine_check")
+    async def engine_check(arg: EngineCheckInput) -> EngineCheckResult:
+        ENGINE_WEAPONS[arg.build_id] = dict(arg.weapons)
+        folder = root / arg.build_id
+        for name in ("measure.json", "aim.json", "engine-aim.log", f"{arg.map_name}.bsp"):
+            (folder / name).write_text("made-by-this-test\n")
+        failed = "weapon_crashes" in arg.weapons
+        runs = [EngineRunResult(name="aim", status="crashed" if failed else "ok", seconds=12.5)]
+        return EngineCheckResult(
+            status="runs_failed" if failed else "ok",
+            bsp_cached=True,
+            runs=runs,
+            files=["aim.json", "engine-aim.log", "measure.json"],
+            errors=["aim: crashed: the server exited"] if failed else [],
+        )
+
     @activity.defn(name="write_summary")
     async def write(arg: SummaryInput) -> None:
         arg.summary.builder_tag = "sha-0123456789ab"
         write_summary(arg.summary, root / arg.summary.build_id)
 
-    return [compile_, playtest, baseline, write]
+    return [compile_, playtest, baseline, engine_check, write]
 
 
 @asynccontextmanager
@@ -161,7 +183,7 @@ async def gateway(
                 async with Worker(
                     env.client,
                     task_queue=TASK_QUEUE,
-                    workflows=[BuildMap, Baseline],
+                    workflows=[BuildMap, Baseline, EngineCheck],
                     activities=activities(root, compile_status),
                 ):
                     yield http, env.client
@@ -1023,3 +1045,93 @@ def test_a_gateway_without_its_token_answers_503_and_is_not_ready(tmp_path: Path
                 assert resp.status == 401
 
     asyncio.run(go())
+
+
+FIXTURE = "fixture_measure"
+CHECK_WEAPONS = {"weapon_m4a1": "rifle", "weapon_m590": "shotgun"}
+
+
+def engine_check_files(**options: Any) -> dict[str, bytes]:
+    fields = {"map_name": FIXTURE, "weapons": CHECK_WEAPONS, **options}
+    return {
+        f"{fields['map_name']}.vmf": b"versioninfo {}\n",
+        f"{fields['map_name']}.txt": b'"checkpoint" {}\n',
+        "options.json": json.dumps(fields).encode(),
+    }
+
+
+def test_an_engine_check_is_stored_started_and_serves_its_results_but_not_the_map(tmp_path: Path) -> None:
+    async def go() -> None:
+        async with gateway(tmp_path) as (http, client):
+            resp = await http.post("/engine-checks", data=make_tar(engine_check_files()), headers=AUTH)
+            assert resp.status == 202, await resp.text()
+            build_id = (await resp.json())["build_id"]
+            assert (tmp_path / build_id / f"{FIXTURE}.vmf").read_bytes() == b"versioninfo {}\n"
+            started = await client.get_workflow_handle(build_id).describe()
+            assert started.workflow_type == "EngineCheck"
+            body = await finished(http, client, build_id)
+            assert ENGINE_WEAPONS[build_id] == CHECK_WEAPONS
+            assert body["state"] == "succeeded"
+            assert body["summary"]["kind"] == "engine_check"
+            assert body["summary"]["timescale"] == 4
+            assert body["summary"]["bsp_cached"] is True
+            assert body["summary"]["engine_runs"] == [{"name": "aim", "status": "ok", "seconds": 12.5, "error": None}]
+            assert body["files"] == ["aim.json", "engine-aim.log", "measure.json", "summary.json"]
+            measure = await http.get(f"/builds/{build_id}/measure.json", headers=AUTH)
+            assert await measure.read() == b"made-by-this-test\n"
+            for name in (f"{FIXTURE}.bsp", "request.json"):
+                assert (await http.get(f"/builds/{build_id}/{name}", headers=AUTH)).status == 404, name
+
+    asyncio.run(go())
+
+
+def test_an_engine_check_with_a_failed_run_fails_and_names_the_run(tmp_path: Path) -> None:
+    async def go() -> None:
+        async with gateway(tmp_path) as (http, client):
+            weapons = {**CHECK_WEAPONS, "weapon_crashes": "rifle"}
+            data = make_tar(engine_check_files(weapons=weapons))
+            resp = await http.post("/engine-checks", data=data, headers=AUTH)
+            assert resp.status == 202, await resp.text()
+            body = await finished(http, client, (await resp.json())["build_id"])
+            assert body["state"] == "failed"
+            assert body["failure"] == "engine_check_failed"
+            assert body["summary"]["errors"] == ["aim: crashed: the server exited"]
+            assert "measure.json" in body["files"]
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"map_name": "fixture_box"},
+        {"weapons": {}},
+        {"weapons": {"weapon_m4a1": "pistol"}},
+        {"weapons": {f"weapon_w{i}": "rifle" for i in range(9)}},
+        {"rounds": 3},
+    ],
+)
+def test_an_engine_check_the_service_cannot_plan_is_refused_and_nothing_is_stored(
+    tmp_path: Path, options: dict[str, Any]
+) -> None:
+    files = engine_check_files(**options)
+    with pytest.raises(UploadError):
+        read_engine_check_upload(make_tar(files))
+
+    async def go() -> None:
+        async with gateway(tmp_path, worker=False) as (http, _):
+            resp = await http.post("/engine-checks", data=make_tar(files), headers=AUTH)
+            assert resp.status == 400
+            assert not any(tmp_path.iterdir())
+
+    asyncio.run(go())
+
+
+def test_an_engine_check_upload_takes_exactly_the_fixture_s_vmf_and_map_script() -> None:
+    files = engine_check_files()
+    del files[f"{FIXTURE}.txt"]
+    with pytest.raises(UploadError):
+        read_engine_check_upload(make_tar(files))
+    options, members = read_engine_check_upload(make_tar(engine_check_files()))
+    assert options.weapons == CHECK_WEAPONS
+    assert sorted(members) == [f"{FIXTURE}.txt", f"{FIXTURE}.vmf"]

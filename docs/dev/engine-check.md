@@ -4,7 +4,7 @@ For: developers who change the puppet plugin, the puppet brain, the measurement 
 
 The engine check runs the measurement puppet and the aim test in the round server. Then it compares the results with the golden values in `tests/fixtures/engine_golden.json`. A golden value is a number (or a fire mode) that the operator confirmed in the engine, and a tolerance. The file holds only these numbers, never engine output.
 
-The build service does not run the check yet, and CI does not ask for it yet. Today you run the two readers and the comparator on the logs of a measurement run.
+The build service runs the check (`POST /engine-checks`, see [build-gateway.md](build-gateway.md)). CI does not ask for it yet. You can also run the two readers and the comparator on the logs of a measurement run.
 
 ## The runs of one check
 
@@ -19,7 +19,28 @@ Every run plays at `host_timescale 4`. The plugin measures in game time, so the 
 
 The weapons that the check measures, and their weapon classes, are the `weapons` table of `tests/fixtures/engine_golden.json`. The table holds at most 8 weapons, because the `aim` run gives all of them to one round server.
 
-The build service keeps the compiled `fixture_measure` map. It compiles the map again only when the VMF or the compile image changes.
+The build service keeps the compiled `fixture_measure` map. It compiles the map again only when the VMF, the `compile-map` script or the patch version of the game client changes.
+
+A run ends at the plugin's last line: `measure_done`, or the `fire_control` line in the `fire-control` run. A run that has no last line after 10 minutes is a `timeout`. A failed run fails the check, and the summary names it. The other runs still play, and the service writes `measure.json` and `aim.json` from the runs that finished.
+
+## Run the check on the build service
+
+1. Make a tar of the fixture and the weapons table:
+
+   ```text
+   mkdir check
+   cp tests/fixtures/src/fixture_measure.vmf tests/fixtures/src/fixture_measure.txt check/
+   jq '{map_name: "fixture_measure", weapons: .weapons}' tests/fixtures/engine_golden.json > check/options.json
+   tar -C check -czf check.tar.gz fixture_measure.vmf fixture_measure.txt options.json
+   ```
+
+2. Send it to the build service. `MAPGEN_BUILD_URL` and `MAPGEN_BUILD_TOKEN` are the variables that `mapgen remote-build` reads:
+
+   ```text
+   curl -sS -H "Authorization: Bearer $MAPGEN_BUILD_TOKEN" --data-binary @check.tar.gz "$MAPGEN_BUILD_URL/engine-checks"
+   ```
+
+3. Read the build with `GET /builds/<build id>` until its state is `succeeded` or `failed`. Then download `measure.json` and `aim.json`, and compare them with the golden values as in step 3 below.
 
 ## Run the check on a log
 

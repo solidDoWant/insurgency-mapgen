@@ -9,7 +9,8 @@ import pytest
 
 from mapgen.build import aim as aim_reader
 from mapgen.build import measure as measure_reader
-from mapgen.build.engine_check import EngineCheckError, EngineRun, bsp_cache_key, plan, results
+from mapgen.build.engine_check import TIMESCALE, EngineCheckError, EngineRun, bsp_cache_key, plan, results
+from mapgen.build.workflow import ENGINE_TIMESCALE
 
 GOLDEN_FILE = Path(__file__).resolve().parents[1] / "fixtures" / "engine_golden.json"
 WEAPONS = {
@@ -177,3 +178,7 @@ def test_the_results_are_the_same_bytes_twice() -> None:
     assert first[1] is not None
     assert second[1] is not None
     assert aim_reader.to_json(first[1]) == aim_reader.to_json(second[1])
+
+
+def test_the_summary_records_the_timescale_the_runs_play_at() -> None:
+    assert ENGINE_TIMESCALE == TIMESCALE

@@ -1,7 +1,9 @@
-"""The BuildMap and Baseline workflows, each ending in a summary.json.
+"""The BuildMap, Baseline and EngineCheck workflows, each ending in a summary.json.
 
 BuildMap compiles our map, then playtests it. Baseline plays a stock map from
-the server clone with its shipped nav, for the stuck-rate baseline.
+the server clone with its shipped nav, for the stuck-rate baseline. EngineCheck
+plays the measurement fixture with the measurement puppet
+(``mapgen.build.engine_check``).
 
 Workflow code is deterministic: files, processes and the clock are touched
 only in activities. Activities are declared by name so the workflow does not
@@ -26,6 +28,8 @@ from mapgen.build.models import (
     BuildSummary,
     CompileInput,
     CompileResult,
+    EngineCheckInput,
+    EngineCheckResult,
     FailureKind,
     PlaytestInput,
     PlaytestResult,
@@ -36,6 +40,10 @@ from mapgen.build.models import (
 
 COMPILE_MINUTES = 60
 PLAYTEST_EXTRA_MINUTES = 30
+# A cold compile of the fixture, then two runs one after the other on one round server, with slack.
+ENGINE_CHECK_MINUTES = 60
+# The engine check's host_timescale (``mapgen.build.engine_check.TIMESCALE``); workflow code imports no worker code.
+ENGINE_TIMESCALE = 4
 HEARTBEAT = timedelta(minutes=2)
 MAX_ATTEMPTS = 3
 # A crash while loading the map retries once on a fresh clone, then it is the result.
@@ -115,6 +123,37 @@ class Baseline:
     @workflow.run
     async def run(self, build: BuildInput) -> BuildSummary:
         return await _run_with_summary(build, "baseline", lambda summary: _play("baseline", build, summary))
+
+
+@workflow.defn(name="EngineCheck")
+class EngineCheck:
+    """The measurement fixture, compiled or taken from the cache, played by the measurement puppet."""
+
+    @workflow.run
+    async def run(self, check: EngineCheckInput) -> BuildSummary:
+        build = BuildInput(build_id=check.build_id, map_name=check.map_name, rounds=0, timescale=ENGINE_TIMESCALE)
+        return await _run_with_summary(build, "engine_check", lambda summary: _engine_check(check, summary))
+
+
+async def _engine_check(check: EngineCheckInput, summary: BuildSummary) -> None:
+    result: EngineCheckResult = await workflow.execute_activity(
+        "engine_check",
+        check,
+        result_type=EngineCheckResult,
+        start_to_close_timeout=timedelta(minutes=ENGINE_CHECK_MINUTES),
+        heartbeat_timeout=HEARTBEAT,
+        retry_policy=RETRY,
+    )
+    summary.compile_seconds = result.compile_seconds
+    summary.bsp_cached = result.bsp_cached
+    summary.engine_runs = result.runs
+    summary.files += result.files
+    if result.status == "ok":
+        summary.state = "succeeded"
+    elif result.status == "compile_failed":
+        _fail(summary, "compile_error", result.errors)
+    else:
+        _fail(summary, "engine_check_failed", result.errors)
 
 
 async def _play(activity: str, build: BuildInput, summary: BuildSummary) -> None:

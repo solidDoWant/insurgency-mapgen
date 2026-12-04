@@ -8,6 +8,10 @@ volume, starts ``BuildMap`` and serves what the build produced.
   ``options.json``; returns the new build id.
 - ``POST /baselines``: JSON ``{map, rounds, round_minutes, bots_per_team, timescale, tickrate, mode}``;
   plays a stock map with its shipped nav and returns the new build id.
+- ``POST /engine-checks``: a tar of ``<map>.vmf``, ``<map>.txt`` and ``options.json``
+  (``{map_name, weapons}``) of the measurement fixture; runs the engine check
+  (``mapgen.build.engine_check``) and returns the new build id. Its ``measure.json`` and
+  ``aim.json`` are served like any artifact.
 - ``GET /builds/<id>``: the build's state and summary.
 - ``GET /builds/<id>/<file>``: one artifact.
 - ``GET /healthz``: 200 when Temporal answers, with the gateway's builder image tag; the only call
@@ -43,6 +47,7 @@ from temporalio.client import Client, WorkflowExecutionStatus
 from temporalio.service import RPCError, RPCStatusCode
 from ulid import ULID
 
+from mapgen.build import engine_check as ec
 from mapgen.build.models import (
     ARTIFACTS_ROOT,
     DIRECTOR_CACHE_RANGE,
@@ -62,6 +67,7 @@ from mapgen.build.models import (
     BuildInput,
     BuildKind,
     BuildSummary,
+    EngineCheckInput,
     RoundMode,
     builder_tag,
 )
@@ -100,6 +106,14 @@ ARTIFACT_NAMES = (
 )
 # A baseline plays a stock map: only its log and summary are ours to serve, never the map or its nav.
 BASELINE_ARTIFACT_NAMES = (*ROUND_LOG_NAMES, "summary.json")
+# An engine check serves its runs' logs and its results; the fixture's BSP is ours too, but nobody needs it.
+ENGINE_CHECK_ARTIFACT_NAMES = (
+    "compile.log",
+    *(name for run in ec.RUN_NAMES for name in ec.run_files(run)),
+    ec.MEASURE_FILE,
+    ec.AIM_FILE,
+    "summary.json",
+)
 REQUEST_FILE = "request.json"
 
 _CLIENT: web.AppKey[Client] = web.AppKey("client", Client)
@@ -227,6 +241,33 @@ class BaselineRequest(pydantic.BaseModel):
         return value
 
 
+class EngineCheckOptions(pydantic.BaseModel):
+    """``options.json`` in an engine-check upload."""
+
+    model_config = pydantic.ConfigDict(extra="forbid", strict=True)
+
+    map_name: str
+    # Weapon classname to weapon class: the ``weapons`` table of the golden file.
+    weapons: dict[str, str]
+
+    @pydantic.field_validator("map_name")
+    @classmethod
+    def _measurement_map(cls, value: str) -> str:
+        # The plugin's stations are in this one map.
+        if value != ec.MAP_NAME:
+            raise ValueError(f"map_name must be {ec.MAP_NAME}, got {value!r}")
+        return value
+
+    @pydantic.field_validator("weapons")
+    @classmethod
+    def _plannable(cls, value: dict[str, str]) -> dict[str, str]:
+        try:
+            ec.check_weapons(value)
+        except ec.EngineCheckError as error:
+            raise ValueError(f"weapons: {error}") from error
+        return value
+
+
 class UploadError(ValueError):
     """The upload is not a valid build request."""
 
@@ -243,6 +284,8 @@ def build_created(build_id: str) -> datetime:
 def artifact_names(map_name: str, kind: BuildKind = "build") -> list[str]:
     if kind == "baseline":
         return sorted(BASELINE_ARTIFACT_NAMES)
+    if kind == "engine_check":
+        return sorted(ENGINE_CHECK_ARTIFACT_NAMES)
     return sorted([*(map_name + s for s in ARTIFACT_SUFFIXES), *ARTIFACT_NAMES])
 
 
@@ -303,6 +346,34 @@ def read_upload(data: bytes) -> tuple[BuildOptions, dict[str, bytes]]:
     total size must stay within ``MAX_UPLOAD_BYTES``. Reading stops at the
     fourth member, so the cost does not grow with the member count.
     """
+    members = _read_members(data)
+    try:
+        options = BuildOptions.model_validate_json(members.pop(OPTIONS_FILE))
+    except pydantic.ValidationError as exc:
+        raise UploadError(f"{OPTIONS_FILE}: {exc.errors(include_url=False)}") from exc
+    _check_map_files(members, options.map_name)
+    return options, members
+
+
+def read_engine_check_upload(data: bytes) -> tuple[EngineCheckOptions, dict[str, bytes]]:
+    """The options and the files of an engine-check upload, under the rules of ``read_upload``."""
+    members = _read_members(data)
+    try:
+        options = EngineCheckOptions.model_validate_json(members.pop(OPTIONS_FILE))
+    except pydantic.ValidationError as exc:
+        raise UploadError(f"{OPTIONS_FILE}: {exc.errors(include_url=False)}") from exc
+    _check_map_files(members, options.map_name)
+    return options, members
+
+
+def _check_map_files(members: dict[str, bytes], map_name: str) -> None:
+    expected = {f"{map_name}.vmf", f"{map_name}.txt"}
+    if set(members) != expected:
+        raise UploadError(f"expected exactly {sorted(expected)} and {OPTIONS_FILE}, got {sorted(members)}")
+
+
+def _read_members(data: bytes) -> dict[str, bytes]:
+    """The plain files of an upload tar, ``options.json`` among them; raises ``UploadError``."""
     if len(data) > MAX_UPLOAD_BYTES:
         raise UploadError(f"upload is larger than {MAX_UPLOAD_BYTES} bytes")
     members: dict[str, bytes] = {}
@@ -328,14 +399,7 @@ def read_upload(data: bytes) -> tuple[BuildOptions, dict[str, bytes]]:
 
     if OPTIONS_FILE not in members:
         raise UploadError(f"{OPTIONS_FILE} is missing")
-    try:
-        options = BuildOptions.model_validate_json(members.pop(OPTIONS_FILE))
-    except pydantic.ValidationError as exc:
-        raise UploadError(f"{OPTIONS_FILE}: {exc.errors(include_url=False)}") from exc
-    expected = {f"{options.map_name}.vmf", f"{options.map_name}.txt"}
-    if set(members) != expected:
-        raise UploadError(f"expected exactly {sorted(expected)} and {OPTIONS_FILE}, got {sorted(members)}")
-    return options, members
+    return members
 
 
 def check_reusable(root: Path, options: BuildOptions) -> None:
@@ -419,7 +483,8 @@ def _stored_request(folder: Path) -> tuple[str, BuildKind] | None:
     if not isinstance(stored, dict):
         return None
     name = stored.get("map_name")
-    kind: BuildKind = "baseline" if stored.get("kind") == "baseline" else "build"
+    found = stored.get("kind")
+    kind: BuildKind = found if found in {"baseline", "engine_check"} else "build"
     return (name, kind) if isinstance(name, str) and MAP_NAME.fullmatch(name) else None
 
 
@@ -522,6 +587,28 @@ async def _post_baseline(request: web.Request) -> web.Response:
         puppet_strategy=baseline.puppet_strategy,
     )
     return await _start(request, "Baseline", folder, build, kind="baseline")
+
+
+async def _post_engine_check(request: web.Request) -> web.Response:
+    try:
+        data = await request.read()
+    except web.HTTPRequestEntityTooLarge:
+        return _error(413, f"upload is larger than {MAX_UPLOAD_BYTES} bytes")
+    try:
+        options, files = await asyncio.to_thread(read_engine_check_upload, data)
+    except UploadError as exc:
+        return _error(400, str(exc))
+    build_id = new_build_id()
+    folder = request.app[_ROOT] / build_id
+    try:
+        store_upload(folder, files)
+    except UploadError as exc:
+        return _error(400, str(exc))
+    stored = {"kind": "engine_check", "map_name": options.map_name, "weapons": options.weapons}
+    (folder / REQUEST_FILE).write_text(json.dumps(stored, indent=2, sort_keys=True) + "\n")
+    check = EngineCheckInput(build_id=build_id, map_name=options.map_name, weapons=options.weapons)
+    await request.app[_CLIENT].start_workflow("EngineCheck", check, id=build_id, task_queue=TASK_QUEUE)
+    return _json({"build_id": build_id, "state": "queued"}, 202)
 
 
 async def _start(
@@ -662,6 +749,7 @@ def create_app(client: Client, token: str | None, artifacts_root: Path = Path(AR
     app.router.add_get("/healthz", _healthz)
     app.router.add_post("/builds", _post_build)
     app.router.add_post("/baselines", _post_baseline)
+    app.router.add_post("/engine-checks", _post_engine_check)
     app.router.add_get("/builds/{build_id}", _get_build)
     app.router.add_get("/builds/{build_id}/{name}", _get_artifact)
     return app

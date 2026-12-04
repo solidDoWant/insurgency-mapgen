@@ -82,6 +82,8 @@ SECURITY = "security"
 INSURGENT = "insurgent"
 
 _MAP_NAME = re.compile(r"mg_[a-z0-9_]+_coop")
+# This project's measurement map (``tests/fixtures/src/fixture_measure.vmf``), which the engine check plays.
+MEASURE_FIXTURE = "fixture_measure"
 # A stock map's name: a plain file stem, never one of this project's ``mg_`` names.
 STOCK_MAP_NAME = re.compile(r"(?!mg_)[a-z0-9_]{1,64}")
 _JOINED = re.compile(r'^L [^"]*"(?P<name>[^"<]*)<\d+><BOT><[^>]*>" joined team "#Team_(?P<team>\w+)"')
@@ -342,7 +344,7 @@ def _base_name(map_name: str) -> str:
 
 def check_map_name(map_name: str) -> None:
     """Only this project's maps go into the clone, so cleaning it never touches a stock map."""
-    if _MAP_NAME.fullmatch(map_name) is None:
+    if map_name != MEASURE_FIXTURE and _MAP_NAME.fullmatch(map_name) is None:
         raise ValueError(f"not a generated map name: {map_name!r}")
 
 
@@ -414,8 +416,8 @@ PUPPET_PLUGIN = "mapgen_puppet.smx"
 PUPPET_CONFIG = Path("cfg") / "sourcemod" / "mapgen_puppet.cfg"
 
 
-def write_puppet_config(server_root: Path, count: int, url: str) -> None:
-    """Write the puppet plugin's settings for the round server in ``server_root``.
+def write_puppet_config(server_root: Path, count: int, url: str, extra: Sequence[str] = ()) -> None:
+    """Write the puppet plugin's settings for the round server in ``server_root``, ``extra`` lines last.
 
     A round server folder shares its files with the main clone by hard links, so the old file is removed
     first: writing in place would change every round's settings.
@@ -426,7 +428,7 @@ def write_puppet_config(server_root: Path, count: int, url: str) -> None:
     config.write_text(
         "// Written by the build worker for this round.\n"
         f"mapgen_puppet_count {int(count)}\n"
-        f'mapgen_puppet_url "{url}"\n',
+        f'mapgen_puppet_url "{url}"\n' + "".join(line + "\n" for line in extra),
         encoding="utf-8",
     )
 

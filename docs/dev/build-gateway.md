@@ -62,6 +62,17 @@ The gateway refuses any other body with 400 and stores nothing. If the body is g
 
 The gateway cannot see the server copy. The worker makes sure that `<map>.bsp` and `<map>.nav` are regular files in the maps folder of the server copy. If they are not, the baseline fails with `unknown_map`.
 
+## Start an engine check
+
+An engine check plays the measurement map `fixture_measure` with the measurement puppet. [The engine check](engine-check.md) describes the runs and the results.
+
+`POST /engine-checks` takes a tar, the same as `POST /builds`, with the same token and the same limits. The tar holds exactly three files:
+
+- `fixture_measure.vmf` and `fixture_measure.txt`: the files in `tests/fixtures/src/`.
+- `options.json`: `{"map_name": "fixture_measure", "weapons": {...}}`. `weapons` is the `weapons` table of `tests/fixtures/engine_golden.json`: 1 to 8 weapon classnames, each with its weapon class.
+
+The gateway refuses another map name, a weapon table that the check cannot plan, any other key and any other file with 400, and stores nothing. If the upload is good, the gateway writes `request.json` with `"kind": "engine_check"`, starts the `EngineCheck` workflow and returns 202 with the same JSON as `POST /builds`.
+
 ## Read a build
 
 `GET /builds/<build id>` returns the state of the build as JSON:
@@ -79,7 +90,7 @@ When Temporal no longer knows a build, the gateway reads the build's `summary.js
 
 ## Download a file
 
-`GET /builds/<build id>/<file>` returns one file. The gateway serves only these names, and only as regular files directly in the build's folder: `<map>.bsp`, `<map>.nav`, `<map>.lin`, `compile.log`, `server.log`, `console-linux.log`, `console.log`, `server-logs.log` (and the same four with `-2` and `-3` before `.log`), `telemetry-1.jsonl` to `telemetry-3.jsonl` and `summary.json`. For a baseline, it serves only those four server files and `summary.json`, because the map and its nav are game files. Any other name, a link or a path gets 404.
+`GET /builds/<build id>/<file>` returns one file. The gateway serves only these names, and only as regular files directly in the build's folder: `<map>.bsp`, `<map>.nav`, `<map>.lin`, `compile.log`, `server.log`, `console-linux.log`, `console.log`, `server-logs.log` (and the same four with `-2` and `-3` before `.log`), `telemetry-1.jsonl` to `telemetry-3.jsonl` and `summary.json`. For a baseline, it serves only those four server files and `summary.json`, because the map and its nav are game files. For an engine check, it serves `compile.log`, `measure.json`, `aim.json`, `summary.json`, and for each run (`measure-1`, `measure-2`, `aim` and `fire-control`) `engine-<run>.log` and `engine-<run>-console.txt`. Any other name, a link or a path gets 404.
 
 ## Retention
 
