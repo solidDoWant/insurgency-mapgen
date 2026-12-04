@@ -612,6 +612,8 @@ def _check_round_result(
     rounds: int = 1,
     ordered: bool = False,
     reply_delay: dict[str, float] | None = None,
+    *,
+    cheats_wait_seconds: float | None = None,
 ) -> tuple[Path, str, PlaytestResult]:
     built = build_map(_first())
     plaza = obj.stage_plan(built.script, built.vmf, built.name)[0]
@@ -644,20 +646,23 @@ def _check_round_result(
     )
     (folder / f"{act.MAP}.txt").write_text(built.script, encoding="utf-8")
     (folder / f"{act.MAP}.vmf").write_text(built.vmf, encoding="utf-8")
+    if cheats_wait_seconds is not None:
+        acts.round_timing = replace(acts.round_timing, cheats_wait_seconds=cheats_wait_seconds)
     req = act.request(rounds=rounds)
     req.objective_check = True
     return folder, capture, act.play(acts, folder, req)
 
 
 def test_cheat_commands_wait_for_the_server_to_confirm_sv_cheats(tmp_path: Path) -> None:
-    folder, _ = _check_round(tmp_path, {"sv_cheats 1": ['"sv_cheats" = "1"']})
+    # A fallback far longer than any CI stall: a gap below half of it can only mean the confirmation ended the wait.
+    fallback = 60.0
+    folder, _, _ = _check_round_result(tmp_path, {"sv_cheats 1": ['"sv_cheats" = "1"']}, cheats_wait_seconds=fallback)
     text = (folder / pt.ROUND_CONSOLE).read_text(encoding="utf-8").splitlines()
     confirmed = text.index('"sv_cheats" = "1"')
     first_cheat = next(i for i, ln in enumerate(text) if ln.endswith(f"{pt.SENT_MARKER} developer 2"))
     assert confirmed < first_cheat
-    # The confirmation ends the wait: the next command is not held for the fallback time.
     stamps = {c: t for t, c in reversed(_stamped(folder))}
-    assert (stamps["developer 2"] - stamps["sv_cheats 1"]).total_seconds() < act.TIMING.cheats_wait_seconds
+    assert (stamps["developer 2"] - stamps["sv_cheats 1"]).total_seconds() < fallback / 2
 
 
 def test_cheat_commands_go_out_after_the_fallback_wait_when_the_server_is_silent(tmp_path: Path) -> None:
