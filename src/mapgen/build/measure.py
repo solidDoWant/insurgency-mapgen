@@ -33,7 +33,7 @@ document (``docs/dev/puppet-protocol.md``, "Measurement lines", is the contract)
   reloads that ended; it is null without both. ``interrupt`` gives the tries, how many stopped the reload
   (the shot came before the magazine was full again) and the median seconds from the press of fire to the
   shot; it is null when the weapon has no interrupt line.
-- ``fire_control``: the fire-control test, null without its line. ``blocked_shots`` and ``teammate_hits``
+- ``fire_control``: the fire-control test, null without its line. ``shots_in_line`` and ``teammate_hits``
   are the shots the puppet fired and the bullet hits it landed on its teammate while the teammate stood
   in the line of fire, summed over the tries; ``fired_when_clear`` is ``yes`` when every try fired once
   the teammate stepped aside, else ``no``. A gate that never fires would also give no blocked shots, so
@@ -66,7 +66,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 STEP_NAMES = ("jump", "mantle", "reload_tactical", "reload_empty", "reload_interrupt", "wall", "fire_control")
 STEP_STATUSES = ("failed", "ok", "skipped")
 # The order of the steps in the document: by name, then weapon; the other fields only break ties.
@@ -103,7 +103,7 @@ _FIELDS = {
         "uid",
         "teammate",
         "commands",
-        "blocked_shots",
+        "shots_in_line",
         "teammate_hits",
         "clear_shots",
         "in_line",
@@ -329,7 +329,7 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
             _number(fields, "teammate", 1e10)
             _rounds(fields, "commands", 1)
             blocked, hits, clear, in_line = (
-                _rounds(fields, key, 0) for key in ("blocked_shots", "teammate_hits", "clear_shots", "in_line")
+                _rounds(fields, key, 0) for key in ("shots_in_line", "teammate_hits", "clear_shots", "in_line")
             )
             controls.append((blocked, hits, clear, in_line))
         elif kind == "step":
@@ -390,7 +390,7 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
         if not controls
         else {
             "tries": len(controls),
-            "blocked_shots": sum(c[0] for c in controls),
+            "shots_in_line": sum(c[0] for c in controls),
             "teammate_hits": sum(c[1] for c in controls),
             "fired_when_clear": "yes" if all(c[2] > 0 for c in controls) else "no",
             "in_line_commands": sum(c[3] for c in controls),

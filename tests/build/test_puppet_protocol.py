@@ -1509,7 +1509,7 @@ def test_the_fire_control_test_counts_shots_with_the_teammate_in_line_and_after_
     for station in ("measure_fire_shooter", "measure_fire_teammate", "measure_fire_target", "measure_fire_aside"):
         assert f'MeasureStation("{station}"' in control
     post = _function(control, "FireControlRunCmdPost")
-    assert "g_fcBlockedShots += g_fcClip - clip;" in post
+    assert "g_fcShotsInLine += g_fcClip - clip;" in post
     assert "g_fcClearShots += g_fcClip - clip;" in post
     # After the blocked phase the teammate leaves the line; only after the clear phase is the line logged.
     aside = post.index("FIRE_CONTROL_ASIDE")
@@ -1518,9 +1518,9 @@ def test_the_fire_control_test_counts_shots_with_the_teammate_in_line_and_after_
     assert aside < post.index(line.group(0))
     assert line.group(1) == (
         "mapgen_puppet measure fire_control map=%s uid=%d teammate=%d commands=%d"
-        " blocked_shots=%d teammate_hits=%d clear_shots=%d in_line=%d"
+        " shots_in_line=%d teammate_hits=%d clear_shots=%d in_line=%d"
     )
-    assert "g_fcBlockedShots, g_fcTeammateHits, g_fcClearShots, g_fcInLine);" in post
+    assert "g_fcShotsInLine, g_fcTeammateHits, g_fcClearShots, g_fcInLine);" in post
     # Then the step line, failed when the teammate never stood in the line, and the end of the run.
     never = post.index("if (g_fcInLine == 0)")
     failed = post.index(

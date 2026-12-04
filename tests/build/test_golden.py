@@ -169,6 +169,25 @@ def test_the_committed_golden_values_read_and_guard_the_aim_test() -> None:
     assert results["reload.weapon_m4a1.empty.seconds"] == "pending"
 
 
+def test_the_committed_golden_values_fail_a_fire_gate_that_shoots_through_the_teammate() -> None:
+    golden = json.loads(GOLDEN_FILE.read_text(encoding="utf-8"))
+    measure = _measure()
+    control = {"tries": 1, "shots_in_line": 0, "teammate_hits": 0, "fired_when_clear": "yes", "in_line_commands": 192}
+    measure["fire_control"] = control
+    results = _results(compare(golden, measure, None))
+    assert [results[f"fire_control.{key}"] for key in ("shots_in_line", "teammate_hits", "fired_when_clear")] == [
+        "ok",
+        "ok",
+        "ok",
+    ]
+    measure["fire_control"] = {**control, "shots_in_line": 1, "teammate_hits": 1}
+    results = _results(compare(golden, measure, None))
+    assert results["fire_control.shots_in_line"] == "mismatch"
+    assert results["fire_control.teammate_hits"] == "mismatch"
+    measure["fire_control"] = {**control, "fired_when_clear": "no"}
+    assert _results(compare(golden, measure, None))["fire_control.fired_when_clear"] == "mismatch"
+
+
 def test_the_check_report_is_the_same_bytes_each_run_and_its_exit_code_follows_the_result(tmp_path: Path) -> None:
     golden, measure = tmp_path / "golden.json", tmp_path / "measure.json"
     golden.write_text(json.dumps(GOLDEN), encoding="utf-8")
@@ -184,14 +203,14 @@ def test_the_check_report_is_the_same_bytes_each_run_and_its_exit_code_follows_t
 
 def test_the_fire_control_results_are_golden_values() -> None:
     golden = _golden(
-        _measured("fire_control.blocked_shots", 0, 0),
+        _measured("fire_control.shots_in_line", 0, 0),
         _measured("fire_control.teammate_hits", 0, 0),
         _measured("fire_control.fired_when_clear", "yes", None),
     )
     measure = _measure()
     measure["fire_control"] = {
         "tries": 1,
-        "blocked_shots": 0,
+        "shots_in_line": 0,
         "teammate_hits": 0,
         "fired_when_clear": "yes",
         "in_line_commands": 192,
@@ -199,13 +218,13 @@ def test_the_fire_control_results_are_golden_values() -> None:
     assert compare(golden, measure, None)["pass"] is True
     measure["fire_control"] = {
         "tries": 1,
-        "blocked_shots": 1,
+        "shots_in_line": 1,
         "teammate_hits": 0,
         "fired_when_clear": "no",
         "in_line_commands": 192,
     }
     results = _results(compare(golden, measure, None))
-    assert results["fire_control.blocked_shots"] == "mismatch"
+    assert results["fire_control.shots_in_line"] == "mismatch"
     assert results["fire_control.fired_when_clear"] == "mismatch"
     assert results["fire_control.teammate_hits"] == "ok"
 
@@ -221,12 +240,12 @@ def test_a_fire_control_test_whose_teammate_never_stood_in_the_line_fails(
         return row
 
     golden = _golden(
-        entry("fire_control.blocked_shots", 0, 0),
+        entry("fire_control.shots_in_line", 0, 0),
         entry("fire_control.teammate_hits", 0, 0),
         entry("fire_control.fired_when_clear", "yes", None),
         _measured("jump_apex", 50.0, 0.5),
     )
-    control: dict[str, object] = {"tries": 1, "blocked_shots": 0, "teammate_hits": 0, "fired_when_clear": "yes"}
+    control: dict[str, object] = {"tries": 1, "shots_in_line": 0, "teammate_hits": 0, "fired_when_clear": "yes"}
     if in_line is not None:
         control["in_line_commands"] = in_line
     measure = _measure()
@@ -234,7 +253,7 @@ def test_a_fire_control_test_whose_teammate_never_stood_in_the_line_fails(
     results = _results(compare(golden, measure, None))
     usual = {"measured": "ok", "pending": "pending", "known_failure": "now_passes"}[status]
     expected = "teammate_never_in_line" if fails else usual
-    names = ("fire_control.blocked_shots", "fire_control.teammate_hits", "fire_control.fired_when_clear")
+    names = ("fire_control.shots_in_line", "fire_control.teammate_hits", "fire_control.fired_when_clear")
     assert [results[name] for name in names] == [expected] * 3
     assert results["jump_apex"] == "ok"
     if fails:

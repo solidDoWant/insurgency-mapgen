@@ -44,7 +44,7 @@ int g_fcState = FIRE_CONTROL_WAIT;
 float g_fcSince = 0.0;
 int g_fcCommands = 0;
 // The shots and the teammate hits of the blocked phase, then the shots of the clear phase.
-int g_fcBlockedShots = 0;
+int g_fcShotsInLine = 0;
 int g_fcTeammateHits = 0;
 int g_fcClearShots = 0;
 // The blocked-phase commands in which the teammate stood closer to the line than the gate's radius.
@@ -68,7 +68,7 @@ void FireControlReset()
     g_fcState = FIRE_CONTROL_WAIT;
     g_fcSince = GetGameTime();
     g_fcCommands = 0;
-    g_fcBlockedShots = 0;
+    g_fcShotsInLine = 0;
     g_fcTeammateHits = 0;
     g_fcClearShots = 0;
     g_fcInLine = 0;
@@ -230,7 +230,7 @@ void FireControlRunCmdPost(int client)
     {
         if (g_fcState == FIRE_CONTROL_BLOCKED)
         {
-            g_fcBlockedShots += g_fcClip - clip;
+            g_fcShotsInLine += g_fcClip - clip;
         }
         else
         {
@@ -267,9 +267,9 @@ void FireControlRunCmdPost(int client)
     char map[64];
     GetCurrentMap(map, sizeof(map));
     int uid = GetClientUserId(client);
-    LogToGame("mapgen_puppet measure fire_control map=%s uid=%d teammate=%d commands=%d blocked_shots=%d teammate_hits=%d clear_shots=%d in_line=%d",
+    LogToGame("mapgen_puppet measure fire_control map=%s uid=%d teammate=%d commands=%d shots_in_line=%d teammate_hits=%d clear_shots=%d in_line=%d",
         map, uid, GetClientUserId(FireControlPuppet(FIRE_CONTROL_TEAMMATE)), FIRE_CONTROL_COMMANDS,
-        g_fcBlockedShots, g_fcTeammateHits, g_fcClearShots, g_fcInLine);
+        g_fcShotsInLine, g_fcTeammateHits, g_fcClearShots, g_fcInLine);
     if (g_fcInLine == 0)
     {
         LogToGame("mapgen_puppet measure step map=%s uid=%d name=fire_control weapon=none status=failed reason=teammate_never_in_line tries=1 failed=1",
