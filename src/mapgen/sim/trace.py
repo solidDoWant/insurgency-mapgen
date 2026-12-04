@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Final
 
 from mapgen.sim.calibrate import SAMPLE_SECONDS, RoundRecord, _objectives
-from mapgen.sim.trace_fields import MAX_COORDINATE, MAX_SECONDS, TraceError, refuse_identities
+from mapgen.sim.trace_fields import MAX_COORDINATE, MAX_SECONDS, TraceError, UnknownFieldError, refuse_identities
 from mapgen.sim.trace_fields import identifier as _identifier
 from mapgen.sim.trace_fields import items as _list
 from mapgen.sim.trace_fields import keys as _keys
@@ -30,7 +30,7 @@ from mapgen.sim.trace_fields import obj as _object
 from mapgen.sim.trace_parquet import is_parquet, prefix_of, read_document, write_copy
 from mapgen.sim.trace_v2 import IDENTITY_EXEMPT, HumanTrace, parse_v2, round_record
 
-__all__ = ["HumanTrace", "TraceError", "convert_trace", "load_trace", "parse", "read_trace"]
+__all__ = ["HumanTrace", "TraceError", "UnknownFieldError", "convert_trace", "load_trace", "parse", "read_trace"]
 
 SCHEMA_NAME: Final = "human-trace"
 SCHEMA_VERSION: Final = 1
@@ -177,7 +177,7 @@ def _document(path: Path) -> object:
         try:
             return read_document(path)
         except TraceError as error:
-            raise TraceError(f"{path}: {error}") from error
+            raise type(error)(f"{path}: {error}") from error
     try:
         with path.open("rb") as raw:
             compressed = raw.read(2) == GZIP_MAGIC
@@ -200,7 +200,7 @@ def read_trace(path: Path) -> RoundRecord:
     try:
         return parse(document)
     except TraceError as error:
-        raise TraceError(f"{path}: {error}") from error
+        raise type(error)(f"{path}: {error}") from error
 
 
 def _load_v2(path: Path) -> tuple[Mapping[str, object], HumanTrace]:
@@ -213,7 +213,7 @@ def _load_v2(path: Path) -> tuple[Mapping[str, object], HumanTrace]:
         refuse_identities(top, "", IDENTITY_EXEMPT)
         return top, trace
     except TraceError as error:
-        raise TraceError(f"{path}: {error}") from error
+        raise type(error)(f"{path}: {error}") from error
 
 
 def load_trace(path: Path) -> HumanTrace:

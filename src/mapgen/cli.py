@@ -47,6 +47,14 @@ from mapgen.build.remote import (
 )
 from mapgen.build.stuck import count_stuck_episodes
 from mapgen.build.submit import prepare_build, request_options, write_local_files
+from mapgen.build.trace_ingest import (
+    DirectoryStore,
+    ObjectStore,
+    prefix_from_environment,
+    reader_version,
+    store_from_environment,
+)
+from mapgen.build.trace_ingest import counts as ingest_counts
 from mapgen.build.validate import ValidateError, validate_map, validate_warnings, validation_document
 from mapgen.build.validate import render_findings as render_validation
 from mapgen.build.vmf import BuiltMap, build_map
@@ -1611,6 +1619,24 @@ def _trace_convert(arguments: argparse.Namespace) -> int:
     return 0
 
 
+def _trace_ingest_status(arguments: argparse.Namespace) -> int:
+    environ = dict(os.environ)
+    try:
+        store: ObjectStore = (
+            DirectoryStore(arguments.directory) if arguments.directory else store_from_environment(environ)
+        )
+        found = ingest_counts(store, arguments.prefix or prefix_from_environment(environ), reader_version(environ))
+    except (OSError, ValueError) as error:
+        print(f"mapgen: {error}", file=sys.stderr)
+        return 1
+    print(f"ingested: {found.ingested}")
+    print(f"pending: {found.pending}")
+    print(f"rejected: {found.rejected}")
+    if found.unprocessed:
+        print(f"not yet looked at: {found.unprocessed}")
+    return 0
+
+
 def _add_trace_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
     trace = commands.add_parser("trace", help="work with human traces")
     trace_commands = trace.add_subparsers(dest="trace_command", required=True, metavar="COMMAND")
@@ -1625,6 +1651,17 @@ def _add_trace_parser(commands: "argparse._SubParsersAction[argparse.ArgumentPar
     convert.add_argument("source", type=Path, help="the trace, <round>.trace.json.gz")
     convert.add_argument("out", type=Path, help="the shared prefix of the three Parquet files")
     convert.set_defaults(handler=_trace_convert)
+    status = trace_commands.add_parser(
+        "ingest-status",
+        help="count the traces the build service ingested, left pending or rejected",
+        description=(
+            "Count the rounds in the trace bucket (MAPGEN_TRACE_BUCKET, MAPGEN_TRACE_ENDPOINT and the AWS_* "
+            "credentials) by outcome. Pending rounds hold an event or field this reader does not know yet."
+        ),
+    )
+    status.add_argument("--directory", type=Path, help="count a folder laid out like the bucket instead")
+    status.add_argument("--prefix", help="the key prefix to count (default MAPGEN_TRACE_PREFIX or v2/)")
+    status.set_defaults(handler=_trace_ingest_status)
 
 
 def _add_theater_upgrades_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:

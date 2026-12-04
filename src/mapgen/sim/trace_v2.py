@@ -20,6 +20,7 @@ from mapgen.sim.trace_fields import (
     MAX_COORDINATE,
     MAX_SECONDS,
     TraceError,
+    UnknownFieldError,
     boolean,
     direction,
     identifier,
@@ -528,6 +529,8 @@ EVENTS: Final = {
 def _event(raw: object, where: str, end: float, ctx: _Context) -> Event:
     event = obj(raw, where)
     kind = event.get("type")
+    if isinstance(kind, str) and kind not in EVENTS and not identity_key(kind):
+        raise UnknownFieldError(f"{where}.type: unknown event type {kind!r}")
     if not isinstance(kind, str) or kind not in EVENTS:
         raise TraceError(f"{where}.type: must be one of {', '.join(sorted(EVENTS))}")
     required, optional, kind_check = EVENTS[kind]

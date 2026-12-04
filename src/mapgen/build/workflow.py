@@ -44,6 +44,8 @@ PLAYTEST_EXTRA_MINUTES = 30
 ENGINE_CHECK_MINUTES = 60
 # The engine check's host_timescale (``mapgen.build.engine_check.TIMESCALE``); workflow code imports no worker code.
 ENGINE_TIMESCALE = 4
+# One pass converts each new round; a backlog may take a while.
+INGEST_MINUTES = 30
 HEARTBEAT = timedelta(minutes=2)
 MAX_ATTEMPTS = 3
 # A crash while loading the map retries once on a fresh clone, then it is the result.
@@ -133,6 +135,20 @@ class EngineCheck:
     async def run(self, check: EngineCheckInput) -> BuildSummary:
         build = BuildInput(build_id=check.build_id, map_name=check.map_name, rounds=0, timescale=ENGINE_TIMESCALE)
         return await _run_with_summary(build, "engine_check", lambda summary: _engine_check(check, summary))
+
+
+@workflow.defn(name="IngestTraces")
+class IngestTraces:
+    """One pass over the trace bucket; a schedule starts it. No retry: the next pass is the retry."""
+
+    @workflow.run
+    async def run(self) -> dict[str, int]:
+        result: dict[str, int] = await workflow.execute_activity(
+            "ingest_traces",
+            start_to_close_timeout=timedelta(minutes=INGEST_MINUTES),
+            retry_policy=RetryPolicy(maximum_attempts=1),
+        )
+        return result
 
 
 async def _engine_check(check: EngineCheckInput, summary: BuildSummary) -> None:
