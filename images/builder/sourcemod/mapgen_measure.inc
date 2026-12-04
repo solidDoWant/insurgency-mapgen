@@ -112,22 +112,32 @@
 //   fire input, and whether the slide bit of m_iPlayerFlags was set while sliding (MeasureSliding).
 //   The tries with a short sprint and the gap tries, which slide twice, bound the sprint and the
 //   pause a slide needs.
-// - rack: for each weapon, at measure_reload, one try for each source and input (MeasureRackAct). The
-//   try removes the puppet's weapons and settles with no weapon, then gets the weapon by its source:
-//   give (GivePlayerItem, then the switch, as the fire and reload tries get theirs), pickup (given,
-//   dropped to the floor with SDKHooks_DropWeapon, then picked up with EquipPlayerWeapon and the
-//   switch) or resupply (given, drawn and fired once, then CINSPlayer::Resupply). The draw is the
-//   switch, or the resupply call for that source. wait waits until the weapon can fire
-//   (m_flNextPrimaryAttack at or before the game time, no reload) and taps fire; fire presses fire
-//   from the draw, every other command, as a player who keeps pressing; redraw fires the weapon once,
+// - rack: for each weapon, one try for each source and input (MeasureRackAct). The try removes the
+//   puppet's weapons and settles with no weapon, then gets the weapon by its source: give
+//   (GivePlayerItem, then the switch, as the fire and reload tries get theirs, at measure_reload),
+//   pickup (given and drawn at measure_reload, fired once, dropped to the floor with
+//   SDKHooks_DropWeapon, then picked up with EquipPlayerWeapon and the switch: a used weapon) or
+//   resupply (in the Security spawn zone: the puppet sells its kit with inventory_sell_all, buys the
+//   weapon into its kit with inventory_buy_weapon and gets it with inventory_resupply, the commands of
+//   tug2's LoadoutSaverSlots.sp; it draws and fires it once, then sends inventory_resupply again). A
+//   resupply try fails with not_in_kit when the puppet's class did not take the weapon, and with
+//   no_resupply_zone when a resupply did not refill (no weapon after the first, a magazine still short
+//   after the second, or no Security spawn zone on the map). The draw is the switch, or the second
+//   resupply for that source. wait waits until the weapon can fire (m_flNextPrimaryAttack at or before
+//   the game time, no reload) and taps fire; fire presses fire from the draw, every other command, as a
+//   player who keeps pressing; redraw fires the weapon once (for resupply, the resupply comes first),
 //   takes it out of the inventory and gives the same weapon back with the switch (a weapon that
 //   already fired, the racked baseline), then waits and taps as wait does. The shot is the weapon_fire
 //   event or a drop of m_iClip1. The rack line gives the seconds from the draw until the weapon could
-//   fire, from the draw to the first press and from the press to the shot.
-// - rack_kit: the first tries of a run, before the jump, while the puppet still holds the kit of its
-//   class from its spawn: it switches to each weapon with a magazine in turn and waits until it can
-//   fire (source spawn); then CINSPlayer::Resupply and the same again (source resupply). The rack_kit
-//   line gives the weapons and the seconds from the first switch until the last one could fire.
+//   fire, from the draw to the first press and from the press to the shot. A failed rack try names
+//   its source and input on its measure_failed line.
+// - rack_kit: the first tries of a run, before the jump, in the Security spawn zone. Each buys a kit:
+//   it sells the kit of the class and buys each weapon of mapgen_puppet_measure_kit (or
+//   mapgen_puppet_measure_weapons) in turn; the game keeps a weapon for each slot the class has room
+//   for. Source spawn forces a respawn (ForceRespawn) and times from it; source resupply removes the
+//   weapons and sends inventory_resupply and times from it. Then the puppet switches to each firearm
+//   (a weapon with a magazine) in turn and waits until it can fire. The rack_kit line gives the
+//   firearms and the seconds from the respawn or the resupply until the last one could fire.
 //
 // The puppet that measures is the first one that is ready (MeasureReady): the normal join, squad,
 // kit and spawn path of mapgen_puppet.sp put it in a confirmed squad slot and the game spawned it
@@ -332,6 +342,7 @@ float MEASURE_SLIDE_PAUSES[] = {0.0, 0.5, 1.0, 2.0};
 
 ConVar g_measure;
 ConVar g_measureWeapons;
+ConVar g_measureKitWeapons;
 ConVar g_measureWall;
 ConVar g_measureWallAngles;
 ConVar g_measureWallRounds;
@@ -384,6 +395,11 @@ float g_rackDrawAt = -1.0;
 float g_rackReadyAt = -1.0;
 float g_rackPressAt = -1.0;
 int g_rackClip = -1;
+// Whether the map has a Security spawn zone for the resupply and kit tries (MeasureResupplyZone).
+bool g_zoneFound = false;
+// Whether a pickup try has picked its weapon up and a resupply try has resupplied.
+bool g_rackPickedUp = false;
+bool g_rackResupplied = false;
 int g_kitWeapons[MEASURE_KIT_WEAPONS];
 int g_kitCount = 0;
 int g_kitIndex = 0;
@@ -486,6 +502,7 @@ void MeasureCreateConVars()
 {
     g_measure = CreateConVar("mapgen_puppet_measure", "0", "1: the first ready puppet runs the engine measurements of fixture_measure and the brain gets no requests", _, true, 0.0, true, 1.0);
     g_measureWeapons = CreateConVar("mapgen_puppet_measure_weapons", "", "Comma-separated weapon classnames whose fire cycle, magazine and reload time the measurement takes");
+    g_measureKitWeapons = CreateConVar("mapgen_puppet_measure_kit", "", "Comma-separated weapon classnames the rack_kit tries buy into the kit, in order; empty buys mapgen_puppet_measure_weapons");
     g_measureWall = CreateConVar("mapgen_puppet_measure_wall", "0", "1: the measurement runs only the wall test, mapgen_puppet_measure_wall_rounds rounds per weapon and stance at fixed view angles", _, true, 0.0, true, 1.0);
     g_measureWallAngles = CreateConVar("mapgen_puppet_measure_wall_angles", "0 0", "The views the wall test holds, in turn: pitch and yaw in degrees, views separated by commas");
     g_measureWallRounds = CreateConVar("mapgen_puppet_measure_wall_rounds", "30", "The rounds each wall try fires, at most MEASURE_WALL_ROUNDS", _, true, 1.0, true, float(MEASURE_WALL_ROUNDS));
@@ -835,11 +852,19 @@ void MeasureBegin(int client)
             }
         }
     }
+    // The resupply tries stand in the Security spawn zone, where inventory_resupply works; without
+    // one they stand at measure_reload and fail with no_resupply_zone.
+    float zone[3];
+    g_zoneFound = MeasureResupplyZone(zone);
     if (!wall && MeasureStation("measure_reload", station))
     {
-        // First, while the puppet holds the kit its spawn gave it and no try has drawn its weapons.
-        MeasureAddRack(MEASURE_RACK_KIT, station, 0, MEASURE_SOURCE_SPAWN, "");
-        MeasureAddRack(MEASURE_RACK_KIT, station, 0, MEASURE_SOURCE_RESUPPLY, "");
+        if (!g_zoneFound)
+        {
+            zone = station;
+        }
+        // First, before the jump: the kit tries buy their own kit, so no other try depends on them.
+        MeasureAddRack(MEASURE_RACK_KIT, zone, 0, MEASURE_SOURCE_SPAWN, "");
+        MeasureAddRack(MEASURE_RACK_KIT, zone, 0, MEASURE_SOURCE_RESUPPLY, "");
     }
     if (!wall && MeasureStation("measure_jump", station))
     {
@@ -915,7 +940,14 @@ void MeasureBegin(int client)
             {
                 for (int input = MEASURE_RACK_WAIT; input <= MEASURE_RACK_REDRAW; input++)
                 {
-                    MeasureAddRack(MEASURE_RACK, station, input, source, weapons[w]);
+                    if (source == MEASURE_SOURCE_RESUPPLY)
+                    {
+                        MeasureAddRack(MEASURE_RACK, zone, input, source, weapons[w]);
+                    }
+                    else
+                    {
+                        MeasureAddRack(MEASURE_RACK, station, input, source, weapons[w]);
+                    }
                 }
             }
         }
@@ -1064,7 +1096,18 @@ void MeasureFail(int client, const char[] reason)
     }
     char held[64];
     MeasureActiveWeapon(client, held, sizeof(held));
-    LogToGame("mapgen_puppet measure_failed uid=%d kind=%d weapon=%s active=%s reason=%s", GetClientUserId(client), g_tryKind[g_measureTry], g_tryWeapon[g_measureTry], held, reason);
+    // A rack or kit try names its source (and a rack try its input), so the reader can tell which try failed.
+    char extra[64];
+    int kind = g_tryKind[g_measureTry];
+    if (kind == MEASURE_RACK)
+    {
+        Format(extra, sizeof(extra), " source=%s variant=%s", MEASURE_RACK_SOURCES[g_trySource[g_measureTry]], MEASURE_RACK_VARIANTS[g_tryVariant[g_measureTry]]);
+    }
+    else if (kind == MEASURE_RACK_KIT)
+    {
+        Format(extra, sizeof(extra), " source=%s", MEASURE_RACK_SOURCES[g_trySource[g_measureTry]]);
+    }
+    LogToGame("mapgen_puppet measure_failed uid=%d kind=%d weapon=%s active=%s reason=%s%s", GetClientUserId(client), kind, g_tryWeapon[g_measureTry], held, reason, extra);
     g_stepFailed++;
     if (g_stepReason[0] == '\0')
     {
@@ -1692,6 +1735,8 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
             g_rackReadyAt = -1.0;
             g_rackPressAt = -1.0;
             g_rackClip = -1;
+            g_rackPickedUp = false;
+            g_rackResupplied = false;
             g_kitCount = 0;
             g_kitIndex = 0;
             g_measureFireAt = -1.0;
@@ -2505,9 +2550,103 @@ void MeasureRackDraw(int client, int weapon, float now, bool again)
     g_measureNextSwitch = now + MEASURE_SWITCH_SECONDS;
 }
 
+// Whether the map has a Security spawn zone (ins_spawnzone with TeamNum 2), and in `out` a point on the
+// floor at its centre. A spawn zone of the team is where inventory_resupply refills a player.
+bool MeasureResupplyZone(float out[3])
+{
+    int zone = -1;
+    while ((zone = FindEntityByClassname(zone, "ins_spawnzone")) != -1)
+    {
+        if (GetEntProp(zone, Prop_Send, "m_iTeamNum") != SECURITY_TEAM)
+        {
+            continue;
+        }
+        float origin[3], mins[3], maxs[3];
+        GetEntPropVector(zone, Prop_Data, "m_vecAbsOrigin", origin);
+        GetEntPropVector(zone, Prop_Send, "m_vecMins", mins);
+        GetEntPropVector(zone, Prop_Send, "m_vecMaxs", maxs);
+        out[0] = origin[0] + (mins[0] + maxs[0]) / 2.0;
+        out[1] = origin[1] + (mins[1] + maxs[1]) / 2.0;
+        out[2] = origin[2] + mins[2] + 8.0;
+        return true;
+    }
+    return false;
+}
+
+// The theater id of weapon `classname`, 0 when the game cannot give it: the plugin gives the weapon,
+// reads m_hWeaponDefinitionHandle (the id that tug2's LoadoutSaverSlots.sp reads off a held weapon and
+// passes to inventory_buy_weapon) and removes the weapon again.
+int MeasureWeaponId(int client, const char[] classname)
+{
+    int weapon = GivePlayerItem(client, classname);
+    if (weapon == -1)
+    {
+        return 0;
+    }
+    int id = GetEntProp(weapon, Prop_Send, "m_hWeaponDefinitionHandle");
+    RemovePlayerItem(client, weapon);
+    AcceptEntityInput(weapon, "Kill");
+    return id;
+}
+
+// Buys `classname` into the puppet's kit as a player does: inventory_buy_weapon with sub-slot -1 (the next
+// free one) and fire mode -1 (tug2 LoadoutSaverSlots.sp). The game refuses a weapon the class cannot
+// carry or a slot that is full. Returns the weapon's id, 0 when the game cannot give it.
+int MeasureBuy(int client, const char[] classname)
+{
+    int id = MeasureWeaponId(client, classname);
+    if (id > 0)
+    {
+        FakeClientCommand(client, "inventory_buy_weapon %d -1 0 -1", id);
+    }
+    return id;
+}
+
+// The weapon of class `classname` the puppet holds, -1 when it holds none.
+int MeasureOwned(int client, const char[] classname)
+{
+    char name[64];
+    int slots = GetEntPropArraySize(client, Prop_Send, "m_hMyWeapons");
+    for (int i = 0; i < slots; i++)
+    {
+        int weapon = GetEntPropEnt(client, Prop_Send, "m_hMyWeapons", i);
+        if (weapon > 0 && IsValidEntity(weapon) && GetEntityClassname(weapon, name, sizeof(name)) && StrEqual(name, classname))
+        {
+            return weapon;
+        }
+    }
+    return -1;
+}
+
+// Lists the puppet's weapons with a magazine (its firearms) into g_kitWeapons; returns how many.
+int MeasureListKit(int client)
+{
+    g_kitCount = 0;
+    int slots = GetEntPropArraySize(client, Prop_Send, "m_hMyWeapons");
+    for (int i = 0; i < slots && g_kitCount < MEASURE_KIT_WEAPONS; i++)
+    {
+        int weapon = GetEntPropEnt(client, Prop_Send, "m_hMyWeapons", i);
+        if (weapon > 0 && IsValidEntity(weapon) && MeasureMaxClip(weapon) > 0)
+        {
+            g_kitWeapons[g_kitCount++] = weapon;
+        }
+    }
+    return g_kitCount;
+}
+
+// Resupplies the puppet as a player does: inventory_resupply (tug2 LoadoutSaver.sp and
+// LoadoutSaverSlots.sp), which refills a player only in a resupply zone and gives back the kit bought.
+// FakeClientCommand runs the command at once, so the kit is in hand when it returns.
+void MeasureResupply(int client)
+{
+    FakeClientCommand(client, "inventory_resupply");
+}
+
 // One command of a rack try. Steps: 0 gets the weapon by the try's source, 1 picks a dropped weapon up,
-// 2 to 4 fire it once before a redraw or a resupply (wait until it can fire, tap, wait for the shot and
-// until it can fire again), 10 times the drawn weapon until its shot and logs the rack line.
+// 2 to 4 fire it once before a pickup, a resupply or a redraw (wait until it can fire, tap, wait for the
+// shot and until it can fire again), 10 times the drawn weapon until its shot and logs the rack line.
+// A pickup try fires its weapon, drops it and picks it up; a resupply try buys its weapon into the kit,
+// resupplies to get it, fires it and resupplies again.
 void MeasureRackAct(int client, int &buttons, float now, const char[] map, int uid)
 {
     int t = g_measureTry;
@@ -2515,28 +2654,47 @@ void MeasureRackAct(int client, int &buttons, float now, const char[] map, int u
     int input = g_tryVariant[t];
     if (g_measureStep == 0)
     {
-        int given = GivePlayerItem(client, g_tryWeapon[t]);
-        MeasureLogStep(client, g_tryWeapon[t], "give", given);
-        if (given == -1)
+        int given = -1;
+        if (source == MEASURE_SOURCE_RESUPPLY)
         {
-            MeasureFail(client, "give");
-            return;
+            if (!g_zoneFound)
+            {
+                MeasureFail(client, "no_resupply_zone");
+                return;
+            }
+            FakeClientCommand(client, "inventory_sell_all");
+            if (MeasureBuy(client, g_tryWeapon[t]) == 0)
+            {
+                MeasureFail(client, "give");
+                return;
+            }
+            MeasureResupply(client);
+            given = MeasureOwned(client, g_tryWeapon[t]);
+            MeasureLogStep(client, g_tryWeapon[t], "buy", given);
+            if (given == -1)
+            {
+                // Without a refill the puppet holds nothing; with one, the class did not take the weapon.
+                MeasureFail(client, MeasureListKit(client) > 0 ? "not_in_kit" : "no_resupply_zone");
+                return;
+            }
+        }
+        else
+        {
+            given = GivePlayerItem(client, g_tryWeapon[t]);
+            MeasureLogStep(client, g_tryWeapon[t], "give", given);
+            if (given == -1)
+            {
+                MeasureFail(client, "give");
+                return;
+            }
+            if (GetEntPropEnt(given, Prop_Send, "m_hOwnerEntity") != client)
+            {
+                EquipPlayerWeapon(client, given);
+            }
         }
         g_measureWeapon = EntIndexToEntRef(given);
-        if (GetEntPropEnt(given, Prop_Send, "m_hOwnerEntity") != client)
-        {
-            EquipPlayerWeapon(client, given);
-        }
-        if (source == MEASURE_SOURCE_PICKUP)
-        {
-            SDKHooks_DropWeapon(client, given, NULL_VECTOR, NULL_VECTOR);
-            MeasureLogStep(client, g_tryWeapon[t], "drop", given);
-            g_measureSince = now;
-            g_measureStep = 1;
-            return;
-        }
         MeasureRackDraw(client, given, now, false);
-        g_measureStep = source == MEASURE_SOURCE_RESUPPLY || input == MEASURE_RACK_REDRAW ? 2 : 10;
+        g_measureStep = source == MEASURE_SOURCE_GIVE && input != MEASURE_RACK_REDRAW ? 10 : 2;
         return;
     }
     int weapon = EntRefToEntIndex(g_measureWeapon);
@@ -2550,6 +2708,7 @@ void MeasureRackAct(int client, int &buttons, float now, const char[] map, int u
         EquipPlayerWeapon(client, weapon);
         MeasureLogStep(client, g_tryWeapon[t], "pickup", weapon);
         MeasureRackDraw(client, weapon, now, false);
+        g_rackPickedUp = true;
         g_measureStep = input == MEASURE_RACK_REDRAW ? 2 : 10;
         return;
     }
@@ -2592,21 +2751,38 @@ void MeasureRackAct(int client, int &buttons, float now, const char[] map, int u
         }
         g_rackPressAt = -1.0;
         g_measureFireAt = -1.0;
-        if (input == MEASURE_RACK_REDRAW)
+        if (source == MEASURE_SOURCE_PICKUP && !g_rackPickedUp)
         {
-            MeasureRackDraw(client, weapon, now, true);
+            // A used weapon: fired once, then dropped and picked up in the next command.
+            SDKHooks_DropWeapon(client, weapon, NULL_VECTOR, NULL_VECTOR);
+            MeasureLogStep(client, g_tryWeapon[t], "drop", weapon);
+            g_measureStep = 1;
+            return;
         }
-        else
+        if (source == MEASURE_SOURCE_RESUPPLY && !g_rackResupplied)
         {
-            if (g_resupply == null)
+            MeasureResupply(client);
+            g_rackResupplied = true;
+            int refilled = MeasureOwned(client, g_tryWeapon[t]);
+            MeasureLogStep(client, g_tryWeapon[t], "resupply", refilled);
+            if (refilled == -1 || MeasureClip(refilled) < MeasureMaxClip(refilled))
             {
-                MeasureFail(client, "no_resupply");
+                // The shot left the magazine one round short: a resupply that ran fills it.
+                MeasureFail(client, "no_resupply_zone");
                 return;
             }
-            SDKCall(g_resupply, client);
-            MeasureLogStep(client, g_tryWeapon[t], "resupply", weapon);
+            weapon = refilled;
+            g_measureWeapon = EntIndexToEntRef(weapon);
             g_rackDrawAt = now;
+            if (input == MEASURE_RACK_REDRAW)
+            {
+                // The redraw comes after the resupply and starts the timed part.
+                MeasureRackDraw(client, weapon, now, true);
+            }
+            g_measureStep = 10;
+            return;
         }
+        MeasureRackDraw(client, weapon, now, true);
         g_measureStep = 10;
         return;
     }
@@ -2637,42 +2813,87 @@ void MeasureRackAct(int client, int &buttons, float now, const char[] map, int u
     }
 }
 
-// One command of a kit try: step 0 lists the weapons with a magazine (after a resupply for that source)
-// and switches to the first, step 1 waits until each can fire and switches to the next.
+// Buys the kit of the kit tries: every weapon of mapgen_puppet_measure_kit (or, when it is empty,
+// mapgen_puppet_measure_weapons) in turn, after selling the kit the class gave. The game keeps one weapon
+// for each slot the class has room for and refuses the rest, so the kit holds every firearm slot of
+// the class that a listed weapon fits.
+void MeasureBuyKit(int client)
+{
+    char list[512];
+    char weapons[MEASURE_MAX_WEAPONS][64];
+    g_measureKitWeapons.GetString(list, sizeof(list));
+    if (list[0] == '\0')
+    {
+        g_measureWeapons.GetString(list, sizeof(list));
+    }
+    int count = ExplodeString(list, ",", weapons, MEASURE_MAX_WEAPONS, sizeof(weapons[]));
+    FakeClientCommand(client, "inventory_sell_all");
+    for (int w = 0; w < count; w++)
+    {
+        TrimString(weapons[w]);
+        if (weapons[w][0] != '\0')
+        {
+            MeasureBuy(client, weapons[w]);
+        }
+    }
+}
+
+// Starts racking the listed kit: switches to its first weapon.
+void MeasureKitStart(int client, float now)
+{
+    g_kitIndex = 0;
+    MeasureSwitch(client, g_kitWeapons[0]);
+    g_measureNextSwitch = now + MEASURE_SWITCH_SECONDS;
+    g_measureStep = 1;
+}
+
+// One command of a kit try. Step 0 buys the kit in the spawn zone. For source spawn it forces a respawn
+// and step 2 waits until the puppet is alive with its firearms; for source resupply it removes the
+// weapons and resupplies. The time runs from the respawn or the resupply. Step 1 waits until each
+// firearm can fire and switches to the next.
 void MeasureKitAct(int client, float now, const char[] map, int uid)
 {
     int t = g_measureTry;
     if (g_measureStep == 0)
     {
-        if (g_trySource[t] == MEASURE_SOURCE_RESUPPLY)
+        if (!g_zoneFound)
         {
-            if (g_resupply == null)
+            MeasureFail(client, "no_resupply_zone");
+            return;
+        }
+        MeasureBuyKit(client);
+        g_kitStart = now;
+        if (g_trySource[t] == MEASURE_SOURCE_SPAWN)
+        {
+            if (!ForceRespawnPuppet(client))
             {
-                MeasureFail(client, "no_resupply");
+                MeasureFail(client, "no_respawn");
                 return;
             }
-            SDKCall(g_resupply, client);
+            g_measureStep = 2;
+            return;
         }
-        g_kitCount = 0;
-        int slots = GetEntPropArraySize(client, Prop_Send, "m_hMyWeapons");
-        for (int i = 0; i < slots && g_kitCount < MEASURE_KIT_WEAPONS; i++)
+        MeasureStripWeapons(client);
+        MeasureResupply(client);
+        if (MeasureListKit(client) == 0)
         {
-            int weapon = GetEntPropEnt(client, Prop_Send, "m_hMyWeapons", i);
-            if (weapon > 0 && IsValidEntity(weapon) && MeasureMaxClip(weapon) > 0)
-            {
-                g_kitWeapons[g_kitCount++] = weapon;
-            }
+            MeasureFail(client, "no_resupply_zone");
+            return;
         }
-        if (g_kitCount == 0)
+        MeasureKitStart(client, now);
+        return;
+    }
+    if (g_measureStep == 2)
+    {
+        if (now - g_kitStart >= MEASURE_RACK_SECONDS)
         {
             MeasureFail(client, "no_kit");
             return;
         }
-        g_kitIndex = 0;
-        g_kitStart = now;
-        MeasureSwitch(client, g_kitWeapons[0]);
-        g_measureNextSwitch = now + MEASURE_SWITCH_SECONDS;
-        g_measureStep = 1;
+        if (IsPlayerAlive(client) && MeasureListKit(client) > 0)
+        {
+            MeasureKitStart(client, now);
+        }
         return;
     }
     if (now - g_kitStart >= MEASURE_RACK_SECONDS * float(g_kitCount))
