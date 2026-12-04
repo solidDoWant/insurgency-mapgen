@@ -10,6 +10,8 @@ Every request needs the header `Authorization: Bearer <token>`. The only excepti
 
 `GET /healthz` returns 200 when the gateway can reach Temporal, and 503 when it cannot. The JSON body has `status` and `builder_tag`, the builder image tag of the gateway. `GET /builds/<id>` has `builder_tag` too: the tag of the worker that ran the build. The chart sets both from `image.tag` in the variable `MAPGEN_BUILDER_TAG`.
 
+The gateway starts each kind of workflow on its own Temporal task queue: `mapgen-build` for builds, `mapgen-build-baseline` for baselines and `mapgen-build-engine-check` for engine checks. Each queue has its own worker group, so a crowd of baselines cannot delay an engine check. `MAPGEN_SINGLE_QUEUE=1` puts every kind on `mapgen-build`; the chart sets it when KEDA is off.
+
 ## Start a build
 
 `POST /builds` takes a tar archive as the request body. The archive can be compressed with gzip. The body is at most 50 MB, and a larger body gets 413. The archive holds exactly three regular files at its top level:

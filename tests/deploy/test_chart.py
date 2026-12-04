@@ -55,8 +55,10 @@ def render(*extra: str) -> list[dict[str, Any]]:
     return [doc for doc in YAML(typ="safe").load_all(out) if doc]
 
 
-def scaled_job(docs: list[dict[str, Any]]) -> dict[str, Any]:
-    (found,) = [d for d in docs if d["kind"] == "ScaledJob"]
+def scaled_job(docs: list[dict[str, Any]], suffix: str = "") -> dict[str, Any]:
+    (found,) = [
+        d for d in docs if d["kind"] == "ScaledJob" and d["metadata"]["name"] == f"insurgency-mapgen-worker{suffix}"
+    ]
     return dict(found)
 
 
@@ -527,3 +529,36 @@ def test_both_pods_get_the_builder_image_tag(controller: str) -> None:
     spec = pod(render("--set", "image.tag=sha-0123456789ab"), controller)
     (app,) = [c for c in spec["containers"] if c["name"] == controller]
     assert {e["name"]: e.get("value") for e in app["env"]}["MAPGEN_BUILDER_TAG"] == "sha-0123456789ab"
+
+
+def test_baselines_and_engine_checks_have_their_own_capped_worker_groups() -> None:
+    docs = render_defaults("--set", "worker.keda.enabled=true")
+    groups = {}
+    for suffix in ("", "-baseline", "-engine-check"):
+        job = scaled_job(docs, suffix)
+        (container,) = job["spec"]["jobTargetRef"]["template"]["spec"]["containers"]
+        env = {e["name"]: e.get("value") for e in container["env"]}
+        trigger = job["spec"]["triggers"][0]["metadata"]["taskQueue"]
+        assert env["TEMPORAL_TASK_QUEUE"] == trigger
+        groups[trigger] = job["spec"]["maxReplicaCount"]
+    assert groups == {"mapgen-build": 2, "mapgen-build-baseline": 4, "mapgen-build-engine-check": 1}
+
+
+def test_the_baseline_cap_and_engine_check_slots_are_values() -> None:
+    docs = render_defaults(
+        "--set",
+        "worker.keda.enabled=true",
+        "--set",
+        "worker.baselineMaxReplicas=3",
+        "--set",
+        "worker.engineCheckMaxReplicas=2",
+    )
+    assert scaled_job(docs, "-baseline")["spec"]["maxReplicaCount"] == 3
+    assert scaled_job(docs, "-engine-check")["spec"]["maxReplicaCount"] == 2
+
+
+def test_without_keda_one_queue_serves_every_workflow() -> None:
+    docs = render_defaults()
+    assert not [d for d in docs if d["kind"] == "ScaledJob"]
+    (gateway,) = [c for c in pod(docs, "gateway")["containers"] if c["name"] == "gateway"]
+    assert {"name": "MAPGEN_SINGLE_QUEUE", "value": "1"} in gateway["env"]

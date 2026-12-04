@@ -25,7 +25,16 @@ the library's, so it is left out of the values the library sees.
     {{- end }}
     {{- if eq ($obj.kind | default "") "Job" }}
 ---
-{{ include "mapgen.scaledJob" (dict "root" $ "job" $obj) }}
+{{- /* One worker group per queue; the baseline group's size is the cap on running baselines. */}}
+{{- $base := $.Values.config.temporal.taskQueue }}
+{{- $queues := list
+      (dict "suffix" "" "name" $base "max" $.Values.worker.maxReplicas)
+      (dict "suffix" "-baseline" "name" (printf "%s-baseline" $base) "max" $.Values.worker.baselineMaxReplicas)
+      (dict "suffix" "-engine-check" "name" (printf "%s-engine-check" $base) "max" $.Values.worker.engineCheckMaxReplicas) }}
+{{- range $q := $queues }}
+---
+{{ include "mapgen.scaledJob" (dict "root" $ "job" $obj "queue" $q) }}
+{{- end }}
     {{- else if $obj }}
 ---
 {{ $doc | trimPrefix "---\n" }}

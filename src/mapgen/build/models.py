@@ -15,6 +15,21 @@ from mapgen.build.rules import ServerRules
 SCHEMA_VERSION = 14
 BUILDER_TAG_ENV = "MAPGEN_BUILDER_TAG"
 TASK_QUEUE = "mapgen-build"
+# Baselines and engine checks run on their own queues, each served by its own worker group, so a
+# crowd of long baselines can neither starve a playtest nor an engine check.
+BASELINE_TASK_QUEUE = f"{TASK_QUEUE}-baseline"
+ENGINE_CHECK_TASK_QUEUE = f"{TASK_QUEUE}-engine-check"
+# Set to ``1`` where one worker group serves every workflow (the chart without KEDA).
+SINGLE_QUEUE_ENV = "MAPGEN_SINGLE_QUEUE"
+
+
+def task_queue_for(kind: str, environ: Mapping[str, str]) -> str:
+    """The task queue a workflow of this kind starts on: ``build``, ``baseline`` or ``engine_check``."""
+    if environ.get(SINGLE_QUEUE_ENV) == "1":
+        return TASK_QUEUE
+    return {"baseline": BASELINE_TASK_QUEUE, "engine_check": ENGINE_CHECK_TASK_QUEUE}.get(kind, TASK_QUEUE)
+
+
 ARTIFACTS_ROOT = "/artifacts"
 # Game seconds between the director's reinforcement waves of Security bots, and its limits.
 DIRECTOR_WAVE_SECONDS = 30

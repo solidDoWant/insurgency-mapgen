@@ -9,11 +9,12 @@ import asyncio
 import gzip
 import io
 import json
+import os
 import resource
 import tarfile
 import threading
 from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -38,6 +39,9 @@ from mapgen.build.gateway import (
     store_upload,
 )
 from mapgen.build.models import (
+    BASELINE_TASK_QUEUE,
+    ENGINE_CHECK_TASK_QUEUE,
+    SINGLE_QUEUE_ENV,
     TASK_QUEUE,
     BuildSummary,
     CompileInput,
@@ -49,6 +53,7 @@ from mapgen.build.models import (
     PlaytestResult,
     RoundResult,
     SummaryInput,
+    task_queue_for,
 )
 from mapgen.build.plugin_source import source_sha256
 from mapgen.build.summary import write_summary
@@ -184,12 +189,17 @@ async def gateway(
         app = create_app(env.client, TOKEN, root)
         async with TestClient(TestServer(app)) as http:
             if worker:
-                async with Worker(
-                    env.client,
-                    task_queue=TASK_QUEUE,
-                    workflows=[BuildMap, Baseline, EngineCheck],
-                    activities=activities(root, compile_status),
-                ):
+                acts = activities(root, compile_status)
+                async with AsyncExitStack() as stack:
+                    for queue in (TASK_QUEUE, BASELINE_TASK_QUEUE, ENGINE_CHECK_TASK_QUEUE):
+                        await stack.enter_async_context(
+                            Worker(
+                                env.client,
+                                task_queue=queue,
+                                workflows=[BuildMap, Baseline, EngineCheck],
+                                activities=acts,
+                            )
+                        )
                     yield http, env.client
             else:
                 yield http, env.client
@@ -1285,3 +1295,29 @@ def test_the_puppets_insurgent_option_reaches_the_request_record_and_defaults_to
             assert (stored["puppets"], stored["puppets_insurgent"]) == (6, 2)
 
     asyncio.run(go())
+
+
+def test_each_kind_of_workflow_starts_on_its_own_task_queue(tmp_path: Path) -> None:
+    async def go() -> None:
+        async with gateway(tmp_path, worker=False) as (http, client):
+            build = await submit(http, make_tar(good_files()))
+            resp = await http.post("/baselines", data=baseline_body(), headers=AUTH)
+            baseline = (await resp.json())["build_id"]
+            resp = await http.post("/engine-checks", data=make_tar(engine_check_files()), headers=AUTH)
+            check = (await resp.json())["build_id"]
+            queues = {
+                name: (await client.get_workflow_handle(i).describe()).task_queue
+                for name, i in (("build", build), ("baseline", baseline), ("check", check))
+            }
+            assert queues == {
+                "build": TASK_QUEUE,
+                "baseline": BASELINE_TASK_QUEUE,
+                "check": ENGINE_CHECK_TASK_QUEUE,
+            }
+
+    asyncio.run(go())
+
+
+def test_one_queue_setting_puts_every_kind_on_the_build_queue(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(SINGLE_QUEUE_ENV, "1")
+    assert {task_queue_for(k, os.environ) for k in ("build", "baseline", "engine_check")} == {TASK_QUEUE}

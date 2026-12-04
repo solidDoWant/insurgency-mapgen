@@ -158,7 +158,7 @@ The operator's answers to the Phase 2 design review (#124), on the owner's behal
     - Builds and baselines default to 3 rounds of 15 game-minutes: about 11 real minutes at time scale 4, and 45 game-minutes per map.
     - The gate compares builds and baselines at the same time scale. Each summary records it, and the gate refuses to compare different time scales.
 
-38. **The worker runs as a KEDA `ScaledJob` (replaces the scaling part of decision 24).** This is the operator's decision in #49 (comment 7306254321). The worker never runs more than one replica as a Deployment: this cluster's KEDA has no metrics API server (`v1beta1.external.metrics.k8s.io` is not registered). A `ScaledObject` only switches 0↔1; the HPA that would go 1→2 fails with `FailedGetExternalMetric`. So every build and baseline ran one at a time. The worker now runs as a `ScaledJob`, the pattern the cluster's other Temporal workers use. The `ScaledJob` controller does not need the metrics API.
+38. **The worker runs as a KEDA `ScaledJob` (replaces the scaling part of decision 24).** This is the operator's decision in #49 (comment 7306254321). The worker never runs more than one replica as a Deployment: this cluster's KEDA has no metrics API server (`v1beta1.external.metrics.k8s.io` is not registered). A `ScaledObject` only switches 0↔1; the HPA that would go 1→2 fails with `FailedGetExternalMetric`. So every build and baseline ran one at a time. The worker now runs as a `ScaledJob`, the pattern the cluster's other Temporal workers use. The `ScaledJob` controller does not need the metrics API. Engine checks and baselines later got their own task queues (`mapgen-build-engine-check`, `mapgen-build-baseline`), each with its own `ScaledJob`; the baseline group is capped (`worker.baselineMaxReplicas`, default 4), so a crowd of long baselines cannot hold every worker (operator instruction).
     - One Job per polling interval while the `mapgen-build` queue has a backlog: `maxReplicaCount: 2`, `pollingInterval: 30`.
     - **Idle exit:** the worker polls, runs activities, and exits 0 after `MAPGEN_WORKER_IDLE_EXIT_AFTER` (default 5 minutes) with nothing running. Scaling needs no SIGTERM drain any more; the drain stays for pod deletion.
     - `terminationGracePeriodSeconds` stays 6600. Job `backoffLimit: 0` (Temporal retries activities, not Kubernetes). `ttlSecondsAfterFinished: 900`.
@@ -182,7 +182,7 @@ The operator's answers to the Phase 2 design review (#124), on the owner's behal
         keda: {apiKey: {secretKeyRef: {name: insurgency-mapgen-temporal-keda-auth, key: jwt_svid}}}
     tbot: {configMap: insurgency-mapgen-tbot-config}   # sidecar in both pods; JWT emptyDir at /var/run/teleport/jwt
     gateway: {tokenSecret: {name: mapgen-build-token, key: token}, port: 8080}
-    worker: {maxReplicas: 2, terminationGracePeriodSeconds: 6600}
+    worker: {maxReplicas: 2, baselineMaxReplicas: 4, engineCheckMaxReplicas: 1, terminationGracePeriodSeconds: 6600}
     volumes:
       clientWindows: client-windows       # PVC, mounted read-only on workers only
       serverGolden: dedicated-server      # dataSource of each worker's generic ephemeral volume, storage class ssd-replicated-3x (ext4 RBD)
