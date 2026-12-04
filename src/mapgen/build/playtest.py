@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from mapgen.build.models import DIRECTOR_CACHE_RANGE, DIRECTOR_CACHE_SECONDS, DIRECTOR_WAVE_SECONDS, RoundResult
+from mapgen.build.puppet_stuck import count_puppet_stuck
 from mapgen.build.stuck import count_stuck_episodes
 from mapgen.build.telemetry import parse_round
 from mapgen.model.botlog import parse_log
@@ -727,6 +728,7 @@ def round_result(
     events = parse_log("\n".join(without_leader(round_lines)), {})
     bots = count_bots(all_lines)
     telemetry = parse_round(round_lines)
+    puppet_episodes, puppet_seconds = count_puppet_stuck(round_lines)
     return RoundResult(
         minutes=round(wall_minutes * timescale, 2),
         timescale=timescale,
@@ -735,6 +737,8 @@ def round_result(
         kills=len(events["kills"]),
         stuck_events=len(events["stuck"]),
         stuck_episodes=count_stuck_episodes(without_leader(round_lines)),
+        puppet_stuck_episodes=puppet_episodes,
+        puppet_stuck_seconds=puppet_seconds,
         bots=sum(bots.teams.values()),
         security_bots=bots.teams.get(SECURITY, 0),
         insurgent_bots=bots.teams.get(INSURGENT, 0),
