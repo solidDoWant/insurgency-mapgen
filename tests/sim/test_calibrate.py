@@ -573,20 +573,42 @@ def test_the_fit_sizes_each_chunk_from_the_budget_read_before_it_and_logs_it(
     assert all("peak RSS " in line and line.endswith(" MiB") for line in lines)
 
 
+def test_a_map_is_released_only_when_the_budget_cannot_also_hold_the_next_map(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    maps = build(tmp_path)[1:3]
+    spreads = {m.name: {"occupancy": 2.0, "kills": 3.0, "lifetimes": 5.0, "objective_times": 7.0} for m in maps}
+    population = np.array(_candidates()).T
+    # The second map is not measured yet when the first is scored, so it needs the default estimate for each
+    # of the two candidates.
+    needed = 2 * FIT_CANDIDATE_BYTES
+
+    def first_scored(budget: int) -> str:
+        fit_loss(maps, spreads, rounds=2, seed=2, budget=lambda: budget)(population)
+        lines = capsys.readouterr().err.splitlines()
+        return next(line for line in lines if f"fit: {maps[0].name} scored, " in line)
+
+    assert f"fit: {maps[0].name} scored, kept, " in first_scored(needed)
+    assert f"fit: {maps[0].name} scored, released, " in first_scored(needed - 1)
+
+
 def test_the_loss_is_identical_whether_each_map_is_released_or_kept(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     maps = build(tmp_path)[1:3]
     spreads = {m.name: {"occupancy": 2.0, "kills": 3.0, "lifetimes": 5.0, "objective_times": 7.0} for m in maps}
     population = np.array(_candidates()).T
-    kept = fit_loss(maps, spreads, rounds=2, seed=2, keep_maps=True)(population)
+    kept = fit_loss(maps, spreads, rounds=2, seed=2, chunk=2, budget=lambda: 2**60)(population)
     traces = loop_traces()
-    released = fit_loss(maps, spreads, rounds=2, seed=2)(population)
-    assert [float(v) for v in released] == [float(v) for v in kept]
-    # The kept maps' loops were dropped after each map, so the released run compiled them again.
+    again = fit_loss(maps, spreads, rounds=2, seed=2, chunk=2, budget=lambda: 2**60)(population)
+    # With room for every map, their loops were kept and nothing compiled again.
+    assert loop_traces() == traces
+    released = fit_loss(maps, spreads, rounds=2, seed=2, chunk=2, budget=lambda: 1)(population)
+    assert [float(v) for v in released] == [float(v) for v in kept] == [float(v) for v in again]
+    # With no room, each map's loops were dropped after it, so the released run compiled them again.
     assert loop_traces() > traces
     lines = capsys.readouterr().err.splitlines()
-    assert all(sum(f"fit: {m.name} scored, " in line and " MiB in use" in line for line in lines) == 2 for m in maps)
+    assert all(sum(f"fit: {m.name} scored, " in line and " MiB in use" in line for line in lines) == 3 for m in maps)
 
 
 def _warm_report(maps: list[MapInput]) -> Any:

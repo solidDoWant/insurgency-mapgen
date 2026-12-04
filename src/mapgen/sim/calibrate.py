@@ -677,7 +677,6 @@ def fit_loss(
     log: FitLog | None = None,
     chunk: int | None = None,
     budget: Callable[[], int] | None = None,
-    keep_maps: bool = False,
 ) -> Callable[[npt.NDArray[np.float64]], npt.NDArray[np.float64]]:
     """The fit's loss over a population: a (parameters, candidates) array gives one loss per candidate, the
     sum over the fit maps of each EMD on `FIT_CELL` cells divided by that map's engine spread (`spreads`).
@@ -686,10 +685,12 @@ def fit_loss(
     `budget()` bytes (`fit_budget` when not given) hold at the map's per-candidate estimate: `FIT_CANDIDATE_BYTES`
     until a batch of the map is measured, then the largest growth per candidate measured on it. The budget is
     read again before each batch. Each batch logs a progress line with the budget, the estimate, its size and
-    the peak memory of the process. Unless `keep_maps`, the compiled loops of a map (which hold its device
-    buffers) are released once its population is scored, so the memory of the fit is one map's and not the
-    sum over the maps; the persistent compile cache makes the next compile of the map a disk read. A line after
-    each map gives the memory in use. With `log`, each candidate gets a progress line with the time of the
+    the peak memory of the process. Once a map's population is scored, its compiled loops (which hold its
+    device buffers) are released when the budget is less than the next map's estimate for the whole population,
+    so a short memory holds one map at a time and not the sum over the maps; the persistent compile cache makes
+    the next compile of the map a disk read. With room for both, the loops are kept, because compiling a map
+    again each generation costs time. A line after each map says whether it was released and gives the memory
+    in use. With `log`, each candidate gets a progress line with the time of the
     whole population."""
     if chunk is not None and chunk < 1:
         raise CalibrationError(f"the fit chunk must be at least one candidate, not {chunk}")
@@ -701,7 +702,7 @@ def fit_loss(
         began = time.monotonic()
         vectors = np.asarray(population, dtype=np.float64).reshape(len(PARAMETERS), -1).T
         totals = np.zeros(len(vectors), dtype=np.float64)
-        for m in fit_maps:
+        for i, m in enumerate(fit_maps):
             first = 0
             while first < len(vectors):
                 free = read_budget()
@@ -722,10 +723,13 @@ def fit_loss(
                     f"peak RSS {_peak_mib()} MiB"
                 )
                 first += len(batch)
-            if not keep_maps:
+            following = fit_maps[(i + 1) % len(fit_maps)]
+            needed = estimates.get(following.name, FIT_CANDIDATE_BYTES) * len(vectors)
+            release = following is not m and read_budget() < needed
+            if release:
                 clear_loop_cache()
                 jax.clear_caches()  # type: ignore[no-untyped-call]
-            progress(f"fit: {m.name} scored, {_memory_in_use()} in use")
+            progress(f"fit: {m.name} scored, {'released' if release else 'kept'}, {_memory_in_use()} in use")
         if log is not None:
             for total in totals:
                 log.evaluated(float(total), began)
