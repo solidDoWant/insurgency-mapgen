@@ -33,6 +33,9 @@ METRICS_FILE = "metrics.json"
 PLAN_DIR = "plan"
 REPORT_DIR = "report"
 
+# Few processes by default: a full run must not starve a shared machine.
+DEFAULT_JOBS = 2
+
 
 @dataclass(frozen=True)
 class RunTimings:

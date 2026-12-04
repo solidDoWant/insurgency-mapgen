@@ -11,6 +11,7 @@ The scheduler (`scripts/agents/scheduler.py`) launches you as a top-level headle
 
 - **Resumed sessions.** The scheduler may later resume this same session with a new trigger as the prompt. Time has passed: before acting, re-sync (`git fetch origin`, check the PR and issue state with `gh pr view` and new comments), then handle the trigger. Never assume the world is as you left it.
 - **Don't wait inside a session** for things that take long or happen elsewhere (CI, a merge): hand back and exit; the scheduler starts or resumes you when something happens. Slots are shared.
+- **Heavy local runs are gentle.** A heavy local run (corpus runs, simulator sweeps, anything with several processes) runs one at a time, never your branch and master in parallel (run master once and cache its output by commit for the next worker); caps its parallelism (`--jobs 2`, or what the command offers); and runs under `nice -n 19`. Anything bigger belongs on the build service or in CI. The VM is shared: an overloaded VM drops other agents' connections.
 - **Handoff report.** Your final message is your handoff report, which the scheduler stores and shows to the next session and the planner: what you did, the current state, open questions, and anything the planner should log as a decision. Also post a short summary (issues filed, areas not covered) on the current phase's epic. The report's last line is exactly one of:
   - `HANDOFF: pr-ready`: PR opened or updated, self-checked, auto-merge armed;
   - `HANDOFF: done`: finished, nothing more for you to do;
