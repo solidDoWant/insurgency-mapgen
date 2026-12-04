@@ -1288,19 +1288,17 @@ bool ReadIntent(JSONObject intent, int client)
     return true;
 }
 
-// Applies one command. COMMAND_NOT_PUPPET when its player is not a puppet and COMMAND_BAD when it
-// is malformed, with the field at fault in `field`; nothing of it is applied then.
-// Reads the optional `aim_error` of `object` (yaw, pitch up, in degrees) into `error`, 0 when absent;
+// Reads the optional `aim_error` of `source` (yaw, pitch up, in degrees) into `error`, 0 when absent;
 // false when it is not a list of two numbers.
-bool ReadAimError(JSONObject object, float error[2])
+bool ReadAimError(JSONObject source, float error[2])
 {
     error[0] = 0.0;
     error[1] = 0.0;
-    if (!object.HasKey("aim_error"))
+    if (!source.HasKey("aim_error"))
     {
         return true;
     }
-    JSONArray list = view_as<JSONArray>(object.Get("aim_error"));
+    JSONArray list = view_as<JSONArray>(source.Get("aim_error"));
     if (list == null)
     {
         return false;
@@ -1315,6 +1313,8 @@ bool ReadAimError(JSONObject object, float error[2])
     return ok;
 }
 
+// Applies one command. COMMAND_NOT_PUPPET when its player is not a puppet and COMMAND_BAD when it
+// is malformed, with the field at fault in `field`; nothing of it is applied then.
 int ApplyCommand(JSONObject command, char[] field, int fieldSize)
 {
     int client = GetClientOfUserId(command.GetInt("player"));
