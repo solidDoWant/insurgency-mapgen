@@ -7,7 +7,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 
 # Files that change what every stage installs or runs, besides imports.
-FIXTURES = "tests/fixtures/**"
+FIXTURES_DIR = "tests/fixtures"
 ENVIRONMENT_FILES = ("pyproject.toml", "uv.lock", "flake.nix", "flake.lock", "ci.yaml", "Makefile")
 
 
@@ -98,13 +98,33 @@ def stage_paths(stage: str) -> list[str]:
     ]
 
 
+def fixture_patterns(variable: str) -> list[str]:
+    """`paths` globs for the fixture folders (and top-level fixture files) the tests of a Makefile variable name.
+
+    A name counts when a test file in the closure writes it as a string literal or after `fixtures/`.
+    """
+    root = ROOT / FIXTURES_DIR
+    texts = [
+        (ROOT / f).read_text()
+        for f in closure(makefile_tests(variable))
+        if f.startswith("tests/") and f != "tests/conftest.py"
+    ]
+    found: list[str] = []
+    for entry in sorted(root.iterdir()):
+        name = re.escape(entry.name)
+        pattern = re.compile(rf"[\"']{name}[\"']|fixtures/{name}\b")
+        if any(pattern.search(text) for text in texts):
+            found.append(f"{FIXTURES_DIR}/{entry.name}/**" if entry.is_dir() else f"{FIXTURES_DIR}/{entry.name}")
+    return found
+
+
 def required_files(variable: str) -> set[str]:
     """Every file whose change can alter what the tests of a Makefile variable do."""
     tests = makefile_tests(variable)
     wanted = closure(tests)
     wanted.update(ENVIRONMENT_FILES)
     wanted.update(t for t in tests if (ROOT / t).is_file())
-    # Data files the package ships; the fixtures the tests read are one glob (FIXTURES).
+    # Data files the package ships; the fixtures the tests read are listed by fixture_patterns.
     wanted.update(
         str(p.relative_to(ROOT))
         for p in (ROOT / "src/mapgen").rglob("*")
@@ -135,5 +155,5 @@ if __name__ == "__main__":
 
     for stage, variable in (("sim", "SIM_TESTS"), ("solve", "SOLVE_TESTS")):
         if stage in sys.argv[1:]:
-            for pattern in sorted([*compress(required_files(variable)), FIXTURES]):
+            for pattern in sorted([*compress(required_files(variable)), *fixture_patterns(variable)]):
                 print(f'      - "{pattern}"')
