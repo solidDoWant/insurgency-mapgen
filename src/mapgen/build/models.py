@@ -12,7 +12,7 @@ from typing import Literal
 
 from mapgen.build.rules import ServerRules
 
-SCHEMA_VERSION = 14
+SCHEMA_VERSION = 15
 BUILDER_TAG_ENV = "MAPGEN_BUILDER_TAG"
 TASK_QUEUE = "mapgen-build"
 # Baselines and engine checks run on their own queues, each served by its own worker group, so a
@@ -171,6 +171,22 @@ class Capture:
     t: float
 
 
+@dataclass
+class GameRound:
+    """One game round inside an engine round: the game restarts after a win, so a round can hold several.
+
+    ``stages_reached`` counts the objectives completed in this game round, ``winner`` is the team of its
+    ``Round_Win`` line, ``ended`` is ``round_win`` or ``open`` (the log ended first) and ``minutes`` is its game
+    time from the log's time stamps, from its first line to its ``Round_Win`` line (or its last line).
+    """
+
+    stages_reached: int
+    captures: list[Capture]
+    winner: str | None
+    ended: str
+    minutes: float
+
+
 # How a cache fell: ``charge`` when the director's planted charge destroyed it, ``damage`` otherwise.
 CacheCause = Literal["charge", "damage"]
 
@@ -293,8 +309,10 @@ class RoundResult:
     frame_time_min_ms: float | None = None
     frame_time_avg_ms: float | None = None
     frame_time_max_ms: float | None = None
-    # Objectives completed in the round, over all game rounds inside it; ``None`` when the plugin logged nothing.
+    # Objectives completed in the first full game round inside the round; ``None`` when the plugin logged nothing.
     stages_reached: int | None = None
+    # Each game round inside the round, in log order; ``captures`` below holds the captures of all of them.
+    game_rounds: list[GameRound] = field(default_factory=list)
     captures: list[Capture] = field(default_factory=list)
     # Position samples written to ``telemetry-<round>.jsonl``, and plugin lines that did not parse.
     telemetry_samples: int = 0

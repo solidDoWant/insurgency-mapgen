@@ -69,3 +69,5 @@ Every command that plays rounds also reads the sanity flags of its rounds (`mapg
 - The exploit search: the document has `suspect` and `sanity`. When the run is suspect, `findings` is empty. Round ids count the rounds in the order played, pair by pair. `ExploitSettings.sanity` sets the thresholds.
 
 A clean run gives the same output as before, plus these fields.
+
+The simulator plays one game round, so the fit compares it with the first game round of each engine round: its capture times and its length come from `game_rounds[0]` of the summary, and samples after that length are left out. A summary written before `game_rounds` existed is read as before.
