@@ -176,7 +176,7 @@ def test_same_input_twice_writes_identical_bytes(tmp_path: Path) -> None:
     assert first.read_bytes() == second.read_bytes()
     assert visibility_path(first).read_bytes() == visibility_path(second).read_bytes()
     document = json.loads(first.read_bytes())
-    assert document["schema"] == {"name": "sim_map", "version": 5}
+    assert document["schema"] == {"name": "sim_map", "version": 6}
     assert "visibility" not in document
     nav_hash = hashlib.sha256((FIXTURE / "fixture_checkpoint.nav").read_bytes()).hexdigest()
     assert document["nav_sha256"] == nav_hash
@@ -190,9 +190,10 @@ def test_written_file_reads_back_to_the_same_document(tmp_path: Path) -> None:
     assert np.array_equal(again.visibility, sim.visibility)
 
 
-@pytest.mark.parametrize("version", [2, 3, 4])
+@pytest.mark.parametrize("version", [2, 3, 4, 5])
 def test_files_of_an_older_version_refuse_to_load(tmp_path: Path, version: int) -> None:
-    # They have no light level per area, and versions 2 and 3 put every eye at the standing height.
+    # They have no ladders or surfaces outside the nav, versions before 5 have no light level per
+    # area, and versions 2 and 3 put every eye at the standing height.
     path = write_sim_map(build_sim_map(BSP), tmp_path)
     document = json.loads(path.read_bytes())
     document["schema"]["version"] = version
