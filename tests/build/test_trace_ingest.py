@@ -83,9 +83,19 @@ def test_a_pending_round_is_ingested_once_the_reader_knows_it(
     found = ingest_pass(bucket, PREFIX, "reader-2")
     keys = set(bucket.list_keys(""))
     assert set(parquet_keys("unknown")) <= keys
-    assert "v2/2026/12/04/pending/unknown.json" not in keys
+    assert "v2/2026/12/04/pending/unknown.json" in keys  # a marker is left behind and ignored
     assert {GOOD, UNKNOWN} <= keys
     assert (found.ingested, found.pending, found.rejected) == (2, 0, 1)
+
+
+def test_a_leftover_pending_marker_does_not_hide_an_ingested_round(bucket: DirectoryStore) -> None:
+    ingest_pass(bucket, PREFIX, "reader-1")
+    marker = "v2/2026/12/04/pending/good.json"
+    bucket.write(marker, json.dumps({"error": "old", "reader": "reader-0"}).encode())
+    before = snapshot(bucket)
+    found = ingest_pass(bucket, PREFIX, "reader-1")
+    assert (found.ingested, found.pending, found.rejected) == (1, 1, 1)
+    assert snapshot(bucket) == before
 
 
 def test_a_round_the_new_reader_still_refuses_is_rejected_when_the_error_is_not_unknown_field(

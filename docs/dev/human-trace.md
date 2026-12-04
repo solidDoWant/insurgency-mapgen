@@ -293,6 +293,6 @@ The build service checks every round that a server uploads and writes its Parque
 | `rejected/<round>.json` | The reader refused the round. The file holds the error. The service does not try the round again. |
 | `pending/<round>.json` | The round has an event type or a field the reader does not know yet. The file holds the error and the `reader` (the builder image tag) that refused it. |
 
-A pending round is tried again when the reader changes, that is, after each builder release. A field whose name looks like an identity key is rejected, never left pending. The service never deletes or moves the source JSON, and it sets no expiry on any object. It deletes only a `pending/` marker, once the round is ingested or rejected.
+A pending round is tried again when the reader changes, that is, after each builder release. A field whose name looks like an identity key is rejected, never left pending. The service never deletes or moves the source JSON, and it sets no expiry on any object. It deletes nothing, not even a `pending/` marker. A round counts as ingested when it has its Parquet files, then as rejected when it has a `rejected/` file, and as pending only when it has neither. A marker left behind is ignored.
 
 `mapgen trace ingest-status` prints the counts of ingested, pending and rejected rounds. It reads the bucket from `MAPGEN_TRACE_BUCKET`, `MAPGEN_TRACE_ENDPOINT` and the `AWS_*` credentials. `--directory DIR` counts a folder laid out like the bucket.

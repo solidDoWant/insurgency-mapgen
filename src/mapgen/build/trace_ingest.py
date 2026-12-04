@@ -9,9 +9,10 @@ round that is not yet done, runs the trace reader on the JSON:
   version that refused it, and the round is tried again once the reader version changes.
 
 The state is the bucket itself (the Parquet files, the ``rejected/`` and ``pending/`` objects), not a
-database. A worker keeps no state between passes, the state survives a lost volume, and the operator can
-read it with any S3 client. Nothing is ever deleted or moved except a ``pending/`` marker once its round
-is done. The source JSON stays untouched, and no object expires.
+read it with any S3 client. Nothing is ever deleted or moved, because the ingest has no delete right.
+A round's state is the first of these that exists: the Parquet files, ``rejected/<round>.json``,
+``pending/<round>.json``. A marker left behind after the round is done is ignored. The source JSON stays
+untouched, and no object expires.
 """
 
 from __future__ import annotations
@@ -48,8 +49,6 @@ class ObjectStore(Protocol):
 
     def write(self, key: str, data: bytes) -> None: ...
 
-    def delete(self, key: str) -> None: ...
-
 
 class DirectoryStore:
     """A folder as a bucket: for tests and for ``mapgen trace ingest-status --directory``."""
@@ -75,9 +74,6 @@ class DirectoryStore:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
 
-    def delete(self, key: str) -> None:
-        self._path(key).unlink(missing_ok=True)
-
 
 class S3Store:
     """An S3-compatible bucket, through boto3 (credentials from the standard ``AWS_*`` variables)."""
@@ -98,9 +94,6 @@ class S3Store:
 
     def write(self, key: str, data: bytes) -> None:
         self._client.put_object(Bucket=self._bucket, Key=key, Body=data)
-
-    def delete(self, key: str) -> None:
-        self._client.delete_object(Bucket=self._bucket, Key=key)
 
 
 def store_from_environment(environ: Mapping[str, str]) -> ObjectStore:
@@ -221,12 +214,10 @@ def ingest_round(store: ObjectStore, item: Round, reader: str) -> str:
             return "pending"
         except (TraceError, OSError, EOFError, UnicodeError, ValueError) as error:
             store.write(item.rejected_key, _dump({"error": str(error)[:MAX_ERROR_CHARS], "reader": reader}))
-            store.delete(item.pending_key)
             return "rejected"
         by_part = {path.name.split(".")[-2]: path for path in written}
         for part in PARQUET_PARTS:
             store.write(item.parquet_key(part), by_part[part].read_bytes())
-    store.delete(item.pending_key)
     return "ingested"
 
 
