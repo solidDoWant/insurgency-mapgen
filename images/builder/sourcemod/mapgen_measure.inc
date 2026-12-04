@@ -659,7 +659,12 @@ void MeasureBegin(int client)
     g_measureState = g_measureTries > 0 ? MEASURE_TELEPORT : MEASURE_DONE;
     if (g_measureTries == 0)
     {
-        LogToGame("mapgen_puppet measure_failed uid=%d reason=no_stations", GetClientUserId(client));
+        // No station, or a step list that names no step: end the run now instead of leaving it waiting.
+        char steps[256];
+        g_measureSteps.GetString(steps, sizeof(steps));
+        LogToGame("mapgen_puppet measure_failed uid=%d reason=no_stations steps=%s", GetClientUserId(client),
+            steps[0] == '\0' ? "all" : steps);
+        LogToGame("mapgen_puppet measure_done uid=%d tries=0", GetClientUserId(client));
     }
 }
 

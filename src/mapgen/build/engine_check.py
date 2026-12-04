@@ -12,7 +12,11 @@ play at the same time (a lane plays its runs one after the other):
   rounds at each of the views of ``AIM_VIEWS``) and the fire-control test, which needs two puppets.
 
 Every run plays at ``host_timescale`` ``TIMESCALE``: the plugin measures in game time, so the values do
-not change with it.
+not change with it. Each run first turns the game log on (``START_COMMANDS``): the plugin writes its
+measurement lines only to the game log, and ``sv_logecho`` copies them to the console the run reads.
+
+A run times out when no step ends for ``STEP_SECONDS``: a run's length grows with its steps, while one
+step's does not. The timeout names the last step that ended and the plugin's last line.
 
 The compiled map is cached under ``bsp_cache_key``: a new compile happens only when the VMF or the
 compile image changes.
@@ -30,7 +34,7 @@ from dataclasses import dataclass
 
 from mapgen.build.aim import read_aim
 from mapgen.build.measure import WEAPON_CLASSES, read_measurements
-from mapgen.build.playtest import MEASURE_FIXTURE
+from mapgen.build.playtest import MEASURE_FIXTURE, timescale_commands
 
 MAP_NAME = MEASURE_FIXTURE
 MEASURE_FILE = "measure.json"
@@ -54,6 +58,15 @@ FIRE_CONTROL_RUN = "fire-control"
 RUN_NAMES = ("measure-1", "measure-2", AIM_RUN, FIRE_CONTROL_RUN)
 # The plugin's last line of every run, the fire-control test's included, whether it passed or failed.
 MEASURE_END = "mapgen_puppet measure_done "
+# The line the plugin writes when a step ends, whatever its status.
+STEP_END = "mapgen_puppet measure step "
+PLUGIN_LINE = "mapgen_puppet "
+# Wall seconds a run may go without a step ending; at ``TIMESCALE`` that is 480 game seconds.
+STEP_SECONDS = 120.0
+# The plugin writes its measurement lines only to the game log; ``sv_logecho`` copies them to the console.
+LOG_COMMANDS = ("log on", "sv_logecho 1")
+# What a run sends once the server is quiet, before the round starts and the puppets measure.
+START_COMMANDS = (*LOG_COMMANDS, *timescale_commands(TIMESCALE))
 
 
 class EngineCheckError(ValueError):
@@ -79,6 +92,34 @@ class EngineRun:
     def finished(self, line: str) -> bool:
         """Whether ``line`` is the plugin's last line of this run."""
         return MEASURE_END in line
+
+
+@dataclass
+class RunProgress:
+    """How far a run got, read from its console: the last step that ended and the plugin's last line."""
+
+    step: str | None = None
+    last_line: str | None = None
+
+    def read(self, line: str) -> bool:
+        """Note ``line``; whether it ends a step."""
+        if PLUGIN_LINE not in line:
+            return False
+        self.last_line = line
+        if STEP_END not in line:
+            return False
+        fields = dict(part.split("=", 1) for part in line.split(STEP_END, 1)[1].split() if "=" in part)
+        self.step = f"{fields.get('name', '?')} weapon={fields.get('weapon', '?')} status={fields.get('status', '?')}"
+        return True
+
+    def where(self) -> str:
+        """The last step that ended and the plugin's last line."""
+        step = f"after step {self.step}" if self.step else "before the first step ended"
+        return f"{step}; last plugin line: {self.last_line if self.last_line is not None else 'none'}"
+
+    def timeout_error(self, seconds: float) -> str:
+        """Why the run timed out when no step ended in time."""
+        return f"no step ended within {seconds:g} s, {self.where()}"
 
 
 def run_files(name: str) -> tuple[str, str]:

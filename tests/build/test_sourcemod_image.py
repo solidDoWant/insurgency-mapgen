@@ -910,6 +910,13 @@ def test_a_measurement_run_logs_its_start_and_a_puppet_it_cannot_create() -> Non
     assert "`mapgen_puppet measure_failed reason=puppet_create`" in readme
 
 
+def test_a_measurement_with_no_try_ends_its_run_at_once() -> None:
+    begin = _function_body((SOURCEMOD / "mapgen_measure.inc").read_text(), "void MeasureBegin(int client)")
+    no_tries = begin[begin.index("if (g_measureTries == 0)") :]
+    failed = no_tries.index('LogToGame("mapgen_puppet measure_failed uid=%d reason=no_stations steps=%s"')
+    assert failed < no_tries.index('LogToGame("mapgen_puppet measure_done uid=%d tries=0"')
+
+
 def _measure_source() -> str:
     return (SOURCEMOD / "mapgen_measure.inc").read_text()
 
