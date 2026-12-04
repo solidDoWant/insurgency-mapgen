@@ -1,0 +1,1089 @@
+// Per-tick drive of mapgen_puppet: the user command queued each game frame, the weapon state read
+// back after it ran, and OnPlayerRunCmd, which turns the held command or level-0 intent into move
+// input, view angles and buttons (barrel steering, the line-of-fire gate, stuck recovery). Included
+// at the end of mapgen_puppet.sp, so it sees every global and include above it.
+
+// Writes `value` little-endian at byte `offset` of the user command.
+void WriteCommandInt(int offset, int value)
+{
+    for (int b = 0; b < 4; b++)
+    {
+        g_userCmd[offset + b] = (value >> (8 * b)) & 0xFF;
+    }
+}
+
+// Queues one user command for each living puppet in a live round. The game runs it through
+// PlayerRunCommand, where OnPlayerRunCmd fills it from the puppet's command.
+public void OnGameFrame()
+{
+    g_costProfiler[COST_GAME_FRAME].Start();
+    if (!g_roundLive || g_processUsercmds == null)
+    {
+        StopCost(COST_GAME_FRAME);
+        return;
+    }
+    for (int i = 0; i < g_puppetCount; i++)
+    {
+        int client = g_puppets[i];
+        if (IsClientInGame(client) && IsPlayerAlive(client))
+        {
+            g_commandNumber++;
+            WriteCommandInt(USERCMD_COMMAND_NUMBER, g_commandNumber);
+            WriteCommandInt(USERCMD_TICK_COUNT, GetGameTickCount());
+            // The view the puppet holds now, which OnPlayerRunCmd set in the last command: the
+            // command's aim direction is copied before OnPlayerRunCmd runs, so it cannot take the
+            // view of this command's turn.
+            float aim[3];
+            GetClientEyeAngles(client, aim);
+            aim[2] = 0.0;
+            g_cmdAim[client] = aim;
+            float heading[3];
+            GetAngleVectors(aim, heading, NULL_VECTOR, NULL_VECTOR);
+            for (int axis = 0; axis < 3; axis++)
+            {
+                WriteCommandInt(USERCMD_AIM_DIRECTION + 4 * axis, view_as<int>(heading[axis]));
+                WriteCommandInt(USERCMD_MUZZLE_ANGLES + 4 * axis, view_as<int>(aim[axis]));
+            }
+            SDKCall(g_processUsercmds, client, g_userCmd, 1, 1, 0, false);
+            g_userCmds[client]++;
+        }
+    }
+    StopCost(COST_GAME_FRAME);
+}
+
+// The velocity and view the game gave a puppet once a user command ran.
+public void OnPlayerRunCmdPost(int client, int buttons)
+{
+    if (!IsPuppet(client) || !IsPlayerAlive(client))
+    {
+        return;
+    }
+    if (Measuring())
+    {
+        MeasureRunCmdPost(client);
+        FireControlRunCmdPost(client);
+    }
+    else if (g_roundLive)
+    {
+        NoteShot(client, buttons);
+    }
+    GetEntPropVector(client, Prop_Data, "m_vecAbsVelocity", g_readVel[client]);
+    GetClientEyeAngles(client, g_readAngles[client]);
+}
+
+// The active weapon of `client`, or -1, and its clip in `clip`: -1 when the weapon has none.
+// The netprops are the ones tug2's gg2_mstats2.sp reads to check its shot counts.
+int ActiveWeapon(int client, int &clip)
+{
+    clip = -1;
+    int weapon = GetEntPropEnt(client, Prop_Send, "m_hActiveWeapon");
+    if (weapon == -1 || !IsValidEntity(weapon))
+    {
+        return -1;
+    }
+    if (HasEntProp(weapon, Prop_Send, "m_iClip1"))
+    {
+        clip = GetEntProp(weapon, Prop_Send, "m_iClip1");
+    }
+    return weapon;
+}
+
+// True when `weapon` can fire again: its next primary attack time has come.
+bool WeaponReady(int weapon)
+{
+    if (!HasEntProp(weapon, Prop_Send, "m_flNextPrimaryAttack"))
+    {
+        return true;
+    }
+    return GetEntPropFloat(weapon, Prop_Send, "m_flNextPrimaryAttack") <= GetGameTime();
+}
+
+// True while `weapon` reloads (smlib's Weapon_IsReloading reads the same netprop).
+bool InReload(int weapon)
+{
+    return HasEntProp(weapon, Prop_Data, "m_bInReload") && GetEntProp(weapon, Prop_Data, "m_bInReload") != 0;
+}
+
+// The trigger and reload buttons of one user command. A held trigger fires a semi-automatic or pump
+// weapon only once, so the trigger goes down only when it was up in the previous command and the
+// weapon can fire again: every weapon then fires at its own cycle rate, an automatic one too. An
+// empty magazine gets a tap of the reload button. The clip read here is the one NoteShot compares.
+int TriggerButtons(int client, bool fire)
+{
+    int clip;
+    int weapon = ActiveWeapon(client, clip);
+    g_clipWeapon[client] = weapon == -1 ? INVALID_ENT_REFERENCE : EntIndexToEntRef(weapon);
+    g_clipBefore[client] = clip;
+    int buttons = 0;
+    if (weapon != -1)
+    {
+        if (clip == 0)
+        {
+            if (!g_reloadDown[client] && !InReload(weapon))
+            {
+                buttons |= INS_RELOAD;
+            }
+        }
+        else if (g_switchMode[client] == g_clipWeapon[client])
+        {
+            // The weapon fired more than one round for a press: a burst. Tap the fire-mode button,
+            // in place of the trigger, once the burst is over, until it fires one round per press.
+            if (!g_fireModeDown[client] && WeaponReady(weapon) && !InReload(weapon))
+            {
+                buttons |= INS_FIREMODE;
+                g_switchMode[client] = INVALID_ENT_REFERENCE;
+                char name[64];
+                GetClientWeapon(client, name, sizeof(name));
+                LogToGame("mapgen_puppet fire_mode uid=%d weapon=%s t=%.2f", GetClientUserId(client), name, RoundTime());
+            }
+        }
+        else if (fire && !g_triggerDown[client] && WeaponReady(weapon))
+        {
+            buttons |= INS_ATTACK1;
+            g_roundsSincePress[client] = 0;
+        }
+    }
+    g_triggerDown[client] = (buttons & INS_ATTACK1) != 0;
+    g_fireModeDown[client] = (buttons & INS_FIREMODE) != 0;
+    g_reloadDown[client] = (buttons & INS_RELOAD) != 0;
+    return buttons;
+}
+
+// A drop of the active weapon's clip over one user command is a shot that left the gun. `buttons` are
+// the buttons the command ran with.
+void NoteShot(int client, int buttons)
+{
+    int clip;
+    int weapon = ActiveWeapon(client, clip);
+    int ref = weapon == -1 ? INVALID_ENT_REFERENCE : EntIndexToEntRef(weapon);
+    g_clipAfter[client] = clip;
+    g_sprinting[client] = (buttons & INS_SPRINT) != 0;
+    if (ref != g_clipWeapon[client] || clip < 0 || clip >= g_clipBefore[client])
+    {
+        return;
+    }
+    g_shots[client] += g_clipBefore[client] - clip;
+    g_roundsSincePress[client] += g_clipBefore[client] - clip;
+    if (g_roundsSincePress[client] > 1)
+    {
+        g_switchMode[client] = ref;
+    }
+    char name[64];
+    GetClientWeapon(client, name, sizeof(name));
+    // Both FindMuzzle results, read once the command fired, so a reader can compare them with where the
+    // bullets of the same command struck (the bullet_hit and wall_hit lines).
+    char muzzleFalse[96];
+    char muzzleTrue[96];
+    BulletMuzzles(client, muzzleFalse, muzzleTrue, sizeof(muzzleFalse));
+    // `target`, `los`, the muzzle fields and `range` are those of this command's line-of-fire check.
+    LogToGame("mapgen_puppet shot uid=%d weapon=%s clip_before=%d clip_after=%d sprint=%d target=%d los=%d muzzle_hit=%d muzzle_offset=%.1f muzzle_err=%.1f range=%.1f find_muzzle_false=%s find_muzzle_true=%s t=%.2f",
+        GetClientUserId(client), name, g_clipBefore[client], clip, (buttons & INS_SPRINT) != 0, g_targetUser[client],
+        g_los[client], g_muzzleHit[client], g_muzzleOffset[client], g_muzzleErr[client], g_range[client], muzzleFalse,
+        muzzleTrue, RoundTime());
+}
+
+// Turns `current` toward `wanted` by at most `step` degrees, the short way round.
+float TurnToward(float current, float wanted, float step)
+{
+    float delta = wanted - current;
+    while (delta > 180.0)
+    {
+        delta -= 360.0;
+    }
+    while (delta < -180.0)
+    {
+        delta += 360.0;
+    }
+    if (delta > step)
+    {
+        delta = step;
+    }
+    else if (delta < -step)
+    {
+        delta = -step;
+    }
+    return current + delta;
+}
+
+float Clamp(float value, float low, float high)
+{
+    return value < low ? low : (value > high ? high : value);
+}
+
+// The angle in degrees in (-180, 180].
+float WrapAngle(float angle)
+{
+    while (angle > 180.0)
+    {
+        angle -= 360.0;
+    }
+    while (angle <= -180.0)
+    {
+        angle += 360.0;
+    }
+    return angle;
+}
+
+// Turns the view `view` of `client`, the view the engine holds, so that its barrel points at `target`
+// turned by the aim error `errorYaw` and `errorPitch` (degrees, pitch upward). The bullets leave along
+// the barrel, which free aim and sway hold a few degrees off the view. The view aims at that point less
+// an estimate of the barrel's offset from the view (g_barrelOffset), at most `step` degrees per axis.
+// The estimate moves OFFSET_GAIN of the way toward the offset read in this tick and stays within
+// MAX_BARREL_OFFSET; a barrel more than BARREL_TRUST degrees off the aimed point resets it. The error is
+// never added into the view, so a barrel that lags the view cannot wind the view up to the pitch clamp.
+// The same steps, in the same order, are mapgen.build.puppet_level0.TickAim.tick. Records in
+// g_steerErr the angle from the barrel to the aimed point before the turn.
+void SteerBarrel(int client, const float eye[3], const float target[3], float errorYaw, float errorPitch, float step,
+    float view[3])
+{
+    float muzzle[3];
+    float barrel[3];
+    float barrelAngles[3];
+    float direction[3];
+    float wanted[3];
+    BulletPath(client, eye, muzzle, barrel);
+    GetVectorAngles(barrel, barrelAngles);
+    SubtractVectors(target, muzzle, direction);
+    GetVectorAngles(direction, wanted);
+    // Source pitch grows downward; the aim error's pitch is upward, as in the simulator.
+    float aimed[3];
+    aimed[0] = WrapAngle(wanted[0] - errorPitch);
+    aimed[1] = WrapAngle(wanted[1] + errorYaw);
+    float aimedDirection[3];
+    GetAngleVectors(aimed, aimedDirection, NULL_VECTOR, NULL_VECTOR);
+    g_steerErr[client] = AimError(barrelAngles, aimedDirection);
+    float readPitch = WrapAngle(barrelAngles[0] - view[0]);
+    float readYaw = WrapAngle(barrelAngles[1] - view[1]);
+    float missPitch = WrapAngle(aimed[0] - view[0] - readPitch);
+    float missYaw = WrapAngle(aimed[1] - view[1] - readYaw);
+    if (FloatAbs(missYaw) > BARREL_TRUST || FloatAbs(missPitch) > BARREL_TRUST)
+    {
+        g_barrelOffset[client][0] = 0.0;
+        g_barrelOffset[client][1] = 0.0;
+    }
+    else
+    {
+        g_barrelOffset[client][1] = Clamp(g_barrelOffset[client][1] + OFFSET_GAIN * (readYaw - g_barrelOffset[client][1]),
+            -MAX_BARREL_OFFSET, MAX_BARREL_OFFSET);
+        g_barrelOffset[client][0] = Clamp(g_barrelOffset[client][0] + OFFSET_GAIN * (readPitch - g_barrelOffset[client][0]),
+            -MAX_BARREL_OFFSET, MAX_BARREL_OFFSET);
+    }
+    float goalYaw = aimed[1] - g_barrelOffset[client][1];
+    float goalPitch = Clamp(aimed[0] - g_barrelOffset[client][0], -PITCH_LIMIT, PITCH_LIMIT);
+    view[1] = WrapAngle(view[1] + Clamp(WrapAngle(goalYaw - view[1]), -step, step));
+    view[0] = Clamp(view[0] + Clamp(WrapAngle(goalPitch - view[0]), -step, step), -PITCH_LIMIT, PITCH_LIMIT);
+    view[2] = 0.0;
+}
+
+// The point a primitive steers to `t` seconds after it started, as mapgen.sim.kinematics places it.
+void PrimitivePosition(int client, float speed, float t, float out[3])
+{
+    float origin[3];
+    origin = g_primitiveOrigin[client];
+    float point[3];
+    point = g_heldPrimitivePoint[client];
+    float side = float(g_heldPrimitiveSide[client]);
+    out[2] = origin[2];
+    if (g_heldPrimitive[client] == PRIMITIVE_PIE_CORNER)
+    {
+        float start = ArcTangent2(origin[1] - point[1], origin[0] - point[0]);
+        float sweep = DegToRad(PIE_SWEEP) * side;
+        float angle = start + Clamp(speed * t / (CORNER_RADIUS * FloatAbs(sweep)), -1.0, 1.0) * sweep;
+        out[0] = point[0] + CORNER_RADIUS * Cosine(angle);
+        out[1] = point[1] + CORNER_RADIUS * Sine(angle);
+        return;
+    }
+    float yaw = ArcTangent2(point[1] - origin[1], point[0] - origin[0]);
+    float rightX = Sine(yaw);
+    float rightY = -Cosine(yaw);
+    float offset;
+    if (g_heldPrimitive[client] == PRIMITIVE_PEEK)
+    {
+        float outTime = PEEK_OFFSET / (speed > 0.000001 ? speed : 0.000001);
+        if (t < outTime)
+        {
+            offset = speed * t;
+        }
+        else if (t < outTime + PEEK_HOLD)
+        {
+            offset = PEEK_OFFSET;
+        }
+        else
+        {
+            offset = PEEK_OFFSET - speed * (t - outTime - PEEK_HOLD);
+            if (offset < 0.0)
+            {
+                offset = 0.0;
+            }
+        }
+        offset *= side;
+    }
+    else
+    {
+        float width = speed * STRAFE_SPEED_FACTOR * STRAFE_PERIOD;
+        float phase = t / STRAFE_PERIOD;
+        phase -= 2.0 * float(RoundToFloor(phase / 2.0));
+        offset = side * width * (phase <= 1.0 ? phase : 2.0 - phase);
+    }
+    out[0] = origin[0] + rightX * offset;
+    out[1] = origin[1] + rightY * offset;
+}
+
+// Level 0 of an intent for one tick: sets the view in `view`, the wished move on the map plane in
+// `dx`, `dy` (a unit vector or zero) with its speed in `input`, and returns whether to fire.
+bool RunIntent(int client, const float origin[3], const float eye[3], float view[3], float &dx, float &dy, float &input)
+{
+    float now = GetGameTime();
+    float tick = GetTickInterval();
+    int primitive = g_intentPrimitive[client];
+    if (primitive != g_heldPrimitive[client] || g_intentPrimitiveSide[client] != g_heldPrimitiveSide[client]
+        || GetVectorDistance(g_intentPrimitivePoint[client], g_heldPrimitivePoint[client]) > 0.0)
+    {
+        g_heldPrimitive[client] = primitive;
+        g_heldPrimitivePoint[client] = g_intentPrimitivePoint[client];
+        g_heldPrimitiveSide[client] = g_intentPrimitiveSide[client];
+        g_primitiveSince[client] = now;
+        g_primitiveOrigin[client] = origin;
+    }
+    float cap = g_intentCrouch[client] ? MAX_CROUCH_SPEED : MAX_SPEED;
+    float speed = g_intentSpeed[client] < 0.0 ? cap : Clamp(g_intentSpeed[client], 0.0, cap);
+
+    dx = 0.0;
+    dy = 0.0;
+    input = 0.0;
+    float goal[3];
+    bool moving = false;
+    float arrive = ARRIVE_DISTANCE;
+    if (primitive != PRIMITIVE_NONE)
+    {
+        PrimitivePosition(client, speed, now - g_primitiveSince[client] + tick, goal);
+        moving = true;
+        arrive = PRIMITIVE_ARRIVE;
+    }
+    else if (g_intentMove[client])
+    {
+        goal = g_intentMovePoint[client];
+        moving = true;
+    }
+    if (moving)
+    {
+        float gx = goal[0] - origin[0];
+        float gy = goal[1] - origin[1];
+        float length = SquareRoot(gx * gx + gy * gy);
+        if (length >= arrive)
+        {
+            dx = gx / length;
+            dy = gy / length;
+            // A primitive steers to where it is due this tick and no farther.
+            input = primitive != PRIMITIVE_NONE && length / tick < speed ? length / tick : speed;
+        }
+    }
+
+    int kind = g_intentAimKind[client];
+    if (kind != g_heldAimKind[client] || (kind == AIM_AGENT && g_intentAimAgent[client] != g_heldAimAgent[client])
+        || (kind == AIM_POINT && GetVectorDistance(g_intentAimPoint[client], g_heldAimPoint[client]) > 0.0))
+    {
+        g_heldAimKind[client] = kind;
+        g_heldAimAgent[client] = g_intentAimAgent[client];
+        g_heldAimPoint[client] = g_intentAimPoint[client];
+        g_aimSince[client] = now;
+        g_barrelOffset[client][0] = 0.0;
+        g_barrelOffset[client][1] = 0.0;
+    }
+    float target[3];
+    bool aiming = false;
+    if (kind == AIM_POINT)
+    {
+        target = g_intentAimPoint[client];
+        aiming = true;
+    }
+    else if (kind == AIM_AGENT)
+    {
+        int other = GetClientOfUserId(g_intentAimAgent[client]);
+        if (other != 0 && IsClientInGame(other) && IsPlayerAlive(other))
+        {
+            LiveTarget(other, target);
+            aiming = true;
+        }
+    }
+    float step = g_turnRate.FloatValue * tick;
+    if (aiming && now >= g_aimSince[client] + REACTION_SECONDS - 0.0001)
+    {
+        SteerBarrel(client, eye, target, g_intentAimError[client][0], g_intentAimError[client][1], step, view);
+        // The fire cone is checked against the barrel the game reads in CheckLineOfFire, not against
+        // where this turn should put it: the barrel lags the view inside the free-aim deadzone.
+        return g_intentFire[client] && kind == AIM_AGENT && EnemyInSight(client, g_intentAimAgent[client]);
+    }
+    if (kind == AIM_NONE && input > 0.0)
+    {
+        // With nothing to aim at, the puppet looks where it goes, so it walks forward at full speed.
+        view[1] = TurnToward(view[1], RadToDeg(ArcTangent2(dy, dx)), step);
+        view[2] = 0.0;
+    }
+    return false;
+}
+
+public bool TraceSkipShooter(int entity, int mask, any shooter)
+{
+    return entity != shooter;
+}
+
+// The line-of-fire radius of the weapon `client` holds: wider for a shotgun.
+float LineOfFireRadius(int client)
+{
+    char weapon[64];
+    GetClientWeapon(client, weapon, sizeof(weapon));
+    ReplaceStringEx(weapon, sizeof(weapon), "weapon_", "");
+    for (int i = 0; i < sizeof(SHOTGUN_NAMES); i++)
+    {
+        if (StrEqual(weapon, SHOTGUN_NAMES[i]))
+        {
+            return SHOTGUN_LINE_OF_FIRE_RADIUS;
+        }
+    }
+    return LINE_OF_FIRE_RADIUS;
+}
+
+// The distance from `point` to the segment from `start` to `end`, its ends included, as
+// mapgen.build.puppet_level0._segment_miss.
+float SegmentMiss(const float point[3], const float start[3], const float end[3])
+{
+    float line[3];
+    float offset[3];
+    SubtractVectors(end, start, line);
+    SubtractVectors(point, start, offset);
+    float length2 = GetVectorDotProduct(line, line);
+    float along = length2 > 0.0 ? Clamp(GetVectorDotProduct(offset, line) / length2, 0.0, 1.0) : 0.0;
+    ScaleVector(line, along);
+    return GetVectorDistance(offset, line);
+}
+
+// How close the body of `other` comes to the shot from `start` to `end`: the least distance of its
+// feet, its eyes and the point between, so a crouched teammate and a low shot through a chest count.
+float BodyMiss(int other, const float start[3], const float end[3])
+{
+    float feet[3];
+    float head[3];
+    float middle[3];
+    GetClientAbsOrigin(other, feet);
+    GetClientEyePosition(other, head);
+    AddVectors(feet, head, middle);
+    ScaleVector(middle, 0.5);
+    float miss = SegmentMiss(feet, start, end);
+    float m = SegmentMiss(middle, start, end);
+    if (m < miss)
+    {
+        miss = m;
+    }
+    m = SegmentMiss(head, start, end);
+    return m < miss ? m : miss;
+}
+
+// The teammate of `client` in its line of fire, or 0. The shot is checked along two segments from
+// `eye`: to the eyes of the target (`target`) and along the view the puppet holds (`aimed`, the same
+// length), since the aim error turns the view off the target by up to FIRE_CONE degrees. A teammate
+// blocks when the engine trace to the target hits it first, or when its body comes closer than
+// `radius` to either segment, the ends included: a teammate pressed against the shooter, even a step
+// behind its eyes, stands where the bullets leave the gun. Of the blockers, the one nearest the
+// shooter is returned; `miss` gets its distance to the shot and `traced` the entity the trace hit
+// (-1 for none). mapgen.build.puppet_level0.line_of_fire_blocker is the Python form.
+int TeammateInLineOfFire(int client, const float eye[3], const float target[3], const float aimed[3], float radius,
+    float &miss, int &traced)
+{
+    int team = GetClientTeam(client);
+    Handle trace = TR_TraceRayFilterEx(eye, target, MASK_SHOT, RayType_EndPoint, TraceSkipShooter, client);
+    int hit = TR_DidHit(trace) ? TR_GetEntityIndex(trace) : -1;
+    delete trace;
+    traced = hit;
+    miss = 0.0;
+    if (hit > 0 && hit <= MaxClients && IsClientInGame(hit) && GetClientTeam(hit) == team)
+    {
+        return hit;
+    }
+    int nearest = 0;
+    float nearestDistance = 0.0;
+    for (int other = 1; other <= MaxClients; other++)
+    {
+        if (other == client || !IsClientInGame(other) || !IsPlayerAlive(other) || GetClientTeam(other) != team)
+        {
+            continue;
+        }
+        float m = BodyMiss(other, eye, target);
+        float viewMiss = BodyMiss(other, eye, aimed);
+        if (viewMiss < m)
+        {
+            m = viewMiss;
+        }
+        if (m >= radius)
+        {
+            continue;
+        }
+        float feet[3];
+        GetClientAbsOrigin(other, feet);
+        float distance = GetVectorDistance(feet, eye);
+        if (nearest == 0 || distance < nearestDistance)
+        {
+            nearest = other;
+            nearestDistance = distance;
+            miss = m;
+        }
+    }
+    return nearest;
+}
+
+// The unit move on the map plane across the line from `eye` to `target`, to the side away from
+// `blocker`, as mapgen.build.puppet_level0.sidestep.
+void Sidestep(const float eye[3], const float target[3], const float blocker[3], float &dx, float &dy)
+{
+    float lx = target[0] - eye[0];
+    float ly = target[1] - eye[1];
+    float length = SquareRoot(lx * lx + ly * ly);
+    dx = 0.0;
+    dy = 0.0;
+    if (length <= 0.0)
+    {
+        return;
+    }
+    float cross = lx * (blocker[1] - eye[1]) - ly * (blocker[0] - eye[0]);
+    // The blocker on the left (or on the line) sends the puppet right.
+    float side = cross >= 0.0 ? 1.0 : -1.0;
+    dx = side * ly / length;
+    dy = -side * lx / length;
+}
+
+// Moves `point` on the body of `other` by one tick of its velocity: where it is when the user command
+// runs, not where the last tick left it.
+void Lead(int other, float point[3])
+{
+    float velocity[3];
+    GetEntPropVector(other, Prop_Data, "m_vecAbsVelocity", velocity);
+    ScaleVector(velocity, GetTickInterval());
+    AddVectors(point, velocity, point);
+}
+
+// The live aim point on `other`: its eyes, led by its velocity (see Lead). The view and the line of
+// fire use it in every tick, so a moving target is never aimed at where the brain last saw it.
+void LiveTarget(int other, float out[3])
+{
+    GetClientEyePosition(other, out);
+    Lead(other, out);
+}
+
+// Whether a shot of `client` from `eye` reaches the player `other`: a MASK_SHOT trace, the shooter
+// skipped, to the eyes or to the chest of `other` (each led by its velocity) hits `other` first. The puppet's own sight check
+// (`Sees`) counts only the world, so it sees through props, windows and teammates that stop a bullet.
+bool ShotReaches(int client, int other, const float eye[3])
+{
+    float feet[3];
+    float points[2][3];
+    GetClientAbsOrigin(other, feet);
+    GetClientEyePosition(other, points[0]);
+    for (int i = 0; i < 3; i++)
+    {
+        points[1][i] = feet[i] + (points[0][i] - feet[i]) * CHEST_HEIGHT_SHARE;
+    }
+    for (int p = 0; p < 2; p++)
+    {
+        float ray[3];
+        float end[3];
+        Lead(other, points[p]);
+        SubtractVectors(points[p], eye, ray);
+        NormalizeVector(ray, ray);
+        ScaleVector(ray, SHOT_TRACE_OVERSHOOT);
+        AddVectors(points[p], ray, end);
+        Handle trace = TR_TraceRayFilterEx(eye, end, MASK_SHOT, RayType_EndPoint, TraceSkipShooter, client);
+        int hit = TR_DidHit(trace) ? TR_GetEntityIndex(trace) : -1;
+        delete trace;
+        if (hit == other)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Writes the view `view` of `client` to the places mapgen_puppet_fire_angles names, so the weapon fires
+// along the view: the eye-angle netprops a network client's commands set, and the view model, whose
+// muzzle attachment the weapon may take the bullet's direction from.
+void HoldFireAngles(int client, const float view[3])
+{
+    int mode = g_fireAngles.IntValue;
+    if ((mode & FIRE_ANGLES_EYE_PROP) != 0 && HasEntProp(client, Prop_Send, "m_angEyeAngles[0]")
+        && HasEntProp(client, Prop_Send, "m_angEyeAngles[1]"))
+    {
+        SetEntPropFloat(client, Prop_Send, "m_angEyeAngles[0]", view[0]);
+        SetEntPropFloat(client, Prop_Send, "m_angEyeAngles[1]", view[1]);
+    }
+    if ((mode & FIRE_ANGLES_VIEWMODEL) != 0 && HasEntProp(client, Prop_Send, "m_hViewModel"))
+    {
+        int viewModel = GetEntPropEnt(client, Prop_Send, "m_hViewModel", 0);
+        if (viewModel > MaxClients && IsValidEntity(viewModel))
+        {
+            float eye[3];
+            GetClientEyePosition(client, eye);
+            TeleportEntity(viewModel, eye, view, NULL_VECTOR);
+        }
+    }
+}
+
+// The path the bullets of `client` take in this command: from the eye along the aim direction that
+// OnGameFrame wrote into the command (g_cmdAim). CINSWeapon::FindMuzzle is only logged: for a puppet
+// it gave the eye and a direction along +x, and later a direction far off the real bullets.
+void BulletPath(int client, const float eye[3], float start[3], float direction[3])
+{
+    start = eye;
+    GetAngleVectors(g_cmdAim[client], direction, NULL_VECTOR, NULL_VECTOR);
+}
+
+// The largest angle in degrees between the barrel and a target `distance` units away that lets the
+// puppet fire: the angle half a body covers there, kept between MIN_FIRE_CONE and FIRE_CONE.
+float FireCone(float distance)
+{
+    if (distance <= 0.0)
+    {
+        return FIRE_CONE;
+    }
+    float size = RadToDeg(ArcTangent2(TARGET_HALF_WIDTH, distance));
+    return Clamp(size, MIN_FIRE_CONE, FIRE_CONE);
+}
+
+// One line per tick for STEER_LOG_SECONDS after `client` starts to aim at the player of user id
+// `userid`: the barrel error the game reads in this tick and the fire cone it must reach.
+void LogSteer(int client, int userid)
+{
+    float now = GetGameTime();
+    if (g_steerTarget[client] != userid)
+    {
+        g_steerTarget[client] = userid;
+        g_steerSince[client] = now;
+    }
+    if (now - g_steerSince[client] <= STEER_LOG_SECONDS)
+    {
+        LogToGame("mapgen_puppet steer uid=%d target=%d muzzle_err=%.1f steer_err=%.1f fire_cone=%.1f range=%.1f since=%.3f t=%.2f",
+            GetClientUserId(client), userid, g_muzzleErr[client], g_steerErr[client], g_fireCone[client], g_range[client],
+            now - g_steerSince[client], RoundTime());
+    }
+}
+
+// The angle in degrees between the view `view` and the direction `direction`.
+float AimError(const float view[3], const float direction[3])
+{
+    float heading[3];
+    float unit[3];
+    GetAngleVectors(view, heading, NULL_VECTOR, NULL_VECTOR);
+    NormalizeVector(direction, unit);
+    return RadToDeg(ArcCosine(Clamp(GetVectorDotProduct(heading, unit), -1.0, 1.0)));
+}
+
+// Whether a shot of `client` from `from` reaches the point `target` on a wall: a MASK_SHOT trace, the
+// shooter skipped, toward the point stops in the world within FIRE_CONTROL_TARGET_RADIUS of it.
+bool PointReached(int client, const float from[3], const float target[3])
+{
+    float ray[3];
+    float end[3];
+    float stop[3];
+    SubtractVectors(target, from, ray);
+    NormalizeVector(ray, ray);
+    ScaleVector(ray, SHOT_TRACE_OVERSHOOT);
+    AddVectors(target, ray, end);
+    Handle trace = TR_TraceRayFilterEx(from, end, MASK_SHOT, RayType_EndPoint, TraceSkipShooter, client);
+    int hit = TR_DidHit(trace) ? TR_GetEntityIndex(trace) : -1;
+    TR_GetEndPosition(stop, trace);
+    delete trace;
+    return hit == 0 && GetVectorDistance(stop, target) <= FIRE_CONTROL_TARGET_RADIUS;
+}
+
+// Records the agent `client` aims at for the diagnostic line, and holds the shot while a teammate
+// stands in the line of fire: `fire` turns false and the wished move (`dx`, `dy`, `scale`) steps
+// sideways out of the line.
+void CheckLineOfFire(int client, const float eye[3], const float view[3], bool &fire, float &dx, float &dy, float &scale)
+{
+    int userid = 0;
+    if (g_hasIntent[client] ? g_intentAimKind[client] == AIM_AGENT : g_aimKind[client] == AIM_AGENT)
+    {
+        userid = g_hasIntent[client] ? g_intentAimAgent[client] : g_aimAgent[client];
+    }
+    g_targetUser[client] = 0;
+    g_targetTeam[client] = 0;
+    g_blockedBy[client] = 0;
+    g_los[client] = 0;
+    g_muzzleHit[client] = 0;
+    g_muzzleOffset[client] = -1.0;
+    g_muzzleErr[client] = -1.0;
+    g_fireCone[client] = -1.0;
+    g_range[client] = -1.0;
+    int other = userid != 0 ? GetClientOfUserId(userid) : 0;
+    float target[3];
+    float direction[3];
+    // The fire-control test's shooter aims at a point on a wall: the same checks run against it, with
+    // the wall in place of the target player.
+    bool point = FireControlTarget(client, target);
+    if (!point)
+    {
+        if (other == 0 || !IsClientInGame(other) || !IsPlayerAlive(other))
+        {
+            g_steerTarget[client] = 0;
+            return;
+        }
+        LiveTarget(other, target);
+        if (g_brainSeen[client][other])
+        {
+            float feet[3];
+            GetClientAbsOrigin(other, feet);
+            g_brainShift[client] = GetVectorDistance(g_brainPos[client][other], feet);
+            Format(g_targetBrain[client], sizeof(g_targetBrain[]), "%.1f,%.1f,%.1f", g_brainPos[client][other][0],
+                g_brainPos[client][other][1], g_brainPos[client][other][2]);
+        }
+        else
+        {
+            g_brainShift[client] = -1.0;
+            strcopy(g_targetBrain[client], sizeof(g_targetBrain[]), "none");
+        }
+        g_targetUser[client] = userid;
+        g_targetTeam[client] = GetClientTeam(other);
+    }
+    g_range[client] = GetVectorDistance(eye, target);
+    g_targetPos[client] = target;
+    SubtractVectors(target, eye, direction);
+    GetVectorAngles(direction, g_targetAngles[client]);
+    g_targetAngles[client][0] = WrapAngle(g_targetAngles[client][0]);
+    g_targetAngles[client][1] = WrapAngle(g_targetAngles[client][1]);
+    g_aimErr[client] = AimError(view, direction);
+    if (point)
+    {
+        g_los[client] = PointReached(client, eye, target) ? 1 : 0;
+    }
+    else
+    {
+        g_los[client] = ShotReaches(client, other, eye) ? 1 : 0;
+    }
+    // The bullet's own path: from the eye along the command's aim direction, as far as the target and
+    // the overshoot past it that ShotReaches uses.
+    float muzzle[3];
+    float muzzleDirection[3];
+    float muzzleAngles[3];
+    float muzzleEnd[3];
+    float toTarget[3];
+    BulletPath(client, eye, muzzle, muzzleDirection);
+    SubtractVectors(target, muzzle, toTarget);
+    GetVectorAngles(muzzleDirection, muzzleAngles);
+    g_muzzleOffset[client] = GetVectorDistance(eye, muzzle);
+    g_muzzleErr[client] = AimError(muzzleAngles, toTarget);
+    g_fireCone[client] = FireCone(GetVectorLength(toTarget));
+    LogSteer(client, userid);
+    muzzleEnd = muzzleDirection;
+    ScaleVector(muzzleEnd, GetVectorLength(toTarget) + SHOT_TRACE_OVERSHOOT);
+    AddVectors(muzzle, muzzleEnd, muzzleEnd);
+    Handle trace = TR_TraceRayFilterEx(muzzle, muzzleEnd, MASK_SHOT, RayType_EndPoint, TraceSkipShooter, client);
+    int muzzleHit = TR_DidHit(trace) ? TR_GetEntityIndex(trace) : -1;
+    float muzzleStop[3];
+    TR_GetEndPosition(muzzleStop, trace);
+    delete trace;
+    if (point && GetVectorDistance(muzzleStop, target) > FIRE_CONTROL_TARGET_RADIUS)
+    {
+        // A point target leaves `other` at 0, the world's entity index, so the bullet reaches it when it
+        // stops in the wall at the point; a stop anywhere else is no hit on the target.
+        muzzleHit = -1;
+    }
+    if (muzzleHit > 0 && muzzleHit <= MaxClients && IsClientInGame(muzzleHit))
+    {
+        g_muzzleHit[client] = GetClientUserId(muzzleHit);
+    }
+    if (!fire)
+    {
+        return;
+    }
+    if (g_steerErr[client] < 0.0 || g_steerErr[client] > g_fireCone[client])
+    {
+        // The barrel the game reads in this tick is still off the aimed point: keep turning, hold the shot.
+        fire = false;
+        return;
+    }
+    if (g_los[client] == 0)
+    {
+        // The shot would stop in a wall, a prop or a teammate before the target.
+        fire = false;
+        return;
+    }
+    // The shot along the view the puppet holds, as far as the target.
+    float heading[3];
+    float aimed[3];
+    GetAngleVectors(view, heading, NULL_VECTOR, NULL_VECTOR);
+    ScaleVector(heading, GetVectorLength(direction));
+    AddVectors(eye, heading, aimed);
+    float miss;
+    int traced;
+    float radius = LineOfFireRadius(client);
+    if (g_lastBlocker[client] != 0)
+    {
+        // Blocked in the last tick: hold until the teammates clear the margin too.
+        radius += LINE_OF_FIRE_RELEASE_MARGIN;
+    }
+    int blocker = TeammateInLineOfFire(client, eye, target, aimed, radius, miss, traced);
+    if (blocker == 0)
+    {
+        // The bullet leaves from the muzzle: a teammate between the muzzle and the target, or near
+        // that path, blocks it too.
+        blocker = TeammateInLineOfFire(client, muzzle, target, muzzleEnd, radius, miss, traced);
+    }
+    if (blocker == 0 && muzzleHit != other)
+    {
+        // The bullet from the muzzle would stop in a wall or a prop, or go wide of the target.
+        g_lastBlocker[client] = 0;
+        fire = false;
+        return;
+    }
+    if (blocker == 0)
+    {
+        g_lastBlocker[client] = 0;
+        return;
+    }
+    float at[3];
+    GetClientEyePosition(blocker, at);
+    fire = false;
+    g_blockedBy[client] = GetClientUserId(blocker);
+    if (g_lastBlocker[client] != g_blockedBy[client])
+    {
+        // One line each time a new teammate starts to block, not one per tick.
+        g_lastBlocker[client] = g_blockedBy[client];
+        LogToGame("mapgen_puppet line_of_fire uid=%d blocker=%d team=%d target=%d miss=%.1f trace=%d t=%.2f",
+            GetClientUserId(client), g_blockedBy[client], GetClientTeam(blocker), userid, miss, traced, RoundTime());
+    }
+    Sidestep(eye, target, at, dx, dy);
+    scale = 1.0;
+}
+
+// Whether `client` may fire at the player of user id `userid`: a living player of the other team
+// whose eyes it sees.
+bool EnemyInSight(int client, int userid)
+{
+    int other = GetClientOfUserId(userid);
+    return other != 0 && other != client && IsClientInGame(other) && IsPlayerAlive(other)
+        && GetClientTeam(other) != GetClientTeam(client) && Sees(client, other);
+}
+
+// Stuck detection for one user command: a wished move whose read speed stayed below STUCK_SPEED
+// for STUCK_SECONDS starts a recovery of RECOVER_SECONDS, each to the other side. Turns the wished
+// move (`dx`, `dy`) half aside while the puppet recovers, and returns whether to jump: on the first
+// tick of a recovery only. mapgen.build.puppet_level0.StuckGuard is the Python form.
+bool GuardStuck(int client, float wished, float &dx, float &dy)
+{
+    float now = GetGameTime();
+    bool jump = false;
+    if (now >= g_recoverUntil[client])
+    {
+        float read = SquareRoot(g_readVel[client][0] * g_readVel[client][0] + g_readVel[client][1] * g_readVel[client][1]);
+        if (wished <= 0.0 || read >= STUCK_SPEED)
+        {
+            g_blockedSince[client] = -1.0;
+            return false;
+        }
+        if (g_blockedSince[client] < 0.0)
+        {
+            g_blockedSince[client] = now;
+            return false;
+        }
+        if (now - g_blockedSince[client] < STUCK_SECONDS - 0.000001)
+        {
+            return false;
+        }
+        g_blockedSince[client] = -1.0;
+        g_recoverSide[client] = -g_recoverSide[client];
+        g_recoverUntil[client] = now + RECOVER_SECONDS;
+        jump = true;
+        float origin[3];
+        GetClientAbsOrigin(client, origin);
+        LogToGame("mapgen_puppet stuck uid=%d side=%d x=%.1f y=%.1f z=%.1f t=%.2f", GetClientUserId(client),
+            g_recoverSide[client], origin[0], origin[1], origin[2], RoundTime());
+    }
+    float side = float(g_recoverSide[client]);
+    float x = dx + dy * side;
+    float y = dy - dx * side;
+    float length = SquareRoot(x * x + y * y);
+    if (length > 0.0)
+    {
+        dx = x / length;
+        dy = y / length;
+    }
+    return jump;
+}
+
+public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3], float angles[3], int &weapon)
+{
+    if (!g_roundLive || !IsPuppet(client) || !IsPlayerAlive(client))
+    {
+        return Plugin_Continue;
+    }
+    g_costProfiler[COST_RUN_CMD].Start();
+    // The shooter of the fire-control test runs the normal command path, so the real fire gate decides.
+    bool fireControl = FireControlShooting(client);
+    if (Measuring() && !fireControl)
+    {
+        Action measured = MeasureRunCmd(client, buttons, vel, angles);
+        StopCost(COST_RUN_CMD);
+        return measured;
+    }
+    float eye[3];
+    float origin[3];
+    float view[3];
+    GetClientEyePosition(client, eye);
+    GetClientAbsOrigin(client, origin);
+    GetClientEyeAngles(client, view);
+
+    float dx = 0.0;
+    float dy = 0.0;
+    // The move input as a share of MOVE_INPUT; an intent asks for its own speed.
+    float scale = 1.0;
+    bool fire = g_fire[client];
+    g_steerErr[client] = -1.0;
+    if (g_hasIntent[client])
+    {
+        float input;
+        fire = RunIntent(client, origin, eye, view, dx, dy, input);
+        scale = input / MOVE_INPUT;
+    }
+    else
+    {
+        HeldCommandMove(client, origin, dx, dy);
+        HeldCommandView(client, eye, dx, dy, view);
+        fire = fire && g_aimKind[client] == AIM_AGENT && EnemyInSight(client, g_aimAgent[client]);
+        if (fireControl)
+        {
+            // The fire-control test's shooter aims at a point, not at an enemy: the line of fire alone decides.
+            fire = g_fire[client];
+        }
+    }
+    CheckLineOfFire(client, eye, view, fire, dx, dy, scale);
+    if (fireControl)
+    {
+        // The test's shooter keeps its station: a sidestep would clear the line it tests.
+        dx = 0.0;
+        dy = 0.0;
+    }
+    bool jump = GuardStuck(client, (dx != 0.0 || dy != 0.0) ? scale * MOVE_INPUT : 0.0, dx, dy);
+    // A fake client's view is the engine's own: after a spawn its fix-angle flag stays set, as no
+    // network client confirms it, and PlayerRunCommand then copies the player's old view over the
+    // command's angles, so the puppet would keep walking and shooting along its spawn view. Writing
+    // the view to the player too makes the command's angles hold.
+    TeleportEntity(client, NULL_VECTOR, view, NULL_VECTOR);
+    HoldFireAngles(client, view);
+    angles = view;
+
+    // World direction to the view's frame: ahead along the yaw, side positive to the right.
+    float yaw = DegToRad(view[1]);
+    float ahead = dx * Cosine(yaw) + dy * Sine(yaw);
+    float side = dx * Sine(yaw) - dy * Cosine(yaw);
+    vel[0] = ahead * MOVE_INPUT;
+    vel[1] = side * MOVE_INPUT;
+    vel[2] = 0.0;
+    ScaleVector(vel, scale);
+    if (scale <= 0.0)
+    {
+        ahead = 0.0;
+        side = 0.0;
+    }
+    // A puppet never sprints: a sprinting player cannot fire.
+    buttons &= ~(INS_FORWARD | INS_BACKWARD | INS_LEFT | INS_RIGHT | INS_DUCK | INS_PRONE | INS_ATTACK1 | INS_JUMP
+        | INS_RELOAD | INS_SPRINT | INS_FIREMODE);
+    if (jump)
+    {
+        buttons |= INS_JUMP;
+    }
+    if (ahead > 0.1)
+    {
+        buttons |= INS_FORWARD;
+    }
+    else if (ahead < -0.1)
+    {
+        buttons |= INS_BACKWARD;
+    }
+    if (side > 0.1)
+    {
+        buttons |= INS_RIGHT;
+    }
+    else if (side < -0.1)
+    {
+        buttons |= INS_LEFT;
+    }
+
+    // Prone is a toggle: press it for one tick, then release, while the stance is wrong.
+    bool prone = GetEntProp(client, Prop_Send, "m_iCurrentStance") == STANCE_PRONE;
+    bool wantProne = g_stance[client] == STANCE_PRONE;
+    if (prone != wantProne && !g_pronePressed[client])
+    {
+        buttons |= INS_PRONE;
+        g_pronePressed[client] = true;
+    }
+    else
+    {
+        g_pronePressed[client] = false;
+    }
+    if (g_stance[client] == 1 && !prone)
+    {
+        buttons |= INS_DUCK;
+    }
+    buttons |= TriggerButtons(client, fire);
+    g_runCmds[client]++;
+    g_setButtons[client] = buttons;
+    g_setVel[client] = vel;
+    g_setAngles[client] = angles;
+    StopCost(COST_RUN_CMD);
+    return Plugin_Changed;
+}
+
+// The view of a held command without an intent: turned at the turn rate so that the barrel points at
+// its aim target, or with no aim target toward its wished move (`dx`, `dy`).
+void HeldCommandView(int client, const float eye[3], float dx, float dy, float view[3])
+{
+    float target[3];
+    bool aiming = false;
+    if (g_aimKind[client] == AIM_POINT)
+    {
+        target = g_aimPoint[client];
+        aiming = true;
+    }
+    else if (g_aimKind[client] == AIM_AGENT)
+    {
+        int other = GetClientOfUserId(g_aimAgent[client]);
+        if (other != 0 && IsClientInGame(other) && IsPlayerAlive(other))
+        {
+            LiveTarget(other, target);
+            aiming = true;
+        }
+    }
+    if (aiming)
+    {
+        SteerBarrel(client, eye, target, 0.0, 0.0, g_turnRate.FloatValue * GetTickInterval(), view);
+    }
+    else if (g_aimKind[client] == AIM_NONE && (dx != 0.0 || dy != 0.0))
+    {
+        view[1] = TurnToward(view[1], RadToDeg(ArcTangent2(dy, dx)), g_turnRate.FloatValue * GetTickInterval());
+        view[2] = 0.0;
+    }
+}
+
+// The wished move on the map plane of a held command without an intent: a unit vector or zero.
+void HeldCommandMove(int client, const float origin[3], float &dx, float &dy)
+{
+    if (g_move[client] == MOVE_POINT)
+    {
+        dx = g_movePoint[client][0] - origin[0];
+        dy = g_movePoint[client][1] - origin[1];
+        float length = SquareRoot(dx * dx + dy * dy);
+        if (length < ARRIVE_DISTANCE)
+        {
+            dx = 0.0;
+            dy = 0.0;
+        }
+        else
+        {
+            dx /= length;
+            dy /= length;
+        }
+    }
+    else
+    {
+        dx = DIRECTION_X[g_move[client]];
+        dy = DIRECTION_Y[g_move[client]];
+    }
+}

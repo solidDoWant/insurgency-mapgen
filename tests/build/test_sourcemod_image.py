@@ -12,6 +12,7 @@ from mapgen.build import playtest as pt
 from mapgen.build.leader_spots import LEADER_SPOTS_FILE
 from mapgen.build.measure import HALF_WIDTH, LEDGE_AHEAD, LEDGE_SLACK
 from mapgen.build.puppet_level0 import INSURGENT_TEAM, SECURITY_TEAM
+from tests.build.puppet_source import puppet_source
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCEMOD = ROOT / "images" / "builder" / "sourcemod"
@@ -456,7 +457,7 @@ def test_a_round_with_puppets_needs_only_insurgent_bots() -> None:
 
 
 def test_the_puppets_are_created_once_the_config_is_executed_before_any_round_starts() -> None:
-    source = (SOURCEMOD / "mapgen_puppet.sp").read_text()
+    source = puppet_source()
     configs = _function_body(source, "public void OnConfigsExecuted()")
     assert "CreateTimer(CREATE_RETRY, Timer_CreatePuppets, _, TIMER_REPEAT | TIMER_FLAG_NO_MAPCHANGE);" in configs
     timer = _function_body(source, "public Action Timer_CreatePuppets(Handle timer)")
@@ -469,7 +470,7 @@ def test_the_puppets_are_created_once_the_config_is_executed_before_any_round_st
 
 
 def test_the_setup_timer_keeps_putting_the_puppets_on_security_until_the_first_round_starts() -> None:
-    source = (SOURCEMOD / "mapgen_puppet.sp").read_text()
+    source = puppet_source()
     timer = _function_body(source, "public Action Timer_CreatePuppets(Handle timer)")
     # Only a live round stops the timer: a puppet the game leaves off Security is put back on it.
     stop = timer.index("return Plugin_Stop;")
@@ -480,7 +481,7 @@ def test_the_setup_timer_keeps_putting_the_puppets_on_security_until_the_first_r
 
 
 def test_each_puppet_in_the_game_and_off_security_is_put_on_security_then_spawned() -> None:
-    seat = _function_body((SOURCEMOD / "mapgen_puppet.sp").read_text(), "bool SeatPuppets()")
+    seat = _function_body(puppet_source(), "bool SeatPuppets()")
     in_game = seat.index("if (!IsClientInGame(client))")
     change = seat.index("ChangeClientTeam(client, SECURITY_TEAM);")
     fallback = seat.index('FakeClientCommand(client, "jointeam %d", SECURITY_TEAM);')
@@ -496,7 +497,7 @@ def test_each_puppet_in_the_game_and_off_security_is_put_on_security_then_spawne
 
 
 def test_the_setup_keeps_spawning_a_puppet_on_security_until_the_game_spawned_it_in_a_confirmed_slot() -> None:
-    source = (SOURCEMOD / "mapgen_puppet.sp").read_text()
+    source = puppet_source()
     seat = _function_body(source, "bool SeatPuppets()")
     on_security = seat.index("if (from == SECURITY_TEAM)")
     change = seat.index("ChangeClientTeam(client, SECURITY_TEAM);")
@@ -521,7 +522,7 @@ def test_the_setup_keeps_spawning_a_puppet_on_security_until_the_game_spawned_it
 
 
 def test_a_slot_counts_only_when_the_pick_event_and_the_netprops_read_back_the_chosen_slot() -> None:
-    source = (SOURCEMOD / "mapgen_puppet.sp").read_text()
+    source = puppet_source()
     confirmed = _function_body(source, "bool SlotConfirmed(int client)")
     # Nothing chosen is never a slot, whatever the netprops read (their unset value is 0, 0).
     assert confirmed.index("if (g_chosenSquad[client] < 0 || g_chosenSlot[client] < 0)") < confirmed.index(
@@ -549,7 +550,7 @@ def test_a_slot_counts_only_when_the_pick_event_and_the_netprops_read_back_the_c
 
 
 def test_each_puppet_joins_its_own_free_slot_and_gets_its_kit_and_spawn_only_after_the_read_back() -> None:
-    source = (SOURCEMOD / "mapgen_puppet.sp").read_text()
+    source = puppet_source()
     spawn = _function_body(source, "void SpawnPuppet(int client, float age)")
     # The squad step runs whenever the slot is not confirmed: no puppet is taken as already seated.
     check = spawn.index("if (!SlotConfirmed(client))")
@@ -581,7 +582,7 @@ def test_each_puppet_joins_its_own_free_slot_and_gets_its_kit_and_spawn_only_aft
 
 
 def test_a_puppet_whose_read_back_does_not_match_tries_again_on_the_next_tick() -> None:
-    spawn = _function_body((SOURCEMOD / "mapgen_puppet.sp").read_text(), "void SpawnPuppet(int client, float age)")
+    spawn = _function_body(puppet_source(), "void SpawnPuppet(int client, float age)")
     squad_step = spawn[spawn.index("if (!SlotConfirmed(client))") : spawn.index("char inventory[16];")]
     # A pick the game made for the chosen slot waits for the netprops; any other mismatch joins again.
     assert "bool picked = g_chosenSquad[client] >= 0 && g_pickedSquad[client] == g_chosenSquad[client]" in squad_step
@@ -589,12 +590,12 @@ def test_a_puppet_whose_read_back_does_not_match_tries_again_on_the_next_tick() 
     assert squad_step.index("if (picked)") < squad_step.index('"wait_netprop"') < squad_step.index("JoinFreeSlot")
     assert 'strcopy(joined, sizeof(joined), SlotConfirmed(client) ? "joined" : "mismatch");' in squad_step
     # Each setup tick calls the squad step again for a puppet that is not ready.
-    seat = _function_body((SOURCEMOD / "mapgen_puppet.sp").read_text(), "bool SeatPuppets()")
+    seat = _function_body(puppet_source(), "bool SeatPuppets()")
     assert seat.count("SpawnPuppet(client, age);") == 2
 
 
 def test_each_spawn_attempt_logs_the_values_read_back_and_the_position() -> None:
-    spawn = _function_body((SOURCEMOD / "mapgen_puppet.sp").read_text(), "void SpawnPuppet(int client, float age)")
+    spawn = _function_body(puppet_source(), "void SpawnPuppet(int client, float age)")
     line = (
         'SetupLog("mapgen_puppet squad uid=%d team=%d chosen_squad=%d chosen_slot=%d result=%s squad=%d slot=%d'
         " netprop_squad=%d netprop_slot=%d inventory=%s spawn=%s alive=%d spawned=%d x=%.1f y=%.1f z=%.1f"
@@ -621,7 +622,7 @@ def test_each_spawn_attempt_logs_the_values_read_back_and_the_position() -> None
 
 
 def test_the_puppet_setup_lines_go_to_the_console_as_well_as_the_game_log() -> None:
-    source = (SOURCEMOD / "mapgen_puppet.sp").read_text()
+    source = puppet_source()
     setup = _function_body(source, "void SetupLog(")
     assert 'LogToGame("%s", line);' in setup
     assert 'PrintToServer("%s", line);' in setup
@@ -646,7 +647,7 @@ def test_the_puppet_setup_lines_go_to_the_console_as_well_as_the_game_log() -> N
 
 
 def test_the_setup_timer_creates_puppets_only_once_the_server_runs_and_an_insurgent_is_in_game() -> None:
-    source = (SOURCEMOD / "mapgen_puppet.sp").read_text()
+    source = puppet_source()
     timer = _function_body(source, "public Action Timer_CreatePuppets(Handle timer)")
     gate = timer.index("if (g_count.IntValue == 0 || !ServerReady())")
     assert gate < timer.index("if (EnsurePuppets())")
@@ -660,7 +661,7 @@ def test_the_setup_timer_creates_puppets_only_once_the_server_runs_and_an_insurg
 
 
 def test_a_puppet_not_in_game_after_the_wait_is_kicked_and_made_again() -> None:
-    source = (SOURCEMOD / "mapgen_puppet.sp").read_text()
+    source = puppet_source()
     assert "#define PUPPET_JOIN_SECONDS 5.0" in source
     seat = _function_body(source, "bool SeatPuppets()")
     not_in_game = seat.index("if (!IsClientInGame(client))")
@@ -680,7 +681,7 @@ def test_a_puppet_not_in_game_after_the_wait_is_kicked_and_made_again() -> None:
 
 
 def test_every_setup_attempt_on_a_puppet_off_security_logs_its_state_and_the_result() -> None:
-    seat = _function_body((SOURCEMOD / "mapgen_puppet.sp").read_text(), "bool SeatPuppets()")
+    seat = _function_body(puppet_source(), "bool SeatPuppets()")
     lines = [line for line in seat.splitlines() if "SetupLog(" in line]
     assert len(lines) == 3
     for line in lines:
@@ -697,12 +698,12 @@ def test_every_setup_attempt_on_a_puppet_off_security_logs_its_state_and_the_res
 
 
 def test_a_round_start_skips_a_puppet_that_is_not_in_game() -> None:
-    round_start = _function_body((SOURCEMOD / "mapgen_puppet.sp").read_text(), "public void Event_RoundStart(")
+    round_start = _function_body(puppet_source(), "public void Event_RoundStart(")
     assert round_start.index("if (!IsClientInGame(client))") < round_start.index("if (!IsPlayerAlive(client))")
 
 
 def test_a_round_start_keeps_the_same_puppets_and_adds_only_missing_ones() -> None:
-    source = (SOURCEMOD / "mapgen_puppet.sp").read_text()
+    source = puppet_source()
     ensure = _function_body(source, "bool EnsurePuppets()")
     assert "while (g_puppetCount < wanted)" in ensure
     assert "g_puppetCount = 0" not in ensure
@@ -716,7 +717,7 @@ def test_a_round_start_keeps_the_same_puppets_and_adds_only_missing_ones() -> No
 
 
 def test_a_command_for_a_player_that_is_not_a_puppet_is_skipped_without_failing_the_answer() -> None:
-    source = (SOURCEMOD / "mapgen_puppet.sp").read_text()
+    source = puppet_source()
     apply = _function_body(source, "int ApplyCommand(")
     not_puppet = apply.index("if (client == 0 || !IsPuppet(client))")
     assert apply[not_puppet:].split("}", 1)[0].strip().endswith("return COMMAND_NOT_PUPPET;")
@@ -728,7 +729,7 @@ def test_a_command_for_a_player_that_is_not_a_puppet_is_skipped_without_failing_
 
 
 def test_every_failed_answer_is_counted_and_logged_at_most_once_per_game_second() -> None:
-    source = (SOURCEMOD / "mapgen_puppet.sp").read_text()
+    source = puppet_source()
     assert "#define FAILURE_LOG_SECONDS 1.0" in source
     failed = _function_body(source, "void AnswerFailed(")
     assert failed.index("g_failures++;") < failed.index("if (GetGameTime() - g_lastFailureLog < FAILURE_LOG_SECONDS)")
@@ -743,7 +744,7 @@ def test_every_failed_answer_is_counted_and_logged_at_most_once_per_game_second(
 
 
 def test_each_puppet_logs_its_command_and_its_run_command_input_once_per_game_second() -> None:
-    source = (SOURCEMOD / "mapgen_puppet.sp").read_text()
+    source = puppet_source()
     assert "#define DIAGNOSTIC_SECONDS 1.0" in source
     start = _function_body(source, "public void OnPluginStart()")
     assert "CreateTimer(DIAGNOSTIC_SECONDS, Timer_Diagnostic, _, TIMER_REPEAT);" in start
@@ -770,7 +771,7 @@ def test_each_puppet_logs_its_command_and_its_run_command_input_once_per_game_se
 
 
 def test_run_command_sets_the_view_the_move_input_and_the_buttons_of_the_held_command() -> None:
-    run = _function_body((SOURCEMOD / "mapgen_puppet.sp").read_text(), "public Action OnPlayerRunCmd(")
+    run = _function_body(puppet_source(), "public Action OnPlayerRunCmd(")
     for line in (
         "angles = view;",
         "vel[0] = ahead * MOVE_INPUT;",
@@ -821,7 +822,7 @@ def test_the_puppet_protocol_page_documents_the_puppet_log_lines() -> None:
 
 
 def test_each_living_puppet_gets_one_user_command_run_every_game_frame() -> None:
-    source = (SOURCEMOD / "mapgen_puppet.sp").read_text()
+    source = puppet_source()
     start = _function_body(source, "public void OnPluginStart()")
     assert 'PrepSDKCall_SetFromConf(conf, SDKConf_Signature, "CBasePlayer::ProcessUsercmds")' in start
     # The command, then the command count, the total, the dropped packets and the paused flag.
@@ -858,14 +859,14 @@ def test_the_user_command_symbol_is_in_the_gamedata() -> None:
 
 
 def test_a_round_without_the_user_command_call_logs_it_as_unsupported() -> None:
-    round_start = _function_body((SOURCEMOD / "mapgen_puppet.sp").read_text(), "public void Event_RoundStart(")
+    round_start = _function_body(puppet_source(), "public void Event_RoundStart(")
     assert 'SetupLog("mapgen_puppet unsupported reason=no_usercmd_gamedata");' in round_start
     page = (SOURCEMOD / "README.md").read_text()
     assert "`no_usercmd_gamedata`" in page
 
 
 def test_the_velocity_and_view_are_read_back_after_the_command_ran() -> None:
-    source = (SOURCEMOD / "mapgen_puppet.sp").read_text()
+    source = puppet_source()
     post = _function_body(source, "public void OnPlayerRunCmdPost(")
     assert "!IsPuppet(client)" in post
     assert 'GetEntPropVector(client, Prop_Data, "m_vecAbsVelocity", g_readVel[client]);' in post
@@ -879,7 +880,7 @@ def test_the_velocity_and_view_are_read_back_after_the_command_ran() -> None:
 
 
 def test_a_measurement_run_creates_its_puppet_without_waiting_for_insurgents_or_server_frames() -> None:
-    source = (SOURCEMOD / "mapgen_puppet.sp").read_text()
+    source = puppet_source()
     ready = _function_body(source, "bool ServerReady()")
     measuring = ready.index("if (Measuring())")
     # The measurement map has no nav mesh, so no Insurgent bot joins and the server runs no frames
@@ -895,7 +896,7 @@ def test_a_measurement_run_creates_its_puppet_without_waiting_for_insurgents_or_
 
 
 def test_a_measurement_run_logs_its_start_and_a_puppet_it_cannot_create() -> None:
-    puppet = (SOURCEMOD / "mapgen_puppet.sp").read_text()
+    puppet = puppet_source()
     ensure = _function_body(puppet, "bool EnsurePuppets()")
     failed = ensure.index("if (client == 0)")
     create_failed = ensure[failed : ensure.index("return false;", failed)]
@@ -957,9 +958,7 @@ def test_the_measurement_jump_is_pressed_for_a_tap_then_released() -> None:
 
 
 def test_the_measurement_apex_and_jump_ticks_are_read_after_each_command_ran() -> None:
-    post = _function_body(
-        (SOURCEMOD / "mapgen_puppet.sp").read_text(), "public void OnPlayerRunCmdPost(int client, int buttons)"
-    )
+    post = _function_body(puppet_source(), "public void OnPlayerRunCmdPost(int client, int buttons)")
     assert "MeasureRunCmdPost(client);" in post
     body = _function_body(_measure_source(), "void MeasureRunCmdPost(int client)")
     assert "if (origin[2] > g_measureTop)" in body
@@ -1026,7 +1025,7 @@ def test_the_puppet_switches_weapons_with_the_game_s_weapon_switch_not_a_use_com
     switch = _function_body(measure, "int MeasureSwitch(int client, int weapon)")
     assert "if (g_weaponSwitch == null || weapon <= 0 || !IsValidEntity(weapon))" in switch
     assert "return SDKCall(g_weaponSwitch, client, weapon, 0) ? weapon : -1;" in switch
-    start = _function_body((SOURCEMOD / "mapgen_puppet.sp").read_text(), "public void OnPluginStart()")
+    start = _function_body(puppet_source(), "public void OnPluginStart()")
     assert "MeasurePrepareSwitch();" in start
     # SourceMod ships the offset for Insurgency in the gamedata this call loads.
     readme = (SOURCEMOD / "README.md").read_text()
@@ -1065,7 +1064,7 @@ def test_a_waiting_measurement_puppet_runs_the_normal_spawn_and_kit_steps_again(
         "mapgen_puppet measure_wait uid=%d reason=%s action=%s alive=%d weapon=%s flags=%d frozen=%d"
         " movetype=%d game_state=%d" in wait
     )
-    puppet = (SOURCEMOD / "mapgen_puppet.sp").read_text()
+    puppet = puppet_source()
     assert "SDKCall(g_forceRespawn, client);" in _function_body(puppet, "bool ForceRespawnPuppet(int client)")
 
 
@@ -1103,7 +1102,7 @@ def test_the_plugin_readme_lists_the_measurement_diagnostic_lines() -> None:
 
 
 def test_run_command_writes_the_view_to_the_player_before_the_move_is_put_in_its_frame() -> None:
-    run = _function_body((SOURCEMOD / "mapgen_puppet.sp").read_text(), "public Action OnPlayerRunCmd(")
+    run = _function_body(puppet_source(), "public Action OnPlayerRunCmd(")
     # The game copies a fake client's old view over the command's angles unless the player has the view too.
     teleport = run.index("TeleportEntity(client, NULL_VECTOR, view, NULL_VECTOR);")
     assert run.index("RunIntent(client, origin, eye, view, dx, dy, input);") < teleport
@@ -1114,7 +1113,7 @@ def test_run_command_writes_the_view_to_the_player_before_the_move_is_put_in_its
 
 
 def test_a_puppet_fires_only_at_a_living_enemy_in_sight() -> None:
-    source = (SOURCEMOD / "mapgen_puppet.sp").read_text()
+    source = puppet_source()
     sight = _function_body(source, "bool EnemyInSight(int client, int userid)")
     for check in ("IsPlayerAlive(other)", "GetClientTeam(other) != GetClientTeam(client)", "Sees(client, other)"):
         assert check in sight
@@ -1127,7 +1126,7 @@ def test_a_puppet_fires_only_at_a_living_enemy_in_sight() -> None:
 
 
 def test_a_stuck_puppet_jumps_and_steps_aside_and_logs_it() -> None:
-    source = (SOURCEMOD / "mapgen_puppet.sp").read_text()
+    source = puppet_source()
     run = _function_body(source, "public Action OnPlayerRunCmd(")
     guard = run.index("bool jump = GuardStuck(client, ")
     assert guard < run.index("float yaw = DegToRad(view[1]);")
@@ -1142,7 +1141,7 @@ def test_a_stuck_puppet_jumps_and_steps_aside_and_logs_it() -> None:
 
 
 def test_the_plugin_names_players_by_userid_and_sorts_them_by_team_as_the_python_mirror_does() -> None:
-    source = (SOURCEMOD / "mapgen_puppet.sp").read_text()
+    source = puppet_source()
     assert f"#define SECURITY_TEAM {SECURITY_TEAM}" in source
     assert f"#define INSURGENT_TEAM {INSURGENT_TEAM}" in source
     add = _function_body(source, "void AddContacts(JSONObject observation, int puppet)")
@@ -1559,7 +1558,7 @@ def test_an_interrupt_try_holds_fire_after_the_second_round_and_logs_the_shot() 
 
 
 def test_the_puppet_s_fire_event_after_the_interrupt_press_marks_the_interrupt_shot() -> None:
-    puppet = (SOURCEMOD / "mapgen_puppet.sp").read_text()
+    puppet = puppet_source()
     assert 'HookEvent("weapon_fire", Event_WeaponFire, EventHookMode_Post);' in puppet
     handler = _function_body(puppet, "public void Event_WeaponFire(Event event, const char[] name, bool dontBroadcast)")
     assert 'MeasureWeaponFire(GetClientOfUserId(event.GetInt("userid")));' in handler
