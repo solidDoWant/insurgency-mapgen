@@ -411,3 +411,33 @@ def test_the_fit_reads_the_first_game_round_of_each_engine_round(tmp_path: Path)
     runs, _, _ = load_engine_runs(tmp_path, "m", 1)
     record = runs[0].rounds[0]
     assert record.objective_seconds == (20.0,)
+
+
+def test_the_report_is_identical_for_any_report_chunk_size(tmp_path: Path) -> None:
+    maps = build(tmp_path)
+
+    def run(chunk: int) -> bytes:
+        return dumps(
+            calibrate(maps, rounds=5, fit_rounds=2, max_iterations=1, population=2, held_out=2, report_chunk=chunk)
+        )
+
+    assert run(2) == run(5)
+
+
+def test_the_report_phase_logs_a_line_for_each_map_and_each_chunk(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    calibrate(
+        build(tmp_path),
+        rounds=5,
+        fit_rounds=2,
+        max_iterations=1,
+        population=2,
+        held_out=2,
+        report_chunk=2,
+    )
+    lines = capsys.readouterr().err.splitlines()
+    for name in NAMES:
+        assert sum(f"simulating {name}" in line for line in lines) == 1
+        for span in ("1-2", "3-4", "5-5"):
+            assert sum(f"{name} rounds {span} of 5" in line for line in lines) == 1

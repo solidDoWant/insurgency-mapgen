@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import json
 import math
+import resource
 import sys
 import time
 from collections import Counter
@@ -63,6 +64,9 @@ CELL: Final = 64.0
 # The fit measures occupancy and kills on coarser cells: the exact transport cost grows with the cells squared.
 FIT_CELL: Final = 256.0
 SIM_ROUNDS: Final = 200
+# Rounds the report phase plays in one batch. A batch's memory grows with its rounds, so the report plays a
+# map in batches of this size. The rounds and seeds do not depend on it.
+REPORT_CHUNK: Final = 25
 FIT_ROUNDS: Final = 20
 # Generations and population multiplier of the fit: with 10 parameters, 4 generations keep it near 100 evaluations.
 FIT_ITERATIONS: Final = 4
@@ -460,11 +464,13 @@ def simulate(
     *,
     rounds: int,
     seed: int,
+    first_round: int = 0,
     flags: list[RoundFlags] | None = None,
 ) -> list[RoundRecord]:
     """Play `rounds` simulated rounds of the map with the parameter vector, sampled like the engine: the
     scripted attackers against the stock defenders. The vector reaches the compiled loop as traced inputs,
-    so every vector reuses one compile. When `flags` is given, the rounds' sanity flags are appended to it."""
+    so every vector reuses one compile. The rounds are numbered from `first_round`.
+    When `flags` is given, the rounds' sanity flags are appended to it."""
     inputs = unpack(vector)
     sim = ray_map(item.sim_map, item.mesh)
     samples, kills = SampleLog(SAMPLE_SECONDS), KillLog()
@@ -477,6 +483,7 @@ def simulate(
         defenders=item.defenders,
         seed=seed,
         rounds=rounds,
+        first_round=first_round,
         engagement=inputs.engagement,
         probes=(samples, kills),
         reactions={ATTACK: inputs.attacker_reaction, DEFEND: inputs.defender_reaction},
@@ -605,6 +612,11 @@ def _spread(item: MapInput) -> dict[str, float | None]:
     return emd(distributions(item.runs[0].rounds), distributions(item.runs[1].rounds))
 
 
+def _peak_mib() -> int:
+    """The peak resident memory of the process so far, in MiB (Linux reports KiB)."""
+    return round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024)
+
+
 def _suspect_rounds(block: dict[str, Any]) -> dict[str, list[int]]:
     """The flagged round ids of each flag that makes a run suspect."""
     return {k: v["round_ids"] for k, v in block.items() if isinstance(v, dict) and v["share"] > block["suspect_share"]}
@@ -621,6 +633,7 @@ def calibrate(
     max_iterations: int = FIT_ITERATIONS,
     population: int = FIT_POPULATION,
     confirmation: dict[str, object] | None = None,
+    report_chunk: int = REPORT_CHUNK,
 ) -> dict[str, object]:
     """Fit on the fit maps, then report every map and the ranking agreement on the held-out maps.
 
@@ -677,7 +690,12 @@ def calibrate(
     for n in sorted(by_name):
         item = by_name[n]
         played_flags: list[RoundFlags] = []
-        sim_records = simulate(item, fitted, rounds=rounds, seed=seed, flags=played_flags)
+        sim_records: list[RoundRecord] = []
+        progress(f"report: simulating {n} ({rounds} rounds in chunks of {report_chunk})")
+        for first in range(0, rounds, report_chunk):
+            count = min(report_chunk, rounds - first)
+            sim_records += simulate(item, fitted, rounds=count, seed=seed, first_round=first, flags=played_flags)
+            progress(f"report: {n} rounds {first + 1}-{first + count} of {rounds} done, peak RSS {_peak_mib()} MiB")
         sanity[n] = flags_block(RoundFlags.join(played_flags))
         sim_metrics[n] = ranking_metrics(sim_records)
         pooled = _pooled(item)
