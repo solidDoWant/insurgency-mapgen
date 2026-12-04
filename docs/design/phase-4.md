@@ -237,6 +237,14 @@ Phase 3's stock bots are poor playtesters: Security co-op bots only escort a hum
        - **Map evaluation across settings.** The simulator pre-screen and the exploit search report sensitivity to the settings (see item 7, Gate integration, and the per-map exploit search). Shadow mode at first, like the rest.
        - **Exams.** The exams of item 6 include settings sweeps.
 
+## Friendly fire
+
+Friendly fire is normal play. It is a constraint that the models must learn to handle. It is not a zero target in any metric, check or calibration rule.
+
+While the system is being built, every friendly-fire case in a puppet round is explained by its cause. The causes are `weapon`, `explosive` and `other`. For a `weapon` case, the report also gives the line-of-fire state of the shooter. Some cases are bugs in the setup, and the cause shows which ones.
+
+The simulator models explosive friendly damage apart from gunfire. Explosives hurt by blast exposure (Part 10, item 1). Bullets hurt along the line of fire.
+
 ## Scenario 7 terms
 
 - A route is one of Phase 1's `approaches` paths. The rule applies only to stages with at least 2.
