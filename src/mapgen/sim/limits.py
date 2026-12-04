@@ -17,16 +17,17 @@ from __future__ import annotations
 from typing import Final
 
 from mapgen.model.navgraph import CROUCH_SPEED, SPRINT_SPEED
-from mapgen.sim.settings import EngagementParams
+from mapgen.sim.settings import DEFAULT_KNOBS
 
 MAX_SPEED: Final = SPRINT_SPEED
 MAX_CROUCH_SPEED: Final = CROUCH_SPEED
+# The defaults of the per-agent level-0 knobs (`mapgen.sim.settings.Level0Knobs`).
 # Seconds from an aim target appearing to the first turn toward it.
-MIN_REACTION: Final = EngagementParams().reaction_time
+MIN_REACTION: Final = DEFAULT_KNOBS.reaction_time
 # Standard deviation, in degrees, of the error added to every new aim target.
-AIM_ERROR_DEG: Final = 1.5
+AIM_ERROR_DEG: Final = DEFAULT_KNOBS.aim_spread
 # Degrees per game second; the same as the puppet plugin's default.
-TURN_RATE: Final = 360.0
+TURN_RATE: Final = DEFAULT_KNOBS.turn_rate
 # Seconds before the team learns of a sighting.
 SHARE_DELAY: Final = 0.5
 # Standard deviation of the timing noise of a skill's decisions, in seconds.

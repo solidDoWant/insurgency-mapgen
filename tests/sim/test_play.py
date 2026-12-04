@@ -5,6 +5,7 @@ from __future__ import annotations
 import functools
 import json
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +24,7 @@ from mapgen.sim.core import TICK
 from mapgen.sim.jaxbatch import clear_loop_cache
 from mapgen.sim.map import write_sim_map
 from mapgen.sim.sanity import SanitySettings
+from mapgen.sim.settings import Level0Knobs
 from mapgen.sim.screen import load_sim_map
 from mapgen.sim.workload import RoundResults, Scenario, WorkloadError, objective_scenario, summarize
 from tests.sim.jax_support import corridor_map
@@ -124,7 +126,7 @@ def test_play_costs_a_bounded_multiple_of_the_bench_time_and_reports_the_bench_s
     assert document["summary"]["seconds_per_objective"] == summary_block(summarize(results))["seconds_per_objective"]
     wins = int((arrays["outcome"] == OUTCOMES.index("attackers_win")).sum())
     assert document["summary"]["attackers_win_rate"] == wins / rounds
-    assert document["schema"] == {"name": "sim_play", "version": 3}
+    assert document["schema"] == {"name": "sim_play", "version": 4}
     assert document["rounds"] == rounds
 
 
@@ -207,7 +209,7 @@ def test_the_command_writes_summary_and_replay(tmp_path: Path, capsys: pytest.Ca
         ]
     )
     assert code == 0
-    assert json.loads(out.read_bytes())["schema"] == {"name": "sim_play", "version": 3}
+    assert json.loads(out.read_bytes())["schema"] == {"name": "sim_play", "version": 4}
     assert (tmp_path / "summary.npz").stat().st_size > 0
     assert (tmp_path / "summary.round-0.npz").stat().st_size > 0
     assert gif.stat().st_size > 0
@@ -386,3 +388,28 @@ def test_the_command_refuses_a_seed_of_2_to_the_32(tmp_path: Path, capsys: pytes
     target = write_sim_map(corridor_map(), tmp_path)
     assert main(["sim", "play", str(target), "--rounds", "1", "--seed", str(2**32)]) == 1
     assert "the seed must be from 0 to 4294967295" in capsys.readouterr().err
+
+
+def test_the_summary_records_each_agents_level0_knobs_and_repeats_byte_for_byte() -> None:
+    base = _scenario()
+    knobs = tuple(Level0Knobs(reaction_time=0.2 + 0.1 * i, aim_spread=1.0 + i, tracking_lag=0.05 * i) for i in range(4))
+    scenario = replace(base, level0=knobs)
+    first, _, _ = play.play(scenario, seed=SEED, rounds=ROUNDS)
+    second, _, _ = play.play(scenario, seed=SEED, rounds=ROUNDS)
+    assert json.dumps(first, sort_keys=True).encode() == json.dumps(second, sort_keys=True).encode()
+    assert first["level0"] == [k.as_dict() for k in knobs]
+    default, _, _ = play.play(base, seed=SEED, rounds=ROUNDS)
+    assert default["level0"] == [Level0Knobs(reaction_time=base.params.reaction_time).as_dict()] * 4
+
+
+def test_no_agent_is_hit_before_its_reaction_time() -> None:
+    slow = replace(_scenario(), level0=(Level0Knobs(reaction_time=1000.0),) * 4)
+    _, arrays, _ = play.play(slow, seed=SEED, rounds=ROUNDS)
+    _, fast, _ = play.play(_scenario(), seed=SEED, rounds=ROUNDS)
+    assert arrays["alive_at_end"].all()
+    assert not fast["alive_at_end"].all()
+
+
+def test_a_scenario_needs_knobs_for_every_agent_or_none() -> None:
+    with pytest.raises(WorkloadError):
+        replace(_scenario(), level0=(Level0Knobs(),))
