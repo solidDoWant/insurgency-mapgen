@@ -49,8 +49,11 @@ SERVER = """
         port = sys.argv[sys.argv.index("-port") + 1]
         f.write(json.dumps({"run": run, "cfg": cfg, "port": port, "plugin": plugin, "gamedata": gamedata}) + "\\n")
     what = plan["runs"].get(run, [])
-    if what == "crash":
+    starts = sum(json.loads(l)["run"] == run for l in open(plan["seen"]))
+    if what == "crash" or (what == "crash_once" and starts == 1):
         sys.exit(139)
+    if what == "crash_once":
+        what = plan["runs"]["after_crash"]
     print("Setting breakpad minidump AppID = 222880", flush=True)
     sent = set()
     for command in sys.stdin:
@@ -274,6 +277,22 @@ def test_a_run_that_crashes_fails_only_itself(tmp_path: Path) -> None:
     }
     measure = json.loads((folder / "measure.json").read_text())
     assert measure["jump_apex"]["value"] == 49.75
+    assert any(error.startswith("measure-2: crashed") for error in result.errors)
+
+
+def test_a_run_whose_server_dies_at_start_is_started_again(tmp_path: Path) -> None:
+    acts, folder = _setup(tmp_path, {**RUNS, "aim": "crash_once", "after_crash": RUNS["aim"]})
+    result = _check(acts)
+    assert result.status == "ok", result.errors
+    assert {run.name: run.status for run in result.runs}["aim"] == "ok"
+    assert [e["run"] for e in _seen(tmp_path)].count("aim") == 2
+    assert (folder / "aim.json").is_file()
+
+
+def test_a_run_that_dies_at_start_every_time_fails_after_three_starts(tmp_path: Path) -> None:
+    acts, _ = _setup(tmp_path, {**RUNS, "measure-2": "crash"})
+    result = _check(acts)
+    assert [e["run"] for e in _seen(tmp_path)].count("measure-2") == 3
     assert any(error.startswith("measure-2: crashed") for error in result.errors)
 
 
