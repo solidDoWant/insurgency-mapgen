@@ -30,7 +30,7 @@ import json
 import math
 from collections import Counter
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Final
 
@@ -95,6 +95,8 @@ class EngineRun:
 
     name: str
     rounds: tuple[RoundRecord, ...]
+    # Why the run's summary flags it as suspect (a stacked baseline); empty for a normal run.
+    suspect_reasons: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -226,7 +228,11 @@ def load_run(directory: Path, stages: int) -> EngineRun:
                 samples, captures, end, stages, kills=kills, stuck_episodes=stuck if isinstance(stuck, int) else None
             )
         )
-    return EngineRun(directory.name, tuple(records))
+    reasons = summary.get("suspect_reasons") if summary.get("suspect") is True else None
+    flagged = tuple(str(r) for r in reasons) if isinstance(reasons, list) else ()
+    if summary.get("suspect") is True and not flagged:
+        flagged = ("flagged suspect",)
+    return EngineRun(directory.name, tuple(records), flagged)
 
 
 def side_counts(directory: Path) -> tuple[int, int]:
@@ -460,6 +466,15 @@ def calibrate(
     `confirmation` (from `mapgen.sim.confirm.calibration_input`) is carried into the report unchanged: the
     engine's disagreements with simulated strategies are read next to the fit and do not change it.
     """
+    suspect_baselines = {
+        m.name: {r.name: list(r.suspect_reasons) for r in m.runs if r.suspect_reasons}
+        for m in sorted(maps, key=lambda m: m.name)
+    }
+    suspect_baselines = {n: runs for n, runs in suspect_baselines.items() if runs}
+    # A suspect baseline says little about the map, so the fit and the report leave it out; a map with no
+    # other run is left out whole.
+    kept = [replace(m, runs=tuple(r for r in m.runs if not r.suspect_reasons)) for m in maps]
+    maps = [m for m in kept if m.runs]
     by_name = {m.name: m for m in maps}
     if len(by_name) != len(maps) or len(maps) < 2:
         raise CalibrationError("calibration needs at least two maps with different names")
@@ -529,6 +544,7 @@ def calibrate(
         "defender_policy": DEFENDER_POLICY,
         "fit_cost": dict(FIT_COST),
         "suspect": suspect,
+        "suspect_baselines": suspect_baselines,
         "suspect_maps": {n: _suspect_rounds(b) for n, b in suspect_maps.items()},
         "seed": seed,
         "split": {"seed": split_seed, "fit": fit_names, "held_out": held_names},

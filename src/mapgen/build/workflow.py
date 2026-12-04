@@ -37,6 +37,7 @@ from mapgen.build.models import (
     stuck_episode_rate,
     stuck_rate,
 )
+from mapgen.build.suspect import suspect_reasons
 
 COMPILE_MINUTES = 60
 PLAYTEST_EXTRA_MINUTES = 30
@@ -72,6 +73,7 @@ async def _run_with_summary(
         state="running",
         kind=kind,
         rounds_requested=build.rounds,
+        round_minutes=build.round_minutes,
         timescale=build.timescale,
     )
     try:
@@ -221,6 +223,9 @@ async def _play(activity: str, build: BuildInput, summary: BuildSummary) -> None
         replace(r, stuck_rate=stuck_rate(r), stuck_episode_rate=stuck_episode_rate(r)) for r in played.rounds
     ]
     summary.patch_version = played.patch_version
+    if summary.kind == "baseline":
+        summary.suspect_reasons = suspect_reasons(summary.rounds, build.round_minutes)
+        summary.suspect = bool(summary.suspect_reasons)
     reached = [r.stages_reached for r in summary.rounds if r.stages_reached is not None]
     summary.stages_reached = max(reached) if reached else None
     summary.objective_check = played.objective_check
