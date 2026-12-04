@@ -47,10 +47,11 @@ from mapgen.sim.jaxplay import KillLog, Played, SampleLog, kills_of, play, ray_m
 from mapgen.sim.jaxstock import FIT_PARAMETERS, FitInputs, fit_inputs, stock_policies
 from mapgen.sim.map import SimMap
 from mapgen.sim.sanity import RoundFlags, flags_block
+from mapgen_trace.record import SAMPLE_SECONDS, RoundRecord
+from mapgen_trace.record import objectives as _objectives
 
 SCHEMA_NAME: Final = "sim-calibration"
 SCHEMA_VERSION: Final = 1
-SAMPLE_SECONDS: Final = 5.0
 CELL: Final = 64.0
 # The fit measures occupancy and kills on coarser cells: the exact transport cost grows with the cells squared.
 FIT_CELL: Final = 256.0
@@ -89,18 +90,6 @@ class CalibrationError(ValueError):
 
 
 @dataclass(frozen=True)
-class RoundRecord:
-    """One round, whichever side it came from, reduced to what the distributions need."""
-
-    cells: tuple[tuple[float, float], ...]  # a sampled player position for each sample
-    lives: tuple[float, ...]  # seconds of each life, in whole samples
-    kills: tuple[tuple[float, float], ...]  # victim positions
-    objective_seconds: tuple[float, ...]  # durations of the objectives taken
-    censored_seconds: float | None  # time from the last capture to the end, when objectives remain
-    stuck_episodes: int | None = None
-
-
-@dataclass(frozen=True)
 class EngineRun:
     """A baseline or puppet run of a map: its rounds."""
 
@@ -125,16 +114,6 @@ def _finite(value: object, where: str, high: float = 1_000_000.0) -> float:
     if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value) or abs(value) > high:
         raise CalibrationError(f"{where}: {value!r} is not a usable number")
     return float(value)
-
-
-def _objectives(captures: Sequence[float], end: float, stages: int) -> tuple[tuple[float, ...], float | None]:
-    times = sorted(captures)[:stages]
-    previous = 0.0
-    durations = []
-    for t in times:
-        durations.append(max(t - previous, 0.0))
-        previous = t
-    return tuple(durations), (max(end - previous, 0.0) if len(times) < stages else None)
 
 
 def engine_round(

@@ -11,7 +11,7 @@ import pytest
 from mapgen import cli
 from mapgen.analyze.output import dumps
 from mapgen.sim import confirm, evolve
-from mapgen.sim.calibrate import RoundRecord
+from mapgen_trace.record import RoundRecord
 from tests.sim.support import OPEN_AIR
 from tests.sim.test_calibrate import write_run
 from tests.sim.test_scripted import two_route_map

@@ -14,8 +14,8 @@ metadata:
        "scripts/ci/publish-chart-run.sh".pathChanged() || "scripts/ci/builder-image-tag.sh".pathChanged() ||
        "scripts/ci/harbor-trust.sh".pathChanged() || ".tekton/chart-push.yaml".pathChanged()) &&
       !("images/builder/***".pathChanged() || "images/image.mk".pathChanged() ||
-        ".tekton/images/***".pathChanged() || "src/***".pathChanged() || "pyproject.toml".pathChanged() ||
-        "uv.lock".pathChanged() || "images/compile/bin/***".pathChanged())
+        ".tekton/images/***".pathChanged() || "src/***".pathChanged() || "packages/***".pathChanged() ||
+        "pyproject.toml".pathChanged() || "uv.lock".pathChanged() || "images/compile/bin/***".pathChanged())
     pipelinesascode.tekton.dev/max-keep-runs: "5"
 spec:
   pipelineSpec:

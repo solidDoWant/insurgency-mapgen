@@ -74,6 +74,7 @@ stages:
       - "ci.yaml"
       - "flake.lock"
       - "flake.nix"
+      - "packages/mapgen-trace/src/mapgen_trace/**"
       - "pyproject.toml"
       - "src/mapgen/__init__.py"
       - "src/mapgen/analyze/__init__.py"
@@ -226,6 +227,18 @@ stages:
   scripts:
     # The agent, CI and check scripts' tests; they don't use the mapgen venv.
     run: make test-scripts
+  trace-package:
+    # Installs packages/mapgen-trace with pip into a bare Python 3.12 venv (no
+    # mapgen, no JAX) and runs its `check` and `convert` on the version 2
+    # fixture: other projects install the package alone. About 10 s.
+    run: ./scripts/ci/check-trace-package.sh
+    paths:
+      - "packages/mapgen-trace/**"
+      - "tests/fixtures/human_trace/**"
+      - "scripts/ci/check-trace-package.sh"
+      - "ci.yaml"
+      - "flake.nix"
+      - "flake.lock"
   docs:
     run: UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-docs make docs-check
     # The style report is advisory.

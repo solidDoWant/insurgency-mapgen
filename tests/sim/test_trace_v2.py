@@ -10,10 +10,10 @@ from typing import Any
 
 import pytest
 
-from mapgen.sim.calibrate import RoundRecord
 from mapgen.sim.trace import TraceError, load_trace, parse, read_trace
-from mapgen.sim.trace_v2 import parse_v2 as parse_trace
-from mapgen.sim.trace_v2 import round_record
+from mapgen_trace.record import RoundRecord
+from mapgen_trace.v2 import parse_v2 as parse_trace
+from mapgen_trace.v2 import round_record
 
 FIXTURES = Path(__file__).parents[1] / "fixtures" / "human_trace"
 V2 = FIXTURES / "round_v2.json.gz"
