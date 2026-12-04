@@ -176,7 +176,7 @@ def test_same_input_twice_writes_identical_bytes(tmp_path: Path) -> None:
     assert first.read_bytes() == second.read_bytes()
     assert visibility_path(first).read_bytes() == visibility_path(second).read_bytes()
     document = json.loads(first.read_bytes())
-    assert document["schema"] == {"name": "sim_map", "version": 3}
+    assert document["schema"] == {"name": "sim_map", "version": 4}
     assert "visibility" not in document
     nav_hash = hashlib.sha256((FIXTURE / "fixture_checkpoint.nav").read_bytes()).hexdigest()
     assert document["nav_sha256"] == nav_hash
@@ -188,6 +188,17 @@ def test_written_file_reads_back_to_the_same_document(tmp_path: Path) -> None:
     again = read_sim_map(write_sim_map(sim, tmp_path), BSP)
     assert dumps(sim_map_document(again)) == dumps(sim_map_document(sim))
     assert np.array_equal(again.visibility, sim.visibility)
+
+
+@pytest.mark.parametrize("version", [2, 3])
+def test_files_of_an_older_version_refuse_to_load(tmp_path: Path, version: int) -> None:
+    # Their ray matrices put the eyes at the standing height in crouch-only areas too.
+    path = write_sim_map(build_sim_map(BSP), tmp_path)
+    document = json.loads(path.read_bytes())
+    document["schema"]["version"] = version
+    path.write_text(json.dumps(document), encoding="utf-8")
+    with pytest.raises(SimMapError, match="unsupported schema"):
+        read_sim_map(path, BSP)
 
 
 def test_files_from_different_navs_refuse_to_load(tmp_path: Path) -> None:

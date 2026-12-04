@@ -7,7 +7,8 @@ simulator plays unchanged: both backends read edges and sight matrices, so the
 per-tick code does not know about doors.
 
 - A closed door blocks sight: the nav and ray matrices lose every area pair
-  whose eye line (area centre plus eye height) crosses the door's box.
+  whose eye line (area centre plus the area's eye height, crouched in a
+  crouch-only area) crosses the door's box.
 - Passing a closed door costs its opening time, by its opening mode: each
   crossing edge gets the mode's seconds added. A locked door, or one no player
   opens (a trigger or a script does), removes its crossing edges.
@@ -29,7 +30,7 @@ from dataclasses import dataclass, field, replace
 import numpy as np
 import numpy.typing as npt
 
-from mapgen.sim.map import EYE_HEIGHT, SimDoor, SimMap
+from mapgen.sim.map import SimDoor, SimMap
 
 # A player opens a door by one of these modes; `none` means a trigger or a script opens it.
 PLAYER_MODES = ("touch", "use")
@@ -97,7 +98,7 @@ def _clear_blocked(sim: SimMap, matrix: npt.NDArray[np.uint8], boxes: npt.NDArra
     if len(sources) == 0:
         return matrix.copy()
     eyes = np.array([a.center for a in sim.areas], dtype=np.float64)
-    eyes[:, 2] += EYE_HEIGHT
+    eyes[:, 2] += sim.eye_heights
     starts, ends = eyes[sources], eyes[targets]
     blocked = np.zeros(len(sources), dtype=bool)
     for box in boxes:
