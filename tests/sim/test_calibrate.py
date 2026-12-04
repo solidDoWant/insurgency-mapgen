@@ -534,6 +534,22 @@ def test_the_fit_sizes_each_chunk_from_the_budget_read_before_it_and_logs_it(
     assert all("peak RSS " in line and line.endswith(" MiB") for line in lines)
 
 
+def test_the_loss_is_identical_whether_each_map_is_released_or_kept(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    maps = build(tmp_path)[1:3]
+    spreads = {m.name: {"occupancy": 2.0, "kills": 3.0, "lifetimes": 5.0, "objective_times": 7.0} for m in maps}
+    population = np.array(_candidates()).T
+    kept = fit_loss(maps, spreads, rounds=2, seed=2, keep_maps=True)(population)
+    traces = loop_traces()
+    released = fit_loss(maps, spreads, rounds=2, seed=2)(population)
+    assert [float(v) for v in released] == [float(v) for v in kept]
+    # The kept maps' loops were dropped after each map, so the released run compiled them again.
+    assert loop_traces() > traces
+    lines = capsys.readouterr().err.splitlines()
+    assert all(sum(f"fit: {m.name} scored, " in line and " MiB in use" in line for line in lines) == 2 for m in maps)
+
+
 def _warm_report(maps: list[MapInput]) -> Any:
     return calibrate(maps, rounds=3, fit_rounds=2, max_iterations=2, population=2, held_out=2)
 

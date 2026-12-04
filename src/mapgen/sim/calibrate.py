@@ -39,6 +39,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Final, cast
 
+import jax
 import numpy as np
 import numpy.typing as npt
 from scipy.optimize import differential_evolution
@@ -54,6 +55,7 @@ from mapgen.memory import device_free_bytes, memory_budget, peak_bytes, resident
 from mapgen.model.botlog import BotLogError, parse_log, read_log
 from mapgen.sim.calibration_inputs import inputs_block, summary_inputs
 from mapgen.sim.jaxcache import cache_summary, count_cache_events
+from mapgen.sim.jaxbatch import clear_loop_cache
 from mapgen.sim.jaxplay import KillLog, Played, SampleLog, kills_of, play_together, prepare, ray_map
 from mapgen.sim.jaxstock import FIT_PARAMETERS, FitInputs, fit_inputs, stock_policies
 from mapgen.sim.map import SimMap
@@ -675,6 +677,7 @@ def fit_loss(
     log: FitLog | None = None,
     chunk: int | None = None,
     budget: Callable[[], int] | None = None,
+    keep_maps: bool = False,
 ) -> Callable[[npt.NDArray[np.float64]], npt.NDArray[np.float64]]:
     """The fit's loss over a population: a (parameters, candidates) array gives one loss per candidate, the
     sum over the fit maps of each EMD on `FIT_CELL` cells divided by that map's engine spread (`spreads`).
@@ -683,7 +686,10 @@ def fit_loss(
     `budget()` bytes (`fit_budget` when not given) hold at the map's per-candidate estimate: `FIT_CANDIDATE_BYTES`
     until a batch of the map is measured, then the largest growth per candidate measured on it. The budget is
     read again before each batch. Each batch logs a progress line with the budget, the estimate, its size and
-    the peak memory of the process. With `log`, each candidate gets a progress line with the time of the
+    the peak memory of the process. Unless `keep_maps`, the compiled loops of a map (which hold its device
+    buffers) are released once its population is scored, so the memory of the fit is one map's and not the
+    sum over the maps; the persistent compile cache makes the next compile of the map a disk read. A line after
+    each map gives the memory in use. With `log`, each candidate gets a progress line with the time of the
     whole population."""
     if chunk is not None and chunk < 1:
         raise CalibrationError(f"the fit chunk must be at least one candidate, not {chunk}")
@@ -716,12 +722,24 @@ def fit_loss(
                     f"peak RSS {_peak_mib()} MiB"
                 )
                 first += len(batch)
+            if not keep_maps:
+                clear_loop_cache()
+                jax.clear_caches()
+            progress(f"fit: {m.name} scored, {_memory_in_use()} in use")
         if log is not None:
             for total in totals:
                 log.evaluated(float(total), began)
         return totals
 
     return loss
+
+
+def _memory_in_use() -> str:
+    """The device memory in use on a GPU, else the resident memory of the process."""
+    stats = jax.devices()[0].memory_stats()
+    if stats and "bytes_in_use" in stats:
+        return f"device {int(stats['bytes_in_use']) // MIB} MiB"
+    return f"resident {resident_bytes() // MIB} MiB"
 
 
 def fit_budget() -> int:
