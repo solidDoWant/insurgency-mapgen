@@ -3,7 +3,7 @@
   "values": [
     {
       "name": "aim",
-      "status": "known_failure"
+      "status": "measured"
     },
     {
       "expected": 0.0781,

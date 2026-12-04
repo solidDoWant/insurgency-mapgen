@@ -148,7 +148,7 @@ bool FireControlStations()
 
 // One command of a puppet in the fire-control test outside a shooting phase: every puppet stands
 // still. The shooter's command advances the test.
-Action FireControlRunCmd(int client, int &buttons, float vel[3], float angles[3])
+Action FireControlRunCmd(int client, int &buttons, float vel[3])
 {
     buttons &= ~(INS_FORWARD | INS_BACKWARD | INS_LEFT | INS_RIGHT | INS_DUCK | INS_PRONE | INS_ATTACK1 | INS_JUMP | INS_RELOAD);
     vel[0] = 0.0;

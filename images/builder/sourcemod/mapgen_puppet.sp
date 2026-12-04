@@ -93,6 +93,17 @@
 #define USERCMD_BYTES 1024
 #define USERCMD_COMMAND_NUMBER 4
 #define USERCMD_TICK_COUNT 8
+// Insurgency's CUserCmd carries the unit direction the bullets leave along (aimdirection), right after
+// the view angles: the vtable pointer, command_number, tick_count, QAngle viewangles, Vector
+// aimdirection (alliedmodders/hl2sdk, branch insurgency, game/shared/usercmd.h). A network client
+// fills it; a zero vector fires every bullet along world +x, whatever the view.
+#define USERCMD_AIM_DIRECTION 24
+// Further on come the free-aim and muzzle fields: after buttons (48), impulse, weaponselect,
+// weaponsubtype, random_seed, mousedx and mousedy, hasbeenpredicted (72), headangles (76) and
+// headoffset (88): QAngle freeaimangles (100), QAngle muzzleangles (112), Vector muzzleposition (124).
+// CINSWeapon::FindMuzzle without eye data gave the eye and +x for a puppet: muzzleposition reads as an
+// offset from the eye and muzzleangles as the bullets' angles, both zero in a command the plugin queues.
+#define USERCMD_MUZZLE_ANGLES 112
 
 #define INS_ATTACK1 (1 << 0)
 #define INS_DUCK (1 << 2)
@@ -123,13 +134,9 @@
 #define MAX_BARREL_OFFSET 10.0
 #define BARREL_TRUST 30.0
 #define PITCH_LIMIT 89.0
-// CINSWeapon::FindMuzzle gave the puppets a direction of exactly +x, whatever their view: a direction
-// this close to the world x axis is that default, not a barrel.
-#define AXIS_TOLERANCE 0.0001
-// The bits of mapgen_puppet_fire_angles. Every puppet bullet flew along world +x whatever the view the
-// command and TeleportEntity set, so the weapon takes its direction from state that a fake client never
-// updates: no network client sends the eye angles, and no client positions the view model, whose muzzle
-// attachment then points along +x. One wall test per value tells which of the two the weapon reads.
+// The bits of mapgen_puppet_fire_angles: the eye-angle netprops and the view model, which a network
+// client's commands keep in step with its view. They do not set the bullets' direction, which is the
+// command's aim direction (USERCMD_AIM_DIRECTION).
 #define FIRE_ANGLES_EYE_PROP 1
 #define FIRE_ANGLES_VIEWMODEL 2
 // The puppet fires only when the barrel, read in the same tick, points within FireCone degrees of the
@@ -295,6 +302,9 @@ int g_runCmds[MAXPLAYERS + 1];
 int g_setButtons[MAXPLAYERS + 1];
 float g_setVel[MAXPLAYERS + 1][3];
 float g_setAngles[MAXPLAYERS + 1][3];
+// The view whose forward vector went into the aim direction of the user command queued for each
+// puppet in this tick: the bullets of that command leave along it.
+float g_cmdAim[MAXPLAYERS + 1][3];
 // User commands queued for each client since the last diagnostic line, and its velocity and view
 // angles read back after the last command ran.
 int g_userCmds[MAXPLAYERS + 1];
@@ -315,7 +325,7 @@ int g_lastBlocker[MAXPLAYERS + 1];
 // angle in degrees between the view the puppet holds and the line from its eye to the target's eyes.
 int g_los[MAXPLAYERS + 1];
 float g_aimErr[MAXPLAYERS + 1];
-// The bullet's path in the last user command (see ShotPath): the user id of the player that a trace
+// The bullet's path in the last user command (see BulletPath): the user id of the player that a trace
 // from the muzzle along its direction hit first (0 for none), the distance from the eye to the muzzle,
 // and the angle in degrees between the muzzle direction and the line from the muzzle to the target.
 int g_muzzleHit[MAXPLAYERS + 1];
@@ -1745,6 +1755,20 @@ public void OnGameFrame()
             g_commandNumber++;
             WriteCommandInt(USERCMD_COMMAND_NUMBER, g_commandNumber);
             WriteCommandInt(USERCMD_TICK_COUNT, GetGameTickCount());
+            // The view the puppet holds now, which OnPlayerRunCmd set in the last command: the
+            // command's aim direction is copied before OnPlayerRunCmd runs, so it cannot take the
+            // view of this command's turn.
+            float aim[3];
+            GetClientEyeAngles(client, aim);
+            aim[2] = 0.0;
+            g_cmdAim[client] = aim;
+            float heading[3];
+            GetAngleVectors(aim, heading, NULL_VECTOR, NULL_VECTOR);
+            for (int axis = 0; axis < 3; axis++)
+            {
+                WriteCommandInt(USERCMD_AIM_DIRECTION + 4 * axis, view_as<int>(heading[axis]));
+                WriteCommandInt(USERCMD_MUZZLE_ANGLES + 4 * axis, view_as<int>(aim[axis]));
+            }
             SDKCall(g_processUsercmds, client, g_userCmd, 1, 1, 0, false);
             g_userCmds[client]++;
         }
@@ -1942,7 +1966,7 @@ void SteerBarrel(int client, const float eye[3], const float target[3], float er
     float barrelAngles[3];
     float direction[3];
     float wanted[3];
-    ShotPath(client, eye, view, muzzle, barrel);
+    BulletPath(client, eye, muzzle, barrel);
     GetVectorAngles(barrel, barrelAngles);
     SubtractVectors(target, muzzle, direction);
     GetVectorAngles(direction, wanted);
@@ -2303,39 +2327,6 @@ bool ShotReaches(int client, int other, const float eye[3])
     return false;
 }
 
-// Where the next bullet of `client` leaves from (`start`) and its unit direction (`direction`). The
-// game's CINSWeaponBallistic::FireBullet takes both from CINSWeapon::FindMuzzle, which follows lean,
-// sway and free aim, so a bullet can leave far from the eye and off the view. tug2's
-// gg2_heavy_ammo.sp (TraceShot) makes the same call. For a puppet the aim check logs showed the call
-// give the eye and a fixed direction along +x whatever the view, so that direction is not the barrel.
-// Free aim never holds the barrel more than a few degrees off the view, so a direction more than
-// BARREL_TRUST degrees off the view the engine holds is not the barrel either. In both cases, without
-// the call, or without a weapon, the shot goes from `eye` along `view`.
-void ShotPath(int client, const float eye[3], const float view[3], float start[3], float direction[3])
-{
-    int weapon = GetEntPropEnt(client, Prop_Send, "m_hActiveWeapon");
-    if (g_findMuzzle != null && weapon > MaxClients && IsValidEntity(weapon))
-    {
-        SDKCall(g_findMuzzle, weapon, start, direction, false);
-        if (GetVectorLength(direction) > 0.0)
-        {
-            NormalizeVector(direction, direction);
-            bool axis = direction[0] > 1.0 - AXIS_TOLERANCE;
-            float barrelAngles[3];
-            float held[3];
-            GetVectorAngles(direction, barrelAngles);
-            GetClientEyeAngles(client, held);
-            if (!axis && FloatAbs(WrapAngle(barrelAngles[0] - held[0])) <= BARREL_TRUST
-                && FloatAbs(WrapAngle(barrelAngles[1] - held[1])) <= BARREL_TRUST)
-            {
-                return;
-            }
-        }
-    }
-    start = eye;
-    GetAngleVectors(view, direction, NULL_VECTOR, NULL_VECTOR);
-}
-
 // Writes the view `view` of `client` to the places mapgen_puppet_fire_angles names, so the weapon fires
 // along the view: the eye-angle netprops a network client's commands set, and the view model, whose
 // muzzle attachment the weapon may take the bullet's direction from.
@@ -2360,23 +2351,13 @@ void HoldFireAngles(int client, const float view[3])
     }
 }
 
-// The path the next bullet of `client` takes, for the fire gate: CINSWeapon::FindMuzzle's start and
-// direction as the game's FireBullet reads them, whatever way they point, since the bullets follow
-// that direction even where it is not the view. Without the call or a weapon, the eye and the view.
-void BulletPath(int client, const float eye[3], const float view[3], float start[3], float direction[3])
+// The path the bullets of `client` take in this command: from the eye along the aim direction that
+// OnGameFrame wrote into the command (g_cmdAim). CINSWeapon::FindMuzzle is only logged: for a puppet
+// it gave the eye and a direction along +x, and later a direction far off the real bullets.
+void BulletPath(int client, const float eye[3], float start[3], float direction[3])
 {
-    int weapon = GetEntPropEnt(client, Prop_Send, "m_hActiveWeapon");
-    if (g_findMuzzle != null && weapon > MaxClients && IsValidEntity(weapon))
-    {
-        SDKCall(g_findMuzzle, weapon, start, direction, false);
-        if (GetVectorLength(direction) > 0.0)
-        {
-            NormalizeVector(direction, direction);
-            return;
-        }
-    }
     start = eye;
-    GetAngleVectors(view, direction, NULL_VECTOR, NULL_VECTOR);
+    GetAngleVectors(g_cmdAim[client], direction, NULL_VECTOR, NULL_VECTOR);
 }
 
 // The largest angle in degrees between the barrel and a target `distance` units away that lets the
@@ -2501,14 +2482,14 @@ void CheckLineOfFire(int client, const float eye[3], const float view[3], bool &
     {
         g_los[client] = ShotReaches(client, other, eye) ? 1 : 0;
     }
-    // The bullet's own path: from the muzzle along the direction the game fires in, as far as the target
-    // and the overshoot past it that ShotReaches uses, and not the barrel the steering trusts.
+    // The bullet's own path: from the eye along the command's aim direction, as far as the target and
+    // the overshoot past it that ShotReaches uses.
     float muzzle[3];
     float muzzleDirection[3];
     float muzzleAngles[3];
     float muzzleEnd[3];
     float toTarget[3];
-    BulletPath(client, eye, view, muzzle, muzzleDirection);
+    BulletPath(client, eye, muzzle, muzzleDirection);
     SubtractVectors(target, muzzle, toTarget);
     GetVectorAngles(muzzleDirection, muzzleAngles);
     g_muzzleOffset[client] = GetVectorDistance(eye, muzzle);

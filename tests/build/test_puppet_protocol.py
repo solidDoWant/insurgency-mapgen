@@ -565,20 +565,16 @@ def test_the_plugin_fires_only_when_the_bullet_from_the_muzzle_reaches_the_targe
     assert "g_findMuzzle = EndPrepSDKCall();" in prep
 
     path = _function(source, "BulletPath")
-    assert "SDKCall(g_findMuzzle, weapon, start, direction, false);" in path
-    # The gate takes the direction the game fires in as it is, even along +x or far off the view: the
-    # bullets follow it there too.
-    assert "AXIS_TOLERANCE" not in path
-    assert "BARREL_TRUST" not in path
-    assert "GetClientEyeAngles" not in path
-    # Without the call, the shot goes from the eye along the view.
-    assert path.index("return;") < path.index("start = eye;")
-    assert "GetAngleVectors(view, direction, NULL_VECTOR, NULL_VECTOR);" in path
+    # The gate traces from the eye along the aim direction the command carries, the bullets' path;
+    # FindMuzzle described neither.
+    assert "start = eye;" in path
+    assert "GetAngleVectors(g_cmdAim[client], direction, NULL_VECTOR, NULL_VECTOR);" in path
+    assert "g_findMuzzle" not in path
 
     check = _function(source, "CheckLineOfFire")
     gate = check.index("if (blocker == 0 && muzzleHit != other)")
     trace = check.index("TR_TraceRayFilterEx(muzzle, muzzleEnd, MASK_SHOT, RayType_EndPoint, TraceSkipShooter, client)")
-    assert check.index("BulletPath(client, eye, view, muzzle, muzzleDirection);") < trace < gate
+    assert check.index("BulletPath(client, eye, muzzle, muzzleDirection);") < trace < gate
     assert "ShotPath(" not in check
     assert check.index("fire = false;", gate) < check.index("return;", gate)
     # The teammate check runs along the bullet's path too, from the muzzle, before the gate.
@@ -590,7 +586,7 @@ def test_the_plugin_turns_the_view_by_the_barrel_error_at_most_the_turn_rate() -
 
     steer = _function(source, "SteerBarrel")
     # The barrel is where the bullets leave from and the way they go, read before the turn.
-    read = steer.index("ShotPath(client, eye, view, muzzle, barrel);")
+    read = steer.index("BulletPath(client, eye, muzzle, barrel);")
     assert read < steer.index("GetVectorAngles(barrel, barrelAngles);")
     assert "SubtractVectors(target, muzzle, direction);" in steer
     # The steps of TickAim.tick, in the same order: read the barrel off the view, reset or low-pass the
@@ -684,19 +680,32 @@ def test_the_plugin_writes_the_view_where_the_weapon_may_read_its_fire_direction
     )
 
 
-def test_the_plugin_takes_a_muzzle_direction_far_off_the_view_for_no_barrel() -> None:
+def test_each_queued_command_carries_the_held_view_as_its_aim_direction() -> None:
     source = PLUGIN.read_text()
 
-    path = _function(source, "ShotPath")
-    call = path.index("SDKCall(g_findMuzzle, weapon, start, direction, false);")
-    held = path.index("GetClientEyeAngles(client, held);")
-    axis = path.index("bool axis = direction[0] > 1.0 - AXIS_TOLERANCE;")
-    trusted = path.index("if (!axis && FloatAbs(WrapAngle(barrelAngles[0] - held[0])) <= BARREL_TRUST")
-    assert call < axis < trusted
-    fallback = path.index("start = eye;")
-    assert call < held < trusted < fallback
-    assert "&& FloatAbs(WrapAngle(barrelAngles[1] - held[1])) <= BARREL_TRUST)" in path
-    assert path.index("GetAngleVectors(view, direction, NULL_VECTOR, NULL_VECTOR);") > fallback
+    # Insurgency's CUserCmd: vtable pointer, command_number, tick_count, viewangles (12 bytes), then
+    # the aim direction the bullets leave along.
+    assert "#define USERCMD_COMMAND_NUMBER 4\n" in source
+    assert "#define USERCMD_TICK_COUNT 8\n" in source
+    assert "#define USERCMD_AIM_DIRECTION 24\n" in source
+    frame = _function(source, "OnGameFrame")
+    held = frame.index("GetClientEyeAngles(client, aim);")
+    kept = frame.index("g_cmdAim[client] = aim;")
+    heading = frame.index("GetAngleVectors(aim, heading, NULL_VECTOR, NULL_VECTOR);")
+    write = frame.index("WriteCommandInt(USERCMD_AIM_DIRECTION + 4 * axis, view_as<int>(heading[axis]));")
+    assert "for (int axis = 0; axis < 3; axis++)" in frame
+    # The muzzle angles: four QAngle and Vector fields and the scalar fields further on.
+    assert "#define USERCMD_MUZZLE_ANGLES 112\n" in source
+    muzzle = frame.index("WriteCommandInt(USERCMD_MUZZLE_ANGLES + 4 * axis, view_as<int>(aim[axis]));")
+    assert held < muzzle < frame.index("SDKCall(g_processUsercmds, client, g_userCmd, 1, 1, 0, false);")
+    queue = frame.index("SDKCall(g_processUsercmds, client, g_userCmd, 1, 1, 0, false);")
+    assert held < kept < queue
+    assert held < heading < write < queue
+    # FindMuzzle steers and gates nothing: it is only logged.
+    for name in ("SteerBarrel", "CheckLineOfFire", "BulletPath"):
+        assert "g_findMuzzle" not in _function(source, name)
+    assert "AXIS_TOLERANCE" not in source
+    assert "ShotPath" not in source
 
 
 def test_the_plugin_wraps_every_angle_into_minus_180_exclusive_to_180_inclusive() -> None:
@@ -1477,7 +1486,7 @@ def test_the_fire_control_test_fails_with_its_reason_instead_of_waiting_out_the_
     )
     measure = (PLUGIN.parent / "mapgen_measure.inc").read_text()
     begin = _function(measure, "MeasureRunCmd")
-    assert begin.index("return FireControlRunCmd(client, buttons, vel, angles);") < begin.index("MeasureBegin(client);")
+    assert begin.index("return FireControlRunCmd(client, buttons, vel);") < begin.index("MeasureBegin(client);")
 
 
 def test_each_fire_control_command_logs_how_far_the_teammate_is_from_the_line() -> None:
