@@ -89,25 +89,30 @@ WORKDIR /app
 COPY pyproject.toml uv.lock README.md ./
 COPY src/ src/
 COPY packages/ packages/
-# The locked, runtime-only environment; the system Python, so it matches the final stage.
+# The locked, runtime-only environment; the system Python, so it matches the final stage. It is
+# built where it lives in the final image, because the console scripts' shebangs hold its path.
+ENV UV_PROJECT_ENVIRONMENT=/opt/mapgen
 RUN /opt/uv/bin/uv sync --frozen --no-dev --no-editable --python /usr/bin/python3
 # temporalio ships its Rust sources, with their Cargo.lock files, next to the compiled bridge. The
 # worker never reads them, and vulnerability scanners match the crate versions in those lock files
 # as if they were running code, so they are removed.
-RUN rm -rf /app/.venv/lib/python3.12/site-packages/temporalio/bridge/sdk-core \
-           /app/.venv/lib/python3.12/site-packages/temporalio/bridge/src \
-           /app/.venv/lib/python3.12/site-packages/temporalio/bridge/Cargo.toml \
-           /app/.venv/lib/python3.12/site-packages/temporalio/bridge/Cargo.lock
+RUN rm -rf /opt/mapgen/lib/python3.12/site-packages/temporalio/bridge/sdk-core \
+           /opt/mapgen/lib/python3.12/site-packages/temporalio/bridge/src \
+           /opt/mapgen/lib/python3.12/site-packages/temporalio/bridge/Cargo.toml \
+           /opt/mapgen/lib/python3.12/site-packages/temporalio/bridge/Cargo.lock
 
 FROM base
 
-COPY --from=install /app/.venv /opt/mapgen
+COPY --from=install /opt/mapgen /opt/mapgen
 COPY images/compile/bin/ /usr/local/bin/
 COPY --from=sourcemod /opt/sourcemod /opt/sourcemod
 
 ENV PATH=/opt/mapgen/bin:$PATH \
     WINEDEBUG=-all \
     WINEPREFIX=/var/lib/wine/prefix
+
+# Fails the build when a console script's shebang points to a Python that is not in the image.
+RUN mapgen --help >/dev/null && mapgen-trace --help >/dev/null
 
 # The worker is the default command; the gateway pod passes `gateway` as its argument. Both read
 # their settings from the chart's environment. The Wine prefix is created by each activity that runs Wine, not at
