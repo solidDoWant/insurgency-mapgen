@@ -1109,7 +1109,14 @@ def test_an_engine_check_is_stored_started_and_serves_its_results_but_not_the_ma
             assert body["summary"]["timescale"] == 4
             assert body["summary"]["bsp_cached"] is True
             assert body["summary"]["engine_runs"] == [
-                {"name": "aim", "status": "ok", "seconds": 12.5, "error": None, "start_seconds": 0.0}
+                {
+                    "name": "aim",
+                    "status": "ok",
+                    "seconds": 12.5,
+                    "error": None,
+                    "start_seconds": 0.0,
+                    "step_seconds": {},
+                }
             ]
             assert body["files"] == ["aim.json", "engine-aim.log", "measure.json", "summary.json"]
             measure = await http.get(f"/builds/{build_id}/measure.json", headers=AUTH)
