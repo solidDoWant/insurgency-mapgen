@@ -228,6 +228,10 @@ class RoundResult:
     # written before episodes were counted.
     stuck_episodes: int | None = None
     stuck_episode_rate: float | None = None
+    # Puppets with a move command that did not move (see ``mapgen.build.puppet_stuck``); kept apart
+    # from the stuck values, which the gate compares with stock baselines that have no puppets.
+    puppet_stuck_episodes: int | None = None
+    puppet_stuck_seconds: float | None = None
     timescale: int = 1
     wall_minutes: float = 0.0
     # Server frame time in milliseconds, from the round's ``stats`` replies; ``None`` without a usable reply.

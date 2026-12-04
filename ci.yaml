@@ -103,6 +103,7 @@ stages:
       - "src/mapgen/build/playtest.py"
       - "src/mapgen/build/puppet_level0.py"
       - "src/mapgen/build/puppet_protocol.py"
+      - "src/mapgen/build/puppet_stuck.py"
       - "src/mapgen/build/reaction.py"
       - "src/mapgen/build/remote.py"
       - "src/mapgen/build/script.py"
