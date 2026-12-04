@@ -88,6 +88,8 @@ Phase 2 is done when `specs/examples/first.yaml` goes through the whole loop: li
 - Counterattack and wave tuning.
 - vvis optimisation beyond what a box layout gets for free.
 
+**Open question for the owner:** should generated maps place ladders? Today they are on this list. The map inventory (`doors` analyzer) now lists the ladders and the jump-reachable surfaces outside the nav on the stock maps, which shows how much the stock maps use them. No decision yet.
+
 ## CI time
 
 Everything in sections 1–4 is fast, synthetic and runs in CI. The build service's real runs (minutes each) never run in CI: they run on the VM tier and in the operator's checks. A pull request run stays under 5 minutes.
