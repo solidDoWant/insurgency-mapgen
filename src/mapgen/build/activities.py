@@ -1755,7 +1755,7 @@ class BuildActivities:
         result = CalibrateResult(status="ok", fit_seconds=round(seconds, 1), peak_rss_mib=round(peak, 1), cores=cores)
         if process.returncode != 0 or not report.is_file():
             result.status = "failed"
-            result.errors = [f"sim calibrate exited {process.returncode}", *tail]
+            result.errors = [cj.exit_reason(process.returncode), *tail]
             return result
         result.files = [cj.CALIBRATE_REPORT]
         return result

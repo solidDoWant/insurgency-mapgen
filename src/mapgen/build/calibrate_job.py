@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import re
+import signal
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -71,6 +72,18 @@ def arguments(request: CalibrateInput, engine_dir: Path, out: Path, corpus: Path
     for name in sorted(request.options):
         command += [OPTION_FLAGS[name], str(int(request.options[name]))]
     return command
+
+
+def exit_reason(returncode: int | None) -> str:
+    """Why the fit ended: its exit status, or the signal that killed it (SIGKILL is usually the memory limit)."""
+    if returncode is not None and returncode < 0:
+        try:
+            name = signal.Signals(-returncode).name
+        except ValueError:
+            name = f"signal {-returncode}"
+        hint = "; likely out of memory" if returncode == -signal.SIGKILL else ""
+        return f"sim calibrate was killed by {name}{hint}"
+    return f"sim calibrate exited {returncode}"
 
 
 def available_cores(affinity: int | None = None, cgroup: Path = CGROUP_CPU_MAX, count: int | None = None) -> int:
