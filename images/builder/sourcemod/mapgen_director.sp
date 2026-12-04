@@ -41,6 +41,11 @@
 // native for the game's nav mesh, and calling CNavMesh::GetNearestNavArea would need layouts the
 // project's disassembly does not confirm, so the walkable test is made with traces instead.
 //
+// Charge-only mode (mapgen_director_charge_only 1), for puppet rounds: the plugin makes no leader,
+// sends no waves and logs no escort, action or timeline lines; only the planted charge runs. Every living Security fake client may plant it,
+// the mapgen_puppet clients included, with the same range, seconds and sight of the cache. The
+// puppets keep FL_FAKECLIENT, and nothing else in the game plants a charge for them.
+//
 // After contact: an escort that ends into another action (combat) is noted, and when the game
 // builds a new escort for that bot the plugin logs `escort_rearm` with the seconds in between.
 //
@@ -148,6 +153,7 @@ Handle g_forceRespawn = null;
 ConVar g_waveSeconds = null;
 ConVar g_cacheRange = null;
 ConVar g_cacheSeconds = null;
+ConVar g_chargeOnly = null;
 // Combat and investigate actions built and not yet ended, for the bot timeline: address, game
 // time built, and name.
 int g_liveAddress[LIVE_SLOTS];
@@ -319,6 +325,8 @@ public void OnPluginStart()
         "Units from the active cache within which a Security bot plants a charge", _, true, 50.0, true, 2000.0);
     g_cacheSeconds = CreateConVar("mapgen_director_cache_seconds", "10",
         "Game seconds a Security bot stays near the active cache before its charge destroys it", _, true, 1.0, true, 120.0);
+    g_chargeOnly = CreateConVar("mapgen_director_charge_only", "0",
+        "1 runs only the planted charge, which every Security fake client may plant: no leader, no waves", _, true, 0.0, true, 1.0);
     AutoExecConfig(false, "mapgen_director");
     ForgetEscorts();
     HookEvent("round_start", Event_RoundStart, EventHookMode_PostNoCopy);
@@ -436,6 +444,10 @@ void RememberAction(Address action, const char[] name)
 
 void Constructed(Address action, const char[] name)
 {
+    if (ChargeOnly())
+    {
+        return;
+    }
     RememberAction(action, name);
     LogConstructed(name, MarkedClient(), g_stage, RoundTime());
 }
@@ -622,6 +634,10 @@ public MRESReturn Detour_EscortEnd(Address escort, DHookParam params)
 // Finds the bot of each remembered escort, then logs each bot whose escort target changed.
 public Action Timer_Escort(Handle timer)
 {
+    if (ChargeOnly())
+    {
+        return Plugin_Continue;
+    }
     for (int slot = 0; slot < ESCORT_SLOTS; slot++)
     {
         int escort = g_escortAddress[slot];
@@ -687,7 +703,7 @@ void ForgetActions()
 // written at every round start.
 public void Event_RoundStart(Event event, const char[] name, bool dontBroadcast)
 {
-    if (g_leverOn)
+    if (g_leverOn && !ChargeOnly())
     {
         LogToGame("mapgen_director lever=escort_leader");
     }
@@ -698,7 +714,10 @@ public void Event_RoundStart(Event event, const char[] name, bool dontBroadcast)
     g_lastWave = 0.0;
     g_roundLive = true;
     ForgetCharges();
-    CreateTimer(MOVE_DELAY, Timer_PlaceLeader, _, TIMER_FLAG_NO_MAPCHANGE);
+    if (!ChargeOnly())
+    {
+        CreateTimer(MOVE_DELAY, Timer_PlaceLeader, _, TIMER_FLAG_NO_MAPCHANGE);
+    }
 }
 
 public void Event_RoundEnd(Event event, const char[] name, bool dontBroadcast)
@@ -712,12 +731,15 @@ public void Event_StageDone(Event event, const char[] name, bool dontBroadcast)
     g_stage++;
     ResetEscortLog();
     ForgetCharges();
-    CreateTimer(MOVE_DELAY, Timer_PlaceLeader, _, TIMER_FLAG_NO_MAPCHANGE);
+    if (!ChargeOnly())
+    {
+        CreateTimer(MOVE_DELAY, Timer_PlaceLeader, _, TIMER_FLAG_NO_MAPCHANGE);
+    }
 }
 
 public Action Timer_PlaceLeader(Handle timer)
 {
-    if (g_forceRespawn == null)
+    if (ChargeOnly() || g_forceRespawn == null)
     {
         return Plugin_Stop;
     }
@@ -979,12 +1001,29 @@ bool IsReinforcement(int client)
         && GetClientTeam(client) == SECURITY_TEAM;
 }
 
+// Whether the plugin runs only the planted charge (see Charge-only mode above).
+bool ChargeOnly()
+{
+    return g_chargeOnly != null && g_chargeOnly.BoolValue;
+}
+
+// A Security client that may plant the charge: a reinforcement bot, or in charge-only mode any
+// Security fake client, puppets included (there is no leader then).
+bool CanPlantCharge(int client)
+{
+    if (ChargeOnly())
+    {
+        return IsClientInGame(client) && IsFakeClient(client) && GetClientTeam(client) == SECURITY_TEAM;
+    }
+    return IsReinforcement(client);
+}
+
 // Once a second: respawns the dead Security bots when a wave is due. A wave is due when
 // mapgen_director_wave_seconds passed since the last one (or the round start), or at once when
 // every Security bot is dead.
 public Action Timer_Wave(Handle timer)
 {
-    if (g_forceRespawn == null || g_leader == 0 || !g_roundLive)
+    if (ChargeOnly() || g_forceRespawn == null || g_leader == 0 || !g_roundLive)
     {
         return Plugin_Continue;
     }
@@ -1177,7 +1216,7 @@ void LogClosestToCache(float now)
 // SetEscortTarget fills. Only actions the plugin saw built and not yet ended are read.
 public Action Timer_Timeline(Handle timer)
 {
-    if (!g_roundLive)
+    if (ChargeOnly() || !g_roundLive)
     {
         return Plugin_Continue;
     }
@@ -1232,9 +1271,9 @@ public Action Timer_Timeline(Handle timer)
     return Plugin_Continue;
 }
 
-// Once a second on a cache stage: a living Security bot (never the puppet) that has stayed near the
-// active cache with sight of it for mapgen_director_cache_seconds plants a charge, which blasts the
-// cache with that bot as the attacker. One charge per poll, because the cache may then be gone.
+// Once a second on a cache stage: a living Security bot (never the leader; in charge-only mode any
+// Security fake client, puppets included) that has stayed near the active cache with sight of it for
+// mapgen_director_cache_seconds plants a charge, which blasts the cache with that bot as the attacker. One charge per poll, because the cache may then be gone.
 public Action Timer_Charge(Handle timer)
 {
     if (!g_roundLive)
@@ -1255,7 +1294,7 @@ public Action Timer_Charge(Handle timer)
     float now = RoundTime();
     for (int client = 1; client <= MaxClients; client++)
     {
-        if (!IsReinforcement(client) || !IsPlayerAlive(client) || !NearCache(client, cache))
+        if (!CanPlantCharge(client) || !IsPlayerAlive(client) || !NearCache(client, cache))
         {
             g_nearCache[client] = -1.0;
             continue;

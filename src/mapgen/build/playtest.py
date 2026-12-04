@@ -442,6 +442,7 @@ def install_sourcemod(
     cache_range: int = DIRECTOR_CACHE_RANGE,
     cache_seconds: int = DIRECTOR_CACHE_SECONDS,
     puppets: bool = False,
+    puppet_charges: bool = True,
 ) -> bool:
     """Copy MetaMod:Source, SourceMod and the telemetry plugin from the image into the clone.
 
@@ -451,6 +452,11 @@ def install_sourcemod(
     sets its seconds between reinforcement waves to ``wave_seconds``, and the range and game seconds a
     Security bot stays near the active cache before its planted charge destroys it to ``cache_range``
     and ``cache_seconds``.
+
+    A ``puppets`` round without ``director`` loads the director in charge-only mode when
+    ``puppet_charges`` is true: no leader and no waves, only the planted charge, which any Security
+    fake client (the puppets too) may plant with the same ``cache_range`` and ``cache_seconds``.
+    Without it nothing destroys a cache in a puppet round. The engine check's runs pass ``False``.
 
     Returns ``False`` when the image has none (a development machine), so the round runs without
     telemetry instead of failing. Raises ``FileNotFoundError`` when ``director`` is asked for and the
@@ -477,10 +483,12 @@ def install_sourcemod(
     if not config.exists():
         config.write_text("// Settings for SourceMod; the defaults are enough here.\n", encoding="utf-8")
     plugins = game / SOURCEMOD_PLUGINS
-    if director:
+    charge_only = puppets and puppet_charges and not director
+    if director or charge_only:
         shutil.copyfile(source / SOURCEMOD_PLUGINS / "disabled" / DIRECTOR_PLUGIN, plugins / DIRECTOR_PLUGIN)
         (game / DIRECTOR_CONFIG).write_text(
             "// Written by the build worker for this round.\n"
+            f"mapgen_director_charge_only {int(charge_only)}\n"
             f"mapgen_director_wave_seconds {int(wave_seconds)}\n"
             f"mapgen_director_cache_range {int(cache_range)}\n"
             f"mapgen_director_cache_seconds {int(cache_seconds)}\n",
