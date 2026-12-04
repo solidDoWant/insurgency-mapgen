@@ -100,7 +100,7 @@ class DefendState(NamedTuple):
 
 def _nearest_enemy(obs: TeamObservations) -> jax.Array:
     """P: each player's nearest seen enemy (ties to the lower id), or -1."""
-    nearest = jnp.argmin(jnp.where(obs.enemies, obs.distance, jnp.inf), axis=1)
+    nearest = jnp.argmin(jnp.where(obs.enemies, obs.squared_distance, jnp.inf), axis=1)
     return jnp.where(obs.enemies.any(axis=1), nearest, -1).astype(jnp.int32)
 
 
