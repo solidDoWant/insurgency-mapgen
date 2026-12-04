@@ -22,6 +22,7 @@ from dataclasses import dataclass
 import numpy as np
 import numpy.typing as npt
 
+from mapgen.sim import ladders
 from mapgen.sim.core import TICK, Batch, Bools, Floats
 from mapgen.sim.map import crouch_only
 from mapgen.sim.settings import EngagementParams
@@ -94,7 +95,8 @@ class Engagement:
         distance = np.sqrt((delta**2).sum(axis=3))
         # The nearest ready enemy of each shooter; ties go to the lowest index.
         nearest = np.argmin(np.where(ready, distance, np.inf), axis=2)
-        has = ready.any(axis=2)
+        # A climber fires only when the game lets a player fire on a ladder.
+        has = ready.any(axis=2) & (ladders.CAN_SHOOT | ~batch.climbing)
         d = np.take_along_axis(distance, nearest[..., None], axis=2)[..., 0]
         exposure = np.take_along_axis(self.exposure(batch, sight), nearest[..., None], axis=2)[..., 0]
         half = self._half[None, :]
