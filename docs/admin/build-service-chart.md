@@ -39,7 +39,7 @@ Every key is in `deploy/chart/values.yaml`, and `values.schema.json` rejects oth
 | `worker.calibrateMaxReplicas` | `1` | The most calibration Jobs that run at the same time when KEDA is on. |
 | `worker.calibrateResources` | `cpu: "16"`, `memory: 16Gi` | The size of a calibration pod (see [Calibration pods](#calibration-pods)). The memory request equals the limit. There is no CPU limit. |
 | `volumes.corpus` | empty | A claim with the official-map corpus. The chart mounts it read-only at `/corpus` in the calibration pods and sets `MAPGEN_CORPUS` to it. Empty mounts nothing. |
-| `volumes.simCache` | empty | A claim for the simulator maps. The chart mounts it read-write at `/sim-cache` in the calibration pods and sets `MAPGEN_SIM_CACHE` to it. Empty mounts nothing, and each job then builds all the maps again. |
+| `volumes.simCache` | empty | A claim for the simulator maps. The chart mounts it read-write at `/sim-cache` in the calibration pods and sets `MAPGEN_SIM_CACHE` to it and `MAPGEN_JAX_CACHE` to its `jax` folder. Empty mounts nothing, and each job then builds all the maps again. |
 | `worker.minReplicas`, `worker.baselineMinReplicas`, `worker.engineCheckMinReplicas`, `worker.calibrateMinReplicas` | `0` | The fewest Jobs KEDA keeps running for the default, baseline, engine-check and calibration groups, even with no backlog. `0` keeps none. A kept worker still exits after its idle time, so set the idle exit too. |
 | `worker.idleExitSeconds`, `worker.baselineIdleExitSeconds`, `worker.engineCheckIdleExitSeconds`, `worker.calibrateIdleExitSeconds` | unset | Seconds a worker of that group waits for an activity before it exits, when KEDA is on. Unset leaves the worker's default (300). The chart sets `MAPGEN_WORKER_IDLE_EXIT_AFTER` from it. With KEDA off, the Deployment always gets `0`. |
 | `volumes.serverStorageClass` | empty | The storage class of the per-worker server and Windows client volumes (30 GiB each). Empty uses the cluster default. |
@@ -74,6 +74,8 @@ What was measured, on the agents' VM with a fit on the 26 baselines in `/workspa
 ### The simulator-map cache and the progress log
 
 Building the simulator maps from the BSPs takes a long time on one core. Without a cache, every calibration job builds all 13 maps and loses them when the pod ends. To keep them, set `volumes.simCache`. You create the claim yourself. Seed it from `/workspace/sim-cache` on the VM before the first job. A cached map is used only while the BSP and the nav file have the same SHA-256 digest as when it was built, so you do not need to clear the claim.
+
+The same claim keeps JAX's compilation cache, in the `jax` folder (`/sim-cache/jax`). Without it, every job compiles the simulator programs again, which takes about 9 minutes before the first fit evaluation on a 4090. A program is reused only when its code, compile options, backend and JAX version are the same, so you do not need to clear the folder; delete it to free space. After the first fit evaluation, the `calibrate:` log shows how many compiles hit the cache and how many missed.
 
 While the job runs, the worker copies the progress lines of `mapgen sim calibrate` (the `calibrate:` lines) to the pod log and to `calibrate.log` in the build folder on the artifacts volume. Read the file to see the phase of a running job.
 

@@ -52,6 +52,7 @@ from mapgen.build.suspect import suspect_reasons
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.model.botlog import BotLogError, parse_log, read_log
 from mapgen.sim.calibration_inputs import inputs_block, summary_inputs
+from mapgen.sim.jaxcache import cache_summary, count_cache_events
 from mapgen.sim.jaxplay import KillLog, Played, SampleLog, kills_of, play_together, prepare, ray_map
 from mapgen.sim.jaxstock import FIT_PARAMETERS, FitInputs, fit_inputs, stock_policies
 from mapgen.sim.map import SimMap
@@ -193,6 +194,8 @@ class FitLog:
     def evaluated(self, loss: float, began: float) -> None:
         self.evaluations += 1
         progress(f"fit evaluation {self.evaluations}: loss {loss:.4f} in {time.monotonic() - began:.1f}s")
+        if self.evaluations == 1:
+            progress(cache_summary())
 
     def generation(self, intermediate_result: Any) -> None:
         self.generations += 1
@@ -211,6 +214,7 @@ def log_device() -> None:
     import jax  # noqa: PLC0415
 
     progress(f"JAX backend {jax.default_backend()}, devices {[str(d) for d in jax.devices()]}")
+    count_cache_events()
 
 
 # -- engine side ---------------------------------------------------------------------

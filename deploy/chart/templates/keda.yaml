@@ -20,7 +20,7 @@ ScaledObject could only switch between 0 and 1.
   {{- /* The calibration pod fits on CPU cores: its own size, JAX on the CPU, the corpus claim, no game clones. */ -}}
   {{- if $q.calibrate -}}
     {{- if $root.Values.volumes.corpus }}{{ $env = append $env (dict "name" "MAPGEN_CORPUS" "value" "/corpus") }}{{ end -}}
-    {{- if $root.Values.volumes.simCache }}{{ $env = append $env (dict "name" "MAPGEN_SIM_CACHE" "value" "/sim-cache") }}{{ end -}}
+    {{- if $root.Values.volumes.simCache }}{{ $env = append $env (dict "name" "MAPGEN_SIM_CACHE" "value" "/sim-cache") }}{{ $env = append $env (dict "name" "MAPGEN_JAX_CACHE" "value" "/sim-cache/jax") }}{{ end -}}
     {{- $_ := set $c "resources" (include "mapgen.resources" $root.Values.worker.calibrateResources | fromYaml) -}}
     {{- $mounts := list -}}
     {{- range $m := $c.volumeMounts }}{{ if not (has $m.name (list "client-windows" "server")) }}{{ $mounts = append $mounts $m }}{{ end }}{{ end -}}
