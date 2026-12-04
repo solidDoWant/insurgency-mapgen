@@ -232,6 +232,33 @@ FIRE_CONTROL_STATIONS = (
 )
 # The wall the fire-control shooter aims at: its west face holds measure_fire_target.
 FIRE_CONTROL_WALL = ((-256, -732, 0), (-240, -668, 128))
+# The wall-test station, and the aim wall around it: four floor-to-ceiling slabs whose inner faces stand
+# AIM_WALL_DISTANCE from the station on every side, so the bullets of every view strike it.
+AIM_STATION = (-368, 300, 8)
+AIM_WALL_DISTANCE = 128
+# Too much health for the bullets of a run to break the wall, which must keep taking their damage.
+AIM_WALL_HEALTH = 1000000
+
+
+def aim_wall(vmf: VMF) -> None:
+    """A `func_breakable` named `measure_aim_wall` around the wall-test station, which takes bullet damage."""
+    ent = vmf.create_ent(
+        "func_breakable",
+        targetname="measure_aim_wall",
+        health=str(AIM_WALL_HEALTH),
+        material="4",
+        spawnflags="0",
+        minhealthdmg="0",
+        physdamagescale="0",
+        nodamageforces="1",
+    )
+    x, y, _ = AIM_STATION
+    d, t = AIM_WALL_DISTANCE, THICK
+    lo_x, hi_x, lo_y, hi_y = x - d - t, x + d + t, y - d - t, y + d + t
+    box(vmf, (lo_x, lo_y, 0), (x - d, hi_y, 256), ent=ent)
+    box(vmf, (x + d, lo_y, 0), (hi_x, hi_y, 256), ent=ent)
+    box(vmf, (lo_x, lo_y, 0), (hi_x, y - d, 256), ent=ent)
+    box(vmf, (lo_x, y + d, 0), (hi_x, hi_y, 256), ent=ent)
 
 
 def measure_room() -> tuple[VMF, str]:
@@ -239,6 +266,7 @@ def measure_room() -> tuple[VMF, str]:
 
     Stations are `info_target` entities named `measure_jump`, `measure_reload` and `measure_mantle_<height>`.
     Each mantle station stands 64 units west of a ledge that is `<height>` units high, and faces east.
+    The wall test fires from `measure_reload` at the aim wall around it (`aim_wall`).
     The fire-control stations stand on one line along +x, clear of the ledges: `measure_fire_shooter`,
     `measure_fire_teammate` 96 units ahead of it and `measure_fire_target` 224 units ahead, a point at chest
     height on the west face of a small wall; the teammate steps aside to `measure_fire_aside`, 128 units
@@ -246,7 +274,9 @@ def measure_room() -> tuple[VMF, str]:
     """
     vmf = new_map((-512, -1248, 0), (256, 1248, 256))
     vmf.create_ent("info_target", origin="-448 0 8", angles="0 0 0", targetname="measure_jump")
-    vmf.create_ent("info_target", origin="-448 300 8", angles="0 0 0", targetname="measure_reload")
+    x, y, z = AIM_STATION
+    vmf.create_ent("info_target", origin=f"{x} {y} {z}", angles="0 0 0", targetname="measure_reload")
+    aim_wall(vmf)
     for name, x, y, z in FIRE_CONTROL_STATIONS:
         vmf.create_ent("info_target", origin=f"{x} {y} {z}", angles="0 0 0", targetname=name)
     box(vmf, *FIRE_CONTROL_WALL)

@@ -1,4 +1,4 @@
-"""The aim-test reader: bullet direction against the view, from bullet_impact lines."""
+"""The aim-test reader: bullet direction against the view, from the points where bullets struck the aim wall."""
 
 from __future__ import annotations
 
@@ -18,14 +18,21 @@ def _direction(pitch: float, yaw: float) -> tuple[float, float, float]:
     return (math.cos(p) * math.cos(y), math.cos(p) * math.sin(y), -math.sin(p))
 
 
+# The eye of the wall-test station, away from the world origin so a direction read from the struck point
+# alone would be wrong.
+EYE = (-368.0, 300.0, 72.0)
+DISTANCE = 128.0
+
+
 def _line(
     weapon: str, view: tuple[float, float], direction: tuple[float, float, float], shown_yaw: float | None = None
 ) -> str:
-    dx, dy, dz = direction
+    pos = ",".join(f"{e + DISTANCE * d:.6f}" for e, d in zip(EYE, direction, strict=True))
+    eye = ",".join(f"{e:.2f}" for e in EYE)
     yaw = view[1] if shown_yaw is None else shown_yaw
     return (
-        f"L 12/03/2026 - 10:00:00: mapgen_puppet bullet_impact uid=2 weapon={weapon} start=0.0,0.0,64.0 "
-        f"dir={dx:.8f},{dy:.8f},{dz:.8f} end=100.0,0.0,64.0 eye=0.0,0.0,64.0 view={view[0]:.2f},{yaw:.2f} t=1.25"
+        f"L 12/03/2026 - 10:00:00: mapgen_puppet wall_hit uid=2 weapon={weapon} pos={pos} eye={eye}"
+        f" view={view[0]:.2f},{yaw:.2f} t=1.25"
     )
 
 
@@ -94,7 +101,7 @@ def test_a_view_logged_as_a_negative_yaw_is_the_same_view() -> None:
     assert views[0]["impacts"] == 5
 
 
-def test_no_impact_lines_do_not_pass() -> None:
+def test_no_wall_hit_lines_do_not_pass() -> None:
     document = read_aim(
         ["L 12/03/2026 - 10:00:00: mapgen_puppet wall_done uid=2 weapon=weapon_m4a1 stance=stand shots=5"]
     )
@@ -105,15 +112,16 @@ def test_no_impact_lines_do_not_pass() -> None:
 @pytest.mark.parametrize(
     "line",
     [
-        "mapgen_puppet bullet_impact uid=2 weapon=weapon_m4a1 start=0,0,0 dir=1.0,0.0,0.0 end=1,0,0 eye=0,0,0 t=1.0",
-        "mapgen_puppet bullet_impact uid=2 weapon=weapon_m4a1 start=0,0,0 dir=1.0,0.0 end=1,0,0 eye=0,0,0 view=0,0 t=1",
-        "mapgen_puppet bullet_impact uid=2 weapon=weapon_m4a1 start=0,0,0 dir=nan,0,0 end=1,0,0 eye=0,0,0 view=0,0 t=1",
-        "mapgen_puppet bullet_impact uid=2 weapon=weapon_m4a1 start=0,0,0 dir=0,0,0 end=1,0,0 eye=0,0,0 view=0,0 t=1",
-        "mapgen_puppet bullet_impact uid=2 weapon=weapon_m4a1 start=0,0,0 dir=1,0,0 end=1,0,0 eye=0,0,0 view=95,0 t=1",
-        "mapgen_puppet bullet_impact uid=2 weapon=bad/name start=0,0,0 dir=1,0,0 end=1,0,0 eye=0,0,0 view=0,0 t=1",
+        "mapgen_puppet wall_hit uid=2 weapon=weapon_m4a1 pos=128,0,0 eye=0,0,0 t=1.0",
+        "mapgen_puppet wall_hit uid=2 weapon=weapon_m4a1 pos=128,0 eye=0,0,0 view=0,0 t=1",
+        "mapgen_puppet wall_hit uid=2 weapon=weapon_m4a1 pos=nan,0,0 eye=0,0,0 view=0,0 t=1",
+        "mapgen_puppet wall_hit uid=2 weapon=weapon_m4a1 pos=0.5,0,0 eye=0,0,0 view=0,0 t=1",
+        "mapgen_puppet wall_hit uid=2 weapon=weapon_m4a1 pos=128,0,0 eye=0,0,0 view=95,0 t=1",
+        "mapgen_puppet wall_hit uid=2 weapon=bad/name pos=128,0,0 eye=0,0,0 view=0,0 t=1",
+        "mapgen_puppet wall_hit uid=2 weapon=weapon_m4a1 pos=128,0,0 eye=0,0,0 view=0,0 t=1 dir=1,0,0",
     ],
 )
-def test_a_malformed_impact_line_stops_the_read(line: str) -> None:
+def test_a_malformed_wall_hit_line_stops_the_read(line: str) -> None:
     with pytest.raises(AimError):
         read_aim([line])
 
@@ -128,4 +136,17 @@ def test_the_same_lines_give_the_same_bytes(tmp_path: Path) -> None:
     assert main([str(log), "--out", str(second)]) == 0
     assert first.read_bytes() == second.read_bytes()
     assert first.read_text(encoding="utf-8") == to_json(read_aim(lines))
-    assert '"schema_version": 1' in first.read_text(encoding="utf-8")
+    assert '"schema_version": 2' in first.read_text(encoding="utf-8")
+
+
+def test_the_bullet_direction_runs_from_the_eye_to_the_struck_point() -> None:
+    # The eye is 300 units north of the origin; the point struck is straight ahead of it, along +x.
+    straight = "mapgen_puppet wall_hit uid=2 weapon=weapon_m4a1 pos=-240,300,72 eye=-368,300,72 view=0,0 t=1"
+    assert read_aim([straight] * 3)["pass"] is True
+    # The same point seen from an eye 64 units to its south is 26.6 degrees to the left of a view along +x.
+    aside = "mapgen_puppet wall_hit uid=2 weapon=weapon_m4a1 pos=-240,300,72 eye=-368,236,72 view=0,0 t=1"
+    document = read_aim([aside] * 3)
+    views = document["views"]
+    assert isinstance(views, list)
+    assert views[0]["yaw_error"] == pytest.approx(math.degrees(math.atan2(64, 128)), abs=0.01)
+    assert document["pass"] is False

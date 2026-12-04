@@ -37,7 +37,9 @@ document (``docs/dev/puppet-protocol.md``, "Measurement lines", is the contract)
   are the shots the puppet fired and the bullet hits it landed on its teammate while the teammate stood
   in the line of fire, summed over the tries; ``fired_when_clear`` is ``yes`` when every try fired once
   the teammate stepped aside, else ``no``. A gate that never fires would also give no blocked shots, so
-  the clear phase shows that the teammate is what held the shot.
+  the clear phase shows that the teammate is what held the shot. ``in_line_commands`` is the number of
+  commands of the blocked phases in which the teammate stood in the line (closer to it than the gate's
+  radius), summed over the tries: a teammate that never reached the line also gives no blocked shots.
 - ``steps``: one entry per ``step`` line, the end of one group of tries that measure one thing: its
   ``name`` (``STEP_NAMES``), its ``weapon`` (null for ``jump``, ``mantle`` and ``fire_control``), its
   ``status`` (``ok``,
@@ -64,7 +66,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 STEP_NAMES = ("jump", "mantle", "reload_tactical", "reload_empty", "reload_interrupt", "wall", "fire_control")
 STEP_STATUSES = ("failed", "ok", "skipped")
 # The order of the steps in the document: by name, then weapon; the other fields only break ties.
@@ -104,6 +106,7 @@ _FIELDS = {
         "blocked_shots",
         "teammate_hits",
         "clear_shots",
+        "in_line",
     },
     "step": {"map", "uid", "name", "weapon", "status", "reason", "tries", "failed"},
 }
@@ -305,7 +308,7 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
     apexes: list[float] = []
     mantle: dict[str, list[tuple[float, bool]]] = {}
     weapons = _Weapons()
-    controls: list[tuple[int, int, int]] = []
+    controls: list[tuple[int, int, int, int]] = []
     steps: list[dict[str, object]] = []
     for text in lines:
         parsed = _parse_line(text.rstrip("\n"))
@@ -325,10 +328,10 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
         elif kind == "fire_control":
             _number(fields, "teammate", 1e10)
             _rounds(fields, "commands", 1)
-            blocked, hits, clear = (
-                _rounds(fields, key, 0) for key in ("blocked_shots", "teammate_hits", "clear_shots")
+            blocked, hits, clear, in_line = (
+                _rounds(fields, key, 0) for key in ("blocked_shots", "teammate_hits", "clear_shots", "in_line")
             )
-            controls.append((blocked, hits, clear))
+            controls.append((blocked, hits, clear, in_line))
         elif kind == "step":
             steps.append(_step(fields, classes))
         else:
@@ -390,6 +393,7 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
             "blocked_shots": sum(c[0] for c in controls),
             "teammate_hits": sum(c[1] for c in controls),
             "fired_when_clear": "yes" if all(c[2] > 0 for c in controls) else "no",
+            "in_line_commands": sum(c[3] for c in controls),
         },
         "steps": sorted(steps, key=lambda s: tuple("" if s[key] is None else str(s[key]) for key in _STEP_ORDER)),
     }

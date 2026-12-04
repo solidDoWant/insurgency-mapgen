@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import importlib.util
 import itertools
+import math
 from pathlib import Path
 from types import ModuleType
 
+import numpy as np
 import pytest
+import trimesh
 from srctools import Keyvalues, Vec
-from srctools.vmf import VMF
+from srctools.vmf import VMF, Solid
 
 SRC = Path(__file__).parent / "fixtures" / "src"
 NAMES = ["fixture_box", "fixture_rooms", "fixture_checkpoint", "fixture_ladder", "fixture_slope", "fixture_measure"]
@@ -17,6 +20,7 @@ STOCK_PREFIXES = ("tools/", "dev/")
 STOCK_ENTITIES = {
     "light", "info_player_start", "ins_spawnzone", "ins_spawnpoint", "ins_blockzone",
     "point_controlpoint", "trigger_capture_zone", "ins_viewpoint", "func_ladder", "info_target",
+    "func_breakable",
 }  # fmt: skip
 
 
@@ -160,3 +164,44 @@ def test_measure_fixture_puts_the_fire_control_target_on_the_face_of_a_wall_the_
     assert shooter.x < target.x
     # Chest height above the floor, where a standing shooter's view meets the wall.
     assert 32 <= target.z <= 72
+
+
+# The views of the engine check's aim test, (pitch, yaw) in Source's convention: a negative pitch looks up.
+AIM_VIEWS = [(pitch, yaw) for pitch in (0.0, -20.0) for yaw in (0.0, 90.0, 180.0, 270.0)]
+
+
+def _boxes(solids: list[Solid]) -> trimesh.Trimesh:
+    meshes = []
+    for solid in solids:
+        low, high = solid.get_bbox()
+        meshes.append(trimesh.creation.box(bounds=[tuple(low), tuple(high)]))
+    combined = trimesh.util.concatenate(meshes)
+    assert isinstance(combined, trimesh.Trimesh)
+    return combined
+
+
+def _first_hit(mesh: trimesh.Trimesh, eye: np.ndarray, direction: np.ndarray) -> float:
+    hits, _, _ = mesh.ray.intersects_location([eye], [direction])
+    return min((float(np.linalg.norm(hit - eye)) for hit in hits), default=math.inf)
+
+
+def test_every_aim_view_from_the_wall_test_station_strikes_the_damageable_aim_wall_first() -> None:
+    vmf = load_vmf("fixture_measure")
+    station = next(e for e in vmf.entities if e["targetname"] == "measure_reload").get_origin()
+    walls = [e for e in vmf.entities if e["targetname"] == "measure_aim_wall"]
+    assert len(walls) == 1
+    wall = walls[0]
+    # A breakable that takes damage (no "only break on trigger" flag) and that the bullets of a run
+    # cannot break.
+    assert wall["classname"] == "func_breakable"
+    assert int(wall["spawnflags"]) & 1 == 0
+    assert int(wall["health"]) >= 1_000_000
+    aim = _boxes(wall.solids)
+    world = _boxes(list(vmf.brushes))
+    eye = np.array([station.x, station.y, station.z + 64.0])
+    for pitch, yaw in AIM_VIEWS:
+        p, y = math.radians(pitch), math.radians(yaw)
+        direction = np.array([math.cos(p) * math.cos(y), math.cos(p) * math.sin(y), -math.sin(p)])
+        to_wall = _first_hit(aim, eye, direction)
+        # Far enough that a few units between the eye and the muzzle shift the angle little.
+        assert 120.0 <= to_wall < _first_hit(world, eye, direction), (pitch, yaw)
