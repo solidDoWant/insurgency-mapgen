@@ -19,7 +19,10 @@ crosses it, and goes on to the target centre; it counts as inside the target
 once it is past the middle of the border crossing. On a ladder or drop edge it
 counts as inside the area it leaves until it arrives. The agent's x and y are
 always kept inside the area it counts as inside, and z is that area's surface
-height there.
+height there. On a ladder edge it walks to the foot of the ladder and climbs
+there; its position keeps that z, and only the height its sight starts from
+(`Batch.sight_positions`) follows the climb. The ladder's mount and dismount
+times and whether a climber can fire come from `mapgen.sim.ladders`.
 
 Sight. Two agents can see each other when the map's ray matrix (areas linked
 by rays on the BSP) says the area of one sees the area of the other; the nav's
@@ -50,6 +53,7 @@ import numpy.typing as npt
 from mapgen.analyze.output import dumps
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.model.navgraph import CROUCH_SPEED, SPRINT_SPEED, WALK_SPEED
+from mapgen.sim import ladders
 from mapgen.sim.map import Movement, SimArea, SimMap
 
 SCHEMA_NAME: Final = "sim_rounds"
@@ -137,11 +141,17 @@ class _Geometry:
         self.edge_index = {(e.source, e.target): i for i, e in enumerate(sim_map.edges)}
         count = len(sim_map.edges)
         self.distance = np.array([e.distance for e in sim_map.edges], dtype=np.float64)
-        self.seconds = np.array([e.seconds for e in sim_map.edges], dtype=np.float64)
+        self.ladder = np.array([e.kind == "ladder" for e in sim_map.edges], dtype=bool)
+        # Getting on and off a ladder adds to the climb's graph time.
+        climb_extra = ladders.MOUNT_SECONDS + ladders.DISMOUNT_SECONDS
+        seconds = np.array([e.seconds for e in sim_map.edges], dtype=np.float64)
+        self.seconds = np.where(self.ladder, seconds + climb_extra, seconds) if count else seconds
         self.source = np.array([self.index[e.source] for e in sim_map.edges], dtype=np.int64)
         self.target = np.array([self.index[e.target] for e in sim_map.edges], dtype=np.int64)
         self.crossing = np.array([e.kind in _CROSSING_KINDS for e in sim_map.edges], dtype=bool)
-        # The path an agent's position follows on each edge: four points, three legs.
+        # The path an agent follows on each edge: four points, three legs. On a ladder edge the agent
+        # walks to the foot of the ladder (the border point of the area it leaves) and climbs straight up
+        # or down there to the height of the area it reaches; only its eye follows the climb (`eye_z`).
         points = np.zeros((count, 4, 3), dtype=np.float64)
         if count:
             src, dst = self.rects[self.source], self.rects[self.target]
@@ -156,8 +166,8 @@ class _Geometry:
             points[:, 1, :2], points[:, 1, 2] = exit_xy, exit_z
             stay = ~self.crossing
             points[:, 2, :2] = np.where(stay[:, None], exit_xy, entry_xy)
-            points[:, 2, 2] = np.where(stay, exit_z, entry_z)
-            points[:, 3] = np.where(stay[:, None], points[:, 1], self.centers[self.target])
+            points[:, 2, 2] = np.where(stay, np.where(self.ladder, entry_z, exit_z), entry_z)
+            points[:, 3] = np.where(stay[:, None], points[:, 2], self.centers[self.target])
         self.points = points
         legs = np.sqrt(((points[:, 1:] - points[:, :-1]) ** 2).sum(axis=2)) if count else np.zeros((0, 3))
         self.legs = legs
@@ -318,6 +328,13 @@ class Batch:
         return result
 
     @property
+    def sight_positions(self) -> Floats:
+        """Where each agent's sight starts, below its eye, R x A x 3: its position, with z following the
+        ladder while it climbs. Sight rays start the area's eye height above it."""
+        result: Floats = np.concatenate([self.positions[..., :2], self.eye_z[..., None]], axis=-1)
+        return result
+
+    @property
     def finished(self) -> bool:
         return bool(self.round_over.all())
 
@@ -445,7 +462,10 @@ class Batch:
         rect = g.rects[area]
         xy = np.clip(xy, rect[..., :2], rect[..., 2:])
         self.area_index = area
-        self.positions = np.concatenate([xy, g.height_at(area, xy)[..., None]], axis=-1)
+        surface = g.height_at(area, xy)
+        self.positions = np.concatenate([xy, surface[..., None]], axis=-1)
+        self.climbing = moving & g.ladder[edge] if len(g.ladder) else np.zeros_like(moving)
+        self.eye_z = np.where(self.climbing, on_edge[..., 2], surface)
 
     def _sight(self, now: float) -> Bools:
         """Who sees whom this tick, R x A x A; records each agent's first sighting of an enemy."""
@@ -456,7 +476,7 @@ class Batch:
         enemies = self.team[:, None] != self.team[None, :]
         living = self.alive[:, :, None] & self.alive[:, None, :]
         candidates = (bits != 0) & enemies[None] & living & ~self.round_over[:, None, None]
-        sight = self.refine_sight(self.sim_map, self.positions, self.area_index, candidates)
+        sight = self.refine_sight(self.sim_map, self.sight_positions, self.area_index, candidates)
         new = sight.any(axis=2) & np.isnan(self.first_seen_time)
         self.first_seen_time = np.where(new, now, self.first_seen_time)
         self.first_seen_enemy = np.where(new, np.argmax(sight, axis=2), self.first_seen_enemy)

@@ -58,7 +58,7 @@ import networkx as nx
 import numpy as np
 
 from mapgen.analyze.output import dumps
-from mapgen.sim import jaxcache
+from mapgen.sim import jaxcache, ladders
 from mapgen.sim.checkpoint import OUTCOMES, CheckpointRules
 from mapgen.sim.checkpoint import SCHEMA_NAME as RULES_SCHEMA_NAME
 from mapgen.sim.checkpoint import SCHEMA_VERSION as RULES_SCHEMA_VERSION
@@ -283,6 +283,10 @@ class JaxBatch:
             "seen_tick": np.full((rounds, count), -1, dtype=np.int32),
             "seen_enemy": np.full((rounds, count), -1, dtype=np.int32),
             "positions": np.zeros((rounds, count, 3), dtype=np.float32),
+            # Whether an agent is on a ladder edge, and the z its sight starts from (its eye is the area's
+            # eye height above it): the area's surface, or the height on the ladder while it climbs.
+            "climbing": np.zeros((rounds, count), dtype=bool),
+            "eye_z": np.zeros((rounds, count), dtype=np.float32),
             "area_index": np.zeros((rounds, count), dtype=np.int32),
             # Published by the checkpoint rules for the policies: the active stage and its counterattack.
             "stage": np.zeros(rounds, dtype=np.int32),
@@ -314,6 +318,7 @@ class JaxBatch:
         self._legs = jnp.asarray(np.concatenate([g.legs.reshape(-1, 3), np.zeros((pad, 3))]), f)
         self._points = jnp.asarray(np.concatenate([g.points.reshape(-1, 4, 3), np.zeros((pad, 4, 3))]), f)
         self._crossing = jnp.asarray(np.concatenate([g.crossing, np.zeros(pad, bool)]))
+        self._ladder = jnp.asarray(np.concatenate([g.ladder, np.zeros(pad, bool)]))
         self._target = jnp.asarray(np.concatenate([g.target, np.zeros(pad, np.int64)]), jnp.int32)
         self._source = jnp.asarray(np.concatenate([g.source, np.zeros(pad, np.int64)]), jnp.int32)
         self._centers, self._rects, self._heights = (jnp.asarray(x, f) for x in (g.centers, g.rects, g.heights))
@@ -360,6 +365,15 @@ class JaxBatch:
     def positions(self) -> np.ndarray[Any, np.dtype[np.float32]]:
         """Each agent's position, R x A x 3."""
         result: np.ndarray[Any, np.dtype[np.float32]] = self.state["positions"]
+        return result
+
+    @property
+    def sight_positions(self) -> np.ndarray[Any, np.dtype[np.float32]]:
+        """Where each agent's sight starts, below its eye, R x A x 3: its position, with z following the
+        ladder while it climbs."""
+        result: np.ndarray[Any, np.dtype[np.float32]] = np.concatenate(
+            [self.state["positions"][..., :2], self.state["eye_z"][..., None]], axis=-1
+        )
         return result
 
     @property
@@ -423,8 +437,17 @@ class JaxBatch:
         xy = jnp.where(moving[..., None], on_edge[..., :2], self._centers[s["goal"]][..., :2])
         rect = self._rects[area]
         xy = jnp.clip(xy, rect[..., :2], rect[..., 2:])
-        position = jnp.concatenate([xy, self._height_at(area, xy)[..., None]], axis=-1)
-        return {**s, "area_index": area.astype(jnp.int32), "positions": position}
+        surface = self._height_at(area, xy)
+        position = jnp.concatenate([xy, surface[..., None]], axis=-1)
+        climbing = moving & self._ladder[edge]
+        eye_z = jnp.where(climbing, on_edge[..., 2], surface)
+        return {
+            **s,
+            "area_index": area.astype(jnp.int32),
+            "positions": position,
+            "climbing": climbing,
+            "eye_z": eye_z,
+        }
 
     def _move(self, s: State, tick: Any, passes: int | None = None) -> tuple[State, Any]:
         """Advance every agent by one tick along its edges; also whether an agent still has an edge to finish.
@@ -476,7 +499,8 @@ class JaxBatch:
 
     def _refine_sight(self, s: State, candidates: Any) -> Any:
         """The pairs that really see each other. Sight is the ray matrix alone; a check of each
-        pair against the collision mesh would filter `candidates` here."""
+        pair against the collision mesh would filter `candidates` here, from the eyes at the
+        positions' x and y and `eye_z` plus the area's eye height."""
         return candidates
 
     def _sight(self, s: State, tick: Any) -> tuple[State, Any]:
@@ -1094,7 +1118,8 @@ class JaxEngagement:
         ready = sight & (visible_for >= self._ready_at[:, None])
         squared = agent_squared_distances(core["positions"])
         nearest = jnp.argmin(jnp.where(ready, squared, jnp.inf), axis=1)
-        has = ready.any(axis=1)
+        # A climber fires only when the game lets a player fire on a ladder.
+        has = ready.any(axis=1) & (ladders.CAN_SHOOT | ~core["climbing"])
         # The square root of the one distance each shooter's rate needs, not of the whole matrix.
         d = jnp.sqrt(jnp.take_along_axis(squared, nearest[:, None], axis=1)[:, 0])
         target = jnp.where(self._crouch_only[core["area_index"]], self._crouch_target, self._target)
