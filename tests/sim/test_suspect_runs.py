@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from functools import cache
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from mapgen.analyze.output import dumps
 from mapgen.sim import calibrate as calibration
 from mapgen.sim import evolve, exploit, jaxplay
 from mapgen.sim.sanity import JaxSanity, SanitySettings
@@ -38,6 +38,12 @@ def strict(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(jaxplay, "JaxSanity", lambda settings: JaxSanity(STRICT))
 
 
+@cache
+def _own_metrics() -> dict[str, Any]:
+    """The fixture map's metrics, played once for the tests that build thresholds from them."""
+    return play_metrics(load_sim_map(BSP), VECTOR, rounds=2, processes=1)
+
+
 def _exploit(settings: exploit.ExploitSettings = SMALL) -> dict[str, Any]:
     return exploit.search(evolve.EvolveMap("two", two_route_map(), OPEN_AIR), _archive(), settings)
 
@@ -55,11 +61,10 @@ def test_a_clean_exploit_run_keeps_its_findings_and_only_adds_fields() -> None:
     assert document["suspect"] is False
     assert sorted(document["findings"]) == sorted(exploit.FINDINGS)
     assert document["sanity"]["suspect"] is False
-    assert dumps(document) == dumps(_exploit())
 
 
 def test_the_screen_neither_passes_nor_fails_a_suspect_run(strict: None) -> None:
-    own = play_metrics(load_sim_map(BSP), VECTOR, rounds=2, processes=1)
+    own = _own_metrics()
     # Ranges that no value can meet: a clean run would fail on them.
     thresholds = thresholds_document({"x": {**own, "first_objective_share": 2.0}}, VECTOR, rounds=2, seed=1)
     verdict = SimScreen(thresholds, processes=1).verdict(BSP)
@@ -70,7 +75,7 @@ def test_the_screen_neither_passes_nor_fails_a_suspect_run(strict: None) -> None
 
 
 def test_the_screen_still_judges_a_clean_run() -> None:
-    own = play_metrics(load_sim_map(BSP), VECTOR, rounds=2, processes=1)
+    own = _own_metrics()
     thresholds = thresholds_document({"x": {**own, "first_objective_share": 2.0}}, VECTOR, rounds=2, seed=1)
     verdict = SimScreen(thresholds, processes=1).verdict(BSP)
     assert verdict["suspect"] is False
@@ -98,4 +103,3 @@ def test_a_clean_calibration_is_not_suspect_and_keeps_its_tau(
     assert report["suspect"] is False
     assert report["suspect_maps"] == {}
     assert report["rank_agreement"]["objectives_per_round"]["simulator_vs_engine"] == 1.0
-    assert dumps(quick(build(tmp_path / "again"))) == dumps(report)

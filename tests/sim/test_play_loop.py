@@ -3,6 +3,7 @@ policies play the same rounds as before their walks became next-hop lookups."""
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import re
 
@@ -86,6 +87,13 @@ def _run(monkeypatch: pytest.MonkeyPatch, *, chunked: bool) -> JaxBatch:
     return batch
 
 
+@functools.cache
+def _unchunked() -> JaxBatch:
+    """The reference batch, played one tick a pass; the two chunked-loop tests compare against the same one."""
+    with pytest.MonkeyPatch.context() as patch:
+        return _run(patch, chunked=False)
+
+
 def _same_state(a: JaxBatch, b: JaxBatch) -> bool:
     return a.state.keys() == b.state.keys() and all(
         np.asarray(a.state[k]).tobytes() == np.asarray(b.state[k]).tobytes() for k in a.state
@@ -99,7 +107,7 @@ def test_the_play_loop_returns_to_the_host_at_most_once_every_sixteen_ticks(monk
     assert batch.tick == int(batch.state["ended_tick"].max())
     assert 0 < batch.loop_passes <= batch.tick / 16
     assert batch.exact_chunks == 0
-    assert _same_state(batch, _run(monkeypatch, chunked=False))
+    assert _same_state(batch, _unchunked())
 
 
 def test_the_exact_movement_path_plays_the_same_bytes(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -111,7 +119,7 @@ def test_the_exact_movement_path_plays_the_same_bytes(monkeypatch: pytest.Monkey
         batch = _run(monkeypatch, chunked=True)
         assert batch.exact_chunks > 0
         assert batch.tick == int(batch.state["ended_tick"].max())
-        assert _same_state(batch, _run(monkeypatch, chunked=False))
+        assert _same_state(batch, _unchunked())
     finally:
         clear_loop_cache()
 
