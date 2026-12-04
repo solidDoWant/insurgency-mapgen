@@ -516,6 +516,7 @@ EVENTS: Final = {
     "capture_interrupted": _spec("stage attackers_alive"),
     "capture_end": _spec("stage attackers_alive"),
     "cache_destroyed": _spec("stage by weapon"),
+    "cache_damaged": _spec("stage amount weapon", "by"),
     "counterattack_start": _spec("stage"),
     "counterattack_end": _spec("stage"),
     "round_start": _spec(),
