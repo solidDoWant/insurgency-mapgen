@@ -143,3 +143,23 @@ def test_thousands_of_digits_in_the_other_line_kinds_are_skipped() -> None:
         f"{stamp}mapgen_telemetry pos uid={huge} team=2 x=0 y=0 z=0",
     ]
     assert count_stuck_episodes(lines) == 1
+
+
+def test_round_minutes_come_from_the_log_stamps_not_from_when_the_console_was_read() -> None:
+    lines = [
+        "L 01/02/2030 - 10:00:00: Loading map",
+        'L 01/02/2030 - 10:02:10: Team "#Team_Security" triggered "Round_Win"',
+        "L 01/02/2030 - 10:03:10: Log file closed",
+    ]
+    result = round_result(lines, lines, wall_minutes=3.03, end_reason="round_win", timescale=4)
+    assert result.wall_minutes == 2.17
+    assert result.minutes == 8.67
+
+
+def test_round_minutes_of_a_time_end_keep_the_measured_time() -> None:
+    lines = ["L 01/02/2030 - 10:00:00: a", "L 01/02/2030 - 10:01:00: b"]
+    assert round_result(lines, lines, wall_minutes=9.0, end_reason="time", timescale=2).minutes == 18.0
+
+
+def test_round_minutes_fall_back_to_the_measured_time_without_stamps() -> None:
+    assert round_result(["no stamp"], [], wall_minutes=1.5, end_reason="time", timescale=2).minutes == 3.0
