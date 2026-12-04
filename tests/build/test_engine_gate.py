@@ -289,3 +289,30 @@ def test_the_queue_wait_in_the_summary_is_printed_and_an_older_summary_prints_no
     assert engine_gate.phase_lines({"queue_seconds": 0.0}) == ["phase queue: 0.0 s"]
     assert engine_gate.phase_lines({"compile_seconds": 1.0}) == ["phase fixture compile: 1.0 s"]
     assert engine_gate.phase_lines({"queue_seconds": None}) == []
+
+
+def _theater_gate(tmp_path: Path, capacity: int) -> tuple[bool, list[str]]:
+    theater = tmp_path / "theater.json"
+    value = {"file": "f", "key": "k", "value": capacity}
+    theater.write_text(
+        json.dumps({"records": {"weapons": [{"name": "weapon_m4a1", "values": {"ammo_clip/clip_max_rounds": value}}]}})
+    )
+    files = _files()
+    files["measure.json"]["fire"] = [{"weapon": "weapon_m4a1", "cycle_seconds": 0.09, "magazine": 30}]
+    said: list[str] = []
+    passed = run_gate(
+        Service(**files), _repo(tmp_path), tmp_path / "out", sleep=lambda _s: None, say=said.append, theater=theater
+    )
+    return passed, said
+
+
+def test_a_measurement_that_matches_the_theater_passes_the_gate(tmp_path: Path) -> None:
+    passed, said = _theater_gate(tmp_path, 30)
+    assert passed, said
+    assert (tmp_path / "out" / "theater_compare.json").is_file()
+
+
+def test_a_measurement_that_differs_from_the_theater_fails_the_gate_and_is_named(tmp_path: Path) -> None:
+    passed, said = _theater_gate(tmp_path, 20)
+    assert not passed
+    assert any("weapon_m4a1" in line and "theater 20" in line and "measured 30" in line for line in said)

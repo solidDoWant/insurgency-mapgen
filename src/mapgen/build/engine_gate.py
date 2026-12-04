@@ -4,7 +4,9 @@ CI runs this module (``.tekton/engine-check.yaml``) on a pull request that chang
 the measurement code, the fixture or the golden values. It packs ``fixture_measure``, the weapons table
 of the golden file and the plugin source of ``images/builder/sourcemod/`` into one tar, sends it to the
 build service (``POST /engine-checks``), waits for the check, downloads its results and compares them
-with the golden values of the branch (``mapgen.build.golden``). The gate fails when the comparison
+with the golden values of the branch (``mapgen.build.golden``). With ``--theater`` (a report of
+``mapgen theater-records``) it also compares the measured fire cycles and magazine capacities with it
+(``mapgen.build.theater_compare``). The gate fails when the comparison
 fails, when the check failed, or when the service did not run the branch's plugin.
 
 A pull request sent by Renovate skips the gate before it reads the token: a dependency bump does not
@@ -25,7 +27,7 @@ import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
-from mapgen.build import golden
+from mapgen.build import golden, theater_compare
 from mapgen.build import plugin_source as ps
 from mapgen.build.remote import BuildQueuedError, Gateway, RemoteBuildError, remote_build, service_from_environment
 
@@ -44,6 +46,7 @@ POLL_SECONDS = 10.0
 EXIT_QUEUED = 3
 QUEUED_MARK = "INFRA: build queued"
 REPORT_FILE = "report.json"
+THEATER_REPORT_FILE = "theater_compare.json"
 SUMMARY_FILE = "summary.json"
 MEASURE_FILE = "measure.json"
 AIM_FILE = "aim.json"
@@ -128,6 +131,7 @@ def run_gate(
     *,
     wait_seconds: float = WAIT_SECONDS,
     poll_seconds: float = POLL_SECONDS,
+    theater: Path | None = None,
     sleep: Callable[[float], None] | None = None,
     clock: Callable[[], float] = time.monotonic,
     say: Callable[[str], None] = print,
@@ -176,6 +180,14 @@ def run_gate(
     if not report["pass"]:
         passed = False
         say("FAIL: the results do not match the golden values")
+    if theater is not None:
+        comparison = theater_compare.compare(theater_compare.load(theater), measure)
+        (out / THEATER_REPORT_FILE).write_text(theater_compare.to_json(comparison), encoding="utf-8")
+        for line in theater_compare.failure_lines(comparison):
+            say(f"FAIL: theater {line}")
+        if not comparison["pass"]:
+            passed = False
+            say("FAIL: the measurement does not match the theater")
     return passed
 
 
@@ -183,6 +195,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run the engine check of this branch on the build service.")
     parser.add_argument("--repo", type=Path, default=Path(), help="the checkout of the branch")
     parser.add_argument("--out", type=Path, required=True, help="where the check's files go")
+    parser.add_argument(
+        "--theater", type=Path, help="a report of `mapgen theater-records`: compare it with the results"
+    )
     parser.add_argument("--sender", default="", help="the login that sent the pull request")
     args = parser.parse_args(argv)
     if is_renovate(args.sender):
@@ -190,7 +205,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     try:
         url, token = service_from_environment()
-        return 0 if run_gate(Gateway(url, token), args.repo, args.out) else 1
+        return 0 if run_gate(Gateway(url, token), args.repo, args.out, theater=args.theater) else 1
     except BuildQueuedError as exc:
         print(f"{QUEUED_MARK}: {exc.build_id} waited {exc.waited:.0f} s for a worker", file=sys.stderr)
         try:

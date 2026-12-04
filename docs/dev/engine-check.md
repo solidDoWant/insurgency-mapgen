@@ -67,7 +67,7 @@ The CI stage is its own PipelineRun, `.tekton/engine-check.yaml`. Its check on t
 - The plugin source in `images/builder/sourcemod/`.
 - The fixture: `tests/fixtures/src/fixture_measure.vmf` and `tests/fixtures/src/fixture_measure.txt`.
 - The golden values: `tests/fixtures/engine_golden.json`.
-- The gate and the modules that it imports: `src/mapgen/build/engine_gate.py`, `golden.py`, `plugin_source.py` and `remote.py`.
+- The gate and the modules that it imports: `src/mapgen/build/engine_gate.py`, `golden.py`, `theater_compare.py`, `plugin_source.py` and `remote.py`.
 - The stage itself: `.tekton/engine-check.yaml`.
 
 Other pull requests do not start the stage, so they do not wait for it. A pull request from Renovate does not start the stage either, so the token of the build service never goes to third-party code.
@@ -158,3 +158,20 @@ If your pull request changes the file, write one line in the description for eac
 If you add a weapon to the check, add it to the `weapons` table with its weapon class (`lmg`, `rifle`, `shotgun`, `smg` or `sniper`), and add its values as `pending`.
 
 When a fix makes a known failure right, change its status to `measured` in the same pull request.
+
+## The theater comparison
+
+Where both the theater and the measurement give a value for a weapon, the two must agree. A wrong measurement or a wrong theater reading then shows up. `mapgen.build.theater_compare` does this. It reads a report of `mapgen theater-records` and `measure.json`:
+
+- **Fire cycle.** The theater gives `rounds_per_minute`, so the cycle is `60 / rounds_per_minute` seconds. The measured `fire` cycle must be within 1/64 s of it. The engine rounds the cycle up to whole server ticks (64 per second), so the measured value can be up to one tick above the theater value. The measured cycles are multiples of 1/64 s. Example: 740 rounds per minute is 0.0811 s, and the engine measures 0.0937 s (6 ticks).
+- **Magazine capacity.** The theater `ammo_clip/clip_max_rounds` and the measured `magazine` must be equal.
+
+A weapon with only one of the two values is not compared for that quantity. The stock theater has no rate of fire for 21 weapons, such as the shotguns and the bolt-action rifles.
+
+Run it on the files of a check:
+
+```text
+python -m mapgen.build.theater_compare measure.json theater_records.json --out theater_compare.json
+```
+
+The exit code is 1 when a value does not match, and each line names the weapon, the theater value and the measured value. The gate runs the same comparison when you give it `--theater theater_records.json`. CI has no theater report, because the theater is game content, so the CI stage does not run the comparison. The operator runs it on the stock report. The result for each weapon is in `docs/design/game-mechanics.md`.
