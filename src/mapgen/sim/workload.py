@@ -26,7 +26,7 @@ import numpy as np
 import numpy.typing as npt
 
 from mapgen.sim.checkpoint import CheckpointRules
-from mapgen.sim.core import AgentSpec, Batch, Bools, Floats, SimCoreError, _Geometry
+from mapgen.sim.core import AgentSpec, Batch, Bools, Floats, Ints, SimCoreError, _Geometry
 from mapgen.sim.engagement import DEFAULT_PARAMS, Engagement
 from mapgen.sim.map import SimMap
 from mapgen.sim.sanity import RoundFlags
@@ -171,7 +171,7 @@ class _ObjectiveWalker:
                 batch.set_route(int(r), int(a), int(target))
 
 
-def _no_refinement(sim_map: SimMap, positions: Floats, candidates: Bools) -> Bools:
+def _no_refinement(sim_map: SimMap, positions: Floats, areas: Ints, candidates: Bools) -> Bools:
     return candidates
 
 

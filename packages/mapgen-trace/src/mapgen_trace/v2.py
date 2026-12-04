@@ -15,8 +15,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Final, NamedTuple
 
-from mapgen.sim.calibrate import SAMPLE_SECONDS, RoundRecord, _objectives
-from mapgen.sim.trace_fields import (
+from mapgen_trace.fields import (
     MAX_COORDINATE,
     MAX_SECONDS,
     TraceError,
@@ -32,6 +31,8 @@ from mapgen.sim.trace_fields import (
     point,
     text,
 )
+from mapgen_trace.record import SAMPLE_SECONDS, RoundRecord
+from mapgen_trace.record import objectives as _objectives
 
 VERSION: Final = 2
 MIN_RATE: Final = 16
@@ -48,8 +49,12 @@ MAX_MAGS: Final = 64
 MAX_ITEMS: Final = 64
 MAX_PELLETS: Final = 64
 MAX_DAMAGE: Final = 100_000.0
+MAX_ENTITY: Final = 65_535
 MAX_SPREAD: Final = 180.0
+MAX_COOKED: Final = 10.0  # seconds a grenade fuse can burn before the throw
 MAX_HITGROUP: Final = 7
+MAX_HAMMER_ID: Final = 2_000_000_000
+MAX_BLIND_SECONDS: Final = 60.0
 BUTTON_BITS: Final = 0b1111
 SAMPLE_FIELDS: Final = 15
 CVAR_PREFIXES: Final = (
@@ -65,6 +70,8 @@ CVAR_PREFIXES: Final = (
     "mp_friendly_fire_",
     "mp_fire_support_",
     "sm_firesupport_",
+    "mp_roundtime",
+    "mp_timer_",
 )
 SLUG: Final = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 CVAR_NAME: Final = re.compile(r"[a-z0-9_]{1,128}")
@@ -107,7 +114,7 @@ class Sample(NamedTuple):
     vx: float
     vy: float
     vz: float
-    stance: int  # 0 stand, 1 crouch, 2 prone, 3 sliding
+    stance: int  # 0 stand, 1 crouch, 2 prone, 3 sliding, 4 on a ladder
     lean: int  # -1 left, 0 none, 1 right
     sprint: int  # 0 or 1
     buttons: int  # bit flags: 1 fire, 2 aim down sights, 4 reload, 8 use
@@ -190,6 +197,23 @@ class Event:
     stage: int | None = None
     attackers_alive: int | None = None
     reason: str | None = None
+    item: str | None = None
+    replaced: str | None = None
+    entity: int | None = None
+    state: str | None = None
+    klass: str | None = None  # the `class` field of a break event
+    target: tuple[float, float, float] | None = None
+    mode: str | None = None
+    deployed: bool | None = None
+    dropped: bool | None = None  # throw only: an armed throwable that fell when its holder died, False when not written
+    cooked: float | None = None  # throw only: seconds the fuse had burnt at release, 0 when not written
+    deadline: float | None = None  # round_timer only: seconds from time zero
+    hammer: int | None = None  # door and break: the map's hammer id, when written
+    hold: float | None = None  # blinded only: seconds at full effect
+    fade: float | None = None  # blinded only: seconds of fade
+    alpha: int | None = None  # blinded only: 0 to 255
+    source: str | None = None  # blinded only: what blinded the player, when written
+    on: bool | None = None  # light and nvg only
 
 
 @dataclass(frozen=True)
@@ -281,7 +305,7 @@ def _sample(raw: object, where: str) -> Sample:
         number(row[5], where + " vx", -MAX_SPEED, MAX_SPEED),
         number(row[6], where + " vy", -MAX_SPEED, MAX_SPEED),
         number(row[7], where + " vz", -MAX_SPEED, MAX_SPEED),
-        integer(row[8], where + " stance", 0, 3),
+        integer(row[8], where + " stance", 0, 4),
         integer(row[9], where + " lean", -1, 1),
         integer(row[10], where + " sprint", 0, 1),
         integer(row[11], where + " buttons", 0, BUTTON_BITS),
@@ -409,6 +433,7 @@ _CLIP: Checker = lambda v, w, _: integer(v, w, 0, MAX_ROUNDS)  # noqa: E731
 _BOOL: Checker = lambda v, w, _: boolean(v, w)  # noqa: E731
 _ALIVE: Checker = lambda v, w, _: integer(v, w, 0, MAX_PLAYERS)  # noqa: E731
 _FIELDS: Final[dict[str, Checker]] = {
+    "kind": _TEXT,
     "player": _who,
     "attacker": _who_or_none,
     "victim": _who,
@@ -428,10 +453,28 @@ _FIELDS: Final[dict[str, Checker]] = {
     "kit": lambda v, w, _: _kit(v, w),
     "stage": _stage,
     "attackers_alive": _ALIVE,
+    "dropped": _BOOL,
+    "item": _TEXT,
+    "replaced": _TEXT,
+    "entity": lambda v, w, _: integer(v, w, 0, MAX_ENTITY),
+    "state": _choice("open", "closed"),
+    "class": _TEXT,
+    "target": _POINT,
+    "mode": _choice("semi", "burst", "auto"),
+    "deployed": _BOOL,
+    "cooked": lambda v, w, _: number(v, w, 0.0, MAX_COOKED),
     "reason": _choice("capture", "wipe", "time", "other"),
+    "deadline": lambda v, w, _: number(v, w, 0.0, MAX_SECONDS),
+    "hammer": lambda v, w, _: integer(v, w, 0, MAX_HAMMER_ID),
+    "hold": lambda v, w, _: number(v, w, 0.0, MAX_BLIND_SECONDS),
+    "fade": lambda v, w, _: number(v, w, 0.0, MAX_BLIND_SECONDS),
+    "alpha": lambda v, w, _: integer(v, w, 0, 255),
+    "source": _TEXT,
+    "on": _BOOL,
 }
 _RELOAD_KIND: Final = _choice("tactical", "empty")
 _OBJECTIVE_KIND: Final = _choice("capture", "cache")
+_LIGHT_KIND: Final = _choice("flashlight", "laser")
 
 
 _Spec = tuple[frozenset[str], frozenset[str], Checker | None]
@@ -446,7 +489,19 @@ EVENTS: Final = {
     "shot": _spec("player weapon origin dir spread", "pellets"),
     "damage": _spec("attacker victim weapon hitgroup amount"),
     "kill": _spec("attacker victim weapon"),
-    "throw": _spec("player weapon origin dir"),
+    "throw": _spec("player weapon origin", "dir cooked dropped"),
+    "drop": _spec("player item pos", "clip"),
+    "pickup": _spec("player item clip", "replaced"),
+    "door": _spec("entity state", "player hammer"),
+    "break": _spec("entity class", "player weapon hammer"),
+    "fire_support_call": _spec("player kind target"),
+    "fire_support_impact": _spec("kind pos"),
+    "fire_mode": _spec("player weapon mode"),
+    "bipod": _spec("player weapon deployed"),
+    "rack": _spec("player weapon"),
+    "jump": _spec("player pos"),
+    "pin_pulled": _spec("player weapon"),
+    "throw_cancelled": _spec("player weapon"),
     "detonate": _spec("weapon pos", "player"),
     "reload_start": _spec("player weapon kind clip", kind=_RELOAD_KIND),
     "reload_end": _spec("player weapon clip interrupted", "mag_out mag_in"),
@@ -463,6 +518,10 @@ EVENTS: Final = {
     "counterattack_start": _spec("stage"),
     "counterattack_end": _spec("stage"),
     "round_start": _spec(),
+    "round_timer": _spec("deadline"),
+    "blinded": _spec("player hold fade alpha", "source"),
+    "light": _spec("player weapon kind on", kind=_LIGHT_KIND),
+    "nvg": _spec("player on"),
     "round_end": _spec("reason"),
 }
 
@@ -477,7 +536,12 @@ def _event(raw: object, where: str, end: float, ctx: _Context) -> Event:
     values: dict[str, object] = {}
     for field in sorted(set(event) - {"t", "type"}):
         check = kind_check if field == "kind" and kind_check is not None else _FIELDS[field]
-        values[field] = check(event[field], f"{where}.{field}", ctx)
+        values["klass" if field == "class" else field] = check(event[field], f"{where}.{field}", ctx)
+    if kind == "throw":
+        values.setdefault("cooked", 0.0)
+        values.setdefault("dropped", False)
+        if "dir" not in values and not values["dropped"]:
+            raise TraceError(f"{where}.dir: missing (only a dropped throw may leave it out)")
     return Event(number(event["t"], where + ".t", 0.0, end), kind, **values)  # type: ignore[arg-type]
 
 
@@ -519,16 +583,18 @@ def parse_v2(top: Mapping[str, object]) -> HumanTrace:
     )
 
 
-def _track(life: Life, rate: float) -> list[tuple[float, float]]:
-    """The positions at each multiple of `SAMPLE_SECONDS` in the life, as the engine samples them."""
+def _track(life: Life, rate: float, zero: float) -> list[tuple[float, float]]:
+    """The positions at each `SAMPLE_SECONDS` step from `zero` while the life runs, as the engine samples them."""
     if not life.samples:
         return []
     last = life.start + (len(life.samples) - 1) / rate
-    step = math.ceil(life.start / SAMPLE_SECONDS)
+    step = math.ceil((life.start - zero) / SAMPLE_SECONDS - 1e-9)
     track = []
-    while step * SAMPLE_SECONDS <= last:
-        sample = life.samples[min(round((step * SAMPLE_SECONDS - life.start) * rate), len(life.samples) - 1)]
-        track.append((sample.x, sample.y))
+    while zero + step * SAMPLE_SECONDS <= last:
+        t = zero + step * SAMPLE_SECONDS
+        if t >= zero:
+            sample = life.samples[min(round((t - life.start) * rate), len(life.samples) - 1)]
+            track.append((sample.x, sample.y))
         step += 1
     return track
 
@@ -547,12 +613,14 @@ def _victim_position(trace: HumanTrace, event: Event, where: str) -> tuple[float
 
 def round_record(trace: HumanTrace) -> RoundRecord:
     """The calibration's record of the round: 5-second positions, lives, kill positions and objective times."""
+    # Time zero is the start of the freeze; the calibration counts from the round_start event.
+    zero = next((event.t for event in trace.events if event.type == "round_start"), 0.0)
     cells: list[tuple[float, float]] = []
     lives: list[float] = []
     for player in trace.players:
         rate = trace.bot_rate_hz if player.bot else trace.rate_hz
         for life in player.lives:
-            track = _track(life, rate)
+            track = _track(life, rate, zero)
             cells.extend(track)
             if track:
                 lives.append(len(track) * SAMPLE_SECONDS)
@@ -563,6 +631,6 @@ def round_record(trace: HumanTrace) -> RoundRecord:
             if where is not None:
                 kills.append(where)
     # An objective is taken when its point is captured or its cache destroyed.
-    captures = [event.t for event in trace.events if event.type in {"capture_end", "cache_destroyed"}]
-    durations, censored = _objectives(captures, trace.round_seconds, trace.stages)
+    captures = [event.t - zero for event in trace.events if event.type in {"capture_end", "cache_destroyed"}]
+    durations, censored = _objectives(captures, trace.round_seconds - zero, trace.stages)
     return RoundRecord(tuple(cells), tuple(sorted(lives)), tuple(kills), durations, censored)

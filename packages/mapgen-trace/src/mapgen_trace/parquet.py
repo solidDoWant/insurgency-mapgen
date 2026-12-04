@@ -21,8 +21,8 @@ from typing import Any, Final
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from mapgen.sim.trace_fields import TraceError, items, obj
-from mapgen.sim.trace_v2 import EVENTS, MAX_EVENTS, MAX_LIVES, MAX_PLAYERS, MAX_SAMPLES
+from mapgen_trace.fields import TraceError, items, obj
+from mapgen_trace.v2 import EVENTS, MAX_EVENTS, MAX_LIVES, MAX_PLAYERS, MAX_SAMPLES
 
 TABLES: Final = ("samples", "events", "players")
 SUFFIXES: Final = tuple(f".{name}.parquet" for name in TABLES)
@@ -80,6 +80,23 @@ EVENT_COLUMNS: Final[tuple[tuple[str, pa.DataType], ...]] = (
     ("stage", pa.int8()),
     ("attackers_alive", pa.int16()),
     ("reason", pa.string()),
+    ("cooked", _F64),
+    ("dropped", pa.bool_()),
+    ("item", pa.string()),
+    ("replaced", pa.string()),
+    ("entity", pa.int32()),
+    ("state", pa.string()),
+    ("class", pa.string()),
+    ("target", _POINT),
+    ("mode", pa.string()),
+    ("deployed", pa.bool_()),
+    ("deadline", _F64),
+    ("hammer", pa.int32()),
+    ("hold", _F64),
+    ("fade", _F64),
+    ("alpha", pa.int16()),
+    ("source", pa.string()),
+    ("on", pa.bool_()),
 )
 _EVENT_FIELDS: list[tuple[str, pa.DataType]] = [
     ("t", _F64),

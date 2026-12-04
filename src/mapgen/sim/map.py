@@ -40,16 +40,21 @@ import networkx as nx
 import numpy as np
 import numpy.typing as npt
 
+from mapgen.analyze.doors import crossing_connections, read_items
 from mapgen.analyze.output import dumps
 from mapgen.geometry.collision import CollisionMesh, load_collision_mesh
 from mapgen.model.bsp_entities import merge_script_entities, read_bsp_entities
+from mapgen.model.exposure import CROUCH_EYE_HEIGHT
 from mapgen.model.mapscript import read_map_script
-from mapgen.model.nav import NavMesh, Vec3, read_nav
+from mapgen.model.nav import AreaAttribute, NavMesh, Vec3, read_nav
 from mapgen.model.navgraph import area_center, build_nav_graph
 from mapgen.model.objectives import ObjectiveGraph, SpawnZone, build_objective_graph
 
 SCHEMA_NAME: Final = "sim_map"
-SCHEMA_VERSION: Final = 2
+SCHEMA_VERSION: Final = 4
+# Older map files are refused: their ray matrices put every eye at the standing
+# height, also in crouch-only areas, so they need a rebuild with `mapgen sim map`.
+_READABLE_VERSIONS: Final = (SCHEMA_VERSION,)
 
 # Where simulator files of stock maps are kept, outside the repository.
 SIM_CACHE_ENV: Final = "MAPGEN_SIM_CACHE"
@@ -58,7 +63,8 @@ DEFAULT_SIM_CACHE: Final = Path("/workspace/sim-cache")
 # Bit 0 of a visibility entry's attribute: the area is potentially visible.
 POTENTIALLY_VISIBLE: Final = 1
 
-# Line-of-sight rays: eye height above the floor, and the fixed sample of area pairs.
+# Line-of-sight rays: the standing eye height above the floor (in a crouch-only area
+# the crouched one, `CROUCH_EYE_HEIGHT`), and the fixed sample of area pairs.
 EYE_HEIGHT: Final = 64.0
 PAIR_SAMPLE: Final = 2000
 MAX_RANGE: Final = 4096.0  # the sight range of the sight analyzers
@@ -119,6 +125,23 @@ class SimStage:
 
 
 @dataclass(frozen=True)
+class SimDoor:
+    """A door, or a glass or thin breakable, and the nav connections it sits across.
+
+    `mapgen.sim.doors` decides what it does to sight and movement."""
+
+    entity: int  # the entity's index in the BSP's entity lump
+    kind: str  # door or breakable
+    mins: Vec3
+    maxs: Vec3
+    opening_mode: str  # touch, use or none (a trigger or a script opens it); none for breakables
+    locked: bool
+    closed: bool  # the state at round start; breakables are intact
+    # Connected area pairs (lower id first) whose centre-to-centre line crosses the box.
+    crossings: tuple[tuple[int, int], ...]
+
+
+@dataclass(frozen=True)
 class RayAgreement:
     """How BSP rays compare with the nav's visibility over a sample of area pairs."""
 
@@ -133,6 +156,16 @@ class RayAgreement:
         return self.agree / self.pairs if self.pairs else 1.0
 
 
+def eye_height(area: SimArea) -> float:
+    """How high above the floor a player's eye is in `area`: crouched in a crouch-only area, else standing."""
+    return CROUCH_EYE_HEIGHT if area.attributes & AreaAttribute.CROUCH else EYE_HEIGHT
+
+
+def crouch_only(sim: SimMap) -> npt.NDArray[np.bool_]:
+    """For each area, in area order, whether it is crouch-only (attribute `CROUCH`): a player there is crouched."""
+    return sim.crouch_areas
+
+
 def _ray_matrix(sim: SimMap, mesh: CollisionMesh, max_range: float) -> npt.NDArray[np.uint8]:
     """Packed rows of the ray visibility of every area pair within `max_range`, one source area at a time."""
     count = len(sim.areas)
@@ -141,7 +174,7 @@ def _ray_matrix(sim: SimMap, mesh: CollisionMesh, max_range: float) -> npt.NDArr
         return np.zeros((0, 0), dtype=np.uint8)
     centers = np.array([a.center for a in sim.areas], dtype=np.float64)
     points = np.stack([_sample_points(a) for a in sim.areas])  # (areas, samples, 3)
-    points[:, :, 2] += EYE_HEIGHT
+    points[:, :, 2] += sim.eye_heights[:, None]
     samples = points.shape[1]
     for i in range(count - 1):
         near = np.flatnonzero(np.linalg.norm(centers[i + 1 :] - centers[i], axis=1) <= max_range) + i + 1
@@ -163,6 +196,13 @@ def _sample_points(area: SimArea) -> npt.NDArray[np.float64]:
     return np.vstack([center, (center + corners) / 2])
 
 
+def _eyes(area: SimArea) -> npt.NDArray[np.float64]:
+    """The area's sample points raised to its eye height."""
+    points = _sample_points(area)
+    points[:, 2] += eye_height(area)
+    return points
+
+
 @dataclass(frozen=True, eq=False)
 class SimMap:
     """The simulator's map. Tests build one in code through the constructor."""
@@ -181,10 +221,26 @@ class SimMap:
     nav_sha256: str | None = None
     # The same matrix shape from BSP rays (see `with_ray_visibility`); None until computed or read.
     ray_visibility: npt.NDArray[np.uint8] | None = None
+    # Doors, glass and thin breakables of the map, by entity index.
+    doors: tuple[SimDoor, ...] = ()
 
     @cached_property
     def _index(self) -> dict[int, int]:
         return {area.id: i for i, area in enumerate(self.areas)}
+
+    @cached_property
+    def crouch_areas(self) -> npt.NDArray[np.bool_]:
+        """Read-only, in area order: whether each area is crouch-only. Built once, because every tick reads it."""
+        flags = np.array([bool(a.attributes & AreaAttribute.CROUCH) for a in self.areas], dtype=np.bool_)
+        flags.flags.writeable = False
+        return flags
+
+    @cached_property
+    def eye_heights(self) -> npt.NDArray[np.float64]:
+        """Read-only, in area order: each area's `eye_height`. Built once, because every tick reads it."""
+        heights = np.array([eye_height(a) for a in self.areas], dtype=np.float64)
+        heights.flags.writeable = False
+        return heights
 
     def graph(self) -> nx.DiGraph[int]:
         """The walkable graph: node = area id, edge attributes `distance`, `time` and `kind`."""
@@ -268,14 +324,12 @@ class SimMap:
                     raise SimMapError(f"simulator map {self.map_name!r} has no area {area_id}")
         if not pairs:
             return np.zeros(0, dtype=np.bool_)
-        points = {a: _sample_points(self.areas[index[a]]) for pair in pairs for a in pair}
+        points = {a: _eyes(self.areas[index[a]]) for pair in pairs for a in pair}
         count = len(next(iter(points.values())))
         segments = np.empty((len(pairs), count, count, 2, 3), dtype=np.float64)
         for k, (source, target) in enumerate(pairs):
             segments[k, :, :, 0] = points[source][:, None, :]
             segments[k, :, :, 1] = points[target][None, :, :]
-            segments[k, :, :, 0, 2] += EYE_HEIGHT
-            segments[k, :, :, 1, 2] += EYE_HEIGHT
         clear = mesh.visible_many(segments.reshape(-1, 2, 3)).reshape(len(pairs), -1)
         return np.asarray(clear.any(axis=1), dtype=np.bool_)
 
@@ -283,7 +337,8 @@ class SimMap:
         """A copy that holds the area-to-area visibility from rays: the filter the simulator uses.
 
         Two areas are linked when `ray_sees` is true for them and their centres are at most `max_range` apart
-        (the sight range of the sight analyzers). The matrix is symmetric: both eyes have the same height."""
+        (the sight range of the sight analyzers). The matrix is symmetric: each area's eyes have that area's
+        height, whichever end of the ray they are."""
         return replace(self, ray_visibility=_ray_matrix(self, mesh, max_range))
 
     def ray_visible(self, source: int, target: int) -> bool:
@@ -346,9 +401,35 @@ def build_sim_map(bsp_path: Path, nav_path: Path | None = None, script_path: Pat
     nav = read_nav(nav_bytes)
     script = read_map_script(bsp_path.with_suffix(".txt") if script_path is None else script_path, name)
     entities = merge_script_entities(read_bsp_entities(bsp_path, name), script)
-    return sim_map_from_parts(
+    sim = sim_map_from_parts(
         name, nav, build_objective_graph(entities, script, nav), bsp_path, hashlib.sha256(nav_bytes).hexdigest()
     )
+    return replace(sim, doors=read_doors(bsp_path, nav))
+
+
+def read_doors(bsp_path: Path, nav: NavMesh) -> tuple[SimDoor, ...]:
+    """The doors, glass and thin breakables of the BSP, read by the `doors` analyzer's reader.
+
+    A door is closed unless it starts open. Breakable props are left out: they are cover, not windows."""
+    found = []
+    for item in read_items(bsp_path):
+        if item["group"] == "breakables" and item["kind"] == "prop":
+            continue
+        low, high = item["_bounds"]
+        is_door = item["group"] == "doors"
+        found.append(
+            SimDoor(
+                entity=item["id"],
+                kind="door" if is_door else "breakable",
+                mins=low,
+                maxs=high,
+                opening_mode=item["opening_modes"][0] if is_door else "none",
+                locked=bool(item["locked"]) if is_door else False,
+                closed=not item["starts_open"] if is_door else True,
+                crossings=tuple((a, b) for a, b in crossing_connections(nav, (low, high))),
+            )
+        )
+    return tuple(sorted(found, key=lambda d: d.entity))
 
 
 def sim_cache_dir() -> Path:
@@ -479,6 +560,19 @@ def sim_map_document(sim: SimMap) -> dict[str, object]:
             }
             for s in sim.stages
         ],
+        "doors": [
+            {
+                "entity": d.entity,
+                "kind": d.kind,
+                "mins": list(d.mins),
+                "maxs": list(d.maxs),
+                "opening_mode": d.opening_mode,
+                "locked": d.locked,
+                "closed": d.closed,
+                "crossings": [list(c) for c in d.crossings],
+            }
+            for d in sim.doors
+        ],
     }
 
 
@@ -547,7 +641,12 @@ def read_sim_map(path: Path, bsp_path: Path | None = None) -> SimMap:
     """Read the files `write_sim_map` wrote; the visibility file must come from the same `.nav`."""
     try:
         doc: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
-        if doc["schema"] != {"name": SCHEMA_NAME, "version": SCHEMA_VERSION}:
+        schema = doc["schema"]
+        if (
+            not isinstance(schema, dict)
+            or schema.get("name") != SCHEMA_NAME
+            or schema.get("version") not in _READABLE_VERSIONS
+        ):
             raise SimMapError(f"{path}: unsupported schema {doc['schema']!r}")
 
         def vec(v: list[float]) -> Vec3:
@@ -587,6 +686,21 @@ def read_sim_map(path: Path, bsp_path: Path | None = None) -> SimMap:
         visibility = _read_visibility(visibility_path(path), nav_sha256, len(areas))
         ray_file = ray_visibility_path(path)
         rays = _read_visibility(ray_file, nav_sha256, len(areas)) if ray_file.exists() else None
-        return SimMap(doc["map"], doc["attacking_team"], areas, edges, visibility, stages, bsp_path, nav_sha256, rays)
+        doors = tuple(
+            SimDoor(
+                d["entity"],
+                d["kind"],
+                vec(d["mins"]),
+                vec(d["maxs"]),
+                d["opening_mode"],
+                d["locked"],
+                d["closed"],
+                tuple((c[0], c[1]) for c in d["crossings"]),
+            )
+            for d in doc.get("doors", [])
+        )
+        return SimMap(
+            doc["map"], doc["attacking_team"], areas, edges, visibility, stages, bsp_path, nav_sha256, rays, doors
+        )
     except (KeyError, IndexError, TypeError, json.JSONDecodeError) as error:
         raise SimMapError(f"{path}: not a simulator map file ({error!r})") from error

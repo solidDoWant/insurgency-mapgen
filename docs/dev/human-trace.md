@@ -2,7 +2,7 @@
 
 For: developers of the simulator, and whoever writes traces from a live server (the tug2 stats plugins).
 
-A human trace records one round played by people. The simulator and the calibration read it with `mapgen.sim.trace.read_trace`. The reader gives the same round record as engine telemetry, so `mapgen.sim.calibrate.distributions` compares it with engine and simulated rounds (occupancy and kill locations on 64-unit cells, lives, time per objective).
+A human trace records one round played by people. The simulator and the calibration read it with `read_trace` from the `mapgen-trace` package (see [The mapgen-trace package](#the-mapgen-trace-package)). `mapgen.sim.trace` gives the same functions. The reader gives the same round record as engine telemetry, so `mapgen.sim.calibrate.distributions` compares it with engine and simulated rounds (occupancy and kill locations on 64-unit cells, lives, time per objective).
 
 There are two versions. Version 1 holds positions, view angles, captures and kills. Version 2 adds movement state, kit, ammo, health, shots, damage, reloads, the objective timeline and the server settings, for training bots that play like people. A server should write version 2.
 
@@ -15,7 +15,7 @@ Traces from live servers never go into git. The fixtures under `tests/fixtures/h
 ## Conventions (both versions)
 
 - Positions are Hammer units, within 65536 of the origin.
-- Times are seconds from the round start, as floats.
+- Times are seconds from time zero, as floats. Time zero is the engine's round start, the start of the freeze. The `round_start` event is written when the freeze ends, about 7 to 15 seconds later, and a life may start before it. The calibration comparisons (objective times, lives) count from the `round_start` event, not from time zero.
 - Yaw is from -180 to 180 degrees, pitch from -90 to 90 degrees (negative is up, as in the engine).
 - Random ids are 32 lowercase hex digits.
 - Teams are 2 (Security) and 3 (Insurgents).
@@ -70,7 +70,7 @@ The same object in every round of a map run.
 | --- | --- | --- |
 | `tickrate` | int | Server tick rate. |
 | `theater` | object | `name` (string) and `sha256` (64 hex digits) of the theater file in effect. Fire rates, magazines, damage and upgrades come from it. |
-| `cvars` | object | Cvar name to value, both strings. Only cvars whose names start with one of these prefixes: `mp_cp_`, `mp_checkpoint_counterattack_`, `sm_respawn_`, `sm_botspawn`, `mp_supply_`, `mp_player_resupply_`, `ins_bot_`, `bot_`, `mp_friendlyfire`, `mp_friendly_fire_`, `mp_fire_support_`, `sm_firesupport_`. Write every cvar with those prefixes. |
+| `cvars` | object | Cvar name to value, both strings. Only cvars whose names start with one of these prefixes: `mp_cp_`, `mp_checkpoint_counterattack_`, `sm_respawn_`, `sm_botspawn`, `mp_supply_`, `mp_player_resupply_`, `ins_bot_`, `bot_`, `mp_friendlyfire`, `mp_friendly_fire_`, `mp_fire_support_`, `sm_firesupport_`, `mp_roundtime`, `mp_timer_`. Write every cvar with those prefixes. |
 
 ### `players`
 
@@ -110,7 +110,7 @@ A sample is an array of 15 values, in this order:
 | 0–2 | `x`, `y`, `z` | float | Position (feet), rounded to 0.1. |
 | 3, 4 | `yaw`, `pitch` | float | View angles, rounded to 0.1. |
 | 5–7 | `vx`, `vy`, `vz` | float | Velocity in units per second, rounded to 0.1. |
-| 8 | `stance` | int | 0 standing, 1 crouched, 2 prone, 3 sliding. The plugin writes 3 while the game reports a slide. If the game has no such state, the plugin writes 1 during the slide, and a reader may infer a slide from crouch plus high speed right after a sprint. The reader in this repo does not infer it yet. |
+| 8 | `stance` | int | 0 standing, 1 crouched, 2 prone, 3 sliding, 4 on a ladder. The plugin writes 4 while the player's move type is ladder, and 3 while the game reports a slide. If the game has no such state, the plugin writes 1 during the slide, and a reader may infer a slide from crouch plus high speed right after a sprint. The reader in this repo does not infer it yet. |
 | 9 | `lean` | int | -1 left, 0 none, 1 right. |
 | 10 | `sprint` | int | 1 while sprinting, else 0. |
 | 11 | `buttons` | int | Bit flags of buttons held: 1 fire, 2 aim down sights, 4 reload, 8 use. |
@@ -124,7 +124,8 @@ Every event has `t` (float) and `type` (string), plus the fields of its type. `p
 
 | `type` | Fields | Meaning |
 | --- | --- | --- |
-| `round_start` | — | The round starts (after any freeze time). |
+| `round_start` | — | The freeze ends and play starts. Written about 7 to 15 s after time zero. |
+| `round_timer` | `deadline` (float, seconds from time zero) | The round deadline changed. A writer writes it whenever the deadline changes. In checkpoint no cvar adds time for a capture: the game resets the clock to 900 s for each objective, with about 139 s for a counterattack. The reader checks and keeps it; it does not use it yet. |
 | `round_end` | `reason` (string: `capture`, `wipe`, `time` or `other`) | The round ends. |
 | `objective_active` | `stage` (int, from 0), `kind` (`capture` or `cache`) | The stage's objective becomes the active one. |
 | `zone_enter`, `zone_leave` | `player`, `stage` | A player enters or leaves the active objective's capture zone. |
@@ -136,11 +137,26 @@ Every event has `t` (float) and `type` (string), plus the fields of its type. `p
 | `shot` | `player`, `weapon`, `origin`, `dir`, `spread` (float, degrees); *optional* `pellets` (list of `[yaw, pitch]`) | A shot is fired. `origin` and `dir` are where the bullet really starts and goes, as the game fires it: after free aim, sway, lean and recoil, not the view. `spread` is the cone the game applied. For a shotgun, `pellets` gives each pellet's direction when the server can read them. |
 | `damage` | `attacker`, `victim`, `weapon` (string), `hitgroup` (int), `amount` (float) | A player takes damage. `weapon` also names explosive sources: `obj_weapon_cache` for a cache blast, and the grenade or rocket item name. `hitgroup` is the engine's hit group (0 generic, 1 head, 2 chest, 3 stomach, 4 left arm, 5 right arm, 6 left leg, 7 right leg). |
 | `kill` | `attacker`, `victim`, `weapon` (string) | A player is killed. |
-| `throw` | `player`, `weapon` (string, item name), `origin`, `dir` | A grenade is thrown, or a rocket or launcher round fired. The item is in `weapon` because `type` is already the event type. |
+| `throw` | `player`, `weapon` (string, item name), `origin`; *optional* `dir`, `cooked` (float, seconds), `dropped` (bool) | A grenade is thrown, or a rocket or launcher round fired. The item is in `weapon` because `type` is already the event type. `cooked` is how many seconds the fuse had already burnt at release, from 0 to 10. It means 0 when absent, so traces written before it still read. `dropped` is `true` when an armed throwable (pin pulled, or molotov lit) fell because its holder died: it is not a real throw. It means `false` when absent. For a dropped throw, `origin` is the dead player's position and `dir` is left out. `dir` is required for any other throw. `cooked` still holds the fuse time already spent. |
+| `rack` | `player`, `weapon` (string, item name) | A player racks a weapon: chambers a round before the first shot after a spawn, a resupply or a pickup. |
+| `pin_pulled` | `player`, `weapon` (string, item name) | A grenade's pin is pulled, or a molotov is lit. |
+| `throw_cancelled` | `player`, `weapon` (string, item name) | A prepared throwable is put away without going off (the pin goes back in). |
+| `drop` | `player`, `item` (string, item name), `pos`; *optional* `clip` (int, rounds loaded) | A player drops an item, on death or otherwise. The field is `item`, not `weapon`, because these events also carry items that are not weapons. |
+| `pickup` | `player`, `item` (string), `clip` (int, rounds loaded); *optional* `replaced` (string, the item given up) | A player picks an item up. |
+| `door` | `entity` (int, the entity index), `state` (`open` or `closed`); *optional* `player`, `hammer` (int, the map's Hammer entity id) | A door opens or closes. `player` is who did it, if known. |
+| `break` | `entity` (int, the entity index), `class` (string, the entity's class); *optional* `player`, `weapon`, `hammer` (int, the map's Hammer entity id) | Something breakable breaks. |
+| `fire_support_call` | `player`, `kind` (string, the fire support type), `target` (position) | A player calls in fire support. The type is in `kind`, as for `objective_active` and `reload_start`, because `type` is already the event type. |
+| `fire_support_impact` | `kind` (string), `pos` | Called fire support lands. |
+| `fire_mode` | `player`, `weapon`, `mode` (`semi`, `burst` or `auto`) | A player changes a weapon's fire mode. A writer may skip it if the game does not expose it. The tug2 plugin skips the game's other modes. |
+| `bipod` | `player`, `weapon`, `deployed` (bool) | A player deploys or folds a bipod. A writer may skip it if the game does not expose it. |
 | `detonate` | `weapon` (string), `pos`; *optional* `player` | It goes off. |
 | `reload_start` | `player`, `weapon`, `kind` (`tactical` or `empty`), `clip` (int) | A reload starts. `tactical` means rounds were left in the weapon. |
 | `reload_end` | `player`, `weapon`, `clip` (int), `interrupted` (bool); *optional* `mag_out` (int), `mag_in` (int) | A reload ends. `mag_out` is the rounds left in the magazine taken out, `mag_in` the rounds in the magazine put in. `interrupted` is `true` if the player fired or switched before it finished. |
 | `round_loaded` | `player`, `weapon`, `clip` (int) | One round is loaded into a weapon loaded round by round (pump shotguns, bolt-action rifles). |
+| `jump` | `player`, `pos` (position at take-off) | A player jumps. With the samples after it, this shows jumps onto objects and ledges the nav mesh doesn't cover. |
+| `light` | `player`, `weapon` (string, item name), `kind` (`flashlight` or `laser`), `on` (bool) | A player turns a weapon light or laser on or off. A lit light or laser can give a player's position away. |
+| `nvg` | `player`, `on` (bool) | A player puts night-vision goggles on or takes them off (maps or modes that issue them). |
+| `blinded` | `player`, `hold` (float, seconds), `fade` (float, seconds), `alpha` (int, 0 to 255); *optional* `source` (string) | A flash or similar effect blinds a player. The values are the game's own. A writer may skip this event. |
 | `resupply` | `player` | The player resupplies. |
 | `kit_change` | `player`, `kit` (as in a life) | The player's kit changes during a life. |
 
@@ -151,7 +167,7 @@ Unknown event types are refused.
 The Parquet copy holds the same data in three tables. A Parquet file holds one table, so the copy is three files with a shared prefix: `<round>.samples.parquet`, `<round>.events.parquet` and `<round>.players.parquet`. The name `<round>.trace.parquet` stands for all three: the reader and the converter take it and use the three files. Each file's key-value metadata holds `trace` as JSON: every top-level key of the round except `players` and `events` (so `schema`, `version`, `round`, `settings` and the rest). The three files have the same `trace`.
 
 - `samples`: one row per sample, in time order for each life. Columns `player` (string), `life` (int32, the life's index), `t` (float64), then the 15 sample fields under their names: `x` to `vz` float64, `stance`, `lean`, `sprint`, `buttons` and `health` int8, `weapon` a dictionary-encoded string, `clip` int16.
-- `events`: one row per event, in time order. Columns `t` (float64), `type` (dictionary-encoded string), then one nullable column for every event field in the table above: `player`, `attacker`, `victim`, `by`, `kind` and `reason` strings; `weapon` a dictionary-encoded string; `origin`, `dir` and `pos` lists of float64; `pellets` a list of lists of float64; `spread` and `amount` float64; `hitgroup` and `stage` int8; `clip`, `mag_out`, `mag_in` and `attackers_alive` int16; `interrupted` boolean; `kit` the kit object as a JSON string. A column is null when the event's type does not have that field, when an optional field is left out, and when `attacker` or `by` is `null`.
+- `events`: one row per event, in time order. Columns `t` (float64), `type` (dictionary-encoded string), then one nullable column for every event field in the table above: `player`, `attacker`, `victim`, `by`, `kind` and `reason` strings; `weapon` a dictionary-encoded string; `origin`, `dir`, `pos` and `target` lists of float64; `pellets` a list of lists of float64; `spread` and `amount` float64; `hitgroup` and `stage` int8; `entity` int32; `clip`, `mag_out`, `mag_in` and `attackers_alive` int16; `cooked` float64; `dropped` and `deployed`, `on` booleans; `deadline`, `hold` and `fade` float64; `hammer` int32; `alpha` int16; `source` a string; `item`, `replaced`, `state`, `class` and `mode` strings; `interrupted` boolean; `kit` the kit object as a JSON string. A column is null when the event's type does not have that field, when an optional field is left out, and when `attacker` or `by` is `null`.
 - `players`: one row per life, in the order of `players` and then of `lives`. Columns `player` (string), `bot` (boolean), `team` (int8), `life` (int32), `start` and `end` (float64), `died` (boolean), `class`, `primary`, `secondary` and `armor` (strings), `primary_attachments` (list of strings), `explosives` (JSON string of the kit's `explosives`) and `mags` (JSON string of the life's `mags` list). A player with no lives has one row with only `player`, `bot` and `team`; the other columns are null.
 
 Times and floats are float64, not float32, so the copy holds the same values as the JSON and reads back into the same structures.
@@ -160,19 +176,37 @@ The reader checks each file before it reads the rows: at most 1 GiB, at most as 
 
 ### Index row
 
-A server that stores traces in object storage also writes one database row per round, so traces can be found without listing the bucket. Suggested columns: `round`, `session`, `map`, `mode`, `started_at`, `round_seconds`, `stages`, `players` (count of people), `bots` (count), `version`, `json_key` and `parquet_key` (object keys; `parquet_key` empty until the copy exists). `parquet_key` is the shared prefix of the three Parquet files, for example `traces/<round>`: add `.samples.parquet`, `.events.parquet` or `.players.parquet` to get each file. mapgen doesn't read this row.
+A server that stores traces in object storage also writes one database row per round, so traces can be found without listing the bucket. Suggested columns: `round`, `session`, `map`, `mode`, `started_at`, `round_seconds`, `stages`, `players` (count of people), `bots` (count), `version`, and `json_key` (the object key of the JSON file). The Parquet copy is next to the JSON: `<round>.samples.parquet`, `<round>.events.parquet` and `<round>.players.parquet`, in the same place as `<round>.trace.json.gz`. mapgen doesn't read this row.
 
 ## How the reader compares it
 
-The engine logs one position every 5 seconds. The reader takes the same steps: at each multiple of 5 seconds while the player lives, it takes the position of that tick. A life is the number of those steps times 5 seconds. A kill location is the victim's position at the kill time. Objective times come from the `capture` events (version 1) or the `capture_end` and `cache_destroyed` events (version 2), with the same censoring as the calibration.
+The engine logs one position every 5 seconds. The reader takes the same steps: at each multiple of 5 seconds while the player lives, it takes the position of that tick. A life is the number of those steps times 5 seconds. A kill location is the victim's position at the kill time. Both counts start at the `round_start` event: a life counts 5-second steps from there (a life that began in the freeze counts from `round_start`), and an objective's time is measured from `round_start` (or from the previous objective). Objective times come from the `capture` events (version 1) or the `capture_end` and `cache_destroyed` events (version 2), with the same censoring as the calibration.
 
 Any error raises `TraceError` with the file and the field.
 
-`read_trace` reads version 1 and version 2 JSON, plain or gzip-compressed, and the Parquet copy of version 2. To read a Parquet copy, give the path of one of its three files or `<round>.trace.parquet`. `mapgen.sim.trace.load_trace` reads all of a version 2 file into typed structures (`mapgen.sim.trace_v2.HumanTrace`). The synthetic fixture `tests/fixtures/human_trace/round_v2.json.gz` has every event type. `tests/fixtures/src/build_human_trace.py` writes it.
+`read_trace` reads version 1 and version 2 JSON, plain or gzip-compressed, and the Parquet copy of version 2. To read a Parquet copy, give the path of one of its three files or `<round>.trace.parquet`. `load_trace` reads all of a version 2 file into typed structures (`mapgen_trace.v2.HumanTrace`). The synthetic fixture `tests/fixtures/human_trace/round_v2.json.gz` has every event type. `tests/fixtures/src/build_human_trace.py` writes it.
 
 ## Converting to Parquet
 
-`mapgen trace convert <round>.trace.json.gz OUT` checks a version 2 trace with the rules below and writes `OUT.samples.parquet`, `OUT.events.parquet` and `OUT.players.parquet`. It prints the three paths. `OUT` can also end in `.trace.parquet`: `mapgen trace convert r.trace.json.gz out/r.trace.parquet` writes `out/r.samples.parquet` and the other two. If the trace is not valid, the command prints the error, writes nothing and exits with status 1. The same input gives the same bytes. The command needs only the `mapgen` package and its dependencies, so tug2 can run it as is.
+`mapgen trace convert <round>.trace.json.gz OUT` checks a version 2 trace with the rules below and writes `OUT.samples.parquet`, `OUT.events.parquet` and `OUT.players.parquet`. It prints the three paths. `OUT` can also end in `.trace.parquet`: `mapgen trace convert r.trace.json.gz out/r.trace.parquet` writes `out/r.samples.parquet` and the other two. If the trace is not valid, the command prints the error, writes nothing and exits with status 1. The same input gives the same bytes. `mapgen-trace convert` does the same with only the `mapgen-trace` package installed.
+
+## The mapgen-trace package
+
+The reader, the checks and the Parquet converter are a separate Python package, `mapgen-trace`, in `packages/mapgen-trace`. It needs Python 3.12 and `pyarrow`, and nothing from `mapgen`. Another project, for example the CI of tug2, can install it alone to check the traces that its server writes. `mapgen` uses the same package, so there is one reader.
+
+To install it, pin a commit of this repository:
+
+```sh
+pip install "git+https://github.com/solidDoWant/insurgency-mapgen@<commit>#subdirectory=packages/mapgen-trace"
+```
+
+The package installs one command:
+
+- `mapgen-trace check FILE` reads a trace of either version, or one file of a Parquet copy. If the trace is valid, it prints `FILE: ok` and exits with status 0. If not, it prints the error and exits with status 1.
+- `mapgen-trace convert SOURCE PREFIX` writes the Parquet copy of a version 2 trace, like `mapgen trace convert`.
+- `mapgen-trace --help` lists the commands.
+
+The `trace-package` stage of CI installs the package with `pip` in an empty virtual environment and runs both commands on the version 2 fixture.
 
 ## Limits the reader checks
 

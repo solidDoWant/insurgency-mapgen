@@ -128,6 +128,22 @@ def test_a_rise_of_exactly_the_jump_height_can_still_be_climbed() -> None:
     assert graph.has_edge(2, 1)
 
 
+@pytest.mark.parametrize(("rise", "climbable"), [(48.0, True), (52.0, False)])
+def test_the_highest_climbable_rise_is_the_measured_ledge_height(rise: float, climbable: bool) -> None:
+    graph = build_nav_graph(pair(dz=rise))
+    assert graph.has_edge(1, 2) is climbable
+    if climbable:
+        assert graph[1][2]["kind"] == "jump"
+
+
+def test_a_ladder_climbs_at_the_engine_ladder_speed() -> None:
+    # The ladder starts and ends at the area centres, so the edge is the climb alone.
+    ladder = NavLadder(1, 32.0, (550.0, 50.0, 240.0), (50.0, 50.0, 0.0), 240.0, 0, 2, 0, 0, 0, 1)
+    graph = build_nav_graph(mesh([area(1, 0.0), area(2, 500.0, 240.0)], (ladder,)))
+    assert graph[1][2]["time"] == pytest.approx(240.0 / 120.0)
+    assert graph[2][1]["time"] == pytest.approx(240.0 / 120.0)
+
+
 def test_ladders_link_bottom_and_top_areas_in_both_directions() -> None:
     ladder = NavLadder(1, 32.0, (0.0, 0.0, 200.0), (0.0, 0.0, 0.0), 200.0, 0, 2, 0, 0, 0, 1)
     graph = build_nav_graph(mesh([area(1, 0.0), area(2, 500.0, 200.0)], (ladder,)))

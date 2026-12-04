@@ -79,6 +79,10 @@ NAV_AREA_MAX_SIDE = NAV_GRID_UNITS * NAV_AREA_MAX_CELLS
 NAV_COMMANDS = ("sv_cheats 1", f"nav_area_max_size {NAV_AREA_MAX_CELLS}", "nav_generate")
 # A round counts when it reaches its length, or ends with Round_Win after this long.
 MIN_ROUND_WIN_MINUTES = 5
+# ``mp_roundtime`` is ``round_minutes * 60`` seconds for each objective: the game resets the clock at each
+# capture. Our own cutoff only guards against a game that never ends the round, so it sits this many seconds
+# above the longest possible round (every objective running its full time).
+CUTOFF_MARGIN_SECONDS = 60
 CONSOLE_TAIL_LINES = 50
 SECURITY = "security"
 INSURGENT = "insurgent"
@@ -147,13 +151,20 @@ ROUND_TIMING = RoundTiming()
 RESEND_COMMANDS = ("mp_waitingforplayers_cancel 1", "mp_restartround 1")
 
 
-def round_recipe(bots_per_team: int, security_bots: int | None = None) -> list[str]:
+def round_time_command(round_minutes: int) -> str:
+    """The setting that gives the round its length; the game ends the round when it runs out."""
+    return f"mp_roundtime {round_minutes * 60}"
+
+
+def round_recipe(bots_per_team: int, security_bots: int | None = None, round_minutes: int = 15) -> list[str]:
     """The console commands that start a bot round; sent one line at a time once the console is quiet.
 
-    ``security_bots`` sets the Security count when it differs from ``bots_per_team``, the Insurgent count."""
+    ``security_bots`` sets the Security count when it differs from ``bots_per_team``, the Insurgent count.
+    ``round_minutes`` becomes the game's own time limit for each objective."""
     return [
         "log on",
         "sv_logecho 1",
+        round_time_command(round_minutes),
         "mp_checkpoint_counterattack_disable 1",
         "ins_bot_count_checkpoint 4",
         "mp_coop_ai_teammates 1",
@@ -174,9 +185,9 @@ FIND_BOT_COMMANDS = "find ins_bot"
 PUSH_ADD = {SECURITY: "ins_bot_add 1", INSURGENT: "ins_bot_add_t2 1"}
 
 
-def push_setup_commands() -> list[str]:
+def push_setup_commands(round_minutes: int = 15) -> list[str]:
     """What is sent again after the nav-load restart, which drops everything sent before it."""
-    return ["log on", "sv_logecho 1", FIND_BOT_COMMANDS]
+    return ["log on", "sv_logecho 1", round_time_command(round_minutes), FIND_BOT_COMMANDS]
 
 
 # The console command whose output lists every ``mp_`` setting the server knows.
@@ -765,11 +776,19 @@ def is_round_win(line: str) -> bool:
     return line.startswith("L ") and '"Round_Win"' in line
 
 
-def round_over(elapsed_seconds: float, round_minutes: int, line: str | None) -> str | None:
-    """Why the round is over, or ``None`` while it runs; ``elapsed_seconds`` is game time."""
+def round_cutoff_seconds(round_minutes: int, stages: int = 1) -> float:
+    """Game seconds after which our cutoff ends a round the game is still running."""
+    return max(1, stages) * round_minutes * 60 + CUTOFF_MARGIN_SECONDS
+
+
+def round_over(elapsed_seconds: float, round_minutes: int, line: str | None, stages: int = 1) -> str | None:
+    """Why the round is over, or ``None`` while it runs; ``elapsed_seconds`` is game time.
+
+    A round that captured objectives can win after ``round_minutes * 60``, so a Round_Win never counts as
+    a time end; only our cutoff (``round_cutoff_seconds``) does."""
     if line is not None and is_round_win(line) and elapsed_seconds >= MIN_ROUND_WIN_MINUTES * 60:
         return "round_win"
-    if elapsed_seconds >= round_minutes * 60:
+    if elapsed_seconds >= round_cutoff_seconds(round_minutes, stages):
         return "time"
     return None
 

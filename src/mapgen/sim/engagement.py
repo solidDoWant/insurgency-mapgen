@@ -23,6 +23,7 @@ import numpy as np
 import numpy.typing as npt
 
 from mapgen.sim.core import TICK, Batch, Bools, Floats
+from mapgen.sim.map import crouch_only
 from mapgen.sim.settings import EngagementParams
 
 DEFAULT_PARAMS = EngagementParams()
@@ -80,7 +81,12 @@ class Engagement:
         assert self._half is not None
         stances = ["crouch" if spec.gait == "crouch" else "stand" for spec in batch.agents]
         shooter = np.array([p.lookup("shooter_stance", s) for s in stances])
-        target = np.array([p.lookup("target_stance", s) for s in stances])
+        # A player in a crouch-only area is crouched there, so it is a crouched target whatever its gait.
+        target = np.where(
+            crouch_only(batch.sim_map)[batch.area_index],
+            p.lookup("target_stance", "crouch"),
+            np.array([p.lookup("target_stance", s) for s in stances])[None, :],
+        )
 
         self._visible_for = np.where(sight, self._visible_for + TICK, 0.0)
         ready = sight & (self._visible_for >= p.reaction_time - TICK / 2)
@@ -92,7 +98,8 @@ class Engagement:
         d = np.take_along_axis(distance, nearest[..., None], axis=2)[..., 0]
         exposure = np.take_along_axis(self.exposure(batch, sight), nearest[..., None], axis=2)[..., 0]
         half = self._half[None, :]
-        rate = self._rate[None, :] * shooter[None, :] * target[nearest] * exposure / (1 + (d / half) ** 2)
+        target_factor = np.take_along_axis(target, nearest, axis=1)
+        rate = self._rate[None, :] * shooter[None, :] * target_factor * exposure / (1 + (d / half) ** 2)
         chance = np.where(has, 1 - np.exp(-rate * TICK), 0.0)
 
         now = batch.time

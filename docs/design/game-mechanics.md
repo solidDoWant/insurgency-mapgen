@@ -83,9 +83,9 @@ The column "Map evaluation" says **yes** if the mechanic can make one map play d
 | Speeds | Prone 54, crouch walk 46, crouch run 108, walk 80, run 170, sprint 288 units per second. Side step 0.60, back step 0.65. Weight changes acceleration and friction a little. | theater player: `speed/speed_prone`, `speed_crouch_walk`, `speed_crouch_run`, `speed_walk`, `speed_run`, `speed_sprint`, `frac_side_move`, `frac_back_move`, `*ByWeight`. | **yes** | **In** (the movement speeds are a fixed human limit). |
 | Sprint stamina | Stamina is 120 for a light kit and 40 for the heaviest, between by weight. Sprint takes 2.5 per second, regain is 2.5 per second, a jump takes 15, damage takes 0.25 per point. | theater player: `stamina/StaminaMaxByWeight`, `stamina_sprint_take`, `stamina_regain`, `stamina_jump_take`, `stamina_dmg_take`. | yes (long open runs) | **Later.** Add it with the kit weight, because weight sets the stamina. |
 | Lean | Lean offsets are 14, 11 and 8 (left) and 27, 25 and 8 (right) by stance. Lean speed is 3.8. | theater player: `lean/lean_left_offset_stance`, `lean_right_offset_stance`, `LeanSpeedByWeight`. | yes (peeking) | **Out** for now (design part 8). The "peek" primitive covers it. |
-| Crouch and prone | Speeds above. Prone limits the turn. Crouch gives the target factor 0.7 in the model. | theater player: `turning/*`. | yes (cover height) | **In** for stand and crouch. **Later** for prone. |
+| Crouch and prone | Speeds above. Prone limits the turn. Crouch gives the target factor 0.7 in the model. In a crouch-only nav area (attribute `CROUCH`), the simulator takes every player as crouched: its eye is at `exposure.CROUCH_EYE_HEIGHT` (40 units) for sight, and it gets the crouched target factor. | theater player: `turning/*`. | yes (cover height) | **In** for stand and crouch. **Later** for prone. |
 | Slide | A sprint of 1.2 s or more, then crouch, ends in a slide (the "baseball slide"). The theaters set a distance and a speed by weight. | The owner. theater player: `slide/min_sprint_time`, `slide/DistanceByWeight`, `slide/SpeedByWeight`. Distance, duration, speed over time, eye height, stance at the end, fire and aim while sliding, the pause between slides and the effect of a slope: **pending engine measurement** (the measurement puppet's `slide` lines). The game state that shows a slide (a netprop) is not known yet. tug2 reads only `m_iCurrentStance` (0, 1 or 2). | yes (open gaps) | **Later** for the simulator core. **In** for the curriculum's L0 movement skills when the values are measured. |
-| Ladders, jump height, mantling | Climb speed is 120 units per second. Jump height is an engine constant with no cvar. The game has no mantle. | Engine cvars: `ladder_climb_speed` 120, `ladder_mountdot` 0.5, `ladder_horizon` -0.3. Standing jump apex: **49.75 units, measured in the engine** by the measurement puppet on `fixture_measure` (builder `sha-fb647cef20d6`, 5 tries, #749). The game has no mantle or vault: the `hold` and `double` mantle inputs clear exactly the ledges a standing jump clears. The highest ledge a standing jump clears is **48 units** (ledges at 32, 36, 40, 44 and 48 cleared; 52 to 88 not), measured by the measurement puppet on `fixture_measure` (builder `sha-91b5397`, #749). A crouch-jump clears **48 units**, the same as a standing jump: the `hold`, `double` and `crouch` inputs all clear 48 and none clears 52 or more (builder `sha-4b8bc62`, #749). **Ledge rule for the generator:** the maximum climbable ledge is 48 units. Cover, steps and ledges a player must climb are at most 48 units high, or clearly unclimbable (64 units or more); heights from 49 to 63 are not allowed on a route. | yes (some maps use ladders) | **Later.** Nav links over ladders already use a fixed cost. Change it when the heights are measured. |
+| Ladders, jump height, mantling | Climb speed is 120 units per second. Jump height is an engine constant with no cvar. The game has no mantle. | Engine cvars: `ladder_climb_speed` 120, `ladder_mountdot` 0.5, `ladder_horizon` -0.3. Standing jump apex: **49.75 units, measured in the engine** by the measurement puppet on `fixture_measure` (builder `sha-fb647cef20d6`, 5 tries, #749). The game has no mantle or vault: the `hold` and `double` mantle inputs clear exactly the ledges a standing jump clears. The highest ledge a standing jump clears is **48 units** (ledges at 32, 36, 40, 44 and 48 cleared; 52 to 88 not), measured by the measurement puppet on `fixture_measure` (builder `sha-91b5397`, #749). A crouch-jump clears **48 units**, the same as a standing jump: the `hold`, `double` and `crouch` inputs all clear 48 and none clears 52 or more (builder `sha-4b8bc62`, #749). **Ledge rule for the generator:** the maximum climbable ledge is 48 units. Cover, steps and ledges a player must climb are at most 48 units high, or clearly unclimbable (64 units or more); heights from 49 to 63 are not allowed on a route. | yes (some maps use ladders) | **In.** The nav graph and the simulator use a climb speed of 120 units per second (`navgraph.LADDER_SPEED`) and a highest climbable rise of 48 units (`navgraph.JUMP_HEIGHT`). |
 
 ## Explosives (decision 72)
 
@@ -117,8 +117,78 @@ What the map changes: whether a blast reaches around a corner, and where a throw
 | Counterattack | After a capture, the defenders push back for a limited time. The owner's servers allow it. The round server turns it off. Durations: 40 to 150 s on the owner's servers (`sm_respawn_min_counter_dur_sec`, `sm_respawn_max_counter_dur_sec`), final counterattack 180 s (code default `sm_respawn_final_counter_dur_sec`). | respawn cfg: `sm_respawn_counterattack_type`, `sm_respawn_min_counter_dur_sec`, `sm_respawn_max_counter_dur_sec`. | yes | **In** as a switch. Engine defaults on the round server: `mp_checkpoint_counterattack_duration` 65 and `_duration_finale` 120, `_delay` 12 and `_delay_finale` 20, `_capture_speedup` 2.0, `_wave_finale` 60. The simulator settings (durations 65 and 120, delays 12 and 20, speed-up 2.0) match. |
 | Reinforcement waves | The defenders get lives by player count (15 per player on the owner's servers). Below a threshold, a reinforcement timer starts (360 s first, 300 s later; code defaults). | respawn cfg: `sm_respawn_lives_team_ins_player_count_NN`. bm2_respawn: `sm_respawn_reinforce_time`, `sm_respawn_reinforce_time_subsequent`, `sm_respawn_reinforce_multiplier`, `sm_respawn_reinforce_multiplier_base`. | yes | **In.** |
 | Player lives and respawn | Security has 1 life (`sm_respawn_lives_team_sec`). A downed player waits 25 s for a respawn. Defenders respawn after 1 s. | respawn cfg: `sm_respawn_lives_team_sec`, `sm_respawn_delay_team_sec`, `sm_respawn_delay_team_ins`. Round setting: `mp_roundlives 2` in server cfg. | yes | **In.** |
-| Round time | 900 s. | checkpoint cfg: `mp_roundtime`. | no | **In.** |
+| Round time | 900 s for each objective: the game resets the clock at each capture. | checkpoint cfg: `mp_roundtime`; the reset was confirmed by the operator. | no | **In.** |
+| Time added per capture | None found. | No cvar adds time per capture in the stock checkpoint cfg or in tug2 (the trace's cvar list holds `mp_roundtime` and `mp_timer_` only). The owner's servers are not yet confirmed. | no | **Out** until a cvar is found. |
 | Bot count | 10 to 24 bots, scaled by player count (live range). | checkpoint cfg: `ins_bot_count_checkpoint_min`, `_max`. | no | **In** as the defender counts. |
+
+## Doors and breakable objects
+
+The `doors` analyzer lists them for each map (`mapgen analyze doors`). Flag meanings come from the Source SDK FGD for each class, not from the game files; the operator confirms them in game.
+
+| Mechanic | What it does | Source | Map evaluation | Decision |
+|---|---|---|---|---|
+| Doors | `prop_door_rotating`, `func_door` and `func_door_rotating`. A player opens one by touch, by use, or not at all (a trigger or script opens it). It may close by itself after a delay, may start locked or open, and swings or slides at a set speed. Sight is blocked while it is closed. | `doors` analyzer output: `opening_modes`, `auto_close_delay`, `locked`, `speed`, `open_angle`. | yes (a closed door blocks sight and costs time) | **In**, for the simulator map and the puppets. The map gets a state per door, closed or open. Sight is blocked while it is closed. A closed door costs time to pass, by its opening mode. |
+| Breakable glass and thin breakables | `func_breakable_surf` and `func_breakable` with glass or a thin material. Bullets or explosives break them, by health and material. | `doors` analyzer output: `breakables`, `broken_by`, `material`, `health`. | yes (sight and cover) | **In** with sight going **through** them, as today. A flag makes them block sight until broken. |
+| Destructible cover | Breakable props and brushes that explosives destroy. | `doors` analyzer output: `breakables`. | yes | **Later.** |
+
+Open question for the owner: should generated maps place doors or breakable objects at all? No decision yet. The generator places none today.
+
+## Lights, lasers and night vision
+
+Lights and lasers change who sees whom. The simulator's sight has no lighting today. The decisions in the last column come from the operator.
+
+| Mechanic | What it does | Source | Map evaluation | Decision |
+|---|---|---|---|---|
+| Flashlight attachment | A weapon upgrade in the `siderail` slot with the ability `flashlight`. The theater has one upgrade per weapon group: rail, band, shotgun, pistol, and one for a black Glock 33 pistol. Insurgent kits in the default and the 10, 12 and 14 player medic-bomber theaters use the upgrade `ins_flashlight`. | theater weapon upgrades: `base_flashlight`, `base_flashlight_pistol`, `siderail_flashlight_*`. Insurgent kits: `weapon_upgrade` `ins_flashlight`. | yes, only on dark maps | **In** for the simulator, as a light level (see below), and **in** for the traces (`light` event). |
+| Laser sight attachment | A `siderail` upgrade with the ability `lasersights`. One per weapon group: rail, band, security shotgun, insurgent shotgun, pistol, black Glock 33 pistol. The base weapon file also names `attachment_laserpointer` as `laser`. | theater weapon upgrades: `base_lasersight`, `base_lasersight_pistol`, `siderail_lasersight_*`. theater weapon: `attachment_laserpointer`. | yes, only on dark maps | **In** for the traces; **in** for the simulator as a lit target (below). |
+| Combined light and laser | A weapon upgrade with both abilities (`flashlight, lasersights`) exists in the theater, but it is commented out. | theater weapon upgrades: `base_laserflashlight`, `base_laserforegrip` (both commented out). | no | **Out.** Not loaded. |
+| Do others see a beam or a dot, and how far | **Unknown.** The theater names a particle (`particle_attach` `Laser`) and a world model, but no range, colour or width. | none in the files agents can read. | yes | Fit from engine rounds (**pending operator**). |
+| Does a light blind | **Unknown.** The theater has no blind or flash value for a flashlight. | none | yes | The simulator models it as a harder aim for a viewer who faces a lit light (below); the strength is fitted. |
+| Round server rule | `mp_flashlight` is 0 on the round server. Whether it also turns off the weapon flashlight is **unknown**. | checkpoint cfg: `mp_flashlight`. | yes | **Pending operator.** |
+| Bot flashlights | A cvar sets the share of bots that carry a flashlight; the live value is **pending operator**. | `plugins/sourcemod/scripting/bot_flashlights.sp`. | yes, only on dark maps | **Later**, with lighting. |
+| Night-vision goggles, kit | A gear item in the `accessory` slot, cost 0, weight 0, one for security (`sec_nightvision`) and one for insurgents (`ins_nightvision`). They are in the theater under the condition `?nightmap`, so the game offers them only on maps it flags as night maps. How a map gets that flag is **unknown**. A gear slot holds one item, so the goggles take the slot of a sling. | theater gear: `sec_nightvision`, `ins_nightvision`, block `?nightmap`; keys `gear_slot`, `gear_cost`, `gear_weight`, `entity` `nvg`. | yes, only on night maps | **Out for now, revisit** when map-run data shows how often night maps are played. |
+| Night-vision goggles, test server | The test server's theaters (`theater_tug_nvg_default*.theater`) let every security class buy `sec_nightvision` on any map. The insurgent goggles stay out, because insurgents are bots in Checkpoint. | `theaters/src/theater_tug_nvg_default.theater`. | no (same on every map) | **Out.** |
+| Night-vision effect | A screen material, a fade in of 0.3 s and out of 0.5 s, a tone-map value of 170, dust power 1.2, and on and off sounds. Whether lights or lasers interact with the goggles (for example a laser that only the goggles show) is **unknown**. | theater gear, block `settings`: `fade_in_time`, `fade_out_time`, `fade_in_tonemap`, `dust_power`. | yes, only on dark maps | **Out for now.** If it is modelled later, the goggles swap the darkness penalty for a narrower field of view. The human traces already carry `nvg` on and off. |
+
+### Lighting in the simulator (decision)
+
+Lighting is **in** for the simulator:
+
+- The simulator map gets a light level for each area.
+- Detection and aim get one multiplier on the detection range and on the reaction time.
+- The multiplier is best at medium light, worse in darkness, and much worse when the viewer faces a bright source: a strong light near the line of sight, or an enemy's lit flashlight pointed at them.
+- A target's own lit light or laser makes the target easier to see in the dark.
+- The strength is fitted from engine rounds. It is not set from the files.
+
+## Dark maps
+
+Everything here comes from the 13 stock maps in the corpus (names, numbers and key names only). The "Night key" column is the map script key `nightlighting`. The brightness columns are the fourth number of the BSP's `light_environment` keys `_light` (sun) and `_ambient` (sky light). The `light` column counts the point lights in the BSP.
+
+| Map | `nightlighting` | Sun brightness | Sky ambient brightness | `light` entities | Dark? | Issues night vision? |
+|---|---|---|---|---|---|---|
+| `buhriz_coop` | not set | 350 | 80 | 41 | unknown | unknown |
+| `contact_coop` | not set | 600 | 200 | 247 | unknown | unknown |
+| `district_coop` | not set | 300 | 300 | 231 | unknown | unknown |
+| `drycanal_coop` | not set | 250 | 200 | 352 | unknown | unknown |
+| `embassy_coop` | not set | 500 | 300 | 682 | unknown | unknown |
+| `heights_coop` | not set | 360 | 255 | 80 | unknown | unknown |
+| `market_coop` | not set | 600 | 225 | 187 | unknown | unknown |
+| `ministry_coop` | not set | 700 | 225 | 383 | unknown | unknown |
+| `revolt_coop` | not set | 200 | 85 | 420 | unknown | unknown |
+| `siege_coop` | not set | 600 | 200 | 152 | unknown | unknown |
+| `sinjar_coop` | not set | 300 | 80 | 102 | unknown | unknown |
+| `tell_coop` | not set | 600 | 160 | 112 | unknown | unknown |
+| `verticality_coop` | `0` | 300 | 200 | 186 | unknown | unknown |
+
+What the files decide:
+
+- **Night variants:** the corpus has no map with a night name or variant. All 13 are the `_coop` Checkpoint maps.
+- **The map script key:** only `verticality_coop` sets `nightlighting`, and it sets it to `0` (off). The other 12 do not set it. No map script turns it on.
+- **Sun and sky light:** every map has one `light_environment` with a sun brightness of 200 to 700 and a visible sky ambient. No map is set to a night sun value. A low value (`buhriz_coop`, `revolt_coop`, `sinjar_coop` have a sky ambient of 80 to 85) is the nearest sign of a dim map, but it does not decide the question.
+- **Night-vision issue:** the goggles are gated by the theater condition `?nightmap`. No map script key that sets it is known. So no map is **known** to issue them. The `?nightmap` flag may come from `nightlighting` or from the engine.
+- The `grid_dark` key in the `overview.txt` files is a map-overview drawing option, not a lighting setting. It is not evidence of a dark map.
+
+Facts the corpus does not decide, for the operator: which maps look dark in game; whether a map is a night map and gets the goggles; what `?nightmap` tests; whether `nightlighting` `1` is what turns it on; whether `mp_flashlight` 0 turns off weapon flashlights; and the range, colour and blinding effect of a flashlight beam and a laser.
 
 ## Fire support
 
@@ -144,7 +214,7 @@ What the map changes: whether a blast reaches around a corner, and where a throw
 | Mechanic | What it does | Source | Map evaluation | Decision |
 |---|---|---|---|---|
 | Footsteps and gunshots | Footsteps can be heard (`sv_footsteps 1` in the server cfg, `mp_footsteps` 1 on the round server). Bots hear a spotted enemy notice within 400. Bot hearing, engine default and bots cfg value (the cfg wins on the owner's servers): friendly death 100 (cfg 200, wins), silenced weapon sound reduction 0.35 (cfg 0.65, wins). Engine only (the cfg does not set them): grenade hearing range 3000, radio range 2000, flashbang effect max distance 750 and max time 10 s. Player hearing has no distance cvar: it is the sound levels in the soundscripts, **pending operator**. | server cfg: `sv_footsteps`. Engine cvars: `ins_bot_friendly_death_hearing_distance`, `bot_hearing_silenced_weapon_sound_reduction`, `bot_hearing_grenade_hearing_range`, `ins_bot_radio_range`, `bot_hearing_flashbang_effect_max_distance`, `_max_time`. bots cfg: `ins_bot_friendly_death_hearing_distance`, `ins_bot_enemy_seen_notify_distance`, `bot_hearing_silenced_weapon_sound_reduction`. | yes (it gives positions away) | **Out** at first (design part 8). Add it if the ranking test fails without it. |
-| Night and flashlights | The test server loads night-vision theaters (`theaters/src/theater_tug_nvg_default*.theater`). A cvar sets the share of bots that carry a flashlight; the main `.cfg` does not set it (plugin default), and the live value is **pending operator** (rcon). `mp_flashlight` is 0 on the round server. Whether the 13 stock maps or the generated maps are dark: **pending operator**. | `plugins/sourcemod/scripting/bot_flashlights.sp`. | yes, only on dark maps | **Out.** The generator makes lit greybox maps. |
+| Night and flashlights | The test server loads night-vision theaters (`theaters/src/theater_tug_nvg_default*.theater`). A cvar sets the share of bots that carry a flashlight; the main `.cfg` does not set it (plugin default), and the live value is **pending operator** (rcon). `mp_flashlight` is 0 on the round server. Lights, lasers, night vision and the dark maps have their own sections above. | `plugins/sourcemod/scripting/bot_flashlights.sp`. | yes, only on dark maps | **Out** for night vision (see above). Lighting is in. |
 
 ## Settings profiles
 

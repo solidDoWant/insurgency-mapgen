@@ -55,7 +55,8 @@ class GameSettings:
     wave_dpr_defenders_finale: float = 0.1
     # mp_wave_capture_increment: waves the attackers get for each capture.
     wave_capture_increment: int = 0
-    # mp_roundtime: round time in seconds (the game default is 210; our servers use 900).
+    # mp_roundtime: seconds for each objective (the game resets the clock at each capture; the game default is
+    # 210, our servers use 900).
     round_time: float = 900.0
     # Model choice: seconds an attacker must stay at a cache to destroy it.
     cache_destroy_time: float = 5.0

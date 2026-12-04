@@ -157,6 +157,9 @@ DEFAULT_CONFIG = {
     # that can fail for environment reasons is left out: it is re-run once unless its
     # failure report shows a test assertion failure (is_assertion_failure).
     "no_rerun_jobs": ["stage: lint", "stage: unit", "stage: docs", "stage: scoreboard"],
+    # A worker that handed back `wait-pr` on its own PR after a failed check is not started again for the same
+    # failure (same head, same failed check runs) until this many seconds pass.
+    "wait_own_pr_s": 1800,
     "failure_backoff_s": 120,
     "failure_backoff_max_s": 1800,
     "max_consecutive_failures": 3,
@@ -404,6 +407,12 @@ def pr_fingerprint(pr, reason: str) -> str:
     """Identifies what a worker saw when it handed back `pr-ready`: the PR head, the body and the reason it ran."""
     body = hashlib.sha256((pr.body or "").encode()).hexdigest()[:16]
     return f"{pr.head_sha}:{body}:{reason}"
+
+
+def ci_failure_fingerprint(pr) -> str:
+    """Identifies a PR's failed check: the head and the failed check runs on it."""
+    runs = sorted(str(f.get("check_id") or f.get("url") or f.get("name")) for f in pr.failed_runs)
+    return f"{pr.head_sha}:{','.join(runs)}"
 
 
 def parse_issue(node: dict) -> Issue:
@@ -893,13 +902,24 @@ def build_plan(snap: Snapshot, state: dict, cfg: dict, holds: dict, now: dt.date
     def waiting_on_open_pr(key, own=None):
         """The open PR a session's last handoff (`wait-pr`) waits on, else None.
 
-        Waiting on `own`, the PR being routed, never counts: its CI result is final (failed), so
-        nothing else will wake the worker.
+        Waiting on `own`, the PR being routed, does not count here: see `own_failure_handled`.
         """
         handoff = (sessions.get(key) or {}).get("handoff") or {}
         if handoff.get("state") == "wait-pr" and handoff.get("pr") in snap.prs and handoff.get("pr") != own:
             return handoff["pr"]
         return None
+
+    def own_failure_handled(key, pr):
+        """True when the worker already handed back `wait-pr` on this PR for this very failure (same head and
+        failed check runs) less than `wait_own_pr_s` ago: it waits for a re-run, so a poll must not start it again.
+        A new check run, a new head or the time limit makes the PR routable again."""
+        sess = sessions.get(key) or {}
+        handoff = sess.get("handoff") or {}
+        seen = sess.get("wait_own") or {}
+        at = parse_iso(seen.get("at"))
+        return bool(handoff.get("state") == "wait-pr" and handoff.get("pr") == pr.number
+                    and seen.get("fp") == ci_failure_fingerprint(pr)
+                    and at and (now - at).total_seconds() < cfg["wait_own_pr_s"])
 
     # PR jobs (tiers 1-3).
     for pr in sorted(snap.prs.values(), key=lambda p: issue_sort(pr_issue(p))):
@@ -944,6 +964,8 @@ def build_plan(snap: Snapshot, state: dict, cfg: dict, holds: dict, now: dt.date
                         issue, pr.number, claims))
             elif pr.check == "failure" and waiting_on_open_pr(worker_key, pr.number):
                 plan.skipped.append((target, f"worker waiting on PR #{waiting_on_open_pr(worker_key, pr.number)}"))
+            elif pr.check == "failure" and own_failure_handled(worker_key, pr):
+                plan.skipped.append((target, "worker waiting for a re-run of this failure"))
             elif pr.check == "failure":
                 reruns = state.get("ci_reruns", {}).get(str(pr.number), {})
                 failed = ", ".join(f"{f['name']} ({f['url']})" for f in pr.failed_runs) or "see the checks tab"
@@ -987,6 +1009,8 @@ def build_plan(snap: Snapshot, state: dict, cfg: dict, holds: dict, now: dt.date
                         issue, pr.number, claims))
             elif pr.check == "failure" and waiting_on_open_pr(worker_key, pr.number):
                 plan.skipped.append((target, f"worker waiting on PR #{waiting_on_open_pr(worker_key, pr.number)}"))
+            elif pr.check == "failure" and own_failure_handled(worker_key, pr):
+                plan.skipped.append((target, "worker waiting for a re-run of this failure"))
             elif pr.check == "failure":
                 failed = ", ".join(f"{f['name']} ({f['url']})" for f in pr.failed_runs) or "see the checks tab"
                 add(Job(worker_key, "issue-worker", 2, sort, "CI failed on the PR",
@@ -1615,6 +1639,10 @@ class Scheduler:
                 sess["pr_ready"] = run["fingerprint"]
             else:
                 sess.pop("pr_ready", None)
+            if handoff and handoff["state"] == "wait-pr" and handoff.get("pr") == run.get("pr") and run.get("ci_fp"):
+                sess["wait_own"] = {"fp": run["ci_fp"], "at": iso(now)}
+            else:
+                sess.pop("wait_own", None)
             for k in ("interrupted", "interrupted_started", "interrupted_logs"):
                 sess.pop(k, None)
             self.state["failures"].pop(key, None)
@@ -1839,6 +1867,7 @@ class Scheduler:
                "special_id": job.special_id, "tier": job.tier}
         if job.pr and job.pr in snap.prs:
             run["fingerprint"] = pr_fingerprint(snap.prs[job.pr], job.reason)
+            run["ci_fp"] = ci_failure_fingerprint(snap.prs[job.pr])
         # Record before spawning: a crash in between is recovered by marker.
         self.state["running"][job_id] = run
         self.save_state()

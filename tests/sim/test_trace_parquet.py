@@ -13,7 +13,12 @@ import pytest
 
 from mapgen.cli import main
 from mapgen.sim.trace import TraceError, convert_trace, load_trace, read_trace
-from mapgen.sim.trace_parquet import write_copy
+from mapgen_trace.parquet import write_copy
+from tests.sim.test_trace_v2 import (
+    with_item_and_misc_events,
+    with_ladder_and_jump,
+    with_timer_blind_and_light_events,
+)
 
 V2 = Path(__file__).parents[1] / "fixtures" / "human_trace" / "round_v2.json.gz"
 TABLES = ("samples", "events", "players")
@@ -119,3 +124,62 @@ def test_field_an_event_type_does_not_have_is_refused(tmp_path: Path) -> None:
     pq.write_table(table.set_column(index, "reason", pa.array(reasons, pa.string())), path)
     with pytest.raises(TraceError, match="events table row 0: round_start has no field 'reason'"):
         read_trace(path)
+
+
+def test_grenade_events_cooked_and_sliding_round_trip(tmp_path: Path) -> None:
+    doc = document()
+    a = doc["players"][0]["id"]
+    at = next(i for i, e in enumerate(doc["events"]) if e["type"] == "throw")
+    doc["events"][at:at] = [
+        {"t": 8.5, "type": "rack", "player": a, "weapon": "weapon_m4a1"},
+        {"t": 8.6, "type": "pin_pulled", "player": a, "weapon": "weapon_m67"},
+        {"t": 8.8, "type": "throw_cancelled", "player": a, "weapon": "weapon_m67"},
+    ]
+    doc["events"][at + 3]["cooked"] = 2.5
+    doc["players"][0]["lives"][0]["samples"][3][8] = 3
+    doc["events"].insert(
+        at + 4,
+        {
+            "t": 9.0,
+            "type": "throw",
+            "player": a,
+            "weapon": "weapon_m67",
+            "origin": [1.0, 2.0, 3.0],
+            "dropped": True,
+            "cooked": 1.5,
+        },
+    )
+    source = tmp_path / "in.json"
+    source.write_text(json.dumps(doc))
+    written = convert_trace(source, tmp_path / "round")
+    expected = load_trace(source)
+    assert expected.events[at + 3].cooked == 2.5
+    assert expected.events[at + 4].dropped is True
+    assert expected.events[at + 4].dir is None
+    for path in written:
+        assert load_trace(path) == expected
+    assert pq.read_table(tmp_path / "round.events.parquet").schema.field("cooked").nullable
+
+
+def test_item_and_misc_events_round_trip_through_parquet(tmp_path: Path) -> None:
+    source = tmp_path / "in.json"
+    source.write_text(json.dumps(with_item_and_misc_events()))
+    expected = load_trace(source)
+    for path in convert_trace(source, tmp_path / "round"):
+        assert load_trace(path) == expected
+
+
+def test_ladder_stance_and_jump_event_round_trip_through_parquet(tmp_path: Path) -> None:
+    source = tmp_path / "in.json"
+    source.write_text(json.dumps(with_ladder_and_jump()))
+    expected = load_trace(source)
+    for path in convert_trace(source, tmp_path / "round"):
+        assert load_trace(path) == expected
+
+
+def test_timer_hammer_blinded_light_and_nvg_events_round_trip_through_parquet(tmp_path: Path) -> None:
+    source = tmp_path / "in.json"
+    source.write_text(json.dumps(with_timer_blind_and_light_events()))
+    expected = load_trace(source)
+    for path in convert_trace(source, tmp_path / "round"):
+        assert load_trace(path) == expected

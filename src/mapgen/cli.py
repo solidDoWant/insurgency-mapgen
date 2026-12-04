@@ -53,7 +53,7 @@ from mapgen.build.vmf import BuiltMap, build_map
 from mapgen.corpus import CORPUS_ENV, DEFAULT_CORPUS, default_corpus_dir
 from mapgen.corpus.importer import CorpusImportError, import_corpus
 from mapgen.corpus.manifest import ManifestError, read_manifest, verify
-from mapgen.corpus.run import format_timings, run_corpus
+from mapgen.corpus.run import DEFAULT_JOBS, format_timings, run_corpus
 from mapgen.generate.brief import BriefError, dump_brief, load_brief, new_brief
 from mapgen.generate.gate import STREAK_FILE, TARGET, git_commit, run_gate
 from mapgen.generate.llm import LLM as LanguageModel
@@ -770,7 +770,9 @@ def _add_run_parser(corpus_commands: "argparse._SubParsersAction[argparse.Argume
             "Maps run in parallel worker processes. Prints the time spent per analyzer."
         ),
     )
-    run_parser.add_argument("--jobs", type=int, default=os.cpu_count() or 1, help="worker processes (default: CPUs)")
+    run_parser.add_argument(
+        "--jobs", type=int, default=DEFAULT_JOBS, help=f"worker processes (default: {DEFAULT_JOBS})"
+    )
     run_parser.add_argument(
         "--out", type=Path, default=DEFAULT_RUN_OUT, help=f"output folder (default: {DEFAULT_RUN_OUT})"
     )

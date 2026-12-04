@@ -26,9 +26,7 @@ from mapgen.analyze.output import dumps
 from mapgen.sim.calibrate import (
     ATTACK,
     DEFEND,
-    SAMPLE_SECONDS,
     CalibrationError,
-    RoundRecord,
     distributions,
     emd,
     km_median,
@@ -39,6 +37,7 @@ from mapgen.sim.calibrate import (
 from mapgen.sim.evolve import EvolveError, EvolveMap, decode, default_vector, genome_vector, names
 from mapgen.sim.jaxlayered import layered_policies
 from mapgen.sim.jaxplay import JaxPlayError, KillLog, SampleLog, play, ray_map
+from mapgen_trace.record import SAMPLE_SECONDS, RoundRecord
 
 PLAN_SCHEMA: Final = "sim-confirmation-plan"
 REPORT_SCHEMA: Final = "sim-confirmation"

@@ -657,3 +657,37 @@ def test_a_puppet_that_keeps_walking_keeps_its_route() -> None:
 
     assert targets
     assert len(set(targets)) == 1
+
+
+def _recovering_requests(seconds: float, spot: Vec3, asides: tuple[Vec3, Vec3]) -> list[bytes]:
+    """One puppet pinned at `spot` that, as the plugin's stuck recovery does, jumps and steps aside for half a
+    second after each second without moving, each time to the other of `asides`, and comes back."""
+    out = []
+    for i in range(int(seconds * 10)):
+        t = round(0.1 * (i + 1), 1)
+        phase, cycle = i % 15, i // 15
+        position = asides[cycle % 2] if phase >= 10 else spot
+        puppet = replace(_observation(12, t, 50.0, False), position=position)
+        out.append(write_request(PuppetStep(ATTACK, t, (puppet,))))
+    return out
+
+
+@pytest.mark.parametrize(
+    ("spot", "asides"),
+    [
+        ((50.0, 100.0, 0.0), ((50.0, 140.0, 40.0), (50.0, 60.0, 40.0))),
+        # The step to one side ends in the next nav area of the upper lane.
+        ((90.0, 100.0, 0.0), ((110.0, 140.0, 40.0), (70.0, 60.0, 40.0))),
+    ],
+)
+def test_a_puppet_pinned_at_one_spot_through_its_stuck_recoveries_is_sent_by_another_neighbour(
+    spot: Vec3, asides: tuple[Vec3, Vec3]
+) -> None:
+    brain = PuppetBrain(two_route_map(), JaxScriptedAttackerFactory(), SEED)
+    targets = _walk_targets(brain, _recovering_requests(30.0, spot, asides))
+
+    assert targets
+    graph = two_route_map().graph()
+    shortest, other = (tuple(graph.nodes[a]["position"]) for a in (5, 2))
+    assert targets[0] == shortest
+    assert other in targets

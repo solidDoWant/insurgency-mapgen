@@ -28,7 +28,7 @@ from typing import Any, Final
 import numpy as np
 
 from mapgen.analyze.output import dumps
-from mapgen.sim.calibrate import ATTACK, DEFEND, CalibrationError, RoundRecord, _objectives, ranking_metrics, unpack
+from mapgen.sim.calibrate import ATTACK, DEFEND, CalibrationError, ranking_metrics, unpack
 from mapgen.sim.jaxplay import DefenderTally, JaxPlayError, play, ray_map
 from mapgen.sim.jaxscripted import scripted_policies
 from mapgen.sim.jaxstock import FitInputs
@@ -36,6 +36,8 @@ from mapgen.sim.map import SimMap, SimMapError, build_sim_map
 from mapgen.sim.parallel import play_split
 from mapgen.sim.routes import DEFAULT_PARAMS, stage_routes
 from mapgen.sim.sanity import FLAGS, RoundFlags, flags_block
+from mapgen_trace.record import RoundRecord
+from mapgen_trace.record import objectives as _objectives
 
 THRESHOLDS_SCHEMA: Final = {"name": "sim-thresholds", "version": 1}
 VERDICT_SCHEMA: Final = {"name": "sim-verdict", "version": 1}

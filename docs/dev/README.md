@@ -21,11 +21,12 @@ If the analyzer reads the nav, it can read a replacement nav. The framework give
 
 ## Simulator map
 
-`mapgen sim map <bsp> [--out DIR]` writes two files: `<out>/<name>.simmap.json` and `<out>/<name>.simvis.npy`. The default `--out` is `$MAPGEN_SIM_CACHE`, or `/workspace/sim-cache` when that variable is not set. Simulator files of stock maps go in that cache and never in the repository. The command reads the `.nav` and the `.txt` map script next to the BSP, through the nav parser, the nav graph and the objective graph. The JSON file has `schema` (`sim_map`, version 2), `map`, `nav_sha256` (the SHA-256 digest of the input `.nav`), `attacking_team` and:
+`mapgen sim map <bsp> [--out DIR]` writes two files: `<out>/<name>.simmap.json` and `<out>/<name>.simvis.npy`. The default `--out` is `$MAPGEN_SIM_CACHE`, or `/workspace/sim-cache` when that variable is not set. Simulator files of stock maps go in that cache and never in the repository. The command reads the `.nav` and the `.txt` map script next to the BSP, through the nav parser, the nav graph and the objective graph. The JSON file has `schema` (`sim_map`, version 4), `map`, `nav_sha256` (the SHA-256 digest of the input `.nav`), `attacking_team` and:
 
 - `areas`: every nav area with `id`, `center`, `attributes`, `corners` (north-west, north-east, south-east, south-west) and `place`.
 - `edges`: every way to walk from one area to another, with `distance` (units), `seconds` (at the game's speeds) and `kind` (`walk`, `jump`, `drop` or `ladder`).
 - `stages`: for each stage, the `objective` (`kind`, `position`, `nav_areas`), the `attacker_spawn` and `defender_spawn` zones (`name`, `team`, `spawn_points`, `nav_areas`) and any `problems`.
+- `doors`: every door, and every glass or thin breakable, from the `doors` analyzer's reader. Each has `entity` (its index in the entity lump), `kind` (`door` or `breakable`), `mins` and `maxs` (its box), `opening_mode` (`touch`, `use` or `none`), `locked`, `closed` (the state at round start) and `crossings`. The `crossings` are the connected area pairs whose center-to-center line crosses the box. `mapgen.sim.doors.apply_doors` turns them into changes to the edges and the sight matrices. The reader does not read files of an older version. Their ray matrices put the eyes at the standing height in crouch-only areas too. Rebuild them with `mapgen sim map`.
 
 The `.npy` file holds the nav visibility. It is one NumPy record with two fields. `nav_sha256` is the same digest as in the JSON file. `visible` is a matrix of `np.packbits` rows in the order of `areas`: bit `j` of row `i` is set when area `i` sees area `j`. The reader refuses a pair of files whose digests are different.
 

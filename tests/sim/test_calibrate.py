@@ -14,7 +14,6 @@ from mapgen.sim.calibrate import (
     PARAMETERS,
     CalibrationError,
     MapInput,
-    RoundRecord,
     calibrate,
     distributions,
     emd,
@@ -27,6 +26,7 @@ from mapgen.sim.calibrate import (
     tau,
 )
 from mapgen.sim.jaxbatch import loop_traces
+from mapgen_trace.record import RoundRecord
 from tests.sim.support import OPEN_AIR
 from tests.sim.test_scripted import two_route_map
 
