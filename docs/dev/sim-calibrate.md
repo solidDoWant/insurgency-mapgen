@@ -15,7 +15,17 @@ The command reads two things.
 
 1. It picks the held-out maps (4 by default) with `--split-seed`. The other maps are the fit maps.
 2. It fits ten parameters with scipy `differential_evolution` and the seed `--seed`. The parameters and their bounds are in `PARAMETERS` (the same table as `FIT_PARAMETERS` in `mapgen.sim.jaxstock`) and in the report. Five are for the scripted attackers and the shared engagement model. Five are for the stock defenders. The loss is the sum of the EMDs of the fit maps. The fit measures occupancy and kill locations on 256-unit cells, and the report measures them on 64-unit cells. The report header records both cell sizes, and the generations and population of the fit (4 and 2 by default). Each EMD is divided by the EMD between the two engine runs of the same map.
-3. It plays `--rounds` simulated rounds (200) on every map with the fitted values, and writes the report to `--out`.
+3. It plays `--rounds` simulated rounds (200) on every map with the fitted values, and writes the report to `--out`. It plays each map in batches of `REPORT_CHUNK` rounds (25), so the peak memory does not grow with `--rounds`. The rounds and their seeds do not depend on the batch size, so the report is the same for any size. It prints a line to stderr when each map starts and when each batch ends, with the elapsed seconds and the peak memory of the process.
+
+## Memory
+
+Measured on the VM (CPU, 2 maps `market_coop` and `ministry_coop`, `--max-iterations 1 --population 1`):
+
+- The fit: peak 1.45 GiB.
+- Playing the 200 report rounds of a map in batches of 25: peak 1.54 GiB, about 17 seconds a batch after the first.
+- Measuring the distances of a map (the EMD of the 64-unit occupancy cells): peak 5.4 GiB and about 10 minutes, with no output until it ends. This step, not the play, sets the peak memory of the command. The log line `measuring the distances` marks its start.
+
+Size the calibration pool for about 6 GiB for each calibration.
 
 Each run folder's `summary.json` records the server rules of the baseline (`rules`, see `docs/user/build-summary.md`). The simulator plays the `round-server` profile: counterattacks off, no reinforcement waves, a fixed number of bots. The command refuses a run folder whose recorded profile, `counterattack_disabled`, `reinforcement_waves` or `bots_scale_with_players` differs, and names the rule. It does not fit such a baseline. A summary written before the rules were recorded loads, and the report lists it under `rules.runs_without_recorded_rules`. Bot counts and the round time follow the engine runs and are not compared.
 

@@ -696,6 +696,7 @@ def calibrate(
             count = min(report_chunk, rounds - first)
             sim_records += simulate(item, fitted, rounds=count, seed=seed, first_round=first, flags=played_flags)
             progress(f"report: {n} rounds {first + 1}-{first + count} of {rounds} done, peak RSS {_peak_mib()} MiB")
+        progress(f"report: {n} measuring the distances to the engine rounds")
         sanity[n] = flags_block(RoundFlags.join(played_flags))
         sim_metrics[n] = ranking_metrics(sim_records)
         pooled = _pooled(item)
