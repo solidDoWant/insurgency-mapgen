@@ -98,6 +98,12 @@
 // aimdirection (alliedmodders/hl2sdk, branch insurgency, game/shared/usercmd.h). A network client
 // fills it; a zero vector fires every bullet along world +x, whatever the view.
 #define USERCMD_AIM_DIRECTION 24
+// Further on come the free-aim and muzzle fields: after buttons (48), impulse, weaponselect,
+// weaponsubtype, random_seed, mousedx and mousedy, hasbeenpredicted (72), headangles (76) and
+// headoffset (88): QAngle freeaimangles (100), QAngle muzzleangles (112), Vector muzzleposition (124).
+// CINSWeapon::FindMuzzle without eye data gave the eye and +x for a puppet: muzzleposition reads as an
+// offset from the eye and muzzleangles as the bullets' angles, both zero in a command the plugin queues.
+#define USERCMD_MUZZLE_ANGLES 112
 
 #define INS_ATTACK1 (1 << 0)
 #define INS_DUCK (1 << 2)
@@ -1761,6 +1767,7 @@ public void OnGameFrame()
             for (int axis = 0; axis < 3; axis++)
             {
                 WriteCommandInt(USERCMD_AIM_DIRECTION + 4 * axis, view_as<int>(heading[axis]));
+                WriteCommandInt(USERCMD_MUZZLE_ANGLES + 4 * axis, view_as<int>(aim[axis]));
             }
             SDKCall(g_processUsercmds, client, g_userCmd, 1, 1, 0, false);
             g_userCmds[client]++;

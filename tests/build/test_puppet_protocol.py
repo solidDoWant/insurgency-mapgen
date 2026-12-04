@@ -694,6 +694,10 @@ def test_each_queued_command_carries_the_held_view_as_its_aim_direction() -> Non
     heading = frame.index("GetAngleVectors(aim, heading, NULL_VECTOR, NULL_VECTOR);")
     write = frame.index("WriteCommandInt(USERCMD_AIM_DIRECTION + 4 * axis, view_as<int>(heading[axis]));")
     assert "for (int axis = 0; axis < 3; axis++)" in frame
+    # The muzzle angles: four QAngle and Vector fields and the scalar fields further on.
+    assert "#define USERCMD_MUZZLE_ANGLES 112\n" in source
+    muzzle = frame.index("WriteCommandInt(USERCMD_MUZZLE_ANGLES + 4 * axis, view_as<int>(aim[axis]));")
+    assert held < muzzle < frame.index("SDKCall(g_processUsercmds, client, g_userCmd, 1, 1, 0, false);")
     queue = frame.index("SDKCall(g_processUsercmds, client, g_userCmd, 1, 1, 0, false);")
     assert held < kept < queue
     assert held < heading < write < queue
