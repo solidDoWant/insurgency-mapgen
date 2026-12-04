@@ -217,6 +217,11 @@ int MEASURE_TACTICAL_SHORT[MEASURE_ADD_MAGAZINES] = {1, 0, 2};
 #define MEASURE_GAME_STATE_RUNNING 4
 #define MEASURE_WAIT_LOG_SECONDS 1.0
 #define MEASURE_KIT_SECONDS 3.0
+// A try that has not ended MEASURE_TRY_LIMIT_SECONDS game seconds after it began fails with the reason
+// try_timeout, and the rest of its step is dropped: an act that cannot end (an error on every command)
+// costs one try's time, and the run goes on with the next step. The longest honest try, a wall try, ends
+// by itself after MEASURE_WALL_SECONDS of act plus its equip and settle.
+#define MEASURE_TRY_LIMIT_SECONDS 180.0
 // The wall test fires at most this many rounds per weapon and stance (mapgen_puppet_measure_wall_rounds
 // picks fewer), and fails a try that has not fired them this long after it began to fire: reloads
 // included, the slowest weapon fires them well inside it.
@@ -298,6 +303,12 @@ ConVar g_measureSteps;
 // whether a try ended the step early (MeasureSkipStep).
 int g_stepTries = 0;
 int g_stepFailed = 0;
+// Whether a try ran out of time, which drops the rest of its step as a failure, and the game time the
+// running try began.
+bool g_stepAbort = false;
+float g_tryBegan = 0.0;
+// The try a new round resumes at: the first try of the step a round end cut short, 0 for none.
+int g_measureResume = 0;
 char g_stepReason[32];
 bool g_stepSkip = false;
 // The rounds of each wall try and the stances the wall test takes (STANCE_NAMES order), read from
@@ -503,8 +514,20 @@ bool Measuring()
     return g_measure.BoolValue;
 }
 
+// Forgets the running measurement. A round that ends mid-run restarts the plugin here; the next round
+// resumes at the first try of the step that was cut short, so the steps that ended are not run again.
 void MeasureReset()
 {
+    g_measureResume = 0;
+    if (g_measureClient != 0 && g_measureState != MEASURE_DONE && g_measureTry < g_measureTries)
+    {
+        int first = g_measureTry;
+        while (first > 0 && MeasureSameStep(first - 1, g_measureTry))
+        {
+            first--;
+        }
+        g_measureResume = first;
+    }
     g_measureClient = 0;
     g_measureState = MEASURE_DONE;
     g_measureTries = 0;
@@ -597,6 +620,7 @@ void MeasureClearStep()
     g_stepFailed = 0;
     g_stepReason[0] = '\0';
     g_stepSkip = false;
+    g_stepAbort = false;
 }
 
 // Logs the result of the step of try `t`, which ran its last try, and clears the step's counts.
@@ -814,6 +838,12 @@ void MeasureBegin(int client)
         }
     }
     MeasureClearStep();
+    if (g_measureResume < g_measureTries)
+    {
+        g_measureTry = g_measureResume;
+    }
+    g_measureResume = 0;
+    g_tryBegan = GetGameTime();
     char held[64];
     MeasureActiveWeapon(client, held, sizeof(held));
     strcopy(g_measureFirst, sizeof(g_measureFirst), held);
@@ -923,6 +953,10 @@ void MeasureNext(int client)
     {
         next++;
     }
+    while (g_stepAbort && next < g_measureTries && MeasureSameStep(t, next))
+    {
+        next++;
+    }
     if (next >= g_measureTries || !MeasureSameStep(t, next))
     {
         MeasureEndStep(client, t);
@@ -935,6 +969,7 @@ void MeasureNext(int client)
         return;
     }
     g_measureState = MEASURE_TELEPORT;
+    g_tryBegan = GetGameTime();
 }
 
 void MeasureFail(int client, const char[] reason)
@@ -1463,6 +1498,15 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
     float origin[3];
     GetClientAbsOrigin(client, origin);
     bool onGround = (GetEntityFlags(client) & FL_ONGROUND) != 0;
+
+    // Checked before the act runs, so an act that raises an error on every command still ends.
+    if (now - g_tryBegan >= MEASURE_TRY_LIMIT_SECONDS)
+    {
+        g_stepAbort = true;
+        strcopy(g_stepReason, sizeof(g_stepReason), "try_timeout");
+        MeasureFail(client, "try_timeout");
+        return Plugin_Changed;
+    }
 
     if (g_measureState == MEASURE_TELEPORT)
     {
@@ -2122,11 +2166,14 @@ float MeasureHorizontalSpeed(int client)
     return SquareRoot(velocity[0] * velocity[0] + velocity[1] * velocity[1]);
 }
 
+// The height of the eyes above the feet. The Insurgency player has no view offset send prop, so this
+// reads the eye position as tug2's plugins do (GetClientEyePosition) and takes the origin from it.
 float MeasureEyeHeight(int client)
 {
-    float offset[3];
-    GetEntPropVector(client, Prop_Send, "m_vecViewOffset", offset);
-    return offset[2];
+    float eye[3], feet[3];
+    GetClientEyePosition(client, eye);
+    GetClientAbsOrigin(client, feet);
+    return eye[2] - feet[2];
 }
 
 // The first netprop of MEASURE_SLIDE_PROPS that the player has and that is not zero, or m_iCurrentStance
