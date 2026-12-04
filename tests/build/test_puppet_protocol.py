@@ -461,6 +461,8 @@ def test_the_plugin_s_measurement_lines_parse_with_the_measurement_reader() -> N
         "jump_apex",
         "magazines",
         "mantle",
+        "rack",
+        "rack_kit",
         "reload",
         "reload_round",
         "slide",
@@ -530,6 +532,11 @@ def test_the_plugin_s_measurement_lines_parse_with_the_measurement_reader() -> N
             -1,
             "m_iPlayerFlags_0x40",
         ),
+        # The rack times arrive formatted, "-1" for a time the try does not have.
+        formats["rack"] % ("fixture_measure", 7, "weapon_m4a1", "give", "wait", "1.5000", "1.5000", "0.0150"),
+        formats["rack"] % ("fixture_measure", 7, "weapon_m4a1", "give", "fire", "-1", "0.0150", "1.6000"),
+        formats["rack"] % ("fixture_measure", 7, "weapon_m4a1", "give", "redraw", "0.5000", "0.5000", "0.0150"),
+        formats["rack_kit"] % ("fixture_measure", 7, "spawn", 2, 3.25),
     ]
     document = read_measurements(lines, {"weapon_m4a1": "rifle", "weapon_m590": "shotgun"})
 
@@ -577,6 +584,10 @@ def test_the_plugin_s_measurement_lines_parse_with_the_measurement_reader() -> N
         "yes",
     )
     assert document["slide_thresholds"]["gap"] == {"shortest_slid": None, "longest_failed": 2.25}  # type: ignore[index]
+    assert document["rack_extra"] == [
+        {"weapon": "weapon_m4a1", "class": "rifle", "source": "give", "draw_seconds": 1.0, "fire_seconds": 1.1}
+    ]
+    assert document["rack_kit"] == [{"kit": "class", "source": "spawn", "weapons": 2, "tries": 1, "seconds": 3.25}]
     assert document["steps"] == [
         {"name": "jump", "weapon": None, "status": "ok", "reason": None, "tries": 1, "failed": 0},
         {
@@ -1896,3 +1907,52 @@ def test_the_slide_state_is_bit_0x40_of_the_player_flags() -> None:
     )
     document = read_measurements([line], {"weapon_m4a1": "rifle"})
     assert [row["state"] for row in document["slide"]] == ["m_iPlayerFlags_0x40"]  # type: ignore[attr-defined]
+
+
+def test_a_rack_try_gets_its_weapon_only_when_it_acts_so_the_draw_is_timed() -> None:
+    measure = _measure_source()
+    run = _function(measure, "MeasureRunCmd")
+    teleport = run[
+        run.index("if (g_measureState == MEASURE_TELEPORT)") : run.index("if (g_measureState == MEASURE_SETTLE)")
+    ]
+    rack = teleport[teleport.index("else if (g_tryKind[t] == MEASURE_RACK)") :]
+    assert "MeasureStripWeapons(client);" in rack
+    assert "GivePlayerItem" not in rack
+    act = _function(measure, "MeasureRackAct")
+    # The give, the pickup and the resupply each start the clock of the timed part.
+    assert act.index("GivePlayerItem(client, g_tryWeapon[t])") < act.index(
+        "MeasureRackDraw(client, given, now, false);"
+    )
+    assert "SDKHooks_DropWeapon(client, given, NULL_VECTOR, NULL_VECTOR);" in act
+    assert act.index("SDKCall(g_resupply, client);") < act.index("g_rackDrawAt = now;")
+    draw = _function(measure, "MeasureRackDraw")
+    assert draw.index("RemovePlayerItem(client, weapon);") < draw.index("EquipPlayerWeapon(client, weapon);")
+    assert "g_rackDrawAt = now;" in draw
+
+
+def test_a_rack_try_logs_minus_one_for_a_time_it_does_not_have() -> None:
+    measure = _measure_source()
+    seconds = _function(measure, "MeasureRackSeconds")
+    assert 'strcopy(out, size, "-1");' in seconds
+    assert 'Format(out, size, "%.4f", seconds);' in seconds
+    act = _function(measure, "MeasureRackAct")
+    assert "MeasureRackSeconds(g_rackReadyAt < 0.0 ? -1.0 : g_rackReadyAt - g_rackDrawAt" in act
+    # The shot is the weapon_fire event or a drop of the clip after the press.
+    shot = _function(measure, "MeasureRackShot")
+    assert "if (g_measureFiredAt >= 0.0)" in shot
+    assert "clip < g_rackClip" in shot
+
+
+def test_every_weapon_gets_a_rack_try_for_each_source_and_input_and_the_kit_tries_come_first() -> None:
+    measure = _measure_source()
+    assert 'char MEASURE_RACK_VARIANTS[][] = {"wait", "fire", "redraw"};' in measure
+    assert 'char MEASURE_RACK_SOURCES[][] = {"give", "pickup", "resupply", "spawn"};' in measure
+    begin = _function(measure, "MeasureBegin")
+    assert "for (int source = MEASURE_SOURCE_GIVE; source <= MEASURE_SOURCE_RESUPPLY; source++)" in begin
+    assert "MeasureAddRack(MEASURE_RACK, station, input, source, weapons[w]);" in begin
+    spawn = begin.index('MeasureAddRack(MEASURE_RACK_KIT, station, 0, MEASURE_SOURCE_SPAWN, "");')
+    assert spawn < begin.index('MeasureAdd(MEASURE_JUMP, station, 0, 0, "");')
+    assert spawn < begin.index('MeasureAddRack(MEASURE_RACK_KIT, station, 0, MEASURE_SOURCE_RESUPPLY, "");')
+    kit = _function(measure, "MeasureKitAct")
+    assert "MeasureMaxClip(weapon) > 0" in kit
+    assert "g_kitCount < MEASURE_KIT_WEAPONS" in kit

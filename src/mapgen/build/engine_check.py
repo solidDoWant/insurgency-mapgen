@@ -5,9 +5,10 @@ compares the results with ``tests/fixtures/engine_golden.json``. One round serve
 measurement takes too long, so the check splits the work into runs on up to ``LANES`` round servers that
 play at the same time (a lane plays its runs one after the other):
 
-- ``measure-1`` and ``measure-2``: the measurement steps (``mapgen_puppet_measure_steps``): the reloads and
-  the slide of each weapon. The weapons and the jump and mantle tries are split between the measurement runs, longest
-  first, so the lanes carry about the same planned time (``STEP_COST_SECONDS``).
+- ``measure-1`` and ``measure-2``: the measurement steps (``mapgen_puppet_measure_steps``): the reloads,
+  the slide and the rack of each weapon. The weapons and the jump, mantle and kit rack tries are split
+  between the measurement runs, longest first, so the lanes carry about the same planned time
+  (``STEP_COST_SECONDS``).
 - ``aim`` then ``fire-control``: the aim test (``mapgen_puppet_measure_wall``: ``AIM_ROUNDS`` standing
   rounds at each of the views of ``AIM_VIEWS``) and the fire-control test, which needs two puppets.
 
@@ -52,9 +53,10 @@ AIM_STANCES = "stand"
 FIRE_CONTROL_PUPPETS = 2
 MEASURE_PUPPETS = 1
 RELOAD_STEPS = ("reload_tactical", "reload_empty", "reload_interrupt")
-# The steps each measurement run does for each of its weapons: the reloads, then the slide.
-WEAPON_STEPS = (*RELOAD_STEPS, "slide")
-BODY_STEPS = ("jump", "mantle")
+# The steps each measurement run does for each of its weapons: the reloads, the slide, then the rack.
+WEAPON_STEPS = (*RELOAD_STEPS, "slide", "rack")
+# The steps a check does once, in one of the measurement runs. rack_kit times the puppet's own kit.
+BODY_STEPS = ("jump", "mantle", "rack_kit")
 AIM_RUN = "aim"
 FIRE_CONTROL_RUN = "fire-control"
 # Every run name a plan can hold; the build service serves only the files of these runs.
@@ -83,6 +85,8 @@ STEP_COST_SECONDS = {
     "reload_empty": 18,
     "reload_interrupt": 16,
     "slide": 18,
+    "rack": 14,
+    "rack_kit": 6,
     "jump": 12,
     "mantle": 20,
 }
