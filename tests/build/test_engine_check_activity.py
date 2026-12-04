@@ -121,14 +121,14 @@ def _bullet(yaw: float) -> str:
 
 DONE = f"{STAMP} measure_done uid=2 tries=3"
 FIRE_CONTROL = (
-    f"{STAMP} measure fire_control map={MAP} uid=2 teammate=3 target=4 commands=192 "
+    f"{STAMP} measure fire_control map={MAP} uid=2 teammate=3 commands=192 "
     "blocked_shots=0 teammate_hits=0 clear_shots=4"
 )
 RUNS: dict[str, Any] = {
     "measure-1": [f"{STAMP} measure jump_apex map={MAP} uid=2 apex=49.75", _step("jump"), DONE],
     "measure-2": [_step("reload_tactical", "weapon_m590"), _bullet(90.0), DONE],
     "aim": [_bullet(0.0), DONE],
-    "fire-control": [FIRE_CONTROL],
+    "fire-control": [FIRE_CONTROL, _step("fire_control"), f"{STAMP} measure_done uid=2 tries=1"],
 }
 
 
@@ -146,11 +146,11 @@ def test_every_run_plays_with_its_settings_and_the_results_hold_every_run(tmp_pa
     assert (
         'mapgen_puppet_measure_steps "jump,mantle,reload_tactical,reload_empty,reload_interrupt"' in seen["measure-1"]
     )
-    assert "mapgen_puppet_count 3" in seen["fire-control"]
+    assert "mapgen_puppet_count 2" in seen["fire-control"]
     measure = json.loads((folder / "measure.json").read_text())
     assert measure["jump_apex"]["value"] == 49.75
     assert measure["fire_control"]["blocked_shots"] == 0
-    assert [s["name"] for s in measure["steps"]] == ["jump", "reload_tactical"]
+    assert [s["name"] for s in measure["steps"]] == ["fire_control", "jump", "reload_tactical"]
     # measure-2's bullet along +x at view yaw 90 is not part of the aim result.
     assert json.loads((folder / "aim.json").read_text())["pass"] is True
     assert {"measure.json", "aim.json", "engine-aim.log", "engine-aim-console.txt"} <= set(result.files)

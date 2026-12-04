@@ -1,22 +1,31 @@
 // The fire-control test of the engine check: does the fire gate hold a shot while a teammate stands
 // in the line of fire, and let it go once the line is clear?
 //
-// It runs in measurement mode with mapgen_puppet_measure_fire_control 1 and three puppets. Puppet 0
-// shoots and puppet 1 is its teammate, both on Security; puppet 2 is the target, on Insurgents
-// (FireControlTeam). Once all three are ready, the plugin puts them at the stations of fixture_measure:
-// the shooter at measure_fire_shooter, the teammate at measure_fire_teammate, on the line to the
-// target at measure_fire_target. For FIRE_CONTROL_COMMANDS commands the shooter holds fire with the
-// target as its aim agent, through the same held-command path, CheckLineOfFire included, that a brain
-// answer drives; its move is held at zero, so the gate's sidestep cannot clear the line. Then the
+// It runs in measurement mode with mapgen_puppet_measure_fire_control 1 and two puppets, both on
+// Security: puppet 0 shoots and puppet 1 is its teammate. The target is no player (coop keeps every
+// puppet on Security) but the point measure_fire_target on the face of a wall of fixture_measure.
+// Once both puppets are ready, the plugin puts the shooter at measure_fire_shooter and the teammate
+// at measure_fire_teammate, on the line to the target. For FIRE_CONTROL_COMMANDS commands the shooter
+// holds fire at the point, through the same held-command path, CheckLineOfFire included, that a brain
+// answer drives; there the wall takes the place of the target player (FireControlTarget). Its move is
+// held at zero, so the gate's sidestep cannot clear the line. Then the
 // teammate moves to measure_fire_aside, off the line, and the shooter holds fire for as many
 // commands again. One measure line gives the shots of each phase and the bullet hits on the teammate:
 // the gate passes when the blocked phase fires nothing and hits no one, and the clear phase fires,
 // which shows that the blocked phase held fire because of the teammate and not for another reason.
+// Every wait of the test is bounded: a test that cannot start within FIRE_CONTROL_WAIT_SECONDS, or
+// whose stations are missing, ends failed with its reason. The test closes with a step line (name
+// fire_control) and the measure_done line that ends the run, whether it passed or failed.
 
-#define FIRE_CONTROL_PUPPETS 3
+#define FIRE_CONTROL_PUPPETS 2
 #define FIRE_CONTROL_SHOOTER 0
 #define FIRE_CONTROL_TEAMMATE 1
+// The target's index in g_fcStations; the shooter and the teammate use their roles.
 #define FIRE_CONTROL_TARGET 2
+// How far from the target point a shot may stop in the wall and still count as reaching it.
+#define FIRE_CONTROL_TARGET_RADIUS 24.0
+// The longest the test waits for its puppets, in game seconds from the round start.
+#define FIRE_CONTROL_WAIT_SECONDS 60.0
 // 3 game seconds at 64 ticks per second, per phase.
 #define FIRE_CONTROL_COMMANDS 192
 #define FIRE_CONTROL_SETTLE_SECONDS 1.0
@@ -42,7 +51,7 @@ float g_fcStations[4][3];
 
 void FireControlCreateConVars()
 {
-    g_fireControl = CreateConVar("mapgen_puppet_measure_fire_control", "0", "1: the measurement runs only the fire-control test, with 3 puppets", _, true, 0.0, true, 1.0);
+    g_fireControl = CreateConVar("mapgen_puppet_measure_fire_control", "0", "1: the measurement runs only the fire-control test, with 2 puppets", _, true, 0.0, true, 1.0);
 }
 
 bool FireControlOn()
@@ -53,31 +62,12 @@ bool FireControlOn()
 void FireControlReset()
 {
     g_fcState = FIRE_CONTROL_WAIT;
+    g_fcSince = GetGameTime();
     g_fcCommands = 0;
     g_fcBlockedShots = 0;
     g_fcTeammateHits = 0;
     g_fcClearShots = 0;
     g_fcClip = -1;
-}
-
-// The team the puppet at index `index` of g_puppets joins: the target of the fire-control test is on
-// Insurgents, every other puppet on Security.
-int FireControlTeam(int index)
-{
-    return FireControlOn() && index == FIRE_CONTROL_TARGET ? INSURGENT_TEAM : SECURITY_TEAM;
-}
-
-// The team `client` joins as a puppet; Security for a client that is not a puppet.
-int PuppetTeam(int client)
-{
-    for (int i = 0; i < g_puppetCount; i++)
-    {
-        if (g_puppets[i] == client)
-        {
-            return FireControlTeam(i);
-        }
-    }
-    return SECURITY_TEAM;
 }
 
 int FireControlPuppet(int role)
@@ -94,14 +84,39 @@ bool FireControlShooting(int client)
     {
         return false;
     }
-    int target = FireControlPuppet(FIRE_CONTROL_TARGET);
     g_hasIntent[client] = false;
     g_move[client] = 0;
     g_stance[client] = 0;
-    g_aimKind[client] = AIM_AGENT;
-    g_aimAgent[client] = GetClientUserId(target);
+    g_aimKind[client] = AIM_POINT;
+    g_aimAgent[client] = 0;
+    g_aimPoint[client] = g_fcStations[FIRE_CONTROL_TARGET];
     g_fire[client] = true;
     return true;
+}
+
+// True when `client` is the shooter of a shooting phase; `target` is then the point on the wall it
+// shoots at, which CheckLineOfFire checks in place of a target player.
+bool FireControlTarget(int client, float target[3])
+{
+    if (!FireControlShooting(client))
+    {
+        return false;
+    }
+    target = g_fcStations[FIRE_CONTROL_TARGET];
+    return true;
+}
+
+// Ends the test as failed with `reason`: the step line and the end of the run.
+void FireControlFail(int client, const char[] reason)
+{
+    char map[64];
+    GetCurrentMap(map, sizeof(map));
+    int uid = GetClientUserId(client);
+    LogToGame("mapgen_puppet measure_failed uid=%d reason=%s", uid, reason);
+    LogToGame("mapgen_puppet measure step map=%s uid=%d name=fire_control weapon=none status=failed reason=%s tries=1 failed=1",
+        map, uid, reason);
+    LogToGame("mapgen_puppet measure_done uid=%d tries=1", uid);
+    g_fcState = FIRE_CONTROL_DONE;
 }
 
 void FireControlTeleport(int client, int station, const float facing[3])
@@ -134,11 +149,21 @@ Action FireControlRunCmd(int client, int &buttons, float vel[3], float angles[3]
     vel[0] = 0.0;
     vel[1] = 0.0;
     vel[2] = 0.0;
-    if (client != FireControlPuppet(FIRE_CONTROL_SHOOTER) || g_fcState == FIRE_CONTROL_DONE)
+    if (g_fcState == FIRE_CONTROL_DONE)
     {
         return Plugin_Changed;
     }
     float now = GetGameTime();
+    // Any puppet's command checks the time limit, so a test whose shooter never comes still ends.
+    if (g_fcState == FIRE_CONTROL_WAIT && now - g_fcSince >= FIRE_CONTROL_WAIT_SECONDS)
+    {
+        FireControlFail(client, "fire_control_wait");
+        return Plugin_Changed;
+    }
+    if (client != FireControlPuppet(FIRE_CONTROL_SHOOTER))
+    {
+        return Plugin_Changed;
+    }
     if (g_fcState == FIRE_CONTROL_WAIT)
     {
         if (g_puppetCount < FIRE_CONTROL_PUPPETS)
@@ -155,11 +180,6 @@ Action FireControlRunCmd(int client, int &buttons, float vel[3], float angles[3]
                 MeasureWait(client, "fire_control_alive");
                 return Plugin_Changed;
             }
-            if (GetClientTeam(puppet) != FireControlTeam(role))
-            {
-                MeasureWait(client, "fire_control_team");
-                return Plugin_Changed;
-            }
             if (!MeasureReady(puppet, reason, sizeof(reason)))
             {
                 MeasureWait(puppet, reason);
@@ -168,14 +188,11 @@ Action FireControlRunCmd(int client, int &buttons, float vel[3], float angles[3]
         }
         if (!FireControlStations())
         {
-            LogToGame("mapgen_puppet measure_fail uid=%d reason=fire_control_stations", GetClientUserId(client));
-            g_fcState = FIRE_CONTROL_DONE;
+            FireControlFail(client, "fire_control_stations");
             return Plugin_Changed;
         }
-        int target = FireControlPuppet(FIRE_CONTROL_TARGET);
         FireControlTeleport(client, FIRE_CONTROL_SHOOTER, g_fcStations[FIRE_CONTROL_TARGET]);
         FireControlTeleport(FireControlPuppet(FIRE_CONTROL_TEAMMATE), FIRE_CONTROL_TEAMMATE, g_fcStations[FIRE_CONTROL_TARGET]);
-        FireControlTeleport(target, FIRE_CONTROL_TARGET, g_fcStations[FIRE_CONTROL_SHOOTER]);
         g_fcSince = now;
         g_fcState = FIRE_CONTROL_SETTLE_BLOCKED;
         return Plugin_Changed;
@@ -231,10 +248,13 @@ void FireControlRunCmdPost(int client)
     }
     char map[64];
     GetCurrentMap(map, sizeof(map));
-    LogToGame("mapgen_puppet measure fire_control map=%s uid=%d teammate=%d target=%d commands=%d blocked_shots=%d teammate_hits=%d clear_shots=%d",
-        map, GetClientUserId(client), GetClientUserId(FireControlPuppet(FIRE_CONTROL_TEAMMATE)),
-        GetClientUserId(FireControlPuppet(FIRE_CONTROL_TARGET)), FIRE_CONTROL_COMMANDS, g_fcBlockedShots,
-        g_fcTeammateHits, g_fcClearShots);
+    int uid = GetClientUserId(client);
+    LogToGame("mapgen_puppet measure fire_control map=%s uid=%d teammate=%d commands=%d blocked_shots=%d teammate_hits=%d clear_shots=%d",
+        map, uid, GetClientUserId(FireControlPuppet(FIRE_CONTROL_TEAMMATE)), FIRE_CONTROL_COMMANDS,
+        g_fcBlockedShots, g_fcTeammateHits, g_fcClearShots);
+    LogToGame("mapgen_puppet measure step map=%s uid=%d name=fire_control weapon=none status=ok reason=none tries=1 failed=0",
+        map, uid);
+    LogToGame("mapgen_puppet measure_done uid=%d tries=1", uid);
     g_fcState = FIRE_CONTROL_DONE;
 }
 

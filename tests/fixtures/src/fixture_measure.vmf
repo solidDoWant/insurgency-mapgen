@@ -485,7 +485,7 @@ world
 		side
 		{
 			"id" "37"
-			"plane" "(-128 -1232 0) (0 -1232 0) (0 -1168 0)"
+			"plane" "(-256 -732 0) (-240 -732 0) (-240 -668 0)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 -1 0 0] 0.25"
@@ -496,7 +496,7 @@ world
 		side
 		{
 			"id" "38"
-			"plane" "(-128 -1168 32) (0 -1168 32) (0 -1232 32)"
+			"plane" "(-256 -668 128) (-240 -668 128) (-240 -732 128)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 -1 0 0] 0.25"
@@ -507,7 +507,7 @@ world
 		side
 		{
 			"id" "42"
-			"plane" "(-128 -1168 0) (0 -1168 0) (0 -1168 32)"
+			"plane" "(-256 -668 0) (-240 -668 0) (-240 -668 128)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -518,7 +518,7 @@ world
 		side
 		{
 			"id" "41"
-			"plane" "(0 -1232 0) (-128 -1232 0) (-128 -1232 32)"
+			"plane" "(-240 -732 0) (-256 -732 0) (-256 -732 128)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -529,7 +529,7 @@ world
 		side
 		{
 			"id" "40"
-			"plane" "(0 -1168 0) (0 -1232 0) (0 -1232 32)"
+			"plane" "(-240 -668 0) (-240 -732 0) (-240 -732 128)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[0 1 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -540,7 +540,7 @@ world
 		side
 		{
 			"id" "39"
-			"plane" "(-128 -1168 32) (-128 -1232 32) (-128 -1232 0)"
+			"plane" "(-256 -668 128) (-256 -732 128) (-256 -732 0)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[0 1 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -561,7 +561,7 @@ world
 		side
 		{
 			"id" "43"
-			"plane" "(-128 -1136 0) (0 -1136 0) (0 -1072 0)"
+			"plane" "(-128 -1232 0) (0 -1232 0) (0 -1168 0)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 -1 0 0] 0.25"
@@ -572,7 +572,7 @@ world
 		side
 		{
 			"id" "44"
-			"plane" "(-128 -1072 36) (0 -1072 36) (0 -1136 36)"
+			"plane" "(-128 -1168 32) (0 -1168 32) (0 -1232 32)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 -1 0 0] 0.25"
@@ -583,7 +583,7 @@ world
 		side
 		{
 			"id" "48"
-			"plane" "(-128 -1072 0) (0 -1072 0) (0 -1072 36)"
+			"plane" "(-128 -1168 0) (0 -1168 0) (0 -1168 32)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -594,7 +594,7 @@ world
 		side
 		{
 			"id" "47"
-			"plane" "(0 -1136 0) (-128 -1136 0) (-128 -1136 36)"
+			"plane" "(0 -1232 0) (-128 -1232 0) (-128 -1232 32)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -605,7 +605,7 @@ world
 		side
 		{
 			"id" "46"
-			"plane" "(0 -1072 0) (0 -1136 0) (0 -1136 36)"
+			"plane" "(0 -1168 0) (0 -1232 0) (0 -1232 32)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[0 1 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -616,7 +616,7 @@ world
 		side
 		{
 			"id" "45"
-			"plane" "(-128 -1072 36) (-128 -1136 36) (-128 -1136 0)"
+			"plane" "(-128 -1168 32) (-128 -1232 32) (-128 -1232 0)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[0 1 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -637,7 +637,7 @@ world
 		side
 		{
 			"id" "49"
-			"plane" "(-128 -1040 0) (0 -1040 0) (0 -976 0)"
+			"plane" "(-128 -1136 0) (0 -1136 0) (0 -1072 0)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 -1 0 0] 0.25"
@@ -648,7 +648,7 @@ world
 		side
 		{
 			"id" "50"
-			"plane" "(-128 -976 40) (0 -976 40) (0 -1040 40)"
+			"plane" "(-128 -1072 36) (0 -1072 36) (0 -1136 36)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 -1 0 0] 0.25"
@@ -659,7 +659,7 @@ world
 		side
 		{
 			"id" "54"
-			"plane" "(-128 -976 0) (0 -976 0) (0 -976 40)"
+			"plane" "(-128 -1072 0) (0 -1072 0) (0 -1072 36)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -670,7 +670,7 @@ world
 		side
 		{
 			"id" "53"
-			"plane" "(0 -1040 0) (-128 -1040 0) (-128 -1040 40)"
+			"plane" "(0 -1136 0) (-128 -1136 0) (-128 -1136 36)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -681,7 +681,7 @@ world
 		side
 		{
 			"id" "52"
-			"plane" "(0 -976 0) (0 -1040 0) (0 -1040 40)"
+			"plane" "(0 -1072 0) (0 -1136 0) (0 -1136 36)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[0 1 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -692,7 +692,7 @@ world
 		side
 		{
 			"id" "51"
-			"plane" "(-128 -976 40) (-128 -1040 40) (-128 -1040 0)"
+			"plane" "(-128 -1072 36) (-128 -1136 36) (-128 -1136 0)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[0 1 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -713,7 +713,7 @@ world
 		side
 		{
 			"id" "55"
-			"plane" "(-128 -944 0) (0 -944 0) (0 -880 0)"
+			"plane" "(-128 -1040 0) (0 -1040 0) (0 -976 0)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 -1 0 0] 0.25"
@@ -724,7 +724,7 @@ world
 		side
 		{
 			"id" "56"
-			"plane" "(-128 -880 44) (0 -880 44) (0 -944 44)"
+			"plane" "(-128 -976 40) (0 -976 40) (0 -1040 40)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 -1 0 0] 0.25"
@@ -735,7 +735,7 @@ world
 		side
 		{
 			"id" "60"
-			"plane" "(-128 -880 0) (0 -880 0) (0 -880 44)"
+			"plane" "(-128 -976 0) (0 -976 0) (0 -976 40)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -746,7 +746,7 @@ world
 		side
 		{
 			"id" "59"
-			"plane" "(0 -944 0) (-128 -944 0) (-128 -944 44)"
+			"plane" "(0 -1040 0) (-128 -1040 0) (-128 -1040 40)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -757,7 +757,7 @@ world
 		side
 		{
 			"id" "58"
-			"plane" "(0 -880 0) (0 -944 0) (0 -944 44)"
+			"plane" "(0 -976 0) (0 -1040 0) (0 -1040 40)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[0 1 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -768,7 +768,7 @@ world
 		side
 		{
 			"id" "57"
-			"plane" "(-128 -880 44) (-128 -944 44) (-128 -944 0)"
+			"plane" "(-128 -976 40) (-128 -1040 40) (-128 -1040 0)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[0 1 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -789,7 +789,7 @@ world
 		side
 		{
 			"id" "61"
-			"plane" "(-128 -848 0) (0 -848 0) (0 -784 0)"
+			"plane" "(-128 -944 0) (0 -944 0) (0 -880 0)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 -1 0 0] 0.25"
@@ -800,7 +800,7 @@ world
 		side
 		{
 			"id" "62"
-			"plane" "(-128 -784 48) (0 -784 48) (0 -848 48)"
+			"plane" "(-128 -880 44) (0 -880 44) (0 -944 44)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 -1 0 0] 0.25"
@@ -811,7 +811,7 @@ world
 		side
 		{
 			"id" "66"
-			"plane" "(-128 -784 0) (0 -784 0) (0 -784 48)"
+			"plane" "(-128 -880 0) (0 -880 0) (0 -880 44)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -822,7 +822,7 @@ world
 		side
 		{
 			"id" "65"
-			"plane" "(0 -848 0) (-128 -848 0) (-128 -848 48)"
+			"plane" "(0 -944 0) (-128 -944 0) (-128 -944 44)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -833,7 +833,7 @@ world
 		side
 		{
 			"id" "64"
-			"plane" "(0 -784 0) (0 -848 0) (0 -848 48)"
+			"plane" "(0 -880 0) (0 -944 0) (0 -944 44)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[0 1 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -844,7 +844,7 @@ world
 		side
 		{
 			"id" "63"
-			"plane" "(-128 -784 48) (-128 -848 48) (-128 -848 0)"
+			"plane" "(-128 -880 44) (-128 -944 44) (-128 -944 0)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[0 1 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -865,7 +865,7 @@ world
 		side
 		{
 			"id" "67"
-			"plane" "(-128 -752 0) (0 -752 0) (0 -688 0)"
+			"plane" "(-128 -848 0) (0 -848 0) (0 -784 0)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 -1 0 0] 0.25"
@@ -876,7 +876,7 @@ world
 		side
 		{
 			"id" "68"
-			"plane" "(-128 -688 52) (0 -688 52) (0 -752 52)"
+			"plane" "(-128 -784 48) (0 -784 48) (0 -848 48)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 -1 0 0] 0.25"
@@ -887,7 +887,7 @@ world
 		side
 		{
 			"id" "72"
-			"plane" "(-128 -688 0) (0 -688 0) (0 -688 52)"
+			"plane" "(-128 -784 0) (0 -784 0) (0 -784 48)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -898,7 +898,7 @@ world
 		side
 		{
 			"id" "71"
-			"plane" "(0 -752 0) (-128 -752 0) (-128 -752 52)"
+			"plane" "(0 -848 0) (-128 -848 0) (-128 -848 48)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -909,7 +909,7 @@ world
 		side
 		{
 			"id" "70"
-			"plane" "(0 -688 0) (0 -752 0) (0 -752 52)"
+			"plane" "(0 -784 0) (0 -848 0) (0 -848 48)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[0 1 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -920,7 +920,7 @@ world
 		side
 		{
 			"id" "69"
-			"plane" "(-128 -688 52) (-128 -752 52) (-128 -752 0)"
+			"plane" "(-128 -784 48) (-128 -848 48) (-128 -848 0)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[0 1 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -941,7 +941,7 @@ world
 		side
 		{
 			"id" "73"
-			"plane" "(-128 -656 0) (0 -656 0) (0 -592 0)"
+			"plane" "(-128 -752 0) (0 -752 0) (0 -688 0)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 -1 0 0] 0.25"
@@ -952,7 +952,7 @@ world
 		side
 		{
 			"id" "74"
-			"plane" "(-128 -592 56) (0 -592 56) (0 -656 56)"
+			"plane" "(-128 -688 52) (0 -688 52) (0 -752 52)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 -1 0 0] 0.25"
@@ -963,7 +963,7 @@ world
 		side
 		{
 			"id" "78"
-			"plane" "(-128 -592 0) (0 -592 0) (0 -592 56)"
+			"plane" "(-128 -688 0) (0 -688 0) (0 -688 52)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -974,7 +974,7 @@ world
 		side
 		{
 			"id" "77"
-			"plane" "(0 -656 0) (-128 -656 0) (-128 -656 56)"
+			"plane" "(0 -752 0) (-128 -752 0) (-128 -752 52)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -985,7 +985,7 @@ world
 		side
 		{
 			"id" "76"
-			"plane" "(0 -592 0) (0 -656 0) (0 -656 56)"
+			"plane" "(0 -688 0) (0 -752 0) (0 -752 52)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[0 1 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -996,7 +996,7 @@ world
 		side
 		{
 			"id" "75"
-			"plane" "(-128 -592 56) (-128 -656 56) (-128 -656 0)"
+			"plane" "(-128 -688 52) (-128 -752 52) (-128 -752 0)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[0 1 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -1017,7 +1017,7 @@ world
 		side
 		{
 			"id" "79"
-			"plane" "(-128 -560 0) (0 -560 0) (0 -496 0)"
+			"plane" "(-128 -656 0) (0 -656 0) (0 -592 0)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 -1 0 0] 0.25"
@@ -1028,7 +1028,7 @@ world
 		side
 		{
 			"id" "80"
-			"plane" "(-128 -496 60) (0 -496 60) (0 -560 60)"
+			"plane" "(-128 -592 56) (0 -592 56) (0 -656 56)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 -1 0 0] 0.25"
@@ -1039,7 +1039,7 @@ world
 		side
 		{
 			"id" "84"
-			"plane" "(-128 -496 0) (0 -496 0) (0 -496 60)"
+			"plane" "(-128 -592 0) (0 -592 0) (0 -592 56)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -1050,7 +1050,7 @@ world
 		side
 		{
 			"id" "83"
-			"plane" "(0 -560 0) (-128 -560 0) (-128 -560 60)"
+			"plane" "(0 -656 0) (-128 -656 0) (-128 -656 56)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -1061,7 +1061,7 @@ world
 		side
 		{
 			"id" "82"
-			"plane" "(0 -496 0) (0 -560 0) (0 -560 60)"
+			"plane" "(0 -592 0) (0 -656 0) (0 -656 56)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[0 1 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -1072,7 +1072,7 @@ world
 		side
 		{
 			"id" "81"
-			"plane" "(-128 -496 60) (-128 -560 60) (-128 -560 0)"
+			"plane" "(-128 -592 56) (-128 -656 56) (-128 -656 0)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[0 1 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -1093,7 +1093,7 @@ world
 		side
 		{
 			"id" "85"
-			"plane" "(-128 -464 0) (0 -464 0) (0 -400 0)"
+			"plane" "(-128 -560 0) (0 -560 0) (0 -496 0)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 -1 0 0] 0.25"
@@ -1104,7 +1104,7 @@ world
 		side
 		{
 			"id" "86"
-			"plane" "(-128 -400 64) (0 -400 64) (0 -464 64)"
+			"plane" "(-128 -496 60) (0 -496 60) (0 -560 60)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 -1 0 0] 0.25"
@@ -1115,7 +1115,7 @@ world
 		side
 		{
 			"id" "90"
-			"plane" "(-128 -400 0) (0 -400 0) (0 -400 64)"
+			"plane" "(-128 -496 0) (0 -496 0) (0 -496 60)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -1126,7 +1126,7 @@ world
 		side
 		{
 			"id" "89"
-			"plane" "(0 -464 0) (-128 -464 0) (-128 -464 64)"
+			"plane" "(0 -560 0) (-128 -560 0) (-128 -560 60)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -1137,7 +1137,7 @@ world
 		side
 		{
 			"id" "88"
-			"plane" "(0 -400 0) (0 -464 0) (0 -464 64)"
+			"plane" "(0 -496 0) (0 -560 0) (0 -560 60)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[0 1 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -1148,7 +1148,7 @@ world
 		side
 		{
 			"id" "87"
-			"plane" "(-128 -400 64) (-128 -464 64) (-128 -464 0)"
+			"plane" "(-128 -496 60) (-128 -560 60) (-128 -560 0)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[0 1 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -1169,7 +1169,7 @@ world
 		side
 		{
 			"id" "91"
-			"plane" "(-128 -368 0) (0 -368 0) (0 -304 0)"
+			"plane" "(-128 -464 0) (0 -464 0) (0 -400 0)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 -1 0 0] 0.25"
@@ -1180,7 +1180,7 @@ world
 		side
 		{
 			"id" "92"
-			"plane" "(-128 -304 68) (0 -304 68) (0 -368 68)"
+			"plane" "(-128 -400 64) (0 -400 64) (0 -464 64)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 -1 0 0] 0.25"
@@ -1191,7 +1191,7 @@ world
 		side
 		{
 			"id" "96"
-			"plane" "(-128 -304 0) (0 -304 0) (0 -304 68)"
+			"plane" "(-128 -400 0) (0 -400 0) (0 -400 64)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -1202,7 +1202,7 @@ world
 		side
 		{
 			"id" "95"
-			"plane" "(0 -368 0) (-128 -368 0) (-128 -368 68)"
+			"plane" "(0 -464 0) (-128 -464 0) (-128 -464 64)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -1213,7 +1213,7 @@ world
 		side
 		{
 			"id" "94"
-			"plane" "(0 -304 0) (0 -368 0) (0 -368 68)"
+			"plane" "(0 -400 0) (0 -464 0) (0 -464 64)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[0 1 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -1224,7 +1224,7 @@ world
 		side
 		{
 			"id" "93"
-			"plane" "(-128 -304 68) (-128 -368 68) (-128 -368 0)"
+			"plane" "(-128 -400 64) (-128 -464 64) (-128 -464 0)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[0 1 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -1245,7 +1245,7 @@ world
 		side
 		{
 			"id" "97"
-			"plane" "(-128 -272 0) (0 -272 0) (0 -208 0)"
+			"plane" "(-128 -368 0) (0 -368 0) (0 -304 0)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 -1 0 0] 0.25"
@@ -1256,7 +1256,7 @@ world
 		side
 		{
 			"id" "98"
-			"plane" "(-128 -208 72) (0 -208 72) (0 -272 72)"
+			"plane" "(-128 -304 68) (0 -304 68) (0 -368 68)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 -1 0 0] 0.25"
@@ -1267,7 +1267,7 @@ world
 		side
 		{
 			"id" "102"
-			"plane" "(-128 -208 0) (0 -208 0) (0 -208 72)"
+			"plane" "(-128 -304 0) (0 -304 0) (0 -304 68)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -1278,7 +1278,7 @@ world
 		side
 		{
 			"id" "101"
-			"plane" "(0 -272 0) (-128 -272 0) (-128 -272 72)"
+			"plane" "(0 -368 0) (-128 -368 0) (-128 -368 68)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -1289,7 +1289,7 @@ world
 		side
 		{
 			"id" "100"
-			"plane" "(0 -208 0) (0 -272 0) (0 -272 72)"
+			"plane" "(0 -304 0) (0 -368 0) (0 -368 68)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[0 1 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -1300,7 +1300,7 @@ world
 		side
 		{
 			"id" "99"
-			"plane" "(-128 -208 72) (-128 -272 72) (-128 -272 0)"
+			"plane" "(-128 -304 68) (-128 -368 68) (-128 -368 0)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[0 1 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -1321,7 +1321,7 @@ world
 		side
 		{
 			"id" "103"
-			"plane" "(-128 -176 0) (0 -176 0) (0 -112 0)"
+			"plane" "(-128 -272 0) (0 -272 0) (0 -208 0)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 -1 0 0] 0.25"
@@ -1332,7 +1332,7 @@ world
 		side
 		{
 			"id" "104"
-			"plane" "(-128 -112 76) (0 -112 76) (0 -176 76)"
+			"plane" "(-128 -208 72) (0 -208 72) (0 -272 72)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 -1 0 0] 0.25"
@@ -1343,7 +1343,7 @@ world
 		side
 		{
 			"id" "108"
-			"plane" "(-128 -112 0) (0 -112 0) (0 -112 76)"
+			"plane" "(-128 -208 0) (0 -208 0) (0 -208 72)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -1354,7 +1354,7 @@ world
 		side
 		{
 			"id" "107"
-			"plane" "(0 -176 0) (-128 -176 0) (-128 -176 76)"
+			"plane" "(0 -272 0) (-128 -272 0) (-128 -272 72)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -1365,7 +1365,7 @@ world
 		side
 		{
 			"id" "106"
-			"plane" "(0 -112 0) (0 -176 0) (0 -176 76)"
+			"plane" "(0 -208 0) (0 -272 0) (0 -272 72)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[0 1 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -1376,7 +1376,7 @@ world
 		side
 		{
 			"id" "105"
-			"plane" "(-128 -112 76) (-128 -176 76) (-128 -176 0)"
+			"plane" "(-128 -208 72) (-128 -272 72) (-128 -272 0)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[0 1 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -1397,7 +1397,7 @@ world
 		side
 		{
 			"id" "109"
-			"plane" "(-128 -80 0) (0 -80 0) (0 -16 0)"
+			"plane" "(-128 -176 0) (0 -176 0) (0 -112 0)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 -1 0 0] 0.25"
@@ -1408,7 +1408,7 @@ world
 		side
 		{
 			"id" "110"
-			"plane" "(-128 -16 80) (0 -16 80) (0 -80 80)"
+			"plane" "(-128 -112 76) (0 -112 76) (0 -176 76)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 -1 0 0] 0.25"
@@ -1419,7 +1419,7 @@ world
 		side
 		{
 			"id" "114"
-			"plane" "(-128 -16 0) (0 -16 0) (0 -16 80)"
+			"plane" "(-128 -112 0) (0 -112 0) (0 -112 76)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -1430,7 +1430,7 @@ world
 		side
 		{
 			"id" "113"
-			"plane" "(0 -80 0) (-128 -80 0) (-128 -80 80)"
+			"plane" "(0 -176 0) (-128 -176 0) (-128 -176 76)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -1441,7 +1441,7 @@ world
 		side
 		{
 			"id" "112"
-			"plane" "(0 -16 0) (0 -80 0) (0 -80 80)"
+			"plane" "(0 -112 0) (0 -176 0) (0 -176 76)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[0 1 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -1452,7 +1452,7 @@ world
 		side
 		{
 			"id" "111"
-			"plane" "(-128 -16 80) (-128 -80 80) (-128 -80 0)"
+			"plane" "(-128 -112 76) (-128 -176 76) (-128 -176 0)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[0 1 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -1473,7 +1473,7 @@ world
 		side
 		{
 			"id" "115"
-			"plane" "(-128 16 0) (0 16 0) (0 80 0)"
+			"plane" "(-128 -80 0) (0 -80 0) (0 -16 0)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 -1 0 0] 0.25"
@@ -1484,7 +1484,7 @@ world
 		side
 		{
 			"id" "116"
-			"plane" "(-128 80 84) (0 80 84) (0 16 84)"
+			"plane" "(-128 -16 80) (0 -16 80) (0 -80 80)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 -1 0 0] 0.25"
@@ -1495,7 +1495,7 @@ world
 		side
 		{
 			"id" "120"
-			"plane" "(-128 80 0) (0 80 0) (0 80 84)"
+			"plane" "(-128 -16 0) (0 -16 0) (0 -16 80)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -1506,7 +1506,7 @@ world
 		side
 		{
 			"id" "119"
-			"plane" "(0 16 0) (-128 16 0) (-128 16 84)"
+			"plane" "(0 -80 0) (-128 -80 0) (-128 -80 80)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -1517,7 +1517,7 @@ world
 		side
 		{
 			"id" "118"
-			"plane" "(0 80 0) (0 16 0) (0 16 84)"
+			"plane" "(0 -16 0) (0 -80 0) (0 -80 80)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[0 1 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -1528,7 +1528,7 @@ world
 		side
 		{
 			"id" "117"
-			"plane" "(-128 80 84) (-128 16 84) (-128 16 0)"
+			"plane" "(-128 -16 80) (-128 -80 80) (-128 -80 0)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[0 1 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -1549,7 +1549,7 @@ world
 		side
 		{
 			"id" "121"
-			"plane" "(-128 112 0) (0 112 0) (0 176 0)"
+			"plane" "(-128 16 0) (0 16 0) (0 80 0)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 -1 0 0] 0.25"
@@ -1560,7 +1560,7 @@ world
 		side
 		{
 			"id" "122"
-			"plane" "(-128 176 88) (0 176 88) (0 112 88)"
+			"plane" "(-128 80 84) (0 80 84) (0 16 84)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 -1 0 0] 0.25"
@@ -1571,7 +1571,7 @@ world
 		side
 		{
 			"id" "126"
-			"plane" "(-128 176 0) (0 176 0) (0 176 88)"
+			"plane" "(-128 80 0) (0 80 0) (0 80 84)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -1582,7 +1582,7 @@ world
 		side
 		{
 			"id" "125"
-			"plane" "(0 112 0) (-128 112 0) (-128 112 88)"
+			"plane" "(0 16 0) (-128 16 0) (-128 16 84)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -1593,7 +1593,7 @@ world
 		side
 		{
 			"id" "124"
-			"plane" "(0 176 0) (0 112 0) (0 112 88)"
+			"plane" "(0 80 0) (0 16 0) (0 16 84)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[0 1 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -1604,7 +1604,7 @@ world
 		side
 		{
 			"id" "123"
-			"plane" "(-128 176 88) (-128 112 88) (-128 112 0)"
+			"plane" "(-128 80 84) (-128 16 84) (-128 16 0)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[0 1 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -1625,7 +1625,7 @@ world
 		side
 		{
 			"id" "127"
-			"plane" "(-128 208 0) (0 208 0) (0 272 0)"
+			"plane" "(-128 112 0) (0 112 0) (0 176 0)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 -1 0 0] 0.25"
@@ -1636,7 +1636,7 @@ world
 		side
 		{
 			"id" "128"
-			"plane" "(-128 272 92) (0 272 92) (0 208 92)"
+			"plane" "(-128 176 88) (0 176 88) (0 112 88)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 -1 0 0] 0.25"
@@ -1647,7 +1647,7 @@ world
 		side
 		{
 			"id" "132"
-			"plane" "(-128 272 0) (0 272 0) (0 272 92)"
+			"plane" "(-128 176 0) (0 176 0) (0 176 88)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -1658,7 +1658,7 @@ world
 		side
 		{
 			"id" "131"
-			"plane" "(0 208 0) (-128 208 0) (-128 208 92)"
+			"plane" "(0 112 0) (-128 112 0) (-128 112 88)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -1669,7 +1669,7 @@ world
 		side
 		{
 			"id" "130"
-			"plane" "(0 272 0) (0 208 0) (0 208 92)"
+			"plane" "(0 176 0) (0 112 0) (0 112 88)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[0 1 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -1680,7 +1680,7 @@ world
 		side
 		{
 			"id" "129"
-			"plane" "(-128 272 92) (-128 208 92) (-128 208 0)"
+			"plane" "(-128 176 88) (-128 112 88) (-128 112 0)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[0 1 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -1701,7 +1701,7 @@ world
 		side
 		{
 			"id" "133"
-			"plane" "(-128 304 0) (0 304 0) (0 368 0)"
+			"plane" "(-128 208 0) (0 208 0) (0 272 0)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 -1 0 0] 0.25"
@@ -1712,7 +1712,7 @@ world
 		side
 		{
 			"id" "134"
-			"plane" "(-128 368 96) (0 368 96) (0 304 96)"
+			"plane" "(-128 272 92) (0 272 92) (0 208 92)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 -1 0 0] 0.25"
@@ -1723,7 +1723,7 @@ world
 		side
 		{
 			"id" "138"
-			"plane" "(-128 368 0) (0 368 0) (0 368 96)"
+			"plane" "(-128 272 0) (0 272 0) (0 272 92)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -1734,7 +1734,7 @@ world
 		side
 		{
 			"id" "137"
-			"plane" "(0 304 0) (-128 304 0) (-128 304 96)"
+			"plane" "(0 208 0) (-128 208 0) (-128 208 92)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -1745,7 +1745,7 @@ world
 		side
 		{
 			"id" "136"
-			"plane" "(0 368 0) (0 304 0) (0 304 96)"
+			"plane" "(0 272 0) (0 208 0) (0 208 92)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[0 1 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -1756,7 +1756,7 @@ world
 		side
 		{
 			"id" "135"
-			"plane" "(-128 368 96) (-128 304 96) (-128 304 0)"
+			"plane" "(-128 272 92) (-128 208 92) (-128 208 0)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[0 1 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -1777,7 +1777,7 @@ world
 		side
 		{
 			"id" "139"
-			"plane" "(-128 400 0) (0 400 0) (0 464 0)"
+			"plane" "(-128 304 0) (0 304 0) (0 368 0)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 -1 0 0] 0.25"
@@ -1788,7 +1788,7 @@ world
 		side
 		{
 			"id" "140"
-			"plane" "(-128 464 100) (0 464 100) (0 400 100)"
+			"plane" "(-128 368 96) (0 368 96) (0 304 96)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 -1 0 0] 0.25"
@@ -1799,7 +1799,7 @@ world
 		side
 		{
 			"id" "144"
-			"plane" "(-128 464 0) (0 464 0) (0 464 100)"
+			"plane" "(-128 368 0) (0 368 0) (0 368 96)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -1810,7 +1810,7 @@ world
 		side
 		{
 			"id" "143"
-			"plane" "(0 400 0) (-128 400 0) (-128 400 100)"
+			"plane" "(0 304 0) (-128 304 0) (-128 304 96)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -1821,7 +1821,7 @@ world
 		side
 		{
 			"id" "142"
-			"plane" "(0 464 0) (0 400 0) (0 400 100)"
+			"plane" "(0 368 0) (0 304 0) (0 304 96)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[0 1 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -1832,7 +1832,7 @@ world
 		side
 		{
 			"id" "141"
-			"plane" "(-128 464 100) (-128 400 100) (-128 400 0)"
+			"plane" "(-128 368 96) (-128 304 96) (-128 304 0)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[0 1 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -1853,7 +1853,7 @@ world
 		side
 		{
 			"id" "145"
-			"plane" "(-128 496 0) (0 496 0) (0 560 0)"
+			"plane" "(-128 400 0) (0 400 0) (0 464 0)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 -1 0 0] 0.25"
@@ -1864,7 +1864,7 @@ world
 		side
 		{
 			"id" "146"
-			"plane" "(-128 560 104) (0 560 104) (0 496 104)"
+			"plane" "(-128 464 100) (0 464 100) (0 400 100)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 -1 0 0] 0.25"
@@ -1875,7 +1875,7 @@ world
 		side
 		{
 			"id" "150"
-			"plane" "(-128 560 0) (0 560 0) (0 560 104)"
+			"plane" "(-128 464 0) (0 464 0) (0 464 100)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -1886,7 +1886,7 @@ world
 		side
 		{
 			"id" "149"
-			"plane" "(0 496 0) (-128 496 0) (-128 496 104)"
+			"plane" "(0 400 0) (-128 400 0) (-128 400 100)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -1897,7 +1897,7 @@ world
 		side
 		{
 			"id" "148"
-			"plane" "(0 560 0) (0 496 0) (0 496 104)"
+			"plane" "(0 464 0) (0 400 0) (0 400 100)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[0 1 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -1908,7 +1908,7 @@ world
 		side
 		{
 			"id" "147"
-			"plane" "(-128 560 104) (-128 496 104) (-128 496 0)"
+			"plane" "(-128 464 100) (-128 400 100) (-128 400 0)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[0 1 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -1929,7 +1929,7 @@ world
 		side
 		{
 			"id" "151"
-			"plane" "(-128 592 0) (0 592 0) (0 656 0)"
+			"plane" "(-128 496 0) (0 496 0) (0 560 0)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 -1 0 0] 0.25"
@@ -1940,7 +1940,7 @@ world
 		side
 		{
 			"id" "152"
-			"plane" "(-128 656 108) (0 656 108) (0 592 108)"
+			"plane" "(-128 560 104) (0 560 104) (0 496 104)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 -1 0 0] 0.25"
@@ -1951,7 +1951,7 @@ world
 		side
 		{
 			"id" "156"
-			"plane" "(-128 656 0) (0 656 0) (0 656 108)"
+			"plane" "(-128 560 0) (0 560 0) (0 560 104)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -1962,7 +1962,7 @@ world
 		side
 		{
 			"id" "155"
-			"plane" "(0 592 0) (-128 592 0) (-128 592 108)"
+			"plane" "(0 496 0) (-128 496 0) (-128 496 104)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -1973,7 +1973,7 @@ world
 		side
 		{
 			"id" "154"
-			"plane" "(0 656 0) (0 592 0) (0 592 108)"
+			"plane" "(0 560 0) (0 496 0) (0 496 104)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[0 1 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -1984,7 +1984,7 @@ world
 		side
 		{
 			"id" "153"
-			"plane" "(-128 656 108) (-128 592 108) (-128 592 0)"
+			"plane" "(-128 560 104) (-128 496 104) (-128 496 0)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[0 1 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -2005,7 +2005,7 @@ world
 		side
 		{
 			"id" "157"
-			"plane" "(-128 688 0) (0 688 0) (0 752 0)"
+			"plane" "(-128 592 0) (0 592 0) (0 656 0)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 -1 0 0] 0.25"
@@ -2016,7 +2016,7 @@ world
 		side
 		{
 			"id" "158"
-			"plane" "(-128 752 112) (0 752 112) (0 688 112)"
+			"plane" "(-128 656 108) (0 656 108) (0 592 108)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 -1 0 0] 0.25"
@@ -2027,7 +2027,7 @@ world
 		side
 		{
 			"id" "162"
-			"plane" "(-128 752 0) (0 752 0) (0 752 112)"
+			"plane" "(-128 656 0) (0 656 0) (0 656 108)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -2038,7 +2038,7 @@ world
 		side
 		{
 			"id" "161"
-			"plane" "(0 688 0) (-128 688 0) (-128 688 112)"
+			"plane" "(0 592 0) (-128 592 0) (-128 592 108)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -2049,7 +2049,7 @@ world
 		side
 		{
 			"id" "160"
-			"plane" "(0 752 0) (0 688 0) (0 688 112)"
+			"plane" "(0 656 0) (0 592 0) (0 592 108)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[0 1 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -2060,7 +2060,7 @@ world
 		side
 		{
 			"id" "159"
-			"plane" "(-128 752 112) (-128 688 112) (-128 688 0)"
+			"plane" "(-128 656 108) (-128 592 108) (-128 592 0)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[0 1 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -2081,7 +2081,7 @@ world
 		side
 		{
 			"id" "163"
-			"plane" "(-128 784 0) (0 784 0) (0 848 0)"
+			"plane" "(-128 688 0) (0 688 0) (0 752 0)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 -1 0 0] 0.25"
@@ -2092,7 +2092,7 @@ world
 		side
 		{
 			"id" "164"
-			"plane" "(-128 848 116) (0 848 116) (0 784 116)"
+			"plane" "(-128 752 112) (0 752 112) (0 688 112)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 -1 0 0] 0.25"
@@ -2103,7 +2103,7 @@ world
 		side
 		{
 			"id" "168"
-			"plane" "(-128 848 0) (0 848 0) (0 848 116)"
+			"plane" "(-128 752 0) (0 752 0) (0 752 112)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -2114,7 +2114,7 @@ world
 		side
 		{
 			"id" "167"
-			"plane" "(0 784 0) (-128 784 0) (-128 784 116)"
+			"plane" "(0 688 0) (-128 688 0) (-128 688 112)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -2125,7 +2125,7 @@ world
 		side
 		{
 			"id" "166"
-			"plane" "(0 848 0) (0 784 0) (0 784 116)"
+			"plane" "(0 752 0) (0 688 0) (0 688 112)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[0 1 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -2136,7 +2136,7 @@ world
 		side
 		{
 			"id" "165"
-			"plane" "(-128 848 116) (-128 784 116) (-128 784 0)"
+			"plane" "(-128 752 112) (-128 688 112) (-128 688 0)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[0 1 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -2157,7 +2157,7 @@ world
 		side
 		{
 			"id" "169"
-			"plane" "(-128 880 0) (0 880 0) (0 944 0)"
+			"plane" "(-128 784 0) (0 784 0) (0 848 0)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 -1 0 0] 0.25"
@@ -2168,7 +2168,7 @@ world
 		side
 		{
 			"id" "170"
-			"plane" "(-128 944 120) (0 944 120) (0 880 120)"
+			"plane" "(-128 848 116) (0 848 116) (0 784 116)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 -1 0 0] 0.25"
@@ -2179,7 +2179,7 @@ world
 		side
 		{
 			"id" "174"
-			"plane" "(-128 944 0) (0 944 0) (0 944 120)"
+			"plane" "(-128 848 0) (0 848 0) (0 848 116)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -2190,7 +2190,7 @@ world
 		side
 		{
 			"id" "173"
-			"plane" "(0 880 0) (-128 880 0) (-128 880 120)"
+			"plane" "(0 784 0) (-128 784 0) (-128 784 116)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -2201,7 +2201,7 @@ world
 		side
 		{
 			"id" "172"
-			"plane" "(0 944 0) (0 880 0) (0 880 120)"
+			"plane" "(0 848 0) (0 784 0) (0 784 116)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[0 1 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -2212,7 +2212,7 @@ world
 		side
 		{
 			"id" "171"
-			"plane" "(-128 944 120) (-128 880 120) (-128 880 0)"
+			"plane" "(-128 848 116) (-128 784 116) (-128 784 0)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[0 1 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -2233,7 +2233,7 @@ world
 		side
 		{
 			"id" "175"
-			"plane" "(-128 976 0) (0 976 0) (0 1040 0)"
+			"plane" "(-128 880 0) (0 880 0) (0 944 0)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 -1 0 0] 0.25"
@@ -2244,7 +2244,7 @@ world
 		side
 		{
 			"id" "176"
-			"plane" "(-128 1040 124) (0 1040 124) (0 976 124)"
+			"plane" "(-128 944 120) (0 944 120) (0 880 120)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 -1 0 0] 0.25"
@@ -2255,7 +2255,7 @@ world
 		side
 		{
 			"id" "180"
-			"plane" "(-128 1040 0) (0 1040 0) (0 1040 124)"
+			"plane" "(-128 944 0) (0 944 0) (0 944 120)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -2266,7 +2266,7 @@ world
 		side
 		{
 			"id" "179"
-			"plane" "(0 976 0) (-128 976 0) (-128 976 124)"
+			"plane" "(0 880 0) (-128 880 0) (-128 880 120)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -2277,7 +2277,7 @@ world
 		side
 		{
 			"id" "178"
-			"plane" "(0 1040 0) (0 976 0) (0 976 124)"
+			"plane" "(0 944 0) (0 880 0) (0 880 120)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[0 1 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -2288,7 +2288,7 @@ world
 		side
 		{
 			"id" "177"
-			"plane" "(-128 1040 124) (-128 976 124) (-128 976 0)"
+			"plane" "(-128 944 120) (-128 880 120) (-128 880 0)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[0 1 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -2309,7 +2309,7 @@ world
 		side
 		{
 			"id" "181"
-			"plane" "(-128 1072 0) (0 1072 0) (0 1136 0)"
+			"plane" "(-128 976 0) (0 976 0) (0 1040 0)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 -1 0 0] 0.25"
@@ -2320,7 +2320,7 @@ world
 		side
 		{
 			"id" "182"
-			"plane" "(-128 1136 128) (0 1136 128) (0 1072 128)"
+			"plane" "(-128 1040 124) (0 1040 124) (0 976 124)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 -1 0 0] 0.25"
@@ -2331,7 +2331,7 @@ world
 		side
 		{
 			"id" "186"
-			"plane" "(-128 1136 0) (0 1136 0) (0 1136 128)"
+			"plane" "(-128 1040 0) (0 1040 0) (0 1040 124)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -2342,7 +2342,7 @@ world
 		side
 		{
 			"id" "185"
-			"plane" "(0 1072 0) (-128 1072 0) (-128 1072 128)"
+			"plane" "(0 976 0) (-128 976 0) (-128 976 124)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -2353,7 +2353,7 @@ world
 		side
 		{
 			"id" "184"
-			"plane" "(0 1136 0) (0 1072 0) (0 1072 128)"
+			"plane" "(0 1040 0) (0 976 0) (0 976 124)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[0 1 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
@@ -2364,6 +2364,82 @@ world
 		side
 		{
 			"id" "183"
+			"plane" "(-128 1040 124) (-128 976 124) (-128 976 0)"
+			"material" "dev/dev_measuregeneric01"
+			"uaxis" "[0 1 0 0] 0.25"
+			"vaxis" "[0 0 -1 0] 0.25"
+			"rotation" "0"
+			"lightmapscale" "16"
+			"smoothing_groups" "0"
+		}
+		editor
+		{
+			"color" "255 255 255"
+			"visgroupshown" "1"
+			"visgroupautoshown" "1"
+		}
+	}
+	solid
+	{
+		"id" "32"
+		side
+		{
+			"id" "187"
+			"plane" "(-128 1072 0) (0 1072 0) (0 1136 0)"
+			"material" "dev/dev_measuregeneric01"
+			"uaxis" "[1 0 0 0] 0.25"
+			"vaxis" "[0 -1 0 0] 0.25"
+			"rotation" "0"
+			"lightmapscale" "16"
+			"smoothing_groups" "0"
+		}
+		side
+		{
+			"id" "188"
+			"plane" "(-128 1136 128) (0 1136 128) (0 1072 128)"
+			"material" "dev/dev_measuregeneric01"
+			"uaxis" "[1 0 0 0] 0.25"
+			"vaxis" "[0 -1 0 0] 0.25"
+			"rotation" "0"
+			"lightmapscale" "16"
+			"smoothing_groups" "0"
+		}
+		side
+		{
+			"id" "192"
+			"plane" "(-128 1136 0) (0 1136 0) (0 1136 128)"
+			"material" "dev/dev_measuregeneric01"
+			"uaxis" "[1 0 0 0] 0.25"
+			"vaxis" "[0 0 -1 0] 0.25"
+			"rotation" "0"
+			"lightmapscale" "16"
+			"smoothing_groups" "0"
+		}
+		side
+		{
+			"id" "191"
+			"plane" "(0 1072 0) (-128 1072 0) (-128 1072 128)"
+			"material" "dev/dev_measuregeneric01"
+			"uaxis" "[1 0 0 0] 0.25"
+			"vaxis" "[0 0 -1 0] 0.25"
+			"rotation" "0"
+			"lightmapscale" "16"
+			"smoothing_groups" "0"
+		}
+		side
+		{
+			"id" "190"
+			"plane" "(0 1136 0) (0 1072 0) (0 1072 128)"
+			"material" "dev/dev_measuregeneric01"
+			"uaxis" "[0 1 0 0] 0.25"
+			"vaxis" "[0 0 -1 0] 0.25"
+			"rotation" "0"
+			"lightmapscale" "16"
+			"smoothing_groups" "0"
+		}
+		side
+		{
+			"id" "189"
 			"plane" "(-128 1136 128) (-128 1072 128) (-128 1072 0)"
 			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[0 1 0 0] 0.25"
@@ -2476,7 +2552,7 @@ entity
 	"id" "8"
 	"angles" "0 0 0"
 	"classname" "info_target"
-	"origin" "-256 -700 8"
+	"origin" "-256 -700 56"
 	"targetname" "measure_fire_target"
 	editor
 	{
@@ -2886,10 +2962,10 @@ entity
 	"targetname" "spawnzone_1"
 	solid
 	{
-		"id" "32"
+		"id" "33"
 		side
 		{
-			"id" "187"
+			"id" "193"
 			"plane" "(-496 600 0) (-300 600 0) (-300 1216 0)"
 			"material" "tools/toolstrigger"
 			"uaxis" "[1 0 0 0] 0.25"
@@ -2900,7 +2976,7 @@ entity
 		}
 		side
 		{
-			"id" "188"
+			"id" "194"
 			"plane" "(-496 1216 128) (-300 1216 128) (-300 600 128)"
 			"material" "tools/toolstrigger"
 			"uaxis" "[1 0 0 0] 0.25"
@@ -2911,7 +2987,7 @@ entity
 		}
 		side
 		{
-			"id" "192"
+			"id" "198"
 			"plane" "(-496 1216 0) (-300 1216 0) (-300 1216 128)"
 			"material" "tools/toolstrigger"
 			"uaxis" "[1 0 0 0] 0.25"
@@ -2922,7 +2998,7 @@ entity
 		}
 		side
 		{
-			"id" "191"
+			"id" "197"
 			"plane" "(-300 600 0) (-496 600 0) (-496 600 128)"
 			"material" "tools/toolstrigger"
 			"uaxis" "[1 0 0 0] 0.25"
@@ -2933,7 +3009,7 @@ entity
 		}
 		side
 		{
-			"id" "190"
+			"id" "196"
 			"plane" "(-300 1216 0) (-300 600 0) (-300 600 128)"
 			"material" "tools/toolstrigger"
 			"uaxis" "[0 1 0 0] 0.25"
@@ -2944,7 +3020,7 @@ entity
 		}
 		side
 		{
-			"id" "189"
+			"id" "195"
 			"plane" "(-496 1216 128) (-496 600 128) (-496 600 0)"
 			"material" "tools/toolstrigger"
 			"uaxis" "[0 1 0 0] 0.25"
@@ -3050,10 +3126,10 @@ entity
 	"targetname" "spawnzone_1"
 	solid
 	{
-		"id" "33"
+		"id" "34"
 		side
 		{
-			"id" "193"
+			"id" "199"
 			"plane" "(32 -1216 0) (224 -1216 0) (224 1216 0)"
 			"material" "tools/toolstrigger"
 			"uaxis" "[1 0 0 0] 0.25"
@@ -3064,7 +3140,7 @@ entity
 		}
 		side
 		{
-			"id" "194"
+			"id" "200"
 			"plane" "(32 1216 128) (224 1216 128) (224 -1216 128)"
 			"material" "tools/toolstrigger"
 			"uaxis" "[1 0 0 0] 0.25"
@@ -3075,7 +3151,7 @@ entity
 		}
 		side
 		{
-			"id" "198"
+			"id" "204"
 			"plane" "(32 1216 0) (224 1216 0) (224 1216 128)"
 			"material" "tools/toolstrigger"
 			"uaxis" "[1 0 0 0] 0.25"
@@ -3086,7 +3162,7 @@ entity
 		}
 		side
 		{
-			"id" "197"
+			"id" "203"
 			"plane" "(224 -1216 0) (32 -1216 0) (32 -1216 128)"
 			"material" "tools/toolstrigger"
 			"uaxis" "[1 0 0 0] 0.25"
@@ -3097,7 +3173,7 @@ entity
 		}
 		side
 		{
-			"id" "196"
+			"id" "202"
 			"plane" "(224 1216 0) (224 -1216 0) (224 -1216 128)"
 			"material" "tools/toolstrigger"
 			"uaxis" "[0 1 0 0] 0.25"
@@ -3108,7 +3184,7 @@ entity
 		}
 		side
 		{
-			"id" "195"
+			"id" "201"
 			"plane" "(32 1216 128) (32 -1216 128) (32 -1216 0)"
 			"material" "tools/toolstrigger"
 			"uaxis" "[0 1 0 0] 0.25"
@@ -3229,10 +3305,10 @@ entity
 	"targetname" "cap1"
 	solid
 	{
-		"id" "34"
+		"id" "35"
 		side
 		{
-			"id" "199"
+			"id" "205"
 			"plane" "(64 -64 0) (192 -64 0) (192 64 0)"
 			"material" "tools/toolstrigger"
 			"uaxis" "[1 0 0 0] 0.25"
@@ -3243,7 +3319,7 @@ entity
 		}
 		side
 		{
-			"id" "200"
+			"id" "206"
 			"plane" "(64 64 96) (192 64 96) (192 -64 96)"
 			"material" "tools/toolstrigger"
 			"uaxis" "[1 0 0 0] 0.25"
@@ -3254,7 +3330,7 @@ entity
 		}
 		side
 		{
-			"id" "204"
+			"id" "210"
 			"plane" "(64 64 0) (192 64 0) (192 64 96)"
 			"material" "tools/toolstrigger"
 			"uaxis" "[1 0 0 0] 0.25"
@@ -3265,7 +3341,7 @@ entity
 		}
 		side
 		{
-			"id" "203"
+			"id" "209"
 			"plane" "(192 -64 0) (64 -64 0) (64 -64 96)"
 			"material" "tools/toolstrigger"
 			"uaxis" "[1 0 0 0] 0.25"
@@ -3276,7 +3352,7 @@ entity
 		}
 		side
 		{
-			"id" "202"
+			"id" "208"
 			"plane" "(192 64 0) (192 -64 0) (192 -64 96)"
 			"material" "tools/toolstrigger"
 			"uaxis" "[0 1 0 0] 0.25"
@@ -3287,7 +3363,7 @@ entity
 		}
 		side
 		{
-			"id" "201"
+			"id" "207"
 			"plane" "(64 64 96) (64 -64 96) (64 -64 0)"
 			"material" "tools/toolstrigger"
 			"uaxis" "[0 1 0 0] 0.25"

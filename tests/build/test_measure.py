@@ -440,7 +440,7 @@ def test_reload_times_and_interrupt_lines_are_bounded(line: str, ok: bool) -> No
 
 def _fire_control(blocked: int, hits: int, clear: int) -> str:
     return (
-        f"{PREFIX} fire_control map=m uid=2 teammate=3 target=4 commands=192"
+        f"{PREFIX} fire_control map=m uid=2 teammate=3 commands=192"
         f" blocked_shots={blocked} teammate_hits={hits} clear_shots={clear}"
     )
 
@@ -510,6 +510,26 @@ def test_every_step_is_reported_and_a_failed_one_with_its_reason() -> None:
     ]
     # The same steps in another order give the same document.
     assert read_measurements(list(reversed(lines)), CLASSES)["steps"] == steps
+
+
+def test_a_failed_fire_control_step_is_reported_with_its_reason_and_no_weapon() -> None:
+    line = _step("fire_control", "none", "failed", "fire_control_wait", tries=1, failed=1)
+    assert read_measurements([line], CLASSES)["steps"] == [
+        {
+            "name": "fire_control",
+            "weapon": None,
+            "status": "failed",
+            "reason": "fire_control_wait",
+            "tries": 1,
+            "failed": 1,
+        }
+    ]
+
+
+def test_a_fire_control_line_that_names_a_target_player_is_rejected() -> None:
+    line = _fire_control(0, 0, 1).replace(" commands=", " target=4 commands=")
+    with pytest.raises(MeasureError):
+        read_measurements([line], CLASSES)
 
 
 def test_a_run_without_step_lines_reports_no_steps() -> None:

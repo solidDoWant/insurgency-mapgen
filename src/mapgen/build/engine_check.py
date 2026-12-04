@@ -9,7 +9,7 @@ play at the same time (a lane plays its runs one after the other):
   are split between them, in sorted order, every other weapon; ``measure-1`` also does the jump and the
   mantle tries.
 - ``aim`` then ``fire-control``: the aim test (``mapgen_puppet_measure_wall``: ``AIM_ROUNDS`` standing
-  rounds at each of the views of ``AIM_VIEWS``) and the fire-control test, which needs three puppets.
+  rounds at each of the views of ``AIM_VIEWS``) and the fire-control test, which needs two puppets.
 
 Every run plays at ``host_timescale`` ``TIMESCALE``: the plugin measures in game time, so the values do
 not change with it.
@@ -43,8 +43,8 @@ MAX_WEAPONS = 8
 AIM_VIEWS = tuple(f"{pitch} {yaw}" for pitch in (0, -20) for yaw in (0, 90, 180, 270))
 AIM_ROUNDS = 5
 AIM_STANCES = "stand"
-# The fire-control test needs a shooter, a teammate and a target.
-FIRE_CONTROL_PUPPETS = 3
+# The fire-control test needs a shooter and its teammate; the target is a point on a wall.
+FIRE_CONTROL_PUPPETS = 2
 MEASURE_PUPPETS = 1
 RELOAD_STEPS = ("reload_tactical", "reload_empty", "reload_interrupt")
 BODY_STEPS = ("jump", "mantle")
@@ -52,9 +52,8 @@ AIM_RUN = "aim"
 FIRE_CONTROL_RUN = "fire-control"
 # Every run name a plan can hold; the build service serves only the files of these runs.
 RUN_NAMES = ("measure-1", "measure-2", AIM_RUN, FIRE_CONTROL_RUN)
-# The plugin's last line of a run: the end of the tries, or the fire-control test's result.
+# The plugin's last line of every run, the fire-control test's included, whether it passed or failed.
 MEASURE_END = "mapgen_puppet measure_done "
-FIRE_CONTROL_END = "mapgen_puppet measure fire_control "
 
 
 class EngineCheckError(ValueError):
@@ -79,7 +78,7 @@ class EngineRun:
 
     def finished(self, line: str) -> bool:
         """Whether ``line`` is the plugin's last line of this run."""
-        return (FIRE_CONTROL_END if self.name == FIRE_CONTROL_RUN else MEASURE_END) in line
+        return MEASURE_END in line
 
 
 def run_files(name: str) -> tuple[str, str]:

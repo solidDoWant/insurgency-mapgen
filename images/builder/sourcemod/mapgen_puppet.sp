@@ -792,8 +792,7 @@ bool SeatPuppets()
         }
         i++;
         int from = GetClientTeam(client);
-        int want = PuppetTeam(client);
-        if (from == want)
+        if (from == SECURITY_TEAM)
         {
             if (!PuppetSpawned(client))
             {
@@ -803,12 +802,12 @@ bool SeatPuppets()
             continue;
         }
         seated = false;
-        ChangeClientTeam(client, want);
+        ChangeClientTeam(client, SECURITY_TEAM);
         char result[16];
         strcopy(result, sizeof(result), "change_team");
-        if (GetClientTeam(client) != want)
+        if (GetClientTeam(client) != SECURITY_TEAM)
         {
-            FakeClientCommand(client, "jointeam %d", want);
+            FakeClientCommand(client, "jointeam %d", SECURITY_TEAM);
             strcopy(result, sizeof(result), "jointeam");
         }
         int team = GetClientTeam(client);
@@ -818,7 +817,7 @@ bool SeatPuppets()
         SetupLog("mapgen_puppet seat uid=%d in_game=1 connected=%d from=%d team=%d result=%s squad=%d slot=%d netprop_squad=%d netprop_slot=%d alive=%d age=%.2f",
             userId, connected, from, team, result, g_pickedSquad[client], g_pickedSlot[client], netSquad, netSlot,
             IsPlayerAlive(client), age);
-        if (team == want && !PuppetSpawned(client))
+        if (team == SECURITY_TEAM && !PuppetSpawned(client))
         {
             SpawnPuppet(client, age);
         }
@@ -832,7 +831,7 @@ bool SlotTaken(int client, int squad, int slot)
 {
     for (int other = 1; other <= MaxClients; other++)
     {
-        if (other == client || !IsClientInGame(other) || GetClientTeam(other) != PuppetTeam(client))
+        if (other == client || !IsClientInGame(other) || GetClientTeam(other) != SECURITY_TEAM)
         {
             continue;
         }
@@ -1124,7 +1123,7 @@ public void Event_PlayerSpawn(Event event, const char[] name, bool dontBroadcast
     {
         return;
     }
-    g_spawned[client] = GetClientTeam(client) == PuppetTeam(client);
+    g_spawned[client] = GetClientTeam(client) == SECURITY_TEAM;
 }
 
 public void Event_PlayerDeath(Event event, const char[] name, bool dontBroadcast)
@@ -2423,6 +2422,24 @@ float AimError(const float view[3], const float direction[3])
     return RadToDeg(ArcCosine(Clamp(GetVectorDotProduct(heading, unit), -1.0, 1.0)));
 }
 
+// Whether a shot of `client` from `from` reaches the point `target` on a wall: a MASK_SHOT trace, the
+// shooter skipped, toward the point stops in the world within FIRE_CONTROL_TARGET_RADIUS of it.
+bool PointReached(int client, const float from[3], const float target[3])
+{
+    float ray[3];
+    float end[3];
+    float stop[3];
+    SubtractVectors(target, from, ray);
+    NormalizeVector(ray, ray);
+    ScaleVector(ray, SHOT_TRACE_OVERSHOOT);
+    AddVectors(target, ray, end);
+    Handle trace = TR_TraceRayFilterEx(from, end, MASK_SHOT, RayType_EndPoint, TraceSkipShooter, client);
+    int hit = TR_DidHit(trace) ? TR_GetEntityIndex(trace) : -1;
+    TR_GetEndPosition(stop, trace);
+    delete trace;
+    return hit == 0 && GetVectorDistance(stop, target) <= FIRE_CONTROL_TARGET_RADIUS;
+}
+
 // Records the agent `client` aims at for the diagnostic line, and holds the shot while a teammate
 // stands in the line of fire: `fire` turns false and the wished move (`dx`, `dy`, `scale`) steps
 // sideways out of the line.
@@ -2443,37 +2460,50 @@ void CheckLineOfFire(int client, const float eye[3], const float view[3], bool &
     g_fireCone[client] = -1.0;
     g_range[client] = -1.0;
     int other = userid != 0 ? GetClientOfUserId(userid) : 0;
-    if (other == 0 || !IsClientInGame(other) || !IsPlayerAlive(other))
-    {
-        g_steerTarget[client] = 0;
-        return;
-    }
     float target[3];
     float direction[3];
-    LiveTarget(other, target);
+    // The fire-control test's shooter aims at a point on a wall: the same checks run against it, with
+    // the wall in place of the target player.
+    bool point = FireControlTarget(client, target);
+    if (!point)
+    {
+        if (other == 0 || !IsClientInGame(other) || !IsPlayerAlive(other))
+        {
+            g_steerTarget[client] = 0;
+            return;
+        }
+        LiveTarget(other, target);
+        if (g_brainSeen[client][other])
+        {
+            float feet[3];
+            GetClientAbsOrigin(other, feet);
+            g_brainShift[client] = GetVectorDistance(g_brainPos[client][other], feet);
+            Format(g_targetBrain[client], sizeof(g_targetBrain[]), "%.1f,%.1f,%.1f", g_brainPos[client][other][0],
+                g_brainPos[client][other][1], g_brainPos[client][other][2]);
+        }
+        else
+        {
+            g_brainShift[client] = -1.0;
+            strcopy(g_targetBrain[client], sizeof(g_targetBrain[]), "none");
+        }
+        g_targetUser[client] = userid;
+        g_targetTeam[client] = GetClientTeam(other);
+    }
     g_range[client] = GetVectorDistance(eye, target);
-    if (g_brainSeen[client][other])
-    {
-        float feet[3];
-        GetClientAbsOrigin(other, feet);
-        g_brainShift[client] = GetVectorDistance(g_brainPos[client][other], feet);
-        Format(g_targetBrain[client], sizeof(g_targetBrain[]), "%.1f,%.1f,%.1f", g_brainPos[client][other][0],
-            g_brainPos[client][other][1], g_brainPos[client][other][2]);
-    }
-    else
-    {
-        g_brainShift[client] = -1.0;
-        strcopy(g_targetBrain[client], sizeof(g_targetBrain[]), "none");
-    }
-    g_targetUser[client] = userid;
-    g_targetTeam[client] = GetClientTeam(other);
     g_targetPos[client] = target;
     SubtractVectors(target, eye, direction);
     GetVectorAngles(direction, g_targetAngles[client]);
     g_targetAngles[client][0] = WrapAngle(g_targetAngles[client][0]);
     g_targetAngles[client][1] = WrapAngle(g_targetAngles[client][1]);
     g_aimErr[client] = AimError(view, direction);
-    g_los[client] = ShotReaches(client, other, eye) ? 1 : 0;
+    if (point)
+    {
+        g_los[client] = PointReached(client, eye, target) ? 1 : 0;
+    }
+    else
+    {
+        g_los[client] = ShotReaches(client, other, eye) ? 1 : 0;
+    }
     // The bullet's own path: from the muzzle along the direction the game fires in, as far as the target
     // and the overshoot past it that ShotReaches uses, and not the barrel the steering trusts.
     float muzzle[3];
@@ -2493,7 +2523,15 @@ void CheckLineOfFire(int client, const float eye[3], const float view[3], bool &
     AddVectors(muzzle, muzzleEnd, muzzleEnd);
     Handle trace = TR_TraceRayFilterEx(muzzle, muzzleEnd, MASK_SHOT, RayType_EndPoint, TraceSkipShooter, client);
     int muzzleHit = TR_DidHit(trace) ? TR_GetEntityIndex(trace) : -1;
+    float muzzleStop[3];
+    TR_GetEndPosition(muzzleStop, trace);
     delete trace;
+    if (point && GetVectorDistance(muzzleStop, target) > FIRE_CONTROL_TARGET_RADIUS)
+    {
+        // A point target leaves `other` at 0, the world's entity index, so the bullet reaches it when it
+        // stops in the wall at the point; a stop anywhere else is no hit on the target.
+        muzzleHit = -1;
+    }
     if (muzzleHit > 0 && muzzleHit <= MaxClients && IsClientInGame(muzzleHit))
     {
         g_muzzleHit[client] = GetClientUserId(muzzleHit);
@@ -2657,6 +2695,11 @@ public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3
         HeldCommandMove(client, origin, dx, dy);
         HeldCommandView(client, eye, dx, dy, view);
         fire = fire && g_aimKind[client] == AIM_AGENT && EnemyInSight(client, g_aimAgent[client]);
+        if (fireControl)
+        {
+            // The fire-control test's shooter aims at a point, not at an enemy: the line of fire alone decides.
+            fire = g_fire[client];
+        }
     }
     CheckLineOfFire(client, eye, view, fire, dx, dy, scale);
     if (fireControl)
