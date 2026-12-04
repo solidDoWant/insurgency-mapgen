@@ -13,7 +13,7 @@ IMAGES = ["client", "compile", "builder"]
 # Images built from the repository root also rebuild when the code they install changes, and are
 # tagged with the commit (sha-<12 hex>) instead of a hand-bumped revision.
 ROOT_BUILT = {
-    "builder": ["src/***", "pyproject.toml", "uv.lock", "images/compile/bin/***"],
+    "builder": ["src/***", "pyproject.toml", "uv.lock", "packages/***", "images/compile/bin/***"],
 }
 
 PIPELINE = '''\

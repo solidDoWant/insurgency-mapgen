@@ -11,7 +11,7 @@ import pytest
 
 from mapgen.build.trace_ingest import DirectoryStore, Round, counts, ingest_pass
 from mapgen.cli import main
-from mapgen.sim import trace_v2
+from mapgen_trace import v2 as trace_v2
 
 FIXTURE = Path(__file__).parents[1] / "fixtures" / "human_trace" / "round_v2.json.gz"
 PREFIX = "v2/"

@@ -2,7 +2,7 @@
 
 For: developers of the simulator, and whoever writes traces from a live server (the tug2 stats plugins).
 
-A human trace records one round played by people. The simulator and the calibration read it with `mapgen.sim.trace.read_trace`. The reader gives the same round record as engine telemetry, so `mapgen.sim.calibrate.distributions` compares it with engine and simulated rounds (occupancy and kill locations on 64-unit cells, lives, time per objective).
+A human trace records one round played by people. The simulator and the calibration read it with `read_trace` from the `mapgen-trace` package (see [The mapgen-trace package](#the-mapgen-trace-package)). `mapgen.sim.trace` gives the same functions. The reader gives the same round record as engine telemetry, so `mapgen.sim.calibrate.distributions` compares it with engine and simulated rounds (occupancy and kill locations on 64-unit cells, lives, time per objective).
 
 There are two versions. Version 1 holds positions, view angles, captures and kills. Version 2 adds movement state, kit, ammo, health, shots, damage, reloads, the objective timeline and the server settings, for training bots that play like people. A server should write version 2.
 
@@ -184,11 +184,29 @@ The engine logs one position every 5 seconds. The reader takes the same steps: a
 
 Any error raises `TraceError` with the file and the field.
 
-`read_trace` reads version 1 and version 2 JSON, plain or gzip-compressed, and the Parquet copy of version 2. To read a Parquet copy, give the path of one of its three files or `<round>.trace.parquet`. `mapgen.sim.trace.load_trace` reads all of a version 2 file into typed structures (`mapgen.sim.trace_v2.HumanTrace`). The synthetic fixture `tests/fixtures/human_trace/round_v2.json.gz` has every event type. `tests/fixtures/src/build_human_trace.py` writes it.
+`read_trace` reads version 1 and version 2 JSON, plain or gzip-compressed, and the Parquet copy of version 2. To read a Parquet copy, give the path of one of its three files or `<round>.trace.parquet`. `load_trace` reads all of a version 2 file into typed structures (`mapgen_trace.v2.HumanTrace`). The synthetic fixture `tests/fixtures/human_trace/round_v2.json.gz` has every event type. `tests/fixtures/src/build_human_trace.py` writes it.
 
 ## Converting to Parquet
 
-`mapgen trace convert <round>.trace.json.gz OUT` checks a version 2 trace with the rules below and writes `OUT.samples.parquet`, `OUT.events.parquet` and `OUT.players.parquet`. It prints the three paths. `OUT` can also end in `.trace.parquet`: `mapgen trace convert r.trace.json.gz out/r.trace.parquet` writes `out/r.samples.parquet` and the other two. If the trace is not valid, the command prints the error, writes nothing and exits with status 1. The same input gives the same bytes. The command needs only the `mapgen` package and its dependencies, so tug2 can run it as is.
+`mapgen trace convert <round>.trace.json.gz OUT` checks a version 2 trace with the rules below and writes `OUT.samples.parquet`, `OUT.events.parquet` and `OUT.players.parquet`. It prints the three paths. `OUT` can also end in `.trace.parquet`: `mapgen trace convert r.trace.json.gz out/r.trace.parquet` writes `out/r.samples.parquet` and the other two. If the trace is not valid, the command prints the error, writes nothing and exits with status 1. The same input gives the same bytes. `mapgen-trace convert` does the same with only the `mapgen-trace` package installed.
+
+## The mapgen-trace package
+
+The reader, the checks and the Parquet converter are a separate Python package, `mapgen-trace`, in `packages/mapgen-trace`. It needs Python 3.12 and `pyarrow`, and nothing from `mapgen`. Another project, for example the CI of tug2, can install it alone to check the traces that its server writes. `mapgen` uses the same package, so there is one reader.
+
+To install it, pin a commit of this repository:
+
+```sh
+pip install "git+https://github.com/solidDoWant/insurgency-mapgen@<commit>#subdirectory=packages/mapgen-trace"
+```
+
+The package installs one command:
+
+- `mapgen-trace check FILE` reads a trace of either version, or one file of a Parquet copy. If the trace is valid, it prints `FILE: ok` and exits with status 0. If not, it prints the error and exits with status 1.
+- `mapgen-trace convert SOURCE PREFIX` writes the Parquet copy of a version 2 trace, like `mapgen trace convert`.
+- `mapgen-trace --help` lists the commands.
+
+The `trace-package` stage of CI installs the package with `pip` in an empty virtual environment and runs both commands on the version 2 fixture.
 
 ## Limits the reader checks
 

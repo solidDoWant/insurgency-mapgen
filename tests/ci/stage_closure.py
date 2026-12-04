@@ -9,6 +9,8 @@ ROOT = Path(__file__).resolve().parents[2]
 # Files that change what every stage installs or runs, besides imports.
 FIXTURES_DIR = "tests/fixtures"
 ENVIRONMENT_FILES = ("pyproject.toml", "uv.lock", "flake.nix", "flake.lock", "ci.yaml", "Makefile")
+# Where each first-party package's modules live; any other module is a path from the repository root.
+PACKAGE_ROOTS = {"mapgen": "src", "mapgen_trace": "packages/mapgen-trace/src"}
 
 
 def makefile_tests(variable: str) -> list[str]:
@@ -20,7 +22,8 @@ def makefile_tests(variable: str) -> list[str]:
 
 def _module_file(module: str) -> Path | None:
     parts = module.split(".")
-    base = ROOT.joinpath("src", *parts) if parts[0] == "mapgen" else ROOT.joinpath(*parts)
+    root = PACKAGE_ROOTS.get(parts[0])
+    base = ROOT.joinpath(root, *parts) if root else ROOT.joinpath(*parts)
     for candidate in (base.with_suffix(".py"), base / "__init__.py"):
         if candidate.is_file():
             return candidate
@@ -29,7 +32,9 @@ def _module_file(module: str) -> Path | None:
 
 def _imports(path: Path) -> set[str]:
     relative = path.relative_to(ROOT)
-    package = relative.parts[1:-1] if relative.parts[0] == "src" else relative.parts[:-1]
+    roots = [Path(root).parts for root in PACKAGE_ROOTS.values()]
+    skip = next((len(root) for root in roots if relative.parts[: len(root)] == root), 0)
+    package = relative.parts[skip:-1]
     found: set[str] = set()
     for node in ast.walk(ast.parse(path.read_text())):
         if isinstance(node, ast.Import):
@@ -124,10 +129,12 @@ def required_files(variable: str) -> set[str]:
     wanted = closure(tests)
     wanted.update(ENVIRONMENT_FILES)
     wanted.update(t for t in tests if (ROOT / t).is_file())
-    # Data files the package ships; the fixtures the tests read are listed by fixture_patterns.
+    # Data files the packages the tests import ship; the fixtures the tests read are listed by fixture_patterns.
     wanted.update(
         str(p.relative_to(ROOT))
-        for p in (ROOT / "src/mapgen").rglob("*")
+        for name, root in PACKAGE_ROOTS.items()
+        if f"{root}/{name}/__init__.py" in wanted
+        for p in (ROOT / root / name).rglob("*")
         if p.is_file() and p.suffix not in {".py", ".pyc"} and "__pycache__" not in p.parts
     )
     return wanted

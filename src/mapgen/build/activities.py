@@ -62,6 +62,7 @@ from mapgen.build.models import (
     builder_tag,
 )
 from mapgen.build.summary import write_summary
+from mapgen.model.mapscript import parse_map_script
 from mapgen.model.nav import NavFormatError, load_nav
 from mapgen.model.objectives import AreaLocator
 from mapgen.sim.map import SimMap, build_sim_map
@@ -929,10 +930,15 @@ class BuildActivities:
         security_bots = _security_bots(request)
         try:
             started = (
-                await self._start_push_bots(con, _insurgent_bots(request), since, security_bots)
+                await self._start_push_bots(con, _insurgent_bots(request), since, security_bots, request.round_minutes)
                 if request.mode == "push"
                 else await self._start_bots(
-                    con, _insurgent_bots(request), since, security_bots, puppets=request.puppets > 0
+                    con,
+                    _insurgent_bots(request),
+                    since,
+                    security_bots,
+                    puppets=request.puppets > 0,
+                    round_minutes=request.round_minutes,
                 )
             )
             if not started:
@@ -961,17 +967,18 @@ class BuildActivities:
             if scale != 1:
                 await con.send(pt.timescale_commands(scale))
             stats_at = clock() + self.round_timing.stats_seconds
+            stages = self._stage_count(request)
             began = clock()
             began_at = self.wall_clock()
             reason = None
             while reason is None:
-                left = request.round_minutes * minute / scale - (clock() - began)
+                left = pt.round_cutoff_seconds(request.round_minutes, stages) / 60 * minute / scale - (clock() - began)
                 line = await con.next_line(max(0.0, min(left, HEARTBEAT_SECONDS, stats_at - clock())))
                 if clock() >= stats_at:
                     await con.send(["stats"])
                     stats_at = clock() + self.round_timing.stats_seconds
                 game_minutes = (clock() - began) / minute * scale
-                reason = pt.round_over(game_minutes * 60, request.round_minutes, line)
+                reason = pt.round_over(game_minutes * 60, request.round_minutes, line, stages)
             windows.append((began_at, self.wall_clock()))
             this_round = pt.round_result(log_lines[first_start:], log_lines, (clock() - began) / minute, reason, scale)
             fastest, average, slowest = pt.frame_times(pt.stats_fps(con.stats_lines))
@@ -981,6 +988,14 @@ class BuildActivities:
         except EOFError as exc:
             raise infrastructure(f"the Linux server exited mid-round (status {server.returncode})") from exc
         await self._quit_server(con, server)
+
+    def _stage_count(self, request: PlaytestInput) -> int:
+        """The objectives the map script lists (the game's time limit restarts for each); 1 without a script."""
+        try:
+            text = (self.folder(request.build_id) / f"{request.map_name}.txt").read_text(encoding="utf-8")
+            return max(1, len(parse_map_script(text, request.map_name).control_points))
+        except (OSError, ValueError):
+            return 1
 
     async def _quit_server(self, con: _RoundConsole, server: asyncio.subprocess.Process) -> None:
         # `log off` closes and flushes the server's own log file too.
@@ -1119,7 +1134,13 @@ class BuildActivities:
         await self._await_quiet(con)
         security_bots = _security_bots(request)
         if not await self._start_bots(
-            con, _insurgent_bots(request), reloaded_at, security_bots, first_line, puppets=request.puppets > 0
+            con,
+            _insurgent_bots(request),
+            reloaded_at,
+            security_bots,
+            first_line,
+            puppets=request.puppets > 0,
+            round_minutes=request.round_minutes,
         ):
             result.status = "bot_round_failed"
             result.errors.append("no bot joined after the map was loaded again; console tail:\n" + "\n".join(con.tail))
@@ -1252,6 +1273,7 @@ class BuildActivities:
         security_bots: int | None = None,
         first_line: int = 0,
         puppets: bool = False,
+        round_minutes: int = 15,
     ) -> bool:
         """Send the recipe, and re-send the round start until both teams have a bot; ``False`` on timeout.
 
@@ -1269,7 +1291,7 @@ class BuildActivities:
             ]
             return pt.count_bots([*con.log_lines[first_line:], *file_lines]).missing_team(puppets) is None
 
-        await con.send(pt.round_recipe(bots_per_team, security_bots))
+        await con.send(pt.round_recipe(bots_per_team, security_bots, round_minutes))
         sent_at = self.clock()
         next_check = sent_at + timing.join_check_seconds
         resends = 0
@@ -1286,7 +1308,12 @@ class BuildActivities:
         return True
 
     async def _start_push_bots(
-        self, con: _RoundConsole, bots_per_team: int, since: float, security_bots: int | None = None
+        self,
+        con: _RoundConsole,
+        bots_per_team: int,
+        since: float,
+        security_bots: int | None = None,
+        round_minutes: int = 15,
     ) -> bool:
         """The push recipe: one bot, the nav-load restart, the setup again, then bots to each short team.
 
@@ -1315,7 +1342,7 @@ class BuildActivities:
         while self.clock() < quiet_by:
             if await con.next_line(min(timing.quiet_seconds, max(0.01, quiet_by - self.clock()))) is None:
                 break
-        await con.send(pt.push_setup_commands())
+        await con.send(pt.push_setup_commands(round_minutes))
         await self._read_for(con, timing.reply_seconds)
         for _ in range(4 * max(bots_per_team, security_bots or 0)):
             team = pt.short_team(pt.count_bots(joined_lines()), bots_per_team, security_bots)

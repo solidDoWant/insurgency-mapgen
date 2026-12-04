@@ -21,8 +21,8 @@ from typing import Any, Final
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from mapgen.sim.trace_fields import TraceError, items, obj
-from mapgen.sim.trace_v2 import EVENTS, MAX_EVENTS, MAX_LIVES, MAX_PLAYERS, MAX_SAMPLES
+from mapgen_trace.fields import TraceError, items, obj
+from mapgen_trace.v2 import EVENTS, MAX_EVENTS, MAX_LIVES, MAX_PLAYERS, MAX_SAMPLES
 
 TABLES: Final = ("samples", "events", "players")
 SUFFIXES: Final = tuple(f".{name}.parquet" for name in TABLES)

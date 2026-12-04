@@ -88,6 +88,7 @@ EOT
 WORKDIR /app
 COPY pyproject.toml uv.lock README.md ./
 COPY src/ src/
+COPY packages/ packages/
 # The locked, runtime-only environment; the system Python, so it matches the final stage.
 RUN /opt/uv/bin/uv sync --frozen --no-dev --no-editable --python /usr/bin/python3
 # temporalio ships its Rust sources, with their Cargo.lock files, next to the compiled bridge. The

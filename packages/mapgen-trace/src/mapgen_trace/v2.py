@@ -15,8 +15,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Final, NamedTuple
 
-from mapgen.sim.calibrate import SAMPLE_SECONDS, RoundRecord, _objectives
-from mapgen.sim.trace_fields import (
+from mapgen_trace.fields import (
     MAX_COORDINATE,
     MAX_SECONDS,
     TraceError,
@@ -33,6 +32,8 @@ from mapgen.sim.trace_fields import (
     point,
     text,
 )
+from mapgen_trace.record import SAMPLE_SECONDS, RoundRecord
+from mapgen_trace.record import objectives as _objectives
 
 VERSION: Final = 2
 MIN_RATE: Final = 16

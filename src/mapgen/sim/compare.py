@@ -32,7 +32,6 @@ from mapgen.sim.calibrate import (
     DEFEND,
     DEFENDER_POLICY,
     PARAMETERS,
-    SAMPLE_SECONDS,
     CalibrationError,
     MapInput,
     _read_samples,
@@ -42,6 +41,7 @@ from mapgen.sim.calibrate import (
 from mapgen.sim.core import TICK
 from mapgen.sim.jaxplay import MAX_KILLS, KillLog, SampleLog, play, ray_map
 from mapgen.sim.jaxstock import stock_policies
+from mapgen_trace.record import SAMPLE_SECONDS
 
 SCHEMA_NAME: Final = "sim-engine-comparison"
 SCHEMA_VERSION: Final = 1

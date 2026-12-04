@@ -274,6 +274,16 @@ def test_the_round_ends_at_the_time_limit(backend: str) -> None:
     assert result["ended_at"] == pytest.approx(30.0, abs=TICK)
 
 
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_the_round_ends_at_the_round_time_of_the_settings_profile(backend: str) -> None:
+    settings = replace(ROUND_SERVER, round_time=45.0)
+    runs = [_play(_map(), _agents(1, 1, attack_at=1), settings, backend=backend) for _ in range(2)]
+    results = [_outcome(batch, rules) for batch, rules in runs]
+    assert results[0]["outcome"] == "time_limit"
+    assert results[0]["ended_at"] == pytest.approx(45.0, abs=TICK)
+    assert json.dumps(results[0], sort_keys=True) == json.dumps(results[1], sort_keys=True)
+
+
 def test_the_default_round_time_is_the_round_server_value() -> None:
     assert CheckpointRules(_map()).time_limit == 900.0
     assert profile("round-server") is ROUND_SERVER
