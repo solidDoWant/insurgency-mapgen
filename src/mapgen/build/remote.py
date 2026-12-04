@@ -190,14 +190,15 @@ def remote_build(
     build_id = gateway.json(endpoint, request).get("build_id")
     if not isinstance(build_id, str) or not re.fullmatch(r"build-[0-9A-Z]{26}", build_id):
         raise RemoteBuildError("the service did not return a build id")
+    submitted = clock()
     progress(f"submitted {build_id}")
-    deadline = clock() + wait_seconds
+    deadline = submitted + wait_seconds
     last = ""
     while True:
         status = retrying(lambda: gateway.json(f"/builds/{build_id}"))
         state = str(status.get("state"))
         if state != last:
-            progress(f"{build_id}: {state}")
+            progress(f"{build_id}: {state} after {clock() - submitted:.0f} s")
             last = state
         if state in FINAL_STATES:
             break
@@ -205,6 +206,7 @@ def remote_build(
             raise RemoteBuildError(f"{build_id} was still {state} after {wait_seconds:.0f} seconds")
         sleep(poll_seconds)
 
+    finished = clock()
     out.mkdir(parents=True, exist_ok=True)
     names = status.get("files", [])
     if not isinstance(names, list):
@@ -216,6 +218,7 @@ def remote_build(
         target = out / name
         retrying(partial(gateway.download, f"/builds/{build_id}/{name}", target))
         written.append(target)
+    progress(f"downloaded {len(written)} files in {clock() - finished:.0f} s, {clock() - submitted:.0f} s after submit")
     failure = status.get("failure")
     tag = status.get("builder_tag")
     return RemoteResult(

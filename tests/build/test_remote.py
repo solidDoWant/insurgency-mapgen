@@ -505,3 +505,24 @@ def test_remote_build_sends_the_puppet_strategy_genome_only_when_asked(
     assert "puppet_strategy" not in sent
     path.write_text("[]")
     assert cli.main([*args, "--puppet-strategy", str(path)]) == 1
+
+
+def test_progress_gives_the_seconds_since_submit_at_each_state_change(tmp_path: Path) -> None:
+    class Queued(Flaky):
+        def __init__(self) -> None:
+            super().__init__(0, TransientGatewayError("x"))
+            self.states = iter(["queued", "queued", "running", "running", "succeeded"])
+
+        def json(self, path: str, data: bytes | None = None) -> dict[str, Any]:
+            if data is not None:
+                return {"build_id": "build-" + "0" * 26}
+            return {"state": next(self.states), "files": []}
+
+    _, sleep, clock = _fake_time()
+    messages: list[str] = []
+    remote_build(Queued(), REQUEST, tmp_path, sleep=sleep, clock=clock, progress=messages.append, poll_seconds=10)
+    assert [m.split(": ", 1)[1] for m in messages if ": " in m and "retrying" not in m] == [
+        "queued after 0 s",
+        "running after 20 s",
+        "succeeded after 40 s",
+    ]

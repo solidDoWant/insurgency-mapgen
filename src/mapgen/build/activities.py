@@ -1493,6 +1493,7 @@ class BuildActivities:
             str(out),
             str(source / ps.PLUGIN_MAIN),
         ]
+        began = self.clock()
         process = await _start(
             *command, cwd=scripting, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT
         )
@@ -1501,6 +1502,7 @@ class BuildActivities:
         except TimeoutError:
             await _stop(process)
             raise infrastructure(f"spcomp did not finish in {PLUGIN_COMPILE_SECONDS:g} s") from None
+        result.plugin_compile_seconds = round(self.clock() - began, 1)
         text = output.decode("utf-8", "replace")
         (folder / ps.PLUGIN_COMPILE_LOG).write_text(text, encoding="utf-8")
         result.files.append(ps.PLUGIN_COMPILE_LOG)
@@ -1536,6 +1538,7 @@ class BuildActivities:
         log_lines: list[str] = []
         status: EngineRunStatus = "ok"
         error: str | None = None
+        started = 0.0
         log_name, console_name = ec.run_files(run.name)
         try:
             with (
@@ -1552,7 +1555,7 @@ class BuildActivities:
                     sleep=self.sleep,
                     line_gap_seconds=self.round_timing.line_gap_seconds,
                 )
-                status, error = await self._engine_run_lines(run, con, began)
+                status, error, started = await self._engine_run_lines(run, con, began)
                 if status != "crashed":
                     await self._quit_server(con, server)
         except ApplicationError as exc:
@@ -1562,19 +1565,23 @@ class BuildActivities:
         merged = pt.merge_log_lines(pt.read_server_log_lines(pt.server_logs(root, since)), log_lines)
         (folder / log_name).write_text("".join(line + "\n" for line in merged), encoding="utf-8")
         seconds = round(self.clock() - began, 1)
-        return EngineRunResult(name=run.name, status=status, seconds=seconds, error=error), merged
+        result = EngineRunResult(name=run.name, status=status, seconds=seconds, error=error, start_seconds=started)
+        return result, merged
 
     async def _engine_run_lines(
         self, run: ec.EngineRun, con: _RoundConsole, began: float
-    ) -> tuple[EngineRunStatus, str | None]:
-        """Read the run's console until the plugin's last line; the run's status and error.
+    ) -> tuple[EngineRunStatus, str | None, float]:
+        """Read the run's console until the plugin's last line; the run's status, its error and the wall
+        seconds from the server start until it took the start commands.
 
         The run times out when no step ends for ``engine_step_seconds`` (counted from the start commands)
         or the whole run passes ``engine_run_seconds``.
         """
         progress = ec.RunProgress()
+        started = 0.0
         try:
             await self._await_quiet_console(con)
+            started = round(self.clock() - began, 1)
             await con.send(list(ec.START_COMMANDS))
             step_by = self.clock() + self.paths.engine_step_seconds
             run_by = began + self.paths.engine_run_seconds
@@ -1583,14 +1590,14 @@ class BuildActivities:
                 if line is None:
                     continue
                 if run.finished(line):
-                    return "ok", None
+                    return "ok", None, started
                 if progress.read(line):
                     step_by = self.clock() + self.paths.engine_step_seconds
         except EOFError:
-            return "crashed", "the server exited:\n" + "\n".join(con.tail)
+            return "crashed", "the server exited:\n" + "\n".join(con.tail), started
         if self.clock() >= run_by:
-            return "timeout", f"the run passed {self.paths.engine_run_seconds:g} s, {progress.where()}"
-        return "timeout", progress.timeout_error(self.paths.engine_step_seconds)
+            return "timeout", f"the run passed {self.paths.engine_run_seconds:g} s, {progress.where()}", started
+        return "timeout", progress.timeout_error(self.paths.engine_step_seconds), started
 
     @activity.defn(name="write_summary")
     async def write_summary(self, request: SummaryInput) -> None:

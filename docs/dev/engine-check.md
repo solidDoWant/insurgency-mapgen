@@ -86,6 +86,8 @@ The stage fails in these cases:
 - The service did not run the plugin of the branch: `plugin` is not `tar`, or `plugin_sha256` is not the hash of the source in the branch.
 - A golden value fails, as in "Read the report". The log gives one line for each value, and a line with `FAIL` for each one that fails.
 
+The log shows the seconds after submit at each state change (queue time is the time before `running`). Then it shows the seconds of each phase from `summary.json`: the fixture compile, the plugin compile, and for each run the server start, the play and the total. The runs on different round servers play at the same time, so their times do not add up. Last, it shows the download time.
+
 The log also gives the build id and the URL of its files. Download `report.json` and the run logs from there with the token (see [build-gateway.md](build-gateway.md)). The last log line gives the time of the stage.
 
 The stage tests the plugin source, the fixture and the golden values of the branch. It does not test a change to the Python code of the build worker, for example `engine_check.py`, `measure.py` or `aim.py`, or to the builder image. The service always runs the deployed worker. Such a change shows in the check only after its merge and deploy.

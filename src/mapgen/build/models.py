@@ -358,6 +358,7 @@ class BuildSummary:
     # source) and, for the upload's, the hash of its source.
     plugin: PluginOrigin | None = None
     plugin_sha256: str | None = None
+    plugin_compile_seconds: float | None = None
     # The builder image tag of the worker that ran the build (``None`` when the worker did not know it).
     builder_tag: str | None = None
     files: list[str] = field(default_factory=list)
@@ -387,6 +388,8 @@ class EngineRunResult:
     # Wall seconds from the server start to the end of the run.
     seconds: float
     error: str | None = None
+    # Wall seconds from the server start until the server took the run's start commands.
+    start_seconds: float = 0.0
 
 
 @dataclass
@@ -400,6 +403,8 @@ class EngineCheckResult:
     # True when the compiled fixture came from the cache.
     bsp_cached: bool = False
     compile_seconds: float = 0.0
+    # Wall seconds spcomp took on the upload's plugin source; 0 for the baked plugin.
+    plugin_compile_seconds: float = 0.0
     runs: list[EngineRunResult] = field(default_factory=list)
     files: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
