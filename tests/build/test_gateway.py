@@ -17,12 +17,14 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from temporalio import activity
-from temporalio.client import Client
+from temporalio.api.enums.v1 import PendingActivityState
+from temporalio.client import Client, WorkflowExecutionStatus
 from temporalio.worker import Worker
 from ulid import ULID
 
@@ -30,6 +32,7 @@ from mapgen.build.gateway import (
     BUILD_ID,
     MAX_UPLOAD_BYTES,
     UploadError,
+    _workflow_state,
     create_app,
     prune_builds,
     read_baseline_request,
@@ -1321,3 +1324,41 @@ def test_each_kind_of_workflow_starts_on_its_own_task_queue(tmp_path: Path) -> N
 def test_one_queue_setting_puts_every_kind_on_the_build_queue(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(SINGLE_QUEUE_ENV, "1")
     assert {task_queue_for(k, os.environ) for k in ("build", "baseline", "engine_check")} == {TASK_QUEUE}
+
+
+class _FakeHandle:
+    """A running workflow whose history is empty and whose only activity is in the given pending state."""
+
+    def __init__(self, pending_state: int | None) -> None:
+        pending = [] if pending_state is None else [SimpleNamespace(state=pending_state)]
+        self._description = SimpleNamespace(
+            status=WorkflowExecutionStatus.RUNNING, raw_description=SimpleNamespace(pending_activities=pending)
+        )
+
+    async def describe(self) -> Any:
+        return self._description
+
+    async def fetch_history_events(self) -> AsyncIterator[Any]:
+        return
+        yield
+
+
+class _FakeClient:
+    def __init__(self, pending_state: int | None) -> None:
+        self._handle = _FakeHandle(pending_state)
+
+    def get_workflow_handle(self, _build_id: str, **_kwargs: Any) -> _FakeHandle:
+        return self._handle
+
+
+@pytest.mark.parametrize(
+    ("pending_state", "expected"),
+    [
+        (PendingActivityState.PENDING_ACTIVITY_STATE_STARTED, "running"),
+        (PendingActivityState.PENDING_ACTIVITY_STATE_SCHEDULED, "queued"),
+        (None, "queued"),
+    ],
+)
+def test_build_state_is_running_while_its_first_activity_runs(pending_state: int | None, expected: str) -> None:
+    known = asyncio.run(_workflow_state(_FakeClient(pending_state), "build-x"))  # type: ignore[arg-type]
+    assert known == (expected, None)
