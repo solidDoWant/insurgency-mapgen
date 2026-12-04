@@ -153,6 +153,8 @@ Every event has `t` (float) and `type` (string), plus the fields of its type. `p
 | `reload_end` | `player`, `weapon`, `clip` (int), `interrupted` (bool); *optional* `mag_out` (int), `mag_in` (int) | A reload ends. `mag_out` is the rounds left in the magazine taken out, `mag_in` the rounds in the magazine put in. `interrupted` is `true` if the player fired or switched before it finished. |
 | `round_loaded` | `player`, `weapon`, `clip` (int) | One round is loaded into a weapon loaded round by round (pump shotguns, bolt-action rifles). |
 | `jump` | `player`, `pos` (position at take-off) | A player jumps. With the samples after it, this shows jumps onto objects and ledges the nav mesh doesn't cover. |
+| `light` | `player`, `weapon` (string, item name), `kind` (`flashlight` or `laser`), `on` (bool) | A player turns a weapon light or laser on or off. A lit light or laser can give a player's position away. |
+| `nvg` | `player`, `on` (bool) | A player puts night-vision goggles on or takes them off (maps or modes that issue them). |
 | `resupply` | `player` | The player resupplies. |
 | `kit_change` | `player`, `kit` (as in a life) | The player's kit changes during a life. |
 
