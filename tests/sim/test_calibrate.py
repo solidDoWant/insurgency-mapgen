@@ -438,6 +438,6 @@ def test_the_report_phase_logs_a_line_for_each_map_and_each_chunk(
     )
     lines = capsys.readouterr().err.splitlines()
     for name in NAMES:
-        assert sum(f"simulating {name}" in line for line in lines) == 1
+        assert sum(f"playing {name} " in line for line in lines) == 1
         for span in ("1-2", "3-4", "5-5"):
             assert sum(f"{name} rounds {span} of 5" in line for line in lines) == 1

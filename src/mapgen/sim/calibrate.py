@@ -691,7 +691,7 @@ def calibrate(
         item = by_name[n]
         played_flags: list[RoundFlags] = []
         sim_records: list[RoundRecord] = []
-        progress(f"report: simulating {n} ({rounds} rounds in chunks of {report_chunk})")
+        progress(f"report: playing {n} ({rounds} rounds in chunks of {report_chunk})")
         for first in range(0, rounds, report_chunk):
             count = min(report_chunk, rounds - first)
             sim_records += simulate(item, fitted, rounds=count, seed=seed, first_round=first, flags=played_flags)
