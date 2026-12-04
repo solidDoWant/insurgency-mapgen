@@ -85,6 +85,9 @@ spec:
                   value: src
                 - name: PYTHONDONTWRITEBYTECODE
                   value: "1"
+                # Print the gate's progress as it happens, not only when it ends.
+                - name: PYTHONUNBUFFERED
+                  value: "1"
               script: |
                 #!/bin/sh
                 set -eu
