@@ -118,6 +118,7 @@ stages:
       - "src/mapgen/build/stuck.py"
       - "src/mapgen/build/submit.py"
       - "src/mapgen/build/telemetry.py"
+      - "src/mapgen/build/theater.py"
       - "src/mapgen/build/theater_upgrades.py"
       - "src/mapgen/build/trace_ingest.py"
       - "src/mapgen/build/validate.py"
