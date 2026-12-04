@@ -1,0 +1,253 @@
+"""Version 2 human traces: full samples, kits, settings and events, read and checked."""
+
+from __future__ import annotations
+
+import copy
+import gzip
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from mapgen.sim.calibrate import RoundRecord
+from mapgen.sim.trace import TraceError, load_trace, parse, read_trace
+
+FIXTURES = Path(__file__).parents[1] / "fixtures" / "human_trace"
+V2 = FIXTURES / "round_v2.json.gz"
+V1 = FIXTURES / "round.json"
+D = "d00dd00dd00dd00dd00dd00dd00dd00d"  # the shotgunner's id in the fixture
+EVENT_TYPES = {
+    "shot",
+    "damage",
+    "kill",
+    "throw",
+    "detonate",
+    "reload_start",
+    "reload_end",
+    "round_loaded",
+    "resupply",
+    "kit_change",
+    "objective_active",
+    "zone_enter",
+    "zone_leave",
+    "capture_start",
+    "capture_interrupted",
+    "capture_end",
+    "cache_destroyed",
+    "counterattack_start",
+    "counterattack_end",
+    "round_start",
+    "round_end",
+}
+
+
+def document() -> dict[str, Any]:
+    loaded: dict[str, Any] = json.loads(gzip.decompress(V2.read_bytes()))
+    return loaded
+
+
+def refused(doc: object) -> str:
+    with pytest.raises(TraceError) as caught:
+        parse(doc)
+    return str(caught.value)
+
+
+def test_v2_fixture_reads_to_the_round_record_of_its_paths() -> None:
+    # The fixture's builder describes the paths: A runs +x at 40 units/s from x=100 over 0..12 s,
+    # bot B runs -x at 20 units/s from x=500 over 2.5..11 s, D stands at the origin over 15..20 s.
+    # Objective 0 is captured at 8 s and the cache of objective 1 destroyed at 19.5 s.
+    expected = RoundRecord(
+        cells=((100.0, 200.0), (300.0, 200.0), (500.0, 200.0), (450.0, 200.0), (350.0, 200.0), (0.0, 0.0), (0.0, 0.0)),
+        lives=(10.0, 10.0, 15.0),
+        kills=((330.0, 200.0), (580.0, 200.0)),
+        objective_seconds=(8.0, 11.5),
+        censored_seconds=None,
+    )
+    assert read_trace(V2) == expected
+
+
+def test_v2_fixture_exposes_samples_kits_settings_and_every_event_type() -> None:
+    trace = load_trace(V2)
+    assert {event.type for event in trace.events} == EVENT_TYPES
+    rifleman, bot, shotgunner = trace.players
+    assert bot.bot and len(bot.lives[0].samples) == 8.5 * 8 + 1
+    assert len(rifleman.lives[0].samples) == 12 * 16 + 1
+    assert rifleman.lives[0].kit.items == ("weapon_m4a1", "weapon_m9", "weapon_m18", "weapon_m67")
+    assert shotgunner.lives[0].mags[0] == (15.0, ())
+    assert {e.kind for e in trace.events if e.type == "reload_start"} == {"tactical", "empty"}
+    pellets = [e.pellets for e in trace.events if e.type == "shot" and e.pellets]
+    assert pellets == [((9.0, 1.0), (10.5, -0.5), (11.0, 0.5), (9.5, 0.0))]
+    assert dict(trace.settings.cvars)["sm_firesupport_team_damage_scale"] == "1.0"
+    assert trace.settings.theater.sha256 == "ab" * 32
+
+
+def test_v2_reads_the_same_plain_or_gzipped(tmp_path: Path) -> None:
+    plain = tmp_path / "round.trace.json"
+    plain.write_text(json.dumps(document()))
+    assert read_trace(plain) == read_trace(V2)
+    assert load_trace(plain) == load_trace(V2)
+
+
+def test_v1_fixture_still_reads() -> None:
+    assert read_trace(V1).censored_seconds == 12.0
+
+
+IDENTITY_KEYS = ["name", "steamid", "steam_id", "SteamID64", "ip", "ip_address", "player_name"]
+PLACES: list[tuple[str | int, ...]] = [
+    (),
+    ("settings",),
+    ("settings", "theater"),
+    ("settings", "cvars"),
+    ("players", 0),
+    ("players", 0, "lives", 0),
+    ("players", 0, "lives", 0, "kit"),
+    ("players", 0, "lives", 0, "kit", "explosives"),
+    ("events", 4),
+    ("events", 26, "kit"),
+]
+
+
+# The theater's own `name` field is the one place the format uses that key.
+@pytest.mark.parametrize(
+    ("key", "where"),
+    [(key, where) for key in IDENTITY_KEYS for where in PLACES if (key, where) != ("name", ("settings", "theater"))],
+)
+def test_identity_key_is_refused_at_any_depth(key: str, where: tuple[str | int, ...]) -> None:
+    doc = document()
+    target: Any = doc
+    for step in where:
+        target = target[step]
+    target[key] = "x"
+    message = refused(doc)
+    assert key in message
+    assert "'x'" not in message
+
+
+@pytest.mark.parametrize(
+    "value", ["STEAM_0:1:12345", "[U:1:24691]", "76561198000000000", "203.0.113.7", "connected from 10.0.0.1:27015"]
+)
+def test_identity_value_is_refused_without_repeating_it(value: str) -> None:
+    doc = document()
+    doc["settings"]["cvars"]["mp_cp_note"] = value
+    message = refused(doc)
+    assert "settings.cvars.mp_cp_note" in message
+    assert value not in message
+
+
+def test_theater_name_is_not_an_identity() -> None:
+    assert load_trace(V2).settings.theater.name == "fixture_theater"
+
+
+@pytest.mark.parametrize("version", [0, 3, "2", True])
+def test_wrong_version_is_refused(version: object) -> None:
+    doc = document()
+    doc["version"] = version
+    assert refused(doc).startswith("version:")
+
+
+@pytest.mark.parametrize(
+    ("path", "value", "field"),
+    [
+        (("rate_hz",), 15.9, "rate_hz"),
+        (("rate_hz",), 128.5, "rate_hz"),
+        (("bot_rate_hz",), -1, "bot_rate_hz"),
+        (("bot_rate_hz",), 16.5, "bot_rate_hz"),
+        (("stages",), 0, "stages"),
+        (("stages",), 65, "stages"),
+        (("players", 0, "team"), 4, "players[0].team"),
+        (("players", 0, "lives", 0, "samples", 3, 8), 3, "players[0].lives[0].samples[3] stance"),
+        (("players", 0, "lives", 0, "samples", 3, 9), -2, "players[0].lives[0].samples[3] lean"),
+        (("players", 0, "lives", 0, "samples", 3, 11), 16, "players[0].lives[0].samples[3] buttons"),
+        (("players", 0, "lives", 0, "samples", 3, 14), 101, "players[0].lives[0].samples[3] health"),
+        (("players", 0, "lives", 0, "samples", 3, 3), 180.5, "players[0].lives[0].samples[3] yaw"),
+        (("players", 0, "lives", 0, "samples", 3, 0), float("nan"), "players[0].lives[0].samples[3] x"),
+        (("players", 0, "lives", 0, "mags", 2, 1, 0), -1, "players[0].lives[0].mags[2][1][0]"),
+        (("events", 3, "attackers_alive"), 129, "events[3].attackers_alive"),
+        (("events", 4, "spread"), -0.1, "events[4].spread"),
+        (("events", 1, "stage"), 2, "events[1].stage"),
+        (("events", 6, "kind"), "partial", "events[6].kind"),
+        (("events", 5, "hitgroup"), 11, "events[5].hitgroup"),
+        (("events", 30, "t"), 20.5, "events[30].t"),
+    ],
+)
+def test_out_of_range_value_is_refused_with_its_path(path: tuple[str | int, ...], value: object, field: str) -> None:
+    doc = copy.deepcopy(document())
+    target: Any = doc
+    for key in path[:-1]:
+        target = target[key]
+    target[path[-1]] = value
+    assert refused(doc).startswith(field + ":")
+
+
+@pytest.mark.parametrize(("players", "ok"), [(128, True), (129, False)])
+def test_player_count_limit(players: int, ok: bool) -> None:
+    doc = document()
+    base = doc["players"][2]
+    doc["players"] = doc["players"][:2] + [{**base, "id": f"{n:032x}", "lives": []} for n in range(players - 2)]
+    doc["events"] = [e for e in doc["events"] if D not in e.values()]
+    if ok:
+        parse(doc)
+    else:
+        assert refused(doc).startswith("players:")
+
+
+def test_unknown_event_type_is_refused_with_its_path() -> None:
+    doc = document()
+    doc["events"][7]["type"] = "chat"
+    assert refused(doc).startswith("events[7].type:")
+
+
+def test_unknown_event_field_is_refused() -> None:
+    doc = document()
+    doc["events"][4]["text"] = "gg"
+    assert refused(doc).startswith("events[4]: unknown field 'text'")
+
+
+def test_cvar_outside_the_recorded_prefixes_is_refused() -> None:
+    doc = document()
+    doc["settings"]["cvars"]["sv_password"] = "secret"
+    message = refused(doc)
+    assert message.startswith("settings.cvars:")
+    assert "secret" not in message
+
+
+def test_events_out_of_time_order_are_refused() -> None:
+    doc = document()
+    doc["events"][10]["t"] = 1.0
+    assert refused(doc).startswith("events[10].t:")
+
+
+def test_event_naming_an_unknown_player_is_refused() -> None:
+    doc = document()
+    doc["events"][4]["player"] = "f" * 32
+    assert refused(doc).startswith("events[4].player: no such player")
+
+
+def test_bot_samples_beyond_the_bot_rate_are_refused() -> None:
+    doc = document()
+    bot = doc["players"][1]["lives"][0]
+    bot["samples"].append(bot["samples"][-1])
+    assert refused(doc).startswith("players[1].lives[0].samples:")
+
+
+def test_reading_twice_gives_equal_traces() -> None:
+    assert load_trace(V2) == load_trace(V2)
+
+
+def test_load_trace_refuses_version_1() -> None:
+    with pytest.raises(TraceError, match="version"):
+        load_trace(V1)
+
+
+def test_truncated_gzip_names_the_path(tmp_path: Path) -> None:
+    bad = tmp_path / "cut.trace.json.gz"
+    bad.write_bytes(V2.read_bytes()[:100])
+    with pytest.raises(TraceError, match=r"cut\.trace\.json\.gz"):
+        read_trace(bad)
+
+
+def test_the_documented_example_reads() -> None:
+    doc_text = (Path(__file__).parents[2] / "docs" / "dev" / "human-trace.md").read_text()
+    example = doc_text.split("### Example", 1)[1].split("```json", 1)[1].split("```", 1)[0]
+    assert len(parse(json.loads(example)).cells) == 1
