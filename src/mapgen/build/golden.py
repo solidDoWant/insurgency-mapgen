@@ -14,7 +14,11 @@ Each quantity has a dotted name into the measurement document (see ``flatten``) 
   stays wrong. Once it is right, the check fails until the golden file marks it ``measured``, so the
   value is guarded from then on.
 
-The aim test is one entry with the same statuses: it passes when the aim document passes. The output is
+A value with no data (``no_data``) fails the check whether it is ``measured`` or ``known_failure``: a
+known failure must show the value it is wrong with, or the check could not see it become right.
+
+The aim test is one entry with the same statuses: it passes when the aim document passes. An aim
+document with no view, or no aim document, has no data. The output is
 sorted, so the same inputs give the same bytes.
 """
 
@@ -30,7 +34,7 @@ from pathlib import Path
 SCHEMA_VERSION = 1
 STATUSES = ("known_failure", "measured", "pending")
 # Results that fail the check.
-FAILING = ("mismatch", "missing", "now_passes")
+FAILING = ("mismatch", "missing", "no_data", "now_passes")
 AIM = "aim"
 
 Value = float | int | str
@@ -138,17 +142,20 @@ def compare(
         status = entry["status"]
         actual: Value | bool | None
         if name == AIM:
-            actual = None if aim is None else aim.get("pass") is True
+            views = None if aim is None else aim.get("views")
+            actual = aim.get("pass") is True if aim is not None and views else None
             right = actual is True
         else:
             actual = actuals.get(name)
             right = actual is not None and status != "pending" and _matches(entry, actual)
         if status == "pending":
             result = "pending"
+        elif status == "known_failure" and actual is None:
+            result = "no_data"
         elif status == "known_failure":
             result = "now_passes" if right else "known_failure"
         elif actual is None:
-            result = "missing"
+            result = "no_data" if name == AIM and aim is not None else "missing"
         else:
             result = "ok" if right else "mismatch"
         results.append(

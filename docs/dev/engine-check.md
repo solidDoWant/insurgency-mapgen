@@ -88,6 +88,7 @@ The result is one of these:
 - `missing`: the results do not have the value. The check fails.
 - `pending`: the value is not measured yet. The check does not fail.
 - `known_failure`: the value is wrong for a known reason, and it is still wrong. The check does not fail.
+- `no_data`: the results have no data for a `known_failure` value, or the aim test has no view. The check fails. A known failure must show its wrong value. Without data, the check cannot see the value become right.
 - `now_passes`: a known failure is now right. The check fails until the golden file marks the value `measured`. After that, the check guards the value.
 
 ## Change a golden value

@@ -1480,6 +1480,21 @@ def test_the_fire_control_test_fails_with_its_reason_instead_of_waiting_out_the_
     assert begin.index("return FireControlRunCmd(client, buttons, vel, angles);") < begin.index("MeasureBegin(client);")
 
 
+def test_each_fire_control_command_logs_how_far_the_teammate_is_from_the_line() -> None:
+    control = (PLUGIN.parent / "mapgen_fire_control.inc").read_text()
+    post = _function(control, "FireControlRunCmdPost")
+    line = post.index(
+        '"mapgen_puppet fire_control_command uid=%d phase=%s command=%d teammate_miss=%.1f radius=%.1f clip=%d"'
+    )
+    # Every command of both phases, before the phase can end.
+    assert post.index("g_fcCommands++;") < line < post.index("if (g_fcCommands < FIRE_CONTROL_COMMANDS)")
+    call = post[line : post.index(";", line)]
+    assert "BodyMiss(FireControlPuppet(FIRE_CONTROL_TEAMMATE), eye, g_fcStations[FIRE_CONTROL_TARGET])" in call
+    assert "LineOfFireRadius(client)" in call
+    readme = (PLUGIN.parent / "README.md").read_text()
+    assert "`mapgen_puppet fire_control_command uid=U phase=P command=N teammate_miss=D radius=R clip=C`" in readme
+
+
 def test_the_fire_control_test_counts_shots_with_the_teammate_in_line_and_after_it_steps_aside() -> None:
     source = PLUGIN.read_text()
     control = (PLUGIN.parent / "mapgen_fire_control.inc").read_text()
