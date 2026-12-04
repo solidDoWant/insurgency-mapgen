@@ -137,6 +137,12 @@ def test_identity_value_is_refused_without_repeating_it(value: str) -> None:
     assert value not in message
 
 
+def test_a_sliding_stance_sample_reads() -> None:
+    doc = copy.deepcopy(document())
+    doc["players"][0]["lives"][0]["samples"][3][8] = 3
+    parse(doc)
+
+
 def test_theater_name_is_not_an_identity() -> None:
     assert load_trace(V2).settings.theater.name == "fixture_theater"
 
@@ -159,7 +165,7 @@ def test_wrong_version_is_refused(version: object) -> None:
         (("stages",), 0, "stages"),
         (("stages",), 65, "stages"),
         (("players", 0, "team"), 4, "players[0].team"),
-        (("players", 0, "lives", 0, "samples", 3, 8), 3, "players[0].lives[0].samples[3] stance"),
+        (("players", 0, "lives", 0, "samples", 3, 8), 4, "players[0].lives[0].samples[3] stance"),
         (("players", 0, "lives", 0, "samples", 3, 9), -2, "players[0].lives[0].samples[3] lean"),
         (("players", 0, "lives", 0, "samples", 3, 11), 16, "players[0].lives[0].samples[3] buttons"),
         (("players", 0, "lives", 0, "samples", 3, 14), 101, "players[0].lives[0].samples[3] health"),
