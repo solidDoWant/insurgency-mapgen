@@ -15,7 +15,7 @@ Traces from live servers never go into git. The fixtures under `tests/fixtures/h
 ## Conventions (both versions)
 
 - Positions are Hammer units, within 65536 of the origin.
-- Times are seconds from the round start, as floats.
+- Times are seconds from time zero, as floats. Time zero is the engine's round start, the start of the freeze. The `round_start` event is written when the freeze ends, about 7 to 15 seconds later, and a life may start before it. The calibration comparisons (objective times, lives) count from the `round_start` event, not from time zero.
 - Yaw is from -180 to 180 degrees, pitch from -90 to 90 degrees (negative is up, as in the engine).
 - Random ids are 32 lowercase hex digits.
 - Teams are 2 (Security) and 3 (Insurgents).
@@ -124,7 +124,8 @@ Every event has `t` (float) and `type` (string), plus the fields of its type. `p
 
 | `type` | Fields | Meaning |
 | --- | --- | --- |
-| `round_start` | — | The round starts (after any freeze time). |
+| `round_start` | — | The freeze ends and play starts. Written about 7 to 15 s after time zero. |
+| `round_timer` | `deadline` (float, seconds from time zero) | The round deadline changed. A writer writes it whenever the deadline changes. In checkpoint no cvar adds time for a capture: the game resets the clock to 900 s for each objective, with about 139 s for a counterattack. The reader checks and keeps it; it does not use it yet. |
 | `round_end` | `reason` (string: `capture`, `wipe`, `time` or `other`) | The round ends. |
 | `objective_active` | `stage` (int, from 0), `kind` (`capture` or `cache`) | The stage's objective becomes the active one. |
 | `zone_enter`, `zone_leave` | `player`, `stage` | A player enters or leaves the active objective's capture zone. |
@@ -142,11 +143,11 @@ Every event has `t` (float) and `type` (string), plus the fields of its type. `p
 | `throw_cancelled` | `player`, `weapon` (string, item name) | A prepared throwable is put away without going off (the pin goes back in). |
 | `drop` | `player`, `item` (string, item name), `pos`; *optional* `clip` (int, rounds loaded) | A player drops an item, on death or otherwise. The field is `item`, not `weapon`, because these events also carry items that are not weapons. |
 | `pickup` | `player`, `item` (string), `clip` (int, rounds loaded); *optional* `replaced` (string, the item given up) | A player picks an item up. |
-| `door` | `entity` (int, the entity index), `state` (`open` or `closed`); *optional* `player` | A door opens or closes. `player` is who did it, if known. |
-| `break` | `entity` (int, the entity index), `class` (string, the entity's class); *optional* `player`, `weapon` | Something breakable breaks. |
+| `door` | `entity` (int, the entity index), `state` (`open` or `closed`); *optional* `player`, `hammer` (int, the map's Hammer entity id) | A door opens or closes. `player` is who did it, if known. |
+| `break` | `entity` (int, the entity index), `class` (string, the entity's class); *optional* `player`, `weapon`, `hammer` (int, the map's Hammer entity id) | Something breakable breaks. |
 | `fire_support_call` | `player`, `kind` (string, the fire support type), `target` (position) | A player calls in fire support. The type is in `kind`, as for `objective_active` and `reload_start`, because `type` is already the event type. |
 | `fire_support_impact` | `kind` (string), `pos` | Called fire support lands. |
-| `fire_mode` | `player`, `weapon`, `mode` (`semi`, `burst` or `auto`) | A player changes a weapon's fire mode. A writer may skip it if the game does not expose it. |
+| `fire_mode` | `player`, `weapon`, `mode` (`semi`, `burst` or `auto`) | A player changes a weapon's fire mode. A writer may skip it if the game does not expose it. The tug2 plugin skips the game's other modes. |
 | `bipod` | `player`, `weapon`, `deployed` (bool) | A player deploys or folds a bipod. A writer may skip it if the game does not expose it. |
 | `detonate` | `weapon` (string), `pos`; *optional* `player` | It goes off. |
 | `reload_start` | `player`, `weapon`, `kind` (`tactical` or `empty`), `clip` (int) | A reload starts. `tactical` means rounds were left in the weapon. |
@@ -155,6 +156,7 @@ Every event has `t` (float) and `type` (string), plus the fields of its type. `p
 | `jump` | `player`, `pos` (position at take-off) | A player jumps. With the samples after it, this shows jumps onto objects and ledges the nav mesh doesn't cover. |
 | `light` | `player`, `weapon` (string, item name), `kind` (`flashlight` or `laser`), `on` (bool) | A player turns a weapon light or laser on or off. A lit light or laser can give a player's position away. |
 | `nvg` | `player`, `on` (bool) | A player puts night-vision goggles on or takes them off (maps or modes that issue them). |
+| `blinded` | `player`, `hold` (float, seconds), `fade` (float, seconds), `alpha` (int, 0 to 255); *optional* `source` (string) | A flash or similar effect blinds a player. The values are the game's own. A writer may skip this event. |
 | `resupply` | `player` | The player resupplies. |
 | `kit_change` | `player`, `kit` (as in a life) | The player's kit changes during a life. |
 
@@ -165,7 +167,7 @@ Unknown event types are refused.
 The Parquet copy holds the same data in three tables. A Parquet file holds one table, so the copy is three files with a shared prefix: `<round>.samples.parquet`, `<round>.events.parquet` and `<round>.players.parquet`. The name `<round>.trace.parquet` stands for all three: the reader and the converter take it and use the three files. Each file's key-value metadata holds `trace` as JSON: every top-level key of the round except `players` and `events` (so `schema`, `version`, `round`, `settings` and the rest). The three files have the same `trace`.
 
 - `samples`: one row per sample, in time order for each life. Columns `player` (string), `life` (int32, the life's index), `t` (float64), then the 15 sample fields under their names: `x` to `vz` float64, `stance`, `lean`, `sprint`, `buttons` and `health` int8, `weapon` a dictionary-encoded string, `clip` int16.
-- `events`: one row per event, in time order. Columns `t` (float64), `type` (dictionary-encoded string), then one nullable column for every event field in the table above: `player`, `attacker`, `victim`, `by`, `kind` and `reason` strings; `weapon` a dictionary-encoded string; `origin`, `dir`, `pos` and `target` lists of float64; `pellets` a list of lists of float64; `spread` and `amount` float64; `hitgroup` and `stage` int8; `entity` int32; `clip`, `mag_out`, `mag_in` and `attackers_alive` int16; `cooked` float64; `dropped` and `deployed` booleans; `item`, `replaced`, `state`, `class` and `mode` strings; `interrupted` boolean; `kit` the kit object as a JSON string. A column is null when the event's type does not have that field, when an optional field is left out, and when `attacker` or `by` is `null`.
+- `events`: one row per event, in time order. Columns `t` (float64), `type` (dictionary-encoded string), then one nullable column for every event field in the table above: `player`, `attacker`, `victim`, `by`, `kind` and `reason` strings; `weapon` a dictionary-encoded string; `origin`, `dir`, `pos` and `target` lists of float64; `pellets` a list of lists of float64; `spread` and `amount` float64; `hitgroup` and `stage` int8; `entity` int32; `clip`, `mag_out`, `mag_in` and `attackers_alive` int16; `cooked` float64; `dropped` and `deployed`, `on` booleans; `deadline`, `hold` and `fade` float64; `hammer` int32; `alpha` int16; `source` a string; `item`, `replaced`, `state`, `class` and `mode` strings; `interrupted` boolean; `kit` the kit object as a JSON string. A column is null when the event's type does not have that field, when an optional field is left out, and when `attacker` or `by` is `null`.
 - `players`: one row per life, in the order of `players` and then of `lives`. Columns `player` (string), `bot` (boolean), `team` (int8), `life` (int32), `start` and `end` (float64), `died` (boolean), `class`, `primary`, `secondary` and `armor` (strings), `primary_attachments` (list of strings), `explosives` (JSON string of the kit's `explosives`) and `mags` (JSON string of the life's `mags` list). A player with no lives has one row with only `player`, `bot` and `team`; the other columns are null.
 
 Times and floats are float64, not float32, so the copy holds the same values as the JSON and reads back into the same structures.
@@ -174,11 +176,11 @@ The reader checks each file before it reads the rows: at most 1 GiB, at most as 
 
 ### Index row
 
-A server that stores traces in object storage also writes one database row per round, so traces can be found without listing the bucket. Suggested columns: `round`, `session`, `map`, `mode`, `started_at`, `round_seconds`, `stages`, `players` (count of people), `bots` (count), `version`, `json_key` and `parquet_key` (object keys; `parquet_key` empty until the copy exists). `parquet_key` is the shared prefix of the three Parquet files, for example `traces/<round>`: add `.samples.parquet`, `.events.parquet` or `.players.parquet` to get each file. mapgen doesn't read this row.
+A server that stores traces in object storage also writes one database row per round, so traces can be found without listing the bucket. Suggested columns: `round`, `session`, `map`, `mode`, `started_at`, `round_seconds`, `stages`, `players` (count of people), `bots` (count), `version`, and `json_key` (the object key of the JSON file). The Parquet copy is next to the JSON: `<round>.samples.parquet`, `<round>.events.parquet` and `<round>.players.parquet`, in the same place as `<round>.trace.json.gz`. mapgen doesn't read this row.
 
 ## How the reader compares it
 
-The engine logs one position every 5 seconds. The reader takes the same steps: at each multiple of 5 seconds while the player lives, it takes the position of that tick. A life is the number of those steps times 5 seconds. A kill location is the victim's position at the kill time. Objective times come from the `capture` events (version 1) or the `capture_end` and `cache_destroyed` events (version 2), with the same censoring as the calibration.
+The engine logs one position every 5 seconds. The reader takes the same steps: at each multiple of 5 seconds while the player lives, it takes the position of that tick. A life is the number of those steps times 5 seconds. A kill location is the victim's position at the kill time. Both counts start at the `round_start` event: a life counts 5-second steps from there (a life that began in the freeze counts from `round_start`), and an objective's time is measured from `round_start` (or from the previous objective). Objective times come from the `capture` events (version 1) or the `capture_end` and `cache_destroyed` events (version 2), with the same censoring as the calibration.
 
 Any error raises `TraceError` with the file and the field.
 

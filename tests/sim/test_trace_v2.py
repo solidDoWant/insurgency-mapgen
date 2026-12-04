@@ -13,6 +13,7 @@ import pytest
 from mapgen.sim.calibrate import RoundRecord
 from mapgen.sim.trace import TraceError, load_trace, parse, read_trace
 from mapgen.sim.trace_v2 import parse_v2 as parse_trace
+from mapgen.sim.trace_v2 import round_record
 
 FIXTURES = Path(__file__).parents[1] / "fixtures" / "human_trace"
 V2 = FIXTURES / "round_v2.json.gz"
@@ -439,3 +440,82 @@ def test_round_time_cvars_are_recorded() -> None:
     cvars = dict(parse_trace(doc).settings.cvars)
     assert cvars["mp_roundtime"] == "900"
     assert cvars["mp_timer_preround"] == "5"
+
+
+def with_timer_blind_and_light_events() -> dict[str, Any]:
+    doc = copy.deepcopy(document())
+    a = doc["players"][0]["id"]
+    doc["events"][1:1] = [
+        {"t": 0.0, "type": "round_timer", "deadline": 900.0},
+        {"t": 0.0, "type": "door", "entity": 11, "state": "open", "hammer": 4021},
+        {"t": 0.0, "type": "break", "entity": 12, "class": "func_breakable", "hammer": 77},
+        {"t": 0.0, "type": "blinded", "player": a, "hold": 1.5, "fade": 3.0, "alpha": 200, "source": "weapon_m18"},
+        {"t": 0.0, "type": "blinded", "player": a, "hold": 0.0, "fade": 0.5, "alpha": 0},
+        {"t": 0.0, "type": "light", "player": a, "weapon": "weapon_m4a1", "kind": "laser", "on": True},
+        {"t": 0.0, "type": "nvg", "player": a, "on": False},
+    ]
+    return doc
+
+
+def test_timer_hammer_blinded_light_and_nvg_events_read() -> None:
+    events = parse_trace(with_timer_blind_and_light_events()).events
+    by_type = {e.type: e for e in events if e.type in {"round_timer", "door", "break", "light", "nvg"}}
+    assert by_type["round_timer"].deadline == 900.0
+    assert by_type["door"].hammer == 4021
+    assert by_type["break"].hammer == 77
+    assert (by_type["light"].kind, by_type["light"].on) == ("laser", True)
+    assert by_type["nvg"].on is False
+    blinded = [e for e in events if e.type == "blinded" and e.t == 0.0]
+    assert [(e.hold, e.fade, e.alpha) for e in blinded] == [(1.5, 3.0, 200), (0.0, 0.5, 0)]
+    assert [getattr(e, "source", None) for e in blinded] == ["weapon_m18", None]
+
+
+@pytest.mark.parametrize(
+    ("kind", "field", "value"),
+    [
+        ("round_timer", "deadline", -1.0),
+        ("round_timer", "deadline", "900"),
+        ("round_timer", "deadline", 1e9),
+        ("door", "hammer", -1),
+        ("door", "hammer", "4021"),
+        ("break", "hammer", 1.5),
+        ("blinded", "hold", -0.1),
+        ("blinded", "fade", "long"),
+        ("blinded", "alpha", 256),
+        ("blinded", "alpha", -1),
+        ("blinded", "source", 5),
+        ("light", "kind", "torch"),
+        ("light", "on", 1),
+        ("light", "weapon", None),
+        ("nvg", "on", "yes"),
+    ],
+)
+def test_bad_timer_hammer_blinded_light_or_nvg_field_is_refused_with_its_path(
+    kind: str, field: str, value: object
+) -> None:
+    doc = with_timer_blind_and_light_events()
+    at = next(i for i, e in enumerate(doc["events"]) if e["type"] == kind and field in e)
+    doc["events"][at][field] = value
+    message = refused(doc)
+    assert message.startswith(f"events[{at}].{field}")
+
+
+@pytest.mark.parametrize("kind", ["round_timer", "blinded", "light", "nvg"])
+def test_a_required_field_of_a_new_event_is_refused_when_missing(kind: str) -> None:
+    doc = with_timer_blind_and_light_events()
+    at = next(i for i, e in enumerate(doc["events"]) if e["type"] == kind)
+    del doc["events"][at]["deadline" if kind == "round_timer" else "on" if kind != "blinded" else "alpha"]
+    assert refused(doc).startswith(f"events[{at}]")
+
+
+def test_times_are_measured_from_the_round_start_event_not_the_freeze() -> None:
+    # The fixture's paths start at t=0; moving round_start to 2 s puts 2 s of freeze before it.
+    # Objectives are taken at 8 s and 19.5 s, so they last 6 s and 11.5 s from the round start,
+    # and a life counts 5-second steps from the round start (the bot and the shotgunner get one each).
+    doc = copy.deepcopy(document())
+    doc["events"][0]["t"] = 2.0
+    doc["events"].sort(key=lambda e: e["t"])
+    record = round_record(parse_trace(doc))
+    assert record.objective_seconds == (6.0, 11.5)
+    assert record.lives == (5.0, 5.0, 15.0)
+    assert record.censored_seconds is None
