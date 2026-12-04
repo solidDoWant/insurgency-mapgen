@@ -1085,7 +1085,7 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
 {
     if (FireControlOn())
     {
-        return FireControlRunCmd(client, buttons, vel, angles);
+        return FireControlRunCmd(client, buttons, vel);
     }
     if (g_measureClient == 0)
     {
