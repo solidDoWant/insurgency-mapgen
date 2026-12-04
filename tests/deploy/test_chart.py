@@ -671,3 +671,17 @@ def test_the_corpus_claim_is_mounted_read_only_in_the_calibration_pod_only() -> 
     assert worker_env(docs, "-calibrate")["MAPGEN_CORPUS"] == "/corpus"
     assert "corpus" not in json.dumps(scaled_job(docs, "-baseline"))
     assert "MAPGEN_CORPUS" not in worker_env(render_defaults("--set", "worker.keda.enabled=true"), "-calibrate")
+
+
+def test_the_sim_cache_claim_is_mounted_read_write_in_the_calibration_pod_only() -> None:
+    docs = render_defaults("--set", "worker.keda.enabled=true", "--set", "volumes.simCache=sim-maps")
+    spec = scaled_job(docs, "-calibrate")["spec"]["jobTargetRef"]["template"]["spec"]
+    (volume,) = [v for v in spec["volumes"] if v["name"] == "sim-cache"]
+    assert volume["persistentVolumeClaim"] == {"claimName": "sim-maps"}
+    (container,) = spec["containers"]
+    assert {"name": "sim-cache", "mountPath": "/sim-cache"} in container["volumeMounts"]
+    assert worker_env(docs, "-calibrate")["MAPGEN_SIM_CACHE"] == "/sim-cache"
+    assert "sim-cache" not in json.dumps(scaled_job(docs, "-baseline"))
+    plain = render_defaults("--set", "worker.keda.enabled=true")
+    assert "MAPGEN_SIM_CACHE" not in worker_env(plain, "-calibrate")
+    assert "sim-cache" not in json.dumps(scaled_job(plain, "-calibrate"))

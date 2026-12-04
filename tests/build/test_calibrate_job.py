@@ -241,3 +241,49 @@ def test_a_calibration_of_builds_that_are_not_baselines_is_refused_and_stores_no
         assert sorted(p.name for p in root.iterdir()) == sorted([BASELINE_A, BASELINE_B])
 
     asyncio.run(go())
+
+
+# A stand-in that prints a progress line, then waits for the test to see it before it ends.
+SLOW_FAKE = """
+    import pathlib, sys, time
+    args = sys.argv[1:]
+    out = pathlib.Path(args[args.index("--out") + 1])
+    print("calibrate: building maps", file=sys.stderr, flush=True)
+    gate = pathlib.Path(sys.argv[0]).with_name("gate")
+    for _ in range(300):
+        if gate.exists():
+            break
+        time.sleep(0.1)
+    print("calibrate: fitting", file=sys.stderr, flush=True)
+    out.write_text("{}")
+"""
+
+
+def test_progress_lines_reach_the_pod_log_and_the_build_log_while_the_fit_runs(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    asyncio.run(progress_lines_stream(tmp_path, capfd))
+
+
+async def progress_lines_stream(tmp_path: Path, capfd: pytest.CaptureFixture[str]) -> None:
+    script = tmp_path / "slow_calibrate.py"
+    script.write_text(textwrap.dedent(SLOW_FAKE))
+    root = tmp_path / "artifacts"
+    root.mkdir()
+    worker_paths = WorkerPaths(artifacts_root=root, calibrate_command=(sys.executable, str(script)))
+    make_baseline(worker_paths.artifacts_root, BASELINE_A)
+    make_baseline(worker_paths.artifacts_root, BASELINE_B)
+    log = worker_paths.artifacts_root / CALIBRATION / cj.CALIBRATE_LOG
+    activities = BuildActivities(worker_paths)
+    task = asyncio.create_task(ActivityEnvironment().run(activities.calibrate, job()))
+    for _ in range(300):
+        if log.is_file() and "building maps" in log.read_text():
+            break
+        await asyncio.sleep(0.1)
+    assert not task.done()
+    assert log.read_text() == "calibrate: building maps\n"
+    assert "calibrate: building maps" in capfd.readouterr().err
+    (tmp_path / "gate").write_text("")
+    result = await task
+    assert result.status == "ok"
+    assert log.read_text() == "calibrate: building maps\ncalibrate: fitting\n"

@@ -401,6 +401,9 @@
         "corpus": {
           "type": "string"
         },
+        "simCache": {
+          "type": "string"
+        },
         "clientWindows": {
           "$ref": "#/definitions/name"
         },

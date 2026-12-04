@@ -39,6 +39,7 @@ Every key is in `deploy/chart/values.yaml`, and `values.schema.json` rejects oth
 | `worker.calibrateMaxReplicas` | `1` | The most calibration Jobs that run at the same time when KEDA is on. |
 | `worker.calibrateResources` | `cpu: "16"`, `memory: 16Gi` | The size of a calibration pod (see [Calibration pods](#calibration-pods)). The memory request equals the limit. There is no CPU limit. |
 | `volumes.corpus` | empty | A claim with the official-map corpus. The chart mounts it read-only at `/corpus` in the calibration pods and sets `MAPGEN_CORPUS` to it. Empty mounts nothing. |
+| `volumes.simCache` | empty | A claim for the simulator maps. The chart mounts it read-write at `/sim-cache` in the calibration pods and sets `MAPGEN_SIM_CACHE` to it. Empty mounts nothing, and each job then builds all the maps again. |
 | `worker.minReplicas`, `worker.baselineMinReplicas`, `worker.engineCheckMinReplicas`, `worker.calibrateMinReplicas` | `0` | The fewest Jobs KEDA keeps running for the default, baseline, engine-check and calibration groups, even with no backlog. `0` keeps none. A kept worker still exits after its idle time, so set the idle exit too. |
 | `worker.idleExitSeconds`, `worker.baselineIdleExitSeconds`, `worker.engineCheckIdleExitSeconds`, `worker.calibrateIdleExitSeconds` | unset | Seconds a worker of that group waits for an activity before it exits, when KEDA is on. Unset leaves the worker's default (300). The chart sets `MAPGEN_WORKER_IDLE_EXIT_AFTER` from it. With KEDA off, the Deployment always gets `0`. |
 | `volumes.serverStorageClass` | empty | The storage class of the per-worker server and Windows client volumes (30 GiB each). Empty uses the cluster default. |
@@ -69,6 +70,12 @@ A calibration job runs `mapgen sim calibrate` on the stored baselines. It needs 
 Size of the pod: the default of 16 CPU and 16Gi is provisional. It is not yet measured on a full fit.
 
 What was measured, on the agents' VM with a fit on the 26 baselines in `/workspace/ops-logs/1099/engine/` (`mapgen sim calibrate --max-iterations 1`, JAX on the CPU with 4 threads, the process pinned to 4 cores, `nice 19`): after 15 minutes of CPU time the first generation had not ended. The process used about 1 core (98% to 99% CPU, not 400%). Its resident memory grew from about 0.8 GiB to 1.1 GiB in that time. The run was stopped there. So the memory need is probably small, and the fit does not yet use more than one core. The real fit time and peak memory on 16 cores come from the first job on the cluster. The job summary records `fit_seconds`, `peak_rss_mib` and `cores`. After that run, the operator sets `worker.calibrateResources` from `peak_rss_mib` (plus a margin) and from the cores that the fit uses.
+
+### The simulator-map cache and the progress log
+
+Building the simulator maps from the BSPs takes a long time on one core. Without a cache, every calibration job builds all 13 maps and loses them when the pod ends. To keep them, set `volumes.simCache`. You create the claim yourself. Seed it from `/workspace/sim-cache` on the VM before the first job. A cached map is used only while the BSP and the nav file have the same SHA-256 digest as when it was built, so you do not need to clear the claim.
+
+While the job runs, the worker copies the progress lines of `mapgen sim calibrate` (the `calibrate:` lines) to the pod log and to `calibrate.log` in the build folder on the artifacts volume. Read the file to see the phase of a running job.
 
 ## Activity timeouts
 

@@ -27,6 +27,7 @@ import re
 import resource
 import secrets
 import shutil
+import sys
 import tempfile
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
@@ -220,6 +221,21 @@ async def _start(*command: str, cwd: Path, env: dict[str, str] | None = None, **
         return await asyncio.create_subprocess_exec(*command, cwd=cwd, env={**os.environ, **(env or {})}, **kw)
     except OSError as exc:
         raise infrastructure(f"could not start {command[0]}: {exc}") from exc
+
+
+async def _stream_lines(process: asyncio.subprocess.Process, log: Path, keep: int = 20) -> list[str]:
+    """Copy the child's output, line by line as it arrives, to the pod log and ``log``; return the last lines."""
+    tail: collections.deque[str] = collections.deque(maxlen=keep)
+    assert process.stdout is not None
+    with log.open("w", encoding="utf-8") as out:
+        async for raw in process.stdout:
+            line = raw.decode("utf-8", "replace").rstrip("\r\n")
+            tail.append(line)
+            out.write(line + "\n")
+            out.flush()
+            sys.stderr.write(line + "\n")
+            sys.stderr.flush()
+    return [line for line in tail if line.strip()]
 
 
 async def _stop(process: asyncio.subprocess.Process) -> None:
@@ -1729,7 +1745,8 @@ class BuildActivities:
             )
             try:
                 async with heartbeating():
-                    output, _ = await process.communicate()
+                    tail = await _stream_lines(process, folder / cj.CALIBRATE_LOG)
+                    await process.wait()
             except asyncio.CancelledError:
                 await _stop(process)
                 raise
@@ -1738,7 +1755,6 @@ class BuildActivities:
         result = CalibrateResult(status="ok", fit_seconds=round(seconds, 1), peak_rss_mib=round(peak, 1), cores=cores)
         if process.returncode != 0 or not report.is_file():
             result.status = "failed"
-            tail = output.decode("utf-8", "replace").strip().splitlines()[-20:]
             result.errors = [f"sim calibrate exited {process.returncode}", *tail]
             return result
         result.files = [cj.CALIBRATE_REPORT]
