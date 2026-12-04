@@ -12,6 +12,7 @@ dependencies = [
     "imageio-ffmpeg>=0.8.2",
     "jax>=0.12.1",
     "jinja2>=3.1.6",
+    "mapgen-trace",
     "networkx>=3.4",
     "numpy>=2.2",
     "pillow>=13.0.0",
@@ -55,10 +56,17 @@ packages = ["src/mapgen"]
 python-downloads = "never"
 python-preference = "only-system"
 
+# The human-trace reader is its own light package, so other projects can install it without mapgen.
+[tool.uv.workspace]
+members = ["packages/mapgen-trace"]
+
+[tool.uv.sources]
+mapgen-trace = { workspace = true }
+
 [tool.ruff]
 line-length = 120
 target-version = "py312"
-src = ["src", "tests"]
+src = ["src", "packages/mapgen-trace/src", "tests"]
 extend-exclude = [
     # Vendored from SimpleEnglish; kept byte-identical to upstream.
     "scripts/docs/ste_lint.py",
@@ -81,7 +89,7 @@ ignore = [
 ".tekton/images/generate.py" = ["PTH", "C4"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["mapgen"]
+known-first-party = ["mapgen", "mapgen_trace"]
 
 [tool.ruff.format]
 exclude = [
@@ -96,7 +104,7 @@ exclude = [
 [tool.mypy]
 strict = true
 python_version = "3.12"
-files = ["src", "tests"]
+files = ["src", "packages/mapgen-trace/src", "tests"]
 
 # rcon (the Source RCON client) ships no type information.
 [[tool.mypy.overrides]]

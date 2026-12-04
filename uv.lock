@@ -2,6 +2,12 @@ version = 1
 revision = 5
 requires-python = "==3.12.*"
 
+[manifest]
+members = [
+    "mapgen",
+    "mapgen-trace",
+]
+
 [[package]]
 name = "aiohappyeyeballs"
 version = "2.7.1"
@@ -375,6 +381,7 @@ dependencies = [
     { name = "imageio-ffmpeg" },
     { name = "jax" },
     { name = "jinja2" },
+    { name = "mapgen-trace" },
     { name = "networkx" },
     { name = "numpy" },
     { name = "pillow" },
@@ -411,6 +418,7 @@ requires-dist = [
     { name = "imageio-ffmpeg", specifier = ">=0.8.2" },
     { name = "jax", specifier = ">=0.12.1" },
     { name = "jinja2", specifier = ">=3.1.6" },
+    { name = "mapgen-trace", editable = "packages/mapgen-trace" },
     { name = "networkx", specifier = ">=3.4" },
     { name = "numpy", specifier = ">=2.2" },
     { name = "pillow", specifier = ">=13.0.0" },
@@ -438,6 +446,17 @@ dev = [
     { name = "scipy-stubs", specifier = ">=1.18.1.1" },
     { name = "types-networkx", specifier = ">=3.6.1.20261126" },
 ]
+
+[[package]]
+name = "mapgen-trace"
+version = "0.0.0"
+source = { editable = "packages/mapgen-trace" }
+dependencies = [
+    { name = "pyarrow" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "pyarrow", specifier = ">=26.0.1" }]
 
 [[package]]
 name = "markupsafe"

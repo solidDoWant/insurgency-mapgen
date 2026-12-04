@@ -11,6 +11,7 @@ INPUTS=(
   images/image.mk
   .tekton/images
   src
+  packages
   pyproject.toml
   uv.lock
   images/compile/bin

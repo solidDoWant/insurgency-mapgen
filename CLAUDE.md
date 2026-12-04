@@ -34,7 +34,7 @@ The corpus is `/workspace/corpus` (`MAPGEN_CORPUS` overrides it): read-only, nev
 
 ## Tech Stack
 
-- **Python 3.12**, one package `mapgen` under `src/`, console script `mapgen`. Runtime libraries: srctools (BSP, VMF, KeyValues, VPK), numpy, networkx; trimesh, Pillow and jinja2 are added (`uv add`) by the first issue that needs them.
+- **Python 3.12**, one package `mapgen` under `src/`, console script `mapgen`, plus the light trace reader `mapgen-trace` (`packages/mapgen-trace`, a uv workspace member that needs only pyarrow; `mapgen` depends on it). Runtime libraries: srctools (BSP, VMF, KeyValues, VPK), numpy, networkx; trimesh, Pillow and jinja2 are added (`uv add`) by the first issue that needs them.
 - **uv** manages `.venv` from `pyproject.toml` and `uv.lock`. **ruff** (lint and format), **mypy --strict**, **pytest** with **hypothesis**.
 - **Nix flake** dev shell (Python, uv, ruff, shellcheck, jq, lychee). CI is Tekton (Pipelines-as-Code) on the shared Pipelines of infra-mk3's `container images/ci-tools`: `ci.yaml` says what the stages are, and `.tekton/` only points at the Pipelines. `images/` holds the operator's `compile` and `client` images, built by `.tekton/images/`.
 

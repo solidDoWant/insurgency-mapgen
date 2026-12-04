@@ -10,7 +10,7 @@ metadata:
       event == "pull_request" &&
       target_branch == "master" &&
       body.action != "ready_for_review" &&
-      ("images/builder/***".pathChanged() || "images/image.mk".pathChanged() || ".tekton/images/***".pathChanged() || "src/***".pathChanged() || "pyproject.toml".pathChanged() || "uv.lock".pathChanged() || "images/compile/bin/***".pathChanged())
+      ("images/builder/***".pathChanged() || "images/image.mk".pathChanged() || ".tekton/images/***".pathChanged() || "src/***".pathChanged() || "pyproject.toml".pathChanged() || "uv.lock".pathChanged() || "packages/***".pathChanged() || "images/compile/bin/***".pathChanged())
     pipelinesascode.tekton.dev/max-keep-runs: "5"
     # A newer run of the same PipelineRun makes an older pending or running one useless: only
     # the newest commit's image and chart matter, and the old build holds a CI slot.

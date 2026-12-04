@@ -13,7 +13,7 @@ import pytest
 
 from mapgen.cli import main
 from mapgen.sim.trace import TraceError, convert_trace, load_trace, read_trace
-from mapgen.sim.trace_parquet import write_copy
+from mapgen_trace.parquet import write_copy
 from tests.sim.test_trace_v2 import (
     with_item_and_misc_events,
     with_ladder_and_jump,

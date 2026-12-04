@@ -5,6 +5,7 @@
 !uv.lock
 !README.md
 !src/**
+!packages/mapgen-trace/**
 !images/compile/bin/**
 !images/builder/sourcemod/SHA256SUMS
 !images/builder/sourcemod/mapgen_telemetry.sp
