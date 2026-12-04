@@ -45,8 +45,8 @@ class GameSettings:
     # mp_checkpoint_counterattack_duration, _duration_finale: seconds a counterattack lasts.
     counterattack_duration: float = 65.0
     counterattack_duration_finale: float = 120.0
-    # Observed in the game, not a cvar: the round clock during a counterattack runs about this many seconds
-    # past the counterattack's delay and duration, so a counterattack ends before its clock does.
+    # Model choice, not a cvar: seconds the counterattack's round clock runs past its delay and duration (the
+    # game shows about mp_checkpoint_counterattack_duration plus 10 s), so a counterattack ends before its clock.
     counterattack_clock_extra: float = 10.0
     # mp_wave_count_attackers, mp_wave_count_defenders, mp_wave_count_defenders_per_obj: reinforcement waves.
     wave_count_attackers: int = 10
