@@ -281,7 +281,9 @@ def test_the_timed_round_loads_the_map_again_when_the_check_ended_the_game(tmp_p
                 plaza: [CAPTURED, *moved("spawnzone_1", "spawnzone_2"), started(1)],
                 bunker: [DESTROYED_1, *moved("spawnzone_2", "spawnzone_3"), started(2)],
                 # The last stage ends the game; a finished game ignores mp_restartround.
-                rear: [CAPTURED, round_win, "Gamerules: entering state 'GR_STATE_GAME_OVER'"],
+                # The capture line comes last: the worker reads until it, so the lines that end the game
+                # are read before it, however long the worker's reply window is.
+                rear: [round_win, "Gamerules: entering state 'GR_STATE_GAME_OVER'", CAPTURED],
                 f"changelevel {act.MAP}": [
                     connected("BOT I2", 50),
                     joined("BOT I2", 50, "Insurgent"),
@@ -336,7 +338,9 @@ def test_the_timed_round_loads_the_map_again_when_the_game_is_still_in_its_post_
                 bunker: [DESTROYED_1, *moved("spawnzone_2", "spawnzone_3"), started(2)],
                 # The last stage ends the game; a finished game ignores mp_restartround.
                 # The game-over state only comes a minute later; the post-round state is all the worker sees.
-                rear: [CAPTURED, round_win, "Gamerules: entering state 'GR_STATE_POSTROUND'"],
+                # The capture line comes last: the worker reads until it, so the lines that end the game
+                # are read before it, however long the worker's reply window is.
+                rear: [round_win, "Gamerules: entering state 'GR_STATE_POSTROUND'", CAPTURED],
                 f"changelevel {act.MAP}": [
                     connected("BOT I2", 50),
                     joined("BOT I2", 50, "Insurgent"),
@@ -391,7 +395,9 @@ def test_bots_of_the_check_do_not_count_as_joined_after_the_map_is_loaded_again(
             "responses": {
                 plaza: [CAPTURED, *moved("spawnzone_1", "spawnzone_2"), started(1)],
                 bunker: [DESTROYED_1, *moved("spawnzone_2", "spawnzone_3"), started(2)],
-                rear: [CAPTURED, round_win, "Gamerules: entering state 'GR_STATE_GAME_OVER'"],
+                # The capture line comes last: the worker reads until it, so the lines that end the game
+                # are read before it, however long the worker's reply window is.
+                rear: [round_win, "Gamerules: entering state 'GR_STATE_GAME_OVER'", CAPTURED],
                 # The reloaded map gets no bot: the old joins must not stand in for it.
                 f"changelevel {act.MAP}": [running, *[act.TICK_LINE] * act.TICKS_PAST_NO_BOTS_LIMIT],
             },
