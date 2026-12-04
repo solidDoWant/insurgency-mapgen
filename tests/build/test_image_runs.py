@@ -20,8 +20,12 @@ def test_image_runs_cancel_superseded_runs(path: Path) -> None:
     assert f'{CANCEL}: "true"' in path.read_text()
 
 
-@pytest.mark.parametrize("name", ["pull-request.yaml", "push.yaml"])
-def test_main_ci_runs_are_not_cancelled(name: str) -> None:
+def test_pull_request_run_cancels_its_older_run() -> None:
+    assert f'{CANCEL}: "true"' in (ROOT / ".tekton/pull-request.yaml").read_text()
+
+
+@pytest.mark.parametrize("name", ["push.yaml", "chart-push.yaml"])
+def test_master_runs_are_not_cancelled(name: str) -> None:
     assert CANCEL not in (ROOT / ".tekton" / name).read_text()
 
 
