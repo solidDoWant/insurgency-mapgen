@@ -691,12 +691,12 @@ def test_each_queued_command_carries_the_held_view_as_its_aim_direction() -> Non
     frame = _function(source, "OnGameFrame")
     held = frame.index("GetClientEyeAngles(client, aim);")
     kept = frame.index("g_cmdAim[client] = aim;")
-    forward = frame.index("GetAngleVectors(aim, forward, NULL_VECTOR, NULL_VECTOR);")
-    write = frame.index("WriteCommandInt(USERCMD_AIM_DIRECTION + 4 * axis, view_as<int>(forward[axis]));")
+    heading = frame.index("GetAngleVectors(aim, heading, NULL_VECTOR, NULL_VECTOR);")
+    write = frame.index("WriteCommandInt(USERCMD_AIM_DIRECTION + 4 * axis, view_as<int>(heading[axis]));")
     assert "for (int axis = 0; axis < 3; axis++)" in frame
     queue = frame.index("SDKCall(g_processUsercmds, client, g_userCmd, 1, 1, 0, false);")
     assert held < kept < queue
-    assert held < forward < write < queue
+    assert held < heading < write < queue
     # FindMuzzle steers and gates nothing: it is only logged.
     for name in ("SteerBarrel", "CheckLineOfFire", "BulletPath"):
         assert "g_findMuzzle" not in _function(source, name)

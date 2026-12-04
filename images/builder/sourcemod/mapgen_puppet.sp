@@ -1756,11 +1756,11 @@ public void OnGameFrame()
             GetClientEyeAngles(client, aim);
             aim[2] = 0.0;
             g_cmdAim[client] = aim;
-            float forward[3];
-            GetAngleVectors(aim, forward, NULL_VECTOR, NULL_VECTOR);
+            float heading[3];
+            GetAngleVectors(aim, heading, NULL_VECTOR, NULL_VECTOR);
             for (int axis = 0; axis < 3; axis++)
             {
-                WriteCommandInt(USERCMD_AIM_DIRECTION + 4 * axis, view_as<int>(forward[axis]));
+                WriteCommandInt(USERCMD_AIM_DIRECTION + 4 * axis, view_as<int>(heading[axis]));
             }
             SDKCall(g_processUsercmds, client, g_userCmd, 1, 1, 0, false);
             g_userCmds[client]++;
