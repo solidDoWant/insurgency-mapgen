@@ -45,7 +45,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import cached_property
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, Literal
 
 import networkx as nx
 import numpy as np
@@ -98,6 +98,12 @@ _RAY_SUFFIX: Final = ".simray.npy"
 # A ladder's end belongs to the area whose box, widened by this, holds it in x and y
 # and whose floor is nearest its height, within `VERTICAL_TOLERANCE`.
 LADDER_REACH: Final = 32.0
+
+
+# Who moves on a map: a human-like player uses every edge; a stock bot follows the nav only, so it never uses
+# an edge marked as not usable by stock bots.
+Movement = Literal["human", "stock_bot"]
+MOVEMENT_CLASSES: Final[tuple[Movement, ...]] = ("human", "stock_bot")
 
 
 class SimMapError(ValueError):
@@ -277,17 +283,28 @@ class SimMap:
         heights.flags.writeable = False
         return heights
 
-    def graph(self) -> nx.DiGraph[int]:
-        """The walkable graph: node = area id, edge attributes `distance`, `time` and `kind`."""
+    def _usable(self, movement: Movement) -> list[tuple[int, SimEdge]]:
+        """The edges a player of the movement class uses, with their index into `edges`."""
+        if movement not in MOVEMENT_CLASSES:
+            raise SimMapError(f"movement class {movement!r} is not one of {list(MOVEMENT_CLASSES)}")
+        return [(i, e) for i, e in enumerate(self.edges) if movement == "human" or e.stock_bots]
+
+    def graph(self, movement: Movement = "human") -> nx.DiGraph[int]:
+        """The walkable graph of a movement class: node = area id, edge attributes `distance`, `time` and `kind`.
+
+        A stock bot's graph leaves out the edges stock bots do not use; it has every area."""
         graph: nx.DiGraph[int] = nx.DiGraph()
         for area in self.areas:
             graph.add_node(area.id, position=area.center, attributes=area.attributes)
-        for edge in self.edges:
+        for _, edge in self._usable(movement):
             graph.add_edge(edge.source, edge.target, distance=edge.distance, time=edge.seconds, kind=edge.kind)
         return graph
 
-    def next_hops(self, targets: Sequence[int]) -> tuple[npt.NDArray[np.int32], npt.NDArray[np.int32]]:
-        """Two T x N tables of the fastest walks (by edge `time`) from every area to each target area id.
+    def next_hops(
+        self, targets: Sequence[int], movement: Movement = "human"
+    ) -> tuple[npt.NDArray[np.int32], npt.NDArray[np.int32]]:
+        """Two T x N tables of the fastest walks (by edge `time`) from every area to each target area id, on
+        the graph of the movement class (`graph`).
 
         The first holds the index into `edges` of the first edge from area i towards target t (-1 at the
         target or with no walk), the second the number of edges of that walk (-1 with no walk). Following the
@@ -298,11 +315,11 @@ class SimMap:
         unknown = [t for t in targets if t not in index]
         if unknown:
             raise SimMapError(f"targets {unknown} are not areas of the map")
-        rows = self._next_hop_rows
+        rows = self._next_hop_rows.setdefault(movement, {})
         missing = [t for t in dict.fromkeys(targets) if t not in rows]
         if missing:
-            edge_index = {(e.source, e.target): i for i, e in enumerate(self.edges)}
-            backwards = self.graph().reverse(copy=False)
+            edge_index = {(e.source, e.target): i for i, e in self._usable(movement)}
+            backwards = self.graph(movement).reverse(copy=False)
             for target in missing:
                 first = np.full(len(self.areas), -1, dtype=np.int32)
                 hops = np.full(len(self.areas), -1, dtype=np.int32)
@@ -319,8 +336,8 @@ class SimMap:
         return np.stack([rows[t][0] for t in targets]), np.stack([rows[t][1] for t in targets])
 
     @cached_property
-    def _next_hop_rows(self) -> dict[int, tuple[npt.NDArray[np.int32], npt.NDArray[np.int32]]]:
-        """The `next_hops` rows of each target already computed: the walk table is built once per map."""
+    def _next_hop_rows(self) -> dict[Movement, dict[int, tuple[npt.NDArray[np.int32], npt.NDArray[np.int32]]]]:
+        """The `next_hops` rows of each movement class and target already computed: built once per map."""
         return {}
 
     def sees(self, source: int, target: int) -> bool:

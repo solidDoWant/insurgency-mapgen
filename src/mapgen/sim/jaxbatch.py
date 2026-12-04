@@ -75,7 +75,8 @@ from mapgen.sim.core import (
     expand_route,
 )
 from mapgen.sim.engagement import DEFAULT_PARAMS
-from mapgen.sim.map import SimMap, crouch_only
+from mapgen.sim.climbs import movement_of
+from mapgen.sim.map import Movement, SimMap, crouch_only
 from mapgen.sim.policy import DECISION_STEP, TeamObservations, TeamOrders
 from mapgen.sim.settings import ROUND_SERVER, EngagementParams, GameSettings
 
@@ -238,7 +239,8 @@ class JaxBatch:
         self.team = np.array([spec.team for spec in self.agents], dtype=np.int64)
         self.speeds = np.array([GAIT_SPEEDS.get(spec.gait, 0.0) for spec in self.agents], dtype=np.float64)
         self._graph = sim_map.graph()
-        self._routes: dict[tuple[int, int], list[int] | None] = {}
+        self._graphs: dict[Movement, nx.DiGraph[int]] = {"human": self._graph}
+        self._routes: dict[tuple[int, int, Movement], list[int] | None] = {}
         options = [[expand_route(self._graph, g.index, spec, route) for route in spec.routes] for spec in self.agents]
         sizes = np.array([len(o) for o in options], dtype=np.int32)
 
@@ -747,18 +749,22 @@ class JaxBatch:
             s["route_edges"] = np.pad(s["route_edges"], ((0, 0), (0, 0), (0, extra)))
             s["route_seconds"] = np.pad(s["route_seconds"], ((0, 0), (0, 0), (0, extra)))
 
-    def set_route(self, r: int, a: int, target: int) -> bool:
-        """Send agent `a` of round `r` along the quickest walkable path from where it is to area `target`.
+    def set_route(self, r: int, a: int, target: int, movement: Movement = "human") -> bool:
+        """Send agent `a` of round `r` along the quickest walkable path from where it is to area `target`, on
+        the graph of the movement class (`SimMap.graph`).
 
         Returns False, changing nothing, when the area is unknown or cannot be reached."""
         g = self.geometry
         if target not in g.index:
             return False
         start = int(g.ids[self.state["area_index"][r, a]])
-        key = (start, target)
+        key = (start, target, movement)
         if key not in self._routes:
+            if movement not in self._graphs:
+                self._graphs[movement] = self.sim_map.graph(movement)
+            graph = self._graphs[movement]
             try:
-                path = [start] if start == target else nx.shortest_path(self._graph, start, target, weight="time")
+                path = [start] if start == target else nx.shortest_path(graph, start, target, weight="time")
             except nx.NetworkXNoPath:
                 self._routes[key] = None
             else:
@@ -1134,7 +1140,10 @@ class JaxPolicies:
     target sends the agent on the quickest walk from its area. Stance, aim and fire are kept in the hook's
     state (with each team's policy state) but not applied: the engagement model decides shooting. The walks
     are looked up in a table built before play with networkx, one shortest-path tree into each of
-    `targets`, so a move to an area outside `targets` changes nothing. A team's key is the hook's tick key
+    `targets`, so a move to an area outside `targets` changes nothing. Each team walks the graph of its
+    movement class, which its policy decides (`mapgen.sim.climbs.movement_of`): when a stock-bot team
+    plays a map with edges stock bots do not use, the table holds the stock bots' walks after the
+    human-like ones, and a stock bot's walk row is offset by the number of targets. A team's key is the hook's tick key
     folded with the team. Put the hook before the checkpoint rules; create one for each batch.
 
     A team function that is a `functools.partial` of device arrays (a policy bound to its map's tables)
@@ -1145,6 +1154,7 @@ class JaxPolicies:
         self.sim_map = sim_map
         self.teams = dict(sorted(teams.items()))
         self.targets = tuple(sorted({int(t) for t in targets}))
+        self.movements: dict[int, Movement] = {team: movement_of(spec.fn) for team, spec in self.teams.items()}
         self._fns = {team: _unbind(spec.fn) for team, spec in self.teams.items()}
         self._team_inputs = {
             team: jax.tree_util.tree_map(jnp.asarray, (self._fns[team][1], spec.params))
@@ -1154,6 +1164,7 @@ class JaxPolicies:
     def trace_key(self) -> Hashable:
         return (
             self._every,
+            self._by_class,
             tuple((team, tuple(int(p) for p in players)) for team, players in self._players.items()),
             tuple((team, fn) for team, (fn, _) in self._fns.items()),
         )
@@ -1168,12 +1179,22 @@ class JaxPolicies:
         if not self.targets:
             empty = np.full((1, len(g.ids)), -1, dtype=np.int32)
             return empty, empty.copy()
-        return batch.sim_map.next_hops(self.targets)
+        first, hops = batch.sim_map.next_hops(self.targets)
+        if not self._by_class:
+            return first, hops
+        stock_first, stock_hops = batch.sim_map.next_hops(self.targets, "stock_bot")
+        return np.concatenate([first, stock_first]), np.concatenate([hops, stock_hops])
 
     def setup(self, batch: JaxBatch) -> State:
         g = batch.geometry
         rounds = batch.alive.shape[0]
         self._players = {team: np.flatnonzero(batch.team == team).astype(np.int32) for team in self.teams}
+        # The walks are split by movement class only when a stock-bot team plays edges stock bots do not use.
+        stock_teams = [team for team, movement in self.movements.items() if movement == "stock_bot"]
+        self._by_class = bool(stock_teams and self.targets) and any(not e.stock_bots for e in batch.sim_map.edges)
+        if self._by_class:
+            offset = np.where(np.isin(batch.team, stock_teams), len(self.targets), 0).astype(np.int32)
+            self._row_offset = jnp.asarray(offset)
         first, hops = self._walks(batch)
         batch.use_walks(first)
         self._hops = jnp.asarray(hops)
@@ -1226,9 +1247,12 @@ class JaxPolicies:
         row = jnp.clip(jnp.searchsorted(self._target_ids, move, method="scan_unrolled"), 0, len(self._target_ids) - 1)
         start = core["area_index"]
         target = self._target_index[row]
+        found = self._target_ids[row] == move
+        if self._by_class:
+            row = row + self._row_offset
         length = self._hops[row, start]
         live = core["alive"] & ~core["round_over"]
-        change = live & (move >= 0) & (self._target_ids[row] == move) & (length >= 0)
+        change = live & (move >= 0) & found & (length >= 0)
         change &= target != core["goal"]
 
         def put(name: str, value: Any) -> Any:
