@@ -39,6 +39,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Final, cast
 
+import jax
 import numpy as np
 import numpy.typing as npt
 from scipy.optimize import differential_evolution
@@ -50,8 +51,10 @@ from mapgen.build.playtest import ROUND_LOGS, round_file
 from mapgen.build.rules import ROUND_SERVER, ServerRules, rule_mismatches, rule_values, sent_rules
 from mapgen.build.suspect import suspect_reasons
 from mapgen.geometry.collision import CollisionMesh
+from mapgen.memory import device_free_bytes, memory_budget, peak_bytes, resident_bytes
 from mapgen.model.botlog import BotLogError, parse_log, read_log
 from mapgen.sim.calibration_inputs import inputs_block, summary_inputs
+from mapgen.sim.jaxbatch import clear_loop_cache
 from mapgen.sim.jaxcache import cache_summary, count_cache_events
 from mapgen.sim.jaxplay import KillLog, Played, SampleLog, kills_of, play_together, prepare, ray_map
 from mapgen.sim.jaxstock import FIT_PARAMETERS, FitInputs, fit_inputs, stock_policies
@@ -65,11 +68,22 @@ SCHEMA_VERSION: Final = 4
 CELL: Final = 64.0
 # The fit measures occupancy and kills on coarser cells: the exact transport cost grows with the cells squared.
 FIT_CELL: Final = 256.0
+MIB: Final = 1024 * 1024
 SIM_ROUNDS: Final = 200
 # Rounds the report phase plays in one batch. A batch's memory grows with its rounds, so the report plays a
 # map in batches of this size. The rounds and seeds do not depend on it.
 REPORT_CHUNK: Final = 25
 FIT_ROUNDS: Final = 20
+# The fit plays a map's candidates in batched loops sized from the free memory (`mapgen.memory`). A batch's
+# memory grows with its candidates, not with its rounds (the loop plays them one after the other). Before a
+# map's first batch is measured, a candidate is taken to need this much; docs/dev/sim-calibrate.md has the
+# measured values (about 35 MiB on ministry_coop and 45 MiB on market_coop, with the map's tables shared).
+# This start is above both, with margin. A start far above them splits a population that fits into smaller
+# batches, and each new batch size compiles the loop again. The loss of a candidate does not depend on the
+# batch size.
+FIT_CANDIDATE_BYTES: Final = 64 * 1024 * 1024
+# A measured estimate below this is taken as this: a batch that added nothing says little about the next.
+FIT_CANDIDATE_FLOOR: Final = 16 * 1024 * 1024
 # Generations and population multiplier of the fit: with 10 parameters, 4 generations keep it near 100 evaluations.
 FIT_ITERATIONS: Final = 4
 FIT_POPULATION: Final = 2
@@ -663,28 +677,80 @@ def fit_loss(
     rounds: int,
     seed: int,
     log: FitLog | None = None,
+    chunk: int | None = None,
+    budget: Callable[[], int] | None = None,
 ) -> Callable[[npt.NDArray[np.float64]], npt.NDArray[np.float64]]:
     """The fit's loss over a population: a (parameters, candidates) array gives one loss per candidate, the
     sum over the fit maps of each EMD on `FIT_CELL` cells divided by that map's engine spread (`spreads`).
-    Each map plays the whole population as one batched loop. With `log`, each candidate gets a progress line
-    with the time of the whole population."""
+
+    Each map plays the population in batched loops. Without `chunk`, a batch holds as many candidates as
+    `budget()` bytes (`fit_budget` when not given) hold at the map's per-candidate estimate: `FIT_CANDIDATE_BYTES`
+    until a batch of the map is measured, then the largest growth per candidate measured on it. The budget is
+    read again before each batch. Each batch logs a progress line with the budget, the estimate, its size and
+    the peak memory of the process. Once a map's population is scored, its compiled loops (which hold its
+    device buffers) are released when the budget is less than the next map's estimate for the whole population,
+    so a short memory holds one map at a time and not the sum over the maps; the persistent compile cache makes
+    the next compile of the map a disk read. With room for both, the loops are kept, because compiling a map
+    again each generation costs time. A line after each map says whether it was released and gives the memory
+    in use. With `log`, each candidate gets a progress line with the time of the
+    whole population."""
+    if chunk is not None and chunk < 1:
+        raise CalibrationError(f"the fit chunk must be at least one candidate, not {chunk}")
+    read_budget = fit_budget if budget is None else budget
     engine = {m.name: distributions(_pooled(m), FIT_CELL) for m in fit_maps}
+    estimates: dict[str, int] = {}
 
     def loss(population: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
         began = time.monotonic()
         vectors = np.asarray(population, dtype=np.float64).reshape(len(PARAMETERS), -1).T
         totals = np.zeros(len(vectors), dtype=np.float64)
-        for m in fit_maps:
-            for k, records in enumerate(simulate_many(m, list(vectors), rounds=rounds, seed=seed)):
-                for key, value in emd(engine[m.name], distributions(records, FIT_CELL), FIT_CELL).items():
-                    if value is not None:
-                        totals[k] += value / max(spreads[m.name][key] or 0.0, SPREAD_FLOOR)
+        for i, m in enumerate(fit_maps):
+            first = 0
+            while first < len(vectors):
+                free = read_budget()
+                estimate = estimates.get(m.name, FIT_CANDIDATE_BYTES)
+                size = chunk if chunk is not None else max(1, free // estimate)
+                batch = list(vectors[first : first + size])
+                before = resident_bytes()
+                for k, records in enumerate(simulate_many(m, batch, rounds=rounds, seed=seed), start=first):
+                    for key, value in emd(engine[m.name], distributions(records, FIT_CELL), FIT_CELL).items():
+                        if value is not None:
+                            totals[k] += value / max(spreads[m.name][key] or 0.0, SPREAD_FLOOR)
+                grown = max(peak_bytes() - before, 0) // len(batch)
+                estimates[m.name] = max(grown, estimates.get(m.name, 0), FIT_CANDIDATE_FLOOR)
+                progress(
+                    f"fit: {m.name} candidates {first + 1}-{first + len(batch)} of {len(vectors)} done "
+                    f"(chunk of {len(batch)}, {rounds} rounds each; budget {free // MIB} MiB, "
+                    f"{estimate // MIB} MiB per candidate estimated, {grown // MIB} MiB measured), "
+                    f"peak RSS {_peak_mib()} MiB"
+                )
+                first += len(batch)
+            following = fit_maps[(i + 1) % len(fit_maps)]
+            needed = estimates.get(following.name, FIT_CANDIDATE_BYTES) * len(vectors)
+            release = following is not m and read_budget() < needed
+            if release:
+                clear_loop_cache()
+                jax.clear_caches()  # type: ignore[no-untyped-call]
+            progress(f"fit: {m.name} scored, {'released' if release else 'kept'}, {_memory_in_use()} in use")
         if log is not None:
             for total in totals:
                 log.evaluated(float(total), began)
         return totals
 
     return loss
+
+
+def _memory_in_use() -> str:
+    """The device memory in use on a GPU, else the resident memory of the process."""
+    stats = jax.devices()[0].memory_stats()
+    if stats and "bytes_in_use" in stats:
+        return f"device {int(stats['bytes_in_use']) // MIB} MiB"
+    return f"resident {resident_bytes() // MIB} MiB"
+
+
+def fit_budget() -> int:
+    """The memory the fit's next batch may use: `memory_budget` with the JAX device's free memory."""
+    return memory_budget(device_free=device_free_bytes())
 
 
 def _warm_vector(report: object) -> tuple[list[float], str]:
@@ -735,9 +801,13 @@ def calibrate(
     warm_start: object | None = None,
     confirmation: dict[str, object] | None = None,
     report_chunk: int = REPORT_CHUNK,
+    fit_chunk: int | None = None,
     timing: dict[str, float] | None = None,
 ) -> dict[str, object]:
     """Fit on the fit maps, then report every map and the ranking agreement on the held-out maps.
+
+    `fit_chunk` fixes the candidates the fit plays in one batched loop on a map; without it the free memory
+    sizes each batch (`fit_loss`). Neither changes the report.
 
     `timing`, when given, gets the fit's wall time in seconds (`fit_seconds`). It is kept out of the report,
     so the same inputs and seed still give the same bytes (`write_timing` writes it beside the report).
@@ -776,7 +846,12 @@ def calibrate(
     began = time.perf_counter()
     result = differential_evolution(
         # scipy's stubs type only the one-candidate loss.
-        cast(Any, fit_loss([by_name[n] for n in fit_names], spreads, rounds=fit_rounds, seed=seed, log=fit_log)),
+        cast(
+            Any,
+            fit_loss(
+                [by_name[n] for n in fit_names], spreads, rounds=fit_rounds, seed=seed, log=fit_log, chunk=fit_chunk
+            ),
+        ),
         [(lo, hi) for _, lo, hi in PARAMETERS],
         seed=seed,
         maxiter=max_iterations,
@@ -784,7 +859,7 @@ def calibrate(
         init="latinhypercube" if start is None else warm_population(start, population * len(PARAMETERS), seed),
         polish=False,
         callback=fit_log.generation,
-        # The loss gets the whole population of a generation at once and plays it as one batched loop.
+        # The loss gets the whole population of a generation at once and plays it in batched loops of chunks.
         vectorized=True,
         updating="deferred",
     )

@@ -2,16 +2,20 @@
 
 from __future__ import annotations
 
+import gc
 import json
 from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
 
+import jax
 import numpy as np
 import pytest
 
+import mapgen.sim.calibrate as calibrate_module
 from mapgen.analyze.output import dumps
 from mapgen.sim.calibrate import (
+    FIT_CANDIDATE_BYTES,
     PARAMETERS,
     CalibrationError,
     MapInput,
@@ -31,7 +35,8 @@ from mapgen.sim.calibrate import (
     warm_population,
     write_timing,
 )
-from mapgen.sim.jaxbatch import loop_traces
+from mapgen.sim.jaxbatch import clear_loop_cache, loop_traces
+from mapgen.sim.jaxplay import play_together
 from mapgen_trace.record import RoundRecord
 from tests.sim.support import OPEN_AIR
 from tests.sim.test_scripted import two_route_map
@@ -274,6 +279,41 @@ def test_a_population_played_together_gives_each_vector_the_records_it_gets_alon
     assert len({dumps({"records": [asdict(r) for r in records]}) for records in alone}) == 2
 
 
+def test_candidates_played_together_share_one_copy_of_the_map_tables_and_match_their_own_copies(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    item = build(tmp_path)[1]
+    areas = len(item.sim_map.areas)
+    copies: list[tuple[int, int]] = []
+
+    def counting(prepared: Any) -> Any:
+        gc.collect()
+        live = jax.live_arrays()  # type: ignore[no-untyped-call]
+        sight = [a for a in live if a.shape == (areas, areas) and a.dtype == bool]
+        rows = len(prepared[0].policies.targets)
+        walks = [a for a in live if a.shape in {(rows, areas), (2 * rows, areas)} and a.dtype == np.int32]
+        copies.append((len(sight), len(walks)))
+        return play_together(prepared)
+
+    clear_loop_cache()
+    monkeypatch.setattr(calibrate_module, "play_together", counting)
+    together = simulate_many(item, [*_candidates(), MIDDLE], rounds=2, seed=3)
+    clear_loop_cache()
+    simulate_many(item, [MIDDLE], rounds=2, seed=3)
+    monkeypatch.undo()
+    # One sight matrix and one set of walk tables, whether one candidate plays or three.
+    assert copies[0][0] == 1
+    assert copies[0][1] >= 1
+    assert copies[0] == copies[1]
+    alone = []
+    for vector in [*_candidates(), MIDDLE]:
+        clear_loop_cache()
+        alone.append(simulate(item, vector, rounds=2, seed=3))
+    assert [dumps({"records": [asdict(r) for r in records]}) for records in together] == [
+        dumps({"records": [asdict(r) for r in records]}) for records in alone
+    ]
+
+
 def test_the_batched_loss_equals_the_loss_of_each_candidate_scored_alone(tmp_path: Path) -> None:
     maps = build(tmp_path)[1:2]
     spreads = {m.name: {"occupancy": 2.0, "kills": 3.0, "lifetimes": 5.0, "objective_times": 7.0} for m in maps}
@@ -494,6 +534,82 @@ def test_the_report_phase_logs_a_line_for_each_map_and_each_chunk(
         assert sum(f"playing {name} " in line for line in lines) == 1
         for span in ("1-2", "3-4", "5-5"):
             assert sum(f"{name} rounds {span} of 5" in line for line in lines) == 1
+
+
+def test_the_fit_loss_is_identical_for_any_fit_chunk_size(tmp_path: Path) -> None:
+    maps = build(tmp_path)[1:3]
+    spreads = {m.name: {"occupancy": 2.0, "kills": 3.0, "lifetimes": 5.0, "objective_times": 7.0} for m in maps}
+    population = np.array([[lo + (hi - lo) * share for _, lo, hi in PARAMETERS] for share in (0.1, 0.5, 0.9)]).T
+
+    def run(chunk: int) -> list[float]:
+        return [float(v) for v in fit_loss(maps, spreads, rounds=2, seed=2, chunk=chunk)(population)]
+
+    # The fit's search sees only these losses, so equal losses give the same report. Chunks of 1, of 2 (2 and 1)
+    # and the whole population.
+    assert run(1) == run(2) == run(3)
+
+
+def test_the_fit_sizes_each_chunk_from_the_budget_read_before_it_and_logs_it(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    maps = build(tmp_path)[1:2]
+    spreads = {m.name: {"occupancy": 2.0, "kills": 3.0, "lifetimes": 5.0, "objective_times": 7.0} for m in maps}
+    reads: list[int] = []
+
+    def budget() -> int:
+        reads.append(1)
+        return 2 * FIT_CANDIDATE_BYTES + 1
+
+    loss = fit_loss(maps, spreads, rounds=2, seed=2, budget=budget)
+    loss(np.array([[lo + (hi - lo) * share for _, lo, hi in PARAMETERS] for share in (0.1, 0.3, 0.5, 0.7, 0.9)]).T)
+    lines = [line for line in capsys.readouterr().err.splitlines() if f"fit: {maps[0].name} candidates" in line]
+    spans = [line.split("candidates ")[1].split(" of 5")[0].split("-") for line in lines]
+    assert spans[0] == ["1", "2"]
+    assert [int(a) for a, _ in spans[1:]] == [int(b) + 1 for _, b in spans[:-1]]
+    assert spans[-1][1] == "5"
+    assert "chunk of 2" in lines[0]
+    assert f"budget {(2 * FIT_CANDIDATE_BYTES + 1) // 2**20} MiB" in lines[0]
+    assert f"{FIT_CANDIDATE_BYTES // 2**20} MiB per candidate estimated" in lines[0]
+    assert len(reads) == len(lines)
+    assert all("peak RSS " in line and line.endswith(" MiB") for line in lines)
+
+
+def test_a_map_is_released_only_when_the_budget_cannot_also_hold_the_next_map(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    maps = build(tmp_path)[1:3]
+    spreads = {m.name: {"occupancy": 2.0, "kills": 3.0, "lifetimes": 5.0, "objective_times": 7.0} for m in maps}
+    population = np.array(_candidates()).T
+    # The second map is not measured yet when the first is scored, so it needs the default estimate for each
+    # of the two candidates.
+    needed = 2 * FIT_CANDIDATE_BYTES
+
+    def first_scored(budget: int) -> str:
+        fit_loss(maps, spreads, rounds=2, seed=2, budget=lambda: budget)(population)
+        lines = capsys.readouterr().err.splitlines()
+        return next(line for line in lines if f"fit: {maps[0].name} scored, " in line)
+
+    assert f"fit: {maps[0].name} scored, kept, " in first_scored(needed)
+    assert f"fit: {maps[0].name} scored, released, " in first_scored(needed - 1)
+
+
+def test_the_loss_is_identical_whether_each_map_is_released_or_kept(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    maps = build(tmp_path)[1:3]
+    spreads = {m.name: {"occupancy": 2.0, "kills": 3.0, "lifetimes": 5.0, "objective_times": 7.0} for m in maps}
+    population = np.array(_candidates()).T
+    kept = fit_loss(maps, spreads, rounds=2, seed=2, chunk=2, budget=lambda: 2**60)(population)
+    traces = loop_traces()
+    again = fit_loss(maps, spreads, rounds=2, seed=2, chunk=2, budget=lambda: 2**60)(population)
+    # With room for every map, their loops were kept and nothing compiled again.
+    assert loop_traces() == traces
+    released = fit_loss(maps, spreads, rounds=2, seed=2, chunk=2, budget=lambda: 1)(population)
+    assert [float(v) for v in released] == [float(v) for v in kept] == [float(v) for v in again]
+    # With no room, each map's loops were dropped after it, so the released run compiled them again.
+    assert loop_traces() > traces
+    lines = capsys.readouterr().err.splitlines()
+    assert all(sum(f"fit: {m.name} scored, " in line and " MiB in use" in line for line in lines) == 3 for m in maps)
 
 
 def _warm_report(maps: list[MapInput]) -> Any:

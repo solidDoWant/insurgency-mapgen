@@ -103,9 +103,29 @@ def loop_traces() -> int:
     return _traces["loop"]
 
 
+# The large device tables of one map (its sight matrix and walk tables), uploaded once and shared by every batch
+# on the map: candidates played together need one copy, not one each. Only the last map's are held.
+_map_tables: dict[Hashable, Any] = {}
+_map_tables_owner: list[SimMap] = []
+
+
+def shared_table(sim_map: SimMap, key: Hashable, build: Callable[[], Any]) -> Any:
+    """The device value of `build()` for `sim_map` under `key`, built and uploaded on the first call for
+    the map and shared by the later ones. A call for another map drops the tables held for the last one."""
+    if not _map_tables_owner or _map_tables_owner[0] is not sim_map:
+        _map_tables.clear()
+        _map_tables_owner[:] = [sim_map]
+    if key not in _map_tables:
+        _map_tables[key] = jax.tree_util.tree_map(jnp.asarray, build())
+    return _map_tables[key]
+
+
 def clear_loop_cache() -> None:
-    """Forget every compiled whole-batch loop, so the next run of each batch compiles again."""
+    """Forget every compiled whole-batch loop and the shared map tables, so the next run of each batch compiles
+    and uploads again; the memory they held is released."""
     _loops.clear()
+    _map_tables.clear()
+    _map_tables_owner.clear()
 
 
 def _is_device_tree(value: Any) -> bool:
@@ -328,7 +348,7 @@ class JaxBatch:
         self._next_edge = jnp.full((1, 1), -1, jnp.int32)
         packed = sim_map.ray_visibility
         assert packed is not None
-        self._vis = jnp.asarray(np.unpackbits(packed, axis=1)[:, :n].astype(bool))
+        self._vis = shared_table(sim_map, "sight", lambda: np.unpackbits(packed, axis=1)[:, :n].astype(bool))
 
     # -- host helpers ----------------------------------------------------
 
@@ -1299,9 +1319,9 @@ class JaxPolicies:
         if self._by_class:
             offset = np.where(np.isin(batch.team, stock_teams), len(self.targets), 0).astype(np.int32)
             self._row_offset = jnp.asarray(offset)
-        first, hops = self._walks(batch)
+        first, hops = shared_table(batch.sim_map, ("walks", self.targets, self._by_class), lambda: self._walks(batch))
         batch.use_walks(first)
-        self._hops = jnp.asarray(hops)
+        self._hops = hops
         self._target_ids = jnp.asarray(np.array(self.targets or (-1,), dtype=np.int32))
         self._target_index = jnp.asarray(np.array([g.index[t] for t in self.targets] or [0], dtype=np.int32))
         self._ids = jnp.asarray(g.ids.astype(np.int32))
@@ -1417,4 +1437,5 @@ __all__ = [
     "loop_traces",
     "round_keys",
     "run_jax_batch",
+    "shared_table",
 ]
