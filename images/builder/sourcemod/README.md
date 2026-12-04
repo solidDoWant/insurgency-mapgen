@@ -2,7 +2,7 @@
 
 The builder image installs MetaMod:Source and SourceMod (both GPL, neither is game content) for the 32-bit Linux round server, and the project plugin `mapgen_telemetry`. The versions are the `MMSOURCE_BUILD` and `SOURCEMOD_BUILD` arguments of `../Dockerfile`. `SHA256SUMS` holds the checksum of each download; the image build stops if one does not match. To move to a newer version, change the argument and the sum together.
 
-The image build compiles `mapgen_telemetry.sp` and `mapgen_director.sp`, which both include `mapgen_cache.inc`, and `mapgen_puppet.sp`, which includes `mapgen_measure.inc`, with the 64-bit `spcomp64` that ships in the SourceMod archive. The worker copies the addons into the server clone before it starts a round (`mapgen.build.playtest.install_sourcemod`).
+The image build compiles `mapgen_telemetry.sp` and `mapgen_director.sp`, which both include `mapgen_cache.inc`, and `mapgen_puppet.sp`, which includes `mapgen_measure.inc`, `mapgen_bullet.inc`, `mapgen_fire_control.inc`, `mapgen_seating.inc` (making the puppets and seating them on a team and in a squad slot) and `mapgen_drive.inc` (the per-tick user command and `OnPlayerRunCmd`), with the 64-bit `spcomp64` that ships in the SourceMod archive. The worker copies the addons into the server clone before it starts a round (`mapgen.build.playtest.install_sourcemod`).
 
 ## Log lines
 

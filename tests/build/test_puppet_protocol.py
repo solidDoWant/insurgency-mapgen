@@ -63,6 +63,7 @@ from mapgen.sim.policy import (
     PathToArea,
     PolicyFormatError,
 )
+from tests.build.puppet_source import puppet_source
 
 FIXTURES = Path(__file__).parent.parent / "fixtures" / "puppet"
 PLUGIN = Path(__file__).parents[2] / "images" / "builder" / "sourcemod" / "mapgen_puppet.sp"
@@ -188,7 +189,7 @@ def test_an_answer_the_plugin_would_refuse_does_not_parse(change: object, messag
 
 
 def test_the_wire_vocabulary_matches_the_plugin_source() -> None:
-    source = PLUGIN.read_text()
+    source = puppet_source()
 
     directions = re.search(r"DIRECTION_NAMES(?:\[\])+\s*=\s*\{([^}]*)\}", source)
     stances = re.search(r"STANCE_NAMES(?:\[\])+\s*=\s*\{([^}]*)\}", source)
@@ -302,7 +303,7 @@ def test_the_brain_never_writes_a_nav_area_into_a_wire_intent() -> None:
 
 
 def test_the_plugin_runs_level_zero_with_the_simulator_s_constants() -> None:
-    source = PLUGIN.read_text()
+    source = puppet_source()
 
     def define(name: str) -> float:
         found = re.search(rf"#define {name} (\S+)", source)
@@ -345,7 +346,7 @@ def _function(source: str, name: str) -> str:
 
 
 def test_the_plugin_holds_fire_while_the_engine_trace_or_the_radius_finds_a_teammate_in_the_line() -> None:
-    source = PLUGIN.read_text()
+    source = puppet_source()
 
     rifle = re.search(r"#define LINE_OF_FIRE_RADIUS (\S+)", source)
     assert rifle is not None
@@ -397,14 +398,14 @@ def test_the_plugin_holds_fire_while_the_engine_trace_or_the_radius_finds_a_team
 
 
 def test_the_plugin_logs_a_line_each_time_a_teammate_starts_to_block_the_shot() -> None:
-    check = _function(PLUGIN.read_text(), "CheckLineOfFire")
+    check = _function(puppet_source(), "CheckLineOfFire")
 
     assert '"mapgen_puppet line_of_fire uid=%d blocker=%d team=%d target=%d miss=%.1f trace=%d t=%.2f"' in check
     assert "if (g_lastBlocker[client] != g_blockedBy[client])" in check
 
 
 def test_the_plugin_widens_the_radius_by_the_release_margin_after_a_block() -> None:
-    check = _function(PLUGIN.read_text(), "CheckLineOfFire")
+    check = _function(puppet_source(), "CheckLineOfFire")
 
     widen = check.index("radius += LINE_OF_FIRE_RELEASE_MARGIN;")
     assert check.index("if (g_lastBlocker[client] != 0)") < widen
@@ -414,7 +415,7 @@ def test_the_plugin_widens_the_radius_by_the_release_margin_after_a_block() -> N
 
 
 def test_the_plugin_logs_the_aimed_agent_with_its_team_target_and_angles() -> None:
-    source = PLUGIN.read_text()
+    source = puppet_source()
 
     assert "agent:%d team=%d target_live=" in _function(source, "Timer_Diagnostic")
     assert "LiveTarget(other, target);" in _function(source, "CheckLineOfFire")
@@ -422,7 +423,7 @@ def test_the_plugin_logs_the_aimed_agent_with_its_team_target_and_angles() -> No
 
 
 def test_the_plugin_s_measurement_lines_parse_with_the_measurement_reader() -> None:
-    source = PLUGIN.read_text() + (PLUGIN.parent / "mapgen_measure.inc").read_text()
+    source = puppet_source() + (PLUGIN.parent / "mapgen_measure.inc").read_text()
     assert '#include "mapgen_measure.inc"' in source
     # Insurgency's own button bits, as tug2's insurgencydy.inc defines them.
     assert "#define INS_JUMP (1 << 1)" in source
@@ -528,7 +529,7 @@ def test_the_reader_takes_a_round_by_round_reload_logged_after_its_rounds_and_sk
 
 
 def test_the_plugin_fires_only_when_the_engine_shot_trace_reaches_the_target() -> None:
-    source = PLUGIN.read_text()
+    source = puppet_source()
 
     reaches = _function(source, "ShotReaches")
     # A shot trace, the shooter skipped, to the target's eyes and chest, run past each point.
@@ -550,7 +551,7 @@ def test_the_plugin_fires_only_when_the_engine_shot_trace_reaches_the_target() -
 
 
 def test_the_plugin_fires_only_when_the_bullet_from_the_muzzle_reaches_the_target() -> None:
-    source = PLUGIN.read_text()
+    source = puppet_source()
     gamedata = (PLUGIN.parent / "mapgen_director.games.txt").read_text()
 
     # The game's FireBullet takes the bullet's start and direction from this function.
@@ -582,7 +583,7 @@ def test_the_plugin_fires_only_when_the_bullet_from_the_muzzle_reaches_the_targe
 
 
 def test_the_plugin_turns_the_view_by_the_barrel_error_at_most_the_turn_rate() -> None:
-    source = PLUGIN.read_text()
+    source = puppet_source()
 
     steer = _function(source, "SteerBarrel")
     # The barrel is where the bullets leave from and the way they go, read before the turn.
@@ -654,7 +655,7 @@ def test_the_plugin_turns_the_view_by_the_barrel_error_at_most_the_turn_rate() -
 
 
 def test_the_plugin_writes_the_view_where_the_weapon_may_read_its_fire_direction() -> None:
-    source = PLUGIN.read_text()
+    source = puppet_source()
     measure = (PLUGIN.parent / "mapgen_measure.inc").read_text()
 
     assert re.search(r'CreateConVar\("mapgen_puppet_fire_angles", "3", "[^"]*", _, true, 0\.0, true, 3\.0\)', source)
@@ -681,7 +682,7 @@ def test_the_plugin_writes_the_view_where_the_weapon_may_read_its_fire_direction
 
 
 def test_each_queued_command_carries_the_held_view_as_its_aim_direction() -> None:
-    source = PLUGIN.read_text()
+    source = puppet_source()
 
     # Insurgency's CUserCmd: vtable pointer, command_number, tick_count, viewangles (12 bytes), then
     # the aim direction the bullets leave along.
@@ -709,7 +710,7 @@ def test_each_queued_command_carries_the_held_view_as_its_aim_direction() -> Non
 
 
 def test_the_plugin_wraps_every_angle_into_minus_180_exclusive_to_180_inclusive() -> None:
-    source = PLUGIN.read_text()
+    source = puppet_source()
 
     wrap_angle = _function(source, "WrapAngle")
     assert "while (angle > 180.0)" in wrap_angle
@@ -741,7 +742,7 @@ def test_the_fire_cone_is_the_angle_half_a_body_covers_between_one_and_a_half_an
 
 
 def test_the_plugin_fires_only_when_the_barrel_read_in_the_tick_is_inside_the_fire_cone() -> None:
-    source = PLUGIN.read_text()
+    source = puppet_source()
 
     cone = _function(source, "FireCone")
     assert "float size = RadToDeg(ArcTangent2(TARGET_HALF_WIDTH, distance));" in cone
@@ -755,7 +756,7 @@ def test_the_plugin_fires_only_when_the_barrel_read_in_the_tick_is_inside_the_fi
 
 
 def test_the_plugin_logs_the_barrel_error_on_every_input_line_and_each_tick_after_a_new_target() -> None:
-    source = PLUGIN.read_text()
+    source = puppet_source()
 
     diagnostic = _function(source, "Timer_Diagnostic")
     line = re.search(r'LogToGame\("(mapgen_puppet input [^"]*)"', diagnostic)
@@ -785,7 +786,7 @@ def test_the_plugin_logs_the_barrel_error_on_every_input_line_and_each_tick_afte
 
 
 def test_the_plugin_logs_where_the_bullet_leaves_from_on_each_shot() -> None:
-    source = PLUGIN.read_text()
+    source = puppet_source()
 
     check = _function(source, "CheckLineOfFire")
     assert "g_muzzleOffset[client] = GetVectorDistance(eye, muzzle);" in check
@@ -798,7 +799,7 @@ def test_the_plugin_logs_where_the_bullet_leaves_from_on_each_shot() -> None:
 
 
 def test_the_plugin_logs_the_angle_between_the_view_and_the_target() -> None:
-    source = PLUGIN.read_text()
+    source = puppet_source()
 
     error = _function(source, "AimError")
     assert "GetAngleVectors(view, heading, NULL_VECTOR, NULL_VECTOR);" in error
@@ -807,7 +808,7 @@ def test_the_plugin_logs_the_angle_between_the_view_and_the_target() -> None:
 
 
 def test_the_plugin_logs_every_hit_a_puppet_lands() -> None:
-    hurt = _function(PLUGIN.read_text(), "Event_PlayerHurt")
+    hurt = _function(puppet_source(), "Event_PlayerHurt")
 
     assert '"mapgen_puppet hit uid=%d victim=%d victim_team=%d damage=%d hitgroup=%d weapon=%s t=%.2f"' in hurt
     assert "GetClientWeapon(attacker, weapon, sizeof(weapon));" in hurt
@@ -819,14 +820,14 @@ def test_the_plugin_logs_every_hit_a_puppet_lands() -> None:
 
 
 def test_the_plugin_turns_on_hit_logging_in_every_round_it_runs() -> None:
-    configs = _function(PLUGIN.read_text(), "OnConfigsExecuted")
+    configs = _function(puppet_source(), "OnConfigsExecuted")
 
     assert "HoldLogDetail();" in configs
-    assert ".IntValue = LOG_DETAIL;" in _function(PLUGIN.read_text(), "HoldLogDetail")
+    assert ".IntValue = LOG_DETAIL;" in _function(puppet_source(), "HoldLogDetail")
 
 
 def test_the_plugin_taps_the_trigger_at_the_weapon_s_cycle_rate() -> None:
-    source = PLUGIN.read_text()
+    source = puppet_source()
     # Insurgency's own button bits, as tug2's insurgencydy.inc defines them.
     assert "#define INS_ATTACK1 (1 << 0)" in source
     assert "#define INS_SPRINT (1 << 15)" in source
@@ -850,7 +851,7 @@ def test_the_plugin_taps_the_trigger_at_the_weapon_s_cycle_rate() -> None:
 
 
 def test_the_plugin_reloads_an_empty_magazine() -> None:
-    trigger = _function(PLUGIN.read_text(), "TriggerButtons")
+    trigger = _function(puppet_source(), "TriggerButtons")
 
     empty = trigger.index("if (clip == 0)")
     assert empty < trigger.index("buttons |= INS_RELOAD;") < trigger.index("buttons |= INS_ATTACK1;")
@@ -860,7 +861,7 @@ def test_the_plugin_reloads_an_empty_magazine() -> None:
 
 
 def test_the_plugin_logs_each_drop_of_the_magazine_as_a_shot() -> None:
-    source = PLUGIN.read_text()
+    source = puppet_source()
 
     clip = _function(source, "ActiveWeapon")
     assert 'GetEntPropEnt(client, Prop_Send, "m_hActiveWeapon")' in clip
@@ -884,7 +885,7 @@ def test_the_plugin_logs_each_drop_of_the_magazine_as_a_shot() -> None:
 
 
 def test_the_plugin_holds_hit_logging_at_level_three_and_logs_it_each_round() -> None:
-    source = PLUGIN.read_text()
+    source = puppet_source()
 
     assert "#define LOG_DETAIL 3" in source
     # The value is set again at each round start, and put back whenever a config changes it.
@@ -899,7 +900,7 @@ def test_the_plugin_holds_hit_logging_at_level_three_and_logs_it_each_round() ->
 
 
 def test_the_plugin_switches_a_weapon_that_fires_on_its_own_to_one_round_per_press() -> None:
-    source = PLUGIN.read_text()
+    source = puppet_source()
     # Insurgency's own button bit, as tug2's insurgencydy.inc defines it.
     assert "#define INS_FIREMODE (1 << 12)" in source
 
@@ -924,7 +925,7 @@ def test_the_plugin_switches_a_weapon_that_fires_on_its_own_to_one_round_per_pre
 
 
 def test_the_plugin_aims_and_traces_at_the_live_target_led_by_its_velocity() -> None:
-    source = PLUGIN.read_text()
+    source = puppet_source()
 
     lead = _function(source, "Lead")
     assert 'GetEntPropVector(other, Prop_Data, "m_vecAbsVelocity", velocity);' in lead
@@ -942,7 +943,7 @@ def test_the_plugin_aims_and_traces_at_the_live_target_led_by_its_velocity() -> 
 
 
 def test_the_plugin_logs_the_live_target_the_brain_s_target_and_the_range() -> None:
-    source = PLUGIN.read_text()
+    source = puppet_source()
 
     diagnostic = _function(source, "Timer_Diagnostic")
     assert (
@@ -984,7 +985,7 @@ def test_the_measuring_puppet_calls_the_magazine_inventory_through_its_gamedata(
     assert "StartPrepSDKCall(SDKCall_Player);" in prepare[:get]
     count = prepare.index('"CINSWeaponMagazines::RoundCount"')
     assert "StartPrepSDKCall(SDKCall_Raw);" in prepare[get:count]
-    assert "MeasurePrepareMagazines();" in PLUGIN.read_text()
+    assert "MeasurePrepareMagazines();" in puppet_source()
 
 
 def test_the_magazine_probe_dumps_a_bounded_number_of_words_of_the_object() -> None:
@@ -1232,7 +1233,7 @@ TIMING_LINE = "mapgen_puppet timing callback=%s calls=%d mean_us=%.1f p99_us=%.1
     ],
 )
 def test_the_plugin_times_its_own_work_in_each_callback(callback: str, kind: str, work: str) -> None:
-    source = PLUGIN.read_text()
+    source = puppet_source()
     timed = _function(source, callback)
     start = timed.index(f"g_costProfiler[{kind}].Start();")
     # Every way out of the callback after the start stops its profiler first, so each call counts.
@@ -1249,13 +1250,13 @@ def test_the_plugin_times_its_own_work_in_each_callback(callback: str, kind: str
 
 
 def test_the_run_cmd_cost_counts_only_calls_for_a_living_puppet_in_a_live_round() -> None:
-    timed = _function(PLUGIN.read_text(), "OnPlayerRunCmd")
+    timed = _function(puppet_source(), "OnPlayerRunCmd")
     guard = timed.index("if (!g_roundLive || !IsPuppet(client) || !IsPlayerAlive(client))")
     assert guard < timed.index("return Plugin_Continue;") < timed.index("g_costProfiler[COST_RUN_CMD].Start();")
 
 
 def test_the_plugin_keeps_its_cost_in_a_fixed_histogram_that_does_not_grow_with_the_round() -> None:
-    source = PLUGIN.read_text()
+    source = puppet_source()
     assert "int g_costBins[COST_CALLBACKS][COST_BINS + 1];" in source
     record = _function(source, "RecordCost")
     # A call longer than the histogram counts in the last bin instead of past the array.
@@ -1268,7 +1269,7 @@ def test_the_plugin_keeps_its_cost_in_a_fixed_histogram_that_does_not_grow_with_
 
 
 def test_the_plugin_reports_its_cost_every_ten_game_seconds_and_starts_a_new_window() -> None:
-    source = PLUGIN.read_text()
+    source = puppet_source()
     seconds = re.search(r"#define COST_SECONDS (\S+)", source)
     assert seconds is not None
     assert float(seconds.group(1)) == 10.0
@@ -1282,7 +1283,7 @@ def test_the_plugin_reports_its_cost_every_ten_game_seconds_and_starts_a_new_win
 
 
 def test_the_timing_line_names_each_callback_with_its_calls_mean_p99_and_max() -> None:
-    source = PLUGIN.read_text()
+    source = puppet_source()
     report = _function(source, "Timer_Cost")
     assert f'LogToGame("{TIMING_LINE}",' in report
     assert 'char COST_NAMES[][] = {"run_cmd", "game_frame"};' in source
@@ -1302,7 +1303,7 @@ def test_the_timing_line_names_each_callback_with_its_calls_mean_p99_and_max() -
 
 
 def test_the_timing_p99_is_the_bin_of_the_ninety_ninth_percentile_call() -> None:
-    p99 = _function(PLUGIN.read_text(), "CostP99")
+    p99 = _function(puppet_source(), "CostP99")
     assert "int rank = (g_costCalls[c] * 99 + 99) / 100;" in p99
     assert "if (seen >= rank)" in p99
     assert "return float((bin + 1) * COST_BIN_US);" in p99
@@ -1315,7 +1316,7 @@ def _bullet_source() -> str:
 
 
 def test_the_wall_test_logs_where_each_puppet_bullet_strikes_the_aim_wall() -> None:
-    source = PLUGIN.read_text()
+    source = puppet_source()
     bullet = _bullet_source()
     measure = (PLUGIN.parent / "mapgen_measure.inc").read_text()
     assert '#include "mapgen_bullet.inc"' in source
@@ -1348,7 +1349,7 @@ def test_the_wall_test_logs_where_each_puppet_bullet_strikes_the_aim_wall() -> N
 
 
 def test_the_plugin_logs_the_damage_position_of_each_bullet_a_puppet_lands() -> None:
-    source = PLUGIN.read_text()
+    source = puppet_source()
     bullet = _bullet_source()
     assert "#include <sdkhooks>" in source
     assert "BulletHookClient(client);" in _function(source, "OnClientPutInServer")
@@ -1387,7 +1388,7 @@ def test_the_wall_test_fires_the_chosen_rounds_in_the_chosen_stances_only() -> N
 
 
 def test_each_shot_line_carries_both_find_muzzle_results() -> None:
-    source = PLUGIN.read_text()
+    source = puppet_source()
     muzzles = _function(_bullet_source(), "BulletMuzzles")
     assert muzzles.index("SDKCall(g_findMuzzle, weapon, start, direction, false);") < muzzles.index(
         "Format(eyeFalse, size,"
@@ -1447,7 +1448,7 @@ def test_the_wall_test_fires_thirty_rounds_per_weapon_and_stance_at_fixed_view_a
 
 
 def test_the_fire_control_shooter_runs_the_real_fire_gate_from_its_station() -> None:
-    source = PLUGIN.read_text()
+    source = puppet_source()
     control = (PLUGIN.parent / "mapgen_fire_control.inc").read_text()
     assert '#include "mapgen_fire_control.inc"' in source
     assert re.search(r'CreateConVar\("mapgen_puppet_measure_fire_control", "0"', control)
@@ -1475,7 +1476,7 @@ def test_the_fire_control_shooter_runs_the_real_fire_gate_from_its_station() -> 
 
 
 def test_the_fire_control_gate_checks_the_line_to_the_point_on_the_wall_in_place_of_a_target_player() -> None:
-    source = PLUGIN.read_text()
+    source = puppet_source()
     control = (PLUGIN.parent / "mapgen_fire_control.inc").read_text()
     target = _function(control, "FireControlTarget")
     assert target.index("if (!FireControlShooting(client))") < target.index(
@@ -1549,7 +1550,7 @@ def test_each_fire_control_command_logs_how_far_the_teammate_is_from_the_line() 
 
 
 def test_the_fire_control_test_counts_shots_with_the_teammate_in_line_and_after_it_steps_aside() -> None:
-    source = PLUGIN.read_text()
+    source = puppet_source()
     control = (PLUGIN.parent / "mapgen_fire_control.inc").read_text()
     assert "#define FIRE_CONTROL_COMMANDS 192\n" in control
     for station in ("measure_fire_shooter", "measure_fire_teammate", "measure_fire_target", "measure_fire_aside"):
