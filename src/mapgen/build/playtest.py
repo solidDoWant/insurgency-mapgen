@@ -20,6 +20,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from mapgen.build.friendly_fire import friendly_fire
 from mapgen.build.models import DIRECTOR_CACHE_RANGE, DIRECTOR_CACHE_SECONDS, DIRECTOR_WAVE_SECONDS, RoundResult
 from mapgen.build.puppet_stuck import count_puppet_stuck
 from mapgen.build.stuck import count_stuck_episodes
@@ -740,6 +741,7 @@ def round_result(
         wall_minutes=round(wall_minutes, 2),
         end_reason=end_reason,
         kills=len(events["kills"]),
+        friendly_fire=friendly_fire(without_leader(round_lines)),
         stuck_events=len(events["stuck"]),
         stuck_episodes=count_stuck_episodes(without_leader(round_lines)),
         puppet_stuck_episodes=puppet_episodes,

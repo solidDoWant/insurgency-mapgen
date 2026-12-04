@@ -10,7 +10,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Literal
 
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 13
 BUILDER_TAG_ENV = "MAPGEN_BUILDER_TAG"
 TASK_QUEUE = "mapgen-build"
 ARTIFACTS_ROOT = "/artifacts"
@@ -214,6 +214,31 @@ class BotTimeline:
     segments: list[BotSegment]
 
 
+FriendlyCause = Literal["weapon", "explosive", "other"]
+
+
+@dataclass
+class FriendlyCount:
+    """Friendly kills or hits of a round by cause; ``total`` is the sum of the three causes."""
+
+    total: int = 0
+    weapon: int = 0
+    # The shooter's line-of-fire state at the shot, by state. The game log does not carry it, so a weapon
+    # kill or hit is always ``unknown``.
+    weapon_line_of_fire: dict[str, int] = field(default_factory=dict)
+    # Cache blasts, grenades and rockets.
+    explosive: int = 0
+    other: int = 0
+    # The weapon names behind ``other``, sorted by name.
+    other_weapons: dict[str, int] = field(default_factory=dict)
+
+
+@dataclass
+class FriendlyFire:
+    kills: FriendlyCount = field(default_factory=FriendlyCount)
+    hits: FriendlyCount = field(default_factory=FriendlyCount)
+
+
 @dataclass
 class RoundResult:
     # Game minutes: wall minutes x timescale.
@@ -222,6 +247,8 @@ class RoundResult:
     kills: int
     stuck_events: int
     bots: int
+    # Friendly kills and hits by cause; ``None`` in a summary written before they were counted.
+    friendly_fire: FriendlyFire | None = None
     # The bots per team, from each bot's last team join; ``bots`` is their sum.
     security_bots: int = 0
     insurgent_bots: int = 0
