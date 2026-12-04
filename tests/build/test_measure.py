@@ -72,7 +72,7 @@ def test_tries_of_one_weapon_and_kind_that_disagree_on_the_clip_after_the_reload
 
 def test_document_names_the_map_and_schema_version() -> None:
     doc = read()
-    assert doc["schema_version"] == 10
+    assert doc["schema_version"] == 11
     assert doc["map"] == "fixture_measure"
 
 
@@ -642,3 +642,144 @@ def test_the_fixture_log_reads_the_same_with_and_without_full_fields() -> None:
     ]
     assert new_lines != old_lines
     assert read_measurements(old_lines, CLASSES) == read_measurements(new_lines, CLASSES)
+
+
+def magazines_line(
+    weapon: str, clip_before: int, clip_after: int, before: str, after: str, *, start: str = "0.1"
+) -> str:
+    return (
+        f"{PREFIX} magazines map=m uid=2 weapon={weapon} clip_before={clip_before} clip_after={clip_after}"
+        f" start={start} end=2.5 before={before} after={after}"
+    )
+
+
+def test_a_log_without_magazine_lines_has_no_magazines_and_no_rule() -> None:
+    doc = read()
+    assert doc["magazines"] == []
+    assert doc["next_magazine"] == {"rule": None, "reason": "missing", "tries": 0}
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "clip_after", "rule"),
+    [
+        # The fullest magazine sits in the middle, so each rule loads a different one.
+        ("29_30_28", "17_29_28", 30, "fullest"),
+        ("29_30_28", "30_28_17", 29, "first"),
+        ("29_30_28", "29_30_17", 28, "last"),
+    ],
+)
+def test_the_next_magazine_rule_is_the_one_that_explains_every_tactical_reload(
+    before: str, after: str, clip_after: int, rule: str
+) -> None:
+    lines = [magazines_line("weapon_rifle_a", 17, clip_after, before, after)] * 2
+    assert read_measurements(lines, CLASSES)["next_magazine"] == {"rule": rule, "reason": None, "tries": 2}
+
+
+def test_reloads_that_two_rules_explain_leave_the_rule_open() -> None:
+    # Full magazines: any of them could be the one loaded.
+    lines = [magazines_line("weapon_rifle_a", 17, 30, "30_30_30", "30_30_17")]
+    assert read_measurements(lines, CLASSES)["next_magazine"] == {"rule": None, "reason": "ambiguous", "tries": 1}
+
+
+def test_reloads_that_no_single_rule_explains_give_no_rule() -> None:
+    lines = [
+        magazines_line("weapon_rifle_a", 17, 30, "29_30_28", "29_28_17"),
+        magazines_line("weapon_lmg_a", 50, 99, "99_100_98", "100_98_50"),
+    ]
+    assert read_measurements(lines, CLASSES)["next_magazine"] == {"rule": None, "reason": "mixed", "tries": 2}
+
+
+def test_a_reload_whose_lists_do_not_fit_one_swap_gives_no_rule() -> None:
+    lines = [magazines_line("weapon_rifle_a", 17, 30, "29_30_28", "29_28_30")]
+    doc = read_measurements(lines, CLASSES)
+    assert doc["next_magazine"] == {"rule": None, "reason": "mixed", "tries": 1}
+    assert doc["magazines"][0]["loaded"] == [None]  # type: ignore[index]
+
+
+def test_magazines_give_each_weapon_its_lists_the_clip_at_the_press_and_the_chambered_round() -> None:
+    lines = [
+        magazines_line("weapon_rifle_a", 17, 31, "29_30_28", "17_29_28", start="0.2"),
+        magazines_line("weapon_rifle_a", 12, 31, "29_30_28", "12_29_28", start="0.4"),
+        magazines_line("weapon_lmg_a", 50, 100, "99_100_98", "50_99_98"),
+    ]
+    assert read_measurements(lines, CLASSES)["magazines"] == [
+        {
+            "weapon": "weapon_lmg_a",
+            "class": "lmg",
+            "tries": 1,
+            "lowest_clip_before": 50,
+            "start_seconds": 0.1,
+            "end_seconds": 2.5,
+            "before": [[99, 100, 98]],
+            "after": [[50, 99, 98]],
+            "loaded": [100],
+            "chambered_round": "no",
+        },
+        {
+            "weapon": "weapon_rifle_a",
+            "class": "rifle",
+            "tries": 2,
+            "lowest_clip_before": 12,
+            "start_seconds": 0.3,
+            "end_seconds": 2.5,
+            "before": [[29, 30, 28], [29, 30, 28]],
+            "after": [[17, 29, 28], [12, 29, 28]],
+            "loaded": [30, 30],
+            "chambered_round": "yes",
+        },
+    ]
+
+
+@pytest.mark.parametrize(
+    ("clip_afters", "chambered"),
+    [((30, 30), "no"), ((31, 31), "yes"), ((30, 31), "mixed")],
+)
+def test_a_tactical_reload_keeps_a_chambered_round_when_the_clip_ends_above_the_loaded_magazine(
+    clip_afters: tuple[int, int], chambered: str
+) -> None:
+    lines = [magazines_line("weapon_rifle_a", 17, clip, "29_30_28", "17_29_28") for clip in clip_afters]
+    assert read_measurements(lines, CLASSES)["magazines"][0]["chambered_round"] == chambered  # type: ignore[index]
+
+
+def test_a_reload_with_no_known_loaded_magazine_has_no_chambered_round() -> None:
+    lines = [magazines_line("weapon_rifle_a", 17, 30, "29_30_28", "1_2_3")]
+    assert read_measurements(lines, CLASSES)["magazines"][0]["chambered_round"] is None  # type: ignore[index]
+
+
+def test_a_reload_that_never_entered_a_reload_has_no_start() -> None:
+    lines = [magazines_line("weapon_rifle_a", 17, 30, "29_30_28", "17_29_28", start="-1")]
+    assert read_measurements(lines, CLASSES)["magazines"][0]["start_seconds"] is None  # type: ignore[index]
+
+
+def test_an_empty_inventory_reads_as_an_empty_list() -> None:
+    lines = [magazines_line("weapon_rifle_a", 17, 17, "none", "none")]
+    row = read_measurements(lines, CLASSES)["magazines"][0]  # type: ignore[index]
+    assert (row["before"], row["after"], row["loaded"]) == ([[]], [[]], [None])
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "before=29__28",
+        "before=29_x_28",
+        "before=1_2_3_4_5_6_7_8_9",
+        "before=1001",
+        "clip_before=-1",
+        "start=-2",
+        "start=3",
+    ],
+)
+def test_a_malformed_magazines_line_is_rejected(bad: str) -> None:
+    key = bad.split("=", maxsplit=1)[0]
+    line = magazines_line("weapon_rifle_a", 17, 30, "29_30_28", "17_29_28")
+    tokens = [bad if token.startswith(f"{key}=") else token for token in line.split(" ")]
+    with pytest.raises(MeasureError):
+        read_measurements([" ".join(tokens)], CLASSES)
+
+
+def test_magazine_lines_read_to_the_same_bytes_twice() -> None:
+    lines = [
+        magazines_line("weapon_rifle_a", 17, 30, "29_30_28", "17_29_28"),
+        magazines_line("weapon_lmg_a", 50, 100, "99_100_98", "50_99_98"),
+    ]
+    assert to_json(read_measurements(lines, CLASSES)) == to_json(read_measurements(lines, CLASSES))
