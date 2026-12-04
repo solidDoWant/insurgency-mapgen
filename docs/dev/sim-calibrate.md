@@ -21,6 +21,18 @@ Each run folder's `summary.json` records the server rules of the baseline (`rule
 
 The report is JSON through the shared writer, with the schema `sim-calibration` and a version. For each map it holds the EMD of occupancy (64-unit cells), kill locations, lifetimes and time per objective. The stuck-episode entry is `null`, because simulated agents never get stuck. The report also holds the engine's stuck episodes for each round.
 
+## Inputs and staleness
+
+The report has an `inputs` block with what it was made from:
+
+- `simulator_model_version`: the sha256 of the source of every `.py` file in `mapgen.sim`. The fitted numbers and the policies are in that code, so a change to either changes the hash. It is not `SIM_VERSION`: that string is bumped by hand, and only for the screen.
+- `simulator_rules`: the profile and compared rule values the simulator plays.
+- `maps` and `baselines`: the map list, and for each baseline (the run folder name, which is the build id) its `builder_tag` (the puppet plugin and brain ship in that image), `plugin_sha256`, `theater_merged_sha256` and `rules` (profile and values). A value the summary lacks is `null`.
+
+`mapgen sim calibrate --status REPORT [ENGINE_DIR]` does not fit. It compares the current inputs with the report's and prints JSON (schema `sim-calibration-status`) that lists each changed input by name, for example `baselines.market_coop.build-1.theater_merged_sha256`, with the recorded and current value. It exits 1 when one changed, 0 when none did, and 2 when the report cannot be read. Without `ENGINE_DIR` it checks only the simulator inputs.
+
+`mapgen sim thresholds` copies the `inputs` block into the thresholds file as `calibration_inputs`. `mapgen generate --sim` and `--sim-shadow` compare the simulator inputs at the start and print a warning on stderr that names what changed. The warning never stops the run. `mapgen sim evolve` does not read a calibration, so it does not warn.
+
 ## The simulated players
 
 In the engine, the puppets are the attackers and the game's stock bots are the defenders. So every simulated round plays the scripted attackers against the stock-defender policy ([Stock defenders](sim-stock-defenders.md)), on the JAX core. The report header names the defender policy in `defender_policy` (`"stock"`). The parameter vector goes through `fit_inputs` into the compiled loop as inputs, so all vectors of a fit use one compile. A vector that does not have ten values stops the command with an error that names the ten parameters. A report from an older calibration with six values cannot be used. Run the calibration again.

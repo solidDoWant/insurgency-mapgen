@@ -240,6 +240,7 @@ stages:
       - "src/mapgen/sim/__init__.py"
       - "src/mapgen/sim/bench.py"
       - "src/mapgen/sim/calibrate.py"
+      - "src/mapgen/sim/calibration_inputs.py"
       - "src/mapgen/sim/checkpoint.py"
       - "src/mapgen/sim/climbs.py"
       - "src/mapgen/sim/commander.py"

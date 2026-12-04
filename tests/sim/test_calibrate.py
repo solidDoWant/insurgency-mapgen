@@ -86,6 +86,14 @@ def test_calibrating_twice_with_the_same_seed_writes_identical_bytes(tmp_path: P
     assert dumps(quick(build(tmp_path))) == dumps(report)
 
 
+def test_the_report_records_its_inputs(report: Any) -> None:
+    inputs = report["inputs"]
+    assert inputs["maps"] == sorted(NAMES)
+    assert all(len(runs) == 2 for runs in inputs["baselines"].values())
+    assert len(inputs["simulator_model_version"]) == 64
+    assert inputs["simulator_rules"]["profile"] == report["rules"]["profile"]
+
+
 def test_a_distribution_has_zero_distance_to_itself(tmp_path: Path) -> None:
     pooled = [r for run in build(tmp_path)[1].runs for r in run.rounds]
     own = emd(distributions(pooled), distributions(pooled))
@@ -102,7 +110,7 @@ def test_a_different_distribution_has_a_positive_distance(tmp_path: Path) -> Non
 
 
 def test_the_report_names_the_split_the_fit_and_every_map(report: Any) -> None:
-    assert report["schema"] == {"name": "sim-calibration", "version": 2}
+    assert report["schema"] == {"name": "sim-calibration", "version": 3}
     assert report["split"]["fit"] == split(NAMES, 1, 2)[0]
     assert report["split"]["held_out"] == split(NAMES, 1, 2)[1]
     assert len(report["split"]["held_out"]) == 2
