@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import os
 import stat
 import sys
@@ -17,6 +18,7 @@ from temporalio.testing import ActivityEnvironment
 from mapgen.build import playtest as pt
 from mapgen.build.activities import BuildActivities, WorkerPaths
 from mapgen.build.models import EngineCheckInput, EngineCheckResult
+from mapgen.build.plugin_source import source_sha256
 
 BUILD = "build-01ENGINECHECK"
 MAP = "fixture_measure"
@@ -40,9 +42,12 @@ SERVER = """
         run = "measure-1"
     else:
         run = "measure-2"
+    sm = pathlib.Path("insurgency/addons/sourcemod")
+    plugin = (sm / "plugins/mapgen_puppet.smx").read_text()
+    gamedata = sorted(p.name for p in (sm / "gamedata").glob("*")) if (sm / "gamedata").is_dir() else []
     with open(plan["seen"], "a") as f:
         port = sys.argv[sys.argv.index("-port") + 1]
-        f.write(json.dumps({"run": run, "cfg": cfg, "port": port}) + "\\n")
+        f.write(json.dumps({"run": run, "cfg": cfg, "port": port, "plugin": plugin, "gamedata": gamedata}) + "\\n")
     what = plan["runs"].get(run, [])
     if what == "crash":
         sys.exit(139)
@@ -74,6 +79,23 @@ COMPILE = """
 """
 
 
+# The stand-in spcomp: writes "compiled:" and the main file's text to the -o file, or fails with an
+# error line when the source holds BROKEN. It records its arguments.
+SPCOMP = """
+    import os, pathlib, sys
+    args = sys.argv[1:]
+    with open(os.environ["SPCOMPS"], "a") as f:
+        f.write(" ".join(args) + "\\n")
+    out, main = pathlib.Path(args[args.index("-o") + 1]), pathlib.Path(args[-1])
+    text = main.read_text()
+    if "BROKEN" in text:
+        print(f"{main}(3) : error 017: undefined symbol \\"BROKEN\\"")
+        print("1 Error.")
+        sys.exit(1)
+    out.write_text("compiled:" + text)
+"""
+
+
 def _tool(path: Path, body: str) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(f"#!{sys.executable}\n" + textwrap.dedent(body), encoding="utf-8")
@@ -84,7 +106,11 @@ def _tool(path: Path, body: str) -> Path:
 def _sourcemod(home: Path) -> None:
     plugins = home / "addons" / "sourcemod" / "plugins" / "disabled"
     plugins.mkdir(parents=True)
-    (plugins / pt.PUPPET_PLUGIN).write_bytes(b"smx")
+    (plugins / pt.PUPPET_PLUGIN).write_bytes(b"baked")
+    gamedata = home / "addons" / "sourcemod" / "gamedata"
+    gamedata.mkdir(parents=True)
+    (gamedata / "mapgen_director.games.txt").write_text("baked gamedata\n")
+    _tool(home / "addons" / "sourcemod" / "scripting" / "spcomp64", SPCOMP)
 
 
 def _setup(
@@ -100,6 +126,7 @@ def _setup(
     (folder / f"{MAP}.vmf").write_text("versioninfo {}\n")
     (folder / f"{MAP}.txt").write_text('"theaters" {}\n')
     os.environ["COMPILES"] = str(tmp_path / "compiles.txt")
+    os.environ["SPCOMPS"] = str(tmp_path / "spcomps.txt")
     _sourcemod(tmp_path / "sourcemod")
     paths = WorkerPaths(
         artifacts_root=tmp_path / "artifacts",
@@ -130,6 +157,21 @@ def _bullet(yaw: float) -> str:
     )
 
 
+def _aim_lines() -> list[str]:
+    # One bullet along the view at each of the aim test's views, for each weapon.
+    lines = []
+    for weapon in sorted(WEAPONS):
+        for pitch in (0.0, -20.0):
+            for yaw in (0.0, 90.0, 180.0, 270.0):
+                p, y = math.radians(pitch), math.radians(yaw)
+                x, yy, z = 100 * math.cos(p) * math.cos(y), 100 * math.cos(p) * math.sin(y), 64 - 100 * math.sin(p)
+                lines.append(
+                    f"{STAMP} wall_hit uid=2 weapon={weapon} pos={x:.2f},{yy:.2f},{z:.2f} eye=0.00,0.00,64.00 "
+                    f"view={pitch:.2f},{yaw:.2f} t=1.25"
+                )
+    return lines
+
+
 DONE = f"{STAMP} measure_done uid=2 tries=3"
 FIRE_CONTROL = (
     f"{STAMP} measure fire_control map={MAP} uid=2 teammate=3 commands=192 "
@@ -138,7 +180,7 @@ FIRE_CONTROL = (
 RUNS: dict[str, Any] = {
     "measure-1": [f"{STAMP} measure jump_apex map={MAP} uid=2 apex=49.75", _step("jump"), DONE],
     "measure-2": [_step("reload_tactical", "weapon_m590"), _bullet(90.0), DONE],
-    "aim": [_bullet(0.0), DONE],
+    "aim": [*_aim_lines(), DONE],
     "fire-control": [FIRE_CONTROL, _step("fire_control"), f"{STAMP} measure_done uid=2 tries=1"],
 }
 
@@ -282,3 +324,62 @@ def test_a_weapon_table_the_check_cannot_plan_is_not_retried(tmp_path: Path, wea
     with pytest.raises(Exception, match="weapon") as caught:
         asyncio.run(ActivityEnvironment().run(acts.engine_check, request))
     assert getattr(caught.value, "non_retryable", False)
+
+
+def _plugin_source(folder: Path, main: str = "// the puppet\n") -> dict[str, bytes]:
+    source = {
+        "mapgen_puppet.sp": main.encode(),
+        "mapgen_measure.inc": b"// measure\n",
+        "mapgen_director.games.txt": b"tar gamedata\n",
+        "mapgen_extra.games.txt": b"tar only\n",
+    }
+    (folder / "plugin").mkdir()
+    for name, content in source.items():
+        (folder / "plugin" / name).write_bytes(content)
+    return source
+
+
+def test_plugin_source_in_the_upload_is_compiled_and_every_run_loads_it(tmp_path: Path) -> None:
+    acts, folder = _setup(tmp_path, RUNS)
+    source = _plugin_source(folder)
+    result = _check(acts)
+    assert result.status == "ok", result.errors
+    assert (result.plugin, result.plugin_sha256) == ("tar", source_sha256(source))
+    seen = _seen(tmp_path)
+    assert {entry["run"] for entry in seen} == set(RUNS)
+    assert all(entry["plugin"] == "compiled:// the puppet\n" for entry in seen)
+    assert all({"mapgen_director.games.txt", "mapgen_extra.games.txt"} <= set(entry["gamedata"]) for entry in seen)
+    call = (tmp_path / "spcomps.txt").read_text().split()
+    assert call[-1] == str(folder / "plugin" / "mapgen_puppet.sp")
+    assert f"-i{folder / 'plugin'}" in call
+    assert "plugin-compile.log" in result.files
+
+
+def test_the_upload_s_gamedata_does_not_outlive_the_check(tmp_path: Path) -> None:
+    acts, folder = _setup(tmp_path, RUNS)
+    _plugin_source(folder)
+    _check(acts)
+    gamedata = tmp_path / "server" / "insurgency" / "addons" / "sourcemod" / "gamedata"
+    assert (gamedata / "mapgen_director.games.txt").read_text() == "baked gamedata\n"
+    assert not (gamedata / "mapgen_extra.games.txt").exists()
+
+
+def test_a_check_without_plugin_source_runs_the_baked_plugin_and_compiles_nothing(tmp_path: Path) -> None:
+    acts, _ = _setup(tmp_path, RUNS)
+    result = _check(acts)
+    assert (result.plugin, result.plugin_sha256) == ("baked", None)
+    assert all(entry["plugin"] == "baked" for entry in _seen(tmp_path))
+    assert not (tmp_path / "spcomps.txt").exists()
+
+
+def test_plugin_source_that_does_not_compile_fails_the_check_and_names_the_error(tmp_path: Path) -> None:
+    acts, folder = _setup(tmp_path, RUNS)
+    _plugin_source(folder, main="BROKEN\n")
+    result = _check(acts)
+    assert result.status == "plugin_compile_failed"
+    assert len(result.errors) == 1
+    assert "spcomp exit 1" in result.errors[0]
+    assert 'error 017: undefined symbol "BROKEN"' in result.errors[0]
+    assert result.runs == []
+    assert not (tmp_path / "seen.jsonl").exists()
+    assert "plugin-compile.log" in result.files

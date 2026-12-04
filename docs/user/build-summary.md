@@ -23,7 +23,7 @@ A build folder can hold these files:
 
 ## Fields
 
-- `schema_version`: the version of this file format. It is `11` now.
+- `schema_version`: the version of this file format. It is `12` now.
 - `build_id`: the build id.
 - `map_name`: the full map name, for example `mg_first_coop`.
 - `kind`: `build` for our map, `baseline` for a stock map, or `engine_check` for an engine check of the measurement map (see [the engine check](../dev/engine-check.md)).
@@ -45,6 +45,8 @@ A build folder can hold these files:
 - `builder_tag`: the tag of the builder image that the worker ran, for example `sha-0123456789ab`, or `null` when the worker did not know it. Compare it with the tag that `scripts/ci/builder-image-tag.sh` prints for `origin/master`. `scripts/agents/wait-deploy.sh` waits until the service runs that tag.
 - `files`: the names of the files that the build left in its folder.
 - `engine_runs`: empty except for an engine check. One entry for each round-server run, in plan order: `name`, `status` (`ok`, `crashed` when the server stopped or never became ready, or `timeout` when the plugin did not finish in 10 minutes), `seconds` (wall seconds from the server start to the end of the run) and `error` (`null` for `ok`).
+- `plugin`: `null` except for an engine check. `baked` when the check ran the puppet plugin of the builder image. `tar` when it ran a plugin that it compiled from the source in the upload.
+- `plugin_sha256`: `null` unless `plugin` is `tar`. The SHA-256 hash of the plugin source. The hash covers the name, the size and the bytes of each file, in name order.
 - `bsp_cached`: `null` except for an engine check. `true` when the compiled measurement map came from the cache, `false` when the check compiled it.
 
 ## Failure values
@@ -56,7 +58,7 @@ A build folder can hold these files:
 - `map_load_failed`: two times, the server crashed while it loaded the map, or did not load the map in 5 minutes. The `errors` then hold the last 50 lines of the server console.
 - `bot_round_failed`: a round did not run, for example because too few bots joined.
 - `objective_check_failed`: the objective check did not pass, so the build did not play the bot rounds. `objective_check` holds the findings and `rounds` is empty. See `rounds_skipped`.
-- `engine_check_failed`: an engine check run crashed or timed out, or the run logs did not read. `errors` names each run and its status. The check still writes `measure.json` and `aim.json` from the runs that finished.
+- `engine_check_failed`: the plugin source in the upload did not compile, an engine check run crashed or timed out, or the run logs did not read. For a compile error, `errors` gives the exit code of spcomp and its first error lines, and `plugin-compile.log` holds all of its output. `errors` names each run and its status. The check still writes `measure.json` and `aim.json` from the runs that finished.
 - `infrastructure`: a pod, Wine or the server failed on all three attempts.
 
 ## Retries

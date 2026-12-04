@@ -9,7 +9,8 @@ volume, starts ``BuildMap`` and serves what the build produced.
 - ``POST /baselines``: JSON ``{map, rounds, round_minutes, bots_per_team, timescale, tickrate, mode}``;
   plays a stock map with its shipped nav and returns the new build id.
 - ``POST /engine-checks``: a tar of ``<map>.vmf``, ``<map>.txt`` and ``options.json``
-  (``{map_name, weapons}``) of the measurement fixture; runs the engine check
+  (``{map_name, weapons}``) of the measurement fixture, and optionally the puppet plugin's source
+  under ``plugin/`` (``mapgen.build.plugin_source``); runs the engine check
   (``mapgen.build.engine_check``) and returns the new build id. Its ``measure.json`` and
   ``aim.json`` are served like any artifact.
 - ``GET /builds/<id>``: the build's state and summary.
@@ -17,8 +18,9 @@ volume, starts ``BuildMap`` and serves what the build produced.
 - ``GET /healthz``: 200 when Temporal answers, with the gateway's builder image tag; the only call
   without a token.
 
-Uploads are untrusted: only three plain files with fixed names are read from
-the tar, nothing is extracted by path, and every size is bounded.
+Uploads are untrusted: only plain files with fixed names (and, for an engine
+check, plugin source files with checked plain names) are read from the tar,
+nothing is extracted by path, and every size is bounded.
 """
 
 from __future__ import annotations
@@ -48,6 +50,7 @@ from temporalio.service import RPCError, RPCStatusCode
 from ulid import ULID
 
 from mapgen.build import engine_check as ec
+from mapgen.build import plugin_source as ps
 from mapgen.build.models import (
     ARTIFACTS_ROOT,
     DIRECTOR_CACHE_RANGE,
@@ -109,6 +112,7 @@ BASELINE_ARTIFACT_NAMES = (*ROUND_LOG_NAMES, "summary.json")
 # An engine check serves its runs' logs and its results; the fixture's BSP is ours too, but nobody needs it.
 ENGINE_CHECK_ARTIFACT_NAMES = (
     "compile.log",
+    ps.PLUGIN_COMPILE_LOG,
     *(name for run in ec.RUN_NAMES for name in ec.run_files(run)),
     ec.MEASURE_FILE,
     ec.AIM_FILE,
@@ -355,15 +359,24 @@ def read_upload(data: bytes) -> tuple[BuildOptions, dict[str, bytes]]:
     return options, members
 
 
-def read_engine_check_upload(data: bytes) -> tuple[EngineCheckOptions, dict[str, bytes]]:
-    """The options and the files of an engine-check upload, under the rules of ``read_upload``."""
-    members = _read_members(data)
+def read_engine_check_upload(data: bytes) -> tuple[EngineCheckOptions, dict[str, bytes], dict[str, bytes]]:
+    """The options, the map files and the plugin source of an engine-check upload.
+
+    The map files follow the rules of ``read_upload``. The plugin source (``mapgen.build.plugin_source``)
+    is keyed by plain file name, and is empty when the upload carries none.
+    """
+    members = _read_members(data, MAX_UPLOAD_MEMBERS + ps.MAX_PLUGIN_FILES)
     try:
         options = EngineCheckOptions.model_validate_json(members.pop(OPTIONS_FILE))
     except pydantic.ValidationError as exc:
         raise UploadError(f"{OPTIONS_FILE}: {exc.errors(include_url=False)}") from exc
+    plugin = {name: members.pop(name) for name in sorted(members) if ps.is_plugin_member(name)}
     _check_map_files(members, options.map_name)
-    return options, members
+    try:
+        source = ps.check_plugin_files(plugin)
+    except ps.PluginSourceError as exc:
+        raise UploadError(str(exc)) from exc
+    return options, members, source
 
 
 def _check_map_files(members: dict[str, bytes], map_name: str) -> None:
@@ -372,7 +385,7 @@ def _check_map_files(members: dict[str, bytes], map_name: str) -> None:
         raise UploadError(f"expected exactly {sorted(expected)} and {OPTIONS_FILE}, got {sorted(members)}")
 
 
-def _read_members(data: bytes) -> dict[str, bytes]:
+def _read_members(data: bytes, max_members: int = MAX_UPLOAD_MEMBERS) -> dict[str, bytes]:
     """The plain files of an upload tar, ``options.json`` among them; raises ``UploadError``."""
     if len(data) > MAX_UPLOAD_BYTES:
         raise UploadError(f"upload is larger than {MAX_UPLOAD_BYTES} bytes")
@@ -381,8 +394,8 @@ def _read_members(data: bytes) -> dict[str, bytes]:
     try:
         with tarfile.open(fileobj=_BoundedReader(_decompressor(data)), mode="r|") as tar:
             for member in tar:
-                if len(members) >= MAX_UPLOAD_MEMBERS:
-                    raise UploadError(f"upload holds more than {MAX_UPLOAD_MEMBERS} files")
+                if len(members) >= max_members:
+                    raise UploadError(f"upload holds more than {max_members} files")
                 if not member.isreg():
                     raise UploadError(f"{member.name!r} is not a regular file")
                 if member.name in members:
@@ -595,16 +608,21 @@ async def _post_engine_check(request: web.Request) -> web.Response:
     except web.HTTPRequestEntityTooLarge:
         return _error(413, f"upload is larger than {MAX_UPLOAD_BYTES} bytes")
     try:
-        options, files = await asyncio.to_thread(read_engine_check_upload, data)
+        options, files, plugin = await asyncio.to_thread(read_engine_check_upload, data)
     except UploadError as exc:
         return _error(400, str(exc))
     build_id = new_build_id()
     folder = request.app[_ROOT] / build_id
     try:
         store_upload(folder, files)
+        if plugin:
+            store_upload(folder / ps.PLUGIN_DIR, plugin)
     except UploadError as exc:
+        shutil.rmtree(folder, ignore_errors=True)
         return _error(400, str(exc))
-    stored = {"kind": "engine_check", "map_name": options.map_name, "weapons": options.weapons}
+    stored: dict[str, object] = {"kind": "engine_check", "map_name": options.map_name, "weapons": options.weapons}
+    if plugin:
+        stored["plugin_sha256"] = ps.source_sha256(plugin)
     (folder / REQUEST_FILE).write_text(json.dumps(stored, indent=2, sort_keys=True) + "\n")
     check = EngineCheckInput(build_id=build_id, map_name=options.map_name, weapons=options.weapons)
     await request.app[_CLIENT].start_workflow("EngineCheck", check, id=build_id, task_queue=TASK_QUEUE)

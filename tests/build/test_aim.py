@@ -136,7 +136,7 @@ def test_the_same_lines_give_the_same_bytes(tmp_path: Path) -> None:
     assert main([str(log), "--out", str(second)]) == 0
     assert first.read_bytes() == second.read_bytes()
     assert first.read_text(encoding="utf-8") == to_json(read_aim(lines))
-    assert '"schema_version": 2' in first.read_text(encoding="utf-8")
+    assert '"schema_version": 3' in first.read_text(encoding="utf-8")
 
 
 def test_the_bullet_direction_runs_from_the_eye_to_the_struck_point() -> None:
