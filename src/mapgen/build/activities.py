@@ -18,6 +18,7 @@ import asyncio
 import collections
 import contextlib
 import datetime
+import hashlib
 import logging
 import math
 import os
@@ -35,15 +36,22 @@ from rcon.source import rcon
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
+from mapgen.build import engine_check as ec
 from mapgen.build import leader_spots, telemetry
 from mapgen.build import objective as obj
 from mapgen.build import playtest as pt
+from mapgen.build.aim import to_json as aim_json
 from mapgen.build.brain import BrainServer, attacker_brain, brain_port, brain_seed, recording_name
 from mapgen.build.compile_log import read_compile_log, spec_ids_of_faults
+from mapgen.build.measure import to_json as measure_json
 from mapgen.build.models import (
     ARTIFACTS_ROOT,
     CompileInput,
     CompileResult,
+    EngineCheckInput,
+    EngineCheckResult,
+    EngineRunResult,
+    EngineRunStatus,
     ObjectiveCheck,
     ObjectiveStage,
     PlaytestInput,
@@ -67,6 +75,10 @@ READY_WAIT_SECONDS = 600.0
 OBJECTIVE_START_SECONDS = 120.0
 OBJECTIVE_STAGE_SECONDS = 120.0
 STOP_SECONDS = 30.0
+# The compiled measurement fixtures, by cache key, on the artifacts volume; build ids never start with a dot.
+ENGINE_BSP_CACHE = ".engine-bsp-cache"
+# The measurement puppet asks the brain for nothing; the plugin still wants a URL.
+NO_BRAIN_URL = "http://127.0.0.1:9/"
 _SAFE_NAME = re.compile(r"[a-z0-9_]{1,64}")
 
 LOG = logging.getLogger(__name__)
@@ -90,6 +102,10 @@ class WorkerPaths:
     # Where Xvfb creates its display socket, and how long to wait for it before the server starts.
     x11_socket_dir: Path = Path("/tmp/.X11-unix")
     display_wait_seconds: float = 20.0
+    # Wall seconds one engine-check run may take, from the server start to the plugin's last line.
+    engine_run_seconds: float = 600.0
+    # Where the image keeps SourceMod and the project's plugins.
+    sourcemod_home: Path = pt.SOURCEMOD_HOME
     # The round length is in minutes; tests shorten it.
     seconds_per_minute: float = 60.0
 
@@ -318,7 +334,7 @@ class BuildActivities:
         return folder
 
     def activities(self) -> list[Callable[..., Awaitable[Any]]]:
-        return [self.compile, self.playtest, self.baseline, self.write_summary]
+        return [self.compile, self.playtest, self.baseline, self.engine_check, self.write_summary]
 
     @activity.defn(name="compile")
     async def compile(self, request: CompileInput) -> CompileResult:
@@ -1283,6 +1299,173 @@ class BuildActivities:
             LOG.info("push: tried %s %s: round %s", cvar, value, "started" if con.running else "did not start")
             if con.running:
                 return
+
+    def _compile_identity(self) -> str:
+        """What a compiled fixture depends on besides its VMF: the compile script and the client's patch."""
+        found = shutil.which(self.paths.compile_map)
+        script = Path(found).read_bytes() if found else self.paths.compile_map.encode()
+        return f"{hashlib.sha256(script).hexdigest()} {pt.patch_version(self.paths.client_root)}"
+
+    async def _engine_bsp(self, request: EngineCheckInput, folder: Path, result: EngineCheckResult) -> bool:
+        """Put the compiled fixture in the build folder, from the cache or a compile; False when it fails."""
+        vmf = folder / f"{request.map_name}.vmf"
+        bsp = folder / f"{request.map_name}.bsp"
+        try:
+            key = ec.bsp_cache_key(vmf.read_bytes(), self._compile_identity())
+        except OSError as exc:
+            raise infrastructure(f"cannot read {vmf.name}: {exc}") from exc
+        cache = self.paths.artifacts_root / ENGINE_BSP_CACHE
+        cached = cache / f"{key}.bsp"
+        if cached.is_file() and not cached.is_symlink():
+            shutil.copyfile(cached, bsp)
+            result.bsp_cached = True
+            return True
+        try:
+            compiled = await self.compile(CompileInput(build_id=request.build_id, map_name=request.map_name))
+        except ApplicationError as exc:
+            if exc.non_retryable and exc.type in {"compile_error", "leak"}:
+                result.status = "compile_failed"
+                result.errors.append(f"the fixture did not compile: {exc.type}")
+                result.files += [n for n in ("compile.log",) if (folder / n).is_file()]
+                return False
+            raise
+        result.compile_seconds = compiled.compile_seconds
+        result.files += [n for n in compiled.files if n == "compile.log"]
+        cache.mkdir(parents=True, exist_ok=True)
+        partial = cache / f"{key}.bsp.{secrets.token_hex(4)}"
+        shutil.copyfile(bsp, partial)
+        partial.replace(cached)
+        return True
+
+    @activity.defn(name="engine_check")
+    async def engine_check(self, request: EngineCheckInput) -> EngineCheckResult:
+        """Play the engine check's runs on up to three round servers at once and read their logs.
+
+        Writes ``measure.json`` and ``aim.json`` to the build folder; the caller compares them with its
+        golden values. The fixture's BSP stays out of the served files.
+        """
+        if request.map_name != ec.MAP_NAME:
+            raise ApplicationError(
+                f"the engine check plays {ec.MAP_NAME}, not {request.map_name!r}", non_retryable=True
+            )
+        folder = self.folder(request.build_id, request.map_name)
+        try:
+            lanes = ec.plan(request.weapons)
+        except ec.EngineCheckError as exc:
+            raise ApplicationError(str(exc), non_retryable=True) from exc
+        result = EngineCheckResult(status="ok")
+        if not await self._engine_bsp(request, folder, result):
+            return result
+        root = self.paths.server_root
+        try:
+            pt.prepare_clone(
+                root, request.map_name, folder / f"{request.map_name}.bsp", folder / f"{request.map_name}.txt"
+            )
+            pt.install_sourcemod(root, self.paths.sourcemod_home, puppets=True)
+            x64_console = pt.console_log(root)
+            if x64_console.is_file() and not x64_console.is_symlink():
+                x64_console.replace(x64_console.with_name(pt.CLONE_X64_CONSOLE))
+            roots = [pt.clone_for_round(root, number) for number in range(1, len(lanes) + 1)]
+        except OSError as exc:
+            raise infrastructure(f"could not prepare the round servers: {exc}") from exc
+        logs: dict[str, list[str]] = {}
+        runs: dict[str, EngineRunResult] = {}
+
+        async def play_lane(number: int, lane: Sequence[ec.EngineRun]) -> None:
+            for run in lane:
+                runs[run.name], logs[run.name] = await self._engine_run(
+                    run, request.map_name, number, roots[number - 1], folder
+                )
+
+        try:
+            async with heartbeating():
+                await asyncio.gather(*(play_lane(n, lane) for n, lane in enumerate(lanes, start=1)))
+        finally:
+            pt.remove_round_clones(root)
+        order = [run.name for lane in lanes for run in lane]
+        result.runs = [runs[name] for name in order if name in runs]
+        result.files += [name for n in order for name in ec.run_files(n) if (folder / name).is_file()]
+        if any(run.status != "ok" for run in result.runs):
+            result.status = "runs_failed"
+            result.errors += [f"{run.name}: {run.status}: {run.error}" for run in result.runs if run.status != "ok"]
+        complete = {name: lines for name, lines in logs.items() if runs[name].status == "ok"}
+        try:
+            measure, aim = ec.results(lanes, complete, request.weapons)
+        except ValueError as exc:
+            result.status = "unreadable"
+            result.errors.append(f"the run logs do not read: {exc}")
+            return result
+        (folder / ec.MEASURE_FILE).write_text(measure_json(measure), encoding="utf-8")
+        result.files.append(ec.MEASURE_FILE)
+        if aim is not None:
+            (folder / ec.AIM_FILE).write_text(aim_json(aim), encoding="utf-8")
+            result.files.append(ec.AIM_FILE)
+        return result
+
+    async def _engine_run(
+        self, run: ec.EngineRun, map_name: str, number: int, root: Path, folder: Path
+    ) -> tuple[EngineRunResult, list[str]]:
+        """One run on its own server: the plugin's lines, and how the run ended."""
+        pt.write_puppet_config(root, run.puppets, NO_BRAIN_URL, run.convar_lines())
+        command = pt.round_server_command(map_name, pt.MODE, None, pt.round_port(number))
+        LOG.info("engine run %s server command: %s", run.name, pt.command_line_text(command))
+        since = time.time()
+        began = self.clock()
+        server = await _start(
+            *command,
+            cwd=root,
+            env=pt.round_server_env(root),
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+        )
+        assert server.stdin is not None
+        assert server.stdout is not None
+        log_lines: list[str] = []
+        status: EngineRunStatus = "ok"
+        error: str | None = None
+        log_name, console_name = ec.run_files(run.name)
+        try:
+            with (
+                (folder / log_name).open("w", encoding="utf-8") as log,
+                (folder / console_name).open("w", encoding="utf-8") as console,
+            ):
+                con = _RoundConsole(
+                    stdin=server.stdin,
+                    stdout=server.stdout,
+                    log=log,
+                    console=console,
+                    log_lines=log_lines,
+                    root=root,
+                    sleep=self.sleep,
+                    line_gap_seconds=self.round_timing.line_gap_seconds,
+                )
+                status, error = await self._engine_run_lines(run, con, began)
+                if status != "crashed":
+                    await self._quit_server(con, server)
+        except ApplicationError as exc:
+            status, error = "crashed", str(exc)
+        finally:
+            await _stop(server)
+        merged = pt.merge_log_lines(pt.read_server_log_lines(pt.server_logs(root, since)), log_lines)
+        (folder / log_name).write_text("".join(line + "\n" for line in merged), encoding="utf-8")
+        seconds = round(self.clock() - began, 1)
+        return EngineRunResult(name=run.name, status=status, seconds=seconds, error=error), merged
+
+    async def _engine_run_lines(
+        self, run: ec.EngineRun, con: _RoundConsole, began: float
+    ) -> tuple[EngineRunStatus, str | None]:
+        """Read the run's console until the plugin's last line; the run's status and error."""
+        try:
+            await self._await_quiet_console(con)
+            await con.send(pt.timescale_commands(ec.TIMESCALE))
+            while (left := began + self.paths.engine_run_seconds - self.clock()) > 0:
+                line = await con.next_line(min(left, HEARTBEAT_SECONDS))
+                if line is not None and run.finished(line):
+                    return "ok", None
+        except EOFError:
+            return "crashed", "the server exited:\n" + "\n".join(con.tail)
+        return "timeout", f"no last line within {self.paths.engine_run_seconds:g} s"
 
     @activity.defn(name="write_summary")
     async def write_summary(self, request: SummaryInput) -> None:

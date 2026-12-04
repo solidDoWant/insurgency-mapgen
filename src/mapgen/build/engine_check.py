@@ -30,7 +30,11 @@ from dataclasses import dataclass
 
 from mapgen.build.aim import read_aim
 from mapgen.build.measure import WEAPON_CLASSES, read_measurements
+from mapgen.build.playtest import MEASURE_FIXTURE
 
+MAP_NAME = MEASURE_FIXTURE
+MEASURE_FILE = "measure.json"
+AIM_FILE = "aim.json"
 TIMESCALE = 4
 LANES = 3
 # The plugin's limit on mapgen_puppet_measure_weapons.
@@ -45,6 +49,12 @@ MEASURE_PUPPETS = 1
 RELOAD_STEPS = ("reload_tactical", "reload_empty", "reload_interrupt")
 BODY_STEPS = ("jump", "mantle")
 AIM_RUN = "aim"
+FIRE_CONTROL_RUN = "fire-control"
+# Every run name a plan can hold; the build service serves only the files of these runs.
+RUN_NAMES = ("measure-1", "measure-2", AIM_RUN, FIRE_CONTROL_RUN)
+# The plugin's last line of a run: the end of the tries, or the fire-control test's result.
+MEASURE_END = "mapgen_puppet measure_done "
+FIRE_CONTROL_END = "mapgen_puppet measure fire_control "
 
 
 class EngineCheckError(ValueError):
@@ -59,10 +69,22 @@ class EngineRun:
     puppets: int
     convars: tuple[tuple[str, str], ...]
 
+    def convar_lines(self) -> list[str]:
+        """The plugin settings of the run, one server command each."""
+        return [f'{key} "{value}"' for key, value in self.convars]
+
     def config_lines(self) -> list[str]:
         """The server commands of the run, ``host_timescale`` last."""
-        lines = [f'{key} "{value}"' for key, value in self.convars]
-        return [*lines, f"host_timescale {TIMESCALE}"]
+        return [*self.convar_lines(), f"host_timescale {TIMESCALE}"]
+
+    def finished(self, line: str) -> bool:
+        """Whether ``line`` is the plugin's last line of this run."""
+        return (FIRE_CONTROL_END if self.name == FIRE_CONTROL_RUN else MEASURE_END) in line
+
+
+def run_files(name: str) -> tuple[str, str]:
+    """The game log and the console file one run leaves in the build folder."""
+    return f"engine-{name}.log", f"engine-{name}-console.txt"
 
 
 def check_weapons(weapons: Mapping[str, str]) -> list[str]:
@@ -112,7 +134,7 @@ def plan(weapons: Mapping[str, str]) -> list[list[EngineRun]]:
         ),
     )
     fire_control = EngineRun(
-        name="fire-control",
+        name=FIRE_CONTROL_RUN,
         puppets=FIRE_CONTROL_PUPPETS,
         convars=(("mapgen_puppet_measure", "1"), ("mapgen_puppet_measure_fire_control", "1")),
     )
