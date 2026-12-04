@@ -17,6 +17,13 @@
 // from the sm-ripext extension, which tug2's Dockerfile installs the same way. The protocol is in
 // docs/dev/puppet-protocol.md; mapgen.build.puppet_protocol is its Python side.
 //
+// A planted charge: mapgen_director in charge-only mode calls the global forward
+// MapgenDirector_OnChargePlanted with the cache's position, the blast radius and the fuse. The
+// plugin keeps them and sends them as the request's `charge` until the cache is destroyed (the
+// object_destroyed event), the round restarts, or CHARGE_GRACE seconds after the fuse, so the brain
+// sends the puppets out of the blast. The receiving public function follows tug2's gg2_stats2.sp
+// (Stats_OnRevive, the forward of bm2_respawn.sp).
+//
 // When an answer is late or missing, a puppet keeps its last command; after STALE_SECONDS of game
 // time with no good answer it stops and ceases fire, keeping its stance and aim. Only one request
 // is in flight at a time; a step that comes while one is in flight is skipped. A command for a
@@ -79,6 +86,8 @@
 #define STALE_SECONDS 1.0
 #define EVENT_SECONDS 1.0
 #define EVENTS_KEPT 8
+// Game seconds after a charge's fuse ends that the plugin still reports it, for a blast that is late.
+#define CHARGE_GRACE 2.0
 #define ARRIVE_DISTANCE 16.0
 #define MOVE_INPUT 400.0
 #define STANCE_PRONE 2
@@ -248,6 +257,11 @@ int g_puppetCount = 0;
 int g_puppetsMade = 0;
 bool g_roundLive = false;
 float g_roundStart = 0.0;
+// The planted charge mapgen_director reported: its cache's position, the blast radius, and the game
+// time until which it is reported (-1 when there is none).
+float g_chargePos[3];
+float g_chargeRadius = 0.0;
+float g_chargeUntil = -1.0;
 bool g_inFlight = false;
 int g_failures = 0;
 float g_lastFailureLog = -1000.0;
@@ -417,6 +431,7 @@ public void OnPluginStart()
     HookEvent("player_pick_squad", Event_PlayerPickSquad, EventHookMode_Post);
     HookEvent("player_spawn", Event_PlayerSpawn, EventHookMode_Post);
     HookEvent("weapon_fire", Event_WeaponFire, EventHookMode_Post);
+    HookEvent("object_destroyed", Event_ObjectDestroyed, EventHookMode_PostNoCopy);
     ConVar logDetail = FindConVar("mp_logdetail");
     if (logDetail != null)
     {
@@ -738,6 +753,7 @@ public void Event_RoundStart(Event event, const char[] name, bool dontBroadcast)
 {
     g_roundStart = GetGameTime();
     g_roundLive = true;
+    g_chargeUntil = -1.0;
     MeasureReset();
     FireControlReset();
     g_lastAnswer = GetGameTime();
@@ -773,6 +789,40 @@ public void Event_RoundStart(Event event, const char[] name, bool dontBroadcast)
         }
         SetupLog("mapgen_puppet puppet uid=%d team=%d alive=%d t=%.2f", GetClientUserId(client), GetClientTeam(client), IsPlayerAlive(client), RoundTime());
     }
+}
+
+// mapgen_director planted a charge at the cache at (x, y, z); it blasts `radius` units around it in
+// `fuse` game seconds.
+public void MapgenDirector_OnChargePlanted(float x, float y, float z, float radius, float fuse)
+{
+    g_chargePos[0] = x;
+    g_chargePos[1] = y;
+    g_chargePos[2] = z;
+    g_chargeRadius = radius;
+    g_chargeUntil = GetGameTime() + fuse + CHARGE_GRACE;
+}
+
+// A destroyed cache ends its planted charge.
+public void Event_ObjectDestroyed(Event event, const char[] name, bool dontBroadcast)
+{
+    g_chargeUntil = -1.0;
+}
+
+// The request's `charge`: the planted charge, or null when there is none.
+void AddCharge(JSONObject request)
+{
+    if (g_chargeUntil < 0.0 || GetGameTime() > g_chargeUntil)
+    {
+        request.SetNull("charge");
+        return;
+    }
+    JSONObject charge = new JSONObject();
+    JSONArray v = Vector(g_chargePos);
+    charge.Set("position", v);
+    delete v;
+    charge.SetFloat("radius", g_chargeRadius);
+    request.Set("charge", charge);
+    delete charge;
 }
 
 public void Event_RoundEnd(Event event, const char[] name, bool dontBroadcast)
@@ -1055,6 +1105,7 @@ public Action Timer_Step(Handle timer)
     request.SetInt("team", SECURITY_TEAM);
     request.SetFloat("time", t);
     request.Set("observations", observations);
+    AddCharge(request);
     delete observations;
     char url[256];
     g_url.GetString(url, sizeof(url));

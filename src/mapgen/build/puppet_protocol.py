@@ -17,6 +17,10 @@ carries out every tick instead of the command. A wire intent has no nav area eit
 the brain sends `move_point` (the next waypoint) and leaves `move_to` empty, and it
 adds the aim error it drew for the intent's aim target (`aim_error`, yaw and pitch
 in degrees). The command fields stay, so a plugin without intents still runs.
+
+A request may carry the planted charge of a cache (`charge`): the cache's position and
+the radius of its blast, from the director's fuse. The brain then sends the Security
+puppets out of that radius until the charge is gone from the requests.
 """
 
 import json
@@ -54,6 +58,14 @@ MAX_REQUEST_BYTES = 1 << 20
 
 
 @dataclass(frozen=True)
+class PlantedCharge:
+    """A charge planted at a cache that has not gone off yet."""
+
+    position: Vec3  # the cache's origin
+    radius: float  # units around it that the puppets clear before the blast
+
+
+@dataclass(frozen=True)
 class PuppetStep:
     """One decision step as the plugin reports it."""
 
@@ -62,6 +74,7 @@ class PuppetStep:
     observations: tuple[Observation, ...]
     # The team of each observation, in order. Empty means every observation is of `team`.
     observation_teams: tuple[int, ...] = ()
+    charge: PlantedCharge | None = None
 
     def team_of(self, index: int) -> int:
         """The team (2 or 3) of the puppet that observation `index` belongs to."""
@@ -143,7 +156,19 @@ def read_request(data: bytes, locate_area: Callable[[Vec3], int]) -> PuppetStep:
         time=_number(document.get("time"), "request.time"),
         observations=tuple(observations),
         observation_teams=tuple(teams) if any(t != team for t in teams) else (),
+        charge=_read_charge(document.get("charge"), "request.charge"),
     )
+
+
+def _read_charge(raw: object, where: str) -> PlantedCharge | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, Mapping):
+        raise PolicyFormatError(f"{where}: expected null or an object")
+    radius = _number(raw.get("radius"), f"{where}.radius")
+    if not radius > 0.0:
+        raise PolicyFormatError(f"{where}.radius: expected a positive number")
+    return PlantedCharge(position=_vec(raw.get("position"), f"{where}.position"), radius=radius)
 
 
 def write_request(step: PuppetStep) -> bytes:
@@ -156,9 +181,15 @@ def write_request(step: PuppetStep) -> bytes:
         if step.team_of(i) != step.team:
             d["team"] = step.team_of(i)
         observations.append(d)
-    return dumps(
-        {"observations": observations, "schema_version": WIRE_SCHEMA_VERSION, "team": step.team, "time": step.time}
-    )
+    document: dict[str, object] = {
+        "observations": observations,
+        "schema_version": WIRE_SCHEMA_VERSION,
+        "team": step.team,
+        "time": step.time,
+    }
+    if step.charge is not None:
+        document["charge"] = {"position": list(step.charge.position), "radius": step.charge.radius}
+    return dumps(document)
 
 
 def to_wire(player: int, command: Command, waypoint: Callable[[int, PathToArea], Vec3]) -> WireCommand:

@@ -45,6 +45,13 @@
 // sends no waves and logs no escort, action or timeline lines; only the planted charge runs. Every living Security fake client may plant it,
 // the mapgen_puppet clients included, with the same range, seconds and sight of the cache. The
 // puppets keep FL_FAKECLIENT, and nothing else in the game plants a charge for them.
+// In this mode a planted charge does not go off at once: like a player's explosive it has a fuse of
+// mapgen_director_cache_fuse game seconds, so the puppets can leave the blast first. The plugin logs
+// `cache_planted` and calls the global forward MapgenDirector_OnChargePlanted with the cache's
+// position, mapgen_director_cache_blast_radius and the fuse; mapgen_puppet passes them on to the
+// brain. When the fuse ends the cache is blasted whoever still stands near it, so a puppet that
+// cannot leave never holds the stage up. The forward follows tug2's GlobalForward pattern
+// (gg2_teamkill.sp TeamKill_OnForgiven, received in gg2_stats2.sp as a public function).
 //
 // After contact: an escort that ends into another action (combat) is noted, and when the game
 // builds a new escort for that bot the plugin logs `escort_rearm` with the seconds in between.
@@ -140,7 +147,7 @@ public Plugin myinfo =
     name = "mapgen_director",
     author = "insurgency-mapgen",
     description = "Gives Security bots in co-op Checkpoint a leader near the active objective",
-    version = "2.4.0",
+    version = "2.5.0",
     url = ""
 };
 
@@ -154,6 +161,14 @@ ConVar g_waveSeconds = null;
 ConVar g_cacheRange = null;
 ConVar g_cacheSeconds = null;
 ConVar g_chargeOnly = null;
+ConVar g_cacheFuse = null;
+ConVar g_blastRadius = null;
+GlobalForward g_chargePlanted = null;
+// The charge-only fuse: the game round time its charge goes off (-1 when none is planted), the
+// planter's user id and the cache's entity reference.
+float g_fuseEnd = -1.0;
+int g_fusePlanter = 0;
+int g_fuseCache = INVALID_ENT_REFERENCE;
 // Combat and investigate actions built and not yet ended, for the bot timeline: address, game
 // time built, and name.
 int g_liveAddress[LIVE_SLOTS];
@@ -327,6 +342,12 @@ public void OnPluginStart()
         "Game seconds a Security bot stays near the active cache before its charge destroys it", _, true, 1.0, true, 120.0);
     g_chargeOnly = CreateConVar("mapgen_director_charge_only", "0",
         "1 runs only the planted charge, which every Security fake client may plant: no leader, no waves", _, true, 0.0, true, 1.0);
+    g_cacheFuse = CreateConVar("mapgen_director_cache_fuse", "10",
+        "Charge-only mode: game seconds from a planted charge to its blast", _, true, 1.0, true, 60.0);
+    g_blastRadius = CreateConVar("mapgen_director_cache_blast_radius", "600",
+        "Charge-only mode: units from the cache that the puppets clear before the blast", _, true, 100.0, true, 3000.0);
+    g_chargePlanted = new GlobalForward("MapgenDirector_OnChargePlanted", ET_Ignore,
+        Param_Float, Param_Float, Param_Float, Param_Float, Param_Float);
     AutoExecConfig(false, "mapgen_director");
     ForgetEscorts();
     HookEvent("round_start", Event_RoundStart, EventHookMode_PostNoCopy);
@@ -1075,6 +1096,47 @@ void ForgetCharges()
     {
         g_nearCache[client] = -1.0;
     }
+    g_fuseEnd = -1.0;
+    g_fusePlanter = 0;
+    g_fuseCache = INVALID_ENT_REFERENCE;
+}
+
+// Charge-only mode: plants the charge of `client` at `cache`. It goes off when the fuse ends
+// (Timer_Charge); the forward tells mapgen_puppet where the blast will be.
+void PlantCharge(int cache, int client, float now)
+{
+    float fuse = g_cacheFuse.FloatValue;
+    float radius = g_blastRadius.FloatValue;
+    g_fuseEnd = now + fuse;
+    g_fusePlanter = GetClientUserId(client);
+    g_fuseCache = EntIndexToEntRef(cache);
+    LogToGame("mapgen_director cache_planted stage=%d bot=%d fuse=%.1f radius=%.1f t=%.2f",
+        g_stage, g_fusePlanter, fuse, radius, now);
+    float position[3];
+    GetEntPropVector(cache, Prop_Data, "m_vecAbsOrigin", position);
+    Call_StartForward(g_chargePlanted);
+    Call_PushFloat(position[0]);
+    Call_PushFloat(position[1]);
+    Call_PushFloat(position[2]);
+    Call_PushFloat(radius);
+    Call_PushFloat(fuse);
+    Call_Finish();
+}
+
+// Charge-only mode: once the fuse ends, blasts the planted cache with its planter as the attacker
+// (the world when the planter left the game), wherever the puppets stand.
+void BlowFuse(int cache, float now)
+{
+    if (now < g_fuseEnd)
+    {
+        return;
+    }
+    int planter = GetClientOfUserId(g_fusePlanter);
+    LogToGame("mapgen_director cache_charge stage=%d bot=%d t=%.2f", g_stage, g_fusePlanter, now);
+    g_fuseEnd = -1.0;
+    g_fusePlanter = 0;
+    g_fuseCache = INVALID_ENT_REFERENCE;
+    BlastCache(cache, planter);
 }
 
 public bool TraceWorldOrEntity(int entity, int mask, any data)
@@ -1292,6 +1354,17 @@ public Action Timer_Charge(Handle timer)
         return Plugin_Continue;
     }
     float now = RoundTime();
+    if (g_fuseEnd >= 0.0)
+    {
+        // A planted charge of another cache (the stage moved on) is dropped; ForgetCharges also
+        // drops it at each stage's end.
+        if (EntRefToEntIndex(g_fuseCache) == cache)
+        {
+            BlowFuse(cache, now);
+            return Plugin_Continue;
+        }
+        ForgetCharges();
+    }
     for (int client = 1; client <= MaxClients; client++)
     {
         if (!CanPlantCharge(client) || !IsPlayerAlive(client) || !NearCache(client, cache))
@@ -1309,6 +1382,11 @@ public Action Timer_Charge(Handle timer)
             continue;
         }
         g_nearCache[client] = -1.0;
+        if (ChargeOnly())
+        {
+            PlantCharge(cache, client, now);
+            return Plugin_Continue;
+        }
         LogToGame("mapgen_director cache_charge stage=%d bot=%d t=%.2f", g_stage, GetClientUserId(client), now);
         BlastCache(cache, client);
         return Plugin_Continue;

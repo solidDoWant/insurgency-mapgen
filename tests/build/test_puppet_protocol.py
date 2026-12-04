@@ -6,6 +6,7 @@ import math
 import re
 import urllib.error
 import urllib.request
+from dataclasses import replace
 from pathlib import Path
 
 import networkx as nx
@@ -31,6 +32,7 @@ from mapgen.build.puppet_level0 import (
     fire_cone,
 )
 from mapgen.build.puppet_protocol import (
+    PlantedCharge,
     PuppetStep,
     StandInBrain,
     WireCommand,
@@ -116,6 +118,10 @@ def test_the_brain_finds_each_observation_s_area_from_its_position() -> None:
         (lambda d: d["observations"][0].update(health="full"), "health"),
         (lambda d: d["observations"][0].update(position=[1.0, 2.0]), "position"),
         (lambda d: d.pop("team"), "team"),
+        (lambda d: d.update(charge=[1.0, 2.0, 3.0]), "charge"),
+        (lambda d: d.update(charge={"position": [1.0, 2.0], "radius": 600.0}), "charge.position"),
+        (lambda d: d.update(charge={"position": [1.0, 2.0, 3.0], "radius": 0.0}), "charge.radius"),
+        (lambda d: d.update(charge={"position": [1.0, 2.0, 3.0]}), "charge.radius"),
     ],
 )
 def test_a_malformed_request_is_refused(change: object, message: str) -> None:
@@ -130,6 +136,17 @@ def test_a_written_request_reads_back_to_the_same_observations() -> None:
     step = read_request(_lines("requests.jsonl")[1], lambda position: 5)
 
     assert read_request(write_request(step), lambda position: 5) == step
+
+
+def test_a_planted_charge_in_a_request_reads_back_and_its_absence_reads_as_none() -> None:
+    step = read_request(_lines("requests.jsonl")[1], lambda position: 5)
+    assert step.charge is None
+    planted = replace(step, charge=PlantedCharge((10.0, -20.5, 3.0), 600.0))
+
+    assert read_request(write_request(planted), lambda position: 5) == planted
+    document = json.loads(write_request(planted))
+    assert document["charge"] == {"position": [10.0, -20.5, 3.0], "radius": 600.0}
+    assert "charge" not in json.loads(write_request(step))
 
 
 def test_recorded_brain_answers_parse_on_the_plugin_s_format() -> None:

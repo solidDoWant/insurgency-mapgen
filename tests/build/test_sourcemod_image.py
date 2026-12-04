@@ -122,6 +122,7 @@ def test_the_director_logs_every_documented_line() -> None:
         "mapgen_director escort_rearm bot=%d after=%.2f t=%.2f",
         "mapgen_director wave n=%d respawned=%d stage=%d t=%.2f",
         "mapgen_director cache_charge stage=%d bot=%d t=%.2f",
+        "mapgen_director cache_planted stage=%d bot=%d fuse=%.1f radius=%.1f t=%.2f",
         "mapgen_director leader_area stage=%d area=%d length=%.1f t=%.2f",
         "mapgen_director leader_fallback stage=%d reason=%s t=%.2f",
         "mapgen_director leader_cache stage=%d dist=%.1f sees=%d t=%.2f",
@@ -143,6 +144,7 @@ def test_the_director_logs_every_documented_line() -> None:
         "escort_rearm",
         "wave",
         "cache_charge",
+        "cache_planted",
         "leader_cache",
         "closest_to_cache",
         "bot_timeline",
@@ -407,6 +409,86 @@ def test_the_director_in_charge_only_mode_lets_a_puppet_plant_the_charge() -> No
     puppet = (SOURCEMOD / "mapgen_puppet.sp").read_text() + (SOURCEMOD / "mapgen_seating.inc").read_text()
     assert "CreateFakeClient(" in puppet
     assert "FL_FAKECLIENT" not in puppet.replace("keep FL_FAKECLIENT", "")
+
+
+def test_in_charge_only_mode_a_planted_charge_waits_for_its_fuse_and_then_blasts_whoever_is_near() -> None:
+    plugin = (SOURCEMOD / "mapgen_director.sp").read_text()
+    assert re.search(r'"mapgen_director_cache_fuse", "10",\s*"[^"]*", _, true, 1\.0, true, 60\.0\)', plugin)
+    assert re.search(
+        r'"mapgen_director_cache_blast_radius", "600",\s*"[^"]*", _, true, 100\.0, true, 3000\.0\)', plugin
+    )
+    charge = director_function(plugin, "public Action Timer_Charge(Handle timer)")
+    # A planted fuse is checked before any new planter, and only the fuse's own cache is blown.
+    fuse = re.search(r"if \(g_fuseEnd >= 0\.0\)\s*{(.*?)\n    }", charge, re.S)
+    assert fuse is not None
+    assert charge.index("if (g_fuseEnd >= 0.0)") < charge.index("for (int client = 1;")
+    assert re.search(r"if \(EntRefToEntIndex\(g_fuseCache\) == cache\)\s*{\s*BlowFuse\(cache, now\);", fuse.group(1))
+    # In charge-only mode the planter plants; it no longer blasts at once.
+    assert re.search(
+        r"if \(ChargeOnly\(\)\)\s*{\s*PlantCharge\(cache, client, now\);\s*return Plugin_Continue;", charge
+    )
+    plant = director_function(plugin, "void PlantCharge(int cache, int client, float now)")
+    assert "g_fuseEnd = now + fuse;" in plant
+    assert "Call_StartForward(g_chargePlanted);" in plant
+    assert "BlastCache(" not in plant
+    assert 'new GlobalForward("MapgenDirector_OnChargePlanted", ET_Ignore,' in plugin
+    # The fuse is a timer, not a wait for the puppets: when it ends the cache is blasted, with no
+    # test of who stands near it.
+    blow = director_function(plugin, "void BlowFuse(int cache, float now)")
+    assert re.search(r"if \(now < g_fuseEnd\)\s*{\s*return;\s*}", blow)
+    assert "BlastCache(cache, planter);" in blow
+    assert "NearCache(" not in blow
+    assert "IsPlayerAlive(" not in blow
+    assert "mapgen_director cache_charge stage=%d bot=%d t=%.2f" in blow
+    # Every stage end and round start drops a planted fuse.
+    forget = director_function(plugin, "void ForgetCharges()")
+    assert "g_fuseEnd = -1.0;" in forget
+
+
+def test_in_bot_mode_the_charge_still_blasts_the_cache_at_once() -> None:
+    plugin = (SOURCEMOD / "mapgen_director.sp").read_text()
+    charge = director_function(plugin, "public Action Timer_Charge(Handle timer)")
+    # After the charge-only branch, the planter's cache is blasted in the same timer call.
+    bot_mode = charge[charge.index("PlantCharge(cache, client, now);") :]
+    assert re.search(
+        r'LogToGame\("mapgen_director cache_charge stage=%d bot=%d t=%\.2f", g_stage, GetClientUserId\(client\), now\);'
+        r"\s*BlastCache\(cache, client\);",
+        bot_mode,
+    )
+    # Outside charge-only mode nothing ever plants a fuse.
+    assert re.search(r"if \(ChargeOnly\(\)\)\s*{\s*PlantCharge\(cache, client, now\);", charge)
+    assert plugin.count("PlantCharge(cache, client, now)") == 1
+    assert plugin.count("g_fuseEnd = now") == 1
+
+
+def test_the_puppet_plugin_sends_the_planted_charge_to_the_brain_until_the_cache_is_destroyed() -> None:
+    puppet = (SOURCEMOD / "mapgen_puppet.sp").read_text()
+    receiver = director_function(
+        puppet, "public void MapgenDirector_OnChargePlanted(float x, float y, float z, float radius, float fuse)"
+    )
+    assert "g_chargeUntil = GetGameTime() + fuse + CHARGE_GRACE;" in receiver
+    assert 'HookEvent("object_destroyed", Event_ObjectDestroyed' in puppet
+    destroyed = director_function(
+        puppet, "public void Event_ObjectDestroyed(Event event, const char[] name, bool dontBroadcast)"
+    )
+    assert "g_chargeUntil = -1.0;" in destroyed
+    start = director_function(
+        puppet, "public void Event_RoundStart(Event event, const char[] name, bool dontBroadcast)"
+    )
+    assert "g_chargeUntil = -1.0;" in start
+    add = director_function(puppet, "void AddCharge(JSONObject request)")
+    assert 'request.SetNull("charge");' in add
+    assert 'charge.Set("position", v);' in add
+    assert 'charge.SetFloat("radius", g_chargeRadius);' in add
+    step = director_function(puppet, "public Action Timer_Step(Handle timer)")
+    assert "AddCharge(request);" in step
+    # The forward's arguments are the ones the director pushes, in order.
+    director = (SOURCEMOD / "mapgen_director.sp").read_text()
+    pushed = re.findall(
+        r"Call_PushFloat\((\w+(?:\[\d\])?)\);",
+        director_function(director, "void PlantCharge(int cache, int client, float now)"),
+    )
+    assert pushed == ["position[0]", "position[1]", "position[2]", "radius", "fuse"]
 
 
 def test_both_plugins_blast_the_cache_with_the_one_shared_helper() -> None:
