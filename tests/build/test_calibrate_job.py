@@ -7,12 +7,15 @@ import asyncio
 import json
 import sys
 import textwrap
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
-from temporalio.exceptions import ApplicationError
+from temporalio import activity
+from temporalio.api.enums.v1 import EventType
+from temporalio.exceptions import ActivityError, ApplicationError, TimeoutError, TimeoutType
 from temporalio.testing import ActivityEnvironment
 from temporalio.worker import Worker
 
@@ -24,9 +27,11 @@ from mapgen.build.models import (
     TASK_QUEUE,
     BuildSummary,
     CalibrateInput,
+    CalibrateResult,
+    SummaryInput,
     task_queue_for,
 )
-from mapgen.build.workflow import Calibrate
+from mapgen.build.workflow import Calibrate, activity_error_reason
 from tests.build.temporal_server import start_test_server
 
 TOKEN = "s3cret-token"
@@ -287,3 +292,88 @@ async def progress_lines_stream(tmp_path: Path, capfd: pytest.CaptureFixture[str
     result = await task
     assert result.status == "ok"
     assert log.read_text() == "calibrate: building maps\ncalibrate: fitting\n"
+
+
+def test_a_fit_killed_by_a_signal_is_a_failed_result_that_names_the_signal(tmp_path: Path) -> None:
+    script = tmp_path / "killed.py"
+    script.write_text("import os, signal\nos.kill(os.getpid(), signal.SIGKILL)\n")
+    worker_paths = WorkerPaths(
+        artifacts_root=paths(tmp_path).artifacts_root, calibrate_command=(sys.executable, str(script))
+    )
+    for build_id in (BASELINE_A, BASELINE_B):
+        make_baseline(worker_paths.artifacts_root, build_id)
+    result = asyncio.run(ActivityEnvironment().run(BuildActivities(worker_paths).calibrate, job()))
+    assert result.status == "failed"
+    assert "killed by SIGKILL" in result.errors[0]
+    assert "out of memory" in result.errors[0]
+
+
+def test_an_exit_status_and_an_unknown_signal_are_described() -> None:
+    assert cj.exit_reason(2) == "sim calibrate exited 2"
+    assert cj.exit_reason(-15) == "sim calibrate was killed by SIGTERM"
+    assert cj.exit_reason(-200) == "sim calibrate was killed by signal 200"
+
+
+def test_a_lost_pod_is_not_retried_and_its_timeout_is_named_in_the_build_failure() -> None:
+    calls = {"calibrate": 0}
+
+    @activity.defn(name="calibrate")
+    async def calibrate(_: CalibrateInput) -> CalibrateResult:
+        calls["calibrate"] += 1
+        raise ApplicationError("pod lost")
+
+    @activity.defn(name="write_summary")
+    async def write(_: SummaryInput) -> None:
+        return None
+
+    async def go() -> list[Any]:
+        env = await start_test_server()
+        async with (
+            env,
+            Worker(env.client, task_queue=CALIBRATE_TASK_QUEUE, workflows=[Calibrate], activities=[calibrate, write]),
+        ):
+            handle = await env.client.start_workflow(
+                "Calibrate",
+                CalibrateInput(build_id=CALIBRATION, baselines={"m": {"a": BASELINE_A}}),
+                id=CALIBRATION,
+                task_queue=CALIBRATE_TASK_QUEUE,
+                result_type=BuildSummary,
+            )
+            summary = await handle.result()
+            assert summary.failure == "infrastructure"
+            return list((await handle.fetch_history()).events)
+
+    events = asyncio.run(go())
+    scheduled = next(
+        e.activity_task_scheduled_event_attributes
+        for e in events
+        if e.event_type == EventType.EVENT_TYPE_ACTIVITY_TASK_SCHEDULED
+        and e.activity_task_scheduled_event_attributes.activity_type.name == "calibrate"
+    )
+    assert calls["calibrate"] == 1
+    assert scheduled.retry_policy.maximum_attempts == 1
+    assert scheduled.heartbeat_timeout.ToTimedelta() == timedelta(minutes=2)
+
+
+@pytest.mark.parametrize(
+    ("kind", "words"),
+    [
+        (TimeoutType.HEARTBEAT, "no heartbeat"),
+        (TimeoutType.START_TO_CLOSE, "time limit"),
+        (TimeoutType.SCHEDULE_TO_START, "no worker"),
+    ],
+)
+def test_an_activity_timeout_is_named_in_the_failure_reason(kind: TimeoutType, words: str) -> None:
+    exc = ActivityError(
+        "x",
+        scheduled_event_id=1,
+        started_event_id=2,
+        identity="w",
+        activity_type="calibrate",
+        activity_id="1",
+        retry_state=None,
+    )
+    exc.__cause__ = TimeoutError("Timeout", type=kind, last_heartbeat_details=[])
+    reason = activity_error_reason(exc)
+    assert reason.startswith("calibrate timed out: ")
+    assert words in reason

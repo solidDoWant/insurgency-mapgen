@@ -20,7 +20,7 @@ from datetime import timedelta
 from temporalio import workflow
 from temporalio.common import RetryPolicy
 from temporalio.converter import value_to_type
-from temporalio.exceptions import ActivityError, ApplicationError
+from temporalio.exceptions import ActivityError, ApplicationError, TimeoutError, TimeoutType
 
 from mapgen.build.models import (
     BuildInput,
@@ -92,7 +92,7 @@ async def _run_with_summary(
     try:
         await steps(summary)
     except ActivityError as exc:
-        _fail(summary, "infrastructure", [str(exc.cause or exc)])
+        _fail(summary, "infrastructure", [activity_error_reason(exc)])
     # If this fails too, the result stays in the return value for the gateway.
     with contextlib.suppress(ActivityError):
         await workflow.execute_activity(
@@ -184,8 +184,10 @@ async def _calibrate(job: CalibrateInput, summary: BuildSummary) -> None:
         result_type=CalibrateResult,
         start_to_close_timeout=timedelta(minutes=CALIBRATE_MINUTES),
         heartbeat_timeout=HEARTBEAT,
-        # A failed fit is a result; only a lost pod retries.
-        retry_policy=RETRY,
+        # A failed fit is a result. A lost pod (heartbeats stop) is not retried: a fit that ran out of memory
+        # would only run out again, and the retry would wait on a queue with no worker. The build fails and
+        # says why.
+        retry_policy=RetryPolicy(maximum_attempts=1),
     )
     _note_queue(summary, result.started_epoch)
     summary.fit_seconds = result.fit_seconds
@@ -288,6 +290,22 @@ async def _play(activity: str, build: BuildInput, summary: BuildSummary) -> None
         _fail(summary, "map_load_failed", played.errors)
     else:
         _fail(summary, played.status, played.errors)
+
+
+def activity_error_reason(exc: ActivityError) -> str:
+    """Why an activity ended, for the build summary: a timeout names which one (a lost pod stops its heartbeat)."""
+    cause = exc.cause
+    if isinstance(cause, TimeoutError) and cause.type is not None:
+        kind = {
+            TimeoutType.HEARTBEAT: (
+                "the activity sent no heartbeat in time; its pod was probably lost, for example OOMKilled"
+            ),
+            TimeoutType.START_TO_CLOSE: "the activity ran past its time limit",
+            TimeoutType.SCHEDULE_TO_START: "no worker started the activity in time",
+            TimeoutType.SCHEDULE_TO_CLOSE: "the activity did not finish in time",
+        }[cause.type]
+        return f"{exc.activity_type} timed out: {kind}"
+    return str(cause or exc)
 
 
 def _map_result[T](exc: ActivityError, result_type: type[T], kinds: frozenset[str]) -> T:
