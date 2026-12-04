@@ -44,15 +44,17 @@ from mapgen.analyze.doors import crossing_connections, read_items
 from mapgen.analyze.output import dumps
 from mapgen.geometry.collision import CollisionMesh, load_collision_mesh
 from mapgen.model.bsp_entities import merge_script_entities, read_bsp_entities
+from mapgen.model.exposure import CROUCH_EYE_HEIGHT
 from mapgen.model.mapscript import read_map_script
-from mapgen.model.nav import NavMesh, Vec3, read_nav
+from mapgen.model.nav import AreaAttribute, NavMesh, Vec3, read_nav
 from mapgen.model.navgraph import area_center, build_nav_graph
 from mapgen.model.objectives import ObjectiveGraph, SpawnZone, build_objective_graph
 
 SCHEMA_NAME: Final = "sim_map"
-SCHEMA_VERSION: Final = 3
-# Older map files this reader still takes: version 2 has no doors.
-_READABLE_VERSIONS: Final = (2, SCHEMA_VERSION)
+SCHEMA_VERSION: Final = 4
+# Older map files are refused: their ray matrices put every eye at the standing
+# height, also in crouch-only areas, so they need a rebuild with `mapgen sim map`.
+_READABLE_VERSIONS: Final = (SCHEMA_VERSION,)
 
 # Where simulator files of stock maps are kept, outside the repository.
 SIM_CACHE_ENV: Final = "MAPGEN_SIM_CACHE"
@@ -61,7 +63,8 @@ DEFAULT_SIM_CACHE: Final = Path("/workspace/sim-cache")
 # Bit 0 of a visibility entry's attribute: the area is potentially visible.
 POTENTIALLY_VISIBLE: Final = 1
 
-# Line-of-sight rays: eye height above the floor, and the fixed sample of area pairs.
+# Line-of-sight rays: the standing eye height above the floor (in a crouch-only area
+# the crouched one, `CROUCH_EYE_HEIGHT`), and the fixed sample of area pairs.
 EYE_HEIGHT: Final = 64.0
 PAIR_SAMPLE: Final = 2000
 MAX_RANGE: Final = 4096.0  # the sight range of the sight analyzers
@@ -153,6 +156,16 @@ class RayAgreement:
         return self.agree / self.pairs if self.pairs else 1.0
 
 
+def eye_height(area: SimArea) -> float:
+    """How high above the floor a player's eye is in `area`: crouched in a crouch-only area, else standing."""
+    return CROUCH_EYE_HEIGHT if area.attributes & AreaAttribute.CROUCH else EYE_HEIGHT
+
+
+def crouch_only(sim: SimMap) -> npt.NDArray[np.bool_]:
+    """For each area, in area order, whether it is crouch-only (attribute `CROUCH`): a player there is crouched."""
+    return np.array([bool(a.attributes & AreaAttribute.CROUCH) for a in sim.areas], dtype=np.bool_)
+
+
 def _ray_matrix(sim: SimMap, mesh: CollisionMesh, max_range: float) -> npt.NDArray[np.uint8]:
     """Packed rows of the ray visibility of every area pair within `max_range`, one source area at a time."""
     count = len(sim.areas)
@@ -161,7 +174,7 @@ def _ray_matrix(sim: SimMap, mesh: CollisionMesh, max_range: float) -> npt.NDArr
         return np.zeros((0, 0), dtype=np.uint8)
     centers = np.array([a.center for a in sim.areas], dtype=np.float64)
     points = np.stack([_sample_points(a) for a in sim.areas])  # (areas, samples, 3)
-    points[:, :, 2] += EYE_HEIGHT
+    points[:, :, 2] += np.array([eye_height(a) for a in sim.areas], dtype=np.float64)[:, None]
     samples = points.shape[1]
     for i in range(count - 1):
         near = np.flatnonzero(np.linalg.norm(centers[i + 1 :] - centers[i], axis=1) <= max_range) + i + 1
@@ -181,6 +194,13 @@ def _sample_points(area: SimArea) -> npt.NDArray[np.float64]:
     center = np.array(area.center, dtype=np.float64)
     corners = np.array(area.corners, dtype=np.float64)
     return np.vstack([center, (center + corners) / 2])
+
+
+def _eyes(area: SimArea) -> npt.NDArray[np.float64]:
+    """The area's sample points raised to its eye height."""
+    points = _sample_points(area)
+    points[:, 2] += eye_height(area)
+    return points
 
 
 @dataclass(frozen=True, eq=False)
@@ -290,14 +310,12 @@ class SimMap:
                     raise SimMapError(f"simulator map {self.map_name!r} has no area {area_id}")
         if not pairs:
             return np.zeros(0, dtype=np.bool_)
-        points = {a: _sample_points(self.areas[index[a]]) for pair in pairs for a in pair}
+        points = {a: _eyes(self.areas[index[a]]) for pair in pairs for a in pair}
         count = len(next(iter(points.values())))
         segments = np.empty((len(pairs), count, count, 2, 3), dtype=np.float64)
         for k, (source, target) in enumerate(pairs):
             segments[k, :, :, 0] = points[source][:, None, :]
             segments[k, :, :, 1] = points[target][None, :, :]
-            segments[k, :, :, 0, 2] += EYE_HEIGHT
-            segments[k, :, :, 1, 2] += EYE_HEIGHT
         clear = mesh.visible_many(segments.reshape(-1, 2, 3)).reshape(len(pairs), -1)
         return np.asarray(clear.any(axis=1), dtype=np.bool_)
 
@@ -305,7 +323,8 @@ class SimMap:
         """A copy that holds the area-to-area visibility from rays: the filter the simulator uses.
 
         Two areas are linked when `ray_sees` is true for them and their centres are at most `max_range` apart
-        (the sight range of the sight analyzers). The matrix is symmetric: both eyes have the same height."""
+        (the sight range of the sight analyzers). The matrix is symmetric: each area's eyes have that area's
+        height, whichever end of the ray they are."""
         return replace(self, ray_visibility=_ray_matrix(self, mesh, max_range))
 
     def ray_visible(self, source: int, target: int) -> bool:

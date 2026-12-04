@@ -77,7 +77,7 @@ def _objectives_and_times(backend: str, seed: int) -> tuple[float, float]:
             time_limit=TIME_LIMIT,
             hooks=(Engagement(weapons), rules),
             ends_on_arrival=False,
-            refine_sight=lambda _map, _positions, candidates: candidates,
+            refine_sight=lambda _map, _positions, _areas, candidates: candidates,
         )
     batch.run()
     rounds = rules.document(batch)["rounds"]  # type: ignore[arg-type]
