@@ -70,6 +70,11 @@ SIM_ROUNDS: Final = 200
 # map in batches of this size. The rounds and seeds do not depend on it.
 REPORT_CHUNK: Final = 25
 FIT_ROUNDS: Final = 20
+# Candidate rounds the fit plays in one batched loop on a map. A batch holds the state of every candidate and
+# round it plays, so the fit scores the population in chunks of `FIT_BATCH_ROUNDS // fit_rounds` candidates
+# (at least one). The loss of a candidate does not depend on the chunk; docs/dev/sim-calibrate.md has the
+# measured peak memory that sets this number.
+FIT_BATCH_ROUNDS: Final = 100
 # Generations and population multiplier of the fit: with 10 parameters, 4 generations keep it near 100 evaluations.
 FIT_ITERATIONS: Final = 4
 FIT_POPULATION: Final = 2
@@ -663,11 +668,16 @@ def fit_loss(
     rounds: int,
     seed: int,
     log: FitLog | None = None,
+    chunk: int | None = None,
 ) -> Callable[[npt.NDArray[np.float64]], npt.NDArray[np.float64]]:
     """The fit's loss over a population: a (parameters, candidates) array gives one loss per candidate, the
     sum over the fit maps of each EMD on `FIT_CELL` cells divided by that map's engine spread (`spreads`).
-    Each map plays the whole population as one batched loop. With `log`, each candidate gets a progress line
-    with the time of the whole population."""
+    Each map plays the population in batched loops of `chunk` candidates (`fit_chunk_size(rounds)` when not
+    given), and each batch logs a progress line with its size and the peak memory of the process. With
+    `log`, each candidate gets a progress line with the time of the whole population."""
+    size = fit_chunk_size(rounds) if chunk is None else chunk
+    if size < 1:
+        raise CalibrationError(f"the fit chunk must be at least one candidate, not {size}")
     engine = {m.name: distributions(_pooled(m), FIT_CELL) for m in fit_maps}
 
     def loss(population: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
@@ -675,16 +685,28 @@ def fit_loss(
         vectors = np.asarray(population, dtype=np.float64).reshape(len(PARAMETERS), -1).T
         totals = np.zeros(len(vectors), dtype=np.float64)
         for m in fit_maps:
-            for k, records in enumerate(simulate_many(m, list(vectors), rounds=rounds, seed=seed)):
-                for key, value in emd(engine[m.name], distributions(records, FIT_CELL), FIT_CELL).items():
-                    if value is not None:
-                        totals[k] += value / max(spreads[m.name][key] or 0.0, SPREAD_FLOOR)
+            for first in range(0, len(vectors), size):
+                batch = list(vectors[first : first + size])
+                for k, records in enumerate(simulate_many(m, batch, rounds=rounds, seed=seed), start=first):
+                    for key, value in emd(engine[m.name], distributions(records, FIT_CELL), FIT_CELL).items():
+                        if value is not None:
+                            totals[k] += value / max(spreads[m.name][key] or 0.0, SPREAD_FLOOR)
+                progress(
+                    f"fit: {m.name} candidates {first + 1}-{first + len(batch)} of {len(vectors)} done "
+                    f"(chunk of {len(batch)}, {rounds} rounds each), peak RSS {_peak_mib()} MiB"
+                )
         if log is not None:
             for total in totals:
                 log.evaluated(float(total), began)
         return totals
 
     return loss
+
+
+def fit_chunk_size(rounds: int) -> int:
+    """The candidates the fit plays in one batched loop when each plays `rounds` rounds: `FIT_BATCH_ROUNDS`
+    candidate rounds, at least one candidate."""
+    return max(1, FIT_BATCH_ROUNDS // max(rounds, 1))
 
 
 def _warm_vector(report: object) -> tuple[list[float], str]:
@@ -735,9 +757,13 @@ def calibrate(
     warm_start: object | None = None,
     confirmation: dict[str, object] | None = None,
     report_chunk: int = REPORT_CHUNK,
+    fit_chunk: int | None = None,
     timing: dict[str, float] | None = None,
 ) -> dict[str, object]:
     """Fit on the fit maps, then report every map and the ranking agreement on the held-out maps.
+
+    `fit_chunk` is the candidates the fit plays in one batched loop on a map (from `FIT_BATCH_ROUNDS` when
+    not given). It bounds the fit's memory and does not change the report.
 
     `timing`, when given, gets the fit's wall time in seconds (`fit_seconds`). It is kept out of the report,
     so the same inputs and seed still give the same bytes (`write_timing` writes it beside the report).
@@ -776,7 +802,12 @@ def calibrate(
     began = time.perf_counter()
     result = differential_evolution(
         # scipy's stubs type only the one-candidate loss.
-        cast(Any, fit_loss([by_name[n] for n in fit_names], spreads, rounds=fit_rounds, seed=seed, log=fit_log)),
+        cast(
+            Any,
+            fit_loss(
+                [by_name[n] for n in fit_names], spreads, rounds=fit_rounds, seed=seed, log=fit_log, chunk=fit_chunk
+            ),
+        ),
         [(lo, hi) for _, lo, hi in PARAMETERS],
         seed=seed,
         maxiter=max_iterations,
@@ -784,7 +815,7 @@ def calibrate(
         init="latinhypercube" if start is None else warm_population(start, population * len(PARAMETERS), seed),
         polish=False,
         callback=fit_log.generation,
-        # The loss gets the whole population of a generation at once and plays it as one batched loop.
+        # The loss gets the whole population of a generation at once and plays it in batched loops of chunks.
         vectorized=True,
         updating="deferred",
     )

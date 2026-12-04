@@ -12,6 +12,7 @@ import pytest
 
 from mapgen.analyze.output import dumps
 from mapgen.sim.calibrate import (
+    FIT_BATCH_ROUNDS,
     PARAMETERS,
     CalibrationError,
     MapInput,
@@ -19,6 +20,7 @@ from mapgen.sim.calibrate import (
     distributions,
     emd,
     engine_round,
+    fit_chunk_size,
     fit_loss,
     km_median,
     load_engine_runs,
@@ -494,6 +496,38 @@ def test_the_report_phase_logs_a_line_for_each_map_and_each_chunk(
         assert sum(f"playing {name} " in line for line in lines) == 1
         for span in ("1-2", "3-4", "5-5"):
             assert sum(f"{name} rounds {span} of 5" in line for line in lines) == 1
+
+
+def test_the_report_is_identical_for_any_fit_chunk_size(tmp_path: Path) -> None:
+    maps = build(tmp_path)
+
+    def run(chunk: int) -> bytes:
+        return dumps(
+            calibrate(maps, rounds=3, fit_rounds=2, max_iterations=1, population=1, held_out=2, fit_chunk=chunk)
+        )
+
+    # A population multiplier of 1 is 10 candidates: chunks of 1, of 4 (4, 4 and 2) and the whole population.
+    assert run(1) == run(4) == run(10)
+
+
+def test_the_fit_logs_each_chunk_with_its_size_and_the_peak_memory(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    maps = build(tmp_path)[1:2]
+    spreads = {m.name: {"occupancy": 2.0, "kills": 3.0, "lifetimes": 5.0, "objective_times": 7.0} for m in maps}
+    loss = fit_loss(maps, spreads, rounds=2, seed=2, chunk=2)
+    loss(np.array([[lo + (hi - lo) * share for _, lo, hi in PARAMETERS] for share in (0.1, 0.3, 0.5, 0.7, 0.9)]).T)
+    lines = [line for line in capsys.readouterr().err.splitlines() if f"fit: {maps[0].name} candidates" in line]
+    assert [line.split("candidates ")[1].split(" done")[0] for line in lines] == ["1-2 of 5", "3-4 of 5", "5-5 of 5"]
+    assert ["chunk of 2" in lines[0], "chunk of 2" in lines[1], "chunk of 1" in lines[2]] == [True, True, True]
+    assert all("peak RSS " in line and line.endswith(" MiB") for line in lines)
+
+
+def test_the_default_fit_chunk_holds_the_batch_rounds_budget_and_at_least_one_candidate() -> None:
+    assert fit_chunk_size(FIT_BATCH_ROUNDS) == 1
+    assert fit_chunk_size(FIT_BATCH_ROUNDS + 1) == 1
+    assert fit_chunk_size(FIT_BATCH_ROUNDS // 2) == 2
+    assert fit_chunk_size(1) == FIT_BATCH_ROUNDS
 
 
 def _warm_report(maps: list[MapInput]) -> Any:
