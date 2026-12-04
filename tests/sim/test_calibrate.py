@@ -328,7 +328,7 @@ def test_the_report_names_the_profile_and_the_rules_it_compared(report: Any) -> 
     assert report["rules"]["runs_without_recorded_rules"]
 
 
-def test_a_suspect_baseline_is_left_out_of_the_fit_and_listed_with_its_reasons(tmp_path: Path) -> None:
+def test_a_suspect_baseline_is_left_out_of_the_fit_and_listed_with_its_reasons(tmp_path: Path, report: Any) -> None:
     maps = build(tmp_path)
     summary = tmp_path / "alpha" / "run-2" / "summary.json"
     document = json.loads(summary.read_text())
@@ -339,4 +339,4 @@ def test_a_suspect_baseline_is_left_out_of_the_fit_and_listed_with_its_reasons(t
     assert result["suspect_baselines"] == {"alpha": {"run-2": ["stacked"]}}
     assert result["maps"]["alpha"]["engine_rounds"] == 2
     assert len(result["maps"]["alpha"]["engine_runs"]) == 1
-    assert result["suspect_baselines"] != quick(build(tmp_path / "again"))["suspect_baselines"]
+    assert result["suspect_baselines"] != report["suspect_baselines"]

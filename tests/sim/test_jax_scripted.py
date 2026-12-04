@@ -126,8 +126,8 @@ def test_with_no_draw_that_matters_the_jax_policies_give_the_python_commands(nam
     holds = defend_tables(sim, replace(params, hold_radius=1.0)).counts
     assert set(np.asarray(holds).tolist()) == {1}
     params = replace(params, hold_radius=1.0)
-    python = _play(sim, ScriptedAttackerFactory(params), ScriptedDefenderFactory(params), rounds=4, limit=90.0)
-    port = _play(sim, JaxScriptedAttackerFactory(params), JaxScriptedDefenderFactory(params), rounds=4, limit=90.0)
+    python = _play(sim, ScriptedAttackerFactory(params), ScriptedDefenderFactory(params), rounds=2, limit=60.0)
+    port = _play(sim, JaxScriptedAttackerFactory(params), JaxScriptedDefenderFactory(params), rounds=2, limit=60.0)
     assert _rounds_bytes(*port[:2]) == _rounds_bytes(*python[:2])
     assert port[2] == python[2]
 

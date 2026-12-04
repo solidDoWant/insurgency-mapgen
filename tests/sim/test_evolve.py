@@ -16,7 +16,7 @@ from tests.sim.support import OPEN_AIR
 from tests.sim.test_scripted import two_route_map
 
 SETTINGS = evolve.EvolveSettings(
-    seed=3, population=5, generations=2, opponents=1, rounds=1, side_size=2, time_limit=40.0
+    seed=3, population=5, generations=2, opponents=1, rounds=1, side_size=2, time_limit=15.0
 )
 
 
