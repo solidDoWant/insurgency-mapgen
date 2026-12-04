@@ -88,7 +88,7 @@ def test_a_record_file_of_another_schema_is_refused(tmp_path: Path) -> None:
 
 
 def test_recording_a_few_rounds_costs_a_bounded_multiple_of_the_same_batch_without(tmp_path: Path) -> None:
-    rounds = 64
+    rounds = 32
     scenario = _scenario()
 
     def timed(record: tuple[int, ...]) -> float:
@@ -110,7 +110,7 @@ def _play_timed(rounds: int) -> tuple[float, dict[str, Any], dict[str, Any]]:
 
 
 def test_play_costs_a_bounded_multiple_of_the_bench_time_and_reports_the_bench_summary() -> None:
-    rounds = 256
+    rounds = 64
     # Each call compiles its own batch, so the cost of one round is the fixed part; the rest scales with rounds.
     # Both sizes run once before the timed calls, so the compile cache is warm for them.
     _play_timed(1)

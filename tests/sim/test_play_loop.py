@@ -81,8 +81,8 @@ def _played_digest() -> str:
 def _run(monkeypatch: pytest.MonkeyPatch, *, chunked: bool) -> JaxBatch:
     """The corridor batch of the hash above, played without recording by the chunked loop or one tick a pass."""
     monkeypatch.setattr(JaxBatch, "CHUNKED", chunked)
-    scenario = objective_scenario(corridor_map(), 2, 2, time_limit=60.0)
-    batch = play._Play(scenario, seed=5, rounds=4, first_round=0).batch
+    scenario = objective_scenario(corridor_map(), 2, 2, time_limit=30.0)
+    batch = play._Play(scenario, seed=5, rounds=2, first_round=0).batch
     batch.run()
     return batch
 

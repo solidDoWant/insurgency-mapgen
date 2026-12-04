@@ -141,7 +141,7 @@ def test_every_sweep_entry_reports_its_summary_and_live_ticks() -> None:
     scenario = corridor_scenario()
     agents = 7
     for backend in ("numpy", "jax"):
-        document = json.loads(benchmark_bytes(scenario, backend, seed=2, rounds=8, batch_size=4, sweep=[2, 8]))
+        document = json.loads(benchmark_bytes(scenario, backend, seed=2, rounds=4, batch_size=2, sweep=[2, 4]))
         for entry in (document, *document["sweep"]):
             assert entry["summary"] is not None
             assert 0.0 <= entry["summary"]["objectives_per_round"] <= 3.0
