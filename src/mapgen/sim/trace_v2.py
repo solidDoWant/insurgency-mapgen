@@ -48,6 +48,7 @@ MAX_MAGS: Final = 64
 MAX_ITEMS: Final = 64
 MAX_PELLETS: Final = 64
 MAX_DAMAGE: Final = 100_000.0
+MAX_ENTITY: Final = 65_535
 MAX_SPREAD: Final = 180.0
 MAX_COOKED: Final = 10.0  # seconds a grenade fuse can burn before the throw
 MAX_HITGROUP: Final = 7
@@ -66,6 +67,8 @@ CVAR_PREFIXES: Final = (
     "mp_friendly_fire_",
     "mp_fire_support_",
     "sm_firesupport_",
+    "mp_roundtime",
+    "mp_timer_",
 )
 SLUG: Final = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 CVAR_NAME: Final = re.compile(r"[a-z0-9_]{1,128}")
@@ -193,10 +196,9 @@ class Event:
     reason: str | None = None
     item: str | None = None
     replaced: str | None = None
-    entity: str | None = None
+    entity: int | None = None
     state: str | None = None
     klass: str | None = None  # the `class` field of a break event
-    support: str | None = None
     target: tuple[float, float, float] | None = None
     mode: str | None = None
     deployed: bool | None = None
@@ -421,6 +423,7 @@ _CLIP: Checker = lambda v, w, _: integer(v, w, 0, MAX_ROUNDS)  # noqa: E731
 _BOOL: Checker = lambda v, w, _: boolean(v, w)  # noqa: E731
 _ALIVE: Checker = lambda v, w, _: integer(v, w, 0, MAX_PLAYERS)  # noqa: E731
 _FIELDS: Final[dict[str, Checker]] = {
+    "kind": _TEXT,
     "player": _who,
     "attacker": _who_or_none,
     "victim": _who,
@@ -443,10 +446,9 @@ _FIELDS: Final[dict[str, Checker]] = {
     "dropped": _BOOL,
     "item": _TEXT,
     "replaced": _TEXT,
-    "entity": _TEXT,
+    "entity": lambda v, w, _: integer(v, w, 0, MAX_ENTITY),
     "state": _choice("open", "closed"),
     "class": _TEXT,
-    "support": _TEXT,
     "target": _POINT,
     "mode": _choice("semi", "burst", "auto"),
     "deployed": _BOOL,
@@ -474,8 +476,8 @@ EVENTS: Final = {
     "pickup": _spec("player item clip", "replaced"),
     "door": _spec("entity state", "player"),
     "break": _spec("entity class", "player weapon"),
-    "fire_support_call": _spec("player support target"),
-    "fire_support_impact": _spec("support pos"),
+    "fire_support_call": _spec("player kind target"),
+    "fire_support_impact": _spec("kind pos"),
     "fire_mode": _spec("player weapon mode"),
     "bipod": _spec("player weapon deployed"),
     "rack": _spec("player weapon"),

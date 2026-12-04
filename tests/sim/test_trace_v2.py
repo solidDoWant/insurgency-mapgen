@@ -355,19 +355,19 @@ def with_item_and_misc_events() -> dict[str, Any]:
         {"t": 8.1, "type": "drop", "player": a, "item": "item_kevlar", "pos": [1.0, 2.0, 3.0]},
         {"t": 8.2, "type": "pickup", "player": a, "item": "weapon_m9", "clip": 0, "replaced": "weapon_makarov"},
         {"t": 8.2, "type": "pickup", "player": a, "item": "item_kevlar", "clip": 0},
-        {"t": 8.3, "type": "door", "entity": "door_1", "state": "open"},
-        {"t": 8.3, "type": "door", "entity": "door_1", "state": "closed", "player": a},
-        {"t": 8.4, "type": "break", "entity": "glass_1", "class": "func_breakable"},
+        {"t": 8.3, "type": "door", "entity": 11, "state": "open"},
+        {"t": 8.3, "type": "door", "entity": 11, "state": "closed", "player": a},
+        {"t": 8.4, "type": "break", "entity": 12, "class": "func_breakable"},
         {
             "t": 8.4,
             "type": "break",
-            "entity": "glass_2",
+            "entity": 13,
             "class": "func_breakable",
             "player": a,
             "weapon": "weapon_m4a1",
         },
-        {"t": 8.5, "type": "fire_support_call", "player": a, "support": "mortar", "target": [5.0, 6.0, 7.0]},
-        {"t": 8.5, "type": "fire_support_impact", "support": "mortar", "pos": [5.0, 6.0, 7.0]},
+        {"t": 8.5, "type": "fire_support_call", "player": a, "kind": "mortar", "target": [5.0, 6.0, 7.0]},
+        {"t": 8.5, "type": "fire_support_impact", "kind": "mortar", "pos": [5.0, 6.0, 7.0]},
         {"t": 8.5, "type": "fire_mode", "player": a, "weapon": "weapon_m4a1", "mode": "burst"},
         {"t": 8.5, "type": "bipod", "player": a, "weapon": "weapon_m249", "deployed": True},
     ]
@@ -380,7 +380,7 @@ def test_item_door_break_support_mode_and_bipod_events_read() -> None:
     assert events[("pickup", False)].replaced in {None, "weapon_makarov"}
     assert events[("door", True)].state == "open"
     assert events[("break", False)].klass == "func_breakable"
-    assert events[("fire_support_call", False)].support == "mortar"
+    assert events[("fire_support_call", False)].kind == "mortar"
     assert events[("fire_mode", False)].mode == "burst"
     assert events[("bipod", False)].deployed is True
 
@@ -393,6 +393,8 @@ def test_item_door_break_support_mode_and_bipod_events_read() -> None:
         ("pickup", "clip", None),
         ("pickup", "clip", -1),
         ("door", "state", "ajar"),
+        ("door", "entity", "door_1"),
+        ("door", "entity", -1),
         ("fire_mode", "mode", "single"),
         ("bipod", "deployed", 1),
         ("break", "class", None),
@@ -407,3 +409,11 @@ def test_bad_item_or_misc_event_field_is_refused_with_its_path(kind: str, field:
         doc["events"][at][field] = value
     assert refused(doc).startswith(f"events[{at}]")
     assert field in refused(doc)
+
+
+def test_round_time_cvars_are_recorded() -> None:
+    doc = document()
+    doc["settings"]["cvars"].update({"mp_roundtime": "900", "mp_timer_preround": "5"})
+    cvars = dict(parse_trace(doc).settings.cvars)
+    assert cvars["mp_roundtime"] == "900"
+    assert cvars["mp_timer_preround"] == "5"

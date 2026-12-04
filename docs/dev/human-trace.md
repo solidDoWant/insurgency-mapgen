@@ -70,7 +70,7 @@ The same object in every round of a map run.
 | --- | --- | --- |
 | `tickrate` | int | Server tick rate. |
 | `theater` | object | `name` (string) and `sha256` (64 hex digits) of the theater file in effect. Fire rates, magazines, damage and upgrades come from it. |
-| `cvars` | object | Cvar name to value, both strings. Only cvars whose names start with one of these prefixes: `mp_cp_`, `mp_checkpoint_counterattack_`, `sm_respawn_`, `sm_botspawn`, `mp_supply_`, `mp_player_resupply_`, `ins_bot_`, `bot_`, `mp_friendlyfire`, `mp_friendly_fire_`, `mp_fire_support_`, `sm_firesupport_`. Write every cvar with those prefixes. |
+| `cvars` | object | Cvar name to value, both strings. Only cvars whose names start with one of these prefixes: `mp_cp_`, `mp_checkpoint_counterattack_`, `sm_respawn_`, `sm_botspawn`, `mp_supply_`, `mp_player_resupply_`, `ins_bot_`, `bot_`, `mp_friendlyfire`, `mp_friendly_fire_`, `mp_fire_support_`, `sm_firesupport_`, `mp_roundtime`, `mp_timer_`. Write every cvar with those prefixes. |
 
 ### `players`
 
@@ -142,10 +142,10 @@ Every event has `t` (float) and `type` (string), plus the fields of its type. `p
 | `throw_cancelled` | `player`, `weapon` (string, item name) | A prepared throwable is put away without going off (the pin goes back in). |
 | `drop` | `player`, `item` (string, item name), `pos`; *optional* `clip` (int, rounds loaded) | A player drops an item, on death or otherwise. The field is `item`, not `weapon`, because these events also carry items that are not weapons. |
 | `pickup` | `player`, `item` (string), `clip` (int, rounds loaded); *optional* `replaced` (string, the item given up) | A player picks an item up. |
-| `door` | `entity` (string), `state` (`open` or `closed`); *optional* `player` | A door opens or closes. `player` is who did it, if known. |
-| `break` | `entity` (string), `class` (string, the entity's class); *optional* `player`, `weapon` | Something breakable breaks. |
-| `fire_support_call` | `player`, `support` (string, the kind of fire support), `target` (position) | A player calls in fire support. The kind is in `support` because `type` is already the event type. |
-| `fire_support_impact` | `support` (string), `pos` | Called fire support lands. |
+| `door` | `entity` (int, the entity index), `state` (`open` or `closed`); *optional* `player` | A door opens or closes. `player` is who did it, if known. |
+| `break` | `entity` (int, the entity index), `class` (string, the entity's class); *optional* `player`, `weapon` | Something breakable breaks. |
+| `fire_support_call` | `player`, `kind` (string, the fire support type), `target` (position) | A player calls in fire support. The type is in `kind`, as for `objective_active` and `reload_start`, because `type` is already the event type. |
+| `fire_support_impact` | `kind` (string), `pos` | Called fire support lands. |
 | `fire_mode` | `player`, `weapon`, `mode` (`semi`, `burst` or `auto`) | A player changes a weapon's fire mode. A writer may skip it if the game does not expose it. |
 | `bipod` | `player`, `weapon`, `deployed` (bool) | A player deploys or folds a bipod. A writer may skip it if the game does not expose it. |
 | `detonate` | `weapon` (string), `pos`; *optional* `player` | It goes off. |
@@ -162,7 +162,7 @@ Unknown event types are refused.
 The Parquet copy holds the same data in three tables. A Parquet file holds one table, so the copy is three files with a shared prefix: `<round>.samples.parquet`, `<round>.events.parquet` and `<round>.players.parquet`. The name `<round>.trace.parquet` stands for all three: the reader and the converter take it and use the three files. Each file's key-value metadata holds `trace` as JSON: every top-level key of the round except `players` and `events` (so `schema`, `version`, `round`, `settings` and the rest). The three files have the same `trace`.
 
 - `samples`: one row per sample, in time order for each life. Columns `player` (string), `life` (int32, the life's index), `t` (float64), then the 15 sample fields under their names: `x` to `vz` float64, `stance`, `lean`, `sprint`, `buttons` and `health` int8, `weapon` a dictionary-encoded string, `clip` int16.
-- `events`: one row per event, in time order. Columns `t` (float64), `type` (dictionary-encoded string), then one nullable column for every event field in the table above: `player`, `attacker`, `victim`, `by`, `kind` and `reason` strings; `weapon` a dictionary-encoded string; `origin`, `dir`, `pos` and `target` lists of float64; `pellets` a list of lists of float64; `spread` and `amount` float64; `hitgroup` and `stage` int8; `clip`, `mag_out`, `mag_in` and `attackers_alive` int16; `cooked` float64; `dropped` and `deployed` booleans; `item`, `replaced`, `entity`, `state`, `class`, `support` and `mode` strings; `interrupted` boolean; `kit` the kit object as a JSON string. A column is null when the event's type does not have that field, when an optional field is left out, and when `attacker` or `by` is `null`.
+- `events`: one row per event, in time order. Columns `t` (float64), `type` (dictionary-encoded string), then one nullable column for every event field in the table above: `player`, `attacker`, `victim`, `by`, `kind` and `reason` strings; `weapon` a dictionary-encoded string; `origin`, `dir`, `pos` and `target` lists of float64; `pellets` a list of lists of float64; `spread` and `amount` float64; `hitgroup` and `stage` int8; `entity` int32; `clip`, `mag_out`, `mag_in` and `attackers_alive` int16; `cooked` float64; `dropped` and `deployed` booleans; `item`, `replaced`, `state`, `class` and `mode` strings; `interrupted` boolean; `kit` the kit object as a JSON string. A column is null when the event's type does not have that field, when an optional field is left out, and when `attacker` or `by` is `null`.
 - `players`: one row per life, in the order of `players` and then of `lives`. Columns `player` (string), `bot` (boolean), `team` (int8), `life` (int32), `start` and `end` (float64), `died` (boolean), `class`, `primary`, `secondary` and `armor` (strings), `primary_attachments` (list of strings), `explosives` (JSON string of the kit's `explosives`) and `mags` (JSON string of the life's `mags` list). A player with no lives has one row with only `player`, `bot` and `team`; the other columns are null.
 
 Times and floats are float64, not float32, so the copy holds the same values as the JSON and reads back into the same structures.
