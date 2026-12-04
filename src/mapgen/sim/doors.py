@@ -1,0 +1,130 @@
+"""Closed doors and intact glass in the simulator: what they do to sight and movement.
+
+The simulator map holds every door and every glass or thin breakable of the map
+(`SimMap.doors`), each with its box, its state and the nav connections whose
+centre-to-centre line crosses the box. `apply_doors` turns them into a map the
+simulator plays unchanged: both backends read edges and sight matrices, so the
+per-tick code does not know about doors.
+
+- A closed door blocks sight: the nav and ray matrices lose every area pair
+  whose eye line (area centre plus eye height) crosses the door's box.
+- Passing a closed door costs its opening time, by its opening mode: each
+  crossing edge gets the mode's seconds added. A locked door, or one no player
+  opens (a trigger or a script does), removes its crossing edges.
+- Glass and thin breakables let sight and movement through, as before, unless
+  `glass_blocks` is on: then they block sight and their crossing edges are
+  removed, as an intact window would. Breaking them is not simulated yet, so
+  they stay intact for the whole round.
+
+Both switches are curriculum feature flags and are off by default. The opening
+times have no built-in values: they come from a measurement in the game, and
+until then the caller passes them.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass, field, replace
+
+import numpy as np
+import numpy.typing as npt
+
+from mapgen.sim.map import EYE_HEIGHT, SimDoor, SimMap
+
+# A player opens a door by one of these modes; `none` means a trigger or a script opens it.
+PLAYER_MODES = ("touch", "use")
+
+
+class DoorRulesError(ValueError):
+    """The door features miss a value the map needs."""
+
+
+@dataclass(frozen=True)
+class DoorFeatures:
+    """The curriculum switches for doors and glass, and the opening time of each mode in seconds."""
+
+    doors: bool = False
+    glass_blocks: bool = False
+    opening_seconds: Mapping[str, float] = field(default_factory=dict)
+
+
+def _blocks(door: SimDoor, features: DoorFeatures) -> bool:
+    if door.kind == "door":
+        return features.doors and door.closed
+    return features.glass_blocks
+
+
+def _passable(door: SimDoor) -> bool:
+    return door.kind == "door" and not door.locked and door.opening_mode in PLAYER_MODES
+
+
+def apply_doors(sim: SimMap, features: DoorFeatures) -> SimMap:
+    """The map with the effects of its closed doors and, with `glass_blocks`, its intact glass."""
+    blocking = [d for d in sim.doors if _blocks(d, features)]
+    if not blocking:
+        return sim
+    extra: dict[tuple[int, int], float] = {}
+    removed: set[tuple[int, int]] = set()
+    for door in blocking:
+        pairs = [pair for a, b in door.crossings for pair in ((a, b), (b, a))]
+        if not _passable(door):
+            removed.update(pairs)
+            continue
+        seconds = features.opening_seconds.get(door.opening_mode)
+        if seconds is None:
+            raise DoorRulesError(f"no opening time for door mode {door.opening_mode!r}")
+        for pair in pairs:
+            extra[pair] = extra.get(pair, 0.0) + float(seconds)
+    edges = tuple(
+        replace(e, seconds=e.seconds + extra[(e.source, e.target)]) if (e.source, e.target) in extra else e
+        for e in sim.edges
+        if (e.source, e.target) not in removed
+    )
+    boxes = np.array([(d.mins, d.maxs) for d in blocking], dtype=np.float64)
+    return replace(
+        sim,
+        edges=edges,
+        visibility=_clear_blocked(sim, sim.visibility, boxes),
+        ray_visibility=None if sim.ray_visibility is None else _clear_blocked(sim, sim.ray_visibility, boxes),
+    )
+
+
+def _clear_blocked(sim: SimMap, matrix: npt.NDArray[np.uint8], boxes: npt.NDArray[np.float64]) -> npt.NDArray[np.uint8]:
+    """A copy of the packed matrix without the area pairs whose eye line crosses one of the boxes."""
+    count = len(sim.areas)
+    rows = np.unpackbits(matrix, axis=1, count=count).astype(bool)
+    sources, targets = np.nonzero(rows)
+    if len(sources) == 0:
+        return matrix.copy()
+    eyes = np.array([a.center for a in sim.areas], dtype=np.float64)
+    eyes[:, 2] += EYE_HEIGHT
+    starts, ends = eyes[sources], eyes[targets]
+    blocked = np.zeros(len(sources), dtype=bool)
+    for box in boxes:
+        blocked |= _segments_cross_box(starts, ends, box.min(axis=0), box.max(axis=0))
+    rows[sources[blocked], targets[blocked]] = False
+    return np.packbits(rows, axis=1)
+
+
+def _segments_cross_box(
+    starts: npt.NDArray[np.float64],
+    ends: npt.NDArray[np.float64],
+    low: npt.NDArray[np.float64],
+    high: npt.NDArray[np.float64],
+) -> npt.NDArray[np.bool_]:
+    """Whether each segment passes through the axis-aligned box (slab test; touching counts)."""
+    delta = ends - starts
+    enter = np.zeros(len(starts))
+    leave = np.ones(len(starts))
+    inside = np.ones(len(starts), dtype=bool)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        for axis in range(3):
+            d = delta[:, axis]
+            flat = d == 0.0
+            s = starts[:, axis]
+            inside &= ~flat | ((s >= low[axis]) & (s <= high[axis]))
+            t0 = np.where(flat, -np.inf, (low[axis] - s) / np.where(flat, 1.0, d))
+            t1 = np.where(flat, np.inf, (high[axis] - s) / np.where(flat, 1.0, d))
+            enter = np.maximum(enter, np.minimum(t0, t1))
+            leave = np.minimum(leave, np.maximum(t0, t1))
+    return np.asarray(inside & (enter <= leave), dtype=np.bool_)
