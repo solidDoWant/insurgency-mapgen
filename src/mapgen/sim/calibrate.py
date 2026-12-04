@@ -77,8 +77,8 @@ FIT_ROUNDS: Final = 20
 # The fit plays a map's candidates in batched loops sized from the free memory (`mapgen.memory`). A batch's
 # memory grows with its candidates, not with its rounds (the loop plays them one after the other). Before a
 # map's first batch is measured, a candidate is taken to need this much; docs/dev/sim-calibrate.md has the
-# measured values (about 110 MiB on ministry_coop and 240 MiB on market_coop). The loss of a candidate does
-# not depend on the batch size.
+# measured values (about 35 MiB on ministry_coop and 45 MiB on market_coop, with the map's tables shared).
+# The loss of a candidate does not depend on the batch size.
 FIT_CANDIDATE_BYTES: Final = 256 * 1024 * 1024
 # A measured estimate below this is taken as this: a batch that added nothing says little about the next.
 FIT_CANDIDATE_FLOOR: Final = 16 * 1024 * 1024

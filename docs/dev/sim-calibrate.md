@@ -42,7 +42,7 @@ The memory of a fit batch grows with its candidates. It does not grow with the r
 | `market_coop` | 1 | 20 | 1093 MiB |
 | `market_coop` | 4 | 20 | 1822 MiB |
 
-A candidate needs about 110 MiB on `ministry_coop` and about 240 MiB on `market_coop`. The process with JAX and one map needs about 450 MiB before the play.
+These values are from before the candidates shared the tables of the map. With shared tables, the peak was 985 MiB for 4 and 1054 MiB for 8 candidates on `ministry_coop`, and 1089 MiB for 1 and 1215 MiB for 4 candidates on `market_coop`. A candidate now needs about 35 MiB on `ministry_coop` and about 45 MiB on `market_coop`. The process with JAX and one map needs about 450 MiB before the play.
 
 Before each batch, the command reads the free memory with `mapgen.memory.memory_budget`:
 
@@ -51,6 +51,8 @@ Before each batch, the command reads the free memory with `mapgen.memory.memory_
 3. On a GPU, the free memory of the device is also a limit.
 
 It keeps 20% of that free memory back. The batch then holds the budget divided by the memory of one candidate on that map. Before the first batch of a map, a candidate counts as 256 MiB (`FIT_CANDIDATE_BYTES`). After each batch, the count is the largest growth of the peak memory for each candidate on that map so far. Each batch prints a line to stderr with the map, the candidates, the budget, the estimate for each candidate, the measured growth and the peak memory of the process.
+
+The batches of a map share one copy of its large tables on the device: the sight matrix and the walk tables (`shared_table` in `mapgen.sim.jaxbatch`). A batch for a new map drops the tables of the last map. When the fit has scored the population on a map, it also drops the compiled loops of that map, and prints a line with the memory in use (the device memory on a GPU, the resident memory on the CPU). So the peak memory of the fit is that of one map, not the sum over the fit maps. The next generation uploads and compiles the map again. The persistent compile cache makes that compile a read from the disk.
 
 Each run folder's `summary.json` records the server rules of the baseline (`rules`, see `docs/user/build-summary.md`). The simulator plays the `round-server` profile: counterattacks off, no reinforcement waves, a fixed number of bots. The command refuses a run folder whose recorded profile, `counterattack_disabled`, `reinforcement_waves` or `bots_scale_with_players` differs, and names the rule. It does not fit such a baseline. A summary written before the rules were recorded loads, and the report lists it under `rules.runs_without_recorded_rules`. Bot counts and the round time follow the engine runs and are not compared.
 
