@@ -270,6 +270,8 @@ When no good answer comes for 1.0 game second, the plugin stops the walk, the pr
 
 A policy command (`mapgen.sim.policy.Command`) can move along a path to a nav area (`PathToArea`). The plugin cannot find a path on the nav mesh. So the brain turns the path into a point with `to_wire`: `next_waypoint(graph, area, target)` gives the center of the next area on the shortest walk on the nav graph of the simulator map. The walk uses networkx with the edge `distance` as the weight. Directions, stances and aim targets go to the wire unchanged. The brain keeps `fire` only when the aim target is an enemy in the observation, that is an enemy that the puppet sees (`mapgen.build.puppet_level0.fire_allowed`), and no teammate is in the line of fire (see [Line of fire](#line-of-fire)). It drops all other fire, for commands and for intents.
 
+The nav mesh does not show every obstacle: a prop can stand in a doorway. When a puppet has had the same next area for 6 seconds and has moved less than 24 units, the brain avoids that edge for the rest of the round and takes another way. If no other way exists, it uses the edge again.
+
 Comparisons of the engine and the simulator use the policy commands, not the wire documents. The same recorded observations must give the same policy commands in both.
 
 ## Stand-in brain
