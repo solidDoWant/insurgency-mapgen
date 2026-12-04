@@ -157,6 +157,11 @@ DEFAULT_CONFIG = {
     # that can fail for environment reasons is left out: it is re-run once unless its
     # failure report shows a test assertion failure (is_assertion_failure).
     "no_rerun_jobs": ["stage: lint", "stage: unit", "stage: docs", "stage: scoreboard"],
+    # A stage that reports an infrastructure failure (INFRA_QUEUED_MARK in its report: its build never left the
+    # build service's queue) is re-run, not sent to the worker: at most `infra_rerun_max` times for one head, with
+    # `infra_rerun_wait_s` between the runs.
+    "infra_rerun_max": 3,
+    "infra_rerun_wait_s": 300,
     "failure_backoff_s": 120,
     "failure_backoff_max_s": 1800,
     "max_consecutive_failures": 3,
@@ -428,6 +433,15 @@ INFRA_FAILURE_MARKERS = (
     "toomanyrequests", "rate limit", "no space left on device", "memoryerror", "oomkilled", "killed",
     "unexpected eof", "failed to download", "error sending request",
 )
+
+# The engine-check stage prints this line when its build stayed queued (mapgen.build.engine_gate.QUEUED_MARK).
+INFRA_QUEUED_MARK = "INFRA: build queued"
+
+
+def is_infra_queue_failure(report: str) -> bool:
+    """True when a failed stage's report says its build never left the build service's queue."""
+    return INFRA_QUEUED_MARK in report
+
 
 # pytest's report of a failed test: the `FAILED path::test` / `ERROR path::test`
 # summary lines and the `E   ...` lines of each failure. CI log lines may carry
@@ -890,6 +904,21 @@ def build_plan(snap: Snapshot, state: dict, cfg: dict, holds: dict, now: dt.date
         else:
             plan.skipped.append((target, f"Renovate PR, CI {pr.check}"))
 
+    def infra_decision(pr):
+        """"rerun", "wait" or None for a PR whose failed stages all report an infrastructure failure.
+
+        None sends the PR to its worker: not an infrastructure failure, or the re-runs of this head are used up."""
+        if not (cfg["ci_auto_rerun"] and pr.failed_runs and all(f.get("infra") for f in pr.failed_runs)):
+            return None
+        record = state.get("infra_reruns", {}).get(str(pr.number), {})
+        count = record.get("count", 0) if record.get("sha") == pr.head_sha else 0
+        if count >= cfg["infra_rerun_max"]:
+            return None
+        last = parse_iso(record.get("at")) if count else None
+        if last and (now - last).total_seconds() < cfg["infra_rerun_wait_s"]:
+            return "wait"
+        return "rerun"
+
     def waiting_on_open_pr(key, own=None):
         """The open PR a session's last handoff (`wait-pr`) waits on, else None.
 
@@ -944,6 +973,12 @@ def build_plan(snap: Snapshot, state: dict, cfg: dict, holds: dict, now: dt.date
                         issue, pr.number, claims))
             elif pr.check == "failure" and waiting_on_open_pr(worker_key, pr.number):
                 plan.skipped.append((target, f"worker waiting on PR #{waiting_on_open_pr(worker_key, pr.number)}"))
+            elif pr.check == "failure" and infra_decision(pr):
+                if infra_decision(pr) == "rerun":
+                    plan.reruns.append((pr.number, sorted({f["run"] for f in pr.failed_runs if f["run"]}),
+                                        [f["name"] for f in pr.failed_runs]))
+                else:
+                    plan.skipped.append((target, "infrastructure failure, waiting before the next re-run"))
             elif pr.check == "failure":
                 reruns = state.get("ci_reruns", {}).get(str(pr.number), {})
                 failed = ", ".join(f"{f['name']} ({f['url']})" for f in pr.failed_runs) or "see the checks tab"
@@ -987,6 +1022,12 @@ def build_plan(snap: Snapshot, state: dict, cfg: dict, holds: dict, now: dt.date
                         issue, pr.number, claims))
             elif pr.check == "failure" and waiting_on_open_pr(worker_key, pr.number):
                 plan.skipped.append((target, f"worker waiting on PR #{waiting_on_open_pr(worker_key, pr.number)}"))
+            elif pr.check == "failure" and infra_decision(pr):
+                if infra_decision(pr) == "rerun":
+                    plan.reruns.append((pr.number, sorted({f["run"] for f in pr.failed_runs if f["run"]}),
+                                        [f["name"] for f in pr.failed_runs]))
+                else:
+                    plan.skipped.append((target, "infrastructure failure, waiting before the next re-run"))
             elif pr.check == "failure":
                 failed = ", ".join(f"{f['name']} ({f['url']})" for f in pr.failed_runs) or "see the checks tab"
                 add(Job(worker_key, "issue-worker", 2, sort, "CI failed on the PR",
@@ -2035,6 +2076,9 @@ class Scheduler:
         for pr_s in list(self.state["ci_reruns"]):
             if int(pr_s) not in snap.prs:
                 self.state["ci_reruns"].pop(pr_s)
+        for pr_s in list(self.state.get("infra_reruns", {})):
+            if int(pr_s) not in snap.prs:
+                self.state["infra_reruns"].pop(pr_s)
 
     def classify_failures(self, snap: Snapshot) -> None:
         """Mark failed stages of armed PRs whose failure report shows test assertion failures,
@@ -2043,6 +2087,23 @@ class Scheduler:
         can't be read, the run is re-run as before."""
         cache = self.state.setdefault("ci_logs", {})
         seen = set()
+        for pr in snap.prs.values():
+            if pr.check != "failure":
+                continue
+            for f in pr.failed_runs:
+                job = f.get("check_id")
+                if job is None or "engine-check" not in f["name"]:
+                    continue
+                key = f"infra:{job}"
+                seen.add(key)
+                if key not in cache:
+                    try:
+                        cache[key] = is_infra_queue_failure(self.github.stage_report(job))
+                    except Exception as err:  # noqa: BLE001 - unreadable report: treat it as a real failure
+                        self.event("github_error", op="stage_report", pr=pr.number, check=job, error=str(err)[:300])
+                        continue
+                    self.event("ci_log_classified", pr=pr.number, check=job, name=f["name"], infra=cache[key])
+                f["infra"] = cache[key]
         for pr in snap.prs.values():
             if not (pr.auto_merge and pr.check == "failure"):
                 continue
@@ -2206,7 +2267,12 @@ class Scheduler:
                 try:
                     for run in run_ids:
                         self.github.retest(pr_n, run)
-                    self.state["ci_reruns"][str(pr_n)] = {"sha": sha, "jobs": names, "at": iso(now)}
+                    if all(f.get("infra") for f in snap.prs[pr_n].failed_runs):
+                        done = self.state.setdefault("infra_reruns", {}).get(str(pr_n), {})
+                        count = done.get("count", 0) if done.get("sha") == sha else 0
+                        self.state["infra_reruns"][str(pr_n)] = {"sha": sha, "count": count + 1, "at": iso(now)}
+                    else:
+                        self.state["ci_reruns"][str(pr_n)] = {"sha": sha, "jobs": names, "at": iso(now)}
                     self.event("ci_rerun", pr=pr_n, sha=sha, jobs=names, runs=run_ids)
                 except Exception as err:  # noqa: BLE001
                     self.event("github_error", op="rerun", pr=pr_n, error=str(err)[:300])

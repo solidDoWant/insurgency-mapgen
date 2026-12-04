@@ -46,6 +46,15 @@ class TransientGatewayError(RemoteBuildError):
     """A connection error or HTTP 502, 503 or 504: the gateway may answer again soon."""
 
 
+class BuildQueuedError(RemoteBuildError):
+    """The build was still waiting for a worker when the wait ended: the service was busy, not the build bad."""
+
+    def __init__(self, build_id: str, waited: float) -> None:
+        super().__init__(f"{build_id} was still queued after {waited:.0f} seconds")
+        self.build_id = build_id
+        self.waited = waited
+
+
 @dataclass(frozen=True)
 class RemoteResult:
     """The outcome of one remote build."""
@@ -139,6 +148,10 @@ class Gateway:
             raise RemoteBuildError(f"{self.url}{path}: the answer is not a JSON object")
         return body
 
+    def cancel(self, build_id: str) -> None:
+        """Ask the service to drop a build that is still queued; an error means it was too late."""
+        self.json(f"/builds/{build_id}/cancel", b"")
+
     def download(self, path: str, target: Path) -> None:
         with self._open(path) as response, target.open("wb") as out:
             remaining = MAX_ARTIFACT_BYTES
@@ -203,6 +216,8 @@ def remote_build(
         if state in FINAL_STATES:
             break
         if clock() >= deadline:
+            if state == "queued":
+                raise BuildQueuedError(build_id, wait_seconds)
             raise RemoteBuildError(f"{build_id} was still {state} after {wait_seconds:.0f} seconds")
         sleep(poll_seconds)
 

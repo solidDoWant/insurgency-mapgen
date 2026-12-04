@@ -27,7 +27,7 @@ from pathlib import Path
 
 from mapgen.build import golden
 from mapgen.build import plugin_source as ps
-from mapgen.build.remote import Gateway, RemoteBuildError, remote_build, service_from_environment
+from mapgen.build.remote import BuildQueuedError, Gateway, RemoteBuildError, remote_build, service_from_environment
 
 MAP_NAME = "fixture_measure"
 FIXTURE_DIR = Path("tests/fixtures/src")
@@ -38,6 +38,11 @@ ENDPOINT = "/engine-checks"
 # itself takes about 5. The CI step's timeout stops a hung gate.
 WAIT_SECONDS = 7 * 60.0
 POLL_SECONDS = 10.0
+# Exit codes: 0 passed, 1 the check or a golden value failed, 2 the service could not be used, and
+# this one when the build never left the queue. The scheduler re-runs the stage on 3 and on the line
+# that starts with QUEUED_MARK, instead of sending the pull request to its worker.
+EXIT_QUEUED = 3
+QUEUED_MARK = "INFRA: build queued"
 REPORT_FILE = "report.json"
 SUMMARY_FILE = "summary.json"
 MEASURE_FILE = "measure.json"
@@ -184,6 +189,14 @@ def main(argv: list[str] | None = None) -> int:
     try:
         url, token = service_from_environment()
         return 0 if run_gate(Gateway(url, token), args.repo, args.out) else 1
+    except BuildQueuedError as exc:
+        print(f"{QUEUED_MARK}: {exc.build_id} waited {exc.waited:.0f} s for a worker", file=sys.stderr)
+        try:
+            Gateway(url, token).cancel(exc.build_id)
+            print(f"cancelled {exc.build_id}", file=sys.stderr)
+        except (RemoteBuildError, OSError) as cancel_error:
+            print(f"could not cancel {exc.build_id}: {cancel_error}", file=sys.stderr)
+        return EXIT_QUEUED
     except (RemoteBuildError, OSError, ValueError, KeyError) as exc:
         print(f"FAIL: {exc}", file=sys.stderr)
         return 2

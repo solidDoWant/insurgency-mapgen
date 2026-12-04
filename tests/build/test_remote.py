@@ -23,6 +23,7 @@ from mapgen.build.models import TASK_QUEUE
 from mapgen.build.remote import (
     TOKEN_ENV,
     URL_ENV,
+    BuildQueuedError,
     Gateway,
     RemoteBuildError,
     TransientGatewayError,
@@ -526,3 +527,25 @@ def test_progress_gives_the_seconds_since_submit_at_each_state_change(tmp_path: 
         "running after 20 s",
         "succeeded after 40 s",
     ]
+
+
+def test_a_build_still_queued_at_the_deadline_raises_a_queue_error_with_its_id(tmp_path: Path) -> None:
+    class Busy(Gateway):
+        def json(self, path: str, data: bytes | None = None) -> dict[str, Any]:
+            if data is not None:
+                return {"build_id": "build-" + "0" * 26}
+            return {"state": "queued", "files": []}
+
+    now = [0.0]
+    with pytest.raises(BuildQueuedError) as info:
+        remote_build(
+            Busy("http://x", "t"),
+            REQUEST,
+            tmp_path,
+            wait_seconds=30,
+            poll_seconds=10,
+            sleep=lambda s: now.__setitem__(0, now[0] + s),
+            clock=lambda: now[0],
+        )
+    assert info.value.build_id == "build-" + "0" * 26
+    assert info.value.waited == 30

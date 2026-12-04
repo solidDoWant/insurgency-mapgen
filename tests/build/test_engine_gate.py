@@ -11,10 +11,11 @@ from typing import Any
 
 import pytest
 
-from mapgen.build.engine_gate import is_renovate, main, pack_check, run_gate
+from mapgen.build import engine_gate
+from mapgen.build.engine_gate import EXIT_QUEUED, QUEUED_MARK, is_renovate, main, pack_check, run_gate
 from mapgen.build.gateway import read_engine_check_upload
 from mapgen.build.plugin_source import source_sha256
-from mapgen.build.remote import Gateway
+from mapgen.build.remote import BuildQueuedError, Gateway, RemoteBuildError
 
 REPO = Path(__file__).resolve().parents[2]
 BUILD = "build-" + "0" * 26
@@ -246,3 +247,38 @@ def test_the_log_shows_the_seconds_after_submit_at_each_state_and_the_phase_time
 def test_a_cached_fixture_is_said_to_be_cached_and_missing_fields_print_no_phase(tmp_path: Path) -> None:
     _, said = _gate(tmp_path, Service(**_files(summary=_summary(bsp_cached=True))))
     assert [line for line in said if line.startswith("phase")] == ["phase fixture compile: cached"]
+
+
+def _queued_gate(monkeypatch: pytest.MonkeyPatch, cancel_error: Exception | None) -> list[str]:
+    cancelled: list[str] = []
+
+    def stuck(*_args: Any, **_kwargs: Any) -> bool:
+        raise BuildQueuedError(BUILD, 420)
+
+    def cancel(_self: Gateway, build_id: str) -> None:
+        cancelled.append(build_id)
+        if cancel_error is not None:
+            raise cancel_error
+
+    monkeypatch.setenv("MAPGEN_BUILD_URL", "http://service.invalid")
+    monkeypatch.setenv("MAPGEN_BUILD_TOKEN", "t")
+    monkeypatch.setattr(engine_gate, "run_gate", stuck)
+    monkeypatch.setattr(Gateway, "cancel", cancel)
+    return cancelled
+
+
+def test_a_build_stuck_in_the_queue_is_cancelled_and_has_its_own_exit_code(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cancelled = _queued_gate(monkeypatch, None)
+    assert main(["--repo", str(_repo(tmp_path)), "--out", str(tmp_path / "out")]) == EXIT_QUEUED == 3
+    assert cancelled == [BUILD]
+    assert f"{QUEUED_MARK}: {BUILD} waited 420 s" in capsys.readouterr().err
+
+
+def test_a_queue_timeout_still_has_its_exit_code_when_the_cancel_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _queued_gate(monkeypatch, RemoteBuildError("HTTP 404"))
+    assert main(["--repo", str(_repo(tmp_path)), "--out", str(tmp_path / "out")]) == EXIT_QUEUED
+    assert "could not cancel" in capsys.readouterr().err

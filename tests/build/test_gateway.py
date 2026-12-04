@@ -271,6 +271,22 @@ def test_build_without_a_worker_is_queued_and_unknown_builds_are_not_found(tmp_p
     asyncio.run(go())
 
 
+def test_a_queued_build_can_be_cancelled_and_a_finished_one_cannot(tmp_path: Path) -> None:
+    async def go() -> None:
+        async with gateway(tmp_path, worker=False) as (http, _client):
+            build_id = await submit(http, make_tar(good_files()))
+            resp = await http.post(f"/builds/{build_id}/cancel", headers=AUTH)
+            assert resp.status == 200
+            body = await (await http.get(f"/builds/{build_id}", headers=AUTH)).json()
+            assert body["state"] == "failed"
+            again = await http.post(f"/builds/{build_id}/cancel", headers=AUTH)
+            assert again.status == 409
+            missing = await http.post(f"/builds/build-{ULID()}/cancel", headers=AUTH)
+            assert missing.status == 404
+
+    asyncio.run(go())
+
+
 def test_build_temporal_forgot_is_read_from_its_summary(tmp_path: Path) -> None:
     async def go() -> None:
         async with gateway(tmp_path, worker=False) as (http, _):

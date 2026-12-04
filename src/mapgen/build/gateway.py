@@ -720,6 +720,22 @@ async def _workflow_state(client: Client, build_id: str) -> tuple[str, dict[str,
     return "failed", None
 
 
+async def _cancel_build(request: web.Request) -> web.Response:
+    """Cancel a build that has not started running, so an abandoned wait does not hold a place in the queue.
+
+    A build that is already running or finished is left alone (409): its work and files stay.
+    """
+    build_id, _folder = _build_folder(request)
+    client = request.app[_CLIENT]
+    known = await _workflow_state(client, build_id)
+    if known is None:
+        return _error(404, "no such build")
+    if known[0] != "queued":
+        return _error(409, f"the build is {known[0]}, not queued")
+    await client.get_workflow_handle(build_id).terminate("cancelled while queued")
+    return _json({"build_id": build_id, "state": "cancelled"})
+
+
 async def _get_build(request: web.Request) -> web.Response:
     build_id, folder = _build_folder(request)
     known = await _workflow_state(request.app[_CLIENT], build_id)
@@ -798,6 +814,7 @@ def create_app(client: Client, token: str | None, artifacts_root: Path = Path(AR
     app.router.add_post("/baselines", _post_baseline)
     app.router.add_post("/engine-checks", _post_engine_check)
     app.router.add_get("/builds/{build_id}", _get_build)
+    app.router.add_post("/builds/{build_id}/cancel", _cancel_build)
     app.router.add_get("/builds/{build_id}/{name}", _get_artifact)
     return app
 
