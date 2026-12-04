@@ -132,6 +132,63 @@ The `doors` analyzer lists them for each map (`mapgen analyze doors`). Flag mean
 
 Open question for the owner: should generated maps place doors or breakable objects at all? No decision yet. The generator places none today.
 
+## Lights, lasers and night vision
+
+Lights and lasers change who sees whom. The simulator's sight has no lighting today. The decisions in the last column come from the operator.
+
+| Mechanic | What it does | Source | Map evaluation | Decision |
+|---|---|---|---|---|
+| Flashlight attachment | A weapon upgrade in the `siderail` slot with the ability `flashlight`. The theater has one upgrade per weapon group: rail, band, shotgun, pistol, and one for a black Glock 33 pistol. Insurgent kits in the default and the 10, 12 and 14 player medic-bomber theaters use the upgrade `ins_flashlight`. | theater weapon upgrades: `base_flashlight`, `base_flashlight_pistol`, `siderail_flashlight_*`. Insurgent kits: `weapon_upgrade` `ins_flashlight`. | yes, only on dark maps | **In** for the simulator, as a light level (see below), and **in** for the traces (`light` event). |
+| Laser sight attachment | A `siderail` upgrade with the ability `lasersights`. One per weapon group: rail, band, security shotgun, insurgent shotgun, pistol, black Glock 33 pistol. The base weapon file also names `attachment_laserpointer` as `laser`. | theater weapon upgrades: `base_lasersight`, `base_lasersight_pistol`, `siderail_lasersight_*`. theater weapon: `attachment_laserpointer`. | yes, only on dark maps | **In** for the traces; **in** for the simulator as a lit target (below). |
+| Combined light and laser | A weapon upgrade with both abilities (`flashlight, lasersights`) exists in the theater, but it is commented out. | theater weapon upgrades: `base_laserflashlight`, `base_laserforegrip` (both commented out). | no | **Out.** Not loaded. |
+| Do others see a beam or a dot, and how far | **Unknown.** The theater names a particle (`particle_attach` `Laser`) and a world model, but no range, colour or width. | none in the files agents can read. | yes | Fit from engine rounds (**pending operator**). |
+| Does a light blind | **Unknown.** The theater has no blind or flash value for a flashlight. | none | yes | The simulator models it as a harder aim for a viewer who faces a lit light (below); the strength is fitted. |
+| Round server rule | `mp_flashlight` is 0 on the round server. Whether it also turns off the weapon flashlight is **unknown**. | checkpoint cfg: `mp_flashlight`. | yes | **Pending operator.** |
+| Bot flashlights | A cvar sets the share of bots that carry a flashlight; the live value is **pending operator**. | `plugins/sourcemod/scripting/bot_flashlights.sp`. | yes, only on dark maps | **Later**, with lighting. |
+| Night-vision goggles, kit | A gear item in the `accessory` slot, cost 0, weight 0, one for security (`sec_nightvision`) and one for insurgents (`ins_nightvision`). They are in the theater under the condition `?nightmap`, so the game offers them only on maps it flags as night maps. How a map gets that flag is **unknown**. A gear slot holds one item, so the goggles take the slot of a sling. | theater gear: `sec_nightvision`, `ins_nightvision`, block `?nightmap`; keys `gear_slot`, `gear_cost`, `gear_weight`, `entity` `nvg`. | yes, only on night maps | **Out for now, revisit** when map-run data shows how often night maps are played. |
+| Night-vision goggles, test server | The test server's theaters (`theater_tug_nvg_default*.theater`) let every security class buy `sec_nightvision` on any map. The insurgent goggles stay out, because insurgents are bots in Checkpoint. | `theaters/src/theater_tug_nvg_default.theater`. | no (same on every map) | **Out.** |
+| Night-vision effect | A screen material, a fade in of 0.3 s and out of 0.5 s, a tone-map value of 170, dust power 1.2, and on and off sounds. Whether lights or lasers interact with the goggles (for example a laser that only the goggles show) is **unknown**. | theater gear, block `settings`: `fade_in_time`, `fade_out_time`, `fade_in_tonemap`, `dust_power`. | yes, only on dark maps | **Out for now.** If it is modelled later, the goggles swap the darkness penalty for a narrower field of view. The human traces already carry `nvg` on and off. |
+
+### Lighting in the simulator (decision)
+
+Lighting is **in** for the simulator:
+
+- The simulator map gets a light level for each area.
+- Detection and aim get one multiplier on the detection range and on the reaction time.
+- The multiplier is best at medium light, worse in darkness, and much worse when the viewer faces a bright source: a strong light near the line of sight, or an enemy's lit flashlight pointed at them.
+- A target's own lit light or laser makes the target easier to see in the dark.
+- The strength is fitted from engine rounds. It is not set from the files.
+
+## Dark maps
+
+Everything here comes from the 13 stock maps in the corpus (names, numbers and key names only). The "Night key" column is the map script key `nightlighting`. The brightness columns are the fourth number of the BSP's `light_environment` keys `_light` (sun) and `_ambient` (sky light). The `light` column counts the point lights in the BSP.
+
+| Map | `nightlighting` | Sun brightness | Sky ambient brightness | `light` entities | Dark? | Issues night vision? |
+|---|---|---|---|---|---|---|
+| `buhriz_coop` | not set | 350 | 80 | 41 | unknown | unknown |
+| `contact_coop` | not set | 600 | 200 | 247 | unknown | unknown |
+| `district_coop` | not set | 300 | 300 | 231 | unknown | unknown |
+| `drycanal_coop` | not set | 250 | 200 | 352 | unknown | unknown |
+| `embassy_coop` | not set | 500 | 300 | 682 | unknown | unknown |
+| `heights_coop` | not set | 360 | 255 | 80 | unknown | unknown |
+| `market_coop` | not set | 600 | 225 | 187 | unknown | unknown |
+| `ministry_coop` | not set | 700 | 225 | 383 | unknown | unknown |
+| `revolt_coop` | not set | 200 | 85 | 420 | unknown | unknown |
+| `siege_coop` | not set | 600 | 200 | 152 | unknown | unknown |
+| `sinjar_coop` | not set | 300 | 80 | 102 | unknown | unknown |
+| `tell_coop` | not set | 600 | 160 | 112 | unknown | unknown |
+| `verticality_coop` | `0` | 300 | 200 | 186 | unknown | unknown |
+
+What the files decide:
+
+- **Night variants:** the corpus has no map with a night name or variant. All 13 are the `_coop` Checkpoint maps.
+- **The map script key:** only `verticality_coop` sets `nightlighting`, and it sets it to `0` (off). The other 12 do not set it. No map script turns it on.
+- **Sun and sky light:** every map has one `light_environment` with a sun brightness of 200 to 700 and a visible sky ambient. No map is set to a night sun value. A low value (`buhriz_coop`, `revolt_coop`, `sinjar_coop` have a sky ambient of 80 to 85) is the nearest sign of a dim map, but it does not decide the question.
+- **Night-vision issue:** the goggles are gated by the theater condition `?nightmap`. No map script key that sets it is known. So no map is **known** to issue them. The `?nightmap` flag may come from `nightlighting` or from the engine.
+- The `grid_dark` key in the `overview.txt` files is a map-overview drawing option, not a lighting setting. It is not evidence of a dark map.
+
+Facts the corpus does not decide, for the operator: which maps look dark in game; whether a map is a night map and gets the goggles; what `?nightmap` tests; whether `nightlighting` `1` is what turns it on; whether `mp_flashlight` 0 turns off weapon flashlights; and the range, colour and blinding effect of a flashlight beam and a laser.
+
 ## Fire support
 
 | Mechanic | What it does | Source | Map evaluation | Decision |
@@ -156,7 +213,7 @@ Open question for the owner: should generated maps place doors or breakable obje
 | Mechanic | What it does | Source | Map evaluation | Decision |
 |---|---|---|---|---|
 | Footsteps and gunshots | Footsteps can be heard (`sv_footsteps 1` in the server cfg, `mp_footsteps` 1 on the round server). Bots hear a spotted enemy notice within 400. Bot hearing, engine default and bots cfg value (the cfg wins on the owner's servers): friendly death 100 (cfg 200, wins), silenced weapon sound reduction 0.35 (cfg 0.65, wins). Engine only (the cfg does not set them): grenade hearing range 3000, radio range 2000, flashbang effect max distance 750 and max time 10 s. Player hearing has no distance cvar: it is the sound levels in the soundscripts, **pending operator**. | server cfg: `sv_footsteps`. Engine cvars: `ins_bot_friendly_death_hearing_distance`, `bot_hearing_silenced_weapon_sound_reduction`, `bot_hearing_grenade_hearing_range`, `ins_bot_radio_range`, `bot_hearing_flashbang_effect_max_distance`, `_max_time`. bots cfg: `ins_bot_friendly_death_hearing_distance`, `ins_bot_enemy_seen_notify_distance`, `bot_hearing_silenced_weapon_sound_reduction`. | yes (it gives positions away) | **Out** at first (design part 8). Add it if the ranking test fails without it. |
-| Night and flashlights | The test server loads night-vision theaters (`theaters/src/theater_tug_nvg_default*.theater`). A cvar sets the share of bots that carry a flashlight; the main `.cfg` does not set it (plugin default), and the live value is **pending operator** (rcon). `mp_flashlight` is 0 on the round server. Whether the 13 stock maps or the generated maps are dark: **pending operator**. | `plugins/sourcemod/scripting/bot_flashlights.sp`. | yes, only on dark maps | **Out.** The generator makes lit greybox maps. |
+| Night and flashlights | The test server loads night-vision theaters (`theaters/src/theater_tug_nvg_default*.theater`). A cvar sets the share of bots that carry a flashlight; the main `.cfg` does not set it (plugin default), and the live value is **pending operator** (rcon). `mp_flashlight` is 0 on the round server. Lights, lasers, night vision and the dark maps have their own sections above. | `plugins/sourcemod/scripting/bot_flashlights.sp`. | yes, only on dark maps | **Out** for night vision (see above). Lighting is in. |
 
 ## Settings profiles
 
