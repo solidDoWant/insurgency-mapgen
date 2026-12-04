@@ -25,7 +25,7 @@ V1 = FIXTURES / "round.json"
 # (`read_trace` still matches) before taking the new digests.
 CONVERTED = {
     "round.samples.parquet": "7725386a7853907f201f2716e9f8361b3ca5554fc267f70724acae4fe22f7475",
-    "round.events.parquet": "c9e5f0e6af37e9be966ea11b515daca8d5834ca0bb7a3f3b13af27199ac573e1",
+    "round.events.parquet": "ac041623e75a4730fd542f657664f4a2a21264f2c8a63e47c66612c911ad38a2",
     "round.players.parquet": "c3de55a7533de42d45768f23b18b13e0990fef4907d439b5dc7230db88137d4c",
 }
 RECORDS = {
