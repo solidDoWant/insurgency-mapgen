@@ -240,6 +240,42 @@ AIM_WALL_DISTANCE = 128
 AIM_WALL_HEALTH = 1000000
 
 
+# The slide lanes, west of the other stations, along +x. measure_slide starts a flat lane long enough for
+# a sprint, a slide, a pause and a second sprint and slide. The slope lane runs flat to SLIDE_RAMP_X0,
+# then up a ramp of SLIDE_RAMP_RISE over SLIDE_RAMP_X1 - SLIDE_RAMP_X0 units (15 degrees) to a platform;
+# measure_slide_up sprints up the ramp from the west end and measure_slide_down sprints down it from
+# the platform, facing west.
+SLIDE_LANE_Y = -400
+SLIDE_RAMP_Y = -1000
+SLIDE_RAMP_HALF_WIDTH = 64
+SLIDE_RAMP_X0 = -1600
+SLIDE_RAMP_X1 = -1000
+SLIDE_PLATFORM_X1 = -700
+SLIDE_RAMP_RISE = 160
+SLIDE_STATIONS = (
+    ("measure_slide", -2000, SLIDE_LANE_Y, 8, 0),
+    ("measure_slide_up", -2000, SLIDE_RAMP_Y, 8, 0),
+    ("measure_slide_down", SLIDE_PLATFORM_X1 - 32, SLIDE_RAMP_Y, 16 + SLIDE_RAMP_RISE + 8, 180),
+)
+
+
+def slide_ramp(vmf: VMF) -> None:
+    """The ramp of the slope lane: a displacement on a 16-unit slab, and the platform at its top."""
+    y0, y1 = SLIDE_RAMP_Y - SLIDE_RAMP_HALF_WIDTH, SLIDE_RAMP_Y + SLIDE_RAMP_HALF_WIDTH
+    prism = vmf.make_prism(Vec(SLIDE_RAMP_X0, y0, 0), Vec(SLIDE_RAMP_X1, y1, 16), mat=WALL)
+    flat = prism.top
+    side = Side(vmf, flat.planes, mat=WALL, uaxis=flat.uaxis, vaxis=flat.vaxis, disp_power=2)
+    prism.solid.sides[prism.solid.sides.index(flat)] = side
+    side.disp_pos = Vec(SLIDE_RAMP_X0, y0, 16)
+    for x in range(side.disp_size):
+        for y in range(side.disp_size):
+            vert = side[x, y]
+            vert.normal = Vec(0, 0, 1)
+            vert.distance = SLIDE_RAMP_RISE * x / (side.disp_size - 1)
+    vmf.add_brush(prism.solid)
+    box(vmf, (SLIDE_RAMP_X1, y0, 0), (SLIDE_PLATFORM_X1, y1, 16 + SLIDE_RAMP_RISE))
+
+
 def aim_wall(vmf: VMF) -> None:
     """A `func_breakable` named `measure_aim_wall` around the wall-test station, which takes bullet damage."""
     ent = vmf.create_ent(
@@ -271,8 +307,9 @@ def measure_room() -> tuple[VMF, str]:
     `measure_fire_teammate` 96 units ahead of it and `measure_fire_target` 224 units ahead, a point at chest
     height on the west face of a small wall; the teammate steps aside to `measure_fire_aside`, 128 units
     north of its station.
+    The slide stations (`SLIDE_STATIONS`) stand in the west part of the hall, with the ramp of the slope lane.
     """
-    vmf = new_map((-512, -1248, 0), (256, 1248, 256))
+    vmf = new_map((-2048, -1248, 0), (256, 1248, 256))
     vmf.create_ent("info_target", origin="-448 0 8", angles="0 0 0", targetname="measure_jump")
     x, y, z = AIM_STATION
     vmf.create_ent("info_target", origin=f"{x} {y} {z}", angles="0 0 0", targetname="measure_reload")
@@ -280,6 +317,9 @@ def measure_room() -> tuple[VMF, str]:
     for name, x, y, z in FIRE_CONTROL_STATIONS:
         vmf.create_ent("info_target", origin=f"{x} {y} {z}", angles="0 0 0", targetname=name)
     box(vmf, *FIRE_CONTROL_WALL)
+    for name, x, y, z, yaw in SLIDE_STATIONS:
+        vmf.create_ent("info_target", origin=f"{x} {y} {z}", angles=f"0 {yaw} 0", targetname=name)
+    slide_ramp(vmf)
     for i, height in enumerate(MEASURE_LEDGES):
         y = -1200 + 96 * i
         box(vmf, (-128, y - 32, 0), (0, y + 32, height))

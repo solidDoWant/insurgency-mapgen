@@ -463,6 +463,7 @@ def test_the_plugin_s_measurement_lines_parse_with_the_measurement_reader() -> N
         "mantle",
         "reload",
         "reload_round",
+        "slide",
         "step",
     ]
 
@@ -485,6 +486,50 @@ def test_the_plugin_s_measurement_lines_parse_with_the_measurement_reader() -> N
         formats["step"] % ("fixture_measure", 7, "jump", "none", "ok", "none", 1, 0),
         formats["step"]
         % ("fixture_measure", 7, "reload_interrupt", "weapon_m4a1", "skipped", "not_round_by_round", 1, 0),
+        formats["slide"]
+        % (
+            "fixture_measure",
+            7,
+            "weapon_m4a1",
+            "fire",
+            "flat",
+            2.0,
+            "-1",
+            1,
+            287.5,
+            110.0,
+            "288_300_240_180_120",
+            0.55,
+            120.5,
+            40.0,
+            40.0,
+            1,
+            2,
+            1,
+            "none",
+        ),
+        formats["slide"]
+        % (
+            "fixture_measure",
+            7,
+            "weapon_m4a1",
+            "hold",
+            "flat",
+            1.5,
+            "2.250",
+            0,
+            280.0,
+            108.0,
+            "280",
+            0.25,
+            30.0,
+            40.0,
+            40.0,
+            1,
+            -1,
+            -1,
+            "m_bIsSliding",
+        ),
     ]
     document = read_measurements(lines, {"weapon_m4a1": "rifle", "weapon_m590": "shotgun"})
 
@@ -524,6 +569,14 @@ def test_the_plugin_s_measurement_lines_parse_with_the_measurement_reader() -> N
             "interrupt": {"tries": 1, "stopped": 1, "seconds": 0.6},
         }
     ]
+    (fired,) = [row for row in document["slide"] if row["variant"] == "fire"]  # type: ignore[attr-defined]
+    assert (fired["distance"], fired["speeds"], fired["fires"], fired["aims"]) == (
+        120.5,
+        [288.0, 300.0, 240.0, 180.0, 120.0],
+        "yes",
+        "yes",
+    )
+    assert document["slide_thresholds"]["gap"] == {"shortest_slid": None, "longest_failed": 2.25}  # type: ignore[index]
     assert document["steps"] == [
         {"name": "jump", "weapon": None, "status": "ok", "reason": None, "tries": 1, "failed": 0},
         {

@@ -103,6 +103,14 @@
 //   after it), so a run where the game refuses a weapon shows which step failed. After every reload
 //   try the plugin removes the given weapon and gives back the weapon the puppet started with when
 //   it no longer owns one of that class (measure_restore), so a failed try never leaves it unarmed.
+// - slide: for each weapon, at measure_slide (flat), measure_slide_up and measure_slide_down (the ramp
+//   of fixture_measure), the puppet sprints (forward and INS_SPRINT held) for the try's sprint, then lets
+//   go of sprint and presses duck (MeasureSlideAct). The slide line gives the speed at the press, a
+//   speed sample every MEASURE_SLIDE_SAMPLE seconds, the seconds and the horizontal distance to the end
+//   of the slide (the speed down to MEASURE_SLIDE_END_SPEED), the lowest eye height while sliding and
+//   the eye height crouched still afterwards, m_iCurrentStance at the end, the shots and the aim of the
+//   fire input, and the slide-state netprop the plugin found (MeasureSlideProp). The tries with a short
+//   sprint and the gap tries, which slide twice, bound the sprint and the pause a slide needs.
 //
 // The puppet that measures is the first one that is ready (MeasureReady): the normal join, squad,
 // kit and spawn path of mapgen_puppet.sp put it in a confirmed squad slot and the game spawned it
@@ -131,13 +139,14 @@
 #define MEASURE_MANTLE 1
 #define MEASURE_RELOAD 2
 #define MEASURE_WALL 3
+#define MEASURE_SLIDE 4
 #define MEASURE_VARIANT_HOLD 0
 #define MEASURE_VARIANT_DOUBLE 1
 #define MEASURE_VARIANT_CROUCH 2
 #define MEASURE_RELOAD_TACTICAL 0
 #define MEASURE_RELOAD_EMPTY 1
 #define MEASURE_RELOAD_INTERRUPT 2
-#define MEASURE_MAX_TRIES 128
+#define MEASURE_MAX_TRIES 256
 #define MEASURE_MAX_WEAPONS 8
 #define MEASURE_JUMP_TRIES 5
 #define MEASURE_RELOAD_TRIES 3
@@ -231,7 +240,52 @@ char MEASURE_RELOAD_KINDS[][] = {"tactical", "empty", "interrupt"};
 #define MEASURE_STEP_MANTLE 1
 #define MEASURE_STEP_RELOAD 2
 #define MEASURE_STEP_WALL 5
-char MEASURE_STEP_NAMES[][] = {"jump", "mantle", "reload_tactical", "reload_empty", "reload_interrupt", "wall"};
+#define MEASURE_STEP_SLIDE 6
+char MEASURE_STEP_NAMES[][] = {"jump", "mantle", "reload_tactical", "reload_empty", "reload_interrupt", "wall", "slide"};
+
+// The inputs of a slide try. hold keeps duck held after the press, tap presses it for one command, fire
+// holds duck and fire and turns the view while the player slides, and gap slides once, lets go of every
+// key for the try's pause, sprints again and slides a second time; only that second slide is logged, as
+// a hold.
+#define MEASURE_SLIDE_HOLD 0
+#define MEASURE_SLIDE_TAP 1
+#define MEASURE_SLIDE_FIRE 2
+#define MEASURE_SLIDE_GAP 3
+char MEASURE_SLIDE_VARIANTS[][] = {"hold", "tap", "fire", "hold"};
+#define MEASURE_GROUND_FLAT 0
+#define MEASURE_GROUND_UP 1
+#define MEASURE_GROUND_DOWN 2
+char MEASURE_GROUNDS[][] = {"flat", "up", "down"};
+// The sprint before the press of duck: the theater's slide/min_sprint_time is 1.2 s, so 2 s is past it.
+#define MEASURE_SLIDE_SPRINT 2.0
+// The sprints of the tries that look for the shortest sprint that slides.
+float MEASURE_SLIDE_SHORT_SPRINTS[] = {0.6, 0.9, 1.2, 1.5};
+// The pauses of the gap tries, and the sprint after the pause, which the gap of the line includes.
+float MEASURE_SLIDE_PAUSES[] = {0.0, 0.5, 1.0, 2.0};
+#define MEASURE_SLIDE_SECOND_SPRINT 1.5
+// The speed is sampled every MEASURE_SLIDE_SAMPLE seconds from the press, at most MEASURE_SLIDE_SAMPLES
+// times (the reader's limit).
+#define MEASURE_SLIDE_SAMPLE 0.1
+#define MEASURE_SLIDE_SAMPLES 15
+// Crouching from a sprint without a slide brakes to the crouch run speed (108) within a few tenths of a
+// second; a player still above MEASURE_SLIDE_FAST MEASURE_SLIDE_CHECK seconds after the press slid.
+#define MEASURE_SLIDE_CHECK 0.25
+#define MEASURE_SLIDE_FAST 160.0
+// The slide ends when the speed is down to the crouch run speed, with a margin, or after
+// MEASURE_SLIDE_SECONDS.
+#define MEASURE_SLIDE_END_SPEED 118.0
+#define MEASURE_SLIDE_SECONDS 4.0
+// After the slide the puppet holds duck and stands still this long, then reads the crouched eye height.
+#define MEASURE_SLIDE_CROUCH_SECONDS 1.5
+// The fire input turns the view by MEASURE_SLIDE_TURN degrees over MEASURE_SLIDE_TURN_SECONDS from the
+// press; the view after each command within MEASURE_SLIDE_AIM_DEGREES of the turn sent is aiming.
+#define MEASURE_SLIDE_TURN 30.0
+#define MEASURE_SLIDE_TURN_SECONDS 0.5
+#define MEASURE_SLIDE_AIM_DEGREES 2.0
+// Netprops of the player that could hold a slide state. No source the project can read names one (tug2
+// reads only m_iCurrentStance), so the plugin probes these names; the slide line names the first that
+// exists and is not zero while the player slides, or m_iCurrentStance when that takes a value past prone.
+char MEASURE_SLIDE_PROPS[][] = {"m_bIsSliding", "m_bSliding", "m_iSlideState", "m_flSlideStartTime", "m_flSlideTime"};
 
 ConVar g_measure;
 ConVar g_measureWeapons;
@@ -268,6 +322,34 @@ int g_tryHeight[MEASURE_MAX_TRIES];
 int g_tryVariant[MEASURE_MAX_TRIES];
 float g_tryStation[MEASURE_MAX_TRIES][3];
 char g_tryWeapon[MEASURE_MAX_TRIES][64];
+// The ground, the sprint seconds and the pause of a slide try (-1 for a try with one slide).
+int g_tryGround[MEASURE_MAX_TRIES];
+float g_trySprint[MEASURE_MAX_TRIES];
+float g_tryPause[MEASURE_MAX_TRIES];
+// The running slide try: when its sprint began and how long it lasts, the press of duck (-1 before),
+// the end of a gap try's first slide (-1 before), the position, speed and clip at the press, the speed
+// samples, the lowest eye height, whether it slid, the values at the end of the slide, the largest
+// difference between the view after a command and the view sent, and the slide-state netprop seen.
+float g_slidePhaseAt = 0.0;
+float g_slideSprintFor = 0.0;
+float g_slidePressAt = -1.0;
+float g_slideFirstEnd = -1.0;
+float g_slidePress[3];
+float g_slideStartSpeed = 0.0;
+int g_slideClip = -1;
+char g_slideSpeeds[64];
+int g_slideSamples = 0;
+float g_slideMinEye = 0.0;
+bool g_slideSlid = false;
+bool g_slideChecked = false;
+float g_slideSeconds = 0.0;
+float g_slideEndSpeed = 0.0;
+float g_slideDistance = 0.0;
+int g_slideStanceEnd = 0;
+int g_slideShots = -1;
+float g_slideAimError = 0.0;
+float g_slideYawSent = 0.0;
+char g_slideState[32];
 // The state of the running try: when its state began, the standing origin, the highest origin
 // height, the step inside the act, and the weapon given for a reload.
 float g_measureSince = 0.0;
@@ -346,7 +428,7 @@ void MeasureCreateConVars()
     g_measureWallAngles = CreateConVar("mapgen_puppet_measure_wall_angles", "0 0", "The views the wall test holds, in turn: pitch and yaw in degrees, views separated by commas");
     g_measureWallRounds = CreateConVar("mapgen_puppet_measure_wall_rounds", "30", "The rounds each wall try fires, at most MEASURE_WALL_ROUNDS", _, true, 1.0, true, float(MEASURE_WALL_ROUNDS));
     g_measureWallStances = CreateConVar("mapgen_puppet_measure_wall_stances", "stand,crouch,prone", "The stances the wall test takes, separated by commas");
-    g_measureSteps = CreateConVar("mapgen_puppet_measure_steps", "", "Comma-separated measurement steps to run (jump, mantle, reload_tactical, reload_empty, reload_interrupt, wall); empty runs every step");
+    g_measureSteps = CreateConVar("mapgen_puppet_measure_steps", "", "Comma-separated measurement steps to run (jump, mantle, reload_tactical, reload_empty, reload_interrupt, wall, slide); empty runs every step");
 }
 
 // Prepares the call of CBasePlayer::Weapon_Switch(CBaseCombatWeapon *weapon, int viewmodelindex)
@@ -472,6 +554,10 @@ int MeasureStepOf(int kind, int input)
     {
         return MEASURE_STEP_RELOAD + input;
     }
+    if (kind == MEASURE_SLIDE)
+    {
+        return MEASURE_STEP_SLIDE;
+    }
     return MEASURE_STEP_WALL;
 }
 
@@ -557,8 +643,53 @@ void MeasureAdd(int kind, const float station[3], int height, int input, const c
     g_tryHeight[g_measureTries] = height;
     g_tryVariant[g_measureTries] = input;
     g_tryView[g_measureTries] = 0;
+    g_tryGround[g_measureTries] = MEASURE_GROUND_FLAT;
+    g_trySprint[g_measureTries] = MEASURE_SLIDE_SPRINT;
+    g_tryPause[g_measureTries] = -1.0;
     strcopy(g_tryWeapon[g_measureTries], sizeof(g_tryWeapon[]), weapon);
     g_measureTries++;
+}
+
+void MeasureAddSlide(const float station[3], int ground, int input, float sprint, float pause, const char[] weapon)
+{
+    int before = g_measureTries;
+    MeasureAdd(MEASURE_SLIDE, station, 0, input, weapon);
+    if (g_measureTries > before)
+    {
+        g_tryGround[before] = ground;
+        g_trySprint[before] = sprint;
+        g_tryPause[before] = pause;
+    }
+}
+
+// The slide tries of one weapon, at the stations the map has. The tries that look for the shortest
+// sprint and the shortest pause between slides run only with the first weapon of the run.
+void MeasureAddSlides(const char[] weapon, bool first)
+{
+    float flat[3], up[3], down[3];
+    if (MeasureStation("measure_slide", flat))
+    {
+        MeasureAddSlide(flat, MEASURE_GROUND_FLAT, MEASURE_SLIDE_HOLD, MEASURE_SLIDE_SPRINT, -1.0, weapon);
+        MeasureAddSlide(flat, MEASURE_GROUND_FLAT, MEASURE_SLIDE_HOLD, MEASURE_SLIDE_SPRINT, -1.0, weapon);
+        MeasureAddSlide(flat, MEASURE_GROUND_FLAT, MEASURE_SLIDE_TAP, MEASURE_SLIDE_SPRINT, -1.0, weapon);
+        MeasureAddSlide(flat, MEASURE_GROUND_FLAT, MEASURE_SLIDE_FIRE, MEASURE_SLIDE_SPRINT, -1.0, weapon);
+        for (int i = 0; first && i < sizeof(MEASURE_SLIDE_SHORT_SPRINTS); i++)
+        {
+            MeasureAddSlide(flat, MEASURE_GROUND_FLAT, MEASURE_SLIDE_HOLD, MEASURE_SLIDE_SHORT_SPRINTS[i], -1.0, weapon);
+        }
+        for (int i = 0; first && i < sizeof(MEASURE_SLIDE_PAUSES); i++)
+        {
+            MeasureAddSlide(flat, MEASURE_GROUND_FLAT, MEASURE_SLIDE_GAP, MEASURE_SLIDE_SPRINT, MEASURE_SLIDE_PAUSES[i], weapon);
+        }
+    }
+    if (MeasureStation("measure_slide_up", up))
+    {
+        MeasureAddSlide(up, MEASURE_GROUND_UP, MEASURE_SLIDE_HOLD, MEASURE_SLIDE_SPRINT, -1.0, weapon);
+    }
+    if (MeasureStation("measure_slide_down", down))
+    {
+        MeasureAddSlide(down, MEASURE_GROUND_DOWN, MEASURE_SLIDE_HOLD, MEASURE_SLIDE_SPRINT, -1.0, weapon);
+    }
 }
 
 // Builds the list of tries from the stations of the map and the weapon ConVar.
@@ -642,6 +773,7 @@ void MeasureBegin(int client)
         char weapons[MEASURE_MAX_WEAPONS][64];
         g_measureWeapons.GetString(list, sizeof(list));
         int count = ExplodeString(list, ",", weapons, MEASURE_MAX_WEAPONS, sizeof(weapons[]));
+        bool slideFirst = true;
         for (int w = 0; w < count; w++)
         {
             TrimString(weapons[w]);
@@ -677,6 +809,8 @@ void MeasureBegin(int client)
                     MeasureAdd(MEASURE_RELOAD, station, 0, reload, weapons[w]);
                 }
             }
+            MeasureAddSlides(weapons[w], slideFirst);
+            slideFirst = false;
         }
     }
     MeasureClearStep();
@@ -777,7 +911,7 @@ void MeasureRestoreWeapon(int client)
 void MeasureNext(int client)
 {
     int t = g_measureTry;
-    bool gave = g_tryKind[t] == MEASURE_RELOAD || g_tryKind[t] == MEASURE_WALL;
+    bool gave = g_tryKind[t] == MEASURE_RELOAD || g_tryKind[t] == MEASURE_WALL || g_tryKind[t] == MEASURE_SLIDE;
     MeasureDropWeapon(client);
     if (gave)
     {
@@ -1197,6 +1331,11 @@ void MeasureRunCmdPost(int client)
         MeasureWallShot(client);
         return;
     }
+    if (g_tryKind[g_measureTry] == MEASURE_SLIDE)
+    {
+        MeasureSlideAim(client);
+        return;
+    }
     if (g_tryKind[g_measureTry] != MEASURE_JUMP || elapsed > MEASURE_TICK_LOG_SECONDS)
     {
         return;
@@ -1307,6 +1446,10 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
         angles[1] = g_wallAngles[view][1];
         buttons |= MeasureWallStance(client, g_tryVariant[g_measureTry]);
     }
+    if (client == g_measureClient && g_measureState != MEASURE_DONE && g_tryKind[g_measureTry] == MEASURE_SLIDE)
+    {
+        angles[1] = MeasureSlideYaw();
+    }
     // The view goes to the player as well as to the command, or the engine keeps the old view.
     TeleportEntity(client, NULL_VECTOR, angles, NULL_VECTOR);
     HoldFireAngles(client, angles);
@@ -1325,7 +1468,7 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
     {
         float still[3] = {0.0, 0.0, 0.0};
         TeleportEntity(client, g_tryStation[t], angles, still);
-        if (g_tryKind[t] == MEASURE_RELOAD || g_tryKind[t] == MEASURE_WALL)
+        if (g_tryKind[t] == MEASURE_RELOAD || g_tryKind[t] == MEASURE_WALL || g_tryKind[t] == MEASURE_SLIDE)
         {
             g_measureClipBefore = -1;
             g_measureReserveBefore = -1;
@@ -1368,7 +1511,7 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
                 return Plugin_Changed;
             }
         }
-        if (g_tryKind[t] == MEASURE_RELOAD || g_tryKind[t] == MEASURE_WALL)
+        if (g_tryKind[t] == MEASURE_RELOAD || g_tryKind[t] == MEASURE_WALL || g_tryKind[t] == MEASURE_SLIDE)
         {
             int weapon = EntRefToEntIndex(g_measureWeapon);
             bool active = weapon != INVALID_ENT_REFERENCE && GetEntPropEnt(client, Prop_Send, "m_hActiveWeapon") == weapon;
@@ -1405,6 +1548,11 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
             g_measureMaxVx = 0.0;
             g_measureSince = now;
             g_measureState = MEASURE_ACT;
+            if (g_tryKind[t] == MEASURE_SLIDE)
+            {
+                MeasureSlideBegin(now, g_trySprint[t]);
+                g_slideFirstEnd = -1.0;
+            }
         }
         return Plugin_Changed;
     }
@@ -1435,6 +1583,13 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
             LogToGame("mapgen_puppet measure jump_apex map=%s uid=%d apex=%.2f", map, uid, g_measureTop - g_measureStart[2]);
             MeasureNext(client);
         }
+        g_measureButtons = buttons;
+        return Plugin_Changed;
+    }
+
+    if (g_tryKind[t] == MEASURE_SLIDE)
+    {
+        MeasureSlideAct(client, buttons, vel, now, origin, map, uid);
         g_measureButtons = buttons;
         return Plugin_Changed;
     }
@@ -1893,4 +2048,266 @@ void MeasureWallShot(int client)
     LogToGame("mapgen_puppet wall_shot uid=%d weapon=%s stance=%s shot=%d clip=%d eye=%s view=%s find_muzzle_false=%s find_muzzle_true=%s fire_angles=%d t=%.3f",
         GetClientUserId(client), g_tryWeapon[t], STANCE_NAMES[g_tryVariant[t]], g_measureShots, clip, eyeText, viewText,
         muzzleFalse, muzzleTrue, g_fireAngles.IntValue, GetGameTime() - g_measureSince);
+}
+
+// Starts the sprint of a slide try, `sprint` seconds long, and clears what the slide will measure.
+void MeasureSlideBegin(float now, float sprint)
+{
+    g_measureStep = 0;
+    g_slidePhaseAt = now;
+    g_slideSprintFor = sprint;
+    g_slidePressAt = -1.0;
+    g_slideSpeeds[0] = '\0';
+    g_slideSamples = 0;
+    g_slideMinEye = 1000.0;
+    g_slideSlid = false;
+    g_slideChecked = false;
+    g_slideShots = -1;
+    g_slideAimError = 0.0;
+    g_slideState[0] = '\0';
+}
+
+// The view yaw of a slide try: east, west on the slope's platform, and for the fire input a turn from
+// the press of duck.
+float MeasureSlideYaw()
+{
+    int t = g_measureTry;
+    float yaw = g_tryGround[t] == MEASURE_GROUND_DOWN ? 180.0 : 0.0;
+    if (g_tryVariant[t] == MEASURE_SLIDE_FIRE && g_slidePressAt >= 0.0 && g_measureState == MEASURE_ACT)
+    {
+        float turned = (GetGameTime() - g_slidePressAt) / MEASURE_SLIDE_TURN_SECONDS;
+        yaw += MEASURE_SLIDE_TURN * (turned < 1.0 ? turned : 1.0);
+    }
+    g_slideYawSent = yaw;
+    return yaw;
+}
+
+// After a command of the fire input while the player slides: how far the view the game kept is from the
+// view sent.
+void MeasureSlideAim(int client)
+{
+    int t = g_measureTry;
+    if (g_tryVariant[t] != MEASURE_SLIDE_FIRE || g_measureStep != 1)
+    {
+        return;
+    }
+    float eyes[3];
+    GetClientEyeAngles(client, eyes);
+    float error = FloatAbs(AngleDiff(eyes[1], g_slideYawSent));
+    if (error > g_slideAimError)
+    {
+        g_slideAimError = error;
+    }
+}
+
+// The difference of two angles in degrees, from -180 to 180.
+float AngleDiff(float a, float b)
+{
+    float d = a - b;
+    while (d > 180.0)
+    {
+        d -= 360.0;
+    }
+    while (d < -180.0)
+    {
+        d += 360.0;
+    }
+    return d;
+}
+
+float MeasureHorizontalSpeed(int client)
+{
+    float velocity[3];
+    GetEntPropVector(client, Prop_Data, "m_vecAbsVelocity", velocity);
+    return SquareRoot(velocity[0] * velocity[0] + velocity[1] * velocity[1]);
+}
+
+float MeasureEyeHeight(int client)
+{
+    float offset[3];
+    GetEntPropVector(client, Prop_Send, "m_vecViewOffset", offset);
+    return offset[2];
+}
+
+// The first netprop of MEASURE_SLIDE_PROPS that the player has and that is not zero, or m_iCurrentStance
+// past prone; "" for none.
+void MeasureSlideProp(int client, char[] name, int size)
+{
+    name[0] = '\0';
+    char netclass[64];
+    if (!GetEntityNetClass(client, netclass, sizeof(netclass)))
+    {
+        return;
+    }
+    for (int i = 0; i < sizeof(MEASURE_SLIDE_PROPS); i++)
+    {
+        PropFieldType type;
+        if (FindSendPropInfo(netclass, MEASURE_SLIDE_PROPS[i], type) <= 0)
+        {
+            continue;
+        }
+        bool set = type == PropField_Float
+            ? GetEntPropFloat(client, Prop_Send, MEASURE_SLIDE_PROPS[i]) != 0.0
+            : GetEntProp(client, Prop_Send, MEASURE_SLIDE_PROPS[i]) != 0;
+        if (set)
+        {
+            strcopy(name, size, MEASURE_SLIDE_PROPS[i]);
+            return;
+        }
+    }
+    if (GetEntProp(client, Prop_Send, "m_iCurrentStance") > STANCE_PRONE)
+    {
+        strcopy(name, size, "m_iCurrentStance");
+    }
+}
+
+// Adds a speed sample, a whole number of at most three digits, to the speeds of the slide.
+void MeasureSlideSample(float speed)
+{
+    if (g_slideSamples >= MEASURE_SLIDE_SAMPLES)
+    {
+        return;
+    }
+    int whole = RoundToNearest(speed);
+    if (whole > 999)
+    {
+        whole = 999;
+    }
+    char part[8];
+    Format(part, sizeof(part), g_slideSamples == 0 ? "%d" : "_%d", whole);
+    StrCat(g_slideSpeeds, sizeof(g_slideSpeeds), part);
+    g_slideSamples++;
+}
+
+// One command of a slide try. Step 0 sprints forward, step 1 slides from the press of duck until the
+// speed is down to the crouch run speed, step 2 stands still crouched and logs the line, and step 3 is
+// the pause of a gap try between its two slides.
+void MeasureSlideAct(int client, int &buttons, float vel[3], float now, const float origin[3], const char[] map, int uid)
+{
+    int t = g_measureTry;
+    int input = g_tryVariant[t];
+    int weapon = EntRefToEntIndex(g_measureWeapon);
+    float speed = MeasureHorizontalSpeed(client);
+    if (g_measureStep == 0)
+    {
+        vel[0] = MOVE_INPUT;
+        buttons |= INS_FORWARD | INS_SPRINT;
+        if (now - g_slidePhaseAt < g_slideSprintFor)
+        {
+            return;
+        }
+        buttons &= ~INS_SPRINT;
+        buttons |= INS_DUCK;
+        if (input == MEASURE_SLIDE_FIRE)
+        {
+            buttons |= INS_ATTACK1;
+            g_slideClip = MeasureClip(weapon);
+        }
+        g_slidePressAt = now;
+        g_slidePress = origin;
+        g_slideStartSpeed = speed;
+        MeasureSlideSample(speed);
+        g_measureStep = 1;
+        return;
+    }
+    if (g_measureStep == 1)
+    {
+        float since = now - g_slidePressAt;
+        vel[0] = MOVE_INPUT;
+        buttons |= INS_FORWARD;
+        if (input != MEASURE_SLIDE_TAP)
+        {
+            buttons |= INS_DUCK;
+        }
+        if (input == MEASURE_SLIDE_FIRE)
+        {
+            buttons |= INS_ATTACK1;
+        }
+        float eye = MeasureEyeHeight(client);
+        if (eye < g_slideMinEye)
+        {
+            g_slideMinEye = eye;
+        }
+        if (g_slideState[0] == '\0')
+        {
+            MeasureSlideProp(client, g_slideState, sizeof(g_slideState));
+        }
+        if (since >= MEASURE_SLIDE_SAMPLE * float(g_slideSamples))
+        {
+            MeasureSlideSample(speed);
+            LogToGame("mapgen_puppet measure_slide_tick uid=%d try=%d t=%.3f speed=%.1f stance=%d ducking=%d on_ground=%d eye=%.2f",
+                uid, t, since, speed, GetEntProp(client, Prop_Send, "m_iCurrentStance"),
+                (GetEntityFlags(client) & FL_DUCKING) != 0, (GetEntityFlags(client) & FL_ONGROUND) != 0, eye);
+        }
+        if (since < MEASURE_SLIDE_CHECK)
+        {
+            return;
+        }
+        if (!g_slideChecked)
+        {
+            g_slideChecked = true;
+            g_slideSlid = speed > MEASURE_SLIDE_FAST;
+        }
+        if (speed > MEASURE_SLIDE_END_SPEED && since < MEASURE_SLIDE_SECONDS)
+        {
+            return;
+        }
+        g_slideSeconds = since;
+        g_slideEndSpeed = speed;
+        float dx = origin[0] - g_slidePress[0];
+        float dy = origin[1] - g_slidePress[1];
+        g_slideDistance = SquareRoot(dx * dx + dy * dy);
+        g_slideStanceEnd = GetEntProp(client, Prop_Send, "m_iCurrentStance");
+        if (input == MEASURE_SLIDE_FIRE && g_slideClip >= 0)
+        {
+            g_slideShots = g_slideClip - MeasureClip(weapon);
+        }
+        g_slidePhaseAt = now;
+        if (input == MEASURE_SLIDE_GAP && g_slideFirstEnd < 0.0)
+        {
+            g_slideFirstEnd = now;
+            g_measureStep = 3;
+        }
+        else
+        {
+            g_measureStep = 2;
+        }
+        return;
+    }
+    if (g_measureStep == 3)
+    {
+        if (now - g_slidePhaseAt >= g_tryPause[t])
+        {
+            float firstEnd = g_slideFirstEnd;
+            MeasureSlideBegin(now, MEASURE_SLIDE_SECOND_SPRINT);
+            g_slideFirstEnd = firstEnd;
+        }
+        return;
+    }
+    buttons |= INS_DUCK;
+    if (now - g_slidePhaseAt < MEASURE_SLIDE_CROUCH_SECONDS)
+    {
+        return;
+    }
+    char gap[16] = "-1";
+    if (g_slideFirstEnd >= 0.0)
+    {
+        Format(gap, sizeof(gap), "%.3f", g_slidePressAt - g_slideFirstEnd);
+    }
+    int aim = -1;
+    if (input == MEASURE_SLIDE_FIRE)
+    {
+        aim = g_slideAimError <= MEASURE_SLIDE_AIM_DEGREES ? 1 : 0;
+    }
+    int shots = g_slideShots < 0 ? -1 : g_slideShots;
+    if (input == MEASURE_SLIDE_FIRE && shots < 0)
+    {
+        // The weapon has no clip to count shots from: the try says nothing about fire.
+        aim = -1;
+    }
+    LogToGame("mapgen_puppet measure slide map=%s uid=%d weapon=%s variant=%s ground=%s sprint=%.3f gap=%s slid=%d start_speed=%.1f end_speed=%.1f speeds=%s seconds=%.3f distance=%.1f eye=%.2f crouch_eye=%.2f stance_end=%d shots=%d aim=%d state=%s",
+        map, uid, g_tryWeapon[t], MEASURE_SLIDE_VARIANTS[input], MEASURE_GROUNDS[g_tryGround[t]], g_slideSprintFor, gap,
+        g_slideSlid ? 1 : 0, g_slideStartSpeed, g_slideEndSpeed, g_slideSpeeds, g_slideSeconds, g_slideDistance,
+        g_slideMinEye, MeasureEyeHeight(client), g_slideStanceEnd, shots, aim, g_slideState[0] == '\0' ? "none" : g_slideState);
+    MeasureNext(client);
 }
