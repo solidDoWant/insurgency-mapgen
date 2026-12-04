@@ -118,11 +118,12 @@ def test_ladder_the_nav_joins_adds_no_edge() -> None:
         ([{**_ladder(), "top": [50.0, 110.0, math.nan]}], []),
         ([{**_ladder(), "bottom": "x"}], []),
         ([], [{"position": [130.0, 40.0, 40.0], "size": [40.0, 40.0], "height": 40.0, "nav_area": 99}]),
+        ([], [{"position": [130.0, 40.0, 40.0], "size": [40.0, 40.0], "height": 40.0, "nav_area": [1]}]),
         ([], [{"position": [130.0, 40.0, 40.0], "size": [-1.0, 40.0], "height": 40.0, "nav_area": 1}]),
         ([], [{"position": [130.0, 40.0, 40.0], "size": [40.0, 40.0], "height": 400.0, "nav_area": 1}]),
         ([], [{"position": [130.0, math.inf, 40.0], "size": [40.0, 40.0], "height": 40.0, "nav_area": 1}]),
     ],
-    ids=["nan top", "bad bottom", "unknown area", "negative size", "too high", "infinite position"],
+    ids=["nan top", "bad bottom", "unknown area", "area not an id", "negative size", "too high", "infinite position"],
 )
 def test_malformed_ladders_and_surfaces_are_left_out(ladders: list[Any], surfaces: list[Any]) -> None:
     sim = with_climbs(_plain(), ladders, surfaces)

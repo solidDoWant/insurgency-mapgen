@@ -504,7 +504,8 @@ def with_climbs(sim: SimMap, ladders: Sequence[Mapping[str, Any]], surfaces: Seq
     for surface in surfaces:
         position, size = _finite(surface.get("position"), 3), _finite(surface.get("size"), 2)
         height = _finite([surface.get("height")], 1)
-        start = by_id.get(surface.get("nav_area"))  # type: ignore[arg-type]
+        nav_area = surface.get("nav_area")
+        start = by_id.get(nav_area) if isinstance(nav_area, int) else None
         if position is None or size is None or height is None or start is None:
             continue
         if min(size) <= 0 or not 0 < height[0] <= MAX_JUMP_HEIGHT:
