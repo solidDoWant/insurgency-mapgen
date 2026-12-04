@@ -11,6 +11,7 @@ import pytest
 from mapgen.build import aim as aim_reader
 from mapgen.build import measure as measure_reader
 from mapgen.build.engine_check import (
+    RUN_START_SECONDS,
     STEP_COST_SECONDS,
     TIMESCALE,
     EngineCheckError,
@@ -20,6 +21,7 @@ from mapgen.build.engine_check import (
     planned_seconds,
     results,
     step_game_seconds,
+    weapon_seconds,
 )
 from mapgen.build.workflow import ENGINE_TIMESCALE
 
@@ -69,15 +71,15 @@ def test_the_body_steps_run_once_and_every_weapon_step_runs_for_every_measured_w
 
 def test_no_lane_plans_more_than_the_mean_plus_its_largest_step() -> None:
     lanes = plan(WEAPONS)
-    costs = [planned_seconds(lane) for lane in lanes]
+    costs = [planned_seconds(lane, WEAPONS) for lane in lanes]
     mean = sum(costs) / len(costs)
-    # The largest single step is one weapon's reload, slide and rack steps taken together.
-    largest = sum(
-        STEP_COST_SECONDS[step] for step in ("reload_tactical", "reload_empty", "reload_interrupt", "slide", "rack")
-    )
+    # The largest single step: one weapon's steps, for the slowest class.
+    largest = max(weapon_seconds(weapon_class) for weapon_class in WEAPONS.values())
     assert max(costs) <= mean + largest
-    # The old split put three weapons and both body steps on one lane.
-    assert max(costs) < 40 + 3 * largest + 32
+    # Three weapons and every body step on one lane, as the first split did, is far above that.
+    assert max(costs) < RUN_START_SECONDS + 3 * weapon_seconds("rifle") + sum(
+        STEP_COST_SECONDS[step] for step in ("jump", "mantle", "rack_kit")
+    )
 
 
 def test_a_new_weapon_goes_to_the_lane_with_the_least_planned_work() -> None:
@@ -90,14 +92,25 @@ def test_a_new_weapon_goes_to_the_lane_with_the_least_planned_work() -> None:
     assert sorted(counts) == [4, 4]
 
 
-def test_step_game_seconds_are_the_stamp_differences_times_the_timescale() -> None:
+def test_step_game_seconds_run_from_the_end_of_the_previous_step_to_the_step_line() -> None:
+    def at(second: int, text: str) -> str:
+        return f"L 12/03/2026 - 10:00:{second:02d}: mapgen_puppet {text}"
+
     lines = [
-        "L 12/03/2026 - 10:00:00: mapgen_puppet measure begin",
-        _step("jump").replace(PREFIX, "L 12/03/2026 - 10:00:07: mapgen_puppet"),
+        at(0, "squad uid=2 team=2 result=ready"),
+        at(5, "measure jump_apex map=fixture_measure uid=2 apex=49.5"),
+        at(7, "measure jump_apex map=fixture_measure uid=2 apex=50.5"),
         "L 12/03/2026 - 10:00:09: unrelated line",
-        _step("slide", "weapon_m4a1").replace(PREFIX, "L 12/03/2026 - 10:00:12: mapgen_puppet"),
+        at(7, _step("jump").split("mapgen_puppet ", 1)[1]),
+        at(12, "measure reload map=fixture_measure uid=2 weapon=weapon_m4a1 kind=tactical"),
+        at(19, _step("slide", "weapon_m4a1").split("mapgen_puppet ", 1)[1]),
     ]
-    assert step_game_seconds(lines) == {"jump none": 28.0, "slide weapon_m4a1": 20.0}
+    assert step_game_seconds(lines) == {"jump none": 28.0, "slide weapon_m4a1": 48.0}
+
+
+def test_a_sniper_or_shotgun_costs_more_to_plan_than_a_rifle() -> None:
+    assert weapon_seconds("sniper") > weapon_seconds("rifle")
+    assert weapon_seconds("shotgun") > weapon_seconds("smg")
 
 
 def test_one_weapon_needs_only_two_round_servers() -> None:

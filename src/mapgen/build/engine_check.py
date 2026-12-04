@@ -76,22 +76,27 @@ START_COMMANDS = (*LOG_COMMANDS, *timescale_commands(TIMESCALE))
 
 # A game log line starts with ``L MM/DD/YYYY - HH:MM:SS: ``.
 STAMP_PATTERN = re.compile(r"L \d\d/\d\d/\d{4} - (?P<h>\d\d):(?P<m>\d\d):(?P<s>\d\d): ")
-# What one planned item costs in wall seconds at ``TIMESCALE``, used only to balance the lanes. These are
-# estimates fitted to the measured lane totals of the whole check (a run's server start, then the steps
-# of the weapons); the log prints each step's real game time so they can be refreshed.
-RUN_START_SECONDS = 40
+# What one planned item costs in wall seconds at ``TIMESCALE``, used only to balance the lanes. They are
+# fitted to the measured play time of the runs (a lane of three rifle, smg and lmg weapons, a lane of a
+# sniper and a shotgun with the jump and mantle tries, the aim run and the fire-control run); the log
+# prints each step's real game time so they can be refreshed. The rack steps are not yet measured.
+RUN_START_SECONDS = 8
 STEP_COST_SECONDS = {
-    "reload_tactical": 14,
-    "reload_empty": 18,
-    "reload_interrupt": 16,
-    "slide": 18,
+    "reload_tactical": 13,
+    "reload_empty": 17,
+    "reload_interrupt": 15,
+    "slide": 16,
     "rack": 14,
     "rack_kit": 6,
-    "jump": 12,
-    "mantle": 20,
+    "jump": 30,
+    "mantle": 52,
 }
-AIM_SECONDS = 76
-FIRE_CONTROL_SECONDS = 60
+# The reloads and the slide of a sniper or a shotgun take longer: they reload one round at a time.
+CLASS_SCALE = {"sniper": 1.4, "shotgun": 1.4}
+# The steps whose cost scales with the weapon class.
+SCALED_STEPS = (*RELOAD_STEPS, "slide")
+AIM_SECONDS = 131
+FIRE_CONTROL_SECONDS = 71
 
 
 class EngineCheckError(ValueError):
@@ -179,27 +184,32 @@ def _measure_run(name: str, steps: Sequence[str], weapons: Sequence[str]) -> Eng
     )
 
 
-def _split_measure_work(names: Sequence[str]) -> list[tuple[list[str], list[str]]]:
+def weapon_seconds(weapon_class: str) -> float:
+    """The planned seconds of every weapon step of one weapon of ``weapon_class``."""
+    scale = CLASS_SCALE.get(weapon_class, 1.0)
+    return sum(STEP_COST_SECONDS[step] * (scale if step in SCALED_STEPS else 1.0) for step in WEAPON_STEPS)
+
+
+def _split_measure_work(weapons: Mapping[str, str]) -> list[tuple[list[str], list[str]]]:
     """The ``(body steps, weapons)`` of each measurement lane, balanced by ``STEP_COST_SECONDS``.
 
     The lane of the aim and fire-control runs is fixed work; the other lanes share the weapons and the
     body steps, longest first, each going to the lane with the least work so far (ties go to the lower
     lane). A body step goes only to a lane that has a weapon, because a run needs one.
     """
-    count = min(LANES - 1, len(names))
+    count = min(LANES - 1, len(weapons))
     load = [float(RUN_START_SECONDS)] * count
-    weapons: list[list[str]] = [[] for _ in range(count)]
-    weapon_cost = sum(STEP_COST_SECONDS[step] for step in WEAPON_STEPS)
-    for name in names:
+    lane_weapons: list[list[str]] = [[] for _ in range(count)]
+    for name in sorted(weapons, key=lambda name: (-weapon_seconds(weapons[name]), name)):
         lane = min(range(count), key=lambda n: (load[n], n))
-        weapons[lane].append(name)
-        load[lane] += weapon_cost
+        lane_weapons[lane].append(name)
+        load[lane] += weapon_seconds(weapons[name])
     bodies: list[list[str]] = [[] for _ in range(count)]
     for step in sorted(BODY_STEPS, key=lambda step: (-STEP_COST_SECONDS[step], step)):
-        lane = min((n for n in range(count) if weapons[n]), key=lambda n: (load[n], n))
+        lane = min((n for n in range(count) if lane_weapons[n]), key=lambda n: (load[n], n))
         bodies[lane].append(step)
         load[lane] += STEP_COST_SECONDS[step]
-    return list(zip(bodies, weapons, strict=True))
+    return [(body, sorted(names)) for body, names in zip(bodies, lane_weapons, strict=True)]
 
 
 def plan(weapons: Mapping[str, str]) -> list[list[EngineRun]]:
@@ -207,7 +217,7 @@ def plan(weapons: Mapping[str, str]) -> list[list[EngineRun]]:
     names = check_weapons(weapons)
     lanes = [
         [_measure_run(f"measure-{number}", (*bodies, *WEAPON_STEPS), lane_weapons)]
-        for number, (bodies, lane_weapons) in enumerate(_split_measure_work(names), start=1)
+        for number, (bodies, lane_weapons) in enumerate(_split_measure_work(weapons), start=1)
         if lane_weapons
     ]
     aim = EngineRun(
@@ -231,7 +241,7 @@ def plan(weapons: Mapping[str, str]) -> list[list[EngineRun]]:
     return lanes
 
 
-def planned_seconds(lane: Sequence[EngineRun]) -> float:
+def planned_seconds(lane: Sequence[EngineRun], weapons: Mapping[str, str]) -> float:
     """The planned wall seconds of a lane, from ``STEP_COST_SECONDS`` and the run costs."""
     total = 0.0
     for run in lane:
@@ -242,30 +252,33 @@ def planned_seconds(lane: Sequence[EngineRun]) -> float:
         elif run.name == FIRE_CONTROL_RUN:
             total += FIRE_CONTROL_SECONDS
         else:
-            weapon_count = len(convars["mapgen_puppet_measure_weapons"].split(","))
-            for step in convars["mapgen_puppet_measure_steps"].split(","):
-                total += STEP_COST_SECONDS[step] * (weapon_count if step in WEAPON_STEPS else 1)
+            steps = convars["mapgen_puppet_measure_steps"].split(",")
+            total += sum(STEP_COST_SECONDS[step] for step in steps if step not in WEAPON_STEPS)
+            for weapon in convars["mapgen_puppet_measure_weapons"].split(","):
+                total += weapon_seconds(weapons[weapon])
     return total
 
 
 def step_game_seconds(lines: Sequence[str]) -> dict[str, float]:
     """The game seconds of each measurement step, ``"name weapon"`` to seconds, from the run's log lines.
 
-    A step lasts from the plugin's previous line to its own end line. Log stamps have whole seconds
-    and are wall time, so a step's game time is its stamp difference times ``TIMESCALE``.
+    The plugin writes a step's try lines and then its step line, so a step lasts from the end of the
+    previous step (for the first, from the plugin's first line) to its own step line. Log stamps have
+    whole seconds and are wall time, so a step's game time is its stamp difference times ``TIMESCALE``.
     """
     times: dict[str, float] = {}
-    previous: int | None = None
+    began: int | None = None
     for line in lines:
         match = STAMP_PATTERN.match(line)
         if PLUGIN_LINE not in line or match is None:
             continue
         now = int(match["h"]) * 3600 + int(match["m"]) * 60 + int(match["s"])
-        if STEP_END in line and previous is not None:
+        if began is None:
+            began = now
+        if STEP_END in line:
             fields = dict(part.split("=", 1) for part in line.split(STEP_END, 1)[1].split() if "=" in part)
-            key = f"{fields.get('name', '?')} {fields.get('weapon', '?')}"
-            times[key] = float((now - previous) % 86400 * TIMESCALE)
-        previous = now
+            times[f"{fields.get('name', '?')} {fields.get('weapon', '?')}"] = float((now - began) % 86400 * TIMESCALE)
+            began = now
     return times
 
 
