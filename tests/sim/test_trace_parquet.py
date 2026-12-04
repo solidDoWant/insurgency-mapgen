@@ -14,6 +14,7 @@ import pytest
 from mapgen.cli import main
 from mapgen.sim.trace import TraceError, convert_trace, load_trace, read_trace
 from mapgen.sim.trace_parquet import write_copy
+from tests.sim.test_trace_v2 import with_item_and_misc_events
 
 V2 = Path(__file__).parents[1] / "fixtures" / "human_trace" / "round_v2.json.gz"
 TABLES = ("samples", "events", "players")
@@ -154,3 +155,11 @@ def test_grenade_events_cooked_and_sliding_round_trip(tmp_path: Path) -> None:
     for path in written:
         assert load_trace(path) == expected
     assert pq.read_table(tmp_path / "round.events.parquet").schema.field("cooked").nullable
+
+
+def test_item_and_misc_events_round_trip_through_parquet(tmp_path: Path) -> None:
+    source = tmp_path / "in.json"
+    source.write_text(json.dumps(with_item_and_misc_events()))
+    expected = load_trace(source)
+    for path in convert_trace(source, tmp_path / "round"):
+        assert load_trace(path) == expected

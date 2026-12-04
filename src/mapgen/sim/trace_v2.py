@@ -191,6 +191,15 @@ class Event:
     stage: int | None = None
     attackers_alive: int | None = None
     reason: str | None = None
+    item: str | None = None
+    replaced: str | None = None
+    entity: str | None = None
+    state: str | None = None
+    klass: str | None = None  # the `class` field of a break event
+    support: str | None = None
+    target: tuple[float, float, float] | None = None
+    mode: str | None = None
+    deployed: bool | None = None
     dropped: bool | None = None  # throw only: an armed throwable that fell when its holder died, False when not written
     cooked: float | None = None  # throw only: seconds the fuse had burnt at release, 0 when not written
 
@@ -432,6 +441,15 @@ _FIELDS: Final[dict[str, Checker]] = {
     "stage": _stage,
     "attackers_alive": _ALIVE,
     "dropped": _BOOL,
+    "item": _TEXT,
+    "replaced": _TEXT,
+    "entity": _TEXT,
+    "state": _choice("open", "closed"),
+    "class": _TEXT,
+    "support": _TEXT,
+    "target": _POINT,
+    "mode": _choice("semi", "burst", "auto"),
+    "deployed": _BOOL,
     "cooked": lambda v, w, _: number(v, w, 0.0, MAX_COOKED),
     "reason": _choice("capture", "wipe", "time", "other"),
 }
@@ -452,6 +470,14 @@ EVENTS: Final = {
     "damage": _spec("attacker victim weapon hitgroup amount"),
     "kill": _spec("attacker victim weapon"),
     "throw": _spec("player weapon origin", "dir cooked dropped"),
+    "drop": _spec("player item pos", "clip"),
+    "pickup": _spec("player item clip", "replaced"),
+    "door": _spec("entity state", "player"),
+    "break": _spec("entity class", "player weapon"),
+    "fire_support_call": _spec("player support target"),
+    "fire_support_impact": _spec("support pos"),
+    "fire_mode": _spec("player weapon mode"),
+    "bipod": _spec("player weapon deployed"),
     "rack": _spec("player weapon"),
     "pin_pulled": _spec("player weapon"),
     "throw_cancelled": _spec("player weapon"),
@@ -485,7 +511,7 @@ def _event(raw: object, where: str, end: float, ctx: _Context) -> Event:
     values: dict[str, object] = {}
     for field in sorted(set(event) - {"t", "type"}):
         check = kind_check if field == "kind" and kind_check is not None else _FIELDS[field]
-        values[field] = check(event[field], f"{where}.{field}", ctx)
+        values["klass" if field == "class" else field] = check(event[field], f"{where}.{field}", ctx)
     if kind == "throw":
         values.setdefault("cooked", 0.0)
         values.setdefault("dropped", False)

@@ -343,3 +343,67 @@ def test_non_boolean_dropped_is_refused_with_its_path(value: object) -> None:
     at = next(i for i, e in enumerate(doc["events"]) if e["type"] == "throw")
     doc["events"][at]["dropped"] = value
     assert refused(doc).startswith(f"events[{at}].dropped:")
+
+
+def with_item_and_misc_events() -> dict[str, Any]:
+    """The fixture plus the item, door, break, fire support, fire mode and bipod events."""
+    doc = copy.deepcopy(document())
+    a = doc["players"][0]["id"]
+    at = next(i for i, e in enumerate(doc["events"]) if e["type"] == "throw")
+    doc["events"][at:at] = [
+        {"t": 8.1, "type": "drop", "player": a, "item": "weapon_m9", "pos": [1.0, 2.0, 3.0], "clip": 7},
+        {"t": 8.1, "type": "drop", "player": a, "item": "item_kevlar", "pos": [1.0, 2.0, 3.0]},
+        {"t": 8.2, "type": "pickup", "player": a, "item": "weapon_m9", "clip": 0, "replaced": "weapon_makarov"},
+        {"t": 8.2, "type": "pickup", "player": a, "item": "item_kevlar", "clip": 0},
+        {"t": 8.3, "type": "door", "entity": "door_1", "state": "open"},
+        {"t": 8.3, "type": "door", "entity": "door_1", "state": "closed", "player": a},
+        {"t": 8.4, "type": "break", "entity": "glass_1", "class": "func_breakable"},
+        {
+            "t": 8.4,
+            "type": "break",
+            "entity": "glass_2",
+            "class": "func_breakable",
+            "player": a,
+            "weapon": "weapon_m4a1",
+        },
+        {"t": 8.5, "type": "fire_support_call", "player": a, "support": "mortar", "target": [5.0, 6.0, 7.0]},
+        {"t": 8.5, "type": "fire_support_impact", "support": "mortar", "pos": [5.0, 6.0, 7.0]},
+        {"t": 8.5, "type": "fire_mode", "player": a, "weapon": "weapon_m4a1", "mode": "burst"},
+        {"t": 8.5, "type": "bipod", "player": a, "weapon": "weapon_m249", "deployed": True},
+    ]
+    return doc
+
+
+def test_item_door_break_support_mode_and_bipod_events_read() -> None:
+    events = {(e.type, e.player is None): e for e in parse_trace(with_item_and_misc_events()).events}
+    assert events[("drop", False)].item in {"weapon_m9", "item_kevlar"}
+    assert events[("pickup", False)].replaced in {None, "weapon_makarov"}
+    assert events[("door", True)].state == "open"
+    assert events[("break", False)].klass == "func_breakable"
+    assert events[("fire_support_call", False)].support == "mortar"
+    assert events[("fire_mode", False)].mode == "burst"
+    assert events[("bipod", False)].deployed is True
+
+
+@pytest.mark.parametrize(
+    ("kind", "field", "value"),
+    [
+        ("drop", "pos", None),
+        ("drop", "clip", -1),
+        ("pickup", "clip", None),
+        ("pickup", "clip", -1),
+        ("door", "state", "ajar"),
+        ("fire_mode", "mode", "single"),
+        ("bipod", "deployed", 1),
+        ("break", "class", None),
+    ],
+)
+def test_bad_item_or_misc_event_field_is_refused_with_its_path(kind: str, field: str, value: object) -> None:
+    doc = with_item_and_misc_events()
+    at = next(i for i, e in enumerate(doc["events"]) if e["type"] == kind)
+    if value is None and field in {"pos", "clip"} and kind in {"drop", "pickup"}:
+        del doc["events"][at][field]
+    else:
+        doc["events"][at][field] = value
+    assert refused(doc).startswith(f"events[{at}]")
+    assert field in refused(doc)

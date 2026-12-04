@@ -82,6 +82,15 @@ EVENT_COLUMNS: Final[tuple[tuple[str, pa.DataType], ...]] = (
     ("reason", pa.string()),
     ("cooked", _F64),
     ("dropped", pa.bool_()),
+    ("item", pa.string()),
+    ("replaced", pa.string()),
+    ("entity", pa.string()),
+    ("state", pa.string()),
+    ("class", pa.string()),
+    ("support", pa.string()),
+    ("target", _POINT),
+    ("mode", pa.string()),
+    ("deployed", pa.bool_()),
 )
 _EVENT_FIELDS: list[tuple[str, pa.DataType]] = [
     ("t", _F64),
