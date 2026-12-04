@@ -191,6 +191,7 @@ class Event:
     stage: int | None = None
     attackers_alive: int | None = None
     reason: str | None = None
+    dropped: bool | None = None  # throw only: an armed throwable that fell when its holder died, False when not written
     cooked: float | None = None  # throw only: seconds the fuse had burnt at release, 0 when not written
 
 
@@ -430,6 +431,7 @@ _FIELDS: Final[dict[str, Checker]] = {
     "kit": lambda v, w, _: _kit(v, w),
     "stage": _stage,
     "attackers_alive": _ALIVE,
+    "dropped": _BOOL,
     "cooked": lambda v, w, _: number(v, w, 0.0, MAX_COOKED),
     "reason": _choice("capture", "wipe", "time", "other"),
 }
@@ -449,7 +451,7 @@ EVENTS: Final = {
     "shot": _spec("player weapon origin dir spread", "pellets"),
     "damage": _spec("attacker victim weapon hitgroup amount"),
     "kill": _spec("attacker victim weapon"),
-    "throw": _spec("player weapon origin dir", "cooked"),
+    "throw": _spec("player weapon origin", "dir cooked dropped"),
     "rack": _spec("player weapon"),
     "pin_pulled": _spec("player weapon"),
     "throw_cancelled": _spec("player weapon"),
@@ -486,6 +488,9 @@ def _event(raw: object, where: str, end: float, ctx: _Context) -> Event:
         values[field] = check(event[field], f"{where}.{field}", ctx)
     if kind == "throw":
         values.setdefault("cooked", 0.0)
+        values.setdefault("dropped", False)
+        if "dir" not in values and not values["dropped"]:
+            raise TraceError(f"{where}.dir: missing (only a dropped throw may leave it out)")
     return Event(number(event["t"], where + ".t", 0.0, end), kind, **values)  # type: ignore[arg-type]
 
 

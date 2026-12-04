@@ -317,3 +317,29 @@ def test_cooked_bounds(cooked: float, ok: bool) -> None:
         parse(doc)
     else:
         assert refused(doc).startswith(f"events[{at}].cooked:")
+
+
+def test_dropped_throw_reads_without_dir_and_defaults_to_false() -> None:
+    doc = with_grenade_events()
+    at = next(i for i, e in enumerate(doc["events"]) if e["type"] == "throw")
+    doc["events"][at]["dropped"] = True
+    del doc["events"][at]["dir"]
+    throws = [e for e in parse_trace(doc).events if e.type == "throw"]
+    assert throws[0].dropped is True
+    assert throws[0].dir is None
+    assert all(e.dropped is False for e in load_trace(V2).events if e.type == "throw")
+
+
+def test_throw_without_dir_is_refused_unless_dropped() -> None:
+    doc = with_grenade_events()
+    at = next(i for i, e in enumerate(doc["events"]) if e["type"] == "throw")
+    del doc["events"][at]["dir"]
+    assert refused(doc).startswith(f"events[{at}].dir:")
+
+
+@pytest.mark.parametrize("value", [1, "true", None])
+def test_non_boolean_dropped_is_refused_with_its_path(value: object) -> None:
+    doc = with_grenade_events()
+    at = next(i for i, e in enumerate(doc["events"]) if e["type"] == "throw")
+    doc["events"][at]["dropped"] = value
+    assert refused(doc).startswith(f"events[{at}].dropped:")

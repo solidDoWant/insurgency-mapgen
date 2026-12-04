@@ -132,11 +132,25 @@ def test_grenade_events_cooked_and_sliding_round_trip(tmp_path: Path) -> None:
     ]
     doc["events"][at + 3]["cooked"] = 2.5
     doc["players"][0]["lives"][0]["samples"][3][8] = 3
+    doc["events"].insert(
+        at + 4,
+        {
+            "t": 9.0,
+            "type": "throw",
+            "player": a,
+            "weapon": "weapon_m67",
+            "origin": [1.0, 2.0, 3.0],
+            "dropped": True,
+            "cooked": 1.5,
+        },
+    )
     source = tmp_path / "in.json"
     source.write_text(json.dumps(doc))
     written = convert_trace(source, tmp_path / "round")
     expected = load_trace(source)
     assert expected.events[at + 3].cooked == 2.5
+    assert expected.events[at + 4].dropped is True
+    assert expected.events[at + 4].dir is None
     for path in written:
         assert load_trace(path) == expected
     assert pq.read_table(tmp_path / "round.events.parquet").schema.field("cooked").nullable
