@@ -1932,8 +1932,11 @@ def test_a_rack_try_gets_its_weapon_only_when_it_acts_so_the_draw_is_timed() -> 
     assert act.index("GivePlayerItem(client, g_tryWeapon[t])") < act.index(
         "MeasureRackDraw(client, given, now, false);"
     )
-    assert "SDKHooks_DropWeapon(client, given, NULL_VECTOR, NULL_VECTOR);" in act
-    assert act.index("SDKCall(g_resupply, client);") < act.index("g_rackDrawAt = now;")
+    assert act.index("MeasureOwned(client, g_tryWeapon[t])") < act.index("MeasureRackDraw(client, given, now, false);")
+    # The pickup drops the weapon after its shot; the second resupply starts the clock.
+    assert "SDKHooks_DropWeapon(client, weapon, NULL_VECTOR, NULL_VECTOR);" in act
+    resupplied = act.index("g_rackResupplied = true;")
+    assert act.rindex("MeasureResupply(client);", 0, resupplied) < act.index("g_rackDrawAt = now;", resupplied)
     draw = _function(measure, "MeasureRackDraw")
     assert draw.index("RemovePlayerItem(client, weapon);") < draw.index("EquipPlayerWeapon(client, weapon);")
     assert "g_rackDrawAt = now;" in draw
@@ -1959,9 +1962,11 @@ def test_every_weapon_gets_a_rack_try_for_each_source_and_input_and_the_kit_trie
     begin = _function(measure, "MeasureBegin")
     assert "for (int source = MEASURE_SOURCE_GIVE; source <= MEASURE_SOURCE_RESUPPLY; source++)" in begin
     assert "MeasureAddRack(MEASURE_RACK, station, input, source, weapons[w]);" in begin
-    spawn = begin.index('MeasureAddRack(MEASURE_RACK_KIT, station, 0, MEASURE_SOURCE_SPAWN, "");')
+    # The resupply tries stand in the spawn zone.
+    assert "MeasureAddRack(MEASURE_RACK, zone, input, source, weapons[w]);" in begin
+    spawn = begin.index('MeasureAddRack(MEASURE_RACK_KIT, zone, 0, MEASURE_SOURCE_SPAWN, "");')
     assert spawn < begin.index('MeasureAdd(MEASURE_JUMP, station, 0, 0, "");')
-    assert spawn < begin.index('MeasureAddRack(MEASURE_RACK_KIT, station, 0, MEASURE_SOURCE_RESUPPLY, "");')
-    kit = _function(measure, "MeasureKitAct")
+    assert spawn < begin.index('MeasureAddRack(MEASURE_RACK_KIT, zone, 0, MEASURE_SOURCE_RESUPPLY, "");')
+    kit = _function(measure, "MeasureListKit")
     assert "MeasureMaxClip(weapon) > 0" in kit
     assert "g_kitCount < MEASURE_KIT_WEAPONS" in kit

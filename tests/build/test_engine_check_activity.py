@@ -38,7 +38,7 @@ SERVER = """
         run = "fire-control"
     elif "mapgen_puppet_measure_wall " in cfg:
         run = "aim"
-    elif "weapon_m590" in cfg:
+    elif 'mapgen_puppet_measure_weapons "weapon_m590' in cfg:
         run = "measure-1"
     else:
         run = "measure-2"
