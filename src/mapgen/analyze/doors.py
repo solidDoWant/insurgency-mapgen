@@ -296,7 +296,10 @@ def read_items(bsp_path: Path) -> list[dict[str, Any]]:
 @register(
     "doors",
     version=2,
-    description="Every door and breakable: how it opens or breaks, where it sits, its objectives and routes.",
+    description=(
+        "Every door and breakable: how it opens or breaks, where it sits, its objectives and routes; "
+        "for glass and breakable brushes, the nav connections that cross them."
+    ),
     inputs=["bsp", "nav", "script"],
     uses=["objectives", "routes"],
 )
