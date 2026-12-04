@@ -724,7 +724,7 @@ def fit_loss(
                 first += len(batch)
             if not keep_maps:
                 clear_loop_cache()
-                jax.clear_caches()
+                jax.clear_caches()  # type: ignore[no-untyped-call]
             progress(f"fit: {m.name} scored, {_memory_in_use()} in use")
         if log is not None:
             for total in totals:
