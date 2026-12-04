@@ -57,6 +57,7 @@ _LISTS = (
         "slide",
         ("variant", "ground", "weapon"),
         (
+            "slid",
             "distance",
             "seconds",
             "start_speed",
@@ -104,7 +105,7 @@ def flatten(document: Mapping[str, object]) -> dict[str, Value]:
     ``reload.WEAPON.KIND.seconds|clip_after``; ``reload_round.WEAPON.seconds``;
     ``round_by_round.WEAPON.first_round_seconds|round_seconds|chamber_seconds``;
     ``fire_control.shots_in_line|teammate_hits|fired_when_clear``;
-    ``slide.VARIANT.GROUND.WEAPON.distance|seconds|start_speed|end_speed|eye|crouch_eye|stance_end|fires|aims|state``;
+    ``slide.VARIANT.GROUND.WEAPON.slid|distance|seconds|start_speed|end_speed|eye|crouch_eye|stance_end|fires|aims|state``;
     ``slide_thresholds.sprint|gap.shortest_slid|longest_failed``.
     """
     out: dict[str, object] = {}
