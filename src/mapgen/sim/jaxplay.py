@@ -28,7 +28,7 @@ import numpy as np
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim.core import TICK, AgentSpec
 from mapgen.sim.engagement import DEFAULT_PARAMS as ENGAGEMENT_DEFAULTS
-from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules, JaxEngagement, JaxPolicies
+from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules, JaxEngagement, JaxPolicies, run_together
 from mapgen.sim.map import SimMap
 from mapgen.sim.sanity import DEFAULT_SANITY, JaxSanity, RoundFlags, SanitySettings
 from mapgen.sim.settings import EngagementParams
@@ -131,6 +131,49 @@ def play(
 
     `reactions` (seconds) and `rate_scales` (kill-rate multipliers), by team, give a side its own values in
     the engagement model; a team they leave out keeps the shared reaction time and a multiplier of 1."""
+    played = prepare(
+        sim,
+        policies,
+        attackers=attackers,
+        defenders=defenders,
+        seed=seed,
+        rounds=rounds,
+        first_round=first_round,
+        time_limit=time_limit,
+        engagement=engagement,
+        probes=probes,
+        sanity=sanity,
+        reactions=reactions,
+        rate_scales=rate_scales,
+    )
+    played.batch.run()
+    return played
+
+
+def play_together(prepared: Sequence[Played]) -> list[Played]:
+    """Play batches built by `prepare` that differ only in parameter values (a policy's params, the
+    engagement's numbers) as one batched loop (`run_together`). Each comes out as `play` would give it."""
+    run_together([p.batch for p in prepared])
+    return list(prepared)
+
+
+def prepare(
+    sim: SimMap,
+    policies: Any,
+    *,
+    attackers: int,
+    defenders: int,
+    seed: int,
+    rounds: int,
+    first_round: int = 0,
+    time_limit: float | None = None,
+    engagement: EngagementParams = ENGAGEMENT_DEFAULTS,
+    probes: Sequence[Any] = (),
+    sanity: SanitySettings = DEFAULT_SANITY,
+    reactions: Mapping[int, float] | None = None,
+    rate_scales: Mapping[int, float] | None = None,
+) -> Played:
+    """The batch `play` plays, with its hooks and probes set up and not yet played; the arguments are `play`'s."""
     agents = spawn_agents(sim, attackers, defenders)
     hook = policies(len(agents))
     teams = [spec.team for spec in agents]
@@ -152,7 +195,6 @@ def play(
         hooks=(hook, engage, rules, *probes, watch),
         ends_on_arrival=False,
     )
-    batch.run()
     return Played(batch, rules, hook, tuple(probes), watch)
 
 

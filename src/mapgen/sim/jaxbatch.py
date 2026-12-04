@@ -50,7 +50,7 @@ import math
 import time
 from collections.abc import Callable, Hashable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Final, Protocol, runtime_checkable
+from typing import Any, Final, Protocol, cast, runtime_checkable
 
 import jax
 import jax.numpy as jnp
@@ -610,21 +610,11 @@ class JaxBatch:
         recorded = (probe_key, tuple(int(r) for r in chosen), self.limit_ticks + 1 - self.tick) if recording else None
         chunked = self._chunked(jax.default_backend())
         inputs, keys, carry = self._loop_args()
-        statics = [_trace_key(h) for h in self.hooks if isinstance(h, JaxHook)]
         loop = None
-        cache_key: Hashable | None = None
-        if (not recording or probe_key is not None) and all(k is not None for k in statics):
-            cache_key = (
-                type(self),
-                self.sim_map.map_name,
-                self.sim_map.nav_sha256,
-                self.limit_ticks,
-                self.ends_on_arrival,
-                tuple(statics),
-                recorded,
-                chunked,
-                _shapes((inputs, keys, carry)),
-            )
+        cache_key = (
+            self._loop_key(recorded, chunked, (inputs, keys, carry)) if not recording or probe_key is not None else None
+        )
+        if cache_key is not None:
             loop = _loops.get(cache_key)
         self.compile_seconds = 0.0
         if loop is None:
@@ -647,6 +637,23 @@ class JaxBatch:
         if not recording:
             return None
         return jax.tree_util.tree_map(np.asarray, jax.device_get(buf))
+
+    def _loop_key(self, recorded: Hashable, chunked: bool, args: Any) -> Hashable | None:
+        """The key a compiled loop of this batch is kept under, or None when a hook does not name its trace."""
+        statics = [_trace_key(h) for h in self.hooks if isinstance(h, JaxHook)]
+        if any(k is None for k in statics):
+            return None
+        return (
+            type(self),
+            self.sim_map.map_name,
+            self.sim_map.nav_sha256,
+            self.limit_ticks,
+            self.ends_on_arrival,
+            tuple(statics),
+            recorded,
+            chunked,
+            _shapes(args),
+        )
 
     def _loop_args(self) -> tuple[list[dict[str, Any]], Any, tuple[Any, State, list[State]]]:
         inputs = [_device_inputs(owner) for owner in (self, *self.hooks)]
@@ -865,6 +872,65 @@ def run_jax_batch(
     )
     batch.run()
     return dumps(batch.document())
+
+
+def run_together(batches: Sequence[JaxBatch]) -> None:
+    """Play batches that differ only in the values of their inputs as one loop, `vmap`ped over the batches.
+
+    The batches must be built alike: the same map, agents, rounds, time limit and hooks of the same kinds
+    with the same `trace_key`s, so only array values (a policy's params, the engagement's reaction times)
+    differ. The inputs whose values differ get a batch axis; the others (the map's tables) go in once. Each
+    batch ends as if it had been played alone by `run`: its tick, core state and hook states are its own.
+    """
+    if not batches:
+        return
+    if len(batches) == 1:
+        batches[0].run()
+        return
+    first = batches[0]
+    if not all(isinstance(h, JaxHook) for b in batches for h in b.hooks):
+        raise ValueError("playing batches together needs JAX hooks only")
+    chunked = first._chunked(jax.default_backend())
+    args = [b._loop_args() for b in batches]
+    leaves, tree = jax.tree_util.tree_flatten(args[0])
+    others = []
+    for b, a in zip(batches[1:], args[1:], strict=True):
+        flat, other_tree = jax.tree_util.tree_flatten(a)
+        if cast(Any, other_tree) != tree or b._loop_key(None, chunked, a) != first._loop_key(None, chunked, args[0]):
+            raise ValueError("batches played together must have the same map, rounds, hooks and input shapes")
+        others.append(flat)
+    if first._loop_key(None, chunked, args[0]) is None:
+        raise ValueError("batches played together need hooks that name their trace")
+    varying = tuple(
+        any(o[i] is not leaf and not np.array_equal(np.asarray(o[i]), np.asarray(leaf)) for o in others)
+        for i, leaf in enumerate(leaves)
+    )
+    stacked = [
+        jnp.stack([leaf, *(o[i] for o in others)]) if varies else leaf
+        for i, (leaf, varies) in enumerate(zip(leaves, varying, strict=True))
+    ]
+    axes = jax.tree_util.tree_unflatten(tree, [0 if v else None for v in varying])
+    cache_key = ("together", len(batches), varying, first._loop_key(None, chunked, args[0]))
+    loop = _loops.get(cache_key)
+    began = time.perf_counter()
+    if loop is None:
+        inputs, keys, carry = jax.tree_util.tree_unflatten(tree, stacked)
+        mapped = jax.jit(jax.vmap(first._compile_loop(None, _core_probe, chunked), in_axes=tuple(axes)))
+        loop = mapped.lower(inputs, keys, carry).compile()
+        _loops[cache_key] = loop
+        while len(_loops) > _LOOP_CACHE_SIZE:
+            _loops.popitem(last=False)
+    else:
+        _loops.move_to_end(cache_key)
+    compiled = time.perf_counter() - began
+    tick, state, own, _, passes, redone = loop(*jax.tree_util.tree_unflatten(tree, stacked))
+    tick, state, own, passes, redone = jax.device_get((tick, state, own, passes, redone))
+    for k, b in enumerate(batches):
+        b.compile_seconds = compiled if k == 0 else 0.0
+        b.tick = int(tick[k])
+        b.loop_passes, b.exact_chunks = int(passes[k]), int(redone[k])
+        b.state = b._host({name: value[k] for name, value in state.items()})
+        b.hook_state = [b._host({name: value[k] for name, value in o.items()}) for o in own]
 
 
 class JaxCheckpointRules:

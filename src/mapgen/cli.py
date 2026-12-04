@@ -109,6 +109,7 @@ from mapgen.sim.calibrate import (
     CalibrationError,
     load_inputs,
     write_report,
+    write_timing,
 )
 from mapgen.sim.calibrate import calibrate as calibrate_maps
 from mapgen.sim.calibration_inputs import (
@@ -1205,6 +1206,7 @@ def _sim_calibrate(arguments: argparse.Namespace) -> int:
             return 1
     try:
         inputs = load_inputs(arguments.engine_dir, arguments.corpus or default_corpus_dir())
+        timing: dict[str, float] = {}
         document = calibrate_maps(
             inputs,
             seed=arguments.seed,
@@ -1217,12 +1219,15 @@ def _sim_calibrate(arguments: argparse.Namespace) -> int:
             confirmation=calibration_input([read_report(p) for p in arguments.confirmation])
             if arguments.confirmation
             else None,
+            timing=timing,
         )
         write_report(document, arguments.out)
+        write_timing(timing, arguments.out)
     except (CalibrationError, *INPUT_ERRORS, OSError) as error:
         print(f"mapgen: {error}", file=sys.stderr)
         return 1
     print(arguments.out)
+    print(f"mapgen: the fit took {timing['fit_seconds']:.1f} s", file=sys.stderr)
     if document["suspect"]:
         print(
             f"mapgen: the simulated rounds are suspect, so the report has no τ: {document['suspect_maps']}",

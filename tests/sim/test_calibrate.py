@@ -7,6 +7,7 @@ from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pytest
 
 from mapgen.analyze.output import dumps
@@ -18,12 +19,16 @@ from mapgen.sim.calibrate import (
     distributions,
     emd,
     engine_round,
+    fit_loss,
     km_median,
     load_engine_runs,
     read_kills,
     simulate,
+    simulate_many,
     split,
     tau,
+    timing_path,
+    write_timing,
 )
 from mapgen.sim.jaxbatch import loop_traces
 from mapgen_trace.record import RoundRecord
@@ -247,6 +252,44 @@ def test_two_vectors_simulate_one_after_the_other_with_one_compile(tmp_path: Pat
     other = [lo + (hi - lo) * 0.25 for _, lo, hi in PARAMETERS]
     assert _records_bytes(item, other) != first
     assert loop_traces() == before
+
+
+def _candidates() -> list[list[float]]:
+    return [[lo + (hi - lo) * share for _, lo, hi in PARAMETERS] for share in (0.1, 0.5, 0.9)]
+
+
+def test_a_population_played_together_gives_each_vector_the_records_it_gets_alone(tmp_path: Path) -> None:
+    item = build(tmp_path)[1]
+    together = simulate_many(item, _candidates(), rounds=4, seed=3)
+    alone = [simulate(item, vector, rounds=4, seed=3) for vector in _candidates()]
+    assert [dumps({"records": [asdict(r) for r in records]}) for records in together] == [
+        dumps({"records": [asdict(r) for r in records]}) for records in alone
+    ]
+    assert len({dumps({"records": [asdict(r) for r in records]}) for records in alone}) == 3
+
+
+def test_the_batched_loss_equals_the_loss_of_each_candidate_scored_alone(tmp_path: Path) -> None:
+    maps = build(tmp_path)[1:3]
+    spreads = {m.name: {"occupancy": 2.0, "kills": 3.0, "lifetimes": 5.0, "objective_times": 7.0} for m in maps}
+    loss = fit_loss(maps, spreads, rounds=3, seed=2)
+    population = np.array(_candidates()).T
+    batched = loss(population)
+    alone = [float(loss(population[:, [k]])[0]) for k in range(population.shape[1])]
+    assert batched.shape == (3,)
+    assert [float(v) for v in batched] == alone
+    assert len(set(alone)) == 3
+
+
+def test_the_fit_wall_time_is_kept_out_of_the_report_and_written_beside_it(tmp_path: Path, report: Any) -> None:
+    timing: dict[str, float] = {}
+    document = calibrate(
+        build(tmp_path), rounds=3, fit_rounds=2, max_iterations=1, population=2, held_out=2, timing=timing
+    )
+    assert dumps(document) == dumps(report)
+    assert timing["fit_seconds"] > 0
+    written = write_timing(timing, tmp_path / "out" / "calibration.json")
+    assert written == timing_path(tmp_path / "out" / "calibration.json") == tmp_path / "out" / "calibration.timing.json"
+    assert json.loads(written.read_text())["fit_seconds"] == pytest.approx(timing["fit_seconds"], abs=1e-5)
 
 
 def test_the_simulated_defenders_follow_the_stock_defender_parameters(tmp_path: Path) -> None:
