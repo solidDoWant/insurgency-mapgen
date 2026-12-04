@@ -348,3 +348,41 @@ def test_flagged_rounds_are_not_recorded_when_the_cap_is_zero(tmp_path: Path) ->
 def test_the_replay_caption_names_the_flags_of_the_round(tmp_path: Path) -> None:
     _, _, records = play.play(_scenario(), seed=SEED, rounds=1, record=(0,), sanity=STRICT)
     assert records[0]["flags"].tolist() == [True, False, False, False]
+
+
+def _play_command(folder: Path, *seed: str) -> tuple[bytes, bytes, str]:
+    folder.mkdir()
+    target = write_sim_map(corridor_map(), folder)
+    out = folder / "play.json"
+    args = ["sim", "play", str(target), "--rounds", "2", "--agents", "2", "--time-limit", "30", "--out", str(out)]
+    assert main([*args, "--record-flagged-max", "0", *seed]) == 0
+    return out.read_bytes(), out.with_suffix(".npz").read_bytes(), str(json.loads(out.read_bytes())["seed"])
+
+
+def test_without_a_seed_the_command_draws_one_records_it_and_that_seed_plays_the_same_bytes(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    summary, rounds, seed = _play_command(tmp_path / "drawn")
+    assert 0 <= int(seed) < 2**32
+    assert f"play: seed {seed}; " in capsys.readouterr().err
+    assert _play_command(tmp_path / "given", "--seed", seed) == (summary, rounds, seed)
+
+
+def test_two_drawn_seeds_differ() -> None:
+    # Equal draws from the system's entropy have a chance of 1 in 2**32.
+    assert play.draw_seed() != play.draw_seed()
+
+
+@pytest.mark.parametrize(("seed", "accepted"), [(0, True), (2**32 - 1, True), (2**32, False), (-1, False)])
+def test_the_seed_must_fit_in_32_bits(seed: int, accepted: bool) -> None:
+    if accepted:
+        play.check_seed(seed)
+    else:
+        with pytest.raises(WorkloadError, match="seed"):
+            play.check_seed(seed)
+
+
+def test_the_command_refuses_a_seed_of_2_to_the_32(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    target = write_sim_map(corridor_map(), tmp_path)
+    assert main(["sim", "play", str(target), "--rounds", "1", "--seed", str(2**32)]) == 1
+    assert "the seed must be from 0 to 4294967295" in capsys.readouterr().err

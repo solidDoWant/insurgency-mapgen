@@ -1111,7 +1111,7 @@ def _sim_play(arguments: argparse.Namespace) -> int:
         scenario = objective_scenario(sim, arguments.agents, arguments.agents, time_limit=arguments.time_limit)
         data = sim_play.run(
             scenario,
-            seed=arguments.seed,
+            seed=sim_play.draw_seed() if arguments.seed is None else arguments.seed,
             rounds=arguments.rounds,
             rounds_file=None if arguments.out is None else arguments.out.with_suffix(".npz"),
             record_rounds=arguments.record_rounds,
@@ -1402,7 +1402,12 @@ def _add_play_parser(sim_commands: "argparse._SubParsersAction[argparse.Argument
     )
     play.add_argument("--agents", type=int, default=6, help="attackers, and defenders, in each round")
     play.add_argument("--time-limit", type=float, default=900.0, help="game seconds in a round")
-    play.add_argument("--seed", type=int, default=1)
+    play.add_argument(
+        "--seed",
+        type=int,
+        default=None,
+        help="0 to 2**32 - 1 (default: drawn from the system's entropy); the summary and stderr give the seed used",
+    )
     play.add_argument("--out", type=Path, default=None, help="the summary JSON file (default: print to stdout)")
     play.set_defaults(handler=_sim_play)
 
