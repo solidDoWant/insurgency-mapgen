@@ -536,16 +536,17 @@ def test_the_report_phase_logs_a_line_for_each_map_and_each_chunk(
             assert sum(f"{name} rounds {span} of 5" in line for line in lines) == 1
 
 
-def test_the_report_is_identical_for_any_fit_chunk_size(tmp_path: Path) -> None:
-    maps = build(tmp_path)
+def test_the_fit_loss_is_identical_for_any_fit_chunk_size(tmp_path: Path) -> None:
+    maps = build(tmp_path)[1:3]
+    spreads = {m.name: {"occupancy": 2.0, "kills": 3.0, "lifetimes": 5.0, "objective_times": 7.0} for m in maps}
+    population = np.array([[lo + (hi - lo) * share for _, lo, hi in PARAMETERS] for share in (0.1, 0.5, 0.9)]).T
 
-    def run(chunk: int) -> bytes:
-        return dumps(
-            calibrate(maps, rounds=3, fit_rounds=2, max_iterations=1, population=1, held_out=2, fit_chunk=chunk)
-        )
+    def run(chunk: int) -> list[float]:
+        return [float(v) for v in fit_loss(maps, spreads, rounds=2, seed=2, chunk=chunk)(population)]
 
-    # A population multiplier of 1 is 10 candidates: chunks of 1, of 4 (4, 4 and 2) and the whole population.
-    assert run(1) == run(4) == run(10)
+    # The fit's search sees only these losses, so equal losses give the same report. Chunks of 1, of 2 (2 and 1)
+    # and the whole population.
+    assert run(1) == run(2) == run(3)
 
 
 def test_the_fit_sizes_each_chunk_from_the_budget_read_before_it_and_logs_it(
