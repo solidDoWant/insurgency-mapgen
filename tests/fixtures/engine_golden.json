@@ -132,6 +132,182 @@
       "tolerance": 0.0
     },
     {
+      "name": "rack.weapon_m249.give.fire.first_shot",
+      "status": "pending"
+    },
+    {
+      "name": "rack.weapon_m249.give.wait.ready",
+      "status": "pending"
+    },
+    {
+      "name": "rack.weapon_m40a1.give.fire.first_shot",
+      "status": "pending"
+    },
+    {
+      "name": "rack.weapon_m40a1.give.wait.ready",
+      "status": "pending"
+    },
+    {
+      "name": "rack.weapon_m4a1.give.fire.first_shot",
+      "status": "pending"
+    },
+    {
+      "name": "rack.weapon_m4a1.give.wait.ready",
+      "status": "pending"
+    },
+    {
+      "name": "rack.weapon_m590.give.fire.first_shot",
+      "status": "pending"
+    },
+    {
+      "name": "rack.weapon_m590.give.wait.ready",
+      "status": "pending"
+    },
+    {
+      "name": "rack.weapon_ump45.give.fire.first_shot",
+      "status": "pending"
+    },
+    {
+      "name": "rack.weapon_ump45.give.wait.ready",
+      "status": "pending"
+    },
+    {
+      "name": "rack_extra.weapon_m249.give.draw_seconds",
+      "status": "pending"
+    },
+    {
+      "name": "rack_extra.weapon_m249.give.fire_seconds",
+      "status": "pending"
+    },
+    {
+      "name": "rack_extra.weapon_m249.pickup.draw_seconds",
+      "status": "pending"
+    },
+    {
+      "name": "rack_extra.weapon_m249.pickup.fire_seconds",
+      "status": "pending"
+    },
+    {
+      "name": "rack_extra.weapon_m249.resupply.draw_seconds",
+      "status": "pending"
+    },
+    {
+      "name": "rack_extra.weapon_m249.resupply.fire_seconds",
+      "status": "pending"
+    },
+    {
+      "name": "rack_extra.weapon_m40a1.give.draw_seconds",
+      "status": "pending"
+    },
+    {
+      "name": "rack_extra.weapon_m40a1.give.fire_seconds",
+      "status": "pending"
+    },
+    {
+      "name": "rack_extra.weapon_m40a1.pickup.draw_seconds",
+      "status": "pending"
+    },
+    {
+      "name": "rack_extra.weapon_m40a1.pickup.fire_seconds",
+      "status": "pending"
+    },
+    {
+      "name": "rack_extra.weapon_m40a1.resupply.draw_seconds",
+      "status": "pending"
+    },
+    {
+      "name": "rack_extra.weapon_m40a1.resupply.fire_seconds",
+      "status": "pending"
+    },
+    {
+      "name": "rack_extra.weapon_m4a1.give.draw_seconds",
+      "status": "pending"
+    },
+    {
+      "name": "rack_extra.weapon_m4a1.give.fire_seconds",
+      "status": "pending"
+    },
+    {
+      "name": "rack_extra.weapon_m4a1.pickup.draw_seconds",
+      "status": "pending"
+    },
+    {
+      "name": "rack_extra.weapon_m4a1.pickup.fire_seconds",
+      "status": "pending"
+    },
+    {
+      "name": "rack_extra.weapon_m4a1.resupply.draw_seconds",
+      "status": "pending"
+    },
+    {
+      "name": "rack_extra.weapon_m4a1.resupply.fire_seconds",
+      "status": "pending"
+    },
+    {
+      "name": "rack_extra.weapon_m590.give.draw_seconds",
+      "status": "pending"
+    },
+    {
+      "name": "rack_extra.weapon_m590.give.fire_seconds",
+      "status": "pending"
+    },
+    {
+      "name": "rack_extra.weapon_m590.pickup.draw_seconds",
+      "status": "pending"
+    },
+    {
+      "name": "rack_extra.weapon_m590.pickup.fire_seconds",
+      "status": "pending"
+    },
+    {
+      "name": "rack_extra.weapon_m590.resupply.draw_seconds",
+      "status": "pending"
+    },
+    {
+      "name": "rack_extra.weapon_m590.resupply.fire_seconds",
+      "status": "pending"
+    },
+    {
+      "name": "rack_extra.weapon_ump45.give.draw_seconds",
+      "status": "pending"
+    },
+    {
+      "name": "rack_extra.weapon_ump45.give.fire_seconds",
+      "status": "pending"
+    },
+    {
+      "name": "rack_extra.weapon_ump45.pickup.draw_seconds",
+      "status": "pending"
+    },
+    {
+      "name": "rack_extra.weapon_ump45.pickup.fire_seconds",
+      "status": "pending"
+    },
+    {
+      "name": "rack_extra.weapon_ump45.resupply.draw_seconds",
+      "status": "pending"
+    },
+    {
+      "name": "rack_extra.weapon_ump45.resupply.fire_seconds",
+      "status": "pending"
+    },
+    {
+      "name": "rack_kit.resupply.class.seconds",
+      "status": "pending"
+    },
+    {
+      "name": "rack_kit.resupply.class.weapons",
+      "status": "pending"
+    },
+    {
+      "name": "rack_kit.spawn.class.seconds",
+      "status": "pending"
+    },
+    {
+      "name": "rack_kit.spawn.class.weapons",
+      "status": "pending"
+    },
+    {
       "name": "reload.weapon_m249.empty.seconds",
       "status": "pending"
     },

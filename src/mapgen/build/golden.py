@@ -70,6 +70,9 @@ _LISTS = (
             "state",
         ),
     ),
+    ("rack", ("weapon", "source", "variant"), ("ready", "shot", "first_shot")),
+    ("rack_extra", ("weapon", "source"), ("draw_seconds", "fire_seconds")),
+    ("rack_kit", ("source", "kit"), ("weapons", "seconds")),
 )
 _SLIDE_THRESHOLDS = ("sprint", "gap")
 
@@ -106,7 +109,9 @@ def flatten(document: Mapping[str, object]) -> dict[str, Value]:
     ``round_by_round.WEAPON.first_round_seconds|round_seconds|chamber_seconds``;
     ``fire_control.shots_in_line|teammate_hits|fired_when_clear``;
     ``slide.VARIANT.GROUND.WEAPON.slid|distance|seconds|start_speed|end_speed|eye|crouch_eye|stance_end|fires|aims|state``;
-    ``slide_thresholds.sprint|gap.shortest_slid|longest_failed``.
+    ``slide_thresholds.sprint|gap.shortest_slid|longest_failed``;
+    ``rack.WEAPON.SOURCE.VARIANT.ready|shot|first_shot``; ``rack_extra.WEAPON.SOURCE.draw_seconds|fire_seconds``;
+    ``rack_kit.SOURCE.KIT.weapons|seconds``.
     """
     out: dict[str, object] = {}
     apex = document.get("jump_apex")
