@@ -86,9 +86,9 @@ With ten parameters and a population multiplier of 2, scipy's population has 20 
 
 ### The batched fit
 
-The fit plays the population of each generation as one batched loop on each fit map. The table compares the fit before and after this change, on the same inputs and settings. The inputs were the 26 baselines of 13 maps (9 fit maps). The settings were `fit_rounds=4`, `max_iterations=1`, `population=1` and `rounds=4`, so the population had 10 members. Each run used 4 CPUs of the VM, one run at a time. The time is the whole `calibrate` call: the fit, then 4 report rounds on every map.
+The fit plays the population of each generation as one batched loop on each fit map. Each candidate gets the same rounds and the same loss as when it plays alone.
 
-The before and after times follow when the measurement ends.
+On the VM, the fit was not timed before and after this change. A timing run on 4 shared CPUs used the 26 baselines of 13 maps. It took 1447 seconds only to load the 13 maps, and its fit did not end in 72 minutes. The operator times the fit on the calibration pool, and the numbers are in the calibration issue on GitHub.
 
 ## The screen and its thresholds
 
