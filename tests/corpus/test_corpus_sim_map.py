@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 import networkx as nx
@@ -95,3 +96,22 @@ def test_ray_matrix_builds_and_the_nav_rarely_sees_what_rays_block(
         if over is not None:
             failures[name] = over
     assert not failures, failures
+
+
+def light_range(corpus_dir: Path, name: str) -> tuple[int, int, float, float]:
+    """The number of areas, how many have a finite light level of 0 or more, and the lowest and highest level."""
+    sim = build_sim_map(corpus_dir / name / f"{name}.bsp")
+    levels = [a.light for a in sim.areas]
+    good = sum(1 for v in levels if math.isfinite(v) and v >= 0)
+    return len(levels), good, min(levels, default=0.0), max(levels, default=0.0)
+
+
+def test_every_area_of_every_stock_map_gets_a_light_level(
+    corpus_dir: Path, corpus_maps: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    results = run_per_map(light_range, corpus_dir, corpus_maps)
+    for name, (count, good, low, high) in results.items():
+        with capsys.disabled():
+            print(f"\nlight {name}: {count} areas, level {low:.1f} to {high:.1f}")
+        assert count > 0, name
+        assert good == count, name
