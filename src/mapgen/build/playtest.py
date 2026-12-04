@@ -417,8 +417,12 @@ PUPPET_PLUGIN = "mapgen_puppet.smx"
 PUPPET_CONFIG = Path("cfg") / "sourcemod" / "mapgen_puppet.cfg"
 
 
-def write_puppet_config(server_root: Path, count: int, url: str, extra: Sequence[str] = ()) -> None:
+def write_puppet_config(
+    server_root: Path, count: int, url: str, extra: Sequence[str] = (), *, insurgent_count: int = 0
+) -> None:
     """Write the puppet plugin's settings for the round server in ``server_root``, ``extra`` lines last.
+
+    ``count`` is the Security puppet count, ``insurgent_count`` the Insurgent one.
 
     A round server folder shares its files with the main clone by hard links, so the old file is removed
     first: writing in place would change every round's settings.
@@ -429,6 +433,7 @@ def write_puppet_config(server_root: Path, count: int, url: str, extra: Sequence
     config.write_text(
         "// Written by the build worker for this round.\n"
         f"mapgen_puppet_count {int(count)}\n"
+        f"mapgen_puppet_insurgent_count {int(insurgent_count)}\n"
         f'mapgen_puppet_url "{url}"\n' + "".join(line + "\n" for line in extra),
         encoding="utf-8",
     )

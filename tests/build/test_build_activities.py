@@ -1470,6 +1470,32 @@ def test_a_puppet_round_starts_the_brain_with_the_round_server_and_keeps_its_rec
     assert "http://127.0.0.1:27080/step" in config
 
 
+def test_security_and_insurgent_puppets_set_both_cvars_and_the_insurgent_bots_fill_the_rest(tmp_path: Path) -> None:
+    acts, folder = server_setup(tmp_path, {"round": [*bot_lines(0, 4), KILL]})
+
+    async def sim_map(request: PlaytestInput, root: Path) -> Any:
+        return two_route_map()
+
+    acts._puppet_sim_map = sim_map  # type: ignore[method-assign]
+    req = PlaytestInput(
+        build_id=BUILD, map_name=MAP, rounds=1, round_minutes=1, bots_per_team=6, puppets=6, puppets_insurgent=2
+    )
+
+    result = play(acts, folder, req)
+
+    assert result.status == "ok", result.errors
+    config = (tmp_path / "server" / pt.GAME / pt.PUPPET_CONFIG).read_text()
+    assert "mapgen_puppet_count 6\n" in config
+    assert "mapgen_puppet_insurgent_count 2\n" in config
+
+
+def test_the_playtest_cfg_sets_zero_insurgent_puppets_by_default(tmp_path: Path) -> None:
+    pt.write_puppet_config(tmp_path, 3, "http://x")
+    config = (tmp_path / pt.GAME / pt.PUPPET_CONFIG).read_text()
+    assert "mapgen_puppet_count 3\n" in config
+    assert "mapgen_puppet_insurgent_count 0\n" in config
+
+
 def test_stopping_a_server_whose_console_nobody_reads_does_not_hang(monkeypatch: pytest.MonkeyPatch) -> None:
     """A cancelled round stops reading its server; the server's full pipe must not block the stop."""
     monkeypatch.setattr(act, "STOP_SECONDS", 0.5)
@@ -1540,3 +1566,11 @@ def test_nav_generation_caps_area_sides_at_the_stock_grain() -> None:
     assert pt.NAV_COMMANDS.index("nav_generate") > pt.NAV_COMMANDS.index("sv_cheats 1")
     assert pt.NAV_COMMANDS[-1] == "nav_generate"
     assert pt.NAV_AREA_MAX_SIDE == 75
+
+
+@pytest.mark.parametrize(("insurgent_puppets", "bots"), [(0, 6), (2, 4), (5, 1)])
+def test_insurgent_puppets_take_places_from_the_insurgent_bots(insurgent_puppets: int, bots: int) -> None:
+    req = PlaytestInput(
+        build_id=BUILD, map_name=MAP, rounds=1, round_minutes=1, bots_per_team=6, puppets_insurgent=insurgent_puppets
+    )
+    assert act._insurgent_bots(req) == bots

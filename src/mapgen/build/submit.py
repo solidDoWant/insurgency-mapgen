@@ -28,6 +28,7 @@ def request_options(
     objective_check: bool = False,
     director: Mapping[str, int] | None = None,
     puppets: int = 0,
+    puppets_insurgent: int = 0,
     puppet_fire: bool = True,
     puppet_hold: bool = False,
     puppet_intents: bool = False,
@@ -46,6 +47,8 @@ def request_options(
         options.update(director)
     if puppets:
         options["puppets"] = puppets
+    if puppets_insurgent:
+        options["puppets_insurgent"] = puppets_insurgent
     if not puppet_fire:
         options["puppet_fire"] = False
     if puppet_hold:
