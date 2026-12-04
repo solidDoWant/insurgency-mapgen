@@ -8,7 +8,8 @@ to jump back up exists in the downward direction only.
 
 The speeds and penalties below are estimates from Insurgency's movement
 values (sprint, walk and crouch speed). They get checked against bot round
-timings later; `docs/dev/metrics.md` lists them.
+timings later; `docs/dev/metrics.md` lists them. The ladder speed and the jump
+height are the engine values of `docs/design/game-mechanics.md`.
 """
 
 from __future__ import annotations
@@ -25,12 +26,15 @@ from mapgen.model.nav import AreaAttribute, Direction, NavArea, NavLadder, NavMe
 SPRINT_SPEED: Final = 220.0
 WALK_SPEED: Final = 120.0
 CROUCH_SPEED: Final = 70.0
-LADDER_SPEED: Final = 60.0
+# The engine's `ladder_climb_speed`.
+LADDER_SPEED: Final = 120.0
 # Speed factor on stairs: bots slow down on steps.
 STAIRS_FACTOR: Final = 0.85
 # A rise above this needs a jump; above JUMP_HEIGHT it can't be climbed at all.
 STEP_HEIGHT: Final = 18.0
-JUMP_HEIGHT: Final = 64.0
+# The highest ledge a player clears, measured in the engine: standing, double and
+# crouch jumps all clear 48 units and none clears 52.
+JUMP_HEIGHT: Final = 48.0
 # Seconds a jump costs on top of the walking time.
 JUMP_PENALTY: Final = 0.5
 GRAVITY: Final = 800.0

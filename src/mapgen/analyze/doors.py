@@ -13,6 +13,8 @@ from pathlib import Path
 from typing import Any
 
 from mapgen.analyze import MapFiles, register
+from mapgen.analyze.climbs import LADDER_CLASSES, describe_ladder, match_nav_ladders, reachable_surfaces
+from mapgen.geometry.collision import load_collision_mesh
 from mapgen.model.bsp_file import open_bsp
 from mapgen.model.nav import NavArea, NavMesh, load_nav
 
@@ -251,6 +253,24 @@ def attach_context(
         ]
 
 
+def read_ladders(bsp_path: Path) -> list[dict[str, Any]]:
+    """The brush ladders of the BSP with their boxes."""
+    bsp = open_bsp(bsp_path)
+    bsp.read()
+    found = []
+    for i, ent in enumerate(bsp.ents.entities):
+        if ent["classname"] not in LADDER_CLASSES:
+            continue
+        bmodel = bsp.bmodels.get(ent)
+        if bmodel is None:
+            continue
+        origin = _vec(ent.get("origin")) or [0.0, 0.0, 0.0]
+        mins = [bmodel.mins.x + origin[0], bmodel.mins.y + origin[1], bmodel.mins.z + origin[2]]
+        maxs = [bmodel.maxes.x + origin[0], bmodel.maxes.y + origin[1], bmodel.maxes.z + origin[2]]
+        found.append(describe_ladder(i, ent["classname"], mins, maxs))
+    return found
+
+
 def read_items(bsp_path: Path) -> list[dict[str, Any]]:
     """Doors and breakables of the BSP, each with a private `_bounds` for `attach_context`."""
     bsp = open_bsp(bsp_path)
@@ -295,10 +315,12 @@ def read_items(bsp_path: Path) -> list[dict[str, Any]]:
 
 @register(
     "doors",
-    version=2,
+    version=3,
+    physics_models=True,
     description=(
         "Every door and breakable: how it opens or breaks, where it sits, its objectives and routes; "
-        "for glass and breakable brushes, the nav connections that cross them."
+        "for glass and breakable brushes, the nav connections that cross them. Also the ladders and "
+        "the surfaces a jump reaches that the nav leaves out."
     ),
     inputs=["bsp", "nav", "script"],
     uses=["objectives", "routes"],
@@ -309,8 +331,14 @@ def doors(files: MapFiles) -> Mapping[str, object]:
     route_stages = files.output("routes")["stages"]
     assert isinstance(stages, list)
     assert isinstance(route_stages, list)
-    attach_context(items, load_nav(files.path("nav")), stages, route_stages)
+    nav = load_nav(files.path("nav"))
+    attach_context(items, nav, stages, route_stages)
+    ladders = read_ladders(files.path("bsp"))
+    match_nav_ladders(ladders, nav)
+    mesh = load_collision_mesh(files.path("bsp"), files.models_root)
     return {
+        "ladders": ladders,
+        "surfaces_outside_nav": reachable_surfaces(mesh, nav),
         "doors": [_clean(i) for i in items if i["group"] == "doors"],
         "breakables": [_clean(i) for i in items if i["group"] == "breakables"],
     }

@@ -26,7 +26,9 @@ by rays on the BSP) says the area of one sees the area of the other; the nav's
 visibility is not used, because it misses real sight lines. A refinement
 function then gets the candidate pairs. The default casts one ray per pair
 between the agents' eyes on the collision mesh and keeps the pairs it does not
-hit. A map without a ray matrix is an error.
+hit. An agent in a crouch-only nav area (attribute `CROUCH`) has its eye at the
+crouched height there, in the ray matrix and in the refinement, and the
+engagement model takes it as a crouched target. A map without a ray matrix is an error.
 
 Extension points. A batch calls its tick hooks after movement and sight on
 every tick: the engagement model and the checkpoint rules plug in there, with
@@ -48,7 +50,7 @@ import numpy.typing as npt
 from mapgen.analyze.output import dumps
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.model.navgraph import CROUCH_SPEED, SPRINT_SPEED, WALK_SPEED
-from mapgen.sim.map import EYE_HEIGHT, SimArea, SimMap
+from mapgen.sim.map import SimArea, SimMap
 
 SCHEMA_NAME: Final = "sim_rounds"
 SCHEMA_VERSION: Final = 1
@@ -92,20 +94,24 @@ class TickHook(Protocol):
     def __call__(self, batch: Batch, sight: Bools) -> None: ...
 
 
-# (map, agent positions R x A x 3, candidate pairs R x A x A) -> pairs that really see each other.
-SightRefiner = Callable[[SimMap, Floats, Bools], Bools]
+# (map, agent positions R x A x 3, agent area indices R x A, candidate pairs R x A x A)
+# -> pairs that really see each other.
+SightRefiner = Callable[[SimMap, Floats, Ints, Bools], Bools]
 
 
 def ray_sight_refiner(mesh: CollisionMesh) -> SightRefiner:
-    """A refinement that keeps the candidate pairs whose eye-to-eye segment crosses nothing in `mesh`."""
+    """A refinement that keeps the candidate pairs whose eye-to-eye segment crosses nothing in `mesh`.
 
-    def refine(sim_map: SimMap, positions: Floats, candidates: Bools) -> Bools:
+    Each eye is at the height of the agent's area (`mapgen.sim.map.eye_height`): crouched in a crouch-only area."""
+
+    def refine(sim_map: SimMap, positions: Floats, areas: Ints, candidates: Bools) -> Bools:
         sight = np.zeros_like(candidates)
         r, i, j = np.nonzero(candidates)
         if len(r) == 0:
             return sight
-        eye = np.array([0.0, 0.0, EYE_HEIGHT])
-        segments = np.stack([positions[r, i] + eye, positions[r, j] + eye], axis=1)
+        eyes = positions.copy()
+        eyes[..., 2] += sim_map.eye_heights[areas]
+        segments = np.stack([eyes[r, i], eyes[r, j]], axis=1)
         sight[r, i, j] = mesh.visible_many(segments)
         return sight
 
@@ -445,7 +451,7 @@ class Batch:
         enemies = self.team[:, None] != self.team[None, :]
         living = self.alive[:, :, None] & self.alive[:, None, :]
         candidates = (bits != 0) & enemies[None] & living & ~self.round_over[:, None, None]
-        sight = self.refine_sight(self.sim_map, self.positions, candidates)
+        sight = self.refine_sight(self.sim_map, self.positions, self.area_index, candidates)
         new = sight.any(axis=2) & np.isnan(self.first_seen_time)
         self.first_seen_time = np.where(new, now, self.first_seen_time)
         self.first_seen_enemy = np.where(new, np.argmax(sight, axis=2), self.first_seen_enemy)

@@ -75,7 +75,7 @@ from mapgen.sim.core import (
     expand_route,
 )
 from mapgen.sim.engagement import DEFAULT_PARAMS
-from mapgen.sim.map import SimMap
+from mapgen.sim.map import SimMap, crouch_only
 from mapgen.sim.policy import DECISION_STEP, TeamObservations, TeamOrders
 from mapgen.sim.settings import ROUND_SERVER, EngagementParams, GameSettings
 
@@ -1075,6 +1075,9 @@ class JaxEngagement:
         self._half = jnp.asarray([p.lookup("half_distance", w) for w in self.weapons], f)
         self._shooter = jnp.asarray([p.lookup("shooter_stance", s) for s in stances], f)
         self._target = jnp.asarray([p.lookup("target_stance", s) for s in stances], f)
+        # A player in a crouch-only area is crouched there, so it is a crouched target whatever its gait.
+        self._crouch_only = jnp.asarray(crouch_only(batch.sim_map))
+        self._crouch_target = jnp.asarray(p.lookup("target_stance", "crouch"), f)
         reactions = self.reactions or (p.reaction_time,) * count
         self._ready_at = jnp.asarray([r - TICK / 2 for r in reactions], f)
         rounds = batch.alive.shape[0]
@@ -1088,7 +1091,8 @@ class JaxEngagement:
         has = ready.any(axis=1)
         # The square root of the one distance each shooter's rate needs, not of the whole matrix.
         d = jnp.sqrt(jnp.take_along_axis(squared, nearest[:, None], axis=1)[:, 0])
-        rate = self._rate * self._shooter * self._target[nearest] / (1 + (d / self._half) ** 2)
+        target = jnp.where(self._crouch_only[core["area_index"]], self._crouch_target, self._target)
+        rate = self._rate * self._shooter * target[nearest] / (1 + (d / self._half) ** 2)
         chance = jnp.where(has, 1 - jnp.exp(-rate * TICK), 0.0)
         shot = has & (jax.random.uniform(key, (len(self.weapons),)) < chance) & ~core["round_over"]
         hits = jnp.zeros(len(self.weapons), bool).at[nearest].max(shot)

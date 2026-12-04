@@ -174,7 +174,7 @@
         "max": 122218.0,
         "median": 9978.0,
         "min": 767.0,
-        "q1": 2051.0,
+        "q1": 2054.0,
         "q3": 28312.0
       },
       "sightlines.longest_sightline_distribution.max": {
@@ -389,11 +389,11 @@
       },
       "objective-profile.stages.defender_view.positions": {
         "count": 106,
-        "max": 8843.0,
-        "median": 3355.0,
+        "max": 8839.0,
+        "median": 3354.0,
         "min": 415.0,
-        "q1": 2211.75,
-        "q3": 4870.0
+        "q1": 2206.5,
+        "q3": 4852.0
       },
       "objective-profile.stages.defender_view.seeing": {
         "count": 106,
@@ -446,7 +446,7 @@
       "routes.stages.attacker.travel_time": {
         "count": 104,
         "max": 60.987926,
-        "median": 15.422493,
+        "median": 15.498254,
         "min": 3.907268,
         "q1": 10.290693,
         "q3": 20.113288
@@ -470,7 +470,7 @@
       "routes.stages.defender_lead": {
         "count": 104,
         "max": 60.987926,
-        "median": 15.422493,
+        "median": 15.498254,
         "min": 3.907268,
         "q1": 10.290693,
         "q3": 20.113288
@@ -478,10 +478,10 @@
       "spawn_safety.stages.attacker_spawn.enemy_reachable_area_count": {
         "count": 106,
         "max": 10500.0,
-        "median": 4586.0,
+        "median": 4577.5,
         "min": 2948.0,
         "q1": 3854.0,
-        "q3": 7533.75
+        "q3": 7532.75
       },
       "spawn_safety.stages.attacker_spawn.sightline.distance": {
         "count": 99,
@@ -525,11 +525,11 @@
       },
       "spawn_safety.stages.defender_spawn.enemy_reachable_area_count": {
         "count": 106,
-        "max": 10496.0,
+        "max": 10492.0,
         "median": 2763.5,
         "min": 0.0,
         "q1": 1547.0,
-        "q3": 4078.5
+        "q3": 4076.25
       },
       "spawn_safety.stages.defender_spawn.sightline.distance": {
         "count": 99,
