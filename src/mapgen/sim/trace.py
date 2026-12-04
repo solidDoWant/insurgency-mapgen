@@ -172,7 +172,7 @@ def _parse_v1(top: Mapping[str, object]) -> RoundRecord:
 
 
 def _document(path: Path) -> object:
-    """The document in the file at `path`: gzip-compressed or plain JSON (at most `MAX_FILE_BYTES`) or a Parquet copy."""
+    """The document in the file at `path`: plain or gzip JSON (at most `MAX_FILE_BYTES`) or a Parquet copy."""
     if is_parquet(path):
         try:
             return read_document(path)

@@ -41,7 +41,7 @@ One JSON file for each round. Schema `human-trace`, version `1`.
 
 ### Files
 
-A server writes one file for each round: `<round>.trace.json.gz`, a gzip-compressed JSON object as described below. A converter (`mapgen trace convert`) writes a Parquet copy of the same round, `<round>.trace.parquet` (see [Parquet layout](#parquet-layout)). The reader accepts either.
+A server writes one file for each round: `<round>.trace.json.gz`, a gzip-compressed JSON object as described below. A converter (`mapgen trace convert`) writes a Parquet copy of the same round as three files (see [Parquet layout](#parquet-layout)). The reader accepts either.
 
 ### Top level
 
@@ -148,15 +148,19 @@ Unknown event types are refused.
 
 ### Parquet layout
 
-The Parquet copy holds the same data in three tables, written as three files with a shared prefix: `<round>.samples.parquet`, `<round>.events.parquet` and `<round>.players.parquet`. Each file's key-value metadata holds `trace` as JSON: every top-level key of the round except `players` and `events` (so `schema`, `version`, `round`, `settings` and the rest).
+The Parquet copy holds the same data in three tables. A Parquet file holds one table, so the copy is three files with a shared prefix: `<round>.samples.parquet`, `<round>.events.parquet` and `<round>.players.parquet`. The name `<round>.trace.parquet` stands for all three: the reader and the converter take it and use the three files. Each file's key-value metadata holds `trace` as JSON: every top-level key of the round except `players` and `events` (so `schema`, `version`, `round`, `settings` and the rest). The three files have the same `trace`.
 
-- `samples`: one row per sample. Columns `player` (string), `life` (int32, the life's index), `t` (float32), then the 15 sample fields under their names (floats as float32, ints as int8 or int16, `weapon` as a dictionary-encoded string).
-- `events`: one row per event. Columns `t` (float32), `type` (dictionary string), then one nullable column for every event field in the table above, typed as listed. Positions and directions are list columns (`origin`, `dir`, `pos`, `pellets`); `kit` is a JSON string.
-- `players`: one row per life. Columns `player`, `bot`, `team`, `life`, `start`, `end`, `died`, `class`, `primary`, `primary_attachments` (list of strings), `secondary`, `explosives` (JSON string), `armor`, and `mags` (JSON string of the life's `mags` list).
+- `samples`: one row per sample, in time order for each life. Columns `player` (string), `life` (int32, the life's index), `t` (float64), then the 15 sample fields under their names: `x` to `vz` float64, `stance`, `lean`, `sprint`, `buttons` and `health` int8, `weapon` a dictionary-encoded string, `clip` int16.
+- `events`: one row per event, in time order. Columns `t` (float64), `type` (dictionary-encoded string), then one nullable column for every event field in the table above: `player`, `attacker`, `victim`, `by`, `kind` and `reason` strings; `weapon` a dictionary-encoded string; `origin`, `dir` and `pos` lists of float64; `pellets` a list of lists of float64; `spread` and `amount` float64; `hitgroup` and `stage` int8; `clip`, `mag_out`, `mag_in` and `attackers_alive` int16; `interrupted` boolean; `kit` the kit object as a JSON string. A column is null when the event's type does not have that field, when an optional field is left out, and when `attacker` or `by` is `null`.
+- `players`: one row per life, in the order of `players` and then of `lives`. Columns `player` (string), `bot` (boolean), `team` (int8), `life` (int32), `start` and `end` (float64), `died` (boolean), `class`, `primary`, `secondary` and `armor` (strings), `primary_attachments` (list of strings), `explosives` (JSON string of the kit's `explosives`) and `mags` (JSON string of the life's `mags` list). A player with no lives has one row with only `player`, `bot` and `team`; the other columns are null.
+
+Times and floats are float64, not float32, so the copy holds the same values as the JSON and reads back into the same structures.
+
+The reader checks each file before it reads the rows: at most 1 GiB, at most as many rows as the JSON limits allow, and exactly the columns and types above. Then it rebuilds the JSON document and checks it with the same rules as a JSON file. A column that the event's type does not have must be null.
 
 ### Index row
 
-A server that stores traces in object storage also writes one database row per round, so traces can be found without listing the bucket. Suggested columns: `round`, `session`, `map`, `mode`, `started_at`, `round_seconds`, `stages`, `players` (count of people), `bots` (count), `version`, `json_key` and `parquet_key` (object keys; `parquet_key` empty until the copy exists). mapgen doesn't read this row.
+A server that stores traces in object storage also writes one database row per round, so traces can be found without listing the bucket. Suggested columns: `round`, `session`, `map`, `mode`, `started_at`, `round_seconds`, `stages`, `players` (count of people), `bots` (count), `version`, `json_key` and `parquet_key` (object keys; `parquet_key` empty until the copy exists). `parquet_key` is the shared prefix of the three Parquet files, for example `traces/<round>`: add `.samples.parquet`, `.events.parquet` or `.players.parquet` to get each file. mapgen doesn't read this row.
 
 ## How the reader compares it
 
@@ -164,7 +168,11 @@ The engine logs one position every 5 seconds. The reader takes the same steps: a
 
 Any error raises `TraceError` with the file and the field.
 
-`read_trace` reads version 1 and version 2 JSON, plain or gzip-compressed. It does not read the Parquet copy yet. `mapgen.sim.trace.load_trace` reads all of a version 2 file into typed structures (`mapgen.sim.trace_v2.HumanTrace`). The synthetic fixture `tests/fixtures/human_trace/round_v2.json.gz` has every event type. `tests/fixtures/src/build_human_trace.py` writes it.
+`read_trace` reads version 1 and version 2 JSON, plain or gzip-compressed, and the Parquet copy of version 2. To read a Parquet copy, give the path of one of its three files or `<round>.trace.parquet`. `mapgen.sim.trace.load_trace` reads all of a version 2 file into typed structures (`mapgen.sim.trace_v2.HumanTrace`). The synthetic fixture `tests/fixtures/human_trace/round_v2.json.gz` has every event type. `tests/fixtures/src/build_human_trace.py` writes it.
+
+## Converting to Parquet
+
+`mapgen trace convert <round>.trace.json.gz OUT` checks a version 2 trace with the rules below and writes `OUT.samples.parquet`, `OUT.events.parquet` and `OUT.players.parquet`. It prints the three paths. `OUT` can also end in `.trace.parquet`: `mapgen trace convert r.trace.json.gz out/r.trace.parquet` writes `out/r.samples.parquet` and the other two. If the trace is not valid, the command prints the error, writes nothing and exits with status 1. The same input gives the same bytes. The command needs only the `mapgen` package and its dependencies, so tug2 can run it as is.
 
 ## Limits the reader checks
 

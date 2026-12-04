@@ -33,7 +33,7 @@ MAX_ROWS: Final = {"samples": MAX_SAMPLES, "events": MAX_EVENTS, "players": MAX_
 
 _F64 = pa.float64()
 _POINT = pa.list_(_F64)
-SAMPLE_COLUMNS: Final = (
+SAMPLE_COLUMNS: Final[tuple[tuple[str, pa.DataType], ...]] = (
     ("x", _F64),
     ("y", _F64),
     ("z", _F64),
@@ -50,9 +50,15 @@ SAMPLE_COLUMNS: Final = (
     ("clip", pa.int16()),
     ("health", pa.int8()),
 )
-SAMPLES: Final = pa.schema([("player", pa.string()), ("life", pa.int32()), ("t", _F64), *SAMPLE_COLUMNS])
+_SAMPLE_FIELDS: list[tuple[str, pa.DataType]] = [
+    ("player", pa.string()),
+    ("life", pa.int32()),
+    ("t", _F64),
+    *SAMPLE_COLUMNS,
+]
+SAMPLES: Final = pa.schema(_SAMPLE_FIELDS)
 # One nullable column for every event field; `kit` is the kit object as JSON.
-EVENT_COLUMNS: Final = (
+EVENT_COLUMNS: Final[tuple[tuple[str, pa.DataType], ...]] = (
     ("player", pa.string()),
     ("attacker", pa.string()),
     ("victim", pa.string()),
@@ -75,28 +81,30 @@ EVENT_COLUMNS: Final = (
     ("attackers_alive", pa.int16()),
     ("reason", pa.string()),
 )
-EVENTS_SCHEMA: Final = pa.schema(
-    [("t", _F64), ("type", pa.dictionary(pa.int32(), pa.string())), *EVENT_COLUMNS]
-)
+_EVENT_FIELDS: list[tuple[str, pa.DataType]] = [
+    ("t", _F64),
+    ("type", pa.dictionary(pa.int32(), pa.string())),
+    *EVENT_COLUMNS,
+]
+EVENTS_SCHEMA: Final = pa.schema(_EVENT_FIELDS)
 # One row for each life; a player with no life has one row whose life columns are null.
-PLAYERS: Final = pa.schema(
-    [
-        ("player", pa.string()),
-        ("bot", pa.bool_()),
-        ("team", pa.int8()),
-        ("life", pa.int32()),
-        ("start", _F64),
-        ("end", _F64),
-        ("died", pa.bool_()),
-        ("class", pa.string()),
-        ("primary", pa.string()),
-        ("primary_attachments", pa.list_(pa.string())),
-        ("secondary", pa.string()),
-        ("explosives", pa.string()),
-        ("armor", pa.string()),
-        ("mags", pa.string()),
-    ]
-)
+_PLAYER_FIELDS: list[tuple[str, pa.DataType]] = [
+    ("player", pa.string()),
+    ("bot", pa.bool_()),
+    ("team", pa.int8()),
+    ("life", pa.int32()),
+    ("start", _F64),
+    ("end", _F64),
+    ("died", pa.bool_()),
+    ("class", pa.string()),
+    ("primary", pa.string()),
+    ("primary_attachments", pa.list_(pa.string())),
+    ("secondary", pa.string()),
+    ("explosives", pa.string()),
+    ("armor", pa.string()),
+    ("mags", pa.string()),
+]
+PLAYERS: Final = pa.schema(_PLAYER_FIELDS)
 SCHEMAS: Final = {"samples": SAMPLES, "events": EVENTS_SCHEMA, "players": PLAYERS}
 LIFE_COLUMNS: Final = ("start", "end", "died", "class", "primary", "primary_attachments", "secondary")
 
@@ -138,13 +146,13 @@ def _tables(document: Mapping[str, Any]) -> dict[str, pa.Table]:
                     samples["t"].append(life["start"] + i * step)
                     for (name, _), value in zip(SAMPLE_COLUMNS, sample, strict=True):
                         samples[name].append(value)
-            for name in players:
-                players[name].append(row.get(name))
+            for name, column in players.items():
+                column.append(row.get(name))
     events: dict[str, list[Any]] = {field.name: [] for field in EVENTS_SCHEMA}
     for event in document["events"]:
-        for name in events:
+        for name, column in events.items():
             value = event.get(name)
-            events[name].append(_dumps(value) if name == "kit" and value is not None else value)
+            column.append(_dumps(value) if name == "kit" and value is not None else value)
     return {
         "samples": pa.Table.from_pydict(samples, schema=SAMPLES),
         "events": pa.Table.from_pydict(events, schema=EVENTS_SCHEMA),
@@ -173,7 +181,9 @@ def _read_table(path: Path, name: str) -> tuple[pa.Table, bytes]:
                 raise TraceError(f"{name}: more than {MAX_ROWS[name]} rows")
             schema = parquet.schema_arrow
             if not schema.remove_metadata().equals(SCHEMAS[name]):
-                raise TraceError(f"{name}: the columns are not {', '.join(SCHEMAS[name].names)} with the documented types")
+                raise TraceError(
+                    f"{name}: the columns are not {', '.join(SCHEMAS[name].names)} with the documented types"
+                )
             header = (schema.metadata or {}).get(METADATA_KEY)
             if header is None:
                 raise TraceError(f"{name}: no trace metadata")

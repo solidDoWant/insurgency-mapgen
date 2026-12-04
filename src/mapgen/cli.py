@@ -72,7 +72,6 @@ from mapgen.geometry.collision import load_collision_mesh
 from mapgen.geometry.displacement import DisplacementError
 from mapgen.geometry.phy import PhyError
 from mapgen.model.botlog import BotLogError, read_log
-from mapgen.sim.trace import TraceError, convert_trace
 from mapgen.model.bsp_entities import BspEntityError, merge_script_entities, read_bsp_entities
 from mapgen.model.bsp_file import BspFormatError
 from mapgen.model.mapscript import MapScriptError, read_map_script
@@ -108,6 +107,7 @@ from mapgen.sim.confirm import calibration_input, read_genome, read_report
 from mapgen.sim.exploit import ExploitSearch, read_archive
 from mapgen.sim.map import SIM_CACHE_ENV, SimMapError, build_sim_map, read_sim_map, sim_cache_dir, write_sim_map
 from mapgen.sim.screen import SCREEN_ROUNDS, ScreenError, SimScreen, read_thresholds, thresholds_from_corpus
+from mapgen.sim.trace import TraceError, convert_trace
 from mapgen.sim.workload import WorkloadError, objective_scenario
 from mapgen.spec import findings_document, lint_file, lint_text, parse_spec, render_findings
 from mapgen.spec.lint import load_yaml
