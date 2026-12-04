@@ -111,6 +111,13 @@ from mapgen.sim.calibrate import (
     write_report,
 )
 from mapgen.sim.calibrate import calibrate as calibrate_maps
+from mapgen.sim.calibration_inputs import (
+    STATUS_SCHEMA,
+    current_simulator_inputs,
+    read_baselines,
+    stale_inputs,
+)
+from mapgen.sim.calibration_inputs import warning as stale_warning
 from mapgen.sim.confirm import calibration_input, read_genome, read_report
 from mapgen.sim.exploit import ExploitSearch, read_archive
 from mapgen.sim.map import SIM_CACHE_ENV, SimMapError, build_sim_map, read_sim_map, sim_cache_dir, write_sim_map
@@ -226,7 +233,13 @@ def _sim_choice(arguments: argparse.Namespace) -> tuple[SimMode, SimScreen | Non
     """The simulator mode of the flags and its screen, which reads the thresholds file."""
     if not (arguments.sim or arguments.sim_shadow):
         return "off", None
-    return ("screen" if arguments.sim else "shadow"), SimScreen(read_thresholds(arguments.sim_thresholds))
+    thresholds = read_thresholds(arguments.sim_thresholds)
+    recorded = thresholds.get("calibration_inputs")
+    if recorded is not None:
+        changed = stale_inputs(recorded, current_simulator_inputs())
+        if changed:
+            print(f"mapgen: warning: {arguments.sim_thresholds}: {stale_warning(changed)}", file=sys.stderr)
+    return ("screen" if arguments.sim else "shadow"), SimScreen(thresholds)
 
 
 def _generate(arguments: argparse.Namespace) -> int:
@@ -1172,6 +1185,11 @@ def _sim_render(arguments: argparse.Namespace) -> int:
 
 
 def _sim_calibrate(arguments: argparse.Namespace) -> int:
+    if arguments.status is not None:
+        return _sim_calibrate_status(arguments)
+    if arguments.engine_dir is None:
+        print("mapgen: calibrate needs ENGINE_DIR (or --status REPORT)", file=sys.stderr)
+        return 2
     try:
         inputs = load_inputs(arguments.engine_dir, arguments.corpus or default_corpus_dir())
         document = calibrate_maps(
@@ -1198,6 +1216,24 @@ def _sim_calibrate(arguments: argparse.Namespace) -> int:
             file=sys.stderr,
         )
     return 0
+
+
+def _sim_calibrate_status(arguments: argparse.Namespace) -> int:
+    """Name the inputs of a calibration report that have changed; exit 1 when there is one."""
+    try:
+        report = json.loads(arguments.status.read_text(encoding="utf-8"))
+        current = current_simulator_inputs()
+        if arguments.engine_dir is not None:
+            found = read_baselines(arguments.engine_dir)
+            current["maps"] = sorted(found)
+            current["baselines"] = found
+        recorded = report.get("inputs") if isinstance(report, dict) else None
+        changed = stale_inputs(recorded, current)
+    except (*INPUT_ERRORS, OSError) as error:
+        print(f"mapgen: {error}", file=sys.stderr)
+        return 2
+    sys.stdout.buffer.write(dumps({"schema": STATUS_SCHEMA, "stale": bool(changed), "changed": changed}))
+    return 1 if changed else 0
 
 
 def _sim_confirm_plan(arguments: argparse.Namespace) -> int:
@@ -1271,6 +1307,8 @@ def _sim_thresholds(arguments: argparse.Namespace) -> int:
         corpus = arguments.corpus or default_corpus_dir()
         bsps = [corpus / n / f"{n}.bsp" for n in sorted(p.name for p in corpus.iterdir() if p.is_dir())]
         document = thresholds_from_corpus([b for b in bsps if b.is_file()], vector, rounds=arguments.rounds)
+        if isinstance(report.get("inputs"), dict):
+            document["calibration_inputs"] = report["inputs"]
         arguments.out.parent.mkdir(parents=True, exist_ok=True)
         arguments.out.write_bytes(dumps(document))
     except (ScreenError, *INPUT_ERRORS, OSError, KeyError, TypeError) as error:
@@ -1495,7 +1533,16 @@ def _add_sim_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParse
             "Reads <corpus>/<map>/<map>.bsp and its nav and script. Prints the path of the report."
         ),
     )
-    calibrate.add_argument("engine_dir", type=Path, help="the engine telemetry folder")
+    calibrate.add_argument("engine_dir", type=Path, nargs="?", default=None, help="the engine telemetry folder")
+    calibrate.add_argument(
+        "--status",
+        type=Path,
+        metavar="REPORT",
+        help=(
+            "do not fit: compare the current inputs with the inputs of this calibration report and print the ones "
+            "that changed as JSON; exits 1 when one changed. With ENGINE_DIR it also compares the baselines"
+        ),
+    )
     calibrate.add_argument("--corpus", type=Path, default=None, help="the corpus folder (default: the usual corpus)")
     calibrate.add_argument("--out", type=Path, default=Path("calibration.json"), help="the report file")
     calibrate.add_argument("--seed", type=int, default=FIT_SEED, help="seed of the fit and of the simulated rounds")

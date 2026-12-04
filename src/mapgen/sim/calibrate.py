@@ -30,7 +30,7 @@ import json
 import math
 from collections import Counter
 from collections.abc import Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Final
 
@@ -46,6 +46,7 @@ from mapgen.build.rules import ROUND_SERVER, ServerRules, rule_mismatches, rule_
 from mapgen.build.suspect import suspect_reasons
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.model.botlog import BotLogError, parse_log, read_log
+from mapgen.sim.calibration_inputs import inputs_block, summary_inputs
 from mapgen.sim.jaxplay import KillLog, Played, SampleLog, kills_of, play, ray_map
 from mapgen.sim.jaxstock import FIT_PARAMETERS, FitInputs, fit_inputs, stock_policies
 from mapgen.sim.map import SimMap
@@ -54,7 +55,7 @@ from mapgen_trace.record import SAMPLE_SECONDS, RoundRecord
 from mapgen_trace.record import objectives as _objectives
 
 SCHEMA_NAME: Final = "sim-calibration"
-SCHEMA_VERSION: Final = 2
+SCHEMA_VERSION: Final = 3
 CELL: Final = 64.0
 # The fit measures occupancy and kills on coarser cells: the exact transport cost grows with the cells squared.
 FIT_CELL: Final = 256.0
@@ -104,6 +105,11 @@ COMPARED_RULES: Final = (
 )
 
 
+def played_rules_block() -> dict[str, object]:
+    """The profile and the compared rule values the simulator plays."""
+    return {"profile": ROUND_SERVER, **{n: simulator_rules(1).rules[n].value for n in COMPARED_RULES}}
+
+
 def run_rule_mismatches(summary: object, played: ServerRules) -> list[str]:
     """What differs between the rules a baseline summary records and the rules the simulator plays.
 
@@ -130,6 +136,8 @@ class EngineRun:
     suspect_reasons: tuple[str, ...] = ()
     # The team that won each round (`security`, `insurgent`), `None` for a round with no Round_Win line.
     winners: tuple[str | None, ...] = ()
+    # What the run's summary records of how it was made (`mapgen.sim.calibration_inputs.summary_inputs`).
+    inputs: dict[str, object] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -332,7 +340,9 @@ def load_run(directory: Path, stages: int) -> EngineRun:
         )
     winners = tuple(round_winner(directory, i, e) for i, e in enumerate(rounds, 1))
     flagged = _stored_suspect(summary, rounds, winners)
-    return EngineRun(directory.name, tuple(records), rule_values(summary) is not None, flagged, winners)
+    return EngineRun(
+        directory.name, tuple(records), rule_values(summary) is not None, flagged, winners, summary_inputs(summary)
+    )
 
 
 def side_counts(directory: Path) -> tuple[int, int]:
@@ -566,6 +576,7 @@ def calibrate(
     `confirmation` (from `mapgen.sim.confirm.calibration_input`) is carried into the report unchanged: the
     engine's disagreements with simulated strategies are read next to the fit and do not change it.
     """
+    inputs = inputs_block({m.name: {r.name: r.inputs for r in m.runs} for m in maps}, played_rules_block())
     suspect_baselines = {
         m.name: {r.name: list(r.suspect_reasons) for r in m.runs if r.suspect_reasons}
         for m in sorted(maps, key=lambda m: m.name)
@@ -641,6 +652,7 @@ def calibrate(
     return {
         **extra,
         "schema": {"name": SCHEMA_NAME, "version": SCHEMA_VERSION},
+        "inputs": inputs,
         "defender_policy": DEFENDER_POLICY,
         "fit_cost": dict(FIT_COST),
         "suspect": suspect,
