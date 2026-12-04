@@ -10,9 +10,11 @@
 // answer drives; there the wall takes the place of the target player (FireControlTarget). Its move is
 // held at zero, so the gate's sidestep cannot clear the line. Then the
 // teammate moves to measure_fire_aside, off the line, and the shooter holds fire for as many
-// commands again. One measure line gives the shots of each phase and the bullet hits on the teammate:
-// the gate passes when the blocked phase fires nothing and hits no one, and the clear phase fires,
-// which shows that the blocked phase held fire because of the teammate and not for another reason.
+// commands again. One measure line gives the shots of each phase, the bullet hits on the teammate and
+// the blocked-phase commands in which the teammate stood in the line: the gate passes when the blocked
+// phase fires nothing and hits no one, and the clear phase fires, which shows that the blocked phase
+// held fire because of the teammate and not for another reason. A blocked phase in which the teammate
+// never stood in the line tested nothing, so the step then fails with teammate_never_in_line.
 // Every wait of the test is bounded: a test that cannot start within FIRE_CONTROL_WAIT_SECONDS, or
 // whose stations are missing, ends failed with its reason. The test closes with a step line (name
 // fire_control) and the measure_done line that ends the run, whether it passed or failed.
@@ -45,6 +47,8 @@ int g_fcCommands = 0;
 int g_fcBlockedShots = 0;
 int g_fcTeammateHits = 0;
 int g_fcClearShots = 0;
+// The blocked-phase commands in which the teammate stood closer to the line than the gate's radius.
+int g_fcInLine = 0;
 // The shooter's magazine before its last command, -1 when unknown.
 int g_fcClip = -1;
 float g_fcStations[4][3];
@@ -67,6 +71,7 @@ void FireControlReset()
     g_fcBlockedShots = 0;
     g_fcTeammateHits = 0;
     g_fcClearShots = 0;
+    g_fcInLine = 0;
     g_fcClip = -1;
 }
 
@@ -238,10 +243,15 @@ void FireControlRunCmdPost(int client)
     // gate's radius: a blocked phase that fires nothing means something only while this stays inside it.
     float eye[3];
     GetClientEyePosition(client, eye);
+    float miss = BodyMiss(FireControlPuppet(FIRE_CONTROL_TEAMMATE), eye, g_fcStations[FIRE_CONTROL_TARGET]);
+    float radius = LineOfFireRadius(client);
+    if (g_fcState == FIRE_CONTROL_BLOCKED && miss < radius)
+    {
+        g_fcInLine++;
+    }
     LogToGame("mapgen_puppet fire_control_command uid=%d phase=%s command=%d teammate_miss=%.1f radius=%.1f clip=%d",
-        GetClientUserId(client), g_fcState == FIRE_CONTROL_BLOCKED ? "blocked" : "clear", g_fcCommands,
-        BodyMiss(FireControlPuppet(FIRE_CONTROL_TEAMMATE), eye, g_fcStations[FIRE_CONTROL_TARGET]),
-        LineOfFireRadius(client), clip);
+        GetClientUserId(client), g_fcState == FIRE_CONTROL_BLOCKED ? "blocked" : "clear", g_fcCommands, miss,
+        radius, clip);
     if (g_fcCommands < FIRE_CONTROL_COMMANDS)
     {
         return;
@@ -257,11 +267,19 @@ void FireControlRunCmdPost(int client)
     char map[64];
     GetCurrentMap(map, sizeof(map));
     int uid = GetClientUserId(client);
-    LogToGame("mapgen_puppet measure fire_control map=%s uid=%d teammate=%d commands=%d blocked_shots=%d teammate_hits=%d clear_shots=%d",
+    LogToGame("mapgen_puppet measure fire_control map=%s uid=%d teammate=%d commands=%d blocked_shots=%d teammate_hits=%d clear_shots=%d in_line=%d",
         map, uid, GetClientUserId(FireControlPuppet(FIRE_CONTROL_TEAMMATE)), FIRE_CONTROL_COMMANDS,
-        g_fcBlockedShots, g_fcTeammateHits, g_fcClearShots);
-    LogToGame("mapgen_puppet measure step map=%s uid=%d name=fire_control weapon=none status=ok reason=none tries=1 failed=0",
-        map, uid);
+        g_fcBlockedShots, g_fcTeammateHits, g_fcClearShots, g_fcInLine);
+    if (g_fcInLine == 0)
+    {
+        LogToGame("mapgen_puppet measure step map=%s uid=%d name=fire_control weapon=none status=failed reason=teammate_never_in_line tries=1 failed=1",
+            map, uid);
+    }
+    else
+    {
+        LogToGame("mapgen_puppet measure step map=%s uid=%d name=fire_control weapon=none status=ok reason=none tries=1 failed=0",
+            map, uid);
+    }
     LogToGame("mapgen_puppet measure_done uid=%d tries=1", uid);
     g_fcState = FIRE_CONTROL_DONE;
 }

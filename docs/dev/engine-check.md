@@ -11,7 +11,7 @@ The build service runs the check (`POST /engine-checks`, see [build-gateway.md](
 One round server takes too long to do every measurement. So `mapgen.build.engine_check` splits the check into runs on at most 3 round servers. The round servers play at the same time. These are the runs:
 
 - `measure-1` and `measure-2` do the measurement steps. They split the weapons between them. `measure-1` also does the jump and mantle tries.
-- `aim` does the aim test: 5 standing rounds for each weapon at 8 views (the yaws 0, 90, 180 and 270, at the pitches 0 and -20). After it, `fire-control` does the fire-control test on the same round server, with 2 puppets. The target of that test is a point on a wall, because coop keeps every puppet on Security.
+- `aim` does the aim test: 5 standing rounds for each weapon at 8 views (the yaws 0, 90, 180 and 270, at the pitches 0 and -20). The bullets strike the aim wall, a wall of `fixture_measure` that takes bullet damage. The plugin logs where each bullet strikes it. After it, `fire-control` does the fire-control test on the same round server, with 2 puppets. The target of that test is a point on a wall, because coop keeps every puppet on Security.
 
 Every run plays at `host_timescale 4`. The plugin measures in game time, so the values do not change with the timescale.
 
@@ -54,7 +54,7 @@ You need the game log of a measurement run on `fixture_measure` and the weapon c
    python -m mapgen.build.measure GAME.log classes.json --out measure.json
    ```
 
-2. If the run held the views of the aim test, read the bullet lines (see [`puppet-protocol.md`](puppet-protocol.md), "Aim test"):
+2. If the run held the views of the aim test, read the `wall_hit` lines (see [`puppet-protocol.md`](puppet-protocol.md), "Aim test"):
 
    ```text
    python -m mapgen.build.aim GAME.log --out aim.json
@@ -78,7 +78,7 @@ The comparator exits with 0 when the check passes, 1 when it fails, and 2 when i
 - `reload.WEAPON.KIND.seconds` and `reload.WEAPON.KIND.clip_after`
 - `reload_round.WEAPON.seconds`
 - `round_by_round.WEAPON.first_round_seconds`, `round_by_round.WEAPON.round_seconds` and `round_by_round.WEAPON.chamber_seconds`
-- `fire_control.blocked_shots`, `fire_control.teammate_hits` and `fire_control.fired_when_clear`: the fire-control test (see [`puppet-protocol.md`](puppet-protocol.md), "Measurement lines"). The gate is right when the first two are 0 and the last is `yes`.
+- `fire_control.blocked_shots`, `fire_control.teammate_hits` and `fire_control.fired_when_clear`: the fire-control test (see [`puppet-protocol.md`](puppet-protocol.md), "Measurement lines"). The gate is right when the first two are 0 and the last is `yes`. These values count only if the teammate stood in the line of fire in at least one command of the blocked phase (`fire_control.in_line_commands` in `measure.json`).
 - `aim`: the aim test. It is right when `aim.json` passes.
 
 The result is one of these:
@@ -89,6 +89,7 @@ The result is one of these:
 - `pending`: the value is not measured yet. The check does not fail.
 - `known_failure`: the value is wrong for a known reason, and it is still wrong. The check does not fail.
 - `no_data`: the results have no data for a `known_failure` value, or the aim test has no view. The check fails. A known failure must show its wrong value. Without data, the check cannot see the value become right.
+- `teammate_never_in_line`: `measure.json` has a fire-control result, but `in_line_commands` is 0 or missing. Every `fire_control` value has this result, whatever its status, and the check fails. A gate that never holds a shot gives the same counts when the teammate is never in the line.
 - `now_passes`: a known failure is now right. The check fails until the golden file marks the value `measured`. After that, the check guards the value.
 
 ## Change a golden value

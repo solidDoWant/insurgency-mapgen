@@ -1268,38 +1268,37 @@ def _bullet_source() -> str:
     return (PLUGIN.parent / "mapgen_bullet.inc").read_text()
 
 
-def test_the_plugin_logs_each_bullet_s_real_start_direction_and_impact_point() -> None:
+def test_the_wall_test_logs_where_each_puppet_bullet_strikes_the_aim_wall() -> None:
     source = PLUGIN.read_text()
     bullet = _bullet_source()
+    measure = (PLUGIN.parent / "mapgen_measure.inc").read_text()
     assert '#include "mapgen_bullet.inc"' in source
     assert "images/builder/sourcemod/mapgen_bullet.inc" in (PLUGIN.parents[1] / "Dockerfile").read_text()
-    assert "BulletStart();" in _function(source, "OnPluginStart")
-    assert 'AddTempEntHook("EffectDispatch", BulletEffect);' in _function(bullet, "BulletStart")
-    assert 'FindStringTable("EffectDispatch")' in _function(bullet, "BulletMapStart")
-    assert "BulletMapStart();" in _function(source, "OnMapStart")
+    # The engine's Impact effect never came in a bots-only round, so the plugin no longer listens for it.
+    assert "AddTempEntHook" not in source + bullet
+    assert "FindStringTable" not in source + bullet
+    assert "bullet_impact" not in source + bullet + measure
 
-    # The bullets of the command that is running belong to the puppet that runs it.
-    run = _function(source, "OnPlayerRunCmd")
-    assert run.index("IsPuppet(client)") < run.index("BulletCommandStart(client);") < run.index("Measuring()")
-    post = _function(source, "OnPlayerRunCmdPost")
-    assert post.index("BulletCommandEnd();") < post.index("IsPuppet(client)")
+    # The wall test hooks the aim wall when it begins, once per entity however often it begins.
+    begin = _function(measure, "MeasureBegin")
+    assert begin.index("if (wall)") < begin.index("BulletHookAimWall();")
+    hook = _function(bullet, "BulletHookAimWall")
+    assert 'FindEntityByClassname(entity, "func_breakable")' in hook
+    assert "StrEqual(name, BULLET_AIM_WALL)" in hook
+    assert '#define BULLET_AIM_WALL "measure_aim_wall"' in bullet
+    unhook = hook.index("SDKUnhook(entity, SDKHook_OnTakeDamagePost, BulletWallDamage);")
+    assert unhook < hook.index("SDKHook(entity, SDKHook_OnTakeDamagePost, BulletWallDamage);")
 
-    effect = _function(bullet, "BulletEffect")
-    assert 'StrEqual(effect, "Impact")' in effect
-    assert 'BulletReadVector("m_vStart", start)' in effect
-    assert 'BulletReadVector("m_vOrigin", end)' in effect
-    assert "SubtractVectors(end, start, direction);" in effect
-    # Bounded: at most a fixed number of lines per command, and no trace of its own.
-    assert "g_bulletLines >= BULLET_LINES_PER_COMMAND" in effect
-    assert "g_bulletLines++;" in effect
+    damage = _function(bullet, "BulletWallDamage")
+    assert "(damagetype & BULLET_DAMAGE) == 0" in damage
+    assert "!IsPuppet(attacker)" in damage
     assert "TR_" not in bullet
-    assert re.search(r"#define BULLET_LINES_PER_COMMAND (\d+)", bullet)
-    line = re.search(r'LogToGame\("(mapgen_puppet bullet_impact [^"]*)"', effect)
+    line = re.search(r'LogToGame\("(mapgen_puppet wall_hit [^"]*)"', damage)
     assert line is not None
     assert line.group(1) == (
-        "mapgen_puppet bullet_impact uid=%d weapon=%s start=%.1f,%.1f,%.1f dir=%.4f,%.4f,%.4f"
-        " end=%.1f,%.1f,%.1f eye=%s view=%s t=%.2f"
+        "mapgen_puppet wall_hit uid=%d weapon=%s pos=%.2f,%.2f,%.2f eye=%.2f,%.2f,%.2f view=%.2f,%.2f t=%.2f"
     )
+    assert "damagePosition[0], damagePosition[1], damagePosition[2]" in damage
 
 
 def test_the_plugin_logs_the_damage_position_of_each_bullet_a_puppet_lands() -> None:
@@ -1488,9 +1487,17 @@ def test_each_fire_control_command_logs_how_far_the_teammate_is_from_the_line() 
     )
     # Every command of both phases, before the phase can end.
     assert post.index("g_fcCommands++;") < line < post.index("if (g_fcCommands < FIRE_CONTROL_COMMANDS)")
+    miss = post.index(
+        "float miss = BodyMiss(FireControlPuppet(FIRE_CONTROL_TEAMMATE), eye, g_fcStations[FIRE_CONTROL_TARGET]);"
+    )
+    radius = post.index("float radius = LineOfFireRadius(client);")
     call = post[line : post.index(";", line)]
-    assert "BodyMiss(FireControlPuppet(FIRE_CONTROL_TEAMMATE), eye, g_fcStations[FIRE_CONTROL_TARGET])" in call
-    assert "LineOfFireRadius(client)" in call
+    assert max(miss, radius) < line
+    assert "g_fcCommands, miss," in call
+    assert "radius, clip)" in call
+    # A blocked-phase command with the teammate inside the gate's radius counts as in the line.
+    count = post.index("if (g_fcState == FIRE_CONTROL_BLOCKED && miss < radius)")
+    assert radius < count < post.index("g_fcInLine++;") < line
     readme = (PLUGIN.parent / "README.md").read_text()
     assert "`mapgen_puppet fire_control_command uid=U phase=P command=N teammate_miss=D radius=R clip=C`" in readme
 
@@ -1511,13 +1518,21 @@ def test_the_fire_control_test_counts_shots_with_the_teammate_in_line_and_after_
     assert aside < post.index(line.group(0))
     assert line.group(1) == (
         "mapgen_puppet measure fire_control map=%s uid=%d teammate=%d commands=%d"
-        " blocked_shots=%d teammate_hits=%d clear_shots=%d"
+        " blocked_shots=%d teammate_hits=%d clear_shots=%d in_line=%d"
     )
-    # Then the step line and the end of the run.
+    assert "g_fcBlockedShots, g_fcTeammateHits, g_fcClearShots, g_fcInLine);" in post
+    # Then the step line, failed when the teammate never stood in the line, and the end of the run.
+    never = post.index("if (g_fcInLine == 0)")
+    failed = post.index(
+        "mapgen_puppet measure step map=%s uid=%d name=fire_control weapon=none status=failed"
+        " reason=teammate_never_in_line tries=1 failed=1"
+    )
     ok = post.index(
         "mapgen_puppet measure step map=%s uid=%d name=fire_control weapon=none status=ok reason=none tries=1 failed=0"
     )
-    assert post.index(line.group(0)) < ok < post.index('"mapgen_puppet measure_done uid=%d tries=1"')
+    done = post.index('"mapgen_puppet measure_done uid=%d tries=1"')
+    assert post.index(line.group(0)) < never < failed < ok < done
+    assert "g_fcInLine = 0;" in _function(control, "FireControlReset")
     hit = _function(control, "FireControlHit")
     assert "g_fcState == FIRE_CONTROL_BLOCKED" in hit
     assert "victim == FireControlPuppet(FIRE_CONTROL_TEAMMATE)" in hit

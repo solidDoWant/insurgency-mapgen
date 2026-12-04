@@ -125,15 +125,15 @@ def _step(name: str, weapon: str = "none") -> str:
 
 def _bullet(yaw: float) -> str:
     return (
-        f"{STAMP} bullet_impact uid=2 weapon=weapon_m4a1 start=0.0,0.0,64.0 dir=1.00000000,0.00000000,0.00000000 "
-        f"end=100.0,0.0,64.0 eye=0.0,0.0,64.0 view=0.00,{yaw:.2f} t=1.25"
+        f"{STAMP} wall_hit uid=2 weapon=weapon_m4a1 pos=100.00,0.00,64.00 eye=0.00,0.00,64.00 "
+        f"view=0.00,{yaw:.2f} t=1.25"
     )
 
 
 DONE = f"{STAMP} measure_done uid=2 tries=3"
 FIRE_CONTROL = (
     f"{STAMP} measure fire_control map={MAP} uid=2 teammate=3 commands=192 "
-    "blocked_shots=0 teammate_hits=0 clear_shots=4"
+    "blocked_shots=0 teammate_hits=0 clear_shots=4 in_line=192"
 )
 RUNS: dict[str, Any] = {
     "measure-1": [f"{STAMP} measure jump_apex map={MAP} uid=2 apex=49.75", _step("jump"), DONE],

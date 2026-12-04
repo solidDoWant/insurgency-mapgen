@@ -540,6 +540,7 @@ void MeasureBegin(int client)
     bool wall = g_measureWall.BoolValue;
     if (wall)
     {
+        BulletHookAimWall();
         char text[256];
         char views[MEASURE_WALL_MAX_VIEWS][32];
         char parts[2][16];
@@ -1654,7 +1655,7 @@ void MeasureWallAct(int client, int &buttons, float elapsed)
 }
 
 // After a command of a wall try: each drop of the clip is a shot, logged with the view the puppet held
-// and both CINSWeapon::FindMuzzle results. The bullet_impact lines of the same command come first.
+// and both CINSWeapon::FindMuzzle results. The wall_hit lines of the same command come first.
 void MeasureWallShot(int client)
 {
     int t = g_measureTry;

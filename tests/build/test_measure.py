@@ -72,7 +72,7 @@ def test_tries_of_one_weapon_and_kind_that_disagree_on_the_clip_after_the_reload
 
 def test_document_names_the_map_and_schema_version() -> None:
     doc = read()
-    assert doc["schema_version"] == 7
+    assert doc["schema_version"] == 8
     assert doc["map"] == "fixture_measure"
 
 
@@ -438,10 +438,10 @@ def test_reload_times_and_interrupt_lines_are_bounded(line: str, ok: bool) -> No
             read_measurements([line], CLASSES)
 
 
-def _fire_control(blocked: int, hits: int, clear: int) -> str:
+def _fire_control(blocked: int, hits: int, clear: int, in_line: int = 192) -> str:
     return (
         f"{PREFIX} fire_control map=m uid=2 teammate=3 commands=192"
-        f" blocked_shots={blocked} teammate_hits={hits} clear_shots={clear}"
+        f" blocked_shots={blocked} teammate_hits={hits} clear_shots={clear} in_line={in_line}"
     )
 
 
@@ -452,13 +452,22 @@ def test_a_run_without_the_fire_control_test_reports_none() -> None:
 @pytest.mark.parametrize(
     ("tries", "expected"),
     [
-        ([(0, 0, 12), (0, 0, 9)], {"tries": 2, "blocked_shots": 0, "teammate_hits": 0, "fired_when_clear": "yes"}),
-        ([(3, 1, 12), (0, 0, 9)], {"tries": 2, "blocked_shots": 3, "teammate_hits": 1, "fired_when_clear": "yes"}),
-        ([(0, 0, 12), (0, 0, 0)], {"tries": 2, "blocked_shots": 0, "teammate_hits": 0, "fired_when_clear": "no"}),
+        (
+            [(0, 0, 12, 192), (0, 0, 9, 190)],
+            {"tries": 2, "blocked_shots": 0, "teammate_hits": 0, "fired_when_clear": "yes", "in_line_commands": 382},
+        ),
+        (
+            [(3, 1, 12, 0), (0, 0, 9, 0)],
+            {"tries": 2, "blocked_shots": 3, "teammate_hits": 1, "fired_when_clear": "yes", "in_line_commands": 0},
+        ),
+        (
+            [(0, 0, 12, 5), (0, 0, 0, 0)],
+            {"tries": 2, "blocked_shots": 0, "teammate_hits": 0, "fired_when_clear": "no", "in_line_commands": 5},
+        ),
     ],
 )
-def test_fire_control_sums_the_blocked_shots_and_hits_and_needs_every_clear_phase_to_fire(
-    tries: list[tuple[int, int, int]], expected: dict[str, object]
+def test_fire_control_sums_the_blocked_shots_hits_and_in_line_commands_and_needs_every_clear_phase_to_fire(
+    tries: list[tuple[int, int, int, int]], expected: dict[str, object]
 ) -> None:
     lines = [_fire_control(*t) for t in tries]
     assert read_measurements(lines, CLASSES)["fire_control"] == expected
@@ -469,6 +478,8 @@ def test_a_fire_control_line_with_a_missing_or_bad_count_is_rejected() -> None:
         read_measurements([_fire_control(0, 0, 1).replace(" clear_shots=1", "")], CLASSES)
     with pytest.raises(MeasureError):
         read_measurements([_fire_control(0, 0, 1).replace("blocked_shots=0", "blocked_shots=-1")], CLASSES)
+    with pytest.raises(MeasureError):
+        read_measurements([_fire_control(0, 0, 1).replace(" in_line=192", "")], CLASSES)
 
 
 def _step(name: str, weapon: str, status: str, reason: str, *, tries: int, failed: int) -> str:

@@ -144,10 +144,10 @@ def _step(name: str, weapon: str = "none") -> str:
 
 
 def _bullet(yaw: float) -> str:
-    # A bullet along world +x, with the view's yaw logged beside it.
+    # A bullet that struck the aim wall along world +x from the eye, with the view's yaw logged beside it.
     return (
-        f"{PREFIX} bullet_impact uid=2 weapon=weapon_m4a1 start=0.0,0.0,64.0 dir=1.00000000,0.00000000,0.00000000 "
-        f"end=100.0,0.0,64.0 eye=0.0,0.0,64.0 view=0.00,{yaw:.2f} t=1.25"
+        f"{PREFIX} wall_hit uid=2 weapon=weapon_m4a1 pos=100.00,0.00,64.00 eye=0.00,0.00,64.00 "
+        f"view=0.00,{yaw:.2f} t=1.25"
     )
 
 

@@ -389,7 +389,6 @@ public void OnPluginStart()
     FireControlCreateConVars();
     MeasurePrepareSwitch();
     MeasurePrepareMagazines();
-    BulletStart();
     AutoExecConfig(true, "mapgen_puppet");
     HookEvent("round_start", Event_RoundStart, EventHookMode_PostNoCopy);
     HookEvent("round_end", Event_RoundEnd, EventHookMode_PostNoCopy);
@@ -518,7 +517,6 @@ public Action Timer_Cost(Handle timer)
 
 public void OnMapStart()
 {
-    BulletMapStart();
     g_puppetCount = 0;
     g_puppetsMade = 0;
     g_createFailed = false;
@@ -1757,7 +1755,6 @@ public void OnGameFrame()
 // The velocity and view the game gave a puppet once a user command ran.
 public void OnPlayerRunCmdPost(int client, int buttons)
 {
-    BulletCommandEnd();
     if (!IsPuppet(client) || !IsPlayerAlive(client))
     {
         return;
@@ -1874,8 +1871,8 @@ void NoteShot(int client, int buttons)
     }
     char name[64];
     GetClientWeapon(client, name, sizeof(name));
-    // Both FindMuzzle results, read once the command fired, so a reader sees which one the bullet
-    // (the bullet_impact line of the same command) follows.
+    // Both FindMuzzle results, read once the command fired, so a reader can compare them with where the
+    // bullets of the same command struck (the bullet_hit and wall_hit lines).
     char muzzleFalse[96];
     char muzzleTrue[96];
     BulletMuzzles(client, muzzleFalse, muzzleTrue, sizeof(muzzleFalse));
@@ -2662,7 +2659,6 @@ public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3
         return Plugin_Continue;
     }
     g_costProfiler[COST_RUN_CMD].Start();
-    BulletCommandStart(client);
     // The shooter of the fire-control test runs the normal command path, so the real fire gate decides.
     bool fireControl = FireControlShooting(client);
     if (Measuring() && !fireControl)

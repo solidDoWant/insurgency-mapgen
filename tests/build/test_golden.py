@@ -189,10 +189,53 @@ def test_the_fire_control_results_are_golden_values() -> None:
         _measured("fire_control.fired_when_clear", "yes", None),
     )
     measure = _measure()
-    measure["fire_control"] = {"tries": 1, "blocked_shots": 0, "teammate_hits": 0, "fired_when_clear": "yes"}
+    measure["fire_control"] = {
+        "tries": 1,
+        "blocked_shots": 0,
+        "teammate_hits": 0,
+        "fired_when_clear": "yes",
+        "in_line_commands": 192,
+    }
     assert compare(golden, measure, None)["pass"] is True
-    measure["fire_control"] = {"tries": 1, "blocked_shots": 1, "teammate_hits": 0, "fired_when_clear": "no"}
+    measure["fire_control"] = {
+        "tries": 1,
+        "blocked_shots": 1,
+        "teammate_hits": 0,
+        "fired_when_clear": "no",
+        "in_line_commands": 192,
+    }
     results = _results(compare(golden, measure, None))
     assert results["fire_control.blocked_shots"] == "mismatch"
     assert results["fire_control.fired_when_clear"] == "mismatch"
     assert results["fire_control.teammate_hits"] == "ok"
+
+
+@pytest.mark.parametrize("status", ["measured", "pending", "known_failure"])
+@pytest.mark.parametrize(("in_line", "fails"), [(0, True), (None, True), (1, False)])
+def test_a_fire_control_test_whose_teammate_never_stood_in_the_line_fails(
+    status: str, in_line: int | None, fails: bool
+) -> None:
+    def entry(name: str, expected: object, tolerance: float | None) -> dict[str, object]:
+        row = _measured(name, expected, tolerance)
+        row["status"] = status
+        return row
+
+    golden = _golden(
+        entry("fire_control.blocked_shots", 0, 0),
+        entry("fire_control.teammate_hits", 0, 0),
+        entry("fire_control.fired_when_clear", "yes", None),
+        _measured("jump_apex", 50.0, 0.5),
+    )
+    control: dict[str, object] = {"tries": 1, "blocked_shots": 0, "teammate_hits": 0, "fired_when_clear": "yes"}
+    if in_line is not None:
+        control["in_line_commands"] = in_line
+    measure = _measure()
+    measure["fire_control"] = control
+    results = _results(compare(golden, measure, None))
+    usual = {"measured": "ok", "pending": "pending", "known_failure": "now_passes"}[status]
+    expected = "teammate_never_in_line" if fails else usual
+    names = ("fire_control.blocked_shots", "fire_control.teammate_hits", "fire_control.fired_when_clear")
+    assert [results[name] for name in names] == [expected] * 3
+    assert results["jump_apex"] == "ok"
+    if fails:
+        assert compare(golden, measure, None)["pass"] is False

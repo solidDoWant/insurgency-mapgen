@@ -17,6 +17,11 @@ Each quantity has a dotted name into the measurement document (see ``flatten``) 
 A value with no data (``no_data``) fails the check whether it is ``measured`` or ``known_failure``: a
 known failure must show the value it is wrong with, or the check could not see it become right.
 
+A fire-control test in which the teammate never stood in the line of fire (``in_line_commands`` is 0 or
+missing) tested nothing: a gate that never holds a shot gives the same counts. Every ``fire_control``
+value of the golden file then has the result ``teammate_never_in_line``, which fails the check whatever
+the value's status.
+
 The aim test is one entry with the same statuses: it passes when the aim document passes. An aim
 document with no view, or no aim document, has no data. The output is
 sorted, so the same inputs give the same bytes.
@@ -34,8 +39,9 @@ from pathlib import Path
 SCHEMA_VERSION = 1
 STATUSES = ("known_failure", "measured", "pending")
 # Results that fail the check.
-FAILING = ("mismatch", "missing", "no_data", "now_passes")
+FAILING = ("mismatch", "missing", "no_data", "now_passes", "teammate_never_in_line")
 AIM = "aim"
+FIRE_CONTROL = "fire_control"
 
 Value = float | int | str
 
@@ -114,6 +120,10 @@ def _check_entry(entry: object) -> Mapping[str, object]:
     return entry
 
 
+def _positive(value: object) -> bool:
+    return isinstance(value, int | float) and not isinstance(value, bool) and value > 0
+
+
 def _matches(entry: Mapping[str, object], actual: Value) -> bool:
     expected = entry["expected"]
     if isinstance(expected, str) or isinstance(actual, str):
@@ -136,6 +146,8 @@ def compare(
     if len(set(names)) != len(names):
         raise GoldenError("golden: a value is listed twice")
     actuals = flatten(measure)
+    control = measure.get(FIRE_CONTROL)
+    never_in_line = isinstance(control, Mapping) and not _positive(control.get("in_line_commands"))
     results: list[dict[str, object]] = []
     for entry in sorted(checked, key=lambda e: str(e["name"])):
         name = str(entry["name"])
@@ -148,7 +160,9 @@ def compare(
         else:
             actual = actuals.get(name)
             right = actual is not None and status != "pending" and _matches(entry, actual)
-        if status == "pending":
+        if never_in_line and name.startswith(f"{FIRE_CONTROL}."):
+            result = "teammate_never_in_line"
+        elif status == "pending":
             result = "pending"
         elif status == "known_failure" and actual is None:
             result = "no_data"
