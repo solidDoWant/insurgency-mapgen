@@ -121,6 +121,10 @@ def phase_lines(summary: Mapping[str, object]) -> list[str]:
             )
         else:
             lines.append(f"phase run {run.get('name')}: {total:.1f} s")
+        steps = run.get("step_seconds")
+        for step, game_seconds in sorted(steps.items()) if isinstance(steps, dict) else []:
+            if isinstance(game_seconds, int | float):
+                lines.append(f"phase step {run.get('name')} {step}: {game_seconds:.0f} game s")
     return lines
 
 

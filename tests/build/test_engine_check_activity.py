@@ -38,7 +38,7 @@ SERVER = """
         run = "fire-control"
     elif "mapgen_puppet_measure_wall " in cfg:
         run = "aim"
-    elif "jump" in cfg:
+    elif "weapon_m4a1" in cfg:
         run = "measure-1"
     else:
         run = "measure-2"
@@ -201,8 +201,7 @@ def test_every_run_plays_with_its_settings_and_the_results_hold_every_run(tmp_pa
     assert all(run.status == "ok" for run in result.runs)
     seen = {entry["run"]: entry["cfg"] for entry in _seen(tmp_path)}
     assert (
-        'mapgen_puppet_measure_steps "jump,mantle,reload_tactical,reload_empty,reload_interrupt,slide"'
-        in seen["measure-1"]
+        'mapgen_puppet_measure_steps "mantle,reload_tactical,reload_empty,reload_interrupt,slide"' in seen["measure-1"]
     )
     assert "mapgen_puppet_count 2" in seen["fire-control"]
     measure = json.loads((folder / "measure.json").read_text())

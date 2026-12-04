@@ -6,8 +6,8 @@ measurement takes too long, so the check splits the work into runs on up to ``LA
 play at the same time (a lane plays its runs one after the other):
 
 - ``measure-1`` and ``measure-2``: the measurement steps (``mapgen_puppet_measure_steps``): the reloads and
-  the slide of each weapon. The weapons are split between them, in sorted order, every other weapon;
-  ``measure-1`` also does the jump and the mantle tries.
+  the slide of each weapon. The weapons and the jump and mantle tries are split between the measurement runs, longest
+  first, so the lanes carry about the same planned time (``STEP_COST_SECONDS``).
 - ``aim`` then ``fire-control``: the aim test (``mapgen_puppet_measure_wall``: ``AIM_ROUNDS`` standing
   rounds at each of the views of ``AIM_VIEWS``) and the fire-control test, which needs two puppets.
 
@@ -29,6 +29,7 @@ The same logs give the same bytes.
 from __future__ import annotations
 
 import hashlib
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
@@ -69,6 +70,24 @@ STEP_SECONDS = 120.0
 LOG_COMMANDS = ("log on", "sv_logecho 1")
 # What a run sends once the server is quiet, before the round starts and the puppets measure.
 START_COMMANDS = (*LOG_COMMANDS, *timescale_commands(TIMESCALE))
+
+
+# A game log line starts with ``L MM/DD/YYYY - HH:MM:SS: ``.
+STAMP_PATTERN = re.compile(r"L \d\d/\d\d/\d{4} - (?P<h>\d\d):(?P<m>\d\d):(?P<s>\d\d): ")
+# What one planned item costs in wall seconds at ``TIMESCALE``, used only to balance the lanes. These are
+# estimates fitted to the measured lane totals of the whole check (a run's server start, then the steps
+# of the weapons); the log prints each step's real game time so they can be refreshed.
+RUN_START_SECONDS = 40
+STEP_COST_SECONDS = {
+    "reload_tactical": 14,
+    "reload_empty": 18,
+    "reload_interrupt": 16,
+    "slide": 18,
+    "jump": 12,
+    "mantle": 20,
+}
+AIM_SECONDS = 76
+FIRE_CONTROL_SECONDS = 60
 
 
 class EngineCheckError(ValueError):
@@ -156,13 +175,37 @@ def _measure_run(name: str, steps: Sequence[str], weapons: Sequence[str]) -> Eng
     )
 
 
+def _split_measure_work(names: Sequence[str]) -> list[tuple[list[str], list[str]]]:
+    """The ``(body steps, weapons)`` of each measurement lane, balanced by ``STEP_COST_SECONDS``.
+
+    The lane of the aim and fire-control runs is fixed work; the other lanes share the weapons and the
+    body steps, longest first, each going to the lane with the least work so far (ties go to the lower
+    lane). A body step goes only to a lane that has a weapon, because a run needs one.
+    """
+    count = min(LANES - 1, len(names))
+    load = [float(RUN_START_SECONDS)] * count
+    weapons: list[list[str]] = [[] for _ in range(count)]
+    weapon_cost = sum(STEP_COST_SECONDS[step] for step in WEAPON_STEPS)
+    for name in names:
+        lane = min(range(count), key=lambda n: (load[n], n))
+        weapons[lane].append(name)
+        load[lane] += weapon_cost
+    bodies: list[list[str]] = [[] for _ in range(count)]
+    for step in sorted(BODY_STEPS, key=lambda step: (-STEP_COST_SECONDS[step], step)):
+        lane = min((n for n in range(count) if weapons[n]), key=lambda n: (load[n], n))
+        bodies[lane].append(step)
+        load[lane] += STEP_COST_SECONDS[step]
+    return list(zip(bodies, weapons, strict=True))
+
+
 def plan(weapons: Mapping[str, str]) -> list[list[EngineRun]]:
     """The lanes of one check; each lane is a list of runs played one after the other."""
     names = check_weapons(weapons)
-    first, second = names[0::2], names[1::2]
-    lanes = [[_measure_run("measure-1", (*BODY_STEPS, *WEAPON_STEPS), first)]]
-    if second:
-        lanes.append([_measure_run("measure-2", WEAPON_STEPS, second)])
+    lanes = [
+        [_measure_run(f"measure-{number}", (*bodies, *WEAPON_STEPS), lane_weapons)]
+        for number, (bodies, lane_weapons) in enumerate(_split_measure_work(names), start=1)
+        if lane_weapons
+    ]
     aim = EngineRun(
         name=AIM_RUN,
         puppets=MEASURE_PUPPETS,
@@ -182,6 +225,44 @@ def plan(weapons: Mapping[str, str]) -> list[list[EngineRun]]:
     )
     lanes.append([aim, fire_control])
     return lanes
+
+
+def planned_seconds(lane: Sequence[EngineRun]) -> float:
+    """The planned wall seconds of a lane, from ``STEP_COST_SECONDS`` and the run costs."""
+    total = 0.0
+    for run in lane:
+        total += RUN_START_SECONDS
+        convars = dict(run.convars)
+        if run.name == AIM_RUN:
+            total += AIM_SECONDS
+        elif run.name == FIRE_CONTROL_RUN:
+            total += FIRE_CONTROL_SECONDS
+        else:
+            weapon_count = len(convars["mapgen_puppet_measure_weapons"].split(","))
+            for step in convars["mapgen_puppet_measure_steps"].split(","):
+                total += STEP_COST_SECONDS[step] * (weapon_count if step in WEAPON_STEPS else 1)
+    return total
+
+
+def step_game_seconds(lines: Sequence[str]) -> dict[str, float]:
+    """The game seconds of each measurement step, ``"name weapon"`` to seconds, from the run's log lines.
+
+    A step lasts from the plugin's previous line to its own end line. Log stamps have whole seconds
+    and are wall time, so a step's game time is its stamp difference times ``TIMESCALE``.
+    """
+    times: dict[str, float] = {}
+    previous: int | None = None
+    for line in lines:
+        match = STAMP_PATTERN.match(line)
+        if PLUGIN_LINE not in line or match is None:
+            continue
+        now = int(match["h"]) * 3600 + int(match["m"]) * 60 + int(match["s"])
+        if STEP_END in line and previous is not None:
+            fields = dict(part.split("=", 1) for part in line.split(STEP_END, 1)[1].split() if "=" in part)
+            key = f"{fields.get('name', '?')} {fields.get('weapon', '?')}"
+            times[key] = float((now - previous) % 86400 * TIMESCALE)
+        previous = now
+    return times
 
 
 def bsp_cache_key(vmf: bytes, compile_image: str) -> str:
