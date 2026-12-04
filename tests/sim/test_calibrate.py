@@ -28,6 +28,7 @@ from mapgen.sim.calibrate import (
     split,
     tau,
     timing_path,
+    warm_population,
     write_timing,
 )
 from mapgen.sim.jaxbatch import loop_traces
@@ -115,7 +116,7 @@ def test_a_different_distribution_has_a_positive_distance(tmp_path: Path) -> Non
 
 
 def test_the_report_names_the_split_the_fit_and_every_map(report: Any) -> None:
-    assert report["schema"] == {"name": "sim-calibration", "version": 3}
+    assert report["schema"] == {"name": "sim-calibration", "version": 4}
     assert report["split"]["fit"] == split(NAMES, 1, 2)[0]
     assert report["split"]["held_out"] == split(NAMES, 1, 2)[1]
     assert len(report["split"]["held_out"]) == 2
@@ -484,3 +485,67 @@ def test_the_report_phase_logs_a_line_for_each_map_and_each_chunk(
         assert sum(f"playing {name} " in line for line in lines) == 1
         for span in ("1-2", "3-4", "5-5"):
             assert sum(f"{name} rounds {span} of 5" in line for line in lines) == 1
+
+
+def _warm_report(maps: list[MapInput]) -> Any:
+    return calibrate(maps, rounds=3, fit_rounds=2, max_iterations=2, population=2, held_out=2)
+
+
+def test_a_warm_start_reaches_the_loss_of_its_source_with_fewer_evaluations(tmp_path: Path) -> None:
+    maps = build(tmp_path)
+    source: Any = _warm_report(maps)
+    warm: Any = calibrate(maps, rounds=3, fit_rounds=2, held_out=2, max_iterations=1, population=1, warm_start=source)
+    assert source["fit"]["search"]["kind"] == "global"
+    assert warm["fit"]["search"]["kind"] == "warm"
+    assert warm["fit"]["loss"] <= source["fit"]["loss"]
+    assert warm["fit"]["search"]["evaluations"] < source["fit"]["search"]["evaluations"]
+    assert warm["fit"]["search"]["source_inputs_sha256"]
+
+
+def test_a_warm_start_twice_writes_identical_bytes(tmp_path: Path, report: Any) -> None:
+    maps = build(tmp_path)
+    first, second = (
+        calibrate(maps, rounds=3, fit_rounds=2, held_out=2, max_iterations=1, warm_start=report) for _ in range(2)
+    )
+    assert dumps(first) == dumps(second)
+
+
+def test_warm_candidates_start_at_the_previous_optimum_and_stay_inside_the_bounds() -> None:
+    start = [(lo + hi) / 2 for _, lo, hi in PARAMETERS]
+    candidates = warm_population(start, 10, seed=1)
+    assert candidates.shape == (10, len(PARAMETERS))
+    assert list(candidates[0]) == start
+    for row in candidates:
+        assert all(lo <= v <= hi for v, (_, lo, hi) in zip(row, PARAMETERS, strict=True))
+
+
+def _edited(report: Any, edit: Any) -> Any:
+    copy = json.loads(dumps(report))
+    edit(copy["fit"]["parameters"])
+    return copy
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        lambda p: p.pop(),
+        lambda p: p[0].__setitem__("fitted", p[0]["high"] + 1.0),
+        lambda p: p[0].__setitem__("fitted", None),
+        lambda p: p[0].__setitem__("name", "other"),
+    ],
+)
+def test_a_warm_start_report_that_is_missing_or_out_of_bounds_is_an_error(
+    tmp_path: Path, report: Any, edit: Any
+) -> None:
+    with pytest.raises(CalibrationError):
+        calibrate(build(tmp_path), rounds=3, fit_rounds=2, held_out=2, warm_start=_edited(report, edit))
+
+
+def test_a_warm_start_value_on_its_bound_is_accepted(tmp_path: Path, report: Any) -> None:
+    on_bound = _edited(report, lambda p: p[0].__setitem__("fitted", p[0]["high"]))
+    calibrate(build(tmp_path), rounds=3, fit_rounds=2, held_out=2, max_iterations=1, warm_start=on_bound)
+
+
+def test_a_warm_start_from_something_that_is_not_a_report_is_an_error(tmp_path: Path) -> None:
+    with pytest.raises(CalibrationError):
+        calibrate(build(tmp_path), warm_start=[1, 2])

@@ -53,6 +53,15 @@ The report has an `inputs` block with what it was made from:
 
 It exits 2 when the report cannot be read.
 
+## Warm start
+
+`mapgen sim calibrate ENGINE_DIR --warm-start REPORT` starts the fit from the fitted parameters of a previous report and runs a short local search. Use it for a recalibration after a small change. Run the full global search only for a first fit or a big model change.
+
+- The search is `differential_evolution` with an `init` population: the previous optimum first, then candidates drawn around it (a normal draw with a standard deviation of `WARM_SPREAD`, 0.1, of each bound's range, clipped to the bounds, seeded by `--seed`). The default is `WARM_ITERATIONS` (2) generations of `WARM_POPULATION` (1) times 10 candidates, so about 30 evaluations against about 100 for the global fit. `--max-iterations` and `--population` still override them. We use this search, and not a local optimizer, because the loss is noisy and has no gradient, and because differential evolution never drops its best member: the warm fit never ends with a higher loss than the previous parameters. This holds when the fit maps, `--fit-rounds`, `--seed` and the split are the same as in the source report.
+- The command refuses the report (exit 1, a message on stderr) when it has no fit parameters, when its parameter names differ from `PARAMETERS` (a big model change: run the global fit), or when a value is missing, not finite or outside its bounds.
+- The report says which search ran in `fit.search`: `kind` is `global` or `warm`, `source_inputs_sha256` is the sha256 of the `inputs` block of the source report (`null` for a global fit), and `evaluations` counts the candidates scored. The wall time of the fit is `fit_seconds` in the timing file beside the report, as for any fit.
+- The same seed, inputs and source report give the same report bytes.
+
 ## The simulated players
 
 In the engine, the puppets are the attackers and the game's stock bots are the defenders. So every simulated round plays the scripted attackers against the stock-defender policy ([Stock defenders](sim-stock-defenders.md)), on the JAX core. The report header names the defender policy in `defender_policy` (`"stock"`). The parameter vector goes through `fit_inputs` into the compiled loop as inputs, so all vectors of a fit use one compile. A vector that does not have ten values stops the command with an error that names the ten parameters. A report from an older calibration with six values cannot be used. Run the calibration again.

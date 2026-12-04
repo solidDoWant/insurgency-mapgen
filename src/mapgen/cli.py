@@ -99,8 +99,6 @@ from mapgen.sim import evolve as sim_evolve
 from mapgen.sim import play as sim_play
 from mapgen.sim.bench import benchmark_bytes, default_sweep
 from mapgen.sim.calibrate import (
-    FIT_ITERATIONS,
-    FIT_POPULATION,
     FIT_ROUNDS,
     FIT_SEED,
     HELD_OUT,
@@ -1205,6 +1203,7 @@ def _sim_calibrate(arguments: argparse.Namespace) -> int:
             sys.stdout.buffer.write(dumps({"schema": REFIT_SCHEMA, "refit": False, "rebaseline": rebaseline}))
             return 1
     try:
+        warm = json.loads(arguments.warm_start.read_text(encoding="utf-8")) if arguments.warm_start else None
         inputs = load_inputs(arguments.engine_dir, arguments.corpus or default_corpus_dir())
         timing: dict[str, float] = {}
         document = calibrate_maps(
@@ -1216,6 +1215,7 @@ def _sim_calibrate(arguments: argparse.Namespace) -> int:
             fit_rounds=arguments.fit_rounds,
             max_iterations=arguments.max_iterations,
             population=arguments.population,
+            warm_start=warm,
             confirmation=calibration_input([read_report(p) for p in arguments.confirmation])
             if arguments.confirmation
             else None,
@@ -1578,8 +1578,25 @@ def _add_sim_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParse
     calibrate.add_argument("--held-out", type=int, default=HELD_OUT, help="maps held out of the fit")
     calibrate.add_argument("--rounds", type=int, default=SIM_ROUNDS, help="simulated rounds for each map in the report")
     calibrate.add_argument("--fit-rounds", type=int, default=FIT_ROUNDS, help="simulated rounds in each fit evaluation")
-    calibrate.add_argument("--max-iterations", type=int, default=FIT_ITERATIONS, help="generations of the fit")
-    calibrate.add_argument("--population", type=int, default=FIT_POPULATION, help="population multiplier of the fit")
+    calibrate.add_argument(
+        "--max-iterations", type=int, default=None, help="generations of the fit (default: 4, or 2 with --warm-start)"
+    )
+    calibrate.add_argument(
+        "--population",
+        type=int,
+        default=None,
+        help="population multiplier of the fit (default: 2, or 1 with --warm-start)",
+    )
+    calibrate.add_argument(
+        "--warm-start",
+        type=Path,
+        metavar="REPORT",
+        help=(
+            "start the fit from the fitted parameters of this calibration report and run a short local search "
+            "(fewer generations, a smaller population) instead of the global search; refused when the parameter "
+            "list changed"
+        ),
+    )
     calibrate.add_argument(
         "--confirmation",
         action="append",

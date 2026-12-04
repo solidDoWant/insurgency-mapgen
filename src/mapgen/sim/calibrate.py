@@ -26,6 +26,7 @@ the EMDs is `null`; the engine's count is reported beside it.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import resource
@@ -59,7 +60,7 @@ from mapgen_trace.record import SAMPLE_SECONDS, RoundRecord
 from mapgen_trace.record import objectives as _objectives
 
 SCHEMA_NAME: Final = "sim-calibration"
-SCHEMA_VERSION: Final = 3
+SCHEMA_VERSION: Final = 4
 CELL: Final = 64.0
 # The fit measures occupancy and kills on coarser cells: the exact transport cost grows with the cells squared.
 FIT_CELL: Final = 256.0
@@ -71,6 +72,13 @@ FIT_ROUNDS: Final = 20
 # Generations and population multiplier of the fit: with 10 parameters, 4 generations keep it near 100 evaluations.
 FIT_ITERATIONS: Final = 4
 FIT_POPULATION: Final = 2
+# A warm start searches near the previous optimum: a smaller population (a multiplier of 1 is 10 candidates)
+# and fewer generations. The candidates are the previous optimum and points drawn around it with a standard
+# deviation of this share of each bound's range. A local population keeps the previous loss as its floor
+# (differential evolution never drops its best member), which a local optimizer would not do on a noisy loss.
+WARM_ITERATIONS: Final = 2
+WARM_POPULATION: Final = 1
+WARM_SPREAD: Final = 0.1
 HELD_OUT: Final = 4
 SPLIT_SEED: Final = 1
 FIT_SEED: Final = 1
@@ -675,6 +683,41 @@ def fit_loss(
     return loss
 
 
+def _warm_vector(report: object) -> tuple[list[float], str]:
+    """The fitted parameters of a previous report, in `PARAMETERS` order, and its identity (the sha256 of its
+    `inputs`). A report that is not a calibration, whose parameter list differs from `PARAMETERS`, or whose
+    value is missing, not finite or outside its bounds is refused."""
+    fit = report.get("fit") if isinstance(report, dict) else None
+    listed = fit.get("parameters") if isinstance(fit, dict) else None
+    if not isinstance(listed, list):
+        raise CalibrationError("the warm-start report has no fit parameters")
+    names = [p.get("name") if isinstance(p, dict) else None for p in listed]
+    if names != [n for n, _, _ in PARAMETERS]:
+        raise CalibrationError(
+            "the parameter list changed since the warm-start report, so it cannot seed a fit; "
+            f"the report has {names}, the simulator fits {[n for n, _, _ in PARAMETERS]}. Run a global fit"
+        )
+    vector = []
+    for entry, (name, low, high) in zip(listed, PARAMETERS, strict=True):
+        value = entry.get("fitted")
+        if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value):
+            raise CalibrationError(f"the warm-start report has no finite value for {name}")
+        if not low <= value <= high:
+            raise CalibrationError(f"the warm-start value of {name} ({value}) is outside its bounds {low} to {high}")
+        vector.append(float(value))
+    identity = hashlib.sha256(dumps({"inputs": cast(dict[str, Any], report).get("inputs")})).hexdigest()
+    return vector, identity
+
+
+def warm_population(start: Sequence[float], size: int, seed: int) -> npt.NDArray[np.float64]:
+    """`size` candidates for differential evolution: `start` first, then points drawn around it inside the bounds."""
+    rng = np.random.default_rng(seed)
+    low = np.array([lo for _, lo, _ in PARAMETERS])
+    high = np.array([hi for _, _, hi in PARAMETERS])
+    around = np.asarray(start, dtype=np.float64) + rng.normal(0.0, WARM_SPREAD, (size - 1, len(start))) * (high - low)
+    return np.vstack([np.asarray(start, dtype=np.float64), np.clip(around, low, high)])
+
+
 def calibrate(
     maps: Sequence[MapInput],
     *,
@@ -683,8 +726,9 @@ def calibrate(
     held_out: int = HELD_OUT,
     rounds: int = SIM_ROUNDS,
     fit_rounds: int = FIT_ROUNDS,
-    max_iterations: int = FIT_ITERATIONS,
-    population: int = FIT_POPULATION,
+    max_iterations: int | None = None,
+    population: int | None = None,
+    warm_start: object | None = None,
     confirmation: dict[str, object] | None = None,
     report_chunk: int = REPORT_CHUNK,
     timing: dict[str, float] | None = None,
@@ -694,10 +738,20 @@ def calibrate(
     `timing`, when given, gets the fit's wall time in seconds (`fit_seconds`). It is kept out of the report,
     so the same inputs and seed still give the same bytes (`write_timing` writes it beside the report).
 
+    `warm_start` is a previous report (parsed JSON): the search then starts from its fitted parameters and runs a
+    short local search (`WARM_ITERATIONS` generations of `WARM_POPULATION` times 10 candidates unless
+    `max_iterations` and `population` say otherwise). Without it, the full global search runs
+    (`FIT_ITERATIONS`, `FIT_POPULATION`). The report's `fit.search` says which ran.
+
     `confirmation` (from `mapgen.sim.confirm.calibration_input`) is carried into the report unchanged: the
     engine's disagreements with simulated strategies are read next to the fit and do not change it.
     """
     log_device()
+    start, source = _warm_vector(warm_start) if warm_start is not None else (None, None)
+    if max_iterations is None:
+        max_iterations = FIT_ITERATIONS if start is None else WARM_ITERATIONS
+    if population is None:
+        population = FIT_POPULATION if start is None else WARM_POPULATION
     inputs = inputs_block({m.name: {r.name: r.inputs for r in m.runs} for m in maps}, played_rules_block())
     suspect_baselines = {
         m.name: {r.name: list(r.suspect_reasons) for r in m.runs if r.suspect_reasons}
@@ -723,6 +777,7 @@ def calibrate(
         seed=seed,
         maxiter=max_iterations,
         popsize=population,
+        init="latinhypercube" if start is None else warm_population(start, population * len(PARAMETERS), seed),
         polish=False,
         callback=fit_log.generation,
         # The loss gets the whole population of a generation at once and plays it as one batched loop.
@@ -799,6 +854,11 @@ def calibrate(
             "cell": FIT_CELL,
             "max_iterations": max_iterations,
             "population": population,
+            "search": {
+                "kind": "global" if start is None else "warm",
+                "source_inputs_sha256": source,
+                "evaluations": fit_log.evaluations,
+            },
         },
         "report_cell": CELL,
         "sample_seconds": SAMPLE_SECONDS,
