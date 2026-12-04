@@ -144,6 +144,28 @@ def test_a_sliding_stance_sample_reads() -> None:
     parse(doc)
 
 
+def with_ladder_and_jump() -> dict[str, Any]:
+    doc = copy.deepcopy(document())
+    doc["players"][0]["lives"][0]["samples"][3][8] = 4
+    at = next(i for i, e in enumerate(doc["events"]) if e["type"] == "throw")
+    doc["events"].insert(at, {"t": 8.1, "type": "jump", "player": doc["players"][0]["id"], "pos": [1.0, 2.0, 3.0]})
+    return doc
+
+
+def test_ladder_stance_and_jump_event_read() -> None:
+    trace = parse_trace(with_ladder_and_jump())
+    assert any(e.type == "jump" and e.pos == (1.0, 2.0, 3.0) for e in trace.events)
+    assert trace.players[0].lives[0].samples[3].stance == 4
+
+
+def test_jump_without_pos_is_refused_with_its_path() -> None:
+    doc = with_ladder_and_jump()
+    at = next(i for i, e in enumerate(doc["events"]) if e["type"] == "jump")
+    del doc["events"][at]["pos"]
+    assert refused(doc).startswith(f"events[{at}]")
+    assert "pos" in refused(doc)
+
+
 def test_theater_name_is_not_an_identity() -> None:
     assert load_trace(V2).settings.theater.name == "fixture_theater"
 
@@ -166,7 +188,7 @@ def test_wrong_version_is_refused(version: object) -> None:
         (("stages",), 0, "stages"),
         (("stages",), 65, "stages"),
         (("players", 0, "team"), 4, "players[0].team"),
-        (("players", 0, "lives", 0, "samples", 3, 8), 4, "players[0].lives[0].samples[3] stance"),
+        (("players", 0, "lives", 0, "samples", 3, 8), 5, "players[0].lives[0].samples[3] stance"),
         (("players", 0, "lives", 0, "samples", 3, 9), -2, "players[0].lives[0].samples[3] lean"),
         (("players", 0, "lives", 0, "samples", 3, 11), 16, "players[0].lives[0].samples[3] buttons"),
         (("players", 0, "lives", 0, "samples", 3, 14), 101, "players[0].lives[0].samples[3] health"),

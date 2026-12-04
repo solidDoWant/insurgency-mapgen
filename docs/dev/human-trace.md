@@ -180,8 +180,6 @@ The engine logs one position every 5 seconds. The reader takes the same steps: a
 
 Any error raises `TraceError` with the file and the field.
 
-`stance` 4 and the `jump` event are new; the reader accepts them once #1027 merges.
-
 `read_trace` reads version 1 and version 2 JSON, plain or gzip-compressed, and the Parquet copy of version 2. To read a Parquet copy, give the path of one of its three files or `<round>.trace.parquet`. `mapgen.sim.trace.load_trace` reads all of a version 2 file into typed structures (`mapgen.sim.trace_v2.HumanTrace`). The synthetic fixture `tests/fixtures/human_trace/round_v2.json.gz` has every event type. `tests/fixtures/src/build_human_trace.py` writes it.
 
 ## Converting to Parquet
