@@ -37,7 +37,7 @@ Each metric has `count`, `min`, `q1`, `median`, `q3`, `max`, `min_at` and `max_a
 | --- | --- | --- | --- |
 | `approaches` | 1 | `<map>.nav`, `objectives` output | Per stage, the approaches to the objective (paths sharing no region) and ranked chokepoints. |
 | `bsp-limits` | 1 | `<map>.bsp` | Each BSP lump and the edict count as percent of the engine limit, and the top entity classes. |
-| `doors` | 1 | `<map>.bsp`, `<map>.nav`, `<map>.txt`, `objectives` output, `routes` output | Every door and breakable: how it opens or breaks, where it sits, its objectives and routes. |
+| `doors` | 2 | `<map>.bsp`, `<map>.nav`, `<map>.txt`, `objectives` output, `routes` output | Every door and breakable: how it opens or breaks, where it sits, its objectives and routes. |
 | `entity-counts` | 1 | `<map>.bsp` | Number of BSP entities of each classname, and the total. |
 | `exposure` | 2 | `<map>.bsp`, `<map>.nav`, `approaches` output, `objectives` output, `routes` output | Per approach: share of its length that defenders near the objective see, and share with cover. |
 | `objective-profile` | 3 | `<map>.bsp`, `<map>.nav`, `objectives` output | Per stage: objective footprint, number of entrances and the defender-side nav areas that see it. |
@@ -45,6 +45,8 @@ Each metric has `count`, `min`, `q1`, `median`, `q3`, `max`, `min_at` and `max_a
 | `routes` | 2 | `<map>.nav`, `objectives` output | Per stage, the shortest walk from each team's spawn to the objective: length, travel time, path. `problems` lists each spawn that cannot reach the objective on the nav, and its route is null. |
 | `sightlines` | 2 | `<map>.bsp`, `<map>.nav`, `approaches` output | Sightline lengths and visible area from sampled eye positions; long open lanes across approaches. |
 | `spawn_safety` | 2 | `<map>.bsp`, `<map>.nav`, `<map>.txt`, `objectives` output | Per stage and spawn zone: shortest walk and shortest sightline from enemy-reachable space. |
+
+The `doors` analyzer also gives each glass surface and breakable brush a `crossing_connections` list. An entry is a pair of nav area ids joined by a connection whose straight line, from centre to centre, crosses the bounds of the surface. The pairs are sorted, lower id first.
 
 ## Nav graph travel costs
 

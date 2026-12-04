@@ -181,6 +181,45 @@ def nav_areas_near(nav: NavMesh, bounds: Bounds) -> list[NavArea]:
     return sorted(found, key=lambda a: a.id)
 
 
+def _area_center(area: NavArea) -> Vec3:
+    corners = area.corners
+    return (
+        sum(c[0] for c in corners) / 4,
+        sum(c[1] for c in corners) / 4,
+        sum(c[2] for c in corners) / 4,
+    )
+
+
+def segment_crosses_box(start: Vec3, end: Vec3, bounds: Bounds) -> bool:
+    """Whether the segment passes through the box (slab test; touching counts)."""
+    low, high = 0.0, 1.0
+    for axis in range(3):
+        lo, hi = min(bounds[0][axis], bounds[1][axis]), max(bounds[0][axis], bounds[1][axis])
+        delta = end[axis] - start[axis]
+        if delta == 0.0:
+            if start[axis] < lo or start[axis] > hi:
+                return False
+            continue
+        t0, t1 = (lo - start[axis]) / delta, (hi - start[axis]) / delta
+        low, high = max(low, min(t0, t1)), min(high, max(t0, t1))
+        if low > high:
+            return False
+    return True
+
+
+def crossing_connections(nav: NavMesh, bounds: Bounds) -> list[list[int]]:
+    """Connected area pairs (lower id first) whose centre-to-centre line crosses the box."""
+    centers = {a.id: _area_center(a) for a in nav.areas}
+    pairs = {
+        (min(a.id, b), max(a.id, b))
+        for a in nav.areas
+        for ids in a.connections
+        for b in ids
+        if b in centers and b != a.id
+    }
+    return [[a, b] for a, b in sorted(pairs) if segment_crosses_box(centers[a], centers[b], bounds)]
+
+
 def _touches(areas: Sequence[int], wanted: Sequence[int]) -> bool:
     return bool(set(areas) & set(wanted))
 
@@ -197,6 +236,9 @@ def attach_context(
         areas = nav_areas_near(nav, bounds)
         ids = [a.id for a in areas]
         item["nav_areas"] = ids
+        item["crossing_connections"] = (
+            crossing_connections(nav, bounds) if item.get("group") == "breakables" and item["kind"] != "prop" else []
+        )
         item["nav_attributes"] = sorted({a.attributes for a in areas})
         item["objectives"] = [
             s["stage"] for s in stages if s["objective"] and _touches(ids, s["objective"]["nav_areas"])
@@ -253,7 +295,7 @@ def read_items(bsp_path: Path) -> list[dict[str, Any]]:
 
 @register(
     "doors",
-    version=1,
+    version=2,
     description="Every door and breakable: how it opens or breaks, where it sits, its objectives and routes.",
     inputs=["bsp", "nav", "script"],
     uses=["objectives", "routes"],
