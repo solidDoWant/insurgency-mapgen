@@ -685,3 +685,11 @@ def test_the_sim_cache_claim_is_mounted_read_write_in_the_calibration_pod_only()
     plain = render_defaults("--set", "worker.keda.enabled=true")
     assert "MAPGEN_SIM_CACHE" not in worker_env(plain, "-calibrate")
     assert "sim-cache" not in json.dumps(scaled_job(plain, "-calibrate"))
+
+
+def test_the_jax_cache_folder_is_on_the_sim_cache_claim_only_when_the_claim_is_set() -> None:
+    docs = render_defaults("--set", "worker.keda.enabled=true", "--set", "volumes.simCache=sim-maps")
+    assert worker_env(docs, "-calibrate")["MAPGEN_JAX_CACHE"] == "/sim-cache/jax"
+    assert "MAPGEN_JAX_CACHE" not in worker_env(docs, "-baseline")
+    plain = render_defaults("--set", "worker.keda.enabled=true")
+    assert "MAPGEN_JAX_CACHE" not in worker_env(plain, "-calibrate")

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -71,3 +72,33 @@ def test_a_play_loaded_from_the_compilation_cache_gives_the_same_bytes(tmp_path:
     second, second_hits = _play(cache)
     assert second_hits > 0
     assert first == second == PLAYED_SHA256
+
+
+_SUMMARY = """
+import jax, jax.numpy as jnp
+from mapgen.sim import jaxcache
+jaxcache.configure()
+jax.config.update("jax_persistent_cache_min_compile_time_secs", 0)
+jax.config.update("jax_persistent_cache_min_entry_size_bytes", 0)
+jaxcache.count_cache_events()
+jax.jit(lambda x: jnp.sin(x) * 3.0 + 1.0)(jnp.arange(7.0)).block_until_ready()
+print(jaxcache.cache_summary())
+"""
+
+
+def test_the_summary_line_reports_misses_then_hits_for_the_same_program_run_twice(tmp_path: Path) -> None:
+    environment = {k: v for k, v in os.environ.items() if not k.startswith("JAX_COMPILATION_CACHE")}
+    environment["MAPGEN_JAX_CACHE"] = str(tmp_path / "jax")
+    lines = [
+        subprocess.run(
+            [sys.executable, "-c", _SUMMARY], env=environment, check=True, capture_output=True, text=True
+        ).stdout.strip()
+        for _ in range(2)
+    ]
+    first, second = (
+        re.search(rf"{re.escape(str(tmp_path / 'jax'))}: (\d+) hits, (\d+) misses", line) for line in lines
+    )
+    assert first is not None
+    assert second is not None
+    assert (first[1], int(first[2]) > 0) == ("0", True)
+    assert (int(second[1]) > 0, second[2]) == (True, "0")

@@ -40,3 +40,32 @@ def jax_cache_dir() -> Path:
 def configure() -> None:
     """Point JAX's persistent compilation cache at `jax_cache_dir()`."""
     jax.config.update("jax_compilation_cache_dir", str(jax_cache_dir()))  # type: ignore[no-untyped-call]
+
+
+_HIT_EVENT: Final = "/jax/compilation_cache/cache_hits"
+_MISS_EVENT: Final = "/jax/compilation_cache/cache_misses"
+_counts = {"hits": 0, "misses": 0}
+_listening = False
+
+
+def _on_event(event: str, **_: object) -> None:
+    if event == _HIT_EVENT:
+        _counts["hits"] += 1
+    elif event == _MISS_EVENT:
+        _counts["misses"] += 1
+
+
+def count_cache_events() -> None:
+    """Start counting the compilation cache's hits and misses from JAX's own monitoring events (once)."""
+    global _listening  # noqa: PLW0603
+    if not _listening:
+        _listening = True
+        jax.monitoring.register_event_listener(_on_event)
+
+
+def cache_summary() -> str:
+    """One line: the cache folder and the hits and misses counted since `count_cache_events`."""
+    return (
+        f"JAX compilation cache {jax_cache_dir()}: {_counts['hits']} hits, {_counts['misses']} misses"
+        " (a miss compiled the program and stored it)"
+    )
