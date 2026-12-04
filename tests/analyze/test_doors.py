@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -10,7 +11,7 @@ import numpy as np
 import pytest
 
 from mapgen.analyze import registered, write
-from mapgen.analyze.doors import attach_context, describe_breakable, describe_door, nav_areas_near
+from mapgen.analyze.doors import attach_context, crossing_connections, describe_breakable, describe_door, nav_areas_near
 from mapgen.model.nav import VISIBLE_AREA_DTYPE, NavArea, NavMesh
 
 FIXTURES = Path(__file__).parents[1] / "fixtures"
@@ -138,6 +139,28 @@ def test_context_lists_the_objectives_and_routes_through_the_door_areas() -> Non
     assert item["routes"] == [{"stage": 0, "team": "attacker"}, {"stage": 1, "team": "defender"}]
 
 
+def test_connection_through_a_glass_surface_is_listed_and_one_beside_it_is_not() -> None:
+    joined = replace(area(1, 0.0), connections=((), (2,), (), ()))
+    nav = mesh(joined, area(2, 200.0), area(3, 0.0))
+    through = ((140.0, 40.0, -10.0), (142.0, 60.0, 50.0))
+    beside = ((140.0, 80.0, -10.0), (142.0, 99.0, 50.0))
+    assert crossing_connections(nav, through) == [[1, 2]]
+    assert crossing_connections(nav, beside) == []
+    past_the_end = ((300.0, 40.0, -10.0), (302.0, 60.0, 50.0))
+    assert crossing_connections(nav, past_the_end) == []
+
+
+def test_crossing_connections_are_listed_for_glass_but_not_for_doors() -> None:
+    joined = replace(area(1, 0.0), connections=((), (2,), (), ()))
+    nav = mesh(joined, area(2, 200.0))
+    bounds = ((140.0, 40.0, -10.0), (142.0, 60.0, 50.0))
+    glass: dict[str, Any] = {"_bounds": bounds, "group": "breakables", "kind": "glass_surface"}
+    door: dict[str, Any] = {"_bounds": bounds, "group": "doors"}
+    attach_context([glass, door], nav, [], [])
+    assert glass["crossing_connections"] == [[1, 2]]
+    assert door["crossing_connections"] == []
+
+
 def test_doors_analyzer_on_a_fixture_is_byte_identical_across_runs(tmp_path: Path) -> None:
     analyzer = registered()["doors"]
     first = write(analyzer, FIXTURES, "fixture_checkpoint", tmp_path / "a").read_bytes()
@@ -145,4 +168,4 @@ def test_doors_analyzer_on_a_fixture_is_byte_identical_across_runs(tmp_path: Pat
     assert first == second
     document = json.loads(first)
     assert document["results"].keys() == {"doors", "breakables"}
-    assert document["schema"] == {"name": "doors", "version": 1}
+    assert document["schema"] == {"name": "doors", "version": 2}
