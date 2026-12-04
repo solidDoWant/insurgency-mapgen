@@ -127,3 +127,47 @@ def test_generate_warns_that_the_thresholds_calibration_is_stale(tmp_path: Path,
     assert mode == "screen"
     assert screen is not None
     assert "simulator_model_version" in capsys.readouterr().err  # type: ignore[attr-defined]
+
+
+def _two_maps(root: Path, changed: dict[str, str] | None = None) -> Path:
+    for name in ("alpha", "bravo"):
+        run = root / name / "build-1"
+        run.mkdir(parents=True)
+        theater = (changed or {}).get(name, "t1")
+        (run / "summary.json").write_text(json.dumps(_summary(theater=theater)), encoding="utf-8")
+    return root
+
+
+def test_a_simulator_only_change_leaves_no_map_to_rebaseline(tmp_path: Path) -> None:
+    engine = _two_maps(tmp_path / "e")
+    report = json.loads(_report(tmp_path / "r.json", engine, simulator="0" * 64).read_text())
+    assert [c["input"] for c in ci.stale_inputs(report["inputs"], ci.current_simulator_inputs())] == [
+        "simulator_model_version"
+    ]
+    assert ci.mismatched_maps(report["inputs"], ci.read_baselines(engine)) == []
+
+
+def test_a_changed_input_of_one_map_names_that_map_only(tmp_path: Path) -> None:
+    report = json.loads(_report(tmp_path / "r.json", _two_maps(tmp_path / "old")).read_text())
+    found = ci.read_baselines(_two_maps(tmp_path / "new", {"bravo": "t2"}))
+    assert ci.mismatched_maps(report["inputs"], found) == ["bravo"]
+
+
+def test_a_changed_builder_tag_or_rule_or_run_set_names_the_map(tmp_path: Path) -> None:
+    old = {"baselines": {"m": {"r1": ci.summary_inputs(_summary())}, "n": {"r1": ci.summary_inputs(_summary())}}}
+    tag = ci.summary_inputs(_summary(tag="tag-b"))
+    rules = ci.summary_inputs({**_summary(), "rules": {"profile": "other", "rules": {}}})
+    found = {"m": {"r1": tag}, "n": {"r1": rules}, "o": {"r1": tag}}
+    assert ci.mismatched_maps(old, found) == ["m", "n", "o"]
+    assert ci.mismatched_maps(old, {"m": old["baselines"]["m"], "n": {}}) == ["n"]
+
+
+def test_refit_with_a_changed_baseline_lists_the_map_and_fits_nothing(tmp_path: Path, capsys: object) -> None:
+    report = _report(tmp_path / "r.json", _two_maps(tmp_path / "old"))
+    new = _two_maps(tmp_path / "new", {"alpha": "t9"})
+    out = tmp_path / "calibration.json"
+    code = main(["sim", "calibrate", str(new), "--refit", str(report), "--out", str(out)])
+    document = json.loads(capsys.readouterr().out)  # type: ignore[attr-defined]
+    assert code == 1
+    assert document == {"schema": ci.REFIT_SCHEMA, "refit": False, "rebaseline": ["alpha"]}
+    assert not out.exists()
