@@ -160,7 +160,7 @@ def compress(files: set[str]) -> list[str]:
 if __name__ == "__main__":
     import sys
 
-    for stage, variable in (("sim", "SIM_TESTS"), ("solve", "SOLVE_TESTS")):
+    for stage, variable in (("sim", "SIM_TESTS"), ("sim-slow", "SIM_SLOW_TESTS"), ("solve", "SOLVE_TESTS")):
         if stage in sys.argv[1:]:
             for pattern in sorted([*compress(required_files(variable)), *fixture_patterns(variable)]):
                 print(f'      - "{pattern}"')
