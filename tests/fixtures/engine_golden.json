@@ -218,5 +218,12 @@
       "status": "measured",
       "tolerance": 0.016
     }
-  ]
+  ],
+  "weapons": {
+    "weapon_m249": "lmg",
+    "weapon_m40a1": "sniper",
+    "weapon_m4a1": "rifle",
+    "weapon_m590": "shotgun",
+    "weapon_ump45": "smg"
+  }
 }

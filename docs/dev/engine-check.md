@@ -6,6 +6,21 @@ The engine check runs the measurement puppet and the aim test in the round serve
 
 The build service does not run the check yet, and CI does not ask for it yet. Today you run the two readers and the comparator on the logs of a measurement run.
 
+## The runs of one check
+
+One round server takes too long to do every measurement. So `mapgen.build.engine_check` splits the check into runs on at most 3 round servers. The round servers play at the same time. These are the runs:
+
+- `measure-1` and `measure-2` do the measurement steps. They split the weapons between them. `measure-1` also does the jump and mantle tries.
+- `aim` does the aim test: 5 standing rounds for each weapon at 8 views (the yaws 0, 90, 180 and 270, at the pitches 0 and -20). After it, `fire-control` does the fire-control test on the same round server, with 3 puppets.
+
+Every run plays at `host_timescale 4`. The plugin measures in game time, so the values do not change with the timescale.
+
+`measure.json` comes from the lines of all runs. `aim.json` comes only from the `aim` run, because the other runs do not fire at fixed views.
+
+The weapons that the check measures, and their weapon classes, are the `weapons` table of `tests/fixtures/engine_golden.json`. The table holds at most 8 weapons, because the `aim` run gives all of them to one round server.
+
+The build service keeps the compiled `fixture_measure` map. It compiles the map again only when the VMF or the compile image changes.
+
 ## Run the check on a log
 
 You need the game log of a measurement run on `fixture_measure` and the weapon class table that the operator returns with it (see [`puppet-protocol.md`](puppet-protocol.md), "Measurement lines").
@@ -57,5 +72,7 @@ The result is one of these:
 Each entry of `values` in `tests/fixtures/engine_golden.json` has `name` and `status` (`measured`, `pending` or `known_failure`). A `measured` entry also has `expected`, and a number also has `tolerance`. Keep the entries sorted by name.
 
 If your pull request changes the file, write one line in the description for each changed value that says why. For example: "measured for the first time on run X" or "the old value was wrong because Y". Take a new value only from a run that the operator confirmed. Do not take it from the output of the code that you changed.
+
+If you add a weapon to the check, add it to the `weapons` table with its weapon class (`lmg`, `rifle`, `shotgun`, `smg` or `sniper`), and add its values as `pending`.
 
 When a fix makes a known failure right, change its status to `measured` in the same pull request.
