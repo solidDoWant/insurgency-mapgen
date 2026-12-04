@@ -148,6 +148,7 @@ async def _engine_check(check: EngineCheckInput, summary: BuildSummary) -> None:
     summary.bsp_cached = result.bsp_cached
     summary.plugin = result.plugin
     summary.plugin_sha256 = result.plugin_sha256
+    summary.plugin_compile_seconds = result.plugin_compile_seconds
     summary.engine_runs = result.runs
     summary.files += result.files
     if result.status == "ok":

@@ -214,3 +214,35 @@ def test_the_gate_runs_without_any_installed_package() -> None:
     # -S leaves site-packages out, as in the stage's plain Python image.
     code = f"import sys; sys.path.insert(0, {str(REPO / 'src')!r}); import mapgen.build.engine_gate"
     subprocess.run([sys.executable, "-S", "-c", code], check=True, cwd=REPO)
+
+
+def test_the_log_shows_the_seconds_after_submit_at_each_state_and_the_phase_times(tmp_path: Path) -> None:
+    summary = _summary(
+        compile_seconds=41.5,
+        plugin_compile_seconds=7.25,
+        engine_runs=[
+            {"name": "aim", "seconds": 100.0, "start_seconds": 30.5, "status": "ok"},
+            {"name": "measure-1", "seconds": 90.0, "status": "ok"},
+        ],
+    )
+    ticks = iter(range(0, 1000, 12))
+    said: list[str] = []
+    run_gate(
+        Service(**_files(summary=summary)),
+        _repo(tmp_path),
+        tmp_path / "out",
+        sleep=lambda _s: None,
+        clock=lambda: float(next(ticks)),
+        say=said.append,
+    )
+    assert any(re.fullmatch(rf"{BUILD}: succeeded after \d+ s", line) for line in said), said
+    assert "phase fixture compile: 41.5 s" in said
+    assert "phase plugin compile: 7.2 s" in said or "phase plugin compile: 7.3 s" in said
+    assert "phase run aim: server start 30.5 s, play 69.5 s, total 100.0 s" in said
+    assert "phase run measure-1: 90.0 s" in said
+    assert any(line.startswith("downloaded 3 files in ") for line in said), said
+
+
+def test_a_cached_fixture_is_said_to_be_cached_and_missing_fields_print_no_phase(tmp_path: Path) -> None:
+    _, said = _gate(tmp_path, Service(**_files(summary=_summary(bsp_cached=True))))
+    assert [line for line in said if line.startswith("phase")] == ["phase fixture compile: cached"]

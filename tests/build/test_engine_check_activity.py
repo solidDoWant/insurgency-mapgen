@@ -82,7 +82,8 @@ COMPILE = """
 # The stand-in spcomp: writes "compiled:" and the main file's text to the -o file, or fails with an
 # error line when the source holds BROKEN. It records its arguments.
 SPCOMP = """
-    import os, pathlib, sys
+    import os, pathlib, sys, time
+    time.sleep(0.3)
     args = sys.argv[1:]
     with open(os.environ["SPCOMPS"], "a") as f:
         f.write(" ".join(args) + "\\n")
@@ -383,3 +384,18 @@ def test_plugin_source_that_does_not_compile_fails_the_check_and_names_the_error
     assert result.runs == []
     assert not (tmp_path / "seen.jsonl").exists()
     assert "plugin-compile.log" in result.files
+
+
+def test_the_result_gives_the_plugin_compile_time_and_each_run_s_start_and_total_time(tmp_path: Path) -> None:
+    acts, folder = _setup(tmp_path, RUNS)
+    _plugin_source(folder)
+    result = _check(acts)
+    assert result.plugin_compile_seconds >= 0.3
+    assert result.runs
+    for run in result.runs:
+        assert 0.2 <= run.start_seconds <= run.seconds
+
+
+def test_a_check_with_the_baked_plugin_has_no_plugin_compile_time(tmp_path: Path) -> None:
+    acts, _ = _setup(tmp_path, RUNS)
+    assert _check(acts).plugin_compile_seconds == 0.0

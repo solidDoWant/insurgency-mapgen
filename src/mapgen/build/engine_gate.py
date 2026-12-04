@@ -86,6 +86,34 @@ def _load(path: Path) -> Mapping[str, object] | None:
     return document if isinstance(document, dict) else None
 
 
+def phase_lines(summary: Mapping[str, object]) -> list[str]:
+    """The seconds the service spent on each phase of the check, from its ``summary.json``.
+
+    A field the service did not record (an older service) is left out, not shown as zero.
+    """
+    lines: list[str] = []
+    if summary.get("bsp_cached") is True:
+        lines.append("phase fixture compile: cached")
+    elif isinstance(summary.get("compile_seconds"), int | float):
+        lines.append(f"phase fixture compile: {summary['compile_seconds']:.1f} s")
+    if isinstance(summary.get("plugin_compile_seconds"), int | float):
+        lines.append(f"phase plugin compile: {summary['plugin_compile_seconds']:.1f} s")
+    runs = summary.get("engine_runs")
+    for run in runs if isinstance(runs, list) else []:
+        if not isinstance(run, dict) or not isinstance(run.get("seconds"), int | float):
+            continue
+        total = float(run["seconds"])
+        start = run.get("start_seconds")
+        if isinstance(start, int | float):
+            lines.append(
+                f"phase run {run.get('name')}: server start {start:.1f} s, play {total - start:.1f} s, "
+                f"total {total:.1f} s"
+            )
+        else:
+            lines.append(f"phase run {run.get('name')}: {total:.1f} s")
+    return lines
+
+
 def run_gate(
     gateway: Gateway,
     repo: Path,
@@ -94,6 +122,7 @@ def run_gate(
     wait_seconds: float = WAIT_SECONDS,
     poll_seconds: float = POLL_SECONDS,
     sleep: Callable[[float], None] | None = None,
+    clock: Callable[[], float] = time.monotonic,
     say: Callable[[str], None] = print,
 ) -> bool:
     """Run the check of the branch in ``repo`` on the service and say why it fails; True when it passes."""
@@ -106,11 +135,14 @@ def run_gate(
         wait_seconds=wait_seconds,
         poll_seconds=poll_seconds,
         progress=say,
+        clock=clock,
         sleep=time.sleep if sleep is None else sleep,
     )
     say(f"engine check {result.build_id}: {result.state} on builder {result.builder_tag}")
     say(f"result files: {gateway.url}/builds/{result.build_id}")
     summary = _load(out / SUMMARY_FILE) or {}
+    for line in phase_lines(summary):
+        say(line)
     passed = True
     if result.state != "succeeded":
         passed = False
