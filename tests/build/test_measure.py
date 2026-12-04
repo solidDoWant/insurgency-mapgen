@@ -60,19 +60,19 @@ def test_reload_is_the_median_of_each_weapon_and_kind_with_the_clip_after_it() -
 
 def test_tries_of_one_weapon_and_kind_that_disagree_on_the_clip_after_the_reload_are_rejected() -> None:
     lines = [
-        f"{PREFIX} reload map=m uid=2 weapon=weapon_rifle_a kind=tactical seconds=2.5 clip_after=31" + TIMES,
-        f"{PREFIX} reload map=m uid=2 weapon=weapon_rifle_a kind=tactical seconds=2.5 clip_after=30" + TIMES,
+        f"{PREFIX} reload map=m uid=2 weapon=weapon_rifle_a kind=tactical seconds=2.5 clip_after=31 full=1" + TIMES,
+        f"{PREFIX} reload map=m uid=2 weapon=weapon_rifle_a kind=tactical seconds=2.5 clip_after=30 full=1" + TIMES,
     ]
     with pytest.raises(MeasureError):
         read_measurements(lines, CLASSES)
     # The two kinds of one weapon may end with different clips: the chambered round.
-    lines[1] = f"{PREFIX} reload map=m uid=2 weapon=weapon_rifle_a kind=empty seconds=2.5 clip_after=30" + TIMES
+    lines[1] = f"{PREFIX} reload map=m uid=2 weapon=weapon_rifle_a kind=empty seconds=2.5 clip_after=30 full=1" + TIMES
     assert [row["clip_after"] for row in read_measurements(lines, CLASSES)["reload"]] == [30, 31]  # type: ignore[attr-defined]
 
 
 def test_document_names_the_map_and_schema_version() -> None:
     doc = read()
-    assert doc["schema_version"] == 9
+    assert doc["schema_version"] == 10
     assert doc["map"] == "fixture_measure"
 
 
@@ -109,11 +109,11 @@ def test_lines_without_measurements_give_an_empty_document() -> None:
         " end_z=32 on_ground=1",
         f"{PREFIX} mantle map=m uid=1 variant=hold height=32 start_x=0 start_y=0 start_z=0 end_x=64 end_y=0"
         " end_z=32 on_ground=2",
-        f"{PREFIX} reload map=m uid=1 weapon=weapon_unknown kind=empty seconds=2 clip_after=30" + TIMES,
-        f"{PREFIX} reload map=m uid=1 weapon=weapon_rifle_a kind=empty seconds=601 clip_after=30" + TIMES,
+        f"{PREFIX} reload map=m uid=1 weapon=weapon_unknown kind=empty seconds=2 clip_after=30 full=1" + TIMES,
+        f"{PREFIX} reload map=m uid=1 weapon=weapon_rifle_a kind=empty seconds=601 clip_after=30 full=1" + TIMES,
         f"{PREFIX} reload map=m uid=1 weapon=weapon_rifle_a seconds=2",
         f"{PREFIX} reload map=m uid=1 weapon=weapon_rifle_a kind=empty seconds=2",
-        f"{PREFIX} reload map=m uid=1 weapon=weapon_rifle_a kind=dry seconds=2 clip_after=30" + TIMES,
+        f"{PREFIX} reload map=m uid=1 weapon=weapon_rifle_a kind=dry seconds=2 clip_after=30 full=1" + TIMES,
         f"{PREFIX} fly map=m uid=1 apex=5",
         f"{PREFIX} jump_apex map=m uid=1 apex=5" + " " * 600,
     ],
@@ -291,7 +291,7 @@ def test_reload_round_reports_the_median_time_per_round_of_round_by_round_weapon
         f"{PREFIX} reload_round map=m uid=2 weapon=weapon_shotgun_a seconds=0.5",
         f"{PREFIX} reload_round map=m uid=2 weapon=weapon_shotgun_a seconds=0.75",
         f"{PREFIX} reload_round map=m uid=2 weapon=weapon_shotgun_a seconds=0.5",
-        f"{PREFIX} reload map=m uid=2 weapon=weapon_rifle_a kind=tactical seconds=2.5 clip_after=31" + TIMES,
+        f"{PREFIX} reload map=m uid=2 weapon=weapon_rifle_a kind=tactical seconds=2.5 clip_after=31 full=1" + TIMES,
     ]
     assert read_measurements(lines, CLASSES)["reload_round"] == [
         {"weapon": "weapon_shotgun_a", "class": "shotgun", "seconds": 0.5, "tries": 3},
@@ -318,23 +318,23 @@ def test_reload_round_reports_the_median_time_per_round_of_round_by_round_weapon
         (f"{PREFIX} reload_round map=m uid=2 weapon=weapon_rifle_a seconds=60.5", False),
         (f"{PREFIX} reload_round map=m uid=2 weapon=weapon_unknown seconds=1", False),
         (
-            f"{PREFIX} reload map=m uid=2 weapon=weapon_rifle_a kind=empty seconds=2 clip_after=0" + TIMES,
+            f"{PREFIX} reload map=m uid=2 weapon=weapon_rifle_a kind=empty seconds=2 clip_after=0 full=1" + TIMES,
             True,
         ),
         (
-            f"{PREFIX} reload map=m uid=2 weapon=weapon_rifle_a kind=tactical seconds=2 clip_after=1000" + TIMES,
+            f"{PREFIX} reload map=m uid=2 weapon=weapon_rifle_a kind=tactical seconds=2 clip_after=1000 full=1" + TIMES,
             True,
         ),
         (
-            f"{PREFIX} reload map=m uid=2 weapon=weapon_rifle_a kind=tactical seconds=2 clip_after=1001" + TIMES,
+            f"{PREFIX} reload map=m uid=2 weapon=weapon_rifle_a kind=tactical seconds=2 clip_after=1001 full=1" + TIMES,
             False,
         ),
         (
-            f"{PREFIX} reload map=m uid=2 weapon=weapon_rifle_a kind=tactical seconds=2 clip_after=-1" + TIMES,
+            f"{PREFIX} reload map=m uid=2 weapon=weapon_rifle_a kind=tactical seconds=2 clip_after=-1 full=1" + TIMES,
             False,
         ),
         (
-            f"{PREFIX} reload map=m uid=2 weapon=weapon_rifle_a kind=tactical seconds=2 clip_after=30.5" + TIMES,
+            f"{PREFIX} reload map=m uid=2 weapon=weapon_rifle_a kind=tactical seconds=2 clip_after=30.5 full=1" + TIMES,
             False,
         ),
     ],
@@ -358,7 +358,7 @@ def _round_by_round(lines: list[str]) -> dict[str, Any]:
 
 def _shotgun_reload(kind: str, first: float, last: float, end: float, ended: int = 1) -> str:
     return (
-        f"{PREFIX} reload map=m uid=2 weapon=weapon_shotgun_a kind={kind} seconds={first} clip_after=8"
+        f"{PREFIX} reload map=m uid=2 weapon=weapon_shotgun_a kind={kind} seconds={first} clip_after=8 full=1"
         f" first={first} last={last} end={end} ended={ended}"
     )
 
@@ -372,7 +372,7 @@ def test_round_by_round_gives_the_first_round_and_the_time_per_round_of_each_suc
         f"{PREFIX} reload_round map=m uid=2 weapon=weapon_shotgun_a seconds=0.75",
         f"{PREFIX} reload_round map=m uid=2 weapon=weapon_shotgun_a seconds=0.5",
         # A magazine weapon has no round-by-round entry.
-        f"{PREFIX} reload map=m uid=2 weapon=weapon_rifle_a kind=tactical seconds=2.5 clip_after=31"
+        f"{PREFIX} reload map=m uid=2 weapon=weapon_rifle_a kind=tactical seconds=2.5 clip_after=31 full=1"
         " first=2.5 last=2.5 end=2.5 ended=1",
     ]
     entry = _round_by_round(lines)
@@ -421,7 +421,7 @@ def test_the_interrupt_gives_its_tries_how_many_stopped_the_reload_and_the_secon
         (_shotgun_reload("empty", 2, 1, 3), False),
         (_shotgun_reload("empty", 1, 3, 2), False),
         (_shotgun_reload("empty", 1, 2, 3, ended=2), False),
-        (f"{PREFIX} reload map=m uid=2 weapon=weapon_shotgun_a kind=empty seconds=1 clip_after=8", False),
+        (f"{PREFIX} reload map=m uid=2 weapon=weapon_shotgun_a kind=empty seconds=1 clip_after=8 full=1", False),
         (f"{PREFIX} interrupt map=m uid=2 weapon=weapon_shotgun_a loaded=1000 stopped=0 seconds=600", True),
         (f"{PREFIX} interrupt map=m uid=2 weapon=weapon_shotgun_a loaded=1001 stopped=0 seconds=1", False),
         (f"{PREFIX} interrupt map=m uid=2 weapon=weapon_shotgun_a loaded=3 stopped=0 seconds=600.5", False),
@@ -568,3 +568,77 @@ def test_a_step_line_needs_a_known_step_status_and_weapon_and_failed_tries_withi
     else:
         with pytest.raises(MeasureError):
             read_measurements([line], CLASSES)
+
+
+def test_a_part_used_magazine_reload_keeps_its_time_but_gives_no_clip_after() -> None:
+    lines = [
+        # The tactical try failed (no line); the empty try loaded the part-used magazine it put back.
+        f"{PREFIX} reload map=m uid=2 weapon=weapon_rifle_a kind=empty seconds=2.75 clip_after=17 full=0" + TIMES,
+        f"{PREFIX} reload map=m uid=2 weapon=weapon_rifle_a kind=empty seconds=2.85 clip_after=5 full=0" + TIMES,
+    ]
+    entries: Any = read_measurements(lines, CLASSES)["reload"]
+    assert entries == [
+        {
+            "weapon": "weapon_rifle_a",
+            "class": "rifle",
+            "kind": "empty",
+            "seconds": 2.8,
+            "clip_after": None,
+            "tries": 2,
+        }
+    ]
+    # A full reload gives the clip, and part-used ones do not disagree with it.
+    lines.append(
+        f"{PREFIX} reload map=m uid=2 weapon=weapon_rifle_a kind=empty seconds=2.8 clip_after=30 full=1" + TIMES
+    )
+    entries = read_measurements(lines, CLASSES)["reload"]
+    assert [(e["clip_after"], e["tries"]) for e in entries] == [(30, 3)]
+
+
+@pytest.mark.parametrize("full", ["2", "-1", "yes"])
+def test_a_reload_line_s_full_flag_must_be_0_or_1(full: str) -> None:
+    line = f"{PREFIX} reload map=m uid=2 weapon=weapon_rifle_a kind=empty seconds=2 clip_after=30 full={full}"
+    line += TIMES
+    with pytest.raises(MeasureError):
+        read_measurements([line], CLASSES)
+
+
+def test_a_negative_chamber_time_is_never_written_and_gives_its_reason() -> None:
+    lines = [
+        # Tactical: 1.125 to the first round and 0.328 after the last, 1.453 beyond the rounds.
+        _shotgun_reload("tactical", 1.125, 1.859, 2.187),
+        # Empty: its first round comes sooner, 1.046 beyond the rounds, less than the tactical.
+        _shotgun_reload("empty", 0.718, 5.531, 5.859),
+        f"{PREFIX} reload_round map=m uid=2 weapon=weapon_shotgun_a seconds=0.734",
+    ]
+    entry = _round_by_round(lines)
+    assert entry["chamber_seconds"] is None
+    assert entry["chamber_reason"] == "negative"
+    # Equal times are a chamber time of 0, not a failure.
+    lines[1] = _shotgun_reload("empty", 1.125, 4.859, 5.187)
+    entry = _round_by_round(lines)
+    assert entry["chamber_seconds"] == 0.0
+    assert entry["chamber_reason"] is None
+    entry = _round_by_round(lines[1:])
+    assert entry["chamber_seconds"] is None
+    assert entry["chamber_reason"] == "missing"
+
+
+def test_a_reload_line_without_full_reads_as_a_full_reload() -> None:
+    # The plugin that writes no full field only logs reloads that loaded a full magazine.
+    old = f"{PREFIX} reload map=m uid=2 weapon=weapon_rifle_a kind=empty seconds=2.75 clip_after=30" + TIMES
+    new = f"{PREFIX} reload map=m uid=2 weapon=weapon_rifle_a kind=empty seconds=2.75 clip_after=30 full=1" + TIMES
+    doc = read_measurements([old], CLASSES)
+    assert doc["reload"] == [
+        {"weapon": "weapon_rifle_a", "class": "rifle", "kind": "empty", "seconds": 2.75, "clip_after": 30, "tries": 1}
+    ]
+    assert doc == read_measurements([new], CLASSES)
+
+
+def test_the_fixture_log_reads_the_same_with_and_without_full_fields() -> None:
+    old_lines = LOG.read_text(encoding="utf-8").splitlines()
+    new_lines = [
+        line.replace(" first=", " full=1 first=", 1) if " measure reload " in line else line for line in old_lines
+    ]
+    assert new_lines != old_lines
+    assert read_measurements(old_lines, CLASSES) == read_measurements(new_lines, CLASSES)

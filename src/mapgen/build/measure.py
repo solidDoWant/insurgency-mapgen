@@ -13,9 +13,12 @@ document (``docs/dev/puppet-protocol.md``, "Measurement lines", is the contract)
 - ``reload``: for each weapon and each kind of reload, the median reload time: from ``+reload`` to the end of
   the reload, the same span for every weapon and kind. A ``tactical`` reload starts with rounds left in the
   magazine; an ``empty`` reload starts after the puppet fired the weapon dry. Each entry also gives
-  ``clip_after``, the rounds in the magazine (``m_iClip1``) at the end of the reload; every try of a weapon
-  and kind must give the same value. A closed-bolt weapon can hold one more round after a tactical reload
-  than after an empty one, the round in the chamber.
+  ``clip_after``, the rounds in the magazine (``m_iClip1``) at the end of the reload, taken only from the
+  lines with ``full=1`` (a line without the field counts as ``full=1``); every such try of a weapon and
+  kind must give the same value, and it is null when the weapon and kind have none. A ``full=0`` line
+  loaded a part-used magazine (the plugin could not fill the magazine inventory): its time counts, its
+  clip does not. A closed-bolt weapon can hold one more
+  round after a tactical reload than after an empty one, the round in the chamber.
 - ``fire``: for each weapon, the median fire cycle, the magazine size (from the weapon's data) and the fire
   ``mode``. The puppet taps the trigger once, then holds it: an ``auto`` weapon keeps firing and its cycle is
   the mean interval between its held shots; a ``semi`` weapon fires no second shot and its cycle is
@@ -30,9 +33,12 @@ document (``docs/dev/puppet-protocol.md``, "Measurement lines", is the contract)
   gives the times from the press to the first round, to the last round and to the end of the reload; the
   time a reload spends on more than its rounds is the first plus the end less the last. The chamber time is
   the median of that time over the empty reloads less the median over the tactical reloads, both only of
-  reloads that ended; it is null without both. ``interrupt`` gives the tries, how many stopped the reload
-  (the shot came before the magazine was full again) and the median seconds from the press of fire to the
-  shot; it is null when the weapon has no interrupt line.
+  reloads that ended. It is never negative: ``chamber_seconds`` is null and ``chamber_reason`` says why,
+  ``missing`` without both medians and ``negative`` when the empty reload spends less time outside its
+  rounds than the tactical one (the game then has no separate chamber step to measure);
+  ``chamber_reason`` is null when ``chamber_seconds`` has a value. ``interrupt`` gives the tries, how many
+  stopped the reload (the shot came before the magazine was full again) and the median seconds from the
+  press of fire to the shot; it is null when the weapon has no interrupt line.
 - ``fire_control``: the fire-control test, null without its line. ``shots_in_line`` and ``teammate_hits``
   are the shots the puppet fired and the bullet hits it landed on its teammate while the teammate stood
   in the line of fire, summed over the tries; ``fired_when_clear`` is ``yes`` when every try fired once
@@ -66,7 +72,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 STEP_NAMES = ("jump", "mantle", "reload_tactical", "reload_empty", "reload_interrupt", "wall", "fire_control")
 STEP_STATUSES = ("failed", "ok", "skipped")
 # The order of the steps in the document: by name, then weapon; the other fields only break ties.
@@ -94,7 +100,7 @@ _NAME = re.compile(r"^[A-Za-z0-9_\-]{1,64}$")
 _FIELDS = {
     "jump_apex": {"map", "uid", "apex"},
     "mantle": {"map", "uid", "variant", "height", "on_ground", *_POSITION},
-    "reload": {"map", "uid", "weapon", "kind", "seconds", "clip_after", "first", "last", "end", "ended"},
+    "reload": {"map", "uid", "weapon", "kind", "seconds", "clip_after", "full", "first", "last", "end", "ended"},
     "fire": {"map", "uid", "weapon", "magazine", "cycle", "mode", "shots"},
     "reload_round": {"map", "uid", "weapon", "seconds"},
     "interrupt": {"map", "uid", "weapon", "loaded", "stopped", "seconds"},
@@ -110,6 +116,9 @@ _FIELDS = {
     },
     "step": {"map", "uid", "name", "weapon", "status", "reason", "tries", "failed"},
 }
+# Fields a line may leave out, with the value that the absence means. A plugin that writes no ``full``
+# field only logs reloads that loaded a full magazine.
+_DEFAULTS = {"reload": {"full": "1"}}
 
 
 class MeasureError(ValueError):
@@ -197,6 +206,8 @@ def _parse_line(text: str) -> tuple[str, dict[str, str]] | None:
         if pair is None or pair["key"] in fields:
             raise MeasureError(f"bad field {token!r} in a {kind} line")
         fields[pair["key"]] = pair["value"]
+    for key, value in _DEFAULTS.get(kind, {}).items():
+        fields.setdefault(key, value)
     if set(fields) != _FIELDS[kind]:
         raise MeasureError(f"a {kind} line needs the fields {sorted(_FIELDS[kind])}, got {sorted(fields)}")
     return kind, fields
@@ -250,7 +261,9 @@ class _Weapons:
             if reload_kind not in RELOAD_KINDS:
                 raise MeasureError(f"kind must be one of {list(RELOAD_KINDS)}: {reload_kind!r}")
             key = (weapon, reload_kind)
-            _same(self.capacities, key, _rounds(fields, "clip_after", 0), "clip_after values")
+            clip_after = _rounds(fields, "clip_after", 0)
+            if _flag(fields, "full"):
+                _same(self.capacities, key, clip_after, "clip_after values")
             self.reloads.setdefault(key, []).append(_number(fields, "seconds", MAX_SECONDS))
             self.firsts.setdefault(key, []).append(_number(fields, "first", MAX_SECONDS))
             overhead = _overhead(fields)
@@ -275,10 +288,16 @@ class _Weapons:
     def _median(self, table: Mapping[tuple[str, str], list[float]], key: tuple[str, str]) -> float | None:
         return statistics.median(table[key]) if key in table else None
 
-    def chamber(self, weapon: str) -> float | None:
+    def chamber(self, weapon: str) -> tuple[float | None, str | None]:
+        """The chamber seconds of ``weapon``, or None and the reason it has none."""
         empty = self._median(self.overheads, (weapon, "empty"))
         tactical = self._median(self.overheads, (weapon, "tactical"))
-        return None if empty is None or tactical is None else round(empty - tactical, 4)
+        if empty is None or tactical is None:
+            return None, "missing"
+        seconds = round(empty - tactical, 4)
+        if seconds < 0.0:
+            return None, "negative"
+        return seconds, None
 
     def interrupt(self, weapon: str) -> dict[str, object] | None:
         tries = self.interrupts.get(weapon)
@@ -291,12 +310,14 @@ class _Weapons:
         }
 
     def round_by_round(self, weapon: str, classes: Mapping[str, str]) -> dict[str, object]:
+        chamber, reason = self.chamber(weapon)
         return {
             "weapon": weapon,
             "class": classes[weapon],
             "first_round_seconds": self._median(self.firsts, (weapon, "tactical")),
             "round_seconds": statistics.median(self.rounds[weapon]),
-            "chamber_seconds": self.chamber(weapon),
+            "chamber_seconds": chamber,
+            "chamber_reason": reason,
             "interrupt": self.interrupt(weapon),
         }
 
@@ -363,7 +384,7 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
                 "class": classes[weapon],
                 "kind": reload_kind,
                 "seconds": statistics.median(times),
-                "clip_after": weapons.capacities[(weapon, reload_kind)],
+                "clip_after": weapons.capacities.get((weapon, reload_kind)),
                 "tries": len(times),
             }
             for (weapon, reload_kind), times in sorted(
