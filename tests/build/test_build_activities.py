@@ -210,9 +210,9 @@ def test_compile_tool_that_cannot_start_raises_a_retryable_error(tmp_path: Path)
 # The round clock moves only when the fake server prints a tick line: one tick is this many seconds.
 TICK_SECONDS = 0.5
 TICK_LINE = "fake-server clock tick"
-# Ticks that end a round (the 1-minute limit plus the 1-minute cutoff margin, at 1 s per minute) and that
-# pass the no-bots limit (1.5 s).
-TICKS_PER_ROUND_END = 4
+# Ticks that cover the longest fake round: three stages of one minute plus the one-minute cutoff margin, at
+# 1 s per minute; and ticks that pass the no-bots limit (1.5 s).
+TICKS_PER_ROUND_END = 8
 TICKS_PAST_NO_BOTS_LIMIT = 3
 
 SERVER = """
@@ -660,24 +660,25 @@ def test_bots_are_counted_from_entered_and_joined_team_lines() -> None:
     assert pt.count_bots(bot_lines(1, 0)).missing_team() == "insurgent"
 
 
+WIN = f'{STAMP}Team "#Team_Insurgent" triggered "Round_Win"'
+
+
 @pytest.mark.parametrize(
-    ("seconds", "line", "reason"),
+    ("seconds", "line", "stages", "reason"),
     [
-        (299, f'{STAMP}Team "#Team_Security" triggered "Round_Win"', None),
-        (300, f'{STAMP}Team "#Team_Security" triggered "Round_Win"', "round_win"),
-        (899, None, None),
-        (900, None, None),
-        (959, None, None),
-        (960, None, "time"),
-        (894, f'{STAMP}Team "#Team_Insurgent" triggered "Round_Win"', "round_win"),
-        (895, f'{STAMP}Team "#Team_Insurgent" triggered "Round_Win"', "time"),
-        (900, f'{STAMP}Team "#Team_Insurgent" triggered "Round_Win"', "time"),
+        (299, WIN, 1, None),
+        (300, WIN, 1, "round_win"),
+        (960, WIN, 2, "round_win"),
+        (959, None, 1, None),
+        (960, None, 1, "time"),
+        (1859, None, 2, None),
+        (1860, None, 2, "time"),
     ],
 )
-def test_the_game_ends_the_round_at_its_limit_and_our_cutoff_comes_a_minute_later(
-    seconds: int, line: str | None, reason: str
+def test_a_win_is_never_a_time_end_and_the_cutoff_is_above_the_longest_round(
+    seconds: int, line: str | None, stages: int, reason: str | None
 ) -> None:
-    assert pt.round_over(seconds, 15, line) == reason
+    assert pt.round_over(seconds, 15, line, stages) == reason
 
 
 # --- nav generation and the clone ------------------------------------------

@@ -62,6 +62,7 @@ from mapgen.build.models import (
     builder_tag,
 )
 from mapgen.build.summary import write_summary
+from mapgen.model.mapscript import parse_map_script
 from mapgen.model.nav import NavFormatError, load_nav
 from mapgen.model.objectives import AreaLocator
 from mapgen.sim.map import SimMap, build_sim_map
@@ -966,17 +967,18 @@ class BuildActivities:
             if scale != 1:
                 await con.send(pt.timescale_commands(scale))
             stats_at = clock() + self.round_timing.stats_seconds
+            stages = self._stage_count(request)
             began = clock()
             began_at = self.wall_clock()
             reason = None
             while reason is None:
-                left = (request.round_minutes + pt.CUTOFF_MARGIN_SECONDS / 60) * minute / scale - (clock() - began)
+                left = pt.round_cutoff_seconds(request.round_minutes, stages) / 60 * minute / scale - (clock() - began)
                 line = await con.next_line(max(0.0, min(left, HEARTBEAT_SECONDS, stats_at - clock())))
                 if clock() >= stats_at:
                     await con.send(["stats"])
                     stats_at = clock() + self.round_timing.stats_seconds
                 game_minutes = (clock() - began) / minute * scale
-                reason = pt.round_over(game_minutes * 60, request.round_minutes, line)
+                reason = pt.round_over(game_minutes * 60, request.round_minutes, line, stages)
             windows.append((began_at, self.wall_clock()))
             this_round = pt.round_result(log_lines[first_start:], log_lines, (clock() - began) / minute, reason, scale)
             fastest, average, slowest = pt.frame_times(pt.stats_fps(con.stats_lines))
@@ -986,6 +988,14 @@ class BuildActivities:
         except EOFError as exc:
             raise infrastructure(f"the Linux server exited mid-round (status {server.returncode})") from exc
         await self._quit_server(con, server)
+
+    def _stage_count(self, request: PlaytestInput) -> int:
+        """The objectives the map script lists (the game's time limit restarts for each); 1 without a script."""
+        try:
+            text = (self.folder(request.build_id) / f"{request.map_name}.txt").read_text(encoding="utf-8")
+            return max(1, len(parse_map_script(text, request.map_name).control_points))
+        except (OSError, ValueError):
+            return 1
 
     async def _quit_server(self, con: _RoundConsole, server: asyncio.subprocess.Process) -> None:
         # `log off` closes and flushes the server's own log file too.
