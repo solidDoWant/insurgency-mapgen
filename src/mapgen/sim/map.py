@@ -40,6 +40,7 @@ import networkx as nx
 import numpy as np
 import numpy.typing as npt
 
+from mapgen.analyze.doors import crossing_connections, read_items
 from mapgen.analyze.output import dumps
 from mapgen.geometry.collision import CollisionMesh, load_collision_mesh
 from mapgen.model.bsp_entities import merge_script_entities, read_bsp_entities
@@ -49,7 +50,9 @@ from mapgen.model.navgraph import area_center, build_nav_graph
 from mapgen.model.objectives import ObjectiveGraph, SpawnZone, build_objective_graph
 
 SCHEMA_NAME: Final = "sim_map"
-SCHEMA_VERSION: Final = 2
+SCHEMA_VERSION: Final = 3
+# Older map files this reader still takes: version 2 has no doors.
+_READABLE_VERSIONS: Final = (2, SCHEMA_VERSION)
 
 # Where simulator files of stock maps are kept, outside the repository.
 SIM_CACHE_ENV: Final = "MAPGEN_SIM_CACHE"
@@ -119,6 +122,23 @@ class SimStage:
 
 
 @dataclass(frozen=True)
+class SimDoor:
+    """A door, or a glass or thin breakable, and the nav connections it sits across.
+
+    `mapgen.sim.doors` decides what it does to sight and movement."""
+
+    entity: int  # the entity's index in the BSP's entity lump
+    kind: str  # door or breakable
+    mins: Vec3
+    maxs: Vec3
+    opening_mode: str  # touch, use or none (a trigger or a script opens it); none for breakables
+    locked: bool
+    closed: bool  # the state at round start; breakables are intact
+    # Connected area pairs (lower id first) whose centre-to-centre line crosses the box.
+    crossings: tuple[tuple[int, int], ...]
+
+
+@dataclass(frozen=True)
 class RayAgreement:
     """How BSP rays compare with the nav's visibility over a sample of area pairs."""
 
@@ -181,6 +201,8 @@ class SimMap:
     nav_sha256: str | None = None
     # The same matrix shape from BSP rays (see `with_ray_visibility`); None until computed or read.
     ray_visibility: npt.NDArray[np.uint8] | None = None
+    # Doors, glass and thin breakables of the map, by entity index.
+    doors: tuple[SimDoor, ...] = ()
 
     @cached_property
     def _index(self) -> dict[int, int]:
@@ -346,9 +368,35 @@ def build_sim_map(bsp_path: Path, nav_path: Path | None = None, script_path: Pat
     nav = read_nav(nav_bytes)
     script = read_map_script(bsp_path.with_suffix(".txt") if script_path is None else script_path, name)
     entities = merge_script_entities(read_bsp_entities(bsp_path, name), script)
-    return sim_map_from_parts(
+    sim = sim_map_from_parts(
         name, nav, build_objective_graph(entities, script, nav), bsp_path, hashlib.sha256(nav_bytes).hexdigest()
     )
+    return replace(sim, doors=read_doors(bsp_path, nav))
+
+
+def read_doors(bsp_path: Path, nav: NavMesh) -> tuple[SimDoor, ...]:
+    """The doors, glass and thin breakables of the BSP, read by the `doors` analyzer's reader.
+
+    A door is closed unless it starts open. Breakable props are left out: they are cover, not windows."""
+    found = []
+    for item in read_items(bsp_path):
+        if item["group"] == "breakables" and item["kind"] == "prop":
+            continue
+        low, high = item["_bounds"]
+        is_door = item["group"] == "doors"
+        found.append(
+            SimDoor(
+                entity=item["id"],
+                kind="door" if is_door else "breakable",
+                mins=low,
+                maxs=high,
+                opening_mode=item["opening_modes"][0] if is_door else "none",
+                locked=bool(item["locked"]) if is_door else False,
+                closed=not item["starts_open"] if is_door else True,
+                crossings=tuple((a, b) for a, b in crossing_connections(nav, (low, high))),
+            )
+        )
+    return tuple(sorted(found, key=lambda d: d.entity))
 
 
 def sim_cache_dir() -> Path:
@@ -479,6 +527,19 @@ def sim_map_document(sim: SimMap) -> dict[str, object]:
             }
             for s in sim.stages
         ],
+        "doors": [
+            {
+                "entity": d.entity,
+                "kind": d.kind,
+                "mins": list(d.mins),
+                "maxs": list(d.maxs),
+                "opening_mode": d.opening_mode,
+                "locked": d.locked,
+                "closed": d.closed,
+                "crossings": [list(c) for c in d.crossings],
+            }
+            for d in sim.doors
+        ],
     }
 
 
@@ -547,7 +608,12 @@ def read_sim_map(path: Path, bsp_path: Path | None = None) -> SimMap:
     """Read the files `write_sim_map` wrote; the visibility file must come from the same `.nav`."""
     try:
         doc: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
-        if doc["schema"] != {"name": SCHEMA_NAME, "version": SCHEMA_VERSION}:
+        schema = doc["schema"]
+        if (
+            not isinstance(schema, dict)
+            or schema.get("name") != SCHEMA_NAME
+            or schema.get("version") not in _READABLE_VERSIONS
+        ):
             raise SimMapError(f"{path}: unsupported schema {doc['schema']!r}")
 
         def vec(v: list[float]) -> Vec3:
@@ -587,6 +653,21 @@ def read_sim_map(path: Path, bsp_path: Path | None = None) -> SimMap:
         visibility = _read_visibility(visibility_path(path), nav_sha256, len(areas))
         ray_file = ray_visibility_path(path)
         rays = _read_visibility(ray_file, nav_sha256, len(areas)) if ray_file.exists() else None
-        return SimMap(doc["map"], doc["attacking_team"], areas, edges, visibility, stages, bsp_path, nav_sha256, rays)
+        doors = tuple(
+            SimDoor(
+                d["entity"],
+                d["kind"],
+                vec(d["mins"]),
+                vec(d["maxs"]),
+                d["opening_mode"],
+                d["locked"],
+                d["closed"],
+                tuple((c[0], c[1]) for c in d["crossings"]),
+            )
+            for d in doc.get("doors", [])
+        )
+        return SimMap(
+            doc["map"], doc["attacking_team"], areas, edges, visibility, stages, bsp_path, nav_sha256, rays, doors
+        )
     except (KeyError, IndexError, TypeError, json.JSONDecodeError) as error:
         raise SimMapError(f"{path}: not a simulator map file ({error!r})") from error
