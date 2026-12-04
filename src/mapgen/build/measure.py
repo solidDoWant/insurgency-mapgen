@@ -69,12 +69,17 @@ document (``docs/dev/puppet-protocol.md``, "Measurement lines", is the contract)
   shot, ``press`` plus ``shot``), each over the tries that have it (``-1`` on the line means none); null
   without one.
 - ``rack_extra``: for each weapon and source with a ``redraw`` row (a weapon that already fired, drawn
-  again: the racked baseline), ``draw_seconds``, the ``ready`` of the ``wait`` row less the ``ready`` of
-  the ``redraw`` row (a first draw that racks takes longer), and ``fire_seconds``, the ``first_shot`` of the
-  ``fire`` row less the ``ready`` and the ``shot`` of the ``redraw`` row (a first press of fire that racks
-  shoots later than a racked weapon could). Each is null without both rows' values.
-- ``rack_kit``: for each kit and source, the tries, the weapons in the kit (every try must give the same
-  count) and the median seconds to rack every weapon of the kit by drawing them in turn.
+  again: the racked baseline) or a failed try, ``draw_seconds``, the ``ready`` of the ``wait`` row less the
+  ``ready`` of the ``redraw`` row (a first draw that racks takes longer), and ``fire_seconds``, the
+  ``first_shot`` of the ``fire`` row less the ``ready`` and the ``shot`` of the ``redraw`` row (a first press
+  of fire that racks shoots later than a racked weapon could). Each is null without both rows' values.
+  ``reason`` is the reason of the first failed try of the weapon and source, null when none failed.
+- ``rack_kit``: for each kit and source with a try or a failed try, the tries, the weapons in the kit (every
+  try must give the same count; null without a try), the median seconds to rack every weapon of the kit by
+  drawing them in turn, and the ``reason`` of the first failed try (null when none failed).
+
+A failed try is a ``measure_failed`` line of a rack or rack_kit try that names the try's ``source`` (and,
+for a rack try, its ``variant``); the plugin logs it instead of the try's measurement line.
 - ``steps``: one entry per ``step`` line, the end of one group of tries that measure one thing: its
   ``name`` (``STEP_NAMES``), its ``weapon`` (null for ``jump``, ``mantle``, ``fire_control`` and ``rack_kit``), its
   ``status`` (``ok``,
@@ -101,7 +106,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
-SCHEMA_VERSION = 13
+SCHEMA_VERSION = 14
 STEP_NAMES = (
     "jump",
     "mantle",
@@ -151,6 +156,7 @@ RACK_SOURCES = ("give", "pickup", "resupply", "spawn")
 RACK_WAIT = "wait"
 RACK_FIRE = "fire"
 RACK_REDRAW = "redraw"
+RACK_VARIANTS = (RACK_WAIT, RACK_FIRE, RACK_REDRAW)
 # The most weapons a kit holds.
 MAX_KIT = 16
 _POSITION = ("start_x", "start_y", "start_z", "end_x", "end_y", "end_z")
@@ -158,6 +164,14 @@ _POSITION = ("start_x", "start_y", "start_z", "end_x", "end_y", "end_z")
 _LINE = re.compile(r"mapgen_puppet measure (?P<kind>\S+)(?P<rest>.*)$")
 _PAIR = re.compile(r"^(?P<key>[a-z_]{1,16})=(?P<value>[A-Za-z0-9_.\-]{1,64})$")
 _NAME = re.compile(r"^[A-Za-z0-9_\-]{1,64}$")
+# A failed try: the plugin's ``measure_failed`` line. Its ``kind`` is the plugin's number of the try's kind;
+# the reader keeps the failures of the rack (5) and rack_kit (6) tries that name their ``source``.
+_FAILED = re.compile(r"mapgen_puppet measure_failed(?P<rest>(?:\s.*)?)$")
+_FAILED_PAIR = re.compile(r"^(?P<key>[a-z_]{1,16})=(?P<value>[A-Za-z0-9_.\-]{0,64})$")
+RACK_TRY_KIND = "5"
+RACK_KIT_TRY_KIND = "6"
+# The kit a rack_kit try racks: the plugin names one kit, the kit of the puppet's class.
+RACK_KIT = "class"
 _FIELDS = {
     "jump_apex": {"map", "uid", "apex"},
     "mantle": {"map", "uid", "variant", "height", "on_ground", *_POSITION},
@@ -552,23 +566,26 @@ def _difference(left: object, *right: object) -> float | None:
     return round(left - sum(r for r in right if isinstance(r, float)), 4)
 
 
-def _rack_extra(rows: list[dict[str, object]]) -> list[dict[str, object]]:
-    """For each weapon and source with a redraw row, how much longer a first draw and a first shot take."""
+def _rack_extra(
+    rows: list[dict[str, object]], failures: Mapping[tuple[str, str], str], classes: Mapping[str, str]
+) -> list[dict[str, object]]:
+    """For each weapon and source with a redraw row or a failed try, how much longer a first draw and a first
+    shot take, and the reason of the first failed try."""
     by_key = {(str(r["weapon"]), str(r["source"]), str(r["variant"])): r for r in rows}
+    keys = {(weapon, source) for weapon, source, variant in by_key if variant == RACK_REDRAW} | set(failures)
     out: list[dict[str, object]] = []
-    for row in rows:
-        if row["variant"] != RACK_REDRAW:
-            continue
-        weapon, source = str(row["weapon"]), str(row["source"])
+    for weapon, source in sorted(keys, key=lambda key: (classes[key[0]], *key)):
+        redraw = by_key.get((weapon, source, RACK_REDRAW), {})
         wait = by_key.get((weapon, source, RACK_WAIT), {})
         fire = by_key.get((weapon, source, RACK_FIRE), {})
         out.append(
             {
                 "weapon": weapon,
-                "class": row["class"],
+                "class": classes[weapon],
                 "source": source,
-                "draw_seconds": _difference(wait.get("ready"), row["ready"]),
-                "fire_seconds": _difference(fire.get("first_shot"), row["ready"], row["shot"]),
+                "draw_seconds": _difference(wait.get("ready"), redraw.get("ready")),
+                "fire_seconds": _difference(fire.get("first_shot"), redraw.get("ready"), redraw.get("shot")),
+                "reason": failures.get((weapon, source)),
             }
         )
     return out
@@ -606,6 +623,31 @@ def _parse_line(text: str) -> tuple[str, dict[str, str]] | None:
         fields.setdefault(key, value)
     if set(fields) != _FIELDS[kind]:
         raise MeasureError(f"a {kind} line needs the fields {sorted(_FIELDS[kind])}, got {sorted(fields)}")
+    return kind, fields
+
+
+def _rack_failure(text: str) -> tuple[str, dict[str, str]] | None:
+    """The kind and fields of a ``measure_failed`` line of a rack or rack_kit try that names its source."""
+    found = _FAILED.search(text)
+    if found is None:
+        return None
+    fields: dict[str, str] = {}
+    malformed = False
+    for token in found["rest"].split():
+        pair = _FAILED_PAIR.match(token)
+        if pair is None or pair["key"] in fields:
+            malformed = True
+            continue
+        fields[pair["key"]] = pair["value"]
+    kind = fields.get("kind")
+    if kind not in (RACK_TRY_KIND, RACK_KIT_TRY_KIND) or "source" not in fields:
+        return None
+    if malformed:
+        raise MeasureError(f"bad field in a measure_failed line: {text!r}")
+    _source(fields)
+    _name(fields, "reason")
+    if kind == RACK_TRY_KIND and fields.get("variant") not in RACK_VARIANTS:
+        raise MeasureError(f"a rack try's variant must be one of {list(RACK_VARIANTS)}: {fields.get('variant')!r}")
     return kind, fields
 
 
@@ -724,6 +766,10 @@ class _Kits:
 
     seconds: dict[tuple[str, str], list[float]] = field(default_factory=dict)
     sizes: dict[tuple[str, str], int] = field(default_factory=dict)
+    failures: dict[tuple[str, str], str] = field(default_factory=dict)
+
+    def fail(self, fields: Mapping[str, str]) -> None:
+        self.failures.setdefault((RACK_KIT, _source(fields)), _name(fields, "reason"))
 
     def add(self, fields: Mapping[str, str]) -> None:
         key = (_name(fields, "kit"), _source(fields))
@@ -739,11 +785,12 @@ class _Kits:
             {
                 "kit": kit,
                 "source": source,
-                "weapons": self.sizes[(kit, source)],
-                "tries": len(times),
-                "seconds": _median(times),
+                "weapons": self.sizes.get((kit, source)),
+                "tries": len(self.seconds.get((kit, source), [])),
+                "seconds": _median(self.seconds.get((kit, source), [])),
+                "reason": self.failures.get((kit, source)),
             }
-            for (kit, source), times in sorted(self.seconds.items())
+            for kit, source in sorted(set(self.seconds) | set(self.failures))
         ]
 
 
@@ -755,6 +802,13 @@ class _WeaponLines:
     magazines: dict[str, list[_MagazineTry]] = field(default_factory=dict)
     slides: dict[tuple[str, str, str], list[_SlideTry]] = field(default_factory=dict)
     racks: dict[tuple[str, str, str], list[_RackTry]] = field(default_factory=dict)
+    rack_failures: dict[tuple[str, str], str] = field(default_factory=dict)
+
+    def fail_rack(self, fields: Mapping[str, str], classes: Mapping[str, str]) -> None:
+        weapon = _name(fields, "weapon")
+        if weapon not in classes:
+            raise MeasureError(f"weapon {weapon!r} has no class in the class table")
+        self.rack_failures.setdefault((weapon, _source(fields)), _name(fields, "reason"))
 
     def add(self, kind: str, fields: Mapping[str, str], classes: Mapping[str, str]) -> None:
         weapon = _name(fields, "weapon")
@@ -791,6 +845,13 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
     for text in lines:
         parsed = _parse_line(text.rstrip("\n"))
         if parsed is None:
+            failure = _rack_failure(text.rstrip("\n"))
+            if failure is not None:
+                failed_kind, failed_fields = failure
+                if failed_kind == RACK_TRY_KIND:
+                    per_weapon.fail_rack(failed_fields, classes)
+                else:
+                    kits.fail(failed_fields)
             continue
         kind, fields = parsed
         maps.add(_name(fields, "map"))
@@ -884,7 +945,7 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
         ],
         "slide_thresholds": _slide_thresholds([t for _, tries in sorted(slides.items()) for t in tries]),
         "rack": rack,
-        "rack_extra": _rack_extra(rack),
+        "rack_extra": _rack_extra(rack, per_weapon.rack_failures, classes),
         "rack_kit": kits.rows(),
         "steps": sorted(steps, key=lambda s: tuple("" if s[key] is None else str(s[key]) for key in _STEP_ORDER)),
     }

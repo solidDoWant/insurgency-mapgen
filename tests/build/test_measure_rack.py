@@ -108,6 +108,7 @@ def test_rack_extra_compares_a_first_draw_and_a_first_shot_with_a_racked_weapon(
         "source": "give",
         "draw_seconds": 1.25,
         "fire_seconds": 1.25,
+        "reason": None,
     }
 
 
@@ -140,8 +141,8 @@ def test_a_rack_kit_row_gives_the_median_time_to_rack_the_kit() -> None:
         kit_line(source="resupply", seconds="1.0"),
     ]
     assert section(lines, "rack_kit") == [
-        {"kit": "class", "source": "resupply", "weapons": 2, "tries": 1, "seconds": 1.0},
-        {"kit": "class", "source": "spawn", "weapons": 2, "tries": 3, "seconds": 4.0},
+        {"kit": "class", "source": "resupply", "weapons": 2, "tries": 1, "seconds": 1.0, "reason": None},
+        {"kit": "class", "source": "spawn", "weapons": 2, "tries": 3, "seconds": 4.0, "reason": None},
     ]
 
 
@@ -192,6 +193,8 @@ def test_the_rack_sections_are_the_same_bytes_each_read() -> None:
         rack_line(variant="redraw", source="pickup", ready="0.4"),
         kit_line(),
         kit_line(kit="pistol_only", weapons="1"),
+        failed_line(variant="fire"),
+        failed_line(kind="6", weapon="", variant=""),
     ]
     assert to_json(read_measurements(lines, CLASSES)) == to_json(read_measurements(list(lines), CLASSES))
 
@@ -240,4 +243,125 @@ def test_the_rack_lines_of_the_fixture_log_read_into_the_rack_sections() -> None
     extra = doc["rack_extra"]
     assert isinstance(extra, list)
     assert (extra[0]["draw_seconds"], extra[0]["fire_seconds"]) == (1.0, 1.0)
-    assert doc["rack_kit"] == [{"kit": "class", "source": "spawn", "weapons": 2, "tries": 1, "seconds": 3.25}]
+    assert doc["rack_kit"] == [
+        {"kit": "class", "source": "spawn", "weapons": 2, "tries": 1, "seconds": 3.25, "reason": None}
+    ]
+
+
+def failed_line(**changes: str) -> str:
+    fields = {
+        "uid": "2",
+        "kind": "5",
+        "weapon": "weapon_rifle_a",
+        "active": "weapon_rifle_a",
+        "reason": "no_resupply",
+        "source": "resupply",
+        "variant": "wait",
+    }
+    fields.update(changes)
+    return PREFIX + "_failed " + " ".join(f"{key}={value}" for key, value in fields.items())
+
+
+def test_a_resupply_try_of_each_input_gives_a_rack_row_and_its_extra_times() -> None:
+    lines = [
+        rack_line(source="resupply", variant="wait", ready="1.75"),
+        rack_line(source="resupply", variant="fire", ready="-1", press="0", shot="1.9"),
+        rack_line(source="resupply", variant="redraw", ready="0.5", press="0.5", shot="0.15"),
+    ]
+    rows = section(lines, "rack")
+    assert [(r["source"], r["variant"]) for r in rows] == [
+        ("resupply", "fire"),
+        ("resupply", "redraw"),
+        ("resupply", "wait"),
+    ]
+    (extra,) = section(lines, "rack_extra")
+    assert extra == {
+        "weapon": "weapon_rifle_a",
+        "class": "rifle",
+        "source": "resupply",
+        "draw_seconds": 1.25,
+        "fire_seconds": 1.25,
+        "reason": None,
+    }
+
+
+def test_rack_extra_keeps_the_reason_of_the_first_failed_try_of_its_weapon_and_source() -> None:
+    lines = [
+        failed_line(variant="wait", reason="no_resupply_zone"),
+        failed_line(variant="fire", reason="not_in_kit"),
+        rack_line(source="resupply", variant="redraw", ready="0.5", press="0.5", shot="0.15"),
+        rack_line(source="give", variant="redraw", ready="0.5", press="0.5", shot="0.15"),
+    ]
+    extra = section(lines, "rack_extra")
+    assert [(e["source"], e["draw_seconds"], e["fire_seconds"], e["reason"]) for e in extra] == [
+        ("give", None, None, None),
+        ("resupply", None, None, "no_resupply_zone"),
+    ]
+
+
+def test_a_weapon_and_source_whose_every_try_failed_has_a_rack_extra_row_with_the_reason() -> None:
+    lines = [failed_line(variant=variant, weapon="weapon_lmg_a") for variant in ("wait", "fire", "redraw")]
+    assert section(lines, "rack") == []
+    assert section(lines, "rack_extra") == [
+        {
+            "weapon": "weapon_lmg_a",
+            "class": "lmg",
+            "source": "resupply",
+            "draw_seconds": None,
+            "fire_seconds": None,
+            "reason": "no_resupply",
+        }
+    ]
+
+
+def test_the_rack_kit_tries_of_a_spawn_and_a_resupply_give_a_row_each_with_the_kit_weapons() -> None:
+    lines = [kit_line(source="spawn", weapons="3", seconds="4.0"), kit_line(source="resupply", weapons="3")]
+    rows = section(lines, "rack_kit")
+    assert [(r["source"], r["weapons"], r["tries"], r["reason"]) for r in rows] == [
+        ("resupply", 3, 1, None),
+        ("spawn", 3, 1, None),
+    ]
+
+
+def test_a_failed_rack_kit_source_has_a_row_with_its_reason() -> None:
+    lines = [kit_line(), failed_line(kind="6", weapon="", active="none", reason="no_resupply_zone", variant="")]
+    assert section(lines, "rack_kit") == [
+        {
+            "kit": "class",
+            "source": "resupply",
+            "weapons": None,
+            "tries": 0,
+            "seconds": None,
+            "reason": "no_resupply_zone",
+        },
+        {"kit": "class", "source": "spawn", "weapons": 2, "tries": 1, "seconds": 3.0, "reason": None},
+    ]
+
+
+def test_failed_lines_of_other_tries_or_without_a_source_are_not_rack_failures() -> None:
+    lines = [
+        failed_line(kind="2"),
+        PREFIX + "_failed uid=2 kind=5 weapon=weapon_rifle_a active=none reason=give",
+        PREFIX + "_failed uid=2 reason=no_stations steps=all",
+        PREFIX + "_failed reason=puppet_create",
+    ]
+    doc = read_measurements(lines, CLASSES)
+    assert (doc["rack"], doc["rack_extra"], doc["rack_kit"]) == ([], [], [])
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        failed_line(source="drop"),
+        failed_line(variant="hold"),
+        failed_line(weapon="weapon_unknown"),
+        failed_line(reason="bad/reason"),
+        failed_line(reason=""),
+        failed_line(kind="6", source="give2"),
+        failed_line() + " source=give",
+        failed_line() + " stray",
+    ],
+)
+def test_a_malformed_rack_failure_line_is_rejected(line: str) -> None:
+    with pytest.raises(MeasureError):
+        read_measurements([line], CLASSES)
