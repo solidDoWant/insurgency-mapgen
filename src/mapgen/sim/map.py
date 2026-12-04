@@ -41,7 +41,7 @@ import hashlib
 import json
 import math
 import os
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import cached_property
 from pathlib import Path
@@ -887,3 +887,33 @@ def read_sim_map(path: Path, bsp_path: Path | None = None) -> SimMap:
         )
     except (KeyError, IndexError, TypeError, json.JSONDecodeError) as error:
         raise SimMapError(f"{path}: not a simulator map file ({error!r})") from error
+
+
+def _file_sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _source_stamp_path(target: Path) -> Path:
+    return target.with_suffix(".simsrc.json")
+
+
+def cached_sim_map(bsp_path: Path, cache: Path, build: Callable[[Path], SimMap]) -> tuple[SimMap, bool]:
+    """The simulator map of `bsp_path` with its ray visibility, and whether it came from `cache`.
+
+    A cached map is used only when its stamp holds the sha256 of the BSP and of the `.nav` now on disk;
+    otherwise `build` makes it, the rays are added and the files are written to `cache`."""
+    target = cache / f"{bsp_path.stem}{_MAP_SUFFIX}"
+    stamp = _source_stamp_path(target)
+    sources = {"bsp_sha256": _file_sha256(bsp_path), "nav_sha256": _file_sha256(bsp_path.with_suffix(".nav"))}
+    try:
+        if json.loads(stamp.read_text(encoding="utf-8")) == sources:
+            sim = read_sim_map(target, bsp_path)
+            if sim.ray_visibility is not None:
+                return sim, True
+    except (OSError, ValueError, SimMapError):
+        pass
+    sim = build(bsp_path)
+    sim = sim.with_ray_visibility(sim.collision_mesh())
+    write_sim_map(sim, cache)
+    stamp.write_bytes(dumps(sources))
+    return sim, False

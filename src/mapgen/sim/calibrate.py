@@ -28,8 +28,11 @@ from __future__ import annotations
 
 import json
 import math
+import sys
+import time
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Final
@@ -148,6 +151,54 @@ class MapInput:
     runs: tuple[EngineRun, ...]
     attackers: int
     defenders: int
+
+
+# -- progress ------------------------------------------------------------------------
+
+_STARTED = time.monotonic()
+
+
+def progress(message: str) -> None:
+    """One progress line on stderr, with the seconds since the module was loaded. The report never holds it."""
+    print(f"[{time.monotonic() - _STARTED:8.1f}s] calibrate: {message}", file=sys.stderr, flush=True)
+
+
+@contextmanager
+def phase(message: str) -> Iterator[None]:
+    """Run a block and report the time it took."""
+    began = time.monotonic()
+    yield
+    progress(f"{message} took {time.monotonic() - began:.1f}s")
+
+
+class FitLog:
+    """Progress lines of the fit: one for each evaluation and one for each generation."""
+
+    def __init__(self) -> None:
+        self.evaluations = 0
+        self.generations = 0
+
+    def evaluated(self, loss: float, began: float) -> None:
+        self.evaluations += 1
+        progress(f"fit evaluation {self.evaluations}: loss {loss:.4f} in {time.monotonic() - began:.1f}s")
+
+    def generation(self, intermediate_result: Any) -> None:
+        self.generations += 1
+        progress(f"fit generation {self.generations}: best loss {float(intermediate_result.fun):.4f}")
+
+
+_DEVICE_LOGGED = False
+
+
+def log_device() -> None:
+    """Name the JAX device, once for each process."""
+    global _DEVICE_LOGGED  # noqa: PLW0603
+    if _DEVICE_LOGGED:
+        return
+    _DEVICE_LOGGED = True
+    import jax  # noqa: PLC0415
+
+    progress(f"JAX backend {jax.default_backend()}, devices {[str(d) for d in jax.devices()]}")
 
 
 # -- engine side ---------------------------------------------------------------------
@@ -576,6 +627,7 @@ def calibrate(
     `confirmation` (from `mapgen.sim.confirm.calibration_input`) is carried into the report unchanged: the
     engine's disagreements with simulated strategies are read next to the fit and do not change it.
     """
+    log_device()
     inputs = inputs_block({m.name: {r.name: r.inputs for r in m.runs} for m in maps}, played_rules_block())
     suspect_baselines = {
         m.name: {r.name: list(r.suspect_reasons) for r in m.runs if r.suspect_reasons}
@@ -589,17 +641,22 @@ def calibrate(
     by_name = {m.name: m for m in maps}
     if len(by_name) != len(maps) or len(maps) < 2:
         raise CalibrationError("calibration needs at least two maps with different names")
+    progress(f"baselines loaded: {len(maps)} maps")
     fit_names, held_names = split(sorted(by_name), split_seed, held_out)
     spreads = {n: _spread(by_name[n]) for n in sorted(by_name)}
     engine_pooled = {n: distributions(_pooled(by_name[n]), FIT_CELL) for n in fit_names}
 
+    fit_log = FitLog()
+
     def loss(vector: npt.NDArray[np.float64]) -> float:
+        began = time.monotonic()
         total = 0.0
         for n in fit_names:
             sim = distributions(simulate(by_name[n], vector, rounds=fit_rounds, seed=seed), FIT_CELL)
             for key, value in emd(engine_pooled[n], sim, FIT_CELL).items():
                 if value is not None:
                     total += value / max(spreads[n][key] or 0.0, SPREAD_FLOOR)
+        fit_log.evaluated(total, began)
         return total
 
     result = differential_evolution(
@@ -610,8 +667,10 @@ def calibrate(
         popsize=population,
         polish=False,
         updating="immediate",
+        callback=fit_log.generation,
     )
     fitted = [float(v) for v in result.x]
+    progress("report: simulating each map")
     per_map: dict[str, object] = {}
     sim_metrics: dict[str, dict[str, float | None]] = {}
     sanity: dict[str, dict[str, Any]] = {}
@@ -635,6 +694,7 @@ def calibrate(
             "simulator": sim_metrics[n],
             "sanity": sanity[n],
         }
+    progress("report: ranking agreement")
     suspect_maps = {n: sanity[n] for n in sorted(sanity) if sanity[n]["suspect"]}
     suspect = bool(suspect_maps)
     agreement: dict[str, object] = {}
@@ -698,21 +758,35 @@ def write_report(document: dict[str, object], path: Path) -> None:
     path.write_bytes(dumps(document))
 
 
-def load_inputs(engine_dir: Path, corpus_dir: Path) -> list[MapInput]:
-    """Every map folder of `engine_dir` with its simulator map, built from `<corpus_dir>/<name>/<name>.bsp`."""
-    from mapgen.sim.map import SimMapError, build_sim_map  # noqa: PLC0415
+def load_inputs(
+    engine_dir: Path,
+    corpus_dir: Path,
+    cache_dir: Path | None = None,
+    build: Callable[[Path], SimMap] | None = None,
+) -> list[MapInput]:
+    """Every map folder of `engine_dir` with its simulator map from `<corpus_dir>/<name>/<name>.bsp`.
+
+    The map, with its ray visibility, comes from the simulator cache when the cache holds one built from the
+    same BSP and `.nav`; otherwise it is built (by `build`) and written to the cache."""
+    from mapgen.sim.map import SimMapError, build_sim_map, cached_sim_map, sim_cache_dir  # noqa: PLC0415
 
     names = sorted(p.name for p in engine_dir.iterdir() if p.is_dir()) if engine_dir.is_dir() else []
     if not names:
         raise CalibrationError(f"{engine_dir}: no map folders")
+    log_device()
+    cache = sim_cache_dir() if cache_dir is None else cache_dir
+    builder = build_sim_map if build is None else build
     inputs = []
     for name in names:
+        began = time.monotonic()
         try:
-            sim = build_sim_map(corpus_dir / name / f"{name}.bsp")
+            sim, cached = cached_sim_map(corpus_dir / name / f"{name}.bsp", cache, builder)
             mesh = sim.collision_mesh()
-            sim = sim.with_ray_visibility(mesh)
         except (SimMapError, OSError) as error:
             raise CalibrationError(f"{name}: {error}") from error
+        progress(
+            f"simulator map {name} {'read from the cache' if cached else 'built'} in {time.monotonic() - began:.1f}s"
+        )
         runs, attackers, defenders = load_engine_runs(engine_dir, name, len(sim.stages))
         inputs.append(MapInput(name, sim, mesh, runs, attackers, defenders))
     return inputs
