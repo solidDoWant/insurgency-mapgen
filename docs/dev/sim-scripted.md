@@ -21,10 +21,16 @@ Each level has a one-round form and a batch form (`BatchAttackCommander`, `Batch
 The new levels are in four modules. The default policies above do not use them, so calibration is unchanged. `mapgen.sim.layered` (`LayeredAttackerFactory`, `LayeredDefenderFactory`) is the opt-in policy: the same scripted commanders, played through `SkillBrain`. It has only the one-round form.
 
 - `mapgen.sim.intent.Intent` is the one data type that level 1 sends to level 0. The puppet plugin runs the same intents. Fields: `move_to` (nav area), `move_point`, `speed`, `crouch`, `aim_at` (agent id), `aim_point`, `fire` and `primitive`. A `Primitive` has a `kind` (`pie_corner`, `peek` or `strafe_shoot`), a `point` and a `side` (1 right, -1 left). `to_dict` and `from_dict` give the JSON form, with `schema_version` 1.
-- `mapgen.sim.kinematics.Motor` is level 0 for one bot: `step(intent, now, dt, agents, areas)` moves it and turns its view. Aim turns smoothly, starts `MIN_REACTION` seconds after a new target and has a seeded error. The bot fires only with the view on the target.
+- `mapgen.sim.kinematics.Motor` is level 0 for one bot: `step(intent, now, dt, agents, areas)` moves it and turns its view. The bot fires only with the view on the target. Its aim follows its own level-0 knobs (`mapgen.sim.settings.Level0Knobs`). `mapgen.sim.jaxmotor` keeps the same knobs in each bot's `MotorState`. The knobs are:
+  - `reaction_time` (seconds): the bot does not turn to a new target before this time. The default is 0.3, the reaction time of the engagement model.
+  - `aim_spread` (degrees): the standard deviation of the seeded error that the bot draws for each new target. The default is 1.5.
+  - `tracking_lag` (seconds): the bot aims at the place where the target was this long ago. The motor keeps the last 64 positions of the target and interpolates between them. The default is 0.1.
+  - `turn_rate` (degrees per second): the fastest turn of the view. The default is 360, the default of the puppet plugin.
+
+  All the defaults are interim values. Calibration will fit them on the puppet baselines. A `Scenario` takes the knobs of each agent in `level0`. Their reaction times go to the engagement model, and `mapgen sim play` writes them in its summary.
 - `mapgen.sim.team_skills.SkillBrain` is level 1: goals `FollowRoute` (move to the objective by a route), `MoveTo`, `ClearRoom`, `HoldAngle` and `FallBack` in, intents out. It needs only observations, so a recorded stream gives the same intents in the simulator and in the puppet brain.
 - `mapgen.sim.skill_params.SkillParams` lists the skill parameters with their bounds (`BOUNDS`). Evolution changes these and nothing else.
-- `mapgen.sim.limits` holds the human-likeness limits. Skill parameters cannot change them: the game speeds, the reaction time of the engagement model (`MIN_REACTION`), the aim error, the delay before a teammate knows a sighting (`SHARE_DELAY`) and the timing noise of decisions (`DECISION_NOISE`). Sight comes only from the observation, which the simulator builds from visibility.
+- `mapgen.sim.limits` holds the human-likeness limits. Skill parameters cannot change them: the game speeds, the default reaction time (`MIN_REACTION`), the default aim error, the delay before a teammate knows a sighting (`SHARE_DELAY`) and the timing noise of decisions (`DECISION_NOISE`). Sight comes only from the observation, which the simulator builds from visibility.
 
 The batch core does not model the view, so `PolicyDriver` still applies only `PathToArea`. `Motor` is the level-0 step that the puppet plugin repeats in the engine.
 

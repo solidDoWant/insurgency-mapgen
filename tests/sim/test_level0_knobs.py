@@ -58,7 +58,7 @@ def _jax_yaws(knobs: Level0Knobs, steps: int, speed: float, aim_from: int = 0) -
     return yaws
 
 
-MOTORS: Any = pytest.mark.parametrize("yaws", [_python_yaws, _jax_yaws], ids=["python", "jax"])
+MOTORS = pytest.mark.parametrize("yaws", [_python_yaws, _jax_yaws], ids=["python", "jax"])
 
 
 @MOTORS
