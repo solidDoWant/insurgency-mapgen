@@ -871,7 +871,8 @@ def build_plan(snap: Snapshot, state: dict, cfg: dict, holds: dict, now: dt.date
         if pr.mergeable == "CONFLICTING":
             add(Job(f"fixer:pr-{pr.number}", "merge-fixer", 2, sort, "Renovate PR conflicts with master",
                     f"Renovate PR #{pr.number} conflicts with master. Resolve it if it is mechanical (regenerate lock "
-                    "files and hashes rather than merging them by hand) and arm auto-merge on the pushed head; "
+                    "files and hashes rather than merging them by hand); disarm auto-merge before you push and do not arm it "
+                    "again, the scheduler does once every check on the new head passes; "
                     "otherwise comment what is needed, convert it to draft and hand back.", None, pr.number, claims))
         elif pr.check == "failure":
             failed = ", ".join(f"{f['name']} ({f['url']})" for f in pr.failed_runs) or "see the checks tab"
@@ -928,8 +929,9 @@ def build_plan(snap: Snapshot, state: dict, cfg: dict, holds: dict, now: dt.date
         changes_rounds = sum(1 for r in verdicts if r.verdict == "changes")
 
         fixer_key = f"fixer:pr-{pr.number}"
-        fixer_trigger = (f"PR #{pr.number} conflicts with master. Resolve it if it is mechanical and arm auto-merge on "
-                         "the pushed head; otherwise send it back to its worker (your playbook).")
+        fixer_trigger = (f"PR #{pr.number} conflicts with master. Resolve it if it is mechanical (disarm auto-merge before "
+                         "you push, and do not arm it again: the scheduler arms it once every `Tekton CI / ` check on the "
+                         "new head has passed); otherwise send it back to its worker (your playbook).")
         if pr.auto_merge:
             if pr.mergeable == "CONFLICTING" and not cfg["reviews"]:
                 add(Job(fixer_key, "merge-fixer", 1, sort, "armed PR conflicts with master", fixer_trigger,
@@ -937,7 +939,7 @@ def build_plan(snap: Snapshot, state: dict, cfg: dict, holds: dict, now: dt.date
             elif pr.mergeable == "CONFLICTING":
                 add(Job(reviewer_key, "pr-reviewer", 1, sort, "armed PR conflicts with master",
                         f"PR #{pr.number} has auto-merge armed but now conflicts with master. Resolve the conflict "
-                        "if it is mechanical (your playbook's Conflicts section) and re-arm auto-merge on the new head; "
+                        "if it is mechanical (your playbook's Conflicts section) and push; do not arm auto-merge, the scheduler does once every check passes; "
                         "otherwise request changes (\"rebase needed\", naming the conflicts).",
                         issue, pr.number, claims))
             elif pr.check == "failure" and waiting_on_open_pr(worker_key, pr.number):
