@@ -1,0 +1,321 @@
+"""The theater reader and its records, on synthetic theaters written in code."""
+
+import hashlib
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from mapgen.build import theater as th
+from tests.build.test_theater_upgrades import lines
+
+BASE = """
+"theater"
+{
+    "weapons"
+    {
+        "weapon_base"
+        {
+            "IsBase" "1"
+            "rounds_per_minute" "600"
+            "weapon_weight" "4"
+            "recoil" { "recoil_vertical_range" "1.5" "recoil_lateral_range" "0.5" "recoil_curve" "models/never/a" }
+            "ballistics" { "spread" "0.2" "bulletcount" "1" "FireModes" { "single" "1" "auto" "1" } }
+        }
+        "weapon_rifle"
+        {
+            "import" "weapon_base"
+            "weapon_cost" "2"
+            "rounds_per_minute" "700"
+            "ammo_clip" { "ammo_type" "Rifle_Mag" "clip_max" "30" "clip_max_rounds" "31" "clip_default" "6" }
+        }
+    }
+    "ammo"
+    {
+        "ammo_base" { "IsBase" "1" "Damage" { "10" "100" "5000" "60" } "PenetrationPower" { "10" "200" } }
+        "rifle_mag" { "import" "ammo_base" "carry" "6" "magsize" "30" }
+    }
+    "explosives"
+    {
+        "grenade_frag"
+        {
+            "entity_class" "grenade_m67"
+            "DetonateDamage" "200"
+            "DetonateDamageRadius" "500"
+            "FuseTime" "4.5"
+            "Cookable" "1"
+            "Model" "models/never/in/the/report.mdl"
+        }
+    }
+    "weapon_upgrades"
+    {
+        "ext_mag" { "upgrade_slot" "1" "upgrade_cost" "1" "allowed_weapons" { "weapon" "weapon_rifle" } }
+    }
+    "player_templates"
+    {
+        "template_rifleman"
+        {
+            "team" "security"
+            "buy_order" { "weapon" "weapon_rifle" "weapon_upgrade" "ext_mag" "gear" "armor" }
+        }
+    }
+}
+"""
+
+OVERRIDE = """
+"#base" "base.theater"
+"theater"
+{
+    "weapons"
+    {
+        "weapon_rifle" { "rounds_per_minute" "800" }
+        "weapon_new" { "import" "weapon_base" "weapon_cost" "3" }
+    }
+    "ammo"
+    {
+        "rifle_mag" { "magsize" "40" }
+    }
+}
+"""
+
+
+def reader(files: dict[str, str]) -> th.Reader:
+    def read(name: str) -> bytes | None:
+        text = files.get(name)
+        return None if text is None else lines(text).encode()
+
+    return read
+
+
+def by_name(rows: list[th.Record], name: str) -> th.Record:
+    return next(r for r in rows if r.name == name)
+
+
+def loaded() -> th.Theater:
+    return th.load(reader({"server.theater": OVERRIDE, "base.theater": BASE}), "server.theater")
+
+
+def test_the_derived_file_wins_and_base_keys_it_leaves_out_survive() -> None:
+    weapons = th.records(loaded())["weapons"]
+    rifle = by_name(weapons, "weapon_rifle")
+    assert rifle.values["rounds_per_minute"].value == 800
+    assert rifle.values["weapon_cost"].value == 2
+    assert rifle.values["ammo_clip/clip_max"].value == 30
+    assert th.records(loaded())["ammo"][0].values["magsize"].value == 40
+    assert th.records(loaded())["ammo"][0].values["carry"].value == 6
+
+
+def test_a_definition_takes_the_values_it_imports_and_its_own_win() -> None:
+    weapons = th.records(loaded())["weapons"]
+    new = by_name(weapons, "weapon_new")
+    assert new.values["rounds_per_minute"].value == 600
+    assert new.values["recoil/recoil_vertical_range"].value == 1.5
+    assert new.values["weapon_cost"].value == 3
+
+
+def test_definitions_marked_as_base_get_no_record() -> None:
+    names = [r.name for r in th.records(loaded())["weapons"]]
+    assert names == ["weapon_rifle", "weapon_new"]
+    assert [r.name for r in th.records(loaded())["ammo"]] == ["rifle_mag"]
+
+
+def test_a_base_definition_the_derived_side_lacks_is_appended_after_its_own() -> None:
+    names = [
+        r.name
+        for r in th.records(
+            th.load(
+                reader({"a.theater": OVERRIDE.replace("weapon_rifle", "weapon_x"), "base.theater": BASE}), "a.theater"
+            )
+        )["weapons"]
+    ]
+    assert names == ["weapon_x", "weapon_new", "weapon_rifle"]
+
+
+def test_every_value_names_its_source_file_and_key_path() -> None:
+    sections = th.records(loaded())
+    rifle = by_name(sections["weapons"], "weapon_rifle")
+    assert rifle.values["rounds_per_minute"] == th.Sourced(
+        800, "server.theater", "theater/weapons/weapon_rifle/rounds_per_minute"
+    )
+    assert rifle.values["weapon_cost"] == th.Sourced(2, "base.theater", "theater/weapons/weapon_rifle/weapon_cost")
+    assert rifle.values["recoil/recoil_lateral_range"] == th.Sourced(
+        0.5, "base.theater", "theater/weapons/weapon_base/recoil/recoil_lateral_range"
+    )
+    mag = sections["ammo"][0]
+    assert mag.values["damage/5000"] == th.Sourced(60, "base.theater", "theater/ammo/ammo_base/damage/5000")
+
+
+def test_each_record_type_holds_its_fields_and_lists_the_missing_ones() -> None:
+    sections = th.records(loaded())
+    rifle = by_name(sections["weapons"], "weapon_rifle")
+    assert rifle.values["ammo_clip/ammo_type"].value == "rifle_mag"
+    assert rifle.values["ballistics/firemodes/auto"].value == 1
+    assert "weapon_slot" in rifle.missing
+    frag = sections["explosives"][0]
+    assert frag.values["fusetime"].value == 4.5
+    assert frag.values["cookable"].value == 1
+    assert frag.values["detonatedamageradius"].value == 500
+    assert frag.values["entity_class"].value == "grenade_m67"
+    assert "rocketstartspeed" in frag.missing
+    upgrade = sections["weapon_upgrades"][0]
+    assert upgrade.values["upgrade_cost"].value == 1
+    assert [s.value for s in upgrade.lists["allowed_weapons"]] == ["weapon:weapon_rifle"]
+    template = sections["player_templates"][0]
+    assert template.values["team"].value == "security"
+    assert [s.value for s in template.lists["buy_order"]] == [
+        "weapon:weapon_rifle",
+        "weapon_upgrade:ext_mag",
+        "gear:armor",
+    ]
+
+
+def test_the_report_holds_no_theater_text_beyond_numbers_names_and_keys() -> None:
+    text = th.report_json(loaded())
+    assert "models/never" not in text
+    assert "recoil/recoil_curve" not in text
+
+
+def test_the_report_names_the_entry_file_hash_and_the_merged_hash() -> None:
+    theater = loaded()
+    document = json.loads(th.report_json(theater))
+    assert document["schema_version"] == th.SCHEMA_VERSION
+    assert document["theater"]["sha256"] == hashlib.sha256(lines(OVERRIDE).encode()).hexdigest()
+    assert document["theater"]["file"] == "server.theater"
+    assert [f["file"] for f in document["theater"]["files"]] == ["base.theater", "server.theater"]
+    merged = document["theater"]["merged_sha256"]
+    assert len(merged) == 64
+    assert merged != document["theater"]["sha256"]
+
+
+def test_the_merged_hash_changes_with_a_value_and_not_with_layout() -> None:
+    first = loaded().merged_sha256()
+
+    def spaced_read(name: str) -> bytes | None:
+        text = {"server.theater": OVERRIDE, "base.theater": BASE}[name]
+        return ("\n\n// a note\n" + lines(text).replace("\n", "\n\t")).encode()
+
+    spaced = th.load(spaced_read, "server.theater")
+    assert spaced.merged_sha256() == first
+    changed = th.load(
+        reader({"server.theater": OVERRIDE.replace('"800"', '"801"'), "base.theater": BASE}), "server.theater"
+    )
+    assert changed.merged_sha256() != first
+
+
+def test_the_report_is_byte_identical_across_runs() -> None:
+    assert th.report_json(loaded()) == th.report_json(loaded())
+
+
+def test_a_directory_theater_and_a_file_theater_read_the_same(tmp_path: Path) -> None:
+    (tmp_path / "default.theater").write_text(lines(OVERRIDE))
+    (tmp_path / "base.theater").write_text(lines(BASE))
+    from_dir = th.report_json(th.load_path(tmp_path))
+    from_file = th.report_json(th.load_path(tmp_path / "default.theater"))
+    assert from_dir == from_file
+    assert (
+        by_name(th.records(th.load_path(tmp_path))["weapons"], "weapon_rifle").values["rounds_per_minute"].value == 800
+    )
+
+
+def test_the_command_prints_the_report(tmp_path: Path) -> None:
+    (tmp_path / "default.theater").write_text(lines(OVERRIDE))
+    (tmp_path / "base.theater").write_text(lines(BASE))
+    run = subprocess.run(
+        [sys.executable, "-m", "mapgen.cli", "theater-records", str(tmp_path)], capture_output=True, check=False
+    )
+    assert run.returncode == 0, run.stderr
+    assert run.stdout.decode() == th.report_json(th.load_path(tmp_path))
+
+
+@pytest.mark.parametrize("name", ["../outside.theater", "a/../../b.theater", "c:/x.theater"])
+def test_a_base_name_leaving_the_theater_directory_is_refused(name: str) -> None:
+    files = {"a.theater": f'"#base" "{name}"\n"theater" {{ }}'}
+    with pytest.raises(th.TheaterError, match="leaves"):
+        th.load(reader(files), "a.theater")
+
+
+def test_a_directory_reader_does_not_read_outside_its_directory(tmp_path: Path) -> None:
+    inner = tmp_path / "inner"
+    inner.mkdir()
+    (tmp_path / "secret.theater").write_text('"theater" { }')
+    assert th.directory_reader(inner)("../secret.theater") is None
+
+
+def chain(length: int) -> dict[str, str]:
+    files = {}
+    for index in range(length + 1):
+        base = f'"#base" "n_{index + 1}.theater"\n' if index < length else ""
+        files[f"n_{index}.theater"] = base + '"theater" { }'
+    return files
+
+
+def test_a_base_chain_of_exactly_the_depth_bound_loads() -> None:
+    th.load(reader(chain(th.MAX_BASE_DEPTH)), "n_0.theater")
+
+
+def test_a_base_chain_one_deeper_than_the_bound_is_refused() -> None:
+    with pytest.raises(th.TheaterError, match="deeper"):
+        th.load(reader(chain(th.MAX_BASE_DEPTH + 1)), "n_0.theater")
+
+
+def fan(count: int) -> dict[str, str]:
+    bases = "".join(f'"#base" "b_{i}.theater"\n' for i in range(count - 1))
+    files = {f"b_{i}.theater": '"theater" { }' for i in range(count - 1)}
+    files["top.theater"] = bases + '"theater" { }'
+    return files
+
+
+def test_exactly_the_file_bound_loads() -> None:
+    assert len(th.load(reader(fan(th.MAX_FILES)), "top.theater").files) == th.MAX_FILES
+
+
+def test_one_file_over_the_file_bound_is_refused() -> None:
+    with pytest.raises(th.TheaterError, match="more than"):
+        th.load(reader(fan(th.MAX_FILES + 1)), "top.theater")
+
+
+def test_a_file_of_exactly_the_size_bound_loads_and_one_byte_more_is_refused() -> None:
+    exact = b'"theater"\n{\n}\n'
+    exact += b" " * (th.MAX_FILE_BYTES - len(exact))
+    th.load(lambda _name: exact, "a.theater")
+    with pytest.raises(th.TheaterError, match="larger"):
+        th.load(lambda _name: exact + b" ", "a.theater")
+
+
+def test_a_theater_with_more_keys_than_the_bound_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    keys = '"theater" { "a" "1" "b" "2" }'  # the theater block and two values: three keys
+    monkeypatch.setattr(th, "MAX_KEYS", 3)
+    th.load(reader({"a.theater": keys}), "a.theater")
+    monkeypatch.setattr(th, "MAX_KEYS", 2)
+    with pytest.raises(th.TheaterError, match="keys"):
+        th.load(reader({"a.theater": keys}), "a.theater")
+
+
+def import_chain(length: int) -> str:
+    defs = "".join(f'"w_{i}" {{ "import" "w_{i + 1}" }}\n' for i in range(length))
+    return f'"theater" {{ "weapons" {{ {defs} "w_{length}" {{ "rounds_per_minute" "5" }} }} }}'
+
+
+def test_an_import_chain_of_exactly_the_bound_resolves_and_one_deeper_is_refused() -> None:
+    ok = th.records(th.load(reader({"a.theater": import_chain(th.MAX_IMPORT_DEPTH)}), "a.theater"))
+    assert ok["weapons"][0].values["rounds_per_minute"].value == 5
+    with pytest.raises(th.TheaterError, match="import"):
+        th.records(th.load(reader({"a.theater": import_chain(th.MAX_IMPORT_DEPTH + 1)}), "a.theater"))
+
+
+def test_an_import_loop_ends() -> None:
+    text = '"theater" { "weapons" { "a" { "import" "b" "weapon_cost" "1" } "b" { "import" "a" "weapon_slot" "2" } } }'
+    rows = th.records(th.load(reader({"a.theater": text}), "a.theater"))["weapons"]
+    assert rows[0].values["weapon_slot"].value == 2
+
+
+def test_a_base_loop_is_refused() -> None:
+    with pytest.raises(th.TheaterError):
+        th.load(reader({"a.theater": '"#base" "a.theater"\n"theater" { }'}), "a.theater")
+
+
+def test_a_missing_base_file_is_refused() -> None:
+    with pytest.raises(th.TheaterError, match="not found"):
+        th.load(reader({"a.theater": '"#base" "gone.theater"\n"theater" { }'}), "a.theater")

@@ -20,33 +20,42 @@ The output is derived data for the operator: never commit it, or any theater fil
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Final
 
 from srctools import Keyvalues
 from srctools.keyvalues import KeyValError
-from srctools.vpk import VPK
 
 from mapgen.analyze.output import dumps
+from mapgen.build.theater import (
+    MAX_BASE_DEPTH,
+    MAX_FILE_BYTES,
+    MAX_FILES,
+    THEATER_DIR,
+    Reader,
+    TheaterError,
+    vpk_reader,
+)
+
+__all__ = [
+    "MAX_BASE_DEPTH",
+    "MAX_FILE_BYTES",
+    "SCHEMA_VERSION",
+    "TheaterError",
+    "load_theater",
+    "read_stock_upgrades",
+    "report_json",
+    "upgrade_report",
+]
 
 SCHEMA_VERSION: Final = 1
-VPK_NAME: Final = "insurgency_misc_dir.vpk"
-THEATER_DIR: Final = "scripts/theaters/"
-MAX_BASE_DEPTH: Final = 8
-MAX_FILES: Final = 64
-MAX_FILE_BYTES: Final = 4 * 1024 * 1024
 FIELD_WORDS: Final = ("mag", "clip", "ammo", "reload")
 WEAPON_UPGRADE_BLOCKS: Final = ("allowed_weapon_upgrades", "upgrades")
 TEMPLATE_WEAPON_BLOCKS: Final = ("buy_order", "weapons")
 TEMPLATE_UPGRADE_BLOCKS: Final = ("weapon_upgrades", "upgrades")
 
 Tree = dict[str, Any]
-Reader = Callable[[str], bytes | None]
-
-
-class TheaterError(ValueError):
-    """The theater is missing, too large, nested too deep or does not parse."""
 
 
 def _to_tree(block: Keyvalues) -> Tree:
@@ -156,28 +165,6 @@ def upgrade_report(theater: Tree) -> dict[str, Any]:
 
 def report_json(theater: Tree) -> str:
     return dumps(upgrade_report(theater)).decode("ascii")
-
-
-def vpk_reader(archive: Path) -> tuple[Reader, list[str]]:
-    """A reader of ``scripts/theaters/<name>`` inside the archive, and the names of the ``default*.theater`` files."""
-    entries = {
-        e.filename.replace("\\", "/").lower(): e
-        for e in VPK(archive).fileinfos()
-        if e.filename.lower().endswith(".theater")
-    }
-
-    def read(name: str) -> bytes | None:
-        entry = entries.get(name.lower())
-        if entry is None:
-            entry = entries.get(THEATER_DIR + name.lower())
-        if entry is None or entry.size > MAX_FILE_BYTES:
-            return None if entry is None else b"\0" * (MAX_FILE_BYTES + 1)
-        return entry.read()
-
-    defaults = sorted(
-        n for n in entries if n.startswith(THEATER_DIR + "default") and n.count("/") == THEATER_DIR.count("/")
-    )
-    return read, defaults
 
 
 def read_stock_upgrades(archive: Path) -> str:

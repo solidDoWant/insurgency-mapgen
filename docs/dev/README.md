@@ -65,6 +65,19 @@ The same inputs give the same bytes in both files. The files do not hold the BSP
 
 `mapgen theater-upgrades <insurgency_misc_dir.vpk>` reads the stock theater from the game's archive with srctools and prints JSON (`schema_version` 1): per weapon of the stock kits, the upgrades it may use whose fields change magazines or reloads, and which upgrades the bot kits use. `#base` depth (8), the file count (64) and each file's size (4 MiB) are bounded. The theater layout it expects is in the docstring of `mapgen.build.theater_upgrades`.
 
+`mapgen theater-records <theater>` reads a theater and prints JSON with typed records. `<theater>` is the game's `insurgency_misc_dir.vpk` (its `scripts/theaters/default.theater`), a theater file, or a directory that holds `default.theater`. Use the file or the directory form to read the modified theater of a server.
+
+The command merges the `#base` files and the `import` keys the same way as the game. The rule and its source are in the docstring of `mapgen.build.theater`. In short, a derived file keeps its own values. A base key that has no key of the same name on the derived side is added after the derived keys. A definition with `IsBase` set gets no record. The bounds are: 8 levels of `#base`, 64 files, 4 MiB for each file, 2,000,000 keys, and 32 levels of `import`. A `#base` name cannot point outside the theater directory.
+
+The JSON has these keys:
+
+- `schema_version`: 1.
+- `theater`: `file` (the entry file), `sha256` (the hash of the bytes of the entry file), `merged_sha256` (the hash of the merged result in a fixed text form, so that comments and layout do not change it), and `files` (each file that was read, with its hash).
+- `fields`: for each section, the fields that a record of that section can hold. A field that ends in `/*` takes each value of that block, for example the damage curve of an ammo type.
+- `records`: for `weapons`, `ammo`, `explosives`, `weapon_upgrades` and `player_templates`, one record for each definition, in theater order. A record has `name`, `values` (each with `value`, the source `file` and the `key` path in that file), `lists` (the items of `buy_order`, `allowed_items` and `allowed_weapons` as `kind:name`), and `missing` (the fields that the theater does not hold for that definition).
+
+The report holds only numbers, definition names and key paths. It never holds other text from the theater. The report comes from game files: do not commit it.
+
 `mapgen trace convert <trace.json.gz> <out>` checks a version 2 human trace and writes its Parquet copy as three files. [human-trace.md](human-trace.md#converting-to-parquet) describes it.
 
 `mapgen bot-idle <log>...` reads the `mapgen_telemetry pos` lines of a round and prints each bot's time to first move and the fraction of bots that are idle. A bot has moved when a sample is at least 64 units from its first sample. A bot is idle when it first moves more than 30 s after its first sample, or never moves in a log longer than 30 s. A bot seen for less than 30 s that has not moved is `unknown` and is not counted.
