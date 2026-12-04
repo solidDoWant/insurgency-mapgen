@@ -9,9 +9,11 @@ from pathlib import Path
 import networkx as nx
 import pytest
 
+from mapgen.model.exposure import CROUCH_EYE_HEIGHT
+from mapgen.model.nav import AreaAttribute
 from mapgen.sim.core import AgentSpec
 from mapgen.sim.doors import DoorFeatures, DoorRulesError, apply_doors
-from mapgen.sim.map import SimArea, SimDoor, SimEdge, SimMap, read_sim_map, visibility_matrix, write_sim_map
+from mapgen.sim.map import EYE_HEIGHT, SimArea, SimDoor, SimEdge, SimMap, read_sim_map, visibility_matrix, write_sim_map
 from tests.sim.support import BACKENDS, batch_bytes, with_rays_like_nav
 
 SPRINT = 220.0
@@ -62,6 +64,20 @@ def test_closed_door_blocks_sight_through_it() -> None:
     for a, b in [(2, 3), (1, 4), (4, 1), (2, 4)]:
         assert sim.sees(a, b)
         assert sim.ray_visible(a, b)
+
+
+def test_a_low_closed_door_blocks_sight_only_between_crouched_eyes() -> None:
+    # The box top sits between the crouched and the standing eye height.
+    low = _door(maxs=(104.0, 100.0, 50.0))
+    assert CROUCH_EYE_HEIGHT < low.maxs[2] < EYE_HEIGHT
+    standing = apply_doors(_map(low), ON)
+    crouched = _map(low)
+    areas = tuple(replace(a, attributes=AreaAttribute.CROUCH) if a.id in (1, 2) else a for a in crouched.areas)
+    crouched = apply_doors(replace(crouched, areas=areas), ON)
+    assert standing.sees(1, 2)
+    assert standing.ray_visible(1, 2)
+    assert not crouched.sees(1, 2)
+    assert not crouched.ray_visible(1, 2)
 
 
 def test_closed_door_adds_its_opening_time_to_the_path() -> None:

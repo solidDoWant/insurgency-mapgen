@@ -56,9 +56,9 @@ The nav graph (`mapgen.model.navgraph`) has one node per nav area and one direct
 | Walk speed | 120 units/s | Areas with the walk or precise attribute. |
 | Crouch speed | 70 units/s | Areas with the crouch attribute. |
 | Stairs factor | 0.85 | Multiplies the speed in areas with the stairs attribute. |
-| Ladder speed | 60 units/s | Along the ladder. |
+| Ladder speed | 120 units/s | Along the ladder. |
 | Jump penalty | 0.5 s | Added to an edge into a jump area, or into any area that is more than 18 units higher (unless it has no-jump). |
-| Jump height | 64 units | An edge that rises more than this is removed, so a high drop exists downward only. |
+| Jump height | 48 units | An edge that rises more than this is removed, so a high drop exists downward only. |
 | Fall time | sqrt(2h / 800) s | Added to an edge that drops h units, more than the step height. |
 
 ## Objective graph

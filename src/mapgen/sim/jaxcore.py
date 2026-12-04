@@ -31,6 +31,7 @@ import numpy as np
 
 from mapgen.sim import jaxcache
 from mapgen.sim.core import GAIT_SPEEDS, TICK, AgentSpec, Batch, _Geometry
+from mapgen.sim.map import crouch_only
 from mapgen.sim.sanity import (
     DEFAULT_SANITY,
     RoundFlags,
@@ -75,7 +76,7 @@ class JaxSimulator:
         sim = scenario.sim_map
         agents = [AgentSpec(t, ((s,),)) for t, s in zip(scenario.teams, scenario.spawns, strict=True)]
         host = Batch(
-            sim, agents, seed=0, rounds=1, time_limit=scenario.time_limit, refine_sight=lambda m, p, c: c,
+            sim, agents, seed=0, rounds=1, time_limit=scenario.time_limit, refine_sight=lambda m, p, a, c: c,
             ends_on_arrival=False,
         )  # fmt: skip
         g: _Geometry = host.geometry
@@ -127,7 +128,10 @@ class JaxSimulator:
         self.rate = jnp.asarray([p.lookup("base_rate", w) for w in weapons], f)
         self.half = jnp.asarray([p.lookup("half_distance", w) for w in weapons], f)
         self.shooter = jnp.full(count, p.lookup("shooter_stance", "stand"), f)
-        self.target_stance = jnp.full(count, p.lookup("target_stance", "stand"), f)
+        # A player in a crouch-only area is crouched there, so it is a crouched target: per area, then by agent area.
+        self.target_by_area = jnp.asarray(
+            np.where(crouch_only(sim), p.lookup("target_stance", "crouch"), p.lookup("target_stance", "stand")), f
+        )
         self.ticks = math.ceil(scenario.time_limit / TICK - 0.5)
         self.sanity_tables = sanity_tables(
             attackers=scenario.attackers,
@@ -218,7 +222,7 @@ class JaxSimulator:
         nearest = jnp.argmin(jnp.where(ready, distance, jnp.inf), axis=1)
         has = ready.any(axis=1)
         d = jnp.take_along_axis(distance, nearest[:, None], axis=1)[:, 0]
-        rate = self.rate * self.shooter * self.target_stance[nearest] / (1 + (d / self.half) ** 2)
+        rate = self.rate * self.shooter * self.target_by_area[s.area][nearest] / (1 + (d / self.half) ** 2)
         chance = jnp.where(has, 1 - jnp.exp(-rate * TICK), 0.0)
         shot = has & (jax.random.uniform(key, (self.count,)) < chance) & ~s.over
         hits = jnp.zeros(self.count, bool).at[nearest].max(shot)

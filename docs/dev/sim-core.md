@@ -20,7 +20,9 @@ On a `walk` or `jump` edge, the agent goes from the center of its area to the sh
 
 ## Sight
 
-Two agents of different teams see each other when the map's ray matrix (areas linked by BSP rays, `SimMap.ray_visibility`) says that the area of one sees the area of the other. The nav visibility is not used. A map without a ray matrix is refused with a `SimCoreError`. The core then gives these pairs to a refinement function (`refine_sight`). The default, built by `ray_sight_refiner`, casts one ray between the two agents' eyes on the collision mesh and keeps the pairs the ray does not hit. The mesh comes from the `mesh` argument, or from the map's BSP when the map has one; a map built in code needs a `mesh`.
+Two agents of different teams see each other when the map's ray matrix (areas linked by BSP rays, `SimMap.ray_visibility`) says that the area of one sees the area of the other. The nav visibility is not used. A map without a ray matrix is refused with a `SimCoreError`. The core then gives these pairs to a refinement function (`refine_sight`). The default, built by `ray_sight_refiner`, casts one ray between the two agents' eyes on the collision mesh and keeps the pairs the ray does not hit. The mesh comes from the `mesh` argument, or from the map's BSP when the map has one; a map built in code needs a `mesh`. The refinement gets the map, the agent positions, the area index of each agent and the candidate pairs.
+
+A player in a crouch-only nav area (attribute `CROUCH`) is crouched. Its eye is at `CROUCH_EYE_HEIGHT` (40 units, from `mapgen.model.exposure`) instead of the standing 64 units (`mapgen.sim.map.eye_height`). This holds in the ray matrix and in the ray for each pair, at both ends of the ray. The engagement models (NumPy and JAX) give such a player the crouched target factor, whatever its gait. The ladder speed (120 units per second) and the highest climbable rise (48 units) of the walkable graph are the engine values in `docs/design/game-mechanics.md`.
 
 ## Extension points
 
