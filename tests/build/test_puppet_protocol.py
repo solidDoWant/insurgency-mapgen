@@ -1042,38 +1042,70 @@ def test_the_plugin_logs_the_live_target_the_brain_s_target_and_the_range() -> N
     )
 
 
-def test_the_measuring_puppet_calls_the_magazine_inventory_through_its_gamedata() -> None:
+def test_the_measuring_puppet_never_calls_get_magazines() -> None:
+    # GetMagazines creates the inventory entry it is asked for, so a probe that called it would change
+    # what it measures. Only RoundCount, which reads, stays in the gamedata.
     games = Keyvalues.parse((PLUGIN.parent / "mapgen_director.games.txt").read_text())
     signatures = {
         kv.real_name: kv["linux"] for kv in games.find_key("Games").find_key("insurgency").find_key("Signatures")
     }
-    # The Linux symbols tug2's insurgency.games.txt gives for these two functions.
-    assert signatures["CINSPlayer::GetMagazines"] == "@_ZN10CINSPlayer12GetMagazinesEi"
+    assert "CINSPlayer::GetMagazines" not in signatures
     assert signatures["CINSWeaponMagazines::RoundCount"] == "@_ZN19CINSWeaponMagazines10RoundCountEv"
-    prepare = _function((PLUGIN.parent / "mapgen_measure.inc").read_text(), "MeasurePrepareMagazines")
-    assert 'new GameData("mapgen_director.games")' in prepare
-    get = prepare.index('"CINSPlayer::GetMagazines"')
-    assert "StartPrepSDKCall(SDKCall_Player);" in prepare[:get]
-    count = prepare.index('"CINSWeaponMagazines::RoundCount"')
-    assert "StartPrepSDKCall(SDKCall_Raw);" in prepare[get:count]
+    source = _measure_source()
+    assert '"CINSPlayer::GetMagazines"' not in source
+    assert "g_getMagazines" not in source
     assert "MeasurePrepareMagazines();" in puppet_source()
 
 
-def test_the_magazine_probe_dumps_a_bounded_number_of_words_of_the_object() -> None:
-    source = (PLUGIN.parent / "mapgen_measure.inc").read_text()
-    words = re.search(r"#define MEASURE_MAGAZINE_WORDS (\d+)\n", source)
-    assert words is not None
-    assert 0 < int(words.group(1)) <= 32
+def test_the_magazine_probe_reads_the_players_magazine_map_bounded_by_its_last_slot() -> None:
+    source = _measure_source()
+    assert "#define MEASURE_MAGAZINE_MAP 0x17d8" in source
+    # The map's node numbers are 16 bits wide, as the words of the map on the round server show: the
+    # last allocated slot shares its word with the first free one, and a node is four 16-bit links,
+    # the key and the value.
+    for define in (
+        "#define MEASURE_MAP_ELEMENTS 0x04",
+        "#define MEASURE_MAP_ALLOCATED 0x08",
+        "#define MEASURE_MAP_LAST 0x16",
+        "#define MEASURE_MAP_MIRROR 0x18",
+        "#define MEASURE_NODE_SIZE 16",
+        "#define MEASURE_NODE_KEY 0x08",
+        "#define MEASURE_NODE_VALUE 0x0c",
+    ):
+        assert define in source
+    find = _function(source, "MeasureMagazines")
+    assert "GetEntityAddress(client)" in find
+    assert "MEASURE_MAGAZINE_MAP" in find
+    # The map is followed only when its element pointer and the tree's own copy of it agree, its
+    # counts are in range and its last used slot is inside the allocation.
+    assert "elements != mirror" in find
+    assert "last >= allocated" in find
+    assert "allocated > MEASURE_MAGAZINE_NODES" in find
+    walk = find.index("for (int slot = 0; slot <= last; slot++)")
+    assert find.index("last >= allocated") < walk
+    assert find.index("MeasureIsPointer(elements)") < walk
+    # A free slot links left to itself and is skipped; the value is followed only when it is a pointer.
+    assert "left == slot" in find[walk:]
+    assert "MEASURE_MAP_LAST), NumberType_Int16) & 0xFFFF" in find
+    assert "LoadFromAddress(node, NumberType_Int16) & 0xFFFF" in find
+    assert find.index("MeasureIsPointer(value)", walk) < find.index("LoadFromAddress(view_as<Address>(value)", walk)
+    pointer = _function(source, "MeasureIsPointer")
+    assert "0x10000" in pointer
+
+
+def test_the_magazine_probe_logs_the_decoded_round_counts_not_raw_words() -> None:
+    source = _measure_source()
+    assert "MEASURE_MAGAZINE_WORDS" not in source
     probe = _function(source, "MeasureLogMagazines")
-    assert "for (int i = 0; i < MEASURE_MAGAZINE_WORDS; i++)" in probe
-    assert "LoadFromAddress(magazines + view_as<Address>(4 * i), NumberType_Int32)" in probe
-    # A null object or a missing call is logged, never read.
-    assert probe.index("if (magazines != Address_Null)") < probe.index("LoadFromAddress(")
+    assert "MeasureReadMagazines(magazines, list, sizeof(list))" in probe
     assert "SDKCall(g_roundCount, magazines)" in probe
+    assert probe.index("if (magazines != Address_Null") < probe.index("SDKCall(g_roundCount, magazines)")
     line = re.search(r'"(mapgen_puppet measure_magazines [^"]*)"', probe)
     assert line is not None
-    assert "rounds=%d" in line.group(1)
-    assert "words=%s" in line.group(1)
+    assert line.group(1).endswith(" rounds=%d magazines=%s")
+    assert "words=" not in line.group(1)
+    readme = (PLUGIN.parent / "README.md").read_text()
+    assert "`mapgen_puppet measure_magazines uid=U weapon=W seconds=T type=Y address=A rounds=R magazines=M`" in readme
 
 
 def test_the_magazine_probe_logs_with_every_clip_line_of_a_reload() -> None:
@@ -1091,7 +1123,7 @@ def test_the_reader_ignores_the_magazine_probe_lines() -> None:
     formats = {f.split()[2]: f for f in re.findall(r'LogToGame\("(mapgen_puppet measure [^"]*)"', source)}
     probe = re.search(r'"(mapgen_puppet measure_magazines [^"]*)"', source)
     assert probe is not None
-    fields = (7, "weapon_m4a1", 0.1, 3, 123456, 30, "1e,0,ff")
+    fields = (7, "weapon_m4a1", 0.1, 75, 123456, 87, "29_29_29")
     lines = [
         probe.group(1) % fields,
         formats["reload"] % ("fixture_measure", 7, "weapon_m4a1", "empty", 3.1, 30, 1, 3.1, 3.1, 3.1, 1),
@@ -1240,12 +1272,12 @@ def test_without_add_mags_a_reload_try_fills_the_magazines_with_the_game_s_resup
 def test_the_measurement_logs_which_game_calls_it_prepared() -> None:
     source = _measure_source()
     calls = _function(source, "MeasureLogCalls")
-    for handle in ("g_weaponSwitch", "g_getMagazines", "g_roundCount", "g_addMags", "g_resupply", "g_getMaxClip"):
+    for handle in ("g_weaponSwitch", "g_roundCount", "g_addMags", "g_resupply", "g_getMaxClip"):
         assert f"{handle} != null" in calls
     begin = _function(source, "MeasureBegin")
     assert begin.index("mapgen_puppet measure_start") < begin.index("MeasureLogCalls(client);")
     readme = (PLUGIN.parent / "README.md").read_text()
-    assert "`mapgen_puppet measure_calls uid=U weapon_switch=S get_magazines=G round_count=R add_mags=A" in readme
+    assert "`mapgen_puppet measure_calls uid=U weapon_switch=S round_count=R add_mags=A" in readme
 
 
 def test_a_reload_that_loads_a_part_used_magazine_is_still_logged_and_marked_not_full() -> None:
@@ -1273,7 +1305,7 @@ def test_without_either_fill_call_a_reload_try_writes_full_magazines_and_keeps_o
     body = _function(source, "MeasureWriteMagazines")
     # The words read must have the shape of the list before anything is written.
     for check in (
-        "memory == Address_Null",
+        "!MeasureIsPointer(view_as<int>(memory))",
         "memory != elements",
         "allocated < count",
         "allocated > MEASURE_MAGAZINE_SLOTS",
