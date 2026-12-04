@@ -485,6 +485,7 @@ def test_the_plugin_s_measurement_lines_parse_with_the_measurement_reader() -> N
             "first_round_seconds": 0.5,
             "round_seconds": 0.55,
             "chamber_seconds": 1.25,
+            "chamber_reason": None,
             "interrupt": {"tries": 1, "stopped": 1, "seconds": 0.6},
         }
     ]
