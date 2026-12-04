@@ -340,3 +340,52 @@ def test_a_suspect_baseline_is_left_out_of_the_fit_and_listed_with_its_reasons(t
     assert result["maps"]["alpha"]["engine_rounds"] == 2
     assert len(result["maps"]["alpha"]["engine_runs"]) == 1
     assert result["suspect_baselines"] != report["suspect_baselines"]
+
+
+def _team_win(team: str) -> str:
+    return f'L 12/02/2026 - 10:05:00: Team "#Team_{team}" triggered "Round_Win"'
+
+
+@pytest.mark.parametrize(
+    ("lines", "expected"),
+    [
+        ([_team_win("Security")], "security"),
+        ([_team_win("Insurgent")], "insurgent"),
+        (['L 12/02/2026 - 10:00:01: World triggered "Game_Over"'], None),
+    ],
+)
+def test_a_stored_baseline_gets_each_round_winner_from_its_server_log(
+    tmp_path: Path, lines: list[str], expected: str | None
+) -> None:
+    write_run(tmp_path, "m", "run-1", 1, capture=30.0, shift=0.0)
+    log = tmp_path / "m" / "run-1" / "server-logs.log"
+    log.write_text(log.read_text() + "\n".join(lines) + "\n")
+    runs, _, _ = load_engine_runs(tmp_path, "m", 1)
+    assert runs[0].winners == (expected,)
+
+
+def test_a_recorded_winner_is_kept_over_the_log(tmp_path: Path) -> None:
+    write_run(tmp_path, "m", "run-1", 1, capture=30.0, shift=0.0)
+    folder = tmp_path / "m" / "run-1"
+    (folder / "server-logs.log").write_text(_team_win("Security") + "\n")
+    summary = json.loads((folder / "summary.json").read_text())
+    summary["rounds"][0]["winner"] = "insurgent"
+    (folder / "summary.json").write_text(json.dumps(summary))
+    runs, _, _ = load_engine_runs(tmp_path, "m", 1)
+    assert runs[0].winners == ("insurgent",)
+
+
+def test_an_old_baseline_in_which_the_attackers_win_fast_is_suspect_after_the_winners_are_read(tmp_path: Path) -> None:
+    write_run(tmp_path, "m", "run-1", 2, capture=30.0, shift=0.0)
+    folder = tmp_path / "m" / "run-1"
+    for name in ("server-logs.log", "server-logs-2.log"):
+        (folder / name).write_text(_team_win("Security") + "\n")
+    summary = json.loads((folder / "summary.json").read_text())
+    summary["round_minutes"] = 15
+    (folder / "summary.json").write_text(json.dumps(summary))
+    runs, _, _ = load_engine_runs(tmp_path, "m", 1)
+    assert any("attackers won every round" in r for r in runs[0].suspect_reasons)
+    # A defender win in one round clears the flag.
+    (folder / "server-logs-2.log").write_text(_team_win("Insurgent") + "\n")
+    runs, _, _ = load_engine_runs(tmp_path, "m", 1)
+    assert runs[0].suspect_reasons == ()
