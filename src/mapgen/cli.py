@@ -16,7 +16,7 @@ from mapgen.analyze import analyze as run_analyzer
 from mapgen.analyze.cache import cache_from_environment
 from mapgen.analyze.output import dumps
 from mapgen.analyze.ranges import compute_ranges, load_documents
-from mapgen.build import gate, navcompare, spawn_stay, theater_upgrades
+from mapgen.build import gate, navcompare, spawn_stay, theater, theater_upgrades
 from mapgen.build import idle as bot_idle
 from mapgen.build import playtest as pt
 from mapgen.build import reaction as bot_reaction
@@ -949,6 +949,7 @@ def _add_build_command(commands: "argparse._SubParsersAction[argparse.ArgumentPa
     _add_bot_idle_parser(commands)
     _add_spawn_stay_parser(commands)
     _add_theater_upgrades_parser(commands)
+    _add_theater_records_parser(commands)
     _add_trace_parser(commands)
     _add_bot_reaction_parser(commands)
 
@@ -1608,6 +1609,15 @@ def _theater_upgrades(arguments: argparse.Namespace) -> int:
     return 0
 
 
+def _theater_records(arguments: argparse.Namespace) -> int:
+    try:
+        sys.stdout.write(theater.report_json(theater.load_path(arguments.theater)))
+    except (theater.TheaterError, OSError, ValueError) as error:
+        print(f"mapgen: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def _trace_convert(arguments: argparse.Namespace) -> int:
     try:
         written = convert_trace(arguments.source, arguments.out)
@@ -1993,6 +2003,24 @@ def main(argv: Sequence[str] | None = None, registry: Registry | None = None) ->
     arguments = build_parser(registry).parse_args(argv)
     result: int = arguments.handler(arguments)
     return result
+
+
+def _add_theater_records_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
+    parser = commands.add_parser(
+        "theater-records",
+        help="read the theater into weapon, ammo, explosive, upgrade and class records",
+        description=(
+            "Read a theater, merge its #base files and imports as the game does, and print JSON with the "
+            "weapon, ammo, explosive, upgrade and player template records. Every value names its file and key "
+            "path. The report holds numbers, definition names and key paths only."
+        ),
+    )
+    parser.add_argument(
+        "theater",
+        type=Path,
+        help="the game's insurgency_misc_dir.vpk, a theater file, or a directory holding default.theater",
+    )
+    parser.set_defaults(handler=_theater_records)
 
 
 if __name__ == "__main__":
