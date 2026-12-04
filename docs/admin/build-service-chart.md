@@ -36,6 +36,8 @@ Every key is in `deploy/chart/values.yaml`, and `values.schema.json` rejects oth
 | `worker.maxReplicas` | `2` | The most worker Jobs for playtest builds that run at the same time when KEDA is on. |
 | `worker.baselineMaxReplicas` | `4` | The most baseline Jobs that run at the same time when KEDA is on. A baseline over this number waits in its queue. |
 | `worker.engineCheckMaxReplicas` | `1` | The most engine-check Jobs that run at the same time when KEDA is on. Only engine checks use them. |
+| `worker.minReplicas`, `worker.baselineMinReplicas`, `worker.engineCheckMinReplicas` | `0` | The fewest Jobs KEDA keeps running for the default, baseline and engine-check groups, even with no backlog. `0` keeps none. A kept worker still exits after its idle time, so set the idle exit too. |
+| `worker.idleExitSeconds`, `worker.baselineIdleExitSeconds`, `worker.engineCheckIdleExitSeconds` | unset | Seconds a worker of that group waits for an activity before it exits, when KEDA is on. Unset leaves the worker's default (300). The chart sets `MAPGEN_WORKER_IDLE_EXIT_AFTER` from it. With KEDA off, the Deployment always gets `0`. |
 | `volumes.serverStorageClass` | empty | The storage class of the per-worker server and Windows client volumes (30 GiB each). Empty uses the cluster default. |
 
 Set `gateway.resources` and `worker.resources` (`cpu`, `memory`) to change the resources of the app containers. The memory request equals the limit, and there is no CPU limit.

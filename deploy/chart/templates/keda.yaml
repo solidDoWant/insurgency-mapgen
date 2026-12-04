@@ -15,6 +15,8 @@ ScaledObject could only switch between 0 and 1.
   {{- range $e := $c.env -}}
     {{- if eq $e.name "TEMPORAL_TASK_QUEUE" }}{{ $env = append $env (dict "name" $e.name "value" $q.name) }}{{ else }}{{ $env = append $env $e }}{{ end -}}
   {{- end -}}
+  {{- /* An unset idle exit renders nothing, so the worker keeps its own default. */ -}}
+  {{- if not (kindIs "invalid" $q.idle) }}{{ $env = append $env (dict "name" "MAPGEN_WORKER_IDLE_EXIT_AFTER" "value" (toString $q.idle)) }}{{ end -}}
   {{- $_ := set $c "env" $env -}}
 {{- end -}}
 {{- $apiKey := $t.keda.apiKey.secretKeyRef -}}
@@ -42,6 +44,7 @@ spec:
   scalingStrategy:
     strategy: {{ $root.Values.worker.scalingStrategy | quote }}
   pollingInterval: 30
+  minReplicaCount: {{ $q.min | default 0 }}
   maxReplicaCount: {{ $q.max }}
   triggers:
     - type: temporal

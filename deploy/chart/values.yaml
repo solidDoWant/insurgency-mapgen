@@ -59,6 +59,17 @@ worker:
   baselineMaxReplicas: 4
   # The most engine-check Jobs that run at once when KEDA is on. Only engine checks use them.
   engineCheckMaxReplicas: 1
+  # The fewest Jobs that KEDA keeps running for each worker group, even with no backlog.
+  # 0 keeps none. A kept Job is a warm worker, but it exits after its idle time, so
+  # set the idle exit with it.
+  minReplicas: 0
+  baselineMinReplicas: 0
+  engineCheckMinReplicas: 0
+  # Seconds a worker waits for an activity before it exits, per worker group, when KEDA
+  # is on. Unset (null) leaves the worker's own default (300). 0 turns the exit off.
+  idleExitSeconds: null
+  baselineIdleExitSeconds: null
+  engineCheckIdleExitSeconds: null
   # The KEDA ScaledJob scaling strategy: default, custom, accurate or eager. Keep
   # accurate: a Job runs one activity and never polls again, so a running Job
   # never takes queued work, and Temporal's backlog already leaves out tasks in

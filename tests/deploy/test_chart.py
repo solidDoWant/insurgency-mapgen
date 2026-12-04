@@ -562,3 +562,56 @@ def test_without_keda_one_queue_serves_every_workflow() -> None:
     assert not [d for d in docs if d["kind"] == "ScaledJob"]
     (gateway,) = [c for c in pod(docs, "gateway")["containers"] if c["name"] == "gateway"]
     assert {"name": "MAPGEN_SINGLE_QUEUE", "value": "1"} in gateway["env"]
+
+
+def worker_env(docs: list[dict[str, Any]], suffix: str) -> dict[str, str | None]:
+    (container,) = scaled_job(docs, suffix)["spec"]["jobTargetRef"]["template"]["spec"]["containers"]
+    return {e["name"]: e.get("value") for e in container["env"]}
+
+
+def test_each_worker_group_gets_its_own_idle_exit() -> None:
+    docs = render_defaults(
+        "--set",
+        "worker.keda.enabled=true",
+        "--set",
+        "worker.idleExitSeconds=100",
+        "--set",
+        "worker.baselineIdleExitSeconds=200",
+        "--set",
+        "worker.engineCheckIdleExitSeconds=30",
+    )
+    assert worker_env(docs, "")["MAPGEN_WORKER_IDLE_EXIT_AFTER"] == "100"
+    assert worker_env(docs, "-baseline")["MAPGEN_WORKER_IDLE_EXIT_AFTER"] == "200"
+    assert worker_env(docs, "-engine-check")["MAPGEN_WORKER_IDLE_EXIT_AFTER"] == "30"
+
+
+def test_an_unset_idle_exit_renders_nothing_and_zero_is_kept() -> None:
+    docs = render_defaults("--set", "worker.keda.enabled=true", "--set", "worker.engineCheckIdleExitSeconds=0")
+    assert "MAPGEN_WORKER_IDLE_EXIT_AFTER" not in worker_env(docs, "")
+    assert "MAPGEN_WORKER_IDLE_EXIT_AFTER" not in worker_env(docs, "-baseline")
+    assert worker_env(docs, "-engine-check")["MAPGEN_WORKER_IDLE_EXIT_AFTER"] == "0"
+
+
+def test_the_deployment_keeps_idle_exit_off_whatever_the_pool_values() -> None:
+    docs = render_defaults("--set", "worker.engineCheckIdleExitSeconds=30", "--set", "worker.idleExitSeconds=50")
+    (container,) = [
+        c for c in deployment(docs, "worker")["spec"]["template"]["spec"]["containers"] if c["name"] == "worker"
+    ]
+    values = [e["value"] for e in container["env"] if e["name"] == "MAPGEN_WORKER_IDLE_EXIT_AFTER"]
+    assert values == ["0"]
+
+
+def test_min_replica_count_follows_each_pool_value_and_defaults_to_zero() -> None:
+    default = render_defaults("--set", "worker.keda.enabled=true")
+    assert [scaled_job(default, s)["spec"]["minReplicaCount"] for s in ("", "-baseline", "-engine-check")] == [0, 0, 0]
+    docs = render_defaults(
+        "--set",
+        "worker.keda.enabled=true",
+        "--set",
+        "worker.minReplicas=1",
+        "--set",
+        "worker.baselineMinReplicas=2",
+        "--set",
+        "worker.engineCheckMinReplicas=1",
+    )
+    assert [scaled_job(docs, s)["spec"]["minReplicaCount"] for s in ("", "-baseline", "-engine-check")] == [1, 2, 1]
