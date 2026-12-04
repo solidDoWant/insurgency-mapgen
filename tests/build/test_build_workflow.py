@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 import uuid
 from collections.abc import Callable
 from dataclasses import asdict
@@ -445,3 +446,30 @@ def test_the_baseline_summary_holds_the_aim_knobs_the_puppets_used() -> None:
     }
     stock, _ = run_baseline(Fakes())
     assert stock.puppet_aim is None
+
+
+def test_summary_json_holds_the_queue_seconds_and_is_byte_identical() -> None:
+    summary = BuildSummary(build_id="build-X", map_name="m", state="succeeded", queue_seconds=12.5)
+    first = summary_json(summary)
+    assert first == summary_json(summary)
+    assert json.loads(first)["queue_seconds"] == 12.5
+    assert json.loads(summary_json(BuildSummary(build_id="b", map_name="m", state="failed")))["queue_seconds"] is None
+
+
+def test_queue_seconds_run_from_the_submit_to_the_first_activity_start() -> None:
+    started = time.time() + 30
+    summary, _ = run(Fakes(compile_results=[CompileResult(status="ok", started_epoch=started)]))
+    assert summary.queue_seconds is not None
+    assert 25 <= summary.queue_seconds <= 31
+
+
+def test_a_map_result_error_still_gives_the_queue_seconds() -> None:
+    leak = CompileResult(status="leak", errors=["x"], started_epoch=time.time() + 20)
+    summary, _ = run(Fakes(compile_results=[map_result_error(leak)]))
+    assert summary.queue_seconds is not None
+    assert 15 <= summary.queue_seconds <= 21
+
+
+def test_a_build_whose_activities_report_no_start_has_no_queue_seconds() -> None:
+    summary, _ = run(Fakes())
+    assert summary.queue_seconds is None

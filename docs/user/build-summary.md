@@ -52,6 +52,7 @@ A build folder can hold these files:
 - `plugin`: `null` except for an engine check. `baked` when the check ran the puppet plugin of the builder image. `tar` when it ran a plugin that it compiled from the source in the upload.
 - `plugin_sha256`: `null` unless `plugin` is `tar`. The SHA-256 hash of the plugin source. The hash covers the name, the size and the bytes of each file, in name order.
 - `plugin_compile_seconds`: `null` except for an engine check. Wall seconds that spcomp took on the plugin source of the upload; 0 when the check ran the baked plugin.
+- `queue_seconds`: `null` when no activity started. Seconds from the submit of the build to the start of its first activity, taken from the Temporal server clock (not the worker host). A build that waits for a free worker shows it here. The engine check prints it as `phase queue`. The time of each phase is in `compile_seconds`, `plugin_compile_seconds` and `engine_runs`; a round has its `wall_minutes`.
 - `bsp_cached`: `null` except for an engine check. `true` when the compiled measurement map came from the cache, `false` when the check compiled it.
 
 ## Failure values

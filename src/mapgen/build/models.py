@@ -131,6 +131,9 @@ class CompileResult:
     compile_seconds: float = 0.0
     errors: list[str] = field(default_factory=list)
     files: list[str] = field(default_factory=list)  # names in the build folder
+    # When the activity started, in seconds since the epoch by the Temporal server's clock; the
+    # workflow derives the queue wait from the first one.
+    started_epoch: float | None = None
     schema_version: int = SCHEMA_VERSION
 
 
@@ -389,6 +392,7 @@ class PlaytestResult:
     push_candidates: list[PushCandidate] = field(default_factory=list)
     # Rounds with puppets only: the aim knobs the puppets ran with.
     puppet_aim: PuppetAim | None = None
+    started_epoch: float | None = None
     schema_version: int = SCHEMA_VERSION
 
 
@@ -432,6 +436,9 @@ class BuildSummary:
     plugin: PluginOrigin | None = None
     plugin_sha256: str | None = None
     plugin_compile_seconds: float | None = None
+    # Seconds from the submit to the start of the first activity, by the Temporal server's clock;
+    # ``None`` when no activity started.
+    queue_seconds: float | None = None
     # The builder image tag of the worker that ran the build (``None`` when the worker did not know it).
     builder_tag: str | None = None
     # Rounds with puppets only: the aim knobs the puppets ran with, so the simulator can run at the same ones.
@@ -483,6 +490,7 @@ class EngineCheckResult:
     runs: list[EngineRunResult] = field(default_factory=list)
     files: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+    started_epoch: float | None = None
     schema_version: int = SCHEMA_VERSION
 
 

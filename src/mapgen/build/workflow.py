@@ -121,6 +121,7 @@ class BuildMap:
             )
         except ActivityError as exc:
             compiled = _map_result(exc, CompileResult, COMPILE_RESULTS)
+        _note_queue(summary, compiled.started_epoch)
         summary.compile_seconds = compiled.compile_seconds
         summary.files += compiled.files
         if compiled.status != "ok":
@@ -171,6 +172,7 @@ async def _engine_check(check: EngineCheckInput, summary: BuildSummary) -> None:
         heartbeat_timeout=HEARTBEAT,
         retry_policy=RETRY,
     )
+    _note_queue(summary, result.started_epoch)
     summary.compile_seconds = result.compile_seconds
     summary.bsp_cached = result.bsp_cached
     summary.plugin = result.plugin
@@ -227,6 +229,7 @@ async def _play(activity: str, build: BuildInput, summary: BuildSummary) -> None
         if played.status != "map_load_crashed":
             break
     assert played is not None
+    _note_queue(summary, played.started_epoch)
     summary.nav_area_count = played.nav_area_count
     summary.rounds = [
         replace(r, stuck_rate=stuck_rate(r), stuck_episode_rate=stuck_episode_rate(r)) for r in played.rounds
@@ -259,6 +262,13 @@ def _map_result[T](exc: ActivityError, result_type: type[T], kinds: frozenset[st
         result: T = value_to_type(result_type, cause.details[0])
         return result
     raise exc
+
+
+def _note_queue(summary: BuildSummary, started_epoch: float | None) -> None:
+    """Record the seconds from the workflow's submit to the first activity's start, once."""
+    if summary.queue_seconds is None and started_epoch is not None:
+        submitted = workflow.info().start_time.timestamp()
+        summary.queue_seconds = round(max(0.0, started_epoch - submitted), 1)
 
 
 def _fail(summary: BuildSummary, failure: FailureKind, errors: list[str]) -> None:
