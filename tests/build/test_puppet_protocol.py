@@ -1816,3 +1816,43 @@ def test_a_command_without_an_intent_carries_its_aim_error_to_the_plugin() -> No
     apply = _function(puppet_source(), "ApplyCommand")
     assert "if (!ReadAimError(command, aimError))" in apply
     assert "g_aimError[client][0] = aimError[0];" in apply
+
+
+def test_the_slide_reads_the_eye_height_from_the_eye_position_not_a_view_offset_send_prop() -> None:
+    # The Insurgency player has no m_vecViewOffset send prop: reading it raises on every command.
+    measure = _measure_source()
+    assert "m_vecViewOffset" not in measure
+    eye = _function(measure, "MeasureEyeHeight")
+    assert "GetClientEyePosition(client, eye);" in eye
+    assert "GetClientAbsOrigin(client, feet);" in eye
+    assert "return eye[2] - feet[2];" in eye
+
+
+def test_a_try_that_runs_out_of_time_fails_its_step_and_the_next_step_runs() -> None:
+    measure = _measure_source()
+    assert "#define MEASURE_TRY_LIMIT_SECONDS 180.0\n" in measure
+    run = _function(measure, "MeasureRunCmd")
+    # The limit is checked before any act runs, so an act that raises on every command still ends.
+    limit = run.index("if (now - g_tryBegan >= MEASURE_TRY_LIMIT_SECONDS)")
+    assert limit < run.index('MeasureFail(client, "try_timeout");') < run.index("MeasureSlideAct(")
+    assert limit < run.index("if (g_measureState == MEASURE_TELEPORT)")
+    assert "g_stepAbort = true;" in run[limit:]
+    following = _function(measure, "MeasureNext")
+    # The rest of the timed-out step is dropped, and the next step's first try starts its own clock.
+    assert "while (g_stepAbort && next < g_measureTries && MeasureSameStep(t, next))" in following
+    assert following.index("g_measureState = MEASURE_TELEPORT;") < following.index("g_tryBegan = GetGameTime();")
+    assert "g_tryBegan = GetGameTime();" in _function(measure, "MeasureBegin")
+    # The timed-out try counts as a failure, so the step's line has the status failed.
+    fail = _function(measure, "MeasureFail")
+    assert "g_stepFailed++;" in fail
+    assert "g_stepAbort = false;" in _function(measure, "MeasureClearStep")
+
+
+def test_a_round_that_ends_mid_run_resumes_at_the_step_it_cut_short() -> None:
+    # A run longer than one round must not start over at the jump in the next round.
+    measure = _measure_source()
+    reset = _function(measure, "MeasureReset")
+    assert reset.index("g_measureResume = first;") < reset.index("g_measureTry = 0;")
+    assert "MeasureSameStep(first - 1, g_measureTry)" in reset
+    begin = _function(measure, "MeasureBegin")
+    assert begin.index("MeasureClearStep();") < begin.index("g_measureTry = g_measureResume;")
