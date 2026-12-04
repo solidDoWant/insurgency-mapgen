@@ -24,6 +24,7 @@ import logging
 import math
 import os
 import re
+import resource
 import secrets
 import shutil
 import tempfile
@@ -37,6 +38,7 @@ from rcon.source import rcon
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
+from mapgen.build import calibrate_job as cj
 from mapgen.build import engine_check as ec
 from mapgen.build import leader_spots, telemetry
 from mapgen.build import objective as obj
@@ -48,6 +50,8 @@ from mapgen.build.compile_log import read_compile_log, spec_ids_of_faults
 from mapgen.build.measure import to_json as measure_json
 from mapgen.build.models import (
     ARTIFACTS_ROOT,
+    CalibrateInput,
+    CalibrateResult,
     CompileInput,
     CompileResult,
     EngineCheckInput,
@@ -120,6 +124,10 @@ class WorkerPaths:
     # Wall seconds an engine-check run may go without a step ending, and the most one run may take in all.
     engine_step_seconds: float = ec.STEP_SECONDS
     engine_run_seconds: float = 600.0
+    # The command that runs ``sim calibrate`` (the arguments follow it), and the corpus folder it reads;
+    # ``None`` leaves the command's own default (``MAPGEN_CORPUS``).
+    calibrate_command: tuple[str, ...] = ("mapgen",)
+    corpus: Path | None = None
     # Where the image keeps SourceMod and the project's plugins.
     sourcemod_home: Path = pt.SOURCEMOD_HOME
     # The round length is in minutes; tests shorten it.
@@ -423,7 +431,7 @@ class BuildActivities:
         return folder
 
     def activities(self) -> list[Callable[..., Awaitable[Any]]]:
-        return [self.compile, self.playtest, self.baseline, self.engine_check, self.write_summary]
+        return [self.compile, self.playtest, self.baseline, self.engine_check, self.calibrate, self.write_summary]
 
     @activity.defn(name="compile")
     @stamp_start
@@ -1687,6 +1695,54 @@ class BuildActivities:
         if self.clock() >= run_by:
             return "timeout", f"the run passed {self.paths.engine_run_seconds:g} s, {progress.where()}", started
         return "timeout", progress.timeout_error(self.paths.engine_step_seconds), started
+
+    @activity.defn(name="calibrate")
+    @stamp_start
+    async def calibrate(self, request: CalibrateInput) -> CalibrateResult:
+        """Fit the simulator to stored baselines with ``mapgen sim calibrate`` and write ``calibration.json``.
+
+        Reports the fit's wall time and the child's peak memory; one activity runs per pod, so the peak is
+        the fit's own.
+        """
+        folder = self.folder(request.build_id)
+        try:
+            cj.check_request(request)
+        except cj.CalibrateError as exc:
+            raise ApplicationError(str(exc), non_retryable=True) from exc
+        folder.mkdir(parents=True, exist_ok=True)
+        cores = cj.available_cores()
+        with tempfile.TemporaryDirectory(prefix="calibrate-") as scratch:
+            engine_dir = Path(scratch) / "engine"
+            try:
+                cj.stage_engine_dir(request, self.paths.artifacts_root, engine_dir)
+            except cj.CalibrateError as exc:
+                raise ApplicationError(str(exc), non_retryable=True) from exc
+            report = folder / cj.CALIBRATE_REPORT
+            command = [*self.paths.calibrate_command, *cj.arguments(request, engine_dir, report, self.paths.corpus)]
+            began = self.clock()
+            process = await _start(
+                *command,
+                cwd=Path(scratch),
+                env=cj.jax_environment(cores, os.environ),
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.STDOUT,
+            )
+            try:
+                async with heartbeating():
+                    output, _ = await process.communicate()
+            except asyncio.CancelledError:
+                await _stop(process)
+                raise
+            seconds = self.clock() - began
+        peak = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss / 1024
+        result = CalibrateResult(status="ok", fit_seconds=round(seconds, 1), peak_rss_mib=round(peak, 1), cores=cores)
+        if process.returncode != 0 or not report.is_file():
+            result.status = "failed"
+            tail = output.decode("utf-8", "replace").strip().splitlines()[-20:]
+            result.errors = [f"sim calibrate exited {process.returncode}", *tail]
+            return result
+        result.files = [cj.CALIBRATE_REPORT]
+        return result
 
     @activity.defn(name="write_summary")
     async def write_summary(self, request: SummaryInput) -> None:

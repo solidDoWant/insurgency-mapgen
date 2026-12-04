@@ -13,6 +13,8 @@ volume, starts ``BuildMap`` and serves what the build produced.
   under ``plugin/`` (``mapgen.build.plugin_source``); runs the engine check
   (``mapgen.build.engine_check``) and returns the new build id. Its ``measure.json`` and
   ``aim.json`` are served like any artifact.
+- ``POST /calibrations``: JSON ``{baselines, options}``; fits the simulator to stored baseline builds
+  (``mapgen.build.calibrate_job``) and returns the new build id; its ``calibration.json`` is served.
 - ``GET /builds/<id>``: the build's state and summary.
 - ``GET /builds/<id>/<file>``: one artifact.
 - ``GET /healthz``: 200 when Temporal answers, with the gateway's builder image tag; the only call
@@ -49,6 +51,7 @@ from temporalio.client import Client, WorkflowExecutionStatus
 from temporalio.service import RPCError, RPCStatusCode
 from ulid import ULID
 
+from mapgen.build import calibrate_job as cj
 from mapgen.build import engine_check as ec
 from mapgen.build import plugin_source as ps
 from mapgen.build.models import (
@@ -69,6 +72,7 @@ from mapgen.build.models import (
     BuildInput,
     BuildKind,
     BuildSummary,
+    CalibrateInput,
     EngineCheckInput,
     RoundMode,
     builder_tag,
@@ -109,6 +113,8 @@ ARTIFACT_NAMES = (
 )
 # A baseline plays a stock map: only its log and summary are ours to serve, never the map or its nav.
 BASELINE_ARTIFACT_NAMES = (*ROUND_LOG_NAMES, "summary.json")
+# A calibration serves its report and summary.
+CALIBRATE_ARTIFACT_NAMES = (cj.CALIBRATE_REPORT, "summary.json")
 # An engine check serves its runs' logs and its results; the fixture's BSP is ours too, but nobody needs it.
 ENGINE_CHECK_ARTIFACT_NAMES = (
     "compile.log",
@@ -299,6 +305,16 @@ class EngineCheckOptions(pydantic.BaseModel):
         return value
 
 
+class CalibrateRequest(pydantic.BaseModel):
+    """The JSON body of ``POST /calibrations``: the baseline builds to fit on and the options of ``calibrate``."""
+
+    model_config = pydantic.ConfigDict(extra="forbid", strict=True)
+
+    # Stock map name to run name to the id of a finished baseline build.
+    baselines: dict[str, dict[str, str]]
+    options: dict[str, int] = pydantic.Field(default_factory=dict)
+
+
 class UploadError(ValueError):
     """The upload is not a valid build request."""
 
@@ -317,7 +333,28 @@ def artifact_names(map_name: str, kind: BuildKind = "build") -> list[str]:
         return sorted(BASELINE_ARTIFACT_NAMES)
     if kind == "engine_check":
         return sorted(ENGINE_CHECK_ARTIFACT_NAMES)
+    if kind == "calibrate":
+        return sorted(CALIBRATE_ARTIFACT_NAMES)
     return sorted([*(map_name + s for s in ARTIFACT_SUFFIXES), *ARTIFACT_NAMES])
+
+
+def read_calibrate_request(data: bytes, root: Path) -> CalibrateRequest:
+    """The body of a calibration request; every baseline must be a known baseline build. Raises ``UploadError``."""
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise UploadError(f"request is larger than {MAX_UPLOAD_BYTES} bytes")
+    try:
+        request = CalibrateRequest.model_validate_json(data)
+        cj.check_request(CalibrateInput(build_id="", baselines=request.baselines, options=request.options))
+    except pydantic.ValidationError as exc:
+        raise UploadError(f"calibration request: {exc.errors(include_url=False)}") from exc
+    except cj.CalibrateError as exc:
+        raise UploadError(f"calibration request: {exc}") from exc
+    for runs in request.baselines.values():
+        for build_id in runs.values():
+            known = _stored_request(root / build_id)
+            if known is None or known[1] != "baseline":
+                raise UploadError(f"calibration request: {build_id} is not a baseline build")
+    return request
 
 
 def read_baseline_request(data: bytes) -> BaselineRequest:
@@ -524,7 +561,7 @@ def _stored_request(folder: Path) -> tuple[str, BuildKind] | None:
         return None
     name = stored.get("map_name")
     found = stored.get("kind")
-    kind: BuildKind = found if found in {"baseline", "engine_check"} else "build"
+    kind: BuildKind = found if found in {"baseline", "engine_check", "calibrate"} else "build"
     return (name, kind) if isinstance(name, str) and MAP_NAME.fullmatch(name) else None
 
 
@@ -628,6 +665,33 @@ async def _post_baseline(request: web.Request) -> web.Response:
         puppet_strategy=baseline.puppet_strategy,
     )
     return await _start(request, "Baseline", folder, build, kind="baseline")
+
+
+async def _post_calibration(request: web.Request) -> web.Response:
+    try:
+        data = await request.read()
+    except web.HTTPRequestEntityTooLarge:
+        return _error(413, f"request is larger than {MAX_UPLOAD_BYTES} bytes")
+    root = request.app[_ROOT]
+    try:
+        parsed = read_calibrate_request(data, root)
+    except UploadError as exc:
+        return _error(400, str(exc))
+    build_id = new_build_id()
+    folder = root / build_id
+    folder.mkdir(parents=True)
+    stored: dict[str, object] = {
+        "kind": "calibrate",
+        "map_name": "calibration",
+        "baselines": parsed.baselines,
+        "options": parsed.options,
+    }
+    (folder / REQUEST_FILE).write_text(json.dumps(stored, indent=2, sort_keys=True) + "\n")
+    job = CalibrateInput(build_id=build_id, baselines=parsed.baselines, options=parsed.options)
+    await request.app[_CLIENT].start_workflow(
+        "Calibrate", job, id=build_id, task_queue=task_queue_for("calibrate", os.environ)
+    )
+    return _json({"build_id": build_id, "state": "queued"}, 202)
 
 
 async def _post_engine_check(request: web.Request) -> web.Response:
@@ -822,6 +886,7 @@ def create_app(client: Client, token: str | None, artifacts_root: Path = Path(AR
     app.router.add_post("/builds", _post_build)
     app.router.add_post("/baselines", _post_baseline)
     app.router.add_post("/engine-checks", _post_engine_check)
+    app.router.add_post("/calibrations", _post_calibration)
     app.router.add_get("/builds/{build_id}", _get_build)
     app.router.add_post("/builds/{build_id}/cancel", _cancel_build)
     app.router.add_get("/builds/{build_id}/{name}", _get_artifact)

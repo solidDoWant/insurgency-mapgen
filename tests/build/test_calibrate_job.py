@@ -1,0 +1,243 @@
+"""The calibration job: its helpers, its activity against a stand-in ``sim calibrate`` command, and the
+gateway-to-report path through Temporal's test server."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import sys
+import textwrap
+from pathlib import Path
+from typing import Any
+
+import pytest
+from aiohttp.test_utils import TestClient, TestServer
+from temporalio.exceptions import ApplicationError
+from temporalio.testing import ActivityEnvironment
+from temporalio.worker import Worker
+
+from mapgen.build import calibrate_job as cj
+from mapgen.build.activities import BuildActivities, WorkerPaths
+from mapgen.build.gateway import create_app
+from mapgen.build.models import (
+    CALIBRATE_TASK_QUEUE,
+    TASK_QUEUE,
+    BuildSummary,
+    CalibrateInput,
+    task_queue_for,
+)
+from mapgen.build.workflow import Calibrate
+from tests.build.temporal_server import start_test_server
+
+TOKEN = "s3cret-token"
+AUTH = {"Authorization": f"Bearer {TOKEN}"}
+BASELINE_A = "build-01BASELINE000000000000AAAA"
+BASELINE_B = "build-01BASELINE000000000000BBBB"
+CALIBRATION = "build-01CALIBRATE000000000000CCC"
+
+# A stand-in for `mapgen sim calibrate`: it records what it was given and writes the report.
+FAKE = """
+    import json, os, pathlib, sys
+    args = sys.argv[1:]
+    engine = pathlib.Path(args[2])
+    out = pathlib.Path(args[args.index("--out") + 1])
+    if os.environ.get("FAKE_FAIL"):
+        print("CalibrationError: no usable baselines")
+        sys.exit(1)
+    seen = {m.name: sorted(r.name for r in m.iterdir()) for m in sorted(engine.iterdir())}
+    summaries = sorted(
+        "summary.json" for m in engine.iterdir() for r in m.iterdir() if (r / "summary.json").is_file()
+    )
+    out.write_text(json.dumps({
+        "args": args[3:], "seen": seen, "summaries": summaries,
+        "jax_platforms": os.environ.get("JAX_PLATFORMS"), "xla_flags": os.environ.get("XLA_FLAGS"),
+    }, sort_keys=True))
+"""
+
+
+def fake_command(tmp_path: Path) -> tuple[str, ...]:
+    script = tmp_path / "fake_calibrate.py"
+    script.write_text(textwrap.dedent(FAKE))
+    return (sys.executable, str(script))
+
+
+def paths(tmp_path: Path) -> WorkerPaths:
+    root = tmp_path / "artifacts"
+    root.mkdir(exist_ok=True)
+    return WorkerPaths(artifacts_root=root, calibrate_command=fake_command(tmp_path))
+
+
+def make_baseline(root: Path, build_id: str) -> None:
+    folder = root / build_id
+    folder.mkdir(parents=True)
+    (folder / "summary.json").write_text("{}")
+    (folder / "request.json").write_text(json.dumps({"kind": "baseline", "map_name": "ministry_coop"}))
+
+
+def job(build_id: str = CALIBRATION, **options: int) -> CalibrateInput:
+    return CalibrateInput(
+        build_id=build_id,
+        baselines={"ministry_coop": {"run1": BASELINE_A, "run2": BASELINE_B}},
+        options=options,
+    )
+
+
+def test_a_calibration_request_with_an_unknown_option_a_bad_id_or_no_baselines_is_refused() -> None:
+    cj.check_request(job(seed=1))
+    with pytest.raises(cj.CalibrateError, match="unknown option"):
+        cj.check_request(job(shell=1))
+    with pytest.raises(cj.CalibrateError, match="bad baseline"):
+        cj.check_request(CalibrateInput(build_id=CALIBRATION, baselines={"m": {"r": "../etc"}}))
+    with pytest.raises(cj.CalibrateError, match="bad baseline"):
+        cj.check_request(CalibrateInput(build_id=CALIBRATION, baselines={"..": {"r": BASELINE_A}}))
+    with pytest.raises(cj.CalibrateError, match="no baselines"):
+        cj.check_request(CalibrateInput(build_id=CALIBRATION, baselines={}))
+
+
+def test_the_command_line_lists_options_in_a_fixed_order() -> None:
+    args = cj.arguments(job(population=3, seed=7), Path("/e"), Path("/o.json"), Path("/corpus"))
+    assert args == [
+        "sim", "calibrate", "/e", "--out", "/o.json", "--corpus", "/corpus", "--population", "3", "--seed", "7",
+    ]  # fmt: skip
+
+
+def test_jax_runs_on_the_cpu_with_one_thread_for_each_core_and_replaces_older_thread_flags() -> None:
+    env = cj.jax_environment(12, {"XLA_FLAGS": "--other intra_op_parallelism_threads=2", "PATH": "/bin"})
+    assert env["JAX_PLATFORMS"] == "cpu"
+    assert env["OMP_NUM_THREADS"] == "12"
+    assert env["XLA_FLAGS"].split() == [
+        "--other",
+        "--xla_cpu_multi_thread_eigen=true",
+        "intra_op_parallelism_threads=12",
+    ]
+    assert env["PATH"] == "/bin"
+
+
+@pytest.mark.parametrize(
+    ("quota", "cpus", "expected"),
+    [("1600000 100000", 64, 16), ("max 100000", 8, 8), ("150000 100000", 64, 1), ("garbage", 8, 8)],
+)
+def test_the_core_count_follows_the_cgroup_quota(tmp_path: Path, quota: str, cpus: int, expected: int) -> None:
+    cgroup = tmp_path / "cpu.max"
+    cgroup.write_text(quota)
+    assert cj.available_cores(affinity=cpus, cgroup=cgroup) == expected
+    assert cj.available_cores(affinity=cpus, cgroup=tmp_path / "missing") == cpus
+
+
+def test_the_activity_fits_on_linked_baselines_and_writes_the_report(tmp_path: Path) -> None:
+    worker_paths = paths(tmp_path)
+    for build_id in (BASELINE_A, BASELINE_B):
+        make_baseline(worker_paths.artifacts_root, build_id)
+    activities = BuildActivities(worker_paths)
+    result = asyncio.run(ActivityEnvironment().run(activities.calibrate, job(max_iterations=2, seed=5)))
+    assert result.status == "ok"
+    assert result.files == ["calibration.json"]
+    assert result.fit_seconds is not None
+    assert result.peak_rss_mib is not None
+    assert result.cores is not None
+    report = json.loads((worker_paths.artifacts_root / CALIBRATION / "calibration.json").read_text())
+    assert report["seen"] == {"ministry_coop": ["run1", "run2"]}
+    assert report["summaries"] == ["summary.json", "summary.json"]
+    assert report["args"] == [
+        "--out",
+        str(worker_paths.artifacts_root / CALIBRATION / "calibration.json"),
+        "--max-iterations",
+        "2",
+        "--seed",
+        "5",
+    ]
+    assert report["jax_platforms"] == "cpu"
+    assert f"intra_op_parallelism_threads={result.cores}" in report["xla_flags"]
+
+
+def test_a_failed_fit_is_a_result_with_the_command_output(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    worker_paths = paths(tmp_path)
+    for build_id in (BASELINE_A, BASELINE_B):
+        make_baseline(worker_paths.artifacts_root, build_id)
+    monkeypatch.setenv("FAKE_FAIL", "1")
+    result = asyncio.run(ActivityEnvironment().run(BuildActivities(worker_paths).calibrate, job()))
+    assert result.status == "failed"
+    assert result.files == []
+    assert any("no usable baselines" in line for line in result.errors)
+
+
+def test_a_baseline_missing_from_the_volume_is_not_retried(tmp_path: Path) -> None:
+    worker_paths = paths(tmp_path)
+    make_baseline(worker_paths.artifacts_root, BASELINE_A)
+    with pytest.raises(ApplicationError, match=r"no summary\.json") as raised:
+        asyncio.run(ActivityEnvironment().run(BuildActivities(worker_paths).calibrate, job()))
+    assert raised.value.non_retryable
+
+
+def test_calibrations_have_their_own_queue_unless_one_queue_serves_everything() -> None:
+    assert task_queue_for("calibrate", {}) == CALIBRATE_TASK_QUEUE == "mapgen-build-calibrate"
+    assert task_queue_for("calibrate", {"MAPGEN_SINGLE_QUEUE": "1"}) == TASK_QUEUE
+
+
+async def _post(http: TestClient[Any, Any], body: dict[str, Any]) -> Any:
+    return await http.post("/calibrations", data=json.dumps(body).encode(), headers=AUTH)
+
+
+def test_a_submitted_calibration_runs_on_its_queue_and_serves_its_report(tmp_path: Path) -> None:
+    worker_paths = paths(tmp_path)
+    root = worker_paths.artifacts_root
+    for build_id in (BASELINE_A, BASELINE_B):
+        make_baseline(root, build_id)
+
+    async def go() -> None:
+        env = await start_test_server()
+        async with env:
+            app = create_app(env.client, TOKEN, root)
+            async with TestClient(TestServer(app)) as http:
+                activities = BuildActivities(worker_paths)
+                async with Worker(
+                    env.client,
+                    task_queue=CALIBRATE_TASK_QUEUE,
+                    workflows=[Calibrate],
+                    activities=activities.activities(),
+                ):
+                    resp = await _post(
+                        http,
+                        {"baselines": {"ministry_coop": {"a": BASELINE_A, "b": BASELINE_B}}, "options": {"seed": 3}},
+                    )
+                    assert resp.status == 202, await resp.text()
+                    build_id = (await resp.json())["build_id"]
+                    started = await env.client.get_workflow_handle(build_id).describe()
+                    assert started.workflow_type == "Calibrate"
+                    assert started.task_queue == CALIBRATE_TASK_QUEUE
+                    await env.client.get_workflow_handle(build_id, result_type=BuildSummary).result()
+                    body = await (await http.get(f"/builds/{build_id}", headers=AUTH)).json()
+                    assert body["state"] == "succeeded"
+                    assert body["summary"]["kind"] == "calibrate"
+                    assert body["summary"]["cores"] >= 1
+                    assert body["summary"]["fit_seconds"] is not None
+                    assert body["files"] == ["calibration.json", "summary.json"]
+                    report = await http.get(f"/builds/{build_id}/calibration.json", headers=AUTH)
+                    assert json.loads(await report.read())["seen"] == {"ministry_coop": ["a", "b"]}
+                    assert (await http.get(f"/builds/{build_id}/request.json", headers=AUTH)).status == 404
+
+    asyncio.run(go())
+
+
+def test_a_calibration_of_builds_that_are_not_baselines_is_refused_and_stores_nothing(tmp_path: Path) -> None:
+    root = tmp_path / "artifacts"
+    root.mkdir()
+    make_baseline(root, BASELINE_A)
+    (root / BASELINE_B).mkdir()
+    (root / BASELINE_B / "request.json").write_text(json.dumps({"kind": "build", "map_name": "mg_x"}))
+
+    async def go() -> None:
+        env = await start_test_server()
+        async with env, TestClient(TestServer(create_app(env.client, TOKEN, root))) as http:
+            for baselines in (
+                {"ministry_coop": {"a": BASELINE_B}},
+                {"ministry_coop": {"a": "build-01UNKNOWN0000000000000000"}},
+                {"ministry_coop": {"a": BASELINE_A}, "../x": {"a": BASELINE_A}},
+            ):
+                resp = await _post(http, {"baselines": baselines})
+                assert resp.status == 400, baselines
+            assert (await _post(http, {"baselines": {"m": {"a": BASELINE_A}}, "options": {"x": 1}})).status == 400
+            assert (await http.post("/calibrations", data=b"{", headers=AUTH)).status == 400
+        assert sorted(p.name for p in root.iterdir()) == sorted([BASELINE_A, BASELINE_B])
+
+    asyncio.run(go())

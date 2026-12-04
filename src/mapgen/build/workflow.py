@@ -26,6 +26,8 @@ from mapgen.build.models import (
     BuildInput,
     BuildKind,
     BuildSummary,
+    CalibrateInput,
+    CalibrateResult,
     CompileInput,
     CompileResult,
     EngineCheckInput,
@@ -46,6 +48,8 @@ PLAYTEST_EXTRA_MINUTES = 30
 ENGINE_CHECK_MINUTES = 60
 # The engine check's host_timescale (``mapgen.build.engine_check.TIMESCALE``); workflow code imports no worker code.
 ENGINE_TIMESCALE = 4
+# A global fit on the stored baselines, with slack.
+CALIBRATE_MINUTES = 240
 # One pass converts each new round; a backlog may take a while.
 INGEST_MINUTES = 30
 HEARTBEAT = timedelta(minutes=2)
@@ -77,7 +81,7 @@ async def _run_with_summary(
         round_minutes=build.round_minutes,
         timescale=build.timescale,
         rules=None
-        if kind == "engine_check"
+        if kind in {"engine_check", "calibrate"}
         else sent_rules(
             bots_per_team=build.bots_per_team,
             round_minutes=build.round_minutes,
@@ -149,6 +153,16 @@ class EngineCheck:
         return await _run_with_summary(build, "engine_check", lambda summary: _engine_check(check, summary))
 
 
+@workflow.defn(name="Calibrate")
+class Calibrate:
+    """A fit of the simulator to stored baselines on the calibration queue's CPU pods."""
+
+    @workflow.run
+    async def run(self, job: CalibrateInput) -> BuildSummary:
+        build = BuildInput(build_id=job.build_id, map_name="calibration", rounds=0)
+        return await _run_with_summary(build, "calibrate", lambda summary: _calibrate(job, summary))
+
+
 @workflow.defn(name="IngestTraces")
 class IngestTraces:
     """One pass over the trace bucket; a schedule starts it. No retry: the next pass is the retry."""
@@ -161,6 +175,27 @@ class IngestTraces:
             retry_policy=RetryPolicy(maximum_attempts=1),
         )
         return result
+
+
+async def _calibrate(job: CalibrateInput, summary: BuildSummary) -> None:
+    result: CalibrateResult = await workflow.execute_activity(
+        "calibrate",
+        job,
+        result_type=CalibrateResult,
+        start_to_close_timeout=timedelta(minutes=CALIBRATE_MINUTES),
+        heartbeat_timeout=HEARTBEAT,
+        # A failed fit is a result; only a lost pod retries.
+        retry_policy=RETRY,
+    )
+    _note_queue(summary, result.started_epoch)
+    summary.fit_seconds = result.fit_seconds
+    summary.peak_rss_mib = result.peak_rss_mib
+    summary.cores = result.cores
+    summary.files += result.files
+    if result.status == "ok":
+        summary.state = "succeeded"
+    else:
+        _fail(summary, "calibrate_failed", result.errors)
 
 
 async def _engine_check(check: EngineCheckInput, summary: BuildSummary) -> None:

@@ -251,7 +251,7 @@ def test_summary_json_is_versioned_and_byte_identical(tmp_path: Path) -> None:
     first = summary_json(summary)
     assert first == summary_json(summary)
     doc = json.loads(first)
-    assert doc["schema_version"] == 15
+    assert doc["schema_version"] == 16
     assert doc["failure"] == "leak"
     path = write_summary(summary, tmp_path / "build-X")
     assert path.read_text(encoding="utf-8") == first
@@ -299,7 +299,7 @@ def test_build_runs_the_compile_and_playtest_activities_then_writes_the_summary(
     ]
     assert names == ["compile", "playtest", "write_summary"]
     registered = sorted(activity._Definition.must_from_callable(a).name or "" for a in BuildActivities().activities())
-    assert registered == ["baseline", "compile", "engine_check", "playtest", "write_summary"]
+    assert registered == ["baseline", "calibrate", "compile", "engine_check", "playtest", "write_summary"]
 
 
 def scheduled_names(events: list[Any]) -> list[str]:
