@@ -31,7 +31,7 @@ from mapgen.sim.engagement import DEFAULT_PARAMS as ENGAGEMENT_DEFAULTS
 from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules, JaxEngagement, JaxPolicies
 from mapgen.sim.map import SimMap
 from mapgen.sim.sanity import DEFAULT_SANITY, JaxSanity, RoundFlags, SanitySettings
-from mapgen.sim.settings import ROUND_SERVER, EngagementParams
+from mapgen.sim.settings import EngagementParams
 
 State = dict[str, Any]
 
@@ -120,7 +120,7 @@ def play(
     seed: int,
     rounds: int,
     first_round: int = 0,
-    time_limit: float = ROUND_SERVER.round_time,
+    time_limit: float | None = None,
     engagement: EngagementParams = ENGAGEMENT_DEFAULTS,
     probes: Sequence[Any] = (),
     sanity: SanitySettings = DEFAULT_SANITY,
@@ -148,7 +148,7 @@ def play(
         seed=seed,
         rounds=rounds,
         first_round=first_round,
-        time_limit=time_limit,
+        time_limit=rules.time_limit if time_limit is None else time_limit,
         hooks=(hook, engage, rules, *probes, watch),
         ends_on_arrival=False,
     )

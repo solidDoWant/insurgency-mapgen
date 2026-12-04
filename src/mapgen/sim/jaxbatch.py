@@ -59,7 +59,7 @@ import numpy as np
 
 from mapgen.analyze.output import dumps
 from mapgen.sim import jaxcache, ladders
-from mapgen.sim.checkpoint import OUTCOMES, CheckpointRules
+from mapgen.sim.checkpoint import OUTCOMES, CheckpointRules, counterattack_clock, round_limit
 from mapgen.sim.checkpoint import SCHEMA_NAME as RULES_SCHEMA_NAME
 from mapgen.sim.checkpoint import SCHEMA_VERSION as RULES_SCHEMA_VERSION
 from mapgen.sim.climbs import movement_of
@@ -881,10 +881,10 @@ class JaxCheckpointRules:
 
     @property
     def time_limit(self) -> float:
-        return self.settings.round_time
+        return round_limit(self.settings, len(self.stages))
 
     def trace_key(self) -> Hashable:
-        return (self.settings, len(self.stages), self._delay, self._duration, self._log)
+        return (self.settings, len(self.stages), self._delay, self._duration, self._clock, self._log)
 
     def setup(self, batch: JaxBatch) -> State:
         s = self.settings
@@ -918,6 +918,12 @@ class JaxCheckpointRules:
         )
         self._delay = (_ticks(s.counterattack_delay), _ticks(s.counterattack_delay_finale))
         self._duration = (_ticks(s.counterattack_duration), _ticks(s.counterattack_duration_finale))
+        # Ticks on the round clock: for an objective, and from a capture that starts a counterattack.
+        self._clock = (
+            _ticks(s.round_time),
+            _ticks(counterattack_clock(s, finale=False)),
+            _ticks(counterattack_clock(s, finale=True)),
+        )
         # Every wave is logged: attackers get their count plus one increment per stage, defenders their count.
         self._log = max(1, s.wave_count_attackers + count * s.wave_capture_increment + s.wave_count_defenders)
         rounds = batch.alive.shape[0]
@@ -925,6 +931,7 @@ class JaxCheckpointRules:
             "stage": np.zeros(rounds, dtype=np.int32),
             "phase": np.zeros(rounds, dtype=np.int32),
             "since": np.zeros(rounds, dtype=np.int32),
+            "deadline": np.full(rounds, self._clock[0], dtype=np.int32),
             "progress": np.zeros(rounds, dtype=np.float32),
             "outcome": np.zeros(rounds, dtype=np.int32),
             "stage_done": np.full((rounds, count), -1, dtype=np.int32),
@@ -980,12 +987,18 @@ class JaxCheckpointRules:
         waves = jnp.where(
             moves_on, waves.at[0].add(s.wave_capture_increment).at[2].set(s.wave_count_defenders_per_obj), waves
         )
-        ends = win | lose
+        counter_clock = jnp.where(finale, self._clock[2], self._clock[1])
+        deadline = jnp.where(
+            counters, tick + counter_clock, jnp.where(moves_on, tick + self._clock[0], own["deadline"])
+        )
+        timeout = live & ~win & ~lose & (tick >= deadline)
+        ends = win | lose | timeout
         own = {
             **own,
             "stage": jnp.where(moves_on, stage + 1, stage),
             "phase": phase,
             "since": jnp.where(restart, tick, own["since"]),
+            "deadline": deadline,
             "progress": jnp.where(restart, 0.0, progress),
             "outcome": jnp.where(win, 1, jnp.where(lose, 2, own["outcome"])),
             "stage_done": stage_done,

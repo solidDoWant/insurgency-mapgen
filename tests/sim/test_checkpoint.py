@@ -284,8 +284,49 @@ def test_the_round_ends_at_the_round_time_of_the_settings_profile(backend: str) 
     assert json.dumps(results[0], sort_keys=True) == json.dumps(results[1], sort_keys=True)
 
 
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_a_capture_just_before_the_clock_runs_out_gives_the_next_objective_a_full_clock(backend: str) -> None:
+    # One attacker captures stage 0 in 30 s with 1 s left; stage 1 then needs a walk that never happens.
+    settings = replace(ROUND_SERVER, round_time=31.0)
+    batch, rules = _play(_map(), _agents(1, 1), settings, limit=200.0, backend=backend)
+    result = _outcome(batch, rules)
+    assert result["stages_done"][0] == pytest.approx(30.0, abs=TICK)  # type: ignore[index]
+    assert result["outcome"] == "time_limit"
+    assert result["ended_at"] == pytest.approx(30.0 + 31.0, abs=TICK)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_a_counterattack_runs_on_its_own_clock_and_the_next_objective_gets_a_full_one(backend: str) -> None:
+    # The counterattack outlasts the round time, so only its own clock lets it finish.
+    settings = _counter(
+        round_time=31.0, counterattack_delay=12.0, counterattack_duration=40.0, counterattack_clock_extra=10.0
+    )
+    batch, rules = _play(_map(), _agents(1, 1), settings, limit=300.0, backend=backend)
+    result = _outcome(batch, rules)
+    assert result["stage"] == 1
+    assert result["outcome"] == "time_limit"
+    assert result["ended_at"] == pytest.approx(30.0 + 12.0 + 40.0 + 31.0, abs=2 * TICK)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_a_counterattack_ends_on_time_when_its_clock_runs_out_first(backend: str) -> None:
+    # A negative extra makes the clock run out 5 s before the counterattack's duration would end it.
+    settings = _counter(counterattack_delay=12.0, counterattack_duration=40.0, counterattack_clock_extra=-5.0)
+    batch, rules = _play(_map(), _agents(1, 1), settings, limit=300.0, backend=backend)
+    result = _outcome(batch, rules)
+    assert result["stage"] == 0
+    assert result["outcome"] == "time_limit"
+    assert result["ended_at"] == pytest.approx(30.0 + 12.0 + 40.0 - 5.0, abs=2 * TICK)
+
+
+def test_the_batch_limit_fits_a_full_clock_and_a_counterattack_for_each_objective() -> None:
+    assert CheckpointRules(_map(), ROUND_SERVER).time_limit == 2 * 900.0
+    settings = _counter(counterattack_delay_finale=20.0, counterattack_duration_finale=120.0)
+    assert CheckpointRules(_map(), settings).time_limit == 2 * (900.0 + 20.0 + 120.0 + 10.0)
+
+
 def test_the_default_round_time_is_the_round_server_value() -> None:
-    assert CheckpointRules(_map()).time_limit == 900.0
+    assert ROUND_SERVER.round_time == 900.0
     assert profile("round-server") is ROUND_SERVER
     assert profile("owner-server").counterattack_disable is False
     with pytest.raises(SettingsError):

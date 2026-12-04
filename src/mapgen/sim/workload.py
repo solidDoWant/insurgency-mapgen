@@ -25,7 +25,7 @@ import networkx as nx
 import numpy as np
 import numpy.typing as npt
 
-from mapgen.sim.checkpoint import CheckpointRules
+from mapgen.sim.checkpoint import CheckpointRules, round_limit
 from mapgen.sim.core import AgentSpec, Batch, Bools, Floats, Ints, SimCoreError, _Geometry
 from mapgen.sim.engagement import DEFAULT_PARAMS, Engagement
 from mapgen.sim.map import SimMap
@@ -102,7 +102,7 @@ def objective_scenario(
         tuple(spawns),
         ("rifle",) * (attackers + defenders),
         settings,
-        time_limit=settings.round_time if time_limit is None else time_limit,
+        time_limit=round_limit(settings, len(sim_map.stages)) if time_limit is None else time_limit,
     )
 
 

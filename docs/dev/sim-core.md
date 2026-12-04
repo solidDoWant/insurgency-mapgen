@@ -38,7 +38,7 @@ After the movement and the sight of each tick, the batch calls each of its `hook
 
 ## Ending a round
 
-A round ends when all its agents arrived (unless the batch has `ends_on_arrival=False`), when a hook ends it, or when the time limit is reached. Agents have an `alive` flag: a dead agent does not move or see, and `Batch.place` stands agents in an area and makes them alive again. After a round ends, its agents do not move and the core records no more sightings for it.
+A round ends when all its agents arrived (unless the batch has `ends_on_arrival=False`), when a hook ends it, or when the time limit is reached. With the checkpoint rules, the rules' round clock ends a round on time, and the batch time limit is only a cap (`docs/dev/sim-rules.md`). Agents have an `alive` flag: a dead agent does not move or see, and `Batch.place` stands agents in an area and makes them alive again. After a round ends, its agents do not move and the core records no more sightings for it.
 
 ## Results
 

@@ -61,6 +61,7 @@ class _State(NamedTuple):
     capture: Any  # progress of the active stage's capture, 0 to 1
     outcome: Any
     stage_done: Any  # S, tick a stage was taken or -1
+    deadline: Any  # tick the round clock of the active objective runs out
     waves: Any  # 3: attacker waves, defender waves, defender waves of the stage
     sanity: Any  # the sanity rule's state (`mapgen.sim.sanity`)
 
@@ -132,7 +133,11 @@ class JaxSimulator:
         self.target_by_area = jnp.asarray(
             np.where(crouch_only(sim), p.lookup("target_stance", "crouch"), p.lookup("target_stance", "stand")), f
         )
-        self.ticks = math.ceil(scenario.time_limit / TICK - 0.5)
+        # The batch's cap, and the round clock, which resets to a full `round_time` at each capture.
+        self.ticks, self.clock = (
+            math.ceil(scenario.time_limit / TICK - 0.5),
+            math.ceil(scenario.settings.round_time / TICK - 0.5 - 1e-9),
+        )
         self.sanity_tables = sanity_tables(
             attackers=scenario.attackers,
             zone=zone,
@@ -250,14 +255,17 @@ class JaxSimulator:
         )
         stage = jnp.where(advance, s.stage + 1, s.stage)
         capture = jnp.where(taken, 0.0, capture)
+        deadline = jnp.where(advance, tick + self.clock, s.deadline)
+        timeout = live & ~win & (tick >= deadline)
         s = s._replace(
             stage=stage,
             capture=capture,
             stage_done=stage_done,
             waves=waves,
             outcome=jnp.where(win, 1, s.outcome),
-            over=s.over | win,
-            ended=jnp.where(win, tick, s.ended),
+            over=s.over | win | timeout,
+            ended=jnp.where(win | timeout, tick, s.ended),
+            deadline=deadline,
         )
         return self._waves(s)
 
@@ -355,6 +363,7 @@ class JaxSimulator:
             capture=jnp.asarray(0.0, f),
             outcome=jnp.asarray(0, jnp.int32),
             stage_done=jnp.full(self.stages, -1, jnp.int32),
+            deadline=jnp.asarray(self.clock, jnp.int32),
             waves=waves,
             sanity={k: jnp.asarray(v) for k, v in sanity_init(count).items()},
         )

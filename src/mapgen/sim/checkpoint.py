@@ -8,7 +8,14 @@ Stages. A round starts on stage 0. Only the active stage's objective counts.
 When it is taken, the next stage becomes active and the spawn zones of that
 stage take over (waves respawn there). The round ends when the last stage's
 objective is taken (attackers win), when a counterattack retakes a capture
-zone (defenders win) or at the time limit of the batch.
+zone (defenders win) or when the round clock runs out (time limit).
+
+Round clock. As in the game, the clock resets at each capture: each objective
+gets a full `round_time`. A capture that starts a counterattack sets the clock
+to the counterattack's delay and duration plus `counterattack_clock_extra`, so
+the counterattack ends first; then the next objective gets a full clock again.
+The batch's own time limit (`round_limit`) only caps the longest round the
+clock allows.
 
 Capture zone. Attackers alive in the zone's nav areas capture it. With n of
 them the capture takes `capture_time / (1 + speedup_rate * (min(n, speedup_max) - 1))`
@@ -71,6 +78,25 @@ def capture_seconds(attackers: int, settings: GameSettings = ROUND_SERVER, count
     return seconds / settings.counterattack_capture_speedup if counterattack else seconds
 
 
+def counterattack_clock(settings: GameSettings, finale: bool) -> float:
+    """Seconds on the round clock from a capture that starts a counterattack."""
+    if finale:
+        return (
+            settings.counterattack_delay_finale
+            + settings.counterattack_duration_finale
+            + settings.counterattack_clock_extra
+        )
+    return settings.counterattack_delay + settings.counterattack_duration + settings.counterattack_clock_extra
+
+
+def round_limit(settings: GameSettings, stages: int) -> float:
+    """The longest a round of `stages` stages can last: a full clock and a counterattack for each objective."""
+    counter = 0.0
+    if not settings.counterattack_disable:
+        counter = max(counterattack_clock(settings, finale=True), counterattack_clock(settings, finale=False))
+    return stages * (settings.round_time + counter)
+
+
 def _in(point: Vec3, objective: Vec3) -> float:
     return math.dist(point, objective)
 
@@ -96,8 +122,8 @@ class CheckpointRules:
 
     @property
     def time_limit(self) -> float:
-        """The batch time limit that matches the settings."""
-        return self.settings.round_time
+        """The batch time limit that matches the settings: the longest round the round clock allows."""
+        return round_limit(self.settings, len(self.stages))
 
     # -- spawn placement -------------------------------------------------
 
@@ -157,6 +183,7 @@ class CheckpointRules:
         self.phase = np.zeros(rounds, dtype=np.int64)
         self.phase_since = np.zeros(rounds, dtype=np.float64)
         self.progress = np.zeros(rounds, dtype=np.float64)
+        self.deadline = np.full(rounds, s.round_time, dtype=np.float64)
         self.outcome = np.zeros(rounds, dtype=np.int64)
         self.stage_done = np.full((rounds, len(self.stages)), np.nan)
         self.attacker_waves = np.full(rounds, s.wave_count_attackers, dtype=np.int64)
@@ -215,6 +242,8 @@ class CheckpointRules:
         )
         for r in np.flatnonzero(events):
             self._transition(batch, int(r), now)
+        for r in np.flatnonzero(~batch.round_over & (now >= self.deadline - TICK / 2)):
+            self._end(batch, int(r), now, 0)
         self._waves(batch, now)
 
     def _transition(self, batch: Batch, r: int, now: float) -> None:
@@ -229,6 +258,7 @@ class CheckpointRules:
                 can_counter = bool(batch.generators[r].random() < s.counterattack_chance)
             if can_counter:
                 self.phase[r], self.phase_since[r], self.progress[r] = _COUNTER_WAIT, now, 0.0
+                self.deadline[r] = now + counterattack_clock(s, finale=stage == len(self.stages) - 1)
             else:
                 self._advance(batch, r, now)
         elif phase == _COUNTER_WAIT:
@@ -244,6 +274,7 @@ class CheckpointRules:
             return
         self.stage[r] += 1
         self.phase[r], self.phase_since[r], self.progress[r] = _CAPTURING, now, 0.0
+        self.deadline[r] = now + self.settings.round_time
         self.attacker_waves[r] += self.settings.wave_capture_increment
         self.defender_stage_waves[r] = self.settings.wave_count_defenders_per_obj
 
