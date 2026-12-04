@@ -14,7 +14,7 @@ The command reads two things.
 ## What the command does
 
 1. It picks the held-out maps (4 by default) with `--split-seed`. The other maps are the fit maps.
-2. It fits ten parameters with scipy `differential_evolution` and the seed `--seed`. The parameters and their bounds are in `PARAMETERS` (the same table as `FIT_PARAMETERS` in `mapgen.sim.jaxstock`) and in the report. Five are for the scripted attackers and the shared engagement model. Five are for the stock defenders. The loss is the sum of the EMDs of the fit maps. The fit measures occupancy and kill locations on 256-unit cells, and the report measures them on 64-unit cells. The report header records both cell sizes, and the generations and population of the fit (4 and 2 by default). Each EMD is divided by the EMD between the two engine runs of the same map. scipy gives the loss the whole population of a generation at once (`vectorized=True`, `updating="deferred"`). On each fit map, the command plays all the candidates in one batched loop (`jax.vmap` over the parameter vectors). Each candidate gets the same rounds and the same loss as when it plays alone.
+2. It fits ten parameters with scipy `differential_evolution` and the seed `--seed`. The parameters and their bounds are in `PARAMETERS` (the same table as `FIT_PARAMETERS` in `mapgen.sim.jaxstock`) and in the report. Five are for the scripted attackers and the shared engagement model. Five are for the stock defenders. The loss is the sum of the EMDs of the fit maps. The fit measures occupancy and kill locations on 256-unit cells, and the report measures them on 64-unit cells. The report header records both cell sizes, and the generations and population of the fit (4 and 2 by default). Each EMD is divided by the EMD between the two engine runs of the same map. scipy gives the loss the whole population of a generation at once (`vectorized=True`, `updating="deferred"`). On each fit map, the command plays the candidates in batched loops (`jax.vmap` over the parameter vectors). The free memory sets how many candidates go in one batch (see [Memory](#memory)). Each candidate gets the same rounds and the same loss as when it plays alone, so the batch size does not change the report.
 3. It plays `--rounds` simulated rounds (200) on every map with the fitted values, and writes the report to `--out`. It plays each map in batches of `REPORT_CHUNK` rounds (25), so the peak memory does not grow with `--rounds`. The rounds and their seeds do not depend on the batch size, so the report is the same for any size. It prints a line to stderr when each map starts and when each batch ends, with the elapsed seconds and the peak memory of the process.
 4. It writes the wall time of the fit in seconds (`fit_seconds`) to `<report name>.timing.json` beside the report, for example `calibration.timing.json`, and prints it on stderr. The time is not in the report, so the same inputs and seed give the same report bytes.
 
@@ -27,6 +27,30 @@ Measured on the VM (CPU, 2 maps `market_coop` and `ministry_coop`, `--max-iterat
 - Measuring the distances of a map (the EMD of the 64-unit occupancy cells): peak 5.4 GiB for `market_coop`, 7.9 GiB for `ministry_coop`, and 10 to 20 minutes for each map, with no output until it ends. This step, not the play, sets the peak memory of the command. The log line `measuring the distances` marks its start.
 
 The whole run finished in 41 minutes with a peak of 8.0 GiB (`/usr/bin/time -v`, exit status 0). Size the calibration pool for at least 8 GiB, and more for maps with many cells.
+
+### Batch size of the fit
+
+The memory of a fit batch grows with its candidates. It does not grow with the rounds, because the loop plays the rounds one after the other. Measured on the VM (CPU, one map, 6 attackers against 6 defenders, a fresh process for each line, peak resident memory):
+
+| Map | Candidates | Rounds | Peak |
+| --- | --- | --- | --- |
+| `ministry_coop` | 1 | 20 | 816 MiB |
+| `ministry_coop` | 2 | 20 | 999 MiB |
+| `ministry_coop` | 4 | 20 | 1181 MiB |
+| `ministry_coop` | 8 | 20 | 1603 MiB |
+| `ministry_coop` | 2 | 40 | 1015 MiB |
+| `market_coop` | 1 | 20 | 1093 MiB |
+| `market_coop` | 4 | 20 | 1822 MiB |
+
+A candidate needs about 110 MiB on `ministry_coop` and about 240 MiB on `market_coop`. The process with JAX and one map needs about 450 MiB before the play.
+
+Before each batch, the command reads the free memory with `mapgen.memory.memory_budget`:
+
+1. In a pod, it uses the limit of the cgroup minus its use (`/sys/fs/cgroup/memory.max` minus `memory.current`). The value `max` means no limit.
+2. Otherwise, it uses `MemAvailable` from `/proc/meminfo`.
+3. On a GPU, the free memory of the device is also a limit.
+
+It keeps 20% of that free memory back. The batch then holds the budget divided by the memory of one candidate on that map. Before the first batch of a map, a candidate counts as 256 MiB (`FIT_CANDIDATE_BYTES`). After each batch, the count is the largest growth of the peak memory for each candidate on that map so far. Each batch prints a line to stderr with the map, the candidates, the budget, the estimate for each candidate, the measured growth and the peak memory of the process.
 
 Each run folder's `summary.json` records the server rules of the baseline (`rules`, see `docs/user/build-summary.md`). The simulator plays the `round-server` profile: counterattacks off, no reinforcement waves, a fixed number of bots. The command refuses a run folder whose recorded profile, `counterattack_disabled`, `reinforcement_waves` or `bots_scale_with_players` differs, and names the rule. It does not fit such a baseline. A summary written before the rules were recorded loads, and the report lists it under `rules.runs_without_recorded_rules`. Bot counts and the round time follow the engine runs and are not compared.
 
