@@ -287,6 +287,18 @@ UPGRADE_FIELDS: Final = (
     "allowed_weapons/*",
 )
 TEMPLATE_FIELDS: Final = ("team", "buy_order/*", "allowed_items/*")
+# A flashlight, laser or night-vision item keeps whatever numbers its definition holds (the bare "*": every
+# number written directly in the definition), plus the weapons an attachment fits.
+LIGHT_ITEM_FIELDS: Final = ("*", "allowed_weapons/*")
+LIGHT_ITEM_SECTIONS: Final = ("weapon_upgrades", "gear")
+LIGHT_ITEM_KINDS: Final = (
+    ("flashlight", "flashlight"),
+    ("laser", "laser"),
+    ("nightvision", "night_vision"),
+    ("nvg", "night_vision"),
+)
+# Keys that steer the merge and say nothing about the item.
+STRUCTURAL_KEYS: Final = frozenset({"isbase", "import"})
 SECTIONS: Final = (
     ("weapons", WEAPON_FIELDS),
     ("ammo", AMMO_FIELDS),
@@ -366,6 +378,14 @@ def _walk(node: Node, parts: list[str]) -> Node | None:
     return node
 
 
+def _direct_numbers(record: Record, block: Node) -> None:
+    """Every number written directly in ``block``, except the keys that only steer the merge."""
+    for c in block.children:
+        got = _sourced(c, False)
+        if got is not None and c.name.lower() not in STRUCTURAL_KEYS:
+            record.values.setdefault(c.name.lower(), got)
+
+
 def _record(definition: Node, fields: tuple[str, ...]) -> Record:
     record = Record(definition.name.lower())
     for name in fields:
@@ -383,6 +403,9 @@ def _record(definition: Node, fields: tuple[str, ...]) -> Record:
             record.missing.append(name)
             continue
         prefix = "/".join(parts[:-1])
+        if not prefix:
+            _direct_numbers(record, block)
+            continue
         if name in NAME_LISTS:
             items: list[Sourced] = []
             for c in block.children:
@@ -405,6 +428,30 @@ def records(theater: Theater) -> dict[str, list[Record]]:
         section = theater.root.child(section_name)
         definitions = resolve_imports(section) if section is not None and section.value is None else []
         out[section_name] = [_record(d, fields) for d in definitions]
+    return out
+
+
+@dataclass
+class LightItem:
+    """A flashlight, laser or night-vision item: its kind, the section it is defined in and its record."""
+
+    kind: str
+    section: str
+    record: Record
+
+
+def light_items(theater: Theater) -> list[LightItem]:
+    """The flashlight, laser and night-vision definitions of the theater, found by name, in theater order."""
+    out: list[LightItem] = []
+    for section_name in LIGHT_ITEM_SECTIONS:
+        section = theater.root.child(section_name)
+        if section is None or section.value is not None:
+            continue
+        for definition in resolve_imports(section):
+            lower = definition.name.lower()
+            kind = next((k for needle, k in LIGHT_ITEM_KINDS if needle in lower), None)
+            if kind is not None:
+                out.append(LightItem(kind, section_name, _record(definition, LIGHT_ITEM_FIELDS)))
     return out
 
 
@@ -435,6 +482,12 @@ def report(theater: Theater) -> dict[str, object]:
         },
         "fields": {name: list(fields) for name, fields in SECTIONS},
         "records": {name: list(_iter_records(rows)) for name, rows in sections.items()},
+        "light_item_fields": list(LIGHT_ITEM_FIELDS),
+        "light_items": [
+            {"kind": item.kind, "section": item.section, **row}
+            for item in light_items(theater)
+            for row in _iter_records([item.record])
+        ],
     }
 
 
