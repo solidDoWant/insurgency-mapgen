@@ -548,7 +548,10 @@ def candidate_bytes(
 ) -> int:
     """The device memory XLA plans for the batched loop `simulate_many` plays the vectors with on the map
     (`jaxbatch.loop_bytes`). The loop is compiled and kept, not played."""
-    return loop_bytes([p.batch for p in _prepare_many(item, vectors, rounds=rounds, seed=seed)])
+    began = time.monotonic()
+    planned = loop_bytes([p.batch for p in _prepare_many(item, vectors, rounds=rounds, seed=seed)])
+    progress(f"estimate of {item.name}: {planned // MIB} MiB in {time.monotonic() - began:.1f}s")
+    return planned
 
 
 def _prepare_many(
@@ -560,6 +563,7 @@ def _prepare_many(
     first_round: int = 0,
 ) -> list[Played]:
     """The batches `simulate_many` plays, one for each vector, prepared and not played."""
+    began = time.monotonic()
     sim = ray_map(item.sim_map, item.mesh)
     prepared = []
     for vector in vectors:
@@ -583,6 +587,7 @@ def _prepare_many(
         )
     for p in prepared:
         p.batch.compile_log = progress
+    progress(f"prepared {len(prepared)} candidates of {item.name} in {time.monotonic() - began:.1f}s")
     return prepared
 
 
@@ -935,7 +940,13 @@ def _compile_loops(
     """Compile, in parallel, the loop each map plays its vectors with, unless it is kept already, and keep it."""
     programs, keys = [], []
     for m, batch in jobs:
-        lowered = lower_together([p.batch for p in _prepare_many(m, batch, rounds=rounds, seed=seed)])
+        batches = [p.batch for p in _prepare_many(m, batch, rounds=rounds, seed=seed)]
+        began = time.monotonic()
+        lowered = lower_together(batches)
+        progress(
+            f"{'lowered' if lowered is not None else 'kept already:'} the loop of {len(batch)} candidates of {m.name} "
+            f"in {time.monotonic() - began:.1f}s"
+        )
         if lowered is not None:
             keys.append(lowered[0])
             programs.append(Program(m.name, lowered[1]))

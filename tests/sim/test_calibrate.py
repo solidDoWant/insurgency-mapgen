@@ -903,3 +903,39 @@ def test_the_calibrate_command_passes_the_maps_scored_at_once_to_the_fit(
     assert seen["fit_concurrency"] == 1
     assert cli.main(["sim", "calibrate", str(engine), "--out", str(tmp_path / "r.json")]) == 1
     assert seen["fit_concurrency"] is None
+
+
+def test_the_routes_and_hold_tables_of_a_map_are_built_once_for_all_its_candidates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from mapgen.sim import jaxstock  # noqa: PLC0415
+    from mapgen.sim.jaxscripted import attack_tables  # noqa: PLC0415
+
+    item = build(tmp_path)[1]
+    built = {"routes": 0, "holds": 0}
+    real_routes, real_holds = attack_tables, jaxstock.stock_tables
+
+    def routes(*args: Any) -> Any:
+        built["routes"] += 1
+        return real_routes(*args)
+
+    def holds(*args: Any) -> Any:
+        built["holds"] += 1
+        return real_holds(*args)
+
+    monkeypatch.setattr("mapgen.sim.jaxstock.attack_tables", routes)
+    monkeypatch.setattr(jaxstock, "stock_tables", holds)
+    jaxstock._tables_kept.clear()
+    capsys.readouterr()
+    candidates = _candidates()
+    together = simulate_many(item, candidates, rounds=2, seed=3)
+    simulate_many(item, candidates[:1], rounds=2, seed=3)
+    assert built == {"routes": 1, "holds": 1}
+    lines = capsys.readouterr().err
+    assert re.search(r"calibrate: prepared 2 candidates of bravo in \d+\.\ds", lines)
+    # The kept tables play the same rounds as tables built for the candidate alone.
+    jaxstock._tables_kept.clear()
+    alone = [simulate(item, vector, rounds=2, seed=3) for vector in candidates]
+    assert [dumps({"records": [asdict(r) for r in records]}) for records in together] == [
+        dumps({"records": [asdict(r) for r in records]}) for records in alone
+    ]

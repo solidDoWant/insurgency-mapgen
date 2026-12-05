@@ -31,6 +31,8 @@ game announces a capture to the whole team, so it needs no sight. Every draw com
 from __future__ import annotations
 
 import functools
+import threading
+from collections import OrderedDict
 from collections.abc import Sequence
 from dataclasses import replace
 from typing import Any, Final, NamedTuple
@@ -43,6 +45,7 @@ import numpy as np
 from mapgen.sim.climbs import stock_bot_policy
 from mapgen.sim.jaxbatch import JaxPolicies, JaxTeam
 from mapgen.sim.jaxscripted import (
+    AttackTables,
     JaxTeamPolicy,
     PolicyFn,
     attack_state,
@@ -374,6 +377,38 @@ def _stock_defend(
     return orders, new
 
 
+# The routes and hold tables depend on the map and on the route limits alone, never on a fit candidate, and
+# building them (node-disjoint paths over the walk graph) takes seconds on a real map. A fit builds the policies
+# of many candidates of one map, so the tables are kept for the last maps built. The entry holds the map, so
+# its `id` is not reused while it is kept.
+_TABLE_MAPS: Final = 16
+_tables_kept: OrderedDict[tuple[int, int, float], tuple[SimMap, tuple[AttackTables, StockTables, list[int]]]] = (
+    OrderedDict()
+)
+_tables_lock = threading.Lock()
+
+
+def _map_tables_of(sim_map: SimMap, attack: ScriptedParams) -> tuple[AttackTables, StockTables, list[int]]:
+    """The attack routes, the stock hold tables and the sorted nav areas they name, for the map and the route
+    limits of `attack`; built once and kept."""
+    key = (id(sim_map), attack.max_routes, attack.detour_limit)
+    with _tables_lock:
+        held = _tables_kept.get(key)
+        if held is not None and held[0] is sim_map:
+            _tables_kept.move_to_end(key)
+            return held[1]
+        attack_table = attack_tables(sim_map, RouteBook(attack))
+        tables = stock_tables(sim_map)
+        named = np.concatenate(
+            [np.asarray(t).ravel() for t in (attack_table.waypoints, tables.areas, tables.objective, tables.hunt_areas)]
+        )
+        value = (attack_table, tables, sorted({int(a) for a in named if a >= 0}))
+        _tables_kept[key] = (sim_map, value)
+        while len(_tables_kept) > _TABLE_MAPS:
+            _tables_kept.popitem(last=False)
+        return value
+
+
 def stock_policies(
     sim_map: SimMap,
     *,
@@ -383,11 +418,7 @@ def stock_policies(
     defend: StockParams | None = None,
 ) -> JaxPolicies:
     """The scripted attackers and the stock defenders as the JAX core's policy hook."""
-    attack_table = attack_tables(sim_map, RouteBook(attack))
-    tables = stock_tables(sim_map)
-    named = np.concatenate(
-        [np.asarray(t).ravel() for t in (attack_table.waypoints, tables.areas, tables.objective, tables.hunt_areas)]
-    )
+    attack_table, tables, named = _map_tables_of(sim_map, attack)
     stages = len(sim_map.stages)
     teams = {
         attackers: JaxTeam(
@@ -395,7 +426,7 @@ def stock_policies(
         ),
         defenders: JaxTeam(stock_defenders(tables), stock_state, defend if defend is not None else stock_params()),
     }
-    return JaxPolicies(sim_map, teams, sorted({int(a) for a in named if a >= 0}))
+    return JaxPolicies(sim_map, teams, named)
 
 
 @stock_bot_policy
