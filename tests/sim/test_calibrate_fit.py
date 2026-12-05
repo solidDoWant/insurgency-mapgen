@@ -159,15 +159,17 @@ def test_the_fit_sizes_each_chunk_from_the_budget_read_before_it_and_logs_it(
     assert all(re.search(r"loop passes \d+, exact chunks \d+ \((\d+\.\d%|n/a)\), peak RSS", line) for line in lines)
 
 
+@pytest.mark.parametrize(("candidates_held", "expected_first"), [(4, 4), (3, 2)])
 def test_no_fit_batch_holds_more_candidates_than_the_budget_holds_at_the_estimate(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], candidates_held: int, expected_first: int
 ) -> None:
     maps = build(tmp_path)[1:3]
     spreads = {m.name: {"occupancy": 2.0, "kills": 3.0, "lifetimes": 5.0, "objective_times": 7.0} for m in maps}
     population = np.array([[lo + (hi - lo) * share for _, lo, hi in PARAMETERS] for share in (0.1, 0.3, 0.5, 0.7, 0.9)])
     ones = {m.name: calibrate_module.candidate_estimate(m, list(population), rounds=2, seed=2) for m in maps}
-    # Room for exactly three candidates of the larger map at its estimate, and not for four.
-    budget = 3 * max(ones.values()) + 1
+    larger = max(ones, key=lambda name: ones[name])
+    # Room for exactly `candidates_held` candidates of the larger map at its estimate, and not for one more.
+    budget = candidates_held * ones[larger] + (ones[larger] - 1)
     loss = fit_loss(maps, spreads, rounds=2, seed=2, budget=lambda: budget)
     capsys.readouterr()
     loss(population.T)
@@ -176,9 +178,12 @@ def test_no_fit_batch_holds_more_candidates_than_the_budget_holds_at_the_estimat
         m.name: [int(line.split("chunk of ")[1].split(",")[0]) for line in lines if f"fit: {m.name} " in line]
         for m in maps
     }
-    # Each map's first batch follows its estimate, and no batch holds more than the budget allows.
-    assert all(s[0] == 3 for s in sizes.values())
-    assert all(size <= 3 for s in sizes.values() for size in s)
+    # The larger map's first batch is what the budget holds, snapped down to a power of two; every batch of
+    # every map is the whole population or a power of two, and holds no more than the budget holds.
+    assert sizes[larger][0] == expected_first
+    for name, taken in sizes.items():
+        assert all(size == 5 or size & (size - 1) == 0 for size in taken)
+        assert all(size <= max(1, budget // ones[name]) for size in taken)
 
 
 def test_a_map_is_released_only_when_the_budget_cannot_also_hold_the_next_map(
@@ -418,11 +423,11 @@ def test_fit_batches_are_sized_from_the_measured_memory_after_the_first(
     maps = build(tmp_path)[1:2]
     spreads = {m.name: {"occupancy": 2.0, "kills": 3.0, "lifetimes": 5.0, "objective_times": 7.0} for m in maps}
     population = np.array(
-        [[lo + (hi - lo) * share for _, lo, hi in PARAMETERS] for share in (0.1, 0.3, 0.5, 0.7, 0.9)]
+        [[lo + (hi - lo) * share for _, lo, hi in PARAMETERS] for share in np.linspace(0.05, 0.95, 20)]
     ).T
-    count = population.shape[1]
-    plan, measured_each, budget = 1000, 100, 2000
-    # A fake plan of 1000 B per candidate and a growth of 100 B per candidate in a budget of 2000 B.
+    plan, measured_each, budget = 125, 400, 2000
+    # A fake plan of 125 B per candidate holds 16 of 20 candidates; a growth of 400 B per candidate (520 B with
+    # the margin) holds 3 candidates, which snaps down to 2.
     monkeypatch.setattr(calibrate_module, "loop_bytes", lambda batches: plan * len(batches))
     monkeypatch.setattr(calibrate_module, "resident_bytes", lambda: 0)
     monkeypatch.setattr(calibrate_module, "peak_bytes", lambda: 0)
@@ -438,6 +443,8 @@ def test_fit_batches_are_sized_from_the_measured_memory_after_the_first(
     monkeypatch.setattr(calibrate_module, "_play_records", play)
     fit_loss(maps, spreads, rounds=2, seed=2, budget=lambda: budget, compile_ahead=False)(population)
     capsys.readouterr()
-    # The first batch follows the plan (2000 // 1000); the next follow the measurement (2000 // 130).
-    assert sizes[0] == 2
-    assert all(size == min(budget // math.ceil(measured_each * 1.3), count) for size in sizes[1:])
+    # The first batch follows the plan (2000 // 125 = 16); the next follow the measurement (2000 // 520 = 3, so 2).
+    assert sizes[0] == 16
+    assert len(sizes) > 2
+    assert sizes[1:] == [2] * (len(sizes) - 1)
+    assert sum(sizes) == 20
