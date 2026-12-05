@@ -20,7 +20,6 @@ from tests.ci import stage_closure as sc
 ALWAYS = ("tests/ci",)
 # Mirrors `not-code` in ci.yaml.
 NOT_CODE = ("*.md", "docs/**", ".claude/**", "LICENSE", ".github/renovate.json5", ".github/renovate/**", "spikes/**")
-SOURCE_ROOTS = ("src/", "packages/", "tests/")
 # Changes to these can alter every test.
 EVERYTHING = {*sc.ENVIRONMENT_FILES, "tests/conftest.py"}
 
@@ -48,9 +47,8 @@ def affected(changed: list[str]) -> list[str] | None:
         if _not_code(file):
             continue
         if not file.endswith(".py"):
-            if file.startswith(SOURCE_ROOTS):
-                return None
-            continue
+            # A test may read any non-Python file as data (an image script, a config), so run them all.
+            return None
         relevant.append(file)
     dependents: dict[str, set[str]] = defaultdict(set)
     for path in _graph_files():
