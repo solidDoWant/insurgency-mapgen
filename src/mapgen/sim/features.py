@@ -1,0 +1,130 @@
+"""The curriculum feature switches of a scenario, and the curriculum stages and exams that set them.
+
+Each curriculum stage turns on only what it teaches. A switch that is off means the
+run has none of that feature:
+
+- `respawns`: off, no team gets a reinforcement wave (every wave count is zero).
+- `counterattacks`: off, a capture never starts a counterattack, whatever the game
+  settings say. On, the game settings decide, as before.
+- `objectives`: `all` plays the map's stages as they are. `none` keeps the stages and
+  their spawn zones but takes away every objective, so nothing can be captured or
+  destroyed. `capture` or `cache` keeps only the stages whose objective is of that
+  kind, in their order and numbered again from 0.
+- `teammates`: off, each team keeps only its first agent.
+- `doors` and `climbs`: the door and glass switches of `mapgen.sim.doors` and the
+  ladder and surface switches of `mapgen.sim.climbs`, applied to the map as
+  `apply_doors` and `apply_climbs` do (the human-like map, the one a batch plays).
+
+The defaults are the run as it was before the switches: every feature the map and
+the settings have, and no doors or climbs. With the defaults, `Features.apply` gives
+back the scenario itself.
+
+An `Exam` is built from its `CurriculumStage` and has no switches of its own, so a
+stage's exam always runs with the same switches as the stage's training.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field, replace
+from typing import Final
+
+from mapgen.sim.climbs import ClimbFeatures, apply_climbs
+from mapgen.sim.doors import DoorFeatures, apply_doors
+from mapgen.sim.map import SimMap
+from mapgen.sim.settings import GameSettings
+from mapgen.sim.workload import Scenario
+
+# The values of the `objectives` switch, and the objective kind each keeps (None: every kind, or none at all).
+OBJECTIVES: Final[dict[str, str | None]] = {"all": None, "none": None, "capture": "capture_zone", "cache": "cache"}
+
+
+class FeaturesError(ValueError):
+    """A switch has an unknown value, or the map has nothing the switches keep."""
+
+
+@dataclass(frozen=True)
+class Features:
+    """The feature switches of one scenario."""
+
+    respawns: bool = True
+    counterattacks: bool = True
+    objectives: str = "all"
+    teammates: bool = True
+    doors: DoorFeatures = field(default_factory=DoorFeatures)
+    climbs: ClimbFeatures = field(default_factory=ClimbFeatures)
+
+    def __post_init__(self) -> None:
+        if self.objectives not in OBJECTIVES:
+            raise FeaturesError(f"objectives must be one of {list(OBJECTIVES)}, not {self.objectives!r}")
+
+    def game_settings(self, settings: GameSettings) -> GameSettings:
+        """The game settings with the switched-off respawns and counterattacks taken out."""
+        if not self.respawns:
+            settings = replace(
+                settings,
+                wave_count_attackers=0,
+                wave_count_defenders=0,
+                wave_count_defenders_per_obj=0,
+                wave_capture_increment=0,
+            )
+        if not self.counterattacks:
+            settings = replace(settings, counterattack_disable=True)
+        return settings
+
+    def play_map(self, sim: SimMap) -> SimMap:
+        """The map with the objectives the switch keeps, and the switched-on doors and climbs."""
+        sim = apply_climbs(apply_doors(sim, self.doors), self.climbs)
+        if self.objectives == "all":
+            return sim
+        if self.objectives == "none":
+            stages = tuple(replace(s, objective=None, stand_in_area=None, unreachable=False) for s in sim.stages)
+            return replace(sim, stages=stages)
+        kind = OBJECTIVES[self.objectives]
+        kept = [s for s in sim.stages if s.objective is not None and s.objective.kind == kind]
+        if not kept:
+            raise FeaturesError(f"map {sim.map_name!r} has no {self.objectives} objective")
+        return replace(sim, stages=tuple(replace(s, index=i) for i, s in enumerate(kept)))
+
+    def apply(self, scenario: Scenario) -> Scenario:
+        """The scenario as the switches play it."""
+        if self == Features():
+            return scenario
+        keep = list(range(len(scenario.teams)))
+        if not self.teammates:
+            keep = [i for i, team in enumerate(scenario.teams) if team not in scenario.teams[:i]]
+        return replace(
+            scenario,
+            sim_map=self.play_map(scenario.sim_map),
+            teams=tuple(scenario.teams[i] for i in keep),
+            spawns=tuple(scenario.spawns[i] for i in keep),
+            weapons=tuple(scenario.weapons[i] for i in keep),
+            settings=self.game_settings(scenario.settings),
+            level0=tuple(scenario.level0[i] for i in keep) if scenario.level0 else (),
+        )
+
+
+@dataclass(frozen=True)
+class CurriculumStage:
+    """A curriculum stage: its name and the switches its training and its exam run with."""
+
+    name: str
+    features: Features = field(default_factory=Features)
+
+    def scenario(self, scenario: Scenario) -> Scenario:
+        """A training scenario of the stage."""
+        return self.features.apply(scenario)
+
+
+@dataclass(frozen=True)
+class Exam:
+    """The exam of a curriculum stage. It takes the stage's switches; it has none of its own."""
+
+    stage: CurriculumStage
+
+    @property
+    def features(self) -> Features:
+        return self.stage.features
+
+    def scenario(self, scenario: Scenario) -> Scenario:
+        """An exam scenario, played with the stage's switches."""
+        return self.stage.scenario(scenario)
