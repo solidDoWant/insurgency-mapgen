@@ -1683,6 +1683,27 @@ class MasterGuardTest(unittest.TestCase):
         self.assertEqual(gh.writes[0][:2], ("revert", self.C))
         self.assertIn(f"`{node}`", gh.writes[0][3])
 
+    def test_a_test_interrupted_by_the_time_limit_is_not_a_failing_test(self):
+        run = "insurgency-mapgen-push-ttq7g"
+        interrupted = "tests/sim/test_calibrate_fit.py::test_the_report_is_identical_for_any_report_chunk_size"
+        text = ("E   KeyboardInterrupt\n"
+                f"FAILED {interrupted}\n"
+                "sim-slow-2 stage stopped after its limit of 300 s\n")
+        runs = [push_run(1, "failure", run)]
+        for i, name in enumerate(["unit", "sim", "sim-2", "sim-slow", "sim-slow-2"]):
+            runs.append(stage_run(10 + i, name, "failure", text, run))
+        self.assertEqual(s.master_guard.classify(runs)["kind"], "infra")
+
+    def test_a_stopped_stage_that_also_names_a_test_that_failed_before_the_stop_is_a_test_failure(self):
+        run = "insurgency-mapgen-push-ttq7g"
+        failed = "tests/sim/test_walk.py::test_walk_table_is_symmetric"
+        interrupted = "tests/sim/test_calibrate_fit.py::test_the_report_is_identical_for_any_report_chunk_size"
+        text = (f"E   KeyboardInterrupt\nFAILED {failed} - assert 3 == 4\nFAILED {interrupted}\n"
+                "sim-slow stage stopped after its limit of 300 s\n")
+        verdict = s.master_guard.classify([push_run(1, "failure", run), stage_run(2, "sim-slow", "failure", text, run)])
+        self.assertEqual(verdict["kind"], "test")
+        self.assertEqual(verdict["stages"][0]["tests"], [failed])
+
     def test_a_pytest_summary_without_a_named_test_is_reverted_unless_another_stage_failed_with_it(self):
         summary = "====== 3 failed, 90 passed in 12.34s ======\nmake: *** Error 1\n"
         alone = FakeGuardGitHub([self.C], {self.C: red(10, "run-c", text=summary)})

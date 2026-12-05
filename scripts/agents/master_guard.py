@@ -85,6 +85,23 @@ def failing_tests(text: str) -> list[str]:
     return list(dict.fromkeys(NODE_ID_RE.findall(text)))
 
 
+def stage_failing_tests(text: str) -> list[str]:
+    """The failing tests of one stage report, without the test its time limit interrupted.
+
+    The limit stops pytest with SIGINT, and pytest then prints the test that was running as `FAILED` with a
+    `KeyboardInterrupt`. That test did not fail. It is the last one pytest names, so a stopped stage that shows
+    a `KeyboardInterrupt` drops the last named test, and any named test whose own line says `KeyboardInterrupt`."""
+    tests = failing_tests(text)
+    if not TIME_LIMIT_RE.search(text) or "KeyboardInterrupt" not in text:
+        return tests
+    interrupted = {
+        m.group(1) for line in text.splitlines() if "KeyboardInterrupt" in line and (m := NODE_ID_RE.search(line))
+    }
+    if tests:
+        interrupted.add(tests[-1])
+    return [t for t in tests if t not in interrupted]
+
+
 def has_test_result(text: str) -> bool:
     """True when a stage report shows pytest ran and failed: a named failing test or a failure summary line."""
     return bool(failing_tests(text) or PYTEST_FAIL_SUMMARY_RE.search(text))
@@ -153,7 +170,7 @@ def classify(runs: list[dict]) -> dict:
     stages = [
         r
         for r in stages
-        if failing_tests(report_text(r))
+        if stage_failing_tests(report_text(r))
         or (has_test_result(report_text(r)) and r["name"] not in together and not TIME_LIMIT_RE.search(report_text(r)))
     ]
     if not stages:
@@ -165,7 +182,7 @@ def classify(runs: list[dict]) -> dict:
             {
                 "name": r["name"].removeprefix(STAGE_PREFIX),
                 "url": r.get("details_url") or base["url"],
-                "tests": failing_tests(report_text(r)),
+                "tests": stage_failing_tests(report_text(r)),
             }
             for r in stages
         ],
