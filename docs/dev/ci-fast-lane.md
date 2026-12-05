@@ -15,7 +15,7 @@ The aim is 2 minutes of wall time, with the wait in the queue left out.
 
 A pull request with the label `ci:full` runs every stage in full, like `master`. Ask for it on a change that the import graph cannot judge: CI config, the simulator core loop, the build service, or a script that the `scripts` stage tests. The planner adds the label, or the worker asks for it in the handoff. Add the label before the run starts, or push again after you add it.
 
-`scripts/ci/fast-lane.sh` reads the labels from `TEST_GUARD_PR_LABELS`. When that variable is not set, it runs the full stage.
+`scripts/ci/fast-lane.sh` reads the labels from `TEST_GUARD_PR_LABELS`. The stage containers do not get that variable, so it asks the GitHub API for the open pull request of the commit (a public, read-only call). When it cannot learn the labels, it runs the full stage.
 
 ## Why `master` runs everything
 

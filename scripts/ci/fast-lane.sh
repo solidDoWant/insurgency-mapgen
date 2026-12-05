@@ -2,7 +2,7 @@
 # The pull request run of a test stage. A pull request gets the fast lane: the `unit` stage runs only
 # the unit tests that import a changed file (tests/ci/select_tests.py), and the stages that exist only for
 # size (sim, sim-slow, solve, scripts) are skipped. The label `ci:full` (in TEST_GUARD_PR_LABELS, the
-# variable test-guard reads) gives the full stage. If the label list is unavailable the full stage runs.
+# variable test-guard reads, or else the GitHub API) gives the full stage. If the labels are unknown the full stage runs.
 #
 # Usage: scripts/ci/fast-lane.sh STAGE FULL-COMMAND [ARGS...]
 set -u
@@ -10,11 +10,25 @@ set -u
 stage=$1
 shift
 
+# The labels come from TEST_GUARD_PR_LABELS when the pipeline sets it (set and empty means a pull
+# request without labels). The stage containers don't get it, so ask the GitHub API (public,
+# read-only) for the open pull request of this commit. When neither works, the labels are unknown.
+labels=${TEST_GUARD_PR_LABELS-}
 if [ "${TEST_GUARD_PR_LABELS+set}" != set ]; then
-  echo "fast-lane: the pull request's labels are unknown; running the full $stage stage" >&2
-  exec "$@"
+  repo=${GITHUB_REPOSITORY:-solidDoWant/insurgency-mapgen}
+  sha=$(git rev-parse HEAD 2>/dev/null) || sha=
+  auth=()
+  [ -z "${GITHUB_TOKEN:-}" ] || auth=(-H "Authorization: Bearer $GITHUB_TOKEN")
+  if [ -n "$sha" ] && labels=$(curl -fsS --max-time 20 "${auth[@]}" -H "Accept: application/vnd.github+json" \
+    "https://api.github.com/repos/$repo/commits/$sha/pulls" |
+    jq -er 'map(select(.state == "open")) | if length == 0 then error("no open pull request") else [.[].labels[].name] | join(",") end'); then
+    echo "fast-lane: labels of the pull request from the GitHub API: ${labels:-none}"
+  else
+    echo "fast-lane: the pull request's labels are unknown; running the full $stage stage" >&2
+    exec "$@"
+  fi
 fi
-case ",${TEST_GUARD_PR_LABELS// /}," in
+case ",${labels// /}," in
   *,ci:full,*)
     echo "fast-lane: the pull request has the ci:full label; running the full $stage stage"
     exec "$@"

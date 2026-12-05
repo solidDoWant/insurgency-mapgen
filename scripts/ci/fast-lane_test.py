@@ -10,15 +10,30 @@ import unittest
 SCRIPT = pathlib.Path(__file__).resolve().parent / "fast-lane.sh"
 
 
-def run(stage: str, labels: str | None, path: str | None = None) -> subprocess.CompletedProcess[str]:
+def run(
+    stage: str,
+    labels: str | None,
+    *,
+    api: str | None = None,
+    selection: str | None = None,
+) -> subprocess.CompletedProcess[str]:
+    """Run the script with fake `curl` (the GitHub API answer, or a failure), `python3` and `make`."""
     env = {k: v for k, v in os.environ.items() if k != "TEST_GUARD_PR_LABELS"}
-    if path:
-        env["PATH"] = path + os.pathsep + env["PATH"]
     if labels is not None:
         env["TEST_GUARD_PR_LABELS"] = labels
-    return subprocess.run(
-        [str(SCRIPT), stage, "echo", "FULL-RAN"], env=env, capture_output=True, text=True, cwd=SCRIPT.parents[2]
-    )
+    with tempfile.TemporaryDirectory() as tmp:
+        for name, body in (
+            ("curl", f"cat <<'EOF'\n{api}\nEOF" if api is not None else "exit 22"),
+            ("python3", f"echo '{selection}'"),
+            ("make", 'echo "MAKE $*"'),
+        ):
+            fake = pathlib.Path(tmp) / name
+            fake.write_text(f"#!/bin/sh\n{body}\n")
+            fake.chmod(0o755)
+        env["PATH"] = tmp + os.pathsep + env["PATH"]
+        return subprocess.run(
+            [str(SCRIPT), stage, "echo", "FULL-RAN"], env=env, capture_output=True, text=True, cwd=SCRIPT.parents[2]
+        )
 
 
 class FastLane(unittest.TestCase):
@@ -35,18 +50,28 @@ class FastLane(unittest.TestCase):
     def test_a_label_that_only_contains_the_name_does_not_count(self) -> None:
         self.assertNotIn("FULL-RAN", run("sim", "ci:full-not,xci:full").stdout)
 
-    def test_unknown_labels_run_the_whole_stage(self) -> None:
-        result = run("sim", None)
-        self.assertIn("FULL-RAN", result.stdout)
+    def test_an_empty_label_list_is_a_pull_request_without_labels(self) -> None:
+        self.assertNotIn("FULL-RAN", run("sim", "").stdout)
+
+    def test_labels_unknown_everywhere_run_the_whole_stage(self) -> None:
+        self.assertIn("FULL-RAN", run("sim", None).stdout)
+
+    def test_the_github_api_gives_the_labels_when_the_pipeline_does_not(self) -> None:
+        with_label = '[{"state":"open","labels":[{"name":"bug"},{"name":"ci:full"}]}]'
+        without = '[{"state":"open","labels":[{"name":"bug"}]}]'
+        self.assertIn("FULL-RAN", run("sim", None, api=with_label).stdout)
+        self.assertNotIn("FULL-RAN", run("sim", None, api=without).stdout)
+
+    def test_a_commit_with_no_open_pull_request_runs_the_whole_stage(self) -> None:
+        self.assertIn("FULL-RAN", run("sim", None, api="[]").stdout)
 
     def test_unit_without_the_label_runs_the_selected_tests_not_the_full_command(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            fake = pathlib.Path(tmp) / "make"
-            fake.write_text('#!/bin/sh\necho "MAKE $*"\n')
-            fake.chmod(0o755)
-            result = run("unit", "", tmp)
+        result = run("unit", "", selection="tests/ci\ntests/a.py")
         self.assertNotIn("FULL-RAN", result.stdout)
-        self.assertRegex(result.stdout, r"MAKE test-selected-py TESTS=.*tests/ci")
+        self.assertIn("MAKE test-selected-py TESTS=tests/ci tests/a.py", result.stdout)
+
+    def test_unit_runs_the_whole_stage_when_the_selection_says_all(self) -> None:
+        self.assertIn("FULL-RAN", run("unit", "", selection="all").stdout)
 
 
 if __name__ == "__main__":
