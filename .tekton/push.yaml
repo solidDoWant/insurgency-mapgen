@@ -15,6 +15,9 @@ metadata:
          f == "LICENSE" || f == ".github/renovate.json5" || f.startsWith(".github/renovate/") ||
          f.startsWith("spikes/"))))
     pipelinesascode.tekton.dev/max-keep-runs: "10"
+    # A newer master push cancels the older master run that is still running:
+    # only the newest head matters, and the master guard ignores cancelled runs.
+    pipelinesascode.tekton.dev/cancel-in-progress: "true"
 spec:
   pipelineRef:
     resolver: cluster

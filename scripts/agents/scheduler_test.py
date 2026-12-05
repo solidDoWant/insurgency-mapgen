@@ -1627,6 +1627,20 @@ class MasterGuardTest(unittest.TestCase):
         self.guard(gh)[0].step()
         self.assertEqual(gh.writes[0][:2], ("revert", self.C))
 
+    def test_a_cancelled_older_run_does_not_hide_the_newest_failure_or_the_first_red_merge(self):
+        gh = FakeGuardGitHub([self.D, self.C, self.B, self.A],
+                             {self.D: red(30, "run-d"), self.C: [push_run(20, "cancelled", "run-c")],
+                              self.B: red(10, "run-b"), self.A: green(1, "run-a")})
+        self.guard(gh)[0].step()
+        self.assertEqual(gh.writes[0][:2], ("revert", self.B))
+
+    def test_a_cancelled_older_run_leaves_the_newest_failure_as_the_revert(self):
+        gh = FakeGuardGitHub([self.D, self.C, self.B], {self.D: red(30, "run-d"),
+                                                        self.C: [push_run(20, "cancelled", "run-c")],
+                                                        self.B: green(1, "run-b")})
+        self.guard(gh)[0].step()
+        self.assertEqual(gh.writes[0][:2], ("revert", self.D))
+
     def test_a_stage_stopped_at_its_time_limit_without_a_test_result_is_retried_not_reverted(self):
         gh = FakeGuardGitHub([self.C], {self.C: red(10, "run-c", stage="sim-slow", text=TIME_LIMIT)})
         self.guard(gh)[0].step()
