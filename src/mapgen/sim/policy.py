@@ -543,6 +543,10 @@ class TeamObservations(NamedTuple):
     squared_distance: Any  # P x A: the squared distance from the player to that agent, as `positions` give it
     objective_index: Any  # scalar: the stage index, or -1 when the stage has no objective
     counterattack: Any  # scalar bool
+    # P: the rounds each player believes are in its gun (a noisy count, never the true one), and the
+    # magazines it carries; None where the simulator has no guns.
+    ammo_estimate: Any = None
+    magazines: Any = None
 
 
 class TeamOrders(NamedTuple):

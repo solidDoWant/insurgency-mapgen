@@ -101,6 +101,8 @@ def _agent_out_of_sight_with(clip: int, gun: Gun) -> tuple[JaxBatch, JaxEngageme
         corridor_map(), agents, seed=3, rounds=1, time_limit=30.0, hooks=(engagement,), ends_on_arrival=False
     )
     batch.hook_state[0]["gun_clip"][:] = clip
+    # The agent has counted its shots, so it believes the true count.
+    batch.hook_state[0]["gun_estimate"][:] = clip
     return batch, engagement
 
 
@@ -113,6 +115,21 @@ def test_a_tactical_reload_on_a_closed_bolt_gun_keeps_the_old_magazine_and_the_c
     assert states[done]["clip"][0] == 31
     assert sorted(states[done]["mags"][0].tolist()) == [11, 30, 30]
     assert states[done]["mags"][0][-1] == 11  # the old magazine goes to the end of the list
+
+
+def test_an_agent_that_believes_its_gun_is_full_starts_no_tactical_reload_even_when_it_is_low() -> None:
+    batch, _ = _agent_out_of_sight_with(12, RIFLE)
+    batch.hook_state[0]["gun_estimate"][:] = RIFLE.magazine
+    states = _steps(batch, 40)
+    assert all(s["kind"][0] == 0 for s in states)
+    assert all(s["clip"][0] == 12 for s in states)
+
+
+def test_an_agent_that_believes_its_gun_is_low_starts_a_tactical_reload_even_when_it_is_full() -> None:
+    batch, _ = _agent_out_of_sight_with(30, RIFLE)
+    batch.hook_state[0]["gun_estimate"][:] = 12
+    states = _steps(batch, 3)
+    assert states[0]["kind"][0] == 1
 
 
 def test_a_tactical_reload_on_an_open_bolt_gun_gives_no_extra_round() -> None:

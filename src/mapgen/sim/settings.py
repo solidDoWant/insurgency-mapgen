@@ -120,6 +120,34 @@ class EngagementParams:
 
 
 @dataclass(frozen=True)
+class AmmoNoise:
+    """How wrong a player's count of the rounds in its gun gets.
+
+    Players see no exact count in the game; they count their shots. Each round fired moves the estimate
+    by one round plus a random error with a standard deviation of `shot + under_fire * (shot at) +
+    per_burst_round * (rounds already fired in this burst)`; the errors of the rounds of one tick add as
+    independent errors. A reload gives the player the new count. The values are interim until calibration
+    fits them.
+    """
+
+    # Standard deviation, in rounds, of the error of one round fired.
+    shot: float = 0.1
+    # Extra standard deviation of each round fired while an enemy shoots at the player.
+    under_fire: float = 0.2
+    # Extra standard deviation for each round already fired in the current burst.
+    per_burst_round: float = 0.01
+
+    def __post_init__(self) -> None:
+        for name in ("shot", "under_fire", "per_burst_round"):
+            value = getattr(self, name)
+            if not (math.isfinite(value) and value >= 0.0):
+                raise SettingsError(f"{name} must be a finite number of at least 0, not {value!r}")
+
+
+DEFAULT_AMMO_NOISE: Final = AmmoNoise()
+
+
+@dataclass(frozen=True)
 class Level0Knobs:
     """One agent's level-0 skill knobs: the limits on how it reacts and aims, set at run time.
 
