@@ -77,7 +77,7 @@ test-py: ## Run all the unit, property and JAX simulator tests (pytest, corpus t
 .PHONY: test-unit-py
 test-unit-py: ## Like test-py, without the JAX simulator tests (the CI `unit` stage). Also leaves out the solver tests (the `solve` stage).
 	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" uv sync --locked
-	./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) -v $(SPLIT_IGNORE)
+	./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) $(SPLIT_IGNORE)
 
 .PHONY: test-selected-py
 test-selected-py: ## Run the given unit test files (TESTS="tests/a tests/b.py"): the pull request fast lane's `unit` stage.
