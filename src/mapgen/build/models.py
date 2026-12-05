@@ -407,6 +407,15 @@ class PuppetAim:
 
 
 @dataclass
+class TheaterRecord:
+    """The theater the server loaded: the sha256 of the merged theater (``mapgen.build.theater``)."""
+
+    merged_sha256: str
+    # The file the theater was read from, for example the stock ``insurgency_misc_dir.vpk``.
+    source: str
+
+
+@dataclass
 class PlaytestResult:
     """``map_load_crashed`` means the server crashed loading the map, or did not load it in time.
 
@@ -424,6 +433,8 @@ class PlaytestResult:
     push_candidates: list[PushCandidate] = field(default_factory=list)
     # Rounds with puppets only: the aim knobs the puppets ran with.
     puppet_aim: PuppetAim | None = None
+    # The theater the server loaded; ``None`` when it could not be read.
+    theater: TheaterRecord | None = None
     started_epoch: float | None = None
     schema_version: int = SCHEMA_VERSION
 
@@ -479,6 +490,8 @@ class BuildSummary:
     builder_tag: str | None = None
     # Rounds with puppets only: the aim knobs the puppets ran with, so the simulator can run at the same ones.
     puppet_aim: PuppetAim | None = None
+    # Rounds only: the theater the server loaded, so a calibration can tell when it changed.
+    theater: TheaterRecord | None = None
     files: list[str] = field(default_factory=list)
     schema_version: int = SCHEMA_VERSION
 

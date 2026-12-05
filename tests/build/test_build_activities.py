@@ -1653,3 +1653,34 @@ def test_the_round_time_limit_is_set_from_the_round_minutes_and_our_cutoff_is_ab
 def test_activity_results_carry_no_start_time_outside_an_activity() -> None:
     error = map_result(CompileResult(status="leak", errors=["x"]))
     assert error.details[0]["started_epoch"] is None
+
+
+THEATER_TEXT = b'"theater"\n{\n\t"weapons"\n\t{\n\t\t"weapon_x"\n\t\t{\n\t\t\t"weapon_cost" "2"\n\t\t}\n\t}\n}\n'
+
+
+def _write_theater_vpk(root: Path, text: bytes) -> None:
+    from srctools.vpk import VPK
+
+    (root / "insurgency").mkdir(parents=True, exist_ok=True)
+    vpk = VPK(root / "insurgency" / "insurgency_misc_dir.vpk", mode="w")
+    vpk.add_file("scripts/theaters/default.theater", text)
+    vpk.write_dirfile()
+
+
+def test_theater_record_holds_the_merged_hash_of_the_stock_theater(tmp_path: Path) -> None:
+    from mapgen.build import theater as th
+
+    _write_theater_vpk(tmp_path, THEATER_TEXT)
+    record = pt.theater_record(tmp_path)
+
+    assert record is not None
+    assert record.merged_sha256 == th.load_path(tmp_path / "insurgency" / "insurgency_misc_dir.vpk").merged_sha256()
+    assert record == pt.theater_record(tmp_path)
+    _write_theater_vpk(tmp_path, THEATER_TEXT.replace(b'"2"', b'"3"'))
+    changed = pt.theater_record(tmp_path)
+    assert changed is not None
+    assert changed.merged_sha256 != record.merged_sha256
+
+
+def test_theater_record_is_none_without_the_archive(tmp_path: Path) -> None:
+    assert pt.theater_record(tmp_path) is None
