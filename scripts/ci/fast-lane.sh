@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The pull request run of a test stage. A pull request gets the fast lane: the `unit` stage runs only
 # the unit tests that import a changed file (tests/ci/select_tests.py), and the stages that exist only for
-# size (sim, sim-slow, solve, scripts) are skipped. The label `ci:full` (in TEST_GUARD_PR_LABELS, the
+# size (sim, sim-2, sim-slow, sim-slow-2, solve, scripts) are skipped. The label `ci:full` (in TEST_GUARD_PR_LABELS, the
 # variable test-guard reads, or else the GitHub API) gives the full stage. If the labels are unknown the full stage runs.
 #
 # Usage: scripts/ci/fast-lane.sh STAGE FULL-COMMAND [ARGS...]
