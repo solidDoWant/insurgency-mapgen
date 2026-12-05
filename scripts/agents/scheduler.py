@@ -1041,7 +1041,9 @@ def build_plan(snap: Snapshot, state: dict, cfg: dict, holds: dict, now: dt.date
             # Nothing changed since the hand-back: a resume would only repeat it. The planner's answer changes
             # the issue status or adds a comment, and a push or re-run changes the failed check runs.
             return stalled == stalled_state(pr, snap.issues.get(pr_issue(pr)))
-        return bool(handoff.get("state") == "wait-pr" and handoff.get("pr") == pr.number
+        waits_here = handoff.get("pr") == pr.number or (handoff.get("pr") in snap.issues
+                                                        and handoff.get("pr") not in snap.prs)
+        return bool(handoff.get("state") == "wait-pr" and waits_here
                     and seen.get("fp") == ci_failure_fingerprint(pr)
                     and at and (now - at).total_seconds() < cfg["wait_own_pr_s"])
 
@@ -1212,7 +1214,8 @@ def build_plan(snap: Snapshot, state: dict, cfg: dict, holds: dict, now: dt.date
                     " Your ~45-minute time box starts now: time spent in earlier runs does not count.",
                     issue, sess.get("pr"), tuple(x for x in (f"issue:{issue}" if issue else None,
                                                              f"pr:{sess['pr']}" if sess.get("pr") else None) if x)))
-        elif state_ == "wait-pr" and handoff.get("pr") and handoff["pr"] not in snap.prs:
+        elif state_ == "wait-pr" and handoff.get("pr") and handoff["pr"] not in snap.prs \
+                and handoff["pr"] not in snap.issues:
             add(Job(key, sess["role"], 4, issue_sort(issue), f"PR #{handoff['pr']} closed/merged",
                     f"PR #{handoff['pr']}, which you were waiting on, is no longer open (merged or closed). Continue.",
                     issue, sess.get("pr"), (f"issue:{issue}",) if issue else ()))
@@ -1778,7 +1781,7 @@ class Scheduler:
                 sess["pr_ready"] = run["fingerprint"]
             else:
                 sess.pop("pr_ready", None)
-            if handoff and handoff["state"] == "wait-pr" and handoff.get("pr") == run.get("pr") and run.get("ci_fp"):
+            if handoff and handoff["state"] == "wait-pr" and run.get("ci_fp"):
                 sess["wait_own"] = {"fp": run["ci_fp"], "at": iso(now)}
             else:
                 sess.pop("wait_own", None)

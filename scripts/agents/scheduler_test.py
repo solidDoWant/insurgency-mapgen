@@ -348,6 +348,23 @@ class PlanTest(unittest.TestCase):
             old = {"worker:1": dict(sessions["worker:1"], wait_own={**seen, "at": s.iso(NOW - dt.timedelta(seconds=1800))})}
             self.assertEqual(keys(plan_for(snap(issues, [first]), {"sessions": old}, cfg=cfg)), ["worker:1"])
 
+    def test_wait_on_an_open_issue_number_holds_the_worker_while_its_pr_is_red(self):
+        cfg = s.deep_merge(CFG, {"reviews": False})
+        run = lambda n: {"name": "stage: unit", "url": f"u{n}", "run": "r", "check_id": n, "conclusion": "FAILURE"}
+        first = pr(10, 1, check="failure", failed=[run(1)])
+        seen = {"fp": s.ci_failure_fingerprint(first), "at": s.iso(NOW - dt.timedelta(seconds=60))}
+        sessions = {"worker:1": {"role": "issue-worker", "issue": 1, "wait_own": seen,
+                                 "handoff": {"state": "wait-pr", "pr": 80}}}
+        issues = [issue(1, status="status:in-review"), issue(80, status="status:blocked")]
+        for _ in range(3):
+            self.assertEqual(keys(plan_for(snap(issues, [first]), {"sessions": sessions}, cfg=cfg)), [])
+        # The failure changes, the time limit passes, or #80 closes: the worker is started again.
+        new_run = pr(10, 1, check="failure", failed=[run(2)])
+        self.assertEqual(keys(plan_for(snap(issues, [new_run]), {"sessions": sessions}, cfg=cfg)), ["worker:1"])
+        old = {"worker:1": dict(sessions["worker:1"], wait_own={**seen, "at": s.iso(NOW - dt.timedelta(seconds=1800))})}
+        self.assertEqual(keys(plan_for(snap(issues, [first]), {"sessions": old}, cfg=cfg)), ["worker:1"])
+        self.assertEqual(keys(plan_for(snap(issues[:1], [first]), {"sessions": sessions}, cfg=cfg)), ["worker:1"])
+
     def test_blocked_or_question_hand_back_is_not_resumed_on_the_same_failure(self):
         cfg = s.deep_merge(CFG, {"reviews": False})
         run = lambda n: {"name": "stage: unit", "url": f"u{n}", "run": "r", "check_id": n, "conclusion": "FAILURE"}
