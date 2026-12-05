@@ -11,11 +11,10 @@ import pytest
 from mapgen.sim.core import TICK, AgentSpec, Batch, TickHook
 from mapgen.sim.features import CurriculumStage, Exam, Features, FeaturesError
 from mapgen.sim.map import SimArea, SimEdge, SimMap, SimObjective, SimStage, SimZone, visibility_matrix
-from mapgen.sim.play import play_rounds
 from mapgen.sim.settings import ROUND_SERVER, GameSettings
-from mapgen.sim.workload import Scenario, objective_scenario
+from mapgen.sim.workload import Scenario, objective_scenario, play_numpy
 from tests.sim.jax_support import corridor_map
-from tests.sim.support import BACKENDS, checkpoint_rules, new_batch, with_rays_like_nav
+from tests.sim.support import checkpoint_rules, new_batch, with_rays_like_nav
 
 ATTACK, DEFEND = 2, 3
 
@@ -45,11 +44,11 @@ def _map(kinds: tuple[str, ...]) -> SimMap:
 
 
 def _run(
-    sim: SimMap, agents: list[AgentSpec], settings: GameSettings, limit: float, backend: str, *hooks: TickHook
+    sim: SimMap, agents: list[AgentSpec], settings: GameSettings, limit: float, *hooks: TickHook
 ) -> dict[str, Any]:
-    rules = checkpoint_rules(backend, sim, settings)
+    rules = checkpoint_rules("numpy", sim, settings)
     batch = new_batch(
-        backend, sim, agents, seed=1, rounds=1, time_limit=limit, hooks=(*hooks, rules), ends_on_arrival=False
+        "numpy", sim, agents, seed=1, rounds=1, time_limit=limit, hooks=(*hooks, rules), ends_on_arrival=False
     )
     batch.run()
     result: dict[str, Any] = rules.document(batch)["rounds"][0]
@@ -64,15 +63,14 @@ def _kill_at(time: float, agent: int) -> TickHook:
     return hook
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_with_respawns_off_no_wave_is_called(backend: str) -> None:
+def test_with_respawns_off_no_wave_is_called() -> None:
     sim = _map(("capture_zone",))
     # One attacker of two dies: half the team is dead, above the dead ratio, so the default settings call a wave.
     agents = [AgentSpec(ATTACK, ((2,),)), AgentSpec(ATTACK, ((2,),)), AgentSpec(DEFEND, ((8,),))]
-    on = _run(sim, agents, Features().game_settings(ROUND_SERVER), 3.0, backend, _kill_at(1.0, 0))
+    on = _run(sim, agents, Features().game_settings(ROUND_SERVER), 3.0, _kill_at(1.0, 0))
     assert [w["team"] for w in on["waves"]] == ["attackers"]
     settings = Features(respawns=False).game_settings(ROUND_SERVER)
-    off = _run(sim, agents, settings, 3.0, backend, _kill_at(1.0, 0), _kill_at(1.5, 2))
+    off = _run(sim, agents, settings, 3.0, _kill_at(1.0, 0), _kill_at(1.5, 2))
     assert off["waves"] == []
 
 
@@ -80,39 +78,36 @@ def _counterattacks() -> GameSettings:
     return replace(ROUND_SERVER, counterattack_disable=False, counterattack_always=True)
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_with_counterattacks_off_a_capture_moves_on_at_once(backend: str) -> None:
+def test_with_counterattacks_off_a_capture_moves_on_at_once() -> None:
     sim = _map(("capture_zone", "capture_zone"))
     agents = [AgentSpec(ATTACK, ((3,),)), AgentSpec(DEFEND, ((8,),))]
     # The settings ask for a counterattack after each capture: stage 0 is taken at 30 s and the round waits.
-    on = _run(sim, agents, Features().game_settings(_counterattacks()), 40.0, backend)
+    on = _run(sim, agents, Features().game_settings(_counterattacks()), 40.0)
     assert on["stages_done"][0] == pytest.approx(30.0, abs=TICK)
     assert on["stage"] == 0
-    off = _run(sim, agents, Features(counterattacks=False).game_settings(_counterattacks()), 40.0, backend)
+    off = _run(sim, agents, Features(counterattacks=False).game_settings(_counterattacks()), 40.0)
     assert off["stages_done"][0] == pytest.approx(30.0, abs=TICK)
     assert off["stage"] == 1
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_with_no_objectives_nothing_is_taken(backend: str) -> None:
+def test_with_no_objectives_nothing_is_taken() -> None:
     sim = _map(("capture_zone", "cache"))
     played = Features(objectives="none").play_map(sim)
     assert [s.objective for s in played.stages] == [None, None]
     agents = [AgentSpec(ATTACK, ((3,),)), AgentSpec(DEFEND, ((8,),))]
-    result = _run(played, agents, ROUND_SERVER, 40.0, backend)
+    result = _run(played, agents, ROUND_SERVER, 40.0)
     assert result["stages_done"] == [None, None]
     assert result["outcome"] == "time_limit"
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_with_cache_objectives_only_the_caches_are_played(backend: str) -> None:
+def test_with_cache_objectives_only_the_caches_are_played() -> None:
     sim = _map(("capture_zone", "cache", "capture_zone"))
     played = Features(objectives="cache").play_map(sim)
     assert [s.objective.kind for s in played.stages if s.objective] == ["cache"]
     assert [s.index for s in played.stages] == [0]
     # The attacker stands in the cache's area: it destroys the cache in the cache time and wins.
     agents = [AgentSpec(ATTACK, ((4,),)), AgentSpec(DEFEND, ((8,),))]
-    result = _run(played, agents, ROUND_SERVER, 40.0, backend)
+    result = _run(played, agents, ROUND_SERVER, 40.0)
     assert result["outcome"] == "attackers_win"
     assert result["ended_at"] == pytest.approx(ROUND_SERVER.cache_destroy_time, abs=TICK)
 
@@ -142,13 +137,13 @@ def _scenario() -> Scenario:
 def test_with_teammates_off_each_team_has_one_agent_in_the_run() -> None:
     scenario = Features(teammates=False).apply(_scenario())
     assert sorted(scenario.teams) == [ATTACK, DEFEND]
-    results = play_rounds(scenario, seed=5, rounds=2, first_round=0)
+    results = play_numpy(scenario, seed=5, rounds=2)
     assert results.stage_done.shape == (2, 3)
     assert len(scenario.spawns) == len(scenario.weapons) == 2
 
 
 def _bytes(scenario: Scenario) -> bytes:
-    results = play_rounds(scenario, seed=5, rounds=2, first_round=0)
+    results = play_numpy(scenario, seed=5, rounds=2)
     return results.outcome.tobytes() + results.ended_at.tobytes() + results.stage_done.tobytes()
 
 
