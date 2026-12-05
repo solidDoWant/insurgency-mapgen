@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import shutil
 import subprocess
@@ -10,6 +11,8 @@ from typing import Any
 
 import pytest
 from ruamel.yaml import YAML
+
+from mapgen.build import worker
 
 CHART = Path(__file__).resolve().parents[2] / "deploy" / "chart"
 
@@ -693,3 +696,19 @@ def test_the_jax_cache_folder_is_on_the_sim_cache_claim_only_when_the_claim_is_s
     assert "MAPGEN_JAX_CACHE" not in worker_env(docs, "-baseline")
     plain = render_defaults("--set", "worker.keda.enabled=true")
     assert "MAPGEN_JAX_CACHE" not in worker_env(plain, "-calibrate")
+
+
+@pytest.mark.parametrize("controller", ["gateway", "worker"])
+def test_only_containers_that_serve_metrics_declare_the_metrics_port(
+    docs: list[dict[str, Any]], controller: str
+) -> None:
+
+    serving = {"gateway": worker.run_gateway, "worker": worker.run_worker}
+    spec = pod(docs, controller)
+    for container in [*spec.get("initContainers", []), *spec["containers"]]:
+        declared = [p for p in container.get("ports", []) if p["name"] == "metrics" or p["containerPort"] == 9090]
+        if not declared:
+            continue
+        (role,) = container["args"]
+        assert role in serving, f"{container['name']} declares a metrics port but runs {role!r}"
+        assert "metrics_runtime(" in inspect.getsource(serving[role])
