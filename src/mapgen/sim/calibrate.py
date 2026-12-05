@@ -125,6 +125,11 @@ DEFENDER_POLICY: Final = "stock"
 # really takes (several times on large maps), so the measurement replaces it; the margin covers a later batch
 # that grows past the first one.
 MEASURED_SAFETY = 1.3
+# Margin on a map's measured memory per candidate when the fit decides how many maps play at once. It is the
+# batch margin: the measure is a high-water growth of the process's peak, which already counts the map's shared
+# tables once, and 1.3 covers a later population that grows past it. A smaller margin risks a memory stop in a
+# long fit, a larger one puts back the one-map-at-a-time plan the plan estimates gave.
+CONCURRENCY_SAFETY: Final = MEASURED_SAFETY
 
 # One loss evaluation's time (simulated rounds and EMDs) on one map, with the scripted defenders and with
 # the stock defenders, and the full-fit estimate that follows; docs/dev/sim-calibrate.md says how they were measured.
@@ -568,6 +573,30 @@ def candidate_bytes(
     return planned
 
 
+def candidate_estimate(
+    item: MapInput,
+    vectors: Sequence[Sequence[float] | npt.NDArray[np.float64]],
+    *,
+    rounds: int,
+    seed: int,
+) -> int:
+    """The memory for each candidate of a population of `len(vectors)` on the map, before anything is measured.
+    XLA's plan for one candidate holds the map's shared tables once, so n times it overstates a population.
+    The plans for one and two candidates give the shared part and the cost of each added candidate: the
+    population is `plan(1) + (n - 1) * (plan(2) - plan(1))`, and the estimate is that divided by n, rounded up.
+    A population of one, or a plan that does not grow with the second candidate, gives the plan for one."""
+    one = candidate_bytes(item, list(vectors[:1]), rounds=rounds, seed=seed)
+    if len(vectors) < 2:
+        return one
+    step = candidate_bytes(item, list(vectors[:2]), rounds=rounds, seed=seed) - one
+    if step <= 0:
+        progress(
+            f"estimate of {item.name}: the plan does not grow with a second candidate, using {one // MIB} MiB each"
+        )
+        return one
+    return math.ceil((one + (len(vectors) - 1) * step) / len(vectors))
+
+
 def _prepare_many(
     item: MapInput,
     vectors: Sequence[Sequence[float] | npt.NDArray[np.float64]],
@@ -841,17 +870,19 @@ def fit_loss(
     read_budget = fit_budget if budget is None else budget
     engine = {m.name: distributions(_pooled(m), FIT_CELL) for m in fit_maps}
     estimates: dict[str, int] = {}
+    # Each map's last measured memory per candidate (without a margin), once one of its batches grew the peak.
+    measured_each: dict[str, int] = {}
     # Holds a value once the loops were compiled ahead, or when they are not to be.
     ahead_done: list[bool] = [] if compile_ahead else [True]
 
     def estimate_of(m: MapInput, vectors: npt.NDArray[np.float64]) -> int:
         if m.name not in estimates:
-            estimates[m.name] = max(candidate_bytes(m, list(vectors[:1]), rounds=rounds, seed=seed), 1)
+            estimates[m.name] = max(candidate_estimate(m, list(vectors), rounds=rounds, seed=seed), 1)
         return estimates[m.name]
 
     def score(m: MapInput, vectors: npt.NDArray[np.float64], share: int) -> npt.NDArray[np.float64]:
         each = estimates.get(m.name, FIT_CANDIDATE_FLOOR) if chunk is not None else estimate_of(m, vectors)
-        terms, measured = _score_map(
+        terms, measured, grown = _score_map(
             m,
             vectors,
             engine[m.name],
@@ -864,6 +895,8 @@ def fit_loss(
         )
         if chunk is None:
             estimates[m.name] = measured
+        if grown is not None:
+            measured_each[m.name] = grown
         return terms
 
     def scored(m: MapInput, vectors: npt.NDArray[np.float64], share: int) -> npt.NDArray[np.float64]:
@@ -917,7 +950,15 @@ def fit_loss(
             estimate=estimate_of,
         )
         workers = _fit_workers(
-            concurrency, len(fit_maps), lambda: (read_budget(), [population_bytes(m, vectors) for m in fit_maps])
+            concurrency,
+            len(fit_maps),
+            lambda: (
+                read_budget(),
+                [
+                    _map_need(m.name, population_bytes(m, vectors), measured_each.get(m.name), len(vectors))
+                    for m in fit_maps
+                ],
+            ),
         )
         return finish(serially(vectors) if workers == 1 else together(vectors, workers), began)
 
@@ -1076,21 +1117,49 @@ def _in_threads(
         hold_map_tables(1)
 
 
-def _fit_workers(concurrency: int | None, maps: int, measure: Callable[[], tuple[int, list[int]]]) -> int:
+@dataclass(frozen=True)
+class _MapNeed:
+    """One fit map's memory for a population: what its estimate gives (`estimated`) and what concurrency is
+    planned from (`planned`: the measured figure with its margin when `measured`, else the estimate)."""
+
+    name: str
+    estimated: int
+    planned: int
+    measured: bool
+
+
+def _map_need(name: str, estimated: int, measured: int | None, candidates: int) -> _MapNeed:
+    """A map's memory for a population of `candidates`: planned from its measured memory per candidate times
+    `CONCURRENCY_SAFETY` when it has one, else from its estimate."""
+    if measured is None:
+        return _MapNeed(name, estimated, math.ceil(estimated * CONCURRENCY_SAFETY), False)
+    return _MapNeed(name, estimated, math.ceil(measured * CONCURRENCY_SAFETY) * candidates, True)
+
+
+def _need_label(need: _MapNeed) -> str:
+    """`estimate/measured` in MiB for the population, `-` for a map without a measure."""
+    measured = f"{need.planned // MIB}" if need.measured else "-"
+    return f"{need.estimated // MIB}/{measured}"
+
+
+def _fit_workers(concurrency: int | None, maps: int, measure: Callable[[], tuple[int, list[_MapNeed]]]) -> int:
     """The maps the fit scores at once: `concurrency` when given (at most the maps), one for one map, else
-    `choose_fit_concurrency` of the budget and the maps' population estimates that `measure()` gives (read only
-    then). Logs it with the numbers that set it."""
+    `choose_fit_concurrency` of the budget and the maps' planned memory that `measure()` gives (read only
+    then). Logs it with the numbers that set it: for each map the estimate and the measured figure."""
     if concurrency is not None or maps == 1:
         workers = min(concurrency or 1, maps)
         progress(f"fit: scoring {workers} of {maps} maps at once ({'forced' if concurrency else 'one fit map'})")
         return workers
     free, needs = measure()
     cores = len(os.sched_getaffinity(0))
-    workers = choose_fit_concurrency(cores=cores, map_threads=FIT_MAP_THREADS, budget=free, population_bytes=needs)
+    workers = choose_fit_concurrency(
+        cores=cores, map_threads=FIT_MAP_THREADS, budget=free, population_bytes=[n.planned for n in needs]
+    )
+    largest = [_need_label(n) for n in sorted(needs, key=lambda n: (-n.planned, n.name))]
     progress(
         f"fit: scoring {workers} of {maps} maps at once (chosen; {cores} cores, {FIT_MAP_THREADS} threads per map, "
-        f"budget {free // MIB} MiB, population estimates largest first "
-        f"{[n // MIB for n in sorted(needs, reverse=True)]} MiB)"
+        f"budget {free // MIB} MiB, populations as estimate/measured, largest first "
+        f"[{', '.join(largest)}] MiB)"
     )
     return workers
 
@@ -1106,12 +1175,14 @@ def _score_map(
     chunk: int | None,
     rounds: int,
     seed: int,
-) -> tuple[npt.NDArray[np.float64], int]:
-    """The map's term of each candidate's loss (`fit_loss`), and the per-candidate estimate after its batches.
-    Without `chunk`, each batch holds the candidates `budget()` holds at the estimate."""
+) -> tuple[npt.NDArray[np.float64], int, int | None]:
+    """The map's term of each candidate's loss (`fit_loss`), the per-candidate estimate after its batches, and
+    the last measured memory per candidate (None when no batch grew the peak). Without `chunk`, each batch holds
+    the candidates `budget()` holds at the estimate."""
     progress(f"fit: {m.name} started")
     terms = np.zeros(len(vectors), dtype=np.float64)
     first = 0
+    grown: int | None = None
     while first < len(vectors):
         free = budget()
         size = min(chunk if chunk is not None else max(1, free // estimate), len(vectors))
@@ -1127,6 +1198,8 @@ def _score_map(
         terms[first : first + len(batch)] = _map_terms(played, engine, spreads)
         measured = max(peak_bytes() - before, 0) // len(padded)
         used = estimate
+        if chunk is None and measured > 0:
+            grown = measured
         if chunk is None:
             estimate = next_estimate(estimate, measured)
         progress(
@@ -1137,7 +1210,7 @@ def _score_map(
             f"{loop_counts(prepared)}, peak RSS {_peak_mib()} MiB"
         )
         first += len(batch)
-    return terms, estimate
+    return terms, estimate, grown
 
 
 def next_estimate(estimate: int, measured: int) -> int:

@@ -20,7 +20,6 @@ from mapgen.sim.calibrate import (
     CalibrationError,
     MapInput,
     calibrate,
-    candidate_bytes,
     fit_loss,
     load_engine_runs,
     next_estimate,
@@ -135,8 +134,8 @@ def test_the_fit_sizes_each_chunk_from_the_budget_read_before_it_and_logs_it(
     maps = build(tmp_path)[1:2]
     spreads = {m.name: {"occupancy": 2.0, "kills": 3.0, "lifetimes": 5.0, "objective_times": 7.0} for m in maps}
     population = np.array([[lo + (hi - lo) * share for _, lo, hi in PARAMETERS] for share in (0.1, 0.3, 0.5, 0.7, 0.9)])
-    # What XLA plans for the map's loop with one candidate, read before any batch is played.
-    one = candidate_bytes(maps[0], [population[0]], rounds=2, seed=2)
+    # What the fit estimates for each candidate of the population, read before any batch is played.
+    one = calibrate_module.candidate_estimate(maps[0], list(population), rounds=2, seed=2)
     reads: list[int] = []
 
     def budget() -> int:
@@ -166,8 +165,8 @@ def test_no_fit_batch_holds_more_candidates_than_the_budget_holds_at_the_estimat
     maps = build(tmp_path)[1:3]
     spreads = {m.name: {"occupancy": 2.0, "kills": 3.0, "lifetimes": 5.0, "objective_times": 7.0} for m in maps}
     population = np.array([[lo + (hi - lo) * share for _, lo, hi in PARAMETERS] for share in (0.1, 0.3, 0.5, 0.7, 0.9)])
-    ones = {m.name: candidate_bytes(m, [population[0]], rounds=2, seed=2) for m in maps}
-    # Room for exactly three candidates of the larger map at its one-candidate need, and not for four.
+    ones = {m.name: calibrate_module.candidate_estimate(m, list(population), rounds=2, seed=2) for m in maps}
+    # Room for exactly three candidates of the larger map at its estimate, and not for four.
     budget = 3 * max(ones.values()) + 1
     loss = fit_loss(maps, spreads, rounds=2, seed=2, budget=lambda: budget)
     capsys.readouterr()
@@ -177,7 +176,7 @@ def test_no_fit_batch_holds_more_candidates_than_the_budget_holds_at_the_estimat
         m.name: [int(line.split("chunk of ")[1].split(",")[0]) for line in lines if f"fit: {m.name} " in line]
         for m in maps
     }
-    # Each map's first batch follows its one-candidate need, and no batch holds more than the budget allows.
+    # Each map's first batch follows its estimate, and no batch holds more than the budget allows.
     assert all(s[0] == 3 for s in sizes.values())
     assert all(size <= 3 for s in sizes.values() for size in s)
 
@@ -189,8 +188,9 @@ def test_a_map_is_released_only_when_the_budget_cannot_also_hold_the_next_map(
     spreads = {m.name: {"occupancy": 2.0, "kills": 3.0, "lifetimes": 5.0, "objective_times": 7.0} for m in maps}
     population = np.array(_candidates()).T
     # The second map is not played yet when the first is scored, so it needs what XLA plans for its loop with
-    # one candidate, for each of the two candidates.
-    needed = 2 * candidate_bytes(maps[1], [population[:, 0]], rounds=2, seed=2)
+    # the population's estimate for each of its candidates.
+    each = calibrate_module.candidate_estimate(maps[1], list(population.T), rounds=2, seed=2)
+    needed = each * population.shape[1]
 
     def first_scored(budget: int) -> str:
         fit_loss(maps, spreads, rounds=2, seed=2, budget=lambda: budget)(population)
@@ -236,10 +236,11 @@ def test_the_fit_losses_are_identical_when_its_loops_are_compiled_ahead_in_paral
     assert len({float(v) for v in ahead}) == 3
     lines = [line.split("] ", 1)[1] for line in capsys.readouterr().err.splitlines()]
     first_played = next(i for i, line in enumerate(lines) if line.startswith("calibrate: fit: "))
-    # Every map's loops (for one candidate, which gives its estimate, and for its first batch) were compiled
-    # before the first map played, and none when the maps ran.
+    # Every map's loops (for one and two candidates, which give its estimate, and for its first batch) were
+    # compiled before the first map played, and none when the maps ran. A map's loop of the same shapes as an
+    # earlier one is not compiled again, so the count is a range.
     compiled = [i for i, line in enumerate(lines) if line.startswith("calibrate: compiled ")]
-    assert len(compiled) == 2 * len(maps)
+    assert 2 * len(maps) <= len(compiled) <= 3 * len(maps)
     assert all(i < first_played for i in compiled)
     assert any(line.startswith("calibrate: compile ahead: budget ") for line in lines[:first_played])
 
@@ -320,7 +321,7 @@ def test_the_fit_logs_the_maps_it_scores_at_once_and_each_map_start_and_end(
     maps = build(tmp_path)[1:4]
     chosen_line = (
         r"calibrate: fit: scoring \d of 3 maps at once \(chosen; \d+ cores, 2 threads per map, "
-        r"budget \d+ MiB, population estimates largest first \[\d+, \d+, \d+\] MiB\)"
+        r"budget \d+ MiB, populations as estimate/measured, largest first \[\d+/-, \d+/-, \d+/-\] MiB\)"
     )
     for concurrency, expected in (
         (1, r"calibrate: fit: scoring 1 of 3 maps at once \(forced\)"),
