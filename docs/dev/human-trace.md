@@ -225,7 +225,7 @@ A trace comes from a server, so the reader checks every value. If a value is wro
 - Each player has at most 1024 lives. A life starts at or after the end of the life before it, and ends at or before `round_seconds`. Sample `i` of a life is at `start + i / rate`, and the last sample is not later than `end`. The whole file has at most 8,000,000 samples and 2,000,000 events.
 - Velocities are from -10000 to 10000. `buttons` is from 0 to 15. `clip`, `mag_out`, `mag_in` and magazine rounds are at most 1000. A life carries at most 64 magazines. A kit has at most 64 attachments and 64 explosive items, each with a count from 0 to 1000.
 - `mags` entries are in time order, within the life.
-- Events are in time order. A player field names a player in `players`. A `stage` is from 0 to `stages` - 1. `spread` is from 0 to 180. `pellets` has at most 64 directions. `amount` is 0 or more, with no upper limit: the engine reports raw damage before it clamps to health, and a headshot can log over 100000. `attackers_alive` is from 0 to 128.
+- Events are in time order. A player field names a player in `players`. A `stage` is from 0 to `stages` - 1. `spread` is from 0 to 180. `pellets` has at most 64 directions. `amount` is from 0 to 100000. `attackers_alive` is from 0 to 128.
 - A kill needs a victim alive at its time. If the victim has no samples (a bot when `bot_rate_hz` is 0), the kill adds no kill location.
 
 ## Example
