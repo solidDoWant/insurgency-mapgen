@@ -101,6 +101,7 @@ def test_the_grouped_fit_loss_is_identical_to_the_per_map_fit_loss(fixture_maps:
     assert len(set(per_map.tolist())) == 2
 
 
+@pytest.mark.timeout(240)
 def test_the_timing_reports_each_fit_rounds_value_its_loops_and_the_team_size_groups(
     fixture_maps: list[MapInput],
 ) -> None:
