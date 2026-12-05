@@ -1546,31 +1546,6 @@ def _add_infer_bench_parser(sim_commands: "argparse._SubParsersAction[argparse.A
     parser.set_defaults(handler=_sim_infer_bench)
 
 
-def _sim_dashboard(arguments: argparse.Namespace) -> int:
-    from mapgen.report import dashboard  # noqa: PLC0415
-
-    try:
-        print(dashboard.write_dashboard(arguments.run_dir, arguments.out))
-    except (dashboard.DashboardError, *INPUT_ERRORS, OSError) as error:
-        print(f"mapgen: {error}", file=sys.stderr)
-        return 1
-    return 0
-
-
-def _add_dashboard_parser(sim_commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
-    parser = sim_commands.add_parser(
-        "dashboard",
-        help="write the static training dashboard page of a run folder",
-        description=(
-            "Write one self-contained HTML file from a training run folder (config.yaml, metrics.jsonl, "
-            "checkpoints/, exams/, replays/). It needs no server. Default output: RUN_DIR/dashboard.html."
-        ),
-    )
-    parser.add_argument("run_dir", type=Path, help="the training run folder")
-    parser.add_argument("--out", type=Path, default=None, help="the HTML file to write")
-    parser.set_defaults(handler=_sim_dashboard)
-
-
 def _add_render_parser(sim_commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
     render = sim_commands.add_parser(
         "render",
@@ -1898,7 +1873,6 @@ def _add_sim_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParse
     thresholds.set_defaults(handler=_sim_thresholds)
     _add_play_parser(sim_commands)
     _add_render_parser(sim_commands)
-    _add_dashboard_parser(sim_commands)
     _add_bench_parser(sim_commands)
     _add_infer_bench_parser(sim_commands)
 

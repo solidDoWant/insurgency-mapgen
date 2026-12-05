@@ -91,7 +91,7 @@ Scenario 27 was removed by the owner on 2026-12-05: training runs only on the ow
 29. Given the game's class kits as numbers with their game file and key, sampled loadouts follow the class-kit distribution; each agent's observation holds its loadout (weapon class and stats, optics, secondary, explosives and count, armour); and changing the loadout changes the engagement model's result.
     Tests:
 30. Given a training run, the run folder holds `config.yaml`, checkpoints, `metrics.jsonl`, exam results and replays and nothing else is needed to read it; and the dashboard page written from the folder opens as a plain HTML file without a server.
-    Tests: `tests/report/test_dashboard.py::test_page_names_checkpoints_and_links_replays`, `tests/report/test_dashboard.py::test_page_needs_no_server_or_network`, `tests/report/test_dashboard.py::test_text_from_the_folder_is_escaped`
+    Tests:
 31. **(O)** Given a sampled loadout, the puppets in the engine get that kit through `inventory` commands, and the engine round shows the same weapons, optics, explosives and armour as the simulator's loadout.
     Tests:
 32. In the simulator, magazines, reloads and limited explosives count down: a weapon fires only while its magazine has rounds, a reload takes its reload time and refills the magazine from the reserve, and a thrown or fired explosive reduces the agent's count. A resupply zone, with its cooldown, refreshes health and ammo and applies pending kit changes.
