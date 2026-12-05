@@ -6,6 +6,10 @@
       "status": "measured"
     },
     {
+      "name": "aim_range",
+      "status": "pending"
+    },
+    {
       "expected": 0.0781,
       "name": "fire.weapon_m249.cycle_seconds",
       "status": "measured",

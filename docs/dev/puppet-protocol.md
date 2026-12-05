@@ -172,13 +172,13 @@ The aim wall of `fixture_measure` is a `func_breakable` with the name `measure_a
 
 ## Aim range line
 
-In a range test, the plugin writes one line for each bullet that strikes the aim wall (see the [wall line](#bullet-lines)):
+With `mapgen_puppet_measure_aim_range 1`, the plugin does only the aim-distance test. It reads the offsets from `addons/sourcemod/data/mapgen_aim_range.txt`, one `distance yaw pitch` line for each shot, and writes `mapgen_puppet measure_aim_range walls=N shots=S file=read` (`file=none` without the file). It does one try for each wall, with the first weapon of `mapgen_puppet_measure_weapons`, and fires one shot for each offset of that wall. The plugin writes one line for each bullet that strikes the wall of the running try (see the [wall line](#bullet-lines)):
 
 ```
 mapgen_puppet aim_range uid=U weapon=W distance=D drawn=YAW,PITCH pos=X,Y,Z eye=X,Y,Z view=P,Y t=S
 ```
 
-`U`, `W`, `pos`, `eye`, `view` and `t` are as in the wall line. `D` is the distance in units from the eye to the struck point. `drawn` is the aim offset in degrees, yaw then pitch, that the engine check asked for. `mapgen.build.aim_range` reads these lines. For each weapon and distance, it gives the standard deviation of the measured angle on each axis (the bullet direction less the view), the standard deviation of the measured angle less the drawn offset, and the shot count. The JSON has `schema_version` 1.
+`U`, `W`, `pos`, `eye` and `t` are as in the wall line. `D` is the distance of the wall in units, from its name `measure_aim_range_D`. `drawn` is the aim offset in degrees, yaw then pitch, that the engine check asked for. `view` is the view from the eye to the centre of the wall, before the plugin turned it by the offset. So the measured angle is the offset plus the spread of the weapon. `mapgen.build.aim_range` reads these lines. For each weapon and distance, it gives the standard deviation of the measured angle on each axis (the bullet direction less the view), the standard deviation of the measured angle less the drawn offset, and the shot count. The JSON has `schema_version` 1.
 
 ## Hit logging
 

@@ -124,6 +124,7 @@ ENGINE_CHECK_ARTIFACT_NAMES = (
     *(name for run in ec.RUN_NAMES for name in ec.run_files(run)),
     ec.MEASURE_FILE,
     ec.AIM_FILE,
+    ec.AIM_RANGE_FILE,
     "summary.json",
 )
 REQUEST_FILE = "request.json"

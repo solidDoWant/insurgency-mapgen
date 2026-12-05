@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import statistics
 from pathlib import Path
 
 import pytest
@@ -11,6 +12,7 @@ import pytest
 from mapgen.build import aim as aim_reader
 from mapgen.build import measure as measure_reader
 from mapgen.build.engine_check import (
+    AIM_RANGE_SEED,
     RUN_START_SECONDS,
     STEP_COST_SECONDS,
     TIMESCALE,
@@ -23,7 +25,9 @@ from mapgen.build.engine_check import (
     step_game_seconds,
     weapon_seconds,
 )
+from mapgen.build.puppet_level0 import AimErrors
 from mapgen.build.workflow import ENGINE_TIMESCALE
+from mapgen.sim.limits import AIM_ERROR_DEG, aim_spread_at
 
 GOLDEN_FILE = Path(__file__).resolve().parents[1] / "fixtures" / "engine_golden.json"
 WEAPONS = {
@@ -47,7 +51,11 @@ def _runs(lanes: list[list[EngineRun]]) -> dict[str, EngineRun]:
 def test_the_check_uses_at_most_three_round_servers() -> None:
     lanes = plan(WEAPONS)
     assert len(lanes) == 3
-    assert [[run.name for run in lane] for lane in lanes] == [["measure-1"], ["measure-2"], ["aim", "fire-control"]]
+    assert [[run.name for run in lane] for lane in lanes] == [
+        ["measure-1"],
+        ["measure-2"],
+        ["aim", "aim-range", "fire-control"],
+    ]
 
 
 def test_each_weapon_is_measured_in_exactly_one_measurement_run() -> None:
@@ -115,7 +123,7 @@ def test_a_sniper_or_shotgun_costs_more_to_plan_than_a_rifle() -> None:
 
 def test_one_weapon_needs_only_two_round_servers() -> None:
     lanes = plan({"weapon_m4a1": "rifle"})
-    assert [[run.name for run in lane] for lane in lanes] == [["measure-1"], ["aim", "fire-control"]]
+    assert [[run.name for run in lane] for lane in lanes] == [["measure-1"], ["aim", "aim-range", "fire-control"]]
 
 
 def test_every_run_plays_at_timescale_4() -> None:
@@ -142,6 +150,7 @@ def test_the_fire_control_run_starts_two_puppets_and_the_others_one() -> None:
         "measure-1": 1,
         "measure-2": 1,
         "aim": 1,
+        "aim-range": 1,
     }
 
 
@@ -233,7 +242,7 @@ def _logs() -> dict[str, list[str]]:
 
 
 def test_measure_json_holds_the_values_of_every_run() -> None:
-    measure, _ = results(plan(WEAPONS), _logs(), WEAPONS)
+    measure, _, _ = results(plan(WEAPONS), _logs(), WEAPONS)
     assert measure["jump_apex"] == {"value": 49.75, "tries": 1}
     steps = measure["steps"]
     assert isinstance(steps, list)
@@ -242,7 +251,7 @@ def test_measure_json_holds_the_values_of_every_run() -> None:
 
 def test_aim_json_reads_only_the_aim_run() -> None:
     # measure-2 fires along +x while it looks at yaw 90; that is not an aim result.
-    _, aim = results(plan(WEAPONS), _logs(), WEAPONS)
+    _, aim, _ = results(plan(WEAPONS), _logs(), WEAPONS)
     assert aim is not None
     assert aim["pass"] is True
 
@@ -250,7 +259,7 @@ def test_aim_json_reads_only_the_aim_run() -> None:
 def test_a_planned_aim_view_without_a_bullet_on_the_wall_fails_the_aim_test() -> None:
     weapon = sorted(WEAPONS)[0]
     logs = {**_logs(), "aim": _aim_log(skip=(weapon, -20.0, 270.0))}
-    _, aim = results(plan(WEAPONS), logs, WEAPONS)
+    _, aim, _ = results(plan(WEAPONS), logs, WEAPONS)
     assert aim is not None
     assert aim["missing"] == [{"weapon": weapon, "view_pitch": -20.0, "view_yaw": 270.0}]
     assert aim["pass"] is False
@@ -259,7 +268,7 @@ def test_a_planned_aim_view_without_a_bullet_on_the_wall_fails_the_aim_test() ->
 def test_without_the_aim_run_s_log_there_is_no_aim_document() -> None:
     logs = _logs()
     del logs["aim"]
-    measure, aim = results(plan(WEAPONS), logs, WEAPONS)
+    measure, aim, _ = results(plan(WEAPONS), logs, WEAPONS)
     assert aim is None
     assert measure["jump_apex"] is not None
 
@@ -302,3 +311,25 @@ def test_each_measurement_run_names_the_squad_slot_of_each_weapon_a_class_can_ca
 def test_without_the_theater_the_runs_keep_the_puppets_class() -> None:
     runs = _runs(plan(WEAPONS))
     assert all(_convars(runs[name])["mapgen_puppet_measure_classes"] == "" for name in ("measure-1", "measure-2"))
+
+
+def test_the_aim_range_run_hands_the_plugin_offsets_drawn_by_the_brain_s_rule() -> None:
+    run = _runs(plan(WEAPONS))["aim-range"]
+    convars = _convars(run)
+    assert convars["mapgen_puppet_measure_aim_range"] == "1"
+    assert convars["mapgen_puppet_measure_weapons"] == "weapon_m4a1"
+    ((path, text),) = run.files
+    assert path == "addons/sourcemod/data/mapgen_aim_range.txt"
+    rows = [line.split() for line in text.splitlines()]
+    assert [int(row[0]) for row in rows] == [d for d in (250, 500, 1000, 2000, 3000) for _ in range(60)]
+    errors = AimErrors(AIM_RANGE_SEED)
+    for shot, row in enumerate(rows):
+        distance = int(row[0])
+        yaw, pitch = errors.error_for(0, ("aim_range", (distance, shot % 60)), float(distance))
+        assert (row[1], row[2]) == (f"{yaw:.3f}", f"{pitch:.3f}")
+    # The draws spread as the rule says: wide near, narrow far.
+    near = statistics.pstdev(float(row[1]) for row in rows[:60])
+    far = statistics.pstdev(float(row[1]) for row in rows[-60:])
+    assert near == pytest.approx(aim_spread_at(AIM_ERROR_DEG, 250.0), rel=0.3)
+    assert far == pytest.approx(aim_spread_at(AIM_ERROR_DEG, 3000.0), rel=0.3)
+    assert plan(WEAPONS) == plan(WEAPONS)

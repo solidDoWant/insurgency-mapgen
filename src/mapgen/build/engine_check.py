@@ -9,8 +9,17 @@ play at the same time (a lane plays its runs one after the other):
   the slide and the rack of each weapon. The weapons and the jump, mantle and kit rack tries are split
   between the measurement runs, longest first, so the lanes carry about the same planned time
   (``STEP_COST_SECONDS``).
-- ``aim`` then ``fire-control``: the aim test (``mapgen_puppet_measure_wall``: ``AIM_ROUNDS`` standing
-  rounds at each of the views of ``AIM_VIEWS``) and the fire-control test, which needs two puppets.
+- ``aim``, ``aim-range`` then ``fire-control``: the aim test (``mapgen_puppet_measure_wall``:
+  ``AIM_ROUNDS`` standing rounds at each of the views of ``AIM_VIEWS``), the aim-distance test and the
+  fire-control test, which needs two puppets.
+
+The aim-distance test (``mapgen_puppet_measure_aim_range``) checks the brain's aim rule in the engine.
+The check draws ``AIM_RANGE_SHOTS`` aim offsets for each wall distance of ``AIM_RANGE_DISTANCES`` with
+the brain's own seeded ``AimErrors`` (``mapgen.sim.limits.aim_spread_at``), and the run hands them to
+the plugin in the file ``AIM_RANGE_FILE``; the plugin turns the view by each offset and fires one shot
+of ``aim_range_weapon``. The rule is not ported to the plugin, so a change of the brain's rule shows in
+the engine. ``aim_range.json`` is the reader's document (``mapgen.build.aim_range``) with, for each
+group, the rule's ``aim_std``; ``mapgen.build.aim_range_check`` judges it.
 
 Every run plays at ``host_timescale`` ``TIMESCALE``: the plugin measures in game time, so the values do
 not change with it. Each run first turns the game log on (``START_COMMANDS``): the plugin writes its
@@ -23,7 +32,8 @@ The compiled map is cached under ``bsp_cache_key``: a new compile happens only w
 compile image changes.
 
 ``measure.json`` comes from the lines of every run, read in plan order. ``aim.json`` comes from the aim
-run only: the other runs fire too, but not at fixed views, so their bullets say nothing about the aim.
+run only, ``aim_range.json`` from the aim-range run only: the other runs fire too, but not at fixed
+views, so their bullets say nothing about the aim.
 The same logs give the same bytes.
 """
 
@@ -35,12 +45,28 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 from mapgen.build.aim import read_aim
+from mapgen.build.aim_range import read_aim_range
 from mapgen.build.measure import WEAPON_CLASSES, read_measurements
 from mapgen.build.playtest import MEASURE_FIXTURE, timescale_commands
+from mapgen.build.puppet_level0 import AimErrors
+from mapgen.sim.limits import AIM_ERROR_DEG, aim_spread_at
 
 MAP_NAME = MEASURE_FIXTURE
 MEASURE_FILE = "measure.json"
 AIM_FILE = "aim.json"
+AIM_RANGE_FILE = "aim_range.json"
+# The offsets file of the aim-range run, under the game folder of its round server.
+AIM_RANGE_OFFSETS = "addons/sourcemod/data/mapgen_aim_range.txt"
+# The walls of fixture_measure's aim-distance station, in units from the eye.
+AIM_RANGE_DISTANCES = (250, 500, 1000, 2000, 3000)
+# Shots per wall. At 60 the gate's bound on a standard deviation (``mapgen.build.aim_range_check``: 95%
+# for the whole check, split over its 20 comparisons) is about -26% to +29% of it, so an aim error of
+# one angle at every distance fails where the rule's spread is under about two thirds of it (from
+# 1,000 units for the default 1.5 degrees), and the run stays short: 300 shots with a pause for the
+# recoil take about a minute at TIMESCALE.
+AIM_RANGE_SHOTS = 60
+# The seed of the drawn offsets: the same plan gives the same offsets, so a check can be repeated.
+AIM_RANGE_SEED = 1041
 TIMESCALE = 4
 LANES = 3
 # The plugin's limit on mapgen_puppet_measure_weapons.
@@ -58,9 +84,10 @@ WEAPON_STEPS = (*RELOAD_STEPS, "slide", "rack")
 # The steps a check does once, in one of the measurement runs. rack_kit times the puppet's own kit.
 BODY_STEPS = ("jump", "mantle", "rack_kit")
 AIM_RUN = "aim"
+AIM_RANGE_RUN = "aim-range"
 FIRE_CONTROL_RUN = "fire-control"
 # Every run name a plan can hold; the build service serves only the files of these runs.
-RUN_NAMES = ("measure-1", "measure-2", AIM_RUN, FIRE_CONTROL_RUN)
+RUN_NAMES = ("measure-1", "measure-2", AIM_RUN, AIM_RANGE_RUN, FIRE_CONTROL_RUN)
 # The plugin's last line of every run, the fire-control test's included, whether it passed or failed.
 MEASURE_END = "mapgen_puppet measure_done "
 # The line the plugin writes when a step ends, whatever its status.
@@ -99,6 +126,8 @@ CLASS_SCALE = {"sniper": 1.4, "shotgun": 1.4}
 # The steps whose cost scales with the weapon class.
 SCALED_STEPS = (*RELOAD_STEPS, "slide")
 AIM_SECONDS = 131
+# Not yet measured: 5 walls of 60 shots half a game second apart, with reloads and settles.
+AIM_RANGE_SECONDS = 60
 FIRE_CONTROL_SECONDS = 71
 
 
@@ -113,6 +142,8 @@ class EngineRun:
     name: str
     puppets: int
     convars: tuple[tuple[str, str], ...]
+    # Files the run's round server needs, as (path under the game folder, text).
+    files: tuple[tuple[str, str], ...] = ()
 
     def convar_lines(self) -> list[str]:
         """The plugin settings of the run, one server command each."""
@@ -256,12 +287,22 @@ def plan(weapons: Mapping[str, str], slots: Mapping[str, tuple[int, int]] | None
             ("mapgen_puppet_measure_weapons", ",".join(names)),
         ),
     )
+    aim_range = EngineRun(
+        name=AIM_RANGE_RUN,
+        puppets=MEASURE_PUPPETS,
+        convars=(
+            ("mapgen_puppet_measure", "1"),
+            ("mapgen_puppet_measure_aim_range", "1"),
+            ("mapgen_puppet_measure_weapons", aim_range_weapon(weapons)),
+        ),
+        files=((AIM_RANGE_OFFSETS, offsets_text(draw_aim_offsets())),),
+    )
     fire_control = EngineRun(
         name=FIRE_CONTROL_RUN,
         puppets=FIRE_CONTROL_PUPPETS,
         convars=(("mapgen_puppet_measure", "1"), ("mapgen_puppet_measure_fire_control", "1")),
     )
-    lanes.append([aim, fire_control])
+    lanes.append([aim, aim_range, fire_control])
     return lanes
 
 
@@ -273,6 +314,8 @@ def planned_seconds(lane: Sequence[EngineRun], weapons: Mapping[str, str]) -> fl
         convars = dict(run.convars)
         if run.name == AIM_RUN:
             total += AIM_SECONDS
+        elif run.name == AIM_RANGE_RUN:
+            total += AIM_RANGE_SECONDS
         elif run.name == FIRE_CONTROL_RUN:
             total += FIRE_CONTROL_SECONDS
         else:
@@ -321,16 +364,61 @@ def aim_groups(weapons: Mapping[str, str]) -> list[tuple[str, float, float]]:
     return [(weapon, pitch, yaw) for weapon in sorted(weapons) for pitch, yaw in views]
 
 
+def aim_range_weapon(weapons: Mapping[str, str]) -> str:
+    """The weapon of the aim-distance test: the first rifle of the table by name, else its first weapon.
+
+    A rifle fires one round per press with little spread of its own, so the rule's spread shows.
+    """
+    names = check_weapons(weapons)
+    return next((name for name in names if weapons[name] == "rifle"), names[0])
+
+
+def draw_aim_offsets() -> list[tuple[int, float, float]]:
+    """The ``(distance, yaw, pitch)`` offsets of the aim-distance test, in degrees, by the brain's rule.
+
+    One ``AimErrors`` seeded with ``AIM_RANGE_SEED`` draws ``AIM_RANGE_SHOTS`` new aim targets at each
+    distance of ``AIM_RANGE_DISTANCES``, in that order.
+    """
+    errors = AimErrors(AIM_RANGE_SEED)
+    offsets: list[tuple[int, float, float]] = []
+    for distance in AIM_RANGE_DISTANCES:
+        for shot in range(AIM_RANGE_SHOTS):
+            yaw, pitch = errors.error_for(0, ("aim_range", (distance, shot)), float(distance))
+            offsets.append((distance, yaw, pitch))
+    return offsets
+
+
+def offsets_text(offsets: Sequence[tuple[int, float, float]]) -> str:
+    """The offsets file the plugin reads: one ``distance yaw pitch`` line per shot, 3 decimals.
+
+    The plugin logs the offsets it applied, and the reader takes those, so the rounding is the same.
+    """
+    return "".join(f"{distance} {yaw:.3f} {pitch:.3f}\n" for distance, yaw, pitch in offsets)
+
+
+def aim_range_document(lines: Sequence[str]) -> dict[str, object]:
+    """``aim_range.json``: the reader's groups, each with the rule's ``aim_std`` at its distance, and the
+    planned distances, so a wall without shots shows."""
+    document = read_aim_range(lines)
+    document["planned_distances"] = [float(distance) for distance in AIM_RANGE_DISTANCES]
+    groups = document["groups"]
+    assert isinstance(groups, list)
+    for group in groups:
+        group["aim_std"] = round(aim_spread_at(AIM_ERROR_DEG, float(group["distance"])), 4) + 0.0
+    return document
+
+
 def results(
     lanes: Sequence[Sequence[EngineRun]], logs: Mapping[str, Sequence[str]], weapons: Mapping[str, str]
-) -> tuple[dict[str, object], dict[str, object] | None]:
-    """``measure.json`` and ``aim.json`` of the runs' log lines, by run name.
+) -> tuple[dict[str, object], dict[str, object] | None, dict[str, object] | None]:
+    """``measure.json``, ``aim.json`` and ``aim_range.json`` of the runs' log lines, by run name.
 
-    A run with no log adds nothing, so its values come out missing; ``aim.json`` is None without the aim
-    run's log.
+    A run with no log adds nothing, so its values come out missing; ``aim.json`` and ``aim_range.json``
+    are None without the log of their run.
     """
     order = [run.name for lane in lanes for run in lane]
     lines = [line for name in order for line in logs.get(name, ())]
     measure = read_measurements(lines, weapons)
     aim = read_aim(logs[AIM_RUN], aim_groups(weapons)) if AIM_RUN in logs else None
-    return measure, aim
+    aim_range = aim_range_document(logs[AIM_RANGE_RUN]) if AIM_RANGE_RUN in logs else None
+    return measure, aim, aim_range
