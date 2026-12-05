@@ -15,7 +15,7 @@ height are the engine values of `docs/design/game-mechanics.md`.
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from typing import Final
 
 import networkx as nx
@@ -85,7 +85,9 @@ def _dist(a: Vec3, b: Vec3) -> float:
     return math.dist(a, b)
 
 
-def _connection_edge(src: NavArea, dst: NavArea, direction: Direction) -> tuple[float, float, str] | None:
+def _connection_edge(
+    src: NavArea, dst: NavArea, direction: Direction, speed: Callable[[NavArea], float]
+) -> tuple[float, float, str] | None:
     """(distance, seconds, kind) for walking from src into dst, or None when dst is too high to climb."""
     edge = shared_edge_midpoint(src, dst, direction)
     rise = area_height_at(dst, edge[0], edge[1]) - edge[2]
@@ -93,8 +95,8 @@ def _connection_edge(src: NavArea, dst: NavArea, direction: Direction) -> tuple[
         return None
     exit_point = (edge[0], edge[1], edge[2] + rise)
     distance = _dist(area_center(src), edge) + _dist(exit_point, area_center(dst))
-    half_in = _dist(area_center(src), edge) / area_speed(src)
-    half_out = _dist(exit_point, area_center(dst)) / area_speed(dst)
+    half_in = _dist(area_center(src), edge) / speed(src)
+    half_out = _dist(exit_point, area_center(dst)) / speed(dst)
     seconds = half_in + half_out
     kind = "walk"
     if rise < -STEP_HEIGHT:
@@ -115,8 +117,10 @@ def _add_edge(graph: nx.DiGraph[int], src: int, dst: int, edge: tuple[float, flo
     graph.add_edge(src, dst, distance=distance, time=seconds, kind=kind)
 
 
-def build_nav_graph(mesh: NavMesh) -> nx.DiGraph[int]:
+def build_nav_graph(mesh: NavMesh, speed: Callable[[NavArea], float] = area_speed) -> nx.DiGraph[int]:
     """The walkable graph: node = area id, edge attributes `distance` (units), `time` (seconds) and `kind`.
+
+    `speed` gives the units per second across an area; the default is `area_speed`, the layout analyzers' speeds.
 
     Raises ValueError when a connection or ladder names an area that isn't in the mesh.
     """
@@ -132,7 +136,7 @@ def build_nav_graph(mesh: NavMesh) -> nx.DiGraph[int]:
                 other = areas.get(other_id)
                 if other is None:
                     raise ValueError(f"area {area_id} connects to missing area {other_id}")
-                edge = _connection_edge(area, other, direction)
+                edge = _connection_edge(area, other, direction, speed)
                 if edge is not None:
                     _add_edge(graph, area_id, other_id, edge)
 
@@ -150,16 +154,18 @@ def build_nav_graph(mesh: NavMesh) -> nx.DiGraph[int]:
                 raise ValueError(f"ladder {ladder.id} leads to missing area {top_id}")
             if bottom is None:
                 continue
-            _add_ladder_edges(graph, ladder, bottom, top)
+            _add_ladder_edges(graph, ladder, bottom, top, speed)
     return graph
 
 
-def _add_ladder_edges(graph: nx.DiGraph[int], ladder: NavLadder, bottom: NavArea, top: NavArea) -> None:
+def _add_ladder_edges(
+    graph: nx.DiGraph[int], ladder: NavLadder, bottom: NavArea, top: NavArea, speed: Callable[[NavArea], float]
+) -> None:
     approach_bottom = _dist(area_center(bottom), ladder.bottom)
     approach_top = _dist(ladder.top, area_center(top))
     distance = approach_bottom + ladder.length + approach_top
     climb = ladder.length / LADDER_SPEED
-    walk = approach_bottom / area_speed(bottom) + approach_top / area_speed(top)
+    walk = approach_bottom / speed(bottom) + approach_top / speed(top)
     _add_edge(graph, bottom.id, top.id, (distance, walk + climb, "ladder"))
     _add_edge(graph, top.id, bottom.id, (distance, walk + climb, "ladder"))
 

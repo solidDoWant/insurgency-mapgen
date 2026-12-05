@@ -26,7 +26,7 @@ HOST_WORK = re.compile(
 # out edge by edge with the same random draws; the pin keeps the bytes from changing unnoticed since.
 ROUND_ARRAYS = ("outcome", "ended_at", "stage_done", "alive_at_end", "positions_at_end")
 RECORD_ARRAYS = ("stage", "progress", "alive", "positions", "aim")
-PLAYED_SHA256 = "1c2e87b03afeb7e8085da5ec5f40d5e0a54117e5d2c37b1404a9f4998bb4955d"
+PLAYED_SHA256 = "11c65649bb4df4cef52b6de8e4fa70ff636d4c7647801033799b680b1d4aa005"
 
 
 @functools.cache

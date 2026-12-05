@@ -254,3 +254,9 @@ def test_the_baseline_kit_weapons_take_the_stock_theater_values_and_wait_for_mea
     assert gun.cycle == pytest.approx(60 / rpm)
     assert (gun.magazine, gun.spares) == (magazine, spares)
     assert gun.missing() == ("chamber", "tactical", "empty")
+
+
+@pytest.mark.parametrize(("weapon", "rpm"), [("weapon_m4a1", 740), ("weapon_m249", 775), ("weapon_ump45", 600)])
+def test_the_measured_weapons_fire_at_the_stock_theater_rate(weapon: str, rpm: int) -> None:
+    # The stock theater's rounds_per_minute (docs/design/game-mechanics.md, weapon numbers).
+    assert GUNS[weapon].cycle == pytest.approx(60 / rpm)

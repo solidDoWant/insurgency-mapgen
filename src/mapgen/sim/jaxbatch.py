@@ -76,7 +76,6 @@ from mapgen.sim.checkpoint import SCHEMA_NAME as RULES_SCHEMA_NAME
 from mapgen.sim.checkpoint import SCHEMA_VERSION as RULES_SCHEMA_VERSION
 from mapgen.sim.climbs import movement_of
 from mapgen.sim.core import (
-    GAIT_SPEEDS,
     SCHEMA_NAME,
     SCHEMA_VERSION,
     TICK,
@@ -100,6 +99,7 @@ from mapgen.sim.jaxguns import (
     stray_chances,
 )
 from mapgen.sim.map import Movement, SimMap, crouch_only
+from mapgen.sim.movement import GAIT_SPEEDS
 from mapgen.sim.policy import DECISION_STEP, TeamObservations, TeamOrders
 from mapgen.sim.settings import DEFAULT_AMMO_NOISE, ROUND_SERVER, AmmoNoise, EngagementParams, GameSettings
 

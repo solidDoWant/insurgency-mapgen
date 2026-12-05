@@ -30,8 +30,9 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.sim import jaxcache
-from mapgen.sim.core import GAIT_SPEEDS, TICK, AgentSpec, Batch, _Geometry
+from mapgen.sim.core import TICK, AgentSpec, Batch, _Geometry
 from mapgen.sim.map import crouch_only
+from mapgen.sim.movement import GAIT_SPEEDS
 from mapgen.sim.sanity import (
     DEFAULT_SANITY,
     RoundFlags,
@@ -88,7 +89,7 @@ class JaxSimulator:
         count = len(agents)
         self.count = count
         self.stages = len(sim.stages)
-        speeds = np.array([GAIT_SPEEDS["sprint"]] * count)
+        speeds = np.array([GAIT_SPEEDS["run"]] * count)
         self.speeds = jnp.asarray(speeds, f)
         self.team_attacks = jnp.asarray(scenario.attackers)
         self.enemies = jnp.asarray(np.array(scenario.teams)[:, None] != np.array(scenario.teams)[None, :])

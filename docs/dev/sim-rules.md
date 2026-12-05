@@ -6,7 +6,7 @@ Two tick hooks plug into the simulator core (`mapgen.sim.core.Batch`). Pass the 
 
 ## Settings
 
-`mapgen.sim.settings.GameSettings` holds every game value. The comment on each field names its cvar. A profile is a named set of values: `round-server` (the default, our round servers: counterattacks off, 900 seconds for each objective) and `owner-server` (counterattacks on, `bm2_respawn` placement). Movement speeds are not here. The game hard-codes them, and `mapgen.model.navgraph` keeps the estimates.
+`mapgen.sim.settings.GameSettings` holds every game value. The comment on each field names its cvar. A profile is a named set of values: `round-server` (the default, our round servers: counterattacks off, 900 seconds for each objective) and `owner-server` (counterattacks on, `bm2_respawn` placement). Movement speeds are not here. The simulator reads them from the stock theater values (`mapgen.sim.movement`).
 
 Two fields are model choices, not game values: `cache_destroy_time` and `counterattack_chance` (used when `mp_checkpoint_counterattack_always` is 0). Calibration or the owner can change them.
 

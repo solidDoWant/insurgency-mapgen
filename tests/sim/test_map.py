@@ -176,7 +176,7 @@ def test_same_input_twice_writes_identical_bytes(tmp_path: Path) -> None:
     assert first.read_bytes() == second.read_bytes()
     assert visibility_path(first).read_bytes() == visibility_path(second).read_bytes()
     document = json.loads(first.read_bytes())
-    assert document["schema"] == {"name": "sim_map", "version": 8}
+    assert document["schema"] == {"name": "sim_map", "version": 9}
     assert "visibility" not in document
     nav_hash = hashlib.sha256((FIXTURE / "fixture_checkpoint.nav").read_bytes()).hexdigest()
     assert document["nav_sha256"] == nav_hash

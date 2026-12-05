@@ -772,4 +772,15 @@ The engagement model (`mapgen.sim.settings.EngagementParams`) does not read the 
 | shotgun | 1.2 | 350 |
 | sniper | 0.6 | 3000 |
 
-These are fitted values. The theater has no field with these names. Switching the simulator to the per-weapon values in the table above is the loadout work.
+The theater has no field with these names. One fitted `engagement_correction` multiplies every `base_rate`. Switching the simulator to the per-weapon values in the table above is the loadout work.
+
+The gun table (`mapgen.sim.guns.GUNS`) reads the time between shots, the magazine size and the spare magazines from the values file. It holds the five measured weapons and the weapons of the engine-baseline kits.
+
+Movement (`mapgen.sim.movement`) reads its speeds from the values file. Simulated players move as the puppets of the engine baselines do. They never sprint and never walk:
+
+| Movement | Speed (units per second) | Source |
+|---|---|---|
+| Standing | 170 | `speed/speed_run` |
+| Crouched, and in a crouch-only nav area | 108 | `speed/speed_crouch_run` |
+
+A nav area's WALK attribute does not slow a simulated player. The stock defenders also move at `speed_run` until their speeds are measured from the baseline telemetry. The layout analyzers keep their own speeds (`mapgen.model.navgraph`).
