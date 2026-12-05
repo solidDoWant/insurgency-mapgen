@@ -1992,6 +1992,21 @@ def test_a_rack_resupply_try_of_a_weapon_that_no_class_can_carry_fails_not_in_ki
     assert 'CreateConVar("mapgen_puppet_measure_classes", ""' in measure
 
 
+def test_a_rack_resupply_try_settles_at_its_station_after_the_class_respawn_before_it_buys() -> None:
+    rack = _rack_body()
+    wait = rack[rack.index("if (g_measureStep == 20 || g_measureStep == 21)") :]
+    wait = wait[: wait.index("int weapon = EntRefToEntIndex(g_measureWeapon);")]
+    alive = wait.index("else if (g_measureStep == 21 && IsPlayerAlive(client))")
+    # A respawned puppet is not yet in the resupply zone: it goes back through the teleport and the
+    # settle every try starts with, and buys only once it stands still at the station.
+    assert alive < wait.index("g_measureState = MEASURE_TELEPORT;")
+    assert "g_measureStep = 0;" not in wait[alive:]
+    settle = _measure_source()
+    settle = settle[settle.index("if (g_measureState == MEASURE_SETTLE)") :]
+    ready = settle.index("bool ready = onGround && !ducking && now - g_measureSince >= MEASURE_SETTLE_SECONDS;")
+    assert ready < settle.index("g_measureStep = 0;") < settle.index("g_measureState = MEASURE_ACT;")
+
+
 def test_a_rack_resupply_try_takes_the_class_of_its_weapon_before_it_buys() -> None:
     rack = _rack_body()
     join = rack.index("MeasureJoinClass(client, squad, slot, now);")
@@ -2006,12 +2021,7 @@ def test_a_rack_resupply_try_takes_the_class_of_its_weapon_before_it_buys() -> N
         < wait.index('FakeClientCommand(client, "inventory_confirm");')
         < wait.index("ForceRespawnPuppet(client)")
     )
-    alive = wait.index("else if (g_measureStep == 21 && IsPlayerAlive(client))")
-    assert (
-        alive
-        < wait.index("TeleportEntity(client, g_tryStation[t], NULL_VECTOR, still);")
-        < wait.index("g_measureStep = 0;")
-    )
+    assert "else if (g_measureStep == 21 && IsPlayerAlive(client))" in wait
     assert '"class_change"' in wait
     # A second class change in the same try fails instead of looping.
     assert "g_rackClassTry == t" in rack
