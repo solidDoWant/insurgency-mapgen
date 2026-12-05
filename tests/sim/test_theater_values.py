@@ -60,6 +60,7 @@ def test_a_set_key_gives_its_value_and_an_unset_one_is_written_as_unset() -> Non
         "state": "set",
         "value": 740,
         "key": "weapons/weapon_m4a1/rounds_per_minute",
+        "file": "f.theater",
     }
     assert cell(document, "weapons", "weapon_m4a1", "rounds_per_minute", "tug") == {
         "state": "unset",
@@ -76,6 +77,7 @@ def test_a_weapons_ammo_keys_come_from_the_ammo_type_it_names() -> None:
         "state": "set",
         "value": 12,
         "key": "ammo/rifle_mag/carry",
+        "file": "f.theater",
     }
     assert cell(document, "weapon_ammo", "weapon_m4a1", "magsize", "stock")["state"] == "unset"  # type: ignore[index]
 
