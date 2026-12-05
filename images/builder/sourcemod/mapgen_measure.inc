@@ -2860,7 +2860,9 @@ void MeasureRackAct(int client, int &buttons, float now, const char[] map, int u
     if (g_measureStep == 20 || g_measureStep == 21)
     {
         // Step 20 waits for the game to confirm the new slot and respawns the puppet; step 21 waits until
-        // it is alive, puts it back at the try's station without weapons and buys again (step 0).
+        // it is alive and starts the try again from its teleport. A puppet that buys in the command it is
+        // put back at the station is not yet in the resupply zone, and the resupply gives it nothing: the
+        // settle every try starts with keeps it still at the station first, then step 0 buys.
         if (now - g_rackClassAt >= MEASURE_RACK_SECONDS)
         {
             MeasureFail(client, "class_change");
@@ -2878,10 +2880,7 @@ void MeasureRackAct(int client, int &buttons, float now, const char[] map, int u
         }
         else if (g_measureStep == 21 && IsPlayerAlive(client))
         {
-            float still[3] = {0.0, 0.0, 0.0};
-            TeleportEntity(client, g_tryStation[t], NULL_VECTOR, still);
-            MeasureStripWeapons(client);
-            g_measureStep = 0;
+            g_measureState = MEASURE_TELEPORT;
         }
         return;
     }
