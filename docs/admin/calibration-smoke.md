@@ -43,4 +43,4 @@ Send the printed line with your report. A pass on the pool means that a full cal
 
 ## In CI
 
-The CI stage `sim-slow-2` runs the same test (`make test-smoke-py`) after its own tests, with a wall-time budget of 90 seconds, on pushes to `master` and on pull requests with the `ci:full` label. See [the CI fast lane](../dev/ci-fast-lane.md).
+The CI stage `solve` runs the same test (`make test-smoke-py`) after its own tests, with a wall-time budget of 90 seconds, on pushes to `master` and on pull requests with the `ci:full` label. See [the CI fast lane](../dev/ci-fast-lane.md).
