@@ -265,6 +265,13 @@ stages:
       - "tests/spec/__init__.py"
       - "tests/spec/test_ring.py"
       - "uv.lock"
+  sim-pipeline:
+    # The simulator tests that run a whole calibration or fit pipeline (SIM_PIPELINE_TESTS in the Makefile). They
+    # play every fit map several times, so on their own they take a stage's time. Only a push to `master` runs
+    # them: a pull request skips this stage, as it has no `paths` and its command does nothing. Same setup and
+    # limits as `sim`.
+    run: UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-pipeline JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax" JAX_COMPILATION_CACHE_MAX_SIZE=536870912 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=2 ./scripts/ci/stage-memory.sh sim-pipeline timeout -s INT -k 10 300 make test-sim-pipeline-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-pipeline stage stopped after its limit of 300 s" >&2; exit "$rc"; }
+    run-pull-request: echo "sim-pipeline runs only on master"
   sim-slow:
     # The slowest simulator test files (SIM_SLOW_TESTS in the Makefile), run beside `sim` so that neither stage
     # comes near its limit when several runs share the CI machine. Apart from
