@@ -63,20 +63,27 @@ def closure(test_paths: list[str]) -> set[str]:
         if path in seen:
             continue
         seen.add(path)
-        for module in _imports(path):
-            parts = module.split(".")
-            # Importing a module also runs the __init__ of each parent package.
-            for end in range(1, len(parts) + 1):
-                found = _module_file(".".join(parts[:end]))
-                if found:
-                    todo.append(found)
-        for parent in path.parents:
-            if parent == ROOT:
-                break
-            conftest = parent / "conftest.py"
-            if conftest.is_file():
-                todo.append(conftest)
+        todo.extend(dependencies(path))
     return {str(path.relative_to(ROOT)) for path in seen}
+
+
+def dependencies(path: Path) -> list[Path]:
+    """The files one file pulls in directly: its imports, their parent packages and its conftest files."""
+    found: list[Path] = []
+    for module in _imports(path):
+        parts = module.split(".")
+        # Importing a module also runs the __init__ of each parent package.
+        for end in range(1, len(parts) + 1):
+            file = _module_file(".".join(parts[:end]))
+            if file:
+                found.append(file)
+    for parent in path.parents:
+        if parent == ROOT:
+            break
+        conftest = parent / "conftest.py"
+        if conftest.is_file():
+            found.append(conftest)
+    return found
 
 
 def covers(patterns: list[str], file: str) -> bool:

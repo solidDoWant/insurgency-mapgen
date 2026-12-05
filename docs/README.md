@@ -69,6 +69,7 @@ docs/dev/
   human-trace.md          The anonymised human-trace format and how the simulator reads it.
   build-worker.md          The build worker: its activities, retries and how it starts.
   ci-guard.md              The automatic revert of a red master and the retry of infrastructure failures.
+  ci-fast-lane.md          The short CI run of a pull request and the ci:full label.
 
 docs/acceptance/
   phase-1.md               The owner's checklist for phase 1: measure.

@@ -58,6 +58,8 @@ stages:
     # when `unit`, `sim` and `solve` peaked together (sim alone: 4.9 GB before,
     # 4.3 GB after, 4 workers).
     run: UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-unit JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax" JAX_COMPILATION_CACHE_MAX_SIZE=209715200 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=3 ./scripts/ci/stage-memory.sh unit timeout -k 10 300 make test-unit-py || { rc=$?; [ "$rc" -ne 124 ] || echo "unit stage stopped after its limit of 300 s" >&2; exit "$rc"; }
+    # A pull request runs the fast lane (scripts/ci/fast-lane.sh); master, and a PR labeled ci:full, run the whole stage.
+    run-pull-request: UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-unit JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax" JAX_COMPILATION_CACHE_MAX_SIZE=209715200 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=3 ./scripts/ci/stage-memory.sh unit timeout -k 10 300 ./scripts/ci/fast-lane.sh unit make test-unit-py || { rc=$?; [ "$rc" -ne 124 ] || echo "unit stage stopped after its limit of 300 s" >&2; exit "$rc"; }
   sim:
     # The JAX simulator tests (tests/sim, the puppet brain tests and the generate tests that play the simulator), except the files of `sim-slow`, apart from
     # `unit` so that a change to a compiled JAX function, which misses the saved
@@ -65,6 +67,8 @@ stages:
     # limits as `unit`; see the comment there. `sim` and `sim-slow` use 3 workers each: with
     # `unit` they run at once in one pod, and two sets of 8 JAX workers ran the pod out of memory.
     run: UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax" JAX_COMPILATION_CACHE_MAX_SIZE=209715200 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=3 ./scripts/ci/stage-memory.sh sim timeout -k 10 300 make test-sim-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim stage stopped after its limit of 300 s" >&2; exit "$rc"; }
+    # A pull request runs the fast lane (scripts/ci/fast-lane.sh); master, and a PR labeled ci:full, run the whole stage.
+    run-pull-request: UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax" JAX_COMPILATION_CACHE_MAX_SIZE=209715200 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=3 ./scripts/ci/stage-memory.sh sim timeout -k 10 300 ./scripts/ci/fast-lane.sh sim make test-sim-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim stage stopped after its limit of 300 s" >&2; exit "$rc"; }
     # A pull request runs this stage only when it changes a file the tests can reach: the import
     # closure of the stage's tests, its data and the build inputs. A master run always runs it
     # (it fills the golden cache). tests/ci checks the list against the imports.
@@ -170,6 +174,8 @@ stages:
     # OOM-killed the sidecar. The calibration tests that share one fitted report run in one
     # xdist group (--dist loadgroup), so the report is built once, not once per worker.
     run: UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-slow JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax" JAX_COMPILATION_CACHE_MAX_SIZE=209715200 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=2 ./scripts/ci/stage-memory.sh sim-slow timeout -k 10 300 make test-sim-slow-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-slow stage stopped after its limit of 300 s" >&2; exit "$rc"; }
+    # A pull request runs the fast lane (scripts/ci/fast-lane.sh); master, and a PR labeled ci:full, run the whole stage.
+    run-pull-request: UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-slow JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax" JAX_COMPILATION_CACHE_MAX_SIZE=209715200 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=2 ./scripts/ci/stage-memory.sh sim-slow timeout -k 10 300 ./scripts/ci/fast-lane.sh sim-slow make test-sim-slow-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-slow stage stopped after its limit of 300 s" >&2; exit "$rc"; }
     # A pull request runs this stage only when it changes a file the tests can reach: the import
     # closure of the stage's tests, its data and the build inputs. A master run always runs it
     # (it fills the golden cache). tests/ci checks the list against the imports.
@@ -308,6 +314,8 @@ stages:
     # slow runner cannot push `unit` past its limit. They use no JAX, so 4
     # workers add no memory pressure beside the 4 + 4 of `unit` and `sim`.
     run: UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-solve PYTEST_WORKERS=4 ./scripts/ci/stage-memory.sh solve timeout -k 10 300 make test-solve-py || { rc=$?; [ "$rc" -ne 124 ] || echo "solve stage stopped after its limit of 300 s" >&2; exit "$rc"; }
+    # A pull request runs the fast lane (scripts/ci/fast-lane.sh); master, and a PR labeled ci:full, run the whole stage.
+    run-pull-request: UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-solve PYTEST_WORKERS=4 ./scripts/ci/stage-memory.sh solve timeout -k 10 300 ./scripts/ci/fast-lane.sh solve make test-solve-py || { rc=$?; [ "$rc" -ne 124 ] || echo "solve stage stopped after its limit of 300 s" >&2; exit "$rc"; }
     # A pull request runs this stage only when it changes a file the tests can reach: the import
     # closure of the stage's tests, its data and the build inputs. A master run always runs it
     # (it fills the golden cache). tests/ci checks the list against the imports.
@@ -385,6 +393,8 @@ stages:
   scripts:
     # The agent, CI and check scripts' tests; they don't use the mapgen venv.
     run: make test-scripts
+    # A pull request runs the fast lane (scripts/ci/fast-lane.sh); master, and a PR labeled ci:full, run the whole stage.
+    run-pull-request: ./scripts/ci/fast-lane.sh scripts make test-scripts
   trace-package:
     # Installs packages/mapgen-trace with pip into a bare Python 3.12 venv (no
     # mapgen, no JAX) and runs its `check` and `convert` on the version 2
