@@ -1721,6 +1721,10 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
 
     if (g_measureState == MEASURE_TELEPORT)
     {
+        if (GrenadeWaitClear(client, now))
+        {
+            return Plugin_Changed;
+        }
         float still[3] = {0.0, 0.0, 0.0};
         TeleportEntity(client, g_tryStation[t], angles, still);
         if (g_tryKind[t] == MEASURE_RELOAD || g_tryKind[t] == MEASURE_WALL || g_tryKind[t] == MEASURE_SLIDE
