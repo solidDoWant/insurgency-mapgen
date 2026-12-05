@@ -31,7 +31,7 @@ from mapgen.build.models import (
 from mapgen.build.puppet_rack import count_puppet_racks
 from mapgen.build.puppet_stuck import count_puppet_stuck
 from mapgen.build.stuck import count_stuck_episodes
-from mapgen.build.telemetry import parse_round
+from mapgen.build.telemetry import RoundTelemetry, parse_round
 from mapgen.model.botlog import parse_log
 
 GAME = "insurgency"
@@ -691,6 +691,23 @@ def log_minutes(lines: Sequence[str]) -> float:
     return max(0.0, stamps[-1] - stamps[0]) / 60 if stamps else 0.0
 
 
+def game_rounds(round_lines: Sequence[str], timescale: int, telemetry: RoundTelemetry | None = None) -> list[GameRound]:
+    """Each game round in a round's log lines, in log order, with its game minutes from the log's stamps.
+
+    ``telemetry`` is ``parse_round(round_lines)`` when the caller has it already."""
+    parsed = parse_round(round_lines) if telemetry is None else telemetry
+    return [
+        GameRound(
+            stages_reached=g.stages_reached,
+            captures=g.captures,
+            winner=g.winner,
+            ended=g.ended,
+            minutes=round(log_minutes(round_lines[g.start : g.end]) * timescale, 2),
+        )
+        for g in parsed.game_rounds
+    ]
+
+
 def split_rounds(lines: Sequence[str], windows: Sequence[tuple[float, float]]) -> list[list[str]]:
     """Give each log line to the round whose ``(start, end)`` wall-clock window holds its time stamp.
 
@@ -799,16 +816,7 @@ def round_result(
         security_bots=bots.teams.get(SECURITY, 0),
         insurgent_bots=bots.teams.get(INSURGENT, 0),
         stages_reached=telemetry.stages_reached,
-        game_rounds=[
-            GameRound(
-                stages_reached=g.stages_reached,
-                captures=g.captures,
-                winner=g.winner,
-                ended=g.ended,
-                minutes=round(log_minutes(round_lines[g.start : g.end]) * timescale, 2),
-            )
-            for g in telemetry.game_rounds
-        ],
+        game_rounds=game_rounds(round_lines, timescale, telemetry),
         captures=telemetry.captures,
         waves=telemetry.waves,
         caches=telemetry.caches,

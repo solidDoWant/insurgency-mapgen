@@ -40,7 +40,7 @@ import time
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, Final, cast
 
@@ -54,7 +54,7 @@ from scipy.stats import CensoredData, ecdf, kendalltau, wasserstein_distance
 
 from mapgen.analyze.output import dumps
 from mapgen.build.models import RoundResult
-from mapgen.build.playtest import ROUND_LOGS, round_file
+from mapgen.build.playtest import ROUND_LOGS, game_rounds, round_file
 from mapgen.build.rules import ROUND_SERVER, ServerRules, rule_mismatches, rule_values, sent_rules
 from mapgen.build.suspect import suspect_reasons
 from mapgen.geometry.collision import CollisionMesh
@@ -472,15 +472,37 @@ def _stored_suspect(
     return flagged + tuple(r for r in found if r not in flagged)
 
 
-def first_game_round(entry: dict[str, Any]) -> dict[str, Any] | None:
-    """The first game round of a summary round, or ``None`` for a summary written before game rounds were listed.
+def first_game_round(entry: dict[str, Any], log: Path | None = None) -> dict[str, Any] | None:
+    """The first game round of a summary round, or ``None`` when neither the summary nor the round's log has one.
 
     The simulator plays one game round, so the fit compares it with the first game round of each engine round.
+    A summary written before game rounds were listed holds the captures of every game round in one list, so its
+    game rounds are read from the round's server `log` the way the build service reads them. The first game round
+    that was played counts (`_played`).
     """
     game_rounds = entry.get("game_rounds")
-    if isinstance(game_rounds, list) and game_rounds and isinstance(game_rounds[0], dict):
-        return game_rounds[0]
-    return None
+    if game_rounds is None and log is not None:
+        game_rounds = _logged_game_rounds(log, entry.get("timescale"))
+    if not isinstance(game_rounds, list) or not all(isinstance(g, dict) for g in game_rounds):
+        return None
+    return next((g for i, g in enumerate(game_rounds) if _played(g, last=i == len(game_rounds) - 1)), None)
+
+
+def _played(game: dict[str, Any], *, last: bool) -> bool:
+    """Whether a game round was played: it ended on a `Round_Win` line or ran to the end of the log. An open game
+    round that another one follows was restarted before anything ended it, as the game does once at map start."""
+    return last or game.get("ended") != "open"
+
+
+def _logged_game_rounds(log: Path, timescale: object) -> list[dict[str, Any]] | None:
+    """The game rounds of a round's server log; ``None`` without the log or a timescale."""
+    if not isinstance(timescale, int) or isinstance(timescale, bool) or timescale < 1:
+        return None
+    try:
+        lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return None
+    return [asdict(g) for g in game_rounds(lines, timescale)] or None
 
 
 def load_run(directory: Path, stages: int) -> EngineRun:
@@ -507,7 +529,7 @@ def load_run(directory: Path, stages: int) -> EngineRun:
         samples, _ = _read_samples(directory / f"telemetry-{index}.jsonl")
         if not samples:
             raise CalibrationError(f"{directory}: telemetry-{index}.jsonl has no samples")
-        game = first_game_round(entry)
+        game = first_game_round(entry, directory / round_file(ROUND_LOGS, index))
         captures = [
             _finite(c.get("t"), f"{directory} round {index} capture", 1e7)
             for c in (game or entry).get("captures") or []

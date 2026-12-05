@@ -44,6 +44,43 @@ def test_the_fit_reads_the_first_game_round_of_each_engine_round(tmp_path: Path)
     assert record.objective_seconds == (20.0,)
 
 
+def _plugin_line(second: int, event: str) -> str:
+    return f"L 12/02/2026 - 10:00:{second:02d}: mapgen_telemetry {event}"
+
+
+def test_a_summary_without_game_rounds_takes_the_first_game_round_from_its_server_log(tmp_path: Path) -> None:
+    write_run(tmp_path, "m", "run-1", 1, capture=None, shift=0.0)
+    folder = tmp_path / "m" / "run-1"
+    # The game restarts once at map start; the attackers take two objectives and lose; the game restarts and they
+    # take the first one again.
+    log = [
+        _plugin_line(0, "stage_start i=0"),
+        _plugin_line(0, "stage_start i=0"),
+        _plugin_line(10, "captured i=0 team=2 t=40.00"),
+        _plugin_line(11, "stage_start i=1"),
+        _plugin_line(30, "captured i=1 team=2 t=100.00"),
+        'L 12/02/2026 - 10:00:40: Team "#Team_Insurgent" triggered "Round_Win"',
+        _plugin_line(45, "stage_start i=0"),
+        _plugin_line(50, "captured i=0 team=2 t=20.00"),
+    ]
+    (folder / "server-logs.log").write_text("\n".join(log) + "\n")
+    path = folder / "summary.json"
+    document = json.loads(path.read_text())
+    document["rounds"][0].update(
+        minutes=4.0,
+        timescale=4,
+        captures=[{"stage": 0, "t": 40.0}, {"stage": 1, "t": 100.0}, {"stage": 0, "t": 20.0}],
+    )
+    path.write_text(json.dumps(document))
+    runs, _, _ = load_engine_runs(tmp_path, "m", 3)
+    record = runs[0].rounds[0]
+    # Two objectives, as the simulator's one game round counts them; that game round ended 40 wall seconds in
+    # at timescale 4, so the third objective was open for 160 - 100 game seconds (the summary keeps game minutes
+    # to two decimals, 0.6 s).
+    assert record.objective_seconds == (40.0, 60.0)
+    assert record.censored_seconds == pytest.approx(60.0, abs=0.6)
+
+
 def test_the_report_phase_logs_a_line_for_each_map_and_each_chunk(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
