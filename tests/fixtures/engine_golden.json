@@ -7,7 +7,7 @@
     },
     {
       "name": "aim_range",
-      "status": "pending"
+      "status": "measured"
     },
     {
       "expected": 0.0781,

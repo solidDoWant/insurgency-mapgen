@@ -177,6 +177,8 @@ def test_the_committed_golden_values_read_and_guard_the_aim_test() -> None:
     assert results["aim"] == "missing"
     assert _results(compare(golden, {}, _aim(False)))["aim"] == "mismatch"
     assert _results(compare(golden, {}, _aim(True)))["aim"] == "ok"
+    # The aim-distance test is measured too: a check without its document fails.
+    assert results["aim_range"] == "missing"
     assert results["fire.weapon_m590.cycle_seconds"] == "missing"
     assert results["reload.weapon_m4a1.empty.seconds"] == "pending"
 
