@@ -410,6 +410,15 @@ def _scripted_attack(
     return orders, new
 
 
+def _best_area(cand: Any, row: Any, cost: Any) -> Any:
+    """Per bot (P x Z candidates), the candidate slot seen longest ago, then nearest, then lowest; -1 for none."""
+    oldest = jnp.where(cand, row[None, :], jnp.inf).min(axis=1)
+    cand = cand & (row[None, :] == oldest[:, None])
+    nearest = jnp.where(cand, cost, jnp.inf).min(axis=1)
+    cand = cand & (cost == nearest[:, None])
+    return jnp.where(cand.any(axis=1), jnp.argmax(cand, axis=1), -1).astype(jnp.int32)
+
+
 class Sweep(NamedTuple):
     """The sweep's part of the attack state after one call."""
 
@@ -422,10 +431,11 @@ class Sweep(NamedTuple):
 def _sweep(
     tables: AttackTables, obs: TeamObservations, st: AttackState, *, begin: Any, sweeping: Any, route: Any
 ) -> Sweep:
-    """The zone sweep: every living attacker marks the zone areas it sees; then each sweeping bot, in player
-    order, that has no target, stands in it, or whose unseen target was seen, picks the zone area seen longest
-    ago (an area never seen first), nearest by walking distance, the lowest area id on a tie, among the areas
-    it can walk to that no other bot is heading for (any area when all are taken)."""
+    """The zone sweep: every living attacker marks the zone areas it sees; then each sweeping bot that has no
+    target, stands in it, or whose unseen target was seen, picks the zone area seen longest ago (an area never
+    seen first), nearest by walking distance, the lowest area id on a tie, among the areas it can walk to that
+    no other bot is heading for (any area when all are taken). Two bots that want the same area: the nearer
+    gets it, the lower player on a tie, and the other picks again."""
     now = obs.time
     live = obs.alive & obs.active
     stage = _stage(obs)
@@ -455,25 +465,28 @@ def _sweep(
     reached = obs.nav_area == zone[safe]
     found = jnp.isneginf(st.sweep_picked) & (row[safe] > -jnp.inf)
     need = sweeping & ((target < 0) | reached | found)
-    slots = jnp.arange(zone.shape[0])
-
-    def pick(i: Any, chosen: Any) -> Any:
-        others = jnp.where(jnp.arange(chosen.shape[0]) == i, -1, chosen)
-        claimed = (slots[None, :] == others[:, None]).any(axis=0)
-        reach = valid & jnp.isfinite(cost[i])
-        free = reach & ~claimed
-        cand = jnp.where(free.any(), free, reach)
-        oldest = jnp.where(cand, row, jnp.inf).min()
-        cand = cand & (row == oldest)
-        nearest = jnp.where(cand, cost[i], jnp.inf).min()
-        cand = cand & (cost[i] == nearest)
-        best = jnp.where(cand.any(), jnp.argmax(cand), -1).astype(jnp.int32)
-        return jnp.where(need[i], chosen.at[i].set(best), chosen)
-
-    # The team is a few players: a Python loop unrolls, where a device loop would cost the GPU a copy a pass.
-    target = target.astype(jnp.int32)
-    for i in range(target.shape[0]):
-        target = pick(i, target)
+    reach = valid[None, :] & jnp.isfinite(cost)
+    players = jnp.arange(target.shape[0])
+    slots = jnp.arange(width)
+    target = jnp.where(need, -1, target).astype(jnp.int32)
+    claimed = ((target[:, None] == slots[None, :]) & (target >= 0)[:, None]).any(axis=0)
+    pending = need
+    # Each pass, every bot still to pick names its best free area, and each named area goes to the nearest of
+    # the bots that named it (the lowest player on a tie). A pass places at least one bot while a free area
+    # is left, so the zone's width in passes places them all; the passes run over the zone, not the team, so
+    # the play loop stays the same size for any team.
+    for _ in range(width):
+        best = _best_area(reach & ~claimed[None, :] & pending[:, None], row, cost)
+        named = (best[:, None] == slots[None, :]) & (best >= 0)[:, None]
+        closest = jnp.where(named, cost, jnp.inf).min(axis=0)
+        winners = named & (cost == closest[None, :])
+        winner = jnp.argmax(winners, axis=0)
+        won = (best >= 0) & (winner[jnp.maximum(best, 0)] == players)
+        target = jnp.where(won, best, target)
+        pending = pending & ~won
+        claimed = claimed | winners.any(axis=0)
+    # Bots left over when every area they can walk to is taken share one.
+    target = jnp.where(pending, _best_area(reach, row, cost), target).astype(jnp.int32)
     picked = jnp.where(need, row[jnp.maximum(target, 0)], st.sweep_picked)
     return Sweep(seen_at, target, picked, source)
 
