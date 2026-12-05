@@ -7,8 +7,8 @@ A full calibration run takes a long time. A problem such as a memory limit that 
 ## What the test does
 
 1. It copies the fixture map `fixture_checkpoint` under three names. It writes engine telemetry for each map.
-2. It runs `mapgen sim calibrate` with two maps to fit and one held-out map. It uses a population multiplier of 1, 1 generation and 3 rounds. It uses a new, empty sim-cache.
-3. It runs the command again on the same cache with the smallest fit. This run must read the maps and the walk tables from the cache.
+2. It runs `mapgen sim calibrate` with two maps to fit and one held-out map. It uses a population multiplier of 1, 1 generation and 2 rounds. It uses a new, empty sim-cache.
+3. It runs the command again on the same cache, on two maps, with the smallest fit. This run must read the maps and the walk tables from the cache.
 4. It compares the wall time and the peak memory of the whole run with the budgets.
 
 The test uses no game files and no corpus.

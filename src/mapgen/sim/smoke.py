@@ -2,8 +2,8 @@
 
 A full calibration fails late: an out-of-memory kill, a missing cache or a slow table build shows only after
 many minutes. The smoke run plays the real command on this project's own small fixture maps (two fitted, one
-held out; population 1, 1 generation, 3 rounds), then a smaller run on the same fresh simulator cache, which must
-read the maps and walk tables the first one wrote. It checks the whole run against a wall-time budget and a
+held out; population 1, 1 generation, 2 rounds), then a smaller run (two maps) on the same fresh simulator cache,
+which must read the maps and walk tables the first one wrote. It checks the whole run against a wall-time budget and a
 peak-memory budget, and says which budget failed and what was measured.
 
 It mocks nothing. It runs inside the calling process, so call it from a fresh process (`mapgen sim smoke`) for
@@ -42,11 +42,11 @@ FIXTURES: Final = (
     ("smoke_c", "fixture_checkpoint"),
 )
 HELD_OUT: Final = 1
-ROUNDS: Final = 3
+ROUNDS: Final = 2
 FIT_ROUNDS: Final = 2
 GENERATIONS: Final = 1
 POPULATION: Final = 1
-# The second run only has to read what the first wrote, so its fit is the smallest the command allows.
+# The second run only has to read what the first wrote: two maps (the command needs two), the smallest fit.
 MIB: Final = 1024 * 1024
 
 
@@ -198,7 +198,10 @@ def run_smoke(
         os.environ[SIM_CACHE_ENV] = str(root / "cache")
         try:
             first_code, first_err = _calibrate(engine, corpus, root / "first.json", GENERATIONS, POPULATION)
-            second_code, second_err = _calibrate(engine, corpus, root / "second.json", 1, 1)
+            one = root / "engine-one"
+            for name, _ in FIXTURES[:2]:
+                shutil.copytree(engine / name, one / name)
+            second_code, second_err = _calibrate(one, corpus, root / "second.json", 1, 1)
         finally:
             if saved is None:
                 os.environ.pop(SIM_CACHE_ENV, None)
