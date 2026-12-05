@@ -12,6 +12,8 @@ play at the same time (a lane plays its runs one after the other):
 - ``aim``, ``aim-range`` then ``fire-control``: the aim test (``mapgen_puppet_measure_wall``:
   ``AIM_ROUNDS`` standing rounds at each of the views of ``AIM_VIEWS``), the aim-distance test and the
   fire-control test, which needs two puppets.
+- ``grenade``: the grenade steps of each throwable of ``THROWABLES``: the throws, the cancels and the
+  drop on death. A death try needs a teammate next to the body, so the run starts two puppets.
 
 The aim-distance test (``mapgen_puppet_measure_aim_range``) checks the brain's aim rule in the engine.
 The check draws ``AIM_RANGE_SHOTS`` aim offsets for each wall distance of ``AIM_RANGE_DISTANCES`` with
@@ -68,7 +70,9 @@ AIM_RANGE_SHOTS = 60
 # The seed of the drawn offsets: the same plan gives the same offsets, so a check can be repeated.
 AIM_RANGE_SEED = 1041
 TIMESCALE = 4
-LANES = 3
+# The measurement lanes share the weapons; the aim lane and the grenade lane are fixed work.
+MEASURE_LANES = 2
+LANES = MEASURE_LANES + 2
 # The plugin's limit on mapgen_puppet_measure_weapons.
 MAX_WEAPONS = 8
 # The views of the aim test, ``PITCH YAW`` in degrees: the four yaws, level and 20 degrees up.
@@ -86,8 +90,16 @@ BODY_STEPS = ("jump", "mantle", "rack_kit")
 AIM_RUN = "aim"
 AIM_RANGE_RUN = "aim-range"
 FIRE_CONTROL_RUN = "fire-control"
+GRENADE_RUN = "grenade"
+# The throwables of the stock kits that a player throws by hand, as the theater lists them
+# (``docs/design/game-mechanics.md``, Throwables), and those of them that start a fire.
+THROWABLES = ("weapon_anm14", "weapon_f1", "weapon_m18", "weapon_m67", "weapon_m84", "weapon_molotov")
+FIRE_THROWABLES = ("weapon_anm14", "weapon_molotov")
+GRENADE_STEPS = ("grenade", "grenade_cancel", "grenade_death")
+# The death tries need a teammate puppet next to the body.
+GRENADE_PUPPETS = 2
 # Every run name a plan can hold; the build service serves only the files of these runs.
-RUN_NAMES = ("measure-1", "measure-2", AIM_RUN, AIM_RANGE_RUN, FIRE_CONTROL_RUN)
+RUN_NAMES = ("measure-1", "measure-2", AIM_RUN, AIM_RANGE_RUN, FIRE_CONTROL_RUN, GRENADE_RUN)
 # The plugin's last line of every run, the fire-control test's included, whether it passed or failed.
 MEASURE_END = "mapgen_puppet measure_done "
 # The line the plugin writes when a step ends, whatever its status.
@@ -129,6 +141,8 @@ AIM_SECONDS = 131
 # Not yet measured: 5 walls of 60 shots half a game second apart, with reloads and settles.
 AIM_RANGE_SECONDS = 60
 FIRE_CONTROL_SECONDS = 71
+# Not yet measured: 13 tries for each throwable, each a settle, a hold and up to a fuse or a watch.
+GRENADE_SECONDS = 180
 
 
 class EngineCheckError(ValueError):
@@ -248,7 +262,7 @@ def _split_measure_work(weapons: Mapping[str, str]) -> list[tuple[list[str], lis
     body steps, longest first, each going to the lane with the least work so far (ties go to the lower
     lane). A body step goes only to a lane that has a weapon, because a run needs one.
     """
-    count = min(LANES - 1, len(weapons))
+    count = min(MEASURE_LANES, len(weapons))
     load = [float(RUN_START_SECONDS)] * count
     lane_weapons: list[list[str]] = [[] for _ in range(count)]
     for name in sorted(weapons, key=lambda name: (-weapon_seconds(weapons[name]), name)):
@@ -303,6 +317,17 @@ def plan(weapons: Mapping[str, str], slots: Mapping[str, tuple[int, int]] | None
         convars=(("mapgen_puppet_measure", "1"), ("mapgen_puppet_measure_fire_control", "1")),
     )
     lanes.append([aim, aim_range, fire_control])
+    grenade = EngineRun(
+        name=GRENADE_RUN,
+        puppets=GRENADE_PUPPETS,
+        convars=(
+            ("mapgen_puppet_measure", "1"),
+            ("mapgen_puppet_measure_steps", ",".join(GRENADE_STEPS)),
+            ("mapgen_puppet_measure_grenades", ",".join(THROWABLES)),
+            ("mapgen_puppet_measure_fire", ",".join(FIRE_THROWABLES)),
+        ),
+    )
+    lanes.append([grenade])
     return lanes
 
 
@@ -318,6 +343,8 @@ def planned_seconds(lane: Sequence[EngineRun], weapons: Mapping[str, str]) -> fl
             total += AIM_RANGE_SECONDS
         elif run.name == FIRE_CONTROL_RUN:
             total += FIRE_CONTROL_SECONDS
+        elif run.name == GRENADE_RUN:
+            total += GRENADE_SECONDS
         else:
             steps = convars["mapgen_puppet_measure_steps"].split(",")
             total += sum(STEP_COST_SECONDS[step] for step in steps if step not in WEAPON_STEPS)

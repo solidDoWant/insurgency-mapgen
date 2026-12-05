@@ -48,13 +48,14 @@ def _runs(lanes: list[list[EngineRun]]) -> dict[str, EngineRun]:
     return {run.name: run for lane in lanes for run in lane}
 
 
-def test_the_check_uses_at_most_three_round_servers() -> None:
+def test_the_check_uses_at_most_four_round_servers() -> None:
     lanes = plan(WEAPONS)
-    assert len(lanes) == 3
+    assert len(lanes) == 4
     assert [[run.name for run in lane] for lane in lanes] == [
         ["measure-1"],
         ["measure-2"],
         ["aim", "aim-range", "fire-control"],
+        ["grenade"],
     ]
 
 
@@ -121,9 +122,13 @@ def test_a_sniper_or_shotgun_costs_more_to_plan_than_a_rifle() -> None:
     assert weapon_seconds("shotgun") > weapon_seconds("smg")
 
 
-def test_one_weapon_needs_only_two_round_servers() -> None:
+def test_one_weapon_needs_only_three_round_servers() -> None:
     lanes = plan({"weapon_m4a1": "rifle"})
-    assert [[run.name for run in lane] for lane in lanes] == [["measure-1"], ["aim", "aim-range", "fire-control"]]
+    assert [[run.name for run in lane] for lane in lanes] == [
+        ["measure-1"],
+        ["aim", "aim-range", "fire-control"],
+        ["grenade"],
+    ]
 
 
 def test_every_run_plays_at_timescale_4() -> None:
@@ -142,11 +147,13 @@ def test_the_aim_run_holds_four_yaws_at_two_pitches_with_five_standing_rounds_pe
     assert sorted(convars["mapgen_puppet_measure_weapons"].split(",")) == sorted(WEAPONS)
 
 
-def test_the_fire_control_run_starts_two_puppets_and_the_others_one() -> None:
+def test_the_fire_control_and_grenade_runs_start_two_puppets_and_the_others_one() -> None:
     runs = _runs(plan(WEAPONS))
     assert runs["fire-control"].puppets == 2
     assert _convars(runs["fire-control"])["mapgen_puppet_measure_fire_control"] == "1"
-    assert {name: run.puppets for name, run in runs.items() if name != "fire-control"} == {
+    # A grenade death try needs a teammate next to the body.
+    assert runs["grenade"].puppets == 2
+    assert {name: run.puppets for name, run in runs.items() if name not in ("fire-control", "grenade")} == {
         "measure-1": 1,
         "measure-2": 1,
         "aim": 1,
@@ -191,6 +198,19 @@ def test_the_golden_file_names_the_weapons_the_check_measures() -> None:
     named = {entry["name"].split(".")[1] for entry in golden["values"] if entry["name"].startswith("fire.")}
     assert set(weapons) == named
     assert plan(weapons)
+
+
+def test_the_grenade_run_measures_every_throwable_the_golden_file_names() -> None:
+    golden = json.loads(GOLDEN_FILE.read_text(encoding="utf-8"))
+    named = {entry["name"].split(".")[1] for entry in golden["values"] if entry["name"].startswith("grenade")}
+    convars = _convars(_runs(plan(WEAPONS))["grenade"])
+    assert convars["mapgen_puppet_measure"] == "1"
+    assert convars["mapgen_puppet_measure_steps"].split(",") == ["grenade", "grenade_cancel", "grenade_death"]
+    assert set(convars["mapgen_puppet_measure_grenades"].split(",")) == named
+    # The molotov and the incendiary grenade start a fire; the plugin reports fire only for these.
+    assert convars["mapgen_puppet_measure_fire"].split(",") == ["weapon_anm14", "weapon_molotov"]
+    # The grenade run plays no weapon step, so it does not need the weapon table.
+    assert "mapgen_puppet_measure_weapons" not in convars
 
 
 def test_the_cache_key_changes_with_the_vmf_and_with_the_compile_image() -> None:
