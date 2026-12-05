@@ -3,7 +3,8 @@
 A map can break a `func_breakable` when a stage's objective falls, for example a dock that a cache's
 `OnDestroyed` output breaks. The shipped nav still holds the areas on that brush, so a route over them
 leads into the gap. An area is on the brush when a point from 1 to `STAND_DEPTH` units under its centre, in
-steps of 1 unit, lies inside one of the brush's brushes: a dock's deck can be 4 units thick. From the stage after the objective's, those areas are gone.
+steps of 1 unit, lies inside one of the brush's brushes: a dock's deck can be 4 units thick. From the stage
+after the objective's, those areas are gone.
 
 The entity links are read from srctools' entity outputs: any output of an objective's entity (the cache,
 the control point or the capture zone, by targetname) whose input is `Break` and whose target names a
