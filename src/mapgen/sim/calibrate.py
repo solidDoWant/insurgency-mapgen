@@ -735,6 +735,7 @@ def fit_loss(
     budget: Callable[[], int] | None = None,
     compile_ahead: bool = True,
     concurrency: int | None = None,
+    on_terms: Callable[[dict[str, npt.NDArray[np.float64]]], None] | None = None,
 ) -> Callable[[npt.NDArray[np.float64]], npt.NDArray[np.float64]]:
     """The fit's loss over a population: a (parameters, candidates) array gives one loss per candidate, the
     sum over the fit maps of each EMD on `FIT_CELL` cells divided by that map's engine spread (`spreads`).
@@ -766,7 +767,10 @@ def fit_loss(
     the maps' loops are released, when the budget cannot hold the maps that start the next population, after
     all of them are scored. Each map adds its own terms, and the terms are summed in the fit maps' order, so
     the losses are the same at any concurrency. A line gives the concurrency and the numbers that set it, and
-    each map logs a line when it starts and when it is scored."""
+    each map logs a line when it starts and when it is scored.
+
+    `on_terms`, when given, gets each map's terms (one per candidate) by map name after every population;
+    they add up to the losses."""
     if chunk is not None and chunk < 1:
         raise CalibrationError(f"the fit chunk must be at least one candidate, not {chunk}")
     if concurrency is not None and concurrency < 1:
@@ -850,9 +854,9 @@ def fit_loss(
         )
         parts = serially(vectors) if workers == 1 else together(vectors, workers)
         # The maps' terms are added in the fit maps' order, so the loss does not depend on the order maps finish in.
-        totals = np.zeros(len(vectors), dtype=np.float64)
-        for part in parts:
-            totals += part
+        totals = sum(parts, np.zeros(len(vectors), dtype=np.float64))
+        if on_terms is not None:
+            on_terms({m.name: part for m, part in zip(fit_maps, parts, strict=True)})
         if log is not None:
             for total in totals:
                 log.evaluated(float(total), began)
@@ -1234,6 +1238,96 @@ def calibrate(
             " model, fitted to the bots.",
             "Simulated agents never get stuck, so the stuck-episode EMD is null.",
         ],
+    }
+
+
+NOISE_SCHEMA_NAME: Final = "fit-noise"
+NOISE_SCHEMA_VERSION: Final = 1
+
+
+def default_vector() -> list[float]:
+    """The middle of every parameter's range: the candidate to measure when no report gives one."""
+    return [(lo + hi) / 2 for _, lo, hi in PARAMETERS]
+
+
+def _std(values: Sequence[float]) -> float:
+    return float(np.std(np.asarray(values, dtype=np.float64), ddof=1)) if len(values) > 1 else 0.0
+
+
+def measure_fit_noise(
+    maps: Sequence[MapInput],
+    *,
+    rounds: Sequence[int],
+    repeats: int,
+    seed: int = FIT_SEED,
+    split_seed: int = SPLIT_SEED,
+    held_out: int = HELD_OUT,
+    warm_start: object | None = None,
+    fit_chunk: int | None = None,
+    fit_concurrency: int | None = None,
+    seconds: dict[int, float] | None = None,
+) -> dict[str, object]:
+    """Score one fixed candidate `repeats` times with the seeds `seed`, `seed + 1`, ... at each value of
+    `rounds` (simulated rounds per fit evaluation) on the fit maps, to show how noisy the fit's loss is.
+
+    The candidate is the fitted vector of the report `warm_start`, else `default_vector()`. The maps are
+    filtered and split as `calibrate` does. Per value the document gives every loss, their mean
+    and standard deviation (n - 1), and the same per fit map. `seconds`, when given, gets the wall time of each
+    value; it stays out of the document, so the same inputs give the same bytes."""
+    if repeats < 1 or not rounds or any(r < 1 for r in rounds):
+        raise CalibrationError("the noise measurement needs at least one repeat and rounds of at least 1")
+    kept = [replace(m, runs=tuple(r for r in m.runs if not r.suspect_reasons)) for m in maps]
+    by_name = {m.name: m for m in kept if m.runs}
+    if len(by_name) != len(kept) or len(by_name) < 2:
+        raise CalibrationError("the noise measurement needs at least two maps with different names")
+    fit_names, _ = split(sorted(by_name), split_seed, held_out)
+    spreads = {n: _spread(by_name[n]) for n in sorted(by_name)}
+    candidate = default_vector() if warm_start is None else _warm_vector(warm_start)[0]
+    column = np.asarray(candidate, dtype=np.float64).reshape(-1, 1)
+    values: list[dict[str, object]] = []
+    for count in rounds:
+        began = time.perf_counter()
+        losses: list[float] = []
+        terms: dict[str, list[float]] = {n: [] for n in fit_names}
+        for k in range(repeats):
+            seen: dict[str, npt.NDArray[np.float64]] = {}
+            loss = fit_loss(
+                [by_name[n] for n in fit_names],
+                spreads,
+                rounds=count,
+                seed=seed + k,
+                chunk=fit_chunk,
+                concurrency=fit_concurrency,
+                on_terms=seen.update,
+            )
+            losses.append(float(loss(column)[0]))
+            for n in fit_names:
+                terms[n].append(float(seen[n][0]))
+        elapsed = time.perf_counter() - began
+        if seconds is not None:
+            seconds[count] = elapsed
+        progress(
+            f"noise: {count} rounds, {repeats} seeds: mean loss {np.mean(losses):.4f},"
+            f" standard deviation {_std(losses):.4f}, {elapsed:.1f} s"
+        )
+        values.append(
+            {
+                "fit_rounds": count,
+                "losses": losses,
+                "mean_loss": float(np.mean(losses)),
+                "loss_std": _std(losses),
+                "per_map": {
+                    n: {"mean": float(np.mean(terms[n])), "std": _std(terms[n]), "terms": terms[n]} for n in fit_names
+                },
+            }
+        )
+    return {
+        "schema": {"name": NOISE_SCHEMA_NAME, "version": NOISE_SCHEMA_VERSION},
+        "seed": seed,
+        "repeats": repeats,
+        "split": {"seed": split_seed, "fit": fit_names},
+        "candidate": candidate,
+        "values": values,
     }
 
 
