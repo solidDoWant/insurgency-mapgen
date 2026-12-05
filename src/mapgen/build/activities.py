@@ -45,6 +45,8 @@ from mapgen.build import leader_spots, telemetry
 from mapgen.build import objective as obj
 from mapgen.build import playtest as pt
 from mapgen.build import plugin_source as ps
+from mapgen.build import theater as th
+from mapgen.build import theater_classes as tc
 from mapgen.build.aim import to_json as aim_json
 from mapgen.build.brain import BrainServer, attacker_brain, brain_port, brain_seed, recording_name
 from mapgen.build.compile_log import read_compile_log, spec_ids_of_faults
@@ -1505,8 +1507,10 @@ class BuildActivities:
             )
         folder = self.folder(request.build_id, request.map_name)
         try:
-            lanes = ec.plan(request.weapons)
-        except ec.EngineCheckError as exc:
+            # The measurement puppet buys each weapon with a Security class that can carry it.
+            slots = tc.read_weapon_slots(self.paths.server_root / pt.GAME / th.VPK_NAME, sorted(request.weapons))
+            lanes = ec.plan(request.weapons, slots)
+        except (ec.EngineCheckError, th.TheaterError) as exc:
             raise ApplicationError(str(exc), non_retryable=True) from exc
         result = EngineCheckResult(status="ok")
         plugin = await self._engine_plugin(folder, result)

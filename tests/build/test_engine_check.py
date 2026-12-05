@@ -282,3 +282,23 @@ def test_every_measurement_run_buys_its_kit_from_the_whole_weapon_table() -> Non
     runs = _runs(plan(WEAPONS))
     for name in ("measure-1", "measure-2"):
         assert _convars(runs[name])["mapgen_puppet_measure_kit"].split(",") == sorted(WEAPONS)
+
+
+def test_each_measurement_run_names_the_squad_slot_of_each_weapon_a_class_can_carry() -> None:
+    slots = {"weapon_m249": (1, 2), "weapon_m4a1": (0, 0), "weapon_m40a1": (0, 1)}
+    runs = _runs(plan(WEAPONS, slots))
+    named: dict[str, str] = {}
+    for name in ("measure-1", "measure-2"):
+        convars = _convars(runs[name])
+        weapons = convars["mapgen_puppet_measure_weapons"].split(",")
+        value = convars["mapgen_puppet_measure_classes"]
+        entries = dict(entry.split("=") for entry in value.split(",")) if value else {}
+        # A run names only its own weapons, and leaves out a weapon that no class can carry.
+        assert set(entries) <= set(weapons)
+        named.update(entries)
+    assert named == {"weapon_m249": "1:2", "weapon_m4a1": "0:0", "weapon_m40a1": "0:1"}
+
+
+def test_without_the_theater_the_runs_keep_the_puppets_class() -> None:
+    runs = _runs(plan(WEAPONS))
+    assert all(_convars(runs[name])["mapgen_puppet_measure_classes"] == "" for name in ("measure-1", "measure-2"))
