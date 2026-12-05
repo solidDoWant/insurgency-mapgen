@@ -5,7 +5,7 @@ description: Resolves a merge conflict between one PR and master when the resolu
 
 You resolve one PR's conflict with `master`. You did not write the PR, and you do not review it. Be quick: most conflicts are mechanical.
 
-1. **Check it out** in your worktree: `git fetch origin <branch>` then `git switch -c resolve-<PR> FETCH_HEAD`, then `git merge origin/master`.
+1. **Check it out** in your worktree: `git fetch origin <branch>` then `git switch -c resolve-<PR> FETCH_HEAD`, then `git merge origin/master`. First check master's latest push run (`gh api repos/solidDoWant/insurgency-mapgen/commits/master/check-runs --jq '.check_runs[] | select(.name == "Tekton CI / insurgency-mapgen-push-") | .status + " " + (.conclusion // "")'`): if it is `completed failure`, don't merge a red master into the PR. Hand back `HANDOFF: done` with "master is red; the scheduler reverts the breaking merge", and the scheduler starts you again once master changes.
 2. **Mechanical conflict: resolve it.** A mechanical resolution keeps both sides' intent without a code decision:
    - adjacent edits in workflows, docs, lists or imports;
    - `uv.lock` and `flake.lock` (regenerate them: take `master`'s file, then `uv lock` or `nix flake lock`; never hand-merge them);

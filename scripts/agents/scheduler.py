@@ -36,6 +36,8 @@ Usage:
   scheduler.py run [--dry-run] [--once]   main loop (dry run: read live
                                           GitHub, print the queue, launch and
                                           write nothing)
+  scheduler.py run --master-guard-dry-run  as run; the master guard only
+                                          logs what it would do
   scheduler.py status                     print state (also sched-status)
   scheduler.py launch-test                run a noop job through the real
                                           claude CLI, then resume it
@@ -62,6 +64,9 @@ import urllib.parse
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import master_guard  # noqa: E402
 
 try:
     import zoneinfo
@@ -160,8 +165,13 @@ DEFAULT_CONFIG = {
     # A stage that reports an infrastructure failure (INFRA_QUEUED_MARK in its report: its build never left the
     # build service's queue) is re-run, not sent to the worker: at most `infra_rerun_max` times for one head, with
     # `infra_rerun_wait_s` between the runs.
-    "infra_rerun_max": 3,
+    # Also a run whose report shows another infrastructure failure (master_guard.INFRA_MARKERS: SidecarOOM, an
+    # evicted pod, an image pull error). A second one on the same head files or updates one `bug` issue.
+    "infra_rerun_max": 1,
     "infra_rerun_wait_s": 300,
+    # Master's push runs (master_guard.py, docs/dev/ci-guard.md): revert the merge that failed a test, retry an
+    # infrastructure failure once. dry_run (or --master-guard-dry-run) logs what it would do and writes nothing.
+    "master_guard": {"enabled": True, "dry_run": False, "every_s": 120, "commits": 10},
     # A worker that handed back `wait-pr` on its own PR after a failed check is not started again for the same
     # failure (same head, same failed check runs) until this many seconds pass.
     "wait_own_pr_s": 1800,
@@ -282,6 +292,9 @@ class PR:
     # PipelineRun they belong to; the scheduler adds "assertion" from the stage report (classify_failures).
     failed_runs: list = field(default_factory=list)
     body: str = ""
+    # {check_id, run, url} of the failed required check run (the PipelineRun itself), else None. Its report names
+    # infrastructure failures (SidecarOOM, an evicted pod) that stop a run before any stage reports.
+    failed_pipeline: dict | None = None
 
     def verdicts(self) -> list:
         return [r for r in self.reviews if r.verdict]
@@ -521,6 +534,10 @@ def parse_pr(node: dict, cfg: dict) -> PR:
         for c in contexts
         if c["status"] == "COMPLETED" and c["conclusion"] in FAILED_CONCLUSIONS and c["name"] != cfg["required_check"]
     ]
+    failed_pipeline = next(({"check_id": c.get("databaseId"), "run": pipelinerun_from_url(c.get("detailsUrl")) or run,
+                             "url": c.get("detailsUrl")}
+                            for c in required if c["status"] == "COMPLETED" and c["conclusion"] in ("FAILURE", "TIMED_OUT")),
+                           None)
     reviews = []
     for r in node["reviews"]["nodes"]:
         if actor_login(r.get("author")) not in cfg["pr_authors"]:
@@ -543,6 +560,7 @@ def parse_pr(node: dict, cfg: dict) -> PR:
         check=check,
         failed_runs=failed,
         body=node.get("body") or "",
+        failed_pipeline=failed_pipeline,
     )
 
 
@@ -724,6 +742,68 @@ class GitHub:
     def comment(self, number: int, body: str) -> None:
         assert not body.lstrip().startswith("/pm"), "agents never start a comment with /pm"
         self._write(f"comment #{number}: {body[:80]}", "issue", "comment", str(number), "-R", self.cfg["repo"], "--body", body)
+
+    # Master's runs (master_guard) ----------------------------------------
+
+    def master_commits(self, count: int) -> list[str]:
+        out = self._gh("api", f"repos/{self.cfg['repo']}/commits?sha=master&per_page={int(count)}", "--jq", ".[].sha")
+        return out.split()
+
+    def commit_check_runs(self, sha: str) -> list[dict]:
+        out = self._gh("api", "--paginate", "--slurp", f"repos/{self.cfg['repo']}/commits/{sha}/check-runs?per_page=100")
+        return [run for page in json.loads(out) for run in page.get("check_runs", [])]
+
+    def commit_prs(self, sha: str) -> list[dict]:
+        """The merged PRs a master commit came from (a squash merge has one)."""
+        out = self._gh("api", f"repos/{self.cfg['repo']}/commits/{sha}/pulls")
+        return [{"number": p["number"], "title": p.get("title") or "", "body": p.get("body") or ""}
+                for p in json.loads(out) if p.get("merged_at")]
+
+    def pr_merge_commit(self, pr: int) -> tuple[str, str | None]:
+        out = json.loads(self._gh("pr", "view", str(pr), "--repo", self.cfg["repo"], "--json", "state,mergeCommit"))
+        return out["state"], (out.get("mergeCommit") or {}).get("oid")
+
+    def create_pr(self, branch: str, title: str, body: str) -> int:
+        self._write(f"open PR {branch}: {title[:60]}", "pr", "create", "-R", self.cfg["repo"], "--base", "master",
+                    "--head", branch, "--title", title, "--body", body)
+        if self.dry_run:
+            return 0
+        out = self._gh("pr", "view", branch, "--repo", self.cfg["repo"], "--json", "number", "--jq", ".number")
+        return int(out.strip())
+
+    def reopen_issue(self, issue: int, body: str) -> None:
+        self._write(f"reopen #{issue}", "issue", "reopen", str(issue), "-R", self.cfg["repo"], "--comment", body)
+
+    def retest_commit(self, sha: str, run: str) -> None:
+        """Starts master's push run again: PaC takes a `/retest` comment on a pushed commit."""
+        name = run.removeprefix("Tekton CI / ")
+        self._write(f"/retest {name} on {sha[:10]}", "api", "-X", "POST",
+                    f"repos/{self.cfg['repo']}/commits/{sha}/comments", "-f", f"body=/retest {name} branch:master")
+
+    def file_or_update_issue(self, title: str, body: str, labels: list[str]) -> int | None:
+        """Comments on the open issue with this exact title, or files it."""
+        out = self._gh("issue", "list", "-R", self.cfg["repo"], "--state", "open", "--search", f'"{title}" in:title',
+                       "--json", "number,title")
+        same = [i["number"] for i in json.loads(out) if i["title"] == title]
+        if same:
+            self.comment(min(same), body)
+            return min(same)
+        args = ["issue", "create", "-R", self.cfg["repo"], "--title", title, "--body", body]
+        for label in labels:
+            args += ["--label", label]
+        self._write(f"file issue: {title}", *args)
+        return None
+
+
+class GuardPort:
+    """What master_guard needs: GitHub's reads and writes, plus the scheduler's revert branch."""
+
+    def __init__(self, github, open_revert_pr):
+        self._github = github
+        self.open_revert_pr = open_revert_pr
+
+    def __getattr__(self, name):
+        return getattr(self._github, name)
 
 
 # --------------------------------------------------------------------------
@@ -1545,7 +1625,7 @@ def find_marker(marker: str) -> int | None:
 class Scheduler:
     def __init__(self, repo_dir: Path, dry_run: bool = False, github: GitHub | None = None,
                  claude_bin: str | None = None, log_dir: Path | None = None, state_dir: Path | None = None,
-                 out=sys.stdout):
+                 out=sys.stdout, master_guard_dry_run: bool = False):
         self.repo = repo_dir
         self.pm = repo_dir / ".pm"
         self.cfg = load_config(self.pm / "scheduler.json")
@@ -1564,6 +1644,8 @@ class Scheduler:
         self.last_plan: Plan | None = None
         self.last_queue: list = []
         self.heads: dict = {}  # pr -> head sha, from the latest snapshot
+        self.reports: dict = {}
+        self.master_guard_dry_run = master_guard_dry_run or dry_run or self.cfg["master_guard"]["dry_run"]
 
     # State and logging -------------------------------------------------
 
@@ -2131,24 +2213,29 @@ class Scheduler:
         otherwise be re-run are read, once per check run (cached in state). If the report
         can't be read, the run is re-run as before."""
         cache = self.state.setdefault("ci_logs", {})
-        seen = set()
+        seen: set = set()
+        self.reports: dict = {}  # check run id -> report, read at most once per poll
         for pr in snap.prs.values():
             if pr.check != "failure":
                 continue
+            pipe = pr.failed_pipeline
+            if pipe and pipe.get("check_id") is not None and self.infra_report(pr, pipe["check_id"], seen, cache):
+                # The run itself shows an infrastructure failure: every failed stage of it is one too, and a run
+                # stopped before any stage reported is re-run by its own name.
+                for f in pr.failed_runs:
+                    f["infra"] = True
+                if not pr.failed_runs:
+                    pr.failed_runs.append({"name": self.cfg["required_check"], "url": pipe.get("url"),
+                                           "run": pipe.get("run"), "check_id": pipe["check_id"],
+                                           "conclusion": "FAILURE", "infra": True})
+                continue
             for f in pr.failed_runs:
                 job = f.get("check_id")
-                if job is None or "engine-check" not in f["name"]:
+                if job is None:
                     continue
-                key = f"infra:{job}"
-                seen.add(key)
-                if key not in cache:
-                    try:
-                        cache[key] = is_infra_queue_failure(self.github.stage_report(job))
-                    except Exception as err:  # noqa: BLE001 - unreadable report: treat it as a real failure
-                        self.event("github_error", op="stage_report", pr=pr.number, check=job, error=str(err)[:300])
-                        continue
-                    self.event("ci_log_classified", pr=pr.number, check=job, name=f["name"], infra=cache[key])
-                f["infra"] = cache[key]
+                infra = self.infra_report(pr, job, seen, cache)
+                if infra is not None:
+                    f["infra"] = infra
         for pr in snap.prs.values():
             if not (pr.auto_merge and pr.check == "failure"):
                 continue
@@ -2161,7 +2248,7 @@ class Scheduler:
                 seen.add(str(job))
                 if str(job) not in cache:
                     try:
-                        cache[str(job)] = is_assertion_failure(self.github.stage_report(job))
+                        cache[str(job)] = is_assertion_failure(self.report(job))
                     except Exception as err:  # noqa: BLE001 - unreadable log: fall back to a re-run
                         self.event("github_error", op="stage_report", pr=pr.number, check=job, error=str(err)[:300])
                         continue
@@ -2169,6 +2256,88 @@ class Scheduler:
                 f["assertion"] = cache[str(job)]
         for job in set(cache) - seen:
             cache.pop(job)
+
+    # Master's runs -----------------------------------------------------
+
+    def guard_master(self) -> None:
+        """Reverts a merge that turned master's CI red and retries an infrastructure failure once
+        (master_guard.py). Its state lives in the scheduler state, so a restart does not revert twice."""
+        cfg = self.cfg["master_guard"]
+        if not cfg["enabled"] or not self.due("master_guard", cfg["every_s"]):
+            return
+        dry = self.master_guard_dry_run
+
+        def log(kind: str, **fields) -> None:
+            self.event(kind, **fields)
+            if dry or kind == "master_guard_retry":
+                self.say(f"{kind}: " + (fields.get("line") or json.dumps(fields, sort_keys=True)))
+
+        port = GuardPort(self.github, self.open_revert_pr)
+        guard = master_guard.MasterGuard(port, self.state.setdefault("master_guard", {}), cfg, log, dry_run=dry)
+        try:
+            guard.step()
+        except Exception as err:  # noqa: BLE001 - GitHub or git hiccup: the next poll tries again
+            self.event("github_error", op="master_guard", error=str(err)[:500])
+
+    def open_revert_pr(self, sha: str, title: str, body: str) -> tuple[int, str]:
+        """Pushes a branch that reverts `sha` on top of master and opens its PR. Never pushes to master."""
+        branch = f"revert/auto-{sha[:10]}-master"
+        path = self.repo / ".claude" / "worktrees" / f"revert-{sha[:10]}"
+        self.git("fetch", "-q", "origin")
+        self.git("worktree", "add", "--detach", str(path), "origin/master")
+        try:
+            self.git("-C", str(path), "revert", "--no-edit", sha)
+            self.git("-C", str(path), "push", "-q", "origin", f"HEAD:refs/heads/{branch}")
+            head = self.git("-C", str(path), "rev-parse", "HEAD").stdout.strip()
+        finally:
+            self.git("worktree", "remove", "--force", str(path), check=False)
+        return self.github.create_pr(branch, title, body), head
+
+    def report_repeated_infra_failures(self, snap: Snapshot) -> None:
+        """Files or updates one `bug` issue when a PR head's run failed for infrastructure reasons again after
+        its re-run (the flake rule in docs/agents/planner.md). The PR then goes to its worker as before."""
+        for pr in snap.prs.values():
+            record = self.state.get("infra_reruns", {}).get(str(pr.number), {})
+            if (pr.check != "failure" or not pr.failed_runs or not all(f.get("infra") for f in pr.failed_runs)
+                    or record.get("sha") != pr.head_sha or record.get("count", 0) < self.cfg["infra_rerun_max"]
+                    or record.get("bug")):
+                continue
+            runs = sorted({f.get("run") or "?" for f in pr.failed_runs})
+            body = (f"PR #{pr.number} failed for infrastructure reasons again on {pr.head_sha[:10]} after its "
+                    f"re-run, so it is not re-run again.\n\n- re-run: " + ", ".join(f"`{r}`" for r in runs)
+                    + "\n- the first run is in the PR's checks")
+            try:
+                self.github.file_or_update_issue(master_guard.INFRA_BUG_TITLE, body, ["bug", "ci-health"])
+                record["bug"] = True
+                self.event("infra_bug", pr=pr.number, sha=pr.head_sha, runs=runs)
+            except Exception as err:  # noqa: BLE001 - the next poll tries again
+                self.event("github_error", op="infra_bug", pr=pr.number, error=str(err)[:300])
+
+    def report(self, check_id: int) -> str:
+        if check_id not in self.reports:
+            try:
+                self.reports[check_id] = self.github.stage_report(check_id)
+            except Exception as err:  # noqa: BLE001 - remembered for this poll, raised to each caller
+                self.reports[check_id] = err
+        found = self.reports[check_id]
+        if isinstance(found, Exception):
+            raise found
+        return found
+
+    def infra_report(self, pr, check_id: int, seen: set, cache: dict) -> bool | None:
+        """True when a failed check run's report shows an infrastructure failure (cached per check run);
+        None when the report can't be read (then it counts as a real failure)."""
+        key = f"infra:{check_id}"
+        seen.add(key)
+        if key not in cache:
+            try:
+                report = self.report(check_id)
+            except Exception as err:  # noqa: BLE001 - unreadable report: treat it as a real failure
+                self.event("github_error", op="stage_report", pr=pr.number, check=check_id, error=str(err)[:300])
+                return None
+            cache[key] = is_infra_queue_failure(report) or master_guard.infra_reason(report) is not None
+            self.event("ci_log_classified", pr=pr.number, check=check_id, infra=cache[key])
+        return cache[key]
 
     # Housekeeping ------------------------------------------------------
 
@@ -2316,6 +2485,9 @@ class Scheduler:
         blocked_by = ("STOP" if stop else "PAUSE" if pause else f"usage limit until {iso(limit_until)}" if limited
                       else f"maintenance: {maintenance}" if maintenance else None)
 
+        if not (stop or pause):
+            self.guard_master()
+
         # CI re-runs need no slot.
         if not blocked_by:
             for pr_n, run_ids, names in plan.reruns:
@@ -2333,6 +2505,9 @@ class Scheduler:
                 except Exception as err:  # noqa: BLE001
                     self.event("github_error", op="rerun", pr=pr_n, error=str(err)[:300])
                     self.state["ci_reruns"][str(pr_n)] = {"sha": sha, "jobs": names, "at": iso(now), "failed": True}
+
+        if not blocked_by:
+            self.report_repeated_infra_failures(snap)
 
         seen_undone = set(self.state["planner"].get("seen_undone", []))
         for pr_n in plan.undone:
@@ -2533,10 +2708,13 @@ def main(argv=None) -> int:
     ap.add_argument("command", choices=["run", "status", "launch-test"], nargs="?", default="run")
     ap.add_argument("--dry-run", action="store_true", help="read live GitHub, print the queue; launch/write nothing")
     ap.add_argument("--once", action="store_true", help="one poll, then exit")
+    ap.add_argument("--master-guard-dry-run", action="store_true",
+                    help="the master guard logs the reverts and retries it would make and writes nothing")
     ap.add_argument("--repo-dir", type=Path, default=DEFAULT_REPO_DIR)
     ap.add_argument("--state-dir", type=Path, help="state directory (default REPO/.pm/scheduler)")
     args = ap.parse_args(argv)
-    sched = Scheduler(args.repo_dir.resolve(), dry_run=args.dry_run, state_dir=args.state_dir)
+    sched = Scheduler(args.repo_dir.resolve(), dry_run=args.dry_run, state_dir=args.state_dir,
+                      master_guard_dry_run=args.master_guard_dry_run)
     if args.command == "status":
         print(sched.status_text())
         return 0

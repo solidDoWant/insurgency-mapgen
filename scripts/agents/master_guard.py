@@ -1,0 +1,302 @@
+"""Keeps master green: reverts the merge that turned master's CI red, and retries a run that failed for
+infrastructure reasons once.
+
+The scheduler calls `MasterGuard.step` on every poll. The rules are in docs/dev/ci-guard.md:
+
+- The newest finished push run of master decides. A test failure (a stage failed: a pytest failure, a non-zero
+  test exit or a stage stopped at its time limit) opens a revert PR for the first red merge commit, arms
+  auto-merge on it (squash, like every change) and reopens the issue that merge closed.
+- One revert at a time. When the revert's own master run fails a test too, the guard stops and files one
+  `needs-human` issue with both runs. It stays stopped until `stopped` is removed from its state.
+- An infrastructure failure (SidecarOOM, an evicted or killed pod, an image pull error, a queue timeout) is
+  retried once; a second one on the same commit files or updates one `bug` issue. It never reverts.
+- A cancelled run is neither retried nor reverted.
+
+The guard never pushes to master and never changes repository settings. With `dry_run` it logs what it would
+do and writes nothing.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Any, Callable, Protocol
+
+PUSH_CHECK = "Tekton CI / insurgency-mapgen-push-"
+STAGE_PREFIX = "stage: "
+
+# Signs in a run's or a stage's report that the cluster, not the code, stopped it.
+INFRA_MARKERS = (
+    ("sidecaroom", "SidecarOOM"),
+    ("oomkilled", "pod killed (OOM)"),
+    ("evicted", "pod evicted"),
+    ("pipelineruntimeout", "run stopped at the wall time"),
+    ("imagepullbackoff", "image pull error"),
+    ("errimagepull", "image pull error"),
+    ("infra: build queued", "queue timeout"),
+    ("queue timeout", "queue timeout"),
+)
+
+FAILED = {"failure", "timed_out", "startup_failure", "action_required"}
+CLOSING_RE = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)[ \t]*:?[ \t]+#(\d+)", re.I)
+NODE_ID_RE = re.compile(r"(?:^|\s)(?:FAILED|ERROR) (\S+\.py::\S+)")
+INFRA_BUG_TITLE = "ci: infrastructure failure repeated on one commit"
+
+
+class GuardGitHub(Protocol):
+    def master_commits(self, count: int) -> list[str]: ...
+    def commit_check_runs(self, sha: str) -> list[dict]: ...
+    def commit_prs(self, sha: str) -> list[dict]: ...
+    def pr_merge_commit(self, pr: int) -> tuple[str, str | None]: ...
+    def open_revert_pr(self, sha: str, title: str, body: str) -> tuple[int, str]: ...
+    def arm_auto_merge(self, pr: int, sha: str) -> None: ...
+    def reopen_issue(self, issue: int, body: str) -> None: ...
+    def set_status(self, issue: int, status: str, remove: list) -> None: ...
+    def retest_commit(self, sha: str, run: str) -> None: ...
+    def file_or_update_issue(self, title: str, body: str, labels: list[str]) -> int | None: ...
+
+
+def run_name(check: dict) -> str:
+    match = re.search(r"/pipelineruns/([^/?#]+)", check.get("details_url") or "")
+    return match.group(1) if match else str(check.get("id"))
+
+
+def report_text(check: dict) -> str:
+    out = check.get("output") or {}
+    return "\n".join(str(out.get(k) or "") for k in ("title", "summary", "text"))
+
+
+def infra_reason(text: str) -> str | None:
+    """The infrastructure failure a report shows, or None."""
+    low = text.lower()
+    return next((reason for marker, reason in INFRA_MARKERS if marker in low), None)
+
+
+def failing_tests(text: str) -> list[str]:
+    """The pytest node IDs of the `FAILED` and `ERROR` lines in a report, in order, once each."""
+    return list(dict.fromkeys(NODE_ID_RE.findall(text)))
+
+
+def latest_by_name(runs: list[dict]) -> dict[str, dict]:
+    """The newest check run of each name (a retried run adds check runs with the same names)."""
+    out: dict[str, dict] = {}
+    for run in sorted(runs, key=lambda r: r.get("id") or 0):
+        out[run["name"]] = run
+    return out
+
+
+def classify(runs: list[dict]) -> dict:
+    """What master's push run on one commit says: {"kind", ...}.
+
+    kind is "pending" (no finished push run), "success", "cancelled", "infra" (with "reason") or "test" (with
+    "stages": [{name, url, tests}]). A failed run with no failed stage and no infrastructure sign stopped
+    before any test ran, so it counts as an infrastructure failure."""
+    latest = latest_by_name(runs)
+    push = latest.get(PUSH_CHECK)
+    if not push or push.get("status") != "completed":
+        return {"kind": "pending"}
+    base = {"run": run_name(push), "url": push.get("details_url") or ""}
+    conclusion = (push.get("conclusion") or "").lower()
+    if conclusion in ("success", "neutral", "skipped"):
+        return {"kind": "success", **base}
+    if conclusion == "cancelled":
+        return {"kind": "cancelled", **base}
+    stages = [
+        r
+        for name, r in sorted(latest.items())
+        if name.startswith(STAGE_PREFIX) and (r.get("conclusion") or "").lower() in FAILED
+    ]
+    reason = infra_reason(report_text(push)) or next(
+        (infra_reason(report_text(r)) for r in stages if infra_reason(report_text(r))), None
+    )
+    if reason:
+        return {"kind": "infra", "reason": reason, **base}
+    if not stages:
+        return {"kind": "infra", "reason": "the run failed before any stage reported", **base}
+    return {
+        "kind": "test",
+        **base,
+        "stages": [
+            {
+                "name": r["name"].removeprefix(STAGE_PREFIX),
+                "url": r.get("details_url") or base["url"],
+                "tests": failing_tests(report_text(r)),
+            }
+            for r in stages
+        ],
+    }
+
+
+def infra_runs(runs: list[dict]) -> list[str]:
+    """The names of the push runs on one commit that failed for infrastructure reasons, oldest first."""
+    found = []
+    for push in sorted((r for r in runs if r["name"] == PUSH_CHECK), key=lambda r: r.get("id") or 0):
+        if push.get("status") != "completed" or (push.get("conclusion") or "").lower() not in FAILED:
+            continue
+        verdict = classify([r for r in runs if r["name"] != PUSH_CHECK] + [push])
+        if verdict["kind"] == "infra":
+            found.append(run_name(push))
+    return found
+
+
+def closed_issues(body: str) -> list[int]:
+    return sorted({int(n) for n in CLOSING_RE.findall(body or "")})
+
+
+def failure_text(verdict: dict) -> str:
+    lines = []
+    for stage in verdict.get("stages", []):
+        tests = ", ".join(f"`{t}`" for t in stage["tests"]) or "not named in the stage report; see the log"
+        lines.append(f"- stage `{stage['name']}`: {tests} ([log]({stage['url']}))")
+    lines.append(f"- run: [{verdict['run']}]({verdict['url']})")
+    return "\n".join(lines)
+
+
+class MasterGuard:
+    """One step per scheduler poll. `state` is the guard's part of the scheduler state (kept across restarts)."""
+
+    def __init__(self, gh: GuardGitHub, state: dict, cfg: dict, log: Callable[..., Any], dry_run: bool = False):
+        self.gh, self.state, self.cfg, self.log, self.dry_run = gh, state, cfg, log, dry_run
+        for table in ("handled", "retried"):
+            self.state.setdefault(table, {})
+
+    def act(self, what: str, fn: Callable[[], Any]) -> Any:
+        self.log("master_guard", action=what, dry_run=self.dry_run)
+        return None if self.dry_run else fn()
+
+    def step(self) -> None:
+        if self.state.get("stopped"):
+            return
+        commits = self.gh.master_commits(self.cfg.get("commits", 10))
+        verdicts: list[tuple[str, dict, list[dict]]] = []
+        for sha in commits:
+            runs = self.gh.commit_check_runs(sha)
+            verdict = classify(runs)
+            verdicts.append((sha, verdict, runs))
+            if verdict["kind"] not in ("pending", "cancelled"):
+                break
+        if not verdicts:
+            return
+        sha, verdict, runs = verdicts[-1]
+        if self.state.get("revert"):
+            self.follow_revert(commits)
+            if self.state.get("stopped") or self.state.get("revert"):
+                return
+        if verdict["kind"] == "infra":
+            self.retry(sha, verdict, runs)
+        elif verdict["kind"] == "test":
+            self.revert(self.first_red(commits, sha), verdict)
+
+    def first_red(self, commits: list[str], newest_red: str) -> str:
+        """The oldest commit of the run of test-failed commits that ends at `newest_red`: the merge that broke
+        master. Commits whose run is still pending, cancelled or failed for infrastructure reasons are passed
+        over; a green one ends the search."""
+        culprit = newest_red
+        for sha in commits[commits.index(newest_red) + 1 :]:
+            kind = classify(self.gh.commit_check_runs(sha))["kind"]
+            if kind == "success":
+                break
+            if kind == "test":
+                culprit = sha
+        return culprit
+
+    def retry(self, sha: str, verdict: dict, runs: list[dict]) -> None:
+        failed = infra_runs(runs)
+        done = self.state["retried"].get(sha, [])
+        if verdict["run"] in done or self.state["handled"].get(sha) == "infra-bug":
+            return
+        if len(failed) < 2:
+            self.log("master_guard_retry", line=f"retrying {verdict['run']}: {verdict['reason']}")
+            self.act(f"/retest {PUSH_CHECK} on {sha[:10]}", lambda: self.gh.retest_commit(sha, PUSH_CHECK))
+            self.state["retried"][sha] = done + [verdict["run"]]
+            return
+        body = (
+            f"Master's push run failed twice on {sha[:10]} for infrastructure reasons ({verdict['reason']}), "
+            f"so it is not retried again and not reverted.\n\n" + "\n".join(f"- run `{name}`" for name in failed)
+        )
+        self.act(
+            f"file or update the bug issue for {sha[:10]}",
+            lambda: self.gh.file_or_update_issue(INFRA_BUG_TITLE, body, ["bug", "ci-health"]),
+        )
+        self.state["handled"][sha] = "infra-bug"
+
+    def revert(self, sha: str, verdict: dict) -> None:
+        if sha in self.state["handled"]:
+            return
+        if any(r.get("reverted_sha") == sha for r in self.state.get("history", [])):
+            return
+        prs = self.gh.commit_prs(sha)
+        merged = prs[0] if prs else {}
+        issues = closed_issues(merged.get("body") or "")
+        failure = failure_text(verdict)
+        title = f"revert: {(merged.get('title') or sha[:10])[:200]}"
+        body = (
+            f"Master's push run failed a test after {sha[:10]}"
+            + (f" (PR #{merged['number']})" if merged.get("number") else "")
+            + ". This reverts it.\n\n"
+            + failure
+            + "".join(f"\n\nRefs #{n}" for n in issues)
+        )
+        opened = self.act(f"open a revert PR for {sha[:10]}", lambda: self.gh.open_revert_pr(sha, title, body))
+        if opened:
+            pr, head = opened
+            self.act(f"arm auto-merge on revert PR #{pr}", lambda: self.gh.arm_auto_merge(pr, head))
+        else:
+            pr = None
+        note = (
+            f"Reopened: master's push run failed a test after this issue's merge ({sha[:10]}), so it was "
+            f"reverted" + (f" in PR #{pr}" if pr else "") + ".\n\n" + failure
+        )
+        for n in issues:
+            self.act(f"reopen #{n}", lambda n=n: self.gh.reopen_issue(n, note))
+            self.act(
+                f"label #{n} status:todo",
+                lambda n=n: self.gh.set_status(
+                    n, "status:todo", ["status:in-progress", "status:in-review", "status:blocked"]
+                ),
+            )
+        self.state["handled"][sha] = "reverted"
+        if pr and not self.dry_run:
+            self.state["revert"] = {
+                "reverted_sha": sha,
+                "pr": pr,
+                "issues": issues,
+                "run": verdict["run"],
+                "url": verdict["url"],
+            }
+
+    def follow_revert(self, commits: list[str]) -> None:
+        """Waits for the revert PR to merge and for master's run on it; stops on a failed one."""
+        revert = self.state["revert"]
+        if not revert.get("merge_sha"):
+            state, merge_sha = self.gh.pr_merge_commit(revert["pr"])
+            if state == "CLOSED":
+                self.log("master_guard", action=f"revert PR #{revert['pr']} closed unmerged")
+                self.state["revert"] = None
+                return
+            if state != "MERGED" or not merge_sha:
+                return
+            revert["merge_sha"] = merge_sha
+        verdict = classify(self.gh.commit_check_runs(revert["merge_sha"]))
+        if verdict["kind"] in ("pending", "cancelled", "infra"):
+            if verdict["kind"] == "infra":
+                self.retry(revert["merge_sha"], verdict, self.gh.commit_check_runs(revert["merge_sha"]))
+            return
+        self.state.setdefault("history", []).append(revert)
+        self.state["revert"] = None
+        if verdict["kind"] == "success":
+            self.log("master_guard", action=f"revert PR #{revert['pr']} turned master green")
+            return
+        body = (
+            f"The scheduler reverted {revert['reverted_sha'][:10]} after master's push run failed a test, and "
+            f"master's run on the revert (PR #{revert['pr']}, {revert['merge_sha'][:10]}) failed too. The "
+            "scheduler stopped reverting. Find what breaks master, fix or revert it, then remove `stopped` "
+            "from `master_guard` in `.pm/scheduler/state.json`.\n\n"
+            f"- first run: [{revert['run']}]({revert['url']})\n- run on the revert:\n" + failure_text(verdict)
+        )
+        self.act(
+            "file the needs-human issue for a failed revert",
+            lambda: self.gh.file_or_update_issue(
+                "ci: master is still red after an automatic revert", body, ["needs-human", "area:ops", "ci-health"]
+            ),
+        )
+        self.state["stopped"] = {"revert_pr": revert["pr"], "run": verdict["run"]}

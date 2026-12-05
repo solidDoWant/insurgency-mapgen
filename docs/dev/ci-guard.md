@@ -1,0 +1,31 @@
+# Red master: automatic revert and retry
+
+For: people who change the scheduler or CI. The code is in `scripts/agents/master_guard.py`. The scheduler (`scripts/agents/scheduler.py`) runs it every 2 minutes.
+
+## Kinds of failure
+
+The guard reads the check runs of master's newest commit with a finished push run (`Tekton CI / insurgency-mapgen-push-`). It sorts a failed run into one of these kinds:
+
+- Test failure: a `stage: <name>` check run failed. This covers a pytest failure, a test command that exits with an error, and a stage that stopped at its time limit.
+- Infrastructure failure: the report of the run or of a failed stage shows `SidecarOOM`, `OOMKilled`, `Evicted`, `PipelineRunTimeout`, `ImagePullBackOff`, `ErrImagePull` or a queue timeout (`INFRA: build queued`). A run that failed before any stage reported is also an infrastructure failure.
+- Cancelled: the run has the conclusion `cancelled`. The guard does nothing with it.
+
+## Test failure on master
+
+1. The guard finds the merge that broke master. This is the oldest commit in the row of red commits that ends at the newest one. A green commit ends the row.
+2. It pushes the branch `revert/auto-<sha>-master` with `git revert` of that commit. It opens a PR to `master` and arms auto-merge (squash). The PR merges when its CI passes, like every other change. The guard never pushes to `master`.
+3. It reopens each issue that the merged PR closed (`Fixes #N`) and sets it to `status:todo`. The comment names the failed stage, the failed tests by node ID and a link to the log. A test is named only when the stage report prints its `FAILED` line.
+
+The guard handles one revert at a time. It waits until the revert PR merges and master's run on it ends. If that run fails a test too, the guard stops. It files one `needs-human` issue with both runs. To start the guard again, remove `stopped` from `master_guard` in `.pm/scheduler/state.json`.
+
+## Infrastructure failure
+
+The guard retries an infrastructure failure on master once. It posts a `/retest` comment on the commit and logs `retrying <run>: <reason>`. If the second run on the same commit also fails for infrastructure reasons, the guard files one `bug` issue (`ci: infrastructure failure repeated on one commit`), or comments on the open one. It never reverts for an infrastructure failure.
+
+On a PR, the scheduler uses the same signs. It re-runs the PR once (`infra_rerun_max`). After a second infrastructure failure on the same head, it files or updates the same `bug` issue and sends the PR to its worker.
+
+## State and dry run
+
+The guard keeps its state in `.pm/scheduler/state.json` under `master_guard`: the commits it handled, the runs it retried, the open revert and the stop. A restart of the scheduler does not revert a commit twice.
+
+To see what the guard will do without a change on GitHub, start the scheduler with `--master-guard-dry-run`, or set `master_guard.dry_run` to `true` in `.pm/scheduler.json`. The guard then prints each action and writes nothing. Set `master_guard.enabled` to `false` to turn the guard off.
