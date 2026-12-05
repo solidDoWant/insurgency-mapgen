@@ -43,6 +43,39 @@ digest: {{ .Values.image.digest | quote }}
 {{- end }}
 {{- end -}}
 
+{{/* The trace ingest settings of the worker pods; nothing without a bucket. */}}
+{{- define "mapgen.traceEnv" -}}
+{{- $tr := .Values.traces -}}
+{{- if $tr.bucket }}
+- name: MAPGEN_TRACE_BUCKET
+  value: {{ $tr.bucket | quote }}
+{{- if $tr.endpoint }}
+- name: MAPGEN_TRACE_ENDPOINT
+  value: {{ $tr.endpoint | quote }}
+{{- end }}
+{{- if $tr.credentialsSecret }}
+- name: AWS_ACCESS_KEY_ID
+  valueFrom:
+    secretKeyRef:
+      name: {{ $tr.credentialsSecret | quote }}
+      key: AWS_ACCESS_KEY_ID
+- name: AWS_SECRET_ACCESS_KEY
+  valueFrom:
+    secretKeyRef:
+      name: {{ $tr.credentialsSecret | quote }}
+      key: AWS_SECRET_ACCESS_KEY
+{{- end }}
+{{- if $tr.prefix }}
+- name: MAPGEN_TRACE_PREFIX
+  value: {{ $tr.prefix | quote }}
+{{- end }}
+{{- if not (kindIs "invalid" $tr.ingestMinutes) }}
+- name: MAPGEN_TRACE_INGEST_MINUTES
+  value: {{ $tr.ingestMinutes | quote }}
+{{- end }}
+{{- end }}
+{{- end -}}
+
 {{/* The ports every app container serves besides the gateway's HTTP port. */}}
 {{- define "mapgen.ports" -}}
 - name: health
@@ -231,6 +264,7 @@ controllers:
         args: ["worker"]
         env:
           {{- include "mapgen.env" . | nindent 10 }}
+          {{- include "mapgen.traceEnv" . | nindent 10 }}
           {{- if not .Values.worker.keda.enabled }}
           # A fixed Deployment never scales in, so the worker must not exit when idle.
           - name: MAPGEN_WORKER_IDLE_EXIT_AFTER

@@ -42,6 +42,10 @@ Every key is in `deploy/chart/values.yaml`, and `values.schema.json` rejects oth
 | `volumes.simCache` | empty | A claim for the simulator maps. The chart mounts it read-write at `/sim-cache` in the calibration pods and sets `MAPGEN_SIM_CACHE` to it and `MAPGEN_JAX_CACHE` to its `jax` folder. Empty mounts nothing, and each job then builds all the maps again. |
 | `worker.minReplicas`, `worker.baselineMinReplicas`, `worker.engineCheckMinReplicas`, `worker.calibrateMinReplicas` | `0` | The fewest Jobs KEDA keeps running for the default, baseline, engine-check and calibration groups, even with no backlog. `0` keeps none. A kept worker still exits after its idle time, so set the idle exit too. |
 | `worker.idleExitSeconds`, `worker.baselineIdleExitSeconds`, `worker.engineCheckIdleExitSeconds`, `worker.calibrateIdleExitSeconds` | unset | Seconds a worker of that group waits for an activity before it exits, when KEDA is on. Unset leaves the worker's default (300). The chart sets `MAPGEN_WORKER_IDLE_EXIT_AFTER` from it. With KEDA off, the Deployment always gets `0`. |
+| `traces.bucket` | empty | The bucket of the human traces. Empty turns the ingest off. When set, every worker pod gets `MAPGEN_TRACE_BUCKET`. See [Trace ingest](trace-ingest.md). |
+| `traces.endpoint` | empty | The S3 endpoint URL of the bucket (`MAPGEN_TRACE_ENDPOINT`). |
+| `traces.credentialsSecret` | empty | A Secret in the release namespace with the keys `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`. The workers read both from it. |
+| `traces.prefix`, `traces.ingestMinutes` | unset | Optional: `MAPGEN_TRACE_PREFIX` and `MAPGEN_TRACE_INGEST_MINUTES`. Unset keeps the worker's default. |
 | `volumes.serverStorageClass` | empty | The storage class of the per-worker server and Windows client volumes (30 GiB each). Empty uses the cluster default. |
 
 Set `gateway.resources` and `worker.resources` (`cpu`, `memory`) to change the resources of the app containers. The memory request equals the limit, and there is no CPU limit.

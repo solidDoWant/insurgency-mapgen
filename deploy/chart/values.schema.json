@@ -12,6 +12,7 @@
     "gateway",
     "worker",
     "volumes",
+    "traces",
     "route",
     "metrics"
   ],
@@ -386,6 +387,17 @@
             }
           }
         }
+      }
+    },
+    "traces": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "bucket": {"type": "string"},
+        "endpoint": {"type": "string"},
+        "credentialsSecret": {"type": "string"},
+        "prefix": {"type": "string"},
+        "ingestMinutes": {"type": ["integer", "null"], "minimum": 1}
       }
     },
     "volumes": {
