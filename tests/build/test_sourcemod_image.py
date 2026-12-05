@@ -1902,11 +1902,15 @@ def test_the_measurement_turns_off_the_resupply_delay() -> None:
 def test_the_kit_tries_buy_back_the_class_firearms_and_log_their_slots() -> None:
     measure = _measure_source()
     buy = _function_body(measure, "void MeasureBuyKit(int client)")
-    sell = buy.index('FakeClientCommand(client, "inventory_sell_all");')
+    sell = buy.index("MeasureSellKit(client);")
     # The class's firearms are read before the sale and bought after the listed weapons.
     assert buy.index("MeasureListKit(client)") < sell
     assert buy.index("MeasureBuy(client, weapons[w]);") < buy.index("MeasureBuy(client, held[k]);")
     assert sell < buy.index("MeasureBuy(client, weapons[w]);")
+    # The class kit may hold no secondary, so the kit tries each pistol of the theater as well.
+    assert sell < buy.index("MeasureBuy(client, MEASURE_SECONDARIES[k]);")
+    for pistol in ("weapon_m9", "weapon_m45", "weapon_m1911", "weapon_makarov", "weapon_model10"):
+        assert f'"{pistol}"' in measure.split("char MEASURE_SECONDARIES[][] = ", 1)[1].split(";", 1)[0]
     kit = _function_body(measure, "void MeasureKitAct(int client, float now, const char[] map, int uid)")
     assert kit.count("MeasureLogKit(client);") == 2
     assert "GetPlayerWeaponSlot(client, slot)" in _function_body(
@@ -1923,16 +1927,26 @@ def test_a_buy_logs_the_supply_around_it_and_the_puppet_has_supply_to_buy() -> N
     assert reads[0] < command < reads[1]
     assert "g_measureBuySpent = after < before;" in buy
     assert '"mapgen_puppet measure_buy uid=%d weapon=%s id=%d available_before=%d available_after=%d"' in buy
-    raise_supply = _function_body(measure, "void MeasureRaiseSupply(int client)")
-    assert 'SetEntProp(client, Prop_Send, "m_nRecievedTokens", MEASURE_SUPPLY_TOKENS);' in raise_supply
     assert "#define MEASURE_SUPPLY_TOKENS 120" in measure
+    assert "MeasureSupplySettings();" in measure
+
+
+def test_the_puppet_gets_the_supply_that_the_buy_reads_after_selling_its_kit() -> None:
+    measure = _measure_source()
+    sell_kit = _function_body(measure, "void MeasureSellKit(int client)")
+    sale = sell_kit.index('FakeClientCommand(client, "inventory_sell_all");')
+    # The buy compares the cost with the available tokens, and the sale refunds into them, so they are
+    # raised after the sale; the received tokens count only at a spawn.
+    available = sell_kit.index('SetEntProp(client, Prop_Send, "m_nAvailableTokens", MEASURE_SUPPLY_TOKENS);')
+    received = sell_kit.index('SetEntProp(client, Prop_Send, "m_nRecievedTokens", MEASURE_SUPPLY_TOKENS);')
+    assert received < sale < available
     rack = _function_body(
         measure, "void MeasureRackAct(int client, int &buttons, float now, const char[] map, int uid)"
     )
     kit_buy = _function_body(measure, "void MeasureBuyKit(int client)")
     for body in (rack, kit_buy):
-        assert body.index("MeasureRaiseSupply(client);") < body.index('"inventory_sell_all"')
-    assert "MeasureSupplySettings();" in measure
+        assert '"inventory_sell_all"' not in body
+        assert body.index("MeasureSellKit(client);") < body.index("MeasureBuy(client, ")
 
 
 def test_a_resupply_that_gives_a_new_weapon_counts_as_a_refill() -> None:

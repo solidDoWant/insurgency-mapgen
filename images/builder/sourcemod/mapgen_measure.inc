@@ -120,7 +120,7 @@
 //   resupply (in the Security spawn zone: the puppet sells its kit with inventory_sell_all, buys the
 //   weapon into its kit with inventory_buy_weapon and gets it with inventory_resupply, the commands of
 //   tug2's LoadoutSaverSlots.sp; it draws and fires it once, then sends inventory_resupply again). A
-//   resupply try raises the puppet's supply first (MeasureRaiseSupply). It fails with not_in_kit when
+//   resupply try gets supply to buy with after the sale (MeasureSellKit). It fails with not_in_kit when
 //   the puppet's class did not take the weapon, with buy_refused when the game refused the buy (no
 //   supply spent and no firearm in hand), with no_refill when a resupply did not refill (no weapon after
 //   the first, the same weapon with a magazine still short after the second), and with
@@ -2630,14 +2630,24 @@ void MeasureSupplySettings()
     }
 }
 
-// Raises the supply points that the puppet received to MEASURE_SUPPLY_TOKENS before a buy, as tug2's
-// gg2_supply.sp does (m_nRecievedTokens, the game's own spelling). A spawn sets the value from the cvars;
-// the puppet joined before MeasureSupplySettings ran.
-void MeasureRaiseSupply(int client)
+// Sells the puppet's kit and gives it MEASURE_SUPPLY_TOKENS supply points to buy with. The buy
+// (CPlayerInventory::PurchaseWeapon at 0x2b1373 of server_srv.so, sha256
+// 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483) compares the weapon's cost with the inventory's available tokens (offset 8, read by
+// GetAvailableTokens at 0x2ad390), the send prop m_nAvailableTokens that tug2's LoadoutSaverSlots.sp
+// places at inventory +8. The received tokens (offset 12, m_nRecievedTokens, the game's own spelling,
+// which gg2_supply.sp raises before a spawn) and the supply cvars count only at the next spawn, and the
+// sale refunds into the available tokens. So the plugin raises the received tokens as gg2_supply.sp
+// does and then the available tokens after the sale.
+void MeasureSellKit(int client)
 {
     if (GetEntProp(client, Prop_Send, "m_nRecievedTokens") < MEASURE_SUPPLY_TOKENS)
     {
         SetEntProp(client, Prop_Send, "m_nRecievedTokens", MEASURE_SUPPLY_TOKENS);
+    }
+    FakeClientCommand(client, "inventory_sell_all");
+    if (GetEntProp(client, Prop_Send, "m_nAvailableTokens") < MEASURE_SUPPLY_TOKENS)
+    {
+        SetEntProp(client, Prop_Send, "m_nAvailableTokens", MEASURE_SUPPLY_TOKENS);
     }
 }
 
@@ -2739,8 +2749,7 @@ void MeasureRackAct(int client, int &buttons, float now, const char[] map, int u
                 MeasureFail(client, "no_resupply_zone");
                 return;
             }
-            MeasureRaiseSupply(client);
-            FakeClientCommand(client, "inventory_sell_all");
+            MeasureSellKit(client);
             if (MeasureBuy(client, g_tryWeapon[t]) == 0)
             {
                 MeasureFail(client, "give");
@@ -2905,11 +2914,16 @@ void MeasureRackAct(int client, int &buttons, float now, const char[] map, int u
     }
 }
 
+// The pistols of the theater (design/game-mechanics.md, "Weapon numbers from the theater report"), the
+// secondaries a kit try can buy. The game refuses the ones the puppet's class does not allow.
+char MEASURE_SECONDARIES[][] = {"weapon_m9", "weapon_m45", "weapon_m1911", "weapon_makarov", "weapon_model10"};
+
 // Buys the kit of the kit tries: every weapon of mapgen_puppet_measure_kit (or, when it is empty,
 // mapgen_puppet_measure_weapons) in turn, after selling the kit the class gave, then the firearms of
 // that kit again. The game keeps one weapon for each slot the class has room for and refuses the rest.
-// The listed weapons are primaries, so the class's own kit fills the other firearm slots (the
-// secondary): the kit holds a firearm in every firearm slot of the class.
+// The listed weapons are primaries, and the kit the class spawned with may hold no secondary, so the
+// plugin also tries each pistol of MEASURE_SECONDARIES: the kit holds a firearm in every firearm slot
+// that the class can fill.
 void MeasureBuyKit(int client)
 {
     char list[512];
@@ -2926,8 +2940,7 @@ void MeasureBuyKit(int client)
     {
         GetEntityClassname(g_kitWeapons[k], held[k], sizeof(held[]));
     }
-    MeasureRaiseSupply(client);
-    FakeClientCommand(client, "inventory_sell_all");
+    MeasureSellKit(client);
     for (int w = 0; w < count; w++)
     {
         TrimString(weapons[w]);
@@ -2935,6 +2948,10 @@ void MeasureBuyKit(int client)
         {
             MeasureBuy(client, weapons[w]);
         }
+    }
+    for (int k = 0; k < sizeof(MEASURE_SECONDARIES); k++)
+    {
+        MeasureBuy(client, MEASURE_SECONDARIES[k]);
     }
     for (int k = 0; k < owned; k++)
     {
