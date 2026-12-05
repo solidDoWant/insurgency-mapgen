@@ -1,10 +1,10 @@
 """Per-weapon fire cycle, magazines and reload times for the engagement model.
 
 `Gun` holds one weapon's numbers. `GUNS` is the table of the game's weapons. Each value comes from the
-theater (its key path under ``theater/weapons/<weapon>/``), from the measurement puppet's ``measure.json``
-(``mapgen.build.measure``), or is ``None`` where neither holds it yet. Theater values win over measured
-ones; measured values fill what the theater does not hold, mainly the reload times. A weapon whose row has
-a ``None`` in a field the engagement model needs cannot be used yet (`Gun.missing`); tests build their own
+stock theater, read from `mapgen.sim.theater_values` (its key path under ``theater/weapons/<weapon>/``), from
+the measurement puppet's ``measure.json`` (``mapgen.build.measure``), or is ``None`` where neither holds it
+yet. Theater values are fixed inputs and win over measured ones; measured values fill what the theater does
+not hold, mainly the reload times. A weapon whose row has a ``None`` in a field the engagement model needs cannot be used yet (`Gun.missing`); tests build their own
 `Gun` values in code.
 
 Sources of the filled values:
@@ -19,14 +19,20 @@ Sources of the filled values:
 * ``choice``: ``next_magazine.rule`` (one rule for every weapon in the measurement).
 
 Spread, pellets, the range cutoff and the friendly-fire factor (`Gun.spread`, `Gun.pellets`, `Gun.cutoff`,
-`Gun.friendly`) shape where a round goes besides the target (`mapgen.sim.jaxguns.stray_chances`). Spread
-and the friendly-fire factor are fitted in calibration; until then they are 0 (no stray hits) in the table.
+`Gun.friendly`) shape where a round goes besides the target (`mapgen.sim.jaxguns.stray_chances`). The table
+keeps them at their defaults: the engine multiplies the theater ``ballistics/spread`` by a spread factor that
+is not measured yet, the pellet count is the ammunition's ``bulletcount``, which the values file does not
+hold, whether ``ballistics/maxrange`` stops a bullet is not measured, and the friendly-fire factor has no
+theater key.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, fields
-from typing import Final, Literal
+from collections.abc import Mapping
+from dataclasses import dataclass, fields, replace
+from typing import Any, Final, Literal
+
+from mapgen.sim import theater_values
 
 Choice = Literal["fullest", "next"]
 
@@ -72,24 +78,54 @@ class Gun:
         return tuple(f.name for f in fields(self) if f.name in needed and getattr(self, f.name) is None)
 
 
+_VALUES: Final = theater_values.load()
+
+
+def _stock(weapon: str, key: str) -> object:
+    return theater_values.stock_value(_VALUES, "weapons", weapon, key)
+
+
+def theater_cycle(weapon: str, values: Mapping[str, object] = _VALUES) -> float | None:
+    """The stock theater's time between two shots in a values document (`mapgen.sim.theater_values`):
+    60 / ``rounds_per_minute``, or `None` when the theater leaves it unset or 0 (the engine then reads
+    ``fire_cycle``, which the values file does not hold)."""
+    rpm = theater_values.stock_value(values, "weapons", weapon, "rounds_per_minute")
+    return 60 / rpm if isinstance(rpm, int | float) and rpm > 0 else None
+
+
+def _count(weapon: str, key: str) -> int | None:
+    value = _stock(weapon, key)
+    return int(value) if isinstance(value, int | float) else None
+
+
+def _gun(weapon: str, measured_cycle: float | None = None, **measured: Any) -> Gun:
+    """One weapon's row: the fire cycle, magazine and spares from the stock theater values, the measured
+    cycle only where the theater holds none, and the measured reloads."""
+    cycle = theater_cycle(weapon)
+    theater = Gun(
+        cycle=measured_cycle if cycle is None else cycle,
+        magazine=_count(weapon, "ammo_clip/clip_max_rounds"),
+        spares=_count(weapon, "ammo_clip/clip_default"),
+    )
+    return replace(theater, **measured)
+
+
 GUNS: Final[dict[str, Gun]] = {
-    "weapon_m4a1": Gun(cycle=60 / 740, magazine=30, spares=3, chamber=False, tactical=2.843, empty=2.843),
-    "weapon_m249": Gun(cycle=60 / 775, magazine=200, spares=1, chamber=False, tactical=7.187, empty=9.281),
-    "weapon_ump45": Gun(cycle=60 / 600, magazine=25, spares=3, chamber=False, tactical=2.546, empty=2.546),
-    "weapon_m590": Gun(
-        cycle=0.9201,
-        magazine=8,
-        spares=24,
+    "weapon_m4a1": _gun("weapon_m4a1", chamber=False, tactical=2.843, empty=2.843),
+    "weapon_m249": _gun("weapon_m249", chamber=False, tactical=7.187, empty=9.281),
+    "weapon_ump45": _gun("weapon_ump45", chamber=False, tactical=2.546, empty=2.546),
+    "weapon_m590": _gun(
+        "weapon_m590",
+        measured_cycle=0.9201,
         round_by_round=True,
         first_round=1.125,
         per_round=0.7343,
         chamber_time=0.0,
         interrupt=0.953,
     ),
-    "weapon_m40a1": Gun(
-        cycle=1.7677,
-        magazine=5,
-        spares=15,
+    "weapon_m40a1": _gun(
+        "weapon_m40a1",
+        measured_cycle=1.7677,
         round_by_round=True,
         first_round=1.25,
         per_round=0.8125,
@@ -97,9 +133,17 @@ GUNS: Final[dict[str, Gun]] = {
         interrupt=1.515,
     ),
     # The theater holds the magazines; the puppet has not measured these two yet.
-    "weapon_toz": Gun(cycle=None, magazine=6, spares=18, round_by_round=True),
-    "weapon_mosin": Gun(cycle=None, magazine=5, spares=15, round_by_round=True),
+    "weapon_toz": _gun("weapon_toz", round_by_round=True),
+    "weapon_mosin": _gun("weapon_mosin", round_by_round=True),
+    # The stock kit weapons of the engine baselines; the puppet has not measured their reloads yet.
+    "weapon_m16a4": _gun("weapon_m16a4"),
+    "weapon_mk18": _gun("weapon_mk18"),
+    "weapon_m14": _gun("weapon_m14"),
+    "weapon_mp5": _gun("weapon_mp5"),
+    "weapon_akm": _gun("weapon_akm"),
+    "weapon_rpk": _gun("weapon_rpk"),
+    "weapon_sterling": _gun("weapon_sterling"),
 }
 
 
-__all__ = ["GUNS", "Choice", "Gun"]
+__all__ = ["GUNS", "Choice", "Gun", "theater_cycle"]
