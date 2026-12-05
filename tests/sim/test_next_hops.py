@@ -9,6 +9,7 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
+from mapgen.sim import walks
 from mapgen.sim.map import SimArea, SimEdge, SimMap, visibility_matrix
 
 
@@ -133,7 +134,7 @@ def test_a_map_builds_each_targets_walks_once_and_reuses_them(monkeypatch: pytes
     def no_search(*args: object, **kwargs: object) -> None:
         raise AssertionError("the walks were searched again")
 
-    monkeypatch.setattr(nx, "single_source_dijkstra_path", no_search)
+    monkeypatch.setattr(walks, "dijkstra", no_search)
     again_first, again_hops = sim.next_hops(targets[::-1])
     assert (again_first == first[::-1]).all()
     assert (again_hops == hops[::-1]).all()
