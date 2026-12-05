@@ -38,6 +38,25 @@ class StageMemory(unittest.TestCase):
         self.assertEqual(result.returncode, 0)
         self.assertEqual(result.stdout, "hi\n")
 
+    def test_samples_every_stage_container_and_keeps_the_highest_total(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            docker = pathlib.Path(tmp) / "docker"
+            docker.write_text("#!/bin/sh\necho 'stage-a 1.5GiB / 6GiB'\necho 'stage-b 512MiB / 6GiB'\n")
+            docker.chmod(0o755)
+            env = {
+                **os.environ,
+                "PATH": f"{tmp}:{os.environ['PATH']}",
+                "MEMORY_CGROUP_DIR": str(self.cgroup),
+                "MEMORY_SAMPLE_AFTER": "0",
+                "MEMORY_SAMPLE_EVERY": "1",
+            }
+            result = subprocess.run([str(SCRIPT), "sim", "sleep", "2"], env=env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0)
+        self.assertIn(
+            "::: memory during sim: total 2048 MiB (peak so far 2048 MiB): stage-a=1536 stage-b=512",
+            result.stdout,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
