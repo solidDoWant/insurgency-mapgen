@@ -50,6 +50,9 @@
 #define MEASURE_GRENADE_HEALTH 10000
 // How soon after the death the try looks for the dropped grenade.
 #define MEASURE_GRENADE_DROP_SECONDS 0.1
+// The reserve a grenade try gives the puppet of the throwable's ammo type: one throwable, as a kit
+// carries it.
+#define MEASURE_GRENADE_RESERVE 1
 
 // In MEASURE_GRENADE_OVERHAND, MEASURE_GRENADE_UNDERHAND order.
 char MEASURE_GRENADE_MODES[][] = {"overhand", "underhand"};
@@ -164,6 +167,22 @@ void GrenadeReset()
     g_grenadeDamage = 0;
     g_grenadeDropped = false;
     g_grenadeFiresBefore = 0;
+}
+
+// Gives the puppet MEASURE_GRENADE_RESERVE of the given throwable's ammo type; false when the
+// throwable has no ammo type. A throwable has no clip: how many the player carries is its reserve in
+// m_iAmmo (tug2's bm2_respawn.sp spends a healthkit the same way), and the game removes a throwable
+// whose reserve is 0 before it is drawn. The strip leaves m_iAmmo as it was, so without this only a
+// throwable the class kit carried could be drawn, and only until the kit's count was thrown.
+bool GrenadeFillReserve(int client, int weapon)
+{
+    int type = MeasureAmmoType(client, weapon);
+    if (type < 0)
+    {
+        return false;
+    }
+    SetEntProp(client, Prop_Send, "m_iAmmo", MEASURE_GRENADE_RESERVE, _, type);
+    return true;
 }
 
 // Gives a cancel try the weapon it switches to: the weapon the puppet began the run with. Called after

@@ -1751,6 +1751,15 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
                 EquipPlayerWeapon(client, weapon);
                 MeasureLogStep(client, g_tryWeapon[t], "equip", weapon);
             }
+            if (GrenadeKind(g_tryKind[t]))
+            {
+                if (!GrenadeFillReserve(client, weapon))
+                {
+                    MeasureFail(client, "no_ammo_type");
+                    return Plugin_Changed;
+                }
+                MeasureLogStep(client, g_tryWeapon[t], "reserve", weapon);
+            }
             MeasureLogStep(client, g_tryWeapon[t], "switch", MeasureSwitch(client, weapon));
             g_measureNextSwitch = now + MEASURE_SWITCH_SECONDS;
         }
