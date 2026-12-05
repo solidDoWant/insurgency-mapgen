@@ -298,3 +298,32 @@ def test_the_committed_golden_values_hold_the_rack_of_each_source(
 
     assert results(engine) == ["ok", "ok"]
     assert results(wrong) == ["mismatch", "mismatch"]
+
+
+@pytest.mark.parametrize(
+    ("fuse", "kept", "results"),
+    [(5.3906, "yes", ["ok", "ok"]), (4.0, "no", ["mismatch", "mismatch"])],
+)
+def test_the_committed_golden_values_hold_the_frag_fuse_and_the_molotov_cancel(
+    fuse: float, kept: str, results: list[str]
+) -> None:
+    # The engine's values: the frag goes off 5.3906 s after the press of an uncooked overhand throw, and
+    # a molotov put away with a weapon switch stays with the player.
+    golden = json.loads(GOLDEN_FILE.read_text(encoding="utf-8"))
+    measure = {
+        **_measure(),
+        "grenade_fuse": [{"weapon": "weapon_m67", "mode": "overhand", "fuse_seconds": fuse, "fuse_start": None}],
+        "grenade_cancel": [
+            {
+                "weapon": "weapon_molotov",
+                "input": "switch",
+                "tries": 2,
+                "detonated": "no",
+                "kept": kept,
+                "seconds": 0.0156,
+            }
+        ],
+    }
+    report = _results(compare(golden, measure, None))
+    names = ["grenade_fuse.weapon_m67.overhand.fuse_seconds", "grenade_cancel.weapon_molotov.switch.kept"]
+    assert [report[name] for name in names] == results
