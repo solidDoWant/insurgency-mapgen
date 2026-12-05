@@ -460,7 +460,7 @@ def test_the_summary_holds_the_theater_hash_the_playtest_reported() -> None:
         "source": "insurgency_misc_dir.vpk",
     }
     again, _ = run_baseline(Fakes(baseline_results=[played]))
-    assert json.dumps(asdict(again.theater), sort_keys=True) == json.dumps(asdict(summary.theater), sort_keys=True)
+    assert again.theater == summary.theater == theater
 
 
 def test_summary_json_holds_the_queue_seconds_and_is_byte_identical() -> None:

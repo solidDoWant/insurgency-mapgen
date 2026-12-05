@@ -20,11 +20,13 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from srctools.vpk import VPK
 from temporalio.exceptions import ApplicationError
 from temporalio.testing import ActivityEnvironment
 
 from mapgen.build import activities as act
 from mapgen.build import playtest as pt
+from mapgen.build import theater as th
 from mapgen.build.activities import BuildActivities, WorkerPaths, map_result
 from mapgen.build.compile_log import read_compile_log
 from mapgen.build.models import (
@@ -1659,8 +1661,6 @@ THEATER_TEXT = b'"theater"\n{\n\t"weapons"\n\t{\n\t\t"weapon_x"\n\t\t{\n\t\t\t"w
 
 
 def _write_theater_vpk(root: Path, text: bytes) -> None:
-    from srctools.vpk import VPK
-
     (root / "insurgency").mkdir(parents=True, exist_ok=True)
     vpk = VPK(root / "insurgency" / "insurgency_misc_dir.vpk", mode="w")
     vpk.add_file("scripts/theaters/default.theater", text)
@@ -1668,8 +1668,6 @@ def _write_theater_vpk(root: Path, text: bytes) -> None:
 
 
 def test_theater_record_holds_the_merged_hash_of_the_stock_theater(tmp_path: Path) -> None:
-    from mapgen.build import theater as th
-
     _write_theater_vpk(tmp_path, THEATER_TEXT)
     record = pt.theater_record(tmp_path)
 
