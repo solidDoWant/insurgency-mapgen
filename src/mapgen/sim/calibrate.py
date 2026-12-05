@@ -61,7 +61,6 @@ from mapgen.sim.jaxplay import KillLog, Played, SampleLog, kills_of, play_togeth
 from mapgen.sim.jaxstock import FIT_PARAMETERS, FitInputs, fit_inputs, stock_policies
 from mapgen.sim.map import SimMap
 from mapgen.sim.sanity import RoundFlags, flags_block
-from mapgen.sim.xlaflags import set_parallel_codegen
 from mapgen_trace.record import SAMPLE_SECONDS, RoundRecord
 from mapgen_trace.record import objectives as _objectives
 
@@ -930,8 +929,6 @@ def calibrate(
     `confirmation` (from `mapgen.sim.confirm.calibration_input`) is carried into the report unchanged: the
     engine's disagreements with simulated strategies are read next to the fit and do not change it.
     """
-    # Before the first JAX call: XLA reads its flags when the backend starts.
-    set_parallel_codegen()
     log_device()
     start, source = _warm_vector(warm_start) if warm_start is not None else (None, None)
     if max_iterations is None:

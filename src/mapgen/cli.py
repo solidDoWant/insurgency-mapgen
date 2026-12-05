@@ -125,6 +125,7 @@ from mapgen.sim.map import SIM_CACHE_ENV, SimMapError, build_sim_map, read_sim_m
 from mapgen.sim.screen import SCREEN_ROUNDS, ScreenError, SimScreen, read_thresholds, thresholds_from_corpus
 from mapgen.sim.trace import TraceError, convert_trace
 from mapgen.sim.workload import WorkloadError, objective_scenario
+from mapgen.sim.xlaflags import set_parallel_codegen
 from mapgen.spec import findings_document, lint_file, lint_text, parse_spec, render_findings
 from mapgen.spec.lint import load_yaml
 
@@ -1202,6 +1203,9 @@ def _sim_calibrate(arguments: argparse.Namespace) -> int:
         if rebaseline:
             sys.stdout.buffer.write(dumps({"schema": REFIT_SCHEMA, "refit": False, "rebaseline": rebaseline}))
             return 1
+    # Before the first JAX call: XLA reads its flags when the backend starts. Only the fit command sets them,
+    # so other runs and tests keep their compile cache keys.
+    set_parallel_codegen()
     try:
         warm = json.loads(arguments.warm_start.read_text(encoding="utf-8")) if arguments.warm_start else None
         inputs = load_inputs(arguments.engine_dir, arguments.corpus or default_corpus_dir())
