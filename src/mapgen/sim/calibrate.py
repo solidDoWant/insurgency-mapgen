@@ -959,7 +959,7 @@ def fit_loss(
     the floor of its distribution (`floors`, from `spread_floors`) when the spread is lower. Without `floors`, every
     floor is `SPREAD_FLOOR`.
 
-    Each map plays the population in batched loops. Without `chunk`, a batch holds as many candidates as
+    Each map plays the population in batched loops. Without `chunk`, a batch holds (`batch_size`: the population or a power of two, never above the map's previous batch) as many candidates as
     `budget()` bytes (`fit_budget` when not given) hold at the map's per-candidate estimate. Before the map's
     first batch it is the memory XLA plans for the map's loop with one candidate (`candidate_bytes`); after each
     batch it is 1.3 times the growth of the process's peak resident memory divided by its candidates (`next_estimate`;
@@ -1326,9 +1326,11 @@ def _score_map(
     terms = np.zeros(len(vectors), dtype=np.float64)
     first = 0
     grown: int | None = None
+    previous: int | None = None
     while first < len(vectors):
         free = budget()
-        size = min(chunk if chunk is not None else max(1, free // estimate), len(vectors))
+        size = min(chunk, len(vectors)) if chunk is not None else batch_size(free, estimate, len(vectors), previous)
+        previous = size
         batch = list(vectors[first : first + size])
         # A short last batch is filled up to the batch size with the population's first candidates, so it
         # reuses the loop the full batches compiled; their records are dropped. Copies of its own last
@@ -1354,6 +1356,15 @@ def _score_map(
         )
         first += len(batch)
     return terms, estimate, grown
+
+
+def batch_size(free: int, estimate: int, population: int, previous: int | None = None) -> int:
+    """The candidates of the next batch: what `free` bytes hold at `estimate` each, snapped down to the whole
+    population or a power of two, and never above the previous batch of the map. Each batch size is a new array
+    shape, so XLA compiles a new loop for it; a few fixed sizes keep the compiled loop in use as the estimate moves."""
+    fits = max(1, free // max(estimate, 1))
+    size = population if fits >= population else 1 << (fits.bit_length() - 1)
+    return size if previous is None else min(size, previous)
 
 
 def next_estimate(estimate: int, measured: int) -> int:

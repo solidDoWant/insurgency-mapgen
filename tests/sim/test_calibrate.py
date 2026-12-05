@@ -710,3 +710,45 @@ def test_the_estimate_for_a_population_is_the_plan_of_that_population_within_the
     plan = loop_bytes([p.batch for p in calibrate_module._prepare_many(item, vectors, rounds=2, seed=2)])
     estimate = calibrate_module.candidate_estimate(item, vectors, rounds=2, seed=2)
     assert plan <= estimate * len(vectors) <= calibrate_module.CONCURRENCY_SAFETY * plan
+
+
+@pytest.mark.parametrize(
+    ("free", "estimate", "expected"),
+    [(100, 10, 10), (100, 9, 10), (99, 10, 8), (70, 10, 4), (30, 10, 2), (5, 10, 1), (100, 1, 10)],
+)
+def test_a_batch_holds_the_whole_population_or_a_power_of_two_of_candidates(
+    free: int, estimate: int, expected: int
+) -> None:
+    assert calibrate_module.batch_size(free, estimate, 10) == expected
+
+
+def test_a_batch_never_grows_past_the_map_s_previous_batch() -> None:
+    assert calibrate_module.batch_size(1000, 10, 10, previous=4) == 4
+    assert calibrate_module.batch_size(30, 10, 10, previous=4) == 2
+
+
+def test_the_batch_sizes_of_a_map_take_few_values_as_the_estimate_changes() -> None:
+    sizes = {calibrate_module.batch_size(1000, e, 10) for e in range(10, 400, 3)}
+    assert sizes <= {1, 2, 4, 8, 10}
+
+
+def test_two_evaluations_of_a_map_with_a_moving_estimate_compile_its_loop_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    maps = build(tmp_path)[1:2]
+    monkeypatch.setattr(calibrate_module, "candidate_bytes", lambda *a, **k: 100 * MIB)
+    monkeypatch.setattr(calibrate_module, "resident_bytes", lambda: 0)
+    monkeypatch.setattr(calibrate_module, "loop_bytes", lambda batches: 100 * MIB * len(batches))
+    # 40 MiB measured per candidate: the estimate falls from 100 to 52 MiB after the first batch, which at
+    # this budget would grow the next batch from 3 candidates to 5.
+    monkeypatch.setattr(calibrate_module, "peak_bytes", lambda: 40 * MIB * 3)
+    spreads = {m.name: {"occupancy": 2.0, "kills": 3.0, "lifetimes": 5.0, "objective_times": 7.0} for m in maps}
+    population = np.array(
+        [[lo + (hi - lo) * share for _, lo, hi in PARAMETERS] for share in (0.1, 0.3, 0.5, 0.7, 0.9)]
+    ).T
+    clear_loop_cache()
+    loss = fit_loss(maps, spreads, rounds=2, seed=2, budget=lambda: 300 * MIB, concurrency=1)
+    loss(population)
+    traces = loop_traces()
+    loss(population)
+    assert loop_traces() == traces
