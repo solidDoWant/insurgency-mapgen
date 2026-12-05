@@ -75,33 +75,33 @@ PYTEST_ARGS = -n $(PYTEST_WORKERS) --dist worksteal --timeout=$(TEST_TIMEOUT) -m
 
 .PHONY: test-py
 test-py: ## Run all the unit, property and JAX simulator tests (pytest, corpus tests excluded). Prints the time of each step and the 10 slowest tests.
-	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" uv sync --locked
+	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
 	./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS)
 
 .PHONY: test-unit-py
 test-unit-py: ## Like test-py, without the JAX simulator tests (the CI `unit` stage). Also leaves out the solver tests (the `solve` stage).
-	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" uv sync --locked
+	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
 	./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) $(SPLIT_IGNORE)
 
 .PHONY: test-selected-py
 test-selected-py: ## Run the given unit test files (TESTS="tests/a tests/b.py"): the pull request fast lane's `unit` stage.
 	@[ -n "$(TESTS)" ] || { echo "test-selected-py: set TESTS" >&2; exit 1; }
-	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" uv sync --locked
+	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
 	./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) $(TESTS)
 
 .PHONY: test-sim-py
 test-sim-py: ## Run the JAX simulator tests except the slowest files (the CI `sim` stage).
-	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" uv sync --locked
+	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
 	./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) --dist loadgroup $(SIM_FAST_IGNORE) $(SIM_TESTS)
 
 .PHONY: test-sim-2-py
 test-sim-2-py: ## Run the second half of the JAX simulator test files (the CI `sim-2` stage).
-	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" uv sync --locked
+	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
 	./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) $(SIM_2_TESTS)
 
 .PHONY: test-sim-pipeline-py
 test-sim-pipeline-py: ## Run the whole-pipeline JAX simulator tests and the calibration smoke test at the same time (the master-only CI `sim-pipeline` stage).
-	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" uv sync --locked
+	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
 	@./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) $(SIM_PIPELINE_TESTS) & p1=$$!; \
 	./scripts/ci/timed.sh smoke $(UV_RUN) pytest -p no:xdist --timeout=300 -m "not corpus and not service and not real_run" $(SMOKE_TESTS) & p2=$$!; \
 	status=0; \
@@ -111,17 +111,17 @@ test-sim-pipeline-py: ## Run the whole-pipeline JAX simulator tests and the cali
 
 .PHONY: test-sim-slow-py
 test-sim-slow-py: ## Run the first of the slowest JAX simulator test files (the CI `sim-slow` stage).
-	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" uv sync --locked
+	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
 	./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) --dist loadgroup $(SIM_SLOW_1_TESTS)
 
 .PHONY: test-sim-slow-2-py
 test-sim-slow-2-py: ## Run the second of the slowest JAX simulator test files (the CI `sim-slow-2` stage).
-	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" uv sync --locked
+	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
 	./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) --dist loadgroup $(SIM_SLOW_2_TESTS)
 
 .PHONY: test-solve-py
 test-solve-py: ## Run only the slow solver property tests (the CI `solve` stage).
-	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" uv sync --locked
+	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
 	./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) $(SOLVE_TESTS)
 
 .PHONY: test-scripts
