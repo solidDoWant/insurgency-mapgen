@@ -112,11 +112,6 @@ ATTACK, DEFEND = 2, 3
 PARAMETERS: Final = FIT_PARAMETERS
 # The defender policy the simulated rounds play: the model of the game's stock bots, which defend in the engine.
 DEFENDER_POLICY: Final = "stock"
-# Margin on the measured memory per candidate when sizing the next batch. XLA's plan overstates what a batch
-# really takes (several times on large maps), so the measurement replaces it; the margin covers a later batch
-# that grows past the first one.
-MEASURED_SAFETY = 1.3
-
 # One loss evaluation's time (simulated rounds and EMDs) on one map, with the scripted defenders and with
 # the stock defenders, and the full-fit estimate that follows; docs/dev/sim-calibrate.md says how they were measured.
 FIT_COST: Final = {
@@ -742,8 +737,8 @@ def fit_loss(
     Each map plays the population in batched loops. Without `chunk`, a batch holds as many candidates as
     `budget()` bytes (`fit_budget` when not given) hold at the map's per-candidate estimate. Before the map's
     first batch it is the memory XLA plans for the map's loop with one candidate (`candidate_bytes`); after each
-    batch it is 1.3 times the growth of the process's peak resident memory divided by its candidates (`next_estimate`;
-    the plan no longer holds it down). The budget is read again before each
+    batch it is the largest of that, the memory XLA planned for the batch divided by its candidates, and the
+    growth of the process's peak resident memory divided by its candidates. The budget is read again before each
     batch. Each batch logs a progress line with the budget, the estimate, its size and the peak memory of the
     process. Once a map's population is scored, its compiled loops (which hold its
     device buffers) are released when the budget is less than the next map's estimate for the whole population,
@@ -926,28 +921,17 @@ def _score_map(
             for key, value in emd(engine, distributions(records, FIT_CELL), FIT_CELL).items():
                 if value is not None:
                     terms[k] += value / max(spreads[key] or 0.0, SPREAD_FLOOR)
-        measured = max(peak_bytes() - before, 0) // len(padded)
-        used = estimate
-        if chunk is None:
-            estimate = next_estimate(estimate, measured)
+        grown = max(peak_bytes() - before, 0, planned) // len(padded)
         progress(
             f"fit: {m.name} candidates {first + 1}-{first + len(batch)} of {len(vectors)} done "
             f"(chunk of {len(padded)}, {rounds} rounds each; budget {free // MIB} MiB, "
-            f"{used // MIB} MiB per candidate estimated, {planned // len(padded) // MIB} MiB planned, "
-            f"{measured // MIB} MiB measured, {estimate // MIB} MiB for the next batch), "
+            f"{estimate // MIB} MiB per candidate estimated, {grown // MIB} MiB measured), "
             f"{loop_counts(prepared)}, peak RSS {_peak_mib()} MiB"
         )
+        if chunk is None:
+            estimate = max(grown, estimate)
         first += len(batch)
     return terms, estimate
-
-
-def next_estimate(estimate: int, measured: int) -> int:
-    """The per-candidate estimate for the next batch: the measured growth of the process's peak memory per
-    candidate times `MEASURED_SAFETY`, whatever the plan said. The peak is a high-water mark, so a batch that
-    stays under an earlier peak measures nothing (0) and leaves the estimate as it was."""
-    if measured <= 0:
-        return estimate
-    return max(math.ceil(measured * MEASURED_SAFETY), 1)
 
 
 def _compile_loops(
