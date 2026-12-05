@@ -87,7 +87,7 @@ The design is Part 10 of `docs/design/phase-4.md`.
     Tests:
 Scenario 27 was removed by the owner on 2026-12-05: training runs only on the owner's GPU in WSL2, so there is no CPU simulator worker. The number stays reserved.
 28. Given a scenario with a feature flag off (explosives of a type, respawns, counterattacks, objectives, smoke, flash, teammates or loadout variety), the simulator run has none of that feature; and a stage's exam runs with the same flags as that stage's training.
-    Tests:
+    Tests: `tests/sim/test_features.py::test_with_respawns_off_no_wave_is_called`, `tests/sim/test_features.py::test_with_counterattacks_off_a_capture_moves_on_at_once`, `tests/sim/test_features.py::test_with_no_objectives_nothing_is_taken`, `tests/sim/test_features.py::test_with_cache_objectives_only_the_caches_are_played`, `tests/sim/test_features.py::test_with_capture_objectives_only_the_capture_zones_are_played`, `tests/sim/test_features.py::test_with_teammates_off_each_team_has_one_agent_in_the_run`, `tests/sim/test_features.py::test_the_default_switches_leave_the_played_bytes_unchanged`, `tests/sim/test_features.py::test_a_stage_exam_runs_with_the_stage_switches`
 29. Given the game's class kits as numbers with their game file and key, sampled loadouts follow the class-kit distribution; each agent's observation holds its loadout (weapon class and stats, optics, secondary, explosives and count, armour); and changing the loadout changes the engagement model's result.
     Tests:
 30. Given a training run, the run folder holds `config.yaml`, checkpoints, `metrics.jsonl`, exam results and replays and nothing else is needed to read it; and the dashboard page written from the folder opens as a plain HTML file without a server.

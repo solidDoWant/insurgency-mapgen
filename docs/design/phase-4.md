@@ -307,6 +307,8 @@ Gunfire friendly fire is in place on the JAX core, with guns turned on (`JaxEnga
 
     For example, aim and finding enemies have no explosives. Room clearing has frags and flashes. A flag that is off means the scenario has none of that feature. A stage's exam runs with the same switches as its training.
 
+    The switches are in `mapgen.sim.features.Features`. The defaults keep every feature that the map and the game settings have, so a run with the defaults gives the same bytes as before. With `respawns` off, every wave count is zero. With `counterattacks` off, a capture never starts a counterattack. The `objectives` switch is `all` (the map's stages as they are), `none` (the stages keep their spawn zones but have no objective), `capture` or `cache` (only the stages with an objective of that kind, in their order). With `teammates` off, each team keeps only its first agent. `Features` also holds the door and climb switches. A `CurriculumStage` names its switches. Its `Exam` has no switches of its own and uses the switches of its stage.
+
     **B. Loadouts are part of the model.** Bots do not share one generic kit. Each agent's observation includes its loadout:
     - the primary weapon class and its stats: rate of fire, recoil and accuracy class, effective range and magazine size;
     - the optics, and the secondary weapon;
