@@ -169,3 +169,59 @@ def test_the_gun_table_agrees_with_the_stock_theater_except_the_listed_differenc
             if stock is not None and getattr(gun, field) != stock:
                 differences.add((weapon, field, getattr(gun, field), stock))
     assert differences == GUN_DIFFERENCES_FROM_STOCK
+
+
+def test_an_unset_key_carries_the_engine_default_and_a_set_key_does_not() -> None:
+    document = tv.document(report(2), report(2, rpm=False))
+    rows = document["rows"]
+    assert isinstance(rows, list)
+    by_key = {(r["section"], r["definition"], r["key"]): r for r in rows}
+    cookable = by_key[("explosives", "grenade_m67", "cookable")]["engine_default"]
+    assert cookable["known"] is True
+    assert cookable["read"] is True
+    assert cookable["value"] == 1
+    assert cookable["offset"] == "0x2c1f5e"
+    rpm = by_key[("weapons", "weapon_m4a1", "rounds_per_minute")]["engine_default"]
+    assert (rpm["read"], rpm["value"]) == (True, 0)
+    health = by_key[("player", "player_settings", "health")]["engine_default"]
+    assert (health["known"], health["read"], health["value"]) == (True, False, None)
+    assert "engine_default" not in by_key[("explosives", "grenade_m67", "fusetime")]
+    assert document["engine_library"] == tv.ENGINE_LIBRARY
+
+
+def test_an_unset_key_with_no_known_default_is_written_as_unknown_with_a_reason() -> None:
+    document = tv.document(report(2), report(2))
+    magsize = cell(document, "weapon_ammo", "weapon_m4a1", "magsize", "stock")
+    assert magsize["state"] == "unset"  # type: ignore[index]
+    rows = document["rows"]
+    assert isinstance(rows, list)
+    row = next(
+        r for r in rows if (r["section"], r["definition"], r["key"]) == ("weapon_ammo", "weapon_m4a1", "magsize")
+    )
+    assert row["engine_default"]["known"] is False
+    assert row["engine_default"]["reason"]
+
+
+def test_the_table_shows_the_engine_default_of_an_unset_key() -> None:
+    text = tv.table(tv.document(report(2), report(2)))
+    assert (
+        "| explosives | `grenade_m67` | `cookable` | unset | unset | "
+        "1 (`explosiveDefinition_t::Clear()` at `0x2c1f5e`) |" in text
+    )
+    assert (
+        "| player | `player_settings` | `health` | unset | unset | "
+        "not read (`CINSPlayer::SharedSpawn()` at `0x295af3`) |" in text
+    )
+    assert "| explosives | `grenade_m67` | `fusetime` | 4 | 4 |  |" in text
+
+
+def test_the_server_library_the_defaults_come_from_is_the_one_in_the_game_libraries_manifest() -> None:
+    assert tv.ENGINE_LIBRARY["sha256"] == "5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483"
+
+
+def test_every_key_the_committed_file_leaves_unset_has_a_known_engine_default() -> None:
+    rows = tv.load()["rows"]
+    assert isinstance(rows, list)
+    unset = [r for r in rows if "unset" in (r["stock"]["state"], r["tug"]["state"])]
+    assert unset
+    assert [r for r in unset if not r.get("engine_default", {}).get("known")] == []
