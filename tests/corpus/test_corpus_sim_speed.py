@@ -4,7 +4,8 @@ The workload is fixed: 1,000 rounds of 15 game minutes, 6 attackers against 6 de
 policies, the default engagement model and checkpoint rules, and sight refined with rays. The speed test plays
 them on the JAX core, whose sight is the map's ray matrix; the other test plays rounds on the NumPy core.
 The limit is 60 seconds of wall clock on the VM for playing the rounds;
-building the map and its ray matrix, and compiling the JAX loop, are not counted, since a study builds them once and plays many batches.
+building the map and its ray matrix, and compiling the JAX loop, are not counted, since a study builds them
+once and plays many batches.
 """
 
 from __future__ import annotations
