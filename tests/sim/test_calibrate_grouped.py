@@ -15,15 +15,16 @@ from mapgen.sim.calibrate import (
     FIT_SEED,
     PARAMETERS,
     MapInput,
-    candidate_estimate,
+    _prepare_many,
     fit_loss,
+    grouped_chunk,
     load_inputs,
     play_grouped,
     simulate_many,
     team_groups,
 )
 from mapgen.sim.calibrate_timing import set_timing_command_buffers, time_grouped_fit
-from mapgen.sim.jaxbatch import next_power_of_two
+from mapgen.sim.jaxbatch import loop_bytes, next_power_of_two
 from mapgen.sim.xlaflags import COMMAND_BUFFER_KINDS
 from mapgen_trace.record import RoundRecord
 from tests.sim.jax_support import corridor_map, wide_corridor_map
@@ -112,7 +113,7 @@ def test_the_timing_reports_each_fit_rounds_value_its_loops_and_the_team_size_gr
 ) -> None:
     maps = [m for m in fixture_maps if m.name in {"lanes_three", "corridor"}]
     document = time_grouped_fit(maps, fit_rounds=(1, 2), population=1)
-    assert document["schema"] == {"name": "sim-calibration-grouped-timing", "version": 1}
+    assert document["schema"] == {"name": "sim-calibration-grouped-timing", "version": 2}
     assert document["team_size_groups"] == 2
     assert document["candidates"] == len(PARAMETERS)
     runs = cast(list[dict[str, Any]], document["runs"])
@@ -145,19 +146,69 @@ def test_command_buffers_are_turned_off_only_when_asked_and_a_set_flag_is_kept(
     assert environ["XLA_FLAGS"] == expected
 
 
+def _padded_plan(members: list[MapInput], vectors: list[np.ndarray], candidates: int) -> int:
+    """The memory XLA plans for the loop that plays the first `candidates` vectors on each of `members`, on the
+    padded shapes the grouped loops play."""
+    batches = [
+        p.batch
+        for m in members
+        for p in _prepare_many(m, vectors[:candidates], rounds=1, seed=FIT_SEED, bucket=next_power_of_two)
+    ]
+    return loop_bytes(batches)
+
+
+def _five() -> list[np.ndarray]:
+    return [np.array([lo + (hi - lo) * share for _, lo, hi in PARAMETERS]) for share in (0.1, 0.3, 0.5, 0.7, 0.9)]
+
+
 @pytest.mark.timeout(300)
-def test_a_timing_run_plays_every_loop_within_a_forced_budget(fixture_maps: list[MapInput]) -> None:
-    maps = [m for m in fixture_maps if m.name in {"corridor", "wide_corridor"}]
-    vectors = list(_population())
-    each = sum(candidate_estimate(m, vectors, rounds=1, seed=FIT_SEED) for m in maps)
-    budget = 2 * each + each // 2
-    document = time_grouped_fit(maps, fit_rounds=(1,), population=2, budget=lambda: budget)
-    runs = cast(list[dict[str, Any]], document["runs"])
-    programs = runs[0]["programs"]
-    candidates = document["candidates"]
-    assert candidates == 2 * len(PARAMETERS)
-    assert len(programs) > 1
+@pytest.mark.parametrize("offset", [-1, 0])
+def test_a_grouped_loop_plays_the_largest_chunk_whose_padded_plan_fits_the_budget(
+    fixture_maps: list[MapInput], offset: int
+) -> None:
+    maps = [m for m in fixture_maps if m.name == "corridor"]
+    vectors = _five()
+    # Just under the plan for 4 candidates, 2 candidates fit and 4 do not; at that plan, 4 fit.
+    budget = _padded_plan(maps, vectors, 4) + offset
+    programs: list[dict[str, object]] = []
+    play_grouped(maps, vectors, rounds=1, seed=FIT_SEED, programs=programs, budget=lambda: budget)
+    assert programs
+    sizes = [5, 4, 2, 1]
     for p in programs:
-        assert p["candidates"] * each <= budget
-    assert sum(p["candidates"] for p in programs) >= candidates
-    assert set(document) == {"schema", "backend", "command_buffers", "candidates", "team_size_groups", "groups", "runs"}
+        candidates = cast(int, p["candidates"])
+        assert cast(int, p["planned_bytes"]) <= budget
+        larger = sizes[sizes.index(candidates) - 1]
+        assert _padded_plan(maps, vectors, larger) > budget, candidates
+
+
+@pytest.mark.parametrize(("base", "each"), [(0, 100), (1000, 100), (5000, 7), (300, 1000)])
+@pytest.mark.parametrize("population", [1, 2, 3, 5, 8, 20])
+def test_a_grouped_chunk_fits_the_budget_and_the_next_size_does_not(base: int, each: int, population: int) -> None:
+    def plan(n: int) -> int:
+        return base + n * each
+
+    sizes = [population] + [1 << k for k in range(6, -1, -1) if 1 << k < population]
+    for free in range(0, plan(population) + 2 * each, max(each // 3, 1)):
+        chunk = grouped_chunk(free, plan(2), plan(4), population)
+        assert chunk in sizes
+        if chunk > 1:
+            assert plan(chunk) <= free
+        if chunk < population:
+            assert plan(sizes[sizes.index(chunk) - 1]) > free
+
+
+def test_a_grouped_chunk_never_grows_past_the_previous_one() -> None:
+    assert grouped_chunk(10**9, 200, 400, 20, previous=4) == 4
+
+
+@pytest.mark.timeout(300)
+def test_the_per_map_comparison_of_a_timing_run_is_sized_from_the_budget(
+    fixture_maps: list[MapInput], capsys: pytest.CaptureFixture[str]
+) -> None:
+    maps = [m for m in fixture_maps if m.name == "corridor"]
+    capsys.readouterr()
+    document = time_grouped_fit(maps, fit_rounds=(1,), population=1, per_map=True, budget=lambda: 1)
+    lines = [line for line in capsys.readouterr().err.splitlines() if "fit: corridor candidates" in line]
+    assert cast(list[dict[str, Any]], document["runs"])[0]["per_map_seconds"] is not None
+    assert len(lines) == len(PARAMETERS)
+    assert all("(chunk of 1," in line for line in lines)

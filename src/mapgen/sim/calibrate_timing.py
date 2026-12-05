@@ -37,7 +37,7 @@ from mapgen.sim.calibrate import (
 from mapgen.sim.xlaflags import COMMAND_BUFFER_FLAG, command_buffer_flags, gpu_backend
 
 SCHEMA_NAME: Final = "sim-calibration-grouped-timing"
-SCHEMA_VERSION: Final = 1
+SCHEMA_VERSION: Final = 2
 FIT_ROUNDS: Final = (4, 40, 400)
 POPULATION: Final = 2
 
@@ -84,7 +84,8 @@ def time_grouped_fit(
     """The timing document of one grouped fit evaluation of `maps` at each of `fit_rounds`: `population` times
     the parameters candidates, drawn around the middle of the bounds with `seed`. `command_buffers` only records
     the setting the process runs with (`set_timing_command_buffers`). `budget` is the memory the loops may use
-    (`fit_loss`; the fit's `fit_budget` when not given), so a loop plays only the candidates it holds."""
+    (`fit_loss`; the fit's `fit_budget` when not given), so a loop of the grouped fit and a batch of the per-map
+    fit play only the candidates it holds."""
     middle = [(lo + hi) / 2 for _, lo, hi in PARAMETERS]
     vectors = warm_population(middle, population * len(PARAMETERS), seed)
     spreads = {m.name: dict.fromkeys(DISTRIBUTIONS, 1.0) for m in maps}
@@ -105,7 +106,7 @@ def time_grouped_fit(
             "per_map_seconds": None,
         }
         if per_map:
-            loss = fit_loss(maps, spreads, rounds=rounds, seed=seed, chunk=len(vectors))
+            loss = fit_loss(maps, spreads, rounds=rounds, seed=seed, budget=budget)
             began = time.perf_counter()
             loss(vectors.T)
             run["per_map_seconds"] = round(time.perf_counter() - began, 3)
