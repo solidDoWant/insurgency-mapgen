@@ -97,7 +97,7 @@ def test_loss_rows_hold_every_fit_map_and_distribution_and_the_shares_sum_to_one
     assert [(r["map"], r["distribution"]) for r in rows] == [(n, d) for n in "ab" for d in DISTRIBUTIONS]
     assert rows[0]["spread_used"] == 2.0
     assert rows[0]["term"] == 1.5
-    assert rows[4]["spread_used"] == 4.0
+    assert rows[len(DISTRIBUTIONS)]["spread_used"] == 4.0
     assert sum(float(str(r["share"])) for r in rows if r["share"] is not None) == pytest.approx(1.0, abs=1e-9)
 
 
@@ -114,3 +114,25 @@ def test_the_report_has_one_loss_row_per_fit_map_and_distribution_and_the_floors
 @pytest.fixture(scope="module")
 def report(tmp_path_factory: pytest.TempPathFactory) -> Any:
     return quick(build(tmp_path_factory.mktemp("loss_terms")))
+
+
+def _round(objectives: int) -> RoundRecord:
+    return RoundRecord(((10.0, 10.0),), (5.0,), (), (30.0,) * objectives, None)
+
+
+def test_the_objective_count_term_is_positive_when_the_simulator_reaches_fewer_objectives_with_the_same_times() -> None:
+    engine = distributions([_round(2), _round(2)], FIT_CELL)
+    played = [[_round(1), _round(1), _round(1), _round(1)]]
+    spreads = dict.fromkeys(DISTRIBUTIONS, 1.0)
+    floors = dict.fromkeys(DISTRIBUTIONS, 1.0)
+    distances = emd(engine, distributions(played[0], FIT_CELL), FIT_CELL)
+    assert distances["objective_times"] == pytest.approx(0.0)
+    assert distances["objective_counts"] == pytest.approx(1.0)
+    only_counts = {**spreads, "occupancy": 1e9, "kills": 1e9, "lifetimes": 1e9, "objective_times": 1e9}
+    assert _map_terms(played, engine, only_counts, {**floors, "occupancy": 1e9})[0] == pytest.approx(1.0, abs=1e-6)
+
+
+def test_the_objective_count_term_is_zero_when_the_counts_match() -> None:
+    engine = distributions([_round(1), _round(3)], FIT_CELL)
+    simulated = distributions([_round(3), _round(1)], FIT_CELL)
+    assert emd(engine, simulated, FIT_CELL)["objective_counts"] == 0.0

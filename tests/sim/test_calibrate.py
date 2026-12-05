@@ -125,7 +125,7 @@ def test_the_report_records_its_inputs(report: Any) -> None:
 def test_a_distribution_has_zero_distance_to_itself(tmp_path: Path) -> None:
     pooled = [r for run in build(tmp_path)[1].runs for r in run.rounds]
     own = emd(distributions(pooled), distributions(pooled))
-    assert set(own) == {"occupancy", "kills", "lifetimes", "objective_times"}
+    assert set(own) == {"occupancy", "kills", "lifetimes", "objective_times", "objective_counts"}
     assert all(value == pytest.approx(0.0, abs=1e-9) for value in own.values())
 
 
@@ -146,7 +146,14 @@ def test_the_report_names_the_split_the_fit_and_every_map(report: Any) -> None:
     assert [p["name"] for p in report["fit"]["parameters"]] == [p[0] for p in PARAMETERS]
     for name in NAMES:
         entry = report["maps"][name]
-        assert set(entry["emd"]) == {"occupancy", "kills", "lifetimes", "objective_times", "stuck_episodes"}
+        assert set(entry["emd"]) == {
+            "occupancy",
+            "kills",
+            "lifetimes",
+            "objective_times",
+            "objective_counts",
+            "stuck_episodes",
+        }
         assert entry["role"] == ("held_out" if name in report["split"]["held_out"] else "fit")
     assert set(report["rank_agreement"]) == {"objectives_per_round", "seconds_per_objective"}
 
@@ -338,7 +345,10 @@ def test_candidates_played_together_share_one_copy_of_the_map_tables_and_match_t
 
 def test_the_batched_loss_equals_the_loss_of_each_candidate_scored_alone(tmp_path: Path) -> None:
     maps = build(tmp_path)[1:2]
-    spreads = {m.name: {"occupancy": 2.0, "kills": 3.0, "lifetimes": 5.0, "objective_times": 7.0} for m in maps}
+    spreads = {
+        m.name: {"occupancy": 2.0, "kills": 3.0, "lifetimes": 5.0, "objective_times": 7.0, "objective_counts": 11.0}
+        for m in maps
+    }
     loss = fit_loss(maps, spreads, rounds=2, seed=2)
     population = np.array(_candidates()).T
     batched = loss(population)
@@ -665,7 +675,10 @@ def _fit_two_generations(
     monkeypatch.setattr(calibrate_module, "resident_bytes", lambda: 0)
     monkeypatch.setattr(calibrate_module, "loop_bytes", lambda batches: 100 * MIB * len(batches))
     monkeypatch.setattr(calibrate_module, "peak_bytes", lambda: growth * 3)
-    spreads = {m.name: {"occupancy": 2.0, "kills": 3.0, "lifetimes": 5.0, "objective_times": 7.0} for m in maps}
+    spreads = {
+        m.name: {"occupancy": 2.0, "kills": 3.0, "lifetimes": 5.0, "objective_times": 7.0, "objective_counts": 11.0}
+        for m in maps
+    }
     population = np.array([[lo + (hi - lo) * share for _, lo, hi in PARAMETERS] for share in (0.1, 0.5, 0.9)]).T
     capsys.readouterr()
     loss = fit_loss(maps, spreads, rounds=2, seed=2, budget=lambda: 400 * MIB, concurrency=concurrency)
@@ -745,7 +758,10 @@ def test_two_evaluations_of_a_map_with_a_moving_estimate_compile_its_loop_once(
     # 40 MiB measured per candidate: the estimate falls from 100 to 52 MiB after the first batch, which at
     # this budget would grow the next batch from 3 candidates to 5.
     monkeypatch.setattr(calibrate_module, "peak_bytes", lambda: 40 * MIB * 3)
-    spreads = {m.name: {"occupancy": 2.0, "kills": 3.0, "lifetimes": 5.0, "objective_times": 7.0} for m in maps}
+    spreads = {
+        m.name: {"occupancy": 2.0, "kills": 3.0, "lifetimes": 5.0, "objective_times": 7.0, "objective_counts": 11.0}
+        for m in maps
+    }
     population = np.array(
         [[lo + (hi - lo) * share for _, lo, hi in PARAMETERS] for share in (0.1, 0.3, 0.5, 0.7, 0.9)]
     ).T
@@ -755,3 +771,12 @@ def test_two_evaluations_of_a_map_with_a_moving_estimate_compile_its_loop_once(
     traces = loop_traces()
     loss(population)
     assert loop_traces() == traces
+
+
+def test_buhriz_coop_is_left_out_of_the_fit_and_the_report(tmp_path: Path) -> None:
+    maps = build(tmp_path)
+    maps.append(replace(maps[0], name="buhriz_coop"))
+    result = quick(maps)
+    assert "buhriz_coop" not in result["split"]["fit"] + result["split"]["held_out"]
+    assert "buhriz_coop" not in result["maps"]
+    assert result["split"]["fit"]
