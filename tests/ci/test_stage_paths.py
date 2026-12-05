@@ -4,7 +4,13 @@ import pytest
 
 from tests.ci import stage_closure as sc
 
-STAGES = [("sim", "SIM_TESTS"), ("sim-slow", "SIM_SLOW_TESTS"), ("solve", "SOLVE_TESTS")]
+STAGES = [
+    ("sim", "SIM_TESTS"),
+    ("sim-2", "SIM_TESTS"),
+    ("sim-slow", "SIM_SLOW_TESTS"),
+    ("sim-slow-2", "SIM_SLOW_TESTS"),
+    ("solve", "SOLVE_TESTS"),
+]
 
 
 @pytest.mark.parametrize(("stage", "variable"), STAGES)

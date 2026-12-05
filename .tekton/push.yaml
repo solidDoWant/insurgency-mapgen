@@ -41,13 +41,13 @@ spec:
     - pipelineTaskName: report
       serviceAccountName: ci-report
     # Every stage runs inside the dind sidecar's cgroup, so its memory is the
-    # memory of all stages together. 12 GiB: at 4 GiB the sidecar was
+    # memory of all stages together. 8 GiB: at 4 GiB the sidecar was
     # OOM-killed four times in one hour on pull request runs, and at 6 GiB it
     # was killed again when every stage ran at once. The cluster's metrics
     # cannot see inside the kata VM; the stage logs print their cgroup's
     # memory.peak and a docker stats line every 10 s (scripts/ci/stage-memory.sh).
     # The summed VM peak of a run with every stage was 6,283 MiB, and of the last
-    # master run 5,997 MiB, and `sim` and `sim-slow` now run 6 workers each (about 0.8 GiB per worker): 12 GiB leaves margin over the sum. The
+    # master run 5,997 MiB, and a run with six JAX stages peaked near 6.6 GiB: 8 GiB leaves margin over it. The
     # namespace quota (52Gi) is only a ceiling and does not change.
     # Request == limit (kata). No CPU limit; the request is the stages' CPU
     # budget.
@@ -57,9 +57,9 @@ spec:
           computeResources:
             requests:
               cpu: "8"
-              memory: 12Gi
+              memory: 8Gi
             limits:
-              memory: 12Gi
+              memory: 8Gi
       stepSpecs:
         - name: run
           computeResources:
