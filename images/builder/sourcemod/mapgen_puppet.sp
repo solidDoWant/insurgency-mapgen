@@ -948,6 +948,9 @@ public void Event_PlayerDeath(Event event, const char[] name, bool dontBroadcast
     {
         g_spawned[victim] = false;
         DisarmRack(victim);
+        char cause[64];
+        event.GetString("weapon", cause, sizeof(cause));
+        MeasurePuppetDied(victim, cause[0] == '\0' ? "none" : cause);
     }
     if (victim == 0 || attacker == 0 || attacker == victim || !IsPuppet(attacker))
     {

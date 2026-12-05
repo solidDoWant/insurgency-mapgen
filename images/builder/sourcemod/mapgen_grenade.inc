@@ -50,6 +50,8 @@
 #define MEASURE_GRENADE_HEALTH 10000
 // How soon after the death the try looks for the dropped grenade.
 #define MEASURE_GRENADE_DROP_SECONDS 0.1
+// How long after an unplanned death of the measuring puppet the plugin respawns it and ends the step.
+#define MEASURE_DEATH_RESPAWN_SECONDS 0.5
 // The reserve a grenade try gives the puppet of the throwable's ammo type: one throwable, as a kit
 // carries it.
 #define MEASURE_GRENADE_RESERVE 1
@@ -559,5 +561,43 @@ public Action Timer_GrenadeDeathEnd(Handle timer, int userid)
         ForceRespawnPuppet(client);
     }
     MeasureNext(client);
+    return Plugin_Stop;
+}
+
+// The measuring puppet died in a try that does not kill it on purpose (every try but a death try): for
+// example a cancel try whose switch the game refused, so the puppet kept holding the armed throwable.
+// A dead puppet sends no commands, so neither the try nor its timeout would end and the run would stall.
+// The measure_died line names the game's cause, the seconds since the pin pull (a grenade try that
+// acts) or since the try began, and whether the throwable went off; then a timer respawns the puppet
+// and ends the step with the reason died.
+void MeasurePuppetDied(int client, const char[] cause)
+{
+    if (client == 0 || client != g_measureClient || g_measureState == MEASURE_DONE
+        || g_tryKind[g_measureTry] == MEASURE_GRENADE_DEATH)
+    {
+        return;
+    }
+    int t = g_measureTry;
+    bool armed = g_measureState == MEASURE_ACT && GrenadeKind(g_tryKind[t]);
+    float since = armed && g_grenadePinAt >= 0.0 ? g_grenadePinAt : g_measureSince;
+    LogToGame("mapgen_puppet measure_died uid=%d kind=%d weapon=%s cause=%s seconds=%.4f detonated=%d",
+        GetClientUserId(client), g_tryKind[t], g_tryWeapon[t], cause, GetGameTime() - since,
+        armed && g_grenadeDetonateAt >= 0.0);
+    CreateTimer(MEASURE_DEATH_RESPAWN_SECONDS, Timer_MeasureDied, GetClientUserId(client), TIMER_FLAG_NO_MAPCHANGE);
+}
+
+public Action Timer_MeasureDied(Handle timer, int userid)
+{
+    int client = GetClientOfUserId(userid);
+    if (client == 0 || client != g_measureClient || g_measureState == MEASURE_DONE)
+    {
+        return Plugin_Stop;
+    }
+    if (!IsPlayerAlive(client))
+    {
+        ForceRespawnPuppet(client);
+    }
+    g_stepAbort = true;
+    MeasureFail(client, "died");
     return Plugin_Stop;
 }

@@ -436,15 +436,21 @@ def aim_range_document(lines: Sequence[str]) -> dict[str, object]:
 
 
 def results(
-    lanes: Sequence[Sequence[EngineRun]], logs: Mapping[str, Sequence[str]], weapons: Mapping[str, str]
+    lanes: Sequence[Sequence[EngineRun]],
+    logs: Mapping[str, Sequence[str]],
+    weapons: Mapping[str, str],
+    partial: Mapping[str, Sequence[str]] | None = None,
 ) -> tuple[dict[str, object], dict[str, object] | None, dict[str, object] | None]:
     """``measure.json``, ``aim.json`` and ``aim_range.json`` of the runs' log lines, by run name.
 
     A run with no log adds nothing, so its values come out missing; ``aim.json`` and ``aim_range.json``
-    are None without the log of their run.
+    are None without the log of their run. ``partial`` holds the logs of runs that stopped before their
+    last line: their measurement rows go into ``measure.json``, so one stalled step does not lose the
+    rows of the steps before it, but they never make ``aim.json`` or ``aim_range.json``.
     """
     order = [run.name for lane in lanes for run in lane]
-    lines = [line for name in order for line in logs.get(name, ())]
+    every = {**(partial or {}), **logs}
+    lines = [line for name in order for line in every.get(name, ())]
     measure = read_measurements(lines, weapons)
     aim = read_aim(logs[AIM_RUN], aim_groups(weapons)) if AIM_RUN in logs else None
     aim_range = aim_range_document(logs[AIM_RANGE_RUN]) if AIM_RANGE_RUN in logs else None
