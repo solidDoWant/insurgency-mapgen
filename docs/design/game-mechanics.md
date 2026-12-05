@@ -84,7 +84,7 @@ The suppression level is a number from 0 to 100 on each player. A value marked *
 |---|---|---|---|---|
 | Ammo and magazines | A player carries a count of magazines. The base ammo carries 12 magazines of 20 to 30 rounds. | theater ammo: `<ammo type>/carry`, `<ammo type>/magsize`, flag `AMMO_USE_MAGAZINES`. | yes (long fights drain ammo far from resupply) | **In**, with resupply (decision 72). The kit gives magazine count and size. |
 | Reload | A reload takes a fixed time per weapon and can be blocked in sprint, jump or crawl. | theater weapon: `player_restrictions/allow_reload_*`. The theaters carry only a multiplier, `reload_speed` (1.25 to 2.0 by weapon), on the length of the reload animation. Base seconds: **measured** for five weapons, see "Measured weapon values". | no | **In**, a fixed time per weapon class. |
-| Racking | A weapon must be racked (a round chambered) before its first shot after a spawn or a resupply. What triggers the rack (the first press of fire, an explicit action or the first draw), the rack time, the time to the first shot when the player presses fire on a weapon that is not racked, and the time to rack every weapon of a kit are **pending engine measurement**. The measurement also tells whether a resupply and a pickup need a rack too. | The owner. Engine measurement by the measurement puppet (the `rack` and `rack_kit` lines, see `docs/dev/puppet-protocol.md`), values `pending` in `tests/fixtures/engine_golden.json`. tug2 has no rack, chamber or deploy code. | no | **In** for the simulator and the policies: a delay on the first shot of each weapon until it is racked, and a habit to rack all weapons after a spawn, which a policy can learn or a script can do. |
+| Racking | A weapon racks (chambers a round) on its first draw after the game gives it, and on its first draw after a resupply. The rack makes that draw longer: the m4a1 can fire 2.25 s after the draw instead of 0.72 s. A press of fire does not start the rack and does not make it shorter. The first shot comes when the rack ends. A weapon that fired, then was dropped and picked up again, needs no rack. Measured values for five weapons: see "Racking" under "Measured weapon values". | The owner. Engine measurement by the measurement puppet (the `rack` and `rack_kit` lines, see `docs/dev/puppet-protocol.md`), values in `tests/fixtures/engine_golden.json`. tug2 has no rack, chamber or deploy code. | no | **In** for the simulator and the policies: a delay on the first shot of each weapon until it is racked, and a habit to rack all weapons after a spawn, which a policy can learn or a script can do. |
 | Explosives carried | Frag 4, smoke grenade 3, M84 flash 4, molotov 2, incendiary 2, RPG 1, C4 1, 40 mm launcher rounds 3 to 5. | theater ammo: `grenade_*/carry`, `rocket_rpg7/carry`. | no | **In**, as a limited count (decision 72). |
 | Supply points | A player spends supply points on the kit. A class has a budget, and each item has a cost. The checkpoint cfg sets 120 for players and 120 for bots, so the plugin defaults (100 for players, 35 for bots) do not apply to the bot value. The class templates list the allowed items. | checkpoint cfg: `mp_supply_token_base`, `mp_supply_token_bot_base`. supply plugin: `plugins/sourcemod/scripting/gg2_supply.sp`, cvars `sm_supply_player_tokens`, `sm_supply_bot_tokens` (code defaults). Item cost: `weapon_cost` and `gear_cost` per item. The main config sets `mp_supply_token_base 120`. `sm_supply_player_tokens` is not set in any main `.cfg`, so the plugin default applies; the live value is **pending operator** (rcon). | no | **In** for the loadout stage (bot chooses the kit within the budget). |
 | Kits and classes | The security squads are two fireteams of 6 with a fixed list of class templates per slot. The insurgents have six cells of 8. | theater checkpoint: `teams/security/squads/*`, `teams/insurgents/squads/*`. Allowed items: `allowed_items` in `theater_tug_39_default.theater`. | no | **In** for the loadout stage. The team policy picks the class mix within these slots. |
@@ -300,6 +300,24 @@ The m590 and the m40a1 load one round at a time. Their ammo has no magazine obje
 
 The interrupt time is how long after the fire press the shot comes, when the press stops a reload. The source is the `round_by_round` entry in `measure.json` of `measure14` (the same numbers are in `measure12`).
 
+### Racking
+
+The seventh rack run of the operator (builder `sha-b09c88812625`) measured racking on `fixture_measure`. The puppet got each weapon in three ways. `give`: the plugin removed the weapons of the puppet and gave it this one. `resupply`: the puppet bought the weapon, fired it once and resupplied in a spawn zone. `pickup`: the puppet fired the weapon once, dropped it and picked it up. A redraw of a weapon that already fired is the time without a rack.
+
+| Weapon | Redraw: ready (s) | Give or resupply: ready (s) | Give or resupply: first shot when the player holds fire from the draw (s) | Extra time of the rack (s) | Pickup: ready (s) |
+|---|---|---|---|---|---|
+| `weapon_m4a1` | 0.7187 | 2.25 | 2.2656 | 1.5313 | 0.7187 |
+| `weapon_ump45` | 0.6562 | 1.1718 | 1.1718 | 0.5156 | 0.6562 |
+| `weapon_m249` | 0.9062 | 2.6093 | 2.6093 | 1.7031 | 0.9062 |
+| `weapon_m590` | 0.7187 | 2.1718 | 2.1718 | 1.4531 | 0.7187 |
+| `weapon_m40a1` | 0.7187 | 2.9687 | 2.9843 | 2.25 | 0.7187 |
+
+- "Ready" is the time from the draw until the weapon can fire. The extra time of the rack is the ready time after a give, less the ready time of a redraw (`rack_extra` `draw_seconds`).
+- The draw starts the rack. When the player holds fire from the draw, the shot comes in the tick in which the rack ends, or one tick later. So the press of fire does not start the rack, and it does not make the rack shorter. The time from the press to the shot over a redraw (`rack_extra` `fire_seconds`) is the extra time of the rack, less one tick.
+- A give and a resupply give the same times for every weapon. A picked-up weapon has the times of a redraw: its extra time is 0.0.
+- The kit try bought a class kit that held two firearms, `weapon_mp5` and `weapon_model10`. After a respawn and after a resupply, the puppet drew each one in turn. The second one could fire 1.1875 s after the respawn or the resupply. These two weapons are not among the five weapons above, so the kit time does not show the rack time of the five.
+- The fire-cycle and reload values above contain no rack. Before its first shot, and before it presses reload, the plugin waits until the weapon can fire, and the rack ends before that time. The fire-cycle step taps its first shot because a bolt-action or pump-action weapon fires only when the trigger is let go. This tap is not a rack.
+
 ### Magazine layout and the choice rule
 
 For a weapon with magazines, the game keeps one list of round counts, one number for each magazine that the player carries. A tactical reload takes the **fullest** magazine from this list and puts the old clip back in the list as a magazine. The evidence is `measure.json` of `measure14`: `next_magazine` has `rule` `fullest`. For the m4a1 the plugin wrote magazines of 29, 30 and 28 rounds. After the tactical reload the clip held 30 rounds, and the list held 29, 28 and the old clip of 17. The ump45 and the m249 show the same result. An empty reload takes one magazine and keeps none: the number of magazines goes down by one.
@@ -310,6 +328,7 @@ For a weapon with magazines, the game keeps one list of round counts, one number
 |---|---|---|---|
 | Fire cycle, magazine, empty and tactical reload, round-by-round, interrupt, chamber | `measure12` | `sha-8e2485e` | `measure.json`, `game.log` |
 | Same values, magazine layout, `fullest` rule, `chambered_round` | `measure14` | `sha-807b311` | `measure.json`, `game.log` |
+| Racking | seventh rack run | `sha-b09c88812625` | `measure.json`, `engine-measure-1.log`, `engine-measure-2.log` in `/workspace/ops-logs/997/run7/` |
 
 ## Pending values
 
@@ -326,7 +345,6 @@ Pending operator:
 Pending engine measurement:
 
 - Base reload seconds for the weapon classes that the measurement did not cover (the five weapons above are measured).
-- Racking: what triggers the rack, the rack time and the time to the first shot for each weapon, whether a resupply and a pickup need a rack, and the time to rack a kit.
 - The exact shortest sprint that slides (more than 1.2 s, at most 1.5 s), and any pause between slides shorter than 1.5 s.
 - Suppression: the decay per second, whether a bullet that passes through a wall is tested again after the wall, how much the level changes bot aim, and how far a sway radius moves the point of aim (see [Suppression in the server library](#suppression-in-the-server-library)).
 
