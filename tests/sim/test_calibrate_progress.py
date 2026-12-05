@@ -22,7 +22,7 @@ def test_calibrate_prints_the_device_and_one_line_for_each_phase(
     import tempfile  # noqa: PLC0415
 
     with tempfile.TemporaryDirectory() as root:
-        calibrate(build(Path(root)), rounds=2, fit_rounds=2, max_iterations=2, population=2, held_out=2)
+        calibrate(build(Path(root)), rounds=2, fit_rounds=2, max_iterations=2, population=2, held_out=2, fit_chunk=8)
     lines = capsys.readouterr().err.splitlines()
 
     def count(text: str) -> int:
