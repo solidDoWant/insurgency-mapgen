@@ -14,6 +14,7 @@ from mapgen.sim.xlaflags import (
     CPU_FLAG,
     GPU_FLAG,
     command_buffer_flags,
+    command_buffer_line,
     gpu_backend,
     parallel_codegen_flags,
     set_command_buffers,
@@ -106,10 +107,27 @@ def test_a_command_buffer_value_the_user_set_is_kept(value: str) -> None:
     assert command_buffer_flags(existing, gpu=True) == existing
 
 
-def test_the_backend_is_judged_from_the_platform_variable_then_the_driver(tmp_path: Path) -> None:
-    device = tmp_path / "nvidiactl"
-    assert not gpu_backend({}, device)
-    device.touch()
-    assert gpu_backend({}, device)
-    assert not gpu_backend({"JAX_PLATFORMS": "cpu"}, device)
-    assert gpu_backend({"JAX_PLATFORMS": "cuda,cpu"}, tmp_path / "none")
+def test_the_backend_is_judged_from_the_platform_variable_then_the_devices(tmp_path: Path) -> None:
+    linux, wsl = tmp_path / "nvidiactl", tmp_path / "dxg"
+    devices = (linux, wsl)
+    assert not gpu_backend({}, devices)
+    linux.touch()
+    assert gpu_backend({}, devices)
+    assert not gpu_backend({"JAX_PLATFORMS": "cpu"}, devices)
+    assert gpu_backend({"JAX_PLATFORMS": "cuda,cpu"}, (tmp_path / "none",))
+
+
+def test_a_wsl2_host_with_only_the_dxg_device_counts_as_a_gpu_host(tmp_path: Path) -> None:
+    wsl = tmp_path / "dxg"
+    wsl.touch()
+    devices = (tmp_path / "nvidiactl", wsl)
+    assert gpu_backend({}, devices)
+    assert command_buffer_line({}, devices) == f"command buffers on: GPU ({wsl})"
+
+
+def test_the_log_line_says_why_command_buffers_are_off(tmp_path: Path) -> None:
+    devices = (tmp_path / "nvidiactl", tmp_path / "dxg")
+    assert command_buffer_line({}, devices).startswith("command buffers off: CPU backend")
+    assert command_buffer_line({"JAX_PLATFORMS": "cpu"}, devices).startswith("command buffers off: CPU backend")
+    kept = command_buffer_line({"XLA_FLAGS": f"{COMMAND_BUFFER_FLAG}="}, devices)
+    assert kept == f"command buffers off: XLA_FLAGS sets {COMMAND_BUFFER_FLAG}"
