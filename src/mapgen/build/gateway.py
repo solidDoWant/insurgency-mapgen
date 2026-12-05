@@ -13,7 +13,7 @@ volume, starts ``BuildMap`` and serves what the build produced.
   under ``plugin/`` (``mapgen.build.plugin_source``); runs the engine check
   (``mapgen.build.engine_check``) and returns the new build id. Its ``measure.json`` and
   ``aim.json`` are served like any artifact.
-- ``POST /calibrations``: JSON ``{baselines, options}``; fits the simulator to stored baseline builds
+- ``POST /calibrations``: JSON ``{baselines, options, fit_from}``; fits the simulator to stored baseline builds
   (``mapgen.build.calibrate_job``) and returns the new build id; its ``calibration.json`` is served.
 - ``GET /builds/<id>``: the build's state and summary.
 - ``GET /builds/<id>/<file>``: one artifact.
@@ -116,7 +116,7 @@ ARTIFACT_NAMES = (
 # A baseline plays a stock map: only its log and summary are ours to serve, never the map or its nav.
 BASELINE_ARTIFACT_NAMES = (*ROUND_LOG_NAMES, "summary.json")
 # A calibration serves its report and summary.
-CALIBRATE_ARTIFACT_NAMES = (cj.CALIBRATE_REPORT, "summary.json")
+CALIBRATE_ARTIFACT_NAMES = (cj.CALIBRATE_REPORT, cj.CALIBRATE_FIT, "summary.json")
 # An engine check serves its runs' logs and its results; the fixture's BSP is ours too, but nobody needs it.
 ENGINE_CHECK_ARTIFACT_NAMES = (
     "compile.log",
@@ -315,6 +315,8 @@ class CalibrateRequest(pydantic.BaseModel):
     # Stock map name to run name to the id of a finished baseline build.
     baselines: dict[str, dict[str, str]]
     options: dict[str, int] = pydantic.Field(default_factory=dict)
+    # The id of an earlier calibration build whose fit file replaces the fit.
+    fit_from: str | None = None
 
 
 class UploadError(ValueError):
@@ -346,7 +348,9 @@ def read_calibrate_request(data: bytes, root: Path) -> CalibrateRequest:
         raise UploadError(f"request is larger than {MAX_UPLOAD_BYTES} bytes")
     try:
         request = CalibrateRequest.model_validate_json(data)
-        cj.check_request(CalibrateInput(build_id="", baselines=request.baselines, options=request.options))
+        cj.check_request(
+            CalibrateInput(build_id="", baselines=request.baselines, options=request.options, fit_from=request.fit_from)
+        )
     except pydantic.ValidationError as exc:
         raise UploadError(f"calibration request: {exc.errors(include_url=False)}") from exc
     except cj.CalibrateError as exc:
@@ -356,6 +360,14 @@ def read_calibrate_request(data: bytes, root: Path) -> CalibrateRequest:
             known = _stored_request(root / build_id)
             if known is None or known[1] != "baseline":
                 raise UploadError(f"calibration request: {build_id} is not a baseline build")
+    if request.fit_from is not None:
+        known = _stored_request(root / request.fit_from)
+        if known is None or known[1] != "calibrate":
+            raise UploadError(f"calibration request: {request.fit_from} is not a calibration build")
+        try:
+            cj.fit_file(root, request.fit_from)
+        except cj.CalibrateError as exc:
+            raise UploadError(f"calibration request: {exc}") from exc
     return request
 
 
@@ -687,9 +699,12 @@ async def _post_calibration(request: web.Request) -> web.Response:
         "map_name": "calibration",
         "baselines": parsed.baselines,
         "options": parsed.options,
+        "fit_from": parsed.fit_from,
     }
     (folder / REQUEST_FILE).write_text(json.dumps(stored, indent=2, sort_keys=True) + "\n")
-    job = CalibrateInput(build_id=build_id, baselines=parsed.baselines, options=parsed.options)
+    job = CalibrateInput(
+        build_id=build_id, baselines=parsed.baselines, options=parsed.options, fit_from=parsed.fit_from
+    )
     await request.app[_CLIENT].start_workflow(
         "Calibrate", job, id=build_id, task_queue=task_queue_for("calibrate", os.environ)
     )

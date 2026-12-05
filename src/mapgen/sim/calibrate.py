@@ -1178,30 +1178,62 @@ def fit_budget() -> int:
     return memory_budget(device_free=device_free_bytes())
 
 
-def _warm_vector(report: object) -> tuple[list[float], str]:
+def _warm_vector(report: object, what: str = "warm-start report") -> tuple[list[float], str]:
     """The fitted parameters of a previous report, in `PARAMETERS` order, and its identity (the sha256 of its
     `inputs`). A report that is not a calibration, whose parameter list differs from `PARAMETERS`, or whose
     value is missing, not finite or outside its bounds is refused."""
     fit = report.get("fit") if isinstance(report, dict) else None
     listed = fit.get("parameters") if isinstance(fit, dict) else None
     if not isinstance(listed, list):
-        raise CalibrationError("the warm-start report has no fit parameters")
+        raise CalibrationError(f"the {what} has no fit parameters")
     names = [p.get("name") if isinstance(p, dict) else None for p in listed]
     if names != [n for n, _, _ in PARAMETERS]:
         raise CalibrationError(
-            "the parameter list changed since the warm-start report, so it cannot seed a fit; "
-            f"the report has {names}, the simulator fits {[n for n, _, _ in PARAMETERS]}. Run a global fit"
+            f"the parameter list changed since the {what}, so it cannot be used; "
+            f"the file has {names}, the simulator fits {[n for n, _, _ in PARAMETERS]}. Run a global fit"
         )
     vector = []
     for entry, (name, low, high) in zip(listed, PARAMETERS, strict=True):
         value = entry.get("fitted")
         if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value):
-            raise CalibrationError(f"the warm-start report has no finite value for {name}")
+            raise CalibrationError(f"the {what} has no finite value for {name}")
         if not low <= value <= high:
-            raise CalibrationError(f"the warm-start value of {name} ({value}) is outside its bounds {low} to {high}")
+            raise CalibrationError(f"the {what} value of {name} ({value}) is outside its bounds {low} to {high}")
         vector.append(float(value))
     identity = hashlib.sha256(dumps({"inputs": cast(dict[str, Any], report).get("inputs")})).hexdigest()
     return vector, identity
+
+
+FIT_SCHEMA_NAME: Final = "sim-calibration-fit"
+FIT_SCHEMA_VERSION: Final = 1
+
+
+def read_fit(document: object) -> dict[str, Any]:
+    """Check a fit file (parsed JSON) written as soon as a fit ends: its schema name and version and its
+    parameter list must match the current simulator. Returns the document."""
+    schema = document.get("schema") if isinstance(document, dict) else None
+    if not isinstance(schema, dict) or schema.get("name") != FIT_SCHEMA_NAME:
+        raise CalibrationError(f"the fit file is not a {FIT_SCHEMA_NAME} file")
+    if schema.get("version") != FIT_SCHEMA_VERSION:
+        raise CalibrationError(
+            f"the fit file has schema version {schema.get('version')}; "
+            f"this simulator reads version {FIT_SCHEMA_VERSION}"
+        )
+    _warm_vector(document, "fit file")
+    return cast(dict[str, Any], document)
+
+
+def write_fit(document: dict[str, object], path: Path) -> None:
+    """Write a fit file atomically: a temporary file in the same folder, then a rename."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f"{path.name}.tmp")
+    temporary.write_bytes(dumps(document))
+    temporary.replace(path)
+
+
+def fit_path(report: Path) -> Path:
+    """Where the fit of the report at `report` goes: beside it, `<stem>.fit.json`."""
+    return report.with_name(f"{report.stem}.fit.json")
 
 
 def warm_population(start: Sequence[float], size: int, seed: int) -> npt.NDArray[np.float64]:
@@ -1211,6 +1243,81 @@ def warm_population(start: Sequence[float], size: int, seed: int) -> npt.NDArray
     high = np.array([hi for _, _, hi in PARAMETERS])
     around = np.asarray(start, dtype=np.float64) + rng.normal(0.0, WARM_SPREAD, (size - 1, len(start))) * (high - low)
     return np.vstack([np.asarray(start, dtype=np.float64), np.clip(around, low, high)])
+
+
+def _saved_fit(fit_from: dict[str, Any], timing: dict[str, float] | None) -> tuple[list[float], dict[str, object]]:
+    """The fitted parameters and the `fit` block of a fit file, for a run that skips the fit."""
+    fitted, _ = _warm_vector(read_fit(fit_from), "fit file")
+    progress("fit: skipped, using the fit file")
+    if timing is not None:
+        timing["fit_seconds"] = 0.0
+    return fitted, fit_from["fit"]
+
+
+def _search(
+    fit_maps: list[MapInput],
+    spreads: dict[str, dict[str, float | None]],
+    *,
+    start: list[float] | None,
+    source: str | None,
+    seed: int,
+    fit_rounds: int,
+    max_iterations: int,
+    population: int,
+    fit_chunk: int | None,
+    fit_concurrency: int | None,
+    grouped: bool,
+    timing: dict[str, float] | None,
+) -> tuple[list[float], dict[str, object]]:
+    """The differential-evolution fit: the fitted parameters and the `fit` block of the report."""
+    fit_log = FitLog()
+    began = time.perf_counter()
+    result = differential_evolution(
+        # scipy's stubs type only the one-candidate loss.
+        cast(
+            Any,
+            fit_loss(
+                fit_maps,
+                spreads,
+                rounds=fit_rounds,
+                seed=seed,
+                log=fit_log,
+                chunk=fit_chunk,
+                concurrency=fit_concurrency,
+                grouped=grouped,
+            ),
+        ),
+        [(lo, hi) for _, lo, hi in PARAMETERS],
+        seed=seed,
+        maxiter=max_iterations,
+        popsize=population,
+        init="latinhypercube" if start is None else warm_population(start, population * len(PARAMETERS), seed),
+        polish=False,
+        callback=fit_log.generation,
+        # The loss gets the whole population of a generation at once and plays it in batched loops of chunks.
+        vectorized=True,
+        updating="deferred",
+    )
+    if timing is not None:
+        timing["fit_seconds"] = time.perf_counter() - began
+    fitted = [float(v) for v in result.x]
+    fit_block = {
+        "parameters": [
+            {"name": n, "low": lo, "high": hi, "fitted": v} for (n, lo, hi), v in zip(PARAMETERS, fitted, strict=True)
+        ],
+        "loss": float(result.fun),
+        "iterations": int(result.nit),
+        "rounds_per_evaluation": fit_rounds,
+        "cell": FIT_CELL,
+        "max_iterations": max_iterations,
+        "population": population,
+        "search": {
+            "kind": "global" if start is None else "warm",
+            "source_inputs_sha256": source,
+            "evaluations": fit_log.evaluations,
+        },
+    }
+    return fitted, fit_block
 
 
 def calibrate(
@@ -1230,6 +1337,8 @@ def calibrate(
     fit_concurrency: int | None = None,
     timing: dict[str, float] | None = None,
     grouped_fit: bool = False,
+    fit_from: dict[str, Any] | None = None,
+    on_fit: Callable[[dict[str, object]], None] | None = None,
 ) -> dict[str, object]:
     """Fit on the fit maps, then report every map and the ranking agreement on the held-out maps.
 
@@ -1245,6 +1354,9 @@ def calibrate(
     short local search (`WARM_ITERATIONS` generations of `WARM_POPULATION` times 10 candidates unless
     `max_iterations` and `population` say otherwise). Without it, the full global search runs
     (`FIT_ITERATIONS`, `FIT_POPULATION`). The report's `fit.search` says which ran.
+
+    `on_fit`, when given, gets the fit document (`read_fit` reads it back) as soon as the fit ends, before the
+    report starts. `fit_from` is such a document: the fit is skipped and the report uses its fitted parameters.
 
     `confirmation` (from `mapgen.sim.confirm.calibration_input`) is carried into the report unchanged: the
     engine's disagreements with simulated strategies are read next to the fit and do not change it.
@@ -1271,37 +1383,33 @@ def calibrate(
     progress(f"baselines loaded: {len(maps)} maps")
     fit_names, held_names = split(sorted(by_name), split_seed, held_out)
     spreads = {n: _spread(by_name[n]) for n in sorted(by_name)}
-    fit_log = FitLog()
-    began = time.perf_counter()
-    result = differential_evolution(
-        # scipy's stubs type only the one-candidate loss.
-        cast(
-            Any,
-            fit_loss(
-                [by_name[n] for n in fit_names],
-                spreads,
-                rounds=fit_rounds,
-                seed=seed,
-                log=fit_log,
-                chunk=fit_chunk,
-                concurrency=fit_concurrency,
-                grouped=grouped_fit,
-            ),
-        ),
-        [(lo, hi) for _, lo, hi in PARAMETERS],
-        seed=seed,
-        maxiter=max_iterations,
-        popsize=population,
-        init="latinhypercube" if start is None else warm_population(start, population * len(PARAMETERS), seed),
-        polish=False,
-        callback=fit_log.generation,
-        # The loss gets the whole population of a generation at once and plays it in batched loops of chunks.
-        vectorized=True,
-        updating="deferred",
-    )
-    if timing is not None:
-        timing["fit_seconds"] = time.perf_counter() - began
-    fitted = [float(v) for v in result.x]
+    if fit_from is not None:
+        fitted, fit_block = _saved_fit(fit_from, timing)
+    else:
+        fitted, fit_block = _search(
+            [by_name[n] for n in fit_names],
+            spreads,
+            start=start,
+            source=source,
+            seed=seed,
+            fit_rounds=fit_rounds,
+            max_iterations=max_iterations,
+            population=population,
+            fit_chunk=fit_chunk,
+            fit_concurrency=fit_concurrency,
+            timing=timing,
+            grouped=grouped_fit,
+        )
+        if on_fit is not None:
+            on_fit(
+                {
+                    "schema": {"name": FIT_SCHEMA_NAME, "version": FIT_SCHEMA_VERSION},
+                    "inputs": inputs,
+                    "seed": seed,
+                    "split": {"seed": split_seed, "fit": fit_names, "held_out": held_names},
+                    "fit": fit_block,
+                }
+            )
     progress("report: simulating each map")
     per_map: dict[str, object] = {}
     sim_metrics: dict[str, dict[str, float | None]] = {}
@@ -1358,23 +1466,7 @@ def calibrate(
         "suspect_maps": {n: _suspect_rounds(b) for n, b in suspect_maps.items()},
         "seed": seed,
         "split": {"seed": split_seed, "fit": fit_names, "held_out": held_names},
-        "fit": {
-            "parameters": [
-                {"name": n, "low": lo, "high": hi, "fitted": v}
-                for (n, lo, hi), v in zip(PARAMETERS, fitted, strict=True)
-            ],
-            "loss": float(result.fun),
-            "iterations": int(result.nit),
-            "rounds_per_evaluation": fit_rounds,
-            "cell": FIT_CELL,
-            "max_iterations": max_iterations,
-            "population": population,
-            "search": {
-                "kind": "global" if start is None else "warm",
-                "source_inputs_sha256": source,
-                "evaluations": fit_log.evaluations,
-            },
-        },
+        "fit": fit_block,
         "report_cell": CELL,
         "sample_seconds": SAMPLE_SECONDS,
         "team_sizes": "from the players present at the first telemetry sample of the first run of each map",

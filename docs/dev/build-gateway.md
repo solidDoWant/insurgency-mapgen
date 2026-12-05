@@ -83,9 +83,10 @@ The gateway refuses these uploads with 400 and stores nothing: another map name,
 `POST /calibrations` takes a JSON object, with the same token and limit as `POST /baselines`. It runs `mapgen sim calibrate` on baselines that finished earlier and stores the report as `calibration.json` with the build's other results. The object holds these keys:
 
 - `baselines` (required): an object from a stock map name to an object from a run name to the id of a baseline build. The service links each build folder as `<map>/<run>` in the engine folder that `calibrate` reads. Every id must be a baseline build that the service knows, or the answer is 400.
+- `fit_from` (optional): the id of an earlier calibration build that has a `calibration.fit.json`. The fit is skipped and only the report runs, from that file's fitted parameters. The answer is 400 when the id is not a calibration build, or the build has no fit file. The service reads the file only inside that build's folder.
 - `options`: whole numbers for these flags of `mapgen sim calibrate`: `seed`, `split_seed`, `held_out`, `rounds`, `fit_rounds`, `max_iterations` and `population`. Any other name gets 400.
 
-The answer is 202 with the build id. The summary has `kind` `calibrate` and the fit time (`fit_seconds`), the peak memory of the fit (`peak_rss_mib`) and the core count (`cores`). A fit that fails ends the build with the failure `calibrate_failed` and the last lines of the output in `errors`. The job runs on the calibration worker group ([the chart](../admin/build-service-chart.md#calibration-pods)).
+The answer is 202 with the build id. The summary has `kind` `calibrate` and the fit time (`fit_seconds`), the peak memory of the fit (`peak_rss_mib`) and the core count (`cores`). The fit is saved as `calibration.fit.json` when it ends, before the report starts, so a build whose report fails (for example from lack of memory) still lists it in its files. A fit that fails ends the build with the failure `calibrate_failed` and the last lines of the output in `errors`. The job runs on the calibration worker group ([the chart](../admin/build-service-chart.md#calibration-pods)).
 
 ## Read a build
 

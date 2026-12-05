@@ -16,6 +16,8 @@ from pathlib import Path
 from mapgen.build.models import CalibrateInput
 
 CALIBRATE_REPORT = "calibration.json"
+# The fit as saved when it ends (``mapgen sim calibrate`` writes it beside the report); a later build can reuse it.
+CALIBRATE_FIT = "calibration.fit.json"
 # The child's progress lines, written to the build folder while the fit runs.
 CALIBRATE_LOG = "calibrate.log"
 BUILD_ID = re.compile(r"build-[0-9A-Z]{26}")
@@ -41,6 +43,8 @@ def check_request(request: CalibrateInput) -> None:
     """Raise ``CalibrateError`` unless the request names only known options and well-formed baselines."""
     if not request.baselines:
         raise CalibrateError("the request has no baselines")
+    if request.fit_from is not None and not BUILD_ID.fullmatch(request.fit_from):
+        raise CalibrateError(f"bad fit_from build id {request.fit_from!r}")
     for name in request.options:
         if name not in OPTION_FLAGS:
             raise CalibrateError(f"unknown option {name!r}; the options are {sorted(OPTION_FLAGS)}")
@@ -64,9 +68,26 @@ def stage_engine_dir(request: CalibrateInput, artifacts_root: Path, destination:
             (destination / map_name / run).symlink_to(source.resolve(), target_is_directory=True)
 
 
-def arguments(request: CalibrateInput, engine_dir: Path, out: Path, corpus: Path | None) -> list[str]:
+def fit_file(artifacts_root: Path, build_id: str) -> Path:
+    """The fit file of an earlier calibration build; raise ``CalibrateError`` for a bad id or a build without one.
+
+    The id is untrusted: it must be a build id, and the file must be a plain file inside that build's folder.
+    """
+    if not BUILD_ID.fullmatch(build_id):
+        raise CalibrateError(f"bad fit_from build id {build_id!r}")
+    path = artifacts_root / build_id / CALIBRATE_FIT
+    if path.is_symlink() or not path.is_file():
+        raise CalibrateError(f"build {build_id} has no {CALIBRATE_FIT} on the volume")
+    return path
+
+
+def arguments(
+    request: CalibrateInput, engine_dir: Path, out: Path, corpus: Path | None, fit_from: Path | None = None
+) -> list[str]:
     """The ``sim calibrate`` arguments, in a fixed order."""
     command = ["sim", "calibrate", str(engine_dir), "--out", str(out)]
+    if fit_from is not None:
+        command += ["--fit-from", str(fit_from)]
     if corpus is not None:
         command += ["--corpus", str(corpus)]
     for name in sorted(request.options):

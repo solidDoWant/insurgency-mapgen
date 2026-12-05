@@ -500,6 +500,8 @@ class CalibrateInput:
     build_id: str
     baselines: dict[str, dict[str, str]]
     options: dict[str, int] = field(default_factory=dict)
+    # The id of an earlier calibration build whose saved fit replaces the fit (only the report runs).
+    fit_from: str | None = None
     schema_version: int = SCHEMA_VERSION
 
 
