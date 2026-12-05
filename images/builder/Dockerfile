@@ -51,7 +51,7 @@ COPY images/builder/sourcemod/SHA256SUMS images/builder/sourcemod/mapgen_telemet
      images/builder/sourcemod/mapgen_cache.inc images/builder/sourcemod/mapgen_puppet.sp \
      images/builder/sourcemod/mapgen_measure.inc images/builder/sourcemod/mapgen_bullet.inc \
      images/builder/sourcemod/mapgen_fire_control.inc images/builder/sourcemod/mapgen_seating.inc \
-     images/builder/sourcemod/mapgen_drive.inc ./
+     images/builder/sourcemod/mapgen_drive.inc images/builder/sourcemod/mapgen_grenade.inc ./
 RUN <<EOT
 curl -fsSLO "https://mms.alliedmods.net/mmsdrop/${MMSOURCE_BUILD%.*}/mmsource-${MMSOURCE_BUILD}-linux.tar.gz"
 curl -fsSLO "https://sm.alliedmods.net/smdrop/${SOURCEMOD_BUILD%.*}/sourcemod-${SOURCEMOD_BUILD}-linux.tar.gz"

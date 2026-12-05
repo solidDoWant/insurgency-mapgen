@@ -171,6 +171,9 @@
 #define MEASURE_SLIDE 4
 #define MEASURE_RACK 5
 #define MEASURE_RACK_KIT 6
+#define MEASURE_GRENADE 7
+#define MEASURE_GRENADE_CANCEL 8
+#define MEASURE_GRENADE_DEATH 9
 #define MEASURE_VARIANT_HOLD 0
 #define MEASURE_VARIANT_DOUBLE 1
 #define MEASURE_VARIANT_CROUCH 2
@@ -295,7 +298,10 @@ char MEASURE_RELOAD_KINDS[][] = {"tactical", "empty", "interrupt"};
 #define MEASURE_STEP_SLIDE 6
 #define MEASURE_STEP_RACK 7
 #define MEASURE_STEP_RACK_KIT 8
-char MEASURE_STEP_NAMES[][] = {"jump", "mantle", "reload_tactical", "reload_empty", "reload_interrupt", "wall", "slide", "rack", "rack_kit"};
+#define MEASURE_STEP_GRENADE 9
+#define MEASURE_STEP_GRENADE_CANCEL 10
+#define MEASURE_STEP_GRENADE_DEATH 11
+char MEASURE_STEP_NAMES[][] = {"jump", "mantle", "reload_tactical", "reload_empty", "reload_interrupt", "wall", "slide", "rack", "rack_kit", "grenade", "grenade_cancel", "grenade_death"};
 
 // The inputs of a rack try (MeasureRackAct) and how the puppet gets the weapon, as the rack line names them.
 #define MEASURE_RACK_WAIT 0
@@ -546,7 +552,8 @@ void MeasureCreateConVars()
     g_measureWallRounds = CreateConVar("mapgen_puppet_measure_wall_rounds", "30", "The rounds each wall try fires, at most MEASURE_WALL_ROUNDS", _, true, 1.0, true, float(MEASURE_WALL_ROUNDS));
     g_measureWallStances = CreateConVar("mapgen_puppet_measure_wall_stances", "stand,crouch,prone", "The stances the wall test takes, separated by commas");
     g_measureAimRange = CreateConVar("mapgen_puppet_measure_aim_range", "0", "1: the measurement runs only the aim-distance test: one try per measure_aim_range_<distance> wall, each shot turned by the next offset of data/mapgen_aim_range.txt", _, true, 0.0, true, 1.0);
-    g_measureSteps = CreateConVar("mapgen_puppet_measure_steps", "", "Comma-separated measurement steps to run (jump, mantle, reload_tactical, reload_empty, reload_interrupt, wall, slide, rack, rack_kit); empty runs every step");
+    g_measureSteps = CreateConVar("mapgen_puppet_measure_steps", "", "Comma-separated measurement steps to run (jump, mantle, reload_tactical, reload_empty, reload_interrupt, wall, slide, rack, rack_kit, grenade, grenade_cancel, grenade_death); empty runs every step");
+    GrenadeCreateConVars();
 }
 
 // Prepares the call of CBasePlayer::Weapon_Switch(CBaseCombatWeapon *weapon, int viewmodelindex)
@@ -695,6 +702,18 @@ int MeasureStepOf(int kind, int input)
     if (kind == MEASURE_RACK_KIT)
     {
         return MEASURE_STEP_RACK_KIT;
+    }
+    if (kind == MEASURE_GRENADE)
+    {
+        return MEASURE_STEP_GRENADE;
+    }
+    if (kind == MEASURE_GRENADE_CANCEL)
+    {
+        return MEASURE_STEP_GRENADE_CANCEL;
+    }
+    if (kind == MEASURE_GRENADE_DEATH)
+    {
+        return MEASURE_STEP_GRENADE_DEATH;
     }
     return MEASURE_STEP_WALL;
 }
@@ -1009,6 +1028,10 @@ void MeasureBegin(int client)
             }
         }
     }
+    if (!wall)
+    {
+        GrenadeAddTries();
+    }
     MeasureClearStep();
     if (g_measureResume < g_measureTries)
     {
@@ -1114,7 +1137,7 @@ void MeasureNext(int client)
 {
     int t = g_measureTry;
     bool gave = g_tryKind[t] == MEASURE_RELOAD || g_tryKind[t] == MEASURE_WALL || g_tryKind[t] == MEASURE_SLIDE
-        || g_tryKind[t] == MEASURE_RACK;
+        || g_tryKind[t] == MEASURE_RACK || GrenadeKind(g_tryKind[t]);
     MeasureDropWeapon(client);
     if (gave)
     {
@@ -1700,13 +1723,21 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
     {
         float still[3] = {0.0, 0.0, 0.0};
         TeleportEntity(client, g_tryStation[t], angles, still);
-        if (g_tryKind[t] == MEASURE_RELOAD || g_tryKind[t] == MEASURE_WALL || g_tryKind[t] == MEASURE_SLIDE)
+        if (g_tryKind[t] == MEASURE_RELOAD || g_tryKind[t] == MEASURE_WALL || g_tryKind[t] == MEASURE_SLIDE
+            || GrenadeKind(g_tryKind[t]))
         {
             g_measureClipBefore = -1;
             g_measureReserveBefore = -1;
             g_measureReloading = false;
             MeasureStripWeapons(client);
             MeasureLogStep(client, g_tryWeapon[t], "strip", 0);
+            // A cancel try switches to a second weapon, given before the throwable so the switch to
+            // the throwable comes last.
+            if (g_tryKind[t] == MEASURE_GRENADE_CANCEL && !GrenadeGiveOther(client))
+            {
+                MeasureFail(client, "no_other_weapon");
+                return Plugin_Changed;
+            }
             int weapon = GivePlayerItem(client, g_tryWeapon[t]);
             MeasureLogStep(client, g_tryWeapon[t], "give", weapon);
             if (weapon == -1)
@@ -1750,7 +1781,8 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
                 return Plugin_Changed;
             }
         }
-        if (g_tryKind[t] == MEASURE_RELOAD || g_tryKind[t] == MEASURE_WALL || g_tryKind[t] == MEASURE_SLIDE)
+        if (g_tryKind[t] == MEASURE_RELOAD || g_tryKind[t] == MEASURE_WALL || g_tryKind[t] == MEASURE_SLIDE
+            || GrenadeKind(g_tryKind[t]))
         {
             int weapon = EntRefToEntIndex(g_measureWeapon);
             bool active = weapon != INVALID_ENT_REFERENCE && GetEntPropEnt(client, Prop_Send, "m_hActiveWeapon") == weapon;
@@ -1802,6 +1834,7 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
             g_kitIndex = 0;
             g_measureFireAt = -1.0;
             g_measureFiredAt = -1.0;
+            GrenadeReset();
         }
         return Plugin_Changed;
     }
@@ -1923,6 +1956,12 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
     if (g_tryKind[t] == MEASURE_RACK_KIT)
     {
         MeasureKitAct(client, now, map, uid);
+        return Plugin_Changed;
+    }
+
+    if (GrenadeKind(g_tryKind[t]))
+    {
+        GrenadeAct(client, buttons, now, map, uid);
         return Plugin_Changed;
     }
 

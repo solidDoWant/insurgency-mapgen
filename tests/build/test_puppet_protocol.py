@@ -2058,3 +2058,50 @@ def test_an_aim_range_try_refills_its_clip_in_place_and_fails_at_once_without_a_
     assert "MeasureAddMagazines" not in branch
     # The fill returns before the reload path, so an aim-distance try never presses reload.
     assert branch.rstrip().endswith("g_measureLastClip = size;\n        return;\n    }")
+
+
+def _grenade_formats() -> dict[str, str]:
+    source = (PLUGIN.parent / "mapgen_grenade.inc").read_text()
+    return {f.split()[2]: f for f in re.findall(r'LogToGame\("(mapgen_puppet measure grenade[^"]*)"', source)}
+
+
+def test_the_plugin_s_grenade_lines_read_as_the_reader_s_grenade_rows() -> None:
+    formats = _grenade_formats()
+    assert sorted(formats) == ["grenade", "grenade_cancel", "grenade_death"]
+    lines = [
+        formats["grenade"] % ("fixture_measure", 7, "weapon_m67", "overhand", 0.0, "0.5000", "4.0000", "812.5"),
+        formats["grenade"] % ("fixture_measure", 7, "weapon_m67", "overhand", 1.0, "1.5000", "4.0000", "800.0"),
+        formats["grenade_cancel"] % ("fixture_measure", 7, "weapon_m67", "switch", 1.0, 0, 1, "0.7500"),
+        formats["grenade_death"] % ("fixture_measure", 7, "weapon_molotov", 1.0, 1, "12.5", "0.6000", 1, 40),
+    ]
+    document = read_measurements(lines, {})
+    grenade = document["grenade"]
+    assert isinstance(grenade, list)
+    assert [(g["weapon"], g["mode"], g["cook"], g["release"], g["from_pin"], g["distance"]) for g in grenade] == [
+        ("weapon_m67", "overhand", 0.0, 0.5, 4.0, 812.5),
+        ("weapon_m67", "overhand", 1.0, 1.5, 4.0, 800.0),
+    ]
+    fuse = document["grenade_fuse"]
+    assert isinstance(fuse, list)
+    assert [(f["weapon"], f["fuse_seconds"], f["fuse_start"]) for f in fuse] == [("weapon_m67", 4.0, "pin")]
+    cancel = document["grenade_cancel"]
+    assert isinstance(cancel, list)
+    assert [(c["weapon"], c["input"], c["detonated"], c["kept"], c["seconds"]) for c in cancel] == [
+        ("weapon_m67", "switch", "no", "yes", 0.75)
+    ]
+    death = document["grenade_death"]
+    assert isinstance(death, list)
+    assert [
+        (d["weapon"], d["dropped"], d["offset"], d["detonate"], d["fire"], d["teammate_damage"]) for d in death
+    ] == [("weapon_molotov", "yes", 12.5, 0.6, "yes", 40)]
+
+
+def test_a_throwable_that_did_not_go_off_logs_minus_one_for_its_times() -> None:
+    source = (PLUGIN.parent / "mapgen_grenade.inc").read_text()
+    seconds = _function(source, "GrenadeSeconds")
+    assert seconds.index("if (seconds < 0.0)") < seconds.index('strcopy(out, size, "-1");')
+    line = _grenade_formats()["grenade"] % ("fixture_measure", 7, "weapon_m18", "overhand", 0.0, "0.5000", "-1", "-1")
+    document = read_measurements([line], {})
+    grenade = document["grenade"]
+    assert isinstance(grenade, list)
+    assert (grenade[0]["detonated"], grenade[0]["from_pin"], grenade[0]["distance"]) == (0, None, None)

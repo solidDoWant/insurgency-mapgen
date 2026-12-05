@@ -1513,7 +1513,7 @@ class BuildActivities:
     @activity.defn(name="engine_check")
     @stamp_start
     async def engine_check(self, request: EngineCheckInput) -> EngineCheckResult:
-        """Play the engine check's runs on up to three round servers at once and read their logs.
+        """Play the engine check's runs on up to ``ec.LANES`` round servers at once and read their logs.
 
         Writes ``measure.json``, ``aim.json`` and ``aim_range.json`` to the build folder; the caller compares
         them with its
