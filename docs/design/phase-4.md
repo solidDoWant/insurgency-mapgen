@@ -162,7 +162,7 @@ Phase 3's stock bots are poor playtesters: Security co-op bots only escort a hum
        - **Fixed facts.** The radius, damage, fuse and smoke duration come from the game files. They are recorded as numbers with their file and key. No theater text goes into git. Calibration fits only the usage parameters (when and where the policies use explosives).
        - **Speed.** The speed cost of explosives is measured and reported.
     2. **Memory in the policies.** Level 2 (the team commander) and, in part, level 1 use history, not only the last tick. They use an attention or transformer model over a rolling event history: sightings, contacts, losses, objective state and the team's own assignments. The models are small, a few million parameters at most. Level 0 stays reactive, with a short state. Levels 1 and 2 become neural, and they are trained by gradient (reinforcement learning such as PPO or IMPALA-style). Evolution (Part 9) stays for the search of scripted parameters. Gradient training needs a GPU. The owner approved the use of their RTX 4090 for this in principle, and the operator is confirming the machine with the owner.
-    3. **The JAX spike (decision 72, addendum 3, which reverses addendum 2's choice of PyTorch).** The owner's WSL2 Ubuntu sees the RTX 4090. So GPU training runs in WSL2 with **JAX and CUDA** (`jax[cuda12]`, or the CUDA 13 build if released; WSL provides `libcuda` from `/usr/lib/wsl/lib`). CPU workers on the owner's other Windows machines use JAX's official native-Windows CPU build. There is **one codebase**: `jax.default_backend()` picks the device, and the simulator has no torch dependency. A spike decides whether the simulator moves to JAX:
+    3. **The JAX spike (decision 72, addendum 3, which reverses addendum 2's choice of PyTorch).** The owner's WSL2 Ubuntu sees the RTX 4090. So GPU training runs in WSL2 with **JAX and CUDA** (`jax[cuda12]`, or the CUDA 13 build if released; WSL provides `libcuda` from `/usr/lib/wsl/lib`). Training runs only on the owner's GPU in WSL2: there are no CPU workers. There is **one codebase**: `jax.default_backend()` picks the device, and the simulator has no torch dependency. A spike decides whether the simulator moves to JAX:
        - It ports the core step: movement on the nav graph, visibility lookups, the engagement model and the checkpoint rules.
        - It measures rounds per minute at the same settings for today's NumPy simulator and JAX on the CPU. Both run on the VM. The owner measures the RTX 4090 in WSL2 with `mapgen sim bench --backend gpu --rounds N`.
        - It reports the batch size at which the GPU saturates.
@@ -171,7 +171,6 @@ Phase 3's stock bots are poor playtesters: Security co-op bots only escort a hum
     4. **Distributed batch workers.** They come only after the spike decides, and only if the CPU still matters or for evaluation and exploit search at scale.
        - **Work unit.** A work unit is one or more policy checkpoints, a map, seeds and a number of rounds. Its output is the results.
        - **Transport.** Item C says how the owner's machines run workers: by hand, with no Teleport agent and no cluster access. The Temporal transport below is **only a later option** for workers inside the cluster's reach. The owner's machines do not use it. The workers would use the project's existing Temporal, with a task queue for the simulator, and no new service.
-       - **Worker.** The CPU worker is the trainer's Linux container image (item C), and the native-Windows CPU zip folder of item C (`run.bat` and `config.yaml`; the thread count, and a coordinator address and token only for the later Temporal option). Both run only the simulator. They need no game install, because the simulator maps are derived files that come with the work unit or the run configuration.
        - **Limits.** Exposing Temporal or any other service outside the cluster is an infrastructure change. The operator makes it, and the owner approves it. Map generation stays in the cluster.
     5. **Curriculum.** The curriculum trains one or a few behaviours at a time, the lowest level first. The levels below the trained level are frozen.
 
@@ -305,11 +304,11 @@ The simulator models explosive friendly damage apart from gunfire. Explosives hu
 
     **C. Where training runs (decision 72, addendum 3).** The owner starts training by hand on their own machines. No Teleport agent runs on them. The RTX 4090 is on the owner's Windows desktop, and its WSL2 Ubuntu sees it.
     - **GPU: WSL2 Ubuntu.** The trainer is `run.sh` plus `config.yaml`, set up with `uv`, with JAX and CUDA (`jax[cuda12]`, or the CUDA 13 build if released). WSL provides `libcuda` from `/usr/lib/wsl/lib`.
-    - **Windows CPU workers: a zip folder.** On the owner's other Windows machines, the CPU simulator worker is a zip folder with `run.bat` and `config.yaml`, a portable Python set up by `uv`, and JAX's official native-Windows CPU build. It runs on the CPU only.
+    - **GPU only.** Training runs only on the owner's GPU in WSL2. A training run must stop cleanly with a resumable checkpoint when the owner needs the GPU.
     - **Linux: the container.** Linux keeps one container image, run by hand: `docker run -v <dir>:/run <image> train --config config.yaml`. The device comes from `jax.default_backend()`.
     - **Outbound only, and optional.** Every run writes a self-contained run folder: `config.yaml`, checkpoints, `metrics.jsonl`, exam results and replays. The first version needs no cluster access. The owner copies the folder back, or the trainer pushes it to Harbor as an OCI artifact, with a robot token from the configuration.
     - **Local dashboard.** See item 7.
-    - **No game files in the image.** Simulator maps are derived files, packed with the run configuration. The image and the zip folder carry map-derived data, so they go to the private Harbor only. The image goes to Harbor, because it carries map-derived data. The owner pulls it with their login.
+    - **No game files in the image.** Simulator maps are derived files, packed with the run configuration. The image carries map-derived data, so it goes to the private Harbor only. The owner pulls it with their login.
     - **GPU spike half.** The owner measures the GPU half of the spike on the RTX 4090 in WSL2, with `mapgen sim bench --backend gpu --rounds N`. The CPU half runs on the VM meanwhile.
 
     **D. Loadout choice is trained (decision 72, addendum 2).** The loadout is a decision of the models, not only a sampled input:
@@ -374,4 +373,4 @@ Part 10 (decision 72) adds these steps. **The game-mechanics inventory (step 15)
 19. The level-1 curriculum stages.
 20. The level-2 curriculum stages.
 21. Engine checkpoint runs with SourceTV demos.
-22. Distributed workers, only if still needed after the spike. The container image and the Windows zip folder are the workers (item C). The Temporal transport is only for workers in the cluster's reach.
+22. Distributed workers, only if still needed after the spike. The container image is the worker (item C). The Temporal transport is only for workers in the cluster's reach.

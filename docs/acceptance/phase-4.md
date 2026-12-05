@@ -84,8 +84,7 @@ The design is Part 10 of `docs/design/phase-4.md`.
     Tests:
 26. **(O)** A chosen checkpoint drives the puppets in a real round in the engine, and the run gives an animated top-down replay (MP4 or GIF) of the simulator and the engine telemetry in the same view, and a SourceTV demo that plays in the game client; neither recording is in git.
     Tests:
-27. **(O)** Given the same work unit (policy checkpoints, map, seeds, number of rounds), a CPU simulator worker (a native-Windows zip with `run.bat` and its configuration file using JAX's CPU build, or the trainer's Linux container image) gives byte-identical results to a local run of the same work unit.
-    Tests:
+Scenario 27 was removed by the owner on 2026-12-05: training runs only on the owner's GPU in WSL2, so there is no CPU simulator worker. The number stays reserved.
 28. Given a scenario with a feature flag off (explosives of a type, respawns, counterattacks, objectives, smoke, flash, teammates or loadout variety), the simulator run has none of that feature; and a stage's exam runs with the same flags as that stage's training.
     Tests:
 29. Given the game's class kits as numbers with their game file and key, sampled loadouts follow the class-kit distribution; each agent's observation holds its loadout (weapon class and stats, optics, secondary, explosives and count, armour); and changing the loadout changes the engagement model's result.
