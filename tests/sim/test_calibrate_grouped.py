@@ -61,6 +61,7 @@ def test_the_fit_maps_are_grouped_by_their_team_sizes_in_the_fit_order(fixture_m
     assert [m.name for m in groups[1][1]] == [fixture_maps[1].name]
 
 
+@pytest.mark.timeout(300)
 def test_each_map_of_a_grouped_loop_plays_the_rounds_it_plays_alone(fixture_maps: list[MapInput]) -> None:
     vectors = list(_population())
     programs: list[dict[str, object]] = []

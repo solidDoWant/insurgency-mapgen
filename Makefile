@@ -62,7 +62,7 @@ SIM_SLOW_TESTS := tests/sim/test_calibrate.py tests/sim/test_calibrate_fit.py
 SIM_SLOW_1_TESTS := tests/sim/test_calibrate.py
 SIM_SLOW_2_TESTS := tests/sim/test_calibrate_fit.py
 # Half of the other simulator files run in a fourth stage (`sim-2`), so that each stage ends well before its limit.
-SIM_2_TESTS := tests/sim/test_play.py tests/sim/test_suspect_runs.py tests/sim/test_play_loop.py tests/sim/test_calibrate_progress.py tests/sim/test_evolve.py tests/sim/test_checkpoint.py tests/sim/test_jax_cache.py
+SIM_2_TESTS := tests/sim/test_play.py tests/sim/test_suspect_runs.py tests/sim/test_play_loop.py tests/sim/test_calibrate_progress.py tests/sim/test_evolve.py tests/sim/test_checkpoint.py tests/sim/test_jax_cache.py tests/sim/test_fit_noise.py tests/sim/test_xlaflags.py tests/sim/test_jax_buckets.py
 # The slow solver property tests run in their own stage (`solve`), in parallel with `unit`.
 SOLVE_TESTS := tests/generate/test_solvers.py tests/generate/test_held_territory.py
 SPLIT_IGNORE := $(foreach t,$(SIM_TESTS) $(SOLVE_TESTS),--ignore=$(t))
