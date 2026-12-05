@@ -530,6 +530,15 @@ def _play_records(prepared: Sequence[Played], flags: list[RoundFlags] | None = N
     return out
 
 
+def loop_counts(prepared: Sequence[Played]) -> str:
+    """`passes P, exact chunks E (R%)` for the batches just played: the passes of the batched loop and the
+    chunks of them played again on the exact movement path (the largest over the batches, which share a loop)."""
+    passes = max((p.batch.loop_passes for p in prepared), default=0)
+    exact = max((p.batch.exact_chunks for p in prepared), default=0)
+    ratio = f"{100 * exact / passes:.1f}%" if passes else "n/a"
+    return f"loop passes {passes}, exact chunks {exact} ({ratio})"
+
+
 def candidate_bytes(
     item: MapInput,
     vectors: Sequence[Sequence[float] | npt.NDArray[np.float64]],
@@ -912,7 +921,7 @@ def _score_map(
             f"fit: {m.name} candidates {first + 1}-{first + len(batch)} of {len(vectors)} done "
             f"(chunk of {len(padded)}, {rounds} rounds each; budget {free // MIB} MiB, "
             f"{estimate // MIB} MiB per candidate estimated, {grown // MIB} MiB measured), "
-            f"peak RSS {_peak_mib()} MiB"
+            f"{loop_counts(prepared)}, peak RSS {_peak_mib()} MiB"
         )
         if chunk is None:
             estimate = max(grown, estimate)
