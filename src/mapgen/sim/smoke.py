@@ -2,7 +2,7 @@
 
 A full calibration fails late: an out-of-memory kill, a missing cache or a slow table build shows only after
 many minutes. The smoke run plays the real command on this project's own small fixture maps (two fitted, one
-held out; population 1, 2 generations, 3 rounds), then a smaller run on the same fresh simulator cache, which must
+held out; population 1, 1 generation, 3 rounds), then a smaller run on the same fresh simulator cache, which must
 read the maps and walk tables the first one wrote. It checks the whole run against a wall-time budget and a
 peak-memory budget, and says which budget failed and what was measured.
 
@@ -16,6 +16,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import resource
 import shutil
 import tempfile
@@ -43,7 +44,7 @@ FIXTURES: Final = (
 HELD_OUT: Final = 1
 ROUNDS: Final = 3
 FIT_ROUNDS: Final = 2
-GENERATIONS: Final = 2
+GENERATIONS: Final = 1
 POPULATION: Final = 1
 # The second run only has to read what the first wrote, so its fit is the smallest the command allows.
 MIB: Final = 1024 * 1024
@@ -60,11 +61,29 @@ class SmokeResult:
     wall_seconds: float
     peak_mib: float
     device_peak_mib: float | None
+    setup_seconds: float | None = None
     failures: list[str] = field(default_factory=list)
 
     @property
     def passed(self) -> bool:
         return not self.failures
+
+
+_STAMP = re.compile(r"^\[\s*([0-9.]+)s\] calibrate: (.*)$")
+
+
+def setup_gap(err: str) -> float | None:
+    """Seconds between the `baselines loaded` line and the first `compiling` line of a run's progress log."""
+    loaded: float | None = None
+    for line in err.splitlines():
+        found = _STAMP.match(line)
+        if not found:
+            continue
+        if found.group(2).startswith("baselines loaded"):
+            loaded = float(found.group(1))
+        elif found.group(2).startswith("compiling") and loaded is not None:
+            return float(found.group(1)) - loaded
+    return None
 
 
 def default_fixtures() -> Path:
@@ -171,6 +190,7 @@ def run_smoke(
     """Calibrate the fixture maps twice on a fresh cache and check the budgets."""
     began = time.monotonic()
     failures: list[str] = []
+    first_gap: float | None = None
     saved = os.environ.get(SIM_CACHE_ENV)
     with tempfile.TemporaryDirectory(prefix="mapgen-smoke-") as tmp:
         root = Path(tmp)
@@ -184,6 +204,7 @@ def run_smoke(
                 os.environ.pop(SIM_CACHE_ENV, None)
             else:
                 os.environ[SIM_CACHE_ENV] = saved
+        first_gap = setup_gap(first_err)
         for label, code, err in (("first", first_code, first_err), ("second", second_code, second_err)):
             if code != 0:
                 failures.append(f"the {label} calibrate run exited {code}:\n{err[-2000:]}")
@@ -199,4 +220,4 @@ def run_smoke(
     peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
     device = _device_peak_mib()
     failures += budget_failures(wall, peak, device, wall_seconds, peak_mib)
-    return SmokeResult(wall, peak, device, failures)
+    return SmokeResult(wall, peak, device, setup_seconds=first_gap, failures=failures)

@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from mapgen.sim.smoke import budget_failures
+from mapgen.sim.smoke import budget_failures, setup_gap
 
 FIXTURES = Path(__file__).parent.parent / "fixtures"
 SMOKE = [sys.executable, "-c", "import sys; from mapgen.cli import main; sys.exit(main(sys.argv[1:]))", "sim", "smoke"]
@@ -49,5 +49,15 @@ def test_the_smoke_command_calibrates_the_fixture_maps_within_its_budgets(tmp_pa
         check=False,
         env={**os.environ, "MAPGEN_SIM_CACHE": str(tmp_path / "unused")},
     )
-    assert done.returncode == 0, done.stderr
+    assert done.returncode == 0, done.stdout + done.stderr
     assert done.stdout.startswith("smoke passed: ")
+
+
+def test_the_setup_gap_is_the_time_from_baselines_loaded_to_the_first_compile() -> None:
+    log = (
+        "[     0.6s] calibrate: baselines loaded: 3 maps\n"
+        "[    10.1s] calibrate: compiling smoke_b\n"
+        "[    12.0s] calibrate: compiling smoke_c\n"
+    )
+    assert setup_gap(log) == pytest.approx(9.5)
+    assert setup_gap("[     1.0s] calibrate: baselines loaded: 3 maps\n") is None
