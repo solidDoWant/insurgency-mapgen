@@ -113,3 +113,5 @@ When Temporal no longer knows a build, the gateway reads the build's `summary.js
 ## Retention
 
 At start and then every hour, the gateway deletes the build folders that are older than 14 days. It reads the age from the time in the build id's ULID.
+
+<!-- ci:full check, operator, not for merge -->
