@@ -26,8 +26,10 @@ Compiling. The whole-batch loop is compiled once and kept for later batches. Eve
 device array of the batch and of its hooks (the map's tables, the hooks' tables, each
 policy's tables and params) goes into the loop as an input, so a new parameter vector
 reuses the compiled loop. The loop is kept under what the trace reads as Python values
-(each hook's `trace_key`, the time limit) and the shapes and dtypes of every input, so
-tables of another shape (another `max_routes` or `hold_radius` can change them) compile
+(each hook's `trace_key`) and the shapes and dtypes of every input, not under the map: the time
+limit and the checkpoint rules' stage count and timings are inputs too, so a batch on another map
+with the same shapes and trace keys reuses the loop. Tables
+of another shape (another `max_routes` or `hold_radius` can change them) compile
 a loop of their own. A hook without `trace_key` compiles a new loop for each batch, and
 so does a recorded run without a `probe_key`, since its probe is part of the trace.
 
@@ -298,6 +300,8 @@ class JaxBatch:
         self.loop_passes = 0
         self.exact_chunks = 0
         self.limit_ticks = _ticks(time_limit)
+        # The limit is a loop input, not a constant of the trace, so maps with other time limits share a loop.
+        self._limit = jnp.asarray(self.limit_ticks, jnp.int32)
         self.keys = round_keys(seed, first_round, rounds)
 
         count = len(self.agents)
@@ -597,7 +601,7 @@ class JaxBatch:
 
     def _finish(self, s: State, tick: Any) -> State:
         arrived = jnp.all(s["arrived_tick"] >= 0) & self.ends_on_arrival
-        done = ~s["round_over"] & (arrived | (tick >= self.limit_ticks))
+        done = ~s["round_over"] & (arrived | (tick >= self._limit))
         return {**s, "ended_tick": jnp.where(done, tick, s["ended_tick"]), "round_over": s["round_over"] | done}
 
     def place_round(self, s: State, mask: Any, area_index: Any) -> State:
@@ -713,15 +717,15 @@ class JaxBatch:
         return self._kept_loop(self._loop_key(None, chunked, self._loop_args()), None, _core_probe, chunked)[0]
 
     def _loop_key(self, recorded: Hashable, chunked: bool, args: Any) -> Hashable | None:
-        """The key a compiled loop of this batch is kept under, or None when a hook does not name its trace."""
+        """The key a compiled loop of this batch is kept under, or None when a hook does not name its trace.
+
+        The map is not part of the key: every value the trace reads from the map is a loop input, so batches
+        on other maps with the same input shapes and hook trace keys share the loop."""
         statics = [_trace_key(h) for h in self.hooks if isinstance(h, JaxHook)]
         if any(k is None for k in statics):
             return None
         return (
             type(self),
-            self.sim_map.map_name,
-            self.sim_map.nav_sha256,
-            self.limit_ticks,
             self.ends_on_arrival,
             tuple(statics),
             recorded,
@@ -1097,7 +1101,8 @@ class JaxCheckpointRules:
         return round_limit(self.settings, len(self.stages))
 
     def trace_key(self) -> Hashable:
-        return (self.settings, len(self.stages), self._delay, self._duration, self._clock, self._log)
+        # The stage count and the timings are loop inputs; the settings' other values are constants of the trace.
+        return (self.settings,)
 
     def setup(self, batch: JaxBatch) -> State:
         s = self.settings
@@ -1129,22 +1134,25 @@ class JaxCheckpointRules:
                 for st in self.stages
             ]
         )
-        self._delay = (_ticks(s.counterattack_delay), _ticks(s.counterattack_delay_finale))
-        self._duration = (_ticks(s.counterattack_duration), _ticks(s.counterattack_duration_finale))
+        i32 = jnp.int32
+        self._last = jnp.asarray(count - 1, i32)
+        self._delay = jnp.asarray((_ticks(s.counterattack_delay), _ticks(s.counterattack_delay_finale)), i32)
+        self._duration = jnp.asarray((_ticks(s.counterattack_duration), _ticks(s.counterattack_duration_finale)), i32)
         # Ticks on the round clock: for an objective, and from a capture that starts a counterattack.
-        self._clock = (
+        clock = (
             _ticks(s.round_time),
             _ticks(counterattack_clock(s, finale=False)),
             _ticks(counterattack_clock(s, finale=True)),
         )
+        self._clock = jnp.asarray(clock, i32)
         # Every wave is logged: attackers get their count plus one increment per stage, defenders their count.
-        self._log = max(1, s.wave_count_attackers + count * s.wave_capture_increment + s.wave_count_defenders)
+        log = max(1, s.wave_count_attackers + count * s.wave_capture_increment + s.wave_count_defenders)
         rounds = batch.alive.shape[0]
         return {
             "stage": np.zeros(rounds, dtype=np.int32),
             "phase": np.zeros(rounds, dtype=np.int32),
             "since": np.zeros(rounds, dtype=np.int32),
-            "deadline": np.full(rounds, self._clock[0], dtype=np.int32),
+            "deadline": np.full(rounds, clock[0], dtype=np.int32),
             "progress": np.zeros(rounds, dtype=np.float32),
             "outcome": np.zeros(rounds, dtype=np.int32),
             "stage_done": np.full((rounds, count), -1, dtype=np.int32),
@@ -1152,14 +1160,14 @@ class JaxCheckpointRules:
                 np.array([s.wave_count_attackers, s.wave_count_defenders, s.wave_count_defenders_per_obj], np.int32),
                 (rounds, 1),
             ),
-            "log_tick": np.full((rounds, self._log), -1, dtype=np.int32),
-            "log_side": np.zeros((rounds, self._log), dtype=np.int32),
+            "log_tick": np.full((rounds, log), -1, dtype=np.int32),
+            "log_side": np.zeros((rounds, log), dtype=np.int32),
             "log_count": np.zeros(rounds, dtype=np.int32),
         }
 
     def tick(self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any) -> tuple[State, State]:
         s = self.settings
-        last = len(self.stages) - 1
+        last = self._last
         stage, phase, progress = own["stage"], own["phase"], own["progress"]
         live = ~core["round_over"]
         in_zone = self._zone[stage][core["area_index"]] & core["alive"]
@@ -1232,7 +1240,7 @@ class JaxCheckpointRules:
         s = self.settings
         dead = ~core["alive"]
         stage = own["stage"]
-        finale = stage == len(self.stages) - 1
+        finale = stage == self._last
         mask = jnp.zeros_like(dead)
         area = jnp.zeros(dead.shape, jnp.int32)
         waves = own["waves"]
@@ -1254,7 +1262,7 @@ class JaxCheckpointRules:
             area = jnp.where(who, self._places[stage, side, rank % jnp.maximum(size, 1)], area)
             spent = waves.at[0].add(-1) if side == 0 else waves.at[1].add(-1).at[2].add(-1)
             waves = jnp.where(called, spent, waves)
-            slot = jnp.minimum(log_count, self._log - 1)
+            slot = jnp.minimum(log_count, log_tick.shape[-1] - 1)
             log_tick = jnp.where(called, log_tick.at[slot].set(tick), log_tick)
             log_side = jnp.where(called, log_side.at[slot].set(side), log_side)
             log_count = jnp.where(called, log_count + 1, log_count)

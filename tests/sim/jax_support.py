@@ -41,3 +41,34 @@ def corridor_map() -> SimMap:
 
 def corridor_scenario(time_limit: float = 240.0) -> Scenario:
     return objective_scenario(corridor_map(), 4, 3, settings=ROUND_SERVER, time_limit=time_limit)
+
+
+def wide_corridor_map() -> SimMap:
+    """`corridor_map` with the same ids, edges and table shapes but other geometry: areas 160 units long,
+    and the objectives one area further east."""
+    width = 160.0
+
+    def centre(i: int) -> tuple[float, float, float]:
+        return ((i - 0.5) * width, 50.0, 0.0)
+
+    def area(i: int) -> SimArea:
+        x0 = (i - 1) * width
+        corners = ((x0, 0.0, 0.0), (x0 + width, 0.0, 0.0), (x0 + width, 100.0, 0.0), (x0, 100.0, 0.0))
+        return SimArea(i, centre(i), 0, corners, None)
+
+    def stage(index: int, zone_area: int) -> SimStage:
+        return SimStage(
+            index,
+            SimObjective("capture_zone", centre(zone_area), (zone_area,)),
+            SimZone("a", ATTACK, (centre(1),), (1,)),
+            SimZone("d", DEFEND, (centre(10),), (10,)),
+        )
+
+    areas = tuple(area(i) for i in range(1, 11))
+    edges = tuple(
+        SimEdge(s, t, width, width / 220, "walk") for s in range(1, 11) for t in (s - 1, s + 1) if 1 <= t <= 10
+    )
+    ids = [a.id for a in areas]
+    sees = {i: [j for j in ids if j != i] for i in ids}
+    stages = tuple(stage(i, zone) for i, zone in enumerate((4, 7, 9)))
+    return with_rays_like_nav(SimMap("wide_code_map", ATTACK, areas, edges, visibility_matrix(ids, sees), stages))
