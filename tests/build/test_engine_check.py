@@ -76,6 +76,7 @@ def test_the_body_steps_run_once_and_every_weapon_step_runs_for_every_measured_w
     steps = [_convars(runs[name])["mapgen_puppet_measure_steps"].split(",") for name in ("measure-1", "measure-2")]
     assert sorted(step for run in steps for step in run if step not in weapon_steps) == [
         "door",
+        "door_shot",
         "jump",
         "mantle",
         "rack_kit",

@@ -1857,7 +1857,8 @@ def test_the_last_try_of_each_step_logs_the_step_with_its_status_and_reason() ->
     measure = _measure_source()
     assert (
         'char MEASURE_STEP_NAMES[][] = {"jump", "mantle", "reload_tactical", "reload_empty", "reload_interrupt",'
-        ' "wall", "slide", "rack", "rack_kit", "grenade", "grenade_cancel", "grenade_death", "door"};' in measure
+        ' "wall", "slide", "rack", "rack_kit", "grenade", "grenade_cancel", "grenade_death", "door", "door_shot"};'
+        in measure
     )
     of = _function_body(measure, "int MeasureStepOf(int kind, int input)")
     assert "return MEASURE_STEP_RELOAD + input;" in of

@@ -342,7 +342,10 @@ def aim_range(vmf: VMF) -> None:
 # doorway per door, DOOR_WIDTH wide and DOOR_HEIGHT high, centred on the door's lane. Each door has a
 # station `measure_door_<name>` DOOR_STAND units west of the wall, facing it, and a point
 # `measure_door_<name>_far` the same distance east of it, where a puppet stands once it passed the door
-# and where the shots of a closed-door test aim. A door closes by itself DOOR_WAIT seconds after it opened.
+# and where the shots of a closed-door test aim. A func_breakable target `measure_door_<name>_target`, too
+# strong to break, stands DOOR_TARGET_GAP units east of the far point, out of the way of a puppet standing
+# there, and takes the shots that pass the closed door. A door closes by itself DOOR_WAIT seconds after it
+# opened.
 # The proximity door opens on neither touch nor use: a trigger in front of it opens it when a player
 # comes near.
 DOOR_WALL_X = -1300
@@ -354,6 +357,7 @@ DOOR_STAND = 96
 DOOR_WAIT = 3
 DOOR_SPEED = 100
 DOOR_NEAR = 160
+DOOR_TARGET_GAP = 32
 # func_door and func_door_rotating spawnflags (Source SDK FGD): opened by use, opened by touch.
 USE_OPENS = 256
 TOUCH_OPENS = 1024
@@ -409,6 +413,18 @@ def door(vmf: VMF, name: str, classname: str, spawnflags: int, y: float) -> None
     vmf.create_ent("info_target", origin=station, angles="0 0 0", targetname=f"measure_door_{name}")
     far = f"{DOOR_WALL_X + DOOR_STAND} {y} 8"
     vmf.create_ent("info_target", origin=far, angles="0 180 0", targetname=f"measure_door_{name}_far")
+    target = vmf.create_ent(
+        "func_breakable",
+        targetname=f"measure_door_{name}_target",
+        health=str(AIM_WALL_HEALTH),
+        material="4",
+        spawnflags="0",
+        minhealthdmg="0",
+        physdamagescale="0",
+        nodamageforces="1",
+    )
+    target_x = DOOR_WALL_X + DOOR_STAND + DOOR_TARGET_GAP
+    box(vmf, (target_x, y - DOOR_WIDTH, 0), (target_x + THICK, y + DOOR_WIDTH, DOOR_HEIGHT), ent=target)
     if spawnflags & (USE_OPENS | TOUCH_OPENS):
         return
     near = trigger(
