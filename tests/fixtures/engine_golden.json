@@ -10,6 +10,466 @@
       "status": "measured"
     },
     {
+      "name": "breakable.breakable_crate.bullet.broke",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "breakable.breakable_crate.bullet.damage",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "breakable.breakable_crate.bullet.health",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "breakable.breakable_crate.explosive.broke",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "breakable.breakable_crate.explosive.damage",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "breakable.breakable_crate.explosive.health",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "breakable.breakable_window.bullet.broke",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "breakable.breakable_window.bullet.damage",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "breakable.breakable_window.bullet.health",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "breakable.breakable_window.explosive.broke",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "breakable.breakable_window.explosive.damage",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "breakable.breakable_window.explosive.health",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door.door_prop_use.bump.close_seconds",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door.door_prop_use.bump.closes",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door.door_prop_use.bump.open_seconds",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door.door_prop_use.bump.opened",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door.door_prop_use.bump.pass_seconds",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door.door_prop_use.near.close_seconds",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door.door_prop_use.near.closes",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door.door_prop_use.near.open_seconds",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door.door_prop_use.near.opened",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door.door_prop_use.near.pass_seconds",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door.door_prop_use.use.close_seconds",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door.door_prop_use.use.closes",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door.door_prop_use.use.open_seconds",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door.door_prop_use.use.opened",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door.door_prop_use.use.pass_seconds",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door.door_rotating_touch.bump.close_seconds",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door.door_rotating_touch.bump.closes",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door.door_rotating_touch.bump.open_seconds",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door.door_rotating_touch.bump.opened",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door.door_rotating_touch.bump.pass_seconds",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door.door_rotating_touch.near.close_seconds",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door.door_rotating_touch.near.closes",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door.door_rotating_touch.near.open_seconds",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door.door_rotating_touch.near.opened",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door.door_rotating_touch.near.pass_seconds",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door.door_rotating_touch.use.close_seconds",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door.door_rotating_touch.use.closes",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door.door_rotating_touch.use.open_seconds",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door.door_rotating_touch.use.opened",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door.door_rotating_touch.use.pass_seconds",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door.door_rotating_use.bump.close_seconds",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door.door_rotating_use.bump.closes",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door.door_rotating_use.bump.open_seconds",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door.door_rotating_use.bump.opened",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door.door_rotating_use.bump.pass_seconds",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door.door_rotating_use.near.close_seconds",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door.door_rotating_use.near.closes",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door.door_rotating_use.near.open_seconds",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door.door_rotating_use.near.opened",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door.door_rotating_use.near.pass_seconds",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door.door_rotating_use.use.close_seconds",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door.door_rotating_use.use.closes",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door.door_rotating_use.use.open_seconds",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door.door_rotating_use.use.opened",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door.door_rotating_use.use.pass_seconds",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door.door_sliding_near.bump.close_seconds",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door.door_sliding_near.bump.closes",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door.door_sliding_near.bump.open_seconds",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door.door_sliding_near.bump.opened",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door.door_sliding_near.bump.pass_seconds",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door.door_sliding_near.near.close_seconds",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door.door_sliding_near.near.closes",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door.door_sliding_near.near.open_seconds",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door.door_sliding_near.near.opened",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door.door_sliding_near.near.pass_seconds",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door.door_sliding_near.use.close_seconds",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door.door_sliding_near.use.closes",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door.door_sliding_near.use.open_seconds",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door.door_sliding_near.use.opened",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door.door_sliding_near.use.pass_seconds",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door.door_sliding_touch.bump.close_seconds",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door.door_sliding_touch.bump.closes",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door.door_sliding_touch.bump.open_seconds",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door.door_sliding_touch.bump.opened",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door.door_sliding_touch.bump.pass_seconds",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door.door_sliding_touch.near.close_seconds",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door.door_sliding_touch.near.closes",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door.door_sliding_touch.near.open_seconds",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door.door_sliding_touch.near.opened",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door.door_sliding_touch.near.pass_seconds",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door.door_sliding_touch.use.close_seconds",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door.door_sliding_touch.use.closes",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door.door_sliding_touch.use.open_seconds",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door.door_sliding_touch.use.opened",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door.door_sliding_touch.use.pass_seconds",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door_shot.door_prop_use.bullets_pass",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door_shot.door_rotating_touch.bullets_pass",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door_shot.door_rotating_use.bullets_pass",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door_shot.door_sliding_near.bullets_pass",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
+      "name": "door_shot.door_sliding_touch.bullets_pass",
+      "reason": "the fixture has no doors or breakables yet and the measurement puppet does not try them yet",
+      "status": "pending"
+    },
+    {
       "expected": 0.0781,
       "name": "fire.weapon_m249.cycle_seconds",
       "status": "measured",
