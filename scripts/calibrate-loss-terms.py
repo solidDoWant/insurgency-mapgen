@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Print the terms of the calibration fit's loss: per fit map and distribution, the engine spread, whether it
-hit `SPREAD_FLOOR`, and, with `--simulate`, the EMD of one candidate (the middle of each parameter's bounds,
+"""Print the terms of the calibration fit's loss: per fit map and distribution, the engine spread, the floor of its
+distribution, and, with `--simulate`, the EMD of one candidate (the middle of each parameter's bounds,
 or `--vector`), its term (EMD / spread used) and its share of the loss.
 
 Reads engine telemetry and the corpus maps only. Usage:
@@ -32,15 +32,18 @@ def main() -> int:
     kept = [dataclasses.replace(m, runs=tuple(r for r in m.runs if not r.suspect_reasons)) for m in maps]
     by_name = {m.name: m for m in kept if m.runs}
     fit_names, held = cal.split(sorted(by_name), cal.SPLIT_SEED, cal.HELD_OUT)
-    out: dict[str, object] = {"fit_maps": fit_names, "held_out": held, "floor": cal.SPREAD_FLOOR, "terms": []}
+    out: dict[str, object] = {"fit_maps": fit_names, "held_out": held, "floors": {}, "terms": []}
     rows: list[dict[str, object]] = []
     known: dict[str, dict[str, float | None]] = {}
     if args.spreads:
         for r in json.loads(args.spreads.read_text())["terms"]:
             known.setdefault(r["map"], {})[r["distribution"]] = r["spread"]
+    spreads = {n: known[n] if n in known else cal._spread(by_name[n]) for n in sorted(by_name)}
+    floors = cal.spread_floors([by_name[n] for n in fit_names], spreads)
+    out["floors"] = floors
     for name in sorted(by_name):
         m = by_name[name]
-        spread = known[name] if name in known else cal._spread(m)
+        spread = spreads[name]
         engine = cal.distributions(cal._pooled(m), cal.FIT_CELL)
         sim = None
         if args.simulate and name in fit_names:
@@ -49,7 +52,7 @@ def main() -> int:
             sim = cal.emd(engine, cal.distributions(records, cal.FIT_CELL), cal.FIT_CELL)
         for d in cal.DISTRIBUTIONS:
             s = spread[d]
-            used = max(s or 0.0, cal.SPREAD_FLOOR)
+            used = cal._divisor(s, floors[d])
             e = sim[d] if sim else None
             rows.append(
                 {
@@ -58,7 +61,8 @@ def main() -> int:
                     "fit_map": name in fit_names,
                     "spread": s,
                     "spread_used": used,
-                    "hit_floor": (s or 0.0) < cal.SPREAD_FLOOR,
+                    "floor": floors[d],
+                    "hit_floor": (s or 0.0) < floors[d],
                     "emd": e,
                     "term": None if e is None else e / used,
                 }
