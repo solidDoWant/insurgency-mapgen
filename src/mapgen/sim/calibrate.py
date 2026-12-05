@@ -75,7 +75,7 @@ from mapgen.sim.jaxcache import cache_summary, count_cache_events
 from mapgen.sim.jaxplay import KillLog, Played, SampleLog, kills_of, play_together, prepare, ray_map
 from mapgen.sim.jaxstock import FIT_PARAMETERS, FitInputs, fit_inputs, stock_policies
 from mapgen.sim.map import SimMap
-from mapgen.sim.sanity import RoundFlags, flags_block
+from mapgen.sim.sanity import FLAGS, RoundFlags, flags_block
 from mapgen_trace.record import SAMPLE_SECONDS, RoundRecord
 from mapgen_trace.record import objectives as _objectives
 
@@ -1014,7 +1014,7 @@ def _play_report_map(
 
 def _suspect_rounds(block: dict[str, Any]) -> dict[str, list[int]]:
     """The flagged round ids of each flag that makes a run suspect."""
-    return {k: v["round_ids"] for k, v in block.items() if isinstance(v, dict) and v["share"] > block["suspect_share"]}
+    return {k: v["round_ids"] for k, v in block.items() if k in FLAGS and v["share"] > block["suspect_share"]}
 
 
 def fit_loss(

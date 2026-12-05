@@ -188,7 +188,7 @@ def _where(sanity: Mapping[str, Any]) -> str:
     return "; ".join(
         f"{name} in rounds {block['round_ids']}"
         for name, block in sanity.items()
-        if isinstance(block, dict) and block["share"] > sanity["suspect_share"]
+        if name in FLAGS and block["share"] > sanity["suspect_share"]
     )
 
 

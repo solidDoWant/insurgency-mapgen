@@ -8,8 +8,9 @@ from pathlib import Path
 import pytest
 
 from mapgen.sim import calibrate as calibrate_module
-from mapgen.sim.calibrate import MapInput, calibrate, load_inputs
+from mapgen.sim.calibrate import MapInput, _suspect_rounds, calibrate, load_inputs
 from mapgen.sim.map import SimMap, build_sim_map, write_sim_map
+from mapgen.sim.screen import _where
 from tests.sim.test_calibrate import build, write_run
 
 FIXTURE = Path(__file__).parent.parent / "fixtures" / "fixture_checkpoint"
@@ -86,3 +87,22 @@ def _map_bytes(inputs: list[MapInput], folder: Path) -> dict[str, bytes]:
     for item in inputs:
         write_sim_map(item.sim_map, folder)
     return {p.name: p.read_bytes() for p in sorted(folder.iterdir())}
+
+
+def test_suspect_rounds_skips_blocks_that_are_not_flags() -> None:
+    block = {
+        "camping": {"rounds": 3, "share": 0.5, "round_ids": [1, 2, 3]},
+        "calm": {"rounds": 0, "share": 0.0, "round_ids": []},
+        "friendly_kills": {"rounds": 2, "round_ids": [4, 5], "kills": 6},
+        "suspect_share": 0.1,
+    }
+    assert _suspect_rounds(block) == {"camping": [1, 2, 3]}
+
+
+def test_screen_where_skips_blocks_that_are_not_flags() -> None:
+    block = {
+        "camping": {"rounds": 3, "share": 0.5, "round_ids": [1, 2, 3]},
+        "friendly_kills": {"rounds": 2, "round_ids": [4, 5], "kills": 6},
+        "suspect_share": 0.1,
+    }
+    assert _where(block) == "camping in rounds [1, 2, 3]"
