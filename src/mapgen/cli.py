@@ -1775,6 +1775,12 @@ def _add_calibrate_timing_parser(sim_commands: "argparse._SubParsersAction[argpa
     timing.set_defaults(handler=_sim_calibrate_timing)
 
 
+def _add_measure_parsers(sim_commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
+    _add_bench_parser(sim_commands)
+    _add_infer_bench_parser(sim_commands)
+    _add_train_parser(sim_commands)
+
+
 def _add_sim_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
     sim = commands.add_parser("sim", help="the playtest simulator")
     sim_commands = sim.add_subparsers(dest="sim_command", required=True, metavar="COMMAND")
@@ -1927,9 +1933,7 @@ def _add_sim_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParse
     _add_play_parser(sim_commands)
     _add_render_parser(sim_commands)
     _add_dashboard_parser(sim_commands)
-    _add_bench_parser(sim_commands)
-    _add_infer_bench_parser(sim_commands)
-    _add_train_parser(sim_commands)
+    _add_measure_parsers(sim_commands)
 
 
 def _point(text: str) -> tuple[float, float, float]:
