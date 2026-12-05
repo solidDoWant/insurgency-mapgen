@@ -72,6 +72,9 @@ class KillEvent:
     t: float
     killer_team: int
     victim_team: int
+    # The victim's position; ``None`` when the source has none.
+    x: float | None = None
+    y: float | None = None
 
 
 @dataclass(frozen=True)
@@ -81,6 +84,10 @@ class RoundTrace:
     seconds: float
     objectives: int
     stuck_episodes: int | None = None
+    # Game seconds each objective was taken, in order, and how the round ended: ``attackers_win``,
+    # ``defenders_win`` or ``time`` (``None`` when the source does not say).
+    captures: tuple[float, ...] = ()
+    result: str | None = None
 
 
 def _quantile(values: Sequence[float], q: float) -> float | None:
@@ -185,7 +192,10 @@ def engine_kills(log: Path, teams: dict[str, int]) -> list[KillEvent]:
     out = []
     for k in kills:
         t = float(np.interp(k["second"], walls, games))
-        out.append(KillEvent(t, teams.get(str(k["killer_team"]), 0), teams.get(str(k["victim_team"]), 0)))
+        x, y = k["victim_position"][:2]
+        out.append(
+            KillEvent(t, teams.get(str(k["killer_team"]), 0), teams.get(str(k["victim_team"]), 0), float(x), float(y))
+        )
     return out
 
 
@@ -207,9 +217,27 @@ def engine_traces(run: Path, objectives: Sequence[tuple[float, float]]) -> list[
         stuck = entry.get("stuck_episodes")
         kills = engine_kills(run / round_file("server-logs.log", index), TEAM_NAMES)
         out.append(
-            RoundTrace(tuple(samples), tuple(kills), end, len(captures), stuck if isinstance(stuck, int) else None)
+            RoundTrace(
+                tuple(samples),
+                tuple(kills),
+                end,
+                len(captures),
+                stuck if isinstance(stuck, int) else None,
+                tuple(captures),
+                _engine_result(entry),
+            )
         )
     return out
+
+
+def _engine_result(entry: dict[str, object]) -> str | None:
+    """How a summary round ended, in the simulator's words: the team of its `Round_Win` line, else the time cut."""
+    winner, reason = entry.get("winner"), entry.get("end_reason")
+    if winner == "security":
+        return "attackers_win"
+    if winner == "insurgent":
+        return "defenders_win"
+    return "time" if reason == "time" else None
 
 
 def engine_input_stats(run: Path) -> dict[str, float | None]:
@@ -275,8 +303,13 @@ def sim_traces(
         for k in range(min(int(killed["count"][r]), MAX_KILLS)):
             victim = teams[int(killed["victim"][r, k])]
             killer = DEFEND if victim == ATTACK else ATTACK
-            kills.append(KillEvent(float(killed["tick"][r, k]) * TICK, killer, victim))
-        out.append(RoundTrace(tuple(trace), tuple(kills), played.ended(r), len(played.stages_done(r))))
+            x, y = killed["xy"][r, k]
+            kills.append(KillEvent(float(killed["tick"][r, k]) * TICK, killer, victim, float(x), float(y)))
+        captures = tuple(played.stages_done(r))
+        result = {"attackers_win": "attackers_win", "defenders_win": "defenders_win"}.get(
+            str(played.rounds[r]["outcome"]), "time"
+        )
+        out.append(RoundTrace(tuple(trace), tuple(kills), played.ended(r), len(captures), None, captures, result))
     return out
 
 

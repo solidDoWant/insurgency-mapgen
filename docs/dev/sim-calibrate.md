@@ -124,6 +124,21 @@ In the engine, the puppets are the attackers and the game's stock bots are the d
 
 The engine logs a position every 5 seconds and has no spawn event and no kill position. The simulator is sampled the same way. A life is a run of samples of one player. A kill location is the victim position of a `killed` line in the server log (in the simulator, the victim position at the kill). The server log times are wall-clock times, so they do not end a life: a life is known to within 5 seconds. The team sizes of the simulated rounds are the players of each team at the first telemetry sample of the first run of the map. The time of an objective is the time since the previous capture. An objective that is not taken is censored at the round end.
 
+## Comparing the two sides by stage
+
+`python -m mapgen.sim.stage_compare ENGINE_DIR CORPUS_DIR --out DIR` writes `DIR/<map>.json` and `DIR/<map>.md` for each map. It takes the same `--maps`, `--rounds`, `--seed` and `--vector` options as `mapgen.sim.compare`, and reads the engine rounds and plays the simulator rounds with the same functions. It plays the simulator, so run it on the build service or the operator's machine, not in CI.
+
+For the whole map and for each stage, a row gives the engine value, the simulator value and their difference. The rows are sorted by the largest absolute difference. The values are:
+
+- objectives taken per round, the share of rounds that reached a stage and took it, and the share of rounds that ended as `attackers_win`, `defenders_win` or `time`;
+- the median seconds from the stage start to the first kill of the stage;
+- attacker deaths and defender deaths per round that reached the stage;
+- attacker deaths per round in each distance bin (0-400, 400-800, 800-1200, 1200-1600, 1600-2400 and 2400+ units) from the active objective.
+
+A stage starts at the previous capture. A value with nothing to measure is `null` (`not recorded` in the table) and sorts last. The JSON has a `schema` and a `version`. The same inputs give the same bytes.
+
+The engine data has no first sighting or first shot, so the first kill of the stage stands in; the document lists this in `not_recorded`. The engine log has victim positions and no nav areas, so deaths are binned by distance. Neither number is estimated. A round that ended on `Round_Win` shows as `attackers_win` whether the attackers took every objective or killed every defender: the engine summary does not tell the two apart.
+
 ## Rank agreement
 
 For each map the report gives the mean objectives of the attackers per round, and the Kaplan-Meier median of the time per objective. The held-out maps get Kendall tau-b between the simulator and the pooled engine rounds, and between the two engine runs. The check needs tau of at least 0.6 on both metrics.
