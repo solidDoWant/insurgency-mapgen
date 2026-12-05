@@ -1883,7 +1883,9 @@ def test_a_resupply_that_does_not_refill_fails_with_its_own_reason() -> None:
         assert body.count('"no_resupply_zone"') == 1
         assert body.index('"no_resupply_zone"') > body.index("if (!g_zoneFound)")
         assert '"no_refill"' in body
-    assert 'MeasureFail(client, MeasureListKit(client) > 0 ? "not_in_kit" : "no_refill");' in rack
+    # With no firearm after the first resupply, a buy that spent no supply was refused, not unrefilled.
+    assert 'MeasureFail(client, g_measureBuySpent ? "no_refill" : "buy_refused");' in rack
+    assert rack.index('"not_in_kit"') < rack.index('"buy_refused"')
     protocol = (ROOT / "docs" / "dev" / "puppet-protocol.md").read_text()
     assert "`no_refill`" in protocol
 
@@ -1910,3 +1912,32 @@ def test_the_kit_tries_buy_back_the_class_firearms_and_log_their_slots() -> None
     assert "GetPlayerWeaponSlot(client, slot)" in _function_body(
         measure, "int MeasureWeaponSlot(int client, int weapon)"
     )
+
+
+def test_a_buy_logs_the_supply_around_it_and_the_puppet_has_supply_to_buy() -> None:
+    measure = _measure_source()
+    buy = _function_body(measure, "int MeasureBuy(int client, const char[] classname)")
+    command = buy.index('FakeClientCommand(client, "inventory_buy_weapon %d -1 0 -1", id);')
+    reads = [i for i in range(len(buy)) if buy.startswith('GetEntProp(client, Prop_Send, "m_nAvailableTokens")', i)]
+    assert len(reads) == 2
+    assert reads[0] < command < reads[1]
+    assert "g_measureBuySpent = after < before;" in buy
+    assert '"mapgen_puppet measure_buy uid=%d weapon=%s id=%d available_before=%d available_after=%d"' in buy
+    raise_supply = _function_body(measure, "void MeasureRaiseSupply(int client)")
+    assert 'SetEntProp(client, Prop_Send, "m_nRecievedTokens", MEASURE_SUPPLY_TOKENS);' in raise_supply
+    assert "#define MEASURE_SUPPLY_TOKENS 120" in measure
+    rack = _function_body(
+        measure, "void MeasureRackAct(int client, int &buttons, float now, const char[] map, int uid)"
+    )
+    kit_buy = _function_body(measure, "void MeasureBuyKit(int client)")
+    for body in (rack, kit_buy):
+        assert body.index("MeasureRaiseSupply(client);") < body.index('"inventory_sell_all"')
+    assert "MeasureSupplySettings();" in measure
+
+
+def test_a_resupply_that_gives_a_new_weapon_counts_as_a_refill() -> None:
+    rack = _function_body(
+        _measure_source(), "void MeasureRackAct(int client, int &buttons, float now, const char[] map, int uid)"
+    )
+    assert "if (refilled == -1 || (refilled == weapon && MeasureClip(refilled) < MeasureMaxClip(refilled)))" in rack
+    assert '"mapgen_puppet measure_refill uid=%d weapon=%s before=%d after=%d clip=%d max_clip=%d"' in rack

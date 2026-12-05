@@ -120,9 +120,11 @@
 //   resupply (in the Security spawn zone: the puppet sells its kit with inventory_sell_all, buys the
 //   weapon into its kit with inventory_buy_weapon and gets it with inventory_resupply, the commands of
 //   tug2's LoadoutSaverSlots.sp; it draws and fires it once, then sends inventory_resupply again). A
-//   resupply try fails with not_in_kit when the puppet's class did not take the weapon, and with
-//   no_resupply_zone when a resupply did not refill (no weapon after the first, a magazine still short
-//   after the second, or no Security spawn zone on the map). The draw is the switch, or the second
+//   resupply try raises the puppet's supply first (MeasureRaiseSupply). It fails with not_in_kit when
+//   the puppet's class did not take the weapon, with buy_refused when the game refused the buy (no
+//   supply spent and no firearm in hand), with no_refill when a resupply did not refill (no weapon after
+//   the first, the same weapon with a magazine still short after the second), and with
+//   no_resupply_zone when the map has no Security spawn zone. The draw is the switch, or the second
 //   resupply for that source. wait waits until the weapon can fire (m_flNextPrimaryAttack at or before
 //   the game time, no reload) and taps fire; fire presses fire from the draw, every other command, as a
 //   player who keeps pressing; redraw fires the weapon once (for resupply, the resupply comes first),
@@ -857,6 +859,7 @@ void MeasureBegin(int client)
     float zone[3];
     g_zoneFound = MeasureResupplyZone(zone);
     MeasureNoResupplyDelay();
+    MeasureSupplySettings();
     if (!wall && MeasureStation("measure_reload", station))
     {
         if (!g_zoneFound)
@@ -2600,6 +2603,44 @@ void MeasureNoResupplyDelay()
     }
 }
 
+// The supply points that a measurement puppet has to buy a kit: the value of mp_supply_token_base and
+// mp_supply_token_bot_base in the checkpoint cfg (design/game-mechanics.md, "Supply points"). The round
+// server of a build runs without that cfg, and the game refuses a buy that costs more than the supply
+// left, so the kit tries and the resupply tries could buy only cheap weapons.
+#define MEASURE_SUPPLY_TOKENS 120
+char MEASURE_SUPPLY_CVARS[][] = {"mp_supply_token_base", "mp_supply_token_bot_base"};
+// Whether the last MeasureBuy spent supply points: the game took the weapon into the kit.
+bool g_measureBuySpent = false;
+
+// Raises the supply cvars to MEASURE_SUPPLY_TOKENS for the measurement, for the kits given at a spawn.
+// Logs each cvar that it set.
+void MeasureSupplySettings()
+{
+    for (int i = 0; i < sizeof(MEASURE_SUPPLY_CVARS); i++)
+    {
+        ConVar cvar = FindConVar(MEASURE_SUPPLY_CVARS[i]);
+        if (cvar != null && cvar.IntValue < MEASURE_SUPPLY_TOKENS)
+        {
+            cvar.SetInt(MEASURE_SUPPLY_TOKENS);
+        }
+        if (cvar != null)
+        {
+            LogToGame("mapgen_puppet measure_setting name=%s value=%d", MEASURE_SUPPLY_CVARS[i], cvar.IntValue);
+        }
+    }
+}
+
+// Raises the supply points that the puppet received to MEASURE_SUPPLY_TOKENS before a buy, as tug2's
+// gg2_supply.sp does (m_nRecievedTokens, the game's own spelling). A spawn sets the value from the cvars;
+// the puppet joined before MeasureSupplySettings ran.
+void MeasureRaiseSupply(int client)
+{
+    if (GetEntProp(client, Prop_Send, "m_nRecievedTokens") < MEASURE_SUPPLY_TOKENS)
+    {
+        SetEntProp(client, Prop_Send, "m_nRecievedTokens", MEASURE_SUPPLY_TOKENS);
+    }
+}
+
 // The theater id of weapon `classname`, 0 when the game cannot give it: the plugin gives the weapon,
 // reads m_hWeaponDefinitionHandle (the id that tug2's LoadoutSaverSlots.sp reads off a held weapon and
 // passes to inventory_buy_weapon) and removes the weapon again.
@@ -2618,13 +2659,22 @@ int MeasureWeaponId(int client, const char[] classname)
 
 // Buys `classname` into the puppet's kit as a player does: inventory_buy_weapon with sub-slot -1 (the next
 // free one) and fire mode -1 (tug2 LoadoutSaverSlots.sp). The game refuses a weapon the class cannot
-// carry or a slot that is full. Returns the weapon's id, 0 when the game cannot give it.
+// carry, a slot that is full or a weapon that costs more than the supply left. Returns the weapon's id,
+// 0 when the game cannot give it. Logs the supply points left (m_nAvailableTokens, which tug2's
+// LoadoutSaverSlots.sp reads around a buy) before and after the buy on a measure_buy line, and sets
+// g_measureBuySpent when the buy spent points.
 int MeasureBuy(int client, const char[] classname)
 {
+    g_measureBuySpent = false;
     int id = MeasureWeaponId(client, classname);
     if (id > 0)
     {
+        int before = GetEntProp(client, Prop_Send, "m_nAvailableTokens");
         FakeClientCommand(client, "inventory_buy_weapon %d -1 0 -1", id);
+        int after = GetEntProp(client, Prop_Send, "m_nAvailableTokens");
+        g_measureBuySpent = after < before;
+        LogToGame("mapgen_puppet measure_buy uid=%d weapon=%s id=%d available_before=%d available_after=%d",
+            GetClientUserId(client), classname, id, before, after);
     }
     return id;
 }
@@ -2689,6 +2739,7 @@ void MeasureRackAct(int client, int &buttons, float now, const char[] map, int u
                 MeasureFail(client, "no_resupply_zone");
                 return;
             }
+            MeasureRaiseSupply(client);
             FakeClientCommand(client, "inventory_sell_all");
             if (MeasureBuy(client, g_tryWeapon[t]) == 0)
             {
@@ -2700,8 +2751,16 @@ void MeasureRackAct(int client, int &buttons, float now, const char[] map, int u
             MeasureLogStep(client, g_tryWeapon[t], "buy", given);
             if (given == -1)
             {
-                // Without a refill the puppet holds nothing; with one, the class did not take the weapon.
-                MeasureFail(client, MeasureListKit(client) > 0 ? "not_in_kit" : "no_refill");
+                // With other firearms in hand, the class did not take the weapon. With none, the game
+                // refused the buy (no supply spent), or the resupply gave nothing.
+                if (MeasureListKit(client) > 0)
+                {
+                    MeasureFail(client, "not_in_kit");
+                }
+                else
+                {
+                    MeasureFail(client, g_measureBuySpent ? "no_refill" : "buy_refused");
+                }
                 return;
             }
         }
@@ -2792,9 +2851,15 @@ void MeasureRackAct(int client, int &buttons, float now, const char[] map, int u
             g_rackResupplied = true;
             int refilled = MeasureOwned(client, g_tryWeapon[t]);
             MeasureLogStep(client, g_tryWeapon[t], "resupply", refilled);
-            if (refilled == -1 || MeasureClip(refilled) < MeasureMaxClip(refilled))
+            if (refilled != -1)
             {
-                // The shot left the magazine one round short: a resupply that ran fills it.
+                LogToGame("mapgen_puppet measure_refill uid=%d weapon=%s before=%d after=%d clip=%d max_clip=%d",
+                    GetClientUserId(client), g_tryWeapon[t], weapon, refilled, MeasureClip(refilled), MeasureMaxClip(refilled));
+            }
+            // The shot left the magazine one round short: a resupply that ran fills it, or gives the
+            // kit again as a new weapon (another entity).
+            if (refilled == -1 || (refilled == weapon && MeasureClip(refilled) < MeasureMaxClip(refilled)))
+            {
                 MeasureFail(client, "no_refill");
                 return;
             }
@@ -2861,6 +2926,7 @@ void MeasureBuyKit(int client)
     {
         GetEntityClassname(g_kitWeapons[k], held[k], sizeof(held[]));
     }
+    MeasureRaiseSupply(client);
     FakeClientCommand(client, "inventory_sell_all");
     for (int w = 0; w < count; w++)
     {
