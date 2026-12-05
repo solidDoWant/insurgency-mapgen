@@ -64,7 +64,7 @@ def _unpadded() -> bytes:
 
 def _map() -> SimMap:
     # The origin is in the middle of the map, where a padded entry left at zero would be a real place.
-    return corridor_map(shift=-500.0)
+    return corridor_map(shift=(-500.0, -50.0))
 
 
 def test_the_default_bucket_is_the_next_power_of_two() -> None:
