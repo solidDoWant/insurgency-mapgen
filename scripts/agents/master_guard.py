@@ -7,7 +7,7 @@ The scheduler calls `MasterGuard.step` on every poll. The rules are in docs/dev/
   a pytest failure summary and was neither stopped at its time limit nor stopped together with another stage) opens a revert PR for the first red merge commit, arms
   auto-merge on it (squash, like every change) and reopens the issue that merge closed.
 - One revert at a time. When the revert's own master run fails a test too, the guard stops and files one
-  `needs-human` issue with both runs. It stays stopped until `stopped` is removed from its state.
+  `needs-human` issue with both runs. It stays stopped until the operator creates `.pm/GUARD_RESUME`.
 - An infrastructure failure (SidecarOOM, an evicted or killed pod, an image pull error, a queue timeout, or
   failed stages that name no failing test and show no pytest summary, or were stopped at the time limit) is retried once; a second one on the same commit files or updates one `bug` issue. It never reverts.
 - A cancelled run is neither retried nor reverted.
@@ -378,8 +378,8 @@ class MasterGuard:
         body = (
             f"The scheduler reverted {revert['reverted_sha'][:10]} after master's push run failed a test, and "
             f"master's run on the revert (PR #{revert['pr']}, {revert['merge_sha'][:10]}) failed too. The "
-            "scheduler stopped reverting. Find what breaks master, fix or revert it, then remove `stopped` "
-            "from `master_guard` in `.pm/scheduler/state.json`.\n\n"
+            "scheduler stopped reverting. Find what breaks master, fix or revert it, then create "
+            "the file `.pm/GUARD_RESUME`. The scheduler restarts the guard within one poll.\n\n"
             f"- first run: [{revert['run']}]({revert['url']})\n- run on the revert:\n" + failure_text(verdict)
         )
         self.act(

@@ -1842,6 +1842,43 @@ class SchedulerMasterGuardTest(unittest.TestCase):
     setUp = SchedulerTest.setUp
     tearDown = SchedulerTest.tearDown
 
+    def test_guard_resume_file_restarts_a_stopped_guard(self):
+        (self.repo / ".pm").mkdir(exist_ok=True)
+        flag = self.repo / ".pm" / "GUARD_RESUME"
+        flag.touch()
+        self.sched.state["master_guard"] = {"stopped": {"revert_pr": 5, "run": "r1"}, "handled": ["a"]}
+        self.sched.resume_guard()
+        self.assertNotIn("stopped", self.sched.state["master_guard"])
+        self.assertEqual(self.sched.state["master_guard"]["handled"], ["a"])
+        self.assertFalse(flag.exists())
+        saved = json.loads(self.sched.state_path.read_text())
+        self.assertNotIn("stopped", saved["master_guard"])
+        self.assertEqual(self.sched.out.getvalue().count("guard resumed by .pm/GUARD_RESUME"), 1)
+
+    def test_guard_resume_file_leaves_a_running_guard_alone(self):
+        (self.repo / ".pm").mkdir(exist_ok=True)
+        flag = self.repo / ".pm" / "GUARD_RESUME"
+        flag.touch()
+        self.sched.state["master_guard"] = {"handled": ["a"]}
+        self.sched.resume_guard()
+        self.assertEqual(self.sched.state["master_guard"], {"handled": ["a"]})
+        self.assertFalse(flag.exists())
+        self.assertNotIn("guard resumed", self.sched.out.getvalue())
+
+    def test_a_stopped_guard_stays_stopped_without_the_resume_file(self):
+        stopped = {"revert_pr": 5, "run": "r1"}
+        self.sched.state["master_guard"] = {"stopped": stopped}
+        self.sched.resume_guard()
+        self.assertEqual(self.sched.state["master_guard"]["stopped"], stopped)
+
+    def test_the_resume_file_is_read_on_every_poll(self):
+        self.sched.state["master_guard"] = {"stopped": {"revert_pr": 5, "run": "r1"}}
+        self.gh.snap = snap()
+        (self.repo / ".pm").mkdir(exist_ok=True)
+        (self.repo / ".pm" / "GUARD_RESUME").touch()
+        self.sched.poll()
+        self.assertNotIn("stopped", self.sched.state["master_guard"])
+
     def test_the_dry_run_flag_reverts_nothing_on_a_red_master(self):
         self.sched.master_guard_dry_run = True
         self.gh.snap = snap()

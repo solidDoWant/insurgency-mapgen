@@ -2287,6 +2287,20 @@ class Scheduler:
         except Exception as err:  # noqa: BLE001 - GitHub or git hiccup: the next poll tries again
             self.event("github_error", op="master_guard", error=str(err)[:500])
 
+    def resume_guard(self) -> None:
+        """Restarts a stopped master guard when the operator creates `.pm/GUARD_RESUME`. The state is edited in
+        memory, because a hand edit of the state file is overwritten by the next save."""
+        flag = self.pm / "GUARD_RESUME"
+        if not flag.exists():
+            return
+        guard_state = self.state.setdefault("master_guard", {})
+        was_stopped = guard_state.pop("stopped", None) is not None
+        self.save_state()
+        flag.unlink(missing_ok=True)
+        line = "guard resumed by .pm/GUARD_RESUME" if was_stopped else "guard not stopped; removed .pm/GUARD_RESUME"
+        self.event("master_guard", line=line)
+        self.say(f"master_guard: {line}")
+
     def open_revert_pr(self, sha: str, title: str, body: str) -> tuple[int, str]:
         """Pushes a branch that reverts `sha` on top of master and opens its PR. Never pushes to master."""
         branch = f"revert/auto-{sha[:10]}-master"
@@ -2459,6 +2473,7 @@ class Scheduler:
         self.consume_queue()
         stop = (self.pm / "STOP").exists()
         pause = (self.pm / "PAUSE").exists()
+        self.resume_guard()
         try:
             snap = self.github.snapshot()
         except Exception as err:  # noqa: BLE001 - GitHub hiccup: retry next poll

@@ -16,7 +16,7 @@ The guard reads the check runs of master's newest commit with a finished push ru
 2. It pushes the branch `revert/auto-<sha>-master` with `git revert` of that commit. It opens a PR to `master` and arms auto-merge (squash). The PR merges when its CI passes, like every other change. The guard never pushes to `master`.
 3. It reopens each issue that the merged PR closed (`Fixes #N`) and sets it to `status:todo`. The comment names the failed stage, the failed tests by node ID and a link to the log. A test is named only when the stage report prints its `FAILED` line.
 
-The guard handles one revert at a time. It waits until the revert PR merges and master's run on it ends. If that run fails a test too, the guard stops. It files one `needs-human` issue with both runs. To start the guard again, remove `stopped` from `master_guard` in `.pm/scheduler/state.json`.
+The guard handles one revert at a time. It waits until the revert PR merges and master's run on it ends. If that run fails a test too, the guard stops. It files one `needs-human` issue with both runs. To start the guard again, create the file `.pm/GUARD_RESUME`. Within one poll the scheduler removes the stop, deletes the file and writes the log line `guard resumed by .pm/GUARD_RESUME`. If the guard is not stopped, it only deletes the file. Do not edit `state.json`: the running scheduler overwrites it.
 
 ## Infrastructure failure
 
