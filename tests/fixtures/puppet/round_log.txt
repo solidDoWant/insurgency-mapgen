@@ -1,0 +1,5 @@
+L 12/05/2026 - 10:00:00: mapgen_puppet puppet uid=8 team=2 alive=1 t=0.50
+L 12/05/2026 - 10:00:01: mapgen_puppet rack uid=8 weapon=weapon_m4a1 t=2.75
+L 12/05/2026 - 10:00:02: mapgen_puppet rack uid=8 weapon=weapon_m9 t=4.10
+L 12/05/2026 - 10:00:02: mapgen_puppet rack uid=9 weapon=weapon_m590 t=2.69
+L 12/05/2026 - 10:03:20: mapgen_puppet rack uid=8 weapon=weapon_m4a1 t=201.25

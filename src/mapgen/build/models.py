@@ -311,6 +311,9 @@ class RoundResult:
     # from the stuck values, which the gate compares with stock baselines that have no puppets.
     puppet_stuck_episodes: int | None = None
     puppet_stuck_seconds: float | None = None
+    # Weapons the puppets racked after a spawn or a resupply (see ``mapgen.build.puppet_rack``); ``None`` in a
+    # summary written before racks were counted.
+    puppet_racks: int | None = None
     timescale: int = 1
     wall_minutes: float = 0.0
     # Server frame time in milliseconds, from the round's ``stats`` replies; ``None`` without a usable reply.
