@@ -32,6 +32,7 @@ Each automated scenario lists its tests on its `Tests:` line, as pytest node IDs
 **Puppet players**
 
 8. A round server with `puppets: N` creates N Security puppet players that move, aim and fire under the brain's commands (decided every 0.1 game seconds), and their positions come back in telemetry like any player's.
+   Tests: `tests/build/test_puppet_baseline.py::test_exactly_the_requested_puppets_join_security`, `tests/build/test_puppet_baseline.py::test_the_first_brain_commands_arrive_at_the_first_decision_step`, `tests/build/test_puppet_baseline.py::test_every_puppet_moves_aims_and_fires`, `tests/build/test_puppet_baseline.py::test_puppet_positions_are_in_the_telemetry_like_any_player`
    Tests:
 9. The same scripted policy drives a puppet in the engine and an agent in the simulator from the same observations to the same commands (a recorded observation stream replays to identical commands).
    Tests: `tests/build/test_puppet_brain.py::test_a_recorded_stream_replays_to_the_commands_the_brain_sent`, `tests/build/test_puppet_brain.py::test_the_brain_gives_the_commands_the_simulator_policy_gives_for_the_same_observations`, `tests/build/test_puppet_brain.py::test_a_tick_for_twenty_five_puppets_is_answered_well_inside_the_plugin_timeout`
