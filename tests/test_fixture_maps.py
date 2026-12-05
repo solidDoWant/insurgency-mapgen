@@ -20,8 +20,11 @@ STOCK_PREFIXES = ("tools/", "dev/")
 STOCK_ENTITIES = {
     "light", "info_player_start", "ins_spawnzone", "ins_spawnpoint", "ins_blockzone",
     "point_controlpoint", "trigger_capture_zone", "ins_viewpoint", "func_ladder", "info_target",
-    "func_breakable",
+    "func_breakable", "func_breakable_surf", "func_door", "func_door_rotating", "trigger_multiple",
+    "point_template",
 }  # fmt: skip
+# The glass of the official maps' func_breakable_surf windows, a material that the game ships.
+STOCK_MATERIALS = {"glass/ins_glass_02"}
 
 
 def load_vmf(name: str) -> VMF:
@@ -44,7 +47,7 @@ def test_fixture_uses_only_stock_textures_and_entities(name: str) -> None:
     assert solids
     for solid in solids:
         for side in solid.sides:
-            assert side.mat.lower().startswith(STOCK_PREFIXES), side.mat
+            assert side.mat.lower().startswith(STOCK_PREFIXES) or side.mat.lower() in STOCK_MATERIALS, side.mat
     assert {e["classname"] for e in vmf.entities} <= STOCK_ENTITIES
 
 
@@ -122,6 +125,9 @@ def test_measure_fixture_has_one_station_for_each_ledge_height_in_front_of_a_led
     heights = list(range(32, 129, 4))
     fire = ["measure_fire_shooter", "measure_fire_teammate", "measure_fire_target", "measure_fire_aside"]
     slide = ["measure_slide", "measure_slide_up", "measure_slide_down"]
+    doors = ["door_rotating_use", "door_rotating_touch", "door_sliding_touch", "door_sliding_near"]
+    door_points = [f"measure_door_{d}{end}" for d in doors for end in ("", "_far")]
+    breaks = ["measure_breakable_crate", "measure_breakable_window"]
     assert sorted(stations) == sorted(
         [
             "measure_jump",
@@ -129,6 +135,8 @@ def test_measure_fixture_has_one_station_for_each_ledge_height_in_front_of_a_led
             "measure_aim_range",
             *fire,
             *slide,
+            *door_points,
+            *breaks,
             *(f"measure_mantle_{h}" for h in heights),
         ]
     )
@@ -259,3 +267,74 @@ def test_measure_fixture_has_a_clear_slide_lane_and_a_ramp_to_slide_up_and_down(
     assert down["angles"] == "0 180 0"
     # The down station stands on the platform at the ramp's top: 16 units of slab under the 160 of rise.
     assert down.get_origin().z == 16 + 160 + 8
+
+
+DOOR_SPAWNFLAGS = {"use": 256, "touch": 1024}
+
+
+def _station(vmf: VMF, name: str) -> Vec:
+    (station,) = [e for e in vmf.entities if e["classname"] == "info_target" and e["targetname"] == name]
+    return station.get_origin()
+
+
+def test_measure_fixture_has_a_door_of_each_kind_in_a_doorway_between_its_station_and_far_point() -> None:
+    vmf = load_vmf("fixture_measure")
+    doors = {e["targetname"]: e for e in vmf.entities if e["classname"] in {"func_door", "func_door_rotating"}}
+    kinds = {name: (door["classname"], int(door["spawnflags"])) for name, door in doors.items()}
+    assert kinds == {
+        "door_rotating_use": ("func_door_rotating", DOOR_SPAWNFLAGS["use"]),
+        "door_rotating_touch": ("func_door_rotating", DOOR_SPAWNFLAGS["touch"]),
+        "door_sliding_touch": ("func_door", DOOR_SPAWNFLAGS["touch"]),
+        "door_sliding_near": ("func_door", 0),
+    }
+    mesh = _boxes(list(vmf.brushes))
+    for name, door in doors.items():
+        assert float(door["wait"]) > 0, "every door closes again by itself"
+        station, far = _station(vmf, f"measure_door_{name}"), _station(vmf, f"measure_door_{name}_far")
+        low, high = door.solids[0].get_bbox()
+        assert station.x < low.x < high.x < far.x
+        assert low.y < station.y < high.y
+        assert low.y < far.y < high.y
+        assert high.z - low.z >= 72, "a standing player fits through the doorway"
+        # The world leaves the doorway open: the line from the station to the far point at chest height
+        # meets no world brush.
+        eye = np.array([station.x, station.y, 48.0])
+        assert _first_hit(mesh, eye, np.array([1.0, 0.0, 0.0])) > far.x - station.x
+        # And beside the doorway the wall stands between the two sides.
+        beside = np.array([station.x, high.y + 32, 48.0])
+        assert _first_hit(mesh, beside, np.array([1.0, 0.0, 0.0])) < far.x - station.x
+
+
+def test_the_proximity_door_opens_from_a_trigger_in_front_of_it() -> None:
+    vmf = load_vmf("fixture_measure")
+    (near,) = [e for e in vmf.entities if e["classname"] == "trigger_multiple"]
+    outputs = [(o.output, o.target, o.input) for o in near.outputs]
+    assert outputs == [("OnStartTouch", "door_sliding_near", "Open")]
+    station = _station(vmf, "measure_door_door_sliding_near")
+    low, high = near.solids[0].get_bbox()
+    assert all(low[i] < station[i] < high[i] for i in range(3))
+
+
+def test_measure_fixture_has_a_wooden_and_a_glass_breakable_that_a_template_spawns_again() -> None:
+    vmf = load_vmf("fixture_measure")
+    by_name = {e["targetname"]: e for e in vmf.entities}
+    crate, window = by_name["breakable_crate"], by_name["breakable_window"]
+    assert (crate["classname"], crate["material"]) == ("func_breakable", "1")
+    assert (window["classname"], window["surfacetype"]) == ("func_breakable_surf", "0")
+    faces = [side.mat for side in window.solids[0].sides]
+    assert faces.count("glass/ins_glass_02") == 1
+    for name in ("breakable_crate", "breakable_window"):
+        template = by_name[f"{name}_template"]
+        assert template["classname"] == "point_template"
+        assert template["Template01"] == name
+        # Keep the entity at map start (1) and its name when spawned again (2).
+        assert int(template["spawnflags"]) == 3
+    # The glass face looks at the window's station.
+    glass = next(s for s in window.solids[0].sides if s.mat == "glass/ins_glass_02")
+    east = window.solids[0].get_bbox()[1].x
+    assert {point.x for point in glass.planes} == {east}
+    assert _station(vmf, "measure_breakable_window").x > east
+    crate_at = _station(vmf, "measure_breakable_crate")
+    window_at = _station(vmf, "measure_breakable_window")
+    # Far apart: a grenade at one does not reach the other.
+    assert (crate_at - window_at).mag() >= 600
