@@ -42,10 +42,10 @@ FAILED = {"failure", "timed_out", "startup_failure", "action_required"}
 CLOSING_RE = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)[ \t]*:?[ \t]+#(\d+)", re.I)
 NODE_ID_RE = re.compile(r"(?:^|\s)(?:FAILED|ERROR) (\S+\.py::\S+)")
 # A pytest summary line with failures or errors, e.g. "====== 1 failed, 2294 passed in 155.68s ======".
-PYTEST_FAIL_SUMMARY_RE = re.compile(r"\b\d+ (?:failed|errors?)\b[^\n]* in [\d.]+s")
+PYTEST_FAIL_SUMMARY_RE = re.compile(r"^(?:=+ )?\d+ (?:failed|errors?)\b[^\n]* in [\d.]+s", re.M)
 # The line a stage prints when its time limit stopped it (ci.yaml). A pytest summary printed before the stop
 # may count tests the stop itself interrupted, so only a named failing test makes such a stage a test failure.
-TIME_LIMIT_RE = re.compile(r"\bstage stopped after its limit\b")
+TIME_LIMIT_RE = re.compile(r"\bstage stopped after its limit\b|\blimit of \d+ s\s*\Z")
 # Stages that fail within this many seconds of each other were stopped together (memory, the wall cap).
 SIMULTANEOUS_SECONDS = 5
 INFRA_BUG_TITLE = "ci: infrastructure failure repeated on one commit"
