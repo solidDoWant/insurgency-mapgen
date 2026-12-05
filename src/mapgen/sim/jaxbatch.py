@@ -89,7 +89,7 @@ from mapgen.sim.core import (
 )
 from mapgen.sim.engagement import DEFAULT_PARAMS
 from mapgen.sim.guns import Gun
-from mapgen.sim.jaxguns import gun_state, gun_tables, gun_tick
+from mapgen.sim.jaxguns import BODY_RADIUS, cone_closeness, gun_state, gun_tables, gun_tick, stray_chances
 from mapgen.sim.map import Movement, SimMap, crouch_only
 from mapgen.sim.policy import DECISION_STEP, TeamObservations, TeamOrders
 from mapgen.sim.settings import ROUND_SERVER, EngagementParams, GameSettings
@@ -383,6 +383,8 @@ class JaxBatch:
             "stages_done": np.zeros(rounds, dtype=np.int32),
             # Published by the policies: whether an agent's order is to stay in the area it is in.
             "holding": np.zeros((rounds, count), dtype=bool),
+            # Published by the engagement model: the agents its gunfire killed on their own team.
+            "friendly_kills": np.zeros(rounds, dtype=np.int32),
         }
         self.hook_state: list[State] = [h.setup(self) if isinstance(h, JaxHook) else {} for h in self.hooks]
         self._jit_place = jax.jit(jax.vmap(self._place))
@@ -1370,8 +1372,11 @@ class JaxEngagement:
 
     `guns`, one `mapgen.sim.guns.Gun` per agent, adds fire cycles, magazines and reloads
     (`mapgen.sim.jaxguns`): a shooter then fires only the rounds its gun lets it, and each round kills
-    with `1 - exp(-rate * cycle)`, so under sustained fire the kill rate is the model's rate. Without
-    `guns` a shooter kills at the model's rate with no ammunition."""
+    with `1 - exp(-rate * cycle)`, so under sustained fire the kill rate is the model's rate. A target
+    beyond the gun's cutoff is not hit; a round also hits other enemies and teammates near its line of
+    fire by the gun's spread, pellets and friendly-fire factor (`mapgen.sim.jaxguns.stray_chances`), and
+    the core's `friendly_kills` counts the teammates it killed. Without `guns` a shooter kills at the
+    model's rate with no ammunition and hits only its target."""
 
     def __init__(
         self,
@@ -1413,6 +1418,7 @@ class JaxEngagement:
         self._crouch_target = jnp.asarray(p.lookup("target_stance", "crouch"), f)
         reactions = self.reactions or (p.reaction_time,) * count
         self._ready_at = jnp.asarray([r - TICK / 2 for r in reactions], f)
+        self._team = jnp.asarray(batch.team)
         rounds = batch.alive.shape[0]
         own: State = {"visible_for": np.zeros((rounds, count, count), dtype=np.float32)}
         if self.guns is not None and self._guns is not None:
@@ -1446,10 +1452,67 @@ class JaxEngagement:
             after.update({_GUN + k: v for k, v in guns.items()})
             has = has & (guns["shots"] > 0)
             exposure = guns["shots"].astype(jnp.float32) * self._guns.cycle
+            rate = jnp.where(d <= self._guns.cutoff, rate, 0.0)
         chance = jnp.where(has, 1 - jnp.exp(-rate * exposure), 0.0)
         shot = has & (jax.random.uniform(key, (len(self.weapons),)) < chance) & ~core["round_over"]
         hits = jnp.zeros(len(self.weapons), bool).at[nearest].max(shot)
-        return {**core, "alive": core["alive"] & ~hits}, after
+        if self._guns is None:
+            return {**core, "alive": core["alive"] & ~hits}, after
+        fired = has & ~core["round_over"]
+        stray, mates = self._stray(
+            core,
+            sight,
+            key,
+            squared=squared,
+            target=target,
+            nearest=nearest,
+            d=d,
+            exposure=exposure,
+            rounds=jnp.where(fired, guns["shots"], 0),
+        )
+        stray = (fired[:, None] & stray).any(axis=0)
+        mates = (fired[:, None] & mates).any(axis=0)
+        killed = (mates & core["alive"]).sum().astype(jnp.int32)
+        return {
+            **core,
+            "alive": core["alive"] & ~hits & ~stray & ~mates,
+            "friendly_kills": core["friendly_kills"] + killed,
+        }, after
+
+    def _stray(
+        self,
+        core: State,
+        sight: Any,
+        key: Any,
+        *,
+        squared: Any,
+        target: Any,
+        nearest: Any,
+        d: Any,
+        exposure: Any,
+        rounds: Any,
+    ) -> tuple[Any, Any]:
+        """A x A each: whether shooter s's rounds this tick hit agent j besides its target, an enemy and a
+        teammate. They are drawn from a key of their own, so the target's draw keeps its bytes."""
+        t = self._guns
+        assert t is not None
+        reach = jnp.minimum(d + BODY_RADIUS, t.cutoff)
+        closeness = cone_closeness(core["positions"], nearest, reach, t.spread_tan)
+        distance = jnp.sqrt(squared)
+        rate = (self._rate * self._shooter)[:, None] * target[None, :] / (1 + (distance / self._half[:, None]) ** 2)
+        hit_enemy, hit_mate = stray_chances(
+            t,
+            closeness=closeness,
+            rate=rate,
+            exposure=exposure,
+            rounds=rounds,
+            enemy=sight,
+            team=self._team,
+        )
+        count = len(self.weapons)
+        draws = jax.random.uniform(jax.random.fold_in(key, 1), (count, count))
+        alive = core["alive"][None, :]
+        return alive & (draws < hit_enemy), alive & (draws < hit_mate)
 
     def trace_key(self) -> Hashable:
         return (len(self.weapons), self._guns is not None)

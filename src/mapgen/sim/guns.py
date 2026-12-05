@@ -17,6 +17,10 @@ Sources of the filled values:
 * ``tactical`` and ``empty``: ``reload[].seconds`` by kind.
 * ``first_round``, ``per_round``, ``chamber_time`` and ``interrupt``: ``round_by_round[]``.
 * ``choice``: ``next_magazine.rule`` (one rule for every weapon in the measurement).
+
+Spread, pellets, the range cutoff and the friendly-fire factor (`Gun.spread`, `Gun.pellets`, `Gun.cutoff`,
+`Gun.friendly`) shape where a round goes besides the target (`mapgen.sim.jaxguns.stray_chances`). Spread
+and the friendly-fire factor are fitted in calibration; until then they are 0 (no stray hits) in the table.
 """
 
 from __future__ import annotations
@@ -35,6 +39,10 @@ class Gun:
     round-by-round weapon (`round_by_round`) carries `spares` loose rounds and loads them one at a time:
     `first_round` seconds to the first, `per_round` for each next one, plus `chamber_time` when the gun was
     empty; firing interrupts the loading, and the shot comes `interrupt` seconds after.
+
+    Each round fires `pellets` pellets in a cone of half-angle `spread` (radians). A round reaches no
+    target beyond `cutoff` units (`None`: no cutoff). `friendly` scales the chance that a round hits a
+    teammate near the line of fire.
     """
 
     cycle: float | None
@@ -49,6 +57,10 @@ class Gun:
     chamber_time: float | None = None
     interrupt: float | None = None
     choice: Choice = "fullest"
+    spread: float = 0.0
+    pellets: int = 1
+    cutoff: float | None = None
+    friendly: float = 0.0
 
     def missing(self) -> tuple[str, ...]:
         """The fields the engagement model needs that are not measured yet."""

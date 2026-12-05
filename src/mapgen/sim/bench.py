@@ -28,7 +28,7 @@ from mapgen.sim.sanity import RoundFlags, flags_block
 from mapgen.sim.workload import RoundResults, Scenario, Summary, WorkloadError, play_numpy, summarize
 
 SCHEMA_NAME: Final = "sim_bench"
-SCHEMA_VERSION: Final = 4
+SCHEMA_VERSION: Final = 5
 BACKENDS: Final = ("numpy", "jax", "gpu", "jax-gpu")
 GPU_BACKENDS: Final = ("gpu", "jax-gpu")
 POLICIES: Final = ("none", "scripted")

@@ -23,6 +23,16 @@ empty reload takes the empty time and keeps no round. A round-by-round reload lo
 until the gun is full or no loose round is left; a shooter with a target and a round in the gun stops it
 and fires `interrupt` seconds later. Reloads start at the end of a tick and end inside one, and the gun
 fires no sooner than that end.
+
+Where a round goes besides the target (`stray_chances`). Each round flies along the line from the shooter
+to its target, in a cone of the gun's spread. Another agent's closeness to that line is 1 on the line and
+falls to 0 at the edge of the cone (half-width `BODY_RADIUS` plus the spread's width at the agent's
+distance), so a wider spread reaches agents further off the line. Only agents in front of the shooter, no
+further than the target and within the gun's cutoff count. A round of a gun with more than one pellet
+hits another enemy in sight with `1 - exp(-rate * exposure * closeness)`, the target's kill chance scaled
+by the closeness, so one shot can hit several enemies; a single bullet hits only its target. A round hits
+a teammate with `1 - exp(-friendly * pellets * closeness)`, so the chance grows with the spread, the
+closeness to the line and the pellet count.
 """
 
 from __future__ import annotations
@@ -43,6 +53,8 @@ ROUNDS: Final = 3
 
 # Float32 slack when a time is compared with a tick boundary.
 _SLACK: Final = 1e-5
+# Half the width of a player's hull (32 units in the Source engine): a round this close to an agent hits it.
+BODY_RADIUS: Final = 16.0
 
 
 class GunTables(NamedTuple):
@@ -58,6 +70,10 @@ class GunTables(NamedTuple):
     interrupt: Any
     next_rule: Any
     start_mags: Any  # A x M
+    spread_tan: Any
+    pellets: Any
+    cutoff: Any  # inf without a cutoff
+    friendly: Any
 
 
 def gun_tables(guns: Sequence[Gun]) -> GunTables:
@@ -90,7 +106,42 @@ def gun_tables(guns: Sequence[Gun]) -> GunTables:
         interrupt=floats("interrupt"),
         next_rule=jnp.asarray([g.choice == "next" for g in guns]),
         start_mags=jnp.asarray(mags),
+        spread_tan=jnp.asarray([np.tan(g.spread) for g in guns], jnp.float32),
+        pellets=jnp.asarray([g.pellets for g in guns], jnp.float32),
+        cutoff=jnp.asarray([np.inf if g.cutoff is None else g.cutoff for g in guns], jnp.float32),
+        friendly=floats("friendly"),
     )
+
+
+def cone_closeness(positions: Any, target: Any, reach: Any, spread_tan: Any) -> Any:
+    """A x A: how close agent j stands to the line from shooter s to its target `target[s]`, from 1 on the
+    line to 0 at the edge of the cone; 0 behind the shooter, beyond `reach[s]` units along the line, for
+    the shooter itself and for its target."""
+    delta = positions[None, :, :] - positions[:, None, :]
+    aim = jnp.take_along_axis(delta, target[:, None, None], axis=1)[:, 0, :]
+    length = jnp.sqrt((aim**2).sum(axis=1))
+    unit = aim / jnp.maximum(length, 1e-6)[:, None]
+    along = (delta * unit[:, None, :]).sum(axis=2)
+    off = jnp.sqrt(jnp.maximum((delta**2).sum(axis=2) - along**2, 0.0))
+    width = BODY_RADIUS + jnp.maximum(along, 0.0) * spread_tan[:, None]
+    count = positions.shape[0]
+    others = ~jnp.eye(count, dtype=bool) & (jnp.arange(count)[None, :] != target[:, None])
+    inside = others & (along > 0) & (along <= reach[:, None]) & (length[:, None] > 0)
+    return jnp.where(inside, jnp.clip(1 - off / width, 0.0, 1.0), 0.0)
+
+
+def stray_chances(
+    t: GunTables, *, closeness: Any, rate: Any, exposure: Any, rounds: Any, enemy: Any, team: Any
+) -> tuple[Any, Any]:
+    """A x A each: the chance that shooter s's rounds this tick hit agent j besides its target, for an
+    enemy (`enemy[s, j]`: an enemy in s's sight) and for a teammate. `rate[s, j]` is s's kill rate on j and
+    `exposure[s]` the seconds of fire of its target's kill chance; `rounds[s]` the rounds it fired."""
+    spray = (t.pellets > 1)[:, None] & enemy
+    hit_enemy = jnp.where(spray, 1 - jnp.exp(-rate * exposure[:, None] * closeness), 0.0)
+    mates = team[:, None] == team[None, :]
+    friendly = (t.friendly * t.pellets * rounds.astype(jnp.float32))[:, None] * closeness
+    hit_mate = jnp.where(mates, 1 - jnp.exp(-friendly), 0.0)
+    return hit_enemy, hit_mate
 
 
 def gun_state(guns: Sequence[Gun], tables: GunTables, rounds: int) -> dict[str, np.ndarray[Any, Any]]:
@@ -200,4 +251,16 @@ def gun_tick(
     }
 
 
-__all__ = ["EMPTY", "NONE", "ROUNDS", "TACTICAL", "GunTables", "gun_state", "gun_tables", "gun_tick"]
+__all__ = [
+    "BODY_RADIUS",
+    "EMPTY",
+    "NONE",
+    "ROUNDS",
+    "TACTICAL",
+    "GunTables",
+    "cone_closeness",
+    "gun_state",
+    "gun_tables",
+    "gun_tick",
+    "stray_chances",
+]
