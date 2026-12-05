@@ -120,6 +120,14 @@ def shared_table(sim_map: SimMap, key: Hashable, build: Callable[[], Any]) -> An
     return _map_tables[key]
 
 
+def keep_loop(key: Hashable, loop: Callable[..., Any]) -> None:
+    """Keep a compiled whole-batch loop under `key`, where the next run of a batch with that key finds it; the
+    least recently used loops past the cache's size are dropped."""
+    _loops[key] = loop
+    while len(_loops) > _LOOP_CACHE_SIZE:
+        _loops.popitem(last=False)
+
+
 def clear_loop_cache() -> None:
     """Forget every compiled whole-batch loop and the shared map tables, so the next run of each batch compiles
     and uploads again; the memory they held is released."""
@@ -662,9 +670,7 @@ class JaxBatch:
         with _logged_compile(self):
             loop = self._compile_loop(chosen, probe, chunked).lower(*self._loop_args()).compile()
         if cache_key is not None:
-            _loops[cache_key] = loop
-            while len(_loops) > _LOOP_CACHE_SIZE:
-                _loops.popitem(last=False)
+            keep_loop(cache_key, loop)
         return loop, time.perf_counter() - began
 
     def _plain_loop(self) -> Any:
@@ -892,7 +898,8 @@ class JaxBatch:
 
 @contextlib.contextmanager
 def _logged_compile(batch: JaxBatch) -> Iterator[None]:
-    """Log `compiling <map>` before the block and `compiled in Ns` after it, through the batch's `compile_log`."""
+    """Log `compiling <map>` before the block and `compiled <map> in Ns` after it, through the batch's
+    `compile_log`."""
     log = batch.compile_log
     if log is None:
         yield
@@ -900,7 +907,7 @@ def _logged_compile(batch: JaxBatch) -> Iterator[None]:
     log(f"compiling {batch.sim_map.map_name}")
     began = time.perf_counter()
     yield
-    log(f"compiled in {time.perf_counter() - began:.1f}s")
+    log(f"compiled {batch.sim_map.map_name} in {time.perf_counter() - began:.1f}s")
 
 
 def run_jax_batch(
@@ -955,6 +962,12 @@ def loop_bytes(batches: Sequence[JaxBatch]) -> int:
         loop: Any = batches[0]._plain_loop()
     else:
         loop = _together_loop(batches)[0]
+    return planned_bytes(loop)
+
+
+def planned_bytes(loop: Any) -> int:
+    """The device memory XLA plans for a compiled loop: its arguments, outputs and temporaries, less the outputs
+    that reuse an argument's buffer."""
     stats = loop.memory_analysis()
     total = (
         int(stats.argument_size_in_bytes)
@@ -968,6 +981,21 @@ def loop_bytes(batches: Sequence[JaxBatch]) -> int:
 def _together_loop(batches: Sequence[JaxBatch]) -> tuple[Any, tuple[Any, ...], float]:
     """The compiled `vmap`ped loop of `run_together`, its stacked arguments and the seconds its compile took
     (0 when a kept loop was used)."""
+    cache_key, args, mapped = _together(batches)
+    loop = _loops.get(cache_key)
+    began = time.perf_counter()
+    if loop is None:
+        with _logged_compile(batches[0]):
+            loop = mapped.lower(*args).compile()
+        keep_loop(cache_key, loop)
+    else:
+        _loops.move_to_end(cache_key)
+    return loop, args, time.perf_counter() - began
+
+
+def _together(batches: Sequence[JaxBatch]) -> tuple[Hashable, tuple[Any, ...], Any]:
+    """For `run_together` of two or more batches: the key its loop is kept under, its stacked arguments, and the
+    jitted loop `vmap`ped over the batches (not yet traced)."""
     first = batches[0]
     if not all(isinstance(h, JaxHook) for b in batches for h in b.hooks):
         raise ValueError("playing batches together needs JAX hooks only")
@@ -992,19 +1020,31 @@ def _together_loop(batches: Sequence[JaxBatch]) -> tuple[Any, tuple[Any, ...], f
     ]
     axes = jax.tree_util.tree_unflatten(tree, [0 if v else None for v in varying])
     cache_key = ("together", len(batches), varying, first._loop_key(None, chunked, args[0]))
-    loop = _loops.get(cache_key)
-    began = time.perf_counter()
+    mapped = jax.jit(jax.vmap(first._compile_loop(None, _core_probe, chunked), in_axes=tuple(axes)))
     inputs, keys, carry = jax.tree_util.tree_unflatten(tree, stacked)
-    if loop is None:
-        mapped = jax.jit(jax.vmap(first._compile_loop(None, _core_probe, chunked), in_axes=tuple(axes)))
-        with _logged_compile(first):
-            loop = mapped.lower(inputs, keys, carry).compile()
-        _loops[cache_key] = loop
-        while len(_loops) > _LOOP_CACHE_SIZE:
-            _loops.popitem(last=False)
-    else:
-        _loops.move_to_end(cache_key)
-    return loop, (inputs, keys, carry), time.perf_counter() - began
+    return cache_key, (inputs, keys, carry), mapped
+
+
+def lower_together(batches: Sequence[JaxBatch]) -> tuple[Hashable, Any] | None:
+    """The key and the lowered (traced, not yet compiled) loop that `run_together(batches)` would compile, or
+    None when a loop is already kept under that key. Compile the lowered loop (`.compile()`, which can run in
+    another thread) and keep it with `keep_loop`; `run_together` then runs it without compiling."""
+    first = batches[0]
+    if len(batches) == 1:
+        if not all(isinstance(h, JaxHook) for h in first.hooks):
+            raise ValueError("compiling ahead needs JAX hooks only")
+        chunked = first._chunked(jax.default_backend())
+        args = first._loop_args()
+        key = first._loop_key(None, chunked, args)
+        if key is None:
+            raise ValueError("compiling ahead needs hooks that name their trace")
+        if key in _loops:
+            return None
+        return key, first._compile_loop(None, _core_probe, chunked).lower(*args)
+    key, args, mapped = _together(batches)
+    if key in _loops:
+        return None
+    return key, mapped.lower(*args)
 
 
 class JaxCheckpointRules:

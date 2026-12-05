@@ -53,8 +53,9 @@ from mapgen.build.suspect import suspect_reasons
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.memory import device_free_bytes, memory_budget, peak_bytes, resident_bytes
 from mapgen.model.botlog import BotLogError, parse_log, read_log
+from mapgen.sim.aot import Program, compile_all
 from mapgen.sim.calibration_inputs import inputs_block, summary_inputs
-from mapgen.sim.jaxbatch import clear_loop_cache, loop_bytes
+from mapgen.sim.jaxbatch import clear_loop_cache, keep_loop, loop_bytes, lower_together, planned_bytes
 from mapgen.sim.jaxcache import cache_summary, count_cache_events
 from mapgen.sim.jaxplay import KillLog, Played, SampleLog, kills_of, play_together, prepare, ray_map
 from mapgen.sim.jaxstock import FIT_PARAMETERS, FitInputs, fit_inputs, stock_policies
@@ -708,6 +709,7 @@ def fit_loss(
     log: FitLog | None = None,
     chunk: int | None = None,
     budget: Callable[[], int] | None = None,
+    compile_ahead: bool = True,
 ) -> Callable[[npt.NDArray[np.float64]], npt.NDArray[np.float64]]:
     """The fit's loss over a population: a (parameters, candidates) array gives one loss per candidate, the
     sum over the fit maps of each EMD on `FIT_CELL` cells divided by that map's engine spread (`spreads`).
@@ -724,12 +726,20 @@ def fit_loss(
     the next compile of the map a disk read. With room for both, the loops are kept, because compiling a map
     again each generation costs time. A line after each map says whether it was released and gives the memory
     in use. With `log`, each candidate gets a progress line with the time of the
-    whole population."""
+    whole population.
+
+    With `compile_ahead`, the first call compiles the loops before any map plays, in parallel threads sized
+    from the budget (`mapgen.sim.aot.compile_all`): first each map's loop for one candidate, which gives its
+    estimate, then each map's loop for its first batch. The maps then run the compiled loops. A batch of
+    another size compiles its loop when it runs, as without `compile_ahead`. The losses are the same either
+    way."""
     if chunk is not None and chunk < 1:
         raise CalibrationError(f"the fit chunk must be at least one candidate, not {chunk}")
     read_budget = fit_budget if budget is None else budget
     engine = {m.name: distributions(_pooled(m), FIT_CELL) for m in fit_maps}
     estimates: dict[str, int] = {}
+    # Holds a value once the loops were compiled ahead, or when they are not to be.
+    ahead_done: list[bool] = [] if compile_ahead else [True]
 
     def estimate_of(m: MapInput, vectors: npt.NDArray[np.float64]) -> int:
         if m.name not in estimates:
@@ -740,6 +750,16 @@ def fit_loss(
         began = time.monotonic()
         vectors = np.asarray(population, dtype=np.float64).reshape(len(PARAMETERS), -1).T
         totals = np.zeros(len(vectors), dtype=np.float64)
+        _compile_fit_ahead(
+            ahead_done,
+            fit_maps,
+            vectors,
+            rounds=rounds,
+            seed=seed,
+            chunk=chunk,
+            budget=read_budget,
+            estimate=estimate_of,
+        )
         for i, m in enumerate(fit_maps):
             first = 0
             while first < len(vectors):
@@ -787,6 +807,46 @@ def fit_loss(
         return totals
 
     return loss
+
+
+def _compile_loops(
+    jobs: Sequence[tuple[MapInput, list[npt.NDArray[np.float64]]]], *, rounds: int, seed: int, budget: Callable[[], int]
+) -> None:
+    """Compile, in parallel, the loop each map plays its vectors with, unless it is kept already, and keep it."""
+    programs, keys = [], []
+    for m, batch in jobs:
+        lowered = lower_together([p.batch for p in _prepare_many(m, batch, rounds=rounds, seed=seed)])
+        if lowered is not None:
+            keys.append(lowered[0])
+            programs.append(Program(m.name, lowered[1]))
+    for key, loop in zip(keys, compile_all(programs, budget=budget, log=progress, planned=planned_bytes), strict=True):
+        keep_loop(key, loop)
+
+
+def _compile_fit_ahead(
+    done: list[bool],
+    fit_maps: Sequence[MapInput],
+    vectors: npt.NDArray[np.float64],
+    *,
+    rounds: int,
+    seed: int,
+    chunk: int | None,
+    budget: Callable[[], int],
+    estimate: Callable[[MapInput, npt.NDArray[np.float64]], int],
+) -> None:
+    """Unless `done` holds a value, compile the fit's loops before any map plays and mark `done`: without a
+    `chunk`, each map's loop for one candidate (whose plan `estimate` reads), then each map's loop for the first
+    batch `fit_loss` gives it, from the same budget and estimate."""
+    if done:
+        return
+    done.append(True)
+    if chunk is None:
+        _compile_loops([(m, list(vectors[:1])) for m in fit_maps], rounds=rounds, seed=seed, budget=budget)
+    jobs = []
+    for m in fit_maps:
+        size = chunk if chunk is not None else max(1, budget() // estimate(m, vectors))
+        jobs.append((m, list(vectors[: min(size, len(vectors))])))
+    _compile_loops(jobs, rounds=rounds, seed=seed, budget=budget)
 
 
 def _memory_in_use() -> str:

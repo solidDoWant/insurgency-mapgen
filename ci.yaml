@@ -243,6 +243,7 @@ stages:
       - "src/mapgen/py.typed"
       - "src/mapgen/report/**"
       - "src/mapgen/sim/__init__.py"
+      - "src/mapgen/sim/aot.py"
       - "src/mapgen/sim/bench.py"
       - "src/mapgen/sim/calibrate.py"
       - "src/mapgen/sim/calibration_inputs.py"
