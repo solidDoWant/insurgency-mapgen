@@ -51,11 +51,12 @@ import networkx as nx
 import numpy as np
 import numpy.typing as npt
 from srctools.bsp import BSP
+from srctools.vmf import VMF, Entity
 
 from mapgen.analyze.climbs import MAX_JUMP_HEIGHT, match_nav_ladders, reachable_surfaces
 from mapgen.analyze.doors import crossing_connections, read_items, read_ladders
 from mapgen.analyze.output import dumps
-from mapgen.geometry.collision import CollisionMesh, load_collision_mesh
+from mapgen.geometry.collision import BrushPlanes, CollisionMesh, load_collision_mesh
 from mapgen.model.bsp_entities import merge_script_entities, read_bsp_entities
 from mapgen.model.exposure import CROUCH_EYE_HEIGHT
 from mapgen.model.mapscript import read_map_script
@@ -70,10 +71,11 @@ from mapgen.model.navgraph import (
 )
 from mapgen.model.objectives import VERTICAL_TOLERANCE, ObjectiveGraph, SpawnZone, build_objective_graph
 from mapgen.sim import walks
+from mapgen.sim.breaks import bsp_brush_reader, stage_broken_areas
 from mapgen.sim.lighting import LightSource, area_lighting
 
 SCHEMA_NAME: Final = "sim_map"
-SCHEMA_VERSION: Final = 6
+SCHEMA_VERSION: Final = 7
 # Older map files are refused: they have no ladders and surfaces outside the nav,
 # so they need a rebuild with `mapgen sim map`.
 _READABLE_VERSIONS: Final = (SCHEMA_VERSION,)
@@ -160,6 +162,9 @@ class SimStage:
     attacker_spawn: SimZone | None
     defender_spawn: SimZone | None
     problems: tuple[str, ...] = ()
+    # Nav areas gone in this stage: they stand on a breakable that an earlier stage's objective broke
+    # (`mapgen.sim.breaks`). Routes in this stage leave them out.
+    broken_areas: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -471,8 +476,11 @@ def build_sim_map(bsp_path: Path, nav_path: Path | None = None, script_path: Pat
     nav = read_nav(nav_bytes)
     script = read_map_script(bsp_path.with_suffix(".txt") if script_path is None else script_path, name)
     entities = merge_script_entities(read_bsp_entities(bsp_path, name), script)
-    sim = sim_map_from_parts(
-        name, nav, build_objective_graph(entities, script, nav), bsp_path, hashlib.sha256(nav_bytes).hexdigest()
+    objectives = build_objective_graph(entities, script, nav)
+    sim = with_broken_areas(
+        sim_map_from_parts(name, nav, objectives, bsp_path, hashlib.sha256(nav_bytes).hexdigest()),
+        objectives,
+        *bsp_brush_reader(bsp_path),
     )
     mesh = load_collision_mesh(bsp_path)
     ladders = read_ladders(bsp_path)
@@ -667,6 +675,21 @@ def sim_map_from_parts(
     return SimMap(name, objectives.attacking_team, areas, edges, resolve_visibility(nav), stages, bsp_path, nav_sha256)
 
 
+def with_broken_areas(
+    sim: SimMap, objectives: ObjectiveGraph, ents: VMF, brushes_of: Callable[[Entity], Sequence[BrushPlanes]]
+) -> SimMap:
+    """The map with each stage's `broken_areas`: the areas on a breakable an earlier objective broke."""
+    names = [
+        ()
+        if s.objective is None
+        else (s.objective.control_point, *(e.targetname for e in s.objective.entities if e.targetname))
+        for s in objectives.stages
+    ]
+    broken = stage_broken_areas(names, [(a.id, a.center) for a in sim.areas], ents, brushes_of)
+    stages = tuple(replace(s, broken_areas=b) for s, b in zip(sim.stages, broken, strict=True))
+    return replace(sim, stages=stages)
+
+
 def _zone(zone: SpawnZone | None) -> SimZone | None:
     if zone is None:
         return None
@@ -727,6 +750,7 @@ def sim_map_document(sim: SimMap) -> dict[str, object]:
                 "attacker_spawn": zone(s.attacker_spawn),
                 "defender_spawn": zone(s.defender_spawn),
                 "problems": list(s.problems),
+                "broken_areas": list(s.broken_areas),
             }
             for s in sim.stages
         ],
@@ -869,6 +893,7 @@ def read_sim_map(path: Path, bsp_path: Path | None = None) -> SimMap:
                 zone(s["attacker_spawn"]),
                 zone(s["defender_spawn"]),
                 tuple(s["problems"]),
+                tuple(int(a) for a in s["broken_areas"]),
             )
             for s in doc["stages"]
         )

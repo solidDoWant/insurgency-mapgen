@@ -708,3 +708,34 @@ def test_a_puppet_pinned_at_one_spot_through_its_stuck_recoveries_is_sent_by_ano
     shortest, other = (tuple(graph.nodes[a]["position"]) for a in (5, 2))
     assert targets[0] == shortest
     assert other in targets
+
+
+def test_a_puppet_routes_around_the_areas_its_stage_lost_to_a_broken_floor() -> None:
+    sim = two_route_map()
+    broken = replace(sim, stages=(replace(sim.stages[0], broken_areas=(5,)),))
+    graph = sim.graph()
+    shortest, other = (tuple(graph.nodes[a]["position"]) for a in (5, 2))
+
+    before = _walk_targets(PuppetBrain(sim, JaxScriptedAttackerFactory(), SEED), _standing_requests(0.5))
+    after = _walk_targets(PuppetBrain(broken, JaxScriptedAttackerFactory(), SEED), _standing_requests(0.5))
+
+    assert before
+    assert before[0] == shortest
+    assert after
+    assert set(after) == {other}
+
+
+def test_a_puppet_standing_on_an_area_its_stage_lost_walks_off_to_a_neighbour_that_is_still_there() -> None:
+    sim = two_route_map()
+    broken = replace(sim, stages=(replace(sim.stages[0], broken_areas=(5,)),))
+    bodies = []
+    for i in range(5):
+        t = round(0.1 * (i + 1), 1)
+        puppet = replace(_observation(12, t, 150.0, False), position=(150.0, 50.0, 0.0))
+        bodies.append(write_request(PuppetStep(ATTACK, t, (puppet,))))
+
+    targets = _walk_targets(PuppetBrain(broken, JaxScriptedAttackerFactory(), SEED), bodies)
+
+    neighbours = {tuple(sim.graph().nodes[a]["position"]) for a in (1, 6)}
+    assert targets
+    assert set(targets) <= neighbours

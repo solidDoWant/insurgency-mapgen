@@ -31,6 +31,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import resource
 import sys
 import time
@@ -57,6 +58,7 @@ from mapgen.memory import device_free_bytes, memory_budget, peak_bytes, resident
 from mapgen.model.botlog import BotLogError, parse_log, read_log
 from mapgen.sim.aot import Program, compile_all
 from mapgen.sim.calibration_inputs import inputs_block, summary_inputs
+from mapgen.sim.core import TICK
 from mapgen.sim.jaxbatch import (
     clear_loop_cache,
     hold_map_tables,
@@ -141,6 +143,46 @@ FIT_COST: Final = {
     "stock_defenders_seconds_per_map": 11.2,
     "full_fit_estimate_hours": 2.8,
 }
+
+
+# The stages compared on a map, when fewer than all. verticality_coop's shipped nav has no link onto the floor
+# of the cache of its stage 2 (index 2): neither the puppets nor the game's own bots can path there, so from that
+# stage on the engine rounds measure the gap in the nav, not play. Both sides of its rounds are compared up to
+# the moment that stage starts. The reachable surfaces of the simulator map are the way to lift this later.
+COMPARED_STAGES: Final[Mapping[str, int]] = {"verticality_coop": 2}
+
+_POS_TIME = re.compile(r"^L \d\d/\d\d/\d{4} - (\d\d):(\d\d):(\d\d): mapgen_telemetry pos .* t=([\d.]+)\s*$")
+
+
+def compared_stages(map_name: str, stages: int) -> int:
+    """How many of a map's `stages` the calibration compares."""
+    return max(1, min(stages, COMPARED_STAGES.get(map_name, stages)))
+
+
+def stage_cut(captures: Sequence[float], stages: int, compared: int) -> float | None:
+    """The game second the first stage left out starts, or None when it is compared or never started."""
+    times = sorted(captures)
+    if compared >= stages or len(times) < compared:
+        return None
+    return times[compared - 1]
+
+
+def game_clock(text: str, until: float | None = None) -> Callable[[float], float] | None:
+    """Game seconds of a log second (seconds since midnight, as the log parser gives them), interpolated from the
+    telemetry position lines up to log second `until`; None when the log has none."""
+    stamps = []
+    for line in text.splitlines():
+        match = _POS_TIME.match(line)
+        if match is not None:
+            wall = int(match[1]) * 3600 + int(match[2]) * 60 + int(match[3])
+            if until is None or wall <= until:
+                stamps.append((wall, float(match[4])))
+    if not stamps:
+        return None
+    stamps.sort()
+    walls = np.array([w for w, _ in stamps], dtype=np.float64)
+    games = np.array([g for _, g in stamps], dtype=np.float64)
+    return lambda second: float(np.interp(second, walls, games))
 
 
 # The simulator plays the round-server profile: no counterattack, no reinforcement waves, fixed bot counts.
@@ -325,22 +367,22 @@ def _read_samples(path: Path) -> tuple[list[tuple[int, float, float, float]], di
     return samples, teams
 
 
-def read_kills(path: Path) -> list[tuple[float, float]]:
+def read_kills(path: Path, until: float | None = None) -> list[tuple[float, float]]:
     """The victim positions of the `killed` lines of a round's server log, read with the shared log parser.
 
     A log can hold several rounds while the round's telemetry covers only the first, so only the kills up to the
-    first round end count."""
+    first round end count; with `until`, only those up to that game second."""
     try:
         document = read_log(path, {})
     except BotLogError as error:
         raise CalibrationError(str(error)) from error
     ends = [r["second"] for r in document["rounds"]]
     last = min(ends) if ends else None
-    return [
-        (float(k["victim_position"][0]), float(k["victim_position"][1]))
-        for k in document["kills"]
-        if last is None or k["second"] <= last
-    ]
+    kills = [k for k in document["kills"] if last is None or k["second"] <= last]
+    if until is not None:
+        clock = game_clock(path.read_text(encoding="utf-8", errors="replace"), last)
+        kills = [k for k in kills if clock is None or clock(k["second"]) <= until]
+    return [(float(k["victim_position"][0]), float(k["victim_position"][1])) for k in kills]
 
 
 def read_winner(path: Path) -> str | None:
@@ -415,6 +457,8 @@ def load_run(directory: Path, stages: int) -> EngineRun:
             "the simulator is not fitted to it"
         )
     rounds = summary.get("rounds") if isinstance(summary, dict) else None
+    # A run folder sits in its map's folder (`<root>/<map>/<run>/`).
+    compared = compared_stages(directory.parent.name, stages)
     if not isinstance(rounds, list) or not 0 < len(rounds) <= MAX_ROUNDS:
         raise CalibrationError(f"{directory}: summary.json has no usable rounds list")
     records = []
@@ -436,11 +480,15 @@ def load_run(directory: Path, stages: int) -> EngineRun:
             # The samples of a later game round restart their clock: only the first game round is compared.
             samples = [row for row in samples if row[3] <= end] or samples
         end = max(end, max(s[3] for s in samples) + SAMPLE_SECONDS)
+        cut = stage_cut(captures, stages, compared)
+        if cut is not None:
+            samples = [row for row in samples if row[3] <= cut] or samples
+            end = cut
         stuck = entry.get("stuck_episodes")
-        kills = read_kills(directory / round_file(ROUND_LOGS, index))
+        kills = read_kills(directory / round_file(ROUND_LOGS, index), cut)
         records.append(
             engine_round(
-                samples, captures, end, stages, kills=kills, stuck_episodes=stuck if isinstance(stuck, int) else None
+                samples, captures, end, compared, kills=kills, stuck_episodes=stuck if isinstance(stuck, int) else None
             )
         )
     winners = tuple(round_winner(directory, i, e) for i, e in enumerate(rounds, 1))
@@ -478,12 +526,15 @@ def sampled_records(played: Played, samples: SampleLog, kills: KillLog) -> list[
     """The `RoundRecord` of each played round, from the probes' samples and kill log."""
     own, killed = played.own(samples), played.own(kills)
     stages = len(played.rules.stages)
+    compared = compared_stages(played.rules.sim_map.map_name, stages)
     out = []
     for r in range(played.batch.alive.shape[0]):
         cells: list[tuple[float, float]] = []
         lives: list[float] = []
         count = np.zeros(own["alive"].shape[2], dtype=np.int64)
-        for s in np.flatnonzero(own["live"][r]):
+        cut = stage_cut(played.stages_done(r), stages, compared)
+        kept = own["live"][r] & (own["stage"][r] < compared)
+        for s in np.flatnonzero(kept):
             for a, alive in enumerate(own["alive"][r, s]):
                 if alive:
                     count[a] += 1
@@ -492,8 +543,12 @@ def sampled_records(played: Played, samples: SampleLog, kills: KillLog) -> list[
                     lives.append(float(count[a]) * SAMPLE_SECONDS)
                     count[a] = 0
         lives.extend(float(c) * SAMPLE_SECONDS for c in count if c)
-        durations, censored = _objectives(played.stages_done(r), played.ended(r), stages)
-        out.append(RoundRecord(tuple(cells), tuple(lives), tuple(kills_of(killed, r)), durations, censored))
+        ended = played.ended(r) if cut is None else min(played.ended(r), cut)
+        durations, censored = _objectives(played.stages_done(r), ended, compared)
+        victims = kills_of(killed, r)
+        if cut is not None:
+            victims = [v for v, tick in zip(victims, killed["tick"][r], strict=False) if tick * TICK <= cut]
+        out.append(RoundRecord(tuple(cells), tuple(lives), tuple(victims), durations, censored))
     return out
 
 
