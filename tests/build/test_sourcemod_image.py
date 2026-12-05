@@ -1536,6 +1536,27 @@ def test_each_equip_step_is_checked_and_logged_and_the_first_weapon_is_given_bac
     assert "`mapgen_puppet measure_restore uid=U weapon=W result=E active=A`" in readme
 
 
+def test_a_grenade_try_gives_one_throwable_of_reserve_before_it_draws_the_throwable() -> None:
+    measure = _measure_source()
+    run = _function_body(measure, _MEASURE_RUN)
+    teleport = run[
+        run.index("if (g_measureState == MEASURE_TELEPORT)") : run.index("if (g_measureState == MEASURE_SETTLE)")
+    ]
+    give = teleport.index("int weapon = GivePlayerItem(client, g_tryWeapon[t]);")
+    branch = teleport.index("if (GrenadeKind(g_tryKind[t]))", give)
+    fill = teleport.index("if (!GrenadeFillReserve(client, weapon))", branch)
+    failed = teleport.index('MeasureFail(client, "no_ammo_type");', fill)
+    logged = teleport.index('MeasureLogStep(client, g_tryWeapon[t], "reserve", weapon);', failed)
+    assert give < branch < fill < failed < logged < teleport.index('"switch", MeasureSwitch(client, weapon)')
+    grenade = (SOURCEMOD / "mapgen_grenade.inc").read_text()
+    assert "#define MEASURE_GRENADE_RESERVE 1\n" in grenade
+    body = _function_body(grenade, "bool GrenadeFillReserve(int client, int weapon)")
+    typed = body.index("int type = MeasureAmmoType(client, weapon);")
+    refused = body.index("if (type < 0)", typed)
+    assert typed < refused < body.index("return false;", refused)
+    assert body.index('SetEntProp(client, Prop_Send, "m_iAmmo", MEASURE_GRENADE_RESERVE, _, type);') > refused
+
+
 def test_a_reload_try_tops_up_the_reserve_and_presses_reload_once_the_weapon_is_ready() -> None:
     measure = _measure_source()
     run = _function_body(measure, _MEASURE_RUN)
