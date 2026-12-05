@@ -45,23 +45,40 @@ def test_the_fit_reads_the_first_game_round_of_each_engine_round(tmp_path: Path)
 
 
 def _plugin_line(second: int, event: str) -> str:
-    return f"L 12/02/2026 - 10:00:{second:02d}: mapgen_telemetry {event}"
+    return f"L 12/02/2026 - 10:{second // 60:02d}:{second % 60:02d}: mapgen_telemetry {event}"
 
 
-def test_a_summary_without_game_rounds_takes_the_first_game_round_from_its_server_log(tmp_path: Path) -> None:
+def _positions(second: int, t: float) -> list[str]:
+    return [
+        _plugin_line(second, f"pos uid={uid} team={team} x=50.0 y=100.0 z=0.0 t={t:.2f}")
+        for uid, team in ((1, 2), (3, 3))
+    ]
+
+
+def _win(second: int, team: str) -> str:
+    return f'L 12/02/2026 - 10:{second // 60:02d}:{second % 60:02d}: Team "#Team_{team}" triggered "Round_Win"'
+
+
+def test_each_complete_game_round_of_the_server_log_is_a_round_of_its_own(tmp_path: Path) -> None:
     write_run(tmp_path, "m", "run-1", 1, capture=None, shift=0.0)
     folder = tmp_path / "m" / "run-1"
-    # The game restarts once at map start; the attackers take two objectives and lose; the game restarts and they
-    # take the first one again.
+    # The game restarts once at map start. The attackers take two objectives and lose; the game restarts, they take
+    # the first one and lose again; the game restarts and the time limit cuts the third game round off.
     log = [
         _plugin_line(0, "stage_start i=0"),
         _plugin_line(0, "stage_start i=0"),
+        *_positions(2, 5.0),
         _plugin_line(10, "captured i=0 team=2 t=40.00"),
         _plugin_line(11, "stage_start i=1"),
         _plugin_line(30, "captured i=1 team=2 t=100.00"),
-        'L 12/02/2026 - 10:00:40: Team "#Team_Insurgent" triggered "Round_Win"',
+        _win(40, "Insurgent"),
         _plugin_line(45, "stage_start i=0"),
+        *_positions(47, 5.0),
         _plugin_line(50, "captured i=0 team=2 t=20.00"),
+        _win(60, "Insurgent"),
+        _plugin_line(65, "stage_start i=0"),
+        *_positions(67, 5.0),
+        _plugin_line(70, "captured i=0 team=2 t=30.00"),
     ]
     (folder / "server-logs.log").write_text("\n".join(log) + "\n")
     path = folder / "summary.json"
@@ -69,16 +86,14 @@ def test_a_summary_without_game_rounds_takes_the_first_game_round_from_its_serve
     document["rounds"][0].update(
         minutes=4.0,
         timescale=4,
-        captures=[{"stage": 0, "t": 40.0}, {"stage": 1, "t": 100.0}, {"stage": 0, "t": 20.0}],
+        captures=[{"stage": 0, "t": 40.0}, {"stage": 1, "t": 100.0}, {"stage": 0, "t": 20.0}, {"stage": 0, "t": 30.0}],
     )
     path.write_text(json.dumps(document))
     runs, _, _ = load_engine_runs(tmp_path, "m", 3)
-    record = runs[0].rounds[0]
-    # Two objectives, as the simulator's one game round counts them; that game round ended 40 wall seconds in
-    # at timescale 4, so the third objective was open for 160 - 100 game seconds (the summary keeps game minutes
-    # to two decimals, 0.6 s).
-    assert record.objective_seconds == (40.0, 60.0)
-    assert record.censored_seconds == pytest.approx(60.0, abs=0.6)
+    # The first game round ended 40 wall seconds in at timescale 4, so its third objective was open for 160 - 100
+    # game seconds; the second took one objective. The cut-off third game round is no sample.
+    assert [r.objective_seconds for r in runs[0].rounds] == [(40.0, 60.0), (20.0,)]
+    assert runs[0].rounds[0].censored_seconds == pytest.approx(60.0, abs=0.6)
 
 
 def test_the_report_phase_logs_a_line_for_each_map_and_each_chunk(
