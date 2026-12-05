@@ -18,6 +18,7 @@
 !images/builder/sourcemod/mapgen_fire_control.inc
 !images/builder/sourcemod/mapgen_seating.inc
 !images/builder/sourcemod/mapgen_drive.inc
+!images/builder/sourcemod/mapgen_grenade.inc
 **/*.bsp
 **/*.nav
 **/*.vpk
