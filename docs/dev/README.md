@@ -71,13 +71,16 @@ The command merges the `#base` files and the `import` keys the same way as the g
 
 The JSON has these keys:
 
-- `schema_version`: 1.
+- `schema_version`: 2. Version 2 added the `sway` block of a weapon, the player block and vector values. A version 1 report has none of them.
 - `theater`: `file` (the entry file), `sha256` (the hash of the bytes of the entry file), `merged_sha256` (the hash of the merged result in a fixed text form, so that comments and layout do not change it), and `files` (each file that was read, with its hash).
 - `fields`: for each section, the fields that a record of that section can hold. A field that ends in `/*` takes each value of that block, for example the damage curve of an ammo type.
 - `records`: for `weapons`, `ammo`, `explosives`, `weapon_upgrades` and `player_templates`, one record for each definition, in theater order. A record has `name`, `values` (each with `value`, the source `file` and the `key` path in that file), `lists` (the items of `buy_order`, `allowed_items` and `allowed_weapons` as `kind:name`), and `missing` (the fields that the theater does not hold for that definition).
+- `player` (with `player_fields`): one record for the player block, `player_settings`, with its `health` and the numbers of its `speed` and `suppression` blocks. It is `null` when the theater has no player block.
 - `light_items` (with `light_item_fields`): the flashlight, laser and night-vision definitions of `weapon_upgrades` and `gear`, found by a name that holds `flashlight`, `laser`, `nightvision` or `nvg`. Each has a `kind` (`flashlight`, `laser` or `night_vision`), its `section`, and a record like the ones above. Its `values` hold every number written in the definition, and `lists` holds the weapons an attachment fits.
 
-The report holds only numbers, definition names and key paths. It never holds other text from the theater. The report comes from game files: do not commit it.
+A value is a number, a definition name, or a list of two to four numbers for a vector such as `ballistics/spread`. The report holds only numbers, definition names and key paths. It never holds other text from the theater. The report comes from game files. Do not commit it.
+
+`mapgen theater-values <stock report> <tug report>` reads two `theater-records` reports: one of the stock theater (`insurgency_misc_dir.vpk`) and one of the TUG 3.9 theater (`theaters/vendor/tug-scripts-3.9/theater_tug_39_default_checkpoint.theater` in the tug2 repository). It writes `src/mapgen/sim/theater_values.json` (`--out`) and the table in `docs/design/game-mechanics.md` (`--page`). `mapgen.sim.theater_values.KEYS` lists the keys. The file holds, for each key, a cell for each theater: `set` with the `value` and the `key` path, `unset`, `absent` (no such definition) or `not_read` (a report of schema 1). The file holds numbers, definition names and key paths only, so you can commit it. `make docs-check` rewrites the table from the committed file and fails if the table changes.
 
 `mapgen trace convert <trace.json.gz> <out>` checks a version 2 human trace and writes its Parquet copy as three files. [human-trace.md](human-trace.md#converting-to-parquet) describes it.
 

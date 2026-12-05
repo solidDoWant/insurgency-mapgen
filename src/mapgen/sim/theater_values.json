@@ -1,0 +1,1584 @@
+{
+  "rows": [
+    {
+      "definition": "grenade_anm14",
+      "key": "carry",
+      "section": "ammo",
+      "stock": {
+        "key": "ammo/grenade_anm14/carry",
+        "state": "set",
+        "value": 3
+      },
+      "tug": {
+        "key": "ammo/grenade_anm14/carry",
+        "state": "set",
+        "value": 2
+      }
+    },
+    {
+      "definition": "grenade_c4",
+      "key": "carry",
+      "section": "ammo",
+      "stock": {
+        "key": "ammo/grenade_c4/carry",
+        "state": "set",
+        "value": 1
+      },
+      "tug": {
+        "key": "ammo/grenade_c4/carry",
+        "state": "set",
+        "value": 1
+      }
+    },
+    {
+      "definition": "grenade_f1",
+      "key": "carry",
+      "section": "ammo",
+      "stock": {
+        "key": "ammo/grenade_f1/carry",
+        "state": "set",
+        "value": 3
+      },
+      "tug": {
+        "key": "ammo/grenade_f1/carry",
+        "state": "set",
+        "value": 4
+      }
+    },
+    {
+      "definition": "grenade_gp25_he",
+      "key": "carry",
+      "section": "ammo",
+      "stock": {
+        "key": "ammo/grenade_gp25_he/carry",
+        "state": "set",
+        "value": 3
+      },
+      "tug": {
+        "key": "ammo/grenade_gp25_he/carry",
+        "state": "set",
+        "value": 5
+      }
+    },
+    {
+      "definition": "grenade_m18",
+      "key": "carry",
+      "section": "ammo",
+      "stock": {
+        "key": "ammo/grenade_m18/carry",
+        "state": "set",
+        "value": 3
+      },
+      "tug": {
+        "key": "ammo/grenade_m18/carry",
+        "state": "set",
+        "value": 4
+      }
+    },
+    {
+      "definition": "grenade_m203_he",
+      "key": "carry",
+      "section": "ammo",
+      "stock": {
+        "key": "ammo/grenade_m203_he/carry",
+        "state": "set",
+        "value": 3
+      },
+      "tug": {
+        "key": "ammo/grenade_m203_he/carry",
+        "state": "set",
+        "value": 5
+      }
+    },
+    {
+      "definition": "grenade_m67",
+      "key": "carry",
+      "section": "ammo",
+      "stock": {
+        "key": "ammo/grenade_m67/carry",
+        "state": "set",
+        "value": 3
+      },
+      "tug": {
+        "key": "ammo/grenade_m67/carry",
+        "state": "set",
+        "value": 4
+      }
+    },
+    {
+      "definition": "grenade_m84",
+      "key": "carry",
+      "section": "ammo",
+      "stock": {
+        "key": "ammo/grenade_m84/carry",
+        "state": "set",
+        "value": 3
+      },
+      "tug": {
+        "key": "ammo/grenade_m84/carry",
+        "state": "set",
+        "value": 4
+      }
+    },
+    {
+      "definition": "grenade_molotov",
+      "key": "carry",
+      "section": "ammo",
+      "stock": {
+        "key": "ammo/grenade_molotov/carry",
+        "state": "set",
+        "value": 3
+      },
+      "tug": {
+        "key": "ammo/grenade_molotov/carry",
+        "state": "set",
+        "value": 2
+      }
+    },
+    {
+      "definition": "rocket_rpg7",
+      "key": "carry",
+      "section": "ammo",
+      "stock": {
+        "key": "ammo/rocket_rpg7/carry",
+        "state": "set",
+        "value": 1
+      },
+      "tug": {
+        "key": "ammo/rocket_rpg7/carry",
+        "state": "set",
+        "value": 1
+      }
+    },
+    {
+      "definition": "grenade_f1",
+      "key": "cookable",
+      "section": "explosives",
+      "stock": {
+        "key": "explosives/grenade_f1/cookable",
+        "state": "unset"
+      },
+      "tug": {
+        "key": "explosives/grenade_f1/cookable",
+        "state": "unset"
+      }
+    },
+    {
+      "definition": "grenade_f1",
+      "key": "detonatedamage",
+      "section": "explosives",
+      "stock": {
+        "key": "explosives/grenade_f1/detonatedamage",
+        "state": "set",
+        "value": 160
+      },
+      "tug": {
+        "key": "explosives/grenade_f1/detonatedamage",
+        "state": "set",
+        "value": 160
+      }
+    },
+    {
+      "definition": "grenade_f1",
+      "key": "detonatedamageradius",
+      "section": "explosives",
+      "stock": {
+        "key": "explosives/grenade_f1/detonatedamageradius",
+        "state": "set",
+        "value": 750
+      },
+      "tug": {
+        "key": "explosives/grenade_f1/detonatedamageradius",
+        "state": "set",
+        "value": 750
+      }
+    },
+    {
+      "definition": "grenade_f1",
+      "key": "detonatepenetrationradius",
+      "section": "explosives",
+      "stock": {
+        "key": "explosives/grenade_f1/detonatepenetrationradius",
+        "state": "set",
+        "value": 40
+      },
+      "tug": {
+        "key": "explosives/grenade_f1/detonatepenetrationradius",
+        "state": "set",
+        "value": 40
+      }
+    },
+    {
+      "definition": "grenade_f1",
+      "key": "fusetime",
+      "section": "explosives",
+      "stock": {
+        "key": "explosives/grenade_f1/fusetime",
+        "state": "set",
+        "value": 4
+      },
+      "tug": {
+        "key": "explosives/grenade_f1/fusetime",
+        "state": "set",
+        "value": 4
+      }
+    },
+    {
+      "definition": "grenade_m67",
+      "key": "cookable",
+      "section": "explosives",
+      "stock": {
+        "key": "explosives/grenade_m67/cookable",
+        "state": "unset"
+      },
+      "tug": {
+        "key": "explosives/grenade_m67/cookable",
+        "state": "unset"
+      }
+    },
+    {
+      "definition": "grenade_m67",
+      "key": "detonatedamage",
+      "section": "explosives",
+      "stock": {
+        "key": "explosives/grenade_m67/detonatedamage",
+        "state": "set",
+        "value": 160
+      },
+      "tug": {
+        "key": "explosives/grenade_m67/detonatedamage",
+        "state": "set",
+        "value": 160
+      }
+    },
+    {
+      "definition": "grenade_m67",
+      "key": "detonatedamageradius",
+      "section": "explosives",
+      "stock": {
+        "key": "explosives/grenade_m67/detonatedamageradius",
+        "state": "set",
+        "value": 750
+      },
+      "tug": {
+        "key": "explosives/grenade_m67/detonatedamageradius",
+        "state": "set",
+        "value": 750
+      }
+    },
+    {
+      "definition": "grenade_m67",
+      "key": "detonatepenetrationradius",
+      "section": "explosives",
+      "stock": {
+        "key": "explosives/grenade_m67/detonatepenetrationradius",
+        "state": "set",
+        "value": 40
+      },
+      "tug": {
+        "key": "explosives/grenade_m67/detonatepenetrationradius",
+        "state": "set",
+        "value": 40
+      }
+    },
+    {
+      "definition": "grenade_m67",
+      "key": "fusetime",
+      "section": "explosives",
+      "stock": {
+        "key": "explosives/grenade_m67/fusetime",
+        "state": "set",
+        "value": 4
+      },
+      "tug": {
+        "key": "explosives/grenade_m67/fusetime",
+        "state": "set",
+        "value": 4
+      }
+    },
+    {
+      "definition": "player_settings",
+      "key": "health",
+      "section": "player",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "key": "player_settings/health",
+        "state": "unset"
+      }
+    },
+    {
+      "definition": "player_settings",
+      "key": "speed/frac_back_move",
+      "section": "player",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "key": "player_settings/speed/frac_back_move",
+        "state": "set",
+        "value": 0.65
+      }
+    },
+    {
+      "definition": "player_settings",
+      "key": "speed/frac_side_move",
+      "section": "player",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "key": "player_settings/speed/frac_side_move",
+        "state": "set",
+        "value": 0.6
+      }
+    },
+    {
+      "definition": "player_settings",
+      "key": "speed/speed_crouch_run",
+      "section": "player",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "key": "player_settings/speed/speed_crouch_run",
+        "state": "set",
+        "value": 108
+      }
+    },
+    {
+      "definition": "player_settings",
+      "key": "speed/speed_crouch_walk",
+      "section": "player",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "key": "player_settings/speed/speed_crouch_walk",
+        "state": "set",
+        "value": 46
+      }
+    },
+    {
+      "definition": "player_settings",
+      "key": "speed/speed_prone",
+      "section": "player",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "key": "player_settings/speed/speed_prone",
+        "state": "set",
+        "value": 54
+      }
+    },
+    {
+      "definition": "player_settings",
+      "key": "speed/speed_run",
+      "section": "player",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "key": "player_settings/speed/speed_run",
+        "state": "set",
+        "value": 170
+      }
+    },
+    {
+      "definition": "player_settings",
+      "key": "speed/speed_sprint",
+      "section": "player",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "key": "player_settings/speed/speed_sprint",
+        "state": "set",
+        "value": 288
+      }
+    },
+    {
+      "definition": "player_settings",
+      "key": "speed/speed_walk",
+      "section": "player",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "key": "player_settings/speed/speed_walk",
+        "state": "set",
+        "value": 80
+      }
+    },
+    {
+      "definition": "player_settings",
+      "key": "suppression/suppression_recovery_rate",
+      "section": "player",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "key": "player_settings/suppression/suppression_recovery_rate",
+        "state": "set",
+        "value": 25
+      }
+    },
+    {
+      "definition": "player_settings",
+      "key": "suppression/suppression_resistance",
+      "section": "player",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "key": "player_settings/suppression/suppression_resistance",
+        "state": "set",
+        "value": 0.15
+      }
+    },
+    {
+      "definition": "weapon_m249",
+      "key": "carry",
+      "section": "weapon_ammo",
+      "stock": {
+        "key": "ammo/556_m27/carry",
+        "state": "set",
+        "value": 6
+      },
+      "tug": {
+        "key": "ammo/556_m27/carry",
+        "state": "set",
+        "value": 6
+      }
+    },
+    {
+      "definition": "weapon_m249",
+      "key": "magsize",
+      "section": "weapon_ammo",
+      "stock": {
+        "key": "ammo/556_m27/magsize",
+        "state": "set",
+        "value": 200
+      },
+      "tug": {
+        "key": "ammo/556_m27/magsize",
+        "state": "set",
+        "value": 200
+      }
+    },
+    {
+      "definition": "weapon_m249",
+      "key": "suppressionincrement",
+      "section": "weapon_ammo",
+      "stock": {
+        "key": "ammo/556_m27/suppressionincrement",
+        "state": "set",
+        "value": 50
+      },
+      "tug": {
+        "key": "ammo/556_m27/suppressionincrement",
+        "state": "set",
+        "value": 50
+      }
+    },
+    {
+      "definition": "weapon_m40a1",
+      "key": "carry",
+      "section": "weapon_ammo",
+      "stock": {
+        "key": "ammo/762x51mm/carry",
+        "state": "set",
+        "value": 120
+      },
+      "tug": {
+        "key": "ammo/762x51mm/carry",
+        "state": "set",
+        "value": 120
+      }
+    },
+    {
+      "definition": "weapon_m40a1",
+      "key": "magsize",
+      "section": "weapon_ammo",
+      "stock": {
+        "key": "ammo/762x51mm/magsize",
+        "state": "set",
+        "value": 30
+      },
+      "tug": {
+        "key": "ammo/762x51mm/magsize",
+        "state": "set",
+        "value": 30
+      }
+    },
+    {
+      "definition": "weapon_m40a1",
+      "key": "suppressionincrement",
+      "section": "weapon_ammo",
+      "stock": {
+        "key": "ammo/762x51mm/suppressionincrement",
+        "state": "set",
+        "value": 90
+      },
+      "tug": {
+        "key": "ammo/762x51mm/suppressionincrement",
+        "state": "set",
+        "value": 90
+      }
+    },
+    {
+      "definition": "weapon_m4a1",
+      "key": "carry",
+      "section": "weapon_ammo",
+      "stock": {
+        "key": "ammo/556_stanag_m4/carry",
+        "state": "set",
+        "value": 12
+      },
+      "tug": {
+        "key": "ammo/556_stanag_m4/carry",
+        "state": "set",
+        "value": 12
+      }
+    },
+    {
+      "definition": "weapon_m4a1",
+      "key": "magsize",
+      "section": "weapon_ammo",
+      "stock": {
+        "key": "ammo/556_stanag_m4/magsize",
+        "state": "set",
+        "value": 30
+      },
+      "tug": {
+        "key": "ammo/556_stanag_m4/magsize",
+        "state": "set",
+        "value": 30
+      }
+    },
+    {
+      "definition": "weapon_m4a1",
+      "key": "suppressionincrement",
+      "section": "weapon_ammo",
+      "stock": {
+        "key": "ammo/556_stanag_m4/suppressionincrement",
+        "state": "set",
+        "value": 50
+      },
+      "tug": {
+        "key": "ammo/556_stanag_m4/suppressionincrement",
+        "state": "set",
+        "value": 50
+      }
+    },
+    {
+      "definition": "weapon_m590",
+      "key": "carry",
+      "section": "weapon_ammo",
+      "stock": {
+        "key": "ammo/buckshot/carry",
+        "state": "set",
+        "value": 72
+      },
+      "tug": {
+        "key": "ammo/4buckshot/carry",
+        "state": "set",
+        "value": 72
+      }
+    },
+    {
+      "definition": "weapon_m590",
+      "key": "magsize",
+      "section": "weapon_ammo",
+      "stock": {
+        "key": "ammo/buckshot/magsize",
+        "state": "set",
+        "value": 30
+      },
+      "tug": {
+        "key": "ammo/4buckshot/magsize",
+        "state": "set",
+        "value": 30
+      }
+    },
+    {
+      "definition": "weapon_m590",
+      "key": "suppressionincrement",
+      "section": "weapon_ammo",
+      "stock": {
+        "key": "ammo/buckshot/suppressionincrement",
+        "state": "set",
+        "value": 60
+      },
+      "tug": {
+        "key": "ammo/4buckshot/suppressionincrement",
+        "state": "set",
+        "value": 80
+      }
+    },
+    {
+      "definition": "weapon_mosin",
+      "key": "carry",
+      "section": "weapon_ammo",
+      "stock": {
+        "key": "ammo/762x54mm/carry",
+        "state": "set",
+        "value": 120
+      },
+      "tug": {
+        "key": "ammo/762x54mm/carry",
+        "state": "set",
+        "value": 120
+      }
+    },
+    {
+      "definition": "weapon_mosin",
+      "key": "magsize",
+      "section": "weapon_ammo",
+      "stock": {
+        "key": "ammo/762x54mm/magsize",
+        "state": "set",
+        "value": 30
+      },
+      "tug": {
+        "key": "ammo/762x54mm/magsize",
+        "state": "set",
+        "value": 30
+      }
+    },
+    {
+      "definition": "weapon_mosin",
+      "key": "suppressionincrement",
+      "section": "weapon_ammo",
+      "stock": {
+        "key": "ammo/762x54mm/suppressionincrement",
+        "state": "set",
+        "value": 90
+      },
+      "tug": {
+        "key": "ammo/762x54mm/suppressionincrement",
+        "state": "set",
+        "value": 90
+      }
+    },
+    {
+      "definition": "weapon_toz",
+      "key": "carry",
+      "section": "weapon_ammo",
+      "stock": {
+        "key": "ammo/buckshot/carry",
+        "state": "set",
+        "value": 72
+      },
+      "tug": {
+        "key": "ammo/4buckshot/carry",
+        "state": "set",
+        "value": 72
+      }
+    },
+    {
+      "definition": "weapon_toz",
+      "key": "magsize",
+      "section": "weapon_ammo",
+      "stock": {
+        "key": "ammo/buckshot/magsize",
+        "state": "set",
+        "value": 30
+      },
+      "tug": {
+        "key": "ammo/4buckshot/magsize",
+        "state": "set",
+        "value": 30
+      }
+    },
+    {
+      "definition": "weapon_toz",
+      "key": "suppressionincrement",
+      "section": "weapon_ammo",
+      "stock": {
+        "key": "ammo/buckshot/suppressionincrement",
+        "state": "set",
+        "value": 60
+      },
+      "tug": {
+        "key": "ammo/4buckshot/suppressionincrement",
+        "state": "set",
+        "value": 80
+      }
+    },
+    {
+      "definition": "weapon_ump45",
+      "key": "carry",
+      "section": "weapon_ammo",
+      "stock": {
+        "key": "ammo/45acp/carry",
+        "state": "set",
+        "value": 12
+      },
+      "tug": {
+        "key": "ammo/45acp/carry",
+        "state": "set",
+        "value": 12
+      }
+    },
+    {
+      "definition": "weapon_ump45",
+      "key": "magsize",
+      "section": "weapon_ammo",
+      "stock": {
+        "key": "ammo/45acp/magsize",
+        "state": "set",
+        "value": 25
+      },
+      "tug": {
+        "key": "ammo/45acp/magsize",
+        "state": "set",
+        "value": 25
+      }
+    },
+    {
+      "definition": "weapon_ump45",
+      "key": "suppressionincrement",
+      "section": "weapon_ammo",
+      "stock": {
+        "key": "ammo/45acp/suppressionincrement",
+        "state": "set",
+        "value": 30
+      },
+      "tug": {
+        "key": "ammo/45acp/suppressionincrement",
+        "state": "set",
+        "value": 30
+      }
+    },
+    {
+      "definition": "weapon_m249",
+      "key": "ammo_clip/clip_default",
+      "section": "weapons",
+      "stock": {
+        "key": "weapons/weapon_m249/ammo_clip/clip_default",
+        "state": "set",
+        "value": 1
+      },
+      "tug": {
+        "key": "weapons/weapon_m249/ammo_clip/clip_default",
+        "state": "set",
+        "value": 3
+      }
+    },
+    {
+      "definition": "weapon_m249",
+      "key": "ammo_clip/clip_max_rounds",
+      "section": "weapons",
+      "stock": {
+        "key": "weapons/weapon_m249/ammo_clip/clip_max_rounds",
+        "state": "set",
+        "value": 200
+      },
+      "tug": {
+        "key": "weapons/weapon_m249/ammo_clip/clip_max_rounds",
+        "state": "set",
+        "value": 200
+      }
+    },
+    {
+      "definition": "weapon_m249",
+      "key": "ballistics/bulletcount",
+      "section": "weapons",
+      "stock": {
+        "key": "weapons/weapon_m249/ballistics/bulletcount",
+        "state": "set",
+        "value": 1
+      },
+      "tug": {
+        "key": "weapons/weapon_m249/ballistics/bulletcount",
+        "state": "set",
+        "value": 1
+      }
+    },
+    {
+      "definition": "weapon_m249",
+      "key": "ballistics/maxrange",
+      "section": "weapons",
+      "stock": {
+        "key": "weapons/weapon_m249/ballistics/maxrange",
+        "state": "set",
+        "value": 8000
+      },
+      "tug": {
+        "key": "weapons/weapon_m249/ballistics/maxrange",
+        "state": "set",
+        "value": 8000
+      }
+    },
+    {
+      "definition": "weapon_m249",
+      "key": "ballistics/spread",
+      "section": "weapons",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "key": "weapons/weapon_m249/ballistics/spread",
+        "state": "set",
+        "value": [
+          0.24,
+          0.24,
+          0.24
+        ]
+      }
+    },
+    {
+      "definition": "weapon_m249",
+      "key": "rounds_per_minute",
+      "section": "weapons",
+      "stock": {
+        "key": "weapons/weapon_m249/rounds_per_minute",
+        "state": "set",
+        "value": 775
+      },
+      "tug": {
+        "key": "weapons/weapon_m249/rounds_per_minute",
+        "state": "set",
+        "value": 775
+      }
+    },
+    {
+      "definition": "weapon_m249",
+      "key": "sway/sway_radius_crouch_frac",
+      "section": "weapons",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "key": "weapons/weapon_m249/sway/sway_radius_crouch_frac",
+        "state": "set",
+        "value": 0.4
+      }
+    },
+    {
+      "definition": "weapon_m249",
+      "key": "sway/sway_radius_stand_frac",
+      "section": "weapons",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "key": "weapons/weapon_m249/sway/sway_radius_stand_frac",
+        "state": "set",
+        "value": 1
+      }
+    },
+    {
+      "definition": "weapon_m40a1",
+      "key": "ammo_clip/clip_default",
+      "section": "weapons",
+      "stock": {
+        "key": "weapons/weapon_m40a1/ammo_clip/clip_default",
+        "state": "set",
+        "value": 15
+      },
+      "tug": {
+        "key": "weapons/weapon_m40a1/ammo_clip/clip_default",
+        "state": "set",
+        "value": 15
+      }
+    },
+    {
+      "definition": "weapon_m40a1",
+      "key": "ammo_clip/clip_max_rounds",
+      "section": "weapons",
+      "stock": {
+        "key": "weapons/weapon_m40a1/ammo_clip/clip_max_rounds",
+        "state": "set",
+        "value": 5
+      },
+      "tug": {
+        "key": "weapons/weapon_m40a1/ammo_clip/clip_max_rounds",
+        "state": "set",
+        "value": 5
+      }
+    },
+    {
+      "definition": "weapon_m40a1",
+      "key": "ballistics/bulletcount",
+      "section": "weapons",
+      "stock": {
+        "key": "weapons/weapon_m40a1/ballistics/bulletcount",
+        "state": "set",
+        "value": 1
+      },
+      "tug": {
+        "key": "weapons/weapon_m40a1/ballistics/bulletcount",
+        "state": "set",
+        "value": 1
+      }
+    },
+    {
+      "definition": "weapon_m40a1",
+      "key": "ballistics/maxrange",
+      "section": "weapons",
+      "stock": {
+        "key": "weapons/weapon_m40a1/ballistics/maxrange",
+        "state": "set",
+        "value": 40000
+      },
+      "tug": {
+        "key": "weapons/weapon_m40a1/ballistics/maxrange",
+        "state": "set",
+        "value": 40000
+      }
+    },
+    {
+      "definition": "weapon_m40a1",
+      "key": "ballistics/spread",
+      "section": "weapons",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "key": "weapons/weapon_m40a1/ballistics/spread",
+        "state": "set",
+        "value": [
+          0.08,
+          0.08,
+          0.08
+        ]
+      }
+    },
+    {
+      "definition": "weapon_m40a1",
+      "key": "rounds_per_minute",
+      "section": "weapons",
+      "stock": {
+        "key": "weapons/weapon_m40a1/rounds_per_minute",
+        "state": "unset"
+      },
+      "tug": {
+        "key": "weapons/weapon_m40a1/rounds_per_minute",
+        "state": "unset"
+      }
+    },
+    {
+      "definition": "weapon_m40a1",
+      "key": "sway/sway_radius_crouch_frac",
+      "section": "weapons",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "key": "weapons/weapon_m40a1/sway/sway_radius_crouch_frac",
+        "state": "set",
+        "value": 0.4
+      }
+    },
+    {
+      "definition": "weapon_m40a1",
+      "key": "sway/sway_radius_stand_frac",
+      "section": "weapons",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "key": "weapons/weapon_m40a1/sway/sway_radius_stand_frac",
+        "state": "set",
+        "value": 1
+      }
+    },
+    {
+      "definition": "weapon_m4a1",
+      "key": "ammo_clip/clip_default",
+      "section": "weapons",
+      "stock": {
+        "key": "weapons/weapon_m4a1/ammo_clip/clip_default",
+        "state": "set",
+        "value": 3
+      },
+      "tug": {
+        "key": "weapons/weapon_m4a1/ammo_clip/clip_default",
+        "state": "set",
+        "value": 4
+      }
+    },
+    {
+      "definition": "weapon_m4a1",
+      "key": "ammo_clip/clip_max_rounds",
+      "section": "weapons",
+      "stock": {
+        "key": "weapons/weapon_m4a1/ammo_clip/clip_max_rounds",
+        "state": "set",
+        "value": 30
+      },
+      "tug": {
+        "key": "weapons/weapon_m4a1/ammo_clip/clip_max_rounds",
+        "state": "set",
+        "value": 30
+      }
+    },
+    {
+      "definition": "weapon_m4a1",
+      "key": "ballistics/bulletcount",
+      "section": "weapons",
+      "stock": {
+        "key": "weapons/weapon_m4a1/ballistics/bulletcount",
+        "state": "set",
+        "value": 1
+      },
+      "tug": {
+        "key": "weapons/weapon_m4a1/ballistics/bulletcount",
+        "state": "set",
+        "value": 1
+      }
+    },
+    {
+      "definition": "weapon_m4a1",
+      "key": "ballistics/maxrange",
+      "section": "weapons",
+      "stock": {
+        "key": "weapons/weapon_m4a1/ballistics/maxrange",
+        "state": "set",
+        "value": 10000
+      },
+      "tug": {
+        "key": "weapons/weapon_m4a1/ballistics/maxrange",
+        "state": "set",
+        "value": 10000
+      }
+    },
+    {
+      "definition": "weapon_m4a1",
+      "key": "ballistics/spread",
+      "section": "weapons",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "key": "weapons/weapon_m4a1/ballistics/spread",
+        "state": "set",
+        "value": [
+          0.22,
+          0.22,
+          0.22
+        ]
+      }
+    },
+    {
+      "definition": "weapon_m4a1",
+      "key": "rounds_per_minute",
+      "section": "weapons",
+      "stock": {
+        "key": "weapons/weapon_m4a1/rounds_per_minute",
+        "state": "set",
+        "value": 740
+      },
+      "tug": {
+        "key": "weapons/weapon_m4a1/rounds_per_minute",
+        "state": "set",
+        "value": 740
+      }
+    },
+    {
+      "definition": "weapon_m4a1",
+      "key": "sway/sway_radius_crouch_frac",
+      "section": "weapons",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "key": "weapons/weapon_m4a1/sway/sway_radius_crouch_frac",
+        "state": "set",
+        "value": 0.4
+      }
+    },
+    {
+      "definition": "weapon_m4a1",
+      "key": "sway/sway_radius_stand_frac",
+      "section": "weapons",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "key": "weapons/weapon_m4a1/sway/sway_radius_stand_frac",
+        "state": "set",
+        "value": 1
+      }
+    },
+    {
+      "definition": "weapon_m590",
+      "key": "ammo_clip/clip_default",
+      "section": "weapons",
+      "stock": {
+        "key": "weapons/weapon_m590/ammo_clip/clip_default",
+        "state": "set",
+        "value": 24
+      },
+      "tug": {
+        "key": "weapons/weapon_m590/ammo_clip/clip_default",
+        "state": "set",
+        "value": 24
+      }
+    },
+    {
+      "definition": "weapon_m590",
+      "key": "ammo_clip/clip_max_rounds",
+      "section": "weapons",
+      "stock": {
+        "key": "weapons/weapon_m590/ammo_clip/clip_max_rounds",
+        "state": "set",
+        "value": 8
+      },
+      "tug": {
+        "key": "weapons/weapon_m590/ammo_clip/clip_max_rounds",
+        "state": "set",
+        "value": 8
+      }
+    },
+    {
+      "definition": "weapon_m590",
+      "key": "ballistics/bulletcount",
+      "section": "weapons",
+      "stock": {
+        "key": "weapons/weapon_m590/ballistics/bulletcount",
+        "state": "unset"
+      },
+      "tug": {
+        "key": "weapons/weapon_m590/ballistics/bulletcount",
+        "state": "unset"
+      }
+    },
+    {
+      "definition": "weapon_m590",
+      "key": "ballistics/maxrange",
+      "section": "weapons",
+      "stock": {
+        "key": "weapons/weapon_m590/ballistics/maxrange",
+        "state": "set",
+        "value": 3000
+      },
+      "tug": {
+        "key": "weapons/weapon_m590/ballistics/maxrange",
+        "state": "set",
+        "value": 3000
+      }
+    },
+    {
+      "definition": "weapon_m590",
+      "key": "ballistics/spread",
+      "section": "weapons",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "key": "weapons/weapon_m590/ballistics/spread",
+        "state": "set",
+        "value": [
+          2,
+          2,
+          0
+        ]
+      }
+    },
+    {
+      "definition": "weapon_m590",
+      "key": "rounds_per_minute",
+      "section": "weapons",
+      "stock": {
+        "key": "weapons/weapon_m590/rounds_per_minute",
+        "state": "unset"
+      },
+      "tug": {
+        "key": "weapons/weapon_m590/rounds_per_minute",
+        "state": "unset"
+      }
+    },
+    {
+      "definition": "weapon_m590",
+      "key": "sway/sway_radius_crouch_frac",
+      "section": "weapons",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "key": "weapons/weapon_m590/sway/sway_radius_crouch_frac",
+        "state": "set",
+        "value": 0.4
+      }
+    },
+    {
+      "definition": "weapon_m590",
+      "key": "sway/sway_radius_stand_frac",
+      "section": "weapons",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "key": "weapons/weapon_m590/sway/sway_radius_stand_frac",
+        "state": "set",
+        "value": 1
+      }
+    },
+    {
+      "definition": "weapon_mosin",
+      "key": "ammo_clip/clip_default",
+      "section": "weapons",
+      "stock": {
+        "key": "weapons/weapon_mosin/ammo_clip/clip_default",
+        "state": "set",
+        "value": 15
+      },
+      "tug": {
+        "key": "weapons/weapon_mosin/ammo_clip/clip_default",
+        "state": "set",
+        "value": 15
+      }
+    },
+    {
+      "definition": "weapon_mosin",
+      "key": "ammo_clip/clip_max_rounds",
+      "section": "weapons",
+      "stock": {
+        "key": "weapons/weapon_mosin/ammo_clip/clip_max_rounds",
+        "state": "set",
+        "value": 5
+      },
+      "tug": {
+        "key": "weapons/weapon_mosin/ammo_clip/clip_max_rounds",
+        "state": "set",
+        "value": 5
+      }
+    },
+    {
+      "definition": "weapon_mosin",
+      "key": "ballistics/bulletcount",
+      "section": "weapons",
+      "stock": {
+        "key": "weapons/weapon_mosin/ballistics/bulletcount",
+        "state": "set",
+        "value": 1
+      },
+      "tug": {
+        "key": "weapons/weapon_mosin/ballistics/bulletcount",
+        "state": "set",
+        "value": 1
+      }
+    },
+    {
+      "definition": "weapon_mosin",
+      "key": "ballistics/maxrange",
+      "section": "weapons",
+      "stock": {
+        "key": "weapons/weapon_mosin/ballistics/maxrange",
+        "state": "set",
+        "value": 20000
+      },
+      "tug": {
+        "key": "weapons/weapon_mosin/ballistics/maxrange",
+        "state": "set",
+        "value": 20000
+      }
+    },
+    {
+      "definition": "weapon_mosin",
+      "key": "ballistics/spread",
+      "section": "weapons",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "key": "weapons/weapon_mosin/ballistics/spread",
+        "state": "set",
+        "value": [
+          0.08,
+          0.08,
+          0.08
+        ]
+      }
+    },
+    {
+      "definition": "weapon_mosin",
+      "key": "rounds_per_minute",
+      "section": "weapons",
+      "stock": {
+        "key": "weapons/weapon_mosin/rounds_per_minute",
+        "state": "unset"
+      },
+      "tug": {
+        "key": "weapons/weapon_mosin/rounds_per_minute",
+        "state": "unset"
+      }
+    },
+    {
+      "definition": "weapon_mosin",
+      "key": "sway/sway_radius_crouch_frac",
+      "section": "weapons",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "key": "weapons/weapon_mosin/sway/sway_radius_crouch_frac",
+        "state": "set",
+        "value": 0.4
+      }
+    },
+    {
+      "definition": "weapon_mosin",
+      "key": "sway/sway_radius_stand_frac",
+      "section": "weapons",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "key": "weapons/weapon_mosin/sway/sway_radius_stand_frac",
+        "state": "set",
+        "value": 1
+      }
+    },
+    {
+      "definition": "weapon_toz",
+      "key": "ammo_clip/clip_default",
+      "section": "weapons",
+      "stock": {
+        "key": "weapons/weapon_toz/ammo_clip/clip_default",
+        "state": "set",
+        "value": 18
+      },
+      "tug": {
+        "key": "weapons/weapon_toz/ammo_clip/clip_default",
+        "state": "set",
+        "value": 18
+      }
+    },
+    {
+      "definition": "weapon_toz",
+      "key": "ammo_clip/clip_max_rounds",
+      "section": "weapons",
+      "stock": {
+        "key": "weapons/weapon_toz/ammo_clip/clip_max_rounds",
+        "state": "set",
+        "value": 6
+      },
+      "tug": {
+        "key": "weapons/weapon_toz/ammo_clip/clip_max_rounds",
+        "state": "set",
+        "value": 6
+      }
+    },
+    {
+      "definition": "weapon_toz",
+      "key": "ballistics/bulletcount",
+      "section": "weapons",
+      "stock": {
+        "key": "weapons/weapon_toz/ballistics/bulletcount",
+        "state": "unset"
+      },
+      "tug": {
+        "key": "weapons/weapon_toz/ballistics/bulletcount",
+        "state": "unset"
+      }
+    },
+    {
+      "definition": "weapon_toz",
+      "key": "ballistics/maxrange",
+      "section": "weapons",
+      "stock": {
+        "key": "weapons/weapon_toz/ballistics/maxrange",
+        "state": "set",
+        "value": 5000
+      },
+      "tug": {
+        "key": "weapons/weapon_toz/ballistics/maxrange",
+        "state": "set",
+        "value": 1500
+      }
+    },
+    {
+      "definition": "weapon_toz",
+      "key": "ballistics/spread",
+      "section": "weapons",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "key": "weapons/weapon_toz/ballistics/spread",
+        "state": "set",
+        "value": [
+          1.84,
+          1.84,
+          0
+        ]
+      }
+    },
+    {
+      "definition": "weapon_toz",
+      "key": "rounds_per_minute",
+      "section": "weapons",
+      "stock": {
+        "key": "weapons/weapon_toz/rounds_per_minute",
+        "state": "unset"
+      },
+      "tug": {
+        "key": "weapons/weapon_toz/rounds_per_minute",
+        "state": "unset"
+      }
+    },
+    {
+      "definition": "weapon_toz",
+      "key": "sway/sway_radius_crouch_frac",
+      "section": "weapons",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "key": "weapons/weapon_toz/sway/sway_radius_crouch_frac",
+        "state": "set",
+        "value": 0.4
+      }
+    },
+    {
+      "definition": "weapon_toz",
+      "key": "sway/sway_radius_stand_frac",
+      "section": "weapons",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "key": "weapons/weapon_toz/sway/sway_radius_stand_frac",
+        "state": "set",
+        "value": 1
+      }
+    },
+    {
+      "definition": "weapon_ump45",
+      "key": "ammo_clip/clip_default",
+      "section": "weapons",
+      "stock": {
+        "key": "weapons/weapon_ump45/ammo_clip/clip_default",
+        "state": "set",
+        "value": 3
+      },
+      "tug": {
+        "key": "weapons/weapon_ump45/ammo_clip/clip_default",
+        "state": "set",
+        "value": 4
+      }
+    },
+    {
+      "definition": "weapon_ump45",
+      "key": "ammo_clip/clip_max_rounds",
+      "section": "weapons",
+      "stock": {
+        "key": "weapons/weapon_ump45/ammo_clip/clip_max_rounds",
+        "state": "set",
+        "value": 25
+      },
+      "tug": {
+        "key": "weapons/weapon_ump45/ammo_clip/clip_max_rounds",
+        "state": "set",
+        "value": 25
+      }
+    },
+    {
+      "definition": "weapon_ump45",
+      "key": "ballistics/bulletcount",
+      "section": "weapons",
+      "stock": {
+        "key": "weapons/weapon_ump45/ballistics/bulletcount",
+        "state": "set",
+        "value": 1
+      },
+      "tug": {
+        "key": "weapons/weapon_ump45/ballistics/bulletcount",
+        "state": "set",
+        "value": 1
+      }
+    },
+    {
+      "definition": "weapon_ump45",
+      "key": "ballistics/maxrange",
+      "section": "weapons",
+      "stock": {
+        "key": "weapons/weapon_ump45/ballistics/maxrange",
+        "state": "set",
+        "value": 8000
+      },
+      "tug": {
+        "key": "weapons/weapon_ump45/ballistics/maxrange",
+        "state": "set",
+        "value": 8000
+      }
+    },
+    {
+      "definition": "weapon_ump45",
+      "key": "ballistics/spread",
+      "section": "weapons",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "key": "weapons/weapon_ump45/ballistics/spread",
+        "state": "set",
+        "value": [
+          0.4,
+          0.4,
+          0.4
+        ]
+      }
+    },
+    {
+      "definition": "weapon_ump45",
+      "key": "rounds_per_minute",
+      "section": "weapons",
+      "stock": {
+        "key": "weapons/weapon_ump45/rounds_per_minute",
+        "state": "set",
+        "value": 600
+      },
+      "tug": {
+        "key": "weapons/weapon_ump45/rounds_per_minute",
+        "state": "set",
+        "value": 600
+      }
+    },
+    {
+      "definition": "weapon_ump45",
+      "key": "sway/sway_radius_crouch_frac",
+      "section": "weapons",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "key": "weapons/weapon_ump45/sway/sway_radius_crouch_frac",
+        "state": "set",
+        "value": 0.4
+      }
+    },
+    {
+      "definition": "weapon_ump45",
+      "key": "sway/sway_radius_stand_frac",
+      "section": "weapons",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "key": "weapons/weapon_ump45/sway/sway_radius_stand_frac",
+        "state": "set",
+        "value": 1
+      }
+    }
+  ],
+  "schema_version": 1,
+  "theaters": {
+    "stock": {
+      "full": false,
+      "merged_sha256": "3c191cbaf00f4821845bda84203169e9545d7e1784c0474825c1d82efcf7209d",
+      "sha256": "20a058fcc09f7033589525757a34b98bfab0c15985c7161df79ee6dda6db2749"
+    },
+    "tug": {
+      "full": true,
+      "merged_sha256": "8efa98ed7b13f625fdaf24c269e76014daf57865d3cf7920fe8d49efbe53fb4b",
+      "sha256": "2dbee19538f114002639ecf6f4b7b6c9e5edc69a53ab7c748244d71d43f055d1"
+    }
+  }
+}
