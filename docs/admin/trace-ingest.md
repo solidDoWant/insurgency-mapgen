@@ -23,3 +23,5 @@ When a worker starts with `MAPGEN_TRACE_BUCKET` set, it creates the Temporal sch
 Each pass sets the gauges `mapgen_trace_ingested`, `mapgen_trace_pending` and `mapgen_trace_rejected`. They appear when the worker runtime exports Temporal metrics. To read the counts by hand, run `mapgen trace ingest-status` with the same variables.
 
 A rejected round is a real error: read `rejected/<round>.json` in the bucket. A pending round waits for the next builder release. The service never deletes anything.
+
+To try a rejected round again after a reader fix ships, delete its `rejected/<round>.json` object with your own S3 rights (the ingest has none). The next pass reads the round again. Do this once, after the new builder is deployed.

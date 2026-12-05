@@ -49,7 +49,6 @@ MAX_ROUNDS: Final = 1000
 MAX_MAGS: Final = 64
 MAX_ITEMS: Final = 64
 MAX_PELLETS: Final = 64
-MAX_DAMAGE: Final = 100_000.0
 MAX_ENTITY: Final = 65_535
 MAX_SPREAD: Final = 180.0
 MAX_COOKED: Final = 10.0  # seconds a grenade fuse can burn before the throw
@@ -446,7 +445,7 @@ _FIELDS: Final[dict[str, Checker]] = {
     "spread": lambda v, w, _: number(v, w, 0.0, MAX_SPREAD),
     "pellets": _pellets,
     "hitgroup": lambda v, w, _: integer(v, w, 0, MAX_HITGROUP),
-    "amount": lambda v, w, _: number(v, w, 0.0, MAX_DAMAGE),
+    "amount": lambda v, w, _: number(v, w, 0.0, math.inf),
     "clip": _CLIP,
     "interrupted": _BOOL,
     "mag_out": _CLIP,
