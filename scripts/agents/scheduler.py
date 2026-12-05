@@ -760,6 +760,12 @@ class GitHub:
         return [{"number": p["number"], "title": p.get("title") or "", "body": p.get("body") or ""}
                 for p in json.loads(out) if p.get("merged_at")]
 
+    def commit_changes(self, sha: str) -> tuple[str | None, list[str]]:
+        """The first parent of a master commit and the files it changed."""
+        out = json.loads(self._gh("api", f"repos/{self.cfg['repo']}/commits/{sha}"))
+        parents = out.get("parents") or []
+        return (parents[0]["sha"] if parents else None), [f["filename"] for f in out.get("files") or []]
+
     def pr_merge_commit(self, pr: int) -> tuple[str, str | None]:
         out = json.loads(self._gh("pr", "view", str(pr), "--repo", self.cfg["repo"], "--json", "state,mergeCommit"))
         return out["state"], (out.get("mergeCommit") or {}).get("oid")
