@@ -47,6 +47,7 @@ import contextlib
 import functools
 import itertools
 import math
+import threading
 import time
 from collections.abc import Callable, Hashable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
@@ -103,37 +104,71 @@ def loop_traces() -> int:
     return _traces["loop"]
 
 
-# The large device tables of one map (its sight matrix and walk tables), uploaded once and shared by every batch
-# on the map: candidates played together need one copy, not one each. Only the last map's are held.
-_map_tables: dict[Hashable, Any] = {}
+# The large device tables of a map (its sight matrix and walk tables), uploaded once and shared by every batch
+# on the map: candidates played together need one copy, not one each. Only the tables of the last
+# `_held_maps[0]` maps are held: one map unless the fit plays several maps at the same time (`hold_map_tables`).
+_map_tables: dict[int, dict[Hashable, Any]] = {}
 _map_tables_owner: list[SimMap] = []
+_held_maps: list[int] = [1]
+# The loop cache and the shared tables are read and changed by every thread that plays a map.
+_cache_lock = threading.RLock()
+
+
+def hold_map_tables(maps: int) -> None:
+    """Hold the shared tables of the last `maps` maps (at least one) instead of only the last map's, so maps
+    played at the same time in threads do not drop each other's tables."""
+    with _cache_lock:
+        _held_maps[0] = max(1, maps)
+        _drop_old_tables()
+
+
+def _drop_old_tables() -> None:
+    while len(_map_tables_owner) > _held_maps[0]:
+        _map_tables.pop(id(_map_tables_owner.pop(0)), None)
 
 
 def shared_table(sim_map: SimMap, key: Hashable, build: Callable[[], Any]) -> Any:
     """The device value of `build()` for `sim_map` under `key`, built and uploaded on the first call for
-    the map and shared by the later ones. A call for another map drops the tables held for the last one."""
-    if not _map_tables_owner or _map_tables_owner[0] is not sim_map:
-        _map_tables.clear()
-        _map_tables_owner[:] = [sim_map]
-    if key not in _map_tables:
-        _map_tables[key] = jax.tree_util.tree_map(jnp.asarray, build())
-    return _map_tables[key]
+    the map and shared by the later ones. A call for a map not held drops the tables of the least recently
+    used map past the held count."""
+    with _cache_lock:
+        if not any(owner is sim_map for owner in _map_tables_owner):
+            _map_tables_owner.append(sim_map)
+            _map_tables[id(sim_map)] = {}
+            _drop_old_tables()
+        tables = _map_tables[id(sim_map)]
+        if key in tables:
+            return tables[key]
+    value = jax.tree_util.tree_map(jnp.asarray, build())
+    with _cache_lock:
+        return tables.setdefault(key, value)
 
 
 def keep_loop(key: Hashable, loop: Callable[..., Any]) -> None:
     """Keep a compiled whole-batch loop under `key`, where the next run of a batch with that key finds it; the
     least recently used loops past the cache's size are dropped."""
-    _loops[key] = loop
-    while len(_loops) > _LOOP_CACHE_SIZE:
-        _loops.popitem(last=False)
+    with _cache_lock:
+        _loops[key] = loop
+        while len(_loops) > _LOOP_CACHE_SIZE:
+            _loops.popitem(last=False)
+
+
+def _kept(key: Hashable) -> Callable[..., Any] | None:
+    """The loop kept under `key`, marked as the most recently used, or None."""
+    with _cache_lock:
+        loop = _loops.get(key)
+        if loop is not None:
+            _loops.move_to_end(key)
+        return loop
 
 
 def clear_loop_cache() -> None:
     """Forget every compiled whole-batch loop and the shared map tables, so the next run of each batch compiles
     and uploads again; the memory they held is released."""
-    _loops.clear()
-    _map_tables.clear()
-    _map_tables_owner.clear()
+    with _cache_lock:
+        _loops.clear()
+        _map_tables.clear()
+        _map_tables_owner.clear()
 
 
 def _is_device_tree(value: Any) -> bool:
@@ -662,9 +697,8 @@ class JaxBatch:
     ) -> tuple[Any, float]:
         """The compiled loop kept under `cache_key`, compiled (and kept, with a key) when there is none; and the
         seconds the compile took, 0 for a kept loop."""
-        loop = None if cache_key is None else _loops.get(cache_key)
+        loop = None if cache_key is None else _kept(cache_key)
         if loop is not None:
-            _loops.move_to_end(cache_key)
             return loop, 0.0
         began = time.perf_counter()
         with _logged_compile(self):
@@ -752,7 +786,8 @@ class JaxBatch:
             return jax.tree_util.tree_map(lambda b, f: b.at[at].set(f, mode="drop"), buf, frame)
 
         def loop(inputs: list[dict[str, Any]], keys: Any, carry: tuple[Any, State, list[State]]) -> Any:
-            _traces["loop"] += 1
+            with _cache_lock:
+                _traces["loop"] += 1
             every = {
                 passes: jax.vmap(functools.partial(one, passes=passes), in_axes=(0, 0, 0, None))
                 for passes in ((None, self.MOVE_PASSES) if chunked else (None,))
@@ -982,14 +1017,12 @@ def _together_loop(batches: Sequence[JaxBatch]) -> tuple[Any, tuple[Any, ...], f
     """The compiled `vmap`ped loop of `run_together`, its stacked arguments and the seconds its compile took
     (0 when a kept loop was used)."""
     cache_key, args, mapped = _together(batches)
-    loop = _loops.get(cache_key)
+    loop = _kept(cache_key)
     began = time.perf_counter()
     if loop is None:
         with _logged_compile(batches[0]):
             loop = mapped.lower(*args).compile()
         keep_loop(cache_key, loop)
-    else:
-        _loops.move_to_end(cache_key)
     return loop, args, time.perf_counter() - began
 
 
