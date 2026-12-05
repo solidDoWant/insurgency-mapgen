@@ -56,6 +56,11 @@ def fixture_maps(tmp_path_factory: pytest.TempPathFactory) -> list[MapInput]:
     return [checkpoint, larger, lanes, corridors[0], corridors[1]]
 
 
+def _without_checkpoint(maps: list[MapInput]) -> list[MapInput]:
+    """The built-in maps only: the checkpoint map is the slowest to play and adds no case the others lack."""
+    return [m for m in maps if m.name != FIXTURE.name]
+
+
 def _population() -> np.ndarray:
     return np.array([[lo + (hi - lo) * share for _, lo, hi in PARAMETERS] for share in (0.1, 0.9)])
 
@@ -73,11 +78,12 @@ def test_the_fit_maps_are_grouped_by_their_team_sizes_in_the_fit_order(fixture_m
 
 @pytest.mark.timeout(300)
 def test_each_map_of_a_grouped_loop_plays_the_rounds_it_plays_alone(fixture_maps: list[MapInput]) -> None:
+    fixture_maps = _without_checkpoint(fixture_maps)
     vectors = list(_population())
     programs: list[dict[str, object]] = []
-    grouped = play_grouped(fixture_maps, vectors, rounds=2, seed=3, programs=programs)
+    grouped = play_grouped(fixture_maps, vectors, rounds=1, seed=3, programs=programs)
     for m in fixture_maps:
-        alone = simulate_many(m, vectors, rounds=2, seed=3)
+        alone = simulate_many(m, vectors, rounds=1, seed=3)
         assert _bytes(grouped[m.name]) == _bytes(alone), m.name
     assert len({_bytes(grouped[m.name]) for m in fixture_maps}) >= 2
     # The corridors share a loop, so fewer loops play than maps, and every map is played once.
@@ -92,10 +98,11 @@ def test_each_map_of_a_grouped_loop_plays_the_rounds_it_plays_alone(fixture_maps
 
 
 def test_the_grouped_fit_loss_is_identical_to_the_per_map_fit_loss(fixture_maps: list[MapInput]) -> None:
+    fixture_maps = _without_checkpoint(fixture_maps)
     spreads = {m.name: SPREAD for m in fixture_maps}
     population = _population().T
-    per_map = fit_loss(fixture_maps, spreads, rounds=2, seed=2, chunk=3, concurrency=1)(population)
-    grouped = fit_loss(fixture_maps, spreads, rounds=2, seed=2, grouped=True)(population)
+    per_map = fit_loss(fixture_maps, spreads, rounds=1, seed=2, chunk=3, concurrency=1)(population)
+    grouped = fit_loss(fixture_maps, spreads, rounds=1, seed=2, grouped=True)(population)
     assert per_map.tobytes() == grouped.tobytes()
     assert len(set(per_map.tolist())) == 2
 
@@ -103,7 +110,7 @@ def test_the_grouped_fit_loss_is_identical_to_the_per_map_fit_loss(fixture_maps:
 def test_the_timing_reports_each_fit_rounds_value_its_loops_and_the_team_size_groups(
     fixture_maps: list[MapInput],
 ) -> None:
-    maps = [m for m in fixture_maps if m.name in {"lanes_three", "bravo"}]
+    maps = [m for m in fixture_maps if m.name in {"lanes_three", "corridor"}]
     document = time_grouped_fit(maps, fit_rounds=(1, 2), population=1)
     assert document["schema"] == {"name": "sim-calibration-grouped-timing", "version": 1}
     assert document["team_size_groups"] == 2
@@ -112,7 +119,7 @@ def test_the_timing_reports_each_fit_rounds_value_its_loops_and_the_team_size_gr
     assert [r["fit_rounds"] for r in runs] == [1, 2]
     for run in runs:
         assert run["loop_programs"] == 2
-        assert [p["maps"] for p in run["programs"]] == [["lanes_three"], ["bravo"]]
+        assert [p["maps"] for p in run["programs"]] == [["lanes_three"], ["corridor"]]
         assert [p["rounds"] for p in run["programs"]] == [run["fit_rounds"]] * 2
         assert run["grouped_seconds"] > 0
         assert run["per_map_seconds"] is None

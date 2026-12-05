@@ -21,6 +21,9 @@ from mapgen.sim.screen import (
     thresholds_document,
 )
 
+# One worker runs the module, so the plays its tests cache are made once.
+pytestmark = pytest.mark.xdist_group("screen")
+
 BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
 VECTOR = [1.0, 1.0, 0.3, 0.5, 0.5, 0.3, 1.0, 1000.0, 30.0, 0.3]
 ROUNDS = 2
