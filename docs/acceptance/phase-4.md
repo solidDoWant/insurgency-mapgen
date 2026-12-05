@@ -99,6 +99,6 @@ Scenario 27 was removed by the owner on 2026-12-05: training runs only on the ow
 33. In the simulator, the level-2 class mix respects the class and squad slot limits, the level-1 kit choice stays within the class's supply points, and a kit change applies only at respawn or at a resupply.
     Tests:
 34. The game-mechanics inventory (`docs/design/game-mechanics.md`) lists each mechanic with its source and an in, later or out decision, and the `round-server` and `owner-server` profiles follow it.
-    Tests:
+    Tests: `tests/sim/test_mechanics_inventory.py::test_every_mechanic_row_has_a_source_and_a_decision`, `tests/sim/test_mechanics_inventory.py::test_profiles_follow_the_settings_profile_table`
 35. **(O)** The trainer runs on the owner's WSL2 Ubuntu with JAX and CUDA (started with `run.sh` and a configuration file), and gives rounds per minute on the owner's GPU in its first report.
     Tests:
