@@ -416,7 +416,10 @@ def _map_tables_of(sim_map: SimMap, attack: ScriptedParams) -> tuple[AttackTable
         attack_table = attack_tables(sim_map, RouteBook(attack))
         tables = stock_tables(sim_map)
         named = np.concatenate(
-            [np.asarray(t).ravel() for t in (attack_table.waypoints, tables.areas, tables.objective, tables.hunt_areas)]
+            [
+                np.asarray(t).ravel()
+                for t in (attack_table.waypoints, attack_table.zone, tables.areas, tables.objective, tables.hunt_areas)
+            ]
         )
         value = (attack_table, tables, sorted({int(a) for a in named if a >= 0}))
         _tables_kept[key] = (sim_map, value)
@@ -438,7 +441,9 @@ def stock_policies(
     stages = len(sim_map.stages)
     teams = {
         attackers: JaxTeam(
-            scripted_attackers(attack_table), lambda players: attack_state(players, stages), jax_params(attack)
+            scripted_attackers(attack_table),
+            lambda players: attack_state(players, stages, attack_table.zone.shape[1]),
+            jax_params(attack),
         ),
         defenders: JaxTeam(stock_defenders(tables), stock_state, defend if defend is not None else stock_params()),
     }

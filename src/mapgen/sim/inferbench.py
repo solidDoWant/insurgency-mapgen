@@ -110,7 +110,7 @@ def _team_calls(sim_map: Any) -> dict[str, Any]:
     tables = attack_tables(sim_map, RouteBook(DEFAULT_PARAMS))
     width = tables.waypoints.shape[2]
     key = jax.random.key(0)
-    commander_state = attack_state(players, len(sim_map.stages))
+    commander_state = attack_state(players, len(sim_map.stages), tables.zone.shape[1])
     commander_params = jax_params(DEFAULT_PARAMS)
     commander = jax.jit(lambda o, s, k: attack_commander(tables, o, s, commander_params, k))
     goals = no_goals(players, width)._replace(kind=jnp.full(players, FOLLOW_ROUTE, jnp.int32))

@@ -20,7 +20,9 @@ from typing import Any, NamedTuple
 
 import jax
 import jax.numpy as jnp
+import networkx as nx
 import numpy as np
+from scipy.sparse.csgraph import dijkstra
 
 from mapgen.sim.commander import DefendCommander
 from mapgen.sim.jaxbatch import JaxPolicies, JaxTeam
@@ -45,9 +47,9 @@ _CROUCH = STANCES.index("crouch")
 # over when it is within this many seconds of its length, far below one decision step.
 _SLACK = 1e-3
 # Attackers that stand at the end of their route this long without the stage being taken start to sweep the
-# objective's areas, each for this long before the next.
+# objective's areas: each walks to the nearest zone area no attacker has seen yet, one bot to an area, and when
+# every area has been seen, to the one seen longest ago.
 SWEEP_DELAY = 10.0
-SWEEP_PERIOD = 5.0
 
 PolicyFn = Callable[[TeamObservations, Any, Any, jax.Array], tuple[TeamOrders, Any]]
 
@@ -89,6 +91,10 @@ class AttackState(NamedTuple):
     stopped: Any
     arrived_at: Any  # when the bot reached the end of its route, inf before
     group_route: Any  # S x P: the route of (stage, group), -1 before the group's first member asks
+    zone_seen_at: Any  # S x Z: when an attacker last saw each zone area of the stage, -inf before (team-wide)
+    sweep_target: Any  # the zone slot the bot sweeps to, -1 for none
+    sweep_picked: Any  # when it picked that slot
+    sweep_from: Any  # the zone slot the bot last stood in, -1 before (its route's end counts)
 
 
 class DefendState(NamedTuple):
@@ -117,21 +123,31 @@ def _pad(rows: Sequence[Sequence[int]], width: int) -> np.ndarray[Any, np.dtype[
 
 class AttackTables(NamedTuple):
     """The waypoints of every route of every stage: S x R x W padded with -1, and their counts S x R, and the
-    nav areas of each stage's objective, which attackers that arrived sweep when the capture does not finish."""
+    nav areas of each stage's objective, which attackers that arrived sweep when the capture does not finish,
+    with what the sweep reads: which zone areas each nav area sees, and the walking costs to them."""
 
     waypoints: Any
     lengths: Any
-    zone: Any  # S x Z: the objective's nav areas padded with -1
+    zone: Any  # S x Z: the objective's nav areas, ascending, padded with -1
     zone_counts: Any  # S
+    area_ids: Any  # N: the map's area ids, ascending (padded with the largest int32)
+    sees_zone: Any  # S x N x Z: the nav visibility says area n sees zone area z, or n is z
+    zone_cost: Any  # S x Z x Z: walking distance from zone area to zone area, inf with no walk
+    end_cost: Any  # S x R x Z: walking distance from each route's last area to each zone area
 
     def padded(self, pad: Callable[[Any, Any, Sequence[int]], Any]) -> AttackTables:
         """The tables with their routes, waypoints and zone areas padded by `pad` (`JaxBatch.padded`): padded
-        routes have no waypoints and lie past the stage's routes, so they are never picked or read."""
+        routes have no waypoints and lie past the stage's routes, so they are never picked or read; padded
+        zone areas are -1 and never picked."""
         tables = (
             pad(self.waypoints, -1, (1, 2)),
             pad(self.lengths, 0, (1,)),
             pad(self.zone, -1, (1,)),
             self.zone_counts,
+            pad(self.area_ids, np.iinfo(np.int32).max, (0,)),
+            pad(self.sees_zone, False, (1, 2)),
+            pad(self.zone_cost, np.inf, (1, 2)),
+            pad(self.end_cost, np.inf, (1, 2)),
         )
         return AttackTables(*(jnp.asarray(t) for t in tables))
 
@@ -159,13 +175,60 @@ def attack_tables(sim_map: SimMap, book: RouteBook) -> AttackTables:
         if rows:
             table[s, : len(rows)] = _pad(rows, table.shape[2])
             lengths[s, : len(rows)] = [len(w) for w in rows]
-    zones = [list(st.objective_areas) for st in sim_map.stages]
+    zones = [sorted(set(st.objective_areas)) for st in sim_map.stages]
+    zone = _pad(zones, max((len(z) for z in zones), default=0))
+    sees, zone_cost, end_cost = _sweep_tables(sim_map, zone, table, lengths)
     return AttackTables(
         jnp.asarray(table),
         jnp.asarray(lengths),
-        jnp.asarray(_pad(zones, max((len(z) for z in zones), default=0))),
+        jnp.asarray(zone),
         jnp.asarray(np.array([len(z) for z in zones], dtype=np.int32)),
+        jnp.asarray(np.array(sorted(a.id for a in sim_map.areas) or [-1], dtype=np.int32)),
+        jnp.asarray(sees),
+        jnp.asarray(zone_cost, jnp.float32),
+        jnp.asarray(end_cost, jnp.float32),
     )
+
+
+def _sweep_tables(
+    sim_map: SimMap, zone: np.ndarray[Any, Any], table: np.ndarray[Any, Any], lengths: np.ndarray[Any, Any]
+) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any], np.ndarray[Any, Any]]:
+    """For the zone areas (S x Z, -1 padded): which areas see each (S x N x Z, areas by ascending id, from the
+    nav's visibility matrix), and the walking distances to each from every zone area (S x Z x Z) and from the
+    last waypoint of every route (S x R x Z); inf where there is no walk."""
+    ids = sorted(a.id for a in sim_map.areas)
+    position = {a.id: i for i, a in enumerate(sim_map.areas)}
+    order = np.array([position[i] for i in ids], dtype=np.int64)
+    stages, width = zone.shape
+    sees = np.zeros((stages, max(len(ids), 1), width), dtype=bool)
+    zone_cost = np.full((stages, width, width), np.inf)
+    end_cost = np.full((stages, table.shape[1], width), np.inf)
+    if not ids or not (zone >= 0).any():
+        return sees, zone_cost, end_cost
+    graph = nx.to_scipy_sparse_array(sim_map.graph(), nodelist=ids, weight="distance", format="csr")
+    # A zero-length edge must stay an edge.
+    graph.data = np.maximum(graph.data, 1e-6)
+    sorted_index = {a: i for i, a in enumerate(ids)}
+    for s in range(stages):
+        slots = [(z, int(a)) for z, a in enumerate(zone[s]) if a in sorted_index]
+        if not slots:
+            continue
+        columns = np.array([position[a] for _, a in slots])
+        bits = (sim_map.visibility[:, columns >> 3] & (0x80 >> (columns & 7)).astype(np.uint8)) != 0
+        zs = np.array([z for z, _ in slots])
+        sees[s][:, zs] = bits[order]
+        sees[s][[sorted_index[a] for _, a in slots], zs] = True
+        targets = [sorted_index[a] for _, a in slots]
+        ends = [int(table[s, r, lengths[s, r] - 1]) for r in range(table.shape[1]) if lengths[s, r] > 0]
+        sources = targets + [sorted_index[a] for a in ends if a in sorted_index]
+        found = np.asarray(dijkstra(graph, directed=True, indices=sources))[:, targets]
+        zone_cost[s][np.ix_(zs, zs)] = found[: len(targets)]
+        row = len(targets)
+        for r in range(table.shape[1]):
+            if lengths[s, r] > 0 and int(table[s, r, lengths[s, r] - 1]) in sorted_index:
+                end_cost[s, r, zs] = found[row]
+                row += 1
+    return sees, zone_cost, end_cost
 
 
 def defend_tables(sim_map: SimMap, params: ScriptedParams) -> DefendTables:
@@ -179,8 +242,8 @@ def defend_tables(sim_map: SimMap, params: ScriptedParams) -> DefendTables:
     )
 
 
-def attack_state(players: int, stages: int) -> AttackState:
-    """The attackers' state before their first call."""
+def attack_state(players: int, stages: int, zone_width: int) -> AttackState:
+    """The attackers' state before their first call; `zone_width` is the zone table's width (Z)."""
     return AttackState(
         stage=jnp.full(players, -1, jnp.int32),
         route=jnp.full(players, -1, jnp.int32),
@@ -191,6 +254,10 @@ def attack_state(players: int, stages: int) -> AttackState:
         stopped=jnp.zeros(players, jnp.bool_),
         arrived_at=jnp.full(players, jnp.inf, jnp.float32),
         group_route=jnp.full((max(stages, 1), players), -1, jnp.int32),
+        zone_seen_at=jnp.full((max(stages, 1), max(zone_width, 1)), -jnp.inf, jnp.float32),
+        sweep_target=jnp.full(players, -1, jnp.int32),
+        sweep_picked=jnp.zeros(players, jnp.float32),
+        sweep_from=jnp.full(players, -1, jnp.int32),
     )
 
 
@@ -262,6 +329,8 @@ def reset_dead_attackers(obs: TeamObservations, state: AttackState) -> AttackSta
         last_seen=jnp.where(dead, -jnp.inf, state.last_seen),
         stopped=jnp.where(dead, False, state.stopped),
         arrived_at=jnp.where(dead, jnp.inf, state.arrived_at),
+        sweep_target=jnp.where(dead, -1, state.sweep_target),
+        sweep_from=jnp.where(dead, -1, state.sweep_from),
     )
 
 
@@ -307,23 +376,101 @@ def _scripted_attack(
     pointer = jnp.where(walking, jnp.where(stops, k, width).min(axis=1).astype(jnp.int32), pointer)
     current = jnp.take_along_axis(row, jnp.minimum(pointer, width - 1)[:, None], axis=1)[:, 0]
     # At the end of the route: after a wait, sweep the objective's areas so that a defender who stands in
-    # the zone out of sight, and so stops the capture, is found. Each bot starts at its own area.
+    # the zone out of sight, and so stops the capture, is found.
     at_end = walking & (pointer == lengths - 1) & (obs.nav_area == current)
-    arrived_at = jnp.where(begin | ~at_end, jnp.inf, jnp.minimum(st.arrived_at, now))
+    swept = st.arrived_at <= now  # a bot on its sweep walks away from its route's end and stays on it
+    arrived_at = jnp.where(begin | ~(at_end | (walking & swept)), jnp.inf, jnp.minimum(st.arrived_at, now))
     zone_count = tables.zone_counts[safe_stage]
-    turn = jnp.floor((now - arrived_at - SWEEP_DELAY) / SWEEP_PERIOD).astype(jnp.int32)
-    sweep_index = (turn + obs.players) % jnp.maximum(zone_count, 1)
-    sweep_area = tables.zone[safe_stage, sweep_index]
     sweeping = walking & (now - arrived_at >= SWEEP_DELAY - _SLACK) & (zone_count > 1)
-    goal_area = jnp.where(sweeping, sweep_area, current)
+    sweep = _sweep(tables, obs, st, begin=begin, sweeping=sweeping, route=route)
+    goal_area = jnp.where(
+        sweeping & (sweep.target >= 0), tables.zone[_stage(obs), jnp.maximum(sweep.target, 0)], current
+    )
     orders = TeamOrders(
         move_area=jnp.where(walking, goal_area, obs.nav_area).astype(jnp.int32),
         stance=jnp.where(live & stopped, _CROUCH, 0).astype(jnp.int32),
         aim_agent=_nearest_enemy(obs),
         fire=engaged & live,
     )
-    new = AttackState(stage_of, route, depart_at, pointer, first_seen, last_seen, stopped, arrived_at, group_route)
+    new = AttackState(
+        stage_of,
+        route,
+        depart_at,
+        pointer,
+        first_seen,
+        last_seen,
+        stopped,
+        arrived_at,
+        group_route,
+        sweep.seen_at,
+        sweep.target,
+        sweep.picked,
+        sweep.source,
+    )
     return orders, new
+
+
+class Sweep(NamedTuple):
+    """The sweep's part of the attack state after one call."""
+
+    seen_at: Any  # S x Z
+    target: Any  # P
+    picked: Any  # P
+    source: Any  # P
+
+
+def _sweep(
+    tables: AttackTables, obs: TeamObservations, st: AttackState, *, begin: Any, sweeping: Any, route: Any
+) -> Sweep:
+    """The zone sweep: every living attacker marks the zone areas it sees; then each sweeping bot, in player
+    order, that has no target, or whose target was seen after it picked it, picks the zone area seen longest
+    ago (an area never seen first), nearest by walking distance, the lowest area id on a tie, among the areas
+    it can walk to that no other bot is heading for (any area when all are taken)."""
+    now = obs.time
+    live = obs.alive & obs.active
+    stage = _stage(obs)
+    # The state is as wide as the map's zone table; a batch's padding only adds -1 slots past it.
+    width = st.zone_seen_at.shape[1]
+    zone = tables.zone[stage, :width]
+    valid = zone >= 0
+    ids = tables.area_ids
+    index = jnp.clip(jnp.searchsorted(ids, obs.nav_area), 0, ids.shape[0] - 1)
+    known = ids[index] == obs.nav_area
+    sees = (
+        tables.sees_zone[stage, index, :width] & (known & live & (obs.objective_index >= 0))[:, None] & valid[None, :]
+    )
+    row = jnp.where(sees.any(axis=0), now, st.zone_seen_at[stage])
+    seen_at = st.zone_seen_at.at[stage].set(row)
+
+    standing = (obs.nav_area[:, None] == zone[None, :]) & valid[None, :]
+    source = jnp.where(begin, -1, st.sweep_from)
+    source = jnp.where(standing.any(axis=1), jnp.argmax(standing, axis=1), source).astype(jnp.int32)
+    from_zone = tables.zone_cost[stage, jnp.maximum(source, 0), :width]
+    from_end = tables.end_cost[stage, jnp.maximum(route, 0), :width]
+    cost = jnp.where((source >= 0)[:, None], from_zone, from_end)
+
+    target = jnp.where(begin | ~sweeping, -1, st.sweep_target)
+    picked = st.sweep_picked
+    stale = (target < 0) | (row[jnp.maximum(target, 0)] > picked)
+    need = sweeping & stale
+    slots = jnp.arange(zone.shape[0])
+
+    def pick(i: Any, chosen: Any) -> Any:
+        others = jnp.where(jnp.arange(chosen.shape[0]) == i, -1, chosen)
+        claimed = (slots[None, :] == others[:, None]).any(axis=0)
+        reach = valid & jnp.isfinite(cost[i])
+        free = reach & ~claimed
+        cand = jnp.where(free.any(), free, reach)
+        oldest = jnp.where(cand, row, jnp.inf).min()
+        cand = cand & (row == oldest)
+        nearest = jnp.where(cand, cost[i], jnp.inf).min()
+        cand = cand & (cost[i] == nearest)
+        best = jnp.where(cand.any(), jnp.argmax(cand), -1).astype(jnp.int32)
+        return jnp.where(need[i], chosen.at[i].set(best), chosen)
+
+    target = jax.lax.fori_loop(0, target.shape[0], pick, target.astype(jnp.int32))
+    picked = jnp.where(need, now, picked)
+    return Sweep(seen_at, target, picked, source)
 
 
 class DefendOrders(NamedTuple):
@@ -449,8 +596,11 @@ class JaxScriptedAttackerFactory:
 
     def batch(self, sim_map: SimMap, stage: StageState, seeds: Sequence[int], team: int) -> JaxTeamPolicy:
         stages = len(sim_map.stages)
-        fn = scripted_attackers(attack_tables(sim_map, self.book))
-        return JaxTeamPolicy(fn, lambda players, _: attack_state(players, stages), jax_params(self.params), seeds)
+        tables = attack_tables(sim_map, self.book)
+        fn, width = scripted_attackers(tables), tables.zone.shape[1]
+        return JaxTeamPolicy(
+            fn, lambda players, _: attack_state(players, stages, width), jax_params(self.params), seeds
+        )
 
 
 class JaxScriptedDefenderFactory:
@@ -479,12 +629,17 @@ def scripted_policies(
     attack_table = attack_tables(sim_map, RouteBook(attack))
     defend_table = defend_tables(sim_map, defend)
     named = np.concatenate(
-        [np.asarray(t).ravel() for t in (attack_table.waypoints, defend_table.holds, defend_table.objective)]
+        [
+            np.asarray(t).ravel()
+            for t in (attack_table.waypoints, attack_table.zone, defend_table.holds, defend_table.objective)
+        ]
     )
     stages = len(sim_map.stages)
     teams = {
         attackers: JaxTeam(
-            scripted_attackers(attack_table), lambda players: attack_state(players, stages), jax_params(attack)
+            scripted_attackers(attack_table),
+            lambda players: attack_state(players, stages, attack_table.zone.shape[1]),
+            jax_params(attack),
         ),
         defenders: JaxTeam(scripted_defenders(defend_table), defend_state, jax_params(defend)),
     }

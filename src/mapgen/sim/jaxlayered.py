@@ -197,10 +197,10 @@ def layered_policies(
         or [(np.nan, np.nan, np.nan)],
         jnp.float32,
     )
-    width = attack_table.waypoints.shape[2]
+    width, zones = attack_table.waypoints.shape[2], attack_table.zone.shape[1]
 
     def attack_init(players: int) -> LayeredState:
-        return LayeredState(attack_state(players, stages), skill_state(players, agents, width))
+        return LayeredState(attack_state(players, stages, zones), skill_state(players, agents, width))
 
     def defend_init(players: int) -> LayeredState:
         return LayeredState(defend_state(players), skill_state(players, agents, 1))
@@ -225,10 +225,10 @@ class JaxLayeredAttackerFactory:
 
     def batch(self, sim_map: SimMap, stage: StageState, seeds: Sequence[int], team: int) -> JaxTeamPolicy:
         tables = attack_tables(sim_map, self.book)
-        stages, width = len(sim_map.stages), tables.waypoints.shape[2]
+        stages, width, zones = len(sim_map.stages), tables.waypoints.shape[2], tables.zone.shape[1]
 
         def init(players: int, agents: int) -> LayeredState:
-            return LayeredState(attack_state(players, stages), skill_state(players, agents, width))
+            return LayeredState(attack_state(players, stages, zones), skill_state(players, agents, width))
 
         return JaxTeamPolicy(
             layered_attacker_intents(tables), init, layered_params(self.params, self.skills), seeds, intents=True

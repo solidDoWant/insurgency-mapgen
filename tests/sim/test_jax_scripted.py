@@ -37,7 +37,7 @@ from mapgen.sim.jaxscripted import (
     scripted_attackers,
     scripted_defenders,
 )
-from mapgen.sim.map import SimArea, SimEdge, SimMap, visibility_matrix
+from mapgen.sim.map import SimArea, SimEdge, SimMap, SimObjective, SimStage, SimZone, visibility_matrix
 from mapgen.sim.policy import STANCES, TeamCommands, TeamPolicy, TeamStep, team_observations
 from mapgen.sim.routes import RouteBook
 from mapgen.sim.scripted import (
@@ -50,7 +50,7 @@ from mapgen.sim.scripted import (
 )
 from tests.sim.support import OPEN_AIR, with_rays_like_nav
 from tests.sim.test_policy_levels import MAPS, PARAMS, SETTINGS, SIDE
-from tests.sim.test_scripted import ATTACK, DEFEND, two_route_map
+from tests.sim.test_scripted import ATTACK, DEFEND, _area, two_route_map
 
 RECORDED = Path(__file__).parents[1] / "fixtures" / "sim_rounds" / "jax"
 # Waits that end between two decision steps: on a step, float64 and float32 times can round either way.
@@ -320,3 +320,55 @@ def test_attackers_sweep_the_objective_for_a_defender_who_stops_the_capture_out_
     )
     batch.run()
     assert not np.isnan(rules.stage_done).any()
+
+
+def _sweep_map() -> SimMap:
+    """A spawn area 1 and a zone of five areas: 1 - 10 - 11 - 12 - 13 in a line 100 units a step, and 14 off
+    10 at 150. Each area sees only itself, so a bot sees the zone area it stands in and no other."""
+    areas = [_area(1, 0, 0), _area(10, 100, 0), _area(11, 200, 0), _area(12, 300, 0), _area(13, 400, 0)]
+    areas.append(_area(14, 100, 100))
+    links = [(1, 10, 100.0), (10, 11, 100.0), (11, 12, 100.0), (12, 13, 100.0), (10, 14, 150.0)]
+    edges = tuple(SimEdge(s, t, d, d / 220, "walk") for a, b, d in links for s, t in ((a, b), (b, a)))
+    ids = sorted(a.id for a in areas)
+    stage = SimStage(
+        0,
+        SimObjective("capture_zone", (250.0, 50.0, 0.0), (10, 11, 12, 13, 14)),
+        SimZone("a", ATTACK, ((50.0, 50.0, 0.0),), (1,)),
+        SimZone("d", DEFEND, ((450.0, 50.0, 0.0),), (13,)),
+    )
+    return SimMap("sweep", ATTACK, tuple(areas), edges, visibility_matrix(ids, {}), (stage,))
+
+
+def _sweep_moves(stands: list[tuple[float, tuple[int, ...]]]) -> list[list[int]]:
+    """The move orders of the scripted attackers on `_sweep_map`, one call a (time, area of each bot) entry;
+    the bots arrive at the zone at once and never see an enemy."""
+    sim = _sweep_map()
+    players = tuple(range(len(stands[0][1])))
+    params = replace(NO_DRAW, group_size=1)
+    tables = attack_tables(sim, RouteBook(params))
+    assert np.asarray(tables.waypoints)[0, 0, int(tables.lengths[0, 0]) - 1] == 10
+    fn = scripted_attackers(tables)
+    state = _batched(attack_state(len(players), 1, int(tables.zone.shape[1])))
+    moves = []
+    for number, (time, areas) in enumerate(stands):
+        step = _step(time, players, len(players) + 1, 1)
+        step = replace(step, nav_area=np.tile(np.array(areas, dtype=np.int64), (ROUNDS, 1)))
+        orders, state = _call(fn, state, params, step, number)
+        moves.append(np.asarray(orders.move_area)[0].tolist())
+    return moves
+
+
+def test_sweeping_attackers_each_take_the_nearest_unseen_zone_area_and_never_the_same_one() -> None:
+    # Both bots wait at the route's end, area 10. After the sweep delay the first takes 11 (100 away), and
+    # the second, kept off 11, takes 14 (150 away) over 12 (200 away).
+    moves = _sweep_moves([(0.0, (1, 1)), (0.5, (10, 10)), (5.0, (10, 10)), (10.5, (10, 10))])
+    assert moves == [[10, 10], [10, 10], [10, 10], [11, 14]]
+
+
+def test_a_sweeping_attacker_moves_on_when_its_area_is_seen_and_rechecks_the_oldest_seen_area_last() -> None:
+    # One bot stands in the zone areas in turn: 10 (the route's end), 14, 11, 12, 13. Each area it has
+    # seen is no longer picked while an unseen one is left; once all five are seen it goes back to 10, the
+    # area seen longest ago, not to 12, the nearest.
+    stands = [(0.0, (1,)), (0.5, (10,)), (10.5, (10,)), (11.0, (14,)), (11.5, (11,)), (12.0, (12,)), (12.5, (13,))]
+    moves = _sweep_moves([*stands, (13.0, (13,))])
+    assert [m[0] for m in moves] == [10, 10, 11, 11, 12, 13, 10, 10]
