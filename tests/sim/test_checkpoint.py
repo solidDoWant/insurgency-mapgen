@@ -173,6 +173,34 @@ def test_attacker_waves_stop_when_the_configured_count_is_used(backend: str) -> 
     assert not batch.alive[0, 0]
 
 
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_the_round_ends_when_the_last_attacker_dies_with_no_waves_left(backend: str) -> None:
+    settings = replace(ROUND_SERVER, wave_count_attackers=0)
+    batch, rules = _play(_map(), _agents(1, 1, attack_at=2), settings, hooks=(_kill_at(5.0, 0),), backend=backend)
+    result = _outcome(batch, rules)
+    assert result["outcome"] == "defenders_win"
+    assert result["ended_at"] == pytest.approx(5.0, abs=TICK)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_the_last_attacker_dying_with_a_wave_left_does_not_end_the_round(backend: str) -> None:
+    settings = replace(ROUND_SERVER, wave_count_attackers=1, wave_dpr_attackers=0.5)
+    batch, rules = _play(
+        _map(), _agents(1, 1, attack_at=2), settings, hooks=(_kill_at(5.0, 0),), limit=10.0, backend=backend
+    )
+    assert _outcome(batch, rules)["outcome"] == "time_limit"
+    assert batch.alive[0, 0]
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_dead_defenders_with_no_waves_left_do_not_end_the_round(backend: str) -> None:
+    settings = replace(ROUND_SERVER, wave_count_defenders=0)
+    batch, rules = _play(
+        _map(), _agents(1, 1, attack_at=2), settings, hooks=(_kill_at(5.0, 1),), limit=10.0, backend=backend
+    )
+    assert _outcome(batch, rules)["outcome"] == "time_limit"
+
+
 def test_a_wave_waits_for_the_dead_ratio() -> None:
     settings = replace(ROUND_SERVER, wave_dpr_attackers=0.6)
     batch, rules = _play(_map(), _agents(2, 1, attack_at=2), settings, hooks=(_kill_at(1.0, 0),), limit=3.0)
@@ -229,14 +257,22 @@ def test_a_held_zone_ends_the_counterattack_after_its_duration_and_the_stage_adv
 
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_a_counterattack_waits_for_its_delay_before_the_defenders_can_retake_the_zone(backend: str) -> None:
-    settings = _counter(counterattack_delay=12.0, counterattack_duration=65.0, wave_count_attackers=0)
-    # The attacker dies right after the capture, so the defender walks in and retakes the zone.
-    hooks = (_kill_at(31.0, 0), _place_defender(31.5, 3))
+    settings = _counter(counterattack_delay=12.0, counterattack_duration=65.0)
+    # The attacker leaves the zone right after the capture, so the defender walks in and retakes it.
+    hooks = (_place_attacker(31.0, 1), _place_defender(31.5, 3))
     batch, rules = _play(_map(), _agents(1, 1), settings, hooks=hooks, limit=200.0, backend=backend)
     result = _outcome(batch, rules)
     # Delay 12 s, then twice as fast as 30 s with one defender: 15 s.
     assert result["outcome"] == "defenders_win"
     assert result["ended_at"] == pytest.approx(30.0 + 12.0 + 15.0, abs=2 * TICK)
+
+
+def _place_attacker(time: float, area: int) -> TickHook:
+    def hook(batch: Batch, sight: object) -> None:
+        if abs(batch.time - time) < TICK / 2:
+            batch.place(np.array([[True, False]]), np.array([[area, 0]]))
+
+    return hook
 
 
 def _place_defender(time: float, area: int) -> TickHook:

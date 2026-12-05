@@ -8,7 +8,9 @@ Stages. A round starts on stage 0. Only the active stage's objective counts.
 When it is taken, the next stage becomes active and the spawn zones of that
 stage take over (waves respawn there). The round ends when the last stage's
 objective is taken (attackers win), when a counterattack retakes a capture
-zone (defenders win) or when the round clock runs out (time limit).
+zone or when no attacker is alive after the wave check (defenders win), or when the round clock runs out
+(time limit). Dead defenders with no waves left do not end the round: the game's checkpoint rule only
+counts the attackers.
 
 Round clock. As in the game, the clock resets at each capture: each objective
 gets a full `round_time`. A capture that starts a counterattack sets the clock
@@ -245,6 +247,10 @@ class CheckpointRules:
         for r in np.flatnonzero(~batch.round_over & (now >= self.deadline - TICK / 2)):
             self._end(batch, int(r), now, 0)
         self._waves(batch, now)
+        # The game's checkpoint rules give the round to the defenders when no attacker is left to play.
+        wiped = ~batch.round_over & ~(batch.alive & self.team_attacks[None, :]).any(axis=1)
+        for r in np.flatnonzero(wiped):
+            self._end(batch, int(r), now, 2)
 
     def _transition(self, batch: Batch, r: int, now: float) -> None:
         s = self.settings

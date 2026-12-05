@@ -57,9 +57,9 @@ def _inputs(**changes: Any) -> dict[str, Any]:
     return {**base, **changes}
 
 
-def _play(seconds: float, make: Any) -> dict[str, bool]:
+def _play(seconds: float, make: Any, near_only_zone: bool = False) -> dict[str, bool]:
     """Run the rule for `seconds` of game time; `make(tick)` gives the inputs of a tick."""
-    tables = _tables()
+    tables = _tables(near_only_zone)
     step = jax.jit(lambda own, tick, inputs: sanity_tick(tables, own, tick=tick, **inputs))
     own = {k: jnp.asarray(v) for k, v in sanity_init(4).items()}
     for tick in range(1, round(seconds / TICK) + 1):
@@ -127,6 +127,23 @@ def test_attackers_beside_the_objective_with_no_progress_camp_after_twenty_secon
 
     assert _play(20, make)["camping"] is False
     assert _play(22, make)["camping"] is True
+
+
+def test_a_kill_next_to_the_objective_keeps_attackers_from_camping() -> None:
+    def fighting(victim_area: int) -> Any:
+        def make(tick: int) -> dict[str, Any]:
+            return {
+                **_moving(tick),
+                "progress": jnp.asarray(0.0),
+                "alive": jnp.asarray([True, True, tick % 100 != 0, True]),
+                "area": jnp.asarray([1, 1, victim_area, 2], jnp.int32),
+            }
+
+        return make
+
+    # Without neighbours only area 1 (the zone) counts as near; area 2 lies outside it.
+    assert _play(60, fighting(1), near_only_zone=True)["camping"] is False
+    assert _play(60, fighting(2), near_only_zone=True)["camping"] is True
 
 
 def test_attackers_that_capture_do_not_camp() -> None:

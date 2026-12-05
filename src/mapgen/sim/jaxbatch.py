@@ -1305,7 +1305,18 @@ class JaxCheckpointRules:
             "objective_progress": own["progress"],
             "stages_done": (stage_done >= 0).sum().astype(jnp.int32),
         }
-        return self._waves(batch, core, own, tick)
+        core, own = self._waves(batch, core, own, tick)
+        return self._eliminated(core, own, tick)
+
+    def _eliminated(self, core: State, own: State, tick: Any) -> tuple[State, State]:
+        """The defenders win the moment no attacker is alive after the waves of this tick were called."""
+        wiped = ~core["round_over"] & ~(core["alive"] & self._attacks).any()
+        core = {
+            **core,
+            "round_over": core["round_over"] | wiped,
+            "ended_tick": jnp.where(wiped, tick, core["ended_tick"]),
+        }
+        return core, {**own, "outcome": jnp.where(wiped, 2, own["outcome"])}
 
     def _waves(self, batch: JaxBatch, core: State, own: State, tick: Any) -> tuple[State, State]:
         s = self.settings
