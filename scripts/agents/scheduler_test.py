@@ -1644,6 +1644,33 @@ class MasterGuardTest(unittest.TestCase):
         self.assertEqual(self.kinds(gh), ["revert", "arm", "reopen", "status"])
         self.assertIn("test_the_worker_completes_each_stage_in_order", gh.writes[2][2])
 
+    def test_a_lone_stage_stopped_at_its_time_limit_is_retried_not_reverted(self):
+        gh = FakeGuardGitHub([self.C], {self.C: fixture_runs("time_limit_stop")})
+        self.guard(gh)[0].step()
+        self.assertEqual(gh.writes, [("retest", self.C)])
+        self.assertEqual(self.decisions(), ["insurgency-mapgen-push-nbzvc: infrastructure, retry once"])
+
+    def test_a_pytest_summary_printed_before_a_time_limit_stop_is_not_a_test_failure(self):
+        runs = fixture_runs("time_limit_stop")
+        sim = next(r for r in runs if r["name"] == "stage: sim")
+        out = sim["output"]
+        out["text"] = out["text"].replace("::: peak memory", "====== 2 failed, 640 passed in 291.07s ======\n::: peak memory")
+        self.assertTrue(s.master_guard.has_test_result(out["text"]))
+        gh = FakeGuardGitHub([self.C], {self.C: runs})
+        self.guard(gh)[0].step()
+        self.assertEqual(gh.writes, [("retest", self.C)])
+
+    def test_a_stage_stopped_at_its_time_limit_that_names_a_failing_test_is_reverted(self):
+        runs = fixture_runs("time_limit_stop")
+        sim = next(r for r in runs if r["name"] == "stage: sim")
+        out = sim["output"]
+        node = "tests/sim/test_walk.py::test_walk_table_is_symmetric"
+        out["text"] = out["text"].replace("::: peak memory", f"FAILED {node} - assert 3 == 4\n::: peak memory")
+        gh = FakeGuardGitHub([self.C], {self.C: runs})
+        self.guard(gh)[0].step()
+        self.assertEqual(gh.writes[0][:2], ("revert", self.C))
+        self.assertIn(f"`{node}`", gh.writes[0][3])
+
     def test_a_pytest_summary_without_a_named_test_is_reverted_unless_another_stage_failed_with_it(self):
         summary = "====== 3 failed, 90 passed in 12.34s ======\nmake: *** Error 1\n"
         alone = FakeGuardGitHub([self.C], {self.C: red(10, "run-c", text=summary)})
