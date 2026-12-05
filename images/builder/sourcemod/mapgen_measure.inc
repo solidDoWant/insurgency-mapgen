@@ -2277,6 +2277,27 @@ void MeasureWallAct(int client, int &buttons, float elapsed)
     bool triggerDown = g_measureTriggerDown;
     g_measureStep = 0;
     g_measureTriggerDown = false;
+    if (g_tryRange[t] && clip == 0)
+    {
+        // An aim-distance try fires more rounds than one magazine holds, and the magazine inventory of
+        // a given weapon has no refill call on the round server (AddMags and Resupply do not resolve,
+        // and the write needs magazine slots that only the game's own first reload makes). So the try
+        // fills the clip in place, as tug2's gg2_bot_smoke_suppress.sp refills a bot's clip with
+        // m_iClip1, and does not reload: the test measures aim, not reloads. A fill that does not hold
+        // ends the try at once.
+        int size = MeasureMaxClip(weapon);
+        if (size > 0)
+        {
+            SetEntProp(weapon, Prop_Send, "m_iClip1", size);
+        }
+        if (size <= 0 || MeasureClip(weapon) != size)
+        {
+            MeasureFail(client, "no_refill");
+            return;
+        }
+        g_measureLastClip = size;
+        return;
+    }
     if (clip == 0 && !InReload(weapon) && !reloadDown)
     {
         MeasureFillReserve(client, weapon);

@@ -2040,3 +2040,21 @@ def test_the_aim_range_test_turns_each_shot_by_the_drawn_offset_and_logs_a_line_
     ]
     assert "g_rangeOffset[shot][0], g_rangeOffset[shot][1]" in damage
     assert "g_rangeView[0], g_rangeView[1]" in damage
+
+
+def test_an_aim_range_try_refills_its_clip_in_place_and_fails_at_once_without_a_refill() -> None:
+    # The magazine inventory of a weapon the plugin gave has no refill call on the round server, so an
+    # empty clip of an aim-distance try never reloads: the try fills the clip itself, and a fill that
+    # does not hold ends the try with its reason instead of looping to the time limit.
+    act = _function((PLUGIN.parent / "mapgen_measure.inc").read_text(), "MeasureWallAct")
+    empty = act.index("if (clip == 0 && !InReload(weapon) && !reloadDown)")
+    refill = act.index("if (g_tryRange[t] && clip == 0)")
+    assert refill < empty
+    branch = act[refill:empty]
+    assert 'SetEntProp(weapon, Prop_Send, "m_iClip1", size);' in branch
+    assert "MeasureClip(weapon) != size" in branch
+    assert branch.index("MeasureClip(weapon) != size") < branch.index('MeasureFail(client, "no_refill");')
+    assert "g_measureLastClip = size;" in branch
+    assert "MeasureAddMagazines" not in branch
+    # The fill returns before the reload path, so an aim-distance try never presses reload.
+    assert branch.rstrip().endswith("g_measureLastClip = size;\n        return;\n    }")
