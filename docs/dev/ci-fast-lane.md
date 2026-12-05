@@ -17,7 +17,7 @@ A pull request with the label `ci:full` runs every stage in full, like `master`.
 
 The label runs every test inside the stages that the changed paths select. It does not add the `sim`, `sim-slow` or `solve` stages when the paths skip them: the `paths` lists in `ci.yaml` decide which stages the shared Pipeline creates, before the label is read. To run those stages, change `ci.yaml` or a file under `.tekton/`; both are in every `paths` list.
 
-`scripts/ci/fast-lane.sh` reads the labels from `TEST_GUARD_PR_LABELS`. The stage containers do not get that variable, so it asks the GitHub API for the open pull request of the commit (a public, read-only call). When it cannot learn the labels, it runs the full stage.
+`scripts/ci/fast-lane.sh` reads the labels from `TEST_GUARD_PR_LABELS`, or else from `CI_PR_LABELS` (the `ci` task of the shared Pipeline sets that one). The stage containers do not get that variable, so it asks the GitHub API for the open pull request of the commit (a public, read-only call). The checkout can be a merge commit that GitHub does not know (the API answers 422), so it asks for `HEAD`, then for each parent. When it cannot learn the labels, it runs the full stage.
 
 ## Why `master` runs everything
 
