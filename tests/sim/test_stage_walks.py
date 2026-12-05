@@ -60,42 +60,57 @@ def _map(broken: tuple[int, ...] = ()) -> SimMap:
     return SimMap("code_map", 2, areas, edges, blind, (stage,), ray_visibility=blind)
 
 
-def _walk(sim: SimMap, start: int, target: int) -> tuple[list[int], int]:
-    """The areas a stage-0 walk from `start` to `target` passes, by following its first edges, and its end."""
-    first, hops, ends = sim.stage_walks([target], 0)
-    ids = [a.id for a in sim.areas]
-    index = {a: i for i, a in enumerate(ids)}
+def _follow(sim: SimMap, first: np.ndarray, hops: np.ndarray, start: int) -> list[int]:
+    """The areas a walk from `start` passes, by following the first edges of its row of the tables."""
+    index = {a.id: i for i, a in enumerate(sim.areas)}
     area = start
     passed = [area]
-    for _ in range(int(hops[0, index[start]])):
-        area = sim.edges[int(first[0, index[area]])].target
+    for _ in range(int(hops[index[start]])):
+        area = sim.edges[int(first[index[area]])].target
         passed.append(area)
-    return passed, ids[int(ends[0, index[start]])]
+    return passed
+
+
+def _walk(sim: SimMap, start: int, target: int) -> list[int]:
+    """The areas a stage-0 walk from `start` to `target` passes."""
+    first, hops = sim.stage_next_hops([target], 0)
+    return _follow(sim, first[0], hops[0], start)
+
+
+def _objective_walk(sim: SimMap, start: int) -> tuple[list[int], int]:
+    """The areas the stage-0 walk from `start` toward the objective passes, and the area it ends in."""
+    walks = sim.objective_walks(0)
+    assert walks is not None
+    first, hops, ends = walks
+    end = sim.areas[int(ends[[a.id for a in sim.areas].index(start)])].id
+    return _follow(sim, first, hops, start), end
 
 
 def test_a_stage_s_walk_goes_round_the_areas_it_has_lost() -> None:
-    assert _walk(_map(), 1, OBJECTIVE) == ([1, 2, 3, 4, 5], OBJECTIVE)
-    assert _walk(_map(broken=(BRIDGE,)), 1, OBJECTIVE) == ([1, 2, 6, 7, 4, 5], OBJECTIVE)
+    assert _walk(_map(), 1, OBJECTIVE) == [1, 2, 3, 4, 5]
+    assert _walk(_map(broken=(BRIDGE,)), 1, OBJECTIVE) == [1, 2, 6, 7, 4, 5]
 
 
 def test_an_agent_on_a_lost_area_walks_off_it() -> None:
-    assert _walk(_map(broken=(BRIDGE,)), BRIDGE, OBJECTIVE) == ([3, 4, 5], OBJECTIVE)
+    assert _walk(_map(broken=(BRIDGE,)), BRIDGE, OBJECTIVE) == [3, 4, 5]
 
 
-def test_an_agent_with_no_walk_to_its_goal_walks_to_the_reachable_area_nearest_the_objective() -> None:
-    # The island has no walk; area 5 holds the objective, so the walk ends there.
-    assert _walk(_map(), 1, ISLAND) == ([1, 2, 3, 4, 5], OBJECTIVE)
-    # The lost bridge is no goal either: the walk goes round it to the objective.
-    assert _walk(_map(broken=(BRIDGE,)), 1, BRIDGE) == ([1, 2, 6, 7, 4, 5], OBJECTIVE)
+def test_a_lost_area_is_no_goal() -> None:
+    first, hops = _map(broken=(BRIDGE,)).stage_next_hops([BRIDGE], 0)
+    assert hops[0, 0] == -1
 
 
-def test_a_stage_without_an_objective_leaves_an_agent_with_no_walk_where_it_is() -> None:
+def test_the_walk_toward_the_objective_ends_at_the_reachable_area_nearest_to_it() -> None:
+    assert _objective_walk(_map(), 1) == ([1, 2, 3, 4, 5], OBJECTIVE)
+    assert _objective_walk(_map(broken=(BRIDGE,)), 1) == ([1, 2, 6, 7, 4, 5], OBJECTIVE)
+    # From the island, nothing nearer can be reached: the walk stays there.
+    assert _objective_walk(_map(), ISLAND) == ([ISLAND], ISLAND)
+
+
+def test_a_stage_without_an_objective_has_no_walk_toward_it() -> None:
     sim = _map()
     sim = replace(sim, stages=(replace(sim.stages[0], objective=None),))
-    _, hops, ends = sim.stage_walks([ISLAND], 0)
-    street = [i for i, a in enumerate(sim.areas) if a.id != ISLAND]
-    assert (hops[0, street] == -1).all()
-    assert (ends[0, street] == -1).all()
+    assert sim.objective_walks(0) is None
 
 
 def _go_to(area: int) -> Any:

@@ -175,37 +175,21 @@ def nearest_reachable(graph: WalkGraph, rank: npt.NDArray[np.int64]) -> npt.NDAr
     return np.array([best[mapping[a]] for a in range(count)], dtype=np.int64)
 
 
-def stage_walks(
-    graph: WalkGraph,
-    targets: npt.NDArray[np.int64],
-    removed: npt.NDArray[np.int64],
-    rank: npt.NDArray[np.int64] | None,
+def toward_nearest(
+    graph: WalkGraph, rank: npt.NDArray[np.int64]
 ) -> tuple[npt.NDArray[np.int32], npt.NDArray[np.int32], npt.NDArray[np.int32]]:
-    """`shortest_walks`' tables for one stage, plus the area index each walk ends in (-1 with no walk).
+    """For each area (by index): the first edge (an index into `SimMap.edges`, -1 when already there), the edge
+    count and the end area index of the quickest walk to the area it reaches with the lowest `rank`
+    (`nearest_reachable`).
 
-    The walks leave out the edges into the `removed` areas (`without_entries`). With a `rank` of the areas
-    (by distance to the stage's objective), an area with no walk to a target walks instead to the area it
-    reaches with the lowest rank (`nearest_reachable`), so an agent cut off from its goal heads for the
-    objective rather than standing still. Following such a walk edge by edge keeps the same end area: an
-    area on it reaches no more than the area before it, and still reaches that end."""
-    stage_graph = without_entries(graph, removed) if removed.size else graph
-    first, hops = shortest_walks(stage_graph, targets)
-    ends = np.where(hops >= 0, targets[:, None], -1).astype(np.int32)
-    lost = hops < 0
-    if rank is None or not lost.any():
-        return first, hops, ends
-    nearest = nearest_reachable(stage_graph, rank)
-    needed = np.unique(nearest[np.flatnonzero(lost.any(axis=0))])
-    near_first, near_hops = shortest_walks(stage_graph, needed)
-    # Only the lost columns read these rows; the others' nearest area may have no row.
-    row = np.minimum(np.searchsorted(needed, nearest), len(needed) - 1)
+    Following such a walk edge by edge keeps the same end area: an area on the walk reaches no more than the
+    area before it, and still reaches that end."""
+    nearest = nearest_reachable(graph, rank)
+    needed = np.unique(nearest)
+    first, hops = shortest_walks(graph, needed)
+    row = np.searchsorted(needed, nearest)
     columns = np.arange(graph.area_count)
-    fallback_first = near_first[row, columns]
-    fallback_hops = near_hops[row, columns]
-    first = np.where(lost, fallback_first[None, :], first).astype(np.int32)
-    hops = np.where(lost, fallback_hops[None, :], hops).astype(np.int32)
-    ends = np.where(lost, nearest.astype(np.int32)[None, :], ends).astype(np.int32)
-    return first, hops, ends
+    return first[row, columns], hops[row, columns], nearest.astype(np.int32)
 
 
 def encode(graph: WalkGraph, positions: npt.NDArray[np.int64], hops: npt.NDArray[np.int64]) -> npt.NDArray[np.void]:
