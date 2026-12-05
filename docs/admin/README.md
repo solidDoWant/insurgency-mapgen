@@ -25,6 +25,8 @@ The chart in `deploy/chart` deploys it. See [the chart page](build-service-chart
 
 The workers also ingest human traces from a bucket. See [the trace ingest page](trace-ingest.md).
 
+Before a full calibration run, run the smoke test. See [the calibration smoke test page](calibration-smoke.md).
+
 ## The corpus
 
 The corpus is the 13 official checkpoint maps. It is in `/workspace/corpus` on the persistent disk of the VM. The agents can only read it. Set `MAPGEN_CORPUS` to use another directory.

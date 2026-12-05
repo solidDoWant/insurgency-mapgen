@@ -1241,6 +1241,34 @@ def _sim_calibrate(arguments: argparse.Namespace) -> int:
     return 0
 
 
+def _sim_smoke(arguments: argparse.Namespace) -> int:
+    from mapgen.sim.smoke import (  # noqa: PLC0415
+        DEFAULT_PEAK_MIB,
+        DEFAULT_WALL_SECONDS,
+        MEMORY_ENV,
+        WALL_ENV,
+        SmokeError,
+        default_fixtures,
+        run_smoke,
+    )
+
+    try:
+        wall = arguments.wall_seconds or float(os.environ.get(WALL_ENV) or DEFAULT_WALL_SECONDS)
+        peak = arguments.peak_mib or float(os.environ.get(MEMORY_ENV) or DEFAULT_PEAK_MIB)
+        result = run_smoke(arguments.fixtures or default_fixtures(), wall, peak)
+    except (SmokeError, ValueError) as error:
+        print(f"mapgen: {error}", file=sys.stderr)
+        return 2
+    for failure in result.failures:
+        print(f"mapgen: smoke test failed: {failure}", file=sys.stderr)
+    device = "" if result.device_peak_mib is None else f", device peak {result.device_peak_mib:.0f} MiB"
+    print(
+        f"smoke {'passed' if result.passed else 'FAILED'}: {result.wall_seconds:.1f} s of {wall:.0f} s, "
+        f"peak {result.peak_mib:.0f} MiB of {peak:.0f} MiB{device}"
+    )
+    return 0 if result.passed else 1
+
+
 def _sim_calibrate_status(arguments: argparse.Namespace) -> int:
     """Name the inputs of a calibration report that have changed; exit 1 when there is one."""
     try:
@@ -1621,6 +1649,25 @@ def _add_sim_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParse
         ),
     )
     calibrate.set_defaults(handler=_sim_calibrate)
+    smoke = sim_commands.add_parser(
+        "smoke",
+        help="run a small calibration end to end and check its time and memory budgets",
+        description=(
+            "Calibrate three small fixture maps twice (the second run must read the simulator cache) and fail when "
+            "the run is wrong, takes longer than the wall-time budget or peaks above the memory budget. Run it "
+            "before a full calibration, in a fresh process."
+        ),
+    )
+    smoke.add_argument(
+        "--fixtures", type=Path, default=None, help="the tests/fixtures folder (default: the checkout's)"
+    )
+    smoke.add_argument(
+        "--wall-seconds", type=float, default=None, help="wall-time budget (default: $MAPGEN_SMOKE_WALL_SECONDS)"
+    )
+    smoke.add_argument(
+        "--peak-mib", type=float, default=None, help="peak memory budget in MiB (default: $MAPGEN_SMOKE_PEAK_MIB)"
+    )
+    smoke.set_defaults(handler=_sim_smoke)
     _add_confirm_parser(sim_commands)
     evolve = sim_commands.add_parser(
         "evolve",

@@ -60,7 +60,9 @@ SIM_TESTS := tests/sim tests/build/test_puppet_brain.py tests/generate/test_sim_
 SIM_SLOW_TESTS := tests/sim/test_calibrate.py
 # The slow solver property tests run in their own stage (`solve`), in parallel with `unit`.
 SOLVE_TESTS := tests/generate/test_solvers.py tests/generate/test_held_territory.py
-SPLIT_IGNORE := $(foreach t,$(SIM_TESTS) $(SOLVE_TESTS),--ignore=$(t))
+# The calibration smoke run plays the whole `mapgen sim calibrate` command; it has its own master-only stage (`calibrate-smoke`).
+SMOKE_TESTS := tests/smoke
+SPLIT_IGNORE := $(foreach t,$(SIM_TESTS) $(SOLVE_TESTS) $(SMOKE_TESTS),--ignore=$(t))
 SIM_FAST_IGNORE := $(foreach t,$(SIM_SLOW_TESTS),--ignore=$(t))
 PYTEST_ARGS = -n $(PYTEST_WORKERS) --dist worksteal --timeout=$(TEST_TIMEOUT) -m "not corpus and not service and not real_run" --durations=10
 
@@ -89,6 +91,11 @@ test-sim-py: ## Run the JAX simulator tests except the slowest files (the CI `si
 test-sim-slow-py: ## Run only the slowest JAX simulator test files (the CI `sim-slow` stage).
 	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" uv sync --locked
 	./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) --dist loadgroup $(SIM_SLOW_TESTS)
+
+.PHONY: test-smoke-py
+test-smoke-py: ## Run only the calibration smoke test (the CI `calibrate-smoke` stage).
+	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" uv sync --locked
+	./scripts/ci/timed.sh pytest $(UV_RUN) pytest -p no:xdist --timeout=300 -m "not corpus and not service and not real_run" $(SMOKE_TESTS)
 
 .PHONY: test-solve-py
 test-solve-py: ## Run only the slow solver property tests (the CI `solve` stage).
