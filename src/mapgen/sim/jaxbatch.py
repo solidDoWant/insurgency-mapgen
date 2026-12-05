@@ -88,6 +88,8 @@ from mapgen.sim.core import (
     expand_route,
 )
 from mapgen.sim.engagement import DEFAULT_PARAMS
+from mapgen.sim.guns import Gun
+from mapgen.sim.jaxguns import gun_state, gun_tables, gun_tick
 from mapgen.sim.map import Movement, SimMap, crouch_only
 from mapgen.sim.policy import DECISION_STEP, TeamObservations, TeamOrders
 from mapgen.sim.settings import ROUND_SERVER, EngagementParams, GameSettings
@@ -1355,12 +1357,21 @@ class JaxCheckpointRules:
         return dumps(self.document(batch))
 
 
+# The prefix of the gun state's keys (`mapgen.sim.jaxguns`) in the engagement hook's state.
+_GUN: Final = "gun_"
+
+
 class JaxEngagement:
     """The engagement model of `mapgen.sim.engagement` as a JAX hook, with every target fully exposed.
 
     `reactions` (seconds) and `rate_scales` (a multiplier on the kill rate), one per agent, replace the
     shared reaction time and scale one side's aim, as the stock-defender model gives the defenders their
-    own; they are loop inputs, so new values reuse the compiled loop. Create one for each batch."""
+    own; they are loop inputs, so new values reuse the compiled loop. Create one for each batch.
+
+    `guns`, one `mapgen.sim.guns.Gun` per agent, adds fire cycles, magazines and reloads
+    (`mapgen.sim.jaxguns`): a shooter then fires only the rounds its gun lets it, and each round kills
+    with `1 - exp(-rate * cycle)`, so under sustained fire the kill rate is the model's rate. Without
+    `guns` a shooter kills at the model's rate with no ammunition."""
 
     def __init__(
         self,
@@ -1369,18 +1380,21 @@ class JaxEngagement:
         *,
         reactions: Sequence[float] | None = None,
         rate_scales: Sequence[float] | None = None,
+        guns: Sequence[Gun] | None = None,
     ) -> None:
         known = {name for name, _ in params.base_rate}
         for weapon in weapons:
             if weapon not in known:
                 raise ValueError(f"weapon class {weapon!r} is not one of {sorted(known)}")
-        for name, values in (("reactions", reactions), ("rate_scales", rate_scales)):
+        for name, values in (("reactions", reactions), ("rate_scales", rate_scales), ("guns", guns)):
             if values is not None and len(values) != len(weapons):
                 raise ValueError(f"the engagement model needs one of {name} for each agent")
         self.weapons = tuple(weapons)
         self.params = params
         self.reactions = None if reactions is None else tuple(float(v) for v in reactions)
         self.rate_scales = None if rate_scales is None else tuple(float(v) for v in rate_scales)
+        self.guns = None if guns is None else tuple(guns)
+        self._guns = None if self.guns is None else gun_tables(self.guns)
 
     def setup(self, batch: JaxBatch) -> State:
         count = len(batch.agents)
@@ -1400,7 +1414,10 @@ class JaxEngagement:
         reactions = self.reactions or (p.reaction_time,) * count
         self._ready_at = jnp.asarray([r - TICK / 2 for r in reactions], f)
         rounds = batch.alive.shape[0]
-        return {"visible_for": np.zeros((rounds, count, count), dtype=np.float32)}
+        own: State = {"visible_for": np.zeros((rounds, count, count), dtype=np.float32)}
+        if self.guns is not None and self._guns is not None:
+            own.update({_GUN + k: v for k, v in gun_state(self.guns, self._guns, rounds).items()})
+        return own
 
     def tick(self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any) -> tuple[State, State]:
         visible_for = jnp.where(sight, own["visible_for"] + TICK, 0.0)
@@ -1413,13 +1430,29 @@ class JaxEngagement:
         d = jnp.sqrt(jnp.take_along_axis(squared, nearest[:, None], axis=1)[:, 0])
         target = jnp.where(self._crouch_only[core["area_index"]], self._crouch_target, self._target)
         rate = self._rate * self._shooter * target[nearest] / (1 + (d / self._half) ** 2)
-        chance = jnp.where(has, 1 - jnp.exp(-rate * TICK), 0.0)
+        after: State = {"visible_for": visible_for}
+        if self._guns is None:
+            exposure = jnp.full(len(self.weapons), TICK, jnp.float32)
+        else:
+            guns = gun_tick(
+                self._guns,
+                {k[len(_GUN) :]: v for k, v in own.items() if k.startswith(_GUN)},
+                alive=core["alive"],
+                aiming=has & ~core["round_over"],
+                sees=sight.any(axis=1),
+                live=~core["round_over"],
+                tick=tick,
+            )
+            after.update({_GUN + k: v for k, v in guns.items()})
+            has = has & (guns["shots"] > 0)
+            exposure = guns["shots"].astype(jnp.float32) * self._guns.cycle
+        chance = jnp.where(has, 1 - jnp.exp(-rate * exposure), 0.0)
         shot = has & (jax.random.uniform(key, (len(self.weapons),)) < chance) & ~core["round_over"]
         hits = jnp.zeros(len(self.weapons), bool).at[nearest].max(shot)
-        return {**core, "alive": core["alive"] & ~hits}, {"visible_for": visible_for}
+        return {**core, "alive": core["alive"] & ~hits}, after
 
     def trace_key(self) -> Hashable:
-        return len(self.weapons)
+        return (len(self.weapons), self._guns is not None)
 
 
 def agent_squared_distances(positions: Any) -> Any:
