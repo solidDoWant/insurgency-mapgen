@@ -426,6 +426,7 @@ char COST_NAMES[][] = {"run_cmd", "game_frame"};
 
 #include "mapgen_bullet.inc"
 #include "mapgen_grenade.inc"
+#include "mapgen_door.inc"
 #include "mapgen_fire_control.inc"
 
 public void OnPluginStart()
