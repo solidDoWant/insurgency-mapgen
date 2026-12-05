@@ -1579,6 +1579,41 @@ def test_a_puppet_that_dies_in_a_try_is_respawned_and_its_step_ends_with_the_rea
     assert "`mapgen_puppet measure_died uid=U kind=K weapon=W cause=C seconds=S detonated=D`" in readme
 
 
+def test_a_death_try_counts_only_its_own_kill_as_planned() -> None:
+    grenade = (SOURCEMOD / "mapgen_grenade.inc").read_text()
+    died = _function_body(grenade, "void MeasurePuppetDied(int client, const char[] cause)")
+    guard = died[: died.index("return;")]
+    # A death in a death try before the plugin's kill (a fire still burning at the station while the
+    # puppet is equipped) must end the step, or the dead puppet stalls the run.
+    assert "(g_tryKind[g_measureTry] == MEASURE_GRENADE_DEATH && g_grenadeDeathAt >= 0.0)" in guard
+    act = _function_body(grenade, "void GrenadeDeathAct(int client, int &buttons, float now)")
+    assert act.index("g_grenadeDeathAt = now;") < act.index("ForcePlayerSuicide(client);")
+
+
+def test_a_grenade_try_waits_for_a_clear_station_before_it_goes_there() -> None:
+    measure = _measure_source()
+    run = _function_body(measure, _MEASURE_RUN)
+    teleport = run[run.index("if (g_measureState == MEASURE_TELEPORT)") :]
+    wait = teleport.index("if (GrenadeWaitClear(client, now))")
+    assert (
+        wait < teleport.index("return Plugin_Changed;", wait) < teleport.index("TeleportEntity(client, g_tryStation[t]")
+    )
+    grenade = (SOURCEMOD / "mapgen_grenade.inc").read_text()
+    body = _function_body(grenade, "bool GrenadeWaitClear(int client, float now)")
+    assert "if (!GrenadeKind(g_tryKind[t]))" in body
+    assert "bool near = GrenadeNear(g_tryStation[t]);" in body
+    assert "if (near && waited < MEASURE_GRENADE_CLEAR_LIMIT)" in body
+    assert body.index("if (near && waited < MEASURE_GRENADE_CLEAR_LIMIT)") < body.index(
+        "mapgen_puppet measure_clear uid=%d weapon=%s seconds=%.4f clear=%d"
+    )
+    near = _function_body(grenade, "bool GrenadeNear(const float point[3])")
+    assert 'StrContains(name, "grenade_") != 0 && !GrenadeFireName(name)' in near
+    assert "GetVectorDistance(origin, point) <= MEASURE_GRENADE_CLEAR" in near
+    assert "g_grenadeClearSince = -1.0;" in _function_body(grenade, "void GrenadeAddTries()")
+    readme = (SOURCEMOD / "README.md").read_text()
+    assert "`mapgen_puppet measure_clear uid=U weapon=W seconds=S clear=C`" in readme
+
+
 def test_a_reload_try_tops_up_the_reserve_and_presses_reload_once_the_weapon_is_ready() -> None:
     measure = _measure_source()
     run = _function_body(measure, _MEASURE_RUN)

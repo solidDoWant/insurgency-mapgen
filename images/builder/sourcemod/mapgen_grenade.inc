@@ -52,6 +52,12 @@
 #define MEASURE_GRENADE_DROP_SECONDS 0.1
 // How long after an unplanned death of the measuring puppet the plugin respawns it and ends the step.
 #define MEASURE_DEATH_RESPAWN_SECONDS 0.5
+// How near the station a grenade or a fire must be to keep a grenade try from going there, how often
+// the wait looks again, and the longest it waits. A fire throwable that went off at the station (a
+// cancel or a death try) burns on, and a puppet sent into it dies before its try begins.
+#define MEASURE_GRENADE_CLEAR 512.0
+#define MEASURE_GRENADE_CLEAR_POLL 0.25
+#define MEASURE_GRENADE_CLEAR_LIMIT 60.0
 // The reserve a grenade try gives the puppet of the throwable's ammo type: one throwable, as a kit
 // carries it.
 #define MEASURE_GRENADE_RESERVE 1
@@ -89,6 +95,9 @@ int g_grenadeTeammateHealth = 0;
 int g_grenadeDamage = 0;
 bool g_grenadeDropped = false;
 int g_grenadeFiresBefore = 0;
+// The wait for a clear station: when it began (-1 when no wait runs) and when it looks again.
+float g_grenadeClearSince = -1.0;
+float g_grenadeClearNext = 0.0;
 
 void GrenadeCreateConVars()
 {
@@ -117,6 +126,8 @@ void GrenadeAdd(int kind, const float station[3], int input, float cook, const c
 // and the deaths.
 void GrenadeAddTries()
 {
+    // A wait cut short by a round end starts again.
+    g_grenadeClearSince = -1.0;
     float station[3];
     if (!MeasureStation("measure_slide", station))
     {
@@ -268,6 +279,12 @@ bool GrenadeListed(ConVar convar, const char[] weapon)
     return false;
 }
 
+// Whether a classname names a fire.
+bool GrenadeFireName(const char[] name)
+{
+    return StrContains(name, "fire", false) != -1 || StrContains(name, "flame", false) != -1 || StrContains(name, "inferno", false) != -1;
+}
+
 // The entities whose classname names a fire.
 int GrenadeFires()
 {
@@ -279,12 +296,77 @@ int GrenadeFires()
         {
             continue;
         }
-        if (StrContains(name, "fire", false) != -1 || StrContains(name, "flame", false) != -1 || StrContains(name, "inferno", false) != -1)
+        if (GrenadeFireName(name))
         {
             count++;
         }
     }
     return count;
+}
+
+// Whether a grenade (a classname that starts with "grenade_", whoever owns it) or a fire is within
+// MEASURE_GRENADE_CLEAR units of `point`.
+bool GrenadeNear(const float point[3])
+{
+    char name[64];
+    float origin[3];
+    for (int entity = MaxClients + 1; entity < GetMaxEntities(); entity++)
+    {
+        if (!IsValidEntity(entity) || !GetEntityClassname(entity, name, sizeof(name)))
+        {
+            continue;
+        }
+        if (StrContains(name, "grenade_") != 0 && !GrenadeFireName(name))
+        {
+            continue;
+        }
+        if (!HasEntProp(entity, Prop_Send, "m_vecOrigin"))
+        {
+            continue;
+        }
+        GetEntPropVector(entity, Prop_Send, "m_vecOrigin", origin);
+        if (GetVectorDistance(origin, point) <= MEASURE_GRENADE_CLEAR)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Whether a grenade try must wait before it goes to its station: a grenade or a fire of a try before
+// is still near it. The wait ends when the station is clear or after MEASURE_GRENADE_CLEAR_LIMIT game
+// seconds, and a wait that ran writes measure_clear with how long it took, so the burn time is
+// measured, not assumed. A puppet that still dies at the station ends its step with the reason died.
+bool GrenadeWaitClear(int client, float now)
+{
+    int t = g_measureTry;
+    if (!GrenadeKind(g_tryKind[t]))
+    {
+        return false;
+    }
+    if (g_grenadeClearSince >= 0.0 && now < g_grenadeClearNext)
+    {
+        return true;
+    }
+    bool near = GrenadeNear(g_tryStation[t]);
+    if (g_grenadeClearSince < 0.0)
+    {
+        if (!near)
+        {
+            return false;
+        }
+        g_grenadeClearSince = now;
+    }
+    float waited = now - g_grenadeClearSince;
+    if (near && waited < MEASURE_GRENADE_CLEAR_LIMIT)
+    {
+        g_grenadeClearNext = now + MEASURE_GRENADE_CLEAR_POLL;
+        return true;
+    }
+    LogToGame("mapgen_puppet measure_clear uid=%d weapon=%s seconds=%.4f clear=%d",
+        GetClientUserId(client), g_tryWeapon[t], waited, !near);
+    g_grenadeClearSince = -1.0;
+    return false;
 }
 
 // Whether an entity whose classname starts with "grenade_" belongs to `client`: a live grenade.
@@ -564,8 +646,10 @@ public Action Timer_GrenadeDeathEnd(Handle timer, int userid)
     return Plugin_Stop;
 }
 
-// The measuring puppet died in a try that does not kill it on purpose (every try but a death try): for
-// example a cancel try whose switch the game refused, so the puppet kept holding the armed throwable.
+// The measuring puppet died, and not by the kill of a death try (a death try kills it once it held the
+// armed throwable, and ends from its own timer). For example a cancel try whose switch the game
+// refused, so the puppet kept holding the armed throwable, or a fire still burning at the station
+// while the next try equips the puppet.
 // A dead puppet sends no commands, so neither the try nor its timeout would end and the run would stall.
 // The measure_died line names the game's cause, the seconds since the pin pull (a grenade try that
 // acts) or since the try began, and whether the throwable went off; then a timer respawns the puppet
@@ -573,7 +657,7 @@ public Action Timer_GrenadeDeathEnd(Handle timer, int userid)
 void MeasurePuppetDied(int client, const char[] cause)
 {
     if (client == 0 || client != g_measureClient || g_measureState == MEASURE_DONE
-        || g_tryKind[g_measureTry] == MEASURE_GRENADE_DEATH)
+        || (g_tryKind[g_measureTry] == MEASURE_GRENADE_DEATH && g_grenadeDeathAt >= 0.0))
     {
         return;
     }
