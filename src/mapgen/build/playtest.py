@@ -20,6 +20,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from mapgen.build import theater
 from mapgen.build.friendly_fire import friendly_fire
 from mapgen.build.models import (
     DIRECTOR_CACHE_RANGE,
@@ -27,6 +28,7 @@ from mapgen.build.models import (
     DIRECTOR_WAVE_SECONDS,
     GameRound,
     RoundResult,
+    TheaterRecord,
 )
 from mapgen.build.puppet_rack import count_puppet_racks
 from mapgen.build.puppet_stuck import count_puppet_stuck
@@ -866,6 +868,16 @@ def patch_version(server_root: Path) -> str | None:
         return None
     m = _PATCH.search(text)
     return None if m is None else m[1]
+
+
+def theater_record(server_root: Path) -> TheaterRecord | None:
+    """The merged hash of the stock theater the server loads (no theater override is set), or ``None`` when
+    the archive cannot be read."""
+    archive = server_root / GAME / theater.VPK_NAME
+    try:
+        return TheaterRecord(theater.load_path(archive).merged_sha256(), theater.VPK_NAME)
+    except (OSError, theater.TheaterError):
+        return None
 
 
 def artifact_names(map_name: str) -> frozenset[str]:
