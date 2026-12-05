@@ -53,6 +53,11 @@ FAKE = """
     summaries = sorted(
         "summary.json" for m in engine.iterdir() for r in m.iterdir() if (r / "summary.json").is_file()
     )
+    if os.environ.get("FAKE_FIT"):
+        out.with_name("calibration.fit.json").write_text("{}")
+    if os.environ.get("FAKE_REPORT_FAIL"):
+        print("MemoryError")
+        sys.exit(1)
     out.write_text(json.dumps({
         "args": args[3:], "seen": seen, "summaries": summaries,
         "jax_platforms": os.environ.get("JAX_PLATFORMS"), "xla_flags": os.environ.get("XLA_FLAGS"),
@@ -377,3 +382,52 @@ def test_an_activity_timeout_is_named_in_the_failure_reason(kind: TimeoutType, w
     reason = activity_error_reason(exc)
     assert reason.startswith("calibrate timed out: ")
     assert words in reason
+
+
+def test_a_fit_saved_before_a_failing_report_is_listed_in_the_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    worker_paths = paths(tmp_path)
+    for build_id in (BASELINE_A, BASELINE_B):
+        make_baseline(worker_paths.artifacts_root, build_id)
+    monkeypatch.setenv("FAKE_FIT", "1")
+    monkeypatch.setenv("FAKE_REPORT_FAIL", "1")
+    result = asyncio.run(ActivityEnvironment().run(BuildActivities(worker_paths).calibrate, job()))
+    assert result.status == "failed"
+    assert result.files == ["calibration.fit.json"]
+
+
+def test_a_calibration_from_a_saved_fit_passes_its_path_to_the_command(tmp_path: Path) -> None:
+    worker_paths = paths(tmp_path)
+    root = worker_paths.artifacts_root
+    for build_id in (BASELINE_A, BASELINE_B):
+        make_baseline(root, build_id)
+    earlier = "build-01EARLIER00000000000000DDD"
+    (root / earlier).mkdir()
+    (root / earlier / "calibration.fit.json").write_text("{}")
+    request = job()
+    request.fit_from = earlier
+    result = asyncio.run(ActivityEnvironment().run(BuildActivities(worker_paths).calibrate, request))
+    assert result.status == "ok"
+    args = json.loads((root / CALIBRATION / "calibration.json").read_text())["args"]
+    assert args[args.index("--fit-from") + 1] == str(root / earlier / "calibration.fit.json")
+
+
+def test_the_gateway_refuses_a_fit_from_an_unknown_build_a_build_without_a_fit_and_a_bad_id(tmp_path: Path) -> None:
+    root = tmp_path / "artifacts"
+    root.mkdir()
+    make_baseline(root, BASELINE_A)
+    without = "build-01NOFIT0000000000000000EEE"
+    (root / without).mkdir()
+    (root / without / "request.json").write_text(json.dumps({"kind": "calibrate", "map_name": "calibration"}))
+
+    async def go() -> None:
+        env = await start_test_server()
+        async with env, TestClient(TestServer(create_app(env.client, TOKEN, root))) as http:
+            baselines = {"ministry_coop": {"a": BASELINE_A}}
+            for fit_from in ("build-01UNKNOWN0000000000000000", without, "../" + BASELINE_A, BASELINE_A):
+                resp = await _post(http, {"baselines": baselines, "fit_from": fit_from})
+                assert resp.status == 400, fit_from
+        assert sorted(p.name for p in root.iterdir()) == sorted([BASELINE_A, without])
+
+    asyncio.run(go())

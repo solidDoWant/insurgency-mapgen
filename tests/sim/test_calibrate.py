@@ -29,6 +29,7 @@ from mapgen.sim.calibrate import (
     km_median,
     load_engine_runs,
     next_estimate,
+    read_fit,
     read_kills,
     simulate,
     simulate_many,
@@ -36,6 +37,7 @@ from mapgen.sim.calibrate import (
     tau,
     timing_path,
     warm_population,
+    write_fit,
     write_timing,
 )
 from mapgen.sim.jaxbatch import clear_loop_cache, loop_traces
@@ -91,8 +93,18 @@ def build(root: Path) -> list[MapInput]:
 FIT_CHUNK = 8
 
 
-def quick(maps: list[MapInput]) -> Any:
-    return calibrate(maps, rounds=3, fit_rounds=2, max_iterations=1, population=2, held_out=2, fit_chunk=FIT_CHUNK)
+def quick(maps: list[MapInput], **more: Any) -> Any:
+    return calibrate(
+        maps, rounds=3, fit_rounds=2, max_iterations=1, population=2, held_out=2, fit_chunk=FIT_CHUNK, **more
+    )
+
+
+def quick_fit(maps: list[MapInput]) -> dict[str, Any]:
+    """The fit document a quick calibration hands out when its fit ends."""
+    fits: list[dict[str, Any]] = []
+    quick(maps, on_fit=fits.append)
+    assert len(fits) == 1
+    return fits[0]
 
 
 @pytest.fixture(scope="module")
@@ -980,3 +992,69 @@ def test_fit_batches_are_sized_from_the_measured_memory_after_the_first(
     # The first batch follows the plan (2000 // 1000); the next follow the measurement (2000 // 130).
     assert sizes[0] == 2
     assert all(size == min(budget // math.ceil(measured_each * 1.3), count) for size in sizes[1:])
+
+
+@pytest.mark.xdist_group("calibrate_report")
+def test_the_fit_is_saved_before_the_report_and_survives_a_failing_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    saved = tmp_path / "out" / "calibration.fit.json"
+
+    def broken(*args: Any, **kwargs: Any) -> Any:
+        assert saved.is_file()
+        raise MemoryError("report ran out of memory")
+
+    monkeypatch.setattr(calibrate_module, "simulate", broken)
+    with pytest.raises(MemoryError):
+        quick(build(tmp_path / "maps"), on_fit=lambda fit: write_fit(fit, saved))
+    assert read_fit(json.loads(saved.read_text()))["fit"]["parameters"][0]["name"] == PARAMETERS[0][0]
+    assert not list(saved.parent.glob("*.tmp"))
+
+
+@pytest.mark.xdist_group("calibrate_report")
+def test_the_fit_file_has_identical_bytes_across_two_runs(tmp_path: Path) -> None:
+    first = quick_fit(build(tmp_path / "a"))
+    second = quick_fit(build(tmp_path / "b"))
+    assert dumps(first) == dumps(second)
+    assert first["schema"] == {"name": "sim-calibration-fit", "version": 1}
+
+
+@pytest.mark.xdist_group("calibrate_report")
+def test_a_report_from_a_saved_fit_equals_the_report_of_a_full_run(tmp_path: Path, report: Any) -> None:
+    fit = json.loads(dumps(quick_fit(build(tmp_path / "a"))))
+    maps = build(tmp_path / "b")
+    assert dumps(quick(maps, fit_from=fit)) == dumps(report)
+
+
+@pytest.mark.xdist_group("calibrate_report")
+def test_a_fit_file_of_another_parameter_list_or_schema_version_is_refused(tmp_path: Path) -> None:
+    fit = json.loads(dumps(quick_fit(build(tmp_path / "a"))))
+    renamed = json.loads(json.dumps(fit))
+    renamed["fit"]["parameters"][0]["name"] = "something_else"
+    shorter = json.loads(json.dumps(fit))
+    del shorter["fit"]["parameters"][-1]
+    newer = {**fit, "schema": {"name": "sim-calibration-fit", "version": 2}}
+    bad_files: list[Any] = [renamed, shorter, newer, {"schema": {"name": "sim-calibration", "version": 1}}, []]
+    for bad in bad_files:
+        with pytest.raises(CalibrationError):
+            read_fit(bad)
+
+
+def test_the_command_reports_a_mismatched_fit_file_as_an_error_not_a_traceback(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from mapgen.cli import main  # noqa: PLC0415
+
+    fit = tmp_path / "fit.json"
+    fit.write_text(
+        json.dumps(
+            {
+                "schema": {"name": "sim-calibration-fit", "version": 1},
+                "fit": {"parameters": [{"name": "x", "fitted": 1.0}]},
+            }
+        )
+    )
+    assert main(["sim", "calibrate", str(tmp_path), "--fit-from", str(fit), "--out", str(tmp_path / "r.json")]) == 1
+    assert "parameter list changed" in capsys.readouterr().err
+    fit.write_text("{")
+    assert main(["sim", "calibrate", str(tmp_path), "--fit-from", str(fit), "--out", str(tmp_path / "r.json")]) == 1

@@ -1734,7 +1734,16 @@ class BuildActivities:
             except cj.CalibrateError as exc:
                 raise ApplicationError(str(exc), non_retryable=True) from exc
             report = folder / cj.CALIBRATE_REPORT
-            command = [*self.paths.calibrate_command, *cj.arguments(request, engine_dir, report, self.paths.corpus)]
+            fit_from = None
+            if request.fit_from is not None:
+                try:
+                    fit_from = cj.fit_file(self.paths.artifacts_root, request.fit_from)
+                except cj.CalibrateError as exc:
+                    raise ApplicationError(str(exc), non_retryable=True) from exc
+            command = [
+                *self.paths.calibrate_command,
+                *cj.arguments(request, engine_dir, report, self.paths.corpus, fit_from),
+            ]
             began = self.clock()
             process = await _start(
                 *command,
@@ -1753,11 +1762,14 @@ class BuildActivities:
             seconds = self.clock() - began
         peak = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss / 1024
         result = CalibrateResult(status="ok", fit_seconds=round(seconds, 1), peak_rss_mib=round(peak, 1), cores=cores)
+        # The fit file is saved when the fit ends, so it is there when the report later fails.
+        saved = [cj.CALIBRATE_FIT] if (folder / cj.CALIBRATE_FIT).is_file() else []
         if process.returncode != 0 or not report.is_file():
             result.status = "failed"
             result.errors = [cj.exit_reason(process.returncode), *tail]
+            result.files = saved
             return result
-        result.files = [cj.CALIBRATE_REPORT]
+        result.files = [cj.CALIBRATE_REPORT, *saved]
         return result
 
     @activity.defn(name="write_summary")
