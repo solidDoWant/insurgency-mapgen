@@ -218,7 +218,7 @@ def test_groups_pick_their_routes_at_the_python_rates() -> None:
     step = _step(0.0, ATTACKERS, 8, 1)
     python.act_batch(step)
     fn = scripted_attackers(attack_tables(sim, RouteBook(params)))
-    _, state = _call(fn, _batched(attack_state(6, 1)), params, step, 0)
+    _, state = _call(fn, _batched(attack_state(6, 1, 1)), params, step, 0)
     # One sample per group of three: its first member's route.
     python_routes = python.commander.route[:, ::3]
     port_routes = np.asarray(state.route)[:, ::3]
@@ -231,7 +231,7 @@ def test_engaged_attackers_keep_walking_at_the_python_aggression_rate() -> None:
     params = ScriptedParams(aggression=0.6, reaction=0.3)
     python = BatchAttackers(sim, RouteBook(params), _seeds())
     fn = scripted_attackers(attack_tables(sim, RouteBook(params)))
-    state = _batched(attack_state(6, 1))
+    state = _batched(attack_state(6, 1, 1))
     for number, time in ((0, 0.0), (5, 0.5)):
         step = _step(time, ATTACKERS, 8, 1, enemy=7)
         commands = python.act_batch(step)
@@ -319,7 +319,12 @@ def test_attackers_sweep_the_objective_for_a_defender_who_stops_the_capture_out_
         mesh=OPEN_AIR,
     )
     batch.run()
-    assert not np.isnan(rules.stage_done).any()
+    # The hidden defenders are found in every round: the attackers take the stage, or they walk into the
+    # defenders' area and the fight there kills them all. Without a sweep they stand at area 8 alive.
+    taken = ~np.isnan(rules.stage_done[:, 0])
+    fought_out = ~batch.alive[:, :4].any(axis=1)
+    assert (taken | fought_out).all()
+    assert taken.any()
 
 
 def _sweep_map() -> SimMap:

@@ -93,7 +93,7 @@ class AttackState(NamedTuple):
     group_route: Any  # S x P: the route of (stage, group), -1 before the group's first member asks
     zone_seen_at: Any  # S x Z: when an attacker last saw each zone area of the stage, -inf before (team-wide)
     sweep_target: Any  # the zone slot the bot sweeps to, -1 for none
-    sweep_picked: Any  # when it picked that slot
+    sweep_picked: Any  # when that slot was last seen at the moment the bot picked it, -inf for unseen
     sweep_from: Any  # the zone slot the bot last stood in, -1 before (its route's end counts)
 
 
@@ -256,7 +256,7 @@ def attack_state(players: int, stages: int, zone_width: int) -> AttackState:
         group_route=jnp.full((max(stages, 1), players), -1, jnp.int32),
         zone_seen_at=jnp.full((max(stages, 1), max(zone_width, 1)), -jnp.inf, jnp.float32),
         sweep_target=jnp.full(players, -1, jnp.int32),
-        sweep_picked=jnp.zeros(players, jnp.float32),
+        sweep_picked=jnp.full(players, -jnp.inf, jnp.float32),
         sweep_from=jnp.full(players, -1, jnp.int32),
     )
 
@@ -415,7 +415,7 @@ class Sweep(NamedTuple):
 
     seen_at: Any  # S x Z
     target: Any  # P
-    picked: Any  # P
+    picked: Any  # P: the target's seen time at the pick
     source: Any  # P
 
 
@@ -423,7 +423,7 @@ def _sweep(
     tables: AttackTables, obs: TeamObservations, st: AttackState, *, begin: Any, sweeping: Any, route: Any
 ) -> Sweep:
     """The zone sweep: every living attacker marks the zone areas it sees; then each sweeping bot, in player
-    order, that has no target, or whose target was seen after it picked it, picks the zone area seen longest
+    order, that has no target, stands in it, or whose unseen target was seen, picks the zone area seen longest
     ago (an area never seen first), nearest by walking distance, the lowest area id on a tie, among the areas
     it can walk to that no other bot is heading for (any area when all are taken)."""
     now = obs.time
@@ -434,7 +434,7 @@ def _sweep(
     zone = tables.zone[stage, :width]
     valid = zone >= 0
     ids = tables.area_ids
-    index = jnp.clip(jnp.searchsorted(ids, obs.nav_area), 0, ids.shape[0] - 1)
+    index = jnp.clip(jnp.searchsorted(ids, obs.nav_area, method="compare_all"), 0, ids.shape[0] - 1)
     known = ids[index] == obs.nav_area
     sees = (
         tables.sees_zone[stage, index, :width] & (known & live & (obs.objective_index >= 0))[:, None] & valid[None, :]
@@ -450,9 +450,11 @@ def _sweep(
     cost = jnp.where((source >= 0)[:, None], from_zone, from_end)
 
     target = jnp.where(begin | ~sweeping, -1, st.sweep_target)
-    picked = st.sweep_picked
-    stale = (target < 0) | (row[jnp.maximum(target, 0)] > picked)
-    need = sweeping & stale
+    safe = jnp.maximum(target, 0)
+    # A bot picks again when it stands in its target, or when its target was unseen and now is seen.
+    reached = obs.nav_area == zone[safe]
+    found = jnp.isneginf(st.sweep_picked) & (row[safe] > -jnp.inf)
+    need = sweeping & ((target < 0) | reached | found)
     slots = jnp.arange(zone.shape[0])
 
     def pick(i: Any, chosen: Any) -> Any:
@@ -468,8 +470,11 @@ def _sweep(
         best = jnp.where(cand.any(), jnp.argmax(cand), -1).astype(jnp.int32)
         return jnp.where(need[i], chosen.at[i].set(best), chosen)
 
-    target = jax.lax.fori_loop(0, target.shape[0], pick, target.astype(jnp.int32))
-    picked = jnp.where(need, now, picked)
+    # The team is a few players: a Python loop unrolls, where a device loop would cost the GPU a copy a pass.
+    target = target.astype(jnp.int32)
+    for i in range(target.shape[0]):
+        target = pick(i, target)
+    picked = jnp.where(need, row[jnp.maximum(target, 0)], st.sweep_picked)
     return Sweep(seen_at, target, picked, source)
 
 
