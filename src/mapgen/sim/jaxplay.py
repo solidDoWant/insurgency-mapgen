@@ -17,7 +17,7 @@ matrix is built once from the mesh when the map has none.
 
 from __future__ import annotations
 
-from collections.abc import Hashable, Mapping, Sequence
+from collections.abc import Callable, Hashable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final
 
@@ -172,8 +172,10 @@ def prepare(
     sanity: SanitySettings = DEFAULT_SANITY,
     reactions: Mapping[int, float] | None = None,
     rate_scales: Mapping[int, float] | None = None,
+    bucket: Callable[[int], int] | None = None,
 ) -> Played:
-    """The batch `play` plays, with its hooks and probes set up and not yet played; the arguments are `play`'s."""
+    """The batch `play` plays, with its hooks and probes set up and not yet played; the arguments are `play`'s.
+    `bucket` pads the map's axes and tables to bucket lengths (`JaxBatch`), so maps of other sizes can share a loop."""
     agents = spawn_agents(sim, attackers, defenders)
     hook = policies(len(agents))
     teams = [spec.team for spec in agents]
@@ -194,6 +196,7 @@ def prepare(
         time_limit=rules.time_limit if time_limit is None else time_limit,
         hooks=(hook, engage, rules, *probes, watch),
         ends_on_arrival=False,
+        bucket=bucket,
     )
     return Played(batch, rules, hook, tuple(probes), watch)
 
