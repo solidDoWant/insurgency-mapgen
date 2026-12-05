@@ -56,15 +56,7 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
             item.add_marker(skip)
 
 
-@pytest.fixture(autouse=True, scope="module")
-def free_compiled_loops() -> Iterator[None]:
-    """Drop the module's compiled JAX loops when it ends.
-
-    Each cached loop keeps its first batch alive (the map, its ray matrix), so a pytest worker
-    that runs many simulator modules would otherwise hold dozens of them at once. Later modules
-    still reuse the compiles through JAX's on-disk cache.
-    """
-    yield
+def _release_compiled_loops() -> None:
     if "mapgen.sim.jaxbatch" not in sys.modules:
         return
     import jax  # noqa: PLC0415
@@ -74,6 +66,29 @@ def free_compiled_loops() -> Iterator[None]:
     clear_loop_cache()
     jax.clear_caches()  # type: ignore[no-untyped-call]
     gc.collect()
+
+
+@pytest.fixture(autouse=True, scope="module")
+def free_compiled_loops() -> Iterator[None]:
+    """Drop the module's compiled JAX loops when it ends.
+
+    Each cached loop keeps its first batch alive (the map, its ray matrix), so a pytest worker
+    that runs many simulator modules would otherwise hold dozens of them at once. Later modules
+    still reuse the compiles through JAX's on-disk cache.
+    """
+    yield
+    _release_compiled_loops()
+
+
+@pytest.fixture
+def free_compiled_loops_each_test() -> Iterator[None]:
+    """Drop the compiled JAX loops after every test of a module that opts in.
+
+    For modules whose tests each compile their own loops: kept until the module ends, they
+    pile up to more than the biggest single test needs.
+    """
+    yield
+    _release_compiled_loops()
 
 
 @pytest.fixture(scope="session")
