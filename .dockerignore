@@ -19,6 +19,7 @@
 !images/builder/sourcemod/mapgen_seating.inc
 !images/builder/sourcemod/mapgen_drive.inc
 !images/builder/sourcemod/mapgen_grenade.inc
+!images/builder/sourcemod/mapgen_door.inc
 **/*.bsp
 **/*.nav
 **/*.vpk
