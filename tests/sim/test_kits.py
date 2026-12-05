@@ -1,0 +1,92 @@
+"""The weapons each side carries in played rounds."""
+
+from __future__ import annotations
+
+import pytest
+
+from mapgen.sim.guns import Gun
+from mapgen.sim.kits import attacker_weapons, defender_weapons, kit_guns, report_block, stand_ins
+
+RIFLE = Gun(cycle=0.08, magazine=30, spares=3, chamber=False, tactical=2.8, empty=3.1)
+SMG = Gun(cycle=0.1, magazine=25, spares=3, chamber=True, tactical=2.5, empty=2.6)
+LMG = Gun(cycle=0.077, magazine=200, spares=1, chamber=False, tactical=7.2, empty=9.3)
+UNMEASURED = Gun(cycle=0.07, magazine=20, spares=4)
+TABLE = {
+    "weapon_m4a1": RIFLE,
+    "weapon_ump45": SMG,
+    "weapon_m249": LMG,
+    "weapon_m14": UNMEASURED,
+    "weapon_mp5": UNMEASURED,
+    "weapon_rpk": UNMEASURED,
+    "weapon_own": Gun(cycle=0.1, magazine=10, spares=2, chamber=True, tactical=1.0, empty=1.5),
+}
+
+
+def test_attackers_carry_the_puppet_kits_slot_by_slot() -> None:
+    assert attacker_weapons(7) == [
+        "weapon_mp5",
+        "weapon_mk18",
+        "weapon_m16a4",
+        "weapon_m590",
+        "weapon_m16a4",
+        "weapon_m14",
+        "weapon_mp5",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("count", "expected"),
+    [
+        (0, {}),
+        (1, {"a": 1}),
+        (4, {"a": 2, "b": 1, "c": 1}),
+        (5, {"a": 3, "b": 1, "c": 1}),
+        (10, {"a": 6, "b": 2, "c": 2}),
+    ],
+)
+def test_defenders_are_spread_over_the_weapons_by_kill_share(count: int, expected: dict[str, int]) -> None:
+    kills = (("a", 6), ("b", 2), ("c", 2))
+    out = defender_weapons(count, kills)
+    assert len(out) == count
+    assert {w: out.count(w) for w in set(out)} == expected
+
+
+def test_a_tied_remainder_goes_to_the_weapon_listed_first() -> None:
+    assert defender_weapons(1, (("x", 1), ("y", 1))) == ["x"]
+    assert defender_weapons(1, (("y", 1), ("x", 1))) == ["y"]
+
+
+def test_the_stock_bots_carry_their_kill_shares() -> None:
+    out = defender_weapons(10)
+    assert {w: out.count(w) for w in set(out)} == {"weapon_rpk": 6, "weapon_akm": 2, "weapon_sterling": 2}
+
+
+def test_an_unmeasured_weapon_takes_the_reloads_of_its_stand_in_and_keeps_its_own_ammunition() -> None:
+    m14, mp5, rpk = kit_guns(["weapon_m14", "weapon_mp5", "weapon_rpk"], TABLE)
+    assert (m14.chamber, m14.tactical, m14.empty) == (False, 2.8, 3.1)
+    assert (mp5.chamber, mp5.tactical, mp5.empty) == (True, 2.5, 2.6)
+    assert (rpk.chamber, rpk.tactical, rpk.empty) == (False, 7.2, 9.3)
+    assert (m14.cycle, m14.magazine, m14.spares) == (0.07, 20, 4)
+    assert not any(g.missing() for g in (m14, mp5, rpk))
+
+
+def test_a_measured_weapon_keeps_its_own_reloads_and_is_no_stand_in() -> None:
+    guns = kit_guns(["weapon_own", "weapon_m4a1"], TABLE)
+    assert guns == [TABLE["weapon_own"], RIFLE]
+    assert stand_ins(["weapon_own", "weapon_m4a1", "weapon_m14", "weapon_m14"], TABLE) == {"weapon_m14": "weapon_m4a1"}
+
+
+def test_the_report_marks_each_stand_in_reload() -> None:
+    block = report_block(
+        TABLE
+        | {"weapon_mk18": RIFLE, "weapon_m16a4": UNMEASURED, "weapon_m590": RIFLE}
+        | {"weapon_akm": RIFLE, "weapon_sterling": UNMEASURED}
+    )
+    assert block["reloads"] == {
+        "weapon_m14": {"from": "weapon_m4a1", "status": "stand-in"},
+        "weapon_m16a4": {"from": "weapon_m4a1", "status": "stand-in"},
+        "weapon_mp5": {"from": "weapon_ump45", "status": "stand-in"},
+        "weapon_rpk": {"from": "weapon_m249", "status": "stand-in"},
+        "weapon_sterling": {"from": "weapon_ump45", "status": "stand-in"},
+    }
+    assert block["attackers"] == list(attacker_weapons(6))

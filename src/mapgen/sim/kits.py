@@ -1,0 +1,121 @@
+"""The weapons each side carries in played rounds: the stock kits of the engine baselines.
+
+Calibration plays with the same weapons as the engine baselines, so the fit compares like with like.
+
+* Attackers (the measurement puppets) carry one fixed weapon per slot. Every baseline run gives the six
+  puppets the same kits in the same order (`ATTACKER_KITS`); a seventh attacker starts the list again.
+* Defenders (the stock bots) pick a kit each life, so a bot has no fixed weapon. The baselines show only
+  which weapon made each kill. `DEFENDER_KILLS` holds those counts (gun kills only: explosives are not in
+  the simulator), and `defender_weapons` spreads the defenders over the weapons in proportion to them, by
+  largest remainder, with ties to the weapon listed first.
+
+`kit_guns` turns the weapon names into `mapgen.sim.guns.Gun` rows. A weapon whose reload times are not
+measured yet takes them from a measured weapon of the same class (`STAND_INS`); `stand_ins` lists the
+weapons that did, and `report_block` marks them ``stand-in`` in the calibration report.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from dataclasses import replace
+from typing import Final
+
+from mapgen.sim.guns import GUNS, Gun
+
+# The puppets' weapons by slot, the same in every baseline run.
+ATTACKER_KITS: Final = (
+    "weapon_mp5",
+    "weapon_mk18",
+    "weapon_m16a4",
+    "weapon_m590",
+    "weapon_m16a4",
+    "weapon_m14",
+)
+# Kills by the stock bots' guns over all baseline runs, by weapon.
+DEFENDER_KILLS: Final = (
+    ("weapon_rpk", 854),
+    ("weapon_akm", 367),
+    ("weapon_sterling", 250),
+)
+# A weapon with no measured reload times takes them from this measured weapon of the same class.
+STAND_INS: Final[Mapping[str, str]] = {
+    "weapon_m16a4": "weapon_m4a1",
+    "weapon_mk18": "weapon_m4a1",
+    "weapon_m14": "weapon_m4a1",
+    "weapon_akm": "weapon_m4a1",
+    "weapon_mp5": "weapon_ump45",
+    "weapon_sterling": "weapon_ump45",
+    "weapon_rpk": "weapon_m249",
+}
+_RELOAD_FIELDS: Final = ("chamber", "tactical", "empty")
+
+
+def attacker_weapons(count: int) -> list[str]:
+    """The weapons of `count` attackers, slot by slot."""
+    return [ATTACKER_KITS[i % len(ATTACKER_KITS)] for i in range(count)]
+
+
+def defender_weapons(count: int, kills: Sequence[tuple[str, int]] = DEFENDER_KILLS) -> list[str]:
+    """The weapons of `count` defenders, in proportion to `kills` by largest remainder, grouped by weapon in
+    the order of `kills`."""
+    total = sum(k for _, k in kills)
+    if count < 0 or total <= 0:
+        raise ValueError("need a non-negative count and some kills")
+    whole = [count * k // total for _, k in kills]
+    left = count - sum(whole)
+    # Largest remainder first; ties go to the weapon listed first.
+    order = sorted(range(len(kills)), key=lambda i: (-(count * kills[i][1] % total), i))
+    for i in order[:left]:
+        whole[i] += 1
+    return [name for (name, _), n in zip(kills, whole, strict=True) for _ in range(n)]
+
+
+def stand_ins(weapons: Sequence[str], table: Mapping[str, Gun] = GUNS) -> dict[str, str]:
+    """The weapons among `weapons` that take their reload times from a stand-in, with that stand-in."""
+    out: dict[str, str] = {}
+    for weapon in sorted(set(weapons)):
+        gun = table[weapon]
+        if weapon in STAND_INS and any(getattr(gun, name) is None for name in _RELOAD_FIELDS):
+            out[weapon] = STAND_INS[weapon]
+    return out
+
+
+def kit_guns(weapons: Sequence[str], table: Mapping[str, Gun] = GUNS) -> list[Gun]:
+    """One `Gun` per weapon name: the table's row, with a stand-in's reload times where its own are missing."""
+    swaps = stand_ins(weapons, table)
+    guns = []
+    for weapon in weapons:
+        gun = table[weapon]
+        if weapon in swaps:
+            source = table[swaps[weapon]]
+            gun = replace(
+                gun,
+                **{name: getattr(source, name) for name in _RELOAD_FIELDS if getattr(gun, name) is None},
+            )
+        guns.append(gun)
+    return guns
+
+
+def report_block(table: Mapping[str, Gun] = GUNS) -> dict[str, object]:
+    """The kits for a calibration report: the attackers' weapons by slot, the defenders' kill counts, and each
+    weapon that plays with a stand-in's reload times, marked ``stand-in``."""
+    weapons = [*ATTACKER_KITS, *(name for name, _ in DEFENDER_KILLS)]
+    return {
+        "attackers": list(ATTACKER_KITS),
+        "defender_kills": dict(DEFENDER_KILLS),
+        "reloads": {
+            weapon: {"from": source, "status": "stand-in"} for weapon, source in stand_ins(weapons, table).items()
+        },
+    }
+
+
+__all__ = [
+    "ATTACKER_KITS",
+    "DEFENDER_KILLS",
+    "STAND_INS",
+    "attacker_weapons",
+    "defender_weapons",
+    "kit_guns",
+    "report_block",
+    "stand_ins",
+]

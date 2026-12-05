@@ -62,6 +62,7 @@ from mapgen.build.telemetry import parse_round
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.memory import device_free_bytes, device_usage, memory_budget, peak_bytes, resident_bytes
 from mapgen.model.botlog import BotLogError, parse_log, read_log
+from mapgen.sim import kits
 from mapgen.sim.aot import Program, compile_all
 from mapgen.sim.calibration_inputs import inputs_block, summary_inputs
 from mapgen.sim.core import TICK
@@ -2100,6 +2101,7 @@ def calibrate(
         "schema": {"name": SCHEMA_NAME, "version": SCHEMA_VERSION},
         "inputs": inputs,
         "defender_policy": DEFENDER_POLICY,
+        "kits": kits.report_block(),
         "fit_cost": dict(FIT_COST),
         "suspect": suspect,
         "suspect_baselines": suspect_baselines,
