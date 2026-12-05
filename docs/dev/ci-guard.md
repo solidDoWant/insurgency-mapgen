@@ -6,8 +6,8 @@ For: people who change the scheduler or CI. The code is in `scripts/agents/maste
 
 The guard reads the check runs of master's newest commit with a finished push run (`Tekton CI / insurgency-mapgen-push-`). It sorts a failed run into one of these kinds:
 
-- Test failure: a `stage: <name>` check run failed. This covers a pytest failure, a test command that exits with an error, and a stage that stopped at its time limit.
-- Infrastructure failure: the report of the run or of a failed stage shows `SidecarOOM`, `OOMKilled`, `Evicted`, `PipelineRunTimeout`, `ImagePullBackOff`, `ErrImagePull` or a queue timeout (`INFRA: build queued`). A run that failed before any stage reported is also an infrastructure failure.
+- Test failure: a `stage: <name>` check run failed and its report shows a test result: a `FAILED` or `ERROR` line with a test node ID, or a pytest summary line with failures (`N failed, M passed in ...s`). Only such stages count, and only they are reverted for. A summary line without a named test counts too, unless another stage failed within 5 seconds of it.
+- Infrastructure failure: the report of the run or of a failed stage shows `SidecarOOM`, `OOMKilled`, `Evicted`, `PipelineRunTimeout`, `ImagePullBackOff`, `ErrImagePull` or a queue timeout (`INFRA: build queued`). A run that failed before any stage reported is also an infrastructure failure. So is a run where every failed stage shows no test result: for example stages killed together at the stage time limit (`stage stopped after its limit`) or by memory pressure, with no pytest summary line. Two or more stages that fail within 5 seconds of each other were stopped by the same cause, so a failure of theirs without a named test is infrastructure too.
 - Cancelled: the run has the conclusion `cancelled`. The guard does nothing with it.
 
 ## Test failure on master

@@ -1,0 +1,128 @@
+[
+ {
+  "id": 145527132019,
+  "name": "Tekton CI / insurgency-mapgen-pull-request-",
+  "status": "completed",
+  "conclusion": "failure",
+  "details_url": "https://tekton.echozulu.games/#/namespaces/ci-insurgency-mapgen/pipelineruns/insurgency-mapgen-pull-request-wnc4j",
+  "started_at": "2026-12-05T03:28:12Z",
+  "completed_at": "2026-12-05T03:32:15Z",
+  "output": {
+   "title": "Failed",
+   "summary": "Tekton CI/insurgency-mapgen-pull-request- has <b>failed</b>.",
+   "text": "<ul>\n<li><b>Namespace</b>: <a href=\"https://tekton.echozulu.games/#/namespaces/ci-insurgency-mapgen/pipelineruns\">ci-insurgency-mapgen</a></li>\n<li><b>PipelineRun:</b> <a href=\"https://tekton.echozulu.games/#/namespaces/ci-insurgency-mapgen/pipelineruns/insurgency-mapgen-pull-request-wnc4j\">insurgency-mapgen-pull-request-wnc4j</a></li>\n</ul>\n<hr>\n<h4>Task Statuses:</h4>\n\n<table>\n  <tr><th>Status</th><th>Duration</th><th>Name</th></tr>\n<tr>\n<td>\ud83d\udfe2 Succeeded</td>\n<td>11 seconds</td><td>\n\n[labels](https://tekton.echozulu.games/#/namespaces/ci-insurgency-mapgen/pipelineruns/insurgency-mapgen-pull-request-wnc4j?pipelineTask=labels)\n\n</td></tr>\n<tr>\n<td>\ud83d\udfe2 Succeeded</td>\n<td>3 minutes</td><td>\n\n[ci](https://tekton.echozulu.games/#/namespaces/ci-insurgency-mapgen/pipelineruns/insurgency-mapgen-pull-request-wnc4j?pipelineTask=ci)\n\n</td></tr>\n<tr>\n<td>\ud83d\udd34 Failed</td>\n<td>13 seconds</td><td>\n\n[report](https://tekton.echozulu.games/#/namespaces/ci-insurgency-mapgen/pipelineruns/insurgency-mapgen-pull-request-wnc4j?pipelineTask=report)\n\n</td></tr>\n</table>\n"
+  }
+ },
+ {
+  "id": 145528342849,
+  "name": "stage: lint",
+  "status": "completed",
+  "conclusion": "success",
+  "details_url": "https://tekton.echozulu.games/#/namespaces/ci-insurgency-mapgen/pipelineruns/insurgency-mapgen-pull-request-wnc4j",
+  "started_at": "2026-12-05T03:28:51Z",
+  "completed_at": "2026-12-05T03:29:12Z",
+  "output": {
+   "title": "lint passed in 21s",
+   "summary": "lint passed in 21s",
+   "text": ""
+  }
+ },
+ {
+  "id": 145528345513,
+  "name": "stage: unit",
+  "status": "completed",
+  "conclusion": "failure",
+  "details_url": "https://tekton.echozulu.games/#/namespaces/ci-insurgency-mapgen/pipelineruns/insurgency-mapgen-pull-request-wnc4j",
+  "started_at": "2026-12-05T03:28:51Z",
+  "completed_at": "2026-12-05T03:31:59Z",
+  "output": {
+   "title": "unit failed in 188s",
+   "summary": "unit failed in 188s",
+   "text": "jax compilation cache /cache/ci/uv/jax: 4151 files, 209722089 bytes\n============================= slowest 10 durations =============================\n8.62s call     tests/build/test_speccheck.py::test_a_ring_point_within_750_units_of_the_written_cache_never_fails_the_distance_check\n8.49s call     tests/ci/test_select_tests.py::test_a_mo\n[...]\n_in_order_and_records_the_spawn_moves\n====== 1 failed, 2311 passed, 3 skipped, 7 warnings in 168.69s (0:02:48) =======\n:::  179s  pytest\nmake: *** [Makefile:81: test-selected-py] Error 1\n::: peak memory of unit: 1889 MiB\nFAILED tests/build/test_objective_check.py::test_the_worker_completes_each_stage_in_order_and_records_the_spawn_moves"
+  }
+ },
+ {
+  "id": 145528347844,
+  "name": "stage: sim",
+  "status": "completed",
+  "conclusion": "success",
+  "details_url": "https://tekton.echozulu.games/#/namespaces/ci-insurgency-mapgen/pipelineruns/insurgency-mapgen-pull-request-wnc4j",
+  "started_at": "2026-12-05T03:28:51Z",
+  "completed_at": "2026-12-05T03:28:53Z",
+  "output": {
+   "title": "sim passed in 2s",
+   "summary": "sim passed in 2s",
+   "text": ""
+  }
+ },
+ {
+  "id": 145528350451,
+  "name": "stage: sim-slow",
+  "status": "completed",
+  "conclusion": "success",
+  "details_url": "https://tekton.echozulu.games/#/namespaces/ci-insurgency-mapgen/pipelineruns/insurgency-mapgen-pull-request-wnc4j",
+  "started_at": "2026-12-05T03:28:51Z",
+  "completed_at": "2026-12-05T03:28:53Z",
+  "output": {
+   "title": "sim-slow passed in 2s",
+   "summary": "sim-slow passed in 2s",
+   "text": ""
+  }
+ },
+ {
+  "id": 145528353974,
+  "name": "stage: solve",
+  "status": "completed",
+  "conclusion": "success",
+  "details_url": "https://tekton.echozulu.games/#/namespaces/ci-insurgency-mapgen/pipelineruns/insurgency-mapgen-pull-request-wnc4j",
+  "started_at": "2026-12-05T03:28:51Z",
+  "completed_at": "2026-12-05T03:28:53Z",
+  "output": {
+   "title": "solve passed in 2s",
+   "summary": "solve passed in 2s",
+   "text": ""
+  }
+ },
+ {
+  "id": 145528356525,
+  "name": "stage: scripts",
+  "status": "completed",
+  "conclusion": "success",
+  "details_url": "https://tekton.echozulu.games/#/namespaces/ci-insurgency-mapgen/pipelineruns/insurgency-mapgen-pull-request-wnc4j",
+  "started_at": "2026-12-05T03:28:51Z",
+  "completed_at": "2026-12-05T03:28:53Z",
+  "output": {
+   "title": "scripts passed in 2s",
+   "summary": "scripts passed in 2s",
+   "text": ""
+  }
+ },
+ {
+  "id": 145528359129,
+  "name": "stage: docs",
+  "status": "completed",
+  "conclusion": "success",
+  "details_url": "https://tekton.echozulu.games/#/namespaces/ci-insurgency-mapgen/pipelineruns/insurgency-mapgen-pull-request-wnc4j",
+  "started_at": "2026-12-05T03:28:51Z",
+  "completed_at": "2026-12-05T03:29:11Z",
+  "output": {
+   "title": "docs passed in 20s",
+   "summary": "docs passed in 20s",
+   "text": ""
+  }
+ },
+ {
+  "id": 145528361593,
+  "name": "stage: test-guard",
+  "status": "completed",
+  "conclusion": "success",
+  "details_url": "https://tekton.echozulu.games/#/namespaces/ci-insurgency-mapgen/pipelineruns/insurgency-mapgen-pull-request-wnc4j",
+  "started_at": "2026-12-05T03:28:51Z",
+  "completed_at": "2026-12-05T03:28:59Z",
+  "output": {
+   "title": "test-guard passed in 8s",
+   "summary": "test-guard passed in 8s",
+   "text": ""
+  }
+ }
+]
