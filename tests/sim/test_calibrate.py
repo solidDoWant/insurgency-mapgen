@@ -796,3 +796,109 @@ def test_a_warm_start_value_on_its_bound_is_accepted(tmp_path: Path, report: Any
 def test_a_warm_start_from_something_that_is_not_a_report_is_an_error(tmp_path: Path) -> None:
     with pytest.raises(CalibrationError):
         calibrate(build(tmp_path), warm_start=[1, 2])
+
+
+@pytest.mark.parametrize(
+    ("cores", "budget", "needs", "expected"),
+    [
+        # The cores: two threads per map.
+        (8, 2**60, [1, 1, 1, 1, 1, 1], 4),
+        (9, 2**60, [1, 1, 1, 1, 1, 1], 4),
+        (7, 2**60, [1, 1, 1, 1, 1, 1], 3),
+        # The maps.
+        (64, 2**60, [1, 1, 1], 3),
+        # The memory, counted from the largest map: exactly the two largest fit, one byte less holds one.
+        (64, 9 + 7, [3, 9, 7, 5], 2),
+        (64, 9 + 7 - 1, [3, 9, 7, 5], 1),
+        (64, 9 + 7 + 5, [3, 9, 7, 5], 3),
+        # At least one, even when the largest map alone does not fit or a single core is left.
+        (64, 1, [3, 9], 1),
+        (1, 2**60, [1, 1], 1),
+    ],
+)
+def test_the_fit_scores_as_many_maps_at_once_as_the_cores_the_maps_and_the_memory_allow(
+    cores: int, budget: int, needs: list[int], expected: int
+) -> None:
+    chosen = calibrate_module.choose_fit_concurrency(cores=cores, map_threads=2, budget=budget, population_bytes=needs)
+    assert chosen == expected
+
+
+def _fit_run(
+    maps: list[MapInput], concurrency: int | None, capsys: pytest.CaptureFixture[str]
+) -> tuple[bytes, list[str]]:
+    spreads = {m.name: {"occupancy": 2.0, "kills": 3.0, "lifetimes": 5.0, "objective_times": 7.0} for m in maps}
+    population = np.array([[lo + (hi - lo) * share for _, lo, hi in PARAMETERS] for share in (0.1, 0.5, 0.9)]).T
+    capsys.readouterr()
+    log = calibrate_module.FitLog()
+    loss = fit_loss(maps, spreads, rounds=2, seed=2, chunk=2, budget=lambda: 2**60, log=log, concurrency=concurrency)
+    values = loss(population)
+    return values.tobytes(), [line.split("] ", 1)[1] for line in capsys.readouterr().err.splitlines()]
+
+
+def test_the_fit_loss_and_its_log_are_identical_when_maps_are_scored_one_at_a_time_or_three_at_once(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    maps = build(tmp_path)[1:4]
+    alone, alone_lines = _fit_run(maps, 1, capsys)
+    together, together_lines = _fit_run(maps, 3, capsys)
+    assert together == alone
+    assert len(set(np.frombuffer(alone))) == 3
+
+    def evaluations(lines: list[str]) -> list[str]:
+        return [line.split(" in ")[0] for line in lines if line.startswith("calibrate: fit evaluation ")]
+
+    assert evaluations(together_lines) == evaluations(alone_lines)
+    assert len(evaluations(alone_lines)) == 3
+
+
+def test_the_fit_logs_the_maps_it_scores_at_once_and_each_map_start_and_end(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    maps = build(tmp_path)[1:4]
+    chosen_line = (
+        r"calibrate: fit: scoring \d of 3 maps at once \(chosen; \d+ cores, 2 threads per map, "
+        r"budget \d+ MiB, population estimates largest first \[\d+, \d+, \d+\] MiB\)"
+    )
+    for concurrency, expected in (
+        (1, r"calibrate: fit: scoring 1 of 3 maps at once \(forced\)"),
+        (3, r"calibrate: fit: scoring 3 of 3 maps at once \(forced\)"),
+        (None, chosen_line),
+    ):
+        _, lines = _fit_run(maps, concurrency, capsys)
+        chosen = [line for line in lines if line.startswith("calibrate: fit: scoring ")]
+        assert len(chosen) == 1
+        assert re.fullmatch(expected, chosen[0])
+        for m in maps:
+            started = lines.index(f"calibrate: fit: {m.name} started")
+            ended = next(i for i, line in enumerate(lines) if line.startswith(f"calibrate: fit: {m.name} scored, "))
+            assert lines.index(chosen[0]) < started < ended
+
+
+def test_the_fit_refuses_to_score_fewer_than_one_map_at_a_time(tmp_path: Path) -> None:
+    maps = build(tmp_path)[1:3]
+    with pytest.raises(CalibrationError, match="at least one map"):
+        fit_loss(maps, {}, rounds=2, seed=2, concurrency=0)
+
+
+def test_the_calibrate_command_passes_the_maps_scored_at_once_to_the_fit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mapgen import cli  # noqa: PLC0415
+
+    seen: dict[str, Any] = {}
+
+    def fake_calibrate(inputs: Any, **options: Any) -> dict[str, object]:
+        seen.update(options)
+        raise CalibrationError("stop after the options were read")
+
+    monkeypatch.setattr(cli, "load_inputs", lambda *_: [])
+    monkeypatch.setattr(cli, "calibrate_maps", fake_calibrate)
+    monkeypatch.setattr(cli, "set_parallel_codegen", lambda: None)
+    engine = tmp_path / "engine"
+    engine.mkdir()
+    assert (
+        cli.main(["sim", "calibrate", str(engine), "--out", str(tmp_path / "r.json"), "--fit-maps-at-once", "1"]) == 1
+    )
+    assert seen["fit_concurrency"] == 1
+    assert cli.main(["sim", "calibrate", str(engine), "--out", str(tmp_path / "r.json")]) == 1
+    assert seen["fit_concurrency"] is None

@@ -1223,6 +1223,7 @@ def _sim_calibrate(arguments: argparse.Namespace) -> int:
             confirmation=calibration_input([read_report(p) for p in arguments.confirmation])
             if arguments.confirmation
             else None,
+            fit_concurrency=arguments.fit_maps_at_once,
             timing=timing,
         )
         write_report(document, arguments.out)
@@ -1608,6 +1609,16 @@ def _add_sim_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParse
         type=Path,
         metavar="REPORT",
         help="a `mapgen sim confirm report` file; its disagreements are listed in the report (the fit is unchanged)",
+    )
+    calibrate.add_argument(
+        "--fit-maps-at-once",
+        type=int,
+        default=None,
+        metavar="N",
+        help=(
+            "score N fit maps at the same time (1: one after the other, for debugging); the losses are the same "
+            "at any N (default: from the cores, the fit maps and the free memory)"
+        ),
     )
     calibrate.set_defaults(handler=_sim_calibrate)
     _add_confirm_parser(sim_commands)

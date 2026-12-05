@@ -26,9 +26,11 @@ the EMDs is `null`; the engine's count is reported beside it.
 
 from __future__ import annotations
 
+import concurrent.futures
 import hashlib
 import json
 import math
+import os
 import resource
 import sys
 import time
@@ -55,7 +57,7 @@ from mapgen.memory import device_free_bytes, memory_budget, peak_bytes, resident
 from mapgen.model.botlog import BotLogError, parse_log, read_log
 from mapgen.sim.aot import Program, compile_all
 from mapgen.sim.calibration_inputs import inputs_block, summary_inputs
-from mapgen.sim.jaxbatch import clear_loop_cache, keep_loop, loop_bytes, lower_together, planned_bytes
+from mapgen.sim.jaxbatch import clear_loop_cache, hold_map_tables, keep_loop, loop_bytes, lower_together, planned_bytes
 from mapgen.sim.jaxcache import cache_summary, count_cache_events
 from mapgen.sim.jaxplay import KillLog, Played, SampleLog, kills_of, play_together, prepare, ray_map
 from mapgen.sim.jaxstock import FIT_PARAMETERS, FitInputs, fit_inputs, stock_policies
@@ -82,6 +84,9 @@ FIT_ROUNDS: Final = 20
 # Without that number (a fixed chunk), a map not played yet is taken to need this much for each candidate
 # when the fit decides whether to release the map before it.
 FIT_CANDIDATE_FLOOR: Final = 16 * 1024 * 1024
+# The threads one map uses while the fit scores it: the Python thread that prepares its batches, reads back the
+# records and measures the EMDs, and the XLA work it waits on.
+FIT_MAP_THREADS: Final = 2
 # Generations and population multiplier of the fit: with 10 parameters, 4 generations keep it near 100 evaluations.
 FIT_ITERATIONS: Final = 4
 FIT_POPULATION: Final = 2
@@ -710,6 +715,7 @@ def fit_loss(
     chunk: int | None = None,
     budget: Callable[[], int] | None = None,
     compile_ahead: bool = True,
+    concurrency: int | None = None,
 ) -> Callable[[npt.NDArray[np.float64]], npt.NDArray[np.float64]]:
     """The fit's loss over a population: a (parameters, candidates) array gives one loss per candidate, the
     sum over the fit maps of each EMD on `FIT_CELL` cells divided by that map's engine spread (`spreads`).
@@ -732,9 +738,20 @@ def fit_loss(
     from the budget (`mapgen.sim.aot.compile_all`): first each map's loop for one candidate, which gives its
     estimate, then each map's loop for its first batch. The maps then run the compiled loops. A batch of
     another size compiles its loop when it runs, as without `compile_ahead`. The losses are the same either
-    way."""
+    way.
+
+    Several maps are scored at the same time, in threads: the concurrency from the cores, the fit maps and the
+    budget read before the population (`choose_fit_concurrency`), or `concurrency` when given (1 scores the
+    maps one after the other).
+    Each thread sizes its map's batches from its share of the budget (the budget divided by the threads), and
+    the maps' loops are released, when the budget cannot hold the maps that start the next population, after
+    all of them are scored. Each map adds its own terms, and the terms are summed in the fit maps' order, so
+    the losses are the same at any concurrency. A line gives the concurrency and the numbers that set it, and
+    each map logs a line when it starts and when it is scored."""
     if chunk is not None and chunk < 1:
         raise CalibrationError(f"the fit chunk must be at least one candidate, not {chunk}")
+    if concurrency is not None and concurrency < 1:
+        raise CalibrationError(f"the fit must score at least one map at a time, not {concurrency}")
     read_budget = fit_budget if budget is None else budget
     engine = {m.name: distributions(_pooled(m), FIT_CELL) for m in fit_maps}
     estimates: dict[str, int] = {}
@@ -746,10 +763,59 @@ def fit_loss(
             estimates[m.name] = max(candidate_bytes(m, list(vectors[:1]), rounds=rounds, seed=seed), 1)
         return estimates[m.name]
 
+    def score(m: MapInput, vectors: npt.NDArray[np.float64], share: int) -> npt.NDArray[np.float64]:
+        each = estimates.get(m.name, FIT_CANDIDATE_FLOOR) if chunk is not None else estimate_of(m, vectors)
+        terms, measured = _score_map(
+            m,
+            vectors,
+            engine[m.name],
+            spreads[m.name],
+            budget=lambda: read_budget() // share,
+            estimate=each,
+            chunk=chunk,
+            rounds=rounds,
+            seed=seed,
+        )
+        if chunk is None:
+            estimates[m.name] = measured
+        return terms
+
+    def scored(m: MapInput, vectors: npt.NDArray[np.float64], share: int) -> npt.NDArray[np.float64]:
+        terms = score(m, vectors, share)
+        progress(f"fit: {m.name} scored, {_memory_in_use()} in use")
+        return terms
+
+    def population_bytes(m: MapInput, vectors: npt.NDArray[np.float64]) -> int:
+        each = estimates.get(m.name, FIT_CANDIDATE_FLOOR) if chunk is not None else estimate_of(m, vectors)
+        return each * len(vectors)
+
+    def release_all() -> None:
+        clear_loop_cache()
+        jax.clear_caches()  # type: ignore[no-untyped-call]
+
+    def serially(vectors: npt.NDArray[np.float64]) -> list[npt.NDArray[np.float64]]:
+        parts = []
+        for i, m in enumerate(fit_maps):
+            parts.append(score(m, vectors, 1))
+            following = fit_maps[(i + 1) % len(fit_maps)]
+            release = following is not m and read_budget() < population_bytes(following, vectors)
+            if release:
+                release_all()
+            progress(f"fit: {m.name} scored, {'released' if release else 'kept'}, {_memory_in_use()} in use")
+        return parts
+
+    def together(vectors: npt.NDArray[np.float64], workers: int) -> list[npt.NDArray[np.float64]]:
+        parts = _in_threads(fit_maps, workers, lambda m: scored(m, vectors, workers))
+        # The maps that start the next population play together: their loops stay only if the budget holds them.
+        release = read_budget() < sum(population_bytes(m, vectors) for m in fit_maps[:workers])
+        if release:
+            release_all()
+        progress(f"fit: the maps were scored, {'released' if release else 'kept'}, {_memory_in_use()} in use")
+        return parts
+
     def loss(population: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
         began = time.monotonic()
         vectors = np.asarray(population, dtype=np.float64).reshape(len(PARAMETERS), -1).T
-        totals = np.zeros(len(vectors), dtype=np.float64)
         _compile_fit_ahead(
             ahead_done,
             fit_maps,
@@ -760,53 +826,98 @@ def fit_loss(
             budget=read_budget,
             estimate=estimate_of,
         )
-        for i, m in enumerate(fit_maps):
-            first = 0
-            while first < len(vectors):
-                free = read_budget()
-                estimate = estimates.get(m.name, FIT_CANDIDATE_FLOOR) if chunk is not None else estimate_of(m, vectors)
-                size = min(chunk if chunk is not None else max(1, free // estimate), len(vectors))
-                batch = list(vectors[first : first + size])
-                # A short last batch is filled up to the batch size with the population's first candidates, so it
-                # reuses the loop the full batches compiled; their records are dropped. Copies of its own last
-                # candidate would not do: a batch whose candidates are all equal compiles a loop of its own.
-                padded = batch + list(vectors[: size - len(batch)])
-                prepared = _prepare_many(m, padded, rounds=rounds, seed=seed)
-                planned = 0 if chunk is not None else loop_bytes([p.batch for p in prepared])
-                before = resident_bytes()
-                played = _play_records(prepared)[: len(batch)]
-                for k, records in enumerate(played, start=first):
-                    for key, value in emd(engine[m.name], distributions(records, FIT_CELL), FIT_CELL).items():
-                        if value is not None:
-                            totals[k] += value / max(spreads[m.name][key] or 0.0, SPREAD_FLOOR)
-                grown = max(peak_bytes() - before, 0, planned) // len(padded)
-                if chunk is None:
-                    estimates[m.name] = max(grown, estimate)
-                progress(
-                    f"fit: {m.name} candidates {first + 1}-{first + len(batch)} of {len(vectors)} done "
-                    f"(chunk of {len(padded)}, {rounds} rounds each; budget {free // MIB} MiB, "
-                    f"{estimate // MIB} MiB per candidate estimated, {grown // MIB} MiB measured), "
-                    f"peak RSS {_peak_mib()} MiB"
-                )
-                first += len(batch)
-            following = fit_maps[(i + 1) % len(fit_maps)]
-            if following is m:
-                needed = 0
-            elif chunk is None:
-                needed = estimate_of(following, vectors) * len(vectors)
-            else:
-                needed = estimates.get(following.name, FIT_CANDIDATE_FLOOR) * len(vectors)
-            release = following is not m and read_budget() < needed
-            if release:
-                clear_loop_cache()
-                jax.clear_caches()  # type: ignore[no-untyped-call]
-            progress(f"fit: {m.name} scored, {'released' if release else 'kept'}, {_memory_in_use()} in use")
+        workers = _fit_workers(
+            concurrency, len(fit_maps), lambda: (read_budget(), [population_bytes(m, vectors) for m in fit_maps])
+        )
+        parts = serially(vectors) if workers == 1 else together(vectors, workers)
+        # The maps' terms are added in the fit maps' order, so the loss does not depend on the order maps finish in.
+        totals = np.zeros(len(vectors), dtype=np.float64)
+        for part in parts:
+            totals += part
         if log is not None:
             for total in totals:
                 log.evaluated(float(total), began)
         return totals
 
     return loss
+
+
+def _in_threads(
+    fit_maps: Sequence[MapInput], workers: int, score: Callable[[MapInput], npt.NDArray[np.float64]]
+) -> list[npt.NDArray[np.float64]]:
+    """`score` of each map, `workers` maps at a time in threads, in the maps' order. The shared tables of as many
+    maps as play at once are held meanwhile."""
+    hold_map_tables(workers)
+    try:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers, thread_name_prefix="fit-map") as pool:
+            return list(pool.map(score, fit_maps))
+    finally:
+        hold_map_tables(1)
+
+
+def _fit_workers(concurrency: int | None, maps: int, measure: Callable[[], tuple[int, list[int]]]) -> int:
+    """The maps the fit scores at once: `concurrency` when given (at most the maps), one for one map, else
+    `choose_fit_concurrency` of the budget and the maps' population estimates that `measure()` gives (read only
+    then). Logs it with the numbers that set it."""
+    if concurrency is not None or maps == 1:
+        workers = min(concurrency or 1, maps)
+        progress(f"fit: scoring {workers} of {maps} maps at once ({'forced' if concurrency else 'one fit map'})")
+        return workers
+    free, needs = measure()
+    cores = len(os.sched_getaffinity(0))
+    workers = choose_fit_concurrency(cores=cores, map_threads=FIT_MAP_THREADS, budget=free, population_bytes=needs)
+    progress(
+        f"fit: scoring {workers} of {maps} maps at once (chosen; {cores} cores, {FIT_MAP_THREADS} threads per map, "
+        f"budget {free // MIB} MiB, population estimates largest first "
+        f"{[n // MIB for n in sorted(needs, reverse=True)]} MiB)"
+    )
+    return workers
+
+
+def _score_map(
+    m: MapInput,
+    vectors: npt.NDArray[np.float64],
+    engine: Distributions,
+    spreads: Mapping[str, float | None],
+    *,
+    budget: Callable[[], int],
+    estimate: int,
+    chunk: int | None,
+    rounds: int,
+    seed: int,
+) -> tuple[npt.NDArray[np.float64], int]:
+    """The map's term of each candidate's loss (`fit_loss`), and the per-candidate estimate after its batches.
+    Without `chunk`, each batch holds the candidates `budget()` holds at the estimate."""
+    progress(f"fit: {m.name} started")
+    terms = np.zeros(len(vectors), dtype=np.float64)
+    first = 0
+    while first < len(vectors):
+        free = budget()
+        size = min(chunk if chunk is not None else max(1, free // estimate), len(vectors))
+        batch = list(vectors[first : first + size])
+        # A short last batch is filled up to the batch size with the population's first candidates, so it
+        # reuses the loop the full batches compiled; their records are dropped. Copies of its own last
+        # candidate would not do: a batch whose candidates are all equal compiles a loop of its own.
+        padded = batch + list(vectors[: size - len(batch)])
+        prepared = _prepare_many(m, padded, rounds=rounds, seed=seed)
+        planned = 0 if chunk is not None else loop_bytes([p.batch for p in prepared])
+        before = resident_bytes()
+        played = _play_records(prepared)[: len(batch)]
+        for k, records in enumerate(played, start=first):
+            for key, value in emd(engine, distributions(records, FIT_CELL), FIT_CELL).items():
+                if value is not None:
+                    terms[k] += value / max(spreads[key] or 0.0, SPREAD_FLOOR)
+        grown = max(peak_bytes() - before, 0, planned) // len(padded)
+        progress(
+            f"fit: {m.name} candidates {first + 1}-{first + len(batch)} of {len(vectors)} done "
+            f"(chunk of {len(padded)}, {rounds} rounds each; budget {free // MIB} MiB, "
+            f"{estimate // MIB} MiB per candidate estimated, {grown // MIB} MiB measured), "
+            f"peak RSS {_peak_mib()} MiB"
+        )
+        if chunk is None:
+            estimate = max(grown, estimate)
+        first += len(batch)
+    return terms, estimate
 
 
 def _compile_loops(
@@ -847,6 +958,19 @@ def _compile_fit_ahead(
         size = chunk if chunk is not None else max(1, budget() // estimate(m, vectors))
         jobs.append((m, list(vectors[: min(size, len(vectors))])))
     _compile_loops(jobs, rounds=rounds, seed=seed, budget=budget)
+
+
+def choose_fit_concurrency(*, cores: int, map_threads: int, budget: int, population_bytes: Sequence[int]) -> int:
+    """How many fit maps are scored at once: the fewest of `cores // map_threads`, the maps (one population
+    estimate in bytes each in `population_bytes`), and the most maps whose estimates `budget` holds, counted from
+    the largest map down; and at least one."""
+    held, total = 0, 0
+    for need in sorted(population_bytes, reverse=True):
+        total += need
+        if total > budget:
+            break
+        held += 1
+    return max(1, min(cores // max(map_threads, 1), len(population_bytes), held))
 
 
 def _memory_in_use() -> str:
@@ -911,12 +1035,14 @@ def calibrate(
     confirmation: dict[str, object] | None = None,
     report_chunk: int = REPORT_CHUNK,
     fit_chunk: int | None = None,
+    fit_concurrency: int | None = None,
     timing: dict[str, float] | None = None,
 ) -> dict[str, object]:
     """Fit on the fit maps, then report every map and the ranking agreement on the held-out maps.
 
     `fit_chunk` fixes the candidates the fit plays in one batched loop on a map; without it the free memory
-    sizes each batch (`fit_loss`). Neither changes the report.
+    sizes each batch (`fit_loss`). `fit_concurrency` fixes how many fit maps are scored at once (1: one after
+    the other); without it `fit_loss` chooses. None of them changes the report.
 
     `timing`, when given, gets the fit's wall time in seconds (`fit_seconds`). It is kept out of the report,
     so the same inputs and seed still give the same bytes (`write_timing` writes it beside the report).
@@ -958,7 +1084,13 @@ def calibrate(
         cast(
             Any,
             fit_loss(
-                [by_name[n] for n in fit_names], spreads, rounds=fit_rounds, seed=seed, log=fit_log, chunk=fit_chunk
+                [by_name[n] for n in fit_names],
+                spreads,
+                rounds=fit_rounds,
+                seed=seed,
+                log=fit_log,
+                chunk=fit_chunk,
+                concurrency=fit_concurrency,
             ),
         ),
         [(lo, hi) for _, lo, hi in PARAMETERS],
