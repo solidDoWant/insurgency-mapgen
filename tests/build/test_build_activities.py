@@ -1682,3 +1682,16 @@ def test_theater_record_holds_the_merged_hash_of_the_stock_theater(tmp_path: Pat
 
 def test_theater_record_is_none_without_the_archive(tmp_path: Path) -> None:
     assert pt.theater_record(tmp_path) is None
+
+
+def test_the_puppets_racks_logged_before_the_round_is_timed_count_in_its_summary(tmp_path: Path) -> None:
+    # The first spawn's racks are stamped before the worker starts timing the round at STAMP_EPOCH.
+    before = [
+        "L 12/01/2026 - 09:59:58: mapgen_puppet rack uid=8 weapon=weapon_mp5 t=1.37",
+        "L 12/01/2026 - 09:59:59: mapgen_puppet rack uid=13 weapon=weapon_m14 t=1.70",
+    ]
+    during = [f"{STAMP}mapgen_puppet rack uid=8 weapon=weapon_mp5 t=292.03"]
+    acts, folder = server_setup(tmp_path, {"round": bot_lines(6, 6), "log_file": [*before, *bot_lines(6, 6), *during]})
+    result = play(acts, folder, request())
+    assert result.status == "ok"
+    assert result.rounds[0].puppet_racks == 3

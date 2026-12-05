@@ -737,6 +737,25 @@ def split_rounds(lines: Sequence[str], windows: Sequence[tuple[float, float]]) -
     return parts
 
 
+def racks_by_round(lines: Sequence[str], windows: Sequence[tuple[float, float]]) -> list[int]:
+    """How many weapons the puppets racked in each round, one count per ``(start, end)`` window.
+
+    The puppets rack their weapons when they first spawn, which is before the worker starts timing the
+    round. So a rack line goes to the first window that has not ended at its time stamp, even when it
+    comes before that window's start. A line after the last window's end, or without a stamp, is in no round.
+    """
+    counts = [0] * len(windows)
+    for line in lines:
+        when = log_epoch(line)
+        if when is None or count_puppet_racks([line]) == 0:
+            continue
+        for index, (_, end) in enumerate(windows):
+            if when <= math.floor(end):
+                counts[index] += 1
+                break
+    return counts
+
+
 def timescale_commands(timescale: int) -> list[str]:
     """Console lines that speed the round up; none at the default of 1."""
     return [] if timescale == 1 else ["sv_cheats 1", f"host_timescale {timescale}"]
