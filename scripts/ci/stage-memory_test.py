@@ -38,6 +38,22 @@ class StageMemory(unittest.TestCase):
         self.assertEqual(result.returncode, 0)
         self.assertEqual(result.stdout, "hi\n")
 
+    def test_repeats_failing_test_ids_after_the_peak_line(self) -> None:
+        (self.cgroup / "memory.peak").write_text("1048576\n")
+        node = "tests/pkg/test_server.py::" + "test_" + "x" * 80
+        script = f"echo 'FAILED {node} - assert 1 == 2'; echo '1 failed in 3s'; exit 1"
+        result = run(self.cgroup, "sh", "-c", script)
+        self.assertEqual(result.returncode, 1)
+        lines = result.stdout.splitlines()
+        self.assertEqual(lines[-1], f"FAILED {node}")
+        self.assertIn("::: peak memory of unit: 1 MiB", lines[-2])
+        self.assertGreaterEqual(len(lines[-1]), 90)
+
+    def test_prints_no_test_lines_when_the_command_passes(self) -> None:
+        (self.cgroup / "memory.peak").write_text("1048576\n")
+        result = run(self.cgroup, "echo", "FAILED a.py::t")
+        self.assertEqual(result.stdout.splitlines()[-1], "::: peak memory of unit: 1 MiB")
+
     def test_samples_every_stage_container_and_keeps_the_highest_total(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             docker = pathlib.Path(tmp) / "docker"
