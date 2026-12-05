@@ -22,7 +22,7 @@ from tests.sim.test_scripted import two_route_map
 pytestmark = pytest.mark.usefixtures("free_compiled_loops_each_test")
 
 BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
-VECTOR = [1.0, 1.0, 0.3, 0.5, 0.5, 0.3, 1.0, 1000.0, 30.0, 0.3]
+VECTOR = [1.0, 0.3, 1.0, 1000.0, 30.0, 0.3]
 # A stall of a quarter second is hit in every round, so every round is flagged.
 STRICT = SanitySettings(stall_seconds=0.25)
 

@@ -164,8 +164,8 @@
 // After a new aim target the plugin logs one steer line per tick for this many game seconds, so a check
 // sees the barrel error shrink from tick to tick while the view turns onto the target.
 #define STEER_LOG_SECONDS 0.5
-#define MAX_SPEED 220.0
-#define MAX_CROUCH_SPEED 70.0
+#define MAX_SPEED 170.0
+#define MAX_CROUCH_SPEED 108.0
 #define CORNER_RADIUS 60.0
 #define PIE_SWEEP 90.0
 #define PEEK_OFFSET 40.0
