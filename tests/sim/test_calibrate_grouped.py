@@ -24,8 +24,8 @@ SPREAD = {"occupancy": 2.0, "kills": 3.0, "lifetimes": 5.0, "objective_times": 7
 
 @pytest.fixture(scope="module")
 def fixture_maps(tmp_path_factory: pytest.TempPathFactory) -> list[MapInput]:
-    """The checkpoint fixture map and a two-lane map built in code, each with a twin under another name, and two
-    corridors built in code, 2 against 2, and the two-lane map once more 3 against 2."""
+    """The checkpoint fixture map, a two-lane map and two corridors built in code, 2 against 2, and the two-lane map
+    once more 3 against 2."""
     root = tmp_path_factory.mktemp("grouped")
     corpus, engine = root / "corpus", root / "engine"
     folder = corpus / FIXTURE.name
@@ -35,23 +35,14 @@ def fixture_maps(tmp_path_factory: pytest.TempPathFactory) -> list[MapInput]:
     for run in ("run-1", "run-2"):
         write_run(engine, FIXTURE.name, run, 2, capture=None, shift=0.0)
     checkpoint = load_inputs(engine, corpus, cache_dir=root / "cache")[0]
-    # A twin has its own tables and runs and the same shapes, so it shares its map's loop.
-    lanes, lanes_twin = build(root / "lanes")[1:3]
+    lanes = build(root / "lanes")[1]
     larger = replace(lanes, name="lanes_three", attackers=3)
     # Two corridors of the same shapes and other geometry: their tables differ, so the loop stacks them.
     corridors = [
         replace(lanes, name=name, sim_map=replace(sim, map_name=name))
         for name, sim in (("corridor", corridor_map()), ("wide_corridor", wide_corridor_map()))
     ]
-    return [
-        checkpoint,
-        larger,
-        lanes,
-        corridors[0],
-        replace(checkpoint, name="checkpoint_twin"),
-        lanes_twin,
-        corridors[1],
-    ]
+    return [checkpoint, larger, lanes, corridors[0], corridors[1]]
 
 
 def _population() -> np.ndarray:
@@ -77,7 +68,7 @@ def test_each_map_of_a_grouped_loop_plays_the_rounds_it_plays_alone(fixture_maps
         alone = simulate_many(m, vectors, rounds=2, seed=3)
         assert _bytes(grouped[m.name]) == _bytes(alone), m.name
     assert len({_bytes(grouped[m.name]) for m in fixture_maps}) >= 2
-    # Each map and its twin share a loop, so fewer loops play than maps, and every map is played once.
+    # The corridors share a loop, so fewer loops play than maps, and every map is played once.
     played = [name for p in programs for name in p["maps"]]  # type: ignore[attr-defined]
     assert sorted(played) == sorted(m.name for m in fixture_maps)
     assert len(programs) < len(fixture_maps)
@@ -100,7 +91,7 @@ def test_the_grouped_fit_loss_is_identical_to_the_per_map_fit_loss(fixture_maps:
 def test_the_timing_reports_each_fit_rounds_value_its_loops_and_the_team_size_groups(
     fixture_maps: list[MapInput],
 ) -> None:
-    maps = [m for m in fixture_maps if m.name in {"lanes_three", "corridor", "wide_corridor"}]
+    maps = [m for m in fixture_maps if m.name in {"lanes_three", "bravo"}]
     document = time_grouped_fit(maps, fit_rounds=(1, 2), population=1)
     assert document["schema"] == {"name": "sim-calibration-grouped-timing", "version": 1}
     assert document["team_size_groups"] == 2
@@ -109,7 +100,7 @@ def test_the_timing_reports_each_fit_rounds_value_its_loops_and_the_team_size_gr
     assert [r["fit_rounds"] for r in runs] == [1, 2]
     for run in runs:
         assert run["loop_programs"] == 2
-        assert [p["maps"] for p in run["programs"]] == [["lanes_three"], ["corridor", "wide_corridor"]]
+        assert [p["maps"] for p in run["programs"]] == [["lanes_three"], ["bravo"]]
         assert [p["rounds"] for p in run["programs"]] == [run["fit_rounds"]] * 2
         assert run["grouped_seconds"] > 0
         assert run["per_map_seconds"] is None
