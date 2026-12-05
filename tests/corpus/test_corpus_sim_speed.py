@@ -1,9 +1,10 @@
 """The simulator's speed on a stock map.
 
 The workload is fixed: 1,000 rounds of 15 game minutes, 6 attackers against 6 defenders, the scripted
-policies, the default engagement model and checkpoint rules, and sight refined with rays. The rounds are
-split into one batch per CPU. The limit is 60 seconds of wall clock on the VM for playing the rounds;
-building the map and its ray matrix is not counted, since a study builds them once and plays many batches.
+policies, the default engagement model and checkpoint rules, and sight refined with rays. The speed test plays
+them on the JAX core, whose sight is the map's ray matrix; the other test plays rounds on the NumPy core.
+The limit is 60 seconds of wall clock on the VM for playing the rounds;
+building the map and its ray matrix, and compiling the JAX loop, are not counted, since a study builds them once and plays many batches.
 """
 
 from __future__ import annotations
@@ -19,8 +20,10 @@ from mapgen.sim.checkpoint import CheckpointRules
 from mapgen.sim.core import AgentSpec, Batch
 from mapgen.sim.drive import PolicyDriver
 from mapgen.sim.engagement import Engagement
+from mapgen.sim.jaxplay import Played, ray_map
+from mapgen.sim.jaxplay import play as jax_play
+from mapgen.sim.jaxscripted import scripted_policies
 from mapgen.sim.map import SimMap, build_sim_map
-from mapgen.sim.parallel import play_split
 from mapgen.sim.policy import PolicyFactory
 from mapgen.sim.scripted import ScriptedAttackerFactory, ScriptedDefenderFactory
 
@@ -80,11 +83,25 @@ def stock_map(corpus_dir: Path) -> tuple[SimMap, CollisionMesh]:
 
 def test_a_thousand_rounds_of_fifteen_minutes_run_in_under_a_minute(stock_map: tuple[SimMap, CollisionMesh]) -> None:
     sim, mesh = stock_map
+    sim = ray_map(sim, mesh)
+
+    def play(time_limit: float) -> Played:
+        return jax_play(
+            sim,
+            lambda agents: scripted_policies(sim, attackers=ATTACK, defenders=DEFEND),
+            attackers=SIDE,
+            defenders=SIDE,
+            seed=1,
+            rounds=ROUNDS,
+            time_limit=time_limit,
+        )
+
+    play(1.0)  # compiles the loop for this batch size; a study compiles once and plays many batches
     start = time.perf_counter()
-    documents = play_split(_Rounds(sim, mesh), rounds=ROUNDS)
+    played = play(TIME_LIMIT)
     elapsed = time.perf_counter() - start
     print(f"{ROUNDS} rounds in {elapsed:.1f} s")
-    assert len(documents[0]["rounds"]) == ROUNDS  # type: ignore[arg-type]
+    assert len(played.rounds) == ROUNDS
     assert elapsed < LIMIT_SECONDS, f"{ROUNDS} rounds took {elapsed:.1f} s"
 
 
