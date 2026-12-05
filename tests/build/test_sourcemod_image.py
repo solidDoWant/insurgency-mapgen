@@ -1957,19 +1957,6 @@ def test_a_resupply_that_gives_a_new_weapon_counts_as_a_refill() -> None:
     assert '"mapgen_puppet measure_refill uid=%d weapon=%s before=%d after=%d clip=%d max_clip=%d"' in rack
 
 
-def test_the_bullet_reach_check_traces_the_barrel_with_the_aim_error_taken_out() -> None:
-    # The drawn aim error makes the bullets miss on purpose; the check that a wall or a prop does not
-    # stop the shot must not also refuse every shot that the error puts beside the target.
-    source = puppet_source()
-    check = _function_body(source, "void CheckLineOfFire(")
-    assert "muzzleHit != other" not in check
-    assert "AimedShotHit(" in check
-    path = _function_body(source, "void AimedBulletPath(")
-    # Source pitch grows downward and the error's pitch upward, as SteerBarrel adds them.
-    assert "angles[0] = WrapAngle(angles[0] + errorPitch);" in path
-    assert "angles[1] = WrapAngle(angles[1] - errorYaw);" in path
-
-
 def _rack_body() -> str:
     return _function_body(
         _measure_source(), "void MeasureRackAct(int client, int &buttons, float now, const char[] map, int uid)"

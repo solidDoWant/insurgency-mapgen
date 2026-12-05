@@ -22,9 +22,6 @@ same constants. It follows the shared aim model of `mapgen.sim.kinematics`:
   on each axis), for a command with an intent and for one without, so the plugin needs no random
   source of its own and a recorded stream replays the same errors.
 - The puppet fires only at an enemy it sees (`fire_allowed`); the brain drops any other fire.
-- The check that a bullet can reach the target traces the barrel with the aim error taken back out
-  (`aimed_barrel`): a wall or a prop in front of the target holds the shot, but the drawn error makes the
-  bullets miss instead of stopping every shot at a far target.
 - It holds fire while a teammate stands in its line of fire (`line_of_fire_blocker`) and steps sideways
   out of the line instead (`sidestep`); a shotgun's spread needs the wider `SHOTGUN_LINE_OF_FIRE_RADIUS`.
 - A puppet that walks close behind a teammate keeps `LATERAL_SPACING` to its side (`spaced_move_point`),
@@ -291,16 +288,6 @@ class TickAim:
 
 def _clamp(value: float, low: float, high: float) -> float:
     return max(low, min(high, value))
-
-
-def aimed_barrel(barrel: tuple[float, float], error: tuple[float, float]) -> tuple[float, float]:
-    """The barrel (yaw, pitch up) with the aim `error` (yaw, pitch up) taken out, as the plugin's `AimedBulletPath`.
-
-    The plugin fires only when a trace along this direction hits the target first. A trace along the
-    barrel itself goes as wide of the target as the error puts it, so a puppet with an error larger than
-    the target's size would never fire.
-    """
-    return wrap(barrel[0] - error[0]), barrel[1] - error[1]
 
 
 def fire_cone(distance: float) -> float:
