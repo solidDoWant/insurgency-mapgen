@@ -329,6 +329,7 @@ class PuppetBrain:
         self._hold = hold
         self._factory = factory
         self._graph: nx.DiGraph[int] = sim_map.graph()
+        self._stage_graphs: dict[int, nx.DiGraph[int]] = {}
         self._locate = area_locator(sim_map)
         self._policies: dict[int, JaxTeamPolicy] = {}
         self._started = False
@@ -409,13 +410,14 @@ class PuppetBrain:
 
         def waypoint(player: int, path: PathToArea) -> Vec3:
             o = by_player[player]
+            graph = self._route_graph(o)
             try:
-                step = next_area(self._graph, o.nav_area, path.area, self._blocked)
+                step = next_area(graph, o.nav_area, path.area, self._blocked)
                 if step != o.nav_area and self._held((team, player), path.area, o):
                     self._blocked.add((o.nav_area, step))
-                    step = next_area(self._graph, o.nav_area, path.area, self._blocked)
+                    step = next_area(graph, o.nav_area, path.area, self._blocked)
                     self._walks.pop((team, player), None)
-                return next_waypoint(self._graph, step, step)
+                return next_waypoint(graph, step, step)
             except (nx.NetworkXNoPath, nx.NodeNotFound):
                 return self._graph.nodes[o.nav_area]["position"]  # type: ignore[no-any-return]
 
@@ -433,6 +435,25 @@ class PuppetBrain:
             # A command without an intent gets the same aim error as an intent with its target.
             wire = [replace(w, aim_error=aim_errors.error_for(w.player, _command_aim_key(w))) for w in wire]
         return wire
+
+    def _route_graph(self, o: Observation) -> "nx.DiGraph[int]":
+        """The graph the puppet's route runs on: without the areas its stage has lost to a broken floor.
+
+        A puppet that stands on such an area keeps it, so it can walk off to a neighbour that is still there."""
+        stages = self.sim_map.stages
+        index = -1 if o.objective is None else o.objective.index
+        if not 0 <= index < len(stages) or not stages[index].broken_areas:
+            return self._graph
+        broken = frozenset(stages[index].broken_areas)
+        if index not in self._stage_graphs:
+            graph = self._graph.copy()
+            graph.remove_nodes_from(sorted(broken))
+            self._stage_graphs[index] = graph
+        if o.nav_area in broken and o.nav_area in self._graph:
+            source = o.nav_area
+            view: nx.DiGraph[int] = nx.subgraph_view(self._graph, filter_node=lambda n: n == source or n not in broken)
+            return view
+        return self._stage_graphs[index]
 
     def _held(self, key: tuple[int, int], area: int, o: Observation) -> bool:
         """Whether the puppet, told to walk toward `area` for `BLOCKED_SECONDS`, is still within `BLOCKED_UNITS`
