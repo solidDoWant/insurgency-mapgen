@@ -10,32 +10,35 @@ from tests.sim.support import with_rays_like_nav
 ATTACK, DEFEND = 2, 3
 
 
-def _area(i: int) -> SimArea:
-    x0 = (i - 1) * 100.0
+def _area(i: int, shift: float = 0.0) -> SimArea:
+    x0 = (i - 1) * 100.0 + shift
     corners = ((x0, 0.0, 0.0), (x0 + 100, 0.0, 0.0), (x0 + 100, 100.0, 0.0), (x0, 100.0, 0.0))
     return SimArea(i, (x0 + 50, 50.0, 0.0), 0, corners, None)
 
 
-def _stage(index: int, zone_area: int, attack_spawn: int, defend_spawn: int) -> SimStage:
-    centre = (zone_area * 100.0 - 50, 50.0, 0.0)
+def _stage(index: int, zone_area: int, attack_spawn: int, defend_spawn: int, shift: float = 0.0) -> SimStage:
+    def centre(area: int) -> tuple[float, float, float]:
+        return (area * 100.0 - 50 + shift, 50.0, 0.0)
+
     return SimStage(
         index,
-        SimObjective("capture_zone", centre, (zone_area,)),
-        SimZone("a", ATTACK, ((attack_spawn * 100.0 - 50, 50.0, 0.0),), (attack_spawn,)),
-        SimZone("d", DEFEND, ((defend_spawn * 100.0 - 50, 50.0, 0.0),), (defend_spawn,)),
+        SimObjective("capture_zone", centre(zone_area), (zone_area,)),
+        SimZone("a", ATTACK, (centre(attack_spawn),), (attack_spawn,)),
+        SimZone("d", DEFEND, (centre(defend_spawn),), (defend_spawn,)),
     )
 
 
-def corridor_map() -> SimMap:
-    """Ten areas in a row where everyone sees everyone, three stages, attackers from the west."""
-    areas = tuple(_area(i) for i in range(1, 11))
+def corridor_map(shift: float = 0.0) -> SimMap:
+    """Ten areas in a row where everyone sees everyone, three stages, attackers from the west; `shift` moves
+    the whole map along x."""
+    areas = tuple(_area(i, shift) for i in range(1, 11))
     edges = tuple(
         SimEdge(s, t, 100.0, 100.0 / 220, "walk") for s in range(1, 11) for t in (s - 1, s + 1) if 1 <= t <= 10
     )
     ids = [a.id for a in areas]
     sees = {i: [j for j in ids if j != i] for i in ids}
     spots = [(3, 1, 10), (6, 1, 10), (9, 1, 10)]
-    stages = tuple(_stage(i, *spots[i]) for i in range(3))
+    stages = tuple(_stage(i, *spots[i], shift=shift) for i in range(3))
     return with_rays_like_nav(SimMap("code_map", ATTACK, areas, edges, visibility_matrix(ids, sees), stages))
 
 

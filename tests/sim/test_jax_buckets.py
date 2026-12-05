@@ -58,8 +58,13 @@ _UNPADDED: dict[str, bytes] = {}
 
 def _unpadded() -> bytes:
     if "corridor" not in _UNPADDED:
-        _UNPADDED["corridor"] = _rounds(corridor_map(), None)
+        _UNPADDED["corridor"] = _rounds(_map(), None)
     return _UNPADDED["corridor"]
+
+
+def _map() -> SimMap:
+    # The origin is in the middle of the map, where a padded entry left at zero would be a real place.
+    return corridor_map(shift=-500.0)
 
 
 def test_the_default_bucket_is_the_next_power_of_two() -> None:
@@ -72,7 +77,7 @@ def test_padding_a_map_to_a_larger_bucket_plays_the_same_rounds(extra: int, powe
     def bucket(n: int) -> int:
         return next_power_of_two(n + extra) if power else n + extra
 
-    sim = corridor_map()
+    sim = _map()
     padded, _ = _batch(sim, bucket)
     # The tables really are wider: the areas, the edges, the routes and the walk targets.
     areas, edges = len(sim.areas), len(padded.geometry.seconds)
