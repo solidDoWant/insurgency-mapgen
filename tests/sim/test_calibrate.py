@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import gc
 import json
+import math
 import re
 from dataclasses import asdict, replace
 from pathlib import Path
@@ -27,6 +28,7 @@ from mapgen.sim.calibrate import (
     fit_loss,
     km_median,
     load_engine_runs,
+    next_estimate,
     read_kills,
     simulate,
     simulate_many,
@@ -939,3 +941,42 @@ def test_the_routes_and_hold_tables_of_a_map_are_built_once_for_all_its_candidat
     assert [dumps({"records": [asdict(r) for r in records]}) for records in together] == [
         dumps({"records": [asdict(r) for r in records]}) for records in alone
     ]
+
+
+def test_next_estimate_follows_the_measurement_times_the_margin_not_the_larger_plan() -> None:
+    mib = 2**20
+    # A plan of 959 MiB per candidate does not hold the estimate above 178 MiB measured, times 1.3.
+    assert next_estimate(959 * mib, 178 * mib) == math.ceil(178 * mib * 1.3)
+    # A batch under an earlier peak measures nothing: the estimate stays.
+    assert next_estimate(500, 0) == 500
+
+
+def test_fit_batches_are_sized_from_the_measured_memory_after_the_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    maps = build(tmp_path)[1:2]
+    spreads = {m.name: {"occupancy": 2.0, "kills": 3.0, "lifetimes": 5.0, "objective_times": 7.0} for m in maps}
+    population = np.array(
+        [[lo + (hi - lo) * share for _, lo, hi in PARAMETERS] for share in (0.1, 0.3, 0.5, 0.7, 0.9)]
+    ).T
+    count = population.shape[1]
+    plan, measured_each, budget = 1000, 100, 2000
+    # A fake plan of 1000 B per candidate and a growth of 100 B per candidate in a budget of 2000 B.
+    monkeypatch.setattr(calibrate_module, "loop_bytes", lambda batches: plan * len(batches))
+    monkeypatch.setattr(calibrate_module, "resident_bytes", lambda: 0)
+    monkeypatch.setattr(calibrate_module, "peak_bytes", lambda: 0)
+    sizes: list[int] = []
+    real = calibrate_module._play_records
+
+    def play(prepared):  # type: ignore[no-untyped-def]
+        n = len(prepared)
+        sizes.append(n)
+        monkeypatch.setattr(calibrate_module, "peak_bytes", lambda: measured_each * n)
+        return real(prepared)
+
+    monkeypatch.setattr(calibrate_module, "_play_records", play)
+    fit_loss(maps, spreads, rounds=2, seed=2, budget=lambda: budget, compile_ahead=False)(population)
+    capsys.readouterr()
+    # The first batch follows the plan (2000 // 1000); the next follow the measurement (2000 // 130).
+    assert sizes[0] == 2
+    assert all(size == min(budget // math.ceil(measured_each * 1.3), count) for size in sizes[1:])

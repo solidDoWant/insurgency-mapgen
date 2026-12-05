@@ -11,7 +11,14 @@ import pytest
 
 from mapgen.analyze.output import dumps
 from mapgen.sim.core import AgentSpec
-from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules, JaxEngagement, agent_squared_distances, loop_traces
+from mapgen.sim.jaxbatch import (
+    JaxBatch,
+    JaxCheckpointRules,
+    JaxEngagement,
+    agent_squared_distances,
+    clear_loop_cache,
+    loop_traces,
+)
 from mapgen.sim.jaxstock import (
     FIT_PARAMETERS,
     HOLD_MAX,
@@ -29,7 +36,7 @@ from mapgen.sim.limits import SHARE_DELAY
 from mapgen.sim.map import SimArea, SimEdge, SimMap, SimObjective, SimStage, SimZone, visibility_matrix
 from mapgen.sim.policy import TeamObservations
 from mapgen.sim.settings import ROUND_SERVER
-from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
+from tests.sim.jax_support import ATTACK, DEFEND, corridor_map, wide_corridor_map
 from tests.sim.support import with_rays_like_nav
 
 # Area id -> the x of its centre. Areas 1 to 6 form a corridor; area 7 is near the first objective but has
@@ -189,8 +196,8 @@ def test_defender_reaction_and_rate_scale_reach_the_engagement() -> None:
 MIDDLE = [(lo + hi) / 2 for _, lo, hi in FIT_PARAMETERS]
 
 
-def _play(vector: list[float], seed: int = 5) -> bytes:
-    sim = corridor_map()
+def _play(vector: list[float], seed: int = 5, sim: SimMap | None = None, time_limit: float = 120.0) -> bytes:
+    sim = corridor_map() if sim is None else sim
     inputs = fit_inputs(vector)
     teams = [ATTACK] * 4 + [DEFEND] * 3
     stage = sim.stages[0]
@@ -209,7 +216,7 @@ def _play(vector: list[float], seed: int = 5) -> bytes:
         ),
         rules,
     )
-    batch = JaxBatch(sim, agents, seed=seed, rounds=3, time_limit=120.0, hooks=hooks, ends_on_arrival=False)
+    batch = JaxBatch(sim, agents, seed=seed, rounds=3, time_limit=time_limit, hooks=hooks, ends_on_arrival=False)
     batch.run()
     return dumps({"rounds": batch.document()["rounds"], "rules": rules.document(batch)["rounds"]})
 
@@ -224,6 +231,19 @@ def test_two_fit_vectors_play_one_after_the_other_with_one_compile() -> None:
     other = [lo + (hi - lo) * 0.25 for _, lo, hi in FIT_PARAMETERS]
     assert _play(other) != _play(MIDDLE)
     assert loop_traces() == before
+
+
+def test_a_map_of_the_same_shapes_reuses_the_loop_of_another_map_and_plays_as_with_its_own() -> None:
+    # Different geometry, objectives and time limit; equal table shapes and team sizes.
+    clear_loop_cache()
+    alone = _play(MIDDLE, sim=wide_corridor_map(), time_limit=40.0)
+    clear_loop_cache()
+    first = _play(MIDDLE, time_limit=120.0)
+    before = loop_traces()
+    shared = _play(MIDDLE, sim=wide_corridor_map(), time_limit=40.0)
+    assert loop_traces() == before
+    assert shared == alone
+    assert shared != first
 
 
 def test_the_fit_vector_has_ten_parameters_with_the_designed_bounds() -> None:

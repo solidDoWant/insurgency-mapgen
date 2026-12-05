@@ -26,6 +26,7 @@ from pathlib import Path
 
 from aiohttp import web
 from temporalio.client import Client
+from temporalio.runtime import Runtime
 from temporalio.service import TLSConfig
 from temporalio.worker import (
     ActivityInboundInterceptor,
@@ -38,6 +39,7 @@ from mapgen.build.activities import BuildActivities
 from mapgen.build.gateway import PORT as GATEWAY_PORT
 from mapgen.build.gateway import serve
 from mapgen.build.ingest_schedule import IngestActivities, ensure_schedule
+from mapgen.build.metrics import metrics_runtime
 from mapgen.build.models import TASK_QUEUE
 from mapgen.build.workflow import Baseline, BuildMap, Calibrate, EngineCheck, IngestTraces
 
@@ -66,12 +68,13 @@ def tls_config(environ: Mapping[str, str]) -> TLSConfig | bool:
     return TLSConfig(server_root_ca_cert=ca.encode()) if ca else True
 
 
-async def connect(environ: Mapping[str, str]) -> Client:
+async def connect(environ: Mapping[str, str], runtime: Runtime | None = None) -> Client:
     return await Client.connect(
         environ.get("TEMPORAL_ADDRESS", "localhost:7233"),
         namespace=environ.get("TEMPORAL_NAMESPACE", "default"),
         api_key=read_api_key(environ.get("TEMPORAL_API_KEY", "")),
         tls=tls_config(environ),
+        runtime=runtime,
     )
 
 
@@ -154,7 +157,7 @@ async def _health(_: web.Request) -> web.Response:
 
 
 async def run_worker(environ: Mapping[str, str]) -> None:
-    client = await connect(environ)
+    client = await connect(environ, metrics_runtime())
     stopping: list[asyncio.Future[None]] = []
     tracker = IdleTracker(
         idle_exit_after(environ), on_first_finish=lambda: stopping.append(asyncio.ensure_future(worker.shutdown()))
@@ -188,13 +191,15 @@ async def run_worker(environ: Mapping[str, str]) -> None:
 
 
 async def run_gateway(environ: Mapping[str, str]) -> None:
-    client = await connect(environ)
+    runtime = metrics_runtime()
+    client = await connect(environ, runtime)
     refresh = asyncio.create_task(_refresh_api_key(client, environ.get("TEMPORAL_API_KEY", "")))
     try:
         await serve(
             client,
             Path(environ.get("MAPGEN_GATEWAY_TOKEN_FILE", "/var/run/mapgen/token/token")),
             port=int(environ.get("MAPGEN_GATEWAY_PORT", str(GATEWAY_PORT))),
+            meter=runtime.metric_meter,
         )
     finally:
         refresh.cancel()

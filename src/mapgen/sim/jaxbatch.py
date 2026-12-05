@@ -26,10 +26,21 @@ Compiling. The whole-batch loop is compiled once and kept for later batches. Eve
 device array of the batch and of its hooks (the map's tables, the hooks' tables, each
 policy's tables and params) goes into the loop as an input, so a new parameter vector
 reuses the compiled loop. The loop is kept under what the trace reads as Python values
-(each hook's `trace_key`, the time limit) and the shapes and dtypes of every input, so
-tables of another shape (another `max_routes` or `hold_radius` can change them) compile
+(each hook's `trace_key`) and the shapes and dtypes of every input, not under the map: the time
+limit and the checkpoint rules' stage count and timings are inputs too, so a batch on another map
+with the same shapes and trace keys reuses the loop. Tables
+of another shape (another `max_routes` or `hold_radius` can change them) compile
 a loop of their own. A hook without `trace_key` compiles a new loop for each batch, and
 so does a recorded run without a `probe_key`, since its probe is part of the trace.
+
+Buckets. With `bucket` (a rule from an axis length to a length at least as large, such as
+`next_power_of_two`), the batch pads the map's area and edge axes and the per-map tables (the walk
+tables, the checkpoint rules' zones and respawn places, the policies' route and hold tables, the routes in
+the state) to the rule's length, so maps of other sizes give inputs of the same shapes and can share a
+compiled loop. Padding goes at the end of each axis: no edge leads to a padded area, no route or walk takes
+a padded edge, and the counts beside each table stop before its padded rows, so they are never read and the
+rounds are the same bytes as without padding. The agent axis is never padded. Without `bucket` nothing is
+padded.
 
 Differences from the NumPy core, on purpose: floats are 32 bit, so times are kept
 as whole ticks (plus the part of a tick an agent arrived before its end), and
@@ -218,6 +229,11 @@ def _time(tick: int) -> float | None:
     return None if tick < 0 else round(tick * TICK, TIME_DIGITS)
 
 
+def next_power_of_two(n: int) -> int:
+    """The default bucket rule: the smallest power of two that is at least `n` (and at least 1)."""
+    return 1 << max(n - 1, 0).bit_length()
+
+
 def round_keys(seed: int, first_round: int, rounds: int) -> np.ndarray[Any, np.dtype[np.uint32]]:
     """The JAX key of each round, R x 2: the round's NumPy child seed, as two 32-bit words."""
     return np.array([s.generate_state(2, np.uint32) for s in _round_seeds(seed, first_round, rounds)], dtype=np.uint32)
@@ -275,6 +291,7 @@ class JaxBatch:
         hooks: Sequence[TickHook] = (),
         ends_on_arrival: bool = True,
         first_round: int = 0,
+        bucket: Callable[[int], int] | None = None,
     ) -> None:
         _check_settings(seed, rounds, first_round, time_limit, agents)
         if sim_map.ray_visibility is None:
@@ -287,7 +304,8 @@ class JaxBatch:
         self.first_round = first_round
         self.time_limit = time_limit
         self.hooks = tuple(hooks)
-        self.ends_on_arrival = ends_on_arrival
+        # The rule that pads the map's axes and tables to bucket lengths (`size`), or None to pad nothing.
+        self.ends_on_arrival, self.bucket = ends_on_arrival, bucket
         self.geometry = g = _Geometry(sim_map)
         self.tick = 0
         # Seconds the last `run` spent tracing and compiling its loop; 0 when a kept loop was used.
@@ -298,6 +316,8 @@ class JaxBatch:
         self.loop_passes = 0
         self.exact_chunks = 0
         self.limit_ticks = _ticks(time_limit)
+        # The limit is a loop input, not a constant of the trace, so maps with other time limits share a loop.
+        self._limit = jnp.asarray(self.limit_ticks, jnp.int32)
         self.keys = round_keys(seed, first_round, rounds)
 
         count = len(self.agents)
@@ -319,8 +339,8 @@ class JaxBatch:
         self._tables(sim_map)
         self._enemies = jnp.asarray(self.team[:, None] != self.team[None, :])
 
-        longest = max(len(p) - 1 for row in self.paths for p in row)
-        route_edges = np.zeros((rounds, count, max(longest, 1)), dtype=np.int32)
+        longest = self.size(max([len(p) - 1 for row in self.paths for p in row] + [1]))
+        route_edges = np.zeros((rounds, count, longest), dtype=np.int32)
         route_length = np.zeros((rounds, count), dtype=np.int32)
         goal = np.zeros((rounds, count), dtype=np.int32)
         for r, row in enumerate(self.paths):
@@ -373,27 +393,57 @@ class JaxBatch:
         self._jit_finish = jax.jit(jax.vmap(self._finish, in_axes=(0, None)))
         self.state = self._host(self._jit_place(self.state))
 
+    def size(self, n: int) -> int:
+        """The length an axis of `n` entries is padded to: `n` itself without a bucket rule."""
+        if self.bucket is None:
+            return n
+        size = int(self.bucket(n))
+        if size < n:
+            raise ValueError(f"the bucket rule gives {size} for an axis of {n}; it needs at least as many")
+        return size
+
+    def padded(self, table: Any, fill: Any, axes: Sequence[int]) -> np.ndarray[Any, Any]:
+        """`table` with each axis of `axes` padded at its end with `fill` to its bucket length (`size`)."""
+        array = np.asarray(table)
+        if self.bucket is None:
+            return array
+        widths = [(0, self.size(n) - n if axis in axes else 0) for axis, n in enumerate(array.shape)]
+        return np.pad(array, widths, constant_values=fill)
+
     def _tables(self, sim_map: SimMap) -> None:
-        """The map's per-edge and per-area arrays on the device."""
+        """The map's per-edge and per-area arrays on the device, padded to their buckets when the batch pads."""
         g = self.geometry
         n = len(sim_map.areas)
-        # Edge tables, with one blank edge so a map without edges still indexes.
+        # Edge tables, with one blank edge so a map without edges still indexes. Padded edges are blank too:
+        # no route or walk names them.
         f = jnp.float32
         pad = 1 if len(g.seconds) == 0 else 0
-        self._legs = jnp.asarray(np.concatenate([g.legs.reshape(-1, 3), np.zeros((pad, 3))]), f)
-        self._points = jnp.asarray(np.concatenate([g.points.reshape(-1, 4, 3), np.zeros((pad, 4, 3))]), f)
-        self._crossing = jnp.asarray(np.concatenate([g.crossing, np.zeros(pad, bool)]))
-        self._ladder = jnp.asarray(np.concatenate([g.ladder, np.zeros(pad, bool)]))
-        self._target = jnp.asarray(np.concatenate([g.target, np.zeros(pad, np.int64)]), jnp.int32)
-        self._source = jnp.asarray(np.concatenate([g.source, np.zeros(pad, np.int64)]), jnp.int32)
-        self._centers, self._rects, self._heights = (jnp.asarray(x, f) for x in (g.centers, g.rects, g.heights))
-        self._edge_seconds = jnp.asarray(np.concatenate([g.seconds, np.zeros(pad)]), f)
-        self._edge_distance = jnp.asarray(np.concatenate([g.distance, np.zeros(pad)]), f)
+
+        def edges(table: np.ndarray[Any, Any], dtype: Any = f) -> Any:
+            blank = np.concatenate([table, np.zeros((pad, *table.shape[1:]), table.dtype)])
+            return jnp.asarray(self.padded(blank, 0, (0,)), dtype)
+
+        self._legs = edges(g.legs.reshape(-1, 3))
+        self._points = edges(g.points.reshape(-1, 4, 3))
+        self._crossing = edges(g.crossing, jnp.bool_)
+        self._ladder = edges(g.ladder, jnp.bool_)
+        self._target = edges(g.target, jnp.int32)
+        self._source = edges(g.source, jnp.int32)
+        # Padded areas sit at the origin with an empty rectangle; no edge leads to them.
+        self._centers, self._rects, self._heights = (
+            jnp.asarray(self.padded(x, 0, (0,)), f) for x in (g.centers, g.rects, g.heights)
+        )
+        self._edge_seconds = edges(g.seconds)
+        self._edge_distance = edges(g.distance)
         self._agent_speeds = jnp.asarray(self.speeds, f)
-        self._next_edge = jnp.full((1, 1), -1, jnp.int32)
+        self._next_edge = jnp.full((1, self.size(n)), -1, jnp.int32)
         packed = sim_map.ray_visibility
         assert packed is not None
-        self._vis = shared_table(sim_map, "sight", lambda: np.unpackbits(packed, axis=1)[:, :n].astype(bool))
+        self._vis = shared_table(
+            sim_map,
+            ("sight", self.size(n)),
+            lambda: self.padded(np.unpackbits(packed, axis=1)[:, :n].astype(bool), False, (0, 1)),
+        )
 
     # -- host helpers ----------------------------------------------------
 
@@ -597,7 +647,7 @@ class JaxBatch:
 
     def _finish(self, s: State, tick: Any) -> State:
         arrived = jnp.all(s["arrived_tick"] >= 0) & self.ends_on_arrival
-        done = ~s["round_over"] & (arrived | (tick >= self.limit_ticks))
+        done = ~s["round_over"] & (arrived | (tick >= self._limit))
         return {**s, "ended_tick": jnp.where(done, tick, s["ended_tick"]), "round_over": s["round_over"] | done}
 
     def place_round(self, s: State, mask: Any, area_index: Any) -> State:
@@ -713,15 +763,15 @@ class JaxBatch:
         return self._kept_loop(self._loop_key(None, chunked, self._loop_args()), None, _core_probe, chunked)[0]
 
     def _loop_key(self, recorded: Hashable, chunked: bool, args: Any) -> Hashable | None:
-        """The key a compiled loop of this batch is kept under, or None when a hook does not name its trace."""
+        """The key a compiled loop of this batch is kept under, or None when a hook does not name its trace.
+
+        The map is not part of the key: every value the trace reads from the map is a loop input, so batches
+        on other maps with the same input shapes and hook trace keys share the loop."""
         statics = [_trace_key(h) for h in self.hooks if isinstance(h, JaxHook)]
         if any(k is None for k in statics):
             return None
         return (
             type(self),
-            self.sim_map.map_name,
-            self.sim_map.nav_sha256,
-            self.limit_ticks,
             self.ends_on_arrival,
             tuple(statics),
             recorded,
@@ -1097,7 +1147,8 @@ class JaxCheckpointRules:
         return round_limit(self.settings, len(self.stages))
 
     def trace_key(self) -> Hashable:
-        return (self.settings, len(self.stages), self._delay, self._duration, self._clock, self._log)
+        # The stage count and the timings are loop inputs; the settings' other values are constants of the trace.
+        return (self.settings,)
 
     def setup(self, batch: JaxBatch) -> State:
         s = self.settings
@@ -1119,8 +1170,9 @@ class JaxCheckpointRules:
                 table[i, j, : len(side)] = [g.index[a] for a in side]
                 sizes[i, j] = len(side)
         self._attacks = jnp.asarray(attacks)
-        self._zone = jnp.asarray(zone)
-        self._places, self._sizes = jnp.asarray(table), jnp.asarray(sizes)
+        # Padded areas are in no zone; padded places lie past each stage's count and are never read.
+        self._zone = jnp.asarray(batch.padded(zone, False, (1,)))
+        self._places, self._sizes = jnp.asarray(batch.padded(table, 0, (2,))), jnp.asarray(sizes)
         self._is_cache = jnp.asarray([bool(st.objective and st.objective.kind == "cache") for st in self.stages])
         self._has_objective = jnp.asarray([st.objective is not None for st in self.stages])
         self._can_counter = jnp.asarray(
@@ -1129,22 +1181,25 @@ class JaxCheckpointRules:
                 for st in self.stages
             ]
         )
-        self._delay = (_ticks(s.counterattack_delay), _ticks(s.counterattack_delay_finale))
-        self._duration = (_ticks(s.counterattack_duration), _ticks(s.counterattack_duration_finale))
+        i32 = jnp.int32
+        self._last = jnp.asarray(count - 1, i32)
+        self._delay = jnp.asarray((_ticks(s.counterattack_delay), _ticks(s.counterattack_delay_finale)), i32)
+        self._duration = jnp.asarray((_ticks(s.counterattack_duration), _ticks(s.counterattack_duration_finale)), i32)
         # Ticks on the round clock: for an objective, and from a capture that starts a counterattack.
-        self._clock = (
+        clock = (
             _ticks(s.round_time),
             _ticks(counterattack_clock(s, finale=False)),
             _ticks(counterattack_clock(s, finale=True)),
         )
+        self._clock = jnp.asarray(clock, i32)
         # Every wave is logged: attackers get their count plus one increment per stage, defenders their count.
-        self._log = max(1, s.wave_count_attackers + count * s.wave_capture_increment + s.wave_count_defenders)
+        log = max(1, s.wave_count_attackers + count * s.wave_capture_increment + s.wave_count_defenders)
         rounds = batch.alive.shape[0]
         return {
             "stage": np.zeros(rounds, dtype=np.int32),
             "phase": np.zeros(rounds, dtype=np.int32),
             "since": np.zeros(rounds, dtype=np.int32),
-            "deadline": np.full(rounds, self._clock[0], dtype=np.int32),
+            "deadline": np.full(rounds, clock[0], dtype=np.int32),
             "progress": np.zeros(rounds, dtype=np.float32),
             "outcome": np.zeros(rounds, dtype=np.int32),
             "stage_done": np.full((rounds, count), -1, dtype=np.int32),
@@ -1152,14 +1207,14 @@ class JaxCheckpointRules:
                 np.array([s.wave_count_attackers, s.wave_count_defenders, s.wave_count_defenders_per_obj], np.int32),
                 (rounds, 1),
             ),
-            "log_tick": np.full((rounds, self._log), -1, dtype=np.int32),
-            "log_side": np.zeros((rounds, self._log), dtype=np.int32),
+            "log_tick": np.full((rounds, log), -1, dtype=np.int32),
+            "log_side": np.zeros((rounds, log), dtype=np.int32),
             "log_count": np.zeros(rounds, dtype=np.int32),
         }
 
     def tick(self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any) -> tuple[State, State]:
         s = self.settings
-        last = len(self.stages) - 1
+        last = self._last
         stage, phase, progress = own["stage"], own["phase"], own["progress"]
         live = ~core["round_over"]
         in_zone = self._zone[stage][core["area_index"]] & core["alive"]
@@ -1232,7 +1287,7 @@ class JaxCheckpointRules:
         s = self.settings
         dead = ~core["alive"]
         stage = own["stage"]
-        finale = stage == len(self.stages) - 1
+        finale = stage == self._last
         mask = jnp.zeros_like(dead)
         area = jnp.zeros(dead.shape, jnp.int32)
         waves = own["waves"]
@@ -1254,7 +1309,7 @@ class JaxCheckpointRules:
             area = jnp.where(who, self._places[stage, side, rank % jnp.maximum(size, 1)], area)
             spent = waves.at[0].add(-1) if side == 0 else waves.at[1].add(-1).at[2].add(-1)
             waves = jnp.where(called, spent, waves)
-            slot = jnp.minimum(log_count, self._log - 1)
+            slot = jnp.minimum(log_count, log_tick.shape[-1] - 1)
             log_tick = jnp.where(called, log_tick.at[slot].set(tick), log_tick)
             log_side = jnp.where(called, log_side.at[slot].set(side), log_side)
             log_count = jnp.where(called, log_count + 1, log_count)
@@ -1332,7 +1387,7 @@ class JaxEngagement:
         self._shooter = jnp.asarray([p.lookup("shooter_stance", s) for s in stances], f)
         self._target = jnp.asarray([p.lookup("target_stance", s) for s in stances], f)
         # A player in a crouch-only area is crouched there, so it is a crouched target whatever its gait.
-        self._crouch_only = jnp.asarray(crouch_only(batch.sim_map))
+        self._crouch_only = jnp.asarray(batch.padded(crouch_only(batch.sim_map), False, (0,)))
         self._crouch_target = jnp.asarray(p.lookup("target_stance", "crouch"), f)
         reactions = self.reactions or (p.reaction_time,) * count
         self._ready_at = jnp.asarray([r - TICK / 2 for r in reactions], f)
@@ -1365,6 +1420,13 @@ def agent_squared_distances(positions: Any) -> Any:
     Both only compare these values, and a square root keeps their order."""
     delta = positions[:, None, :] - positions[None, :, :]
     return (delta**2).sum(axis=2)
+
+
+def _padded_bound(batch: JaxBatch, arg: Any) -> Any:
+    """A policy's bound table padded to the batch's buckets when it knows how (a `padded` method taking the
+    batch's `padded`), else as it is."""
+    method = getattr(arg, "padded", None)
+    return arg if method is None else jax.tree_util.tree_map(jnp.asarray, method(batch.padded))
 
 
 def _unbind(fn: Callable[..., Any]) -> tuple[Callable[..., Any], tuple[Any, ...]]:
@@ -1436,6 +1498,19 @@ class JaxPolicies:
         stock_first, stock_hops = batch.sim_map.next_hops(self.targets, "stock_bot")
         return np.concatenate([first, stock_first]), np.concatenate([hops, stock_hops])
 
+    def _padded_walks(self, batch: JaxBatch) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any]]:
+        """`_walks` with each movement class's rows padded to the bucket of the targets and the areas padded
+        to theirs; padded entries hold -1, no walk."""
+        first, hops = self._walks(batch)
+        if batch.bucket is None:
+            return first, hops
+        classes = 2 if self._by_class else 1
+
+        def pad(table: np.ndarray[Any, Any]) -> np.ndarray[Any, Any]:
+            return np.concatenate([batch.padded(part, -1, (0, 1)) for part in np.split(table, classes)])
+
+        return pad(first), pad(hops)
+
     def setup(self, batch: JaxBatch) -> State:
         g = batch.geometry
         rounds = batch.alive.shape[0]
@@ -1443,15 +1518,30 @@ class JaxPolicies:
         # The walks are split by movement class only when a stock-bot team plays edges stock bots do not use.
         stock_teams = [team for team, movement in self.movements.items() if movement == "stock_bot"]
         self._by_class = bool(stock_teams and self.targets) and any(not e.stock_bots for e in batch.sim_map.edges)
+        # Padded, each movement class's walks have one row for each padded target, so the stock bots'
+        # rows start after the padded targets.
+        targets = batch.size(len(self.targets) or 1)
         if self._by_class:
-            offset = np.where(np.isin(batch.team, stock_teams), len(self.targets), 0).astype(np.int32)
+            offset = np.where(np.isin(batch.team, stock_teams), targets, 0).astype(np.int32)
             self._row_offset = jnp.asarray(offset)
-        first, hops = shared_table(batch.sim_map, ("walks", self.targets, self._by_class), lambda: self._walks(batch))
+        first, hops = shared_table(
+            batch.sim_map,
+            ("walks", self.targets, self._by_class, targets, batch.size(len(g.ids))),
+            lambda: self._padded_walks(batch),
+        )
         batch.use_walks(first)
         self._hops = hops
-        self._target_ids = jnp.asarray(np.array(self.targets or (-1,), dtype=np.int32))
-        self._target_index = jnp.asarray(np.array([g.index[t] for t in self.targets] or [0], dtype=np.int32))
-        self._ids = jnp.asarray(g.ids.astype(np.int32))
+        # Padded targets have the largest id, which keeps the ids sorted and matches no area.
+        ids = np.array(self.targets or (-1,), dtype=np.int32)
+        self._target_ids = jnp.asarray(batch.padded(ids, np.iinfo(np.int32).max, (0,)))
+        index = np.array([g.index[t] for t in self.targets] or [0], dtype=np.int32)
+        self._target_index = jnp.asarray(batch.padded(index, 0, (0,)))
+        self._ids = jnp.asarray(batch.padded(g.ids.astype(np.int32), -1, (0,)))
+        if batch.bucket is not None:
+            self._team_inputs = {
+                team: (tuple(_padded_bound(batch, arg) for arg in self._fns[team][1]), params)
+                for team, (_, params) in self._team_inputs.items()
+            }
         self._has_objective = jnp.asarray([st.objective is not None for st in self.sim_map.stages] or [False])
         self._every = max(1, round(DECISION_STEP / TICK))
         order = np.concatenate([np.zeros(0, np.int32), *self._players.values()])
@@ -1562,6 +1652,7 @@ __all__ = [
     "agent_squared_distances",
     "clear_loop_cache",
     "loop_traces",
+    "next_power_of_two",
     "round_keys",
     "run_jax_batch",
     "shared_table",

@@ -6,8 +6,8 @@ For: people who change the scheduler or CI. The code is in `scripts/agents/maste
 
 The guard reads the check runs of master's newest commit with a finished push run (`Tekton CI / insurgency-mapgen-push-`). It sorts a failed run into one of these kinds:
 
-- Test failure: a `stage: <name>` check run failed. This covers a pytest failure, a test command that exits with an error, and a stage that stopped at its time limit.
-- Infrastructure failure: the report of the run or of a failed stage shows `SidecarOOM`, `OOMKilled`, `Evicted`, `PipelineRunTimeout`, `ImagePullBackOff`, `ErrImagePull` or a queue timeout (`INFRA: build queued`). A run that failed before any stage reported is also an infrastructure failure.
+- Test failure: a `stage: <name>` check run failed and its report shows a test result: a `FAILED` or `ERROR` line with a test node ID, or a pytest summary line with failures (`N failed, M passed in ...s`). Only such stages count, and only they are reverted for. A summary line without a named test counts too, with two exceptions: another stage failed within 5 seconds of it, or the stage report shows `stage stopped after its limit`. The time limit can stop pytest after it printed a summary, so a stopped stage counts only when it names a failing test.
+- Infrastructure failure: the report of the run or of a failed stage shows `SidecarOOM`, `OOMKilled`, `Evicted`, `PipelineRunTimeout`, `ImagePullBackOff`, `ErrImagePull` or a queue timeout (`INFRA: build queued`). A run that failed before any stage reported is also an infrastructure failure. So is a run where every failed stage shows no test result: for example stages killed together at the stage time limit (`stage stopped after its limit`) or by memory pressure, with no pytest summary line. Two or more stages that fail within 5 seconds of each other were stopped by the same cause, so a failure of theirs without a named test is infrastructure too.
 - Cancelled: the run has the conclusion `cancelled`. The guard does nothing with it.
 
 ## Test failure on master
@@ -20,9 +20,15 @@ The guard handles one revert at a time. It waits until the revert PR merges and 
 
 ## Infrastructure failure
 
-The guard retries an infrastructure failure on master once. It posts a `/retest` comment on the commit and logs `retrying <run>: <reason>`. If the second run on the same commit also fails for infrastructure reasons, the guard files one `bug` issue (`ci: infrastructure failure repeated on one commit`), or comments on the open one. It never reverts for an infrastructure failure.
+The guard retries an infrastructure failure on master once. It posts the comment `/retest branch:master` on master's head commit and logs `retrying <run>: <reason>`. The comment names no run: Pipelines-as-Code reads a `/retest` comment as a pull-request event, so a run name would match only pull-request runs and start nothing. If the failed commit is no longer the head, the guard does not retry: the newer head's own run covers it. If the second run on the same commit also fails for infrastructure reasons, the guard files one `bug` issue (`ci: infrastructure failure repeated on one commit`), or comments on the open one. It never reverts for an infrastructure failure.
 
 On a PR, the scheduler uses the same signs. It re-runs the PR once (`infra_rerun_max`). After a second infrastructure failure on the same head, it files or updates the same `bug` issue and sends the PR to its worker.
+
+## The log line
+
+Every step writes one `master_guard` line to the scheduler log with master's newest push run and the decision, also when it does nothing: `<run>: <decision>`. The decisions are `infrastructure, retry once`, `test failure, revert <sha>`, `already handled`, `already handled, reverted <sha>`, `infrastructure twice, file the bug issue`, `no action: newer head`, `no action: success`, `no action: pending`, `no action: cancelled`, `no action: waiting for the revert` and `no action: the guard is stopped`.
+
+The scheduler restarts itself when `scheduler.py` or `master_guard.py` changes. `--once` and the dry run run the guard at once, without waiting for its 2-minute interval.
 
 ## State and dry run
 

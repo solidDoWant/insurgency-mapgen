@@ -141,3 +141,84 @@ def pytest_terminal_summary(terminalreporter: pytest.TerminalReporter) -> None:
         return
     sizes = [f.stat().st_size for f in Path(directory).rglob("*") if f.is_file()]
     terminalreporter.write_line(f"jax compilation cache {directory}: {len(sizes)} files, {sum(sizes)} bytes")
+    if any(_jax_compiles.values()):
+        terminalreporter.write_line(jax_compile_summary(_jax_compiles))
+
+
+# JAX's compile counts in this process, summed with every xdist worker's on the controller. A stage whose
+# cache entries were evicted shows it here as misses and compile seconds, not only as a slower stage.
+_jax_compiles: dict[str, float] = {"hits": 0, "misses": 0, "compiles": 0, "compile_seconds": 0.0}
+_JAX_EVENTS = {"/jax/compilation_cache/cache_hits": "hits", "/jax/compilation_cache/cache_misses": "misses"}
+_JAX_COMPILE_DURATION = "/jax/core/compile/backend_compile_duration"
+_jax_listening = False
+
+
+def _on_jax_event(event: str, **_: object) -> None:
+    name = _JAX_EVENTS.get(event)
+    if name:
+        _jax_compiles[name] += 1
+
+
+def _on_jax_duration(event: str, duration_secs: float, **_: str | int) -> None:
+    if event == _JAX_COMPILE_DURATION:
+        _jax_compiles["compiles"] += 1
+        _jax_compiles["compile_seconds"] += duration_secs
+
+
+def jax_compile_summary(counts: dict[str, float]) -> str:
+    """One line: the persistent cache's hits and misses, and the backend compile steps (an XLA compile, or a
+    program loaded from the cache) and their seconds."""
+    return (
+        f"jax compiles: {int(counts['hits'])} cache hits, {int(counts['misses'])} cache misses,"
+        f" {int(counts['compiles'])} backend compiles or cache loads taking {counts['compile_seconds']:.1f} s"
+    )
+
+
+def pytest_runtest_setup(item: pytest.Item) -> None:
+    """Count JAX's compiles once a test module has imported JAX; a run without JAX never imports it."""
+    global _jax_listening  # noqa: PLW0603
+    if _jax_listening or "jax" not in sys.modules:
+        return
+    _jax_listening = True
+    from jax import monitoring  # noqa: PLC0415
+
+    monitoring.register_event_listener(_on_jax_event)
+    monitoring.register_event_duration_secs_listener(_on_jax_duration)
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_testnodedown(node: object, error: object) -> None:
+    """Add an xdist worker's JAX compile counts to the controller's."""
+    counts = getattr(node, "workeroutput", {}).get("jax_compiles", {})
+    for name, value in counts.items():
+        _jax_compiles[name] += value
+
+
+FAILED_TESTS_FILE_ENV = "MAPGEN_FAILED_TESTS_FILE"
+_failed_tests: dict[str, None] = {}
+
+
+def _note_failure(report: pytest.TestReport | pytest.CollectReport) -> None:
+    if report.failed:
+        word = "FAILED" if getattr(report, "when", "call") == "call" else "ERROR"
+        _failed_tests.setdefault(f"{word} {report.nodeid}")
+
+
+def pytest_runtest_logreport(report: pytest.TestReport) -> None:
+    _note_failure(report)
+
+
+def pytest_collectreport(report: pytest.CollectReport) -> None:
+    _note_failure(report)
+
+
+def pytest_sessionfinish(session: pytest.Session) -> None:
+    """Hand an xdist worker's JAX compile counts to the controller. Write the `FAILED`/`ERROR` node IDs to the
+    file in MAPGEN_FAILED_TESTS_FILE (the CI stage wrapper prints it as the last lines of the log, which the
+    check-run text keeps). With xdist only the controller writes."""
+    if hasattr(session.config, "workeroutput"):
+        session.config.workeroutput["jax_compiles"] = dict(_jax_compiles)
+    path = os.environ.get(FAILED_TESTS_FILE_ENV)
+    if not path or hasattr(session.config, "workerinput") or not _failed_tests:
+        return
+    Path(path).write_text("".join(f"{line}\n" for line in _failed_tests))

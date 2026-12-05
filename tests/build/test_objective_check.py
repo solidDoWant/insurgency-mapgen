@@ -219,6 +219,7 @@ def test_the_worker_completes_each_stage_in_order_and_records_the_spawn_moves(tm
                 rear: [CAPTURED],
             },
         },
+        replies_before_next_command=True,
     )
     (folder / f"{act.MAP}.txt").write_text(built.script, encoding="utf-8")
     (folder / f"{act.MAP}.vmf").write_text(built.vmf, encoding="utf-8")
