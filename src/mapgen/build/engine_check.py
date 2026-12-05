@@ -5,11 +5,11 @@ compares the results with ``tests/fixtures/engine_golden.json``. One round serve
 measurement takes too long, so the check splits the work into runs on up to ``LANES`` round servers that
 play at the same time (a lane plays its runs one after the other):
 
-- ``measure-1`` and ``measure-2``: the measurement steps (``mapgen_puppet_measure_steps``): the reloads,
+- ``measure-1``, ``measure-2`` and ``measure-3``: the measurement steps (``mapgen_puppet_measure_steps``): the reloads,
   the slide and the rack of each weapon. The weapons and the jump, mantle and kit rack tries are split
   between the measurement runs, longest first, so the lanes carry about the same planned time
   (``STEP_COST_SECONDS``).
-- ``aim``, ``aim-range`` then ``fire-control``: the aim test (``mapgen_puppet_measure_wall``:
+- ``aim``, then ``aim-range`` and ``fire-control`` in one lane: the aim test (``mapgen_puppet_measure_wall``:
   ``AIM_ROUNDS`` standing rounds at each of the views of ``AIM_VIEWS``), the aim-distance test and the
   fire-control test, which needs two puppets.
 - ``grenade``: the grenade steps of each throwable of ``THROWABLES``: the throws, the cancels and the
@@ -70,9 +70,10 @@ AIM_RANGE_SHOTS = 60
 # The seed of the drawn offsets: the same plan gives the same offsets, so a check can be repeated.
 AIM_RANGE_SEED = 1041
 TIMESCALE = 4
-# The measurement lanes share the weapons; the aim lane and the grenade lane are fixed work.
-MEASURE_LANES = 2
-LANES = MEASURE_LANES + 2
+# The measurement lanes share the weapons; the aim lanes and the grenade lane are fixed work. A lane is a
+# server, so the count is bounded by the build service's CPU.
+MEASURE_LANES = 3
+LANES = MEASURE_LANES + 3
 # The plugin's limit on mapgen_puppet_measure_weapons.
 MAX_WEAPONS = 8
 # The views of the aim test, ``PITCH YAW`` in degrees: the four yaws, level and 20 degrees up.
@@ -99,7 +100,7 @@ GRENADE_STEPS = ("grenade", "grenade_cancel", "grenade_death")
 # The death tries need a teammate puppet next to the body.
 GRENADE_PUPPETS = 2
 # Every run name a plan can hold; the build service serves only the files of these runs.
-RUN_NAMES = ("measure-1", "measure-2", AIM_RUN, AIM_RANGE_RUN, FIRE_CONTROL_RUN, GRENADE_RUN)
+RUN_NAMES = ("measure-1", "measure-2", "measure-3", AIM_RUN, AIM_RANGE_RUN, FIRE_CONTROL_RUN, GRENADE_RUN)
 # The plugin's last line of every run, the fire-control test's included, whether it passed or failed.
 MEASURE_END = "mapgen_puppet measure_done "
 # The line the plugin writes when a step ends, whatever its status.
@@ -258,7 +259,7 @@ def weapon_seconds(weapon_class: str) -> float:
 def _split_measure_work(weapons: Mapping[str, str]) -> list[tuple[list[str], list[str]]]:
     """The ``(body steps, weapons)`` of each measurement lane, balanced by ``STEP_COST_SECONDS``.
 
-    The lane of the aim and fire-control runs is fixed work; the other lanes share the weapons and the
+    The aim lanes are fixed work; the measurement lanes share the weapons and the
     body steps, longest first, each going to the lane with the least work so far (ties go to the lower
     lane). A body step goes only to a lane that has a weapon, because a run needs one.
     """
@@ -316,7 +317,7 @@ def plan(weapons: Mapping[str, str], slots: Mapping[str, tuple[int, int]] | None
         puppets=FIRE_CONTROL_PUPPETS,
         convars=(("mapgen_puppet_measure", "1"), ("mapgen_puppet_measure_fire_control", "1")),
     )
-    lanes.append([aim, aim_range, fire_control])
+    lanes += [[aim], [aim_range, fire_control]]
     grenade = EngineRun(
         name=GRENADE_RUN,
         puppets=GRENADE_PUPPETS,
