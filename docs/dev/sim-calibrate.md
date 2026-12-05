@@ -143,7 +143,7 @@ The engine data has no first sighting or first shot, so the first kill of the st
 
 For each map the report gives the mean objectives of the attackers per round, and the Kaplan-Meier median of the time per objective. The held-out maps get Kendall tau-b between the simulator and the pooled engine rounds, and between the two engine runs. The check needs tau of at least 0.6 on both metrics.
 
-The corpus test `tests/corpus/test_corpus_sim_calibration.py` runs this on the data in `MAPGEN_ENGINE_TELEMETRY`. It skips if the variable is not set.
+The corpus test `tests/corpus/test_corpus_sim_calibration.py` reads a calibration report (the file in `MAPGEN_CALIBRATION_REPORT`) and checks the held-out maps, the round counts and both tau values in it. It does not fit or recompute anything. It skips when the file is missing.
 
 ## Run time
 
