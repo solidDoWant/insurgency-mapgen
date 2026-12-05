@@ -5,7 +5,9 @@ each map. `ENGINE_DIR` has the layout `mapgen sim calibrate` documents. The roun
 `mapgen.sim.compare` (`engine_traces`, `sim_traces`), so both sides are reduced the same way.
 
 For each value the document gives the engine number, the simulator number and their difference, and sorts the rows by
-the largest absolute difference. A value that a side did not record is `null` and is named in `not_recorded`; nothing
+the largest absolute difference. Counts of rounds are fractions of that side's rounds, so sides with different round
+counts compare fairly; the raw counts stay in `engine_count` and `simulator_count`.
+A value that a side did not record is `null` and is named in `not_recorded`; nothing
 is estimated. The Markdown table is drawn from the JSON only.
 """
 
@@ -31,7 +33,7 @@ from mapgen.sim.compare import (
 )
 
 SCHEMA_NAME: Final = "sim-stage-comparison"
-SCHEMA_VERSION: Final = 1
+SCHEMA_VERSION: Final = 2
 # Edges (game units) of the distance bins of an attacker death to the active objective; the last bin is open.
 DISTANCE_EDGES: Final = (0.0, 400.0, 800.0, 1200.0, 1600.0, 2400.0)
 RESULTS: Final = ("attackers_win", "defenders_win", "time")
@@ -70,7 +72,6 @@ def side_values(
     stages = max(len(objectives), 1)
     rounds = len(traces)
     out: dict[str, dict[str, float | None]] = {"map": {}}
-    out["map"]["rounds"] = float(rounds)
     out["map"]["objectives_per_round"] = sum(len(t.captures) for t in traces) / rounds if rounds else None
     known = [t for t in traces if t.result is not None]
     for result in RESULTS:
@@ -79,7 +80,7 @@ def side_values(
         )
     for stage in range(stages):
         reached = [t for t in traces if stage == 0 or len(t.captures) >= stage]
-        values: dict[str, float | None] = {"rounds_reaching": float(len(reached))}
+        values: dict[str, float | None] = {"rounds_reaching_share": len(reached) / rounds if rounds else None}
         values["taken_share"] = sum(1 for t in reached if len(t.captures) > stage) / len(reached) if reached else None
         first: list[float] = []
         attacker_deaths = defender_deaths = 0
@@ -105,11 +106,23 @@ def side_values(
     return out
 
 
+def side_counts(traces: Sequence[RoundTrace], objectives: Sequence[tuple[float, float]]) -> dict[str, dict[str, int]]:
+    """The raw counts behind the count-based values, by scope and value name."""
+    stages = max(len(objectives), 1)
+    return {
+        f"stage {stage + 1}": {
+            "rounds_reaching_share": sum(1 for t in traces if stage == 0 or len(t.captures) >= stage)
+        }
+        for stage in range(stages)
+    }
+
+
 def compare_traces(
     engine: Sequence[RoundTrace], simulator: Sequence[RoundTrace], objectives: Sequence[tuple[float, float]]
 ) -> dict[str, object]:
     """The rows that compare the two sides, sorted by the largest absolute difference (`null` rows last)."""
     a, b = side_values(engine, objectives), side_values(simulator, objectives)
+    ca, cb = side_counts(engine, objectives), side_counts(simulator, objectives)
     rows: list[dict[str, object]] = []
     for scope in sorted(a.keys() | b.keys()):
         for name in sorted(a.get(scope, {}).keys() | b.get(scope, {}).keys()):
@@ -121,6 +134,8 @@ def compare_traces(
                     "engine": e,
                     "simulator": s,
                     "difference": None if e is None or s is None else s - e,
+                    "engine_count": ca.get(scope, {}).get(name),
+                    "simulator_count": cb.get(scope, {}).get(name),
                 }
             )
 

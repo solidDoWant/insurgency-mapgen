@@ -48,7 +48,7 @@ def test_kills_per_stage_count_each_team_over_the_rounds_that_reached_it() -> No
     assert value(ENGINE, "stage 1", "attacker_deaths_per_round") == 1.0
     assert value(ENGINE, "stage 1", "defender_deaths_per_round") == 0.5
     assert value(ENGINE, "stage 2", "attacker_deaths_per_round") == 1.0
-    assert value(SIMULATOR, "stage 2", "rounds_reaching") == 1.0
+    assert value(SIMULATOR, "stage 2", "rounds_reaching_share") == 0.5
     assert value(SIMULATOR, "stage 2", "attacker_deaths_per_round") == 0.0
 
 
@@ -71,6 +71,23 @@ def test_rows_sort_by_the_largest_difference_and_unmeasured_rows_come_last() -> 
     assert (row["engine"], row["simulator"], row["difference"]) == (1.5, 0.5, -1.0)
 
 
+def test_round_counts_compare_as_fractions_of_each_sides_rounds() -> None:
+    def side(total: int, reaching: int) -> list[RoundTrace]:
+        return [RoundTrace((), (), 10.0, 0, None, (5.0,) if i < reaching else (), "time") for i in range(total)]
+
+    # Stage 2 is reached by 3 of 6 rounds and by 30 of 60: equal fractions, so no gap.
+    rows = compare_traces(side(6, 3), side(60, 30), OBJECTIVES)["rows"]
+    assert isinstance(rows, list)
+    row = next(r for r in rows if (r["scope"], r["value"]) == ("stage 2", "rounds_reaching_share"))
+    assert (row["engine"], row["simulator"], row["difference"]) == (0.5, 0.5, 0.0)
+    assert (row["engine_count"], row["simulator_count"]) == (3, 30)
+    # Unequal fractions (1/6 against 30/60) rank by the fractions: the gap is 1/3, not 29.
+    rows = compare_traces(side(6, 1), side(60, 30), OBJECTIVES)["rows"]
+    assert isinstance(rows, list)
+    row = next(r for r in rows if (r["scope"], r["value"]) == ("stage 2", "rounds_reaching_share"))
+    assert row["difference"] == pytest.approx(1 / 3)
+
+
 def test_output_is_byte_identical_and_carries_the_schema_version() -> None:
     def build() -> tuple[bytes, str]:
         entry = {"name": "m", **compare_traces(ENGINE, SIMULATOR, OBJECTIVES)}
@@ -79,7 +96,7 @@ def test_output_is_byte_identical_and_carries_the_schema_version() -> None:
 
     first, second = build(), build()
     assert first == second
-    assert b'"version": 1' in first[0]
+    assert b'"version": 2' in first[0]
     assert "not recorded" in first[1]
     assert "first_contact" in first[1]
 

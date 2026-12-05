@@ -130,7 +130,7 @@ The engine logs a position every 5 seconds and has no spawn event and no kill po
 
 For the whole map and for each stage, a row gives the engine value, the simulator value and their difference. The rows are sorted by the largest absolute difference. The values are:
 
-- objectives taken per round, the share of rounds that reached a stage and took it, and the share of rounds that ended as `attackers_win`, `defenders_win` or `time`;
+- the share of each side's rounds that reached each stage (the raw counts are in `engine_count` and `simulator_count`, so a side with more rounds does not look like a gap), objectives taken per round, the share of rounds that reached a stage and took it, and the share of rounds that ended as `attackers_win`, `defenders_win` or `time`;
 - the median seconds from the stage start to the first kill of the stage;
 - attacker deaths and defender deaths per round that reached the stage;
 - attacker deaths per round in each distance bin (0-400, 400-800, 800-1200, 1200-1600, 1600-2400 and 2400+ units) from the active objective.
