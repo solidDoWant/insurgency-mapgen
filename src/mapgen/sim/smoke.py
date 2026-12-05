@@ -94,9 +94,9 @@ def default_fixtures() -> Path:
     return Path("tests/fixtures")
 
 
-def _write_telemetry(engine: Path, name: str, rounds: int) -> None:
-    """One baseline folder in the shape the engine run leaves: a summary, telemetry and a kill log per round."""
-    folder = engine / name / "run-1"
+def _write_run(engine: Path, name: str, run: int, rounds: int) -> None:
+    """One baseline run folder in the shape the engine run leaves: a summary, telemetry and a kill log per round."""
+    folder = engine / name / f"run-{run}"
     folder.mkdir(parents=True)
     kill = '"a<1><[U:1:1]><#Team_Security>" killed "b<2><BOT><#Team_Insurgent>" with "m4a1" at (%d, 100, 0)'
     for index in range(1, rounds + 1):
@@ -124,7 +124,9 @@ def prepare_inputs(fixtures: Path, root: Path) -> tuple[Path, Path]:
             if not path.is_file():
                 raise SmokeError(f"{path}: missing; pass the folder that holds {source}/ with --fixtures")
             shutil.copy(path, folder / f"{name}{suffix}")
-        _write_telemetry(engine, name, 2)
+        # The fit needs two usable runs on every fit map.
+        for run in (1, 2):
+            _write_run(engine, name, run, 2)
     return engine, corpus
 
 
