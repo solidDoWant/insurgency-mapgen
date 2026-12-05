@@ -720,9 +720,24 @@ def test_the_plugin_fires_only_when_the_bullet_from_the_muzzle_reaches_the_targe
     assert "g_findMuzzle" not in path
 
     check = _function(source, "CheckLineOfFire")
-    gate = check.index("if (blocker == 0 && muzzleHit != other)")
-    trace = check.index("TR_TraceRayFilterEx(muzzle, muzzleEnd, MASK_SHOT, RayType_EndPoint, TraceSkipShooter, client)")
+    gate = check.index(
+        "if (blocker == 0 && AimedShotHit(client, eye, muzzleHit, GetVectorLength(toTarget), point, target) != other)"
+    )
+    trace = check.index(
+        "int muzzleHit = ShotHit(client, muzzle, muzzleDirection, GetVectorLength(toTarget), point, target);"
+    )
     assert check.index("BulletPath(client, eye, muzzle, muzzleDirection);") < trace < gate
+    shot = _function(source, "ShotHit")
+    assert "TR_TraceRayFilterEx(start, end, MASK_SHOT, RayType_EndPoint, TraceSkipShooter, client);" in shot
+    assert "ScaleVector(end, distance + SHOT_TRACE_OVERSHOOT);" in shot
+    # The gate's trace is the bullet's path with the drawn aim error taken out; with no error it is the
+    # muzzle trace itself.
+    aimed = _function(source, "AimedShotHit")
+    assert aimed.index("return muzzleHit;") < aimed.index("AimedBulletPath(client, eye, start, direction);")
+    assert aimed.index("AimedBulletPath(client, eye, start, direction);") < aimed.index(
+        "return ShotHit(client, start, direction, distance, point, target);"
+    )
+    assert "angles = g_cmdAim[client];" in _function(source, "AimedBulletPath")
     assert "ShotPath(" not in check
     assert check.index("fire = false;", gate) < check.index("return;", gate)
     # The teammate check runs along the bullet's path too, from the muzzle, before the gate.
@@ -1678,8 +1693,15 @@ def test_the_fire_control_gate_checks_the_line_to_the_point_on_the_wall_in_place
     # A point target has no player: `other` is 0, the world, so only a muzzle stop in the wall at the point
     # keeps the muzzle hit equal to it.
     assert "int other = userid != 0 ? GetClientOfUserId(userid) : 0;" in check
-    off = check.index("if (point && GetVectorDistance(muzzleStop, target) > FIRE_CONTROL_TARGET_RADIUS)")
-    assert off < check.index("muzzleHit = -1;", off) < check.index("if (blocker == 0 && muzzleHit != other)")
+    shot = _function(source, "ShotHit")
+    off = shot.index("if (point && GetVectorDistance(stop, target) > FIRE_CONTROL_TARGET_RADIUS)")
+    assert off < shot.index("hit = -1;", off) < shot.index("return hit;")
+    # Both the muzzle trace and the gate's trace carry the point rule.
+    assert (
+        "int muzzleHit = ShotHit(client, muzzle, muzzleDirection, GetVectorLength(toTarget), point, target);" in check
+    )
+    assert "return ShotHit(client, start, direction, distance, point, target);" in _function(source, "AimedShotHit")
+    assert check.index("int muzzleHit = ShotHit(") < check.index("if (blocker == 0 && AimedShotHit(")
     assert "if (g_los[client] == 0)" in check
     reached = _function(source, "PointReached")
     assert "TR_TraceRayFilterEx(from, end, MASK_SHOT, RayType_EndPoint, TraceSkipShooter, client);" in reached
