@@ -1555,8 +1555,11 @@ def test_a_reload_try_tops_up_the_reserve_and_presses_reload_once_the_weapon_is_
         "g_measureRoundClip = g_measureClipBefore;",
     ]
     assert [reload.index(step) for step in order] == sorted(reload.index(step) for step in order)
-    # The game empties the gun itself: the plugin never writes the clip.
-    assert 'SetEntProp(weapon, Prop_Send, "m_iClip1"' not in measure
+    # The game empties the gun itself: the reload try never writes the clip. The aim-distance refill is
+    # the only place that does, on purpose.
+    clip_write = 'SetEntProp(weapon, Prop_Send, "m_iClip1"'
+    assert clip_write not in run
+    assert measure.count(clip_write) == _function_body(measure, "void MeasureWallAct(").count(clip_write) == 1
     ammo_type = _function_body(measure, "int MeasureAmmoType(int client, int weapon)")
     # m_iPrimaryAmmoType is one byte: masked, then bounds-checked against the m_iAmmo array.
     assert 'GetEntProp(weapon, Prop_Send, "m_iPrimaryAmmoType") & 0xFF' in ammo_type
