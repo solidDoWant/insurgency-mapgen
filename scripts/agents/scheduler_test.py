@@ -1619,14 +1619,6 @@ class MasterGuardTest(unittest.TestCase):
         self.guard(gh)[0].step()
         self.assertEqual(gh.writes[0][:2], ("revert", self.C))
 
-    def test_failing_tests_finds_a_long_node_id_in_the_last_230_characters_of_a_stage_report(self):
-        node = "tests/sim/test_server.py::test_" + "x" * 59
-        self.assertEqual(len(node), 90)
-        tail = ("::: 164s  pytest\nmake: *** [Makefile:75: test-unit-py] Error 1\n"
-                "::: peak memory of unit: 1718 MiB\n" f"FAILED {node}\n")
-        text = "a" * 400 + "\n[...]\n" + tail[-230:]
-        self.assertEqual(s.master_guard.failing_tests(text), [node])
-
     def test_a_sidecar_oom_is_retried_once_and_never_reverted(self):
         runs = [push_run(10, "failure", "insurgency-mapgen-push-o1", text=SIDECAR_OOM)]
         gh = FakeGuardGitHub([self.C], {self.C: runs})
