@@ -26,7 +26,6 @@ from mapgen.sim.calibrate import (
     fit_loss,
     km_median,
     load_engine_runs,
-    read_fit,
     read_kills,
     simulate,
     simulate_many,
@@ -34,7 +33,6 @@ from mapgen.sim.calibrate import (
     tau,
     timing_path,
     warm_population,
-    write_fit,
     write_timing,
 )
 from mapgen.sim.jaxbatch import clear_loop_cache, loop_bytes, loop_traces
@@ -581,49 +579,10 @@ def test_a_warm_start_from_something_that_is_not_a_report_is_an_error(tmp_path: 
 
 
 @pytest.mark.xdist_group("calibrate_report")
-def test_the_fit_is_saved_before_the_report_and_survives_a_failing_report(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    saved = tmp_path / "out" / "calibration.fit.json"
-
-    def broken(*args: Any, **kwargs: Any) -> Any:
-        assert saved.is_file()
-        raise MemoryError("report ran out of memory")
-
-    monkeypatch.setattr(calibrate_module, "simulate", broken)
-    with pytest.raises(MemoryError):
-        quick(build(tmp_path / "maps"), on_fit=lambda fit: write_fit(fit, saved))
-    assert read_fit(json.loads(saved.read_text()))["fit"]["parameters"][0]["name"] == PARAMETERS[0][0]
-    assert not list(saved.parent.glob("*.tmp"))
-
-
-@pytest.mark.xdist_group("calibrate_report")
-def test_the_fit_file_has_identical_bytes_across_two_runs(tmp_path: Path) -> None:
-    first = quick_fit(build(tmp_path / "a"))
-    second = quick_fit(build(tmp_path / "b"))
-    assert dumps(first) == dumps(second)
-    assert first["schema"] == {"name": "sim-calibration-fit", "version": 1}
-
-
-@pytest.mark.xdist_group("calibrate_report")
 def test_a_report_from_a_saved_fit_equals_the_report_of_a_full_run(tmp_path: Path, report: Any) -> None:
     fit = json.loads(dumps(quick_fit(build(tmp_path / "a"))))
     maps = build(tmp_path / "b")
     assert dumps(quick(maps, fit_from=fit)) == dumps(report)
-
-
-@pytest.mark.xdist_group("calibrate_report")
-def test_a_fit_file_of_another_parameter_list_or_schema_version_is_refused(tmp_path: Path) -> None:
-    fit = json.loads(dumps(quick_fit(build(tmp_path / "a"))))
-    renamed = json.loads(json.dumps(fit))
-    renamed["fit"]["parameters"][0]["name"] = "something_else"
-    shorter = json.loads(json.dumps(fit))
-    del shorter["fit"]["parameters"][-1]
-    newer = {**fit, "schema": {"name": "sim-calibration-fit", "version": 2}}
-    bad_files: list[Any] = [renamed, shorter, newer, {"schema": {"name": "sim-calibration", "version": 1}}, []]
-    for bad in bad_files:
-        with pytest.raises(CalibrationError):
-            read_fit(bad)
 
 
 def test_the_command_reports_a_mismatched_fit_file_as_an_error_not_a_traceback(

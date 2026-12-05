@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import replace
 from functools import cache
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 import pytest
@@ -14,7 +15,7 @@ from mapgen.sim import evolve, exploit, jaxplay
 from mapgen.sim.sanity import JaxSanity, SanitySettings
 from mapgen.sim.screen import SimScreen, load_sim_map, play_metrics, thresholds_document
 from tests.sim.support import OPEN_AIR
-from tests.sim.test_calibrate import NAMES, build, quick
+from tests.sim.test_calibrate import NAMES, build, quick, quick_fit
 from tests.sim.test_exploit import SMALL, _archive
 from tests.sim.test_scripted import two_route_map
 
@@ -38,6 +39,13 @@ def lenient(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture
 def strict(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(jaxplay, "JaxSanity", lambda settings: JaxSanity(STRICT))
+
+
+@cache
+def _fit() -> dict[str, Any]:
+    """One fit for the calibration tests: they check how the report treats flagged rounds, not the fit."""
+    with TemporaryDirectory() as root:
+        return quick_fit(build(Path(root)))
 
 
 @cache
@@ -89,7 +97,7 @@ def test_calibration_marks_a_suspect_report_and_puts_no_tau_on_it(
     tmp_path: Path, strict: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(calibration, "tau", lambda a, b: 1.0)  # these toy maps would give none
-    report = quick(build(tmp_path))
+    report = quick(build(tmp_path), fit_from=_fit())
     assert report["suspect"] is True
     assert sorted(report["suspect_maps"]) == sorted(NAMES)
     assert all(ids for flags in report["suspect_maps"].values() for ids in flags.values())
@@ -101,7 +109,7 @@ def test_a_clean_calibration_is_not_suspect_and_keeps_its_tau(
     tmp_path: Path, lenient: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(calibration, "tau", lambda a, b: 1.0)
-    report = quick(build(tmp_path))
+    report = quick(build(tmp_path), fit_from=_fit())
     assert report["suspect"] is False
     assert report["suspect_maps"] == {}
     assert report["rank_agreement"]["objectives_per_round"]["simulator_vs_engine"] == 1.0

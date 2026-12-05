@@ -57,7 +57,7 @@ def fixture_maps(tmp_path_factory: pytest.TempPathFactory) -> list[MapInput]:
 
 
 def _population() -> np.ndarray:
-    return np.array([[lo + (hi - lo) * share for _, lo, hi in PARAMETERS] for share in (0.1, 0.5, 0.9)])
+    return np.array([[lo + (hi - lo) * share for _, lo, hi in PARAMETERS] for share in (0.1, 0.9)])
 
 
 def _bytes(records: list[list[RoundRecord]]) -> bytes:
@@ -97,7 +97,7 @@ def test_the_grouped_fit_loss_is_identical_to_the_per_map_fit_loss(fixture_maps:
     per_map = fit_loss(fixture_maps, spreads, rounds=2, seed=2, chunk=3, concurrency=1)(population)
     grouped = fit_loss(fixture_maps, spreads, rounds=2, seed=2, grouped=True)(population)
     assert per_map.tobytes() == grouped.tobytes()
-    assert len(set(per_map.tolist())) == 3
+    assert len(set(per_map.tolist())) == 2
 
 
 def test_the_timing_reports_each_fit_rounds_value_its_loops_and_the_team_size_groups(

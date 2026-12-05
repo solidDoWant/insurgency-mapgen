@@ -34,6 +34,13 @@ SEED = 5
 ROUNDS = 2
 
 
+@functools.cache
+def _default_play() -> tuple[dict[str, Any], dict[str, Any]]:
+    """The plain batch of the corridor scenario, played once for the tests that only read its results."""
+    document, arrays, _ = play.play(_scenario(), seed=SEED, rounds=ROUNDS)
+    return document, arrays
+
+
 def _scenario() -> Scenario:
     return objective_scenario(corridor_map(), 2, 2, time_limit=30.0)
 
@@ -398,14 +405,14 @@ def test_the_summary_records_each_agents_level0_knobs_and_repeats_byte_for_byte(
     second, _, _ = play.play(scenario, seed=SEED, rounds=ROUNDS)
     assert json.dumps(first, sort_keys=True).encode() == json.dumps(second, sort_keys=True).encode()
     assert first["level0"] == [k.as_dict() for k in knobs]
-    default, _, _ = play.play(base, seed=SEED, rounds=ROUNDS)
+    default = _default_play()[0]
     assert default["level0"] == [Level0Knobs(reaction_time=base.params.reaction_time).as_dict()] * 4
 
 
 def test_no_agent_is_hit_before_its_reaction_time() -> None:
     slow = replace(_scenario(), level0=(Level0Knobs(reaction_time=1000.0),) * 4)
     _, arrays, _ = play.play(slow, seed=SEED, rounds=ROUNDS)
-    _, fast, _ = play.play(_scenario(), seed=SEED, rounds=ROUNDS)
+    fast = _default_play()[1]
     assert arrays["alive_at_end"].all()
     assert not fast["alive_at_end"].all()
 

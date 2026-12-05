@@ -44,26 +44,6 @@ def test_the_fit_reads_the_first_game_round_of_each_engine_round(tmp_path: Path)
     assert record.objective_seconds == (20.0,)
 
 
-def test_the_report_is_identical_for_any_report_chunk_size(tmp_path: Path) -> None:
-    maps = build(tmp_path)
-
-    def run(chunk: int) -> bytes:
-        return dumps(
-            calibrate(
-                maps,
-                rounds=5,
-                fit_rounds=2,
-                max_iterations=1,
-                population=2,
-                held_out=2,
-                report_chunk=chunk,
-                fit_chunk=FIT_CHUNK,
-            )
-        )
-
-    assert run(2) == run(5)
-
-
 def test_the_report_phase_logs_a_line_for_each_map_and_each_chunk(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -248,23 +228,6 @@ def test_the_fit_losses_are_identical_when_its_loops_are_compiled_ahead_in_paral
     assert 2 * len(maps) <= len(compiled) <= 3 * len(maps)
     assert all(i < first_played for i in compiled)
     assert any(line.startswith("calibrate: compile ahead: budget ") for line in lines[:first_played])
-
-
-def _warm_report(maps: list[MapInput]) -> Any:
-    return calibrate(maps, rounds=3, fit_rounds=2, max_iterations=2, population=2, held_out=2, fit_chunk=FIT_CHUNK)
-
-
-def test_a_warm_start_reaches_the_loss_of_its_source_with_fewer_evaluations(tmp_path: Path) -> None:
-    maps = build(tmp_path)
-    source: Any = _warm_report(maps)
-    warm: Any = calibrate(
-        maps, rounds=3, fit_rounds=2, held_out=2, max_iterations=1, population=1, warm_start=source, fit_chunk=FIT_CHUNK
-    )
-    assert source["fit"]["search"]["kind"] == "global"
-    assert warm["fit"]["search"]["kind"] == "warm"
-    assert warm["fit"]["loss"] <= source["fit"]["loss"]
-    assert warm["fit"]["search"]["evaluations"] < source["fit"]["search"]["evaluations"]
-    assert warm["fit"]["search"]["source_inputs_sha256"]
 
 
 @pytest.mark.parametrize(

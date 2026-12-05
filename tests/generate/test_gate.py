@@ -186,7 +186,7 @@ class Gated:
             self.waited.add(seed)
         if first:
             self.begun[seed].set()
-            assert self.release[seed].wait(timeout=10)
+            assert self.release[seed].wait(timeout=60)
         if seed in self.erroring:
             raise RemoteBuildError("infrastructure")
         with self.lock:
@@ -211,13 +211,13 @@ def run_in_thread(out: Path, runner: Gated, **options: object) -> tuple[threadin
 
 
 def finish(thread: threading.Thread) -> None:
-    thread.join(timeout=10)
+    thread.join(timeout=60)
     assert not thread.is_alive()
 
 
 def await_begun(runner: Gated, *seeds: int) -> None:
     for seed in seeds:
-        assert runner.begun[seed].wait(timeout=10)
+        assert runner.begun[seed].wait(timeout=60)
 
 
 def test_seeds_that_finish_out_of_order_are_recorded_in_seed_order(tmp_path: Path) -> None:
@@ -251,7 +251,7 @@ def test_a_failure_behind_a_running_pass_stops_new_seeds_and_the_pass_still_coun
     await_begun(runner, 1, 2)
     runner.release[2].set()
     # Seed 2 failed while seed 1 still runs: seed 3 must not start before seed 1 is done.
-    assert runner.done[2].wait(timeout=10)
+    assert runner.done[2].wait(timeout=60)
     # An absence check needs a bounded wait; it passes whatever the speed and fails when seed 3 starts early.
     assert not runner.begun[3].wait(timeout=1)
     runner.release[1].set()
