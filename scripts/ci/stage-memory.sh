@@ -9,7 +9,7 @@
 # At the end it prints the peak of the stage container's own cgroup
 # (memory.peak; MEMORY_CGROUP_DIR overrides /sys/fs/cgroup for tests).
 #
-# When the command fails, the `FAILED`/`ERROR` test lines are repeated last.
+# When the command fails, the `FAILED`/`ERROR` test lines pytest recorded are repeated last.
 #
 # Usage: scripts/ci/stage-memory.sh LABEL COMMAND [ARGS...]
 set -u
@@ -41,12 +41,14 @@ if [ "${MEMORY_SAMPLE_EVERY:-10}" != 0 ] && command -v docker >/dev/null 2>&1; t
 	sampler=$!
 fi
 
-# The output is copied to a file so the failing test IDs can be repeated as the
-# last lines: the check-run text keeps only the end of the log, and the lines
-# printed after pytest's summary would otherwise push the IDs out of it.
-log=$(mktemp)
-"$@" 2>&1 | tee "$log"
-status=${PIPESTATUS[0]}
+# pytest writes the IDs of its failing tests to this file (tests/conftest.py); they
+# are repeated last because the check-run text keeps only the end of the log, and
+# the lines printed after pytest's summary would otherwise push them out of it.
+# No pipe: the command's output goes straight to the log, as it always did.
+failed_file=$(mktemp)
+rm -f "$failed_file"
+MAPGEN_FAILED_TESTS_FILE=$failed_file "$@"
+status=$?
 
 if [ -n "$sampler" ]; then
 	kill "$sampler" 2>/dev/null
@@ -55,10 +57,9 @@ fi
 if [ -r "$cgroup/memory.peak" ]; then
 	printf '::: peak memory of %s: %s MiB\n' "$label" "$(($(cat "$cgroup/memory.peak") / 1048576))"
 fi
-if [ "$status" -ne 0 ]; then
-	# Node IDs only (no message), at most 10, so they fit in the kept tail.
-	failed=$(sed -n -E 's/^((FAILED|ERROR) [^ ]+\.py::[^ ]+).*/\1/p' "$log" | awk '!seen[$0]++' | head -n 10)
-	[ -z "$failed" ] || printf '%s\n' "$failed"
+# At most 10 lines, so they fit in the kept tail.
+if [ "$status" -ne 0 ] && [ -r "$failed_file" ]; then
+	head -n 10 "$failed_file" | cut -c 1-200
 fi
-rm -f "$log"
+rm -f "$failed_file"
 exit "$status"

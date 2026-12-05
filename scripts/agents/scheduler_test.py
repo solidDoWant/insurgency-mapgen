@@ -1519,6 +1519,15 @@ TIME_LIMIT = ("......................................make: *** [Makefile:85: tes
 SIDECAR_OOM = "<td>🔴 Failed</td><td>ci</td><td>SidecarOOM: the sidecar container ran out of memory</td>"
 
 
+def fixture_runs(name):
+    """Check runs recorded from real CI runs (tests/ fixtures of this project's own CI output)."""
+    runs = json.loads((Path(__file__).parent / "fixtures" / f"master_guard_{name}.json").read_text())
+    for r in runs:
+        if r["name"].startswith("Tekton CI / ") and "-push-" not in r["name"]:
+            r["name"] = s.master_guard.PUSH_CHECK
+    return runs
+
+
 def green(n, run):
     return [push_run(n, "success", run), stage_run(n + 1, "unit", "success", "unit passed", run)]
 
@@ -1559,8 +1568,8 @@ class FakeGuardGitHub:
     def set_status(self, issue, status, remove):
         self.writes.append(("status", issue, status))
 
-    def retest_commit(self, sha, run):
-        self.writes.append(("retest", sha, run))
+    def retest_commit(self, sha):
+        self.writes.append(("retest", sha))
 
     def file_or_update_issue(self, title, body, labels):
         self.writes.append(("issue", title, body, tuple(labels)))
@@ -1614,10 +1623,67 @@ class MasterGuardTest(unittest.TestCase):
         self.guard(gh)[0].step()
         self.assertEqual(gh.writes[0][:2], ("revert", self.C))
 
-    def test_a_stage_stopped_at_its_time_limit_is_a_test_failure(self):
+    def test_a_stage_stopped_at_its_time_limit_without_a_test_result_is_retried_not_reverted(self):
         gh = FakeGuardGitHub([self.C], {self.C: red(10, "run-c", stage="sim-slow", text=TIME_LIMIT)})
         self.guard(gh)[0].step()
+        self.assertEqual(self.kinds(gh), ["retest"])
+
+    def test_stages_killed_together_without_a_pytest_summary_are_retried_once_and_never_reverted(self):
+        gh = FakeGuardGitHub([self.C], {self.C: fixture_runs("killed_stages")})
+        guard, _ = self.guard(gh)
+        guard.step()
+        guard.step()
+        self.assertEqual(gh.writes, [("retest", self.C)])
+        retries = [f["line"] for kind, f in self.lines if kind == "master_guard_retry"]
+        self.assertEqual(len(retries), 1)
+        self.assertTrue(retries[0].startswith("retrying insurgency-mapgen-push-jkp6f: "))
+
+    def test_a_named_failing_test_is_still_reverted(self):
+        gh = FakeGuardGitHub([self.C], {self.C: fixture_runs("named_test_failure")})
+        self.guard(gh)[0].step()
+        self.assertEqual(self.kinds(gh), ["revert", "arm", "reopen", "status"])
+        self.assertIn("test_the_worker_completes_each_stage_in_order", gh.writes[2][2])
+
+    def test_a_lone_stage_stopped_at_its_time_limit_is_retried_not_reverted(self):
+        gh = FakeGuardGitHub([self.C], {self.C: fixture_runs("time_limit_stop")})
+        self.guard(gh)[0].step()
+        self.assertEqual(gh.writes, [("retest", self.C)])
+        self.assertEqual(self.decisions(), ["insurgency-mapgen-push-nbzvc: infrastructure, retry once"])
+
+    def test_a_pytest_summary_printed_before_a_time_limit_stop_is_not_a_test_failure(self):
+        runs = fixture_runs("time_limit_stop")
+        sim = next(r for r in runs if r["name"] == "stage: sim")
+        out = sim["output"]
+        out["text"] = out["text"].replace("::: peak memory", "====== 2 failed, 640 passed in 291.07s ======\n::: peak memory")
+        self.assertTrue(s.master_guard.has_test_result(out["text"]))
+        gh = FakeGuardGitHub([self.C], {self.C: runs})
+        self.guard(gh)[0].step()
+        self.assertEqual(gh.writes, [("retest", self.C)])
+
+    def test_a_stage_stopped_at_its_time_limit_that_names_a_failing_test_is_reverted(self):
+        runs = fixture_runs("time_limit_stop")
+        sim = next(r for r in runs if r["name"] == "stage: sim")
+        out = sim["output"]
+        node = "tests/sim/test_walk.py::test_walk_table_is_symmetric"
+        out["text"] = out["text"].replace("::: peak memory", f"FAILED {node} - assert 3 == 4\n::: peak memory")
+        gh = FakeGuardGitHub([self.C], {self.C: runs})
+        self.guard(gh)[0].step()
         self.assertEqual(gh.writes[0][:2], ("revert", self.C))
+        self.assertIn(f"`{node}`", gh.writes[0][3])
+
+    def test_a_pytest_summary_without_a_named_test_is_reverted_unless_another_stage_failed_with_it(self):
+        summary = "====== 3 failed, 90 passed in 12.34s ======\nmake: *** Error 1\n"
+        alone = FakeGuardGitHub([self.C], {self.C: red(10, "run-c", text=summary)})
+        self.guard(alone)[0].step()
+        self.assertEqual(alone.writes[0][:2], ("revert", self.C))
+        runs = red(10, "run-c", text=summary)
+        runs.append(stage_run(14, "sim", "failure", summary, "run-c"))
+        for r in runs[1:]:
+            r["completed_at"] = "2026-12-05T03:26:46Z" if r["conclusion"] == "failure" else "2026-12-05T03:20:00Z"
+        runs[3]["completed_at"] = "2026-12-05T03:26:50Z"
+        together = FakeGuardGitHub([self.C], {self.C: runs})
+        self.guard(together)[0].step()
+        self.assertEqual(self.kinds(together), ["retest"])
 
     def test_failing_tests_finds_a_long_node_id_in_the_last_230_characters_of_a_stage_report(self):
         node = "tests/sim/test_server.py::test_" + "x" * 59
@@ -1633,7 +1699,7 @@ class MasterGuardTest(unittest.TestCase):
         guard, _ = self.guard(gh)
         guard.step()
         guard.step()
-        self.assertEqual(gh.writes, [("retest", self.C, s.master_guard.PUSH_CHECK)])
+        self.assertEqual(gh.writes, [("retest", self.C)])
         self.assertIn(("master_guard_retry", {"line": "retrying insurgency-mapgen-push-o1: SidecarOOM"}), self.lines)
         # The retried run fails the same way: no second retry, no revert, one bug issue with both runs.
         runs.append(push_run(11, "failure", "insurgency-mapgen-push-o2", text=SIDECAR_OOM))
@@ -1644,6 +1710,53 @@ class MasterGuardTest(unittest.TestCase):
         self.assertEqual(labels, ("bug", "ci-health"))
         self.assertIn("insurgency-mapgen-push-o1", body)
         self.assertIn("insurgency-mapgen-push-o2", body)
+
+    def decisions(self):
+        return [f["line"] for kind, f in self.lines if kind == "master_guard" and "decision" in f]
+
+    def test_the_retry_is_not_made_when_the_failed_commit_is_no_longer_the_head(self):
+        gh = FakeGuardGitHub([self.D, self.C], {self.D: [push_run(30, None, "run-d", status="in_progress")],
+                                                self.C: [push_run(10, "failure", "run-c", text=SIDECAR_OOM)]})
+        guard, state = self.guard(gh)
+        guard.step()
+        self.assertEqual(gh.writes, [])
+        self.assertEqual(state["retried"], {})
+        self.assertEqual(self.decisions(), ["run-c: no action: newer head"])
+
+    def test_every_step_logs_the_newest_run_and_the_decision(self):
+        gh = FakeGuardGitHub([self.C], {self.C: [push_run(10, "failure", "run-c", text=SIDECAR_OOM)]})
+        guard, _ = self.guard(gh)
+        guard.step()
+        guard.step()
+        gh.runs[self.C] = green(20, "run-g")
+        guard.step()
+        gh.runs[self.C] = [push_run(30, None, "run-p", status="in_progress")]
+        guard.step()
+        gh.runs[self.C] = [push_run(40, "cancelled", "run-x")]
+        guard.step()
+        self.assertEqual(self.decisions(), ["run-c: infrastructure, retry once", "run-c: already handled",
+                                            "run-g: no action: success",
+                                            f"{self.C[:10]} (pending): no action: pending",
+                                            "run-x: no action: cancelled"])
+
+    def test_a_test_failure_whose_merge_was_already_reverted_logs_already_handled(self):
+        gh = FakeGuardGitHub([self.C, self.B], {self.C: red(10, "run-c"), self.B: green(1, "run-b")})
+        guard, _ = self.guard(gh)
+        guard.step()
+        guard.step()
+        self.assertEqual(self.decisions(), [f"run-c: test failure, revert {self.C[:10]}", "run-c: no action: waiting for the revert"])
+        gh.merged[77] = self.R
+        gh.master = [self.R, self.C, self.B]
+        gh.runs[self.R] = red(20, "run-r")
+        guard.step()  # the revert failed too: the guard stops
+        guard.step()
+        self.assertEqual(self.decisions()[-1], "-: no action: the guard is stopped")
+
+    def test_the_dry_run_logs_a_decision_when_it_does_nothing(self):
+        gh = FakeGuardGitHub([self.C], {self.C: green(10, "run-c")})
+        guard, _ = self.guard(gh, dry_run=True)
+        guard.step()
+        self.assertEqual(self.decisions(), ["run-c: no action: success"])
 
     def test_a_cancelled_or_running_run_is_neither_retried_nor_reverted(self):
         gh = FakeGuardGitHub([self.D, self.C], {self.D: [push_run(30, "cancelled", "run-d")],
@@ -1675,9 +1788,21 @@ class MasterGuardTest(unittest.TestCase):
         guard, _ = self.guard(gh, dry_run=True)
         guard.step()
         self.assertEqual(gh.writes, [])
-        actions = [f["action"] for kind, f in self.lines if kind == "master_guard"]
+        actions = [f["action"] for kind, f in self.lines if kind == "master_guard" and "action" in f]
         self.assertIn(f"open a revert PR for {self.C[:10]}", actions)
         self.assertIn("reopen #42", actions)
+
+
+class RetestCommentTest(unittest.TestCase):
+    def test_the_master_retry_names_no_run_because_a_named_run_starts_nothing(self):
+        recorded = (Path(__file__).parent / "fixtures" / "pac_retest_names_a_pull_request_run.txt").read_text()
+        self.assertIn("cannot find the targeted pipelinerun insurgency-mapgen-push in this repository", recorded)
+        calls = []
+        gh = s.GitHub({"repo": "o/r"})
+        gh._gh = lambda *args, **kw: calls.append(args) or ""
+        gh.retest_commit("c" * 40)
+        self.assertEqual(calls, [("api", "-X", "POST", f"repos/o/r/commits/{'c' * 40}/comments",
+                                  "-f", "body=/retest branch:master")])
 
 
 class SchedulerMasterGuardTest(unittest.TestCase):
@@ -1693,6 +1818,16 @@ class SchedulerMasterGuardTest(unittest.TestCase):
         self.sched.poll()
         self.assertEqual(self.gh.writes, [])
         self.assertIn("open a revert PR for cccccccccc", self.sched.out.getvalue())
+
+    def test_a_single_poll_runs_the_guard_even_when_it_ran_a_moment_ago(self):
+        self.sched.master_guard_dry_run = True
+        self.sched.once = True
+        self.sched.state["housekeeping"]["master_guard"] = s.iso(s.now_utc())
+        self.gh.snap = snap()
+        self.gh.master = ["c" * 40]
+        self.gh.check_runs = {"c" * 40: green(10, "insurgency-mapgen-push-g1")}
+        self.sched.poll()
+        self.assertIn("insurgency-mapgen-push-g1: no action: success", self.sched.out.getvalue())
 
     def test_the_revert_lands_on_a_branch_never_on_master(self):
         (self.repo / "x.txt").write_text("broken\n")

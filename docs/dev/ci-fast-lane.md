@@ -5,7 +5,7 @@ A pull request gets a short CI run, the fast lane. A push to `master` runs every
 ## What a pull request runs
 
 - `lint`, `test-guard`, `docs` and the stage-paths guard (`tests/ci`) always run.
-- `unit` runs only the test files that import a changed file, directly or through other modules. `python3 -m tests.ci.select_tests` makes the list. It uses the same import graph as the `paths` of the `sim` and `solve` stages (`tests/ci/stage_closure.py`). `unit` runs all its tests when the change can alter any test: `Makefile`, `ci.yaml`, `pyproject.toml`, `uv.lock`, `flake.nix`, `flake.lock`, `tests/conftest.py`, a data file under `src/`, `packages/` or `tests/`, or a deleted file.
+- `unit` runs only the test files that import a changed file, directly or through other modules. `python3 -m tests.ci.select_tests` makes the list. It uses the same import graph as the `paths` of the `sim` and `solve` stages (`tests/ci/stage_closure.py`). `unit` runs all its tests when the change can alter any test: `Makefile`, `ci.yaml`, a file under `.tekton/`, `pyproject.toml`, `uv.lock`, `flake.nix`, `flake.lock`, `tests/conftest.py`, a data file under `src/`, `packages/` or `tests/`, or a deleted file.
 - `sim`, `sim-slow`, `solve` and `scripts` are skipped. `trace-package` and `chart` keep their `paths`.
 - The engine check gate runs as before, on a change to the puppet plugin.
 
@@ -15,7 +15,9 @@ The aim is 2 minutes of wall time, with the wait in the queue left out.
 
 A pull request with the label `ci:full` runs every stage in full, like `master`. Ask for it on a change that the import graph cannot judge: CI config, the simulator core loop, the build service, or a script that the `scripts` stage tests. The planner adds the label, or the worker asks for it in the handoff. Add the label before the run starts, or push again after you add it.
 
-`scripts/ci/fast-lane.sh` reads the labels from `TEST_GUARD_PR_LABELS`. The stage containers do not get that variable, so it asks the GitHub API for the open pull request of the commit (a public, read-only call). When it cannot learn the labels, it runs the full stage.
+The label runs every test inside the stages that the changed paths select. It does not add the `sim`, `sim-slow` or `solve` stages when the paths skip them: the `paths` lists in `ci.yaml` decide which stages the shared Pipeline creates, before the label is read. To run those stages, change `ci.yaml` or a file under `.tekton/`; both are in every `paths` list.
+
+`scripts/ci/fast-lane.sh` reads the labels from `TEST_GUARD_PR_LABELS`, or else from `CI_PR_LABELS` (the `ci` task of the shared Pipeline sets that one). The stage containers do not get that variable, so it asks the GitHub API for the open pull request of the commit (a public, read-only call). The checkout can be a merge commit that GitHub does not know (the API answers 422), so it asks for `HEAD`, then for each parent. When it cannot learn the labels, it runs the full stage.
 
 ## Why `master` runs everything
 

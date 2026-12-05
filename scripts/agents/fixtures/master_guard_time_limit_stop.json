@@ -1,0 +1,156 @@
+[
+  {
+    "id": 145568614604,
+    "name": "Tekton CI / insurgency-mapgen-push-",
+    "status": "completed",
+    "conclusion": "failure",
+    "details_url": "https://tekton.echozulu.games/#/namespaces/ci-insurgency-mapgen/pipelineruns/insurgency-mapgen-push-nbzvc",
+    "started_at": "2026-12-05T05:55:52Z",
+    "completed_at": "2026-12-05T06:03:26Z",
+    "output": {
+      "title": "Failed",
+      "summary": "Tekton CI/insurgency-mapgen-push- has <b>failed</b>.",
+      "text": "<ul>\n<li><b>Namespace</b>: <a href=\"https://tekton.echozulu.games/#/namespaces/ci-insurgency-mapgen/pipelineruns\">ci-insurgency-mapgen</a></li>\n<li><b>PipelineRun:</b> <a href=\"https://tekton.echozulu.games/#/namespaces/ci-insurgency-mapgen/pipelineruns/insurgency-mapgen-push-nbzvc\">insurgency-mapgen-push-nbzvc</a></li>\n</ul>\n<hr>\n<h4>Task Statuses:</h4>\n\n<table>\n  <tr><th>Status</th><th>Duration</th><th>Name</th></tr>\n<tr>\n<td>🟢 Succeeded</td>\n<td>7 minutes</td><td>\n\n[ci](https://tekton.echozulu.games/#/namespaces/ci-insurgency-mapgen/pipelineruns/insurgency-mapgen-push-nbzvc?pipelineTask=ci)\n\n</td></tr>\n<tr>\n<td>🔴 Failed</td>\n<td>16 seconds</td><td>\n\n[report](https://tekton.echozulu.games/#/namespaces/ci-insurgency-mapgen/pipelineruns/insurgency-mapgen-push-nbzvc?pipelineTask=report)\n\n</td></tr>\n</table>\n"
+    }
+  },
+  {
+    "id": 145570603750,
+    "name": "stage: lint",
+    "status": "completed",
+    "conclusion": "success",
+    "details_url": "https://tekton.echozulu.games/#/namespaces/ci-insurgency-mapgen/pipelineruns/insurgency-mapgen-push-nbzvc",
+    "started_at": "2026-12-05T05:57:55Z",
+    "completed_at": "2026-12-05T05:58:26Z",
+    "output": {
+      "title": "lint passed in 31s",
+      "summary": "lint passed in 31s",
+      "text": ""
+    }
+  },
+  {
+    "id": 145570606559,
+    "name": "stage: unit",
+    "status": "completed",
+    "conclusion": "success",
+    "details_url": "https://tekton.echozulu.games/#/namespaces/ci-insurgency-mapgen/pipelineruns/insurgency-mapgen-push-nbzvc",
+    "started_at": "2026-12-05T05:57:55Z",
+    "completed_at": "2026-12-05T06:02:17Z",
+    "output": {
+      "title": "unit passed in 262s",
+      "summary": "unit passed in 262s",
+      "text": ""
+    }
+  },
+  {
+    "id": 145570608722,
+    "name": "stage: sim",
+    "status": "completed",
+    "conclusion": "failure",
+    "details_url": "https://tekton.echozulu.games/#/namespaces/ci-insurgency-mapgen/pipelineruns/insurgency-mapgen-push-nbzvc",
+    "started_at": "2026-12-05T05:57:55Z",
+    "completed_at": "2026-12-05T06:02:58Z",
+    "output": {
+      "title": "sim failed in 303s",
+      "summary": "sim failed in 303s",
+      "text": "..............::: memory during sim: total 5123 MiB (peak so far 5239 MiB): stage-sim-slow=1792 stage-unit=1229 stage-sim=2053 wizardly_ritchie=48\n....... [ 64%]\n.....................................::: memory during sim: total 516\n[...]\n............ [ 92%]\n........make: *** wait: No child processes.  Stop.\nmake: *** Waiting for unfinished jobs....\nmake: *** wait: No child processes.  Stop.\n::: peak memory of sim: 2470 MiB\nsim stage stopped after its limit of 300 s"
+    }
+  },
+  {
+    "id": 145570610834,
+    "name": "stage: sim-slow",
+    "status": "completed",
+    "conclusion": "success",
+    "details_url": "https://tekton.echozulu.games/#/namespaces/ci-insurgency-mapgen/pipelineruns/insurgency-mapgen-push-nbzvc",
+    "started_at": "2026-12-05T05:57:55Z",
+    "completed_at": "2026-12-05T06:02:55Z",
+    "output": {
+      "title": "sim-slow passed in 300s",
+      "summary": "sim-slow passed in 300s",
+      "text": ""
+    }
+  },
+  {
+    "id": 145570612960,
+    "name": "stage: solve",
+    "status": "completed",
+    "conclusion": "success",
+    "details_url": "https://tekton.echozulu.games/#/namespaces/ci-insurgency-mapgen/pipelineruns/insurgency-mapgen-push-nbzvc",
+    "started_at": "2026-12-05T05:57:55Z",
+    "completed_at": "2026-12-05T05:59:26Z",
+    "output": {
+      "title": "solve passed in 91s",
+      "summary": "solve passed in 91s",
+      "text": ""
+    }
+  },
+  {
+    "id": 145570616558,
+    "name": "stage: scripts",
+    "status": "completed",
+    "conclusion": "success",
+    "details_url": "https://tekton.echozulu.games/#/namespaces/ci-insurgency-mapgen/pipelineruns/insurgency-mapgen-push-nbzvc",
+    "started_at": "2026-12-05T05:57:55Z",
+    "completed_at": "2026-12-05T05:58:37Z",
+    "output": {
+      "title": "scripts passed in 42s",
+      "summary": "scripts passed in 42s",
+      "text": ""
+    }
+  },
+  {
+    "id": 145570620525,
+    "name": "stage: trace-package",
+    "status": "completed",
+    "conclusion": "success",
+    "details_url": "https://tekton.echozulu.games/#/namespaces/ci-insurgency-mapgen/pipelineruns/insurgency-mapgen-push-nbzvc",
+    "started_at": "2026-12-05T05:57:55Z",
+    "completed_at": "2026-12-05T05:58:17Z",
+    "output": {
+      "title": "trace-package passed in 22s",
+      "summary": "trace-package passed in 22s",
+      "text": ""
+    }
+  },
+  {
+    "id": 145570622649,
+    "name": "stage: docs",
+    "status": "completed",
+    "conclusion": "success",
+    "details_url": "https://tekton.echozulu.games/#/namespaces/ci-insurgency-mapgen/pipelineruns/insurgency-mapgen-push-nbzvc",
+    "started_at": "2026-12-05T05:57:55Z",
+    "completed_at": "2026-12-05T05:58:18Z",
+    "output": {
+      "title": "docs passed in 23s",
+      "summary": "docs passed in 23s",
+      "text": ""
+    }
+  },
+  {
+    "id": 145570624550,
+    "name": "stage: chart",
+    "status": "completed",
+    "conclusion": "success",
+    "details_url": "https://tekton.echozulu.games/#/namespaces/ci-insurgency-mapgen/pipelineruns/insurgency-mapgen-push-nbzvc",
+    "started_at": "2026-12-05T05:57:55Z",
+    "completed_at": "2026-12-05T05:58:10Z",
+    "output": {
+      "title": "chart passed in 15s",
+      "summary": "chart passed in 15s",
+      "text": ""
+    }
+  },
+  {
+    "id": 145570626586,
+    "name": "stage: cleanup",
+    "status": "completed",
+    "conclusion": "success",
+    "details_url": "https://tekton.echozulu.games/#/namespaces/ci-insurgency-mapgen/pipelineruns/insurgency-mapgen-push-nbzvc",
+    "started_at": "2026-12-05T06:03:00Z",
+    "completed_at": "2026-12-05T06:03:08Z",
+    "output": {
+      "title": "cleanup passed in 8s",
+      "summary": "cleanup passed in 8s",
+      "text": ""
+    }
+  }
+]

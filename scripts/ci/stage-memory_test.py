@@ -41,7 +41,7 @@ class StageMemory(unittest.TestCase):
     def test_repeats_failing_test_ids_after_the_peak_line(self) -> None:
         (self.cgroup / "memory.peak").write_text("1048576\n")
         node = "tests/pkg/test_server.py::" + "test_" + "x" * 80
-        script = f"echo 'FAILED {node} - assert 1 == 2'; echo '1 failed in 3s'; exit 1"
+        script = f"echo '1 failed in 3s'; echo 'FAILED {node}' > \"$MAPGEN_FAILED_TESTS_FILE\"; exit 1"
         result = run(self.cgroup, "sh", "-c", script)
         self.assertEqual(result.returncode, 1)
         lines = result.stdout.splitlines()
@@ -51,7 +51,8 @@ class StageMemory(unittest.TestCase):
 
     def test_prints_no_test_lines_when_the_command_passes(self) -> None:
         (self.cgroup / "memory.peak").write_text("1048576\n")
-        result = run(self.cgroup, "echo", "FAILED a.py::t")
+        script = "echo 'FAILED a.py::t' > \"$MAPGEN_FAILED_TESTS_FILE\""
+        result = run(self.cgroup, "sh", "-c", script)
         self.assertEqual(result.stdout.splitlines()[-1], "::: peak memory of unit: 1 MiB")
 
     def test_samples_every_stage_container_and_keeps_the_highest_total(self) -> None:

@@ -2,9 +2,10 @@
 
 ``python -m mapgen.build.worker [worker|gateway]``. Both read the chart's
 ``TEMPORAL_*`` environment. The worker runs one activity at a time, because
-the game server needs the pod's CPUs. On SIGTERM it stops polling and finishes
-the activity it runs. A worker takes one activity: when it starts, the worker stops
-polling, finishes that activity and exits 0, so the next activity runs on a fresh Job
+the game server needs the pod's CPUs, so it does not poll while one runs. On SIGTERM it stops polling and finishes
+the activity it runs. A worker takes one activity: when it ends, the worker shuts down
+and exits 0. Nothing but SIGTERM shuts a worker down while an activity runs, because the
+graceful shutdown timeout would cancel that activity, so the next activity runs on a fresh Job
 with the current image. The build's files live on the shared artifacts volume, which the
 next Job sees. After ``MAPGEN_WORKER_IDLE_EXIT_AFTER`` seconds (default
 300; 0 turns it off) with no activity running, the worker stops the same way and
@@ -25,6 +26,7 @@ from pathlib import Path
 
 from aiohttp import web
 from temporalio.client import Client
+from temporalio.runtime import Runtime
 from temporalio.service import TLSConfig
 from temporalio.worker import (
     ActivityInboundInterceptor,
@@ -37,6 +39,7 @@ from mapgen.build.activities import BuildActivities
 from mapgen.build.gateway import PORT as GATEWAY_PORT
 from mapgen.build.gateway import serve
 from mapgen.build.ingest_schedule import IngestActivities, ensure_schedule
+from mapgen.build.metrics import metrics_runtime
 from mapgen.build.models import TASK_QUEUE
 from mapgen.build.workflow import Baseline, BuildMap, Calibrate, EngineCheck, IngestTraces
 
@@ -65,12 +68,13 @@ def tls_config(environ: Mapping[str, str]) -> TLSConfig | bool:
     return TLSConfig(server_root_ca_cert=ca.encode()) if ca else True
 
 
-async def connect(environ: Mapping[str, str]) -> Client:
+async def connect(environ: Mapping[str, str], runtime: Runtime | None = None) -> Client:
     return await Client.connect(
         environ.get("TEMPORAL_ADDRESS", "localhost:7233"),
         namespace=environ.get("TEMPORAL_NAMESPACE", "default"),
         api_key=read_api_key(environ.get("TEMPORAL_API_KEY", "")),
         tls=tls_config(environ),
+        runtime=runtime,
     )
 
 
@@ -88,26 +92,28 @@ class IdleTracker:
         self,
         after: float,
         clock: Callable[[], float] = time.monotonic,
-        on_first_start: Callable[[], None] | None = None,
+        on_first_finish: Callable[[], None] | None = None,
     ) -> None:
         self.after = after
-        self._on_first_start = on_first_start
+        self._on_first_finish = on_first_finish
         self.took_activity = False
+        self._finish_reported = False
         self._clock = clock
         self._running = 0
         self._idle_since = clock()
 
     def started(self) -> None:
         self._running += 1
-        if not self.took_activity:
-            self.took_activity = True
-            if self._on_first_start is not None:
-                self._on_first_start()
+        self.took_activity = True
 
     def finished(self) -> None:
         self._running -= 1
         if self._running == 0:
             self._idle_since = self._clock()
+            if not self._finish_reported:
+                self._finish_reported = True
+                if self._on_first_finish is not None:
+                    self._on_first_finish()
 
     def expired(self) -> bool:
         return self.after > 0 and self._running == 0 and self._clock() - self._idle_since >= self.after
@@ -151,10 +157,10 @@ async def _health(_: web.Request) -> web.Response:
 
 
 async def run_worker(environ: Mapping[str, str]) -> None:
-    client = await connect(environ)
+    client = await connect(environ, metrics_runtime())
     stopping: list[asyncio.Future[None]] = []
     tracker = IdleTracker(
-        idle_exit_after(environ), on_first_start=lambda: stopping.append(asyncio.ensure_future(worker.shutdown()))
+        idle_exit_after(environ), on_first_finish=lambda: stopping.append(asyncio.ensure_future(worker.shutdown()))
     )
     worker = Worker(
         client,
@@ -185,13 +191,15 @@ async def run_worker(environ: Mapping[str, str]) -> None:
 
 
 async def run_gateway(environ: Mapping[str, str]) -> None:
-    client = await connect(environ)
+    runtime = metrics_runtime()
+    client = await connect(environ, runtime)
     refresh = asyncio.create_task(_refresh_api_key(client, environ.get("TEMPORAL_API_KEY", "")))
     try:
         await serve(
             client,
             Path(environ.get("MAPGEN_GATEWAY_TOKEN_FILE", "/var/run/mapgen/token/token")),
             port=int(environ.get("MAPGEN_GATEWAY_PORT", str(GATEWAY_PORT))),
+            meter=runtime.metric_meter,
         )
     finally:
         refresh.cancel()

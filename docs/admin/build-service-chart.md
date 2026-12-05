@@ -46,7 +46,7 @@ Every key is in `deploy/chart/values.yaml`, and `values.schema.json` rejects oth
 
 Set `gateway.resources` and `worker.resources` (`cpu`, `memory`) to change the resources of the app containers. The memory request equals the limit, and there is no CPU limit.
 
-The object names are fixed: ServiceAccount `insurgency-mapgen`, controllers `gateway` and `worker`, Service `insurgency-mapgen-gateway` on port 8080, health on port 8081 and metrics on port 9090.
+The object names are fixed: ServiceAccount `insurgency-mapgen`, controllers `gateway` and `worker`, Service `insurgency-mapgen-gateway` on port 8080, health on port 8081 and metrics on port 9090. Both pods serve Prometheus text on port 9090 at `/metrics`: the Temporal SDK metrics (task slots, schedule-to-start latency, activity failures), and from the gateway also `mapgen_gateway_requests` (by route, method and status), `mapgen_gateway_request_seconds` and `mapgen_gateway_builds_submitted` (by kind).
 
 ## What the chart expects in the namespace
 

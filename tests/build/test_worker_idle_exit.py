@@ -65,20 +65,25 @@ def test_the_watcher_stops_the_worker_once_idle_without_real_waiting() -> None:
     assert stopped == [300.0]
 
 
-def test_the_worker_stops_polling_when_it_takes_its_first_activity_and_not_again() -> None:
+def test_the_worker_does_not_shut_down_while_an_activity_runs_and_does_once_it_ends() -> None:
     stops: list[str] = []
-    tracker = IdleTracker(300, Clock(), on_first_start=lambda: stops.append("stop"))
+    clock = Clock()
+    tracker = IdleTracker(300, clock, on_first_finish=lambda: stops.append("stop"))
     tracker.started()
-    assert stops == ["stop"]
+    clock.now = 7000  # longer than the graceful shutdown timeout
+    assert stops == []
+    assert not tracker.expired()
     tracker.finished()
+    assert stops == ["stop"]
     tracker.started()
+    tracker.finished()
     assert stops == ["stop"]
 
 
 def test_a_worker_that_never_gets_an_activity_still_exits_when_idle() -> None:
     clock = Clock()
     stops: list[str] = []
-    tracker = IdleTracker(300, clock, on_first_start=lambda: stops.append("stop"))
+    tracker = IdleTracker(300, clock, on_first_finish=lambda: stops.append("stop"))
     clock.now = 300
     assert tracker.expired()
     assert stops == []

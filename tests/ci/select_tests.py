@@ -43,7 +43,7 @@ def affected(changed: list[str]) -> list[str] | None:
     """The unit test files to run for the changed files; None when all of them must run."""
     relevant = []
     for file in changed:
-        if file in EVERYTHING or not (sc.ROOT / file).exists():
+        if file in EVERYTHING or file.startswith(f"{sc.CONFIG_DIR}/") or not (sc.ROOT / file).exists():
             return None
         if _not_code(file):
             continue

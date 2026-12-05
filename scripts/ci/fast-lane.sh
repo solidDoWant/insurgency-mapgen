@@ -13,16 +13,31 @@ shift
 # The labels come from TEST_GUARD_PR_LABELS when the pipeline sets it (set and empty means a pull
 # request without labels). The stage containers don't get it, so ask the GitHub API (public,
 # read-only) for the open pull request of this commit. When neither works, the labels are unknown.
+# The `ci` task of the shared Pipeline sets CI_PR_LABELS the same way; it is the second choice.
+if [ "${TEST_GUARD_PR_LABELS+set}" != set ] && [ "${CI_PR_LABELS+set}" = set ]; then
+  TEST_GUARD_PR_LABELS=$CI_PR_LABELS
+fi
 labels=${TEST_GUARD_PR_LABELS-}
 if [ "${TEST_GUARD_PR_LABELS+set}" != set ]; then
   repo=${GITHUB_REPOSITORY:-solidDoWant/insurgency-mapgen}
-  sha=$(git rev-parse HEAD 2>/dev/null) || sha=
   auth=()
   [ -z "${GITHUB_TOKEN:-}" ] || auth=(-H "Authorization: Bearer $GITHUB_TOKEN")
-  if [ -n "$sha" ] && labels=$(curl -fsS --max-time 20 "${auth[@]}" -H "Accept: application/vnd.github+json" \
-    "https://api.github.com/repos/$repo/commits/$sha/pulls" |
-    jq -er 'map(select(.state == "open")) | if length == 0 then error("no open pull request") else [.[].labels[].name] | join(",") end'); then
-    echo "fast-lane: labels of the pull request from the GitHub API: ${labels:-none}"
+  # The checkout may be a merge commit that GitHub does not know (the API answers 422 for it), so
+  # ask for HEAD and then for each of its parents: one of them is the pull request's head commit.
+  labels=
+  found=
+  for rev in HEAD HEAD^2 HEAD^1; do
+    sha=$(git rev-parse --verify --quiet "$rev^{commit}" 2>/dev/null) || continue
+    if labels=$(curl -fsS --max-time 20 "${auth[@]}" -H "Accept: application/vnd.github+json" \
+      "https://api.github.com/repos/$repo/commits/$sha/pulls" |
+      jq -er 'map(select(.state == "open")) | if length == 0 then error("no open pull request") else [.[].labels[].name] | join(",") end'); then
+      found=$sha
+      break
+    fi
+    echo "fast-lane: the GitHub API has no open pull request for $rev ($sha)" >&2
+  done
+  if [ -n "$found" ]; then
+    echo "fast-lane: labels of the pull request from the GitHub API (commit $found): ${labels:-none}"
   else
     echo "fast-lane: the pull request's labels are unknown; running the full $stage stage" >&2
     exec "$@"
