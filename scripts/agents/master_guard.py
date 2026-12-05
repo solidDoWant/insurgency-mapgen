@@ -11,6 +11,7 @@ The scheduler calls `MasterGuard.step` on every poll. The rules are in docs/dev/
 - An infrastructure failure (SidecarOOM, an evicted or killed pod, an image pull error, a queue timeout, or
   failed stages that show no test result) is retried once; a second one on the same commit files or updates one `bug` issue. It never reverts.
 - A cancelled run is neither retried nor reverted.
+- Every step logs one `master_guard` line with the newest push run and the decision, also when it does nothing.
 
 The guard never pushes to master and never changes repository settings. With `dry_run` it logs what it would
 do and writes nothing.
@@ -56,7 +57,7 @@ class GuardGitHub(Protocol):
     def arm_auto_merge(self, pr: int, sha: str) -> None: ...
     def reopen_issue(self, issue: int, body: str) -> None: ...
     def set_status(self, issue: int, status: str, remove: list) -> None: ...
-    def retest_commit(self, sha: str, run: str) -> None: ...
+    def retest_commit(self, sha: str) -> None: ...
     def file_or_update_issue(self, title: str, body: str, labels: list[str]) -> int | None: ...
 
 
@@ -202,8 +203,13 @@ class MasterGuard:
         self.log("master_guard", action=what, dry_run=self.dry_run)
         return None if self.dry_run else fn()
 
+    def decide(self, run: str, decision: str) -> None:
+        """Logs the one line a step owes: master's newest push run and what the guard decided."""
+        self.log("master_guard", run=run, decision=decision, line=f"{run}: {decision}", dry_run=self.dry_run)
+
     def step(self) -> None:
         if self.state.get("stopped"):
+            self.decide("-", "no action: the guard is stopped")
             return
         commits = self.gh.master_commits(self.cfg.get("commits", 10))
         verdicts: list[tuple[str, dict, list[dict]]] = []
@@ -214,16 +220,28 @@ class MasterGuard:
             if verdict["kind"] not in ("pending", "cancelled"):
                 break
         if not verdicts:
+            self.decide("-", "no action: no commits")
             return
         sha, verdict, runs = verdicts[-1]
+        name = verdict.get("run") or f"{sha[:10]} ({verdict['kind']})"
         if self.state.get("revert"):
             self.follow_revert(commits)
             if self.state.get("stopped") or self.state.get("revert"):
+                self.decide(name, "no action: waiting for the revert")
                 return
         if verdict["kind"] == "infra":
-            self.retry(sha, verdict, runs)
+            self.retry(sha, verdict, runs, head=commits[0])
         elif verdict["kind"] == "test":
-            self.revert(self.first_red(commits, sha), verdict)
+            culprit = self.first_red(commits, sha)
+            if culprit in self.state["handled"] or any(
+                r.get("reverted_sha") == culprit for r in self.state.get("history", [])
+            ):
+                self.decide(name, f"already handled, reverted {culprit[:10]}")
+            else:
+                self.decide(name, f"test failure, revert {culprit[:10]}")
+                self.revert(culprit, verdict)
+        else:
+            self.decide(name, f"no action: {verdict['kind']}")
 
     def first_red(self, commits: list[str], newest_red: str) -> str:
         """The oldest commit of the run of test-failed commits that ends at `newest_red`: the merge that broke
@@ -238,16 +256,23 @@ class MasterGuard:
                 culprit = sha
         return culprit
 
-    def retry(self, sha: str, verdict: dict, runs: list[dict]) -> None:
+    def retry(self, sha: str, verdict: dict, runs: list[dict], head: str | None = None) -> None:
         failed = infra_runs(runs)
         done = self.state["retried"].get(sha, [])
-        if verdict["run"] in done or self.state["handled"].get(sha) == "infra-bug":
+        run = verdict["run"]
+        if head is not None and sha != head:
+            self.decide(run, "no action: newer head")
+            return
+        if run in done or self.state["handled"].get(sha) == "infra-bug":
+            self.decide(run, "already handled")
             return
         if len(failed) < 2:
-            self.log("master_guard_retry", line=f"retrying {verdict['run']}: {verdict['reason']}")
-            self.act(f"/retest {PUSH_CHECK} on {sha[:10]}", lambda: self.gh.retest_commit(sha, PUSH_CHECK))
-            self.state["retried"][sha] = done + [verdict["run"]]
+            self.decide(run, "infrastructure, retry once")
+            self.log("master_guard_retry", line=f"retrying {run}: {verdict['reason']}")
+            self.act(f"/retest branch:master on {sha[:10]}", lambda: self.gh.retest_commit(sha))
+            self.state["retried"][sha] = done + [run]
             return
+        self.decide(run, "infrastructure twice, file the bug issue")
         body = (
             f"Master's push run failed twice on {sha[:10]} for infrastructure reasons ({verdict['reason']}), "
             f"so it is not retried again and not reverted.\n\n" + "\n".join(f"- run `{name}`" for name in failed)
@@ -318,7 +343,9 @@ class MasterGuard:
         verdict = classify(self.gh.commit_check_runs(revert["merge_sha"]))
         if verdict["kind"] in ("pending", "cancelled", "infra"):
             if verdict["kind"] == "infra":
-                self.retry(revert["merge_sha"], verdict, self.gh.commit_check_runs(revert["merge_sha"]))
+                self.retry(
+                    revert["merge_sha"], verdict, self.gh.commit_check_runs(revert["merge_sha"]), head=commits[0]
+                )
             return
         self.state.setdefault("history", []).append(revert)
         self.state["revert"] = None

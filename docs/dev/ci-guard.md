@@ -20,9 +20,15 @@ The guard handles one revert at a time. It waits until the revert PR merges and 
 
 ## Infrastructure failure
 
-The guard retries an infrastructure failure on master once. It posts a `/retest` comment on the commit and logs `retrying <run>: <reason>`. If the second run on the same commit also fails for infrastructure reasons, the guard files one `bug` issue (`ci: infrastructure failure repeated on one commit`), or comments on the open one. It never reverts for an infrastructure failure.
+The guard retries an infrastructure failure on master once. It posts the comment `/retest branch:master` on master's head commit and logs `retrying <run>: <reason>`. The comment names no run: Pipelines-as-Code reads a `/retest` comment as a pull-request event, so a run name would match only pull-request runs and start nothing. If the failed commit is no longer the head, the guard does not retry: the newer head's own run covers it. If the second run on the same commit also fails for infrastructure reasons, the guard files one `bug` issue (`ci: infrastructure failure repeated on one commit`), or comments on the open one. It never reverts for an infrastructure failure.
 
 On a PR, the scheduler uses the same signs. It re-runs the PR once (`infra_rerun_max`). After a second infrastructure failure on the same head, it files or updates the same `bug` issue and sends the PR to its worker.
+
+## The log line
+
+Every step writes one `master_guard` line to the scheduler log with master's newest push run and the decision, also when it does nothing: `<run>: <decision>`. The decisions are `infrastructure, retry once`, `test failure, revert <sha>`, `already handled`, `already handled, reverted <sha>`, `infrastructure twice, file the bug issue`, `no action: newer head`, `no action: success`, `no action: pending`, `no action: cancelled`, `no action: waiting for the revert` and `no action: the guard is stopped`.
+
+The scheduler restarts itself when `scheduler.py` or `master_guard.py` changes. `--once` and the dry run run the guard at once, without waiting for its 2-minute interval.
 
 ## State and dry run
 

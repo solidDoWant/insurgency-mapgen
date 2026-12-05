@@ -74,6 +74,7 @@ except ImportError:  # pragma: no cover - python < 3.9
     zoneinfo = None
 
 SCRIPT = Path(__file__).resolve()
+GUARD_SCRIPT = SCRIPT.with_name("master_guard.py")
 DEFAULT_REPO_DIR = SCRIPT.parents[2]
 
 # Exit code asking scheduler-loop.sh to restart at once (the script changed).
@@ -774,11 +775,11 @@ class GitHub:
     def reopen_issue(self, issue: int, body: str) -> None:
         self._write(f"reopen #{issue}", "issue", "reopen", str(issue), "-R", self.cfg["repo"], "--comment", body)
 
-    def retest_commit(self, sha: str, run: str) -> None:
-        """Starts master's push run again: PaC takes a `/retest` comment on a pushed commit."""
-        name = run.removeprefix("Tekton CI / ")
-        self._write(f"/retest {name} on {sha[:10]}", "api", "-X", "POST",
-                    f"repos/{self.cfg['repo']}/commits/{sha}/comments", "-f", f"body=/retest {name} branch:master")
+    def retest_commit(self, sha: str) -> None:
+        """Starts master's push run again. PaC reads a `/retest` comment as a pull-request event, so a run name
+        matches only pull-request runs and starts nothing; `branch:master` alone starts the push run."""
+        self._write(f"/retest branch:master on {sha[:10]}", "api", "-X", "POST",
+                    f"repos/{self.cfg['repo']}/commits/{sha}/comments", "-f", "body=/retest branch:master")
 
     def file_or_update_issue(self, title: str, body: str, labels: list[str]) -> int | None:
         """Comments on the open issue with this exact title, or files it."""
@@ -1644,6 +1645,8 @@ class Scheduler:
         self.procs: dict = {}  # job id -> Popen (children of this process)
         self.state = self.load_state()
         self.script_hash = self.file_hash(SCRIPT)
+        self.guard_hash = self.file_hash(GUARD_SCRIPT)
+        self.once = False
         self.last_plan: Plan | None = None
         self.last_queue: list = []
         self.heads: dict = {}  # pr -> head sha, from the latest snapshot
@@ -2266,7 +2269,9 @@ class Scheduler:
         """Reverts a merge that turned master's CI red and retries an infrastructure failure once
         (master_guard.py). Its state lives in the scheduler state, so a restart does not revert twice."""
         cfg = self.cfg["master_guard"]
-        if not cfg["enabled"] or not self.due("master_guard", cfg["every_s"]):
+        # A dry run or a single poll must show what the guard decides now, not wait for the interval a live
+        # scheduler has already used up in the shared state.
+        if not cfg["enabled"] or not (self.once or self.dry_run or self.due("master_guard", cfg["every_s"])):
             return
         dry = self.master_guard_dry_run
 
@@ -2587,6 +2592,7 @@ class Scheduler:
             self.say(f"would give up: {key}: {why}")
 
     def run(self, once: bool = False) -> int:
+        self.once = once
         if not self.dry_run:
             self.state_dir.mkdir(parents=True, exist_ok=True)
         stop = {"flag": 0}
@@ -2606,8 +2612,8 @@ class Scheduler:
             if (self.pm / "STOP").exists() and not self.state["running"]:
                 self.event("stop")
                 return 0
-            if self.file_hash(SCRIPT) != self.script_hash:
-                self.event("restart", why="scheduler.py changed")
+            if self.file_hash(SCRIPT) != self.script_hash or self.file_hash(GUARD_SCRIPT) != self.guard_hash:
+                self.event("restart", why="scheduler.py or master_guard.py changed")
                 return EXIT_RESTART
             deadline = time.time() + self.cfg["poll_interval_s"]
             while time.time() < deadline and not stop["flag"]:
