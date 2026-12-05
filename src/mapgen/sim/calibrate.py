@@ -548,13 +548,33 @@ def load_run(directory: Path, stages: int) -> EngineRun:
     )
 
 
+def _bot_count(value: object) -> int | None:
+    """A team size from a summary: a whole number of at least 1, or ``None`` when absent or unusable."""
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        return None
+    return min(value, MAX_SIDE)
+
+
 def side_counts(directory: Path) -> tuple[int, int]:
-    """The attackers and defenders of the first round: distinct players of each team at the first sample time."""
+    """The attackers and defenders of a run.
+
+    The engine summary lists the bots it added to each team (`security_bots` attack, `insurgent_bots` defend), so
+    that is the truth. The telemetry only holds the players it sampled at its first tick, which misses players
+    that were not yet placed, so it is the fallback for a summary that does not list the teams."""
+    try:
+        summary = json.loads((directory / "summary.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        summary = None
+    rounds = summary.get("rounds") if isinstance(summary, dict) else None
+    entry = rounds[0] if isinstance(rounds, list) and rounds and isinstance(rounds[0], dict) else {}
+    attackers, defenders = _bot_count(entry.get("security_bots")), _bot_count(entry.get("insurgent_bots"))
+    if attackers is not None and defenders is not None:
+        return attackers, defenders
     samples, teams = _read_samples(directory / "telemetry-1.jsonl")
     first = min(s[3] for s in samples)
     present = {s[0] for s in samples if s[3] == first}
-    attackers = sum(1 for u in present if teams[u] == ATTACK)
-    return max(1, min(attackers, MAX_SIDE)), max(1, min(len(present) - attackers, MAX_SIDE))
+    attackers_seen = sum(1 for u in present if teams[u] == ATTACK)
+    return max(1, min(attackers_seen, MAX_SIDE)), max(1, min(len(present) - attackers_seen, MAX_SIDE))
 
 
 def load_engine_runs(root: Path, name: str, stages: int) -> tuple[tuple[EngineRun, ...], int, int]:
