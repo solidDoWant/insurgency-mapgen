@@ -353,33 +353,48 @@ class SimMap:
                 rows[target] = (first[i], hops[i])
         return np.stack([rows[t][0] for t in targets]), np.stack([rows[t][1] for t in targets])
 
-    def stage_walks(
+    def stage_next_hops(
         self, targets: Sequence[int], stage: int, movement: Movement = "human"
-    ) -> tuple[npt.NDArray[np.int32], npt.NDArray[np.int32], npt.NDArray[np.int32]]:
-        """`next_hops`' two tables for the walks of one stage, plus the area index each walk ends in (-1 with
-        no walk).
-
-        The walks never enter the stage's `broken_areas`; an agent standing on one walks off it. When the
-        stage has an objective, an area with no walk to a target walks to the area it can reach whose centre
-        is nearest to the objective, the lower id on a tie, as the puppet brain does: the agent heads for the
-        objective instead of standing still. Computed on each call; callers keep what they need."""
+    ) -> tuple[npt.NDArray[np.int32], npt.NDArray[np.int32]]:
+        """`next_hops` for the walks of one stage: they never enter the stage's `broken_areas`, but an agent
+        that stands on one walks off it. A stage without lost areas has the map's walks."""
+        current = self._stage(stage)
+        if not current.broken_areas:
+            return self.next_hops(targets, movement)
         index = self._index
         unknown = [t for t in targets if t not in index]
         if unknown:
             raise SimMapError(f"targets {unknown} are not areas of the map")
+        removed = np.array(sorted(index[a] for a in current.broken_areas if a in index), dtype=np.int64)
+        graph = walks.without_entries(walks.walk_graph(self, movement), removed)
+        return walks.shortest_walks(graph, np.array([index[t] for t in targets], dtype=np.int64))
+
+    def objective_walks(
+        self, stage: int, movement: Movement = "human"
+    ) -> tuple[npt.NDArray[np.int32], npt.NDArray[np.int32], npt.NDArray[np.int32]] | None:
+        """For each area (by index), the stage's walk to the area it can reach whose centre is nearest to the
+        objective, the lower id on a tie: the first edge (-1 when already there), the edge count and the end
+        area index. None for a stage without an objective.
+
+        An agent with no walk to its goal takes this walk instead, as the puppet brain does: it heads for the
+        objective rather than standing still. The walk never enters the stage's `broken_areas`."""
+        current = self._stage(stage)
+        if current.objective is None:
+            return None
+        index = self._index
+        centers = np.array([a.center for a in self.areas], dtype=np.float64).reshape(-1, 3)
+        distance = np.linalg.norm(centers - np.asarray(current.objective.position, dtype=np.float64), axis=1)
+        ids = np.array([a.id for a in self.areas], dtype=np.int64)
+        rank = np.empty(len(ids), dtype=np.int64)
+        rank[np.lexsort((ids, distance))] = np.arange(len(ids), dtype=np.int64)
+        removed = np.array(sorted(index[a] for a in current.broken_areas if a in index), dtype=np.int64)
+        graph = walks.without_entries(walks.walk_graph(self, movement), removed)
+        return walks.toward_nearest(graph, rank)
+
+    def _stage(self, stage: int) -> SimStage:
         if not 0 <= stage < len(self.stages):
             raise SimMapError(f"stage {stage} is not a stage of the map")
-        current = self.stages[stage]
-        removed = np.array(sorted(index[a] for a in current.broken_areas if a in index), dtype=np.int64)
-        rank = None
-        if current.objective is not None:
-            centers = np.array([a.center for a in self.areas], dtype=np.float64).reshape(-1, 3)
-            distance = np.linalg.norm(centers - np.asarray(current.objective.position, dtype=np.float64), axis=1)
-            ids = np.array([a.id for a in self.areas], dtype=np.int64)
-            rank = np.empty(len(ids), dtype=np.int64)
-            rank[np.lexsort((ids, distance))] = np.arange(len(ids), dtype=np.int64)
-        columns = np.array([index[t] for t in targets], dtype=np.int64)
-        return walks.stage_walks(walks.walk_graph(self, movement), columns, removed, rank)
+        return self.stages[stage]
 
     def load_walks(self, cache: Path) -> bool:
         """Read the walk tables of every area as a target from the simulator cache `cache`, or build and write
