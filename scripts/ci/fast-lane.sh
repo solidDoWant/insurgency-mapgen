@@ -13,6 +13,10 @@ shift
 # The labels come from TEST_GUARD_PR_LABELS when the pipeline sets it (set and empty means a pull
 # request without labels). The stage containers don't get it, so ask the GitHub API (public,
 # read-only) for the open pull request of this commit. When neither works, the labels are unknown.
+# The `ci` task of the shared Pipeline sets CI_PR_LABELS the same way; it is the second choice.
+if [ "${TEST_GUARD_PR_LABELS+set}" != set ] && [ "${CI_PR_LABELS+set}" = set ]; then
+  TEST_GUARD_PR_LABELS=$CI_PR_LABELS
+fi
 labels=${TEST_GUARD_PR_LABELS-}
 if [ "${TEST_GUARD_PR_LABELS+set}" != set ]; then
   repo=${GITHUB_REPOSITORY:-solidDoWant/insurgency-mapgen}

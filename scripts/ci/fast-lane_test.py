@@ -17,9 +17,12 @@ def run(
     api: str | None = None,
     selection: str | None = None,
     known_sha: str | None = None,
+    pipeline_labels: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """Run the script with fake `curl` (the GitHub API answer, or a failure), `python3` and `make`."""
-    env = {k: v for k, v in os.environ.items() if k != "TEST_GUARD_PR_LABELS"}
+    env = {k: v for k, v in os.environ.items() if k not in ("TEST_GUARD_PR_LABELS", "CI_PR_LABELS")}
+    if pipeline_labels is not None:
+        env["CI_PR_LABELS"] = pipeline_labels
     if labels is not None:
         env["TEST_GUARD_PR_LABELS"] = labels
     with tempfile.TemporaryDirectory() as tmp:
@@ -76,6 +79,12 @@ class FastLane(unittest.TestCase):
         result = run("sim", None, api=without, known_sha="sha-of-HEAD^2")
         self.assertNotIn("FULL-RAN", result.stdout)
         self.assertIn("(commit sha-of-HEAD^2)", result.stdout)
+
+    def test_the_pipeline_labels_are_used_without_asking_the_api(self) -> None:
+        # The fake curl would answer with the full label; the pipeline's empty list must win.
+        api = '[{"state":"open","labels":[{"name":"ci:full"}]}]'
+        self.assertNotIn("FULL-RAN", run("sim", None, api=api, pipeline_labels="").stdout)
+        self.assertIn("FULL-RAN", run("sim", None, pipeline_labels="ci:full").stdout)
 
     def test_a_commit_the_api_does_not_know_at_all_runs_the_whole_stage(self) -> None:
         self.assertIn("FULL-RAN", run("sim", None, api="[]", known_sha="sha-of-nothing").stdout)
