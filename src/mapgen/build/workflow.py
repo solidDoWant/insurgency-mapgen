@@ -282,6 +282,7 @@ async def _play(activity: str, build: BuildInput, summary: BuildSummary) -> None
     summary.push_candidates = played.push_candidates
     summary.puppet_aim = played.puppet_aim
     summary.theater = played.theater
+    summary.theater_error = played.theater_error
     summary.files += played.files
     if played.status == "ok":
         summary.state = "succeeded"

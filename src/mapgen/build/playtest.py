@@ -11,11 +11,13 @@ from __future__ import annotations
 
 import collections
 import datetime
+import logging
 import math
 import os
 import re
 import shlex
 import shutil
+import struct
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -889,14 +891,26 @@ def patch_version(server_root: Path) -> str | None:
     return None if m is None else m[1]
 
 
-def theater_record(server_root: Path) -> TheaterRecord | None:
-    """The merged hash of the stock theater the server loads (no theater override is set), or ``None`` when
-    the archive cannot be read."""
-    archive = server_root / GAME / theater.VPK_NAME
-    try:
-        return TheaterRecord(theater.load_path(archive).merged_sha256(), theater.VPK_NAME)
-    except (OSError, theater.TheaterError):
-        return None
+def theater_record(*roots: Path) -> tuple[TheaterRecord | None, str | None]:
+    """The merged hash of the stock theater the server loads (no theater override is set), and why not.
+
+    The archive is the first ``<root>/insurgency/insurgency_misc_dir.vpk`` that exists, so the round server's
+    own root comes first and the client install, where the worker pods keep the stock archives, second.
+    ``source`` is the path read. The result is ``(None, reason)`` when no root holds the archive or it does
+    not read; the reason is one line and is logged.
+    """
+    paths = [root / GAME / theater.VPK_NAME for root in roots]
+    archive = next((p for p in paths if p.is_file()), None)
+    if archive is None:
+        reason = "theater archive not found at " + ", ".join(str(p) for p in paths)
+    else:
+        try:
+            return TheaterRecord(theater.load_path(archive).merged_sha256(), str(archive)), None
+        except (OSError, ValueError, struct.error) as exc:
+            reason = f"theater archive {archive} does not read: {exc}"
+    reason = " ".join(reason.split())
+    logging.getLogger(__name__).warning("%s", reason)
+    return None, reason
 
 
 def artifact_names(map_name: str) -> frozenset[str]:
