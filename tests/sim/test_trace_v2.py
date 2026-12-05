@@ -539,7 +539,6 @@ def test_cache_damaged_reads_its_fields_and_a_null_or_missing_by() -> None:
         ("stage", 2),
         ("stage", -1),
         ("amount", -1.0),
-        ("amount", 100_001.0),
         ("amount", "5"),
         ("weapon", 3),
         ("by", "f" * 32),
@@ -555,6 +554,20 @@ def test_cache_damaged_amount_accepts_the_largest_damage() -> None:
     doc = document()
     next(e for e in doc["events"] if e["type"] == "cache_damaged")["amount"] = 100_000.0
     parse(doc)
+
+
+@pytest.mark.parametrize("amount", [141_031, 5e9])
+def test_damage_amount_accepts_raw_damage_before_health_clamping(amount: float) -> None:
+    doc = document()
+    next(e for e in doc["events"] if e["type"] == "damage")["amount"] = amount
+    parse(doc)
+
+
+@pytest.mark.parametrize("amount", [-0.5, float("inf")])
+def test_damage_amount_refuses_negative_and_infinite(amount: float) -> None:
+    doc = document()
+    next(e for e in doc["events"] if e["type"] == "damage")["amount"] = amount
+    assert "events[" in refused(doc)
 
 
 def test_trace_without_cache_damaged_still_reads() -> None:
