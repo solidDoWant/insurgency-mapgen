@@ -123,7 +123,14 @@ def test_measure_fixture_has_one_station_for_each_ledge_height_in_front_of_a_led
     fire = ["measure_fire_shooter", "measure_fire_teammate", "measure_fire_target", "measure_fire_aside"]
     slide = ["measure_slide", "measure_slide_up", "measure_slide_down"]
     assert sorted(stations) == sorted(
-        ["measure_jump", "measure_reload", *fire, *slide, *(f"measure_mantle_{h}" for h in heights)]
+        [
+            "measure_jump",
+            "measure_reload",
+            "measure_aim_range",
+            *fire,
+            *slide,
+            *(f"measure_mantle_{h}" for h in heights),
+        ]
     )
     boxes = [b.get_bbox() for b in vmf.brushes]
     for height in heights:
@@ -206,6 +213,30 @@ def test_every_aim_view_from_the_wall_test_station_strikes_the_damageable_aim_wa
         to_wall = _first_hit(aim, eye, direction)
         # Far enough that a few units between the eye and the muzzle shift the angle little.
         assert 120.0 <= to_wall < _first_hit(world, eye, direction), (pitch, yaw)
+
+
+def test_aim_range_walls_take_damage_at_five_distances_and_cover_the_spread_there() -> None:
+    vmf = load_vmf("fixture_measure")
+    station = next(e for e in vmf.entities if e["targetname"] == "measure_aim_range").get_origin()
+    eye = np.array([station.x, station.y, station.z + 64.0])
+    world = _boxes(list(vmf.brushes) + [s for e in vmf.entities for s in e.solids])
+    # The 1.5 degree spread cap plus 1 degree of weapon spread, as a half-size in units.
+    spread = math.tan(math.radians(2.5))
+    for distance in (250, 500, 1000, 2000, 3000):
+        walls = [e for e in vmf.entities if e["targetname"] == f"measure_aim_range_{distance}"]
+        assert len(walls) == 1, distance
+        wall = walls[0]
+        assert wall["classname"] == "func_breakable"
+        assert int(wall["spawnflags"]) & 1 == 0
+        assert int(wall["health"]) >= 1_000_000
+        low, high = wall.solids[0].get_bbox()
+        centre = np.array([(low.x + high.x) / 2, low.y, eye[2]])
+        direction = (centre - eye) / np.linalg.norm(centre - eye)
+        assert _first_hit(world, eye, direction) == pytest.approx(distance, abs=1.0)
+        need = distance * spread
+        assert (high.x - low.x) / 2 >= need
+        assert low.z <= eye[2] - need
+        assert high.z >= eye[2] + need
 
 
 def test_measure_fixture_has_a_clear_slide_lane_and_a_ramp_to_slide_up_and_down() -> None:
