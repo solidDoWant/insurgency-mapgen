@@ -304,8 +304,8 @@ class JaxBatch:
         self.first_round = first_round
         self.time_limit = time_limit
         self.hooks = tuple(hooks)
-        self.ends_on_arrival = ends_on_arrival
-        self.bucket = bucket
+        # The rule that pads the map's axes and tables to bucket lengths (`size`), or None to pad nothing.
+        self.ends_on_arrival, self.bucket = ends_on_arrival, bucket
         self.geometry = g = _Geometry(sim_map)
         self.tick = 0
         # Seconds the last `run` spent tracing and compiling its loop; 0 when a kept loop was used.
@@ -339,7 +339,7 @@ class JaxBatch:
         self._tables(sim_map)
         self._enemies = jnp.asarray(self.team[:, None] != self.team[None, :])
 
-        longest = self.size(max(max(len(p) - 1 for row in self.paths for p in row), 1))
+        longest = self.size(max([len(p) - 1 for row in self.paths for p in row] + [1]))
         route_edges = np.zeros((rounds, count, longest), dtype=np.int32)
         route_length = np.zeros((rounds, count), dtype=np.int32)
         goal = np.zeros((rounds, count), dtype=np.int32)
