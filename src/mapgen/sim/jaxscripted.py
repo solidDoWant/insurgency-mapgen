@@ -50,6 +50,8 @@ _SLACK = 1e-3
 # objective's areas: each walks to the nearest zone area no attacker has seen yet, one bot to an area, and when
 # every area has been seen, to the one seen longest ago.
 SWEEP_DELAY = 10.0
+# Passes in which bots that want the same area settle it by walking distance before the rest take areas by turn.
+SWEEP_PASSES = 2
 
 PolicyFn = Callable[[TeamObservations, Any, Any, jax.Array], tuple[TeamOrders, Any]]
 
@@ -435,7 +437,8 @@ def _sweep(
     target, stands in it, or whose unseen target was seen, picks the zone area seen longest ago (an area never
     seen first), nearest by walking distance, the lowest area id on a tie, among the areas it can walk to that
     no other bot is heading for (any area when all are taken). Two bots that want the same area: the nearer
-    gets it, the lower player on a tie, and the other picks again."""
+    gets it, the lower player on a tie, and the other picks again; after two such passes, the bots still left
+    take the free areas in turn by player, the area seen longest ago and the lowest area id first."""
     now = obs.time
     live = obs.alive & obs.active
     stage = _stage(obs)
@@ -471,11 +474,10 @@ def _sweep(
     target = jnp.where(need, -1, target).astype(jnp.int32)
     claimed = ((target[:, None] == slots[None, :]) & (target >= 0)[:, None]).any(axis=0)
     pending = need
-    # Each pass, every bot still to pick names its best free area, and each named area goes to the nearest of
-    # the bots that named it (the lowest player on a tie). A pass places at least one bot while a free area
-    # is left, so the zone's width in passes places them all; the passes run over the zone, not the team, so
-    # the play loop stays the same size for any team.
-    for _ in range(width):
+    # Twice, every bot still to pick names its best free area, and each named area goes to the nearest of the
+    # bots that named it (the lowest player on a tie). A fixed number of passes keeps the play loop the same
+    # size for any team and any zone; bots are rarely left after two.
+    for _ in range(SWEEP_PASSES):
         best = _best_area(reach & ~claimed[None, :] & pending[:, None], row, cost)
         named = (best[:, None] == slots[None, :]) & (best >= 0)[:, None]
         closest = jnp.where(named, cost, jnp.inf).min(axis=0)
@@ -485,7 +487,15 @@ def _sweep(
         target = jnp.where(won, best, target)
         pending = pending & ~won
         claimed = claimed | winners.any(axis=0)
-    # Bots left over when every area they can walk to is taken share one.
+    # The bots still left take the free areas in turn, by player: the area seen longest ago, the lowest area
+    # id first. A bot that cannot walk to its area, or finds none free, shares its best area with another bot.
+    free = valid & ~claimed
+    order = jnp.argsort(jnp.where(free, row, jnp.inf), stable=True)
+    rank = jnp.cumsum(pending) - 1
+    turn = order[jnp.clip(rank, 0, width - 1)]
+    given = pending & (rank < free.sum()) & reach[players, turn]
+    target = jnp.where(given, turn, target)
+    pending = pending & ~given
     target = jnp.where(pending, _best_area(reach, row, cost), target).astype(jnp.int32)
     picked = jnp.where(need, row[jnp.maximum(target, 0)], st.sweep_picked)
     return Sweep(seen_at, target, picked, source)
