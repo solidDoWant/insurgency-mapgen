@@ -44,6 +44,9 @@ from mapgen.sim.screen import load_sim_map
 from mapgen.sim.settings import ROUND_SERVER
 from mapgen.sim.skill_params import SkillParams
 
+# One worker runs the module, so the plays its tests cache are made once.
+pytestmark = pytest.mark.xdist_group("jax_layered")
+
 DT = 1 / 16
 _motor_step = jax.jit(motor_step, static_argnames="dt")
 KEY = jax.random.key(5)

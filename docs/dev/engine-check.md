@@ -8,10 +8,11 @@ The build service runs the check (`POST /engine-checks`, see [build-gateway.md](
 
 ## The runs of one check
 
-One round server takes too long to do every measurement. So `mapgen.build.engine_check` splits the check into runs on at most 3 round servers. The round servers play at the same time. These are the runs:
+One round server takes too long to do every measurement. So `mapgen.build.engine_check` splits the check into runs on at most 4 round servers. The round servers play at the same time. These are the runs:
 
 - `measure-1` and `measure-2` do the measurement steps: the reloads, the slide and the rack of each weapon. They split the weapons, the jump try, the mantle try and the kit rack try between them, longest first, so each lane has about the same planned time (the cost table in `engine_check.py`). The log prints each step's game time (`phase step` lines).
 - `aim` does the aim test: 5 standing rounds for each weapon at 8 views (the yaws 0, 90, 180 and 270, at the pitches 0 and -20). The bullets strike the aim wall, a wall of `fixture_measure` that takes bullet damage. The plugin logs where each bullet strikes it. After it, `aim-range` does the aim-distance test (next section), and then `fire-control` does the fire-control test on the same round server, with 2 puppets. The target of that test is a point on a wall, because coop keeps every puppet on Security.
+- `grenade` does the grenade steps (`grenade`, `grenade_cancel` and `grenade_death`) for each throwable of the stock kits: `weapon_anm14`, `weapon_f1`, `weapon_m18`, `weapon_m67`, `weapon_m84` and `weapon_molotov` (`THROWABLES` in `engine_check.py`). It starts 2 puppets, because a death try needs a teammate next to the body. Its planned time is an estimate until a run measures it.
 
 ## The aim-distance test
 
@@ -19,7 +20,7 @@ The aim-distance test checks the aim rule of the puppet brain in the engine. The
 
 1. The check draws 60 aim offsets for each wall distance: 250, 500, 1000, 2000 and 3000 units. It uses the seeded `AimErrors` of the brain, so the offsets follow `mapgen.sim.limits.aim_spread_at`. The plugin does not have its own copy of the rule. So, if the rule of the brain changes, the check sees it.
 2. The run writes the offsets to `addons/sourcemod/data/mapgen_aim_range.txt` on its round server, one `distance yaw pitch` line for each shot.
-3. The plugin stands the puppet at the `measure_aim_range` station of `fixture_measure`. For each wall, it turns the view from the centre of the wall by each offset, and fires one shot. It waits 0.5 game seconds between shots, so that the recoil of the last shot is gone. Each bullet on the wall gives one `aim_range` line (see [`puppet-protocol.md`](puppet-protocol.md), "Aim range line").
+3. The plugin stands the puppet at the `measure_aim_range` station of `fixture_measure`. For each wall, it turns the view from the centre of the wall by each offset, and fires one shot. It waits 0.5 game seconds between shots, so that the recoil of the last shot is gone. A wall takes more shots than one magazine holds. When the magazine is empty, the plugin fills it again at once and does not reload, because the round server has no call that refills the magazines of a weapon that the plugin gave. If the fill does not hold, the try of that wall fails at once with a `measure_failed` line with the reason `no_refill`. Each bullet on the wall gives one `aim_range` line (see [`puppet-protocol.md`](puppet-protocol.md), "Aim range line").
 
 `aim_range.json` comes only from the `aim-range` run. For each distance and axis, it holds the spread of the measured angles (`measured_std`), the spread of the measured angle less the drawn offset (`residual_std`), the shot count, and the spread of the rule (`aim_std`). It also lists the planned distances.
 

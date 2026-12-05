@@ -425,6 +425,7 @@ int g_costBins[COST_CALLBACKS][COST_BINS + 1];
 char COST_NAMES[][] = {"run_cmd", "game_frame"};
 
 #include "mapgen_bullet.inc"
+#include "mapgen_grenade.inc"
 #include "mapgen_fire_control.inc"
 
 public void OnPluginStart()
@@ -449,6 +450,8 @@ public void OnPluginStart()
     HookEvent("player_pick_squad", Event_PlayerPickSquad, EventHookMode_Post);
     HookEvent("player_spawn", Event_PlayerSpawn, EventHookMode_Post);
     HookEvent("weapon_fire", Event_WeaponFire, EventHookMode_Post);
+    HookEvent("grenade_thrown", Event_GrenadeThrown, EventHookMode_Post);
+    HookEvent("grenade_detonate", Event_GrenadeDetonate, EventHookMode_Post);
     HookEvent("object_destroyed", Event_ObjectDestroyed, EventHookMode_PostNoCopy);
     ConVar logDetail = FindConVar("mp_logdetail");
     if (logDetail != null)
@@ -863,6 +866,7 @@ public void Event_PlayerHurt(Event event, const char[] name, bool dontBroadcast)
 {
     int victim = GetClientOfUserId(event.GetInt("userid"));
     int attacker = GetClientOfUserId(event.GetInt("attacker"));
+    GrenadeHurt(victim, event.GetInt("dmg_health"));
     if (g_roundLive && victim != 0 && attacker != 0 && attacker != victim && IsPuppet(attacker))
     {
         // Every hit a puppet lands, so a check can count hits per shot against the weapon_fire lines.
@@ -922,6 +926,18 @@ public void Event_PlayerSpawn(Event event, const char[] name, bool dontBroadcast
 public void Event_WeaponFire(Event event, const char[] name, bool dontBroadcast)
 {
     MeasureWeaponFire(GetClientOfUserId(event.GetInt("userid")));
+}
+
+// A grenade the game threw or set off: the measurement times its release and its detonation from them.
+// The fields are the ones tug2's gg2_stats2.sp reads.
+public void Event_GrenadeThrown(Event event, const char[] name, bool dontBroadcast)
+{
+    GrenadeThrown(GetClientOfUserId(event.GetInt("userid")));
+}
+
+public void Event_GrenadeDetonate(Event event, const char[] name, bool dontBroadcast)
+{
+    GrenadeDetonated(GetClientOfUserId(event.GetInt("userid")), event.GetFloat("x"), event.GetFloat("y"), event.GetFloat("z"));
 }
 
 public void Event_PlayerDeath(Event event, const char[] name, bool dontBroadcast)

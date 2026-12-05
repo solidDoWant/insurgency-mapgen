@@ -50,3 +50,7 @@ def test_a_deleted_file_runs_every_test() -> None:
 def test_a_change_under_tekton_runs_every_test() -> None:
     assert st.affected([".tekton/pull-request.yaml"]) is None
     assert st.affected([".tekton/images/compile.yaml"]) is None
+
+
+def test_a_changed_data_file_outside_the_source_roots_runs_every_test() -> None:
+    assert st.affected(["images/builder/sourcemod/mapgen_measure.inc"]) is None
