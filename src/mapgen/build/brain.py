@@ -4,7 +4,8 @@ The brain runs in the build worker's process. For each request of the plugin
 (`mapgen.build.puppet_protocol`) it gives the observations to a JAX policy
 function (`mapgen.sim.jaxscripted` or `mapgen.sim.jaxlayered`), the same
 function the simulator calls, as a batch of one round on the CPU backend, and
-answers with the policy's commands in wire form. A puppet's fire is dropped unless
+answers with the policy's commands in wire form. Enemies farther than the simulator's sight range
+are dropped from the observations first (`within_sight_range`). A puppet's fire is dropped unless
 it aims at an enemy it sees with no teammate in the line of fire; a puppet with a teammate in the line
 steps sideways instead (`mapgen.build.puppet_level0.fire_decision`). A walk to a point keeps its
 sideways spacing from the teammates just ahead (`spaced_move_point`). While a request carries a
@@ -65,7 +66,7 @@ from mapgen.sim.intent import PRIMITIVES, Intent, Primitive
 from mapgen.sim.jaxlayered import JaxLayeredAttackerFactory
 from mapgen.sim.jaxmotor import IntentArrays
 from mapgen.sim.jaxscripted import JaxScriptedAttackerFactory, JaxTeamPolicy
-from mapgen.sim.map import SimMap
+from mapgen.sim.map import MAX_RANGE, SimMap
 from mapgen.sim.policy import (
     AimAgent,
     AimPoint,
@@ -150,6 +151,17 @@ class _Walk:
 @dataclass
 class _Round:
     steps: list[tuple[str, bytes]]
+
+
+def within_sight_range(observation: Observation) -> Observation:
+    """The observation without the enemies farther than the simulator's sight range from the observer.
+
+    The plugin reports every enemy a trace reaches, at any distance, but the simulator's visibility matrix
+    links no areas more than `MAX_RANGE` apart, so its policies never meet such an enemy. A puppet that
+    kept one would stop to aim at it, as no simulated agent does. This keeps puppets and simulator consistent;
+    it is not a limit on human players, and a longer range is raised in `MAX_RANGE` for both together."""
+    near = tuple(c for c in observation.enemies if math.dist(observation.position, c.position) <= MAX_RANGE)
+    return observation if near == observation.enemies else replace(observation, enemies=near)
 
 
 def _aim_agent(command: Command) -> int | None:
@@ -353,6 +365,7 @@ class PuppetBrain:
 
     def handle(self, body: bytes) -> bytes:
         step = read_request(body, self._locate)
+        step = replace(step, observations=tuple(within_sight_range(o) for o in step.observations))
         if not self._started or step.time < self._last_time:
             self._rounds.append(_Round([]))
             self._round_base = self.seed + len(self._rounds) - 1

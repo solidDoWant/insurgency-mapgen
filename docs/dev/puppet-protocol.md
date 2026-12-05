@@ -233,6 +233,7 @@ Each observation has the fields of a policy `Observation`, without `nav_area` an
 - Player ids are the user ids of the game (`GetClientUserId`). The ids in `enemies`, `allies` and an aim command are user ids too.
 - SourceMod cannot read the nav mesh, so the plugin sends no `nav_area`. `read_request` gets the area from the brain's `locate_area(position)` function.
 - `enemies` and `allies` hold the living players whose eyes the observer can see. The plugin tests this with a trace that only the world can block.
+- The brain drops each enemy that is more than 4096 units (`MAX_RANGE`) from the observer before the policy reads the observation (`within_sight_range`). The visibility matrix of the simulator links no areas farther apart than that, so a simulated agent never sees such an enemy. Allies stay.
 - `objective` is the active point of `ins_objective_resource`. The plugin reads no capture progress, so `captured_fraction` is always 0 and `contested` is always false.
 - `events` holds the events of the last game second. The kind `damaged` gives the position of the attacker. The kind `kill` gives the position of the victim. The plugin sends no other kinds.
 
