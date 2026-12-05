@@ -599,7 +599,14 @@ def test_a_cache_is_not_fired_again_once_its_destroyed_line_is_logged(tmp_path: 
     assert rear.target is not None
     # The last stage gets no reply; the server's clock runs past its wait so the check ends.
     ticks = {obj.capture_commands(rear)[0]: [act.TICK_LINE] * STAGE_TICKS}
-    folder, _ = _check_round(tmp_path, {boom: [DESTROYED_1, *moved("spawnzone_2", "spawnzone_3"), started(2)], **ticks})
+    # A loaded machine can be slow to hand the reply to the worker; the read after the send must still get it,
+    # or the worker takes the silence for a miss and fires again.
+    folder, _, _ = _check_round_result(
+        tmp_path,
+        {boom: [DESTROYED_1, *moved("spawnzone_2", "spawnzone_3"), started(2)], **ticks},
+        ordered=True,
+        reply_seconds=0.5,
+    )
     assert [c for _, c in _stamped(folder)].count(boom) == 1
 
 
@@ -635,6 +642,7 @@ def _check_round_result(
     reply_after_count: dict[str, int] | None = None,
     reply_delay: dict[str, float] | None = None,
     cheats_wait_seconds: float | None = None,
+    reply_seconds: float | None = None,
 ) -> tuple[Path, str, PlaytestResult]:
     built = build_map(_first())
     plaza = obj.stage_plan(built.script, built.vmf, built.name)[0]
@@ -670,6 +678,8 @@ def _check_round_result(
     (folder / f"{act.MAP}.vmf").write_text(built.vmf, encoding="utf-8")
     if cheats_wait_seconds is not None:
         acts.round_timing = replace(acts.round_timing, cheats_wait_seconds=cheats_wait_seconds)
+    if reply_seconds is not None:
+        acts.round_timing = replace(acts.round_timing, reply_seconds=reply_seconds)
     req = act.request(rounds=rounds)
     req.objective_check = True
     return folder, capture, act.play(acts, folder, req)
