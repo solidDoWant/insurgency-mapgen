@@ -11,10 +11,9 @@ from mapgen.sim.screen import load_sim_map
 BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
 
 
-def _tallies(*radii: float) -> list[tuple[list[int], list[int]]]:
-    """One play with a tally per radius, so the loop compiles once."""
+def _tally(near: float) -> tuple[list[int], list[int]]:
     sim = load_sim_map(BSP)
-    tallies = [DefenderTally(sim, 2, near) for near in radii]
+    tally = DefenderTally(sim, 2, near)
     played = play(
         sim,
         lambda agents: scripted_policies(sim, attackers=ATTACK, defenders=DEFEND),
@@ -23,14 +22,14 @@ def _tallies(*radii: float) -> list[tuple[list[int], list[int]]]:
         seed=1,
         rounds=2,
         time_limit=30.0,
-        probes=tuple(tallies),
+        probes=(tally,),
     )
-    owns = [played.own(t) for t in tallies]
-    return [([int(v) for v in own["alive"]], [int(v) for v in own["near"]]) for own in owns]
+    own = played.own(tally)
+    return [int(v) for v in own["alive"]], [int(v) for v in own["near"]]
 
 
 def test_every_living_defender_is_near_with_a_huge_radius_and_none_with_a_negative_one() -> None:
-    (alive, near), (_, none_near) = _tallies(1e9, -1.0)
+    alive, near = _tally(1e9)
     assert all(a > 0 for a in alive)
     assert near == alive
-    assert none_near == [0, 0]
+    assert _tally(-1.0)[1] == [0, 0]

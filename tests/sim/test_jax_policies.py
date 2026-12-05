@@ -5,17 +5,12 @@ from __future__ import annotations
 import functools
 from pathlib import Path
 
-import pytest
-
 from mapgen.analyze.output import dumps
 from mapgen.sim.core import AgentSpec
 from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules, JaxEngagement
 from mapgen.sim.jaxscripted import scripted_policies
 from mapgen.sim.screen import load_sim_map
 from mapgen.sim.settings import ROUND_SERVER
-
-# One worker runs the module, so the plays its tests cache are made once.
-pytestmark = pytest.mark.xdist_group("jax_policies")
 
 BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
 SIDE = 4
