@@ -48,12 +48,14 @@ import pydantic
 from aiohttp import web
 from temporalio.api.enums.v1 import EventType, PendingActivityState
 from temporalio.client import Client, WorkflowExecutionStatus
+from temporalio.common import MetricMeter
 from temporalio.service import RPCError, RPCStatusCode
 from ulid import ULID
 
 from mapgen.build import calibrate_job as cj
 from mapgen.build import engine_check as ec
 from mapgen.build import plugin_source as ps
+from mapgen.build.metrics import request_metrics
 from mapgen.build.models import (
     ARTIFACTS_ROOT,
     DIRECTOR_CACHE_RANGE,
@@ -869,7 +871,12 @@ async def _prune_forever(app: web.Application) -> AsyncIterator[None]:
         await task
 
 
-def create_app(client: Client, token: str | None, artifacts_root: Path = Path(ARTIFACTS_ROOT)) -> web.Application:
+def create_app(
+    client: Client,
+    token: str | None,
+    artifacts_root: Path = Path(ARTIFACTS_ROOT),
+    meter: MetricMeter | None = None,
+) -> web.Application:
     """The gateway app. ``token`` is the bearer token every call but ``/healthz`` needs.
 
     With ``token=None`` the token is not loaded yet: every call answers 503 and ``/healthz``
@@ -877,7 +884,9 @@ def create_app(client: Client, token: str | None, artifacts_root: Path = Path(AR
     """
     if token is not None and not token:
         raise ValueError("the gateway needs a non-empty token")
-    app = web.Application(middlewares=[_require_token], client_max_size=MAX_UPLOAD_BYTES)
+    # The metrics middleware is outermost, so it also counts the calls the token check refuses.
+    middlewares = [request_metrics(meter), _require_token] if meter is not None else [_require_token]
+    app = web.Application(middlewares=middlewares, client_max_size=MAX_UPLOAD_BYTES)
     app[_CLIENT] = client
     app[_TOKEN] = _TokenBox(token)
     app[_ROOT] = artifacts_root
@@ -906,10 +915,14 @@ def read_token(path: Path) -> str:
 
 
 async def serve(
-    client: Client, token_file: Path, artifacts_root: Path = Path(ARTIFACTS_ROOT), port: int = PORT
+    client: Client,
+    token_file: Path,
+    artifacts_root: Path = Path(ARTIFACTS_ROOT),
+    port: int = PORT,
+    meter: MetricMeter | None = None,
 ) -> None:
     """Serve on ``port`` until cancelled, on the event loop the Temporal client uses."""
-    app = create_app(client, None, artifacts_root)
+    app = create_app(client, None, artifacts_root, meter)
     runner = web.AppRunner(app)
     await runner.setup()
     try:
