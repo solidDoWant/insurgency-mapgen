@@ -141,9 +141,10 @@ class PlanTest(unittest.TestCase):
     def test_infrastructure_rerun_waits_between_runs(self):
         sn = snap([issue(2, status="status:in-review")], [pr(10, 2, check="failure", failed=self.infra_failed())])
         wait = CFG["infra_rerun_wait_s"]
+        cfg = s.deep_merge(CFG, {"infra_rerun_max": 2})
         for gap, expect_rerun in ((wait - 1, False), (wait, True)):
             at = s.iso(NOW - dt.timedelta(seconds=gap))
-            plan = plan_for(sn, {"infra_reruns": {"10": {"sha": "h" * 40, "count": 1, "at": at}}})
+            plan = plan_for(sn, {"infra_reruns": {"10": {"sha": "h" * 40, "count": 1, "at": at}}}, cfg=cfg)
             self.assertEqual(bool(plan.reruns), expect_rerun)
             self.assertEqual(keys(plan), [])
 
@@ -917,6 +918,22 @@ class FakeGitHub:
     def comment(self, number, body):
         self.writes.append(("comment", number, body))
 
+    # master_guard reads: master has no commits unless a test records some.
+    master = []
+    check_runs = {}
+
+    def master_commits(self, count):
+        return self.master[:count]
+
+    def commit_check_runs(self, sha):
+        return self.check_runs.get(sha, [])
+
+    def commit_prs(self, sha):
+        return [{"number": 30, "title": "feat(x): pr 30", "body": "Fixes #2"}]
+
+    def file_or_update_issue(self, title, body, labels):
+        self.writes.append(("issue", title, body, tuple(labels)))
+
 
 def git(*args, cwd):
     subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True)
@@ -961,7 +978,7 @@ class SchedulerTest(unittest.TestCase):
         self.gh.logs = {7: ASSERTION_LOG}
         self.sched.poll()
         self.assertNotIn(("retest", 10, "run-99"), self.gh.writes)
-        self.assertEqual(self.sched.state["ci_logs"], {"7": True})
+        self.assertEqual(self.sched.state["ci_logs"], {"7": True, "infra:7": False})
         self.sched.poll()
         self.assertEqual(self.gh.log_reads, [7])  # read once, then cached
 
@@ -996,9 +1013,9 @@ class SchedulerTest(unittest.TestCase):
         failed = [{"name": "stage: e2e", "url": "https://x/1", "run": "run-99", "check_id": 7, "conclusion": "FAILURE"},
                   {"name": "stage: e2e", "url": "https://x/1", "run": "run-99", "check_id": 9, "conclusion": "TIMED_OUT"}]
         self.gh.snap = snap([issue(2, status="status:in-review")], [pr(10, 2, check="failure", auto=True, failed=failed)])
-        self.sched.poll()  # check run 7's report is missing (404); 9 timed out, so its report is not read
+        self.sched.poll()  # check run 7's report is missing (404); 9 timed out, so it is read only for infrastructure signs
         self.assertEqual(self.gh.writes.count(("retest", 10, "run-99")), 1)
-        self.assertEqual(self.gh.log_reads, [7])
+        self.assertEqual(self.gh.log_reads, [7, 9])
 
     def tearDown(self):
         for k, v in self.old_env.items():
@@ -1458,6 +1475,229 @@ class GitHubPmCommentsTest(unittest.TestCase):
         url = next(a for a in args if a.startswith("repos/"))
         self.assertIn("since=2026-10-28T09%3A00%3A00Z", url)
         self.assertNotIn("+", url)
+
+
+# Check runs as GitHub's REST API returns them for a master commit (trimmed to the fields the guard reads).
+DASH = "https://tekton.example/#/namespaces/ci-insurgency-mapgen/pipelineruns/"
+
+
+def push_run(id_, conclusion, run, text="", status="completed"):
+    return {"id": id_, "name": s.master_guard.PUSH_CHECK, "status": status, "conclusion": conclusion,
+            "details_url": DASH + run, "output": {"title": "Failed" if conclusion == "failure" else "Success",
+                                                  "summary": f"Tekton CI/insurgency-mapgen-push- has <b>{conclusion}</b>.",
+                                                  "text": text}}
+
+
+def stage_run(id_, name, conclusion, text, run):
+    return {"id": id_, "name": f"stage: {name}", "status": "completed", "conclusion": conclusion,
+            "details_url": DASH + run, "output": {"title": f"{name} {'passed' if conclusion == 'success' else 'failed'}",
+                                                  "summary": "", "text": text}}
+
+
+UNIT_FAILED = ("FAILED tests/sim/test_walk.py::test_walk_table_is_symmetric - assert 3 == 4\n"
+               "====== 1 failed, 2294 passed, 3 skipped in 155.68s ======\n"
+               "make: *** [Makefile:75: test-unit-py] Error 1\n")
+TIME_LIMIT = ("......................................make: *** [Makefile:85: test-sim-slow-py] Terminated\n"
+              "sim-slow stage stopped after its limit of 300 s\n")
+SIDECAR_OOM = "<td>🔴 Failed</td><td>ci</td><td>SidecarOOM: the sidecar container ran out of memory</td>"
+
+
+def green(n, run):
+    return [push_run(n, "success", run), stage_run(n + 1, "unit", "success", "unit passed", run)]
+
+
+def red(n, run, stage="unit", text=UNIT_FAILED):
+    return [push_run(n, "failure", run), stage_run(n + 1, "lint", "success", "lint passed", run),
+            stage_run(n + 2, stage, "failure", text, run)]
+
+
+class FakeGuardGitHub:
+    def __init__(self, master, runs):
+        self.master, self.runs, self.writes = master, runs, []
+        self.prs = {"c" * 40: {"number": 30, "title": "feat(sim): walk table", "body": "Summary.\n\nFixes #42\n"}}
+        self.merged: dict = {}
+
+    def master_commits(self, count):
+        return self.master[:count]
+
+    def commit_check_runs(self, sha):
+        return self.runs.get(sha, [])
+
+    def commit_prs(self, sha):
+        return [self.prs[sha]] if sha in self.prs else []
+
+    def pr_merge_commit(self, pr):
+        return ("MERGED", self.merged[pr]) if pr in self.merged else ("OPEN", None)
+
+    def open_revert_pr(self, sha, title, body):
+        self.writes.append(("revert", sha, title, body))
+        return 77, "r" * 40
+
+    def arm_auto_merge(self, pr, sha):
+        self.writes.append(("arm", pr, sha))
+
+    def reopen_issue(self, issue, body):
+        self.writes.append(("reopen", issue, body))
+
+    def set_status(self, issue, status, remove):
+        self.writes.append(("status", issue, status))
+
+    def retest_commit(self, sha, run):
+        self.writes.append(("retest", sha, run))
+
+    def file_or_update_issue(self, title, body, labels):
+        self.writes.append(("issue", title, body, tuple(labels)))
+
+
+class MasterGuardTest(unittest.TestCase):
+    A, B, C, D, R = "a" * 40, "b" * 40, "c" * 40, "d" * 40, "r" * 40
+
+    def guard(self, gh, state=None, dry_run=False):
+        self.lines = []
+        state = {} if state is None else state
+        return s.master_guard.MasterGuard(gh, state, {"commits": 10}, lambda kind, **f: self.lines.append((kind, f)),
+                                          dry_run=dry_run), state
+
+    def kinds(self, gh):
+        return [w[0] for w in gh.writes]
+
+    def test_a_merge_that_fails_a_test_is_reverted_and_its_issue_reopened(self):
+        gh = FakeGuardGitHub([self.C, self.B], {self.C: red(10, "insurgency-mapgen-push-x1"),
+                                                self.B: green(1, "insurgency-mapgen-push-b1")})
+        guard, state = self.guard(gh)
+        guard.step()
+        self.assertEqual(self.kinds(gh), ["revert", "arm", "reopen", "status"])
+        self.assertEqual(gh.writes[0][1], self.C)
+        self.assertIn("Refs #42", gh.writes[0][3])
+        self.assertEqual(gh.writes[1], ("arm", 77, self.R))
+        reopen = gh.writes[2]
+        self.assertEqual(reopen[1], 42)
+        self.assertIn("stage `unit`", reopen[2])
+        self.assertIn("`tests/sim/test_walk.py::test_walk_table_is_symmetric`", reopen[2])
+        self.assertIn(DASH + "insurgency-mapgen-push-x1", reopen[2])
+        self.assertEqual(gh.writes[3], ("status", 42, "status:todo"))
+        guard.step()  # one revert at a time: nothing more while the revert PR is open
+        self.assertEqual(len(gh.writes), 4)
+        gh.merged[77] = self.R
+        gh.master = [self.R, self.C, self.B]
+        gh.runs[self.R] = green(20, "insurgency-mapgen-push-r1")
+        guard.step()
+        self.assertEqual(len(gh.writes), 4)
+        self.assertIsNone(state["revert"])
+        self.assertNotIn("stopped", state)
+        # A restart keeps the state: the same red commit is never reverted twice.
+        again, _ = self.guard(gh, state)
+        gh.master = [self.C, self.B]
+        again.step()
+        self.assertEqual(len(gh.writes), 4)
+
+    def test_the_first_red_merge_is_reverted_not_the_newest(self):
+        gh = FakeGuardGitHub([self.D, self.C, self.B], {self.D: red(30, "run-d"), self.C: red(10, "run-c"),
+                                                        self.B: green(1, "run-b")})
+        self.guard(gh)[0].step()
+        self.assertEqual(gh.writes[0][:2], ("revert", self.C))
+
+    def test_a_stage_stopped_at_its_time_limit_is_a_test_failure(self):
+        gh = FakeGuardGitHub([self.C], {self.C: red(10, "run-c", stage="sim-slow", text=TIME_LIMIT)})
+        self.guard(gh)[0].step()
+        self.assertEqual(gh.writes[0][:2], ("revert", self.C))
+
+    def test_a_sidecar_oom_is_retried_once_and_never_reverted(self):
+        runs = [push_run(10, "failure", "insurgency-mapgen-push-o1", text=SIDECAR_OOM)]
+        gh = FakeGuardGitHub([self.C], {self.C: runs})
+        guard, _ = self.guard(gh)
+        guard.step()
+        guard.step()
+        self.assertEqual(gh.writes, [("retest", self.C, s.master_guard.PUSH_CHECK)])
+        self.assertIn(("master_guard_retry", {"line": "retrying insurgency-mapgen-push-o1: SidecarOOM"}), self.lines)
+        # The retried run fails the same way: no second retry, no revert, one bug issue with both runs.
+        runs.append(push_run(11, "failure", "insurgency-mapgen-push-o2", text=SIDECAR_OOM))
+        guard.step()
+        guard.step()
+        self.assertEqual(self.kinds(gh), ["retest", "issue"])
+        title, body, labels = gh.writes[1][1:]
+        self.assertEqual(labels, ("bug", "ci-health"))
+        self.assertIn("insurgency-mapgen-push-o1", body)
+        self.assertIn("insurgency-mapgen-push-o2", body)
+
+    def test_a_cancelled_or_running_run_is_neither_retried_nor_reverted(self):
+        gh = FakeGuardGitHub([self.D, self.C], {self.D: [push_run(30, "cancelled", "run-d")],
+                                                self.C: [push_run(10, None, "run-c", status="in_progress")]})
+        self.guard(gh)[0].step()
+        self.assertEqual(gh.writes, [])
+
+    def test_a_red_run_after_a_revert_stops_the_guard_and_asks_the_operator(self):
+        gh = FakeGuardGitHub([self.C, self.B], {self.C: red(10, "run-c"), self.B: green(1, "run-b")})
+        guard, state = self.guard(gh)
+        guard.step()
+        gh.merged[77] = self.R
+        gh.master = [self.R, self.C, self.B]
+        gh.runs[self.R] = red(20, "run-r")
+        guard.step()
+        issues = [w for w in gh.writes if w[0] == "issue"]
+        self.assertEqual(len(issues), 1)
+        self.assertIn("needs-human", issues[0][3])
+        self.assertIn("run-c", issues[0][2])
+        self.assertIn("run-r", issues[0][2])
+        self.assertTrue(state["stopped"])
+        before = len(gh.writes)
+        guard.step()  # stopped: the red master is not reverted again
+        self.assertEqual(len(gh.writes), before)
+        self.assertEqual([w for w in gh.writes if w[0] == "revert"], [gh.writes[0]])
+
+    def test_dry_run_logs_the_revert_and_writes_nothing(self):
+        gh = FakeGuardGitHub([self.C], {self.C: red(10, "run-c")})
+        guard, _ = self.guard(gh, dry_run=True)
+        guard.step()
+        self.assertEqual(gh.writes, [])
+        actions = [f["action"] for kind, f in self.lines if kind == "master_guard"]
+        self.assertIn(f"open a revert PR for {self.C[:10]}", actions)
+        self.assertIn("reopen #42", actions)
+
+
+class SchedulerMasterGuardTest(unittest.TestCase):
+    setUp = SchedulerTest.setUp
+    tearDown = SchedulerTest.tearDown
+
+    def test_the_dry_run_flag_reverts_nothing_on_a_red_master(self):
+        self.sched.master_guard_dry_run = True
+        self.gh.snap = snap()
+        self.gh.master = ["c" * 40]
+        self.gh.check_runs = {"c" * 40: red(10, "insurgency-mapgen-push-x1")}
+        self.sched.open_revert_pr = lambda *a: self.fail("dry run opened a revert PR")
+        self.sched.poll()
+        self.assertEqual(self.gh.writes, [])
+        self.assertIn("open a revert PR for cccccccccc", self.sched.out.getvalue())
+
+    def test_the_revert_lands_on_a_branch_never_on_master(self):
+        (self.repo / "x.txt").write_text("broken\n")
+        git("add", "x.txt", cwd=self.repo)
+        git("commit", "-q", "-m", "feat(x): break it", cwd=self.repo)
+        git("push", "-q", "origin", "HEAD:master", cwd=self.repo)
+        sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.repo, capture_output=True, text=True).stdout.strip()
+        opened = []
+        self.gh.create_pr = lambda branch, title, body: opened.append((branch, title)) or 77
+        pr_n, head = self.sched.open_revert_pr(sha, "revert: feat(x): break it", "body")
+        self.assertEqual((pr_n, opened), (77, [(f"revert/auto-{sha[:10]}-master", "revert: feat(x): break it")]))
+        origin = self.repo.parent / "origin.git"
+        master = subprocess.run(["git", "rev-parse", "master"], cwd=origin, capture_output=True, text=True).stdout.strip()
+        self.assertEqual(master, sha)
+        tree = subprocess.run(["git", "ls-tree", "--name-only", head], cwd=origin, capture_output=True, text=True).stdout
+        self.assertNotIn("x.txt", tree)
+        self.assertFalse((self.repo / ".claude" / "worktrees" / f"revert-{sha[:10]}").exists())
+
+    def test_a_sidecar_oom_on_a_pr_is_rerun_once_then_filed_as_a_bug(self):
+        p = pr(10, 2, check="failure")
+        p.failed_pipeline = {"check_id": 7, "run": "insurgency-mapgen-pull-request-ab12c", "url": DASH + "x"}
+        self.gh.snap = snap([issue(2, status="status:in-review")], [p])
+        self.gh.logs = {7: SIDECAR_OOM}
+        self.sched.poll()
+        self.assertEqual(self.gh.writes.count(("retest", 10, "insurgency-mapgen-pull-request-ab12c")), 1)
+        self.sched.poll()
+        self.assertEqual(self.gh.writes.count(("retest", 10, "insurgency-mapgen-pull-request-ab12c")), 1)
+        issues = [w for w in self.gh.writes if w[0] == "issue"]
+        self.assertEqual(len(issues), 1)
+        self.assertEqual(issues[0][3], ("bug", "ci-health"))
 
 
 if __name__ == "__main__":

@@ -85,7 +85,7 @@ The gate exits with one of these codes:
 - 0: the check passed.
 - 1: the check failed, the service did not run the plugin of the branch, or a golden value failed.
 - 2: the gate could not use the service (no token, no answer, a refused request).
-- 3: the build stayed in the queue for the whole wait (7 minutes). The gate cancels the build and prints `INFRA: build queued: BUILD ID waited N s for a worker`. This is a busy service, not a problem in the branch. The scheduler re-runs the stage on this line, at least 5 minutes after the last run and at most 3 times for one commit. After that it sends the pull request to its worker.
+- 3: the build stayed in the queue for the whole wait (7 minutes). The gate cancels the build and prints `INFRA: build queued: BUILD ID waited N s for a worker`. This is a busy service, not a problem in the branch. The scheduler re-runs the stage on this line once for one commit. If the second run also stays in the queue, the scheduler files or updates one `bug` issue and sends the pull request to its worker ([`ci-guard.md`](ci-guard.md)).
 
 The stage fails in these cases:
 
