@@ -57,7 +57,7 @@ TEST_TIMEOUT ?= 120
 SIM_TESTS := tests/sim tests/build/test_puppet_brain.py tests/generate/test_sim_screen.py tests/generate/test_exploit_shadow.py
 # The slowest of them (about half the time) run in a second stage (`sim-slow`), in parallel with `sim`,
 # so that a loaded CI machine does not push one stage past its limit.
-SIM_SLOW_TESTS := tests/sim/test_play.py tests/sim/test_calibrate.py tests/sim/test_suspect_runs.py tests/sim/test_jax_scripted.py tests/sim/test_play_loop.py
+SIM_SLOW_TESTS := tests/sim/test_play.py tests/sim/test_calibrate.py tests/sim/test_suspect_runs.py
 # The slow solver property tests run in their own stage (`solve`), in parallel with `unit`.
 SOLVE_TESTS := tests/generate/test_solvers.py tests/generate/test_held_territory.py
 SPLIT_IGNORE := $(foreach t,$(SIM_TESTS) $(SOLVE_TESTS),--ignore=$(t))

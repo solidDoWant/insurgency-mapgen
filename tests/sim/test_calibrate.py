@@ -84,8 +84,13 @@ def build(root: Path) -> list[MapInput]:
     return maps
 
 
+# The fit plays this many candidates in a batch, so a test that only needs a fit does not compile a one-candidate
+# loop first to size the batch (the batch sizing tests do).
+FIT_CHUNK = 8
+
+
 def quick(maps: list[MapInput]) -> Any:
-    return calibrate(maps, rounds=3, fit_rounds=2, max_iterations=1, population=2, held_out=2)
+    return calibrate(maps, rounds=3, fit_rounds=2, max_iterations=1, population=2, held_out=2, fit_chunk=FIT_CHUNK)
 
 
 @pytest.fixture(scope="module")
@@ -212,7 +217,14 @@ def test_the_report_header_records_the_fit_and_report_cell_sizes(report: Any) ->
 def test_a_confirmation_is_carried_into_the_report_and_leaves_the_fit_unchanged(tmp_path: Path, report: Any) -> None:
     confirmation = {"reports": 1, "maps": [{"map": "alpha", "strategies": 2, "disagreements": []}]}
     with_it = calibrate(
-        build(tmp_path), rounds=3, fit_rounds=2, max_iterations=1, population=2, held_out=2, confirmation=confirmation
+        build(tmp_path),
+        rounds=3,
+        fit_rounds=2,
+        max_iterations=1,
+        population=2,
+        held_out=2,
+        confirmation=confirmation,
+        fit_chunk=FIT_CHUNK,
     )
     assert with_it["confirmation"] == confirmation
     assert "confirmation" not in report
@@ -331,7 +343,14 @@ def test_the_batched_loss_equals_the_loss_of_each_candidate_scored_alone(tmp_pat
 def test_the_fit_wall_time_is_kept_out_of_the_report_and_written_beside_it(tmp_path: Path, report: Any) -> None:
     timing: dict[str, float] = {}
     document = calibrate(
-        build(tmp_path), rounds=3, fit_rounds=2, max_iterations=1, population=2, held_out=2, timing=timing
+        build(tmp_path),
+        rounds=3,
+        fit_rounds=2,
+        max_iterations=1,
+        population=2,
+        held_out=2,
+        timing=timing,
+        fit_chunk=FIT_CHUNK,
     )
     assert dumps(document) == dumps(report)
     assert timing["fit_seconds"] > 0
@@ -512,7 +531,16 @@ def test_the_report_is_identical_for_any_report_chunk_size(tmp_path: Path) -> No
 
     def run(chunk: int) -> bytes:
         return dumps(
-            calibrate(maps, rounds=5, fit_rounds=2, max_iterations=1, population=2, held_out=2, report_chunk=chunk)
+            calibrate(
+                maps,
+                rounds=5,
+                fit_rounds=2,
+                max_iterations=1,
+                population=2,
+                held_out=2,
+                report_chunk=chunk,
+                fit_chunk=FIT_CHUNK,
+            )
         )
 
     assert run(2) == run(5)
@@ -529,6 +557,7 @@ def test_the_report_phase_logs_a_line_for_each_map_and_each_chunk(
         population=2,
         held_out=2,
         report_chunk=2,
+        fit_chunk=FIT_CHUNK,
     )
     lines = capsys.readouterr().err.splitlines()
     for name in NAMES:
@@ -696,13 +725,15 @@ def test_the_fit_losses_are_identical_when_its_loops_are_compiled_ahead_in_paral
 
 
 def _warm_report(maps: list[MapInput]) -> Any:
-    return calibrate(maps, rounds=3, fit_rounds=2, max_iterations=2, population=2, held_out=2)
+    return calibrate(maps, rounds=3, fit_rounds=2, max_iterations=2, population=2, held_out=2, fit_chunk=FIT_CHUNK)
 
 
 def test_a_warm_start_reaches_the_loss_of_its_source_with_fewer_evaluations(tmp_path: Path) -> None:
     maps = build(tmp_path)
     source: Any = _warm_report(maps)
-    warm: Any = calibrate(maps, rounds=3, fit_rounds=2, held_out=2, max_iterations=1, population=1, warm_start=source)
+    warm: Any = calibrate(
+        maps, rounds=3, fit_rounds=2, held_out=2, max_iterations=1, population=1, warm_start=source, fit_chunk=FIT_CHUNK
+    )
     assert source["fit"]["search"]["kind"] == "global"
     assert warm["fit"]["search"]["kind"] == "warm"
     assert warm["fit"]["loss"] <= source["fit"]["loss"]
@@ -714,7 +745,8 @@ def test_a_warm_start_reaches_the_loss_of_its_source_with_fewer_evaluations(tmp_
 def test_a_warm_start_twice_writes_identical_bytes(tmp_path: Path, report: Any) -> None:
     maps = build(tmp_path)
     first, second = (
-        calibrate(maps, rounds=3, fit_rounds=2, held_out=2, max_iterations=1, warm_start=report) for _ in range(2)
+        calibrate(maps, rounds=3, fit_rounds=2, held_out=2, max_iterations=1, warm_start=report, fit_chunk=FIT_CHUNK)
+        for _ in range(2)
     )
     assert dumps(first) == dumps(second)
 
@@ -748,13 +780,17 @@ def test_a_warm_start_report_that_is_missing_or_out_of_bounds_is_an_error(
     tmp_path: Path, report: Any, edit: Any
 ) -> None:
     with pytest.raises(CalibrationError):
-        calibrate(build(tmp_path), rounds=3, fit_rounds=2, held_out=2, warm_start=_edited(report, edit))
+        calibrate(
+            build(tmp_path), rounds=3, fit_rounds=2, held_out=2, warm_start=_edited(report, edit), fit_chunk=FIT_CHUNK
+        )
 
 
 @pytest.mark.xdist_group("calibrate_report")
 def test_a_warm_start_value_on_its_bound_is_accepted(tmp_path: Path, report: Any) -> None:
     on_bound = _edited(report, lambda p: p[0].__setitem__("fitted", p[0]["high"]))
-    calibrate(build(tmp_path), rounds=3, fit_rounds=2, held_out=2, max_iterations=1, warm_start=on_bound)
+    calibrate(
+        build(tmp_path), rounds=3, fit_rounds=2, held_out=2, max_iterations=1, warm_start=on_bound, fit_chunk=FIT_CHUNK
+    )
 
 
 def test_a_warm_start_from_something_that_is_not_a_report_is_an_error(tmp_path: Path) -> None:
