@@ -440,3 +440,35 @@ def test_the_gateway_refuses_a_fit_from_an_unknown_build_a_build_without_a_fit_a
         assert sorted(p.name for p in root.iterdir()) == sorted([BASELINE_A, without])
 
     asyncio.run(go())
+
+
+def test_a_neutral_calibration_passes_the_flag_to_the_command(tmp_path: Path) -> None:
+    worker_paths = paths(tmp_path)
+    root = worker_paths.artifacts_root
+    for build_id in (BASELINE_A, BASELINE_B):
+        make_baseline(root, build_id)
+    request = job()
+    request.neutral = True
+    result = asyncio.run(ActivityEnvironment().run(BuildActivities(worker_paths).calibrate, request))
+    assert result.status == "ok"
+    args = json.loads((root / CALIBRATION / "calibration.json").read_text())["args"]
+    assert "--neutral" in args
+    assert "--fit-from" not in args
+
+
+def test_the_gateway_refuses_neutral_together_with_fit_from_and_stores_nothing(tmp_path: Path) -> None:
+    root = tmp_path / "artifacts"
+    root.mkdir()
+    make_baseline(root, BASELINE_A)
+
+    async def go() -> None:
+        env = await start_test_server()
+        async with env, TestClient(TestServer(create_app(env.client, TOKEN, root))) as http:
+            baselines = {"ministry_coop": {"a": BASELINE_A}}
+            both = await _post(http, {"baselines": baselines, "neutral": True, "fit_from": BASELINE_A})
+            assert both.status == 400
+            accepted = await _post(http, {"baselines": baselines, "neutral": True})
+            assert accepted.status == 202
+        assert len(list(root.iterdir())) == 2
+
+    asyncio.run(go())

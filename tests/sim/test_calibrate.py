@@ -646,6 +646,50 @@ def test_the_command_reports_a_mismatched_fit_file_as_an_error_not_a_traceback(
     assert main(["sim", "calibrate", str(tmp_path), "--fit-from", str(fit), "--out", str(tmp_path / "r.json")]) == 1
 
 
+def test_the_neutral_vector_is_inside_every_bound_and_names_the_documented_values() -> None:
+    vector = dict(zip([n for n, _, _ in PARAMETERS], calibrate_module.neutral_vector(), strict=True))
+    for name, low, high in PARAMETERS:
+        assert low <= vector[name] <= high, name
+    for name in ("rate_scale", "half_scale", "defender_rate_scale"):
+        assert vector[name] == 1.0
+    assert vector["aggression"] == 0.5
+    assert vector["reaction"] == vector["defender_reaction"] == 0.3
+    assert vector["spread"] == 0.7
+    assert (vector["hold_scale"], vector["hold_seconds"], vector["hunt_chance"]) == (1000.0, 30.0, 0.3)
+
+
+@pytest.mark.xdist_group("calibrate_report")
+def test_a_neutral_report_uses_the_neutral_vector_runs_no_fit_and_says_so(tmp_path: Path) -> None:
+    fits: list[dict[str, Any]] = []
+    timing: dict[str, float] = {}
+    neutral = calibrate(
+        build(tmp_path), rounds=3, held_out=2, neutral=True, on_fit=fits.append, timing=timing, fit_chunk=FIT_CHUNK
+    )
+    assert fits == []
+    assert timing["fit_seconds"] == 0.0
+    fit: Any = neutral["fit"]
+    assert fit["search"]["kind"] == "neutral"
+    assert fit["iterations"] == 0
+    assert [p["fitted"] for p in fit["parameters"]] == calibrate_module.neutral_vector()
+
+
+def test_neutral_is_refused_with_a_fit_file_or_a_warm_start(tmp_path: Path) -> None:
+    with pytest.raises(CalibrationError):
+        calibrate(build(tmp_path / "a"), neutral=True, fit_from={})
+    with pytest.raises(CalibrationError):
+        calibrate(build(tmp_path / "b"), neutral=True, warm_start={})
+
+
+def test_the_command_refuses_neutral_with_a_fit_file(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    from mapgen.cli import main  # noqa: PLC0415
+
+    fit = tmp_path / "fit.json"
+    fit.write_text("{}")
+    args = ["sim", "calibrate", str(tmp_path), "--neutral", "--fit-from", str(fit), "--out", str(tmp_path / "r.json")]
+    assert main(args) == 2
+    assert "--neutral" in capsys.readouterr().err
+
+
 MIB = 2**20
 
 

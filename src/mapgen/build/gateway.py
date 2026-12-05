@@ -13,7 +13,7 @@ volume, starts ``BuildMap`` and serves what the build produced.
   under ``plugin/`` (``mapgen.build.plugin_source``); runs the engine check
   (``mapgen.build.engine_check``) and returns the new build id. Its ``measure.json`` and
   ``aim.json`` are served like any artifact.
-- ``POST /calibrations``: JSON ``{baselines, options, fit_from}``; fits the simulator to stored baseline builds
+- ``POST /calibrations``: JSON ``{baselines, options, fit_from, neutral}``; fits the simulator to stored baseline builds
   (``mapgen.build.calibrate_job``) and returns the new build id; its ``calibration.json`` is served.
 - ``GET /builds/<id>``: the build's state and summary.
 - ``GET /builds/<id>/<file>``: one artifact.
@@ -317,6 +317,8 @@ class CalibrateRequest(pydantic.BaseModel):
     options: dict[str, int] = pydantic.Field(default_factory=dict)
     # The id of an earlier calibration build whose fit file replaces the fit.
     fit_from: str | None = None
+    # Skip the fit and report with the neutral parameters; refused together with `fit_from`.
+    neutral: bool = False
 
 
 class UploadError(ValueError):
@@ -349,7 +351,13 @@ def read_calibrate_request(data: bytes, root: Path) -> CalibrateRequest:
     try:
         request = CalibrateRequest.model_validate_json(data)
         cj.check_request(
-            CalibrateInput(build_id="", baselines=request.baselines, options=request.options, fit_from=request.fit_from)
+            CalibrateInput(
+                build_id="",
+                baselines=request.baselines,
+                options=request.options,
+                fit_from=request.fit_from,
+                neutral=request.neutral,
+            )
         )
     except pydantic.ValidationError as exc:
         raise UploadError(f"calibration request: {exc.errors(include_url=False)}") from exc
@@ -700,10 +708,15 @@ async def _post_calibration(request: web.Request) -> web.Response:
         "baselines": parsed.baselines,
         "options": parsed.options,
         "fit_from": parsed.fit_from,
+        "neutral": parsed.neutral,
     }
     (folder / REQUEST_FILE).write_text(json.dumps(stored, indent=2, sort_keys=True) + "\n")
     job = CalibrateInput(
-        build_id=build_id, baselines=parsed.baselines, options=parsed.options, fit_from=parsed.fit_from
+        build_id=build_id,
+        baselines=parsed.baselines,
+        options=parsed.options,
+        fit_from=parsed.fit_from,
+        neutral=parsed.neutral,
     )
     await request.app[_CLIENT].start_workflow(
         "Calibrate", job, id=build_id, task_queue=task_queue_for("calibrate", os.environ)

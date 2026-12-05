@@ -46,6 +46,8 @@ def check_request(request: CalibrateInput) -> None:
     """Raise ``CalibrateError`` unless the request names only known options and well-formed baselines."""
     if not request.baselines:
         raise CalibrateError("the request has no baselines")
+    if request.neutral and request.fit_from is not None:
+        raise CalibrateError("neutral and fit_from cannot be used together")
     if request.fit_from is not None and not BUILD_ID.fullmatch(request.fit_from):
         raise CalibrateError(f"bad fit_from build id {request.fit_from!r}")
     for name in request.options:
@@ -94,6 +96,8 @@ def arguments(
     command = ["sim", "calibrate", str(engine_dir), "--out", str(out)]
     if fit_from is not None:
         command += ["--fit-from", str(fit_from)]
+    if request.neutral:
+        command.append("--neutral")
     if corpus is not None:
         command += ["--corpus", str(corpus)]
     for name in sorted(request.options):

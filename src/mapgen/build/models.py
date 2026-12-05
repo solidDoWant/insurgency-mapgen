@@ -502,6 +502,8 @@ class CalibrateInput:
     options: dict[str, int] = field(default_factory=dict)
     # The id of an earlier calibration build whose saved fit replaces the fit (only the report runs).
     fit_from: str | None = None
+    # Skip the fit and run the report with the neutral parameters (`mapgen sim calibrate --neutral`).
+    neutral: bool = False
     schema_version: int = SCHEMA_VERSION
 
 
