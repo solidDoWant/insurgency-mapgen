@@ -637,6 +637,28 @@ def distributions(records: Sequence[RoundRecord], cell: float = CELL) -> Distrib
     )
 
 
+def reduce_chunk(records: Sequence[RoundRecord]) -> tuple[Distributions, list[RoundRecord]]:
+    """A chunk of rounds reduced to its distributions and to records that keep only the objective times, which
+    is all the ranking metrics read. The chunk can be freed after this."""
+    return distributions(records), [replace(r, cells=(), lives=(), kills=()) for r in records]
+
+
+def merge_distributions(parts: Sequence[Distributions]) -> Distributions:
+    """The distributions of the records the parts were made from, pooled: the same as `distributions` over all
+    of them at once, so a long run can be reduced a chunk at a time."""
+    occupancy: Counter[tuple[int, int]] = Counter()
+    kills: Counter[tuple[int, int]] = Counter()
+    for part in parts:
+        occupancy.update(part.occupancy)
+        kills.update(part.kills)
+    return Distributions(
+        dict(sorted(occupancy.items())),
+        dict(sorted(kills.items())),
+        tuple(sorted(v for part in parts for v in part.lifetimes)),
+        tuple(sorted(v for part in parts for v in part.objective_times)),
+    )
+
+
 def _emd_1d(a: Sequence[float], b: Sequence[float]) -> float | None:
     if not a and not b:
         return 0.0
@@ -729,6 +751,27 @@ def _spread(item: MapInput) -> dict[str, float | None]:
 def _peak_mib() -> int:
     """The peak resident memory of the process so far, in MiB (Linux reports KiB)."""
     return round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024)
+
+
+def _play_report_map(
+    item: MapInput, fitted: Sequence[float], rounds: int, seed: int, report_chunk: int
+) -> tuple[list[RoundFlags], list[Distributions], list[RoundRecord]]:
+    """Play the report rounds of a map in chunks. Each chunk is reduced to its distributions and to the
+    objective times the ranking needs, then freed: the sampled positions of every round of a map would not fit
+    in memory."""
+    played_flags: list[RoundFlags] = []
+    sim_parts: list[Distributions] = []
+    sim_records: list[RoundRecord] = []
+    progress(f"report: playing {item.name} ({rounds} rounds in chunks of {report_chunk})")
+    for first in range(0, rounds, report_chunk):
+        count = min(report_chunk, rounds - first)
+        chunk_records = simulate(item, fitted, rounds=count, seed=seed, first_round=first, flags=played_flags)
+        part, slim = reduce_chunk(chunk_records)
+        sim_parts.append(part)
+        sim_records += slim
+        del chunk_records
+        progress(f"report: {item.name} rounds {first + 1}-{first + count} of {rounds} done, peak RSS {_peak_mib()} MiB")
+    return played_flags, sim_parts, sim_records
 
 
 def _suspect_rounds(block: dict[str, Any]) -> dict[str, list[int]]:
@@ -1308,13 +1351,7 @@ def calibrate(
     sanity: dict[str, dict[str, Any]] = {}
     for n in sorted(by_name):
         item = by_name[n]
-        played_flags: list[RoundFlags] = []
-        sim_records: list[RoundRecord] = []
-        progress(f"report: playing {n} ({rounds} rounds in chunks of {report_chunk})")
-        for first in range(0, rounds, report_chunk):
-            count = min(report_chunk, rounds - first)
-            sim_records += simulate(item, fitted, rounds=count, seed=seed, first_round=first, flags=played_flags)
-            progress(f"report: {n} rounds {first + 1}-{first + count} of {rounds} done, peak RSS {_peak_mib()} MiB")
+        played_flags, sim_parts, sim_records = _play_report_map(item, fitted, rounds, seed, report_chunk)
         progress(f"report: {n} measuring the distances to the engine rounds")
         sanity[n] = flags_block(RoundFlags.join(played_flags))
         sim_metrics[n] = ranking_metrics(sim_records)
@@ -1322,7 +1359,7 @@ def calibrate(
         stuck = [r.stuck_episodes for r in pooled if r.stuck_episodes is not None]
         per_map[n] = {
             "role": "held_out" if n in held_names else "fit",
-            "emd": {**emd(distributions(pooled), distributions(sim_records)), "stuck_episodes": None},
+            "emd": {**emd(distributions(pooled), merge_distributions(sim_parts)), "stuck_episodes": None},
             "engine_spread": {**spreads[n], "stuck_episodes": None},
             "engine_stuck_episodes_per_round": sum(stuck) / len(stuck) if stuck else None,
             "engine_rounds": len(pooled),
@@ -1332,6 +1369,8 @@ def calibrate(
             "simulator": sim_metrics[n],
             "sanity": sanity[n],
         }
+        del sim_parts, sim_records, pooled
+        progress(f"report: {n} distances done, peak RSS {_peak_mib()} MiB")
     progress("report: ranking agreement")
     suspect_maps = {n: sanity[n] for n in sorted(sanity) if sanity[n]["suspect"]}
     suspect = bool(suspect_maps)
