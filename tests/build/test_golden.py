@@ -270,3 +270,29 @@ def test_a_fire_control_test_whose_teammate_never_stood_in_the_line_fails(
     assert results["jump_apex"] == "ok"
     if fails:
         assert compare(golden, measure, None)["pass"] is False
+
+
+@pytest.mark.parametrize(
+    ("source", "engine", "wrong"),
+    [
+        # The engine racks a weapon on its first draw after a give or a resupply.
+        ("give", (1.5313, 1.5157), (0.0, 0.0)),
+        ("resupply", (1.5313, 1.5157), (0.0, 0.0)),
+        # A weapon that was fired, dropped and picked up again is still racked.
+        ("pickup", (0.0, 0.0), (1.5313, 1.5157)),
+    ],
+)
+def test_the_committed_golden_values_hold_the_rack_of_each_source(
+    source: str, engine: tuple[float, float], wrong: tuple[float, float]
+) -> None:
+    golden = json.loads(GOLDEN_FILE.read_text(encoding="utf-8"))
+    names = [f"rack_extra.weapon_m4a1.{source}.{key}" for key in ("draw_seconds", "fire_seconds")]
+
+    def results(extra: tuple[float, float]) -> list[str]:
+        row: dict[str, object] = {"weapon": "weapon_m4a1", "class": "rifle", "source": source, "reason": None}
+        row.update(zip(("draw_seconds", "fire_seconds"), extra, strict=True))
+        report = _results(compare(golden, {**_measure(), "rack_extra": [row]}, None))
+        return [report[name] for name in names]
+
+    assert results(engine) == ["ok", "ok"]
+    assert results(wrong) == ["mismatch", "mismatch"]

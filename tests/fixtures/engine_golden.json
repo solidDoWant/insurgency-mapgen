@@ -136,180 +136,388 @@
       "tolerance": 0.0
     },
     {
+      "expected": 2.6093,
       "name": "rack.weapon_m249.give.fire.first_shot",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": 2.6093,
       "name": "rack.weapon_m249.give.wait.ready",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": 0.9218,
+      "name": "rack.weapon_m249.pickup.fire.first_shot",
+      "status": "measured",
+      "tolerance": 0.016
+    },
+    {
+      "expected": 0.9062,
+      "name": "rack.weapon_m249.pickup.wait.ready",
+      "status": "measured",
+      "tolerance": 0.016
+    },
+    {
+      "expected": 2.6093,
+      "name": "rack.weapon_m249.resupply.fire.first_shot",
+      "status": "measured",
+      "tolerance": 0.016
+    },
+    {
+      "expected": 2.6093,
+      "name": "rack.weapon_m249.resupply.wait.ready",
+      "status": "measured",
+      "tolerance": 0.016
+    },
+    {
+      "expected": 2.9843,
       "name": "rack.weapon_m40a1.give.fire.first_shot",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": 2.9687,
       "name": "rack.weapon_m40a1.give.wait.ready",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": 0.7343,
+      "name": "rack.weapon_m40a1.pickup.fire.first_shot",
+      "status": "measured",
+      "tolerance": 0.016
+    },
+    {
+      "expected": 0.7187,
+      "name": "rack.weapon_m40a1.pickup.wait.ready",
+      "status": "measured",
+      "tolerance": 0.016
+    },
+    {
+      "expected": 2.9843,
+      "name": "rack.weapon_m40a1.resupply.fire.first_shot",
+      "status": "measured",
+      "tolerance": 0.016
+    },
+    {
+      "expected": 2.9687,
+      "name": "rack.weapon_m40a1.resupply.wait.ready",
+      "status": "measured",
+      "tolerance": 0.016
+    },
+    {
+      "expected": 2.2656,
       "name": "rack.weapon_m4a1.give.fire.first_shot",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": 2.25,
       "name": "rack.weapon_m4a1.give.wait.ready",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": 0.7343,
+      "name": "rack.weapon_m4a1.pickup.fire.first_shot",
+      "status": "measured",
+      "tolerance": 0.016
+    },
+    {
+      "expected": 0.7187,
+      "name": "rack.weapon_m4a1.pickup.wait.ready",
+      "status": "measured",
+      "tolerance": 0.016
+    },
+    {
+      "expected": 2.2656,
+      "name": "rack.weapon_m4a1.resupply.fire.first_shot",
+      "status": "measured",
+      "tolerance": 0.016
+    },
+    {
+      "expected": 2.25,
+      "name": "rack.weapon_m4a1.resupply.wait.ready",
+      "status": "measured",
+      "tolerance": 0.016
+    },
+    {
+      "expected": 2.1718,
       "name": "rack.weapon_m590.give.fire.first_shot",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": 2.1718,
       "name": "rack.weapon_m590.give.wait.ready",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": 0.7343,
+      "name": "rack.weapon_m590.pickup.fire.first_shot",
+      "status": "measured",
+      "tolerance": 0.016
+    },
+    {
+      "expected": 0.7187,
+      "name": "rack.weapon_m590.pickup.wait.ready",
+      "status": "measured",
+      "tolerance": 0.016
+    },
+    {
+      "expected": 2.1718,
+      "name": "rack.weapon_m590.resupply.fire.first_shot",
+      "status": "measured",
+      "tolerance": 0.016
+    },
+    {
+      "expected": 2.1718,
+      "name": "rack.weapon_m590.resupply.wait.ready",
+      "status": "measured",
+      "tolerance": 0.016
+    },
+    {
+      "expected": 1.1718,
       "name": "rack.weapon_ump45.give.fire.first_shot",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": 1.1718,
       "name": "rack.weapon_ump45.give.wait.ready",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": 0.6718,
+      "name": "rack.weapon_ump45.pickup.fire.first_shot",
+      "status": "measured",
+      "tolerance": 0.016
+    },
+    {
+      "expected": 0.6562,
+      "name": "rack.weapon_ump45.pickup.wait.ready",
+      "status": "measured",
+      "tolerance": 0.016
+    },
+    {
+      "expected": 1.1718,
+      "name": "rack.weapon_ump45.resupply.fire.first_shot",
+      "status": "measured",
+      "tolerance": 0.016
+    },
+    {
+      "expected": 1.1718,
+      "name": "rack.weapon_ump45.resupply.wait.ready",
+      "status": "measured",
+      "tolerance": 0.016
+    },
+    {
+      "expected": 1.7031,
       "name": "rack_extra.weapon_m249.give.draw_seconds",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": 1.6719,
       "name": "rack_extra.weapon_m249.give.fire_seconds",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": 0.0,
       "name": "rack_extra.weapon_m249.pickup.draw_seconds",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": 0.0,
       "name": "rack_extra.weapon_m249.pickup.fire_seconds",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": 1.7031,
       "name": "rack_extra.weapon_m249.resupply.draw_seconds",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": 1.6719,
       "name": "rack_extra.weapon_m249.resupply.fire_seconds",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": 2.25,
       "name": "rack_extra.weapon_m40a1.give.draw_seconds",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": 2.2344,
       "name": "rack_extra.weapon_m40a1.give.fire_seconds",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": 0.0,
       "name": "rack_extra.weapon_m40a1.pickup.draw_seconds",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": 0.0,
       "name": "rack_extra.weapon_m40a1.pickup.fire_seconds",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": 2.25,
       "name": "rack_extra.weapon_m40a1.resupply.draw_seconds",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": 2.2344,
       "name": "rack_extra.weapon_m40a1.resupply.fire_seconds",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": 1.5313,
       "name": "rack_extra.weapon_m4a1.give.draw_seconds",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": 1.5157,
       "name": "rack_extra.weapon_m4a1.give.fire_seconds",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": 0.0,
       "name": "rack_extra.weapon_m4a1.pickup.draw_seconds",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": 0.0,
       "name": "rack_extra.weapon_m4a1.pickup.fire_seconds",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": 1.5313,
       "name": "rack_extra.weapon_m4a1.resupply.draw_seconds",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": 1.5157,
       "name": "rack_extra.weapon_m4a1.resupply.fire_seconds",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": 1.4531,
       "name": "rack_extra.weapon_m590.give.draw_seconds",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": 1.4219,
       "name": "rack_extra.weapon_m590.give.fire_seconds",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": 0.0,
       "name": "rack_extra.weapon_m590.pickup.draw_seconds",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": 0.0,
       "name": "rack_extra.weapon_m590.pickup.fire_seconds",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": 1.4531,
       "name": "rack_extra.weapon_m590.resupply.draw_seconds",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": 1.4219,
       "name": "rack_extra.weapon_m590.resupply.fire_seconds",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": 0.5156,
       "name": "rack_extra.weapon_ump45.give.draw_seconds",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": 0.4844,
       "name": "rack_extra.weapon_ump45.give.fire_seconds",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": 0.0,
       "name": "rack_extra.weapon_ump45.pickup.draw_seconds",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": 0.0,
       "name": "rack_extra.weapon_ump45.pickup.fire_seconds",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": 0.5156,
       "name": "rack_extra.weapon_ump45.resupply.draw_seconds",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": 0.4844,
       "name": "rack_extra.weapon_ump45.resupply.fire_seconds",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": 1.1875,
       "name": "rack_kit.resupply.class.seconds",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": 2,
       "name": "rack_kit.resupply.class.weapons",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0
     },
     {
+      "expected": 1.1875,
       "name": "rack_kit.spawn.class.seconds",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": 2,
       "name": "rack_kit.spawn.class.weapons",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0
     },
     {
       "name": "reload.weapon_m249.empty.seconds",
