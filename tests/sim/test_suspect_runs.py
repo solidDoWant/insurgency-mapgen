@@ -93,7 +93,7 @@ def test_the_screen_still_judges_a_clean_run() -> None:
     assert [v["metric"] for v in verdict["violations"]] == ["first_objective_share"]
 
 
-def test_calibration_marks_a_suspect_report_and_puts_no_tau_on_it(
+def test_a_suspect_calibration_keeps_its_flags_and_still_gives_tau(
     tmp_path: Path, strict: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(calibration, "tau", lambda a, b: 1.0)  # these toy maps would give none
@@ -102,7 +102,7 @@ def test_calibration_marks_a_suspect_report_and_puts_no_tau_on_it(
     assert sorted(report["suspect_maps"]) == sorted(NAMES)
     assert all(ids for flags in report["suspect_maps"].values() for ids in flags.values())
     for metric in report["rank_agreement"].values():
-        assert metric["simulator_vs_engine"] is None
+        assert metric["simulator_vs_engine"] == 1.0
 
 
 def test_a_clean_calibration_is_not_suspect_and_keeps_its_tau(

@@ -2085,8 +2085,7 @@ def calibrate(
         engine = [ranking_metrics(_pooled(by_name[n]))[metric] for n in held_names]
         pairs = [[ranking_metrics(r.rounds)[metric] for r in by_name[n].runs[:2]] for n in held_names]
         agreement[metric] = {
-            # A suspect simulator run gives no τ.
-            "simulator_vs_engine": None if suspect else tau([sim_metrics[n][metric] for n in held_names], engine),
+            "simulator_vs_engine": tau([sim_metrics[n][metric] for n in held_names], engine),
             "engine_vs_engine": tau([p[0] for p in pairs], [p[1] for p in pairs])
             if all(len(p) == 2 for p in pairs)
             else None,
