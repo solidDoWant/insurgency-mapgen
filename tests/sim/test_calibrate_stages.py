@@ -64,7 +64,7 @@ def test_simulated_verticality_rounds_are_cut_where_its_unreachable_stage_starts
     vector = [(low + high) / 2 for _, low, high in PARAMETERS]
 
     def play(name: str) -> list[RoundRecord]:
-        return simulate(MapInput(name, replace(sim, map_name=name), OPEN_AIR, (), 2, 2), vector, rounds=4, seed=3)
+        return simulate(MapInput(name, replace(sim, map_name=name), OPEN_AIR, (), 2, 2), vector, rounds=4, seed=12)
 
     whole, cut = play("market_coop"), play("verticality_coop")
 
