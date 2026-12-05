@@ -69,6 +69,7 @@ from mapgen.model.navgraph import (
     build_nav_graph,
 )
 from mapgen.model.objectives import VERTICAL_TOLERANCE, ObjectiveGraph, SpawnZone, build_objective_graph
+from mapgen.sim import walks
 from mapgen.sim.lighting import LightSource, area_lighting
 
 SCHEMA_NAME: Final = "sim_map"
@@ -283,7 +284,7 @@ class SimMap:
         heights.flags.writeable = False
         return heights
 
-    def _usable(self, movement: Movement) -> list[tuple[int, SimEdge]]:
+    def usable_edges(self, movement: Movement) -> list[tuple[int, SimEdge]]:
         """The edges a player of the movement class uses, with their index into `edges`."""
         if movement not in MOVEMENT_CLASSES:
             raise SimMapError(f"movement class {movement!r} is not one of {list(MOVEMENT_CLASSES)}")
@@ -296,7 +297,7 @@ class SimMap:
         graph: nx.DiGraph[int] = nx.DiGraph()
         for area in self.areas:
             graph.add_node(area.id, position=area.center, attributes=area.attributes)
-        for _, edge in self._usable(movement):
+        for _, edge in self.usable_edges(movement):
             graph.add_edge(edge.source, edge.target, distance=edge.distance, time=edge.seconds, kind=edge.kind)
         return graph
 
@@ -309,31 +310,48 @@ class SimMap:
         The first holds the index into `edges` of the first edge from area i towards target t (-1 at the
         target or with no walk), the second the number of edges of that walk (-1 with no walk). Following the
         first table edge by edge from any area walks one shortest path, since the walks of one target come
-        from one shortest-path tree. With two edges between the same areas, the later one is the graph's. Each
-        target's row is computed once and kept with the map, so later batches on the map reuse it."""
+        from one shortest-path tree. With two edges between the same areas, the later one is the graph's.
+        Between walks of equal time the pick is scipy's and the same on every run (`mapgen.sim.walks`). The
+        rows come from the table `load_walks` read, or are searched once per target and kept with the map,
+        so later batches on the map reuse them."""
         index = self._index
         unknown = [t for t in targets if t not in index]
         if unknown:
             raise SimMapError(f"targets {unknown} are not areas of the map")
-        rows = self._next_hop_rows.setdefault(movement, {})
-        missing = [t for t in dict.fromkeys(targets) if t not in rows]
-        if missing:
-            edge_index = {(e.source, e.target): i for i, e in self._usable(movement)}
-            backwards = self.graph(movement).reverse(copy=False)
-            for target in missing:
-                first = np.full(len(self.areas), -1, dtype=np.int32)
-                hops = np.full(len(self.areas), -1, dtype=np.int32)
-                paths: dict[int, list[int]] = nx.single_source_dijkstra_path(backwards, target, weight="time")
-                for start, path in paths.items():
-                    hops[index[start]] = len(path) - 1
-                    if len(path) > 1:
-                        first[index[start]] = edge_index[(start, path[-2])]
-                first.flags.writeable = hops.flags.writeable = False
-                rows[target] = (first, hops)
         shape = (len(targets), len(self.areas))
         if not targets:
             return np.full(shape, -1, dtype=np.int32), np.full(shape, -1, dtype=np.int32)
+        columns = np.array([index[t] for t in targets], dtype=np.int64)
+        loaded = self._walk_tables.get(movement)
+        if loaded is not None:
+            return walks.decode(loaded[0], loaded[1], columns)
+        rows = self._next_hop_rows.setdefault(movement, {})
+        missing = [t for t in dict.fromkeys(targets) if t not in rows]
+        if missing:
+            graph = walks.walk_graph(self, movement)
+            first, hops = walks.shortest_walks(graph, np.array([index[t] for t in missing], dtype=np.int64))
+            first.flags.writeable = hops.flags.writeable = False
+            for i, target in enumerate(missing):
+                rows[target] = (first[i], hops[i])
         return np.stack([rows[t][0] for t in targets]), np.stack([rows[t][1] for t in targets])
+
+    def load_walks(self, cache: Path) -> bool:
+        """Read the walk tables of every area as a target from the simulator cache `cache`, or build and write
+        them there; later `next_hops` calls read rows from them. Returns whether every table came from the
+        cache. A stock bot whose graph is a human's shares the human table."""
+        human_graph, human_table, cached = walks.cached_walk_table(self, "human", cache)
+        self._walk_tables["human"] = (human_graph, human_table)
+        if all(e.stock_bots for e in self.edges):
+            self._walk_tables["stock_bot"] = (human_graph, human_table)
+            return cached
+        stock_graph, stock_table, stock_cached = walks.cached_walk_table(self, "stock_bot", cache)
+        self._walk_tables["stock_bot"] = (stock_graph, stock_table)
+        return cached and stock_cached
+
+    @cached_property
+    def _walk_tables(self) -> dict[Movement, tuple[walks.WalkGraph, npt.NDArray[np.void]]]:
+        """The compact walk tables `load_walks` read, by movement class."""
+        return {}
 
     @cached_property
     def _next_hop_rows(self) -> dict[Movement, dict[int, tuple[npt.NDArray[np.int32], npt.NDArray[np.int32]]]]:
@@ -901,7 +919,7 @@ def cached_sim_map(bsp_path: Path, cache: Path, build: Callable[[Path], SimMap])
     """The simulator map of `bsp_path` with its ray visibility, and whether it came from `cache`.
 
     A cached map is used only when its stamp holds the sha256 of the BSP and of the `.nav` now on disk;
-    otherwise `build` makes it, the rays are added and the files are written to `cache`."""
+    otherwise `build` makes it, the rays are added, the files are written to `cache` and read back."""
     target = cache / f"{bsp_path.stem}{_MAP_SUFFIX}"
     stamp = _source_stamp_path(target)
     sources = {"bsp_sha256": _file_sha256(bsp_path), "nav_sha256": _file_sha256(bsp_path.with_suffix(".nav"))}
@@ -916,4 +934,6 @@ def cached_sim_map(bsp_path: Path, cache: Path, build: Callable[[Path], SimMap])
     sim = sim.with_ray_visibility(sim.collision_mesh())
     write_sim_map(sim, cache)
     stamp.write_bytes(dumps(sources))
-    return sim, False
+    # The files round every float, so the map is read back: a run that built it plays the same map, with the
+    # same edge times and walk tables, as a later run that reads it.
+    return read_sim_map(target, bsp_path), False

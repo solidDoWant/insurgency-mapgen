@@ -1104,8 +1104,10 @@ def load_inputs(
     """Every map folder of `engine_dir` with its simulator map from `<corpus_dir>/<name>/<name>.bsp`.
 
     The map, with its ray visibility, comes from the simulator cache when the cache holds one built from the
-    same BSP and `.nav`; otherwise it is built (by `build`) and written to the cache."""
+    same BSP and `.nav`; otherwise it is built (by `build`) and written to the cache. The same holds for the
+    map's walk tables (`SimMap.load_walks`)."""
     from mapgen.sim.map import SimMapError, build_sim_map, cached_sim_map, sim_cache_dir  # noqa: PLC0415
+    from mapgen.sim.walks import WalkError  # noqa: PLC0415
 
     names = sorted(p.name for p in engine_dir.iterdir() if p.is_dir()) if engine_dir.is_dir() else []
     if not names:
@@ -1123,6 +1125,14 @@ def load_inputs(
             raise CalibrationError(f"{name}: {error}") from error
         progress(
             f"simulator map {name} {'read from the cache' if cached else 'built'} in {time.monotonic() - began:.1f}s"
+        )
+        began = time.monotonic()
+        try:
+            walks_cached = sim.load_walks(cache)
+        except (WalkError, OSError) as error:
+            raise CalibrationError(f"{name}: walk tables: {error}") from error
+        progress(
+            f"walk tables {name}: {'read from cache' if walks_cached else 'built'} in {time.monotonic() - began:.1f}s"
         )
         runs, attackers, defenders = load_engine_runs(engine_dir, name, len(sim.stages))
         inputs.append(MapInput(name, sim, mesh, runs, attackers, defenders))

@@ -60,7 +60,10 @@ def test_the_second_load_reads_the_cache_and_a_changed_map_is_rebuilt(
     first = load_inputs(engine, corpus, cache, builder)
     second = load_inputs(engine, corpus, cache, builder)
     assert len(calls) == 1
-    assert "read from the cache" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "read from the cache" in err
+    assert "walk tables fixture_checkpoint: built in" in err
+    assert "walk tables fixture_checkpoint: read from cache in" in err
     assert _map_bytes(first, tmp_path / "first") == _map_bytes(second, tmp_path / "second")
 
     nav = corpus / "fixture_checkpoint" / "fixture_checkpoint.nav"
@@ -72,8 +75,10 @@ def test_the_second_load_reads_the_cache_and_a_changed_map_is_rebuilt(
         rebuilt.append(path)
         return first[0].sim_map
 
+    capsys.readouterr()
     load_inputs(engine, corpus, cache, stand_in)
     assert len(rebuilt) == 1
+    assert "walk tables fixture_checkpoint: built in" in capsys.readouterr().err
 
 
 def _map_bytes(inputs: list[MapInput], folder: Path) -> dict[str, bytes]:
