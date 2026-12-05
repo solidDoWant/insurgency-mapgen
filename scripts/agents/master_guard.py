@@ -3,13 +3,13 @@ infrastructure reasons once.
 
 The scheduler calls `MasterGuard.step` on every poll. The rules are in docs/dev/ci-guard.md:
 
-- The newest finished push run of master decides. A test failure (a stage failed: a pytest failure, a non-zero
-  test exit or a stage stopped at its time limit) opens a revert PR for the first red merge commit, arms
+- The newest finished push run of master decides. A test failure (a failed stage names a failing test, or shows
+  a pytest failure summary and was neither stopped at its time limit nor stopped together with another stage) opens a revert PR for the first red merge commit, arms
   auto-merge on it (squash, like every change) and reopens the issue that merge closed.
 - One revert at a time. When the revert's own master run fails a test too, the guard stops and files one
   `needs-human` issue with both runs. It stays stopped until `stopped` is removed from its state.
 - An infrastructure failure (SidecarOOM, an evicted or killed pod, an image pull error, a queue timeout, or
-  failed stages that show no test result) is retried once; a second one on the same commit files or updates one `bug` issue. It never reverts.
+  failed stages that name no failing test and show no pytest summary, or were stopped at the time limit) is retried once; a second one on the same commit files or updates one `bug` issue. It never reverts.
 - A cancelled run is neither retried nor reverted.
 - Every step logs one `master_guard` line with the newest push run and the decision, also when it does nothing.
 
@@ -43,6 +43,9 @@ CLOSING_RE = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)[ \t]*:?[ \
 NODE_ID_RE = re.compile(r"(?:^|\s)(?:FAILED|ERROR) (\S+\.py::\S+)")
 # A pytest summary line with failures or errors, e.g. "====== 1 failed, 2294 passed in 155.68s ======".
 PYTEST_FAIL_SUMMARY_RE = re.compile(r"\b\d+ (?:failed|errors?)\b[^\n]* in [\d.]+s")
+# The line a stage prints when its time limit stopped it (ci.yaml). A pytest summary printed before the stop
+# may count tests the stop itself interrupted, so only a named failing test makes such a stage a test failure.
+TIME_LIMIT_RE = re.compile(r"\bstage stopped after its limit\b")
 # Stages that fail within this many seconds of each other were stopped together (memory, the wall cap).
 SIMULTANEOUS_SECONDS = 5
 INFRA_BUG_TITLE = "ci: infrastructure failure repeated on one commit"
@@ -115,7 +118,8 @@ def classify(runs: list[dict]) -> dict:
     """What master's push run on one commit says: {"kind", ...}.
 
     A failed stage with no pytest failure summary and no named failing test, or one that failed within a few
-    seconds of another stage without naming a test, is an infrastructure failure.
+    seconds of another stage or was stopped at its time limit without naming a test, is an infrastructure
+    failure.
 
     kind is "pending" (no finished push run), "success", "cancelled", "infra" (with "reason") or "test" (with
     "stages": [{name, url, tests}]). A failed run with no failed stage and no infrastructure sign stopped
@@ -144,11 +148,13 @@ def classify(runs: list[dict]) -> dict:
         return {"kind": "infra", "reason": "the run failed before any stage reported", **base}
     together = simultaneous(stages)
     # A stage counts as a test failure when its report names a failing test, or shows a pytest failure summary
-    # and did not fail together with another stage. A stage killed without a result says nothing about the code.
+    # and was neither stopped at its time limit nor failed together with another stage. A stage killed without
+    # a result says nothing about the code.
     stages = [
         r
         for r in stages
-        if failing_tests(report_text(r)) or (has_test_result(report_text(r)) and r["name"] not in together)
+        if failing_tests(report_text(r))
+        or (has_test_result(report_text(r)) and r["name"] not in together and not TIME_LIMIT_RE.search(report_text(r)))
     ]
     if not stages:
         return {"kind": "infra", "reason": "failed stages show no test result (killed or stopped)", **base}
