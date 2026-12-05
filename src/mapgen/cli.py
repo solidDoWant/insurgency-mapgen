@@ -105,11 +105,20 @@ from mapgen.sim.calibrate import (
     SIM_ROUNDS,
     SPLIT_SEED,
     CalibrationError,
+    MapInput,
+    fit_path,
     load_inputs,
+    measure_fit_noise,
+    read_fit,
+    write_fit,
     write_report,
     write_timing,
 )
 from mapgen.sim.calibrate import calibrate as calibrate_maps
+from mapgen.sim.calibrate_timing import FIT_ROUNDS as TIMING_FIT_ROUNDS
+from mapgen.sim.calibrate_timing import POPULATION as TIMING_POPULATION
+from mapgen.sim.calibrate_timing import fit_maps as timing_fit_maps
+from mapgen.sim.calibrate_timing import set_timing_command_buffers, time_grouped_fit
 from mapgen.sim.calibration_inputs import (
     REFIT_SCHEMA,
     STATUS_SCHEMA,
@@ -1186,7 +1195,7 @@ def _sim_render(arguments: argparse.Namespace) -> int:
     return 0
 
 
-def _sim_calibrate(arguments: argparse.Namespace) -> int:
+def _sim_calibrate(arguments: argparse.Namespace) -> int:  # noqa: PLR0911
     if arguments.status is not None:
         return _sim_calibrate_status(arguments)
     if arguments.engine_dir is None:
@@ -1210,7 +1219,10 @@ def _sim_calibrate(arguments: argparse.Namespace) -> int:
     set_command_buffers()
     try:
         warm = json.loads(arguments.warm_start.read_text(encoding="utf-8")) if arguments.warm_start else None
+        fit_from = read_fit(json.loads(arguments.fit_from.read_text(encoding="utf-8"))) if arguments.fit_from else None
         inputs = load_inputs(arguments.engine_dir, arguments.corpus or default_corpus_dir())
+        if arguments.measure_noise is not None:
+            return _sim_measure_noise(arguments, inputs, warm)
         timing: dict[str, float] = {}
         document = calibrate_maps(
             inputs,
@@ -1227,10 +1239,13 @@ def _sim_calibrate(arguments: argparse.Namespace) -> int:
             else None,
             fit_concurrency=arguments.fit_maps_at_once,
             timing=timing,
+            grouped_fit=arguments.grouped_fit,
+            fit_from=fit_from,
+            on_fit=lambda fit: write_fit(fit, fit_path(arguments.out)),
         )
         write_report(document, arguments.out)
         write_timing(timing, arguments.out)
-    except (CalibrationError, *INPUT_ERRORS, OSError) as error:
+    except (CalibrationError, ValueError, *INPUT_ERRORS, OSError) as error:
         print(f"mapgen: {error}", file=sys.stderr)
         return 1
     print(arguments.out)
@@ -1240,6 +1255,61 @@ def _sim_calibrate(arguments: argparse.Namespace) -> int:
             f"mapgen: the simulated rounds are suspect, so the report has no τ: {document['suspect_maps']}",
             file=sys.stderr,
         )
+    return 0
+
+
+def _sim_calibrate_timing(arguments: argparse.Namespace) -> int:
+    """Time one grouped fit evaluation at each --fit-rounds value and print the timing JSON."""
+    if any(r < 1 for r in arguments.fit_rounds) or arguments.population < 1:
+        print("mapgen: --fit-rounds and --population need values of at least 1", file=sys.stderr)
+        return 2
+    # Before the first JAX call: XLA reads its flags when the backend starts.
+    set_parallel_codegen()
+    set_timing_command_buffers(not arguments.no_command_buffers)
+    try:
+        inputs = load_inputs(arguments.engine_dir, arguments.corpus or default_corpus_dir())
+        maps = timing_fit_maps(inputs, split_seed=arguments.split_seed, held_out=arguments.held_out)
+        document = time_grouped_fit(
+            maps,
+            fit_rounds=arguments.fit_rounds,
+            population=arguments.population,
+            seed=arguments.seed,
+            per_map=arguments.per_map,
+            command_buffers=not arguments.no_command_buffers,
+        )
+    except (CalibrationError, *INPUT_ERRORS, OSError) as error:
+        print(f"mapgen: {error}", file=sys.stderr)
+        return 1
+    if arguments.out is None:
+        sys.stdout.buffer.write(dumps(document))
+    else:
+        arguments.out.write_bytes(dumps(document))
+        print(arguments.out)
+    return 0
+
+
+def _sim_measure_noise(arguments: argparse.Namespace, inputs: list[MapInput], warm: object | None) -> int:
+    """Score one candidate with several seeds at each of `--noise-rounds`; write the JSON to `--out`."""
+    try:
+        rounds = [int(v) for v in arguments.noise_rounds.split(",")]
+    except ValueError:
+        print(f"mapgen: --noise-rounds must be integers separated by commas: {arguments.noise_rounds}", file=sys.stderr)
+        return 2
+    seconds: dict[int, float] = {}
+    document = measure_fit_noise(
+        inputs,
+        rounds=rounds,
+        repeats=arguments.measure_noise,
+        seed=arguments.seed,
+        split_seed=arguments.split_seed,
+        held_out=arguments.held_out,
+        warm_start=warm,
+        fit_concurrency=arguments.fit_maps_at_once,
+        seconds=seconds,
+    )
+    write_report(document, arguments.out)
+    write_timing({f"rounds_{n}_seconds": v for n, v in seconds.items()}, arguments.out)
+    print(arguments.out)
     return 0
 
 
@@ -1528,6 +1598,55 @@ def _add_confirm_parser(sim_commands: "argparse._SubParsersAction[argparse.Argum
     compare.set_defaults(handler=_sim_confirm_report)
 
 
+def _add_calibrate_fit_options(calibrate: argparse.ArgumentParser) -> None:
+    """The flags of `sim calibrate` that change how the fit runs or whether it runs."""
+    calibrate.add_argument(
+        "--fit-from",
+        type=Path,
+        metavar="FIT",
+        help=(
+            "skip the fit and run only the report from the fitted parameters of this fit file (the `.fit.json` "
+            "beside the report of an earlier run, written when its fit ended); refused when its schema version "
+            "or parameter list differs"
+        ),
+    )
+    calibrate.add_argument(
+        "--grouped-fit",
+        action="store_true",
+        help=(
+            "an experiment, off by default: play the fit maps of each team-size group together, padded to shared "
+            "shapes, in one batched loop for each shape; the report is the same"
+        ),
+    )
+
+
+def _add_calibrate_timing_parser(sim_commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
+    timing = sim_commands.add_parser(
+        "calibrate-timing",
+        help="time one grouped fit evaluation at several fit_rounds values",
+        description=(
+            "Load the maps like `mapgen sim calibrate`, pick the fit maps, and play one population of the fit with "
+            "the fit maps of each team-size group together (--grouped-fit) at each --fit-rounds value. Prints JSON "
+            "with the wall time, the loops played, their batch shapes and the team-size groups."
+        ),
+    )
+    timing.add_argument("engine_dir", type=Path, help="the engine telemetry folder")
+    timing.add_argument("--corpus", type=Path, default=None, help="the corpus folder (default: the usual corpus)")
+    timing.add_argument(
+        "--fit-rounds", type=int, nargs="+", default=list(TIMING_FIT_ROUNDS), help="the fit_rounds values to time"
+    )
+    timing.add_argument("--population", type=int, default=TIMING_POPULATION, help="population multiplier")
+    timing.add_argument("--seed", type=int, default=FIT_SEED, help="seed of the candidates and the rounds")
+    timing.add_argument("--split-seed", type=int, default=SPLIT_SEED, help="seed that picks the held-out maps")
+    timing.add_argument("--held-out", type=int, default=HELD_OUT, help="maps held out of the fit")
+    timing.add_argument("--per-map", action="store_true", help="also time the default per-map evaluation")
+    timing.add_argument(
+        "--no-command-buffers", action="store_true", help="turn XLA's GPU command buffers off for this run"
+    )
+    timing.add_argument("--out", type=Path, default=None, help="write the JSON here instead of stdout")
+    timing.set_defaults(handler=_sim_calibrate_timing)
+
+
 def _add_sim_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
     sim = commands.add_parser("sim", help="the playtest simulator")
     sim_commands = sim.add_subparsers(dest="sim_command", required=True, metavar="COMMAND")
@@ -1586,6 +1705,19 @@ def _add_sim_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParse
     calibrate.add_argument("--rounds", type=int, default=SIM_ROUNDS, help="simulated rounds for each map in the report")
     calibrate.add_argument("--fit-rounds", type=int, default=FIT_ROUNDS, help="simulated rounds in each fit evaluation")
     calibrate.add_argument(
+        "--measure-noise",
+        type=int,
+        default=None,
+        metavar="K",
+        help=(
+            "do not fit: score one candidate (the fitted parameters of --warm-start, else the middle of every "
+            "range) with K seeds at each of --noise-rounds, and write the losses' spread to --out"
+        ),
+    )
+    calibrate.add_argument(
+        "--noise-rounds", default="20,50,100", help="fit_rounds values for --measure-noise, separated by commas"
+    )
+    calibrate.add_argument(
         "--max-iterations", type=int, default=None, help="generations of the fit (default: 4, or 2 with --warm-start)"
     )
     calibrate.add_argument(
@@ -1622,7 +1754,9 @@ def _add_sim_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParse
             "at any N (default: from the cores, the fit maps and the free memory)"
         ),
     )
+    _add_calibrate_fit_options(calibrate)
     calibrate.set_defaults(handler=_sim_calibrate)
+    _add_calibrate_timing_parser(sim_commands)
     _add_confirm_parser(sim_commands)
     evolve = sim_commands.add_parser(
         "evolve",

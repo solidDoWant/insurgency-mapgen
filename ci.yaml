@@ -51,129 +51,30 @@ stages:
     # The JAX tests' XLA compiles go to a cache beside uv's, so the golden cache
     # of the last good master run carries it. JAX stores only compiles of 1 s or
     # more by default, so the minimums are 0 to keep the short ones too. It stops
-    # growing at 1 GiB (a 200 MB cap was full, so compiles were evicted and
-    # redone on every run; JAX needs the filelock package for that limit and writes
-    # nothing without it); the test summary prints its size and file count.
+    # growing at 512 MiB (JAX needs the filelock package for that limit and writes
+    # nothing without it); the test summary prints its size, file count, hits and
+    # misses. All stages share the folder; at 200 MB it was full on every run, so
+    # each stage evicted entries the others then compiled again.
     # MALLOC_ARENA_MAX and MALLOC_TRIM_THRESHOLD_ stop glibc keeping a heap per
     # XLA thread and holding freed memory: the pod's dind sidecar was OOM-killed
     # when `unit`, `sim` and `solve` peaked together (sim alone: 4.9 GB before,
     # 4.3 GB after, 4 workers).
-    run: UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-unit JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax" JAX_COMPILATION_CACHE_MAX_SIZE=1073741824 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=3 ./scripts/ci/stage-memory.sh unit timeout -k 10 300 make test-unit-py || { rc=$?; [ "$rc" -ne 124 ] || echo "unit stage stopped after its limit of 300 s" >&2; exit "$rc"; }
+    run: UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-unit JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax" JAX_COMPILATION_CACHE_MAX_SIZE=536870912 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=3 ./scripts/ci/stage-memory.sh unit timeout -k 10 300 make test-unit-py || { rc=$?; [ "$rc" -ne 124 ] || echo "unit stage stopped after its limit of 300 s" >&2; exit "$rc"; }
     # A pull request runs the fast lane (scripts/ci/fast-lane.sh); master, and a PR labeled ci:full, run the whole stage.
-    run-pull-request: UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-unit JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax" JAX_COMPILATION_CACHE_MAX_SIZE=1073741824 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=3 ./scripts/ci/stage-memory.sh unit timeout -k 10 300 ./scripts/ci/fast-lane.sh unit make test-unit-py || { rc=$?; [ "$rc" -ne 124 ] || echo "unit stage stopped after its limit of 300 s" >&2; exit "$rc"; }
+    run-pull-request: UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-unit JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax" JAX_COMPILATION_CACHE_MAX_SIZE=536870912 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=3 ./scripts/ci/stage-memory.sh unit timeout -k 10 300 ./scripts/ci/fast-lane.sh unit make test-unit-py || { rc=$?; [ "$rc" -ne 124 ] || echo "unit stage stopped after its limit of 300 s" >&2; exit "$rc"; }
   sim:
     # The JAX simulator tests (tests/sim, the puppet brain tests and the generate tests that play the simulator), except the files of `sim-slow`, apart from
     # `unit` so that a change to a compiled JAX function, which misses the saved
     # compiles, cannot push `unit` past its limit. Same compile cache setup and
-    # limits as `unit`; see the comment there. `sim` and `sim-slow` use 3 workers each: with
-    # `unit` they run at once in one pod, and two sets of 8 JAX workers ran the pod out of memory.
-    run: UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax" JAX_COMPILATION_CACHE_MAX_SIZE=1073741824 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=3 ./scripts/ci/stage-memory.sh sim timeout -k 10 300 make test-sim-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim stage stopped after its limit of 300 s" >&2; exit "$rc"; }
+    # limits as `unit`; see the comment there. `sim` and `sim-slow` use 6 workers each: the VM has 32 vCPUs and
+    # the tests mostly wait on single-threaded JAX compiles, so more workers shorten the stage.
+    run: UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax" JAX_COMPILATION_CACHE_MAX_SIZE=536870912 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=6 ./scripts/ci/stage-memory.sh sim timeout -k 10 300 make test-sim-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim stage stopped after its limit of 300 s" >&2; exit "$rc"; }
     # A pull request runs the fast lane (scripts/ci/fast-lane.sh); master, and a PR labeled ci:full, run the whole stage.
-    run-pull-request: UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax" JAX_COMPILATION_CACHE_MAX_SIZE=1073741824 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=3 ./scripts/ci/stage-memory.sh sim timeout -k 10 300 ./scripts/ci/fast-lane.sh sim make test-sim-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim stage stopped after its limit of 300 s" >&2; exit "$rc"; }
+    run-pull-request: UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax" JAX_COMPILATION_CACHE_MAX_SIZE=536870912 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=6 ./scripts/ci/stage-memory.sh sim timeout -k 10 300 ./scripts/ci/fast-lane.sh sim make test-sim-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim stage stopped after its limit of 300 s" >&2; exit "$rc"; }
     # A pull request runs this stage only when it changes a file the tests can reach: the import
     # closure of the stage's tests, its data and the build inputs. A master run always runs it
     # (it fills the golden cache). tests/ci checks the list against the imports.
     # Regenerate: uv run python -m tests.ci.stage_closure sim
-    paths:
-      - "Makefile"
-      - ".tekton/**"
-      - "ci.yaml"
-      - "flake.lock"
-      - "flake.nix"
-      - "packages/mapgen-trace/src/mapgen_trace/**"
-      - "pyproject.toml"
-      - "src/mapgen/__init__.py"
-      - "src/mapgen/analyze/__init__.py"
-      - "src/mapgen/analyze/approaches.py"
-      - "src/mapgen/analyze/cache.py"
-      - "src/mapgen/analyze/climbs.py"
-      - "src/mapgen/analyze/doors.py"
-      - "src/mapgen/analyze/entities.py"
-      - "src/mapgen/analyze/exposure.py"
-      - "src/mapgen/analyze/limits.py"
-      - "src/mapgen/analyze/objective_profile.py"
-      - "src/mapgen/analyze/objectives.py"
-      - "src/mapgen/analyze/output.py"
-      - "src/mapgen/analyze/ranges.py"
-      - "src/mapgen/analyze/routes.py"
-      - "src/mapgen/analyze/sightlines.py"
-      - "src/mapgen/analyze/spawn_safety.py"
-      - "src/mapgen/build/__init__.py"
-      - "src/mapgen/build/brain.py"
-      - "src/mapgen/build/calibrate_job.py"
-      - "src/mapgen/build/compile_log.py"
-      - "src/mapgen/build/entities.py"
-      - "src/mapgen/build/friendly_fire.py"
-      - "src/mapgen/build/gate.py"
-      - "src/mapgen/build/idle.py"
-      - "src/mapgen/build/layout.py"
-      - "src/mapgen/build/loop.py"
-      - "src/mapgen/build/models.py"
-      - "src/mapgen/build/navcompare.py"
-      - "src/mapgen/build/overview.py"
-      - "src/mapgen/build/playtest.py"
-      - "src/mapgen/build/puppet_level0.py"
-      - "src/mapgen/build/puppet_protocol.py"
-      - "src/mapgen/build/puppet_stuck.py"
-      - "src/mapgen/build/reaction.py"
-      - "src/mapgen/build/remote.py"
-      - "src/mapgen/build/rules.py"
-      - "src/mapgen/build/script.py"
-      - "src/mapgen/build/sky.py"
-      - "src/mapgen/build/spawn_stay.py"
-      - "src/mapgen/build/speccheck.py"
-      - "src/mapgen/build/stuck.py"
-      - "src/mapgen/build/submit.py"
-      - "src/mapgen/build/suspect.py"
-      - "src/mapgen/build/telemetry.py"
-      - "src/mapgen/build/theater.py"
-      - "src/mapgen/build/theater_upgrades.py"
-      - "src/mapgen/build/trace_ingest.py"
-      - "src/mapgen/build/validate.py"
-      - "src/mapgen/build/vmf.py"
-      - "src/mapgen/cli.py"
-      - "src/mapgen/corpus/**"
-      - "src/mapgen/critics/__init__.py"
-      - "src/mapgen/critics/blocking.py"
-      - "src/mapgen/critics/finding.py"
-      - "src/mapgen/generate/**"
-      - "src/mapgen/geometry/**"
-      - "src/mapgen/memory.py"
-      - "src/mapgen/model/**"
-      - "src/mapgen/py.typed"
-      - "src/mapgen/report/**"
-      - "src/mapgen/sim/**"
-      - "src/mapgen/spec/**"
-      - "tests/__init__.py"
-      - "tests/analyze/__init__.py"
-      - "tests/analyze/test_climbs.py"
-      - "tests/analyze/test_doors.py"
-      - "tests/build/test_puppet_brain.py"
-      - "tests/conftest.py"
-      - "tests/corpus/__init__.py"
-      - "tests/corpus/passes.py"
-      - "tests/fixtures/fixture_checkpoint/**"
-      - "tests/fixtures/fixture_rooms/**"
-      - "tests/fixtures/human_trace/**"
-      - "tests/fixtures/sim_rounds/**"
-      - "tests/generate/__init__.py"
-      - "tests/generate/test_exploit_shadow.py"
-      - "tests/generate/test_gate.py"
-      - "tests/generate/test_loop.py"
-      - "tests/generate/test_sim_screen.py"
-      - "tests/sim/**"
-      - "tests/spec/__init__.py"
-      - "tests/spec/test_ring.py"
-      - "uv.lock"
-  sim-2:
-    # The other half of `sim`'s test files (SIM_2_TESTS in the Makefile), run beside it. Same setup, limits and `paths` as `sim`.
-    run: UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-2 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax" JAX_COMPILATION_CACHE_MAX_SIZE=1073741824 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=2 ./scripts/ci/stage-memory.sh sim-2 timeout -k 10 300 make test-sim-2-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-2 stage stopped after its limit of 300 s" >&2; exit "$rc"; }
-    # A pull request runs the fast lane (scripts/ci/fast-lane.sh); master, and a PR labeled ci:full, run the whole stage.
-    run-pull-request: UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-2 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax" JAX_COMPILATION_CACHE_MAX_SIZE=1073741824 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=2 ./scripts/ci/stage-memory.sh sim-2 timeout -k 10 300 ./scripts/ci/fast-lane.sh sim-2 make test-sim-2-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-2 stage stopped after its limit of 300 s" >&2; exit "$rc"; }
-    # A pull request runs this stage only when it changes a file the tests can reach: the import
-    # closure of the stage's tests, its data and the build inputs. A master run always runs it
-    # (it fills the golden cache). tests/ci checks the list against the imports.
-    # Regenerate: uv run python -m tests.ci.stage_closure sim-2
     paths:
       - "Makefile"
       - ".tekton/**"
@@ -270,21 +171,20 @@ stages:
     # comes near its limit when several runs share the CI machine. Apart from
     # `unit` so that a change to a compiled JAX function, which misses the saved
     # compiles, cannot push `unit` past its limit. Same compile cache setup and
-    # limits as `unit`; see the comment there. `sim` uses 3 workers and this stage 2: the stages
-    # run at once in one pod with a 8 GiB limit, and with 3 + 3 workers a master run peaked at
-    # 5.8 GiB (sim 2.3, sim-slow 2.2, unit 1.6, solve 0.6), close enough that one more peak
-    # OOM-killed the sidecar. The calibration tests that share one fitted report run in one
+    # limits as `unit`; see the comment there. `sim` and this stage use 6 workers each; the stages run at once
+    # in one pod whose sidecar has 12 GiB (a master run with 3 + 3 workers peaked at 5.8 GiB: sim 2.3,
+    # sim-slow 2.2, unit 1.6, solve 0.6, and the sidecar was OOM-killed at 6.5 GiB).
     # xdist group (--dist loadgroup), so the report is built once, not once per worker.
-    run: UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-slow JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax" JAX_COMPILATION_CACHE_MAX_SIZE=1073741824 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=2 ./scripts/ci/stage-memory.sh sim-slow timeout -k 10 300 make test-sim-slow-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-slow stage stopped after its limit of 300 s" >&2; exit "$rc"; }
+    run: UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-slow JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax" JAX_COMPILATION_CACHE_MAX_SIZE=536870912 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=6 ./scripts/ci/stage-memory.sh sim-slow timeout -k 10 300 make test-sim-slow-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-slow stage stopped after its limit of 300 s" >&2; exit "$rc"; }
     # A pull request runs the fast lane (scripts/ci/fast-lane.sh); master, and a PR labeled ci:full, run the whole stage.
-    run-pull-request: UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-slow JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax" JAX_COMPILATION_CACHE_MAX_SIZE=1073741824 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=2 ./scripts/ci/stage-memory.sh sim-slow timeout -k 10 300 ./scripts/ci/fast-lane.sh sim-slow make test-sim-slow-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-slow stage stopped after its limit of 300 s" >&2; exit "$rc"; }
+    run-pull-request: UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-slow JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax" JAX_COMPILATION_CACHE_MAX_SIZE=536870912 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=6 ./scripts/ci/stage-memory.sh sim-slow timeout -k 10 300 ./scripts/ci/fast-lane.sh sim-slow make test-sim-slow-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-slow stage stopped after its limit of 300 s" >&2; exit "$rc"; }
     # A pull request runs this stage only when it changes a file the tests can reach: the import
     # closure of the stage's tests, its data and the build inputs. A master run always runs it
     # (it fills the golden cache). tests/ci checks the list against the imports.
     # Regenerate: uv run python -m tests.ci.stage_closure sim-slow
     paths:
-      - ".tekton/**"
       - "Makefile"
+      - ".tekton/**"
       - "ci.yaml"
       - "flake.lock"
       - "flake.nix"
@@ -357,6 +257,7 @@ stages:
       - "src/mapgen/sim/aot.py"
       - "src/mapgen/sim/bench.py"
       - "src/mapgen/sim/calibrate.py"
+      - "src/mapgen/sim/calibrate_timing.py"
       - "src/mapgen/sim/calibration_inputs.py"
       - "src/mapgen/sim/checkpoint.py"
       - "src/mapgen/sim/climbs.py"
@@ -409,146 +310,6 @@ stages:
       - "tests/sim/__init__.py"
       - "tests/sim/support.py"
       - "tests/sim/test_calibrate.py"
-      - "tests/sim/test_calibrate_fit.py"
-      - "tests/sim/test_scripted.py"
-      - "uv.lock"
-  sim-slow-2:
-    # The other half of `sim-slow`'s test files (SIM_SLOW_2_TESTS in the Makefile), run beside it. Same setup, limits and `paths` as `sim-slow`.
-    run: UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-slow-2 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax" JAX_COMPILATION_CACHE_MAX_SIZE=1073741824 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=2 ./scripts/ci/stage-memory.sh sim-slow-2 timeout -k 10 300 make test-sim-slow-2-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-slow-2 stage stopped after its limit of 300 s" >&2; exit "$rc"; }
-    # A pull request runs the fast lane (scripts/ci/fast-lane.sh); master, and a PR labeled ci:full, run the whole stage.
-    run-pull-request: UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-slow-2 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax" JAX_COMPILATION_CACHE_MAX_SIZE=1073741824 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=2 ./scripts/ci/stage-memory.sh sim-slow-2 timeout -k 10 300 ./scripts/ci/fast-lane.sh sim-slow-2 make test-sim-slow-2-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-slow-2 stage stopped after its limit of 300 s" >&2; exit "$rc"; }
-    # A pull request runs this stage only when it changes a file the tests can reach: the import
-    # closure of the stage's tests, its data and the build inputs. A master run always runs it
-    # (it fills the golden cache). tests/ci checks the list against the imports.
-    # Regenerate: uv run python -m tests.ci.stage_closure sim-slow-2
-    paths:
-      - ".tekton/**"
-      - "Makefile"
-      - "ci.yaml"
-      - "flake.lock"
-      - "flake.nix"
-      - "packages/mapgen-trace/src/mapgen_trace/__init__.py"
-      - "packages/mapgen-trace/src/mapgen_trace/fields.py"
-      - "packages/mapgen-trace/src/mapgen_trace/parquet.py"
-      - "packages/mapgen-trace/src/mapgen_trace/py.typed"
-      - "packages/mapgen-trace/src/mapgen_trace/reader.py"
-      - "packages/mapgen-trace/src/mapgen_trace/record.py"
-      - "packages/mapgen-trace/src/mapgen_trace/v2.py"
-      - "pyproject.toml"
-      - "src/mapgen/__init__.py"
-      - "src/mapgen/analyze/__init__.py"
-      - "src/mapgen/analyze/approaches.py"
-      - "src/mapgen/analyze/cache.py"
-      - "src/mapgen/analyze/climbs.py"
-      - "src/mapgen/analyze/doors.py"
-      - "src/mapgen/analyze/entities.py"
-      - "src/mapgen/analyze/exposure.py"
-      - "src/mapgen/analyze/limits.py"
-      - "src/mapgen/analyze/objective_profile.py"
-      - "src/mapgen/analyze/objectives.py"
-      - "src/mapgen/analyze/output.py"
-      - "src/mapgen/analyze/ranges.py"
-      - "src/mapgen/analyze/routes.py"
-      - "src/mapgen/analyze/sightlines.py"
-      - "src/mapgen/analyze/spawn_safety.py"
-      - "src/mapgen/build/__init__.py"
-      - "src/mapgen/build/calibrate_job.py"
-      - "src/mapgen/build/compile_log.py"
-      - "src/mapgen/build/entities.py"
-      - "src/mapgen/build/friendly_fire.py"
-      - "src/mapgen/build/gate.py"
-      - "src/mapgen/build/idle.py"
-      - "src/mapgen/build/layout.py"
-      - "src/mapgen/build/loop.py"
-      - "src/mapgen/build/models.py"
-      - "src/mapgen/build/navcompare.py"
-      - "src/mapgen/build/overview.py"
-      - "src/mapgen/build/playtest.py"
-      - "src/mapgen/build/puppet_stuck.py"
-      - "src/mapgen/build/reaction.py"
-      - "src/mapgen/build/remote.py"
-      - "src/mapgen/build/rules.py"
-      - "src/mapgen/build/script.py"
-      - "src/mapgen/build/sky.py"
-      - "src/mapgen/build/spawn_stay.py"
-      - "src/mapgen/build/speccheck.py"
-      - "src/mapgen/build/stuck.py"
-      - "src/mapgen/build/submit.py"
-      - "src/mapgen/build/suspect.py"
-      - "src/mapgen/build/telemetry.py"
-      - "src/mapgen/build/theater.py"
-      - "src/mapgen/build/theater_upgrades.py"
-      - "src/mapgen/build/trace_ingest.py"
-      - "src/mapgen/build/validate.py"
-      - "src/mapgen/build/vmf.py"
-      - "src/mapgen/cli.py"
-      - "src/mapgen/corpus/**"
-      - "src/mapgen/critics/__init__.py"
-      - "src/mapgen/critics/blocking.py"
-      - "src/mapgen/critics/finding.py"
-      - "src/mapgen/generate/**"
-      - "src/mapgen/geometry/**"
-      - "src/mapgen/memory.py"
-      - "src/mapgen/model/**"
-      - "src/mapgen/py.typed"
-      - "src/mapgen/report/**"
-      - "src/mapgen/sim/__init__.py"
-      - "src/mapgen/sim/aot.py"
-      - "src/mapgen/sim/bench.py"
-      - "src/mapgen/sim/calibrate.py"
-      - "src/mapgen/sim/calibration_inputs.py"
-      - "src/mapgen/sim/checkpoint.py"
-      - "src/mapgen/sim/climbs.py"
-      - "src/mapgen/sim/commander.py"
-      - "src/mapgen/sim/confirm.py"
-      - "src/mapgen/sim/core.py"
-      - "src/mapgen/sim/drive.py"
-      - "src/mapgen/sim/engagement.py"
-      - "src/mapgen/sim/evolve.py"
-      - "src/mapgen/sim/exploit.py"
-      - "src/mapgen/sim/inferbench.py"
-      - "src/mapgen/sim/intent.py"
-      - "src/mapgen/sim/jaxbatch.py"
-      - "src/mapgen/sim/jaxcache.py"
-      - "src/mapgen/sim/jaxcore.py"
-      - "src/mapgen/sim/jaxlayered.py"
-      - "src/mapgen/sim/jaxmotor.py"
-      - "src/mapgen/sim/jaxplay.py"
-      - "src/mapgen/sim/jaxscripted.py"
-      - "src/mapgen/sim/jaxskills.py"
-      - "src/mapgen/sim/jaxstock.py"
-      - "src/mapgen/sim/kinematics.py"
-      - "src/mapgen/sim/ladders.py"
-      - "src/mapgen/sim/lighting.py"
-      - "src/mapgen/sim/limits.py"
-      - "src/mapgen/sim/map.py"
-      - "src/mapgen/sim/motor.py"
-      - "src/mapgen/sim/parallel.py"
-      - "src/mapgen/sim/play.py"
-      - "src/mapgen/sim/policy.py"
-      - "src/mapgen/sim/record.py"
-      - "src/mapgen/sim/render.py"
-      - "src/mapgen/sim/routes.py"
-      - "src/mapgen/sim/sanity.py"
-      - "src/mapgen/sim/screen.py"
-      - "src/mapgen/sim/scripted.py"
-      - "src/mapgen/sim/settings.py"
-      - "src/mapgen/sim/skill_params.py"
-      - "src/mapgen/sim/skills.py"
-      - "src/mapgen/sim/team_skills.py"
-      - "src/mapgen/sim/trace.py"
-      - "src/mapgen/sim/walks.py"
-      - "src/mapgen/sim/workload.py"
-      - "src/mapgen/sim/xlaflags.py"
-      - "src/mapgen/spec/**"
-      - "tests/__init__.py"
-      - "tests/conftest.py"
-      - "tests/corpus/__init__.py"
-      - "tests/corpus/passes.py"
-      - "tests/sim/__init__.py"
-      - "tests/sim/support.py"
-      - "tests/sim/test_calibrate.py"
-      - "tests/sim/test_calibrate_fit.py"
       - "tests/sim/test_scripted.py"
       - "uv.lock"
   solve:

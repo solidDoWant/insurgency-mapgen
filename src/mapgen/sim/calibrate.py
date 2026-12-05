@@ -57,7 +57,16 @@ from mapgen.memory import device_free_bytes, memory_budget, peak_bytes, resident
 from mapgen.model.botlog import BotLogError, parse_log, read_log
 from mapgen.sim.aot import Program, compile_all
 from mapgen.sim.calibration_inputs import inputs_block, summary_inputs
-from mapgen.sim.jaxbatch import clear_loop_cache, hold_map_tables, keep_loop, loop_bytes, lower_together, planned_bytes
+from mapgen.sim.jaxbatch import (
+    clear_loop_cache,
+    hold_map_tables,
+    keep_loop,
+    loop_bytes,
+    loop_shape,
+    lower_together,
+    next_power_of_two,
+    planned_bytes,
+)
 from mapgen.sim.jaxcache import cache_summary, count_cache_events
 from mapgen.sim.jaxplay import KillLog, Played, SampleLog, kills_of, play_together, prepare, ray_map
 from mapgen.sim.jaxstock import FIT_PARAMETERS, FitInputs, fit_inputs, stock_policies
@@ -566,8 +575,10 @@ def _prepare_many(
     rounds: int,
     seed: int,
     first_round: int = 0,
+    bucket: Callable[[int], int] | None = None,
 ) -> list[Played]:
-    """The batches `simulate_many` plays, one for each vector, prepared and not played."""
+    """The batches `simulate_many` plays, one for each vector, prepared and not played. `bucket` pads the map's
+    axes and tables to bucket lengths (`JaxBatch`)."""
     began = time.monotonic()
     sim = ray_map(item.sim_map, item.mesh)
     prepared = []
@@ -588,6 +599,7 @@ def _prepare_many(
                 probes=(SampleLog(SAMPLE_SECONDS), KillLog()),
                 reactions={ATTACK: inputs.attacker_reaction, DEFEND: inputs.defender_reaction},
                 rate_scales={DEFEND: inputs.defender_rate_scale},
+                bucket=bucket,
             )
         )
     for p in prepared:
@@ -622,6 +634,28 @@ def distributions(records: Sequence[RoundRecord], cell: float = CELL) -> Distrib
         dict(sorted(kills.items())),
         tuple(sorted(lifetimes)),
         tuple(sorted(objectives)),
+    )
+
+
+def reduce_chunk(records: Sequence[RoundRecord]) -> tuple[Distributions, list[RoundRecord]]:
+    """A chunk of rounds reduced to its distributions and to records that keep only the objective times, which
+    is all the ranking metrics read. The chunk can be freed after this."""
+    return distributions(records), [replace(r, cells=(), lives=(), kills=()) for r in records]
+
+
+def merge_distributions(parts: Sequence[Distributions]) -> Distributions:
+    """The distributions of the records the parts were made from, pooled: the same as `distributions` over all
+    of them at once, so a long run can be reduced a chunk at a time."""
+    occupancy: Counter[tuple[int, int]] = Counter()
+    kills: Counter[tuple[int, int]] = Counter()
+    for part in parts:
+        occupancy.update(part.occupancy)
+        kills.update(part.kills)
+    return Distributions(
+        dict(sorted(occupancy.items())),
+        dict(sorted(kills.items())),
+        tuple(sorted(v for part in parts for v in part.lifetimes)),
+        tuple(sorted(v for part in parts for v in part.objective_times)),
     )
 
 
@@ -719,6 +753,27 @@ def _peak_mib() -> int:
     return round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024)
 
 
+def _play_report_map(
+    item: MapInput, fitted: Sequence[float], rounds: int, seed: int, report_chunk: int
+) -> tuple[list[RoundFlags], list[Distributions], list[RoundRecord]]:
+    """Play the report rounds of a map in chunks. Each chunk is reduced to its distributions and to the
+    objective times the ranking needs, then freed: the sampled positions of every round of a map would not fit
+    in memory."""
+    played_flags: list[RoundFlags] = []
+    sim_parts: list[Distributions] = []
+    sim_records: list[RoundRecord] = []
+    progress(f"report: playing {item.name} ({rounds} rounds in chunks of {report_chunk})")
+    for first in range(0, rounds, report_chunk):
+        count = min(report_chunk, rounds - first)
+        chunk_records = simulate(item, fitted, rounds=count, seed=seed, first_round=first, flags=played_flags)
+        part, slim = reduce_chunk(chunk_records)
+        sim_parts.append(part)
+        sim_records += slim
+        del chunk_records
+        progress(f"report: {item.name} rounds {first + 1}-{first + count} of {rounds} done, peak RSS {_peak_mib()} MiB")
+    return played_flags, sim_parts, sim_records
+
+
 def _suspect_rounds(block: dict[str, Any]) -> dict[str, list[int]]:
     """The flagged round ids of each flag that makes a run suspect."""
     return {k: v["round_ids"] for k, v in block.items() if isinstance(v, dict) and v["share"] > block["suspect_share"]}
@@ -735,6 +790,9 @@ def fit_loss(
     budget: Callable[[], int] | None = None,
     compile_ahead: bool = True,
     concurrency: int | None = None,
+    grouped: bool = False,
+    programs: list[dict[str, object]] | None = None,
+    on_terms: Callable[[dict[str, npt.NDArray[np.float64]]], None] | None = None,
 ) -> Callable[[npt.NDArray[np.float64]], npt.NDArray[np.float64]]:
     """The fit's loss over a population: a (parameters, candidates) array gives one loss per candidate, the
     sum over the fit maps of each EMD on `FIT_CELL` cells divided by that map's engine spread (`spreads`).
@@ -766,7 +824,16 @@ def fit_loss(
     the maps' loops are released, when the budget cannot hold the maps that start the next population, after
     all of them are scored. Each map adds its own terms, and the terms are summed in the fit maps' order, so
     the losses are the same at any concurrency. A line gives the concurrency and the numbers that set it, and
-    each map logs a line when it starts and when it is scored."""
+    each map logs a line when it starts and when it is scored.
+
+    With `grouped` (off by default), the fit maps are grouped by their team sizes instead, and each group plays
+    the whole population on all its maps in batched loops of maps padded to bucket shapes (`score_grouped`).
+    The memory budget, `chunk`, `compile_ahead` and `concurrency` are then not used. Each candidate gets the
+    same rounds and terms as without `grouped`. `programs`, when given, gets one entry for each loop played
+    (`score_grouped`).
+
+    `on_terms`, when given, gets each map's terms (one per candidate) by map name after every population;
+    they add up to the losses."""
     if chunk is not None and chunk < 1:
         raise CalibrationError(f"the fit chunk must be at least one candidate, not {chunk}")
     if concurrency is not None and concurrency < 1:
@@ -835,6 +902,10 @@ def fit_loss(
     def loss(population: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
         began = time.monotonic()
         vectors = np.asarray(population, dtype=np.float64).reshape(len(PARAMETERS), -1).T
+        if grouped:
+            return finish(
+                score_grouped(fit_maps, vectors, engine, spreads, rounds=rounds, seed=seed, programs=programs), began
+            )
         _compile_fit_ahead(
             ahead_done,
             fit_maps,
@@ -848,17 +919,148 @@ def fit_loss(
         workers = _fit_workers(
             concurrency, len(fit_maps), lambda: (read_budget(), [population_bytes(m, vectors) for m in fit_maps])
         )
-        parts = serially(vectors) if workers == 1 else together(vectors, workers)
-        # The maps' terms are added in the fit maps' order, so the loss does not depend on the order maps finish in.
-        totals = np.zeros(len(vectors), dtype=np.float64)
-        for part in parts:
-            totals += part
-        if log is not None:
-            for total in totals:
-                log.evaluated(float(total), began)
-        return totals
+        return finish(serially(vectors) if workers == 1 else together(vectors, workers), began)
+
+    def finish(parts: Sequence[npt.NDArray[np.float64]], began: float) -> npt.NDArray[np.float64]:
+        return _fit_totals(fit_maps, parts, began, log=log, on_terms=on_terms)
 
     return loss
+
+
+def _fit_totals(
+    fit_maps: Sequence[MapInput],
+    parts: Sequence[npt.NDArray[np.float64]],
+    began: float,
+    *,
+    log: FitLog | None,
+    on_terms: Callable[[dict[str, npt.NDArray[np.float64]]], None] | None,
+) -> npt.NDArray[np.float64]:
+    """Each candidate's loss from the maps' terms (`parts`, in the fit maps' order), passed to `on_terms` and
+    logged."""
+    # The maps' terms are added in the fit maps' order, so the loss does not depend on the order maps finish in.
+    totals = sum(parts, np.zeros(len(parts[0]), dtype=np.float64))
+    if on_terms is not None:
+        on_terms({m.name: part for m, part in zip(fit_maps, parts, strict=True)})
+    if log is not None:
+        for total in totals:
+            log.evaluated(float(total), began)
+    return totals
+
+
+def _map_terms(
+    played: Sequence[Sequence[RoundRecord]], engine: Distributions, spreads: Mapping[str, float | None]
+) -> npt.NDArray[np.float64]:
+    """One map's term of each candidate's loss from the records each candidate played on it."""
+    terms = np.zeros(len(played), dtype=np.float64)
+    for k, records in enumerate(played):
+        for key, value in emd(engine, distributions(records, FIT_CELL), FIT_CELL).items():
+            if value is not None:
+                terms[k] += value / max(spreads[key] or 0.0, SPREAD_FLOOR)
+    return terms
+
+
+def team_groups(fit_maps: Sequence[MapInput]) -> list[tuple[tuple[int, int], list[MapInput]]]:
+    """The fit maps grouped by their team sizes (attackers, defenders): the groups in the order of their first
+    map, the maps of each group in the fit maps' order."""
+    groups: dict[tuple[int, int], list[MapInput]] = {}
+    for m in fit_maps:
+        groups.setdefault((m.attackers, m.defenders), []).append(m)
+    return list(groups.items())
+
+
+def play_grouped(
+    fit_maps: Sequence[MapInput],
+    vectors: Sequence[Sequence[float] | npt.NDArray[np.float64]],
+    *,
+    rounds: int,
+    seed: int,
+    programs: list[dict[str, object]] | None = None,
+) -> dict[str, list[list[RoundRecord]]]:
+    """The records each vector plays on each fit map, with the maps of each team-size group (`team_groups`)
+    played together. Every map's batches are padded to the next power of two on each axis (`next_power_of_two`),
+    and the batches of all maps whose padded inputs have the same shapes and trace (`loop_shape`) play every
+    vector as one batched loop (`play_together`). Maps whose axes fall in other buckets, or that differ in what
+    the loop is compiled for (the stage count sets the length of the sample buffer; a map with climb edges has a
+    second walk table), play in a loop of their own. Each vector gets the records `simulate_many` gives it.
+
+    `programs`, when given, gets one entry for each loop, in play order: the team sizes, its maps, its batches,
+    the candidates, rounds and agents of each batch, each map's areas and edges and their padded lengths, and
+    the seconds the loop took to play, with its compile."""
+    out: dict[str, list[list[RoundRecord]]] = {}
+    for teams, group in team_groups(fit_maps):
+        prepared = {
+            m.name: _prepare_many(m, vectors, rounds=rounds, seed=seed, bucket=next_power_of_two) for m in group
+        }
+        classes: dict[Any, list[MapInput]] = {}
+        for m in group:
+            classes.setdefault(loop_shape(prepared[m.name][0].batch), []).append(m)
+        for members in classes.values():
+            batches = [p for m in members for p in prepared[m.name]]
+            began = time.monotonic()
+            played = _play_records(batches)
+            seconds = time.monotonic() - began
+            for i, m in enumerate(members):
+                out[m.name] = played[i * len(vectors) : (i + 1) * len(vectors)]
+            progress(
+                f"fit: grouped loop of {len(members)} maps ({', '.join(m.name for m in members)}), "
+                f"{teams[0]} against {teams[1]}, {len(vectors)} candidates, {rounds} rounds, played in "
+                f"{seconds:.1f}s, {loop_counts(batches)}, peak RSS {_peak_mib()} MiB"
+            )
+            if programs is not None:
+                programs.append(
+                    _program_entry(
+                        teams,
+                        members=members,
+                        prepared=prepared,
+                        batches=len(batches),
+                        candidates=len(vectors),
+                        rounds=rounds,
+                        seconds=seconds,
+                    )
+                )
+    return out
+
+
+def _program_entry(
+    teams: tuple[int, int],
+    *,
+    members: Sequence[MapInput],
+    prepared: Mapping[str, Sequence[Played]],
+    batches: int,
+    candidates: int,
+    rounds: int,
+    seconds: float,
+) -> dict[str, object]:
+    shapes = {}
+    for m in members:
+        batch = prepared[m.name][0].batch
+        areas, edges = len(m.sim_map.areas), len(batch.geometry.seconds)
+        shapes[m.name] = {"areas": [areas, batch.size(areas)], "edges": [edges, batch.size(edges)]}
+    return {
+        "teams": {"attackers": teams[0], "defenders": teams[1]},
+        "maps": [m.name for m in members],
+        "batches": batches,
+        "candidates": candidates,
+        "rounds": rounds,
+        "agents": len(prepared[members[0].name][0].batch.agents),
+        "shapes": shapes,
+        "seconds": round(seconds, 3),
+    }
+
+
+def score_grouped(
+    fit_maps: Sequence[MapInput],
+    vectors: npt.NDArray[np.float64],
+    engine: Mapping[str, Distributions],
+    spreads: Mapping[str, Mapping[str, float | None]],
+    *,
+    rounds: int,
+    seed: int,
+    programs: list[dict[str, object]] | None = None,
+) -> list[npt.NDArray[np.float64]]:
+    """Each fit map's term of each candidate's loss, in the fit maps' order, from the rounds `play_grouped` plays."""
+    played = play_grouped(fit_maps, list(vectors), rounds=rounds, seed=seed, programs=programs)
+    return [_map_terms(played[m.name], engine[m.name], spreads[m.name]) for m in fit_maps]
 
 
 def _in_threads(
@@ -922,10 +1124,7 @@ def _score_map(
         planned = 0 if chunk is not None else loop_bytes([p.batch for p in prepared])
         before = resident_bytes()
         played = _play_records(prepared)[: len(batch)]
-        for k, records in enumerate(played, start=first):
-            for key, value in emd(engine, distributions(records, FIT_CELL), FIT_CELL).items():
-                if value is not None:
-                    terms[k] += value / max(spreads[key] or 0.0, SPREAD_FLOOR)
+        terms[first : first + len(batch)] = _map_terms(played, engine, spreads)
         measured = max(peak_bytes() - before, 0) // len(padded)
         used = estimate
         if chunk is None:
@@ -1022,30 +1221,62 @@ def fit_budget() -> int:
     return memory_budget(device_free=device_free_bytes())
 
 
-def _warm_vector(report: object) -> tuple[list[float], str]:
+def _warm_vector(report: object, what: str = "warm-start report") -> tuple[list[float], str]:
     """The fitted parameters of a previous report, in `PARAMETERS` order, and its identity (the sha256 of its
     `inputs`). A report that is not a calibration, whose parameter list differs from `PARAMETERS`, or whose
     value is missing, not finite or outside its bounds is refused."""
     fit = report.get("fit") if isinstance(report, dict) else None
     listed = fit.get("parameters") if isinstance(fit, dict) else None
     if not isinstance(listed, list):
-        raise CalibrationError("the warm-start report has no fit parameters")
+        raise CalibrationError(f"the {what} has no fit parameters")
     names = [p.get("name") if isinstance(p, dict) else None for p in listed]
     if names != [n for n, _, _ in PARAMETERS]:
         raise CalibrationError(
-            "the parameter list changed since the warm-start report, so it cannot seed a fit; "
-            f"the report has {names}, the simulator fits {[n for n, _, _ in PARAMETERS]}. Run a global fit"
+            f"the parameter list changed since the {what}, so it cannot be used; "
+            f"the file has {names}, the simulator fits {[n for n, _, _ in PARAMETERS]}. Run a global fit"
         )
     vector = []
     for entry, (name, low, high) in zip(listed, PARAMETERS, strict=True):
         value = entry.get("fitted")
         if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value):
-            raise CalibrationError(f"the warm-start report has no finite value for {name}")
+            raise CalibrationError(f"the {what} has no finite value for {name}")
         if not low <= value <= high:
-            raise CalibrationError(f"the warm-start value of {name} ({value}) is outside its bounds {low} to {high}")
+            raise CalibrationError(f"the {what} value of {name} ({value}) is outside its bounds {low} to {high}")
         vector.append(float(value))
     identity = hashlib.sha256(dumps({"inputs": cast(dict[str, Any], report).get("inputs")})).hexdigest()
     return vector, identity
+
+
+FIT_SCHEMA_NAME: Final = "sim-calibration-fit"
+FIT_SCHEMA_VERSION: Final = 1
+
+
+def read_fit(document: object) -> dict[str, Any]:
+    """Check a fit file (parsed JSON) written as soon as a fit ends: its schema name and version and its
+    parameter list must match the current simulator. Returns the document."""
+    schema = document.get("schema") if isinstance(document, dict) else None
+    if not isinstance(schema, dict) or schema.get("name") != FIT_SCHEMA_NAME:
+        raise CalibrationError(f"the fit file is not a {FIT_SCHEMA_NAME} file")
+    if schema.get("version") != FIT_SCHEMA_VERSION:
+        raise CalibrationError(
+            f"the fit file has schema version {schema.get('version')}; "
+            f"this simulator reads version {FIT_SCHEMA_VERSION}"
+        )
+    _warm_vector(document, "fit file")
+    return cast(dict[str, Any], document)
+
+
+def write_fit(document: dict[str, object], path: Path) -> None:
+    """Write a fit file atomically: a temporary file in the same folder, then a rename."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f"{path.name}.tmp")
+    temporary.write_bytes(dumps(document))
+    temporary.replace(path)
+
+
+def fit_path(report: Path) -> Path:
+    """Where the fit of the report at `report` goes: beside it, `<stem>.fit.json`."""
+    return report.with_name(f"{report.stem}.fit.json")
 
 
 def warm_population(start: Sequence[float], size: int, seed: int) -> npt.NDArray[np.float64]:
@@ -1055,6 +1286,81 @@ def warm_population(start: Sequence[float], size: int, seed: int) -> npt.NDArray
     high = np.array([hi for _, _, hi in PARAMETERS])
     around = np.asarray(start, dtype=np.float64) + rng.normal(0.0, WARM_SPREAD, (size - 1, len(start))) * (high - low)
     return np.vstack([np.asarray(start, dtype=np.float64), np.clip(around, low, high)])
+
+
+def _saved_fit(fit_from: dict[str, Any], timing: dict[str, float] | None) -> tuple[list[float], dict[str, object]]:
+    """The fitted parameters and the `fit` block of a fit file, for a run that skips the fit."""
+    fitted, _ = _warm_vector(read_fit(fit_from), "fit file")
+    progress("fit: skipped, using the fit file")
+    if timing is not None:
+        timing["fit_seconds"] = 0.0
+    return fitted, fit_from["fit"]
+
+
+def _search(
+    fit_maps: list[MapInput],
+    spreads: dict[str, dict[str, float | None]],
+    *,
+    start: list[float] | None,
+    source: str | None,
+    seed: int,
+    fit_rounds: int,
+    max_iterations: int,
+    population: int,
+    fit_chunk: int | None,
+    fit_concurrency: int | None,
+    grouped: bool,
+    timing: dict[str, float] | None,
+) -> tuple[list[float], dict[str, object]]:
+    """The differential-evolution fit: the fitted parameters and the `fit` block of the report."""
+    fit_log = FitLog()
+    began = time.perf_counter()
+    result = differential_evolution(
+        # scipy's stubs type only the one-candidate loss.
+        cast(
+            Any,
+            fit_loss(
+                fit_maps,
+                spreads,
+                rounds=fit_rounds,
+                seed=seed,
+                log=fit_log,
+                chunk=fit_chunk,
+                concurrency=fit_concurrency,
+                grouped=grouped,
+            ),
+        ),
+        [(lo, hi) for _, lo, hi in PARAMETERS],
+        seed=seed,
+        maxiter=max_iterations,
+        popsize=population,
+        init="latinhypercube" if start is None else warm_population(start, population * len(PARAMETERS), seed),
+        polish=False,
+        callback=fit_log.generation,
+        # The loss gets the whole population of a generation at once and plays it in batched loops of chunks.
+        vectorized=True,
+        updating="deferred",
+    )
+    if timing is not None:
+        timing["fit_seconds"] = time.perf_counter() - began
+    fitted = [float(v) for v in result.x]
+    fit_block = {
+        "parameters": [
+            {"name": n, "low": lo, "high": hi, "fitted": v} for (n, lo, hi), v in zip(PARAMETERS, fitted, strict=True)
+        ],
+        "loss": float(result.fun),
+        "iterations": int(result.nit),
+        "rounds_per_evaluation": fit_rounds,
+        "cell": FIT_CELL,
+        "max_iterations": max_iterations,
+        "population": population,
+        "search": {
+            "kind": "global" if start is None else "warm",
+            "source_inputs_sha256": source,
+            "evaluations": fit_log.evaluations,
+        },
+    }
+    return fitted, fit_block
 
 
 def calibrate(
@@ -1073,12 +1379,16 @@ def calibrate(
     fit_chunk: int | None = None,
     fit_concurrency: int | None = None,
     timing: dict[str, float] | None = None,
+    grouped_fit: bool = False,
+    fit_from: dict[str, Any] | None = None,
+    on_fit: Callable[[dict[str, object]], None] | None = None,
 ) -> dict[str, object]:
     """Fit on the fit maps, then report every map and the ranking agreement on the held-out maps.
 
     `fit_chunk` fixes the candidates the fit plays in one batched loop on a map; without it the free memory
     sizes each batch (`fit_loss`). `fit_concurrency` fixes how many fit maps are scored at once (1: one after
-    the other); without it `fit_loss` chooses. None of them changes the report.
+    the other); without it `fit_loss` chooses. `grouped_fit` plays the fit maps of each team-size group together
+    (`fit_loss`, `grouped`; off by default). None of them changes the report.
 
     `timing`, when given, gets the fit's wall time in seconds (`fit_seconds`). It is kept out of the report,
     so the same inputs and seed still give the same bytes (`write_timing` writes it beside the report).
@@ -1087,6 +1397,9 @@ def calibrate(
     short local search (`WARM_ITERATIONS` generations of `WARM_POPULATION` times 10 candidates unless
     `max_iterations` and `population` say otherwise). Without it, the full global search runs
     (`FIT_ITERATIONS`, `FIT_POPULATION`). The report's `fit.search` says which ran.
+
+    `on_fit`, when given, gets the fit document (`read_fit` reads it back) as soon as the fit ends, before the
+    report starts. `fit_from` is such a document: the fit is skipped and the report uses its fitted parameters.
 
     `confirmation` (from `mapgen.sim.confirm.calibration_input`) is carried into the report unchanged: the
     engine's disagreements with simulated strategies are read next to the fit and do not change it.
@@ -1113,49 +1426,40 @@ def calibrate(
     progress(f"baselines loaded: {len(maps)} maps")
     fit_names, held_names = split(sorted(by_name), split_seed, held_out)
     spreads = {n: _spread(by_name[n]) for n in sorted(by_name)}
-    fit_log = FitLog()
-    began = time.perf_counter()
-    result = differential_evolution(
-        # scipy's stubs type only the one-candidate loss.
-        cast(
-            Any,
-            fit_loss(
-                [by_name[n] for n in fit_names],
-                spreads,
-                rounds=fit_rounds,
-                seed=seed,
-                log=fit_log,
-                chunk=fit_chunk,
-                concurrency=fit_concurrency,
-            ),
-        ),
-        [(lo, hi) for _, lo, hi in PARAMETERS],
-        seed=seed,
-        maxiter=max_iterations,
-        popsize=population,
-        init="latinhypercube" if start is None else warm_population(start, population * len(PARAMETERS), seed),
-        polish=False,
-        callback=fit_log.generation,
-        # The loss gets the whole population of a generation at once and plays it in batched loops of chunks.
-        vectorized=True,
-        updating="deferred",
-    )
-    if timing is not None:
-        timing["fit_seconds"] = time.perf_counter() - began
-    fitted = [float(v) for v in result.x]
+    if fit_from is not None:
+        fitted, fit_block = _saved_fit(fit_from, timing)
+    else:
+        fitted, fit_block = _search(
+            [by_name[n] for n in fit_names],
+            spreads,
+            start=start,
+            source=source,
+            seed=seed,
+            fit_rounds=fit_rounds,
+            max_iterations=max_iterations,
+            population=population,
+            fit_chunk=fit_chunk,
+            fit_concurrency=fit_concurrency,
+            timing=timing,
+            grouped=grouped_fit,
+        )
+        if on_fit is not None:
+            on_fit(
+                {
+                    "schema": {"name": FIT_SCHEMA_NAME, "version": FIT_SCHEMA_VERSION},
+                    "inputs": inputs,
+                    "seed": seed,
+                    "split": {"seed": split_seed, "fit": fit_names, "held_out": held_names},
+                    "fit": fit_block,
+                }
+            )
     progress("report: simulating each map")
     per_map: dict[str, object] = {}
     sim_metrics: dict[str, dict[str, float | None]] = {}
     sanity: dict[str, dict[str, Any]] = {}
     for n in sorted(by_name):
         item = by_name[n]
-        played_flags: list[RoundFlags] = []
-        sim_records: list[RoundRecord] = []
-        progress(f"report: playing {n} ({rounds} rounds in chunks of {report_chunk})")
-        for first in range(0, rounds, report_chunk):
-            count = min(report_chunk, rounds - first)
-            sim_records += simulate(item, fitted, rounds=count, seed=seed, first_round=first, flags=played_flags)
-            progress(f"report: {n} rounds {first + 1}-{first + count} of {rounds} done, peak RSS {_peak_mib()} MiB")
+        played_flags, sim_parts, sim_records = _play_report_map(item, fitted, rounds, seed, report_chunk)
         progress(f"report: {n} measuring the distances to the engine rounds")
         sanity[n] = flags_block(RoundFlags.join(played_flags))
         sim_metrics[n] = ranking_metrics(sim_records)
@@ -1163,7 +1467,7 @@ def calibrate(
         stuck = [r.stuck_episodes for r in pooled if r.stuck_episodes is not None]
         per_map[n] = {
             "role": "held_out" if n in held_names else "fit",
-            "emd": {**emd(distributions(pooled), distributions(sim_records)), "stuck_episodes": None},
+            "emd": {**emd(distributions(pooled), merge_distributions(sim_parts)), "stuck_episodes": None},
             "engine_spread": {**spreads[n], "stuck_episodes": None},
             "engine_stuck_episodes_per_round": sum(stuck) / len(stuck) if stuck else None,
             "engine_rounds": len(pooled),
@@ -1173,6 +1477,8 @@ def calibrate(
             "simulator": sim_metrics[n],
             "sanity": sanity[n],
         }
+        del sim_parts, sim_records, pooled
+        progress(f"report: {n} distances done, peak RSS {_peak_mib()} MiB")
     progress("report: ranking agreement")
     suspect_maps = {n: sanity[n] for n in sorted(sanity) if sanity[n]["suspect"]}
     suspect = bool(suspect_maps)
@@ -1199,23 +1505,7 @@ def calibrate(
         "suspect_maps": {n: _suspect_rounds(b) for n, b in suspect_maps.items()},
         "seed": seed,
         "split": {"seed": split_seed, "fit": fit_names, "held_out": held_names},
-        "fit": {
-            "parameters": [
-                {"name": n, "low": lo, "high": hi, "fitted": v}
-                for (n, lo, hi), v in zip(PARAMETERS, fitted, strict=True)
-            ],
-            "loss": float(result.fun),
-            "iterations": int(result.nit),
-            "rounds_per_evaluation": fit_rounds,
-            "cell": FIT_CELL,
-            "max_iterations": max_iterations,
-            "population": population,
-            "search": {
-                "kind": "global" if start is None else "warm",
-                "source_inputs_sha256": source,
-                "evaluations": fit_log.evaluations,
-            },
-        },
+        "fit": fit_block,
         "report_cell": CELL,
         "sample_seconds": SAMPLE_SECONDS,
         "team_sizes": "from the players present at the first telemetry sample of the first run of each map",
@@ -1234,6 +1524,96 @@ def calibrate(
             " model, fitted to the bots.",
             "Simulated agents never get stuck, so the stuck-episode EMD is null.",
         ],
+    }
+
+
+NOISE_SCHEMA_NAME: Final = "fit-noise"
+NOISE_SCHEMA_VERSION: Final = 1
+
+
+def default_vector() -> list[float]:
+    """The middle of every parameter's range: the candidate to measure when no report gives one."""
+    return [(lo + hi) / 2 for _, lo, hi in PARAMETERS]
+
+
+def _std(values: Sequence[float]) -> float:
+    return float(np.std(np.asarray(values, dtype=np.float64), ddof=1)) if len(values) > 1 else 0.0
+
+
+def measure_fit_noise(
+    maps: Sequence[MapInput],
+    *,
+    rounds: Sequence[int],
+    repeats: int,
+    seed: int = FIT_SEED,
+    split_seed: int = SPLIT_SEED,
+    held_out: int = HELD_OUT,
+    warm_start: object | None = None,
+    fit_chunk: int | None = None,
+    fit_concurrency: int | None = None,
+    seconds: dict[int, float] | None = None,
+) -> dict[str, object]:
+    """Score one fixed candidate `repeats` times with the seeds `seed`, `seed + 1`, ... at each value of
+    `rounds` (simulated rounds per fit evaluation) on the fit maps, to show how noisy the fit's loss is.
+
+    The candidate is the fitted vector of the report `warm_start`, else `default_vector()`. The maps are
+    filtered and split as `calibrate` does. Per value the document gives every loss, their mean
+    and standard deviation (n - 1), and the same per fit map. `seconds`, when given, gets the wall time of each
+    value; it stays out of the document, so the same inputs give the same bytes."""
+    if repeats < 1 or not rounds or any(r < 1 for r in rounds):
+        raise CalibrationError("the noise measurement needs at least one repeat and rounds of at least 1")
+    kept = [replace(m, runs=tuple(r for r in m.runs if not r.suspect_reasons)) for m in maps]
+    by_name = {m.name: m for m in kept if m.runs}
+    if len(by_name) != len(kept) or len(by_name) < 2:
+        raise CalibrationError("the noise measurement needs at least two maps with different names")
+    fit_names, _ = split(sorted(by_name), split_seed, held_out)
+    spreads = {n: _spread(by_name[n]) for n in sorted(by_name)}
+    candidate = default_vector() if warm_start is None else _warm_vector(warm_start)[0]
+    column = np.asarray(candidate, dtype=np.float64).reshape(-1, 1)
+    values: list[dict[str, object]] = []
+    for count in rounds:
+        began = time.perf_counter()
+        losses: list[float] = []
+        terms: dict[str, list[float]] = {n: [] for n in fit_names}
+        for k in range(repeats):
+            seen: dict[str, npt.NDArray[np.float64]] = {}
+            loss = fit_loss(
+                [by_name[n] for n in fit_names],
+                spreads,
+                rounds=count,
+                seed=seed + k,
+                chunk=fit_chunk,
+                concurrency=fit_concurrency,
+                on_terms=seen.update,
+            )
+            losses.append(float(loss(column)[0]))
+            for n in fit_names:
+                terms[n].append(float(seen[n][0]))
+        elapsed = time.perf_counter() - began
+        if seconds is not None:
+            seconds[count] = elapsed
+        progress(
+            f"noise: {count} rounds, {repeats} seeds: mean loss {np.mean(losses):.4f},"
+            f" standard deviation {_std(losses):.4f}, {elapsed:.1f} s"
+        )
+        values.append(
+            {
+                "fit_rounds": count,
+                "losses": losses,
+                "mean_loss": float(np.mean(losses)),
+                "loss_std": _std(losses),
+                "per_map": {
+                    n: {"mean": float(np.mean(terms[n])), "std": _std(terms[n]), "terms": terms[n]} for n in fit_names
+                },
+            }
+        )
+    return {
+        "schema": {"name": NOISE_SCHEMA_NAME, "version": NOISE_SCHEMA_VERSION},
+        "seed": seed,
+        "repeats": repeats,
+        "split": {"seed": split_seed, "fit": fit_names},
+        "candidate": candidate,
+        "values": values,
     }
 
 

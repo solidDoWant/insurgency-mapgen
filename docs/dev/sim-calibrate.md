@@ -97,6 +97,8 @@ It exits 2 when the report cannot be read.
 
 ## Warm start
 
+When the fit ends, and before the report starts, the command writes the fit to `<report name>.fit.json` beside the report, for example `calibration.fit.json` (schema `sim-calibration-fit`, version 1; the `fit` block of the report, the seed, the split and the inputs). The file is written to a temporary file and renamed, so it is whole or absent. A report that runs out of memory then leaves the fit. `mapgen sim calibrate ENGINE_DIR --fit-from FIT` skips the fit and runs only the report from the fitted parameters in that file; with the same seed and inputs, the report is the same as a full run. The command stops with an error when the schema version or the parameter list of the file differs from the current simulator.
+
 `mapgen sim calibrate ENGINE_DIR --warm-start REPORT` starts the fit from the fitted parameters of a previous report and runs a short local search. Use it for a recalibration after a small change. Run the full global search only for a first fit or a big model change.
 
 - The search is `differential_evolution` with an `init` population: the previous optimum first, then candidates drawn around it (a normal draw with a standard deviation of `WARM_SPREAD`, 0.1, of each bound's range, clipped to the bounds, seeded by `--seed`). The default is `WARM_ITERATIONS` (2) generations of `WARM_POPULATION` (1) times 10 candidates, so about 30 evaluations against about 100 for the global fit. `--max-iterations` and `--population` still override them. We use this search, and not a local optimizer, because the loss is noisy and has no gradient, and because differential evolution never drops its best member: the warm fit never ends with a higher loss than the previous parameters. This holds when the fit maps, `--fit-rounds`, `--seed` and the split are the same as in the source report.
@@ -141,6 +143,26 @@ The fit plays the population of each generation as one batched loop on each fit 
 
 On the VM, the fit was not timed before and after this change. A timing run on 4 shared CPUs used the 26 baselines of 13 maps. It took 1447 seconds only to load the 13 maps, and its fit did not end in 72 minutes. The operator times the fit on the calibration pool, and the numbers are in the calibration issue on GitHub.
 
+### The grouped fit (an experiment)
+
+`mapgen sim calibrate --grouped-fit` is off by default. It changes how the fit plays the maps, not the report. A team-size group is the fit maps with the same numbers of attackers and defenders. For each group, the fit pads the tables of each map to the next power of two on each axis (the `bucket` of `JaxBatch`). The axis of the agents is not padded. The batches of all maps of a group whose padded inputs have the same shapes then play the whole population as one batched loop. Each candidate gets the same rounds and the same loss as in the per-map fit.
+
+Some maps of a group can still need a loop of their own:
+
+- A map whose areas or edges fall in another power of two.
+- A map with another number of stages. The stage count sets the length of the buffer of the position samples.
+- A map with climb edges. Its stock bots have a second walk table.
+
+The fit prints a line for each loop with its maps. The option does not read the memory budget: each loop holds all candidates of all its maps. `fit_loss(..., grouped=True)` and `play_grouped` in `mapgen.sim.calibrate` are the code.
+
+`mapgen sim calibrate-timing ENGINE_DIR` times the grouped fit. It loads the maps and picks the fit maps like `mapgen sim calibrate` (`--corpus`, `--split-seed`, `--held-out`). Then it plays one population of the fit at each `--fit-rounds` value (4, 40 and 400 by default). The candidates are drawn around the middle of the bounds with `--seed`, `--population` times ten of them. It prints JSON (schema `sim-calibration-grouped-timing`), or writes it to `--out`. The JSON gives:
+
+- `team_size_groups` and `groups`: the number of team-size groups and the maps of each.
+- `backend` and `command_buffers`: the JAX backend, and whether the GPU command buffers were on.
+- For each value of `fit_rounds` in `runs`: the wall time of the evaluation (`grouped_seconds`), the number of loops (`loop_programs`), and for each loop its maps, batches, candidates, rounds and agents, and the areas and edges of each map before and after the padding (`programs`).
+
+A GPU command buffer is a recording of the kernels of a loop that the GPU plays again as one launch. On a GPU, the command turns them on, the same as `mapgen sim calibrate`. `--no-command-buffers` turns them off: it sets the flag to an empty value in `XLA_FLAGS`. XLA reads the flags when it starts, so run the command one time for each setting. `--per-map` also times the per-map fit with the whole population in one batch on each map (`per_map_seconds`). The losses are not in the output, because the command sets each spread to 1.
+
 ## The screen and its thresholds
 
 `mapgen.sim.screen` plays a compiled map with the fitted parameters of a calibration report and judges five values against the stock maps' ranges (the list is in [Generate a map from a brief](../user/generate.md)). `mapgen sim thresholds` writes the ranges with the parameters and their sha256. Bump `SIM_VERSION` when a change to the simulator or to the metrics moves the values: a thresholds file for another version is refused.
@@ -162,6 +184,12 @@ A clean run gives the same output as before, plus these fields.
 The simulator plays one game round, so the fit compares it with the first game round of each engine round: its capture times and its length come from `game_rounds[0]` of the summary, and samples after that length are left out. A summary written before `game_rounds` existed is read as before.
 
 On a GPU, `mapgen sim calibrate` adds `--xla_gpu_enable_command_buffer=FUSION,CUBLAS,CUSTOM_CALL,WHILE,CONDITIONAL` to `XLA_FLAGS` before the backend starts (`mapgen.sim.xlaflags`). XLA then records the kernels of a loop as a CUDA graph and replays them with one launch. On the owner's 4090, evaluation 1 of a smoke fit took 140 s, not 808 s, and the losses were the same. The fit decides that it runs on a GPU from `JAX_PLATFORMS`, or, when that is not set, from a GPU device: `/dev/nvidiactl` on Linux or `/dev/dxg` on WSL2 (WSL2 has no `/dev/nvidia*`). The fit does not start JAX to ask. At the start it prints one line to stderr, for example `calibrate: command buffers on: GPU (/dev/dxg)`, `command buffers off: CPU backend (no GPU device)` or `command buffers off: XLA_FLAGS sets --xla_gpu_enable_command_buffer`. A calibration job logs it too. A CPU run does not change. The calibration job on the build service stays on CPU, so its environment (`jax_environment`) does not change. To turn command buffers off, set `XLA_FLAGS=--xla_gpu_enable_command_buffer=`: a value in `XLA_FLAGS`, an empty one too, is kept.
+
+## Measuring the noise of the fit's loss
+
+`mapgen sim calibrate ENGINE_DIR --measure-noise K --noise-rounds 20,50,100 --out noise.json` does not fit. It scores one candidate K times, with the seeds `--seed`, `--seed + 1` and so on, at each `fit_rounds` value, on the fit maps. The candidate is the fitted parameters of `--warm-start REPORT`, or the middle of every parameter's range without it.
+
+`noise.json` (schema `fit-noise`) gives, per value, every loss, their mean and standard deviation, and the same for each fit map. The JSON has no wall time, so the same inputs give the same bytes. The wall time of each value is in `noise.timing.json` beside it and in one log line per value. Run it on the device the fit uses; the numbers are the base for choosing `FIT_ROUNDS`.
 
 ## Finding the terms that make up the fit loss
 
