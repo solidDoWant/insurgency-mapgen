@@ -1631,34 +1631,63 @@ class JaxPolicies:
             tuple((team, fn) for team, (fn, _) in self._fns.items()),
         )
 
-    def _walks(self, batch: JaxBatch) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any]]:
-        """T x N: the first edge from each area towards each target (-1 at the target or with no walk),
-        and the edges of the walk (-1 with no walk)."""
+    def _class_walks(self, batch: JaxBatch, stage: int | None) -> list[tuple[np.ndarray[Any, Any], ...]]:
+        """For each movement class the hook walks: T x N tables of the first edge from each area towards
+        each target (-1 at the target or with no walk), the edges of the walk (-1 with no walk) and the area
+        index the walk ends in (-1 with no walk). `stage` None gives the walks on the whole graph, a stage
+        its own walks (`SimMap.stage_walks`)."""
+        g = batch.geometry
+        if not self.targets:
+            empty = np.full((1, len(g.ids)), -1, dtype=np.int32)
+            return [(empty, empty.copy(), empty.copy())]
+        movements: list[Movement] = ["human", "stock_bot"] if self._by_class else ["human"]
+        tables: list[tuple[np.ndarray[Any, Any], ...]] = []
+        for movement in movements:
+            if stage is None:
+                first, hops = batch.sim_map.next_hops(self.targets, movement)
+                index = np.array([g.index[t] for t in self.targets], dtype=np.int32)
+                ends = np.where(hops >= 0, index[:, None], -1).astype(np.int32)
+                tables.append((first, hops, ends))
+            else:
+                tables.append(batch.sim_map.stage_walks(self.targets, stage, movement))
+        return tables
+
+    def _padded_walks(self, batch: JaxBatch) -> tuple[Any, ...]:
+        """The walk tables, one block of rows for the whole graph and one more for each stage whose walks
+        differ from every block before it, and the block's first row for each stage.
+
+        Within a block each movement class's rows are padded to the bucket of the targets and the areas
+        padded to theirs; padded entries hold -1, no walk. A map where no stage loses an area and every
+        area has a walk to every target has one block."""
         g = batch.geometry
         unknown = [t for t in self.targets if t not in g.index]
         if unknown:
             raise SimCoreError(f"policy targets {unknown} are not areas of the map")
-        if not self.targets:
-            empty = np.full((1, len(g.ids)), -1, dtype=np.int32)
-            return empty, empty.copy()
-        first, hops = batch.sim_map.next_hops(self.targets)
-        if not self._by_class:
-            return first, hops
-        stock_first, stock_hops = batch.sim_map.next_hops(self.targets, "stock_bot")
-        return np.concatenate([first, stock_first]), np.concatenate([hops, stock_hops])
-
-    def _padded_walks(self, batch: JaxBatch) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any]]:
-        """`_walks` with each movement class's rows padded to the bucket of the targets and the areas padded
-        to theirs; padded entries hold -1, no walk."""
-        first, hops = self._walks(batch)
-        if batch.bucket is None:
-            return first, hops
-        classes = 2 if self._by_class else 1
 
         def pad(table: np.ndarray[Any, Any]) -> np.ndarray[Any, Any]:
-            return np.concatenate([batch.padded(part, -1, (0, 1)) for part in np.split(table, classes)])
+            return table if batch.bucket is None else batch.padded(table, -1, (0, 1))
 
-        return pad(first), pad(hops)
+        def block(classes: list[tuple[np.ndarray[Any, Any], ...]]) -> tuple[np.ndarray[Any, Any], ...]:
+            return tuple(np.concatenate([pad(c[k]) for c in classes]) for k in range(3))
+
+        blocks = [block(self._class_walks(batch, None))]
+        stage_block = np.zeros(max(1, len(self.sim_map.stages)), dtype=np.int32)
+        if self.targets:
+            for stage in range(len(self.sim_map.stages)):
+                walks = block(self._class_walks(batch, stage))
+                same = [
+                    b
+                    for b, kept in enumerate(blocks)
+                    if all(np.array_equal(x, y) for x, y in zip(walks, kept, strict=True))
+                ]
+                if same:
+                    stage_block[stage] = same[0]
+                else:
+                    stage_block[stage] = len(blocks)
+                    blocks.append(walks)
+        rows = blocks[0][0].shape[0]
+        first, hops, ends = (np.concatenate([b[k] for b in blocks]) for k in range(3))
+        return first, hops, ends, (stage_block * rows).astype(np.int32), np.int32(rows)
 
     def setup(self, batch: JaxBatch) -> State:
         g = batch.geometry
@@ -1673,18 +1702,19 @@ class JaxPolicies:
         if self._by_class:
             offset = np.where(np.isin(batch.team, stock_teams), targets, 0).astype(np.int32)
             self._row_offset = jnp.asarray(offset)
-        first, hops = shared_table(
+        first, hops, ends, stage_rows, block_rows = shared_table(
             batch.sim_map,
             ("walks", self.targets, self._by_class, targets, batch.size(len(g.ids))),
             lambda: self._padded_walks(batch),
         )
         batch.use_walks(first)
         self._hops = hops
+        self._ends = ends
+        self._stage_rows = stage_rows
+        self._block_rows = block_rows
         # Padded targets have the largest id, which keeps the ids sorted and matches no area.
         ids = np.array(self.targets or (-1,), dtype=np.int32)
         self._target_ids = jnp.asarray(batch.padded(ids, np.iinfo(np.int32).max, (0,)))
-        index = np.array([g.index[t] for t in self.targets] or [0], dtype=np.int32)
-        self._target_index = jnp.asarray(batch.padded(index, 0, (0,)))
         self._ids = jnp.asarray(batch.padded(g.ids.astype(np.int32), -1, (0,)))
         if batch.bucket is not None:
             self._team_inputs = {
@@ -1738,14 +1768,19 @@ class JaxPolicies:
         search over the targets is unrolled: a loop inside the tick costs the GPU a host round trip a pass."""
         row = jnp.clip(jnp.searchsorted(self._target_ids, move, method="scan_unrolled"), 0, len(self._target_ids) - 1)
         start = core["area_index"]
-        target = self._target_index[row]
         found = self._target_ids[row] == move
         if self._by_class:
             row = row + self._row_offset
+        # The rows of the round's stage: its walks leave out the areas the stage has lost.
+        row = row + self._stage_rows[jnp.clip(core["stage"], 0, self._stage_rows.shape[0] - 1)]
         length = self._hops[row, start]
+        target = self._ends[row, start]
         live = core["alive"] & ~core["round_over"]
         change = live & (move >= 0) & found & (length >= 0)
-        change &= target != core["goal"]
+        # A walk begun in another stage's block is picked again from the agent's area, so a stage that
+        # loses an area turns aside an agent already walking towards the same goal.
+        other_block = (core["walk"] >= 0) & (core["walk"] // self._block_rows != row // self._block_rows)
+        change &= (target != core["goal"]) | other_block
 
         def put(name: str, value: Any) -> Any:
             return jnp.where(change, value, core[name])
