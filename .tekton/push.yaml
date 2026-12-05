@@ -26,6 +26,8 @@ spec:
       - name: namespace
         value: ci-tekton
   params:
+    - name: cpus
+      value: "16"
     - name: repo_url
       value: "{{ repo_url }}"
     - name: revision
@@ -41,25 +43,25 @@ spec:
     - pipelineTaskName: report
       serviceAccountName: ci-report
     # Every stage runs inside the dind sidecar's cgroup, so its memory is the
-    # memory of all stages together. 10 GiB: at 4 GiB the sidecar was
+    # memory of all stages together. 12 GiB (was 10 GiB; a run with six JAX stages peaked at 9,732 MiB): at 4 GiB the sidecar was
     # OOM-killed four times in one hour on pull request runs, and at 6 GiB it
     # was killed again when every stage ran at once. The cluster's metrics
     # cannot see inside the kata VM; the stage logs print their cgroup's
     # memory.peak and a docker stats line every 10 s (scripts/ci/stage-memory.sh).
     # The summed VM peak of a run with every stage was 6,283 MiB, and of the last
-    # master run 5,997 MiB, and a run with six JAX stages peaked near 7.5 GiB, and 8 GiB killed the sidecar: 10 GiB leaves margin over it. The
+    # master run 5,997 MiB, and a run with six JAX stages peaked near 7.5 GiB, and 8 GiB killed the sidecar: 12 GiB leaves margin over it. The
     # namespace quota (52Gi) is only a ceiling and does not change.
     # Request == limit (kata). No CPU limit; the request is the stages' CPU
-    # budget.
+    # budget; the Pipeline param `cpus` (16) sets the same number for ci-tools.
     - pipelineTaskName: ci
       sidecarSpecs:
         - name: dind
           computeResources:
             requests:
-              cpu: "8"
-              memory: 10Gi
+              cpu: "16"
+              memory: 12Gi
             limits:
-              memory: 10Gi
+              memory: 12Gi
       stepSpecs:
         - name: run
           computeResources:

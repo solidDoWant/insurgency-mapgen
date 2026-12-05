@@ -271,7 +271,7 @@ stages:
     # `unit` so that a change to a compiled JAX function, which misses the saved
     # compiles, cannot push `unit` past its limit. Same compile cache setup and
     # limits as `unit`; see the comment there. `sim` uses 3 workers and this stage 2: the stages
-    # run at once in one pod with a 10 GiB limit, and with 3 + 3 workers a master run peaked at
+    # run at once in one pod with a 12 GiB limit, and with 3 + 3 workers a master run peaked at
     # 5.8 GiB (sim 2.3, sim-slow 2.2, unit 1.6, solve 0.6), close enough that one more peak
     # OOM-killed the sidecar. The calibration tests that share one fitted report run in one
     # xdist group (--dist loadgroup), so the report is built once, not once per worker.
