@@ -141,7 +141,7 @@ def test_a_different_distribution_has_a_positive_distance(tmp_path: Path) -> Non
 
 @pytest.mark.xdist_group("calibrate_report")
 def test_the_report_names_the_split_the_fit_and_every_map(report: Any) -> None:
-    assert report["schema"] == {"name": "sim-calibration", "version": 4}
+    assert report["schema"] == {"name": "sim-calibration", "version": 5}
     assert report["split"]["fit"] == split(NAMES, 1, 2)[0]
     assert report["split"]["held_out"] == split(NAMES, 1, 2)[1]
     assert len(report["split"]["held_out"]) == 2
