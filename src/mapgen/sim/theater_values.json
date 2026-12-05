@@ -301,7 +301,8 @@
       "key": "health",
       "section": "player",
       "stock": {
-        "state": "not_read"
+        "key": "player_settings/health",
+        "state": "unset"
       },
       "tug": {
         "key": "player_settings/health",
@@ -313,7 +314,9 @@
       "key": "speed/frac_back_move",
       "section": "player",
       "stock": {
-        "state": "not_read"
+        "key": "player_settings/speed/frac_back_move",
+        "state": "set",
+        "value": 0.65
       },
       "tug": {
         "key": "player_settings/speed/frac_back_move",
@@ -326,7 +329,9 @@
       "key": "speed/frac_side_move",
       "section": "player",
       "stock": {
-        "state": "not_read"
+        "key": "player_settings/speed/frac_side_move",
+        "state": "set",
+        "value": 0.6
       },
       "tug": {
         "key": "player_settings/speed/frac_side_move",
@@ -339,7 +344,9 @@
       "key": "speed/speed_crouch_run",
       "section": "player",
       "stock": {
-        "state": "not_read"
+        "key": "player_settings/speed/speed_crouch_run",
+        "state": "set",
+        "value": 108
       },
       "tug": {
         "key": "player_settings/speed/speed_crouch_run",
@@ -352,7 +359,9 @@
       "key": "speed/speed_crouch_walk",
       "section": "player",
       "stock": {
-        "state": "not_read"
+        "key": "player_settings/speed/speed_crouch_walk",
+        "state": "set",
+        "value": 46
       },
       "tug": {
         "key": "player_settings/speed/speed_crouch_walk",
@@ -365,7 +374,9 @@
       "key": "speed/speed_prone",
       "section": "player",
       "stock": {
-        "state": "not_read"
+        "key": "player_settings/speed/speed_prone",
+        "state": "set",
+        "value": 54
       },
       "tug": {
         "key": "player_settings/speed/speed_prone",
@@ -378,7 +389,9 @@
       "key": "speed/speed_run",
       "section": "player",
       "stock": {
-        "state": "not_read"
+        "key": "player_settings/speed/speed_run",
+        "state": "set",
+        "value": 170
       },
       "tug": {
         "key": "player_settings/speed/speed_run",
@@ -391,7 +404,9 @@
       "key": "speed/speed_sprint",
       "section": "player",
       "stock": {
-        "state": "not_read"
+        "key": "player_settings/speed/speed_sprint",
+        "state": "set",
+        "value": 288
       },
       "tug": {
         "key": "player_settings/speed/speed_sprint",
@@ -404,7 +419,9 @@
       "key": "speed/speed_walk",
       "section": "player",
       "stock": {
-        "state": "not_read"
+        "key": "player_settings/speed/speed_walk",
+        "state": "set",
+        "value": 80
       },
       "tug": {
         "key": "player_settings/speed/speed_walk",
@@ -417,7 +434,9 @@
       "key": "suppression/suppression_recovery_rate",
       "section": "player",
       "stock": {
-        "state": "not_read"
+        "key": "player_settings/suppression/suppression_recovery_rate",
+        "state": "set",
+        "value": 25
       },
       "tug": {
         "key": "player_settings/suppression/suppression_recovery_rate",
@@ -430,7 +449,9 @@
       "key": "suppression/suppression_resistance",
       "section": "player",
       "stock": {
-        "state": "not_read"
+        "key": "player_settings/suppression/suppression_resistance",
+        "state": "set",
+        "value": 0.15
       },
       "tug": {
         "key": "player_settings/suppression/suppression_resistance",
@@ -818,7 +839,13 @@
       "key": "ballistics/spread",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "key": "weapons/weapon_m249/ballistics/spread",
+        "state": "set",
+        "value": [
+          0.24,
+          0.24,
+          0.24
+        ]
       },
       "tug": {
         "key": "weapons/weapon_m249/ballistics/spread",
@@ -850,7 +877,9 @@
       "key": "sway/sway_radius_crouch_frac",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "key": "weapons/weapon_m249/sway/sway_radius_crouch_frac",
+        "state": "set",
+        "value": 0.4
       },
       "tug": {
         "key": "weapons/weapon_m249/sway/sway_radius_crouch_frac",
@@ -863,7 +892,9 @@
       "key": "sway/sway_radius_stand_frac",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "key": "weapons/weapon_m249/sway/sway_radius_stand_frac",
+        "state": "set",
+        "value": 1
       },
       "tug": {
         "key": "weapons/weapon_m249/sway/sway_radius_stand_frac",
@@ -936,7 +967,13 @@
       "key": "ballistics/spread",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "key": "weapons/weapon_m40a1/ballistics/spread",
+        "state": "set",
+        "value": [
+          0.08,
+          0.08,
+          0.08
+        ]
       },
       "tug": {
         "key": "weapons/weapon_m40a1/ballistics/spread",
@@ -966,7 +1003,9 @@
       "key": "sway/sway_radius_crouch_frac",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "key": "weapons/weapon_m40a1/sway/sway_radius_crouch_frac",
+        "state": "set",
+        "value": 0.4
       },
       "tug": {
         "key": "weapons/weapon_m40a1/sway/sway_radius_crouch_frac",
@@ -979,7 +1018,9 @@
       "key": "sway/sway_radius_stand_frac",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "key": "weapons/weapon_m40a1/sway/sway_radius_stand_frac",
+        "state": "set",
+        "value": 1
       },
       "tug": {
         "key": "weapons/weapon_m40a1/sway/sway_radius_stand_frac",
@@ -1052,7 +1093,13 @@
       "key": "ballistics/spread",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "key": "weapons/weapon_m4a1/ballistics/spread",
+        "state": "set",
+        "value": [
+          0.22,
+          0.22,
+          0.22
+        ]
       },
       "tug": {
         "key": "weapons/weapon_m4a1/ballistics/spread",
@@ -1084,7 +1131,9 @@
       "key": "sway/sway_radius_crouch_frac",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "key": "weapons/weapon_m4a1/sway/sway_radius_crouch_frac",
+        "state": "set",
+        "value": 0.4
       },
       "tug": {
         "key": "weapons/weapon_m4a1/sway/sway_radius_crouch_frac",
@@ -1097,7 +1146,9 @@
       "key": "sway/sway_radius_stand_frac",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "key": "weapons/weapon_m4a1/sway/sway_radius_stand_frac",
+        "state": "set",
+        "value": 1
       },
       "tug": {
         "key": "weapons/weapon_m4a1/sway/sway_radius_stand_frac",
@@ -1168,7 +1219,13 @@
       "key": "ballistics/spread",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "key": "weapons/weapon_m590/ballistics/spread",
+        "state": "set",
+        "value": [
+          2,
+          2,
+          0
+        ]
       },
       "tug": {
         "key": "weapons/weapon_m590/ballistics/spread",
@@ -1198,7 +1255,9 @@
       "key": "sway/sway_radius_crouch_frac",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "key": "weapons/weapon_m590/sway/sway_radius_crouch_frac",
+        "state": "set",
+        "value": 0.4
       },
       "tug": {
         "key": "weapons/weapon_m590/sway/sway_radius_crouch_frac",
@@ -1211,7 +1270,9 @@
       "key": "sway/sway_radius_stand_frac",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "key": "weapons/weapon_m590/sway/sway_radius_stand_frac",
+        "state": "set",
+        "value": 1
       },
       "tug": {
         "key": "weapons/weapon_m590/sway/sway_radius_stand_frac",
@@ -1284,7 +1345,13 @@
       "key": "ballistics/spread",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "key": "weapons/weapon_mosin/ballistics/spread",
+        "state": "set",
+        "value": [
+          0.08,
+          0.08,
+          0.08
+        ]
       },
       "tug": {
         "key": "weapons/weapon_mosin/ballistics/spread",
@@ -1314,7 +1381,9 @@
       "key": "sway/sway_radius_crouch_frac",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "key": "weapons/weapon_mosin/sway/sway_radius_crouch_frac",
+        "state": "set",
+        "value": 0.4
       },
       "tug": {
         "key": "weapons/weapon_mosin/sway/sway_radius_crouch_frac",
@@ -1327,7 +1396,9 @@
       "key": "sway/sway_radius_stand_frac",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "key": "weapons/weapon_mosin/sway/sway_radius_stand_frac",
+        "state": "set",
+        "value": 1
       },
       "tug": {
         "key": "weapons/weapon_mosin/sway/sway_radius_stand_frac",
@@ -1398,7 +1469,13 @@
       "key": "ballistics/spread",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "key": "weapons/weapon_toz/ballistics/spread",
+        "state": "set",
+        "value": [
+          1.84,
+          1.84,
+          0
+        ]
       },
       "tug": {
         "key": "weapons/weapon_toz/ballistics/spread",
@@ -1428,7 +1505,9 @@
       "key": "sway/sway_radius_crouch_frac",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "key": "weapons/weapon_toz/sway/sway_radius_crouch_frac",
+        "state": "set",
+        "value": 0.4
       },
       "tug": {
         "key": "weapons/weapon_toz/sway/sway_radius_crouch_frac",
@@ -1441,7 +1520,9 @@
       "key": "sway/sway_radius_stand_frac",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "key": "weapons/weapon_toz/sway/sway_radius_stand_frac",
+        "state": "set",
+        "value": 1
       },
       "tug": {
         "key": "weapons/weapon_toz/sway/sway_radius_stand_frac",
@@ -1514,7 +1595,13 @@
       "key": "ballistics/spread",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "key": "weapons/weapon_ump45/ballistics/spread",
+        "state": "set",
+        "value": [
+          0.4,
+          0.4,
+          0.4
+        ]
       },
       "tug": {
         "key": "weapons/weapon_ump45/ballistics/spread",
@@ -1546,7 +1633,9 @@
       "key": "sway/sway_radius_crouch_frac",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "key": "weapons/weapon_ump45/sway/sway_radius_crouch_frac",
+        "state": "set",
+        "value": 0.4
       },
       "tug": {
         "key": "weapons/weapon_ump45/sway/sway_radius_crouch_frac",
@@ -1559,7 +1648,9 @@
       "key": "sway/sway_radius_stand_frac",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "key": "weapons/weapon_ump45/sway/sway_radius_stand_frac",
+        "state": "set",
+        "value": 1
       },
       "tug": {
         "key": "weapons/weapon_ump45/sway/sway_radius_stand_frac",
@@ -1571,7 +1662,7 @@
   "schema_version": 1,
   "theaters": {
     "stock": {
-      "full": false,
+      "full": true,
       "merged_sha256": "3c191cbaf00f4821845bda84203169e9545d7e1784c0474825c1d82efcf7209d",
       "sha256": "20a058fcc09f7033589525757a34b98bfab0c15985c7161df79ee6dda6db2749"
     },
