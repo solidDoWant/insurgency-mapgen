@@ -1,0 +1,117 @@
+"""Judging the aim-distance test: does the engine spread the shots as the brain's aim rule says?
+
+The engine check draws the aim offsets of each wall distance with the brain's rule and the plugin fires
+one shot through each (``mapgen.build.engine_check``). ``aim_range.json`` gives, for each weapon and
+distance and on each axis, the shot count, the standard deviation of the measured angle
+(``measured_std``) and of the measured angle less the drawn offset (``residual_std``), and the rule's
+standard deviation ``aim_std``. A shot's angle is the drawn offset plus the weapon's own spread, so:
+
+- (a) at each distance, ``residual_std`` is the weapon's spread, the same angle at every distance. The
+  weapon's spread on an axis is the pooled residual deviation of all its distances.
+- (b) at each distance, ``measured_std`` is ``sqrt(aim_std**2 + weapon**2)``.
+
+Each comparison holds when the deviation lies inside a chi-square bound for its shot count: with ``n``
+shots of a normal error of deviation ``s``, ``n * std**2 / s**2`` (``std`` the population deviation the
+reader gives) follows a chi-square law with ``n - 1`` degrees of freedom. The bounds are a 95% interval
+for the whole document, split evenly over its comparisons (Bonferroni), so a correct engine fails the
+gate at most 5% of the time however many walls and axes it has. The quantiles use the Wilson-Hilferty
+approximation, within about 1% of the exact ones from 30 degrees of freedom up.
+
+A planned distance with fewer than ``MIN_SHOTS`` shots on its wall has no data and fails. The module
+uses only the standard library, as the engine gate does.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Mapping
+from statistics import NormalDist
+
+CONFIDENCE = 0.95
+MIN_SHOTS = 30
+AXES = ("yaw", "pitch")
+DECIMALS = 4
+
+
+def chi_square_quantile(p: float, freedom: int) -> float:
+    """The ``p`` quantile of a chi-square law with ``freedom`` degrees of freedom (Wilson-Hilferty)."""
+    z = NormalDist().inv_cdf(p)
+    k = float(freedom)
+    return k * (1.0 - 2.0 / (9.0 * k) + z * math.sqrt(2.0 / (9.0 * k))) ** 3
+
+
+def std_bounds(expected: float, shots: int, alpha: float) -> tuple[float, float]:
+    """The interval the population deviation of ``shots`` normal draws of deviation ``expected`` falls
+    in with probability ``1 - alpha``."""
+    low = chi_square_quantile(alpha / 2.0, shots - 1)
+    high = chi_square_quantile(1.0 - alpha / 2.0, shots - 1)
+    return expected * math.sqrt(max(low, 0.0) / shots), expected * math.sqrt(high / shots)
+
+
+def _number(row: Mapping[str, object], key: str) -> float:
+    value = row.get(key)
+    if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value):
+        raise ValueError(f"aim_range: {key} is not a number")
+    return float(value)
+
+
+def _axis(row: Mapping[str, object], axis: str, key: str) -> float:
+    values = row.get(axis)
+    if not isinstance(values, Mapping):
+        raise ValueError(f"aim_range: {axis} is not an object")
+    return _number(values, key)
+
+
+def check(document: Mapping[str, object]) -> dict[str, object]:
+    """The verdict on an ``aim_range.json``: one row per weapon, distance and axis, and ``pass``.
+
+    ``data`` is False when a planned distance has no group of at least ``MIN_SHOTS`` shots.
+    """
+    groups = document.get("groups")
+    planned = document.get("planned_distances")
+    if not isinstance(groups, list) or not all(isinstance(g, Mapping) for g in groups):
+        raise ValueError("aim_range: groups is not a list of objects")
+    if not isinstance(planned, list):
+        raise ValueError("aim_range: planned_distances is not a list")
+    usable = [g for g in groups if _number(g, "shots") >= MIN_SHOTS]
+    covered = {_number(g, "distance") for g in usable}
+    missing = sorted(float(d) for d in planned if float(d) not in covered)
+    data = bool(usable) and not missing
+    weapons = sorted({str(g.get("weapon")) for g in usable})
+    comparisons = 2 * len(AXES) * len(usable)
+    alpha = (1.0 - CONFIDENCE) / max(comparisons, 1)
+    rows: list[dict[str, object]] = []
+    for weapon in weapons:
+        own = sorted((g for g in usable if g.get("weapon") == weapon), key=lambda g: _number(g, "distance"))
+        total = sum(_number(g, "shots") for g in own)
+        for axis in AXES:
+            spread = math.sqrt(sum(_number(g, "shots") * _axis(g, axis, "residual_std") ** 2 for g in own) / total)
+            for group in own:
+                shots = int(_number(group, "shots"))
+                combined = math.hypot(_number(group, "aim_std"), spread)
+                for name, actual, expected in (
+                    ("residual", _axis(group, axis, "residual_std"), spread),
+                    ("measured", _axis(group, axis, "measured_std"), combined),
+                ):
+                    low, high = std_bounds(expected, shots, alpha)
+                    rows.append(
+                        {
+                            "weapon": weapon,
+                            "distance": _number(group, "distance"),
+                            "axis": axis,
+                            "check": name,
+                            "shots": shots,
+                            "actual": actual,
+                            "expected": round(expected, DECIMALS) + 0.0,
+                            "low": round(low, DECIMALS) + 0.0,
+                            "high": round(high, DECIMALS) + 0.0,
+                            "ok": low <= actual <= high,
+                        }
+                    )
+    return {
+        "data": data,
+        "missing": missing,
+        "alpha": alpha,
+        "pass": data and all(row["ok"] for row in rows),
+        "rows": rows,
+    }

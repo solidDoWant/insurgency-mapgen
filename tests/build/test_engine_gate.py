@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import math
+import random
 import re
 import subprocess
 import sys
@@ -12,9 +14,11 @@ from typing import Any
 import pytest
 
 from mapgen.build import engine_gate
+from mapgen.build.engine_check import AIM_RANGE_DISTANCES, AIM_RANGE_SEED, aim_range_document, draw_aim_offsets
 from mapgen.build.engine_gate import EXIT_QUEUED, QUEUED_MARK, is_renovate, main, pack_check, run_gate
 from mapgen.build.gateway import read_engine_check_upload
 from mapgen.build.plugin_source import source_sha256
+from mapgen.build.puppet_level0 import AimErrors
 from mapgen.build.remote import BuildQueuedError, Gateway, RemoteBuildError
 
 REPO = Path(__file__).resolve().parents[2]
@@ -362,3 +366,74 @@ def test_a_build_still_running_when_the_wait_ends_does_not_fail_the_stage_and_is
 def test_a_build_that_finishes_failed_fails_the_stage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _wait_ends(monkeypatch, Service("failed", **_files()))
     assert main(["--repo", str(_repo(tmp_path)), "--out", str(tmp_path / "out")]) == 1
+
+
+AIM_RANGE_GOLDEN = {
+    **GOLDEN,
+    "values": [{"name": "aim", "status": "known_failure"}, {"name": "aim_range", "status": "measured"}],
+}
+# The weapon's own spread on each axis in the synthetic logs, in degrees.
+WEAPON_SPREAD = 0.2
+
+
+def _aim_range_log(offsets: list[tuple[int, float, float]], seed: int = 7) -> list[str]:
+    """``aim_range`` lines of a stand-in engine: each bullet flies along the view toward the wall, turned
+    by the drawn offset plus a normal weapon spread of ``WEAPON_SPREAD``."""
+    noise = random.Random(seed)
+    lines = []
+    for distance, yaw, pitch in offsets:
+        drawn_yaw, drawn_pitch = round(yaw, 3), round(pitch, 3)
+        bullet_yaw = math.radians(90.0 + drawn_yaw + noise.gauss(0.0, WEAPON_SPREAD))
+        bullet_pitch = math.radians(drawn_pitch + noise.gauss(0.0, WEAPON_SPREAD))
+        x = distance * math.cos(bullet_pitch) * math.cos(bullet_yaw)
+        y = distance * math.cos(bullet_pitch) * math.sin(bullet_yaw)
+        z = 64.0 - distance * math.sin(bullet_pitch)
+        lines.append(
+            f"L 12/05/2026 - 10:00:00: mapgen_puppet aim_range uid=2 weapon=weapon_m4a1 distance={distance} "
+            f"drawn={drawn_yaw:.3f},{drawn_pitch:.3f} pos={x:.2f},{y:.2f},{z:.2f} eye=0.00,0.00,64.00 "
+            "view=0.00,90.00 t=1.00"
+        )
+    return lines
+
+
+def _aim_range_gate(tmp_path: Path, offsets: list[tuple[int, float, float]]) -> tuple[bool, list[str]]:
+    files = {**_files(), "aim_range.json": aim_range_document(_aim_range_log(offsets))}
+    repo = _repo(tmp_path)
+    (repo / "tests" / "fixtures" / "engine_golden.json").write_text(json.dumps(AIM_RANGE_GOLDEN))
+    said: list[str] = []
+    passed = run_gate(Service(**files), repo, tmp_path / "out", sleep=lambda _s: None, say=said.append)
+    return passed, said
+
+
+def test_offsets_drawn_by_the_brain_s_rule_pass_the_aim_range_gate(tmp_path: Path) -> None:
+    passed, said = _aim_range_gate(tmp_path, draw_aim_offsets())
+    assert passed, said
+    report = json.loads((tmp_path / "out" / "report.json").read_text())
+    assert {row["name"]: row["result"] for row in report["values"]}["aim_range"] == "ok"
+    assert len(report["aim_range"]["rows"]) == 2 * 2 * len(AIM_RANGE_DISTANCES)
+
+
+def _fixed_offsets() -> list[tuple[int, float, float]]:
+    return [(distance, 1.5, -1.5) for distance, _, _ in draw_aim_offsets()]
+
+
+def _fixed_spread_offsets() -> list[tuple[int, float, float]]:
+    # The aim error of one angle at every distance: what the brain drew before its error became an
+    # offset at the target.
+    errors = AimErrors(AIM_RANGE_SEED)
+    return [(d, *errors.error_for(0, ("aim_range", (d, i)), None)) for i, (d, _, _) in enumerate(draw_aim_offsets())]
+
+
+@pytest.mark.parametrize("offsets", [_fixed_offsets, _fixed_spread_offsets], ids=["fixed_angle", "fixed_spread"])
+def test_offsets_of_a_fixed_angle_at_every_distance_fail_the_aim_range_gate(tmp_path: Path, offsets: Any) -> None:
+    passed, said = _aim_range_gate(tmp_path, offsets())
+    assert not passed
+    assert any(line.startswith("FAIL aim_range: mismatch") for line in said), said
+    assert any(line.startswith("FAIL aim_range weapon_m4a1") for line in said), said
+
+
+def test_an_aim_range_wall_without_enough_shots_has_no_data(tmp_path: Path) -> None:
+    offsets = [o for o in draw_aim_offsets() if o[0] != AIM_RANGE_DISTANCES[-1]]
+    passed, said = _aim_range_gate(tmp_path, offsets)
+    assert not passed
+    assert any(line.startswith("FAIL aim_range: no_data") for line in said), said

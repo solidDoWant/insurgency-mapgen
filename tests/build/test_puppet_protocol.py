@@ -13,6 +13,8 @@ import networkx as nx
 import pytest
 from srctools import Keyvalues
 
+from mapgen.build.aim_range import read_aim_range
+from mapgen.build.engine_check import AIM_RANGE_OFFSETS
 from mapgen.build.measure import MAX_INVENTORY, read_measurements
 from mapgen.build.puppet_level0 import (
     BARREL_TRUST,
@@ -1992,3 +1994,49 @@ def test_every_weapon_gets_a_rack_try_for_each_source_and_input_and_the_kit_trie
     kit = _function(measure, "MeasureListKit")
     assert "MeasureMaxClip(weapon) > 0" in kit
     assert "g_kitCount < MEASURE_KIT_WEAPONS" in kit
+
+
+def test_the_aim_range_test_turns_each_shot_by_the_drawn_offset_and_logs_a_line_the_reader_takes() -> None:
+    measure = (PLUGIN.parent / "mapgen_measure.inc").read_text()
+    assert re.search(r'CreateConVar\("mapgen_puppet_measure_aim_range", "0"', measure)
+    begin = _function(measure, "MeasureBegin")
+    assert "bool wall = g_measureWall.BoolValue || range;" in begin
+    assert begin.index("MeasureLoadAimRange();") < begin.index("MeasureAddAimRange(weapons[w]);")
+
+    # The plugin reads the offsets where the engine check writes them, one "distance yaw pitch" a line.
+    folder = re.search(r'#define MEASURE_AIM_RANGE_FILE "([^"]+)"', measure)
+    assert folder is not None
+    assert f"addons/sourcemod/{folder.group(1)}" == AIM_RANGE_OFFSETS
+    load = _function(measure, "MeasureLoadAimRange")
+    assert "BuildPath(Path_SM, path, sizeof(path), MEASURE_AIM_RANGE_FILE);" in load
+    assert "g_rangeOffset[shots][0] = StringToFloat(parts[1]);" in load
+    assert "g_rangeOffset[shots][1] = StringToFloat(parts[2]);" in load
+    assert '"%s%d", MEASURE_AIM_RANGE_PREFIX, distance' in _function(measure, "MeasureAimRangeWall")
+    assert '#define MEASURE_AIM_RANGE_PREFIX "measure_aim_range_"' in measure
+
+    # Each shot turns the view toward the wall's centre by its offset: pitch by the second, yaw by the first.
+    view = _function(measure, "MeasureAimRangeView")
+    assert "angles[0] += g_rangeOffset[shot][1];" in view
+    assert "angles[1] += g_rangeOffset[shot][0];" in view
+    assert "MeasureAimRangeView(client, angles);" in _function(measure, "MeasureRunCmd")
+    act = _function(measure, "MeasureWallAct")
+    assert "GetGameTime() - g_rangeLastShot >= MEASURE_AIM_RANGE_GAP" in act
+    assert act.index("g_wallRounds = g_rangeCount[g_tryView[t]];") < act.index("if (g_measureShots >= g_wallRounds)")
+
+    damage = _function(measure, "MeasureAimRangeDamage")
+    line = re.search(r'LogToGame\("(mapgen_puppet aim_range [^"]*)"', damage)
+    assert line is not None
+    values = (2, "weapon_m4a1", 250, 1.5, -0.5, 6.54, 250.0, 64.0, 0.0, 0.0, 64.0, 0.0, 90.0, 1.0)
+    logged = line.group(1) % values
+    document = read_aim_range([f"L 12/05/2026 - 10:00:00: {logged}"])
+    assert document["groups"] == [
+        {
+            "weapon": "weapon_m4a1",
+            "distance": 250.0,
+            "shots": 1,
+            "yaw": {"measured_std": 0.0, "residual_std": 0.0},
+            "pitch": {"measured_std": 0.0, "residual_std": 0.0},
+        }
+    ]
+    assert "g_rangeOffset[shot][0], g_rangeOffset[shot][1]" in damage
+    assert "g_rangeView[0], g_rangeView[1]" in damage

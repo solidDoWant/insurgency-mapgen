@@ -11,13 +11,30 @@ The build service runs the check (`POST /engine-checks`, see [build-gateway.md](
 One round server takes too long to do every measurement. So `mapgen.build.engine_check` splits the check into runs on at most 3 round servers. The round servers play at the same time. These are the runs:
 
 - `measure-1` and `measure-2` do the measurement steps: the reloads, the slide and the rack of each weapon. They split the weapons, the jump try, the mantle try and the kit rack try between them, longest first, so each lane has about the same planned time (the cost table in `engine_check.py`). The log prints each step's game time (`phase step` lines).
-- `aim` does the aim test: 5 standing rounds for each weapon at 8 views (the yaws 0, 90, 180 and 270, at the pitches 0 and -20). The bullets strike the aim wall, a wall of `fixture_measure` that takes bullet damage. The plugin logs where each bullet strikes it. After it, `fire-control` does the fire-control test on the same round server, with 2 puppets. The target of that test is a point on a wall, because coop keeps every puppet on Security.
+- `aim` does the aim test: 5 standing rounds for each weapon at 8 views (the yaws 0, 90, 180 and 270, at the pitches 0 and -20). The bullets strike the aim wall, a wall of `fixture_measure` that takes bullet damage. The plugin logs where each bullet strikes it. After it, `aim-range` does the aim-distance test (next section), and then `fire-control` does the fire-control test on the same round server, with 2 puppets. The target of that test is a point on a wall, because coop keeps every puppet on Security.
+
+## The aim-distance test
+
+The aim-distance test checks the aim rule of the puppet brain in the engine. The aim offset is the angle that the brain adds to the view on purpose, so that a puppet misses like a person. The `aim-range` run uses one weapon: the first rifle of the weapon table, or the first weapon if the table has no rifle.
+
+1. The check draws 60 aim offsets for each wall distance: 250, 500, 1000, 2000 and 3000 units. It uses the seeded `AimErrors` of the brain, so the offsets follow `mapgen.sim.limits.aim_spread_at`. The plugin does not have its own copy of the rule. So, if the rule of the brain changes, the check sees it.
+2. The run writes the offsets to `addons/sourcemod/data/mapgen_aim_range.txt` on its round server, one `distance yaw pitch` line for each shot.
+3. The plugin stands the puppet at the `measure_aim_range` station of `fixture_measure`. For each wall, it turns the view from the centre of the wall by each offset, and fires one shot. It waits 0.5 game seconds between shots, so that the recoil of the last shot is gone. Each bullet on the wall gives one `aim_range` line (see [`puppet-protocol.md`](puppet-protocol.md), "Aim range line").
+
+`aim_range.json` comes only from the `aim-range` run. For each distance and axis, it holds the spread of the measured angles (`measured_std`), the spread of the measured angle less the drawn offset (`residual_std`), the shot count, and the spread of the rule (`aim_std`). It also lists the planned distances.
+
+Each angle is the drawn offset plus the spread of the weapon. So `mapgen.build.aim_range_check` does two comparisons at each distance, on each axis:
+
+- (a) `residual_std` is the spread of the weapon. The spread of the weapon is the same angle at every distance. The check takes it from the residuals of all distances together.
+- (b) `measured_std` is `sqrt(aim_std² + weapon spread²)`.
+
+A comparison passes when the value is inside a chi-square bound for the shot count. This bound is the range that the standard deviation of that many normal shots falls in, 95% of the time. The 95% is for the whole check: the check splits it over its 20 comparisons. So a correct engine fails the check 5% of the time at most. With 60 shots, the bound is about 26% under to 29% over the expected value. A distance with fewer than 30 shots on its wall has no data.
 
 Every run plays at `host_timescale 4`. The plugin measures in game time, so the values do not change with the timescale.
 
 Before the round starts, each run sends `log on` and `sv_logecho 1` to the server. The plugin writes its measurement lines only to the game log. Without `log on`, the server drops them. `sv_logecho 1` copies them to the console, which the run reads.
 
-`measure.json` comes from the lines of all runs. `aim.json` comes only from the `aim` run, because the other runs do not fire at fixed views.
+`measure.json` comes from the lines of all runs. `aim.json` comes only from the `aim` run, because the other runs do not fire at fixed views. `aim_range.json` comes only from the `aim-range` run.
 
 The weapons that the check measures, and their weapon classes, are the `weapons` table of `tests/fixtures/engine_golden.json`. The table holds at most 8 weapons, because the `aim` run gives all of them to one round server.
 
@@ -121,6 +138,8 @@ You need the game log of a measurement run on `fixture_measure` and the weapon c
    python -m mapgen.build.golden measure.json --aim aim.json --golden tests/fixtures/engine_golden.json --out report.json
    ```
 
+To compare the aim-distance test too, add `--aim-range aim_range.json`. Use the `aim_range.json` of the build service: it holds the spread of the rule, which the log does not.
+
 The comparator exits with 0 when the check passes, 1 when it fails, and 2 when it cannot read an input. For each failing value, it writes one line with the name, the result, the expected value and the value it got.
 
 ## Read the report
@@ -137,6 +156,7 @@ The comparator exits with 0 when the check passes, 1 when it fails, and 2 when i
 - `slide.VARIANT.GROUND.WEAPON.distance`, `.seconds`, `.start_speed`, `.end_speed`, `.eye`, `.crouch_eye`, `.stance_end`, `.fires`, `.aims` and `.state`: the slide tries (see [`puppet-protocol.md`](puppet-protocol.md), "Measurement lines").
 - `slide_thresholds.sprint.shortest_slid`, `slide_thresholds.sprint.longest_failed`, `slide_thresholds.gap.shortest_slid` and `slide_thresholds.gap.longest_failed`: the shortest sprint and the shortest pause between slides that gave a slide, and the longest ones that did not.
 - `rack.WEAPON.SOURCE.VARIANT.ready`, `.shot` and `.first_shot`, `rack_extra.WEAPON.SOURCE.draw_seconds` and `.fire_seconds`, and `rack_kit.SOURCE.KIT.weapons` and `.seconds`: the rack tries (see [`puppet-protocol.md`](puppet-protocol.md), "Measurement lines").
+- `aim_range`: the aim-distance test. It is right when both comparisons pass at every distance and on both axes. If `aim_range.json` has a planned distance with fewer than 30 shots, the result is `no_data`. The report holds each comparison under `aim_range.rows`, and the gate writes a `FAIL aim_range` line for each comparison that failed.
 - `aim`: the aim test. It is right when `aim.json` passes. The check plans one group for each weapon and each of the 8 views. If a planned group has no bullet on the aim wall, `aim.json` lists it in `missing` and the result is `no_data`.
 
 The result is one of these:

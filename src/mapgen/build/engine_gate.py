@@ -63,6 +63,7 @@ THEATER_REPORT_FILE = "theater_compare.json"
 SUMMARY_FILE = "summary.json"
 MEASURE_FILE = "measure.json"
 AIM_FILE = "aim.json"
+AIM_RANGE_FILE = "aim_range.json"
 
 
 def is_renovate(sender: str) -> bool:
@@ -189,11 +190,20 @@ def run_gate(
         say(f"FAIL: the check returned no {MEASURE_FILE}")
         return False
     golden_values = golden._load(repo / GOLDEN_FILE)
-    report = golden.compare(golden_values, measure, _load(out / AIM_FILE))
+    report = golden.compare(golden_values, measure, _load(out / AIM_FILE), _load(out / AIM_RANGE_FILE))
     (out / REPORT_FILE).write_text(golden.to_json(report), encoding="utf-8")
     for row in report["values"]:  # type: ignore[attr-defined]
         mark = "FAIL" if row["result"] in golden.FAILING else "    "
         say(f"{mark} {row['name']}: {row['result']} (expected {row['expected']}, got {row['actual']})")
+    verdict = report.get("aim_range")
+    rows = verdict.get("rows", []) if isinstance(verdict, dict) else []
+    for row in rows:
+        if not row["ok"]:
+            say(
+                f"FAIL aim_range {row['weapon']} {row['distance']:g} {row['axis']} {row['check']}: "
+                f"std {row['actual']} outside {row['low']}..{row['high']} (expected {row['expected']}, "
+                f"{row['shots']} shots)"
+            )
     if not report["pass"]:
         passed = False
         say("FAIL: the results do not match the golden values")
