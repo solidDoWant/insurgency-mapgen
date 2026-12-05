@@ -562,7 +562,7 @@ class BuildActivities:
             )
         except OSError as exc:
             raise infrastructure(f"could not prepare the server clone: {exc}") from exc
-        result = PlaytestResult(status="ok", patch_version=pt.patch_version(root))
+        result = PlaytestResult(status="ok", patch_version=pt.patch_version(root), theater=pt.theater_record(root))
         nav = await self.make_nav(request, folder, result)
         if nav is None:
             if result.status == "ok":
@@ -592,7 +592,7 @@ class BuildActivities:
             raise ApplicationError(str(exc), non_retryable=True) from exc
         folder = self.folder(request.build_id)
         root = self.paths.server_root
-        result = PlaytestResult(status="ok", patch_version=pt.patch_version(root))
+        result = PlaytestResult(status="ok", patch_version=pt.patch_version(root), theater=pt.theater_record(root))
         if not pt.stock_map_present(root, request.map_name):
             result.status = "unknown_map"
             result.errors.append(f"{request.map_name} is not a stock map with a nav in the server clone")
