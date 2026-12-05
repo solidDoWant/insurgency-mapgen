@@ -15,7 +15,7 @@ The test uses no game files and no corpus.
 
 ## Run it
 
-The fixture map is in `tests/fixtures/fixture_checkpoint/` of the repository. The builder image has no `tests/` folder. Copy that one folder to the pool, and pass its parent folder:
+The fixture map is in `tests/fixtures/fixture_checkpoint/` of the repository. Get it from a checkout of the same commit that built the image. The builder image has no `tests/` folder. Copy that one folder to the pool, and pass its parent folder:
 
 ```
 mapgen sim smoke --fixtures /path/to/tests/fixtures
@@ -43,4 +43,4 @@ Send the printed line with your report. A pass on the pool means that a full cal
 
 ## In CI
 
-The CI stage `calibrate-smoke` runs the same test (`make test-smoke-py`) on pushes to `master` and on pull requests with the `ci:full` label. See [the CI fast lane](../dev/ci-fast-lane.md).
+The CI stage `calibrate-smoke` runs the same test (`make test-smoke-py`) with a wall-time budget of 90 seconds on pushes to `master` and on pull requests with the `ci:full` label. See [the CI fast lane](../dev/ci-fast-lane.md).
