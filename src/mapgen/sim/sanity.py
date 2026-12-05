@@ -170,7 +170,8 @@ def sanity_tick(
     free = ~jnp.isfinite(xy).all(axis=1) | ~alive
     gap = jnp.sqrt(((xy - own["anchor"]) ** 2).sum(axis=1))
     stayed = gap <= t.idle_radius  # NaN (the first tick) is not "stayed"
-    still = alive & stayed & ~seeing & ~holding & ~free
+    # With a team dead no agent has an enemy to see, so standing about is not a fault of the agent.
+    still = alive & stayed & ~seeing & ~holding & ~free & both
     idle_run = jnp.where(still, own["idle_run"] + 1, 0)
     anchor = jnp.where(still[:, None], own["anchor"], xy)
     idle_now = live & (idle_run > t.idle_ticks)

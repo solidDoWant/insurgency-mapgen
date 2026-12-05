@@ -102,6 +102,13 @@ def test_an_agent_that_stays_put_and_sees_nobody_is_idle_after_thirty_seconds() 
     assert _play(32, make)["idle"] is True
 
 
+def test_idle_time_after_a_team_is_dead_is_not_counted() -> None:
+    def make(tick: int) -> dict[str, Any]:
+        return {**_moving(tick), "position": _inputs()["position"], "alive": jnp.asarray([0, 0, 1, 1], bool)}
+
+    assert _play(60, make)["idle"] is False
+
+
 def test_an_agent_that_sees_an_enemy_or_holds_is_not_idle() -> None:
     def seeing(tick: int) -> dict[str, Any]:
         return {**_moving(tick), "position": _inputs()["position"], "seeing": jnp.ones(4, bool)}
