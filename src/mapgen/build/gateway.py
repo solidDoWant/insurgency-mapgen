@@ -200,6 +200,7 @@ class BuildOptions(pydantic.BaseModel):
     puppets_insurgent: int = pydantic.Field(default=0, ge=0, le=PUPPETS_MAX)
     puppet_fire: bool = True
     puppet_hold: bool = False
+    puppet_rack: bool = True
     puppet_intents: bool = False
     puppet_strategy: dict[str, float] | None = None
 
@@ -261,6 +262,7 @@ class BaselineRequest(pydantic.BaseModel):
     puppets_insurgent: int = pydantic.Field(default=0, ge=0, le=PUPPETS_MAX)
     puppet_fire: bool = True
     puppet_hold: bool = False
+    puppet_rack: bool = True
     puppet_intents: bool = False
     puppet_strategy: dict[str, float] | None = None
 
@@ -684,6 +686,7 @@ async def _post_baseline(request: web.Request) -> web.Response:
         puppets_insurgent=baseline.puppets_insurgent,
         puppet_fire=baseline.puppet_fire,
         puppet_hold=baseline.puppet_hold,
+        puppet_rack=baseline.puppet_rack,
         puppet_intents=baseline.puppet_intents,
         puppet_strategy=baseline.puppet_strategy,
     )
@@ -754,6 +757,26 @@ async def _post_engine_check(request: web.Request) -> web.Response:
     return _json({"build_id": build_id, "state": "queued"}, 202)
 
 
+def _puppet_record(build: BuildInput) -> dict[str, object]:
+    """The puppet options of ``request.json``: each one only when it differs from its default."""
+    stored: dict[str, object] = {}
+    if build.puppets:
+        stored["puppets"] = build.puppets
+    if build.puppets_insurgent:
+        stored["puppets_insurgent"] = build.puppets_insurgent
+    if not build.puppet_fire:
+        stored["puppet_fire"] = False
+    if build.puppet_hold:
+        stored["puppet_hold"] = True
+    if not build.puppet_rack:
+        stored["puppet_rack"] = False
+    if build.puppet_intents:
+        stored["puppet_intents"] = True
+    if build.puppet_strategy is not None:
+        stored["puppet_strategy"] = build.puppet_strategy
+    return stored
+
+
 async def _start(
     request: web.Request, workflow: str, folder: Path, build: BuildInput, kind: BuildKind = "build"
 ) -> web.Response:
@@ -779,18 +802,7 @@ async def _start(
         stored["director_cache_range"] = build.director_cache_range
         stored["director_cache_seconds"] = build.director_cache_seconds
         stored["director_security_bots"] = build.director_security_bots
-    if build.puppets:
-        stored["puppets"] = build.puppets
-    if build.puppets_insurgent:
-        stored["puppets_insurgent"] = build.puppets_insurgent
-    if not build.puppet_fire:
-        stored["puppet_fire"] = False
-    if build.puppet_hold:
-        stored["puppet_hold"] = True
-    if build.puppet_intents:
-        stored["puppet_intents"] = True
-    if build.puppet_strategy is not None:
-        stored["puppet_strategy"] = build.puppet_strategy
+    stored.update(_puppet_record(build))
     if kind != "build":
         stored["kind"] = kind
     (folder / REQUEST_FILE).write_text(json.dumps(stored, indent=2, sort_keys=True) + "\n")

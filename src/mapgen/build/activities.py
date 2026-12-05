@@ -885,6 +885,7 @@ class BuildActivities:
                     brain.url,
                     PUPPET_AIM_KNOBS.convar_lines(),
                     insurgent_count=request.puppets_insurgent,
+                    rack=request.puppet_rack,
                 )
                 result.puppet_aim = puppet_aim(request)
                 result.files.append(recording_name(number))

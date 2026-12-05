@@ -112,6 +112,8 @@ class BuildInput:
     puppet_fire: bool = True
     # True keeps the puppets where they spawn, with fire off.
     puppet_hold: bool = False
+    # True makes each puppet rack its firearms after a spawn or a resupply before it moves on.
+    puppet_rack: bool = True
     # True plays the puppets through the layered skills; the plugin runs their level-0 intents every tick.
     puppet_intents: bool = False
     # An attackers' genome of the co-evolution, by parameter name; the puppets replay that strategy (layered skills).
@@ -165,6 +167,7 @@ class PlaytestInput:
     puppets_insurgent: int = 0
     puppet_fire: bool = True
     puppet_hold: bool = False
+    puppet_rack: bool = True
     puppet_intents: bool = False
     puppet_strategy: dict[str, float] | None = None
     from_build: str | None = None

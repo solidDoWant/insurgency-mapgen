@@ -246,6 +246,7 @@ async def _play(activity: str, build: BuildInput, summary: BuildSummary) -> None
         puppets_insurgent=build.puppets_insurgent,
         puppet_fire=build.puppet_fire,
         puppet_hold=build.puppet_hold,
+        puppet_rack=build.puppet_rack,
         puppet_intents=build.puppet_intents,
         puppet_strategy=build.puppet_strategy,
         from_build=build.from_build,

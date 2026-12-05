@@ -202,7 +202,12 @@ mapgen_puppet hit uid=U victim=V victim_team=T damage=D hitgroup=G weapon=W t=S
 
 ## Rack line
 
-The first draw of a weapon that the game gave or resupplied racks the weapon (see Racking in [the mechanics inventory](../design/game-mechanics.md)). After a spawn and after a resupply, the puppet draws each of its weapons in turn and waits until the weapon can fire. For each weapon it racks, the plugin writes one line:
+The first draw of a weapon that the game gave or resupplied racks the weapon (see Racking in [the mechanics inventory](../design/game-mechanics.md)). A press of fire does not start the rack and does not make it shorter. So the puppet racks by drawing, not by firing. The ConVar `mapgen_puppet_rack` (the build option `puppet_rack`) turns the rack on or off. It is on by default. With the rack on, the plugin starts a rack for a puppet at two times:
+
+- When the game spawns the puppet on its team (`player_spawn`).
+- When the puppet sends `inventory_resupply`. The brain has no resupply command now, so in a puppet round only the spawn starts a rack.
+
+The rack starts at the next user command of the puppet. The plugin lists the firearms of the puppet: the weapons with a magazine, the active one first. It switches to each firearm in turn and waits until that firearm can fire (`m_flNextPrimaryAttack`). Then it switches back to the first firearm. During the rack the puppet stands still and does not fire, whatever the brain commands. A firearm that cannot fire 6 game seconds after its draw is skipped and gets no line. If the puppet has no firearm 2 game seconds after the start, the rack ends. A death ends the rack. The measurement puppet never racks this way, because it runs its own draws. For each firearm it racks, the plugin writes one line:
 
 ```
 mapgen_puppet rack uid=U weapon=W t=S
