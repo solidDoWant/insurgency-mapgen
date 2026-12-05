@@ -14,6 +14,7 @@ compiles the VMFs; see the admin docs.
 
 from __future__ import annotations
 
+import math
 import sys
 from collections.abc import Callable, Iterable
 from pathlib import Path
@@ -239,6 +240,20 @@ AIM_WALL_DISTANCE = 128
 # Too much health for the bullets of a run to break the wall, which must keep taking their damage.
 AIM_WALL_HEALTH = 1000000
 
+# The aim-distance station and its five walls. The station stands on a pedestal so a shot that spreads
+# downward still meets the wall before the floor. Each wall is a slab facing south, centred on the point
+# AIM_RANGE_STATION + AIM_RANGE_EYE units up that lies exactly `distance` units from the eye on the given
+# bearing (degrees from north, positive to the east). The bearings keep the walls from hiding one another.
+MEASURE_CEILING = 400
+AIM_RANGE_STATION = (-900, 1400, 136)
+AIM_RANGE_EYE = 64
+AIM_RANGE_PEDESTAL = 128
+AIM_RANGE_WALLS = ((250, 50), (500, -50), (1000, 20), (2000, -20), (3000, 0))
+# A wall's half-size: the tangent of the 1.5 degree spread cap plus 1 degree of weapon spread, with a
+# 96 unit minimum for the near walls, which a slanted view meets at an angle.
+AIM_RANGE_SPREAD_DEGREES = 2.5
+AIM_RANGE_MIN_HALF = 96
+
 
 # The slide lanes, west of the other stations, along +x. measure_slide starts a flat lane long enough for
 # a sprint, a slide, a pause and a second sprint and slide. The slope lane runs flat to SLIDE_RAMP_X0,
@@ -291,10 +306,35 @@ def aim_wall(vmf: VMF) -> None:
     x, y, _ = AIM_STATION
     d, t = AIM_WALL_DISTANCE, THICK
     lo_x, hi_x, lo_y, hi_y = x - d - t, x + d + t, y - d - t, y + d + t
-    box(vmf, (lo_x, lo_y, 0), (x - d, hi_y, 256), ent=ent)
-    box(vmf, (x + d, lo_y, 0), (hi_x, hi_y, 256), ent=ent)
-    box(vmf, (lo_x, lo_y, 0), (hi_x, y - d, 256), ent=ent)
-    box(vmf, (lo_x, y + d, 0), (hi_x, hi_y, 256), ent=ent)
+    box(vmf, (lo_x, lo_y, 0), (x - d, hi_y, MEASURE_CEILING), ent=ent)
+    box(vmf, (x + d, lo_y, 0), (hi_x, hi_y, MEASURE_CEILING), ent=ent)
+    box(vmf, (lo_x, lo_y, 0), (hi_x, y - d, MEASURE_CEILING), ent=ent)
+    box(vmf, (lo_x, y + d, 0), (hi_x, hi_y, MEASURE_CEILING), ent=ent)
+
+
+def aim_range(vmf: VMF) -> None:
+    """The aim-distance station, its pedestal and five `func_breakable` walls named `measure_aim_range_<n>`."""
+    sx, sy, sz = AIM_RANGE_STATION
+    vmf.create_ent("info_target", origin=f"{sx} {sy} {sz}", angles="0 90 0", targetname="measure_aim_range")
+    box(vmf, (sx - 32, sy - 32, 0), (sx + 32, sy + 32, AIM_RANGE_PEDESTAL))
+    eye_z = sz + AIM_RANGE_EYE
+    for distance, bearing in AIM_RANGE_WALLS:
+        half = max(AIM_RANGE_MIN_HALF, math.ceil(distance * math.tan(math.radians(AIM_RANGE_SPREAD_DEGREES))))
+        dx = round(distance * math.sin(math.radians(bearing)))
+        dy = round(math.sqrt(distance**2 - dx**2))
+        cx, wall_y = sx + dx, sy + dy
+        ent = vmf.create_ent(
+            "func_breakable",
+            targetname=f"measure_aim_range_{distance}",
+            health=str(AIM_WALL_HEALTH),
+            material="4",
+            spawnflags="0",
+            minhealthdmg="0",
+            physdamagescale="0",
+            nodamageforces="1",
+        )
+        low_z = max(0, eye_z - half)
+        box(vmf, (cx - half, wall_y, low_z), (cx + half, wall_y + THICK, eye_z + half), ent=ent)
 
 
 def measure_room() -> tuple[VMF, str]:
@@ -309,11 +349,12 @@ def measure_room() -> tuple[VMF, str]:
     north of its station.
     The slide stations (`SLIDE_STATIONS`) stand in the west part of the hall, with the ramp of the slope lane.
     """
-    vmf = new_map((-2048, -1248, 0), (256, 1248, 256))
+    vmf = new_map((-2048, -1248, 0), (256, 4600, MEASURE_CEILING))
     vmf.create_ent("info_target", origin="-448 0 8", angles="0 0 0", targetname="measure_jump")
     x, y, z = AIM_STATION
     vmf.create_ent("info_target", origin=f"{x} {y} {z}", angles="0 0 0", targetname="measure_reload")
     aim_wall(vmf)
+    aim_range(vmf)
     for name, x, y, z in FIRE_CONTROL_STATIONS:
         vmf.create_ent("info_target", origin=f"{x} {y} {z}", angles="0 0 0", targetname=name)
     box(vmf, *FIRE_CONTROL_WALL)
