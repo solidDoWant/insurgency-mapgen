@@ -5,6 +5,7 @@ from __future__ import annotations
 import gc
 import json
 import math
+import os
 import re
 from dataclasses import asdict, replace
 from pathlib import Path
@@ -21,7 +22,6 @@ from mapgen.sim.calibrate import (
     CalibrationError,
     MapInput,
     calibrate,
-    candidate_bytes,
     distributions,
     emd,
     engine_round,
@@ -40,7 +40,7 @@ from mapgen.sim.calibrate import (
     write_fit,
     write_timing,
 )
-from mapgen.sim.jaxbatch import clear_loop_cache, loop_traces
+from mapgen.sim.jaxbatch import clear_loop_cache, loop_bytes, loop_traces
 from mapgen.sim.jaxplay import play_together
 from mapgen_trace.record import RoundRecord
 from tests.sim.support import OPEN_AIR
@@ -630,8 +630,8 @@ def test_the_fit_sizes_each_chunk_from_the_budget_read_before_it_and_logs_it(
     maps = build(tmp_path)[1:2]
     spreads = {m.name: {"occupancy": 2.0, "kills": 3.0, "lifetimes": 5.0, "objective_times": 7.0} for m in maps}
     population = np.array([[lo + (hi - lo) * share for _, lo, hi in PARAMETERS] for share in (0.1, 0.3, 0.5, 0.7, 0.9)])
-    # What XLA plans for the map's loop with one candidate, read before any batch is played.
-    one = candidate_bytes(maps[0], [population[0]], rounds=2, seed=2)
+    # What the fit estimates for each candidate of the population, read before any batch is played.
+    one = calibrate_module.candidate_estimate(maps[0], list(population), rounds=2, seed=2)
     reads: list[int] = []
 
     def budget() -> int:
@@ -661,8 +661,8 @@ def test_no_fit_batch_holds_more_candidates_than_the_budget_holds_at_the_estimat
     maps = build(tmp_path)[1:3]
     spreads = {m.name: {"occupancy": 2.0, "kills": 3.0, "lifetimes": 5.0, "objective_times": 7.0} for m in maps}
     population = np.array([[lo + (hi - lo) * share for _, lo, hi in PARAMETERS] for share in (0.1, 0.3, 0.5, 0.7, 0.9)])
-    ones = {m.name: candidate_bytes(m, [population[0]], rounds=2, seed=2) for m in maps}
-    # Room for exactly three candidates of the larger map at its one-candidate need, and not for four.
+    ones = {m.name: calibrate_module.candidate_estimate(m, list(population), rounds=2, seed=2) for m in maps}
+    # Room for exactly three candidates of the larger map at its estimate, and not for four.
     budget = 3 * max(ones.values()) + 1
     loss = fit_loss(maps, spreads, rounds=2, seed=2, budget=lambda: budget)
     capsys.readouterr()
@@ -672,7 +672,7 @@ def test_no_fit_batch_holds_more_candidates_than_the_budget_holds_at_the_estimat
         m.name: [int(line.split("chunk of ")[1].split(",")[0]) for line in lines if f"fit: {m.name} " in line]
         for m in maps
     }
-    # Each map's first batch follows its one-candidate need, and no batch holds more than the budget allows.
+    # Each map's first batch follows its estimate, and no batch holds more than the budget allows.
     assert all(s[0] == 3 for s in sizes.values())
     assert all(size <= 3 for s in sizes.values() for size in s)
 
@@ -684,8 +684,9 @@ def test_a_map_is_released_only_when_the_budget_cannot_also_hold_the_next_map(
     spreads = {m.name: {"occupancy": 2.0, "kills": 3.0, "lifetimes": 5.0, "objective_times": 7.0} for m in maps}
     population = np.array(_candidates()).T
     # The second map is not played yet when the first is scored, so it needs what XLA plans for its loop with
-    # one candidate, for each of the two candidates.
-    needed = 2 * candidate_bytes(maps[1], [population[:, 0]], rounds=2, seed=2)
+    # the population's estimate for each of its candidates.
+    each = calibrate_module.candidate_estimate(maps[1], list(population.T), rounds=2, seed=2)
+    needed = each * population.shape[1]
 
     def first_scored(budget: int) -> str:
         fit_loss(maps, spreads, rounds=2, seed=2, budget=lambda: budget)(population)
@@ -731,10 +732,11 @@ def test_the_fit_losses_are_identical_when_its_loops_are_compiled_ahead_in_paral
     assert len({float(v) for v in ahead}) == 3
     lines = [line.split("] ", 1)[1] for line in capsys.readouterr().err.splitlines()]
     first_played = next(i for i, line in enumerate(lines) if line.startswith("calibrate: fit: "))
-    # Every map's loops (for one candidate, which gives its estimate, and for its first batch) were compiled
-    # before the first map played, and none when the maps ran.
+    # Every map's loops (for one and two candidates, which give its estimate, and for its first batch) were
+    # compiled before the first map played, and none when the maps ran. A map's loop of the same shapes as an
+    # earlier one is not compiled again, so the count is a range.
     compiled = [i for i, line in enumerate(lines) if line.startswith("calibrate: compiled ")]
-    assert len(compiled) == 2 * len(maps)
+    assert 2 * len(maps) <= len(compiled) <= 3 * len(maps)
     assert all(i < first_played for i in compiled)
     assert any(line.startswith("calibrate: compile ahead: budget ") for line in lines[:first_played])
 
@@ -872,7 +874,7 @@ def test_the_fit_logs_the_maps_it_scores_at_once_and_each_map_start_and_end(
     maps = build(tmp_path)[1:4]
     chosen_line = (
         r"calibrate: fit: scoring \d of 3 maps at once \(chosen; \d+ cores, 2 threads per map, "
-        r"budget \d+ MiB, population estimates largest first \[\d+, \d+, \d+\] MiB\)"
+        r"budget \d+ MiB, populations as estimate/measured, largest first \[\d+/-, \d+/-, \d+/-\] MiB\)"
     )
     for concurrency, expected in (
         (1, r"calibrate: fit: scoring 1 of 3 maps at once \(forced\)"),
@@ -1058,3 +1060,69 @@ def test_the_command_reports_a_mismatched_fit_file_as_an_error_not_a_traceback(
     assert "parameter list changed" in capsys.readouterr().err
     fit.write_text("{")
     assert main(["sim", "calibrate", str(tmp_path), "--fit-from", str(fit), "--out", str(tmp_path / "r.json")]) == 1
+
+
+MIB = 2**20
+
+
+def _fit_two_generations(
+    maps: list[MapInput],
+    concurrency: int | None,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    growth: int = 4 * MIB,
+) -> tuple[list[bytes], list[str]]:
+    """Two populations scored on a fit whose memory readings are set by the test: XLA plans 100 MiB for a
+    candidate, and the process's peak memory grows 4 MiB for each candidate of a map's batch."""
+    monkeypatch.setattr(calibrate_module, "candidate_bytes", lambda *a, **k: 100 * MIB)
+    monkeypatch.setattr(calibrate_module, "resident_bytes", lambda: 0)
+    monkeypatch.setattr(calibrate_module, "loop_bytes", lambda batches: 100 * MIB * len(batches))
+    monkeypatch.setattr(calibrate_module, "peak_bytes", lambda: growth * 3)
+    spreads = {m.name: {"occupancy": 2.0, "kills": 3.0, "lifetimes": 5.0, "objective_times": 7.0} for m in maps}
+    population = np.array([[lo + (hi - lo) * share for _, lo, hi in PARAMETERS] for share in (0.1, 0.5, 0.9)]).T
+    capsys.readouterr()
+    loss = fit_loss(maps, spreads, rounds=2, seed=2, budget=lambda: 400 * MIB, concurrency=concurrency)
+    values = [loss(population).tobytes(), loss(population).tobytes()]
+    lines = [line.split("] ", 1)[1] for line in capsys.readouterr().err.splitlines()]
+    return values, [line for line in lines if line.startswith("calibrate: fit: scoring ")]
+
+
+def test_the_fit_scores_more_maps_at_once_once_the_measured_memory_fits_the_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    maps = build(tmp_path)[1:4]
+    _, chosen = _fit_two_generations(maps, None, monkeypatch, capsys)
+    cores = len(os.sched_getaffinity(0)) // calibrate_module.FIT_MAP_THREADS
+    assert len(chosen) == 2
+    # The estimates (300 MiB for a population) hold one map in the 400 MiB budget; the measure (4 MiB a candidate,
+    # 3 candidates, with the margin) holds all three.
+    assert "scoring 1 of 3 maps at once (chosen" in chosen[0]
+    assert "[300/-, 300/-, 300/-] MiB" in chosen[0]
+    assert f"scoring {min(3, cores)} of 3 maps at once (chosen" in chosen[1]
+    assert "[15/15, 15/15, 15/15] MiB" in chosen[1]
+
+
+def test_the_fit_loss_is_identical_when_the_maps_at_once_change_between_generations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    maps = build(tmp_path)[1:4]
+    changing, _ = _fit_two_generations(maps, None, monkeypatch, capsys)
+    alone, _ = _fit_two_generations(maps, 1, monkeypatch, capsys)
+    assert changing == alone
+
+
+def test_a_map_whose_batches_stay_under_an_earlier_peak_keeps_its_estimate_and_is_not_planned_at_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    maps = build(tmp_path)[1:4]
+    _, chosen = _fit_two_generations(maps, None, monkeypatch, capsys, growth=0)
+    assert "scoring 1 of 3 maps at once (chosen" in chosen[1]
+    assert "[300/-, 300/-, 300/-] MiB" in chosen[1]
+
+
+def test_the_estimate_for_a_population_is_the_plan_of_that_population_within_the_margin(tmp_path: Path) -> None:
+    item = build(tmp_path)[1]
+    vectors = [np.array([lo + (hi - lo) * share for _, lo, hi in PARAMETERS]) for share in (0.2, 0.5, 0.8)]
+    plan = loop_bytes([p.batch for p in calibrate_module._prepare_many(item, vectors, rounds=2, seed=2)])
+    estimate = calibrate_module.candidate_estimate(item, vectors, rounds=2, seed=2)
+    assert plan <= estimate * len(vectors) <= calibrate_module.CONCURRENCY_SAFETY * plan
