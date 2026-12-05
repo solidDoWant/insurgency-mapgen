@@ -53,7 +53,7 @@ from mapgen.sim.intent import PRIMITIVES, Intent, Primitive
 from mapgen.sim.jaxlayered import JaxLayeredAttackerFactory
 from mapgen.sim.jaxmotor import idle_intents
 from mapgen.sim.jaxscripted import JaxScriptedAttackerFactory, JaxTeamPolicy
-from mapgen.sim.map import SimMap
+from mapgen.sim.map import MAX_RANGE, SimMap
 from mapgen.sim.policy import (
     AimAgent,
     AimPoint,
@@ -739,3 +739,23 @@ def test_a_puppet_standing_on_an_area_its_stage_lost_walks_off_to_a_neighbour_th
     neighbours = {tuple(sim.graph().nodes[a]["position"]) for a in (1, 6)}
     assert targets
     assert set(targets) <= neighbours
+
+
+def _far_requests(distance: float) -> list[bytes]:
+    """The usual round, with the enemy `distance` units ahead of the puppet that sees it."""
+    out = []
+    for i in range(80):
+        t = round(0.1 * (i + 1), 1)
+        seen = _observation(12, t, 50.0 + i, 30 <= i < 45)
+        if seen.enemies:
+            seen = replace(seen, enemies=(Contact(90, (50.0 + i + distance, 100.0, 0.0)),))
+        out.append(write_request(PuppetStep(ATTACK, t, (seen, _observation(13, t, 60.0 + i, False)))))
+    return out
+
+
+@pytest.mark.parametrize(("distance", "aimed"), [(MAX_RANGE, AimAgent(90)), (MAX_RANGE + 1.0, None)])
+def test_a_puppet_ignores_an_enemy_beyond_the_simulators_sight_range(distance: float, aimed: AimAgent | None) -> None:
+    brain = PuppetBrain(two_route_map(), JaxScriptedAttackerFactory(), SEED)
+    answers = [read_response(brain.handle(body)) for body in _far_requests(distance)]
+
+    assert answers[40][0].aim == aimed
