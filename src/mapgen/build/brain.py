@@ -158,7 +158,8 @@ def within_sight_range(observation: Observation) -> Observation:
 
     The plugin reports every enemy a trace reaches, at any distance, but the simulator's visibility matrix
     links no areas more than `MAX_RANGE` apart, so its policies never meet such an enemy. A puppet that
-    kept one would stop to aim at it, as no simulated agent does."""
+    kept one would stop to aim at it, as no simulated agent does. This keeps puppets and simulator consistent;
+    it is not a limit on human players, and a longer range is raised in `MAX_RANGE` for both together."""
     near = tuple(c for c in observation.enemies if math.dist(observation.position, c.position) <= MAX_RANGE)
     return observation if near == observation.enemies else replace(observation, enemies=near)
 
