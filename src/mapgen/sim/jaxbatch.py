@@ -1464,7 +1464,7 @@ class JaxEngagement:
                 tick=tick,
                 target=nearest,
                 # The error stream is its own, so the kill rolls do not change with the noise.
-                key=jax.random.fold_in(key, 1),
+                key=jax.random.fold_in(key, 2),
                 noise=self.ammo_noise,
             )
             core = {**core, "ammo_estimate": guns["estimate"], "magazines": magazines_carried(self._guns, guns)}
