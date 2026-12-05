@@ -54,7 +54,7 @@ from mapgen.geometry.collision import CollisionMesh
 from mapgen.memory import device_free_bytes, memory_budget, peak_bytes, resident_bytes
 from mapgen.model.botlog import BotLogError, parse_log, read_log
 from mapgen.sim.calibration_inputs import inputs_block, summary_inputs
-from mapgen.sim.jaxbatch import clear_loop_cache
+from mapgen.sim.jaxbatch import clear_loop_cache, loop_bytes
 from mapgen.sim.jaxcache import cache_summary, count_cache_events
 from mapgen.sim.jaxplay import KillLog, Played, SampleLog, kills_of, play_together, prepare, ray_map
 from mapgen.sim.jaxstock import FIT_PARAMETERS, FitInputs, fit_inputs, stock_policies
@@ -74,15 +74,12 @@ SIM_ROUNDS: Final = 200
 # map in batches of this size. The rounds and seeds do not depend on it.
 REPORT_CHUNK: Final = 25
 FIT_ROUNDS: Final = 20
-# The fit plays a map's candidates in batched loops sized from the free memory (`mapgen.memory`). A batch's
-# memory grows with its candidates, not with its rounds (the loop plays them one after the other). Before a
-# map's first batch is measured, a candidate is taken to need this much; docs/dev/sim-calibrate.md has the
-# measured values (about 35 MiB on ministry_coop and 45 MiB on market_coop, with the map's tables shared).
-# This start is above both, with margin. A start far above them splits a population that fits into smaller
-# batches, and each new batch size compiles the loop again. The loss of a candidate does not depend on the
-# batch size.
-FIT_CANDIDATE_BYTES: Final = 64 * 1024 * 1024
-# A measured estimate below this is taken as this: a batch that added nothing says little about the next.
+# The fit plays a map's candidates in batched loops sized from the free memory (`mapgen.memory`). Before a
+# map's first batch, a candidate is taken to need what XLA plans for the map's loop with one candidate
+# (`candidate_bytes`), which counts the map's shared tables once more than a batch needs. The loss of a
+# candidate does not depend on the batch size.
+# Without that number (a fixed chunk), a map not played yet is taken to need this much for each candidate
+# when the fit decides whether to release the map before it.
 FIT_CANDIDATE_FLOOR: Final = 16 * 1024 * 1024
 # Generations and population multiplier of the fit: with 10 parameters, 4 generations keep it near 100 evaluations.
 FIT_ITERATIONS: Final = 4
@@ -513,6 +510,41 @@ def simulate_many(
     and seed for each, so each vector's records are those `simulate` gives it alone. When `flags` is given,
     each vector's sanity flags are appended to it, in vector order. A compile of the loop logs a progress line
     before and after it."""
+    return _play_records(_prepare_many(item, vectors, rounds=rounds, seed=seed, first_round=first_round), flags)
+
+
+def _play_records(prepared: Sequence[Played], flags: list[RoundFlags] | None = None) -> list[list[RoundRecord]]:
+    """Play prepared batches as one batched loop and give each its sampled records."""
+    out = []
+    for played in play_together(prepared):
+        if flags is not None:
+            flags.append(played.flags())
+        samples, kills = played.probes
+        out.append(sampled_records(played, samples, kills))
+    return out
+
+
+def candidate_bytes(
+    item: MapInput,
+    vectors: Sequence[Sequence[float] | npt.NDArray[np.float64]],
+    *,
+    rounds: int,
+    seed: int,
+) -> int:
+    """The device memory XLA plans for the batched loop `simulate_many` plays the vectors with on the map
+    (`jaxbatch.loop_bytes`). The loop is compiled and kept, not played."""
+    return loop_bytes([p.batch for p in _prepare_many(item, vectors, rounds=rounds, seed=seed)])
+
+
+def _prepare_many(
+    item: MapInput,
+    vectors: Sequence[Sequence[float] | npt.NDArray[np.float64]],
+    *,
+    rounds: int,
+    seed: int,
+    first_round: int = 0,
+) -> list[Played]:
+    """The batches `simulate_many` plays, one for each vector, prepared and not played."""
     sim = ray_map(item.sim_map, item.mesh)
     prepared = []
     for vector in vectors:
@@ -536,13 +568,7 @@ def simulate_many(
         )
     for p in prepared:
         p.batch.compile_log = progress
-    out = []
-    for played in play_together(prepared):
-        if flags is not None:
-            flags.append(played.flags())
-        samples, kills = played.probes
-        out.append(sampled_records(played, samples, kills))
-    return out
+    return prepared
 
 
 # -- distributions and ranking -------------------------------------------------------
@@ -687,10 +713,12 @@ def fit_loss(
     sum over the fit maps of each EMD on `FIT_CELL` cells divided by that map's engine spread (`spreads`).
 
     Each map plays the population in batched loops. Without `chunk`, a batch holds as many candidates as
-    `budget()` bytes (`fit_budget` when not given) hold at the map's per-candidate estimate: `FIT_CANDIDATE_BYTES`
-    until a batch of the map is measured, then the largest growth per candidate measured on it. The budget is
-    read again before each batch. Each batch logs a progress line with the budget, the estimate, its size and
-    the peak memory of the process. Once a map's population is scored, its compiled loops (which hold its
+    `budget()` bytes (`fit_budget` when not given) hold at the map's per-candidate estimate. Before the map's
+    first batch it is the memory XLA plans for the map's loop with one candidate (`candidate_bytes`); after each
+    batch it is the largest of that, the memory XLA planned for the batch divided by its candidates, and the
+    growth of the process's peak resident memory divided by its candidates. The budget is read again before each
+    batch. Each batch logs a progress line with the budget, the estimate, its size and the peak memory of the
+    process. Once a map's population is scored, its compiled loops (which hold its
     device buffers) are released when the budget is less than the next map's estimate for the whole population,
     so a short memory holds one map at a time and not the sum over the maps; the persistent compile cache makes
     the next compile of the map a disk read. With room for both, the loops are kept, because compiling a map
@@ -703,6 +731,11 @@ def fit_loss(
     engine = {m.name: distributions(_pooled(m), FIT_CELL) for m in fit_maps}
     estimates: dict[str, int] = {}
 
+    def estimate_of(m: MapInput, vectors: npt.NDArray[np.float64]) -> int:
+        if m.name not in estimates:
+            estimates[m.name] = max(candidate_bytes(m, list(vectors[:1]), rounds=rounds, seed=seed), 1)
+        return estimates[m.name]
+
     def loss(population: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
         began = time.monotonic()
         vectors = np.asarray(population, dtype=np.float64).reshape(len(PARAMETERS), -1).T
@@ -711,21 +744,24 @@ def fit_loss(
             first = 0
             while first < len(vectors):
                 free = read_budget()
-                estimate = estimates.get(m.name, FIT_CANDIDATE_BYTES)
+                estimate = estimates.get(m.name, FIT_CANDIDATE_FLOOR) if chunk is not None else estimate_of(m, vectors)
                 size = min(chunk if chunk is not None else max(1, free // estimate), len(vectors))
                 batch = list(vectors[first : first + size])
                 # A short last batch is filled up to the batch size with the population's first candidates, so it
                 # reuses the loop the full batches compiled; their records are dropped. Copies of its own last
                 # candidate would not do: a batch whose candidates are all equal compiles a loop of its own.
                 padded = batch + list(vectors[: size - len(batch)])
+                prepared = _prepare_many(m, padded, rounds=rounds, seed=seed)
+                planned = 0 if chunk is not None else loop_bytes([p.batch for p in prepared])
                 before = resident_bytes()
-                played = simulate_many(m, padded, rounds=rounds, seed=seed)[: len(batch)]
+                played = _play_records(prepared)[: len(batch)]
                 for k, records in enumerate(played, start=first):
                     for key, value in emd(engine[m.name], distributions(records, FIT_CELL), FIT_CELL).items():
                         if value is not None:
                             totals[k] += value / max(spreads[m.name][key] or 0.0, SPREAD_FLOOR)
-                grown = max(peak_bytes() - before, 0) // len(padded)
-                estimates[m.name] = max(grown, estimates.get(m.name, 0), FIT_CANDIDATE_FLOOR)
+                grown = max(peak_bytes() - before, 0, planned) // len(padded)
+                if chunk is None:
+                    estimates[m.name] = max(grown, estimate)
                 progress(
                     f"fit: {m.name} candidates {first + 1}-{first + len(batch)} of {len(vectors)} done "
                     f"(chunk of {len(padded)}, {rounds} rounds each; budget {free // MIB} MiB, "
@@ -734,7 +770,12 @@ def fit_loss(
                 )
                 first += len(batch)
             following = fit_maps[(i + 1) % len(fit_maps)]
-            needed = estimates.get(following.name, FIT_CANDIDATE_BYTES) * len(vectors)
+            if following is m:
+                needed = 0
+            elif chunk is None:
+                needed = estimate_of(following, vectors) * len(vectors)
+            else:
+                needed = estimates.get(following.name, FIT_CANDIDATE_FLOOR) * len(vectors)
             release = following is not m and read_budget() < needed
             if release:
                 clear_loop_cache()
