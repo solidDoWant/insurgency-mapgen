@@ -36,6 +36,15 @@ LIVE_SKIP_REASON = f"live test: set {LIVE_ENV}=1 to run it (see docs/dev/README.
 MAPS_ENV = "MAPGEN_CORPUS_MAPS"
 
 
+@pytest.fixture(autouse=True)
+def keep_xla_flags(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Undo any change a test (or a command it runs) makes to `XLA_FLAGS`, which changes JAX compile-cache keys."""
+    if "XLA_FLAGS" in os.environ:
+        monkeypatch.setenv("XLA_FLAGS", os.environ["XLA_FLAGS"])
+    else:
+        monkeypatch.delenv("XLA_FLAGS", raising=False)
+
+
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
     """Skip every `corpus` and `service` test unless MAPGEN_LIVE_TESTS=1, whatever `-m` selected.
     The scoreboard reads the reason to report such scenarios as `live: not run`."""

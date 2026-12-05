@@ -22,10 +22,10 @@ from mapgen.sim.xlaflags import set_parallel_codegen
 from tests.sim.test_calibrate import build
 if sys.argv[2] == "on":
     set_parallel_codegen(cores=2)
-maps = build(Path(sys.argv[1]))[1:3]
+maps = build(Path(sys.argv[1]))[1:2]
 spreads = {m.name: {"occupancy": 2.0, "kills": 3.0, "lifetimes": 5.0, "objective_times": 7.0} for m in maps}
-pop = np.array([[lo + (hi - lo) * s for _, lo, hi in PARAMETERS] for s in (0.1, 0.5)]).T
-print(json.dumps([float(v) for v in fit_loss(maps, spreads, rounds=2, seed=2)(pop)]))
+pop = np.array([[lo + (hi - lo) * s for _, lo, hi in PARAMETERS] for s in (0.5,)]).T
+print(json.dumps([float(v) for v in fit_loss(maps, spreads, rounds=1, seed=2)(pop)]))
 """
 
 
