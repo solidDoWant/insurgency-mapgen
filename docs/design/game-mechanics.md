@@ -278,6 +278,38 @@ The simulator reads a profile of `GameSettings`. There are two.
 
 All other mechanics are the same in both profiles.
 
+### Rule differences: round server against the live cfgs
+
+Each row is a rule where the round-server profile (`src/mapgen/build/rules.py` and `round_recipe` in `src/mapgen/build/playtest.py`) differs from the owner's live cfgs. The live values come from the tug2 reference repository, server config, `main` tree: `cfg/server_checkpoint.cfg` (checkpoint), `cfg/server.cfg` (main) and `cfg/sourcemod/plugin.respawn.cfg` (respawn plugin). "Not set" means the build sends nothing, so the game default applies. Rows 1 to 7 are the rule names the baselines record.
+
+| Rule | Key (round server) | Round server | Key (live cfg) | Live cfg | Live source |
+|---|---|---|---|---|---|
+| `counterattack_disabled` | `mp_checkpoint_counterattack_disable` | 1 (`true`) | `sm_respawn_counterattack_type` | 1: counterattacks are on, and use lives instead of endless bot spawns | respawn cfg |
+| `counterattack_seconds` | none | not set | `sm_respawn_min_counter_dur_sec`, `sm_respawn_max_counter_dur_sec` | 40 and 150 | respawn cfg |
+| `reinforcement_waves` | the director plugin, only when it runs | `true` with the director, else `false` | `sm_respawn_enabled`, `sm_respawn_type_team_ins` | 1 and 2 (the respawn plugin runs for Insurgents) | respawn cfg |
+| `wave_seconds` | director setting | set with the director, else not set | `sm_respawn_delay_team_ins` | 1.0 | respawn cfg |
+| `bots_per_team` | `ins_bot_add_t2`, `ins_bot_add` | the same count on both teams (default `security_bots` can differ) | `ins_bot_count_checkpoint`, `_min`, `_max` | 25, 10 and 24 | checkpoint cfg |
+| `bots_scale_with_players` | `ins_bot_count_checkpoint` | `false`: fixed at 4 | `ins_bot_count_checkpoint_default` | 0: scales between min and max with player count | checkpoint cfg |
+| `round_seconds` | `mp_roundtime` | `round_minutes` times 60 (900 for 15) | `mp_roundtime` | 900 | checkpoint cfg |
+
+More differences that the baselines do not record:
+
+| Rule | Round server | Live cfg | Live key and source |
+|---|---|---|---|
+| Insurgent lives | game default | 15 per player, so 15 for 1 player up to 300 for 20 | `sm_respawn_lives_team_ins_player_count_01` to `_20`, respawn cfg |
+| Security lives | game default | 1 per person | `sm_respawn_lives_team_sec`, respawn cfg |
+| Security respawn delay | not set | 25 s at every player count | `sm_respawn_delay_team_sec`, respawn cfg |
+| Rounds per map and per game | not set | 5 and 1 | `mp_maxrounds`, `mp_maxgames`, checkpoint cfg |
+| Lives per round | not set | 2 | `mp_roundlives`, main cfg |
+| Capture time | not set | 30 s | `mp_cp_capture_time`, checkpoint cfg |
+| Capture deterioration | not set | 0 | `mp_cp_deteriorate_time`, checkpoint cfg |
+| Supply points | not set | 120 for players and bots | `mp_supply_token_base`, `mp_supply_token_bot_base`, checkpoint cfg |
+| Resupply delay | not set | 15 s, with no penalty | `mp_player_resupply_coop_delay_base`, `_max`, `_penalty` (0), checkpoint cfg |
+| Friendly fire | not set | 1, also for explosives | `mp_friendlyfire`, `mp_friendlyfire_explosives`, main cfg |
+| Co-op bot count | AI teammates 1, teammate count 0 | min and max 25 | `mp_coop_min_bots`, `mp_coop_max_bots`, main cfg |
+| Revive and heal | not set (no plugin) | on, with revive times 4, 6, 8 and 10 s and fatal chances 0.10 (body) and 0.375 (head) | `sm_revive_enabled`, `sm_*_revive_time`, `sm_respawn_fatal_chance`, `sm_respawn_fatal_head_chance`, respawn cfg |
+| Elite counterattacks | not set | on | `sm_elite_counter_attacks`, respawn cfg |
+
 ## Curriculum feature switches
 
 The switches of the curriculum stages come from the rows above. Each stage turns on only what it teaches.
