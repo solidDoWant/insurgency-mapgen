@@ -75,6 +75,7 @@ stages:
     # Regenerate: uv run python -m tests.ci.stage_closure sim
     paths:
       - "Makefile"
+      - ".tekton/**"
       - "ci.yaml"
       - "flake.lock"
       - "flake.nix"
@@ -182,6 +183,7 @@ stages:
     # Regenerate: uv run python -m tests.ci.stage_closure sim-slow
     paths:
       - "Makefile"
+      - ".tekton/**"
       - "ci.yaml"
       - "flake.lock"
       - "flake.nix"
@@ -322,6 +324,7 @@ stages:
     # Regenerate: uv run python -m tests.ci.stage_closure solve
     paths:
       - "Makefile"
+      - ".tekton/**"
       - "ci.yaml"
       - "flake.lock"
       - "flake.nix"
