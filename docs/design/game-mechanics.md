@@ -131,6 +131,31 @@ All numbers are in the theater explosives block, key `<entity>/<key>`. Keys: `De
 
 What the map changes: whether a blast reaches around a corner, and where a thrown grenade can land. Map evaluation is **yes**. Decision: **in** (decision 72). Frags, launchers, C4 and IEDs, smoke, flash and fire are all modelled. The radius and damage above are fixed facts. Calibration fits only the usage parameters. The bomber-class IED bot (below) is **later**.
 
+### Throwables: cooking, cancelling and death while armed
+
+Cooking means that a player holds an armed grenade before the throw, so the grenade detonates sooner after the throw. Cancelling means that a player puts an armed grenade away without a throw. These two things and a death while the grenade is armed change how soon a grenade detonates and where.
+
+The table lists each throwable in the stock kits. A kit has the throwable when the throwable is in `allowed_items` or `buy_order` of a stock player template in the theater report (`/workspace/ops-logs/1004/theater_records.json`, see "Weapon numbers from the theater report"). The theater values come from that report. Key `theater/explosives/<entity>/fusetime` gives the fuse, and `theater/explosives/<entity>/cookable` gives the cook flag. All six thrown grenades have the same throw speeds: `explosives/grenadethrowspeed` 1000 (620 when prone), `explosives/grenaderollspeed` 425 (350 when prone) and `explosives/grenaderollupspeed` 250 (200 when prone), keys under `theater/weapons/<weapon>/`.
+
+The engine measurement checks each theater value and measures the values that the theater does not hold. The measurement puppet writes the `grenade`, `grenade_cancel` and `grenade_death` lines (see `docs/dev/puppet-protocol.md`). The values are `pending` in `tests/fixtures/engine_golden.json` until the operator's run.
+
+| Throwable (weapon, entity) | Kits | Fuse (theater) | Cook (theater) | Cancel | Death while armed | Decision |
+|---|---|---|---|---|---|---|
+| Frag (`weapon_m67`, `grenade_m67`) | Security | 4 s | not set: **pending measurement** | **pending measurement** | **pending measurement**: where it falls, the time to detonation, the damage to a teammate next to the body | **In.** Cooking changes the time that enemies have to escape the blast. |
+| Frag (`weapon_f1`, `grenade_f1`) | Insurgents | 4 s | not set: **pending measurement** | **pending measurement** | **pending measurement** | **In**, the same as `weapon_m67`. |
+| Flash (`weapon_m84`, `grenade_m84`) | both | 1.8 s | not set: **pending measurement** | **pending measurement** | **pending measurement** | **Later.** Add it with the flash effect. |
+| Smoke (`weapon_m18`, `grenade_m18`) | both | 3.5 s | not set: **pending measurement** | **pending measurement** | **pending measurement** | **Later.** A cooked smoke only moves the start of the cloud a little. |
+| Molotov (`weapon_molotov`, `grenade_molotov`) | Insurgents | 0 s (on impact) | 0 (no) | **pending measurement** | **pending measurement**, also whether it burns where it lands | **Later.** Add it with the fire area. |
+| Incendiary (`weapon_anm14`, `grenade_anm14`) | Security | 1.8 s | 1 (yes) | **pending measurement** | **pending measurement**, also whether it burns where it lands | **Later.** Add it with the fire area. |
+| C4 and IED (`weapon_c4_clicker`, `weapon_c4_ied`) | Security (C4), insurgents (IED) | 0.5 s after the remote trigger | not set | not measured | not measured | **Later.** A remote trigger sets them off (`explosives/remotedetonation` 1), so they have no pin, no cook and no throw fuse. The measurement does not cover them. |
+
+The measurement gives these values for each thrown grenade:
+
+- The fuse from the pin pull to the detonation for an uncooked throw and for a throw after a known cook, and whether the fuse starts at the pin pull or at the release (`grenade_fuse`).
+- The distance of each throw mode (overhand and underhand) on flat ground (`grenade`).
+- Whether a switch to another weapon puts the armed grenade away without a detonation, the time until the next weapon can fire, and whether the player keeps the grenade (`grenade_cancel`).
+- For a holder that dies with the grenade armed: whether the grenade falls live, how far from the body it detonates, the time from the death to the detonation, whether the time held before the death counts, whether a fire grenade burns where it lands, and the damage to a teammate next to the body (`grenade_death`).
+
 ## Objectives and the round
 
 | Mechanic | What it does | Source | Map evaluation | Decision |
@@ -346,6 +371,7 @@ Pending engine measurement:
 
 - Base reload seconds for the weapon classes that the measurement did not cover (the five weapons above are measured).
 - The exact shortest sprint that slides (more than 1.2 s, at most 1.5 s), and any pause between slides shorter than 1.5 s.
+- Throwables: the fuse, cooking, cancelling, the throw distances and a death while armed, for the six thrown grenades (see [Throwables](#throwables-cooking-cancelling-and-death-while-armed)).
 - Suppression: the decay per second, whether a bullet that passes through a wall is tested again after the wall, how much the level changes bot aim, and how far a sway radius moves the point of aim (see [Suppression in the server library](#suppression-in-the-server-library)).
 
 ## Weapon numbers from the theater report

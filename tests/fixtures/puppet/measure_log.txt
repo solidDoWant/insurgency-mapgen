@@ -22,3 +22,8 @@ L 12/03/2026 - 10:03:10: mapgen_puppet measure rack map=fixture_measure uid=2 we
 L 12/03/2026 - 10:03:15: mapgen_puppet measure step map=fixture_measure uid=2 name=rack weapon=weapon_rifle_a status=ok reason=none tries=3 failed=0
 L 12/03/2026 - 10:03:30: mapgen_puppet measure rack_kit map=fixture_measure uid=2 kit=class source=spawn weapons=2 seconds=3.25
 L 12/03/2026 - 10:03:35: mapgen_puppet measure step map=fixture_measure uid=2 name=rack_kit weapon=none status=ok reason=none tries=1 failed=0
+L 12/03/2026 - 10:04:00: mapgen_puppet measure grenade map=fixture_measure uid=2 weapon=weapon_frag_a mode=overhand cook=0 release=0.5 detonate=4.0 distance=900
+L 12/03/2026 - 10:04:10: mapgen_puppet measure grenade map=fixture_measure uid=2 weapon=weapon_frag_a mode=overhand cook=2 release=2.5 detonate=4.0 distance=880
+L 12/03/2026 - 10:04:20: mapgen_puppet measure grenade_cancel map=fixture_measure uid=2 weapon=weapon_frag_a input=switch held=1.0 detonated=0 kept=1 seconds=0.8
+L 12/03/2026 - 10:04:30: mapgen_puppet measure grenade_death map=fixture_measure uid=2 weapon=weapon_frag_a held=1.0 dropped=1 offset=12 detonate=3.0 fire=-1 damage=160
+L 12/03/2026 - 10:04:40: mapgen_puppet measure step map=fixture_measure uid=2 name=grenade weapon=weapon_frag_a status=ok reason=none tries=2 failed=0
