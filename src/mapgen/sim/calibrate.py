@@ -53,10 +53,12 @@ from scipy.spatial.distance import cdist
 from scipy.stats import CensoredData, ecdf, kendalltau, wasserstein_distance
 
 from mapgen.analyze.output import dumps
-from mapgen.build.models import RoundResult
-from mapgen.build.playtest import ROUND_LOGS, round_file
+from mapgen.build.models import GameRound, RoundResult
+from mapgen.build.playtest import ROUND_LOGS, game_rounds, round_file, without_leader
 from mapgen.build.rules import ROUND_SERVER, ServerRules, rule_mismatches, rule_values, sent_rules
+from mapgen.build.stuck import count_stuck_episodes
 from mapgen.build.suspect import suspect_reasons
+from mapgen.build.telemetry import parse_round
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.memory import device_free_bytes, device_usage, memory_budget, peak_bytes, resident_bytes
 from mapgen.model.botlog import BotLogError, parse_log, read_log
@@ -415,11 +417,16 @@ def read_kills(path: Path, until: float | None = None) -> list[tuple[float, floa
         document = read_log(path, {})
     except BotLogError as error:
         raise CalibrationError(str(error)) from error
+    return _kills(document, path.read_text(encoding="utf-8", errors="replace"), until)
+
+
+def _kills(document: dict[str, Any], text: str, until: float | None) -> list[tuple[float, float]]:
+    """The victim positions of the kills of a parsed log `document` (of log `text`) up to its first round end."""
     ends = [r["second"] for r in document["rounds"]]
     last = min(ends) if ends else None
     kills = [k for k in document["kills"] if last is None or k["second"] <= last]
     if until is not None:
-        clock = game_clock(path.read_text(encoding="utf-8", errors="replace"), last)
+        clock = game_clock(text, last)
         kills = [k for k in kills if clock is None or clock(k["second"]) <= until]
     return [(float(k["victim_position"][0]), float(k["victim_position"][1])) for k in kills]
 
@@ -473,14 +480,69 @@ def _stored_suspect(
 
 
 def first_game_round(entry: dict[str, Any]) -> dict[str, Any] | None:
-    """The first game round of a summary round, or ``None`` for a summary written before game rounds were listed.
+    """The first played game round of a summary round, or ``None`` for a summary written before game rounds were
+    listed.
 
-    The simulator plays one game round, so the fit compares it with the first game round of each engine round.
-    """
+    The fit uses it only when the round's server log shows no game round boundaries (`complete_game_rounds`). An
+    open game round that another one follows was restarted before anything ended it, as the game does once at map
+    start, so it is skipped."""
     game_rounds = entry.get("game_rounds")
-    if isinstance(game_rounds, list) and game_rounds and isinstance(game_rounds[0], dict):
-        return game_rounds[0]
-    return None
+    if not isinstance(game_rounds, list) or not all(isinstance(g, dict) for g in game_rounds):
+        return None
+    last = len(game_rounds) - 1
+    return next((g for i, g in enumerate(game_rounds) if i == last or g.get("ended") != "open"), None)
+
+
+def complete_game_rounds(log: Path, timescale: object) -> list[tuple[GameRound, list[str]]] | None:
+    """Each complete game round of a round's server log, in log order, with its log lines; ``None`` when the log
+    shows no game round boundaries (no log, no timescale or no telemetry lines).
+
+    One engine round holds every game round played until its time limit, and the simulator plays one game round,
+    so each game round that ended on a `Round_Win` line is a sample of its own. The game round open at map load
+    (restarted before anything was played) and the last one, cut off by the time limit, are left out."""
+    if not isinstance(timescale, int) or isinstance(timescale, bool) or timescale < 1:
+        return None
+    try:
+        lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return None
+    telemetry = parse_round(lines)
+    if not telemetry.game_rounds:
+        return None
+    games = game_rounds(lines, timescale, telemetry)
+    return [
+        (game, lines[span.start : span.end])
+        for game, span in zip(games, telemetry.game_rounds, strict=True)
+        if game.ended == "round_win"
+    ]
+
+
+def _game_round_record(
+    where: str, game: GameRound, lines: Sequence[str], stages: int, compared: int
+) -> RoundRecord | None:
+    """A round record of one game round from its server log lines; ``None`` for a game round with no samples."""
+    samples = [
+        (
+            s.uid,
+            _finite(s.x, where + " sample x"),
+            _finite(s.y, where + " sample y"),
+            _finite(s.t, where + " sample t", 1e7),
+        )
+        for s in parse_round(lines).samples
+    ]
+    if not samples:
+        return None
+    captures = [_finite(c.t, where + " capture", 1e7) for c in game.captures]
+    end = max(_finite(game.minutes, where + " minutes", 1e5) * 60.0, max(s[3] for s in samples) + SAMPLE_SECONDS)
+    cut = stage_cut(captures, stages, compared)
+    if cut is not None:
+        samples = [row for row in samples if row[3] <= cut] or samples
+        end = cut
+    text = "\n".join(lines)
+    kills = _kills(parse_log(text, {}), text, cut)
+    return engine_round(
+        samples, captures, end, compared, kills=kills, stuck_episodes=count_stuck_episodes(without_leader(lines))
+    )
 
 
 def load_run(directory: Path, stages: int) -> EngineRun:
@@ -500,13 +562,19 @@ def load_run(directory: Path, stages: int) -> EngineRun:
     compared = compared_stages(directory.parent.name, stages)
     if not isinstance(rounds, list) or not 0 < len(rounds) <= MAX_ROUNDS:
         raise CalibrationError(f"{directory}: summary.json has no usable rounds list")
-    records = []
+    records: list[RoundRecord] = []
     for index, entry in enumerate(rounds, 1):
         if not isinstance(entry, dict):
             raise CalibrationError(f"{directory}: round {index} is not an object")
         samples, _ = _read_samples(directory / f"telemetry-{index}.jsonl")
         if not samples:
             raise CalibrationError(f"{directory}: telemetry-{index}.jsonl has no samples")
+        log = directory / round_file(ROUND_LOGS, index)
+        complete = complete_game_rounds(log, entry.get("timescale"))
+        if complete is not None:
+            where = f"{directory} round {index}"
+            records.extend(r for g, lines in complete if (r := _game_round_record(where, g, lines, stages, compared)))
+            continue
         game = first_game_round(entry)
         captures = [
             _finite(c.get("t"), f"{directory} round {index} capture", 1e7)
