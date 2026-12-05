@@ -1519,6 +1519,15 @@ TIME_LIMIT = ("......................................make: *** [Makefile:85: tes
 SIDECAR_OOM = "<td>🔴 Failed</td><td>ci</td><td>SidecarOOM: the sidecar container ran out of memory</td>"
 
 
+def fixture_runs(name):
+    """Check runs recorded from real CI runs (tests/ fixtures of this project's own CI output)."""
+    runs = json.loads((Path(__file__).parent / "fixtures" / f"master_guard_{name}.json").read_text())
+    for r in runs:
+        if r["name"].startswith("Tekton CI / ") and "-push-" not in r["name"]:
+            r["name"] = s.master_guard.PUSH_CHECK
+    return runs
+
+
 def green(n, run):
     return [push_run(n, "success", run), stage_run(n + 1, "unit", "success", "unit passed", run)]
 
@@ -1614,10 +1623,40 @@ class MasterGuardTest(unittest.TestCase):
         self.guard(gh)[0].step()
         self.assertEqual(gh.writes[0][:2], ("revert", self.C))
 
-    def test_a_stage_stopped_at_its_time_limit_is_a_test_failure(self):
+    def test_a_stage_stopped_at_its_time_limit_without_a_test_result_is_retried_not_reverted(self):
         gh = FakeGuardGitHub([self.C], {self.C: red(10, "run-c", stage="sim-slow", text=TIME_LIMIT)})
         self.guard(gh)[0].step()
-        self.assertEqual(gh.writes[0][:2], ("revert", self.C))
+        self.assertEqual(self.kinds(gh), ["retest"])
+
+    def test_stages_killed_together_without_a_pytest_summary_are_retried_once_and_never_reverted(self):
+        gh = FakeGuardGitHub([self.C], {self.C: fixture_runs("killed_stages")})
+        guard, _ = self.guard(gh)
+        guard.step()
+        guard.step()
+        self.assertEqual(gh.writes, [("retest", self.C, s.master_guard.PUSH_CHECK)])
+        retries = [f["line"] for kind, f in self.lines if kind == "master_guard_retry"]
+        self.assertEqual(len(retries), 1)
+        self.assertTrue(retries[0].startswith("retrying insurgency-mapgen-push-jkp6f: "))
+
+    def test_a_named_failing_test_is_still_reverted(self):
+        gh = FakeGuardGitHub([self.C], {self.C: fixture_runs("named_test_failure")})
+        self.guard(gh)[0].step()
+        self.assertEqual(self.kinds(gh), ["revert", "arm", "reopen", "status"])
+        self.assertIn("test_the_worker_completes_each_stage_in_order", gh.writes[2][2])
+
+    def test_a_pytest_summary_without_a_named_test_is_reverted_unless_another_stage_failed_with_it(self):
+        summary = "====== 3 failed, 90 passed in 12.34s ======\nmake: *** Error 1\n"
+        alone = FakeGuardGitHub([self.C], {self.C: red(10, "run-c", text=summary)})
+        self.guard(alone)[0].step()
+        self.assertEqual(alone.writes[0][:2], ("revert", self.C))
+        runs = red(10, "run-c", text=summary)
+        runs.append(stage_run(14, "sim", "failure", summary, "run-c"))
+        for r in runs[1:]:
+            r["completed_at"] = "2026-12-05T03:26:46Z" if r["conclusion"] == "failure" else "2026-12-05T03:20:00Z"
+        runs[3]["completed_at"] = "2026-12-05T03:26:50Z"
+        together = FakeGuardGitHub([self.C], {self.C: runs})
+        self.guard(together)[0].step()
+        self.assertEqual(self.kinds(together), ["retest"])
 
     def test_failing_tests_finds_a_long_node_id_in_the_last_230_characters_of_a_stage_report(self):
         node = "tests/sim/test_server.py::test_" + "x" * 59

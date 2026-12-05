@@ -8,8 +8,8 @@ The scheduler calls `MasterGuard.step` on every poll. The rules are in docs/dev/
   auto-merge on it (squash, like every change) and reopens the issue that merge closed.
 - One revert at a time. When the revert's own master run fails a test too, the guard stops and files one
   `needs-human` issue with both runs. It stays stopped until `stopped` is removed from its state.
-- An infrastructure failure (SidecarOOM, an evicted or killed pod, an image pull error, a queue timeout) is
-  retried once; a second one on the same commit files or updates one `bug` issue. It never reverts.
+- An infrastructure failure (SidecarOOM, an evicted or killed pod, an image pull error, a queue timeout, or
+  failed stages that show no test result) is retried once; a second one on the same commit files or updates one `bug` issue. It never reverts.
 - A cancelled run is neither retried nor reverted.
 
 The guard never pushes to master and never changes repository settings. With `dry_run` it logs what it would
@@ -19,6 +19,7 @@ do and writes nothing.
 from __future__ import annotations
 
 import re
+from datetime import datetime
 from typing import Any, Callable, Protocol
 
 PUSH_CHECK = "Tekton CI / insurgency-mapgen-push-"
@@ -39,6 +40,10 @@ INFRA_MARKERS = (
 FAILED = {"failure", "timed_out", "startup_failure", "action_required"}
 CLOSING_RE = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)[ \t]*:?[ \t]+#(\d+)", re.I)
 NODE_ID_RE = re.compile(r"(?:^|\s)(?:FAILED|ERROR) (\S+\.py::\S+)")
+# A pytest summary line with failures or errors, e.g. "====== 1 failed, 2294 passed in 155.68s ======".
+PYTEST_FAIL_SUMMARY_RE = re.compile(r"\b\d+ (?:failed|errors?)\b[^\n]* in [\d.]+s")
+# Stages that fail within this many seconds of each other were stopped together (memory, the wall cap).
+SIMULTANEOUS_SECONDS = 5
 INFRA_BUG_TITLE = "ci: infrastructure failure repeated on one commit"
 
 
@@ -76,6 +81,27 @@ def failing_tests(text: str) -> list[str]:
     return list(dict.fromkeys(NODE_ID_RE.findall(text)))
 
 
+def has_test_result(text: str) -> bool:
+    """True when a stage report shows pytest ran and failed: a named failing test or a failure summary line."""
+    return bool(failing_tests(text) or PYTEST_FAIL_SUMMARY_RE.search(text))
+
+
+def simultaneous(stages: list[dict]) -> set[str]:
+    """The names of the failed stages that finished within SIMULTANEOUS_SECONDS of another failed stage."""
+    done = []
+    for r in stages:
+        try:
+            done.append((datetime.fromisoformat(r["completed_at"]), r["name"]))
+        except (KeyError, TypeError, ValueError):
+            continue
+    done.sort()
+    found: set[str] = set()
+    for (a, name_a), (b, name_b) in zip(done, done[1:]):
+        if (b - a).total_seconds() <= SIMULTANEOUS_SECONDS:
+            found |= {name_a, name_b}
+    return found
+
+
 def latest_by_name(runs: list[dict]) -> dict[str, dict]:
     """The newest check run of each name (a retried run adds check runs with the same names)."""
     out: dict[str, dict] = {}
@@ -86,6 +112,9 @@ def latest_by_name(runs: list[dict]) -> dict[str, dict]:
 
 def classify(runs: list[dict]) -> dict:
     """What master's push run on one commit says: {"kind", ...}.
+
+    A failed stage with no pytest failure summary and no named failing test, or one that failed within a few
+    seconds of another stage without naming a test, is an infrastructure failure.
 
     kind is "pending" (no finished push run), "success", "cancelled", "infra" (with "reason") or "test" (with
     "stages": [{name, url, tests}]). A failed run with no failed stage and no infrastructure sign stopped
@@ -112,6 +141,16 @@ def classify(runs: list[dict]) -> dict:
         return {"kind": "infra", "reason": reason, **base}
     if not stages:
         return {"kind": "infra", "reason": "the run failed before any stage reported", **base}
+    together = simultaneous(stages)
+    # A stage counts as a test failure when its report names a failing test, or shows a pytest failure summary
+    # and did not fail together with another stage. A stage killed without a result says nothing about the code.
+    stages = [
+        r
+        for r in stages
+        if failing_tests(report_text(r)) or (has_test_result(report_text(r)) and r["name"] not in together)
+    ]
+    if not stages:
+        return {"kind": "infra", "reason": "failed stages show no test result (killed or stopped)", **base}
     return {
         "kind": "test",
         **base,
