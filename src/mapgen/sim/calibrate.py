@@ -3,7 +3,7 @@
 `calibrate` fits a small set of engagement and policy parameters to engine
 rounds with scipy `differential_evolution` (fixed seed) on some of the maps,
 holds the other maps out, and reports for every map the earth mover's distance
-(EMD, scipy's `wasserstein_distance` and `wasserstein_distance_nd`) between the
+(EMD: scipy's `wasserstein_distance`, and POT's network simplex for the 2D grids) between the
 engine's and the simulator's distributions, then the rank agreement on the
 held-out maps (Kendall tau-b from scipy; Kaplan-Meier medians from scipy's
 `ecdf` on censored data).
@@ -45,8 +45,10 @@ from typing import Any, Final, cast
 import jax
 import numpy as np
 import numpy.typing as npt
+import ot
 from scipy.optimize import differential_evolution
-from scipy.stats import CensoredData, ecdf, kendalltau, wasserstein_distance, wasserstein_distance_nd
+from scipy.spatial.distance import cdist
+from scipy.stats import CensoredData, ecdf, kendalltau, wasserstein_distance
 
 from mapgen.analyze.output import dumps
 from mapgen.build.models import RoundResult
@@ -745,6 +747,9 @@ def merge_distributions(parts: Sequence[Distributions]) -> Distributions:
     )
 
 
+EMD_MAX_ITERATIONS: Final = 10**9
+
+
 def _emd_1d(a: Sequence[float], b: Sequence[float]) -> float | None:
     if not a and not b:
         return 0.0
@@ -761,11 +766,29 @@ def _emd_2d(
         return 0.0
     if not len(a) or not len(b):
         return None
-    return float(wasserstein_distance_nd(a, b, wa, wb))
+    wa = np.ones(len(a)) if wa is None else wa
+    wb = np.ones(len(b)) if wb is None else wb
+    # The exact transport cost (network simplex) on the Euclidean distances of the cell centers: the value
+    # scipy's `wasserstein_distance_nd` gives, without its linear program over every pair of cells.
+    return float(ot.emd2(wa / wa.sum(), wb / wb.sum(), cdist(a, b), numItermax=EMD_MAX_ITERATIONS))
 
 
-def emd(a: Distributions, b: Distributions, cell: float = CELL) -> dict[str, float | None]:
-    """The EMD of each distribution; `None` when only one side has data. Distances are in Hammer units or seconds."""
+def emd_job_bytes(cells_a: int, cells_b: int) -> int:
+    """The memory of one 2D EMD: the cost matrix and the flow matrix of the solver, 8 bytes a pair each, and a
+    copy made while the matrix is built."""
+    return 3 * 8 * cells_a * cells_b
+
+
+def emd_workers(a: Distributions, b: Distributions, budget: int, cores: int) -> int:
+    """How many of a map's two 2D EMDs run at once (the 1D ones need next to no memory): two when there are two
+    cores and `budget` bytes hold both at their planned memory, else one."""
+    both = emd_job_bytes(len(a.occupancy), len(b.occupancy)) + emd_job_bytes(len(a.kills), len(b.kills))
+    return 2 if cores >= 2 and both <= budget else 1
+
+
+def emd(a: Distributions, b: Distributions, cell: float = CELL, workers: int = 1) -> dict[str, float | None]:
+    """The EMD of each distribution; `None` when only one side has data. Distances are in Hammer units or seconds.
+    With `workers` above one the two 2D ones run in threads; the result is the same, in a fixed order."""
 
     def points(d: dict[tuple[int, int], int]) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
         keys = np.array(list(d), dtype=np.float64).reshape(-1, 2)
@@ -773,9 +796,22 @@ def emd(a: Distributions, b: Distributions, cell: float = CELL) -> dict[str, flo
 
     (pa, wa), (pb, wb) = points(a.occupancy), points(b.occupancy)
     (ka, kwa), (kb, kwb) = points(a.kills), points(b.kills)
+
+    def occupancy() -> float | None:
+        return _emd_2d(pa, pb, wa, wb)
+
+    def kills() -> float | None:
+        return _emd_2d(ka, kb, kwa, kwb)
+
+    if workers <= 1:
+        occupancy_emd, kills_emd = occupancy(), kills()
+    else:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers, thread_name_prefix="emd") as pool:
+            first, second = pool.submit(occupancy), pool.submit(kills)
+            occupancy_emd, kills_emd = first.result(), second.result()
     return {
-        "occupancy": _emd_2d(pa, pb, wa, wb),
-        "kills": _emd_2d(ka, kb, kwa, kwb),
+        "occupancy": occupancy_emd,
+        "kills": kills_emd,
         "lifetimes": _emd_1d(a.lifetimes, b.lifetimes),
         "objective_times": _emd_1d(a.objective_times, b.objective_times),
     }
@@ -931,6 +967,29 @@ def _play_report_map(
         del chunk_records
         progress(f"report: {item.name} rounds {first + 1}-{first + count} of {rounds} done, peak RSS {_peak_mib()} MiB")
     return played_flags, sim_parts, sim_records, fit_parts
+
+
+def _map_distances(
+    name: str,
+    pooled: Sequence[RoundRecord],
+    sim_parts: Sequence[Distributions],
+    fit_parts: Sequence[Distributions],
+    fit_emds: dict[str, dict[str, float | None]] | None,
+) -> dict[str, float | None]:
+    """One map's distances to the engine rounds on report cells, with the two 2D EMDs run at once when memory
+    allows. With `fit_emds` (a fit map), the distances on fit cells go into it under the map's name. The
+    distributions are freed on return; a line gives the time, the workers and the peak memory."""
+    started = time.monotonic()
+    if fit_emds is not None:
+        fit_emds[name] = emd(distributions(pooled, FIT_CELL), merge_distributions(fit_parts), FIT_CELL)
+    engine_dist, sim_dist = distributions(pooled), merge_distributions(sim_parts)
+    workers = emd_workers(engine_dist, sim_dist, fit_budget(), os.cpu_count() or 1)
+    result = emd(engine_dist, sim_dist, workers=workers)
+    progress(
+        f"report: {name} distances done in {time.monotonic() - started:.1f} s on {workers} workers, "
+        f"peak RSS {_peak_mib()} MiB"
+    )
+    return result
 
 
 def _suspect_rounds(block: dict[str, Any]) -> dict[str, list[int]]:
@@ -1701,12 +1760,11 @@ def calibrate(
         sanity[n] = flags_block(RoundFlags.join(played_flags))
         sim_metrics[n] = ranking_metrics(sim_records)
         pooled = _pooled(item)
-        if n in fit_names:
-            fit_emds[n] = emd(distributions(pooled, FIT_CELL), merge_distributions(fit_parts), FIT_CELL)
+        map_emd = _map_distances(n, pooled, sim_parts, fit_parts, fit_emds if n in fit_names else None)
         stuck = [r.stuck_episodes for r in pooled if r.stuck_episodes is not None]
         per_map[n] = {
             "role": "held_out" if n in held_names else "fit",
-            "emd": {**emd(distributions(pooled), merge_distributions(sim_parts)), "stuck_episodes": None},
+            "emd": {**map_emd, "stuck_episodes": None},
             "engine_spread": {**spreads[n], "stuck_episodes": None},
             "engine_stuck_episodes_per_round": sum(stuck) / len(stuck) if stuck else None,
             "engine_rounds": len(pooled),
@@ -1717,7 +1775,6 @@ def calibrate(
             "sanity": sanity[n],
         }
         del sim_parts, sim_records, pooled
-        progress(f"report: {n} distances done, peak RSS {_peak_mib()} MiB")
     progress("report: ranking agreement")
     suspect_maps = {n: sanity[n] for n in sorted(sanity) if sanity[n]["suspect"]}
     suspect = bool(suspect_maps)
