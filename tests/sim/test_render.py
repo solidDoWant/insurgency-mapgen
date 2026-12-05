@@ -18,9 +18,6 @@ from mapgen.sim.workload import objective_scenario
 from tests.sim.jax_support import corridor_map
 from tests.sim.reference_render import draw_frames
 
-# One worker runs the module, so the plays its tests cache are made once.
-pytestmark = pytest.mark.xdist_group("render")
-
 SEED = 5
 
 

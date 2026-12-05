@@ -92,7 +92,7 @@ test-selected-py: ## Run the given unit test files (TESTS="tests/a tests/b.py"):
 .PHONY: test-sim-py
 test-sim-py: ## Run the JAX simulator tests except the slowest files (the CI `sim` stage).
 	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" uv sync --locked
-	./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) --dist loadgroup $(SIM_FAST_IGNORE) $(SIM_TESTS)
+	./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) $(SIM_FAST_IGNORE) $(SIM_TESTS)
 
 .PHONY: test-sim-2-py
 test-sim-2-py: ## Run the second half of the JAX simulator test files (the CI `sim-2` stage).
