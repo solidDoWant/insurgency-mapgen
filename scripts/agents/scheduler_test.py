@@ -1519,6 +1519,10 @@ TIME_LIMIT = ("......................................make: *** [Makefile:85: tes
 SIDECAR_OOM = "<td>🔴 Failed</td><td>ci</td><td>SidecarOOM: the sidecar container ran out of memory</td>"
 
 
+def report_text_of(check):
+    return s.master_guard.report_text(check)
+
+
 def fixture_runs(name):
     """Check runs recorded from real CI runs (tests/ fixtures of this project's own CI output)."""
     runs = json.loads((Path(__file__).parent / "fixtures" / f"master_guard_{name}.json").read_text())
@@ -1659,6 +1663,14 @@ class MasterGuardTest(unittest.TestCase):
         gh = FakeGuardGitHub([self.C], {self.C: runs})
         self.guard(gh)[0].step()
         self.assertEqual(gh.writes, [("retest", self.C)])
+
+    def test_a_stage_whose_name_ends_in_a_digit_and_whose_report_was_cut_is_infrastructure(self):
+        run = "insurgency-mapgen-push-z258t"
+        sim2 = stage_run(2, "sim-2", "failure", "......::: memor\n[...]\ns limit of 300 s", run)
+        sim2["output"]["summary"] = "sim-2 failed in 342s"
+        self.assertFalse(s.master_guard.has_test_result(report_text_of(sim2)))
+        runs = [push_run(1, "failure", run), sim2]
+        self.assertEqual(s.master_guard.classify(runs)["kind"], "infra")
 
     def test_a_stage_stopped_at_its_time_limit_that_names_a_failing_test_is_reverted(self):
         runs = fixture_runs("time_limit_stop")
