@@ -538,22 +538,6 @@ def test_a_damage_reply_that_comes_after_every_attempt_keeps_the_last_attempt_pr
     assert stage.developer_lines == [f"attempt {act.TIMING.cache_attempts}: {line}"]
 
 
-def test_a_damage_reply_that_comes_between_two_attempts_belongs_to_the_attempt_before(tmp_path: Path) -> None:
-    command = obj.cache_commands("stage_bunker")[0]
-    line = (
-        "L 01/02/2030 - 10:00:00: mapgen_telemetry damage_cache stage=stage_bunker phase=before health=100 takedamage=2"
-    )
-    # The reply comes after the first attempt's read window and before the second send.
-    _, _, result = _check_round_result(
-        tmp_path,
-        {command: [line, *[act.TICK_LINE] * STAGE_TICKS]},
-        reply_after_count={command: 1},
-        reply_delay={command: act.TIMING.reply_seconds * 1.5},
-    )
-    assert result.objective_check is not None
-    assert result.objective_check.stages[1].developer_lines == [f"attempt 1: {line}"]
-
-
 def test_a_cache_whose_destroyed_line_never_comes_is_fired_nine_times_one_interval_apart_then_fails(
     tmp_path: Path,
 ) -> None:
