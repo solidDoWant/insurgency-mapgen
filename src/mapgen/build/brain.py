@@ -33,7 +33,7 @@ from dataclasses import dataclass, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Lock, Thread
-from typing import Protocol
+from typing import Protocol, cast
 
 import jax
 import networkx as nx
@@ -47,6 +47,7 @@ from mapgen.build.puppet_level0 import (
     AimKey,
     AimKnobs,
     FireDecision,
+    aim_key,
     fire_decision,
     spaced_move_point,
 )
@@ -175,6 +176,17 @@ def _command_aim_key(command: WireCommand) -> AimKey:
     if isinstance(command.aim, AimPoint):
         return ("point", command.aim.point)
     return None
+
+
+def _aim_distance(observation: Observation, key: AimKey) -> float | None:
+    """Units from the puppet to what `key` aims at, or None when the observation does not place it."""
+    target: Vec3 | None = None
+    if key is not None and key[0] == "agent":
+        contact = next((c for c in (*observation.enemies, *observation.allies) if c.id == key[1]), None)
+        target = None if contact is None else contact.position
+    elif key is not None and key[0] == "point":
+        target = cast("Vec3", key[1])
+    return None if target is None else math.dist(observation.position, target)
 
 
 def _wire_intent(player: int, intent: Intent, waypoint: Callable[[int, PathToArea], Vec3]) -> Intent:
@@ -440,13 +452,17 @@ class PuppetBrain:
                 replace(
                     w,
                     intent=_spaced(_wire_intent(o.player, i, waypoint), o),
-                    aim_error=aim_errors.error(o.player, i),
+                    aim_error=aim_errors.error(o.player, i, _aim_distance(o, aim_key(i))),
                 )
                 for o, i, w in zip(observations, intents, wire, strict=True)
             ]
         else:
             # A command without an intent gets the same aim error as an intent with its target.
-            wire = [replace(w, aim_error=aim_errors.error_for(w.player, _command_aim_key(w))) for w in wire]
+            wire = [
+                replace(w, aim_error=aim_errors.error_for(w.player, key, _aim_distance(o, key)))
+                for o, w in zip(observations, wire, strict=True)
+                for key in (_command_aim_key(w),)
+            ]
         return wire
 
     def _route_graph(self, o: Observation) -> "nx.DiGraph[int]":

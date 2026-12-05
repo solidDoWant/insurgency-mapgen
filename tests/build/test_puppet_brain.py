@@ -1,6 +1,7 @@
 """The puppet brain: scripted policies behind the plugin's HTTP protocol, recorded and replayable."""
 
 import json
+import math
 import statistics
 import time
 import urllib.request
@@ -74,8 +75,8 @@ from tests.sim.test_scripted import ATTACK, two_route_map
 SEED = 11
 
 
-def _observation(player: int, time: float, x: float, seen: bool) -> Observation:
-    enemies = (Contact(90, (400.0, 100.0, 0.0)),) if seen else ()
+def _observation(player: int, time: float, x: float, seen: bool, enemy_x: float = 400.0) -> Observation:
+    enemies = (Contact(90, (enemy_x, 100.0, 0.0)),) if seen else ()
     return Observation(
         time=time,
         player=player,
@@ -88,13 +89,15 @@ def _observation(player: int, time: float, x: float, seen: bool) -> Observation:
     )
 
 
-def _requests(rounds: int = 1) -> list[bytes]:
+def _requests(rounds: int = 1, enemy_x: float = 400.0) -> list[bytes]:
     out = []
     for _ in range(rounds):
         for i in range(80):
             t = round(0.1 * (i + 1), 1)
             seen = 30 <= i < 45
-            step = PuppetStep(ATTACK, t, (_observation(12, t, 50.0 + i, seen), _observation(13, t, 60.0 + i, False)))
+            step = PuppetStep(
+                ATTACK, t, (_observation(12, t, 50.0 + i, seen, enemy_x), _observation(13, t, 60.0 + i, False))
+            )
             out.append(write_request(step))
     return out
 
@@ -207,10 +210,21 @@ def _expected_wire(sim: SimMap, body: bytes, decided: list[tuple[Command, Intent
     return [to_wire(o.player, c, waypoint) for o, (c, _) in zip(observations, decided, strict=True)]
 
 
-def test_the_brain_gives_the_commands_the_simulator_policy_gives_for_the_same_observations() -> None:
+def _target_distance(body: bytes, sim: SimMap, command: WireCommand) -> float | None:
+    """Units from the commanded puppet to the enemy it aims at, read from the request."""
+    if not isinstance(command.aim, AimAgent):
+        return None
+    observation = next(o for o in read_request(body, area_locator(sim)).observations if o.player == command.player)
+    enemy = next(c for c in observation.enemies if c.id == command.aim.agent)
+    return math.dist(observation.position, enemy.position)
+
+
+# The enemy 300 units away, and 2,300 units away, where the aim error is the same offset at the target.
+@pytest.mark.parametrize("enemy_x", [400.0, 2400.0])
+def test_the_brain_gives_the_commands_the_simulator_policy_gives_for_the_same_observations(enemy_x: float) -> None:
     sim = two_route_map()
     brain = PuppetBrain(sim, JaxScriptedAttackerFactory(), SEED)
-    bodies = _requests()
+    bodies = _requests(enemy_x=enemy_x)
 
     expected = _simulated(sim, JaxScriptedAttackerFactory(), bodies)
     # The brain adds the aim error of the round's draw to each command, as it does to an intent.
@@ -218,7 +232,7 @@ def test_the_brain_gives_the_commands_the_simulator_policy_gives_for_the_same_ob
 
     for body, decided in zip(bodies, expected, strict=True):
         wire = [
-            replace(w, aim_error=errors.error_for(w.player, _wire_aim_key(w)))
+            replace(w, aim_error=errors.error_for(w.player, _wire_aim_key(w), _target_distance(body, sim, w)))
             for w in _expected_wire(sim, body, decided)
         ]
         assert read_response(brain.handle(body)) == read_response(write_response(wire))

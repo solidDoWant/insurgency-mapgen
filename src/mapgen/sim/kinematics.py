@@ -10,10 +10,10 @@ the game allows (`mapgen.sim.limits`), or a primitive:
 Aim is smooth and follows the bot's level-0 knobs (`mapgen.sim.settings.Level0Knobs`). A new aim target
 is not looked at until `reaction_time` seconds after it appeared. The view then turns at most `turn_rate`
 degrees per second toward where the target was `tracking_lag` seconds ago, plus a random error with the
-standard deviation `aim_spread` that is drawn once for each new target. The lagged point comes from the
-last `TRACK_HISTORY` positions of the target, interpolated in time; before the target has been held that
-long, the oldest position is used. The bot fires only with the view within `FIRE_CONE` degrees of the
-target's true position.
+standard deviation `aim_spread_at` (from `aim_spread` and the distance) that is drawn once for each new
+target. The lagged point comes from the last `TRACK_HISTORY` positions of the target, interpolated in
+time; before the target has been held that long, the oldest position is used. The bot fires only with the
+view within `FIRE_CONE` degrees of the target's true position.
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from mapgen.sim.intent import PEEK, PIE_CORNER, STRAFE_SHOOT, Intent, Primitive
-from mapgen.sim.limits import limit_speed
+from mapgen.sim.limits import aim_spread_at, limit_speed
 from mapgen.sim.policy import Vec3
 from mapgen.sim.settings import DEFAULT_KNOBS, Level0Knobs
 
@@ -122,9 +122,10 @@ class Motor:
             self._aim_key = key
             self._aim_since = now
             self._track.clear()
+            spread = knobs.aim_spread if target is None else aim_spread_at(knobs.aim_spread, math.dist(pos, target))
             self._error = (
-                float(self.rng.normal(0.0, knobs.aim_spread)),
-                float(self.rng.normal(0.0, knobs.aim_spread)),
+                float(self.rng.normal(0.0, spread)),
+                float(self.rng.normal(0.0, spread)),
             )
         if target is not None:
             self._track.appendleft((now, target))
