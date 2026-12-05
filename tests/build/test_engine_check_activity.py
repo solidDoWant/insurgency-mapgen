@@ -321,21 +321,25 @@ def test_a_stalled_run_names_its_last_step_and_the_plugins_last_line(tmp_path: P
 
 
 def test_the_timeout_is_per_step_so_a_run_longer_than_one_step_finishes(tmp_path: Path) -> None:
-    # Five steps 0.6 s apart: the run takes 3 s, longer than the 2 s one step may take.
-    steps = [entry for n in range(5) for entry in ("sleep:0.6", _step("reload_empty", f"weapon_m{n}"))]
-    acts, _ = _setup(tmp_path, {**RUNS, "measure-2": [*steps, DONE]}, step_seconds=2.0)
+    # Five steps 1 s apart: the run takes 5 s, longer than the 4 s one step may take, and a slow start
+    # of up to 3 s still leaves every gap inside the step limit.
+    steps = [entry for n in range(5) for entry in ("sleep:1.0", _step("reload_empty", f"weapon_m{n}"))]
+    acts, _ = _setup(tmp_path, {**RUNS, "measure-2": [*steps, DONE]}, step_seconds=4.0)
     result = _check(acts)
     assert {run.name: run.status for run in result.runs}["measure-2"] == "ok", result.errors
 
 
 def test_a_run_that_keeps_ending_steps_stops_at_the_run_limit(tmp_path: Path) -> None:
-    steps = [entry for n in range(8) for entry in ("sleep:0.5", _step("reload_empty", f"weapon_m{n}"))]
-    acts, _ = _setup(tmp_path, {**RUNS, "measure-2": [*steps, DONE]}, run_seconds=2.0, step_seconds=30.0)
+    # The run limit counts from the server start, so the first step ends at once and the budget leaves
+    # room for a slow start; the later steps are 1 s apart and run past the limit.
+    steps = [_step("reload_empty", "weapon_m0")]
+    steps += [entry for n in range(1, 10) for entry in ("sleep:1.0", _step("reload_empty", f"weapon_m{n}"))]
+    acts, _ = _setup(tmp_path, {**RUNS, "measure-2": [*steps, DONE]}, run_seconds=5.0, step_seconds=30.0)
     result = _check(acts)
     run = {run.name: run for run in result.runs}["measure-2"]
     assert run.status == "timeout"
     assert run.error is not None
-    assert run.error.startswith("the run passed 2 s, after step reload_empty")
+    assert run.error.startswith("the run passed 5 s, after step reload_empty")
 
 
 @pytest.mark.parametrize("weapons", [{}, {"weapon_m4a1": "pistol"}])
