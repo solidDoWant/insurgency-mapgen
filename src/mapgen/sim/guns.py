@@ -4,8 +4,8 @@
 stock theater, read from `mapgen.sim.theater_values` (its key path under ``theater/weapons/<weapon>/``), from
 the measurement puppet's ``measure.json`` (``mapgen.build.measure``), or is ``None`` where neither holds it
 yet. Theater values are fixed inputs and win over measured ones; measured values fill what the theater does
-not hold, mainly the reload times. A weapon whose row has a ``None`` in a field the engagement model needs cannot be used yet (`Gun.missing`); tests build their own
-`Gun` values in code.
+not hold, mainly the reload times. A weapon whose row has a ``None`` in a field the engagement model needs
+cannot be used yet (`Gun.missing`); tests build their own `Gun` values in code.
 
 Sources of the filled values:
 

@@ -1,7 +1,7 @@
 """The stock and TUG 3.9 theater values of every theater key the simulator reads.
 
-`KEYS` is the one list of those keys: the weapon keys behind `mapgen.sim.guns.GUNS` (`GUN_WEAPONS`), the ammunition of those
-weapons, the frag grenades and the carried explosives, and the player keys of the mechanics that the
+`KEYS` is the one list of those keys: the weapon keys behind `mapgen.sim.guns.GUNS` (`GUN_WEAPONS`), the
+ammunition of those weapons, the frag grenades and the carried explosives, and the player keys of the mechanics that the
 mechanics inventory (``docs/design/game-mechanics.md``) marks **In**. `document` reads two reports of
 ``mapgen theater-records`` (the stock theater and the TUG 3.9 theater) and gives each key's value in both.
 The document holds numbers, definition names and key paths only, never theater text (principle 1), and is

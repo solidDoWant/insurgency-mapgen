@@ -53,7 +53,7 @@ from mapgen.sim.jaxscripted import (
     jax_params,
     scripted_attackers,
 )
-from mapgen.sim.limits import SHARE_DELAY
+from mapgen.sim.limits import MIN_REACTION, SHARE_DELAY
 from mapgen.sim.map import SimMap
 from mapgen.sim.policy import STANCES, Policy, StageState, TeamObservations, TeamOrders
 from mapgen.sim.routes import DEFAULT_PARAMS, RouteBook, ScriptedParams
@@ -465,19 +465,22 @@ class StockDefenderFactory:
 
 # The calibration fit vector with the stock defenders: (name, low, high), in vector order. The defender
 # bounds wait on the engine rerun with working puppets, except `hold_scale`, which the engine's defender
-# distances from the objective support.
+# distances from the objective support. The physics are fixed inputs (the stock theater values), and the
+# attackers play as the engine's puppets were set up, so neither is fitted.
 FIT_PARAMETERS: Final = (
-    ("rate_scale", 0.3, 3.0),  # multiplies every weapon's base kill rate, both sides
-    ("half_scale", 0.5, 2.0),  # multiplies every weapon's half-damage distance, both sides
-    ("reaction", 0.1, 1.0),  # attackers' reaction, seconds
-    ("spread", 0.0, 1.0),  # attackers' route spread
-    ("aggression", 0.0, 1.0),  # chance an engaged attacker keeps walking
+    ("engagement_correction", 0.5, 2.0),  # multiplies every weapon's kill rate, both sides
     ("defender_reaction", 0.1, 1.5),  # defenders' reaction, seconds
-    ("defender_rate_scale", 0.2, 5.0),  # multiplies the defenders' kill rate on top of rate_scale
+    ("defender_rate_scale", 0.2, 5.0),  # multiplies the defenders' kill rate on top of engagement_correction
     ("hold_scale", 100.0, 4000.0),  # units: the weight exp(-d / hold_scale) of a hold area
     ("hold_seconds", 5.0, 180.0),  # mean seconds a defender holds an area
     ("hunt_chance", 0.0, 1.0),  # chance a defender hunts at a hunt event
 )
+# The range a fitted value is expected in; the calibration report flags a value outside it. A correction far
+# from 1 says the engagement model, not the theater, is off.
+EXPECTED_RANGES: Final = {"engagement_correction": (0.8, 1.25)}
+# The attackers' reaction: the puppets' configured reaction time (`mapgen.build.puppet_level0.AimKnobs`
+# uses the same limit). Their route spread and aggression stay at the scripted defaults.
+ATTACKER_REACTION: Final = MIN_REACTION
 
 
 class FitInputs(NamedTuple):
@@ -502,20 +505,21 @@ def fit_inputs(vector: Sequence[float]) -> FitInputs:
     """The inputs of a fit vector in `FIT_PARAMETERS` order."""
     if len(vector) != len(FIT_PARAMETERS):
         raise ValueError(f"a fit vector has {len(FIT_PARAMETERS)} values, not {len(vector)}")
-    rate, half, reaction, spread, aggression, d_reaction, d_rate, hold_scale, hold_seconds, hunt = (
-        float(v) for v in vector
-    )
+    correction, d_reaction, d_rate, hold_scale, hold_seconds, hunt = (float(v) for v in vector)
     base = EngagementParams()
     engagement = EngagementParams(
-        base_rate=tuple((w, v * rate) for w, v in base.base_rate),
-        half_distance=tuple((w, v * half) for w, v in base.half_distance),
-        reaction_time=reaction,
+        base_rate=tuple((w, v * correction) for w, v in base.base_rate),
+        reaction_time=ATTACKER_REACTION,
     )
-    attack = replace(DEFAULT_PARAMS, spread=spread, aggression=aggression, reaction=reaction)
-    return FitInputs(engagement, attack, stock_params(hold_scale, hold_seconds, hunt), reaction, d_reaction, d_rate)
+    attack = replace(DEFAULT_PARAMS, reaction=ATTACKER_REACTION)
+    return FitInputs(
+        engagement, attack, stock_params(hold_scale, hold_seconds, hunt), ATTACKER_REACTION, d_reaction, d_rate
+    )
 
 
 __all__ = [
+    "ATTACKER_REACTION",
+    "EXPECTED_RANGES",
     "FIT_PARAMETERS",
     "HOLD_MAX",
     "HUNT_LIMIT",

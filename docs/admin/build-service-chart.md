@@ -83,7 +83,7 @@ The same claim keeps JAX's compilation cache, in the `jax` folder (`/sim-cache/j
 
 ### A report without a fit
 
-To see the simulator with no fitted values, send `POST /calibrations` with `"neutral": true`, for example `{"baselines": {"ministry_coop": {"a": "build-..."}}, "neutral": true}`. The job skips the fit and runs only the report. The parameters are 1.0 for the three scale values, 0.5 for `aggression`, and the simulator's own default for the others. You cannot send `neutral` together with `fit_from`: the answer is 400. The `fit` block of `calibration.json` has `search.kind` set to `neutral`, and the job writes no `calibration.fit.json`.
+To see the simulator with no fitted values, send `POST /calibrations` with `"neutral": true`, for example `{"baselines": {"ministry_coop": {"a": "build-..."}}, "neutral": true}`. The job skips the fit and runs only the report. The parameters are 1.0 for `engagement_correction` and `defender_rate_scale`, and the simulator's own default for the others. You cannot send `neutral` together with `fit_from`: the answer is 400. The `fit` block of `calibration.json` has `search.kind` set to `neutral`, and the job writes no `calibration.fit.json`.
 
 While the job runs, the worker copies the progress lines of `mapgen sim calibrate` (the `calibrate:` lines) to the pod log and to `calibrate.log` in the build folder on the artifacts volume. Read the file to see the phase of a running job.
 

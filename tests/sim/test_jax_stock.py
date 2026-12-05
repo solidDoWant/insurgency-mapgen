@@ -35,7 +35,7 @@ from mapgen.sim.jaxstock import (
 from mapgen.sim.limits import SHARE_DELAY
 from mapgen.sim.map import SimArea, SimEdge, SimMap, SimObjective, SimStage, SimZone, visibility_matrix
 from mapgen.sim.policy import TeamObservations
-from mapgen.sim.settings import ROUND_SERVER
+from mapgen.sim.settings import ROUND_SERVER, EngagementParams
 from tests.sim.jax_support import ATTACK, DEFEND, corridor_map, wide_corridor_map
 from tests.sim.support import with_rays_like_nav
 
@@ -246,17 +246,32 @@ def test_a_map_of_the_same_shapes_reuses_the_loop_of_another_map_and_plays_as_wi
     assert shared != first
 
 
-def test_the_fit_vector_has_ten_parameters_with_the_designed_bounds() -> None:
+def test_the_fit_vector_holds_one_engagement_correction_and_the_five_stock_bot_parameters() -> None:
     bounds = {name: (lo, hi) for name, lo, hi in FIT_PARAMETERS}
     assert bounds == {
-        "rate_scale": (0.3, 3.0),
-        "half_scale": (0.5, 2.0),
-        "reaction": (0.1, 1.0),
-        "spread": (0.0, 1.0),
-        "aggression": (0.0, 1.0),
+        "engagement_correction": (0.5, 2.0),
         "defender_reaction": (0.1, 1.5),
         "defender_rate_scale": (0.2, 5.0),
         "hold_scale": (100.0, 4000.0),
         "hold_seconds": (5.0, 180.0),
         "hunt_chance": (0.0, 1.0),
     }
+
+
+def test_the_attackers_play_the_puppets_reaction_and_the_default_route_spread_and_aggression_for_every_vector() -> None:
+    low = fit_inputs([lo for _, lo, _ in FIT_PARAMETERS])
+    high = fit_inputs([hi for _, _, hi in FIT_PARAMETERS])
+    for inputs in (low, high):
+        # The puppets' configured reaction time (`mapgen_puppet_reaction_time`, AimKnobs' default).
+        assert inputs.attacker_reaction == inputs.attack.reaction == inputs.engagement.reaction_time == 0.3
+        assert (inputs.attack.spread, inputs.attack.aggression) == (0.7, 0.6)
+
+
+@pytest.mark.parametrize("correction", [0.5, 1.0, 2.0])
+def test_the_engagement_correction_scales_every_kill_rate_and_leaves_the_half_distances(correction: float) -> None:
+    vector = [(lo + hi) / 2 for _, lo, hi in FIT_PARAMETERS]
+    vector[0] = correction
+    inputs = fit_inputs(vector)
+    base = EngagementParams()
+    assert inputs.engagement.base_rate == tuple((w, v * correction) for w, v in base.base_rate)
+    assert inputs.engagement.half_distance == base.half_distance

@@ -77,16 +77,15 @@ from mapgen.sim.jaxbatch import (
 )
 from mapgen.sim.jaxcache import cache_summary, count_cache_events
 from mapgen.sim.jaxplay import KillLog, Played, SampleLog, kills_of, play_together, prepare, ray_map
-from mapgen.sim.jaxstock import FIT_PARAMETERS, FitInputs, fit_inputs, stock_params, stock_policies
+from mapgen.sim.jaxstock import EXPECTED_RANGES, FIT_PARAMETERS, FitInputs, fit_inputs, stock_params, stock_policies
 from mapgen.sim.map import SimMap
-from mapgen.sim.routes import ScriptedParams
 from mapgen.sim.sanity import FLAGS, RoundFlags, compared_stages, flags_block
 from mapgen.sim.settings import EngagementParams
 from mapgen_trace.record import SAMPLE_SECONDS, RoundRecord
 from mapgen_trace.record import objectives as _objectives
 
 SCHEMA_NAME: Final = "sim-calibration"
-SCHEMA_VERSION: Final = 5
+SCHEMA_VERSION: Final = 6
 CELL: Final = 64.0
 # The fit measures occupancy and kills on coarser cells: the exact transport cost grows with the cells squared.
 FIT_CELL: Final = 256.0
@@ -106,7 +105,7 @@ FIT_CANDIDATE_FLOOR: Final = 16 * 1024 * 1024
 # The threads one map uses while the fit scores it: the Python thread that prepares its batches, reads back the
 # records and measures the EMDs, and the XLA work it waits on.
 FIT_MAP_THREADS: Final = 2
-# Generations and population multiplier of the fit: with 10 parameters, 4 generations keep it near 100 evaluations.
+# Generations and population multiplier of the fit: with 6 parameters, 4 generations keep it near 60 evaluations.
 FIT_ITERATIONS: Final = 4
 FIT_POPULATION: Final = 2
 # A warm start searches near the previous optimum: a smaller population (a multiplier of 1 is 10 candidates)
@@ -128,8 +127,8 @@ MAX_SIDE: Final = 32
 DISTRIBUTIONS: Final = ("occupancy", "kills", "lifetimes", "objective_times", "objective_counts")
 ATTACK, DEFEND = 2, 3
 
-# The fitted parameters and their bounds (name, low, high), in vector order: the scripted attackers' and the
-# stock defenders' numbers.
+# The fitted parameters and their bounds (name, low, high), in vector order: the correction on the engagement
+# model's kill rate and the stock defenders' numbers.
 PARAMETERS: Final = FIT_PARAMETERS
 # The defender policy the simulated rounds play: the model of the game's stock bots, which defend in the engine.
 DEFENDER_POLICY: Final = "stock"
@@ -149,7 +148,7 @@ FIT_COST: Final = {
     "measured_on": "ministry_coop, 20 rounds, 6 against 6, JAX on the VM's CPU, after the compile",
     "scripted_defenders_seconds_per_map": 4.5,
     "stock_defenders_seconds_per_map": 11.2,
-    "full_fit_estimate_hours": 2.8,
+    "full_fit_estimate_hours": 1.7,
 }
 
 
@@ -1769,25 +1768,34 @@ def _warm_vector(report: object, what: str = "warm-start report") -> tuple[list[
 def neutral_vector() -> list[float]:
     """The parameters of a report with no fit, in `PARAMETERS` order.
 
-    Scales are 1.0 and aggression is 0.5. The rest are what the simulator uses when nothing is fitted:
-    `reaction` and `defender_reaction` are the shared `EngagementParams.reaction_time` (the one reaction
-    every shooter has, which `ScriptedParams.reaction` repeats), `spread` is `ScriptedParams.spread`, and
-    the hold values and `hunt_chance` are the defaults of `stock_params`.
+    The correction and `defender_rate_scale` are 1.0. The rest are what the simulator uses when nothing is
+    fitted: `defender_reaction` is the shared `EngagementParams.reaction_time`, and the hold values and
+    `hunt_chance` are the defaults of `stock_params`.
     """
     stock = inspect.signature(stock_params).parameters
     given = {
-        "rate_scale": 1.0,
-        "half_scale": 1.0,
+        "engagement_correction": 1.0,
         "defender_rate_scale": 1.0,
-        "aggression": 0.5,
-        "reaction": EngagementParams().reaction_time,
         "defender_reaction": EngagementParams().reaction_time,
-        "spread": ScriptedParams().spread,
         "hold_scale": stock["hold_scale"].default,
         "hold_seconds": stock["hold_seconds"].default,
         "hunt_chance": stock["hunt_chance"].default,
     }
     return [float(given[name]) for name, _, _ in PARAMETERS]
+
+
+def parameter_entries(vector: Sequence[float]) -> list[dict[str, object]]:
+    """The report's entry of each parameter: its bounds and value, and for a parameter with an expected range
+    (`EXPECTED_RANGES`), that range and whether the value is outside it."""
+    entries: list[dict[str, object]] = []
+    for (name, low, high), value in zip(PARAMETERS, vector, strict=True):
+        entry: dict[str, object] = {"name": name, "low": low, "high": high, "fitted": value}
+        if name in EXPECTED_RANGES:
+            expected_low, expected_high = EXPECTED_RANGES[name]
+            entry["expected"] = [expected_low, expected_high]
+            entry["outside_expected"] = not expected_low <= value <= expected_high
+        entries.append(entry)
+    return entries
 
 
 def _neutral_fit(timing: dict[str, float] | None) -> tuple[list[float], dict[str, object]]:
@@ -1797,9 +1805,7 @@ def _neutral_fit(timing: dict[str, float] | None) -> tuple[list[float], dict[str
     if timing is not None:
         timing["fit_seconds"] = 0.0
     block: dict[str, object] = {
-        "parameters": [
-            {"name": n, "low": lo, "high": hi, "fitted": v} for (n, lo, hi), v in zip(PARAMETERS, vector, strict=True)
-        ],
+        "parameters": parameter_entries(vector),
         "loss": None,
         "iterations": 0,
         "rounds_per_evaluation": 0,
@@ -1925,9 +1931,7 @@ def _search(
         timing["fit_seconds"] = time.perf_counter() - began
     fitted = [float(v) for v in result.x]
     fit_block = {
-        "parameters": [
-            {"name": n, "low": lo, "high": hi, "fitted": v} for (n, lo, hi), v in zip(PARAMETERS, fitted, strict=True)
-        ],
+        "parameters": parameter_entries(fitted),
         "loss": float(result.fun),
         "iterations": int(result.nit),
         "rounds_per_evaluation": fit_rounds,
