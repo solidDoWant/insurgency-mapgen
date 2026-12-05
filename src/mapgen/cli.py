@@ -97,6 +97,7 @@ from mapgen.report.plan import PlanError, read_events, read_heat, render_plan, w
 from mapgen.sim import confirm as sim_confirm
 from mapgen.sim import evolve as sim_evolve
 from mapgen.sim import play as sim_play
+from mapgen.sim import theater_values
 from mapgen.sim.bench import benchmark_bytes, default_sweep
 from mapgen.sim.calibrate import (
     FIT_ROUNDS,
@@ -976,6 +977,7 @@ def _add_build_command(commands: "argparse._SubParsersAction[argparse.ArgumentPa
     _add_spawn_stay_parser(commands)
     _add_theater_upgrades_parser(commands)
     _add_theater_records_parser(commands)
+    _add_theater_values_parser(commands)
     _add_trace_parser(commands)
     _add_bot_reaction_parser(commands)
 
@@ -2329,6 +2331,38 @@ def main(argv: Sequence[str] | None = None, registry: Registry | None = None) ->
     arguments = build_parser(registry).parse_args(argv)
     result: int = arguments.handler(arguments)
     return result
+
+
+def _theater_values(arguments: argparse.Namespace) -> int:
+    try:
+        stock = json.loads(arguments.stock.read_text(encoding="utf-8"))
+        tug = json.loads(arguments.tug.read_text(encoding="utf-8"))
+        if not isinstance(stock, dict) or not isinstance(tug, dict):
+            raise theater_values.TheaterValuesError("a theater report is not a JSON object")
+        theater_values.write(theater_values.document(stock, tug), arguments.out, arguments.page)
+    except (OSError, ValueError) as error:
+        print(f"mapgen: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def _add_theater_values_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
+    parser = commands.add_parser(
+        "theater-values",
+        help="write the stock and TUG values of every theater key the simulator reads",
+        description=(
+            "Read two reports of `mapgen theater-records` (the stock theater and the TUG 3.9 theater) and write "
+            "the value of each key the simulator reads in both: the JSON values file and the table in the "
+            "mechanics inventory. A key a theater leaves unset is written as unset."
+        ),
+    )
+    parser.add_argument("stock", type=Path, help="the theater-records report of the stock theater")
+    parser.add_argument("tug", type=Path, help="the theater-records report of the TUG 3.9 theater")
+    parser.add_argument("--out", type=Path, default=theater_values.VALUES_FILE, help="the values file to write")
+    parser.add_argument(
+        "--page", type=Path, default=Path("docs/design/game-mechanics.md"), help="the page whose table to rewrite"
+    )
+    parser.set_defaults(handler=_theater_values)
 
 
 def _add_theater_records_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
