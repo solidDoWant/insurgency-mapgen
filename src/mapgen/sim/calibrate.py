@@ -1153,7 +1153,15 @@ def fit_loss(
         if grouped:
             return finish(
                 score_grouped(
-                    fit_maps, vectors, engine, spreads, floor_of, rounds=rounds, seed=seed, programs=programs
+                    fit_maps,
+                    vectors,
+                    engine,
+                    spreads,
+                    floor_of,
+                    rounds=rounds,
+                    seed=seed,
+                    programs=programs,
+                    budget=read_budget,
                 ),
                 began,
             )
@@ -1237,49 +1245,69 @@ def play_grouped(
     rounds: int,
     seed: int,
     programs: list[dict[str, object]] | None = None,
+    budget: Callable[[], int] | None = None,
 ) -> dict[str, list[list[RoundRecord]]]:
     """The records each vector plays on each fit map, with the maps of each team-size group (`team_groups`)
     played together. Every map's batches are padded to the next power of two on each axis (`next_power_of_two`),
-    and the batches of all maps whose padded inputs have the same shapes and trace (`loop_shape`) play every
-    vector as one batched loop (`play_together`). Maps whose axes fall in other buckets, or that differ in what
+    and the batches of all maps whose padded inputs have the same shapes and trace (`loop_shape`) play their
+    vectors as one batched loop (`play_together`). Maps whose axes fall in other buckets, or that differ in what
     the loop is compiled for (the stage count sets the length of the sample buffer; a map with climb edges has a
     second walk table), play in a loop of their own. Each vector gets the records `simulate_many` gives it.
+
+    A loop plays the maps of its group together, so its candidates are as many as `budget()` bytes (`fit_budget`
+    when not given) hold at the sum of the group's per-candidate estimates (`candidate_estimate`), snapped as
+    in `batch_size`; a population larger than that plays in several loops of that size, the last one filled up
+    with the population's first candidates (the loop it reuses is the one of the full batches).
 
     `programs`, when given, gets one entry for each loop, in play order: the team sizes, its maps, its batches,
     the candidates, rounds and agents of each batch, each map's areas and edges and their padded lengths, and
     the seconds the loop took to play, with its compile."""
-    out: dict[str, list[list[RoundRecord]]] = {}
+    read_budget = fit_budget if budget is None else budget
+    out: dict[str, list[list[RoundRecord]]] = {m.name: [] for m in fit_maps}
     for teams, group in team_groups(fit_maps):
-        prepared = {
-            m.name: _prepare_many(m, vectors, rounds=rounds, seed=seed, bucket=next_power_of_two) for m in group
-        }
-        classes: dict[Any, list[MapInput]] = {}
-        for m in group:
-            classes.setdefault(loop_shape(prepared[m.name][0].batch), []).append(m)
-        for members in classes.values():
-            batches = [p for m in members for p in prepared[m.name]]
-            began = time.monotonic()
-            played = _play_records(batches)
-            seconds = time.monotonic() - began
-            for i, m in enumerate(members):
-                out[m.name] = played[i * len(vectors) : (i + 1) * len(vectors)]
-            progress(
-                f"fit: grouped loop of {len(members)} maps ({', '.join(m.name for m in members)}), "
-                f"{teams[0]} against {teams[1]}, {len(vectors)} candidates, {rounds} rounds, played in "
-                f"{seconds:.1f}s, {loop_counts(batches)}, peak RSS {_peak_mib()} MiB"
-            )
-            if programs is not None:
-                programs.append(
-                    _program_entry(
-                        teams,
-                        members=members,
-                        prepared=prepared,
-                        batches=len(batches),
-                        candidates=len(vectors),
-                        rounds=rounds,
-                        seconds=seconds,
-                    )
+        each = sum(max(candidate_estimate(m, list(vectors), rounds=rounds, seed=seed), 1) for m in group)
+        previous: int | None = None
+        first = 0
+        while first < len(vectors):
+            free = read_budget()
+            size = batch_size(free, each, len(vectors), previous)
+            previous = size
+            part = list(vectors[first : first + size])
+            padded = part + list(vectors[: size - len(part)])
+            prepared = {
+                m.name: _prepare_many(m, padded, rounds=rounds, seed=seed, bucket=next_power_of_two) for m in group
+            }
+            classes: dict[Any, list[MapInput]] = {}
+            for m in group:
+                classes.setdefault(loop_shape(prepared[m.name][0].batch), []).append(m)
+            for members in classes.values():
+                batches = [p for m in members for p in prepared[m.name]]
+                planned = loop_bytes([p.batch for p in batches])
+                began = time.monotonic()
+                played = _play_records(batches)
+                seconds = time.monotonic() - began
+                for i, m in enumerate(members):
+                    out[m.name].extend(played[i * size : i * size + len(part)])
+                progress(
+                    f"fit: grouped loop of {len(members)} maps ({', '.join(m.name for m in members)}), "
+                    f"{teams[0]} against {teams[1]}, candidates {first + 1}-{first + len(part)} of {len(vectors)} "
+                    f"(chunk of {size}, {rounds} rounds; budget {free // MIB} MiB, {each // MIB} MiB per "
+                    f"candidate estimated, {planned // MIB} MiB planned), played in {seconds:.1f}s, "
+                    f"{loop_counts(batches)}, peak RSS {_peak_mib()} MiB"
                 )
+                if programs is not None:
+                    programs.append(
+                        _program_entry(
+                            teams,
+                            members=members,
+                            prepared=prepared,
+                            batches=len(batches),
+                            candidates=size,
+                            rounds=rounds,
+                            seconds=seconds,
+                        )
+                    )
+            first += len(part)
     return out
 
 
@@ -1320,9 +1348,10 @@ def score_grouped(
     rounds: int,
     seed: int,
     programs: list[dict[str, object]] | None = None,
+    budget: Callable[[], int] | None = None,
 ) -> list[npt.NDArray[np.float64]]:
     """Each fit map's term of each candidate's loss, in the fit maps' order, from the rounds `play_grouped` plays."""
-    played = play_grouped(fit_maps, list(vectors), rounds=rounds, seed=seed, programs=programs)
+    played = play_grouped(fit_maps, list(vectors), rounds=rounds, seed=seed, programs=programs, budget=budget)
     return [_map_terms(played[m.name], engine[m.name], spreads[m.name], floors) for m in fit_maps]
 
 
