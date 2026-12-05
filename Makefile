@@ -66,7 +66,7 @@ SIM_2_TESTS := tests/sim/test_play.py tests/sim/test_suspect_runs.py tests/sim/t
 # The slow solver property tests run in their own stage (`solve`), in parallel with `unit`.
 SOLVE_TESTS := tests/generate/test_solvers.py tests/generate/test_held_territory.py
 # The whole-pipeline tests run in a master-only stage (`sim-pipeline`).
-SIM_PIPELINE_TESTS := tests/sim/test_calibrate_grouped.py
+SIM_PIPELINE_TESTS := tests/sim/test_calibrate_grouped.py tests/sim/test_calibrate_pipeline.py
 SPLIT_IGNORE := $(foreach t,$(SIM_TESTS) $(SOLVE_TESTS),--ignore=$(t))
 SIM_FAST_IGNORE := $(foreach t,$(SIM_SLOW_TESTS) $(SIM_2_TESTS) $(SIM_PIPELINE_TESTS),--ignore=$(t))
 PYTEST_ARGS = -n $(PYTEST_WORKERS) --dist worksteal --timeout=$(TEST_TIMEOUT) -m "not corpus and not service and not real_run" --durations=10

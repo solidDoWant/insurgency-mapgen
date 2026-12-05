@@ -29,6 +29,7 @@ RECORD_ARRAYS = ("stage", "progress", "alive", "positions", "aim")
 PLAYED_SHA256 = "523f75585463915d0d8792ec1236728d7dae8ec54eda27698bf6bc7fe17436ad"
 
 
+@functools.cache
 def _loop_text(agents: int) -> tuple[str, str]:
     scenario = objective_scenario(corridor_map(), agents, agents, time_limit=30.0)
     run = play._Play(scenario, seed=5, rounds=2, first_round=0)
