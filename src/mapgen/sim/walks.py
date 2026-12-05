@@ -132,9 +132,17 @@ def shortest_walks(
     """`SimMap.next_hops`' two tables for the target area indices: the index into `SimMap.edges` of each
     area's first edge towards each target (-1 at the target or with no walk) and the edge count (-1 with no
     walk)."""
-    positions, hops = shortest_slots(graph, targets)
-    first = np.where(positions >= 0, graph.edge_of[np.maximum(positions, 0)] if graph.edge_of.size else -1, -1)
-    return first.astype(np.int32), hops.astype(np.int32)
+    shape = (len(targets), graph.area_count)
+    first = np.full(shape, -1, dtype=np.int32)
+    hops = np.full(shape, -1, dtype=np.int32)
+    edges = graph.edge_of.astype(np.int32) if graph.edge_of.size else np.full(1, -1, dtype=np.int32)
+    # One chunk at a time, so only the int32 results are held whole.
+    for begin in range(0, len(targets), _CHUNK):
+        positions, chunk_hops = shortest_slots(graph, targets[begin : begin + _CHUNK])
+        rows = slice(begin, begin + len(positions))
+        first[rows] = np.where(positions >= 0, edges[np.maximum(positions, 0)], -1)
+        hops[rows] = chunk_hops
+    return first, hops
 
 
 def encode(graph: WalkGraph, positions: npt.NDArray[np.int64], hops: npt.NDArray[np.int64]) -> npt.NDArray[np.void]:
