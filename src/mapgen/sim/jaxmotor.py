@@ -4,8 +4,9 @@ This is `mapgen.sim.kinematics.Motor` and `mapgen.sim.motor` written as function
 same rules and the same constants: the speed limits of `mapgen.sim.limits`, the three primitives
 (pie corner, peek, strafe and shoot) and a view that follows the bot's level-0 knobs: it turns at most
 `turn_rate` degrees per second toward where the target was `tracking_lag` seconds ago, not before
-`reaction_time` seconds after a new aim target appeared, with an error of standard deviation `aim_spread`
-drawn once for each new target. The knobs live in the bot's `MotorState`, so each bot has its own.
+`reaction_time` seconds after a new aim target appeared, with an error of standard deviation `aim_spread_at`
+(`mapgen.sim.limits.aim_spread_at` from `aim_spread` and the distance) drawn once for each new target.
+The knobs live in the bot's `MotorState`, so each bot has its own.
 `motor_step` works on one bot; `jax.vmap` plays it over bots and rounds. The draw comes from the key, so
 JAX's numbers differ from the NumPy generator's.
 
@@ -32,7 +33,7 @@ from mapgen.sim.kinematics import (
     STRAFE_SPEED_FACTOR,
     TRACK_HISTORY,
 )
-from mapgen.sim.limits import MAX_CROUCH_SPEED, MAX_SPEED
+from mapgen.sim.limits import AIM_FLOOR_DEG, AIM_NEAR_RANGE, MAX_CROUCH_SPEED, MAX_SPEED
 from mapgen.sim.policy import STANCES, TeamOrders
 from mapgen.sim.settings import DEFAULT_KNOBS, Level0Knobs
 
@@ -212,6 +213,12 @@ def _primitive_position(  # noqa: PLR0917
     return result
 
 
+def aim_spread_at(spread: Any, distance: Any) -> Any:
+    """`mapgen.sim.limits.aim_spread_at` on arrays: the aim error's standard deviation at `distance`."""
+    offset = AIM_NEAR_RANGE * jnp.tan(jnp.radians(spread))
+    return jnp.minimum(spread, jnp.maximum(AIM_FLOOR_DEG, jnp.degrees(jnp.arctan2(offset, distance))))
+
+
 def motor_step(  # noqa: PLR0917
     state: MotorState,
     intent: IntentArrays,
@@ -263,7 +270,9 @@ def motor_step(  # noqa: PLR0917
     aim_id = jnp.where(kind == AIM_AGENT, intent.aim_at, -1)
     aim_point = jnp.where(kind == AIM_POINT, target_point, 0.0)
     same_aim = (kind == state.aim_kind) & (aim_id == state.aim_id) & jnp.all(aim_point == state.aim_point)
-    fresh = jax.random.normal(key, (2,)) * state.aim_spread
+    distance = jnp.linalg.norm(target - new)
+    spread = jnp.where(kind == AIM_NONE, state.aim_spread, aim_spread_at(state.aim_spread, distance))
+    fresh = jax.random.normal(key, (2,)) * spread
     aim_since = jnp.where(same_aim, state.aim_since, now)
     error = jnp.where(same_aim, state.error, fresh)
     # The target's positions, newest first; a new target starts a new history.

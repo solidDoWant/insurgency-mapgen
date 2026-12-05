@@ -18,9 +18,10 @@ same constants. It follows the shared aim model of `mapgen.sim.kinematics`:
   tick moves `OFFSET_GAIN` of the way toward the offset read from the game and never grows past
   `MAX_BARREL_OFFSET` (`TickAim`). The error is never integrated into the view, so a barrel that lags
   the view cannot wind the view up.
-- The aim error is drawn by the brain once per new target (`AimErrors`, standard deviation `aim_spread`
-  on each axis), for a command with an intent and for one without, so the plugin needs no random
-  source of its own and a recorded stream replays the same errors.
+- The aim error is drawn by the brain once per new target (`AimErrors`, standard deviation
+  `aim_spread_at(aim_spread, distance)` on each axis, the same rule as the simulator's), for a
+  command with an intent and for one without, so the plugin needs no random source
+  of its own and a recorded stream replays the same errors.
 - The puppet fires only at an enemy it sees (`fire_allowed`); the brain drops any other fire.
 - The check that a bullet can reach the target traces the barrel with the aim error taken back out
   (`aimed_barrel`): a wall or a prop in front of the target holds the shot, but the drawn error makes the
@@ -49,7 +50,7 @@ import numpy as np
 
 from mapgen.sim.intent import PEEK, STRAFE_SHOOT, Intent
 from mapgen.sim.kinematics import FIRE_CONE
-from mapgen.sim.limits import AIM_ERROR_DEG, MIN_REACTION, TURN_RATE
+from mapgen.sim.limits import AIM_ERROR_DEG, MIN_REACTION, TURN_RATE, aim_spread_at
 from mapgen.sim.policy import Contact, Observation, Vec3
 
 # A wished move whose read speed stays below this many units per second for STUCK_SECONDS is stuck.
@@ -159,7 +160,8 @@ def turn_toward(current: float, wanted: float, step: float) -> float:
 class AimErrors:
     """The brain's aim errors: one (yaw, pitch) draw in degrees per player for each new aim target.
 
-    Each axis is normal with the standard deviation `spread`.
+    Each axis is normal with the standard deviation `aim_spread_at(spread, distance)`: the angle of
+    `spread` near the target, and of the same offset at the target farther away.
     """
 
     def __init__(self, seed: int, spread: float = AIM_ERROR_DEG) -> None:
@@ -167,18 +169,23 @@ class AimErrors:
         self._spread = spread
         self._held: dict[int, tuple[AimKey, tuple[float, float]]] = {}
 
-    def error(self, player: int, intent: Intent) -> tuple[float, float]:
-        """The error for the aim target of an intent."""
-        return self.error_for(player, aim_key(intent))
+    def error(self, player: int, intent: Intent, distance: float | None = None) -> tuple[float, float]:
+        """The error for the aim target of an intent, `distance` units away (None: as if near)."""
+        return self.error_for(player, aim_key(intent), distance)
 
-    def error_for(self, player: int, key: AimKey) -> tuple[float, float]:
-        """The error for the aim target `key`; the same as before while the player keeps the target."""
+    def error_for(self, player: int, key: AimKey, distance: float | None = None) -> tuple[float, float]:
+        """The error for the aim target `key`; the same as before while the player keeps the target.
+
+        A new target draws with the standard deviation `aim_spread_at(spread, distance)`, as the simulator
+        does; with no distance, `spread`.
+        """
         held = self._held.get(player)
         if held is not None and held[0] == key:
             return held[1]
         error = (0.0, 0.0)
         if key is not None:
-            error = (float(self._rng.normal(0.0, self._spread)), float(self._rng.normal(0.0, self._spread)))
+            spread = self._spread if distance is None else aim_spread_at(self._spread, distance)
+            error = (float(self._rng.normal(0.0, spread)), float(self._rng.normal(0.0, spread)))
         self._held[player] = (key, error)
         return error
 

@@ -57,7 +57,7 @@ Four knobs set how human the aim of a puppet is. They have the names and the uni
 | Knob | Unit | Default | Plugin setting | What it does |
 | --- | --- | --- | --- | --- |
 | `reaction_time` | s | 0.3 | `mapgen_puppet_reaction_time` | The view holds still for this time after the target changes, or after an agent target comes into sight again. The plugin checks sight in each tick, with the sight rule of the request (world geometry only). |
-| `aim_spread` | degrees | 1.5 | none (the brain) | The standard deviation of the aim error on each axis. The brain draws one error for each new target of a puppet. |
+| `aim_spread` | degrees | 1.5 | none (the brain) | The standard deviation of the aim error on each axis, for a target 500 units away or nearer. The brain draws one error for each new target of a puppet. For a farther target, the angle is smaller: the same offset at the target, but never less than 0.25 degrees (`mapgen.sim.limits.aim_spread_at`, the same rule as the simulator). |
 | `tracking_lag` | s | 0.1 | `mapgen_puppet_tracking_lag` | The view aims at where the target was this long ago (see [Live target](#live-target)). |
 | `turn_rate` | degrees per s | 360 | `mapgen_puppet_turn_rate` | The largest turn of the view on each axis. |
 
