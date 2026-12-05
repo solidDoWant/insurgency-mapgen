@@ -1,4 +1,5 @@
 """Level 0 of the policy hierarchy, motor control: one bot's intents in, its command out.
+# probe
 
 Level 1 (`mapgen.sim.skills`) sends intents; this level turns them into the command of the shared policy
 interface (`mapgen.sim.policy`). For now it passes the intent through unchanged. Only this level differs
