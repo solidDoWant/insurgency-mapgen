@@ -1,0 +1,171 @@
+"""The stock and TUG theater values file, its key list, its table and its agreement with the gun table."""
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from mapgen.sim import theater_values as tv
+from mapgen.sim.guns import GUNS
+
+ROOT = Path(__file__).resolve().parents[2]
+PAGE = ROOT / "docs" / "design" / "game-mechanics.md"
+
+
+def value(number: object) -> dict[str, object]:
+    return {"value": number, "file": "f.theater", "key": "k"}
+
+
+def report(version: int, *, with_m4: bool = True, rpm: bool = True, player: bool = True) -> dict[str, object]:
+    """A theater report written in code, with the layout of `mapgen theater-records`."""
+    m4: dict[str, object] = {"ammo_clip/ammo_type": value("rifle_mag"), "ballistics/spread": value([0.2, 0.2, 0.2])}
+    if rpm:
+        m4["rounds_per_minute"] = value(740)
+    weapons = [{"name": "weapon_m4a1", "values": m4, "lists": {}, "missing": []}] if with_m4 else []
+    document: dict[str, object] = {
+        "schema_version": version,
+        "theater": {"sha256": f"entry{version}", "merged_sha256": f"merged{version}"},
+        "fields": {
+            "weapons": ["rounds_per_minute", "ammo_clip/ammo_type", "ballistics/spread", "sway/*"],
+            "ammo": ["carry", "magsize"],
+            "explosives": ["fusetime", "cookable"],
+        },
+        "records": {
+            "weapons": weapons,
+            "ammo": [{"name": "rifle_mag", "values": {"carry": value(12)}, "lists": {}, "missing": ["magsize"]}],
+            "explosives": [{"name": "grenade_m67", "values": {"fusetime": value(4)}, "lists": {}, "missing": []}],
+        },
+    }
+    if version >= 2:
+        document["player_fields"] = ["health", "speed/*"]
+        document["player"] = (
+            {"name": "player_settings", "values": {"speed/speed_run": value(170)}, "lists": {}, "missing": []}
+            if player
+            else None
+        )
+    return document
+
+
+def cell(document: dict[str, object], section: str, definition: str, key: str, theater: str) -> object:
+    rows = document["rows"]
+    assert isinstance(rows, list)
+    return next(r[theater] for r in rows if (r["section"], r["definition"], r["key"]) == (section, definition, key))
+
+
+def test_a_set_key_gives_its_value_and_an_unset_one_is_written_as_unset() -> None:
+    document = tv.document(report(2), report(2, rpm=False))
+    assert cell(document, "weapons", "weapon_m4a1", "rounds_per_minute", "stock") == {
+        "state": "set",
+        "value": 740,
+        "key": "weapons/weapon_m4a1/rounds_per_minute",
+    }
+    assert cell(document, "weapons", "weapon_m4a1", "rounds_per_minute", "tug") == {
+        "state": "unset",
+        "key": "weapons/weapon_m4a1/rounds_per_minute",
+    }
+    assert cell(document, "explosives", "grenade_m67", "cookable", "stock")["state"] == "unset"  # type: ignore[index]
+    assert cell(document, "player", "player_settings", "speed/speed_run", "stock")["value"] == 170  # type: ignore[index]
+    assert cell(document, "player", "player_settings", "health", "stock")["state"] == "unset"  # type: ignore[index]
+
+
+def test_a_weapons_ammo_keys_come_from_the_ammo_type_it_names() -> None:
+    document = tv.document(report(2), report(2))
+    assert cell(document, "weapon_ammo", "weapon_m4a1", "carry", "stock") == {
+        "state": "set",
+        "value": 12,
+        "key": "ammo/rifle_mag/carry",
+    }
+    assert cell(document, "weapon_ammo", "weapon_m4a1", "magsize", "stock")["state"] == "unset"  # type: ignore[index]
+
+
+def test_a_missing_definition_is_absent_and_a_key_the_report_does_not_read_is_not_read() -> None:
+    document = tv.document(report(1), report(2, with_m4=False, player=False))
+    assert cell(document, "weapons", "weapon_m4a1", "rounds_per_minute", "tug") == {"state": "absent"}
+    assert cell(document, "weapon_ammo", "weapon_m4a1", "carry", "tug") == {"state": "absent"}
+    assert cell(document, "player", "player_settings", "speed/speed_run", "tug") == {"state": "absent"}
+    assert cell(document, "player", "player_settings", "speed/speed_run", "stock") == {"state": "not_read"}
+    assert cell(document, "weapons", "weapon_m4a1", "ballistics/spread", "stock") == {"state": "not_read"}
+    assert cell(document, "weapons", "weapon_m4a1", "ballistics/bulletcount", "stock") == {"state": "not_read"}
+    assert cell(document, "weapons", "weapon_m4a1", "rounds_per_minute", "stock")["state"] == "set"  # type: ignore[index]
+
+
+def test_the_document_holds_every_key_of_the_key_list_once_sorted_and_with_its_schema_version() -> None:
+    document = tv.document(report(2), report(2))
+    rows = document["rows"]
+    assert isinstance(rows, list)
+    got = [(r["section"], r["definition"], r["key"]) for r in rows]
+    want = sorted((k.section, d, key) for k in tv.KEYS for d in k.definitions for key in k.keys)
+    assert got == want
+    assert document["schema_version"] == tv.SCHEMA_VERSION
+
+
+def test_the_document_is_byte_identical_on_a_second_run() -> None:
+    first = tv.to_bytes(tv.document(report(2), report(1)))
+    assert first == tv.to_bytes(tv.document(report(2), report(1)))
+
+
+def test_the_key_list_holds_the_gun_table_weapons_and_the_keys_it_is_built_from() -> None:
+    weapons = next(k for k in tv.KEYS if k.section == "weapons")
+    assert set(weapons.definitions) == set(GUNS)
+    for key in ("rounds_per_minute", "ammo_clip/clip_max_rounds", "ammo_clip/clip_default"):
+        assert key in weapons.keys
+
+
+def test_the_committed_file_holds_every_key_of_the_key_list() -> None:
+    committed = tv.load()
+    rows = committed["rows"]
+    assert isinstance(rows, list)
+    want = sorted((k.section, d, key) for k in tv.KEYS for d in k.definitions for key in k.keys)
+    assert [(r["section"], r["definition"], r["key"]) for r in rows] == want
+
+
+def test_the_inventory_table_matches_the_committed_file() -> None:
+    page = PAGE.read_text(encoding="utf-8")
+    assert tv.update_page(page, tv.load()) == page
+
+
+def test_a_stale_table_is_rewritten_from_the_file() -> None:
+    page = f"intro\n{tv.TABLE_BEGIN}\n| old |\n{tv.TABLE_END}\noutro\n"
+    values = tv.document(report(2), report(2))
+    new = tv.update_page(page, values)
+    assert "| old |" not in new
+    assert "| weapons | `weapon_m4a1` | `rounds_per_minute` | 740 | 740 |" in new
+    assert new.startswith("intro\n")
+    assert new.endswith(f"{tv.TABLE_END}\noutro\n")
+    with pytest.raises(tv.TheaterValuesError):
+        tv.update_page("no markers", values)
+
+
+def test_the_command_writes_the_file_and_the_table_from_the_same_reports(tmp_path: Path) -> None:
+    stock, tug = tmp_path / "stock.json", tmp_path / "tug.json"
+    stock.write_text(json.dumps(report(2)), encoding="utf-8")
+    tug.write_text(json.dumps(report(2, rpm=False)), encoding="utf-8")
+    page = tmp_path / "page.md"
+    page.write_text(f"{tv.TABLE_BEGIN}\n{tv.TABLE_END}\n", encoding="utf-8")
+    out = tmp_path / "values.json"
+    command = [sys.executable, "-m", "mapgen.cli", "theater-values", str(stock), str(tug), "--out", str(out)]
+    subprocess.run([*command, "--page", str(page)], check=True, capture_output=True)
+    written = json.loads(out.read_text(encoding="ascii"))
+    assert written == json.loads(tv.to_bytes(tv.document(report(2), report(2, rpm=False))))
+    assert "| weapons | `weapon_m4a1` | `rounds_per_minute` | 740 | unset |" in page.read_text(encoding="utf-8")
+
+
+# The gun table's values that differ from the stock theater, as (weapon, gun field, gun value, stock value).
+# The simulator keeps its values until the owner chooses the target theater.
+GUN_DIFFERENCES_FROM_STOCK: set[tuple[str, str, object, object]] = set()
+
+
+def test_the_gun_table_agrees_with_the_stock_theater_except_the_listed_differences() -> None:
+    values = tv.load()
+    differences: set[tuple[str, str, object, object]] = set()
+    for weapon, gun in GUNS.items():
+        rpm = tv.stock_value(values, "weapons", weapon, "rounds_per_minute")
+        if isinstance(rpm, int | float) and gun.cycle is not None and abs(gun.cycle - 60 / rpm) > 1e-9:
+            differences.add((weapon, "cycle", gun.cycle, 60 / rpm))
+        for field, key in (("magazine", "ammo_clip/clip_max_rounds"), ("spares", "ammo_clip/clip_default")):
+            stock = tv.stock_value(values, "weapons", weapon, key)
+            if stock is not None and getattr(gun, field) != stock:
+                differences.add((weapon, field, getattr(gun, field), stock))
+    assert differences == GUN_DIFFERENCES_FROM_STOCK

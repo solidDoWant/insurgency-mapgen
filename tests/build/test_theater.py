@@ -319,3 +319,66 @@ def test_a_base_loop_is_refused() -> None:
 def test_a_missing_base_file_is_refused() -> None:
     with pytest.raises(th.TheaterError, match="not found"):
         th.load(reader({"a.theater": '"#base" "gone.theater"\n"theater" { }'}), "a.theater")
+
+
+PLAYER_AND_VECTORS = """
+"theater"
+{
+    "player_settings"
+    {
+        "health" { }
+        "speed" { "speed_run" "170" "frac_side_move" "0.6" "SpeedByWeight" { "0" "1" } }
+        "suppression" { "suppression_resistance" "0.15" }
+    }
+    "weapons"
+    {
+        "weapon_shotgun"
+        {
+            "ballistics" { "spread" "2 2 0" "maxrange" "3000" }
+            "sway" { "sway_radius_crouch_frac" "0.4" "sway_style" "noise" }
+        }
+        "weapon_text" { "ballistics" { "spread" "0.5 wide" } }
+    }
+}
+"""
+
+
+def player_and_vectors() -> th.Theater:
+    return th.load(reader({"t.theater": PLAYER_AND_VECTORS}), "t.theater")
+
+
+def test_the_player_block_gives_its_speed_and_suppression_numbers_and_an_empty_health_reads_as_missing() -> None:
+    player = th.player_record(player_and_vectors())
+    assert player is not None
+    assert {k: v.value for k, v in player.values.items()} == {
+        "speed/speed_run": 170,
+        "speed/frac_side_move": 0.6,
+        "suppression/suppression_resistance": 0.15,
+    }
+    assert player.missing == ["health"]
+    report = th.report(player_and_vectors())
+    assert report["player_fields"] == list(th.PLAYER_FIELDS)
+    assert th.report(loaded())["player"] is None
+
+
+def test_a_vector_value_reads_as_a_list_of_numbers_and_other_text_stays_out() -> None:
+    weapons = th.records(player_and_vectors())["weapons"]
+    shotgun = by_name(weapons, "weapon_shotgun")
+    assert shotgun.values["ballistics/spread"].value == [2, 2, 0]
+    assert shotgun.values["sway/sway_radius_crouch_frac"].value == 0.4
+    assert "sway/sway_style" not in shotgun.values
+    assert "ballistics/spread" in by_name(weapons, "weapon_text").missing
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [("1 2", [1, 2]), ("1 2 3 4", [1, 2, 3, 4]), ("1 2 3 4 5", None), ("1 inf", None)],
+)
+def test_a_vector_has_two_to_four_finite_numbers(text: str, expected: list[float] | None) -> None:
+    theater = th.load(
+        reader({"t.theater": f'"theater" {{ "weapons" {{ "w" {{ "ballistics" {{ "spread" "{text}" }} }} }} }}'}),
+        "t.theater",
+    )
+    record = th.records(theater)["weapons"][0]
+    got = record.values.get("ballistics/spread")
+    assert (got.value if got is not None else None) == expected

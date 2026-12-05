@@ -42,7 +42,7 @@ from srctools.vpk import VPK
 
 from mapgen.analyze.output import dumps
 
-SCHEMA_VERSION: Final = 1
+SCHEMA_VERSION: Final = 2
 VPK_NAME: Final = "insurgency_misc_dir.vpk"
 THEATER_DIR: Final = "scripts/theaters/"
 MAX_BASE_DEPTH: Final = 8
@@ -224,7 +224,7 @@ def load_path(path: Path) -> Theater:
 class Sourced:
     """A value with the file it came from and its key path in that file."""
 
-    value: float | str
+    value: float | str | list[float]
     file: str
     key: str
 
@@ -257,6 +257,7 @@ WEAPON_FIELDS: Final = (
     "ballistics/maxrange",
     "ballistics/firemodes/*",
     "recoil/*",
+    "sway/*",
     "explosives/*",
 )
 AMMO_FIELDS: Final = (
@@ -287,6 +288,9 @@ UPGRADE_FIELDS: Final = (
     "allowed_weapons/*",
 )
 TEMPLATE_FIELDS: Final = ("team", "buy_order/*", "allowed_items/*")
+# The player block (``theater/player_settings``) is one definition, not a section of them.
+PLAYER_SECTION: Final = "player_settings"
+PLAYER_FIELDS: Final = ("health", "speed/*", "suppression/*")
 # A flashlight, laser or night-vision item keeps whatever numbers its definition holds (the bare "*": every
 # number written directly in the definition), plus the weapons an attachment fits.
 LIGHT_ITEM_FIELDS: Final = ("*", "allowed_weapons/*")
@@ -356,12 +360,26 @@ def _number(text: str) -> float | None:
     return number if math.isfinite(number) else None
 
 
+def _vector(text: str) -> list[float] | None:
+    """Two to four numbers separated by spaces (a value such as ``spread``), or ``None``."""
+    parts = text.split()
+    if not 2 <= len(parts) <= 4:
+        return None
+    numbers = [_number(p) for p in parts]
+    if any(n is None for n in numbers):
+        return None
+    return [int(n) if n.is_integer() else n for n in numbers if n is not None]
+
+
 def _sourced(node: Node, as_name: bool) -> Sourced | None:
     if node.value is None:
         return None
     number = _number(node.value)
+    vector = _vector(node.value) if number is None else None
     if number is not None:
-        value: float | str = int(number) if number.is_integer() else number
+        value: float | str | list[float] = int(number) if number.is_integer() else number
+    elif vector is not None:
+        value = vector
     elif as_name:
         value = node.value.strip().lower()
     else:
@@ -421,6 +439,14 @@ def _record(definition: Node, fields: tuple[str, ...]) -> Record:
     return record
 
 
+def player_record(theater: Theater) -> Record | None:
+    """The player block's record, or ``None`` when the theater has no player block."""
+    block = theater.root.child(PLAYER_SECTION)
+    if block is None or block.value is not None:
+        return None
+    return _record(block, PLAYER_FIELDS)
+
+
 def records(theater: Theater) -> dict[str, list[Record]]:
     """The records of each section, in theater order."""
     out: dict[str, list[Record]] = {}
@@ -472,6 +498,7 @@ def _iter_records(rows: list[Record]) -> Iterator[dict[str, object]]:
 def report(theater: Theater) -> dict[str, object]:
     """The report document: the theater's hashes and files, and the records of each section."""
     sections = records(theater)
+    player = player_record(theater)
     return {
         "schema_version": SCHEMA_VERSION,
         "theater": {
@@ -482,6 +509,8 @@ def report(theater: Theater) -> dict[str, object]:
         },
         "fields": {name: list(fields) for name, fields in SECTIONS},
         "records": {name: list(_iter_records(rows)) for name, rows in sections.items()},
+        "player_fields": list(PLAYER_FIELDS),
+        "player": next(_iter_records([player])) if player is not None else None,
         "light_item_fields": list(LIGHT_ITEM_FIELDS),
         "light_items": [
             {"kind": item.kind, "section": item.section, **row}
