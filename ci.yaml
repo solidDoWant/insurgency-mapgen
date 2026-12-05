@@ -415,10 +415,12 @@ stages:
       - "tests/sim/test_scripted.py"
       - "uv.lock"
   sim-slow-2:
-    # The other half of `sim-slow`'s test files (SIM_SLOW_2_TESTS in the Makefile), run beside it. Same setup, limits and `paths` as `sim-slow`.
-    run: UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-slow-2 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax" JAX_COMPILATION_CACHE_MAX_SIZE=536870912 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=2 ./scripts/ci/stage-memory.sh sim-slow-2 timeout -k 10 300 make test-sim-slow-2-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-slow-2 stage stopped after its limit of 300 s" >&2; exit "$rc"; }
+    # The other half of `sim-slow`'s test files (SIM_SLOW_2_TESTS in the Makefile), run beside it. Then, one after the other in the same
+    # command, the calibration smoke test (tests/smoke; docs/admin/calibration-smoke.md) with its 90 s wall-time budget: it runs on master
+    # and on a pull request with the ci:full label only, because the fast lane skips this stage otherwise, and no extra JAX stage runs beside the others.
+    run: UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-slow-2 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax" JAX_COMPILATION_CACHE_MAX_SIZE=536870912 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=2 MAPGEN_SMOKE_WALL_SECONDS=90 ./scripts/ci/stage-memory.sh sim-slow-2 timeout -k 10 300 make test-sim-slow-2-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-slow-2 stage stopped after its limit of 300 s" >&2; exit "$rc"; }
     # A pull request runs the fast lane (scripts/ci/fast-lane.sh); master, and a PR labeled ci:full, run the whole stage.
-    run-pull-request: UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-slow-2 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax" JAX_COMPILATION_CACHE_MAX_SIZE=536870912 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=2 ./scripts/ci/stage-memory.sh sim-slow-2 timeout -k 10 300 ./scripts/ci/fast-lane.sh sim-slow-2 make test-sim-slow-2-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-slow-2 stage stopped after its limit of 300 s" >&2; exit "$rc"; }
+    run-pull-request: UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-slow-2 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax" JAX_COMPILATION_CACHE_MAX_SIZE=536870912 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=2 MAPGEN_SMOKE_WALL_SECONDS=90 ./scripts/ci/stage-memory.sh sim-slow-2 timeout -k 10 300 ./scripts/ci/fast-lane.sh sim-slow-2 make test-sim-slow-2-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-slow-2 stage stopped after its limit of 300 s" >&2; exit "$rc"; }
     # A pull request runs this stage only when it changes a file the tests can reach: the import
     # closure of the stage's tests, its data and the build inputs. A master run always runs it
     # (it fills the golden cache). tests/ci checks the list against the imports.
@@ -549,20 +551,14 @@ stages:
       - "tests/conftest.py"
       - "tests/corpus/__init__.py"
       - "tests/corpus/passes.py"
+      - "tests/fixtures/fixture_checkpoint/**"
       - "tests/sim/__init__.py"
       - "tests/sim/support.py"
       - "tests/sim/test_calibrate.py"
       - "tests/sim/test_calibrate_fit.py"
       - "tests/sim/test_scripted.py"
+      - "tests/smoke/**"
       - "uv.lock"
-  calibrate-smoke:
-    # `mapgen sim calibrate` end to end on the fixture map (tests/smoke): the report, the sim-cache, the batch
-    # sizing and the walk tables, with a wall-time and a peak-memory budget (docs/admin/calibration-smoke.md).
-    # Its own stage so that it does not lengthen `sim-slow`, and it runs in parallel with the others. It runs on
-    # master and on a pull request with the ci:full label only. One worker, so the stage adds one XLA process
-    # to the pod's memory peak.
-    run: UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-smoke JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax" JAX_COMPILATION_CACHE_MAX_SIZE=209715200 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 MAPGEN_SMOKE_WALL_SECONDS=90 ./scripts/ci/stage-memory.sh calibrate-smoke timeout -k 10 180 make test-smoke-py || { rc=$?; [ "$rc" -ne 124 ] || echo "calibrate-smoke stage stopped after its limit of 180 s" >&2; exit "$rc"; }
-    run-pull-request: UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-smoke JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax" JAX_COMPILATION_CACHE_MAX_SIZE=209715200 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 MAPGEN_SMOKE_WALL_SECONDS=90 ./scripts/ci/stage-memory.sh calibrate-smoke timeout -k 10 180 ./scripts/ci/fast-lane.sh calibrate-smoke make test-smoke-py || { rc=$?; [ "$rc" -ne 124 ] || echo "calibrate-smoke stage stopped after its limit of 180 s" >&2; exit "$rc"; }
   solve:
     # The solver property tests (tests/generate/test_solvers.py and
     # test_held_territory.py), the slowest in the suite, apart from `unit` so a

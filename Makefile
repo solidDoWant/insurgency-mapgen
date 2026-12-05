@@ -65,8 +65,10 @@ SIM_SLOW_2_TESTS := tests/sim/test_calibrate_fit.py
 SIM_2_TESTS := tests/sim/test_play.py tests/sim/test_suspect_runs.py tests/sim/test_play_loop.py tests/sim/test_calibrate_progress.py tests/sim/test_evolve.py tests/sim/test_checkpoint.py tests/sim/test_jax_cache.py tests/sim/test_fit_noise.py tests/sim/test_xlaflags.py tests/sim/test_jax_buckets.py
 # The slow solver property tests run in their own stage (`solve`), in parallel with `unit`.
 SOLVE_TESTS := tests/generate/test_solvers.py tests/generate/test_held_territory.py
-# The calibration smoke run plays the whole `mapgen sim calibrate` command; it has its own master-only stage (`calibrate-smoke`).
+# The calibration smoke run plays the whole `mapgen sim calibrate` command. It runs one after the other at the end of the
+# `sim-slow-2` stage (so that no extra JAX stage runs beside the others), which therefore reaches the files of both lists.
 SMOKE_TESTS := tests/smoke
+SIM_SLOW_2_FULL_TESTS := tests/sim/test_calibrate_fit.py tests/smoke
 SPLIT_IGNORE := $(foreach t,$(SIM_TESTS) $(SOLVE_TESTS) $(SMOKE_TESTS),--ignore=$(t))
 SIM_FAST_IGNORE := $(foreach t,$(SIM_SLOW_TESTS) $(SIM_2_TESTS),--ignore=$(t))
 PYTEST_ARGS = -n $(PYTEST_WORKERS) --dist worksteal --timeout=$(TEST_TIMEOUT) -m "not corpus and not service and not real_run" --durations=10
@@ -103,12 +105,13 @@ test-sim-slow-py: ## Run the first of the slowest JAX simulator test files (the 
 	./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) --dist loadgroup $(SIM_SLOW_1_TESTS)
 
 .PHONY: test-sim-slow-2-py
-test-sim-slow-2-py: ## Run the second of the slowest JAX simulator test files (the CI `sim-slow-2` stage).
+test-sim-slow-2-py: ## Run the second of the slowest JAX simulator test files, then the calibration smoke test (the CI `sim-slow-2` stage).
 	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" uv sync --locked
 	./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) --dist loadgroup $(SIM_SLOW_2_TESTS)
+	$(MAKE) test-smoke-py
 
 .PHONY: test-smoke-py
-test-smoke-py: ## Run only the calibration smoke test (the CI `calibrate-smoke` stage).
+test-smoke-py: ## Run only the calibration smoke test (CI runs it at the end of `sim-slow-2`).
 	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" uv sync --locked
 	./scripts/ci/timed.sh pytest $(UV_RUN) pytest -p no:xdist --timeout=300 -m "not corpus and not service and not real_run" $(SMOKE_TESTS)
 

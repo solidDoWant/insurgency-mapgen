@@ -8,7 +8,7 @@ STAGES = [
     ("sim", "SIM_TESTS"),
     ("sim-2", "SIM_TESTS"),
     ("sim-slow", "SIM_SLOW_TESTS"),
-    ("sim-slow-2", "SIM_SLOW_TESTS"),
+    ("sim-slow-2", "SIM_SLOW_2_FULL_TESTS"),
     ("solve", "SOLVE_TESTS"),
 ]
 
