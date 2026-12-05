@@ -1,4 +1,8 @@
 {
+  "engine_library": {
+    "file": "server/insurgency/bin/server_srv.so",
+    "sha256": "5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483"
+  },
   "rows": [
     {
       "definition": "grenade_anm14",
@@ -152,6 +156,14 @@
     },
     {
       "definition": "grenade_f1",
+      "engine_default": {
+        "known": true,
+        "note": "Clear sets the flag to 1; InitFromKV reads Cookable with the current value as its default.",
+        "offset": "0x2c1f5e",
+        "read": true,
+        "symbol": "explosiveDefinition_t::Clear()",
+        "value": 1
+      },
       "key": "cookable",
       "section": "explosives",
       "stock": {
@@ -225,6 +237,14 @@
     },
     {
       "definition": "grenade_m67",
+      "engine_default": {
+        "known": true,
+        "note": "Clear sets the flag to 1; InitFromKV reads Cookable with the current value as its default.",
+        "offset": "0x2c1f5e",
+        "read": true,
+        "symbol": "explosiveDefinition_t::Clear()",
+        "value": 1
+      },
       "key": "cookable",
       "section": "explosives",
       "stock": {
@@ -298,6 +318,14 @@
     },
     {
       "definition": "player_settings",
+      "engine_default": {
+        "known": true,
+        "note": "The server reads no health key for players. Each spawn sets health and max health to 100.",
+        "offset": "0x295af3",
+        "read": false,
+        "symbol": "CINSPlayer::SharedSpawn()",
+        "value": null
+      },
       "key": "health",
       "section": "player",
       "stock": {
@@ -987,6 +1015,14 @@
     },
     {
       "definition": "weapon_m40a1",
+      "engine_default": {
+        "known": true,
+        "note": "At 0 the fire cycle is the weapon's fire_cycle key in seconds, not 60 / rounds_per_minute.",
+        "offset": "0x2d2b87",
+        "read": true,
+        "symbol": "weaponDefinition_t::InitFromKV(KeyValues*, char const*, bool)",
+        "value": 0
+      },
       "key": "rounds_per_minute",
       "section": "weapons",
       "stock": {
@@ -1188,6 +1224,14 @@
     },
     {
       "definition": "weapon_m590",
+      "engine_default": {
+        "known": true,
+        "note": "The server reads bulletcount only from the ammo definition (default 1, set in Ammo_t::init()).",
+        "offset": "0x1b6674",
+        "read": false,
+        "symbol": "Ammo_t::InitFromKV(KeyValues*, char const*, bool)",
+        "value": null
+      },
       "key": "ballistics/bulletcount",
       "section": "weapons",
       "stock": {
@@ -1239,6 +1283,14 @@
     },
     {
       "definition": "weapon_m590",
+      "engine_default": {
+        "known": true,
+        "note": "At 0 the fire cycle is the weapon's fire_cycle key in seconds, not 60 / rounds_per_minute.",
+        "offset": "0x2d2b87",
+        "read": true,
+        "symbol": "weaponDefinition_t::InitFromKV(KeyValues*, char const*, bool)",
+        "value": 0
+      },
       "key": "rounds_per_minute",
       "section": "weapons",
       "stock": {
@@ -1365,6 +1417,14 @@
     },
     {
       "definition": "weapon_mosin",
+      "engine_default": {
+        "known": true,
+        "note": "At 0 the fire cycle is the weapon's fire_cycle key in seconds, not 60 / rounds_per_minute.",
+        "offset": "0x2d2b87",
+        "read": true,
+        "symbol": "weaponDefinition_t::InitFromKV(KeyValues*, char const*, bool)",
+        "value": 0
+      },
       "key": "rounds_per_minute",
       "section": "weapons",
       "stock": {
@@ -1438,6 +1498,14 @@
     },
     {
       "definition": "weapon_toz",
+      "engine_default": {
+        "known": true,
+        "note": "The server reads bulletcount only from the ammo definition (default 1, set in Ammo_t::init()).",
+        "offset": "0x1b6674",
+        "read": false,
+        "symbol": "Ammo_t::InitFromKV(KeyValues*, char const*, bool)",
+        "value": null
+      },
       "key": "ballistics/bulletcount",
       "section": "weapons",
       "stock": {
@@ -1489,6 +1557,14 @@
     },
     {
       "definition": "weapon_toz",
+      "engine_default": {
+        "known": true,
+        "note": "At 0 the fire cycle is the weapon's fire_cycle key in seconds, not 60 / rounds_per_minute.",
+        "offset": "0x2d2b87",
+        "read": true,
+        "symbol": "weaponDefinition_t::InitFromKV(KeyValues*, char const*, bool)",
+        "value": 0
+      },
       "key": "rounds_per_minute",
       "section": "weapons",
       "stock": {
@@ -1659,7 +1735,7 @@
       }
     }
   ],
-  "schema_version": 1,
+  "schema_version": 2,
   "theaters": {
     "stock": {
       "full": true,

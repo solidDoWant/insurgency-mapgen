@@ -15,6 +15,12 @@ A cell says what the theater holds for the key:
 - ``not_read``: the report does not read this key (a report older than schema 2 reads no player block,
   no ``sway`` block and no space-separated vectors such as ``ballistics/spread``).
 
+A row that either theater leaves unset also carries ``engine_default``: what the server does when the key is
+unset, found by static analysis of the dedicated server's game library (`ENGINE_LIBRARY`). Each entry of
+`ENGINE_DEFAULTS` names the function and the instruction offset it was read from, and the document records
+the library's sha256, so a game update that changes the library shows which defaults to check again. An
+unset key with no entry is written as unknown, with the reason.
+
 ``python -m mapgen.sim.theater_values <page>`` rewrites the table in ``<page>`` from the committed
 `VALUES_FILE`; ``make docs-check`` runs it and fails when the page changes.
 """
@@ -31,7 +37,7 @@ from typing import Final
 from mapgen.analyze.output import dumps
 from mapgen.sim.guns import GUNS
 
-SCHEMA_VERSION: Final = 1
+SCHEMA_VERSION: Final = 2
 VALUES_FILE: Final = Path(__file__).with_name("theater_values.json")
 THEATERS: Final = ("stock", "tug")
 # The first report schema that reads the player block, the sway block and vector values.
@@ -116,6 +122,56 @@ KEYS: Final = (
 Cell = dict[str, object]
 
 
+@dataclass(frozen=True)
+class EngineDefault:
+    """What the server does with one theater key that the theater leaves unset.
+
+    ``value`` is the value the server uses, or ``None`` when the server never reads the key: ``note`` then
+    says where the value comes from instead. ``symbol`` and ``offset`` name the instruction in
+    `ENGINE_LIBRARY` that sets the value, or the one that reads the key.
+    """
+
+    value: int | float | None
+    symbol: str
+    offset: int
+    note: str = ""
+
+
+# The dedicated server's game library that the defaults were read from, relative to the game libraries'
+# directory, with its sha256 from that directory's MANIFEST.sha256.
+ENGINE_LIBRARY: Final = {
+    "file": "server/insurgency/bin/server_srv.so",
+    "sha256": "5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483",
+}
+# Keyed by (section, key); a default holds for every definition of the section.
+ENGINE_DEFAULTS: Final[Mapping[tuple[str, str], EngineDefault]] = {
+    ("explosives", "cookable"): EngineDefault(
+        1,
+        "explosiveDefinition_t::Clear()",
+        0x2C1F5E,
+        "Clear sets the flag to 1; InitFromKV reads Cookable with the current value as its default.",
+    ),
+    ("player", "health"): EngineDefault(
+        None,
+        "CINSPlayer::SharedSpawn()",
+        0x295AF3,
+        "The server reads no health key for players. Each spawn sets health and max health to 100.",
+    ),
+    ("weapons", "rounds_per_minute"): EngineDefault(
+        0,
+        "weaponDefinition_t::InitFromKV(KeyValues*, char const*, bool)",
+        0x2D2B87,
+        "At 0 the fire cycle is the weapon's fire_cycle key in seconds, not 60 / rounds_per_minute.",
+    ),
+    ("weapons", "ballistics/bulletcount"): EngineDefault(
+        None,
+        "Ammo_t::InitFromKV(KeyValues*, char const*, bool)",
+        0x1B6674,
+        "The server reads bulletcount only from the ammo definition (default 1, set in Ammo_t::init()).",
+    ),
+}
+
+
 def _mapping(value: object, what: str) -> Mapping[str, object]:
     if not isinstance(value, Mapping):
         raise TheaterValuesError(f"theater report: {what} is not an object")
@@ -191,8 +247,25 @@ class _Report:
         return _cell(record, key, self.reads(section, key), f"{section}/{definition}")
 
 
+def engine_default(section: str, key: str) -> dict[str, object]:
+    """The ``engine_default`` object of an unset key: the value and where the server sets it, or unknown."""
+    found = ENGINE_DEFAULTS.get((section, key))
+    if found is None:
+        return {"known": False, "reason": "not looked up in the server library"}
+    return {
+        "known": True,
+        "read": found.value is not None,
+        "value": found.value,
+        "symbol": found.symbol,
+        "offset": f"0x{found.offset:x}",
+        "note": found.note,
+    }
+
+
 def document(stock: Mapping[str, object], tug: Mapping[str, object]) -> dict[str, object]:
-    """The values document: each key of `KEYS` with its cell in the stock and the TUG report."""
+    """The values document: each key of `KEYS` with its cell in the stock and the TUG report.
+
+    A row that either theater leaves unset also gets its `engine_default`."""
     reports = {"stock": _Report(stock), "tug": _Report(tug)}
     rows: list[dict[str, object]] = []
     for key_set in KEYS:
@@ -201,10 +274,13 @@ def document(stock: Mapping[str, object], tug: Mapping[str, object]) -> dict[str
                 row: dict[str, object] = {"section": key_set.section, "definition": definition, "key": key}
                 for name, report in reports.items():
                     row[name] = report.cell(key_set, definition, key)
+                if any(row[name]["state"] == "unset" for name in reports):  # type: ignore[index]
+                    row["engine_default"] = engine_default(key_set.section, key)
                 rows.append(row)
     rows.sort(key=lambda r: (str(r["section"]), str(r["definition"]), str(r["key"])))
     return {
         "schema_version": SCHEMA_VERSION,
+        "engine_library": dict(ENGINE_LIBRARY),
         "theaters": {
             name: {"sha256": report.sha256, "merged_sha256": report.merged_sha256, "full": report.full}
             for name, report in reports.items()
@@ -252,18 +328,31 @@ def _show(cell: Mapping[str, object], with_source: bool) -> str:
     return text
 
 
+def _show_default(default: object) -> str:
+    if not isinstance(default, Mapping):
+        return ""
+    if not default.get("known"):
+        return f"unknown: {default.get('reason')}"
+    text = json.dumps(default.get("value")) if default.get("read") else "not read"
+    return f"{text} (`{default.get('symbol')}` at `{default.get('offset')}`)"
+
+
 def table(values: Mapping[str, object]) -> str:
-    """The Markdown table of the document: one line per key, with the stock and the TUG value."""
+    """The Markdown table of the document: one line per key, with the stock and the TUG value and the
+    engine default of an unset key."""
     lines = [
-        "| Section | Definition | Key | Stock | TUG 3.9 |",
-        "|---|---|---|---|---|",
+        "| Section | Definition | Key | Stock | TUG 3.9 | Engine default |",
+        "|---|---|---|---|---|---|",
     ]
     rows = values["rows"]
     assert isinstance(rows, list)
     for row in rows:
         ammo = row["section"] == "weapon_ammo"
         cells = [_show(row[name], ammo) for name in THEATERS]
-        lines.append(f"| {row['section']} | `{row['definition']}` | `{row['key']}` | {cells[0]} | {cells[1]} |")
+        default = _show_default(row.get("engine_default"))
+        lines.append(
+            f"| {row['section']} | `{row['definition']}` | `{row['key']}` | {cells[0]} | {cells[1]} | {default} |"
+        )
     return "\n".join(lines) + "\n"
 
 
@@ -297,4 +386,18 @@ if __name__ == "__main__":
     sys.exit(main())
 
 
-__all__ = ["KEYS", "KeySet", "TheaterValuesError", "document", "load", "stock_value", "table", "update_page", "write"]
+__all__ = [
+    "ENGINE_DEFAULTS",
+    "ENGINE_LIBRARY",
+    "KEYS",
+    "EngineDefault",
+    "KeySet",
+    "TheaterValuesError",
+    "document",
+    "engine_default",
+    "load",
+    "stock_value",
+    "table",
+    "update_page",
+    "write",
+]
