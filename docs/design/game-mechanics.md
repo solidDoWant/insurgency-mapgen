@@ -67,17 +67,17 @@ For a `weapon_ammo` line, the cell also names the ammo type that the weapon uses
 | explosives | `grenade_m67` | `detonatedamageradius` | 750 | 750 |
 | explosives | `grenade_m67` | `detonatepenetrationradius` | 40 | 40 |
 | explosives | `grenade_m67` | `fusetime` | 4 | 4 |
-| player | `player_settings` | `health` | not read | unset |
-| player | `player_settings` | `speed/frac_back_move` | not read | 0.65 |
-| player | `player_settings` | `speed/frac_side_move` | not read | 0.6 |
-| player | `player_settings` | `speed/speed_crouch_run` | not read | 108 |
-| player | `player_settings` | `speed/speed_crouch_walk` | not read | 46 |
-| player | `player_settings` | `speed/speed_prone` | not read | 54 |
-| player | `player_settings` | `speed/speed_run` | not read | 170 |
-| player | `player_settings` | `speed/speed_sprint` | not read | 288 |
-| player | `player_settings` | `speed/speed_walk` | not read | 80 |
-| player | `player_settings` | `suppression/suppression_recovery_rate` | not read | 25 |
-| player | `player_settings` | `suppression/suppression_resistance` | not read | 0.15 |
+| player | `player_settings` | `health` | unset | unset |
+| player | `player_settings` | `speed/frac_back_move` | 0.65 | 0.65 |
+| player | `player_settings` | `speed/frac_side_move` | 0.6 | 0.6 |
+| player | `player_settings` | `speed/speed_crouch_run` | 108 | 108 |
+| player | `player_settings` | `speed/speed_crouch_walk` | 46 | 46 |
+| player | `player_settings` | `speed/speed_prone` | 54 | 54 |
+| player | `player_settings` | `speed/speed_run` | 170 | 170 |
+| player | `player_settings` | `speed/speed_sprint` | 288 | 288 |
+| player | `player_settings` | `speed/speed_walk` | 80 | 80 |
+| player | `player_settings` | `suppression/suppression_recovery_rate` | 25 | 25 |
+| player | `player_settings` | `suppression/suppression_resistance` | 0.15 | 0.15 |
 | weapon_ammo | `weapon_m249` | `carry` | 6 (`556_m27`) | 6 (`556_m27`) |
 | weapon_ammo | `weapon_m249` | `magsize` | 200 (`556_m27`) | 200 (`556_m27`) |
 | weapon_ammo | `weapon_m249` | `suppressionincrement` | 50 (`556_m27`) | 50 (`556_m27`) |
@@ -103,58 +103,58 @@ For a `weapon_ammo` line, the cell also names the ammo type that the weapon uses
 | weapons | `weapon_m249` | `ammo_clip/clip_max_rounds` | 200 | 200 |
 | weapons | `weapon_m249` | `ballistics/bulletcount` | 1 | 1 |
 | weapons | `weapon_m249` | `ballistics/maxrange` | 8000 | 8000 |
-| weapons | `weapon_m249` | `ballistics/spread` | not read | 0.24 0.24 0.24 |
+| weapons | `weapon_m249` | `ballistics/spread` | 0.24 0.24 0.24 | 0.24 0.24 0.24 |
 | weapons | `weapon_m249` | `rounds_per_minute` | 775 | 775 |
-| weapons | `weapon_m249` | `sway/sway_radius_crouch_frac` | not read | 0.4 |
-| weapons | `weapon_m249` | `sway/sway_radius_stand_frac` | not read | 1 |
+| weapons | `weapon_m249` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |
+| weapons | `weapon_m249` | `sway/sway_radius_stand_frac` | 1 | 1 |
 | weapons | `weapon_m40a1` | `ammo_clip/clip_default` | 15 | 15 |
 | weapons | `weapon_m40a1` | `ammo_clip/clip_max_rounds` | 5 | 5 |
 | weapons | `weapon_m40a1` | `ballistics/bulletcount` | 1 | 1 |
 | weapons | `weapon_m40a1` | `ballistics/maxrange` | 40000 | 40000 |
-| weapons | `weapon_m40a1` | `ballistics/spread` | not read | 0.08 0.08 0.08 |
+| weapons | `weapon_m40a1` | `ballistics/spread` | 0.08 0.08 0.08 | 0.08 0.08 0.08 |
 | weapons | `weapon_m40a1` | `rounds_per_minute` | unset | unset |
-| weapons | `weapon_m40a1` | `sway/sway_radius_crouch_frac` | not read | 0.4 |
-| weapons | `weapon_m40a1` | `sway/sway_radius_stand_frac` | not read | 1 |
+| weapons | `weapon_m40a1` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |
+| weapons | `weapon_m40a1` | `sway/sway_radius_stand_frac` | 1 | 1 |
 | weapons | `weapon_m4a1` | `ammo_clip/clip_default` | 3 | 4 |
 | weapons | `weapon_m4a1` | `ammo_clip/clip_max_rounds` | 30 | 30 |
 | weapons | `weapon_m4a1` | `ballistics/bulletcount` | 1 | 1 |
 | weapons | `weapon_m4a1` | `ballistics/maxrange` | 10000 | 10000 |
-| weapons | `weapon_m4a1` | `ballistics/spread` | not read | 0.22 0.22 0.22 |
+| weapons | `weapon_m4a1` | `ballistics/spread` | 0.22 0.22 0.22 | 0.22 0.22 0.22 |
 | weapons | `weapon_m4a1` | `rounds_per_minute` | 740 | 740 |
-| weapons | `weapon_m4a1` | `sway/sway_radius_crouch_frac` | not read | 0.4 |
-| weapons | `weapon_m4a1` | `sway/sway_radius_stand_frac` | not read | 1 |
+| weapons | `weapon_m4a1` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |
+| weapons | `weapon_m4a1` | `sway/sway_radius_stand_frac` | 1 | 1 |
 | weapons | `weapon_m590` | `ammo_clip/clip_default` | 24 | 24 |
 | weapons | `weapon_m590` | `ammo_clip/clip_max_rounds` | 8 | 8 |
 | weapons | `weapon_m590` | `ballistics/bulletcount` | unset | unset |
 | weapons | `weapon_m590` | `ballistics/maxrange` | 3000 | 3000 |
-| weapons | `weapon_m590` | `ballistics/spread` | not read | 2 2 0 |
+| weapons | `weapon_m590` | `ballistics/spread` | 2 2 0 | 2 2 0 |
 | weapons | `weapon_m590` | `rounds_per_minute` | unset | unset |
-| weapons | `weapon_m590` | `sway/sway_radius_crouch_frac` | not read | 0.4 |
-| weapons | `weapon_m590` | `sway/sway_radius_stand_frac` | not read | 1 |
+| weapons | `weapon_m590` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |
+| weapons | `weapon_m590` | `sway/sway_radius_stand_frac` | 1 | 1 |
 | weapons | `weapon_mosin` | `ammo_clip/clip_default` | 15 | 15 |
 | weapons | `weapon_mosin` | `ammo_clip/clip_max_rounds` | 5 | 5 |
 | weapons | `weapon_mosin` | `ballistics/bulletcount` | 1 | 1 |
 | weapons | `weapon_mosin` | `ballistics/maxrange` | 20000 | 20000 |
-| weapons | `weapon_mosin` | `ballistics/spread` | not read | 0.08 0.08 0.08 |
+| weapons | `weapon_mosin` | `ballistics/spread` | 0.08 0.08 0.08 | 0.08 0.08 0.08 |
 | weapons | `weapon_mosin` | `rounds_per_minute` | unset | unset |
-| weapons | `weapon_mosin` | `sway/sway_radius_crouch_frac` | not read | 0.4 |
-| weapons | `weapon_mosin` | `sway/sway_radius_stand_frac` | not read | 1 |
+| weapons | `weapon_mosin` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |
+| weapons | `weapon_mosin` | `sway/sway_radius_stand_frac` | 1 | 1 |
 | weapons | `weapon_toz` | `ammo_clip/clip_default` | 18 | 18 |
 | weapons | `weapon_toz` | `ammo_clip/clip_max_rounds` | 6 | 6 |
 | weapons | `weapon_toz` | `ballistics/bulletcount` | unset | unset |
 | weapons | `weapon_toz` | `ballistics/maxrange` | 5000 | 1500 |
-| weapons | `weapon_toz` | `ballistics/spread` | not read | 1.84 1.84 0 |
+| weapons | `weapon_toz` | `ballistics/spread` | 1.84 1.84 0 | 1.84 1.84 0 |
 | weapons | `weapon_toz` | `rounds_per_minute` | unset | unset |
-| weapons | `weapon_toz` | `sway/sway_radius_crouch_frac` | not read | 0.4 |
-| weapons | `weapon_toz` | `sway/sway_radius_stand_frac` | not read | 1 |
+| weapons | `weapon_toz` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |
+| weapons | `weapon_toz` | `sway/sway_radius_stand_frac` | 1 | 1 |
 | weapons | `weapon_ump45` | `ammo_clip/clip_default` | 3 | 4 |
 | weapons | `weapon_ump45` | `ammo_clip/clip_max_rounds` | 25 | 25 |
 | weapons | `weapon_ump45` | `ballistics/bulletcount` | 1 | 1 |
 | weapons | `weapon_ump45` | `ballistics/maxrange` | 8000 | 8000 |
-| weapons | `weapon_ump45` | `ballistics/spread` | not read | 0.4 0.4 0.4 |
+| weapons | `weapon_ump45` | `ballistics/spread` | 0.4 0.4 0.4 | 0.4 0.4 0.4 |
 | weapons | `weapon_ump45` | `rounds_per_minute` | 600 | 600 |
-| weapons | `weapon_ump45` | `sway/sway_radius_crouch_frac` | not read | 0.4 |
-| weapons | `weapon_ump45` | `sway/sway_radius_stand_frac` | not read | 1 |
+| weapons | `weapon_ump45` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |
+| weapons | `weapon_ump45` | `sway/sway_radius_stand_frac` | 1 | 1 |
 
 <!-- theater-values:end -->
 
