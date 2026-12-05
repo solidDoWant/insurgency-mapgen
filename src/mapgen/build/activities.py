@@ -1566,8 +1566,9 @@ class BuildActivities:
             result.status = "runs_failed"
             result.errors += [f"{run.name}: {run.status}: {run.error}" for run in result.runs if run.status != "ok"]
         complete = {name: lines for name, lines in logs.items() if runs[name].status == "ok"}
+        stalled = {name: lines for name, lines in logs.items() if runs[name].status == "timeout"}
         try:
-            measure, aim, aim_range = ec.results(lanes, complete, request.weapons)
+            measure, aim, aim_range = ec.results(lanes, complete, request.weapons, stalled)
         except ValueError as exc:
             result.status = "unreadable"
             result.errors.append(f"the run logs do not read: {exc}")

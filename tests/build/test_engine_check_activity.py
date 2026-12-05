@@ -352,6 +352,20 @@ def test_a_run_without_its_last_line_times_out(tmp_path: Path) -> None:
     assert {run.name: run.status for run in result.runs}["fire-control"] == "ok"
 
 
+def test_a_run_that_times_out_keeps_the_rows_it_logged_before_it_stalled(tmp_path: Path) -> None:
+    throw = (
+        f"{STAMP} measure grenade map={MAP} uid=2 weapon=weapon_m67 mode=overhand cook=0.0 "
+        "release=0.5000 detonate=4.0000 distance=812.5"
+    )
+    stalled = [throw, _step("grenade", "weapon_m67")]
+    acts, folder = _setup(tmp_path, {**RUNS, "grenade": stalled}, step_seconds=2.0)
+    result = _check(acts)
+    assert {run.name: run.status for run in result.runs}["grenade"] == "timeout"
+    assert result.status == "runs_failed"
+    measure = json.loads((folder / "measure.json").read_text())
+    assert [(g["weapon"], g["mode"], g["distance"]) for g in measure["grenade"]] == [("weapon_m67", "overhand", 812.5)]
+
+
 def test_a_stalled_run_names_its_last_step_and_the_plugins_last_line(tmp_path: Path) -> None:
     last = f"{STAMP} measure_equip uid=2 weapon=weapon_m590 active=weapon_m590"
     stalled = [_step("reload_tactical", "weapon_m4a1"), last]

@@ -1557,6 +1557,28 @@ def test_a_grenade_try_gives_one_throwable_of_reserve_before_it_draws_the_throwa
     assert body.index('SetEntProp(client, Prop_Send, "m_iAmmo", MEASURE_GRENADE_RESERVE, _, type);') > refused
 
 
+def test_a_puppet_that_dies_in_a_try_is_respawned_and_its_step_ends_with_the_reason_died() -> None:
+    puppet = (SOURCEMOD / "mapgen_puppet.sp").read_text()
+    death = _function_body(puppet, "public void Event_PlayerDeath(")
+    assert 'event.GetString("weapon", cause, sizeof(cause));' in death
+    assert death.index("MeasurePuppetDied(victim,") < death.index("if (victim == 0 || attacker == 0")
+    grenade = (SOURCEMOD / "mapgen_grenade.inc").read_text()
+    died = _function_body(grenade, "void MeasurePuppetDied(int client, const char[] cause)")
+    # A death try kills the puppet on purpose and ends from its own timer.
+    guard = died[: died.index("return;")]
+    for condition in ("client != g_measureClient", "g_measureState == MEASURE_DONE", "== MEASURE_GRENADE_DEATH"):
+        assert condition in guard
+    logged = died.index("mapgen_puppet measure_died uid=%d kind=%d weapon=%s cause=%s seconds=%.4f detonated=%d")
+    timer = died.index("CreateTimer(MEASURE_DEATH_RESPAWN_SECONDS, Timer_MeasureDied, GetClientUserId(client)")
+    assert logged < timer
+    end = _function_body(grenade, "public Action Timer_MeasureDied(Handle timer, int userid)")
+    respawn = end.index("ForceRespawnPuppet(client);")
+    assert end.index("if (!IsPlayerAlive(client))") < respawn < end.index("g_stepAbort = true;")
+    assert end.index("g_stepAbort = true;") < end.index('MeasureFail(client, "died");')
+    readme = (SOURCEMOD / "README.md").read_text()
+    assert "`mapgen_puppet measure_died uid=U kind=K weapon=W cause=C seconds=S detonated=D`" in readme
+
+
 def test_a_reload_try_tops_up_the_reserve_and_presses_reload_once_the_weapon_is_ready() -> None:
     measure = _measure_source()
     run = _function_body(measure, _MEASURE_RUN)
