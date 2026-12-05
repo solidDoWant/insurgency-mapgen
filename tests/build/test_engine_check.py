@@ -48,13 +48,15 @@ def _runs(lanes: list[list[EngineRun]]) -> dict[str, EngineRun]:
     return {run.name: run for lane in lanes for run in lane}
 
 
-def test_the_check_uses_at_most_four_round_servers() -> None:
+def test_the_check_uses_at_most_six_round_servers() -> None:
     lanes = plan(WEAPONS)
-    assert len(lanes) == 4
+    assert len(lanes) == 6
     assert [[run.name for run in lane] for lane in lanes] == [
         ["measure-1"],
         ["measure-2"],
-        ["aim", "aim-range", "fire-control"],
+        ["measure-3"],
+        ["aim"],
+        ["aim-range", "fire-control"],
         ["grenade"],
     ]
 
@@ -63,7 +65,7 @@ def test_each_weapon_is_measured_in_exactly_one_measurement_run() -> None:
     runs = _runs(plan(WEAPONS))
     measured = [
         weapon
-        for name in ("measure-1", "measure-2")
+        for name in ("measure-1", "measure-2", "measure-3")
         for weapon in _convars(runs[name])["mapgen_puppet_measure_weapons"].split(",")
     ]
     assert sorted(measured) == sorted(WEAPONS)
@@ -73,7 +75,10 @@ def test_each_weapon_is_measured_in_exactly_one_measurement_run() -> None:
 def test_the_body_steps_run_once_and_every_weapon_step_runs_for_every_measured_weapon() -> None:
     runs = _runs(plan(WEAPONS))
     weapon_steps = ["reload_tactical", "reload_empty", "reload_interrupt", "slide", "rack"]
-    steps = [_convars(runs[name])["mapgen_puppet_measure_steps"].split(",") for name in ("measure-1", "measure-2")]
+    steps = [
+        _convars(runs[name])["mapgen_puppet_measure_steps"].split(",")
+        for name in ("measure-1", "measure-2", "measure-3")
+    ]
     assert sorted(step for run in steps for step in run if step not in weapon_steps) == ["jump", "mantle", "rack_kit"]
     assert all(run[-5:] == weapon_steps for run in steps)
 
@@ -98,7 +103,7 @@ def test_a_new_weapon_goes_to_the_lane_with_the_least_planned_work() -> None:
         for run in _runs(plan(eight)).values()
         if run.name.startswith("measure")
     ]
-    assert sorted(counts) == [4, 4]
+    assert sorted(counts) == [2, 3, 3]
 
 
 def test_step_game_seconds_run_from_the_end_of_the_previous_step_to_the_step_line() -> None:
@@ -126,7 +131,8 @@ def test_one_weapon_needs_only_three_round_servers() -> None:
     lanes = plan({"weapon_m4a1": "rifle"})
     assert [[run.name for run in lane] for lane in lanes] == [
         ["measure-1"],
-        ["aim", "aim-range", "fire-control"],
+        ["aim"],
+        ["aim-range", "fire-control"],
         ["grenade"],
     ]
 
@@ -156,6 +162,7 @@ def test_the_fire_control_and_grenade_runs_start_two_puppets_and_the_others_one(
     assert {name: run.puppets for name, run in runs.items() if name not in ("fire-control", "grenade")} == {
         "measure-1": 1,
         "measure-2": 1,
+        "measure-3": 1,
         "aim": 1,
         "aim-range": 1,
     }
@@ -309,7 +316,7 @@ def test_the_summary_records_the_timescale_the_runs_play_at() -> None:
 def test_every_measurement_run_buys_its_kit_from_the_whole_weapon_table() -> None:
     # A lane holds only some weapons, but the kit tries need one for each firearm slot of the class.
     runs = _runs(plan(WEAPONS))
-    for name in ("measure-1", "measure-2"):
+    for name in ("measure-1", "measure-2", "measure-3"):
         assert _convars(runs[name])["mapgen_puppet_measure_kit"].split(",") == sorted(WEAPONS)
 
 
@@ -317,7 +324,7 @@ def test_each_measurement_run_names_the_squad_slot_of_each_weapon_a_class_can_ca
     slots = {"weapon_m249": (1, 2), "weapon_m4a1": (0, 0), "weapon_m40a1": (0, 1)}
     runs = _runs(plan(WEAPONS, slots))
     named: dict[str, str] = {}
-    for name in ("measure-1", "measure-2"):
+    for name in ("measure-1", "measure-2", "measure-3"):
         convars = _convars(runs[name])
         weapons = convars["mapgen_puppet_measure_weapons"].split(",")
         value = convars["mapgen_puppet_measure_classes"]
