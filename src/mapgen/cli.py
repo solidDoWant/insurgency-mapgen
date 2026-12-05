@@ -1212,6 +1212,9 @@ def _sim_calibrate(arguments: argparse.Namespace) -> int:  # noqa: PLR0911
         if rebaseline:
             sys.stdout.buffer.write(dumps({"schema": REFIT_SCHEMA, "refit": False, "rebaseline": rebaseline}))
             return 1
+    if arguments.neutral and (arguments.fit_from is not None or arguments.warm_start is not None):
+        print("mapgen: --neutral cannot be used with --fit-from or --warm-start", file=sys.stderr)
+        return 2
     # Before the first JAX call: XLA reads its flags when the backend starts. Only the fit command sets them,
     # so other runs and tests keep their compile cache keys.
     set_parallel_codegen()
@@ -1241,6 +1244,7 @@ def _sim_calibrate(arguments: argparse.Namespace) -> int:  # noqa: PLR0911
             timing=timing,
             grouped_fit=arguments.grouped_fit,
             fit_from=fit_from,
+            neutral=arguments.neutral,
             on_fit=lambda fit: write_fit(fit, fit_path(arguments.out)),
         )
         write_report(document, arguments.out)
@@ -1608,6 +1612,15 @@ def _add_calibrate_fit_options(calibrate: argparse.ArgumentParser) -> None:
             "skip the fit and run only the report from the fitted parameters of this fit file (the `.fit.json` "
             "beside the report of an earlier run, written when its fit ended); refused when its schema version "
             "or parameter list differs"
+        ),
+    )
+    calibrate.add_argument(
+        "--neutral",
+        action="store_true",
+        help=(
+            "skip the fit and run only the report with neutral parameters (scales 1.0, aggression 0.5, the "
+            "simulator's defaults for the rest); the report's fit block says it is not a fit; refused with "
+            "--fit-from or --warm-start"
         ),
     )
     calibrate.add_argument(

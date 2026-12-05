@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import hashlib
+import inspect
 import json
 import math
 import os
@@ -73,9 +74,11 @@ from mapgen.sim.jaxbatch import (
 )
 from mapgen.sim.jaxcache import cache_summary, count_cache_events
 from mapgen.sim.jaxplay import KillLog, Played, SampleLog, kills_of, play_together, prepare, ray_map
-from mapgen.sim.jaxstock import FIT_PARAMETERS, FitInputs, fit_inputs, stock_policies
+from mapgen.sim.jaxstock import FIT_PARAMETERS, FitInputs, fit_inputs, stock_params, stock_policies
 from mapgen.sim.map import SimMap
+from mapgen.sim.routes import ScriptedParams
 from mapgen.sim.sanity import FLAGS, RoundFlags, flags_block
+from mapgen.sim.settings import EngagementParams
 from mapgen_trace.record import SAMPLE_SECONDS, RoundRecord
 from mapgen_trace.record import objectives as _objectives
 
@@ -1583,6 +1586,51 @@ def _warm_vector(report: object, what: str = "warm-start report") -> tuple[list[
     return vector, identity
 
 
+def neutral_vector() -> list[float]:
+    """The parameters of a report with no fit, in `PARAMETERS` order.
+
+    Scales are 1.0 and aggression is 0.5. The rest are what the simulator uses when nothing is fitted:
+    `reaction` and `defender_reaction` are the shared `EngagementParams.reaction_time` (the one reaction
+    every shooter has, which `ScriptedParams.reaction` repeats), `spread` is `ScriptedParams.spread`, and
+    the hold values and `hunt_chance` are the defaults of `stock_params`.
+    """
+    stock = inspect.signature(stock_params).parameters
+    given = {
+        "rate_scale": 1.0,
+        "half_scale": 1.0,
+        "defender_rate_scale": 1.0,
+        "aggression": 0.5,
+        "reaction": EngagementParams().reaction_time,
+        "defender_reaction": EngagementParams().reaction_time,
+        "spread": ScriptedParams().spread,
+        "hold_scale": stock["hold_scale"].default,
+        "hold_seconds": stock["hold_seconds"].default,
+        "hunt_chance": stock["hunt_chance"].default,
+    }
+    return [float(given[name]) for name, _, _ in PARAMETERS]
+
+
+def _neutral_fit(timing: dict[str, float] | None) -> tuple[list[float], dict[str, object]]:
+    """The neutral parameters and a `fit` block that says they are not a fit, for a run that skips the fit."""
+    vector = neutral_vector()
+    progress("fit: skipped, using the neutral parameters")
+    if timing is not None:
+        timing["fit_seconds"] = 0.0
+    block: dict[str, object] = {
+        "parameters": [
+            {"name": n, "low": lo, "high": hi, "fitted": v} for (n, lo, hi), v in zip(PARAMETERS, vector, strict=True)
+        ],
+        "loss": None,
+        "iterations": 0,
+        "rounds_per_evaluation": 0,
+        "cell": FIT_CELL,
+        "max_iterations": 0,
+        "population": 0,
+        "search": {"kind": "neutral", "source_inputs_sha256": None, "evaluations": 0},
+    }
+    return vector, block
+
+
 FIT_SCHEMA_NAME: Final = "sim-calibration-fit"
 FIT_SCHEMA_VERSION: Final = 1
 
@@ -1631,6 +1679,20 @@ def _saved_fit(fit_from: dict[str, Any], timing: dict[str, float] | None) -> tup
     if timing is not None:
         timing["fit_seconds"] = 0.0
     return fitted, fit_from["fit"]
+
+
+def _check_neutral(neutral: bool, fit_from: object, warm_start: object) -> None:
+    """Refuse the neutral parameters together with a fit file or a warm start: each says where the values come from."""
+    if neutral and (fit_from is not None or warm_start is not None):
+        raise CalibrationError("neutral cannot be combined with a fit file or a warm start")
+
+
+def _skipped_fit(
+    neutral: bool, fit_from: dict[str, Any] | None, timing: dict[str, float] | None, floors: dict[str, float]
+) -> tuple[list[float], dict[str, object]]:
+    """The parameters and `fit` block of a run that skips the fit: the neutral ones, or those of a fit file."""
+    fitted, block = _neutral_fit(timing) if neutral else _saved_fit(cast(dict[str, Any], fit_from), timing)
+    return fitted, {**block, "spread_floors": floors, "spread_floor_percentile": SPREAD_FLOOR_PERCENTILE}
 
 
 def _search(
@@ -1721,6 +1783,7 @@ def calibrate(
     timing: dict[str, float] | None = None,
     grouped_fit: bool = False,
     fit_from: dict[str, Any] | None = None,
+    neutral: bool = False,
     on_fit: Callable[[dict[str, object]], None] | None = None,
 ) -> dict[str, object]:
     """Fit on the fit maps, then report every map and the ranking agreement on the held-out maps.
@@ -1740,10 +1803,13 @@ def calibrate(
 
     `on_fit`, when given, gets the fit document (`read_fit` reads it back) as soon as the fit ends, before the
     report starts. `fit_from` is such a document: the fit is skipped and the report uses its fitted parameters.
+    `neutral` skips the fit too and uses `neutral_vector`; the `fit` block says `search.kind` is `neutral`.
+    It cannot be combined with `fit_from` or `warm_start`.
 
     `confirmation` (from `mapgen.sim.confirm.calibration_input`) is carried into the report unchanged: the
     engine's disagreements with simulated strategies are read next to the fit and do not change it.
     """
+    _check_neutral(neutral, fit_from, warm_start)
     log_device()
     start, source = _warm_vector(warm_start) if warm_start is not None else (None, None)
     if max_iterations is None:
@@ -1766,9 +1832,8 @@ def calibrate(
     progress(f"baselines loaded: {len(maps)} maps")
     fit_names, held_names = split(sorted(by_name), split_seed, held_out)
     spreads, floors = fit_spreads(by_name, fit_names)
-    if fit_from is not None:
-        fitted, fit_block = _saved_fit(fit_from, timing)
-        fit_block = {**fit_block, "spread_floors": floors, "spread_floor_percentile": SPREAD_FLOOR_PERCENTILE}
+    if neutral or fit_from is not None:
+        fitted, fit_block = _skipped_fit(neutral, fit_from, timing, floors)
     else:
         fitted, fit_block = _search(
             [by_name[n] for n in fit_names],
