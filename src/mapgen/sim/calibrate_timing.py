@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import os
 import time
-from collections.abc import MutableMapping, Sequence
+from collections.abc import Callable, MutableMapping, Sequence
 from dataclasses import replace
 from typing import Final
 
@@ -79,10 +79,12 @@ def time_grouped_fit(
     seed: int = FIT_SEED,
     per_map: bool = False,
     command_buffers: bool = True,
+    budget: Callable[[], int] | None = None,
 ) -> dict[str, object]:
     """The timing document of one grouped fit evaluation of `maps` at each of `fit_rounds`: `population` times
     the parameters candidates, drawn around the middle of the bounds with `seed`. `command_buffers` only records
-    the setting the process runs with (`set_timing_command_buffers`)."""
+    the setting the process runs with (`set_timing_command_buffers`). `budget` is the memory the loops may use
+    (`fit_loss`; the fit's `fit_budget` when not given), so a loop plays only the candidates it holds."""
     middle = [(lo + hi) / 2 for _, lo, hi in PARAMETERS]
     vectors = warm_population(middle, population * len(PARAMETERS), seed)
     spreads = {m.name: dict.fromkeys(DISTRIBUTIONS, 1.0) for m in maps}
@@ -90,7 +92,7 @@ def time_grouped_fit(
     runs: list[dict[str, object]] = []
     for rounds in fit_rounds:
         programs: list[dict[str, object]] = []
-        loss = fit_loss(maps, spreads, rounds=rounds, seed=seed, grouped=True, programs=programs)
+        loss = fit_loss(maps, spreads, rounds=rounds, seed=seed, grouped=True, programs=programs, budget=budget)
         began = time.perf_counter()
         loss(vectors.T)
         grouped = time.perf_counter() - began

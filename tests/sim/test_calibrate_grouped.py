@@ -11,7 +11,17 @@ import numpy as np
 import pytest
 
 from mapgen.analyze.output import dumps
-from mapgen.sim.calibrate import PARAMETERS, MapInput, fit_loss, load_inputs, play_grouped, simulate_many, team_groups
+from mapgen.sim.calibrate import (
+    FIT_SEED,
+    PARAMETERS,
+    MapInput,
+    candidate_estimate,
+    fit_loss,
+    load_inputs,
+    play_grouped,
+    simulate_many,
+    team_groups,
+)
 from mapgen.sim.calibrate_timing import set_timing_command_buffers, time_grouped_fit
 from mapgen.sim.jaxbatch import next_power_of_two
 from mapgen.sim.xlaflags import COMMAND_BUFFER_KINDS
@@ -126,3 +136,21 @@ def test_command_buffers_are_turned_off_only_when_asked_and_a_set_flag_is_kept(
     environ = {"XLA_FLAGS": existing}
     assert set_timing_command_buffers(enabled, environ, gpu=gpu) == expected
     assert environ["XLA_FLAGS"] == expected
+
+
+@pytest.mark.timeout(300)
+def test_a_timing_run_plays_every_loop_within_a_forced_budget(fixture_maps: list[MapInput]) -> None:
+    maps = [m for m in fixture_maps if m.name in {"corridor", "wide_corridor"}]
+    vectors = list(_population())
+    each = sum(candidate_estimate(m, vectors, rounds=1, seed=FIT_SEED) for m in maps)
+    budget = 2 * each + each // 2
+    document = time_grouped_fit(maps, fit_rounds=(1,), population=2, budget=lambda: budget)
+    runs = cast(list[dict[str, Any]], document["runs"])
+    programs = runs[0]["programs"]
+    candidates = document["candidates"]
+    assert candidates == 2 * len(PARAMETERS)
+    assert len(programs) > 1
+    for p in programs:
+        assert p["candidates"] * each <= budget
+    assert sum(p["candidates"] for p in programs) >= candidates
+    assert set(document) == {"schema", "backend", "command_buffers", "candidates", "team_size_groups", "groups", "runs"}
