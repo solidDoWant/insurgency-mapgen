@@ -712,3 +712,54 @@ def test_only_containers_that_serve_metrics_declare_the_metrics_port(
         (role,) = container["args"]
         assert role in serving, f"{container['name']} declares a metrics port but runs {role!r}"
         assert "metrics_runtime(" in inspect.getsource(serving[role])
+
+
+TRACE_SETS = (
+    "--set",
+    "worker.keda.enabled=true",
+    "--set",
+    "traces.bucket=tug2-traces",
+    "--set",
+    "traces.endpoint=https://s3.example.test",
+    "--set",
+    "traces.credentialsSecret=tug2-traces-bucket",
+)
+
+
+def test_trace_values_become_worker_environment_from_the_secret() -> None:
+    docs = render_defaults(*TRACE_SETS, "--set", "traces.prefix=v3/", "--set", "traces.ingestMinutes=10")
+    for suffix in ("", "-baseline", "-engine-check"):
+        (container,) = scaled_job(docs, suffix)["spec"]["jobTargetRef"]["template"]["spec"]["containers"]
+        env = {e["name"]: e for e in container["env"]}
+        assert env["MAPGEN_TRACE_BUCKET"]["value"] == "tug2-traces"
+        assert env["MAPGEN_TRACE_ENDPOINT"]["value"] == "https://s3.example.test"
+        assert env["MAPGEN_TRACE_PREFIX"]["value"] == "v3/"
+        assert env["MAPGEN_TRACE_INGEST_MINUTES"]["value"] == "10"
+        for key in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"):
+            assert env[key]["valueFrom"]["secretKeyRef"] == {"name": "tug2-traces-bucket", "key": key}
+
+
+def test_trace_optional_values_render_nothing_when_unset() -> None:
+    env = worker_env(render_defaults(*TRACE_SETS), "")
+    assert "MAPGEN_TRACE_PREFIX" not in env
+    assert "MAPGEN_TRACE_INGEST_MINUTES" not in env
+
+
+def test_without_a_trace_bucket_no_trace_variable_renders() -> None:
+    docs = render_defaults(
+        "--set", "worker.keda.enabled=true", "--set", "traces.credentialsSecret=s", "--set", "traces.endpoint=https://x"
+    )
+    text = json.dumps(docs) + json.dumps(render_defaults())
+    for name in ("MAPGEN_TRACE_", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"):
+        assert name not in text
+
+
+def test_trace_environment_reaches_the_worker_deployment_without_keda() -> None:
+    docs = render_defaults("--set", "traces.bucket=b")
+    (dep,) = [
+        d
+        for d in docs
+        if d["kind"] == "Deployment" and d["metadata"]["labels"]["app.kubernetes.io/controller"] == "worker"
+    ]
+    env = {e["name"] for e in dep["spec"]["template"]["spec"]["containers"][0]["env"]}
+    assert "MAPGEN_TRACE_BUCKET" in env
