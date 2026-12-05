@@ -438,6 +438,7 @@ public void OnPluginStart()
     g_fireAngles = CreateConVar("mapgen_puppet_fire_angles", "3", "Where the puppet's view is written besides the command and the player: 1 the eye-angle netprops, 2 the view model, 3 both, 0 neither", _, true, 0.0, true, 3.0);
     MeasureCreateConVars();
     FireControlCreateConVars();
+    RackCreateConVars();
     MeasurePrepareSwitch();
     MeasurePrepareMagazines();
     AutoExecConfig(true, "mapgen_puppet");
@@ -911,6 +912,10 @@ public void Event_PlayerSpawn(Event event, const char[] name, bool dontBroadcast
     }
     int want = PuppetTeam(client);
     g_spawned[client] = want != 0 && GetClientTeam(client) == want;
+    if (g_spawned[client])
+    {
+        ArmRack(client);
+    }
 }
 
 // A shot the game fired: the measurement times the shot of an interrupt try from it.
@@ -926,6 +931,7 @@ public void Event_PlayerDeath(Event event, const char[] name, bool dontBroadcast
     if (victim != 0)
     {
         g_spawned[victim] = false;
+        DisarmRack(victim);
     }
     if (victim == 0 || attacker == 0 || attacker == victim || !IsPuppet(attacker))
     {

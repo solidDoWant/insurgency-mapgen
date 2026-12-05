@@ -1032,6 +1032,146 @@ bool GuardStuck(int client, float wished, float &dx, float &dy)
     return jump;
 }
 
+// Racking. The first draw of a weapon that a spawn or a resupply gave racks it, and the weapon cannot
+// fire until the rack ends; pressing fire neither starts nor shortens it (the Racking values in
+// docs/design/game-mechanics.md, measured by the rack tries of mapgen_measure.inc). So after a spawn,
+// and after the puppet sends inventory_resupply, a puppet with mapgen_puppet_rack on draws each
+// firearm in turn (the active one first) and waits until it can fire, then switches back to the
+// weapon it held. Meanwhile it stands still and holds fire. Each racked firearm gives one line:
+//   mapgen_puppet rack uid=U weapon=W t=S
+// A firearm that is not ready RACK_WEAPON_SECONDS after its draw is left unracked and gives no line.
+#define RACK_WEAPONS 8
+// The longest measured rack is under 3 s (m40a1: 2.97 s from the draw).
+#define RACK_WEAPON_SECONDS 6.0
+// A spawn whose firearms are not in hand this long after it racks nothing.
+#define RACK_START_SECONDS 2.0
+
+ConVar g_puppetRack;
+bool g_rackArmed[MAXPLAYERS + 1];
+float g_rackArmedAt[MAXPLAYERS + 1];
+// Entity references of the firearms to rack, in order, and the one being racked.
+int g_rackList[MAXPLAYERS + 1][RACK_WEAPONS];
+int g_rackCount[MAXPLAYERS + 1];
+int g_rackIndex[MAXPLAYERS + 1];
+float g_rackDrawnAt[MAXPLAYERS + 1];
+float g_rackSwitchAt[MAXPLAYERS + 1];
+
+void RackCreateConVars()
+{
+    g_puppetRack = CreateConVar("mapgen_puppet_rack", "1", "1: each puppet racks its firearms after a spawn or a resupply before it moves on", _, true, 0.0, true, 1.0);
+    AddCommandListener(Command_Resupply, "inventory_resupply");
+}
+
+// Starts a rack for `client` at its next user command; the measurement runs its own draws.
+void ArmRack(int client)
+{
+    g_rackArmed[client] = false;
+    if (g_puppetRack == null || !g_puppetRack.BoolValue || Measuring() || !IsPuppet(client))
+    {
+        return;
+    }
+    g_rackArmed[client] = true;
+    g_rackArmedAt[client] = GetGameTime();
+    g_rackCount[client] = 0;
+    g_rackIndex[client] = 0;
+}
+
+void DisarmRack(int client)
+{
+    g_rackArmed[client] = false;
+}
+
+// A puppet's resupply refills its kit, and the refilled firearms rack again. The listener runs before
+// the command, so the rack lists the weapons at the next user command, after the resupply.
+public Action Command_Resupply(int client, const char[] command, int argc)
+{
+    if (client > 0 && client <= MaxClients && IsClientInGame(client))
+    {
+        ArmRack(client);
+    }
+    return Plugin_Continue;
+}
+
+// Lists the puppet's firearms (weapons with a magazine), the active one first. Returns how many.
+int ListRackWeapons(int client)
+{
+    int count = 0;
+    int active = GetEntPropEnt(client, Prop_Send, "m_hActiveWeapon");
+    if (active > 0 && IsValidEntity(active) && MeasureMaxClip(active) > 0)
+    {
+        g_rackList[client][count++] = EntIndexToEntRef(active);
+    }
+    int slots = GetEntPropArraySize(client, Prop_Send, "m_hMyWeapons");
+    for (int i = 0; i < slots && count < RACK_WEAPONS; i++)
+    {
+        int weapon = GetEntPropEnt(client, Prop_Send, "m_hMyWeapons", i);
+        if (weapon > 0 && weapon != active && IsValidEntity(weapon) && MeasureMaxClip(weapon) > 0)
+        {
+            g_rackList[client][count++] = EntIndexToEntRef(weapon);
+        }
+    }
+    return count;
+}
+
+void DrawRackWeapon(int client, float now)
+{
+    g_rackDrawnAt[client] = now;
+    g_rackSwitchAt[client] = now;
+}
+
+// One user command of a rack. Returns true while the puppet racks: it then stands still and holds fire.
+bool RackStep(int client)
+{
+    if (!g_rackArmed[client])
+    {
+        return false;
+    }
+    float now = GetGameTime();
+    if (g_rackCount[client] == 0)
+    {
+        g_rackCount[client] = ListRackWeapons(client);
+        if (g_rackCount[client] == 0)
+        {
+            g_rackArmed[client] = now - g_rackArmedAt[client] < RACK_START_SECONDS;
+            return g_rackArmed[client];
+        }
+        g_rackIndex[client] = 0;
+        // The active firearm's draw came with the spawn or the resupply.
+        g_rackDrawnAt[client] = now;
+        g_rackSwitchAt[client] = now + MEASURE_SWITCH_SECONDS;
+    }
+    int index = g_rackIndex[client];
+    int weapon = EntRefToEntIndex(g_rackList[client][index]);
+    if (weapon != INVALID_ENT_REFERENCE && MeasureRackReady(client, weapon))
+    {
+        char name[64];
+        GetEntityClassname(weapon, name, sizeof(name));
+        LogToGame("mapgen_puppet rack uid=%d weapon=%s t=%.2f", GetClientUserId(client), name, RoundTime());
+        index = ++g_rackIndex[client];
+        DrawRackWeapon(client, now);
+    }
+    else if (weapon == INVALID_ENT_REFERENCE || now - g_rackDrawnAt[client] >= RACK_WEAPON_SECONDS)
+    {
+        index = ++g_rackIndex[client];
+        DrawRackWeapon(client, now);
+    }
+    if (index >= g_rackCount[client])
+    {
+        // Back to the weapon the puppet held when the rack started.
+        MeasureSwitch(client, EntRefToEntIndex(g_rackList[client][0]));
+        g_rackArmed[client] = false;
+        return false;
+    }
+    weapon = EntRefToEntIndex(g_rackList[client][index]);
+    if (weapon != INVALID_ENT_REFERENCE && GetEntPropEnt(client, Prop_Send, "m_hActiveWeapon") != weapon
+        && now >= g_rackSwitchAt[client])
+    {
+        MeasureSwitch(client, weapon);
+        g_rackSwitchAt[client] = now + MEASURE_SWITCH_SECONDS;
+    }
+    return true;
+}
+
 public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3], float angles[3], int &weapon)
 {
     if (!g_roundLive || !IsPuppet(client) || !IsPlayerAlive(client))
@@ -1076,6 +1216,13 @@ public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3
             // The fire-control test's shooter aims at a point, not at an enemy: the line of fire alone decides.
             fire = g_fire[client];
         }
+    }
+    if (RackStep(client))
+    {
+        // A racking puppet moves out only when each firearm can fire.
+        dx = 0.0;
+        dy = 0.0;
+        fire = false;
     }
     CheckLineOfFire(client, eye, view, fire, dx, dy, scale);
     if (fireControl)

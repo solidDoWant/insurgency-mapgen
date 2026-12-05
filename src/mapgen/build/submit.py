@@ -31,6 +31,7 @@ def request_options(
     puppets_insurgent: int = 0,
     puppet_fire: bool = True,
     puppet_hold: bool = False,
+    puppet_rack: bool = True,
     puppet_intents: bool = False,
     puppet_strategy: Mapping[str, float] | None = None,
 ) -> dict[str, Any]:
@@ -53,6 +54,8 @@ def request_options(
         options["puppet_fire"] = False
     if puppet_hold:
         options["puppet_hold"] = True
+    if not puppet_rack:
+        options["puppet_rack"] = False
     if puppet_intents:
         options["puppet_intents"] = True
     if puppet_strategy is not None:

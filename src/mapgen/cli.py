@@ -418,6 +418,7 @@ def _remote_build(arguments: argparse.Namespace) -> int:
             puppets_insurgent=arguments.puppets_insurgent,
             puppet_fire=not arguments.no_puppet_fire,
             puppet_hold=arguments.puppet_hold,
+            puppet_rack=not arguments.no_puppet_rack,
             puppet_intents=arguments.puppet_intents,
             puppet_strategy=read_genome(arguments.puppet_strategy) if arguments.puppet_strategy else None,
         )
@@ -512,6 +513,7 @@ def _loop(arguments: argparse.Namespace, registry: Registry) -> int:
         puppets_insurgent=0,
         no_puppet_fire=False,
         puppet_hold=False,
+        no_puppet_rack=False,
         puppet_intents=False,
         puppet_strategy=None,
     )
@@ -1069,6 +1071,11 @@ def _add_remote_build_parser(commands: "argparse._SubParsersAction[argparse.Argu
         "--puppet-hold",
         action="store_true",
         help="with --puppets, the puppets stay where they spawn and never fire",
+    )
+    remote.add_argument(
+        "--no-puppet-rack",
+        action="store_true",
+        help="with --puppets, the puppets move out after a spawn or a resupply without racking their firearms",
     )
     remote.add_argument(
         "--puppet-intents",
