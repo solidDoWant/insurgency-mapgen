@@ -16,6 +16,7 @@ import pytest
 from srctools.vpk import VPK
 from temporalio.testing import ActivityEnvironment
 
+from mapgen.build import engine_check as ec
 from mapgen.build import playtest as pt
 from mapgen.build.activities import BuildActivities, WorkerPaths
 from mapgen.build.models import EngineCheckInput, EngineCheckResult
@@ -37,6 +38,8 @@ SERVER = """
     cfg = pathlib.Path("insurgency/cfg/sourcemod/mapgen_puppet.cfg").read_text()
     if "mapgen_puppet_measure_fire_control" in cfg:
         run = "fire-control"
+    elif "mapgen_puppet_measure_aim_range" in cfg:
+        run = "aim-range"
     elif "mapgen_puppet_measure_wall " in cfg:
         run = "aim"
     elif 'mapgen_puppet_measure_weapons "weapon_m590' in cfg:
@@ -46,9 +49,12 @@ SERVER = """
     sm = pathlib.Path("insurgency/addons/sourcemod")
     plugin = (sm / "plugins/mapgen_puppet.smx").read_text()
     gamedata = sorted(p.name for p in (sm / "gamedata").glob("*")) if (sm / "gamedata").is_dir() else []
+    offsets = sm / "data" / "mapgen_aim_range.txt"
+    offsets = offsets.read_text() if offsets.is_file() else None
     with open(plan["seen"], "a") as f:
         port = sys.argv[sys.argv.index("-port") + 1]
-        f.write(json.dumps({"run": run, "cfg": cfg, "port": port, "plugin": plugin, "gamedata": gamedata}) + "\\n")
+        seen = {"run": run, "cfg": cfg, "port": port, "plugin": plugin, "gamedata": gamedata, "offsets": offsets}
+        f.write(json.dumps(seen) + "\\n")
     what = plan["runs"].get(run, [])
     starts = sum(json.loads(l)["run"] == run for l in open(plan["seen"]))
     if what == "crash" or (what == "crash_once" and starts == 1):
@@ -186,6 +192,11 @@ RUNS: dict[str, Any] = {
     "measure-1": [f"{STAMP} measure jump_apex map={MAP} uid=2 apex=49.75", _step("jump"), DONE],
     "measure-2": [_step("reload_tactical", "weapon_m590"), _bullet(90.0), DONE],
     "aim": [*_aim_lines(), DONE],
+    "aim-range": [
+        f"{STAMP} aim_range uid=2 weapon=weapon_m4a1 distance=250 drawn=0.000,0.000 pos=0.00,250.00,64.00 "
+        "eye=0.00,0.00,64.00 view=0.00,90.00 t=1.00",
+        DONE,
+    ],
     "fire-control": [FIRE_CONTROL, _step("fire_control"), f"{STAMP} measure_done uid=2 tries=1"],
 }
 
@@ -198,7 +209,7 @@ def test_every_run_plays_with_its_settings_and_the_results_hold_every_run(tmp_pa
     acts, folder = _setup(tmp_path, RUNS)
     result = _check(acts)
     assert result.status == "ok", result.errors
-    assert [run.name for run in result.runs] == ["measure-1", "measure-2", "aim", "fire-control"]
+    assert [run.name for run in result.runs] == ["measure-1", "measure-2", "aim", "aim-range", "fire-control"]
     assert all(run.status == "ok" for run in result.runs)
     seen = {entry["run"]: entry["cfg"] for entry in _seen(tmp_path)}
     assert (
@@ -213,13 +224,25 @@ def test_every_run_plays_with_its_settings_and_the_results_hold_every_run(tmp_pa
     # measure-2's bullet along +x at view yaw 90 is not part of the aim result.
     assert json.loads((folder / "aim.json").read_text())["pass"] is True
     assert {"measure.json", "aim.json", "engine-aim.log", "engine-aim-console.txt"} <= set(result.files)
+    # The aim-range run's server finds the drawn offsets where the plugin reads them.
+    offsets = {entry["run"]: entry["offsets"] for entry in _seen(tmp_path)}
+    assert offsets["aim-range"] == ec.offsets_text(ec.draw_aim_offsets())
+    aim_range = json.loads((folder / "aim_range.json").read_text())
+    assert [(g["distance"], g["shots"]) for g in aim_range["groups"]] == [(250.0, 1)]
+    assert "aim_range.json" in result.files
 
 
 def test_each_lane_plays_on_its_own_round_server(tmp_path: Path) -> None:
     acts, _ = _setup(tmp_path, RUNS)
     _check(acts)
     ports = {entry["run"]: entry["port"] for entry in _seen(tmp_path)}
-    assert ports == {"measure-1": "27015", "measure-2": "27016", "aim": "27017", "fire-control": "27017"}
+    assert ports == {
+        "measure-1": "27015",
+        "measure-2": "27016",
+        "aim": "27017",
+        "aim-range": "27017",
+        "fire-control": "27017",
+    }
 
 
 def test_every_run_is_sped_up_to_timescale_4(tmp_path: Path) -> None:
@@ -275,6 +298,7 @@ def test_a_run_that_crashes_fails_only_itself(tmp_path: Path) -> None:
         "measure-1": "ok",
         "measure-2": "crashed",
         "aim": "ok",
+        "aim-range": "ok",
         "fire-control": "ok",
     }
     measure = json.loads((folder / "measure.json").read_text())

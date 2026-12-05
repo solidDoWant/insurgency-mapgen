@@ -23,7 +23,9 @@ value of the golden file then has the result ``teammate_never_in_line``, which f
 the value's status.
 
 The aim test is one entry with the same statuses: it passes when the aim document passes. An aim
-document with no view or with a planned view in ``missing``, or no aim document, has no data. The output is
+document with no view or with a planned view in ``missing``, or no aim document, has no data. The
+aim-distance test is the entry ``aim_range``, the same way: it passes when ``mapgen.build.aim_range_check``
+passes the aim-range document, and has no data without one or with a planned distance short of shots. The output is
 sorted, so the same inputs give the same bytes.
 """
 
@@ -36,11 +38,14 @@ import sys
 from collections.abc import Mapping
 from pathlib import Path
 
+from mapgen.build import aim_range_check
+
 SCHEMA_VERSION = 1
 STATUSES = ("known_failure", "measured", "pending")
 # Results that fail the check.
 FAILING = ("mismatch", "missing", "no_data", "now_passes", "teammate_never_in_line")
 AIM = "aim"
+AIM_RANGE = "aim_range"
 FIRE_CONTROL = "fire_control"
 
 Value = float | int | str
@@ -144,7 +149,7 @@ def _check_entry(entry: object) -> Mapping[str, object]:
     status = entry.get("status")
     if status not in STATUSES:
         raise GoldenError(f"golden: {name} has status {status!r}, wants one of {STATUSES}")
-    if status == "pending" or name == AIM:
+    if status == "pending" or name in (AIM, AIM_RANGE):
         return entry
     expected = entry.get("expected")
     if isinstance(expected, str):
@@ -173,10 +178,28 @@ def _matches(entry: Mapping[str, object], actual: Value) -> bool:
     return abs(actual - expected) <= tolerance
 
 
+def _test_passes(aim: Mapping[str, object] | None) -> bool | None:
+    """Whether the aim document passes; None without data.
+
+    A planned view without a bullet on the wall is no data, so a known failure cannot hide there."""
+    views = None if aim is None else aim.get("views")
+    return aim.get("pass") is True if aim is not None and views and not aim.get("missing") else None
+
+
+def _range_passes(verdict: Mapping[str, object] | None) -> bool | None:
+    """Whether the aim-distance verdict passes; None without data."""
+    return None if verdict is None or not verdict["data"] else verdict["pass"] is True
+
+
 def compare(
-    golden: Mapping[str, object], measure: Mapping[str, object], aim: Mapping[str, object] | None
+    golden: Mapping[str, object],
+    measure: Mapping[str, object],
+    aim: Mapping[str, object] | None,
+    aim_range: Mapping[str, object] | None = None,
 ) -> dict[str, object]:
-    """The check report: one result per golden value, and whether the check passes."""
+    """The check report: one result per golden value, and whether the check passes.
+
+    With an aim-range document the report also holds its verdict (``aim_range``)."""
     entries = golden.get("values")
     if not isinstance(entries, list):
         raise GoldenError("golden: values is not a list")
@@ -185,6 +208,7 @@ def compare(
     if len(set(names)) != len(names):
         raise GoldenError("golden: a value is listed twice")
     actuals = flatten(measure)
+    range_verdict = None if aim_range is None else aim_range_check.check(aim_range)
     control = measure.get(FIRE_CONTROL)
     never_in_line = isinstance(control, Mapping) and not _positive(control.get("in_line_commands"))
     results: list[dict[str, object]] = []
@@ -192,10 +216,8 @@ def compare(
         name = str(entry["name"])
         status = entry["status"]
         actual: Value | bool | None
-        if name == AIM:
-            views = None if aim is None else aim.get("views")
-            # A planned view without a bullet on the wall is no data, so a known failure cannot hide there.
-            actual = aim.get("pass") is True if aim is not None and views and not aim.get("missing") else None
+        if name in (AIM, AIM_RANGE):
+            actual = _test_passes(aim) if name == AIM else _range_passes(range_verdict)
             right = actual is True
         else:
             actual = actuals.get(name)
@@ -209,7 +231,11 @@ def compare(
         elif status == "known_failure":
             result = "now_passes" if right else "known_failure"
         elif actual is None:
-            result = "no_data" if name == AIM and aim is not None else "missing"
+            result = (
+                "no_data"
+                if (name == AIM and aim is not None) or (name == AIM_RANGE and aim_range is not None)
+                else "missing"
+            )
         else:
             result = "ok" if right else "mismatch"
         results.append(
@@ -222,11 +248,14 @@ def compare(
                 "result": result,
             }
         )
-    return {
+    report: dict[str, object] = {
         "schema_version": SCHEMA_VERSION,
         "pass": not any(row["result"] in FAILING for row in results),
         "values": results,
     }
+    if range_verdict is not None:
+        report["aim_range"] = range_verdict
+    return report
 
 
 def to_json(document: Mapping[str, object]) -> str:
@@ -244,11 +273,17 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Compare engine check results with the golden values.")
     parser.add_argument("measure", type=Path, help="measure.json from mapgen.build.measure")
     parser.add_argument("--aim", type=Path, help="aim.json from mapgen.build.aim")
+    parser.add_argument("--aim-range", type=Path, help="aim_range.json from mapgen.build.engine_check")
     parser.add_argument("--golden", type=Path, required=True, help="the golden values")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
     try:
-        report = compare(_load(args.golden), _load(args.measure), None if args.aim is None else _load(args.aim))
+        report = compare(
+            _load(args.golden),
+            _load(args.measure),
+            None if args.aim is None else _load(args.aim),
+            None if args.aim_range is None else _load(args.aim_range),
+        )
     except (OSError, ValueError) as exc:
         print(f"golden: {exc}", file=sys.stderr)
         return 2

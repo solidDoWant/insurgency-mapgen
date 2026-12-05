@@ -48,6 +48,7 @@ from mapgen.build import plugin_source as ps
 from mapgen.build import theater as th
 from mapgen.build import theater_classes as tc
 from mapgen.build.aim import to_json as aim_json
+from mapgen.build.aim_range import to_json as aim_range_json
 from mapgen.build.brain import BrainServer, attacker_brain, brain_port, brain_seed, recording_name
 from mapgen.build.compile_log import read_compile_log, spec_ids_of_faults
 from mapgen.build.measure import to_json as measure_json
@@ -184,6 +185,22 @@ def _install_upload_plugin(root: Path, folder: Path, plugin: Path | None) -> lis
     for name in names:
         shutil.copyfile(folder / ps.PLUGIN_DIR / name, gamedata / name)
     return names
+
+
+def write_run_files(root: Path, run: ec.EngineRun) -> None:
+    """Write the files an engine run needs under the game folder of its round server in ``root``.
+
+    A round server folder shares its files with the main clone by hard links, so an old file is removed
+    first. A path that leaves the game folder is refused.
+    """
+    game = (root / pt.GAME).resolve()
+    for relative, text in run.files:
+        target = (game / relative).resolve()
+        if not target.is_relative_to(game):
+            raise ApplicationError(f"engine run file {relative!r} leaves the game folder", non_retryable=True)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.unlink(missing_ok=True)
+        target.write_text(text, encoding="utf-8")
 
 
 def _restore_gamedata(root: Path, sourcemod_home: Path, names: list[str]) -> None:
@@ -1498,7 +1515,8 @@ class BuildActivities:
     async def engine_check(self, request: EngineCheckInput) -> EngineCheckResult:
         """Play the engine check's runs on up to three round servers at once and read their logs.
 
-        Writes ``measure.json`` and ``aim.json`` to the build folder; the caller compares them with its
+        Writes ``measure.json``, ``aim.json`` and ``aim_range.json`` to the build folder; the caller compares
+        them with its
         golden values. The fixture's BSP stays out of the served files.
         """
         if request.map_name != ec.MAP_NAME:
@@ -1548,7 +1566,7 @@ class BuildActivities:
             result.errors += [f"{run.name}: {run.status}: {run.error}" for run in result.runs if run.status != "ok"]
         complete = {name: lines for name, lines in logs.items() if runs[name].status == "ok"}
         try:
-            measure, aim = ec.results(lanes, complete, request.weapons)
+            measure, aim, aim_range = ec.results(lanes, complete, request.weapons)
         except ValueError as exc:
             result.status = "unreadable"
             result.errors.append(f"the run logs do not read: {exc}")
@@ -1558,6 +1576,9 @@ class BuildActivities:
         if aim is not None:
             (folder / ec.AIM_FILE).write_text(aim_json(aim), encoding="utf-8")
             result.files.append(ec.AIM_FILE)
+        if aim_range is not None:
+            (folder / ec.AIM_RANGE_FILE).write_text(aim_range_json(aim_range), encoding="utf-8")
+            result.files.append(ec.AIM_RANGE_FILE)
         return result
 
     def _engine_servers(
@@ -1634,6 +1655,7 @@ class BuildActivities:
     ) -> tuple[EngineRunResult, list[str]]:
         """One run on its own server: the plugin's lines, and how the run ended."""
         pt.write_puppet_config(root, run.puppets, NO_BRAIN_URL, run.convar_lines())
+        write_run_files(root, run)
         command = pt.round_server_command(map_name, pt.MODE, None, pt.round_port(number))
         LOG.info("engine run %s server command: %s", run.name, pt.command_line_text(command))
         since = time.time()

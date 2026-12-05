@@ -260,6 +260,22 @@ int MEASURE_TACTICAL_SHORT[MEASURE_ADD_MAGAZINES] = {1, 0, 2};
 #define MEASURE_WALL_SECONDS 120.0
 // The most views the wall test holds in one run, one set of tries each.
 #define MEASURE_WALL_MAX_VIEWS 8
+// The aim-distance test (mapgen_puppet_measure_aim_range): from the measure_aim_range station the
+// puppet fires at each func_breakable measure_aim_range_<distance>, one try per wall with the first
+// weapon of mapgen_puppet_measure_weapons. The aim offsets are drawn by the engine check with the
+// brain's own rule and come in the file MEASURE_AIM_RANGE_FILE, one "distance yaw pitch" line per shot
+// (degrees), the shots of one wall together. Shot k of a wall turns the view from the wall's centre by
+// offset k. The file follows the leader spots file of mapgen_director.sp; SourceMod's File API reads
+// it as tug2's gg2_strip_entities.sp reads its configuration (BuildPath(Path_SM), OpenFile).
+#define MEASURE_AIM_RANGE_FILE "data/mapgen_aim_range.txt"
+#define MEASURE_AIM_RANGE_WALLS 8
+#define MEASURE_AIM_RANGE_SHOTS 512
+#define MEASURE_AIM_RANGE_PREFIX "measure_aim_range_"
+// Game seconds between two shots of the aim-distance test, so the recoil of one shot has settled
+// before the next: each shot then spreads by the weapon alone, as a first shot does.
+#define MEASURE_AIM_RANGE_GAP 0.5
+// As in sdkhooks.inc's DMG_BULLET, the damage type of a bullet (mapgen_bullet.inc is included later).
+#define MEASURE_BULLET_DAMAGE (1 << 1)
 
 #define MEASURE_TELEPORT 0
 #define MEASURE_SETTLE 1
@@ -350,6 +366,7 @@ ConVar g_measureWall;
 ConVar g_measureWallAngles;
 ConVar g_measureWallRounds;
 ConVar g_measureWallStances;
+ConVar g_measureAimRange;
 ConVar g_measureSteps;
 // The tries the running step ran and failed, the reason of its first failure ("" without one), and
 // whether a try ended the step early (MeasureSkipStep).
@@ -374,6 +391,20 @@ int g_wallViews = 0;
 int g_tryView[MEASURE_MAX_TRIES];
 // Whether the last command of a wall try pressed prone, so each press is a rising edge.
 bool g_wallProneDown = false;
+// The aim-distance test: whether each try is one of its walls (g_tryView is then the wall's index),
+// each wall's distance from its name, entity reference and centre, the first and count of its offsets
+// in g_rangeOffset (yaw, pitch), the view toward the centre of the running try's wall that the offset
+// turns from, and the game time of its last shot.
+bool g_tryRange[MEASURE_MAX_TRIES];
+int g_rangeWalls = 0;
+int g_rangeDistance[MEASURE_AIM_RANGE_WALLS];
+int g_rangeWall[MEASURE_AIM_RANGE_WALLS];
+float g_rangeCentre[MEASURE_AIM_RANGE_WALLS][3];
+int g_rangeFirst[MEASURE_AIM_RANGE_WALLS];
+int g_rangeCount[MEASURE_AIM_RANGE_WALLS];
+float g_rangeOffset[MEASURE_AIM_RANGE_SHOTS][2];
+float g_rangeView[3];
+float g_rangeLastShot = -1000.0;
 
 // The puppet that measures in this round, 0 before one is chosen.
 int g_measureClient = 0;
@@ -514,6 +545,7 @@ void MeasureCreateConVars()
     g_measureWallAngles = CreateConVar("mapgen_puppet_measure_wall_angles", "0 0", "The views the wall test holds, in turn: pitch and yaw in degrees, views separated by commas");
     g_measureWallRounds = CreateConVar("mapgen_puppet_measure_wall_rounds", "30", "The rounds each wall try fires, at most MEASURE_WALL_ROUNDS", _, true, 1.0, true, float(MEASURE_WALL_ROUNDS));
     g_measureWallStances = CreateConVar("mapgen_puppet_measure_wall_stances", "stand,crouch,prone", "The stances the wall test takes, separated by commas");
+    g_measureAimRange = CreateConVar("mapgen_puppet_measure_aim_range", "0", "1: the measurement runs only the aim-distance test: one try per measure_aim_range_<distance> wall, each shot turned by the next offset of data/mapgen_aim_range.txt", _, true, 0.0, true, 1.0);
     g_measureSteps = CreateConVar("mapgen_puppet_measure_steps", "", "Comma-separated measurement steps to run (jump, mantle, reload_tactical, reload_empty, reload_interrupt, wall, slide, rack, rack_kit); empty runs every step");
 }
 
@@ -750,6 +782,7 @@ void MeasureAdd(int kind, const float station[3], int height, int input, const c
     g_tryHeight[g_measureTries] = height;
     g_tryVariant[g_measureTries] = input;
     g_tryView[g_measureTries] = 0;
+    g_tryRange[g_measureTries] = false;
     g_tryGround[g_measureTries] = MEASURE_GROUND_FLAT;
     g_trySprint[g_measureTries] = MEASURE_SLIDE_SPRINT;
     g_tryPause[g_measureTries] = -1.0;
@@ -817,7 +850,13 @@ void MeasureBegin(int client)
     g_measureTries = 0;
     g_measureTry = 0;
     float station[3];
-    bool wall = g_measureWall.BoolValue;
+    // The aim-distance test holds views as the wall test does, so it skips the other steps too.
+    bool range = g_measureAimRange.BoolValue;
+    bool wall = g_measureWall.BoolValue || range;
+    if (range)
+    {
+        MeasureLoadAimRange();
+    }
     if (wall)
     {
         BulletHookAimWall();
@@ -913,6 +952,15 @@ void MeasureBegin(int client)
             TrimString(weapons[w]);
             if (weapons[w][0] == '\0')
             {
+                continue;
+            }
+            if (range)
+            {
+                // One try per wall, all with the first weapon.
+                if (w == 0)
+                {
+                    MeasureAddAimRange(weapons[w]);
+                }
                 continue;
             }
             if (wall)
@@ -1615,6 +1663,10 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
         int view = g_tryView[g_measureTry];
         angles[0] = g_wallAngles[view][0];
         angles[1] = g_wallAngles[view][1];
+        if (g_tryRange[g_measureTry])
+        {
+            MeasureAimRangeView(client, angles);
+        }
         buttons |= MeasureWallStance(client, g_tryVariant[g_measureTry]);
     }
     if (client == g_measureClient && g_measureState != MEASURE_DONE && g_tryKind[g_measureTry] == MEASURE_SLIDE)
@@ -2201,6 +2253,11 @@ void MeasureWallAct(int client, int &buttons, float elapsed)
         MeasureFail(client, "weapon_gone");
         return;
     }
+    if (g_tryRange[t])
+    {
+        // An aim-distance run has only these tries: each fires one shot per offset of its wall.
+        g_wallRounds = g_rangeCount[g_tryView[t]];
+    }
     if (g_measureShots >= g_wallRounds)
     {
         LogToGame("mapgen_puppet wall_done uid=%d weapon=%s stance=%s shots=%d", GetClientUserId(client), g_tryWeapon[t],
@@ -2227,7 +2284,8 @@ void MeasureWallAct(int client, int &buttons, float elapsed)
         buttons |= INS_RELOAD;
         g_measureStep = 1;
     }
-    else if (clip > 0 && !triggerDown && WeaponReady(weapon) && !InReload(weapon))
+    else if (clip > 0 && !triggerDown && WeaponReady(weapon) && !InReload(weapon)
+        && (!g_tryRange[t] || GetGameTime() - g_rangeLastShot >= MEASURE_AIM_RANGE_GAP))
     {
         buttons |= INS_ATTACK1;
         g_measureTriggerDown = true;
@@ -2248,6 +2306,7 @@ void MeasureWallShot(int client)
     }
     g_measureShots += g_measureLastClip - clip;
     g_measureLastClip = clip;
+    g_rangeLastShot = GetGameTime();
     char eyeText[64];
     char viewText[32];
     char muzzleFalse[96];
@@ -3168,4 +3227,158 @@ void MeasureKitAct(int client, float now, const char[] map, int uid)
     LogToGame("mapgen_puppet measure rack_kit map=%s uid=%d kit=class source=%s weapons=%d seconds=%.4f",
         map, uid, MEASURE_RACK_SOURCES[g_trySource[t]], g_kitCount, now - g_kitStart);
     MeasureNext(client);
+}
+
+// Reads the aim-distance offsets of MEASURE_AIM_RANGE_FILE and finds each wall the file names, with
+// its centre, and hooks its bullet damage. A line whose wall the map lacks, or past the limits, is
+// left out; the measure_aim_range line says what was read.
+void MeasureLoadAimRange()
+{
+    g_rangeWalls = 0;
+    char path[PLATFORM_MAX_PATH];
+    BuildPath(Path_SM, path, sizeof(path), MEASURE_AIM_RANGE_FILE);
+    File file = OpenFile(path, "r");
+    if (file == null)
+    {
+        LogToGame("mapgen_puppet measure_aim_range walls=0 shots=0 file=none");
+        return;
+    }
+    char line[96];
+    char parts[3][32];
+    int shots = 0;
+    while (shots < MEASURE_AIM_RANGE_SHOTS && file.ReadLine(line, sizeof(line)))
+    {
+        TrimString(line);
+        if (ExplodeString(line, " ", parts, sizeof(parts), sizeof(parts[])) != 3)
+        {
+            continue;
+        }
+        int distance = StringToInt(parts[0]);
+        int wall = g_rangeWalls - 1;
+        if (wall < 0 || g_rangeDistance[wall] != distance)
+        {
+            if (g_rangeWalls >= MEASURE_AIM_RANGE_WALLS || !MeasureAimRangeWall(g_rangeWalls, distance))
+            {
+                continue;
+            }
+            wall = g_rangeWalls;
+            g_rangeFirst[wall] = shots;
+            g_rangeCount[wall] = 0;
+            g_rangeWalls++;
+        }
+        g_rangeOffset[shots][0] = StringToFloat(parts[1]);
+        g_rangeOffset[shots][1] = StringToFloat(parts[2]);
+        g_rangeCount[wall]++;
+        shots++;
+    }
+    delete file;
+    LogToGame("mapgen_puppet measure_aim_range walls=%d shots=%d file=read", g_rangeWalls, shots);
+}
+
+// Finds the func_breakable measure_aim_range_<distance> as wall `index`: its centre, its reference, and
+// the hook of its bullet damage. False when the map has no such wall.
+bool MeasureAimRangeWall(int index, int distance)
+{
+    char wanted[64];
+    Format(wanted, sizeof(wanted), "%s%d", MEASURE_AIM_RANGE_PREFIX, distance);
+    int entity = -1;
+    char name[64];
+    while ((entity = FindEntityByClassname(entity, "func_breakable")) != -1)
+    {
+        GetEntPropString(entity, Prop_Data, "m_iName", name, sizeof(name));
+        if (!StrEqual(name, wanted))
+        {
+            continue;
+        }
+        float origin[3];
+        float mins[3];
+        float maxs[3];
+        GetEntPropVector(entity, Prop_Data, "m_vecAbsOrigin", origin);
+        GetEntPropVector(entity, Prop_Send, "m_vecMins", mins);
+        GetEntPropVector(entity, Prop_Send, "m_vecMaxs", maxs);
+        for (int i = 0; i < 3; i++)
+        {
+            g_rangeCentre[index][i] = origin[i] + (mins[i] + maxs[i]) / 2.0;
+        }
+        g_rangeDistance[index] = distance;
+        g_rangeWall[index] = EntIndexToEntRef(entity);
+        SDKUnhook(entity, SDKHook_OnTakeDamagePost, MeasureAimRangeDamage);
+        SDKHook(entity, SDKHook_OnTakeDamagePost, MeasureAimRangeDamage);
+        return true;
+    }
+    return false;
+}
+
+// One try per wall of the aim-distance test with `weapon`, standing at measure_aim_range.
+void MeasureAddAimRange(const char[] weapon)
+{
+    float station[3];
+    if (!MeasureStation("measure_aim_range", station))
+    {
+        return;
+    }
+    for (int wall = 0; wall < g_rangeWalls; wall++)
+    {
+        int before = g_measureTries;
+        MeasureAdd(MEASURE_WALL, station, 0, 0, weapon);
+        if (g_measureTries > before)
+        {
+            g_tryView[before] = wall;
+            g_tryRange[before] = true;
+        }
+    }
+}
+
+// The view of a command of an aim-distance try: from the eye toward the centre of the try's wall
+// (kept in g_rangeView), turned by the offset of the next shot once the try acts.
+void MeasureAimRangeView(int client, float angles[3])
+{
+    int t = g_measureTry;
+    int wall = g_tryView[t];
+    float eye[3];
+    float toward[3];
+    GetClientEyePosition(client, eye);
+    SubtractVectors(g_rangeCentre[wall], eye, toward);
+    GetVectorAngles(toward, g_rangeView);
+    if (g_rangeView[0] > 180.0)
+    {
+        g_rangeView[0] -= 360.0;
+    }
+    angles[0] = g_rangeView[0];
+    angles[1] = g_rangeView[1];
+    if (g_measureState == MEASURE_ACT && g_measureShots < g_rangeCount[wall])
+    {
+        int shot = g_rangeFirst[wall] + g_measureShots;
+        angles[0] += g_rangeOffset[shot][1];
+        angles[1] += g_rangeOffset[shot][0];
+    }
+}
+
+// A bullet of the measuring puppet on the wall of the running aim-distance try: one aim_range line with
+// the wall's distance, the offset of the shot (the shot count rises only after the command) and the
+// view toward the wall's centre that the offset turned from.
+public void MeasureAimRangeDamage(int victim, int attacker, int inflictor, float damage, int damagetype, int weapon,
+    const float damageForce[3], const float damagePosition[3], int damagecustom)
+{
+    if ((damagetype & MEASURE_BULLET_DAMAGE) == 0 || attacker != g_measureClient || g_measureState != MEASURE_ACT)
+    {
+        return;
+    }
+    int t = g_measureTry;
+    if (!g_tryRange[t])
+    {
+        return;
+    }
+    int wall = g_tryView[t];
+    if (EntRefToEntIndex(g_rangeWall[wall]) != victim || g_measureShots >= g_rangeCount[wall])
+    {
+        return;
+    }
+    int shot = g_rangeFirst[wall] + g_measureShots;
+    float eye[3];
+    GetClientEyePosition(attacker, eye);
+    LogToGame("mapgen_puppet aim_range uid=%d weapon=%s distance=%d drawn=%.3f,%.3f pos=%.2f,%.2f,%.2f eye=%.2f,%.2f,%.2f view=%.2f,%.2f t=%.2f",
+        GetClientUserId(attacker), g_tryWeapon[t], g_rangeDistance[wall], g_rangeOffset[shot][0], g_rangeOffset[shot][1],
+        damagePosition[0], damagePosition[1], damagePosition[2], eye[0], eye[1], eye[2], g_rangeView[0], g_rangeView[1],
+        RoundTime());
 }
