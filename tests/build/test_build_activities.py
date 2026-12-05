@@ -1080,6 +1080,22 @@ def test_baseline_plays_the_stock_map_and_writes_only_the_server_log(tmp_path: P
     assert (tmp_path / "server" / "stdin.txt").read_text().splitlines() == [*RECIPE, "log off", "quit"]
 
 
+def test_baseline_records_the_theater_of_the_client_archive_and_the_reason_when_there_is_none(
+    tmp_path: Path,
+) -> None:
+    acts, _ = stock_setup(tmp_path)
+    missing: PlaytestResult = run(acts.baseline, stock_request())
+    assert missing.theater is None
+    assert missing.theater_error is not None
+    assert str(tmp_path / "client" / "insurgency" / "insurgency_misc_dir.vpk") in missing.theater_error
+
+    _write_theater_vpk(tmp_path / "client", THEATER_TEXT)
+    found: PlaytestResult = run(acts.baseline, stock_request())
+    assert found.theater_error is None
+    assert found.theater is not None
+    assert found.theater.merged_sha256 == th.load_path(Path(found.theater.source)).merged_sha256()
+
+
 @pytest.mark.parametrize("files", [(f"{STOCK}.bsp",), (f"{STOCK}.nav",), ()])
 def test_baseline_of_a_map_missing_from_the_clone_is_a_non_retryable_unknown_map(
     tmp_path: Path, files: tuple[str, ...]
@@ -1669,19 +1685,68 @@ def _write_theater_vpk(root: Path, text: bytes) -> None:
 
 def test_theater_record_holds_the_merged_hash_of_the_stock_theater(tmp_path: Path) -> None:
     _write_theater_vpk(tmp_path, THEATER_TEXT)
-    record = pt.theater_record(tmp_path)
+    record, why = pt.theater_record(tmp_path)
 
+    archive = tmp_path / "insurgency" / "insurgency_misc_dir.vpk"
     assert record is not None
-    assert record.merged_sha256 == th.load_path(tmp_path / "insurgency" / "insurgency_misc_dir.vpk").merged_sha256()
-    assert record == pt.theater_record(tmp_path)
+    assert why is None
+    assert record.merged_sha256 == th.load_path(archive).merged_sha256()
+    assert record.source == str(archive)
+    assert (record, why) == pt.theater_record(tmp_path)
     _write_theater_vpk(tmp_path, THEATER_TEXT.replace(b'"2"', b'"3"'))
-    changed = pt.theater_record(tmp_path)
+    changed, _ = pt.theater_record(tmp_path)
     assert changed is not None
     assert changed.merged_sha256 != record.merged_sha256
 
 
-def test_theater_record_is_none_without_the_archive(tmp_path: Path) -> None:
-    assert pt.theater_record(tmp_path) is None
+def test_theater_record_reads_the_client_archive_when_the_server_root_has_none(tmp_path: Path) -> None:
+    server, client = tmp_path / "server", tmp_path / "client"
+    (server / "insurgency").mkdir(parents=True)
+    _write_theater_vpk(client, THEATER_TEXT)
+
+    record, why = pt.theater_record(server, client)
+
+    assert why is None
+    assert record is not None
+    assert record.source == str(client / "insurgency" / "insurgency_misc_dir.vpk")
+    assert record.merged_sha256 == th.load_path(Path(record.source)).merged_sha256()
+
+
+def test_theater_record_prefers_the_server_archive(tmp_path: Path) -> None:
+    server, client = tmp_path / "server", tmp_path / "client"
+    _write_theater_vpk(server, THEATER_TEXT)
+    _write_theater_vpk(client, THEATER_TEXT.replace(b'"2"', b'"3"'))
+
+    record, _ = pt.theater_record(server, client)
+
+    assert record is not None
+    assert record.source.startswith(str(server))
+
+
+def test_theater_record_says_where_it_looked_when_no_archive_exists(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level("WARNING"):
+        record, why = pt.theater_record(tmp_path / "a", tmp_path / "b")
+
+    assert record is None
+    assert why is not None
+    assert "\n" not in why
+    assert str(tmp_path / "a" / "insurgency" / "insurgency_misc_dir.vpk") in why
+    assert str(tmp_path / "b" / "insurgency" / "insurgency_misc_dir.vpk") in why
+    assert why in caplog.text
+
+
+def test_theater_record_says_why_an_archive_does_not_read(tmp_path: Path) -> None:
+    (tmp_path / "insurgency").mkdir()
+    (tmp_path / "insurgency" / "insurgency_misc_dir.vpk").write_bytes(b"not a vpk")
+
+    record, why = pt.theater_record(tmp_path)
+
+    assert record is None
+    assert why is not None
+    assert "does not read" in why
+    assert "insurgency_misc_dir.vpk" in why
 
 
 def test_the_puppets_racks_logged_before_the_round_is_timed_count_in_its_summary(tmp_path: Path) -> None:

@@ -463,6 +463,18 @@ def test_the_summary_holds_the_theater_hash_the_playtest_reported() -> None:
     assert again.theater == summary.theater == theater
 
 
+def test_the_summary_holds_why_the_theater_was_not_read() -> None:
+    played = PlaytestResult(
+        status="ok", rounds=[OK_ROUND], files=["server.log"], theater_error="theater archive not found"
+    )
+
+    summary, _ = run_baseline(Fakes(baseline_results=[played]))
+
+    document = json.loads(summary_json(summary))
+    assert document["theater"] is None
+    assert document["theater_error"] == "theater archive not found"
+
+
 def test_summary_json_holds_the_queue_seconds_and_is_byte_identical() -> None:
     summary = BuildSummary(build_id="build-X", map_name="m", state="succeeded", queue_seconds=12.5)
     first = summary_json(summary)

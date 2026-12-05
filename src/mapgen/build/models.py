@@ -411,7 +411,7 @@ class TheaterRecord:
     """The theater the server loaded: the sha256 of the merged theater (``mapgen.build.theater``)."""
 
     merged_sha256: str
-    # The file the theater was read from, for example the stock ``insurgency_misc_dir.vpk``.
+    # The path of the file the theater was read from, for example the stock ``insurgency_misc_dir.vpk``.
     source: str
 
 
@@ -435,6 +435,8 @@ class PlaytestResult:
     puppet_aim: PuppetAim | None = None
     # The theater the server loaded; ``None`` when it could not be read.
     theater: TheaterRecord | None = None
+    # Why ``theater`` is ``None``, on one line.
+    theater_error: str | None = None
     started_epoch: float | None = None
     schema_version: int = SCHEMA_VERSION
 
@@ -492,6 +494,8 @@ class BuildSummary:
     puppet_aim: PuppetAim | None = None
     # Rounds only: the theater the server loaded, so a calibration can tell when it changed.
     theater: TheaterRecord | None = None
+    # Why ``theater`` is ``None``, on one line.
+    theater_error: str | None = None
     files: list[str] = field(default_factory=list)
     schema_version: int = SCHEMA_VERSION
 
