@@ -256,9 +256,25 @@ SERVER = """
         command = command.strip()
         if command == "mp_restartround 1":
             restarts += 1
-        time.sleep(plan.get("reply_delay", {}).get(command, 0))
+        if command not in plan.get("reply_after_count", {}):
+            time.sleep(plan.get("reply_delay", {}).get(command, 0))
         # Lines the server prints once, the first time it gets the command.
-        for line in plan.get("responses", {}).pop(command, []):
+        held = plan.get("responses", {}).pop(command, [])
+        gate = plan.get("reply_after_count", {}).get(command)
+        if gate is not None:
+            # The reply waits until the worker has sent the command this many times, so it cannot
+            # come before that send, however fast or slow the machine is.
+            def late_reply(command=command, held=held, gate=gate):
+                while sum(x.strip() == command for x in got.read_text().splitlines()) < gate:
+                    time.sleep(0.005)
+                # A pause after the last send puts the reply past that attempt's read window on an idle machine;
+                # on a busy one it lands inside the window, and the attempt it belongs to is the same.
+                time.sleep(plan.get("reply_delay", {}).get(command, 0))
+                for line in held:
+                    print(line, flush=True)
+            threading.Thread(target=late_reply, daemon=True).start()
+            held = []
+        for line in held:
             print(line, flush=True)
         # Lines the server prints for the next occurrence of the command, one list per occurrence.
         queued = plan.get("sequence", {}).get(command)
