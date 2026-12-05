@@ -74,7 +74,7 @@ mkdir -p /opt/sourcemod/addons/sourcemod/plugins/disabled
 cp /build/mapgen_director.games.txt /opt/sourcemod/addons/sourcemod/gamedata/
 EOT
 
-FROM base AS install
+FROM base AS deps
 
 ARG UV_VERSION=0.8.22
 
@@ -85,14 +85,16 @@ python3 -m venv /opt/uv
 /opt/uv/bin/pip install --no-cache-dir "uv==${UV_VERSION}"
 EOT
 
+# Only the files that decide which dependencies are installed are copied here, so a change to the
+# sources leaves this layer, and the download of every wheel, cached.
 WORKDIR /app
 COPY pyproject.toml uv.lock README.md ./
-COPY src/ src/
-COPY packages/ packages/
+COPY packages/mapgen-trace/pyproject.toml packages/mapgen-trace/pyproject.toml
 # The locked, runtime-only environment; the system Python, so it matches the final stage. It is
 # built where it lives in the final image, because the console scripts' shebangs hold its path.
 ENV UV_PROJECT_ENVIRONMENT=/opt/mapgen
-RUN /opt/uv/bin/uv sync --frozen --no-dev --no-editable --python /usr/bin/python3
+RUN /opt/uv/bin/uv sync --frozen --no-dev --no-editable --no-install-project --no-install-workspace \
+      --python /usr/bin/python3
 # temporalio ships its Rust sources, with their Cargo.lock files, next to the compiled bridge. The
 # worker never reads them, and vulnerability scanners match the crate versions in those lock files
 # as if they were running code, so they are removed.
@@ -101,9 +103,25 @@ RUN rm -rf /opt/mapgen/lib/python3.12/site-packages/temporalio/bridge/sdk-core \
            /opt/mapgen/lib/python3.12/site-packages/temporalio/bridge/Cargo.toml \
            /opt/mapgen/lib/python3.12/site-packages/temporalio/bridge/Cargo.lock
 
+FROM deps AS install
+
+COPY src/ src/
+COPY packages/ packages/
+RUN /opt/uv/bin/uv sync --frozen --no-dev --no-editable --python /usr/bin/python3
+# Only what the project install added goes to the final image, as a small layer on top of the
+# cached dependency layer.
+RUN <<EOT
+cd /opt/mapgen
+mkdir /overlay
+cp -a --parents bin/mapgen bin/mapgen-trace \
+  lib/python3.12/site-packages/mapgen lib/python3.12/site-packages/mapgen-*.dist-info \
+  lib/python3.12/site-packages/mapgen_trace lib/python3.12/site-packages/mapgen_trace-*.dist-info /overlay/
+EOT
+
 FROM base
 
-COPY --from=install /opt/mapgen /opt/mapgen
+COPY --from=deps /opt/mapgen /opt/mapgen
+COPY --from=install /overlay/ /opt/mapgen/
 COPY images/compile/bin/ /usr/local/bin/
 COPY --from=sourcemod /opt/sourcemod /opt/sourcemod
 
