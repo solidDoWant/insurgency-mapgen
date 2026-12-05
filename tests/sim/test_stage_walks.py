@@ -96,7 +96,7 @@ def test_an_agent_on_a_lost_area_walks_off_it() -> None:
 
 
 def test_a_lost_area_is_no_goal() -> None:
-    first, hops = _map(broken=(BRIDGE,)).stage_next_hops([BRIDGE], 0)
+    _, hops = _map(broken=(BRIDGE,)).stage_next_hops([BRIDGE], 0)
     assert hops[0, 0] == -1
 
 
