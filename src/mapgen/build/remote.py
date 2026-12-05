@@ -55,6 +55,16 @@ class BuildQueuedError(RemoteBuildError):
         self.waited = waited
 
 
+class BuildUnfinishedError(RemoteBuildError):
+    """The build was past the queue (not queued, not finished) when the wait ended: it may still succeed."""
+
+    def __init__(self, build_id: str, state: str, waited: float) -> None:
+        super().__init__(f"{build_id} was still {state} after {waited:.0f} seconds")
+        self.build_id = build_id
+        self.state = state
+        self.waited = waited
+
+
 @dataclass(frozen=True)
 class RemoteResult:
     """The outcome of one remote build."""
@@ -218,7 +228,7 @@ def remote_build(
         if clock() >= deadline:
             if state == "queued":
                 raise BuildQueuedError(build_id, wait_seconds)
-            raise RemoteBuildError(f"{build_id} was still {state} after {wait_seconds:.0f} seconds")
+            raise BuildUnfinishedError(build_id, state, wait_seconds)
         sleep(poll_seconds)
 
     finished = clock()

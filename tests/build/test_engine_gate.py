@@ -327,6 +327,47 @@ def test_phase_lines_print_each_step_s_game_time() -> None:
     assert "phase step measure-2 slide weapon_m590: 20 game s" in engine_gate.phase_lines(summary)
 
 
+class _Waiting(Service):
+    """A service whose build is in the given state for the whole wait."""
+
+    def __init__(self, state: str) -> None:
+        super().__init__(state)
+
+
+def _wait_ends(monkeypatch: pytest.MonkeyPatch, service: Service) -> list[float]:
+    now = [0.0]
+
+    def sleep(seconds: float) -> None:
+        now[0] += seconds
+
+    real = engine_gate.run_gate
+    monkeypatch.setenv("MAPGEN_BUILD_URL", "http://service.invalid")
+    monkeypatch.setenv("MAPGEN_BUILD_TOKEN", "t")
+    monkeypatch.setattr(engine_gate, "Gateway", lambda _url, _token: service)
+    monkeypatch.setattr(
+        engine_gate,
+        "run_gate",
+        lambda gateway, repo, out, **kw: real(
+            gateway, repo, out, wait_seconds=30, poll_seconds=10, sleep=sleep, clock=lambda: now[0], **kw
+        ),
+    )
+    return now
+
+
+def test_a_build_still_running_when_the_wait_ends_does_not_fail_the_stage_and_is_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _wait_ends(monkeypatch, _Waiting("running"))
+    assert main(["--repo", str(_repo(tmp_path)), "--out", str(tmp_path / "out")]) == 0
+    out = capsys.readouterr().out
+    assert f"{engine_gate.TIMEOUT_MARK}: {BUILD} still running after 30 s (neutral)" in out
+
+
+def test_a_build_that_finishes_failed_fails_the_stage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _wait_ends(monkeypatch, Service("failed", **_files()))
+    assert main(["--repo", str(_repo(tmp_path)), "--out", str(tmp_path / "out")]) == 1
+
+
 AIM_RANGE_GOLDEN = {
     **GOLDEN,
     "values": [{"name": "aim", "status": "known_failure"}, {"name": "aim_range", "status": "measured"}],
