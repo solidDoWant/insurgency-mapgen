@@ -1,0 +1,70 @@
+{% extends "base.html" %}
+{% block title %}Training: {{ title }}{% endblock %}
+{% block body %}
+<h1>Training: {{ title }}</h1>
+<table>
+<tr><th>Curriculum stage</th><td>{{ summary.stage or "not known" }}</td></tr>
+<tr><th>Steps</th><td>{{ summary.steps or "none yet" }}</td></tr>
+<tr><th>Rounds per minute</th><td>{{ summary.rounds_per_minute or "not known" }}</td></tr>
+<tr><th>Workers</th><td>{{ summary.workers or "not known" }}</td></tr>
+</table>
+
+<h2>Exam scores</h2>
+{% if exams %}
+<table>
+<tr><th>Exam</th><th>Checkpoint</th><th>Stage</th><th>Scores</th><th>Elo against the benchmarks</th></tr>
+{% for exam in exams %}
+<tr>
+<td>{{ exam.name }}</td><td>{{ exam.checkpoint }}</td><td>{{ exam.stage }}</td>
+<td>{% for name, value in exam.scores %}{{ name }}: {{ value }}{% if not loop.last %}<br>{% endif %}{% endfor %}</td>
+<td>{% for name, value in exam.elo %}{{ name }}: {{ value }}{% if not loop.last %}<br>{% endif %}{% endfor %}</td>
+</tr>
+{% if exam.summary %}
+<tr><td colspan="5">{{ exam.summary }}</td></tr>
+{% endif %}
+{% endfor %}
+</table>
+{% else %}
+<p>No exam results yet.</p>
+{% endif %}
+
+<h2>Learning curves</h2>
+{% for curve in ([speed] if speed else []) + curves %}
+<h3>{{ curve.key }}</h3>
+<svg xmlns="http://www.w3.org/2000/svg" width="{{ curve.width }}" height="{{ curve.height }}" role="img" aria-label="{{ curve.key }}" style="border: 1px solid silver">
+<polyline fill="none" stroke="navy" stroke-width="2" points="{{ curve.points }}"/>
+</svg>
+<p>first {{ curve.first }}, last {{ curve.last }}, low {{ curve.low }}, high {{ curve.high }}, up to step {{ curve.steps }}</p>
+{% else %}
+<p>No metrics yet.</p>
+{% endfor %}
+
+<h2>Checkpoints</h2>
+{% if checkpoints %}
+<ul>
+{% for item in checkpoints %}
+<li><a href="{{ item.link }}">{{ item.name }}</a></li>
+{% endfor %}
+</ul>
+{% else %}
+<p>No checkpoints yet.</p>
+{% endif %}
+
+<h2>Replays</h2>
+{% if replays %}
+<ul>
+{% for item in replays %}
+<li><a href="{{ item.link }}">{{ item.name }}</a></li>
+{% endfor %}
+</ul>
+{% else %}
+<p>No replays yet.</p>
+{% endif %}
+
+<h2>Configuration</h2>
+<table>
+{% for key, value in config %}
+<tr><th>{{ key }}</th><td><code>{{ value }}</code></td></tr>
+{% endfor %}
+</table>
+{% endblock %}
