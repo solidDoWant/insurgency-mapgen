@@ -9,6 +9,7 @@ dependencies = [
     "aiohttp>=3.14.5",
     "boto3>=1.44.18",
     "embreex>=4.4.0.post1",
+    "flax>=0.12.12",
     "imageio>=2.38.2",
     "imageio-ffmpeg>=0.8.2",
     "jax>=0.12.1",
@@ -16,6 +17,7 @@ dependencies = [
     "mapgen-trace",
     "networkx>=3.4",
     "numpy>=2.2",
+    "optax>=0.2.9",
     "pillow>=13.0.0",
     "pot>=0.9.7.post1",
     "pyarrow>=26.0.1",
@@ -110,7 +112,7 @@ files = ["src", "packages/mapgen-trace/src", "tests"]
 
 # rcon (the Source RCON client) and boto3 ship no type information.
 [[tool.mypy.overrides]]
-module = ["ot", "ot.*", "rcon", "rcon.*", "boto3", "boto3.*", "botocore", "botocore.*"]
+module = ["ot", "ot.*", "optax", "optax.*", "rcon", "rcon.*", "boto3", "boto3.*", "botocore", "botocore.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

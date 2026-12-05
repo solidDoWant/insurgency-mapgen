@@ -1,0 +1,9 @@
+# Settings of one training run. The run folder is the folder that holds this file.
+seed: 1
+steps: 300
+batch_size: 256
+learning_rate: 0.003
+hidden: 32
+checkpoint_every: 50
+log_every: 10
+exam_seed: 7
