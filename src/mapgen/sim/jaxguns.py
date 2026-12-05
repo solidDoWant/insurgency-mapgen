@@ -11,7 +11,9 @@ agent's ammunition at the start of a round and `gun_tick` advances it by one tic
 * ``kind`` and ``reload``: the reload under way (`NONE`, `TACTICAL`, `EMPTY`, `ROUNDS`) and the seconds
   left until it ends, or until the next round goes in;
 * ``shots`` and ``shot_at``: the rounds fired this tick and the time of the first (-1 with none);
-* ``alive``: who was alive after the last tick, so a respawned agent gets a full kit.
+* ``alive``: who was alive after the last tick, so a respawned agent gets a full kit;
+* ``estimate`` and ``burst``: the rounds the agent believes are in its gun, and the rounds it fired in
+  its current burst. Policies see the estimate, never ``clip`` (`gun_tick`).
 
 The rules. A shooter fires while it has a target, its gun holds rounds, it is not reloading and its cycle
 has passed; with a cycle shorter than a tick it fires several rounds in one tick. A gun that runs dry
@@ -40,11 +42,13 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any, Final, NamedTuple
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 
 from mapgen.sim.core import TICK
 from mapgen.sim.guns import Gun
+from mapgen.sim.settings import DEFAULT_AMMO_NOISE, AmmoNoise
 
 NONE: Final = 0
 TACTICAL: Final = 1
@@ -157,6 +161,8 @@ def gun_state(guns: Sequence[Gun], tables: GunTables, rounds: int) -> dict[str, 
         "shots": np.zeros((rounds, count), np.int32),
         "shot_at": np.full((rounds, count), -1.0, np.float32),
         "alive": np.ones((rounds, count), bool),
+        "estimate": np.tile(np.asarray(tables.magazine, np.float32), (rounds, 1)),
+        "burst": np.zeros((rounds, count), np.int32),
     }
 
 
@@ -181,17 +187,36 @@ def _take_magazine(t: GunTables, g: dict[str, Any], done: Any) -> dict[str, Any]
 
 
 def gun_tick(
-    t: GunTables, g: dict[str, Any], *, alive: Any, aiming: Any, sees: Any, live: Any, tick: Any
+    t: GunTables,
+    g: dict[str, Any],
+    *,
+    alive: Any,
+    aiming: Any,
+    sees: Any,
+    live: Any,
+    tick: Any,
+    target: Any,
+    key: Any,
+    noise: AmmoNoise = DEFAULT_AMMO_NOISE,
 ) -> dict[str, Any]:
     """One tick of every agent's gun in one round. `aiming`: the agent has a target it may shoot now;
-    `sees`: an enemy is in sight; `live`: the round is not over. Returns the new state; its ``shots``
-    are the rounds fired this tick."""
+    `sees`: an enemy is in sight; `live`: the round is not over; `target`: the agent each one aims at.
+    `key` draws the errors of the ammo estimate. Returns the new state; its ``shots`` are the rounds fired
+    this tick.
+
+    The agent's decisions to reload read its estimate of the rounds in the gun, never the true count. Each
+    round fired takes one off the estimate plus a random error that grows when an enemy fires at the agent
+    and with the length of the burst. A finished reload or a respawn sets the estimate to the true count. A
+    gun that is empty when the agent tries to fire clicks, which sets the estimate to 0; the empty reload
+    starts when the estimate is 0."""
     f = jnp.float32
     # A respawned agent has a full kit; a dead one stops reloading.
     fresh = alive & ~g["alive"]
     g = {
         **g,
         "clip": jnp.where(fresh, t.magazine, g["clip"]),
+        "estimate": jnp.where(fresh, t.magazine.astype(f), g["estimate"]),
+        "burst": jnp.where(fresh, 0, g["burst"]),
         "mags": jnp.where(fresh[:, None], t.start_mags, g["mags"]),
         "wait": jnp.where(fresh, 0.0, g["wait"]),
         "kind": jnp.where(fresh | ~alive, NONE, g["kind"]),
@@ -228,16 +253,34 @@ def gun_tick(
     cycles = jnp.floor((TICK - _SLACK - wait) / t.cycle).astype(jnp.int32) + 1
     shots = jnp.where(can, jnp.minimum(cycles, g["clip"]), 0)
     clip = g["clip"] - shots
+    # The agent's count: one off for each round fired plus an error, 0 when the gun clicks empty, and the
+    # true count after a reload.
+    click = aiming & alive & live & (g["kind"] == NONE) & (g["clip"] == 0)
+    sigma = noise.shot + noise.under_fire * targeted_by(shots, target) + noise.per_burst_round * g["burst"].astype(f)
+    error = jax.random.normal(key, shots.shape, f) * sigma * jnp.sqrt(shots.astype(f))
+    estimate = g["estimate"] - shots.astype(f) + error
+    estimate = jnp.where(done, clip.astype(f), jnp.where(click, 0.0, estimate))
+    burst = jnp.where(shots > 0, g["burst"] + shots, 0)
     wait = jnp.where(shots > 0, wait + shots.astype(f) * t.cycle - TICK, wait - TICK)
     shot_at = jnp.where(shots > 0, (jnp.asarray(tick) - 1).astype(f) * TICK + g["wait"], -1.0)
-    g = {**g, "clip": clip, "wait": jnp.maximum(wait, 0.0), "shots": shots, "shot_at": shot_at}
+    g = {
+        **g,
+        "clip": clip,
+        "wait": jnp.maximum(wait, 0.0),
+        "shots": shots,
+        "shot_at": shot_at,
+        "estimate": estimate,
+        "burst": burst,
+    }
     # Start reloads: an empty gun always, a gun that is not full when no enemy is in sight.
     loose = g["mags"][:, 0]
     best = g["mags"].max(axis=1)
     has_spare = jnp.where(t.by_round, loose > 0, best > 0)
-    adds = jnp.where(t.by_round, loose > 0, best > clip)
+    believed = jnp.round(g["estimate"]).astype(jnp.int32)
+    adds = jnp.where(t.by_round, loose > 0, best > believed)
     idle = alive & live & (g["kind"] == NONE)
-    start = idle & (((clip == 0) & has_spare) | (~sees & (clip < t.magazine) & adds))
+    gives_up = (clip == 0) & has_spare & (believed <= 0)
+    start = idle & (gives_up | (~sees & (believed < t.magazine) & adds))
     dry = clip == 0
     kind = jnp.where(t.by_round, ROUNDS, jnp.where(dry, EMPTY, TACTICAL))
     seconds = jnp.where(
@@ -251,6 +294,17 @@ def gun_tick(
     }
 
 
+def targeted_by(shots: Any, target: Any) -> Any:
+    """1.0 for each agent that an agent firing this tick aims at, else 0.0."""
+    return jnp.zeros(shots.shape[0], jnp.float32).at[target].max((shots > 0).astype(jnp.float32))
+
+
+def magazines_carried(t: GunTables, g: dict[str, Any]) -> Any:
+    """What a player can feel of its spares: the carried magazines that hold rounds, or the loose rounds of
+    a round-by-round weapon."""
+    return jnp.where(t.by_round, g["mags"][:, 0], (g["mags"] > 0).sum(axis=1)).astype(jnp.int32)
+
+
 __all__ = [
     "BODY_RADIUS",
     "EMPTY",
@@ -262,5 +316,6 @@ __all__ = [
     "gun_state",
     "gun_tables",
     "gun_tick",
+    "magazines_carried",
     "stray_chances",
 ]

@@ -89,10 +89,18 @@ from mapgen.sim.core import (
 )
 from mapgen.sim.engagement import DEFAULT_PARAMS
 from mapgen.sim.guns import Gun
-from mapgen.sim.jaxguns import BODY_RADIUS, cone_closeness, gun_state, gun_tables, gun_tick, stray_chances
+from mapgen.sim.jaxguns import (
+    BODY_RADIUS,
+    cone_closeness,
+    gun_state,
+    gun_tables,
+    gun_tick,
+    magazines_carried,
+    stray_chances,
+)
 from mapgen.sim.map import Movement, SimMap, crouch_only
 from mapgen.sim.policy import DECISION_STEP, TeamObservations, TeamOrders
-from mapgen.sim.settings import ROUND_SERVER, EngagementParams, GameSettings
+from mapgen.sim.settings import DEFAULT_AMMO_NOISE, ROUND_SERVER, AmmoNoise, EngagementParams, GameSettings
 
 jaxcache.configure()
 
@@ -385,6 +393,10 @@ class JaxBatch:
             "holding": np.zeros((rounds, count), dtype=bool),
             # Published by the engagement model: the agents its gunfire killed on their own team.
             "friendly_kills": np.zeros(rounds, dtype=np.int32),
+            # Published by the engagement model for the policies: each agent's estimate of the rounds in its
+            # gun and the magazines it carries (zero without guns).
+            "ammo_estimate": np.zeros((rounds, count), dtype=np.float32),
+            "magazines": np.zeros((rounds, count), dtype=np.int32),
         }
         self.hook_state: list[State] = [h.setup(self) if isinstance(h, JaxHook) else {} for h in self.hooks]
         self._jit_place = jax.jit(jax.vmap(self._place))
@@ -1386,6 +1398,7 @@ class JaxEngagement:
         reactions: Sequence[float] | None = None,
         rate_scales: Sequence[float] | None = None,
         guns: Sequence[Gun] | None = None,
+        ammo_noise: AmmoNoise = DEFAULT_AMMO_NOISE,
     ) -> None:
         known = {name for name, _ in params.base_rate}
         for weapon in weapons:
@@ -1400,6 +1413,7 @@ class JaxEngagement:
         self.rate_scales = None if rate_scales is None else tuple(float(v) for v in rate_scales)
         self.guns = None if guns is None else tuple(guns)
         self._guns = None if self.guns is None else gun_tables(self.guns)
+        self.ammo_noise = ammo_noise
 
     def setup(self, batch: JaxBatch) -> State:
         count = len(batch.agents)
@@ -1448,7 +1462,12 @@ class JaxEngagement:
                 sees=sight.any(axis=1),
                 live=~core["round_over"],
                 tick=tick,
+                target=nearest,
+                # The error stream is its own, so the kill rolls do not change with the noise.
+                key=jax.random.fold_in(key, 2),
+                noise=self.ammo_noise,
             )
+            core = {**core, "ammo_estimate": guns["estimate"], "magazines": magazines_carried(self._guns, guns)}
             after.update({_GUN + k: v for k, v in guns.items()})
             has = has & (guns["shots"] > 0)
             exposure = guns["shots"].astype(jnp.float32) * self._guns.cycle
@@ -1515,7 +1534,7 @@ class JaxEngagement:
         return alive & (draws < hit_enemy), alive & (draws < hit_mate)
 
     def trace_key(self) -> Hashable:
-        return (len(self.weapons), self._guns is not None)
+        return (len(self.weapons), self._guns is not None, self.ammo_noise)
 
 
 def agent_squared_distances(positions: Any) -> Any:
@@ -1682,6 +1701,8 @@ class JaxPolicies:
             squared_distance=squared[players],
             objective_index=jnp.where(self._has_objective[stage], stage, -1).astype(jnp.int32),
             counterattack=core["counterattack"],
+            ammo_estimate=core["ammo_estimate"][players],
+            magazines=core["magazines"][players],
         )
 
     def _walk(self, core: State, move: Any) -> State:
