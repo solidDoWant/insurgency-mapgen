@@ -170,6 +170,16 @@ mapgen_puppet wall_hit uid=U weapon=W pos=X,Y,Z eye=X,Y,Z view=P,Y t=S
 
 The aim wall of `fixture_measure` is a `func_breakable` with the name `measure_aim_wall`. Its health is too high for the bullets of a run to break it. When the wall test starts, the plugin hooks the bullet damage of this wall. For each bullet of a puppet that strikes the wall, `pos` is the damage position that SDKHooks gives (`OnTakeDamagePost`). The values have 2 decimals.
 
+## Aim range line
+
+In a range test, the plugin writes one line for each bullet that strikes the aim wall (see the [wall line](#bullet-lines)):
+
+```
+mapgen_puppet aim_range uid=U weapon=W distance=D drawn=YAW,PITCH pos=X,Y,Z eye=X,Y,Z view=P,Y t=S
+```
+
+`U`, `W`, `pos`, `eye`, `view` and `t` are as in the wall line. `D` is the distance in units from the eye to the struck point. `drawn` is the aim offset in degrees, yaw then pitch, that the engine check asked for. `mapgen.build.aim_range` reads these lines. For each weapon and distance, it gives the standard deviation of the measured angle on each axis (the bullet direction less the view), the standard deviation of the measured angle less the drawn offset, and the shot count. The JSON has `schema_version` 1.
+
 ## Hit logging
 
 The plugin sets `mp_logdetail 3` when the server has run its configuration files, and again at each round start. So every round with puppets logs the `attacked` lines of the game, one line for each hit. A server, map or mode configuration can set a lower value later. The plugin hooks the ConVar and puts it back to 3 after each change. Each time it sets the value, the plugin writes one line:
