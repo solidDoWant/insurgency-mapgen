@@ -104,6 +104,15 @@ def test_a_calibration_request_with_an_unknown_option_a_bad_id_or_no_baselines_i
         cj.check_request(CalibrateInput(build_id=CALIBRATION, baselines={}))
 
 
+def test_fit_maps_at_once_is_passed_on_and_a_value_below_one_is_refused() -> None:
+    cj.check_request(job(fit_maps_at_once=1))
+    args = cj.arguments(job(fit_maps_at_once=3), Path("/e"), Path("/o.json"), None)
+    assert args[-2:] == ["--fit-maps-at-once", "3"]
+    for value in (0, -1):
+        with pytest.raises(cj.CalibrateError, match="at least 1"):
+            cj.check_request(job(fit_maps_at_once=value))
+
+
 def test_the_command_line_lists_options_in_a_fixed_order() -> None:
     args = cj.arguments(job(population=3, seed=7), Path("/e"), Path("/o.json"), Path("/corpus"))
     assert args == [

@@ -31,7 +31,10 @@ OPTION_FLAGS = {
     "fit_rounds": "--fit-rounds",
     "max_iterations": "--max-iterations",
     "population": "--population",
+    "fit_maps_at_once": "--fit-maps-at-once",
 }
+# Options with a lowest allowed value; ``mapgen sim calibrate`` refuses a fit that scores fewer than one map at a time.
+OPTION_MINIMUMS = {"fit_maps_at_once": 1}
 CGROUP_CPU_MAX = Path("/sys/fs/cgroup/cpu.max")
 
 
@@ -48,6 +51,9 @@ def check_request(request: CalibrateInput) -> None:
     for name in request.options:
         if name not in OPTION_FLAGS:
             raise CalibrateError(f"unknown option {name!r}; the options are {sorted(OPTION_FLAGS)}")
+        minimum = OPTION_MINIMUMS.get(name)
+        if minimum is not None and int(request.options[name]) < minimum:
+            raise CalibrateError(f"option {name!r} must be at least {minimum}, not {request.options[name]}")
     for map_name, runs in request.baselines.items():
         if not NAME.fullmatch(map_name) or not runs:
             raise CalibrateError(f"bad baseline map name {map_name!r}")
