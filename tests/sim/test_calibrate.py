@@ -720,6 +720,25 @@ def test_a_map_whose_batches_stay_under_an_earlier_peak_keeps_its_estimate_and_i
     assert "[300/-, 300/-, 300/-] MiB" in chosen[1]
 
 
+class _StandInGpu:
+    """A device that reports its memory like a GPU: nothing in use before a batch, and a peak that the batches
+    of three candidates grew by 9 MiB each."""
+
+    def memory_stats(self) -> dict[str, int]:
+        return {"bytes_in_use": 0, "peak_bytes_in_use": 9 * MIB * 3, "bytes_limit": 24 * 1024 * MIB}
+
+
+def test_on_a_gpu_the_measured_memory_per_candidate_comes_from_the_device(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    maps = build(tmp_path)[1:3]
+    # The process's resident memory would say 4 MiB a candidate; the device says 9 MiB.
+    monkeypatch.setattr(jax, "devices", lambda *a, **k: [_StandInGpu()])
+    _, chosen = _fit_two_generations(maps, None, monkeypatch, capsys)
+    # 9 MiB measured, times the margin, for 3 candidates: 35 MiB for each map's population (4 MiB would give 15).
+    assert "[35/35, 35/35] MiB" in chosen[1]
+
+
 def test_the_estimate_for_a_population_is_the_plan_of_that_population_within_the_margin(tmp_path: Path) -> None:
     item = build(tmp_path)[1]
     vectors = [np.array([lo + (hi - lo) * share for _, lo, hi in PARAMETERS]) for share in (0.2, 0.5, 0.8)]

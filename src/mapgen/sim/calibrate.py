@@ -58,7 +58,7 @@ from mapgen.build.playtest import ROUND_LOGS, round_file
 from mapgen.build.rules import ROUND_SERVER, ServerRules, rule_mismatches, rule_values, sent_rules
 from mapgen.build.suspect import suspect_reasons
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.memory import device_free_bytes, memory_budget, peak_bytes, resident_bytes
+from mapgen.memory import device_free_bytes, device_usage, memory_budget, peak_bytes, resident_bytes
 from mapgen.model.botlog import BotLogError, parse_log, read_log
 from mapgen.sim.aot import Program, compile_all
 from mapgen.sim.calibration_inputs import inputs_block, summary_inputs
@@ -1106,7 +1106,8 @@ def fit_loss(
     power of two, never above the map's previous batch) holds as many candidates as
     `budget()` bytes (`fit_budget` when not given) hold at the map's per-candidate estimate. Before the map's
     first batch it is the memory XLA plans for the map's loop with one candidate (`candidate_bytes`); after each
-    batch it is 1.3 times the growth of the process's peak resident memory divided by its candidates (`next_estimate`;
+    batch it is 1.3 times the growth of the peak memory (the device's on a GPU, else the process's resident memory)
+    divided by its candidates (`next_estimate`;
     the plan no longer holds it down). The budget is read again before each
     batch. Each batch logs a progress line with the budget, the estimate, its size and the peak memory of the
     process. Once a map's population is scored, its compiled loops (which hold its
@@ -1321,33 +1322,40 @@ def play_grouped(
     the loop is compiled for (the stage count sets the length of the sample buffer; a map with climb edges has a
     second walk table), play in a loop of their own. Each vector gets the records `simulate_many` gives it.
 
-    A loop plays the maps of its group together, so its candidates are as many as `budget()` bytes (`fit_budget`
-    when not given) hold at the sum of the group's per-candidate estimates (`candidate_estimate`), snapped as
-    in `batch_size`; a population larger than that plays in several loops of that size, the last one filled up
-    with the population's first candidates (the loop it reuses is the one of the full batches).
+    Each loop is sized on its own, and the loops play one after another, so a loop's candidates are as many as
+    `budget()` bytes (`fit_budget` when not given) hold at its own plan (`grouped_chunk`): XLA's plans for the
+    loop with 2 and 4 candidates on the padded shapes (`grouped_plan`) give its memory for any count. A population
+    larger than the chunk plays in several loops of that size, the last one filled up with the population's first
+    candidates (the loop it reuses is the one of the full batches).
 
     `programs`, when given, gets one entry for each loop, in play order: the team sizes, its maps, its batches,
-    the candidates, rounds and agents of each batch, each map's areas and edges and their padded lengths, and
-    the seconds the loop took to play, with its compile."""
+    the candidates, rounds and agents of each batch, each map's areas and edges and their padded lengths, the
+    memory XLA planned for it, and the seconds the loop took to play, with its compile."""
     read_budget = fit_budget if budget is None else budget
     out: dict[str, list[list[RoundRecord]]] = {m.name: [] for m in fit_maps}
     for teams, group in team_groups(fit_maps):
-        each = sum(max(candidate_estimate(m, list(vectors), rounds=rounds, seed=seed), 1) for m in group)
-        previous: int | None = None
-        first = 0
-        while first < len(vectors):
-            free = read_budget()
-            size = batch_size(free, each, len(vectors), previous)
-            previous = size
-            part = list(vectors[first : first + size])
-            padded = part + list(vectors[: size - len(part)])
-            prepared = {
-                m.name: _prepare_many(m, padded, rounds=rounds, seed=seed, bucket=next_power_of_two) for m in group
-            }
-            classes: dict[Any, list[MapInput]] = {}
-            for m in group:
-                classes.setdefault(loop_shape(prepared[m.name][0].batch), []).append(m)
-            for members in classes.values():
+        classes: dict[Any, list[MapInput]] = {}
+        for m in group:
+            shape = _prepare_many(m, list(vectors[:1]), rounds=rounds, seed=seed, bucket=next_power_of_two)[0]
+            classes.setdefault(loop_shape(shape.batch), []).append(m)
+        for members in classes.values():
+            two, four = (
+                (grouped_plan(members, vectors, n, rounds=rounds, seed=seed) for n in (2, 4))
+                if len(vectors) > 1
+                else (0, 0)
+            )
+            previous: int | None = None
+            first = 0
+            while first < len(vectors):
+                free = read_budget()
+                size = grouped_chunk(free, two, four, len(vectors), previous)
+                previous = size
+                part = list(vectors[first : first + size])
+                padded = part + list(vectors[: size - len(part)])
+                prepared = {
+                    m.name: _prepare_many(m, padded, rounds=rounds, seed=seed, bucket=next_power_of_two)
+                    for m in members
+                }
                 batches = [p for m in members for p in prepared[m.name]]
                 planned = loop_bytes([p.batch for p in batches])
                 began = time.monotonic()
@@ -1358,8 +1366,8 @@ def play_grouped(
                 progress(
                     f"fit: grouped loop of {len(members)} maps ({', '.join(m.name for m in members)}), "
                     f"{teams[0]} against {teams[1]}, candidates {first + 1}-{first + len(part)} of {len(vectors)} "
-                    f"(chunk of {size}, {rounds} rounds; budget {free // MIB} MiB, {each // MIB} MiB per "
-                    f"candidate estimated, {planned // MIB} MiB planned), played in {seconds:.1f}s, "
+                    f"(chunk of {size}, {rounds} rounds; budget {free // MIB} MiB, {two // MIB} and {four // MIB} MiB "
+                    f"planned for 2 and 4 candidates, {planned // MIB} MiB planned), played in {seconds:.1f}s, "
                     f"{loop_counts(batches)}, peak RSS {_peak_mib()} MiB"
                 )
                 if programs is not None:
@@ -1371,11 +1379,42 @@ def play_grouped(
                             batches=len(batches),
                             candidates=size,
                             rounds=rounds,
+                            planned=planned,
                             seconds=seconds,
                         )
                     )
-            first += len(part)
+                first += len(part)
     return out
+
+
+def grouped_plan(
+    members: Sequence[MapInput],
+    vectors: Sequence[Sequence[float] | npt.NDArray[np.float64]],
+    candidates: int,
+    *,
+    rounds: int,
+    seed: int,
+) -> int:
+    """The device memory XLA plans for the grouped loop that plays `candidates` vectors on each of `members`,
+    on the padded shapes the loop plays (`next_power_of_two`): the population's first vectors, taken again from
+    the start when it has fewer. With two candidates or more, it is the stacked program the loop plays."""
+    picked = [vectors[k % len(vectors)] for k in range(candidates)]
+    batches = [
+        p.batch for m in members for p in _prepare_many(m, picked, rounds=rounds, seed=seed, bucket=next_power_of_two)
+    ]
+    return loop_bytes(batches)
+
+
+def grouped_chunk(free: int, two: int, four: int, population: int, previous: int | None = None) -> int:
+    """The candidates of a grouped loop's next chunk: the whole population or the largest power of two below it
+    whose memory fits in `free` bytes, at least one, and never above the loop's previous chunk. `two` and `four`
+    are XLA's plans for the loop with 2 and 4 candidates; the loop with n candidates takes
+    `two + (n - 2) * (four - two) / 2`. A plan for one candidate would be a different program (a single batch
+    is not stacked), so it does not give the cost of each added candidate."""
+    step = max(four - two, 0) / 2
+    sizes = [population] + [1 << k for k in range(population.bit_length() - 1, -1, -1) if 1 << k < population]
+    size = next((n for n in sizes if two + (n - 2) * step <= free), 1)
+    return size if previous is None else min(size, previous)
 
 
 def _program_entry(
@@ -1386,6 +1425,7 @@ def _program_entry(
     batches: int,
     candidates: int,
     rounds: int,
+    planned: int,
     seconds: float,
 ) -> dict[str, object]:
     shapes = {}
@@ -1401,6 +1441,7 @@ def _program_entry(
         "rounds": rounds,
         "agents": len(prepared[members[0].name][0].batch.agents),
         "shapes": shapes,
+        "planned_bytes": planned,
         "seconds": round(seconds, 3),
     }
 
@@ -1514,10 +1555,10 @@ def _score_map(
         padded = batch + list(vectors[: size - len(batch)])
         prepared = _prepare_many(m, padded, rounds=rounds, seed=seed)
         planned = 0 if chunk is not None else loop_bytes([p.batch for p in prepared])
-        before = resident_bytes()
+        before = _memory_now_and_peak()[0]
         played = _play_records(prepared)[: len(batch)]
         terms[first : first + len(batch)] = _map_terms(played, engine, spreads, floors)
-        measured = max(peak_bytes() - before, 0) // len(padded)
+        measured = max(_memory_now_and_peak()[1] - before, 0) // len(padded)
         used = estimate
         if chunk is None and measured > 0:
             grown = measured
@@ -1534,6 +1575,13 @@ def _score_map(
     return terms, estimate, grown
 
 
+def _memory_now_and_peak() -> tuple[int, int]:
+    """The memory a batch's growth is measured on, now and its peak so far: the device's on a GPU (the loop's
+    buffers live there, and the process's resident memory does not count them), else the process's."""
+    usage = device_usage()
+    return usage if usage is not None else (resident_bytes(), peak_bytes())
+
+
 def batch_size(free: int, estimate: int, population: int, previous: int | None = None) -> int:
     """The candidates of the next batch: what `free` bytes hold at `estimate` each, snapped down to the whole
     population or a power of two, and never above the previous batch of the map. Each batch size is a new array
@@ -1544,7 +1592,7 @@ def batch_size(free: int, estimate: int, population: int, previous: int | None =
 
 
 def next_estimate(estimate: int, measured: int) -> int:
-    """The per-candidate estimate for the next batch: the measured growth of the process's peak memory per
+    """The per-candidate estimate for the next batch: the measured growth of the peak memory per
     candidate times `MEASURED_SAFETY`, whatever the plan said. The peak is a high-water mark, so a batch that
     stays under an earlier peak measures nothing (0) and leaves the estimate as it was."""
     if measured <= 0:

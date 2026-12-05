@@ -86,3 +86,14 @@ def resident_bytes() -> int:
 def peak_bytes() -> int:
     """The peak resident memory of the process so far (Linux reports KiB)."""
     return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024
+
+
+def device_usage() -> tuple[int, int] | None:
+    """The memory in use on the first JAX device now and its peak so far, in bytes, when the device reports
+    them (a GPU), else None (the CPU backend, whose arrays are in the process's resident memory)."""
+    import jax  # noqa: PLC0415
+
+    stats = jax.devices()[0].memory_stats()
+    if not stats or "bytes_in_use" not in stats or "peak_bytes_in_use" not in stats:
+        return None
+    return int(stats["bytes_in_use"]), int(stats["peak_bytes_in_use"])
