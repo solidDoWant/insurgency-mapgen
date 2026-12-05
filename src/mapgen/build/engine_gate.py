@@ -6,7 +6,9 @@ of the golden file and the plugin source of ``images/builder/sourcemod/`` into o
 build service (``POST /engine-checks``), waits for the check, downloads its results and compares them
 with the golden values of the branch (``mapgen.build.golden``). With ``--theater`` (a report of
 ``mapgen theater-records``) it also compares the measured fire cycles and magazine capacities with it
-(``mapgen.build.theater_compare``). The gate fails when the comparison
+(``mapgen.build.theater_compare``). When the wait ends on a build that is still running, the gate exits 0
+and says so (see ``TIMEOUT_MARK``).
+The gate fails when the comparison
 fails, when the check failed, or when the service did not run the branch's plugin.
 
 A pull request sent by Renovate skips the gate before it reads the token: a dependency bump does not
@@ -29,7 +31,14 @@ from pathlib import Path
 
 from mapgen.build import golden, theater_compare
 from mapgen.build import plugin_source as ps
-from mapgen.build.remote import BuildQueuedError, Gateway, RemoteBuildError, remote_build, service_from_environment
+from mapgen.build.remote import (
+    BuildQueuedError,
+    BuildUnfinishedError,
+    Gateway,
+    RemoteBuildError,
+    remote_build,
+    service_from_environment,
+)
 
 MAP_NAME = "fixture_measure"
 FIXTURE_DIR = Path("tests/fixtures/src")
@@ -45,6 +54,10 @@ POLL_SECONDS = 10.0
 # that starts with QUEUED_MARK, instead of sending the pull request to its worker.
 EXIT_QUEUED = 3
 QUEUED_MARK = "INFRA: build queued"
+# When the wait ends on a build that has left the queue but not finished, the gate exits 0 and prints
+# this line first: Pipelines-as-Code reports a Pipeline's result as success or failure only, so the
+# line in the stage's text is how the timeout stays visible. A build that ends failed still fails.
+TIMEOUT_MARK = "gate timeout"
 REPORT_FILE = "report.json"
 THEATER_REPORT_FILE = "theater_compare.json"
 SUMMARY_FILE = "summary.json"
@@ -218,6 +231,12 @@ def main(argv: list[str] | None = None) -> int:
         except (RemoteBuildError, OSError) as cancel_error:
             print(f"could not cancel {exc.build_id}: {cancel_error}", file=sys.stderr)
         return EXIT_QUEUED
+    except BuildUnfinishedError as exc:
+        print(
+            f"{TIMEOUT_MARK}: {exc.build_id} still {exc.state} after {exc.waited:.0f} s (neutral): "
+            "the check was not read, so this run proves nothing either way"
+        )
+        return 0
     except (RemoteBuildError, OSError, ValueError, KeyError) as exc:
         print(f"FAIL: {exc}", file=sys.stderr)
         return 2

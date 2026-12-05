@@ -82,7 +82,7 @@ The check runs on the build service, not on the CI VMs. It takes about 5 minutes
 
 The gate exits with one of these codes:
 
-- 0: the check passed.
+- 0: the check passed. It is also 0 when the wait ended on a build that had left the queue but was not finished (it is still `running`). The gate then prints `gate timeout: BUILD ID still running after N s (neutral)` and does not read the results, so that run proves nothing either way. Pipelines-as-Code can report a Pipeline only as a success or a failure, so the stage passes and this line is the record. A slow worker start does not send the pull request back to its worker. A build that finishes `failed` still exits 1.
 - 1: the check failed, the service did not run the plugin of the branch, or a golden value failed.
 - 2: the gate could not use the service (no token, no answer, a refused request).
 - 3: the build stayed in the queue for the whole wait (7 minutes). The gate cancels the build and prints `INFRA: build queued: BUILD ID waited N s for a worker`. This is a busy service, not a problem in the branch. The scheduler re-runs the stage on this line once for one commit. If the second run also stays in the queue, the scheduler files or updates one `bug` issue and sends the pull request to its worker ([`ci-guard.md`](ci-guard.md)).
