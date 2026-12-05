@@ -79,10 +79,30 @@ document (``docs/dev/puppet-protocol.md``, "Measurement lines", is the contract)
   try must give the same count; null without a try), the median seconds to rack every weapon of the kit by
   drawing them in turn, and the ``reason`` of the first failed try (null when none failed).
 
+- ``grenade``: for each throwable, throw ``mode`` and planned ``cook`` (the seconds the puppet holds the
+  grenade after the pin pull before it lets go), the tries, the tries that ``detonated``, and the medians of
+  ``release`` (seconds from the pin pull to the release), ``from_pin`` (from the pin pull to the
+  detonation), ``from_release`` (from the release to the detonation) and ``distance`` (units on flat ground
+  from the thrower at the release to the detonation), each over the tries that have it; null without one.
+- ``grenade_fuse``: for each throwable and mode, ``fuse_seconds`` (the ``from_pin`` of the uncooked row) and
+  ``fuse_start``: ``pin`` when the time from the pin is the same for every cook (within ``FUSE_TOLERANCE``)
+  and the time from the release is not, ``release`` for the reverse, ``mixed`` when both or neither are the
+  same, null without rows of two cooks with both times.
+- ``grenade_cancel``: for each throwable and input that tries to put an armed grenade away, the tries,
+  ``detonated`` and ``kept`` (``yes``, ``no`` or ``mixed`` over the tries) and the median ``seconds`` until the
+  next weapon can fire.
+- ``grenade_death``: for each throwable whose holder was killed while it was armed, the tries, ``dropped``
+  (a live grenade fell), and the medians of ``offset`` (units from the body to the detonation), ``detonate``
+  (seconds from the death to the detonation), ``from_pin`` (from the pin pull to the detonation) and
+  ``teammate_damage``, and ``fire`` (a fire started where it landed; null for a grenade without fire).
+
+Throwables are not firearms: their lines and steps name a throwable that the class table need not list.
+
 A failed try is a ``measure_failed`` line of a rack or rack_kit try that names the try's ``source`` (and,
 for a rack try, its ``variant``); the plugin logs it instead of the try's measurement line.
 - ``steps``: one entry per ``step`` line, the end of one group of tries that measure one thing: its
-  ``name`` (``STEP_NAMES``), its ``weapon`` (null for ``jump``, ``mantle``, ``fire_control`` and ``rack_kit``), its
+  ``name`` (``STEP_NAMES``), its ``weapon`` (null for ``jump``, ``mantle``, ``fire_control`` and ``rack_kit``;
+  the throwable for a grenade step), its
   ``status`` (``ok``,
   ``failed`` when a try failed, ``skipped`` when the step does not apply to the weapon), the ``reason`` of
   the first failure or of the skip (null without one), and the ``tries`` it did and the tries that
@@ -103,11 +123,11 @@ import math
 import re
 import statistics
 import sys
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
-SCHEMA_VERSION = 14
+SCHEMA_VERSION = 15
 STEP_NAMES = (
     "jump",
     "mantle",
@@ -119,6 +139,9 @@ STEP_NAMES = (
     "slide",
     "rack",
     "rack_kit",
+    "grenade",
+    "grenade_cancel",
+    "grenade_death",
 )
 STEP_STATUSES = ("failed", "ok", "skipped")
 # The order of the steps in the document: by name, then weapon; the other fields only break ties.
@@ -215,6 +238,9 @@ _FIELDS = {
     },
     "rack": {"map", "uid", "weapon", "source", "variant", "ready", "press", "shot"},
     "rack_kit": {"map", "uid", "kit", "source", "weapons", "seconds"},
+    "grenade": {"map", "uid", "weapon", "mode", "cook", "release", "detonate", "distance"},
+    "grenade_cancel": {"map", "uid", "weapon", "input", "held", "detonated", "kept", "seconds"},
+    "grenade_death": {"map", "uid", "weapon", "held", "dropped", "offset", "detonate", "fire", "damage"},
 }
 # Fields a line may leave out, with the value that the absence means. A plugin that writes no ``full``
 # field only logs reloads that loaded a full magazine.
@@ -600,6 +626,186 @@ def _rack_extra(
     return out
 
 
+# A throwable is not a firearm, so its lines name it without a weapon class.
+GRENADE_STEPS = ("grenade", "grenade_cancel", "grenade_death")
+# How far apart two tries' fuse times can be and still count as the same fuse: two server ticks, one for
+# the pin pull and one for the release or the detonation, which each land on a tick.
+FUSE_TOLERANCE = 2 / 64
+MAX_DAMAGE = 10000
+
+
+@dataclass(frozen=True)
+class _GrenadeTry:
+    """One ``grenade`` line: a pin pulled, the grenade held for a planned cook, thrown, and its detonation."""
+
+    release: float | None
+    detonate: float | None
+    distance: float | None
+
+    @classmethod
+    def read(cls, fields: Mapping[str, str]) -> _GrenadeTry:
+        release = _optional_seconds(fields, "release")
+        detonate = _optional_seconds(fields, "detonate")
+        distance = None if fields["distance"] == "-1" else _number(fields, "distance", MAX_COORD)
+        if distance is not None and detonate is None:
+            raise MeasureError("a grenade line with a distance needs the detonation")
+        return cls(release=release, detonate=detonate, distance=distance)
+
+    @property
+    def from_release(self) -> float | None:
+        if self.release is None or self.detonate is None:
+            return None
+        return self.detonate - self.release
+
+
+@dataclass(frozen=True)
+class _CancelTry:
+    """One ``grenade_cancel`` line: a pin pulled, held, then an input that tries to put the grenade away."""
+
+    detonated: bool
+    kept: bool
+    seconds: float | None
+
+
+@dataclass(frozen=True)
+class _DeathTry:
+    """One ``grenade_death`` line: a pin pulled, held, and the holder killed."""
+
+    held: float
+    dropped: bool
+    offset: float | None
+    detonate: float | None
+    fire: bool | None
+    damage: int | None
+
+    @classmethod
+    def read(cls, fields: Mapping[str, str]) -> _DeathTry:
+        detonate = _optional_seconds(fields, "detonate")
+        offset = None if fields["offset"] == "-1" else _number(fields, "offset", MAX_COORD)
+        fire = _optional_count(fields, "fire", 1)
+        return cls(
+            held=_number(fields, "held", MAX_SECONDS),
+            dropped=_flag(fields, "dropped"),
+            offset=offset,
+            detonate=detonate,
+            fire=None if fire is None else fire == 1,
+            damage=_optional_count(fields, "damage", MAX_DAMAGE),
+        )
+
+
+def _spread(values: list[float]) -> float:
+    return max(values) - min(values)
+
+
+def _fuse_start(rows: list[dict[str, object]]) -> str | None:
+    """Whether the fuse of one throwable and mode runs from the pin pull or from the release.
+
+    A fuse that runs from the pin gives the same time from the pin whatever the cook, and a shorter flight
+    after a longer cook; a fuse that runs from the release gives the same flight whatever the cook. It
+    needs rows of at least two cooks with both times; ``mixed`` when the times fit neither or both."""
+    # One row per cook, so two rows with both times are two cooks.
+    timed = [
+        (from_pin, from_release)
+        for r in rows
+        if isinstance(from_pin := r["from_pin"], float) and isinstance(from_release := r["from_release"], float)
+    ]
+    if len(timed) < 2:
+        return None
+    pin = _spread([from_pin for from_pin, _ in timed]) <= FUSE_TOLERANCE
+    release = _spread([from_release for _, from_release in timed]) <= FUSE_TOLERANCE
+    if pin == release:
+        return "mixed"
+    return "pin" if pin else "release"
+
+
+@dataclass
+class _Grenades:
+    """The throwable lines read so far: throws, cancels and deaths, by throwable."""
+
+    throws: dict[tuple[str, str, float], list[_GrenadeTry]] = field(default_factory=dict)
+    cancels: dict[tuple[str, str], list[_CancelTry]] = field(default_factory=dict)
+    deaths: dict[str, list[_DeathTry]] = field(default_factory=dict)
+
+    def add(self, kind: str, fields: Mapping[str, str]) -> None:
+        weapon = _name(fields, "weapon")
+        if kind == "grenade":
+            key = (weapon, _name(fields, "mode"), round(_number(fields, "cook", MAX_SECONDS), 4))
+            self.throws.setdefault(key, []).append(_GrenadeTry.read(fields))
+        elif kind == "grenade_cancel":
+            _number(fields, "held", MAX_SECONDS)
+            cancel = _CancelTry(
+                detonated=_flag(fields, "detonated"),
+                kept=_flag(fields, "kept"),
+                seconds=_optional_seconds(fields, "seconds"),
+            )
+            self.cancels.setdefault((weapon, _name(fields, "input")), []).append(cancel)
+        else:
+            self.deaths.setdefault(weapon, []).append(_DeathTry.read(fields))
+
+    def throw_rows(self) -> list[dict[str, object]]:
+        return [
+            {
+                "weapon": weapon,
+                "mode": mode,
+                "cook": cook,
+                "tries": len(tries),
+                "detonated": sum(t.detonate is not None for t in tries),
+                "release": _median([t.release for t in tries if t.release is not None]),
+                "from_pin": _median([t.detonate for t in tries if t.detonate is not None]),
+                "from_release": _median([t.from_release for t in tries if t.from_release is not None]),
+                "distance": _median([t.distance for t in tries if t.distance is not None]),
+            }
+            for (weapon, mode, cook), tries in sorted(self.throws.items())
+        ]
+
+    @staticmethod
+    def fuse_rows(throws: list[dict[str, object]]) -> list[dict[str, object]]:
+        out: list[dict[str, object]] = []
+        for weapon, mode in sorted({(str(r["weapon"]), str(r["mode"])) for r in throws}):
+            rows = [r for r in throws if r["weapon"] == weapon and r["mode"] == mode]
+            uncooked = [r for r in rows if r["cook"] == 0.0]
+            out.append(
+                {
+                    "weapon": weapon,
+                    "mode": mode,
+                    "fuse_seconds": uncooked[0]["from_pin"] if uncooked else None,
+                    "fuse_start": _fuse_start(rows),
+                }
+            )
+        return out
+
+    def cancel_rows(self) -> list[dict[str, object]]:
+        return [
+            {
+                "weapon": weapon,
+                "input": cancel_input,
+                "tries": len(tries),
+                "detonated": _yes_no([t.detonated for t in tries]),
+                "kept": _yes_no([t.kept for t in tries]),
+                "seconds": _median([t.seconds for t in tries if t.seconds is not None]),
+            }
+            for (weapon, cancel_input), tries in sorted(self.cancels.items())
+        ]
+
+    def death_rows(self) -> list[dict[str, object]]:
+        out: list[dict[str, object]] = []
+        for weapon, tries in sorted(self.deaths.items()):
+            timed = [t for t in tries if t.detonate is not None]
+            out.append(
+                {
+                    "weapon": weapon,
+                    "tries": len(tries),
+                    "dropped": _yes_no([t.dropped for t in tries]),
+                    "offset": _median([t.offset for t in tries if t.offset is not None]),
+                    "detonate": _median([t.detonate for t in timed if t.detonate is not None]),
+                    "from_pin": _median([t.held + t.detonate for t in timed if t.detonate is not None]),
+                    "fire": _yes_no([t.fire for t in tries if t.fire is not None]),
+                    "teammate_damage": _median([float(t.damage) for t in tries if t.damage is not None]),
+                }
+            )
+        return out
+
+
 def mantle_cleared(height: float, start: tuple[float, float], end: tuple[float, float], on_ground: bool) -> bool:
     """Whether a mantle try that started standing at ``start`` and ended at ``end`` (x, z) stands on its ledge."""
     on_top = end[1] >= start[1] + height - LEDGE_SLACK
@@ -666,7 +872,7 @@ def _step(fields: Mapping[str, str], classes: Mapping[str, str]) -> dict[str, ob
         raise MeasureError(f"unknown step {name!r}")
     if status not in STEP_STATUSES:
         raise MeasureError(f"a step status must be one of {STEP_STATUSES}, got {status!r}")
-    if weapon != "none" and weapon not in classes:
+    if weapon != "none" and weapon not in classes and name not in GRENADE_STEPS:
         raise MeasureError(f"weapon {weapon!r} has no class in the class table")
     tries = _rounds(fields, "tries", 0)
     failed = _rounds(fields, "failed", 0)
@@ -849,6 +1055,12 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
     per_weapon = _WeaponLines()
     weapons = per_weapon.weapons
     kits = _Kits()
+    grenades = _Grenades()
+    # The kinds of line that name no firearm.
+    by_kind: dict[str, Callable[[str, Mapping[str, str]], None]] = {
+        "rack_kit": lambda _, fields: kits.add(fields),
+        **dict.fromkeys(GRENADE_STEPS, grenades.add),
+    }
     controls: list[tuple[int, int, int, int]] = []
     steps: list[dict[str, object]] = []
     for text in lines:
@@ -882,8 +1094,8 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
             controls.append((blocked, hits, clear, in_line))
         elif kind == "step":
             steps.append(_step(fields, classes))
-        elif kind == "rack_kit":
-            kits.add(fields)
+        elif kind in by_kind:
+            by_kind[kind](kind, fields)
         else:
             per_weapon.add(kind, fields, classes)
     if len(maps) > 1:
@@ -956,6 +1168,10 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
         "rack": rack,
         "rack_extra": _rack_extra(rack, per_weapon.rack_failures, classes),
         "rack_kit": kits.rows(),
+        "grenade": grenades.throw_rows(),
+        "grenade_fuse": _Grenades.fuse_rows(grenades.throw_rows()),
+        "grenade_cancel": grenades.cancel_rows(),
+        "grenade_death": grenades.death_rows(),
         "steps": sorted(steps, key=lambda s: tuple("" if s[key] is None else str(s[key]) for key in _STEP_ORDER)),
     }
 

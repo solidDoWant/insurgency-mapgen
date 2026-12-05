@@ -78,6 +78,10 @@ _LISTS = (
     ("rack", ("weapon", "source", "variant"), ("ready", "shot", "first_shot")),
     ("rack_extra", ("weapon", "source"), ("draw_seconds", "fire_seconds")),
     ("rack_kit", ("source", "kit"), ("weapons", "seconds")),
+    ("grenade", ("weapon", "mode", "cook"), ("from_pin", "from_release", "distance")),
+    ("grenade_fuse", ("weapon", "mode"), ("fuse_seconds", "fuse_start")),
+    ("grenade_cancel", ("weapon", "input"), ("detonated", "kept", "seconds")),
+    ("grenade_death", ("weapon",), ("dropped", "offset", "detonate", "from_pin", "fire", "teammate_damage")),
 )
 _SLIDE_THRESHOLDS = ("sprint", "gap")
 
@@ -116,7 +120,9 @@ def flatten(document: Mapping[str, object]) -> dict[str, Value]:
     ``slide.VARIANT.GROUND.WEAPON.slid|distance|seconds|start_speed|end_speed|eye|crouch_eye|stance_end|fires|aims|state``;
     ``slide_thresholds.sprint|gap.shortest_slid|longest_failed``;
     ``rack.WEAPON.SOURCE.VARIANT.ready|shot|first_shot``; ``rack_extra.WEAPON.SOURCE.draw_seconds|fire_seconds``;
-    ``rack_kit.SOURCE.KIT.weapons|seconds``.
+    ``rack_kit.SOURCE.KIT.weapons|seconds``; ``grenade.WEAPON.MODE.COOK.from_pin|from_release|distance``;
+    ``grenade_fuse.WEAPON.MODE.fuse_seconds|fuse_start``; ``grenade_cancel.WEAPON.INPUT.detonated|kept|seconds``;
+    ``grenade_death.WEAPON.dropped|offset|detonate|from_pin|fire|teammate_damage``.
     """
     out: dict[str, object] = {}
     apex = document.get("jump_apex")

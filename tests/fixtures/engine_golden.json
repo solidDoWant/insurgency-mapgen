@@ -112,6 +112,302 @@
       "tolerance": 0
     },
     {
+      "name": "grenade.weapon_anm14.overhand.0.0.distance",
+      "status": "pending"
+    },
+    {
+      "name": "grenade.weapon_anm14.underhand.0.0.distance",
+      "status": "pending"
+    },
+    {
+      "name": "grenade.weapon_f1.overhand.0.0.distance",
+      "status": "pending"
+    },
+    {
+      "name": "grenade.weapon_f1.underhand.0.0.distance",
+      "status": "pending"
+    },
+    {
+      "name": "grenade.weapon_m18.overhand.0.0.distance",
+      "status": "pending"
+    },
+    {
+      "name": "grenade.weapon_m18.underhand.0.0.distance",
+      "status": "pending"
+    },
+    {
+      "name": "grenade.weapon_m67.overhand.0.0.distance",
+      "status": "pending"
+    },
+    {
+      "name": "grenade.weapon_m67.underhand.0.0.distance",
+      "status": "pending"
+    },
+    {
+      "name": "grenade.weapon_m84.overhand.0.0.distance",
+      "status": "pending"
+    },
+    {
+      "name": "grenade.weapon_m84.underhand.0.0.distance",
+      "status": "pending"
+    },
+    {
+      "name": "grenade.weapon_molotov.overhand.0.0.distance",
+      "status": "pending"
+    },
+    {
+      "name": "grenade.weapon_molotov.underhand.0.0.distance",
+      "status": "pending"
+    },
+    {
+      "name": "grenade_cancel.weapon_anm14.switch.detonated",
+      "status": "pending"
+    },
+    {
+      "name": "grenade_cancel.weapon_anm14.switch.kept",
+      "status": "pending"
+    },
+    {
+      "name": "grenade_cancel.weapon_anm14.switch.seconds",
+      "status": "pending"
+    },
+    {
+      "name": "grenade_cancel.weapon_f1.switch.detonated",
+      "status": "pending"
+    },
+    {
+      "name": "grenade_cancel.weapon_f1.switch.kept",
+      "status": "pending"
+    },
+    {
+      "name": "grenade_cancel.weapon_f1.switch.seconds",
+      "status": "pending"
+    },
+    {
+      "name": "grenade_cancel.weapon_m18.switch.detonated",
+      "status": "pending"
+    },
+    {
+      "name": "grenade_cancel.weapon_m18.switch.kept",
+      "status": "pending"
+    },
+    {
+      "name": "grenade_cancel.weapon_m18.switch.seconds",
+      "status": "pending"
+    },
+    {
+      "name": "grenade_cancel.weapon_m67.switch.detonated",
+      "status": "pending"
+    },
+    {
+      "name": "grenade_cancel.weapon_m67.switch.kept",
+      "status": "pending"
+    },
+    {
+      "name": "grenade_cancel.weapon_m67.switch.seconds",
+      "status": "pending"
+    },
+    {
+      "name": "grenade_cancel.weapon_m84.switch.detonated",
+      "status": "pending"
+    },
+    {
+      "name": "grenade_cancel.weapon_m84.switch.kept",
+      "status": "pending"
+    },
+    {
+      "name": "grenade_cancel.weapon_m84.switch.seconds",
+      "status": "pending"
+    },
+    {
+      "name": "grenade_cancel.weapon_molotov.switch.detonated",
+      "status": "pending"
+    },
+    {
+      "name": "grenade_cancel.weapon_molotov.switch.kept",
+      "status": "pending"
+    },
+    {
+      "name": "grenade_cancel.weapon_molotov.switch.seconds",
+      "status": "pending"
+    },
+    {
+      "name": "grenade_death.weapon_anm14.detonate",
+      "status": "pending"
+    },
+    {
+      "name": "grenade_death.weapon_anm14.dropped",
+      "status": "pending"
+    },
+    {
+      "name": "grenade_death.weapon_anm14.fire",
+      "status": "pending"
+    },
+    {
+      "name": "grenade_death.weapon_anm14.from_pin",
+      "status": "pending"
+    },
+    {
+      "name": "grenade_death.weapon_anm14.offset",
+      "status": "pending"
+    },
+    {
+      "name": "grenade_death.weapon_anm14.teammate_damage",
+      "status": "pending"
+    },
+    {
+      "name": "grenade_death.weapon_f1.detonate",
+      "status": "pending"
+    },
+    {
+      "name": "grenade_death.weapon_f1.dropped",
+      "status": "pending"
+    },
+    {
+      "name": "grenade_death.weapon_f1.from_pin",
+      "status": "pending"
+    },
+    {
+      "name": "grenade_death.weapon_f1.offset",
+      "status": "pending"
+    },
+    {
+      "name": "grenade_death.weapon_f1.teammate_damage",
+      "status": "pending"
+    },
+    {
+      "name": "grenade_death.weapon_m18.detonate",
+      "status": "pending"
+    },
+    {
+      "name": "grenade_death.weapon_m18.dropped",
+      "status": "pending"
+    },
+    {
+      "name": "grenade_death.weapon_m18.from_pin",
+      "status": "pending"
+    },
+    {
+      "name": "grenade_death.weapon_m18.offset",
+      "status": "pending"
+    },
+    {
+      "name": "grenade_death.weapon_m18.teammate_damage",
+      "status": "pending"
+    },
+    {
+      "name": "grenade_death.weapon_m67.detonate",
+      "status": "pending"
+    },
+    {
+      "name": "grenade_death.weapon_m67.dropped",
+      "status": "pending"
+    },
+    {
+      "name": "grenade_death.weapon_m67.from_pin",
+      "status": "pending"
+    },
+    {
+      "name": "grenade_death.weapon_m67.offset",
+      "status": "pending"
+    },
+    {
+      "name": "grenade_death.weapon_m67.teammate_damage",
+      "status": "pending"
+    },
+    {
+      "name": "grenade_death.weapon_m84.detonate",
+      "status": "pending"
+    },
+    {
+      "name": "grenade_death.weapon_m84.dropped",
+      "status": "pending"
+    },
+    {
+      "name": "grenade_death.weapon_m84.from_pin",
+      "status": "pending"
+    },
+    {
+      "name": "grenade_death.weapon_m84.offset",
+      "status": "pending"
+    },
+    {
+      "name": "grenade_death.weapon_m84.teammate_damage",
+      "status": "pending"
+    },
+    {
+      "name": "grenade_death.weapon_molotov.detonate",
+      "status": "pending"
+    },
+    {
+      "name": "grenade_death.weapon_molotov.dropped",
+      "status": "pending"
+    },
+    {
+      "name": "grenade_death.weapon_molotov.fire",
+      "status": "pending"
+    },
+    {
+      "name": "grenade_death.weapon_molotov.from_pin",
+      "status": "pending"
+    },
+    {
+      "name": "grenade_death.weapon_molotov.offset",
+      "status": "pending"
+    },
+    {
+      "name": "grenade_death.weapon_molotov.teammate_damage",
+      "status": "pending"
+    },
+    {
+      "name": "grenade_fuse.weapon_anm14.overhand.fuse_seconds",
+      "status": "pending"
+    },
+    {
+      "name": "grenade_fuse.weapon_anm14.overhand.fuse_start",
+      "status": "pending"
+    },
+    {
+      "name": "grenade_fuse.weapon_f1.overhand.fuse_seconds",
+      "status": "pending"
+    },
+    {
+      "name": "grenade_fuse.weapon_f1.overhand.fuse_start",
+      "status": "pending"
+    },
+    {
+      "name": "grenade_fuse.weapon_m18.overhand.fuse_seconds",
+      "status": "pending"
+    },
+    {
+      "name": "grenade_fuse.weapon_m18.overhand.fuse_start",
+      "status": "pending"
+    },
+    {
+      "name": "grenade_fuse.weapon_m67.overhand.fuse_seconds",
+      "status": "pending"
+    },
+    {
+      "name": "grenade_fuse.weapon_m67.overhand.fuse_start",
+      "status": "pending"
+    },
+    {
+      "name": "grenade_fuse.weapon_m84.overhand.fuse_seconds",
+      "status": "pending"
+    },
+    {
+      "name": "grenade_fuse.weapon_m84.overhand.fuse_start",
+      "status": "pending"
+    },
+    {
+      "name": "grenade_fuse.weapon_molotov.overhand.fuse_seconds",
+      "status": "pending"
+    },
+    {
+      "name": "grenade_fuse.weapon_molotov.overhand.fuse_start",
+      "status": "pending"
+    },
+    {
       "expected": 49.75,
       "name": "jump_apex",
       "status": "measured",
