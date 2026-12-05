@@ -573,6 +573,30 @@ def candidate_bytes(
     return planned
 
 
+def candidate_estimate(
+    item: MapInput,
+    vectors: Sequence[Sequence[float] | npt.NDArray[np.float64]],
+    *,
+    rounds: int,
+    seed: int,
+) -> int:
+    """The memory for each candidate of a population of `len(vectors)` on the map, before anything is measured.
+    XLA's plan for one candidate holds the map's shared tables once, so n times it overstates a population.
+    The plans for one and two candidates give the shared part and the cost of each added candidate: the
+    population is `plan(1) + (n - 1) * (plan(2) - plan(1))`, and the estimate is that divided by n, rounded up.
+    A population of one, or a plan that does not grow with the second candidate, gives the plan for one."""
+    one = candidate_bytes(item, list(vectors[:1]), rounds=rounds, seed=seed)
+    if len(vectors) < 2:
+        return one
+    step = candidate_bytes(item, list(vectors[:2]), rounds=rounds, seed=seed) - one
+    if step <= 0:
+        progress(
+            f"estimate of {item.name}: the plan does not grow with a second candidate, using {one // MIB} MiB each"
+        )
+        return one
+    return math.ceil((one + (len(vectors) - 1) * step) / len(vectors))
+
+
 def _prepare_many(
     item: MapInput,
     vectors: Sequence[Sequence[float] | npt.NDArray[np.float64]],
@@ -853,7 +877,7 @@ def fit_loss(
 
     def estimate_of(m: MapInput, vectors: npt.NDArray[np.float64]) -> int:
         if m.name not in estimates:
-            estimates[m.name] = max(candidate_bytes(m, list(vectors[:1]), rounds=rounds, seed=seed), 1)
+            estimates[m.name] = max(candidate_estimate(m, list(vectors), rounds=rounds, seed=seed), 1)
         return estimates[m.name]
 
     def score(m: MapInput, vectors: npt.NDArray[np.float64], share: int) -> npt.NDArray[np.float64]:
@@ -1108,7 +1132,7 @@ def _map_need(name: str, estimated: int, measured: int | None, candidates: int) 
     """A map's memory for a population of `candidates`: planned from its measured memory per candidate times
     `CONCURRENCY_SAFETY` when it has one, else from its estimate."""
     if measured is None:
-        return _MapNeed(name, estimated, estimated, False)
+        return _MapNeed(name, estimated, math.ceil(estimated * CONCURRENCY_SAFETY), False)
     return _MapNeed(name, estimated, math.ceil(measured * CONCURRENCY_SAFETY) * candidates, True)
 
 
