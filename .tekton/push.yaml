@@ -50,15 +50,13 @@ spec:
     # master run 5,997 MiB, and a run with six JAX stages peaked near 6.6 GiB: 8 GiB leaves margin over it. The
     # namespace quota (52Gi) is only a ceiling and does not change.
     # Request == limit (kata). No CPU limit; the request is the stages' CPU
-    # budget. 12 cores is a stopgap to get master green while the simulator
-    # slowdown is fixed (issue 1267); set it back to 8 when that fix merges
-    # (node CPU contention, issue 783).
+    # budget.
     - pipelineTaskName: ci
       sidecarSpecs:
         - name: dind
           computeResources:
             requests:
-              cpu: "12"
+              cpu: "8"
               memory: 8Gi
             limits:
               memory: 8Gi

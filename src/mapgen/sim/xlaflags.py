@@ -17,7 +17,9 @@ GPU_FLAG = "--xla_gpu_force_compilation_parallelism"
 CPU_FLAG = "--xla_cpu_parallel_codegen_split_count"
 COMMAND_BUFFER_FLAG = "--xla_gpu_enable_command_buffer"
 COMMAND_BUFFER_KINDS = "FUSION,CUBLAS,CUSTOM_CALL,WHILE,CONDITIONAL"
-NVIDIA_DEVICE = Path("/dev/nvidiactl")
+# The NVIDIA driver's control device on Linux, and the GPU device that WSL2 gives instead (it has no
+# /dev/nvidia*; its libcuda lives in /usr/lib/wsl/lib). A device check works on both and needs no JAX call.
+GPU_DEVICES = (Path("/dev/nvidiactl"), Path("/dev/dxg"))
 
 
 def parallel_codegen_flags(existing: str, cores: int) -> str:
@@ -40,16 +42,34 @@ def set_parallel_codegen(environ: MutableMapping[str, str] | None = None, cores:
     return value
 
 
-def gpu_backend(environ: Mapping[str, str], device: Path = NVIDIA_DEVICE) -> bool:
+def gpu_backend(environ: Mapping[str, str], devices: tuple[Path, ...] = GPU_DEVICES) -> bool:
     """Whether JAX will start on a GPU, judged before the backend starts.
 
-    ``JAX_PLATFORMS`` (or ``JAX_PLATFORM_NAME``) decides when set. Otherwise JAX picks a GPU when the NVIDIA
-    driver's control device exists. Asking JAX itself would start the backend, and XLA reads its flags then.
+    ``JAX_PLATFORMS`` (or ``JAX_PLATFORM_NAME``) decides when set. Otherwise JAX picks a GPU when one of
+    `devices` exists. Asking JAX itself would start the backend, and XLA reads its flags then.
     """
     named = environ.get("JAX_PLATFORMS") or environ.get("JAX_PLATFORM_NAME")
     if named:
         return any(p.strip().lower() in ("cuda", "gpu") for p in named.split(","))
-    return device.exists()
+    return any(d.exists() for d in devices)
+
+
+def command_buffer_line(environ: Mapping[str, str], devices: tuple[Path, ...] = GPU_DEVICES) -> str:
+    """One line that says whether the run turns command buffers on, and why."""
+    if any(
+        f == COMMAND_BUFFER_FLAG or f.startswith(COMMAND_BUFFER_FLAG + "=")
+        for f in environ.get("XLA_FLAGS", "").split()
+    ):
+        return f"command buffers off: XLA_FLAGS sets {COMMAND_BUFFER_FLAG}"
+    named = environ.get("JAX_PLATFORMS") or environ.get("JAX_PLATFORM_NAME")
+    if named:
+        if gpu_backend(environ, devices):
+            return f"command buffers on: GPU (platform {named})"
+        return f"command buffers off: CPU backend (platform {named})"
+    for device in devices:
+        if device.exists():
+            return f"command buffers on: GPU ({device})"
+    return "command buffers off: CPU backend (no GPU device)"
 
 
 def command_buffer_flags(existing: str, gpu: bool) -> str:
