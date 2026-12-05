@@ -15,12 +15,19 @@ from mapgen.sim.calibrate import PARAMETERS, CalibrationError, calibrate, read_f
 from tests.sim.test_calibrate import FIT_CHUNK, build, quick, quick_fit
 
 
+@pytest.fixture(scope="module")
+def fit_document(tmp_path_factory: pytest.TempPathFactory) -> Any:
+    """One quick fit, shared by the tests of the fit-file group."""
+    return quick_fit(build(tmp_path_factory.mktemp("fit")))
+
+
 def _warm_report(maps: Any) -> Any:
     return calibrate(maps, rounds=3, fit_rounds=2, max_iterations=2, population=2, held_out=2, fit_chunk=FIT_CHUNK)
 
 
-def test_the_fit_file_has_identical_bytes_across_two_runs(tmp_path: Path) -> None:
-    first = quick_fit(build(tmp_path / "a"))
+@pytest.mark.xdist_group("fit_file")
+def test_the_fit_file_has_identical_bytes_across_two_runs(tmp_path: Path, fit_document: Any) -> None:
+    first = fit_document
     second = quick_fit(build(tmp_path / "b"))
     assert dumps(first) == dumps(second)
     assert first["schema"] == {"name": "sim-calibration-fit", "version": 1}
@@ -42,8 +49,9 @@ def test_the_fit_is_saved_before_the_report_and_survives_a_failing_report(
     assert not list(saved.parent.glob("*.tmp"))
 
 
-def test_a_fit_file_of_another_parameter_list_or_schema_version_is_refused(tmp_path: Path) -> None:
-    fit = json.loads(dumps(quick_fit(build(tmp_path / "a"))))
+@pytest.mark.xdist_group("fit_file")
+def test_a_fit_file_of_another_parameter_list_or_schema_version_is_refused(fit_document: Any) -> None:
+    fit = json.loads(dumps(fit_document))
     renamed = json.loads(json.dumps(fit))
     renamed["fit"]["parameters"][0]["name"] = "something_else"
     shorter = json.loads(json.dumps(fit))

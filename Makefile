@@ -102,7 +102,7 @@ test-sim-2-py: ## Run the second half of the JAX simulator test files (the CI `s
 .PHONY: test-sim-pipeline-py
 test-sim-pipeline-py: ## Run the whole-pipeline JAX simulator tests, then the calibration smoke test (the master-only CI `sim-pipeline` stage).
 	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" uv sync --locked
-	./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) $(SIM_PIPELINE_TESTS)
+	./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) --dist loadgroup $(SIM_PIPELINE_TESTS)
 	./scripts/ci/timed.sh smoke $(UV_RUN) pytest -p no:xdist --timeout=300 -m "not corpus and not service and not real_run" $(SMOKE_TESTS)
 
 .PHONY: test-sim-slow-py

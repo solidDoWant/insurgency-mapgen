@@ -45,7 +45,23 @@ def keep_xla_flags(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv("XLA_FLAGS", raising=False)
 
 
-def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+def _group_by_xdist_marker(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """Put the `xdist_group` name in the node id when `--dist loadgroup` runs, so a group goes to one worker.
+
+    pytest-xdist does this itself by setting `item._nodeid`, but this pytest reads `item._id`, so without this
+    the groups are ignored and each worker repeats the work its group should share."""
+    if config.getoption("dist", "no") != "loadgroup" and not getattr(config.option, "loadgroup", False):
+        return
+    from _pytest.nodeid import NodeId  # noqa: PLC0415
+
+    for item in items:
+        names = sorted({str(m.args[0]) for m in item.iter_markers("xdist_group") if m.args})
+        if names:
+            item._id = NodeId.parse(f"{item.nodeid}@{'_'.join(names)}")
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    _group_by_xdist_marker(config, items)
     """Skip every `corpus` and `service` test unless MAPGEN_LIVE_TESTS=1, whatever `-m` selected.
     The scoreboard reads the reason to report such scenarios as `live: not run`."""
     if os.environ.get(LIVE_ENV) == "1":
