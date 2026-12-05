@@ -538,6 +538,7 @@ stages:
       - "src/mapgen/sim/settings.py"
       - "src/mapgen/sim/skill_params.py"
       - "src/mapgen/sim/skills.py"
+      - "src/mapgen/sim/smoke.py"
       - "src/mapgen/sim/team_skills.py"
       - "src/mapgen/sim/trace.py"
       - "src/mapgen/sim/walks.py"
