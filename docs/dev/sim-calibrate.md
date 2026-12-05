@@ -160,3 +160,9 @@ Every command that plays rounds also reads the sanity flags of its rounds (`mapg
 A clean run gives the same output as before, plus these fields.
 
 The simulator plays one game round, so the fit compares it with the first game round of each engine round: its capture times and its length come from `game_rounds[0]` of the summary, and samples after that length are left out. A summary written before `game_rounds` existed is read as before.
+
+## Measuring the noise of the fit's loss
+
+`mapgen sim calibrate ENGINE_DIR --measure-noise K --noise-rounds 20,50,100 --out noise.json` does not fit. It scores one candidate K times, with the seeds `--seed`, `--seed + 1` and so on, at each `fit_rounds` value, on the fit maps. The candidate is the fitted parameters of `--warm-start REPORT`, or the middle of every parameter's range without it.
+
+`noise.json` (schema `fit-noise`) gives, per value, every loss, their mean and standard deviation, and the same for each fit map. The JSON has no wall time, so the same inputs give the same bytes. The wall time of each value is in `noise.timing.json` beside it and in one log line per value. Run it on the device the fit uses; the numbers are the base for choosing `FIT_ROUNDS`.
