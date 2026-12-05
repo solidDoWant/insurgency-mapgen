@@ -78,7 +78,7 @@ from mapgen.sim.jaxplay import KillLog, Played, SampleLog, kills_of, play_togeth
 from mapgen.sim.jaxstock import FIT_PARAMETERS, FitInputs, fit_inputs, stock_params, stock_policies
 from mapgen.sim.map import SimMap
 from mapgen.sim.routes import ScriptedParams
-from mapgen.sim.sanity import FLAGS, RoundFlags, flags_block
+from mapgen.sim.sanity import FLAGS, RoundFlags, compared_stages, flags_block
 from mapgen.sim.settings import EngagementParams
 from mapgen_trace.record import SAMPLE_SECONDS, RoundRecord
 from mapgen_trace.record import objectives as _objectives
@@ -151,12 +151,6 @@ FIT_COST: Final = {
 }
 
 
-# The stages compared on a map, when fewer than all. verticality_coop's shipped nav has no link onto the floor
-# of the cache of its stage 2 (index 2): neither the puppets nor the game's own bots can path there, so from that
-# stage on the engine rounds measure the gap in the nav, not play. Both sides of its rounds are compared up to
-# the moment that stage starts. The reachable surfaces of the simulator map are the way to lift this later.
-COMPARED_STAGES: Final[Mapping[str, int]] = {"verticality_coop": 2}
-
 # Maps the calibration leaves out whole, with the reason. buhriz_coop's engine rounds measure the puppets, not
 # the simulator's model of play: the puppets die or get stuck, so the rounds stay at stage 0. Fitting them would
 # pull the parameters toward that failure. Put the map back once the puppets play it.
@@ -174,11 +168,6 @@ def without_left_out_maps(maps: Sequence[MapInput]) -> list[MapInput]:
         else:
             kept.append(m)
     return kept
-
-
-def compared_stages(map_name: str, stages: int) -> int:
-    """How many of a map's `stages` the calibration compares."""
-    return max(1, min(stages, COMPARED_STAGES.get(map_name, stages)))
 
 
 def stage_cut(captures: Sequence[float], stages: int, compared: int) -> float | None:

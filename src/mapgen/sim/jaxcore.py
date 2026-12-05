@@ -36,10 +36,12 @@ from mapgen.sim.sanity import (
     DEFAULT_SANITY,
     RoundFlags,
     SanitySettings,
+    compared_stages,
     neighbour_lists,
     sanity_init,
     sanity_tables,
     sanity_tick,
+    zone_costs,
 )
 from mapgen.sim.workload import RoundResults, Scenario, WorkloadError, guidance
 
@@ -145,6 +147,8 @@ class JaxSimulator:
             has_objective=np.array([st.objective is not None for st in sim.stages]),
             rects=np.asarray(g.rects),
             settings=sanity,
+            cost=zone_costs(zone, g.source, g.target, g.distance),
+            stall_stages=compared_stages(sim.map_name, len(sim.stages)),
         )
         self._run = jax.jit(self._play, static_argnames=("rounds",))
 
