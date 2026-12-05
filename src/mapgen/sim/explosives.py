@@ -14,8 +14,8 @@ theater text is held. The theater has no smoke duration and no launcher range, s
   when a lob that reaches the centre of j (the low or the high arc) is within range and clear of the collision
   mesh. Each arc is cast as `ARC_SEGMENTS` rays. An area never reaches itself.
 
-The tables are written beside the map files as `<map>.simexp.npy`. Nothing in a round reads them yet. The
-same inputs give the same bytes.
+The tables are written beside the map files as `<map>.simexp.npy`. The explosives hooks of the cores read them
+(`mapgen.sim.explosive_use`). The same inputs give the same bytes.
 """
 
 from __future__ import annotations

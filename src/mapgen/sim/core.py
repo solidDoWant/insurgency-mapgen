@@ -271,6 +271,11 @@ class Batch:
         self.geometry = _Geometry(sim_map)
         self.generators = [np.random.default_rng(s) for s in _round_seeds(seed, first_round, rounds)]
         self.tick = 0
+        # Set by the explosives hook (`mapgen.sim.explosive_use`) when it is switched on: the smoke clouds (R x C
+        # centres, R x C ticks they last until, and their radius), which `_sight` lets no line through; and
+        # the area each launcher hit this tick (R, -1 for none), which the checkpoint rules read.
+        self.smoke: tuple[Floats, Ints, float] | None = None
+        self.cache_hit: Ints | None = None
 
         if any(not spec.routes for spec in self.agents):
             raise SimCoreError("every agent needs at least one route")
@@ -476,6 +481,13 @@ class Batch:
         enemies = self.team[:, None] != self.team[None, :]
         living = self.alive[:, :, None] & self.alive[:, None, :]
         candidates = (bits != 0) & enemies[None] & living & ~self.round_over[:, None, None]
+        if self.smoke is not None:
+            from mapgen.sim.explosive_use import EYE_HEIGHT, smoke_blocks  # noqa: PLC0415 (it imports this module)
+
+            centers, until, radius = self.smoke
+            eyes = self.sight_positions + np.array([0.0, 0.0, EYE_HEIGHT])
+            for r in range(len(candidates)):
+                candidates[r] &= ~smoke_blocks(np, eyes[r], centers[r], until[r], radius=radius, tick=self.tick)
         sight = self.refine_sight(self.sim_map, self.sight_positions, self.area_index, candidates)
         new = sight.any(axis=2) & np.isnan(self.first_seen_time)
         self.first_seen_time = np.where(new, now, self.first_seen_time)

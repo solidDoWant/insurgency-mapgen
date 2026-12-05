@@ -7,6 +7,10 @@ per round, seconds per objective) is the part to compare across backends. For JA
 the compile of each batch size is done once before the timed batches. With `policies`, the JAX
 backends play the batch `mapgen sim play` plays (the scripted attackers and defenders, engagement
 and the checkpoint rules) instead of the objective walk.
+
+With the explosive tables of the map (`mapgen.sim.explosives`), the report also gives the speed cost of
+explosives (`explosive_cost`): the JAX core plays the objective scenario with only the checkpoint rules, and
+again with every explosive kind switched on and a fixed set of explosive commands.
 """
 
 from __future__ import annotations
@@ -23,12 +27,14 @@ from typing import Any, Final
 import numpy as np
 
 from mapgen.analyze.output import dumps
-from mapgen.sim.core import TICK
+from mapgen.sim.core import TICK, AgentSpec
+from mapgen.sim.explosive_use import KINDS, ExplosiveCommand, ExplosiveFeatures
+from mapgen.sim.explosives import ExplosiveTables
 from mapgen.sim.sanity import RoundFlags, flags_block
 from mapgen.sim.workload import RoundResults, Scenario, Summary, WorkloadError, play_numpy, summarize
 
 SCHEMA_NAME: Final = "sim_bench"
-SCHEMA_VERSION: Final = 5
+SCHEMA_VERSION: Final = 6
 BACKENDS: Final = ("numpy", "jax", "gpu", "jax-gpu")
 GPU_BACKENDS: Final = ("gpu", "jax-gpu")
 POLICIES: Final = ("none", "scripted")
@@ -37,6 +43,10 @@ GPU_SWEEP: Final = (256, 1024, 4096, 16384)
 # A sweep run plays at most this many batches, so small batch sizes do not take most of the run.
 SWEEP_MAX_BATCHES: Final = 16
 PROGRESS_SECONDS: Final = 5.0
+# In the explosives run, each agent holds this many of each kind and uses one of each, in turn, every
+# `EXPLOSIVE_EVERY` game seconds from the first.
+EXPLOSIVE_COUNT: Final = 2
+EXPLOSIVE_EVERY: Final = 10.0
 
 
 def default_sweep(backend: str) -> tuple[int, ...]:
@@ -169,6 +179,61 @@ def measure(
     return record, summary
 
 
+def explosive_commands(scenario: Scenario, rounds: int) -> list[ExplosiveCommand]:
+    """The fixed commands of the explosives run: in every round, agent a uses kind k, in turn, at the first
+    objective's first area, at second `EXPLOSIVE_EVERY * (k * EXPLOSIVE_COUNT + n + 1)` for its n-th use."""
+    stage = scenario.sim_map.stages[0]
+    target = stage.objective_areas[0] if stage.objective_areas else scenario.spawns[0]
+    commands = []
+    for r in range(rounds):
+        for a in range(len(scenario.teams)):
+            for k, kind in enumerate(KINDS):
+                for n in range(EXPLOSIVE_COUNT):
+                    tick = round(EXPLOSIVE_EVERY * (k * EXPLOSIVE_COUNT + n + 1) / TICK)
+                    commands.append(ExplosiveCommand(r, tick, a, kind, target))
+    return commands
+
+
+def explosive_cost(
+    scenario: Scenario, tables: ExplosiveTables, *, seed: int, rounds: int, batch_size: int
+) -> dict[str, Any]:
+    """Rounds per minute of the JAX core without and with explosives, and the share of speed they cost."""
+    from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules  # noqa: PLC0415
+    from mapgen.sim.jaxexplosives import JaxExplosives  # noqa: PLC0415
+
+    sim = scenario.sim_map
+    agents = [AgentSpec(t, ((s,),)) for t, s in zip(scenario.teams, scenario.spawns, strict=True)]
+    batches = math.ceil(rounds / batch_size)
+    on = ExplosiveFeatures(frag=True, smoke=True, launcher=True)
+    counts = [dict.fromkeys(KINDS, EXPLOSIVE_COUNT)] * len(agents)
+    commands = explosive_commands(scenario, batch_size)
+
+    def play(first: int, explosives: bool) -> None:
+        hooks: list[Any] = [JaxCheckpointRules(sim, scenario.settings)]
+        if explosives:
+            hooks.insert(0, JaxExplosives(tables, counts, commands, features=on))
+        batch = JaxBatch(
+            sim, agents, seed=seed, rounds=batch_size, time_limit=scenario.time_limit, hooks=hooks,
+            ends_on_arrival=False, first_round=first,
+        )  # fmt: skip
+        batch.run()
+
+    rates = {}
+    for explosives in (False, True):
+        play(0, explosives)  # compile outside the timed part
+        start = time.perf_counter()
+        for i in range(batches):
+            play(i * batch_size, explosives)
+        rates[explosives] = batches * batch_size / (time.perf_counter() - start) * 60.0
+    return {
+        "rounds": batches * batch_size,
+        "batch_size": batch_size,
+        "rounds_per_minute_without": rates[False],
+        "rounds_per_minute_with": rates[True],
+        "speed_cost": 1.0 - rates[True] / rates[False],
+    }
+
+
 def benchmark(
     scenario: Scenario,
     backend: str,
@@ -178,8 +243,10 @@ def benchmark(
     batch_size: int,
     sweep: Sequence[int] = (),
     policies: str = "none",
+    explosive_tables: ExplosiveTables | None = None,
 ) -> dict[str, Any]:
-    """The benchmark document: one run at `batch_size`, and one per size of `sweep`."""
+    """The benchmark document: one run at `batch_size`, and one per size of `sweep`; with `explosive_tables`,
+    also the speed cost of explosives (`explosive_cost`), else `explosives` is null."""
     main, summary = measure(scenario, backend, seed=seed, rounds=rounds, batch_size=batch_size, policies=policies)
     sizes = sorted(set(sweep))
     runs = [
@@ -214,6 +281,9 @@ def benchmark(
         "loop_ticks": main["loop_ticks"],
         "agent_updates_per_second": main["agent_updates_per_second"],
         "sweep": runs,
+        "explosives": None
+        if explosive_tables is None
+        else explosive_cost(scenario, explosive_tables, seed=seed, rounds=rounds, batch_size=batch_size),
     }
 
 

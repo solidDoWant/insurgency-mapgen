@@ -229,6 +229,11 @@ class CheckpointRules:
         cache_step = np.where(attackers > 0, TICK / s.cache_destroy_time, -self.progress)
         zone_step = np.where(attackers == 0, -self.progress, np.where(defenders == 0, TICK / capture, 0.0))
         self.progress = np.where(taking, self.progress + np.where(is_cache, cache_step, zone_step), self.progress)
+        if batch.cache_hit is not None:
+            # A launcher hit on an area of the active cache destroys it (`mapgen.sim.explosive_use`).
+            hit = batch.cache_hit
+            blown = is_cache & (hit >= 0) & self._zone[self.stage, np.maximum(hit, 0)]
+            self.progress = np.where(taking & blown, _DONE, self.progress)
         recapturing = live & (self.phase == _COUNTER)
         recapture_step = np.where((defenders > 0) & (attackers == 0), TICK / counter, 0.0)
         self.progress = np.where(recapturing, self.progress + recapture_step, self.progress)
