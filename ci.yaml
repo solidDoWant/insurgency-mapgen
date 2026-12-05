@@ -1,5 +1,5 @@
 # TEMPORARY (owner, 2026-12-05): stage limits raised from 300 s to 420 s for ONE
-# green master run, to break a red-master loop (#1208). Revert to 300 s right after.
+# green master run, to break a red-master loop. Revert to 300 s right after.
 # CI for the shared Tekton Pipelines (infra-mk3's container images/ci-tools,
 # whose ci-config documents this format). Every stage runs at once, each in
 # its own container of the CI image built from flake.nix (the dev shell), on
