@@ -632,28 +632,10 @@ class JaxBatch:
         recorded = (probe_key, tuple(int(r) for r in chosen), self.limit_ticks + 1 - self.tick) if recording else None
         chunked = self._chunked(jax.default_backend())
         inputs, keys, carry = self._loop_args()
-        loop = None
         cache_key = (
             self._loop_key(recorded, chunked, (inputs, keys, carry)) if not recording or probe_key is not None else None
         )
-        if cache_key is not None:
-            loop = _loops.get(cache_key)
-        self.compile_seconds = 0.0
-        if loop is None:
-            began = time.perf_counter()
-            with _logged_compile(self):
-                loop = (
-                    self._compile_loop(chosen if recording else None, probe, chunked)
-                    .lower(inputs, keys, carry)
-                    .compile()
-                )
-            self.compile_seconds = time.perf_counter() - began
-            if cache_key is not None:
-                _loops[cache_key] = loop
-                while len(_loops) > _LOOP_CACHE_SIZE:
-                    _loops.popitem(last=False)
-        else:
-            _loops.move_to_end(cache_key)
+        loop, self.compile_seconds = self._kept_loop(cache_key, chosen if recording else None, probe, chunked)
         tick, state, own, buf, passes, redone = loop(inputs, keys, carry)
         self.tick = int(tick)
         self.loop_passes, self.exact_chunks = int(passes), int(redone)
@@ -662,6 +644,33 @@ class JaxBatch:
         if not recording:
             return None
         return jax.tree_util.tree_map(np.asarray, jax.device_get(buf))
+
+    def _kept_loop(
+        self,
+        cache_key: Hashable | None,
+        chosen: np.ndarray[Any, Any] | None,
+        probe: Callable[[State, list[State]], Any],
+        chunked: bool,
+    ) -> tuple[Any, float]:
+        """The compiled loop kept under `cache_key`, compiled (and kept, with a key) when there is none; and the
+        seconds the compile took, 0 for a kept loop."""
+        loop = None if cache_key is None else _loops.get(cache_key)
+        if loop is not None:
+            _loops.move_to_end(cache_key)
+            return loop, 0.0
+        began = time.perf_counter()
+        with _logged_compile(self):
+            loop = self._compile_loop(chosen, probe, chunked).lower(*self._loop_args()).compile()
+        if cache_key is not None:
+            _loops[cache_key] = loop
+            while len(_loops) > _LOOP_CACHE_SIZE:
+                _loops.popitem(last=False)
+        return loop, time.perf_counter() - began
+
+    def _plain_loop(self) -> Any:
+        """The compiled loop `run` plays this batch with when nothing is recorded."""
+        chunked = self._chunked(jax.default_backend())
+        return self._kept_loop(self._loop_key(None, chunked, self._loop_args()), None, _core_probe, chunked)[0]
 
     def _loop_key(self, recorded: Hashable, chunked: bool, args: Any) -> Hashable | None:
         """The key a compiled loop of this batch is kept under, or None when a hook does not name its trace."""
@@ -925,6 +934,40 @@ def run_together(batches: Sequence[JaxBatch]) -> None:
     if len(batches) == 1:
         batches[0].run()
         return
+    loop, args, compiled = _together_loop(batches)
+    tick, state, own, _, passes, redone = loop(*args)
+    tick, state, own, passes, redone = jax.device_get((tick, state, own, passes, redone))
+    for k, b in enumerate(batches):
+        b.compile_seconds = compiled if k == 0 else 0.0
+        b.tick = int(tick[k])
+        b.loop_passes, b.exact_chunks = int(passes[k]), int(redone[k])
+        b.state = b._host({name: value[k] for name, value in state.items()})
+        b.hook_state = [b._host({name: value[k] for name, value in o.items()}) for o in own]
+
+
+def loop_bytes(batches: Sequence[JaxBatch]) -> int:
+    """The device memory XLA plans for the loop `run_together` plays `batches` with: its arguments, outputs
+    and temporaries, less the outputs that reuse an argument's buffer. The loop is compiled (and kept, so
+    `run_together` on the same batches reuses it) but not run."""
+    if not batches:
+        return 0
+    if len(batches) == 1:
+        loop: Any = batches[0]._plain_loop()
+    else:
+        loop = _together_loop(batches)[0]
+    stats = loop.memory_analysis()
+    total = (
+        int(stats.argument_size_in_bytes)
+        + int(stats.output_size_in_bytes)
+        + int(stats.temp_size_in_bytes)
+        - int(stats.alias_size_in_bytes)
+    )
+    return max(total, 0)
+
+
+def _together_loop(batches: Sequence[JaxBatch]) -> tuple[Any, tuple[Any, ...], float]:
+    """The compiled `vmap`ped loop of `run_together`, its stacked arguments and the seconds its compile took
+    (0 when a kept loop was used)."""
     first = batches[0]
     if not all(isinstance(h, JaxHook) for b in batches for h in b.hooks):
         raise ValueError("playing batches together needs JAX hooks only")
@@ -951,8 +994,8 @@ def run_together(batches: Sequence[JaxBatch]) -> None:
     cache_key = ("together", len(batches), varying, first._loop_key(None, chunked, args[0]))
     loop = _loops.get(cache_key)
     began = time.perf_counter()
+    inputs, keys, carry = jax.tree_util.tree_unflatten(tree, stacked)
     if loop is None:
-        inputs, keys, carry = jax.tree_util.tree_unflatten(tree, stacked)
         mapped = jax.jit(jax.vmap(first._compile_loop(None, _core_probe, chunked), in_axes=tuple(axes)))
         with _logged_compile(first):
             loop = mapped.lower(inputs, keys, carry).compile()
@@ -961,15 +1004,7 @@ def run_together(batches: Sequence[JaxBatch]) -> None:
             _loops.popitem(last=False)
     else:
         _loops.move_to_end(cache_key)
-    compiled = time.perf_counter() - began
-    tick, state, own, _, passes, redone = loop(*jax.tree_util.tree_unflatten(tree, stacked))
-    tick, state, own, passes, redone = jax.device_get((tick, state, own, passes, redone))
-    for k, b in enumerate(batches):
-        b.compile_seconds = compiled if k == 0 else 0.0
-        b.tick = int(tick[k])
-        b.loop_passes, b.exact_chunks = int(passes[k]), int(redone[k])
-        b.state = b._host({name: value[k] for name, value in state.items()})
-        b.hook_state = [b._host({name: value[k] for name, value in o.items()}) for o in own]
+    return loop, (inputs, keys, carry), time.perf_counter() - began
 
 
 class JaxCheckpointRules:

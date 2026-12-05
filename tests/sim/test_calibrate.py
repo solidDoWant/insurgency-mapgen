@@ -16,11 +16,11 @@ import pytest
 import mapgen.sim.calibrate as calibrate_module
 from mapgen.analyze.output import dumps
 from mapgen.sim.calibrate import (
-    FIT_CANDIDATE_BYTES,
     PARAMETERS,
     CalibrationError,
     MapInput,
     calibrate,
+    candidate_bytes,
     distributions,
     emd,
     engine_round,
@@ -584,24 +584,50 @@ def test_the_fit_sizes_each_chunk_from_the_budget_read_before_it_and_logs_it(
 ) -> None:
     maps = build(tmp_path)[1:2]
     spreads = {m.name: {"occupancy": 2.0, "kills": 3.0, "lifetimes": 5.0, "objective_times": 7.0} for m in maps}
+    population = np.array([[lo + (hi - lo) * share for _, lo, hi in PARAMETERS] for share in (0.1, 0.3, 0.5, 0.7, 0.9)])
+    # What XLA plans for the map's loop with one candidate, read before any batch is played.
+    one = candidate_bytes(maps[0], [population[0]], rounds=2, seed=2)
     reads: list[int] = []
 
     def budget() -> int:
         reads.append(1)
-        return 2 * FIT_CANDIDATE_BYTES + 1
+        return 2 * one + 1
 
     loss = fit_loss(maps, spreads, rounds=2, seed=2, budget=budget)
-    loss(np.array([[lo + (hi - lo) * share for _, lo, hi in PARAMETERS] for share in (0.1, 0.3, 0.5, 0.7, 0.9)]).T)
+    capsys.readouterr()
+    loss(population.T)
     lines = [line for line in capsys.readouterr().err.splitlines() if f"fit: {maps[0].name} candidates" in line]
     spans = [line.split("candidates ")[1].split(" of 5")[0].split("-") for line in lines]
     assert spans[0] == ["1", "2"]
     assert [int(a) for a, _ in spans[1:]] == [int(b) + 1 for _, b in spans[:-1]]
     assert spans[-1][1] == "5"
     assert "chunk of 2" in lines[0]
-    assert f"budget {(2 * FIT_CANDIDATE_BYTES + 1) // 2**20} MiB" in lines[0]
-    assert f"{FIT_CANDIDATE_BYTES // 2**20} MiB per candidate estimated" in lines[0]
+    assert f"budget {(2 * one + 1) // 2**20} MiB" in lines[0]
+    assert f"{one // 2**20} MiB per candidate estimated" in lines[0]
     assert len(reads) == len(lines)
     assert all("peak RSS " in line and line.endswith(" MiB") for line in lines)
+
+
+def test_no_fit_batch_holds_more_candidates_than_the_budget_holds_at_the_estimate(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    maps = build(tmp_path)[1:3]
+    spreads = {m.name: {"occupancy": 2.0, "kills": 3.0, "lifetimes": 5.0, "objective_times": 7.0} for m in maps}
+    population = np.array([[lo + (hi - lo) * share for _, lo, hi in PARAMETERS] for share in (0.1, 0.3, 0.5, 0.7, 0.9)])
+    ones = {m.name: candidate_bytes(m, [population[0]], rounds=2, seed=2) for m in maps}
+    # Room for exactly three candidates of the larger map at its one-candidate need, and not for four.
+    budget = 3 * max(ones.values()) + 1
+    loss = fit_loss(maps, spreads, rounds=2, seed=2, budget=lambda: budget)
+    capsys.readouterr()
+    loss(population.T)
+    lines = [line for line in capsys.readouterr().err.splitlines() if " candidates " in line and "chunk of " in line]
+    sizes = {
+        m.name: [int(line.split("chunk of ")[1].split(",")[0]) for line in lines if f"fit: {m.name} " in line]
+        for m in maps
+    }
+    # Each map's first batch follows its one-candidate need, and no batch holds more than the budget allows.
+    assert all(s[0] == 3 for s in sizes.values())
+    assert all(size <= 3 for s in sizes.values() for size in s)
 
 
 def test_a_map_is_released_only_when_the_budget_cannot_also_hold_the_next_map(
@@ -610,9 +636,9 @@ def test_a_map_is_released_only_when_the_budget_cannot_also_hold_the_next_map(
     maps = build(tmp_path)[1:3]
     spreads = {m.name: {"occupancy": 2.0, "kills": 3.0, "lifetimes": 5.0, "objective_times": 7.0} for m in maps}
     population = np.array(_candidates()).T
-    # The second map is not measured yet when the first is scored, so it needs the default estimate for each
-    # of the two candidates.
-    needed = 2 * FIT_CANDIDATE_BYTES
+    # The second map is not played yet when the first is scored, so it needs what XLA plans for its loop with
+    # one candidate, for each of the two candidates.
+    needed = 2 * candidate_bytes(maps[1], [population[:, 0]], rounds=2, seed=2)
 
     def first_scored(budget: int) -> str:
         fit_loss(maps, spreads, rounds=2, seed=2, budget=lambda: budget)(population)
