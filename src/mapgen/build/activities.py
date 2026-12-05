@@ -1274,8 +1274,12 @@ class BuildActivities:
         stage = plan[index].stage
         lines: list[str] = []
         sent = 0
+        # Where the last sent attempt's lines start: its reply window and the wait after it both belong to it.
+        mark = 0
         for attempt in range(1, timing.cache_attempts + 1):
             await self._read_for(con, wait, lambda line: obj.destroyed([line], index))
+            if sent:
+                lines += obj.attempt_lines(con.recorded[mark:], stage, sent)
             if obj.destroyed(con.recorded, index):
                 if not sent:
                     return None
@@ -1283,11 +1287,10 @@ class BuildActivities:
             mark = len(con.recorded)
             await self._checked(con, obj.cache_commands(stage))
             sent = attempt
-            lines += obj.attempt_lines(con.recorded[mark:], stage, attempt)
             if obj.destroyed(con.recorded, index):
+                lines += obj.attempt_lines(con.recorded[mark:], stage, sent)
                 break
         else:
-            mark = len(con.recorded)
             await self._read_for(con, wait, lambda line: obj.destroyed([line], index))
             lines += obj.attempt_lines(con.recorded[mark:], stage, sent)
         return obj.CacheAttempts(sent, sent * interval, lines, len(con.recorded))
