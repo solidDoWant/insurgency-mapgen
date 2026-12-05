@@ -9,7 +9,7 @@ the jitted tick loop from what the core already tracks (no per-tick Python):
   while it has no sight line to an enemy and no assigned hold; the share of agent-time spent idle
   is reported with it;
 * `camping`: attackers inside or next to (one nav edge from) the active objective's zone for more
-  than `camp_seconds` while the objective makes no progress;
+  than `camp_seconds` while the objective makes no progress and no agent dies there;
 * `impossible`: a position that is not a finite number, outside the map, or outside the nav area
   the agent counts as in; an area index off the nav graph; a stage that moves by other than 0 or +1
   in a tick, or a stage count that jumps by more than one. The core keeps no ammo or health (only
@@ -178,7 +178,9 @@ def sanity_tick(
     idle = idle_now.any()
 
     nearby = t.near[stage][jnp.clip(area, 0, t.near.shape[1] - 1)] & alive & t.attackers
-    waiting = live & nearby.any() & t.has_objective[stage] & ~moved_on
+    # A kill in or next to the zone is a fight, not camping.
+    fought = (own["prev_alive"] & ~alive & t.near[stage][jnp.clip(area, 0, t.near.shape[1] - 1)]).any()
+    waiting = live & nearby.any() & t.has_objective[stage] & ~moved_on & ~fought
     camp_run = jnp.where(waiting, own["camp_run"] + 1, 0)
     camping = camp_run > t.camp_ticks
 
