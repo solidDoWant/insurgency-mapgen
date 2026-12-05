@@ -1527,6 +1527,34 @@ def _sim_infer_bench(arguments: argparse.Namespace) -> int:
     return 0 if report["within_budget"] else 1
 
 
+def _sim_train(arguments: argparse.Namespace) -> int:
+    from mapgen.sim import trainer  # noqa: PLC0415
+
+    run_dir = arguments.run_dir if arguments.run_dir is not None else arguments.config.parent
+    try:
+        step = trainer.train(run_dir, config=arguments.config)
+    except (trainer.TrainerError, *INPUT_ERRORS, OSError) as error:
+        print(f"mapgen: {error}", file=sys.stderr)
+        return 1
+    print(f"trained to step {step} in {run_dir}")
+    return 0
+
+
+def _add_train_parser(sim_commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
+    parser = sim_commands.add_parser(
+        "train",
+        help="train the level-0 network by behaviour cloning into a self-contained run folder",
+        description=(
+            "Train from config.yaml. The run folder (default: the folder of the config) gets the config, "
+            "checkpoints, metrics.jsonl, exams.json and replays, and nothing outside it is written. Run it again "
+            "to continue from the last checkpoint. SIGTERM stops with a checkpoint. The device is the one JAX picks."
+        ),
+    )
+    parser.add_argument("--config", type=Path, required=True, help="the run settings (config.yaml)")
+    parser.add_argument("--run-dir", type=Path, default=None, help="the run folder (default: the folder of the config)")
+    parser.set_defaults(handler=_sim_train)
+
+
 def _add_infer_bench_parser(sim_commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
     parser = sim_commands.add_parser(
         "infer-bench",
@@ -1901,6 +1929,7 @@ def _add_sim_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParse
     _add_dashboard_parser(sim_commands)
     _add_bench_parser(sim_commands)
     _add_infer_bench_parser(sim_commands)
+    _add_train_parser(sim_commands)
 
 
 def _point(text: str) -> tuple[float, float, float]:
