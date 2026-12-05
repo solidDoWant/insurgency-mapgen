@@ -961,16 +961,19 @@ class BuildActivities:
         # Kills and stuck events go to the round whose time span holds their time stamp.
         parts = pt.split_rounds(log_lines, windows)
         reported_tick = pt.reported_tick_interval(log_lines)
+        racks = pt.racks_by_round(log_lines, windows)
         result.rounds = [
             replace(
                 pt.round_result(part, log_lines, rnd.wall_minutes, rnd.end_reason, request.timescale),
                 tick_interval=reported_tick,
+                # The first spawn's racks come before the round is timed; they still belong to it.
+                puppet_racks=rack_count,
                 # The replies carry no time stamp, so they were read while the round ran.
                 frame_time_min_ms=rnd.frame_time_min_ms,
                 frame_time_avg_ms=rnd.frame_time_avg_ms,
                 frame_time_max_ms=rnd.frame_time_max_ms,
             )
-            for part, rnd in zip(parts, result.rounds, strict=True)
+            for part, rnd, rack_count in zip(parts, result.rounds, racks, strict=True)
         ]
         result.files.append(log_name)
         if parts:
