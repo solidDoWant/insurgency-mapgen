@@ -18,6 +18,7 @@ from mapgen.sim.sanity import (
     sanity_init,
     sanity_tables,
     sanity_tick,
+    zone_costs,
 )
 
 # Three areas of 1000 x 1000 units in a row; the objective of the only stage is area 2.
@@ -207,3 +208,84 @@ def test_the_bench_reports_flags_for_jax_and_none_for_numpy() -> None:
     assert set(jax_record["flags"]) >= {*FLAGS, "idle_share", "suspect"}
     assert jax_record["flags"]["stall"]["rounds"] == 0
     assert numpy_record["flags"] is None
+
+
+# A corridor of 200 areas of 100 x 100 units; the first stage's objective is the last one. One attacker, one defender.
+CHAIN = 200
+
+
+def _corridor(stall_stages: int | None = None, stages: int = 1) -> Any:
+    rects = np.array([[i * 100, 0, i * 100 + 100, 100] for i in range(CHAIN)], dtype=np.float32)
+    zone = np.zeros((stages, CHAIN), dtype=bool)
+    zone[:, CHAIN - 1] = True
+    source = np.arange(CHAIN - 1)
+    target = source + 1
+    cost = zone_costs(
+        zone, np.concatenate([source, target]), np.concatenate([target, source]), np.full(2 * (CHAIN - 1), 100.0)
+    )
+    neighbours = [[j for j in (i - 1, i + 1) if 0 <= j < CHAIN] for i in range(CHAIN)]
+    return sanity_tables(
+        attackers=np.array([True, False]),
+        zone=zone,
+        neighbours=neighbours,
+        has_objective=np.ones(stages, bool),
+        rects=rects,
+        settings=SETTINGS,
+        cost=cost,
+        stall_stages=stall_stages,
+    )
+
+
+def _walk(seconds: float, area_at: Any, tables: Any, stage_at: Any = lambda tick: 0) -> bool:
+    """Whether the stall flag is set after `seconds`, with the attacker in area `area_at(tick)`."""
+    step = jax.jit(
+        lambda own, tick, area, stage: sanity_tick(
+            tables,
+            own,
+            tick=tick,
+            live=jnp.asarray(True),
+            alive=jnp.ones(2, bool),
+            position=jnp.asarray([[area * 100.0 + 50, 50, 0], [50, 50, 0]], jnp.float32),
+            area=jnp.asarray([area, 0], jnp.int32),
+            seeing=jnp.zeros(2, bool),
+            holding=jnp.ones(2, bool),
+            stage=stage,
+            progress=jnp.asarray(0.0, jnp.float32),
+            stages_done=stage,
+        )
+    )
+    own = {k: jnp.asarray(v) for k, v in sanity_init(2).items()}
+    for tick in range(1, round(seconds / TICK) + 1):
+        own = step(own, tick, jnp.asarray(area_at(tick), jnp.int32), jnp.asarray(stage_at(tick), jnp.int32))
+    return bool(np.asarray(own["flags"])[FLAGS.index("stall")])
+
+
+def test_a_lone_attacker_walking_a_long_route_does_not_stall() -> None:
+    # One area every 0.5 s for 100 s, with no kill and no capture progress.
+    assert _walk(100, lambda tick: min(tick // 5, CHAIN - 1), _corridor()) is False
+
+
+def test_an_attacker_stuck_in_one_area_stalls_after_sixty_seconds() -> None:
+    assert _walk(60, lambda tick: 3, _corridor()) is False
+    assert _walk(62, lambda tick: 3, _corridor()) is True
+
+
+def test_an_attacker_pacing_back_and_forth_stalls() -> None:
+    # It walks ten areas in the first ten seconds, then paces between areas 9 and 10, never closer than its best.
+    def area(tick: int) -> int:
+        return min(tick // 10, 10) if tick <= 100 else 9 + (tick // 5) % 2
+
+    assert _walk(75, area, _corridor()) is True
+
+
+def test_the_stall_clock_stops_at_the_first_stage_the_calibration_leaves_out() -> None:
+    tables = _corridor(stall_stages=1, stages=2)
+    # Stage 1 starts at second 5; the attacker then stands still for 100 s.
+    assert _walk(105, lambda tick: 3, tables, lambda tick: 1 if tick > 50 else 0) is False
+    # Without the cut, the same round stalls.
+    assert _walk(105, lambda tick: 3, _corridor(stages=2), lambda tick: 1 if tick > 50 else 0) is True
+
+
+def test_a_stall_before_the_cut_still_flags() -> None:
+    tables = _corridor(stall_stages=1, stages=2)
+    assert _walk(70, lambda tick: 3, tables) is True

@@ -3,8 +3,10 @@
 The simulator flags its own broken-looking rounds. Four flags are computed for each round, inside
 the jitted tick loop from what the core already tracks (no per-tick Python):
 
-* `stall`: no objective progress, no kill and no stage taken for more than `stall_seconds`, while
-  both teams have living agents;
+* `stall`: no objective progress, no kill, no stage taken and no attacker closer to the active objective
+  (by walking distance, a new best for that attacker in the stage) for more than `stall_seconds`, while
+  both teams have living agents. The clock stops at the first stage the calibration leaves out
+  (`COMPARED_STAGES`): from then on the round measures a gap in the nav, not play;
 * `idle`: a living agent stays within `idle_radius` units of the place it stood `idle_seconds` ago
   while it has no sight line to an enemy and no assigned hold; the share of agent-time spent idle
   is reported with it;
@@ -31,6 +33,8 @@ from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 import jax.numpy as jnp
 import numpy as np
+from scipy.sparse import csr_array
+from scipy.sparse.csgraph import dijkstra
 
 from mapgen.sim.core import TICK
 
@@ -38,6 +42,16 @@ if TYPE_CHECKING:
     from mapgen.sim.jaxbatch import JaxBatch
 
 State = dict[str, Any]
+
+# The stages compared on a map, when fewer than all. verticality_coop's shipped nav has no link onto the floor
+# of the cache of its stage 2 (index 2): neither the puppets nor the game's own bots can path there, so from that
+# stage on the engine rounds measure the gap in the nav, not play. Both sides of its rounds are compared up to
+# the moment that stage starts, and the stall flag stops there too. The reachable surfaces of the simulator map
+# are the way to lift this later.
+COMPARED_STAGES: Final[dict[str, int]] = {"verticality_coop": 2}
+
+# Stands for "no distance yet" in the state, which must stay finite for the JSON output.
+NO_COST: Final = 1e30
 
 FLAGS: Final = ("stall", "idle", "camping", "impossible")
 # The most flagged round ids listed for each flag in a summary.
@@ -61,6 +75,11 @@ class SanitySettings:
 DEFAULT_SANITY: Final = SanitySettings()
 
 
+def compared_stages(map_name: str, stages: int) -> int:
+    """How many of a map's `stages` the calibration compares, and the stall flag counts."""
+    return max(1, min(stages, COMPARED_STAGES.get(map_name, stages)))
+
+
 def _ticks_over(seconds: float) -> int:
     """The tick count that a time must exceed: `seconds` of ticks."""
     return round(seconds / TICK)
@@ -74,10 +93,12 @@ class SanityTables(NamedTuple):
     has_objective: Any  # S, bool
     rects: Any  # N x 4: min x, min y, max x, max y
     bounds: Any  # 4: the map's bounding rectangle
+    cost: Any  # S x N: walking distance from each area to the stage's zone, inf where there is no way
     stall_ticks: int
     idle_ticks: int
     camp_ticks: int
     idle_radius: float
+    stall_stages: int  # the stall clock runs while the stage index is below this
 
 
 def neighbour_lists(source: Any, target: Any, count: int) -> list[list[int]]:
@@ -89,6 +110,22 @@ def neighbour_lists(source: Any, target: Any, count: int) -> list[list[int]]:
     return found
 
 
+def zone_costs(zone: np.ndarray[Any, Any], source: Any, target: Any, distance: Any) -> np.ndarray[Any, Any]:
+    """For each stage (row of `zone`, S x N bool) the walking distance from every area to the nearest area of its
+    zone along the nav edges (`source` to `target`, `distance` long); inf where the zone cannot be reached."""
+    stages, count = zone.shape
+    cost = np.full((stages, count), np.inf)
+    if len(source) == 0:
+        cost[zone] = 0.0
+        return cost
+    # Reversed edges, so that a search from the zone gives the distance to walk to it. Zero lengths stay edges.
+    graph = csr_array((np.maximum(np.asarray(distance, np.float64), 1e-6), (target, source)), shape=(count, count))
+    for stage in range(stages):
+        if zone[stage].any():
+            cost[stage] = dijkstra(graph, directed=True, indices=np.flatnonzero(zone[stage]), min_only=True)
+    return cost
+
+
 def sanity_tables(
     *,
     attackers: np.ndarray[Any, Any],
@@ -97,8 +134,12 @@ def sanity_tables(
     has_objective: np.ndarray[Any, Any],
     rects: np.ndarray[Any, Any],
     settings: SanitySettings,
+    cost: np.ndarray[Any, Any] | None = None,
+    stall_stages: int | None = None,
 ) -> SanityTables:
-    """Tables from the stages' zone areas (S x N bool), each area's neighbour indices, and the area rectangles."""
+    """Tables from the stages' zone areas (S x N bool), each area's neighbour indices, and the area rectangles.
+    `cost` is `zone_costs` (without it no walking counts as progress) and `stall_stages` the number of stages whose
+    time can stall (all by default)."""
     near = zone.copy()
     for stage in range(zone.shape[0]):
         for area in np.flatnonzero(zone[stage]):
@@ -111,10 +152,12 @@ def sanity_tables(
         jnp.asarray(has_objective),
         jnp.asarray(rects, f),
         jnp.asarray(bounds, f),
+        jnp.asarray(np.full(zone.shape, np.inf) if cost is None else cost, f),
         _ticks_over(settings.stall_seconds),
         _ticks_over(settings.idle_seconds),
         _ticks_over(settings.camp_seconds),
         settings.idle_radius,
+        zone.shape[0] if stall_stages is None else stall_stages,
     )
 
 
@@ -126,6 +169,7 @@ def sanity_init(count: int) -> State:
         "prev_progress": np.zeros((), np.float32),
         "prev_stage": np.zeros((), np.int32),
         "prev_done": np.zeros((), np.int32),
+        "best_cost": np.full(count, NO_COST, np.float32),
         "anchor": np.full((count, 2), np.nan, np.float32),
         "idle_run": np.zeros(count, np.int32),
         "camp_run": np.zeros((), np.int32),
@@ -162,9 +206,14 @@ def sanity_tick(
     kills = (own["prev_alive"] & ~alive).any()
     advanced = (stage != own["prev_stage"]) | (stages_done > own["prev_done"])
     moved_on = (progress > own["prev_progress"] + 1e-9) | advanced
+    # An attacker that gets closer to the objective than it has been in this stage is making progress.
+    here = t.cost[jnp.clip(stage, 0, t.cost.shape[0] - 1), jnp.clip(area, 0, t.cost.shape[1] - 1)]
+    best = jnp.where(advanced | ~alive, NO_COST, own["best_cost"])
+    closer = alive & t.attackers & (here < best - 1.0)
+    best = jnp.where(closer, here, best)
     both = (alive & t.attackers).any() & (alive & ~t.attackers).any()
-    last_event = jnp.where(kills | moved_on | ~both, tick, own["last_event"])
-    stall = live & (tick - last_event > t.stall_ticks)
+    last_event = jnp.where(kills | moved_on | closer.any() | ~both, tick, own["last_event"])
+    stall = live & (stage < t.stall_stages) & (tick - last_event > t.stall_ticks)
 
     xy = position[:, :2]
     free = ~jnp.isfinite(xy).all(axis=1) | ~alive
@@ -198,6 +247,7 @@ def sanity_tick(
         "prev_progress": jnp.where(live, jnp.asarray(progress, jnp.float32), own["prev_progress"]),
         "prev_stage": stage,
         "prev_done": stages_done,
+        "best_cost": best.astype(jnp.float32),
         "anchor": anchor.astype(jnp.float32),
         "idle_run": idle_run.astype(jnp.int32),
         "camp_run": camp_run.astype(jnp.int32),
@@ -232,16 +282,25 @@ class JaxSanity:
             has_objective=np.array([st.objective is not None for st in stages] or [False]),
             rects=np.asarray(g.rects),
             settings=self.settings,
+            cost=zone_costs(zone, g.source, g.target, g.distance),
+            stall_stages=compared_stages(batch.sim_map.map_name, len(stages)),
         )
         # Only the arrays are device inputs of the compiled loop; the tick counts are part of `trace_key`.
-        self.arrays = (tables.attackers, tables.near, tables.has_objective, tables.rects, tables.bounds)
+        self.arrays = (tables.attackers, tables.near, tables.has_objective, tables.rects, tables.bounds, tables.cost)
+        self.stall_stages = tables.stall_stages
         rounds, count = batch.alive.shape
         one = sanity_init(count)
         return {k: np.broadcast_to(v, (rounds, *v.shape)).copy() for k, v in one.items()}
 
     def trace_key(self) -> Hashable:
         s = self.settings
-        return (_ticks_over(s.stall_seconds), _ticks_over(s.idle_seconds), _ticks_over(s.camp_seconds), s.idle_radius)
+        return (
+            _ticks_over(s.stall_seconds),
+            _ticks_over(s.idle_seconds),
+            _ticks_over(s.camp_seconds),
+            s.idle_radius,
+            self.stall_stages,
+        )
 
     def tick(self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any) -> tuple[State, State]:
         s = self.settings
@@ -251,6 +310,7 @@ class JaxSanity:
             _ticks_over(s.idle_seconds),
             _ticks_over(s.camp_seconds),
             s.idle_radius,
+            self.stall_stages,
         )
         new = sanity_tick(
             tables,
