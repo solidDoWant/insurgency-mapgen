@@ -1968,3 +1968,54 @@ def test_the_bullet_reach_check_traces_the_barrel_with_the_aim_error_taken_out()
     # Source pitch grows downward and the error's pitch upward, as SteerBarrel adds them.
     assert "angles[0] = WrapAngle(angles[0] + errorPitch);" in path
     assert "angles[1] = WrapAngle(angles[1] - errorYaw);" in path
+
+
+def _rack_body() -> str:
+    return _function_body(
+        _measure_source(), "void MeasureRackAct(int client, int &buttons, float now, const char[] map, int uid)"
+    )
+
+
+def test_a_rack_resupply_try_of_a_weapon_that_no_class_can_carry_fails_not_in_kit_without_buying() -> None:
+    rack = _rack_body()
+    lookup = rack.index("if (!MeasureWeaponClass(g_tryWeapon[t], squad, slot))")
+    refusal = rack.index('MeasureFail(client, "not_in_kit");', lookup)
+    # The class table is read before the sale and the buy, and a weapon it does not list fails at once.
+    assert lookup < refusal < rack.index("MeasureSellKit(client);") < rack.index("MeasureBuy(client, ")
+    assert rack[refusal:].index("return;") < rack[refusal:].index("MeasureSellKit(client);")
+    # Without a class table the puppet keeps its class and buys as before.
+    assert rack.index("if (classes[0] != '\\0')") < lookup
+    measure = _measure_source()
+    parse = _function_body(measure, "bool MeasureWeaponClass(const char[] weapon, int &squad, int &slot)")
+    assert "g_measureClasses.GetString(list, sizeof(list));" in parse
+    assert 'ExplodeString(parts[1], ":", place, 2, sizeof(place[])) == 2' in parse
+    assert 'CreateConVar("mapgen_puppet_measure_classes", ""' in measure
+
+
+def test_a_rack_resupply_try_takes_the_class_of_its_weapon_before_it_buys() -> None:
+    rack = _rack_body()
+    join = rack.index("MeasureJoinClass(client, squad, slot, now);")
+    assert rack.index("NetpropSquad(client, heldSquad, heldSlot);") < join < rack.index("MeasureSellKit(client);")
+    assert "g_measureStep = 20;" in rack[join:]
+    # The new class gives its kit at a spawn: confirm the kit and respawn once the game confirms the slot,
+    # then go back to the station and buy again.
+    wait = rack[rack.index("if (g_measureStep == 20 || g_measureStep == 21)") :]
+    confirmed = wait.index("if (g_measureStep == 20 && SlotConfirmed(client))")
+    assert (
+        confirmed
+        < wait.index('FakeClientCommand(client, "inventory_confirm");')
+        < wait.index("ForceRespawnPuppet(client)")
+    )
+    alive = wait.index("else if (g_measureStep == 21 && IsPlayerAlive(client))")
+    assert (
+        alive
+        < wait.index("TeleportEntity(client, g_tryStation[t], NULL_VECTOR, still);")
+        < wait.index("g_measureStep = 0;")
+    )
+    assert '"class_change"' in wait
+    # A second class change in the same try fails instead of looping.
+    assert "g_rackClassTry == t" in rack
+    seating = (SOURCEMOD / "mapgen_seating.inc").read_text()
+    assert 'FakeClientCommand(client, "joinsquad %d %d", squad, slot);' in _function_body(
+        seating, "void JoinSlot(int client, int squad, int slot)"
+    )

@@ -282,6 +282,15 @@ bool SlotTaken(int client, int squad, int slot)
     return false;
 }
 
+// Asks for squad slot `squad`, `slot` with `joinsquad S L` and makes it the puppet's chosen slot, so
+// SlotConfirmed reads it back.
+void JoinSlot(int client, int squad, int slot)
+{
+    g_chosenSquad[client] = squad;
+    g_chosenSlot[client] = slot;
+    FakeClientCommand(client, "joinsquad %d %d", squad, slot);
+}
+
 // Asks for the first slot at or after the puppet's next try that no other player of its team holds
 // or is taking, with `joinsquad S L`, the command that tug2.games.txt traces to
 // CINSPlayer::JoinSquad(int, int). A slot that was not confirmed is not tried again until the search

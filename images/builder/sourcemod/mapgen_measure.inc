@@ -345,6 +345,7 @@ float MEASURE_SLIDE_PAUSES[] = {0.0, 0.5, 1.0, 2.0};
 ConVar g_measure;
 ConVar g_measureWeapons;
 ConVar g_measureKitWeapons;
+ConVar g_measureClasses;
 ConVar g_measureWall;
 ConVar g_measureWallAngles;
 ConVar g_measureWallRounds;
@@ -406,6 +407,9 @@ int g_kitWeapons[MEASURE_KIT_WEAPONS];
 int g_kitCount = 0;
 int g_kitIndex = 0;
 float g_kitStart = 0.0;
+// When a rack try asked for the class of its weapon (MeasureJoinClass), and that try's index (-1 for none).
+float g_rackClassAt = 0.0;
+int g_rackClassTry = -1;
 // The running slide try: when its sprint began and how long it lasts, the press of duck (-1 before),
 // the end of a gap try's first slide (-1 before), the position, speed and clip at the press, the speed
 // samples, the lowest eye height, whether it slid, the values at the end of the slide, the largest
@@ -504,6 +508,7 @@ void MeasureCreateConVars()
 {
     g_measure = CreateConVar("mapgen_puppet_measure", "0", "1: the first ready puppet runs the engine measurements of fixture_measure and the brain gets no requests", _, true, 0.0, true, 1.0);
     g_measureWeapons = CreateConVar("mapgen_puppet_measure_weapons", "", "Comma-separated weapon classnames whose fire cycle, magazine and reload time the measurement takes");
+    g_measureClasses = CreateConVar("mapgen_puppet_measure_classes", "", "Comma-separated weapon=squad:slot, the Security squad slot whose class can carry each weapon, read from the theater; empty keeps the puppet's class");
     g_measureKitWeapons = CreateConVar("mapgen_puppet_measure_kit", "", "Comma-separated weapon classnames the rack_kit tries buy into the kit, in order; empty buys mapgen_puppet_measure_weapons");
     g_measureWall = CreateConVar("mapgen_puppet_measure_wall", "0", "1: the measurement runs only the wall test, mapgen_puppet_measure_wall_rounds rounds per weapon and stance at fixed view angles", _, true, 0.0, true, 1.0);
     g_measureWallAngles = CreateConVar("mapgen_puppet_measure_wall_angles", "0 0", "The views the wall test holds, in turn: pitch and yaw in degrees, views separated by commas");
@@ -2729,6 +2734,39 @@ void MeasureResupply(int client)
     FakeClientCommand(client, "inventory_resupply");
 }
 
+// The Security squad slot whose class can carry `weapon`, from mapgen_puppet_measure_classes
+// ("weapon=squad:slot,..."). Returns false when the table does not list the weapon.
+bool MeasureWeaponClass(const char[] weapon, int &squad, int &slot)
+{
+    char list[1024];
+    char entries[MEASURE_MAX_WEAPONS][96];
+    char parts[2][64];
+    char place[2][16];
+    g_measureClasses.GetString(list, sizeof(list));
+    int count = ExplodeString(list, ",", entries, MEASURE_MAX_WEAPONS, sizeof(entries[]));
+    for (int i = 0; i < count; i++)
+    {
+        TrimString(entries[i]);
+        if (ExplodeString(entries[i], "=", parts, 2, sizeof(parts[])) == 2 && StrEqual(parts[0], weapon)
+            && ExplodeString(parts[1], ":", place, 2, sizeof(place[])) == 2)
+        {
+            squad = StringToInt(place[0]);
+            slot = StringToInt(place[1]);
+            return true;
+        }
+    }
+    return false;
+}
+
+// Gives the puppet the class of squad slot `squad`, `slot` as a player changes class: `joinsquad`
+// (JoinSlot), then once the game confirms the slot, the kit with `inventory_confirm` and a respawn
+// (ForceRespawn), because a class gives its kit at a spawn.
+void MeasureJoinClass(int client, int squad, int slot, float now)
+{
+    JoinSlot(client, squad, slot);
+    g_rackClassAt = now;
+}
+
 // One command of a rack try. Steps: 0 gets the weapon by the try's source, 1 picks a dropped weapon up,
 // 2 to 4 fire it once before a pickup, a resupply or a redraw (wait until it can fire, tap, wait for the
 // shot and until it can fire again), 10 times the drawn weapon until its shot and logs the rack line.
@@ -2748,6 +2786,33 @@ void MeasureRackAct(int client, int &buttons, float now, const char[] map, int u
             {
                 MeasureFail(client, "no_resupply_zone");
                 return;
+            }
+            char classes[8];
+            g_measureClasses.GetString(classes, sizeof(classes));
+            if (classes[0] != '\0')
+            {
+                // The puppet buys the weapon with a class that can carry it; no class can, no buy.
+                int squad, slot, heldSquad, heldSlot;
+                if (!MeasureWeaponClass(g_tryWeapon[t], squad, slot))
+                {
+                    MeasureFail(client, "not_in_kit");
+                    return;
+                }
+                NetpropSquad(client, heldSquad, heldSlot);
+                if ((heldSquad != squad || heldSlot != slot) && g_rackClassTry == t)
+                {
+                    // The try already changed class, and the game did not keep it.
+                    MeasureFail(client, "class_change");
+                    return;
+                }
+                if (heldSquad != squad || heldSlot != slot)
+                {
+                    g_rackClassTry = t;
+                    MeasureJoinClass(client, squad, slot, now);
+                    MeasureLogStep(client, g_tryWeapon[t], "class", squad * SLOT_SEARCH + slot);
+                    g_measureStep = 20;
+                    return;
+                }
             }
             MeasureSellKit(client);
             if (MeasureBuy(client, g_tryWeapon[t]) == 0)
@@ -2790,6 +2855,34 @@ void MeasureRackAct(int client, int &buttons, float now, const char[] map, int u
         g_measureWeapon = EntIndexToEntRef(given);
         MeasureRackDraw(client, given, now, false);
         g_measureStep = source == MEASURE_SOURCE_GIVE && input != MEASURE_RACK_REDRAW ? 10 : 2;
+        return;
+    }
+    if (g_measureStep == 20 || g_measureStep == 21)
+    {
+        // Step 20 waits for the game to confirm the new slot and respawns the puppet; step 21 waits until
+        // it is alive, puts it back at the try's station without weapons and buys again (step 0).
+        if (now - g_rackClassAt >= MEASURE_RACK_SECONDS)
+        {
+            MeasureFail(client, "class_change");
+            return;
+        }
+        if (g_measureStep == 20 && SlotConfirmed(client))
+        {
+            FakeClientCommand(client, "inventory_confirm");
+            if (!ForceRespawnPuppet(client))
+            {
+                MeasureFail(client, "no_respawn");
+                return;
+            }
+            g_measureStep = 21;
+        }
+        else if (g_measureStep == 21 && IsPlayerAlive(client))
+        {
+            float still[3] = {0.0, 0.0, 0.0};
+            TeleportEntity(client, g_tryStation[t], NULL_VECTOR, still);
+            MeasureStripWeapons(client);
+            g_measureStep = 0;
+        }
         return;
     }
     int weapon = EntRefToEntIndex(g_measureWeapon);

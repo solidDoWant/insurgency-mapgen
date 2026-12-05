@@ -175,7 +175,21 @@ def check_weapons(weapons: Mapping[str, str]) -> list[str]:
     return sorted(weapons)
 
 
-def _measure_run(name: str, steps: Sequence[str], weapons: Sequence[str], kit: Sequence[str]) -> EngineRun:
+def class_slots_value(weapons: Sequence[str], slots: Mapping[str, tuple[int, int]] | None) -> str:
+    """The value of ``mapgen_puppet_measure_classes``: ``weapon=squad:slot`` for each of ``weapons`` that a
+    Security class can carry, in the order of ``weapons``; empty when the theater was not read (``None``)."""
+    if slots is None:
+        return ""
+    return ",".join(f"{weapon}={slots[weapon][0]}:{slots[weapon][1]}" for weapon in weapons if weapon in slots)
+
+
+def _measure_run(
+    name: str,
+    steps: Sequence[str],
+    weapons: Sequence[str],
+    kit: Sequence[str],
+    slots: Mapping[str, tuple[int, int]] | None,
+) -> EngineRun:
     # The kit tries buy from the whole table: a lane's own weapons may not fill every firearm slot.
     return EngineRun(
         name=name,
@@ -185,6 +199,7 @@ def _measure_run(name: str, steps: Sequence[str], weapons: Sequence[str], kit: S
             ("mapgen_puppet_measure_steps", ",".join(steps)),
             ("mapgen_puppet_measure_weapons", ",".join(weapons)),
             ("mapgen_puppet_measure_kit", ",".join(kit)),
+            ("mapgen_puppet_measure_classes", class_slots_value(weapons, slots)),
         ),
     )
 
@@ -217,11 +232,15 @@ def _split_measure_work(weapons: Mapping[str, str]) -> list[tuple[list[str], lis
     return [(body, sorted(names)) for body, names in zip(bodies, lane_weapons, strict=True)]
 
 
-def plan(weapons: Mapping[str, str]) -> list[list[EngineRun]]:
-    """The lanes of one check; each lane is a list of runs played one after the other."""
+def plan(weapons: Mapping[str, str], slots: Mapping[str, tuple[int, int]] | None = None) -> list[list[EngineRun]]:
+    """The lanes of one check; each lane is a list of runs played one after the other.
+
+    ``slots`` gives the Security squad slot whose class can carry each weapon
+    (:func:`mapgen.build.theater_classes.weapon_slots`), or ``None`` when the theater was not read.
+    """
     names = check_weapons(weapons)
     lanes = [
-        [_measure_run(f"measure-{number}", (*bodies, *WEAPON_STEPS), lane_weapons, names)]
+        [_measure_run(f"measure-{number}", (*bodies, *WEAPON_STEPS), lane_weapons, names, slots)]
         for number, (bodies, lane_weapons) in enumerate(_split_measure_work(weapons), start=1)
         if lane_weapons
     ]

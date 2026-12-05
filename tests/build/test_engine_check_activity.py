@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from srctools.vpk import VPK
 from temporalio.testing import ActivityEnvironment
 
 from mapgen.build import playtest as pt
@@ -423,3 +424,30 @@ def test_the_result_gives_the_plugin_compile_time_and_each_run_s_start_and_total
 def test_a_check_with_the_baked_plugin_has_no_plugin_compile_time(tmp_path: Path) -> None:
     acts, _ = _setup(tmp_path, RUNS)
     assert _check(acts).plugin_compile_seconds == 0.0
+
+
+def test_the_measurement_runs_get_each_weapon_s_squad_slot_from_the_server_s_checkpoint_theater(
+    tmp_path: Path,
+) -> None:
+    acts, _ = _setup(tmp_path, RUNS)
+    theater = (
+        '"theater"\n{\n'
+        '    "player_templates"\n    {\n'
+        '        "template_rifleman"\n        {\n'
+        '            "allowed_items"\n            {\n                "weapon" "weapon_m4a1"\n            }\n'
+        "        }\n    }\n"
+        '    "teams"\n    {\n        "security"\n        {\n            "squads"\n            {\n'
+        '                "#Fireteam_Alpha"\n                {\n'
+        '                    "#Squad_Medic" "template_medic"\n'
+        '                    "#Squad_Rifleman" "template_rifleman"\n'
+        "                }\n            }\n        }\n    }\n}\n"
+    )
+    archive = VPK(tmp_path / "server" / "insurgency" / "insurgency_misc_dir.vpk", mode="w")
+    archive.add_file("scripts/theaters/default_checkpoint.theater", theater.encode("latin-1"))
+    archive.write_dirfile()
+    result = _check(acts)
+    assert result.status == "ok", result.errors
+    cfgs = " ".join(entry["cfg"] for entry in _seen(tmp_path) if entry["run"].startswith("measure-"))
+    assert "weapon_m4a1=0:1" in cfgs
+    # No other weapon of the table is in the rifleman's kit, so no other weapon has a slot.
+    assert cfgs.count("=0:") == 1
