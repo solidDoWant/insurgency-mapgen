@@ -45,3 +45,8 @@ def test_a_change_that_can_alter_every_test_runs_them_all() -> None:
 
 def test_a_deleted_file_runs_every_test() -> None:
     assert st.affected(["src/mapgen/no_such_module.py"]) is None
+
+
+def test_a_change_under_tekton_runs_every_test() -> None:
+    assert st.affected([".tekton/pull-request.yaml"]) is None
+    assert st.affected([".tekton/images/compile.yaml"]) is None
