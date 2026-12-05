@@ -959,7 +959,8 @@ def fit_loss(
     the floor of its distribution (`floors`, from `spread_floors`) when the spread is lower. Without `floors`, every
     floor is `SPREAD_FLOOR`.
 
-    Each map plays the population in batched loops. Without `chunk`, a batch holds (`batch_size`: the population or a power of two, never above the map's previous batch) as many candidates as
+    Each map plays the population in batched loops. Without `chunk`, a batch (`batch_size`: the population or a
+    power of two, never above the map's previous batch) holds as many candidates as
     `budget()` bytes (`fit_budget` when not given) hold at the map's per-candidate estimate. Before the map's
     first batch it is the memory XLA plans for the map's loop with one candidate (`candidate_bytes`); after each
     batch it is 1.3 times the growth of the process's peak resident memory divided by its candidates (`next_estimate`;
