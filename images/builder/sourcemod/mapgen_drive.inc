@@ -704,6 +704,71 @@ void BulletPath(int client, const float eye[3], float start[3], float direction[
     GetAngleVectors(g_cmdAim[client], direction, NULL_VECTOR, NULL_VECTOR);
 }
 
+// What a MASK_SHOT trace of `client`, the shooter skipped, from `start` along the unit `direction` hits
+// first within `distance` units plus SHOT_TRACE_OVERSHOOT: an entity index, or -1 for nothing. For a
+// point target (`point`) a stop farther than FIRE_CONTROL_TARGET_RADIUS from `target` is -1 too.
+int ShotHit(int client, const float start[3], const float direction[3], float distance, bool point, const float target[3])
+{
+    float end[3];
+    end = direction;
+    ScaleVector(end, distance + SHOT_TRACE_OVERSHOOT);
+    AddVectors(start, end, end);
+    Handle trace = TR_TraceRayFilterEx(start, end, MASK_SHOT, RayType_EndPoint, TraceSkipShooter, client);
+    int hit = TR_DidHit(trace) ? TR_GetEntityIndex(trace) : -1;
+    float stop[3];
+    TR_GetEndPosition(stop, trace);
+    delete trace;
+    if (point && GetVectorDistance(stop, target) > FIRE_CONTROL_TARGET_RADIUS)
+    {
+        // A point target leaves `other` at 0, the world's entity index, so the bullet reaches it when it
+        // stops in the wall at the point; a stop anywhere else is no hit on the target.
+        hit = -1;
+    }
+    return hit;
+}
+
+// The aim error the brain drew for the target `client` aims at now (yaw, pitch up, in degrees).
+void HeldAimError(int client, float &errorYaw, float &errorPitch)
+{
+    errorYaw = g_hasIntent[client] ? g_intentAimError[client][0] : g_aimError[client][0];
+    errorPitch = g_hasIntent[client] ? g_intentAimError[client][1] : g_aimError[client][1];
+}
+
+// The bullet path of `client` (BulletPath) with the drawn aim error taken back out: where the barrel
+// points with no error. mapgen.build.puppet_level0.aimed_barrel is the Python form.
+void AimedBulletPath(int client, const float eye[3], float start[3], float direction[3])
+{
+    float errorYaw;
+    float errorPitch;
+    HeldAimError(client, errorYaw, errorPitch);
+    float angles[3];
+    angles = g_cmdAim[client];
+    // Source pitch grows downward and the error's pitch upward, as SteerBarrel adds them.
+    angles[0] = WrapAngle(angles[0] + errorPitch);
+    angles[1] = WrapAngle(angles[1] - errorYaw);
+    start = eye;
+    GetAngleVectors(angles, direction, NULL_VECTOR, NULL_VECTOR);
+}
+
+// What the shot of `client` hits first along the bullet path with the aim error taken out (see
+// ShotHit). The drawn error is meant to make the bullets miss, as a person's do: a trace along the
+// barrel itself goes as wide of the target as the error puts it, and checked on that trace a puppet
+// never fired at a far target. With no error this is `muzzleHit`, the trace along the barrel.
+int AimedShotHit(int client, const float eye[3], int muzzleHit, float distance, bool point, const float target[3])
+{
+    float errorYaw;
+    float errorPitch;
+    HeldAimError(client, errorYaw, errorPitch);
+    if (errorYaw == 0.0 && errorPitch == 0.0)
+    {
+        return muzzleHit;
+    }
+    float start[3];
+    float direction[3];
+    AimedBulletPath(client, eye, start, direction);
+    return ShotHit(client, start, direction, distance, point, target);
+}
+
 // The largest angle in degrees between the barrel and a target `distance` units away that lets the
 // puppet fire: the angle half a body covers there, kept between MIN_FIRE_CONE and FIRE_CONE.
 float FireCone(float distance)
@@ -843,17 +908,7 @@ void CheckLineOfFire(int client, const float eye[3], const float view[3], bool &
     muzzleEnd = muzzleDirection;
     ScaleVector(muzzleEnd, GetVectorLength(toTarget) + SHOT_TRACE_OVERSHOOT);
     AddVectors(muzzle, muzzleEnd, muzzleEnd);
-    Handle trace = TR_TraceRayFilterEx(muzzle, muzzleEnd, MASK_SHOT, RayType_EndPoint, TraceSkipShooter, client);
-    int muzzleHit = TR_DidHit(trace) ? TR_GetEntityIndex(trace) : -1;
-    float muzzleStop[3];
-    TR_GetEndPosition(muzzleStop, trace);
-    delete trace;
-    if (point && GetVectorDistance(muzzleStop, target) > FIRE_CONTROL_TARGET_RADIUS)
-    {
-        // A point target leaves `other` at 0, the world's entity index, so the bullet reaches it when it
-        // stops in the wall at the point; a stop anywhere else is no hit on the target.
-        muzzleHit = -1;
-    }
+    int muzzleHit = ShotHit(client, muzzle, muzzleDirection, GetVectorLength(toTarget), point, target);
     if (muzzleHit > 0 && muzzleHit <= MaxClients && IsClientInGame(muzzleHit))
     {
         g_muzzleHit[client] = GetClientUserId(muzzleHit);
@@ -895,9 +950,9 @@ void CheckLineOfFire(int client, const float eye[3], const float view[3], bool &
         // that path, blocks it too.
         blocker = TeammateInLineOfFire(client, muzzle, target, muzzleEnd, radius, miss, traced);
     }
-    if (blocker == 0 && muzzleHit != other)
+    if (blocker == 0 && AimedShotHit(client, eye, muzzleHit, GetVectorLength(toTarget), point, target) != other)
     {
-        // The bullet from the muzzle would stop in a wall or a prop, or go wide of the target.
+        // The bullet, with the aim error taken out, would stop in a wall or a prop before the target.
         g_lastBlocker[client] = 0;
         fire = false;
         return;
