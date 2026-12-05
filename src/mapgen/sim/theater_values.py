@@ -9,7 +9,7 @@ sorted, so the same reports give the same bytes. `table` draws the inventory's t
 
 A cell says what the theater holds for the key:
 
-- ``set``: the value and the key path it was read at;
+- ``set``: the value, the key path it was read at and the theater file that holds it (its name only);
 - ``unset``: the definition exists and the theater leaves the key unset (the engine default applies);
 - ``absent``: the theater has no such definition;
 - ``not_read``: the report does not read this key (a report older than schema 2 reads no player block,
@@ -93,6 +93,7 @@ KEYS: Final = (
             "sway/sway_radius_crouch_frac",
         ),
     ),
+    KeySet("weapons", ("weapon_m67",), ("explosives/grenadethrowspeed",)),
     KeySet("weapon_ammo", GUN_WEAPONS, ("carry", "magsize", "suppressionincrement")),
     KeySet("ammo", CARRIED_EXPLOSIVES, ("carry",)),
     KeySet(
@@ -100,6 +101,30 @@ KEYS: Final = (
         ("grenade_f1", "grenade_m67"),
         ("fusetime", "cookable", "detonatedamage", "detonatedamageradius", "detonatepenetrationradius"),
     ),
+    # The other explosives of the stock kits: the blasts (damage, radius, penetration radius), the timed
+    # throwables (fuse), and the launched rounds (start speed).
+    KeySet(
+        "explosives",
+        ("grenade_gp25_he", "grenade_m203_he"),
+        ("detonatedamage", "detonatedamageradius", "detonatepenetrationradius", "fusetime", "rocketstartspeed"),
+    ),
+    KeySet(
+        "explosives",
+        ("rocket_rpg7",),
+        ("detonatedamage", "detonatedamageradius", "detonatepenetrationradius", "rocketstartspeed"),
+    ),
+    KeySet(
+        "explosives",
+        ("grenade_c4",),
+        ("detonatedamage", "detonatedamageradius", "detonatepenetrationradius", "fusetime"),
+    ),
+    KeySet(
+        "explosives",
+        ("grenade_anm14", "grenade_molotov"),
+        ("detonatedamage", "detonatedamageradius", "detonatepenetrationradius", "fusetime", "cookable"),
+    ),
+    KeySet("explosives", ("grenade_m84",), ("detonatedamage", "detonatedamageradius", "fusetime")),
+    KeySet("explosives", ("grenade_m18",), ("fusetime", "rocketstartspeed")),
     KeySet(
         "player",
         ("player_settings",),
@@ -195,7 +220,11 @@ def _cell(record: Mapping[str, object] | None, key: str, read: bool, where: str)
         value = entry.get("value")
         if isinstance(value, bool) or not isinstance(value, int | float | list):
             raise TheaterValuesError(f"theater report: {where}/{key} is not a number")
-        return {"state": "set", "value": value, "key": f"{where}/{key}"}
+        cell: Cell = {"state": "set", "value": value, "key": f"{where}/{key}"}
+        file = entry.get("file")
+        if isinstance(file, str):
+            cell["file"] = file
+        return cell
     return {"state": "unset", "key": f"{where}/{key}"}
 
 

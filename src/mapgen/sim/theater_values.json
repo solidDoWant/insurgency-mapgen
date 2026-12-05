@@ -9,11 +9,13 @@
       "key": "carry",
       "section": "ammo",
       "stock": {
+        "file": "base_common_ammo.theater",
         "key": "ammo/grenade_anm14/carry",
         "state": "set",
         "value": 3
       },
       "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
         "key": "ammo/grenade_anm14/carry",
         "state": "set",
         "value": 2
@@ -24,11 +26,13 @@
       "key": "carry",
       "section": "ammo",
       "stock": {
+        "file": "base_common_ammo.theater",
         "key": "ammo/grenade_c4/carry",
         "state": "set",
         "value": 1
       },
       "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
         "key": "ammo/grenade_c4/carry",
         "state": "set",
         "value": 1
@@ -39,11 +43,13 @@
       "key": "carry",
       "section": "ammo",
       "stock": {
+        "file": "base_common_ammo.theater",
         "key": "ammo/grenade_f1/carry",
         "state": "set",
         "value": 3
       },
       "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
         "key": "ammo/grenade_f1/carry",
         "state": "set",
         "value": 4
@@ -54,11 +60,13 @@
       "key": "carry",
       "section": "ammo",
       "stock": {
+        "file": "base_common_ammo.theater",
         "key": "ammo/grenade_gp25_he/carry",
         "state": "set",
         "value": 3
       },
       "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
         "key": "ammo/grenade_gp25_he/carry",
         "state": "set",
         "value": 5
@@ -69,11 +77,13 @@
       "key": "carry",
       "section": "ammo",
       "stock": {
+        "file": "base_common_ammo.theater",
         "key": "ammo/grenade_m18/carry",
         "state": "set",
         "value": 3
       },
       "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
         "key": "ammo/grenade_m18/carry",
         "state": "set",
         "value": 4
@@ -84,11 +94,13 @@
       "key": "carry",
       "section": "ammo",
       "stock": {
+        "file": "base_common_ammo.theater",
         "key": "ammo/grenade_m203_he/carry",
         "state": "set",
         "value": 3
       },
       "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
         "key": "ammo/grenade_m203_he/carry",
         "state": "set",
         "value": 5
@@ -99,11 +111,13 @@
       "key": "carry",
       "section": "ammo",
       "stock": {
+        "file": "base_common_ammo.theater",
         "key": "ammo/grenade_m67/carry",
         "state": "set",
         "value": 3
       },
       "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
         "key": "ammo/grenade_m67/carry",
         "state": "set",
         "value": 4
@@ -114,11 +128,13 @@
       "key": "carry",
       "section": "ammo",
       "stock": {
+        "file": "base_common_ammo.theater",
         "key": "ammo/grenade_m84/carry",
         "state": "set",
         "value": 3
       },
       "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
         "key": "ammo/grenade_m84/carry",
         "state": "set",
         "value": 4
@@ -129,11 +145,13 @@
       "key": "carry",
       "section": "ammo",
       "stock": {
+        "file": "base_common_ammo.theater",
         "key": "ammo/grenade_molotov/carry",
         "state": "set",
         "value": 3
       },
       "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
         "key": "ammo/grenade_molotov/carry",
         "state": "set",
         "value": 2
@@ -144,14 +162,169 @@
       "key": "carry",
       "section": "ammo",
       "stock": {
+        "file": "base_common_ammo.theater",
         "key": "ammo/rocket_rpg7/carry",
         "state": "set",
         "value": 1
       },
       "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
         "key": "ammo/rocket_rpg7/carry",
         "state": "set",
         "value": 1
+      }
+    },
+    {
+      "definition": "grenade_anm14",
+      "key": "cookable",
+      "section": "explosives",
+      "stock": {
+        "file": "default_weapon.theater",
+        "key": "explosives/grenade_anm14/cookable",
+        "state": "set",
+        "value": 1
+      },
+      "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
+        "key": "explosives/grenade_anm14/cookable",
+        "state": "set",
+        "value": 1
+      }
+    },
+    {
+      "definition": "grenade_anm14",
+      "key": "detonatedamage",
+      "section": "explosives",
+      "stock": {
+        "file": "default_weapon.theater",
+        "key": "explosives/grenade_anm14/detonatedamage",
+        "state": "set",
+        "value": 100
+      },
+      "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
+        "key": "explosives/grenade_anm14/detonatedamage",
+        "state": "set",
+        "value": 100
+      }
+    },
+    {
+      "definition": "grenade_anm14",
+      "key": "detonatedamageradius",
+      "section": "explosives",
+      "stock": {
+        "file": "default_weapon.theater",
+        "key": "explosives/grenade_anm14/detonatedamageradius",
+        "state": "set",
+        "value": 240
+      },
+      "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
+        "key": "explosives/grenade_anm14/detonatedamageradius",
+        "state": "set",
+        "value": 240
+      }
+    },
+    {
+      "definition": "grenade_anm14",
+      "key": "detonatepenetrationradius",
+      "section": "explosives",
+      "stock": {
+        "file": "default_weapon.theater",
+        "key": "explosives/grenade_anm14/detonatepenetrationradius",
+        "state": "set",
+        "value": 0
+      },
+      "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
+        "key": "explosives/grenade_anm14/detonatepenetrationradius",
+        "state": "set",
+        "value": 0
+      }
+    },
+    {
+      "definition": "grenade_anm14",
+      "key": "fusetime",
+      "section": "explosives",
+      "stock": {
+        "file": "default_weapon.theater",
+        "key": "explosives/grenade_anm14/fusetime",
+        "state": "set",
+        "value": 1.8
+      },
+      "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
+        "key": "explosives/grenade_anm14/fusetime",
+        "state": "set",
+        "value": 1.8
+      }
+    },
+    {
+      "definition": "grenade_c4",
+      "key": "detonatedamage",
+      "section": "explosives",
+      "stock": {
+        "file": "default_weapon.theater",
+        "key": "explosives/grenade_c4/detonatedamage",
+        "state": "set",
+        "value": 380
+      },
+      "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
+        "key": "explosives/grenade_c4/detonatedamage",
+        "state": "set",
+        "value": 380
+      }
+    },
+    {
+      "definition": "grenade_c4",
+      "key": "detonatedamageradius",
+      "section": "explosives",
+      "stock": {
+        "file": "default_weapon.theater",
+        "key": "explosives/grenade_c4/detonatedamageradius",
+        "state": "set",
+        "value": 1200
+      },
+      "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
+        "key": "explosives/grenade_c4/detonatedamageradius",
+        "state": "set",
+        "value": 1200
+      }
+    },
+    {
+      "definition": "grenade_c4",
+      "key": "detonatepenetrationradius",
+      "section": "explosives",
+      "stock": {
+        "file": "default_weapon.theater",
+        "key": "explosives/grenade_c4/detonatepenetrationradius",
+        "state": "set",
+        "value": 240
+      },
+      "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
+        "key": "explosives/grenade_c4/detonatepenetrationradius",
+        "state": "set",
+        "value": 240
+      }
+    },
+    {
+      "definition": "grenade_c4",
+      "key": "fusetime",
+      "section": "explosives",
+      "stock": {
+        "file": "default_weapon.theater",
+        "key": "explosives/grenade_c4/fusetime",
+        "state": "set",
+        "value": 0.5
+      },
+      "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
+        "key": "explosives/grenade_c4/fusetime",
+        "state": "set",
+        "value": 0.5
       }
     },
     {
@@ -180,11 +353,13 @@
       "key": "detonatedamage",
       "section": "explosives",
       "stock": {
+        "file": "default_weapon.theater",
         "key": "explosives/grenade_f1/detonatedamage",
         "state": "set",
         "value": 160
       },
       "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
         "key": "explosives/grenade_f1/detonatedamage",
         "state": "set",
         "value": 160
@@ -195,11 +370,13 @@
       "key": "detonatedamageradius",
       "section": "explosives",
       "stock": {
+        "file": "default_weapon.theater",
         "key": "explosives/grenade_f1/detonatedamageradius",
         "state": "set",
         "value": 750
       },
       "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
         "key": "explosives/grenade_f1/detonatedamageradius",
         "state": "set",
         "value": 750
@@ -210,11 +387,13 @@
       "key": "detonatepenetrationradius",
       "section": "explosives",
       "stock": {
+        "file": "default_weapon.theater",
         "key": "explosives/grenade_f1/detonatepenetrationradius",
         "state": "set",
         "value": 40
       },
       "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
         "key": "explosives/grenade_f1/detonatepenetrationradius",
         "state": "set",
         "value": 40
@@ -225,14 +404,220 @@
       "key": "fusetime",
       "section": "explosives",
       "stock": {
+        "file": "default_weapon.theater",
         "key": "explosives/grenade_f1/fusetime",
         "state": "set",
         "value": 4
       },
       "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
         "key": "explosives/grenade_f1/fusetime",
         "state": "set",
         "value": 4
+      }
+    },
+    {
+      "definition": "grenade_gp25_he",
+      "key": "detonatedamage",
+      "section": "explosives",
+      "stock": {
+        "file": "default_weapon.theater",
+        "key": "explosives/grenade_gp25_he/detonatedamage",
+        "state": "set",
+        "value": 170
+      },
+      "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
+        "key": "explosives/grenade_gp25_he/detonatedamage",
+        "state": "set",
+        "value": 170
+      }
+    },
+    {
+      "definition": "grenade_gp25_he",
+      "key": "detonatedamageradius",
+      "section": "explosives",
+      "stock": {
+        "file": "default_weapon.theater",
+        "key": "explosives/grenade_gp25_he/detonatedamageradius",
+        "state": "set",
+        "value": 600
+      },
+      "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
+        "key": "explosives/grenade_gp25_he/detonatedamageradius",
+        "state": "set",
+        "value": 600
+      }
+    },
+    {
+      "definition": "grenade_gp25_he",
+      "key": "detonatepenetrationradius",
+      "section": "explosives",
+      "stock": {
+        "file": "default_weapon.theater",
+        "key": "explosives/grenade_gp25_he/detonatepenetrationradius",
+        "state": "set",
+        "value": 40
+      },
+      "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
+        "key": "explosives/grenade_gp25_he/detonatepenetrationradius",
+        "state": "set",
+        "value": 40
+      }
+    },
+    {
+      "definition": "grenade_gp25_he",
+      "key": "fusetime",
+      "section": "explosives",
+      "stock": {
+        "file": "default_weapon.theater",
+        "key": "explosives/grenade_gp25_he/fusetime",
+        "state": "set",
+        "value": 0
+      },
+      "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
+        "key": "explosives/grenade_gp25_he/fusetime",
+        "state": "set",
+        "value": 0
+      }
+    },
+    {
+      "definition": "grenade_gp25_he",
+      "key": "rocketstartspeed",
+      "section": "explosives",
+      "stock": {
+        "file": "default_weapon.theater",
+        "key": "explosives/grenade_gp25_he/rocketstartspeed",
+        "state": "set",
+        "value": 3000
+      },
+      "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
+        "key": "explosives/grenade_gp25_he/rocketstartspeed",
+        "state": "set",
+        "value": 3000
+      }
+    },
+    {
+      "definition": "grenade_m18",
+      "key": "fusetime",
+      "section": "explosives",
+      "stock": {
+        "file": "default_weapon.theater",
+        "key": "explosives/grenade_m18/fusetime",
+        "state": "set",
+        "value": 3.5
+      },
+      "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
+        "key": "explosives/grenade_m18/fusetime",
+        "state": "set",
+        "value": 3.5
+      }
+    },
+    {
+      "definition": "grenade_m18",
+      "key": "rocketstartspeed",
+      "section": "explosives",
+      "stock": {
+        "file": "default_weapon.theater",
+        "key": "explosives/grenade_m18/rocketstartspeed",
+        "state": "set",
+        "value": 2500
+      },
+      "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
+        "key": "explosives/grenade_m18/rocketstartspeed",
+        "state": "set",
+        "value": 2500
+      }
+    },
+    {
+      "definition": "grenade_m203_he",
+      "key": "detonatedamage",
+      "section": "explosives",
+      "stock": {
+        "file": "default_weapon.theater",
+        "key": "explosives/grenade_m203_he/detonatedamage",
+        "state": "set",
+        "value": 170
+      },
+      "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
+        "key": "explosives/grenade_m203_he/detonatedamage",
+        "state": "set",
+        "value": 170
+      }
+    },
+    {
+      "definition": "grenade_m203_he",
+      "key": "detonatedamageradius",
+      "section": "explosives",
+      "stock": {
+        "file": "default_weapon.theater",
+        "key": "explosives/grenade_m203_he/detonatedamageradius",
+        "state": "set",
+        "value": 600
+      },
+      "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
+        "key": "explosives/grenade_m203_he/detonatedamageradius",
+        "state": "set",
+        "value": 600
+      }
+    },
+    {
+      "definition": "grenade_m203_he",
+      "key": "detonatepenetrationradius",
+      "section": "explosives",
+      "stock": {
+        "file": "default_weapon.theater",
+        "key": "explosives/grenade_m203_he/detonatepenetrationradius",
+        "state": "set",
+        "value": 40
+      },
+      "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
+        "key": "explosives/grenade_m203_he/detonatepenetrationradius",
+        "state": "set",
+        "value": 40
+      }
+    },
+    {
+      "definition": "grenade_m203_he",
+      "key": "fusetime",
+      "section": "explosives",
+      "stock": {
+        "file": "default_weapon.theater",
+        "key": "explosives/grenade_m203_he/fusetime",
+        "state": "set",
+        "value": 0
+      },
+      "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
+        "key": "explosives/grenade_m203_he/fusetime",
+        "state": "set",
+        "value": 0
+      }
+    },
+    {
+      "definition": "grenade_m203_he",
+      "key": "rocketstartspeed",
+      "section": "explosives",
+      "stock": {
+        "file": "default_weapon.theater",
+        "key": "explosives/grenade_m203_he/rocketstartspeed",
+        "state": "set",
+        "value": 3000
+      },
+      "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
+        "key": "explosives/grenade_m203_he/rocketstartspeed",
+        "state": "set",
+        "value": 3000
       }
     },
     {
@@ -261,11 +646,13 @@
       "key": "detonatedamage",
       "section": "explosives",
       "stock": {
+        "file": "default_weapon.theater",
         "key": "explosives/grenade_m67/detonatedamage",
         "state": "set",
         "value": 160
       },
       "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
         "key": "explosives/grenade_m67/detonatedamage",
         "state": "set",
         "value": 160
@@ -276,11 +663,13 @@
       "key": "detonatedamageradius",
       "section": "explosives",
       "stock": {
+        "file": "default_weapon.theater",
         "key": "explosives/grenade_m67/detonatedamageradius",
         "state": "set",
         "value": 750
       },
       "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
         "key": "explosives/grenade_m67/detonatedamageradius",
         "state": "set",
         "value": 750
@@ -291,11 +680,13 @@
       "key": "detonatepenetrationradius",
       "section": "explosives",
       "stock": {
+        "file": "default_weapon.theater",
         "key": "explosives/grenade_m67/detonatepenetrationradius",
         "state": "set",
         "value": 40
       },
       "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
         "key": "explosives/grenade_m67/detonatepenetrationradius",
         "state": "set",
         "value": 40
@@ -306,14 +697,220 @@
       "key": "fusetime",
       "section": "explosives",
       "stock": {
+        "file": "default_weapon.theater",
         "key": "explosives/grenade_m67/fusetime",
         "state": "set",
         "value": 4
       },
       "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
         "key": "explosives/grenade_m67/fusetime",
         "state": "set",
         "value": 4
+      }
+    },
+    {
+      "definition": "grenade_m84",
+      "key": "detonatedamage",
+      "section": "explosives",
+      "stock": {
+        "file": "default_weapon.theater",
+        "key": "explosives/grenade_m84/detonatedamage",
+        "state": "set",
+        "value": 6
+      },
+      "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
+        "key": "explosives/grenade_m84/detonatedamage",
+        "state": "set",
+        "value": 6
+      }
+    },
+    {
+      "definition": "grenade_m84",
+      "key": "detonatedamageradius",
+      "section": "explosives",
+      "stock": {
+        "file": "default_weapon.theater",
+        "key": "explosives/grenade_m84/detonatedamageradius",
+        "state": "set",
+        "value": 1500
+      },
+      "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
+        "key": "explosives/grenade_m84/detonatedamageradius",
+        "state": "set",
+        "value": 1500
+      }
+    },
+    {
+      "definition": "grenade_m84",
+      "key": "fusetime",
+      "section": "explosives",
+      "stock": {
+        "file": "default_weapon.theater",
+        "key": "explosives/grenade_m84/fusetime",
+        "state": "set",
+        "value": 1.8
+      },
+      "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
+        "key": "explosives/grenade_m84/fusetime",
+        "state": "set",
+        "value": 1.8
+      }
+    },
+    {
+      "definition": "grenade_molotov",
+      "key": "cookable",
+      "section": "explosives",
+      "stock": {
+        "file": "default_weapon.theater",
+        "key": "explosives/grenade_molotov/cookable",
+        "state": "set",
+        "value": 0
+      },
+      "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
+        "key": "explosives/grenade_molotov/cookable",
+        "state": "set",
+        "value": 0
+      }
+    },
+    {
+      "definition": "grenade_molotov",
+      "key": "detonatedamage",
+      "section": "explosives",
+      "stock": {
+        "file": "default_weapon.theater",
+        "key": "explosives/grenade_molotov/detonatedamage",
+        "state": "set",
+        "value": 100
+      },
+      "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
+        "key": "explosives/grenade_molotov/detonatedamage",
+        "state": "set",
+        "value": 100
+      }
+    },
+    {
+      "definition": "grenade_molotov",
+      "key": "detonatedamageradius",
+      "section": "explosives",
+      "stock": {
+        "file": "default_weapon.theater",
+        "key": "explosives/grenade_molotov/detonatedamageradius",
+        "state": "set",
+        "value": 240
+      },
+      "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
+        "key": "explosives/grenade_molotov/detonatedamageradius",
+        "state": "set",
+        "value": 240
+      }
+    },
+    {
+      "definition": "grenade_molotov",
+      "key": "detonatepenetrationradius",
+      "section": "explosives",
+      "stock": {
+        "file": "default_weapon.theater",
+        "key": "explosives/grenade_molotov/detonatepenetrationradius",
+        "state": "set",
+        "value": 0
+      },
+      "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
+        "key": "explosives/grenade_molotov/detonatepenetrationradius",
+        "state": "set",
+        "value": 0
+      }
+    },
+    {
+      "definition": "grenade_molotov",
+      "key": "fusetime",
+      "section": "explosives",
+      "stock": {
+        "file": "default_weapon.theater",
+        "key": "explosives/grenade_molotov/fusetime",
+        "state": "set",
+        "value": 0
+      },
+      "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
+        "key": "explosives/grenade_molotov/fusetime",
+        "state": "set",
+        "value": 0
+      }
+    },
+    {
+      "definition": "rocket_rpg7",
+      "key": "detonatedamage",
+      "section": "explosives",
+      "stock": {
+        "file": "default_weapon.theater",
+        "key": "explosives/rocket_rpg7/detonatedamage",
+        "state": "set",
+        "value": 230
+      },
+      "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
+        "key": "explosives/rocket_rpg7/detonatedamage",
+        "state": "set",
+        "value": 230
+      }
+    },
+    {
+      "definition": "rocket_rpg7",
+      "key": "detonatedamageradius",
+      "section": "explosives",
+      "stock": {
+        "file": "default_weapon.theater",
+        "key": "explosives/rocket_rpg7/detonatedamageradius",
+        "state": "set",
+        "value": 1000
+      },
+      "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
+        "key": "explosives/rocket_rpg7/detonatedamageradius",
+        "state": "set",
+        "value": 1000
+      }
+    },
+    {
+      "definition": "rocket_rpg7",
+      "key": "detonatepenetrationradius",
+      "section": "explosives",
+      "stock": {
+        "file": "default_weapon.theater",
+        "key": "explosives/rocket_rpg7/detonatepenetrationradius",
+        "state": "set",
+        "value": 200
+      },
+      "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
+        "key": "explosives/rocket_rpg7/detonatepenetrationradius",
+        "state": "set",
+        "value": 200
+      }
+    },
+    {
+      "definition": "rocket_rpg7",
+      "key": "rocketstartspeed",
+      "section": "explosives",
+      "stock": {
+        "file": "default_weapon.theater",
+        "key": "explosives/rocket_rpg7/rocketstartspeed",
+        "state": "set",
+        "value": 200
+      },
+      "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
+        "key": "explosives/rocket_rpg7/rocketstartspeed",
+        "state": "set",
+        "value": 200
       }
     },
     {
@@ -342,11 +939,13 @@
       "key": "speed/frac_back_move",
       "section": "player",
       "stock": {
+        "file": "base_player.theater",
         "key": "player_settings/speed/frac_back_move",
         "state": "set",
         "value": 0.65
       },
       "tug": {
+        "file": "theater_tug_39_base_player.theater",
         "key": "player_settings/speed/frac_back_move",
         "state": "set",
         "value": 0.65
@@ -357,11 +956,13 @@
       "key": "speed/frac_side_move",
       "section": "player",
       "stock": {
+        "file": "base_player.theater",
         "key": "player_settings/speed/frac_side_move",
         "state": "set",
         "value": 0.6
       },
       "tug": {
+        "file": "theater_tug_39_base_player.theater",
         "key": "player_settings/speed/frac_side_move",
         "state": "set",
         "value": 0.6
@@ -372,11 +973,13 @@
       "key": "speed/speed_crouch_run",
       "section": "player",
       "stock": {
+        "file": "base_player.theater",
         "key": "player_settings/speed/speed_crouch_run",
         "state": "set",
         "value": 108
       },
       "tug": {
+        "file": "theater_tug_39_base_player.theater",
         "key": "player_settings/speed/speed_crouch_run",
         "state": "set",
         "value": 108
@@ -387,11 +990,13 @@
       "key": "speed/speed_crouch_walk",
       "section": "player",
       "stock": {
+        "file": "base_player.theater",
         "key": "player_settings/speed/speed_crouch_walk",
         "state": "set",
         "value": 46
       },
       "tug": {
+        "file": "theater_tug_39_base_player.theater",
         "key": "player_settings/speed/speed_crouch_walk",
         "state": "set",
         "value": 46
@@ -402,11 +1007,13 @@
       "key": "speed/speed_prone",
       "section": "player",
       "stock": {
+        "file": "base_player.theater",
         "key": "player_settings/speed/speed_prone",
         "state": "set",
         "value": 54
       },
       "tug": {
+        "file": "theater_tug_39_base_player.theater",
         "key": "player_settings/speed/speed_prone",
         "state": "set",
         "value": 54
@@ -417,11 +1024,13 @@
       "key": "speed/speed_run",
       "section": "player",
       "stock": {
+        "file": "base_player.theater",
         "key": "player_settings/speed/speed_run",
         "state": "set",
         "value": 170
       },
       "tug": {
+        "file": "theater_tug_39_base_player.theater",
         "key": "player_settings/speed/speed_run",
         "state": "set",
         "value": 170
@@ -432,11 +1041,13 @@
       "key": "speed/speed_sprint",
       "section": "player",
       "stock": {
+        "file": "base_player.theater",
         "key": "player_settings/speed/speed_sprint",
         "state": "set",
         "value": 288
       },
       "tug": {
+        "file": "theater_tug_39_base_player.theater",
         "key": "player_settings/speed/speed_sprint",
         "state": "set",
         "value": 288
@@ -447,11 +1058,13 @@
       "key": "speed/speed_walk",
       "section": "player",
       "stock": {
+        "file": "base_player.theater",
         "key": "player_settings/speed/speed_walk",
         "state": "set",
         "value": 80
       },
       "tug": {
+        "file": "theater_tug_39_base_player.theater",
         "key": "player_settings/speed/speed_walk",
         "state": "set",
         "value": 80
@@ -462,11 +1075,13 @@
       "key": "suppression/suppression_recovery_rate",
       "section": "player",
       "stock": {
+        "file": "base_player.theater",
         "key": "player_settings/suppression/suppression_recovery_rate",
         "state": "set",
         "value": 25
       },
       "tug": {
+        "file": "theater_tug_39_base_player.theater",
         "key": "player_settings/suppression/suppression_recovery_rate",
         "state": "set",
         "value": 25
@@ -477,11 +1092,13 @@
       "key": "suppression/suppression_resistance",
       "section": "player",
       "stock": {
+        "file": "base_player.theater",
         "key": "player_settings/suppression/suppression_resistance",
         "state": "set",
         "value": 0.15
       },
       "tug": {
+        "file": "theater_tug_39_base_player.theater",
         "key": "player_settings/suppression/suppression_resistance",
         "state": "set",
         "value": 0.15
@@ -492,11 +1109,13 @@
       "key": "carry",
       "section": "weapon_ammo",
       "stock": {
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_m27/carry",
         "state": "set",
         "value": 6
       },
       "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
         "key": "ammo/556_m27/carry",
         "state": "set",
         "value": 6
@@ -507,11 +1126,13 @@
       "key": "magsize",
       "section": "weapon_ammo",
       "stock": {
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_m27/magsize",
         "state": "set",
         "value": 200
       },
       "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
         "key": "ammo/556_m27/magsize",
         "state": "set",
         "value": 200
@@ -522,11 +1143,13 @@
       "key": "suppressionincrement",
       "section": "weapon_ammo",
       "stock": {
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_m27/suppressionincrement",
         "state": "set",
         "value": 50
       },
       "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
         "key": "ammo/556_m27/suppressionincrement",
         "state": "set",
         "value": 50
@@ -537,11 +1160,13 @@
       "key": "carry",
       "section": "weapon_ammo",
       "stock": {
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x51mm/carry",
         "state": "set",
         "value": 120
       },
       "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
         "key": "ammo/762x51mm/carry",
         "state": "set",
         "value": 120
@@ -552,11 +1177,13 @@
       "key": "magsize",
       "section": "weapon_ammo",
       "stock": {
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x51mm/magsize",
         "state": "set",
         "value": 30
       },
       "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
         "key": "ammo/762x51mm/magsize",
         "state": "set",
         "value": 30
@@ -567,11 +1194,13 @@
       "key": "suppressionincrement",
       "section": "weapon_ammo",
       "stock": {
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x51mm/suppressionincrement",
         "state": "set",
         "value": 90
       },
       "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
         "key": "ammo/762x51mm/suppressionincrement",
         "state": "set",
         "value": 90
@@ -582,11 +1211,13 @@
       "key": "carry",
       "section": "weapon_ammo",
       "stock": {
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_stanag_m4/carry",
         "state": "set",
         "value": 12
       },
       "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
         "key": "ammo/556_stanag_m4/carry",
         "state": "set",
         "value": 12
@@ -597,11 +1228,13 @@
       "key": "magsize",
       "section": "weapon_ammo",
       "stock": {
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_stanag_m4/magsize",
         "state": "set",
         "value": 30
       },
       "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
         "key": "ammo/556_stanag_m4/magsize",
         "state": "set",
         "value": 30
@@ -612,11 +1245,13 @@
       "key": "suppressionincrement",
       "section": "weapon_ammo",
       "stock": {
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_stanag_m4/suppressionincrement",
         "state": "set",
         "value": 50
       },
       "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
         "key": "ammo/556_stanag_m4/suppressionincrement",
         "state": "set",
         "value": 50
@@ -627,11 +1262,13 @@
       "key": "carry",
       "section": "weapon_ammo",
       "stock": {
+        "file": "base_common_ammo.theater",
         "key": "ammo/buckshot/carry",
         "state": "set",
         "value": 72
       },
       "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
         "key": "ammo/4buckshot/carry",
         "state": "set",
         "value": 72
@@ -642,11 +1279,13 @@
       "key": "magsize",
       "section": "weapon_ammo",
       "stock": {
+        "file": "base_common_ammo.theater",
         "key": "ammo/buckshot/magsize",
         "state": "set",
         "value": 30
       },
       "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
         "key": "ammo/4buckshot/magsize",
         "state": "set",
         "value": 30
@@ -657,11 +1296,13 @@
       "key": "suppressionincrement",
       "section": "weapon_ammo",
       "stock": {
+        "file": "base_common_ammo.theater",
         "key": "ammo/buckshot/suppressionincrement",
         "state": "set",
         "value": 60
       },
       "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
         "key": "ammo/4buckshot/suppressionincrement",
         "state": "set",
         "value": 80
@@ -672,11 +1313,13 @@
       "key": "carry",
       "section": "weapon_ammo",
       "stock": {
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x54mm/carry",
         "state": "set",
         "value": 120
       },
       "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
         "key": "ammo/762x54mm/carry",
         "state": "set",
         "value": 120
@@ -687,11 +1330,13 @@
       "key": "magsize",
       "section": "weapon_ammo",
       "stock": {
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x54mm/magsize",
         "state": "set",
         "value": 30
       },
       "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
         "key": "ammo/762x54mm/magsize",
         "state": "set",
         "value": 30
@@ -702,11 +1347,13 @@
       "key": "suppressionincrement",
       "section": "weapon_ammo",
       "stock": {
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x54mm/suppressionincrement",
         "state": "set",
         "value": 90
       },
       "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
         "key": "ammo/762x54mm/suppressionincrement",
         "state": "set",
         "value": 90
@@ -717,11 +1364,13 @@
       "key": "carry",
       "section": "weapon_ammo",
       "stock": {
+        "file": "base_common_ammo.theater",
         "key": "ammo/buckshot/carry",
         "state": "set",
         "value": 72
       },
       "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
         "key": "ammo/4buckshot/carry",
         "state": "set",
         "value": 72
@@ -732,11 +1381,13 @@
       "key": "magsize",
       "section": "weapon_ammo",
       "stock": {
+        "file": "base_common_ammo.theater",
         "key": "ammo/buckshot/magsize",
         "state": "set",
         "value": 30
       },
       "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
         "key": "ammo/4buckshot/magsize",
         "state": "set",
         "value": 30
@@ -747,11 +1398,13 @@
       "key": "suppressionincrement",
       "section": "weapon_ammo",
       "stock": {
+        "file": "base_common_ammo.theater",
         "key": "ammo/buckshot/suppressionincrement",
         "state": "set",
         "value": 60
       },
       "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
         "key": "ammo/4buckshot/suppressionincrement",
         "state": "set",
         "value": 80
@@ -762,11 +1415,13 @@
       "key": "carry",
       "section": "weapon_ammo",
       "stock": {
+        "file": "base_common_ammo.theater",
         "key": "ammo/45acp/carry",
         "state": "set",
         "value": 12
       },
       "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
         "key": "ammo/45acp/carry",
         "state": "set",
         "value": 12
@@ -777,11 +1432,13 @@
       "key": "magsize",
       "section": "weapon_ammo",
       "stock": {
+        "file": "base_common_ammo.theater",
         "key": "ammo/45acp/magsize",
         "state": "set",
         "value": 25
       },
       "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
         "key": "ammo/45acp/magsize",
         "state": "set",
         "value": 25
@@ -792,11 +1449,13 @@
       "key": "suppressionincrement",
       "section": "weapon_ammo",
       "stock": {
+        "file": "base_common_ammo.theater",
         "key": "ammo/45acp/suppressionincrement",
         "state": "set",
         "value": 30
       },
       "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
         "key": "ammo/45acp/suppressionincrement",
         "state": "set",
         "value": 30
@@ -807,11 +1466,13 @@
       "key": "ammo_clip/clip_default",
       "section": "weapons",
       "stock": {
+        "file": "default_weapon.theater",
         "key": "weapons/weapon_m249/ammo_clip/clip_default",
         "state": "set",
         "value": 1
       },
       "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
         "key": "weapons/weapon_m249/ammo_clip/clip_default",
         "state": "set",
         "value": 3
@@ -822,11 +1483,13 @@
       "key": "ammo_clip/clip_max_rounds",
       "section": "weapons",
       "stock": {
+        "file": "default_weapon.theater",
         "key": "weapons/weapon_m249/ammo_clip/clip_max_rounds",
         "state": "set",
         "value": 200
       },
       "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
         "key": "weapons/weapon_m249/ammo_clip/clip_max_rounds",
         "state": "set",
         "value": 200
@@ -837,11 +1500,13 @@
       "key": "ballistics/bulletcount",
       "section": "weapons",
       "stock": {
+        "file": "default_weapon.theater",
         "key": "weapons/weapon_m249/ballistics/bulletcount",
         "state": "set",
         "value": 1
       },
       "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
         "key": "weapons/weapon_m249/ballistics/bulletcount",
         "state": "set",
         "value": 1
@@ -852,11 +1517,13 @@
       "key": "ballistics/maxrange",
       "section": "weapons",
       "stock": {
+        "file": "default_weapon.theater",
         "key": "weapons/weapon_m249/ballistics/maxrange",
         "state": "set",
         "value": 8000
       },
       "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
         "key": "weapons/weapon_m249/ballistics/maxrange",
         "state": "set",
         "value": 8000
@@ -867,6 +1534,7 @@
       "key": "ballistics/spread",
       "section": "weapons",
       "stock": {
+        "file": "default_weapon.theater",
         "key": "weapons/weapon_m249/ballistics/spread",
         "state": "set",
         "value": [
@@ -876,6 +1544,7 @@
         ]
       },
       "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
         "key": "weapons/weapon_m249/ballistics/spread",
         "state": "set",
         "value": [
@@ -890,11 +1559,13 @@
       "key": "rounds_per_minute",
       "section": "weapons",
       "stock": {
+        "file": "default_weapon.theater",
         "key": "weapons/weapon_m249/rounds_per_minute",
         "state": "set",
         "value": 775
       },
       "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
         "key": "weapons/weapon_m249/rounds_per_minute",
         "state": "set",
         "value": 775
@@ -905,11 +1576,13 @@
       "key": "sway/sway_radius_crouch_frac",
       "section": "weapons",
       "stock": {
+        "file": "base_weapon.theater",
         "key": "weapons/weapon_m249/sway/sway_radius_crouch_frac",
         "state": "set",
         "value": 0.4
       },
       "tug": {
+        "file": "theater_tug_39_base_weapon.theater",
         "key": "weapons/weapon_m249/sway/sway_radius_crouch_frac",
         "state": "set",
         "value": 0.4
@@ -920,11 +1593,13 @@
       "key": "sway/sway_radius_stand_frac",
       "section": "weapons",
       "stock": {
+        "file": "base_weapon.theater",
         "key": "weapons/weapon_m249/sway/sway_radius_stand_frac",
         "state": "set",
         "value": 1
       },
       "tug": {
+        "file": "theater_tug_39_base_weapon.theater",
         "key": "weapons/weapon_m249/sway/sway_radius_stand_frac",
         "state": "set",
         "value": 1
@@ -935,11 +1610,13 @@
       "key": "ammo_clip/clip_default",
       "section": "weapons",
       "stock": {
+        "file": "default_weapon.theater",
         "key": "weapons/weapon_m40a1/ammo_clip/clip_default",
         "state": "set",
         "value": 15
       },
       "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
         "key": "weapons/weapon_m40a1/ammo_clip/clip_default",
         "state": "set",
         "value": 15
@@ -950,11 +1627,13 @@
       "key": "ammo_clip/clip_max_rounds",
       "section": "weapons",
       "stock": {
+        "file": "default_weapon.theater",
         "key": "weapons/weapon_m40a1/ammo_clip/clip_max_rounds",
         "state": "set",
         "value": 5
       },
       "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
         "key": "weapons/weapon_m40a1/ammo_clip/clip_max_rounds",
         "state": "set",
         "value": 5
@@ -965,11 +1644,13 @@
       "key": "ballistics/bulletcount",
       "section": "weapons",
       "stock": {
+        "file": "default_weapon.theater",
         "key": "weapons/weapon_m40a1/ballistics/bulletcount",
         "state": "set",
         "value": 1
       },
       "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
         "key": "weapons/weapon_m40a1/ballistics/bulletcount",
         "state": "set",
         "value": 1
@@ -980,11 +1661,13 @@
       "key": "ballistics/maxrange",
       "section": "weapons",
       "stock": {
+        "file": "default_weapon.theater",
         "key": "weapons/weapon_m40a1/ballistics/maxrange",
         "state": "set",
         "value": 40000
       },
       "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
         "key": "weapons/weapon_m40a1/ballistics/maxrange",
         "state": "set",
         "value": 40000
@@ -995,6 +1678,7 @@
       "key": "ballistics/spread",
       "section": "weapons",
       "stock": {
+        "file": "default_weapon.theater",
         "key": "weapons/weapon_m40a1/ballistics/spread",
         "state": "set",
         "value": [
@@ -1004,6 +1688,7 @@
         ]
       },
       "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
         "key": "weapons/weapon_m40a1/ballistics/spread",
         "state": "set",
         "value": [
@@ -1039,11 +1724,13 @@
       "key": "sway/sway_radius_crouch_frac",
       "section": "weapons",
       "stock": {
+        "file": "base_weapon.theater",
         "key": "weapons/weapon_m40a1/sway/sway_radius_crouch_frac",
         "state": "set",
         "value": 0.4
       },
       "tug": {
+        "file": "theater_tug_39_base_weapon.theater",
         "key": "weapons/weapon_m40a1/sway/sway_radius_crouch_frac",
         "state": "set",
         "value": 0.4
@@ -1054,11 +1741,13 @@
       "key": "sway/sway_radius_stand_frac",
       "section": "weapons",
       "stock": {
+        "file": "base_weapon.theater",
         "key": "weapons/weapon_m40a1/sway/sway_radius_stand_frac",
         "state": "set",
         "value": 1
       },
       "tug": {
+        "file": "theater_tug_39_base_weapon.theater",
         "key": "weapons/weapon_m40a1/sway/sway_radius_stand_frac",
         "state": "set",
         "value": 1
@@ -1069,11 +1758,13 @@
       "key": "ammo_clip/clip_default",
       "section": "weapons",
       "stock": {
+        "file": "default_weapon.theater",
         "key": "weapons/weapon_m4a1/ammo_clip/clip_default",
         "state": "set",
         "value": 3
       },
       "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
         "key": "weapons/weapon_m4a1/ammo_clip/clip_default",
         "state": "set",
         "value": 4
@@ -1084,11 +1775,13 @@
       "key": "ammo_clip/clip_max_rounds",
       "section": "weapons",
       "stock": {
+        "file": "default_weapon.theater",
         "key": "weapons/weapon_m4a1/ammo_clip/clip_max_rounds",
         "state": "set",
         "value": 30
       },
       "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
         "key": "weapons/weapon_m4a1/ammo_clip/clip_max_rounds",
         "state": "set",
         "value": 30
@@ -1099,11 +1792,13 @@
       "key": "ballistics/bulletcount",
       "section": "weapons",
       "stock": {
+        "file": "default_weapon.theater",
         "key": "weapons/weapon_m4a1/ballistics/bulletcount",
         "state": "set",
         "value": 1
       },
       "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
         "key": "weapons/weapon_m4a1/ballistics/bulletcount",
         "state": "set",
         "value": 1
@@ -1114,11 +1809,13 @@
       "key": "ballistics/maxrange",
       "section": "weapons",
       "stock": {
+        "file": "default_weapon.theater",
         "key": "weapons/weapon_m4a1/ballistics/maxrange",
         "state": "set",
         "value": 10000
       },
       "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
         "key": "weapons/weapon_m4a1/ballistics/maxrange",
         "state": "set",
         "value": 10000
@@ -1129,6 +1826,7 @@
       "key": "ballistics/spread",
       "section": "weapons",
       "stock": {
+        "file": "default_weapon.theater",
         "key": "weapons/weapon_m4a1/ballistics/spread",
         "state": "set",
         "value": [
@@ -1138,6 +1836,7 @@
         ]
       },
       "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
         "key": "weapons/weapon_m4a1/ballistics/spread",
         "state": "set",
         "value": [
@@ -1152,11 +1851,13 @@
       "key": "rounds_per_minute",
       "section": "weapons",
       "stock": {
+        "file": "default_weapon.theater",
         "key": "weapons/weapon_m4a1/rounds_per_minute",
         "state": "set",
         "value": 740
       },
       "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
         "key": "weapons/weapon_m4a1/rounds_per_minute",
         "state": "set",
         "value": 740
@@ -1167,11 +1868,13 @@
       "key": "sway/sway_radius_crouch_frac",
       "section": "weapons",
       "stock": {
+        "file": "base_weapon.theater",
         "key": "weapons/weapon_m4a1/sway/sway_radius_crouch_frac",
         "state": "set",
         "value": 0.4
       },
       "tug": {
+        "file": "theater_tug_39_base_weapon.theater",
         "key": "weapons/weapon_m4a1/sway/sway_radius_crouch_frac",
         "state": "set",
         "value": 0.4
@@ -1182,11 +1885,13 @@
       "key": "sway/sway_radius_stand_frac",
       "section": "weapons",
       "stock": {
+        "file": "base_weapon.theater",
         "key": "weapons/weapon_m4a1/sway/sway_radius_stand_frac",
         "state": "set",
         "value": 1
       },
       "tug": {
+        "file": "theater_tug_39_base_weapon.theater",
         "key": "weapons/weapon_m4a1/sway/sway_radius_stand_frac",
         "state": "set",
         "value": 1
@@ -1197,11 +1902,13 @@
       "key": "ammo_clip/clip_default",
       "section": "weapons",
       "stock": {
+        "file": "default_weapon.theater",
         "key": "weapons/weapon_m590/ammo_clip/clip_default",
         "state": "set",
         "value": 24
       },
       "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
         "key": "weapons/weapon_m590/ammo_clip/clip_default",
         "state": "set",
         "value": 24
@@ -1212,11 +1919,13 @@
       "key": "ammo_clip/clip_max_rounds",
       "section": "weapons",
       "stock": {
+        "file": "default_weapon.theater",
         "key": "weapons/weapon_m590/ammo_clip/clip_max_rounds",
         "state": "set",
         "value": 8
       },
       "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
         "key": "weapons/weapon_m590/ammo_clip/clip_max_rounds",
         "state": "set",
         "value": 8
@@ -1248,11 +1957,13 @@
       "key": "ballistics/maxrange",
       "section": "weapons",
       "stock": {
+        "file": "default_weapon.theater",
         "key": "weapons/weapon_m590/ballistics/maxrange",
         "state": "set",
         "value": 3000
       },
       "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
         "key": "weapons/weapon_m590/ballistics/maxrange",
         "state": "set",
         "value": 3000
@@ -1263,6 +1974,7 @@
       "key": "ballistics/spread",
       "section": "weapons",
       "stock": {
+        "file": "default_weapon.theater",
         "key": "weapons/weapon_m590/ballistics/spread",
         "state": "set",
         "value": [
@@ -1272,6 +1984,7 @@
         ]
       },
       "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
         "key": "weapons/weapon_m590/ballistics/spread",
         "state": "set",
         "value": [
@@ -1307,11 +2020,13 @@
       "key": "sway/sway_radius_crouch_frac",
       "section": "weapons",
       "stock": {
+        "file": "base_weapon.theater",
         "key": "weapons/weapon_m590/sway/sway_radius_crouch_frac",
         "state": "set",
         "value": 0.4
       },
       "tug": {
+        "file": "theater_tug_39_base_weapon.theater",
         "key": "weapons/weapon_m590/sway/sway_radius_crouch_frac",
         "state": "set",
         "value": 0.4
@@ -1322,14 +2037,33 @@
       "key": "sway/sway_radius_stand_frac",
       "section": "weapons",
       "stock": {
+        "file": "base_weapon.theater",
         "key": "weapons/weapon_m590/sway/sway_radius_stand_frac",
         "state": "set",
         "value": 1
       },
       "tug": {
+        "file": "theater_tug_39_base_weapon.theater",
         "key": "weapons/weapon_m590/sway/sway_radius_stand_frac",
         "state": "set",
         "value": 1
+      }
+    },
+    {
+      "definition": "weapon_m67",
+      "key": "explosives/grenadethrowspeed",
+      "section": "weapons",
+      "stock": {
+        "file": "base_weapon.theater",
+        "key": "weapons/weapon_m67/explosives/grenadethrowspeed",
+        "state": "set",
+        "value": 1000
+      },
+      "tug": {
+        "file": "theater_tug_39_base_weapon.theater",
+        "key": "weapons/weapon_m67/explosives/grenadethrowspeed",
+        "state": "set",
+        "value": 1000
       }
     },
     {
@@ -1337,11 +2071,13 @@
       "key": "ammo_clip/clip_default",
       "section": "weapons",
       "stock": {
+        "file": "default_weapon.theater",
         "key": "weapons/weapon_mosin/ammo_clip/clip_default",
         "state": "set",
         "value": 15
       },
       "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
         "key": "weapons/weapon_mosin/ammo_clip/clip_default",
         "state": "set",
         "value": 15
@@ -1352,11 +2088,13 @@
       "key": "ammo_clip/clip_max_rounds",
       "section": "weapons",
       "stock": {
+        "file": "default_weapon.theater",
         "key": "weapons/weapon_mosin/ammo_clip/clip_max_rounds",
         "state": "set",
         "value": 5
       },
       "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
         "key": "weapons/weapon_mosin/ammo_clip/clip_max_rounds",
         "state": "set",
         "value": 5
@@ -1367,11 +2105,13 @@
       "key": "ballistics/bulletcount",
       "section": "weapons",
       "stock": {
+        "file": "default_weapon.theater",
         "key": "weapons/weapon_mosin/ballistics/bulletcount",
         "state": "set",
         "value": 1
       },
       "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
         "key": "weapons/weapon_mosin/ballistics/bulletcount",
         "state": "set",
         "value": 1
@@ -1382,11 +2122,13 @@
       "key": "ballistics/maxrange",
       "section": "weapons",
       "stock": {
+        "file": "default_weapon.theater",
         "key": "weapons/weapon_mosin/ballistics/maxrange",
         "state": "set",
         "value": 20000
       },
       "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
         "key": "weapons/weapon_mosin/ballistics/maxrange",
         "state": "set",
         "value": 20000
@@ -1397,6 +2139,7 @@
       "key": "ballistics/spread",
       "section": "weapons",
       "stock": {
+        "file": "default_weapon.theater",
         "key": "weapons/weapon_mosin/ballistics/spread",
         "state": "set",
         "value": [
@@ -1406,6 +2149,7 @@
         ]
       },
       "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
         "key": "weapons/weapon_mosin/ballistics/spread",
         "state": "set",
         "value": [
@@ -1441,11 +2185,13 @@
       "key": "sway/sway_radius_crouch_frac",
       "section": "weapons",
       "stock": {
+        "file": "base_weapon.theater",
         "key": "weapons/weapon_mosin/sway/sway_radius_crouch_frac",
         "state": "set",
         "value": 0.4
       },
       "tug": {
+        "file": "theater_tug_39_base_weapon.theater",
         "key": "weapons/weapon_mosin/sway/sway_radius_crouch_frac",
         "state": "set",
         "value": 0.4
@@ -1456,11 +2202,13 @@
       "key": "sway/sway_radius_stand_frac",
       "section": "weapons",
       "stock": {
+        "file": "base_weapon.theater",
         "key": "weapons/weapon_mosin/sway/sway_radius_stand_frac",
         "state": "set",
         "value": 1
       },
       "tug": {
+        "file": "theater_tug_39_base_weapon.theater",
         "key": "weapons/weapon_mosin/sway/sway_radius_stand_frac",
         "state": "set",
         "value": 1
@@ -1471,11 +2219,13 @@
       "key": "ammo_clip/clip_default",
       "section": "weapons",
       "stock": {
+        "file": "default_weapon.theater",
         "key": "weapons/weapon_toz/ammo_clip/clip_default",
         "state": "set",
         "value": 18
       },
       "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
         "key": "weapons/weapon_toz/ammo_clip/clip_default",
         "state": "set",
         "value": 18
@@ -1486,11 +2236,13 @@
       "key": "ammo_clip/clip_max_rounds",
       "section": "weapons",
       "stock": {
+        "file": "default_weapon.theater",
         "key": "weapons/weapon_toz/ammo_clip/clip_max_rounds",
         "state": "set",
         "value": 6
       },
       "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
         "key": "weapons/weapon_toz/ammo_clip/clip_max_rounds",
         "state": "set",
         "value": 6
@@ -1522,11 +2274,13 @@
       "key": "ballistics/maxrange",
       "section": "weapons",
       "stock": {
+        "file": "default_weapon.theater",
         "key": "weapons/weapon_toz/ballistics/maxrange",
         "state": "set",
         "value": 5000
       },
       "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
         "key": "weapons/weapon_toz/ballistics/maxrange",
         "state": "set",
         "value": 1500
@@ -1537,6 +2291,7 @@
       "key": "ballistics/spread",
       "section": "weapons",
       "stock": {
+        "file": "default_weapon.theater",
         "key": "weapons/weapon_toz/ballistics/spread",
         "state": "set",
         "value": [
@@ -1546,6 +2301,7 @@
         ]
       },
       "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
         "key": "weapons/weapon_toz/ballistics/spread",
         "state": "set",
         "value": [
@@ -1581,11 +2337,13 @@
       "key": "sway/sway_radius_crouch_frac",
       "section": "weapons",
       "stock": {
+        "file": "base_weapon.theater",
         "key": "weapons/weapon_toz/sway/sway_radius_crouch_frac",
         "state": "set",
         "value": 0.4
       },
       "tug": {
+        "file": "theater_tug_39_base_weapon.theater",
         "key": "weapons/weapon_toz/sway/sway_radius_crouch_frac",
         "state": "set",
         "value": 0.4
@@ -1596,11 +2354,13 @@
       "key": "sway/sway_radius_stand_frac",
       "section": "weapons",
       "stock": {
+        "file": "base_weapon.theater",
         "key": "weapons/weapon_toz/sway/sway_radius_stand_frac",
         "state": "set",
         "value": 1
       },
       "tug": {
+        "file": "theater_tug_39_base_weapon.theater",
         "key": "weapons/weapon_toz/sway/sway_radius_stand_frac",
         "state": "set",
         "value": 1
@@ -1611,11 +2371,13 @@
       "key": "ammo_clip/clip_default",
       "section": "weapons",
       "stock": {
+        "file": "default_weapon.theater",
         "key": "weapons/weapon_ump45/ammo_clip/clip_default",
         "state": "set",
         "value": 3
       },
       "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
         "key": "weapons/weapon_ump45/ammo_clip/clip_default",
         "state": "set",
         "value": 4
@@ -1626,11 +2388,13 @@
       "key": "ammo_clip/clip_max_rounds",
       "section": "weapons",
       "stock": {
+        "file": "default_weapon.theater",
         "key": "weapons/weapon_ump45/ammo_clip/clip_max_rounds",
         "state": "set",
         "value": 25
       },
       "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
         "key": "weapons/weapon_ump45/ammo_clip/clip_max_rounds",
         "state": "set",
         "value": 25
@@ -1641,11 +2405,13 @@
       "key": "ballistics/bulletcount",
       "section": "weapons",
       "stock": {
+        "file": "default_weapon.theater",
         "key": "weapons/weapon_ump45/ballistics/bulletcount",
         "state": "set",
         "value": 1
       },
       "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
         "key": "weapons/weapon_ump45/ballistics/bulletcount",
         "state": "set",
         "value": 1
@@ -1656,11 +2422,13 @@
       "key": "ballistics/maxrange",
       "section": "weapons",
       "stock": {
+        "file": "default_weapon.theater",
         "key": "weapons/weapon_ump45/ballistics/maxrange",
         "state": "set",
         "value": 8000
       },
       "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
         "key": "weapons/weapon_ump45/ballistics/maxrange",
         "state": "set",
         "value": 8000
@@ -1671,6 +2439,7 @@
       "key": "ballistics/spread",
       "section": "weapons",
       "stock": {
+        "file": "default_weapon.theater",
         "key": "weapons/weapon_ump45/ballistics/spread",
         "state": "set",
         "value": [
@@ -1680,6 +2449,7 @@
         ]
       },
       "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
         "key": "weapons/weapon_ump45/ballistics/spread",
         "state": "set",
         "value": [
@@ -1694,11 +2464,13 @@
       "key": "rounds_per_minute",
       "section": "weapons",
       "stock": {
+        "file": "default_weapon.theater",
         "key": "weapons/weapon_ump45/rounds_per_minute",
         "state": "set",
         "value": 600
       },
       "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
         "key": "weapons/weapon_ump45/rounds_per_minute",
         "state": "set",
         "value": 600
@@ -1709,11 +2481,13 @@
       "key": "sway/sway_radius_crouch_frac",
       "section": "weapons",
       "stock": {
+        "file": "base_weapon.theater",
         "key": "weapons/weapon_ump45/sway/sway_radius_crouch_frac",
         "state": "set",
         "value": 0.4
       },
       "tug": {
+        "file": "theater_tug_39_base_weapon.theater",
         "key": "weapons/weapon_ump45/sway/sway_radius_crouch_frac",
         "state": "set",
         "value": 0.4
@@ -1724,11 +2498,13 @@
       "key": "sway/sway_radius_stand_frac",
       "section": "weapons",
       "stock": {
+        "file": "base_weapon.theater",
         "key": "weapons/weapon_ump45/sway/sway_radius_stand_frac",
         "state": "set",
         "value": 1
       },
       "tug": {
+        "file": "theater_tug_39_base_weapon.theater",
         "key": "weapons/weapon_ump45/sway/sway_radius_stand_frac",
         "state": "set",
         "value": 1

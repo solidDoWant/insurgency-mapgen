@@ -59,16 +59,49 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | ammo | `grenade_m84` | `carry` | 3 | 4 |  |
 | ammo | `grenade_molotov` | `carry` | 3 | 2 |  |
 | ammo | `rocket_rpg7` | `carry` | 1 | 1 |  |
+| explosives | `grenade_anm14` | `cookable` | 1 | 1 |  |
+| explosives | `grenade_anm14` | `detonatedamage` | 100 | 100 |  |
+| explosives | `grenade_anm14` | `detonatedamageradius` | 240 | 240 |  |
+| explosives | `grenade_anm14` | `detonatepenetrationradius` | 0 | 0 |  |
+| explosives | `grenade_anm14` | `fusetime` | 1.8 | 1.8 |  |
+| explosives | `grenade_c4` | `detonatedamage` | 380 | 380 |  |
+| explosives | `grenade_c4` | `detonatedamageradius` | 1200 | 1200 |  |
+| explosives | `grenade_c4` | `detonatepenetrationradius` | 240 | 240 |  |
+| explosives | `grenade_c4` | `fusetime` | 0.5 | 0.5 |  |
 | explosives | `grenade_f1` | `cookable` | unset | unset | 1 (`explosiveDefinition_t::Clear()` at `0x2c1f5e`) |
 | explosives | `grenade_f1` | `detonatedamage` | 160 | 160 |  |
 | explosives | `grenade_f1` | `detonatedamageradius` | 750 | 750 |  |
 | explosives | `grenade_f1` | `detonatepenetrationradius` | 40 | 40 |  |
 | explosives | `grenade_f1` | `fusetime` | 4 | 4 |  |
+| explosives | `grenade_gp25_he` | `detonatedamage` | 170 | 170 |  |
+| explosives | `grenade_gp25_he` | `detonatedamageradius` | 600 | 600 |  |
+| explosives | `grenade_gp25_he` | `detonatepenetrationradius` | 40 | 40 |  |
+| explosives | `grenade_gp25_he` | `fusetime` | 0 | 0 |  |
+| explosives | `grenade_gp25_he` | `rocketstartspeed` | 3000 | 3000 |  |
+| explosives | `grenade_m18` | `fusetime` | 3.5 | 3.5 |  |
+| explosives | `grenade_m18` | `rocketstartspeed` | 2500 | 2500 |  |
+| explosives | `grenade_m203_he` | `detonatedamage` | 170 | 170 |  |
+| explosives | `grenade_m203_he` | `detonatedamageradius` | 600 | 600 |  |
+| explosives | `grenade_m203_he` | `detonatepenetrationradius` | 40 | 40 |  |
+| explosives | `grenade_m203_he` | `fusetime` | 0 | 0 |  |
+| explosives | `grenade_m203_he` | `rocketstartspeed` | 3000 | 3000 |  |
 | explosives | `grenade_m67` | `cookable` | unset | unset | 1 (`explosiveDefinition_t::Clear()` at `0x2c1f5e`) |
 | explosives | `grenade_m67` | `detonatedamage` | 160 | 160 |  |
 | explosives | `grenade_m67` | `detonatedamageradius` | 750 | 750 |  |
 | explosives | `grenade_m67` | `detonatepenetrationradius` | 40 | 40 |  |
 | explosives | `grenade_m67` | `fusetime` | 4 | 4 |  |
+| explosives | `grenade_m84` | `detonatedamage` | 6 | 6 |  |
+| explosives | `grenade_m84` | `detonatedamageradius` | 1500 | 1500 |  |
+| explosives | `grenade_m84` | `fusetime` | 1.8 | 1.8 |  |
+| explosives | `grenade_molotov` | `cookable` | 0 | 0 |  |
+| explosives | `grenade_molotov` | `detonatedamage` | 100 | 100 |  |
+| explosives | `grenade_molotov` | `detonatedamageradius` | 240 | 240 |  |
+| explosives | `grenade_molotov` | `detonatepenetrationradius` | 0 | 0 |  |
+| explosives | `grenade_molotov` | `fusetime` | 0 | 0 |  |
+| explosives | `rocket_rpg7` | `detonatedamage` | 230 | 230 |  |
+| explosives | `rocket_rpg7` | `detonatedamageradius` | 1000 | 1000 |  |
+| explosives | `rocket_rpg7` | `detonatepenetrationradius` | 200 | 200 |  |
+| explosives | `rocket_rpg7` | `rocketstartspeed` | 200 | 200 |  |
 | player | `player_settings` | `health` | unset | unset | not read (`CINSPlayer::SharedSpawn()` at `0x295af3`) |
 | player | `player_settings` | `speed/frac_back_move` | 0.65 | 0.65 |  |
 | player | `player_settings` | `speed/frac_side_move` | 0.6 | 0.6 |  |
@@ -133,6 +166,7 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapons | `weapon_m590` | `rounds_per_minute` | unset | unset | 0 (`weaponDefinition_t::InitFromKV(KeyValues*, char const*, bool)` at `0x2d2b87`) |
 | weapons | `weapon_m590` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |  |
 | weapons | `weapon_m590` | `sway/sway_radius_stand_frac` | 1 | 1 |  |
+| weapons | `weapon_m67` | `explosives/grenadethrowspeed` | 1000 | 1000 |  |
 | weapons | `weapon_mosin` | `ammo_clip/clip_default` | 15 | 15 |  |
 | weapons | `weapon_mosin` | `ammo_clip/clip_max_rounds` | 5 | 5 |  |
 | weapons | `weapon_mosin` | `ballistics/bulletcount` | 1 | 1 |  |
