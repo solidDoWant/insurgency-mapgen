@@ -1,0 +1,228 @@
+"""Explosive commands on both simulator cores: throws, blasts, smoke, launchers and the explosive counts."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from typing import Any
+
+import numpy as np
+import pytest
+
+from mapgen.analyze.output import dumps
+from mapgen.geometry.collision import CollisionMesh
+from mapgen.sim import explosives
+from mapgen.sim.core import AgentSpec
+from mapgen.sim.explosive_use import ExplosiveCommand, ExplosiveFeatures, Explosives
+from mapgen.sim.jaxexplosives import JaxExplosives
+from mapgen.sim.map import SimMap, SimObjective
+from mapgen.sim.settings import ROUND_SERVER
+from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
+from tests.sim.support import BACKENDS, checkpoint_rules, new_batch
+
+NO_WALL = CollisionMesh(np.zeros((0, 3)), np.zeros((0, 3), dtype=int))
+ALL_ON = ExplosiveFeatures(frag=True, smoke=True, launcher=True)
+# The stock fuse of a frag (grenade_m67) and of a smoke grenade (grenade_m18), in ticks of 0.1 s.
+FRAG_FUSE = 40
+SMOKE_FUSE = 35
+
+pytestmark = pytest.mark.parametrize("backend", BACKENDS)
+
+
+def _tables(sim: SimMap) -> explosives.ExplosiveTables:
+    return explosives.build_tables(sim, NO_WALL)
+
+
+def _hook(backend: str, *args: Any, **settings: Any) -> Any:
+    return JaxExplosives(*args, **settings) if backend == "jax" else Explosives(*args, **settings)
+
+
+def _own(backend: str, batch: Any, hook: Any) -> dict[str, Any]:
+    """The hook's state of round 0."""
+    state = batch.hook_state[batch.hooks.index(hook)] if backend == "jax" else hook.state
+    return {k: np.asarray(v)[0] for k, v in state.items()}
+
+
+def _cache_map(sight: int = 10) -> SimMap:
+    """The corridor with a cache in area 6 in the first stage."""
+    sim = corridor_map(sight=sight)
+    cache = SimObjective("cache", (550.0, 50.0, 0.0), (6,))
+    return replace(sim, stages=(replace(sim.stages[0], objective=cache), *sim.stages[1:]))
+
+
+def _batch(
+    backend: str,
+    sim: SimMap,
+    places: tuple[int, int],
+    counts: list[dict[str, int]],
+    commands: list[ExplosiveCommand],
+    *,
+    tables: explosives.ExplosiveTables | None = None,
+    rules: bool = False,
+    extra: tuple[Any, ...] = (),
+    **settings: Any,
+) -> tuple[Any, Any]:
+    agents = [AgentSpec(ATTACK, ((places[0],),)), AgentSpec(DEFEND, ((places[1],),))]
+    hook = _hook(backend, tables or _tables(sim), counts, commands, **settings)
+    hooks = (hook, checkpoint_rules(backend, sim, ROUND_SERVER)) if rules else (hook,)
+    batch = new_batch(
+        backend, sim, agents, seed=1, rounds=1, time_limit=30.0, hooks=(*hooks, *extra), ends_on_arrival=False
+    )
+    return batch, hook
+
+
+def _alive_after(batch: Any, ticks: int) -> list[list[bool]]:
+    """Whether each agent of round 0 is alive after each tick."""
+    seen = []
+    for _ in range(ticks):
+        batch.step()
+        seen.append([bool(v) for v in np.asarray(batch.alive)[0]])
+    return seen
+
+
+def test_a_thrown_frag_kills_an_agent_in_its_blast_after_its_fuse(backend: str) -> None:
+    command = ExplosiveCommand(0, 1, 0, "frag", 6)
+    batch, hook = _batch(backend, corridor_map(), (1, 6), [{"frag": 1}, {}], [command], features=ALL_ON)
+    alive = _alive_after(batch, FRAG_FUSE + 2)
+    assert alive[FRAG_FUSE - 1] == [True, True], "nothing goes off before the fuse"
+    assert alive[FRAG_FUSE] == [True, False], "the defender in the target area dies when it goes off"
+    assert int(_own(backend, batch, hook)["blast_kills"]) == 1
+
+
+def test_a_blast_too_weak_at_the_agent_does_not_kill_it(backend: str) -> None:
+    # The frag goes off 300 units from the defender, where its 160 damage falls to 96, and 600 from the thrower.
+    command = ExplosiveCommand(0, 1, 0, "frag", 7)
+    batch, _ = _batch(backend, corridor_map(), (1, 10), [{"frag": 1}, {}], [command], features=ALL_ON)
+    assert _alive_after(batch, FRAG_FUSE + 2)[-1] == [True, True]
+
+
+def test_a_used_explosive_reduces_the_count_and_an_agent_with_none_cannot_throw(backend: str) -> None:
+    # The first frag goes off 400 units from both agents and kills neither; the second would kill the defender.
+    commands = [ExplosiveCommand(0, 1, 0, "frag", 5), ExplosiveCommand(0, 2, 0, "frag", 9)]
+    batch, hook = _batch(backend, corridor_map(), (1, 9), [{"frag": 1}, {}], commands, features=ALL_ON)
+    alive = _alive_after(batch, FRAG_FUSE + 5)
+    own = _own(backend, batch, hook)
+    assert int(own["count"][0, 0]) == 0
+    assert list(own["command_state"]) == [2, 0], "the first goes off, the second is never thrown"
+    assert alive[-1] == [True, True]
+
+
+def test_two_explosives_cost_two_from_the_count(backend: str) -> None:
+    commands = [ExplosiveCommand(0, 1, 0, "frag", 5), ExplosiveCommand(0, 2, 0, "frag", 9)]
+    batch, hook = _batch(backend, corridor_map(), (1, 9), [{"frag": 3}, {}], commands, features=ALL_ON)
+    alive = _alive_after(batch, FRAG_FUSE + 5)
+    assert int(_own(backend, batch, hook)["count"][0, 0]) == 1
+    assert alive[-1] == [True, False]
+
+
+def test_an_explosive_kind_that_is_switched_off_does_nothing(backend: str) -> None:
+    features = ExplosiveFeatures(smoke=True, launcher=True)
+    command = ExplosiveCommand(0, 1, 0, "frag", 6)
+    batch, hook = _batch(backend, corridor_map(), (1, 6), [{"frag": 1}, {}], [command], features=features)
+    alive = _alive_after(batch, FRAG_FUSE + 2)
+    assert alive[-1] == [True, True]
+    assert int(_own(backend, batch, hook)["count"][0, 0]) == 1
+
+
+def test_a_throw_the_throw_table_refuses_is_not_made_and_costs_nothing(backend: str) -> None:
+    sim = corridor_map()
+    tables = _tables(sim)
+    blocked = replace(tables, throw=np.zeros_like(tables.throw))
+    command = ExplosiveCommand(0, 1, 0, "frag", 6)
+    batch, hook = _batch(backend, sim, (1, 6), [{"frag": 1}, {}], [command], tables=blocked, features=ALL_ON)
+    assert _alive_after(batch, FRAG_FUSE + 2)[-1] == [True, True]
+    assert int(_own(backend, batch, hook)["count"][0, 0]) == 1
+
+
+class _SightLog:
+    """A host hook that keeps whether the attacker sees the defender on each tick."""
+
+    def __init__(self) -> None:
+        self.seen: list[bool] = []
+
+    def __call__(self, batch: Any, sight: np.ndarray[Any, Any]) -> None:
+        self.seen.append(bool(sight[0, 0, 1]))
+
+
+def _smoke_sight(backend: str, target: int, seconds: float) -> list[bool]:
+    log = _SightLog()
+    command = ExplosiveCommand(0, 1, 0, "smoke", target)
+    batch, _ = _batch(
+        backend,
+        corridor_map(),
+        (1, 10),
+        [{"smoke": 1}, {}],
+        [command],
+        extra=(log,),
+        features=ALL_ON,
+        smoke_seconds=seconds,
+    )
+    for _ in range(SMOKE_FUSE + int(seconds * 10) + 5):
+        batch.step()
+    return log.seen
+
+
+def test_a_smoke_grenade_blocks_sight_through_its_cloud_for_its_duration_and_not_after(backend: str) -> None:
+    seen = _smoke_sight(backend, 5, 2.0)
+    # Ticks count from 1: the smoke goes off at tick 1 + fuse, and blocks sight from the next tick on.
+    off = 1 + SMOKE_FUSE
+    assert all(seen[:off]), "the two see each other until the smoke goes off"
+    assert not any(seen[off : off + 20]), "the cloud between them blocks sight for 2 seconds"
+    assert all(seen[off + 20 :]), "sight comes back when the cloud is gone"
+
+
+def test_a_longer_smoke_blocks_sight_longer(backend: str) -> None:
+    seen = _smoke_sight(backend, 5, 3.0)
+    off = 1 + SMOKE_FUSE
+    assert not any(seen[off : off + 30])
+    assert seen[off + 30]
+
+
+def _cache_taken(backend: str, sight: int, launcher_range: float, target: int = 6) -> bool:
+    # The grenade launcher's blast (600 units, 170 damage) kills neither agent, 500 and 400 units away.
+    batch, _ = _batch(
+        backend,
+        _cache_map(sight),
+        (1, 10),
+        [{"launcher": 1}, {}],
+        [ExplosiveCommand(0, 2, 0, "launcher", target)],
+        rules=True,
+        features=ALL_ON,
+        definitions={"frag": "grenade_m67", "smoke": "grenade_m18", "launcher": "grenade_m203_he"},
+        launcher_range=launcher_range,
+    )
+    for _ in range(5):
+        batch.step()
+    assert np.asarray(batch.alive)[0].all()
+    done = np.asarray(batch.hook_state[1]["stage_done"]) if backend == "jax" else batch.hooks[1].stage_done
+    return bool(np.isfinite(done[0, 0]) and done[0, 0] >= 0)
+
+
+def test_a_launcher_destroys_a_cache_in_sight_within_its_range(backend: str) -> None:
+    assert _cache_taken(backend, 10, 600.0)
+
+
+def test_a_launcher_does_not_destroy_a_cache_beyond_its_range(backend: str) -> None:
+    assert not _cache_taken(backend, 10, 450.0)
+
+
+def test_a_launcher_does_not_destroy_a_cache_out_of_sight(backend: str) -> None:
+    assert not _cache_taken(backend, 3, 1000.0)
+
+
+def test_a_launcher_hit_beside_the_cache_does_not_destroy_it(backend: str) -> None:
+    assert not _cache_taken(backend, 10, 1000.0, target=5)
+
+
+def test_explosives_switched_off_play_the_same_bytes_as_a_batch_without_them(backend: str) -> None:
+    sim = corridor_map()
+    agents = [AgentSpec(ATTACK, ((10,),)), AgentSpec(DEFEND, ((1,),))]
+
+    def played(explosive: tuple[Any, ...]) -> bytes:
+        hooks = (*explosive, checkpoint_rules(backend, sim, ROUND_SERVER))
+        batch = new_batch(backend, sim, agents, seed=4, rounds=2, time_limit=20.0, hooks=hooks)
+        batch.run()
+        return dumps(batch.document())
+
+    commands = [ExplosiveCommand(0, 1, 0, "frag", 6), ExplosiveCommand(1, 3, 1, "smoke", 5)]
+    off = _hook(backend, _tables(sim), [{"frag": 2, "smoke": 1}] * 2, commands)
+    assert played((off,)) == played(())

@@ -131,7 +131,8 @@ from mapgen.sim.calibration_inputs import (
 from mapgen.sim.calibration_inputs import warning as stale_warning
 from mapgen.sim.confirm import calibration_input, read_genome, read_report
 from mapgen.sim.exploit import ExploitSearch, read_archive
-from mapgen.sim.map import SIM_CACHE_ENV, SimMapError, build_sim_map, read_sim_map, sim_cache_dir, write_sim_map
+from mapgen.sim.explosives import ExplosiveTables, build_tables, read_tables, tables_path, write_tables
+from mapgen.sim.map import SIM_CACHE_ENV, SimMap, SimMapError, build_sim_map, read_sim_map, sim_cache_dir, write_sim_map
 from mapgen.sim.screen import SCREEN_ROUNDS, ScreenError, SimScreen, read_thresholds, thresholds_from_corpus
 from mapgen.sim.trace import TraceError, convert_trace
 from mapgen.sim.workload import WorkloadError, objective_scenario
@@ -1109,6 +1110,18 @@ def _sim_map(arguments: argparse.Namespace) -> int:
     return 0
 
 
+def _bench_tables(map_path: Path, sim: SimMap, bsp: Path | None) -> ExplosiveTables:
+    """The map's explosive tables: read from beside the map, or built from the BSP and saved there."""
+    path = tables_path(map_path)
+    if path.exists():
+        return read_tables(path, sim)
+    if bsp is None:
+        raise SimMapError(f"{path} does not exist; give --bsp to build the explosive tables")
+    tables = build_tables(sim, sim.collision_mesh())
+    write_tables(tables, path)
+    return tables
+
+
 def _sim_bench(arguments: argparse.Namespace) -> int:
     try:
         if arguments.sweep_batch is None:
@@ -1130,6 +1143,7 @@ def _sim_bench(arguments: argparse.Namespace) -> int:
             batch_size=arguments.batch_size,
             sweep=sizes,
             policies=arguments.policies,
+            explosive_tables=_bench_tables(arguments.sim_map, sim, arguments.bsp) if arguments.explosives else None,
         )
         if arguments.out is None:
             sys.stdout.write(data.decode("utf-8"))
@@ -1497,6 +1511,11 @@ def _add_bench_parser(sim_commands: "argparse._SubParsersAction[argparse.Argumen
         choices=("none", "scripted"),
         default="none",
         help="none (default): the objective walk; scripted: the batch `mapgen sim play` plays (JAX backends only)",
+    )
+    bench.add_argument(
+        "--explosives",
+        action="store_true",
+        help="also time the JAX core with and without explosives (needs the map's .simexp.npy tables)",
     )
     bench.add_argument("--agents", type=int, default=6, help="attackers, and defenders, in each round")
     bench.add_argument(

@@ -88,6 +88,7 @@ from mapgen.sim.core import (
     expand_route,
 )
 from mapgen.sim.engagement import DEFAULT_PARAMS
+from mapgen.sim.explosive_use import EYE_HEIGHT, smoke_blocks
 from mapgen.sim.guns import Gun
 from mapgen.sim.jaxguns import (
     BODY_RADIUS,
@@ -289,6 +290,10 @@ class JaxBatch:
 
     def _chunked(self, platform: str) -> bool:
         return self.CHUNKED if self.CHUNKED is not None else platform != "cpu"
+
+    # The radius of a smoke cloud when an explosives hook throws smoke (`mapgen.sim.jaxexplosives`); its
+    # setup sets it and adds the clouds to the state, and `_sight` then lets no line through a cloud.
+    smoke_radius: float | None = None
 
     def __init__(
         self,
@@ -638,6 +643,10 @@ class JaxBatch:
         area = s["area_index"]
         living = s["alive"][:, None] & s["alive"][None, :]
         candidates = self._vis[area[:, None], area[None, :]] & self._enemies & living & ~s["round_over"]
+        if self.smoke_radius is not None:
+            eyes = jnp.concatenate([s["positions"][:, :2], s["eye_z"][:, None] + EYE_HEIGHT], axis=-1)
+            smoked = smoke_blocks(jnp, eyes, s["smoke_center"], s["smoke_until"], radius=self.smoke_radius, tick=tick)
+            candidates = candidates & ~smoked
         sight = self._refine_sight(s, candidates)
         new = sight.any(axis=1) & (s["seen_tick"] < 0)
         seen_tick = jnp.where(new, tick, s["seen_tick"])
@@ -1253,6 +1262,12 @@ class JaxCheckpointRules:
         cache_step = jnp.where(attackers > 0, TICK / s.cache_destroy_time, -progress)
         zone_step = jnp.where(attackers == 0, -progress, jnp.where(defenders == 0, TICK / capture, 0.0))
         progress = jnp.where(taking, progress + jnp.where(self._is_cache[stage], cache_step, zone_step), progress)
+        if "cache_hit" in core:
+            # A launcher hit on an area of the active cache destroys it (`mapgen.sim.jaxexplosives`).
+            blown = (
+                self._is_cache[stage] & (core["cache_hit"] >= 0) & self._zone[stage][jnp.maximum(core["cache_hit"], 0)]
+            )
+            progress = jnp.where(taking & blown, _DONE, progress)
         recapturing = live & (phase == _COUNTER)
         recapture_step = jnp.where((defenders > 0) & (attackers == 0), TICK / counter, 0.0)
         progress = jnp.where(recapturing, progress + recapture_step, progress)

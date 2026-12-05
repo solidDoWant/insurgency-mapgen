@@ -1,0 +1,278 @@
+"""Thrown grenades, launchers, blasts and smoke in the simulator, driven by explosive commands.
+
+`Explosives` is the tick hook of the NumPy core (`mapgen.sim.core.Batch`), and
+`mapgen.sim.jaxexplosives.JaxExplosives` plays the same rules on the JAX core. An agent uses an explosive
+through an `ExplosiveCommand`: at a tick, throw a grenade or fire a launcher at a nav area. The scripted
+policies send no such command (tactics are learned, not programmed), so today only the caller and the tests
+send them.
+
+Kinds. Three kinds, each behind its own switch of `ExplosiveFeatures` (all off by default):
+
+* ``frag``: a thrown fragmentation grenade (`grenade_m67` by default);
+* ``smoke``: a thrown smoke grenade (`grenade_m18`);
+* ``launcher``: a rocket or grenade launcher (`rocket_rpg7` by default).
+
+A command of a kind that is switched off does nothing. A batch without the hook, or with every switch off,
+plays the same bytes as before: the hook changes no core state unless a switch is on.
+
+Rules, for each command at its tick (ticks count from 1, as `Batch.tick` does):
+
+* The agent must be alive, its round not over, and it must hold at least one explosive of the kind. Each use
+  takes one from its count; an agent with none cannot use one.
+* A throw needs the throw table (`mapgen.sim.explosives.ExplosiveTables.throw`) to reach the target area
+  from the agent's area. A throw the table refuses is not made and costs nothing. A thrown grenade goes off
+  at the centre of the target area after its fuse (the theater's ``fusetime``, in whole ticks).
+* A launcher always fires and costs one round. It hits the target area at once when the agent's area sees
+  that area (the map's ray matrix) and the target centre is within `launcher_range` of the agent; otherwise
+  it hits nothing. A hit on an area of the active cache destroys the cache: the checkpoint rules of each
+  core read the hit area (``cache_hit``) in the same tick, so the hook goes before them in the hook list.
+* A blast (a frag, or a launcher hit) kills each living agent in an area that the blast table of its radius
+  reaches from the blast's area, when the blast's damage at the agent, falling off linearly from the full
+  ``detonatedamage`` at the centre to 0 at ``detonatedamageradius`` (the Source engine's radius damage), is
+  at least the full health of 100. The cores keep no health below 100, so a weaker blast does nothing.
+* A smoke grenade makes a cloud of `smoke_radius`, `EYE_HEIGHT` above the centre of the target area. From the
+  tick after it goes off, for `smoke_seconds`, two agents do not see each other when the line between their
+  eyes passes through the cloud.
+
+Parameters the theater does not hold, each with its default and where it comes from:
+
+* `smoke_seconds` (18 s): the smoke time of the `gg2_bot_smoke_suppress` server plugin. It is not a value
+  read from the game; a measurement in the game replaces it.
+* `smoke_radius` (256 units): an estimate of the cloud of a stock smoke grenade, pending a measurement.
+* `launcher_range` (4096 units): the simulator's sight range (`mapgen.sim.map.MAX_RANGE`). The simulator
+  sees no cache further away, so a longer range would change nothing.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, Final
+
+import numpy as np
+
+from mapgen.sim.core import TICK, SimCoreError
+from mapgen.sim.explosives import ExplosiveTables, Fact, explosive_facts
+from mapgen.sim.map import MAX_RANGE
+
+if TYPE_CHECKING:
+    from mapgen.sim.core import Batch, Bools
+
+KINDS: Final = ("frag", "smoke", "launcher")
+FRAG, SMOKE, LAUNCHER = 0, 1, 2
+DEFAULT_DEFINITIONS: Final = {"frag": "grenade_m67", "smoke": "grenade_m18", "launcher": "rocket_rpg7"}
+DEFAULT_SMOKE_SECONDS: Final = 18.0
+DEFAULT_SMOKE_RADIUS: Final = 256.0
+DEFAULT_LAUNCHER_RANGE: Final = float(MAX_RANGE)
+# A player's full health: the cores keep an agent alive at full health or dead.
+FULL_HEALTH: Final = 100.0
+# Height of a standing player's eye over the surface its sight starts from.
+EYE_HEIGHT: Final = 64.0
+# A command's state: not yet due; refused, or spent with no effect; used and waiting for its fuse; gone off.
+WAITING, NOTHING, PENDING, GONE_OFF = -1, 0, 1, 2
+
+
+@dataclass(frozen=True)
+class ExplosiveFeatures:
+    """The switches of the explosive kinds; each is off by default."""
+
+    frag: bool = False
+    smoke: bool = False
+    launcher: bool = False
+
+    def enabled(self) -> tuple[bool, bool, bool]:
+        return (self.frag, self.smoke, self.launcher)
+
+
+@dataclass(frozen=True)
+class ExplosiveCommand:
+    """At `tick` of round `round`, agent `agent` uses an explosive of `kind` on the nav area `target`."""
+
+    round: int
+    tick: int
+    agent: int
+    kind: str
+    target: int
+
+
+def ticks(seconds: float) -> int:
+    return round(seconds / TICK)
+
+
+def smoke_blocks(xp: Any, eyes: Any, centers: Any, until: Any, *, radius: float, tick: Any) -> Any:
+    """A x A: whether the line between two agents' eyes passes within `radius` of a cloud still up at `tick`
+    (`tick < until`). `xp` is `numpy` or `jax.numpy`; `eyes` is A x 3, `centers` C x 3 and `until` C."""
+    start = eyes[:, None, None, :]
+    line = eyes[None, :, None, :] - start
+    length = xp.maximum((line**2).sum(-1), 1e-6)
+    t = xp.clip(((centers[None, None, :, :] - start) * line).sum(-1) / length, 0.0, 1.0)
+    nearest = start + t[..., None] * line
+    inside = ((nearest - centers[None, None, :, :]) ** 2).sum(-1) <= radius**2
+    return (inside & (tick < until)[None, None, :]).any(-1)
+
+
+class ExplosiveSettings:
+    """What both cores' hooks take. `counts` gives each agent its count of each kind (a mapping from kind to
+    count; a missing kind is 0)."""
+
+    def __init__(
+        self,
+        tables: ExplosiveTables,
+        counts: Sequence[Mapping[str, int]],
+        commands: Sequence[ExplosiveCommand] = (),
+        *,
+        features: ExplosiveFeatures | None = None,
+        definitions: Mapping[str, str] = DEFAULT_DEFINITIONS,
+        facts: Mapping[str, Mapping[str, Fact]] | None = None,
+        smoke_seconds: float = DEFAULT_SMOKE_SECONDS,
+        smoke_radius: float = DEFAULT_SMOKE_RADIUS,
+        launcher_range: float = DEFAULT_LAUNCHER_RANGE,
+    ) -> None:
+        for command in commands:
+            if command.kind not in KINDS:
+                raise SimCoreError(f"unknown explosive kind {command.kind!r}")
+        for count in counts:
+            if any(kind not in KINDS or n < 0 for kind, n in count.items()):
+                raise SimCoreError(f"explosive counts need known kinds and counts of 0 or more: {dict(count)}")
+        known = explosive_facts() if facts is None else facts
+        self.tables = tables
+        self.counts = tuple(dict(c) for c in counts)
+        self.commands = tuple(commands)
+        self.features = ExplosiveFeatures() if features is None else features
+        self.smoke_seconds, self.smoke_radius, self.launcher_range = smoke_seconds, smoke_radius, launcher_range
+        fact = [known[definitions[kind]] for kind in KINDS]
+        self.fuse = tuple(f["fuse"].value if "fuse" in f else 0.0 for f in fact)
+        self.radius = tuple(f["radius"].value if "radius" in f else 0.0 for f in fact)
+        self.damage = tuple(f["damage"].value if "damage" in f else 0.0 for f in fact)
+        for kind in (FRAG, LAUNCHER):
+            if self.radius[kind] > 0 and self.radius[kind] not in tables.radii:
+                raise SimCoreError(f"the blast tables hold no radius {self.radius[kind]} for {KINDS[kind]}")
+
+    def command_table(self, rounds: int, agents: int, index: Mapping[int, int]) -> dict[str, np.ndarray[Any, Any]]:
+        """The commands of each round as R x C arrays (tick -1 pads), in tick order; and each agent's counts."""
+        if len(self.counts) != agents:
+            raise SimCoreError(f"explosive counts for {len(self.counts)} agents, the batch has {agents}")
+        per_round: list[list[ExplosiveCommand]] = [[] for _ in range(rounds)]
+        for c in self.commands:
+            if not 0 <= c.round < rounds or not 0 <= c.agent < agents or c.target not in index:
+                raise SimCoreError(f"explosive command out of the batch: {c}")
+            per_round[c.round].append(c)
+        width = max(1, *(len(r) for r in per_round))
+        table = {
+            "command_tick": np.full((rounds, width), -1, dtype=np.int32),
+            "command_agent": np.zeros((rounds, width), dtype=np.int32),
+            "command_kind": np.zeros((rounds, width), dtype=np.int32),
+            "command_target": np.zeros((rounds, width), dtype=np.int32),
+            "command_state": np.full((rounds, width), WAITING, dtype=np.int32),
+            "blast_tick": np.full((rounds, width), -1, dtype=np.int32),
+            "blast_kills": np.zeros(rounds, dtype=np.int32),
+        }
+        for r, row in enumerate(per_round):
+            # Commands of one tick run in the order given.
+            for i, c in enumerate(sorted(row, key=lambda c: c.tick)):
+                table["command_tick"][r, i] = c.tick
+                table["command_agent"][r, i] = c.agent
+                table["command_kind"][r, i] = KINDS.index(c.kind)
+                table["command_target"][r, i] = index[c.target]
+        counts = np.array([[c.get(k, 0) for k in KINDS] for c in self.counts], dtype=np.int32).reshape(agents, 3)
+        table["count"] = np.tile(counts, (rounds, 1, 1))
+        return table
+
+    def blast_matrices(self, areas: int) -> np.ndarray[Any, np.dtype[np.bool_]]:
+        """K x N x N: whether a blast of each kind's radius in area i reaches area j (none for smoke)."""
+        return np.stack(
+            [
+                np.unpackbits(self.tables.blast[self.tables.radii.index(r)], axis=1, count=areas).astype(bool)
+                if r > 0
+                else np.zeros((areas, areas), dtype=bool)
+                for r in self.radius
+            ]
+        )
+
+
+class Explosives(ExplosiveSettings):
+    """The explosives hook of the NumPy core. Put it before `mapgen.sim.checkpoint.CheckpointRules`."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._batch: Batch | None = None
+
+    def _start(self, batch: Batch) -> None:
+        g = batch.geometry
+        rounds, agents = batch.alive.shape
+        self.state = self.command_table(rounds, agents, g.index)
+        n = len(g.ids)
+        self._blast = self.blast_matrices(n)
+        self._throw = np.unpackbits(self.tables.throw, axis=1, count=n).astype(bool)
+        packed = batch.sim_map.ray_visibility
+        assert packed is not None
+        self._vis = np.unpackbits(packed, axis=1, count=n).astype(bool)
+        self._centers = g.centers
+        width = self.state["command_tick"].shape[1]
+        if self.features.smoke:
+            batch.smoke = (
+                np.zeros((rounds, width, 3)),
+                np.full((rounds, width), -1, dtype=np.int64),
+                self.smoke_radius,
+            )
+        self._batch = batch
+
+    def __call__(self, batch: Batch, sight: Bools) -> None:
+        if self._batch is not batch:
+            self._start(batch)
+        s = self.state
+        tick = batch.tick
+        live = ~batch.round_over
+        if self.features.launcher:
+            batch.cache_hit = np.full(len(live), -1, dtype=np.int64)
+        for r in np.flatnonzero(live):
+            for i in range(s["command_tick"].shape[1]):
+                self._command(batch, int(r), i, tick)
+
+    def _command(self, batch: Batch, r: int, i: int, tick: int) -> None:
+        s = self.state
+        kind, agent, target = (int(s[k][r, i]) for k in ("command_kind", "command_agent", "command_target"))
+        area = int(batch.area_index[r, agent])
+        if s["command_tick"][r, i] == tick and s["command_state"][r, i] == WAITING:
+            usable = self.features.enabled()[kind] and batch.alive[r, agent] and s["count"][r, agent, kind] > 0
+            used = usable and (kind == LAUNCHER or bool(self._throw[area, target]))
+            lands = kind != LAUNCHER or (
+                bool(self._vis[area, target])
+                and float(np.linalg.norm(self._centers[target] - batch.positions[r, agent])) <= self.launcher_range
+            )
+            if used:
+                s["count"][r, agent, kind] -= 1
+            s["command_state"][r, i] = PENDING if used and lands else NOTHING
+            s["blast_tick"][r, i] = tick + ticks(self.fuse[kind]) if used and lands else -1
+        if s["command_state"][r, i] != PENDING or s["blast_tick"][r, i] != tick:
+            return
+        s["command_state"][r, i] = GONE_OFF
+        centre = self._centers[target]
+        if kind == SMOKE:
+            if batch.smoke is not None:
+                batch.smoke[0][r, i] = centre + np.array([0.0, 0.0, EYE_HEIGHT])
+                batch.smoke[1][r, i] = tick + ticks(self.smoke_seconds) + 1
+            return
+        if kind == LAUNCHER and batch.cache_hit is not None:
+            batch.cache_hit[r] = target
+        if self.radius[kind] <= 0:
+            return
+        distance = np.linalg.norm(batch.positions[r] - centre, axis=-1)
+        strength = self.damage[kind] * (1.0 - distance / self.radius[kind])
+        killed = self._blast[kind, target][batch.area_index[r]] & batch.alive[r] & (strength >= FULL_HEALTH)
+        s["blast_kills"][r] += int(killed.sum())
+        batch.alive[r] &= ~killed
+
+
+__all__ = [
+    "DEFAULT_LAUNCHER_RANGE",
+    "DEFAULT_SMOKE_RADIUS",
+    "DEFAULT_SMOKE_SECONDS",
+    "EYE_HEIGHT",
+    "KINDS",
+    "ExplosiveCommand",
+    "ExplosiveFeatures",
+    "ExplosiveSettings",
+    "Explosives",
+    "smoke_blocks",
+]
