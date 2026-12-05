@@ -30,15 +30,15 @@ def _stage(
     )
 
 
-def corridor_map(shift: tuple[float, float] = (0.0, 0.0)) -> SimMap:
+def corridor_map(shift: tuple[float, float] = (0.0, 0.0), sight: int = 10) -> SimMap:
     """Ten areas in a row where everyone sees everyone, three stages, attackers from the west; `shift` moves
-    the whole map by (x, y)."""
+    the whole map by (x, y), and with `sight` below 9 an area sees only the areas up to `sight` away."""
     areas = tuple(_area(i, shift) for i in range(1, 11))
     edges = tuple(
         SimEdge(s, t, 100.0, 100.0 / 220, "walk") for s in range(1, 11) for t in (s - 1, s + 1) if 1 <= t <= 10
     )
     ids = [a.id for a in areas]
-    sees = {i: [j for j in ids if j != i] for i in ids}
+    sees = {i: [j for j in ids if j != i and abs(j - i) <= sight] for i in ids}
     spots = [(3, 1, 10), (6, 1, 10), (9, 1, 10)]
     stages = tuple(_stage(i, *spots[i], shift=shift) for i in range(3))
     return with_rays_like_nav(SimMap("code_map", ATTACK, areas, edges, visibility_matrix(ids, sees), stages))

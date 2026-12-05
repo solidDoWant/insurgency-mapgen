@@ -111,7 +111,7 @@ class StockTables(NamedTuple):
         Padded candidates lie past each stage's count, padded rectangles are empty (min above max), and padded
         hunt areas are infinitely far, so none is picked."""
         zone = np.asarray(self.zone)
-        return StockTables(
+        tables = (
             pad(self.areas, -1, (1,)),
             pad(self.distance, 0.0, (1,)),
             self.counts,
@@ -120,6 +120,7 @@ class StockTables(NamedTuple):
             pad(self.hunt_areas, -1, (0,)),
             pad(self.hunt_xy, np.inf, (0,)),
         )
+        return StockTables(*(jnp.asarray(t) for t in tables))
 
 
 class StockState(NamedTuple):

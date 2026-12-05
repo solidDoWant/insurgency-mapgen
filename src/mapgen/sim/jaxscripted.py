@@ -127,9 +127,13 @@ class AttackTables(NamedTuple):
     def padded(self, pad: Callable[[Any, Any, Sequence[int]], Any]) -> AttackTables:
         """The tables with their routes, waypoints and zone areas padded by `pad` (`JaxBatch.padded`): padded
         routes have no waypoints and lie past the stage's routes, so they are never picked or read."""
-        return AttackTables(
-            pad(self.waypoints, -1, (1, 2)), pad(self.lengths, 0, (1,)), pad(self.zone, -1, (1,)), self.zone_counts
+        tables = (
+            pad(self.waypoints, -1, (1, 2)),
+            pad(self.lengths, 0, (1,)),
+            pad(self.zone, -1, (1,)),
+            self.zone_counts,
         )
+        return AttackTables(*(jnp.asarray(t) for t in tables))
 
 
 class DefendTables(NamedTuple):
@@ -142,7 +146,7 @@ class DefendTables(NamedTuple):
 
     def padded(self, pad: Callable[[Any, Any, Sequence[int]], Any]) -> DefendTables:
         """The tables with their holds padded by `pad` (`JaxBatch.padded`), past each stage's count."""
-        return DefendTables(pad(self.holds, -1, (1,)), self.counts, self.objective)
+        return DefendTables(jnp.asarray(pad(self.holds, -1, (1,))), self.counts, self.objective)
 
 
 def attack_tables(sim_map: SimMap, book: RouteBook) -> AttackTables:
