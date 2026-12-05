@@ -638,6 +638,7 @@ def test_the_fit_sizes_each_chunk_from_the_budget_read_before_it_and_logs_it(
     assert f"{one // 2**20} MiB per candidate estimated" in lines[0]
     assert len(reads) == len(lines)
     assert all("peak RSS " in line and line.endswith(" MiB") for line in lines)
+    assert all(re.search(r"loop passes \d+, exact chunks \d+ \((\d+\.\d%|n/a)\), peak RSS", line) for line in lines)
 
 
 def test_no_fit_batch_holds_more_candidates_than_the_budget_holds_at_the_estimate(
