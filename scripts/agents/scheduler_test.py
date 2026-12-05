@@ -948,6 +948,9 @@ class FakeGitHub:
     def commit_prs(self, sha):
         return [{"number": 30, "title": "feat(x): pr 30", "body": "Fixes #2"}]
 
+    def commit_changes(self, sha):
+        return None, ["tests/sim/test_walk.py"]
+
     def file_or_update_issue(self, title, body, labels):
         self.writes.append(("issue", title, body, tuple(labels)))
 
@@ -1546,9 +1549,14 @@ class FakeGuardGitHub:
         self.master, self.runs, self.writes = master, runs, []
         self.prs = {"c" * 40: {"number": 30, "title": "feat(sim): walk table", "body": "Summary.\n\nFixes #42\n"}}
         self.merged: dict = {}
+        # sha -> (parent, changed files); a commit not listed changed the failing test's own file.
+        self.changes: dict = {}
 
     def master_commits(self, count):
         return self.master[:count]
+
+    def commit_changes(self, sha):
+        return self.changes.get(sha, (None, ["tests/sim/test_walk.py"]))
 
     def commit_check_runs(self, sha):
         return self.runs.get(sha, [])
@@ -1644,6 +1652,8 @@ class MasterGuardTest(unittest.TestCase):
 
     def test_a_named_failing_test_is_still_reverted(self):
         gh = FakeGuardGitHub([self.C], {self.C: fixture_runs("named_test_failure")})
+        named = s.master_guard.failing_tests("\n".join(report_text_of(r) for r in gh.runs[self.C]))
+        gh.changes[self.C] = (None, [s.master_guard.test_file(named[0])])
         self.guard(gh)[0].step()
         self.assertEqual(self.kinds(gh), ["revert", "arm", "reopen", "status"])
         self.assertIn("test_the_worker_completes_each_stage_in_order", gh.writes[2][2])
@@ -1815,6 +1825,39 @@ class MasterGuardTest(unittest.TestCase):
         guard.step()  # stopped: the red master is not reverted again
         self.assertEqual(len(gh.writes), before)
         self.assertEqual([w for w in gh.writes if w[0] == "revert"], [gh.writes[0]])
+
+    def not_tied(self, parent_runs):
+        """Master [C, B]: C fails a sim test, C changed only docs, and B's runs are `parent_runs`."""
+        gh = FakeGuardGitHub([self.C, self.B], {self.C: red(10, "run-c"), self.B: parent_runs})
+        gh.changes[self.C] = (self.B, ["docs/user/x.md", "src/mapgen/report/dashboard.py"])
+        return gh
+
+    def test_a_failing_test_outside_the_merge_with_no_passing_parent_run_is_not_reverted(self):
+        gh = self.not_tied([push_run(1, "cancelled", "run-b")])
+        guard, state = self.guard(gh)
+        guard.step()
+        self.assertEqual(gh.writes, [])
+        self.assertEqual(self.decisions(), [f"run-c: test failure not tied to {self.C[:10]}, no revert"])
+        guard.step()
+        self.assertEqual(gh.writes, [])
+
+    def test_a_failing_test_in_a_package_the_merge_changed_is_reverted(self):
+        gh = self.not_tied([push_run(1, "cancelled", "run-b")])
+        gh.runs[self.C] = red(10, "run-c", text="FAILED tests/report/test_dashboard.py::test_x - assert 1\n"
+                                                "====== 1 failed, 9 passed in 1.00s ======\n")
+        gh.changes[self.C] = (self.B, ["src/mapgen/report/dashboard.py"])
+        self.guard(gh)[0].step()
+        self.assertEqual(self.kinds(gh)[0], "revert")
+
+    def test_a_failing_test_that_passed_on_the_parent_run_is_reverted(self):
+        gh = self.not_tied(green(1, "run-b"))
+        self.guard(gh)[0].step()
+        self.assertEqual(self.kinds(gh)[0], "revert")
+
+    def test_a_parent_stage_stopped_at_its_limit_does_not_show_a_pass(self):
+        gh = self.not_tied([push_run(1, "failure", "run-b"), stage_run(2, "unit", "failure", TIME_LIMIT, "run-b")])
+        self.guard(gh)[0].step()
+        self.assertEqual(gh.writes, [])
 
     def test_dry_run_logs_the_revert_and_writes_nothing(self):
         gh = FakeGuardGitHub([self.C], {self.C: red(10, "run-c")})

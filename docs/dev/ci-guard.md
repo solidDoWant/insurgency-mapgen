@@ -13,8 +13,9 @@ The guard reads the check runs of master's newest commit with a finished push ru
 ## Test failure on master
 
 1. The guard finds the merge that broke master. This is the oldest commit in the row of red commits that ends at the newest one. A green commit ends the row.
-2. It pushes the branch `revert/auto-<sha>-master` with `git revert` of that commit. It opens a PR to `master` and arms auto-merge (squash). The PR merges when its CI passes, like every other change. The guard never pushes to `master`.
-3. It reopens each issue that the merged PR closed (`Fixes #N`) and sets it to `status:todo`. The comment names the failed stage, the failed tests by node ID and a link to the log. A test is named only when the stage report prints its `FAILED` line.
+2. It reverts only when a failing test is tied to that merge. A test is tied when the merge changed its file or a file of the package it tests (`tests/<pkg>/` and `src/mapgen/<pkg>/`), or when the same test passed on master's run on the merge's first parent. That run shows a pass when its stage for the test succeeded, or failed without naming the test and without a time-limit stop. A missing, cancelled or unfinished parent run, or a stopped stage, shows nothing. A stage that names no test cannot be checked and counts as tied. When no test is tied, the guard does not revert. It logs `<run>: test failure not tied to <sha>, no revert` and marks the commit handled.
+3. It pushes the branch `revert/auto-<sha>-master` with `git revert` of that commit. It opens a PR to `master` and arms auto-merge (squash). The PR merges when its CI passes, like every other change. The guard never pushes to `master`.
+4. It reopens each issue that the merged PR closed (`Fixes #N`) and sets it to `status:todo`. The comment names the failed stage, the failed tests by node ID and a link to the log. A test is named only when the stage report prints its `FAILED` line.
 
 The guard handles one revert at a time. It waits until the revert PR merges and master's run on it ends. If that run fails a test too, the guard stops. It files one `needs-human` issue with both runs. To start the guard again, create the file `.pm/GUARD_RESUME`. Within one poll the scheduler removes the stop, deletes the file and writes the log line `guard resumed by .pm/GUARD_RESUME`. If the guard is not stopped, it only deletes the file. Do not edit `state.json`: the running scheduler overwrites it.
 
@@ -26,7 +27,7 @@ On a PR, the scheduler uses the same signs. It re-runs the PR once (`infra_rerun
 
 ## The log line
 
-Every step writes one `master_guard` line to the scheduler log with master's newest push run and the decision, also when it does nothing: `<run>: <decision>`. The decisions are `infrastructure, retry once`, `test failure, revert <sha>`, `already handled`, `already handled, reverted <sha>`, `infrastructure twice, file the bug issue`, `no action: newer head`, `no action: success`, `no action: pending`, `no action: cancelled`, `no action: waiting for the revert` and `no action: the guard is stopped`.
+Every step writes one `master_guard` line to the scheduler log with master's newest push run and the decision, also when it does nothing: `<run>: <decision>`. The decisions are `infrastructure, retry once`, `test failure, revert <sha>`, `test failure not tied to <sha>, no revert`, `already handled`, `already handled, reverted <sha>`, `infrastructure twice, file the bug issue`, `no action: newer head`, `no action: success`, `no action: pending`, `no action: cancelled`, `no action: waiting for the revert` and `no action: the guard is stopped`.
 
 The scheduler restarts itself when `scheduler.py` or `master_guard.py` changes. `--once` and the dry run run the guard at once, without waiting for its 2-minute interval.
 

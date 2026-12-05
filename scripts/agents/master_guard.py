@@ -6,6 +6,8 @@ The scheduler calls `MasterGuard.step` on every poll. The rules are in docs/dev/
 - The newest finished push run of master decides. A test failure (a failed stage names a failing test, or shows
   a pytest failure summary and was neither stopped at its time limit nor stopped together with another stage) opens a revert PR for the first red merge commit, arms
   auto-merge on it (squash, like every change) and reopens the issue that merge closed.
+- A revert needs a failing test tied to the merge: the merge changed the test's file or its package, or the
+  test passed on master's run on the merge's parent. Otherwise the guard only logs `test failure not tied to`.
 - One revert at a time. When the revert's own master run fails a test too, the guard stops and files one
   `needs-human` issue with both runs. It stays stopped until the operator creates `.pm/GUARD_RESUME`.
 - An infrastructure failure (SidecarOOM, an evicted or killed pod, an image pull error, a queue timeout, or
@@ -55,6 +57,7 @@ class GuardGitHub(Protocol):
     def master_commits(self, count: int) -> list[str]: ...
     def commit_check_runs(self, sha: str) -> list[dict]: ...
     def commit_prs(self, sha: str) -> list[dict]: ...
+    def commit_changes(self, sha: str) -> tuple[str | None, list[str]]: ...
     def pr_merge_commit(self, pr: int) -> tuple[str, str | None]: ...
     def open_revert_pr(self, sha: str, title: str, body: str) -> tuple[int, str]: ...
     def arm_auto_merge(self, pr: int, sha: str) -> None: ...
@@ -201,6 +204,46 @@ def infra_runs(runs: list[dict]) -> list[str]:
     return found
 
 
+def test_file(node_id: str) -> str:
+    return node_id.split("::", 1)[0]
+
+
+def touches_test(test: str, changed: list[str]) -> bool:
+    """True when a merge changed the test's file, or a file of the package the test covers.
+
+    `tests/<pkg>/test_x.py` covers `src/mapgen/<pkg>/`, and the other tests in `tests/<pkg>/` share its fixtures.
+    A test next to its script (`scripts/agents/x_test.py`) covers that directory."""
+    path = test_file(test)
+    parts = path.split("/")
+    dirs = [path.rsplit("/", 1)[0] + "/"] if len(parts) > 1 else []
+    if parts[0] == "tests" and len(parts) > 2:
+        dirs.append(f"src/mapgen/{parts[1]}/")
+    return any(f == path or any(f.startswith(d) for d in dirs) for f in changed)
+
+
+def passed_on_parent(test: str, stage: str, parent_runs: list[dict]) -> bool:
+    """True when master's run on the merge's parent ran this test's stage to its end without failing the test.
+
+    A missing, unfinished or cancelled run, a missing stage, or a stage stopped at its time limit proves nothing."""
+    latest = latest_by_name(parent_runs)
+    push = latest.get(PUSH_CHECK)
+    if not push or push.get("status") != "completed" or (push.get("conclusion") or "").lower() == "cancelled":
+        return False
+    check = latest.get(STAGE_PREFIX + stage)
+    if not check or check.get("status") != "completed":
+        return False
+    conclusion = (check.get("conclusion") or "").lower()
+    if conclusion in ("success", "neutral"):
+        return True
+    text = report_text(check)
+    return (
+        conclusion in FAILED
+        and not TIME_LIMIT_RE.search(text)
+        and has_test_result(text)
+        and test not in failing_tests(text)
+    )
+
+
 def closed_issues(body: str) -> list[int]:
     return sorted({int(n) for n in CLOSING_RE.findall(body or "")})
 
@@ -260,11 +303,25 @@ class MasterGuard:
                 r.get("reverted_sha") == culprit for r in self.state.get("history", [])
             ):
                 self.decide(name, f"already handled, reverted {culprit[:10]}")
+            elif not self.tied_to(culprit, verdict):
+                self.decide(name, f"test failure not tied to {culprit[:10]}, no revert")
+                self.state["handled"][culprit] = "not-tied"
             else:
                 self.decide(name, f"test failure, revert {culprit[:10]}")
                 self.revert(culprit, verdict)
         else:
             self.decide(name, f"no action: {verdict['kind']}")
+
+    def tied_to(self, sha: str, verdict: dict) -> bool:
+        """True when a failing test is tied to the merge `sha`: the merge changed the test's file or its package,
+        or the same test passed on master's run on the merge's parent. A stage that names no test cannot be
+        checked and counts as tied."""
+        named = [(stage["name"], t) for stage in verdict["stages"] for t in stage["tests"]]
+        if any(not stage["tests"] for stage in verdict["stages"]):
+            return True
+        parent, changed = self.gh.commit_changes(sha)
+        parent_runs = self.gh.commit_check_runs(parent) if parent else []
+        return any(touches_test(t, changed) or passed_on_parent(t, stage, parent_runs) for stage, t in named)
 
     def first_red(self, commits: list[str], newest_red: str) -> str:
         """The oldest commit of the run of test-failed commits that ends at `newest_red`: the merge that broke
