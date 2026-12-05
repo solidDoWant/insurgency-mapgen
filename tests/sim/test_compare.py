@@ -90,7 +90,7 @@ def test_engine_kill_times_come_from_position_lines_of_the_first_round(tmp_path:
     ]
     log.write_text("\n".join(lines) + "\n", encoding="utf-8")
     kills = engine_kills(log, {"security": 2, "insurgent": 3})
-    assert kills == [KillEvent(10.0, 3, 2)]
+    assert kills == [KillEvent(10.0, 3, 2, 1.0, 2.0)]
 
 
 def test_puppet_input_shares(tmp_path: Path) -> None:
