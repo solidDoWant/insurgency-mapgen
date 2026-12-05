@@ -266,6 +266,13 @@ While the system is being built, every friendly-fire case in a puppet round is e
 
 The simulator models explosive friendly damage apart from gunfire. Explosives hurt by blast exposure (Part 10, item 1). Bullets hurt along the line of fire.
 
+Gunfire friendly fire is in place on the JAX core, with guns turned on (`JaxEngagement(..., guns=...)`, `src/mapgen/sim/jaxguns.py`). Each weapon in the table of `src/mapgen/sim/guns.py` has a spread cone, a pellet count, a hard range cutoff and a friendly-fire factor. Calibration fits the spread and the friendly-fire factor. Until then, they are 0 in the table, and tests use values built in code. The rules:
+- A round flies along the line from the shooter to its target. The cone of the spread is around that line. An agent's closeness to the line is 1 on the line and 0 at the edge of the cone. The edge is a player's half-width (16 units) plus the width of the spread at the agent's distance. Only agents in front of the shooter, no further than the target, and within the cutoff count.
+- A target beyond the cutoff is not hit.
+- A round of a gun with more than one pellet (a shotgun) also hits each other enemy in sight with the target's kill chance, scaled by the closeness. So one shotgun shot can hit two enemies that stand close together. A single bullet hits only its target.
+- A round hits a teammate with the chance `1 - exp(-friendly * pellets * closeness)`. The chance grows with the spread, with the closeness to the line and with the pellet count.
+- The `sim play` summary reports the friendly kills by cause (`friendly_kills`, only `weapon` until the simulator has explosives). The `flags` block reports the rounds with friendly kills and the count. Friendly kills never make a run `suspect`.
+
 ## Scenario 7 terms
 
 - A route is one of Phase 1's `approaches` paths. The rule applies only to stages with at least 2.

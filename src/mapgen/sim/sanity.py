@@ -132,6 +132,7 @@ def sanity_init(count: int) -> State:
         "flags": np.zeros(len(FLAGS), bool),
         "idle_agent_ticks": np.zeros((), np.int32),
         "agent_ticks": np.zeros((), np.int32),
+        "friendly_kills": np.zeros((), np.int32),
     }
 
 
@@ -202,6 +203,7 @@ def sanity_tick(
         "flags": flags | now,
         "idle_agent_ticks": own["idle_agent_ticks"] + idle_now.sum().astype(jnp.int32),
         "agent_ticks": own["agent_ticks"] + (live & alive).sum().astype(jnp.int32),
+        "friendly_kills": own["friendly_kills"],
     }
 
 
@@ -263,7 +265,7 @@ class JaxSanity:
             progress=core["objective_progress"],
             stages_done=core["stages_done"],
         )
-        return core, new
+        return core, {**new, "friendly_kills": core["friendly_kills"]}
 
 
 @dataclass(frozen=True)
@@ -273,6 +275,8 @@ class RoundFlags:
     flags: np.ndarray[Any, np.dtype[np.bool_]]  # R x len(FLAGS)
     idle_agent_ticks: np.ndarray[Any, np.dtype[np.int64]]  # R
     agent_ticks: np.ndarray[Any, np.dtype[np.int64]]  # R
+    # The agents each round's gunfire killed on their own team; None reads as none.
+    friendly_kills: np.ndarray[Any, np.dtype[np.int64]] | None = None
 
     @classmethod
     def of(cls, own: State) -> RoundFlags:
@@ -280,6 +284,7 @@ class RoundFlags:
             np.asarray(own["flags"], dtype=bool),
             np.asarray(own["idle_agent_ticks"], dtype=np.int64),
             np.asarray(own["agent_ticks"], dtype=np.int64),
+            np.asarray(own["friendly_kills"], dtype=np.int64),
         )
 
     @classmethod
@@ -288,7 +293,15 @@ class RoundFlags:
             np.concatenate([p.flags for p in parts]),
             np.concatenate([p.idle_agent_ticks for p in parts]),
             np.concatenate([p.agent_ticks for p in parts]),
+            np.concatenate([p.friendly for p in parts]),
         )
+
+    @property
+    def friendly(self) -> np.ndarray[Any, np.dtype[np.int64]]:
+        """The friendly kills of each round, zeros when they were not counted."""
+        if self.friendly_kills is None:
+            return np.zeros(self.flags.shape[0], dtype=np.int64)
+        return self.friendly_kills
 
     def flagged(self) -> np.ndarray[Any, np.dtype[np.int64]]:
         """The indices of the rounds with any flag, sorted."""
@@ -297,7 +310,9 @@ class RoundFlags:
 
 def flags_block(found: RoundFlags, settings: SanitySettings = DEFAULT_SANITY) -> dict[str, Any]:
     """The summary block: for each flag the round count, the share of rounds and the first flagged round
-    ids (at most `MAX_LISTED_ROUNDS`, sorted), the idle share of agent-time and `suspect`."""
+    ids (at most `MAX_LISTED_ROUNDS`, sorted), the idle share of agent-time and `suspect`. It also counts
+    the gunfire friendly kills (`friendly_kills`: the rounds with any, their ids and the kills); friendly
+    fire is normal play, so it never makes a run suspect."""
     rounds = found.flags.shape[0]
     per_flag: dict[str, Any] = {}
     for column, name in enumerate(FLAGS):
@@ -308,8 +323,15 @@ def flags_block(found: RoundFlags, settings: SanitySettings = DEFAULT_SANITY) ->
             "round_ids": [int(i) for i in hit[:MAX_LISTED_ROUNDS]],
         }
     total = int(found.agent_ticks.sum())
+    friendly = found.friendly
+    with_friendly = np.flatnonzero(friendly > 0)
     return {
         **per_flag,
+        "friendly_kills": {
+            "rounds": int(with_friendly.size),
+            "round_ids": [int(i) for i in with_friendly[:MAX_LISTED_ROUNDS]],
+            "kills": int(friendly.sum()),
+        },
         "idle_share": int(found.idle_agent_ticks.sum()) / total if total else 0.0,
         "suspect_share": settings.suspect_share,
         "suspect": any(v["share"] > settings.suspect_share for v in per_flag.values()),

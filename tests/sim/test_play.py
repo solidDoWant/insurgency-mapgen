@@ -126,7 +126,7 @@ def test_play_costs_a_bounded_multiple_of_the_bench_time_and_reports_the_bench_s
     assert document["summary"]["seconds_per_objective"] == summary_block(summarize(results))["seconds_per_objective"]
     wins = int((arrays["outcome"] == OUTCOMES.index("attackers_win")).sum())
     assert document["summary"]["attackers_win_rate"] == wins / rounds
-    assert document["schema"] == {"name": "sim_play", "version": 4}
+    assert document["schema"] == {"name": "sim_play", "version": 5}
     assert document["rounds"] == rounds
 
 
@@ -209,7 +209,7 @@ def test_the_command_writes_summary_and_replay(tmp_path: Path, capsys: pytest.Ca
         ]
     )
     assert code == 0
-    assert json.loads(out.read_bytes())["schema"] == {"name": "sim_play", "version": 4}
+    assert json.loads(out.read_bytes())["schema"] == {"name": "sim_play", "version": 5}
     assert (tmp_path / "summary.npz").stat().st_size > 0
     assert (tmp_path / "summary.round-0.npz").stat().st_size > 0
     assert gif.stat().st_size > 0

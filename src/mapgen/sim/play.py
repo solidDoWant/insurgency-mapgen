@@ -44,7 +44,7 @@ from mapgen.sim.sanity import (
 from mapgen.sim.workload import RoundResults, Scenario, WorkloadError, summarize
 
 SUMMARY_SCHEMA: Final = "sim_play"
-SCHEMA_VERSION: Final = 4
+SCHEMA_VERSION: Final = 5
 PHASES: Final = ("simulate", "compile", "run", "summarise", "record", "render")
 # Seeds `run` takes, and draws when none is given: below 2**32. With 64-bit types off, as this project
 # runs JAX, `jax.random.PRNGKey` keeps only the low 32 bits of a wider seed, so two wider seeds could
@@ -200,6 +200,8 @@ def play(
         "level0": [knobs.as_dict() for knobs in scenario.agent_knobs()],
         "summary": {**summary_block(summary), "attackers_win_rate": attackers_won / rounds},
         "flags": flags_block(results.flags, sanity),
+        # Friendly kills by cause; the simulator's explosives come with their own cause.
+        "friendly_kills": {"weapon": int(results.flags.friendly.sum())},
         "outcomes": {name: int((results.outcome == i).sum()) for i, name in enumerate(OUTCOMES)},
     }
     arrays = {
