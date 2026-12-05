@@ -100,10 +100,14 @@ test-sim-2-py: ## Run the second half of the JAX simulator test files (the CI `s
 	./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) $(SIM_2_TESTS)
 
 .PHONY: test-sim-pipeline-py
-test-sim-pipeline-py: ## Run the whole-pipeline JAX simulator tests, then the calibration smoke test (the master-only CI `sim-pipeline` stage).
+test-sim-pipeline-py: ## Run the whole-pipeline JAX simulator tests and the calibration smoke test at the same time (the master-only CI `sim-pipeline` stage).
 	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" uv sync --locked
-	./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) $(SIM_PIPELINE_TESTS)
-	./scripts/ci/timed.sh smoke $(UV_RUN) pytest -p no:xdist --timeout=300 -m "not corpus and not service and not real_run" $(SMOKE_TESTS)
+	@./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) $(SIM_PIPELINE_TESTS) & p1=$$!; \
+	./scripts/ci/timed.sh smoke $(UV_RUN) pytest -p no:xdist --timeout=300 -m "not corpus and not service and not real_run" $(SMOKE_TESTS) & p2=$$!; \
+	status=0; \
+	wait $$p1 || status=$$?; \
+	wait $$p2 || status=$$?; \
+	exit $$status
 
 .PHONY: test-sim-slow-py
 test-sim-slow-py: ## Run the first of the slowest JAX simulator test files (the CI `sim-slow` stage).
