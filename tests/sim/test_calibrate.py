@@ -575,8 +575,10 @@ def test_each_compile_of_the_fit_logs_a_line_before_and_after_it(
     lines = [line.split("] ", 1)[1] for line in capsys.readouterr().err.splitlines()]
     compiles = [i for i, line in enumerate(lines) if line.startswith("calibrate: compiling ")]
     assert [lines[i] for i in compiles] == [f"calibrate: compiling {m.name}" for m in maps]
-    for i in compiles:
-        assert re.fullmatch(r"calibrate: compiled in \d+\.\ds", lines[i + 1])
+    # Compiles can run in parallel, so a map's line after its compile is the next one that names it.
+    for i, m in zip(compiles, maps, strict=True):
+        after = next(line for line in lines[i + 1 :] if line.startswith(f"calibrate: compiled {m.name} "))
+        assert re.fullmatch(rf"calibrate: compiled {m.name} in \d+\.\ds(, peak RSS \d+ MiB)?", after)
 
 
 def test_the_fit_sizes_each_chunk_from_the_budget_read_before_it_and_logs_it(
@@ -593,7 +595,8 @@ def test_the_fit_sizes_each_chunk_from_the_budget_read_before_it_and_logs_it(
         reads.append(1)
         return 2 * one + 1
 
-    loss = fit_loss(maps, spreads, rounds=2, seed=2, budget=budget)
+    # Counts only the budget reads of the batches; compiling ahead reads it too.
+    loss = fit_loss(maps, spreads, rounds=2, seed=2, budget=budget, compile_ahead=False)
     capsys.readouterr()
     loss(population.T)
     lines = [line for line in capsys.readouterr().err.splitlines() if f"fit: {maps[0].name} candidates" in line]
@@ -666,6 +669,30 @@ def test_the_loss_is_identical_whether_each_map_is_released_or_kept(
     assert loop_traces() > traces
     lines = capsys.readouterr().err.splitlines()
     assert all(sum(f"fit: {m.name} scored, " in line and " MiB in use" in line for line in lines) == 3 for m in maps)
+
+
+def test_the_fit_losses_are_identical_when_its_loops_are_compiled_ahead_in_parallel_or_when_they_run(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    maps = build(tmp_path)[1:3]
+    spreads = {m.name: {"occupancy": 2.0, "kills": 3.0, "lifetimes": 5.0, "objective_times": 7.0} for m in maps}
+    population = np.array([[lo + (hi - lo) * share for _, lo, hi in PARAMETERS] for share in (0.1, 0.5, 0.9)]).T
+    clear_loop_cache()
+    lazy = fit_loss(maps, spreads, rounds=2, seed=2, budget=lambda: 2**60, compile_ahead=False)(population)
+    clear_loop_cache()
+    jax.clear_caches()  # type: ignore[no-untyped-call]
+    capsys.readouterr()
+    ahead = fit_loss(maps, spreads, rounds=2, seed=2, budget=lambda: 2**60)(population)
+    assert [float(v) for v in ahead] == [float(v) for v in lazy]
+    assert len({float(v) for v in ahead}) == 3
+    lines = [line.split("] ", 1)[1] for line in capsys.readouterr().err.splitlines()]
+    first_played = next(i for i, line in enumerate(lines) if line.startswith("calibrate: fit: "))
+    # Every map's loops (for one candidate, which gives its estimate, and for its first batch) were compiled
+    # before the first map played, and none when the maps ran.
+    compiled = [i for i, line in enumerate(lines) if line.startswith("calibrate: compiled ")]
+    assert len(compiled) == 2 * len(maps)
+    assert all(i < first_played for i in compiled)
+    assert any(line.startswith("calibrate: compile ahead: budget ") for line in lines[:first_played])
 
 
 def _warm_report(maps: list[MapInput]) -> Any:
