@@ -57,11 +57,16 @@ TEST_TIMEOUT ?= 120
 SIM_TESTS := tests/sim tests/build/test_puppet_brain.py tests/generate/test_sim_screen.py tests/generate/test_exploit_shadow.py
 # The slowest of them (about half the time) run in a second stage (`sim-slow`), in parallel with `sim`,
 # so that a loaded CI machine does not push one stage past its limit.
-SIM_SLOW_TESTS := tests/sim/test_calibrate.py
+SIM_SLOW_TESTS := tests/sim/test_calibrate.py tests/sim/test_calibrate_fit.py
+# `sim-slow` runs the first of the slow files and `sim-slow-2` the second.
+SIM_SLOW_1_TESTS := tests/sim/test_calibrate.py
+SIM_SLOW_2_TESTS := tests/sim/test_calibrate_fit.py
+# Half of the other simulator files run in a fourth stage (`sim-2`), so that each stage ends well before its limit.
+SIM_2_TESTS := tests/sim/test_play.py tests/sim/test_suspect_runs.py tests/sim/test_play_loop.py tests/sim/test_calibrate_progress.py tests/sim/test_evolve.py tests/sim/test_checkpoint.py tests/sim/test_jax_cache.py
 # The slow solver property tests run in their own stage (`solve`), in parallel with `unit`.
 SOLVE_TESTS := tests/generate/test_solvers.py tests/generate/test_held_territory.py
 SPLIT_IGNORE := $(foreach t,$(SIM_TESTS) $(SOLVE_TESTS),--ignore=$(t))
-SIM_FAST_IGNORE := $(foreach t,$(SIM_SLOW_TESTS),--ignore=$(t))
+SIM_FAST_IGNORE := $(foreach t,$(SIM_SLOW_TESTS) $(SIM_2_TESTS),--ignore=$(t))
 PYTEST_ARGS = -n $(PYTEST_WORKERS) --dist worksteal --timeout=$(TEST_TIMEOUT) -m "not corpus and not service and not real_run" --durations=10
 
 .PHONY: test-py
@@ -85,10 +90,20 @@ test-sim-py: ## Run the JAX simulator tests except the slowest files (the CI `si
 	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" uv sync --locked
 	./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) $(SIM_FAST_IGNORE) $(SIM_TESTS)
 
-.PHONY: test-sim-slow-py
-test-sim-slow-py: ## Run only the slowest JAX simulator test files (the CI `sim-slow` stage).
+.PHONY: test-sim-2-py
+test-sim-2-py: ## Run the second half of the JAX simulator test files (the CI `sim-2` stage).
 	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" uv sync --locked
-	./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) --dist loadgroup $(SIM_SLOW_TESTS)
+	./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) $(SIM_2_TESTS)
+
+.PHONY: test-sim-slow-py
+test-sim-slow-py: ## Run the first of the slowest JAX simulator test files (the CI `sim-slow` stage).
+	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" uv sync --locked
+	./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) --dist loadgroup $(SIM_SLOW_1_TESTS)
+
+.PHONY: test-sim-slow-2-py
+test-sim-slow-2-py: ## Run the second of the slowest JAX simulator test files (the CI `sim-slow-2` stage).
+	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" uv sync --locked
+	./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) --dist loadgroup $(SIM_SLOW_2_TESTS)
 
 .PHONY: test-solve-py
 test-solve-py: ## Run only the slow solver property tests (the CI `solve` stage).

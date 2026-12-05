@@ -48,7 +48,7 @@ def run(
 
 class FastLane(unittest.TestCase):
     def test_a_slow_stage_is_skipped_without_the_full_label(self) -> None:
-        for stage in ("sim", "sim-slow", "solve", "scripts"):
+        for stage in ("sim", "sim-2", "sim-slow", "sim-slow-2", "solve", "scripts"):
             result = run(stage, "enhancement")
             self.assertEqual(result.returncode, 0)
             self.assertNotIn("FULL-RAN", result.stdout)
