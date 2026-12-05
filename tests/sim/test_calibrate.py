@@ -780,3 +780,28 @@ def test_buhriz_coop_is_left_out_of_the_fit_and_the_report(tmp_path: Path) -> No
     assert "buhriz_coop" not in result["split"]["fit"] + result["split"]["held_out"]
     assert "buhriz_coop" not in result["maps"]
     assert result["split"]["fit"]
+
+
+def _summary_with_bots(tmp_path: Path, security: object, insurgent: object) -> Path:
+    # The telemetry samples 2 attackers and 2 defenders; the summary says what the engine really ran.
+    write_run(tmp_path, "m", "run-1", 1, capture=None, shift=0.0)
+    folder = tmp_path / "m" / "run-1"
+    summary = json.loads((folder / "summary.json").read_text())
+    summary["rounds"][0].update({"security_bots": security, "insurgent_bots": insurgent})
+    (folder / "summary.json").write_text(json.dumps(summary))
+    return folder
+
+
+def test_team_sizes_come_from_the_summary_not_the_sampled_players(tmp_path: Path) -> None:
+    _summary_with_bots(tmp_path, 6, 5)
+    _, attackers, defenders = load_engine_runs(tmp_path, "m", 1)
+    assert (attackers, defenders) == (6, 5)
+
+
+@pytest.mark.parametrize(("security", "insurgent"), [(None, None), (6, None), (0, 6), (True, 6), ("6", 6)])
+def test_team_sizes_fall_back_to_the_telemetry_when_the_summary_has_no_usable_counts(
+    tmp_path: Path, security: object, insurgent: object
+) -> None:
+    _summary_with_bots(tmp_path, security, insurgent)
+    _, attackers, defenders = load_engine_runs(tmp_path, "m", 1)
+    assert (attackers, defenders) == (2, 2)
