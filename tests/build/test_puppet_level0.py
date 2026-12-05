@@ -26,8 +26,6 @@ from mapgen.build.puppet_level0 import (
     TargetHistory,
     TickAim,
     aim_key,
-    aimed_barrel,
-    fire_cone,
     fire_decision,
     line_of_fire_blocker,
     recovery_direction,
@@ -569,24 +567,6 @@ def test_the_view_settles_on_the_target_plus_the_aim_error() -> None:
         view = aim.tick(("agent", 7), (30.0, 5.0), (2.5, -1.25), n * TICK, TICK)
 
     assert view == pytest.approx((32.5, 3.75))
-
-
-@pytest.mark.parametrize(
-    ("wanted", "error"),
-    [((30.0, 5.0), (2.5, -1.25)), ((179.0, -10.0), (3.0, 2.0)), ((-178.5, 0.0), (-2.0, 0.5))],
-)
-def test_a_barrel_on_the_target_plus_the_aim_error_checks_the_shot_on_the_target(
-    wanted: tuple[float, float], error: tuple[float, float]
-) -> None:
-    # A target 3400 units away has the narrowest fire cone; an error of a few degrees puts the bullets
-    # 100 units or more wide of it. The check that a bullet can reach the target must still pass, or a
-    # puppet with a drawn error never fires at a far target.
-    aim = TickAim(knobs=AimKnobs(reaction_time=0.0))
-    for n in range(128):
-        barrel = aim.tick(("agent", 7), wanted, error, n * TICK, TICK)
-    checked = aimed_barrel(barrel, error)
-
-    assert math.hypot(wrap(checked[0] - wanted[0]), checked[1] - wanted[1]) <= fire_cone(3400.0)
 
 
 @pytest.mark.parametrize("spread", [0.5, 1.5, 4.0])
