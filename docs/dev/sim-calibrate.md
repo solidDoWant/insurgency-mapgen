@@ -141,6 +141,26 @@ The fit plays the population of each generation as one batched loop on each fit 
 
 On the VM, the fit was not timed before and after this change. A timing run on 4 shared CPUs used the 26 baselines of 13 maps. It took 1447 seconds only to load the 13 maps, and its fit did not end in 72 minutes. The operator times the fit on the calibration pool, and the numbers are in the calibration issue on GitHub.
 
+### The grouped fit (an experiment)
+
+`mapgen sim calibrate --grouped-fit` is off by default. It changes how the fit plays the maps, not the report. A team-size group is the fit maps with the same numbers of attackers and defenders. For each group, the fit pads the tables of each map to the next power of two on each axis (the `bucket` of `JaxBatch`). The axis of the agents is not padded. The batches of all maps of a group whose padded inputs have the same shapes then play the whole population as one batched loop. Each candidate gets the same rounds and the same loss as in the per-map fit.
+
+Some maps of a group can still need a loop of their own:
+
+- A map whose areas or edges fall in another power of two.
+- A map with another number of stages. The stage count sets the length of the buffer of the position samples.
+- A map with climb edges. Its stock bots have a second walk table.
+
+The fit prints a line for each loop with its maps. The option does not read the memory budget: each loop holds all candidates of all its maps. `fit_loss(..., grouped=True)` and `play_grouped` in `mapgen.sim.calibrate` are the code.
+
+`mapgen sim calibrate-timing ENGINE_DIR` times the grouped fit. It loads the maps and picks the fit maps like `mapgen sim calibrate` (`--corpus`, `--split-seed`, `--held-out`). Then it plays one population of the fit at each `--fit-rounds` value (4, 40 and 400 by default). The candidates are drawn around the middle of the bounds with `--seed`, `--population` times ten of them. It prints JSON (schema `sim-calibration-grouped-timing`), or writes it to `--out`. The JSON gives:
+
+- `team_size_groups` and `groups`: the number of team-size groups and the maps of each.
+- `backend` and `command_buffers`: the JAX backend, and whether the GPU command buffers were on.
+- For each value of `fit_rounds` in `runs`: the wall time of the evaluation (`grouped_seconds`), the number of loops (`loop_programs`), and for each loop its maps, batches, candidates, rounds and agents, and the areas and edges of each map before and after the padding (`programs`).
+
+A GPU command buffer is a recording of the kernels of a loop that the GPU plays again as one launch. XLA turns them on by default. `--no-command-buffers` turns them off through `XLA_FLAGS`. XLA reads the flags when it starts, so run the command one time for each setting. `--per-map` also times the per-map fit with the whole population in one batch on each map (`per_map_seconds`). The losses are not in the output, because the command sets each spread to 1.
+
 ## The screen and its thresholds
 
 `mapgen.sim.screen` plays a compiled map with the fitted parameters of a calibration report and judges five values against the stock maps' ranges (the list is in [Generate a map from a brief](../user/generate.md)). `mapgen sim thresholds` writes the ranges with the parameters and their sha256. Bump `SIM_VERSION` when a change to the simulator or to the metrics moves the values: a thresholds file for another version is refused.

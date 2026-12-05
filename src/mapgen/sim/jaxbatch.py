@@ -1037,6 +1037,14 @@ def run_together(batches: Sequence[JaxBatch]) -> None:
         b.hook_state = [b._host({name: value[k] for name, value in o.items()}) for o in own]
 
 
+def loop_shape(batch: JaxBatch) -> Hashable | None:
+    """What a batch's plain loop is compiled for: its hooks' trace keys and the shapes of every input. Batches
+    with equal values can be played together by `run_together`; None when a hook does not name its trace."""
+    if not all(isinstance(h, JaxHook) for h in batch.hooks):
+        return None
+    return batch._loop_key(None, batch._chunked(jax.default_backend()), batch._loop_args())
+
+
 def loop_bytes(batches: Sequence[JaxBatch]) -> int:
     """The device memory XLA plans for the loop `run_together` plays `batches` with: its arguments, outputs
     and temporaries, less the outputs that reuse an argument's buffer. The loop is compiled (and kept, so

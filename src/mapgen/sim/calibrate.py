@@ -57,7 +57,16 @@ from mapgen.memory import device_free_bytes, memory_budget, peak_bytes, resident
 from mapgen.model.botlog import BotLogError, parse_log, read_log
 from mapgen.sim.aot import Program, compile_all
 from mapgen.sim.calibration_inputs import inputs_block, summary_inputs
-from mapgen.sim.jaxbatch import clear_loop_cache, hold_map_tables, keep_loop, loop_bytes, lower_together, planned_bytes
+from mapgen.sim.jaxbatch import (
+    clear_loop_cache,
+    hold_map_tables,
+    keep_loop,
+    loop_bytes,
+    loop_shape,
+    lower_together,
+    next_power_of_two,
+    planned_bytes,
+)
 from mapgen.sim.jaxcache import cache_summary, count_cache_events
 from mapgen.sim.jaxplay import KillLog, Played, SampleLog, kills_of, play_together, prepare, ray_map
 from mapgen.sim.jaxstock import FIT_PARAMETERS, FitInputs, fit_inputs, stock_policies
@@ -566,8 +575,10 @@ def _prepare_many(
     rounds: int,
     seed: int,
     first_round: int = 0,
+    bucket: Callable[[int], int] | None = None,
 ) -> list[Played]:
-    """The batches `simulate_many` plays, one for each vector, prepared and not played."""
+    """The batches `simulate_many` plays, one for each vector, prepared and not played. `bucket` pads the map's
+    axes and tables to bucket lengths (`JaxBatch`)."""
     began = time.monotonic()
     sim = ray_map(item.sim_map, item.mesh)
     prepared = []
@@ -588,6 +599,7 @@ def _prepare_many(
                 probes=(SampleLog(SAMPLE_SECONDS), KillLog()),
                 reactions={ATTACK: inputs.attacker_reaction, DEFEND: inputs.defender_reaction},
                 rate_scales={DEFEND: inputs.defender_rate_scale},
+                bucket=bucket,
             )
         )
     for p in prepared:
@@ -735,6 +747,8 @@ def fit_loss(
     budget: Callable[[], int] | None = None,
     compile_ahead: bool = True,
     concurrency: int | None = None,
+    grouped: bool = False,
+    programs: list[dict[str, object]] | None = None,
 ) -> Callable[[npt.NDArray[np.float64]], npt.NDArray[np.float64]]:
     """The fit's loss over a population: a (parameters, candidates) array gives one loss per candidate, the
     sum over the fit maps of each EMD on `FIT_CELL` cells divided by that map's engine spread (`spreads`).
@@ -766,7 +780,13 @@ def fit_loss(
     the maps' loops are released, when the budget cannot hold the maps that start the next population, after
     all of them are scored. Each map adds its own terms, and the terms are summed in the fit maps' order, so
     the losses are the same at any concurrency. A line gives the concurrency and the numbers that set it, and
-    each map logs a line when it starts and when it is scored."""
+    each map logs a line when it starts and when it is scored.
+
+    With `grouped` (off by default), the fit maps are grouped by their team sizes instead, and each group plays
+    the whole population on all its maps in batched loops of maps padded to bucket shapes (`score_grouped`).
+    The memory budget, `chunk`, `compile_ahead` and `concurrency` are then not used. Each candidate gets the
+    same rounds and terms as without `grouped`. `programs`, when given, gets one entry for each loop played
+    (`score_grouped`)."""
     if chunk is not None and chunk < 1:
         raise CalibrationError(f"the fit chunk must be at least one candidate, not {chunk}")
     if concurrency is not None and concurrency < 1:
@@ -835,6 +855,10 @@ def fit_loss(
     def loss(population: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
         began = time.monotonic()
         vectors = np.asarray(population, dtype=np.float64).reshape(len(PARAMETERS), -1).T
+        if grouped:
+            return finish(
+                score_grouped(fit_maps, vectors, engine, spreads, rounds=rounds, seed=seed, programs=programs), began
+            )
         _compile_fit_ahead(
             ahead_done,
             fit_maps,
@@ -848,9 +872,11 @@ def fit_loss(
         workers = _fit_workers(
             concurrency, len(fit_maps), lambda: (read_budget(), [population_bytes(m, vectors) for m in fit_maps])
         )
-        parts = serially(vectors) if workers == 1 else together(vectors, workers)
+        return finish(serially(vectors) if workers == 1 else together(vectors, workers), began)
+
+    def finish(parts: Sequence[npt.NDArray[np.float64]], began: float) -> npt.NDArray[np.float64]:
         # The maps' terms are added in the fit maps' order, so the loss does not depend on the order maps finish in.
-        totals = np.zeros(len(vectors), dtype=np.float64)
+        totals = np.zeros(len(parts[0]), dtype=np.float64)
         for part in parts:
             totals += part
         if log is not None:
@@ -859,6 +885,122 @@ def fit_loss(
         return totals
 
     return loss
+
+
+def _map_terms(
+    played: Sequence[Sequence[RoundRecord]], engine: Distributions, spreads: Mapping[str, float | None]
+) -> npt.NDArray[np.float64]:
+    """One map's term of each candidate's loss from the records each candidate played on it."""
+    terms = np.zeros(len(played), dtype=np.float64)
+    for k, records in enumerate(played):
+        for key, value in emd(engine, distributions(records, FIT_CELL), FIT_CELL).items():
+            if value is not None:
+                terms[k] += value / max(spreads[key] or 0.0, SPREAD_FLOOR)
+    return terms
+
+
+def team_groups(fit_maps: Sequence[MapInput]) -> list[tuple[tuple[int, int], list[MapInput]]]:
+    """The fit maps grouped by their team sizes (attackers, defenders): the groups in the order of their first
+    map, the maps of each group in the fit maps' order."""
+    groups: dict[tuple[int, int], list[MapInput]] = {}
+    for m in fit_maps:
+        groups.setdefault((m.attackers, m.defenders), []).append(m)
+    return list(groups.items())
+
+
+def play_grouped(
+    fit_maps: Sequence[MapInput],
+    vectors: Sequence[Sequence[float] | npt.NDArray[np.float64]],
+    *,
+    rounds: int,
+    seed: int,
+    programs: list[dict[str, object]] | None = None,
+) -> dict[str, list[list[RoundRecord]]]:
+    """The records each vector plays on each fit map, with the maps of each team-size group (`team_groups`)
+    played together. Every map's batches are padded to the next power of two on each axis (`next_power_of_two`),
+    and the batches of all maps whose padded inputs have the same shapes and trace (`loop_shape`) play every
+    vector as one batched loop (`play_together`). Maps whose axes fall in other buckets, or that differ in what
+    the loop is compiled for (the stage count sets the length of the sample buffer; a map with climb edges has a
+    second walk table), play in a loop of their own. Each vector gets the records `simulate_many` gives it.
+
+    `programs`, when given, gets one entry for each loop, in play order: the team sizes, its maps, its batches,
+    the candidates, rounds and agents of each batch, each map's areas and edges and their padded lengths, and
+    the seconds the loop took to play, with its compile."""
+    out: dict[str, list[list[RoundRecord]]] = {}
+    for teams, group in team_groups(fit_maps):
+        prepared = {
+            m.name: _prepare_many(m, vectors, rounds=rounds, seed=seed, bucket=next_power_of_two) for m in group
+        }
+        classes: dict[Any, list[MapInput]] = {}
+        for m in group:
+            classes.setdefault(loop_shape(prepared[m.name][0].batch), []).append(m)
+        for members in classes.values():
+            batches = [p for m in members for p in prepared[m.name]]
+            began = time.monotonic()
+            played = _play_records(batches)
+            seconds = time.monotonic() - began
+            for i, m in enumerate(members):
+                out[m.name] = played[i * len(vectors) : (i + 1) * len(vectors)]
+            progress(
+                f"fit: grouped loop of {len(members)} maps ({', '.join(m.name for m in members)}), "
+                f"{teams[0]} against {teams[1]}, {len(vectors)} candidates, {rounds} rounds, played in "
+                f"{seconds:.1f}s, {loop_counts(batches)}, peak RSS {_peak_mib()} MiB"
+            )
+            if programs is not None:
+                programs.append(
+                    _program_entry(
+                        teams,
+                        members=members,
+                        prepared=prepared,
+                        batches=len(batches),
+                        candidates=len(vectors),
+                        rounds=rounds,
+                        seconds=seconds,
+                    )
+                )
+    return out
+
+
+def _program_entry(
+    teams: tuple[int, int],
+    *,
+    members: Sequence[MapInput],
+    prepared: Mapping[str, Sequence[Played]],
+    batches: int,
+    candidates: int,
+    rounds: int,
+    seconds: float,
+) -> dict[str, object]:
+    shapes = {}
+    for m in members:
+        batch = prepared[m.name][0].batch
+        areas, edges = len(m.sim_map.areas), len(batch.geometry.seconds)
+        shapes[m.name] = {"areas": [areas, batch.size(areas)], "edges": [edges, batch.size(edges)]}
+    return {
+        "teams": {"attackers": teams[0], "defenders": teams[1]},
+        "maps": [m.name for m in members],
+        "batches": batches,
+        "candidates": candidates,
+        "rounds": rounds,
+        "agents": len(prepared[members[0].name][0].batch.agents),
+        "shapes": shapes,
+        "seconds": round(seconds, 3),
+    }
+
+
+def score_grouped(
+    fit_maps: Sequence[MapInput],
+    vectors: npt.NDArray[np.float64],
+    engine: Mapping[str, Distributions],
+    spreads: Mapping[str, Mapping[str, float | None]],
+    *,
+    rounds: int,
+    seed: int,
+    programs: list[dict[str, object]] | None = None,
+) -> list[npt.NDArray[np.float64]]:
+    """Each fit map's term of each candidate's loss, in the fit maps' order, from the rounds `play_grouped` plays."""
+    played = play_grouped(fit_maps, list(vectors), rounds=rounds, seed=seed, programs=programs)
+    return [_map_terms(played[m.name], engine[m.name], spreads[m.name]) for m in fit_maps]
 
 
 def _in_threads(
@@ -922,10 +1064,7 @@ def _score_map(
         planned = 0 if chunk is not None else loop_bytes([p.batch for p in prepared])
         before = resident_bytes()
         played = _play_records(prepared)[: len(batch)]
-        for k, records in enumerate(played, start=first):
-            for key, value in emd(engine, distributions(records, FIT_CELL), FIT_CELL).items():
-                if value is not None:
-                    terms[k] += value / max(spreads[key] or 0.0, SPREAD_FLOOR)
+        terms[first : first + len(batch)] = _map_terms(played, engine, spreads)
         measured = max(peak_bytes() - before, 0) // len(padded)
         used = estimate
         if chunk is None:
@@ -1073,12 +1212,14 @@ def calibrate(
     fit_chunk: int | None = None,
     fit_concurrency: int | None = None,
     timing: dict[str, float] | None = None,
+    grouped_fit: bool = False,
 ) -> dict[str, object]:
     """Fit on the fit maps, then report every map and the ranking agreement on the held-out maps.
 
     `fit_chunk` fixes the candidates the fit plays in one batched loop on a map; without it the free memory
     sizes each batch (`fit_loss`). `fit_concurrency` fixes how many fit maps are scored at once (1: one after
-    the other); without it `fit_loss` chooses. None of them changes the report.
+    the other); without it `fit_loss` chooses. `grouped_fit` plays the fit maps of each team-size group together
+    (`fit_loss`, `grouped`; off by default). None of them changes the report.
 
     `timing`, when given, gets the fit's wall time in seconds (`fit_seconds`). It is kept out of the report,
     so the same inputs and seed still give the same bytes (`write_timing` writes it beside the report).
@@ -1127,6 +1268,7 @@ def calibrate(
                 log=fit_log,
                 chunk=fit_chunk,
                 concurrency=fit_concurrency,
+                grouped=grouped_fit,
             ),
         ),
         [(lo, hi) for _, lo, hi in PARAMETERS],

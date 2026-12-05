@@ -1,0 +1,130 @@
+"""Playing the fit maps of each team-size group together gives the rounds and losses of the per-map fit."""
+
+from __future__ import annotations
+
+import shutil
+from dataclasses import asdict, replace
+from pathlib import Path
+from typing import Any, cast
+
+import numpy as np
+import pytest
+
+from mapgen.analyze.output import dumps
+from mapgen.sim.calibrate import PARAMETERS, MapInput, fit_loss, load_inputs, play_grouped, simulate_many, team_groups
+from mapgen.sim.calibrate_timing import command_buffer_flags, time_grouped_fit
+from mapgen.sim.jaxbatch import next_power_of_two
+from mapgen_trace.record import RoundRecord
+from tests.sim.jax_support import corridor_map, wide_corridor_map
+from tests.sim.test_calibrate import build, write_run
+
+FIXTURE = Path(__file__).parent.parent / "fixtures" / "fixture_checkpoint"
+SPREAD = {"occupancy": 2.0, "kills": 3.0, "lifetimes": 5.0, "objective_times": 7.0}
+
+
+@pytest.fixture(scope="module")
+def fixture_maps(tmp_path_factory: pytest.TempPathFactory) -> list[MapInput]:
+    """The checkpoint fixture map and a two-lane map built in code, each with a twin under another name, and two
+    corridors built in code, 2 against 2, and the two-lane map once more 3 against 2."""
+    root = tmp_path_factory.mktemp("grouped")
+    corpus, engine = root / "corpus", root / "engine"
+    folder = corpus / FIXTURE.name
+    folder.mkdir(parents=True)
+    for suffix in (".bsp", ".nav", ".txt"):
+        shutil.copy(FIXTURE / f"{FIXTURE.name}{suffix}", folder)
+    for run in ("run-1", "run-2"):
+        write_run(engine, FIXTURE.name, run, 2, capture=None, shift=0.0)
+    checkpoint = load_inputs(engine, corpus, cache_dir=root / "cache")[0]
+    # A twin has its own tables and runs and the same shapes, so it shares its map's loop.
+    lanes, lanes_twin = build(root / "lanes")[1:3]
+    larger = replace(lanes, name="lanes_three", attackers=3)
+    # Two corridors of the same shapes and other geometry: their tables differ, so the loop stacks them.
+    corridors = [
+        replace(lanes, name=name, sim_map=replace(sim, map_name=name))
+        for name, sim in (("corridor", corridor_map()), ("wide_corridor", wide_corridor_map()))
+    ]
+    return [
+        checkpoint,
+        larger,
+        lanes,
+        corridors[0],
+        replace(checkpoint, name="checkpoint_twin"),
+        lanes_twin,
+        corridors[1],
+    ]
+
+
+def _population() -> np.ndarray:
+    return np.array([[lo + (hi - lo) * share for _, lo, hi in PARAMETERS] for share in (0.1, 0.5, 0.9)])
+
+
+def _bytes(records: list[list[RoundRecord]]) -> bytes:
+    return dumps({"candidates": [[asdict(r) for r in rounds] for rounds in records]})
+
+
+def test_the_fit_maps_are_grouped_by_their_team_sizes_in_the_fit_order(fixture_maps: list[MapInput]) -> None:
+    groups = team_groups(fixture_maps)
+    assert [teams for teams, _ in groups] == [(2, 2), (3, 2)]
+    assert [m.name for m in groups[0][1]] == [m.name for i, m in enumerate(fixture_maps) if i != 1]
+    assert [m.name for m in groups[1][1]] == [fixture_maps[1].name]
+
+
+def test_each_map_of_a_grouped_loop_plays_the_rounds_it_plays_alone(fixture_maps: list[MapInput]) -> None:
+    vectors = list(_population())
+    programs: list[dict[str, object]] = []
+    grouped = play_grouped(fixture_maps, vectors, rounds=2, seed=3, programs=programs)
+    for m in fixture_maps:
+        alone = simulate_many(m, vectors, rounds=2, seed=3)
+        assert _bytes(grouped[m.name]) == _bytes(alone), m.name
+    assert len({_bytes(grouped[m.name]) for m in fixture_maps}) >= 2
+    # Each map and its twin share a loop, so fewer loops play than maps, and every map is played once.
+    played = [name for p in programs for name in p["maps"]]  # type: ignore[attr-defined]
+    assert sorted(played) == sorted(m.name for m in fixture_maps)
+    assert len(programs) < len(fixture_maps)
+    shared = {tuple(cast(list[str], p["maps"])) for p in programs}
+    assert ("corridor", "wide_corridor") in shared
+    for p in programs:
+        for areas, padded in (s["areas"] for s in p["shapes"].values()):  # type: ignore[attr-defined]
+            assert padded == next_power_of_two(areas)
+
+
+def test_the_grouped_fit_loss_is_identical_to_the_per_map_fit_loss(fixture_maps: list[MapInput]) -> None:
+    spreads = {m.name: SPREAD for m in fixture_maps}
+    population = _population().T
+    per_map = fit_loss(fixture_maps, spreads, rounds=2, seed=2, chunk=3, concurrency=1)(population)
+    grouped = fit_loss(fixture_maps, spreads, rounds=2, seed=2, grouped=True)(population)
+    assert per_map.tobytes() == grouped.tobytes()
+    assert len(set(per_map.tolist())) == 3
+
+
+def test_the_timing_reports_each_fit_rounds_value_its_loops_and_the_team_size_groups(
+    fixture_maps: list[MapInput],
+) -> None:
+    maps = [m for m in fixture_maps if m.name in {"lanes_three", "corridor", "wide_corridor"}]
+    document = time_grouped_fit(maps, fit_rounds=(1, 2), population=1)
+    assert document["schema"] == {"name": "sim-calibration-grouped-timing", "version": 1}
+    assert document["team_size_groups"] == 2
+    assert document["candidates"] == len(PARAMETERS)
+    runs = cast(list[dict[str, Any]], document["runs"])
+    assert [r["fit_rounds"] for r in runs] == [1, 2]
+    for run in runs:
+        assert run["loop_programs"] == 2
+        assert [p["maps"] for p in run["programs"]] == [["lanes_three"], ["corridor", "wide_corridor"]]
+        assert [p["rounds"] for p in run["programs"]] == [run["fit_rounds"]] * 2
+        assert run["grouped_seconds"] > 0
+        assert run["per_map_seconds"] is None
+
+
+@pytest.mark.parametrize(
+    ("existing", "enabled", "expected"),
+    [
+        ("", True, ""),
+        ("", False, "--xla_gpu_enable_command_buffer="),
+        ("--a=1", False, "--a=1 --xla_gpu_enable_command_buffer="),
+        ("--xla_gpu_enable_command_buffer=FUSION", False, "--xla_gpu_enable_command_buffer=FUSION"),
+    ],
+)
+def test_command_buffers_are_turned_off_only_when_asked_and_a_set_flag_is_kept(
+    existing: str, enabled: bool, expected: str
+) -> None:
+    assert command_buffer_flags(existing, enabled) == expected
