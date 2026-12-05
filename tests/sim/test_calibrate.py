@@ -5,6 +5,7 @@ from __future__ import annotations
 import gc
 import json
 import math
+import os
 import re
 from dataclasses import asdict, replace
 from pathlib import Path
@@ -872,7 +873,7 @@ def test_the_fit_logs_the_maps_it_scores_at_once_and_each_map_start_and_end(
     maps = build(tmp_path)[1:4]
     chosen_line = (
         r"calibrate: fit: scoring \d of 3 maps at once \(chosen; \d+ cores, 2 threads per map, "
-        r"budget \d+ MiB, population estimates largest first \[\d+, \d+, \d+\] MiB\)"
+        r"budget \d+ MiB, populations as estimate/measured, largest first \[\d+/-, \d+/-, \d+/-\] MiB\)"
     )
     for concurrency, expected in (
         (1, r"calibrate: fit: scoring 1 of 3 maps at once \(forced\)"),
@@ -1058,3 +1059,48 @@ def test_the_command_reports_a_mismatched_fit_file_as_an_error_not_a_traceback(
     assert "parameter list changed" in capsys.readouterr().err
     fit.write_text("{")
     assert main(["sim", "calibrate", str(tmp_path), "--fit-from", str(fit), "--out", str(tmp_path / "r.json")]) == 1
+
+
+MIB = 2**20
+
+
+def _fit_two_generations(
+    maps: list[MapInput], concurrency: int | None, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> tuple[list[bytes], list[str]]:
+    """Two populations scored on a fit whose memory readings are set by the test: XLA plans 100 MiB for a
+    candidate, and the process's peak memory grows 4 MiB for each candidate of a map's batch."""
+    monkeypatch.setattr(calibrate_module, "candidate_bytes", lambda *a, **k: 100 * MIB)
+    monkeypatch.setattr(calibrate_module, "resident_bytes", lambda: 0)
+    monkeypatch.setattr(calibrate_module, "loop_bytes", lambda batches: 100 * MIB * len(batches))
+    monkeypatch.setattr(calibrate_module, "peak_bytes", lambda: 4 * MIB * 3)
+    spreads = {m.name: {"occupancy": 2.0, "kills": 3.0, "lifetimes": 5.0, "objective_times": 7.0} for m in maps}
+    population = np.array([[lo + (hi - lo) * share for _, lo, hi in PARAMETERS] for share in (0.1, 0.5, 0.9)]).T
+    capsys.readouterr()
+    loss = fit_loss(maps, spreads, rounds=2, seed=2, budget=lambda: 400 * MIB, concurrency=concurrency)
+    values = [loss(population).tobytes(), loss(population).tobytes()]
+    lines = [line.split("] ", 1)[1] for line in capsys.readouterr().err.splitlines()]
+    return values, [line for line in lines if line.startswith("calibrate: fit: scoring ")]
+
+
+def test_the_fit_scores_more_maps_at_once_once_the_measured_memory_fits_the_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    maps = build(tmp_path)[1:4]
+    _, chosen = _fit_two_generations(maps, None, monkeypatch, capsys)
+    cores = len(os.sched_getaffinity(0)) // calibrate_module.FIT_MAP_THREADS
+    assert len(chosen) == 2
+    # The estimates (300 MiB for a population) hold one map in the 400 MiB budget; the measure (4 MiB a candidate,
+    # 3 candidates, with the margin) holds all three.
+    assert "scoring 1 of 3 maps at once (chosen" in chosen[0]
+    assert "[300/-, 300/-, 300/-] MiB" in chosen[0]
+    assert f"scoring {min(3, cores)} of 3 maps at once (chosen" in chosen[1]
+    assert "[15/15, 15/15, 15/15] MiB" in chosen[1]
+
+
+def test_the_fit_loss_is_identical_when_the_maps_at_once_change_between_generations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    maps = build(tmp_path)[1:4]
+    changing, _ = _fit_two_generations(maps, None, monkeypatch, capsys)
+    alone, _ = _fit_two_generations(maps, 1, monkeypatch, capsys)
+    assert changing == alone
