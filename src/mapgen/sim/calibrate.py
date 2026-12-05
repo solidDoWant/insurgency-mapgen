@@ -35,6 +35,7 @@ import os
 import re
 import resource
 import sys
+import threading
 import time
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -122,7 +123,7 @@ SPREAD_FLOOR_PERCENTILE: Final = 25.0
 MAX_ROUNDS: Final = 1000
 MAX_SAMPLES: Final = 2_000_000
 MAX_SIDE: Final = 32
-DISTRIBUTIONS: Final = ("occupancy", "kills", "lifetimes", "objective_times")
+DISTRIBUTIONS: Final = ("occupancy", "kills", "lifetimes", "objective_times", "objective_counts")
 ATTACK, DEFEND = 2, 3
 
 # The fitted parameters and their bounds (name, low, high), in vector order: the scripted attackers' and the
@@ -156,7 +157,23 @@ FIT_COST: Final = {
 # the moment that stage starts. The reachable surfaces of the simulator map are the way to lift this later.
 COMPARED_STAGES: Final[Mapping[str, int]] = {"verticality_coop": 2}
 
+# Maps the calibration leaves out whole, with the reason. buhriz_coop's engine rounds measure the puppets, not
+# the simulator's model of play: the puppets die or get stuck, so the rounds stay at stage 0. Fitting them would
+# pull the parameters toward that failure. Put the map back once the puppets play it.
+LEFT_OUT_MAPS: Final[Mapping[str, str]] = {"buhriz_coop": "its puppets die or get stuck before the first objective"}
+
 _POS_TIME = re.compile(r"^L \d\d/\d\d/\d{4} - (\d\d):(\d\d):(\d\d): mapgen_telemetry pos .* t=([\d.]+)\s*$")
+
+
+def without_left_out_maps(maps: Sequence[MapInput]) -> list[MapInput]:
+    """The maps the calibration uses: those not in `LEFT_OUT_MAPS`. Each map left out gets a log line."""
+    kept = []
+    for m in maps:
+        if m.name in LEFT_OUT_MAPS:
+            progress(f"skipping the baseline of {m.name}: {LEFT_OUT_MAPS[m.name]}")
+        else:
+            kept.append(m)
+    return kept
 
 
 def compared_stages(map_name: str, stages: int) -> int:
@@ -269,6 +286,27 @@ def phase(message: str) -> Iterator[None]:
     progress(f"{message} took {time.monotonic() - began:.1f}s")
 
 
+class TermTally:
+    """The terms of the loss summed by distribution since the last reset, for the fit's progress lines."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._sums: dict[str, float] = dict.fromkeys(DISTRIBUTIONS, 0.0)
+
+    def add(self, key: str, term: float) -> None:
+        with self._lock:
+            self._sums[key] += term
+
+    def take(self) -> dict[str, float]:
+        """The sums so far, then start again from zero."""
+        with self._lock:
+            sums, self._sums = self._sums, dict.fromkeys(DISTRIBUTIONS, 0.0)
+        return sums
+
+
+TERM_TALLY: Final = TermTally()
+
+
 class FitLog:
     """Progress lines of the fit: one for each evaluation and one for each generation."""
 
@@ -281,6 +319,13 @@ class FitLog:
         progress(f"fit evaluation {self.evaluations}: loss {loss:.4f} in {time.monotonic() - began:.1f}s")
         if self.evaluations == 1:
             progress(cache_summary())
+
+    def shares(self) -> None:
+        """One line with each distribution's share of the loss of the population just scored."""
+        sums = TERM_TALLY.take()
+        total = sum(sums.values())
+        if total > 0:
+            progress("fit loss shares: " + ", ".join(f"{k} {v / total:.1%}" for k, v in sums.items()))
 
     def generation(self, intermediate_result: Any) -> None:
         self.generations += 1
@@ -708,6 +753,8 @@ class Distributions:
     kills: dict[tuple[int, int], int]
     lifetimes: tuple[float, ...]
     objective_times: tuple[float, ...]
+    # The objectives each round reached, one value per round.
+    objective_counts: tuple[float, ...] = ()
 
 
 def distributions(records: Sequence[RoundRecord], cell: float = CELL) -> Distributions:
@@ -715,7 +762,9 @@ def distributions(records: Sequence[RoundRecord], cell: float = CELL) -> Distrib
     kills: Counter[tuple[int, int]] = Counter()
     lifetimes: list[float] = []
     objectives: list[float] = []
+    counts: list[float] = []
     for record in records:
+        counts.append(float(len(record.objective_seconds)))
         occupancy.update((math.floor(x / cell), math.floor(y / cell)) for x, y in record.cells)
         lifetimes.extend(record.lives)
         kills.update((math.floor(x / cell), math.floor(y / cell)) for x, y in record.kills)
@@ -725,6 +774,7 @@ def distributions(records: Sequence[RoundRecord], cell: float = CELL) -> Distrib
         dict(sorted(kills.items())),
         tuple(sorted(lifetimes)),
         tuple(sorted(objectives)),
+        tuple(sorted(counts)),
     )
 
 
@@ -747,6 +797,7 @@ def merge_distributions(parts: Sequence[Distributions]) -> Distributions:
         dict(sorted(kills.items())),
         tuple(sorted(v for part in parts for v in part.lifetimes)),
         tuple(sorted(v for part in parts for v in part.objective_times)),
+        tuple(sorted(v for part in parts for v in part.objective_counts)),
     )
 
 
@@ -810,6 +861,7 @@ def emd_jobs(a: Distributions, b: Distributions, cell: float = CELL) -> dict[str
         "kills": grid(a.kills, b.kills),
         "lifetimes": EmdJob(0, lambda: _emd_1d(a.lifetimes, b.lifetimes)),
         "objective_times": EmdJob(0, lambda: _emd_1d(a.objective_times, b.objective_times)),
+        "objective_counts": EmdJob(0, lambda: _emd_1d(a.objective_counts, b.objective_counts)),
     }
 
 
@@ -1212,6 +1264,7 @@ def _fit_totals(
     if on_terms is not None:
         on_terms({m.name: part for m, part in zip(fit_maps, parts, strict=True)})
     if log is not None:
+        log.shares()
         for total in totals:
             log.evaluated(float(total), began)
     return totals
@@ -1228,7 +1281,9 @@ def _map_terms(
     for k, records in enumerate(played):
         for key, value in emd(engine, distributions(records, FIT_CELL), FIT_CELL).items():
             if value is not None:
-                terms[k] += value / _divisor(spreads[key], floors[key])
+                term = value / _divisor(spreads[key], floors[key])
+                terms[k] += term
+                TERM_TALLY.add(key, term)
     return terms
 
 
@@ -1824,7 +1879,7 @@ def calibrate(
     suspect_baselines = {n: runs for n, runs in suspect_baselines.items() if runs}
     # A suspect baseline says little about the map, so the fit and the report leave it out; a map with no
     # other run is left out whole.
-    kept = [replace(m, runs=tuple(r for r in m.runs if not r.suspect_reasons)) for m in maps]
+    kept = [replace(m, runs=tuple(r for r in m.runs if not r.suspect_reasons)) for m in without_left_out_maps(maps)]
     maps = [m for m in kept if m.runs]
     by_name = {m.name: m for m in maps}
     if len(by_name) != len(maps) or len(maps) < 2:
@@ -1981,7 +2036,7 @@ def measure_fit_noise(
     value; it stays out of the document, so the same inputs give the same bytes."""
     if repeats < 1 or not rounds or any(r < 1 for r in rounds):
         raise CalibrationError("the noise measurement needs at least one repeat and rounds of at least 1")
-    kept = [replace(m, runs=tuple(r for r in m.runs if not r.suspect_reasons)) for m in maps]
+    kept = [replace(m, runs=tuple(r for r in m.runs if not r.suspect_reasons)) for m in without_left_out_maps(maps)]
     by_name = {m.name: m for m in kept if m.runs}
     if len(by_name) != len(kept) or len(by_name) < 2:
         raise CalibrationError("the noise measurement needs at least two maps with different names")

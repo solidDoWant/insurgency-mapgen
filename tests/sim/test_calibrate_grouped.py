@@ -30,7 +30,7 @@ from tests.sim.jax_support import corridor_map, wide_corridor_map
 from tests.sim.test_calibrate import build, write_run
 
 FIXTURE = Path(__file__).parent.parent / "fixtures" / "fixture_checkpoint"
-SPREAD = {"occupancy": 2.0, "kills": 3.0, "lifetimes": 5.0, "objective_times": 7.0}
+SPREAD = {"occupancy": 2.0, "kills": 3.0, "lifetimes": 5.0, "objective_times": 7.0, "objective_counts": 11.0}
 
 
 @pytest.fixture(scope="module")

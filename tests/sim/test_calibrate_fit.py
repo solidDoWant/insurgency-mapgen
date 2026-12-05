@@ -66,7 +66,10 @@ def test_the_report_phase_logs_a_line_for_each_map_and_each_chunk(
 
 def test_the_fit_loss_is_identical_for_any_fit_chunk_size(tmp_path: Path) -> None:
     maps = build(tmp_path)[1:3]
-    spreads = {m.name: {"occupancy": 2.0, "kills": 3.0, "lifetimes": 5.0, "objective_times": 7.0} for m in maps}
+    spreads = {
+        m.name: {"occupancy": 2.0, "kills": 3.0, "lifetimes": 5.0, "objective_times": 7.0, "objective_counts": 11.0}
+        for m in maps
+    }
     population = np.array([[lo + (hi - lo) * share for _, lo, hi in PARAMETERS] for share in (0.1, 0.5, 0.9)]).T
 
     def run(chunk: int) -> list[float]:
@@ -79,7 +82,10 @@ def test_the_fit_loss_is_identical_for_any_fit_chunk_size(tmp_path: Path) -> Non
 
 def test_a_short_last_batch_reuses_the_loop_of_the_full_batches_and_keeps_the_losses(tmp_path: Path) -> None:
     maps = build(tmp_path)[1:3]
-    spreads = {m.name: {"occupancy": 2.0, "kills": 3.0, "lifetimes": 5.0, "objective_times": 7.0} for m in maps}
+    spreads = {
+        m.name: {"occupancy": 2.0, "kills": 3.0, "lifetimes": 5.0, "objective_times": 7.0, "objective_counts": 11.0}
+        for m in maps
+    }
     population = np.array([[lo + (hi - lo) * share for _, lo, hi in PARAMETERS] for share in (0.1, 0.5, 0.9)]).T
     clear_loop_cache()
     before = loop_traces()
@@ -95,7 +101,10 @@ def test_each_compile_of_the_fit_logs_a_line_before_and_after_it(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     maps = build(tmp_path)[1:3]
-    spreads = {m.name: {"occupancy": 2.0, "kills": 3.0, "lifetimes": 5.0, "objective_times": 7.0} for m in maps}
+    spreads = {
+        m.name: {"occupancy": 2.0, "kills": 3.0, "lifetimes": 5.0, "objective_times": 7.0, "objective_counts": 11.0}
+        for m in maps
+    }
     clear_loop_cache()
     capsys.readouterr()
     fit_loss(maps, spreads, rounds=2, seed=2, chunk=2)(np.array(_candidates()).T)
@@ -112,7 +121,10 @@ def test_the_fit_sizes_each_chunk_from_the_budget_read_before_it_and_logs_it(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     maps = build(tmp_path)[1:2]
-    spreads = {m.name: {"occupancy": 2.0, "kills": 3.0, "lifetimes": 5.0, "objective_times": 7.0} for m in maps}
+    spreads = {
+        m.name: {"occupancy": 2.0, "kills": 3.0, "lifetimes": 5.0, "objective_times": 7.0, "objective_counts": 11.0}
+        for m in maps
+    }
     population = np.array([[lo + (hi - lo) * share for _, lo, hi in PARAMETERS] for share in (0.1, 0.3, 0.5, 0.7, 0.9)])
     # What the fit estimates for each candidate of the population, read before any batch is played.
     one = calibrate_module.candidate_estimate(maps[0], list(population), rounds=2, seed=2)
@@ -144,7 +156,10 @@ def test_no_fit_batch_holds_more_candidates_than_the_budget_holds_at_the_estimat
     tmp_path: Path, capsys: pytest.CaptureFixture[str], candidates_held: int, expected_first: int
 ) -> None:
     maps = build(tmp_path)[1:3]
-    spreads = {m.name: {"occupancy": 2.0, "kills": 3.0, "lifetimes": 5.0, "objective_times": 7.0} for m in maps}
+    spreads = {
+        m.name: {"occupancy": 2.0, "kills": 3.0, "lifetimes": 5.0, "objective_times": 7.0, "objective_counts": 11.0}
+        for m in maps
+    }
     population = np.array([[lo + (hi - lo) * share for _, lo, hi in PARAMETERS] for share in (0.1, 0.3, 0.5, 0.7, 0.9)])
     ones = {m.name: calibrate_module.candidate_estimate(m, list(population), rounds=2, seed=2) for m in maps}
     larger = max(ones, key=lambda name: ones[name])
@@ -170,7 +185,10 @@ def test_a_map_is_released_only_when_the_budget_cannot_also_hold_the_next_map(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     maps = build(tmp_path)[1:3]
-    spreads = {m.name: {"occupancy": 2.0, "kills": 3.0, "lifetimes": 5.0, "objective_times": 7.0} for m in maps}
+    spreads = {
+        m.name: {"occupancy": 2.0, "kills": 3.0, "lifetimes": 5.0, "objective_times": 7.0, "objective_counts": 11.0}
+        for m in maps
+    }
     population = np.array(_candidates()).T
     # The second map is not played yet when the first is scored, so it needs what XLA plans for its loop with
     # the population's estimate for each of its candidates.
@@ -190,7 +208,10 @@ def test_the_loss_is_identical_whether_each_map_is_released_or_kept(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     maps = build(tmp_path)[1:3]
-    spreads = {m.name: {"occupancy": 2.0, "kills": 3.0, "lifetimes": 5.0, "objective_times": 7.0} for m in maps}
+    spreads = {
+        m.name: {"occupancy": 2.0, "kills": 3.0, "lifetimes": 5.0, "objective_times": 7.0, "objective_counts": 11.0}
+        for m in maps
+    }
     population = np.array(_candidates()).T
     kept = fit_loss(maps, spreads, rounds=2, seed=2, chunk=2, budget=lambda: 2**60)(population)
     traces = loop_traces()
@@ -209,7 +230,10 @@ def test_the_fit_losses_are_identical_when_its_loops_are_compiled_ahead_in_paral
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     maps = build(tmp_path)[1:3]
-    spreads = {m.name: {"occupancy": 2.0, "kills": 3.0, "lifetimes": 5.0, "objective_times": 7.0} for m in maps}
+    spreads = {
+        m.name: {"occupancy": 2.0, "kills": 3.0, "lifetimes": 5.0, "objective_times": 7.0, "objective_counts": 11.0}
+        for m in maps
+    }
     population = np.array([[lo + (hi - lo) * share for _, lo, hi in PARAMETERS] for share in (0.1, 0.5, 0.9)]).T
     clear_loop_cache()
     lazy = fit_loss(maps, spreads, rounds=2, seed=2, budget=lambda: 2**60, compile_ahead=False)(population)
@@ -258,7 +282,10 @@ def test_the_fit_scores_as_many_maps_at_once_as_the_cores_the_maps_and_the_memor
 def _fit_run(
     maps: list[MapInput], concurrency: int | None, capsys: pytest.CaptureFixture[str]
 ) -> tuple[bytes, list[str]]:
-    spreads = {m.name: {"occupancy": 2.0, "kills": 3.0, "lifetimes": 5.0, "objective_times": 7.0} for m in maps}
+    spreads = {
+        m.name: {"occupancy": 2.0, "kills": 3.0, "lifetimes": 5.0, "objective_times": 7.0, "objective_counts": 11.0}
+        for m in maps
+    }
     population = np.array([[lo + (hi - lo) * share for _, lo, hi in PARAMETERS] for share in (0.1, 0.5, 0.9)]).T
     capsys.readouterr()
     log = calibrate_module.FitLog()
@@ -384,7 +411,10 @@ def test_fit_batches_are_sized_from_the_measured_memory_after_the_first(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     maps = build(tmp_path)[1:2]
-    spreads = {m.name: {"occupancy": 2.0, "kills": 3.0, "lifetimes": 5.0, "objective_times": 7.0} for m in maps}
+    spreads = {
+        m.name: {"occupancy": 2.0, "kills": 3.0, "lifetimes": 5.0, "objective_times": 7.0, "objective_counts": 11.0}
+        for m in maps
+    }
     population = np.array(
         [[lo + (hi - lo) * share for _, lo, hi in PARAMETERS] for share in np.linspace(0.05, 0.95, 20)]
     ).T

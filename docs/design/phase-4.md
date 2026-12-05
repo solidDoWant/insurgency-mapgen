@@ -103,11 +103,13 @@ Phase 3's stock bots are poor playtesters: Security co-op bots only escort a hum
 
        The fixed constants are `HOLD_MAX` (4,000 units), `HUNT_LIMIT` (30 s) and `calm_seconds` (3 s). They are not fitted.
      - **Checks on the rerun data.** These numbers wait on the operator's rerun on the fixed puppets (#49), and no worker guesses them. The fit runs on the rerun, not on the #676 rounds. If the rerun's 90th percentile of defender distance from the active objective is above 4,000 units on any map, or a fitted defender parameter ends within 2% of the width of its range from a bound, the report says so. The worker then posts the numbers and hands back `question`, and the planner sets the new bound. The worker does not widen a bound on its own.
+     - **Maps left out of the fit.** `buhriz_coop` is not in the fit set (nor the report) until the puppets stop dying or getting stuck on it (#1041): its engine rounds stay at stage 0 in every round, so they measure the puppets, not play. A baseline of it in the request is skipped with a log line. Its entry is `LEFT_OUT_MAPS` in `mapgen.sim.calibrate`.
      - **Fitted distributions.** All come from the engine telemetry (team 2 is the Security puppets, team 3 the Insurgent bots) and the server logs, with the 5-second resampling and the cell sizes of the EMD rule above (decision 76). Each is an EMD divided by the spread between the two engine runs of the map, as today:
        - occupancy of the attackers, and occupancy of the defenders, as two 2-D distributions;
        - kill locations by the victim's team, as two 2-D distributions;
        - lifetimes by team, as two 1-D distributions;
        - time per objective, 1-D, as today;
+       - objectives per round, 1-D: the number of objectives each round reaches (captured or destroyed), engine against simulator, scaled by its engine spread like the other terms. The time term compares only the shape of the objective times, so without this term a simulator that reaches too few objectives can still fit well. Its share of the loss is logged with the other terms in the fit's progress lines and the report;
        - the defenders' x-y distance from the centre of the active objective at each 5-second sample, 1-D. The active objective at a sample is the first stage that is not captured at that time. This is the measure of #793 (`mapgen.sim.compare`).
 
        A distribution with data on only one side (for example no defender deaths in the engine and some in the simulator) gives no term, as the existing rule says. The report lists every term of every map, so a missing term is visible.
