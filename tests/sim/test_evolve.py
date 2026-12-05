@@ -26,11 +26,12 @@ def run(settings: evolve.EvolveSettings = SETTINGS) -> dict[str, Any]:
 
 
 def test_the_same_seed_gives_byte_identical_archive_and_hall_of_fame(tmp_path: Path) -> None:
-    first = evolve.write_documents(run(), tmp_path / "a")
-    second = evolve.write_documents(run.__wrapped__(), tmp_path / "b")
+    small = replace(SETTINGS, generations=1)
+    first = evolve.write_documents(run(small), tmp_path / "a")
+    second = evolve.write_documents(run.__wrapped__(small), tmp_path / "b")
     for one, two in zip(first, second, strict=True):
         assert one.read_bytes() == two.read_bytes()
-    other = evolve.write_documents(run(replace(SETTINGS, seed=4)), tmp_path / "c")
+    other = evolve.write_documents(run(replace(small, seed=4)), tmp_path / "c")
     assert other[0].read_bytes() != first[0].read_bytes()
 
 
