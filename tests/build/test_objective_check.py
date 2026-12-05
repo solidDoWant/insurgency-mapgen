@@ -4,12 +4,13 @@ import datetime
 import itertools
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from mapgen.build import objective as obj
 from mapgen.build import playtest as pt
-from mapgen.build.activities import OBJECTIVE_STAGE_SECONDS
+from mapgen.build.activities import OBJECTIVE_STAGE_SECONDS, BuildActivities
 from mapgen.build.models import ObjectiveStage, PlaytestResult
 from mapgen.build.vmf import build_map
 from mapgen.spec import Spec, parse_spec
@@ -525,10 +526,12 @@ def test_a_damage_reply_that_comes_after_every_attempt_keeps_the_last_attempt_pr
     line = (
         "L 01/02/2030 - 10:00:00: mapgen_telemetry damage_cache stage=stage_bunker phase=before health=100 takedamage=2"
     )
-    # The reply is slower than all the attempts together, so no attempt's own read window sees it.
-    slow = (act.TIMING.cache_attempts + 2) * (act.TIMING.cache_interval_seconds + act.TIMING.reply_seconds)
+    # The server answers only once the last attempt is sent, so no earlier attempt can own the reply.
     _, _, result = _check_round_result(
-        tmp_path, {command: [line, *[act.TICK_LINE] * STAGE_TICKS]}, reply_delay={command: slow}
+        tmp_path,
+        {command: [line, *[act.TICK_LINE] * STAGE_TICKS]},
+        reply_after_count={command: act.TIMING.cache_attempts},
+        reply_delay={command: 0.3},
     )
     assert result.objective_check is not None
     stage = result.objective_check.stages[1]
@@ -612,8 +615,9 @@ def _check_round_result(
     responses: dict[str, list[str]],
     rounds: int = 1,
     ordered: bool = False,
-    reply_delay: dict[str, float] | None = None,
     *,
+    reply_after_count: dict[str, int] | None = None,
+    reply_delay: dict[str, float] | None = None,
     cheats_wait_seconds: float | None = None,
 ) -> tuple[Path, str, PlaytestResult]:
     built = build_map(_first())
@@ -641,6 +645,7 @@ def _check_round_result(
                 obj.cache_commands("stage_bunker")[0]: [act.TICK_LINE] * STAGE_TICKS,
                 **responses,
             },
+            "reply_after_count": reply_after_count or {},
             "reply_delay": reply_delay or {},
         },
         replies_before_next_command=ordered,
@@ -792,12 +797,21 @@ def test_the_check_sets_the_timescale_before_its_first_teleport(tmp_path: Path) 
     assert "host_timescale 4" in sent[:first_teleport]
 
 
-def test_the_check_shortens_the_spawn_protection_wait_by_the_timescale(tmp_path: Path) -> None:
-    stamps = _stamped(_scaled_check(tmp_path, 4))
-    scaled = next(t for t, c in stamps if c == "host_timescale 4")
-    teleport = next(t for t, c in stamps if c.startswith("mapgen_teleport"))
-    # 2 game seconds at timescale 4 are 0.5 wall seconds.
-    assert 0.4 <= (teleport - scaled).total_seconds() < 1.0
+def test_the_check_shortens_the_spawn_protection_wait_by_the_timescale(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    waits: list[float] = []
+    real = BuildActivities._read_for
+
+    async def spy(con: Any, seconds: float, until: Any = None) -> None:
+        waits.append(seconds)
+        await real(con, seconds, until)
+
+    monkeypatch.setattr(BuildActivities, "_read_for", staticmethod(spy))
+    _scaled_check(tmp_path, 4)
+    # The first wait of the check is the spawn protection: 2 game seconds at timescale 4 are 0.5 wall seconds.
+    assert 0.5 in waits
+    assert 2.0 not in waits
 
 
 def test_the_check_at_timescale_1_sends_no_timescale_command_and_waits_the_full_time(tmp_path: Path) -> None:

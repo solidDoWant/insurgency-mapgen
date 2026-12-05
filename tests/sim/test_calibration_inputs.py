@@ -44,7 +44,7 @@ def test_summary_inputs_read_the_recorded_values() -> None:
 
 
 def test_schema_version_covers_the_inputs_block() -> None:
-    assert SCHEMA_VERSION == 4
+    assert SCHEMA_VERSION == 5
 
 
 def test_unchanged_inputs_are_not_stale(tmp_path: Path) -> None:

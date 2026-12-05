@@ -106,8 +106,11 @@ from mapgen.sim.calibrate import (
     SPLIT_SEED,
     CalibrationError,
     MapInput,
+    fit_path,
     load_inputs,
     measure_fit_noise,
+    read_fit,
+    write_fit,
     write_report,
     write_timing,
 )
@@ -1216,6 +1219,7 @@ def _sim_calibrate(arguments: argparse.Namespace) -> int:  # noqa: PLR0911
     set_command_buffers()
     try:
         warm = json.loads(arguments.warm_start.read_text(encoding="utf-8")) if arguments.warm_start else None
+        fit_from = read_fit(json.loads(arguments.fit_from.read_text(encoding="utf-8"))) if arguments.fit_from else None
         inputs = load_inputs(arguments.engine_dir, arguments.corpus or default_corpus_dir())
         if arguments.measure_noise is not None:
             return _sim_measure_noise(arguments, inputs, warm)
@@ -1236,10 +1240,12 @@ def _sim_calibrate(arguments: argparse.Namespace) -> int:  # noqa: PLR0911
             fit_concurrency=arguments.fit_maps_at_once,
             timing=timing,
             grouped_fit=arguments.grouped_fit,
+            fit_from=fit_from,
+            on_fit=lambda fit: write_fit(fit, fit_path(arguments.out)),
         )
         write_report(document, arguments.out)
         write_timing(timing, arguments.out)
-    except (CalibrationError, *INPUT_ERRORS, OSError) as error:
+    except (CalibrationError, ValueError, *INPUT_ERRORS, OSError) as error:
         print(f"mapgen: {error}", file=sys.stderr)
         return 1
     print(arguments.out)
@@ -1645,6 +1651,28 @@ def _add_smoke_parser(sim_commands: "argparse._SubParsersAction[argparse.Argumen
     smoke.set_defaults(handler=_sim_smoke)
 
 
+def _add_calibrate_fit_options(calibrate: argparse.ArgumentParser) -> None:
+    """The flags of `sim calibrate` that change how the fit runs or whether it runs."""
+    calibrate.add_argument(
+        "--fit-from",
+        type=Path,
+        metavar="FIT",
+        help=(
+            "skip the fit and run only the report from the fitted parameters of this fit file (the `.fit.json` "
+            "beside the report of an earlier run, written when its fit ended); refused when its schema version "
+            "or parameter list differs"
+        ),
+    )
+    calibrate.add_argument(
+        "--grouped-fit",
+        action="store_true",
+        help=(
+            "an experiment, off by default: play the fit maps of each team-size group together, padded to shared "
+            "shapes, in one batched loop for each shape; the report is the same"
+        ),
+    )
+
+
 def _add_calibrate_timing_parser(sim_commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
     timing = sim_commands.add_parser(
         "calibrate-timing",
@@ -1779,14 +1807,7 @@ def _add_sim_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParse
             "at any N (default: from the cores, the fit maps and the free memory)"
         ),
     )
-    calibrate.add_argument(
-        "--grouped-fit",
-        action="store_true",
-        help=(
-            "an experiment, off by default: play the fit maps of each team-size group together, padded to shared "
-            "shapes, in one batched loop for each shape; the report is the same"
-        ),
-    )
+    _add_calibrate_fit_options(calibrate)
     calibrate.set_defaults(handler=_sim_calibrate)
     for add_parser in (_add_smoke_parser, _add_calibrate_timing_parser, _add_confirm_parser):
         add_parser(sim_commands)

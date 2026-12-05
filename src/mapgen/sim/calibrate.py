@@ -76,7 +76,7 @@ from mapgen_trace.record import SAMPLE_SECONDS, RoundRecord
 from mapgen_trace.record import objectives as _objectives
 
 SCHEMA_NAME: Final = "sim-calibration"
-SCHEMA_VERSION: Final = 4
+SCHEMA_VERSION: Final = 5
 CELL: Final = 64.0
 # The fit measures occupancy and kills on coarser cells: the exact transport cost grows with the cells squared.
 FIT_CELL: Final = 256.0
@@ -110,6 +110,8 @@ HELD_OUT: Final = 4
 SPLIT_SEED: Final = 1
 FIT_SEED: Final = 1
 SPREAD_FLOOR: Final = 1e-3
+# The floor of each distribution's spread is this percentile of its known spreads over the fit maps.
+SPREAD_FLOOR_PERCENTILE: Final = 25.0
 MAX_ROUNDS: Final = 1000
 MAX_SAMPLES: Final = 2_000_000
 MAX_SIDE: Final = 32
@@ -125,6 +127,11 @@ DEFENDER_POLICY: Final = "stock"
 # really takes (several times on large maps), so the measurement replaces it; the margin covers a later batch
 # that grows past the first one.
 MEASURED_SAFETY = 1.3
+# Margin on a map's measured memory per candidate when the fit decides how many maps play at once. It is the
+# batch margin: the measure is a high-water growth of the process's peak, which already counts the map's shared
+# tables once, and 1.3 covers a later population that grows past it. A smaller margin risks a memory stop in a
+# long fit, a larger one puts back the one-map-at-a-time plan the plan estimates gave.
+CONCURRENCY_SAFETY: Final = MEASURED_SAFETY
 
 # One loss evaluation's time (simulated rounds and EMDs) on one map, with the scripted defenders and with
 # the stock defenders, and the full-fit estimate that follows; docs/dev/sim-calibrate.md says how they were measured.
@@ -568,6 +575,30 @@ def candidate_bytes(
     return planned
 
 
+def candidate_estimate(
+    item: MapInput,
+    vectors: Sequence[Sequence[float] | npt.NDArray[np.float64]],
+    *,
+    rounds: int,
+    seed: int,
+) -> int:
+    """The memory for each candidate of a population of `len(vectors)` on the map, before anything is measured.
+    XLA's plan for one candidate holds the map's shared tables once, so n times it overstates a population.
+    The plans for one and two candidates give the shared part and the cost of each added candidate: the
+    population is `plan(1) + (n - 1) * (plan(2) - plan(1))`, and the estimate is that divided by n, rounded up.
+    A population of one, or a plan that does not grow with the second candidate, gives the plan for one."""
+    one = candidate_bytes(item, list(vectors[:1]), rounds=rounds, seed=seed)
+    if len(vectors) < 2:
+        return one
+    step = candidate_bytes(item, list(vectors[:2]), rounds=rounds, seed=seed) - one
+    if step <= 0:
+        progress(
+            f"estimate of {item.name}: the plan does not grow with a second candidate, using {one // MIB} MiB each"
+        )
+        return one
+    return math.ceil((one + (len(vectors) - 1) * step) / len(vectors))
+
+
 def _prepare_many(
     item: MapInput,
     vectors: Sequence[Sequence[float] | npt.NDArray[np.float64]],
@@ -634,6 +665,28 @@ def distributions(records: Sequence[RoundRecord], cell: float = CELL) -> Distrib
         dict(sorted(kills.items())),
         tuple(sorted(lifetimes)),
         tuple(sorted(objectives)),
+    )
+
+
+def reduce_chunk(records: Sequence[RoundRecord]) -> tuple[Distributions, list[RoundRecord]]:
+    """A chunk of rounds reduced to its distributions and to records that keep only the objective times, which
+    is all the ranking metrics read. The chunk can be freed after this."""
+    return distributions(records), [replace(r, cells=(), lives=(), kills=()) for r in records]
+
+
+def merge_distributions(parts: Sequence[Distributions]) -> Distributions:
+    """The distributions of the records the parts were made from, pooled: the same as `distributions` over all
+    of them at once, so a long run can be reduced a chunk at a time."""
+    occupancy: Counter[tuple[int, int]] = Counter()
+    kills: Counter[tuple[int, int]] = Counter()
+    for part in parts:
+        occupancy.update(part.occupancy)
+        kills.update(part.kills)
+    return Distributions(
+        dict(sorted(occupancy.items())),
+        dict(sorted(kills.items())),
+        tuple(sorted(v for part in parts for v in part.lifetimes)),
+        tuple(sorted(v for part in parts for v in part.objective_times)),
     )
 
 
@@ -723,12 +776,106 @@ def _pooled(item: MapInput) -> list[RoundRecord]:
 def _spread(item: MapInput) -> dict[str, float | None]:
     if len(item.runs) < 2:
         return dict.fromkeys(DISTRIBUTIONS)
-    return emd(distributions(item.runs[0].rounds), distributions(item.runs[1].rounds))
+    return emd(distributions(item.runs[0].rounds, FIT_CELL), distributions(item.runs[1].rounds, FIT_CELL), FIT_CELL)
+
+
+def require_two_runs(fit_maps: Sequence[MapInput]) -> None:
+    """Stop when a fit map has fewer than two usable runs: its spread is unknown, and a floor in its place
+    would let the map dominate the loss."""
+    short = [
+        f"{m.name} ({len(m.runs)} usable run{'' if len(m.runs) == 1 else 's'})" for m in fit_maps if len(m.runs) < 2
+    ]
+    if short:
+        raise CalibrationError(
+            f"the fit needs at least two usable runs on every fit map; short of runs: {', '.join(short)}"
+        )
+
+
+def spread_floors(fit_maps: Sequence[MapInput], spreads: Mapping[str, Mapping[str, float | None]]) -> dict[str, float]:
+    """The floor of each distribution: the 25th percentile (linear method) of its known spreads over the fit maps."""
+    floors: dict[str, float] = {}
+    for key in DISTRIBUTIONS:
+        known = [v for m in fit_maps if (v := spreads[m.name][key]) is not None]
+        if not known:
+            raise CalibrationError(f"no fit map has a known engine spread for the distribution {key}")
+        floors[key] = float(np.percentile(np.asarray(known, dtype=np.float64), SPREAD_FLOOR_PERCENTILE))
+    return floors
+
+
+def fit_spreads(
+    by_name: Mapping[str, MapInput], fit_names: Sequence[str]
+) -> tuple[dict[str, dict[str, float | None]], dict[str, float]]:
+    """The engine spread of every map and the floors from the fit maps' spreads; stops first when a fit map has
+    fewer than two usable runs."""
+    require_two_runs([by_name[n] for n in fit_names])
+    spreads = {n: _spread(by_name[n]) for n in sorted(by_name)}
+    return spreads, spread_floors([by_name[n] for n in fit_names], spreads)
+
+
+def _divisor(spread: float | None, floor: float) -> float:
+    """What a term divides by: the spread, or the floor of its distribution when that is higher. `SPREAD_FLOOR`
+    only keeps the divisor off zero when a whole distribution has no spread."""
+    return max(spread or 0.0, floor, SPREAD_FLOOR)
+
+
+def loss_rows(
+    fit_maps: Sequence[MapInput],
+    spreads: Mapping[str, Mapping[str, float | None]],
+    floors: Mapping[str, float],
+    emds: Mapping[str, Mapping[str, float | None]],
+) -> list[dict[str, object]]:
+    """The terms of a loss: one row per fit map and distribution (map name, then `DISTRIBUTIONS` order) with the
+    engine spread, the floor, the divisor used, the EMD, the term and its share of the total (0 when the total is)."""
+    rows: list[dict[str, object]] = []
+    for m in sorted(fit_maps, key=lambda m: m.name):
+        for key in DISTRIBUTIONS:
+            spread = spreads[m.name][key]
+            used = _divisor(spread, floors[key])
+            e = emds[m.name][key]
+            rows.append(
+                {
+                    "map": m.name,
+                    "distribution": key,
+                    "engine_spread": spread,
+                    "floor": floors[key],
+                    "spread_used": used,
+                    "emd": e,
+                    "term": None if e is None else e / used,
+                }
+            )
+    total = sum(float(r["term"]) for r in rows if isinstance(r["term"], float))
+    for r in rows:
+        r["share"] = None if r["term"] is None else (float(r["term"]) / total if total > 0 else 0.0)  # type: ignore[arg-type]
+    return rows
 
 
 def _peak_mib() -> int:
     """The peak resident memory of the process so far, in MiB (Linux reports KiB)."""
     return round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024)
+
+
+def _play_report_map(
+    item: MapInput, fitted: Sequence[float], rounds: int, seed: int, report_chunk: int, *, fit_cells: bool = False
+) -> tuple[list[RoundFlags], list[Distributions], list[RoundRecord], list[Distributions]]:
+    """Play the report rounds of a map in chunks. Each chunk is reduced to its distributions and to the
+    objective times the ranking needs, then freed: the sampled positions of every round of a map would not fit
+    in memory. With `fit_cells`, each chunk is also reduced on `FIT_CELL` cells (the fourth value)."""
+    played_flags: list[RoundFlags] = []
+    sim_parts: list[Distributions] = []
+    sim_records: list[RoundRecord] = []
+    fit_parts: list[Distributions] = []
+    progress(f"report: playing {item.name} ({rounds} rounds in chunks of {report_chunk})")
+    for first in range(0, rounds, report_chunk):
+        count = min(report_chunk, rounds - first)
+        chunk_records = simulate(item, fitted, rounds=count, seed=seed, first_round=first, flags=played_flags)
+        part, slim = reduce_chunk(chunk_records)
+        sim_parts.append(part)
+        sim_records += slim
+        if fit_cells:
+            fit_parts.append(distributions(chunk_records, FIT_CELL))
+        del chunk_records
+        progress(f"report: {item.name} rounds {first + 1}-{first + count} of {rounds} done, peak RSS {_peak_mib()} MiB")
+    return played_flags, sim_parts, sim_records, fit_parts
 
 
 def _suspect_rounds(block: dict[str, Any]) -> dict[str, list[int]]:
@@ -739,6 +886,7 @@ def _suspect_rounds(block: dict[str, Any]) -> dict[str, list[int]]:
 def fit_loss(
     fit_maps: Sequence[MapInput],
     spreads: Mapping[str, Mapping[str, float | None]],
+    floors: Mapping[str, float] | None = None,
     *,
     rounds: int,
     seed: int,
@@ -752,7 +900,9 @@ def fit_loss(
     on_terms: Callable[[dict[str, npt.NDArray[np.float64]]], None] | None = None,
 ) -> Callable[[npt.NDArray[np.float64]], npt.NDArray[np.float64]]:
     """The fit's loss over a population: a (parameters, candidates) array gives one loss per candidate, the
-    sum over the fit maps of each EMD on `FIT_CELL` cells divided by that map's engine spread (`spreads`).
+    sum over the fit maps of each EMD on `FIT_CELL` cells divided by that map's engine spread (`spreads`), or by
+    the floor of its distribution (`floors`, from `spread_floors`) when the spread is lower. Without `floors`, every
+    floor is `SPREAD_FLOOR`.
 
     Each map plays the population in batched loops. Without `chunk`, a batch holds as many candidates as
     `budget()` bytes (`fit_budget` when not given) hold at the map's per-candidate estimate. Before the map's
@@ -796,23 +946,27 @@ def fit_loss(
     if concurrency is not None and concurrency < 1:
         raise CalibrationError(f"the fit must score at least one map at a time, not {concurrency}")
     read_budget = fit_budget if budget is None else budget
+    floor_of = dict.fromkeys(DISTRIBUTIONS, SPREAD_FLOOR) if floors is None else dict(floors)
     engine = {m.name: distributions(_pooled(m), FIT_CELL) for m in fit_maps}
     estimates: dict[str, int] = {}
+    # Each map's last measured memory per candidate (without a margin), once one of its batches grew the peak.
+    measured_each: dict[str, int] = {}
     # Holds a value once the loops were compiled ahead, or when they are not to be.
     ahead_done: list[bool] = [] if compile_ahead else [True]
 
     def estimate_of(m: MapInput, vectors: npt.NDArray[np.float64]) -> int:
         if m.name not in estimates:
-            estimates[m.name] = max(candidate_bytes(m, list(vectors[:1]), rounds=rounds, seed=seed), 1)
+            estimates[m.name] = max(candidate_estimate(m, list(vectors), rounds=rounds, seed=seed), 1)
         return estimates[m.name]
 
     def score(m: MapInput, vectors: npt.NDArray[np.float64], share: int) -> npt.NDArray[np.float64]:
         each = estimates.get(m.name, FIT_CANDIDATE_FLOOR) if chunk is not None else estimate_of(m, vectors)
-        terms, measured = _score_map(
+        terms, measured, grown = _score_map(
             m,
             vectors,
             engine[m.name],
             spreads[m.name],
+            floor_of,
             budget=lambda: read_budget() // share,
             estimate=each,
             chunk=chunk,
@@ -821,6 +975,8 @@ def fit_loss(
         )
         if chunk is None:
             estimates[m.name] = measured
+        if grown is not None:
+            measured_each[m.name] = grown
         return terms
 
     def scored(m: MapInput, vectors: npt.NDArray[np.float64], share: int) -> npt.NDArray[np.float64]:
@@ -861,7 +1017,10 @@ def fit_loss(
         vectors = np.asarray(population, dtype=np.float64).reshape(len(PARAMETERS), -1).T
         if grouped:
             return finish(
-                score_grouped(fit_maps, vectors, engine, spreads, rounds=rounds, seed=seed, programs=programs), began
+                score_grouped(
+                    fit_maps, vectors, engine, spreads, floor_of, rounds=rounds, seed=seed, programs=programs
+                ),
+                began,
             )
         _compile_fit_ahead(
             ahead_done,
@@ -874,7 +1033,15 @@ def fit_loss(
             estimate=estimate_of,
         )
         workers = _fit_workers(
-            concurrency, len(fit_maps), lambda: (read_budget(), [population_bytes(m, vectors) for m in fit_maps])
+            concurrency,
+            len(fit_maps),
+            lambda: (
+                read_budget(),
+                [
+                    _map_need(m.name, population_bytes(m, vectors), measured_each.get(m.name), len(vectors))
+                    for m in fit_maps
+                ],
+            ),
         )
         return finish(serially(vectors) if workers == 1 else together(vectors, workers), began)
 
@@ -905,14 +1072,17 @@ def _fit_totals(
 
 
 def _map_terms(
-    played: Sequence[Sequence[RoundRecord]], engine: Distributions, spreads: Mapping[str, float | None]
+    played: Sequence[Sequence[RoundRecord]],
+    engine: Distributions,
+    spreads: Mapping[str, float | None],
+    floors: Mapping[str, float],
 ) -> npt.NDArray[np.float64]:
     """One map's term of each candidate's loss from the records each candidate played on it."""
     terms = np.zeros(len(played), dtype=np.float64)
     for k, records in enumerate(played):
         for key, value in emd(engine, distributions(records, FIT_CELL), FIT_CELL).items():
             if value is not None:
-                terms[k] += value / max(spreads[key] or 0.0, SPREAD_FLOOR)
+                terms[k] += value / _divisor(spreads[key], floors[key])
     return terms
 
 
@@ -1010,6 +1180,7 @@ def score_grouped(
     vectors: npt.NDArray[np.float64],
     engine: Mapping[str, Distributions],
     spreads: Mapping[str, Mapping[str, float | None]],
+    floors: Mapping[str, float],
     *,
     rounds: int,
     seed: int,
@@ -1017,7 +1188,7 @@ def score_grouped(
 ) -> list[npt.NDArray[np.float64]]:
     """Each fit map's term of each candidate's loss, in the fit maps' order, from the rounds `play_grouped` plays."""
     played = play_grouped(fit_maps, list(vectors), rounds=rounds, seed=seed, programs=programs)
-    return [_map_terms(played[m.name], engine[m.name], spreads[m.name]) for m in fit_maps]
+    return [_map_terms(played[m.name], engine[m.name], spreads[m.name], floors) for m in fit_maps]
 
 
 def _in_threads(
@@ -1033,21 +1204,49 @@ def _in_threads(
         hold_map_tables(1)
 
 
-def _fit_workers(concurrency: int | None, maps: int, measure: Callable[[], tuple[int, list[int]]]) -> int:
+@dataclass(frozen=True)
+class _MapNeed:
+    """One fit map's memory for a population: what its estimate gives (`estimated`) and what concurrency is
+    planned from (`planned`: the measured figure with its margin when `measured`, else the estimate)."""
+
+    name: str
+    estimated: int
+    planned: int
+    measured: bool
+
+
+def _map_need(name: str, estimated: int, measured: int | None, candidates: int) -> _MapNeed:
+    """A map's memory for a population of `candidates`: planned from its measured memory per candidate times
+    `CONCURRENCY_SAFETY` when it has one, else from its estimate."""
+    if measured is None:
+        return _MapNeed(name, estimated, math.ceil(estimated * CONCURRENCY_SAFETY), False)
+    return _MapNeed(name, estimated, math.ceil(measured * CONCURRENCY_SAFETY) * candidates, True)
+
+
+def _need_label(need: _MapNeed) -> str:
+    """`estimate/measured` in MiB for the population, `-` for a map without a measure."""
+    measured = f"{need.planned // MIB}" if need.measured else "-"
+    return f"{need.estimated // MIB}/{measured}"
+
+
+def _fit_workers(concurrency: int | None, maps: int, measure: Callable[[], tuple[int, list[_MapNeed]]]) -> int:
     """The maps the fit scores at once: `concurrency` when given (at most the maps), one for one map, else
-    `choose_fit_concurrency` of the budget and the maps' population estimates that `measure()` gives (read only
-    then). Logs it with the numbers that set it."""
+    `choose_fit_concurrency` of the budget and the maps' planned memory that `measure()` gives (read only
+    then). Logs it with the numbers that set it: for each map the estimate and the measured figure."""
     if concurrency is not None or maps == 1:
         workers = min(concurrency or 1, maps)
         progress(f"fit: scoring {workers} of {maps} maps at once ({'forced' if concurrency else 'one fit map'})")
         return workers
     free, needs = measure()
     cores = len(os.sched_getaffinity(0))
-    workers = choose_fit_concurrency(cores=cores, map_threads=FIT_MAP_THREADS, budget=free, population_bytes=needs)
+    workers = choose_fit_concurrency(
+        cores=cores, map_threads=FIT_MAP_THREADS, budget=free, population_bytes=[n.planned for n in needs]
+    )
+    largest = [_need_label(n) for n in sorted(needs, key=lambda n: (-n.planned, n.name))]
     progress(
         f"fit: scoring {workers} of {maps} maps at once (chosen; {cores} cores, {FIT_MAP_THREADS} threads per map, "
-        f"budget {free // MIB} MiB, population estimates largest first "
-        f"{[n // MIB for n in sorted(needs, reverse=True)]} MiB)"
+        f"budget {free // MIB} MiB, populations as estimate/measured, largest first "
+        f"[{', '.join(largest)}] MiB)"
     )
     return workers
 
@@ -1057,18 +1256,21 @@ def _score_map(
     vectors: npt.NDArray[np.float64],
     engine: Distributions,
     spreads: Mapping[str, float | None],
+    floors: Mapping[str, float],
     *,
     budget: Callable[[], int],
     estimate: int,
     chunk: int | None,
     rounds: int,
     seed: int,
-) -> tuple[npt.NDArray[np.float64], int]:
-    """The map's term of each candidate's loss (`fit_loss`), and the per-candidate estimate after its batches.
-    Without `chunk`, each batch holds the candidates `budget()` holds at the estimate."""
+) -> tuple[npt.NDArray[np.float64], int, int | None]:
+    """The map's term of each candidate's loss (`fit_loss`), the per-candidate estimate after its batches, and
+    the last measured memory per candidate (None when no batch grew the peak). Without `chunk`, each batch holds
+    the candidates `budget()` holds at the estimate."""
     progress(f"fit: {m.name} started")
     terms = np.zeros(len(vectors), dtype=np.float64)
     first = 0
+    grown: int | None = None
     while first < len(vectors):
         free = budget()
         size = min(chunk if chunk is not None else max(1, free // estimate), len(vectors))
@@ -1081,9 +1283,11 @@ def _score_map(
         planned = 0 if chunk is not None else loop_bytes([p.batch for p in prepared])
         before = resident_bytes()
         played = _play_records(prepared)[: len(batch)]
-        terms[first : first + len(batch)] = _map_terms(played, engine, spreads)
+        terms[first : first + len(batch)] = _map_terms(played, engine, spreads, floors)
         measured = max(peak_bytes() - before, 0) // len(padded)
         used = estimate
+        if chunk is None and measured > 0:
+            grown = measured
         if chunk is None:
             estimate = next_estimate(estimate, measured)
         progress(
@@ -1094,7 +1298,7 @@ def _score_map(
             f"{loop_counts(prepared)}, peak RSS {_peak_mib()} MiB"
         )
         first += len(batch)
-    return terms, estimate
+    return terms, estimate, grown
 
 
 def next_estimate(estimate: int, measured: int) -> int:
@@ -1178,30 +1382,62 @@ def fit_budget() -> int:
     return memory_budget(device_free=device_free_bytes())
 
 
-def _warm_vector(report: object) -> tuple[list[float], str]:
+def _warm_vector(report: object, what: str = "warm-start report") -> tuple[list[float], str]:
     """The fitted parameters of a previous report, in `PARAMETERS` order, and its identity (the sha256 of its
     `inputs`). A report that is not a calibration, whose parameter list differs from `PARAMETERS`, or whose
     value is missing, not finite or outside its bounds is refused."""
     fit = report.get("fit") if isinstance(report, dict) else None
     listed = fit.get("parameters") if isinstance(fit, dict) else None
     if not isinstance(listed, list):
-        raise CalibrationError("the warm-start report has no fit parameters")
+        raise CalibrationError(f"the {what} has no fit parameters")
     names = [p.get("name") if isinstance(p, dict) else None for p in listed]
     if names != [n for n, _, _ in PARAMETERS]:
         raise CalibrationError(
-            "the parameter list changed since the warm-start report, so it cannot seed a fit; "
-            f"the report has {names}, the simulator fits {[n for n, _, _ in PARAMETERS]}. Run a global fit"
+            f"the parameter list changed since the {what}, so it cannot be used; "
+            f"the file has {names}, the simulator fits {[n for n, _, _ in PARAMETERS]}. Run a global fit"
         )
     vector = []
     for entry, (name, low, high) in zip(listed, PARAMETERS, strict=True):
         value = entry.get("fitted")
         if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value):
-            raise CalibrationError(f"the warm-start report has no finite value for {name}")
+            raise CalibrationError(f"the {what} has no finite value for {name}")
         if not low <= value <= high:
-            raise CalibrationError(f"the warm-start value of {name} ({value}) is outside its bounds {low} to {high}")
+            raise CalibrationError(f"the {what} value of {name} ({value}) is outside its bounds {low} to {high}")
         vector.append(float(value))
     identity = hashlib.sha256(dumps({"inputs": cast(dict[str, Any], report).get("inputs")})).hexdigest()
     return vector, identity
+
+
+FIT_SCHEMA_NAME: Final = "sim-calibration-fit"
+FIT_SCHEMA_VERSION: Final = 1
+
+
+def read_fit(document: object) -> dict[str, Any]:
+    """Check a fit file (parsed JSON) written as soon as a fit ends: its schema name and version and its
+    parameter list must match the current simulator. Returns the document."""
+    schema = document.get("schema") if isinstance(document, dict) else None
+    if not isinstance(schema, dict) or schema.get("name") != FIT_SCHEMA_NAME:
+        raise CalibrationError(f"the fit file is not a {FIT_SCHEMA_NAME} file")
+    if schema.get("version") != FIT_SCHEMA_VERSION:
+        raise CalibrationError(
+            f"the fit file has schema version {schema.get('version')}; "
+            f"this simulator reads version {FIT_SCHEMA_VERSION}"
+        )
+    _warm_vector(document, "fit file")
+    return cast(dict[str, Any], document)
+
+
+def write_fit(document: dict[str, object], path: Path) -> None:
+    """Write a fit file atomically: a temporary file in the same folder, then a rename."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f"{path.name}.tmp")
+    temporary.write_bytes(dumps(document))
+    temporary.replace(path)
+
+
+def fit_path(report: Path) -> Path:
+    """Where the fit of the report at `report` goes: beside it, `<stem>.fit.json`."""
+    return report.with_name(f"{report.stem}.fit.json")
 
 
 def warm_population(start: Sequence[float], size: int, seed: int) -> npt.NDArray[np.float64]:
@@ -1211,6 +1447,85 @@ def warm_population(start: Sequence[float], size: int, seed: int) -> npt.NDArray
     high = np.array([hi for _, _, hi in PARAMETERS])
     around = np.asarray(start, dtype=np.float64) + rng.normal(0.0, WARM_SPREAD, (size - 1, len(start))) * (high - low)
     return np.vstack([np.asarray(start, dtype=np.float64), np.clip(around, low, high)])
+
+
+def _saved_fit(fit_from: dict[str, Any], timing: dict[str, float] | None) -> tuple[list[float], dict[str, object]]:
+    """The fitted parameters and the `fit` block of a fit file, for a run that skips the fit."""
+    fitted, _ = _warm_vector(read_fit(fit_from), "fit file")
+    progress("fit: skipped, using the fit file")
+    if timing is not None:
+        timing["fit_seconds"] = 0.0
+    return fitted, fit_from["fit"]
+
+
+def _search(
+    fit_maps: list[MapInput],
+    spreads: dict[str, dict[str, float | None]],
+    floors: dict[str, float],
+    *,
+    start: list[float] | None,
+    source: str | None,
+    seed: int,
+    fit_rounds: int,
+    max_iterations: int,
+    population: int,
+    fit_chunk: int | None,
+    fit_concurrency: int | None,
+    grouped: bool,
+    timing: dict[str, float] | None,
+) -> tuple[list[float], dict[str, object]]:
+    """The differential-evolution fit: the fitted parameters and the `fit` block of the report."""
+    fit_log = FitLog()
+    began = time.perf_counter()
+    result = differential_evolution(
+        # scipy's stubs type only the one-candidate loss.
+        cast(
+            Any,
+            fit_loss(
+                fit_maps,
+                spreads,
+                floors,
+                rounds=fit_rounds,
+                seed=seed,
+                log=fit_log,
+                chunk=fit_chunk,
+                concurrency=fit_concurrency,
+                grouped=grouped,
+            ),
+        ),
+        [(lo, hi) for _, lo, hi in PARAMETERS],
+        seed=seed,
+        maxiter=max_iterations,
+        popsize=population,
+        init="latinhypercube" if start is None else warm_population(start, population * len(PARAMETERS), seed),
+        polish=False,
+        callback=fit_log.generation,
+        # The loss gets the whole population of a generation at once and plays it in batched loops of chunks.
+        vectorized=True,
+        updating="deferred",
+    )
+    if timing is not None:
+        timing["fit_seconds"] = time.perf_counter() - began
+    fitted = [float(v) for v in result.x]
+    fit_block = {
+        "parameters": [
+            {"name": n, "low": lo, "high": hi, "fitted": v} for (n, lo, hi), v in zip(PARAMETERS, fitted, strict=True)
+        ],
+        "loss": float(result.fun),
+        "iterations": int(result.nit),
+        "rounds_per_evaluation": fit_rounds,
+        "cell": FIT_CELL,
+        "spread_floors": floors,
+        "spread_floor_percentile": SPREAD_FLOOR_PERCENTILE,
+        "max_iterations": max_iterations,
+        "population": population,
+        "search": {
+            "kind": "global" if start is None else "warm",
+            "source_inputs_sha256": source,
+            "evaluations": fit_log.evaluations,
+        },
+    }
+    return fitted, fit_block
 
 
 def calibrate(
@@ -1230,6 +1545,8 @@ def calibrate(
     fit_concurrency: int | None = None,
     timing: dict[str, float] | None = None,
     grouped_fit: bool = False,
+    fit_from: dict[str, Any] | None = None,
+    on_fit: Callable[[dict[str, object]], None] | None = None,
 ) -> dict[str, object]:
     """Fit on the fit maps, then report every map and the ranking agreement on the held-out maps.
 
@@ -1245,6 +1562,9 @@ def calibrate(
     short local search (`WARM_ITERATIONS` generations of `WARM_POPULATION` times 10 candidates unless
     `max_iterations` and `population` say otherwise). Without it, the full global search runs
     (`FIT_ITERATIONS`, `FIT_POPULATION`). The report's `fit.search` says which ran.
+
+    `on_fit`, when given, gets the fit document (`read_fit` reads it back) as soon as the fit ends, before the
+    report starts. `fit_from` is such a document: the fit is skipped and the report uses its fitted parameters.
 
     `confirmation` (from `mapgen.sim.confirm.calibration_input`) is carried into the report unchanged: the
     engine's disagreements with simulated strategies are read next to the fit and do not change it.
@@ -1270,59 +1590,56 @@ def calibrate(
         raise CalibrationError("calibration needs at least two maps with different names")
     progress(f"baselines loaded: {len(maps)} maps")
     fit_names, held_names = split(sorted(by_name), split_seed, held_out)
-    spreads = {n: _spread(by_name[n]) for n in sorted(by_name)}
-    fit_log = FitLog()
-    began = time.perf_counter()
-    result = differential_evolution(
-        # scipy's stubs type only the one-candidate loss.
-        cast(
-            Any,
-            fit_loss(
-                [by_name[n] for n in fit_names],
-                spreads,
-                rounds=fit_rounds,
-                seed=seed,
-                log=fit_log,
-                chunk=fit_chunk,
-                concurrency=fit_concurrency,
-                grouped=grouped_fit,
-            ),
-        ),
-        [(lo, hi) for _, lo, hi in PARAMETERS],
-        seed=seed,
-        maxiter=max_iterations,
-        popsize=population,
-        init="latinhypercube" if start is None else warm_population(start, population * len(PARAMETERS), seed),
-        polish=False,
-        callback=fit_log.generation,
-        # The loss gets the whole population of a generation at once and plays it in batched loops of chunks.
-        vectorized=True,
-        updating="deferred",
-    )
-    if timing is not None:
-        timing["fit_seconds"] = time.perf_counter() - began
-    fitted = [float(v) for v in result.x]
+    spreads, floors = fit_spreads(by_name, fit_names)
+    if fit_from is not None:
+        fitted, fit_block = _saved_fit(fit_from, timing)
+        fit_block = {**fit_block, "spread_floors": floors, "spread_floor_percentile": SPREAD_FLOOR_PERCENTILE}
+    else:
+        fitted, fit_block = _search(
+            [by_name[n] for n in fit_names],
+            spreads,
+            floors,
+            start=start,
+            source=source,
+            seed=seed,
+            fit_rounds=fit_rounds,
+            max_iterations=max_iterations,
+            population=population,
+            fit_chunk=fit_chunk,
+            fit_concurrency=fit_concurrency,
+            timing=timing,
+            grouped=grouped_fit,
+        )
+        if on_fit is not None:
+            on_fit(
+                {
+                    "schema": {"name": FIT_SCHEMA_NAME, "version": FIT_SCHEMA_VERSION},
+                    "inputs": inputs,
+                    "seed": seed,
+                    "split": {"seed": split_seed, "fit": fit_names, "held_out": held_names},
+                    "fit": fit_block,
+                }
+            )
     progress("report: simulating each map")
     per_map: dict[str, object] = {}
     sim_metrics: dict[str, dict[str, float | None]] = {}
     sanity: dict[str, dict[str, Any]] = {}
+    fit_emds: dict[str, dict[str, float | None]] = {}
     for n in sorted(by_name):
         item = by_name[n]
-        played_flags: list[RoundFlags] = []
-        sim_records: list[RoundRecord] = []
-        progress(f"report: playing {n} ({rounds} rounds in chunks of {report_chunk})")
-        for first in range(0, rounds, report_chunk):
-            count = min(report_chunk, rounds - first)
-            sim_records += simulate(item, fitted, rounds=count, seed=seed, first_round=first, flags=played_flags)
-            progress(f"report: {n} rounds {first + 1}-{first + count} of {rounds} done, peak RSS {_peak_mib()} MiB")
+        played_flags, sim_parts, sim_records, fit_parts = _play_report_map(
+            item, fitted, rounds, seed, report_chunk, fit_cells=n in fit_names
+        )
         progress(f"report: {n} measuring the distances to the engine rounds")
         sanity[n] = flags_block(RoundFlags.join(played_flags))
         sim_metrics[n] = ranking_metrics(sim_records)
         pooled = _pooled(item)
+        if n in fit_names:
+            fit_emds[n] = emd(distributions(pooled, FIT_CELL), merge_distributions(fit_parts), FIT_CELL)
         stuck = [r.stuck_episodes for r in pooled if r.stuck_episodes is not None]
         per_map[n] = {
             "role": "held_out" if n in held_names else "fit",
-            "emd": {**emd(distributions(pooled), distributions(sim_records)), "stuck_episodes": None},
+            "emd": {**emd(distributions(pooled), merge_distributions(sim_parts)), "stuck_episodes": None},
             "engine_spread": {**spreads[n], "stuck_episodes": None},
             "engine_stuck_episodes_per_round": sum(stuck) / len(stuck) if stuck else None,
             "engine_rounds": len(pooled),
@@ -1332,6 +1649,8 @@ def calibrate(
             "simulator": sim_metrics[n],
             "sanity": sanity[n],
         }
+        del sim_parts, sim_records, pooled
+        progress(f"report: {n} distances done, peak RSS {_peak_mib()} MiB")
     progress("report: ranking agreement")
     suspect_maps = {n: sanity[n] for n in sorted(sanity) if sanity[n]["suspect"]}
     suspect = bool(suspect_maps)
@@ -1358,23 +1677,8 @@ def calibrate(
         "suspect_maps": {n: _suspect_rounds(b) for n, b in suspect_maps.items()},
         "seed": seed,
         "split": {"seed": split_seed, "fit": fit_names, "held_out": held_names},
-        "fit": {
-            "parameters": [
-                {"name": n, "low": lo, "high": hi, "fitted": v}
-                for (n, lo, hi), v in zip(PARAMETERS, fitted, strict=True)
-            ],
-            "loss": float(result.fun),
-            "iterations": int(result.nit),
-            "rounds_per_evaluation": fit_rounds,
-            "cell": FIT_CELL,
-            "max_iterations": max_iterations,
-            "population": population,
-            "search": {
-                "kind": "global" if start is None else "warm",
-                "source_inputs_sha256": source,
-                "evaluations": fit_log.evaluations,
-            },
-        },
+        "fit": fit_block,
+        "loss_terms": loss_rows([by_name[n] for n in fit_names], spreads, floors, fit_emds),
         "report_cell": CELL,
         "sample_seconds": SAMPLE_SECONDS,
         "team_sizes": "from the players present at the first telemetry sample of the first run of each map",
@@ -1436,7 +1740,7 @@ def measure_fit_noise(
     if len(by_name) != len(kept) or len(by_name) < 2:
         raise CalibrationError("the noise measurement needs at least two maps with different names")
     fit_names, _ = split(sorted(by_name), split_seed, held_out)
-    spreads = {n: _spread(by_name[n]) for n in sorted(by_name)}
+    spreads, floors = fit_spreads(by_name, fit_names)
     candidate = default_vector() if warm_start is None else _warm_vector(warm_start)[0]
     column = np.asarray(candidate, dtype=np.float64).reshape(-1, 1)
     values: list[dict[str, object]] = []
@@ -1449,6 +1753,7 @@ def measure_fit_noise(
             loss = fit_loss(
                 [by_name[n] for n in fit_names],
                 spreads,
+                floors,
                 rounds=count,
                 seed=seed + k,
                 chunk=fit_chunk,
