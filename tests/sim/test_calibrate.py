@@ -414,10 +414,10 @@ def test_the_report_header_names_the_stock_defender_policy_and_the_fit_cost(repo
     assert cost["full_fit_estimate_hours"] > 0
 
 
-def test_a_six_value_vector_is_refused(tmp_path: Path) -> None:
+def test_a_vector_of_the_older_ten_parameters_is_refused(tmp_path: Path) -> None:
     item = build(tmp_path)[1]
-    with pytest.raises(CalibrationError, match="10 values"):
-        simulate(item, [1.0, 1.0, 0.3, 0.5, 0.5, 800.0], rounds=1, seed=1)
+    with pytest.raises(CalibrationError, match="6 values"):
+        simulate(item, [1.0, 1.0, 0.3, 0.5, 0.5, 0.3, 1.0, 1000.0, 30.0, 0.3], rounds=1, seed=1)
 
 
 def _recorded(**overrides: Any) -> dict[str, Any]:
@@ -639,10 +639,11 @@ def test_the_command_reports_a_mismatched_fit_file_as_an_error_not_a_traceback(
 def test_the_report_flags_an_engagement_correction_outside_its_expected_range(correction: float, outside: bool) -> None:
     vector = calibrate_module.neutral_vector()
     vector[[n for n, _, _ in PARAMETERS].index("engagement_correction")] = correction
-    entry = next(e for e in calibrate_module.parameter_entries(vector) if e["name"] == "engagement_correction")
+    entries = calibrate_module.parameter_entries(vector)
+    entry = next(e for e in entries if e["name"] == "engagement_correction")
     assert entry["expected"] == [0.8, 1.25]
     assert entry["outside_expected"] is outside
-    assert all("expected" not in e for e in calibrate_module.parameter_entries(vector) if e is not entry)
+    assert all("expected" not in e for e in entries if e is not entry)
 
 
 def test_the_neutral_vector_is_inside_every_bound_and_names_the_documented_values() -> None:
