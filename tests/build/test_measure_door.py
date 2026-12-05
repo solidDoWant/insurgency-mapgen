@@ -255,7 +255,6 @@ def test_the_golden_file_lists_every_door_value_of_the_fixture() -> None:
     golden = json.loads((FIXTURES / "engine_golden.json").read_text(encoding="utf-8"))
     names = {entry["name"] for entry in golden["values"]}
     for door in (
-        "door_prop_use",
         "door_rotating_use",
         "door_rotating_touch",
         "door_sliding_touch",

@@ -174,6 +174,7 @@
 #define MEASURE_GRENADE 7
 #define MEASURE_GRENADE_CANCEL 8
 #define MEASURE_GRENADE_DEATH 9
+#define MEASURE_DOOR 10
 #define MEASURE_VARIANT_HOLD 0
 #define MEASURE_VARIANT_DOUBLE 1
 #define MEASURE_VARIANT_CROUCH 2
@@ -301,7 +302,8 @@ char MEASURE_RELOAD_KINDS[][] = {"tactical", "empty", "interrupt"};
 #define MEASURE_STEP_GRENADE 9
 #define MEASURE_STEP_GRENADE_CANCEL 10
 #define MEASURE_STEP_GRENADE_DEATH 11
-char MEASURE_STEP_NAMES[][] = {"jump", "mantle", "reload_tactical", "reload_empty", "reload_interrupt", "wall", "slide", "rack", "rack_kit", "grenade", "grenade_cancel", "grenade_death"};
+#define MEASURE_STEP_DOOR 12
+char MEASURE_STEP_NAMES[][] = {"jump", "mantle", "reload_tactical", "reload_empty", "reload_interrupt", "wall", "slide", "rack", "rack_kit", "grenade", "grenade_cancel", "grenade_death", "door"};
 
 // The inputs of a rack try (MeasureRackAct) and how the puppet gets the weapon, as the rack line names them.
 #define MEASURE_RACK_WAIT 0
@@ -552,7 +554,7 @@ void MeasureCreateConVars()
     g_measureWallRounds = CreateConVar("mapgen_puppet_measure_wall_rounds", "30", "The rounds each wall try fires, at most MEASURE_WALL_ROUNDS", _, true, 1.0, true, float(MEASURE_WALL_ROUNDS));
     g_measureWallStances = CreateConVar("mapgen_puppet_measure_wall_stances", "stand,crouch,prone", "The stances the wall test takes, separated by commas");
     g_measureAimRange = CreateConVar("mapgen_puppet_measure_aim_range", "0", "1: the measurement runs only the aim-distance test: one try per measure_aim_range_<distance> wall, each shot turned by the next offset of data/mapgen_aim_range.txt", _, true, 0.0, true, 1.0);
-    g_measureSteps = CreateConVar("mapgen_puppet_measure_steps", "", "Comma-separated measurement steps to run (jump, mantle, reload_tactical, reload_empty, reload_interrupt, wall, slide, rack, rack_kit, grenade, grenade_cancel, grenade_death); empty runs every step");
+    g_measureSteps = CreateConVar("mapgen_puppet_measure_steps", "", "Comma-separated measurement steps to run (jump, mantle, reload_tactical, reload_empty, reload_interrupt, wall, slide, rack, rack_kit, grenade, grenade_cancel, grenade_death, door); empty runs every step");
     GrenadeCreateConVars();
 }
 
@@ -714,6 +716,10 @@ int MeasureStepOf(int kind, int input)
     if (kind == MEASURE_GRENADE_DEATH)
     {
         return MEASURE_STEP_GRENADE_DEATH;
+    }
+    if (kind == MEASURE_DOOR)
+    {
+        return MEASURE_STEP_DOOR;
     }
     return MEASURE_STEP_WALL;
 }
@@ -1031,6 +1037,7 @@ void MeasureBegin(int client)
     if (!wall)
     {
         GrenadeAddTries();
+        DoorAddTries();
     }
     MeasureClearStep();
     if (g_measureResume < g_measureTries)
@@ -1767,6 +1774,10 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
             MeasureLogStep(client, g_tryWeapon[t], "switch", MeasureSwitch(client, weapon));
             g_measureNextSwitch = now + MEASURE_SWITCH_SECONDS;
         }
+        else if (DoorKind(g_tryKind[t]) && !DoorPrepare(client, t))
+        {
+            return Plugin_Changed;
+        }
         else if (g_tryKind[t] == MEASURE_RACK)
         {
             // The try gets its weapon only when it acts, so the draw is part of what it times.
@@ -1791,6 +1802,16 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
             if (!inStance && now - g_measureSince >= MEASURE_SETTLE_SECONDS + MEASURE_EQUIP_SECONDS)
             {
                 MeasureFail(client, "stance");
+                return Plugin_Changed;
+            }
+        }
+        if (DoorKind(g_tryKind[t]))
+        {
+            // A door try begins only at a closed door.
+            ready = ready && DoorClosed();
+            if (!ready && now - g_measureSince >= MEASURE_SETTLE_SECONDS + MEASURE_EQUIP_SECONDS)
+            {
+                MeasureFail(client, "door_open");
                 return Plugin_Changed;
             }
         }
@@ -1975,6 +1996,13 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
     if (GrenadeKind(g_tryKind[t]))
     {
         GrenadeAct(client, buttons, now, map, uid);
+        return Plugin_Changed;
+    }
+
+    if (DoorKind(g_tryKind[t]))
+    {
+        DoorAct(client, buttons, vel, now, origin, map, uid);
+        g_measureButtons = buttons;
         return Plugin_Changed;
     }
 
