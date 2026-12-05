@@ -12,8 +12,9 @@ import pytest
 
 from mapgen.analyze.output import dumps
 from mapgen.sim.calibrate import PARAMETERS, MapInput, fit_loss, load_inputs, play_grouped, simulate_many, team_groups
-from mapgen.sim.calibrate_timing import command_buffer_flags, time_grouped_fit
+from mapgen.sim.calibrate_timing import set_timing_command_buffers, time_grouped_fit
 from mapgen.sim.jaxbatch import next_power_of_two
+from mapgen.sim.xlaflags import COMMAND_BUFFER_KINDS
 from mapgen_trace.record import RoundRecord
 from tests.sim.jax_support import corridor_map, wide_corridor_map
 from tests.sim.test_calibrate import build, write_run
@@ -107,15 +108,20 @@ def test_the_timing_reports_each_fit_rounds_value_its_loops_and_the_team_size_gr
 
 
 @pytest.mark.parametrize(
-    ("existing", "enabled", "expected"),
+    ("existing", "enabled", "gpu", "expected"),
     [
-        ("", True, ""),
-        ("", False, "--xla_gpu_enable_command_buffer="),
-        ("--a=1", False, "--a=1 --xla_gpu_enable_command_buffer="),
-        ("--xla_gpu_enable_command_buffer=FUSION", False, "--xla_gpu_enable_command_buffer=FUSION"),
+        ("", True, False, ""),
+        ("", True, True, f"--xla_gpu_enable_command_buffer={COMMAND_BUFFER_KINDS}"),
+        ("", False, False, "--xla_gpu_enable_command_buffer="),
+        ("", False, True, "--xla_gpu_enable_command_buffer="),
+        ("--a=1", False, True, "--a=1 --xla_gpu_enable_command_buffer="),
+        ("--xla_gpu_enable_command_buffer=FUSION", False, True, "--xla_gpu_enable_command_buffer=FUSION"),
+        ("--xla_gpu_enable_command_buffer=FUSION", True, True, "--xla_gpu_enable_command_buffer=FUSION"),
     ],
 )
 def test_command_buffers_are_turned_off_only_when_asked_and_a_set_flag_is_kept(
-    existing: str, enabled: bool, expected: str
+    existing: str, enabled: bool, gpu: bool, expected: str
 ) -> None:
-    assert command_buffer_flags(existing, enabled) == expected
+    environ = {"XLA_FLAGS": existing}
+    assert set_timing_command_buffers(enabled, environ, gpu=gpu) == expected
+    assert environ["XLA_FLAGS"] == expected

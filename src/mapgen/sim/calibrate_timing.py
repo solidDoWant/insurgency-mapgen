@@ -6,9 +6,9 @@ team-size group when every map of a group pads to the same shapes), their batch 
 `per_map` it also times the default per-map fit for comparison. The losses are not reported: the spreads are
 all 1, so the numbers say nothing about the fit.
 
-GPU command buffers (XLA records a loop's kernels once and replays them as one launch) are on by default in
-XLA. `command_buffer_flags` turns them off through `XLA_FLAGS`, which XLA reads when the backend starts, so the
-command sets it before the first JAX call and one process measures one setting.
+GPU command buffers (XLA records a loop's kernels once and replays them as one launch) are on by default, as in
+the fit. `set_timing_command_buffers` turns them off through `XLA_FLAGS`, which XLA reads when the backend
+starts, so the command sets it before the first JAX call and one process measures one setting.
 """
 
 from __future__ import annotations
@@ -34,27 +34,33 @@ from mapgen.sim.calibrate import (
     team_groups,
     warm_population,
 )
+from mapgen.sim.xlaflags import COMMAND_BUFFER_FLAG, command_buffer_flags, gpu_backend
 
 SCHEMA_NAME: Final = "sim-calibration-grouped-timing"
 SCHEMA_VERSION: Final = 1
 FIT_ROUNDS: Final = (4, 40, 400)
 POPULATION: Final = 2
-COMMAND_BUFFER_FLAG: Final = "--xla_gpu_enable_command_buffer"
 
 
-def command_buffer_flags(existing: str, enabled: bool) -> str:
-    """`existing` XLA flags with GPU command buffers turned off when not `enabled` (an empty list of command
-    types); a command buffer flag already in `existing` is kept as it is."""
+def timing_command_buffer_flags(existing: str, enabled: bool, gpu: bool) -> str:
+    """`existing` XLA flags for a timing run: an empty list of command types (command buffers off) when not
+    `enabled`, then the fit's default on a GPU (`command_buffer_flags`), which keeps a value already set."""
     flags = existing.split()
     if not enabled and not any(f == COMMAND_BUFFER_FLAG or f.startswith(COMMAND_BUFFER_FLAG + "=") for f in flags):
         flags.append(f"{COMMAND_BUFFER_FLAG}=")
-    return " ".join(flags)
+    return command_buffer_flags(" ".join(flags), gpu)
 
 
-def set_command_buffers(enabled: bool, environ: MutableMapping[str, str] | None = None) -> None:
-    """Turn GPU command buffers off in `XLA_FLAGS` (default: the process environment) when not `enabled`."""
+def set_timing_command_buffers(
+    enabled: bool, environ: MutableMapping[str, str] | None = None, gpu: bool | None = None
+) -> str:
+    """Set `XLA_FLAGS` (default: the process environment) for a timing run with command buffers `enabled` or
+    not; `gpu` defaults to a guess from the environment (`gpu_backend`)."""
     env = os.environ if environ is None else environ
-    env["XLA_FLAGS"] = command_buffer_flags(env.get("XLA_FLAGS", ""), enabled)
+    value = timing_command_buffer_flags(env.get("XLA_FLAGS", ""), enabled, gpu_backend(env) if gpu is None else gpu)
+    if value or "XLA_FLAGS" in env:
+        env["XLA_FLAGS"] = value
+    return value
 
 
 def fit_maps(maps: Sequence[MapInput], *, split_seed: int = SPLIT_SEED, held_out: int = HELD_OUT) -> list[MapInput]:
@@ -76,7 +82,7 @@ def time_grouped_fit(
 ) -> dict[str, object]:
     """The timing document of one grouped fit evaluation of `maps` at each of `fit_rounds`: `population` times
     the parameters candidates, drawn around the middle of the bounds with `seed`. `command_buffers` only records
-    the setting the process runs with (`set_command_buffers`)."""
+    the setting the process runs with (`set_timing_command_buffers`)."""
     middle = [(lo + hi) / 2 for _, lo, hi in PARAMETERS]
     vectors = warm_population(middle, population * len(PARAMETERS), seed)
     spreads = {m.name: dict.fromkeys(DISTRIBUTIONS, 1.0) for m in maps}

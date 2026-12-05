@@ -159,7 +159,7 @@ The fit prints a line for each loop with its maps. The option does not read the 
 - `backend` and `command_buffers`: the JAX backend, and whether the GPU command buffers were on.
 - For each value of `fit_rounds` in `runs`: the wall time of the evaluation (`grouped_seconds`), the number of loops (`loop_programs`), and for each loop its maps, batches, candidates, rounds and agents, and the areas and edges of each map before and after the padding (`programs`).
 
-A GPU command buffer is a recording of the kernels of a loop that the GPU plays again as one launch. XLA turns them on by default. `--no-command-buffers` turns them off through `XLA_FLAGS`. XLA reads the flags when it starts, so run the command one time for each setting. `--per-map` also times the per-map fit with the whole population in one batch on each map (`per_map_seconds`). The losses are not in the output, because the command sets each spread to 1.
+A GPU command buffer is a recording of the kernels of a loop that the GPU plays again as one launch. On a GPU, the command turns them on, the same as `mapgen sim calibrate`. `--no-command-buffers` turns them off: it sets the flag to an empty value in `XLA_FLAGS`. XLA reads the flags when it starts, so run the command one time for each setting. `--per-map` also times the per-map fit with the whole population in one batch on each map (`per_map_seconds`). The losses are not in the output, because the command sets each spread to 1.
 
 ## The screen and its thresholds
 
@@ -180,3 +180,15 @@ Every command that plays rounds also reads the sanity flags of its rounds (`mapg
 A clean run gives the same output as before, plus these fields.
 
 The simulator plays one game round, so the fit compares it with the first game round of each engine round: its capture times and its length come from `game_rounds[0]` of the summary, and samples after that length are left out. A summary written before `game_rounds` existed is read as before.
+
+On a GPU, `mapgen sim calibrate` adds `--xla_gpu_enable_command_buffer=FUSION,CUBLAS,CUSTOM_CALL,WHILE,CONDITIONAL` to `XLA_FLAGS` before the backend starts (`mapgen.sim.xlaflags`). XLA then records the kernels of a loop as a CUDA graph and replays them with one launch. On the owner's 4090, evaluation 1 of a smoke fit took 140 s, not 808 s, and the losses were the same. The fit decides that it runs on a GPU from `JAX_PLATFORMS`, or, when that is not set, from a GPU device: `/dev/nvidiactl` on Linux or `/dev/dxg` on WSL2 (WSL2 has no `/dev/nvidia*`). The fit does not start JAX to ask. At the start it prints one line to stderr, for example `calibrate: command buffers on: GPU (/dev/dxg)`, `command buffers off: CPU backend (no GPU device)` or `command buffers off: XLA_FLAGS sets --xla_gpu_enable_command_buffer`. A calibration job logs it too. A CPU run does not change. The calibration job on the build service stays on CPU, so its environment (`jax_environment`) does not change. To turn command buffers off, set `XLA_FLAGS=--xla_gpu_enable_command_buffer=`: a value in `XLA_FLAGS`, an empty one too, is kept.
+
+## Measuring the noise of the fit's loss
+
+`mapgen sim calibrate ENGINE_DIR --measure-noise K --noise-rounds 20,50,100 --out noise.json` does not fit. It scores one candidate K times, with the seeds `--seed`, `--seed + 1` and so on, at each `fit_rounds` value, on the fit maps. The candidate is the fitted parameters of `--warm-start REPORT`, or the middle of every parameter's range without it.
+
+`noise.json` (schema `fit-noise`) gives, per value, every loss, their mean and standard deviation, and the same for each fit map. The JSON has no wall time, so the same inputs give the same bytes. The wall time of each value is in `noise.timing.json` beside it and in one log line per value. Run it on the device the fit uses; the numbers are the base for choosing `FIT_ROUNDS`.
+
+## Finding the terms that make up the fit loss
+
+`scripts/calibrate-loss-terms.py ENGINE_DIR --corpus CORPUS [--simulate] [--spreads PREVIOUS.json]` prints, for each map and distribution, the engine spread the fit uses, whether it is below `SPREAD_FLOOR`, and with `--simulate` the EMD of one candidate (the middle of each bound, or `--vector`), its term and its share of the loss. The spread step takes about 15 minutes on 13 maps (the EMD of 64-unit cells), so pass an earlier output with `--spreads` to skip it. Run `--simulate` under `flock /tmp/mapgen-heavy.lock nice -n 19`. A map with fewer than two non-suspect runs has no spread (`null`): the fit then divides by `SPREAD_FLOOR`.

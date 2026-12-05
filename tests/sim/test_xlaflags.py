@@ -9,7 +9,17 @@ from pathlib import Path
 
 import pytest
 
-from mapgen.sim.xlaflags import CPU_FLAG, GPU_FLAG, parallel_codegen_flags, set_parallel_codegen
+from mapgen.sim.xlaflags import (
+    COMMAND_BUFFER_FLAG,
+    CPU_FLAG,
+    GPU_FLAG,
+    command_buffer_flags,
+    command_buffer_line,
+    gpu_backend,
+    parallel_codegen_flags,
+    set_command_buffers,
+    set_parallel_codegen,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -72,3 +82,52 @@ def test_the_fit_losses_are_identical_with_and_without_the_flags(tmp_path: Path)
         return out.stdout.strip().splitlines()[-1]
 
     assert run("off") == run("on")
+
+
+WANTED = f"{COMMAND_BUFFER_FLAG}=FUSION,CUBLAS,CUSTOM_CALL,WHILE,CONDITIONAL"
+
+
+def test_command_buffers_are_added_on_a_gpu() -> None:
+    environ = {"XLA_FLAGS": "--xla_foo=1"}
+    assert set_command_buffers(environ, gpu=True).split() == ["--xla_foo=1", WANTED]
+    assert environ["XLA_FLAGS"].split() == ["--xla_foo=1", WANTED]
+
+
+def test_command_buffers_are_not_added_on_a_cpu() -> None:
+    environ = {"XLA_FLAGS": "--xla_foo=1"}
+    assert set_command_buffers(environ, gpu=False) == "--xla_foo=1"
+    bare: dict[str, str] = {}
+    assert set_command_buffers(bare, gpu=False) == ""
+    assert bare == {}
+
+
+@pytest.mark.parametrize("value", ["", "=", "=NONE", "=FUSION"])
+def test_a_command_buffer_value_the_user_set_is_kept(value: str) -> None:
+    existing = f"--xla_foo=1 {COMMAND_BUFFER_FLAG}{value}"
+    assert command_buffer_flags(existing, gpu=True) == existing
+
+
+def test_the_backend_is_judged_from_the_platform_variable_then_the_devices(tmp_path: Path) -> None:
+    linux, wsl = tmp_path / "nvidiactl", tmp_path / "dxg"
+    devices = (linux, wsl)
+    assert not gpu_backend({}, devices)
+    linux.touch()
+    assert gpu_backend({}, devices)
+    assert not gpu_backend({"JAX_PLATFORMS": "cpu"}, devices)
+    assert gpu_backend({"JAX_PLATFORMS": "cuda,cpu"}, (tmp_path / "none",))
+
+
+def test_a_wsl2_host_with_only_the_dxg_device_counts_as_a_gpu_host(tmp_path: Path) -> None:
+    wsl = tmp_path / "dxg"
+    wsl.touch()
+    devices = (tmp_path / "nvidiactl", wsl)
+    assert gpu_backend({}, devices)
+    assert command_buffer_line({}, devices) == f"command buffers on: GPU ({wsl})"
+
+
+def test_the_log_line_says_why_command_buffers_are_off(tmp_path: Path) -> None:
+    devices = (tmp_path / "nvidiactl", tmp_path / "dxg")
+    assert command_buffer_line({}, devices).startswith("command buffers off: CPU backend")
+    assert command_buffer_line({"JAX_PLATFORMS": "cpu"}, devices).startswith("command buffers off: CPU backend")
+    kept = command_buffer_line({"XLA_FLAGS": f"{COMMAND_BUFFER_FLAG}="}, devices)
+    assert kept == f"command buffers off: XLA_FLAGS sets {COMMAND_BUFFER_FLAG}"

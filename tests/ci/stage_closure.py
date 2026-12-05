@@ -9,6 +9,8 @@ ROOT = Path(__file__).resolve().parents[2]
 # Files that change what every stage installs or runs, besides imports.
 FIXTURES_DIR = "tests/fixtures"
 ENVIRONMENT_FILES = ("pyproject.toml", "uv.lock", "flake.nix", "flake.lock", "ci.yaml", "Makefile")
+# The pipeline definitions under this folder are CI config too: a change to one can alter any stage.
+CONFIG_DIR = ".tekton"
 # Where each first-party package's modules live; any other module is a path from the repository root.
 PACKAGE_ROOTS = {"mapgen": "src", "mapgen_trace": "packages/mapgen-trace/src"}
 
@@ -135,6 +137,7 @@ def required_files(variable: str) -> set[str]:
     tests = makefile_tests(variable)
     wanted = closure(tests)
     wanted.update(ENVIRONMENT_FILES)
+    wanted.update(str(p.relative_to(ROOT)) for p in (ROOT / CONFIG_DIR).rglob("*") if p.is_file())
     wanted.update(t for t in tests if (ROOT / t).is_file())
     # Data files the packages the tests import ship; the fixtures the tests read are listed by fixture_patterns.
     wanted.update(
