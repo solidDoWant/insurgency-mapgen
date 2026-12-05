@@ -1598,6 +1598,28 @@ def _add_confirm_parser(sim_commands: "argparse._SubParsersAction[argparse.Argum
     compare.set_defaults(handler=_sim_confirm_report)
 
 
+def _add_calibrate_fit_options(calibrate: argparse.ArgumentParser) -> None:
+    """The flags of `sim calibrate` that change how the fit runs or whether it runs."""
+    calibrate.add_argument(
+        "--fit-from",
+        type=Path,
+        metavar="FIT",
+        help=(
+            "skip the fit and run only the report from the fitted parameters of this fit file (the `.fit.json` "
+            "beside the report of an earlier run, written when its fit ended); refused when its schema version "
+            "or parameter list differs"
+        ),
+    )
+    calibrate.add_argument(
+        "--grouped-fit",
+        action="store_true",
+        help=(
+            "an experiment, off by default: play the fit maps of each team-size group together, padded to shared "
+            "shapes, in one batched loop for each shape; the report is the same"
+        ),
+    )
+
+
 def _add_calibrate_timing_parser(sim_commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
     timing = sim_commands.add_parser(
         "calibrate-timing",
@@ -1732,24 +1754,7 @@ def _add_sim_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParse
             "at any N (default: from the cores, the fit maps and the free memory)"
         ),
     )
-    calibrate.add_argument(
-        "--fit-from",
-        type=Path,
-        metavar="FIT",
-        help=(
-            "skip the fit and run only the report from the fitted parameters of this fit file (the `.fit.json` "
-            "beside the report of an earlier run, written when its fit ended); refused when its schema version "
-            "or parameter list differs"
-        ),
-    )
-    calibrate.add_argument(
-        "--grouped-fit",
-        action="store_true",
-        help=(
-            "an experiment, off by default: play the fit maps of each team-size group together, padded to shared "
-            "shapes, in one batched loop for each shape; the report is the same"
-        ),
-    )
+    _add_calibrate_fit_options(calibrate)
     calibrate.set_defaults(handler=_sim_calibrate)
     _add_calibrate_timing_parser(sim_commands)
     _add_confirm_parser(sim_commands)
