@@ -96,7 +96,22 @@ document (``docs/dev/puppet-protocol.md``, "Measurement lines", is the contract)
   (seconds from the death to the detonation), ``from_pin`` (from the pin pull to the detonation) and
   ``teammate_damage``, and ``fire`` (a fire started where it landed; null for a grenade without fire).
 
-Throwables are not firearms: their lines and steps name a throwable that the class table need not list.
+- ``door``: for each door (its targetname) and input that the puppet tried at it closed (for example ``near``,
+  ``bump`` or ``use``), the door's ``class`` (``DOOR_CLASSES``), the tries, ``opened`` (``yes``, ``no`` or
+  ``mixed``), the medians of ``open_seconds`` (from the start of the input until the door stood fully open)
+  and ``pass_seconds`` (from the start of the input until the puppet stood past the door), ``closes`` (over
+  the tries that opened it: the door closed again by itself in the watch time) and the median
+  ``close_seconds`` (from fully open to closed). Each median uses only the tries that have the value.
+- ``door_shot``: for each door, the tries in which the puppet shot at a target behind the closed door, the
+  ``shots`` and the shots that went ``through`` (hit the target), summed, and ``bullets_pass`` (``yes``,
+  ``no`` or ``mixed`` over the tries: at least one shot of the try went through).
+- ``breakable``: for each breakable (its targetname) and ``cause`` (``BREAK_CAUSES``), its ``class``
+  (``BREAKABLE_CLASSES``), the tries, ``broke`` (``yes``, ``no`` or ``mixed``), ``health`` (the entity's
+  health at the start of the tries, ``mixed`` when they differ, null when no try read it) and the median
+  ``damage`` it took until it broke, over the tries in which it broke.
+
+Throwables are not firearms: their lines and steps name a throwable that the class table need not list. A
+breakable step can use a throwable too.
 
 A failed try is a ``measure_failed`` line of a rack or rack_kit try that names the try's ``source`` (and,
 for a rack try, its ``variant``); the plugin logs it instead of the try's measurement line.
@@ -127,7 +142,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
-SCHEMA_VERSION = 15
+SCHEMA_VERSION = 16
 STEP_NAMES = (
     "jump",
     "mantle",
@@ -142,6 +157,9 @@ STEP_NAMES = (
     "grenade",
     "grenade_cancel",
     "grenade_death",
+    "door",
+    "door_shot",
+    "breakable",
 )
 STEP_STATUSES = ("failed", "ok", "skipped")
 # The order of the steps in the document: by name, then weapon; the other fields only break ties.
@@ -241,6 +259,9 @@ _FIELDS = {
     "grenade": {"map", "uid", "weapon", "mode", "cook", "release", "detonate", "distance"},
     "grenade_cancel": {"map", "uid", "weapon", "input", "held", "detonated", "kept", "seconds"},
     "grenade_death": {"map", "uid", "weapon", "held", "dropped", "offset", "detonate", "fire", "damage"},
+    "door": {"map", "uid", "door", "class", "input", "opened", "open", "pass", "closed", "close"},
+    "door_shot": {"map", "uid", "door", "class", "weapon", "shots", "through"},
+    "breakable": {"map", "uid", "target", "class", "cause", "weapon", "health", "damage", "broke"},
 }
 # Fields a line may leave out, with the value that the absence means. A plugin that writes no ``full``
 # field only logs reloads that loaded a full magazine.
@@ -806,6 +827,135 @@ class _Grenades:
         return out
 
 
+# The doors and breakables of fixture_measure, by entity class. A door's line and a breakable's line name
+# the entity (its targetname) and its class; the input or cause that the puppet tried is a name.
+DOOR_CLASSES = ("func_door", "func_door_rotating", "prop_door_rotating")
+BREAKABLE_CLASSES = ("func_breakable", "func_breakable_surf")
+BREAK_CAUSES = ("bullet", "explosive")
+OBSTACLE_KINDS = ("door", "door_shot", "breakable")
+# A breakable step can break its target with a throwable, which the weapon class table does not list.
+_UNCLASSED_STEPS = (*GRENADE_STEPS, "breakable")
+
+
+@dataclass(frozen=True)
+class _DoorTry:
+    """One ``door`` line: an input at a closed door, whether it opened, and whether it closed again."""
+
+    opened: bool
+    open: float | None
+    passed: float | None
+    closed: bool
+    close: float | None
+
+    @classmethod
+    def read(cls, fields: Mapping[str, str]) -> _DoorTry:
+        opened, closed = _flag(fields, "opened"), _flag(fields, "closed")
+        open_seconds = _optional_seconds(fields, "open")
+        close_seconds = _optional_seconds(fields, "close")
+        if open_seconds is not None and not opened:
+            raise MeasureError("a door line with an open time needs opened=1")
+        if close_seconds is not None and not closed:
+            raise MeasureError("a door line with a close time needs closed=1")
+        return cls(opened, open_seconds, _optional_seconds(fields, "pass"), closed, close_seconds)
+
+
+@dataclass(frozen=True)
+class _BreakTry:
+    """One ``breakable`` line: a breakable shot or blasted until it broke or the try ended."""
+
+    health: int | None
+    damage: int
+    broke: bool
+
+
+def _entity_class(fields: Mapping[str, str], allowed: tuple[str, ...], seen: dict[str, str], name: str) -> str:
+    """The class of the entity ``name``; every line of one entity must give the same class."""
+    entity_class = fields["class"]
+    if entity_class not in allowed:
+        raise MeasureError(f"class must be one of {list(allowed)}: {entity_class!r}")
+    if seen.setdefault(name, entity_class) != entity_class:
+        raise MeasureError(f"{name!r} is a {seen[name]} and a {entity_class}")
+    return entity_class
+
+
+@dataclass
+class _Obstacles:
+    """The door and breakable lines read so far."""
+
+    classes: dict[str, str] = field(default_factory=dict)
+    doors: dict[tuple[str, str], list[_DoorTry]] = field(default_factory=dict)
+    shots: dict[str, list[tuple[int, int]]] = field(default_factory=dict)
+    breaks: dict[tuple[str, str], list[_BreakTry]] = field(default_factory=dict)
+
+    def add(self, kind: str, fields: Mapping[str, str]) -> None:
+        if kind == "breakable":
+            target = _name(fields, "target")
+            _entity_class(fields, BREAKABLE_CLASSES, self.classes, target)
+            _name(fields, "weapon")
+            cause = fields["cause"]
+            if cause not in BREAK_CAUSES:
+                raise MeasureError(f"cause must be one of {list(BREAK_CAUSES)}: {cause!r}")
+            damage = _optional_count(fields, "damage", MAX_DAMAGE)
+            if damage is None:
+                raise MeasureError("a breakable line needs the damage")
+            tried = _BreakTry(_optional_count(fields, "health", MAX_DAMAGE), damage, _flag(fields, "broke"))
+            self.breaks.setdefault((target, cause), []).append(tried)
+            return
+        door = _name(fields, "door")
+        _entity_class(fields, DOOR_CLASSES, self.classes, door)
+        if kind == "door":
+            self.doors.setdefault((door, _name(fields, "input")), []).append(_DoorTry.read(fields))
+            return
+        _name(fields, "weapon")
+        shots, through = _rounds(fields, "shots", 1), _rounds(fields, "through", 0)
+        if through > shots:
+            raise MeasureError(f"a door_shot line has {through} shots through of {shots}")
+        self.shots.setdefault(door, []).append((shots, through))
+
+    def door_rows(self) -> list[dict[str, object]]:
+        return [
+            {
+                "door": door,
+                "class": self.classes[door],
+                "input": door_input,
+                "tries": len(tries),
+                "opened": _yes_no([t.opened for t in tries]),
+                "open_seconds": _median([t.open for t in tries if t.open is not None]),
+                "pass_seconds": _median([t.passed for t in tries if t.passed is not None]),
+                "closes": _yes_no([t.closed for t in tries if t.opened]),
+                "close_seconds": _median([t.close for t in tries if t.close is not None]),
+            }
+            for (door, door_input), tries in sorted(self.doors.items())
+        ]
+
+    def shot_rows(self) -> list[dict[str, object]]:
+        return [
+            {
+                "door": door,
+                "class": self.classes[door],
+                "tries": len(tries),
+                "shots": sum(shots for shots, _ in tries),
+                "through": sum(through for _, through in tries),
+                "bullets_pass": _yes_no([through > 0 for _, through in tries]),
+            }
+            for door, tries in sorted(self.shots.items())
+        ]
+
+    def breakable_rows(self) -> list[dict[str, object]]:
+        return [
+            {
+                "target": target,
+                "class": self.classes[target],
+                "cause": cause,
+                "tries": len(tries),
+                "broke": _yes_no([t.broke for t in tries]),
+                "health": _one([t.health for t in tries if t.health is not None]),
+                "damage": _median([float(t.damage) for t in tries if t.broke]),
+            }
+            for (target, cause), tries in sorted(self.breaks.items())
+        ]
+
+
 def mantle_cleared(height: float, start: tuple[float, float], end: tuple[float, float], on_ground: bool) -> bool:
     """Whether a mantle try that started standing at ``start`` and ended at ``end`` (x, z) stands on its ledge."""
     on_top = end[1] >= start[1] + height - LEDGE_SLACK
@@ -872,7 +1022,7 @@ def _step(fields: Mapping[str, str], classes: Mapping[str, str]) -> dict[str, ob
         raise MeasureError(f"unknown step {name!r}")
     if status not in STEP_STATUSES:
         raise MeasureError(f"a step status must be one of {STEP_STATUSES}, got {status!r}")
-    if weapon != "none" and weapon not in classes and name not in GRENADE_STEPS:
+    if weapon != "none" and weapon not in classes and name not in _UNCLASSED_STEPS:
         raise MeasureError(f"weapon {weapon!r} has no class in the class table")
     tries = _rounds(fields, "tries", 0)
     failed = _rounds(fields, "failed", 0)
@@ -1056,10 +1206,12 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
     weapons = per_weapon.weapons
     kits = _Kits()
     grenades = _Grenades()
+    obstacles = _Obstacles()
     # The kinds of line that name no firearm.
     by_kind: dict[str, Callable[[str, Mapping[str, str]], None]] = {
         "rack_kit": lambda _, fields: kits.add(fields),
         **dict.fromkeys(GRENADE_STEPS, grenades.add),
+        **dict.fromkeys(OBSTACLE_KINDS, obstacles.add),
     }
     controls: list[tuple[int, int, int, int]] = []
     steps: list[dict[str, object]] = []
@@ -1172,6 +1324,9 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
         "grenade_fuse": _Grenades.fuse_rows(grenades.throw_rows()),
         "grenade_cancel": grenades.cancel_rows(),
         "grenade_death": grenades.death_rows(),
+        "door": obstacles.door_rows(),
+        "door_shot": obstacles.shot_rows(),
+        "breakable": obstacles.breakable_rows(),
         "steps": sorted(steps, key=lambda s: tuple("" if s[key] is None else str(s[key]) for key in _STEP_ORDER)),
     }
 

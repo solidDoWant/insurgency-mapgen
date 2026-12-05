@@ -27,3 +27,8 @@ L 12/03/2026 - 10:04:10: mapgen_puppet measure grenade map=fixture_measure uid=2
 L 12/03/2026 - 10:04:20: mapgen_puppet measure grenade_cancel map=fixture_measure uid=2 weapon=weapon_frag_a input=switch held=1.0 detonated=0 kept=1 seconds=0.8
 L 12/03/2026 - 10:04:30: mapgen_puppet measure grenade_death map=fixture_measure uid=2 weapon=weapon_frag_a held=1.0 dropped=1 offset=12 detonate=3.0 fire=-1 damage=160
 L 12/03/2026 - 10:04:40: mapgen_puppet measure step map=fixture_measure uid=2 name=grenade weapon=weapon_frag_a status=ok reason=none tries=2 failed=0
+L 12/03/2026 - 10:05:00: mapgen_puppet measure door map=fixture_measure uid=2 door=door_prop_use class=prop_door_rotating input=use opened=1 open=0.8 pass=1.6 closed=0 close=-1
+L 12/03/2026 - 10:05:10: mapgen_puppet measure step map=fixture_measure uid=2 name=door weapon=none status=ok reason=none tries=1 failed=0
+L 12/03/2026 - 10:05:20: mapgen_puppet measure door_shot map=fixture_measure uid=2 door=door_prop_use class=prop_door_rotating weapon=weapon_rifle_a shots=5 through=0
+L 12/03/2026 - 10:05:30: mapgen_puppet measure breakable map=fixture_measure uid=2 target=breakable_window class=func_breakable_surf cause=bullet weapon=weapon_rifle_a health=-1 damage=40 broke=1
+L 12/03/2026 - 10:05:40: mapgen_puppet measure step map=fixture_measure uid=2 name=breakable weapon=weapon_rifle_a status=ok reason=none tries=1 failed=0
