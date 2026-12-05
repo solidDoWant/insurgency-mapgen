@@ -159,7 +159,7 @@ def attack_tables(sim_map: SimMap, book: RouteBook) -> AttackTables:
         if rows:
             table[s, : len(rows)] = _pad(rows, table.shape[2])
             lengths[s, : len(rows)] = [len(w) for w in rows]
-    zones = [list(st.objective.nav_areas) if st.objective else [] for st in sim_map.stages]
+    zones = [list(st.objective_areas) for st in sim_map.stages]
     return AttackTables(
         jnp.asarray(table),
         jnp.asarray(lengths),

@@ -275,7 +275,7 @@ class JaxSanity:
         stages = batch.sim_map.stages
         zone = np.zeros((max(len(stages), 1), n), dtype=bool)
         for i, stage in enumerate(stages):
-            for area in stage.objective.nav_areas if stage.objective else ():
+            for area in stage.objective_areas:
                 zone[i, g.index[area]] = True
         tables = sanity_tables(
             attackers=batch.team == batch.sim_map.attacking_team,

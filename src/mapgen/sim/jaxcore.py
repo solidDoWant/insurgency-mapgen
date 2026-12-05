@@ -107,7 +107,7 @@ class JaxSimulator:
         self.next_edge = jnp.asarray(guide.next_edge, jnp.int32)
         zone = np.zeros((self.stages, n), dtype=bool)
         for i, stage in enumerate(sim.stages):
-            for area in stage.objective.nav_areas if stage.objective else ():
+            for area in stage.objective_areas:
                 zone[i, g.index[area]] = True
         self.zone = jnp.asarray(zone)
         self.is_cache = jnp.asarray([bool(s.objective and s.objective.kind == "cache") for s in sim.stages])

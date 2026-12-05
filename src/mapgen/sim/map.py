@@ -75,7 +75,7 @@ from mapgen.sim.breaks import bsp_brush_reader, stage_broken_areas
 from mapgen.sim.lighting import LightSource, area_lighting
 
 SCHEMA_NAME: Final = "sim_map"
-SCHEMA_VERSION: Final = 7
+SCHEMA_VERSION: Final = 8
 # Older map files are refused: they have no ladders and surfaces outside the nav,
 # so they need a rebuild with `mapgen sim map`.
 _READABLE_VERSIONS: Final = (SCHEMA_VERSION,)
@@ -165,6 +165,19 @@ class SimStage:
     # Nav areas gone in this stage: they stand on a breakable that an earlier stage's objective broke
     # (`mapgen.sim.breaks`). Routes in this stage leave them out.
     broken_areas: tuple[int, ...] = ()
+    # A cache no attacker can walk to from the spawn: the reachable area that stands in for its areas, or
+    # `unreachable` when none qualifies (`mapgen.sim.reach`).
+    stand_in_area: int | None = None
+    unreachable: bool = False
+
+    @property
+    def objective_areas(self) -> tuple[int, ...]:
+        """The areas where attackers take the objective: its own, then the stand-in; () without an objective."""
+        if self.objective is None:
+            return ()
+        if self.stand_in_area is None or self.stand_in_area in self.objective.nav_areas:
+            return self.objective.nav_areas
+        return (*self.objective.nav_areas, self.stand_in_area)
 
 
 @dataclass(frozen=True)
@@ -239,7 +252,7 @@ def _sample_points(area: SimArea) -> npt.NDArray[np.float64]:
     return np.vstack([center, (center + corners) / 2])
 
 
-def _eyes(area: SimArea) -> npt.NDArray[np.float64]:
+def eye_points(area: SimArea) -> npt.NDArray[np.float64]:
     """The area's sample points raised to its eye height."""
     points = _sample_points(area)
     points[:, 2] += eye_height(area)
@@ -399,7 +412,7 @@ class SimMap:
                     raise SimMapError(f"simulator map {self.map_name!r} has no area {area_id}")
         if not pairs:
             return np.zeros(0, dtype=np.bool_)
-        points = {a: _eyes(self.areas[index[a]]) for pair in pairs for a in pair}
+        points = {a: eye_points(self.areas[index[a]]) for pair in pairs for a in pair}
         count = len(next(iter(points.values())))
         segments = np.empty((len(pairs), count, count, 2, 3), dtype=np.float64)
         for k, (source, target) in enumerate(pairs):
@@ -486,7 +499,9 @@ def build_sim_map(bsp_path: Path, nav_path: Path | None = None, script_path: Pat
     ladders = read_ladders(bsp_path)
     match_nav_ladders(ladders, nav)
     lit = replace(with_lighting(sim, BSP(bsp_path), mesh), doors=read_doors(bsp_path, nav))
-    return with_climbs(lit, ladders, reachable_surfaces(mesh, nav))
+    from mapgen.sim.reach import with_reachable_objectives  # noqa: PLC0415 - reach builds on this module
+
+    return with_climbs(with_reachable_objectives(lit, mesh), ladders, reachable_surfaces(mesh, nav))
 
 
 def _finite(values: object, size: int) -> tuple[float, ...] | None:
@@ -751,6 +766,8 @@ def sim_map_document(sim: SimMap) -> dict[str, object]:
                 "defender_spawn": zone(s.defender_spawn),
                 "problems": list(s.problems),
                 "broken_areas": list(s.broken_areas),
+                "stand_in_area": s.stand_in_area,
+                "unreachable": s.unreachable,
             }
             for s in sim.stages
         ],
@@ -894,6 +911,8 @@ def read_sim_map(path: Path, bsp_path: Path | None = None) -> SimMap:
                 zone(s["defender_spawn"]),
                 tuple(s["problems"]),
                 tuple(int(a) for a in s["broken_areas"]),
+                None if s["stand_in_area"] is None else int(s["stand_in_area"]),
+                bool(s["unreachable"]),
             )
             for s in doc["stages"]
         )
