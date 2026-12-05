@@ -27,7 +27,9 @@
 //   fell when an entity whose classname starts with "grenade_" and whose owner is the puppet exists
 //   just after the death, or when a detonation came. A fire started when there are more entities whose
 //   classname names a fire ("fire", "flame" or "inferno") after the detonation than before the pin
-//   pull; a throwable that is not in mapgen_puppet_measure_fire logs fire=-1.
+//   pull, or when a grenade entity is still near the detonation at the end of the watch: the game's
+//   incendiary burns as its own grenade entity. A throwable that is not in
+//   mapgen_puppet_measure_fire logs fire=-1.
 
 #define MEASURE_GRENADE_OVERHAND 0
 #define MEASURE_GRENADE_UNDERHAND 1
@@ -54,8 +56,10 @@
 #define MEASURE_DEATH_RESPAWN_SECONDS 0.5
 // How near the station a grenade or a fire must be to keep a grenade try from going there, how often
 // the wait looks again, and the longest it waits. A fire throwable that went off at the station (a
-// cancel or a death try) burns on, and a puppet sent into it dies before its try begins.
-#define MEASURE_GRENADE_CLEAR 512.0
+// cancel or a death try) burns on, and a puppet sent into it dies before its try begins. The distance
+// is the widest fire area of the stock throwables in the theater (the molotov's AreaDamageMaxRadius,
+// 260) and a margin of a player's width, so a fire that landed down the lane does not hold the next try.
+#define MEASURE_GRENADE_CLEAR 320.0
 #define MEASURE_GRENADE_CLEAR_POLL 0.25
 #define MEASURE_GRENADE_CLEAR_LIMIT 60.0
 // The reserve a grenade try gives the puppet of the throwable's ammo type: one throwable, as a kit
@@ -66,9 +70,11 @@
 char MEASURE_GRENADE_MODES[][] = {"overhand", "underhand"};
 // In MEASURE_GRENADE_SWITCH order.
 char MEASURE_GRENADE_INPUTS[][] = {"switch"};
-// The cooks of the overhand throws, in seconds. Each is below the shortest stock fuse, so a fuse that
-// runs from the pin pull still leaves time to throw.
-float MEASURE_GRENADE_COOKS[] = {0.0, 1.0};
+// The cooks of the overhand throws, in seconds. The game lets go of an overhand throw no sooner than
+// 1.81 game seconds after the press (2.14 for the molotov), so a shorter cook is the same throw as no
+// cook. Every stock throwable that detonates on a fuse went off 3.19 game seconds or more after the
+// press, so this cook still leaves time to throw.
+float MEASURE_GRENADE_COOKS[] = {0.0, 2.5};
 
 ConVar g_measureGrenades;
 ConVar g_measureFire;
@@ -84,6 +90,8 @@ float g_grenadeReleaseAt = -1.0;
 float g_grenadeDetonateAt = -1.0;
 float g_grenadeReleaseOrigin[3];
 float g_grenadePoint[3];
+// Whether g_grenadePoint holds where the grenade went off.
+bool g_grenadePointKnown = false;
 int g_grenadeOther = INVALID_ENT_REFERENCE;
 float g_grenadeInputAt = -1.0;
 int g_grenadeReserve = -1;
@@ -172,6 +180,7 @@ void GrenadeReset()
     g_grenadePinAt = -1.0;
     g_grenadeReleaseAt = -1.0;
     g_grenadeDetonateAt = -1.0;
+    g_grenadePointKnown = false;
     g_grenadeInputAt = -1.0;
     g_grenadeReserve = -1;
     g_grenadeOtherReadyAt = -1.0;
@@ -235,7 +244,10 @@ void GrenadeThrown(int client)
     }
 }
 
-// The measuring puppet's grenade_detonate event: the first detonation of the running try.
+// The measuring puppet's grenade_detonate event: the first detonation of the running try. Some
+// throwables (the flashbang) send the event with x, y and z all 0, the map's origin, wherever they
+// went off. For those the point is the origin of the puppet's grenade entity, and it stays unknown
+// when the game has already removed that entity, so no distance is made up from the map's origin.
 void GrenadeDetonated(int client, float x, float y, float z)
 {
     if (client == 0 || client != g_measureClient || g_measureState != MEASURE_ACT || !GrenadeKind(g_tryKind[g_measureTry]))
@@ -248,6 +260,16 @@ void GrenadeDetonated(int client, float x, float y, float z)
         g_grenadePoint[0] = x;
         g_grenadePoint[1] = y;
         g_grenadePoint[2] = z;
+        g_grenadePointKnown = true;
+        if (x == 0.0 && y == 0.0 && z == 0.0)
+        {
+            int grenade = GrenadeOwned(client);
+            g_grenadePointKnown = grenade != -1;
+            if (g_grenadePointKnown)
+            {
+                GetEntPropVector(grenade, Prop_Send, "m_vecOrigin", g_grenadePoint);
+            }
+        }
     }
 }
 
@@ -304,9 +326,9 @@ int GrenadeFires()
     return count;
 }
 
-// Whether a grenade (a classname that starts with "grenade_", whoever owns it) or a fire is within
-// MEASURE_GRENADE_CLEAR units of `point`.
-bool GrenadeNear(const float point[3])
+// Whether a grenade (a classname that starts with "grenade_", whoever owns it), or a fire unless
+// `grenadesOnly`, is within MEASURE_GRENADE_CLEAR units of `point`.
+bool GrenadeNear(const float point[3], bool grenadesOnly = false)
 {
     char name[64];
     float origin[3];
@@ -316,7 +338,7 @@ bool GrenadeNear(const float point[3])
         {
             continue;
         }
-        if (StrContains(name, "grenade_") != 0 && !GrenadeFireName(name))
+        if (StrContains(name, "grenade_") != 0 && (grenadesOnly || !GrenadeFireName(name)))
         {
             continue;
         }
@@ -369,8 +391,8 @@ bool GrenadeWaitClear(int client, float now)
     return false;
 }
 
-// Whether an entity whose classname starts with "grenade_" belongs to `client`: a live grenade.
-bool GrenadeLive(int client)
+// An entity whose classname starts with "grenade_" and that belongs to `client`, -1 when there is none.
+int GrenadeOwned(int client)
 {
     char name[64];
     for (int entity = MaxClients + 1; entity < GetMaxEntities(); entity++)
@@ -379,12 +401,19 @@ bool GrenadeLive(int client)
         {
             continue;
         }
-        if (HasEntProp(entity, Prop_Send, "m_hOwnerEntity") && GetEntPropEnt(entity, Prop_Send, "m_hOwnerEntity") == client)
+        if (HasEntProp(entity, Prop_Send, "m_hOwnerEntity") && GetEntPropEnt(entity, Prop_Send, "m_hOwnerEntity") == client
+            && HasEntProp(entity, Prop_Send, "m_vecOrigin"))
         {
-            return true;
+            return entity;
         }
     }
-    return false;
+    return -1;
+}
+
+// Whether a live grenade belongs to `client`.
+bool GrenadeLive(int client)
+{
+    return GrenadeOwned(client) != -1;
 }
 
 // A living puppet on the team of `client`, other than it; 0 when there is none.
@@ -470,7 +499,7 @@ void GrenadeThrowAct(int client, int &buttons, float now, const char[] map, int 
     GrenadeSeconds(g_grenadeReleaseAt < 0.0 ? -1.0 : g_grenadeReleaseAt - g_grenadePinAt, release, sizeof(release));
     GrenadeSeconds(g_grenadeDetonateAt < 0.0 ? -1.0 : g_grenadeDetonateAt - g_grenadePinAt, detonate, sizeof(detonate));
     strcopy(distance, sizeof(distance), "-1");
-    if (g_grenadeDetonateAt >= 0.0 && g_grenadeReleaseAt >= 0.0)
+    if (g_grenadeDetonateAt >= 0.0 && g_grenadePointKnown && g_grenadeReleaseAt >= 0.0)
     {
         float dx = g_grenadePoint[0] - g_grenadeReleaseOrigin[0];
         float dy = g_grenadePoint[1] - g_grenadeReleaseOrigin[1];
@@ -612,7 +641,7 @@ public Action Timer_GrenadeDeathEnd(Handle timer, int userid)
     char offset[16], detonate[16];
     strcopy(offset, sizeof(offset), "-1");
     GrenadeSeconds(detonated ? g_grenadeDetonateAt - g_grenadeDeathAt : -1.0, detonate, sizeof(detonate));
-    if (detonated)
+    if (detonated && g_grenadePointKnown)
     {
         float dx = g_grenadePoint[0] - g_grenadeBody[0];
         float dy = g_grenadePoint[1] - g_grenadeBody[1];
@@ -622,7 +651,10 @@ public Action Timer_GrenadeDeathEnd(Handle timer, int userid)
     int fire = -1;
     if (GrenadeListed(g_measureFire, g_tryWeapon[t]))
     {
-        fire = GrenadeFires() > g_grenadeFiresBefore ? 1 : 0;
+        // The game's incendiary burns as its own grenade entity, which stays after its detonation
+        // (a frag's goes at once), and makes no entity whose classname names a fire.
+        bool burning = detonated && GrenadeNear(g_grenadePointKnown ? g_grenadePoint : g_grenadeBody, true);
+        fire = GrenadeFires() > g_grenadeFiresBefore || burning ? 1 : 0;
     }
     int damage = -1;
     int teammate = g_grenadeTeammate;

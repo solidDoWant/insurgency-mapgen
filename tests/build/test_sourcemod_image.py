@@ -1606,12 +1606,52 @@ def test_a_grenade_try_waits_for_a_clear_station_before_it_goes_there() -> None:
     assert body.index("if (near && waited < MEASURE_GRENADE_CLEAR_LIMIT)") < body.index(
         "mapgen_puppet measure_clear uid=%d weapon=%s seconds=%.4f clear=%d"
     )
-    near = _function_body(grenade, "bool GrenadeNear(const float point[3])")
-    assert 'StrContains(name, "grenade_") != 0 && !GrenadeFireName(name)' in near
+    near = _function_body(grenade, "bool GrenadeNear(const float point[3], bool grenadesOnly = false)")
+    assert 'StrContains(name, "grenade_") != 0 && (grenadesOnly || !GrenadeFireName(name))' in near
     assert "GetVectorDistance(origin, point) <= MEASURE_GRENADE_CLEAR" in near
     assert "g_grenadeClearSince = -1.0;" in _function_body(grenade, "void GrenadeAddTries()")
     readme = (SOURCEMOD / "README.md").read_text()
     assert "`mapgen_puppet measure_clear uid=U weapon=W seconds=S clear=C`" in readme
+
+
+def test_a_detonation_at_the_map_origin_takes_the_grenade_position_or_stays_unknown() -> None:
+    grenade = (SOURCEMOD / "mapgen_grenade.inc").read_text()
+    detonated = _function_body(grenade, "void GrenadeDetonated(int client, float x, float y, float z)")
+    zero = detonated.index("if (x == 0.0 && y == 0.0 && z == 0.0)")
+    owned = detonated.index("int grenade = GrenadeOwned(client);", zero)
+    known = detonated.index("g_grenadePointKnown = grenade != -1;", owned)
+    read = detonated.index('GetEntPropVector(grenade, Prop_Send, "m_vecOrigin", g_grenadePoint);', known)
+    assert zero < owned < known < read
+    assert "g_grenadePointKnown = false;" in _function_body(grenade, "void GrenadeReset()")
+    throw = _function_body(
+        grenade, "void GrenadeThrowAct(int client, int &buttons, float now, const char[] map, int uid)"
+    )
+    assert "if (g_grenadeDetonateAt >= 0.0 && g_grenadePointKnown && g_grenadeReleaseAt >= 0.0)" in throw
+    death = _function_body(grenade, "public Action Timer_GrenadeDeathEnd(Handle timer, int userid)")
+    assert "if (detonated && g_grenadePointKnown)" in death
+
+
+def test_the_cooked_throw_holds_past_the_release_and_ends_before_the_shortest_fuse() -> None:
+    grenade = (SOURCEMOD / "mapgen_grenade.inc").read_text()
+    match = re.search(r"float MEASURE_GRENADE_COOKS\[\] = \{([^}]*)\};", grenade)
+    assert match is not None
+    cooks = [float(c) for c in match.group(1).split(",")]
+    # Measured in the game: the latest overhand release after the press (molotov, 2.1406 s) and the
+    # earliest detonation after the press (anm14, 3.1875 s). A shorter cook is the uncooked throw.
+    latest_release, earliest_detonation = 2.1406, 3.1875
+    assert cooks[0] == 0.0
+    assert all(latest_release < cook < earliest_detonation for cook in cooks[1:])
+    assert len(cooks) == 2
+
+
+def test_a_death_try_sees_the_fire_of_an_incendiary_that_burns_as_its_grenade() -> None:
+    grenade = (SOURCEMOD / "mapgen_grenade.inc").read_text()
+    death = _function_body(grenade, "public Action Timer_GrenadeDeathEnd(Handle timer, int userid)")
+    burning = "bool burning = detonated && GrenadeNear(g_grenadePointKnown ? g_grenadePoint : g_grenadeBody, true);"
+    assert burning in death
+    assert "fire = GrenadeFires() > g_grenadeFiresBefore || burning ? 1 : 0;" in death
+    near = _function_body(grenade, "bool GrenadeNear(const float point[3], bool grenadesOnly = false)")
+    assert 'StrContains(name, "grenade_") != 0 && (grenadesOnly || !GrenadeFireName(name))' in near
 
 
 def test_a_reload_try_tops_up_the_reserve_and_presses_reload_once_the_weapon_is_ready() -> None:

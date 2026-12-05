@@ -264,16 +264,20 @@ Cooking means that a player holds an armed grenade before the throw, so the gren
 
 The table lists each throwable in the stock kits. A kit has the throwable when the throwable is in `allowed_items` or `buy_order` of a stock player template in the theater report (`/workspace/ops-logs/1004/theater_records.json`, see "Weapon numbers from the theater report"). The theater values come from that report. Key `theater/explosives/<entity>/fusetime` gives the fuse, and `theater/explosives/<entity>/cookable` gives the cook flag. All six thrown grenades have the same throw speeds: `explosives/grenadethrowspeed` 1000 (620 when prone), `explosives/grenaderollspeed` 425 (350 when prone) and `explosives/grenaderollupspeed` 250 (200 when prone), keys under `theater/weapons/<weapon>/`.
 
-The engine measurement checks each theater value and measures the values that the theater does not hold. The measurement puppet writes the `grenade`, `grenade_cancel` and `grenade_death` lines (see `docs/dev/puppet-protocol.md`). The values are `pending` in `tests/fixtures/engine_golden.json` until the operator's run.
+The engine measurement checks each theater value and measures the values that the theater does not hold. The measurement puppet writes the `grenade`, `grenade_cancel` and `grenade_death` lines (see `docs/dev/puppet-protocol.md`). The values in the table come from the operator's engine check run on `fixture_measure` with builder `sha-db6fd3a585cd`. `tests/fixtures/engine_golden.json` holds them. A value that is still `pending` there has a `reason`.
+
+Times count from the press of the throw input. An overhand throw leaves the hand 1.81 s after the press (2.14 s for the molotov), and an underhand throw 1.48 s after the press. A cook shorter than that changes nothing.
+
+Cancel follows the theater's `Cookable` flag. A cancel is a switch to another weapon while the armed grenade is in the hand. The game refuses that switch for a cookable grenade, so the player keeps the armed grenade and it goes off in the hand. When the theater does not set `Cookable`, the grenade acts as cookable. The measurement showed this for the m67, the F1, the m18 and the m84. The molotov has `Cookable 0`, and the player puts it away and keeps it.
 
 | Throwable (weapon, entity) | Kits | Fuse (theater) | Cook (theater) | Cancel | Death while armed | Decision |
 |---|---|---|---|---|---|---|
-| Frag (`weapon_m67`, `grenade_m67`) | Security | 4 s | not set: **pending measurement** | **pending measurement** | **pending measurement**: where it falls, the time to detonation, the damage to a teammate next to the body | **In.** Cooking changes the time that enemies have to escape the blast. |
-| Frag (`weapon_f1`, `grenade_f1`) | Insurgents | 4 s | not set: **pending measurement** | **pending measurement** | **pending measurement** | **In**, the same as `weapon_m67`. |
-| Flash (`weapon_m84`, `grenade_m84`) | both | 1.8 s | not set: **pending measurement** | **pending measurement** | **pending measurement** | **Later.** Add it with the flash effect. |
-| Smoke (`weapon_m18`, `grenade_m18`) | both | 3.5 s | not set: **pending measurement** | **pending measurement** | **pending measurement** | **Later.** A cooked smoke only moves the start of the cloud a little. |
-| Molotov (`weapon_molotov`, `grenade_molotov`) | Insurgents | 0 s (on impact) | 0 (no) | **pending measurement** | **pending measurement**, also whether it burns where it lands | **Later.** Add it with the fire area. |
-| Incendiary (`weapon_anm14`, `grenade_anm14`) | Security | 1.8 s | 1 (yes) | **pending measurement** | **pending measurement**, also whether it burns where it lands | **Later.** Add it with the fire area. |
+| Frag (`weapon_m67`, `grenade_m67`) | Security | 4 s | not set: acts as cookable | Goes off in the hand 5.39 s after the press and kills the holder. | Falls live. Goes off 4.0 s after the death, 61 units from the body. A teammate 48 units away takes 34 damage. | **In.** Cooking changes the time that enemies have to escape the blast. |
+| Frag (`weapon_f1`, `grenade_f1`) | Insurgents | 4 s | not set: acts as cookable | Goes off in the hand 5.39 s after the press and kills the holder. | Falls live. Goes off 4.0 s after the death, 37 units from the body. A teammate 48 units away takes 36 damage. | **In**, the same as `weapon_m67`. |
+| Flash (`weapon_m84`, `grenade_m84`) | both | 1.8 s | not set: acts as cookable | Goes off in the hand. The other weapon can fire 7.28 s after the switch. | Falls live and goes off 1.84 s after the death. A teammate takes no damage. The distance from the body is **pending measurement**. | **Later.** Add it with the flash effect. |
+| Smoke (`weapon_m18`, `grenade_m18`) | both | 3.5 s | not set: acts as cookable | Goes off in the hand. The holder lives, and the player does not keep a grenade. | Falls live. Goes off 3.5 s after the death, 46 units from the body. A teammate takes no damage. | **Later.** A cooked smoke only moves the start of the cloud a little. |
+| Molotov (`weapon_molotov`, `grenade_molotov`) | Insurgents | 0 s (on impact) | 0 (no) | Put away without a detonation. The player keeps it, and the other weapon can fire 0.016 s after the switch. | Falls live and breaks 0.47 s after the death, 16 units from the body. A teammate 48 units away takes 37 to 67 damage. Whether it burns is **pending measurement**. | **Later.** Add it with the fire area. |
+| Incendiary (`weapon_anm14`, `grenade_anm14`) | Security | 1.8 s | 1 (yes) | Goes off in the hand 3.56 s after the cancel and kills the holder. | Falls live. Goes off 1.80 s after the death, 41 units from the body. A teammate 48 units away takes 71 to 109 damage. Whether it burns is **pending measurement**. | **Later.** Add it with the fire area. |
 | C4 and IED (`weapon_c4_clicker`, `weapon_c4_ied`) | Security (C4), insurgents (IED) | 0.5 s after the remote trigger | not set | not measured | not measured | **Later.** A remote trigger sets them off (`explosives/remotedetonation` 1), so they have no pin, no cook and no throw fuse. The measurement does not cover them. |
 
 The measurement gives these values for each thrown grenade:
@@ -282,6 +286,19 @@ The measurement gives these values for each thrown grenade:
 - The distance of each throw mode (overhand and underhand) on flat ground (`grenade`).
 - Whether a switch to another weapon puts the armed grenade away without a detonation, the time until the next weapon can fire, and whether the player keeps the grenade (`grenade_cancel`).
 - For a holder that dies with the grenade armed: whether the grenade falls live, how far from the body it detonates, the time from the death to the detonation, whether the time held before the death counts, whether a fire grenade burns where it lands, and the damage to a teammate next to the body (`grenade_death`).
+
+Measured throws on flat ground, from the press of the input to the detonation, and the distance from the thrower:
+
+| Throwable | Overhand: detonation after the press | Overhand: distance | Underhand: detonation after the press | Underhand: distance |
+|---|---|---|---|---|
+| `weapon_anm14` | 3.19 s | 1078 units | 3.28 s | 1198 units |
+| `weapon_f1` | 5.39 s | 1248 units | 5.48 s | 1277 units |
+| `weapon_m18` | 4.89 s | 1547 units | 4.98 s | 1371 units |
+| `weapon_m67` | 5.39 s | 1326 units | 5.48 s | 1360 units |
+| `weapon_m84` | 3.23 s | **pending measurement** | 3.33 s | **pending measurement** |
+| `weapon_molotov` | 2.58 s (on impact) | **pending measurement** | 2.58 s (on impact) | **pending measurement** |
+
+The fuse is the theater's `FuseTime`. It starts about 1.4 s after the press of an overhand throw, and 1.48 s after the press of an underhand throw, before or when the grenade leaves the hand. A frag that the holder kept in the hand went off 5.39 s after the press, at the same time as a thrown frag. When the holder dies before that point, the fuse starts at the drop. For example, a frag goes off 4.0 s after the death. The detonation time of a throw after a longer hold (a cook) is **pending measurement**. The first run's cook ended before the game released the throw, so it changed nothing. The m84 distances are pending because the game's detonation event for the flashbang gives no position. The molotov distances are pending because its underhand throw gave the same release time and the same distance as its overhand throw.
 
 ## Objectives and the round
 

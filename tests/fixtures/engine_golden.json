@@ -112,299 +112,411 @@
       "tolerance": 0
     },
     {
+      "expected": 1078.3,
       "name": "grenade.weapon_anm14.overhand.0.0.distance",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 60
     },
     {
+      "expected": 1198.2,
       "name": "grenade.weapon_anm14.underhand.0.0.distance",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 60
     },
     {
+      "expected": 1247.7,
       "name": "grenade.weapon_f1.overhand.0.0.distance",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 60
     },
     {
+      "expected": 1277.2,
       "name": "grenade.weapon_f1.underhand.0.0.distance",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 60
     },
     {
+      "expected": 1547.1,
       "name": "grenade.weapon_m18.overhand.0.0.distance",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 60
     },
     {
+      "expected": 1371.4,
       "name": "grenade.weapon_m18.underhand.0.0.distance",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 60
     },
     {
+      "expected": 1326.4,
       "name": "grenade.weapon_m67.overhand.0.0.distance",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 60
     },
     {
+      "expected": 1360.4,
       "name": "grenade.weapon_m67.underhand.0.0.distance",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 60
     },
     {
       "name": "grenade.weapon_m84.overhand.0.0.distance",
+      "reason": "the flashbang's grenade_detonate event gives the map's origin; the plugin now reads the grenade, so this waits for the next run",
       "status": "pending"
     },
     {
       "name": "grenade.weapon_m84.underhand.0.0.distance",
+      "reason": "the flashbang's grenade_detonate event gives the map's origin; the plugin now reads the grenade, so this waits for the next run",
       "status": "pending"
     },
     {
       "name": "grenade.weapon_molotov.overhand.0.0.distance",
+      "reason": "suspected measurement artefact: the underhand throw has the release time and distance of the overhand throw",
       "status": "pending"
     },
     {
       "name": "grenade.weapon_molotov.underhand.0.0.distance",
+      "reason": "suspected measurement artefact: the underhand throw has the release time and distance of the overhand throw",
       "status": "pending"
     },
     {
       "name": "grenade_cancel.weapon_anm14.switch.detonated",
+      "reason": "the cancel sets the grenade off in the hand and kills the holder (measure_died), so the try writes no row; see the mechanics inventory",
       "status": "pending"
     },
     {
       "name": "grenade_cancel.weapon_anm14.switch.kept",
+      "reason": "the cancel sets the grenade off in the hand and kills the holder (measure_died), so the try writes no row; see the mechanics inventory",
       "status": "pending"
     },
     {
       "name": "grenade_cancel.weapon_anm14.switch.seconds",
+      "reason": "the cancel sets the grenade off in the hand and kills the holder (measure_died), so the try writes no row; see the mechanics inventory",
       "status": "pending"
     },
     {
       "name": "grenade_cancel.weapon_f1.switch.detonated",
+      "reason": "the cancel sets the grenade off in the hand and kills the holder (measure_died), so the try writes no row; see the mechanics inventory",
       "status": "pending"
     },
     {
       "name": "grenade_cancel.weapon_f1.switch.kept",
+      "reason": "the cancel sets the grenade off in the hand and kills the holder (measure_died), so the try writes no row; see the mechanics inventory",
       "status": "pending"
     },
     {
       "name": "grenade_cancel.weapon_f1.switch.seconds",
+      "reason": "the cancel sets the grenade off in the hand and kills the holder (measure_died), so the try writes no row; see the mechanics inventory",
       "status": "pending"
     },
     {
+      "expected": "yes",
       "name": "grenade_cancel.weapon_m18.switch.detonated",
-      "status": "pending"
+      "status": "measured"
     },
     {
+      "expected": "no",
       "name": "grenade_cancel.weapon_m18.switch.kept",
-      "status": "pending"
+      "status": "measured"
     },
     {
       "name": "grenade_cancel.weapon_m18.switch.seconds",
+      "reason": "no weapon could fire within the watch after the smoke went off in the hand, so there is no time",
       "status": "pending"
     },
     {
       "name": "grenade_cancel.weapon_m67.switch.detonated",
+      "reason": "the cancel sets the grenade off in the hand and kills the holder (measure_died), so the try writes no row; see the mechanics inventory",
       "status": "pending"
     },
     {
       "name": "grenade_cancel.weapon_m67.switch.kept",
+      "reason": "the cancel sets the grenade off in the hand and kills the holder (measure_died), so the try writes no row; see the mechanics inventory",
       "status": "pending"
     },
     {
       "name": "grenade_cancel.weapon_m67.switch.seconds",
+      "reason": "the cancel sets the grenade off in the hand and kills the holder (measure_died), so the try writes no row; see the mechanics inventory",
       "status": "pending"
     },
     {
+      "expected": "yes",
       "name": "grenade_cancel.weapon_m84.switch.detonated",
-      "status": "pending"
+      "status": "measured"
     },
     {
+      "expected": "no",
       "name": "grenade_cancel.weapon_m84.switch.kept",
-      "status": "pending"
+      "status": "measured"
     },
     {
+      "expected": 7.2812,
       "name": "grenade_cancel.weapon_m84.switch.seconds",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": "no",
       "name": "grenade_cancel.weapon_molotov.switch.detonated",
-      "status": "pending"
+      "status": "measured"
     },
     {
+      "expected": "yes",
       "name": "grenade_cancel.weapon_molotov.switch.kept",
-      "status": "pending"
+      "status": "measured"
     },
     {
+      "expected": 0.0156,
       "name": "grenade_cancel.weapon_molotov.switch.seconds",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": 1.7968,
       "name": "grenade_death.weapon_anm14.detonate",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": "yes",
       "name": "grenade_death.weapon_anm14.dropped",
-      "status": "pending"
+      "status": "measured"
     },
     {
       "name": "grenade_death.weapon_anm14.fire",
+      "reason": "fire was read from fire-named entities only, but the game's incendiary burns as its grenade entity; the plugin now counts that, so this waits for the next run",
       "status": "pending"
     },
     {
+      "expected": 2.7968,
       "name": "grenade_death.weapon_anm14.from_pin",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": 40.6,
       "name": "grenade_death.weapon_anm14.offset",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 30
     },
     {
+      "expected": 90.0,
       "name": "grenade_death.weapon_anm14.teammate_damage",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 40
     },
     {
+      "expected": 4.0,
       "name": "grenade_death.weapon_f1.detonate",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": "yes",
       "name": "grenade_death.weapon_f1.dropped",
-      "status": "pending"
+      "status": "measured"
     },
     {
+      "expected": 5.0,
       "name": "grenade_death.weapon_f1.from_pin",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": 36.55,
       "name": "grenade_death.weapon_f1.offset",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 30
     },
     {
+      "expected": 36.0,
       "name": "grenade_death.weapon_f1.teammate_damage",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 5
     },
     {
+      "expected": 3.5,
       "name": "grenade_death.weapon_m18.detonate",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": "yes",
       "name": "grenade_death.weapon_m18.dropped",
-      "status": "pending"
+      "status": "measured"
     },
     {
+      "expected": 4.5,
       "name": "grenade_death.weapon_m18.from_pin",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": 45.8,
       "name": "grenade_death.weapon_m18.offset",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 30
     },
     {
+      "expected": 0.0,
       "name": "grenade_death.weapon_m18.teammate_damage",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0
     },
     {
+      "expected": 4.0,
       "name": "grenade_death.weapon_m67.detonate",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": "yes",
       "name": "grenade_death.weapon_m67.dropped",
-      "status": "pending"
+      "status": "measured"
     },
     {
+      "expected": 5.0,
       "name": "grenade_death.weapon_m67.from_pin",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": 60.6,
       "name": "grenade_death.weapon_m67.offset",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 30
     },
     {
+      "expected": 34.0,
       "name": "grenade_death.weapon_m67.teammate_damage",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 5
     },
     {
+      "expected": 1.8437,
       "name": "grenade_death.weapon_m84.detonate",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": "yes",
       "name": "grenade_death.weapon_m84.dropped",
-      "status": "pending"
+      "status": "measured"
     },
     {
+      "expected": 2.8437,
       "name": "grenade_death.weapon_m84.from_pin",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
       "name": "grenade_death.weapon_m84.offset",
+      "reason": "the flashbang's grenade_detonate event gives the map's origin; the plugin now reads the grenade, so this waits for the next run",
       "status": "pending"
     },
     {
+      "expected": 0.0,
       "name": "grenade_death.weapon_m84.teammate_damage",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0
     },
     {
+      "expected": 0.4687,
       "name": "grenade_death.weapon_molotov.detonate",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": "yes",
       "name": "grenade_death.weapon_molotov.dropped",
-      "status": "pending"
+      "status": "measured"
     },
     {
       "name": "grenade_death.weapon_molotov.fire",
+      "reason": "fire was read from fire-named entities only, but the game's incendiary burns as its grenade entity; the plugin now counts that, so this waits for the next run",
       "status": "pending"
     },
     {
+      "expected": 1.4687,
       "name": "grenade_death.weapon_molotov.from_pin",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": 16.1,
       "name": "grenade_death.weapon_molotov.offset",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 30
     },
     {
+      "expected": 52.0,
       "name": "grenade_death.weapon_molotov.teammate_damage",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 40
     },
     {
+      "expected": 3.1875,
       "name": "grenade_fuse.weapon_anm14.overhand.fuse_seconds",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
       "name": "grenade_fuse.weapon_anm14.overhand.fuse_start",
+      "reason": "the 1 s cook ended before the game let go of the throw (1.81 s), so both cooks were the same throw; the cook is now 2.5 s, so this waits for the next run",
       "status": "pending"
     },
     {
+      "expected": 5.3906,
       "name": "grenade_fuse.weapon_f1.overhand.fuse_seconds",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
       "name": "grenade_fuse.weapon_f1.overhand.fuse_start",
+      "reason": "the 1 s cook ended before the game let go of the throw (1.81 s), so both cooks were the same throw; the cook is now 2.5 s, so this waits for the next run",
       "status": "pending"
     },
     {
+      "expected": 4.8906,
       "name": "grenade_fuse.weapon_m18.overhand.fuse_seconds",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
       "name": "grenade_fuse.weapon_m18.overhand.fuse_start",
+      "reason": "the 1 s cook ended before the game let go of the throw (1.81 s), so both cooks were the same throw; the cook is now 2.5 s, so this waits for the next run",
       "status": "pending"
     },
     {
+      "expected": 5.3906,
       "name": "grenade_fuse.weapon_m67.overhand.fuse_seconds",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
       "name": "grenade_fuse.weapon_m67.overhand.fuse_start",
+      "reason": "the 1 s cook ended before the game let go of the throw (1.81 s), so both cooks were the same throw; the cook is now 2.5 s, so this waits for the next run",
       "status": "pending"
     },
     {
+      "expected": 3.2343,
       "name": "grenade_fuse.weapon_m84.overhand.fuse_seconds",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
       "name": "grenade_fuse.weapon_m84.overhand.fuse_start",
+      "reason": "the 1 s cook ended before the game let go of the throw (1.81 s), so both cooks were the same throw; the cook is now 2.5 s, so this waits for the next run",
       "status": "pending"
     },
     {
       "name": "grenade_fuse.weapon_molotov.overhand.fuse_seconds",
+      "reason": "the molotov goes off on impact, so this time depends on where it lands, not on a fuse",
       "status": "pending"
     },
     {
       "name": "grenade_fuse.weapon_molotov.overhand.fuse_start",
+      "reason": "the 1 s cook ended before the game let go of the throw (1.81 s), so both cooks were the same throw; the cook is now 2.5 s, so this waits for the next run",
       "status": "pending"
     },
     {
