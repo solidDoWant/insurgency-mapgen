@@ -24,9 +24,12 @@ def test_pull_request_run_cancels_its_older_run() -> None:
     assert f'{CANCEL}: "true"' in (ROOT / ".tekton/pull-request.yaml").read_text()
 
 
-@pytest.mark.parametrize("name", ["push.yaml", "chart-push.yaml"])
-def test_master_runs_are_not_cancelled(name: str) -> None:
-    assert CANCEL not in (ROOT / ".tekton" / name).read_text()
+def test_master_push_run_cancels_its_older_run() -> None:
+    assert f'{CANCEL}: "true"' in (ROOT / ".tekton/push.yaml").read_text()
+
+
+def test_chart_push_run_is_not_cancelled() -> None:
+    assert CANCEL not in (ROOT / ".tekton/chart-push.yaml").read_text()
 
 
 def test_generated_files_match_the_generator() -> None:
