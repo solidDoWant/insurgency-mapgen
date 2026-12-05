@@ -1183,7 +1183,7 @@ class JaxCheckpointRules:
         count = len(self.stages)
         zone = np.zeros((count, len(g.ids)), dtype=bool)
         for i, stage in enumerate(self.stages):
-            for area in stage.objective.nav_areas if stage.objective else ():
+            for area in stage.objective_areas:
                 zone[i, g.index[area]] = True
         places = [self._host_rules.respawn_areas(i) for i in range(count)]
         width = max(1, *(len(side) for stage in places for side in stage))

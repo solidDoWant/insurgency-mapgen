@@ -121,7 +121,7 @@ def guidance(sim_map: SimMap, geometry: _Geometry) -> Guidance:
     target = np.full((stages, count), -1, dtype=np.int64)
     reverse = sim_map.graph().reverse(copy=False)
     for s, stage in enumerate(sim_map.stages):
-        sources = sorted(a for a in (stage.objective.nav_areas if stage.objective else ()) if a in reverse)
+        sources = sorted(a for a in stage.objective_areas if a in reverse)
         if not sources:
             continue
         _, paths = nx.multi_source_dijkstra(reverse, sources, weight="time")

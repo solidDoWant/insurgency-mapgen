@@ -739,6 +739,20 @@ def test_a_puppet_routes_around_the_areas_its_stage_lost_to_a_broken_floor() -> 
     assert set(after) == {other}
 
 
+def test_a_puppet_with_no_walk_to_its_goal_walks_toward_the_objective_along_the_nav() -> None:
+    sim = two_route_map()
+    # Both lanes lose their last area, so no walk from the spawn reaches the objective area 8.
+    broken = replace(sim, stages=(replace(sim.stages[0], broken_areas=(4, 7)),))
+    graph = sim.graph()
+
+    targets = _walk_targets(PuppetBrain(broken, JaxScriptedAttackerFactory(), SEED), _standing_requests(0.5))
+
+    # Areas 3 and 6 are the nearest reachable to the objective, as near as each other; the lower id, 3, wins,
+    # and the walk there starts at area 2, the next area along the upper lane, not at the puppet's own area 1.
+    assert targets
+    assert set(targets) == {tuple(graph.nodes[2]["position"])}
+
+
 def test_a_puppet_standing_on_an_area_its_stage_lost_walks_off_to_a_neighbour_that_is_still_there() -> None:
     sim = two_route_map()
     broken = replace(sim, stages=(replace(sim.stages[0], broken_areas=(5,)),))

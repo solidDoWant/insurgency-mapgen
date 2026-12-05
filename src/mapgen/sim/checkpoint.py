@@ -195,9 +195,8 @@ class CheckpointRules:
         ids = batch.geometry.index
         self._zone = np.zeros((len(self.stages), len(batch.geometry.ids)), dtype=bool)
         for i, stage in enumerate(self.stages):
-            if stage.objective is not None:
-                for area in stage.objective.nav_areas:
-                    self._zone[i, ids[area]] = True
+            for area in stage.objective_areas:
+                self._zone[i, ids[area]] = True
         self._ready = True
 
     def _finale(self, stage: Ints) -> Bools:

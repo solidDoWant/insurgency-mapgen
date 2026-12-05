@@ -144,6 +144,17 @@ def test_a_cache_stage_does_not_complete_while_no_attacker_is_at_the_cache() -> 
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
+def test_an_attacker_in_the_stand_in_area_of_a_cache_destroys_it(backend: str) -> None:
+    sim = _map(("cache",))
+    stood_in = replace(sim, stages=(replace(sim.stages[0], stand_in_area=1),))
+    settings = replace(ROUND_SERVER, cache_destroy_time=8.0)
+    batch, rules = _play(stood_in, _agents(1, 1, attack_at=1), settings, backend=backend)
+    result = _outcome(batch, rules)
+    assert result["outcome"] == "attackers_win"
+    assert result["ended_at"] == pytest.approx(8.0, abs=TICK)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
 def test_stages_advance_and_waves_respawn_at_the_new_spawn(backend: str) -> None:
     # Two attackers take stage 0 at 24 s. Attacker 0 dies at 40 s, which calls a wave:
     # it must appear in stage 1's spawn (area 2), not stage 0's (area 1).

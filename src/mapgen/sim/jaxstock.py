@@ -187,7 +187,7 @@ def stock_tables(sim_map: SimMap) -> StockTables:
             areas[s, c], distance[s, c] = area, d
     by_id = {a.id: a for a in sim_map.areas}
     objective = [st.objective.nav_areas[0] if st.objective and st.objective.nav_areas else -1 for st in sim_map.stages]
-    zones = [list(st.objective.nav_areas) if st.objective else [] for st in sim_map.stages]
+    zones = [list(st.objective_areas) for st in sim_map.stages]
     zone = np.zeros((max(stages, 1), max([len(z) for z in zones] + [1]), 4), np.float32)
     zone[:, :, 0:2], zone[:, :, 2:4] = np.inf, -np.inf
     for s, ids in enumerate(zones):

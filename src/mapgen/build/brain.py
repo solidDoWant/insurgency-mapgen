@@ -11,7 +11,9 @@ steps sideways instead (`mapgen.build.puppet_level0.fire_decision`). A walk to a
 sideways spacing from the teammates just ahead (`spaced_move_point`). While a request carries a
 planted charge, a Security puppet inside its blast radius, or one whose walk leads into it, walks
 instead to the nearest nav area outside the radius (`escape_area`), as a player leaves a charge
-they planted. The function is compiled once,
+they planted. A puppet with no walk to its goal on its stage's graph (a floor an objective broke) walks
+along the graph to the area nearest to the objective that it can reach (`closest_reachable_area`). The
+function is compiled once,
 when the brain starts; each round restarts it from a seed made of the brain's
 seed, the round number and the team. A request whose time is lower than the
 one before starts the next round.
@@ -240,6 +242,17 @@ def escape_area(graph: "nx.DiGraph[int]", source: int, charge: PlantedCharge) ->
     return min(outside)[1] if outside else None
 
 
+def closest_reachable_area(graph: "nx.DiGraph[int]", source: int, point: Vec3) -> int:
+    """The area a walk from `source` on `graph` reaches whose centre is nearest to `point`, the lower id on a
+    tie; `source` itself when nothing nearer can be reached."""
+    reached = sorted({source, *nx.descendants(graph, source)})
+    target = np.asarray(point, dtype=np.float64)
+    nearest = [
+        (float(np.linalg.norm(np.asarray(graph.nodes[a]["position"], dtype=np.float64) - target)), a) for a in reached
+    ]
+    return min(nearest)[1]
+
+
 def _inside(point: Vec3, charge: PlantedCharge) -> bool:
     return float(np.linalg.norm(np.subtract(point, charge.position))) <= charge.radius
 
@@ -444,7 +457,12 @@ class PuppetBrain:
                     self._walks.pop((team, player), None)
                 return next_waypoint(graph, step, step)
             except (nx.NetworkXNoPath, nx.NodeNotFound):
-                return self._graph.nodes[o.nav_area]["position"]  # type: ignore[no-any-return]
+                if o.objective is None or o.nav_area not in graph:
+                    return self._graph.nodes[o.nav_area]["position"]  # type: ignore[no-any-return]
+                # No walk to the goal on this stage's graph: walk along it toward the objective instead.
+                closest = closest_reachable_area(graph, o.nav_area, o.objective.position)
+                step = next_area(graph, o.nav_area, closest, self._blocked)
+                return next_waypoint(graph, step, step)
 
         wire: list[WireCommand] = [to_wire(o.player, c, waypoint) for o, c in zip(observations, commands, strict=True)]
         if intents is not None:

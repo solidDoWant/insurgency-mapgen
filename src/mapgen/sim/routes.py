@@ -81,7 +81,7 @@ def stage_routes(
         return ()
     graph = sim_map.graph()
     starts = sorted(a for a in stage.attacker_spawn.nav_areas if a in graph)
-    goals = sorted(a for a in stage.objective.nav_areas if a in graph)
+    goals = sorted(a for a in stage.objective_areas if a in graph)
     if not starts or not goals:
         return ()
     if set(starts) & set(goals):
