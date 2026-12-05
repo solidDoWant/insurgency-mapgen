@@ -14,13 +14,14 @@ compiles the VMFs; see the admin docs.
 
 from __future__ import annotations
 
+import itertools
 import math
 import sys
 from collections.abc import Callable, Iterable
 from pathlib import Path
 
 from srctools import Vec
-from srctools.vmf import VMF, Entity, Side
+from srctools.vmf import VMF, Entity, Output, Side
 
 WALL = "dev/dev_measuregeneric01"
 FLOOR = "dev/dev_measuregeneric01"
@@ -337,6 +338,118 @@ def aim_range(vmf: VMF) -> None:
         box(vmf, (cx - half, wall_y, low_z), (cx + half, wall_y + THICK, eye_z + half), ent=ent)
 
 
+# The door lanes, east of the slide stations. A floor-to-ceiling wall along y at DOOR_WALL_X holds one
+# doorway per door, DOOR_WIDTH wide and DOOR_HEIGHT high, centred on the door's lane. Each door has a
+# station `measure_door_<name>` DOOR_STAND units west of the wall, facing it, and a point
+# `measure_door_<name>_far` the same distance east of it, where a puppet stands once it passed the door
+# and where the shots of a closed-door test aim. A door closes by itself DOOR_WAIT seconds after it opened.
+# The proximity door opens on neither touch nor use: a trigger in front of it opens it when a player
+# comes near.
+DOOR_WALL_X = -1300
+DOOR_WALL_Y = (-150, 1250)
+DOOR_WIDTH = 64
+DOOR_HEIGHT = 112
+DOOR_THICK = 8
+DOOR_STAND = 96
+DOOR_WAIT = 3
+DOOR_SPEED = 100
+DOOR_NEAR = 160
+# func_door and func_door_rotating spawnflags (Source SDK FGD): opened by use, opened by touch.
+USE_OPENS = 256
+TOUCH_OPENS = 1024
+# (name, class, spawnflags, lane y). A func_door slides north (+y); a func_door_rotating swings 90
+# degrees about a hinge on the doorway's south edge.
+DOORS = (
+    ("door_rotating_use", "func_door_rotating", USE_OPENS, 0),
+    ("door_rotating_touch", "func_door_rotating", TOUCH_OPENS, 300),
+    ("door_sliding_touch", "func_door", TOUCH_OPENS, 600),
+    ("door_sliding_near", "func_door", 0, 900),
+)
+
+# The breakables, west of the door lanes, each with a station BREAK_STAND units east of it, facing it.
+# They stand far apart, so a grenade thrown at one does not damage the other. Each has a point_template
+# `<name>_template` that keeps the entity and its name, so the puppet can spawn it again after it broke.
+# The window is glass of the stock material that the official maps use for their func_breakable_surf
+# windows, with the same health and surface type; its other faces are nodraw.
+BREAK_STAND = 200
+GLASS = "glass/ins_glass_02"
+BREAKABLE_CRATE = ((-1916, 84, 0), (-1884, 116, 32))
+BREAKABLE_WINDOW = ((-1902, 868, 32), (-1898, 932, 96))
+# func_breakable material 1 is wood; func_breakable_surf surfacetype 0 is glass.
+CRATE_HEALTH = 50
+WINDOW_HEALTH = 5
+
+
+def door_wall(vmf: VMF) -> None:
+    """The wall of the door lanes, with a doorway in each lane and the wall above each doorway."""
+    x0, x1 = DOOR_WALL_X - THICK / 2, DOOR_WALL_X + THICK / 2
+    half = DOOR_WIDTH / 2
+    edges: list[float] = [DOOR_WALL_Y[0]]
+    for _, _, _, y in DOORS:
+        edges += [y - half, y + half]
+        box(vmf, (x0, y - half, DOOR_HEIGHT), (x1, y + half, MEASURE_CEILING))
+    edges.append(DOOR_WALL_Y[1])
+    for low, high in itertools.batched(edges, 2):
+        box(vmf, (x0, low, 0), (x1, high, MEASURE_CEILING))
+
+
+def door(vmf: VMF, name: str, classname: str, spawnflags: int, y: float) -> None:
+    """One door in its doorway, its station and far point, and the trigger of a proximity door."""
+    half = DOOR_WIDTH / 2
+    kv = {"targetname": name, "spawnflags": str(spawnflags), "speed": str(DOOR_SPEED), "wait": str(DOOR_WAIT)}
+    if classname == "func_door_rotating":
+        # The origin is the hinge: the door swings about the vertical line through it.
+        kv |= {"origin": f"{DOOR_WALL_X} {y - half} 0", "distance": "90", "angles": "0 0 0"}
+    else:
+        kv |= {"movedir": "0 90 0", "lip": "2"}
+    ent = vmf.create_ent(classname, **kv)
+    lo = (DOOR_WALL_X - DOOR_THICK / 2, y - half, 0)
+    box(vmf, lo, (DOOR_WALL_X + DOOR_THICK / 2, y + half, DOOR_HEIGHT), ent=ent)
+    station = f"{DOOR_WALL_X - DOOR_STAND} {y} 8"
+    vmf.create_ent("info_target", origin=station, angles="0 0 0", targetname=f"measure_door_{name}")
+    far = f"{DOOR_WALL_X + DOOR_STAND} {y} 8"
+    vmf.create_ent("info_target", origin=far, angles="0 180 0", targetname=f"measure_door_{name}_far")
+    if spawnflags & (USE_OPENS | TOUCH_OPENS):
+        return
+    near = trigger(
+        vmf,
+        "trigger_multiple",
+        (DOOR_WALL_X - DOOR_NEAR, y - DOOR_NEAR, 0),
+        (DOOR_WALL_X - THICK / 2, y + DOOR_NEAR, DOOR_HEIGHT),
+        targetname=f"{name}_trigger",
+        spawnflags="1",
+        wait="1",
+    )
+    near.add_out(Output("OnStartTouch", name, "Open", comma_sep=True))
+
+
+def breakables(vmf: VMF) -> None:
+    """The wooden crate (`func_breakable`) and the glass window (`func_breakable_surf`), their templates and
+    stations `measure_<name>`."""
+    crate = vmf.create_ent(
+        "func_breakable", targetname="breakable_crate", health=str(CRATE_HEALTH), material="1", spawnflags="0"
+    )
+    box(vmf, *BREAKABLE_CRATE, ent=crate)
+    window = vmf.create_ent(
+        "func_breakable_surf",
+        targetname="breakable_window",
+        health=str(WINDOW_HEALTH),
+        surfacetype="0",
+        fragility="100",
+        spawnflags="0",
+    )
+    prism = vmf.make_prism(Vec(BREAKABLE_WINDOW[0]), Vec(BREAKABLE_WINDOW[1]), mat=NODRAW)
+    prism.east.mat = GLASS
+    window.solids.append(prism.solid)
+    for name, (lo, hi) in (("breakable_crate", BREAKABLE_CRATE), ("breakable_window", BREAKABLE_WINDOW)):
+        x, y = (lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2
+        vmf.create_ent(
+            "point_template", origin=f"{x} {y} 8", targetname=f"{name}_template", Template01=name, spawnflags="3"
+        )
+        station = f"{x + BREAK_STAND} {y} 8"
+        vmf.create_ent("info_target", origin=station, angles="0 180 0", targetname=f"measure_{name}")
+
+
 def measure_room() -> tuple[VMF, str]:
     """A hall for the engine measurements: a flat jump station, a reload station and a row of ledges.
 
@@ -348,6 +461,7 @@ def measure_room() -> tuple[VMF, str]:
     height on the west face of a small wall; the teammate steps aside to `measure_fire_aside`, 128 units
     north of its station.
     The slide stations (`SLIDE_STATIONS`) stand in the west part of the hall, with the ramp of the slope lane.
+    The door lanes (`DOORS`) and the breakables (`breakables`) stand north of the slide lanes.
     """
     vmf = new_map((-2048, -1248, 0), (256, 4600, MEASURE_CEILING))
     vmf.create_ent("info_target", origin="-448 0 8", angles="0 0 0", targetname="measure_jump")
@@ -361,6 +475,10 @@ def measure_room() -> tuple[VMF, str]:
     for name, x, y, z, yaw in SLIDE_STATIONS:
         vmf.create_ent("info_target", origin=f"{x} {y} {z}", angles=f"0 {yaw} 0", targetname=name)
     slide_ramp(vmf)
+    door_wall(vmf)
+    for name, classname, spawnflags, y in DOORS:
+        door(vmf, name, classname, spawnflags, y)
+    breakables(vmf)
     for i, height in enumerate(MEASURE_LEDGES):
         y = -1200 + 96 * i
         box(vmf, (-128, y - 32, 0), (0, y + 32, height))
