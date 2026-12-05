@@ -36,6 +36,7 @@ from mapgen.build.models import (
     PuppetAim,
     RoundResult,
     SummaryInput,
+    TheaterRecord,
 )
 from mapgen.build.summary import summary_json, write_summary
 from mapgen.build.workflow import Baseline, BuildMap, playtest_timeout
@@ -446,6 +447,20 @@ def test_the_baseline_summary_holds_the_aim_knobs_the_puppets_used() -> None:
     }
     stock, _ = run_baseline(Fakes())
     assert stock.puppet_aim is None
+
+
+def test_the_summary_holds_the_theater_hash_the_playtest_reported() -> None:
+    theater = TheaterRecord(merged_sha256="ab" * 32, source="insurgency_misc_dir.vpk")
+    played = PlaytestResult(status="ok", rounds=[OK_ROUND], files=["server.log"], theater=theater)
+
+    summary, _ = run_baseline(Fakes(baseline_results=[played]))
+
+    assert json.loads(summary_json(summary))["theater"] == {
+        "merged_sha256": "ab" * 32,
+        "source": "insurgency_misc_dir.vpk",
+    }
+    again, _ = run_baseline(Fakes(baseline_results=[played]))
+    assert again.theater == summary.theater == theater
 
 
 def test_summary_json_holds_the_queue_seconds_and_is_byte_identical() -> None:
