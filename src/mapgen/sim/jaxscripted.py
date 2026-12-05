@@ -124,6 +124,13 @@ class AttackTables(NamedTuple):
     zone: Any  # S x Z: the objective's nav areas padded with -1
     zone_counts: Any  # S
 
+    def padded(self, pad: Callable[[Any, Any, Sequence[int]], Any]) -> AttackTables:
+        """The tables with their routes, waypoints and zone areas padded by `pad` (`JaxBatch.padded`): padded
+        routes have no waypoints and lie past the stage's routes, so they are never picked or read."""
+        return AttackTables(
+            pad(self.waypoints, -1, (1, 2)), pad(self.lengths, 0, (1,)), pad(self.zone, -1, (1,)), self.zone_counts
+        )
+
 
 class DefendTables(NamedTuple):
     """The hold positions of every stage (S x H, padded with -1), their counts (S) and the objective's
@@ -132,6 +139,10 @@ class DefendTables(NamedTuple):
     holds: Any
     counts: Any
     objective: Any
+
+    def padded(self, pad: Callable[[Any, Any, Sequence[int]], Any]) -> DefendTables:
+        """The tables with their holds padded by `pad` (`JaxBatch.padded`), past each stage's count."""
+        return DefendTables(pad(self.holds, -1, (1,)), self.counts, self.objective)
 
 
 def attack_tables(sim_map: SimMap, book: RouteBook) -> AttackTables:

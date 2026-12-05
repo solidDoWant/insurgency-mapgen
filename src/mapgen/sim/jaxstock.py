@@ -33,7 +33,7 @@ from __future__ import annotations
 import functools
 import threading
 from collections import OrderedDict
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from typing import Any, Final, NamedTuple
 
@@ -105,6 +105,21 @@ class StockTables(NamedTuple):
     zone: Any
     hunt_areas: Any
     hunt_xy: Any
+
+    def padded(self, pad: Callable[[Any, Any, Sequence[int]], Any]) -> StockTables:
+        """The tables with their candidates, zone rectangles and hunt areas padded by `pad` (`JaxBatch.padded`).
+        Padded candidates lie past each stage's count, padded rectangles are empty (min above max), and padded
+        hunt areas are infinitely far, so none is picked."""
+        zone = np.asarray(self.zone)
+        return StockTables(
+            pad(self.areas, -1, (1,)),
+            pad(self.distance, 0.0, (1,)),
+            self.counts,
+            self.objective,
+            np.concatenate([pad(zone[..., :2], np.inf, (1,)), pad(zone[..., 2:], -np.inf, (1,))], axis=-1),
+            pad(self.hunt_areas, -1, (0,)),
+            pad(self.hunt_xy, np.inf, (0,)),
+        )
 
 
 class StockState(NamedTuple):
