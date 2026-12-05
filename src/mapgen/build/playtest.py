@@ -28,6 +28,7 @@ from mapgen.build.models import (
     GameRound,
     RoundResult,
 )
+from mapgen.build.puppet_rack import count_puppet_racks
 from mapgen.build.puppet_stuck import count_puppet_stuck
 from mapgen.build.stuck import count_stuck_episodes
 from mapgen.build.telemetry import parse_round
@@ -793,6 +794,7 @@ def round_result(
         stuck_episodes=count_stuck_episodes(without_leader(round_lines)),
         puppet_stuck_episodes=puppet_episodes,
         puppet_stuck_seconds=puppet_seconds,
+        puppet_racks=count_puppet_racks(round_lines),
         bots=sum(bots.teams.values()),
         security_bots=bots.teams.get(SECURITY, 0),
         insurgent_bots=bots.teams.get(INSURGENT, 0),

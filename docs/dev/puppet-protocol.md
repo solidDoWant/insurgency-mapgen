@@ -200,6 +200,16 @@ mapgen_puppet hit uid=U victim=V victim_team=T damage=D hitgroup=G weapon=W t=S
 
 `U` is the user id of the puppet and `V` the user id of the player that it hit. `T` is the team of that player. `D` is the health that the hit took away (`dmg_health`). `G` is the hit group (1 is the head). `W` is the classname of the active weapon of the puppet. To get the hits per shot of a weapon, divide the number of `hit` lines with `victim_team=3` and that weapon by the number of `shot` lines with that weapon. A shotgun shot can give more than one hit.
 
+## Rack line
+
+The first draw of a weapon that the game gave or resupplied racks the weapon (see Racking in [the mechanics inventory](../design/game-mechanics.md)). After a spawn and after a resupply, the puppet draws each of its weapons in turn and waits until the weapon can fire. For each weapon it racks, the plugin writes one line:
+
+```
+mapgen_puppet rack uid=U weapon=W t=S
+```
+
+`U` is the user id of the puppet. `W` is the classname of the weapon. `S` is the round time in seconds when the weapon can fire. `mapgen.build.puppet_rack` reads these lines, and the round summary counts them in `puppet_racks`. The reader does not count a line with a classname over 64 characters or with a time that is not a number of 0 or more.
+
 ## Stuck line
 
 A puppet is stuck when it wants to walk, but its horizontal speed stays below 20 units per second for 1 second. The game read the speed after the last user command. The puppet then jumps once and walks half to one side for 0.5 seconds. Each time it is stuck again, it goes to the other side. At the start of each recovery, the plugin writes:
