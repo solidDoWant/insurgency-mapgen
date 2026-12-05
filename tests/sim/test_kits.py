@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from mapgen.sim.guns import Gun
+from mapgen.sim.guns import GUNS, Gun
 from mapgen.sim.kits import attacker_weapons, defender_weapons, kit_guns, report_block, stand_ins
 
 RIFLE = Gun(cycle=0.08, magazine=30, spares=3, chamber=False, tactical=2.8, empty=3.1)
@@ -83,10 +83,38 @@ def test_the_report_marks_each_stand_in_reload() -> None:
         | {"weapon_akm": RIFLE, "weapon_sterling": UNMEASURED}
     )
     assert block["reloads"] == {
-        "weapon_m14": {"from": "weapon_m4a1", "status": "stand-in"},
-        "weapon_m16a4": {"from": "weapon_m4a1", "status": "stand-in"},
-        "weapon_mp5": {"from": "weapon_ump45", "status": "stand-in"},
-        "weapon_rpk": {"from": "weapon_m249", "status": "stand-in"},
-        "weapon_sterling": {"from": "weapon_ump45", "status": "stand-in"},
+        "weapon_m14": {"fields": ["chamber", "tactical", "empty"], "from": "weapon_m4a1", "status": "stand-in"},
+        "weapon_m16a4": {"fields": ["chamber", "tactical", "empty"], "from": "weapon_m4a1", "status": "stand-in"},
+        "weapon_mp5": {"fields": ["chamber", "tactical", "empty"], "from": "weapon_ump45", "status": "stand-in"},
+        "weapon_rpk": {"fields": ["chamber", "tactical", "empty"], "from": "weapon_m249", "status": "stand-in"},
+        "weapon_sterling": {"fields": ["chamber", "tactical", "empty"], "from": "weapon_ump45", "status": "stand-in"},
     }
     assert block["attackers"] == list(attacker_weapons(6))
+
+
+def test_a_partly_measured_weapon_keeps_its_measured_reload_and_takes_only_the_missing_ones() -> None:
+    partly = Gun(cycle=0.07, magazine=20, spares=4, empty=3.0)
+    (gun,) = kit_guns(["weapon_m14"], TABLE | {"weapon_m14": partly})
+    assert (gun.chamber, gun.tactical, gun.empty) == (False, 2.8, 3.0)
+    reloads = report_block(
+        TABLE
+        | {
+            "weapon_m14": partly,
+            "weapon_mk18": RIFLE,
+            "weapon_m16a4": RIFLE,
+            "weapon_m590": RIFLE,
+            "weapon_akm": RIFLE,
+            "weapon_sterling": RIFLE,
+        }
+    )["reloads"]
+    assert isinstance(reloads, dict)
+    assert reloads["weapon_m14"] == {"fields": ["chamber", "tactical"], "from": "weapon_m4a1", "status": "stand-in"}
+
+
+def test_the_measured_empty_reloads_of_the_puppet_kits_are_in_the_gun_table() -> None:
+    assert {w: GUNS[w].empty for w in ("weapon_m14", "weapon_m16a4", "weapon_mk18", "weapon_mp5")} == {
+        "weapon_m14": 3.015,
+        "weapon_m16a4": 2.843,
+        "weapon_mk18": 2.843,
+        "weapon_mp5": 2.343,
+    }

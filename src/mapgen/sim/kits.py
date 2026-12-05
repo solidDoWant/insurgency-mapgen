@@ -98,13 +98,18 @@ def kit_guns(weapons: Sequence[str], table: Mapping[str, Gun] = GUNS) -> list[Gu
 
 def report_block(table: Mapping[str, Gun] = GUNS) -> dict[str, object]:
     """The kits for a calibration report: the attackers' weapons by slot, the defenders' kill counts, and each
-    weapon that plays with a stand-in's reload times, marked ``stand-in``."""
+    weapon that plays with a stand-in's reload times, marked ``stand-in``, with the fields taken from it."""
     weapons = [*ATTACKER_KITS, *(name for name, _ in DEFENDER_KILLS)]
     return {
         "attackers": list(ATTACKER_KITS),
         "defender_kills": dict(DEFENDER_KILLS),
         "reloads": {
-            weapon: {"from": source, "status": "stand-in"} for weapon, source in stand_ins(weapons, table).items()
+            weapon: {
+                "fields": [name for name in _RELOAD_FIELDS if getattr(table[weapon], name) is None],
+                "from": source,
+                "status": "stand-in",
+            }
+            for weapon, source in stand_ins(weapons, table).items()
         },
     }
 
