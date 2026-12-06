@@ -1684,7 +1684,8 @@ void MeasureWait(int client, const char[] reason)
         view_as<int>(GetEntityMoveType(client)), GameRules_GetProp("m_iGameState"));
 }
 
-// Fills the user command of the measuring puppet. Other puppets get an empty command.
+// Fills the user command of the measuring puppet. Other puppets get an empty command. Only
+// MeasurePuppet begins the measurement; another ready puppet waits for it.
 Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
 {
     if (FireControlOn())
@@ -1697,6 +1698,10 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
         if (!MeasureReady(client, reason, sizeof(reason)))
         {
             MeasureWait(client, reason);
+            return Plugin_Continue;
+        }
+        if (client != MeasurePuppet())
+        {
             return Plugin_Continue;
         }
         MeasureBegin(client);
