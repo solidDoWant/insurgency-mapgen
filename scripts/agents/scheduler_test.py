@@ -2030,6 +2030,58 @@ class MasterGuardTest(unittest.TestCase):
         self.assertIn("reopen #42", actions)
 
 
+class QueueWatchTest(unittest.TestCase):
+    """Master push runs that wait (check run `queued`) while one runs."""
+
+    def watch(self, waiting, running=True):
+        shas = [f"{i:040x}" for i in range(waiting + 1)]
+        runs = {}
+        for i in range(waiting):
+            run = f"insurgency-mapgen-push-w{i}"
+            runs[shas[i]] = [dict(push_run(1, None, run, status="queued"), started_at=f"2026-12-06T11:0{i}:00Z")]
+        if running:
+            runs[shas[waiting]] = [push_run(1, None, "insurgency-mapgen-push-run", status="in_progress")]
+        self.gh = FakeGuardGitHub(shas, runs)
+        self.filed = []
+        self.gh.file_or_update_issue = lambda title, body, labels, milestone=None: self.filed.append(
+            (title, body, labels, milestone))
+        self.state = {}
+        return s.stage_watch.StageWatch(self.gh, self.state, {}, lambda kind, **f: None,
+                                        lambda: ("Phase 4", 4), lambda: WATCH_NOW)
+
+    def test_three_waiting_runs_are_reported_with_the_running_one(self):
+        self.watch(3).step()
+        self.assertEqual(len(self.filed), 1)
+        title, body, labels, _ = self.filed[0]
+        self.assertEqual(title, s.stage_watch.QUEUE_ISSUE_TITLE)
+        self.assertIn("ci-health", labels)
+        for i in range(3):
+            self.assertIn(f"insurgency-mapgen-push-w{i}", body)
+            self.assertIn(f"{i:040x}"[:10], body)
+            self.assertIn(f"2026-12-06T11:0{i}:00Z", body)
+        self.assertIn("insurgency-mapgen-push-run", body)
+
+    def test_two_waiting_runs_report_nothing(self):
+        self.watch(2).step()
+        self.assertEqual(self.filed, [])
+
+    def test_the_same_waiting_runs_are_reported_once(self):
+        w = self.watch(3)
+        w.step()
+        w.step()
+        self.assertEqual(len(self.filed), 1)
+
+    def test_a_new_pile_up_is_reported_again_after_the_queue_drained(self):
+        w = self.watch(3)
+        piled = self.gh.runs
+        w.step()
+        self.gh.runs = {}
+        w.step()
+        self.gh.runs = piled
+        w.step()
+        self.assertEqual(len(self.filed), 2)
+
+
 class RetestCommentTest(unittest.TestCase):
     def test_the_master_retry_names_no_run_because_a_named_run_starts_nothing(self):
         recorded = (Path(__file__).parent / "fixtures" / "pac_retest_names_a_pull_request_run.txt").read_text()
