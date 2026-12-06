@@ -13,8 +13,10 @@ the policy under test and for the scripted benchmark commander:
   the high end of its range, and each switch on and off.
 
 A cell is scored on objective success: the share of the map's objectives the attackers take, averaged over
-the rounds (and the share of rounds the attackers win). Nothing here names a tactic. How the commander plays
-is reported on the dashboard as information, and no pass depends on it.
+the rounds (and the share of rounds the attackers win). A stage with no objective is scored on the lives
+ratio instead: the enemy lives the attackers took divided by the own lives they lost.
+Nothing here names a tactic. How the commander plays is reported on the dashboard as information, and no
+pass depends on it.
 
 The stage shows learning when all of these hold (`pass_rules` lists them with the numbers):
 
@@ -147,13 +149,24 @@ def play_cell(
     """One cell on one map: the objective success and the win rate over the rounds."""
     tier, skill, settings = cell
     env = Level2Env(sim_map, config, seed, episode=_episode(config, tier, skill, settings, seed))
+    limit = math.inf if config.time_limit is None else config.time_limit
+    taken = lost = 0.0
+    while not env.done and env.time < limit - 1e-6:
+        env.step(commander)
+        credit = env.member_credit()
+        taken += float(np.sum(credit.kills[:, : config.attackers]))
+        lost += float(np.sum(credit.lost[:, : config.attackers]))
     if env._objectives == 0:
-        raise ExamError(f"stage {config.stage.name!r} has no objective on map {sim_map.map_name!r} to score")
-    env.play(commander, seconds=config.time_limit)
+        # A stage with no objective is scored on the lives ratio: enemy lives taken per own life lost.
+        ratio = taken / max(lost, 1.0)
+        return {"objective_success": 0.0, "win_rate": 0.0, "lives_ratio": ratio, "measure": ratio}
     done = np.asarray(env.batch.state["stages_done"], np.float64)
+    success = float(np.mean(done / env._objectives))
     return {
-        "objective_success": float(np.mean(done / env._objectives)),
+        "objective_success": success,
         "win_rate": float(np.mean(done >= env._objectives)),
+        "lives_ratio": taken / max(lost, 1.0),
+        "measure": success,
     }
 
 
@@ -163,12 +176,17 @@ def _results(
     out: dict[str, dict[str, float]] = {}
     for name, cell in cells(config).items():
         per_map = [play_cell(maps[m], config, commander_for(maps[m]), cell, seed) for m in sorted(maps)]
-        out[name] = {k: float(np.mean([p[k] for p in per_map])) for k in ("objective_success", "win_rate")}
+        out[name] = {
+            k: float(np.mean([p[k] for p in per_map]))
+            for k in ("objective_success", "win_rate", "lives_ratio", "measure")
+        }
     return out
 
 
 def _success(results: dict[str, dict[str, float]], name: str) -> float:
-    return results[name]["objective_success"]
+    """The cell's measure: the objective success, or the lives ratio on a stage with no objective."""
+    cell = results[name]
+    return cell["measure"] if "measure" in cell else cell["objective_success"]
 
 
 def pass_rules(

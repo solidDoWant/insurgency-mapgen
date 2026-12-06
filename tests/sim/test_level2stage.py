@@ -94,3 +94,40 @@ def test_the_stages_chain_and_take_their_caps_from_the_config(tmp_path: Path) ->
     stages = stages_for(_config(tmp_path, level2_iterations=7))
     assert [s.step_cap for s in stages] == [7] * len(stages)
     assert [s.starts_from for s in stages][1:] == [s.name for s in stages][:-1]
+
+
+def test_first_stage_exam_scores_the_lives_ratio_through_the_level_exam(tmp_path: Path) -> None:
+    config = _config(tmp_path)
+    run = tmp_path / "ratio"
+    first = environments(config, run)[LEVEL2[0].name]
+    first.exam(first.start(None))
+    report = json.loads((run / "exams" / "level2_exam.json").read_bytes())
+    cell = report["results"]["policy"]["cross/mid/mid"]
+    assert cell["measure"] == cell["lives_ratio"]
+    assert not (run / "exams" / "level2_return_exam.json").exists()
+
+
+def test_training_alternates_the_sides_and_logs_both(tmp_path: Path) -> None:
+    config = _config(tmp_path).model_copy(update={"rollout_episodes": 2})
+    run = tmp_path / "sides"
+    first = environments(config, run)[LEVEL2[0].name]
+    first.step(first.start(None), 0)
+    rows = [json.loads(line) for line in (run / "metrics.jsonl").read_text().splitlines()]
+    assert rows[-1]["defend_share"] == 0.5
+
+
+def test_a_checkpoint_joins_the_hall_of_fame_at_each_interval(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("mapgen.sim.level2stage.HALL_EVERY", 2)
+    config = _config(tmp_path)
+    first = environments(config, tmp_path / "hall")[LEVEL2[0].name]
+    state = first.start(None)
+    state = first.step(state, 0)
+    assert len(state.hall) == 0
+    state = first.step(state, 1)
+    assert len(state.hall) == 1
+
+
+def test_teams_of_unequal_size_are_refused_because_one_model_plays_both_sides(tmp_path: Path) -> None:
+    config = _config(tmp_path).model_copy(update={"level2_defenders": 4})
+    with pytest.raises(TrainerError, match="both sides"):
+        Level2Environment(config, tmp_path, 1)

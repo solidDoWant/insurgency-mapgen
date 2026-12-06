@@ -8,13 +8,20 @@ with PPO against the scripted defenders over the frozen level-1 skills (the scri
 until a trained checkpoint of level 1 is plugged in there), each stage starting from the best checkpoint of the
 one before it.
 
-The reward is the environment's: outcomes only (objectives, the round, lives). The team-spirit ramp blends it
-for each attacker: tau times the team's reward plus (1 - tau) times that attacker's own, which is its lives lost.
-tau is 0.2 at the start of the first stage, 1.0 at the end of the second and 1.0 after that.
+One model plays both sides: the side is an input, and the episodes alternate sides. The reward is the
+environment's: outcomes only (objectives, the round, lives). The team-spirit ramp blends it for each bot:
+tau times the team's reward plus (1 - tau) times the credit of the bot's group (the lives its members took and
+lost and the objectives they took; `Level2Env.spirit_credit`). tau is 0.2 at the start of the first stage,
+1.0 at the end of the second and 1.0 after that.
+
+The opponent of each episode is drawn from a mix by the seed: `SELF_SHARE` the current model on the other
+side, `HALL_SHARE` a past checkpoint of the hall of fame (one joins every `HALL_EVERY` updates), and the rest
+the fixed benchmark (the scripted commander of the other side). `MID_SHARE` of the episodes start mid-round
+from the scripted rounds of the training maps.
 
 The exam of a stage with an objective is `mapgen.sim.level2exam` on the hold-out maps, written to
-`exams/level2_exam.json` of the run folder. The first stage has no objective: its exam is the return of the
-hold-out rounds (lives only), against the scripted commander, written to `exams/level2_return_exam.json`. The
+`exams/level2_exam.json` of the run folder. The first stage has no objective: its exam measure is the lives
+ratio (enemy lives taken per own life lost), also through `level2exam`. The
 hold-out maps are never loaded for training: a map named in both lists is an error.
 
 `metrics.jsonl` of the run folder gets one line per PPO update. A checkpoint holds the network weights only.
@@ -36,18 +43,23 @@ import numpy as np
 import optax
 from flax import serialization
 
-from mapgen.analyze.output import dumps
 from mapgen.sim import level2exam
 from mapgen.sim.curriculum import ExamRule, StageDeclaration, StageMetric
 from mapgen.sim.inferbench import LEVEL_RATES, TICK_RATE
 from mapgen.sim.jaxscripted import AttackTables
 from mapgen.sim.level2env import (
     LEVEL2_STAGES,
+    POSTURE_AGGRESSIVE,
+    POSTURE_HOLD,
+    SIDES,
+    UTILITY_NONE,
     CommanderObs,
     Level2Config,
     Level2Env,
     Orders,
+    Side,
     scripted_commander,
+    start_time,
 )
 from mapgen.sim.level2policy import (
     CONTEXT,
@@ -74,17 +86,23 @@ HELD_BACK: Final = 0.1
 CLONE_PATIENCE: Final = 3
 CLONE_CHECK: Final = 10
 TIMING_REPEATS: Final = 20
+SELF_SHARE: Final = 0.5
+HALL_SHARE: Final = 0.2
+HALL_EVERY: Final = 50
+MID_SHARE: Final = 0.5
 _FIELDS: Final = ("position", "command", "policy_value", "policy_top_actions", "policy_entropy", "objective_state")
 
-_RETURN: Final = StageMetric("return", "Return (lives)", "higher")
+_RATIO: Final = StageMetric("lives_ratio", "Lives ratio (taken per lost)", "higher")
 _SUCCESS: Final = StageMetric("objective_success", "Objectives taken", "higher")
 _WIN: Final = StageMetric("win_rate", "Round win rate", "higher")
 
 
 def _declare(index: int, name: str, starts_from: str | None) -> StageDeclaration:
     objective = LEVEL2_STAGES[index].features.objectives != "none"
-    metrics = (_SUCCESS, _WIN) if objective else (_RETURN,)
-    rules = (ExamRule("objective_success", "scripted", 0.0),) if objective else (ExamRule("return", "scripted", 0.0),)
+    metrics = (_SUCCESS, _WIN) if objective else (_RATIO,)
+    rules = (
+        (ExamRule("objective_success", "scripted", 0.0),) if objective else (ExamRule("lives_ratio", "scripted", 0.0),)
+    )
     return StageDeclaration(LEVEL2_STAGES[index], 2, metrics, rules, _FIELDS, starts_from=starts_from)
 
 
@@ -98,6 +116,7 @@ class _State:
     params: Any
     opt_state: Any
     step: int
+    hall: tuple[Any, ...] = ()
 
 
 @dataclass
@@ -117,6 +136,37 @@ class _Rollout:
     seconds: Any  # T
     final: Any  # R x P: the value after the last decision
     outcomes: dict[str, float]
+
+
+def scripted_defend_commander(tables: AttackTables) -> Any:
+    """The scripted defenders' commander: every defender in one group holds the objective's first area, and
+    goes aggressive in a counterattack."""
+
+    def policy(obs: CommanderObs) -> Orders:
+        rounds, players = obs.alive.shape
+
+        def full(value: float, dtype: Any) -> Any:
+            return jnp.full((rounds, players), value, dtype)
+
+        objective = jnp.where(tables.zone_counts[obs.stage] > 0, tables.zone[obs.stage, 0], -1)
+        posture = jnp.where(obs.counterattack, POSTURE_AGGRESSIVE, POSTURE_HOLD)
+        return Orders(
+            full(0, jnp.int32),
+            jnp.broadcast_to(objective[:, None], (rounds, players)).astype(jnp.int32),
+            full(-1, jnp.int32),
+            jnp.broadcast_to(posture[:, None], (rounds, players)).astype(jnp.int32),
+            full(0.0, jnp.float32),
+            full(-1, jnp.int32),
+            full(UTILITY_NONE, jnp.int32),
+            full(-1, jnp.int32),
+        )
+
+    return jax.jit(policy)
+
+
+def scripted_of(side: Side, sim: SimMap, tables: AttackTables) -> Any:
+    """The scripted commander of `side`: the benchmark and the warm-start source."""
+    return scripted_commander(sim, tables=tables) if side == "attack" else scripted_defend_commander(tables)
 
 
 def _load(paths: tuple[str, ...]) -> dict[str, SimMap]:
@@ -193,40 +243,40 @@ def _spirit(stage: int, fraction: float) -> float:
     return float(SPIRIT_START + (1.0 - SPIRIT_START) * (stage + min(max(fraction, 0.0), 1.0)) / 2.0)
 
 
-def _play(  # noqa: PLR0917
-    sim_map: SimMap, config: Level2Config, recorder: _Recorder, seed: int, spirit: float, limit: float
+def _play(
+    env: Level2Env,
+    recorder: _Recorder,
+    opponent: Any,
+    spirit: float,
+    limit: float,
 ) -> _Rollout:
-    env = Level2Env(sim_map, config, seed)
-    players = env._players()
-    life = config.reward.life
+    """One rollout of the learner's side of `env` against `opponent` (a commander policy of the other side)."""
+    side = env.config.learner
     team: list[np.ndarray[Any, Any]] = []
-    own: list[np.ndarray[Any, Any]] = []
     seconds: list[float] = []
-    began = 0.0
+    began = env.time
     while not env.done and env.time < limit - 1e-6:
-        before = np.asarray(env.batch.state["alive"])[:, players]
         calls = len(recorder.calls)
-        reward = env.step(recorder)
-        after = np.asarray(env.batch.state["alive"])[:, players]
+        env.step(recorder, opponent)
         if len(recorder.calls) > calls:
             if seconds:
                 seconds[-1] = env.time - began
-            team.append(np.zeros(config.rounds))
-            own.append(np.zeros((config.rounds, len(players))))
+            team.append(np.zeros((env.config.rounds, len(env._players(side)))))
             seconds.append(0.0)
             began = env.time - 1.0
-        team[-1] += reward.attack
-        own[-1] -= life * (before & ~after)
+        if team:
+            team[-1] += env.spirit_credit(spirit, side)
     if seconds:
         seconds[-1] = max(env.time - began, 1.0)
     count = len(recorder.calls)
-    final = np.zeros((config.rounds, len(players)))
+    players = len(env._players(side))
+    final = np.zeros((env.config.rounds, players))
     if not env.done and count:
         # The cut is not the end of the round: the last state is valued by the network.
-        final = np.asarray(_decide_jit(*recorder.args, env.observation(), recorder.key, False)[3])
+        final = np.asarray(_decide_jit(*recorder.args, env.observation(side), recorder.key, False)[3])
     stack = [np.stack([np.asarray(c[k]) for c in recorder.calls]) for k in range(7)]
     tokens, context, mask_area, mask_route, actions, logp, value = stack
-    blend = spirit * np.stack(team)[:, :, None] + (1.0 - spirit) * np.stack(own)
+    blend = np.stack(team)
     done = np.asarray(env.batch.state["stages_done"], np.float64)
     objectives = max(env._objectives, 1)
     won = float(np.mean(done >= objectives)) if env._objectives else 0.0
@@ -263,6 +313,8 @@ class Level2Environment:
         names = {Path(p).stem for p in train} & {Path(p).stem for p in hold}
         if names:
             raise TrainerError(f"a hold-out map is also a training map: {sorted(names)}")
+        if config.level2_attackers != config.level2_defenders:
+            raise TrainerError("one model plays both sides: level2_attackers and level2_defenders must be equal")
         self._paths = (train, hold)
         self._maps: tuple[dict[str, SimMap], dict[str, SimMap]] | None = None
         self.net = Net(width=config.hidden)
@@ -308,9 +360,12 @@ class Level2Environment:
         rows: list[dict[str, Any]] = []
         for i in range(c.bc_episodes):
             sim = train[names[i % len(names)]]
-            scripted = scripted_commander(sim)
-            env = Level2Env(sim, self.env, c.seed + i)
+            side: Side = SIDES[(i // len(names)) % 2]
+            other: Side = "defend" if side == "attack" else "attack"
+            config = replace(self.env, learner=side, opponent_commanded=True)
+            env = Level2Env(sim, config, c.seed + i)
             tables = env.tables
+            scripted, opponent = scripted_of(side, sim, tables), scripted_of(other, sim, tables)
             seen: list[tuple[Any, ...]] = []
 
             def recording(
@@ -324,7 +379,9 @@ class Level2Environment:
                 )
                 return orders
 
-            env.play(recording, seconds=self.env.time_limit)
+            limit = self.env.time_limit or 0.0
+            while not env.done and env.time < limit - 1e-6:
+                env.step(recording, opponent)
             rows.append(
                 {
                     k: np.concatenate([np.asarray(s[j]) for s in seen])
@@ -396,6 +453,40 @@ class Level2Environment:
         updates, opt_state = self.optimizer.update(grads, opt_state)
         return optax.apply_updates(params, updates), opt_state, stats
 
+    def _opponent(  # noqa: PLR0917
+        self, state: _State, step: int, i: int, other: Side, sim: SimMap, tables: AttackTables
+    ) -> Any:
+        """The commander of the other side, drawn from the mix by the seed: the current model (self-play), a
+        checkpoint of the hall of fame, or the scripted commander (the fixed benchmark)."""
+        draw = float(np.random.default_rng(np.random.SeedSequence([self.config.seed, step, i, 7])).random())
+        limit = float(self.env.time_limit or 0.0)
+        if draw < SELF_SHARE:
+            return commander_of(self.net, state.params, tables, limit)
+        if draw < SELF_SHARE + HALL_SHARE and state.hall:
+            pick = int(
+                np.random.default_rng(np.random.SeedSequence([self.config.seed, step, i, 8])).integers(len(state.hall))
+            )
+            return commander_of(self.net, state.hall[pick], tables, limit)
+        return scripted_of(other, sim, tables)
+
+    def _episode(  # noqa: PLR0917
+        self, sim: SimMap, side: Side, seed: int, state: _State, step: int, i: int
+    ) -> tuple[Level2Env, Any]:
+        """The environment of one rollout (a fresh round, or `MID_SHARE` of the time a scripted round of the
+        training map, saved some seconds in) and the opponent's commander."""
+        other: Side = "defend" if side == "attack" else "attack"
+        config = replace(self.env, learner=side, opponent_commanded=True)
+        probe = Level2Env(sim, config, seed)
+        limit = float(self.env.time_limit or 0.0)
+        mid = float(np.random.default_rng(np.random.SeedSequence([self.config.seed, step, i, 9])).random()) < MID_SHARE
+        env = probe
+        if mid and limit > 2.0:
+            scripted, foe = scripted_of(side, sim, probe.tables), scripted_of(other, sim, probe.tables)
+            while probe.time < min(start_time(seed, limit), limit) - 1e-6 and not probe.done:
+                probe.step(scripted, foe)
+            env = Level2Env.from_state(sim, config, probe.save())
+        return env, self._opponent(state, step, i, other, sim, env.tables)
+
     def step(self, state: _State, step: int) -> _State:
         c = self.config
         train, _ = self.maps()
@@ -408,10 +499,12 @@ class Level2Environment:
         returns: list[dict[str, float]] = []
         for i in range(c.rollout_episodes):
             sim = train[names[(step * c.rollout_episodes + i) % len(names)]]
-            tables = Level2Env(sim, self.env, 0).tables
-            recorder = _Recorder(self.net, state.params, tables, limit, jax.random.fold_in(key, i), True)
+            side: Side = SIDES[i % 2]
             seed = c.seed * 100_003 + step * 997 + i
-            roll = _play(sim, self.env, recorder, seed, spirit, limit)
+            env, opponent = self._episode(sim, side, seed, state, step, i)
+            recorder = _Recorder(self.net, state.params, env.tables, limit, jax.random.fold_in(key, i), True)
+            roll = _play(env, recorder, opponent, spirit, limit)
+            roll.outcomes["side"] = float(side == "defend")
             if not len(roll.seconds):
                 continue
             discount = DISCOUNT_PER_SECOND ** np.repeat(roll.seconds[:, None], self.env.rounds, axis=1)
@@ -433,7 +526,7 @@ class Level2Environment:
             )
             returns.append(roll.outcomes)
         if not flat:
-            return _State(state.params, state.opt_state, state.step + 1)
+            return _State(state.params, state.opt_state, state.step + 1, state.hall)
         batch = {k: jnp.asarray(np.concatenate([f[k] for f in flat])) for k in flat[0]}
         mean, std = batch["advantage"].mean(), batch["advantage"].std()
         batch["advantage"] = (batch["advantage"] - mean) / (std + 1e-6)
@@ -453,12 +546,16 @@ class Level2Environment:
                 "entropy": round(float(stats["entropy"]), 6),
                 "approx_kl": round(float(stats["approx_kl"]), 6),
                 "value_loss": round(float(stats["value_loss"]), 6),
+                "defend_share": round(float(np.mean([r["side"] for r in returns])), 6),
                 "groups_mean": round(float(np.mean([len(set(row)) for row in actions[:, :, 0].tolist()])), 6),
                 "sync_share": round(float(np.mean(actions[:, :, 5] > 0)), 6),
                 "utility_share": round(float(np.mean(actions[:, :, 6] > 0)), 6),
             }
         )
-        return _State(params, opt_state, state.step + 1)
+        hall = state.hall
+        if (state.step + 1) % HALL_EVERY == 0:
+            hall = (*hall, params)
+        return _State(params, opt_state, state.step + 1, hall)
 
     def save(self, state: _State) -> bytes:
         return bytes(serialization.to_bytes(state.params))
@@ -478,42 +575,8 @@ class Level2Environment:
             samples.append((time.perf_counter() - start) * 1000.0)
         return float(np.percentile(samples, 99)) * LEVEL_RATES["L2"] / TICK_RATE
 
-    def _return_exam(self, params: Any, hold: dict[str, SimMap]) -> dict[str, Any]:
-        """The first stage has no objective: the return of the hold-out rounds (lives only), policy and scripted."""
-        out: dict[str, list[float]] = {"policy": [], "scripted": []}
-        limit = float(self.env.time_limit or 0.0)
-        for name in sorted(hold):
-            sim = hold[name]
-            tables = Level2Env(sim, self.env, 0).tables
-            for who, commander in (
-                ("policy", commander_of(self.net, params, tables, limit)),
-                ("scripted", scripted_commander(sim)),
-            ):
-                env = Level2Env(sim, self.env, self.config.exam_seed)
-                total = np.zeros(self.env.rounds)
-                while not env.done and env.time < limit - 1e-6:
-                    total += env.step(commander).attack
-                out[who].append(float(total.mean()))
-        result = {who: {"return": round(float(np.mean(v)), 6)} for who, v in out.items()}
-        path = self.run_dir / "exams" / "level2_return_exam.json"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(
-            dumps(
-                {
-                    "schema": "level2_return_exam",
-                    "schema_version": 1,
-                    "stage": self.stage.name,
-                    "maps": sorted(hold),
-                    "results": result,
-                }
-            )
-        )
-        return {"holdout": result}
-
     def exam(self, state: _State) -> dict[str, Any]:
         _, hold = self.maps()
-        if self.stage.features.objectives == "none":
-            return self._return_exam(state.params, hold)
         c = self.config
         p99 = self._inference_ms(state.params, hold[sorted(hold)[0]])
         limit = float(self.env.time_limit or 0.0)
@@ -529,9 +592,10 @@ class Level2Environment:
             config=replace(self.env, attackers=c.level2_attackers, defenders=c.level2_defenders),
         )
         level2exam.write(report, self.run_dir)
+        name = "objective_success" if self.stage.features.objectives != "none" else "lives_ratio"
         summary = {
             who: {
-                "objective_success": round(level2exam.mean_cross(report["results"][who]), 6),
+                name: round(level2exam.mean_cross(report["results"][who]), 6),
                 "win_rate": round(
                     float(
                         np.mean([v["win_rate"] for n, v in report["results"][who].items() if n.startswith("cross/")])
