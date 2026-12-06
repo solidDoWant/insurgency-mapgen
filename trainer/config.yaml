@@ -7,7 +7,7 @@
 # The trainer prints its own rate to standard error.
 #
 # The run goes through the sub-stages that have an environment: movement (bc_steps + ppo_iterations steps at most),
-# then aim (aim_iterations steps at most), then move-and-shoot (shoot_iterations steps at most). A stage must pass its exam to hand over to the next; it stops before
+# then aim (aim_iterations steps at most), then move-and-shoot (shoot_iterations), positional (positional_iterations) and grenades (grenade_iterations). A stage must pass its exam to hand over to the next; it stops before
 # the first sub-stage with no environment yet, and the same command continues from there later.
 seed: 1
 curriculum: level0
@@ -18,6 +18,8 @@ bc_batch: 4096
 ppo_iterations: 5000
 aim_iterations: 2000
 shoot_iterations: 2000
+positional_iterations: 2000
+grenade_iterations: 2000
 rollout_episodes: 2048
 ppo_epochs: 4
 checkpoint_every: 250

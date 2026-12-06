@@ -161,12 +161,13 @@ class TrainConfig(BaseModel):
     stage: Literal["aim", "movement"] = "aim"
     # `level0` runs the level-0 sub-stages in order (`mapgen.sim.curriculum_trainer`) instead of one stage:
     # movement takes `bc_steps + ppo_iterations` steps at most, aim takes `aim_iterations` and move-and-shoot
-    # takes `shoot_iterations`.
+    # takes `shoot_iterations`, positional `positional_iterations` and grenades `grenade_iterations`.
     # `continue_after_cap` lets a stage that hit its step cap without passing hand its best checkpoint to the next.
     curriculum: Literal["level0", "level2"] | None = None
     aim_iterations: int = Field(default=100, ge=1)
     grenade_iterations: int = Field(default=100, ge=1)
     shoot_iterations: int = Field(default=100, ge=1)
+    positional_iterations: int = Field(default=100, ge=1)
     continue_after_cap: bool = False
     # The level-2 curriculum: the compiled maps to train on and to hold out (never both), or `corpus` for the
     # calibration's split of the stock maps. Teams, rounds per environment and seconds per round, the exam's

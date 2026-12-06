@@ -1,7 +1,8 @@
 """`mapgen sim train` for a config that names a curriculum: the level-0 sub-stages in order, in one run folder.
 
 The stage environments that exist are looked up by stage name: movement (`mapgen.sim.movementstage`), aim
-(`mapgen.sim.aimstage`), grenades (`mapgen.sim.grenadestage`) and move-and-shoot (`mapgen.sim.shootstage`). The run
+(`mapgen.sim.aimstage`), move-and-shoot (`mapgen.sim.shootstage`), positional (`mapgen.sim.positionalstage`) and
+grenades (`mapgen.sim.grenadestage`). The run
 stops before the first stage with no environment and says so; the same command continues from there once the
 environment exists. Every environment gets the whole config, so its `corpus` (or region files) reaches all of them.
 The stage caps come from the config: movement takes `bc_steps + ppo_iterations` steps at most, aim takes
@@ -23,12 +24,14 @@ from mapgen.sim.curriculum import (
     LEVEL0_GRENADES,
     LEVEL0_MOVE_AND_SHOOT,
     LEVEL0_MOVEMENT,
+    LEVEL0_POSITIONAL,
     StageDeclaration,
 )
 from mapgen.sim.curriculum_trainer import CurriculumRun, CurriculumTrainer, StageEnvironment
 from mapgen.sim.grenadestage import GrenadeEnvironment
 from mapgen.sim.level2stage import LEVEL2, Level2Environment
 from mapgen.sim.movementstage import MovementEnvironment
+from mapgen.sim.positionalstage import PositionalEnvironment
 from mapgen.sim.shootstage import MoveAndShootEnvironment
 from mapgen.sim.trainer import TrainConfig, TrainerError, prepare_run, read_config
 
@@ -44,6 +47,7 @@ def stages_for(config: TrainConfig) -> tuple[StageDeclaration, ...]:
         LEVEL0_AIM.name: config.aim_iterations,
         LEVEL0_GRENADES.name: config.grenade_iterations,
         LEVEL0_MOVE_AND_SHOOT.name: config.shoot_iterations,
+        LEVEL0_POSITIONAL.name: config.positional_iterations,
     }
     return tuple(replace(s, step_cap=caps.get(s.name, s.step_cap)) for s in CURRICULUM)
 
@@ -57,6 +61,7 @@ def environments(config: TrainConfig, run_dir: Path) -> dict[str, StageEnvironme
         LEVEL0_AIM.name: AimEnvironment(config),
         LEVEL0_GRENADES.name: GrenadeEnvironment(config),
         LEVEL0_MOVE_AND_SHOOT.name: MoveAndShootEnvironment(config),
+        LEVEL0_POSITIONAL.name: PositionalEnvironment(config),
     }
 
 
