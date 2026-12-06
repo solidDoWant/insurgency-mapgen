@@ -34,8 +34,14 @@ def _run_dir(base: Path, name: str) -> Path:
     return folder
 
 
-def _files(folder: Path) -> dict[str, bytes]:
-    return {str(p.relative_to(folder)): p.read_bytes() for p in sorted(folder.rglob("*")) if p.is_file()}
+def _files(folder: Path, *, machine: bool = True) -> dict[str, bytes]:
+    """Every file of the folder; `machine=False` leaves out the wall clock and the device."""
+    skip = set() if machine else {"timing.jsonl", "run.json"}
+    return {
+        str(p.relative_to(folder)): p.read_bytes()
+        for p in sorted(folder.rglob("*"))
+        if p.is_file() and p.name not in skip
+    }
 
 
 def test_run_writes_every_item_and_nothing_outside_the_folder(tmp_path: Path) -> None:
@@ -48,6 +54,8 @@ def test_run_writes_every_item_and_nothing_outside_the_folder(tmp_path: Path) ->
     assert names == {
         "config.yaml",
         "metrics.jsonl",
+        "timing.jsonl",
+        "run.json",
         "exams.json",
         "checkpoints/step-00000000.msgpack",
         "checkpoints/step-00000010.msgpack",
@@ -82,7 +90,7 @@ def test_ppo_steps_log_the_training_curve(tmp_path: Path) -> None:
     folder = _run_dir(tmp_path, "run")
     trainer.train(folder)
     lines = [json.loads(line) for line in (folder / "metrics.jsonl").read_text().splitlines()]
-    assert set(lines[0]) == {"step", "stage", "phase", "bc_loss"}
+    assert set(lines[0]) == {"step", "stage", "phase", "bc_loss", "grad_norm", "learning_rate"}
     assert set(lines[-1]) == {
         "step",
         "stage",
@@ -91,6 +99,12 @@ def test_ppo_steps_log_the_training_curve(tmp_path: Path) -> None:
         "policy_loss",
         "value_loss",
         "entropy",
+        "kl",
+        "clip_fraction",
+        "explained_variance",
+        "grad_norm",
+        "learning_rate",
+        "episode_length",
         "episodes",
         "env_steps",
     }
@@ -110,7 +124,7 @@ def test_a_stopped_and_resumed_run_equals_an_uninterrupted_one(tmp_path: Path) -
     resumed = _files(split)
     assert resumed.pop("checkpoints/step-00000007.msgpack")  # the stops' own checkpoints stay
     assert resumed.pop("checkpoints/step-00000013.msgpack")
-    assert resumed == _files(whole)
+    assert {k: v for k, v in resumed.items() if k not in ("timing.jsonl", "run.json")} == _files(whole, machine=False)
 
 
 def test_the_folder_alone_is_enough_to_read_the_run(tmp_path: Path) -> None:
@@ -141,7 +155,7 @@ def test_two_runs_give_the_same_bytes(tmp_path: Path) -> None:
     second = _run_dir(tmp_path, "b")
     trainer.train(first)
     trainer.train(second)
-    assert _files(first) == _files(second)
+    assert _files(first, machine=False) == _files(second, machine=False)
 
 
 def test_a_config_with_an_unknown_key_is_refused(tmp_path: Path) -> None:

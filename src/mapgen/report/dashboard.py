@@ -69,7 +69,8 @@ def _read_config(folder: Path) -> dict[str, Any]:
     return {str(key): value for key, value in data.items()}
 
 
-def _read_metrics(folder: Path) -> list[dict[str, Any]]:
+def _read_metrics(folder: Path, partial_tail: bool = False) -> list[dict[str, Any]]:
+    """The rows sorted by step. With `partial_tail`, a last line that is not yet whole (a run is writing) is skipped."""
     path = folder / "metrics.jsonl"
     if not path.is_file():
         return []
@@ -84,6 +85,8 @@ def _read_metrics(folder: Path) -> list[dict[str, Any]]:
         try:
             row = json.loads(line)
         except ValueError as error:
+            if partial_tail and number == len(lines):
+                continue
             raise DashboardError(f"{path} line {number}: {error}") from error
         if not isinstance(row, dict) or not _is_number(row.get("step")):
             raise DashboardError(f"{path} line {number}: needs an object with a numeric step")

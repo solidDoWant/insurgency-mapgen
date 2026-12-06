@@ -99,3 +99,19 @@ The trainer records nothing per tick while it trains. At each checkpoint it writ
 On a checkpoint with 32 exam episodes of 5 seconds, a record is about 3.2 KB and a checkpoint holds about 100 KB of records. Writing them takes about 25 ms, against about 0.7 s for the exam itself on the CPU. A checkpoint file is kept for every checkpoint: the trainer deletes none, so every record has its checkpoint.
 
 `mapgen.sim.resim.resimulate(run_dir, step, episode)` rebuilds one episode. It resets the exam batch from the recorded seed, plays the episode with the recorded actions forced, and writes the fields the curriculum stage declares for each tick and bot (`episode-full/1`). The policy value, the top action probabilities and the entropy are recomputed from the checkpoint at that step. It compares the positions with the keyframes. When a position is more than `TOLERANCE` (2 units) from a keyframe, the status is `drifted`. With the checkpoint missing, the status is `cannot-rebuild`. The result is cached as `replays/step-N.episode-K.full.json`, tied to the hash of the light record. `mapgen sim exam-replays` still draws its GIFs from `replays/step-N.json`.
+
+## Watching a run live
+
+Open a second WSL terminal while the trainer runs, and go to the repository. Run this with the same run folder that `sim train` writes:
+
+```
+mapgen sim dashboard RUN_DIR --serve
+```
+
+Then open `http://127.0.0.1:8000/` in the browser. Use `--port 8001` if port 8000 is busy. Press Ctrl-C in that terminal to stop the server. It reads the run folder only, listens on 127.0.0.1 only and adds no dependency.
+
+The pages update by themselves every 3 seconds, with no reload. They stay correct while the trainer writes, after the run ends and after a resume. The overview and run info pages show the phase (behaviour cloning or PPO), the step and the total, the time left, episodes per minute, the wall time, the device, and whether the run is live, stopped or finished. The metrics page draws every number in `metrics.jsonl` as a curve, with a smoothing control.
+
+The trainer writes these extra metrics: `grad_norm`, `learning_rate`, `kl`, `clip_fraction`, `explained_variance` and `episode_length`. `timing.jsonl` holds the wall-clock time of each logged step (the rate and the time left come from it). `run.json` holds the device and its memory when JAX reports them. These two files depend on the machine, so a resumed run matches an uninterrupted one in every other file. A page says "not recorded" for anything the folder lacks.
+
+The JSON endpoints are `/api/progress`, `/api/metrics` and `/api/stages`.

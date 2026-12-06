@@ -28,11 +28,13 @@ The run folder holds everything needed to read the run, and the trainer writes n
     replays/step-N.json    the exam episodes on the training maps at each checkpoint
     replays/step-N.episode-K.light.json   the light record of each of those episodes (the seed, the action
                            codes and a keyframe every second), which `mapgen.sim.resim` re-runs on demand
+    timing.jsonl           the wall-clock time of each logged step (for the live dashboard's rate and ETA)
+    run.json               the device and its memory
 
 Every draw is a function of the seed and the step, and a checkpoint is written every `checkpoint_every`
 steps and at the warm start. A stopped run (SIGTERM, or `stop_after_steps`) saves a checkpoint first, and a
-resumed run gives the same files as an uninterrupted one. Wall-clock rates (episodes per minute) go to
-standard error, never into the run folder, so that the folder's bytes depend on the seed and config only.
+resumed run gives the same files as an uninterrupted one, except `timing.jsonl` and `run.json`, which hold
+the wall clock and the machine. Everything else depends on the seed and config only.
 """
 
 from __future__ import annotations
@@ -72,6 +74,10 @@ REPLAY_DIR: Final = "replays"
 CONFIG_NAME: Final = "config.yaml"
 METRICS_NAME: Final = "metrics.jsonl"
 EXAMS_NAME: Final = "exams.json"
+TIMING_NAME: Final = (
+    "timing.jsonl"  # wall-clock time of each logged step, kept apart so metrics.jsonl stays reproducible
+)
+RUN_INFO_NAME: Final = "run.json"
 EXAMS_SCHEMA: Final = "trainer_exams"
 EXAMS_VERSION: Final = 2
 REPLAY_SCHEMA: Final = "trainer_replay"
@@ -303,7 +309,8 @@ class Trainer:
 
         loss, grads = jax.value_and_grad(loss_fn)(params)
         updates, opt_state = self.bc_optimizer.update(grads, opt_state, params)
-        return optax.apply_updates(params, updates), opt_state, {"bc_loss": loss}
+        logged = {"bc_loss": loss, "grad_norm": optax.global_norm(grads), "learning_rate": self.config.learning_rate}
+        return optax.apply_updates(params, updates), opt_state, logged
 
     # PPO.
 
@@ -341,22 +348,33 @@ class Trainer:
 
         def loss_fn(p: Any) -> tuple[Any, Any]:
             mean, logits, log_std, value = self._apply(p, x)
-            ratio = jnp.exp(_log_prob(mean, logits, log_std, actions) - old_logp)
+            log_ratio = _log_prob(mean, logits, log_std, actions) - old_logp
+            ratio = jnp.exp(log_ratio)
             policy = rlax.clipped_surrogate_pg_loss(ratio, flat_adv, c.clip_epsilon)
             value_loss = jnp.mean((value - targets) ** 2)
             entropy = _entropy(logits, log_std)
             total = policy + c.value_coef * value_loss - c.entropy_coef * entropy
-            return total, {"policy_loss": policy, "value_loss": value_loss, "entropy": entropy}
+            terms = {
+                "policy_loss": policy,
+                "value_loss": value_loss,
+                "entropy": entropy,
+                "kl": jnp.mean(ratio - 1.0 - log_ratio),
+                "clip_fraction": jnp.mean(jnp.abs(ratio - 1.0) > c.clip_epsilon),
+                "explained_variance": 1.0 - jnp.var(targets - value) / (jnp.var(targets) + 1e-8),
+            }
+            return total, terms
 
         def epoch(carry: Any, _: Any) -> tuple[Any, Any]:
             p, s = carry
             (_, terms), grads = jax.value_and_grad(loss_fn, has_aux=True)(p)
             updates, s = self.ppo_optimizer.update(grads, s, p)
-            return (optax.apply_updates(p, updates), s), terms
+            return (optax.apply_updates(p, updates), s), {**terms, "grad_norm": optax.global_norm(grads)}
 
         (params, opt_state), terms = jax.lax.scan(epoch, (params, opt_state), None, length=c.ppo_epochs)
         logged = {name: value[-1] for name, value in terms.items()}
         logged["return"] = jnp.mean(jnp.sum(rewards, axis=0))
+        logged["learning_rate"] = jnp.asarray(c.ppo_learning_rate)
+        logged["episode_length"] = jnp.asarray(float(self.env.steps))
         return params, opt_state, logged
 
     # The run folder.
@@ -403,6 +421,10 @@ class Trainer:
                 line for line in metrics.read_text(encoding="utf-8").splitlines() if json.loads(line)["step"] <= step
             ]
             metrics.write_text("".join(f"{line}\n" for line in kept), encoding="utf-8")
+        timing = self.run_dir / TIMING_NAME
+        if timing.exists():
+            lines = [x for x in timing.read_text(encoding="utf-8").splitlines() if json.loads(x)["step"] <= step]
+            timing.write_text("".join(f"{x}\n" for x in lines), encoding="utf-8")
         exams = self.run_dir / EXAMS_NAME
         if not exams.exists():
             return []
@@ -568,6 +590,20 @@ class Trainer:
             line["env_steps"] = iterations * c.rollout_episodes * self.env.steps
         with (self.run_dir / METRICS_NAME).open("a", encoding="utf-8") as metrics:
             metrics.write(json.dumps(line, sort_keys=True) + "\n")
+        stamp = {"step": state.step, "time": round(time.time(), 3)}
+        with (self.run_dir / TIMING_NAME).open("a", encoding="utf-8") as timing:
+            timing.write(json.dumps(stamp, sort_keys=True) + "\n")
+
+    def _write_run_info(self) -> None:
+        """The device JAX trains on and its memory, when JAX reports them, merged into `run.json`."""
+        path = self.run_dir / RUN_INFO_NAME
+        info: dict[str, Any] = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+        device = jax.devices()[0]
+        info["device"] = f"{device.platform}: {device.device_kind}"
+        stats = device.memory_stats() if hasattr(device, "memory_stats") else None
+        if stats and isinstance(stats.get("bytes_limit"), int):
+            info["device_memory_bytes"] = stats["bytes_limit"]
+        path.write_bytes(dumps(info))
 
     def run(self, stop_after_steps: int | None = None) -> int:
         """Train to `config.steps`, or stop with a checkpoint after `stop_after_steps` steps. Return the step."""
@@ -581,6 +617,7 @@ class Trainer:
             (self.run_dir / METRICS_NAME).write_text("", encoding="utf-8")
             exams = []
             self._checkpoint(state, exams)
+        self._write_run_info()
         base = jax.random.key(self.config.seed + 1)
         done = episodes = 0
         started = time.monotonic()
