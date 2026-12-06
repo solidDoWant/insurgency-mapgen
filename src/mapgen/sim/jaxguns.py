@@ -198,6 +198,8 @@ def gun_tick(
     target: Any,
     key: Any,
     noise: AmmoNoise = DEFAULT_AMMO_NOISE,
+    reload_request: Any = False,
+    auto_reload: Any = True,
 ) -> dict[str, Any]:
     """One tick of every agent's gun in one round. `aiming`: the agent has a target it may shoot now;
     `sees`: an enemy is in sight; `live`: the round is not over; `target`: the agent each one aims at.
@@ -208,7 +210,13 @@ def gun_tick(
     round fired takes one off the estimate plus a random error that grows when an enemy fires at the agent
     and with the length of the burst. A finished reload or a respawn sets the estimate to the true count. A
     gun that is empty when the agent tries to fire clicks, which sets the estimate to 0; the empty reload
-    starts when the estimate is 0."""
+    starts when the estimate is 0.
+
+    `reload_request` (per agent) asks for a reload: it starts when the gun is idle, the agent believes the gun is
+    not full and a spare magazine (or a loose round) can add rounds, and it takes the gun's tactical or
+    empty time. `auto_reload` (per agent) lets the agent start a tactical reload on its own when no enemy
+    is in sight, as the scripted policies do; a learned policy asks with `reload_request` instead. A gun that runs
+    dry reloads either way."""
     f = jnp.float32
     # A respawned agent has a full kit; a dead one stops reloading.
     fresh = alive & ~g["alive"]
@@ -280,7 +288,8 @@ def gun_tick(
     adds = jnp.where(t.by_round, loose > 0, best > believed)
     idle = alive & live & (g["kind"] == NONE)
     gives_up = (clip == 0) & has_spare & (believed <= 0)
-    start = idle & (gives_up | (~sees & (believed < t.magazine) & adds))
+    wants = (believed < t.magazine) & adds
+    start = idle & (gives_up | (auto_reload & ~sees & wants) | (reload_request & wants))
     dry = clip == 0
     kind = jnp.where(t.by_round, ROUNDS, jnp.where(dry, EMPTY, TACTICAL))
     seconds = jnp.where(

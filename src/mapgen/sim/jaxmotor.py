@@ -62,6 +62,9 @@ class IntentArrays(NamedTuple):
     primitive: Any  # NO_PRIMITIVE, PIE_CORNER, PEEK or STRAFE_SHOOT
     primitive_point: Any  # 3
     primitive_side: Any  # -1 or 1
+    reload: Any  # asks for a reload
+    throw_kind: Any  # index into `mapgen.sim.explosive_use.KINDS` or -1
+    throw_area: Any  # nav area id or -1
 
 
 def idle_intents(players: int) -> IntentArrays:
@@ -80,6 +83,20 @@ def idle_intents(players: int) -> IntentArrays:
         primitive=jnp.zeros(players, jnp.int32),
         primitive_point=zeros,
         primitive_side=jnp.ones(players, jnp.int32),
+        reload=jnp.zeros(players, jnp.bool_),
+        throw_kind=jnp.full(players, -1, jnp.int32),
+        throw_area=jnp.full(players, -1, jnp.int32),
+    )
+
+
+def allowed_throws(intents: IntentArrays, counts: Any) -> IntentArrays:
+    """The intents with each throw the bot cannot make taken out: a kind it holds none of (`counts` is
+    P x len(KINDS), the explosives each bot carries), or a throw with no kind or no area."""
+    kind = intents.throw_kind
+    held = jnp.take_along_axis(counts, jnp.maximum(kind, 0)[:, None], axis=1)[:, 0] > 0
+    ok = (kind >= 0) & (intents.throw_area >= 0) & held
+    return intents._replace(
+        throw_kind=jnp.where(ok, kind, -1).astype(jnp.int32), throw_area=jnp.where(ok, intents.throw_area, -1)
     )
 
 

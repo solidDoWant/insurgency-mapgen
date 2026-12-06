@@ -304,6 +304,7 @@ An intent is the level-0 order of one bot (`mapgen.sim.intent.Intent`): where to
 ```
 
 - The fields are those of `Intent.to_dict`, with two differences. `move_to` is always `null`, because the plugin cannot read the nav mesh. The brain puts the next waypoint toward the area in `move_point`, as `to_wire` does for a command.
+- An intent may also carry `reload` (true) and `throw_kind` with `throw_area` (an explosive kind and a nav area). `Intent.to_dict` writes these keys only when set, so an intent without them is the same JSON as before. The plugin does not read them yet. In the simulator, level 0 starts a reload only when the gun allows it (`mapgen.sim.jaxguns.gun_tick`, `reload_request`) and turns a throw into an `ExplosiveCommand` (`mapgen.sim.motor.explosive_command`); the bots that the scripted policies play keep their automatic tactical reload (`auto_reload`).
 - `aim_error` is the error of the aim model, in degrees of yaw and of pitch (up is positive). The brain draws it once for each new aim target of a puppet, with a seeded generator, so a recording replays the same errors.
 - The command fields hold the same orders (`mapgen.sim.motor.command`). A plugin that does not read intents still moves the puppets.
 
