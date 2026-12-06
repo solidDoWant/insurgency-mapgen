@@ -10,18 +10,20 @@ The defenders are the scripted layered policy: the fixed benchmark the commander
 
 The order encoding is behind one function, `goals_of`. An order is one row per bot: a group, a goal area
 *X*, a route (or none: the shortest walk), a posture (`POSTURE_*`), a start delay and an optional group to
-synchronise with. `goals_of` maps the posture to a level-1 goal by a fixed table (aggressive: follow the
+synchronise with, and a utility (smoke or explosives; always off, as the stage has no such switches yet).
+`goals_of` maps the posture to a level-1 goal by a fixed table (aggressive: follow the
 route; cautious: clear the rooms on it; hold: hold *X*; overwatch: hold *X* and watch another group's goal
-area). `depart_times` turns delays and syncs into start times when orders change. Nothing named a tactic
-exists: flanks and splits are what a policy makes of the orders of several bots. Smoke and explosive orders
-and the spread of a hold over several areas are not in the encoding yet.
+area). Bots of one group that hold the same *X* spread over the areas within `HOLD_SPREAD` units of it,
+nearest first. `depart_times` turns delays and syncs into start times when orders change; a synced bot
+arrives with the group it names by the walk table's travel times, give or take the `sync_jitter` knob.
+Nothing named a tactic exists: flanks and splits are what a policy makes of the orders of several bots.
 
-The reward (`step`) is outcomes only and zero-sum: objectives taken, the round won, enemy lives taken and own
-lives lost. No term names an order, a route, a posture or a place.
+The reward (`step`) is outcomes only and zero-sum: objectives taken, objectives kept through their counterattack,
+the round won, enemy lives taken and own lives lost. No term names an order, a route, a posture or a place.
 
 What an episode samples (`sample_episode`, from the seed, one draw for the rounds of one environment):
 each agent's skill (applied as the engagement model's reaction time), the team skill composition, the server
-settings (within about +-50% of the stage's settings; switches take both states) and the commander knobs
+settings (`mapgen.sim.settings.sample_settings`) and the commander knobs
 (`CommanderKnobs`). All of them are in `CommanderObs`, so a policy can adapt to them. The re-plan interval, the
 group limit and the number of routes considered change what happens; the other commander knobs are inputs
 only until a commander that uses them exists.
@@ -29,7 +31,7 @@ only until a commander that uses them exists.
 `scripted_commander` is the scripted attackers' commander (`mapgen.sim.routes.ScriptedParams`) as a
 `CommanderPolicy`, for the warm start and as the benchmark. It is a function of the observation alone.
 
-Rewards, the exam and training are not here.
+The exam and training are not here.
 """
 
 from __future__ import annotations
@@ -43,6 +45,8 @@ from typing import Any, Final, NamedTuple
 import jax
 import jax.numpy as jnp
 import numpy as np
+from scipy.sparse import csr_matrix
+from scipy.sparse.csgraph import dijkstra
 
 from mapgen.sim.core import TICK, AgentSpec
 from mapgen.sim.features import CurriculumStage, Features
@@ -73,14 +77,17 @@ from mapgen.sim.jaxskills import (
     skill_state,
     skills,
 )
-from mapgen.sim.limits import MAX_SPEED
 from mapgen.sim.map import SimMap
 from mapgen.sim.policy import DECISION_STEP, TeamObservations
 from mapgen.sim.routes import DEFAULT_PARAMS, RouteBook, ScriptedParams
-from mapgen.sim.settings import ROUND_SERVER, GameSettings
+from mapgen.sim.settings import ROUND_SERVER, GameSettings, sample_settings
 from mapgen.sim.skill_params import SkillParams
+from mapgen.sim.walks import walk_graph
 
 POSTURE_NONE, POSTURE_AGGRESSIVE, POSTURE_CAUTIOUS, POSTURE_HOLD, POSTURE_OVERWATCH = range(5)
+UTILITY_NONE: Final = 0
+# A hold spreads over the areas this close to its goal area (game units).
+HOLD_SPREAD: Final = 600.0
 
 # The level-2 stages of the curriculum. Each turns on only what it teaches.
 LEVEL2_STAGES: Final = (
@@ -120,6 +127,8 @@ SETTING_NAMES: Final = (
 )
 # Seconds of play between two commander calls at the shortest re-plan interval.
 COMMANDER_STEP: Final = 1.0
+# The checkpoint rules' round outcome when the defenders retake the objective.
+_RETAKEN: Final = 2
 
 
 class Level2EnvError(ValueError):
@@ -172,6 +181,7 @@ class RewardWeights:
     objective: float = 1.0
     win: float = 3.0
     life: float = 0.05
+    kept: float = 1.0  # an objective held through its counterattack
 
 
 class StepReward(NamedTuple):
@@ -192,8 +202,6 @@ class Level2Config:
     time_limit: float | None = None
     # The settings the stages' switches start from: the round server's, with counterattacks allowed.
     settings: GameSettings = field(default_factory=lambda: replace(ROUND_SERVER, counterattack_disable=False))
-    # The share of its value a numeric server setting varies by.
-    settings_spread: float = 0.5
     knob_ranges: dict[str, tuple[float, float]] = field(default_factory=lambda: dict(KNOB_RANGES))
     scripted: ScriptedParams = DEFAULT_PARAMS
     reward: RewardWeights = field(default_factory=RewardWeights)
@@ -203,8 +211,6 @@ class Level2Config:
             raise Level2EnvError("attackers, defenders and rounds must each be at least 1")
         if sorted(self.knob_ranges) != sorted(KNOB_NAMES):
             raise Level2EnvError(f"knob_ranges must name exactly {list(KNOB_NAMES)}")
-        if not 0.0 <= self.settings_spread < 1.0:
-            raise Level2EnvError("settings_spread must be at least 0 and below 1")
 
 
 @dataclass(frozen=True)
@@ -234,24 +240,10 @@ def sample_episode(config: Level2Config, seed: int) -> Episode:
         "strong_attackers": np.r_[np.full(config.attackers, high), np.full(config.defenders, low)],
         "strong_defenders": np.r_[np.full(config.attackers, low), np.full(config.defenders, high)],
     }[composition]
-    spread = config.settings_spread
-    base = config.settings
-
-    def around(value: float) -> float:
-        return float(value * rng.uniform(1.0 - spread, 1.0 + spread))
-
-    def whole(value: int) -> int:
-        return round(around(float(value)))
-
+    # The stage's switches decide whether counterattacks happen; the draw covers the rest.
     settings = replace(
-        base,
-        capture_time=around(base.capture_time),
-        cache_destroy_time=around(base.cache_destroy_time),
-        counterattack_delay=around(base.counterattack_delay),
-        counterattack_duration=around(base.counterattack_duration),
-        wave_count_attackers=whole(base.wave_count_attackers),
-        wave_count_defenders=whole(base.wave_count_defenders),
-        bm2_respawn=bool(rng.integers(0, 2)),
+        sample_settings(int(rng.integers(2**31 - 1)), config.settings),
+        counterattack_disable=config.settings.counterattack_disable,
     )
     drawn: dict[str, float] = {}
     for name in KNOB_NAMES:
@@ -270,7 +262,7 @@ class Orders(NamedTuple):
     """One order per attacker (P, or R x P in a batch): its `group`, goal `area` (a nav area id, -1 for
     none), `route` (an index in the stage's routes, -1 for the shortest walk), `posture` (`POSTURE_*`; none is
     no order), `start_delay` (game seconds after the decision) and `sync_with` (a group the bot arrives with,
-    -1 for none)."""
+    -1 for none) and `utility` (`UTILITY_NONE`: smoke and explosive orders are masked off)."""
 
     group: Any
     area: Any
@@ -278,6 +270,7 @@ class Orders(NamedTuple):
     posture: Any
     start_delay: Any
     sync_with: Any
+    utility: Any
 
 
 def no_orders(players: int) -> Orders:
@@ -288,6 +281,7 @@ def no_orders(players: int) -> Orders:
         jnp.full(players, POSTURE_NONE, jnp.int32),
         jnp.zeros(players, jnp.float32),
         jnp.full(players, -1, jnp.int32),
+        jnp.full(players, UTILITY_NONE, jnp.int32),
     )
 
 
@@ -360,9 +354,23 @@ def goals_of(  # noqa: PLR0917
         jnp.where(jnp.isnan(_center(where, row)), 0.0, _center(where, row)),
         0.0,
     )
+    # Bots of a group that hold the same area take the areas near it in turn, nearest first.
+    same = (
+        holds[None, :]
+        & holds[:, None]
+        & (orders.group[None, :] == orders.group[:, None])
+        & (orders.area[None, :] == orders.area[:, None])
+    )
+    rank = jnp.tril(same, -1).sum(axis=1)
+    gap = jnp.linalg.norm(where.centers[None, :, :] - goal_at[:, None, :], axis=-1)
+    gap = jnp.where(jnp.isnan(gap), jnp.inf, gap)
+    near = gap <= HOLD_SPREAD
+    closest = jnp.argsort(gap, axis=1)
+    spot = jnp.take_along_axis(closest, (rank % jnp.maximum(near.sum(axis=1), 1))[:, None], axis=1)[:, 0]
+    hold_area = jnp.where(holds & has_area & near.any(axis=1), where.ids[spot], orders.area)
     return no_goals(players, width)._replace(
         kind=kind,
-        area=jnp.where((kind == MOVE_TO) | (kind == HOLD_ANGLE), orders.area, -1).astype(jnp.int32),
+        area=jnp.where(kind == MOVE_TO, orders.area, jnp.where(kind == HOLD_ANGLE, hold_area, -1)).astype(jnp.int32),
         point=point.astype(jnp.float32),
         waypoints=jnp.where(((kind == FOLLOW_ROUTE) | (kind == CLEAR_ROOM))[:, None], row, -1).astype(jnp.int32),
         count=jnp.where((kind == FOLLOW_ROUTE) | (kind == CLEAR_ROOM), count, 0).astype(jnp.int32),
@@ -373,25 +381,27 @@ def goals_of(  # noqa: PLR0917
 
 def depart_times(
     orders: Orders,
-    distance: np.ndarray[Any, Any],
+    travel: np.ndarray[Any, Any],
     now: float,
-    speed: float = MAX_SPEED,
+    jitter: np.ndarray[Any, Any] | None = None,
 ) -> np.ndarray[Any, Any]:
     """When each bot of one round leaves (game seconds, P): `now` plus its start delay, and for a bot that
-    syncs with a group, late enough that it arrives with the last bot of that group.
+    syncs with a group, late enough that it arrives with the last bot of that group, give or take its `jitter`
+    (P, seconds; never before `now`).
 
-    `distance` (P) is how far each bot has to go (straight-line to its goal area, an estimate)."""
+    `travel` (P) is how many seconds each bot walks to its goal area."""
     delay = np.asarray(orders.start_delay, np.float64)
     group, sync = np.asarray(orders.group), np.asarray(orders.sync_with)
     ordered = np.asarray(orders.posture) != POSTURE_NONE
-    travel = np.asarray(distance, np.float64) / speed
+    walk = np.asarray(travel, np.float64)
     leave = now + delay
-    arrive = leave + travel
+    arrive = leave + walk
     out = leave.copy()
+    shake = np.zeros(len(leave)) if jitter is None else np.asarray(jitter, np.float64)
     for b in range(len(leave)):
         members = ordered & (group == sync[b])
         if ordered[b] and sync[b] >= 0 and members.any():
-            out[b] = max(leave[b], arrive[members].max() - travel[b])
+            out[b] = max(leave[b], arrive[members].max() - walk[b] + shake[b], now)
     return out
 
 
@@ -479,6 +489,7 @@ def scripted_commander(
             jnp.full(players, jnp.where(has, POSTURE_AGGRESSIVE, POSTURE_NONE), jnp.int32),
             ((rank % group_size) * params.spacing_seconds).astype(jnp.float32),
             jnp.full(players, -1, jnp.int32),
+            jnp.full(players, UTILITY_NONE, jnp.int32),
         )
 
     def policy(obs: CommanderObs) -> Orders:
@@ -527,7 +538,9 @@ class Level2Env:
         self._decisions = 0
         self._next_replan = 0.0
         self._ordered_stage = np.full(config.rounds, -1, np.int32)
-        self._center_of = {a.id: a.center for a in self.sim_map.areas}
+        self._area_index = {a.id: i for i, a in enumerate(self.sim_map.areas)}
+        self._walk_seconds: dict[int, np.ndarray[Any, Any]] = {}
+        self._walk_graph = walk_graph(self.sim_map, "human")
         self._objectives = sum(st.objective is not None for st in self.sim_map.stages)
         self._reward = np.zeros((2, config.rounds), np.float64)
         self._last_stage = np.full(config.rounds, -1, np.int32)
@@ -626,17 +639,41 @@ class Level2Env:
         self._ordered_stage = stage
         changed = fresh[:, None] | np.any([n != o for n, o in zip(new, old, strict=True)], axis=0)
         depart = own[f"state.{team}.{len(names)}"].copy()
-        positions = np.asarray(self.batch.state["positions"])[:, players]
+        areas = self.batch.area_ids[:, players]
+        spread = self.episode.knobs.sync_jitter
         for r in range(rounds):
             if not changed[r].any():
                 continue
-            goal = np.array([self._center_of.get(int(a), (np.nan,) * 3) for a in new[1][r]], np.float64)
-            distance = np.nan_to_num(np.linalg.norm(goal - positions[r], axis=-1))
-            leave = depart_times(Orders(*(n[r] for n in new)), distance, self.time)
+            rng = np.random.default_rng(np.random.SeedSequence([self.seed, 3, self._decisions, r]))
+            jitter = rng.uniform(-spread, spread, len(players))
+            travel = self._travel(new[1][r], areas[r])
+            leave = depart_times(Orders(*(n[r] for n in new)), travel, self.time, jitter)
             depart[r] = np.where(changed[r], leave, depart[r])
+        new[Orders._fields.index("utility")] = np.full_like(new[Orders._fields.index("utility")], UTILITY_NONE)
         for k, value in enumerate(new):
             own[f"state.{team}.{k}"] = value.astype(old[k].dtype)
         own[f"state.{team}.{len(names)}"] = depart.astype(np.float32)
+
+    def _walk_to(self, goal: int) -> np.ndarray[Any, Any]:
+        """The seconds of the walk from each area (by index) to the goal area `goal` (an id); inf with none."""
+        if goal not in self._walk_seconds:
+            graph, count = self._walk_graph, len(self.sim_map.areas)
+            if goal in self._area_index and count:
+                back = csr_matrix((graph.seconds, (graph.target, graph.source)), shape=(count, count))
+                self._walk_seconds[goal] = dijkstra(back, directed=True, indices=self._area_index[goal])
+            else:
+                self._walk_seconds[goal] = np.full(count, np.inf)
+        return self._walk_seconds[goal]
+
+    def _travel(self, goals: np.ndarray[Any, Any], areas: np.ndarray[Any, Any]) -> np.ndarray[Any, Any]:
+        """The seconds each bot (at `areas`, nav ids) walks to its goal area; 0 for a bot with none or no walk."""
+        out = np.zeros(len(goals))
+        for b, (goal, here) in enumerate(zip(goals, areas, strict=True)):
+            seconds = self._walk_to(int(goal))
+            at = self._area_index.get(int(here))
+            if at is not None and np.isfinite(seconds[at]):
+                out[b] = seconds[at]
+        return out
 
     def standing_orders(self) -> Orders:
         """The orders the attackers hold now, R x P."""
@@ -656,11 +693,15 @@ class Level2Env:
         """One level-1 step (a decision step of the policies). Its outcomes go to the step's reward."""
         state = self.batch.state
         alive, done = np.asarray(state["alive"]).copy(), np.asarray(state["stages_done"]).copy()
+        counter = np.asarray(state["counterattack"]).copy()
         self.batch.step()
-        self.score_outcomes(alive, done)
+        self.score_outcomes(alive, done, counter)
 
-    def score_outcomes(self, alive: np.ndarray[Any, Any], done: np.ndarray[Any, Any]) -> None:
-        """Add the reward of what changed since `alive` (R x A) and `done` (stages taken, R) were read."""
+    def score_outcomes(
+        self, alive: np.ndarray[Any, Any], done: np.ndarray[Any, Any], counter: np.ndarray[Any, Any] | None = None
+    ) -> None:
+        """Add the reward of what changed since `alive` (R x A), `done` (stages taken, R) and `counter` (a
+        counterattack was on, R) were read."""
         state = self.batch.state
         died = alive & ~np.asarray(state["alive"])
         attackers = self.batch.team == self.attack_team
@@ -670,7 +711,12 @@ class Level2Env:
         objectives = np.maximum(now - done, 0)
         won = (now >= self._objectives) & (done < self._objectives) & (self._objectives > 0)
         w = self.config.reward
-        attack = w.objective * objectives + w.win * won + w.life * (taken - lost)
+        kept = np.zeros(len(done), bool)
+        if counter is not None:
+            # A counterattack that ended without the defenders retaking the objective.
+            retaken = np.asarray(self.batch.hook_state[2]["outcome"]) == _RETAKEN
+            kept = counter & ~np.asarray(state["counterattack"]) & ~retaken
+        attack = w.objective * objectives + w.kept * kept + w.win * won + w.life * (taken - lost)
         self._reward += np.stack([attack, -attack])
 
     def step(self, commander: CommanderPolicy | None = None) -> StepReward:
@@ -703,6 +749,7 @@ class Level2Env:
 
 __all__ = [
     "COMPOSITIONS",
+    "HOLD_SPREAD",
     "KNOB_NAMES",
     "LEVEL2_STAGES",
     "POSTURE_AGGRESSIVE",
@@ -711,6 +758,7 @@ __all__ = [
     "POSTURE_NONE",
     "POSTURE_OVERWATCH",
     "SETTING_NAMES",
+    "UTILITY_NONE",
     "CommanderKnobs",
     "CommanderObs",
     "CommanderPolicy",

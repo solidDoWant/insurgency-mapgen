@@ -8,12 +8,14 @@ from pathlib import Path
 from typing import Any
 
 import jax.numpy as jnp
+import networkx as nx
 import numpy as np
 import pytest
 
 from mapgen.sim.features import FeaturesError
 from mapgen.sim.jaxskills import CLEAR_ROOM, FOLLOW_ROUTE, HOLD_ANGLE, MOVE_TO, NO_GOAL, Goals
 from mapgen.sim.level2env import (
+    HOLD_SPREAD,
     KNOB_NAMES,
     LEVEL2_STAGES,
     POSTURE_AGGRESSIVE,
@@ -21,6 +23,7 @@ from mapgen.sim.level2env import (
     POSTURE_HOLD,
     POSTURE_NONE,
     POSTURE_OVERWATCH,
+    UTILITY_NONE,
     Level2Config,
     Level2Env,
     Orders,
@@ -32,6 +35,7 @@ from mapgen.sim.level2env import (
 )
 from mapgen.sim.map import SimMap
 from mapgen.sim.screen import load_sim_map
+from mapgen.sim.settings import SETTING_RANGES
 
 BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
 ONE = LEVEL2_STAGES[1]
@@ -90,12 +94,12 @@ def test_a_stage_with_no_cache_on_a_map_without_one_is_refused() -> None:
 
 
 def test_an_episode_samples_skills_settings_and_knobs_inside_their_ranges() -> None:
-    base = CONFIG.settings
     seen = set()
     for seed in range(40):
         ep = sample_episode(CONFIG, seed)
         seen.add(ep.composition)
-        assert 0.5 * base.capture_time - 1e-6 <= ep.settings.capture_time <= 1.5 * base.capture_time + 1e-6
+        for name, r in SETTING_RANGES.items():
+            assert r.low - 1e-6 <= getattr(ep.settings, name) <= r.high + 1e-6, name
         for name, (low, high) in CONFIG.knob_ranges.items():
             assert low - 1e-6 <= getattr(ep.knobs, name) <= high + 1e-6
         assert len(ep.skill) == 6
@@ -126,6 +130,7 @@ def _orders(
         _full(posture, jnp.int32),
         _full(delay, jnp.float32),
         _full(sync, jnp.int32),
+        _full(UTILITY_NONE, jnp.int32),
     )
 
 
@@ -204,28 +209,71 @@ def test_a_synced_group_leaves_so_that_it_arrives_with_the_group_it_names() -> N
         np.array([POSTURE_AGGRESSIVE] * 2),
         np.array([10.0, 0.0]),
         np.array([-1, 0]),
+        np.array([0, 0]),
     )
-    # Group 0 leaves at 100 + 10 and has 440 units to go at 220 per second: it arrives at 112.
-    # Group 1 has 220 to go (1 s), so it leaves at 111.
-    leave = depart_times(orders, np.array([440.0, 220.0]), 100.0, speed=220.0)
-    assert leave.tolist() == [110.0, 111.0]
+    # Group 0 leaves at 100 + 10 and walks 2 s: it arrives at 112. Group 1 walks 1 s, so it leaves at 111.
+    travel = np.array([2.0, 1.0])
+    assert depart_times(orders, travel, 100.0).tolist() == [110.0, 111.0]
     # A start delay later than the sync time is kept.
     late = orders._replace(start_delay=np.array([10.0, 30.0]))
-    assert depart_times(late, np.array([440.0, 220.0]), 100.0, speed=220.0).tolist() == [110.0, 130.0]
+    assert depart_times(late, travel, 100.0).tolist() == [110.0, 130.0]
+    # The jitter shifts only the synced bot.
+    assert depart_times(orders, travel, 100.0, np.array([0.5, -0.5])).tolist() == [110.0, 110.5]
+
+
+def test_the_walk_time_of_a_bot_to_its_goal_area_is_the_walk_tables() -> None:
+    env = Level2Env(_sim(), CONFIG, 4)
+    graph: nx.DiGraph[int] = nx.DiGraph()
+    for _, edge in env.sim_map.usable_edges("human"):
+        graph.add_edge(edge.source, edge.target, seconds=edge.seconds)
+    ids = sorted(a.id for a in env.sim_map.areas)
+    far = ids[-1]
+    here = np.array(ids[:3])
+    got = env._travel(np.full(3, far), here)
+    for b, area in enumerate(here):
+        expected = nx.shortest_path_length(graph, int(area), far, weight="seconds") if area != far else 0.0
+        assert got[b] == pytest.approx(expected)
+
+
+def test_a_hold_spreads_a_group_over_the_nearest_areas_to_its_goal() -> None:
+    sim = _sim()
+    centers = {a.id: np.asarray(a.center) for a in sim.areas}
+    near = {
+        x: sorted(
+            (i for i in centers if np.linalg.norm(centers[i] - centers[x]) <= HOLD_SPREAD),
+            key=lambda i: (np.linalg.norm(centers[i] - centers[x]), i),
+        )
+        for x in centers
+    }
+    goal = max(near, key=lambda x: len(near[x]))
+    assert len(near[goal]) >= 3
+    goals, _ = _goals(_orders(POSTURE_HOLD, area=goal))
+    assert [int(a) for a in goals.area] == near[goal][:3]
+    # Another group holding the same area starts again from the nearest.
+    mixed = _orders(POSTURE_HOLD, area=goal)._replace(group=jnp.asarray([[0, 1, 0]] * 2, jnp.int32))
+    goals, _ = _goals(mixed)
+    assert [int(a) for a in goals.area] == [near[goal][0], near[goal][0], near[goal][1]]
+
+
+def test_the_utility_order_is_masked_off() -> None:
+    env = Level2Env(_sim(), CONFIG, 4)
+    on = _orders(POSTURE_AGGRESSIVE, route=0)._replace(utility=_full(3, jnp.int32))
+    env.set_orders(on)
+    assert (np.asarray(env.standing_orders().utility) == UTILITY_NONE).all()
 
 
 def test_an_unchanged_order_keeps_its_start_time_and_a_changed_one_gets_a_new_one() -> None:
     env = Level2Env(_sim(), CONFIG, 4)
     env.set_orders(_orders(POSTURE_AGGRESSIVE, route=0, delay=5.0))
-    first = np.asarray(env.batch.hook_state[0][f"state.{env.attack_team}.6"]).copy()
+    first = np.asarray(env.batch.hook_state[0][f"state.{env.attack_team}.{len(Orders._fields)}"]).copy()
     assert np.allclose(first, 5.0)
     for _ in range(10):
         env.tick()
     env.set_orders(_orders(POSTURE_AGGRESSIVE, route=0, delay=5.0))
-    kept = np.asarray(env.batch.hook_state[0][f"state.{env.attack_team}.6"])
+    kept = np.asarray(env.batch.hook_state[0][f"state.{env.attack_team}.{len(Orders._fields)}"])
     assert np.allclose(kept, 5.0)
     env.set_orders(_orders(POSTURE_AGGRESSIVE, route=0, delay=7.0))
-    moved = np.asarray(env.batch.hook_state[0][f"state.{env.attack_team}.6"])
+    moved = np.asarray(env.batch.hook_state[0][f"state.{env.attack_team}.{len(Orders._fields)}"])
     assert np.allclose(moved, env.time + 7.0)
 
 
@@ -259,3 +307,21 @@ def test_the_group_limit_knob_puts_every_bot_on_one_route() -> None:
     knobs[:, KNOB_NAMES.index("max_groups")] = 1.0
     orders = scripted_commander(env.sim_map)(obs._replace(knobs=jnp.asarray(knobs)))
     assert (np.asarray(orders.group) == 0).all()
+
+
+def test_an_objective_kept_through_its_counterattack_is_rewarded_unless_retaken() -> None:
+    env = Level2Env(_sim(), CONFIG, 4)
+    env.tick()
+    state = env.batch.state
+    alive, done = np.asarray(state["alive"]).copy(), np.asarray(state["stages_done"]).copy()
+    counter = np.array([True, False])
+    env._reward[:] = 0.0
+    env.score_outcomes(alive, done, counter)
+    assert env._reward[0, 0] == pytest.approx(CONFIG.reward.kept)
+    assert env._reward[0, 1] == 0.0
+    assert (env._reward[1] == -env._reward[0]).all()
+    # The defenders retaking the objective ends the counterattack too, but it is not kept.
+    env._reward[:] = 0.0
+    env.batch.hook_state[2]["outcome"][0] = 2
+    env.score_outcomes(alive, done, counter)
+    assert env._reward[0, 0] == 0.0
