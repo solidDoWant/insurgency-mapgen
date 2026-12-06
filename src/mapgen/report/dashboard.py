@@ -20,6 +20,7 @@ from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError
 
 DASHBOARD_FILE: Final = "dashboard.html"
+VIDEO_SUFFIXES: Final = (".mp4", ".gif")
 REPLAY_SUFFIXES: Final = (".mp4", ".gif", ".npz")
 _SPECIAL_METRICS: Final = frozenset({"step", "rounds_per_minute", "workers", "stage"})
 _MAX_FILE_BYTES: Final = 256 * 1024 * 1024
@@ -126,6 +127,19 @@ def _listing(folder: Path, page_folder: Path, suffixes: tuple[str, ...] | None) 
     return [{"name": p.name, "link": _relative_link(p, page_folder)} for p in entries]
 
 
+def _with_videos(checkpoints: list[dict[str, str]], folder: Path, page_folder: Path) -> list[dict[str, str]]:
+    """Each checkpoint with the link of its replay video (`replays/<checkpoint stem>.mp4` or `.gif`), if any."""
+    for item in checkpoints:
+        item["video"] = ""
+        stem = item["name"].split(".", 1)[0]
+        for suffix in VIDEO_SUFFIXES:
+            video = folder / "replays" / f"{stem}{suffix}"
+            if video.is_file():
+                item["video"] = _relative_link(video, page_folder)
+                break
+    return checkpoints
+
+
 def _curve(rows: list[dict[str, Any]], key: str) -> dict[str, Any] | None:
     points = [(float(r["step"]), float(r[key])) for r in rows if _is_number(r.get(key))]
     if not points:
@@ -182,7 +196,7 @@ def dashboard_html(folder: Path, page_folder: Path | None = None) -> str:
         curves=curves,
         speed=speed,
         exams=_read_exams(folder),
-        checkpoints=_listing(folder / "checkpoints", where, None),
+        checkpoints=_with_videos(_listing(folder / "checkpoints", where, None), folder, where),
         replays=_listing(folder / "replays", where, REPLAY_SUFFIXES),
     )
 
