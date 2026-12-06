@@ -84,11 +84,14 @@ spec:
               memory: 12Gi
             limits:
               memory: 12Gi
+      # The run step drives every stage (one docker client and subshell each);
+      # at 256Mi a master run with ~12 stages crashed it (`jq: command not
+      # found`, docker client segfault) and lost the failing stage log.
       stepSpecs:
         - name: run
           computeResources:
             requests:
               cpu: 100m
-              memory: 256Mi
+              memory: 1Gi
             limits:
-              memory: 256Mi
+              memory: 1Gi
