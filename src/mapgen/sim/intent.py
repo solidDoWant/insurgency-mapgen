@@ -50,7 +50,8 @@ class Intent:
     `move_to` is a nav area to walk to (None stops), `move_point` a world point to walk to; `speed`
     asks for a speed in units per second, which level 0 cuts to the game's speed. `aim_at` is an agent
     id and `aim_point` a world point. `primitive` replaces the movement while it runs.
-    `reload` asks for a reload; level 0 starts one only when the gun allows it. `throw_kind` (one of
+    `reload` asks for a reload; level 0 starts one only when the gun allows it. `pickup` asks to pick up the
+    nearest dropped item in range (`mapgen.sim.jaxdrops`); it does nothing when drops are off. `throw_kind` (one of
     `mapgen.sim.explosive_use.KINDS`) and `throw_area` (a nav area) ask for an explosive of that kind
     on that area; they come together, and level 0 refuses a throw the bot cannot make.
     """
@@ -64,6 +65,7 @@ class Intent:
     speed: float | None = None
     primitive: Primitive | None = None
     reload: bool = False
+    pickup: bool = False
     throw_kind: str | None = None
     throw_area: int | None = None
 
@@ -80,6 +82,8 @@ class Intent:
         extra: dict[str, object] = {}
         if self.reload:
             extra["reload"] = True
+        if self.pickup:
+            extra["pickup"] = True
         if self.throw_kind is not None:
             extra["throw_kind"] = self.throw_kind
             extra["throw_area"] = self.throw_area
@@ -113,6 +117,8 @@ class Intent:
 
         if not isinstance(d.get("reload", False), bool):
             raise PolicyFormatError(f"{where}.reload: expected a boolean")
+        if not isinstance(d.get("pickup", False), bool):
+            raise PolicyFormatError(f"{where}.pickup: expected a boolean")
         throw_kind = d.get("throw_kind")
         if throw_kind is not None and not isinstance(throw_kind, str):
             raise PolicyFormatError(f"{where}.throw_kind: expected a string")
@@ -134,6 +140,7 @@ class Intent:
             speed=None if d.get("speed") is None else _number(d["speed"], f"{where}.speed"),
             primitive=primitive,
             reload=bool(d.get("reload", False)),
+            pickup=bool(d.get("pickup", False)),
             throw_kind=throw_kind,
             throw_area=opt_int("throw_area"),
         )
