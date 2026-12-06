@@ -41,7 +41,7 @@ import signal
 import sys
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Final
 
@@ -59,7 +59,9 @@ from mapgen.analyze.output import dumps
 from mapgen.sim import level0env
 from mapgen.sim.jaxmotor import IntentArrays, idle_intents
 from mapgen.sim.level0env import TARGET, Level0Config, Observation
+from mapgen.sim.level0exam import exam_config
 from mapgen.sim.micromaps import SPACING
+from mapgen.sim.regions import load_sources
 
 CHECKPOINT_DIR: Final = "checkpoints"
 REPLAY_DIR: Final = "replays"
@@ -116,6 +118,10 @@ class TrainConfig(BaseModel):
     log_every: int = Field(default=10, ge=1)
     exam_seed: int = 7
     exam_episodes: int = Field(default=32, ge=1)
+    # The corpus folder: when set, the PPO steps and the exams play regions of the stock maps, and only the
+    # behaviour-cloning warm-up plays micro-maps. Without it every step plays micro-maps.
+    corpus: str | None = None
+    region_count: int = Field(default=64, ge=1)
 
     @property
     def steps(self) -> int:
@@ -219,13 +225,25 @@ class Trainer:
         self.net = Level0Net(hidden=c.hidden, initial_log_std=c.initial_log_std)
         self.bc_optimizer = optax.chain(optax.clip_by_global_norm(c.max_grad_norm), optax.adam(c.learning_rate))
         self.ppo_optimizer = optax.chain(optax.clip_by_global_norm(c.max_grad_norm), optax.adam(c.ppo_learning_rate))
-        self.env = Level0Config(batch=c.rollout_episodes, episode_seconds=c.episode_seconds)
+        self.sources = None if c.corpus is None else load_sources(Path(c.corpus))
+        self.env = self._env(c.rollout_episodes)
         self.stop = threading.Event()
         self._bc_step = jax.jit(self._bc)
         self._ppo_step = jax.jit(self._ppo)
         self._act = jax.jit(lambda params, obs: _greedy(*self._apply(params, features(obs))[:2]))
         self._dataset: tuple[Any, Any, Any] | None = None
         self.episodes_per_minute: float | None = None
+
+    def _env(self, batch: int) -> Level0Config:
+        """The environment of PPO and the exams: regions of the stock maps when the run has a corpus."""
+        c = self.config
+        return Level0Config(
+            batch=batch,
+            episode_seconds=c.episode_seconds,
+            region_sources=self.sources,
+            region_count=c.region_count,
+            region_seed=c.seed,
+        )
 
     def _apply(self, params: Any, x: Any) -> tuple[Any, Any, Any, Any]:
         mean, logits, log_std, value = self.net.apply(params, x)  # type: ignore[misc]
@@ -374,7 +392,9 @@ class Trainer:
 
     def _play(self, policy: level0env.Policy, holdout: bool) -> level0env.Rollout:
         c = self.config
-        env = Level0Config(batch=c.exam_episodes, holdout=holdout, episode_seconds=c.episode_seconds)
+        env = replace(self._env(c.exam_episodes), holdout=holdout)
+        if holdout:
+            env = exam_config(env, "mixed", c.exam_episodes)
         return level0env.rollout(jax.random.key(c.exam_seed), env, policy)
 
     @staticmethod
