@@ -2128,12 +2128,27 @@ class StageWatchTest(unittest.TestCase):
 
     def test_superseded_runs_are_left_out_of_stage_times(self):
         runs = watch_run(0, 1, {"unit": 900})
-        runs[0]["conclusion"] = "skipped"
         for r in runs[1:]:
             r["conclusion"] = "skipped"
             r["output"]["title"] = "unit skipped"
             r["output"]["text"] = "superseded: superseded by abc"
         self.assertIsNone(s.stage_watch.stage_times(runs))
+
+    def test_slow_stage_is_found_when_the_newest_runs_are_superseded(self):
+        w, _ = self.watch([(100, 710)] * 5)
+        shas = [f"{i:040x}" for i in range(10)]
+        runs = {}
+        for i, sha in enumerate(shas):
+            full = watch_run(i, 1 + 12 * i, {"unit": 100, "sim": 710})
+            if i < 5:
+                for r in full[1:]:
+                    r["conclusion"] = "skipped"
+                    r["output"]["title"] = r["name"].removeprefix(s.stage_watch.STAGE_PREFIX) + " skipped"
+            runs[sha] = full
+        self.gh.master, self.gh.runs = shas, runs
+        w.step()
+        self.assertEqual(len(self.filed), 1)
+        self.assertIn("Stage `sim`: median 710 s", self.filed[0][1])
 
     def test_a_median_of_exactly_300_seconds_is_not_slow(self):
         w, _ = self.watch([(300, 100)] * 5)
