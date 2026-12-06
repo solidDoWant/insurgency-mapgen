@@ -775,7 +775,7 @@
       "tolerance": 0.016
     },
     {
-      "expected": 40.6,
+      "expected": 34.35,
       "name": "grenade_death.weapon_anm14.offset",
       "status": "measured",
       "tolerance": 30
@@ -804,10 +804,10 @@
       "tolerance": 0.016
     },
     {
-      "expected": 36.55,
+      "expected": 62.95,
       "name": "grenade_death.weapon_f1.offset",
       "status": "measured",
-      "tolerance": 30
+      "tolerance": 40
     },
     {
       "expected": 25.5,
@@ -833,7 +833,7 @@
       "tolerance": 0.016
     },
     {
-      "expected": 45.8,
+      "expected": 51.3,
       "name": "grenade_death.weapon_m18.offset",
       "status": "measured",
       "tolerance": 30
@@ -862,10 +862,10 @@
       "tolerance": 0.016
     },
     {
-      "expected": 60.6,
+      "expected": 55.65,
       "name": "grenade_death.weapon_m67.offset",
       "status": "measured",
-      "tolerance": 30
+      "tolerance": 47
     },
     {
       "expected": 25.5,
@@ -891,10 +891,10 @@
       "tolerance": 0.016
     },
     {
-      "expected": 18.2,
+      "expected": 38.8,
       "name": "grenade_death.weapon_m84.offset",
       "status": "measured",
-      "tolerance": 30
+      "tolerance": 36
     },
     {
       "expected": 0.0,

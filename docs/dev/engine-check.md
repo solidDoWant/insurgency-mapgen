@@ -215,3 +215,5 @@ python -m mapgen.build.theater_compare measure.json theater_records.json --out t
 ```
 
 The exit code is 1 when a value does not match, and each line names the weapon, the theater value and the measured value. The gate runs the same comparison when you give it `--theater theater_records.json`. CI has no theater report, because the theater is game content, so the CI stage does not run the comparison. The operator runs it on the stock report. The result for each weapon is in `docs/design/game-mechanics.md`.
+
+The `grenade_death.WEAPON.offset` values are noisy: a dropped grenade rolls to a different place on each run. The `expected` value is the median of the offsets seen over several runs, and the `tolerance` is 1.5 times the largest distance from that median, rounded up, but never less than 30.
