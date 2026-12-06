@@ -1,0 +1,2347 @@
+{
+ "events": [
+  {
+   "bot": 0,
+   "tick": 12,
+   "type": "shot"
+  },
+  {
+   "bot": 0,
+   "tick": 12,
+   "type": "hit"
+  },
+  {
+   "bot": 0,
+   "tick": 20,
+   "type": "reload"
+  },
+  {
+   "bot": 1,
+   "tick": 46,
+   "type": "death"
+  },
+  {
+   "bot": 0,
+   "tick": 40,
+   "type": "capture"
+  }
+ ],
+ "fields": [
+  "position",
+  "aim",
+  "target",
+  "action",
+  "policy_value",
+  "policy_top_actions",
+  "policy_entropy"
+ ],
+ "resim": {
+  "max_keyframe_error": 0.1,
+  "status": "ok",
+  "tolerance": 1.0
+ },
+ "schema": "episode-full/1",
+ "stage": "level0-moving-targets",
+ "ticks": [
+  [
+   {
+    "action": 0,
+    "aim": 0,
+    "policy_entropy": 1.1,
+    "policy_top_actions": [
+     [
+      0,
+      0.6
+     ],
+     [
+      1,
+      0.3
+     ]
+    ],
+    "policy_value": 2.0,
+    "position": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "target": "enemy-0"
+   },
+   {
+    "action": 1,
+    "aim": 90,
+    "policy_entropy": 1.1,
+    "policy_top_actions": [
+     [
+      1,
+      0.6
+     ],
+     [
+      2,
+      0.3
+     ]
+    ],
+    "policy_value": 2.0,
+    "position": [
+     100.0,
+     50.0,
+     0.0
+    ],
+    "target": "enemy-1"
+   }
+  ],
+  [
+   {
+    "action": 0,
+    "aim": 7,
+    "policy_entropy": 1.09,
+    "policy_top_actions": [
+     [
+      0,
+      0.6
+     ],
+     [
+      1,
+      0.3
+     ]
+    ],
+    "policy_value": 2.05,
+    "position": [
+     4.0,
+     1.987,
+     0.0
+    ],
+    "target": "enemy-0"
+   },
+   {
+    "action": 1,
+    "aim": 97,
+    "policy_entropy": 1.09,
+    "policy_top_actions": [
+     [
+      1,
+      0.6
+     ],
+     [
+      2,
+      0.3
+     ]
+    ],
+    "policy_value": 2.05,
+    "position": [
+     104.0,
+     51.987,
+     0.0
+    ],
+    "target": "enemy-1"
+   }
+  ],
+  [
+   {
+    "action": 0,
+    "aim": 14,
+    "policy_entropy": 1.08,
+    "policy_top_actions": [
+     [
+      0,
+      0.6
+     ],
+     [
+      1,
+      0.3
+     ]
+    ],
+    "policy_value": 2.1,
+    "position": [
+     8.0,
+     3.894,
+     0.0
+    ],
+    "target": "enemy-0"
+   },
+   {
+    "action": 1,
+    "aim": 104,
+    "policy_entropy": 1.08,
+    "policy_top_actions": [
+     [
+      1,
+      0.6
+     ],
+     [
+      2,
+      0.3
+     ]
+    ],
+    "policy_value": 2.1,
+    "position": [
+     108.0,
+     53.894,
+     0.0
+    ],
+    "target": "enemy-1"
+   }
+  ],
+  [
+   {
+    "action": 0,
+    "aim": 21,
+    "policy_entropy": 1.07,
+    "policy_top_actions": [
+     [
+      0,
+      0.6
+     ],
+     [
+      1,
+      0.3
+     ]
+    ],
+    "policy_value": 2.15,
+    "position": [
+     12.0,
+     5.646,
+     0.0
+    ],
+    "target": "enemy-0"
+   },
+   {
+    "action": 1,
+    "aim": 111,
+    "policy_entropy": 1.07,
+    "policy_top_actions": [
+     [
+      1,
+      0.6
+     ],
+     [
+      2,
+      0.3
+     ]
+    ],
+    "policy_value": 2.15,
+    "position": [
+     112.0,
+     55.646,
+     0.0
+    ],
+    "target": "enemy-1"
+   }
+  ],
+  [
+   {
+    "action": 0,
+    "aim": 28,
+    "policy_entropy": 1.06,
+    "policy_top_actions": [
+     [
+      0,
+      0.6
+     ],
+     [
+      1,
+      0.3
+     ]
+    ],
+    "policy_value": 2.2,
+    "position": [
+     16.0,
+     7.174,
+     0.0
+    ],
+    "target": "enemy-0"
+   },
+   {
+    "action": 1,
+    "aim": 118,
+    "policy_entropy": 1.06,
+    "policy_top_actions": [
+     [
+      1,
+      0.6
+     ],
+     [
+      2,
+      0.3
+     ]
+    ],
+    "policy_value": 2.2,
+    "position": [
+     116.0,
+     57.174,
+     0.0
+    ],
+    "target": "enemy-1"
+   }
+  ],
+  [
+   {
+    "action": 1,
+    "aim": 35,
+    "policy_entropy": 1.05,
+    "policy_top_actions": [
+     [
+      1,
+      0.6
+     ],
+     [
+      2,
+      0.3
+     ]
+    ],
+    "policy_value": 2.25,
+    "position": [
+     20.0,
+     8.415,
+     0.0
+    ],
+    "target": "enemy-0"
+   },
+   {
+    "action": 2,
+    "aim": 125,
+    "policy_entropy": 1.05,
+    "policy_top_actions": [
+     [
+      2,
+      0.6
+     ],
+     [
+      3,
+      0.3
+     ]
+    ],
+    "policy_value": 2.25,
+    "position": [
+     120.0,
+     58.415,
+     0.0
+    ],
+    "target": "enemy-1"
+   }
+  ],
+  [
+   {
+    "action": 1,
+    "aim": 42,
+    "policy_entropy": 1.04,
+    "policy_top_actions": [
+     [
+      1,
+      0.6
+     ],
+     [
+      2,
+      0.3
+     ]
+    ],
+    "policy_value": 2.3,
+    "position": [
+     24.0,
+     9.32,
+     0.0
+    ],
+    "target": "enemy-0"
+   },
+   {
+    "action": 2,
+    "aim": 132,
+    "policy_entropy": 1.04,
+    "policy_top_actions": [
+     [
+      2,
+      0.6
+     ],
+     [
+      3,
+      0.3
+     ]
+    ],
+    "policy_value": 2.3,
+    "position": [
+     124.0,
+     59.32,
+     0.0
+    ],
+    "target": "enemy-1"
+   }
+  ],
+  [
+   {
+    "action": 1,
+    "aim": 49,
+    "policy_entropy": 1.03,
+    "policy_top_actions": [
+     [
+      1,
+      0.6
+     ],
+     [
+      2,
+      0.3
+     ]
+    ],
+    "policy_value": 2.35,
+    "position": [
+     28.0,
+     9.854,
+     0.0
+    ],
+    "target": "enemy-0"
+   },
+   {
+    "action": 2,
+    "aim": 139,
+    "policy_entropy": 1.03,
+    "policy_top_actions": [
+     [
+      2,
+      0.6
+     ],
+     [
+      3,
+      0.3
+     ]
+    ],
+    "policy_value": 2.35,
+    "position": [
+     128.0,
+     59.854,
+     0.0
+    ],
+    "target": "enemy-1"
+   }
+  ],
+  [
+   {
+    "action": 1,
+    "aim": 56,
+    "policy_entropy": 1.02,
+    "policy_top_actions": [
+     [
+      1,
+      0.6
+     ],
+     [
+      2,
+      0.3
+     ]
+    ],
+    "policy_value": 2.4,
+    "position": [
+     32.0,
+     9.996,
+     0.0
+    ],
+    "target": "enemy-0"
+   },
+   {
+    "action": 2,
+    "aim": 146,
+    "policy_entropy": 1.02,
+    "policy_top_actions": [
+     [
+      2,
+      0.6
+     ],
+     [
+      3,
+      0.3
+     ]
+    ],
+    "policy_value": 2.4,
+    "position": [
+     132.0,
+     59.996,
+     0.0
+    ],
+    "target": "enemy-1"
+   }
+  ],
+  [
+   {
+    "action": 1,
+    "aim": 63,
+    "policy_entropy": 1.01,
+    "policy_top_actions": [
+     [
+      1,
+      0.6
+     ],
+     [
+      2,
+      0.3
+     ]
+    ],
+    "policy_value": 2.45,
+    "position": [
+     36.0,
+     9.738,
+     0.0
+    ],
+    "target": "enemy-0"
+   },
+   {
+    "action": 2,
+    "aim": 153,
+    "policy_entropy": 1.01,
+    "policy_top_actions": [
+     [
+      2,
+      0.6
+     ],
+     [
+      3,
+      0.3
+     ]
+    ],
+    "policy_value": 2.45,
+    "position": [
+     136.0,
+     59.738,
+     0.0
+    ],
+    "target": "enemy-1"
+   }
+  ],
+  [
+   {
+    "action": 2,
+    "aim": 70,
+    "policy_entropy": 1.0,
+    "policy_top_actions": [
+     [
+      2,
+      0.6
+     ],
+     [
+      3,
+      0.3
+     ]
+    ],
+    "policy_value": 2.5,
+    "position": [
+     40.0,
+     9.093,
+     0.0
+    ],
+    "target": "enemy-0"
+   },
+   {
+    "action": 3,
+    "aim": 160,
+    "policy_entropy": 1.0,
+    "policy_top_actions": [
+     [
+      3,
+      0.6
+     ],
+     [
+      0,
+      0.3
+     ]
+    ],
+    "policy_value": 2.5,
+    "position": [
+     140.0,
+     59.093,
+     0.0
+    ],
+    "target": "enemy-1"
+   }
+  ],
+  [
+   {
+    "action": 2,
+    "aim": 77,
+    "policy_entropy": 0.99,
+    "policy_top_actions": [
+     [
+      2,
+      0.6
+     ],
+     [
+      3,
+      0.3
+     ]
+    ],
+    "policy_value": 2.55,
+    "position": [
+     44.0,
+     8.085,
+     0.0
+    ],
+    "target": "enemy-0"
+   },
+   {
+    "action": 3,
+    "aim": 167,
+    "policy_entropy": 0.99,
+    "policy_top_actions": [
+     [
+      3,
+      0.6
+     ],
+     [
+      0,
+      0.3
+     ]
+    ],
+    "policy_value": 2.55,
+    "position": [
+     144.0,
+     58.085,
+     0.0
+    ],
+    "target": "enemy-1"
+   }
+  ],
+  [
+   {
+    "action": 2,
+    "aim": 84,
+    "policy_entropy": 0.98,
+    "policy_top_actions": [
+     [
+      2,
+      0.6
+     ],
+     [
+      3,
+      0.3
+     ]
+    ],
+    "policy_value": 2.6,
+    "position": [
+     48.0,
+     6.755,
+     0.0
+    ],
+    "target": "enemy-0"
+   },
+   {
+    "action": 3,
+    "aim": 174,
+    "policy_entropy": 0.98,
+    "policy_top_actions": [
+     [
+      3,
+      0.6
+     ],
+     [
+      0,
+      0.3
+     ]
+    ],
+    "policy_value": 2.6,
+    "position": [
+     148.0,
+     56.755,
+     0.0
+    ],
+    "target": "enemy-1"
+   }
+  ],
+  [
+   {
+    "action": 2,
+    "aim": 91,
+    "policy_entropy": 0.97,
+    "policy_top_actions": [
+     [
+      2,
+      0.6
+     ],
+     [
+      3,
+      0.3
+     ]
+    ],
+    "policy_value": 2.65,
+    "position": [
+     52.0,
+     5.155,
+     0.0
+    ],
+    "target": "enemy-0"
+   },
+   {
+    "action": 3,
+    "aim": 181,
+    "policy_entropy": 0.97,
+    "policy_top_actions": [
+     [
+      3,
+      0.6
+     ],
+     [
+      0,
+      0.3
+     ]
+    ],
+    "policy_value": 2.65,
+    "position": [
+     152.0,
+     55.155,
+     0.0
+    ],
+    "target": "enemy-1"
+   }
+  ],
+  [
+   {
+    "action": 2,
+    "aim": 98,
+    "policy_entropy": 0.96,
+    "policy_top_actions": [
+     [
+      2,
+      0.6
+     ],
+     [
+      3,
+      0.3
+     ]
+    ],
+    "policy_value": 2.7,
+    "position": [
+     56.0,
+     3.35,
+     0.0
+    ],
+    "target": "enemy-0"
+   },
+   {
+    "action": 3,
+    "aim": 188,
+    "policy_entropy": 0.96,
+    "policy_top_actions": [
+     [
+      3,
+      0.6
+     ],
+     [
+      0,
+      0.3
+     ]
+    ],
+    "policy_value": 2.7,
+    "position": [
+     156.0,
+     53.35,
+     0.0
+    ],
+    "target": "enemy-1"
+   }
+  ],
+  [
+   {
+    "action": 3,
+    "aim": 105,
+    "policy_entropy": 0.95,
+    "policy_top_actions": [
+     [
+      3,
+      0.6
+     ],
+     [
+      0,
+      0.3
+     ]
+    ],
+    "policy_value": 2.75,
+    "position": [
+     60.0,
+     1.411,
+     0.0
+    ],
+    "target": "enemy-0"
+   },
+   {
+    "action": 0,
+    "aim": 195,
+    "policy_entropy": 0.95,
+    "policy_top_actions": [
+     [
+      0,
+      0.6
+     ],
+     [
+      1,
+      0.3
+     ]
+    ],
+    "policy_value": 2.75,
+    "position": [
+     160.0,
+     51.411,
+     0.0
+    ],
+    "target": "enemy-1"
+   }
+  ],
+  [
+   {
+    "action": 3,
+    "aim": 112,
+    "policy_entropy": 0.94,
+    "policy_top_actions": [
+     [
+      3,
+      0.6
+     ],
+     [
+      0,
+      0.3
+     ]
+    ],
+    "policy_value": 2.8,
+    "position": [
+     64.0,
+     -0.584,
+     0.0
+    ],
+    "target": "enemy-0"
+   },
+   {
+    "action": 0,
+    "aim": 202,
+    "policy_entropy": 0.94,
+    "policy_top_actions": [
+     [
+      0,
+      0.6
+     ],
+     [
+      1,
+      0.3
+     ]
+    ],
+    "policy_value": 2.8,
+    "position": [
+     164.0,
+     49.416,
+     0.0
+    ],
+    "target": "enemy-1"
+   }
+  ],
+  [
+   {
+    "action": 3,
+    "aim": 119,
+    "policy_entropy": 0.93,
+    "policy_top_actions": [
+     [
+      3,
+      0.6
+     ],
+     [
+      0,
+      0.3
+     ]
+    ],
+    "policy_value": 2.85,
+    "position": [
+     68.0,
+     -2.555,
+     0.0
+    ],
+    "target": "enemy-0"
+   },
+   {
+    "action": 0,
+    "aim": 209,
+    "policy_entropy": 0.93,
+    "policy_top_actions": [
+     [
+      0,
+      0.6
+     ],
+     [
+      1,
+      0.3
+     ]
+    ],
+    "policy_value": 2.85,
+    "position": [
+     168.0,
+     47.445,
+     0.0
+    ],
+    "target": "enemy-1"
+   }
+  ],
+  [
+   {
+    "action": 3,
+    "aim": 126,
+    "policy_entropy": 0.92,
+    "policy_top_actions": [
+     [
+      3,
+      0.6
+     ],
+     [
+      0,
+      0.3
+     ]
+    ],
+    "policy_value": 2.9,
+    "position": [
+     72.0,
+     -4.425,
+     0.0
+    ],
+    "target": "enemy-0"
+   },
+   {
+    "action": 0,
+    "aim": 216,
+    "policy_entropy": 0.92,
+    "policy_top_actions": [
+     [
+      0,
+      0.6
+     ],
+     [
+      1,
+      0.3
+     ]
+    ],
+    "policy_value": 2.9,
+    "position": [
+     172.0,
+     45.575,
+     0.0
+    ],
+    "target": "enemy-1"
+   }
+  ],
+  [
+   {
+    "action": 3,
+    "aim": 133,
+    "policy_entropy": 0.91,
+    "policy_top_actions": [
+     [
+      3,
+      0.6
+     ],
+     [
+      0,
+      0.3
+     ]
+    ],
+    "policy_value": 2.95,
+    "position": [
+     76.0,
+     -6.119,
+     0.0
+    ],
+    "target": "enemy-0"
+   },
+   {
+    "action": 0,
+    "aim": 223,
+    "policy_entropy": 0.91,
+    "policy_top_actions": [
+     [
+      0,
+      0.6
+     ],
+     [
+      1,
+      0.3
+     ]
+    ],
+    "policy_value": 2.95,
+    "position": [
+     176.0,
+     43.881,
+     0.0
+    ],
+    "target": "enemy-1"
+   }
+  ],
+  [
+   {
+    "action": 0,
+    "aim": 140,
+    "policy_entropy": 0.9,
+    "policy_top_actions": [
+     [
+      0,
+      0.6
+     ],
+     [
+      1,
+      0.3
+     ]
+    ],
+    "policy_value": 3.0,
+    "position": [
+     80.0,
+     -7.568,
+     0.0
+    ],
+    "target": "enemy-0"
+   },
+   {
+    "action": 1,
+    "aim": 230,
+    "policy_entropy": 0.9,
+    "policy_top_actions": [
+     [
+      1,
+      0.6
+     ],
+     [
+      2,
+      0.3
+     ]
+    ],
+    "policy_value": 3.0,
+    "position": [
+     180.0,
+     42.432,
+     0.0
+    ],
+    "target": "enemy-1"
+   }
+  ],
+  [
+   {
+    "action": 0,
+    "aim": 147,
+    "policy_entropy": 0.89,
+    "policy_top_actions": [
+     [
+      0,
+      0.6
+     ],
+     [
+      1,
+      0.3
+     ]
+    ],
+    "policy_value": 3.05,
+    "position": [
+     84.0,
+     -8.716,
+     0.0
+    ],
+    "target": "enemy-0"
+   },
+   {
+    "action": 1,
+    "aim": 237,
+    "policy_entropy": 0.89,
+    "policy_top_actions": [
+     [
+      1,
+      0.6
+     ],
+     [
+      2,
+      0.3
+     ]
+    ],
+    "policy_value": 3.05,
+    "position": [
+     184.0,
+     41.284,
+     0.0
+    ],
+    "target": "enemy-1"
+   }
+  ],
+  [
+   {
+    "action": 0,
+    "aim": 154,
+    "policy_entropy": 0.88,
+    "policy_top_actions": [
+     [
+      0,
+      0.6
+     ],
+     [
+      1,
+      0.3
+     ]
+    ],
+    "policy_value": 3.1,
+    "position": [
+     88.0,
+     -9.516,
+     0.0
+    ],
+    "target": "enemy-0"
+   },
+   {
+    "action": 1,
+    "aim": 244,
+    "policy_entropy": 0.88,
+    "policy_top_actions": [
+     [
+      1,
+      0.6
+     ],
+     [
+      2,
+      0.3
+     ]
+    ],
+    "policy_value": 3.1,
+    "position": [
+     188.0,
+     40.484,
+     0.0
+    ],
+    "target": "enemy-1"
+   }
+  ],
+  [
+   {
+    "action": 0,
+    "aim": 161,
+    "policy_entropy": 0.87,
+    "policy_top_actions": [
+     [
+      0,
+      0.6
+     ],
+     [
+      1,
+      0.3
+     ]
+    ],
+    "policy_value": 3.15,
+    "position": [
+     92.0,
+     -9.937,
+     0.0
+    ],
+    "target": "enemy-0"
+   },
+   {
+    "action": 1,
+    "aim": 251,
+    "policy_entropy": 0.87,
+    "policy_top_actions": [
+     [
+      1,
+      0.6
+     ],
+     [
+      2,
+      0.3
+     ]
+    ],
+    "policy_value": 3.15,
+    "position": [
+     192.0,
+     40.063,
+     0.0
+    ],
+    "target": "enemy-1"
+   }
+  ],
+  [
+   {
+    "action": 0,
+    "aim": 168,
+    "policy_entropy": 0.86,
+    "policy_top_actions": [
+     [
+      0,
+      0.6
+     ],
+     [
+      1,
+      0.3
+     ]
+    ],
+    "policy_value": 3.2,
+    "position": [
+     96.0,
+     -9.962,
+     0.0
+    ],
+    "target": "enemy-0"
+   },
+   {
+    "action": 1,
+    "aim": 258,
+    "policy_entropy": 0.86,
+    "policy_top_actions": [
+     [
+      1,
+      0.6
+     ],
+     [
+      2,
+      0.3
+     ]
+    ],
+    "policy_value": 3.2,
+    "position": [
+     196.0,
+     40.038,
+     0.0
+    ],
+    "target": "enemy-1"
+   }
+  ],
+  [
+   {
+    "action": 1,
+    "aim": 175,
+    "policy_entropy": 0.85,
+    "policy_top_actions": [
+     [
+      1,
+      0.6
+     ],
+     [
+      2,
+      0.3
+     ]
+    ],
+    "policy_value": 3.25,
+    "position": [
+     100.0,
+     -9.589,
+     0.0
+    ],
+    "target": "enemy-0"
+   },
+   {
+    "action": 2,
+    "aim": 265,
+    "policy_entropy": 0.85,
+    "policy_top_actions": [
+     [
+      2,
+      0.6
+     ],
+     [
+      3,
+      0.3
+     ]
+    ],
+    "policy_value": 3.25,
+    "position": [
+     200.0,
+     40.411,
+     0.0
+    ],
+    "target": "enemy-1"
+   }
+  ],
+  [
+   {
+    "action": 1,
+    "aim": 182,
+    "policy_entropy": 0.84,
+    "policy_top_actions": [
+     [
+      1,
+      0.6
+     ],
+     [
+      2,
+      0.3
+     ]
+    ],
+    "policy_value": 3.3,
+    "position": [
+     104.0,
+     -8.835,
+     0.0
+    ],
+    "target": "enemy-0"
+   },
+   {
+    "action": 2,
+    "aim": 272,
+    "policy_entropy": 0.84,
+    "policy_top_actions": [
+     [
+      2,
+      0.6
+     ],
+     [
+      3,
+      0.3
+     ]
+    ],
+    "policy_value": 3.3,
+    "position": [
+     204.0,
+     41.165,
+     0.0
+    ],
+    "target": "enemy-1"
+   }
+  ],
+  [
+   {
+    "action": 1,
+    "aim": 189,
+    "policy_entropy": 0.83,
+    "policy_top_actions": [
+     [
+      1,
+      0.6
+     ],
+     [
+      2,
+      0.3
+     ]
+    ],
+    "policy_value": 3.35,
+    "position": [
+     108.0,
+     -7.728,
+     0.0
+    ],
+    "target": "enemy-0"
+   },
+   {
+    "action": 2,
+    "aim": 279,
+    "policy_entropy": 0.83,
+    "policy_top_actions": [
+     [
+      2,
+      0.6
+     ],
+     [
+      3,
+      0.3
+     ]
+    ],
+    "policy_value": 3.35,
+    "position": [
+     208.0,
+     42.272,
+     0.0
+    ],
+    "target": "enemy-1"
+   }
+  ],
+  [
+   {
+    "action": 1,
+    "aim": 196,
+    "policy_entropy": 0.82,
+    "policy_top_actions": [
+     [
+      1,
+      0.6
+     ],
+     [
+      2,
+      0.3
+     ]
+    ],
+    "policy_value": 3.4,
+    "position": [
+     112.0,
+     -6.313,
+     0.0
+    ],
+    "target": "enemy-0"
+   },
+   {
+    "action": 2,
+    "aim": 286,
+    "policy_entropy": 0.82,
+    "policy_top_actions": [
+     [
+      2,
+      0.6
+     ],
+     [
+      3,
+      0.3
+     ]
+    ],
+    "policy_value": 3.4,
+    "position": [
+     212.0,
+     43.687,
+     0.0
+    ],
+    "target": "enemy-1"
+   }
+  ],
+  [
+   {
+    "action": 1,
+    "aim": 203,
+    "policy_entropy": 0.81,
+    "policy_top_actions": [
+     [
+      1,
+      0.6
+     ],
+     [
+      2,
+      0.3
+     ]
+    ],
+    "policy_value": 3.45,
+    "position": [
+     116.0,
+     -4.646,
+     0.0
+    ],
+    "target": "enemy-0"
+   },
+   {
+    "action": 2,
+    "aim": 293,
+    "policy_entropy": 0.81,
+    "policy_top_actions": [
+     [
+      2,
+      0.6
+     ],
+     [
+      3,
+      0.3
+     ]
+    ],
+    "policy_value": 3.45,
+    "position": [
+     216.0,
+     45.354,
+     0.0
+    ],
+    "target": "enemy-1"
+   }
+  ],
+  [
+   {
+    "action": 2,
+    "aim": 210,
+    "policy_entropy": 0.8,
+    "policy_top_actions": [
+     [
+      2,
+      0.6
+     ],
+     [
+      3,
+      0.3
+     ]
+    ],
+    "policy_value": 3.5,
+    "position": [
+     120.0,
+     -2.794,
+     0.0
+    ],
+    "target": "enemy-0"
+   },
+   {
+    "action": 3,
+    "aim": 300,
+    "policy_entropy": 0.8,
+    "policy_top_actions": [
+     [
+      3,
+      0.6
+     ],
+     [
+      0,
+      0.3
+     ]
+    ],
+    "policy_value": 3.5,
+    "position": [
+     220.0,
+     47.206,
+     0.0
+    ],
+    "target": "enemy-1"
+   }
+  ],
+  [
+   {
+    "action": 2,
+    "aim": 217,
+    "policy_entropy": 0.79,
+    "policy_top_actions": [
+     [
+      2,
+      0.6
+     ],
+     [
+      3,
+      0.3
+     ]
+    ],
+    "policy_value": 3.55,
+    "position": [
+     124.0,
+     -0.831,
+     0.0
+    ],
+    "target": "enemy-0"
+   },
+   {
+    "action": 3,
+    "aim": 307,
+    "policy_entropy": 0.79,
+    "policy_top_actions": [
+     [
+      3,
+      0.6
+     ],
+     [
+      0,
+      0.3
+     ]
+    ],
+    "policy_value": 3.55,
+    "position": [
+     224.0,
+     49.169,
+     0.0
+    ],
+    "target": "enemy-1"
+   }
+  ],
+  [
+   {
+    "action": 2,
+    "aim": 224,
+    "policy_entropy": 0.78,
+    "policy_top_actions": [
+     [
+      2,
+      0.6
+     ],
+     [
+      3,
+      0.3
+     ]
+    ],
+    "policy_value": 3.6,
+    "position": [
+     128.0,
+     1.165,
+     0.0
+    ],
+    "target": "enemy-0"
+   },
+   {
+    "action": 3,
+    "aim": 314,
+    "policy_entropy": 0.78,
+    "policy_top_actions": [
+     [
+      3,
+      0.6
+     ],
+     [
+      0,
+      0.3
+     ]
+    ],
+    "policy_value": 3.6,
+    "position": [
+     228.0,
+     51.165,
+     0.0
+    ],
+    "target": "enemy-1"
+   }
+  ],
+  [
+   {
+    "action": 2,
+    "aim": 231,
+    "policy_entropy": 0.77,
+    "policy_top_actions": [
+     [
+      2,
+      0.6
+     ],
+     [
+      3,
+      0.3
+     ]
+    ],
+    "policy_value": 3.65,
+    "position": [
+     132.0,
+     3.115,
+     0.0
+    ],
+    "target": "enemy-0"
+   },
+   {
+    "action": 3,
+    "aim": 321,
+    "policy_entropy": 0.77,
+    "policy_top_actions": [
+     [
+      3,
+      0.6
+     ],
+     [
+      0,
+      0.3
+     ]
+    ],
+    "policy_value": 3.65,
+    "position": [
+     232.0,
+     53.115,
+     0.0
+    ],
+    "target": "enemy-1"
+   }
+  ],
+  [
+   {
+    "action": 2,
+    "aim": 238,
+    "policy_entropy": 0.76,
+    "policy_top_actions": [
+     [
+      2,
+      0.6
+     ],
+     [
+      3,
+      0.3
+     ]
+    ],
+    "policy_value": 3.7,
+    "position": [
+     136.0,
+     4.941,
+     0.0
+    ],
+    "target": "enemy-0"
+   },
+   {
+    "action": 3,
+    "aim": 328,
+    "policy_entropy": 0.76,
+    "policy_top_actions": [
+     [
+      3,
+      0.6
+     ],
+     [
+      0,
+      0.3
+     ]
+    ],
+    "policy_value": 3.7,
+    "position": [
+     236.0,
+     54.941,
+     0.0
+    ],
+    "target": "enemy-1"
+   }
+  ],
+  [
+   {
+    "action": 3,
+    "aim": 245,
+    "policy_entropy": 0.75,
+    "policy_top_actions": [
+     [
+      3,
+      0.6
+     ],
+     [
+      0,
+      0.3
+     ]
+    ],
+    "policy_value": 3.75,
+    "position": [
+     140.0,
+     6.57,
+     0.0
+    ],
+    "target": "enemy-0"
+   },
+   {
+    "action": 0,
+    "aim": 335,
+    "policy_entropy": 0.75,
+    "policy_top_actions": [
+     [
+      0,
+      0.6
+     ],
+     [
+      1,
+      0.3
+     ]
+    ],
+    "policy_value": 3.75,
+    "position": [
+     240.0,
+     56.57,
+     0.0
+    ],
+    "target": "enemy-1"
+   }
+  ],
+  [
+   {
+    "action": 3,
+    "aim": 252,
+    "policy_entropy": 0.74,
+    "policy_top_actions": [
+     [
+      3,
+      0.6
+     ],
+     [
+      0,
+      0.3
+     ]
+    ],
+    "policy_value": 3.8,
+    "position": [
+     144.0,
+     7.937,
+     0.0
+    ],
+    "target": "enemy-0"
+   },
+   {
+    "action": 0,
+    "aim": 342,
+    "policy_entropy": 0.74,
+    "policy_top_actions": [
+     [
+      0,
+      0.6
+     ],
+     [
+      1,
+      0.3
+     ]
+    ],
+    "policy_value": 3.8,
+    "position": [
+     244.0,
+     57.937,
+     0.0
+    ],
+    "target": "enemy-1"
+   }
+  ],
+  [
+   {
+    "action": 3,
+    "aim": 259,
+    "policy_entropy": 0.73,
+    "policy_top_actions": [
+     [
+      3,
+      0.6
+     ],
+     [
+      0,
+      0.3
+     ]
+    ],
+    "policy_value": 3.85,
+    "position": [
+     148.0,
+     8.987,
+     0.0
+    ],
+    "target": "enemy-0"
+   },
+   {
+    "action": 0,
+    "aim": 349,
+    "policy_entropy": 0.73,
+    "policy_top_actions": [
+     [
+      0,
+      0.6
+     ],
+     [
+      1,
+      0.3
+     ]
+    ],
+    "policy_value": 3.85,
+    "position": [
+     248.0,
+     58.987,
+     0.0
+    ],
+    "target": "enemy-1"
+   }
+  ],
+  [
+   {
+    "action": 3,
+    "aim": 266,
+    "policy_entropy": 0.72,
+    "policy_top_actions": [
+     [
+      3,
+      0.6
+     ],
+     [
+      0,
+      0.3
+     ]
+    ],
+    "policy_value": 3.9,
+    "position": [
+     152.0,
+     9.679,
+     0.0
+    ],
+    "target": "enemy-0"
+   },
+   {
+    "action": 0,
+    "aim": 356,
+    "policy_entropy": 0.72,
+    "policy_top_actions": [
+     [
+      0,
+      0.6
+     ],
+     [
+      1,
+      0.3
+     ]
+    ],
+    "policy_value": 3.9,
+    "position": [
+     252.0,
+     59.679,
+     0.0
+    ],
+    "target": "enemy-1"
+   }
+  ],
+  [
+   {
+    "action": 3,
+    "aim": 273,
+    "policy_entropy": 0.71,
+    "policy_top_actions": [
+     [
+      3,
+      0.6
+     ],
+     [
+      0,
+      0.3
+     ]
+    ],
+    "policy_value": 3.95,
+    "position": [
+     156.0,
+     9.985,
+     0.0
+    ],
+    "target": "enemy-0"
+   },
+   {
+    "action": 0,
+    "aim": 3,
+    "policy_entropy": 0.71,
+    "policy_top_actions": [
+     [
+      0,
+      0.6
+     ],
+     [
+      1,
+      0.3
+     ]
+    ],
+    "policy_value": 3.95,
+    "position": [
+     256.0,
+     59.985,
+     0.0
+    ],
+    "target": "enemy-1"
+   }
+  ],
+  [
+   {
+    "action": 0,
+    "aim": 280,
+    "policy_entropy": 0.7,
+    "policy_top_actions": [
+     [
+      0,
+      0.6
+     ],
+     [
+      1,
+      0.3
+     ]
+    ],
+    "policy_value": 4.0,
+    "position": [
+     160.0,
+     9.894,
+     0.0
+    ],
+    "target": "enemy-0"
+   },
+   {
+    "action": 1,
+    "aim": 10,
+    "policy_entropy": 0.7,
+    "policy_top_actions": [
+     [
+      1,
+      0.6
+     ],
+     [
+      2,
+      0.3
+     ]
+    ],
+    "policy_value": 4.0,
+    "position": [
+     260.0,
+     59.894,
+     0.0
+    ],
+    "target": "enemy-1"
+   }
+  ],
+  [
+   {
+    "action": 0,
+    "aim": 287,
+    "policy_entropy": 0.69,
+    "policy_top_actions": [
+     [
+      0,
+      0.6
+     ],
+     [
+      1,
+      0.3
+     ]
+    ],
+    "policy_value": 4.05,
+    "position": [
+     164.0,
+     9.407,
+     0.0
+    ],
+    "target": "enemy-0"
+   },
+   {
+    "action": 1,
+    "aim": 17,
+    "policy_entropy": 0.69,
+    "policy_top_actions": [
+     [
+      1,
+      0.6
+     ],
+     [
+      2,
+      0.3
+     ]
+    ],
+    "policy_value": 4.05,
+    "position": [
+     264.0,
+     59.407,
+     0.0
+    ],
+    "target": "enemy-1"
+   }
+  ],
+  [
+   {
+    "action": 0,
+    "aim": 294,
+    "policy_entropy": 0.68,
+    "policy_top_actions": [
+     [
+      0,
+      0.6
+     ],
+     [
+      1,
+      0.3
+     ]
+    ],
+    "policy_value": 4.1,
+    "position": [
+     168.0,
+     8.546,
+     0.0
+    ],
+    "target": "enemy-0"
+   },
+   {
+    "action": 1,
+    "aim": 24,
+    "policy_entropy": 0.68,
+    "policy_top_actions": [
+     [
+      1,
+      0.6
+     ],
+     [
+      2,
+      0.3
+     ]
+    ],
+    "policy_value": 4.1,
+    "position": [
+     268.0,
+     58.546,
+     0.0
+    ],
+    "target": "enemy-1"
+   }
+  ],
+  [
+   {
+    "action": 0,
+    "aim": 301,
+    "policy_entropy": 0.67,
+    "policy_top_actions": [
+     [
+      0,
+      0.6
+     ],
+     [
+      1,
+      0.3
+     ]
+    ],
+    "policy_value": 4.15,
+    "position": [
+     172.0,
+     7.344,
+     0.0
+    ],
+    "target": "enemy-0"
+   },
+   {
+    "action": 1,
+    "aim": 31,
+    "policy_entropy": 0.67,
+    "policy_top_actions": [
+     [
+      1,
+      0.6
+     ],
+     [
+      2,
+      0.3
+     ]
+    ],
+    "policy_value": 4.15,
+    "position": [
+     272.0,
+     57.344,
+     0.0
+    ],
+    "target": "enemy-1"
+   }
+  ],
+  [
+   {
+    "action": 0,
+    "aim": 308,
+    "policy_entropy": 0.66,
+    "policy_top_actions": [
+     [
+      0,
+      0.6
+     ],
+     [
+      1,
+      0.3
+     ]
+    ],
+    "policy_value": 4.2,
+    "position": [
+     176.0,
+     5.849,
+     0.0
+    ],
+    "target": "enemy-0"
+   },
+   {
+    "action": 1,
+    "aim": 38,
+    "policy_entropy": 0.66,
+    "policy_top_actions": [
+     [
+      1,
+      0.6
+     ],
+     [
+      2,
+      0.3
+     ]
+    ],
+    "policy_value": 4.2,
+    "position": [
+     276.0,
+     55.849,
+     0.0
+    ],
+    "target": "enemy-1"
+   }
+  ],
+  [
+   {
+    "action": 1,
+    "aim": 315,
+    "policy_entropy": 0.65,
+    "policy_top_actions": [
+     [
+      1,
+      0.6
+     ],
+     [
+      2,
+      0.3
+     ]
+    ],
+    "policy_value": 4.25,
+    "position": [
+     180.0,
+     4.121,
+     0.0
+    ],
+    "target": "enemy-0"
+   },
+   {
+    "action": 2,
+    "aim": 45,
+    "policy_entropy": 0.65,
+    "policy_top_actions": [
+     [
+      2,
+      0.6
+     ],
+     [
+      3,
+      0.3
+     ]
+    ],
+    "policy_value": 4.25,
+    "position": [
+     280.0,
+     54.121,
+     0.0
+    ],
+    "target": "enemy-1"
+   }
+  ],
+  [
+   {
+    "action": 1,
+    "aim": 322,
+    "policy_entropy": 0.64,
+    "policy_top_actions": [
+     [
+      1,
+      0.6
+     ],
+     [
+      2,
+      0.3
+     ]
+    ],
+    "policy_value": 4.3,
+    "position": [
+     184.0,
+     2.229,
+     0.0
+    ],
+    "target": "enemy-0"
+   },
+   {
+    "action": 2,
+    "aim": 52,
+    "policy_entropy": 0.64,
+    "policy_top_actions": [
+     [
+      2,
+      0.6
+     ],
+     [
+      3,
+      0.3
+     ]
+    ],
+    "policy_value": 4.3,
+    "position": [
+     284.0,
+     52.229,
+     0.0
+    ],
+    "target": "enemy-1"
+   }
+  ],
+  [
+   {
+    "action": 1,
+    "aim": 329,
+    "policy_entropy": 0.63,
+    "policy_top_actions": [
+     [
+      1,
+      0.6
+     ],
+     [
+      2,
+      0.3
+     ]
+    ],
+    "policy_value": 4.35,
+    "position": [
+     188.0,
+     0.248,
+     0.0
+    ],
+    "target": "enemy-0"
+   },
+   {
+    "action": 2,
+    "aim": 59,
+    "policy_entropy": 0.63,
+    "policy_top_actions": [
+     [
+      2,
+      0.6
+     ],
+     [
+      3,
+      0.3
+     ]
+    ],
+    "policy_value": 4.35,
+    "position": [
+     288.0,
+     50.248,
+     0.0
+    ],
+    "target": "enemy-1"
+   }
+  ],
+  [
+   {
+    "action": 1,
+    "aim": 336,
+    "policy_entropy": 0.62,
+    "policy_top_actions": [
+     [
+      1,
+      0.6
+     ],
+     [
+      2,
+      0.3
+     ]
+    ],
+    "policy_value": 4.4,
+    "position": [
+     192.0,
+     -1.743,
+     0.0
+    ],
+    "target": "enemy-0"
+   },
+   {
+    "action": 2,
+    "aim": 66,
+    "policy_entropy": 0.62,
+    "policy_top_actions": [
+     [
+      2,
+      0.6
+     ],
+     [
+      3,
+      0.3
+     ]
+    ],
+    "policy_value": 4.4,
+    "position": [
+     292.0,
+     48.257,
+     0.0
+    ],
+    "target": "enemy-1"
+   }
+  ],
+  [
+   {
+    "action": 1,
+    "aim": 343,
+    "policy_entropy": 0.61,
+    "policy_top_actions": [
+     [
+      1,
+      0.6
+     ],
+     [
+      2,
+      0.3
+     ]
+    ],
+    "policy_value": 4.45,
+    "position": [
+     196.0,
+     -3.665,
+     0.0
+    ],
+    "target": "enemy-0"
+   },
+   {
+    "action": 2,
+    "aim": 73,
+    "policy_entropy": 0.61,
+    "policy_top_actions": [
+     [
+      2,
+      0.6
+     ],
+     [
+      3,
+      0.3
+     ]
+    ],
+    "policy_value": 4.45,
+    "position": [
+     296.0,
+     46.335,
+     0.0
+    ],
+    "target": "enemy-1"
+   }
+  ]
+ ]
+}

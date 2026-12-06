@@ -1,0 +1,21 @@
+{"entropy": 1.5, "hit_rate": 0.2, "loss": 2.1, "path_error": 30.0, "return": 1.0, "rounds_per_minute": 400, "stage": "level0-movement-aim", "step": 0, "workers": 8}
+{"entropy": 1.3858, "hit_rate": 0.3731, "loss": 1.793, "path_error": 22.5241, "return": 2.2591, "rounds_per_minute": 405, "stage": "level0-movement-aim", "step": 250, "workers": 8}
+{"entropy": 1.2825, "hit_rate": 0.4781, "loss": 1.5331, "path_error": 17.9897, "return": 3.0228, "rounds_per_minute": 410, "stage": "level0-movement-aim", "step": 500, "workers": 8}
+{"entropy": 1.189, "hit_rate": 0.5418, "loss": 1.3131, "path_error": 15.2395, "return": 3.486, "rounds_per_minute": 415, "stage": "level0-movement-aim", "step": 750, "workers": 8}
+{"entropy": 1.1044, "hit_rate": 0.5805, "loss": 1.1268, "path_error": 13.5714, "return": 3.7669, "rounds_per_minute": 420, "stage": "level0-movement-aim", "step": 1000, "workers": 8}
+{"entropy": 1.0278, "hit_rate": 0.6039, "loss": 0.9692, "path_error": 12.5596, "return": 3.9373, "rounds_per_minute": 425, "stage": "level0-movement-aim", "step": 1250, "workers": 8}
+{"entropy": 0.9586, "hit_rate": 0.1, "loss": 0.8358, "path_error": 34.0, "rounds_per_minute": 430, "stage": "level0-moving-targets", "step": 1500, "workers": 8}
+{"entropy": 0.8959, "hit_rate": 0.1849, "loss": 0.7228, "path_error": 31.0896, "rounds_per_minute": 435, "stage": "level0-moving-targets", "step": 1750, "workers": 8}
+{"entropy": 0.8392, "hit_rate": 0.2492, "loss": 0.6272, "path_error": 28.885, "rounds_per_minute": 380, "stage": "level0-moving-targets", "step": 2000, "workers": 8}
+{"entropy": 0.7879, "hit_rate": 0.2979, "loss": 0.5463, "path_error": 27.2152, "rounds_per_minute": 385, "stage": "level0-moving-targets", "step": 2250, "workers": 8}
+{"entropy": 0.7415, "hit_rate": 0.3348, "loss": 0.4778, "path_error": 25.9503, "rounds_per_minute": 450, "stage": "level0-moving-targets", "step": 2500, "workers": 8}
+{"entropy": 0.6994, "hit_rate": 0.3627, "loss": 0.4198, "path_error": 24.9922, "rounds_per_minute": 455, "stage": "level0-moving-targets", "step": 2750, "workers": 8}
+{"entropy": 0.6614, "loss": 0.3707, "objective_rate": 0.1, "return": 1.0, "rounds_per_minute": 460, "skill_accuracy": 0.3, "stage": "level1-skill-choice", "step": 3000, "workers": 8}
+{"entropy": 0.627, "loss": 0.3291, "objective_rate": 0.1921, "return": 1.6908, "rounds_per_minute": 465, "skill_accuracy": 0.394, "stage": "level1-skill-choice", "step": 3250, "workers": 8}
+{"entropy": 0.5959, "loss": 0.2939, "objective_rate": 0.2701, "return": 2.2756, "rounds_per_minute": 470, "skill_accuracy": 0.4704, "stage": "level1-skill-choice", "step": 3500, "workers": 8}
+{"entropy": 0.5678, "loss": 0.2642, "objective_rate": 0.3361, "return": 2.7706, "rounds_per_minute": 475, "skill_accuracy": 0.5324, "stage": "level1-skill-choice", "step": 3750, "workers": 8}
+{"entropy": 0.5423, "loss": 0.239, "objective_rate": 0.3919, "return": 3.1896, "rounds_per_minute": 480, "skill_accuracy": 0.5827, "stage": "level1-skill-choice", "step": 4000, "workers": 8}
+{"entropy": 0.5192, "loss": 0.2176, "objective_rate": 0.4392, "return": 3.5443, "rounds_per_minute": 485, "skill_accuracy": 0.6236, "stage": "level1-skill-choice", "step": 4250, "workers": 8}
+{"entropy": 0.31, "loss": 0.1996, "objective_rate": 0.3293, "return": 2.3445, "rounds_per_minute": 490, "skill_accuracy": 0.5067, "stage": "level1-skill-choice", "step": 4500, "workers": 8}
+{"entropy": 0.31, "loss": 0.1843, "objective_rate": 0.5132, "return": 4.0987, "rounds_per_minute": 495, "skill_accuracy": 0.6837, "stage": "level1-skill-choice", "step": 4750, "workers": 8}
+{"entropy": 0.31, "loss": 0.1713, "objective_rate": 0.5418, "return": 4.3138, "rounds_per_minute": 500, "skill_accuracy": 0.7056, "stage": "level1-skill-choice", "step": 5000, "workers": 8}

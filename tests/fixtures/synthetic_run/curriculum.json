@@ -1,0 +1,219 @@
+{
+ "schema": 1,
+ "stages": [
+  {
+   "fields": [
+    "position",
+    "aim",
+    "target",
+    "action",
+    "policy_value",
+    "policy_top_actions",
+    "policy_entropy"
+   ],
+   "level": 0,
+   "metrics": [
+    {
+     "better": "lower",
+     "key": "path_error",
+     "label": "Path error",
+     "unit": " units"
+    },
+    {
+     "better": "higher",
+     "key": "hit_rate",
+     "label": "Hit rate",
+     "unit": ""
+    },
+    {
+     "better": "higher",
+     "key": "return",
+     "label": "Return",
+     "unit": ""
+    }
+   ],
+   "name": "level0-movement-aim",
+   "rules": [
+    {
+     "margin": -5.0,
+     "metric": "path_error",
+     "reference": "scripted",
+     "split": "holdout",
+     "text": "Path error within 5 units of the scripted benchmark"
+    },
+    {
+     "margin": -0.05,
+     "metric": "hit_rate",
+     "reference": "scripted",
+     "split": "holdout",
+     "text": "Hit rate within 0.05 of the scripted benchmark"
+    },
+    {
+     "margin": 0.0,
+     "metric": "return",
+     "reference": "warm_start",
+     "split": "training",
+     "text": "Return beats the warm start"
+    }
+   ]
+  },
+  {
+   "fields": [
+    "position",
+    "aim",
+    "target",
+    "action",
+    "policy_value",
+    "policy_top_actions",
+    "policy_entropy"
+   ],
+   "level": 0,
+   "metrics": [
+    {
+     "better": "lower",
+     "key": "path_error",
+     "label": "Path error",
+     "unit": " units"
+    },
+    {
+     "better": "higher",
+     "key": "hit_rate",
+     "label": "Hit rate",
+     "unit": ""
+    }
+   ],
+   "name": "level0-moving-targets",
+   "rules": [
+    {
+     "margin": -0.05,
+     "metric": "hit_rate",
+     "reference": "scripted",
+     "split": "holdout",
+     "text": "Hit rate within 0.05 of the scripted benchmark"
+    },
+    {
+     "margin": -5.0,
+     "metric": "path_error",
+     "reference": "scripted",
+     "split": "holdout",
+     "text": "Path error within 5 units of the scripted benchmark"
+    }
+   ]
+  },
+  {
+   "fields": [
+    "position",
+    "speed",
+    "stance",
+    "health",
+    "armour",
+    "weapon",
+    "magazine",
+    "reserve",
+    "grenades",
+    "alive",
+    "class_kit",
+    "aim",
+    "target",
+    "action",
+    "intent",
+    "skill",
+    "command",
+    "policy_value",
+    "policy_top_actions",
+    "policy_entropy",
+    "visible_enemies",
+    "last_seen",
+    "objective_state",
+    "suppression"
+   ],
+   "level": 1,
+   "metrics": [
+    {
+     "better": "higher",
+     "key": "skill_accuracy",
+     "label": "Skill choice accuracy",
+     "unit": ""
+    },
+    {
+     "better": "higher",
+     "key": "objective_rate",
+     "label": "Objectives taken",
+     "unit": ""
+    }
+   ],
+   "name": "level1-skill-choice",
+   "rules": [
+    {
+     "margin": 0.0,
+     "metric": "skill_accuracy",
+     "reference": "scripted",
+     "split": "holdout",
+     "text": "Skill choice accuracy matches the scripted benchmark"
+    },
+    {
+     "margin": 0.6,
+     "metric": "objective_rate",
+     "reference": "value",
+     "split": "holdout",
+     "text": "Objectives taken at least 0.6"
+    }
+   ]
+  },
+  {
+   "fields": [
+    "position",
+    "action",
+    "skill",
+    "policy_value"
+   ],
+   "level": 1,
+   "metrics": [
+    {
+     "better": "higher",
+     "key": "cohesion",
+     "label": "Squad cohesion",
+     "unit": ""
+    }
+   ],
+   "name": "level1-squad-movement",
+   "rules": [
+    {
+     "margin": -0.1,
+     "metric": "cohesion",
+     "reference": "scripted",
+     "split": "holdout",
+     "text": "Squad cohesion within 0.1 of the scripted benchmark"
+    }
+   ]
+  },
+  {
+   "fields": [
+    "position",
+    "command",
+    "skill",
+    "objective_state",
+    "policy_value"
+   ],
+   "level": 2,
+   "metrics": [
+    {
+     "better": "higher",
+     "key": "capture_rate",
+     "label": "Captures",
+     "unit": ""
+    }
+   ],
+   "name": "level2-commander",
+   "rules": [
+    {
+     "margin": 0.0,
+     "metric": "capture_rate",
+     "reference": "warm_start",
+     "split": "holdout",
+     "text": "Captures beats the warm start"
+    }
+   ]
+  }
+ ]
+}

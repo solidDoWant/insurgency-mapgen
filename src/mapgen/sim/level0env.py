@@ -37,7 +37,8 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.sim import jaxcache
-from mapgen.sim.features import CurriculumStage, Features
+from mapgen.sim.curriculum import LEVEL0_STAGE
+from mapgen.sim.features import CurriculumStage
 from mapgen.sim.jaxmotor import NO_PRIMITIVE, IntentArrays, MotorState, idle_intents, motor_state, motor_step
 from mapgen.sim.limits import MAX_SPEED
 from mapgen.sim.micromaps import JITTER, SPACING, MicroMap, micro_maps, split
@@ -55,11 +56,6 @@ REACHED: Final = 1.0
 MIN_ROUTE_SPACING: Final = 32.0
 # A target on another floor is at least this many units above or below the bot.
 VERTICAL_GAP: Final = 48.0
-
-LEVEL0_STAGE: Final = CurriculumStage(
-    name="level0-movement-aim",
-    features=Features(respawns=False, counterattacks=False, objectives="none", teammates=False),
-)
 
 
 class Level0EnvError(ValueError):
