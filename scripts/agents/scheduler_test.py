@@ -1280,6 +1280,14 @@ class SchedulerTest(unittest.TestCase):
         self.assertFalse(wt.exists())
         self.assertNotIn("worker:1", self.sched.state["sessions"])
 
+    def test_failing_fetch_in_sync_main_checkout_is_logged_not_raised(self):
+        s.subprocess.run(["git", "remote", "set-url", "origin", str(self.repo / "no-such-remote")],
+                         cwd=self.repo, check=True)
+        self.sched.sync_main_checkout()
+        errors = self.events("git_sync_error")
+        self.assertEqual(len(errors), 1)
+        self.assertIn("git fetch", errors[0]["error"])
+
     def test_uv_cache_prune_runs_beside_jobs_bounded(self):
         sched = self.sched
         del sched.housekeeping  # use the real one, with its side effects stubbed
