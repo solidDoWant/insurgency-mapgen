@@ -12,6 +12,7 @@ The scheduler calls `MasterGuard.step` on every poll. The rules are in docs/dev/
   `needs-human` issue with both runs. It stays stopped until the operator creates `.pm/GUARD_RESUME`.
 - An infrastructure failure (SidecarOOM, an evicted or killed pod, an image pull error, a queue timeout, or
   failed stages that name no failing test and show no pytest summary, or were stopped at the time limit) is retried once; a second one on the same commit files or updates one `bug` issue. It never reverts.
+- A push run skipped because a newer commit had already replaced it (`superseded:` in its report) counts as cancelled.
 - A cancelled run with no failed stage is neither retried nor reverted. One whose finished stage failed a test counts as a
   test failure, and a cancelled commit whose merge changed the failing test's files can be the revert.
 - Every step logs one `master_guard` line with the newest push run and the decision, also when it does nothing.
@@ -76,6 +77,11 @@ def run_name(check: dict) -> str:
 def report_text(check: dict) -> str:
     out = check.get("output") or {}
     return "\n".join(str(out.get(k) or "") for k in ("title", "summary", "text"))
+
+
+def is_superseded(check: dict) -> bool:
+    """True when a skipped check run's report says the run ended because a newer commit became master's head."""
+    return (check.get("conclusion") or "").lower() == "skipped" and "superseded:" in report_text(check).lower()
 
 
 def infra_reason(text: str) -> str | None:
@@ -152,6 +158,9 @@ def classify(runs: list[dict]) -> dict:
         return {"kind": "pending"}
     base = {"run": run_name(push), "url": push.get("details_url") or ""}
     conclusion = (push.get("conclusion") or "").lower()
+    if conclusion == "skipped" and any(is_superseded(r) for r in [push, *latest.values()]):
+        # A newer master commit took over before any stage ran: this run proves nothing about its commit.
+        return {"kind": "cancelled", **base}
     if conclusion in ("success", "neutral", "skipped"):
         return {"kind": "success", **base}
     cancelled = conclusion == "cancelled"
