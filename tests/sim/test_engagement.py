@@ -35,7 +35,7 @@ def _kills(
     gap: int = 200,
     rounds: int = 300,
     limit: float = 5.0,
-    gait: str = "sprint",
+    gait: str = "run",
     params: EngagementParams = DEFAULTS,
     weapons: tuple[str, str] = ("rifle", "rifle"),
     exposure: object = None,
@@ -75,7 +75,7 @@ def test_a_close_enemy_is_killed_more_often_than_a_far_one() -> None:
 
 
 def test_a_crouching_target_is_hit_less_often() -> None:
-    standing = _count(_kills(gait="sprint")[1], 0)
+    standing = _count(_kills(gait="run")[1], 0)
     crouching = _count(_kills(gait="crouch")[1], 0)
     assert crouching < standing
 

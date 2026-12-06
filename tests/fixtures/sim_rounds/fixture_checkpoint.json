@@ -12,7 +12,7 @@
               "enemy": 6,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               2
             ],
@@ -25,7 +25,7 @@
               "enemy": 6,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               2
             ],
@@ -38,7 +38,7 @@
               "enemy": 6,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               2
             ],
@@ -51,7 +51,7 @@
               "enemy": 6,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               2
             ],
@@ -64,7 +64,7 @@
               "enemy": 6,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               2
             ],
@@ -77,7 +77,7 @@
               "enemy": 6,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               2
             ],
@@ -85,12 +85,12 @@
           },
           {
             "agent": 6,
-            "arrived_at": 1.793182,
+            "arrived_at": 2.144118,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               1
             ],
@@ -98,12 +98,12 @@
           },
           {
             "agent": 7,
-            "arrived_at": 1.79885,
+            "arrived_at": 0.0,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               1
             ],
@@ -111,12 +111,12 @@
           },
           {
             "agent": 8,
-            "arrived_at": 1.293182,
+            "arrived_at": 1.644118,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               1
             ],
@@ -129,7 +129,7 @@
               "enemy": 0,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               1
             ],
@@ -137,12 +137,12 @@
           },
           {
             "agent": 10,
-            "arrived_at": 1.29885,
+            "arrived_at": 1.651452,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               1
             ],
@@ -150,31 +150,31 @@
           },
           {
             "agent": 11,
-            "arrived_at": 1.29885,
+            "arrived_at": 1.651452,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               1
             ],
             "team": 3
           }
         ],
-        "ended_at": 11.0,
+        "ended_at": 10.9,
         "round": 0
       },
       {
         "agents": [
           {
             "agent": 0,
-            "arrived_at": 24.841178,
+            "arrived_at": 25.529759,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               2
             ],
@@ -182,12 +182,12 @@
           },
           {
             "agent": 1,
-            "arrived_at": 26.841178,
+            "arrived_at": 25.529759,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               2
             ],
@@ -195,12 +195,12 @@
           },
           {
             "agent": 2,
-            "arrived_at": 12.041178,
+            "arrived_at": 33.929759,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               2
             ],
@@ -208,12 +208,12 @@
           },
           {
             "agent": 3,
-            "arrived_at": 25.941178,
+            "arrived_at": 26.629759,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               2
             ],
@@ -221,12 +221,12 @@
           },
           {
             "agent": 4,
-            "arrived_at": 12.041178,
+            "arrived_at": 33.929759,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               2
             ],
@@ -234,12 +234,12 @@
           },
           {
             "agent": 5,
-            "arrived_at": 12.041178,
+            "arrived_at": 12.729759,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               2
             ],
@@ -252,7 +252,7 @@
               "enemy": 0,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               1
             ],
@@ -265,7 +265,7 @@
               "enemy": 0,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               1
             ],
@@ -273,12 +273,12 @@
           },
           {
             "agent": 8,
-            "arrived_at": 1.293182,
+            "arrived_at": 1.644118,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               1
             ],
@@ -291,7 +291,7 @@
               "enemy": 0,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               1
             ],
@@ -299,12 +299,12 @@
           },
           {
             "agent": 10,
-            "arrived_at": 30.09885,
+            "arrived_at": 27.444118,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               1
             ],
@@ -312,31 +312,31 @@
           },
           {
             "agent": 11,
-            "arrived_at": 1.293182,
+            "arrived_at": 1.644118,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               1
             ],
             "team": 3
           }
         ],
-        "ended_at": 32.3,
+        "ended_at": 114.9,
         "round": 1
       },
       {
         "agents": [
           {
             "agent": 0,
-            "arrived_at": 7.041178,
+            "arrived_at": 7.729759,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               2
             ],
@@ -344,12 +344,12 @@
           },
           {
             "agent": 1,
-            "arrived_at": 7.741178,
+            "arrived_at": 109.214706,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               2
             ],
@@ -357,12 +357,12 @@
           },
           {
             "agent": 2,
-            "arrived_at": 0.0,
+            "arrived_at": 109.214706,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               2
             ],
@@ -370,12 +370,12 @@
           },
           {
             "agent": 3,
-            "arrived_at": 12.241178,
+            "arrived_at": 109.214706,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               2
             ],
@@ -383,12 +383,12 @@
           },
           {
             "agent": 4,
-            "arrived_at": 12.241178,
+            "arrived_at": 109.214706,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               2
             ],
@@ -396,12 +396,12 @@
           },
           {
             "agent": 5,
-            "arrived_at": 12.241178,
+            "arrived_at": 109.214706,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               2
             ],
@@ -414,7 +414,7 @@
               "enemy": 0,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               1
             ],
@@ -422,12 +422,12 @@
           },
           {
             "agent": 7,
-            "arrived_at": 1.893182,
+            "arrived_at": 2.244118,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               1
             ],
@@ -435,12 +435,12 @@
           },
           {
             "agent": 8,
-            "arrived_at": 101.936364,
+            "arrived_at": 1.644118,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               1
             ],
@@ -453,7 +453,7 @@
               "enemy": 0,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               1
             ],
@@ -466,7 +466,7 @@
               "enemy": 0,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               1
             ],
@@ -479,26 +479,26 @@
               "enemy": 0,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               1
             ],
             "team": 3
           }
         ],
-        "ended_at": 104.8,
+        "ended_at": 240.0,
         "round": 2
       },
       {
         "agents": [
           {
             "agent": 0,
-            "arrived_at": 8.341178,
+            "arrived_at": 0.0,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               2
             ],
@@ -506,12 +506,12 @@
           },
           {
             "agent": 1,
-            "arrived_at": 0.0,
+            "arrived_at": 13.029759,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               2
             ],
@@ -519,12 +519,12 @@
           },
           {
             "agent": 2,
-            "arrived_at": 12.341178,
+            "arrived_at": 13.029759,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               2
             ],
@@ -532,12 +532,12 @@
           },
           {
             "agent": 3,
-            "arrived_at": 12.341178,
+            "arrived_at": 13.029759,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               2
             ],
@@ -545,12 +545,12 @@
           },
           {
             "agent": 4,
-            "arrived_at": 12.341178,
+            "arrived_at": 13.029759,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               2
             ],
@@ -558,12 +558,12 @@
           },
           {
             "agent": 5,
-            "arrived_at": 12.341178,
+            "arrived_at": 13.029759,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               2
             ],
@@ -571,12 +571,12 @@
           },
           {
             "agent": 6,
-            "arrived_at": 1.293182,
+            "arrived_at": 1.644118,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               1
             ],
@@ -584,12 +584,12 @@
           },
           {
             "agent": 7,
-            "arrived_at": 3.893182,
+            "arrived_at": 0.0,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               1
             ],
@@ -602,7 +602,7 @@
               "enemy": 0,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               1
             ],
@@ -615,7 +615,7 @@
               "enemy": 0,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               1
             ],
@@ -628,7 +628,7 @@
               "enemy": 0,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               1
             ],
@@ -641,26 +641,26 @@
               "enemy": 0,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               1
             ],
             "team": 3
           }
         ],
-        "ended_at": 103.2,
+        "ended_at": 105.7,
         "round": 3
       },
       {
         "agents": [
           {
             "agent": 0,
-            "arrived_at": 0.0,
+            "arrived_at": 13.329759,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               2
             ],
@@ -668,12 +668,12 @@
           },
           {
             "agent": 1,
-            "arrived_at": 0.0,
+            "arrived_at": 13.329759,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               2
             ],
@@ -681,12 +681,12 @@
           },
           {
             "agent": 2,
-            "arrived_at": 0.0,
+            "arrived_at": 111.414706,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               2
             ],
@@ -694,12 +694,12 @@
           },
           {
             "agent": 3,
-            "arrived_at": 9.541178,
+            "arrived_at": 111.414706,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               2
             ],
@@ -707,12 +707,12 @@
           },
           {
             "agent": 4,
-            "arrived_at": 9.541178,
+            "arrived_at": 111.414706,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               2
             ],
@@ -720,12 +720,12 @@
           },
           {
             "agent": 5,
-            "arrived_at": 9.541178,
+            "arrived_at": 111.414706,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               2
             ],
@@ -733,12 +733,12 @@
           },
           {
             "agent": 6,
-            "arrived_at": 1.293182,
+            "arrived_at": 1.644118,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               1
             ],
@@ -746,12 +746,12 @@
           },
           {
             "agent": 7,
-            "arrived_at": 3.293182,
+            "arrived_at": 0.0,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               1
             ],
@@ -764,7 +764,7 @@
               "enemy": 0,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               1
             ],
@@ -772,12 +772,12 @@
           },
           {
             "agent": 9,
-            "arrived_at": 1.293182,
+            "arrived_at": 1.644118,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               1
             ],
@@ -790,7 +790,7 @@
               "enemy": 0,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               1
             ],
@@ -798,31 +798,31 @@
           },
           {
             "agent": 11,
-            "arrived_at": 1.293182,
+            "arrived_at": 1.644118,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               1
             ],
             "team": 3
           }
         ],
-        "ended_at": 11.6,
+        "ended_at": 240.0,
         "round": 4
       },
       {
         "agents": [
           {
             "agent": 0,
-            "arrived_at": 0.0,
+            "arrived_at": 12.329759,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               2
             ],
@@ -830,12 +830,12 @@
           },
           {
             "agent": 1,
-            "arrived_at": 0.0,
+            "arrived_at": 12.329759,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               2
             ],
@@ -843,12 +843,12 @@
           },
           {
             "agent": 2,
-            "arrived_at": 13.541178,
+            "arrived_at": 19.329759,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               2
             ],
@@ -856,12 +856,12 @@
           },
           {
             "agent": 3,
-            "arrived_at": 13.541178,
+            "arrived_at": 12.729759,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               2
             ],
@@ -869,12 +869,12 @@
           },
           {
             "agent": 4,
-            "arrived_at": 13.541178,
+            "arrived_at": 11.229759,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               2
             ],
@@ -882,12 +882,12 @@
           },
           {
             "agent": 5,
-            "arrived_at": 13.541178,
+            "arrived_at": 11.229759,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               2
             ],
@@ -895,12 +895,12 @@
           },
           {
             "agent": 6,
-            "arrived_at": 1.293182,
+            "arrived_at": 1.644118,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               1
             ],
@@ -913,7 +913,7 @@
               "enemy": 0,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               1
             ],
@@ -921,12 +921,12 @@
           },
           {
             "agent": 8,
-            "arrived_at": 2.693182,
+            "arrived_at": 0.0,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               1
             ],
@@ -934,12 +934,12 @@
           },
           {
             "agent": 9,
-            "arrived_at": 34.79885,
+            "arrived_at": 2.244118,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               1
             ],
@@ -947,12 +947,12 @@
           },
           {
             "agent": 10,
-            "arrived_at": 1.293182,
+            "arrived_at": 1.644118,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               1
             ],
@@ -960,31 +960,31 @@
           },
           {
             "agent": 11,
-            "arrived_at": 0.0,
+            "arrived_at": 106.970588,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               1
             ],
             "team": 3
           }
         ],
-        "ended_at": 36.4,
+        "ended_at": 107.8,
         "round": 5
       },
       {
         "agents": [
           {
             "agent": 0,
-            "arrived_at": 13.641178,
+            "arrived_at": 0.0,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               2
             ],
@@ -992,12 +992,12 @@
           },
           {
             "agent": 1,
-            "arrived_at": 12.641178,
+            "arrived_at": 14.329759,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               2
             ],
@@ -1005,12 +1005,12 @@
           },
           {
             "agent": 2,
-            "arrived_at": 13.641178,
+            "arrived_at": 14.329759,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               2
             ],
@@ -1018,12 +1018,12 @@
           },
           {
             "agent": 3,
-            "arrived_at": 13.641178,
+            "arrived_at": 14.329759,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               2
             ],
@@ -1031,12 +1031,12 @@
           },
           {
             "agent": 4,
-            "arrived_at": 13.641178,
+            "arrived_at": 14.329759,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               2
             ],
@@ -1044,12 +1044,12 @@
           },
           {
             "agent": 5,
-            "arrived_at": 13.641178,
+            "arrived_at": 14.329759,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               2
             ],
@@ -1057,12 +1057,12 @@
           },
           {
             "agent": 6,
-            "arrived_at": 1.293182,
+            "arrived_at": 1.644118,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               1
             ],
@@ -1075,7 +1075,7 @@
               "enemy": 0,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               1
             ],
@@ -1088,7 +1088,7 @@
               "enemy": 0,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               1
             ],
@@ -1096,12 +1096,12 @@
           },
           {
             "agent": 9,
-            "arrived_at": 3.293182,
+            "arrived_at": 3.844118,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               1
             ],
@@ -1109,12 +1109,12 @@
           },
           {
             "agent": 10,
-            "arrived_at": 1.293182,
+            "arrived_at": 1.644118,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               1
             ],
@@ -1127,26 +1127,26 @@
               "enemy": 0,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               1
             ],
             "team": 3
           }
         ],
-        "ended_at": 105.3,
+        "ended_at": 106.2,
         "round": 6
       },
       {
         "agents": [
           {
             "agent": 0,
-            "arrived_at": 7.841178,
+            "arrived_at": 33.529759,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               2
             ],
@@ -1154,12 +1154,12 @@
           },
           {
             "agent": 1,
-            "arrived_at": 9.441178,
+            "arrived_at": 33.529759,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               2
             ],
@@ -1167,12 +1167,12 @@
           },
           {
             "agent": 2,
-            "arrived_at": 11.841178,
+            "arrived_at": 27.529759,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               2
             ],
@@ -1180,12 +1180,12 @@
           },
           {
             "agent": 3,
-            "arrived_at": 11.541178,
+            "arrived_at": 9.129759,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               2
             ],
@@ -1193,12 +1193,12 @@
           },
           {
             "agent": 4,
-            "arrived_at": 11.541178,
+            "arrived_at": 9.129759,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               2
             ],
@@ -1206,12 +1206,12 @@
           },
           {
             "agent": 5,
-            "arrived_at": 11.541178,
+            "arrived_at": 9.129759,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               2
             ],
@@ -1219,12 +1219,12 @@
           },
           {
             "agent": 6,
-            "arrived_at": 102.636364,
+            "arrived_at": 0.0,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               1
             ],
@@ -1232,12 +1232,12 @@
           },
           {
             "agent": 7,
-            "arrived_at": 1.89885,
+            "arrived_at": 0.0,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               1
             ],
@@ -1245,12 +1245,12 @@
           },
           {
             "agent": 8,
-            "arrived_at": 2.393182,
+            "arrived_at": 34.151452,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               1
             ],
@@ -1263,7 +1263,7 @@
               "enemy": 0,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               1
             ],
@@ -1276,7 +1276,7 @@
               "enemy": 0,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               1
             ],
@@ -1284,31 +1284,31 @@
           },
           {
             "agent": 11,
-            "arrived_at": 101.436364,
+            "arrived_at": 0.0,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               1
             ],
             "team": 3
           }
         ],
-        "ended_at": 103.9,
+        "ended_at": 106.2,
         "round": 7
       },
       {
         "agents": [
           {
             "agent": 0,
-            "arrived_at": 12.941178,
+            "arrived_at": 13.629759,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               2
             ],
@@ -1316,12 +1316,12 @@
           },
           {
             "agent": 1,
-            "arrived_at": 14.941178,
+            "arrived_at": 0.0,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               2
             ],
@@ -1329,12 +1329,12 @@
           },
           {
             "agent": 2,
-            "arrived_at": 10.741178,
+            "arrived_at": 0.0,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               2
             ],
@@ -1342,12 +1342,12 @@
           },
           {
             "agent": 3,
-            "arrived_at": 10.741178,
+            "arrived_at": 11.429759,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               2
             ],
@@ -1355,12 +1355,12 @@
           },
           {
             "agent": 4,
-            "arrived_at": 10.741178,
+            "arrived_at": 11.429759,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               2
             ],
@@ -1368,12 +1368,12 @@
           },
           {
             "agent": 5,
-            "arrived_at": 10.741178,
+            "arrived_at": 11.429759,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               2
             ],
@@ -1381,12 +1381,12 @@
           },
           {
             "agent": 6,
-            "arrived_at": 1.293182,
+            "arrived_at": 1.644118,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               1
             ],
@@ -1394,12 +1394,12 @@
           },
           {
             "agent": 7,
-            "arrived_at": 15.792031,
+            "arrived_at": 16.49557,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               1
             ],
@@ -1412,7 +1412,7 @@
               "enemy": 0,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               1
             ],
@@ -1425,7 +1425,7 @@
               "enemy": 0,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               1
             ],
@@ -1438,7 +1438,7 @@
               "enemy": 0,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               1
             ],
@@ -1446,31 +1446,31 @@
           },
           {
             "agent": 11,
-            "arrived_at": 1.993182,
+            "arrived_at": 2.344118,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               1
             ],
             "team": 3
           }
         ],
-        "ended_at": 27.7,
+        "ended_at": 26.9,
         "round": 8
       },
       {
         "agents": [
           {
             "agent": 0,
-            "arrived_at": 9.441178,
+            "arrived_at": 10.129759,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               2
             ],
@@ -1478,12 +1478,12 @@
           },
           {
             "agent": 1,
-            "arrived_at": 14.241178,
+            "arrived_at": 14.929759,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               2
             ],
@@ -1491,12 +1491,12 @@
           },
           {
             "agent": 2,
-            "arrived_at": 14.241178,
+            "arrived_at": 14.929759,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               2
             ],
@@ -1504,12 +1504,12 @@
           },
           {
             "agent": 3,
-            "arrived_at": 14.241178,
+            "arrived_at": 14.929759,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               2
             ],
@@ -1517,12 +1517,12 @@
           },
           {
             "agent": 4,
-            "arrived_at": 14.241178,
+            "arrived_at": 14.929759,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               2
             ],
@@ -1530,12 +1530,12 @@
           },
           {
             "agent": 5,
-            "arrived_at": 14.241178,
+            "arrived_at": 14.929759,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               2
             ],
@@ -1543,12 +1543,12 @@
           },
           {
             "agent": 6,
-            "arrived_at": 1.993182,
+            "arrived_at": 2.344118,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               1
             ],
@@ -1556,12 +1556,12 @@
           },
           {
             "agent": 7,
-            "arrived_at": 3.093182,
+            "arrived_at": 3.444118,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               1
             ],
@@ -1569,12 +1569,12 @@
           },
           {
             "agent": 8,
-            "arrived_at": 1.293182,
+            "arrived_at": 1.644118,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               1
             ],
@@ -1587,7 +1587,7 @@
               "enemy": 0,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               1
             ],
@@ -1600,7 +1600,7 @@
               "enemy": 0,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               1
             ],
@@ -1608,19 +1608,19 @@
           },
           {
             "agent": 11,
-            "arrived_at": 104.036364,
+            "arrived_at": 1.644118,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               1
             ],
             "team": 3
           }
         ],
-        "ended_at": 104.1,
+        "ended_at": 104.4,
         "round": 9
       },
       {
@@ -1632,7 +1632,7 @@
               "enemy": 6,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               2
             ],
@@ -1640,12 +1640,12 @@
           },
           {
             "agent": 1,
-            "arrived_at": 9.941178,
+            "arrived_at": 10.629759,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               2
             ],
@@ -1653,12 +1653,12 @@
           },
           {
             "agent": 2,
-            "arrived_at": 9.941178,
+            "arrived_at": 109.814706,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               2
             ],
@@ -1666,12 +1666,12 @@
           },
           {
             "agent": 3,
-            "arrived_at": 9.941178,
+            "arrived_at": 109.814706,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               2
             ],
@@ -1679,12 +1679,12 @@
           },
           {
             "agent": 4,
-            "arrived_at": 109.129545,
+            "arrived_at": 109.814706,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               2
             ],
@@ -1692,12 +1692,12 @@
           },
           {
             "agent": 5,
-            "arrived_at": 109.129545,
+            "arrived_at": 109.814706,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               2
             ],
@@ -1710,7 +1710,7 @@
               "enemy": 0,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               1
             ],
@@ -1723,7 +1723,7 @@
               "enemy": 0,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               1
             ],
@@ -1736,7 +1736,7 @@
               "enemy": 0,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               1
             ],
@@ -1749,7 +1749,7 @@
               "enemy": 0,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               1
             ],
@@ -1757,12 +1757,12 @@
           },
           {
             "agent": 10,
-            "arrived_at": 2.593182,
+            "arrived_at": 2.944118,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               1
             ],
@@ -1775,7 +1775,7 @@
               "enemy": 0,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               1
             ],
@@ -1789,12 +1789,12 @@
         "agents": [
           {
             "agent": 0,
-            "arrived_at": 108.629545,
+            "arrived_at": 108.014706,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               2
             ],
@@ -1802,12 +1802,12 @@
           },
           {
             "agent": 1,
-            "arrived_at": 108.629545,
+            "arrived_at": 108.014706,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               2
             ],
@@ -1815,12 +1815,12 @@
           },
           {
             "agent": 2,
-            "arrived_at": 108.629545,
+            "arrived_at": 108.014706,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               2
             ],
@@ -1828,12 +1828,12 @@
           },
           {
             "agent": 3,
-            "arrived_at": 108.629545,
+            "arrived_at": 108.014706,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               2
             ],
@@ -1841,12 +1841,12 @@
           },
           {
             "agent": 4,
-            "arrived_at": 108.629545,
+            "arrived_at": 108.014706,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               2
             ],
@@ -1854,12 +1854,12 @@
           },
           {
             "agent": 5,
-            "arrived_at": 108.629545,
+            "arrived_at": 108.014706,
             "first_seen": {
               "enemy": 6,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               2
             ],
@@ -1867,12 +1867,12 @@
           },
           {
             "agent": 6,
-            "arrived_at": 100.536364,
+            "arrived_at": 0.0,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               1
             ],
@@ -1885,7 +1885,7 @@
               "enemy": 0,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               1
             ],
@@ -1898,7 +1898,7 @@
               "enemy": 0,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               1
             ],
@@ -1911,7 +1911,7 @@
               "enemy": 0,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               1
             ],
@@ -1919,12 +1919,12 @@
           },
           {
             "agent": 10,
-            "arrived_at": 1.293182,
+            "arrived_at": 1.644118,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               1
             ],
@@ -1932,12 +1932,12 @@
           },
           {
             "agent": 11,
-            "arrived_at": 2.993182,
+            "arrived_at": 3.344118,
             "first_seen": {
               "enemy": 0,
               "time": 0.1
             },
-            "gait": "sprint",
+            "gait": "run",
             "route": [
               1
             ],
@@ -1959,9 +1959,9 @@
   "outcome": [
     2,
     2,
+    0,
     2,
-    2,
-    2,
+    0,
     2,
     2,
     2,
@@ -1976,15 +1976,31 @@
       null
     ],
     [
-      null,
-      null
-    ],
-    [
-      23.3,
+      36.5,
       null
     ],
     [
       24.1,
+      122.8
+    ],
+    [
+      26.5,
+      null
+    ],
+    [
+      25.7,
+      127.2
+    ],
+    [
+      28.4,
+      null
+    ],
+    [
+      27.8,
+      null
+    ],
+    [
+      28.0,
       null
     ],
     [
@@ -1992,32 +2008,16 @@
       null
     ],
     [
-      null,
+      26.1,
       null
     ],
     [
-      26.9,
-      null
+      24.1,
+      125.6
     ],
     [
-      23.2,
-      null
-    ],
-    [
-      null,
-      null
-    ],
-    [
-      25.8,
-      null
-    ],
-    [
-      23.7,
-      132.0
-    ],
-    [
-      22.0,
-      122.5
+      22.4,
+      121.6
     ]
   ]
 }

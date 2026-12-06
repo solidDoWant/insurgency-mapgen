@@ -311,7 +311,7 @@ def test_attackers_sweep_the_objective_for_a_defender_who_stops_the_capture_out_
     batch = Batch(
         sim,
         agents,
-        seed=3,
+        seed=5,
         rounds=2,
         time_limit=240.0,
         hooks=(PolicyDriver(sim, factories, rules), Engagement(["rifle"] * len(agents)), rules),

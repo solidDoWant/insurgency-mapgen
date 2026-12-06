@@ -17,8 +17,8 @@ from tests.sim.support import BACKENDS, batch_bytes, new_batch, with_rays_like_n
 
 Vec3 = tuple[float, float, float]
 
-# Hammer units per second, from the game's movement values.
-SPEEDS = {"sprint": 220.0, "walk": 120.0, "crouch": 70.0}
+# Hammer units per second: the stock theater's speed_run, speed_walk and speed_crouch_run.
+SPEEDS = {"run": 170.0, "walk": 80.0, "crouch": 108.0}
 
 # Area id: (min x, min y, max x, max y, z at the north-west and north-east corners, z at the south side).
 LAYOUT: dict[int, tuple[float, float, float, float, float, float]] = {
@@ -62,7 +62,7 @@ def _map() -> SimMap:
     areas = tuple(_area(i) for i in sorted(LAYOUT))
     centers = {a.id: a.center for a in areas}
     edges = tuple(
-        SimEdge(s, t, math.dist(centers[s], centers[t]), math.dist(centers[s], centers[t]) / SPEEDS["sprint"], kind)
+        SimEdge(s, t, math.dist(centers[s], centers[t]), math.dist(centers[s], centers[t]) / SPEEDS["run"], kind)
         for s, t, kind in sorted(LINKS)
     )
     ids = [a.id for a in areas]
@@ -105,7 +105,7 @@ def test_a_round_gives_the_same_bytes_in_a_batch_of_one_and_of_a_thousand(backen
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
-@pytest.mark.parametrize("gait", ["sprint", "walk", "crouch"])
+@pytest.mark.parametrize("gait", ["run", "walk", "crouch"])
 def test_arrival_time_is_path_length_over_speed(backend: str, gait: str) -> None:
     sim = _map()
     batch = new_batch(backend, sim, [AgentSpec(team=2, routes=((1, 4),), gait=gait)], seed=0, rounds=1, time_limit=60.0)

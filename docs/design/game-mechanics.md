@@ -113,6 +113,15 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | player | `player_settings` | `speed/speed_walk` | 80 | 80 |  |
 | player | `player_settings` | `suppression/suppression_recovery_rate` | 25 | 25 |  |
 | player | `player_settings` | `suppression/suppression_resistance` | 0.15 | 0.15 |  |
+| weapon_ammo | `weapon_akm` | `carry` | 12 (`762x38_box`) | 12 (`762x38_box`) |  |
+| weapon_ammo | `weapon_akm` | `magsize` | 30 (`762x38_box`) | 30 (`762x38_box`) |  |
+| weapon_ammo | `weapon_akm` | `suppressionincrement` | 60 (`762x38_box`) | 60 (`762x38_box`) |  |
+| weapon_ammo | `weapon_m14` | `carry` | 12 (`762x51_mag`) | 12 (`762x51_mag`) |  |
+| weapon_ammo | `weapon_m14` | `magsize` | 20 (`762x51_mag`) | 20 (`762x51_mag`) |  |
+| weapon_ammo | `weapon_m14` | `suppressionincrement` | 90 (`762x51_mag`) | 90 (`762x51_mag`) |  |
+| weapon_ammo | `weapon_m16a4` | `carry` | 12 (`556_stanag`) | 12 (`556_stanag`) |  |
+| weapon_ammo | `weapon_m16a4` | `magsize` | 30 (`556_stanag`) | 30 (`556_stanag`) |  |
+| weapon_ammo | `weapon_m16a4` | `suppressionincrement` | 50 (`556_stanag`) | 50 (`556_stanag`) |  |
 | weapon_ammo | `weapon_m249` | `carry` | 6 (`556_m27`) | 6 (`556_m27`) |  |
 | weapon_ammo | `weapon_m249` | `magsize` | 200 (`556_m27`) | 200 (`556_m27`) |  |
 | weapon_ammo | `weapon_m249` | `suppressionincrement` | 50 (`556_m27`) | 50 (`556_m27`) |  |
@@ -125,15 +134,51 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapon_ammo | `weapon_m590` | `carry` | 72 (`buckshot`) | 72 (`4buckshot`) |  |
 | weapon_ammo | `weapon_m590` | `magsize` | 30 (`buckshot`) | 30 (`4buckshot`) |  |
 | weapon_ammo | `weapon_m590` | `suppressionincrement` | 60 (`buckshot`) | 80 (`4buckshot`) |  |
+| weapon_ammo | `weapon_mk18` | `carry` | 12 (`556_stanag_m4`) | 12 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_mk18` | `magsize` | 30 (`556_stanag_m4`) | 30 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_mk18` | `suppressionincrement` | 50 (`556_stanag_m4`) | 50 (`556_stanag_m4`) |  |
 | weapon_ammo | `weapon_mosin` | `carry` | 120 (`762x54mm`) | 120 (`762x54mm`) |  |
 | weapon_ammo | `weapon_mosin` | `magsize` | 30 (`762x54mm`) | 30 (`762x54mm`) |  |
 | weapon_ammo | `weapon_mosin` | `suppressionincrement` | 90 (`762x54mm`) | 90 (`762x54mm`) |  |
+| weapon_ammo | `weapon_mp5` | `carry` | 12 (`9x19mm_smg`) | 12 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp5` | `magsize` | 30 (`9x19mm_smg`) | 30 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp5` | `suppressionincrement` | 20 (`9x19mm_smg`) | 20 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_rpk` | `carry` | 6 (`762x38_drum`) | 6 (`762x38_drum`) |  |
+| weapon_ammo | `weapon_rpk` | `magsize` | 75 (`762x38_drum`) | 75 (`762x38_drum`) |  |
+| weapon_ammo | `weapon_rpk` | `suppressionincrement` | 60 (`762x38_drum`) | 60 (`762x38_drum`) |  |
+| weapon_ammo | `weapon_sterling` | `carry` | 12 (`9x19mm_smg`) | 12 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_sterling` | `magsize` | 30 (`9x19mm_smg`) | 30 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_sterling` | `suppressionincrement` | 20 (`9x19mm_smg`) | 20 (`9x19mm_smg`) |  |
 | weapon_ammo | `weapon_toz` | `carry` | 72 (`buckshot`) | 72 (`4buckshot`) |  |
 | weapon_ammo | `weapon_toz` | `magsize` | 30 (`buckshot`) | 30 (`4buckshot`) |  |
 | weapon_ammo | `weapon_toz` | `suppressionincrement` | 60 (`buckshot`) | 80 (`4buckshot`) |  |
 | weapon_ammo | `weapon_ump45` | `carry` | 12 (`45acp`) | 12 (`45acp`) |  |
 | weapon_ammo | `weapon_ump45` | `magsize` | 25 (`45acp`) | 25 (`45acp`) |  |
 | weapon_ammo | `weapon_ump45` | `suppressionincrement` | 30 (`45acp`) | 30 (`45acp`) |  |
+| weapons | `weapon_akm` | `ammo_clip/clip_default` | 3 | 4 |  |
+| weapons | `weapon_akm` | `ammo_clip/clip_max_rounds` | 30 | 30 |  |
+| weapons | `weapon_akm` | `ballistics/bulletcount` | 1 | 1 |  |
+| weapons | `weapon_akm` | `ballistics/maxrange` | 10000 | 10000 |  |
+| weapons | `weapon_akm` | `ballistics/spread` | 0.22 0.22 0.22 | 0.22 0.22 0.22 |  |
+| weapons | `weapon_akm` | `rounds_per_minute` | 600 | 600 |  |
+| weapons | `weapon_akm` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |  |
+| weapons | `weapon_akm` | `sway/sway_radius_stand_frac` | 1 | 1 |  |
+| weapons | `weapon_m14` | `ammo_clip/clip_default` | 3 | 4 |  |
+| weapons | `weapon_m14` | `ammo_clip/clip_max_rounds` | 20 | 20 |  |
+| weapons | `weapon_m14` | `ballistics/bulletcount` | 1 | 1 |  |
+| weapons | `weapon_m14` | `ballistics/maxrange` | 10000 | 10000 |  |
+| weapons | `weapon_m14` | `ballistics/spread` | 0.19 0.19 0.19 | 0.19 0.19 0.19 |  |
+| weapons | `weapon_m14` | `rounds_per_minute` | 710 | 710 |  |
+| weapons | `weapon_m14` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |  |
+| weapons | `weapon_m14` | `sway/sway_radius_stand_frac` | 1 | 1 |  |
+| weapons | `weapon_m16a4` | `ammo_clip/clip_default` | 3 | 4 |  |
+| weapons | `weapon_m16a4` | `ammo_clip/clip_max_rounds` | 30 | 30 |  |
+| weapons | `weapon_m16a4` | `ballistics/bulletcount` | 1 | 1 |  |
+| weapons | `weapon_m16a4` | `ballistics/maxrange` | 10000 | 10000 |  |
+| weapons | `weapon_m16a4` | `ballistics/spread` | 0.18 0.18 0.18 | 0.18 0.18 0.18 |  |
+| weapons | `weapon_m16a4` | `rounds_per_minute` | 780 | 780 |  |
+| weapons | `weapon_m16a4` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |  |
+| weapons | `weapon_m16a4` | `sway/sway_radius_stand_frac` | 1 | 1 |  |
 | weapons | `weapon_m249` | `ammo_clip/clip_default` | 1 | 3 |  |
 | weapons | `weapon_m249` | `ammo_clip/clip_max_rounds` | 200 | 200 |  |
 | weapons | `weapon_m249` | `ballistics/bulletcount` | 1 | 1 |  |
@@ -167,6 +212,14 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapons | `weapon_m590` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |  |
 | weapons | `weapon_m590` | `sway/sway_radius_stand_frac` | 1 | 1 |  |
 | weapons | `weapon_m67` | `explosives/grenadethrowspeed` | 1000 | 1000 |  |
+| weapons | `weapon_mk18` | `ammo_clip/clip_default` | 3 | 4 |  |
+| weapons | `weapon_mk18` | `ammo_clip/clip_max_rounds` | 30 | 30 |  |
+| weapons | `weapon_mk18` | `ballistics/bulletcount` | 1 | 1 |  |
+| weapons | `weapon_mk18` | `ballistics/maxrange` | 10000 | 10000 |  |
+| weapons | `weapon_mk18` | `ballistics/spread` | 0.22 0.22 0.22 | 0.22 0.22 0.22 |  |
+| weapons | `weapon_mk18` | `rounds_per_minute` | 740 | 740 |  |
+| weapons | `weapon_mk18` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |  |
+| weapons | `weapon_mk18` | `sway/sway_radius_stand_frac` | 1 | 1 |  |
 | weapons | `weapon_mosin` | `ammo_clip/clip_default` | 15 | 15 |  |
 | weapons | `weapon_mosin` | `ammo_clip/clip_max_rounds` | 5 | 5 |  |
 | weapons | `weapon_mosin` | `ballistics/bulletcount` | 1 | 1 |  |
@@ -175,6 +228,30 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapons | `weapon_mosin` | `rounds_per_minute` | unset | unset | 0 (`weaponDefinition_t::InitFromKV(KeyValues*, char const*, bool)` at `0x2d2b87`) |
 | weapons | `weapon_mosin` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |  |
 | weapons | `weapon_mosin` | `sway/sway_radius_stand_frac` | 1 | 1 |  |
+| weapons | `weapon_mp5` | `ammo_clip/clip_default` | 3 | 4 |  |
+| weapons | `weapon_mp5` | `ammo_clip/clip_max_rounds` | 30 | 30 |  |
+| weapons | `weapon_mp5` | `ballistics/bulletcount` | 1 | 1 |  |
+| weapons | `weapon_mp5` | `ballistics/maxrange` | 8000 | 8000 |  |
+| weapons | `weapon_mp5` | `ballistics/spread` | 0.4 0.4 0.4 | 0.4 0.4 0.4 |  |
+| weapons | `weapon_mp5` | `rounds_per_minute` | 900 | 900 |  |
+| weapons | `weapon_mp5` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |  |
+| weapons | `weapon_mp5` | `sway/sway_radius_stand_frac` | 1 | 1 |  |
+| weapons | `weapon_rpk` | `ammo_clip/clip_default` | 1 | 3 |  |
+| weapons | `weapon_rpk` | `ammo_clip/clip_max_rounds` | 75 | 75 |  |
+| weapons | `weapon_rpk` | `ballistics/bulletcount` | 1 | 1 |  |
+| weapons | `weapon_rpk` | `ballistics/maxrange` | 10000 | 10000 |  |
+| weapons | `weapon_rpk` | `ballistics/spread` | 0.24 0.24 0.24 | 0.24 0.24 0.24 |  |
+| weapons | `weapon_rpk` | `rounds_per_minute` | 600 | 600 |  |
+| weapons | `weapon_rpk` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |  |
+| weapons | `weapon_rpk` | `sway/sway_radius_stand_frac` | 1 | 1 |  |
+| weapons | `weapon_sterling` | `ammo_clip/clip_default` | 3 | 4 |  |
+| weapons | `weapon_sterling` | `ammo_clip/clip_max_rounds` | 34 | 34 |  |
+| weapons | `weapon_sterling` | `ballistics/bulletcount` | 1 | 1 |  |
+| weapons | `weapon_sterling` | `ballistics/maxrange` | 8000 | 8000 |  |
+| weapons | `weapon_sterling` | `ballistics/spread` | 0.4 0.4 0.4 | 0.4 0.4 0.4 |  |
+| weapons | `weapon_sterling` | `rounds_per_minute` | 600 | 600 |  |
+| weapons | `weapon_sterling` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |  |
+| weapons | `weapon_sterling` | `sway/sway_radius_stand_frac` | 1 | 1 |  |
 | weapons | `weapon_toz` | `ammo_clip/clip_default` | 18 | 18 |  |
 | weapons | `weapon_toz` | `ammo_clip/clip_max_rounds` | 6 | 6 |  |
 | weapons | `weapon_toz` | `ballistics/bulletcount` | unset | unset | not read (`Ammo_t::InitFromKV(KeyValues*, char const*, bool)` at `0x1b6674`) |
@@ -695,4 +772,15 @@ The engagement model (`mapgen.sim.settings.EngagementParams`) does not read the 
 | shotgun | 1.2 | 350 |
 | sniper | 0.6 | 3000 |
 
-These are fitted values. The theater has no field with these names. Switching the simulator to the per-weapon values in the table above is the loadout work.
+The theater has no field with these names. One fitted `engagement_correction` multiplies every `base_rate`. Switching the simulator to the per-weapon values in the table above is the loadout work.
+
+The gun table (`mapgen.sim.guns.GUNS`) reads the time between shots, the magazine size and the spare magazines from the values file. It holds the five measured weapons and the weapons of the engine-baseline kits.
+
+Movement (`mapgen.sim.movement`) reads its speeds from the values file. Simulated players move as the puppets of the engine baselines do. They never sprint and never walk:
+
+| Movement | Speed (units per second) | Source |
+|---|---|---|
+| Standing | 170 | `speed/speed_run` |
+| Crouched, and in a crouch-only nav area | 108 | `speed/speed_crouch_run` |
+
+A nav area's WALK attribute does not slow a simulated player. The stock defenders also move at `speed_run` until their speeds are measured from the baseline telemetry. The layout analyzers keep their own speeds (`mapgen.model.navgraph`).

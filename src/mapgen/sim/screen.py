@@ -42,7 +42,7 @@ from mapgen_trace.record import objectives as _objectives
 THRESHOLDS_SCHEMA: Final = {"name": "sim-thresholds", "version": 1}
 VERDICT_SCHEMA: Final = {"name": "sim-verdict", "version": 1}
 # Changes whenever the simulator's rules or this screen's metrics change in a way that moves the values.
-SIM_VERSION: Final = "1"
+SIM_VERSION: Final = "2"
 SIDE: Final = 6
 NEAR: Final = 800.0
 ROUTE_SHARE: Final = 0.15

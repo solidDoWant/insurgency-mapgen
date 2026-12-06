@@ -15,7 +15,7 @@ from tests.generate.test_gate import Router
 from tests.generate.test_loop import BUILDER, DIRECTOR, PASS, ScriptedLLM, brief, clock
 
 BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
-VECTOR = [1.0, 1.0, 0.3, 0.5, 0.5, 0.3, 1.0, 1000.0, 30.0, 0.3]
+VECTOR = [1.0, 0.3, 1.0, 1000.0, 30.0, 0.3]
 
 
 def screen(*, passes: bool) -> SimScreen:
@@ -108,6 +108,6 @@ def test_the_gate_records_the_verdicts_the_simulator_version_and_the_thresholds_
     document = json.loads((tmp_path / "streak.json").read_text())
     environment = document["environment"]
     assert (environment["sim_mode"], environment["sim_thresholds_sha256"]) == ("shadow", sim.thresholds_sha256)
-    assert environment["sim_version"] == "1"
+    assert environment["sim_version"] == "2"
     (item,) = document["maps"]
     assert [(r["simulator"]["passed"], r["engine"]) for r in item["sim"]] == [(False, "passed")]

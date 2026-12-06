@@ -1,7 +1,7 @@
 """The stock and TUG 3.9 theater values of every theater key the simulator reads.
 
-`KEYS` is the one list of those keys: the weapon keys behind `mapgen.sim.guns.GUNS`, the ammunition of those
-weapons, the frag grenades and the carried explosives, and the player keys of the mechanics that the
+`KEYS` is the one list of those keys: the weapon keys behind `mapgen.sim.guns.GUNS` (`GUN_WEAPONS`), the
+ammunition of those weapons, the frag grenades and the carried explosives, and the player keys of the mechanics that the
 mechanics inventory (``docs/design/game-mechanics.md``) marks **In**. `document` reads two reports of
 ``mapgen theater-records`` (the stock theater and the TUG 3.9 theater) and gives each key's value in both.
 The document holds numbers, definition names and key paths only, never theater text (principle 1), and is
@@ -35,7 +35,6 @@ from pathlib import Path
 from typing import Final
 
 from mapgen.analyze.output import dumps
-from mapgen.sim.guns import GUNS
 
 SCHEMA_VERSION: Final = 2
 VALUES_FILE: Final = Path(__file__).with_name("theater_values.json")
@@ -65,7 +64,25 @@ class KeySet:
     keys: tuple[str, ...]
 
 
-GUN_WEAPONS: Final = tuple(sorted(GUNS))
+# The weapons of `mapgen.sim.guns.GUNS`: the ones the puppet measured, and the stock kit weapons that the
+# engine baselines' puppets and bots carry. The gun table reads its theater values from this file, so the
+# list lives here.
+GUN_WEAPONS: Final = (
+    "weapon_akm",
+    "weapon_m14",
+    "weapon_m16a4",
+    "weapon_m249",
+    "weapon_m40a1",
+    "weapon_m4a1",
+    "weapon_m590",
+    "weapon_mk18",
+    "weapon_mosin",
+    "weapon_mp5",
+    "weapon_rpk",
+    "weapon_sterling",
+    "weapon_toz",
+    "weapon_ump45",
+)
 CARRIED_EXPLOSIVES: Final = (
     "grenade_anm14",
     "grenade_c4",
@@ -418,6 +435,7 @@ if __name__ == "__main__":
 __all__ = [
     "ENGINE_DEFAULTS",
     "ENGINE_LIBRARY",
+    "GUN_WEAPONS",
     "KEYS",
     "EngineDefault",
     "KeySet",

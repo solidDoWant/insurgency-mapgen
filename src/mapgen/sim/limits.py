@@ -4,7 +4,7 @@ Evolution searches the parameters of the skills (`mapgen.sim.skills`), never the
 (`mapgen.sim.kinematics`) and the skills apply them to every request, so a parameter set outside them
 is cut back to them.
 
-- Movement never goes faster than the game speeds of `mapgen.model.navgraph`.
+- Movement never goes faster than the simulator's speeds (`mapgen.sim.movement`): running, or running crouched.
 - A bot reacts no sooner than the reaction time of the engagement model, and its aim is off by a random
   error whose standard deviation `aim_spread_at` gives for the distance to the target.
 - A bot sees an enemy only through the simulator's visibility.
@@ -17,11 +17,11 @@ from __future__ import annotations
 import math
 from typing import Final
 
-from mapgen.model.navgraph import CROUCH_SPEED, SPRINT_SPEED
+from mapgen.sim.movement import CROUCH_RUN_SPEED, RUN_SPEED
 from mapgen.sim.settings import DEFAULT_KNOBS
 
-MAX_SPEED: Final = SPRINT_SPEED
-MAX_CROUCH_SPEED: Final = CROUCH_SPEED
+MAX_SPEED: Final = RUN_SPEED
+MAX_CROUCH_SPEED: Final = CROUCH_RUN_SPEED
 # The defaults of the per-agent level-0 knobs (`mapgen.sim.settings.Level0Knobs`).
 # Seconds from an aim target appearing to the first turn toward it.
 MIN_REACTION: Final = DEFAULT_KNOBS.reaction_time

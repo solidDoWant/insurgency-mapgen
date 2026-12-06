@@ -10,11 +10,11 @@ Each round has its own random generator. The generator of round `i` comes from `
 
 ## Agents and routes
 
-An `AgentSpec` has a `team`, a `gait` (`sprint`, `walk` or `crouch`) and one or more `routes`. A route is a list of area ids. The first area is where the agent starts. The core joins two areas of a route by the quickest path in the walkable graph (edge weight `time`). At the start of each round, the round's generator picks one route for each agent, in agent order. Fixed routes take the place of policies until the policies exist.
+An `AgentSpec` has a `team`, a `gait` (`run`, `walk` or `crouch`, `run` by default) and one or more `routes`. A route is a list of area ids. The first area is where the agent starts. The core joins two areas of a route by the quickest path in the walkable graph (edge weight `time`). At the start of each round, the round's generator picks one route for each agent, in agent order. Fixed routes take the place of policies until the policies exist.
 
 ## Movement
 
-The speeds are the constants in `mapgen.model.navgraph`: sprint 220, walk 120 and crouch 70 units per second. The layout analyzers use the same constants. One edge takes `max(edge seconds, edge distance / gait speed)` seconds. A sprinting agent thus takes the time of the graph, which includes the slower speeds of crouch, walk and stairs areas. The time to arrive is the sum of these edge times.
+The speeds come from the stock theater, through `mapgen.sim.movement`: run 170 (`speed_run`), walk 80 (`speed_walk`) and crouch 108 (`speed_crouch_run`) units per second. Agents never sprint, as the puppets of the engine baselines never do. The layout analyzers keep their own speeds in `mapgen.model.navgraph`. The edge times of the simulator map are at the run speed, at the crouch speed in crouch-only areas, and slower on stairs. A nav area's WALK attribute does not slow an agent. One edge takes `max(edge seconds, edge distance / gait speed)` seconds. A running agent thus takes the time of the graph. The time to arrive is the sum of these edge times.
 
 On a `walk` or `jump` edge, the agent goes from the center of its area to the shared border, and then to the center of the next area. It counts as inside the next area after the middle of the border. On a `ladder` or `drop` edge, the agent counts as inside the area that it leaves until it arrives. The x and y of an agent are always inside the area that it counts as inside. Its z is the height of that area's surface at that point.
 

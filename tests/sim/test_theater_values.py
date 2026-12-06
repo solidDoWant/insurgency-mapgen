@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from mapgen.sim import theater_values as tv
-from mapgen.sim.guns import GUNS
+from mapgen.sim.guns import GUNS, theater_cycle
 
 ROOT = Path(__file__).resolve().parents[2]
 PAGE = ROOT / "docs" / "design" / "game-mechanics.md"
@@ -227,3 +227,36 @@ def test_every_key_the_committed_file_leaves_unset_has_a_known_engine_default() 
     unset = [r for r in rows if "unset" in (r["stock"]["state"], r["tug"]["state"])]
     assert unset
     assert [r for r in unset if not r.get("engine_default", {}).get("known")] == []
+
+
+def test_the_fire_cycle_is_sixty_over_the_stock_rounds_per_minute_and_none_when_the_theater_leaves_it_unset() -> None:
+    assert theater_cycle("weapon_m4a1", tv.document(report(2), report(2))) == pytest.approx(60 / 740)
+    assert theater_cycle("weapon_m4a1", tv.document(report(2, rpm=False), report(2))) is None
+
+
+@pytest.mark.parametrize(
+    ("weapon", "rpm", "magazine", "spares"),
+    [
+        ("weapon_m16a4", 780, 30, 3),
+        ("weapon_mk18", 740, 30, 3),
+        ("weapon_m14", 710, 20, 3),
+        ("weapon_mp5", 900, 30, 3),
+        ("weapon_akm", 600, 30, 3),
+        ("weapon_rpk", 600, 75, 1),
+        ("weapon_sterling", 600, 34, 3),
+    ],
+)
+def test_the_baseline_kit_weapons_take_the_stock_theater_values_and_wait_for_measured_reloads(
+    weapon: str, rpm: int, magazine: int, spares: int
+) -> None:
+    # The stock theater's numbers from the theater report (docs/design/game-mechanics.md, weapon numbers).
+    gun = GUNS[weapon]
+    assert gun.cycle == pytest.approx(60 / rpm)
+    assert (gun.magazine, gun.spares) == (magazine, spares)
+    assert gun.missing() == ("chamber", "tactical", "empty")
+
+
+@pytest.mark.parametrize(("weapon", "rpm"), [("weapon_m4a1", 740), ("weapon_m249", 775), ("weapon_ump45", 600)])
+def test_the_measured_weapons_fire_at_the_stock_theater_rate(weapon: str, rpm: int) -> None:
+    # The stock theater's rounds_per_minute (docs/design/game-mechanics.md, weapon numbers).
+    assert GUNS[weapon].cycle == pytest.approx(60 / rpm)

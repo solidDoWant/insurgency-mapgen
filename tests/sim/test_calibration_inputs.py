@@ -44,7 +44,7 @@ def test_summary_inputs_read_the_recorded_values() -> None:
 
 
 def test_schema_version_covers_the_inputs_block() -> None:
-    assert SCHEMA_VERSION == 5
+    assert SCHEMA_VERSION == 6
 
 
 def test_unchanged_inputs_are_not_stale(tmp_path: Path) -> None:
@@ -109,7 +109,7 @@ def test_generate_warns_that_the_thresholds_calibration_is_stale(tmp_path: Path,
     from mapgen.cli import _sim_choice  # noqa: PLC0415
     from mapgen.sim.screen import SIM_VERSION, parameters_sha256  # noqa: PLC0415
 
-    vector = [0.0] * 10
+    vector = [0.0] * 6
     stale = {**ci.current_simulator_inputs(), "simulator_model_version": "0" * 64}
     document = {
         "schema": {"name": "sim-thresholds", "version": 1},

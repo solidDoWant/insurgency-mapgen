@@ -157,7 +157,7 @@ def test_a_different_distribution_has_a_positive_distance(tmp_path: Path) -> Non
 
 @pytest.mark.xdist_group("calibrate_report")
 def test_the_report_names_the_split_the_fit_and_every_map(report: Any) -> None:
-    assert report["schema"] == {"name": "sim-calibration", "version": 5}
+    assert report["schema"] == {"name": "sim-calibration", "version": 6}
     assert report["split"]["fit"] == split(NAMES, 1, 2)[0]
     assert report["split"]["held_out"] == split(NAMES, 1, 2)[1]
     assert len(report["split"]["held_out"]) == 2
@@ -414,10 +414,10 @@ def test_the_report_header_names_the_stock_defender_policy_and_the_fit_cost(repo
     assert cost["full_fit_estimate_hours"] > 0
 
 
-def test_a_six_value_vector_is_refused(tmp_path: Path) -> None:
+def test_a_vector_of_the_older_ten_parameters_is_refused(tmp_path: Path) -> None:
     item = build(tmp_path)[1]
-    with pytest.raises(CalibrationError, match="10 values"):
-        simulate(item, [1.0, 1.0, 0.3, 0.5, 0.5, 800.0], rounds=1, seed=1)
+    with pytest.raises(CalibrationError, match="6 values"):
+        simulate(item, [1.0, 1.0, 0.3, 0.5, 0.5, 0.3, 1.0, 1000.0, 30.0, 0.3], rounds=1, seed=1)
 
 
 def _recorded(**overrides: Any) -> dict[str, Any]:
@@ -633,15 +633,26 @@ def test_the_command_reports_a_mismatched_fit_file_as_an_error_not_a_traceback(
     assert main(["sim", "calibrate", str(tmp_path), "--fit-from", str(fit), "--out", str(tmp_path / "r.json")]) == 1
 
 
+@pytest.mark.parametrize(
+    ("correction", "outside"), [(0.79, True), (0.8, False), (1.0, False), (1.25, False), (1.26, True)]
+)
+def test_the_report_flags_an_engagement_correction_outside_its_expected_range(correction: float, outside: bool) -> None:
+    vector = calibrate_module.neutral_vector()
+    vector[[n for n, _, _ in PARAMETERS].index("engagement_correction")] = correction
+    entries = calibrate_module.parameter_entries(vector)
+    entry = next(e for e in entries if e["name"] == "engagement_correction")
+    assert entry["expected"] == [0.8, 1.25]
+    assert entry["outside_expected"] is outside
+    assert all("expected" not in e for e in entries if e is not entry)
+
+
 def test_the_neutral_vector_is_inside_every_bound_and_names_the_documented_values() -> None:
     vector = dict(zip([n for n, _, _ in PARAMETERS], calibrate_module.neutral_vector(), strict=True))
     for name, low, high in PARAMETERS:
         assert low <= vector[name] <= high, name
-    for name in ("rate_scale", "half_scale", "defender_rate_scale"):
+    for name in ("engagement_correction", "defender_rate_scale"):
         assert vector[name] == 1.0
-    assert vector["aggression"] == 0.5
-    assert vector["reaction"] == vector["defender_reaction"] == 0.3
-    assert vector["spread"] == 0.7
+    assert vector["defender_reaction"] == 0.3
     assert (vector["hold_scale"], vector["hold_seconds"], vector["hunt_chance"]) == (1000.0, 30.0, 0.3)
 
 

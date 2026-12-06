@@ -10,10 +10,10 @@ Python's hash order.
 Movement. Agents walk the walkable graph of the simulator map. An agent
 follows a route: a sequence of area ids, joined by the quickest graph path
 (networkx, edge weight `time`). An edge takes `max(edge seconds, edge distance
-/ gait speed)` seconds, so a sprinting agent takes exactly the graph's time
-(the area speed limits of `mapgen.model.navgraph` included), and a walking or
-crouching agent is limited by its own speed as well. The speeds are the
-constants of `mapgen.model.navgraph`, shared with the layout analyzers. On a
+/ gait speed)` seconds, so a running agent takes exactly the graph's time
+(crouch-only areas included), and a walking or crouching agent is limited by
+its own speed as well. The speeds are the stock theater's
+(`mapgen.sim.movement`), not the layout analyzers'. On a
 walk or jump edge the agent goes from the source centre to the shared border,
 crosses it, and goes on to the target centre; it counts as inside the target
 once it is past the middle of the border crossing. On a ladder or drop edge it
@@ -52,9 +52,9 @@ import numpy.typing as npt
 
 from mapgen.analyze.output import dumps
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.model.navgraph import CROUCH_SPEED, SPRINT_SPEED, WALK_SPEED
 from mapgen.sim import ladders
 from mapgen.sim.map import Movement, SimArea, SimMap
+from mapgen.sim.movement import GAIT_SPEEDS
 
 SCHEMA_NAME: Final = "sim_rounds"
 SCHEMA_VERSION: Final = 1
@@ -62,8 +62,6 @@ SCHEMA_VERSION: Final = 1
 # Game seconds per simulator tick.
 TICK: Final = 0.1
 
-# Units per second for each gait, from the shared nav graph constants.
-GAIT_SPEEDS: Final[dict[str, float]] = {"sprint": SPRINT_SPEED, "walk": WALK_SPEED, "crouch": CROUCH_SPEED}
 
 # Edge kinds on which an agent passes into the target area halfway; on the
 # others (ladder, drop) it stays in the area it leaves until it arrives.
@@ -89,7 +87,7 @@ class AgentSpec:
 
     team: int
     routes: tuple[tuple[int, ...], ...]
-    gait: str = "sprint"
+    gait: str = "run"
 
 
 class TickHook(Protocol):

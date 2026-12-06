@@ -87,16 +87,12 @@ Phase 3's stock bots are poor playtesters: Security co-op bots only escort a hum
      - **Hold and move on.** A bot that reaches its hold area stays there for a time drawn from an exponential distribution with the mean `hold_seconds`. Then it picks a new hold area by the same rule, without its current area, and walks there. The stance while it holds follows the scripted defenders' rule. Level 0 is shared, so the stance is not a new behaviour.
      - **Hunt.** Two events can start a hunt: the team's set of known attackers changes from empty to not empty (with the sighting delay between teammates of Part 9), or attackers start to capture the active objective. At each such event, every living defender that holds or walks to a hold area, and does not see an attacker, makes one draw. With the chance `hunt_chance`, it hunts: it walks to the last known attacker position, or to the capture zone for a capture. The hunt ends when the bot gets there and sees no attacker for `calm_seconds` (the scripted policies' constant, 3 seconds), or after `HUNT_LIMIT` = 30 game seconds. Then the bot picks a new hold area. A bot that sees an attacker fights it through the engagement model in every state.
      - **Next stage.** When the attackers take the active objective, every defender stops what it does and picks a hold area of the new active stage.
-     - **Reaction and aim.** The engagement model stays the same. The defenders get their own reaction time, `defender_reaction`, in place of the shared `reaction`. They also get `defender_rate_scale`, which multiplies their kill rate on top of `rate_scale`. In the engagement model, the kill rate stands for aim, so this is the stock bots' aim. The defenders keep today's single fixed kit until loadouts arrive (Part 10, item B).
-     - **Fitted parameters and bounds.** The fit vector holds 10 parameters. The defenders' `hold_radius` leaves the fit, because the scripted defenders leave calibration.
+     - **Reaction and aim.** The engagement model stays the same. The defenders get their own reaction time, `defender_reaction`, in place of the shared `reaction`. They also get `defender_rate_scale`, which multiplies their kill rate on top of `engagement_correction`. In the engagement model, the kill rate stands for aim, so this is the stock bots' aim. The defenders keep today's single fixed kit until loadouts arrive (Part 10, item B).
+     - **Fitted parameters and bounds.** The fit vector holds 6 parameters. The defenders' `hold_radius` leaves the fit, because the scripted defenders leave calibration. The physics values are read from the stock theater (`mapgen.sim.theater_values`), not fitted. The attackers are not fitted: they play as the engine's puppets were set up, with the puppets' reaction time and the scripted attackers' default `spread` and `aggression`. One `engagement_correction` replaces `rate_scale` and `half_scale`. The report flags a value outside 0.8 to 1.25, because such a value shows that the engagement model is wrong.
 
        | Parameter | Bounds | Side | Basis of the bounds |
        |---|---|---|---|
-       | `rate_scale` | 0.3 to 3.0 | both | unchanged |
-       | `half_scale` | 0.5 to 2.0 | both | unchanged |
-       | `reaction` | 0.1 to 1.0 s | attackers | unchanged |
-       | `spread` | 0 to 1 | attackers | unchanged |
-       | `aggression` | 0 to 1 | attackers | unchanged |
+       | `engagement_correction` | 0.5 to 2.0 | both | multiplies every weapon's kill rate; expected 0.8 to 1.25 |
        | `defender_reaction` | 0.1 to 1.5 s | defenders | wide: #793 has no valid number (waits on the #49 rerun) |
        | `defender_rate_scale` | 0.2 to 5.0 | defenders | wide: #793 has no valid number (waits on the #49 rerun) |
        | `hold_scale` | 100 to 4,000 units | defenders | #793 medians of 550 to 1,770 units and a 90th percentile up to 3,300 units |

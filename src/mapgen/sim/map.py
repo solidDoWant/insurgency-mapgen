@@ -65,7 +65,6 @@ from mapgen.model.navgraph import (
     GRAVITY,
     JUMP_PENALTY,
     LADDER_SPEED,
-    SPRINT_SPEED,
     area_center,
     build_nav_graph,
 )
@@ -73,11 +72,12 @@ from mapgen.model.objectives import VERTICAL_TOLERANCE, ObjectiveGraph, SpawnZon
 from mapgen.sim import walks
 from mapgen.sim.breaks import bsp_brush_reader, stage_broken_areas
 from mapgen.sim.lighting import LightSource, area_lighting
+from mapgen.sim.movement import RUN_SPEED, area_speed
 
 SCHEMA_NAME: Final = "sim_map"
-SCHEMA_VERSION: Final = 8
-# Older map files are refused: they have no ladders and surfaces outside the nav,
-# so they need a rebuild with `mapgen sim map`.
+SCHEMA_VERSION: Final = 9
+# Older map files are refused: their edge times are at the old speeds, so they need a
+# rebuild with `mapgen sim map`.
 _READABLE_VERSIONS: Final = (SCHEMA_VERSION,)
 
 # Where simulator files of stock maps are kept, outside the repository.
@@ -134,7 +134,7 @@ class SimEdge:
     source: int
     target: int
     distance: float  # units
-    seconds: float  # walking time at the game's speeds
+    seconds: float  # running time at the simulator's speeds (`mapgen.sim.movement`)
     kind: str  # walk, jump, drop or ladder
     # False for the ladders and surfaces outside the nav: stock bots never use them.
     stock_bots: bool = True
@@ -596,7 +596,7 @@ def with_climbs(sim: SimMap, ladders: Sequence[Mapping[str, Any]], surfaces: Seq
             continue
         length = top_point[2] - bottom_point[2]
         approach = math.dist(bottom.center, bottom_point) + math.dist(top_point, top.center)
-        seconds = approach / SPRINT_SPEED + length / LADDER_SPEED
+        seconds = approach / RUN_SPEED + length / LADDER_SPEED
         for source, target in ((bottom.id, top.id), (top.id, bottom.id)):
             edges.append(SimEdge(source, target, approach + length, seconds, "ladder", stock_bots=False))
             linked.add((source, target))
@@ -618,7 +618,7 @@ def with_climbs(sim: SimMap, ladders: Sequence[Mapping[str, Any]], surfaces: Seq
         next_id += 1
         new_areas.append(area)
         distance = math.dist(start.center, area.center)
-        walk = distance / SPRINT_SPEED
+        walk = distance / RUN_SPEED
         edges.append(SimEdge(start.id, area.id, distance, walk + JUMP_PENALTY, "jump", stock_bots=False))
         edges.append(
             SimEdge(area.id, start.id, distance, walk + math.sqrt(2 * height[0] / GRAVITY), "drop", stock_bots=False)
@@ -709,7 +709,7 @@ def sim_map_from_parts(
     name: str, nav: NavMesh, objectives: ObjectiveGraph, bsp_path: Path | None = None, nav_sha256: str | None = None
 ) -> SimMap:
     """Join an already read nav mesh and objective graph."""
-    graph = build_nav_graph(nav)
+    graph = build_nav_graph(nav, speed=area_speed)
     areas = tuple(
         SimArea(a.id, area_center(a), a.attributes, a.corners, nav.place_name(a))
         for a in sorted(nav.areas, key=lambda a: a.id)
