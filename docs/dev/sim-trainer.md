@@ -6,7 +6,7 @@ The policy is a small Flax MLP that reads only the current observation. It gives
 
 Three configurations ship in `trainer/`. `smoke.yaml` is the CPU smoke run of the single stage: on the VM it takes about 40 seconds and plays about 38,000 episodes per minute. `gpu-smoke.yaml` is the GPU smoke run of the level-0 curriculum: movement, then aim, a few minutes on an RTX 4090, with at least two checkpoints and an exam for each stage, and replay records. It sets `continue_after_cap`, so aim starts even when movement does not pass its exam: it checks that the run works, not that the stages pass. `config.yaml` is the full level-0 curriculum run for the RTX 4090. Its comment gives the expected length. `trainer/run.sh` runs any of them.
 
-A config that has `curriculum: level0` runs the level-0 sub-stages in order through the curriculum trainer (see the next section) instead of one stage. Movement takes at most `bc_steps + ppo_iterations` steps and aim takes at most `aim_iterations`; `checkpoint_every` counts steps of one stage. A stage must pass its exam to hand its best checkpoint to the next one, unless `continue_after_cap` is set. The run stops before the first sub-stage that has no environment yet, and says so. `corpus` (or the region files) reaches both environments. The command prints its process number and writes it to `train.pid` in the run folder. Stop a run with `kill PID`, never with a pattern match on command lines. SIGTERM stops at the next checkpoint.
+A config that has `curriculum: level0` runs the level-0 sub-stages in order through the curriculum trainer (see the next section) instead of one stage. Movement takes at most `bc_steps + ppo_iterations` steps and aim takes at most `aim_iterations` and move-and-shoot takes at most `shoot_iterations`; `checkpoint_every` counts steps of one stage. A stage must pass its exam to hand its best checkpoint to the next one, unless `continue_after_cap` is set. The run stops before the first sub-stage that has no environment yet, and says so. `corpus` (or the region files) reaches all three environments. The command prints its process number and writes it to `train.pid` in the run folder. Stop a run with `kill PID`, never with a pattern match on command lines. SIGTERM stops at the next checkpoint.
 
 Run the same command again to continue. The folder holds `stages.json` and `exams.json`, so finished stages are kept and a stage that was stopped continues from its last checkpoint. The movement checkpoint holds the optimiser too, so a resumed movement stage gives the same bytes as one run. An aim checkpoint holds the weights only, so a resumed aim stage restarts its optimiser. A sub-stage that gets its environment later is trained by running the command again on the same folder: the run continues from the stage that had no environment, starting from the best checkpoint of the stage before it.
 
@@ -162,6 +162,16 @@ The exam of the trainer plays the greedy policy and the scripted controller on t
 - For every kind, the hit rate does not fall from low to mid to high skill.
 
 The curriculum declares the hit rate of each kind (within 0.05 of the scripted benchmark, on the hold-out maps) and the return (above the warm start, on the training maps) as the rules the trainer checks. The results are deterministic JSON (`aim_exam`, with a schema version).
+
+## The move-and-shoot sub-stage
+
+The third level-0 sub-stage trains a bot to follow its route and fire at a walking target (`mapgen.sim.shootstage.MoveAndShootEnvironment`). It may keep walking while it fires (strafe-shooting) or stop and fire (stop-to-shoot). It chooses which, because only the primitives are programmed. The reward counts outcomes only: the hit weight (1) for each hit, minus 0.01 for each unit from the route's point of that moment. The stage uses the same motor as the played rounds, so the speed limit, reaction time, aim spread and tracking lag apply to every action. The simulator has no speed-dependent spread yet, because the game's formula is not measured. The stage starts from the checkpoint of the aim sub-stage, or from a new network. The cap is `shoot_iterations` steps. The target never fires, so the reward has no damage-taken term yet.
+
+The exam of the trainer gives the path error, the hit rate and the return on the training and hold-out maps, with the `spread` of each. `shootexam.run(policy, benchmark=..., warm_start=...)` is the full exam on the hold-out maps at the four skill settings. The stage passes when all of these hold:
+
+- At every setting, the hit rate is no more than 0.05 below the scripted benchmark's, and the path error is no more than 5 units above it.
+- The mixed-setting return beats the warm start's.
+- The hit rate never falls from low to mid to high skill.
 
 ## The positional sub-stage
 

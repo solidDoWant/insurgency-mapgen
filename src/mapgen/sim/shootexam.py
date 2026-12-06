@@ -1,0 +1,106 @@
+"""The move-and-shoot sub-stage of level 0: the exam of a bot that walks its route while it fires.
+
+The bot has the route of the movement stage and a target that walks its own route, and is paid for hits and
+charged for each unit it strays from the route. It may keep walking while it fires (strafe-shooting) or stop
+and fire; which it does is its own choice, since only the primitives are programmed. The motor is the one of
+the played rounds, so the speed limit, reaction time, aim spread and tracking lag apply as they do there. The
+simulator has no speed-dependent spread, because the game's formula is not measured yet.
+
+The exam plays the hold-out maps at the four skill settings of `level0exam`. The stage passes when all of
+these hold:
+
+- at every setting, the hit rate is no more than `HIT_MARGIN` below the benchmark's;
+- at every setting, the path error is no more than `PATH_MARGIN` units above the benchmark's;
+- the mixed-setting return beats the warm start's;
+- the hit rate never falls from low to mid to high skill.
+"""
+
+from __future__ import annotations
+
+import itertools
+from pathlib import Path
+from typing import Any, Final
+
+import jax
+import numpy as np
+
+from mapgen.analyze.output import dumps
+from mapgen.sim.level0env import Level0Config, Policy, rollout, scores
+from mapgen.sim.level0exam import ORDERED_SETTINGS, SETTINGS, ExamError, exam_config
+
+SCHEMA_NAME: Final = "move_and_shoot_exam"
+SCHEMA_VERSION: Final = 1
+RESULTS_NAME: Final = "move_and_shoot_exam.json"
+EXAM_SEED: Final = 20263
+DEFAULT_BATCH: Final = 64
+# The most a hit rate may fall below the benchmark's, and the most a path error may exceed it (units).
+HIT_MARGIN: Final = 0.05
+PATH_MARGIN: Final = 5.0
+
+
+def play_scores(policy: Policy, config: Level0Config, seed: int) -> dict[str, float]:
+    """The hit rate, the path error (units) and the mean return of `policy` on `config`."""
+    played = rollout(jax.random.key(seed), config, policy)
+    return {**scores(played), "return": float(np.mean(np.asarray(played.rewards).sum(axis=0)))}
+
+
+def _scores(policy: Policy, training: Level0Config, batch: int, seed: int) -> dict[str, dict[str, float]]:
+    return {s: play_scores(policy, exam_config(training, s, batch), seed) for s in SETTINGS}
+
+
+def _rules(results: dict[str, Any]) -> dict[str, Any]:
+    policy, bench, warm = results["policy"], results["benchmark"], results["warm_start"]
+    near_benchmark = {
+        s: policy[s]["hit_rate"] >= bench[s]["hit_rate"] - HIT_MARGIN
+        and policy[s]["path_error"] <= bench[s]["path_error"] + PATH_MARGIN
+        for s in SETTINGS
+    }
+    hits = [policy[s]["hit_rate"] for s in ORDERED_SETTINGS]
+    return {
+        "near_benchmark": near_benchmark,
+        "beats_warm_start": policy["mixed"]["return"] > warm["mixed"]["return"],
+        "monotone": all(a <= b for a, b in itertools.pairwise(hits)),
+    }
+
+
+def run(
+    policy: Policy,
+    *,
+    benchmark: Policy,
+    warm_start: Policy,
+    training: Level0Config | None = None,
+    batch: int = DEFAULT_BATCH,
+    seed: int = EXAM_SEED,
+) -> dict[str, Any]:
+    """Sit `policy` at every skill setting against the frozen `benchmark` and the `warm_start` policy."""
+    if batch < 1:
+        raise ExamError("batch must be at least 1")
+    training = training or Level0Config()
+    results = {
+        "policy": _scores(policy, training, batch, seed),
+        "benchmark": _scores(benchmark, training, batch, seed),
+        "warm_start": _scores(warm_start, training, batch, seed),
+    }
+    rules = _rules(results)
+    return {
+        "schema": SCHEMA_NAME,
+        "schema_version": SCHEMA_VERSION,
+        "stage": "level0-3-move-and-shoot",
+        "seed": seed,
+        "batch": batch,
+        "settings": list(SETTINGS),
+        "rules": {"hit_margin": HIT_MARGIN, "path_margin_units": PATH_MARGIN},
+        "results": results,
+        **rules,
+        "passed": all(rules["near_benchmark"].values()) and rules["beats_warm_start"] and rules["monotone"],
+    }
+
+
+def write(report: dict[str, Any], run_dir: Path) -> Path:
+    """Write the exam results into the run folder."""
+    path = run_dir / RESULTS_NAME
+    path.write_bytes(dumps(report))
+    return path
+
+
+__all__ = ["RESULTS_NAME", "SCHEMA_NAME", "SCHEMA_VERSION", "play_scores", "run", "write"]

@@ -12,6 +12,7 @@ bc_episodes: 256
 bc_batch: 2048
 ppo_iterations: 200
 aim_iterations: 200
+shoot_iterations: 200
 rollout_episodes: 512
 ppo_epochs: 4
 checkpoint_every: 100

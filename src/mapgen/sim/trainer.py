@@ -160,10 +160,12 @@ class TrainConfig(BaseModel):
     # reach rate, time and fall rate by terrain kind (`mapgen.sim.movementexam`).
     stage: Literal["aim", "movement"] = "aim"
     # `level0` runs the level-0 sub-stages in order (`mapgen.sim.curriculum_trainer`) instead of one stage:
-    # movement takes `bc_steps + ppo_iterations` steps at most and aim takes `aim_iterations`.
+    # movement takes `bc_steps + ppo_iterations` steps at most, aim takes `aim_iterations` and move-and-shoot
+    # takes `shoot_iterations`.
     # `continue_after_cap` lets a stage that hit its step cap without passing hand its best checkpoint to the next.
     curriculum: Literal["level0"] | None = None
     aim_iterations: int = Field(default=100, ge=1)
+    shoot_iterations: int = Field(default=100, ge=1)
     continue_after_cap: bool = False
 
     @model_validator(mode="after")
