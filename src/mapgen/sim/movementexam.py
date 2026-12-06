@@ -1,0 +1,173 @@
+"""The movement exam of the first level-0 sub-stage: can the policy follow a route over every kind of terrain?
+
+Episodes are those of `mapgen.sim.level0env` on regions of the held-out stock maps (or on maps the caller
+gives). Each episode has a goal: the point of the route the scripted mover would reach after
+`GOAL_FRACTION` of the episode at full speed. The episode reaches its goal when the bot comes within
+`REACH_RADIUS` of it; its time is the first such moment, or the whole episode if it never does. A fall is
+a step where the bot is more than `FALL_DEPTH` below the route's point of that moment.
+
+An episode has a terrain kind: the hardest kind among the edges of the route up to its goal, in the order
+ladder, drop, stairs, slope, flat. A walk edge is flat below `FLAT_RISE` units of height, a slope when its
+rise per unit walked is under `STAIRS_GRADE`, and stairs above it; jump edges count as stairs.
+
+The exam reports, for each kind, the episodes, the reach rate, the mean time and the fall rate of a policy.
+The pass rule (`passes`) compares the policy with the scripted mover kind by kind. Everything is a function
+of the policy, the maps and the seed.
+"""
+
+from __future__ import annotations
+
+import itertools
+from collections.abc import Mapping
+from dataclasses import replace
+from typing import Any, Final
+
+import jax
+import numpy as np
+
+from mapgen.sim import level0env
+from mapgen.sim.curriculum import FALL_MARGIN, REACH_MARGIN, TERRAIN_KINDS, TIME_MARGIN
+from mapgen.sim.level0env import FALL_DEPTH, GOAL_FRACTION, LEARNER, REACH_RADIUS, Level0Config, Policy
+from mapgen.sim.limits import MAX_SPEED
+
+FLAT_RISE: Final = 4.0
+STAIRS_GRADE: Final = 0.5
+# The pass rule, against the scripted mover, for each terrain kind.
+MIN_EPISODES: Final = 4  # a kind with fewer episodes cannot be judged
+
+
+def edge_terrain(kind: str, rise: float, run: float) -> str:
+    """The terrain kind of one edge: its movement kind, the height gained or lost and the distance walked."""
+    if kind in ("ladder", "drop"):
+        return kind
+    if kind == "jump":
+        return "stairs"
+    if abs(rise) < FLAT_RISE:
+        return "flat"
+    return "slope" if abs(rise) < STAIRS_GRADE * max(run, 1e-6) else "stairs"
+
+
+def route_terrain(region: Any, areas: list[int]) -> str:
+    """The hardest terrain kind among the edges between consecutive `areas` (indices into the map)."""
+    kinds = getattr(region, "edge_kinds", {})
+    found = {"flat"}
+    for a, b in itertools.pairwise(areas):
+        if a == b:
+            continue
+        delta = np.asarray(region.centers[b], float) - np.asarray(region.centers[a], float)
+        found.add(edge_terrain(kinds.get((a, b), "walk"), float(delta[2]), float(np.hypot(delta[0], delta[1]))))
+    return max(found, key=TERRAIN_KINDS.index)
+
+
+def _area_walk(region: Any, points: np.ndarray) -> list[int]:
+    centers = np.asarray(region.centers, np.float32)
+    return [int(np.argmin(np.linalg.norm(centers - p, axis=-1))) for p in points]
+
+
+def play(policy: Policy, config: Level0Config, seed: int) -> list[dict[str, Any]]:
+    """One record per episode: terrain `kind`, `reached`, `time` and `fell`."""
+    k_reset, k_policy = jax.random.split(jax.random.key(seed))
+    state, obs = level0env.reset(k_reset, config)
+    goal_distance = MAX_SPEED * config.episode_seconds * GOAL_FRACTION
+    route = np.asarray(state.route)
+    arc = np.asarray(state.route_arc)
+    batch = route.shape[0]
+    goal_index = np.array([min(int(np.searchsorted(arc[i], goal_distance)), route.shape[1] - 1) for i in range(batch)])
+    goals = route[np.arange(batch), goal_index]
+    maps = config.maps()
+    map_ids = np.asarray(state.map_id)
+    kinds = [
+        route_terrain(maps[int(map_ids[i])], _area_walk(maps[int(map_ids[i])], route[i, : goal_index[i] + 1]))
+        for i in range(batch)
+    ]
+    reached = np.zeros(batch, bool)
+    time = np.full(batch, config.episode_seconds, np.float64)
+    fell = np.zeros(batch, bool)
+    for k in jax.random.split(k_policy, config.steps):
+        result = level0env.step(state, policy(obs, k))
+        state, obs = result.state, result.observation
+        position = np.asarray(state.motors.position)[:, LEARNER]
+        now = float(np.asarray(state.time)[0])
+        near = np.linalg.norm(position - goals, axis=-1) <= REACH_RADIUS
+        first = near & ~reached
+        time[first] = now
+        reached |= near
+        due = np.asarray(obs.route_point)
+        fell |= position[:, 2] < due[:, 2] - FALL_DEPTH
+    return [
+        {"kind": kinds[i], "reached": bool(reached[i]), "time": float(time[i]), "fell": bool(fell[i])}
+        for i in range(batch)
+    ]
+
+
+def scores(episodes: list[dict[str, Any]]) -> dict[str, float]:
+    """Per terrain kind, `reach_rate_<kind>`, `time_<kind>`, `fall_rate_<kind>` and `episodes_<kind>`, and the
+    same over all episodes with no suffix. A kind with no episode has no entry."""
+    out: dict[str, float] = {}
+    for name, chosen in [("", episodes), *[(f"_{k}", [e for e in episodes if e["kind"] == k]) for k in TERRAIN_KINDS]]:
+        if not chosen:
+            continue
+        n = len(chosen)
+        out[f"reach_rate{name}"] = round(sum(e["reached"] for e in chosen) / n, 4)
+        out[f"time{name}"] = round(sum(e["time"] for e in chosen) / n, 4)
+        out[f"fall_rate{name}"] = round(sum(e["fell"] for e in chosen) / n, 4)
+        out[f"episodes{name}"] = float(n)
+    return dict(sorted(out.items()))
+
+
+def exam_config(
+    training: Level0Config, maps: tuple[Any, ...] | None = None, batch: int = 128, *, holdout: bool = True
+) -> Level0Config:
+    """The exam configuration: hold-out maps (or `maps`), mid skill, the training episode length."""
+    mid = {name: ((lo + hi) / 2.0,) * 2 for name, (lo, hi) in training.knob_ranges.items()}
+    config = replace(training, holdout=holdout, batch=batch, knob_ranges=mid, fixed_maps=maps)
+    return config
+
+
+def sit(
+    policy: Policy,
+    training: Level0Config,
+    seed: int,
+    maps: tuple[Any, ...] | None = None,
+    *,
+    holdout: bool = True,
+) -> dict[str, float]:
+    """The scores of `policy` on the hold-out maps (or the training maps), or on `maps`. The batch is the
+    training configuration's."""
+    return scores(play(policy, exam_config(training, maps, training.batch, holdout=holdout), seed))
+
+
+def passes(policy: Mapping[str, float], scripted: Mapping[str, float]) -> dict[str, bool]:
+    """For each terrain kind, whether the policy meets the pass rule against the scripted mover: the reach
+    rate at most `REACH_MARGIN` lower, the mean time at most `TIME_MARGIN` seconds longer and the fall rate
+    at most `FALL_MARGIN` higher. A kind with fewer than `MIN_EPISODES` episodes in either is not passed."""
+    verdict: dict[str, bool] = {}
+    for kind in TERRAIN_KINDS:
+        p, s = policy.get(f"episodes_{kind}", 0.0), scripted.get(f"episodes_{kind}", 0.0)
+        verdict[kind] = bool(
+            min(p, s) >= MIN_EPISODES
+            and policy[f"reach_rate_{kind}"] >= scripted[f"reach_rate_{kind}"] - REACH_MARGIN
+            and policy[f"time_{kind}"] <= scripted[f"time_{kind}"] + TIME_MARGIN
+            and policy[f"fall_rate_{kind}"] <= scripted[f"fall_rate_{kind}"] + FALL_MARGIN
+        )
+    return verdict
+
+
+def verdict_all(policy: Mapping[str, float], scripted: Mapping[str, float]) -> bool:
+    return all(passes(policy, scripted).values())
+
+
+__all__ = [
+    "FALL_MARGIN",
+    "REACH_MARGIN",
+    "TERRAIN_KINDS",
+    "TIME_MARGIN",
+    "edge_terrain",
+    "exam_config",
+    "passes",
+    "play",
+    "route_terrain",
+    "scores",
+    "sit",
+    "verdict_all",
+]

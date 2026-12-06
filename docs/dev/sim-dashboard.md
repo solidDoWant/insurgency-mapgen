@@ -22,7 +22,7 @@ The page is the same bytes for the same folder. All text from the folder is esca
 
 ## The curriculum site
 
-`mapgen sim dashboard RUN_DIR --site --out SITE_DIR` writes a static site of several pages instead of the single page. It needs no server, no CDN and no network. The small script `site.js` only drives the checkpoint compare mode. The same folder gives the same bytes. Build the preview from the synthetic run:
+`mapgen sim dashboard RUN_DIR --site --out SITE_DIR` writes a static site of several pages instead of the single page. It needs no server, no CDN and no network. The script `site.js` applies the saved theme (the header button cycles auto, light and dark), draws every chart as SVG from the `Values` table under it, and drives the checkpoint compare mode and the copy buttons. Without the script, the tables still show. The colours and fonts are CSS variables in `site.css`. The same folder gives the same bytes. Build the preview from the synthetic run:
 
 ```
 mapgen sim dashboard tests/fixtures/synthetic_run --site --out /tmp/preview

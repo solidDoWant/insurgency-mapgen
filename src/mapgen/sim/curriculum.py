@@ -205,8 +205,37 @@ def _level0(
     return StageDeclaration(stage, 0, metrics, rules, (*fields, *_LEVEL0_POLICY_FIELDS), starts_from=starts_from)
 
 
+# The movement exam sorts its episodes by terrain kind (`mapgen.sim.movementexam`). For each kind the policy must
+# reach its goal at most REACH_MARGIN less often, take at most TIME_MARGIN seconds longer and fall at most
+# FALL_MARGIN more often than the scripted mover, on regions of the held-out maps.
+TERRAIN_KINDS: Final = ("flat", "slope", "stairs", "ladder", "drop")
+REACH_MARGIN: Final = 0.05
+TIME_MARGIN: Final = 0.25
+FALL_MARGIN: Final = 0.05
+# The movement reward per step (`Level0Config.reward_weights`): minus path_error x the distance in units from
+# the route's point of that moment; plus goal on the step the bot first reaches the goal; minus time x each
+# second before it has; minus fall x each step it is fallen. No term names a place or a move.
+MOVEMENT_REWARD: Final = {"path_error": 0.01, "hit": 0.0, "goal": 5.0, "time": 0.5, "fall": 2.0}
+_MOVEMENT_METRICS: Final = tuple(
+    metric
+    for kind in TERRAIN_KINDS
+    for metric in (
+        StageMetric(f"reach_rate_{kind}", f"Reach rate on {kind}", "higher"),
+        StageMetric(f"time_{kind}", f"Time to goal on {kind}", "lower", " s"),
+        StageMetric(f"fall_rate_{kind}", f"Fall rate on {kind}", "lower"),
+    )
+)
+_MOVEMENT_RULES: Final = tuple(
+    ExamRule(f"{name}_{kind}", "scripted", margin)
+    for kind in TERRAIN_KINDS
+    for name, margin in (("reach_rate", -REACH_MARGIN), ("time", -TIME_MARGIN), ("fall_rate", -FALL_MARGIN))
+)
 LEVEL0_MOVEMENT: Final = _level0(
-    "level0-1-movement", None, (_PATH_ERROR, _RETURN), (_PATH_RULE, _RETURN_RULE), ("position",)
+    "level0-1-movement",
+    None,
+    (*_MOVEMENT_METRICS, _RETURN),
+    (*_MOVEMENT_RULES, _RETURN_RULE),
+    ("position",),
 )
 # The aim sub-stage is examined by target kind (`mapgen.sim.aimexam`). Its pass rule: on the hold-out maps the hit
 # rate of each kind (static, moving, above, below) is within 0.05 of the scripted benchmark's, and the training

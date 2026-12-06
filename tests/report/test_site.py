@@ -192,3 +192,49 @@ def test_cli_site_writes_the_folder(tmp_path: Path, capsys: pytest.CaptureFixtur
     assert (tmp_path / "s" / "index.html").is_file()
     assert "index.html" in capsys.readouterr().out
     assert main(["sim", "dashboard", str(FIXTURE), "--site"]) == 1
+
+
+def test_rules_table_shows_the_fixed_value_as_the_reference(built: Path) -> None:
+    html = _text(built / "stage-level1-skill-choice.html")
+    row = next(r for r in re.findall(r"<tr><td class=\"rule\">.*?</tr>", html, flags=re.S) if "at least 0.6" in r)
+    assert 'data-label="Reference">0.6<' in row
+
+
+def test_margin_bar_length_is_the_margin_share_of_the_threshold_capped_at_one() -> None:
+    rule = {"margin": 0.05}
+    assert site._margin_width({"rule": rule, "achieved": -0.015}) == 0.5
+    assert site._margin_width({"rule": rule, "achieved": 0.015}) == 0.5
+    assert site._margin_width({"rule": rule, "achieved": -0.5}) == 1.0
+    assert site._margin_width({"rule": rule, "achieved": None}) == 0.0
+
+
+def test_charts_carry_their_numbers_in_a_values_table(built: Path) -> None:
+    html = _text(built / "stage-level1-skill-choice.html")
+    figures = re.findall(r'<figure class="chart"[^>]*data-kind="(?:line|bars)".*?</figure>', html, flags=re.S)
+    assert figures
+    for figure in figures:
+        assert '<div class="plot"></div>' in figure
+        assert '<details class="values">' in figure
+        assert '<table class="data">' in figure
+    assert 'data-better="higher"' in html
+    assert 'data-regress="4500"' in html
+
+
+def test_episode_chart_names_health_and_ammo_not_the_map_splits(built: Path) -> None:
+    html = _text(built / "episode-4000-0.html")
+    assert 'data-s="health"' in html
+    assert 'data-s="ammo"' in html
+    assert "Training maps" not in html
+    assert "Hold-out maps" not in html
+
+
+def test_compare_mode_keeps_the_other_cards_until_two_are_ticked() -> None:
+    script = (Path(site.__file__).parent / "templates" / "site" / "site.js").read_text(encoding="utf-8")
+    assert "chosen.length > 1" in script
+
+
+def test_pages_apply_the_saved_theme_before_drawing(built: Path) -> None:
+    for page in built.glob("*.html"):
+        html = _text(page)
+        assert html.index("localStorage") < html.index('rel="stylesheet"')
+        assert 'class="theme-toggle"' in html
