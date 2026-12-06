@@ -93,6 +93,9 @@ OBJECTIVE_STAGE_SECONDS = 120.0
 # How often a round server's peak memory (the kernel's high-water mark) is read; an exited server keeps the last read.
 PEAK_SAMPLE_SECONDS = 1.0
 STOP_SECONDS = 30.0
+# An engine-check run is over at the plugin's last line, and its logs are closed by `log off`. The server
+# often ignores `quit` and `terminate` (30 s each) for no benefit, so a run waits this long for each.
+ENGINE_STOP_SECONDS = 3.0
 # The compiled measurement fixtures, by cache key, on the artifacts volume; build ids never start with a dot.
 ENGINE_BSP_CACHE = ".engine-bsp-cache"
 # Where an engine check compiles the upload's plugin, inside the check's folder; never served.
@@ -265,16 +268,17 @@ async def _stream_lines(process: asyncio.subprocess.Process, log: Path, keep: in
     return [line for line in tail if line.strip()]
 
 
-async def _stop(process: asyncio.subprocess.Process) -> None:
+async def _stop(process: asyncio.subprocess.Process, patience: float | None = None) -> None:
     if process.returncode is not None:
         return
+    patience = STOP_SECONDS if patience is None else patience
     # The pipes must be read until EOF: a server whose console nobody reads fills the pipe, and
     # asyncio's wait() does not return until the pipe is closed, even after the process is dead.
     drain = asyncio.create_task(_drain(process.stdout)) if process.stdout is not None else None
     try:
         process.terminate()
         try:
-            await asyncio.wait_for(process.wait(), STOP_SECONDS)
+            await asyncio.wait_for(process.wait(), patience)
         except TimeoutError:
             process.kill()
             with contextlib.suppress(TimeoutError):
@@ -1178,11 +1182,13 @@ class BuildActivities:
         except (OSError, ValueError):
             return 1
 
-    async def _quit_server(self, con: _RoundConsole, server: asyncio.subprocess.Process) -> None:
+    async def _quit_server(
+        self, con: _RoundConsole, server: asyncio.subprocess.Process, patience: float | None = None
+    ) -> None:
         # `log off` closes and flushes the server's own log file too.
         await con.send(["log off", "quit"])
         with contextlib.suppress(TimeoutError):
-            await asyncio.wait_for(server.wait(), STOP_SECONDS)
+            await asyncio.wait_for(server.wait(), STOP_SECONDS if patience is None else patience)
 
     async def _round_running(self, con: _RoundConsole, mode: str, result: PlaytestResult) -> bool:
         """Push tries its candidate settings (which wait for the round themselves); other modes wait for it."""
@@ -1784,11 +1790,11 @@ class BuildActivities:
                 status, error, started, lead, tail = await self._engine_run_lines(run, con, began)
                 stop_began = self.clock()
                 if status != "crashed":
-                    await self._quit_server(con, server)
+                    await self._quit_server(con, server, ENGINE_STOP_SECONDS)
         except ApplicationError as exc:
             status, error = "crashed", str(exc)
         finally:
-            await _stop(server)
+            await _stop(server, ENGINE_STOP_SECONDS)
         stopped = round(self.clock() - stop_began, 1)
         merged = pt.merge_log_lines(pt.read_server_log_lines(pt.server_logs(root, since)), log_lines)
         (folder / log_name).write_text("".join(line + "\n" for line in merged), encoding="utf-8")

@@ -16,6 +16,7 @@ import pytest
 from srctools.vpk import VPK
 from temporalio.testing import ActivityEnvironment
 
+from mapgen.build import activities
 from mapgen.build import engine_check as ec
 from mapgen.build import playtest as pt
 from mapgen.build.activities import BuildActivities, WorkerPaths
@@ -33,7 +34,7 @@ TIMING = pt.RoundTiming(quiet_seconds=0.2, quiet_limit_seconds=2.0, line_gap_sec
 # only after log on and sv_logecho 1; a "sleep:S" entry waits S seconds. It records its stdin and its
 # settings.
 SERVER = """
-    import json, pathlib, sys, time
+    import json, pathlib, signal, sys, time
     plan = json.loads(pathlib.Path("plan.json").read_text())
     cfg = pathlib.Path("insurgency/cfg/sourcemod/mapgen_puppet.cfg").read_text()
     if "mapgen_puppet_measure_fire_control" in cfg:
@@ -79,12 +80,14 @@ SERVER = """
             for line in what:
                 if line.startswith("sleep:"):
                     time.sleep(float(line[len("sleep:") :]))
-                elif line.startswith("quit_sleep:"):
+                elif line.startswith("quit_sleep:") or line == "ignore_term":
                     pass
                 elif echo or not line.startswith("L "):
                     print(line, flush=True)
         if command == "quit":
             for line in what if isinstance(what, list) else []:
+                if line == "ignore_term":
+                    signal.signal(signal.SIGTERM, signal.SIG_IGN)
                 if line.startswith("quit_sleep:"):
                     time.sleep(float(line[len("quit_sleep:") :]))
             break
@@ -598,3 +601,15 @@ def test_a_run_gives_the_seconds_the_server_takes_to_go_after_the_run_ends(tmp_p
     quick = next(run for run in result.runs if run.name == "measure-2")
     assert 0.8 <= slow.stop_seconds < 1.6
     assert quick.stop_seconds < 0.5
+
+
+def test_a_server_that_ignores_quit_and_terminate_is_killed_after_a_short_wait(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(activities, "ENGINE_STOP_SECONDS", 0.5)
+    runs = {**RUNS, "measure-1": [*RUNS["measure-1"], "ignore_term", "quit_sleep:60"]}
+    acts, _ = _setup(tmp_path, runs)
+    result = _check(acts)
+    slow = next(run for run in result.runs if run.name == "measure-1")
+    assert slow.status == "ok"
+    assert 1.0 <= slow.stop_seconds < 5.0
