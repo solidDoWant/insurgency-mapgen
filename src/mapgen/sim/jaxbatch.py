@@ -102,7 +102,16 @@ from mapgen.sim.jaxguns import (
 )
 from mapgen.sim.map import Movement, SimMap, crouch_only
 from mapgen.sim.movement import GAIT_SPEEDS
-from mapgen.sim.policy import DECISION_STEP, EVENT_HISTORY, EVENT_KINDS, TeamObservations, TeamOrders
+from mapgen.sim.policy import (
+    DECISION_STEP,
+    EVENT_HISTORY,
+    EVENT_KINDS,
+    LoadoutArrays,
+    TeamObservations,
+    TeamOrders,
+    device_loadout,
+    loadout_arrays,
+)
 from mapgen.sim.settings import DEFAULT_AMMO_NOISE, ROUND_SERVER, AmmoNoise, EngagementParams, GameSettings
 
 jaxcache.configure()
@@ -1645,6 +1654,7 @@ class JaxPolicies:
         return (
             self._every,
             self._by_class,
+            self._loadout is not None,
             tuple((team, tuple(int(p) for p in players)) for team, players in self._players.items()),
             tuple((team, fn) for team, (fn, _) in self._fns.items()),
         )
@@ -1710,6 +1720,13 @@ class JaxPolicies:
         g = batch.geometry
         rounds = batch.alive.shape[0]
         self._players = {team: np.flatnonzero(batch.team == team).astype(np.int32) for team in self.teams}
+        # A, every agent's kit as it observes it; None when no agent has a known kit.
+        views = [spec.loadout for spec in batch.agents]
+        self._loadout: LoadoutArrays | None = (
+            None
+            if all(v is None for v in views)
+            else LoadoutArrays(*(jnp.asarray(f) for f in device_loadout(loadout_arrays(views))))
+        )
         # The walks are split by movement class only when a stock-bot team plays edges stock bots do not use.
         stock_teams = [team for team, movement in self.movements.items() if movement == "stock_bot"]
         self._by_class = bool(stock_teams and self.targets) and any(not e.stock_bots for e in batch.sim_map.edges)
@@ -1828,6 +1845,7 @@ class JaxPolicies:
             event_time=events.get("event_time"),
             event_position=events.get("event_position"),
             event_source=events.get("event_source"),
+            loadout=None if self._loadout is None else LoadoutArrays(*(f[players] for f in self._loadout)),
         )
 
     def _walk(self, core: State, move: Any) -> State:
