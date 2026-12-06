@@ -24,6 +24,7 @@ dependencies = [
     "pydantic>=2.14.4",
     "python-ulid>=4.2.0",
     "rcon>=2.4",
+    "rlax>=0.1.9",
     "ruamel-yaml>=0.19.1",
     "scipy>=1.18.1",
     "srctools>=2.6",
@@ -112,7 +113,7 @@ files = ["src", "packages/mapgen-trace/src", "tests"]
 
 # rcon (the Source RCON client) and boto3 ship no type information.
 [[tool.mypy.overrides]]
-module = ["ot", "ot.*", "optax", "optax.*", "rcon", "rcon.*", "boto3", "boto3.*", "botocore", "botocore.*"]
+module = ["ot", "ot.*", "optax", "optax.*", "rlax", "rlax.*", "rcon", "rcon.*", "boto3", "boto3.*", "botocore", "botocore.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

@@ -1,7 +1,9 @@
 """The trainer's run folder: its files, resuming, and reading it without anything else."""
 
 import json
+import os
 import shutil
+import subprocess
 from pathlib import Path
 
 import numpy as np
@@ -10,11 +12,17 @@ import pytest
 from mapgen.sim import trainer
 
 CONFIG = """seed: 3
-steps: 20
-batch_size: 32
 hidden: 8
+bc_steps: 10
+bc_episodes: 4
+bc_batch: 32
+ppo_iterations: 10
+rollout_episodes: 4
+ppo_epochs: 2
+episode_seconds: 1.0
 checkpoint_every: 10
 log_every: 5
+exam_episodes: 4
 """
 
 
@@ -53,13 +61,39 @@ def test_run_writes_every_item_and_nothing_outside_the_folder(tmp_path: Path) ->
 
 def test_training_improves_the_exam_over_the_start(tmp_path: Path) -> None:
     folder = _run_dir(tmp_path, "run")
-    (folder / "config.yaml").write_text(CONFIG.replace("steps: 20", "steps: 200"), encoding="utf-8")
+    longer = CONFIG.replace("ppo_iterations: 10", "ppo_iterations: 30").replace(
+        "rollout_episodes: 4", "rollout_episodes: 16"
+    )
+    (folder / "config.yaml").write_text(longer, encoding="utf-8")
     trainer.train(folder)
     exams = json.loads((folder / "exams.json").read_text())["exams"]
-    assert exams[0]["step"] == 0
-    assert exams[-1]["network"]["final_distance"] < exams[0]["network"]["final_distance"]
-    assert exams[-1]["improved_over_start"] is True
-    assert exams[-1]["network"]["reach_rate"] > exams[0]["network"]["reach_rate"]
+    assert [e["step"] for e in exams] == [0, 10, 20, 30, 40]
+    warm, last = exams[1], exams[-1]
+    assert warm["phase"] == "bc"
+    assert last["phase"] == "ppo"
+    assert last["training"]["policy"]["return"] > warm["training"]["policy"]["return"]
+    assert last["improved_over_warm_start"] is True
+    assert warm["improved_over_warm_start"] is None
+
+
+def test_ppo_steps_log_the_training_curve(tmp_path: Path) -> None:
+    folder = _run_dir(tmp_path, "run")
+    trainer.train(folder)
+    lines = [json.loads(line) for line in (folder / "metrics.jsonl").read_text().splitlines()]
+    assert set(lines[0]) == {"step", "stage", "phase", "bc_loss"}
+    assert set(lines[-1]) == {
+        "step",
+        "stage",
+        "phase",
+        "return",
+        "policy_loss",
+        "value_loss",
+        "entropy",
+        "episodes",
+        "env_steps",
+    }
+    assert lines[-1]["episodes"] == 10 * 4
+    assert lines[-1]["env_steps"] == 10 * 4 * 10
 
 
 def test_a_stopped_and_resumed_run_equals_an_uninterrupted_one(tmp_path: Path) -> None:
@@ -69,9 +103,11 @@ def test_a_stopped_and_resumed_run_equals_an_uninterrupted_one(tmp_path: Path) -
     stopped = trainer.Trainer(split)
     assert stopped.run(stop_after_steps=7) == 7  # off the checkpoint schedule
     assert trainer.Trainer(split).run(stop_after_steps=3) == 10  # continues from step 7, not from the start
+    assert trainer.Trainer(split).run(stop_after_steps=3) == 13  # a stop inside the PPO part
     assert trainer.train(split) == 20
     resumed = _files(split)
     assert resumed.pop("checkpoints/step-00000007.msgpack")  # the stops' own checkpoints stay
+    assert resumed.pop("checkpoints/step-00000013.msgpack")
     assert resumed == _files(whole)
 
 
@@ -84,9 +120,10 @@ def test_the_folder_alone_is_enough_to_read_the_run(tmp_path: Path) -> None:
     exams = json.loads((moved / "exams.json").read_text())
     assert exams["schema"] == "trainer_exams"
     replay = json.loads((moved / "replays" / "step-00000020.json").read_text())
-    assert np.asarray(replay["positions"]).shape == (trainer.EXAM_TARGETS, trainer.EPISODE_STEPS + 1, 2)
+    assert np.asarray(replay["positions"]).shape == (4, 10, 3)  # exam episodes, steps of 0.1 s in 1 s, xyz
     assert [json.loads(line)["step"] for line in (moved / "metrics.jsonl").read_text().splitlines()][-1] == 20
     assert trainer.read_config(moved / "config.yaml").steps == 20
+    assert set(exams["exams"][-1]["training"]) == {"policy", "scripted"}
 
 
 def test_two_runs_give_the_same_bytes(tmp_path: Path) -> None:
@@ -110,3 +147,30 @@ def test_a_given_config_that_differs_from_the_runs_is_refused(tmp_path: Path) ->
     other.write_text("steps: 5\n", encoding="utf-8")
     with pytest.raises(trainer.TrainerError):
         trainer.train(folder, config=other)
+
+
+REPO = Path(__file__).resolve().parents[2]
+
+
+@pytest.mark.parametrize("name", ["config.yaml", "smoke.yaml"])
+def test_the_shipped_configurations_are_valid(name: str) -> None:
+    config = trainer.read_config(REPO / "trainer" / name)
+    assert config.bc_steps >= 1
+    assert config.ppo_iterations >= 1
+
+
+def test_run_sh_starts_the_trainer_with_the_given_configuration(tmp_path: Path) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake_uv = bin_dir / "uv"
+    fake_uv.write_text('#!/bin/sh\necho "$@"\n', encoding="utf-8")
+    fake_uv.chmod(0o755)
+    config = REPO / "trainer" / "config.yaml"
+    result = subprocess.run(
+        ["bash", str(REPO / "trainer" / "run.sh"), str(config)],
+        env={**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert result.stdout.split() == ["run", "mapgen", "sim", "train", "--config", str(config)]

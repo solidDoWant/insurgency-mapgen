@@ -1,9 +1,18 @@
-# Settings of one training run. The run folder is the folder that holds this file.
+# The level-0 stage run for the RTX 4090 (trainer/run.sh). The run folder is the folder that holds this
+# file; copy it into an empty folder first.
+#
+# Expected length: 5,000 PPO iterations of 2,048 five-second episodes is about 10.2 million episodes.
+# The CPU smoke run (trainer/smoke.yaml) played about 38,000 episodes per minute on the VM, so the
+# stage takes at most about 4.5 hours at that rate; the GPU with this larger batch should be faster.
+# The trainer prints its own rate to standard error.
 seed: 1
-steps: 300
-batch_size: 256
-learning_rate: 0.003
-hidden: 32
-checkpoint_every: 50
+hidden: 64
+bc_steps: 5000
+bc_episodes: 1024
+bc_batch: 4096
+ppo_iterations: 5000
+rollout_episodes: 2048
+ppo_epochs: 4
+checkpoint_every: 250
 log_every: 10
-exam_seed: 7
+exam_episodes: 256
