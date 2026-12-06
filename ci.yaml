@@ -33,6 +33,9 @@ not-code:
   - ".github/renovate/**"
   # The early experiments: frozen records, not built or tested.
   - "spikes/**"
+# On push runs, before any stage: exit 0 means a newer commit is already master's head, so no stage
+# runs and the run ends as skipped (its first output line becomes the report text).
+superseded-check: sh scripts/ci/run-superseded.sh "$(git rev-parse HEAD)"
 stages:
   # Stages run at the same time in one source tree, so each uv-using stage
   # gets its own virtualenv: with a shared .venv, one stage deleted it while

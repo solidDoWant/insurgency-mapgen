@@ -45,7 +45,8 @@ class WatchGitHub(Protocol):
 
 def stage_times(runs: list[dict]) -> dict | None:
     """`{"at": finish time, "stages": {name: seconds}, "slowest": {name: [[seconds, test], ...]}}` of a
-    master commit's newest finished push run, or None when it has no finished push run."""
+    master commit's newest finished push run, or None when it has no finished push run. A superseded run ends as
+    skipped, so it has no stage times and is left out."""
     pushes = [
         r
         for r in runs

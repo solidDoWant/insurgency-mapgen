@@ -1667,6 +1667,23 @@ class MasterGuardTest(unittest.TestCase):
         self.guard(gh)[0].step()
         self.assertEqual(gh.writes[0][:2], ("revert", self.C))
 
+    def test_a_superseded_skipped_run_is_cancelled_not_success(self):
+        runs = [push_run(20, "skipped", "run-c"), stage_run(21, "unit", "skipped", "superseded: superseded by abc", "run-c")]
+        self.assertEqual(s.master_guard.classify(runs)["kind"], "cancelled")
+
+    def test_a_skipped_run_without_the_superseded_report_stays_success(self):
+        runs = [push_run(20, "skipped", "run-c"), stage_run(21, "unit", "skipped", "paths unchanged", "run-c")]
+        self.assertEqual(s.master_guard.classify(runs)["kind"], "success")
+
+    def test_a_later_failure_is_tied_to_a_superseded_commit_that_touched_the_test(self):
+        superseded = [push_run(20, "skipped", "run-c"),
+                      stage_run(21, "unit", "skipped", "superseded: superseded by abc", "run-c")]
+        gh = FakeGuardGitHub([self.D, self.C, self.B], {self.D: red(30, "run-d"), self.C: superseded,
+                                                        self.B: green(1, "run-b")})
+        gh.changes[self.C] = (self.B, ["tests/sim/test_walk.py"])
+        self.guard(gh)[0].step()
+        self.assertEqual(gh.writes[0][:2], ("revert", self.C))
+
     def test_a_cancelled_run_with_no_failed_stage_stays_cancelled(self):
         runs = [push_run(20, "cancelled", "run-c"), stage_run(21, "unit", "cancelled", "stopped", "run-c"),
                 stage_run(22, "lint", "success", "lint passed", "run-c")]
@@ -1975,6 +1992,15 @@ class StageWatchTest(unittest.TestCase):
         w = s.stage_watch.StageWatch(self.gh, state, {}, lambda kind, **f: self.lines.append(f.get("line")),
                                      lambda: ("Phase 4", 4), lambda: WATCH_NOW, dry_run=dry_run)
         return w, state
+
+    def test_superseded_runs_are_left_out_of_stage_times(self):
+        runs = watch_run(0, 1, {"unit": 900})
+        runs[0]["conclusion"] = "skipped"
+        for r in runs[1:]:
+            r["conclusion"] = "skipped"
+            r["output"]["title"] = "unit skipped"
+            r["output"]["text"] = "superseded: superseded by abc"
+        self.assertIsNone(s.stage_watch.stage_times(runs))
 
     def test_a_median_of_exactly_300_seconds_is_not_slow(self):
         w, _ = self.watch([(300, 100)] * 5)
