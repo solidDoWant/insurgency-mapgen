@@ -39,6 +39,10 @@ spec:
       value: "{{ repo_owner }}/{{ repo_name }}"
   timeouts:
     pipeline: 1h
+  # Master's runs are scheduled before pull request runs (non-preempting).
+  taskRunTemplate:
+    podTemplate:
+      priorityClassName: ci-master-push
   workspaces:
     - name: source
       emptyDir: {}
