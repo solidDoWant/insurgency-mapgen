@@ -58,7 +58,9 @@ def load_baseline(path: Path) -> dict[str, float]:
 
 def save_baseline(path: Path, seconds: dict[str, float]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({k: round(v, 3) for k, v in sorted(seconds.items())}, indent=0, sort_keys=True))
+    temporary = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    temporary.write_text(json.dumps({k: round(v, 3) for k, v in sorted(seconds.items())}, indent=0, sort_keys=True))
+    temporary.replace(path)
 
 
 # State of this process: compile seconds per test (an xdist worker's own, then every worker's on the controller).
