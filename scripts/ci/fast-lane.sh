@@ -55,6 +55,10 @@ if [ "$stage" != unit ]; then
   exit 0
 fi
 
+# The skipped stages leave their CPUs idle, so unit gets more workers than the six that fit beside
+# them on master. This only applies here: master, ci:full and unknown labels keep the stage's count.
+export PYTEST_WORKERS=${FAST_LANE_UNIT_WORKERS:-12}
+
 selected=$(python3 -m tests.ci.select_tests origin/master) || exit 1
 if [ "$selected" = all ]; then
   echo "fast-lane: the change can alter any test; running the full unit stage"
