@@ -299,10 +299,20 @@ class PuppetStuckEpisode:
 
 @dataclass
 class PuppetDoors:
-    """The ``door`` lines of a round: all of them, and the count for each door mode."""
+    """The ``door`` lines of a round: all of them, and the count for each door mode.
+
+    ``watched`` and the fields after it come from the round's ``door_states`` line: how many doors and
+    windows the plugin watches, how many are named by ``hammerid`` or by the door map, and how many are in
+    each state. They are ``None`` when the log has no such line.
+    """
 
     total: int = 0
     modes: dict[str, int] = field(default_factory=dict)
+    watched: int | None = None
+    by_hammerid: int | None = None
+    by_lump: int | None = None
+    unnamed: int | None = None
+    states: dict[str, int] | None = None
 
 
 @dataclass

@@ -72,6 +72,7 @@ from mapgen.build.models import (
     builder_tag,
 )
 from mapgen.build.puppet_level0 import AimKnobs
+from mapgen.build.puppet_stuck import Obstacle
 from mapgen.build.summary import write_summary
 from mapgen.model.mapscript import parse_map_script
 from mapgen.model.nav import NavFormatError, load_nav
@@ -383,6 +384,19 @@ def puppet_aim(request: PlaytestInput) -> PuppetAim:
     """The aim knobs the puppets of `request` run with, and their aim path; a strategy implies intents."""
     intents = request.puppet_intents or request.puppet_strategy is not None
     return PuppetAim(path="intents" if intents else "commands", **PUPPET_AIM_KNOBS.to_dict())
+
+
+def puppet_obstacles(sim_map: SimMap) -> list[Obstacle]:
+    """The map's doors and windows as stuck-episode obstacles, named as the plugin names them in its lines."""
+    return [
+        Obstacle(
+            entity=d.entity if d.hammerid is None else d.hammerid,
+            kind="window" if d.kind == "breakable" else d.kind,
+            mins=d.mins,
+            maxs=d.maxs,
+        )
+        for d in sim_map.doors
+    ]
 
 
 def _has_puppets(request: PlaytestInput) -> bool:
@@ -934,7 +948,8 @@ class BuildActivities:
                 )
                 result.puppet_aim = puppet_aim(request)
                 result.files.append(recording_name(number))
-            await self._play_round_server(request, folder, number, root, result, locator)
+            obstacles = [] if sim_map is None else puppet_obstacles(sim_map)
+            await self._play_round_server(request, folder, number, root, result, locator, obstacles)
 
     async def _play_round_server(  # noqa: PLR0917
         self,
@@ -944,6 +959,7 @@ class BuildActivities:
         root: Path,
         result: PlaytestResult,
         locator: AreaLocator | None,
+        obstacles: Sequence[Obstacle] = (),
     ) -> None:
         command = pt.round_server_command(request.map_name, request.mode, request.tickrate, pt.round_port(number))
         command_text = pt.command_line_text(command)
@@ -1013,7 +1029,9 @@ class BuildActivities:
         racks = pt.racks_by_round(log_lines, windows)
         result.rounds = [
             replace(
-                pt.round_result(part, log_lines, rnd.wall_minutes, rnd.end_reason, request.timescale),
+                pt.round_result(
+                    part, log_lines, rnd.wall_minutes, rnd.end_reason, request.timescale, obstacles=obstacles
+                ),
                 tick_interval=reported_tick,
                 # The first spawn's racks come before the round is timed; they still belong to it.
                 puppet_racks=rack_count,

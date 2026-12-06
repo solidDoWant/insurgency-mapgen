@@ -189,3 +189,19 @@ def test_round_result_lists_episodes_and_doors_and_is_byte_identical() -> None:
     assert json.dumps(asdict(first), sort_keys=True) == json.dumps(asdict(second), sort_keys=True)
     assert first.puppet_stuck == [PuppetStuckEpisode(uid=8, start=10.0, seconds=50.0, entity=7, kind="door")]
     assert first.puppet_doors == PuppetDoors(total=1, modes={"use": 1})
+
+
+def test_the_door_states_line_gives_the_watched_doors_and_their_states() -> None:
+    line = (
+        "L 12/01/2026 - 10:00:00: mapgen_puppet door_states watched=7 hammerid=4 bsp=2 unnamed=1 "
+        "closed=5 opening=0 open=1 closing=0 broken=1 t=3.25"
+    )
+    _, _, doors = read_puppet_lines([line])
+    assert (doors.watched, doors.by_hammerid, doors.by_lump, doors.unnamed) == (7, 4, 2, 1)
+    assert doors.states == {"closed": 5, "opening": 0, "open": 1, "closing": 0, "broken": 1}
+
+
+def test_a_log_without_a_door_states_line_leaves_the_watched_count_unset() -> None:
+    _, _, doors = read_puppet_lines([])
+    assert doors.watched is None
+    assert doors.states is None

@@ -25,9 +25,11 @@ from temporalio.exceptions import ApplicationError
 from temporalio.testing import ActivityEnvironment
 
 from mapgen.build import activities as act
+from mapgen.build import gateway
 from mapgen.build import playtest as pt
 from mapgen.build import theater as th
 from mapgen.build.activities import BuildActivities, WorkerPaths, _process_peak_mib, map_result
+from mapgen.build.brain import recording_name
 from mapgen.build.compile_log import read_compile_log
 from mapgen.build.models import (
     BuildSummary,
@@ -39,6 +41,7 @@ from mapgen.build.models import (
     PushCandidate,
     SummaryInput,
 )
+from mapgen.sim.map import SimDoor
 from tests.sim.test_scripted import two_route_map
 
 MAP = "mg_first_coop"
@@ -1804,3 +1807,59 @@ def test_pod_peak_is_none_when_no_cgroup_file_reads(tmp_path: Path) -> None:
     acts.paths = replace(acts.paths, cgroup_peak_files=(tmp_path / "missing",))
     result: PlaytestResult = run(acts.baseline, stock_request())
     assert result.pod_peak_rss_mib is None
+
+
+def test_baseline_puppet_stuck_next_to_a_door_names_it_and_the_summary_keeps_the_door_states(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The image's SourceMod is not on a development machine.
+    monkeypatch.setattr(pt, "install_sourcemod", lambda *args, **kwargs: True)
+    acts, folder = stock_setup(tmp_path)
+    door = SimDoor(
+        entity=17,
+        kind="door",
+        mins=(40.0, 40.0, -10.0),
+        maxs=(60.0, 60.0, 60.0),
+        opening_mode="none",
+        locked=False,
+        closed=True,
+        crossings=(),
+        hammerid=4242,
+    )
+    window = replace(
+        door, entity=18, kind="breakable", mins=(900.0, 900.0, 0.0), maxs=(920.0, 920.0, 50.0), hammerid=None
+    )
+    sim = replace(two_route_map(), doors=(door, window))
+
+    async def sim_map(request: PlaytestInput, root: Path) -> Any:
+        return sim
+
+    acts._puppet_sim_map = sim_map  # type: ignore[method-assign]
+    lines = [
+        *bot_lines(0, 6),
+        f"{STAMP}mapgen_puppet input uid=8 move=forward t=1.00",
+        f"{STAMP}mapgen_telemetry pos uid=8 x=70.0 y=50.0 z=0.0 t=1.00",
+        f"{STAMP}mapgen_telemetry pos uid=8 x=70.0 y=50.0 z=0.0 t=12.00",
+        f"{STAMP}mapgen_puppet door_states watched=2 hammerid=1 bsp=1 unnamed=0 "
+        "closed=2 opening=0 open=0 closing=0 broken=0 t=1.00",
+    ]
+    plan = json.loads((tmp_path / "server" / "plan.json").read_text())
+    plan["log_file"] = lines
+    (tmp_path / "server" / "plan.json").write_text(json.dumps(plan))
+
+    result: PlaytestResult = run(acts.baseline, replace(stock_request(), puppets=3))
+
+    assert result.status == "ok", result.errors
+    rnd = result.rounds[0]
+    assert rnd.puppet_stuck is not None
+    assert [(e.uid, e.entity, e.kind) for e in rnd.puppet_stuck] == [(8, 4242, "door")]
+    assert rnd.puppet_doors is not None
+    assert (rnd.puppet_doors.watched, rnd.puppet_doors.by_hammerid, rnd.puppet_doors.by_lump) == (2, 1, 1)
+    assert rnd.puppet_doors.states == {"closed": 2, "opening": 0, "open": 0, "closing": 0, "broken": 0}
+    assert "puppets-round-1.json" in result.files
+    assert (folder / "puppets-round-1.json").is_file()
+
+
+def test_the_recordings_of_the_puppet_rounds_are_artifacts_a_baseline_serves() -> None:
+    for number in range(1, pt.MAX_ROUNDS + 1):
+        assert recording_name(number) in gateway.BASELINE_ARTIFACT_NAMES
