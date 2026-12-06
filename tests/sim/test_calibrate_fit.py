@@ -27,7 +27,7 @@ from mapgen.sim.calibrate import (
     simulate_many,
 )
 from mapgen.sim.jaxbatch import clear_loop_cache, loop_traces
-from tests.sim.test_calibrate import FIT_CHUNK, NAMES, _candidates, build, write_run
+from tests.sim.test_calibrate import FIT_CHUNK, NAMES, _candidates, build, fit_log_lines, write_run
 
 
 def test_the_fit_reads_the_first_game_round_of_each_engine_round(tmp_path: Path) -> None:
@@ -160,7 +160,7 @@ def test_each_compile_of_the_fit_logs_a_line_before_and_after_it(
     clear_loop_cache()
     capsys.readouterr()
     fit_loss(maps, spreads, rounds=2, seed=2, chunk=2)(np.array(_candidates()).T)
-    lines = [line.split("] ", 1)[1] for line in capsys.readouterr().err.splitlines()]
+    lines = fit_log_lines(capsys.readouterr().err)
     compiles = [i for i, line in enumerate(lines) if line.startswith("calibrate: compiling ")]
     assert [lines[i] for i in compiles] == [f"calibrate: compiling {m.name}" for m in maps]
     # Compiles can run in parallel, so a map's line after its compile is the next one that names it.
@@ -295,7 +295,7 @@ def test_the_fit_losses_are_identical_when_its_loops_are_compiled_ahead_in_paral
     ahead = fit_loss(maps, spreads, rounds=2, seed=2, budget=lambda: 2**60)(population)
     assert [float(v) for v in ahead] == [float(v) for v in lazy]
     assert len({float(v) for v in ahead}) == 3
-    lines = [line.split("] ", 1)[1] for line in capsys.readouterr().err.splitlines()]
+    lines = fit_log_lines(capsys.readouterr().err)
     first_played = next(i for i, line in enumerate(lines) if line.startswith("calibrate: fit: "))
     # Every map's loops (for one and two candidates, which give its estimate, and for its first batch) were
     # compiled before the first map played, and none when the maps ran. A map's loop of the same shapes as an
@@ -343,7 +343,7 @@ def _fit_run(
     log = calibrate_module.FitLog()
     loss = fit_loss(maps, spreads, rounds=2, seed=2, chunk=2, budget=lambda: 2**60, log=log, concurrency=concurrency)
     values = loss(population)
-    return values.tobytes(), [line.split("] ", 1)[1] for line in capsys.readouterr().err.splitlines()]
+    return values.tobytes(), fit_log_lines(capsys.readouterr().err)
 
 
 def test_the_fit_loss_and_its_log_are_identical_when_maps_are_scored_one_at_a_time_or_three_at_once(
