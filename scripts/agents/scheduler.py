@@ -67,6 +67,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import master_guard  # noqa: E402
+import stage_watch  # noqa: E402
 
 try:
     import zoneinfo
@@ -75,6 +76,7 @@ except ImportError:  # pragma: no cover - python < 3.9
 
 SCRIPT = Path(__file__).resolve()
 GUARD_SCRIPT = SCRIPT.with_name("master_guard.py")
+WATCH_SCRIPT = SCRIPT.with_name("stage_watch.py")
 DEFAULT_REPO_DIR = SCRIPT.parents[2]
 
 # Exit code asking scheduler-loop.sh to restart at once (the script changed).
@@ -173,6 +175,8 @@ DEFAULT_CONFIG = {
     # Master's push runs (master_guard.py, docs/dev/ci-guard.md): revert the merge that failed a test, retry an
     # infrastructure failure once. dry_run (or --master-guard-dry-run) logs what it would do and writes nothing.
     "master_guard": {"enabled": True, "dry_run": False, "every_s": 120, "commits": 10},
+    # Reports slow master stages in one ci-health issue (stage_watch.py, docs/dev/ci-guard.md). It only reports.
+    "stage_watch": {"enabled": True, "every_s": 600, "commits": 100, "fetch_per_step": 30},
     # A worker that handed back `wait-pr` on its own PR after a failed check is not started again for the same
     # failure (same head, same failed check runs) until this many seconds pass.
     "wait_own_pr_s": 1800,
@@ -787,7 +791,7 @@ class GitHub:
         self._write(f"/retest branch:master on {sha[:10]}", "api", "-X", "POST",
                     f"repos/{self.cfg['repo']}/commits/{sha}/comments", "-f", "body=/retest branch:master")
 
-    def file_or_update_issue(self, title: str, body: str, labels: list[str]) -> int | None:
+    def file_or_update_issue(self, title: str, body: str, labels: list[str], milestone: str | None = None) -> int | None:
         """Comments on the open issue with this exact title, or files it."""
         out = self._gh("issue", "list", "-R", self.cfg["repo"], "--state", "open", "--search", f'"{title}" in:title',
                        "--json", "number,title")
@@ -798,6 +802,8 @@ class GitHub:
         args = ["issue", "create", "-R", self.cfg["repo"], "--title", title, "--body", body]
         for label in labels:
             args += ["--label", label]
+        if milestone:
+            args += ["--milestone", milestone]
         self._write(f"file issue: {title}", *args)
         return None
 
@@ -1652,6 +1658,7 @@ class Scheduler:
         self.state = self.load_state()
         self.script_hash = self.file_hash(SCRIPT)
         self.guard_hash = self.file_hash(GUARD_SCRIPT)
+        self.watch_hash = self.file_hash(WATCH_SCRIPT)
         self.once = False
         self.last_plan: Plan | None = None
         self.last_queue: list = []
@@ -2293,6 +2300,29 @@ class Scheduler:
         except Exception as err:  # noqa: BLE001 - GitHub or git hiccup: the next poll tries again
             self.event("github_error", op="master_guard", error=str(err)[:500])
 
+    def watch_stages(self, snap) -> None:
+        """Reports master's slow CI stages in one `ci-health` issue (stage_watch.py). Reports only."""
+        cfg = self.cfg["stage_watch"]
+        if not cfg["enabled"] or not (self.once or self.dry_run or self.due("stage_watch", cfg["every_s"])):
+            return
+
+        def milestone() -> tuple[str | None, int | None]:
+            phase = current_phase(snap, self.cfg)
+            title = next((t for t, n in snap.milestones.items() if n == phase), None)
+            return title, phase
+
+        def log(kind: str, **fields) -> None:
+            self.event(kind, **fields)
+            if self.dry_run:
+                self.say(f"{kind}: " + (fields.get("line") or json.dumps(fields, sort_keys=True)))
+
+        watch = stage_watch.StageWatch(self.github, self.state.setdefault("stage_watch", {}), cfg, log, milestone,
+                                       now_utc, dry_run=self.dry_run)
+        try:
+            watch.step()
+        except Exception as err:  # noqa: BLE001 - GitHub hiccup: the next poll tries again
+            self.event("github_error", op="stage_watch", error=str(err)[:500])
+
     def resume_guard(self) -> None:
         """Restarts a stopped master guard when the operator creates `.pm/GUARD_RESUME`. The state is edited in
         memory, because a hand edit of the state file is overwritten by the next save."""
@@ -2516,6 +2546,7 @@ class Scheduler:
 
         if not (stop or pause):
             self.guard_master()
+            self.watch_stages(snap)
 
         # CI re-runs need no slot.
         if not blocked_by:
@@ -2633,7 +2664,8 @@ class Scheduler:
             if (self.pm / "STOP").exists() and not self.state["running"]:
                 self.event("stop")
                 return 0
-            if self.file_hash(SCRIPT) != self.script_hash or self.file_hash(GUARD_SCRIPT) != self.guard_hash:
+            if self.file_hash(SCRIPT) != self.script_hash or self.file_hash(GUARD_SCRIPT) != self.guard_hash \
+                    or self.file_hash(WATCH_SCRIPT) != self.watch_hash:
                 self.event("restart", why="scheduler.py or master_guard.py changed")
                 return EXIT_RESTART
             deadline = time.time() + self.cfg["poll_interval_s"]

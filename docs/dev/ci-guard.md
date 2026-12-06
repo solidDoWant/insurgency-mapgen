@@ -36,3 +36,16 @@ The scheduler restarts itself when `scheduler.py` or `master_guard.py` changes. 
 The guard keeps its state in `.pm/scheduler/state.json` under `master_guard`: the commits it handled, the runs it retried, the open revert and the stop. A restart of the scheduler does not revert a commit twice.
 
 To see what the guard will do without a change on GitHub, start the scheduler with `--master-guard-dry-run`, or set `master_guard.dry_run` to `true` in `.pm/scheduler.json`. The guard then prints each action and writes nothing. Set `master_guard.enabled` to `false` to turn the guard off.
+
+# Slow stages on master
+
+The scheduler also watches how long each CI stage takes on master (`scripts/agents/stage_watch.py`). CI does not fail a stage for time alone. The watcher only reports. It never blocks, reverts, re-runs or labels a PR.
+
+After each newly finished master push run, it reads the `stage: <name>` checks of the last finished push runs (`sim passed in 286s`). Only passed stages count. For each stage it finds:
+
+- the **recent time**: the median of the last 5 passed times;
+- the **baseline**: the median of that stage over the push runs that finished in the 7 days before, not counting those 5 (it needs at least 3 runs).
+
+A stage is slow when its recent time is **over 300 s**, or **20% or more over its baseline**. The watcher then files one open issue titled `ci: master stage time is over the limit or growing` (labels `ci-health`, `health`, `status:todo`, `area:build`, the current `phase:N` label, the current milestone). When that issue is already open, it adds a comment instead. The text names each slow stage, its last 5 times, the baseline, and the slowest tests from the stage's pytest `--durations` output in the newest run, when the check shows it.
+
+Every step writes one `stage_watch` line to the scheduler log with the decision (`no action: ...` or `slow stage <names> at <sha>: report`). The state is in `.pm/scheduler/state.json` under `stage_watch`. Set `stage_watch.enabled` to `false` in `.pm/scheduler.json` to turn it off. The dry run only logs.

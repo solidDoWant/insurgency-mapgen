@@ -1903,6 +1903,117 @@ class RetestCommentTest(unittest.TestCase):
                                   "-f", "body=/retest branch:master")])
 
 
+# Stage watch ----------------------------------------------------------------
+
+WATCH_NOW = dt.datetime(2026, 12, 6, 12, 0, tzinfo=dt.timezone.utc)
+
+
+def watch_run(sha_n, hours_ago, stages, text=""):
+    """Check runs of one finished master push run; `stages` maps a stage to its seconds."""
+    done = (WATCH_NOW - dt.timedelta(hours=hours_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    run = f"insurgency-mapgen-push-{sha_n}"
+    runs = [dict(push_run(1, "success", run), completed_at=done)]
+    for i, (name, secs) in enumerate(stages.items()):
+        check = stage_run(10 + i, name, "success", text if name == "unit" else "", run)
+        check["output"]["title"] = f"{name} passed in {secs}s"
+        runs.append(check)
+    return runs
+
+
+class StageWatchTest(unittest.TestCase):
+    def watch(self, times, state=None, dry_run=False, gap=12, **extra):
+        """`times` lists (unit seconds, sim seconds) of master runs, newest first, `gap` hours apart (the newest 1 h old)."""
+        shas = [f"{i:040x}" for i in range(len(times))]
+        runs = {sha: watch_run(i, 1 + gap * i, {"unit": u, "sim": m}, **extra) for i, (sha, (u, m)) in enumerate(zip(shas, times))}
+        self.gh = FakeGuardGitHub(shas, runs)
+        self.filed = []
+        self.gh.file_or_update_issue = lambda title, body, labels, milestone=None: self.filed.append(
+            (title, body, labels, milestone))
+        self.lines = []
+        state = {} if state is None else state
+        w = s.stage_watch.StageWatch(self.gh, state, {}, lambda kind, **f: self.lines.append(f.get("line")),
+                                     lambda: ("Phase 4", 4), lambda: WATCH_NOW, dry_run=dry_run)
+        return w, state
+
+    def test_a_median_of_exactly_300_seconds_is_not_slow(self):
+        w, _ = self.watch([(300, 100)] * 5)
+        w.step()
+        self.assertEqual(self.filed, [])
+
+    def test_a_median_of_301_seconds_is_reported_with_its_times_and_labels(self):
+        w, _ = self.watch([(301, 100), (500, 100), (301, 100), (100, 100), (400, 100)])
+        w.step()
+        self.assertEqual(len(self.filed), 1)
+        title, body, labels, milestone = self.filed[0]
+        self.assertEqual(title, s.stage_watch.ISSUE_TITLE)
+        self.assertIn("Stage `unit`: median 301 s", body)
+        self.assertIn("301 s, 500 s, 301 s, 100 s, 400 s", body)
+        self.assertEqual(labels, ["ci-health", "health", "status:todo", "area:build", "phase:4"])
+        self.assertEqual(milestone, "Phase 4")
+
+    def test_the_median_not_one_slow_run_decides(self):
+        w, _ = self.watch([(900, 100), (100, 100), (100, 100), (100, 100), (100, 100)])
+        w.step()
+        self.assertEqual(self.filed, [])
+
+    def test_growth_of_20_percent_over_the_seven_day_baseline_is_reported(self):
+        w, _ = self.watch([(120, 100)] * 5 + [(100, 100)] * 3)
+        w.step()
+        self.assertEqual(len(self.filed), 1)
+        self.assertIn("baseline median: 100 s", self.filed[0][1])
+
+    def test_growth_of_under_20_percent_is_not_reported(self):
+        w, _ = self.watch([(119, 100)] * 5 + [(100, 100)] * 3)
+        w.step()
+        self.assertEqual(self.filed, [])
+
+    def test_runs_older_than_seven_days_are_not_the_baseline(self):
+        w, _ = self.watch([(120, 100)] * 5 + [(100, 100)] * 2 + [(50, 100)] * 3, gap=24)
+        w.step()  # the baseline has 2 runs in range (the 50 s runs are 8+ days old): too few, no growth check
+        self.assertEqual(self.filed, [])
+
+    def test_fewer_than_five_runs_report_nothing(self):
+        w, _ = self.watch([(900, 100)] * 4)
+        w.step()
+        self.assertEqual(self.filed, [])
+
+    def test_a_run_is_checked_once(self):
+        w, state = self.watch([(400, 100)] * 5)
+        w.step()
+        w.step()
+        self.assertEqual(len(self.filed), 1)
+        self.assertIn("already checked", self.lines[-1])
+
+    def test_a_new_run_reports_again_to_the_same_issue_title(self):
+        w, state = self.watch([(400, 100)] * 6)
+        state["reported"] = f"{1:040x}"
+        w.step()
+        self.assertEqual([f[0] for f in self.filed], [s.stage_watch.ISSUE_TITLE])
+
+    def test_the_slowest_tests_of_the_newest_run_are_listed(self):
+        text = "slowest 10 durations\n8.62s call     tests/a/test_x.py::test_slow\n1.50s setup    tests/a/test_x.py::test_fast\n"
+        w, _ = self.watch([(400, 100)] * 5, text=text)
+        w.step()
+        body = self.filed[0][1]
+        self.assertLess(body.index("test_slow"), body.index("test_fast"))
+        self.assertIn("8.62 s", body)
+
+    def test_a_dry_run_logs_and_files_nothing(self):
+        w, _ = self.watch([(400, 100)] * 5, dry_run=True)
+        w.step()
+        self.assertEqual(self.filed, [])
+        self.assertIn("slow stage unit", self.lines[-1])
+
+    def test_failed_stages_do_not_count_as_times(self):
+        w, _ = self.watch([(400, 100)] * 5)
+        for runs in self.gh.runs.values():
+            for r in runs:
+                if r["name"] == "stage: unit":
+                    r["output"]["title"] = "unit failed in 400s"
+        w.step()
+        self.assertEqual(self.filed, [])
+
+
 class SchedulerMasterGuardTest(unittest.TestCase):
     setUp = SchedulerTest.setUp
     tearDown = SchedulerTest.tearDown
