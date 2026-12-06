@@ -14,7 +14,7 @@ play at the same time (a lane plays its runs one after the other):
   fire-control test, which needs two puppets.
 - ``grenade``: the grenade steps of each throwable of ``THROWABLES``: the throws, the cancels and the
   drop on death. A death try needs a teammate next to the body, so the run starts two puppets.
-- ``pickup``, after ``grenade`` on the same round server: the pickup and drop steps (``PICKUP_STEPS``)
+- ``pickup``, on its own round server: the pickup and drop steps (``PICKUP_STEPS``)
   of ``PICKUP_ITEMS``. A teammate puppet dies with each item, so the run also starts two puppets.
 
 The aim-distance test (``mapgen_puppet_measure_aim_range``) checks the brain's aim rule in the engine.
@@ -72,9 +72,9 @@ AIM_RANGE_SHOTS = 60
 # The seed of the drawn offsets: the same plan gives the same offsets, so a check can be repeated.
 AIM_RANGE_SEED = 1041
 TIMESCALE = 4
-# The measurement lanes share the weapons; the aim lane and the grenade lane are fixed work.
+# The measurement lanes share the weapons; the aim, grenade and pickup lanes are fixed work.
 MEASURE_LANES = 2
-LANES = MEASURE_LANES + 2
+LANES = MEASURE_LANES + 3
 # The plugin's limit on mapgen_puppet_measure_weapons.
 MAX_WEAPONS = 8
 # The views of the aim test, ``PITCH YAW`` in degrees: the four yaws, level and 20 degrees up.
@@ -164,11 +164,11 @@ AIM_SECONDS = 131
 # Not yet measured: 5 walls of 60 shots half a game second apart, with reloads and settles.
 AIM_RANGE_SECONDS = 60
 FIRE_CONTROL_SECONDS = 71
-# Not yet measured: 13 tries for each throwable, each a settle, a hold and up to a fuse or a watch.
-GRENADE_SECONDS = 180
-# Not yet measured: 15 pickups and 6 loads, each a draw, a death and a short watch; 2 drop_life tries of a
-# 120 game-second watch; and one drop_limit try.
-PICKUP_SECONDS = 120
+# Measured: the play of the grenade run on a build-service engine check.
+GRENADE_SECONDS = 241
+# Measured: the play of the pickup steps alone on a build-service round server (15 pickups and 6 loads,
+# 2 drop_life tries of a 120 game-second watch, one drop_limit try).
+PICKUP_SECONDS = 188
 
 
 class EngineCheckError(ValueError):
@@ -365,8 +365,10 @@ def plan(weapons: Mapping[str, str], slots: Mapping[str, tuple[int, int]] | None
             ("mapgen_puppet_measure_pickup_carried", ",".join(PICKUP_CARRIED)),
         ),
     )
-    # The grenade lane has the least planned work, so the pickup run plays after it there.
-    lanes.append([grenade, pickup])
+    # The pickup run has its own round server: after the grenade run it would make that lane the
+    # longest of the check by far.
+    lanes.append([grenade])
+    lanes.append([pickup])
     return lanes
 
 

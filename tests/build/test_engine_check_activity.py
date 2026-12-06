@@ -272,7 +272,7 @@ def test_each_lane_plays_on_its_own_round_server(tmp_path: Path) -> None:
         "aim-range": "27017",
         "fire-control": "27017",
         "grenade": "27018",
-        "pickup": "27018",
+        "pickup": "27019",
     }
 
 
