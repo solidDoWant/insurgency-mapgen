@@ -15,7 +15,7 @@ loadout does not depend on how many agents or rounds run beside it.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Final
 
@@ -23,6 +23,7 @@ import numpy as np
 
 from mapgen.sim import kit_values
 from mapgen.sim.guns import GUNS
+from mapgen.sim.kits import kit_guns
 from mapgen.sim.policy import LoadoutView
 
 TEAMS: Final = ("security", "insurgents")
@@ -128,6 +129,14 @@ def stock_classes(team: str, doc: Mapping[str, object] | None = None) -> list[st
     return sorted(n for n, c in _classes(doc).items() if c["team"] == team)
 
 
+def played_classes(team: str, doc: Mapping[str, object] | None = None) -> list[str]:
+    """The team's stock classes whose primary a played round can fire: its gun, with any stand-in's reloads,
+    has every number the engagement model needs (`mapgen.sim.guns.Gun.missing`). A class whose primary is not
+    measured yet is left out until it is."""
+    doc = kit_values.load() if doc is None else doc
+    return [c for c in stock_classes(team, doc) if not kit_guns([kit(c, doc).primary])[0].missing()]
+
+
 def kit(template: str, doc: Mapping[str, object] | None = None) -> Loadout:
     """The default kit of one class template."""
     doc = kit_values.load() if doc is None else doc
@@ -198,8 +207,11 @@ def sample(
     team: str,
     count: int,
     doc: Mapping[str, object] | None = None,
+    *,
+    classes: Sequence[str] | None = None,
 ) -> list[Loadout]:
-    """The loadouts of agents 0 to `count` - 1 of `team` in one round.
+    """The loadouts of agents 0 to `count` - 1 of `team` in one round, each class drawn uniformly from
+    `classes` (the team's stock classes by default).
 
     Agent `i` takes the generator seeded from the round's seed, the team and `i`, so the same round gives
     the same loadouts however many agents or rounds run with it."""
@@ -208,7 +220,9 @@ def sample(
     doc = kit_values.load() if doc is None else doc
     seq = round_seed if isinstance(round_seed, np.random.SeedSequence) else np.random.SeedSequence(round_seed)
     state = [int(x) for x in seq.generate_state(2)]
-    classes = stock_classes(team, doc)
+    classes = stock_classes(team, doc) if classes is None else sorted(classes)
+    if not classes:
+        raise ValueError(f"no classes to sample for {team!r}")
     out = []
     for i in range(count):
         rng = np.random.default_rng(np.random.SeedSequence([*state, TEAMS.index(team), i]))
@@ -216,4 +230,4 @@ def sample(
     return out
 
 
-__all__ = ["ENGAGEMENT_CLASS", "Loadout", "Value", "fixed", "kit", "sample", "stock_classes"]
+__all__ = ["ENGAGEMENT_CLASS", "Loadout", "Value", "fixed", "kit", "played_classes", "sample", "stock_classes"]

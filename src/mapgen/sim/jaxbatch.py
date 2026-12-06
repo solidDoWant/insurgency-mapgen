@@ -1448,7 +1448,11 @@ class JaxEngagement:
 
     `kits` adds guns an agent may change to: the gun catalogue is `guns` (agent i's gun is entry i) followed
     by `kits`. Writing a catalogue index to an agent's ``gun_pending`` state holds the change until the agent
-    respawns or resupplies (`mapgen.sim.jaxresupply`); the weapon class of the kill rate stays the agent's."""
+    respawns or resupplies (`mapgen.sim.jaxresupply`); the weapon class of the kill rate stays the agent's.
+
+    `optics`, one optic name per agent (``none`` for iron sights), is taken from the agents' loadouts. The
+    model does not change its result for any optic yet: what an optic changes in the engine (the aimed field
+    of view and the spread or sway while aimed) is not read from the game files yet."""
 
     def __init__(
         self,
@@ -1460,12 +1464,13 @@ class JaxEngagement:
         guns: Sequence[Gun] | None = None,
         kits: Sequence[Gun] = (),
         ammo_noise: AmmoNoise = DEFAULT_AMMO_NOISE,
+        optics: Sequence[str] | None = None,
     ) -> None:
         known = {name for name, _ in params.base_rate}
         for weapon in weapons:
             if weapon not in known:
                 raise ValueError(f"weapon class {weapon!r} is not one of {sorted(known)}")
-        for name, values in (("reactions", reactions), ("rate_scales", rate_scales), ("guns", guns)):
+        for name, values in (("reactions", reactions), ("rate_scales", rate_scales), ("guns", guns), ("optics", optics)):
             if values is not None and len(values) != len(weapons):
                 raise ValueError(f"the engagement model needs one of {name} for each agent")
         self.weapons = tuple(weapons)
@@ -1473,6 +1478,7 @@ class JaxEngagement:
         self.reactions = None if reactions is None else tuple(float(v) for v in reactions)
         self.rate_scales = None if rate_scales is None else tuple(float(v) for v in rate_scales)
         self.guns = None if guns is None else tuple(guns)
+        self.optics = ("none",) * len(self.weapons) if optics is None else tuple(optics)
         if kits and guns is None:
             raise ValueError("kits to change to need guns")
         self.kits = tuple(kits)
