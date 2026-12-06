@@ -1,0 +1,169 @@
+"""The level-1 environment: goals on a region of a map, played by skills and level 0."""
+
+from __future__ import annotations
+
+import functools
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+from mapgen.geometry.collision import CollisionMesh
+from mapgen.sim import explosives
+from mapgen.sim.curriculum import LEVEL1
+from mapgen.sim.explosives import ExplosiveTables
+from mapgen.sim.jaxmotor import IntentArrays, idle_intents
+from mapgen.sim.jaxskills import MOVE_TO
+from mapgen.sim.level1env import (
+    LEARNER_TEAM,
+    OPPONENT_TEAM,
+    Action,
+    Level1Config,
+    Level1Env,
+    Level1EnvError,
+    Observation,
+    frozen_level0,
+    no_action,
+    scripted_level0,
+)
+from mapgen.sim.map import SimMap
+from mapgen.sim.policy import TeamOrders
+from mapgen.sim.regionmap import region_sim_map
+from mapgen.sim.regions import Region
+from mapgen.sim.screen import load_sim_map
+
+BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
+
+
+@functools.cache
+def _source() -> SimMap:
+    return load_sim_map(BSP)
+
+
+@functools.cache
+def _tables() -> ExplosiveTables:
+    return explosives.build_tables(_source(), CollisionMesh(np.zeros((0, 3)), np.zeros((0, 3), dtype=int)))
+
+
+def _region_map() -> SimMap:
+    ids = tuple(a.id for a in _source().areas)
+    n = len(ids)
+    region = Region("fixture", ids[0], ids, np.zeros((n, 3), np.float32), ((),) * n, np.eye(n, dtype=np.bool_))
+    return region_sim_map(_source(), region)
+
+
+def _config(index: int, **kw: Any) -> Level1Config:
+    return Level1Config(stage=LEVEL1[index].stage, learners=2, opponents_count=2, rounds=2, episode_seconds=3.0, **kw)
+
+
+def _env(index: int = 0, seed: int = 3, **kw: Any) -> Level1Env:
+    return Level1Env(_region_map(), _config(index, **kw), seed, explosive_tables=_tables())
+
+
+def _goto(env: Level1Env, area: int) -> Action:
+    base = no_action(env.learners)
+    rounds = env.config.rounds
+    kind = jnp.full((rounds, env.learners), MOVE_TO, jnp.int32)
+    return Action(
+        kind,
+        jnp.full((rounds, env.learners), area, jnp.int32),
+        jnp.broadcast_to(base.point, (rounds, *base.point.shape)),
+        jnp.broadcast_to(base.waypoints, (rounds, *base.waypoints.shape)),
+    )
+
+
+def _run(index: int, seed: int = 3) -> bytes:
+    env = _env(index, seed)
+    target = max(a.id for a in env.sim_map.areas)
+    env.play(lambda obs: _goto(env, target), seconds=1.0)
+    obs = env.observation()
+    return b"".join(np.asarray(leaf).tobytes() for leaf in (*obs, env.batch.positions))
+
+
+@pytest.mark.parametrize("index", range(len(LEVEL1)))
+def test_a_short_run_of_each_stage_gives_the_same_bytes_twice(index: int) -> None:
+    assert _run(index) == _run(index)
+
+
+def test_another_seed_gives_other_spawns() -> None:
+    assert _run(0, 3) != _run(0, 4)
+
+
+def test_a_stage_without_teammates_has_one_bot_each() -> None:
+    env = _env(0)
+    assert env.learners == 1
+    assert list(env.batch.team) == [LEARNER_TEAM, OPPONENT_TEAM]
+    assert _env(1).learners == 2
+
+
+def test_the_learners_walk_to_a_goal_area_and_the_opponents_stand() -> None:
+    env = _env(1)
+    standing = np.asarray(env.batch.positions)[:, 2:].copy()
+    target = max(a.id for a in env.sim_map.areas)
+    start = np.asarray(env.batch.positions)[:, :2].copy()
+    env.play(lambda obs: _goto(env, target), seconds=2.0)
+    moved = np.linalg.norm(np.asarray(env.batch.positions)[:, :2] - start, axis=-1)
+    assert (moved > 1.0).any()
+    assert np.allclose(np.asarray(env.batch.positions)[:, 2:], standing)
+    assert env.time == pytest.approx(2.0, abs=0.11)
+
+
+def test_one_step_is_one_decision_step() -> None:
+    env = _env(1)
+    env.step(no_action_batch(env))
+    assert env.time == pytest.approx(0.1, abs=0.02)
+
+
+def no_action_batch(env: Level1Env) -> Action:
+    base = no_action(env.learners)
+    return Action(*(jnp.broadcast_to(x, (env.config.rounds, *x.shape)) for x in base))
+
+
+def test_a_bad_action_shape_is_refused() -> None:
+    env = _env(1)
+    with pytest.raises(Level1EnvError, match=r"action\.kind"):
+        env.step(no_action(env.learners))
+
+
+def test_the_observation_names_the_standing_goal() -> None:
+    env = _env(1)
+    area = env.sim_map.areas[0].id
+    env.step(_goto(env, area))
+    obs: Observation = env.observation()
+    assert (np.asarray(obs.goal_kind) == MOVE_TO).all()
+    assert (np.asarray(obs.goal_area) == area).all()
+    assert np.asarray(obs.alive).all()
+    assert (np.asarray(obs.enemies_alive) == 2).all()
+    assert np.asarray(obs.position).shape == (2, 2, 3)
+
+
+def test_a_stage_with_explosives_needs_the_tables() -> None:
+    with pytest.raises(Level1EnvError, match="explosive tables"):
+        Level1Env(_region_map(), _config(0), 1)
+
+
+def test_an_empty_team_is_refused() -> None:
+    with pytest.raises(Level1EnvError):
+        replace(_config(0), learners=0)
+
+
+def _toy_level0(params: Any, intents: IntentArrays) -> TeamOrders:
+    scale = params["scale"]
+    orders = scripted_level0(None, intents)
+    return orders._replace(aim_agent=orders.aim_agent * scale)
+
+
+def test_the_gradient_through_a_frozen_level0_is_zero() -> None:
+    params = {"scale": jnp.float32(2.0)}
+    intents = idle_intents(3)._replace(aim_at=jnp.asarray([1, 2, 3], jnp.int32))
+
+    def loss(p: Any, freeze: bool) -> jax.Array:
+        fn = frozen_level0(_toy_level0, p) if freeze else functools.partial(_toy_level0, p)
+        return jnp.sum(fn(intents).aim_agent)
+
+    assert float(jax.grad(loss)(params, False)["scale"]) == 6.0
+    assert float(jax.grad(loss)(params, True)["scale"]) == 0.0
