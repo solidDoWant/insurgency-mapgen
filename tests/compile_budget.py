@@ -7,7 +7,10 @@ JAX cache folder, so the golden cache of the last good master run carries it to 
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
+
+import pytest
 
 TOP_COUNT = 10
 
@@ -56,3 +59,55 @@ def load_baseline(path: Path) -> dict[str, float]:
 def save_baseline(path: Path, seconds: dict[str, float]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({k: round(v, 3) for k, v in sorted(seconds.items())}, indent=0, sort_keys=True))
+
+
+# State of this process: compile seconds per test (an xdist worker's own, then every worker's on the controller).
+_seconds: dict[str, float] = {}
+_current_test = ""
+_failures: list[str] = []
+
+
+def record(duration_secs: float) -> None:
+    """Add a compile to the test that is running."""
+    if _current_test:
+        _seconds[_current_test] = _seconds.get(_current_test, 0.0) + duration_secs
+
+
+def pytest_runtest_setup(item: pytest.Item) -> None:
+    global _current_test  # noqa: PLW0603
+    _current_test = item.nodeid
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_testnodedown(node: object, error: object) -> None:
+    merge_seconds(_seconds, getattr(node, "workeroutput", {}).get("test_compile_seconds", {}))
+
+
+def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
+    """A worker hands its seconds to the controller. The controller compares them with the baseline saved by
+    the last master run (MAPGEN_COMPILE_BUDGET_SECONDS turns the check on), then saves them as the new one."""
+    if hasattr(session.config, "workeroutput"):
+        session.config.workeroutput["test_compile_seconds"] = dict(_seconds)
+        return
+    cache_dir = os.environ.get("JAX_COMPILATION_CACHE_DIR")
+    stage = os.environ.get("MAPGEN_STAGE_LABEL")
+    if not cache_dir or not stage or not _seconds:
+        return
+    path = baseline_path(cache_dir, stage)
+    budget = os.environ.get("MAPGEN_COMPILE_BUDGET_SECONDS")
+    if budget:
+        baseline = load_baseline(path)
+        if baseline:
+            _failures.extend(over_budget(_seconds, baseline, float(budget)))
+    save_baseline(path, _seconds)
+    if _failures and exitstatus == 0:
+        session.exitstatus = 1
+
+
+def pytest_terminal_summary(terminalreporter: pytest.TerminalReporter) -> None:
+    if _seconds:
+        terminalreporter.write_line(f"jax compile seconds of the {TOP_COUNT} slowest tests:")
+        for line in top_lines(_seconds):
+            terminalreporter.write_line(line)
+    for message in _failures:
+        terminalreporter.write_line(f"JAX COMPILE BUDGET EXCEEDED: {message}", red=True)

@@ -135,6 +135,10 @@ def build_service() -> tuple[str, str]:
     return url, token
 
 
+def pytest_configure(config: pytest.Config) -> None:
+    config.pluginmanager.register(compile_budget, "mapgen-compile-budget")
+
+
 def pytest_terminal_summary(terminalreporter: pytest.TerminalReporter) -> None:
     """Report the size of JAX's persistent compile cache, so a CI log shows that it was used."""
     directory = os.environ.get("JAX_COMPILATION_CACHE_DIR")
@@ -144,12 +148,6 @@ def pytest_terminal_summary(terminalreporter: pytest.TerminalReporter) -> None:
     terminalreporter.write_line(f"jax compilation cache {directory}: {len(sizes)} files, {sum(sizes)} bytes")
     if any(_jax_compiles.values()):
         terminalreporter.write_line(jax_compile_summary(_jax_compiles))
-    if _test_compile_seconds:
-        terminalreporter.write_line(f"jax compile seconds of the {compile_budget.TOP_COUNT} slowest tests:")
-        for line in compile_budget.top_lines(_test_compile_seconds):
-            terminalreporter.write_line(line)
-    for message in _budget_failures:
-        terminalreporter.write_line(f"JAX COMPILE BUDGET EXCEEDED: {message}", red=True)
 
 
 # JAX's compile counts in this process, summed with every xdist worker's on the controller. A stage whose
@@ -158,10 +156,6 @@ _jax_compiles: dict[str, float] = {"hits": 0, "misses": 0, "compiles": 0, "compi
 _JAX_EVENTS = {"/jax/compilation_cache/cache_hits": "hits", "/jax/compilation_cache/cache_misses": "misses"}
 _JAX_COMPILE_DURATION = "/jax/core/compile/backend_compile_duration"
 _jax_listening = False
-# Compile seconds per test (a worker's own, then every worker's on the controller), and the test running now.
-_test_compile_seconds: dict[str, float] = {}
-_current_test = ""
-_budget_failures: list[str] = []
 
 
 def _on_jax_event(event: str, **_: object) -> None:
@@ -174,8 +168,7 @@ def _on_jax_duration(event: str, duration_secs: float, **_: str | int) -> None:
     if event == _JAX_COMPILE_DURATION:
         _jax_compiles["compiles"] += 1
         _jax_compiles["compile_seconds"] += duration_secs
-        if _current_test:
-            _test_compile_seconds[_current_test] = _test_compile_seconds.get(_current_test, 0.0) + duration_secs
+        compile_budget.record(duration_secs)
 
 
 def jax_compile_summary(counts: dict[str, float]) -> str:
@@ -189,8 +182,7 @@ def jax_compile_summary(counts: dict[str, float]) -> str:
 
 def pytest_runtest_setup(item: pytest.Item) -> None:
     """Count JAX's compiles once a test module has imported JAX; a run without JAX never imports it."""
-    global _jax_listening, _current_test  # noqa: PLW0603
-    _current_test = item.nodeid
+    global _jax_listening  # noqa: PLW0603
     if _jax_listening or "jax" not in sys.modules:
         return
     _jax_listening = True
@@ -206,9 +198,6 @@ def pytest_testnodedown(node: object, error: object) -> None:
     counts = getattr(node, "workeroutput", {}).get("jax_compiles", {})
     for name, value in counts.items():
         _jax_compiles[name] += value
-    compile_budget.merge_seconds(
-        _test_compile_seconds, getattr(node, "workeroutput", {}).get("test_compile_seconds", {})
-    )
 
 
 FAILED_TESTS_FILE_ENV = "MAPGEN_FAILED_TESTS_FILE"
@@ -229,33 +218,12 @@ def pytest_collectreport(report: pytest.CollectReport) -> None:
     _note_failure(report)
 
 
-def _check_compile_budget() -> None:
-    """On the controller: compare the per-test compile seconds with the baseline saved by the last master run
-    (MAPGEN_COMPILE_BUDGET_SECONDS turns the check on), then save them as the new baseline."""
-    cache_dir = os.environ.get("JAX_COMPILATION_CACHE_DIR")
-    stage = os.environ.get("MAPGEN_STAGE_LABEL")
-    if not cache_dir or not stage or not _test_compile_seconds:
-        return
-    path = compile_budget.baseline_path(cache_dir, stage)
-    budget = os.environ.get("MAPGEN_COMPILE_BUDGET_SECONDS")
-    if budget:
-        baseline = compile_budget.load_baseline(path)
-        if baseline:
-            _budget_failures.extend(compile_budget.over_budget(_test_compile_seconds, baseline, float(budget)))
-    compile_budget.save_baseline(path, _test_compile_seconds)
-
-
-def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
+def pytest_sessionfinish(session: pytest.Session) -> None:
     """Hand an xdist worker's JAX compile counts to the controller. Write the `FAILED`/`ERROR` node IDs to the
     file in MAPGEN_FAILED_TESTS_FILE (the CI stage wrapper prints it as the last lines of the log, which the
     check-run text keeps). With xdist only the controller writes."""
     if hasattr(session.config, "workeroutput"):
         session.config.workeroutput["jax_compiles"] = dict(_jax_compiles)
-        session.config.workeroutput["test_compile_seconds"] = dict(_test_compile_seconds)
-    else:
-        _check_compile_budget()
-        if _budget_failures and exitstatus == 0:
-            session.exitstatus = 1
     path = os.environ.get(FAILED_TESTS_FILE_ENV)
     if not path or hasattr(session.config, "workerinput") or not _failed_tests:
         return
