@@ -91,6 +91,8 @@ from mapgen.sim.explosive_use import EYE_HEIGHT, smoke_blocks
 from mapgen.sim.guns import Gun
 from mapgen.sim.jaxguns import (
     BODY_RADIUS,
+    GunTables,
+    agent_tables,
     cone_closeness,
     gun_state,
     gun_tables,
@@ -1417,7 +1419,11 @@ class JaxEngagement:
     beyond the gun's cutoff is not hit; a round also hits other enemies and teammates near its line of
     fire by the gun's spread, pellets and friendly-fire factor (`mapgen.sim.jaxguns.stray_chances`), and
     the core's `friendly_kills` counts the teammates it killed. Without `guns` a shooter kills at the
-    model's rate with no ammunition and hits only its target."""
+    model's rate with no ammunition and hits only its target.
+
+    `kits` adds guns an agent may change to: the gun catalogue is `guns` (agent i's gun is entry i) followed
+    by `kits`. Writing a catalogue index to an agent's ``gun_pending`` state holds the change until the agent
+    respawns or resupplies (`mapgen.sim.jaxresupply`); the weapon class of the kill rate stays the agent's."""
 
     def __init__(
         self,
@@ -1427,6 +1433,7 @@ class JaxEngagement:
         reactions: Sequence[float] | None = None,
         rate_scales: Sequence[float] | None = None,
         guns: Sequence[Gun] | None = None,
+        kits: Sequence[Gun] = (),
         ammo_noise: AmmoNoise = DEFAULT_AMMO_NOISE,
     ) -> None:
         known = {name for name, _ in params.base_rate}
@@ -1441,7 +1448,10 @@ class JaxEngagement:
         self.reactions = None if reactions is None else tuple(float(v) for v in reactions)
         self.rate_scales = None if rate_scales is None else tuple(float(v) for v in rate_scales)
         self.guns = None if guns is None else tuple(guns)
-        self._guns = None if self.guns is None else gun_tables(self.guns)
+        if kits and guns is None:
+            raise ValueError("kits to change to need guns")
+        self.kits = tuple(kits)
+        self._guns = None if self.guns is None else gun_tables(self.guns + self.kits)
         self.ammo_noise = ammo_noise
 
     def setup(self, batch: JaxBatch) -> State:
@@ -1487,6 +1497,7 @@ class JaxEngagement:
                 self._guns,
                 {k[len(_GUN) :]: v for k, v in own.items() if k.startswith(_GUN)},
                 alive=core["alive"],
+                resupplied=core.get("resupplied", False),
                 aiming=has & ~core["round_over"],
                 sees=sight.any(axis=1),
                 live=~core["round_over"],
@@ -1498,11 +1509,12 @@ class JaxEngagement:
                 reload_request=core.get("reload_request", False),
                 auto_reload=core.get("auto_reload", True),
             )
-            core = {**core, "ammo_estimate": guns["estimate"], "magazines": magazines_carried(self._guns, guns)}
+            tables = agent_tables(self._guns, guns["kit"])
+            core = {**core, "ammo_estimate": guns["estimate"], "magazines": magazines_carried(tables, guns)}
             after.update({_GUN + k: v for k, v in guns.items()})
             has = has & (guns["shots"] > 0)
-            exposure = guns["shots"].astype(jnp.float32) * self._guns.cycle
-            rate = jnp.where(d <= self._guns.cutoff, rate, 0.0)
+            exposure = guns["shots"].astype(jnp.float32) * tables.cycle
+            rate = jnp.where(d <= tables.cutoff, rate, 0.0)
         chance = jnp.where(has, 1 - jnp.exp(-rate * exposure), 0.0)
         shot = has & (jax.random.uniform(key, (len(self.weapons),)) < chance) & ~core["round_over"]
         hits = jnp.zeros(len(self.weapons), bool).at[nearest].max(shot)
@@ -1513,6 +1525,7 @@ class JaxEngagement:
             core,
             sight,
             key,
+            tables=tables,
             squared=squared,
             target=target,
             nearest=nearest,
@@ -1535,6 +1548,7 @@ class JaxEngagement:
         sight: Any,
         key: Any,
         *,
+        tables: GunTables,
         squared: Any,
         target: Any,
         nearest: Any,
@@ -1544,8 +1558,7 @@ class JaxEngagement:
     ) -> tuple[Any, Any]:
         """A x A each: whether shooter s's rounds this tick hit agent j besides its target, an enemy and a
         teammate. They are drawn from a key of their own, so the target's draw keeps its bytes."""
-        t = self._guns
-        assert t is not None
+        t = tables
         reach = jnp.minimum(d + BODY_RADIUS, t.cutoff)
         closeness = cone_closeness(core["positions"], nearest, reach, t.spread_tan)
         distance = jnp.sqrt(squared)

@@ -12,6 +12,9 @@ agent's ammunition at the start of a round and `gun_tick` advances it by one tic
   left until it ends, or until the next round goes in;
 * ``shots`` and ``shot_at``: the rounds fired this tick and the time of the first (-1 with none);
 * ``alive``: who was alive after the last tick, so a respawned agent gets a full kit;
+* ``kit`` and ``pending``: the agent's gun, as an index into the batch's gun catalogue (`GunTables`), and the
+  gun it has asked for (-1 for none). A pending gun is held until the agent respawns or resupplies, and then
+  replaces the old one with a full kit;
 * ``estimate`` and ``burst``: the rounds the agent believes are in its gun, and the rounds it fired in
   its current burst. Policies see the estimate, never ``clip`` (`gun_tick`).
 
@@ -81,7 +84,8 @@ class GunTables(NamedTuple):
 
 
 def gun_tables(guns: Sequence[Gun]) -> GunTables:
-    """Device tables for one gun per agent; raises ValueError for a gun with a value not measured yet."""
+    """Device tables for one gun per row, for a catalogue of guns or one gun per agent; raises ValueError for a
+    gun with a value not measured yet."""
     for gun in guns:
         missing = gun.missing()
         if missing:
@@ -117,6 +121,11 @@ def gun_tables(guns: Sequence[Gun]) -> GunTables:
     )
 
 
+def agent_tables(catalogue: GunTables, kit: Any) -> GunTables:
+    """The tables of each agent's gun: the rows of `catalogue` its index in `kit` picks."""
+    return GunTables(*(field[kit] for field in catalogue))
+
+
 def cone_closeness(positions: Any, target: Any, reach: Any, spread_tan: Any) -> Any:
     """A x A: how close agent j stands to the line from shooter s to its target `target[s]`, from 1 on the
     line to 0 at the edge of the cone; 0 behind the shooter, beyond `reach[s]` units along the line, for
@@ -149,11 +158,13 @@ def stray_chances(
 
 
 def gun_state(guns: Sequence[Gun], tables: GunTables, rounds: int) -> dict[str, np.ndarray[Any, Any]]:
-    """Every agent's ammunition at the start of each of `rounds` rounds: a full gun and its spares."""
+    """Every agent's ammunition at the start of each of `rounds` rounds: a full gun and its spares. `tables`
+    is the catalogue whose first rows are the agents' `guns`, in order."""
     count = len(guns)
-    mags = np.asarray(tables.start_mags)
+    own = agent_tables(tables, np.arange(count))
+    mags = np.asarray(own.start_mags)
     return {
-        "clip": np.tile(np.asarray(tables.magazine), (rounds, 1)),
+        "clip": np.tile(np.asarray(own.magazine), (rounds, 1)),
         "mags": np.tile(mags, (rounds, 1, 1)),
         "wait": np.zeros((rounds, count), np.float32),
         "kind": np.zeros((rounds, count), np.int32),
@@ -161,8 +172,10 @@ def gun_state(guns: Sequence[Gun], tables: GunTables, rounds: int) -> dict[str, 
         "shots": np.zeros((rounds, count), np.int32),
         "shot_at": np.full((rounds, count), -1.0, np.float32),
         "alive": np.ones((rounds, count), bool),
-        "estimate": np.tile(np.asarray(tables.magazine, np.float32), (rounds, 1)),
+        "estimate": np.tile(np.asarray(own.magazine, np.float32), (rounds, 1)),
         "burst": np.zeros((rounds, count), np.int32),
+        "kit": np.tile(np.arange(count, dtype=np.int32), (rounds, 1)),
+        "pending": np.full((rounds, count), -1, np.int32),
     }
 
 
@@ -187,10 +200,11 @@ def _take_magazine(t: GunTables, g: dict[str, Any], done: Any) -> dict[str, Any]
 
 
 def gun_tick(
-    t: GunTables,
+    catalogue: GunTables,
     g: dict[str, Any],
     *,
     alive: Any,
+    resupplied: Any = False,
     aiming: Any,
     sees: Any,
     live: Any,
@@ -201,7 +215,10 @@ def gun_tick(
     reload_request: Any = False,
     auto_reload: Any = True,
 ) -> dict[str, Any]:
-    """One tick of every agent's gun in one round. `aiming`: the agent has a target it may shoot now;
+    """One tick of every agent's gun in one round. `catalogue` holds the guns the agents' ``kit`` and
+    ``pending`` indices pick. `resupplied`: the agent resupplies at the start of this tick, which, like a
+    respawn, gives it the pending gun and a full kit (`mapgen.sim.jaxresupply`). `aiming`: the agent has a
+    target it may shoot now;
     `sees`: an enemy is in sight; `live`: the round is not over; `target`: the agent each one aims at.
     `key` draws the errors of the ammo estimate. Returns the new state; its ``shots`` are the rounds fired
     this tick.
@@ -218,8 +235,16 @@ def gun_tick(
     is in sight, as the scripted policies do; a learned policy asks with `reload_request` instead. A gun that runs
     dry reloads either way."""
     f = jnp.float32
-    # A respawned agent has a full kit; a dead one stops reloading.
-    fresh = alive & ~g["alive"]
+    # A respawned or resupplied agent takes its pending gun and has a full kit; a dead one stops reloading.
+    fresh = (alive & ~g["alive"]) | (alive & resupplied)
+    swap = fresh & (g["pending"] >= 0)
+    kit = jnp.where(swap, g["pending"], g["kit"])
+    t = agent_tables(catalogue, kit)
+    g = {
+        **g,
+        "kit": kit,
+        "pending": jnp.where(swap, -1, g["pending"]),
+    }
     g = {
         **g,
         "clip": jnp.where(fresh, t.magazine, g["clip"]),
@@ -321,6 +346,7 @@ __all__ = [
     "ROUNDS",
     "TACTICAL",
     "GunTables",
+    "agent_tables",
     "cone_closeness",
     "gun_state",
     "gun_tables",
