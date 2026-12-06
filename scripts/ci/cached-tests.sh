@@ -4,7 +4,8 @@
 #
 # The saved keys live in `$(uv cache dir)/test-results`, which the golden cache of the last good master
 # run carries. Only a run with MAPGEN_SAVE_TEST_RESULTS=1 (master) saves keys, and only when every test it ran passed.
-# The workers follow the number of tests that run: PYTEST_WORKERS = min(6, ceil(tests / 100)).
+# The workers follow the number of tests that run: PYTEST_WORKERS = min(4, ceil(tests / 100)), and at most
+# MAPGEN_MAX_PYTEST_WORKERS when it is set.
 set -eu
 
 store="$(uv cache dir)/test-results"

@@ -121,9 +121,9 @@ def count_tests(files: list[str]) -> int:
     return total
 
 
-def workers(test_count: int) -> int:
-    """pytest-xdist workers for a selection: one per 100 tests, from 1 to MAX_WORKERS."""
-    return max(1, min(MAX_WORKERS, -(-test_count // 100)))
+def workers(test_count: int, limit: int = MAX_WORKERS) -> int:
+    """pytest-xdist workers for a selection: one per 100 tests, from 1 to `limit` (at most MAX_WORKERS)."""
+    return max(1, min(MAX_WORKERS, limit, -(-test_count // 100)))
 
 
 def changed_files(base: str) -> list[str]:

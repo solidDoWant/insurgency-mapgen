@@ -83,6 +83,11 @@ def test_workers_follow_the_test_count_from_one_to_six() -> None:
     assert [st.workers(n) for n in (0, 1, 100, 101, 250, 600, 601, 5000)] == [1, 1, 1, 2, 3, 4, 4, 4]
 
 
+def test_a_worker_limit_caps_the_workers_the_test_count_asks_for() -> None:
+    assert [st.workers(n, limit=2) for n in (100, 200, 201, 5000)] == [1, 2, 2, 2]
+    assert st.workers(5000, limit=1) == 1
+
+
 def test_count_tests_counts_test_functions_of_files_and_folders() -> None:
     assert st.count_tests(["tests/ci/test_select_tests.py"]) >= 10
     assert st.count_tests(["tests/ci"]) > st.count_tests(["tests/ci/test_select_tests.py"])
