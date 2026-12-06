@@ -18,6 +18,7 @@ def run(
     selection: str | None = None,
     known_sha: str | None = None,
     pipeline_labels: str | None = None,
+    command: tuple[str, ...] = ("echo", "FULL-RAN"),
 ) -> subprocess.CompletedProcess[str]:
     """Run the script with fake `curl` (the GitHub API answer, or a failure), `python3` and `make`."""
     env = {k: v for k, v in os.environ.items() if k not in ("TEST_GUARD_PR_LABELS", "CI_PR_LABELS")}
@@ -42,7 +43,7 @@ def run(
             fake.chmod(0o755)
         env["PATH"] = tmp + os.pathsep + env["PATH"]
         return subprocess.run(
-            [str(SCRIPT), stage, "echo", "FULL-RAN"], env=env, capture_output=True, text=True, cwd=SCRIPT.parents[2]
+            [str(SCRIPT), stage, *command], env=env, capture_output=True, text=True, cwd=SCRIPT.parents[2]
         )
 
 
@@ -52,6 +53,15 @@ class FastLane(unittest.TestCase):
             result = run(stage, "enhancement")
             self.assertEqual(result.returncode, 0)
             self.assertNotIn("FULL-RAN", result.stdout)
+
+    def test_the_fast_lane_unit_stage_gets_twelve_workers(self) -> None:
+        cmd = ("sh", "-c", "echo W=$PYTEST_WORKERS")
+        self.assertIn("W=12", run("unit", "enhancement", selection="all", command=cmd).stdout)
+
+    def test_the_full_label_keeps_the_stage_workers(self) -> None:
+        cmd = ("sh", "-c", "echo W=${PYTEST_WORKERS-unset}")
+        self.assertIn("W=unset", run("unit", "ci:full", command=cmd).stdout)
+        self.assertIn("W=unset", run("unit", None, command=cmd).stdout)
 
     def test_the_full_label_runs_the_whole_stage(self) -> None:
         for stage in ("unit", "sim", "scripts"):
