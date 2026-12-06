@@ -55,7 +55,7 @@ def test_the_check_uses_at_most_four_round_servers() -> None:
         ["measure-1"],
         ["measure-2"],
         ["aim", "aim-range", "fire-control"],
-        ["grenade"],
+        ["grenade", "pickup"],
     ]
 
 
@@ -134,7 +134,7 @@ def test_one_weapon_needs_only_three_round_servers() -> None:
     assert [[run.name for run in lane] for lane in lanes] == [
         ["measure-1"],
         ["aim", "aim-range", "fire-control"],
-        ["grenade"],
+        ["grenade", "pickup"],
     ]
 
 
@@ -160,7 +160,9 @@ def test_the_fire_control_and_grenade_runs_start_two_puppets_and_the_others_one(
     assert _convars(runs["fire-control"])["mapgen_puppet_measure_fire_control"] == "1"
     # A grenade death try needs a teammate next to the body.
     assert runs["grenade"].puppets == 2
-    assert {name: run.puppets for name, run in runs.items() if name not in ("fire-control", "grenade")} == {
+    # A pickup try needs a teammate to die with the item.
+    assert runs["pickup"].puppets == 2
+    assert {name: run.puppets for name, run in runs.items() if name not in ("fire-control", "grenade", "pickup")} == {
         "measure-1": 1,
         "measure-2": 1,
         "aim": 1,
