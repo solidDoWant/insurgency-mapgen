@@ -20,6 +20,7 @@
 !images/builder/sourcemod/mapgen_drive.inc
 !images/builder/sourcemod/mapgen_grenade.inc
 !images/builder/sourcemod/mapgen_door.inc
+!images/builder/sourcemod/mapgen_breakable.inc
 **/*.bsp
 **/*.nav
 **/*.vpk

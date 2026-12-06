@@ -110,8 +110,9 @@ document (``docs/dev/puppet-protocol.md``, "Measurement lines", is the contract)
   health at the start of the tries, ``mixed`` when they differ, null when no try read it) and the median
   ``damage`` it took until it broke, over the tries in which it broke.
 
-Throwables are not firearms: their lines and steps name a throwable that the class table need not list. A
-breakable step can use a throwable too.
+Throwables are not firearms: their lines and steps name a throwable that the class table need not list. The
+explosive tries of a breakable step name ``blast``, the blast damage the plugin deals, which it does not list
+either.
 
 A failed try is a ``measure_failed`` line of a rack or rack_kit try that names the try's ``source`` (and,
 for a rack try, its ``variant``); the plugin logs it instead of the try's measurement line.
@@ -833,7 +834,7 @@ DOOR_CLASSES = ("func_door", "func_door_rotating", "prop_door_rotating")
 BREAKABLE_CLASSES = ("func_breakable", "func_breakable_surf")
 BREAK_CAUSES = ("bullet", "explosive")
 OBSTACLE_KINDS = ("door", "door_shot", "breakable")
-# A breakable step can break its target with a throwable, which the weapon class table does not list.
+# A breakable step can break its target with blast damage, which the weapon class table does not list.
 _UNCLASSED_STEPS = (*GRENADE_STEPS, "breakable")
 
 
