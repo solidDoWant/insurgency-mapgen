@@ -729,6 +729,7 @@ void ResetCommand(int client)
 public void OnConfigsExecuted()
 {
     HoldLogDetail();
+    MeasureHoldRoundTime();
     CreateTimer(CREATE_RETRY, Timer_CreatePuppets, _, TIMER_REPEAT | TIMER_FLAG_NO_MAPCHANGE);
 }
 
