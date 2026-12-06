@@ -27,6 +27,9 @@ run has none of that feature:
   or a resupply waits for the gun's measured rack time, and the scripted agents wait for it before they move
   out (`mapgen.sim.jaxguns`). Like `drops`, it is not part of the scenario: the engagement hook that plays it
   (`mapgen.sim.jaxplay.prepare`) reads the switch.
+- `slide`: off, a level-0 bot cannot slide. On, the level-0 environment lets the policy choose a slide, which a
+  bot that has sprinted long enough starts with the measured profile (`mapgen.sim.jaxmotor`). Like `racking`,
+  it is not part of the scenario: the environment reads the switch.
 - `doors` and `climbs`: the door and glass switches of `mapgen.sim.doors` and the
   ladder and surface switches of `mapgen.sim.climbs`, applied to the map as
   `apply_doors` and `apply_climbs` do (the human-like map, the one a batch plays).
@@ -73,6 +76,7 @@ class Features:
     loadout_variety: bool = False
     drops: bool = False
     racking: bool = False
+    slide: bool = False
     doors: DoorFeatures = field(default_factory=DoorFeatures)
     climbs: ClimbFeatures = field(default_factory=ClimbFeatures)
 
@@ -116,7 +120,13 @@ class Features:
         """The scenario as the switches play it."""
         if (
             replace(
-                self, explosives=ExplosiveFeatures(), flash=False, loadout_variety=False, drops=False, racking=False
+                self,
+                explosives=ExplosiveFeatures(),
+                flash=False,
+                loadout_variety=False,
+                drops=False,
+                racking=False,
+                slide=False,
             )
             == Features()
         ):
