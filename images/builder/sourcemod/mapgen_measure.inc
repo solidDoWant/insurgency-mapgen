@@ -1684,7 +1684,37 @@ void MeasureWait(int client, const char[] reason)
         view_as<int>(GetEntityMoveType(client)), GameRules_GetProp("m_iGameState"));
 }
 
-// Fills the user command of the measuring puppet. Other puppets get an empty command.
+// The puppet that measures: the one in the lowest squad slot (squad first, then the slot in it), 0
+// while no puppet holds a slot. A run of one puppet measures with that slot's kit, so a run with a
+// teammate does too, whichever puppet's command the engine runs first. The kit decides the weapon a
+// grenade cancel switches to and the class whose armour a death try's blast hits.
+int MeasurePuppet()
+{
+    int best = 0;
+    int bestSquad = -1;
+    int bestSlot = -1;
+    for (int i = 0; i < g_puppetCount; i++)
+    {
+        int client = g_puppets[i];
+        int squad;
+        int slot;
+        HeldSlot(client, squad, slot);
+        if (squad < 0 || slot < 0)
+        {
+            continue;
+        }
+        if (best == 0 || squad < bestSquad || (squad == bestSquad && slot < bestSlot))
+        {
+            best = client;
+            bestSquad = squad;
+            bestSlot = slot;
+        }
+    }
+    return best;
+}
+
+// Fills the user command of the measuring puppet. Other puppets get an empty command. Only
+// MeasurePuppet begins the measurement; another ready puppet waits for it.
 Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
 {
     if (FireControlOn())
@@ -1697,6 +1727,10 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
         if (!MeasureReady(client, reason, sizeof(reason)))
         {
             MeasureWait(client, reason);
+            return Plugin_Continue;
+        }
+        if (client != MeasurePuppet())
+        {
             return Plugin_Continue;
         }
         MeasureBegin(client);

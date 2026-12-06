@@ -670,7 +670,7 @@
       "status": "measured"
     },
     {
-      "expected": 7.2812,
+      "expected": 5.7343,
       "name": "grenade_cancel.weapon_m84.switch.seconds",
       "status": "measured",
       "tolerance": 0.016
@@ -749,7 +749,7 @@
       "tolerance": 30
     },
     {
-      "expected": 36.0,
+      "expected": 25.5,
       "name": "grenade_death.weapon_f1.teammate_damage",
       "status": "measured",
       "tolerance": 5
@@ -807,7 +807,7 @@
       "tolerance": 30
     },
     {
-      "expected": 34.0,
+      "expected": 25.5,
       "name": "grenade_death.weapon_m67.teammate_damage",
       "status": "measured",
       "tolerance": 5
