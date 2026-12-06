@@ -194,6 +194,33 @@ def pytest_testnodedown(node: object, error: object) -> None:
         _jax_compiles[name] += value
 
 
+FAST_EXIT_ENV = "MAPGEN_FAST_EXIT"
+
+
+class _FastExit:
+    """End the controller process as soon as pytest has printed everything, with the session's exit status.
+    A normal exit spends seconds on interpreter teardown (JAX and its thread pools, large heaps) which, on a
+    loaded CI node, counts against the stage time limit after every test has passed. Workers are already
+    stopped and every report is written by then."""
+
+    status: int | None = None
+
+    @pytest.hookimpl(trylast=True)
+    def pytest_sessionfinish(self, exitstatus: int | pytest.ExitCode) -> None:
+        self.status = int(exitstatus)
+
+    def pytest_unconfigure(self, config: pytest.Config) -> None:
+        if self.status is not None:
+            sys.stdout.flush()
+            sys.stderr.flush()
+            os._exit(self.status)
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    if os.environ.get(FAST_EXIT_ENV) == "1" and not hasattr(config, "workerinput"):
+        config.pluginmanager.register(_FastExit(), "mapgen-fast-exit")
+
+
 FAILED_TESTS_FILE_ENV = "MAPGEN_FAILED_TESTS_FILE"
 _failed_tests: dict[str, None] = {}
 

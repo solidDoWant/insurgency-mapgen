@@ -45,9 +45,10 @@ fi
 # are repeated last because the check-run text keeps only the end of the log, and
 # the lines printed after pytest's summary would otherwise push them out of it.
 # No pipe: the command's output goes straight to the log, as it always did.
+# MAPGEN_FAST_EXIT=1 makes the pytest controller exit right after its summary (tests/conftest.py).
 failed_file=$(mktemp)
 rm -f "$failed_file"
-MAPGEN_FAILED_TESTS_FILE=$failed_file "$@"
+MAPGEN_FAST_EXIT=1 MAPGEN_FAILED_TESTS_FILE=$failed_file "$@"
 status=$?
 
 if [ -n "$sampler" ]; then
