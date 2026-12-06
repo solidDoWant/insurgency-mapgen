@@ -370,6 +370,8 @@ class MasterGuard:
         if run in done or self.state["handled"].get(sha) == "infra-bug":
             self.decide(run, "already handled")
             return
+        # A retest can replace the commit's push check run, so `failed` alone can show one run forever.
+        failed = sorted({*failed, *done, run})
         if len(failed) < 2:
             self.decide(run, "infrastructure, retry once")
             self.log("master_guard_retry", line=f"retrying {run}: {verdict['reason']}")

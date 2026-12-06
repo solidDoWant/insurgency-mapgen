@@ -1827,6 +1827,17 @@ class MasterGuardTest(unittest.TestCase):
         self.assertEqual(state["retried"], {})
         self.assertEqual(self.decisions(), ["run-c: no action: newer head"])
 
+    def test_a_second_infrastructure_failure_files_the_bug_even_when_the_first_run_was_replaced(self):
+        gh = FakeGuardGitHub([self.C], {self.C: [push_run(10, "failure", "run-1", text=SIDECAR_OOM)]})
+        guard, _ = self.guard(gh)
+        guard.step()
+        gh.runs[self.C] = [push_run(20, "failure", "run-2", text=SIDECAR_OOM)]  # the retest replaced the check run
+        guard.step()
+        guard.step()
+        self.assertEqual(self.kinds(gh), ["retest", "issue"])
+        self.assertEqual(self.decisions(), ["run-1: infrastructure, retry once", "run-2: infrastructure twice, file the bug issue",
+                                            "run-2: already handled"])
+
     def test_every_step_logs_the_newest_run_and_the_decision(self):
         gh = FakeGuardGitHub([self.C], {self.C: [push_run(10, "failure", "run-c", text=SIDECAR_OOM)]})
         guard, _ = self.guard(gh)
