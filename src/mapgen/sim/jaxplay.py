@@ -5,7 +5,8 @@ their rounds here. `jax.default_backend()` picks the device. The NumPy core (`ma
 the reference the JAX core is tested against; these commands no longer use it.
 
 `play` builds the agents (the first stage's spawns), the policies, the resupply zones (`mapgen.sim.jaxresupply`), the
-engagement model with each side's guns (the kits of the engine baselines, `mapgen.sim.kits`) and the checkpoint rules,
+engagement model with each agent's gun and optic (the kits of the engine baselines, `mapgen.sim.kits`, or with
+loadout variety on, sampled class kits, `mapgen.sim.loadout`) and the checkpoint rules,
 adds the probes and plays the batch. A probe is a JAX hook that runs after the rules and keeps what a command measures
 in its own state: `SampleLog`
 (positions and alive flags sampled like the engine's logs), `KillLog` (where each kill happened), `RouteWatch`
@@ -33,7 +34,7 @@ from mapgen.sim.engagement import DEFAULT_PARAMS as ENGAGEMENT_DEFAULTS
 from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules, JaxEngagement, JaxPolicies, run_together
 from mapgen.sim.jaxresupply import JaxResupply
 from mapgen.sim.kits import attacker_weapons, defender_weapons, kit_guns
-from mapgen.sim.loadout import fixed
+from mapgen.sim.loadout import Loadout, fixed, played_classes, sample
 from mapgen.sim.map import SimMap
 from mapgen.sim.sanity import DEFAULT_SANITY, JaxSanity, RoundFlags, SanitySettings
 from mapgen.sim.settings import EngagementParams
@@ -116,6 +117,18 @@ class Played:
         return RoundFlags.of(self.own(self.sanity))
 
 
+def sampled_loadouts(attackers: int, defenders: int, seed: int) -> list[Loadout]:
+    """The class kits of a played batch with loadout variety on: the attackers' from the security classes and
+    the defenders' from the insurgent ones, each class drawn uniformly among the team's classes whose primary
+    can be played (`mapgen.sim.loadout.played_classes`). The kits come from `seed` alone, so every round of
+    the seed, in a batch of any size, plays the same kits."""
+    round_seed = np.random.SeedSequence(seed)
+    return [
+        *sample(round_seed, "security", attackers, classes=played_classes("security")),
+        *sample(round_seed, "insurgents", defenders, classes=played_classes("insurgents")),
+    ]
+
+
 def play(
     sim: SimMap,
     policies: Any,
@@ -131,11 +144,14 @@ def play(
     sanity: SanitySettings = DEFAULT_SANITY,
     reactions: Mapping[int, float] | None = None,
     rate_scales: Mapping[int, float] | None = None,
+    loadout_variety: bool = False,
+    loadouts: Sequence[Loadout] | None = None,
 ) -> Played:
     """Play `rounds` rounds from `first_round` of `seed`. `policies(agents)` builds the policy hook.
 
     `reactions` (seconds) and `rate_scales` (kill-rate multipliers), by team, give a side its own values in
-    the engagement model; a team they leave out keeps the shared reaction time and a multiplier of 1."""
+    the engagement model; a team they leave out keeps the shared reaction time and a multiplier of 1.
+    `loadout_variety` and `loadouts` choose each agent's kit (`prepare`)."""
     played = prepare(
         sim,
         policies,
@@ -150,6 +166,8 @@ def play(
         sanity=sanity,
         reactions=reactions,
         rate_scales=rate_scales,
+        loadout_variety=loadout_variety,
+        loadouts=loadouts,
     )
     played.batch.run()
     return played
@@ -178,13 +196,27 @@ def prepare(
     reactions: Mapping[int, float] | None = None,
     rate_scales: Mapping[int, float] | None = None,
     bucket: Callable[[int], int] | None = None,
+    loadout_variety: bool = False,
+    loadouts: Sequence[Loadout] | None = None,
 ) -> Played:
     """The batch `play` plays, with its hooks and probes set up and not yet played; the arguments are `play`'s.
-    `bucket` pads the map's axes and tables to bucket lengths (`JaxBatch`), so maps of other sizes can share a loop."""
-    weapons = attacker_weapons(attackers) + defender_weapons(defenders)
+    `bucket` pads the map's axes and tables to bucket lengths (`JaxBatch`), so maps of other sizes can share a loop.
+
+    Each agent's kit: `loadouts` (attackers first) when given; with `loadout_variety` on, the class kits that
+    `sampled_loadouts` draws for `seed`; otherwise the fixed kits of the engine baselines. The engagement model
+    takes each agent's weapon and optic from its kit, and the agent observes the kit."""
+    if loadouts is None and loadout_variety:
+        loadouts = sampled_loadouts(attackers, defenders, seed)
+    if loadouts is None:
+        weapons = attacker_weapons(attackers) + defender_weapons(defenders)
+        views = [fixed(w) for w in weapons]
+    else:
+        if len(loadouts) != attackers + defenders:
+            raise JaxPlayError("the played round needs one loadout for each agent")
+        weapons = [kit.primary for kit in loadouts]
+        views = [kit.view() for kit in loadouts]
     agents = [
-        replace(spec, loadout=fixed(w))
-        for spec, w in zip(spawn_agents(sim, attackers, defenders), weapons, strict=True)
+        replace(spec, loadout=view) for spec, view in zip(spawn_agents(sim, attackers, defenders), views, strict=True)
     ]
     hook = policies(len(agents))
     teams = [spec.team for spec in agents]
@@ -194,6 +226,7 @@ def prepare(
         reactions=None if reactions is None else [reactions.get(t, engagement.reaction_time) for t in teams],
         rate_scales=None if rate_scales is None else [rate_scales.get(t, 1.0) for t in teams],
         guns=kit_guns(weapons),
+        optics=[view.optic for view in views],
     )
     rules = JaxCheckpointRules(sim)
     watch = JaxSanity(sanity)
@@ -362,5 +395,6 @@ __all__ = [
     "kills_of",
     "play",
     "ray_map",
+    "sampled_loadouts",
     "spawn_agents",
 ]

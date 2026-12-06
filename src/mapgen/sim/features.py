@@ -15,8 +15,11 @@ run has none of that feature:
 - `explosives`: the kinds of explosive in play (`ExplosiveFeatures`: `frag`, `smoke`, `launcher`), all off by
   default. They are not part of the scenario: the environment that plays it adds the explosives hook with
   these kinds, and a commander can order a throw only of a kind that is on.
-- `flash` and `loadout_variety`: the switches of flash grenades and of the class mix at a respawn. The
-  simulator has no flash and no class mix yet, so they change nothing today; a stage records them.
+- `flash`: the switch of flash grenades. The simulator has no flash yet, so it changes nothing today; a
+  stage records it.
+- `loadout_variety`: off, played rounds give every agent the fixed kit of the engine baselines. On, the
+  rounds that `mapgen.sim.jaxplay.prepare` plays with it give each agent a class kit sampled from its team's
+  classes (`mapgen.sim.jaxplay.sampled_loadouts`), and the engagement model takes that kit's weapon.
 - `doors` and `climbs`: the door and glass switches of `mapgen.sim.doors` and the
   ladder and surface switches of `mapgen.sim.climbs`, applied to the map as
   `apply_doors` and `apply_climbs` do (the human-like map, the one a batch plays).
