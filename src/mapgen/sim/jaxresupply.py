@@ -9,8 +9,8 @@ that stage (`SimStage.attacker_spawn`, `SimStage.defender_spawn`).
 `JaxResupply` is a JAX hook (`mapgen.sim.jaxbatch.JaxHook`). Put it before `JaxEngagement` in the hook list.
 Each tick it marks the live agents that resupply now in the core state (``resupplied``): an agent in its
 zone resupplies when the delay since its last resupply has passed, so it gets one refresh per delay however
-long it stays. The engagement's guns read the mark (`mapgen.sim.jaxguns.gun_tick`). The cores keep an agent
-at full health or dead, so the health part of the refresh changes nothing.
+long it stays. The engagement's guns read the mark (`mapgen.sim.jaxguns.gun_tick`). When the core state
+keeps each agent's ``health``, a resupply sets it to the full health of a spawn (`FULL_HEALTH`).
 
 The delay. The engine computes it from a base, a maximum, a penalty per resupply and grace periods. The
 checkpoint cfg sets `mp_player_resupply_coop_delay_base` 15, `mp_player_resupply_coop_delay_max` 15 and
@@ -26,6 +26,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.sim.core import TICK
+from mapgen.sim.explosive_use import FULL_HEALTH
 
 if TYPE_CHECKING:
     from mapgen.sim.jaxbatch import JaxBatch, State
@@ -73,7 +74,10 @@ class JaxResupply:
         live = core["alive"] & ~core["round_over"]
         now = live & inside & (tick >= own["next_tick"])
         next_tick = jnp.where(now, tick + self._delay_ticks, own["next_tick"])
-        return {**core, "resupplied": now}, {"next_tick": next_tick}
+        core = {**core, "resupplied": now}
+        if "health" in core:
+            core["health"] = jnp.where(now, jnp.asarray(FULL_HEALTH, core["health"].dtype), core["health"])
+        return core, {"next_tick": next_tick}
 
 
 __all__ = ["RESUPPLY_DELAY", "JaxResupply"]

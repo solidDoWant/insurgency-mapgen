@@ -83,6 +83,18 @@ def test_a_resupply_fills_the_gun_and_the_magazines_and_not_before() -> None:
     assert (int(at["clip"][0]), at["mags"][0].tolist()) == (30, [30, 30, 30])
 
 
+def test_a_resupply_restores_full_health_and_not_before() -> None:
+    batch = _batch([1], [ATTACK])
+    batch.state["health"] = np.full((1, 1), 40.0, np.float32)
+    _run(batch, 1)
+    assert float(np.asarray(batch.state["health"])[0, 0]) == 100.0
+    batch.state["health"] = np.full((1, 1), 40.0, np.float32)
+    _run(batch, DELAY_TICKS - 1)
+    assert float(np.asarray(batch.state["health"])[0, 0]) == 40.0
+    _run(batch, 1)
+    assert float(np.asarray(batch.state["health"])[0, 0]) == 100.0
+
+
 def test_a_pending_kit_change_is_held_until_the_next_resupply() -> None:
     batch = _batch([1], [ATTACK], kits=(BOLT,))
     _run(batch, 1)
