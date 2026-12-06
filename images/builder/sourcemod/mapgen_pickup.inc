@@ -12,7 +12,7 @@
 // its magazine and MEASURE_RESERVE_ROUNDS in reserve, a throwable with one in reserve), puts it
 // MEASURE_PICKUP_AHEAD units down the lane and kills it (ForcePlayerSuicide). The dropped item is the
 // entity of the item's classname that has no owner, nearest to the body, found within
-// MEASURE_PICKUP_DROP_SECONDS of the death.
+// MEASURE_PICKUP_DROP_SECONDS of the death; the try then waits for it to come to rest (PickupAtRest).
 //
 // - pickup: the puppet holds the held weapon. It is put MEASURE_PICKUP_DISTANCES units short of the item
 //   (on the lane, at the station's height), looks at the item and holds use for at most
@@ -20,8 +20,9 @@
 //   throwable whose entity the game merges into the inventory, when its reserve of the item's ammo type
 //   rose. The line gives the time from the press, whether the held weapon left the puppet, the slot, the
 //   clip and the reserve the pickup added.
-// - pickup_load: the puppet holds only one firearm, the carried one, with its reserve and magazines
-//   filled as a reload try fills them. The puppet then picks the dropped item up (which swaps the carried
+// - pickup_load: the puppet holds only one firearm, the carried one, reloads it once (the game makes
+//   the player's magazine inventory of an ammo type only on its first use) and then has its reserve and
+//   magazines filled as a reload try fills them. The puppet then picks the dropped item up (which swaps the carried
 //   firearm out) from MEASURE_PICKUP_LOAD_DISTANCE, draws it and presses reload.
 //   A carried magazine loaded when the clip rose within MEASURE_PICKUP_LOAD_SECONDS.
 // - drop_life: the puppet stays at the station and the plugin watches the dropped item for
@@ -40,6 +41,8 @@
 // How far down the lane the teammate dies, so its body is clear of the puppet at the station.
 #define MEASURE_PICKUP_AHEAD 192.0
 #define MEASURE_PICKUP_DROP_SECONDS 3.0
+#define MEASURE_PICKUP_REST_MOVE 0.1
+#define MEASURE_PICKUP_REST_LIMIT 6.0
 // How long a pickup try holds use.
 #define MEASURE_PICKUP_WATCH 2.0
 // How long a try waits after it put the puppet near the item, so the puppet stands still.
@@ -76,6 +79,9 @@ int g_pickupLoaded = -1;
 int g_pickupReserveBefore = -1;
 int g_pickupClipBefore = -1;
 int g_pickupDrops = 0;
+// Where the dropped item was at the command before, while a try waits for it to come to rest.
+float g_pickupLastAt[3];
+bool g_pickupLastSeen = false;
 
 void PickupCreateConVars()
 {
@@ -233,6 +239,7 @@ void PickupPrepare(int client, int t)
     g_pickupReserveBefore = -1;
     g_pickupClipBefore = -1;
     g_pickupDrops = 0;
+    g_pickupLastSeen = false;
     if (g_tryKind[t] == MEASURE_PICKUP)
     {
         char held[64];
@@ -406,7 +413,7 @@ void PickupAct(int client, int &buttons, float now, const char[] map, int uid)
     }
     if (g_measureStep == 2)
     {
-        if (!PickupFindDrop(client, now))
+        if (!PickupFindDrop(client, now) || !PickupAtRest(now))
         {
             return;
         }
@@ -415,15 +422,24 @@ void PickupAct(int client, int &buttons, float now, const char[] map, int uid)
             g_measureStep = 10;
             return;
         }
-        if (kind == MEASURE_PICKUP_LOAD && !PickupCarry(client, t))
+        if (kind == MEASURE_PICKUP_LOAD)
         {
+            if (PickupCarry(client, t))
+            {
+                g_pickupSince = now;
+                g_measureStep = 7;
+            }
             return;
         }
-        int item = EntRefToEntIndex(g_pickupItem);
-        g_pickupReserveBefore = PickupReserve(client, item);
-        PickupApproach(client, kind == MEASURE_PICKUP ? MEASURE_PICKUP_DISTANCES[g_tryVariant[t]] : MEASURE_PICKUP_LOAD_DISTANCE);
-        g_pickupSince = now;
-        g_measureStep = 3;
+        PickupStartApproach(client, t, now);
+        return;
+    }
+    if (g_measureStep == 7 || g_measureStep == 8)
+    {
+        if (PickupCarryReload(client, buttons, now, uid))
+        {
+            PickupStartApproach(client, t, now);
+        }
         return;
     }
     if (kind == MEASURE_DROP_LIFE)
@@ -435,6 +451,20 @@ void PickupAct(int client, int &buttons, float now, const char[] map, int uid)
     {
         if (now - g_pickupSince >= MEASURE_PICKUP_SETTLE)
         {
+            // What the puppet presses use at: the item's class, owner, solid flags and distance.
+            int item = EntRefToEntIndex(g_pickupItem);
+            if (item != INVALID_ENT_REFERENCE)
+            {
+                char cls[64];
+                GetEntityClassname(item, cls, sizeof(cls));
+                float eye[3];
+                float at[3];
+                GetClientEyePosition(client, eye);
+                GetEntPropVector(item, Prop_Data, "m_vecAbsOrigin", at);
+                LogToGame("mapgen_puppet measure_pickup_press uid=%d class=%s owner=%d solid=%d flags=%d eye_distance=%.1f",
+                    uid, cls, GetEntPropEnt(item, Prop_Send, "m_hOwnerEntity"), GetEntProp(item, Prop_Send, "m_nSolidType"),
+                    GetEntProp(item, Prop_Send, "m_usSolidFlags"), GetVectorDistance(eye, at));
+            }
             g_pickupPressAt = now;
             g_measureStep = 4;
         }
@@ -468,9 +498,33 @@ void PickupAct(int client, int &buttons, float now, const char[] map, int uid)
     PickupLoadAct(client, buttons, now, map, uid);
 }
 
-// Gives a load try's puppet the magazines of its carried firearm only: gives the firearm and fills its
-// reserve and magazines as a reload try does. The puppet keeps holding it, and the pickup swaps it out as
-// a player's would: removing it from the plugin loses its magazines.
+// Whether the dropped item has come to rest: it moved less than MEASURE_PICKUP_REST_MOVE units since
+// the command before. A dropped item falls and a throwable can roll, so a distance taken while it moves
+// is not the distance at the press. After MEASURE_PICKUP_REST_LIMIT seconds from the death the try goes
+// on with the item where it is.
+bool PickupAtRest(float now)
+{
+    float at[3];
+    GetEntPropVector(EntRefToEntIndex(g_pickupItem), Prop_Data, "m_vecAbsOrigin", at);
+    bool still = g_pickupLastSeen && GetVectorDistance(at, g_pickupLastAt) < MEASURE_PICKUP_REST_MOVE;
+    g_pickupLastAt = at;
+    g_pickupLastSeen = true;
+    return still || now - g_pickupDeathAt >= MEASURE_PICKUP_REST_LIMIT;
+}
+
+// Puts the puppet near the dropped item, for the pickup's press of use.
+void PickupStartApproach(int client, int t, float now)
+{
+    int item = EntRefToEntIndex(g_pickupItem);
+    g_pickupReserveBefore = PickupReserve(client, item);
+    PickupApproach(client, g_tryKind[t] == MEASURE_PICKUP ? MEASURE_PICKUP_DISTANCES[g_tryVariant[t]] : MEASURE_PICKUP_LOAD_DISTANCE);
+    g_pickupSince = now;
+    g_measureStep = 3;
+}
+
+// Gives a load try's puppet its carried firearm, drawn, with a full reserve and one round short of a
+// full clip, so its first reload has a round to add. The puppet keeps holding it, and the pickup swaps
+// it out as a player's would.
 bool PickupCarry(int client, int t)
 {
     int carried = PickupGive(client, g_tryCarried[t]);
@@ -480,8 +534,57 @@ bool PickupCarry(int client, int t)
         MeasureFail(client, "give_carried");
         return false;
     }
+    g_pickupHeld = EntIndexToEntRef(carried);
+    MeasureFillReserve(client, carried);
+    int size = MeasureMaxClip(carried);
+    if (size > 1)
+    {
+        SetEntProp(carried, Prop_Send, "m_iClip1", size - 1);
+    }
+    return true;
+}
+
+// Reloads a load try's carried firearm once, then fills the magazines of its ammo type as a reload try
+// does. The player has no magazine inventory of an ammo type until the game's own first use of it, and
+// the fill adds none, so without this reload the puppet carries no magazine at the pickup. Returns
+// whether the carry is done; logs the magazine list it left.
+bool PickupCarryReload(int client, int &buttons, float now, int uid)
+{
+    int carried = EntRefToEntIndex(g_pickupHeld);
+    if (carried == INVALID_ENT_REFERENCE)
+    {
+        PickupRespawnTeammate();
+        MeasureFail(client, "carried_gone");
+        return false;
+    }
+    if (g_measureStep == 7)
+    {
+        if (GetEntPropEnt(client, Prop_Send, "m_hActiveWeapon") == carried && WeaponReady(carried) && !InReload(carried))
+        {
+            buttons |= INS_RELOAD;
+            g_pickupSince = now;
+            g_measureStep = 8;
+        }
+        else if (now - g_pickupSince >= MEASURE_PICKUP_LOAD_DRAW)
+        {
+            PickupRespawnTeammate();
+            MeasureFail(client, "carried_equip");
+        }
+        return false;
+    }
+    if (now - g_pickupSince < MEASURE_PICKUP_LOAD_SECONDS && (InReload(carried) || MeasureClip(carried) < MeasureMaxClip(carried)))
+    {
+        return false;
+    }
     MeasureFillReserve(client, carried);
     MeasureAddMagazines(client, carried, false);
+    char list[128];
+    if (!MeasureReadMagazines(MeasureMagazines(client, carried), list, sizeof(list)))
+    {
+        strcopy(list, sizeof(list), "none");
+    }
+    LogToGame("mapgen_puppet measure_pickup_carry uid=%d carried=%s clip=%d reserve=%d magazines=%s",
+        uid, g_tryCarried[g_measureTry], MeasureClip(carried), MeasureReserve(client, carried), list);
     return true;
 }
 
