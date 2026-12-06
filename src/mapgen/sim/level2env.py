@@ -545,6 +545,40 @@ class Level2Env:
         self._reward = np.zeros((2, config.rounds), np.float64)
         self._last_stage = np.full(config.rounds, -1, np.int32)
         self._stage_began = np.zeros(config.rounds, np.float32)
+        # Orders waiting out the latency: (due time, orders, decision index), oldest first.
+        self._pending: list[tuple[float, Orders, int]] = []
+        # What the bots' reports said at each tick: (time, alive, sees_enemy), and what the commander last got.
+        self._snapshots: list[tuple[float, np.ndarray[Any, Any], np.ndarray[Any, Any]]] = []
+        self._reported: tuple[np.ndarray[Any, Any], np.ndarray[Any, Any]] | None = None
+        self._snapshot()
+
+    def _snapshot(self) -> None:
+        """Remember what the attackers' reports say now, for `report_delay`."""
+        state, players = self.batch.state, self._players()
+        alive = np.asarray(state["alive"])[:, players]
+        sees = np.asarray(state["seen_enemy"])[:, players] >= 0
+        self._snapshots.append((self.time, alive.copy(), sees.copy()))
+        # Nothing older than the longest delay a report can have is read again.
+        horizon = self.time - max(KNOB_RANGES["report_delay"][1], self.episode.knobs.report_delay) - 1.0
+        while len(self._snapshots) > 2 and self._snapshots[1][0] <= horizon:
+            self._snapshots.pop(0)
+
+    def _reports(self) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any]]:
+        """The commander's picture of its bots' losses and sightings (R x P each): the reports as they were
+        `report_delay` seconds ago, where each report is lost with the chance `report_drop` (the commander
+        then keeps the last one it got)."""
+        knobs = self.episode.knobs
+        if knobs.report_delay <= 0.0 and knobs.report_drop <= 0.0:
+            return self._snapshots[-1][1], self._snapshots[-1][2]
+        wanted = self.time - knobs.report_delay
+        old = next((snap for snap in reversed(self._snapshots) if snap[0] <= wanted + 1e-6), self._snapshots[0])
+        alive, sees = old[1], old[2]
+        if self._reported is None:
+            self._reported = (np.ones_like(alive), np.zeros_like(sees))
+        rng = np.random.default_rng(np.random.SeedSequence([self.seed, 4, self._decisions]))
+        lost = rng.random(alive.shape) < knobs.report_drop
+        self._reported = (np.where(lost, self._reported[0], alive), np.where(lost, self._reported[1], sees))
+        return self._reported
 
     def _policies(self, agents: int) -> JaxPolicies:
         sim, config = self.sim_map, self.config
@@ -601,15 +635,16 @@ class Level2Env:
         self._stage_began = np.where(changed, np.float32(self.time), self._stage_began)
         self._last_stage = stage
         skill = np.asarray(self.episode.skill, np.float32)
+        alive, sees = self._reports()
         keys = jax.vmap(lambda k: jax.random.fold_in(k, self._decisions))(self._keys)
         return CommanderObs(
             time=jnp.full(rounds, self.time, jnp.float32),
             stage=jnp.asarray(stage),
             stage_time=jnp.asarray(np.float32(self.time) - self._stage_began),
-            alive=jnp.asarray(np.asarray(state["alive"])[:, players]),
+            alive=jnp.asarray(alive),
             area=jnp.asarray(batch.area_ids[:, players].astype(np.int32)),
             position=jnp.asarray(np.asarray(state["positions"])[:, players]),
-            sees_enemy=jnp.asarray(np.asarray(state["seen_enemy"])[:, players] >= 0),
+            sees_enemy=jnp.asarray(sees),
             objective_progress=jnp.asarray(np.asarray(state["objective_progress"], np.float32)),
             counterattack=jnp.asarray(np.asarray(state["counterattack"])),
             skill=jnp.broadcast_to(skill[players], (rounds, len(players))),
@@ -621,8 +656,9 @@ class Level2Env:
             key=keys,
         )
 
-    def set_orders(self, orders: Orders) -> None:
+    def set_orders(self, orders: Orders, *, decision: int | None = None) -> None:
         """Give the attackers these orders (R x P arrays). The level-1 skills play them from the next tick.
+        `decision` is the index of the decision that made them (the current one by default); it seeds the jitter.
 
         A bot whose order is the same as its standing one keeps its start time, unless the stage changed.
         Any other bot leaves at `depart_times` of the new orders."""
@@ -644,7 +680,9 @@ class Level2Env:
         for r in range(rounds):
             if not changed[r].any():
                 continue
-            rng = np.random.default_rng(np.random.SeedSequence([self.seed, 3, self._decisions, r]))
+            rng = np.random.default_rng(
+                np.random.SeedSequence([self.seed, 3, (self._decisions if decision is None else decision), r])
+            )
             jitter = rng.uniform(-spread, spread, len(players))
             travel = self._travel(new[1][r], areas[r])
             leave = depart_times(Orders(*(n[r] for n in new)), travel, self.time, jitter)
@@ -695,7 +733,14 @@ class Level2Env:
         alive, done = np.asarray(state["alive"]).copy(), np.asarray(state["stages_done"]).copy()
         counter = np.asarray(state["counterattack"]).copy()
         self.batch.step()
+        self._snapshot()
         self.score_outcomes(alive, done, counter)
+
+    def _give_due_orders(self) -> None:
+        """Give the orders whose latency has passed."""
+        while self._pending and self._pending[0][0] <= self.time + 1e-6:
+            _, orders, decision = self._pending.pop(0)
+            self.set_orders(orders, decision=decision)
 
     def score_outcomes(
         self, alive: np.ndarray[Any, Any], done: np.ndarray[Any, Any], counter: np.ndarray[Any, Any] | None = None
@@ -724,13 +769,18 @@ class Level2Env:
 
         The reward is the outcomes of that second, the attackers' and the defenders' (the opposite)."""
         if commander is not None and self.time + 1e-6 >= self._next_replan:
-            self.set_orders(commander(self.observation()))
+            orders = commander(self.observation())
+            if self.episode.knobs.latency <= 0.0:
+                self.set_orders(orders)
+            else:
+                self._pending.append((self.time + self.episode.knobs.latency, orders, self._decisions))
             self._decisions += 1
             self._next_replan = self.time + max(self.episode.knobs.replan_interval, COMMANDER_STEP)
         self._reward[:] = 0.0
         for _ in range(max(1, round(COMMANDER_STEP / max(TICK, DECISION_STEP)))):
             if self.done:
                 break
+            self._give_due_orders()
             self.tick()
         return StepReward(self._reward[0].copy(), self._reward[1].copy())
 
