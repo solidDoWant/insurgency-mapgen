@@ -77,6 +77,9 @@ class ExplosiveFeatures:
     frag: bool = False
     smoke: bool = False
     launcher: bool = False
+    # Off: a thrown grenade goes off its fuse after the command's tick. On, the command is the press of the throw
+    # and the fuse starts where the game starts it (`JaxExplosives` only): see `mapgen.sim.jaxexplosives`.
+    fuse_timing: bool = False
 
     def enabled(self) -> tuple[bool, bool, bool]:
         return (self.frag, self.smoke, self.launcher)
@@ -91,6 +94,11 @@ class ExplosiveCommand:
     agent: int
     kind: str
     target: int
+    # Only with `ExplosiveFeatures.fuse_timing`: seconds the armed grenade is held after the press, an underhand
+    # throw, and a switch to another weapon (a cancel) after the hold.
+    cook: float = 0.0
+    underhand: bool = False
+    cancel: bool = False
 
 
 def ticks(seconds: float) -> int:
@@ -125,6 +133,7 @@ class ExplosiveSettings:
         smoke_seconds: float = DEFAULT_SMOKE_SECONDS,
         smoke_radius: float = DEFAULT_SMOKE_RADIUS,
         launcher_range: float = DEFAULT_LAUNCHER_RANGE,
+        fuse_from_pin: Sequence[bool] = (True, True, False),
     ) -> None:
         for command in commands:
             if command.kind not in KINDS:
@@ -139,6 +148,9 @@ class ExplosiveSettings:
         self.features = ExplosiveFeatures() if features is None else features
         self.smoke_seconds, self.smoke_radius, self.launcher_range = smoke_seconds, smoke_radius, launcher_range
         fact = [known[definitions[kind]] for kind in KINDS]
+        self.fuse_from_pin = tuple(bool(v) for v in fuse_from_pin)
+        # The engine's default of `Cookable` is 1, so a grenade whose theater leaves it unset is cookable.
+        self.cookable = tuple(f["cookable"].value != 0 if "cookable" in f else True for f in fact)
         self.fuse = tuple(f["fuse"].value if "fuse" in f else 0.0 for f in fact)
         self.radius = tuple(f["radius"].value if "radius" in f else 0.0 for f in fact)
         self.damage = tuple(f["damage"].value if "damage" in f else 0.0 for f in fact)
@@ -163,6 +175,9 @@ class ExplosiveSettings:
             "command_target": np.zeros((rounds, width), dtype=np.int32),
             "command_state": np.full((rounds, width), WAITING, dtype=np.int32),
             "blast_tick": np.full((rounds, width), -1, dtype=np.int32),
+            "command_cook": np.zeros((rounds, width), dtype=np.int32),
+            "command_under": np.zeros((rounds, width), dtype=np.int32),
+            "command_cancel": np.zeros((rounds, width), dtype=np.int32),
             "blast_kills": np.zeros(rounds, dtype=np.int32),
         }
         for r, row in enumerate(per_round):
@@ -172,6 +187,9 @@ class ExplosiveSettings:
                 table["command_agent"][r, i] = c.agent
                 table["command_kind"][r, i] = KINDS.index(c.kind)
                 table["command_target"][r, i] = index[c.target]
+                table["command_cook"][r, i] = ticks(c.cook)
+                table["command_under"][r, i] = int(c.underhand)
+                table["command_cancel"][r, i] = int(c.cancel)
         counts = np.array([[c.get(k, 0) for k in KINDS] for c in self.counts], dtype=np.int32).reshape(agents, 3)
         table["count"] = np.tile(counts, (rounds, 1, 1))
         return table
@@ -196,6 +214,8 @@ class Explosives(ExplosiveSettings):
         self._batch: Batch | None = None
 
     def _start(self, batch: Batch) -> None:
+        if self.features.fuse_timing:
+            raise SimCoreError("fuse timing is played by the JAX core only")
         g = batch.geometry
         rounds, agents = batch.alive.shape
         self.state = self.command_table(rounds, agents, g.index)
