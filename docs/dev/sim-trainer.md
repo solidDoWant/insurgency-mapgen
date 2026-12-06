@@ -120,3 +120,19 @@ The stage passes when all of these are true:
 - `inference_p99_ms`, from `mapgen sim infer-bench` on the checkpoint, is under 2 ms.
 
 The results are deterministic JSON (`level0_exam`, with a schema version). `write` puts them in the run folder as `level0_exam.json`. `card_lines` gives the progress card lines, for example "aim: hits 62% of moving targets at human reaction times, was 31%".
+
+## Watching a run live
+
+Open a second WSL terminal while the trainer runs, and go to the repository. Run this with the same run folder that `sim train` writes:
+
+```
+mapgen sim dashboard RUN_DIR --serve
+```
+
+Then open `http://127.0.0.1:8000/` in the browser. Use `--port 8001` if port 8000 is busy. Press Ctrl-C in that terminal to stop the server. It reads the run folder only, listens on 127.0.0.1 only and adds no dependency.
+
+The pages update by themselves every 3 seconds, with no reload. They stay correct while the trainer writes, after the run ends and after a resume. The overview and run info pages show the phase (behaviour cloning or PPO), the step and the total, the time left, episodes per minute, the wall time, the device, and whether the run is live, stopped or finished. The metrics page draws every number in `metrics.jsonl` as a curve, with a smoothing control.
+
+The trainer writes these extra metrics: `grad_norm`, `learning_rate`, `kl`, `clip_fraction`, `explained_variance` and `episode_length`. `timing.jsonl` holds the wall-clock time of each logged step (the rate and the time left come from it). `run.json` holds the device and its memory when JAX reports them. These two files depend on the machine, so a resumed run matches an uninterrupted one in every other file. A page says "not recorded" for anything the folder lacks.
+
+The JSON endpoints are `/api/progress`, `/api/metrics` and `/api/stages`.

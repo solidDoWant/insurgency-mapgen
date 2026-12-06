@@ -1654,8 +1654,47 @@ class MasterGuardTest(unittest.TestCase):
         gh = FakeGuardGitHub([self.D, self.C, self.B], {self.D: red(30, "run-d"),
                                                         self.C: [push_run(20, "cancelled", "run-c")],
                                                         self.B: green(1, "run-b")})
+        gh.changes[self.C] = (self.B, ["docs/user/x.md"])
         self.guard(gh)[0].step()
         self.assertEqual(gh.writes[0][:2], ("revert", self.D))
+
+    def test_a_cancelled_run_with_a_failed_stage_that_names_a_test_is_a_test_failure(self):
+        runs = [push_run(20, "cancelled", "run-c"), stage_run(21, "unit", "failure", UNIT_FAILED, "run-c")]
+        verdict = s.master_guard.classify(runs)
+        self.assertEqual(verdict["kind"], "test")
+        self.assertEqual(verdict["stages"][0]["tests"], ["tests/sim/test_walk.py::test_walk_table_is_symmetric"])
+        gh = FakeGuardGitHub([self.C, self.B], {self.C: runs, self.B: green(1, "run-b")})
+        self.guard(gh)[0].step()
+        self.assertEqual(gh.writes[0][:2], ("revert", self.C))
+
+    def test_a_cancelled_run_with_no_failed_stage_stays_cancelled(self):
+        runs = [push_run(20, "cancelled", "run-c"), stage_run(21, "unit", "cancelled", "stopped", "run-c"),
+                stage_run(22, "lint", "success", "lint passed", "run-c")]
+        self.assertEqual(s.master_guard.classify(runs)["kind"], "cancelled")
+        gh = FakeGuardGitHub([self.C, self.B], {self.C: runs, self.B: green(1, "run-b")})
+        self.guard(gh)[0].step()
+        self.assertEqual(gh.writes, [])
+
+    def test_a_cancelled_commit_whose_merge_touched_the_failing_test_is_reverted_not_the_later_one(self):
+        gh = FakeGuardGitHub([self.D, self.C, self.B], {self.D: red(30, "run-d"),
+                                                        self.C: [push_run(20, "cancelled", "run-c")],
+                                                        self.B: green(1, "run-b")})
+        gh.changes[self.C] = (self.B, ["tests/sim/test_walk.py"])
+        gh.changes[self.D] = (self.C, ["docs/user/x.md"])
+        self.guard(gh)[0].step()
+        self.assertEqual(gh.writes[0][:2], ("revert", self.C))
+        self.assertEqual([w[1] for w in gh.writes if w[0] == "revert"], [self.C])
+
+    def test_no_revert_when_no_cancelled_commit_can_be_named_and_the_report_lists_them(self):
+        gh = FakeGuardGitHub([self.D, self.C, self.B], {self.D: red(30, "run-d"),
+                                                        self.C: [push_run(20, "cancelled", "run-c")],
+                                                        self.B: green(1, "run-b")})
+        gh.changes[self.C] = (self.B, ["docs/user/x.md"])
+        gh.changes[self.D] = (self.C, ["docs/user/y.md"])
+        guard, _ = self.guard(gh)
+        guard.step()
+        self.assertEqual(gh.writes, [])
+        self.assertIn(f"cancelled commits: {self.C[:10]}", self.decisions()[0])
 
     def test_a_stage_stopped_at_its_time_limit_without_a_test_result_is_retried_not_reverted(self):
         gh = FakeGuardGitHub([self.C], {self.C: red(10, "run-c", stage="sim-slow", text=TIME_LIMIT)})
@@ -1852,6 +1891,7 @@ class MasterGuardTest(unittest.TestCase):
         """Master [C, B]: C fails a sim test, C changed only docs, and B's runs are `parent_runs`."""
         gh = FakeGuardGitHub([self.C, self.B], {self.C: red(10, "run-c"), self.B: parent_runs})
         gh.changes[self.C] = (self.B, ["docs/user/x.md", "src/mapgen/report/dashboard.py"])
+        gh.changes[self.B] = (None, ["docs/user/z.md"])
         return gh
 
     def test_a_failing_test_outside_the_merge_with_no_passing_parent_run_is_not_reverted(self):
@@ -1859,7 +1899,8 @@ class MasterGuardTest(unittest.TestCase):
         guard, state = self.guard(gh)
         guard.step()
         self.assertEqual(gh.writes, [])
-        self.assertEqual(self.decisions(), [f"run-c: test failure not tied to {self.C[:10]}, no revert"])
+        self.assertEqual(self.decisions(), [f"run-c: test failure not tied to {self.C[:10]}, no revert "
+                                            f"(cancelled commits: {self.B[:10]})"])
         guard.step()
         self.assertEqual(gh.writes, [])
 

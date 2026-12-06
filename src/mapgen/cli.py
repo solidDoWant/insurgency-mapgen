@@ -1597,6 +1597,13 @@ def _sim_dashboard(arguments: argparse.Namespace) -> int:
     from mapgen.report import dashboard  # noqa: PLC0415
 
     try:
+        if arguments.serve:
+            from mapgen.report import live  # noqa: PLC0415
+
+            live.serve(
+                arguments.run_dir, arguments.port, lambda url: print(f"Serving {url} (Ctrl-C stops)", flush=True)
+            )
+            return 0
         if arguments.site:
             from mapgen.report import site  # noqa: PLC0415
 
@@ -1653,6 +1660,12 @@ def _add_dashboard_parser(sim_commands: "argparse._SubParsersAction[argparse.Arg
         action="store_true",
         help="write the multi-page curriculum site (overview, one page per stage, checkpoints, run info) into --out",
     )
+    parser.add_argument(
+        "--serve",
+        action="store_true",
+        help="serve the live dashboard of the run folder on 127.0.0.1 and update it while the trainer writes",
+    )
+    parser.add_argument("--port", type=int, default=8000, help="the port of --serve (default 8000)")
     parser.set_defaults(handler=_sim_dashboard)
 
 
