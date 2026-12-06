@@ -127,7 +127,7 @@ def test_measure_fixture_has_one_station_for_each_ledge_height_in_front_of_a_led
     slide = ["measure_slide", "measure_slide_up", "measure_slide_down"]
     doors = ["door_rotating_use", "door_rotating_touch", "door_sliding_touch", "door_sliding_near"]
     door_points = [f"measure_door_{d}{end}" for d in doors for end in ("", "_far")]
-    breaks = ["measure_breakable_crate", "measure_breakable_window"]
+    breaks = [f"measure_breakable_{kind}_{n}" for kind in ("crate", "window") for n in range(1, 5)]
     assert sorted(stations) == sorted(
         [
             "measure_jump",
@@ -315,26 +315,28 @@ def test_the_proximity_door_opens_from_a_trigger_in_front_of_it() -> None:
     assert all(low[i] < station[i] < high[i] for i in range(3))
 
 
-def test_measure_fixture_has_a_wooden_and_a_glass_breakable_that_a_template_spawns_again() -> None:
+def test_measure_fixture_has_a_wooden_and_a_glass_breakable_with_one_copy_for_each_try() -> None:
     vmf = load_vmf("fixture_measure")
-    by_name = {e["targetname"]: e for e in vmf.entities}
-    crate, window = by_name["breakable_crate"], by_name["breakable_window"]
-    assert (crate["classname"], crate["material"]) == ("func_breakable", "1")
-    assert (window["classname"], window["surfacetype"]) == ("func_breakable_surf", "0")
-    faces = [side.mat for side in window.solids[0].sides]
-    assert faces.count("glass/ins_glass_02") == 1
-    for name in ("breakable_crate", "breakable_window"):
-        template = by_name[f"{name}_template"]
-        assert template["classname"] == "point_template"
-        assert template["Template01"] == name
-        # Keep the entity at map start (1) and its name when spawned again (2).
-        assert int(template["spawnflags"]) == 3
-    # The glass face looks at the window's station.
-    glass = next(s for s in window.solids[0].sides if s.mat == "glass/ins_glass_02")
-    east = window.solids[0].get_bbox()[1].x
-    assert {point.x for point in glass.planes} == {east}
-    assert _station(vmf, "measure_breakable_window").x > east
-    crate_at = _station(vmf, "measure_breakable_crate")
-    window_at = _station(vmf, "measure_breakable_window")
-    # Far apart: a grenade at one does not reach the other.
-    assert (crate_at - window_at).mag() >= 600
+    crates = [e for e in vmf.entities if e["targetname"] == "breakable_crate"]
+    windows = [e for e in vmf.entities if e["targetname"] == "breakable_window"]
+    # Two bullet tries and two blast tries; a try breaks its copy, and nothing spawns one again.
+    assert len(crates) == len(windows) == 4
+    assert not [e for e in vmf.entities if e["classname"] == "point_template"]
+    for crate in crates:
+        assert (crate["classname"], crate["material"]) == ("func_breakable", "1")
+    for n, window in enumerate(windows, start=1):
+        assert (window["classname"], window["surfacetype"]) == ("func_breakable_surf", "0")
+        faces = [side.mat for side in window.solids[0].sides]
+        assert faces.count("glass/ins_glass_02") == 1
+        # The glass face looks at the copy's station.
+        glass = next(s for s in window.solids[0].sides if s.mat == "glass/ins_glass_02")
+        east = window.solids[0].get_bbox()[1].x
+        assert {point.x for point in glass.planes} == {east}
+        assert _station(vmf, f"measure_breakable_window_{n}").x > east
+    for name, copies in (("breakable_crate", crates), ("breakable_window", windows)):
+        centres = [sum(c.solids[0].get_bbox(), Vec()) / 2 for c in copies]
+        for n in range(1, 5):
+            station = _station(vmf, f"measure_{name}_{n}")
+            # The station's own copy is the copy of the name nearest it, which is the one the try breaks.
+            nearest = min(range(4), key=lambda i: (centres[i] - station).mag())
+            assert nearest == n - 1

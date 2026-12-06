@@ -1823,10 +1823,10 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
             MeasureLogStep(client, g_tryWeapon[t], "strip", 0);
             g_measureWeapon = INVALID_ENT_REFERENCE;
         }
-        // A breakable try begins at a new breakable.
-        if (BreakKind(g_tryKind[t]) && !BreakPrepare(client, t))
+        // A breakable try begins at its own copy of the breakable, which the settle finds.
+        if (BreakKind(g_tryKind[t]))
         {
-            return Plugin_Changed;
+            BreakPrepare();
         }
         g_measureSince = now;
         g_measureState = MEASURE_SETTLE;

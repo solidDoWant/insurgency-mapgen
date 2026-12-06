@@ -1,6 +1,6 @@
 """The breakable tries of the measurement puppet: the line they log reads as the reader's rows, each try
-begins at a new breakable and counts only the damage of its cause, and the breakables of fixture_measure
-have the stations and templates the tries use."""
+breaks its own copy of the breakable and counts only the damage of its cause, and the copies of
+fixture_measure have the stations the tries use."""
 
 import re
 from pathlib import Path
@@ -73,19 +73,27 @@ def test_the_breakable_step_causes_and_classes_are_the_reader_s() -> None:
     assert set(_names(_source(), "MEASURE_BREAK_CLASSES")) == set(BREAKABLE_CLASSES)
 
 
-def test_each_breakable_try_begins_at_a_new_breakable_and_reads_its_health_then() -> None:
-    prepare = _function(_source(), "BreakPrepare")
-    # Every entity of the name goes, then the template spawns a new one.
-    assert prepare.index('AcceptEntityInput(entity, "Kill");') < prepare.index(
-        'AcceptEntityInput(spawner, "ForceSpawn");'
-    )
+def test_each_breakable_try_breaks_the_copy_at_its_own_station_without_spawning_one() -> None:
+    source = _source()
+    # The game's server exits when a point_template spawns a breakable again.
+    assert "ForceSpawn" not in re.sub(r"//[^\n]*", "", source)
+    assert '"Kill"' not in source
+    add = _function(source, "BreakAddTries")
+    # Try n of a name, counted over both causes, stands at station measure_<name>_<n>.
+    assert '"measure_%s_%d", name, cause * MEASURE_BREAK_TRIES + i + 1' in add
+    assert "if (!MeasureStation(station, origin))" in add
+    nearest = _function(source, "BreakNearest")
+    assert "GetVectorDistance(centre, g_tryStation[t])" in nearest
+    assert "distance < bestDistance" in nearest
+    prepare = _function(source, "BreakPrepare")
     assert "g_breakDamage = 0.0;" in prepare
     assert "g_break = INVALID_ENT_REFERENCE;" in prepare
-    found = _function(_source(), "BreakFound")
+    found = _function(source, "BreakFound")
+    assert "int entity = BreakNearest();" in found
     assert 'GetEntProp(entity, Prop_Data, "m_iHealth")' in found
     assert "SDKHook(entity, SDKHook_OnTakeDamagePost, BreakDamage);" in found
     measure = _measure()
-    assert "if (BreakKind(g_tryKind[t]) && !BreakPrepare(client, t))" in measure
+    assert "BreakPrepare();" in measure
     assert "ready = ready && BreakFound();" in measure
 
 
@@ -119,23 +127,25 @@ def _segment_hits(lo: Vec, hi: Vec, start: Vec, end: Vec) -> bool:
     return low < high
 
 
-def test_each_fixture_breakable_has_a_station_with_a_clear_shot_and_a_template() -> None:
+def test_each_fixture_breakable_copy_has_a_station_with_a_clear_shot() -> None:
     vmf = VMF.parse(Keyvalues.parse(FIXTURE.read_text(encoding="utf-8")))
     targets = {e["targetname"]: Vec.from_str(e["origin"]) for e in vmf.by_class["info_target"]}
-    templates = {e["targetname"]: e for e in vmf.by_class["point_template"]}
-    breakables = [e for c in BREAKABLE_CLASSES for e in vmf.by_class[c] if f"measure_{e['targetname']}" in targets]
-    assert sorted(e["targetname"] for e in breakables) == ["breakable_crate", "breakable_window"]
+    copies = [e for c in BREAKABLE_CLASSES for e in vmf.by_class[c] if e["targetname"].startswith("breakable_")]
+    assert sorted({e["targetname"] for e in copies}) == ["breakable_crate", "breakable_window"]
     solids = [(s, None) for s in vmf.brushes] + [(s, e) for e in vmf.entities for s in e.solids]
-    for entity in breakables:
-        name = entity["targetname"]
-        assert templates[f"{name}_template"]["Template01"] == name
-        lo, hi = entity.get_bbox()
-        station = targets[f"measure_{name}"]
-        eye = Vec(station.x, station.y, station.z + EYE_HEIGHT)
-        aim = (lo + hi) / 2
-        # Nothing but the breakable stands between the eye and its centre.
-        for solid, owner in solids:
-            if owner is entity:
-                continue
-            s_lo, s_hi = solid.get_bbox()
-            assert not _segment_hits(s_lo, s_hi, eye, aim), (name, owner and owner["targetname"])
+    for name in ("breakable_crate", "breakable_window"):
+        own = [e for e in copies if e["targetname"] == name]
+        # One copy for each try: two bullet tries and two blast tries.
+        stations = [targets[f"measure_{name}_{n}"] for n in range(1, 5)]
+        assert len(own) == len(stations)
+        for station in stations:
+            entity = min(own, key=lambda e: ((e.get_bbox()[0] + e.get_bbox()[1]) / 2 - station).mag())
+            lo, hi = entity.get_bbox()
+            eye = Vec(station.x, station.y, station.z + EYE_HEIGHT)
+            aim = (lo + hi) / 2
+            # Nothing but the copy stands between the eye and its centre.
+            for solid, owner in solids:
+                if owner is entity:
+                    continue
+                s_lo, s_hi = solid.get_bbox()
+                assert not _segment_hits(s_lo, s_hi, eye, aim), (name, owner and owner["targetname"])
