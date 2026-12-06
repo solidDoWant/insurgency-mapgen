@@ -131,6 +131,7 @@ def _orders(
         _full(delay, jnp.float32),
         _full(sync, jnp.int32),
         _full(UTILITY_NONE, jnp.int32),
+        _full(-1, jnp.int32),
     )
 
 
@@ -210,6 +211,7 @@ def test_a_synced_group_leaves_so_that_it_arrives_with_the_group_it_names() -> N
         np.array([10.0, 0.0]),
         np.array([-1, 0]),
         np.array([0, 0]),
+        np.array([-1, -1]),
     )
     # Group 0 leaves at 100 + 10 and walks 2 s: it arrives at 112. Group 1 walks 1 s, so it leaves at 111.
     travel = np.array([2.0, 1.0])

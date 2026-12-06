@@ -12,6 +12,11 @@ run has none of that feature:
   kind, in their order and numbered again from 0.
 - `stages`: keep only the first this many stages (after `objectives` has chosen them); None keeps all.
 - `teammates`: off, each team keeps only its first agent.
+- `explosives`: the kinds of explosive in play (`ExplosiveFeatures`: `frag`, `smoke`, `launcher`), all off by
+  default. They are not part of the scenario: the environment that plays it adds the explosives hook with
+  these kinds, and a commander can order a throw only of a kind that is on.
+- `flash` and `loadout_variety`: the switches of flash grenades and of the class mix at a respawn. The
+  simulator has no flash and no class mix yet, so they change nothing today; a stage records them.
 - `doors` and `climbs`: the door and glass switches of `mapgen.sim.doors` and the
   ladder and surface switches of `mapgen.sim.climbs`, applied to the map as
   `apply_doors` and `apply_climbs` do (the human-like map, the one a batch plays).
@@ -31,6 +36,7 @@ from typing import Final
 
 from mapgen.sim.climbs import ClimbFeatures, apply_climbs
 from mapgen.sim.doors import DoorFeatures, apply_doors
+from mapgen.sim.explosive_use import ExplosiveFeatures
 from mapgen.sim.map import SimMap
 from mapgen.sim.settings import GameSettings
 from mapgen.sim.workload import Scenario
@@ -52,6 +58,9 @@ class Features:
     objectives: str = "all"
     stages: int | None = None
     teammates: bool = True
+    explosives: ExplosiveFeatures = field(default_factory=ExplosiveFeatures)
+    flash: bool = False
+    loadout_variety: bool = False
     doors: DoorFeatures = field(default_factory=DoorFeatures)
     climbs: ClimbFeatures = field(default_factory=ClimbFeatures)
 
@@ -93,7 +102,7 @@ class Features:
 
     def apply(self, scenario: Scenario) -> Scenario:
         """The scenario as the switches play it."""
-        if self == Features():
+        if replace(self, explosives=ExplosiveFeatures(), flash=False, loadout_variety=False) == Features():
             return scenario
         keep = list(range(len(scenario.teams)))
         if not self.teammates:
