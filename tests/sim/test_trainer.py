@@ -9,6 +9,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from mapgen.report.dashboard import dashboard_html
 from mapgen.sim import exam_replays, trainer
 
 CONFIG = """seed: 3
@@ -182,3 +183,14 @@ def test_run_sh_starts_the_trainer_with_the_given_configuration(tmp_path: Path) 
         check=True,
     )
     assert result.stdout.split() == ["run", "mapgen", "sim", "train", "--config", str(config)]
+
+
+def test_the_dashboard_lists_the_exams_of_a_trainer_run(tmp_path: Path) -> None:
+    folder = _run_dir(tmp_path, "run")
+    trainer.train(folder)
+    page = dashboard_html(folder)
+    assert "No exam results yet." not in page
+    for step in (0, 10, 20):
+        assert f"step-{step:08d}" in page
+    assert "training policy return" in page
+    assert "holdout scripted return" in page
