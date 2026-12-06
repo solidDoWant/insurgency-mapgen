@@ -1671,6 +1671,45 @@ class MasterGuardTest(unittest.TestCase):
         runs = [push_run(20, "skipped", "run-c"), stage_run(21, "unit", "skipped", "superseded: superseded by abc", "run-c")]
         self.assertEqual(s.master_guard.classify(runs)["kind"], "cancelled")
 
+    def test_a_superseded_run_whose_push_check_succeeded_is_cancelled(self):
+        runs = [push_run(20, "success", "run-c"), stage_run(21, "unit", "skipped", "superseded: superseded by abc", "run-c"),
+                stage_run(22, "lint", "skipped", "superseded: superseded by abc", "run-c")]
+        self.assertEqual(s.master_guard.classify(runs)["kind"], "cancelled")
+
+    def test_a_successful_run_with_one_unsuperseded_skipped_stage_stays_success(self):
+        runs = [push_run(20, "success", "run-c"), stage_run(21, "unit", "skipped", "superseded: superseded by abc", "run-c"),
+                stage_run(22, "lint", "success", "lint passed", "run-c")]
+        self.assertEqual(s.master_guard.classify(runs)["kind"], "success")
+
+    def test_a_superseded_parent_is_not_a_passing_run_and_the_row_reaches_the_older_red_commit(self):
+        superseded = [push_run(20, "success", "run-c"),
+                      stage_run(21, "unit", "skipped", "superseded: superseded by abc", "run-c")]
+        gh = FakeGuardGitHub([self.D, self.C, self.B], {self.D: red(30, "run-d"), self.C: superseded,
+                                                        self.B: red(10, "run-b")})
+        gh.changes[self.D] = (self.C, ["docs/user/x.md"])
+        self.guard(gh)[0].step()
+        self.assertEqual(gh.writes[0][:2], ("revert", self.B))
+        self.assertFalse(s.master_guard.passed_on_parent("tests/sim/test_walk.py::t", "unit", superseded))
+
+    def test_a_revert_that_conflicts_files_one_bug_issue_and_is_not_tried_again(self):
+        gh = FakeGuardGitHub([self.C, self.B], {self.C: red(10, "run-c"), self.B: green(1, "run-b")})
+
+        def conflict(sha, title, body):
+            raise RuntimeError("git revert stopped with a conflict")
+
+        gh.open_revert_pr = conflict
+        guard, state = self.guard(gh)
+        guard.step()
+        guard.step()
+        self.assertEqual(self.kinds(gh), ["issue"])
+        title, body, labels = gh.writes[0][1:]
+        self.assertEqual(labels, ("bug", "ci-health"))
+        self.assertIn(self.C[:10], body)
+        self.assertIn("PR #30", body)
+        self.assertIn("tests/sim/test_walk.py::test_walk_table_is_symmetric", body)
+        self.assertIn(DASH + "run-c", body)
+        self.assertEqual(state["handled"][self.C], "revert-failed")
+
     def test_a_skipped_run_without_the_superseded_report_stays_success(self):
         runs = [push_run(20, "skipped", "run-c"), stage_run(21, "unit", "skipped", "paths unchanged", "run-c")]
         self.assertEqual(s.master_guard.classify(runs)["kind"], "success")
