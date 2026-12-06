@@ -355,7 +355,7 @@ def test_the_player_block_gives_its_speed_and_suppression_numbers_and_an_empty_h
         "speed/frac_side_move": 0.6,
         "suppression/suppression_resistance": 0.15,
     }
-    assert player.missing == ["health"]
+    assert player.missing == ["health", "damage/damagehitgroups/*"]
     report = th.report(player_and_vectors())
     assert report["player_fields"] == list(th.PLAYER_FIELDS)
     assert th.report(loaded())["player"] is None
