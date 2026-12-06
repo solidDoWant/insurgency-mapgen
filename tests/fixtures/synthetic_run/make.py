@@ -1,8 +1,8 @@
 """Writes the synthetic run folder next to this file (this project's own made-up data, no game content).
 
 Run `python tests/fixtures/synthetic_run/make.py` to regenerate it. The values come from closed formulas, so
-the same code gives the same bytes. The curriculum is the real level-0 stage plus made-up stages of levels 0, 1
-and 2, so the preview shows every state a stage can have.
+the same code gives the same bytes. The curriculum is made-up stages of levels 0, 1 and 2, so the preview
+shows every state a stage can have.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from mapgen.sim.curriculum import CURRICULUM, INSPECTOR_FIELDS, ExamRule, StageDeclaration, StageMetric, curriculum_json
+from mapgen.sim.curriculum import INSPECTOR_FIELDS, ExamRule, StageDeclaration, StageMetric, curriculum_json
 from mapgen.sim.features import CurriculumStage
 
 COMMIT = "0123456789abcdef0123456789abcdef01234567"
@@ -22,6 +22,21 @@ SKILLS = ("reaction_time=fast", "reaction_time=slow", "aim_spread=tight", "aim_s
 
 
 def _stages() -> tuple[StageDeclaration, ...]:
+    movement_aim = StageDeclaration(
+        CurriculumStage("level0-movement-aim"),
+        0,
+        (
+            StageMetric("path_error", "Path error", "lower", " units"),
+            StageMetric("hit_rate", "Hit rate", "higher"),
+            StageMetric("return", "Return", "higher"),
+        ),
+        (
+            ExamRule("path_error", "scripted", -5.0),
+            ExamRule("hit_rate", "scripted", -0.05),
+            ExamRule("return", "warm_start", 0.0, split="training"),
+        ),
+        ("position", "aim", "target", "action", "policy_value", "policy_top_actions", "policy_entropy"),
+    )
     moving = StageDeclaration(
         CurriculumStage("level0-moving-targets"),
         0,
@@ -53,7 +68,7 @@ def _stages() -> tuple[StageDeclaration, ...]:
         (ExamRule("capture_rate", "warm_start", 0.0),),
         ("position", "command", "skill", "objective_state", "policy_value"),
     )
-    return (*CURRICULUM, moving, skills, squad, commander)
+    return (movement_aim, moving, skills, squad, commander)
 
 
 def _wave(step: int, low: float, high: float, scale: float = 1800.0) -> float:

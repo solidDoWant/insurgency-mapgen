@@ -24,6 +24,8 @@ from mapgen.sim.level2env import (
     POSTURE_NONE,
     POSTURE_OVERWATCH,
     UTILITY_NONE,
+    CommanderKnobs,
+    CommanderObs,
     Level2Config,
     Level2Env,
     Orders,
@@ -327,3 +329,89 @@ def test_an_objective_kept_through_its_counterattack_is_rewarded_unless_retaken(
     env.batch.hook_state[2]["outcome"][0] = 2
     env.score_outcomes(alive, done, counter)
     assert env._reward[0, 0] == 0.0
+
+
+def _pinned(**knobs: float) -> Level2Config:
+    """A config whose knobs are all fixed: the information knobs as given, the others at their defaults."""
+    base = CommanderKnobs()
+    ranges = {name: (getattr(base, name),) * 2 for name in KNOB_NAMES}
+    ranges.update({name: (value, value) for name, value in knobs.items()})
+    return replace(CONFIG, knob_ranges=ranges)
+
+
+def _walker(obs: Any) -> Orders:
+    return _orders(POSTURE_AGGRESSIVE, route=0)
+
+
+def _first_move(env: Level2Env, seconds: int) -> float:
+    for _ in range(seconds):
+        env.step(_walker)
+        if (env.move_areas() != env.batch.area_ids[:, :3]).any():
+            return env.time
+    raise AssertionError("no bot moved")
+
+
+@pytest.mark.parametrize("latency", [1.0, 2.0])
+def test_an_order_takes_effect_a_latency_after_the_decision(latency: float) -> None:
+    plain = _first_move(Level2Env(_sim(), _pinned(), 4), 10)
+    late = _first_move(Level2Env(_sim(), _pinned(latency=latency), 4), 10)
+    assert late == pytest.approx(plain + latency, abs=0.3)
+
+
+def _reports(config: Level2Config, seconds: int) -> list[tuple[float, Any, Any]]:
+    seen: list[tuple[float, Any, Any]] = []
+
+    def commander(obs: CommanderObs) -> Orders:
+        seen.append((float(obs.time[0]), np.asarray(obs.sees_enemy), np.asarray(obs.alive)))
+        return _orders(POSTURE_AGGRESSIVE, route=0)
+
+    env = Level2Env(_sim(), config, 4)
+    env.play(commander, seconds=seconds)
+    return seen
+
+
+def test_a_report_loss_of_one_removes_every_report() -> None:
+    open_ = _reports(_pinned(), 40)
+    assert any(s.any() for _, s, _ in open_), "the run must have sightings to lose"
+    lost = _reports(_pinned(report_drop=1.0), 40)
+    assert not any(s.any() for _, s, _ in lost)
+    assert all(a.all() for _, _, a in lost)
+
+
+def test_reports_arrive_a_delay_late() -> None:
+    now = {t: (s, a) for t, s, a in _reports(_pinned(), 40)}
+    late = {t: (s, a) for t, s, a in _reports(_pinned(report_delay=3.0), 40)}
+    checked = 0
+    for t, (sees, alive) in late.items():
+        if t - 3.0 in now:
+            assert (sees == now[t - 3.0][0]).all()
+            assert (alive == now[t - 3.0][1]).all()
+            checked += 1
+    assert checked > 10
+    assert any((now[t][0] != late[t][0]).any() for t in late if t in now)
+
+
+def test_with_no_latency_delay_or_loss_the_bytes_are_those_of_giving_the_orders_directly() -> None:
+    def stepped() -> bytes:
+        env = Level2Env(_sim(), _pinned(), 4)
+        env.play(_walker, seconds=8.0)
+        return _bytes(env)
+
+    def direct() -> bytes:
+        env = Level2Env(_sim(), _pinned(), 4)
+        while env.time < 8.0 - 1e-6:
+            env.set_orders(_walker(env.observation()))
+            env._decisions += 1
+            env.step()
+        return _bytes(env)
+
+    assert stepped() == direct()
+
+
+def test_the_information_knobs_give_the_same_bytes_for_a_seed() -> None:
+    def run() -> bytes:
+        env = Level2Env(_sim(), _pinned(latency=2.0, report_delay=2.0, report_drop=0.4), 4)
+        env.play(_walker, seconds=8.0)
+        return _bytes(env)
+
+    assert run() == run()
