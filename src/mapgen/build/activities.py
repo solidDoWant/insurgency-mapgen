@@ -268,9 +268,10 @@ async def _stream_lines(process: asyncio.subprocess.Process, log: Path, keep: in
     return [line for line in tail if line.strip()]
 
 
-async def _stop(process: asyncio.subprocess.Process, patience: float = STOP_SECONDS) -> None:
+async def _stop(process: asyncio.subprocess.Process, patience: float | None = None) -> None:
     if process.returncode is not None:
         return
+    patience = STOP_SECONDS if patience is None else patience
     # The pipes must be read until EOF: a server whose console nobody reads fills the pipe, and
     # asyncio's wait() does not return until the pipe is closed, even after the process is dead.
     drain = asyncio.create_task(_drain(process.stdout)) if process.stdout is not None else None
@@ -1182,12 +1183,12 @@ class BuildActivities:
             return 1
 
     async def _quit_server(
-        self, con: _RoundConsole, server: asyncio.subprocess.Process, patience: float = STOP_SECONDS
+        self, con: _RoundConsole, server: asyncio.subprocess.Process, patience: float | None = None
     ) -> None:
         # `log off` closes and flushes the server's own log file too.
         await con.send(["log off", "quit"])
         with contextlib.suppress(TimeoutError):
-            await asyncio.wait_for(server.wait(), patience)
+            await asyncio.wait_for(server.wait(), STOP_SECONDS if patience is None else patience)
 
     async def _round_running(self, con: _RoundConsole, mode: str, result: PlaytestResult) -> bool:
         """Push tries its candidate settings (which wait for the round themselves); other modes wait for it."""
