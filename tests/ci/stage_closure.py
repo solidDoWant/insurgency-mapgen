@@ -173,6 +173,8 @@ if __name__ == "__main__":
     for stage, variable in (
         ("sim", "SIM_TESTS"),
         ("sim-2", "SIM_TESTS"),
+        ("sim-3", "SIM_TESTS"),
+        ("sim-4", "SIM_TESTS"),
         ("sim-slow", "SIM_SLOW_TESTS"),
         ("sim-slow-2", "SIM_SLOW_TESTS"),
         ("solve", "SOLVE_TESTS"),
