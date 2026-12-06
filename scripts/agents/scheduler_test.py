@@ -1394,13 +1394,22 @@ class SchedulerTest(unittest.TestCase):
 
     def test_merged_refs_pr_adds_one_reason_naming_issue_and_pr(self):
         open_pr = pr(9, 4)
-        open_pr.body = "Refs #4\n"
+        open_pr.body = "Refs #4\n\n## After merge (operator)\n- Run the compile.\n"
         self.refs_poll([issue(4, status="status:in-review")], [open_pr])
         self.refs_poll([issue(4, status="status:in-review")], [], merged={9})
         self.assertEqual(self.refs_reasons(), ["PR #9 merged with Refs #4: ask the operator for the check"])
         self.sched.state["planner"]["pending"] = []
         self.refs_poll([issue(4, status="status:in-review")], [], merged={9})
         self.assertEqual(self.refs_reasons(), [])
+
+    def test_merged_refs_pr_without_operator_step_adds_no_reason(self):
+        for body in ("Refs #4\n", "Refs #4\n\n## After merge\n- read the stage times\n",
+                     "Refs #4\n\n## After merge (operator)\nNothing\n"):
+            open_pr = pr(9, 4)
+            open_pr.body = body
+            self.refs_poll([issue(4, status="status:in-review")], [open_pr])
+            self.refs_poll([issue(4, status="status:in-review")], [], merged={9})
+            self.assertEqual(self.refs_reasons(), [], body)
 
     def test_closed_unmerged_refs_pr_adds_no_reason(self):
         open_pr = pr(9, 4)
