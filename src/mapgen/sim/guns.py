@@ -135,11 +135,13 @@ GUNS: Final[dict[str, Gun]] = {
     # The theater holds the magazines; the puppet has not measured these two yet.
     "weapon_toz": _gun("weapon_toz", round_by_round=True),
     "weapon_mosin": _gun("weapon_mosin", round_by_round=True),
-    # The stock kit weapons of the engine baselines; the puppet has not measured their reloads yet.
-    "weapon_m16a4": _gun("weapon_m16a4"),
-    "weapon_mk18": _gun("weapon_mk18"),
-    "weapon_m14": _gun("weapon_m14"),
-    "weapon_mp5": _gun("weapon_mp5"),
+    # The stock kit weapons of the engine baselines. The puppet measured the empty reloads of these four; their
+    # tactical reloads failed (no loaded magazine), so those stay unmeasured.
+    "weapon_m16a4": _gun("weapon_m16a4", empty=2.843),
+    "weapon_mk18": _gun("weapon_mk18", empty=2.843),
+    "weapon_m14": _gun("weapon_m14", empty=3.015),
+    "weapon_mp5": _gun("weapon_mp5", empty=2.343),
+    # The puppet has not measured the reloads of these three yet.
     "weapon_akm": _gun("weapon_akm"),
     "weapon_rpk": _gun("weapon_rpk"),
     "weapon_sterling": _gun("weapon_sterling"),

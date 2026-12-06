@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from mapgen.sim.jaxplay import ATTACK, DEFEND, DefenderTally, play
+from mapgen.sim.jaxbatch import JaxEngagement
+from mapgen.sim.jaxplay import ATTACK, DEFEND, DefenderTally, play, prepare
 from mapgen.sim.jaxscripted import scripted_policies
+from mapgen.sim.kits import kit_guns
 from mapgen.sim.screen import load_sim_map
 
 BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
@@ -34,3 +36,20 @@ def test_every_living_defender_is_near_with_a_huge_radius_and_none_with_a_negati
     assert all(a > 0 for a in alive)
     assert near == alive
     assert none_near == [0, 0]
+
+
+def test_played_rounds_give_each_side_the_guns_of_its_baseline_kits() -> None:
+    sim = load_sim_map(BSP)
+    prepared = prepare(
+        sim,
+        lambda agents: scripted_policies(sim, attackers=ATTACK, defenders=DEFEND),
+        attackers=3,
+        defenders=2,
+        seed=1,
+        rounds=1,
+        time_limit=30.0,
+    )
+    (engage,) = [h for h in prepared.batch.hooks if isinstance(h, JaxEngagement)]
+    expected = ["weapon_mp5", "weapon_mk18", "weapon_m16a4", "weapon_rpk", "weapon_akm"]
+    assert engage.guns == tuple(kit_guns(expected))
+    assert all(not gun.missing() for gun in engage.guns)

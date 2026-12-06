@@ -4,12 +4,13 @@
 their rounds here. `jax.default_backend()` picks the device. The NumPy core (`mapgen.sim.core`) stays as
 the reference the JAX core is tested against; these commands no longer use it.
 
-`play` builds the agents (the first stage's spawns), the policies, the engagement model and the checkpoint
-rules, adds the probes and plays the batch. A probe is a JAX hook that runs after the rules and keeps what a
-command measures in its own state: `SampleLog` (positions and alive flags sampled like the engine's logs),
-`KillLog` (where each kill happened), `RouteWatch` (which route the first attacker to reach the objective
-took) and `DefenderTally` (the defenders' alive ticks and those near the active objective). The sanity flags
-(`mapgen.sim.sanity`) are always computed, by the last hook; `Played.flags()` reads them.
+`play` builds the agents (the first stage's spawns), the policies, the engagement model with each side's guns (the
+kits of the engine baselines, `mapgen.sim.kits`) and the checkpoint rules, adds the probes and plays the batch. A
+probe is a JAX hook that runs after the rules and keeps what a command measures in its own state: `SampleLog`
+(positions and alive flags sampled like the engine's logs), `KillLog` (where each kill happened), `RouteWatch`
+(which route the first attacker to reach the objective took) and `DefenderTally` (the defenders' alive ticks and
+those near the active objective). The sanity flags (`mapgen.sim.sanity`) are always computed, by the last hook;
+`Played.flags()` reads them.
 
 Sight is the map's ray matrix. The NumPy core refined it with rays on the collision mesh each tick; here the
 matrix is built once from the mesh when the map has none.
@@ -29,6 +30,7 @@ from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim.core import TICK, AgentSpec
 from mapgen.sim.engagement import DEFAULT_PARAMS as ENGAGEMENT_DEFAULTS
 from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules, JaxEngagement, JaxPolicies, run_together
+from mapgen.sim.kits import attacker_weapons, defender_weapons, kit_guns
 from mapgen.sim.map import SimMap
 from mapgen.sim.sanity import DEFAULT_SANITY, JaxSanity, RoundFlags, SanitySettings
 from mapgen.sim.settings import EngagementParams
@@ -184,6 +186,7 @@ def prepare(
         engagement,
         reactions=None if reactions is None else [reactions.get(t, engagement.reaction_time) for t in teams],
         rate_scales=None if rate_scales is None else [rate_scales.get(t, 1.0) for t in teams],
+        guns=kit_guns(attacker_weapons(attackers) + defender_weapons(defenders)),
     )
     rules = JaxCheckpointRules(sim)
     watch = JaxSanity(sanity)

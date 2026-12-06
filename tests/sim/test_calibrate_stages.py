@@ -51,12 +51,12 @@ def test_verticality_rounds_are_compared_only_until_its_unreachable_stage_starts
 
 
 def test_simulated_verticality_rounds_are_cut_where_its_unreachable_stage_starts() -> None:
-    """Five stages: the first four are taken in the attackers' spawn, which the defender's post cannot see, and the
+    """Five stages: the first four are taken in the attackers' spawn, which no other area can see, and the
     fifth is held by the defender, so some of a round's kills happen in the fifth stage."""
     sim = two_route_map()
     ids = [a.id for a in sim.areas]
     sim = with_rays_like_nav(
-        replace(sim, visibility=visibility_matrix(ids, {i: [j for j in ids if {i, j} != {1, 8}] for i in ids}))
+        replace(sim, visibility=visibility_matrix(ids, {i: [j for j in ids if 1 not in {i, j} or i == j] for i in ids}))
     )
     home = SimObjective("capture_zone", (50.0, 100.0, 0.0), (1,))
     first = sim.stages[0]
