@@ -21,6 +21,12 @@ in degrees). The command fields stay, so a plugin without intents still runs.
 A request may carry the planted charge of a cache (`charge`): the cache's position and
 the radius of its blast, from the director's fuse. The brain then sends the Security
 puppets out of that radius until the charge is gone from the requests.
+
+A request may also carry the state of the doors and windows (`doors`), each named by its
+`hammerid` key or, when the entity has none, by its index in the BSP entity lump (`lump`). The
+brain decides from these states when to press use and when to wait; a command with `use` set asks
+the plugin to press the use key. The first answer of a round may list the entities that have no
+`hammerid` (`door_map`: lump index and origin), so the plugin can find their edicts once.
 """
 
 import json
@@ -49,6 +55,8 @@ from mapgen.sim.policy import (
 )
 
 WIRE_SCHEMA_VERSION = 1
+# The states a door or a window reports. A window is `closed` until it is `broken`.
+DOOR_STATES = ("closed", "opening", "open", "closing", "broken")
 # The path the plugin POSTs to.
 STEP_PATH = "/step"
 # The teams a puppet can be on: Security and Insurgents.
@@ -66,6 +74,23 @@ class PlantedCharge:
 
 
 @dataclass(frozen=True)
+class DoorReport:
+    """The state of one door or window, named by its `hammerid` or by its lump index."""
+
+    state: str  # one of `DOOR_STATES`
+    hammerid: int | None = None
+    lump: int | None = None
+
+
+@dataclass(frozen=True)
+class DoorMapEntry:
+    """A door or window that has no `hammerid`: its lump index and origin, for the plugin to find its edict."""
+
+    lump: int
+    origin: Vec3
+
+
+@dataclass(frozen=True)
 class PuppetStep:
     """One decision step as the plugin reports it."""
 
@@ -75,6 +100,7 @@ class PuppetStep:
     # The team of each observation, in order. Empty means every observation is of `team`.
     observation_teams: tuple[int, ...] = ()
     charge: PlantedCharge | None = None
+    doors: tuple[DoorReport, ...] = ()
 
     def team_of(self, index: int) -> int:
         """The team (2 or 3) of the puppet that observation `index` belongs to."""
@@ -93,6 +119,7 @@ class WireCommand:
     intent: Intent | None = None  # the level-0 intent the plugin runs every tick, when given
     # Degrees of yaw and pitch added to the aim: the intent's when there is one, else the command's.
     aim_error: tuple[float, float] = (0.0, 0.0)
+    use: bool = False  # press the use key this tick
 
 
 def _load(data: bytes, where: str) -> Mapping[str, object]:
@@ -158,7 +185,25 @@ def read_request(data: bytes, locate_area: Callable[[Vec3], int]) -> PuppetStep:
         observations=tuple(observations),
         observation_teams=tuple(teams) if any(t != team for t in teams) else (),
         charge=_read_charge(document.get("charge"), "request.charge"),
+        doors=_read_doors(document.get("doors", []), "request.doors"),
     )
+
+
+def _read_doors(raw: object, where: str) -> tuple[DoorReport, ...]:
+    reports = []
+    for i, item in enumerate(_list(raw, where)):
+        here = f"{where}[{i}]"
+        if not isinstance(item, Mapping):
+            raise PolicyFormatError(f"{here}: expected an object")
+        hammerid = _int(item["hammerid"], f"{here}.hammerid") if "hammerid" in item else None
+        lump = _int(item["lump"], f"{here}.lump") if "lump" in item else None
+        if hammerid is None and lump is None:
+            raise PolicyFormatError(f"{here}: expected `hammerid` or `lump`")
+        state = item.get("state")
+        if state not in DOOR_STATES:
+            raise PolicyFormatError(f"{here}.state: expected one of {DOOR_STATES}")
+        reports.append(DoorReport(str(state), hammerid, lump))
+    return tuple(reports)
 
 
 def _read_charge(raw: object, where: str) -> PlantedCharge | None:
@@ -190,6 +235,15 @@ def write_request(step: PuppetStep) -> bytes:
     }
     if step.charge is not None:
         document["charge"] = {"position": list(step.charge.position), "radius": step.charge.radius}
+    if step.doors:
+        document["doors"] = [
+            {
+                **({} if d.hammerid is None else {"hammerid": d.hammerid}),
+                **({} if d.lump is None else {"lump": d.lump}),
+                "state": d.state,
+            }
+            for d in step.doors
+        ]
     return dumps(document)
 
 
@@ -199,7 +253,7 @@ def to_wire(player: int, command: Command, waypoint: Callable[[int, PathToArea],
     return WireCommand(player=player, move=move, stance=command.stance, aim=command.aim, fire=command.fire)
 
 
-def write_response(commands: Sequence[WireCommand]) -> bytes:
+def write_response(commands: Sequence[WireCommand], door_map: Sequence[DoorMapEntry] = ()) -> bytes:
     """The brain's answer to one request, as deterministic JSON bytes."""
     out = []
     for c in commands:
@@ -216,8 +270,25 @@ def write_response(commands: Sequence[WireCommand]) -> bytes:
             command["intent"] = {**c.intent.to_dict(), "aim_error": list(c.aim_error)}
         elif c.aim is not None:
             command["aim_error"] = list(c.aim_error)
+        if c.use:
+            command["use"] = True
         out.append(command)
-    return dumps({"commands": out, "schema_version": WIRE_SCHEMA_VERSION})
+    document: dict[str, object] = {"commands": out, "schema_version": WIRE_SCHEMA_VERSION}
+    if door_map:
+        document["door_map"] = [{"lump": e.lump, "origin": list(e.origin)} for e in door_map]
+    return dumps(document)
+
+
+def read_door_map(data: bytes) -> list[DoorMapEntry]:
+    """The `door_map` of a brain answer; empty when the answer has none."""
+    document = _load(data, "response")
+    entries = []
+    for i, raw in enumerate(_list(document.get("door_map", []), "response.door_map")):
+        where = f"response.door_map[{i}]"
+        if not isinstance(raw, Mapping):
+            raise PolicyFormatError(f"{where}: expected an object")
+        entries.append(DoorMapEntry(_int(raw.get("lump"), f"{where}.lump"), _vec(raw.get("origin"), f"{where}.origin")))
+    return entries
 
 
 def read_response(data: bytes) -> list[WireCommand]:
@@ -250,10 +321,9 @@ def read_response(data: bytes) -> list[WireCommand]:
                 aim = AimPoint(_vec(raw_aim["point"], f"{where}.aim.point"))
             else:
                 raise PolicyFormatError(f"{where}.aim: expected null or an object with only `agent` or `point`")
-        fire = raw.get("fire")
-        if not isinstance(fire, bool):
-            raise PolicyFormatError(f"{where}.fire: expected a boolean")
+        fire = _read_flag(raw, "fire", where, required=True)
         intent, aim_error = _read_aim(raw, where)
+        use = _read_flag(raw, "use", where)
         commands.append(
             WireCommand(
                 player=_int(raw.get("player"), f"{where}.player"),
@@ -263,9 +333,17 @@ def read_response(data: bytes) -> list[WireCommand]:
                 fire=fire,
                 intent=intent,
                 aim_error=aim_error,
+                use=use,
             )
         )
     return commands
+
+
+def _read_flag(raw: Mapping[str, object], key: str, where: str, *, required: bool = False) -> bool:
+    value = raw.get(key, None if required else False)
+    if not isinstance(value, bool):
+        raise PolicyFormatError(f"{where}.{key}: expected a boolean")
+    return value
 
 
 def _read_aim(raw: Mapping[str, object], where: str) -> tuple[Intent | None, tuple[float, float]]:

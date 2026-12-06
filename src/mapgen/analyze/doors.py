@@ -235,6 +235,7 @@ def attach_context(
     """Add the nav areas of each item, and the objectives and routes through them."""
     for item in items:
         bounds = item.pop("_bounds")
+        item.pop("_hammerid", None)
         areas = nav_areas_near(nav, bounds)
         ids = [a.id for a in areas]
         item["nav_areas"] = ids
@@ -269,6 +270,14 @@ def read_ladders(bsp_path: Path) -> list[dict[str, Any]]:
         maxs = [bmodel.maxes.x + origin[0], bmodel.maxes.y + origin[1], bmodel.maxes.z + origin[2]]
         found.append(describe_ladder(i, ent["classname"], mins, maxs))
     return found
+
+
+def _hammer_id(value: object) -> int | None:
+    """The `hammerid` key of an entity, or None when it has none or it is not a whole number."""
+    try:
+        return int(str(value))
+    except ValueError:
+        return None
 
 
 def read_items(bsp_path: Path) -> list[dict[str, Any]]:
@@ -307,6 +316,7 @@ def read_items(bsp_path: Path) -> list[dict[str, Any]]:
                 "origin": [round(c, 3) for c in origin],
                 "bounds": {"mins": [round(c, 3) for c in bounds[0]], "maxs": [round(c, 3) for c in bounds[1]]},
                 "_bounds": bounds,
+                "_hammerid": _hammer_id(kv.get("hammerid")),
                 **detail,
             }
         )

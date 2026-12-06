@@ -195,6 +195,8 @@ class SimDoor:
     closed: bool  # the state at round start; breakables are intact
     # Connected area pairs (lower id first) whose centre-to-centre line crosses the box.
     crossings: tuple[tuple[int, int], ...]
+    # The entity's `hammerid` key, which the puppet plugin also reads; None when the entity has none.
+    hammerid: int | None = None
 
 
 @dataclass(frozen=True)
@@ -654,6 +656,7 @@ def read_doors(bsp_path: Path, nav: NavMesh) -> tuple[SimDoor, ...]:
                 locked=bool(item["locked"]) if is_door else False,
                 closed=not item["starts_open"] if is_door else True,
                 crossings=tuple((a, b) for a, b in crossing_connections(nav, (low, high))),
+                hammerid=item["_hammerid"],
             )
         )
     return tuple(sorted(found, key=lambda d: d.entity))
@@ -824,6 +827,7 @@ def sim_map_document(sim: SimMap) -> dict[str, object]:
                 "locked": d.locked,
                 "closed": d.closed,
                 "crossings": [list(c) for c in d.crossings],
+                **({} if d.hammerid is None else {"hammerid": d.hammerid}),
             }
             for d in sim.doors
         ],
@@ -973,6 +977,7 @@ def read_sim_map(path: Path, bsp_path: Path | None = None) -> SimMap:
                 d["locked"],
                 d["closed"],
                 tuple((c[0], c[1]) for c in d["crossings"]),
+                d.get("hammerid"),
             )
             for d in doc.get("doors", [])
         )
