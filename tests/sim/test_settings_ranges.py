@@ -10,6 +10,7 @@ from mapgen.sim.settings import (
     ROUND_SERVER,
     SETTING_RANGES,
     SETTING_SWITCHES,
+    SettingRange,
     SettingsError,
     sample_settings,
     setting_points,
@@ -57,3 +58,39 @@ def test_sweep_points_are_the_ends_and_the_centre(name: str) -> None:
 def test_unknown_setting_is_refused() -> None:
     with pytest.raises(SettingsError):
         setting_points("nope")
+
+
+# Ends read from the owner's cfgs, the stock playlists and the server library: (low, high).
+SOURCED_ENDS = {
+    "counterattack_duration": (40.0, 150.0),
+    "counterattack_duration_finale": (120.0, 180.0),
+    "speedup_rate": (None, 0.33),
+    "capture_time": (15.0, None),
+    "wave_dpr_attackers": (0.1, None),
+    "wave_count_attackers": (5, None),
+    "round_time": (210.0, None),
+}
+
+
+@pytest.mark.parametrize("name", sorted(SOURCED_ENDS))
+def test_sourced_ends_match_the_files(name: str) -> None:
+    low, high = SOURCED_ENDS[name]
+    r = SETTING_RANGES[name]
+    if low is not None:
+        assert r.low == low
+        assert not r.low_from.startswith("estimate")
+    if high is not None:
+        assert r.high == high
+        assert not r.high_from.startswith("estimate")
+
+
+@pytest.mark.parametrize("name", sorted(SETTING_RANGES))
+def test_every_end_names_its_source(name: str) -> None:
+    r = SETTING_RANGES[name]
+    assert r.low_from.strip()
+    assert r.high_from.strip()
+
+
+def test_a_range_without_a_source_is_refused() -> None:
+    with pytest.raises(SettingsError):
+        SettingRange(1.0, 2.0, 3.0, "", "estimate")
