@@ -45,6 +45,8 @@ SERVER = """
         run = "pickup"
     elif "mapgen_puppet_measure_aim_range" in cfg:
         run = "aim-range"
+    elif 'mapgen_puppet_measure_steps "ladder,' in cfg:
+        run = "ladder"
     elif "mapgen_puppet_measure_wall " in cfg:
         run = "aim"
     elif 'mapgen_puppet_measure_weapons "weapon_m590' in cfg:
@@ -224,6 +226,7 @@ RUNS: dict[str, Any] = {
         _step("pickup", "weapon_ump45"),
         f"{STAMP} measure_done uid=2 tries=1",
     ],
+    "ladder": [f"{STAMP} measure crouch map={MAP} uid=2 eye=44.00", _step("crouch"), DONE],
 }
 
 
@@ -241,6 +244,7 @@ def test_every_run_plays_with_its_settings_and_the_results_hold_every_run(tmp_pa
         "aim",
         "aim-range",
         "grenade",
+        "ladder",
         "fire-control",
         "pickup",
     ]
@@ -254,10 +258,19 @@ def test_every_run_plays_with_its_settings_and_the_results_hold_every_run(tmp_pa
     assert "mapgen_puppet_count 2" in seen["grenade"]
     assert "mapgen_puppet_count 2" in seen["pickup"]
     assert 'mapgen_puppet_measure_steps "pickup,pickup_load,drop_life,drop_limit"' in seen["pickup"]
+    assert 'mapgen_puppet_measure_steps "ladder,ladder_exit,crouch,crouch_gap"' in seen["ladder"]
     measure = json.loads((folder / "measure.json").read_text())
     assert measure["jump_apex"]["value"] == 49.75
     assert measure["fire_control"]["shots_in_line"] == 0
-    assert [s["name"] for s in measure["steps"]] == ["fire_control", "grenade", "jump", "pickup", "reload_tactical"]
+    assert [s["name"] for s in measure["steps"]] == [
+        "crouch",
+        "fire_control",
+        "grenade",
+        "jump",
+        "pickup",
+        "reload_tactical",
+    ]
+    assert measure["crouch_eye"] == {"value": 44.0, "tries": 1}
     assert [(p["weapon"], p["picked"]) for p in measure["pickup"]] == [("weapon_ump45", "yes")]
     assert [(g["weapon"], g["distance"]) for g in measure["grenade"]] == [("weapon_m67", 812.5)]
     # measure-2's bullet along +x at view yaw 90 is not part of the aim result.
@@ -281,6 +294,7 @@ def test_each_lane_plays_on_its_own_round_server(tmp_path: Path) -> None:
         "aim": "27017",
         "aim-range": "27017",
         "grenade": "27018",
+        "ladder": "27018",
         "fire-control": "27019",
         "pickup": "27019",
     }
@@ -353,6 +367,7 @@ def test_a_run_that_crashes_fails_only_itself(tmp_path: Path) -> None:
         "aim-range": "ok",
         "fire-control": "ok",
         "grenade": "ok",
+        "ladder": "ok",
         "pickup": "ok",
     }
     measure = json.loads((folder / "measure.json").read_text())

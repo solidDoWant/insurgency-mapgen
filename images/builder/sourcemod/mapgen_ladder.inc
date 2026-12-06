@@ -1,0 +1,504 @@
+// The ladder and crouch tries of the measurement mode (mapgen_measure.inc). The line format is the
+// contract with mapgen.build.measure (docs/dev/puppet-protocol.md, "Measurement lines").
+//
+// The ladder of fixture_measure (tests/fixtures/src) has a station measure_ladder_foot on the floor in
+// front of it and a station measure_ladder_top on the platform behind its top. The player is on the
+// ladder while its move type is MOVETYPE_LADDER.
+//
+// - ladder: an up try walks from the foot toward the top station with the view MEASURE_LADDER_PITCH
+//   degrees up and climbs until it stands on the platform; a down try walks from the top toward the foot
+//   with the view as far down and climbs down. A down try that stops moving on the ladder (its feet are
+//   on the floor) steps back off it. The mount is the time from the start of the walk until the player
+//   is on the ladder, the climb from then until it leaves the ladder (a down try: until its last move
+//   down) and the dismount from leaving the ladder until it stands on the floor. The last try of each
+//   direction also tests fire and aim halfway up: it stops, holds the aim input for
+//   MEASURE_LADDER_AIM_SECONDS, then taps fire once and counts the rounds the clip lost. It is in iron
+//   sights when bit 0x1 of m_iPlayerFlags is set: CINSWeapon::InIronsights reads that bit of
+//   CINSPlayer::GetPlayerFlags. The pause is taken out of the climb time.
+// - ladder_exit: from the foot, the puppet climbs MEASURE_LADDER_EXIT_RISE units, stops, and presses
+//   jump for one command or holds crouch. It watches MEASURE_LADDER_EXIT_WATCH seconds whether the player
+//   leaves the ladder and the fastest fall after the input.
+// - crouch: the puppet holds crouch at measure_ladder_foot and reads its eye height once it has stood
+//   crouched for MEASURE_CROUCH_STILL seconds.
+// - crouch_gap: each lane of the low gaps has a station measure_gap_<height> west of the block, facing
+//   it, and measure_gap_<height>_far east of it. For each stance (STANCE_NAMES), from the highest gap
+//   down, the puppet settles in the stance and moves forward. It passed when it reaches
+//   MEASURE_GAP_ARRIVE units short of the far point, and the gap blocked it when it made no headway for
+//   MEASURE_GAP_STALL seconds. The first blocked gap ends the stance's tries: every lower gap blocks too.
+//
+// tug2's only ladder code is smlib's Client_IsOnLadder, which compares the move type with
+// MOVETYPE_LADDER as these tries do; it has no crouch or hull code.
+
+#define MEASURE_LADDER_UP 0
+#define MEASURE_LADDER_DOWN 1
+#define MEASURE_LADDER_TRIES 3
+#define MEASURE_LADDER_EXIT_JUMP 0
+#define MEASURE_LADDER_EXIT_CROUCH 1
+#define MEASURE_LADDER_EXIT_TRIES 2
+#define MEASURE_CROUCH_TRIES 3
+// The view pitch while climbing: up for an up try, down for a down try.
+#define MEASURE_LADDER_PITCH 45.0
+// A try that is not on the ladder this long after the start of its walk does not reach it.
+#define MEASURE_LADDER_MOUNT_WAIT 5.0
+// A climb that has not moved this long has come to the end of the ladder.
+#define MEASURE_LADDER_STALL 0.5
+// The longest a ladder try watches after the mount.
+#define MEASURE_LADDER_WATCH 20.0
+// How far up a test try stops for its fire and aim, and an exit try for its input.
+#define MEASURE_LADDER_TEST_RISE 64.0
+#define MEASURE_LADDER_EXIT_RISE 64.0
+#define MEASURE_LADDER_AIM_SECONDS 1.0
+// The time from the tap of fire until the clip shows the shot.
+#define MEASURE_LADDER_FIRE_SECONDS 0.5
+#define MEASURE_LADDER_EXIT_WATCH 2.0
+// The reader's highest speed.
+#define MEASURE_LADDER_MAX_SPEED 999.0
+// The iron-sights bit of m_iPlayerFlags (CINSPlayer::GetPlayerFlags, read by CINSWeapon::InIronsights).
+#define MEASURE_IRONSIGHTS_FLAG 0x1
+#define MEASURE_CROUCH_STILL 1.0
+#define MEASURE_CROUCH_WAIT 5.0
+// The highest gap height the tries look for a station of.
+#define MEASURE_GAP_MAX 128
+#define MEASURE_GAP_ARRIVE 16.0
+#define MEASURE_GAP_STALL 1.5
+#define MEASURE_GAP_WATCH 15.0
+// Headway smaller than this, in units, is no headway.
+#define MEASURE_GAP_HEADWAY 1.0
+
+char MEASURE_LADDER_DIRECTIONS[][] = {"up", "down"};
+char MEASURE_LADDER_EXITS[][] = {"jump", "crouch"};
+
+// The other station of each ladder try (the top for an up try) and the far point of each gap try.
+float g_tryFar[MEASURE_MAX_TRIES][3];
+// Whether a ladder try tests fire and aim.
+bool g_tryLadderTest[MEASURE_MAX_TRIES];
+// The stances whose gap tries met a gap that blocked them.
+bool g_gapBlocked[3];
+
+// The running ladder try: the game times of the mount, of the leaving and of the last move along the
+// ladder (-1 before each), the height at the mount, the lowest and highest height and eye height on the
+// ladder, and the pause of a test.
+float g_ladderMountAt = -1.0;
+float g_ladderLeftAt = -1.0;
+float g_ladderMovedAt = -1.0;
+float g_ladderMountZ = 0.0;
+float g_ladderLeftZ = 0.0;
+float g_ladderLowZ = 0.0;
+float g_ladderHighZ = 0.0;
+float g_ladderEyeLow = 0.0;
+float g_ladderEyeHigh = 0.0;
+float g_ladderPauseAt = -1.0;
+float g_ladderPaused = 0.0;
+int g_ladderShots = -1;
+int g_ladderAim = -1;
+int g_ladderClip = -1;
+float g_ladderFireAt = -1.0;
+bool g_ladderBack = false;
+// The running exit try: the time of the input (-1 before it), whether the player left the ladder and the
+// fastest fall after the input.
+float g_exitInputAt = -1.0;
+bool g_exitLeft = false;
+float g_exitSpeed = 0.0;
+// The running gap try: the farthest x and when the try last made headway.
+float g_gapBestX = 0.0;
+float g_gapHeadwayAt = 0.0;
+
+// Whether `kind` is a ladder or crouch try.
+bool LadderKind(int kind)
+{
+    return kind == MEASURE_LADDER || kind == MEASURE_LADDER_EXIT || kind == MEASURE_CROUCH || kind == MEASURE_CROUCH_GAP;
+}
+
+// The stance a crouch or gap try settles in, -1 for a try of another kind.
+int LadderStance(int t)
+{
+    if (g_tryKind[t] == MEASURE_CROUCH)
+    {
+        return 1;
+    }
+    if (g_tryKind[t] == MEASURE_CROUCH_GAP)
+    {
+        return g_tryVariant[t];
+    }
+    return -1;
+}
+
+void LadderAddOne(int kind, const float station[3], const float far[3], int height, int input, bool test)
+{
+    int before = g_measureTries;
+    MeasureAdd(kind, station, height, input, "");
+    if (g_measureTries > before)
+    {
+        g_tryFar[before] = far;
+        g_tryLadderTest[before] = test;
+    }
+}
+
+// The ladder tries, the exit tries and the crouch tries at the ladder's stations, then the gap tries of
+// every lane with both stations, from the highest gap down, for each stance.
+void LadderAddTries()
+{
+    float foot[3];
+    float top[3];
+    if (MeasureStation("measure_ladder_foot", foot) && MeasureStation("measure_ladder_top", top))
+    {
+        for (int i = 0; i < MEASURE_LADDER_TRIES; i++)
+        {
+            LadderAddOne(MEASURE_LADDER, foot, top, 0, MEASURE_LADDER_UP, i == MEASURE_LADDER_TRIES - 1);
+        }
+        for (int i = 0; i < MEASURE_LADDER_TRIES; i++)
+        {
+            LadderAddOne(MEASURE_LADDER, top, foot, 0, MEASURE_LADDER_DOWN, i == MEASURE_LADDER_TRIES - 1);
+        }
+        for (int input = MEASURE_LADDER_EXIT_JUMP; input <= MEASURE_LADDER_EXIT_CROUCH; input++)
+        {
+            for (int i = 0; i < MEASURE_LADDER_EXIT_TRIES; i++)
+            {
+                LadderAddOne(MEASURE_LADDER_EXIT, foot, top, 0, input, false);
+            }
+        }
+        for (int i = 0; i < MEASURE_CROUCH_TRIES; i++)
+        {
+            LadderAddOne(MEASURE_CROUCH, foot, top, 0, 1, false);
+        }
+    }
+    char name[64];
+    float station[3];
+    float far[3];
+    for (int stance = 0; stance < sizeof(STANCE_NAMES); stance++)
+    {
+        g_gapBlocked[stance] = false;
+        for (int height = MEASURE_GAP_MAX; height > 0; height--)
+        {
+            Format(name, sizeof(name), "measure_gap_%d", height);
+            if (!MeasureStation(name, station))
+            {
+                continue;
+            }
+            Format(name, sizeof(name), "measure_gap_%d_far", height);
+            if (MeasureStation(name, far))
+            {
+                LadderAddOne(MEASURE_CROUCH_GAP, station, far, height, stance, false);
+            }
+        }
+    }
+}
+
+// Whether try `t` is a gap try of a stance that a higher gap already blocked, so it need not run.
+bool LadderGapSkipped(int t)
+{
+    return g_tryKind[t] == MEASURE_CROUCH_GAP && g_gapBlocked[g_tryVariant[t]];
+}
+
+// The stance buttons of a crouch or gap try.
+int LadderStanceButtons(int client, int t)
+{
+    int stance = LadderStance(t);
+    return stance < 0 ? 0 : MeasureWallStance(client, stance);
+}
+
+// The view of a ladder try: toward its other station, pitched up or down for the climb.
+void LadderView(float angles[3])
+{
+    int t = g_measureTry;
+    if (g_tryKind[t] != MEASURE_LADDER && g_tryKind[t] != MEASURE_LADDER_EXIT)
+    {
+        return;
+    }
+    float toward[3];
+    float view[3];
+    SubtractVectors(g_tryFar[t], g_tryStation[t], toward);
+    toward[2] = 0.0;
+    GetVectorAngles(toward, view);
+    angles[1] = view[1];
+    bool down = g_tryKind[t] == MEASURE_LADDER && g_tryVariant[t] == MEASURE_LADDER_DOWN;
+    angles[0] = down ? MEASURE_LADDER_PITCH : -MEASURE_LADDER_PITCH;
+}
+
+// Clears the running try's state; a try starts off any ladder.
+void LadderPrepare(int client)
+{
+    if (GetEntityMoveType(client) == MOVETYPE_LADDER)
+    {
+        SetEntityMoveType(client, MOVETYPE_WALK);
+    }
+    g_ladderMountAt = -1.0;
+    g_ladderLeftAt = -1.0;
+    g_ladderMovedAt = -1.0;
+    g_ladderPauseAt = -1.0;
+    g_ladderPaused = 0.0;
+    g_ladderShots = -1;
+    g_ladderAim = -1;
+    g_ladderClip = -1;
+    g_ladderFireAt = -1.0;
+    g_ladderBack = false;
+    g_exitInputAt = -1.0;
+    g_exitLeft = false;
+    g_exitSpeed = 0.0;
+}
+
+// One command of a ladder, exit, crouch or gap try that acts.
+void LadderAct(int client, int &buttons, float vel[3], float now, const float origin[3], const char[] map, int uid)
+{
+    int kind = g_tryKind[g_measureTry];
+    if (kind == MEASURE_CROUCH)
+    {
+        CrouchAct(client, buttons, now, map, uid);
+    }
+    else if (kind == MEASURE_CROUCH_GAP)
+    {
+        GapAct(client, buttons, vel, now, origin, map, uid);
+    }
+    else
+    {
+        ClimbAct(client, buttons, vel, now, origin, map, uid);
+    }
+}
+
+// The clip of the active weapon, -1 without one.
+int LadderClip(int client)
+{
+    int weapon = GetEntPropEnt(client, Prop_Send, "m_hActiveWeapon");
+    return weapon <= 0 ? -1 : MeasureClip(weapon);
+}
+
+// The climb of a ladder or exit try: the walk to the ladder, the climb, the test or the input, and the
+// step off the ladder.
+void ClimbAct(int client, int &buttons, float vel[3], float now, const float origin[3], const char[] map, int uid)
+{
+    int t = g_measureTry;
+    bool exitTry = g_tryKind[t] == MEASURE_LADDER_EXIT;
+    bool down = !exitTry && g_tryVariant[t] == MEASURE_LADDER_DOWN;
+    bool onLadder = GetEntityMoveType(client) == MOVETYPE_LADDER;
+    bool onGround = (GetEntityFlags(client) & FL_ONGROUND) != 0;
+    if (g_ladderMountAt < 0.0)
+    {
+        if (!onLadder)
+        {
+            if (now - g_measureSince >= MEASURE_LADDER_MOUNT_WAIT)
+            {
+                MeasureFail(client, "ladder_unmounted");
+                return;
+            }
+            vel[0] = MOVE_INPUT;
+            buttons |= INS_FORWARD;
+            return;
+        }
+        g_ladderMountAt = now;
+        g_ladderMovedAt = now;
+        g_ladderMountZ = origin[2];
+        g_ladderLowZ = origin[2];
+        g_ladderHighZ = origin[2];
+        g_ladderEyeLow = MeasureEyeHeight(client);
+        g_ladderEyeHigh = g_ladderEyeLow;
+    }
+    if (now - g_ladderMountAt >= MEASURE_LADDER_WATCH)
+    {
+        MeasureFail(client, "ladder_timeout");
+        return;
+    }
+    if (exitTry)
+    {
+        ExitAct(client, buttons, vel, now, origin, onLadder, onGround, map, uid);
+        return;
+    }
+    if (onLadder && g_ladderLeftAt < 0.0)
+    {
+        float eye = MeasureEyeHeight(client);
+        g_ladderEyeLow = eye < g_ladderEyeLow ? eye : g_ladderEyeLow;
+        g_ladderEyeHigh = eye > g_ladderEyeHigh ? eye : g_ladderEyeHigh;
+        if (origin[2] < g_ladderLowZ - 0.5 || origin[2] > g_ladderHighZ + 0.5)
+        {
+            g_ladderMovedAt = now;
+        }
+        g_ladderLowZ = origin[2] < g_ladderLowZ ? origin[2] : g_ladderLowZ;
+        g_ladderHighZ = origin[2] > g_ladderHighZ ? origin[2] : g_ladderHighZ;
+        float risen = down ? g_ladderMountZ - origin[2] : origin[2] - g_ladderMountZ;
+        if (g_tryLadderTest[t] && g_ladderShots < 0 && risen >= MEASURE_LADDER_TEST_RISE)
+        {
+            // The test pause: stop, aim, then tap fire once and count the rounds.
+            if (g_ladderPauseAt < 0.0)
+            {
+                g_ladderPauseAt = now;
+                g_ladderAim = 0;
+            }
+            if (now - g_ladderPauseAt < MEASURE_LADDER_AIM_SECONDS)
+            {
+                buttons |= INS_AIM;
+                if ((GetEntProp(client, Prop_Send, "m_iPlayerFlags") & MEASURE_IRONSIGHTS_FLAG) != 0)
+                {
+                    g_ladderAim = 1;
+                }
+                return;
+            }
+            if (g_ladderFireAt < 0.0)
+            {
+                g_ladderClip = LadderClip(client);
+                g_ladderFireAt = now;
+                buttons |= INS_ATTACK1;
+                return;
+            }
+            if (now - g_ladderFireAt < MEASURE_LADDER_FIRE_SECONDS)
+            {
+                return;
+            }
+            int clip = LadderClip(client);
+            g_ladderShots = g_ladderClip < 0 || clip < 0 ? 0 : g_ladderClip - clip;
+            g_ladderPaused = now - g_ladderPauseAt;
+            g_ladderMovedAt = now;
+            return;
+        }
+        if (down && now - g_ladderMovedAt >= MEASURE_LADDER_STALL)
+        {
+            // The feet are on the floor: step back off the ladder.
+            g_ladderBack = true;
+        }
+        else if (!down && now - g_ladderMovedAt >= MEASURE_LADDER_STALL * 3.0)
+        {
+            MeasureFail(client, "ladder_stuck");
+            return;
+        }
+        if (g_ladderBack)
+        {
+            vel[0] = -MOVE_INPUT;
+            buttons |= INS_BACKWARD;
+        }
+        else
+        {
+            vel[0] = MOVE_INPUT;
+            buttons |= INS_FORWARD;
+        }
+        return;
+    }
+    if (g_ladderLeftAt < 0.0)
+    {
+        g_ladderLeftAt = now;
+        g_ladderLeftZ = origin[2];
+        if (!down)
+        {
+            g_ladderMovedAt = now;
+        }
+    }
+    if (!onGround)
+    {
+        // Up: forward carries the player onto the platform.
+        if (!down)
+        {
+            vel[0] = MOVE_INPUT;
+            buttons |= INS_FORWARD;
+        }
+        return;
+    }
+    float height = down ? g_ladderMountZ - g_ladderLowZ : g_ladderLeftZ - g_ladderMountZ;
+    float seconds = g_ladderMovedAt - g_ladderMountAt - g_ladderPaused;
+    if (height <= 0.0 || seconds <= 0.0)
+    {
+        MeasureFail(client, "ladder_no_climb");
+        return;
+    }
+    LogToGame("mapgen_puppet measure ladder map=%s uid=%d direction=%s height=%.1f seconds=%.3f mount=%.3f dismount=%.3f eye_low=%.2f eye_high=%.2f shots=%d aim=%d",
+        map, uid, MEASURE_LADDER_DIRECTIONS[g_tryVariant[t]], height, seconds, g_ladderMountAt - g_measureSince,
+        now - g_ladderLeftAt, g_ladderEyeLow, g_ladderEyeHigh, g_ladderShots, g_ladderAim);
+    MeasureNext(client);
+}
+
+// An exit try once on the ladder: the climb to the input's height, the input and the watch after it.
+void ExitAct(int client, int &buttons, float vel[3], float now, const float origin[3], bool onLadder, bool onGround,
+    const char[] map, int uid)
+{
+    int t = g_measureTry;
+    if (g_exitInputAt < 0.0)
+    {
+        if (!onLadder)
+        {
+            MeasureFail(client, "ladder_left");
+            return;
+        }
+        if (origin[2] - g_ladderMountZ < MEASURE_LADDER_EXIT_RISE)
+        {
+            vel[0] = MOVE_INPUT;
+            buttons |= INS_FORWARD;
+            return;
+        }
+        // Stopped on the ladder: the input comes in the next command, so jump is a rising edge.
+        g_exitInputAt = now;
+        return;
+    }
+    if (g_tryVariant[t] == MEASURE_LADDER_EXIT_CROUCH || g_measureStep == 0)
+    {
+        buttons |= g_tryVariant[t] == MEASURE_LADDER_EXIT_CROUCH ? INS_DUCK : INS_JUMP;
+        g_measureStep = 1;
+    }
+    g_exitLeft = g_exitLeft || !onLadder;
+    float velocity[3];
+    GetEntPropVector(client, Prop_Data, "m_vecAbsVelocity", velocity);
+    float fall = -velocity[2];
+    if (fall > g_exitSpeed)
+    {
+        g_exitSpeed = fall > MEASURE_LADDER_MAX_SPEED ? MEASURE_LADDER_MAX_SPEED : fall;
+    }
+    if (now - g_exitInputAt < MEASURE_LADDER_EXIT_WATCH && !(g_exitLeft && onGround))
+    {
+        return;
+    }
+    LogToGame("mapgen_puppet measure ladder_exit map=%s uid=%d input=%s left=%d speed=%.1f",
+        map, uid, MEASURE_LADDER_EXITS[g_tryVariant[t]], g_exitLeft ? 1 : 0, g_exitSpeed);
+    MeasureNext(client);
+}
+
+// A crouch try: holds crouch (the stance buttons) and reads the eye height once still.
+void CrouchAct(int client, int &buttons, float now, const char[] map, int uid)
+{
+    buttons |= LadderStanceButtons(client, g_measureTry);
+    if (now - g_measureSince < MEASURE_CROUCH_STILL)
+    {
+        return;
+    }
+    if (GetEntProp(client, Prop_Send, "m_iCurrentStance") != 1)
+    {
+        MeasureFail(client, "stance");
+        return;
+    }
+    LogToGame("mapgen_puppet measure crouch map=%s uid=%d eye=%.2f", map, uid, MeasureEyeHeight(client));
+    MeasureNext(client);
+}
+
+// A gap try: moves forward in its stance until it reaches the far point or makes no headway.
+void GapAct(int client, int &buttons, float vel[3], float now, const float origin[3], const char[] map, int uid)
+{
+    int t = g_measureTry;
+    int stance = g_tryVariant[t];
+    buttons |= LadderStanceButtons(client, t);
+    if (GetEntProp(client, Prop_Send, "m_iCurrentStance") != stance)
+    {
+        MeasureFail(client, "stance");
+        return;
+    }
+    if (g_measureStep == 0)
+    {
+        // The settle is over: headway counts from here.
+        g_gapBestX = origin[0];
+        g_gapHeadwayAt = now;
+        g_measureStep = 1;
+    }
+    if (origin[0] > g_gapBestX + MEASURE_GAP_HEADWAY)
+    {
+        g_gapBestX = origin[0];
+        g_gapHeadwayAt = now;
+    }
+    bool passed = origin[0] >= g_tryFar[t][0] - MEASURE_GAP_ARRIVE;
+    bool blocked = now - g_gapHeadwayAt >= MEASURE_GAP_STALL || now - g_measureSince >= MEASURE_GAP_WATCH;
+    if (passed || blocked)
+    {
+        LogToGame("mapgen_puppet measure crouch_gap map=%s uid=%d stance=%d gap=%d passed=%d",
+            map, uid, stance, g_tryHeight[t], passed ? 1 : 0);
+        if (!passed)
+        {
+            g_gapBlocked[stance] = true;
+        }
+        MeasureNext(client);
+        return;
+    }
+    vel[0] = MOVE_INPUT;
+    buttons |= INS_FORWARD;
+}

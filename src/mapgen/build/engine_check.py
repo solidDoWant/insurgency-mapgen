@@ -16,6 +16,8 @@ play at the same time (a lane plays its runs one after the other):
   drop on death. A death try needs a teammate next to the body, so the run starts two puppets.
 - ``pickup``: the pickup and drop steps (``PICKUP_STEPS``)
   of ``PICKUP_ITEMS``. A teammate puppet dies with each item, so the run also starts two puppets.
+- ``ladder``, after ``grenade`` on its round server: the ladder and crouch steps (``LADDER_STEPS``),
+  with the kit of ``aim_range_weapon``.
 
 The aim-distance test (``mapgen_puppet_measure_aim_range``) checks the brain's aim rule in the engine.
 The check draws ``AIM_RANGE_SHOTS`` aim offsets for each wall distance of ``AIM_RANGE_DISTANCES`` with
@@ -114,8 +116,20 @@ PICKUP_LIFE = ("weapon_m4a1", "weapon_m67")
 PICKUP_CARRIED = ("weapon_m249", "weapon_m4a1", "weapon_ump45")
 # The pickup tries need a teammate puppet to die with the item.
 PICKUP_PUPPETS = 2
+# The climbs, the exits and the crouches at the ladder and the low gaps; they need no weapon of their own.
+LADDER_RUN = "ladder"
+LADDER_STEPS = ("ladder", "ladder_exit", "crouch", "crouch_gap")
 # Every run name a plan can hold; the build service serves only the files of these runs.
-RUN_NAMES = ("measure-1", "measure-2", AIM_RUN, AIM_RANGE_RUN, FIRE_CONTROL_RUN, GRENADE_RUN, PICKUP_RUN)
+RUN_NAMES = (
+    "measure-1",
+    "measure-2",
+    AIM_RUN,
+    AIM_RANGE_RUN,
+    FIRE_CONTROL_RUN,
+    GRENADE_RUN,
+    PICKUP_RUN,
+    LADDER_RUN,
+)
 # The plugin's last line of every run, the fire-control test's included, whether it passed or failed.
 MEASURE_END = "mapgen_puppet measure_done "
 # The line the plugin writes when a step ends, whatever its status.
@@ -155,6 +169,12 @@ STEP_COST_SECONDS = {
     "door_shot": 20,
     # Not yet measured: 8 tries, each a respawn, a settle and a few shots or up to 15 game seconds of blast steps.
     "breakable": 24,
+    # Measured: the game seconds of each step in a build-service run over the timescale (ladder 28,
+    # ladder_exit 16, crouch 12, crouch_gap 100 for 24 gap tries).
+    "ladder": 7,
+    "ladder_exit": 4,
+    "crouch": 3,
+    "crouch_gap": 25,
 }
 # The reloads and the slide of a sniper or a shotgun take longer: they reload one round at a time.
 CLASS_SCALE = {"sniper": 1.4, "shotgun": 1.4}
@@ -384,7 +404,9 @@ def plan(weapons: Mapping[str, str], slots: Mapping[str, tuple[int, int]] | None
     # fire-control 78 s and pickup 195 s) in about equal parts; aim, aim-distance and fire-control on one
     # server would be the longest lane of the check by far.
     lanes.append([aim, aim_range])
-    lanes.append([grenade])
+    # The ladder run follows the grenade run, which leaves that lane shorter than the measurement lanes.
+    ladder = _measure_run(LADDER_RUN, LADDER_STEPS, [aim_range_weapon(weapons)], names, slots)
+    lanes.append([grenade, ladder])
     lanes.append([fire_control, pickup])
     return lanes
 
@@ -405,6 +427,8 @@ def planned_seconds(lane: Sequence[EngineRun], weapons: Mapping[str, str]) -> fl
             total += GRENADE_SECONDS
         elif run.name == PICKUP_RUN:
             total += PICKUP_SECONDS
+        elif run.name == LADDER_RUN:
+            total += sum(STEP_COST_SECONDS[step] for step in LADDER_STEPS)
         else:
             steps = convars["mapgen_puppet_measure_steps"].split(",")
             total += sum(STEP_COST_SECONDS[step] for step in steps if step not in WEAPON_STEPS)
