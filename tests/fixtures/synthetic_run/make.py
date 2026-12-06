@@ -187,7 +187,13 @@ def write(folder: Path) -> None:
         (folder / sub).mkdir(parents=True, exist_ok=True)
 
     def dump(path: Path, data: object) -> None:
-        path.write_text(json.dumps(data, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+        compact = ".full." in path.name
+        text = (
+            json.dumps(data, sort_keys=True, separators=(",", ":"))
+            if compact
+            else json.dumps(data, indent=1, sort_keys=True)
+        )
+        path.write_text(text + "\n", encoding="utf-8")
 
     dump(folder / "curriculum.json", curriculum_json(stages))
     dump(
