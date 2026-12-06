@@ -11,6 +11,7 @@ Usage:
   python3 -m tests.ci.result_cache filter DIR FILE...  print the files DIR holds no passing key for
   python3 -m tests.ci.result_cache record DIR FILE...  save the keys of the files (they passed)
   python3 -m tests.ci.result_cache workers FILE...     print how many pytest workers the files need
+                                                       (at most MAPGEN_MAX_PYTEST_WORKERS when set)
   python3 -m tests.ci.result_cache inputs ROOT FILE... print, as JSON, the files each test file's key
                                                        covers in the checkout at ROOT
 
@@ -20,6 +21,7 @@ Usage:
 import functools
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -138,7 +140,9 @@ def main(argv: list[str]) -> int:
         if run:
             print("\n".join(run))
     elif command == "workers":
-        print(st.workers(st.count_tests(argv[1:])))
+        # A master run starts every test stage at once in one pod, so it caps each stage's workers.
+        limit = int(os.environ.get("MAPGEN_MAX_PYTEST_WORKERS") or st.MAX_WORKERS)
+        print(st.workers(st.count_tests(argv[1:]), limit))
     elif command == "inputs" and len(argv) >= 2:
         # Another checkout (a past commit) is read with this checkout's code.
         sc.ROOT = Path(argv[1]).resolve()

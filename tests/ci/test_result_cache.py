@@ -120,3 +120,17 @@ def test_inputs_lists_the_closure_the_named_data_and_the_lock_file_of_another_ch
             ]
         )
     }
+
+
+@pytest.mark.parametrize(("limit", "expected"), [(None, "4"), ("2", "2"), ("1", "1")])
+def test_the_workers_command_honours_the_worker_limit_of_the_environment(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], limit: str | None, expected: str
+) -> None:
+    # Enough tests that, without a limit, the command asks for the most workers.
+    monkeypatch.setattr(st, "count_tests", lambda entries: 5000)
+    if limit is None:
+        monkeypatch.delenv("MAPGEN_MAX_PYTEST_WORKERS", raising=False)
+    else:
+        monkeypatch.setenv("MAPGEN_MAX_PYTEST_WORKERS", limit)
+    rc.main(["workers", "tests/ci"])
+    assert capsys.readouterr().out.strip() == expected

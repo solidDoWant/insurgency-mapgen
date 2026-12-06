@@ -11,7 +11,7 @@ A pull request gets a short CI run, the fast lane. A push to `master` runs every
   - A deleted Python file selects the test files that name its module.
   - Tests that have their own stage (`SIM_TESTS`, `SOLVE_TESTS` and `SMOKE_TESTS` in the `Makefile`) are never selected.
 - Then the result cache removes the test files that already passed with the same inputs (below).
-- The pytest workers follow the selection: one per 100 tests, from 1 to 4 (`MAX_WORKERS` in `select_tests.py`).
+- The pytest workers follow the selection: one per 100 tests, from 1 to 4 (`MAX_WORKERS` in `select_tests.py`). A master run sets `MAPGEN_MAX_PYTEST_WORKERS=2` for the `unit` stage, because there all test stages run at the same time in one pod (see the memory comment in `ci.yaml`).
 - `sim`, `sim-2`, `sim-3`, `sim-4`, `sim-slow`, `sim-slow-2`, `sim-pipeline`, `solve` and `scripts` are skipped. Their `paths` in `ci.yaml` are directory globs (`src/**`, `tests/**`, `packages/**` and the dependency files), so a new test file never changes `ci.yaml`. `trace-package` and `chart` keep their `paths`.
 - The engine check gate runs as before, on a change to the puppet plugin.
 
