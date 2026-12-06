@@ -103,6 +103,11 @@ RUN rm -rf /opt/mapgen/lib/python3.12/site-packages/temporalio/bridge/sdk-core \
            /opt/mapgen/lib/python3.12/site-packages/temporalio/bridge/src \
            /opt/mapgen/lib/python3.12/site-packages/temporalio/bridge/Cargo.toml \
            /opt/mapgen/lib/python3.12/site-packages/temporalio/bridge/Cargo.lock
+# flax ships the Rust sources of its optional flaxlib extension (flaxlib_src/) with a Cargo.lock
+# that pins an old pyo3 crate. Scanners report that crate as if it were running code. Flax does not
+# import the folder, so it is removed; the import check proves flax still loads.
+RUN rm -rf /opt/mapgen/lib/python3.12/site-packages/flaxlib_src \
+ && /opt/mapgen/bin/python -c "import flax.linen, flax.serialization"
 
 FROM deps AS install
 
