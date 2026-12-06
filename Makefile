@@ -63,11 +63,9 @@ SIM_SLOW_1_TESTS := tests/sim/test_calibrate.py
 SIM_SLOW_2_TESTS := tests/sim/test_calibrate_fit.py
 # Half of the other simulator files run in a fourth stage (`sim-2`), so that each stage ends well before its limit.
 SIM_2_TESTS := tests/sim/test_play.py tests/sim/test_play_loop.py tests/sim/test_checkpoint.py tests/sim/test_jax_cache.py tests/sim/test_jax_scripted.py tests/sim/test_jax_layered.py tests/sim/test_bench_explosives.py
-# Two more groups leave `sim` (stages `sim-3` and `sim-4`), chosen by measured test time so that the three stages take about the same.
-SIM_3_TESTS := tests/sim/test_jaxcore.py tests/sim/test_level0exam.py tests/sim/test_render.py tests/generate/test_exploit_shadow.py tests/sim/test_screen.py
-SIM_4_TESTS := tests/sim/test_level0env.py tests/sim/test_jax_stock.py tests/sim/test_policy_levels.py tests/sim/test_jaxbatch.py tests/build/test_puppet_brain.py tests/sim/test_exploit.py tests/sim/test_sanity.py tests/sim/test_jax_ammo_estimate.py
-# A fifth group leaves `sim` (stage `sim-5`), because `sim` took over 900 s on master.
-SIM_5_TESTS := tests/sim/test_jax_event_history.py tests/sim/test_jax_guns.py tests/sim/test_jax_policies.py tests/sim/test_jax_racking.py tests/sim/test_jax_resupply.py tests/sim/test_jax_spread.py tests/sim/test_jaxplay.py tests/sim/test_level0_knobs.py tests/sim/test_level1_combat.py tests/sim/test_level1_stages.py tests/sim/test_level1env.py tests/sim/test_level1policy.py tests/sim/test_level2_sides.py tests/sim/test_level2_utility.py tests/sim/test_level2env.py tests/sim/test_level2exam.py tests/sim/test_level2stage.py tests/sim/test_level_skills.py tests/sim/test_grenadeexam.py tests/sim/test_explosive_use.py tests/sim/test_explosives.py tests/sim/test_batch_policy.py tests/sim/test_batch_reload_throw.py tests/sim/test_curriculum_run.py tests/sim/test_curriculum_trainer.py tests/sim/test_trainer.py tests/sim/test_movementexam.py tests/sim/test_positionalexam.py tests/sim/test_aimexam.py tests/sim/test_shootexam.py tests/sim/test_walks.py tests/sim/test_climbs.py tests/sim/test_doors.py
+# Two more groups leave `sim` (stages `sim-3` and `sim-4`). Each extra stage adds a pytest pool to the one pod, and a fifth sim stage ran its sidecar out of memory, so the files are spread over these.
+SIM_3_TESTS := tests/sim/test_jaxcore.py tests/sim/test_level0exam.py tests/sim/test_render.py tests/generate/test_exploit_shadow.py tests/sim/test_screen.py tests/sim/test_level2exam.py tests/sim/test_level2stage.py tests/sim/test_aimexam.py tests/sim/test_shootexam.py tests/sim/test_positionalexam.py tests/sim/test_movementexam.py tests/sim/test_walks.py tests/sim/test_climbs.py tests/sim/test_doors.py tests/sim/test_jax_event_history.py tests/sim/test_jax_guns.py tests/sim/test_jax_policies.py tests/sim/test_jax_racking.py tests/sim/test_jax_resupply.py tests/sim/test_jax_spread.py tests/sim/test_jaxplay.py
+SIM_4_TESTS := tests/sim/test_level0env.py tests/sim/test_jax_stock.py tests/sim/test_policy_levels.py tests/sim/test_jaxbatch.py tests/build/test_puppet_brain.py tests/sim/test_exploit.py tests/sim/test_sanity.py tests/sim/test_jax_ammo_estimate.py tests/sim/test_level2env.py tests/sim/test_level2_sides.py tests/sim/test_level2_utility.py tests/sim/test_curriculum_run.py tests/sim/test_curriculum_trainer.py tests/sim/test_trainer.py tests/sim/test_level0_knobs.py tests/sim/test_level1_combat.py tests/sim/test_level1_stages.py tests/sim/test_level1env.py tests/sim/test_level1policy.py tests/sim/test_level_skills.py tests/sim/test_grenadeexam.py tests/sim/test_explosive_use.py tests/sim/test_explosives.py tests/sim/test_batch_policy.py tests/sim/test_batch_reload_throw.py
 # The slow solver property tests run in their own stage (`solve`), in parallel with `unit`.
 SOLVE_TESTS := tests/generate/test_solvers.py tests/generate/test_held_territory.py
 # The whole-pipeline tests and the calibration smoke test run in a master-only stage that runs last (`sim-pipeline`).
@@ -75,7 +73,7 @@ SOLVE_TESTS := tests/generate/test_solvers.py tests/generate/test_held_territory
 SMOKE_TESTS := tests/smoke
 SIM_PIPELINE_TESTS := tests/sim/test_calibrate_grouped.py tests/sim/test_calibrate_pipeline.py tests/sim/test_suspect_runs.py tests/sim/test_calibrate_progress.py tests/sim/test_evolve.py tests/sim/test_calibrate_loss_terms.py tests/sim/test_confirm.py tests/sim/test_fit_noise.py tests/sim/test_xlaflags.py tests/sim/test_jax_buckets.py
 SPLIT_IGNORE := $(foreach t,$(SIM_TESTS) $(SOLVE_TESTS) $(SMOKE_TESTS),--ignore=$(t))
-SIM_FAST_IGNORE := $(foreach t,$(SIM_SLOW_TESTS) $(SIM_2_TESTS) $(SIM_3_TESTS) $(SIM_4_TESTS) $(SIM_5_TESTS) $(SIM_PIPELINE_TESTS),--ignore=$(t))
+SIM_FAST_IGNORE := $(foreach t,$(SIM_SLOW_TESTS) $(SIM_2_TESTS) $(SIM_3_TESTS) $(SIM_4_TESTS) $(SIM_PIPELINE_TESTS),--ignore=$(t))
 PYTEST_ARGS = -n $(PYTEST_WORKERS) --dist worksteal --timeout=$(TEST_TIMEOUT) -m "not corpus and not service and not real_run" --durations=10
 
 .PHONY: test-py
@@ -113,11 +111,6 @@ test-sim-3-py: ## Run the third group of JAX simulator test files (the CI `sim-3
 test-sim-4-py: ## Run the fourth group of JAX simulator test files (the CI `sim-4` stage).
 	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
 	./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) --dist loadgroup $(SIM_4_TESTS)
-
-.PHONY: test-sim-5-py
-test-sim-5-py: ## Run the fifth group of JAX simulator test files (the CI `sim-5` stage).
-	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
-	./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) --dist loadgroup $(SIM_5_TESTS)
 
 .PHONY: test-sim-pipeline-py
 test-sim-pipeline-py: ## Run the whole-pipeline JAX simulator tests and the calibration smoke test at the same time (the master-only CI `sim-pipeline` stage).
