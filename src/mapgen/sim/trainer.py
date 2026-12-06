@@ -1,33 +1,46 @@
-"""The trainer: a level-0 network warm-started by behaviour cloning, in a self-contained run folder.
+"""The trainer: the level-0 policy, warm-started by behaviour cloning and then trained with PPO, in a run folder.
 
-The payload is deliberately small so that a run is real but fast. The micro-scenario is a point agent that
-must reach a target in the plane. The scripted level-0 controller (`_scripted_jax`) steers it with a
-speed-limited proportional rule. The network (Flax, a small MLP) is trained with Optax (Adam) to give the
-same command from the target vector.
+The environment is the level-0 curriculum stage of `mapgen.sim.level0env`: one learning bot follows a
+route on a micro-map and shoots at a passive target, with skill knobs sampled per episode. The policy is
+small and reactive: a Flax MLP reads the current observation only (relative positions of the next
+waypoint, the route's point and the target, the view angles, the episode time and the knobs). It gives a
+Gaussian move offset and two Bernoulli choices, aim at the target and fire. A separate MLP head gives the
+value.
 
-Libraries: Flax for the network because it is the maintained, plain-pytree JAX network library and its
-`serialization` module writes the checkpoints; Optax for the optimiser, the standard JAX one. The device
-is whatever `jax.default_backend()` picks.
+Training has two parts, counted on one step axis:
+
+1. Steps 1 to `bc_steps`: behaviour cloning of `level0env.scripted_policy` on scripted episodes of the
+   training maps (mean squared error on the move offset, cross-entropy on the choices, and the value on
+   the scripted returns). The checkpoint at `bc_steps` is the warm start.
+2. Each later step is one PPO iteration: a batch of whole episodes played on the device (`lax.scan` over
+   `level0env.step`, no host transfer inside), then `ppo_epochs` full-batch updates.
+
+Libraries: Flax for the network and its `serialization` for the checkpoints; Optax (Adam, with gradient
+clipping) for the optimiser; rlax, DeepMind's maintained JAX RL library, for the PPO parts it covers (the
+clipped surrogate loss and generalized advantage estimation). The device is `jax.default_backend()`.
 
 The run folder holds everything needed to read the run, and the trainer writes nothing outside it:
 
     config.yaml            the run settings (the trainer never changes it)
     checkpoints/step-N.msgpack   parameters, optimiser state and step; resume starts from the last one
-    metrics.jsonl          one line per logged step: its loss
-    exams.json             the exam of each checkpoint, against the scripted controller and the start
-    replays/step-N.json    trajectories of the exam targets at each checkpoint
+    metrics.jsonl          one line per logged step: the losses, and for PPO the return and episode count
+    exams.json             the exam of each checkpoint on the training and the hold-out maps
+    replays/step-N.json    the exam episodes on the training maps at each checkpoint
 
 Every draw is a function of the seed and the step, and a checkpoint is written every `checkpoint_every`
-steps. A stopped run (SIGTERM, or `stop_after_steps`) saves a checkpoint first, and a resumed run gives the
-same files as an uninterrupted one.
+steps and at the warm start. A stopped run (SIGTERM, or `stop_after_steps`) saves a checkpoint first, and a
+resumed run gives the same files as an uninterrupted one. Wall-clock rates (episodes per minute) go to
+standard error, never into the run folder, so that the folder's bytes depend on the seed and config only.
 """
 
 from __future__ import annotations
 
 import json
+import math
 import signal
+import sys
 import threading
-from collections.abc import Callable
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
@@ -36,12 +49,17 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import optax
+import rlax
 from flax import linen, serialization
 from pydantic import BaseModel, ConfigDict, Field
 from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError
 
 from mapgen.analyze.output import dumps
+from mapgen.sim import level0env
+from mapgen.sim.jaxmotor import IntentArrays, idle_intents
+from mapgen.sim.level0env import TARGET, Level0Config, Observation
+from mapgen.sim.micromaps import SPACING
 
 CHECKPOINT_DIR: Final = "checkpoints"
 REPLAY_DIR: Final = "replays"
@@ -49,18 +67,18 @@ CONFIG_NAME: Final = "config.yaml"
 METRICS_NAME: Final = "metrics.jsonl"
 EXAMS_NAME: Final = "exams.json"
 EXAMS_SCHEMA: Final = "trainer_exams"
-EXAMS_VERSION: Final = 1
+EXAMS_VERSION: Final = 2
 REPLAY_SCHEMA: Final = "trainer_replay"
-REPLAY_VERSION: Final = 1
+REPLAY_VERSION: Final = 2
+REPLAY_UNITS: Final = 1000.0  # Hammer units per trajectory unit of the replay videos
 
-SPEED: Final = 2.0  # distance units per second at full command
-SOFT_RADIUS: Final = 0.25  # the scripted controller slows down inside this distance
-TIME_STEP: Final = 0.05
-EPISODE_STEPS: Final = 40
-REACH_RADIUS: Final = 0.1
-MIN_TARGET: Final = 0.3
-MAX_TARGET: Final = 1.0
-EXAM_TARGETS: Final = 32
+# Positions reach the network relative to the bot and in units of the micro-maps' area spacing.
+SCALE: Final = SPACING
+FEATURES: Final = 3 * 3 + 5 + len(level0env.KNOBS)
+MOVE: Final = 3
+CHOICES: Final = 2  # aim at the target, fire
+ACTION: Final = MOVE + CHOICES
+LOG_2PI_E: Final = math.log(2 * math.pi * math.e)
 
 
 class TrainerError(Exception):
@@ -73,13 +91,35 @@ class TrainConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     seed: int = 1
-    steps: int = Field(default=300, ge=1)
-    batch_size: int = Field(default=256, ge=1)
-    learning_rate: float = Field(default=3e-3, gt=0)
-    hidden: int = Field(default=32, ge=1)
+    hidden: int = Field(default=64, ge=1)
+    # Behaviour cloning: steps, scripted episodes it learns from, samples per step.
+    bc_steps: int = Field(default=200, ge=1)
+    bc_episodes: int = Field(default=64, ge=1)
+    bc_batch: int = Field(default=512, ge=1)
+    # PPO: iterations, episodes per iteration, full-batch updates per iteration.
+    ppo_iterations: int = Field(default=100, ge=0)
+    rollout_episodes: int = Field(default=64, ge=1)
+    ppo_epochs: int = Field(default=4, ge=1)
+    learning_rate: float = Field(default=1e-3, gt=0)
+    ppo_learning_rate: float = Field(default=3e-4, gt=0)
+    max_grad_norm: float = Field(default=0.5, gt=0)
+    clip_epsilon: float = Field(default=0.2, gt=0)
+    gamma: float = Field(default=0.99, ge=0, le=1)
+    gae_lambda: float = Field(default=0.95, ge=0, le=1)
+    value_coef: float = Field(default=0.5, ge=0)
+    # The value head predicts returns times this, so that its loss does not swamp the policy's gradient.
+    return_scale: float = Field(default=0.02, gt=0)
+    entropy_coef: float = Field(default=0.0, ge=0)
+    initial_log_std: float = -1.5
+    episode_seconds: float = Field(default=5.0, gt=0)
     checkpoint_every: int = Field(default=50, ge=1)
     log_every: int = Field(default=10, ge=1)
     exam_seed: int = 7
+    exam_episodes: int = Field(default=32, ge=1)
+
+    @property
+    def steps(self) -> int:
+        return self.bc_steps + self.ppo_iterations
 
 
 def read_config(path: Path) -> TrainConfig:
@@ -91,33 +131,75 @@ def read_config(path: Path) -> TrainConfig:
         raise TrainerError(f"{path}: {error}") from error
 
 
-def _clip_command(command: Any) -> Any:
-    norm = jnp.linalg.norm(command, axis=-1, keepdims=True)
-    return command / jnp.maximum(norm, 1.0)
+def features(obs: Observation) -> Any:
+    """The network input of each observation in a batch: FEATURES numbers."""
+
+    def relative(point: Any) -> Any:
+        return (point - obs.position) / SCALE
+
+    yaw, pitch = jnp.deg2rad(obs.yaw), jnp.deg2rad(obs.pitch)
+    angles = jnp.stack([jnp.sin(yaw), jnp.cos(yaw), jnp.sin(pitch), jnp.cos(pitch), obs.time], axis=-1)
+    parts = [relative(obs.waypoint), relative(obs.route_point), relative(obs.target_position), angles, obs.knobs]
+    return jnp.concatenate(parts, axis=-1).astype(jnp.float32)
+
+
+def to_intent(obs: Observation, action: Any) -> IntentArrays:
+    """The level-0 intents of a batch of actions: move to an offset of the bot, aim at the target, fire."""
+    batch = action.shape[0]
+    return idle_intents(batch)._replace(
+        has_move_point=jnp.ones(batch, jnp.bool_),
+        move_point=obs.position + action[:, :MOVE] * SCALE,
+        aim_at=jnp.where(action[:, MOVE] > 0.5, TARGET, -1).astype(jnp.int32),
+        fire=action[:, MOVE + 1] > 0.5,
+    )
 
 
 class Level0Net(linen.Module):
-    """The level-0 network: target vector in, move command out."""
+    """The level-0 actor-critic: features in; move mean, choice logits, move log-std and value out."""
 
     hidden: int
+    initial_log_std: float = -1.5
 
     @linen.compact
-    def __call__(self, x: Any) -> Any:
-        x = linen.tanh(linen.Dense(self.hidden)(x))
-        x = linen.tanh(linen.Dense(self.hidden)(x))
-        return linen.Dense(2)(x)
+    def __call__(self, x: Any) -> tuple[Any, Any, Any, Any]:
+        actor = linen.tanh(linen.Dense(self.hidden)(x))
+        actor = linen.tanh(linen.Dense(self.hidden)(actor))
+        mean = linen.Dense(MOVE)(actor)
+        logits = linen.Dense(CHOICES)(actor)
+        critic = linen.tanh(linen.Dense(self.hidden)(x))
+        critic = linen.tanh(linen.Dense(self.hidden)(critic))
+        value = linen.Dense(1)(critic)[..., 0]
+        log_std = self.param("log_std", linen.initializers.constant(self.initial_log_std), (MOVE,))
+        return mean, logits, log_std, value
 
 
-def _targets(key: Any, count: int) -> Any:
-    angle_key, radius_key = jax.random.split(key)
-    angle = jax.random.uniform(angle_key, (count,), minval=0.0, maxval=2 * jnp.pi)
-    radius = jax.random.uniform(radius_key, (count,), minval=MIN_TARGET, maxval=MAX_TARGET)
-    return jnp.stack([radius * jnp.cos(angle), radius * jnp.sin(angle)], axis=-1)
+def _log_prob(mean: Any, logits: Any, log_std: Any, action: Any) -> Any:
+    move = action[..., :MOVE]
+    gaussian = -0.5 * (((move - mean) / jnp.exp(log_std)) ** 2 + 2 * log_std + math.log(2 * math.pi))
+    bits = action[..., MOVE:]
+    bernoulli = bits * jax.nn.log_sigmoid(logits) + (1 - bits) * jax.nn.log_sigmoid(-logits)
+    return jnp.sum(gaussian, axis=-1) + jnp.sum(bernoulli, axis=-1)
 
 
-def _scripted_jax(target: Any) -> Any:
-    """The scripted level-0 controller: head for the target, slowing down within `SOFT_RADIUS`."""
-    return target / jnp.maximum(jnp.linalg.norm(target, axis=-1, keepdims=True), SOFT_RADIUS)
+def _entropy(logits: Any, log_std: Any) -> Any:
+    p = jax.nn.sigmoid(logits)
+    bernoulli = -(p * jax.nn.log_sigmoid(logits) + (1 - p) * jax.nn.log_sigmoid(-logits))
+    return jnp.sum(log_std + 0.5 * LOG_2PI_E) + jnp.mean(jnp.sum(bernoulli, axis=-1))
+
+
+def _greedy(mean: Any, logits: Any) -> Any:
+    return jnp.concatenate([mean, (logits > 0).astype(jnp.float32)], axis=-1)
+
+
+def _returns(rewards: Any, gamma: float) -> Any:
+    """Discounted returns-to-go of whole episodes: rewards and result are steps by batch."""
+
+    def back(carry: Any, reward: Any) -> tuple[Any, Any]:
+        total = reward + gamma * carry
+        return total, total
+
+    _, totals = jax.lax.scan(back, jnp.zeros_like(rewards[0]), rewards, reverse=True)
+    return totals
 
 
 @dataclass
@@ -127,54 +209,126 @@ class _State:
     step: int
 
 
-def _rollout(controller: Callable[[Any], Any], targets: np.ndarray[Any, Any]) -> np.ndarray[Any, Any]:
-    """Positions of agents that follow `controller` to their targets: EPISODE_STEPS + 1 by N by 2."""
-    position = jnp.zeros_like(jnp.asarray(targets))
-    goal = jnp.asarray(targets)
-    path = [position]
-    for _ in range(EPISODE_STEPS):
-        position = position + SPEED * TIME_STEP * _clip_command(controller(goal - position))
-        path.append(position)
-    return np.asarray(jnp.stack(path), dtype=np.float64)
-
-
-def _score(path: np.ndarray[Any, Any], targets: np.ndarray[Any, Any]) -> dict[str, float]:
-    distance = np.linalg.norm(path - targets[None], axis=-1)
-    return {
-        "final_distance": round(float(distance[-1].mean()), 4),
-        "reach_rate": round(float((distance[-1] <= REACH_RADIUS).mean()), 4),
-    }
-
-
-def _exam_targets(config: TrainConfig) -> np.ndarray[Any, Any]:
-    return np.asarray(_targets(jax.random.key(config.exam_seed), EXAM_TARGETS), dtype=np.float64)
-
-
 class Trainer:
     """One run in one folder. `run` trains from the last checkpoint (or the start) up to `config.steps`."""
 
     def __init__(self, run_dir: Path) -> None:
         self.run_dir = run_dir
         self.config = read_config(run_dir / CONFIG_NAME)
-        self.net = Level0Net(hidden=self.config.hidden)
-        self.optimizer = optax.adam(self.config.learning_rate)
+        c = self.config
+        self.net = Level0Net(hidden=c.hidden, initial_log_std=c.initial_log_std)
+        self.bc_optimizer = optax.chain(optax.clip_by_global_norm(c.max_grad_norm), optax.adam(c.learning_rate))
+        self.ppo_optimizer = optax.chain(optax.clip_by_global_norm(c.max_grad_norm), optax.adam(c.ppo_learning_rate))
+        self.env = Level0Config(batch=c.rollout_episodes, episode_seconds=c.episode_seconds)
         self.stop = threading.Event()
-        self._train_step = jax.jit(self._step)
+        self._bc_step = jax.jit(self._bc)
+        self._ppo_step = jax.jit(self._ppo)
+        self._act = jax.jit(lambda params, obs: _greedy(*self._apply(params, features(obs))[:2]))
+        self._dataset: tuple[Any, Any, Any] | None = None
+        self.episodes_per_minute: float | None = None
 
-    def _step(self, params: Any, opt_state: Any, key: Any) -> tuple[Any, Any, Any]:
-        target = _targets(key, self.config.batch_size)
-        wanted = _scripted_jax(target)
+    def _apply(self, params: Any, x: Any) -> tuple[Any, Any, Any, Any]:
+        mean, logits, log_std, value = self.net.apply(params, x)  # type: ignore[misc]
+        return mean, logits, log_std, value
+
+    # Behaviour cloning.
+
+    def _bc_data(self) -> tuple[Any, Any, Any]:
+        """Features, scripted actions and scripted returns of `bc_episodes` scripted training episodes."""
+        if self._dataset is None:
+            c = self.config
+            env = Level0Config(batch=c.bc_episodes, episode_seconds=c.episode_seconds)
+            played = level0env.rollout(jax.random.key(c.seed + 2), env, level0env.scripted_policy)
+            obs = played.observations
+            move = (played.actions.move_point - obs.position) / SCALE
+            bits = jnp.stack([played.actions.aim_at == TARGET, played.actions.fire], axis=-1).astype(jnp.float32)
+            actions = jnp.concatenate([move, bits], axis=-1)
+            returns = _returns(played.rewards, c.gamma)
+            flat = jax.vmap(features)(obs)
+            self._dataset = (flat.reshape(-1, FEATURES), actions.reshape(-1, ACTION), returns.reshape(-1))
+        return self._dataset
+
+    def _bc(self, params: Any, opt_state: Any, key: Any, data: tuple[Any, Any, Any]) -> tuple[Any, Any, Any]:
+        x_all, a_all, r_all = data
+        pick = jax.random.randint(key, (self.config.bc_batch,), 0, x_all.shape[0])
+        x, a, r = x_all[pick], a_all[pick], r_all[pick]
 
         def loss_fn(p: Any) -> Any:
-            return jnp.mean(jnp.sum((self.net.apply(p, target) - wanted) ** 2, axis=-1))
+            mean, logits, _, value = self._apply(p, x)
+            move = jnp.mean(jnp.sum((mean - a[:, :MOVE]) ** 2, axis=-1))
+            choice = jnp.mean(jnp.sum(optax.sigmoid_binary_cross_entropy(logits, a[:, MOVE:]), axis=-1))
+            value_loss = jnp.mean((value - r * self.config.return_scale) ** 2)
+            return move + choice + self.config.value_coef * value_loss
 
         loss, grads = jax.value_and_grad(loss_fn)(params)
-        updates, opt_state = self.optimizer.update(grads, opt_state, params)
-        return optax.apply_updates(params, updates), opt_state, loss
+        updates, opt_state = self.bc_optimizer.update(grads, opt_state, params)
+        return optax.apply_updates(params, updates), opt_state, {"bc_loss": loss}
+
+    # PPO.
+
+    def _collect(self, params: Any, env_state: Any, obs: Observation, key: Any) -> tuple[Any, ...]:
+        def body(carry: Any, k: Any) -> tuple[Any, Any]:
+            state, observation = carry
+            x = features(observation)
+            mean, logits, log_std, value = self._apply(params, x)
+            k_move, k_bits = jax.random.split(k)
+            move = mean + jnp.exp(log_std) * jax.random.normal(k_move, mean.shape)
+            bits = jax.random.bernoulli(k_bits, jax.nn.sigmoid(logits)).astype(jnp.float32)
+            action = jnp.concatenate([move, bits], axis=-1)
+            result = level0env.step(state, to_intent(observation, action))
+            out = (x, action, _log_prob(mean, logits, log_std, action), value, result.reward)
+            return (result.state, result.observation), out
+
+        keys = jax.random.split(key, self.env.steps)
+        _, trajectory = jax.lax.scan(body, (env_state, obs), keys)
+        return tuple(trajectory)
+
+    def _ppo(self, params: Any, opt_state: Any, env_state: Any, obs: Observation, key: Any) -> tuple[Any, Any, Any]:
+        c = self.config
+        x, actions, old_logp, values, rewards = self._collect(params, env_state, obs, key)
+        # Episodes have a fixed length and end at the last step, so nothing is bootstrapped past it.
+        discounts = jnp.full_like(rewards, c.gamma).at[-1].set(0.0)
+        values = values / c.return_scale
+        bootstrap = jnp.concatenate([values, jnp.zeros_like(values[:1])])
+        gae = jax.vmap(rlax.truncated_generalized_advantage_estimation, in_axes=(1, 1, None, 1), out_axes=1)
+        advantages = gae(rewards, discounts, c.gae_lambda, bootstrap)
+        targets = advantages + values
+        flat_adv = advantages.reshape(-1)
+        flat_adv = (flat_adv - flat_adv.mean()) / (flat_adv.std() + 1e-8)
+        x, actions = x.reshape(-1, FEATURES), actions.reshape(-1, ACTION)
+        old_logp, targets = old_logp.reshape(-1), targets.reshape(-1) * c.return_scale
+
+        def loss_fn(p: Any) -> tuple[Any, Any]:
+            mean, logits, log_std, value = self._apply(p, x)
+            ratio = jnp.exp(_log_prob(mean, logits, log_std, actions) - old_logp)
+            policy = rlax.clipped_surrogate_pg_loss(ratio, flat_adv, c.clip_epsilon)
+            value_loss = jnp.mean((value - targets) ** 2)
+            entropy = _entropy(logits, log_std)
+            total = policy + c.value_coef * value_loss - c.entropy_coef * entropy
+            return total, {"policy_loss": policy, "value_loss": value_loss, "entropy": entropy}
+
+        def epoch(carry: Any, _: Any) -> tuple[Any, Any]:
+            p, s = carry
+            (_, terms), grads = jax.value_and_grad(loss_fn, has_aux=True)(p)
+            updates, s = self.ppo_optimizer.update(grads, s, p)
+            return (optax.apply_updates(p, updates), s), terms
+
+        (params, opt_state), terms = jax.lax.scan(epoch, (params, opt_state), None, length=c.ppo_epochs)
+        logged = {name: value[-1] for name, value in terms.items()}
+        logged["return"] = jnp.mean(jnp.sum(rewards, axis=0))
+        return params, opt_state, logged
+
+    # The run folder.
 
     def _initial(self) -> _State:
-        params = self.net.init(jax.random.key(self.config.seed), jnp.zeros((1, 2)))
-        return _State(params, self.optimizer.init(params), 0)
+        params = self.net.init(jax.random.key(self.config.seed), jnp.zeros((1, FEATURES)))
+        return _State(params, self.bc_optimizer.init(params), 0)
+
+    def _template(self, step: int) -> _State:
+        state = self._initial()
+        if step > self.config.bc_steps:
+            state.opt_state = self.ppo_optimizer.init(state.params)
+        return state
 
     def _checkpoint_path(self, step: int) -> Path:
         return self.run_dir / CHECKPOINT_DIR / f"step-{step:08d}.msgpack"
@@ -191,9 +345,10 @@ class Trainer:
         temporary.replace(path)
 
     def _load(self, path: Path) -> _State:
-        template = self._initial()
-        target = {"params": template.params, "opt_state": template.opt_state, "step": 0}
         try:
+            step = int(path.stem.removeprefix("step-"))
+            template = self._template(step)
+            target = {"params": template.params, "opt_state": template.opt_state, "step": 0}
             loaded = serialization.from_bytes(target, path.read_bytes())
         except (OSError, ValueError, KeyError) as error:
             raise TrainerError(f"{path}: not a usable checkpoint: {error}") from error
@@ -217,35 +372,102 @@ class Trainer:
         document = {"schema": EXAMS_SCHEMA, "version": EXAMS_VERSION, "exams": exams}
         (self.run_dir / EXAMS_NAME).write_bytes(dumps(document))
 
-    def _exam(self, state: _State, first: dict[str, Any] | None) -> tuple[dict[str, Any], np.ndarray[Any, Any]]:
-        targets = _exam_targets(self.config)
-        path = _rollout(lambda d: self.net.apply(state.params, d), targets)
-        scores = _score(path, targets)
-        scripted = _score(_rollout(_scripted_jax, targets), targets)
-        entry: dict[str, Any] = {"step": state.step, "network": scores, "scripted": scripted}
-        start = scores if first is None else first["network"]
-        entry["improved_over_start"] = scores["final_distance"] < start["final_distance"] or state.step == 0
-        return entry, path
+    def _play(self, policy: level0env.Policy, holdout: bool) -> level0env.Rollout:
+        c = self.config
+        env = Level0Config(batch=c.exam_episodes, holdout=holdout, episode_seconds=c.episode_seconds)
+        return level0env.rollout(jax.random.key(c.exam_seed), env, policy)
 
-    def _write_replay(self, state: _State, path: np.ndarray[Any, Any]) -> None:
+    @staticmethod
+    def _score(played: level0env.Rollout) -> dict[str, float]:
+        result = level0env.scores(played)
+        result["return"] = float(np.mean(np.asarray(played.rewards).sum(axis=0)))
+        return {name: round(value, 4) for name, value in sorted(result.items())}
+
+    def _exam(self, state: _State, exams: list[dict[str, Any]]) -> tuple[dict[str, Any], level0env.Rollout]:
+        """Score the greedy policy and the scripted controller on the training and the hold-out maps."""
+
+        def policy(obs: Observation, _key: Any) -> IntentArrays:
+            return to_intent(obs, self._act(state.params, obs))
+
+        entry: dict[str, Any] = {"step": state.step, "phase": "bc" if state.step <= self.config.bc_steps else "ppo"}
+        replay = None
+        for split in ("training", "holdout"):
+            played = self._play(policy, split == "holdout")
+            replay = played if split == "training" else replay
+            entry[split] = {
+                "policy": self._score(played),
+                "scripted": self._score(self._play(level0env.scripted_policy, split == "holdout")),
+            }
+        warm = next((e for e in exams if e["step"] == self.config.bc_steps), None)
+        entry["improved_over_warm_start"] = (
+            None
+            if warm is None or state.step <= self.config.bc_steps
+            else entry["training"]["policy"]["return"] > warm["training"]["policy"]["return"]
+        )
+        assert replay is not None
+        return entry, replay
+
+    def _write_replay(self, state: _State, played: level0env.Rollout) -> None:
         folder = self.run_dir / REPLAY_DIR
         folder.mkdir(exist_ok=True)
+        obs = played.observations
+
+        def track(points: Any) -> np.ndarray[Any, Any]:
+            return np.asarray(points, np.float64).transpose(1, 0, 2)  # episodes x steps x 3, Hammer units
+
+        bot, target = track(obs.position), track(obs.target_position)
         document = {
             "schema": REPLAY_SCHEMA,
             "version": REPLAY_VERSION,
             "step": state.step,
-            "time_step": TIME_STEP,
-            "targets": np.round(_exam_targets(self.config), 4).tolist(),
-            "positions": np.round(path.transpose(1, 0, 2), 4).tolist(),
+            # The keys that `mapgen sim exam-replays` draws: the bot's track and one target point per
+            # episode (where the moving target ends), in its trajectory units of 1,000 Hammer units.
+            "time_step": self.env.dt,
+            "positions": np.round(bot[:, :, :2] / REPLAY_UNITS, 5).tolist(),
+            "targets": np.round(target[:, -1, :2] / REPLAY_UNITS, 5).tolist(),
+            # The whole episode in Hammer units.
+            "bot": np.round(bot, 2).tolist(),
+            "route_points": np.round(track(obs.route_point), 2).tolist(),
+            "target_track": np.round(target, 2).tolist(),
+            "hits": np.asarray(played.info.hit).T.astype(int).tolist(),
         }
         (folder / f"step-{state.step:08d}.json").write_bytes(dumps(document))
 
     def _checkpoint(self, state: _State, exams: list[dict[str, Any]]) -> None:
         self._save(state)
-        entry, path = self._exam(state, exams[0] if exams else None)
+        entry, played = self._exam(state, exams)
         exams.append(entry)
         self._write_exams(exams)
-        self._write_replay(state, path)
+        self._write_replay(state, played)
+
+    def _train_step(self, state: _State, base: Any) -> tuple[_State, dict[str, Any], int]:
+        """One step from `state`: a behaviour-cloning step, or a PPO iteration. Returns the episodes played."""
+        key = jax.random.fold_in(base, state.step)
+        if state.step < self.config.bc_steps:
+            params, opt_state, logged = self._bc_step(state.params, state.opt_state, key, self._bc_data())
+            return _State(params, opt_state, state.step + 1), logged, 0
+        opt_state = state.opt_state
+        if state.step == self.config.bc_steps:
+            opt_state = self.ppo_optimizer.init(state.params)
+        k_reset, k_play = jax.random.split(key)
+        env_state, obs = level0env.reset(k_reset, self.env)
+        params, opt_state, logged = self._ppo_step(state.params, opt_state, env_state, obs, k_play)
+        return _State(params, opt_state, state.step + 1), logged, self.env.batch
+
+    def _log(self, state: _State, logged: dict[str, Any]) -> None:
+        c = self.config
+        line: dict[str, Any] = {
+            "step": state.step,
+            "stage": level0env.LEVEL0_STAGE.name,
+            "phase": "bc" if state.step <= c.bc_steps else "ppo",
+        }
+        line.update({name: round(float(value), 6) for name, value in logged.items()})
+        if state.step > c.bc_steps:
+            iterations = state.step - c.bc_steps
+            line["episodes"] = iterations * c.rollout_episodes
+            line["env_steps"] = iterations * c.rollout_episodes * self.env.steps
+        with (self.run_dir / METRICS_NAME).open("a", encoding="utf-8") as metrics:
+            metrics.write(json.dumps(line, sort_keys=True) + "\n")
 
     def run(self, stop_after_steps: int | None = None) -> int:
         """Train to `config.steps`, or stop with a checkpoint after `stop_after_steps` steps. Return the step."""
@@ -260,21 +482,22 @@ class Trainer:
             exams = []
             self._checkpoint(state, exams)
         base = jax.random.key(self.config.seed + 1)
-        done = 0
-        while state.step < self.config.steps:
+        done = episodes = 0
+        started = time.monotonic()
+        steps = self.config.steps
+        while state.step < steps:
             if self.stop.is_set() or (stop_after_steps is not None and done >= stop_after_steps):
                 break
-            params, opt_state, loss = self._train_step(
-                state.params, state.opt_state, jax.random.fold_in(base, state.step)
-            )
-            state = _State(params, opt_state, state.step + 1)
+            state, logged, played = self._train_step(state, base)
             done += 1
-            if state.step % self.config.log_every == 0 or state.step == self.config.steps:
-                line = json.dumps({"step": state.step, "loss": round(float(loss), 6)}, sort_keys=True)
-                with (self.run_dir / METRICS_NAME).open("a", encoding="utf-8") as metrics:
-                    metrics.write(line + "\n")
-            if state.step % self.config.checkpoint_every == 0 or state.step == self.config.steps:
+            episodes += played
+            if state.step % self.config.log_every == 0 or state.step in {self.config.bc_steps, steps}:
+                self._log(state, logged)
+            if state.step % self.config.checkpoint_every == 0 or state.step in {self.config.bc_steps, steps}:
                 self._checkpoint(state, exams)
+        if episodes:
+            self.episodes_per_minute = episodes / max(time.monotonic() - started, 1e-9) * 60
+            print(f"trainer: {episodes} episodes, {self.episodes_per_minute:.0f} episodes per minute", file=sys.stderr)
         stopped = self.stop.is_set() or (stop_after_steps is not None and done >= stop_after_steps)
         if stopped and not self._checkpoint_path(state.step).exists():
             self._save(state)  # no exam or replay off the schedule, so a resumed run writes the same files

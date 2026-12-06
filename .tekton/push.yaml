@@ -39,6 +39,10 @@ spec:
       value: "{{ repo_owner }}/{{ repo_name }}"
   timeouts:
     pipeline: 1h
+  # Master's runs are scheduled before pull request runs (non-preempting).
+  taskRunTemplate:
+    podTemplate:
+      priorityClassName: ci-master-push
   workspaces:
     - name: source
       emptyDir: {}
@@ -58,6 +62,19 @@ spec:
     # reservation only. The stages' CPU budget is the Pipeline param `cpus` (16),
     # which ci-tools pins them to; the pod can use that many cores without a request.
     - pipelineTaskName: ci
+      podTemplate:
+        # At most one CI pod per node: a second run waits in Pending instead of
+        # sharing the node and hitting the stage time limit. The labels are the
+        # ones Tekton and Pipelines-as-Code put on the pod; the selector reads
+        # only this namespace's pods, which are this repository's runs.
+        affinity:
+          podAntiAffinity:
+            requiredDuringSchedulingIgnoredDuringExecution:
+              - topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    tekton.dev/pipelineTask: ci
+                    pipelinesascode.tekton.dev/repository: insurgency-mapgen
       sidecarSpecs:
         - name: dind
           computeResources:

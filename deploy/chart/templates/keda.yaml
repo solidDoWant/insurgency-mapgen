@@ -17,6 +17,8 @@ ScaledObject could only switch between 0 and 1.
   {{- end -}}
   {{- /* An unset idle exit renders nothing, so the worker keeps its own default. */ -}}
   {{- if not (kindIs "invalid" $q.idle) }}{{ $env = append $env (dict "name" "MAPGEN_WORKER_IDLE_EXIT_AFTER" "value" (toString $q.idle)) }}{{ end -}}
+  {{- /* A group with its own size (the baseline group, when baselineResources is set) replaces the general one. */ -}}
+  {{- if and $q.resources (not $q.calibrate) }}{{ $_ := set $c "resources" (include "mapgen.resources" $q.resources | fromYaml) }}{{ end -}}
   {{- /* The calibration pod fits on CPU cores: its own size, JAX on the CPU, the corpus claim, no game clones. */ -}}
   {{- if $q.calibrate -}}
     {{- if $root.Values.volumes.corpus }}{{ $env = append $env (dict "name" "MAPGEN_CORPUS" "value" "/corpus") }}{{ end -}}

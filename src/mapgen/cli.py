@@ -1562,7 +1562,7 @@ def _sim_train(arguments: argparse.Namespace) -> int:
 def _add_train_parser(sim_commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
     parser = sim_commands.add_parser(
         "train",
-        help="train the level-0 network by behaviour cloning into a self-contained run folder",
+        help="train the level-0 policy (behaviour cloning, then PPO) into a self-contained run folder",
         description=(
             "Train from config.yaml. The run folder (default: the folder of the config) gets the config, "
             "checkpoints, metrics.jsonl, exams.json and replays, and nothing outside it is written. Run it again "

@@ -2417,7 +2417,7 @@ class Scheduler:
                 self.event("git_sync_skipped", branch=branch, dirty=bool(dirty))
                 return
             self.git("merge", "--ff-only", "-q", "origin/master", check=False)
-        except (subprocess.SubprocessError, OSError) as err:
+        except (RuntimeError, subprocess.SubprocessError, OSError) as err:  # RuntimeError: git() on a non-zero exit
             self.event("git_sync_error", error=str(err))
 
     def refresh_env_file(self) -> None:

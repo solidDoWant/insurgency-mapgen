@@ -95,6 +95,11 @@ worker:
   calibrateResources:
     cpu: "16"
     memory: 16Gi
+  # The size of a baseline pod (three round servers). Unset: the baseline pods get `resources`. Same shape
+  # as `resources`: `cpu` and `memory`; the memory request equals the limit.
+  # baselineResources:
+  #   cpu: "4"
+  #   memory: 8Gi
 volumes:
   # The source of the per-worker Windows client clone (read-only on the workers only).
   clientWindows: client-windows

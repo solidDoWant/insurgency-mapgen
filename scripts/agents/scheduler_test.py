@@ -1280,6 +1280,14 @@ class SchedulerTest(unittest.TestCase):
         self.assertFalse(wt.exists())
         self.assertNotIn("worker:1", self.sched.state["sessions"])
 
+    def test_failing_fetch_in_sync_main_checkout_is_logged_not_raised(self):
+        s.subprocess.run(["git", "remote", "set-url", "origin", str(self.repo / "no-such-remote")],
+                         cwd=self.repo, check=True)
+        self.sched.sync_main_checkout()
+        errors = self.events("git_sync_error")
+        self.assertEqual(len(errors), 1)
+        self.assertIn("git fetch", errors[0]["error"])
+
     def test_uv_cache_prune_runs_beside_jobs_bounded(self):
         sched = self.sched
         del sched.housekeeping  # use the real one, with its side effects stubbed
@@ -1518,7 +1526,7 @@ UNIT_FAILED = ("FAILED tests/sim/test_walk.py::test_walk_table_is_symmetric - as
                "====== 1 failed, 2294 passed, 3 skipped in 155.68s ======\n"
                "make: *** [Makefile:75: test-unit-py] Error 1\n")
 TIME_LIMIT = ("......................................make: *** [Makefile:85: test-sim-slow-py] Terminated\n"
-              "sim-slow stage stopped after its limit of 300 s\n")
+              "sim-slow stage stopped after its hang guard of 1800 s\n")
 SIDECAR_OOM = "<td>🔴 Failed</td><td>ci</td><td>SidecarOOM: the sidecar container ran out of memory</td>"
 
 
@@ -1690,7 +1698,7 @@ class MasterGuardTest(unittest.TestCase):
 
     def test_a_stage_whose_name_ends_in_a_digit_and_whose_report_was_cut_is_infrastructure(self):
         run = "insurgency-mapgen-push-z258t"
-        sim2 = stage_run(2, "sim-2", "failure", "......::: memor\n[...]\ns limit of 300 s", run)
+        sim2 = stage_run(2, "sim-2", "failure", "......::: memor\n[...]\ns hang guard of 1800 s", run)
         sim2["output"]["summary"] = "sim-2 failed in 342s"
         self.assertFalse(s.master_guard.has_test_result(report_text_of(sim2)))
         runs = [push_run(1, "failure", run), sim2]
@@ -1712,7 +1720,7 @@ class MasterGuardTest(unittest.TestCase):
         interrupted = "tests/sim/test_calibrate_fit.py::test_the_report_is_identical_for_any_report_chunk_size"
         text = ("E   KeyboardInterrupt\n"
                 f"FAILED {interrupted}\n"
-                "sim-slow-2 stage stopped after its limit of 300 s\n")
+                "sim-slow-2 stage stopped after its hang guard of 1800 s\n")
         runs = [push_run(1, "failure", run)]
         for i, name in enumerate(["unit", "sim", "sim-2", "sim-slow", "sim-slow-2"]):
             runs.append(stage_run(10 + i, name, "failure", text, run))
@@ -1723,7 +1731,7 @@ class MasterGuardTest(unittest.TestCase):
         failed = "tests/sim/test_walk.py::test_walk_table_is_symmetric"
         interrupted = "tests/sim/test_calibrate_fit.py::test_the_report_is_identical_for_any_report_chunk_size"
         text = (f"E   KeyboardInterrupt\nFAILED {failed} - assert 3 == 4\nFAILED {interrupted}\n"
-                "sim-slow stage stopped after its limit of 300 s\n")
+                "sim-slow stage stopped after its hang guard of 1800 s\n")
         verdict = s.master_guard.classify([push_run(1, "failure", run), stage_run(2, "sim-slow", "failure", text, run)])
         self.assertEqual(verdict["kind"], "test")
         self.assertEqual(verdict["stages"][0]["tests"], [failed])

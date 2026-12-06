@@ -23,12 +23,13 @@ A build folder can hold these files:
 
 ## Fields
 
-- `schema_version`: the version of this file format. It is `14` now.
+- `schema_version`: the version of this file format. It is `17` now.
 - `build_id`: the build id.
 - `map_name`: the full map name, for example `mg_first_coop`.
 - `kind`: `build` for our map, `baseline` for a stock map, or `engine_check` for an engine check of the measurement map (see [the engine check](../dev/engine-check.md)).
 - `state`: one of `queued`, `running`, `succeeded` or `failed`. The file holds a final state, `succeeded` or `failed`.
 - `failure`: `null` when the build succeeded. Otherwise one of the values in the next section.
+- `server_peak_rss_mib` and `pod_peak_rss_mib`: set for a baseline. `server_peak_rss_mib` maps each round server (`server-logs`, `server-logs-2`, `server-logs-3`) to its peak memory in MiB. `pod_peak_rss_mib` is the peak memory of the whole worker pod in MiB. It is `null` when the pod's cgroup file cannot be read. The operator sizes the baseline pod from these (`worker.baselineResources`).
 - `rounds_skipped`: `null` when the build played its bot rounds. `objective_check_failed` when the objective check failed: the service stops the other rounds and plays none, because the gate fails on the check anyway. `mapgen generate` reads such a summary as a failed objective check, with the check's findings, and not as a fault in the build service.
 - `errors`: the error lines of the failure. The list is empty when the build succeeded. After a compile error or a leak, a line `spec ID: NAME` follows for each spec element at fault: the `mapgen_id` of a leaked entity, or the visgroup of a brush that failed. A fault the VMF cannot place adds no such line.
 - `compile_seconds`: the time of the compile step, or `null` if it did not finish.
