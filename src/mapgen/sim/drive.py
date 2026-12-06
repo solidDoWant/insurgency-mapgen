@@ -24,6 +24,7 @@ from mapgen.sim.policy import (
     Command,
     Contact,
     Event,
+    LoadoutArrays,
     ObjectiveState,
     Observation,
     PathToArea,
@@ -34,10 +35,20 @@ from mapgen.sim.policy import (
     TeamPolicy,
     TeamStep,
     derive_seed,
+    loadout_arrays,
 )
 
 _COUNTER = 2  # the checkpoint rules' counterattack phase
 _EVERY = round(DECISION_STEP / TICK)
+
+
+def _team_loadout(batch: Batch, players: tuple[int, ...]) -> LoadoutArrays | None:
+    """R x P: the players' kits, the same in every round; None when no player has a known kit."""
+    views = [batch.agents[a].loadout for a in players]
+    if all(v is None for v in views):
+        return None
+    rounds = batch.alive.shape[0]
+    return LoadoutArrays(*(np.broadcast_to(field, (rounds, len(players))) for field in loadout_arrays(views)))
 
 
 class PolicyDriver:
@@ -111,6 +122,7 @@ class PolicyDriver:
             captured_fraction=np.clip(progress, 0.0, 1.0),
             contested=progress > 0.0,
             counterattack=np.asarray(counter, dtype=np.bool_),
+            loadout=_team_loadout(batch, players),
         )
 
     def _apply(self, batch: Batch, step: TeamStep, commands: TeamCommands, team: int) -> None:
@@ -173,6 +185,7 @@ class PolicyDriver:
                             allies=allies,
                             objective=objective,
                             events=events,
+                            loadout=batch.agents[a].loadout,
                         )
                     )
                 commands: list[Command] = list(self.policy(r, team, batch.seed + batch.first_round).act(observations))

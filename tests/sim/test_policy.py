@@ -160,9 +160,9 @@ def test_replay_refuses_a_policy_that_returns_the_wrong_number_of_commands() -> 
 
 
 def test_written_documents_carry_the_schema_version() -> None:
-    assert b'"schema_version": 2' in write_observations(_stream())
-    assert b'"schema_version": 2' in write_commands([[Command()]])
-    assert Command().to_dict()["schema_version"] == 2
+    assert b'"schema_version": 3' in write_observations(_stream())
+    assert b'"schema_version": 3' in write_commands([[Command()]])
+    assert Command().to_dict()["schema_version"] == 3
 
 
 def test_wrong_schema_version_is_refused() -> None:
@@ -184,7 +184,7 @@ def test_unknown_stance_is_refused() -> None:
 
 def _written(**overrides: object) -> bytes:
     command = Command().to_dict() | overrides
-    return json.dumps({"schema_version": 2, "steps": [[command]]}).encode()
+    return json.dumps({"schema_version": 3, "steps": [[command]]}).encode()
 
 
 @pytest.mark.parametrize(
