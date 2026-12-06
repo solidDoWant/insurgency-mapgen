@@ -1,0 +1,248 @@
+import json
+import threading
+import urllib.error
+import urllib.request
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from mapgen.cli import main
+from mapgen.report import live, site
+
+CONFIG = "name: live-test\nsteps: 100\nbc_steps: 10\n"
+
+
+def _row(step: int, **extra: Any) -> str:
+    row = {"step": step, "stage": "level0-movement-aim", "phase": "bc" if step <= 10 else "ppo", **extra}
+    return json.dumps(row, sort_keys=True) + "\n"
+
+
+def _timing(step: int, seconds: float) -> str:
+    return json.dumps({"step": step, "time": seconds}) + "\n"
+
+
+@pytest.fixture
+def folder(tmp_path: Path) -> Path:
+    run = tmp_path / "run"
+    (run / "replays").mkdir(parents=True)
+    (run / "config.yaml").write_text(CONFIG, encoding="utf-8")
+    (run / "metrics.jsonl").write_text(_row(10, bc_loss=2.0) + _row(20, entropy=1.5, kl=0.01, episodes=40), "utf-8")
+    (run / "timing.jsonl").write_text(_timing(10, 1000.0) + _timing(20, 1100.0), encoding="utf-8")
+    (run / "replays" / "step-00000010.gif").write_bytes(b"GIF89a")
+    (tmp_path / "secret.txt").write_text("outside the run folder", encoding="utf-8")
+    return run
+
+
+@pytest.fixture
+def base_url(folder: Path) -> Iterator[str]:
+    server = live.make_server(folder, 0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    yield f"http://127.0.0.1:{server.server_address[1]}"
+    server.shutdown()
+    server.server_close()
+    thread.join()
+
+
+def _get(url: str, host: str | None = None) -> tuple[int, bytes, str]:
+    request = urllib.request.Request(url)
+    if host is not None:
+        request.add_header("Host", host)
+    try:
+        with urllib.request.urlopen(request, timeout=10) as response:
+            return response.status, response.read(), response.headers.get("Content-Type", "")
+    except urllib.error.HTTPError as error:
+        return error.code, error.read(), ""
+
+
+def _json(url: str) -> Any:
+    status, body, _ = _get(url)
+    assert status == 200
+    return json.loads(body)
+
+
+def test_the_server_answers_every_page_and_the_script(base_url: str) -> None:
+    for page in ("/", "/index.html", "/run.html", "/checkpoints.html", "/metrics.html", "/site.css", "/live.js"):
+        assert _get(base_url + page)[0] == 200, page
+    assert b"Training progress" in _get(base_url + "/")[1]
+    assert b'src="live.js"' in _get(base_url + "/index.html")[1]
+
+
+def test_the_server_binds_to_the_loopback_address_only(folder: Path) -> None:
+    server = live.make_server(folder, 0)
+    try:
+        assert server.server_address[0] == "127.0.0.1"
+    finally:
+        server.server_close()
+
+
+def test_a_new_metrics_line_shows_in_the_next_response(folder: Path, base_url: str) -> None:
+    before = _json(base_url + "/api/metrics")
+    assert before["steps"] == [10, 20]
+    with (folder / "metrics.jsonl").open("a", encoding="utf-8") as handle:
+        handle.write(_row(30, entropy=1.4, grad_norm=0.7))
+    after = _json(base_url + "/api/metrics")
+    assert after["steps"] == [10, 20, 30]
+    assert after["series"]["grad_norm"] == [None, None, 0.7]
+    assert _json(base_url + "/api/progress")["step"] == 30
+
+
+def test_the_revision_changes_when_the_run_folder_changes(folder: Path, base_url: str) -> None:
+    first = _json(base_url + "/api/progress")["revision"]
+    with (folder / "metrics.jsonl").open("a", encoding="utf-8") as handle:
+        handle.write(_row(30, entropy=1.4))
+    assert _json(base_url + "/api/progress")["revision"] != first
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/replays/../../secret.txt",
+        "/replays/%2e%2e/%2e%2e/secret.txt",
+        "/replays/..%2f..%2fsecret.txt",
+        "/%2e%2e/secret.txt",
+        "/config.yaml",
+        "/metrics.jsonl",
+        "/secret.txt",
+        "/replays/",
+        "/replays/missing.gif",
+    ],
+)
+def test_a_path_outside_the_served_folders_is_not_found(base_url: str, path: str) -> None:
+    assert _get(base_url + path)[0] == 404
+
+
+def test_a_link_out_of_the_run_folder_is_not_followed(folder: Path, base_url: str) -> None:
+    (folder / "replays" / "leak.txt").symlink_to(folder.parent / "secret.txt")
+    assert _get(base_url + "/replays/leak.txt")[0] == 404
+    assert _get(base_url + "/replays/step-00000010.gif")[:2] == (200, b"GIF89a")
+
+
+def test_a_request_for_another_host_name_is_refused(base_url: str) -> None:
+    assert _get(base_url + "/api/progress", host="evil.example")[0] == 403
+
+
+def test_progress_reports_phase_step_total_eta_and_wall_time(folder: Path) -> None:
+    doc = live.progress(folder, now=1105.0)
+    assert (doc["phase"], doc["step"], doc["total_steps"]) == ("PPO", 20, 100)
+    assert doc["eta_seconds"] == 800  # 80 steps left at 0.1 steps per second
+    assert doc["wall_seconds"] == 100
+    assert doc["episodes_per_minute"] == 24.0  # 40 episodes in 100 s
+    assert doc["state"] == "live"
+    assert doc["text"]["step"] == "20 of 100"
+
+
+def test_progress_tells_live_stopped_and_finished_apart(folder: Path) -> None:
+    assert live.progress(folder, now=1100.0 + 29)["state"] == "live"
+    assert live.progress(folder, now=1100.0 + 3600)["state"] == "stopped"
+    with (folder / "metrics.jsonl").open("a", encoding="utf-8") as handle:
+        handle.write(_row(100, entropy=1.0))
+    assert live.progress(folder, now=1100.0 + 3600)["state"] == "finished"
+
+
+def test_progress_says_not_recorded_when_the_folder_lacks_the_device(folder: Path) -> None:
+    assert live.progress(folder, now=1100.0)["text"]["device"] == "not recorded"
+    (folder / "run.json").write_text(json.dumps({"device": "gpu: test card", "device_memory_bytes": 2**30}), "utf-8")
+    assert live.progress(folder, now=1100.0)["text"]["device"] == "gpu: test card (1.0 GiB)"
+
+
+def test_the_metrics_document_lists_what_the_trainer_has_not_written(folder: Path) -> None:
+    doc = live.metrics_document(folder)
+    assert doc["keys"] == ["bc_loss", "entropy", "episodes", "kl"]
+    assert "grad_norm" in doc["missing"]
+    assert "kl" not in doc["missing"]
+
+
+def test_a_half_written_last_line_is_skipped(folder: Path, base_url: str) -> None:
+    with (folder / "metrics.jsonl").open("a", encoding="utf-8") as handle:
+        handle.write('{"step": 30, "entro')
+    assert _json(base_url + "/api/metrics")["steps"] == [10, 20]
+    assert _get(base_url + "/index.html")[0] == 200
+
+
+def test_a_malformed_line_in_the_middle_is_reported_not_served(folder: Path, base_url: str) -> None:
+    (folder / "metrics.jsonl").write_text("not json\n" + _row(20), encoding="utf-8")
+    status, body, _ = _get(base_url + "/index.html")
+    assert status == 503
+    assert b"line 1" in body
+
+
+def test_stage_states_and_step_stay_right_across_a_resume(folder: Path, base_url: str) -> None:
+    stages: dict[str, Any] = {
+        "current": "level0-movement-aim",
+        "stages": {"level0-movement-aim": {"state": "training"}},
+    }
+    (folder / "stages.json").write_text(json.dumps(stages), encoding="utf-8")
+    (folder / "metrics.jsonl").write_text(_row(10) + _row(20) + _row(30), encoding="utf-8")
+    assert _json(base_url + "/api/progress")["step"] == 30
+    # The trainer stops, resumes from step 20 and trims the lines after it, then trains on.
+    (folder / "metrics.jsonl").write_text(_row(10) + _row(20), encoding="utf-8")
+    assert _json(base_url + "/api/progress")["step"] == 20
+    stages["stages"]["level0-movement-aim"] = {"state": "passed", "best_checkpoint": 20}
+    (folder / "stages.json").write_text(json.dumps(stages), encoding="utf-8")
+    with (folder / "metrics.jsonl").open("a", encoding="utf-8") as handle:
+        handle.write(_row(25))
+    first = _json(base_url + "/api/stages")["stages"][0]
+    assert (first["state"], first["passed"], first["best_checkpoint"]) == ("passed", True, 20)
+    assert _json(base_url + "/api/progress")["step"] == 25
+
+
+def test_a_stage_reports_passed_plateaued_window_and_best_checkpoint(folder: Path) -> None:
+    record = {
+        "state": "failed",
+        "plateaued": True,
+        "plateau_from": 100,
+        "plateau_to": 400,
+        "best_checkpoint": 300,
+    }
+    (folder / "stages.json").write_text(json.dumps({"stages": {"level0-movement-aim": record}}), encoding="utf-8")
+    first = live.stages_document(folder)["stages"][0]
+    assert first["passed"] is False
+    assert first["plateaued"] is True
+    assert first["plateau"] == {"from": 100, "to": 400}
+    assert first["best_checkpoint"] == 300
+    assert live.metrics_document(folder)["plateaus"] == [{"stage": first["stage"], "from": 100, "to": 400}]
+    page = live.render_page(folder, f"stage-{site.slug(first['stage'])}.html")
+    assert page is not None
+    assert "Best checkpoint" in page
+    assert "step 300" in page
+
+
+def test_a_stage_without_records_says_not_recorded(folder: Path) -> None:
+    first = live.stages_document(folder)["stages"][0]
+    assert (first["passed"], first["plateaued"], first["best_checkpoint"]) == (None, None, None)
+    page = live.render_page(folder, f"stage-{site.slug(first['stage'])}.html")
+    assert page is not None
+    assert "not recorded" in page
+
+
+def test_run_folder_text_is_escaped_in_the_live_pages(folder: Path) -> None:
+    (folder / "run.json").write_text(json.dumps({"device": "<script>alert(1)</script>"}), encoding="utf-8")
+    page = live.render_page(folder, "run.html")
+    assert page is not None
+    assert "<script>alert(1)</script>" not in page
+    assert "&lt;script&gt;" in page
+
+
+def test_the_static_site_does_not_change(folder: Path, tmp_path: Path) -> None:
+    out = tmp_path / "site"
+    written = site.write_site(folder, out)
+    assert "live.js" not in {p.name for p in written}
+    for page in (p for p in written if p.suffix == ".html"):
+        text = page.read_text(encoding="utf-8")
+        assert "live.js" not in text
+        assert "live-progress" not in text
+
+
+def test_the_serve_flag_serves_and_ctrl_c_stops_it(folder: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[tuple[str, int]] = []
+
+    def interrupt(self: Any, *_: Any, **__: Any) -> None:
+        seen.append(self.server_address)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(live.LiveServer, "serve_forever", interrupt)
+    assert main(["sim", "dashboard", str(folder), "--serve", "--port", "0"]) == 0
+    assert seen[0][0] == "127.0.0.1"
