@@ -82,6 +82,7 @@ from mapgen.sim.jaxskills import (
     skill_state,
     skills,
 )
+from mapgen.sim.jaxstock import stock_defenders, stock_params, stock_state, stock_tables
 from mapgen.sim.map import SimMap
 from mapgen.sim.policy import DECISION_STEP, TeamObservations
 from mapgen.sim.routes import DEFAULT_PARAMS, RouteBook, ScriptedParams
@@ -236,10 +237,15 @@ class Level2Config:
     # (and `opponent_commanded` off) the defenders are the scripted layered policy.
     learner: Side = "attack"
     opponent_commanded: bool = False
+    # The uncommanded defenders are the stock-defender policy at its calibration values, not the layered
+    # scripted defenders. Only for an attack learner against defenders no commander leads.
+    stock_defenders: bool = False
 
     def __post_init__(self) -> None:
         if self.learner not in SIDES:
             raise Level2EnvError(f"learner must be one of {list(SIDES)}")
+        if self.stock_defenders and (self.learner != "attack" or self.opponent_commanded):
+            raise Level2EnvError("stock defenders are an uncommanded opponent of the attack learner")
         if self.attackers < 1 or self.defenders < 1 or self.rounds < 1:
             raise Level2EnvError("attackers, defenders and rounds must each be at least 1")
         if sorted(self.knob_ranges) != sorted(KNOB_NAMES):
@@ -763,6 +769,8 @@ class Level2Env:
         scripted = JaxTeam(
             layered_defenders(defend, looks), defend_init, layered_params(config.scripted, SkillParams())
         )
+        if self.config.stock_defenders:
+            scripted = JaxTeam(stock_defenders(stock_tables(sim)), stock_state, stock_params())
         teams = {self.attack_team: commanded, self.defend_team: commanded if self._defenders_commanded else scripted}
         return JaxPolicies(sim, teams, sorted({int(a) for a in named if a >= 0}))
 

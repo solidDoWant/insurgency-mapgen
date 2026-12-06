@@ -181,6 +181,8 @@ class TrainConfig(BaseModel):
     level2_exam_rounds: int = Field(default=4, ge=1)
     level2_exam_seconds: float = Field(default=60.0, gt=0)
     level2_iterations: int = Field(default=100, ge=1)
+    # The warm start must reach this share of the scripted commander's result on the training maps.
+    level2_warm_start_floor: float = Field(default=0.9, ge=0)
 
     @model_validator(mode="after")
     def _one_region_folder(self) -> TrainConfig:

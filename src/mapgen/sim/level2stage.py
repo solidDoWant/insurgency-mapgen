@@ -90,6 +90,7 @@ SELF_SHARE: Final = 0.5
 HALL_SHARE: Final = 0.2
 HALL_EVERY: Final = 50
 MID_SHARE: Final = 0.5
+STOCK_SHARE: Final = 0.5  # of the attackers' benchmark opponents
 _FIELDS: Final = ("position", "command", "policy_value", "policy_top_actions", "policy_entropy", "objective_state")
 
 _RATIO: Final = StageMetric("lives_ratio", "Lives ratio (taken per lost)", "higher")
@@ -394,6 +395,25 @@ class Level2Environment:
         order = np.random.default_rng(c.seed).permutation(count)
         return ({k: v[order[held:]] for k, v in data.items()}, {k: v[order[:held]] for k, v in data.items()})
 
+    def _warm_ratio(self, params: Any) -> float:
+        """The cloned commander's measure over the scripted commander's on the training maps, against the
+        scripted defenders (the objectives per round, or the lives ratio on a stage with no objective). 1 when
+        the scripted commander scores nothing."""
+        train, _ = self.maps()
+        limit = float(self.env.time_limit or 0.0)
+        cell = ("mid", "mid", level2exam.centre_settings(self.env.settings))
+        seed = self.config.exam_seed
+        learned = scripted = 0.0
+        for name in sorted(train):
+            sim = train[name]
+            tables = Level2Env(sim, self.env, 0).tables
+            net = commander_of(self.net, params, tables, limit)
+            learned += level2exam.play_cell(sim, self.env, net, cell, seed)["measure"]
+            scripted += level2exam.play_cell(sim, self.env, scripted_commander(sim, tables=tables), cell, seed)[
+                "measure"
+            ]
+        return learned / scripted if scripted > 0.0 else 1.0
+
     def _clone(self, params: Any) -> Any:
         c = self.config
         fit, held = self._scripted_data()
@@ -423,7 +443,21 @@ class Level2Environment:
                 waited += 1
                 if waited >= CLONE_PATIENCE:
                     break
-        self._log({"step": 0, "stage": self.stage.name, "phase": "clone", "held_loss": round(best, 6)})
+        ratio = self._warm_ratio(best_params)
+        self._log(
+            {
+                "step": 0,
+                "stage": self.stage.name,
+                "phase": "clone",
+                "held_loss": round(best, 6),
+                "warm_start_ratio": round(ratio, 6),
+            }
+        )
+        if ratio < c.level2_warm_start_floor:
+            raise TrainerError(
+                f"the warm start reaches {ratio:.3f} of the scripted commander's result on the training maps, "
+                f"under the floor of {c.level2_warm_start_floor}"
+            )
         return best_params
 
     # -- the StageEnvironment protocol
@@ -453,39 +487,50 @@ class Level2Environment:
         updates, opt_state = self.optimizer.update(grads, opt_state)
         return optax.apply_updates(params, updates), opt_state, stats
 
-    def _opponent(  # noqa: PLR0917
-        self, state: _State, step: int, i: int, other: Side, sim: SimMap, tables: AttackTables
-    ) -> Any:
-        """The commander of the other side, drawn from the mix by the seed: the current model (self-play), a
-        checkpoint of the hall of fame, or the scripted commander (the fixed benchmark)."""
-        draw = float(np.random.default_rng(np.random.SeedSequence([self.config.seed, step, i, 7])).random())
-        limit = float(self.env.time_limit or 0.0)
+    def _draw(self, step: int, i: int, salt: int) -> float:
+        return float(np.random.default_rng(np.random.SeedSequence([self.config.seed, step, i, salt])).random())
+
+    def _kind(self, state: _State, step: int, i: int, side: Side) -> str:
+        """Who leads the other side, drawn from the mix by the seed: the current model (self-play), a checkpoint
+        of the hall of fame, or a fixed benchmark. The attackers' benchmark is the scripted defenders or the
+        stock-defender policy, half each; the defenders' is the scripted attack commander."""
+        draw = self._draw(step, i, 7)
         if draw < SELF_SHARE:
-            return commander_of(self.net, state.params, tables, limit)
+            return "model"
         if draw < SELF_SHARE + HALL_SHARE and state.hall:
-            pick = int(
-                np.random.default_rng(np.random.SeedSequence([self.config.seed, step, i, 8])).integers(len(state.hall))
-            )
-            return commander_of(self.net, state.hall[pick], tables, limit)
-        return scripted_of(other, sim, tables)
+            return "hall"
+        if side == "attack" and self._draw(step, i, 10) < STOCK_SHARE:
+            return "stock"
+        return "scripted"
 
     def _episode(  # noqa: PLR0917
         self, sim: SimMap, side: Side, seed: int, state: _State, step: int, i: int
     ) -> tuple[Level2Env, Any]:
         """The environment of one rollout (a fresh round, or `MID_SHARE` of the time a scripted round of the
-        training map, saved some seconds in) and the opponent's commander."""
+        training map, saved some seconds in) and the opponent's commander (none for the stock defenders)."""
         other: Side = "defend" if side == "attack" else "attack"
-        config = replace(self.env, learner=side, opponent_commanded=True)
+        kind = self._kind(state, step, i, side)
+        stock = kind == "stock"
+        config = replace(self.env, learner=side, opponent_commanded=not stock, stock_defenders=stock)
         probe = Level2Env(sim, config, seed)
         limit = float(self.env.time_limit or 0.0)
-        mid = float(np.random.default_rng(np.random.SeedSequence([self.config.seed, step, i, 9])).random()) < MID_SHARE
         env = probe
-        if mid and limit > 2.0:
-            scripted, foe = scripted_of(side, sim, probe.tables), scripted_of(other, sim, probe.tables)
+        if self._draw(step, i, 9) < MID_SHARE and limit > 2.0:
+            scripted = scripted_of(side, sim, probe.tables)
+            foe = None if stock else scripted_of(other, sim, probe.tables)
             while probe.time < min(start_time(seed, limit), limit) - 1e-6 and not probe.done:
                 probe.step(scripted, foe)
             env = Level2Env.from_state(sim, config, probe.save())
-        return env, self._opponent(state, step, i, other, sim, env.tables)
+        if stock:
+            return env, None
+        if kind == "model":
+            return env, commander_of(self.net, state.params, env.tables, limit)
+        if kind == "hall":
+            pick = int(
+                np.random.default_rng(np.random.SeedSequence([self.config.seed, step, i, 8])).integers(len(state.hall))
+            )
+            return env, commander_of(self.net, state.hall[pick], env.tables, limit)
+        return env, scripted_of(other, sim, env.tables)
 
     def step(self, state: _State, step: int) -> _State:
         c = self.config
