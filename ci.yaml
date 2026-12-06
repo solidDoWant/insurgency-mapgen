@@ -147,6 +147,24 @@ stages:
       - "src/**"
       - "tests/**"
       - "uv.lock"
+  sim-5:
+    # Another group of `sim`'s test files (SIM_5_TESTS in the Makefile), run beside it. Same setup, limits and `paths` as `sim`.
+    run: UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-5 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-5" JAX_COMPILATION_CACHE_MAX_SIZE=536870912 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=2 ./scripts/ci/stage-memory.sh sim-5 timeout -s INT -k 10 1800 make test-sim-5-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-5 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    # A pull request runs the fast lane (scripts/ci/fast-lane.sh); master runs the whole stage; a pull request skips it (no label changes that).
+    run-pull-request: UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-5 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-5" JAX_COMPILATION_CACHE_MAX_SIZE=536870912 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=2 ./scripts/ci/stage-memory.sh sim-5 timeout -s INT -k 10 1800 ./scripts/ci/fast-lane.sh sim-5 make test-sim-5-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-5 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    # Directory globs, so a new test file does not touch this file. The fast lane skips the stage on a
+    # pull request; a master run always runs it (it fills the golden cache).
+    paths:
+      - ".tekton/**"
+      - "Makefile"
+      - "ci.yaml"
+      - "flake.lock"
+      - "flake.nix"
+      - "packages/**"
+      - "pyproject.toml"
+      - "src/**"
+      - "tests/**"
+      - "uv.lock"
   sim-pipeline:
     # The simulator tests that run a whole calibration or fit pipeline (SIM_PIPELINE_TESTS in the Makefile), and beside them the
     # calibration smoke test (docs/admin/calibration-smoke.md) with a wall-time budget of 90 s. `last: true` starts the
