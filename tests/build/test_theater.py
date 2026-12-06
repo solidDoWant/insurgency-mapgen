@@ -393,6 +393,7 @@ GEAR = """
         {
             "gear_slot" "armor"
             "gear_weight" "0"
+            "gear_cost" "3"
             "print_name" "#never_in_the_report"
             "DamageHitgroups" { "HITGROUP_HEAD" "1.00" "HITGROUP_CHEST" "0.10" }
         }
@@ -406,10 +407,47 @@ def test_a_gear_item_gives_its_hit_group_factors_and_a_gear_item_without_them_li
     gear = {r.name: r for r in th.records(th.load(reader({"t.theater": GEAR}), "t.theater"))["player_gear"]}
     assert {k: v.value for k, v in gear["sec_heavy_armor"].values.items()} == {
         "gear_weight": 0,
+        "gear_cost": 3,
         "damagehitgroups/hitgroup_head": 1,
         "damagehitgroups/hitgroup_chest": 0.1,
     }
-    assert gear["secondary_sling"].missing == ["gear_weight", "damagehitgroups/*"]
+    assert gear["secondary_sling"].missing == ["gear_weight", "gear_cost", "damagehitgroups/*"]
     document = th.report(th.load(reader({"t.theater": GEAR}), "t.theater"))
     assert document["fields"]["player_gear"] == list(th.GEAR_FIELDS)  # type: ignore[index]
     assert "never_in_the_report" not in th.report_json(th.load(reader({"t.theater": GEAR}), "t.theater"))
+
+
+SQUADS = """
+"theater"
+{
+    "teams"
+    {
+        "security"
+        {
+            "squads"
+            {
+                "squad_a" { "slot_one" "Template_Rifleman" "slot_two" "template_gunner" }
+                "squad_b" { "slot_one" "template_medic" }
+            }
+        }
+        "insurgents" { "squads" { "squad_x" { "s" "template_ins" "print_name" "Never In The Report" } } }
+    }
+}
+"""
+
+
+def test_the_report_holds_the_squad_slots_of_each_team_in_order_with_their_source() -> None:
+    document = json.loads(th.report_json(th.load(reader({"t.theater": SQUADS}), "t.theater")))
+    squads = document["squads"]
+    assert [[s["value"] for s in squad] for squad in squads["security"]] == [
+        ["template_rifleman", "template_gunner"],
+        ["template_medic"],
+    ]
+    assert squads["security"][0][1]["file"] == "t.theater"
+    assert squads["security"][0][1]["key"] == "theater/teams/security/squads/squad_a/slot_two"
+    assert squads["insurgents"][0][0]["value"] == "template_ins"
+
+
+def test_a_theater_without_squads_gives_empty_squad_lists() -> None:
+    document = json.loads(th.report_json(th.load(reader({"t.theater": GEAR}), "t.theater")))
+    assert document["squads"] == {"security": [], "insurgents": []}
