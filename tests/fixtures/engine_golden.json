@@ -10,384 +10,404 @@
       "status": "measured"
     },
     {
+      "expected": "yes",
       "name": "breakable.breakable_crate.bullet.broke",
-      "reason": "the measurement puppet does not try them yet",
-      "status": "pending"
+      "status": "measured"
     },
     {
+      "expected": 195.0,
       "name": "breakable.breakable_crate.bullet.damage",
-      "reason": "the measurement puppet does not try them yet",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 2
     },
     {
+      "expected": 50,
       "name": "breakable.breakable_crate.bullet.health",
-      "reason": "the measurement puppet does not try them yet",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0
     },
     {
+      "expected": "yes",
       "name": "breakable.breakable_crate.explosive.broke",
-      "reason": "the measurement puppet does not try them yet",
-      "status": "pending"
+      "status": "measured"
     },
     {
+      "expected": 50.0,
       "name": "breakable.breakable_crate.explosive.damage",
-      "reason": "the measurement puppet does not try them yet",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0
     },
     {
+      "expected": 50,
       "name": "breakable.breakable_crate.explosive.health",
-      "reason": "the measurement puppet does not try them yet",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0
     },
     {
+      "expected": "yes",
       "name": "breakable.breakable_window.bullet.broke",
-      "reason": "the measurement puppet does not try them yet",
-      "status": "pending"
+      "status": "measured"
     },
     {
+      "expected": 97.0,
       "name": "breakable.breakable_window.bullet.damage",
-      "reason": "the measurement puppet does not try them yet",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 2
     },
     {
+      "expected": 5,
       "name": "breakable.breakable_window.bullet.health",
-      "reason": "the measurement puppet does not try them yet",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0
     },
     {
+      "expected": "yes",
       "name": "breakable.breakable_window.explosive.broke",
-      "reason": "the measurement puppet does not try them yet",
-      "status": "pending"
+      "status": "measured"
     },
     {
+      "expected": 1.0,
       "name": "breakable.breakable_window.explosive.damage",
-      "reason": "the measurement puppet does not try them yet",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0
     },
     {
+      "expected": 5,
       "name": "breakable.breakable_window.explosive.health",
-      "reason": "the measurement puppet does not try them yet",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0
     },
     {
+      "expected": 3.9062,
       "name": "door.door_rotating_touch.bump.close_seconds",
-      "reason": "the operator has not run the door tries of the measurement puppet yet",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": "yes",
       "name": "door.door_rotating_touch.bump.closes",
-      "reason": "the operator has not run the door tries of the measurement puppet yet",
-      "status": "pending"
+      "status": "measured"
     },
     {
+      "expected": 1.4843,
       "name": "door.door_rotating_touch.bump.open_seconds",
-      "reason": "the operator has not run the door tries of the measurement puppet yet",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": "yes",
       "name": "door.door_rotating_touch.bump.opened",
-      "reason": "the operator has not run the door tries of the measurement puppet yet",
-      "status": "pending"
+      "status": "measured"
     },
     {
+      "expected": 1.2109,
       "name": "door.door_rotating_touch.bump.pass_seconds",
-      "reason": "the operator has not run the door tries of the measurement puppet yet",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
       "name": "door.door_rotating_touch.near.close_seconds",
-      "reason": "the operator has not run the door tries of the measurement puppet yet",
+      "reason": "the door does not open on this input, so there is no time",
       "status": "pending"
     },
     {
       "name": "door.door_rotating_touch.near.closes",
-      "reason": "the operator has not run the door tries of the measurement puppet yet",
+      "reason": "the door does not open on this input, so it cannot close again",
       "status": "pending"
     },
     {
       "name": "door.door_rotating_touch.near.open_seconds",
-      "reason": "the operator has not run the door tries of the measurement puppet yet",
+      "reason": "the door does not open on this input, so there is no time",
       "status": "pending"
     },
     {
+      "expected": "no",
       "name": "door.door_rotating_touch.near.opened",
-      "reason": "the operator has not run the door tries of the measurement puppet yet",
-      "status": "pending"
+      "status": "measured"
     },
     {
       "name": "door.door_rotating_touch.near.pass_seconds",
-      "reason": "the operator has not run the door tries of the measurement puppet yet",
+      "reason": "the door does not open on this input, so there is no time",
       "status": "pending"
     },
     {
       "name": "door.door_rotating_touch.use.close_seconds",
-      "reason": "the operator has not run the door tries of the measurement puppet yet",
+      "reason": "the door does not open on this input, so there is no time",
       "status": "pending"
     },
     {
       "name": "door.door_rotating_touch.use.closes",
-      "reason": "the operator has not run the door tries of the measurement puppet yet",
+      "reason": "the door does not open on this input, so it cannot close again",
       "status": "pending"
     },
     {
       "name": "door.door_rotating_touch.use.open_seconds",
-      "reason": "the operator has not run the door tries of the measurement puppet yet",
+      "reason": "the door does not open on this input, so there is no time",
       "status": "pending"
     },
     {
+      "expected": "no",
       "name": "door.door_rotating_touch.use.opened",
-      "reason": "the operator has not run the door tries of the measurement puppet yet",
-      "status": "pending"
+      "status": "measured"
     },
     {
       "name": "door.door_rotating_touch.use.pass_seconds",
-      "reason": "the operator has not run the door tries of the measurement puppet yet",
+      "reason": "the door does not open on this input, so there is no time",
       "status": "pending"
     },
     {
       "name": "door.door_rotating_use.bump.close_seconds",
-      "reason": "the operator has not run the door tries of the measurement puppet yet",
+      "reason": "the door does not open on this input, so there is no time",
       "status": "pending"
     },
     {
       "name": "door.door_rotating_use.bump.closes",
-      "reason": "the operator has not run the door tries of the measurement puppet yet",
+      "reason": "the door does not open on this input, so it cannot close again",
       "status": "pending"
     },
     {
       "name": "door.door_rotating_use.bump.open_seconds",
-      "reason": "the operator has not run the door tries of the measurement puppet yet",
+      "reason": "the door does not open on this input, so there is no time",
       "status": "pending"
     },
     {
+      "expected": "no",
       "name": "door.door_rotating_use.bump.opened",
-      "reason": "the operator has not run the door tries of the measurement puppet yet",
-      "status": "pending"
+      "status": "measured"
     },
     {
       "name": "door.door_rotating_use.bump.pass_seconds",
-      "reason": "the operator has not run the door tries of the measurement puppet yet",
+      "reason": "the door does not open on this input, so there is no time",
       "status": "pending"
     },
     {
       "name": "door.door_rotating_use.near.close_seconds",
-      "reason": "the operator has not run the door tries of the measurement puppet yet",
+      "reason": "the door does not open on this input, so there is no time",
       "status": "pending"
     },
     {
       "name": "door.door_rotating_use.near.closes",
-      "reason": "the operator has not run the door tries of the measurement puppet yet",
+      "reason": "the door does not open on this input, so it cannot close again",
       "status": "pending"
     },
     {
       "name": "door.door_rotating_use.near.open_seconds",
-      "reason": "the operator has not run the door tries of the measurement puppet yet",
+      "reason": "the door does not open on this input, so there is no time",
       "status": "pending"
     },
     {
+      "expected": "no",
       "name": "door.door_rotating_use.near.opened",
-      "reason": "the operator has not run the door tries of the measurement puppet yet",
-      "status": "pending"
+      "status": "measured"
     },
     {
       "name": "door.door_rotating_use.near.pass_seconds",
-      "reason": "the operator has not run the door tries of the measurement puppet yet",
+      "reason": "the door does not open on this input, so there is no time",
       "status": "pending"
     },
     {
+      "expected": 3.9062,
       "name": "door.door_rotating_use.use.close_seconds",
-      "reason": "the operator has not run the door tries of the measurement puppet yet",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": "yes",
       "name": "door.door_rotating_use.use.closes",
-      "reason": "the operator has not run the door tries of the measurement puppet yet",
-      "status": "pending"
+      "status": "measured"
     },
     {
+      "expected": 0.9218,
       "name": "door.door_rotating_use.use.open_seconds",
-      "reason": "the operator has not run the door tries of the measurement puppet yet",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": "yes",
       "name": "door.door_rotating_use.use.opened",
-      "reason": "the operator has not run the door tries of the measurement puppet yet",
-      "status": "pending"
+      "status": "measured"
     },
     {
+      "expected": 1.3125,
       "name": "door.door_rotating_use.use.pass_seconds",
-      "reason": "the operator has not run the door tries of the measurement puppet yet",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
       "name": "door.door_sliding_near.bump.close_seconds",
-      "reason": "the operator has not run the door tries of the measurement puppet yet",
+      "reason": "the door does not open on this input, so there is no time",
       "status": "pending"
     },
     {
       "name": "door.door_sliding_near.bump.closes",
-      "reason": "the operator has not run the door tries of the measurement puppet yet",
+      "reason": "the door does not open on this input, so it cannot close again",
       "status": "pending"
     },
     {
       "name": "door.door_sliding_near.bump.open_seconds",
-      "reason": "the operator has not run the door tries of the measurement puppet yet",
+      "reason": "the door does not open on this input, so there is no time",
       "status": "pending"
     },
     {
+      "expected": "no",
       "name": "door.door_sliding_near.bump.opened",
-      "reason": "the operator has not run the door tries of the measurement puppet yet",
-      "status": "pending"
+      "status": "measured"
     },
     {
       "name": "door.door_sliding_near.bump.pass_seconds",
-      "reason": "the operator has not run the door tries of the measurement puppet yet",
+      "reason": "the door does not open on this input, so there is no time",
       "status": "pending"
     },
     {
+      "expected": 3.625,
       "name": "door.door_sliding_near.near.close_seconds",
-      "reason": "the operator has not run the door tries of the measurement puppet yet",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": "yes",
       "name": "door.door_sliding_near.near.closes",
-      "reason": "the operator has not run the door tries of the measurement puppet yet",
-      "status": "pending"
+      "status": "measured"
     },
     {
+      "expected": 0.6406,
       "name": "door.door_sliding_near.near.open_seconds",
-      "reason": "the operator has not run the door tries of the measurement puppet yet",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": "yes",
       "name": "door.door_sliding_near.near.opened",
-      "reason": "the operator has not run the door tries of the measurement puppet yet",
-      "status": "pending"
+      "status": "measured"
     },
     {
+      "expected": 1.4687,
       "name": "door.door_sliding_near.near.pass_seconds",
-      "reason": "the operator has not run the door tries of the measurement puppet yet",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
       "name": "door.door_sliding_near.use.close_seconds",
-      "reason": "the operator has not run the door tries of the measurement puppet yet",
+      "reason": "the door does not open on this input, so there is no time",
       "status": "pending"
     },
     {
       "name": "door.door_sliding_near.use.closes",
-      "reason": "the operator has not run the door tries of the measurement puppet yet",
+      "reason": "the door does not open on this input, so it cannot close again",
       "status": "pending"
     },
     {
       "name": "door.door_sliding_near.use.open_seconds",
-      "reason": "the operator has not run the door tries of the measurement puppet yet",
+      "reason": "the door does not open on this input, so there is no time",
       "status": "pending"
     },
     {
+      "expected": "no",
       "name": "door.door_sliding_near.use.opened",
-      "reason": "the operator has not run the door tries of the measurement puppet yet",
-      "status": "pending"
+      "status": "measured"
     },
     {
       "name": "door.door_sliding_near.use.pass_seconds",
-      "reason": "the operator has not run the door tries of the measurement puppet yet",
+      "reason": "the door does not open on this input, so there is no time",
       "status": "pending"
     },
     {
+      "expected": 3.625,
       "name": "door.door_sliding_touch.bump.close_seconds",
-      "reason": "the operator has not run the door tries of the measurement puppet yet",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": "yes",
       "name": "door.door_sliding_touch.bump.closes",
-      "reason": "the operator has not run the door tries of the measurement puppet yet",
-      "status": "pending"
+      "status": "measured"
     },
     {
+      "expected": 1.2031,
       "name": "door.door_sliding_touch.bump.open_seconds",
-      "reason": "the operator has not run the door tries of the measurement puppet yet",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": "yes",
       "name": "door.door_sliding_touch.bump.opened",
-      "reason": "the operator has not run the door tries of the measurement puppet yet",
-      "status": "pending"
+      "status": "measured"
     },
     {
+      "expected": 1.4609,
       "name": "door.door_sliding_touch.bump.pass_seconds",
-      "reason": "the operator has not run the door tries of the measurement puppet yet",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
       "name": "door.door_sliding_touch.near.close_seconds",
-      "reason": "the operator has not run the door tries of the measurement puppet yet",
+      "reason": "the door does not open on this input, so there is no time",
       "status": "pending"
     },
     {
       "name": "door.door_sliding_touch.near.closes",
-      "reason": "the operator has not run the door tries of the measurement puppet yet",
+      "reason": "the door does not open on this input, so it cannot close again",
       "status": "pending"
     },
     {
       "name": "door.door_sliding_touch.near.open_seconds",
-      "reason": "the operator has not run the door tries of the measurement puppet yet",
+      "reason": "the door does not open on this input, so there is no time",
       "status": "pending"
     },
     {
+      "expected": "no",
       "name": "door.door_sliding_touch.near.opened",
-      "reason": "the operator has not run the door tries of the measurement puppet yet",
-      "status": "pending"
+      "status": "measured"
     },
     {
       "name": "door.door_sliding_touch.near.pass_seconds",
-      "reason": "the operator has not run the door tries of the measurement puppet yet",
+      "reason": "the door does not open on this input, so there is no time",
       "status": "pending"
     },
     {
       "name": "door.door_sliding_touch.use.close_seconds",
-      "reason": "the operator has not run the door tries of the measurement puppet yet",
+      "reason": "the door does not open on this input, so there is no time",
       "status": "pending"
     },
     {
       "name": "door.door_sliding_touch.use.closes",
-      "reason": "the operator has not run the door tries of the measurement puppet yet",
+      "reason": "the door does not open on this input, so it cannot close again",
       "status": "pending"
     },
     {
       "name": "door.door_sliding_touch.use.open_seconds",
-      "reason": "the operator has not run the door tries of the measurement puppet yet",
+      "reason": "the door does not open on this input, so there is no time",
       "status": "pending"
     },
     {
+      "expected": "no",
       "name": "door.door_sliding_touch.use.opened",
-      "reason": "the operator has not run the door tries of the measurement puppet yet",
-      "status": "pending"
+      "status": "measured"
     },
     {
       "name": "door.door_sliding_touch.use.pass_seconds",
-      "reason": "the operator has not run the door tries of the measurement puppet yet",
+      "reason": "the door does not open on this input, so there is no time",
       "status": "pending"
     },
     {
+      "expected": "yes",
       "name": "door_shot.door_rotating_touch.bullets_pass",
-      "reason": "the measurement puppet does not try them yet",
-      "status": "pending"
+      "status": "measured"
     },
     {
+      "expected": "yes",
       "name": "door_shot.door_rotating_use.bullets_pass",
-      "reason": "the measurement puppet does not try them yet",
-      "status": "pending"
+      "status": "measured"
     },
     {
+      "expected": "yes",
       "name": "door_shot.door_sliding_near.bullets_pass",
-      "reason": "the measurement puppet does not try them yet",
-      "status": "pending"
+      "status": "measured"
     },
     {
+      "expected": "yes",
       "name": "door_shot.door_sliding_touch.bullets_pass",
-      "reason": "the measurement puppet does not try them yet",
-      "status": "pending"
+      "status": "measured"
     },
     {
       "expected": 0.0781,
