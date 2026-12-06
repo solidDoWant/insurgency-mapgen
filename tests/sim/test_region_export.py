@@ -1,0 +1,68 @@
+"""Exporting the region sources to derived files and loading regions from them without the map's game files."""
+
+from __future__ import annotations
+
+import shutil
+from pathlib import Path
+
+import pytest
+
+from mapgen.cli import main
+from mapgen.sim.regions import Region, RegionError, export_sources, load_exported_sources, load_sources, sample_regions
+
+FIXTURES = Path(__file__).parents[1] / "fixtures"
+NAME = "fixture_checkpoint"
+GAME_SUFFIXES = (".bsp", ".nav", ".vpk", ".mdl", ".phy", ".vmt", ".vtf", ".vvd", ".vtx", ".txt")
+
+
+def _signature(regions: tuple[Region, ...]) -> list[tuple[object, ...]]:
+    return [(r.name, r.area_ids, r.centers.tobytes(), r.neighbors, r.visible.tobytes()) for r in regions]
+
+
+def _regions(sources: dict[str, object]) -> tuple[Region, ...]:
+    return sample_regions(sources, 8, 5, holdout=False, held_out=())  # type: ignore[arg-type]
+
+
+@pytest.fixture
+def corpus(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A corpus folder holding the fixture map, with the simulator cache under `tmp_path`."""
+    monkeypatch.setenv("MAPGEN_SIM_CACHE", str(tmp_path / "cache"))
+    folder = tmp_path / "corpus"
+    shutil.copytree(FIXTURES / NAME, folder / NAME)
+    return folder
+
+
+def test_regions_from_the_export_alone_equal_regions_from_the_map(tmp_path: Path, corpus: Path) -> None:
+    original = load_sources(corpus, [NAME])
+    expected = _signature(_regions(original))  # type: ignore[arg-type]
+    original_mesh = original[NAME].mesh
+    assert original_mesh is not None
+    out = tmp_path / "export"
+    assert main(["sim", "export-regions", "--corpus", str(corpus), "--out", str(out), "--maps", NAME]) == 0
+    shutil.rmtree(corpus)
+    shutil.rmtree(tmp_path / "cache")
+    exported = load_exported_sources(out, [NAME])
+    mesh = exported[NAME].mesh
+    assert mesh is not None
+    assert len(mesh.faces) > 0
+    assert mesh.vertices.tobytes() == original_mesh.vertices.tobytes()
+    assert mesh.faces.tobytes() == original_mesh.faces.tobytes()
+    assert _signature(_regions(exported)) == expected  # type: ignore[arg-type]
+
+
+def test_the_export_holds_no_game_file_and_the_same_bytes_twice(tmp_path: Path, corpus: Path) -> None:
+    first = export_sources(corpus, tmp_path / "first", [NAME])
+    second = export_sources(corpus, tmp_path / "second", [NAME])
+    files = sorted(p for p in (tmp_path / "first").rglob("*") if p.is_file())
+    assert files == first
+    assert not [p for p in files if p.suffix.lower() in GAME_SUFFIXES]
+    assert [p.read_bytes() for p in first] == [p.read_bytes() for p in second]
+
+
+@pytest.mark.parametrize("name", ["../escape", "/abs", "a/b", ".hidden", ""])
+def test_a_map_name_that_leaves_the_folder_is_refused(tmp_path: Path, name: str) -> None:
+    with pytest.raises(RegionError):
+        export_sources(tmp_path / "corpus", tmp_path / "out", [name])
+    with pytest.raises(RegionError):
+        load_exported_sources(tmp_path / "out", [name])
+    assert not (tmp_path / "out").exists()

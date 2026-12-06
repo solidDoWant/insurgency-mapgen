@@ -34,6 +34,18 @@ Before a full calibration run, run the smoke test. See [the calibration smoke te
 The corpus is the 13 official checkpoint maps. It is in `/workspace/corpus` on the persistent disk of the VM. The agents can only read it. Set `MAPGEN_CORPUS` to use another directory.
 
 The simulator files of the corpus maps go in `/workspace/sim-cache`, outside the repository. Set `MAPGEN_SIM_CACHE` to use another directory.
+### Region files for a GPU host without the game
+
+The trainer plays regions of the stock maps. A host with no game files can play them from derived files. On the VM, write these files with this command:
+
+```
+mapgen sim export-regions --out /workspace/sim-regions
+```
+
+The command reads the corpus (`--corpus` names another one) and writes the simulator map files and the collision mesh of each stock map. It writes no BSP, NAV, model or other game file. Copy the whole folder to the GPU host. In the `config.yaml` of the training run, set `region_files` to the path of the folder on that host, and do not set `corpus`.
+
+Do not commit or publish this folder. Its files come from game content.
+
 The simulator keeps its compiled programs in `~/.cache/mapgen/jax`. Set `MAPGEN_JAX_CACHE` to use another directory. When you time the simulator, run it once before the timed run, or report the first run's compile time apart.
 
 Each map has a directory with its BSP, its NAV file (when the game ships one), its map script and its overview. The `models/` directory holds the model of each static prop in the maps, and its physics model (`.phy`) when the game has one. The analyzers use the physics models to find the props that block sight. `MANIFEST.json` lists every file with its size and its SHA-256 digest, and the game build the files came from. contact_coop and verticality_coop ship no NAV file of their own. The game loads the NAV file of the base map (`contact.nav`, `verticality.nav`). The corpus holds that file under the coop name, and the `navs` object in the manifest says so.

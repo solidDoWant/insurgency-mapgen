@@ -97,6 +97,7 @@ from mapgen.report.plan import PlanError, read_events, read_heat, render_plan, w
 from mapgen.sim import confirm as sim_confirm
 from mapgen.sim import evolve as sim_evolve
 from mapgen.sim import play as sim_play
+from mapgen.sim import regions as sim_regions
 from mapgen.sim import theater_values
 from mapgen.sim.bench import benchmark_bytes, default_sweep
 from mapgen.sim.calibrate import (
@@ -1471,6 +1472,36 @@ def _sim_thresholds(arguments: argparse.Namespace) -> int:
     return 0
 
 
+def _sim_export_regions(arguments: argparse.Namespace) -> int:
+    corpus = arguments.corpus if arguments.corpus is not None else default_corpus_dir()
+    names = arguments.maps if arguments.maps else sim_regions.STOCK_MAPS
+    try:
+        written = sim_regions.export_sources(corpus, arguments.out, names)
+    except (sim_regions.RegionError, SimMapError, *INPUT_ERRORS, OSError) as error:
+        print(f"mapgen: {error}", file=sys.stderr)
+        return 1
+    for path in written:
+        print(path)
+    return 0
+
+
+def _add_export_regions_parser(sim_commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
+    parser = sim_commands.add_parser(
+        "export-regions",
+        help="write the derived files the level-0 regions need, so a host without game files can train",
+        description=(
+            "For each stock map, write into --out the simulator map files and the collision mesh with the static "
+            "props applied: everything the trainer's `region_files` key reads. The folder holds no BSP, nav, "
+            "model or other game file, but its files are derived from game content: never commit or publish it. "
+            "Prints the files written."
+        ),
+    )
+    parser.add_argument("--corpus", type=Path, default=None, help="the corpus folder (default: the usual corpus)")
+    parser.add_argument("--out", type=Path, required=True, help="the folder to write")
+    parser.add_argument("--maps", nargs="+", default=None, help="the maps to export (default: the stock maps)")
+    parser.set_defaults(handler=_sim_export_regions)
+
+
 def _add_bench_parser(sim_commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
     bench = sim_commands.add_parser(
         "bench",
@@ -1960,7 +1991,12 @@ def _add_sim_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParse
     )
     _add_calibrate_fit_options(calibrate)
     calibrate.set_defaults(handler=_sim_calibrate)
-    for add_parser in (_add_smoke_parser, _add_calibrate_timing_parser, _add_confirm_parser):
+    for add_parser in (
+        _add_smoke_parser,
+        _add_calibrate_timing_parser,
+        _add_confirm_parser,
+        _add_export_regions_parser,
+    ):
         add_parser(sim_commands)
     evolve = sim_commands.add_parser(
         "evolve",
