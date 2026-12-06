@@ -294,7 +294,7 @@ def weapon_seconds(weapon_class: str) -> float:
 def _split_measure_work(weapons: Mapping[str, str]) -> list[tuple[list[str], list[str]]]:
     """The ``(body steps, weapons)`` of each measurement lane, balanced by ``STEP_COST_SECONDS``.
 
-    The lanes of the aim, grenade, fire-control and pickup runs are fixed work; the other lanes share the weapons and the
+    The fixed runs have their own lanes; the other lanes share the weapons and the
     body steps, longest first, each going to the lane with the least work so far (ties go to the lower
     lane). A body step goes only to a lane that has a weapon, because a run needs one.
     """
