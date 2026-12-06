@@ -17,7 +17,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Final
 
-from mapgen.build.theater import Node, Theater, load, resolve_imports, vpk_reader
+from mapgen.build.theater import Node, Theater, directory_reader, load, resolve_imports, vpk_reader
 
 # The theater a checkpoint round loads: the stock layout names a mode's theater default_<mode>.theater.
 CHECKPOINT_THEATER: Final = "default_checkpoint.theater"
@@ -74,10 +74,22 @@ def weapon_slots(theater: Theater, weapons: list[str]) -> dict[str, tuple[int, i
     return chosen
 
 
-def read_weapon_slots(archive: Path, weapons: list[str]) -> dict[str, tuple[int, int]] | None:
+def read_weapon_slots(
+    archive: Path, weapons: list[str], theater: str | None = None
+) -> dict[str, tuple[int, int]] | None:
     """:func:`weapon_slots` of the checkpoint theater in the game archive ``archive``; ``None`` when the
-    server has no such archive. Raises ``TheaterError`` when the theater is missing or does not parse."""
+    server has no such archive. With ``theater`` it reads that theater instead: the file
+    ``scripts/theaters/<theater>.theater`` next to the archive (a loose file the operator installed), or
+    inside the archive. Raises ``TheaterError`` when the theater is missing or does not parse."""
     if not archive.is_file():
         return None
-    read, _ = vpk_reader(archive)
-    return weapon_slots(load(read, CHECKPOINT_THEATER), weapons)
+    vpk_read, _ = vpk_reader(archive)
+    if theater is None:
+        return weapon_slots(load(vpk_read, CHECKPOINT_THEATER), weapons)
+    loose = directory_reader(archive.parent / "scripts" / "theaters")
+
+    def read(name: str) -> bytes | None:
+        found = loose(name)
+        return vpk_read(name) if found is None else found
+
+    return weapon_slots(load(read, f"{theater}.theater"), weapons)

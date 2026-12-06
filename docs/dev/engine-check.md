@@ -62,6 +62,8 @@ A run ends at the plugin's last line, `measure_done`. The fire-control test also
 
 3. Read the build with `GET /builds/<build id>` until its state is `succeeded` or `failed`. Then download `measure.json` and `aim.json`, and compare them with the golden values as in step 3 below.
 
+To play the check with a named theater, add `"theater": "NAME"` to `options.json`. See [the engine check theater page](../admin/engine-check-theater.md).
+
 ## Test the plugin of your branch
 
 The builder image holds a compiled puppet plugin. To test the plugin of your branch instead, add its source to the tar under `plugin/`:
