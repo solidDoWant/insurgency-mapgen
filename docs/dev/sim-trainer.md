@@ -13,7 +13,7 @@ The run folder is the folder of the config, or `--run-dir`. The trainer writes n
 | `config.yaml` | The configuration of the run. Unknown keys are an error. |
 | `checkpoints/step-N.msgpack` | Parameters, optimiser state and step. |
 | `metrics.jsonl` | One line per `log_every` steps, and at the warm start: `step`, `stage`, `phase` (`bc` or `ppo`) and the losses. PPO lines also have the mean episode `return`, and the total `episodes` and `env_steps`. |
-| `exams.json` | Schema `trainer_exams`. At each checkpoint: the greedy policy and the scripted controller on fixed episodes of the training maps and of the hold-out maps (path error, hit rate, return). `improved_over_warm_start` says if the return on the training maps beats the warm start. |
+| `exams.json` | Schema `trainer_exams`. At each checkpoint: the greedy policy and the scripted controller on fixed episodes of the training maps and of the hold-out maps (path error, hit rate, return). `improved_over_warm_start` says if the return on the training maps beats the warm start. | The dashboard shows one row for each exam in it.
 | `replays/step-N.json` | Schema `trainer_replay`. The exam episodes on the training maps at that checkpoint. `bot`, `route_points`, `target_track` and `hits` hold the whole episode in Hammer units. `positions`, `targets` and `time_step` are what `mapgen sim exam-replays` draws. The target is drawn at the point where it ends the episode. |
 
 The trainer prints the episodes per minute to standard error. The rate depends on the machine, so it is not in the run folder.

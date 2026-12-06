@@ -1,7 +1,8 @@
 """The training dashboard: one static HTML page drawn from a training run folder.
 
 The run folder holds `config.yaml`, `metrics.jsonl` (one JSON object per line with a `step`), `checkpoints/`
-(one file or folder for each checkpoint), `exams/*.json` (one result per exam) and `replays/` (the recorded
+(one file or folder for each checkpoint), `exams.json` (the trainer's exams) or `exams/*.json` (one result per
+exam) and `replays/` (the recorded
 rounds and their videos). Any of them may be missing early in a run. The page is one file with its CSS inline
 and its curves drawn as inline SVG: no server, no script, no network fetch. Links to replays are relative to
 the page. Jinja2 escapes every text taken from the folder. The same folder gives the same bytes.
@@ -90,8 +91,48 @@ def _read_metrics(folder: Path) -> list[dict[str, Any]]:
     return sorted(rows, key=lambda row: row["step"])
 
 
-def _read_exams(folder: Path) -> list[dict[str, Any]]:
+def _read_trainer_exams(folder: Path) -> list[dict[str, Any]]:
+    """The exams in the trainer's single `exams.json`, one row for each checkpoint."""
+    path = folder / "exams.json"
+    if not path.is_file():
+        return []
+    try:
+        data = json.loads(_read_text(path))
+    except (ValueError, UnicodeDecodeError) as error:
+        raise DashboardError(f"{path}: {error}") from error
+    entries = data.get("exams") if isinstance(data, dict) else None
+    if not isinstance(entries, list) or not all(isinstance(e, dict) and _is_number(e.get("step")) for e in entries):
+        raise DashboardError(f"{path} must hold an `exams` list of objects with a numeric step")
     exams: list[dict[str, Any]] = []
+    for entry in sorted(entries, key=lambda e: e["step"]):
+        scores: list[tuple[str, str]] = []
+        for split in ("training", "holdout"):
+            results = entry.get(split)
+            if not isinstance(results, dict):
+                continue
+            for who in ("policy", "scripted"):
+                values = results.get(who)
+                if isinstance(values, dict):
+                    scores.extend(
+                        (f"{split} {who} {k}", _number(v) if _is_number(v) else str(v))
+                        for k, v in sorted(values.items())
+                    )
+        improved = entry.get("improved_over_warm_start")
+        exams.append(
+            {
+                "name": f"step-{int(entry['step']):08d}",
+                "checkpoint": f"step-{int(entry['step']):08d}",
+                "stage": str(entry.get("phase", "")),
+                "summary": "" if improved is None else f"Improved over the warm start: {'yes' if improved else 'no'}",
+                "scores": scores,
+                "elo": [],
+            }
+        )
+    return exams
+
+
+def _read_exams(folder: Path) -> list[dict[str, Any]]:
+    exams = _read_trainer_exams(folder)
     for path in sorted((folder / "exams").glob("*.json")):
         try:
             data = json.loads(_read_text(path))
