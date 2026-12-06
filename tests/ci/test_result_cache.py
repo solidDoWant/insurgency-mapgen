@@ -1,5 +1,6 @@
 """The test-result cache: a test file is skipped only when nothing it can depend on changed."""
 
+import json
 import subprocess
 from pathlib import Path
 
@@ -96,3 +97,26 @@ def test_unit_tests_leave_out_the_files_with_their_own_stage() -> None:
     assert not [f for f in files if f.startswith("tests/sim/") or f == "tests/generate/test_solvers.py"]
     assert not [f for f in files if f.startswith("tests/smoke/")]
     assert set(files) >= {f for f in st.affected(["src/mapgen/analyze/doors.py"]) if f.endswith(".py")}
+
+
+def test_inputs_lists_the_closure_the_named_data_and_the_lock_file_of_another_checkout(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    try:
+        assert rc.main(["inputs", str(repo), "tests/test_a.py", "tests/gone.py"]) == 0
+    finally:
+        for cached in (rc._forward, rc._data_files, rc._named_data, rc._digest):
+            cached.cache_clear()
+    found = json.loads(capsys.readouterr().out)
+    assert found == {
+        "tests/test_a.py": sorted(
+            [
+                "tests/__init__.py",
+                "tests/conftest.py",
+                "tests/data/table.json",
+                "tests/helper.py",
+                "tests/test_a.py",
+                "uv.lock",
+            ]
+        )
+    }
