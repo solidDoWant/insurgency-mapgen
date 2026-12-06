@@ -132,6 +132,10 @@ State = dict[str, Any]
 _LOOP_CACHE_SIZE: Final = 32
 _loops: collections.OrderedDict[Hashable, Callable[..., Any]] = collections.OrderedDict()
 _traces = collections.Counter[str]()
+# The jitted steps of `JaxBatch.step` (place, sense, each hook, finish) kept for batches with the same trace
+# key and shapes, the most recently used last. Each holds its first batch's objects alive.
+_STEP_CACHE_SIZE: Final = 64
+_steps: collections.OrderedDict[Hashable, Callable[..., Any]] = collections.OrderedDict()
 
 
 def loop_traces() -> int:
@@ -197,11 +201,37 @@ def _kept(key: Hashable) -> Callable[..., Any] | None:
         return loop
 
 
+def _kept_step(key: Hashable) -> Callable[..., Any] | None:
+    """The jitted step kept under `key`, marked as the most recently used, or None."""
+    with _cache_lock:
+        fn = _steps.get(key)
+        if fn is not None:
+            _steps.move_to_end(key)
+        return fn
+
+
+def _keep_step(key: Hashable, fn: Callable[..., Any]) -> Callable[..., Any]:
+    """Keep the jitted step `fn` under `key` (the one kept first wins), dropping the least recently used past
+    the cache's size; the step kept under `key`."""
+    with _cache_lock:
+        kept = _steps.setdefault(key, fn)
+        _steps.move_to_end(key)
+        while len(_steps) > _STEP_CACHE_SIZE:
+            _steps.popitem(last=False)
+        return kept
+
+
+def step_traces() -> int:
+    """How many times a step of `JaxBatch.step` kept under a key has been traced in this process."""
+    return _traces["step"]
+
+
 def clear_loop_cache() -> None:
     """Forget every compiled whole-batch loop and the shared map tables, so the next run of each batch compiles
     and uploads again; the memory they held is released."""
     with _cache_lock:
         _loops.clear()
+        _steps.clear()
         _map_tables.clear()
         _map_tables_owner.clear()
 
@@ -422,15 +452,46 @@ class JaxBatch:
             "racking": np.zeros((rounds, count), dtype=bool),
         }
         self.hook_state: list[State] = [h.setup(self) if isinstance(h, JaxHook) else {} for h in self.hooks]
-        self._jit_place = jax.jit(jax.vmap(self._place))
-        self._jit_sense = jax.jit(jax.vmap(self._sense, in_axes=(0, None)))
+        self._jit_place = self._tick_fn("place", lambda: self._place, 0)
+        self._jit_sense = self._tick_fn("sense", lambda: self._sense, (0, None))
         self._jit_hooks = {
-            i: jax.jit(jax.vmap(self._hook_fn(i), in_axes=(0, 0, 0, 0, None)))
+            i: self._tick_fn(("hook", i), functools.partial(self._hook_fn, i), (0, 0, 0, 0, None))
             for i, h in enumerate(self.hooks)
             if isinstance(h, JaxHook)
         }
-        self._jit_finish = jax.jit(jax.vmap(self._finish, in_axes=(0, None)))
+        self._jit_finish = self._tick_fn("finish", lambda: self._finish, (0, None))
         self.state = self._host(self._jit_place(self.state))
+
+    def _tick_fn(self, name: Hashable, build: Callable[[], Callable[..., Any]], in_axes: Any) -> Callable[..., Any]:
+        """One step of `step`, `build()` mapped over the rounds and jitted.
+
+        When every JAX hook names its trace (`_loop_key`), the jitted function is kept under that key, the step's
+        name and the shapes of its inputs, and later batches with an equal key call it with their own device
+        inputs: a batch built for each exam cell traces and compiles each step once, not once per batch. The
+        trace reads this batch's objects with their device arrays bound to the call's inputs, as the whole-batch
+        loop does. Without a key the function is this batch's own."""
+        statics = self._loop_key(None, False, ())
+        if statics is None:
+            return jax.jit(jax.vmap(build(), in_axes=in_axes))
+        owners = (self, *self.hooks)
+
+        def bound(inputs: list[dict[str, Any]], *args: Any) -> Any:
+            with _cache_lock:
+                _traces["step"] += 1
+            with _bound(owners, inputs):
+                return jax.vmap(build(), in_axes=in_axes)(*args)
+
+        jitted = jax.jit(bound)
+
+        def call(*args: Any) -> Any:
+            inputs = [_device_inputs(owner) for owner in owners]
+            key = ("step", name, statics, _shapes((inputs, args)))
+            fn = _kept_step(key)
+            if fn is None:
+                fn = _keep_step(key, jitted)
+            return fn(inputs, *args)
+
+        return call
 
     def size(self, n: int) -> int:
         """The length an axis of `n` entries is padded to: `n` itself without a bucket rule."""
@@ -2040,4 +2101,5 @@ __all__ = [
     "round_keys",
     "run_jax_batch",
     "shared_table",
+    "step_traces",
 ]
