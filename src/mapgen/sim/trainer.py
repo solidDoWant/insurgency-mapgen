@@ -622,7 +622,7 @@ class Trainer:
         """What the policy at `params` makes of a batch of one observation: its value (in return units), the
         probabilities of the four aim and fire choices (best first, as `[code, probability]`) and its entropy."""
         _, logits, log_std, value = self._apply(params, features(obs))
-        p_aim, p_fire = (float(q) for q in np.asarray(jax.nn.sigmoid(logits))[0])
+        p_aim, p_fire = (float(q) for q in np.asarray(jax.nn.sigmoid(logits))[0][:2])
         choices = [
             [2 * a + f, (p_aim if a else 1 - p_aim) * (p_fire if f else 1 - p_fire)] for a in (0, 1) for f in (0, 1)
         ]
