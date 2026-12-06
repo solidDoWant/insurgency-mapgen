@@ -145,6 +145,15 @@ GUNS: Final[dict[str, Gun]] = {
     "weapon_akm": _gun("weapon_akm"),
     "weapon_rpk": _gun("weapon_rpk"),
     "weapon_sterling": _gun("weapon_sterling"),
+    # The other stock class kit primaries; reloads come from `mapgen.sim.kits.STAND_INS`.
+    "weapon_aks74u": _gun("weapon_aks74u"),
+    "weapon_fal": _gun("weapon_fal"),
+    "weapon_galil_sar": _gun("weapon_galil_sar"),
+    "weapon_l1a1": _gun("weapon_l1a1"),
+    "weapon_m1a1": _gun("weapon_m1a1"),
+    "weapon_mini14": _gun("weapon_mini14"),
+    "weapon_mp40": _gun("weapon_mp40"),
+    "weapon_sks": _gun("weapon_sks"),
 }
 
 

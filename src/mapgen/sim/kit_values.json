@@ -1,0 +1,4336 @@
+{
+  "ammo": {
+    "grenade_c4": {
+      "carry": {
+        "file": "base_common_ammo.theater",
+        "key": "theater/ammo/grenade_c4/carry",
+        "value": 1
+      }
+    },
+    "grenade_f1": {
+      "carry": {
+        "file": "base_common_ammo.theater",
+        "key": "theater/ammo/grenade_f1/carry",
+        "value": 3
+      }
+    },
+    "grenade_m18": {
+      "carry": {
+        "file": "base_common_ammo.theater",
+        "key": "theater/ammo/grenade_m18/carry",
+        "value": 3
+      }
+    },
+    "grenade_m67": {
+      "carry": {
+        "file": "base_common_ammo.theater",
+        "key": "theater/ammo/grenade_m67/carry",
+        "value": 3
+      }
+    },
+    "grenade_molotov": {
+      "carry": {
+        "file": "base_common_ammo.theater",
+        "key": "theater/ammo/grenade_molotov/carry",
+        "value": 3
+      }
+    },
+    "no_carry": {
+      "carry": {
+        "file": "base_common_ammo.theater",
+        "key": "theater/ammo/no_carry/carry",
+        "value": 0
+      }
+    }
+  },
+  "classes": {
+    "template_bomber_insurgent": {
+      "buy_order": [
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_bomber_insurgent/buy_order/gear",
+          "kind": "gear",
+          "name": "ins_light_armor"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_bomber_insurgent/buy_order/gear",
+          "kind": "gear",
+          "name": "ins_chest_rig"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_bomber_insurgent/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_gurkha"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_bomber_insurgent/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_akm"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_bomber_insurgent/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_c4_ied"
+        }
+      ],
+      "explosives": [
+        "weapon_c4_ied"
+      ],
+      "primary": "weapon_akm",
+      "secondary": null,
+      "team": "insurgents",
+      "team_file": "scripts/theaters/default.theater",
+      "team_key": "theater/player_templates/template_bomber_insurgent/team"
+    },
+    "template_breacher_security": {
+      "buy_order": [
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_breacher_security/buy_order/gear",
+          "kind": "gear",
+          "name": "sec_light_armor"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_breacher_security/buy_order/gear",
+          "kind": "gear",
+          "name": "sec_chest_carrier"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_breacher_security/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_kabar"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_breacher_security/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_m9"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_breacher_security/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_m590"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_breacher_security/buy_order/weapon_upgrade",
+          "kind": "weapon_upgrade",
+          "name": "optic_2xaimpoint"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_breacher_security/buy_order/weapon_upgrade",
+          "kind": "weapon_upgrade",
+          "name": "underbarrel_foregrip_sec2"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_breacher_security/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_m67"
+        }
+      ],
+      "explosives": [
+        "weapon_m67"
+      ],
+      "primary": "weapon_m590",
+      "secondary": "weapon_m9",
+      "team": "security",
+      "team_file": "scripts/theaters/default.theater",
+      "team_key": "theater/player_templates/template_breacher_security/team"
+    },
+    "template_demolitions_security": {
+      "buy_order": [
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_demolitions_security/buy_order/gear",
+          "kind": "gear",
+          "name": "sec_light_armor"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_demolitions_security/buy_order/gear",
+          "kind": "gear",
+          "name": "sec_chest_carrier"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_demolitions_security/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_kabar"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_demolitions_security/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_m9"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_demolitions_security/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_m4a1"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_demolitions_security/buy_order/weapon_upgrade",
+          "kind": "weapon_upgrade",
+          "name": "underbarrel_m203_he"
+        }
+      ],
+      "explosives": [],
+      "primary": "weapon_m4a1",
+      "secondary": "weapon_m9",
+      "team": "security",
+      "team_file": "scripts/theaters/default.theater",
+      "team_key": "theater/player_templates/template_demolitions_security/team"
+    },
+    "template_designated_marksman_security": {
+      "buy_order": [
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_designated_marksman_security/buy_order/gear",
+          "kind": "gear",
+          "name": "sec_light_armor"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_designated_marksman_security/buy_order/gear",
+          "kind": "gear",
+          "name": "sec_chest_rig"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_designated_marksman_security/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_m14"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_designated_marksman_security/buy_order/weapon_upgrade",
+          "kind": "weapon_upgrade",
+          "name": "optic_elcan"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_designated_marksman_security/buy_order/weapon_upgrade",
+          "kind": "weapon_upgrade",
+          "name": "ammo_ap_m14"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_designated_marksman_security/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_kabar"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_designated_marksman_security/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_m9"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_designated_marksman_security/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_m18"
+        }
+      ],
+      "explosives": [
+        "weapon_m18"
+      ],
+      "primary": "weapon_m14",
+      "secondary": "weapon_m9",
+      "team": "security",
+      "team_file": "scripts/theaters/default.theater",
+      "team_key": "theater/player_templates/template_designated_marksman_security/team"
+    },
+    "template_engineer_security": {
+      "buy_order": [
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_engineer_security/buy_order/gear",
+          "kind": "gear",
+          "name": "sec_heavy_armor"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_engineer_security/buy_order/gear",
+          "kind": "gear",
+          "name": "sec_chest_rig"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_engineer_security/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_kabar"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_engineer_security/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_m590"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_engineer_security/buy_order/weapon_upgrade",
+          "kind": "weapon_upgrade",
+          "name": "ammo_slugs"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_engineer_security/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_m9"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_engineer_security/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_c4_clicker"
+        }
+      ],
+      "explosives": [
+        "weapon_c4_clicker"
+      ],
+      "primary": "weapon_m590",
+      "secondary": "weapon_m9",
+      "team": "security",
+      "team_file": "scripts/theaters/default.theater",
+      "team_key": "theater/player_templates/template_engineer_security/team"
+    },
+    "template_escort_security": {
+      "buy_order": [
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_escort_security/buy_order/gear",
+          "kind": "gear",
+          "name": "sec_light_armor"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_escort_security/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_kabar"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_escort_security/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_ump45"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_escort_security/buy_order/weapon_upgrade",
+          "kind": "weapon_upgrade",
+          "name": "ammo_ap_ump45"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_escort_security/buy_order/weapon_upgrade",
+          "kind": "weapon_upgrade",
+          "name": "barrel_silencer_sec1"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_escort_security/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_m18"
+        }
+      ],
+      "explosives": [
+        "weapon_m18"
+      ],
+      "primary": "weapon_ump45",
+      "secondary": null,
+      "team": "security",
+      "team_file": "scripts/theaters/default.theater",
+      "team_key": "theater/player_templates/template_escort_security/team"
+    },
+    "template_fighter_insurgent": {
+      "buy_order": [
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_fighter_insurgent/buy_order/gear",
+          "kind": "gear",
+          "name": "ins_light_armor"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_fighter_insurgent/buy_order/gear",
+          "kind": "gear",
+          "name": "ins_chest_rig"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_fighter_insurgent/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_gurkha"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_fighter_insurgent/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_makarov"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_fighter_insurgent/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_akm"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_fighter_insurgent/buy_order/weapon_upgrade",
+          "kind": "weapon_upgrade",
+          "name": "ammo_ap_akm"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_fighter_insurgent/buy_order/weapon_upgrade",
+          "kind": "weapon_upgrade",
+          "name": "underbarrel_woodgrip"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_fighter_insurgent/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_f1"
+        }
+      ],
+      "explosives": [
+        "weapon_f1"
+      ],
+      "primary": "weapon_akm",
+      "secondary": "weapon_makarov",
+      "team": "insurgents",
+      "team_file": "scripts/theaters/default.theater",
+      "team_key": "theater/player_templates/template_fighter_insurgent/team"
+    },
+    "template_grenadier_security": {
+      "buy_order": [
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_grenadier_security/buy_order/gear",
+          "kind": "gear",
+          "name": "sec_light_armor"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_grenadier_security/buy_order/gear",
+          "kind": "gear",
+          "name": "sec_chest_carrier"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_grenadier_security/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_kabar"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_grenadier_security/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_m9"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_grenadier_security/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_m16a4"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_grenadier_security/buy_order/weapon_upgrade",
+          "kind": "weapon_upgrade",
+          "name": "underbarrel_m203_he"
+        }
+      ],
+      "explosives": [],
+      "primary": "weapon_m16a4",
+      "secondary": "weapon_m9",
+      "team": "security",
+      "team_file": "scripts/theaters/default.theater",
+      "team_key": "theater/player_templates/template_grenadier_security/team"
+    },
+    "template_machinegunner_insurgent": {
+      "buy_order": [
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_machinegunner_insurgent/buy_order/gear",
+          "kind": "gear",
+          "name": "ins_heavy_armor"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_machinegunner_insurgent/buy_order/gear",
+          "kind": "gear",
+          "name": "ins_chest_carrier"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_machinegunner_insurgent/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_gurkha"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_machinegunner_insurgent/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_makarov"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_machinegunner_insurgent/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_rpk"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_machinegunner_insurgent/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_m18"
+        }
+      ],
+      "explosives": [
+        "weapon_m18"
+      ],
+      "primary": "weapon_rpk",
+      "secondary": "weapon_makarov",
+      "team": "insurgents",
+      "team_file": "scripts/theaters/default.theater",
+      "team_key": "theater/player_templates/template_machinegunner_insurgent/team"
+    },
+    "template_militant_insurgent": {
+      "buy_order": [
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_militant_insurgent/buy_order/gear",
+          "kind": "gear",
+          "name": "ins_chest_rig"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_militant_insurgent/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_gurkha"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_militant_insurgent/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_makarov"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_militant_insurgent/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_aks74u"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_militant_insurgent/buy_order/weapon_upgrade",
+          "kind": "weapon_upgrade",
+          "name": "ammo_ap_aks74u"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_militant_insurgent/buy_order/weapon_upgrade",
+          "kind": "weapon_upgrade",
+          "name": "ins_woodgrip2"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_militant_insurgent/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_molotov"
+        }
+      ],
+      "explosives": [
+        "weapon_molotov"
+      ],
+      "primary": "weapon_aks74u",
+      "secondary": "weapon_makarov",
+      "team": "insurgents",
+      "team_file": "scripts/theaters/default.theater",
+      "team_key": "theater/player_templates/template_militant_insurgent/team"
+    },
+    "template_recon_security": {
+      "buy_order": [
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_recon_security/buy_order/gear",
+          "kind": "gear",
+          "name": "sec_chest_rig"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_recon_security/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_kabar"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_recon_security/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_m9"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_recon_security/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_mp5"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_recon_security/buy_order/weapon_upgrade",
+          "kind": "weapon_upgrade",
+          "name": "barrel_silencer_sec1"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_recon_security/buy_order/weapon_upgrade",
+          "kind": "weapon_upgrade",
+          "name": "siderail_flashlight_band"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_recon_security/buy_order/weapon_upgrade",
+          "kind": "weapon_upgrade",
+          "name": "optic_2xaimpoint"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_recon_security/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_m18"
+        }
+      ],
+      "explosives": [
+        "weapon_m18"
+      ],
+      "primary": "weapon_mp5",
+      "secondary": "weapon_m9",
+      "team": "security",
+      "team_file": "scripts/theaters/default.theater",
+      "team_key": "theater/player_templates/template_recon_security/team"
+    },
+    "template_rifleman_security": {
+      "buy_order": [
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_rifleman_security/buy_order/gear",
+          "kind": "gear",
+          "name": "sec_heavy_armor"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_rifleman_security/buy_order/gear",
+          "kind": "gear",
+          "name": "sec_chest_carrier"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_rifleman_security/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_kabar"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_rifleman_security/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_m16a4"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_rifleman_security/buy_order/weapon_upgrade",
+          "kind": "weapon_upgrade",
+          "name": "ammo_ap_m16a4"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_rifleman_security/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_m67"
+        }
+      ],
+      "explosives": [
+        "weapon_m67"
+      ],
+      "primary": "weapon_m16a4",
+      "secondary": null,
+      "team": "security",
+      "team_file": "scripts/theaters/default.theater",
+      "team_key": "theater/player_templates/template_rifleman_security/team"
+    },
+    "template_rocketeer_insurgent": {
+      "buy_order": [
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_rocketeer_insurgent/buy_order/gear",
+          "kind": "gear",
+          "name": "ins_chest_rig"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_rocketeer_insurgent/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_gurkha"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_rocketeer_insurgent/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_mp40"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_rocketeer_insurgent/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_rpg7"
+        }
+      ],
+      "explosives": [
+        "weapon_rpg7"
+      ],
+      "primary": "weapon_mp40",
+      "secondary": null,
+      "team": "insurgents",
+      "team_file": "scripts/theaters/default.theater",
+      "team_key": "theater/player_templates/template_rocketeer_insurgent/team"
+    },
+    "template_sapper_insurgent": {
+      "buy_order": [
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_sapper_insurgent/buy_order/gear",
+          "kind": "gear",
+          "name": "ins_chest_carrier"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_sapper_insurgent/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_gurkha"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_sapper_insurgent/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_makarov"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_sapper_insurgent/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_toz"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_sapper_insurgent/buy_order/weapon_upgrade",
+          "kind": "weapon_upgrade",
+          "name": "underbarrel_foregrip_ins2"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_sapper_insurgent/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_c4_ied"
+        }
+      ],
+      "explosives": [
+        "weapon_c4_ied"
+      ],
+      "primary": "weapon_toz",
+      "secondary": "weapon_makarov",
+      "team": "insurgents",
+      "team_file": "scripts/theaters/default.theater",
+      "team_key": "theater/player_templates/template_sapper_insurgent/team"
+    },
+    "template_scout_insurgent": {
+      "buy_order": [
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_scout_insurgent/buy_order/gear",
+          "kind": "gear",
+          "name": "ins_chest_rig"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_scout_insurgent/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_gurkha"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_scout_insurgent/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_makarov"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_scout_insurgent/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_m1a1"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_scout_insurgent/buy_order/weapon_upgrade",
+          "kind": "weapon_upgrade",
+          "name": "optic_2xaimpoint"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_scout_insurgent/buy_order/weapon_upgrade",
+          "kind": "weapon_upgrade",
+          "name": "barrel_silencer_ins1"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_scout_insurgent/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_m18"
+        }
+      ],
+      "explosives": [
+        "weapon_m18"
+      ],
+      "primary": "weapon_m1a1",
+      "secondary": "weapon_makarov",
+      "team": "insurgents",
+      "team_file": "scripts/theaters/default.theater",
+      "team_key": "theater/player_templates/template_scout_insurgent/team"
+    },
+    "template_sharpshooter_insurgent": {
+      "buy_order": [
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_sharpshooter_insurgent/buy_order/gear",
+          "kind": "gear",
+          "name": "ins_chest_rig"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_sharpshooter_insurgent/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_gurkha"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_sharpshooter_insurgent/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_makarov"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_sharpshooter_insurgent/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_sks"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_sharpshooter_insurgent/buy_order/weapon_upgrade",
+          "kind": "weapon_upgrade",
+          "name": "ammo_ap_sks"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_sharpshooter_insurgent/buy_order/weapon_upgrade",
+          "kind": "weapon_upgrade",
+          "name": "optic_po4x24"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_sharpshooter_insurgent/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_m18"
+        }
+      ],
+      "explosives": [
+        "weapon_m18"
+      ],
+      "primary": "weapon_sks",
+      "secondary": "weapon_makarov",
+      "team": "insurgents",
+      "team_file": "scripts/theaters/default.theater",
+      "team_key": "theater/player_templates/template_sharpshooter_insurgent/team"
+    },
+    "template_sniper_insurgent": {
+      "buy_order": [
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_sniper_insurgent/buy_order/gear",
+          "kind": "gear",
+          "name": "ins_light_armor"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_sniper_insurgent/buy_order/gear",
+          "kind": "gear",
+          "name": "ins_chest_rig"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_sniper_insurgent/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_gurkha"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_sniper_insurgent/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_makarov"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_sniper_insurgent/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_mosin"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_sniper_insurgent/buy_order/weapon_upgrade",
+          "kind": "weapon_upgrade",
+          "name": "optic_scope_7x"
+        }
+      ],
+      "explosives": [],
+      "primary": "weapon_mosin",
+      "secondary": "weapon_makarov",
+      "team": "insurgents",
+      "team_file": "scripts/theaters/default.theater",
+      "team_key": "theater/player_templates/template_sniper_insurgent/team"
+    },
+    "template_sniper_security": {
+      "buy_order": [
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_sniper_security/buy_order/gear",
+          "kind": "gear",
+          "name": "sec_light_armor"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_sniper_security/buy_order/gear",
+          "kind": "gear",
+          "name": "sec_chest_rig"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_sniper_security/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_kabar"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_sniper_security/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_m40a1"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_sniper_security/buy_order/weapon_upgrade",
+          "kind": "weapon_upgrade",
+          "name": "optic_scope_mk4"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_sniper_security/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_m9"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_sniper_security/buy_order/weapon_upgrade",
+          "kind": "weapon_upgrade",
+          "name": "barrel_silencer_pistol"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_sniper_security/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_m18"
+        }
+      ],
+      "explosives": [
+        "weapon_m18"
+      ],
+      "primary": "weapon_m40a1",
+      "secondary": "weapon_m9",
+      "team": "security",
+      "team_file": "scripts/theaters/default.theater",
+      "team_key": "theater/player_templates/template_sniper_security/team"
+    },
+    "template_specialist_insurgent": {
+      "buy_order": [
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_specialist_insurgent/buy_order/gear",
+          "kind": "gear",
+          "name": "ins_light_armor"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_specialist_insurgent/buy_order/gear",
+          "kind": "gear",
+          "name": "ins_chest_rig"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_specialist_insurgent/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_gurkha"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_specialist_insurgent/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_makarov"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_specialist_insurgent/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_fal"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_specialist_insurgent/buy_order/weapon_upgrade",
+          "kind": "weapon_upgrade",
+          "name": "ammo_ap_fal"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_specialist_insurgent/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_m18"
+        }
+      ],
+      "explosives": [
+        "weapon_m18"
+      ],
+      "primary": "weapon_fal",
+      "secondary": "weapon_makarov",
+      "team": "insurgents",
+      "team_file": "scripts/theaters/default.theater",
+      "team_key": "theater/player_templates/template_specialist_insurgent/team"
+    },
+    "template_specialist_security": {
+      "buy_order": [
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_specialist_security/buy_order/gear",
+          "kind": "gear",
+          "name": "sec_light_armor"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_specialist_security/buy_order/gear",
+          "kind": "gear",
+          "name": "sec_chest_carrier"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_specialist_security/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_kabar"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_specialist_security/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_mk18"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_specialist_security/buy_order/weapon_upgrade",
+          "kind": "weapon_upgrade",
+          "name": "underbarrel_foregrip_sec1"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_specialist_security/buy_order/weapon_upgrade",
+          "kind": "weapon_upgrade",
+          "name": "optic_eotech"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_specialist_security/buy_order/weapon_upgrade",
+          "kind": "weapon_upgrade",
+          "name": "ammo_tracer_m4"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_specialist_security/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_m9"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_specialist_security/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_m18"
+        }
+      ],
+      "explosives": [
+        "weapon_m18"
+      ],
+      "primary": "weapon_mk18",
+      "secondary": "weapon_m9",
+      "team": "security",
+      "team_file": "scripts/theaters/default.theater",
+      "team_key": "theater/player_templates/template_specialist_security/team"
+    },
+    "template_striker_insurgent": {
+      "buy_order": [
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_striker_insurgent/buy_order/gear",
+          "kind": "gear",
+          "name": "ins_chest_rig"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_striker_insurgent/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_gurkha"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_striker_insurgent/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_mp40"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_striker_insurgent/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_rpg7"
+        }
+      ],
+      "explosives": [
+        "weapon_rpg7"
+      ],
+      "primary": "weapon_mp40",
+      "secondary": null,
+      "team": "insurgents",
+      "team_file": "scripts/theaters/default.theater",
+      "team_key": "theater/player_templates/template_striker_insurgent/team"
+    },
+    "template_support_security": {
+      "buy_order": [
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_support_security/buy_order/gear",
+          "kind": "gear",
+          "name": "sec_heavy_armor"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_support_security/buy_order/gear",
+          "kind": "gear",
+          "name": "sec_chest_carrier"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_support_security/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_kabar"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_support_security/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_m249"
+        },
+        {
+          "file": "scripts/theaters/default.theater",
+          "key": "theater/player_templates/template_support_security/buy_order/weapon",
+          "kind": "weapon",
+          "name": "weapon_m18"
+        }
+      ],
+      "explosives": [
+        "weapon_m18"
+      ],
+      "primary": "weapon_m249",
+      "secondary": null,
+      "team": "security",
+      "team_file": "scripts/theaters/default.theater",
+      "team_key": "theater/player_templates/template_support_security/team"
+    }
+  },
+  "schema_version": 1,
+  "theater_sha256": "20a058fcc09f7033589525757a34b98bfab0c15985c7161df79ee6dda6db2749",
+  "weapons": {
+    "weapon_akm": {
+      "ammo_clip/ammo_type": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_akm/ammo_clip/ammo_type",
+        "value": "762x38_box"
+      },
+      "ammo_clip/clip_max_rounds": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_akm/ammo_clip/clip_max_rounds",
+        "value": 30
+      },
+      "ballistics/maxrange": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_akm/ballistics/maxrange",
+        "value": 10000
+      },
+      "ballistics/spread": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_akm/ballistics/spread",
+        "value": [
+          0.22,
+          0.22,
+          0.22
+        ]
+      },
+      "recoil/recoil_additional_rest_per_shot": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_akm/recoil/recoil_additional_rest_per_shot",
+        "value": 2.5
+      },
+      "recoil/recoil_aim_punch": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_akm/recoil/recoil_aim_punch",
+        "value": [
+          0.5,
+          0.8
+        ]
+      },
+      "recoil/recoil_controller_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_controller_frac",
+        "value": 0.75
+      },
+      "recoil/recoil_focus_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_focus_frac",
+        "value": 0.88
+      },
+      "recoil/recoil_freeaim_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_freeaim_frac",
+        "value": 0.75
+      },
+      "recoil/recoil_ironsight_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_ironsight_frac",
+        "value": 0.6
+      },
+      "recoil/recoil_lateral_range": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_akm/recoil/recoil_lateral_range",
+        "value": [
+          -0.75,
+          1
+        ]
+      },
+      "recoil/recoil_punch_additive_factor": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_akm/recoil/recoil_punch_additive_factor",
+        "value": 0.85
+      },
+      "recoil/recoil_rest_delay": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_akm/recoil/recoil_rest_delay",
+        "value": 0.12
+      },
+      "recoil/recoil_rest_max_shots": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_rest_max_shots",
+        "value": 5
+      },
+      "recoil/recoil_rest_rate": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_akm/recoil/recoil_rest_rate",
+        "value": 7
+      },
+      "recoil/recoil_return_controller_only": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_controller_only",
+        "value": 1
+      },
+      "recoil/recoil_return_delay": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_delay",
+        "value": 0.06
+      },
+      "recoil/recoil_return_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_frac",
+        "value": 0.5
+      },
+      "recoil/recoil_return_speed": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_speed",
+        "value": 6
+      },
+      "recoil/recoil_return_speed_per_shot": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_speed_per_shot",
+        "value": 0.1
+      },
+      "recoil/recoil_roll_range": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_akm/recoil/recoil_roll_range",
+        "value": [
+          -1.8,
+          -1.8
+        ]
+      },
+      "recoil/recoil_roll_rest_rate": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_akm/recoil/recoil_roll_rest_rate",
+        "value": 190
+      },
+      "recoil/recoil_shot_max_shots": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_akm/recoil/recoil_shot_max_shots",
+        "value": 6
+      },
+      "recoil/recoil_shot_reset_time": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_akm/recoil/recoil_shot_reset_time",
+        "value": 0.5
+      },
+      "recoil/recoil_vertical_range": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_akm/recoil/recoil_vertical_range",
+        "value": [
+          2.775,
+          3.225
+        ]
+      },
+      "rounds_per_minute": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_akm/rounds_per_minute",
+        "value": 600
+      }
+    },
+    "weapon_aks74u": {
+      "ammo_clip/ammo_type": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_aks74u/ammo_clip/ammo_type",
+        "value": "545x39"
+      },
+      "ammo_clip/clip_max_rounds": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_aks74u/ammo_clip/clip_max_rounds",
+        "value": 30
+      },
+      "ballistics/maxrange": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_aks74u/ballistics/maxrange",
+        "value": 8000
+      },
+      "ballistics/spread": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_aks74u/ballistics/spread",
+        "value": [
+          0.25,
+          0.25,
+          0.25
+        ]
+      },
+      "recoil/recoil_additional_rest_per_shot": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_aks74u/recoil/recoil_additional_rest_per_shot",
+        "value": 2.5
+      },
+      "recoil/recoil_aim_punch": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_aks74u/recoil/recoil_aim_punch",
+        "value": [
+          0.4,
+          0.8
+        ]
+      },
+      "recoil/recoil_controller_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_controller_frac",
+        "value": 0.75
+      },
+      "recoil/recoil_focus_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_focus_frac",
+        "value": 0.88
+      },
+      "recoil/recoil_freeaim_frac": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_aks74u/recoil/recoil_freeaim_frac",
+        "value": 0.25
+      },
+      "recoil/recoil_ironsight_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_ironsight_frac",
+        "value": 0.6
+      },
+      "recoil/recoil_lateral_range": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_aks74u/recoil/recoil_lateral_range",
+        "value": [
+          -0.8,
+          1.05
+        ]
+      },
+      "recoil/recoil_punch_additive_factor": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_aks74u/recoil/recoil_punch_additive_factor",
+        "value": 0.8
+      },
+      "recoil/recoil_rest_delay": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_aks74u/recoil/recoil_rest_delay",
+        "value": 0.15
+      },
+      "recoil/recoil_rest_max_shots": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_rest_max_shots",
+        "value": 5
+      },
+      "recoil/recoil_rest_rate": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_aks74u/recoil/recoil_rest_rate",
+        "value": 5
+      },
+      "recoil/recoil_return_controller_only": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_controller_only",
+        "value": 1
+      },
+      "recoil/recoil_return_delay": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_delay",
+        "value": 0.06
+      },
+      "recoil/recoil_return_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_frac",
+        "value": 0.5
+      },
+      "recoil/recoil_return_speed": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_speed",
+        "value": 6
+      },
+      "recoil/recoil_return_speed_per_shot": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_speed_per_shot",
+        "value": 0.1
+      },
+      "recoil/recoil_roll_range": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_aks74u/recoil/recoil_roll_range",
+        "value": [
+          -1.5,
+          -1.5
+        ]
+      },
+      "recoil/recoil_roll_rest_rate": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_aks74u/recoil/recoil_roll_rest_rate",
+        "value": 150
+      },
+      "recoil/recoil_shot_max_shots": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_aks74u/recoil/recoil_shot_max_shots",
+        "value": 5
+      },
+      "recoil/recoil_shot_reset_time": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_aks74u/recoil/recoil_shot_reset_time",
+        "value": 0.5
+      },
+      "recoil/recoil_vertical_range": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_aks74u/recoil/recoil_vertical_range",
+        "value": [
+          1.875,
+          2.325
+        ]
+      },
+      "rounds_per_minute": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_aks74u/rounds_per_minute",
+        "value": 700
+      }
+    },
+    "weapon_c4_clicker": {
+      "ammo_clip/ammo_type": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_c4_clicker/ammo_clip/ammo_type",
+        "value": "grenade_c4"
+      },
+      "ammo_clip/clip_max_rounds": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_c4_clicker/ammo_clip/clip_max_rounds",
+        "value": -1
+      },
+      "recoil/recoil_additional_rest_per_shot": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_additional_rest_per_shot",
+        "value": 2.5
+      },
+      "recoil/recoil_controller_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_controller_frac",
+        "value": 0.75
+      },
+      "recoil/recoil_focus_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_focus_frac",
+        "value": 0.88
+      },
+      "recoil/recoil_freeaim_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_freeaim_frac",
+        "value": 0.75
+      },
+      "recoil/recoil_ironsight_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_ironsight_frac",
+        "value": 0.6
+      },
+      "recoil/recoil_rest_max_shots": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_rest_max_shots",
+        "value": 5
+      },
+      "recoil/recoil_return_controller_only": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_controller_only",
+        "value": 1
+      },
+      "recoil/recoil_return_delay": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_delay",
+        "value": 0.06
+      },
+      "recoil/recoil_return_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_frac",
+        "value": 0.5
+      },
+      "recoil/recoil_return_speed": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_speed",
+        "value": 6
+      },
+      "recoil/recoil_return_speed_per_shot": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_speed_per_shot",
+        "value": 0.1
+      },
+      "recoil/recoil_shot_reset_time": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_shot_reset_time",
+        "value": 0.3
+      }
+    },
+    "weapon_c4_ied": {
+      "ammo_clip/ammo_type": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_c4_ied/ammo_clip/ammo_type",
+        "value": "grenade_c4"
+      },
+      "ammo_clip/clip_max_rounds": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_c4_ied/ammo_clip/clip_max_rounds",
+        "value": -1
+      },
+      "recoil/recoil_additional_rest_per_shot": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_additional_rest_per_shot",
+        "value": 2.5
+      },
+      "recoil/recoil_controller_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_controller_frac",
+        "value": 0.75
+      },
+      "recoil/recoil_focus_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_focus_frac",
+        "value": 0.88
+      },
+      "recoil/recoil_freeaim_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_freeaim_frac",
+        "value": 0.75
+      },
+      "recoil/recoil_ironsight_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_ironsight_frac",
+        "value": 0.6
+      },
+      "recoil/recoil_rest_max_shots": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_rest_max_shots",
+        "value": 5
+      },
+      "recoil/recoil_return_controller_only": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_controller_only",
+        "value": 1
+      },
+      "recoil/recoil_return_delay": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_delay",
+        "value": 0.06
+      },
+      "recoil/recoil_return_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_frac",
+        "value": 0.5
+      },
+      "recoil/recoil_return_speed": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_speed",
+        "value": 6
+      },
+      "recoil/recoil_return_speed_per_shot": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_speed_per_shot",
+        "value": 0.1
+      },
+      "recoil/recoil_shot_reset_time": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_shot_reset_time",
+        "value": 0.3
+      }
+    },
+    "weapon_f1": {
+      "ammo_clip/ammo_type": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_f1/ammo_clip/ammo_type",
+        "value": "grenade_f1"
+      },
+      "ammo_clip/clip_max_rounds": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_f1/ammo_clip/clip_max_rounds",
+        "value": -1
+      },
+      "recoil/recoil_additional_rest_per_shot": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_additional_rest_per_shot",
+        "value": 2.5
+      },
+      "recoil/recoil_controller_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_controller_frac",
+        "value": 0.75
+      },
+      "recoil/recoil_focus_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_focus_frac",
+        "value": 0.88
+      },
+      "recoil/recoil_freeaim_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_freeaim_frac",
+        "value": 0.75
+      },
+      "recoil/recoil_ironsight_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_ironsight_frac",
+        "value": 0.6
+      },
+      "recoil/recoil_rest_max_shots": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_rest_max_shots",
+        "value": 5
+      },
+      "recoil/recoil_return_controller_only": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_controller_only",
+        "value": 1
+      },
+      "recoil/recoil_return_delay": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_delay",
+        "value": 0.06
+      },
+      "recoil/recoil_return_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_frac",
+        "value": 0.5
+      },
+      "recoil/recoil_return_speed": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_speed",
+        "value": 6
+      },
+      "recoil/recoil_return_speed_per_shot": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_speed_per_shot",
+        "value": 0.1
+      },
+      "recoil/recoil_shot_reset_time": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_shot_reset_time",
+        "value": 0.3
+      }
+    },
+    "weapon_fal": {
+      "ammo_clip/ammo_type": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_fal/ammo_clip/ammo_type",
+        "value": "762x51_box_20rnd"
+      },
+      "ammo_clip/clip_max_rounds": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_fal/ammo_clip/clip_max_rounds",
+        "value": 20
+      },
+      "ballistics/maxrange": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_fal/ballistics/maxrange",
+        "value": 10000
+      },
+      "ballistics/spread": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_fal/ballistics/spread",
+        "value": [
+          0.16,
+          0.16,
+          0.16
+        ]
+      },
+      "recoil/recoil_additional_rest_per_shot": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_fal/recoil/recoil_additional_rest_per_shot",
+        "value": 2.5
+      },
+      "recoil/recoil_aim_punch": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_fal/recoil/recoil_aim_punch",
+        "value": [
+          0.5,
+          0.8
+        ]
+      },
+      "recoil/recoil_controller_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_controller_frac",
+        "value": 0.75
+      },
+      "recoil/recoil_focus_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_focus_frac",
+        "value": 0.88
+      },
+      "recoil/recoil_freeaim_frac": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_fal/recoil/recoil_freeaim_frac",
+        "value": 0.5
+      },
+      "recoil/recoil_ironsight_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_ironsight_frac",
+        "value": 0.6
+      },
+      "recoil/recoil_lateral_range": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_fal/recoil/recoil_lateral_range",
+        "value": [
+          -0.5,
+          0.8
+        ]
+      },
+      "recoil/recoil_punch_additive_factor": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_fal/recoil/recoil_punch_additive_factor",
+        "value": 0.88
+      },
+      "recoil/recoil_rest_delay": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_fal/recoil/recoil_rest_delay",
+        "value": 0.12
+      },
+      "recoil/recoil_rest_max_shots": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_rest_max_shots",
+        "value": 5
+      },
+      "recoil/recoil_rest_rate": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_fal/recoil/recoil_rest_rate",
+        "value": 7
+      },
+      "recoil/recoil_return_controller_only": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_controller_only",
+        "value": 1
+      },
+      "recoil/recoil_return_delay": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_delay",
+        "value": 0.06
+      },
+      "recoil/recoil_return_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_frac",
+        "value": 0.5
+      },
+      "recoil/recoil_return_speed": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_speed",
+        "value": 6
+      },
+      "recoil/recoil_return_speed_per_shot": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_speed_per_shot",
+        "value": 0.1
+      },
+      "recoil/recoil_roll_range": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_fal/recoil/recoil_roll_range",
+        "value": [
+          -1.8,
+          -1.8
+        ]
+      },
+      "recoil/recoil_roll_rest_rate": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_fal/recoil/recoil_roll_rest_rate",
+        "value": 200
+      },
+      "recoil/recoil_shot_max_shots": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_fal/recoil/recoil_shot_max_shots",
+        "value": 7
+      },
+      "recoil/recoil_shot_reset_time": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_fal/recoil/recoil_shot_reset_time",
+        "value": 0.5
+      },
+      "recoil/recoil_vertical_range": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_fal/recoil/recoil_vertical_range",
+        "value": [
+          3.225,
+          3.6
+        ]
+      },
+      "rounds_per_minute": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_fal/rounds_per_minute",
+        "value": 620
+      }
+    },
+    "weapon_m14": {
+      "ammo_clip/ammo_type": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m14/ammo_clip/ammo_type",
+        "value": "762x51_mag"
+      },
+      "ammo_clip/clip_max_rounds": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m14/ammo_clip/clip_max_rounds",
+        "value": 20
+      },
+      "ballistics/maxrange": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m14/ballistics/maxrange",
+        "value": 10000
+      },
+      "ballistics/spread": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m14/ballistics/spread",
+        "value": [
+          0.19,
+          0.19,
+          0.19
+        ]
+      },
+      "recoil/recoil_additional_rest_per_shot": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m14/recoil/recoil_additional_rest_per_shot",
+        "value": 2.5
+      },
+      "recoil/recoil_aim_punch": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m14/recoil/recoil_aim_punch",
+        "value": [
+          0.6,
+          0.8
+        ]
+      },
+      "recoil/recoil_controller_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_controller_frac",
+        "value": 0.75
+      },
+      "recoil/recoil_focus_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_focus_frac",
+        "value": 0.88
+      },
+      "recoil/recoil_freeaim_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_freeaim_frac",
+        "value": 0.75
+      },
+      "recoil/recoil_ironsight_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_ironsight_frac",
+        "value": 0.6
+      },
+      "recoil/recoil_lateral_range": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m14/recoil/recoil_lateral_range",
+        "value": [
+          -0.3,
+          0.5
+        ]
+      },
+      "recoil/recoil_punch_additive_factor": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m14/recoil/recoil_punch_additive_factor",
+        "value": 0.75
+      },
+      "recoil/recoil_rest_delay": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m14/recoil/recoil_rest_delay",
+        "value": 0.1
+      },
+      "recoil/recoil_rest_max_shots": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_rest_max_shots",
+        "value": 5
+      },
+      "recoil/recoil_rest_rate": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m14/recoil/recoil_rest_rate",
+        "value": 5
+      },
+      "recoil/recoil_return_controller_only": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_controller_only",
+        "value": 1
+      },
+      "recoil/recoil_return_delay": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_delay",
+        "value": 0.06
+      },
+      "recoil/recoil_return_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_frac",
+        "value": 0.5
+      },
+      "recoil/recoil_return_speed": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_speed",
+        "value": 6
+      },
+      "recoil/recoil_return_speed_per_shot": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_speed_per_shot",
+        "value": 0.1
+      },
+      "recoil/recoil_roll_range": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m14/recoil/recoil_roll_range",
+        "value": [
+          -2,
+          -2
+        ]
+      },
+      "recoil/recoil_roll_rest_rate": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m14/recoil/recoil_roll_rest_rate",
+        "value": 200
+      },
+      "recoil/recoil_shot_max_shots": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m14/recoil/recoil_shot_max_shots",
+        "value": 6
+      },
+      "recoil/recoil_shot_reset_time": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m14/recoil/recoil_shot_reset_time",
+        "value": 0.3
+      },
+      "recoil/recoil_vertical_range": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m14/recoil/recoil_vertical_range",
+        "value": [
+          3.6,
+          4.4
+        ]
+      },
+      "rounds_per_minute": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m14/rounds_per_minute",
+        "value": 710
+      }
+    },
+    "weapon_m16a4": {
+      "ammo_clip/ammo_type": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m16a4/ammo_clip/ammo_type",
+        "value": "556_stanag"
+      },
+      "ammo_clip/clip_max_rounds": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m16a4/ammo_clip/clip_max_rounds",
+        "value": 30
+      },
+      "ballistics/maxrange": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m16a4/ballistics/maxrange",
+        "value": 10000
+      },
+      "ballistics/spread": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m16a4/ballistics/spread",
+        "value": [
+          0.18,
+          0.18,
+          0.18
+        ]
+      },
+      "recoil/recoil_additional_rest_per_shot": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m16a4/recoil/recoil_additional_rest_per_shot",
+        "value": 2.5
+      },
+      "recoil/recoil_aim_punch": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m16a4/recoil/recoil_aim_punch",
+        "value": [
+          0.4,
+          0.8
+        ]
+      },
+      "recoil/recoil_controller_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_controller_frac",
+        "value": 0.75
+      },
+      "recoil/recoil_focus_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_focus_frac",
+        "value": 0.88
+      },
+      "recoil/recoil_freeaim_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_freeaim_frac",
+        "value": 0.75
+      },
+      "recoil/recoil_ironsight_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_ironsight_frac",
+        "value": 0.6
+      },
+      "recoil/recoil_lateral_range": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m16a4/recoil/recoil_lateral_range",
+        "value": [
+          -0.65,
+          0.65
+        ]
+      },
+      "recoil/recoil_punch_additive_factor": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m16a4/recoil/recoil_punch_additive_factor",
+        "value": 0.85
+      },
+      "recoil/recoil_rest_delay": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m16a4/recoil/recoil_rest_delay",
+        "value": 0.12
+      },
+      "recoil/recoil_rest_max_shots": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_rest_max_shots",
+        "value": 5
+      },
+      "recoil/recoil_rest_rate": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m16a4/recoil/recoil_rest_rate",
+        "value": 5
+      },
+      "recoil/recoil_return_controller_only": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_controller_only",
+        "value": 1
+      },
+      "recoil/recoil_return_delay": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_delay",
+        "value": 0.06
+      },
+      "recoil/recoil_return_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_frac",
+        "value": 0.5
+      },
+      "recoil/recoil_return_speed": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_speed",
+        "value": 6
+      },
+      "recoil/recoil_return_speed_per_shot": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_speed_per_shot",
+        "value": 0.1
+      },
+      "recoil/recoil_roll_range": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m16a4/recoil/recoil_roll_range",
+        "value": [
+          -1.5,
+          -1.5
+        ]
+      },
+      "recoil/recoil_roll_rest_rate": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m16a4/recoil/recoil_roll_rest_rate",
+        "value": 150
+      },
+      "recoil/recoil_shot_max_shots": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m16a4/recoil/recoil_shot_max_shots",
+        "value": 5
+      },
+      "recoil/recoil_shot_reset_time": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m16a4/recoil/recoil_shot_reset_time",
+        "value": 0.5
+      },
+      "recoil/recoil_vertical_range": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m16a4/recoil/recoil_vertical_range",
+        "value": [
+          1.875,
+          2.175
+        ]
+      },
+      "rounds_per_minute": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m16a4/rounds_per_minute",
+        "value": 780
+      }
+    },
+    "weapon_m18": {
+      "ammo_clip/ammo_type": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m18/ammo_clip/ammo_type",
+        "value": "grenade_m18"
+      },
+      "ammo_clip/clip_max_rounds": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m18/ammo_clip/clip_max_rounds",
+        "value": -1
+      },
+      "recoil/recoil_additional_rest_per_shot": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_additional_rest_per_shot",
+        "value": 2.5
+      },
+      "recoil/recoil_controller_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_controller_frac",
+        "value": 0.75
+      },
+      "recoil/recoil_focus_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_focus_frac",
+        "value": 0.88
+      },
+      "recoil/recoil_freeaim_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_freeaim_frac",
+        "value": 0.75
+      },
+      "recoil/recoil_ironsight_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_ironsight_frac",
+        "value": 0.6
+      },
+      "recoil/recoil_rest_max_shots": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_rest_max_shots",
+        "value": 5
+      },
+      "recoil/recoil_return_controller_only": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_controller_only",
+        "value": 1
+      },
+      "recoil/recoil_return_delay": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_delay",
+        "value": 0.06
+      },
+      "recoil/recoil_return_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_frac",
+        "value": 0.5
+      },
+      "recoil/recoil_return_speed": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_speed",
+        "value": 6
+      },
+      "recoil/recoil_return_speed_per_shot": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_speed_per_shot",
+        "value": 0.1
+      },
+      "recoil/recoil_shot_reset_time": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_shot_reset_time",
+        "value": 0.3
+      }
+    },
+    "weapon_m1a1": {
+      "ammo_clip/ammo_type": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m1a1/ammo_clip/ammo_type",
+        "value": "30_carbine"
+      },
+      "ammo_clip/clip_max_rounds": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m1a1/ammo_clip/clip_max_rounds",
+        "value": 15
+      },
+      "ballistics/maxrange": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m1a1/ballistics/maxrange",
+        "value": 10000
+      },
+      "ballistics/spread": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m1a1/ballistics/spread",
+        "value": [
+          0.19,
+          0.19,
+          0.19
+        ]
+      },
+      "recoil/recoil_additional_rest_per_shot": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m1a1/recoil/recoil_additional_rest_per_shot",
+        "value": 2.5
+      },
+      "recoil/recoil_aim_punch": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m1a1/recoil/recoil_aim_punch",
+        "value": [
+          0.5,
+          0.6
+        ]
+      },
+      "recoil/recoil_controller_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_controller_frac",
+        "value": 0.75
+      },
+      "recoil/recoil_focus_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_focus_frac",
+        "value": 0.88
+      },
+      "recoil/recoil_freeaim_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_freeaim_frac",
+        "value": 0.75
+      },
+      "recoil/recoil_ironsight_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_ironsight_frac",
+        "value": 0.6
+      },
+      "recoil/recoil_lateral_range": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m1a1/recoil/recoil_lateral_range",
+        "value": [
+          -0.4,
+          0.7
+        ]
+      },
+      "recoil/recoil_punch_additive_factor": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m1a1/recoil/recoil_punch_additive_factor",
+        "value": 0.85
+      },
+      "recoil/recoil_rest_delay": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m1a1/recoil/recoil_rest_delay",
+        "value": 0.12
+      },
+      "recoil/recoil_rest_max_shots": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_rest_max_shots",
+        "value": 5
+      },
+      "recoil/recoil_rest_rate": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m1a1/recoil/recoil_rest_rate",
+        "value": 5
+      },
+      "recoil/recoil_return_controller_only": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_controller_only",
+        "value": 1
+      },
+      "recoil/recoil_return_delay": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_delay",
+        "value": 0.06
+      },
+      "recoil/recoil_return_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_frac",
+        "value": 0.5
+      },
+      "recoil/recoil_return_speed": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_speed",
+        "value": 6
+      },
+      "recoil/recoil_return_speed_per_shot": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_speed_per_shot",
+        "value": 0.1
+      },
+      "recoil/recoil_roll_range": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m1a1/recoil/recoil_roll_range",
+        "value": [
+          -1.5,
+          -1.5
+        ]
+      },
+      "recoil/recoil_roll_rest_rate": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m1a1/recoil/recoil_roll_rest_rate",
+        "value": 150
+      },
+      "recoil/recoil_shot_max_shots": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m1a1/recoil/recoil_shot_max_shots",
+        "value": 6
+      },
+      "recoil/recoil_shot_reset_time": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m1a1/recoil/recoil_shot_reset_time",
+        "value": 0.5
+      },
+      "recoil/recoil_vertical_range": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m1a1/recoil/recoil_vertical_range",
+        "value": [
+          2.325,
+          2.625
+        ]
+      },
+      "rounds_per_minute": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m1a1/rounds_per_minute",
+        "value": 600
+      }
+    },
+    "weapon_m249": {
+      "ammo_clip/ammo_type": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m249/ammo_clip/ammo_type",
+        "value": "556_m27"
+      },
+      "ammo_clip/clip_max_rounds": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m249/ammo_clip/clip_max_rounds",
+        "value": 200
+      },
+      "ballistics/maxrange": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m249/ballistics/maxrange",
+        "value": 8000
+      },
+      "ballistics/spread": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m249/ballistics/spread",
+        "value": [
+          0.24,
+          0.24,
+          0.24
+        ]
+      },
+      "recoil/recoil_additional_rest_per_shot": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m249/recoil/recoil_additional_rest_per_shot",
+        "value": 2.5
+      },
+      "recoil/recoil_aim_punch": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m249/recoil/recoil_aim_punch",
+        "value": [
+          0.65,
+          0.85
+        ]
+      },
+      "recoil/recoil_controller_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_controller_frac",
+        "value": 0.75
+      },
+      "recoil/recoil_focus_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_focus_frac",
+        "value": 0.88
+      },
+      "recoil/recoil_freeaim_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_freeaim_frac",
+        "value": 0.75
+      },
+      "recoil/recoil_ironsight_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_ironsight_frac",
+        "value": 0.6
+      },
+      "recoil/recoil_lateral_range": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m249/recoil/recoil_lateral_range",
+        "value": [
+          -2.5,
+          4
+        ]
+      },
+      "recoil/recoil_punch_additive_factor": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m249/recoil/recoil_punch_additive_factor",
+        "value": 0.92
+      },
+      "recoil/recoil_rest_delay": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m249/recoil/recoil_rest_delay",
+        "value": 0.09
+      },
+      "recoil/recoil_rest_max_shots": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_rest_max_shots",
+        "value": 5
+      },
+      "recoil/recoil_rest_rate": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m249/recoil/recoil_rest_rate",
+        "value": 10
+      },
+      "recoil/recoil_return_controller_only": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_controller_only",
+        "value": 1
+      },
+      "recoil/recoil_return_delay": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_delay",
+        "value": 0.06
+      },
+      "recoil/recoil_return_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_frac",
+        "value": 0.5
+      },
+      "recoil/recoil_return_speed": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_speed",
+        "value": 6
+      },
+      "recoil/recoil_return_speed_per_shot": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_speed_per_shot",
+        "value": 0.1
+      },
+      "recoil/recoil_roll_range": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m249/recoil/recoil_roll_range",
+        "value": [
+          -2,
+          -2
+        ]
+      },
+      "recoil/recoil_roll_rest_rate": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m249/recoil/recoil_roll_rest_rate",
+        "value": 200
+      },
+      "recoil/recoil_shot_max_shots": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m249/recoil/recoil_shot_max_shots",
+        "value": 5
+      },
+      "recoil/recoil_shot_reset_time": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m249/recoil/recoil_shot_reset_time",
+        "value": 0.6
+      },
+      "recoil/recoil_vertical_range": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m249/recoil/recoil_vertical_range",
+        "value": [
+          2.6,
+          4.2
+        ]
+      },
+      "rounds_per_minute": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m249/rounds_per_minute",
+        "value": 775
+      }
+    },
+    "weapon_m40a1": {
+      "ammo_clip/ammo_type": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m40a1/ammo_clip/ammo_type",
+        "value": "762x51mm"
+      },
+      "ammo_clip/clip_max_rounds": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m40a1/ammo_clip/clip_max_rounds",
+        "value": 5
+      },
+      "ballistics/maxrange": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m40a1/ballistics/maxrange",
+        "value": 40000
+      },
+      "ballistics/spread": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m40a1/ballistics/spread",
+        "value": [
+          0.08,
+          0.08,
+          0.08
+        ]
+      },
+      "recoil/recoil_additional_rest_per_shot": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_additional_rest_per_shot",
+        "value": 2.5
+      },
+      "recoil/recoil_aim_punch": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m40a1/recoil/recoil_aim_punch",
+        "value": [
+          0.8,
+          0.95
+        ]
+      },
+      "recoil/recoil_controller_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_controller_frac",
+        "value": 0.75
+      },
+      "recoil/recoil_focus_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_focus_frac",
+        "value": 0.88
+      },
+      "recoil/recoil_freeaim_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_freeaim_frac",
+        "value": 0.75
+      },
+      "recoil/recoil_ironsight_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_ironsight_frac",
+        "value": 0.6
+      },
+      "recoil/recoil_lateral_range": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m40a1/recoil/recoil_lateral_range",
+        "value": [
+          -2.2,
+          3.4
+        ]
+      },
+      "recoil/recoil_rest_delay": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m40a1/recoil/recoil_rest_delay",
+        "value": 0.05
+      },
+      "recoil/recoil_rest_max_shots": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_rest_max_shots",
+        "value": 5
+      },
+      "recoil/recoil_rest_rate": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m40a1/recoil/recoil_rest_rate",
+        "value": 12
+      },
+      "recoil/recoil_return_controller_only": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_controller_only",
+        "value": 1
+      },
+      "recoil/recoil_return_delay": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_delay",
+        "value": 0.06
+      },
+      "recoil/recoil_return_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_frac",
+        "value": 0.5
+      },
+      "recoil/recoil_return_speed": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_speed",
+        "value": 6
+      },
+      "recoil/recoil_return_speed_per_shot": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_speed_per_shot",
+        "value": 0.1
+      },
+      "recoil/recoil_roll_range": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m40a1/recoil/recoil_roll_range",
+        "value": [
+          -5,
+          -5
+        ]
+      },
+      "recoil/recoil_roll_rest_rate": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m40a1/recoil/recoil_roll_rest_rate",
+        "value": 70
+      },
+      "recoil/recoil_shot_reset_time": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_shot_reset_time",
+        "value": 0.3
+      },
+      "recoil/recoil_vertical_range": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m40a1/recoil/recoil_vertical_range",
+        "value": [
+          5.5,
+          6.4
+        ]
+      }
+    },
+    "weapon_m4a1": {
+      "ammo_clip/ammo_type": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m4a1/ammo_clip/ammo_type",
+        "value": "556_stanag_m4"
+      },
+      "ammo_clip/clip_max_rounds": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m4a1/ammo_clip/clip_max_rounds",
+        "value": 30
+      },
+      "ballistics/maxrange": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m4a1/ballistics/maxrange",
+        "value": 10000
+      },
+      "ballistics/spread": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m4a1/ballistics/spread",
+        "value": [
+          0.22,
+          0.22,
+          0.22
+        ]
+      },
+      "recoil/recoil_additional_rest_per_shot": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m4a1/recoil/recoil_additional_rest_per_shot",
+        "value": 2.5
+      },
+      "recoil/recoil_aim_punch": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m4a1/recoil/recoil_aim_punch",
+        "value": [
+          0.4,
+          0.7
+        ]
+      },
+      "recoil/recoil_controller_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_controller_frac",
+        "value": 0.75
+      },
+      "recoil/recoil_focus_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_focus_frac",
+        "value": 0.88
+      },
+      "recoil/recoil_freeaim_frac": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m4a1/recoil/recoil_freeaim_frac",
+        "value": 0.3
+      },
+      "recoil/recoil_ironsight_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_ironsight_frac",
+        "value": 0.6
+      },
+      "recoil/recoil_lateral_range": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m4a1/recoil/recoil_lateral_range",
+        "value": [
+          -0.8,
+          1.05
+        ]
+      },
+      "recoil/recoil_punch_additive_factor": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m4a1/recoil/recoil_punch_additive_factor",
+        "value": 0.85
+      },
+      "recoil/recoil_rest_delay": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m4a1/recoil/recoil_rest_delay",
+        "value": 0.12
+      },
+      "recoil/recoil_rest_max_shots": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_rest_max_shots",
+        "value": 5
+      },
+      "recoil/recoil_rest_rate": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m4a1/recoil/recoil_rest_rate",
+        "value": 5
+      },
+      "recoil/recoil_return_controller_only": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_controller_only",
+        "value": 1
+      },
+      "recoil/recoil_return_delay": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_delay",
+        "value": 0.06
+      },
+      "recoil/recoil_return_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_frac",
+        "value": 0.5
+      },
+      "recoil/recoil_return_speed": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_speed",
+        "value": 6
+      },
+      "recoil/recoil_return_speed_per_shot": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_speed_per_shot",
+        "value": 0.1
+      },
+      "recoil/recoil_roll_range": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m4a1/recoil/recoil_roll_range",
+        "value": [
+          -1.5,
+          -1.5
+        ]
+      },
+      "recoil/recoil_roll_rest_rate": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m4a1/recoil/recoil_roll_rest_rate",
+        "value": 150
+      },
+      "recoil/recoil_shot_max_shots": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m4a1/recoil/recoil_shot_max_shots",
+        "value": 8
+      },
+      "recoil/recoil_shot_reset_time": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m4a1/recoil/recoil_shot_reset_time",
+        "value": 0.5
+      },
+      "recoil/recoil_vertical_range": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m4a1/recoil/recoil_vertical_range",
+        "value": [
+          2.55,
+          2.85
+        ]
+      },
+      "rounds_per_minute": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m4a1/rounds_per_minute",
+        "value": 740
+      }
+    },
+    "weapon_m590": {
+      "ammo_clip/ammo_type": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m590/ammo_clip/ammo_type",
+        "value": "buckshot"
+      },
+      "ammo_clip/clip_max_rounds": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m590/ammo_clip/clip_max_rounds",
+        "value": 8
+      },
+      "ballistics/maxrange": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m590/ballistics/maxrange",
+        "value": 3000
+      },
+      "ballistics/spread": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m590/ballistics/spread",
+        "value": [
+          2,
+          2,
+          0
+        ]
+      },
+      "recoil/recoil_additional_rest_per_shot": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m590/recoil/recoil_additional_rest_per_shot",
+        "value": 2.5
+      },
+      "recoil/recoil_aim_punch": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m590/recoil/recoil_aim_punch",
+        "value": [
+          0.8,
+          1.1
+        ]
+      },
+      "recoil/recoil_controller_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_controller_frac",
+        "value": 0.75
+      },
+      "recoil/recoil_focus_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_focus_frac",
+        "value": 0.88
+      },
+      "recoil/recoil_freeaim_frac": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m590/recoil/recoil_freeaim_frac",
+        "value": 0.1
+      },
+      "recoil/recoil_ironsight_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_ironsight_frac",
+        "value": 0.6
+      },
+      "recoil/recoil_lateral_range": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m590/recoil/recoil_lateral_range",
+        "value": [
+          -1,
+          1.25
+        ]
+      },
+      "recoil/recoil_punch_additive_factor": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m590/recoil/recoil_punch_additive_factor",
+        "value": 0.85
+      },
+      "recoil/recoil_rest_delay": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m590/recoil/recoil_rest_delay",
+        "value": 0.15
+      },
+      "recoil/recoil_rest_max_shots": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_rest_max_shots",
+        "value": 5
+      },
+      "recoil/recoil_rest_rate": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m590/recoil/recoil_rest_rate",
+        "value": 24
+      },
+      "recoil/recoil_return_controller_only": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_controller_only",
+        "value": 1
+      },
+      "recoil/recoil_return_delay": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_delay",
+        "value": 0.06
+      },
+      "recoil/recoil_return_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_frac",
+        "value": 0.5
+      },
+      "recoil/recoil_return_speed": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_speed",
+        "value": 6
+      },
+      "recoil/recoil_return_speed_per_shot": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_speed_per_shot",
+        "value": 0.1
+      },
+      "recoil/recoil_roll_range": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m590/recoil/recoil_roll_range",
+        "value": [
+          -1.5,
+          -1.5
+        ]
+      },
+      "recoil/recoil_roll_rest_rate": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m590/recoil/recoil_roll_rest_rate",
+        "value": 150
+      },
+      "recoil/recoil_shot_max_shots": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m590/recoil/recoil_shot_max_shots",
+        "value": 5
+      },
+      "recoil/recoil_shot_reset_time": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m590/recoil/recoil_shot_reset_time",
+        "value": 0.3
+      },
+      "recoil/recoil_vertical_range": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m590/recoil/recoil_vertical_range",
+        "value": [
+          9.75,
+          10.5
+        ]
+      }
+    },
+    "weapon_m67": {
+      "ammo_clip/ammo_type": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m67/ammo_clip/ammo_type",
+        "value": "grenade_m67"
+      },
+      "ammo_clip/clip_max_rounds": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m67/ammo_clip/clip_max_rounds",
+        "value": -1
+      },
+      "recoil/recoil_additional_rest_per_shot": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_additional_rest_per_shot",
+        "value": 2.5
+      },
+      "recoil/recoil_controller_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_controller_frac",
+        "value": 0.75
+      },
+      "recoil/recoil_focus_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_focus_frac",
+        "value": 0.88
+      },
+      "recoil/recoil_freeaim_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_freeaim_frac",
+        "value": 0.75
+      },
+      "recoil/recoil_ironsight_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_ironsight_frac",
+        "value": 0.6
+      },
+      "recoil/recoil_rest_max_shots": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_rest_max_shots",
+        "value": 5
+      },
+      "recoil/recoil_return_controller_only": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_controller_only",
+        "value": 1
+      },
+      "recoil/recoil_return_delay": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_delay",
+        "value": 0.06
+      },
+      "recoil/recoil_return_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_frac",
+        "value": 0.5
+      },
+      "recoil/recoil_return_speed": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_speed",
+        "value": 6
+      },
+      "recoil/recoil_return_speed_per_shot": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_speed_per_shot",
+        "value": 0.1
+      },
+      "recoil/recoil_shot_reset_time": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_shot_reset_time",
+        "value": 0.3
+      }
+    },
+    "weapon_mk18": {
+      "ammo_clip/ammo_type": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_mk18/ammo_clip/ammo_type",
+        "value": "556_stanag_m4"
+      },
+      "ammo_clip/clip_max_rounds": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_mk18/ammo_clip/clip_max_rounds",
+        "value": 30
+      },
+      "ballistics/maxrange": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_mk18/ballistics/maxrange",
+        "value": 10000
+      },
+      "ballistics/spread": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_mk18/ballistics/spread",
+        "value": [
+          0.22,
+          0.22,
+          0.22
+        ]
+      },
+      "recoil/recoil_additional_rest_per_shot": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_mk18/recoil/recoil_additional_rest_per_shot",
+        "value": 2.5
+      },
+      "recoil/recoil_aim_punch": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_mk18/recoil/recoil_aim_punch",
+        "value": [
+          0.4,
+          0.7
+        ]
+      },
+      "recoil/recoil_controller_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_controller_frac",
+        "value": 0.75
+      },
+      "recoil/recoil_focus_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_focus_frac",
+        "value": 0.88
+      },
+      "recoil/recoil_freeaim_frac": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_mk18/recoil/recoil_freeaim_frac",
+        "value": 0.3
+      },
+      "recoil/recoil_ironsight_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_ironsight_frac",
+        "value": 0.6
+      },
+      "recoil/recoil_lateral_range": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_mk18/recoil/recoil_lateral_range",
+        "value": [
+          -0.8,
+          1.05
+        ]
+      },
+      "recoil/recoil_punch_additive_factor": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_mk18/recoil/recoil_punch_additive_factor",
+        "value": 0.85
+      },
+      "recoil/recoil_rest_delay": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_mk18/recoil/recoil_rest_delay",
+        "value": 0.12
+      },
+      "recoil/recoil_rest_max_shots": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_rest_max_shots",
+        "value": 5
+      },
+      "recoil/recoil_rest_rate": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_mk18/recoil/recoil_rest_rate",
+        "value": 5
+      },
+      "recoil/recoil_return_controller_only": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_controller_only",
+        "value": 1
+      },
+      "recoil/recoil_return_delay": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_delay",
+        "value": 0.06
+      },
+      "recoil/recoil_return_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_frac",
+        "value": 0.5
+      },
+      "recoil/recoil_return_speed": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_speed",
+        "value": 6
+      },
+      "recoil/recoil_return_speed_per_shot": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_speed_per_shot",
+        "value": 0.1
+      },
+      "recoil/recoil_roll_range": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_mk18/recoil/recoil_roll_range",
+        "value": [
+          -1.5,
+          -1.5
+        ]
+      },
+      "recoil/recoil_roll_rest_rate": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_mk18/recoil/recoil_roll_rest_rate",
+        "value": 150
+      },
+      "recoil/recoil_shot_max_shots": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_mk18/recoil/recoil_shot_max_shots",
+        "value": 8
+      },
+      "recoil/recoil_shot_reset_time": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_mk18/recoil/recoil_shot_reset_time",
+        "value": 0.5
+      },
+      "recoil/recoil_vertical_range": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_mk18/recoil/recoil_vertical_range",
+        "value": [
+          2.55,
+          2.85
+        ]
+      },
+      "rounds_per_minute": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_mk18/rounds_per_minute",
+        "value": 740
+      }
+    },
+    "weapon_molotov": {
+      "ammo_clip/ammo_type": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_molotov/ammo_clip/ammo_type",
+        "value": "grenade_molotov"
+      },
+      "ammo_clip/clip_max_rounds": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_molotov/ammo_clip/clip_max_rounds",
+        "value": -1
+      },
+      "recoil/recoil_additional_rest_per_shot": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_additional_rest_per_shot",
+        "value": 2.5
+      },
+      "recoil/recoil_controller_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_controller_frac",
+        "value": 0.75
+      },
+      "recoil/recoil_focus_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_focus_frac",
+        "value": 0.88
+      },
+      "recoil/recoil_freeaim_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_freeaim_frac",
+        "value": 0.75
+      },
+      "recoil/recoil_ironsight_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_ironsight_frac",
+        "value": 0.6
+      },
+      "recoil/recoil_rest_max_shots": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_rest_max_shots",
+        "value": 5
+      },
+      "recoil/recoil_return_controller_only": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_controller_only",
+        "value": 1
+      },
+      "recoil/recoil_return_delay": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_delay",
+        "value": 0.06
+      },
+      "recoil/recoil_return_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_frac",
+        "value": 0.5
+      },
+      "recoil/recoil_return_speed": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_speed",
+        "value": 6
+      },
+      "recoil/recoil_return_speed_per_shot": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_speed_per_shot",
+        "value": 0.1
+      },
+      "recoil/recoil_shot_reset_time": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_shot_reset_time",
+        "value": 0.3
+      }
+    },
+    "weapon_mosin": {
+      "ammo_clip/ammo_type": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_mosin/ammo_clip/ammo_type",
+        "value": "762x54mm"
+      },
+      "ammo_clip/clip_max_rounds": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_mosin/ammo_clip/clip_max_rounds",
+        "value": 5
+      },
+      "ballistics/maxrange": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_mosin/ballistics/maxrange",
+        "value": 20000
+      },
+      "ballistics/spread": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_mosin/ballistics/spread",
+        "value": [
+          0.08,
+          0.08,
+          0.08
+        ]
+      },
+      "recoil/recoil_additional_rest_per_shot": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_additional_rest_per_shot",
+        "value": 2.5
+      },
+      "recoil/recoil_aim_punch": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_mosin/recoil/recoil_aim_punch",
+        "value": [
+          0.8,
+          0.95
+        ]
+      },
+      "recoil/recoil_controller_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_controller_frac",
+        "value": 0.75
+      },
+      "recoil/recoil_focus_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_focus_frac",
+        "value": 0.88
+      },
+      "recoil/recoil_freeaim_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_freeaim_frac",
+        "value": 0.75
+      },
+      "recoil/recoil_ironsight_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_ironsight_frac",
+        "value": 0.6
+      },
+      "recoil/recoil_lateral_range": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_mosin/recoil/recoil_lateral_range",
+        "value": [
+          -2.2,
+          3.4
+        ]
+      },
+      "recoil/recoil_rest_delay": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_mosin/recoil/recoil_rest_delay",
+        "value": 0.05
+      },
+      "recoil/recoil_rest_max_shots": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_rest_max_shots",
+        "value": 5
+      },
+      "recoil/recoil_rest_rate": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_mosin/recoil/recoil_rest_rate",
+        "value": 12
+      },
+      "recoil/recoil_return_controller_only": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_controller_only",
+        "value": 1
+      },
+      "recoil/recoil_return_delay": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_delay",
+        "value": 0.06
+      },
+      "recoil/recoil_return_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_frac",
+        "value": 0.5
+      },
+      "recoil/recoil_return_speed": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_speed",
+        "value": 6
+      },
+      "recoil/recoil_return_speed_per_shot": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_speed_per_shot",
+        "value": 0.1
+      },
+      "recoil/recoil_roll_range": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_mosin/recoil/recoil_roll_range",
+        "value": [
+          -5,
+          -5
+        ]
+      },
+      "recoil/recoil_roll_rest_rate": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_mosin/recoil/recoil_roll_rest_rate",
+        "value": 70
+      },
+      "recoil/recoil_shot_reset_time": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_shot_reset_time",
+        "value": 0.3
+      },
+      "recoil/recoil_vertical_range": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_mosin/recoil/recoil_vertical_range",
+        "value": [
+          5.5,
+          6.4
+        ]
+      }
+    },
+    "weapon_mp40": {
+      "ammo_clip/ammo_type": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_mp40/ammo_clip/ammo_type",
+        "value": "9x19mm_smg"
+      },
+      "ammo_clip/clip_max_rounds": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_mp40/ammo_clip/clip_max_rounds",
+        "value": 32
+      },
+      "ballistics/maxrange": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_mp40/ballistics/maxrange",
+        "value": 8000
+      },
+      "ballistics/spread": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_mp40/ballistics/spread",
+        "value": [
+          0.4,
+          0.4,
+          0.4
+        ]
+      },
+      "recoil/recoil_additional_rest_per_shot": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_mp40/recoil/recoil_additional_rest_per_shot",
+        "value": 2.5
+      },
+      "recoil/recoil_aim_punch": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_mp40/recoil/recoil_aim_punch",
+        "value": [
+          0.8,
+          1.2
+        ]
+      },
+      "recoil/recoil_controller_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_controller_frac",
+        "value": 0.75
+      },
+      "recoil/recoil_focus_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_focus_frac",
+        "value": 0.88
+      },
+      "recoil/recoil_freeaim_frac": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_mp40/recoil/recoil_freeaim_frac",
+        "value": 0.4
+      },
+      "recoil/recoil_ironsight_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_ironsight_frac",
+        "value": 0.6
+      },
+      "recoil/recoil_lateral_range": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_mp40/recoil/recoil_lateral_range",
+        "value": [
+          -1.1,
+          1.1
+        ]
+      },
+      "recoil/recoil_punch_additive_factor": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_mp40/recoil/recoil_punch_additive_factor",
+        "value": 0.82
+      },
+      "recoil/recoil_rest_delay": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_mp40/recoil/recoil_rest_delay",
+        "value": 0.14
+      },
+      "recoil/recoil_rest_max_shots": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_rest_max_shots",
+        "value": 5
+      },
+      "recoil/recoil_rest_rate": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_mp40/recoil/recoil_rest_rate",
+        "value": 6
+      },
+      "recoil/recoil_return_controller_only": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_controller_only",
+        "value": 1
+      },
+      "recoil/recoil_return_delay": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_delay",
+        "value": 0.06
+      },
+      "recoil/recoil_return_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_frac",
+        "value": 0.5
+      },
+      "recoil/recoil_return_speed": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_speed",
+        "value": 6
+      },
+      "recoil/recoil_return_speed_per_shot": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_speed_per_shot",
+        "value": 0.1
+      },
+      "recoil/recoil_roll_range": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_mp40/recoil/recoil_roll_range",
+        "value": [
+          -1.45,
+          -1.45
+        ]
+      },
+      "recoil/recoil_roll_rest_rate": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_mp40/recoil/recoil_roll_rest_rate",
+        "value": 150
+      },
+      "recoil/recoil_shot_max_shots": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_mp40/recoil/recoil_shot_max_shots",
+        "value": 5
+      },
+      "recoil/recoil_shot_reset_time": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_mp40/recoil/recoil_shot_reset_time",
+        "value": 0.5
+      },
+      "recoil/recoil_vertical_range": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_mp40/recoil/recoil_vertical_range",
+        "value": [
+          1.675,
+          2.275
+        ]
+      },
+      "rounds_per_minute": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_mp40/rounds_per_minute",
+        "value": 500
+      }
+    },
+    "weapon_mp5": {
+      "ammo_clip/ammo_type": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_mp5/ammo_clip/ammo_type",
+        "value": "9x19mm_smg"
+      },
+      "ammo_clip/clip_max_rounds": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_mp5/ammo_clip/clip_max_rounds",
+        "value": 30
+      },
+      "ballistics/maxrange": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_mp5/ballistics/maxrange",
+        "value": 8000
+      },
+      "ballistics/spread": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_mp5/ballistics/spread",
+        "value": [
+          0.4,
+          0.4,
+          0.4
+        ]
+      },
+      "recoil/recoil_additional_rest_per_shot": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_mp5/recoil/recoil_additional_rest_per_shot",
+        "value": 2.5
+      },
+      "recoil/recoil_aim_punch": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_mp5/recoil/recoil_aim_punch",
+        "value": [
+          0.3,
+          0.5
+        ]
+      },
+      "recoil/recoil_controller_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_controller_frac",
+        "value": 0.75
+      },
+      "recoil/recoil_focus_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_focus_frac",
+        "value": 0.88
+      },
+      "recoil/recoil_freeaim_frac": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_mp5/recoil/recoil_freeaim_frac",
+        "value": 0.25
+      },
+      "recoil/recoil_ironsight_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_ironsight_frac",
+        "value": 0.6
+      },
+      "recoil/recoil_lateral_range": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_mp5/recoil/recoil_lateral_range",
+        "value": [
+          -0.55,
+          0.85
+        ]
+      },
+      "recoil/recoil_punch_additive_factor": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_mp5/recoil/recoil_punch_additive_factor",
+        "value": 0.82
+      },
+      "recoil/recoil_rest_delay": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_mp5/recoil/recoil_rest_delay",
+        "value": 0.14
+      },
+      "recoil/recoil_rest_max_shots": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_rest_max_shots",
+        "value": 5
+      },
+      "recoil/recoil_rest_rate": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_mp5/recoil/recoil_rest_rate",
+        "value": 5
+      },
+      "recoil/recoil_return_controller_only": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_controller_only",
+        "value": 1
+      },
+      "recoil/recoil_return_delay": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_delay",
+        "value": 0.06
+      },
+      "recoil/recoil_return_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_frac",
+        "value": 0.5
+      },
+      "recoil/recoil_return_speed": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_speed",
+        "value": 6
+      },
+      "recoil/recoil_return_speed_per_shot": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_speed_per_shot",
+        "value": 0.1
+      },
+      "recoil/recoil_roll_range": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_mp5/recoil/recoil_roll_range",
+        "value": [
+          -1.25,
+          -1.25
+        ]
+      },
+      "recoil/recoil_roll_rest_rate": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_mp5/recoil/recoil_roll_rest_rate",
+        "value": 150
+      },
+      "recoil/recoil_shot_max_shots": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_mp5/recoil/recoil_shot_max_shots",
+        "value": 5
+      },
+      "recoil/recoil_shot_reset_time": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_mp5/recoil/recoil_shot_reset_time",
+        "value": 0.5
+      },
+      "recoil/recoil_vertical_range": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_mp5/recoil/recoil_vertical_range",
+        "value": [
+          1.725,
+          1.95
+        ]
+      },
+      "rounds_per_minute": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_mp5/rounds_per_minute",
+        "value": 900
+      }
+    },
+    "weapon_rpg7": {
+      "ammo_clip/ammo_type": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_rpg7/ammo_clip/ammo_type",
+        "value": "no_carry"
+      },
+      "ammo_clip/clip_max_rounds": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_rpg7/ammo_clip/clip_max_rounds",
+        "value": 1
+      },
+      "recoil/recoil_additional_rest_per_shot": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_additional_rest_per_shot",
+        "value": 2.5
+      },
+      "recoil/recoil_aim_punch": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_rpg7/recoil/recoil_aim_punch",
+        "value": [
+          1,
+          1
+        ]
+      },
+      "recoil/recoil_controller_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_controller_frac",
+        "value": 0.75
+      },
+      "recoil/recoil_focus_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_focus_frac",
+        "value": 0.88
+      },
+      "recoil/recoil_freeaim_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_freeaim_frac",
+        "value": 0.75
+      },
+      "recoil/recoil_ironsight_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_ironsight_frac",
+        "value": 0.6
+      },
+      "recoil/recoil_lateral_range": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_rpg7/recoil/recoil_lateral_range",
+        "value": [
+          -1,
+          1
+        ]
+      },
+      "recoil/recoil_rest_delay": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_rpg7/recoil/recoil_rest_delay",
+        "value": 0
+      },
+      "recoil/recoil_rest_max_shots": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_rest_max_shots",
+        "value": 5
+      },
+      "recoil/recoil_rest_rate": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_rpg7/recoil/recoil_rest_rate",
+        "value": 12
+      },
+      "recoil/recoil_return_controller_only": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_controller_only",
+        "value": 1
+      },
+      "recoil/recoil_return_delay": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_delay",
+        "value": 0.06
+      },
+      "recoil/recoil_return_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_frac",
+        "value": 0.5
+      },
+      "recoil/recoil_return_speed": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_speed",
+        "value": 6
+      },
+      "recoil/recoil_return_speed_per_shot": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_speed_per_shot",
+        "value": 0.1
+      },
+      "recoil/recoil_shot_reset_time": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_shot_reset_time",
+        "value": 0.3
+      },
+      "recoil/recoil_vertical_range": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_rpg7/recoil/recoil_vertical_range",
+        "value": [
+          4,
+          6
+        ]
+      }
+    },
+    "weapon_rpk": {
+      "ammo_clip/ammo_type": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_rpk/ammo_clip/ammo_type",
+        "value": "762x38_drum"
+      },
+      "ammo_clip/clip_max_rounds": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_rpk/ammo_clip/clip_max_rounds",
+        "value": 75
+      },
+      "ballistics/maxrange": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_rpk/ballistics/maxrange",
+        "value": 10000
+      },
+      "ballistics/spread": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_rpk/ballistics/spread",
+        "value": [
+          0.24,
+          0.24,
+          0.24
+        ]
+      },
+      "recoil/recoil_additional_rest_per_shot": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_rpk/recoil/recoil_additional_rest_per_shot",
+        "value": 2.5
+      },
+      "recoil/recoil_aim_punch": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_rpk/recoil/recoil_aim_punch",
+        "value": [
+          0.4,
+          0.5
+        ]
+      },
+      "recoil/recoil_controller_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_controller_frac",
+        "value": 0.75
+      },
+      "recoil/recoil_focus_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_focus_frac",
+        "value": 0.88
+      },
+      "recoil/recoil_freeaim_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_freeaim_frac",
+        "value": 0.75
+      },
+      "recoil/recoil_ironsight_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_ironsight_frac",
+        "value": 0.6
+      },
+      "recoil/recoil_lateral_range": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_rpk/recoil/recoil_lateral_range",
+        "value": [
+          -1.15,
+          1.35
+        ]
+      },
+      "recoil/recoil_punch_additive_factor": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_rpk/recoil/recoil_punch_additive_factor",
+        "value": 0.85
+      },
+      "recoil/recoil_rest_delay": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_rpk/recoil/recoil_rest_delay",
+        "value": 0.12
+      },
+      "recoil/recoil_rest_max_shots": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_rest_max_shots",
+        "value": 5
+      },
+      "recoil/recoil_rest_rate": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_rpk/recoil/recoil_rest_rate",
+        "value": 7
+      },
+      "recoil/recoil_return_controller_only": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_controller_only",
+        "value": 1
+      },
+      "recoil/recoil_return_delay": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_delay",
+        "value": 0.06
+      },
+      "recoil/recoil_return_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_frac",
+        "value": 0.5
+      },
+      "recoil/recoil_return_speed": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_speed",
+        "value": 6
+      },
+      "recoil/recoil_return_speed_per_shot": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_speed_per_shot",
+        "value": 0.1
+      },
+      "recoil/recoil_roll_range": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_rpk/recoil/recoil_roll_range",
+        "value": [
+          -2,
+          -2
+        ]
+      },
+      "recoil/recoil_roll_rest_rate": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_rpk/recoil/recoil_roll_rest_rate",
+        "value": 190
+      },
+      "recoil/recoil_shot_max_shots": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_rpk/recoil/recoil_shot_max_shots",
+        "value": 6
+      },
+      "recoil/recoil_shot_reset_time": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_rpk/recoil/recoil_shot_reset_time",
+        "value": 0.5
+      },
+      "recoil/recoil_vertical_range": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_rpk/recoil/recoil_vertical_range",
+        "value": [
+          2.925,
+          3.375
+        ]
+      },
+      "rounds_per_minute": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_rpk/rounds_per_minute",
+        "value": 600
+      }
+    },
+    "weapon_sks": {
+      "ammo_clip/ammo_type": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_sks/ammo_clip/ammo_type",
+        "value": "762x38mm_clip"
+      },
+      "ammo_clip/clip_max_rounds": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_sks/ammo_clip/clip_max_rounds",
+        "value": 20
+      },
+      "ballistics/maxrange": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_sks/ballistics/maxrange",
+        "value": 12000
+      },
+      "ballistics/spread": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_sks/ballistics/spread",
+        "value": [
+          0.16,
+          0.16,
+          0.16
+        ]
+      },
+      "recoil/recoil_additional_rest_per_shot": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_sks/recoil/recoil_additional_rest_per_shot",
+        "value": 2.5
+      },
+      "recoil/recoil_aim_punch": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_sks/recoil/recoil_aim_punch",
+        "value": [
+          0.5,
+          0.8
+        ]
+      },
+      "recoil/recoil_controller_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_controller_frac",
+        "value": 0.75
+      },
+      "recoil/recoil_focus_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_focus_frac",
+        "value": 0.88
+      },
+      "recoil/recoil_freeaim_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_freeaim_frac",
+        "value": 0.75
+      },
+      "recoil/recoil_ironsight_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_ironsight_frac",
+        "value": 0.6
+      },
+      "recoil/recoil_lateral_range": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_sks/recoil/recoil_lateral_range",
+        "value": [
+          -0.35,
+          0.65
+        ]
+      },
+      "recoil/recoil_punch_additive_factor": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_sks/recoil/recoil_punch_additive_factor",
+        "value": 0.92
+      },
+      "recoil/recoil_rest_delay": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_sks/recoil/recoil_rest_delay",
+        "value": 0.12
+      },
+      "recoil/recoil_rest_max_shots": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_rest_max_shots",
+        "value": 5
+      },
+      "recoil/recoil_rest_rate": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_sks/recoil/recoil_rest_rate",
+        "value": 7
+      },
+      "recoil/recoil_return_controller_only": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_controller_only",
+        "value": 1
+      },
+      "recoil/recoil_return_delay": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_delay",
+        "value": 0.06
+      },
+      "recoil/recoil_return_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_frac",
+        "value": 0.5
+      },
+      "recoil/recoil_return_speed": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_speed",
+        "value": 6
+      },
+      "recoil/recoil_return_speed_per_shot": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_speed_per_shot",
+        "value": 0.1
+      },
+      "recoil/recoil_roll_range": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_sks/recoil/recoil_roll_range",
+        "value": [
+          -1.8,
+          -1.8
+        ]
+      },
+      "recoil/recoil_roll_rest_rate": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_sks/recoil/recoil_roll_rest_rate",
+        "value": 150
+      },
+      "recoil/recoil_shot_max_shots": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_sks/recoil/recoil_shot_max_shots",
+        "value": 6
+      },
+      "recoil/recoil_shot_reset_time": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_sks/recoil/recoil_shot_reset_time",
+        "value": 0.5
+      },
+      "recoil/recoil_vertical_range": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_sks/recoil/recoil_vertical_range",
+        "value": [
+          3.15,
+          3.45
+        ]
+      },
+      "rounds_per_minute": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_sks/rounds_per_minute",
+        "value": 600
+      }
+    },
+    "weapon_toz": {
+      "ammo_clip/ammo_type": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_toz/ammo_clip/ammo_type",
+        "value": "buckshot"
+      },
+      "ammo_clip/clip_max_rounds": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_toz/ammo_clip/clip_max_rounds",
+        "value": 6
+      },
+      "ballistics/maxrange": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_toz/ballistics/maxrange",
+        "value": 5000
+      },
+      "ballistics/spread": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_toz/ballistics/spread",
+        "value": [
+          1.84,
+          1.84,
+          0
+        ]
+      },
+      "recoil/recoil_additional_rest_per_shot": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_toz/recoil/recoil_additional_rest_per_shot",
+        "value": 2.5
+      },
+      "recoil/recoil_aim_punch": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_toz/recoil/recoil_aim_punch",
+        "value": [
+          0.8,
+          0.9
+        ]
+      },
+      "recoil/recoil_controller_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_controller_frac",
+        "value": 0.75
+      },
+      "recoil/recoil_focus_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_focus_frac",
+        "value": 0.88
+      },
+      "recoil/recoil_freeaim_frac": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_toz/recoil/recoil_freeaim_frac",
+        "value": 0.1
+      },
+      "recoil/recoil_ironsight_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_ironsight_frac",
+        "value": 0.6
+      },
+      "recoil/recoil_lateral_range": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_toz/recoil/recoil_lateral_range",
+        "value": [
+          -1,
+          1.25
+        ]
+      },
+      "recoil/recoil_punch_additive_factor": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_toz/recoil/recoil_punch_additive_factor",
+        "value": 0.85
+      },
+      "recoil/recoil_rest_delay": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_toz/recoil/recoil_rest_delay",
+        "value": 0.15
+      },
+      "recoil/recoil_rest_max_shots": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_rest_max_shots",
+        "value": 5
+      },
+      "recoil/recoil_rest_rate": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_toz/recoil/recoil_rest_rate",
+        "value": 24
+      },
+      "recoil/recoil_return_controller_only": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_controller_only",
+        "value": 1
+      },
+      "recoil/recoil_return_delay": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_delay",
+        "value": 0.06
+      },
+      "recoil/recoil_return_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_frac",
+        "value": 0.5
+      },
+      "recoil/recoil_return_speed": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_speed",
+        "value": 6
+      },
+      "recoil/recoil_return_speed_per_shot": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_speed_per_shot",
+        "value": 0.1
+      },
+      "recoil/recoil_roll_range": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_toz/recoil/recoil_roll_range",
+        "value": [
+          -1.5,
+          -1.5
+        ]
+      },
+      "recoil/recoil_roll_rest_rate": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_toz/recoil/recoil_roll_rest_rate",
+        "value": 150
+      },
+      "recoil/recoil_shot_max_shots": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_toz/recoil/recoil_shot_max_shots",
+        "value": 5
+      },
+      "recoil/recoil_shot_reset_time": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_toz/recoil/recoil_shot_reset_time",
+        "value": 0.3
+      },
+      "recoil/recoil_vertical_range": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_toz/recoil/recoil_vertical_range",
+        "value": [
+          9.75,
+          10.5
+        ]
+      }
+    },
+    "weapon_ump45": {
+      "ammo_clip/ammo_type": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_ump45/ammo_clip/ammo_type",
+        "value": "45acp"
+      },
+      "ammo_clip/clip_max_rounds": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_ump45/ammo_clip/clip_max_rounds",
+        "value": 25
+      },
+      "ballistics/maxrange": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_ump45/ballistics/maxrange",
+        "value": 8000
+      },
+      "ballistics/spread": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_ump45/ballistics/spread",
+        "value": [
+          0.4,
+          0.4,
+          0.4
+        ]
+      },
+      "recoil/recoil_additional_rest_per_shot": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_ump45/recoil/recoil_additional_rest_per_shot",
+        "value": 2.5
+      },
+      "recoil/recoil_aim_punch": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_ump45/recoil/recoil_aim_punch",
+        "value": [
+          0.4,
+          0.7
+        ]
+      },
+      "recoil/recoil_controller_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_controller_frac",
+        "value": 0.75
+      },
+      "recoil/recoil_focus_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_focus_frac",
+        "value": 0.88
+      },
+      "recoil/recoil_freeaim_frac": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_ump45/recoil/recoil_freeaim_frac",
+        "value": 0.4
+      },
+      "recoil/recoil_ironsight_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_ironsight_frac",
+        "value": 0.6
+      },
+      "recoil/recoil_lateral_range": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_ump45/recoil/recoil_lateral_range",
+        "value": [
+          -0.7,
+          0.95
+        ]
+      },
+      "recoil/recoil_punch_additive_factor": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_ump45/recoil/recoil_punch_additive_factor",
+        "value": 0.8
+      },
+      "recoil/recoil_rest_delay": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_ump45/recoil/recoil_rest_delay",
+        "value": 0.15
+      },
+      "recoil/recoil_rest_max_shots": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_rest_max_shots",
+        "value": 5
+      },
+      "recoil/recoil_rest_rate": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_ump45/recoil/recoil_rest_rate",
+        "value": 5
+      },
+      "recoil/recoil_return_controller_only": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_controller_only",
+        "value": 1
+      },
+      "recoil/recoil_return_delay": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_delay",
+        "value": 0.06
+      },
+      "recoil/recoil_return_frac": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_frac",
+        "value": 0.5
+      },
+      "recoil/recoil_return_speed": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_speed",
+        "value": 6
+      },
+      "recoil/recoil_return_speed_per_shot": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoil_return_speed_per_shot",
+        "value": 0.1
+      },
+      "recoil/recoil_roll_range": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_ump45/recoil/recoil_roll_range",
+        "value": [
+          -1.5,
+          -1.5
+        ]
+      },
+      "recoil/recoil_roll_rest_rate": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_ump45/recoil/recoil_roll_rest_rate",
+        "value": 150
+      },
+      "recoil/recoil_shot_max_shots": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_ump45/recoil/recoil_shot_max_shots",
+        "value": 5
+      },
+      "recoil/recoil_shot_reset_time": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_ump45/recoil/recoil_shot_reset_time",
+        "value": 0.5
+      },
+      "recoil/recoil_vertical_range": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_ump45/recoil/recoil_vertical_range",
+        "value": [
+          1.725,
+          2.175
+        ]
+      },
+      "rounds_per_minute": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_ump45/rounds_per_minute",
+        "value": 600
+      }
+    }
+  }
+}
