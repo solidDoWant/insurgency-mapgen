@@ -488,6 +488,24 @@ class _RoundConsole:
 ENGINE_START_ATTEMPTS = 3
 
 
+def _write_engine_results(
+    folder: Path,
+    measure: dict[str, object],
+    aim: dict[str, object] | None,
+    aim_range: dict[str, object] | None,
+) -> list[str]:
+    """Write the engine check's result files that exist to ``folder``; their names."""
+    written = [ec.MEASURE_FILE]
+    (folder / ec.MEASURE_FILE).write_text(measure_json(measure), encoding="utf-8")
+    if aim is not None:
+        (folder / ec.AIM_FILE).write_text(aim_json(aim), encoding="utf-8")
+        written.append(ec.AIM_FILE)
+    if aim_range is not None:
+        (folder / ec.AIM_RANGE_FILE).write_text(aim_range_json(aim_range), encoding="utf-8")
+        written.append(ec.AIM_RANGE_FILE)
+    return written
+
+
 class BuildActivities:
     """The activities; ``clock``, ``sleep`` and ``rcon_call`` are injected so tests never wait."""
 
@@ -1604,6 +1622,7 @@ class BuildActivities:
         except (ec.EngineCheckError, th.TheaterError) as exc:
             raise ApplicationError(str(exc), non_retryable=True) from exc
         result = EngineCheckResult(status="ok")
+        activity_began = self.clock()
         plugin = await self._engine_plugin(folder, result)
         if result.status != "ok":
             return result
@@ -1625,10 +1644,13 @@ class BuildActivities:
                     if runs[run.name].status != "crashed" or any(ec.PLUGIN_LINE in n for n in logs[run.name]):
                         break
 
+        lanes_began = self.clock()
+        result.setup_seconds = round(lanes_began - activity_began, 1)
         try:
             async with heartbeating():
                 await asyncio.gather(*(play_lane(n, lane) for n, lane in enumerate(lanes, start=1)))
         finally:
+            lanes_ended = self.clock()
             pt.remove_round_clones(root)
             _restore_gamedata(root, self.paths.sourcemod_home, gamedata)
         order = [run.name for lane in lanes for run in lane]
@@ -1645,14 +1667,8 @@ class BuildActivities:
             result.status = "unreadable"
             result.errors.append(f"the run logs do not read: {exc}")
             return result
-        (folder / ec.MEASURE_FILE).write_text(measure_json(measure), encoding="utf-8")
-        result.files.append(ec.MEASURE_FILE)
-        if aim is not None:
-            (folder / ec.AIM_FILE).write_text(aim_json(aim), encoding="utf-8")
-            result.files.append(ec.AIM_FILE)
-        if aim_range is not None:
-            (folder / ec.AIM_RANGE_FILE).write_text(aim_range_json(aim_range), encoding="utf-8")
-            result.files.append(ec.AIM_RANGE_FILE)
+        result.files += _write_engine_results(folder, measure, aim, aim_range)
+        result.finish_seconds = round(self.clock() - lanes_ended, 1)
         return result
 
     def _engine_servers(
@@ -1747,7 +1763,7 @@ class BuildActivities:
         log_lines: list[str] = []
         status: EngineRunStatus = "ok"
         error: str | None = None
-        started = 0.0
+        started = lead = tail = 0.0
         log_name, console_name = ec.run_files(run.name)
         try:
             with (
@@ -1764,7 +1780,7 @@ class BuildActivities:
                     sleep=self.sleep,
                     line_gap_seconds=self.round_timing.line_gap_seconds,
                 )
-                status, error, started = await self._engine_run_lines(run, con, began)
+                status, error, started, lead, tail = await self._engine_run_lines(run, con, began)
                 if status != "crashed":
                     await self._quit_server(con, server)
         except ApplicationError as exc:
@@ -1780,25 +1796,30 @@ class BuildActivities:
             seconds=seconds,
             error=error,
             start_seconds=started,
+            lead_seconds=lead,
+            tail_seconds=tail,
             step_seconds=ec.step_game_seconds(merged),
         )
         return result, merged
 
     async def _engine_run_lines(
         self, run: ec.EngineRun, con: _RoundConsole, began: float
-    ) -> tuple[EngineRunStatus, str | None, float]:
-        """Read the run's console until the plugin's last line; the run's status, its error and the wall
-        seconds from the server start until it took the start commands.
+    ) -> tuple[EngineRunStatus, str | None, float, float, float]:
+        """Read the run's console until the plugin's last line; the run's status, its error and three wall
+        times: the server start until it took the start commands, the start commands until the plugin's
+        first line, and the last step line until the run's end.
 
         The run times out when no step ends for ``engine_step_seconds`` (counted from the start commands)
         or the whole run passes ``engine_run_seconds``.
         """
         progress = ec.RunProgress()
         started = 0.0
+        sent = self.clock()
         try:
             await self._await_quiet_console(con)
             started = round(self.clock() - began, 1)
             await con.send(list(ec.START_COMMANDS))
+            sent = self.clock()
             step_by = self.clock() + self.paths.engine_step_seconds
             run_by = began + self.paths.engine_run_seconds
             while (left := min(step_by, run_by) - self.clock()) > 0:
@@ -1806,14 +1827,22 @@ class BuildActivities:
                 if line is None:
                     continue
                 if run.finished(line):
-                    return "ok", None, started
-                if progress.read(line):
+                    return "ok", None, started, *self._run_gaps(progress, sent)
+                if progress.read(line, self.clock()):
                     step_by = self.clock() + self.paths.engine_step_seconds
         except EOFError:
-            return "crashed", "the server exited:\n" + "\n".join(con.tail), started
+            return "crashed", "the server exited:\n" + "\n".join(con.tail), started, 0.0, 0.0
+        gaps = self._run_gaps(progress, sent)
         if self.clock() >= run_by:
-            return "timeout", f"the run passed {self.paths.engine_run_seconds:g} s, {progress.where()}", started
-        return "timeout", progress.timeout_error(self.paths.engine_step_seconds), started
+            return "timeout", f"the run passed {self.paths.engine_run_seconds:g} s, {progress.where()}", started, *gaps
+        return "timeout", progress.timeout_error(self.paths.engine_step_seconds), started, *gaps
+
+    def _run_gaps(self, progress: ec.RunProgress, sent: float) -> tuple[float, float]:
+        """The wall seconds from the start commands to the plugin's first line, and from the last step
+        line (the start commands, if no step ended) to now."""
+        lead = (progress.first_at - sent) if progress.first_at is not None else 0.0
+        last = progress.last_step_at if progress.last_step_at is not None else sent
+        return round(max(0.0, lead), 1), round(max(0.0, self.clock() - last), 1)
 
     @activity.defn(name="calibrate")
     @stamp_start

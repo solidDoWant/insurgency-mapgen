@@ -181,6 +181,8 @@ class TrainConfig(BaseModel):
     level2_exam_rounds: int = Field(default=4, ge=1)
     level2_exam_seconds: float = Field(default=60.0, gt=0)
     level2_iterations: int = Field(default=100, ge=1)
+    # The warm start must reach this share of the scripted commander's result on the training maps.
+    level2_warm_start_floor: float = Field(default=0.9, ge=0)
 
     @model_validator(mode="after")
     def _one_region_folder(self) -> TrainConfig:
@@ -226,6 +228,9 @@ def to_intent(obs: Observation, action: Any) -> IntentArrays:
 
     A peek (about the target's position) or a pie corner (around the offset point) replaces the move; the
     environment drops them unless its stage lets the intents carry a primitive.
+
+    An action with one more column than `ACTION` (the slide bit, after the choices) also asks for a slide, which
+    the environment drops unless the stage's `slide` switch is on. The usual `ACTION` columns decode as before.
     """
     batch = action.shape[0]
     point = obs.position + action[:, :MOVE] * SCALE
@@ -238,6 +243,7 @@ def to_intent(obs: Observation, action: Any) -> IntentArrays:
         primitive=jnp.where(pie, PIE_CORNER, jnp.where(peek, PEEK, NO_PRIMITIVE)).astype(jnp.int32),
         primitive_point=jnp.where(pie[:, None], point, obs.target_position),
         primitive_side=jnp.where(action[:, MOVE + 4] > 0.5, 1, -1).astype(jnp.int32),
+        slide=action[:, ACTION] > 0.5 if action.shape[1] > ACTION else jnp.zeros(batch, jnp.bool_),
     )
 
 

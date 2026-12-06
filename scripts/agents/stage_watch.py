@@ -48,17 +48,21 @@ class WatchGitHub(Protocol):
     ) -> int | None: ...
 
 
-def stage_times(runs: list[dict]) -> dict | None:
-    """`{"at": finish time, "stages": {name: seconds}, "slowest": {name: [[seconds, test], ...]}}` of a
-    master commit's newest finished push run, or None when it has no finished push run. A superseded run ends as
-    skipped, so it has no stage times and is left out."""
-    pushes = [
+def finished_pushes(runs: list[dict]) -> list[dict]:
+    return [
         r
         for r in runs
         if r.get("name") == PUSH_CHECK
         and r.get("status") == "completed"
         and (r.get("conclusion") or "").lower() in ("success", "failure")
     ]
+
+
+def stage_times(runs: list[dict]) -> dict | None:
+    """`{"at": finish time, "stages": {name: seconds}, "slowest": {name: [[seconds, test], ...]}}` of a
+    master commit's newest finished push run, or None when it has no finished push run. A superseded run ends as
+    skipped (its push check still succeeds), so it has no stage times and is left out."""
+    pushes = finished_pushes(runs)
     if not pushes:
         return None
     push = max(pushes, key=lambda r: r.get("id") or 0)
@@ -76,7 +80,7 @@ def stage_times(runs: list[dict]) -> dict | None:
         found = [[float(sec), test] for sec, test in DURATION_RE.findall(str(out.get("text") or ""))]
         slowest[m.group(1)] = sorted(found, key=lambda t: (-t[0], t[1]))[:SLOWEST_TESTS]
     at = push.get("completed_at") or ""
-    if not at:
+    if not at or not stages:
         return None
     return {"at": at, "stages": stages, "slowest": slowest}
 
@@ -212,9 +216,13 @@ class StageWatch:
                 self.running += [{"sha": sha, **r} for r in running]
                 times = stage_times(runs)
                 if times is None:
-                    continue
+                    if not finished_pushes(runs):
+                        continue
+                    # Finished with no stage times (superseded): final, so remember it and read it no more.
+                    times = {"at": "", "stages": {}, "slowest": {}}
                 cache[sha] = times
-            out.append({"sha": sha, **cache[sha]})
+            if cache[sha].get("stages"):
+                out.append({"sha": sha, **cache[sha]})
         for sha in [s for s in cache if s not in commits]:
             del cache[sha]
         return out

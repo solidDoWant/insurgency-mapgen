@@ -524,6 +524,8 @@ class BuildSummary:
     plugin: PluginOrigin | None = None
     plugin_sha256: str | None = None
     plugin_compile_seconds: float | None = None
+    engine_setup_seconds: float | None = None
+    engine_finish_seconds: float | None = None
     # Seconds from the submit to the start of the first activity, by the Temporal server's clock;
     # ``None`` when no activity started.
     queue_seconds: float | None = None
@@ -600,6 +602,10 @@ class EngineRunResult:
     error: str | None = None
     # Wall seconds from the server start until the server took the run's start commands.
     start_seconds: float = 0.0
+    # Wall seconds from the start commands to the plugin's first line.
+    lead_seconds: float = 0.0
+    # Wall seconds from the last step line (the start commands, without a step) to the end of the run.
+    tail_seconds: float = 0.0
     # Game seconds of each measurement step, ``"name weapon"`` to seconds, from the log stamps.
     step_seconds: dict[str, float] = field(default_factory=dict)
 
@@ -617,6 +623,9 @@ class EngineCheckResult:
     compile_seconds: float = 0.0
     # Wall seconds spcomp took on the upload's plugin source; 0 for the baked plugin.
     plugin_compile_seconds: float = 0.0
+    # Wall seconds of the activity before the first round server starts and after the last one ends.
+    setup_seconds: float = 0.0
+    finish_seconds: float = 0.0
     runs: list[EngineRunResult] = field(default_factory=list)
     files: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
