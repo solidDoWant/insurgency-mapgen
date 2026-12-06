@@ -27,6 +27,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
+import networkx as nx
 import numpy as np
 import numpy.typing as npt
 from scipy.sparse import csr_matrix
@@ -143,6 +144,52 @@ def shortest_walks(
         first[rows] = np.where(positions >= 0, edges[np.maximum(positions, 0)], -1)
         hops[rows] = chunk_hops
     return first, hops
+
+
+def without_entries(graph: WalkGraph, removed: npt.NDArray[np.int64]) -> WalkGraph:
+    """The graph without the edges that enter a `removed` area (by index): a walk never steps onto one, but an
+    agent that stands on one can still walk off it."""
+    keep = ~np.isin(graph.target, removed)
+    source = graph.source[keep]
+    out_start = np.searchsorted(source, np.arange(graph.area_count + 1)).astype(np.int64)
+    return WalkGraph(graph.area_count, graph.edge_of[keep], source, graph.target[keep], graph.seconds[keep], out_start)
+
+
+def nearest_reachable(graph: WalkGraph, rank: npt.NDArray[np.int64]) -> npt.NDArray[np.int64]:
+    """For each area (by index), the area a walk from it reaches (itself included) with the lowest `rank`.
+
+    Every area of a strongly connected component reaches the same areas, so the components' condensation
+    (networkx) is walked from its sinks up, each taking the best of its own areas and its successors'."""
+    count = graph.area_count
+    digraph: nx.DiGraph[int] = nx.DiGraph()
+    digraph.add_nodes_from(range(count))
+    digraph.add_edges_from(zip(graph.source.tolist(), graph.target.tolist(), strict=True))
+    condensed = nx.condensation(digraph)
+    members: dict[int, set[int]] = nx.get_node_attributes(condensed, "members")
+    best: dict[int, int] = {}
+    for component in reversed(list(nx.lexicographical_topological_sort(condensed))):
+        candidates = [min(members[component], key=lambda a: int(rank[a]))]
+        candidates += [best[s] for s in condensed.successors(component)]
+        best[component] = min(candidates, key=lambda a: int(rank[a]))
+    mapping: dict[int, int] = condensed.graph["mapping"]
+    return np.array([best[mapping[a]] for a in range(count)], dtype=np.int64)
+
+
+def toward_nearest(
+    graph: WalkGraph, rank: npt.NDArray[np.int64]
+) -> tuple[npt.NDArray[np.int32], npt.NDArray[np.int32], npt.NDArray[np.int32]]:
+    """For each area (by index): the first edge (an index into `SimMap.edges`, -1 when already there), the edge
+    count and the end area index of the quickest walk to the area it reaches with the lowest `rank`
+    (`nearest_reachable`).
+
+    Following such a walk edge by edge keeps the same end area: an area on the walk reaches no more than the
+    area before it, and still reaches that end."""
+    nearest = nearest_reachable(graph, rank)
+    needed = np.unique(nearest)
+    first, hops = shortest_walks(graph, needed)
+    row = np.searchsorted(needed, nearest)
+    columns = np.arange(graph.area_count)
+    return first[row, columns], hops[row, columns], nearest.astype(np.int32)
 
 
 def encode(graph: WalkGraph, positions: npt.NDArray[np.int64], hops: npt.NDArray[np.int64]) -> npt.NDArray[np.void]:
