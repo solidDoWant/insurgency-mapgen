@@ -234,6 +234,7 @@ def test_the_log_shows_the_seconds_after_submit_at_each_state_and_the_phase_time
                 "start_seconds": 30.5,
                 "lead_seconds": 20.0,
                 "tail_seconds": 40.0,
+                "stop_seconds": 60.5,
                 "status": "ok",
             },
             {"name": "measure-1", "seconds": 90.0, "status": "ok"},
@@ -254,6 +255,7 @@ def test_the_log_shows_the_seconds_after_submit_at_each_state_and_the_phase_time
     assert "phase plugin compile: 7.2 s" in said or "phase plugin compile: 7.3 s" in said
     assert "phase run aim: server start 30.5 s, play 69.5 s, total 100.0 s" in said
     assert "phase run measure-1: 90.0 s" in said
+    assert "phase run aim: 60.5 s from the end of the run until the server is gone" in said
     assert "phase engine setup before the first server: 12.0 s" in said
     assert "phase engine finish after the last server: 3.5 s" in said
     assert (

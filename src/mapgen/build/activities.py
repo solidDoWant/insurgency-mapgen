@@ -1764,6 +1764,7 @@ class BuildActivities:
         status: EngineRunStatus = "ok"
         error: str | None = None
         started = lead = tail = 0.0
+        stop_began = self.clock()
         log_name, console_name = ec.run_files(run.name)
         try:
             with (
@@ -1781,12 +1782,14 @@ class BuildActivities:
                     line_gap_seconds=self.round_timing.line_gap_seconds,
                 )
                 status, error, started, lead, tail = await self._engine_run_lines(run, con, began)
+                stop_began = self.clock()
                 if status != "crashed":
                     await self._quit_server(con, server)
         except ApplicationError as exc:
             status, error = "crashed", str(exc)
         finally:
             await _stop(server)
+        stopped = round(self.clock() - stop_began, 1)
         merged = pt.merge_log_lines(pt.read_server_log_lines(pt.server_logs(root, since)), log_lines)
         (folder / log_name).write_text("".join(line + "\n" for line in merged), encoding="utf-8")
         seconds = round(self.clock() - began, 1)
@@ -1798,6 +1801,7 @@ class BuildActivities:
             start_seconds=started,
             lead_seconds=lead,
             tail_seconds=tail,
+            stop_seconds=stopped,
             step_seconds=ec.step_game_seconds(merged),
         )
         return result, merged
