@@ -33,7 +33,7 @@ from mapgen.build.models import (
     TheaterRecord,
 )
 from mapgen.build.puppet_rack import count_puppet_racks
-from mapgen.build.puppet_stuck import count_puppet_stuck
+from mapgen.build.puppet_stuck import Obstacle, read_puppet_lines
 from mapgen.build.stuck import count_stuck_episodes
 from mapgen.build.telemetry import RoundTelemetry, parse_round
 from mapgen.model.botlog import parse_log
@@ -812,6 +812,8 @@ def round_result(
     wall_minutes: float,
     end_reason: str,
     timescale: int = 1,
+    *,
+    obstacles: Sequence[Obstacle] = (),
 ) -> RoundResult:
     """Kills and stuck events of one round's log lines; bots from the log up to its end.
 
@@ -825,7 +827,7 @@ def round_result(
     events = parse_log("\n".join(without_leader(round_lines)), {})
     bots = count_bots(all_lines)
     telemetry = parse_round(round_lines)
-    puppet_episodes, puppet_seconds = count_puppet_stuck(round_lines)
+    puppet_found, puppet_seconds, puppet_doors = read_puppet_lines(round_lines, obstacles)
     return RoundResult(
         minutes=round(wall_minutes * timescale, 2),
         timescale=timescale,
@@ -840,8 +842,10 @@ def round_result(
         friendly_fire=friendly_fire(without_leader(round_lines)),
         stuck_events=len(events["stuck"]),
         stuck_episodes=count_stuck_episodes(without_leader(round_lines)),
-        puppet_stuck_episodes=puppet_episodes,
+        puppet_stuck_episodes=len(puppet_found),
         puppet_stuck_seconds=puppet_seconds,
+        puppet_stuck=puppet_found,
+        puppet_doors=puppet_doors,
         puppet_racks=count_puppet_racks(round_lines),
         bots=sum(bots.teams.values()),
         security_bots=bots.teams.get(SECURITY, 0),
