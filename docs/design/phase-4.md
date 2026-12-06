@@ -399,6 +399,6 @@ Part 10 (decision 72) adds these steps. **The game-mechanics inventory (step 15)
     - 17c. Resupply and ammo (item E), after the inventory and before the curriculum stages that use them.
 18. The level-0 curriculum stage, with its exams, the local training dashboard (run folder and static page) and the replay video.
 19. The level-1 curriculum stages.
-20. The level-2 curriculum stages.
+20. The level-2 curriculum stages. The detailed design is `docs/design/level-2-curriculum.md`, approved by the owner.
 21. Engine checkpoint runs with SourceTV demos.
 22. Distributed workers, only if still needed after the spike. The container image is the worker (item C). The Temporal transport is only for workers in the cluster's reach.
