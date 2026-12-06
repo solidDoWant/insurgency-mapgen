@@ -4304,10 +4304,10 @@ entity
 entity
 {
 	"id" "13"
-	"angles" "0 0 0"
+	"angles" "0 270 0"
 	"classname" "info_target"
-	"origin" "-480 -700 8"
-	"targetname" "measure_fire_shooter"
+	"origin" "0 4400 8"
+	"targetname" "measure_damage_target"
 	editor
 	{
 		"color" "255 255 255"
@@ -4319,10 +4319,10 @@ entity
 entity
 {
 	"id" "14"
-	"angles" "0 0 0"
+	"angles" "0 90 0"
 	"classname" "info_target"
-	"origin" "-384 -700 8"
-	"targetname" "measure_fire_teammate"
+	"origin" "0 4100 8"
+	"targetname" "measure_damage_300"
 	editor
 	{
 		"color" "255 255 255"
@@ -4334,10 +4334,10 @@ entity
 entity
 {
 	"id" "15"
-	"angles" "0 0 0"
+	"angles" "0 90 0"
 	"classname" "info_target"
-	"origin" "-256 -700 56"
-	"targetname" "measure_fire_target"
+	"origin" "0 1400 8"
+	"targetname" "measure_damage_3000"
 	editor
 	{
 		"color" "255 255 255"
@@ -4351,8 +4351,8 @@ entity
 	"id" "16"
 	"angles" "0 0 0"
 	"classname" "info_target"
-	"origin" "-384 -572 8"
-	"targetname" "measure_fire_aside"
+	"origin" "-480 -700 8"
+	"targetname" "measure_fire_shooter"
 	editor
 	{
 		"color" "255 255 255"
@@ -4366,8 +4366,8 @@ entity
 	"id" "17"
 	"angles" "0 0 0"
 	"classname" "info_target"
-	"origin" "-2000 -400 8"
-	"targetname" "measure_slide"
+	"origin" "-384 -700 8"
+	"targetname" "measure_fire_teammate"
 	editor
 	{
 		"color" "255 255 255"
@@ -4381,8 +4381,8 @@ entity
 	"id" "18"
 	"angles" "0 0 0"
 	"classname" "info_target"
-	"origin" "-2000 -1000 8"
-	"targetname" "measure_slide_up"
+	"origin" "-256 -700 56"
+	"targetname" "measure_fire_target"
 	editor
 	{
 		"color" "255 255 255"
@@ -4394,10 +4394,10 @@ entity
 entity
 {
 	"id" "19"
-	"angles" "0 180 0"
+	"angles" "0 0 0"
 	"classname" "info_target"
-	"origin" "-732 -1000 184"
-	"targetname" "measure_slide_down"
+	"origin" "-384 -572 8"
+	"targetname" "measure_fire_aside"
 	editor
 	{
 		"color" "255 255 255"
@@ -4409,6 +4409,51 @@ entity
 entity
 {
 	"id" "20"
+	"angles" "0 0 0"
+	"classname" "info_target"
+	"origin" "-2000 -400 8"
+	"targetname" "measure_slide"
+	editor
+	{
+		"color" "255 255 255"
+		"visgroupshown" "1"
+		"visgroupautoshown" "1"
+		"logicalpos" "[0 20]"
+	}
+}
+entity
+{
+	"id" "21"
+	"angles" "0 0 0"
+	"classname" "info_target"
+	"origin" "-2000 -1000 8"
+	"targetname" "measure_slide_up"
+	editor
+	{
+		"color" "255 255 255"
+		"visgroupshown" "1"
+		"visgroupautoshown" "1"
+		"logicalpos" "[0 21]"
+	}
+}
+entity
+{
+	"id" "22"
+	"angles" "0 180 0"
+	"classname" "info_target"
+	"origin" "-732 -1000 184"
+	"targetname" "measure_slide_down"
+	editor
+	{
+		"color" "255 255 255"
+		"visgroupshown" "1"
+		"visgroupautoshown" "1"
+		"logicalpos" "[0 22]"
+	}
+}
+entity
+{
+	"id" "23"
 	"angles" "0 0 0"
 	"classname" "func_door_rotating"
 	"distance" "90"
@@ -4498,12 +4543,12 @@ entity
 		"color" "255 255 255"
 		"visgroupshown" "1"
 		"visgroupautoshown" "1"
-		"logicalpos" "[0 20]"
+		"logicalpos" "[0 23]"
 	}
 }
 entity
 {
-	"id" "21"
+	"id" "24"
 	"angles" "0 0 0"
 	"classname" "info_target"
 	"origin" "-1396 0 8"
@@ -4513,12 +4558,12 @@ entity
 		"color" "255 255 255"
 		"visgroupshown" "1"
 		"visgroupautoshown" "1"
-		"logicalpos" "[0 21]"
+		"logicalpos" "[0 24]"
 	}
 }
 entity
 {
-	"id" "22"
+	"id" "25"
 	"angles" "0 180 0"
 	"classname" "info_target"
 	"origin" "-1204 0 8"
@@ -4528,12 +4573,12 @@ entity
 		"color" "255 255 255"
 		"visgroupshown" "1"
 		"visgroupautoshown" "1"
-		"logicalpos" "[0 22]"
+		"logicalpos" "[0 25]"
 	}
 }
 entity
 {
-	"id" "23"
+	"id" "26"
 	"classname" "func_breakable"
 	"health" "1000000"
 	"material" "4"
@@ -4623,12 +4668,12 @@ entity
 		"color" "255 255 255"
 		"visgroupshown" "1"
 		"visgroupautoshown" "1"
-		"logicalpos" "[0 23]"
+		"logicalpos" "[0 26]"
 	}
 }
 entity
 {
-	"id" "24"
+	"id" "27"
 	"angles" "0 0 0"
 	"classname" "func_door_rotating"
 	"distance" "90"
@@ -4718,12 +4763,12 @@ entity
 		"color" "255 255 255"
 		"visgroupshown" "1"
 		"visgroupautoshown" "1"
-		"logicalpos" "[0 24]"
+		"logicalpos" "[0 27]"
 	}
 }
 entity
 {
-	"id" "25"
+	"id" "28"
 	"angles" "0 0 0"
 	"classname" "info_target"
 	"origin" "-1396 300 8"
@@ -4733,12 +4778,12 @@ entity
 		"color" "255 255 255"
 		"visgroupshown" "1"
 		"visgroupautoshown" "1"
-		"logicalpos" "[0 25]"
+		"logicalpos" "[0 28]"
 	}
 }
 entity
 {
-	"id" "26"
+	"id" "29"
 	"angles" "0 180 0"
 	"classname" "info_target"
 	"origin" "-1204 300 8"
@@ -4748,12 +4793,12 @@ entity
 		"color" "255 255 255"
 		"visgroupshown" "1"
 		"visgroupautoshown" "1"
-		"logicalpos" "[0 26]"
+		"logicalpos" "[0 29]"
 	}
 }
 entity
 {
-	"id" "27"
+	"id" "30"
 	"classname" "func_breakable"
 	"health" "1000000"
 	"material" "4"
@@ -4843,12 +4888,12 @@ entity
 		"color" "255 255 255"
 		"visgroupshown" "1"
 		"visgroupautoshown" "1"
-		"logicalpos" "[0 27]"
+		"logicalpos" "[0 30]"
 	}
 }
 entity
 {
-	"id" "28"
+	"id" "31"
 	"classname" "func_door"
 	"lip" "2"
 	"movedir" "0 90 0"
@@ -4937,12 +4982,12 @@ entity
 		"color" "255 255 255"
 		"visgroupshown" "1"
 		"visgroupautoshown" "1"
-		"logicalpos" "[0 28]"
+		"logicalpos" "[0 31]"
 	}
 }
 entity
 {
-	"id" "29"
+	"id" "32"
 	"angles" "0 0 0"
 	"classname" "info_target"
 	"origin" "-1396 600 8"
@@ -4952,12 +4997,12 @@ entity
 		"color" "255 255 255"
 		"visgroupshown" "1"
 		"visgroupautoshown" "1"
-		"logicalpos" "[0 29]"
+		"logicalpos" "[0 32]"
 	}
 }
 entity
 {
-	"id" "30"
+	"id" "33"
 	"angles" "0 180 0"
 	"classname" "info_target"
 	"origin" "-1204 600 8"
@@ -4967,12 +5012,12 @@ entity
 		"color" "255 255 255"
 		"visgroupshown" "1"
 		"visgroupautoshown" "1"
-		"logicalpos" "[0 30]"
+		"logicalpos" "[0 33]"
 	}
 }
 entity
 {
-	"id" "31"
+	"id" "34"
 	"classname" "func_breakable"
 	"health" "1000000"
 	"material" "4"
@@ -5062,12 +5107,12 @@ entity
 		"color" "255 255 255"
 		"visgroupshown" "1"
 		"visgroupautoshown" "1"
-		"logicalpos" "[0 31]"
+		"logicalpos" "[0 34]"
 	}
 }
 entity
 {
-	"id" "32"
+	"id" "35"
 	"classname" "func_door"
 	"lip" "2"
 	"movedir" "0 90 0"
@@ -5156,12 +5201,12 @@ entity
 		"color" "255 255 255"
 		"visgroupshown" "1"
 		"visgroupautoshown" "1"
-		"logicalpos" "[0 32]"
+		"logicalpos" "[0 35]"
 	}
 }
 entity
 {
-	"id" "33"
+	"id" "36"
 	"angles" "0 0 0"
 	"classname" "info_target"
 	"origin" "-1396 900 8"
@@ -5171,12 +5216,12 @@ entity
 		"color" "255 255 255"
 		"visgroupshown" "1"
 		"visgroupautoshown" "1"
-		"logicalpos" "[0 33]"
+		"logicalpos" "[0 36]"
 	}
 }
 entity
 {
-	"id" "34"
+	"id" "37"
 	"angles" "0 180 0"
 	"classname" "info_target"
 	"origin" "-1204 900 8"
@@ -5186,12 +5231,12 @@ entity
 		"color" "255 255 255"
 		"visgroupshown" "1"
 		"visgroupautoshown" "1"
-		"logicalpos" "[0 34]"
+		"logicalpos" "[0 37]"
 	}
 }
 entity
 {
-	"id" "35"
+	"id" "38"
 	"classname" "func_breakable"
 	"health" "1000000"
 	"material" "4"
@@ -5281,12 +5326,12 @@ entity
 		"color" "255 255 255"
 		"visgroupshown" "1"
 		"visgroupautoshown" "1"
-		"logicalpos" "[0 35]"
+		"logicalpos" "[0 38]"
 	}
 }
 entity
 {
-	"id" "36"
+	"id" "39"
 	"classname" "trigger_multiple"
 	"spawnflags" "1"
 	"targetname" "door_sliding_near_trigger"
@@ -5376,12 +5421,12 @@ entity
 		"color" "255 255 255"
 		"visgroupshown" "1"
 		"visgroupautoshown" "1"
-		"logicalpos" "[0 36]"
+		"logicalpos" "[0 39]"
 	}
 }
 entity
 {
-	"id" "37"
+	"id" "40"
 	"classname" "func_breakable"
 	"health" "50"
 	"material" "1"
@@ -5468,12 +5513,12 @@ entity
 		"color" "255 255 255"
 		"visgroupshown" "1"
 		"visgroupautoshown" "1"
-		"logicalpos" "[0 37]"
+		"logicalpos" "[0 40]"
 	}
 }
 entity
 {
-	"id" "38"
+	"id" "41"
 	"classname" "func_breakable_surf"
 	"fragility" "100"
 	"health" "5"
@@ -5561,12 +5606,12 @@ entity
 		"color" "255 255 255"
 		"visgroupshown" "1"
 		"visgroupautoshown" "1"
-		"logicalpos" "[0 38]"
+		"logicalpos" "[0 41]"
 	}
 }
 entity
 {
-	"id" "39"
+	"id" "42"
 	"angles" "0 180 0"
 	"classname" "info_target"
 	"origin" "-1700 100 8"
@@ -5576,12 +5621,12 @@ entity
 		"color" "255 255 255"
 		"visgroupshown" "1"
 		"visgroupautoshown" "1"
-		"logicalpos" "[0 39]"
+		"logicalpos" "[0 42]"
 	}
 }
 entity
 {
-	"id" "40"
+	"id" "43"
 	"angles" "0 180 0"
 	"classname" "info_target"
 	"origin" "-1700 780 8"
@@ -5591,12 +5636,12 @@ entity
 		"color" "255 255 255"
 		"visgroupshown" "1"
 		"visgroupautoshown" "1"
-		"logicalpos" "[0 40]"
+		"logicalpos" "[0 43]"
 	}
 }
 entity
 {
-	"id" "41"
+	"id" "44"
 	"classname" "func_breakable"
 	"health" "50"
 	"material" "1"
@@ -5683,12 +5728,12 @@ entity
 		"color" "255 255 255"
 		"visgroupshown" "1"
 		"visgroupautoshown" "1"
-		"logicalpos" "[0 41]"
+		"logicalpos" "[0 44]"
 	}
 }
 entity
 {
-	"id" "42"
+	"id" "45"
 	"classname" "func_breakable_surf"
 	"fragility" "100"
 	"health" "5"
@@ -5776,12 +5821,12 @@ entity
 		"color" "255 255 255"
 		"visgroupshown" "1"
 		"visgroupautoshown" "1"
-		"logicalpos" "[0 42]"
+		"logicalpos" "[0 45]"
 	}
 }
 entity
 {
-	"id" "43"
+	"id" "46"
 	"angles" "0 180 0"
 	"classname" "info_target"
 	"origin" "-1700 220 8"
@@ -5791,12 +5836,12 @@ entity
 		"color" "255 255 255"
 		"visgroupshown" "1"
 		"visgroupautoshown" "1"
-		"logicalpos" "[0 43]"
+		"logicalpos" "[0 46]"
 	}
 }
 entity
 {
-	"id" "44"
+	"id" "47"
 	"angles" "0 180 0"
 	"classname" "info_target"
 	"origin" "-1700 900 8"
@@ -5806,12 +5851,12 @@ entity
 		"color" "255 255 255"
 		"visgroupshown" "1"
 		"visgroupautoshown" "1"
-		"logicalpos" "[0 44]"
+		"logicalpos" "[0 47]"
 	}
 }
 entity
 {
-	"id" "45"
+	"id" "48"
 	"classname" "func_breakable"
 	"health" "50"
 	"material" "1"
@@ -5898,12 +5943,12 @@ entity
 		"color" "255 255 255"
 		"visgroupshown" "1"
 		"visgroupautoshown" "1"
-		"logicalpos" "[0 45]"
+		"logicalpos" "[0 48]"
 	}
 }
 entity
 {
-	"id" "46"
+	"id" "49"
 	"classname" "func_breakable_surf"
 	"fragility" "100"
 	"health" "5"
@@ -5991,12 +6036,12 @@ entity
 		"color" "255 255 255"
 		"visgroupshown" "1"
 		"visgroupautoshown" "1"
-		"logicalpos" "[0 46]"
+		"logicalpos" "[0 49]"
 	}
 }
 entity
 {
-	"id" "47"
+	"id" "50"
 	"angles" "0 180 0"
 	"classname" "info_target"
 	"origin" "-1700 340 8"
@@ -6006,12 +6051,12 @@ entity
 		"color" "255 255 255"
 		"visgroupshown" "1"
 		"visgroupautoshown" "1"
-		"logicalpos" "[0 47]"
+		"logicalpos" "[0 50]"
 	}
 }
 entity
 {
-	"id" "48"
+	"id" "51"
 	"angles" "0 180 0"
 	"classname" "info_target"
 	"origin" "-1700 1020 8"
@@ -6021,12 +6066,12 @@ entity
 		"color" "255 255 255"
 		"visgroupshown" "1"
 		"visgroupautoshown" "1"
-		"logicalpos" "[0 48]"
+		"logicalpos" "[0 51]"
 	}
 }
 entity
 {
-	"id" "49"
+	"id" "52"
 	"classname" "func_breakable"
 	"health" "50"
 	"material" "1"
@@ -6113,12 +6158,12 @@ entity
 		"color" "255 255 255"
 		"visgroupshown" "1"
 		"visgroupautoshown" "1"
-		"logicalpos" "[0 49]"
+		"logicalpos" "[0 52]"
 	}
 }
 entity
 {
-	"id" "50"
+	"id" "53"
 	"classname" "func_breakable_surf"
 	"fragility" "100"
 	"health" "5"
@@ -6206,61 +6251,16 @@ entity
 		"color" "255 255 255"
 		"visgroupshown" "1"
 		"visgroupautoshown" "1"
-		"logicalpos" "[0 50]"
-	}
-}
-entity
-{
-	"id" "51"
-	"angles" "0 180 0"
-	"classname" "info_target"
-	"origin" "-1700 460 8"
-	"targetname" "measure_breakable_crate_4"
-	editor
-	{
-		"color" "255 255 255"
-		"visgroupshown" "1"
-		"visgroupautoshown" "1"
-		"logicalpos" "[0 51]"
-	}
-}
-entity
-{
-	"id" "52"
-	"angles" "0 180 0"
-	"classname" "info_target"
-	"origin" "-1700 1140 8"
-	"targetname" "measure_breakable_window_4"
-	editor
-	{
-		"color" "255 255 255"
-		"visgroupshown" "1"
-		"visgroupautoshown" "1"
-		"logicalpos" "[0 52]"
-	}
-}
-entity
-{
-	"id" "53"
-	"angles" "0 0 0"
-	"classname" "info_target"
-	"origin" "-192 -1200 8"
-	"targetname" "measure_mantle_32"
-	editor
-	{
-		"color" "255 255 255"
-		"visgroupshown" "1"
-		"visgroupautoshown" "1"
 		"logicalpos" "[0 53]"
 	}
 }
 entity
 {
 	"id" "54"
-	"angles" "0 0 0"
+	"angles" "0 180 0"
 	"classname" "info_target"
-	"origin" "-192 -1104 8"
-	"targetname" "measure_mantle_36"
+	"origin" "-1700 460 8"
+	"targetname" "measure_breakable_crate_4"
 	editor
 	{
 		"color" "255 255 255"
@@ -6272,10 +6272,10 @@ entity
 entity
 {
 	"id" "55"
-	"angles" "0 0 0"
+	"angles" "0 180 0"
 	"classname" "info_target"
-	"origin" "-192 -1008 8"
-	"targetname" "measure_mantle_40"
+	"origin" "-1700 1140 8"
+	"targetname" "measure_breakable_window_4"
 	editor
 	{
 		"color" "255 255 255"
@@ -6289,8 +6289,8 @@ entity
 	"id" "56"
 	"angles" "0 0 0"
 	"classname" "info_target"
-	"origin" "-192 -912 8"
-	"targetname" "measure_mantle_44"
+	"origin" "-192 -1200 8"
+	"targetname" "measure_mantle_32"
 	editor
 	{
 		"color" "255 255 255"
@@ -6304,8 +6304,8 @@ entity
 	"id" "57"
 	"angles" "0 0 0"
 	"classname" "info_target"
-	"origin" "-192 -816 8"
-	"targetname" "measure_mantle_48"
+	"origin" "-192 -1104 8"
+	"targetname" "measure_mantle_36"
 	editor
 	{
 		"color" "255 255 255"
@@ -6319,8 +6319,8 @@ entity
 	"id" "58"
 	"angles" "0 0 0"
 	"classname" "info_target"
-	"origin" "-192 -720 8"
-	"targetname" "measure_mantle_52"
+	"origin" "-192 -1008 8"
+	"targetname" "measure_mantle_40"
 	editor
 	{
 		"color" "255 255 255"
@@ -6334,8 +6334,8 @@ entity
 	"id" "59"
 	"angles" "0 0 0"
 	"classname" "info_target"
-	"origin" "-192 -624 8"
-	"targetname" "measure_mantle_56"
+	"origin" "-192 -912 8"
+	"targetname" "measure_mantle_44"
 	editor
 	{
 		"color" "255 255 255"
@@ -6349,8 +6349,8 @@ entity
 	"id" "60"
 	"angles" "0 0 0"
 	"classname" "info_target"
-	"origin" "-192 -528 8"
-	"targetname" "measure_mantle_60"
+	"origin" "-192 -816 8"
+	"targetname" "measure_mantle_48"
 	editor
 	{
 		"color" "255 255 255"
@@ -6364,8 +6364,8 @@ entity
 	"id" "61"
 	"angles" "0 0 0"
 	"classname" "info_target"
-	"origin" "-192 -432 8"
-	"targetname" "measure_mantle_64"
+	"origin" "-192 -720 8"
+	"targetname" "measure_mantle_52"
 	editor
 	{
 		"color" "255 255 255"
@@ -6379,8 +6379,8 @@ entity
 	"id" "62"
 	"angles" "0 0 0"
 	"classname" "info_target"
-	"origin" "-192 -336 8"
-	"targetname" "measure_mantle_68"
+	"origin" "-192 -624 8"
+	"targetname" "measure_mantle_56"
 	editor
 	{
 		"color" "255 255 255"
@@ -6394,8 +6394,8 @@ entity
 	"id" "63"
 	"angles" "0 0 0"
 	"classname" "info_target"
-	"origin" "-192 -240 8"
-	"targetname" "measure_mantle_72"
+	"origin" "-192 -528 8"
+	"targetname" "measure_mantle_60"
 	editor
 	{
 		"color" "255 255 255"
@@ -6409,8 +6409,8 @@ entity
 	"id" "64"
 	"angles" "0 0 0"
 	"classname" "info_target"
-	"origin" "-192 -144 8"
-	"targetname" "measure_mantle_76"
+	"origin" "-192 -432 8"
+	"targetname" "measure_mantle_64"
 	editor
 	{
 		"color" "255 255 255"
@@ -6424,8 +6424,8 @@ entity
 	"id" "65"
 	"angles" "0 0 0"
 	"classname" "info_target"
-	"origin" "-192 -48 8"
-	"targetname" "measure_mantle_80"
+	"origin" "-192 -336 8"
+	"targetname" "measure_mantle_68"
 	editor
 	{
 		"color" "255 255 255"
@@ -6439,8 +6439,8 @@ entity
 	"id" "66"
 	"angles" "0 0 0"
 	"classname" "info_target"
-	"origin" "-192 48 8"
-	"targetname" "measure_mantle_84"
+	"origin" "-192 -240 8"
+	"targetname" "measure_mantle_72"
 	editor
 	{
 		"color" "255 255 255"
@@ -6454,8 +6454,8 @@ entity
 	"id" "67"
 	"angles" "0 0 0"
 	"classname" "info_target"
-	"origin" "-192 144 8"
-	"targetname" "measure_mantle_88"
+	"origin" "-192 -144 8"
+	"targetname" "measure_mantle_76"
 	editor
 	{
 		"color" "255 255 255"
@@ -6469,8 +6469,8 @@ entity
 	"id" "68"
 	"angles" "0 0 0"
 	"classname" "info_target"
-	"origin" "-192 240 8"
-	"targetname" "measure_mantle_92"
+	"origin" "-192 -48 8"
+	"targetname" "measure_mantle_80"
 	editor
 	{
 		"color" "255 255 255"
@@ -6484,8 +6484,8 @@ entity
 	"id" "69"
 	"angles" "0 0 0"
 	"classname" "info_target"
-	"origin" "-192 336 8"
-	"targetname" "measure_mantle_96"
+	"origin" "-192 48 8"
+	"targetname" "measure_mantle_84"
 	editor
 	{
 		"color" "255 255 255"
@@ -6499,8 +6499,8 @@ entity
 	"id" "70"
 	"angles" "0 0 0"
 	"classname" "info_target"
-	"origin" "-192 432 8"
-	"targetname" "measure_mantle_100"
+	"origin" "-192 144 8"
+	"targetname" "measure_mantle_88"
 	editor
 	{
 		"color" "255 255 255"
@@ -6514,8 +6514,8 @@ entity
 	"id" "71"
 	"angles" "0 0 0"
 	"classname" "info_target"
-	"origin" "-192 528 8"
-	"targetname" "measure_mantle_104"
+	"origin" "-192 240 8"
+	"targetname" "measure_mantle_92"
 	editor
 	{
 		"color" "255 255 255"
@@ -6529,8 +6529,8 @@ entity
 	"id" "72"
 	"angles" "0 0 0"
 	"classname" "info_target"
-	"origin" "-192 624 8"
-	"targetname" "measure_mantle_108"
+	"origin" "-192 336 8"
+	"targetname" "measure_mantle_96"
 	editor
 	{
 		"color" "255 255 255"
@@ -6544,8 +6544,8 @@ entity
 	"id" "73"
 	"angles" "0 0 0"
 	"classname" "info_target"
-	"origin" "-192 720 8"
-	"targetname" "measure_mantle_112"
+	"origin" "-192 432 8"
+	"targetname" "measure_mantle_100"
 	editor
 	{
 		"color" "255 255 255"
@@ -6559,8 +6559,8 @@ entity
 	"id" "74"
 	"angles" "0 0 0"
 	"classname" "info_target"
-	"origin" "-192 816 8"
-	"targetname" "measure_mantle_116"
+	"origin" "-192 528 8"
+	"targetname" "measure_mantle_104"
 	editor
 	{
 		"color" "255 255 255"
@@ -6574,8 +6574,8 @@ entity
 	"id" "75"
 	"angles" "0 0 0"
 	"classname" "info_target"
-	"origin" "-192 912 8"
-	"targetname" "measure_mantle_120"
+	"origin" "-192 624 8"
+	"targetname" "measure_mantle_108"
 	editor
 	{
 		"color" "255 255 255"
@@ -6589,8 +6589,8 @@ entity
 	"id" "76"
 	"angles" "0 0 0"
 	"classname" "info_target"
-	"origin" "-192 1008 8"
-	"targetname" "measure_mantle_124"
+	"origin" "-192 720 8"
+	"targetname" "measure_mantle_112"
 	editor
 	{
 		"color" "255 255 255"
@@ -6604,8 +6604,8 @@ entity
 	"id" "77"
 	"angles" "0 0 0"
 	"classname" "info_target"
-	"origin" "-192 1104 8"
-	"targetname" "measure_mantle_128"
+	"origin" "-192 816 8"
+	"targetname" "measure_mantle_116"
 	editor
 	{
 		"color" "255 255 255"
@@ -6617,6 +6617,51 @@ entity
 entity
 {
 	"id" "78"
+	"angles" "0 0 0"
+	"classname" "info_target"
+	"origin" "-192 912 8"
+	"targetname" "measure_mantle_120"
+	editor
+	{
+		"color" "255 255 255"
+		"visgroupshown" "1"
+		"visgroupautoshown" "1"
+		"logicalpos" "[0 78]"
+	}
+}
+entity
+{
+	"id" "79"
+	"angles" "0 0 0"
+	"classname" "info_target"
+	"origin" "-192 1008 8"
+	"targetname" "measure_mantle_124"
+	editor
+	{
+		"color" "255 255 255"
+		"visgroupshown" "1"
+		"visgroupautoshown" "1"
+		"logicalpos" "[0 79]"
+	}
+}
+entity
+{
+	"id" "80"
+	"angles" "0 0 0"
+	"classname" "info_target"
+	"origin" "-192 1104 8"
+	"targetname" "measure_mantle_128"
+	editor
+	{
+		"color" "255 255 255"
+		"visgroupshown" "1"
+		"visgroupautoshown" "1"
+		"logicalpos" "[0 80]"
+	}
+}
+entity
+{
+	"id" "81"
 	"StartDisabled" "1"
 	"TeamNum" "2"
 	"classname" "ins_spawnzone"
@@ -6703,12 +6748,12 @@ entity
 		"color" "255 255 255"
 		"visgroupshown" "1"
 		"visgroupautoshown" "1"
-		"logicalpos" "[0 78]"
+		"logicalpos" "[0 81]"
 	}
 }
 entity
 {
-	"id" "79"
+	"id" "82"
 	"StartDisabled" "0"
 	"TeamNum" "2"
 	"angles" "0 0 0"
@@ -6721,12 +6766,12 @@ entity
 		"color" "255 255 255"
 		"visgroupshown" "1"
 		"visgroupautoshown" "1"
-		"logicalpos" "[0 79]"
+		"logicalpos" "[0 82]"
 	}
 }
 entity
 {
-	"id" "80"
+	"id" "83"
 	"StartDisabled" "0"
 	"TeamNum" "2"
 	"angles" "0 0 0"
@@ -6739,12 +6784,12 @@ entity
 		"color" "255 255 255"
 		"visgroupshown" "1"
 		"visgroupautoshown" "1"
-		"logicalpos" "[0 80]"
+		"logicalpos" "[0 83]"
 	}
 }
 entity
 {
-	"id" "81"
+	"id" "84"
 	"StartDisabled" "0"
 	"TeamNum" "2"
 	"angles" "0 0 0"
@@ -6757,12 +6802,12 @@ entity
 		"color" "255 255 255"
 		"visgroupshown" "1"
 		"visgroupautoshown" "1"
-		"logicalpos" "[0 81]"
+		"logicalpos" "[0 84]"
 	}
 }
 entity
 {
-	"id" "82"
+	"id" "85"
 	"StartDisabled" "0"
 	"TeamNum" "2"
 	"angles" "0 0 0"
@@ -6775,12 +6820,12 @@ entity
 		"color" "255 255 255"
 		"visgroupshown" "1"
 		"visgroupautoshown" "1"
-		"logicalpos" "[0 82]"
+		"logicalpos" "[0 85]"
 	}
 }
 entity
 {
-	"id" "83"
+	"id" "86"
 	"StartDisabled" "1"
 	"TeamNum" "3"
 	"classname" "ins_spawnzone"
@@ -6867,12 +6912,12 @@ entity
 		"color" "255 255 255"
 		"visgroupshown" "1"
 		"visgroupautoshown" "1"
-		"logicalpos" "[0 83]"
+		"logicalpos" "[0 86]"
 	}
 }
 entity
 {
-	"id" "84"
+	"id" "87"
 	"StartDisabled" "0"
 	"TeamNum" "3"
 	"angles" "0 0 0"
@@ -6885,12 +6930,12 @@ entity
 		"color" "255 255 255"
 		"visgroupshown" "1"
 		"visgroupautoshown" "1"
-		"logicalpos" "[0 84]"
+		"logicalpos" "[0 87]"
 	}
 }
 entity
 {
-	"id" "85"
+	"id" "88"
 	"StartDisabled" "0"
 	"TeamNum" "3"
 	"angles" "0 0 0"
@@ -6903,12 +6948,12 @@ entity
 		"color" "255 255 255"
 		"visgroupshown" "1"
 		"visgroupautoshown" "1"
-		"logicalpos" "[0 85]"
+		"logicalpos" "[0 88]"
 	}
 }
 entity
 {
-	"id" "86"
+	"id" "89"
 	"StartDisabled" "0"
 	"TeamNum" "3"
 	"angles" "0 0 0"
@@ -6921,12 +6966,12 @@ entity
 		"color" "255 255 255"
 		"visgroupshown" "1"
 		"visgroupautoshown" "1"
-		"logicalpos" "[0 86]"
+		"logicalpos" "[0 89]"
 	}
 }
 entity
 {
-	"id" "87"
+	"id" "90"
 	"StartDisabled" "0"
 	"TeamNum" "3"
 	"angles" "0 0 0"
@@ -6939,12 +6984,12 @@ entity
 		"color" "255 255 255"
 		"visgroupshown" "1"
 		"visgroupautoshown" "1"
-		"logicalpos" "[0 87]"
+		"logicalpos" "[0 90]"
 	}
 }
 entity
 {
-	"id" "88"
+	"id" "91"
 	"classname" "point_controlpoint"
 	"default_owner" "0"
 	"origin" "128 0 72"
@@ -6954,12 +6999,12 @@ entity
 		"color" "255 255 255"
 		"visgroupshown" "1"
 		"visgroupautoshown" "1"
-		"logicalpos" "[0 88]"
+		"logicalpos" "[0 91]"
 	}
 }
 entity
 {
-	"id" "89"
+	"id" "92"
 	"StartDisabled" "0"
 	"classname" "trigger_capture_zone"
 	"controlpoint" "cp1"
@@ -7046,7 +7091,7 @@ entity
 		"color" "255 255 255"
 		"visgroupshown" "1"
 		"visgroupautoshown" "1"
-		"logicalpos" "[0 89]"
+		"logicalpos" "[0 92]"
 	}
 }
 cameras

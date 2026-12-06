@@ -255,6 +255,12 @@ AIM_RANGE_WALLS = ((250, 50), (500, -50), (1000, 20), (2000, -20), (3000, 0))
 AIM_RANGE_SPREAD_DEGREES = 2.5
 AIM_RANGE_MIN_HALF = 96
 
+# The damage lane, east of the aim range and north of the ledges and spawn zones: a stationary target
+# stands at measure_damage_target, facing south, and the shooter stands DAMAGE_DISTANCES units south of
+# it, facing north, with nothing between them.
+DAMAGE_TARGET = (0, 4400, 8)
+DAMAGE_DISTANCES = (300, 3000)
+
 
 # The slide lanes, west of the other stations, along +x. measure_slide starts a flat lane long enough for
 # a sprint, a slide, a pause and a second sprint and slide. The slope lane runs flat to SLIDE_RAMP_X0,
@@ -481,6 +487,8 @@ def measure_room() -> tuple[VMF, str]:
     `measure_fire_teammate` 96 units ahead of it and `measure_fire_target` 224 units ahead, a point at chest
     height on the west face of a small wall; the teammate steps aside to `measure_fire_aside`, 128 units
     north of its station.
+    The damage target `measure_damage_target` and its shooter stations `measure_damage_<distance>`
+    (`DAMAGE_DISTANCES`) stand on a clear line in the north-east of the hall.
     The slide stations (`SLIDE_STATIONS`) stand in the west part of the hall, with the ramp of the slope lane.
     The door lanes (`DOORS`) and the breakables (`breakables`) stand north of the slide lanes.
     """
@@ -490,6 +498,11 @@ def measure_room() -> tuple[VMF, str]:
     vmf.create_ent("info_target", origin=f"{x} {y} {z}", angles="0 0 0", targetname="measure_reload")
     aim_wall(vmf)
     aim_range(vmf)
+    x, y, z = DAMAGE_TARGET
+    vmf.create_ent("info_target", origin=f"{x} {y} {z}", angles="0 270 0", targetname="measure_damage_target")
+    for distance in DAMAGE_DISTANCES:
+        station = f"{x} {y - distance} {z}"
+        vmf.create_ent("info_target", origin=station, angles="0 90 0", targetname=f"measure_damage_{distance}")
     for name, x, y, z in FIRE_CONTROL_STATIONS:
         vmf.create_ent("info_target", origin=f"{x} {y} {z}", angles="0 0 0", targetname=name)
     box(vmf, *FIRE_CONTROL_WALL)

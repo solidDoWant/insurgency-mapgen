@@ -137,6 +137,9 @@ def test_measure_fixture_has_one_station_for_each_ledge_height_in_front_of_a_led
             *slide,
             *door_points,
             *breaks,
+            "measure_damage_target",
+            "measure_damage_300",
+            "measure_damage_3000",
             *(f"measure_mantle_{h}" for h in heights),
         ]
     )
@@ -340,3 +343,29 @@ def test_measure_fixture_has_a_wooden_and_a_glass_breakable_with_one_copy_for_ea
             # The station's own copy is the copy of the name nearest it, which is the one the try breaks.
             nearest = min(range(4), key=lambda i: (centres[i] - station).mag())
             assert nearest == n - 1
+
+
+def _yaw(vmf: VMF, name: str) -> float:
+    (station,) = [e for e in vmf.entities if e["classname"] == "info_target" and e["targetname"] == name]
+    return float(station["angles"].split()[1]) % 360
+
+
+def test_measure_fixture_has_a_damage_target_with_a_clear_shooter_station_at_300_and_3000_units() -> None:
+    vmf = load_vmf("fixture_measure")
+    target = _station(vmf, "measure_damage_target")
+    solids = list(vmf.brushes) + [s for e in vmf.entities for s in e.solids]
+    for distance in (300, 3000):
+        shooter = _station(vmf, f"measure_damage_{distance}")
+        assert (target - shooter).len() == pytest.approx(distance)
+        assert shooter.z == target.z
+        # The shooter station faces the target, and the target faces the shooter.
+        yaw = math.degrees(math.atan2(target.y - shooter.y, target.x - shooter.x)) % 360
+        assert _yaw(vmf, f"measure_damage_{distance}") == pytest.approx(yaw)
+        assert _yaw(vmf, "measure_damage_target") == pytest.approx((yaw + 180) % 360)
+        # Nothing stands in a player-wide (64 units) corridor from the floor to above a standing head
+        # (80 units) between the station and the target, so every hit group can be aimed at.
+        low_x, high_x = min(shooter.x, target.x) - 32, max(shooter.x, target.x) + 32
+        low_y, high_y = min(shooter.y, target.y) - 32, max(shooter.y, target.y) + 32
+        for low, high in (s.get_bbox() for s in solids):
+            crosses = low.x < high_x and high.x > low_x and low.y < high_y and high.y > low_y
+            assert not (crosses and high.z > 0 and low.z < 88), (distance, low, high)

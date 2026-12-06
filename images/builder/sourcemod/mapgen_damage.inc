@@ -1,0 +1,437 @@
+// The damage tries of the measurement mode (mapgen_measure.inc): the health that one bullet takes from a
+// player, by weapon, ammo, armour, hit group and distance. The line format is the contract with
+// mapgen.build.measure_damage (docs/dev/puppet-protocol.md, "Measurement lines").
+//
+// mapgen_puppet_measure_damage names the weapons, each with the theater name of its ammo
+// (weapon=ammo, the operator's engine check takes one weapon for each ammo type the kits use), and
+// mapgen_puppet_measure_armour names the armour items the kits buy (theater player_gear names). One try
+// is one weapon, one armour (none first, then each item) and one distance: the puppet stands at the
+// station measure_damage_<distance> of fixture_measure and shoots the target, a second living puppet on
+// its team, which stands still at measure_damage_target and faces the shooter.
+//
+// - Target: the target's health is raised to MEASURE_DAMAGE_HEALTH before each bullet, so no bullet
+//   kills it, and the health it lost is read back after the hit. The line caps the loss at
+//   MEASURE_DAMAGE_SPAWN_HEALTH, the health that a spawn gives, as the game would at full health. The
+//   target is a teammate, so the try turns on mp_friendlyfire for the step and puts it back after; the
+//   damage_setup line logs mp_friendlyfire_damage, which the plugin does not change.
+// - Armour: the plugin removes all of the target's gear (CINSPlayer::RemoveAllGear) and, for an armour
+//   try, equips the item with the game's give_gear command, which takes a theater gear name. The game
+//   runs give_gear only with sv_cheats on, so the try turns it on for the command and back off at once.
+//   The target wears armour when an entry of m_EquippedGear (the gear ids that tug2's LoadoutSaver.sp
+//   reads) is above 0; a try whose equip or removal does not hold fails with no_armour.
+// - Hit group: the puppet aims at a fixed point for each hit group (MEASURE_DAMAGE_AIM), given in the
+//   target's frame: across (to the target's right) and up from its origin. The target stands, faces the
+//   shooter and does not move. The puppet holds the aim input (sights) and fires one bullet each
+//   MEASURE_DAMAGE_GAP seconds, so the recoil of the last one is gone. The hit group that the bullet
+//   traced is the player_hurt event's hitgroup. Each hit of a group of MEASURE_DAMAGE_GROUP_NAMES gives one
+//   line; a bullet that hit another group is logged and not counted by the reader. A group ends at a hit
+//   of the planned group or after MEASURE_DAMAGE_SHOTS bullets; a bullet that missed the target, or hit
+//   a group with no name there (generic, gear), gives no line.
+//
+// tug2 has no plugin that measures bullet damage: the hit groups follow its insurgencydy.inc.
+
+#define MEASURE_DAMAGE_HEALTH 10000
+#define MEASURE_DAMAGE_SPAWN_HEALTH 100
+#define MEASURE_DAMAGE_SHOTS 8
+// Seconds between bullets, and from the start of a group to its first bullet (the sights come up).
+#define MEASURE_DAMAGE_GAP 0.5
+#define MEASURE_DAMAGE_SIGHTS 1.0
+// The longest a hit may come after its shot.
+#define MEASURE_DAMAGE_HIT_SECONDS 0.25
+#define MEASURE_DAMAGE_MAX_ARMOUR 8
+#define MEASURE_DAMAGE_GROUPS 7
+#define MEASURE_DAMAGE_DISTANCES 2
+
+int MEASURE_DAMAGE_DISTANCE[MEASURE_DAMAGE_DISTANCES] = {300, 3000};
+// The planned groups, in try order, with the game's hit group number of each (insurgencydy.inc in tug2:
+// 1 head, 2 chest, 3 stomach, 4 left arm, 5 right arm, 6 left leg, 7 right leg) and its aim point:
+// across to the target's right, and up from its feet. A standing player's eyes are about 64 units up.
+char MEASURE_DAMAGE_GROUP_NAMES[MEASURE_DAMAGE_GROUPS][] = {"head", "chest", "stomach", "leftarm", "rightarm", "leftleg", "rightleg"};
+int MEASURE_DAMAGE_GROUP_IDS[MEASURE_DAMAGE_GROUPS] = {1, 2, 3, 4, 5, 6, 7};
+float MEASURE_DAMAGE_AIM[MEASURE_DAMAGE_GROUPS][2] = {
+    {0.0, 62.0}, {0.0, 50.0}, {0.0, 38.0}, {-13.0, 50.0}, {13.0, 50.0}, {-6.0, 18.0}, {6.0, 18.0}
+};
+
+ConVar g_measureDamage;
+ConVar g_measureArmour;
+Handle g_removeAllGear = null;
+
+// The ammo and armour of each damage try; the armour is "none" without one.
+char g_tryAmmo[MEASURE_MAX_TRIES][64];
+char g_tryArmour[MEASURE_MAX_TRIES][64];
+float g_damageTarget[3];
+// The running damage try: its target, the planned group, the bullets fired at it, the time of the last
+// bullet, whether a hit of that bullet came, and the game's mp_friendlyfire before the step.
+int g_damageVictim = 0;
+int g_damageGroup = 0;
+int g_damageShots = 0;
+float g_damageShotAt = -1.0;
+float g_damageGroupAt = -1.0;
+bool g_damageHit = false;
+int g_damageFriendlyFire = -1;
+
+void DamageCreateConVars()
+{
+    g_measureDamage = CreateConVar("mapgen_puppet_measure_damage", "", "Comma-separated weapon=ammo pairs (weapon classname, theater ammo name) whose bullet damage the measurement takes");
+    g_measureArmour = CreateConVar("mapgen_puppet_measure_armour", "", "Comma-separated theater gear names of the armour items the damage target wears in turn, after a try with none");
+}
+
+// Prepares the RemoveAllGear call from the gamedata the puppet plugin already reads.
+void DamagePrepare(GameData conf)
+{
+    StartPrepSDKCall(SDKCall_Player);
+    if (PrepSDKCall_SetFromConf(conf, SDKConf_Signature, "CINSPlayer::RemoveAllGear"))
+    {
+        g_removeAllGear = EndPrepSDKCall();
+    }
+}
+
+// Whether `kind` is a damage try.
+bool DamageKind(int kind)
+{
+    return kind == MEASURE_DAMAGE;
+}
+
+// The damage tries: for each weapon of mapgen_puppet_measure_damage, each armour (none first) and each
+// distance with a station, one try. A map without measure_damage_target has none.
+void DamageAddTries()
+{
+    if (!MeasureStation("measure_damage_target", g_damageTarget))
+    {
+        return;
+    }
+    char list[512];
+    char pairs[MEASURE_MAX_WEAPONS][128];
+    char parts[2][64];
+    char armour[MEASURE_DAMAGE_MAX_ARMOUR + 1][64];
+    // The try with no armour comes first: "none" leads the list.
+    strcopy(list, sizeof(list), "none,");
+    g_measureArmour.GetString(list[5], sizeof(list) - 5);
+    int armours = ExplodeString(list, ",", armour, sizeof(armour), sizeof(armour[]));
+    g_measureDamage.GetString(list, sizeof(list));
+    int count = ExplodeString(list, ",", pairs, MEASURE_MAX_WEAPONS, sizeof(pairs[]));
+    char station[64];
+    float origin[3];
+    for (int w = 0; w < count; w++)
+    {
+        TrimString(pairs[w]);
+        if (ExplodeString(pairs[w], "=", parts, sizeof(parts), sizeof(parts[])) != 2)
+        {
+            continue;
+        }
+        TrimString(parts[0]);
+        TrimString(parts[1]);
+        if (parts[0][0] == '\0' || parts[1][0] == '\0')
+        {
+            continue;
+        }
+        for (int a = 0; a < armours; a++)
+        {
+            TrimString(armour[a]);
+            if (armour[a][0] == '\0')
+            {
+                continue;
+            }
+            for (int d = 0; d < MEASURE_DAMAGE_DISTANCES; d++)
+            {
+                Format(station, sizeof(station), "measure_damage_%d", MEASURE_DAMAGE_DISTANCE[d]);
+                if (!MeasureStation(station, origin))
+                {
+                    continue;
+                }
+                int before = g_measureTries;
+                MeasureAdd(MEASURE_DAMAGE, origin, 0, d, parts[0]);
+                if (g_measureTries > before)
+                {
+                    strcopy(g_tryAmmo[before], sizeof(g_tryAmmo[]), parts[1]);
+                    strcopy(g_tryArmour[before], sizeof(g_tryArmour[]), armour[a]);
+                }
+            }
+        }
+    }
+}
+
+// Whether `client` wears gear: an entry of m_EquippedGear above 0.
+bool DamageWearsGear(int client)
+{
+    int slots = GetEntPropArraySize(client, Prop_Send, "m_EquippedGear");
+    for (int i = 0; i < slots; i++)
+    {
+        if (GetEntProp(client, Prop_Send, "m_EquippedGear", _, i) > 0)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Puts the target at its station, still, and dresses it in the try's armour; false (and the try fails)
+// when there is no target or the armour does not hold.
+bool DamageSetTarget(int client, int t)
+{
+    g_damageVictim = GrenadeTeammate(client);
+    if (g_damageVictim == 0)
+    {
+        MeasureFail(client, "no_teammate");
+        return false;
+    }
+    if (g_damageFriendlyFire == -1)
+    {
+        ConVar friendly = FindConVar("mp_friendlyfire");
+        ConVar scale = FindConVar("mp_friendlyfire_damage");
+        g_damageFriendlyFire = friendly == null ? 0 : friendly.IntValue;
+        if (friendly != null)
+        {
+            friendly.IntValue = 1;
+        }
+        LogToGame("mapgen_puppet measure_damage_setup uid=%d friendlyfire=%d friendlyfire_damage=%.4f",
+            GetClientUserId(client), friendly == null ? -1 : friendly.IntValue, scale == null ? -1.0 : scale.FloatValue);
+    }
+    DamagePlaceTarget();
+    if (g_removeAllGear == null)
+    {
+        MeasureFail(client, "no_gamedata");
+        return false;
+    }
+    SDKCall(g_removeAllGear, g_damageVictim);
+    if (!StrEqual(g_tryArmour[t], "none"))
+    {
+        ConVar cheats = FindConVar("sv_cheats");
+        int was = cheats == null ? 0 : cheats.IntValue;
+        if (cheats != null)
+        {
+            cheats.IntValue = 1;
+        }
+        FakeClientCommand(g_damageVictim, "give_gear %s", g_tryArmour[t]);
+        if (cheats != null)
+        {
+            cheats.IntValue = was;
+        }
+    }
+    if (DamageWearsGear(g_damageVictim) == StrEqual(g_tryArmour[t], "none"))
+    {
+        MeasureFail(client, "no_armour");
+        return false;
+    }
+    return true;
+}
+
+// Stands the target at measure_damage_target, facing the shooter's station, with no speed.
+void DamagePlaceTarget()
+{
+    float toward[3];
+    float view[3];
+    SubtractVectors(g_tryStation[g_measureTry], g_damageTarget, toward);
+    GetVectorAngles(toward, view);
+    view[0] = 0.0;
+    float still[3] = {0.0, 0.0, 0.0};
+    TeleportEntity(g_damageVictim, g_damageTarget, view, still);
+}
+
+// The view of the target in a damage try: toward the shooter. True when `client` is that target.
+bool DamageTargetView(int client, float angles[3])
+{
+    if (g_measureState != MEASURE_ACT || !DamageKind(g_tryKind[g_measureTry]) || client != g_damageVictim)
+    {
+        return false;
+    }
+    float toward[3];
+    float view[3];
+    SubtractVectors(g_tryStation[g_measureTry], g_damageTarget, toward);
+    GetVectorAngles(toward, view);
+    angles[0] = 0.0;
+    angles[1] = view[1];
+    return true;
+}
+
+// The view of the shooter in a damage try: from its eyes toward the aim point of the planned group.
+void DamageView(int client, float angles[3])
+{
+    if (g_damageVictim == 0 || g_damageGroup >= MEASURE_DAMAGE_GROUPS)
+    {
+        return;
+    }
+    float origin[3];
+    GetClientAbsOrigin(g_damageVictim, origin);
+    // The target's right, seen from the shooter: the target faces the shooter.
+    float toward[3];
+    SubtractVectors(g_tryStation[g_measureTry], g_damageTarget, toward);
+    toward[2] = 0.0;
+    NormalizeVector(toward, toward);
+    float right[3];
+    right[0] = toward[1];
+    right[1] = -toward[0];
+    right[2] = 0.0;
+    float aim[3];
+    for (int i = 0; i < 3; i++)
+    {
+        aim[i] = origin[i] + right[i] * MEASURE_DAMAGE_AIM[g_damageGroup][0];
+    }
+    aim[2] += MEASURE_DAMAGE_AIM[g_damageGroup][1];
+    float eye[3];
+    float line[3];
+    float view[3];
+    GetClientEyePosition(client, eye);
+    SubtractVectors(aim, eye, line);
+    GetVectorAngles(line, view);
+    if (view[0] > 180.0)
+    {
+        view[0] -= 360.0;
+    }
+    angles[0] = view[0];
+    angles[1] = view[1];
+}
+
+// Clears the running damage try.
+void DamageReset()
+{
+    g_damageVictim = 0;
+    g_damageGroup = 0;
+    g_damageShots = 0;
+    g_damageShotAt = -1.0;
+    g_damageGroupAt = -1.0;
+    g_damageHit = false;
+}
+
+// Puts mp_friendlyfire back once the damage tries are over.
+void DamageRestore()
+{
+    if (g_damageFriendlyFire == -1)
+    {
+        return;
+    }
+    ConVar friendly = FindConVar("mp_friendlyfire");
+    if (friendly != null)
+    {
+        friendly.IntValue = g_damageFriendlyFire;
+    }
+    g_damageFriendlyFire = -1;
+}
+
+// One command of a damage try.
+void DamageAct(int client, int &buttons, float now)
+{
+    int t = g_measureTry;
+    if (g_measureStep == 0)
+    {
+        DamageReset();
+        if (!DamageSetTarget(client, t))
+        {
+            return;
+        }
+        SetEntityHealth(g_damageVictim, MEASURE_DAMAGE_HEALTH);
+        g_damageGroupAt = now;
+        g_measureStep = 1;
+        return;
+    }
+    buttons |= INS_AIM;
+    if (!IsClientInGame(g_damageVictim) || !IsPlayerAlive(g_damageVictim))
+    {
+        MeasureFail(client, "target_gone");
+        return;
+    }
+    DamagePlaceTarget();
+    int weapon = EntRefToEntIndex(g_measureWeapon);
+    if (weapon == INVALID_ENT_REFERENCE)
+    {
+        MeasureFail(client, "weapon_gone");
+        return;
+    }
+    bool waiting = g_damageShotAt >= 0.0 && !g_damageHit && now - g_damageShotAt < MEASURE_DAMAGE_HIT_SECONDS;
+    if (waiting)
+    {
+        return;
+    }
+    bool groupDone = g_damageShots >= MEASURE_DAMAGE_SHOTS || (g_damageHit && g_measureStep == 2);
+    if (groupDone)
+    {
+        g_damageGroup++;
+        g_damageShots = 0;
+        g_damageShotAt = -1.0;
+        g_damageHit = false;
+        g_damageGroupAt = now;
+        g_measureStep = 1;
+        if (g_damageGroup >= MEASURE_DAMAGE_GROUPS)
+        {
+            SetEntityHealth(g_damageVictim, MEASURE_DAMAGE_SPAWN_HEALTH);
+            MeasureNext(client);
+            return;
+        }
+    }
+    int clip = MeasureClip(weapon);
+    if (clip == 0)
+    {
+        // A try fires more rounds than some magazines hold: the clip is filled in place, as the
+        // aim-distance try does, and the try does not reload.
+        int size = MeasureMaxClip(weapon);
+        if (size > 0)
+        {
+            SetEntProp(weapon, Prop_Send, "m_iClip1", size);
+        }
+        if (size <= 0 || MeasureClip(weapon) != size)
+        {
+            MeasureFail(client, "no_refill");
+        }
+        return;
+    }
+    bool triggerDown = g_measureTriggerDown;
+    g_measureTriggerDown = false;
+    if (now - g_damageGroupAt < MEASURE_DAMAGE_SIGHTS || (g_damageShotAt >= 0.0 && now - g_damageShotAt < MEASURE_DAMAGE_GAP))
+    {
+        return;
+    }
+    if (!triggerDown && WeaponReady(weapon) && !InReload(weapon))
+    {
+        SetEntityHealth(g_damageVictim, MEASURE_DAMAGE_HEALTH);
+        buttons |= INS_ATTACK1;
+        g_measureTriggerDown = true;
+        g_damageShots++;
+        g_damageShotAt = now;
+        g_damageHit = false;
+    }
+}
+
+// A player_hurt event: when the measuring puppet hit the target of the running damage try, logs the
+// bullet's line. `hitgroup` is the game's hit group of the bullet.
+void DamageHurt(int victim, int attacker, int hitgroup)
+{
+    if (attacker == 0 || attacker != g_measureClient || victim == 0 || victim != g_damageVictim
+        || g_measureState != MEASURE_ACT || !DamageKind(g_tryKind[g_measureTry]) || g_damageShotAt < 0.0
+        || g_damageHit || g_damageGroup >= MEASURE_DAMAGE_GROUPS)
+    {
+        return;
+    }
+    int traced = -1;
+    for (int g = 0; g < MEASURE_DAMAGE_GROUPS; g++)
+    {
+        if (MEASURE_DAMAGE_GROUP_IDS[g] == hitgroup)
+        {
+            traced = g;
+        }
+    }
+    if (traced == -1)
+    {
+        return;
+    }
+    g_damageHit = true;
+    int lost = MEASURE_DAMAGE_HEALTH - GetClientHealth(victim);
+    if (lost > MEASURE_DAMAGE_SPAWN_HEALTH)
+    {
+        lost = MEASURE_DAMAGE_SPAWN_HEALTH;
+    }
+    if (lost < 0)
+    {
+        lost = 0;
+    }
+    if (traced == g_damageGroup)
+    {
+        g_measureStep = 2;
+    }
+    int t = g_measureTry;
+    char map[64];
+    GetCurrentMap(map, sizeof(map));
+    LogToGame("mapgen_puppet measure damage map=%s uid=%d weapon=%s ammo=%s armour=%s hitgroup=%s traced=%s distance=%d lost=%d",
+        map, GetClientUserId(attacker), g_tryWeapon[t], g_tryAmmo[t], g_tryArmour[t], MEASURE_DAMAGE_GROUP_NAMES[g_damageGroup],
+        MEASURE_DAMAGE_GROUP_NAMES[traced], MEASURE_DAMAGE_DISTANCE[g_tryVariant[t]], lost);
+    SetEntityHealth(victim, MEASURE_DAMAGE_HEALTH);
+}
