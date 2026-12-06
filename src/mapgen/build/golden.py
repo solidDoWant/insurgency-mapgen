@@ -93,6 +93,9 @@ _LISTS = (
     ("pickup_load", ("weapon", "carried"), ("loads",)),
     ("drop_life", ("weapon",), ("removed", "lasted")),
     ("drop_limit", ("weapon",), ("remaining", "capped")),
+    ("ladder", ("direction",), ("speed", "mount", "dismount", "eye_low", "eye_high", "fires", "aims")),
+    ("ladder_exit", ("input",), ("left", "speed")),
+    ("crouch_gap", ("stance",), ("lowest_passed", "highest_blocked")),
 )
 _SLIDE_THRESHOLDS = ("sprint", "gap")
 
@@ -138,12 +141,17 @@ def flatten(document: Mapping[str, object]) -> dict[str, Value]:
     ``breakable.TARGET.CAUSE.broke|health|damage``;
     ``pickup.WEAPON.HELD.picked|longest_picked|shortest_missed|seconds|swapped|slot|clip_kept|reserve|gained``;
     ``pickup_load.WEAPON.CARRIED.loads``; ``drop_life.WEAPON.removed|lasted``;
-    ``drop_limit.WEAPON.remaining|capped``.
+    ``drop_limit.WEAPON.remaining|capped``;
+    ``ladder.DIRECTION.speed|mount|dismount|eye_low|eye_high|fires|aims``; ``ladder_exit.INPUT.left|speed``;
+    ``crouch_eye``; ``crouch_gap.STANCE.lowest_passed|highest_blocked``.
     """
     out: dict[str, object] = {}
     apex = document.get("jump_apex")
     if isinstance(apex, Mapping):
         out["jump_apex"] = apex.get("value")
+    crouch_eye = document.get("crouch_eye")
+    if isinstance(crouch_eye, Mapping):
+        out["crouch_eye"] = crouch_eye.get("value")
     for section, keys, quantities in _LISTS:
         for row in _rows(document, section):
             prefix = ".".join([section, *(str(row.get(key)) for key in keys)])

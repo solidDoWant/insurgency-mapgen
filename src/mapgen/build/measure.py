@@ -128,6 +128,21 @@ document (``docs/dev/puppet-protocol.md``, "Measurement lines", is the contract)
 - ``drop_limit``: for each item, the tries, the items ``dropped`` (every try must give the same count), the
   median items ``remaining`` after the drops and ``capped`` (fewer remained than were dropped).
 
+- ``ladder``: for each ``direction`` (``LADDER_DIRECTIONS``) the puppet climbed a ladder, the tries and the
+  medians of ``height`` (units climbed on the ladder), ``seconds`` (the time of that climb), ``speed`` (the
+  height over the seconds of each try), ``mount`` (seconds from the start of the move at the ladder until the
+  player is on it) and ``dismount`` (seconds from leaving the ladder until the player stands on the floor);
+  ``eye_low`` and ``eye_high``, the lowest and highest eye height above the player's origin along every
+  climb; and ``fires`` and ``aims`` (``yes``, ``no`` or ``mixed`` over the tries that tested them, ``-1`` on
+  the line means untested).
+- ``ladder_exit``: for each input that the puppet pressed on a ladder (for example ``jump`` or ``crouch``),
+  the tries, ``left`` (the player came off the ladder) and the median of the highest downward ``speed``
+  after the input; a speed above the climb speed down shows a slide.
+- ``crouch_eye``: the median eye height above the origin of a crouched player, null without a line.
+- ``crouch_gap``: for each stance (``STANCES``) held under a low overhang, the tries, ``lowest_passed`` (the
+  lowest gap a try passed under) and ``highest_blocked`` (the highest one that blocked it). The hull
+  height of the stance is above ``highest_blocked`` and at most ``lowest_passed``.
+
 Throwables are not firearms: their lines and steps name a throwable that the class table need not list. The
 explosive tries of a breakable step name ``blast``, the blast damage the plugin deals, which it does not list
 either.
@@ -164,7 +179,7 @@ from pathlib import Path
 from mapgen.build.measure_damage import FIELDS as DAMAGE_FIELDS
 from mapgen.build.measure_damage import Damage, DamageError
 
-SCHEMA_VERSION = 18
+SCHEMA_VERSION = 19
 STEP_NAMES = (
     "jump",
     "mantle",
@@ -187,6 +202,10 @@ STEP_NAMES = (
     "drop_life",
     "drop_limit",
     "damage",
+    "ladder",
+    "ladder_exit",
+    "crouch",
+    "crouch_gap",
 )
 STEP_STATUSES = ("failed", "ok", "skipped")
 # The order of the steps in the document: by name, then weapon; the other fields only break ties.
@@ -307,6 +326,22 @@ _FIELDS = {
     "pickup_load": {"map", "uid", "weapon", "carried", "loaded"},
     "drop_life": {"map", "uid", "weapon", "lasted", "watch"},
     "drop_limit": {"map", "uid", "weapon", "dropped", "remaining"},
+    "ladder": {
+        "map",
+        "uid",
+        "direction",
+        "height",
+        "seconds",
+        "mount",
+        "dismount",
+        "eye_low",
+        "eye_high",
+        "shots",
+        "aim",
+    },
+    "ladder_exit": {"map", "uid", "input", "left", "speed"},
+    "crouch": {"map", "uid", "eye"},
+    "crouch_gap": {"map", "uid", "stance", "gap", "passed"},
     "damage": set(DAMAGE_FIELDS),
 }
 # Fields a line may leave out, with the value that the absence means. A plugin that writes no ``full``
@@ -1136,6 +1171,117 @@ class _Pickups:
         ]
 
 
+# The ladder and crouch lines name no weapon.
+CROUCH_KINDS = ("ladder", "ladder_exit", "crouch", "crouch_gap")
+# The way a ladder try climbs: from the foot to the top, or from the top to the foot.
+LADDER_DIRECTIONS = ("down", "up")
+
+
+@dataclass(frozen=True)
+class _LadderTry:
+    """One ``ladder`` line: the puppet mounted a ladder, climbed it one way and stepped off it."""
+
+    height: float
+    seconds: float
+    mount: float
+    dismount: float
+    eye_low: float
+    eye_high: float
+    shots: int | None
+    aim: int | None
+
+    @classmethod
+    def read(cls, fields: Mapping[str, str]) -> _LadderTry:
+        eye_low = _number(fields, "eye_low", MAX_HEIGHT)
+        eye_high = _number(fields, "eye_high", MAX_HEIGHT)
+        if eye_low > eye_high:
+            raise MeasureError(f"a ladder line has eye_low {eye_low} above eye_high {eye_high}")
+        return cls(
+            height=_positive(fields, "height", MAX_COORD),
+            seconds=_positive(fields, "seconds", MAX_SECONDS),
+            mount=_number(fields, "mount", MAX_SECONDS),
+            dismount=_number(fields, "dismount", MAX_SECONDS),
+            eye_low=eye_low,
+            eye_high=eye_high,
+            shots=_optional_count(fields, "shots", MAX_MAGAZINE),
+            aim=_optional_count(fields, "aim", 1),
+        )
+
+
+@dataclass
+class _Crouch:
+    """The ladder and crouch lines read so far."""
+
+    climbs: dict[str, list[_LadderTry]] = field(default_factory=dict)
+    exits: dict[str, list[tuple[bool, float]]] = field(default_factory=dict)
+    eyes: list[float] = field(default_factory=list)
+    gaps: dict[int, list[tuple[float, bool]]] = field(default_factory=dict)
+
+    def add(self, kind: str, fields: Mapping[str, str]) -> None:
+        if kind == "ladder":
+            direction = fields["direction"]
+            if direction not in LADDER_DIRECTIONS:
+                raise MeasureError(f"direction must be one of {list(LADDER_DIRECTIONS)}: {direction!r}")
+            self.climbs.setdefault(direction, []).append(_LadderTry.read(fields))
+        elif kind == "ladder_exit":
+            left = _flag(fields, "left")
+            self.exits.setdefault(_name(fields, "input"), []).append((left, _number(fields, "speed", MAX_SPEED)))
+        elif kind == "crouch":
+            self.eyes.append(_number(fields, "eye", MAX_HEIGHT))
+        else:
+            stance = fields["stance"]
+            if stance not in {str(s) for s in STANCES}:
+                raise MeasureError(f"stance must be one of {list(STANCES)}: {stance!r}")
+            gap = _positive(fields, "gap", MAX_HEIGHT)
+            self.gaps.setdefault(int(stance), []).append((gap, _flag(fields, "passed")))
+
+    def ladder_rows(self) -> list[dict[str, object]]:
+        out: list[dict[str, object]] = []
+        for direction, tries in sorted(self.climbs.items()):
+            fired = [t.shots > 0 for t in tries if t.shots is not None]
+            out.append(
+                {
+                    "direction": direction,
+                    "tries": len(tries),
+                    "height": _median([t.height for t in tries]),
+                    "seconds": _median([t.seconds for t in tries]),
+                    "speed": _median([t.height / t.seconds for t in tries]),
+                    "mount": _median([t.mount for t in tries]),
+                    "dismount": _median([t.dismount for t in tries]),
+                    "eye_low": min(t.eye_low for t in tries),
+                    "eye_high": max(t.eye_high for t in tries),
+                    "fires": _yes_no(fired),
+                    "aims": _yes_no([t.aim == 1 for t in tries if t.aim is not None]),
+                }
+            )
+        return out
+
+    def exit_rows(self) -> list[dict[str, object]]:
+        return [
+            {
+                "input": name,
+                "tries": len(tries),
+                "left": _yes_no([left for left, _ in tries]),
+                "speed": _median([speed for _, speed in tries]),
+            }
+            for name, tries in sorted(self.exits.items())
+        ]
+
+    def eye(self) -> dict[str, object] | None:
+        return None if not self.eyes else {"value": _median(self.eyes), "tries": len(self.eyes)}
+
+    def gap_rows(self) -> list[dict[str, object]]:
+        return [
+            {
+                "stance": stance,
+                "tries": len(tries),
+                "lowest_passed": min((gap for gap, passed in tries if passed), default=None),
+                "highest_blocked": max((gap for gap, passed in tries if not passed), default=None),
+            }
+            for stance, tries in sorted(self.gaps.items())
+        ]
+
+
 def mantle_cleared(height: float, start: tuple[float, float], end: tuple[float, float], on_ground: bool) -> bool:
     """Whether a mantle try that started standing at ``start`` and ended at ``end`` (x, z) stands on its ledge."""
     on_top = end[1] >= start[1] + height - LEDGE_SLACK
@@ -1395,13 +1541,14 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
     weapons = per_weapon.weapons
     kits = _Kits()
     grenades = _Grenades()
-    obstacles, pickups, damage = _Obstacles(), _Pickups(), Damage()
+    obstacles, pickups, damage, crouch = _Obstacles(), _Pickups(), Damage(), _Crouch()
     # The kinds of line that name no firearm.
     by_kind: dict[str, Callable[[str, Mapping[str, str]], None]] = {
         "rack_kit": lambda _, fields: kits.add(fields),
         **dict.fromkeys(GRENADE_STEPS, grenades.add),
         **dict.fromkeys(OBSTACLE_KINDS, obstacles.add),
         **dict.fromkeys(PICKUP_KINDS, pickups.add),
+        **dict.fromkeys(CROUCH_KINDS, crouch.add),
         "damage": lambda _, fields: _add_damage(damage, fields),
     }
     controls: list[tuple[int, int, int, int]] = []
@@ -1523,6 +1670,10 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
         "pickup_load": pickups.load_rows(),
         "drop_life": pickups.life_rows(),
         "drop_limit": pickups.limit_rows(),
+        "ladder": crouch.ladder_rows(),
+        "ladder_exit": crouch.exit_rows(),
+        "crouch_eye": crouch.eye(),
+        "crouch_gap": crouch.gap_rows(),
         "steps": sorted(steps, key=lambda s: tuple("" if s[key] is None else str(s[key]) for key in _STEP_ORDER)),
     }
 
