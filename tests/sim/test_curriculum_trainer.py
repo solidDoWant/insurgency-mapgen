@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from mapgen.report import site
+from mapgen.report import live, site
 from mapgen.sim.curriculum import CURRICULUM, ExamRule, StageDeclaration, StageMetric
 from mapgen.sim.curriculum_trainer import CurriculumError, CurriculumTrainer, checkpoint_path
 from mapgen.sim.features import CurriculumStage
@@ -121,7 +121,7 @@ def test_a_stage_that_passes_and_stays_inside_the_spread_advances_from_its_best_
     entry = _status(tmp_path)["one"]
     assert entry["checkpoints"] == [2, 4, 6, 8, 10]
     assert entry["plateaued"] is True
-    assert entry["plateau_window"] == [6, 10]
+    assert (entry["plateau_from"], entry["plateau_to"]) == (6, 10)
     assert entry["capped"] is False
     assert entry["result"] == "passed, plateaued"
     assert entry["best_checkpoint"] == 8
@@ -194,3 +194,9 @@ def test_the_stage_records_load_in_the_dashboard(tmp_path: Path) -> None:
     assert "one ✔ passed" in page
     assert "two ✘ failed" in page
     assert "three ○ not started" in page
+    records = {s["stage"]: s for s in live.stages_document(run)["stages"]}
+    assert records["one"]["passed"] is True
+    assert records["one"]["plateaued"] is True
+    assert records["one"]["plateau"] == {"from": 2, "to": 6}
+    assert records["one"]["best_checkpoint"] == 2
+    assert records["two"]["passed"] is False

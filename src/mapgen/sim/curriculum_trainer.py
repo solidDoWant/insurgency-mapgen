@@ -20,7 +20,7 @@ no environment yet, with a message saying so.
 The run folder (`mapgen sim dashboard` reads it):
 
     curriculum.json        the curriculum definition
-    stages.json            per stage: state, passed, plateaued, plateau window, capped, best checkpoint
+    stages.json            per stage: state, passed, plateaued, plateau_from and plateau_to, capped, best checkpoint
     exams.json             every exam, with its stage
     checkpoints/step-N.msgpack   the bytes the stage environment saves
 
@@ -187,7 +187,8 @@ class CurriculumTrainer:
                 {
                     "passed": passed,
                     "plateaued": result.plateaued,
-                    "plateau_window": list(window) if window is not None else None,
+                    "plateau_from": None if window is None else window[0],
+                    "plateau_to": None if window is None else window[1],
                     "capped": capped,
                     "checkpoint": result.best,
                     "best_checkpoint": result.best,
