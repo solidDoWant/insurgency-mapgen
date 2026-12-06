@@ -370,15 +370,19 @@ DOORS = (
     ("door_sliding_near", "func_door", 0, 900),
 )
 
-# The breakables, west of the door lanes, each with a station BREAK_STAND units east of it, facing it.
-# They stand far apart, so a grenade thrown at one does not damage the other. Each has a point_template
-# `<name>_template` that keeps the entity and its name, so the puppet can spawn it again after it broke.
-# The window is glass of the stock material that the official maps use for their func_breakable_surf
-# windows, with the same health and surface type; its other faces are nodraw.
+# The breakables, west of the door lanes. Each breakable has BREAK_COPIES copies of the same name in a row
+# along +y, BREAK_GAP units apart, one for each try, because a try breaks its copy and the game's server
+# exits when a point_template spawns a breakable again. Copy n has a station `measure_<name>_<n>`
+# BREAK_STAND units east of it, facing it. The window is glass of the stock material that the official
+# maps use for their func_breakable_surf windows, with the same health and surface type; its other faces
+# are nodraw.
 BREAK_STAND = 200
+# Two tries of each cause, bullets and blast.
+BREAK_COPIES = 4
+BREAK_GAP = 120
 GLASS = "glass/ins_glass_02"
 BREAKABLE_CRATE = ((-1916, 84, 0), (-1884, 116, 32))
-BREAKABLE_WINDOW = ((-1902, 868, 32), (-1898, 932, 96))
+BREAKABLE_WINDOW = ((-1902, 748, 32), (-1898, 812, 96))
 # func_breakable material 1 is wood; func_breakable_surf surfacetype 0 is glass.
 CRATE_HEALTH = 50
 WINDOW_HEALTH = 5
@@ -440,30 +444,31 @@ def door(vmf: VMF, name: str, classname: str, spawnflags: int, y: float) -> None
 
 
 def breakables(vmf: VMF) -> None:
-    """The wooden crate (`func_breakable`) and the glass window (`func_breakable_surf`), their templates and
-    stations `measure_<name>`."""
-    crate = vmf.create_ent(
-        "func_breakable", targetname="breakable_crate", health=str(CRATE_HEALTH), material="1", spawnflags="0"
-    )
-    box(vmf, *BREAKABLE_CRATE, ent=crate)
-    window = vmf.create_ent(
-        "func_breakable_surf",
-        targetname="breakable_window",
-        health=str(WINDOW_HEALTH),
-        surfacetype="0",
-        fragility="100",
-        spawnflags="0",
-    )
-    prism = vmf.make_prism(Vec(BREAKABLE_WINDOW[0]), Vec(BREAKABLE_WINDOW[1]), mat=NODRAW)
-    prism.east.mat = GLASS
-    window.solids.append(prism.solid)
-    for name, (lo, hi) in (("breakable_crate", BREAKABLE_CRATE), ("breakable_window", BREAKABLE_WINDOW)):
-        x, y = (lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2
-        vmf.create_ent(
-            "point_template", origin=f"{x} {y} 8", targetname=f"{name}_template", Template01=name, spawnflags="3"
+    """The copies of the wooden crate (`func_breakable`) and of the glass window (`func_breakable_surf`),
+    and the station `measure_<name>_<n>` of each copy."""
+    for n in range(1, BREAK_COPIES + 1):
+        shift = Vec(0, BREAK_GAP * (n - 1), 0)
+        crate = vmf.create_ent(
+            "func_breakable", targetname="breakable_crate", health=str(CRATE_HEALTH), material="1", spawnflags="0"
         )
-        station = f"{x + BREAK_STAND} {y} 8"
-        vmf.create_ent("info_target", origin=station, angles="0 180 0", targetname=f"measure_{name}")
+        crate_lo, crate_hi = Vec(BREAKABLE_CRATE[0]) + shift, Vec(BREAKABLE_CRATE[1]) + shift
+        box(vmf, (crate_lo.x, crate_lo.y, crate_lo.z), (crate_hi.x, crate_hi.y, crate_hi.z), ent=crate)
+        window = vmf.create_ent(
+            "func_breakable_surf",
+            targetname="breakable_window",
+            health=str(WINDOW_HEALTH),
+            surfacetype="0",
+            fragility="100",
+            spawnflags="0",
+        )
+        window_lo, window_hi = Vec(BREAKABLE_WINDOW[0]) + shift, Vec(BREAKABLE_WINDOW[1]) + shift
+        prism = vmf.make_prism(window_lo, window_hi, mat=NODRAW)
+        prism.east.mat = GLASS
+        window.solids.append(prism.solid)
+        for name, lo, hi in (("breakable_crate", crate_lo, crate_hi), ("breakable_window", window_lo, window_hi)):
+            x, y = (lo.x + hi.x) / 2, (lo.y + hi.y) / 2
+            station = f"{x + BREAK_STAND:g} {y:g} 8"
+            vmf.create_ent("info_target", origin=station, angles="0 180 0", targetname=f"measure_{name}_{n}")
 
 
 def measure_room() -> tuple[VMF, str]:

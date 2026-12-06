@@ -1,12 +1,13 @@
 // The breakable tries of the measurement mode (mapgen_measure.inc). The line format is the contract with
 // mapgen.build.measure (docs/dev/puppet-protocol.md, "Measurement lines").
 //
-// The breakables are the func_breakable and func_breakable_surf entities of the map that have a station
-// measure_<name> facing them and a point_template <name>_template that keeps them (fixture_measure,
-// tests/fixtures/src). Each breakable is tried MEASURE_BREAK_TRIES times with each cause, bullets first.
-// Every try begins at a new breakable: the plugin kills every entity of that name and sends the template
-// "ForceSpawn", so a breakable that broke in the try before stands again. The try settles only once the
-// new breakable is found, and reads its health (m_iHealth) then.
+// The breakables are the func_breakable and func_breakable_surf entities of the map that have stations
+// measure_<name>_<n> facing them (fixture_measure, tests/fixtures/src). Each name is tried
+// MEASURE_BREAK_TRIES times with each cause, bullets first, and every try has its own copy of the
+// breakable: try n of the name (counted from 1 over both causes) stands at station measure_<name>_<n> and
+// breaks the copy of that name nearest the station. A try without its station does not run. The map
+// holds one copy per try because the game's server exits when a point_template spawns a breakable
+// again ("ForceSpawn"). The try reads the copy's health (m_iHealth) when it settles.
 //
 // - bullet: the puppet holds the run's first weapon at the station, aims at the centre of the breakable
 //   and taps the trigger each time the weapon can fire, MEASURE_BREAK_ROUNDS shots at most.
@@ -60,13 +61,12 @@ bool BreakGivesWeapon(int t)
     return g_tryKind[t] == MEASURE_BREAK && g_tryVariant[t] == MEASURE_BREAK_BULLET;
 }
 
-// The breakable tries of every breakable with a station and a template: the bullet tries with `weapon`
-// (none when it is empty), then the explosive tries.
+// The breakable tries of every breakable name with stations: the bullet tries with `weapon` (none when it
+// is empty), then the explosive tries.
 void BreakAddTries(const char[] weapon)
 {
     char name[64];
     char station[96];
-    char template[96];
     float origin[3];
     for (int cause = MEASURE_BREAK_BULLET; cause <= MEASURE_BREAK_EXPLOSIVE; cause++)
     {
@@ -80,14 +80,17 @@ void BreakAddTries(const char[] weapon)
             while ((entity = FindEntityByClassname(entity, MEASURE_BREAK_CLASSES[c])) != -1)
             {
                 GetEntPropString(entity, Prop_Data, "m_iName", name, sizeof(name));
-                Format(station, sizeof(station), "measure_%s", name);
-                Format(template, sizeof(template), "%s_template", name);
-                if (name[0] == '\0' || !MeasureStation(station, origin) || DoorFind("point_template", template) == -1)
+                if (name[0] == '\0' || BreakNameBefore(MEASURE_BREAK_CLASSES[c], name, entity))
                 {
                     continue;
                 }
                 for (int i = 0; i < MEASURE_BREAK_TRIES; i++)
                 {
+                    Format(station, sizeof(station), "measure_%s_%d", name, cause * MEASURE_BREAK_TRIES + i + 1);
+                    if (!MeasureStation(station, origin))
+                    {
+                        continue;
+                    }
                     int before = g_measureTries;
                     MeasureAdd(MEASURE_BREAK, origin, 0, cause, cause == MEASURE_BREAK_BULLET ? weapon : MEASURE_BREAK_BLAST_WEAPON);
                     if (g_measureTries > before)
@@ -101,46 +104,75 @@ void BreakAddTries(const char[] weapon)
     }
 }
 
-// Kills the breakable of try `t` and spawns it again from its template; false (and the try failed)
-// without the template.
-bool BreakPrepare(int client, int t)
+// Whether an entity of `classname` named `name` comes before `entity`, so the name's tries are added once.
+bool BreakNameBefore(const char[] classname, const char[] name, int entity)
 {
-    char template[96];
-    Format(template, sizeof(template), "%s_template", g_tryBreak[t]);
-    int spawner = DoorFind("point_template", template);
-    if (spawner == -1)
+    int other = -1;
+    char found[64];
+    while ((other = FindEntityByClassname(other, classname)) != -1 && other < entity)
     {
-        MeasureFail(client, "no_template");
-        return false;
-    }
-    int entity = -1;
-    char name[64];
-    while ((entity = FindEntityByClassname(entity, g_tryBreakClass[t])) != -1)
-    {
-        GetEntPropString(entity, Prop_Data, "m_iName", name, sizeof(name));
-        if (StrEqual(name, g_tryBreak[t]))
+        GetEntPropString(other, Prop_Data, "m_iName", found, sizeof(found));
+        if (StrEqual(found, name))
         {
-            AcceptEntityInput(entity, "Kill");
+            return true;
         }
     }
-    AcceptEntityInput(spawner, "ForceSpawn");
+    return false;
+}
+
+// Clears the running breakable try, whose copy the settle finds.
+void BreakPrepare()
+{
     g_break = INVALID_ENT_REFERENCE;
     g_breakHealth = -1;
     g_breakDamage = 0.0;
-    return true;
 }
 
-// Whether the new breakable of the running try stands; the first time it is found, the plugin reads its
-// health and centre and hooks its damage. The killed one is gone once the frame of the kill ended, long
-// before the settle ends.
+// The copy of the running try's breakable nearest its station; -1 when none stands.
+int BreakNearest()
+{
+    int t = g_measureTry;
+    int best = -1;
+    float bestDistance = 0.0;
+    int entity = -1;
+    char name[64];
+    float origin[3];
+    float mins[3];
+    float maxs[3];
+    float centre[3];
+    while ((entity = FindEntityByClassname(entity, g_tryBreakClass[t])) != -1)
+    {
+        GetEntPropString(entity, Prop_Data, "m_iName", name, sizeof(name));
+        if (!StrEqual(name, g_tryBreak[t]))
+        {
+            continue;
+        }
+        GetEntPropVector(entity, Prop_Data, "m_vecAbsOrigin", origin);
+        GetEntPropVector(entity, Prop_Send, "m_vecMins", mins);
+        GetEntPropVector(entity, Prop_Send, "m_vecMaxs", maxs);
+        for (int i = 0; i < 3; i++)
+        {
+            centre[i] = origin[i] + (mins[i] + maxs[i]) / 2.0;
+        }
+        float distance = GetVectorDistance(centre, g_tryStation[t]);
+        if (best == -1 || distance < bestDistance)
+        {
+            best = entity;
+            bestDistance = distance;
+        }
+    }
+    return best;
+}
+
+// Whether the copy of the running try stands; the first time it is found, the plugin reads its health and
+// centre and hooks its damage.
 bool BreakFound()
 {
     if (EntRefToEntIndex(g_break) != INVALID_ENT_REFERENCE)
     {
         return true;
     }
-    int t = g_measureTry;
-    int entity = DoorFind(g_tryBreakClass[t], g_tryBreak[t]);
+    int entity = BreakNearest();
     if (entity == -1)
     {
         return false;
