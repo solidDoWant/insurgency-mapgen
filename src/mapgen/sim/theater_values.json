@@ -1224,6 +1224,496 @@
       }
     },
     {
+      "definition": "ins_heavy_armor",
+      "key": "damagehitgroups/hitgroup_chest",
+      "section": "player_gear",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_default_gear.theater",
+        "key": "player_gear/ins_heavy_armor/damagehitgroups/hitgroup_chest",
+        "state": "set",
+        "value": 0.1
+      }
+    },
+    {
+      "definition": "ins_heavy_armor",
+      "key": "damagehitgroups/hitgroup_head",
+      "section": "player_gear",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_default_gear.theater",
+        "key": "player_gear/ins_heavy_armor/damagehitgroups/hitgroup_head",
+        "state": "set",
+        "value": 1
+      }
+    },
+    {
+      "definition": "ins_heavy_armor",
+      "key": "damagehitgroups/hitgroup_leftarm",
+      "section": "player_gear",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_default_gear.theater",
+        "key": "player_gear/ins_heavy_armor/damagehitgroups/hitgroup_leftarm",
+        "state": "set",
+        "value": 1
+      }
+    },
+    {
+      "definition": "ins_heavy_armor",
+      "key": "damagehitgroups/hitgroup_leftleg",
+      "section": "player_gear",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_default_gear.theater",
+        "key": "player_gear/ins_heavy_armor/damagehitgroups/hitgroup_leftleg",
+        "state": "set",
+        "value": 1
+      }
+    },
+    {
+      "definition": "ins_heavy_armor",
+      "key": "damagehitgroups/hitgroup_rightarm",
+      "section": "player_gear",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_default_gear.theater",
+        "key": "player_gear/ins_heavy_armor/damagehitgroups/hitgroup_rightarm",
+        "state": "set",
+        "value": 1
+      }
+    },
+    {
+      "definition": "ins_heavy_armor",
+      "key": "damagehitgroups/hitgroup_rightleg",
+      "section": "player_gear",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_default_gear.theater",
+        "key": "player_gear/ins_heavy_armor/damagehitgroups/hitgroup_rightleg",
+        "state": "set",
+        "value": 1
+      }
+    },
+    {
+      "definition": "ins_heavy_armor",
+      "key": "damagehitgroups/hitgroup_stomach",
+      "section": "player_gear",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_default_gear.theater",
+        "key": "player_gear/ins_heavy_armor/damagehitgroups/hitgroup_stomach",
+        "state": "set",
+        "value": 0.1
+      }
+    },
+    {
+      "definition": "ins_light_armor",
+      "key": "damagehitgroups/hitgroup_chest",
+      "section": "player_gear",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_default_gear.theater",
+        "key": "player_gear/ins_light_armor/damagehitgroups/hitgroup_chest",
+        "state": "set",
+        "value": 0.4
+      }
+    },
+    {
+      "definition": "ins_light_armor",
+      "key": "damagehitgroups/hitgroup_head",
+      "section": "player_gear",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_default_gear.theater",
+        "key": "player_gear/ins_light_armor/damagehitgroups/hitgroup_head",
+        "state": "set",
+        "value": 1
+      }
+    },
+    {
+      "definition": "ins_light_armor",
+      "key": "damagehitgroups/hitgroup_leftarm",
+      "section": "player_gear",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_default_gear.theater",
+        "key": "player_gear/ins_light_armor/damagehitgroups/hitgroup_leftarm",
+        "state": "set",
+        "value": 1
+      }
+    },
+    {
+      "definition": "ins_light_armor",
+      "key": "damagehitgroups/hitgroup_leftleg",
+      "section": "player_gear",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_default_gear.theater",
+        "key": "player_gear/ins_light_armor/damagehitgroups/hitgroup_leftleg",
+        "state": "set",
+        "value": 1
+      }
+    },
+    {
+      "definition": "ins_light_armor",
+      "key": "damagehitgroups/hitgroup_rightarm",
+      "section": "player_gear",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_default_gear.theater",
+        "key": "player_gear/ins_light_armor/damagehitgroups/hitgroup_rightarm",
+        "state": "set",
+        "value": 1
+      }
+    },
+    {
+      "definition": "ins_light_armor",
+      "key": "damagehitgroups/hitgroup_rightleg",
+      "section": "player_gear",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_default_gear.theater",
+        "key": "player_gear/ins_light_armor/damagehitgroups/hitgroup_rightleg",
+        "state": "set",
+        "value": 1
+      }
+    },
+    {
+      "definition": "ins_light_armor",
+      "key": "damagehitgroups/hitgroup_stomach",
+      "section": "player_gear",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_default_gear.theater",
+        "key": "player_gear/ins_light_armor/damagehitgroups/hitgroup_stomach",
+        "state": "set",
+        "value": 0.4
+      }
+    },
+    {
+      "definition": "sec_heavy_armor",
+      "key": "damagehitgroups/hitgroup_chest",
+      "section": "player_gear",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_default_gear.theater",
+        "key": "player_gear/sec_heavy_armor/damagehitgroups/hitgroup_chest",
+        "state": "set",
+        "value": 0.1
+      }
+    },
+    {
+      "definition": "sec_heavy_armor",
+      "key": "damagehitgroups/hitgroup_head",
+      "section": "player_gear",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_default_gear.theater",
+        "key": "player_gear/sec_heavy_armor/damagehitgroups/hitgroup_head",
+        "state": "set",
+        "value": 1
+      }
+    },
+    {
+      "definition": "sec_heavy_armor",
+      "key": "damagehitgroups/hitgroup_leftarm",
+      "section": "player_gear",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_default_gear.theater",
+        "key": "player_gear/sec_heavy_armor/damagehitgroups/hitgroup_leftarm",
+        "state": "set",
+        "value": 1
+      }
+    },
+    {
+      "definition": "sec_heavy_armor",
+      "key": "damagehitgroups/hitgroup_leftleg",
+      "section": "player_gear",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_default_gear.theater",
+        "key": "player_gear/sec_heavy_armor/damagehitgroups/hitgroup_leftleg",
+        "state": "set",
+        "value": 1
+      }
+    },
+    {
+      "definition": "sec_heavy_armor",
+      "key": "damagehitgroups/hitgroup_rightarm",
+      "section": "player_gear",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_default_gear.theater",
+        "key": "player_gear/sec_heavy_armor/damagehitgroups/hitgroup_rightarm",
+        "state": "set",
+        "value": 1
+      }
+    },
+    {
+      "definition": "sec_heavy_armor",
+      "key": "damagehitgroups/hitgroup_rightleg",
+      "section": "player_gear",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_default_gear.theater",
+        "key": "player_gear/sec_heavy_armor/damagehitgroups/hitgroup_rightleg",
+        "state": "set",
+        "value": 1
+      }
+    },
+    {
+      "definition": "sec_heavy_armor",
+      "key": "damagehitgroups/hitgroup_stomach",
+      "section": "player_gear",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_default_gear.theater",
+        "key": "player_gear/sec_heavy_armor/damagehitgroups/hitgroup_stomach",
+        "state": "set",
+        "value": 0.1
+      }
+    },
+    {
+      "definition": "sec_light_armor",
+      "key": "damagehitgroups/hitgroup_chest",
+      "section": "player_gear",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_default_gear.theater",
+        "key": "player_gear/sec_light_armor/damagehitgroups/hitgroup_chest",
+        "state": "set",
+        "value": 0.4
+      }
+    },
+    {
+      "definition": "sec_light_armor",
+      "key": "damagehitgroups/hitgroup_head",
+      "section": "player_gear",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_default_gear.theater",
+        "key": "player_gear/sec_light_armor/damagehitgroups/hitgroup_head",
+        "state": "set",
+        "value": 1
+      }
+    },
+    {
+      "definition": "sec_light_armor",
+      "key": "damagehitgroups/hitgroup_leftarm",
+      "section": "player_gear",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_default_gear.theater",
+        "key": "player_gear/sec_light_armor/damagehitgroups/hitgroup_leftarm",
+        "state": "set",
+        "value": 1
+      }
+    },
+    {
+      "definition": "sec_light_armor",
+      "key": "damagehitgroups/hitgroup_leftleg",
+      "section": "player_gear",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_default_gear.theater",
+        "key": "player_gear/sec_light_armor/damagehitgroups/hitgroup_leftleg",
+        "state": "set",
+        "value": 1
+      }
+    },
+    {
+      "definition": "sec_light_armor",
+      "key": "damagehitgroups/hitgroup_rightarm",
+      "section": "player_gear",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_default_gear.theater",
+        "key": "player_gear/sec_light_armor/damagehitgroups/hitgroup_rightarm",
+        "state": "set",
+        "value": 1
+      }
+    },
+    {
+      "definition": "sec_light_armor",
+      "key": "damagehitgroups/hitgroup_rightleg",
+      "section": "player_gear",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_default_gear.theater",
+        "key": "player_gear/sec_light_armor/damagehitgroups/hitgroup_rightleg",
+        "state": "set",
+        "value": 1
+      }
+    },
+    {
+      "definition": "sec_light_armor",
+      "key": "damagehitgroups/hitgroup_stomach",
+      "section": "player_gear",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_default_gear.theater",
+        "key": "player_gear/sec_light_armor/damagehitgroups/hitgroup_stomach",
+        "state": "set",
+        "value": 0.4
+      }
+    },
+    {
+      "definition": "sec_medic_heavy_armor",
+      "key": "damagehitgroups/hitgroup_chest",
+      "section": "player_gear",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_default_gear.theater",
+        "key": "player_gear/sec_medic_heavy_armor/damagehitgroups/hitgroup_chest",
+        "state": "set",
+        "value": 0.1
+      }
+    },
+    {
+      "definition": "sec_medic_heavy_armor",
+      "key": "damagehitgroups/hitgroup_head",
+      "section": "player_gear",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_default_gear.theater",
+        "key": "player_gear/sec_medic_heavy_armor/damagehitgroups/hitgroup_head",
+        "state": "set",
+        "value": 1
+      }
+    },
+    {
+      "definition": "sec_medic_heavy_armor",
+      "key": "damagehitgroups/hitgroup_leftarm",
+      "section": "player_gear",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_default_gear.theater",
+        "key": "player_gear/sec_medic_heavy_armor/damagehitgroups/hitgroup_leftarm",
+        "state": "set",
+        "value": 1
+      }
+    },
+    {
+      "definition": "sec_medic_heavy_armor",
+      "key": "damagehitgroups/hitgroup_leftleg",
+      "section": "player_gear",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_default_gear.theater",
+        "key": "player_gear/sec_medic_heavy_armor/damagehitgroups/hitgroup_leftleg",
+        "state": "set",
+        "value": 1
+      }
+    },
+    {
+      "definition": "sec_medic_heavy_armor",
+      "key": "damagehitgroups/hitgroup_rightarm",
+      "section": "player_gear",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_default_gear.theater",
+        "key": "player_gear/sec_medic_heavy_armor/damagehitgroups/hitgroup_rightarm",
+        "state": "set",
+        "value": 1
+      }
+    },
+    {
+      "definition": "sec_medic_heavy_armor",
+      "key": "damagehitgroups/hitgroup_rightleg",
+      "section": "player_gear",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_default_gear.theater",
+        "key": "player_gear/sec_medic_heavy_armor/damagehitgroups/hitgroup_rightleg",
+        "state": "set",
+        "value": 1
+      }
+    },
+    {
+      "definition": "sec_medic_heavy_armor",
+      "key": "damagehitgroups/hitgroup_stomach",
+      "section": "player_gear",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_default_gear.theater",
+        "key": "player_gear/sec_medic_heavy_armor/damagehitgroups/hitgroup_stomach",
+        "state": "set",
+        "value": 0.1
+      }
+    },
+    {
       "definition": "weapon_akm",
       "key": "carry",
       "section": "weapon_ammo",

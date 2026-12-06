@@ -1,7 +1,8 @@
 """The stock and TUG 3.9 theater values of every theater key the simulator reads.
 
 `KEYS` is the one list of those keys: the weapon keys behind `mapgen.sim.guns.GUNS` (`GUN_WEAPONS`), the
-ammunition of those weapons, the frag grenades and the carried explosives, and the player keys of the mechanics that the
+ammunition of those weapons, the frag grenades and the carried explosives,
+the armour of the gear the kits wear, and the player keys of the mechanics that the
 mechanics inventory (``docs/design/game-mechanics.md``) marks **In**. `document` reads two reports of
 ``mapgen theater-records`` (the stock theater and the TUG 3.9 theater) and gives each key's value in both.
 The document holds numbers, definition names and key paths only, never theater text (principle 1), and is
@@ -91,6 +92,14 @@ GUN_WEAPONS: Final = (
     "weapon_toz",
     "weapon_ump45",
 )
+# The armour items of the kits (the other gear holds no hit group factors).
+ARMOUR_ITEMS: Final = (
+    "ins_heavy_armor",
+    "ins_light_armor",
+    "sec_heavy_armor",
+    "sec_light_armor",
+    "sec_medic_heavy_armor",
+)
 CARRIED_EXPLOSIVES: Final = (
     "grenade_anm14",
     "grenade_c4",
@@ -154,6 +163,7 @@ KEYS: Final = (
     ),
     KeySet("explosives", ("grenade_m84",), ("detonatedamage", "detonatedamageradius", "fusetime")),
     KeySet("explosives", ("grenade_m18",), ("fusetime", "rocketstartspeed")),
+    KeySet("player_gear", ARMOUR_ITEMS, ("damagehitgroups/*",)),
     KeySet(
         "player",
         ("player_settings",),
@@ -467,6 +477,7 @@ if __name__ == "__main__":
 
 
 __all__ = [
+    "ARMOUR_ITEMS",
     "ENGINE_DEFAULTS",
     "ENGINE_LIBRARY",
     "GUN_WEAPONS",
