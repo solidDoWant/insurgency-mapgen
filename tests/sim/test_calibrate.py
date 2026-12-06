@@ -72,9 +72,9 @@ def write_run(
     (folder / "summary.json").write_text(json.dumps({"rounds": entries, **({"rules": rules} if rules else {})}))
 
 
-def build(root: Path) -> list[MapInput]:
+def build(root: Path, names: tuple[str, ...] = NAMES) -> list[MapInput]:
     maps = []
-    for i, name in enumerate(NAMES):
+    for i, name in enumerate(names):
         for run in ("run-1", "run-2"):
             write_run(root, name, run, 2, capture=None if i == 0 else 40.0 + 10 * i, shift=10.0 * i)
         runs, attackers, defenders = load_engine_runs(root, name, 1)
@@ -109,8 +109,26 @@ def report(tmp_path_factory: pytest.TempPathFactory) -> Any:
 
 
 @pytest.mark.xdist_group("calibrate_report")
-def test_calibrating_twice_with_the_same_seed_writes_identical_bytes(tmp_path: Path, report: Any) -> None:
-    assert dumps(quick(build(tmp_path))) == dumps(report)
+def test_calibrating_twice_with_the_same_seed_writes_identical_bytes(tmp_path: Path) -> None:
+    # Two maps, one without a capture and one with captures, and one of them held out: the fit, the held-out
+    # scoring and the report writer all run, at a fraction of the cost of the four-map report.
+    names = NAMES[:2]
+
+    def run(sub: str) -> Any:
+        return calibrate(
+            build(tmp_path / sub, names),
+            rounds=2,
+            fit_rounds=2,
+            max_iterations=1,
+            population=2,
+            held_out=1,
+            fit_chunk=FIT_CHUNK,
+        )
+
+    first, second = run("a"), run("b")
+    assert len(first["split"]["fit"]) == 1
+    assert len(first["split"]["held_out"]) == 1
+    assert dumps(first) == dumps(second)
 
 
 @pytest.mark.xdist_group("calibrate_report")
