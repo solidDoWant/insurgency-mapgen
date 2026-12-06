@@ -468,7 +468,27 @@ The `doors` analyzer lists them for each map (`mapgen analyze doors`). Flag mean
 | Breakable glass and thin breakables | `func_breakable_surf` and `func_breakable` with glass or a thin material. Bullets or explosives break them, by health and material. | `doors` analyzer output: `breakables`, `broken_by`, `material`, `health`. | yes (sight and cover) | **In** with sight going **through** them, as today. A flag makes them block sight until broken. |
 | Destructible cover | Breakable props and brushes that explosives destroy. | `doors` analyzer output: `breakables`. | yes | **Later.** |
 
-The engine check measures the doors and breakables of the fixture map `fixture_measure` in the game: for each door, how each input opens it (`near`, `bump`, `use`), the time to open and to pass, whether and when it closes again, and whether bullets pass it while it is closed. For each breakable, it measures the damage that the breakable takes from bullets and from explosives before it breaks. The values are in `tests/fixtures/engine_golden.json` (`door`, `door_shot` and `breakable`), and they are `pending` until the operator's run gives them. The fixture has four doors: `door_rotating_use` and `door_rotating_touch` (`func_door_rotating` that opens by use and by touch), `door_sliding_touch` (`func_door` that opens by touch) and `door_sliding_near` (`func_door` that a trigger opens when a player comes near). Each door closes by itself 3 seconds after it opens. The measurement has no `prop_door_rotating`, because that door needs a door model, and no door model of the game is known yet. The official co-op maps have no `prop_door_rotating` and no `func_door_rotating`. They have only `func_door`. The fixture has two breakables: `breakable_crate` (`func_breakable`, wood) and `breakable_window` (`func_breakable_surf`, the glass of the official maps' windows). The fixture holds 4 copies of each breakable, one for each try, because the game server exits when a `point_template` spawns a breakable again. The explosive tries deal blast damage, the damage type of a grenade explosion, in steps of 1 point. So they give the damage at which the breakable breaks, not the result of one grenade. Behind each door is a target that is too strong to break. A shot that goes through the closed door hits it.
+The engine check measures the doors and breakables of the fixture map `fixture_measure` in the game: for each door, how each input opens it (`near`, `bump`, `use`), the time to open and to pass, whether and when it closes again, and whether bullets pass it while it is closed. For each breakable, it measures the damage that the puppet deals to the breakable with bullets and with explosives before it breaks. The values are in `tests/fixtures/engine_golden.json` (`door`, `door_shot` and `breakable`). They come from the operator's engine run on builder `sha-e0c40c48d3cf`, with 2 tries for each value. The fixture has four doors: `door_rotating_use` and `door_rotating_touch` (`func_door_rotating` that opens by use and by touch), `door_sliding_touch` (`func_door` that opens by touch) and `door_sliding_near` (`func_door` that a trigger opens when a player comes near). Each door closes by itself 3 seconds after it opens. The measurement has no `prop_door_rotating`, because that door needs a door model, and no door model of the game is known yet. The official co-op maps have no `prop_door_rotating` and no `func_door_rotating`. They have only `func_door`. The fixture has two breakables: `breakable_crate` (`func_breakable`, wood) and `breakable_window` (`func_breakable_surf`, the glass of the official maps' windows). The fixture holds 4 copies of each breakable, one for each try, because the game server exits when a `point_template` spawns a breakable again. The explosive tries deal blast damage, the damage type of a grenade explosion, in steps of 1 point. So they give the damage at which the breakable breaks, not the result of one grenade. Behind each door is a target that is too strong to break. A shot that goes through the closed door hits it.
+
+Each door opens only on its own input. The other inputs do not open it, so they have no times. Each door closes again by itself. The times are medians in seconds. The open time starts at the input, and the pass time starts when the door is fully open:
+
+| Door | Class | Opens on | Open | Pass | Closes after |
+|---|---|---|---|---|---|
+| `door_rotating_touch` | `func_door_rotating` | `bump` | 1.48 | 1.21 | 3.91 |
+| `door_rotating_use` | `func_door_rotating` | `use` | 0.92 | 1.31 | 3.91 |
+| `door_sliding_near` | `func_door` | `near` | 0.64 | 1.47 | 3.63 |
+| `door_sliding_touch` | `func_door` | `bump` | 1.20 | 1.46 | 3.63 |
+
+Bullets go through every closed door: all 10 shots at each door hit the target behind it.
+
+All breakables broke with both causes. The damage is the damage that the puppet dealt until the breakable broke. The game can take less health than this damage. For example, one M4A1 bullet deals about 98 damage but takes only 48 health from the crate.
+
+| Breakable | Class | Health | Bullet damage | Explosive damage |
+|---|---|---|---|---|
+| `breakable_crate` | `func_breakable` | 50 | 195 (2 bullets) | 50 |
+| `breakable_window` | `func_breakable_surf` | 5 | 97 (1 bullet) | 1 |
+
+The window broke at 1 point of blast damage, below its health of 5. The measurement records this value only. It does not show whether any blast breaks glass.
 
 Open question for the owner: should generated maps place doors or breakable objects at all? No decision yet. The generator places none today.
 
