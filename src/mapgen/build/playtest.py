@@ -62,6 +62,8 @@ ROUND_LOGS = "server-logs.log"
 # One file per round (1-based) with the plugin's position samples; a build plays at most this many rounds.
 MAX_ROUNDS = 3
 ROUND_TELEMETRY = tuple(f"telemetry-{i}.jsonl" for i in range(1, MAX_ROUNDS + 1))
+# One file per round with the puppet brain's recording (``mapgen.build.brain.recording_name`` names them).
+ROUND_RECORDINGS = tuple(f"puppets-round-{i}.json" for i in range(1, MAX_ROUNDS + 1))
 
 
 def round_file(name: str, number: int) -> str:

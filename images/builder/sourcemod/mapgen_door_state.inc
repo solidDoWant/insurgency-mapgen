@@ -57,6 +57,9 @@ float g_watchStartAt[WATCH_MAX];  // -1: no open time runs
 int g_watchStartUser[WATCH_MAX];
 int g_watchStartMode[WATCH_MAX];
 bool g_watchMapPending = false;
+// The round's `door_states` line is due; `g_watchRequests` counts the requests that built a `doors` list.
+bool g_watchStatesDue = false;
+int g_watchRequests = 0;
 bool g_usePress[MAXPLAYERS + 1];
 
 // The kind of state an entity of class `classIndex` (into WATCH_CLASSES) reports.
@@ -101,6 +104,8 @@ void WatchCollect()
 {
     g_watchCount = 0;
     g_watchMapPending = true;
+    g_watchStatesDue = true;
+    g_watchRequests = 0;
     for (int c = 0; c < sizeof(WATCH_CLASSES); c++)
     {
         int entity = -1;
@@ -218,9 +223,45 @@ int WatchState(int w)
     return WATCH_CLOSED;
 }
 
+// The round's one `door_states` line: how many doors and windows the plugin watches, how many are
+// named by hammerid or by the door map, and how many are in each state. It proves the plugin reads the
+// state of the map's doors even when no door opens to a puppet. Written once the door map has been
+// applied, or at the third request when no answer brought one.
+void WatchLogStates()
+{
+    int named[2] = {0, 0};
+    int unnamed = 0;
+    int counts[5] = {0, 0, 0, 0, 0};
+    for (int w = 0; w < g_watchCount; w++)
+    {
+        if (g_watchHammer[w] != 0)
+        {
+            named[0]++;
+        }
+        else if (g_watchLump[w] >= 0)
+        {
+            named[1]++;
+        }
+        else
+        {
+            unnamed++;
+        }
+        counts[WatchState(w)]++;
+    }
+    SetupLog("mapgen_puppet door_states watched=%d hammerid=%d bsp=%d unnamed=%d closed=%d opening=%d open=%d closing=%d broken=%d t=%.2f",
+        g_watchCount, named[0], named[1], unnamed, counts[WATCH_CLOSED], counts[WATCH_OPENING], counts[WATCH_OPEN],
+        counts[WATCH_CLOSING], counts[WATCH_BROKEN], RoundTime());
+}
+
 // The request's `doors`: the state of each named entity; no key when none is named.
 void AddDoors(JSONObject request)
 {
+    g_watchRequests++;
+    if (g_watchStatesDue && (!g_watchMapPending || g_watchRequests >= 3))
+    {
+        g_watchStatesDue = false;
+        WatchLogStates();
+    }
     JSONArray doors = new JSONArray();
     for (int w = 0; w < g_watchCount; w++)
     {

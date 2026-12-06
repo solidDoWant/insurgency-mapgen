@@ -84,6 +84,7 @@ from mapgen.build.playtest import (
     NAV_SERVER_LOG,
     NAV_SERVER_OUTPUT_LOG,
     ROUND_FILE_NAMES,
+    ROUND_RECORDINGS,
     ROUND_TELEMETRY,
     XVFB_OUTPUT_LOG,
     check_stock_map_name,
@@ -104,7 +105,7 @@ MAP_NAME = re.compile(r"[a-z0-9_]{1,64}")
 OPTIONS_FILE = "options.json"
 # The fixed names of what a build produces; everything else in the folder is never served.
 ARTIFACT_SUFFIXES = (".bsp", ".nav", ".lin")
-ROUND_LOG_NAMES = (*ROUND_FILE_NAMES, *ROUND_TELEMETRY)
+ROUND_LOG_NAMES = (*ROUND_FILE_NAMES, *ROUND_TELEMETRY, *ROUND_RECORDINGS)
 ARTIFACT_NAMES = (
     "compile.log",
     *ROUND_LOG_NAMES,

@@ -240,6 +240,14 @@ The plugin times how long a door takes to open for a puppet. A door's time start
 
 The plugin drops a time when the door is still closed 2 game seconds after the start, or when the door breaks. `mapgen.build.puppet_stuck.read_puppet_lines` reads these lines.
 
+## Door states line
+
+Once per round, when the brain's `door_map` has been applied (or at the third request of the round, when no answer brought one), the plugin writes one line with the doors and windows it watches:
+
+`mapgen_puppet door_states watched=W hammerid=H bsp=B unnamed=U closed=C opening=O open=P closing=L broken=K t=T`
+
+`W` is the number of watched entities, `H` of them are named by `hammerid`, `B` by the `door_map` and `U` have no name. The last five numbers count the watched entities in each state. The line proves that the plugin reads door state on a map where no door opens to a puppet. `mapgen.build.puppet_stuck.read_puppet_lines` reads the first such line of a round into the round's `puppet_doors` (`watched`, `by_hammerid`, `by_lump`, `unnamed`, `states`).
+
 ## Timing line
 
 The plugin measures its own cost. It times the work of `OnPlayerRunCmd` for each user command of a living puppet in a live round, and the work of `OnGameFrame` in each game frame. Every 10 game seconds, during a round, it writes one line for each of the two callbacks:

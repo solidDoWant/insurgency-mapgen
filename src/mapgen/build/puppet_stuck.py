@@ -15,7 +15,8 @@ of the lines. The seconds of an episode run from its start to its end.
 
 An episode is at a door or window when its start position is within ``NEAR_UNITS`` of the entity's
 box on the floor plan and within ``NEAR_HEIGHT`` in height. The nearest box wins and the lower id
-wins a tie. The plugin's ``mapgen_puppet door`` lines (entity id, mode, open time) are counted too.
+wins a tie. The plugin's ``mapgen_puppet door`` lines (entity id, mode, open time) are counted too, and
+so is its ``door_states`` line (once per round: the doors and windows it watches and their states).
 """
 
 from __future__ import annotations
@@ -65,6 +66,15 @@ _DOOR = re.compile(
     + _NUMBER
     + r")\s*$"
 )
+
+# The round's one line with the state of every door and window the plugin watches.
+_STATES = re.compile(
+    _STAMP
+    + r"mapgen_puppet door_states watched=(?P<watched>\d{1,6}) hammerid=(?P<hammerid>\d{1,6}) bsp=(?P<bsp>\d{1,6})"
+    + r" unnamed=(?P<unnamed>\d{1,6}) closed=(?P<closed>\d{1,6}) opening=(?P<opening>\d{1,6})"
+    + r" open=(?P<open>\d{1,6}) closing=(?P<closing>\d{1,6}) broken=(?P<broken>\d{1,6})"
+)
+_STATE_NAMES = ("closed", "opening", "open", "closing", "broken")
 
 Point = tuple[float, float, float]
 
@@ -194,6 +204,12 @@ def read_puppet_lines(
         elif (m := _DOOR.match(line)) is not None and math.isfinite(float(m["open"])):
             doors.total += 1
             doors.modes[m["mode"]] = doors.modes.get(m["mode"], 0) + 1
+        elif (m := _STATES.match(line)) is not None and doors.watched is None:
+            doors.watched = int(m["watched"])
+            doors.by_hammerid = int(m["hammerid"])
+            doors.by_lump = int(m["bsp"])
+            doors.unnamed = int(m["unnamed"])
+            doors.states = {name: int(m[name]) for name in _STATE_NAMES}
     for puppet in counter.puppets.values():
         counter.close(puppet, puppet.last_t)
     doors.modes = dict(sorted(doors.modes.items()))
