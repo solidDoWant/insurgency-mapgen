@@ -9,12 +9,12 @@ play at the same time (a lane plays its runs one after the other):
   the slide and the rack of each weapon. The weapons and the jump, mantle, kit rack, door, door shot and
   breakable tries are split between the measurement runs, longest first, so the lanes carry about the same
   planned time (``STEP_COST_SECONDS``).
-- ``aim``, ``aim-range`` then ``fire-control``: the aim test (``mapgen_puppet_measure_wall``:
-  ``AIM_ROUNDS`` standing rounds at each of the views of ``AIM_VIEWS``), the aim-distance test and the
-  fire-control test, which needs two puppets.
+- ``aim`` then ``aim-range``: the aim test (``mapgen_puppet_measure_wall``: ``AIM_ROUNDS`` standing
+  rounds at each of the views of ``AIM_VIEWS``) and the aim-distance test.
+- ``fire-control`` then ``pickup``: the fire-control test, which needs two puppets.
 - ``grenade``: the grenade steps of each throwable of ``THROWABLES``: the throws, the cancels and the
   drop on death. A death try needs a teammate next to the body, so the run starts two puppets.
-- ``pickup``, on its own round server: the pickup and drop steps (``PICKUP_STEPS``)
+- ``pickup``: the pickup and drop steps (``PICKUP_STEPS``)
   of ``PICKUP_ITEMS``. A teammate puppet dies with each item, so the run also starts two puppets.
 
 The aim-distance test (``mapgen_puppet_measure_aim_range``) checks the brain's aim rule in the engine.
@@ -161,8 +161,8 @@ CLASS_SCALE = {"sniper": 1.4, "shotgun": 1.4}
 # The steps whose cost scales with the weapon class.
 SCALED_STEPS = (*RELOAD_STEPS, "slide")
 AIM_SECONDS = 131
-# Not yet measured: 5 walls of 60 shots half a game second apart, with reloads and settles.
-AIM_RANGE_SECONDS = 60
+# Measured: the play of the aim-distance run on a build-service engine check.
+AIM_RANGE_SECONDS = 110
 FIRE_CONTROL_SECONDS = 71
 # Measured: the play of the grenade run on a build-service engine check.
 GRENADE_SECONDS = 241
@@ -294,7 +294,7 @@ def weapon_seconds(weapon_class: str) -> float:
 def _split_measure_work(weapons: Mapping[str, str]) -> list[tuple[list[str], list[str]]]:
     """The ``(body steps, weapons)`` of each measurement lane, balanced by ``STEP_COST_SECONDS``.
 
-    The lane of the aim and fire-control runs is fixed work; the other lanes share the weapons and the
+    The fixed runs have their own lanes; the other lanes share the weapons and the
     body steps, longest first, each going to the lane with the least work so far (ties go to the lower
     lane). A body step goes only to a lane that has a weapon, because a run needs one.
     """
@@ -352,7 +352,6 @@ def plan(weapons: Mapping[str, str], slots: Mapping[str, tuple[int, int]] | None
         puppets=FIRE_CONTROL_PUPPETS,
         convars=(("mapgen_puppet_measure", "1"), ("mapgen_puppet_measure_fire_control", "1")),
     )
-    lanes.append([aim, aim_range, fire_control])
     grenade = EngineRun(
         name=GRENADE_RUN,
         puppets=GRENADE_PUPPETS,
@@ -375,10 +374,12 @@ def plan(weapons: Mapping[str, str], slots: Mapping[str, tuple[int, int]] | None
             ("mapgen_puppet_measure_pickup_carried", ",".join(PICKUP_CARRIED)),
         ),
     )
-    # The pickup run has its own round server: after the grenade run it would make that lane the
-    # longest of the check by far.
+    # The three fixed lanes carry the measured play times (aim 141 s and aim-distance 118 s, grenade 249 s,
+    # fire-control 78 s and pickup 195 s) in about equal parts; aim, aim-distance and fire-control on one
+    # server would be the longest lane of the check by far.
+    lanes.append([aim, aim_range])
     lanes.append([grenade])
-    lanes.append([pickup])
+    lanes.append([fire_control, pickup])
     return lanes
 
 

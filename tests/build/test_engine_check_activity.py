@@ -58,6 +58,7 @@ SERVER = """
     with open(plan["seen"], "a") as f:
         port = sys.argv[sys.argv.index("-port") + 1]
         seen = {"run": run, "cfg": cfg, "port": port, "plugin": plugin, "gamedata": gamedata, "offsets": offsets}
+        seen["at"] = time.time()
         seen["args"] = sys.argv[1:]
         f.write(json.dumps(seen) + "\\n")
     what = plan["runs"].get(run, [])
@@ -231,8 +232,8 @@ def test_every_run_plays_with_its_settings_and_the_results_hold_every_run(tmp_pa
         "measure-2",
         "aim",
         "aim-range",
-        "fire-control",
         "grenade",
+        "fire-control",
         "pickup",
     ]
     assert all(run.status == "ok" for run in result.runs)
@@ -271,10 +272,21 @@ def test_each_lane_plays_on_its_own_round_server(tmp_path: Path) -> None:
         "measure-2": "27016",
         "aim": "27017",
         "aim-range": "27017",
-        "fire-control": "27017",
         "grenade": "27018",
+        "fire-control": "27019",
         "pickup": "27019",
     }
+
+
+def test_the_lanes_start_without_waiting_for_each_other(tmp_path: Path) -> None:
+    pause = ["sleep:2.0"]
+    runs = {**RUNS, "measure-1": [*pause, *RUNS["measure-1"]], "measure-2": [*pause, *RUNS["measure-2"]]}
+    acts, _ = _setup(tmp_path, runs)
+    _check(acts)
+    starts = {entry["run"]: float(entry["at"]) for entry in _seen(tmp_path)}
+    assert abs(starts["measure-1"] - starts["measure-2"]) < 1.5
+    # The aim lane starts at the same time, not after a measurement run has ended.
+    assert abs(starts["aim"] - starts["measure-1"]) < 1.5
 
 
 def test_every_run_is_sped_up_to_timescale_4(tmp_path: Path) -> None:
