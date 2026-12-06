@@ -84,6 +84,7 @@ docs/design/
   phase-2.md               The design for phase 2: the map spec, the VMF and map-script writers, the build service.
   phase-3.md               The design for phase 3: the LLM generation loop, solvers, critics and bot telemetry.
   phase-4.md               The design for phase 4.
+  level-1-curriculum.md    The level-1 (skills) curriculum stages: policy, rewards, exams and dashboard fields.
   game-mechanics.md        Every game mechanic that changes a round, its source, and whether the simulator models it.
 
 docs/agents/               Instructions for the agents (not for people).
