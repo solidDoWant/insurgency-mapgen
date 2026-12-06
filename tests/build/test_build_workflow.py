@@ -252,7 +252,7 @@ def test_summary_json_is_versioned_and_byte_identical(tmp_path: Path) -> None:
     first = summary_json(summary)
     assert first == summary_json(summary)
     doc = json.loads(first)
-    assert doc["schema_version"] == 16
+    assert doc["schema_version"] == 17
     assert doc["failure"] == "leak"
     path = write_summary(summary, tmp_path / "build-X")
     assert path.read_text(encoding="utf-8") == first
@@ -330,6 +330,18 @@ def test_baseline_plays_the_stock_map_without_compile_or_nav_generation() -> Non
     play = scheduled(events, "baseline")
     assert play.start_to_close_timeout.ToTimedelta() == timedelta(minutes=2 * 15 + 30)
     assert play.retry_policy.maximum_attempts == 3
+
+
+def test_baseline_summary_carries_the_peak_memory_of_the_servers_and_the_pod() -> None:
+    played = PlaytestResult(
+        status="ok",
+        rounds=[OK_ROUND],
+        server_peak_rss_mib={"server-logs": 700.5, "server-logs-2": 650.0},
+        pod_peak_rss_mib=1900.0,
+    )
+    summary, _ = run_baseline(Fakes(baseline_results=[played]), rounds=2)
+    assert summary.server_peak_rss_mib == {"server-logs": 700.5, "server-logs-2": 650.0}
+    assert summary.pod_peak_rss_mib == 1900.0
 
 
 def test_baseline_summary_records_the_profile_and_the_rules_in_force() -> None:

@@ -652,6 +652,28 @@ def test_the_calibration_pod_asks_for_its_own_cpu_and_memory_and_the_others_keep
     assert sized["containers"][0]["resources"]["requests"] == {"cpu": "8", "memory": "12Gi"}
 
 
+def test_baseline_pods_use_baseline_resources_when_set_and_the_general_size_otherwise() -> None:
+    def resources(docs: list[dict[str, Any]], suffix: str) -> dict[str, Any]:
+        (container,) = scaled_job(docs, suffix)["spec"]["jobTargetRef"]["template"]["spec"]["containers"]
+        result: dict[str, Any] = container["resources"]
+        return result
+
+    plain = render_defaults("--set", "worker.keda.enabled=true")
+    assert resources(plain, "-baseline") == resources(plain, "")
+    sized = render_defaults(
+        "--set",
+        "worker.keda.enabled=true",
+        "--set",
+        "worker.baselineResources.cpu=6",
+        "--set",
+        "worker.baselineResources.memory=12Gi",
+    )
+    assert resources(sized, "-baseline") == {"requests": {"cpu": "6", "memory": "12Gi"}, "limits": {"memory": "12Gi"}}
+    assert resources(sized, "") == resources(plain, "")
+    assert resources(sized, "-engine-check") == resources(plain, "")
+    assert resources(sized, "-calibrate") == resources(plain, "-calibrate")
+
+
 def test_the_calibration_pod_clones_no_game_volume() -> None:
     spec = calibrate_pod()
     text = json.dumps(spec)

@@ -12,7 +12,7 @@ from typing import Literal
 
 from mapgen.build.rules import ServerRules
 
-SCHEMA_VERSION = 16
+SCHEMA_VERSION = 17
 BUILDER_TAG_ENV = "MAPGEN_BUILDER_TAG"
 TASK_QUEUE = "mapgen-build"
 # Baselines and engine checks run on their own queues, each served by its own worker group, so a
@@ -437,6 +437,10 @@ class PlaytestResult:
     theater: TheaterRecord | None = None
     # Why ``theater`` is ``None``, on one line.
     theater_error: str | None = None
+    # Baselines only: the peak resident memory (MiB) of each round server by log name (``server-logs``,
+    # ``server-logs-2``, ...), and of the whole pod; ``None`` when the cgroup file could not be read.
+    server_peak_rss_mib: dict[str, float] = field(default_factory=dict)
+    pod_peak_rss_mib: float | None = None
     started_epoch: float | None = None
     schema_version: int = SCHEMA_VERSION
 
@@ -477,6 +481,9 @@ class BuildSummary:
     fit_seconds: float | None = None
     peak_rss_mib: float | None = None
     cores: int | None = None
+    # Baselines only: the peak resident memory (MiB) of each round server by name, and of the whole pod.
+    server_peak_rss_mib: dict[str, float] = field(default_factory=dict)
+    pod_peak_rss_mib: float | None = None
     # Engine checks only: each round-server run, and whether the compiled fixture came from the cache.
     engine_runs: list[EngineRunResult] = field(default_factory=list)
     bsp_cached: bool | None = None

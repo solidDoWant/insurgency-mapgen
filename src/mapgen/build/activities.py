@@ -89,6 +89,8 @@ READY_WAIT_SECONDS = 600.0
 # How long the objective check waits for the round to run, and for each stage's objective.
 OBJECTIVE_START_SECONDS = 120.0
 OBJECTIVE_STAGE_SECONDS = 120.0
+# How often a round server's peak memory (the kernel's high-water mark) is read; an exited server keeps the last read.
+PEAK_SAMPLE_SECONDS = 1.0
 STOP_SECONDS = 30.0
 # The compiled measurement fixtures, by cache key, on the artifacts volume; build ids never start with a dot.
 ENGINE_BSP_CACHE = ".engine-bsp-cache"
@@ -134,6 +136,11 @@ class WorkerPaths:
     corpus: Path | None = None
     # Where the image keeps SourceMod and the project's plugins.
     sourcemod_home: Path = pt.SOURCEMOD_HOME
+    # The files that hold the pod's peak memory in bytes (cgroup v2, then v1); the first that reads is used.
+    cgroup_peak_files: tuple[Path, ...] = (
+        Path("/sys/fs/cgroup/memory.peak"),
+        Path("/sys/fs/cgroup/memory/memory.max_usage_in_bytes"),
+    )
     # The round length is in minutes; tests shorten it.
     seconds_per_minute: float = 60.0
 
@@ -276,6 +283,40 @@ async def _stop(process: asyncio.subprocess.Process) -> None:
             drain.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await drain
+
+
+def _process_peak_mib(pid: int) -> float | None:
+    """The peak resident memory of a process in MiB (the kernel's ``VmHWM``); ``None`` when it is gone."""
+    try:
+        for line in Path(f"/proc/{pid}/status").read_text(encoding="utf-8").splitlines():
+            if line.startswith("VmHWM:"):
+                return int(line.split()[1]) / 1024
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
+def _pod_peak_mib(files: tuple[Path, ...]) -> float | None:
+    """The pod's peak memory in MiB from the first cgroup file that reads; ``None`` when none does."""
+    for path in files:
+        try:
+            return int(path.read_text(encoding="utf-8").strip()) / (1024 * 1024)
+        except (OSError, ValueError):
+            continue
+    return None
+
+
+def _note_peak(pid: int, name: str, peaks: dict[str, float]) -> None:
+    """Keep the largest peak seen for ``name``; a process that is gone leaves the earlier value."""
+    peak = _process_peak_mib(pid)
+    if peak is not None:
+        peaks[name] = round(max(peak, peaks.get(name, 0.0)), 1)
+
+
+async def _watch_peak(pid: int, name: str, peaks: dict[str, float]) -> None:
+    while True:
+        _note_peak(pid, name, peaks)
+        await asyncio.sleep(PEAK_SAMPLE_SECONDS)
 
 
 async def _drain(stream: asyncio.StreamReader) -> None:
@@ -842,10 +883,12 @@ class BuildActivities:
             result.files += outcome.files
             result.errors += outcome.errors
             result.push_candidates += outcome.push_candidates
+            result.server_peak_rss_mib.update(outcome.server_peak_rss_mib)
             result.puppet_aim = result.puppet_aim or outcome.puppet_aim
             if result.status == "ok":
                 result.status = outcome.status
         result.objective_check = outcomes[0].objective_check
+        result.pod_peak_rss_mib = _pod_peak_mib(self.paths.cgroup_peak_files)
 
     async def _play_round(  # noqa: PLR0917
         self,
@@ -921,6 +964,8 @@ class BuildActivities:
         windows: list[tuple[float, float]] = []
         log_name = pt.round_file(pt.SERVER_LOG, number)
         console_name = pt.round_file(pt.ROUND_CONSOLE, number)
+        peak_name = pt.round_file(pt.ROUND_LOGS, number).removesuffix(".log")
+        watcher = asyncio.create_task(_watch_peak(server.pid, peak_name, result.server_peak_rss_mib))
         try:
             with (
                 (folder / log_name).open("w", encoding="utf-8") as log,
@@ -942,6 +987,8 @@ class BuildActivities:
                     windows=windows,
                 )
         finally:
+            watcher.cancel()
+            _note_peak(server.pid, peak_name, result.server_peak_rss_mib)
             await _stop(server)
         result.files.append(console_name)
         condebug = pt.console_log(root)

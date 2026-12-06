@@ -27,7 +27,7 @@ from temporalio.testing import ActivityEnvironment
 from mapgen.build import activities as act
 from mapgen.build import playtest as pt
 from mapgen.build import theater as th
-from mapgen.build.activities import BuildActivities, WorkerPaths, map_result
+from mapgen.build.activities import BuildActivities, WorkerPaths, _process_peak_mib, map_result
 from mapgen.build.compile_log import read_compile_log
 from mapgen.build.models import (
     BuildSummary,
@@ -1760,3 +1760,47 @@ def test_the_puppets_racks_logged_before_the_round_is_timed_count_in_its_summary
     result = play(acts, folder, request())
     assert result.status == "ok"
     assert result.rounds[0].puppet_racks == 3
+
+
+def test_baseline_records_the_peak_memory_of_each_round_server_and_of_the_pod(tmp_path: Path) -> None:
+    acts, _ = stock_setup(tmp_path)
+    cgroup = tmp_path / "memory.peak"
+    cgroup.write_text(str(1536 * 1024 * 1024))
+    acts.paths = replace(acts.paths, cgroup_peak_files=(tmp_path / "missing", cgroup))
+    req = stock_request()
+    req.rounds = 2
+    result: PlaytestResult = run(acts.baseline, req)
+    assert sorted(result.server_peak_rss_mib) == ["server-logs", "server-logs-2"]
+    # The stand-in may be read before it has loaded its interpreter, so only the type is fixed here.
+    assert all(isinstance(v, float) and v >= 0 for v in result.server_peak_rss_mib.values())
+    assert result.pod_peak_rss_mib == 1536.0
+
+
+def test_process_peak_memory_reads_the_kernel_high_water_mark_of_a_live_process() -> None:
+    assert (_process_peak_mib(os.getpid()) or 0) > 1
+    assert _process_peak_mib(2**22 + 1) is None
+
+
+def test_failed_baseline_carries_the_peaks_in_its_error_result(tmp_path: Path) -> None:
+    acts, _ = server_setup(tmp_path, {"round": [*bot_lines(6, 0), STUCK]})
+    maps = pt.maps_dir(tmp_path / "server")
+    maps.mkdir(parents=True)
+    for name in (f"{STOCK}.bsp", f"{STOCK}.nav"):
+        (maps / name).write_bytes(b"made-by-this-test")
+    cgroup = tmp_path / "memory.peak"
+    cgroup.write_text(str(1024 * 1024 * 1024))
+    acts.paths = replace(acts.paths, cgroup_peak_files=(cgroup,))
+    with pytest.raises(ApplicationError) as caught:
+        run(acts.baseline, stock_request())
+    assert caught.value.type == "bot_round_failed"
+    details = caught.value.details[0]
+    assert list(details["server_peak_rss_mib"]) == ["server-logs"]
+    assert details["server_peak_rss_mib"]["server-logs"] >= 0
+    assert details["pod_peak_rss_mib"] == 1024.0
+
+
+def test_pod_peak_is_none_when_no_cgroup_file_reads(tmp_path: Path) -> None:
+    acts, _ = stock_setup(tmp_path)
+    acts.paths = replace(acts.paths, cgroup_peak_files=(tmp_path / "missing",))
+    result: PlaytestResult = run(acts.baseline, stock_request())
+    assert result.pod_peak_rss_mib is None

@@ -345,6 +345,25 @@
             }
           }
         },
+        "baselineResources": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "cpu",
+            "memory"
+          ],
+          "properties": {
+            "cpu": {
+              "type": [
+                "string",
+                "number"
+              ]
+            },
+            "memory": {
+              "$ref": "#/definitions/name"
+            }
+          }
+        },
         "resources": {
           "type": "object",
           "additionalProperties": false,

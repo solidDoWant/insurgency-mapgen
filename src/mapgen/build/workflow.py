@@ -273,6 +273,8 @@ async def _play(activity: str, build: BuildInput, summary: BuildSummary) -> None
         replace(r, stuck_rate=stuck_rate(r), stuck_episode_rate=stuck_episode_rate(r)) for r in played.rounds
     ]
     summary.patch_version = played.patch_version
+    summary.server_peak_rss_mib = played.server_peak_rss_mib
+    summary.pod_peak_rss_mib = played.pod_peak_rss_mib
     if summary.kind == "baseline":
         summary.suspect_reasons = suspect_reasons(summary.rounds, build.round_minutes)
         summary.suspect = bool(summary.suspect_reasons)
