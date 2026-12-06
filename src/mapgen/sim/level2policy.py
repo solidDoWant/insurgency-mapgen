@@ -45,7 +45,7 @@ SYNCS: Final = GROUPS + 1
 HEAD_SIZES: Final = (GROUPS, SLOTS + 1, ROUTES + 1, POSTURES, DELAYS, SYNCS, UTILITIES, SLOTS + 1)
 HEAD_NAMES: Final = ("group", "area", "route", "posture", "delay", "sync", "utility", "utility_area")
 TOKEN: Final = 7
-CONTEXT: Final = 5 + len(KNOB_NAMES) + len(SETTING_NAMES)
+CONTEXT: Final = 6 + len(KNOB_NAMES) + len(SETTING_NAMES)
 _NEG: Final = -1e9
 
 
@@ -110,6 +110,7 @@ def features(obs: CommanderObs, limit: float) -> tuple[Any, Any]:
             (obs.stage_time / 300.0)[:, None],
             obs.objective_progress[:, None],
             obs.counterattack[:, None].astype(jnp.float32),
+            obs.side[:, None].astype(jnp.float32),
             obs.knobs / _KNOB_SCALES,
             obs.settings / _SETTING_SCALES,
         ],

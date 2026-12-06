@@ -13,8 +13,10 @@ the policy under test and for the scripted benchmark commander:
   the high end of its range, and each switch on and off.
 
 A cell is scored on objective success: the share of the map's objectives the attackers take, averaged over
-the rounds (and the share of rounds the attackers win). Nothing here names a tactic. How the commander plays
-is reported on the dashboard as information, and no pass depends on it.
+the rounds (and the share of rounds the attackers win). A stage with no objective is scored on the lives
+ratio instead: the enemy lives the attackers took divided by the own lives they lost.
+Nothing here names a tactic. How the commander plays is reported on the dashboard as information, and no
+pass depends on it.
 
 The stage shows learning when all of these hold (`pass_rules` lists them with the numbers):
 
@@ -147,13 +149,24 @@ def play_cell(
     """One cell on one map: the objective success and the win rate over the rounds."""
     tier, skill, settings = cell
     env = Level2Env(sim_map, config, seed, episode=_episode(config, tier, skill, settings, seed))
+    limit = math.inf if config.time_limit is None else config.time_limit
+    taken = lost = 0.0
+    while not env.done and env.time < limit - 1e-6:
+        env.step(commander)
+        credit = env.member_credit()
+        taken += float(np.sum(credit.kills[:, : config.attackers]))
+        lost += float(np.sum(credit.lost[:, : config.attackers]))
     if env._objectives == 0:
-        raise ExamError(f"stage {config.stage.name!r} has no objective on map {sim_map.map_name!r} to score")
-    env.play(commander, seconds=config.time_limit)
+        # A stage with no objective is scored on the lives ratio: enemy lives taken per own life lost.
+        ratio = taken / max(lost, 1.0)
+        return {"objective_success": 0.0, "win_rate": 0.0, "lives_ratio": ratio, "measure": ratio}
     done = np.asarray(env.batch.state["stages_done"], np.float64)
+    success = float(np.mean(done / env._objectives))
     return {
-        "objective_success": float(np.mean(done / env._objectives)),
+        "objective_success": success,
         "win_rate": float(np.mean(done >= env._objectives)),
+        "lives_ratio": taken / max(lost, 1.0),
+        "measure": success,
     }
 
 
@@ -163,12 +176,17 @@ def _results(
     out: dict[str, dict[str, float]] = {}
     for name, cell in cells(config).items():
         per_map = [play_cell(maps[m], config, commander_for(maps[m]), cell, seed) for m in sorted(maps)]
-        out[name] = {k: float(np.mean([p[k] for p in per_map])) for k in ("objective_success", "win_rate")}
+        out[name] = {
+            k: float(np.mean([p[k] for p in per_map]))
+            for k in ("objective_success", "win_rate", "lives_ratio", "measure")
+        }
     return out
 
 
 def _success(results: dict[str, dict[str, float]], name: str) -> float:
-    return results[name]["objective_success"]
+    """The cell's measure: the objective success, or the lives ratio on a stage with no objective."""
+    cell = results[name]
+    return cell["measure"] if "measure" in cell else cell["objective_success"]
 
 
 def pass_rules(
@@ -313,3 +331,80 @@ __all__ = [
     "tier_knobs",
     "write",
 ]
+
+
+DEFEND_SCHEMA_NAME: Final = "level2_defend_exam"
+DEFEND_RESULTS_NAME: Final = "level2_defend_exam.json"
+# The defenders pass when the objectives the attackers take fall to this share of the scripted defenders'.
+DEFEND_MARGIN: Final = 0.9
+
+
+def play_defend_cell(  # noqa: PLR0917
+    sim_map: SimMap,
+    config: Level2Config,
+    defenders: CommanderPolicy,
+    attackers: CommanderPolicy,
+    cell: tuple[str, str, GameSettings],
+    seed: int,
+) -> float:
+    """One cell on one map: the share of the objectives the scripted attackers take against `defenders`."""
+    tier, skill, settings = cell
+    config = replace(config, learner="defend", opponent_commanded=True)
+    env = Level2Env(sim_map, config, seed, episode=_episode(config, tier, skill, settings, seed))
+    limit = math.inf if config.time_limit is None else config.time_limit
+    while not env.done and env.time < limit - 1e-6:
+        env.step(defenders, attackers)
+    if env._objectives == 0:
+        raise ExamError(f"stage {config.stage.name!r} has no objective on map {sim_map.map_name!r} to score")
+    return float(np.mean(np.asarray(env.batch.state["stages_done"], np.float64) / env._objectives))
+
+
+def run_defend(
+    policy_for: Callable[[SimMap], CommanderPolicy],
+    benchmark_for: Callable[[SimMap], CommanderPolicy],
+    attackers_for: Callable[[SimMap], CommanderPolicy],
+    *,
+    maps: Mapping[str, SimMap],
+    stage_index: int = 2,
+    rounds: int = DEFAULT_ROUNDS,
+    seconds: float = DEFAULT_SECONDS,
+    seed: int = EXAM_SEED,
+    config: Level2Config | None = None,
+) -> dict[str, Any]:
+    """The defend exam: the objectives the scripted attackers take per round against the policy's defenders
+    and against the scripted defenders, on the cross cells of the hold-out maps. Lower is better."""
+    if not maps:
+        raise ExamError("the exam needs at least one hold-out map")
+    config = replace(config or Level2Config(stage=LEVEL2_STAGES[stage_index]), rounds=rounds, time_limit=seconds)
+    cross = {n: c for n, c in cells(config).items() if n.startswith("cross/")}
+    results: dict[str, dict[str, float]] = {"policy": {}, "benchmark": {}}
+    for name, cell in cross.items():
+        for who, build in (("policy", policy_for), ("benchmark", benchmark_for)):
+            taken = [
+                play_defend_cell(maps[m], config, build(maps[m]), attackers_for(maps[m]), cell, seed)
+                for m in sorted(maps)
+            ]
+            results[who][name] = float(np.mean(taken))
+    policy = float(np.mean(list(results["policy"].values())))
+    benchmark = float(np.mean(list(results["benchmark"].values())))
+    passed = policy <= DEFEND_MARGIN * benchmark + 1e-9
+    return {
+        "schema": DEFEND_SCHEMA_NAME,
+        "schema_version": SCHEMA_VERSION,
+        "stage": config.stage.name,
+        "seed": seed,
+        "rounds": rounds,
+        "seconds": seconds,
+        "maps": sorted(maps),
+        "results": results,
+        "mean": {"policy": policy, "benchmark": benchmark},
+        "rules": {"defends_better_than_benchmark": passed},
+        "passed": passed,
+    }
+
+
+def write_defend(report: dict[str, Any], run_dir: Path) -> Path:
+    path = run_dir / "exams" / DEFEND_RESULTS_NAME
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(report_bytes(report))
+    return path
