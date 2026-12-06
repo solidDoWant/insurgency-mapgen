@@ -2,7 +2,7 @@
 
 The builder image installs MetaMod:Source and SourceMod (both GPL, neither is game content) for the 32-bit Linux round server, and the project plugin `mapgen_telemetry`. The versions are the `MMSOURCE_BUILD` and `SOURCEMOD_BUILD` arguments of `../Dockerfile`. `SHA256SUMS` holds the checksum of each download; the image build stops if one does not match. To move to a newer version, change the argument and the sum together.
 
-The image build compiles `mapgen_telemetry.sp` and `mapgen_director.sp`, which both include `mapgen_cache.inc`, and `mapgen_puppet.sp`, which includes `mapgen_measure.inc`, `mapgen_bullet.inc`, `mapgen_fire_control.inc`, `mapgen_seating.inc` (making the puppets and seating them on a team and in a squad slot), `mapgen_drive.inc` (the per-tick user command and `OnPlayerRunCmd`) and `mapgen_door_state.inc` (the states of the doors and windows, the use press and the `door` lines), with the 64-bit `spcomp64` that ships in the SourceMod archive. The worker copies the addons into the server clone before it starts a round (`mapgen.build.playtest.install_sourcemod`).
+The image build compiles `mapgen_telemetry.sp` and `mapgen_director.sp`, which both include `mapgen_cache.inc`, and `mapgen_puppet.sp`, which includes `mapgen_measure.inc` (with `mapgen_ladder.inc` for the ladder and crouch tries), `mapgen_bullet.inc`, `mapgen_fire_control.inc`, `mapgen_seating.inc` (making the puppets and seating them on a team and in a squad slot), `mapgen_drive.inc` (the per-tick user command and `OnPlayerRunCmd`) and `mapgen_door_state.inc` (the states of the doors and windows, the use press and the `door` lines), with the 64-bit `spcomp64` that ships in the SourceMod archive. The worker copies the addons into the server clone before it starts a round (`mapgen.build.playtest.install_sourcemod`).
 
 ## Log lines
 
@@ -251,6 +251,15 @@ The damage tries measure the health that one bullet takes from a player. They ne
 5. The plugin goes to the next hit group after a hit on the planned group, or after 8 bullets.
 
 The target is a teammate, so the plugin turns on `mp_friendlyfire` for the damage tries and sets it back after them. It does not change `mp_friendlyfire_damage`. The `measure_damage_setup uid=U friendlyfire=F friendlyfire_damage=S` line gives both values when the damage tries start, and the reader ignores it. A weapon fires more rounds in a try than some magazines hold. When the magazine is empty, the plugin fills it again at once, as the aim-distance test does.
+
+### Ladder and crouch tries
+
+The code of these tries is in `mapgen_ladder.inc`. The ladder of `fixture_measure` has the station `measure_ladder_foot` on the floor in front of it and `measure_ladder_top` on the platform behind its top. The player is on the ladder when its move type is `MOVETYPE_LADDER`. Each try writes one line ([puppet protocol](../../../docs/dev/puppet-protocol.md#measurement-lines)).
+
+- `ladder`: 3 tries up and 3 tries down. An up try starts at the foot, looks 45 degrees up and walks forward until it stands on the platform. A down try starts at the top, looks 45 degrees down and walks forward onto the ladder. When the down climb stops moving for 0.5 seconds, the feet are on the floor, and the puppet steps back off the ladder. The last try of each direction stops 64 units along the climb. It holds the aim input for 1 second, then taps fire once and counts the rounds that left the clip. The player is in iron sights when bit `0x1` of `m_iPlayerFlags` is set: `CINSWeapon::InIronsights` reads this bit. The time of this stop is not part of the climb time.
+- `ladder_exit`: 2 tries with jump and 2 tries with crouch. The puppet climbs 64 units from the foot and stops. Then it presses jump for one command, or holds crouch. For 2 seconds, the plugin records whether the player leaves the ladder and the fastest fall.
+- `crouch`: 3 tries. The puppet holds crouch at `measure_ladder_foot`. After 1 second in the crouched stance, the plugin reads the eye height.
+- `crouch_gap`: each lane of the low gaps has the station `measure_gap_<height>` west of the block and `measure_gap_<height>_far` east of it. For each stance (standing, crouched, prone), the tries go from the highest gap to the lowest. The puppet settles in the stance and moves forward. It passed when it comes within 16 units of the far point. The gap blocked it when it moves less than 1 unit in 1.5 seconds. After the first gap that blocks a stance, the plugin skips the lower gaps of that stance, because they block it too.
 
 ### Pickup and drop tries
 
