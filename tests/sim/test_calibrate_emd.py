@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-import subprocess
-import sys
-import textwrap
 import threading
 import time
 from typing import Any
 
 import numpy as np
+import ot
 import pytest
 from scipy.stats import wasserstein_distance_nd
 
@@ -116,21 +114,21 @@ def test_maps_are_removed_once_measured() -> None:
     assert sorted(fit) == ["a", "b"]
 
 
-def test_large_grids_stay_within_a_memory_bound() -> None:
-    """900 cells each side: the linear program of scipy needs about a gigabyte here."""
-    code = textwrap.dedent(
-        """
-        import json, resource
-        import numpy as np
-        from mapgen.sim.calibrate import _emd_2d
-        rng = np.random.default_rng(1)
-        a = rng.integers(0, 45, (900, 2)).astype(float) * 64
-        b = rng.integers(0, 45, (900, 2)).astype(float) * 64
-        wa, wb = rng.integers(1, 50, 900).astype(float), rng.integers(1, 50, 900).astype(float)
-        _emd_2d(a, b, wa, wb)
-        print(json.dumps(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss))
-        """
-    )
-    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout
-    peak_kib = float(out)
-    assert peak_kib / 1024 < 700
+def test_large_grids_hand_the_solver_only_the_pair_cost_matrix(monkeypatch: pytest.MonkeyPatch) -> None:
+    """900 cells each side: the linear program of scipy builds a constraint matrix of about a gigabyte. The
+    network simplex gets the two weight vectors and one cost matrix of 8 bytes a pair, nothing larger."""
+    real = ot.emd2
+    seen: list[list[int]] = []
+
+    def spy(*args: Any, **kwargs: Any) -> Any:
+        seen.append([int(np.asarray(x).nbytes) for x in args if isinstance(x, np.ndarray)])
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(ot, "emd2", spy)
+    rng = np.random.default_rng(1)
+    a = rng.integers(0, 45, (900, 2)).astype(float) * 64
+    b = rng.integers(0, 45, (900, 2)).astype(float) * 64
+    wa, wb = rng.integers(1, 50, 900).astype(float), rng.integers(1, 50, 900).astype(float)
+    assert _emd_2d(a, b, wa, wb) is not None
+    assert len(seen) == 1
+    assert sorted(seen[0]) == [900 * 8, 900 * 8, 900 * 900 * 8]
