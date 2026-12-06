@@ -20,9 +20,9 @@
 //   throwable whose entity the game merges into the inventory, when its reserve of the item's ammo type
 //   rose. The line gives the time from the press, whether the held weapon left the puppet, the slot, the
 //   clip and the reserve the pickup added.
-// - pickup_load: the puppet holds nothing and carries only the magazines of one firearm: the plugin gives
-//   that firearm, fills its reserve and magazines as a reload try does, and removes the firearm. The
-//   puppet then picks the dropped item up from MEASURE_PICKUP_LOAD_DISTANCE, draws it and presses reload.
+// - pickup_load: the puppet holds only one firearm, the carried one, with its reserve and magazines
+//   filled as a reload try fills them. The puppet then picks the dropped item up (which swaps the carried
+//   firearm out) from MEASURE_PICKUP_LOAD_DISTANCE, draws it and presses reload.
 //   A carried magazine loaded when the clip rose within MEASURE_PICKUP_LOAD_SECONDS.
 // - drop_life: the puppet stays at the station and the plugin watches the dropped item for
 //   MEASURE_PICKUP_LIFE_WATCH game seconds. It lasted until the entity is gone or has an owner.
@@ -468,8 +468,9 @@ void PickupAct(int client, int &buttons, float now, const char[] map, int uid)
     PickupLoadAct(client, buttons, now, map, uid);
 }
 
-// Gives a load try's puppet the magazines of its carried firearm only: gives the firearm, fills its
-// reserve and magazines as a reload try does, then removes the firearm.
+// Gives a load try's puppet the magazines of its carried firearm only: gives the firearm and fills its
+// reserve and magazines as a reload try does. The puppet keeps holding it, and the pickup swaps it out as
+// a player's would: removing it from the plugin loses its magazines.
 bool PickupCarry(int client, int t)
 {
     int carried = PickupGive(client, g_tryCarried[t]);
@@ -481,8 +482,6 @@ bool PickupCarry(int client, int t)
     }
     MeasureFillReserve(client, carried);
     MeasureAddMagazines(client, carried, false);
-    RemovePlayerItem(client, carried);
-    AcceptEntityInput(carried, "Kill");
     return true;
 }
 
