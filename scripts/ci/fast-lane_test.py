@@ -42,7 +42,18 @@ def run(stage: str, *, selection: str = "tests/ci", cached: bool = False) -> sub
 
 class FastLane(unittest.TestCase):
     def test_a_stage_that_exists_for_size_is_skipped(self) -> None:
-        for stage in ("sim", "sim-2", "sim-3", "sim-4", "sim-slow", "sim-slow-2", "sim-pipeline", "solve", "scripts"):
+        for stage in (
+            "sim",
+            "sim-2",
+            "sim-3",
+            "sim-4",
+            "sim-5",
+            "sim-slow",
+            "sim-slow-2",
+            "sim-pipeline",
+            "solve",
+            "scripts",
+        ):
             result = run(stage)
             self.assertEqual(result.returncode, 0)
             self.assertNotIn("FULL-RAN", result.stdout)
