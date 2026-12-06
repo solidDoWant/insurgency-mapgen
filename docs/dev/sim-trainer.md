@@ -106,7 +106,7 @@ A micro-map has no height, no stairs, no ladders and no cover. `mapgen.sim.regio
 
 The environment plays regions when `Level0Config.region_sources` is set. A hit needs the target in sight in the region's `visible` matrix. With `vertical_targets`, the target starts at least 48 units above or below the bot when the region has such an area.
 
-In the trainer, set `corpus` in `config.yaml` to the corpus folder (and `region_count`, default 64). The behaviour-cloning warm-up (steps 1 to `bc_steps`) plays micro-maps. The PPO steps play training regions. The exams play training regions and held-out regions. Without `corpus`, every step plays micro-maps. The run steps do not change, except that the config names the corpus.
+In the trainer, set `corpus` in `config.yaml` to the corpus folder (and `region_count`, default 64; `region_maps` limits the stock maps, at least one held-out and one training map). The behaviour-cloning warm-up (steps 1 to `bc_steps`) plays micro-maps. The PPO steps play training regions. The exams play training regions and held-out regions. Without `corpus`, every step plays micro-maps. The run steps do not change, except that the config names the corpus.
 
 ## The level-0 exam
 

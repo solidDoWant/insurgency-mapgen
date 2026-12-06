@@ -10,6 +10,7 @@ import pytest
 from mapgen.sim.curriculum import LEVEL0_MOVEMENT
 from mapgen.sim.curriculum_trainer import CurriculumTrainer
 from mapgen.sim.movementstage import MovementEnvironment
+from mapgen.sim.regions import STOCK_MAPS, held_out_maps
 from mapgen.sim.trainer import TrainConfig
 
 SMOKE = TrainConfig(
@@ -40,7 +41,11 @@ def test_a_different_seed_gives_other_bytes(tmp_path: Path) -> None:
 
 @pytest.mark.corpus
 def test_the_smoke_run_on_stock_regions_runs_and_gives_every_terrain_exam(corpus_dir: Path, tmp_path: Path) -> None:
-    config = SMOKE.model_copy(update={"corpus": str(corpus_dir), "region_count": 16, "exam_episodes": 32})
+    held = sorted(held_out_maps())[0]
+    trained = sorted(set(STOCK_MAPS) - held_out_maps())[0]
+    config = SMOKE.model_copy(
+        update={"corpus": str(corpus_dir), "region_maps": (held, trained), "region_count": 16, "exam_episodes": 32}
+    )
     files = _run(tmp_path / "a", config)
     assert "reach_rate_stairs" in files["exams.json"].decode()
     assert (tmp_path / "a" / "stages.json").exists()
