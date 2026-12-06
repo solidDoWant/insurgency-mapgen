@@ -75,7 +75,7 @@ An engine check plays the measurement map `fixture_measure` with the measurement
 
 - `fixture_measure.vmf` and `fixture_measure.txt`: the files in `tests/fixtures/src/`.
 - `options.json`: `{"map_name": "fixture_measure", "weapons": {...}}`. `weapons` is the `weapons` table of `tests/fixtures/engine_golden.json`: 1 to 8 weapon classnames, each with its weapon class.
-- Optionally, the source of the puppet plugin, at most 16 files under `plugin/`: `plugin/NAME.sp`, `plugin/NAME.inc` and `plugin/NAME.games.txt`. `NAME` has only letters, digits and `_`. The files must include `plugin/mapgen_puppet.sp`. The check then compiles this source and runs it in place of the plugin in the builder image ([the engine check](engine-check.md#test-the-plugin-of-your-branch)).
+- Optionally, the source of the puppet plugin, at most 24 files under `plugin/`: `plugin/NAME.sp`, `plugin/NAME.inc` and `plugin/NAME.games.txt`. `NAME` has only letters, digits and `_`. The files must include `plugin/mapgen_puppet.sp`. The check then compiles this source and runs it in place of the plugin in the builder image ([the engine check](engine-check.md#test-the-plugin-of-your-branch)).
 
 The gateway refuses these uploads with 400 and stores nothing: another map name, a weapon table that the check cannot plan, any other key, any other file, a compiled plugin or extension (`.smx`, `.so`), and a plugin file that holds a zero byte. If the upload is good, the gateway writes `request.json` with `"kind": "engine_check"` (and `plugin_sha256` when the tar has plugin source), starts the `EngineCheck` workflow and returns 202 with the same JSON as `POST /builds`.
 
