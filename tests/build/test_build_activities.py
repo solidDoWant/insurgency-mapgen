@@ -1760,3 +1760,41 @@ def test_the_puppets_racks_logged_before_the_round_is_timed_count_in_its_summary
     result = play(acts, folder, request())
     assert result.status == "ok"
     assert result.rounds[0].puppet_racks == 3
+
+
+def test_baseline_records_the_peak_memory_of_each_round_server_and_of_the_pod(tmp_path: Path) -> None:
+    acts, _ = stock_setup(tmp_path)
+    cgroup = tmp_path / "memory.peak"
+    cgroup.write_text(str(1536 * 1024 * 1024))
+    acts.paths = replace(acts.paths, cgroup_peak_files=(tmp_path / "missing", cgroup))
+    req = stock_request()
+    req.rounds = 2
+    result: PlaytestResult = run(acts.baseline, req)
+    assert sorted(result.server_peak_rss_mib) == ["server-logs", "server-logs-2"]
+    assert all(isinstance(v, float) and v > 0 for v in result.server_peak_rss_mib.values())
+    assert result.pod_peak_rss_mib == 1536.0
+
+
+def test_failed_baseline_carries_the_peaks_in_its_error_result(tmp_path: Path) -> None:
+    acts, _ = server_setup(tmp_path, {"round": [*bot_lines(6, 0), STUCK]})
+    maps = pt.maps_dir(tmp_path / "server")
+    maps.mkdir(parents=True)
+    for name in (f"{STOCK}.bsp", f"{STOCK}.nav"):
+        (maps / name).write_bytes(b"made-by-this-test")
+    cgroup = tmp_path / "memory.peak"
+    cgroup.write_text(str(1024 * 1024 * 1024))
+    acts.paths = replace(acts.paths, cgroup_peak_files=(cgroup,))
+    with pytest.raises(ApplicationError) as caught:
+        run(acts.baseline, stock_request())
+    assert caught.value.type == "bot_round_failed"
+    details = caught.value.details[0]
+    assert list(details["server_peak_rss_mib"]) == ["server-logs"]
+    assert details["server_peak_rss_mib"]["server-logs"] > 0
+    assert details["pod_peak_rss_mib"] == 1024.0
+
+
+def test_pod_peak_is_none_when_no_cgroup_file_reads(tmp_path: Path) -> None:
+    acts, _ = stock_setup(tmp_path)
+    acts.paths = replace(acts.paths, cgroup_peak_files=(tmp_path / "missing",))
+    result: PlaytestResult = run(acts.baseline, stock_request())
+    assert result.pod_peak_rss_mib is None
