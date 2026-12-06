@@ -186,6 +186,7 @@ STEP_NAMES = (
     "pickup_load",
     "drop_life",
     "drop_limit",
+    "damage",
 )
 STEP_STATUSES = ("failed", "ok", "skipped")
 # The order of the steps in the document: by name, then weapon; the other fields only break ties.
@@ -881,7 +882,8 @@ OBSTACLE_KINDS = ("door", "door_shot", "breakable")
 # The pickup and drop lines name firearms and throwables, so they need no weapon class.
 PICKUP_KINDS = ("pickup", "pickup_load", "drop_life", "drop_limit")
 # A breakable step can break its target with blast damage, which the weapon class table does not list.
-_UNCLASSED_STEPS = (*GRENADE_STEPS, "breakable", *PICKUP_KINDS)
+# A damage step fires a weapon for its ammo type, which can be any firearm of a kit.
+_UNCLASSED_STEPS = (*GRENADE_STEPS, "breakable", *PICKUP_KINDS, "damage")
 # The weapon slots of a player's inventory, numbered from 0.
 MAX_SLOT = 5
 # The most items one drop_limit try drops.

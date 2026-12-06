@@ -1,0 +1,103 @@
+"""The damage tries of the measurement puppet: the lines they log read as the reader's rows, the tries aim
+at the hit groups the reader names, at the target stations of the fixture, and the image ships them."""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+from mapgen.build.measure import read_measurements
+from mapgen.build.measure_damage import HIT_GROUPS
+
+ROOT = Path(__file__).resolve().parents[2]
+SOURCEMOD = ROOT / "images" / "builder" / "sourcemod"
+FIXTURES = ROOT / "tests" / "fixtures" / "src"
+
+
+def _source() -> str:
+    return (SOURCEMOD / "mapgen_damage.inc").read_text()
+
+
+def _format() -> str:
+    formats = re.findall(r'LogToGame\("(mapgen_puppet measure damage [^"]*)"', _source())
+    assert len(formats) == 1
+    return str(formats[0])
+
+
+def _array(name: str) -> list[str]:
+    match = re.search(rf"{name}\[[^\]]*\](?:\[\])? = \{{([^;]*)\}};", _source())
+    assert match is not None, name
+    return re.findall(r'"?([\w.-]+)"?', match.group(1))
+
+
+def test_the_plugin_s_damage_lines_read_as_the_reader_s_rows_with_a_mismatch_left_out() -> None:
+    line = _format()
+    lines = [
+        line % ("fixture_measure", 7, "weapon_akm", "762x38_box", "none", "chest", "chest", 300, 60),
+        line % ("fixture_measure", 7, "weapon_akm", "762x38_box", "none", "chest", "chest", 300, 62),
+        line % ("fixture_measure", 7, "weapon_akm", "762x38_box", "none", "chest", "stomach", 300, 50),
+        line % ("fixture_measure", 7, "weapon_akm", "762x38_box", "sec_light_armor", "head", "head", 3000, 100),
+        "mapgen_puppet measure step map=fixture_measure uid=7 name=damage weapon=weapon_akm status=ok reason=none"
+        " tries=2 failed=0",
+    ]
+    document = read_measurements(lines, {})
+    rows = document["damage"]
+    assert isinstance(rows, list)
+    picked = [(r["armour"], r["hitgroup"], r["distance"], r["tries"], r["mismatches"], r["lost"]) for r in rows]
+    assert picked == [("none", "chest", 300.0, 2, 1, 61.0), ("sec_light_armor", "head", 3000.0, 1, 0, 100.0)]
+    assert document["steps"] == [
+        {"name": "damage", "weapon": "weapon_akm", "status": "ok", "reason": None, "tries": 2, "failed": 0}
+    ]
+
+
+def test_each_planned_hit_group_is_a_reader_group_with_the_game_s_hit_group_number() -> None:
+    names = _array("MEASURE_DAMAGE_GROUP_NAMES")
+    ids = [int(i) for i in _array("MEASURE_DAMAGE_GROUP_IDS")]
+    assert sorted(names) == sorted(HIT_GROUPS)
+    # The game's numbers (insurgencydy.inc in tug2): 1 head, 2 chest, 3 stomach, 4 and 5 the left and
+    # right arm, 6 and 7 the left and right leg.
+    game = {"head": 1, "chest": 2, "stomach": 3, "leftarm": 4, "rightarm": 5, "leftleg": 6, "rightleg": 7}
+    assert dict(zip(names, ids, strict=True)) == game
+
+
+def test_the_tries_shoot_from_the_fixture_s_stations_at_300_and_3000_units() -> None:
+    distances = [int(d) for d in _array("MEASURE_DAMAGE_DISTANCE")]
+    assert distances == [300, 3000]
+    fixture = (FIXTURES / "fixture_measure.vmf").read_text()
+    for name in ("measure_damage_target", *(f"measure_damage_{d}" for d in distances)):
+        assert f'"targetname" "{name}"' in fixture
+    source = _source()
+    assert 'MeasureStation("measure_damage_target", g_damageTarget)' in source
+    assert 'Format(station, sizeof(station), "measure_damage_%d", MEASURE_DAMAGE_DISTANCE[d]);' in source
+
+
+def test_the_target_s_health_and_armour_are_reset_for_each_bullet_and_each_try() -> None:
+    source = _source()
+    act = source[source.index("void DamageAct(") : source.index("void DamageHurt(")]
+    # Each bullet starts from the same raised health, so no bullet kills the target.
+    shot = act[act.index("if (!triggerDown && WeaponReady(weapon)") :]
+    assert shot.index("SetEntityHealth(g_damageVictim, MEASURE_DAMAGE_HEALTH);") < shot.index("buttons |= INS_ATTACK1;")
+    # Each try takes all gear off before it puts on its own armour, and checks that it holds.
+    target = source[source.index("bool DamageSetTarget(") : source.index("void DamagePlaceTarget(")]
+    order = ["SDKCall(g_removeAllGear, g_damageVictim);", '"give_gear %s"', "DamageWearsGear(g_damageVictim)"]
+    assert [target.index(step) for step in order] == sorted(target.index(step) for step in order)
+    gamedata = (SOURCEMOD / "mapgen_director.games.txt").read_text()
+    assert '"linux"\t\t"@_ZN10CINSPlayer13RemoveAllGearEv"' in gamedata
+
+
+def test_the_line_caps_the_loss_at_the_spawn_health_and_names_the_traced_group() -> None:
+    hurt = _source()[_source().index("void DamageHurt(") :]
+    assert "#define MEASURE_DAMAGE_SPAWN_HEALTH 100\n" in _source()
+    assert "if (lost > MEASURE_DAMAGE_SPAWN_HEALTH)" in hurt
+    assert "MEASURE_DAMAGE_GROUP_NAMES[g_damageGroup],\n        MEASURE_DAMAGE_GROUP_NAMES[traced]" in hurt
+
+
+def test_the_image_and_the_measurement_puppet_ship_the_damage_tries() -> None:
+    puppet = (SOURCEMOD / "mapgen_puppet.sp").read_text()
+    assert '#include "mapgen_damage.inc"' in puppet
+    assert 'DamageHurt(victim, attacker, event.GetInt("hitgroup"));' in puppet
+    assert "images/builder/sourcemod/mapgen_damage.inc" in (ROOT / "images" / "builder" / "Dockerfile").read_text()
+    assert "!images/builder/sourcemod/mapgen_damage.inc" in (ROOT / ".dockerignore").read_text().splitlines()
+    measure = (SOURCEMOD / "mapgen_measure.inc").read_text()
+    assert '"drop_limit", "damage"};' in measure
+    assert "        DamageAddTries();\n" in measure
