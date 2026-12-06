@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import itertools
 from collections.abc import Collection, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final
 
@@ -72,6 +72,8 @@ class Region:
     centers: npt.NDArray[np.float32]
     neighbors: tuple[tuple[int, ...], ...]
     visible: npt.NDArray[np.bool_]
+    # The movement kind (walk, jump, drop or ladder) of each edge, by pair of local area indices, both orders.
+    edge_kinds: Mapping[tuple[int, int], str] = field(default_factory=dict)
 
     @property
     def name(self) -> str:
@@ -142,7 +144,13 @@ def _region(source: RegionSource, name: str, anchor: int, radius: float, max_are
     visible = np.eye(len(ids), dtype=np.bool_)
     for (i, j), seen in zip(itertools.combinations(range(len(ids)), 2), source.sees(pairs), strict=True):
         visible[i, j] = visible[j, i] = seen
-    return Region(name, anchor, ids, centers, neighbors, visible)
+    kinds: dict[tuple[int, int], str] = {}
+    for a, b, data in graph.subgraph(chosen).edges(data=True):
+        if a in local and b in local:
+            for pair in ((local[a], local[b]), (local[b], local[a])):
+                if kinds.get(pair, "walk") == "walk":
+                    kinds[pair] = data.get("kind", "walk")
+    return Region(name, anchor, ids, centers, neighbors, visible, kinds)
 
 
 def sample_regions(

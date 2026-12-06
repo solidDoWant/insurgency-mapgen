@@ -78,7 +78,7 @@ Both bots move and aim through `jaxmotor.motor_step`. The played rounds do not c
 | `episode_seconds`, `dt` | 5.0, 0.1 | Episode length and step, in game seconds. |
 | `map_sizes`, `map_seeds` | corridor and corner 4, 8, 16; rooms 2, 3; 4 seeds | The micro-maps. |
 | `knob_ranges` | reaction time 0.15 to 0.6 s; aim spread 0.5 to 4 degrees; tracking lag 0.05 to 0.3 s; decision noise 0 to 0.2 s | The ranges of the knobs, sampled per episode. |
-| `reward_weights` | `path_error` 0.01, `hit` 1.0 | Reward per step: minus the weight times the path error, plus the weight for a hit. |
+| `reward_weights` | `path_error` 0.01, `hit` 1.0 | Reward per step: minus the weight times the path error, plus the weight for a hit. It may also name `goal` (plus, on the step the bot first reaches the goal), `time` (minus, per second before it has) and `fall` (minus, per step the bot is far below the route). They default to 0. |
 | `stage` | `LEVEL0_STAGE` | The feature switches: no respawns, counterattacks, objectives or teammates. |
 
 The policy sees its own knobs in `Observation.knobs`. Decision noise holds the policy's intent back by 0 to `decision_noise` seconds, with a new draw at each step. The applied intent never goes back to an older one. The stage removes the level-0 primitives (pie corner, peek, strafe and shoot) and nav-area moves from every intent, because it does not teach them.
@@ -107,7 +107,7 @@ A micro-map has no height, no stairs, no ladders and no cover. `mapgen.sim.regio
 
 The environment plays regions when `Level0Config.region_sources` is set. A hit needs the target in sight in the region's `visible` matrix. With `vertical_targets`, the target starts at least 48 units above or below the bot when the region has such an area.
 
-In the trainer, set `corpus` in `config.yaml` to the corpus folder (and `region_count`, default 64). The behaviour-cloning warm-up (steps 1 to `bc_steps`) plays micro-maps. The PPO steps play training regions. The exams play training regions and held-out regions. Without `corpus`, every step plays micro-maps. The run steps do not change, except that the config names the corpus.
+In the trainer, set `corpus` in `config.yaml` to the corpus folder (and `region_count`, default 64; `region_maps` limits the stock maps, at least one held-out and one training map). The behaviour-cloning warm-up (steps 1 to `bc_steps`) plays micro-maps. The PPO steps play training regions. The exams play training regions and held-out regions. Without `corpus`, every step plays micro-maps. The run steps do not change, except that the config names the corpus.
 
 ## The level-0 exam
 
@@ -121,6 +121,23 @@ The stage passes when all of these are true:
 - `inference_p99_ms`, from `mapgen sim infer-bench` on the checkpoint, is under 2 ms.
 
 The results are deterministic JSON (`level0_exam`, with a schema version). `write` puts them in the run folder as `level0_exam.json`. `card_lines` gives the progress card lines, for example "aim: hits 62% of moving targets at human reaction times, was 31%".
+
+## The movement sub-stage and its exam
+
+The first level-0 sub-stage trains movement alone. Set `stage: movement` in `config.yaml`, or run it in the curriculum with `mapgen.sim.movementstage.MovementEnvironment` (the `StageEnvironment` of this stage). The reward counts four outcomes and no hit (`curriculum.MOVEMENT_REWARD`): minus 0.01 for each unit from the route's point of that moment (path progress), plus 5 on the step the bot first reaches the goal, minus 0.5 for each second before it has, and minus 2 for each step it is fallen. The exam spread of each metric is the change in the hold-out score when the same policy sits the exam with another seed. The warm-up steps play flat micro-maps. The PPO steps play regions of the stock maps, so the bot meets stairs, slopes, ladders and drops.
+
+At each checkpoint the exam adds the numbers of `mapgen.sim.movementexam` to `exams.json`, for the policy and for the scripted mover. It plays regions of the held-out maps, with every skill knob at the middle of its range. Each episode has a goal, the point of the route that the scripted mover reaches after 80% of the episode. The episode reaches the goal when the bot comes within 48 units of it. Its time is the first such moment, or the whole episode if it never gets there. A fall is a step where the bot is more than 96 units below the route.
+
+Each episode has a terrain kind: the hardest kind on its route, in the order ladder, drop, stairs, slope, flat. A walk edge is flat if it rises less than 4 units, a slope if it rises less than half a unit per unit walked, and stairs above that. Jump edges count as stairs. The exam reports `reach_rate_<kind>`, `time_<kind>`, `fall_rate_<kind>` and `episodes_<kind>` for each kind.
+
+The stage passes (`level0-1-movement` in `mapgen.sim.curriculum`) when, for each of the five kinds, on the hold-out regions:
+
+- the reach rate is at most 0.05 below the scripted mover's;
+- the mean time is at most 0.25 s above the scripted mover's;
+- the fall rate is at most 0.05 above the scripted mover's;
+- the return on the training regions beats the warm start.
+
+A kind that has no episodes in the exam does not pass. `movementexam.passes` also needs at least 4 episodes of a kind. `Level0Config.fixed_maps` runs an exam on regions you give.
 
 ## The aim sub-stage
 

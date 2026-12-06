@@ -48,7 +48,7 @@ import threading
 import time
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, Literal
 
 import jax
 import jax.numpy as jnp
@@ -62,12 +62,13 @@ from ruamel.yaml.error import YAMLError
 
 from mapgen.analyze.output import dumps
 from mapgen.report.episode_schema import LIGHT_SCHEMA
-from mapgen.sim import episode_record, level0env
+from mapgen.sim import episode_record, level0env, movementexam
+from mapgen.sim.curriculum import MOVEMENT_REWARD
 from mapgen.sim.jaxmotor import IntentArrays, idle_intents
 from mapgen.sim.level0env import TARGET, Level0Config, Observation
 from mapgen.sim.level0exam import exam_config
 from mapgen.sim.micromaps import SPACING
-from mapgen.sim.regions import load_sources
+from mapgen.sim.regions import STOCK_MAPS, load_sources
 
 CHECKPOINT_DIR: Final = "checkpoints"
 REPLAY_DIR: Final = "replays"
@@ -150,6 +151,11 @@ class TrainConfig(BaseModel):
     # behaviour-cloning warm-up plays micro-maps. Without it every step plays micro-maps.
     corpus: str | None = None
     region_count: int = Field(default=64, ge=1)
+    # The stock maps the regions come from (all thirteen when empty): at least one held-out and one training map.
+    region_maps: tuple[str, ...] = ()
+    # `movement` trains the first sub-stage: the reward counts the path only (no hits), and each exam adds the
+    # reach rate, time and fall rate by terrain kind (`mapgen.sim.movementexam`).
+    stage: Literal["aim", "movement"] = "aim"
 
     @property
     def steps(self) -> int:
@@ -247,14 +253,14 @@ class _State:
 class Trainer:
     """One run in one folder. `run` trains from the last checkpoint (or the start) up to `config.steps`."""
 
-    def __init__(self, run_dir: Path) -> None:
+    def __init__(self, run_dir: Path, config: TrainConfig | None = None) -> None:
         self.run_dir = run_dir
-        self.config = read_config(run_dir / CONFIG_NAME)
+        self.config = config if config is not None else read_config(run_dir / CONFIG_NAME)
         c = self.config
         self.net = Level0Net(hidden=c.hidden, initial_log_std=c.initial_log_std)
         self.bc_optimizer = optax.chain(optax.clip_by_global_norm(c.max_grad_norm), optax.adam(c.learning_rate))
         self.ppo_optimizer = optax.chain(optax.clip_by_global_norm(c.max_grad_norm), optax.adam(c.ppo_learning_rate))
-        self.sources = None if c.corpus is None else load_sources(Path(c.corpus))
+        self.sources = None if c.corpus is None else load_sources(Path(c.corpus), c.region_maps or STOCK_MAPS)
         self.env = self._env(c.rollout_episodes)
         self.stop = threading.Event()
         self._bc_step = jax.jit(self._bc)
@@ -272,6 +278,7 @@ class Trainer:
             region_sources=self.sources,
             region_count=c.region_count,
             region_seed=c.seed,
+            reward_weights=dict(MOVEMENT_REWARD) if c.stage == "movement" else {"path_error": 0.01, "hit": 1.0},
         )
 
     def _apply(self, params: Any, x: Any) -> tuple[Any, Any, Any, Any]:
@@ -395,10 +402,25 @@ class Trainer:
     def checkpoints(self) -> list[Path]:
         return sorted((self.run_dir / CHECKPOINT_DIR).glob("step-*.msgpack"))
 
+    @staticmethod
+    def state_bytes(state: _State) -> bytes:
+        return serialization.to_bytes({"params": state.params, "opt_state": state.opt_state, "step": state.step})
+
+    def state_from_bytes(self, data: bytes) -> _State:
+        """The state of a checkpoint's bytes. Raises `TrainerError` when they are not a usable checkpoint."""
+        try:
+            step = int(serialization.msgpack_restore(data)["step"])
+            template = self._template(step)
+            target = {"params": template.params, "opt_state": template.opt_state, "step": 0}
+            loaded = serialization.from_bytes(target, data)
+        except (ValueError, KeyError, TypeError) as error:
+            raise TrainerError(f"not a usable checkpoint: {error}") from error
+        return _State(loaded["params"], loaded["opt_state"], int(loaded["step"]))
+
     def _save(self, state: _State) -> None:
         path = self._checkpoint_path(state.step)
         path.parent.mkdir(exist_ok=True)
-        data = serialization.to_bytes({"params": state.params, "opt_state": state.opt_state, "step": state.step})
+        data = self.state_bytes(state)
         temporary = path.with_suffix(".tmp")
         temporary.write_bytes(data)
         temporary.replace(path)
@@ -463,6 +485,12 @@ class Trainer:
                 "policy": self._score(played),
                 "scripted": self._score(self._play(level0env.scripted_policy, split == "holdout")),
             }
+            if self.config.stage == "movement":
+                env = replace(self._env(self.config.exam_episodes), holdout=split == "holdout")
+                for who, mover in (("policy", policy), ("scripted", level0env.scripted_policy)):
+                    entry[split][who].update(
+                        movementexam.sit(mover, env, self.config.exam_seed, holdout=split == "holdout")
+                    )
         warm = next((e for e in exams if e["step"] == self.config.bc_steps), None)
         entry["improved_over_warm_start"] = (
             None
