@@ -13,6 +13,7 @@ The scheduler calls `MasterGuard.step` on every poll. The rules are in docs/dev/
 - An infrastructure failure (SidecarOOM, an evicted or killed pod, an image pull error, a queue timeout, or
   failed stages that name no failing test and show no pytest summary, or were stopped at the time limit) is retried once; a second one on the same commit files or updates one `bug` issue. It never reverts.
 - A push run skipped because a newer commit had already replaced it (`superseded:` in its report) counts as cancelled.
+- A revert whose own run was superseded is judged by the oldest newer master commit with a finished, non-superseded run: that commit contains the revert.
 - A cancelled run with no failed stage is neither retried nor reverted. One whose finished stage failed a test counts as a
   test failure, and a cancelled commit whose merge changed the failing test's files can be the revert.
 - Every step logs one `master_guard` line with the newest push run and the decision, also when it does nothing.
@@ -498,6 +499,19 @@ class MasterGuard:
         )
         self.state["handled"][sha] = "revert-failed"
 
+    def first_finished_after(self, commits: list[str], sha: str) -> dict | None:
+        """The verdict of the oldest commit newer than `sha` whose run finished and was not superseded.
+
+        `commits` is newest first. A commit older than the window means every listed commit is newer.
+        A pending run ends the search: its verdict is not known yet."""
+        newer = commits[: commits.index(sha)] if sha in commits else commits
+        for later in reversed(newer):
+            verdict = classify(self.gh.commit_check_runs(later))
+            if verdict["kind"] == "cancelled":
+                continue
+            return verdict if verdict["kind"] not in ("pending", "infra") else None
+        return None
+
     def follow_revert(self, commits: list[str]) -> None:
         """Waits for the revert PR to merge and for master's run on it; stops on a failed one."""
         revert = self.state["revert"]
@@ -511,6 +525,9 @@ class MasterGuard:
                 return
             revert["merge_sha"] = merge_sha
         verdict = classify(self.gh.commit_check_runs(revert["merge_sha"]))
+        if verdict["kind"] == "cancelled":
+            # No newer run on the revert's commit will come; every newer master commit contains the revert.
+            verdict = self.first_finished_after(commits, revert["merge_sha"]) or verdict
         if verdict["kind"] in ("pending", "cancelled", "infra"):
             if verdict["kind"] == "infra":
                 self.retry(
