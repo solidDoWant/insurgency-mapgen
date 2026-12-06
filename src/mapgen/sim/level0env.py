@@ -404,7 +404,13 @@ def _step_one(state: Level0State, action: IntentArrays) -> tuple[Level0State, Ob
         lag=lag,
         reached=state.reached | near,
     )
-    return new, _observe(new), reward, new.step >= new.steps, StepInfo(path_error, hit, counted, new.reached, fell, exposed)
+    return (
+        new,
+        _observe(new),
+        reward,
+        new.step >= new.steps,
+        StepInfo(path_error, hit, counted, new.reached, fell, exposed),
+    )
 
 
 @jax.jit
