@@ -25,6 +25,7 @@ from typing import Any, Final
 from urllib.parse import quote
 
 from mapgen.report import dashboard as base
+from mapgen.report import player
 from mapgen.report.episode_schema import EpisodeSchemaError, validate_full, validate_light
 from mapgen.report.site_charts import HLine, Series, bar_chart, line_chart, number
 from mapgen.sim.curriculum import CURRICULUM, INSPECTOR_FIELDS, curriculum_json
@@ -267,7 +268,7 @@ def overview(run: Run) -> str:
     for step in sorted(_regressions(run)):
         alerts.append(
             f'<div class="alert bad">Regression at step {step}: <a '
-            f'href="checkpoints.html#ckpt-{step}">see the checkpoint</a>.</div>'
+            f'href="checkpoints.html#ckpt-{step}">see the checkpoint</a>{_watch(run, step)}.</div>'
         )
     if current in names:
         for key in _stalled(run, str(current)):
@@ -393,8 +394,18 @@ def _replay_links(run: Run, exams: list[dict[str, Any]]) -> str:
     return f"<ul>{''.join(items)}</ul>" if items else '<p class="muted">No replays yet.</p>'
 
 
+def _watch(run: Run, step: int) -> str:
+    """A link to the replay in the player, once the checkpoint has one."""
+    if step not in player.replay_steps(run.folder):
+        return ""
+    return f' · <a href="{player.link(step)}">watch the replay</a>'
+
+
 def _replay_files(run: Run, stem: str) -> list[str]:
     links = []
+    step = int(stem[5:])
+    if step in player.replay_steps(run.folder):
+        links.append(f'<a href="{player.link(step)}">watch in the player</a>')
     for suffix in (".gif", ".mp4", ".json"):
         path = run.folder / "replays" / f"{stem}{suffix}"
         if path.is_file():
@@ -579,7 +590,14 @@ def _strip(full: dict[str, Any], tick: int) -> str:
     )
 
 
-ASSETS: Final = ("site.css", "site.js")
+def player_page(run: Run, live: bool = False) -> str:
+    page = _page(run, "Replay player", "checkpoints.html", player.page_body(run.folder, live))
+    return page.replace(
+        '<script src="site.js"></script>', f'<script src="site.js"></script><script src="{player.SCRIPT}"></script>', 1
+    )
+
+
+ASSETS: Final = ("site.css", "site.js", player.SCRIPT)
 
 
 def build_pages(run: Run) -> dict[str, str]:
@@ -589,6 +607,7 @@ def build_pages(run: Run) -> dict[str, str]:
         "checkpoints.html": _checkpoints(run),
         "run.html": _run_info(run),
     }
+    files[player.PAGE] = player_page(run)
     for decl in run.stages:
         files[f"stage-{slug(decl['name'])}.html"] = _stage_page(run, decl)
     for light in (
