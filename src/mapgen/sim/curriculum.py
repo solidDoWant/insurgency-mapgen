@@ -237,8 +237,21 @@ LEVEL0_MOVEMENT: Final = _level0(
     (*_MOVEMENT_RULES, _RETURN_RULE),
     ("position",),
 )
+# The aim sub-stage is examined by target kind (`mapgen.sim.aimexam`). Its pass rule: on the hold-out maps the hit
+# rate of each kind (static, moving, above, below) is within 0.05 of the scripted benchmark's, and the training
+# return beats the warm start. The full exam (`aimexam.run`) adds the skill sweep: low, mid and high skill never
+# fall in hit rate, and the time to first hit is at most 0.5 s longer than the benchmark's.
+AIM_KINDS: Final = ("static", "moving", "above", "below")
+_AIM_METRICS: Final = tuple(
+    StageMetric(f"hit_rate_{kind}", f"Hit rate, {kind} targets", "higher") for kind in AIM_KINDS
+)
+_AIM_RULES: Final = tuple(ExamRule(f"hit_rate_{kind}", "scripted", -0.05) for kind in AIM_KINDS)
 LEVEL0_AIM: Final = _level0(
-    "level0-2-aim", LEVEL0_MOVEMENT.name, (_HIT_RATE, _RETURN), (_HIT_RULE, _RETURN_RULE), ("aim", "target")
+    "level0-2-aim",
+    LEVEL0_MOVEMENT.name,
+    (*_AIM_METRICS, _RETURN),
+    (*_AIM_RULES, _RETURN_RULE),
+    ("aim", "target"),
 )
 LEVEL0_MOVE_AND_SHOOT: Final = _level0(
     "level0-3-move-and-shoot",

@@ -14,8 +14,8 @@ the jitted tick loop from what the core already tracks (no per-tick Python):
   than `camp_seconds` while the objective makes no progress and no agent dies there;
 * `impossible`: a position that is not a finite number, outside the map, or outside the nav area
   the agent counts as in; an area index off the nav graph; a stage that moves by other than 0 or +1
-  in a tick, or a stage count that jumps by more than one. The core keeps no ammo or health (only
-  alive or dead), so those two cannot be negative and are not checked.
+  in a tick, or a stage count that jumps by more than one. The core keeps health only from 0 to
+  100 and no ammo, so those two cannot be negative and are not checked.
 
 A run is `suspect` when any flag's share of rounds is above `suspect_share`. The thresholds are
 fields of `SanitySettings`; the defaults are the owner's decision.

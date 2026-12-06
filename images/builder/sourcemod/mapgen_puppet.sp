@@ -430,6 +430,7 @@ char COST_NAMES[][] = {"run_cmd", "game_frame"};
 #include "mapgen_breakable.inc"
 #include "mapgen_pickup.inc"
 #include "mapgen_fire_control.inc"
+#include "mapgen_door_state.inc"
 
 public void OnPluginStart()
 {
@@ -687,6 +688,7 @@ void ResetCommand(int client)
     g_aimKind[client] = AIM_NONE;
     g_fire[client] = false;
     g_pronePressed[client] = false;
+    g_usePress[client] = false;
     g_hasIntent[client] = false;
     g_heldAimKind[client] = AIM_NONE;
     g_aimError[client][0] = 0.0;
@@ -783,6 +785,7 @@ public void Event_RoundStart(Event event, const char[] name, bool dontBroadcast)
     g_chargeUntil = -1.0;
     MeasureReset();
     FireControlReset();
+    WatchCollect();
     g_lastAnswer = GetGameTime();
     HoldLogDetail();
     int wanted = PuppetsWanted();
@@ -1154,6 +1157,7 @@ public Action Timer_Step(Handle timer)
     request.SetFloat("time", t);
     request.Set("observations", observations);
     AddCharge(request);
+    AddDoors(request);
     delete observations;
     char url[256];
     g_url.GetString(url, sizeof(url));
@@ -1455,6 +1459,7 @@ int ApplyCommand(JSONObject command, char[] field, int fieldSize)
     g_aimAgent[client] = aimAgent;
     g_aimPoint[client] = aimPoint;
     g_fire[client] = command.GetBool("fire");
+    g_usePress[client] = command.HasKey("use") && command.GetBool("use");
     return COMMAND_APPLIED;
 }
 
@@ -1483,6 +1488,7 @@ public void OnAnswer(HTTPResponse response, any value, const char[] error)
         return;
     }
     KeepBrainView();
+    WatchReadDoorMap(answer);
     int bad = -1;
     char badField[16];
     for (int i = 0; i < commands.Length; i++)

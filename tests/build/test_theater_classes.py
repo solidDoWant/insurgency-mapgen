@@ -2,8 +2,11 @@
 
 from pathlib import Path
 
+import pytest
+from srctools.vpk import VPK
+
 from mapgen.build import theater as th
-from mapgen.build.theater_classes import CHECKPOINT_THEATER, security_slots, weapon_slots
+from mapgen.build.theater_classes import CHECKPOINT_THEATER, read_weapon_slots, security_slots, weapon_slots
 
 BASE = """
 "theater"
@@ -123,3 +126,28 @@ def test_a_theater_without_security_squads_gives_no_slot(tmp_path: Path) -> None
     (tmp_path / "default.theater").write_text(BASE, encoding="latin-1")
     theater = th.load(th.directory_reader(tmp_path), "default.theater")
     assert weapon_slots(theater, ["weapon_m4a1"]) == {}
+
+
+def _archive(tmp_path: Path) -> Path:
+    path = tmp_path / "game" / "insurgency_misc_dir.vpk"
+    path.parent.mkdir()
+    with VPK(path, mode="w") as archive:
+        archive.add_file("scripts/theaters/default.theater", BASE.encode("latin-1"))
+        archive.add_file("scripts/theaters/default_checkpoint.theater", b'"theater" {}\n')
+    return path
+
+
+def test_a_named_theater_is_read_from_the_loose_file_next_to_the_archive(tmp_path: Path) -> None:
+    archive = _archive(tmp_path)
+    folder = archive.parent / "scripts" / "theaters"
+    folder.mkdir(parents=True)
+    (folder / "tug39.theater").write_text(CHECKPOINT, encoding="latin-1")
+    slots = read_weapon_slots(archive, ["weapon_m4a1", "weapon_m249"], "tug39")
+    assert slots == {"weapon_m249": (1, 2), "weapon_m4a1": (0, 0)}
+    # The stock theater of the archive has no squads.
+    assert read_weapon_slots(archive, ["weapon_m4a1"]) == {}
+
+
+def test_a_named_theater_that_is_not_installed_is_an_error(tmp_path: Path) -> None:
+    with pytest.raises(th.TheaterError, match="not found"):
+        read_weapon_slots(_archive(tmp_path), ["weapon_m4a1"], "missing")

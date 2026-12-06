@@ -5,6 +5,10 @@ A kit is the default ``buy_order`` of a stock class template, read as numbers fr
 team's stock classes (the VIP templates are not stock classes), and that class's kit. A primary whose reloads
 are not measured plays with a stand-in's (`mapgen.sim.kits.STAND_INS`, listed in `report_block`).
 
+`Loadout.view` is the kit as an agent observes it (`mapgen.sim.policy.LoadoutView`). `fixed` is the kit of a
+played round with one fixed weapon per agent (`mapgen.sim.kits`): that primary and nothing else, because
+those rounds carry only the gun.
+
 Each agent draws from its own generator, `SeedSequence([*round_seed state, team, index])`, so an agent's
 loadout does not depend on how many agents or rounds run beside it.
 """
@@ -19,6 +23,7 @@ import numpy as np
 
 from mapgen.sim import kit_values
 from mapgen.sim.guns import GUNS
+from mapgen.sim.policy import LoadoutView
 
 TEAMS: Final = ("security", "insurgents")
 # The engagement class of each kit primary. A category, not a number.
@@ -39,6 +44,7 @@ ENGAGEMENT_CLASS: Final[Mapping[str, str]] = {
     "weapon_mp5": "smg",
     "weapon_rpk": "machine_gun",
     "weapon_sks": "marksman",
+    "weapon_sterling": "smg",
     "weapon_toz": "shotgun",
     "weapon_ump45": "smg",
 }
@@ -71,6 +77,37 @@ class Loadout:
     explosives: tuple[str, ...]
     explosive_count: int
     armour: str
+
+    def view(self) -> LoadoutView:
+        """The kit as the agent observes it: the numbers without their source."""
+        return LoadoutView(
+            primary=self.primary,
+            engagement_class=self.engagement_class,
+            rate_of_fire=self.rate_of_fire,
+            recoil=tuple((k.removeprefix("recoil/"), _numbers(v)) for k, v in self.recoil),
+            spread=_numbers(self.spread),
+            effective_range=None if self.effective_range is None else float(_scalar(self.effective_range)),
+            magazine=self.magazine,
+            optic=self.optic,
+            secondary=self.secondary,
+            explosives=self.explosives,
+            explosive_count=self.explosive_count,
+            armour=self.armour,
+        )
+
+
+def _scalar(value: Value) -> float:
+    if isinstance(value.value, bool) or not isinstance(value.value, int | float):
+        raise ValueError(f"{value.file} {value.key}: expected a number")
+    return float(value.value)
+
+
+def _numbers(value: Value | None) -> tuple[float, ...]:
+    """A theater value as its numbers in order: one for a number, every item for a list."""
+    if value is None:
+        return ()
+    items = value.value if isinstance(value.value, list | tuple) else [value.value]
+    return tuple(_scalar(Value(item, value.file, value.key)) for item in items)
 
 
 def _value(entry: object) -> Value | None:
@@ -130,6 +167,32 @@ def kit(template: str, doc: Mapping[str, object] | None = None) -> Loadout:
     )
 
 
+def fixed(weapon: str, doc: Mapping[str, object] | None = None) -> LoadoutView:
+    """The observed kit of an agent that plays one fixed weapon: its numbers from the theater values (unset
+    where the values file has no row for it), no optic, secondary, explosives or armour."""
+    doc = kit_values.load() if doc is None else doc
+    weapons = doc["weapons"]
+    assert isinstance(weapons, Mapping)
+    row = weapons.get(weapon, {})
+    cycle = GUNS[weapon].cycle
+    return Loadout(
+        template="none",
+        team="none",
+        primary=weapon,
+        engagement_class=ENGAGEMENT_CLASS[weapon],
+        rate_of_fire=None if cycle is None else 1 / cycle,
+        effective_range=_value(row.get("ballistics/maxrange")),
+        spread=_value(row.get("ballistics/spread")),
+        recoil=tuple((k, v) for k in sorted(row) if k.startswith("recoil/") and (v := _value(row[k])) is not None),
+        magazine=GUNS[weapon].magazine,
+        optic="none",
+        secondary="none",
+        explosives=(),
+        explosive_count=0,
+        armour="none",
+    ).view()
+
+
 def sample(
     round_seed: np.random.SeedSequence | int,
     team: str,
@@ -153,4 +216,4 @@ def sample(
     return out
 
 
-__all__ = ["ENGAGEMENT_CLASS", "Loadout", "Value", "kit", "sample", "stock_classes"]
+__all__ = ["ENGAGEMENT_CLASS", "Loadout", "Value", "fixed", "kit", "sample", "stock_classes"]

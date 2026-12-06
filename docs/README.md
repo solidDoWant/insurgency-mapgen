@@ -46,6 +46,7 @@ docs/admin/
   README.md                The pages for the operator: the corpus, fixtures and requests from agents.
   build-service-chart.md   The Helm chart of the build service: what CI publishes and what the HelmRelease sets.
   calibration-smoke.md      The calibration smoke test: the command, the budgets and what a pass looks like.
+  engine-check-theater.md   Run the engine check with a theater that is installed on the server.
   trace-ingest.md           The ingest of human traces from the trace bucket: variables, schedule, metrics.
 
 docs/dev/

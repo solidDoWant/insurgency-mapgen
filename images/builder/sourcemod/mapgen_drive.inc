@@ -23,6 +23,7 @@ public void OnGameFrame()
         return;
     }
     RecordEyeHistory();
+    WatchFrame();
     for (int i = 0; i < g_puppetCount; i++)
     {
         int client = g_puppets[i];
@@ -1255,7 +1256,7 @@ public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3
     }
     // A puppet never sprints: a sprinting player cannot fire.
     buttons &= ~(INS_FORWARD | INS_BACKWARD | INS_LEFT | INS_RIGHT | INS_DUCK | INS_PRONE | INS_ATTACK1 | INS_JUMP
-        | INS_RELOAD | INS_SPRINT | INS_FIREMODE);
+        | INS_RELOAD | INS_SPRINT | INS_FIREMODE | INS_USE);
     if (jump)
     {
         buttons |= INS_JUMP;
@@ -1294,6 +1295,7 @@ public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3
         buttons |= INS_DUCK;
     }
     buttons |= TriggerButtons(client, fire);
+    buttons |= UseButtons(client, origin);
     g_runCmds[client]++;
     g_setButtons[client] = buttons;
     g_setVel[client] = vel;

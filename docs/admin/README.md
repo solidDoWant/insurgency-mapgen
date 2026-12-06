@@ -23,6 +23,8 @@ Files from the game never go into the repository. This includes BSPs, NAV files,
 
 The chart in `deploy/chart` deploys it. See [the chart page](build-service-chart.md).
 
+To run the engine check with a theater that you installed on the server, see [the engine check theater page](engine-check-theater.md).
+
 The workers also ingest human traces from a bucket. See [the trace ingest page](trace-ingest.md).
 
 Before a full calibration run, run the smoke test. See [the calibration smoke test page](calibration-smoke.md).

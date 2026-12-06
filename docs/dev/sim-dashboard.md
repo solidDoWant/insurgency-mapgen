@@ -36,6 +36,7 @@ mapgen sim dashboard tests/fixtures/synthetic_run --site --out /tmp/preview
 | `stage-NAME.html` | Is it still learning? Did this stage pass, and by how much? Is the hold-out score close to the training score? Which skill settings are weak? Links to the replays. |
 | `checkpoints.html` | Which checkpoint is good? All exams on training and hold-out maps, regressions marked, compare two or more. |
 | `episode-STEP-K.html` | The replay inspector mock-up (see below). |
+| `player.html` | The replay player (see below). Open it with `?a=STEP`, and `&b=STEP` to compare two checkpoints. |
 | `run.html` | Config, commit, device, rate history, resume command. |
 
 ### Where the stages come from
@@ -59,7 +60,9 @@ Training records no per-tick state. For each exam episode the trainer writes a l
 
 To inspect an episode, the dashboard re-runs it with the recorded actions forced, so the path is the one that happened even when the re-run is on CPU and training was on GPU. Full instrumentation is on. The result is `replays/step-N.episode-K.full.json` (`episode-full/1`), cached for each (checkpoint, episode). It holds, for each tick and bot, exactly the fields the stage declares (names in `INSPECTOR_FIELDS`: state, the three hierarchy levels, the policy value, top actions and entropy, and key observation fields), plus the events (shots, hits, kills, deaths, reloads, captures). The re-run compares its positions with the keyframes. If it is off by more than `resim.tolerance`, the page says the re-run drifted and shows no replay. If the checkpoint is no longer in `checkpoints/`, the page says the replay can't be rebuilt, so the checkpoints that recorded episodes reference must be kept.
 
-The site only shows a mock-up of the inspector (the state panel, the hierarchy and "why" fields at one tick, and the strip with health, ammo and events) from the synthetic folder. The player and the re-simulation itself are not built yet.
+The replay player (`mapgen.report.player`, `player.html` and `player.js`) draws `replays/step-N.json` top-down on a canvas: the bot, its target, its route, the aim line (from the light record) and the hits. It has play and pause, a scrub bar, a speed, frame stepping and an episode picker, and it shows the episode's score (hits and the first hit). Compare mode plays two checkpoints on the same episode side by side with one clock; it warns when their seeds differ. Click a bot, or pick it in the list, to open the inspector: the fields the stage declares at the current frame (grouped by level), and a timeline strip with health, ammo and the events as marks. A mark jumps to the tick of its event. Every exam row, checkpoint card and regression alert links to `player.html?a=STEP`. The data is embedded in the page as JSON, so the static site needs no fetch; a file is read only when its real path is inside `replays/` of the run folder, and a checkpoint whose replay file is outside it is neither shown nor linked. The script writes run-folder text with `textContent` only.
+
+An episode without `.full.json` is built on demand by the live server: the player asks `/api/resim?step=N&episode=K`, which calls `mapgen.sim.resim.resimulate` and caches the result in the run folder. The static site cannot build one and says so. The older `episode-STEP-K.html` mock-up page stays as it was.
 
 ## The live server
 
