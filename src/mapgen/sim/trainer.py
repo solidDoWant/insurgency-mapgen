@@ -45,7 +45,7 @@ import threading
 import time
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, Literal
 
 import jax
 import jax.numpy as jnp
@@ -58,7 +58,7 @@ from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError
 
 from mapgen.analyze.output import dumps
-from mapgen.sim import level0env
+from mapgen.sim import level0env, movementexam
 from mapgen.sim.jaxmotor import IntentArrays, idle_intents
 from mapgen.sim.level0env import TARGET, Level0Config, Observation
 from mapgen.sim.level0exam import exam_config
@@ -128,6 +128,9 @@ class TrainConfig(BaseModel):
     # behaviour-cloning warm-up plays micro-maps. Without it every step plays micro-maps.
     corpus: str | None = None
     region_count: int = Field(default=64, ge=1)
+    # `movement` trains the first sub-stage: the reward counts the path only (no hits), and each exam adds the
+    # reach rate, time and fall rate by terrain kind (`mapgen.sim.movementexam`).
+    stage: Literal["aim", "movement"] = "aim"
 
     @property
     def steps(self) -> int:
@@ -249,6 +252,7 @@ class Trainer:
             region_sources=self.sources,
             region_count=c.region_count,
             region_seed=c.seed,
+            reward_weights={"path_error": 0.01, "hit": 0.0 if c.stage == "movement" else 1.0},
         )
 
     def _apply(self, params: Any, x: Any) -> tuple[Any, Any, Any, Any]:
@@ -440,6 +444,10 @@ class Trainer:
                 "policy": self._score(played),
                 "scripted": self._score(self._play(level0env.scripted_policy, split == "holdout")),
             }
+            if self.config.stage == "movement":
+                env = replace(self._env(self.config.exam_episodes), holdout=split == "holdout")
+                for who, mover in (("policy", policy), ("scripted", level0env.scripted_policy)):
+                    entry[split][who].update(movementexam.sit(mover, env, self.config.exam_seed))
         warm = next((e for e in exams if e["step"] == self.config.bc_steps), None)
         entry["improved_over_warm_start"] = (
             None

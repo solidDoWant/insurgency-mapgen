@@ -121,6 +121,23 @@ The stage passes when all of these are true:
 
 The results are deterministic JSON (`level0_exam`, with a schema version). `write` puts them in the run folder as `level0_exam.json`. `card_lines` gives the progress card lines, for example "aim: hits 62% of moving targets at human reaction times, was 31%".
 
+## The movement sub-stage and its exam
+
+The first level-0 sub-stage trains movement alone. Set `stage: movement` in `config.yaml`. The reward then counts only the path (the hit weight is 0). The warm-up steps play flat micro-maps. The PPO steps play regions of the stock maps, so the bot meets stairs, slopes, ladders and drops.
+
+At each checkpoint the exam adds the numbers of `mapgen.sim.movementexam` to `exams.json`, for the policy and for the scripted mover. It plays regions of the held-out maps, with every skill knob at the middle of its range. Each episode has a goal, the point of the route that the scripted mover reaches after 80% of the episode. The episode reaches the goal when the bot comes within 48 units of it. Its time is the first such moment, or the whole episode if it never gets there. A fall is a step where the bot is more than 96 units below the route.
+
+Each episode has a terrain kind: the hardest kind on its route, in the order ladder, drop, stairs, slope, flat. A walk edge is flat if it rises less than 4 units, a slope if it rises less than half a unit per unit walked, and stairs above that. Jump edges count as stairs. The exam reports `reach_rate_<kind>`, `time_<kind>`, `fall_rate_<kind>` and `episodes_<kind>` for each kind.
+
+The stage passes (`level0-1-movement` in `mapgen.sim.curriculum`) when, for each of the five kinds, on the hold-out regions:
+
+- the reach rate is at most 0.05 below the scripted mover's;
+- the mean time is at most 0.25 s above the scripted mover's;
+- the fall rate is at most 0.05 above the scripted mover's;
+- the return on the training regions beats the warm start.
+
+A kind that has no episodes in the exam does not pass. `movementexam.passes` also needs at least 4 episodes of a kind. `Level0Config.fixed_maps` runs an exam on regions you give.
+
 ## Watching a run live
 
 Open a second WSL terminal while the trainer runs, and go to the repository. Run this with the same run folder that `sim train` writes:

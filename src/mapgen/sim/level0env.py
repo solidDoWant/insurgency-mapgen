@@ -98,6 +98,8 @@ class Level0Config:
     min_height_span: float = 0.0
     # Place the target at least `VERTICAL_GAP` above or below the bot when the region has such an area.
     vertical_targets: bool = False
+    # Play exactly these maps instead of the configured ones (an exam on given regions).
+    fixed_maps: tuple[MicroMap | Region, ...] | None = field(default=None, compare=False, repr=False)
     _regions: dict[bool, tuple[Region, ...]] = field(default_factory=dict, init=False, compare=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -117,7 +119,9 @@ class Level0Config:
 
     def maps(self) -> tuple[MicroMap | Region, ...]:
         """The maps this configuration plays: the training maps, or the hold-out maps for an exam. Regions of
-        the stock maps when `region_sources` is set (sampled once for a configuration)."""
+        the stock maps when `region_sources` is set (sampled once for a configuration). `fixed_maps` wins."""
+        if self.fixed_maps is not None:
+            return self.fixed_maps
         if self.region_sources is not None:
             if self.holdout not in self._regions:
                 self._regions[self.holdout] = sample_regions(
@@ -193,7 +197,7 @@ class StepResult(NamedTuple):
 
 def _route_points(config: Level0Config) -> int:
     """Route points enough for an episode at `MAX_SPEED` on the shortest possible area spacing."""
-    spacing = SPACING - 2 * JITTER if config.region_sources is None else MIN_ROUTE_SPACING
+    spacing = SPACING - 2 * JITTER if config.region_sources is None and config.fixed_maps is None else MIN_ROUTE_SPACING
     return math.ceil(MAX_SPEED * config.episode_seconds / spacing) + 2
 
 
