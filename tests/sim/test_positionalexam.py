@@ -1,0 +1,201 @@
+"""The positional sub-stage: its scenarios, the exam against a stronger and a weaker controller, the smoke run."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from typing import Any
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+
+from mapgen.analyze.output import dumps
+from mapgen.sim import positionalexam, positionalstage
+from mapgen.sim.jaxmotor import IntentArrays
+from mapgen.sim.kinematics import CORNER_RADIUS, PEEK_HOLD, PEEK_OFFSET
+from mapgen.sim.level0env import Level0Config, Observation, Policy
+from mapgen.sim.map import SimArea, SimEdge, SimMap, visibility_matrix
+from mapgen.sim.positionalexam import scripted_positional
+from mapgen.sim.regions import RegionSource
+from mapgen.sim.trainer import TrainConfig
+
+COLUMNS = 8
+SPACING = 96.0
+
+
+def _area(i: int, x: float, y: float, z: float = 0.0) -> SimArea:
+    h = 20.0
+    corners = ((x - h, y - h, z), (x + h, y - h, z), (x + h, y + h, z), (x - h, y + h, z))
+    return SimArea(i, (x, y, z), 0, corners, None)
+
+
+def _map(name: str) -> SimMap:
+    """A corridor along x with a cover area on each side of every column. A cover area sees its own column
+    of the corridor only; the corridor sees all of itself."""
+    # The last column is a floor higher, so that regions span some height as the exam asks.
+    corridor = [_area(k, k * SPACING, 0.0, 80.0 if k == COLUMNS - 1 else 0.0) for k in range(COLUMNS)]
+    covers = [
+        _area(COLUMNS + 2 * k + s, k * SPACING, 40.0 * (1 if s == 0 else -1)) for k in range(COLUMNS) for s in (0, 1)
+    ]
+    areas = tuple(corridor + covers)
+    edges = tuple(
+        e
+        for k in range(COLUMNS)
+        for e in (
+            *(
+                [SimEdge(k, k + 1, SPACING, 1.0, "walk"), SimEdge(k + 1, k, SPACING, 1.0, "walk")]
+                if k + 1 < COLUMNS
+                else []
+            ),
+            *(
+                f
+                for s in (0, 1)
+                for f in (
+                    SimEdge(k, COLUMNS + 2 * k + s, 40.0, 1.0, "walk"),
+                    SimEdge(COLUMNS + 2 * k + s, k, 40.0, 1.0, "walk"),
+                )
+            ),
+        )
+    )
+    sees: dict[int, list[int]] = {}
+    for a in areas:
+        if a.id < COLUMNS:
+            sees[a.id] = [*range(COLUMNS), *(COLUMNS + 2 * a.id, COLUMNS + 2 * a.id + 1)]
+        else:
+            column = (a.id - COLUMNS) // 2
+            sees[a.id] = [column, a.id]
+    return SimMap(name, None, areas, edges, visibility_matrix([a.id for a in areas], sees), ())
+
+
+NAMES = ("a_coop", "b_coop", "c_coop", "d_coop")
+HELD = ("b_coop", "d_coop")
+
+
+def _training(**changes: object) -> Level0Config:
+    config = Level0Config(
+        batch=16,
+        episode_seconds=3.0,
+        region_sources={n: RegionSource(_map(n), None) for n in NAMES},
+        region_count=4,
+        held_out=HELD,
+    )
+    return replace(config, **changes)  # type: ignore[arg-type]
+
+
+def _walker(obs: Observation, key: jax.Array) -> IntentArrays:
+    """Walks into the opening and stays there, firing."""
+    return scripted_positional(obs, key)._replace(primitive=jnp.zeros(obs.time.shape[0], jnp.int32))
+
+
+def _dawdler(obs: Observation, key: jax.Array) -> IntentArrays:
+    """Walks into the opening and stays there, never firing."""
+    return _walker(obs, key)._replace(fire=jnp.zeros(obs.time.shape[0], jnp.bool_))
+
+
+def _never_fires(obs: Observation, key: jax.Array) -> IntentArrays:
+    return scripted_positional(obs, key)._replace(fire=jnp.zeros(obs.time.shape[0], jnp.bool_))
+
+
+def _exam(policy: Policy, benchmark: Policy) -> dict[str, Any]:
+    return positionalexam.run(policy, benchmark=benchmark, warm_start=_never_fires, training=_training(), batch=16)
+
+
+def test_a_scenario_hides_the_bot_from_the_target_and_gives_the_opening_as_the_route() -> None:
+    config = positionalexam.positional_config(_training(batch=32, holdout=True))
+    for kind, distance in (("peek", PEEK_OFFSET), ("corner", CORNER_RADIUS)):
+        kinds = jnp.full(32, positionalexam.KINDS.index(kind), jnp.int32)
+        state, obs = positionalexam.reset_kinds(jax.random.key(5), config, kinds)
+        away = np.linalg.norm(np.asarray(obs.waypoint - obs.position)[:, :2], axis=-1)
+        assert np.allclose(away, distance, atol=1e-3)
+        areas = np.asarray(state.centers)
+        count = int(np.asarray(state.area_count)[0])
+        assert count > 0
+        assert not np.asarray(obs.target_visible).any()
+        # The opening sees the target.
+        near = np.linalg.norm(areas - np.asarray(obs.waypoint)[:, None, :], axis=-1)
+        opening = near.argmin(axis=1)
+        target = np.linalg.norm(areas - np.asarray(obs.target_position)[:, None, :], axis=-1).argmin(axis=1)
+        assert np.asarray(state.visible)[np.arange(32), opening, target].all()
+
+
+def test_a_peek_and_a_corner_slice_expose_the_bot_less_than_walking_in() -> None:
+    config = positionalexam.positional_config(_training(batch=32, holdout=True, knob_ranges=_fast_knobs()))
+    for kind in positionalexam.KINDS:
+        kinds = jnp.full(32, positionalexam.KINDS.index(kind), jnp.int32)
+        key = jax.random.key(2)
+        sliced = positionalexam.positional_scores(
+            positionalexam.rollout(key, config, scripted_positional, kinds), config
+        )
+        walked = positionalexam.positional_scores(positionalexam.rollout(key, config, _walker, kinds), config)
+        assert sliced["hit_rate"] > 0.0
+        assert 0.0 < sliced["exposed_seconds"] < walked["exposed_seconds"]
+        if kind == "peek":
+            # The peek's time in the open (a hold, a short way out and back), not the rest of the episode.
+            assert sliced["exposed_seconds"] <= PEEK_HOLD + 0.5
+
+
+def _fast_knobs() -> dict[str, tuple[float, float]]:
+    return {
+        "reaction_time": (0.15, 0.15),
+        "aim_spread": (0.5, 0.5),
+        "tracking_lag": (0.05, 0.05),
+        "decision_noise": (0.0, 0.0),
+    }
+
+
+def test_the_exam_passes_a_stronger_controller_and_fails_one_that_walks_in_against_it() -> None:
+    assert _exam(scripted_positional, _dawdler)["passed"]
+    failed = _exam(_walker, scripted_positional)
+    assert not failed["passed"]
+    assert not any(failed["near_benchmark"].values())
+
+
+def test_the_exam_is_the_same_bytes_twice() -> None:
+    def run() -> bytes:
+        report = positionalexam.run(
+            scripted_positional, benchmark=_walker, warm_start=_never_fires, training=_training(), batch=8
+        )
+        return dumps(report)
+
+    assert run() == run()
+
+
+def test_the_exam_results_carry_the_schema_and_both_kinds() -> None:
+    report = _exam(scripted_positional, _walker)
+    assert report["schema"] == positionalexam.SCHEMA_NAME
+    assert report["schema_version"] == positionalexam.SCHEMA_VERSION
+    assert set(report["results"]["policy"]) == {"peek", "corner"}
+
+
+def test_the_earlier_stages_ignore_a_primitive_and_this_stage_acts_on_it() -> None:
+    kinds = jnp.zeros(8, jnp.int32)
+    plain = _training(batch=8, holdout=True)
+    staged = positionalexam.positional_config(plain)
+
+    def path(config: Level0Config, policy: Policy) -> np.ndarray:
+        played = positionalexam.rollout(jax.random.key(4), config, policy, kinds)
+        return np.asarray(played.observations.position)
+
+    assert np.array_equal(path(plain, scripted_positional), path(plain, _walker))
+    assert not np.array_equal(path(staged, scripted_positional), path(staged, _walker))
+
+
+def _environment() -> positionalstage.PositionalEnvironment:
+    config = TrainConfig(
+        hidden=8, rollout_episodes=8, exam_episodes=8, episode_seconds=1.0, bc_steps=2, ppo_iterations=2, ppo_epochs=1
+    )
+    return positionalstage.PositionalEnvironment(config)
+
+
+def test_the_smoke_run_gives_the_same_checkpoint_and_exam_for_a_seed() -> None:
+    def run() -> tuple[bytes, dict[str, Any]]:
+        env = _environment()
+        state = env.start(None)
+        for step in range(2):
+            state = env.step(state, step)
+        return env.save(state), env.exam(state)
+
+    first, second = run(), run()
+    assert first == second
+    holdout = first[1]["holdout"]["policy"]
+    assert {"hit_rate_peek", "exposed_seconds_peek", "hit_rate_corner", "exposed_seconds_corner"} <= set(holdout)

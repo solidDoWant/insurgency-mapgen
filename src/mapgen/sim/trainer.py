@@ -64,7 +64,7 @@ from mapgen.analyze.output import dumps
 from mapgen.report.episode_schema import LIGHT_SCHEMA
 from mapgen.sim import episode_record, level0env, movementexam
 from mapgen.sim.curriculum import MOVEMENT_REWARD
-from mapgen.sim.jaxmotor import IntentArrays, idle_intents
+from mapgen.sim.jaxmotor import NO_PRIMITIVE, PEEK, PIE_CORNER, IntentArrays, idle_intents
 from mapgen.sim.level0env import TARGET, Level0Config, Observation
 from mapgen.sim.level0exam import exam_config
 from mapgen.sim.micromaps import SPACING
@@ -91,7 +91,7 @@ REPLAY_UNITS: Final = 1000.0  # Hammer units per trajectory unit of the replay v
 SCALE: Final = SPACING
 FEATURES: Final = 3 * 3 + 5 + len(level0env.KNOBS)
 MOVE: Final = 3
-CHOICES: Final = 2  # aim at the target, fire
+CHOICES: Final = 5  # aim at the target, fire, peek, pie corner, side (set: right, clear: left)
 ACTION: Final = MOVE + CHOICES
 LOG_2PI_E: Final = math.log(2 * math.pi * math.e)
 
@@ -198,14 +198,30 @@ def features(obs: Observation) -> Any:
     return jnp.concatenate(parts, axis=-1).astype(jnp.float32)
 
 
+def positional_bits(actions: IntentArrays) -> Any:
+    """The choice bits of intents: aim, fire, peek, pie corner, right side (the inverse of `to_intent`)."""
+    kinds = actions.primitive
+    columns = [actions.aim_at == TARGET, actions.fire, kinds == PEEK, kinds == PIE_CORNER, actions.primitive_side > 0]
+    return jnp.stack(columns, axis=-1).astype(jnp.float32)
+
+
 def to_intent(obs: Observation, action: Any) -> IntentArrays:
-    """The level-0 intents of a batch of actions: move to an offset of the bot, aim at the target, fire."""
+    """The level-0 intents of a batch of actions: move to an offset of the bot, aim at the target, fire.
+
+    A peek (about the target's position) or a pie corner (around the offset point) replaces the move; the
+    environment drops them unless its stage lets the intents carry a primitive.
+    """
     batch = action.shape[0]
+    point = obs.position + action[:, :MOVE] * SCALE
+    peek, pie = action[:, MOVE + 2] > 0.5, action[:, MOVE + 3] > 0.5
     return idle_intents(batch)._replace(
         has_move_point=jnp.ones(batch, jnp.bool_),
-        move_point=obs.position + action[:, :MOVE] * SCALE,
+        move_point=point,
         aim_at=jnp.where(action[:, MOVE] > 0.5, TARGET, -1).astype(jnp.int32),
         fire=action[:, MOVE + 1] > 0.5,
+        primitive=jnp.where(pie, PIE_CORNER, jnp.where(peek, PEEK, NO_PRIMITIVE)).astype(jnp.int32),
+        primitive_point=jnp.where(pie[:, None], point, obs.target_position),
+        primitive_side=jnp.where(action[:, MOVE + 4] > 0.5, 1, -1).astype(jnp.int32),
     )
 
 
@@ -316,7 +332,7 @@ class Trainer:
             played = level0env.rollout(jax.random.key(c.seed + 2), env, level0env.scripted_policy)
             obs = played.observations
             move = (played.actions.move_point - obs.position) / SCALE
-            bits = jnp.stack([played.actions.aim_at == TARGET, played.actions.fire], axis=-1).astype(jnp.float32)
+            bits = positional_bits(played.actions)
             actions = jnp.concatenate([move, bits], axis=-1)
             returns = _returns(played.rewards, c.gamma)
             flat = jax.vmap(features)(obs)

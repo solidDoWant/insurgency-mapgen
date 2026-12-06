@@ -266,8 +266,36 @@ LEVEL0_MOVE_AND_SHOOT: Final = _level0(
     (_PATH_RULE, _HIT_RULE, _RETURN_RULE),
     ("position", "aim", "target"),
 )
-# The exams of these two sub-stages come with their environments; until then they have no metric and no rule.
-LEVEL0_POSITIONAL: Final = _level0("level0-4-positional-primitives", LEVEL0_MOVE_AND_SHOOT.name, (), (), ("position",))
+# The positional sub-stage is examined by scenario (`mapgen.sim.positionalexam`): the bot starts in cover, the
+# target cannot see it, and the bot may peek, slice the corner or do neither. Its pass rule: on the hold-out maps the
+# hit rate of each kind is within 0.05 of the scripted controller's and the seconds the bot spends in the target's
+# sight (the stand-in for damage taken) are at most 0.25 above it, and the training return beats the warm start. The
+# full exam (`positionalexam.run`) adds the skill sweep: the hit rate never falls from low to mid to high skill.
+POSITIONAL_KINDS: Final = ("peek", "corner")
+_POSITIONAL_METRICS: Final = tuple(
+    metric
+    for kind in POSITIONAL_KINDS
+    for metric in (
+        StageMetric(f"hit_rate_{kind}", f"Hit rate, {kind}", "higher"),
+        StageMetric(f"exposed_seconds_{kind}", f"Seconds in sight, {kind}", "lower", " s"),
+    )
+)
+_POSITIONAL_RULES: Final = tuple(
+    rule
+    for kind in POSITIONAL_KINDS
+    for rule in (
+        ExamRule(f"hit_rate_{kind}", "scripted", -0.05),
+        ExamRule(f"exposed_seconds_{kind}", "scripted", -0.25),
+    )
+)
+LEVEL0_POSITIONAL: Final = _level0(
+    "level0-4-positional-primitives",
+    LEVEL0_MOVE_AND_SHOOT.name,
+    (*_POSITIONAL_METRICS, _RETURN),
+    (*_POSITIONAL_RULES, _RETURN_RULE),
+    ("position", "aim", "target"),
+)
+# The exam of the grenade sub-stage comes with its environment; until then it has no metric and no rule.
 LEVEL0_GRENADES: Final = _level0("level0-5-grenades", LEVEL0_POSITIONAL.name, (), (), ("position", "aim"))
 
 LEVEL0: Final[tuple[StageDeclaration, ...]] = (

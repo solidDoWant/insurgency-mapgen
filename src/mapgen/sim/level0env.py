@@ -18,7 +18,8 @@ by 0 to `decision_noise` seconds, drawn at every step (never going back to an ol
 
 The stage teaches movement and aim only. Everything else is absent: the stage's feature switches turn
 off respawns, counterattacks, objectives and teammates; the level-0 primitives (pie corner, peek, strafe
-and shoot) are taken out of every intent, and the target never fires.
+and shoot) are taken out of every intent unless the configuration sets `primitives` (the positional stage
+ sets it; `mapgen.sim.positionalexam`), and the target never fires.
 
 `reset(key, config)` and `step(state, action)` work on a batch of episodes; `scripted_policy` is the
 scripted level-0 controller with the signature of a policy, `policy(obs, key) -> action`.
@@ -63,7 +64,7 @@ REACH_RADIUS: Final = 48.0
 # The bot has fallen when it is this far below the route's point of that moment.
 FALL_DEPTH: Final = 96.0
 # Reward terms in the order of `Level0State.weights`. Only the first two are required; the rest default to 0.
-REWARD_TERMS: Final = ("path_error", "hit", "goal", "time", "fall")
+REWARD_TERMS: Final = ("path_error", "hit", "goal", "time", "fall", "exposed")
 
 
 class Level0EnvError(ValueError):
@@ -97,7 +98,10 @@ class Level0Config:
     # Reward per step: -path_error x (units from the route's point) + hit x (1 on a hit).
     # Optional terms (0 when absent): + goal x (1 on the step the bot first reaches the goal), - time x
     # (seconds until it has), - fall x (1 for each step it is fallen).
+    # `exposed`: - exposed x (1 for each step the target's area sees the agent's).
     reward_weights: Mapping[str, float] = field(default_factory=lambda: {"path_error": 0.01, "hit": 1.0})
+    # Let the intents carry a primitive (pie corner or peek); the stages before the positional one take them out.
+    primitives: bool = False
     # Play regions of the stock maps (`mapgen.sim.regions`) instead of micro-maps: the sources, how many
     # regions to sample, their seed, and the least height a region must span.
     region_sources: Mapping[str, RegionSource] | None = field(default=None, compare=False, repr=False)
@@ -176,6 +180,7 @@ class Level0State(NamedTuple):
     weights: Any  # len(REWARD_TERMS)
     goal: Any  # 3: the point the bot is to reach
     reached: Any  # the bot has been within REACH_RADIUS of the goal
+    primitives: Any  # the intents may carry a primitive
     map_id: Any  # index into `Level0Config.maps()`
     motors: MotorState  # batch x 2 (learner, target)
     route: Any  # R x 3
@@ -200,6 +205,7 @@ class StepInfo(NamedTuple):
     counted: Any
     reached: Any  # the bot has reached the goal by the end of the step
     fell: Any  # the bot is fallen at the end of the step
+    exposed: Any  # the target's area sees the agent's
 
 
 class StepResult(NamedTuple):
@@ -333,13 +339,13 @@ def _observe(state: Level0State) -> Observation:
     )
 
 
-def _taught(intent: IntentArrays) -> IntentArrays:
-    """The intent with what the stage does not teach taken out: no primitive and no nav-area move."""
+def _taught(intent: IntentArrays, primitives: jax.Array) -> IntentArrays:
+    """The intent with what the stage does not teach taken out: no nav-area move, and no primitive unless allowed."""
     return intent._replace(
-        primitive=jnp.int32(NO_PRIMITIVE),
+        primitive=jnp.where(primitives, intent.primitive, jnp.int32(NO_PRIMITIVE)),
         move_to=jnp.int32(-1),
-        primitive_side=jnp.int32(1),
-        primitive_point=jnp.zeros(3, jnp.float32),
+        primitive_side=jnp.where(primitives, intent.primitive_side, jnp.int32(1)),
+        primitive_point=jnp.where(primitives, intent.primitive_point, jnp.zeros(3, jnp.float32)),
     )
 
 
@@ -350,7 +356,7 @@ def _step_one(state: Level0State, action: IntentArrays) -> tuple[Level0State, Ob
     most = jnp.minimum(jnp.floor(state.decision_noise / state.dt + 1e-6).astype(jnp.int32), size - 1)
     drawn = jax.random.randint(k_lag, (), 0, most + 1)
     lag = jnp.minimum(drawn, state.lag + 1)
-    applied = _taught(jax.tree.map(lambda past: past[lag], history))
+    applied = _taught(jax.tree.map(lambda past: past[lag], history), state.primitives)
     now = state.time
     learner = jax.tree.map(lambda a: a[LEARNER], state.motors)
     target = jax.tree.map(lambda a: a[TARGET], state.motors)
@@ -378,12 +384,14 @@ def _step_one(state: Level0State, action: IntentArrays) -> tuple[Level0State, Ob
     reached_now = near & ~state.reached
     route_now = _route_point(state.route, state.route_arc, MAX_SPEED * time)
     fell = learner.position[2] < route_now[2] - FALL_DEPTH
+    exposed = state.visible[_area_of(state.centers, state.area_count, target.position), area]
     reward = (
         -state.weights[0] * path_error
         + state.weights[1] * hit.astype(jnp.float32)
         + state.weights[2] * reached_now.astype(jnp.float32)
         - state.weights[3] * state.dt * (~state.reached).astype(jnp.float32)
         - state.weights[4] * fell.astype(jnp.float32)
+        - state.weights[5] * exposed.astype(jnp.float32)
     )
     new = state._replace(
         key=key,
@@ -396,7 +404,13 @@ def _step_one(state: Level0State, action: IntentArrays) -> tuple[Level0State, Ob
         lag=lag,
         reached=state.reached | near,
     )
-    return new, _observe(new), reward, new.step >= new.steps, StepInfo(path_error, hit, counted, new.reached, fell)
+    return (
+        new,
+        _observe(new),
+        reward,
+        new.step >= new.steps,
+        StepInfo(path_error, hit, counted, new.reached, fell, exposed),
+    )
 
 
 @jax.jit
@@ -455,6 +469,7 @@ def reset(key: jax.Array, config: Level0Config) -> tuple[Level0State, Observatio
         ),
         goal=jax.vmap(_route_point, in_axes=(0, 0, None))(route, arc, jnp.float32(_goal_distance(config))),
         reached=jnp.zeros(batch, jnp.bool_),
+        primitives=jnp.full(batch, config.primitives, jnp.bool_),
         map_id=map_id,
         motors=motors,
         route=route,

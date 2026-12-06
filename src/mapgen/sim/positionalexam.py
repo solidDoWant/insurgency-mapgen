@@ -1,0 +1,299 @@
+"""The positional sub-stage of level 0: peeking and corner slicing around the corners of a stock-map region.
+
+A scenario puts the bot where a static target cannot see it. The target stands in an area `b` that no
+area of the bot's start sees; the bot's route ends at the opening: an area `n` that sees `b`, which
+the observation gives as the waypoint. The kinds differ in the start:
+
+- `peek`: the bot stands `PEEK_OFFSET` units to the side of the opening, so a peek toward it puts the bot
+  in the opening for `PEEK_HOLD` seconds and then back;
+- `corner`: the bot stands `CORNER_RADIUS` units from the opening, a quarter turn from the target's line,
+  so a pie corner around the opening sweeps its view from the cover to the target's direction.
+
+The target never fires. The bot's cost of being seen is `exposed`: the seconds the target's area sees the
+bot's area (the stand-in for damage taken, which this passive target cannot deal). On a micro-map every area
+sees every other, so the scenarios have no cover there; they are a warm-up. A region with no opening gives
+the best pair it has.
+
+The reward counts outcomes only: a hit pays, and each step in the target's sight costs. It names no
+primitive and no tactic: the policy may peek, slice, walk, or stand.
+
+The exam plays both kinds at the four skill settings of `level0exam` on the hold-out maps against the
+frozen scripted controller (`scripted_positional`) and the warm start, and reports the hit rate and the
+exposed seconds. The stage passes when all of these hold:
+
+- for every kind and setting, the hit rate is no more than `HIT_MARGIN` below the benchmark's;
+- for every kind and setting, the exposed seconds are at most `EXPOSURE_MARGIN` above the benchmark's;
+- for every kind, the mixed-setting hit rate beats the warm start's;
+- for every kind, the hit rate never falls from low to mid to high skill.
+"""
+
+from __future__ import annotations
+
+import itertools
+from dataclasses import replace
+from pathlib import Path
+from typing import Any, Final
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+
+from mapgen.analyze.output import dumps
+from mapgen.sim.curriculum import POSITIONAL_KINDS
+from mapgen.sim.jaxmotor import PEEK, PIE_CORNER, IntentArrays, idle_intents
+from mapgen.sim.kinematics import CORNER_RADIUS, PEEK_OFFSET
+from mapgen.sim.level0env import (
+    TARGET,
+    Level0Config,
+    Level0State,
+    Observation,
+    Policy,
+    Rollout,
+    reset,
+    step,
+)
+from mapgen.sim.level0env import _observe as _observe_one
+from mapgen.sim.level0exam import ORDERED_SETTINGS, SETTINGS, ExamError, exam_config
+
+SCHEMA_NAME: Final = "positional_exam"
+SCHEMA_VERSION: Final = 1
+RESULTS_NAME: Final = "positional_exam.json"
+KINDS: Final = POSITIONAL_KINDS
+EXAM_SEED: Final = 20264
+DEFAULT_BATCH: Final = 64
+# The most the hit rate may fall below the benchmark's, and the most the exposed seconds may exceed it.
+HIT_MARGIN: Final = 0.05
+EXPOSURE_MARGIN: Final = 0.25
+# The reward per step in the target's sight, against 1 per hit.
+EXPOSED_WEIGHT: Final = 0.2
+# The target stands at least this far from the opening.
+MIN_RANGE: Final = 100.0
+CANDIDATES: Final = 256  # (opening, target) pairs tried for each episode
+_PEEK, _CORNER = range(2)
+
+
+def positional_config(training: Level0Config) -> Level0Config:
+    """The training configuration with the reward of the positional stage and primitives allowed."""
+    weights = {"path_error": 0.0, "hit": training.reward_weights["hit"], "exposed": EXPOSED_WEIGHT}
+    return replace(training, reward_weights=weights, primitives=True)
+
+
+def _unit(v: jax.Array) -> jax.Array:
+    return v / jnp.maximum(jnp.linalg.norm(v, axis=-1, keepdims=True), 1e-6)
+
+
+def with_kinds(state: Level0State, kinds: jax.Array, key: jax.Array) -> Level0State:
+    """`state` with each episode made a scenario of its kind (`kinds`: an index of `KINDS` per episode)."""
+    batch, areas = state.centers.shape[0], state.centers.shape[1]
+    k_pairs, k_side = jax.random.split(key)
+    count = state.area_count
+    on_map = jnp.arange(areas)[None, :] < count[:, None]
+    side = jnp.where(jax.random.bernoulli(k_side, 0.5, (batch,)), 1.0, -1.0)
+    corner = kinds == _CORNER
+
+    def start_of(n_center: jax.Array, b_center: jax.Array, kind_corner: jax.Array, s: jax.Array) -> jax.Array:
+        line = _unit((b_center - n_center)[..., :2])
+        right = jnp.stack([line[..., 1], -line[..., 0]], axis=-1)
+        peek = n_center[..., :2] - (s * PEEK_OFFSET)[..., None] * right
+        # The pie corner starts a quarter turn before the line, so its sweep ends on it.
+        turn = jnp.stack([-line[..., 1], line[..., 0]], axis=-1) * s[..., None]
+        pie = n_center[..., :2] - CORNER_RADIUS * turn
+        xy = jnp.where(kind_corner[..., None], pie, peek)
+        return jnp.concatenate([xy, n_center[..., 2:]], axis=-1)
+
+    # Candidate (opening n, target b) pairs: the first of them that is a real opening with a hidden start,
+    # else the first real opening, else any.
+    ends = jax.random.randint(k_pairs, (2, batch, CANDIDATES), 0, jnp.maximum(count, 1)[None, :, None])
+    n, b = ends[0], ends[1]
+    n_c = jnp.take_along_axis(state.centers, n[:, :, None], axis=1)
+    b_c = jnp.take_along_axis(state.centers, b[:, :, None], axis=1)
+    starts = start_of(n_c, b_c, corner[:, None], side[:, None])
+    near = jnp.linalg.norm(state.centers[:, None, :, :] - starts[:, :, None, :], axis=-1)
+    start_area = jnp.argmin(jnp.where(on_map[:, None, :], near, jnp.inf), axis=2)
+
+    def pair(table: jax.Array, i: jax.Array, j: jax.Array) -> jax.Array:
+        picked: jax.Array = jax.vmap(lambda v, a, c: v[a, c])(table, i, j)
+        return picked
+
+    sees = pair(state.visible, n, b)
+    start_sees = pair(state.visible, start_area, b)
+    far = jnp.linalg.norm((n_c - b_c)[..., :2], axis=-1) >= MIN_RANGE
+    score = jnp.where(sees & far, 1.0, 0.0) + jnp.where(sees & far & ~start_sees, 2.0, 0.0)
+    best = jnp.argmax(score, axis=1)[:, None]
+    n_center = jnp.take_along_axis(n_c, best[:, :, None], axis=1)[:, 0]
+    b_center = jnp.take_along_axis(b_c, best[:, :, None], axis=1)[:, 0]
+    start = start_of(n_center, b_center, corner, side)
+    held_target = jnp.broadcast_to(b_center[:, None, :], state.target_route.shape)
+    at_opening = jnp.broadcast_to(n_center[:, None, :], state.route.shape)
+    return state._replace(
+        motors=state.motors._replace(position=state.motors.position.at[:, 0].set(start).at[:, 1].set(b_center)),
+        target_route=held_target,
+        route=at_opening,
+        route_arc=jnp.zeros_like(state.route_arc),
+        progress=jnp.zeros_like(state.progress),
+    )
+
+
+def _observe(state: Level0State) -> Observation:
+    observation: Observation = jax.vmap(_observe_one)(state)
+    return observation
+
+
+def reset_kinds(key: jax.Array, config: Level0Config, kinds: jax.Array) -> tuple[Level0State, Observation]:
+    """`config.batch` new episodes of the scenarios `kinds`."""
+    k_reset, k_kind = jax.random.split(key)
+    state, _ = reset(k_reset, config)
+    state = with_kinds(state, kinds, k_kind)
+    return state, _observe(state)
+
+
+def rollout(key: jax.Array, config: Level0Config, policy: Policy, kinds: jax.Array) -> Rollout:
+    """Play `config.batch` whole episodes of the scenarios `kinds`."""
+    k_reset, k_policy = jax.random.split(key)
+    state, obs = reset_kinds(k_reset, config, kinds)
+    observations, actions, rewards, infos = [], [], [], []
+    for k in jax.random.split(k_policy, config.steps):
+        action = policy(obs, k)
+        result = step(state, action)
+        observations.append(obs)
+        actions.append(action)
+        rewards.append(result.reward)
+        infos.append(result.info)
+        state, obs = result.state, result.observation
+
+    def stack(items: list[Any]) -> Any:
+        return jax.tree.map(lambda *xs: jnp.stack(xs), *items)
+
+    return Rollout(stack(observations), stack(actions), jnp.stack(rewards), stack(infos))
+
+
+def scripted_positional(obs: Observation, key: jax.Array) -> IntentArrays:
+    """The scripted controller: from the cover, peek or pie-corner toward the opening (the waypoint) with the
+    target in aim, firing. It picks the kind from the distance to the opening and the side from the geometry."""
+    batch = obs.time.shape[0]
+    to_open = (obs.waypoint - obs.position)[:, :2]
+    to_target = (obs.target_position - obs.position)[:, :2]
+    distance = jnp.linalg.norm(to_open, axis=-1)
+    corner = distance > (PEEK_OFFSET + CORNER_RADIUS) / 2.0
+    yaw = jnp.arctan2(to_target[:, 1], to_target[:, 0])
+    right = jnp.stack([jnp.sin(yaw), -jnp.cos(yaw)], axis=-1)
+    peek_side = jnp.sign(jnp.sum(right * to_open, axis=-1))
+    # The pie sweep turns from the bot's side of the opening toward the target.
+    away = -to_open
+    pie_side = jnp.sign(
+        away[:, 0] * (obs.target_position - obs.waypoint)[:, 1]
+        - away[:, 1] * (obs.target_position - obs.waypoint)[:, 0]
+    )
+    side = jnp.where(corner, pie_side, peek_side)
+    return idle_intents(batch)._replace(
+        has_move_point=jnp.ones(batch, jnp.bool_),
+        move_point=obs.waypoint,
+        aim_at=jnp.full(batch, TARGET, jnp.int32),
+        fire=jnp.ones(batch, jnp.bool_),
+        primitive=jnp.where(corner, PIE_CORNER, PEEK).astype(jnp.int32),
+        primitive_point=jnp.where(corner[:, None], obs.waypoint, obs.target_position),
+        primitive_side=jnp.where(side >= 0.0, 1, -1).astype(jnp.int32),
+    )
+
+
+def positional_scores(played: Rollout, config: Level0Config) -> dict[str, float]:
+    """The hit rate (over the steps after the reaction time), the exposed seconds per episode and the return."""
+    counted = np.asarray(played.info.counted)
+    hits = np.asarray(played.info.hit) & counted
+    exposed = np.asarray(played.info.exposed)
+    return {
+        "hit_rate": float(hits.sum() / max(int(counted.sum()), 1)),
+        "exposed_seconds": float(exposed.sum(axis=0).mean() * config.dt),
+        "return": float(np.mean(np.asarray(played.rewards).sum(axis=0))),
+    }
+
+
+def kind_scores(policy: Policy, config: Level0Config, seed: int, kind: str | None = None) -> dict[str, float]:
+    """`positional_scores` of one kind, or the mean over the kinds when `kind` is None."""
+    names = KINDS if kind is None else (kind,)
+    each = []
+    for name in names:
+        kinds = jnp.full(config.batch, KINDS.index(name), jnp.int32)
+        each.append(positional_scores(rollout(jax.random.key(seed), config, policy, kinds), config))
+    return {key: float(np.mean([e[key] for e in each])) for key in each[0]}
+
+
+def _scores(policy: Policy, training: Level0Config, batch: int, seed: int) -> dict[str, dict[str, dict[str, float]]]:
+    out: dict[str, dict[str, dict[str, float]]] = {}
+    for kind in KINDS:
+        out[kind] = {
+            s: kind_scores(policy, positional_config(exam_config(training, s, batch)), seed, kind) for s in SETTINGS
+        }
+    return out
+
+
+def _rules(results: dict[str, Any]) -> dict[str, Any]:
+    policy, bench, warm = results["policy"], results["benchmark"], results["warm_start"]
+    near_benchmark = {
+        k: all(
+            policy[k][s]["hit_rate"] >= bench[k][s]["hit_rate"] - HIT_MARGIN
+            and policy[k][s]["exposed_seconds"] <= bench[k][s]["exposed_seconds"] + EXPOSURE_MARGIN
+            for s in SETTINGS
+        )
+        for k in KINDS
+    }
+    beats_warm_start = {k: policy[k]["mixed"]["hit_rate"] > warm[k]["mixed"]["hit_rate"] for k in KINDS}
+    monotone = {
+        k: all(a <= b for a, b in itertools.pairwise(policy[k][s]["hit_rate"] for s in ORDERED_SETTINGS)) for k in KINDS
+    }
+    return {"near_benchmark": near_benchmark, "beats_warm_start": beats_warm_start, "monotone": monotone}
+
+
+def run(
+    policy: Policy,
+    *,
+    benchmark: Policy,
+    warm_start: Policy,
+    training: Level0Config | None = None,
+    batch: int = DEFAULT_BATCH,
+    seed: int = EXAM_SEED,
+) -> dict[str, Any]:
+    """Sit `policy` at every kind and skill setting against the frozen `benchmark` and the `warm_start` policy."""
+    if batch < 1:
+        raise ExamError("batch must be at least 1")
+    training = training or Level0Config()
+    results = {
+        "policy": _scores(policy, training, batch, seed),
+        "benchmark": _scores(benchmark, training, batch, seed),
+        "warm_start": _scores(warm_start, training, batch, seed),
+    }
+    rules = _rules(results)
+    return {
+        "schema": SCHEMA_NAME,
+        "schema_version": SCHEMA_VERSION,
+        "stage": "level0-4-positional-primitives",
+        "seed": seed,
+        "batch": batch,
+        "kinds": list(KINDS),
+        "settings": list(SETTINGS),
+        "rules": {"hit_margin": HIT_MARGIN, "exposure_margin_seconds": EXPOSURE_MARGIN},
+        "results": results,
+        **rules,
+        "passed": all(all(v.values()) for v in rules.values()),
+    }
+
+
+def write(report: dict[str, Any], run_dir: Path) -> Path:
+    """Write the exam results into the run folder."""
+    path = run_dir / RESULTS_NAME
+    path.write_bytes(dumps(report))
+    return path
+
+
+__all__ = [
+    "KINDS",
+    "RESULTS_NAME",
+    "SCHEMA_NAME",
+    "SCHEMA_VERSION",
+    "positional_config",
+    "reset_kinds",
+    "run",
+    "scripted_positional",
+    "with_kinds",
+    "write",
+]
