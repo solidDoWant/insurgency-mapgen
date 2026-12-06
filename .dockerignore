@@ -21,6 +21,7 @@
 !images/builder/sourcemod/mapgen_grenade.inc
 !images/builder/sourcemod/mapgen_door.inc
 !images/builder/sourcemod/mapgen_breakable.inc
+!images/builder/sourcemod/mapgen_pickup.inc
 **/*.bsp
 **/*.nav
 **/*.vpk

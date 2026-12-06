@@ -294,3 +294,41 @@ def test_a_wildcard_key_gives_one_row_for_each_key_either_theater_holds() -> Non
     groups = {(r["key"], r["stock"]["state"], r["tug"]["state"]) for r in rows if "hitgroups" in r["key"]}
     assert ("damagehitgroups/hitgroup_head", "set", "set") in groups
     assert ("damagehitgroups/hitgroup_leg", "unset", "set") in groups
+
+
+def test_a_gear_item_gives_one_row_for_each_armour_hit_group_either_theater_holds() -> None:
+    stock, tug = report(2), report(2)
+    stock["fields"]["player_gear"] = ["gear_weight", "damagehitgroups/*"]  # type: ignore[index]
+    stock["records"]["player_gear"] = [  # type: ignore[index]
+        {
+            "name": "sec_heavy_armor",
+            "values": {"damagehitgroups/hitgroup_chest": value(0.1)},
+            "lists": {},
+            "missing": [],
+        }
+    ]
+    rows = tv.document(stock, tug)["rows"]
+    assert isinstance(rows, list)
+    armour = [r for r in rows if r["section"] == "player_gear" and r["definition"] == "sec_heavy_armor"]
+    assert [r["key"] for r in armour] == ["damagehitgroups/hitgroup_chest"]
+    assert armour[0]["stock"] == {
+        "state": "set",
+        "value": 0.1,
+        "key": "player_gear/sec_heavy_armor/damagehitgroups/hitgroup_chest",
+        "file": "f.theater",
+    }
+    assert armour[0]["tug"] == {"state": "not_read"}
+
+
+def test_the_committed_file_holds_the_tug_armour_hit_group_factors_of_each_armour_item() -> None:
+    rows = tv.load()["rows"]
+    assert isinstance(rows, list)
+    heavy = {
+        r["key"]: r["tug"]["value"]
+        for r in rows
+        if (r["section"], r["definition"]) == ("player_gear", "sec_heavy_armor") and r["tug"]["state"] == "set"
+    }
+    assert heavy["damagehitgroups/hitgroup_chest"] == 0.1
+    assert heavy["damagehitgroups/hitgroup_head"] == 1
+    for item in tv.ARMOUR_ITEMS:
+        assert any(r["definition"] == item and r["tug"]["state"] == "set" for r in rows)
