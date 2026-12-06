@@ -43,12 +43,12 @@ if TYPE_CHECKING:
 
 State = dict[str, Any]
 
-# The stages compared on a map, when fewer than all. verticality_coop's shipped nav has no link onto the floor
-# of the cache of its stage 2 (index 2): neither the puppets nor the game's own bots can path there, so from that
-# stage on the engine rounds measure the gap in the nav, not play. Both sides of its rounds are compared up to
-# the moment that stage starts, and the stall flag stops there too. The reachable surfaces of the simulator map
-# are the way to lift this later.
-COMPARED_STAGES: Final[dict[str, int]] = {"verticality_coop": 2}
+# The stages compared on a map, when fewer than all. In verticality_coop's shipped nav, the area of the cache of
+# its stage 4 (index 4) lies in a group of areas that nothing links into: neither the puppets nor the game's own
+# bots can path there, so from that stage on the engine rounds measure the gap in the nav, not play. Both sides of
+# its rounds are compared up to the moment that stage starts, and the stall flag stops there too. The reachable
+# surfaces of the simulator map are the way to lift this later.
+COMPARED_STAGES: Final[dict[str, int]] = {"verticality_coop": 4}
 
 # Stands for "no distance yet" in the state, which must stay finite for the JSON output.
 NO_COST: Final = 1e30
