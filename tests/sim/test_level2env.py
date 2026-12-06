@@ -365,7 +365,7 @@ def _reports(config: Level2Config, seconds: int) -> list[tuple[float, Any, Any]]
         seen.append((float(obs.time[0]), np.asarray(obs.sees_enemy), np.asarray(obs.alive)))
         return _orders(POSTURE_AGGRESSIVE, route=0)
 
-    env = Level2Env(_sim(), config, 4)
+    env = Level2Env(_sim(), config, 1)
     env.play(commander, seconds=seconds)
     return seen
 
@@ -393,13 +393,13 @@ def test_reports_arrive_a_delay_late() -> None:
 
 def test_with_no_latency_delay_or_loss_the_bytes_are_those_of_giving_the_orders_directly() -> None:
     def stepped() -> bytes:
-        env = Level2Env(_sim(), _pinned(), 4)
+        env = Level2Env(_sim(), _pinned(), 1)
         env.play(_walker, seconds=8.0)
         return _bytes(env)
 
     def direct() -> bytes:
-        env = Level2Env(_sim(), _pinned(), 4)
-        while env.time < 8.0 - 1e-6:
+        env = Level2Env(_sim(), _pinned(), 1)
+        while env.time < 8.0 - 1e-6 and not env.done:
             env.set_orders(_walker(env.observation()))
             env._decisions += 1
             env.step()
@@ -410,7 +410,7 @@ def test_with_no_latency_delay_or_loss_the_bytes_are_those_of_giving_the_orders_
 
 def test_the_information_knobs_give_the_same_bytes_for_a_seed() -> None:
     def run() -> bytes:
-        env = Level2Env(_sim(), _pinned(latency=2.0, report_delay=2.0, report_drop=0.4), 4)
+        env = Level2Env(_sim(), _pinned(latency=2.0, report_delay=2.0, report_drop=0.4), 1)
         env.play(_walker, seconds=8.0)
         return _bytes(env)
 
