@@ -382,3 +382,34 @@ def test_a_vector_has_two_to_four_finite_numbers(text: str, expected: list[float
     record = th.records(theater)["weapons"][0]
     got = record.values.get("ballistics/spread")
     assert (got.value if got is not None else None) == expected
+
+
+GEAR = """
+"theater"
+{
+    "player_gear"
+    {
+        "sec_heavy_armor"
+        {
+            "gear_slot" "armor"
+            "gear_weight" "0"
+            "print_name" "#never_in_the_report"
+            "DamageHitgroups" { "HITGROUP_HEAD" "1.00" "HITGROUP_CHEST" "0.10" }
+        }
+        "secondary_sling" { "gear_slot" "sling" }
+    }
+}
+"""
+
+
+def test_a_gear_item_gives_its_hit_group_factors_and_a_gear_item_without_them_lists_them_missing() -> None:
+    gear = {r.name: r for r in th.records(th.load(reader({"t.theater": GEAR}), "t.theater"))["player_gear"]}
+    assert {k: v.value for k, v in gear["sec_heavy_armor"].values.items()} == {
+        "gear_weight": 0,
+        "damagehitgroups/hitgroup_head": 1,
+        "damagehitgroups/hitgroup_chest": 0.1,
+    }
+    assert gear["secondary_sling"].missing == ["gear_weight", "damagehitgroups/*"]
+    document = th.report(th.load(reader({"t.theater": GEAR}), "t.theater"))
+    assert document["fields"]["player_gear"] == list(th.GEAR_FIELDS)  # type: ignore[index]
+    assert "never_in_the_report" not in th.report_json(th.load(reader({"t.theater": GEAR}), "t.theater"))
