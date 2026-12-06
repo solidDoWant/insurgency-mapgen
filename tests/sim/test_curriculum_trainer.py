@@ -1,0 +1,196 @@
+"""The curriculum trainer on tiny synthetic stages: order, starting checkpoints, pass and plateau, records."""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from mapgen.report import site
+from mapgen.sim.curriculum import CURRICULUM, ExamRule, StageDeclaration, StageMetric
+from mapgen.sim.curriculum_trainer import CurriculumError, CurriculumTrainer, checkpoint_path
+from mapgen.sim.features import CurriculumStage
+
+EVERY = 2
+THRESHOLD = 0.8
+
+
+@dataclass
+class Synthetic:
+    """A stage whose k-th exam scores `scores[k]` on the hold-out maps, with a fixed spread."""
+
+    scores: list[float]
+    spread: float = 0.0625
+    starts: list[bytes | None] = field(default_factory=list)
+
+    def start(self, checkpoint: bytes | None) -> Any:
+        self.starts.append(checkpoint)
+        origin = None if checkpoint is None else json.loads(checkpoint)
+        return {"origin": origin, "steps": 0}
+
+    def step(self, state: Any, step: int) -> Any:
+        return {"origin": state["origin"], "steps": state["steps"] + 1, "at": step}
+
+    def save(self, state: Any) -> bytes:
+        return json.dumps(state, sort_keys=True).encode()
+
+    def exam(self, state: Any) -> dict[str, Any]:
+        score = self.scores[min(state["steps"] // EVERY - 1, len(self.scores) - 1)]
+        split = {"policy": {"score": score}, "scripted": {"score": THRESHOLD}, "spread": {"score": self.spread}}
+        return {"training": split, "holdout": split}
+
+
+def _stage(name: str, starts_from: str | None = None, *, window: int = 3, cap: int = 40) -> StageDeclaration:
+    return StageDeclaration(
+        CurriculumStage(name),
+        0,
+        (StageMetric("score", "Score", "higher"),),
+        (ExamRule("score", "value", THRESHOLD),),
+        ("position",),
+        starts_from=starts_from,
+        plateau_window=window,
+        step_cap=cap,
+    )
+
+
+def _status(run: Path) -> dict[str, Any]:
+    return dict(json.loads((run / "stages.json").read_text())["stages"])
+
+
+def test_level0_is_five_ordered_substages_each_starting_from_the_previous() -> None:
+    names = [s.name for s in CURRICULUM if s.level == 0]
+    assert names == [
+        "level0-1-movement",
+        "level0-2-aim",
+        "level0-3-move-and-shoot",
+        "level0-4-positional-primitives",
+        "level0-5-grenades",
+    ]
+    level0 = [s for s in CURRICULUM if s.level == 0]
+    assert level0[0].starts_from is None
+    assert [s.starts_from for s in level0[1:]] == names[:-1]
+
+
+def test_second_stage_starts_from_the_first_stage_best_checkpoint_with_the_same_bytes_twice(tmp_path: Path) -> None:
+    stages = (_stage("one"), _stage("two", "one"))
+    folders = []
+    for run in ("a", "b"):
+        one = Synthetic([0.5, 0.75, 0.9375, 0.875, 0.90625])
+        two = Synthetic([0.9, 0.9, 0.9])
+        folder = tmp_path / run
+        result = CurriculumTrainer(folder, {"one": one, "two": two}, stages=stages, checkpoint_every=EVERY).run()
+        assert result.stopped is None
+        assert [r.best for r in result.results] == [6, 12]
+        assert two.starts == [checkpoint_path(folder, 6).read_bytes()]
+        assert _status(folder)["two"]["starts_from_checkpoint"] == 6
+        folders.append(folder)
+    files = sorted(p.relative_to(folders[0]) for p in folders[0].rglob("*") if p.is_file())
+    assert files
+    for name in files:
+        assert (folders[0] / name).read_bytes() == (folders[1] / name).read_bytes(), name
+
+
+def test_a_stage_that_passes_but_still_improves_keeps_training_and_records_its_cap(tmp_path: Path) -> None:
+    scores = [0.81 + 0.05 * k for k in range(10)]
+    stages = (_stage("one", cap=20), _stage("two", "one"))
+    two = Synthetic([0.9])
+    result = CurriculumTrainer(
+        tmp_path, {"one": Synthetic(scores), "two": two}, stages=stages, checkpoint_every=EVERY
+    ).run()
+    entry = _status(tmp_path)["one"]
+    assert entry["checkpoints"] == list(range(2, 21, 2))
+    assert entry["passed"] is True
+    assert entry["plateaued"] is False
+    assert entry["capped"] is True
+    assert entry["result"] == "capped, not plateaued"
+    assert entry["best_checkpoint"] == 20
+    assert result.results[0].advances
+    assert two.starts == [checkpoint_path(tmp_path, 20).read_bytes()]
+
+
+def test_a_stage_that_passes_and_stays_inside_the_spread_advances_from_its_best_checkpoint(tmp_path: Path) -> None:
+    # The exams at steps 6 to 10 are within the spread of each other; those at steps 4 to 8 are not.
+    one = Synthetic([0.5, 0.75, 0.875, 0.9375, 0.90625, 0.5])
+    two = Synthetic([0.9])
+    stages = (_stage("one", window=3), _stage("two", "one"))
+    CurriculumTrainer(tmp_path, {"one": one, "two": two}, stages=stages, checkpoint_every=EVERY).run()
+    entry = _status(tmp_path)["one"]
+    assert entry["checkpoints"] == [2, 4, 6, 8, 10]
+    assert entry["plateaued"] is True
+    assert entry["plateau_window"] == [6, 10]
+    assert entry["capped"] is False
+    assert entry["result"] == "passed, plateaued"
+    assert entry["best_checkpoint"] == 8
+    assert two.starts == [checkpoint_path(tmp_path, 8).read_bytes()]
+
+
+def test_a_spread_one_step_too_wide_is_not_a_plateau(tmp_path: Path) -> None:
+    wide = tmp_path / "wide"
+    one = Synthetic([1.0, 1.25] * 6, spread=0.249)
+    CurriculumTrainer(wide, {"one": one}, stages=(_stage("one", cap=12),), checkpoint_every=EVERY).run()
+    assert _status(wide)["one"]["plateaued"] is False
+    exact = tmp_path / "exact"
+    one = Synthetic([1.0, 1.25] * 6, spread=0.25)
+    CurriculumTrainer(exact, {"one": one}, stages=(_stage("one", cap=12),), checkpoint_every=EVERY).run()
+    assert _status(exact)["one"]["plateaued"] is True
+
+
+def test_a_stage_that_plateaus_without_passing_does_not_advance(tmp_path: Path) -> None:
+    two = Synthetic([0.9])
+    stages = (_stage("one", cap=12), _stage("two", "one"))
+    result = CurriculumTrainer(
+        tmp_path, {"one": Synthetic([0.7]), "two": two}, stages=stages, checkpoint_every=EVERY
+    ).run()
+    entry = _status(tmp_path)["one"]
+    assert entry["plateaued"] is True
+    assert entry["passed"] is False
+    assert entry["state"] == "failed"
+    assert entry["checkpoints"] == list(range(2, 13, 2))
+    assert two.starts == []
+    assert "two" not in _status(tmp_path)
+    assert result.stopped is not None
+    assert "did not pass" in result.stopped
+
+
+def test_the_run_stops_before_a_stage_without_an_environment(tmp_path: Path) -> None:
+    stages = (_stage("one"), _stage("two", "one"))
+    result = CurriculumTrainer(tmp_path, {"one": Synthetic([0.9])}, stages=stages, checkpoint_every=EVERY).run()
+    assert result.stopped == "stage 'two' has no environment yet; the run stops before it"
+    assert [r.name for r in result.results] == ["one"]
+    assert "two" not in _status(tmp_path)
+
+
+def test_a_run_starts_at_a_named_stage_from_a_given_checkpoint(tmp_path: Path) -> None:
+    given = tmp_path / "given" / "step-00000040.msgpack"
+    given.parent.mkdir()
+    given.write_bytes(b'"warm"')
+    one, two = Synthetic([0.9]), Synthetic([0.9])
+    stages = (_stage("one"), _stage("two", "one"))
+    run = tmp_path / "run"
+    result = CurriculumTrainer(run, {"one": one, "two": two}, stages=stages, checkpoint_every=EVERY).run(
+        start="two", checkpoint=given
+    )
+    assert one.starts == []
+    assert two.starts == [b'"warm"']
+    assert result.results[0].best == 42
+    assert _status(run)["two"]["starts_from_checkpoint"] == 40
+    with pytest.raises(CurriculumError, match="unknown stage"):
+        CurriculumTrainer(run, {}, stages=stages).run(start="three")
+
+
+def test_the_stage_records_load_in_the_dashboard(tmp_path: Path) -> None:
+    stages = (_stage("one"), _stage("two", "one", cap=6), _stage("three", "two"))
+    environments = {"one": Synthetic([0.9]), "two": Synthetic([0.5]), "three": Synthetic([0.9])}
+    run = tmp_path / "run"
+    CurriculumTrainer(run, environments, stages=stages, checkpoint_every=EVERY).run()
+    out = tmp_path / "site"
+    site.write_site(run, out)
+    page = re.sub(r"<[^>]+>", " ", (out / "index.html").read_text(encoding="utf-8"))
+    page = re.sub(r"\s+", " ", page)
+    assert "one ✔ passed" in page
+    assert "two ✘ failed" in page
+    assert "three ○ not started" in page

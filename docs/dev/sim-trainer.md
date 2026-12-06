@@ -20,6 +20,36 @@ The trainer prints the episodes per minute to standard error. The rate depends o
 
 A run is a function of the seed and the step. Run the command again to resume from the last checkpoint: the result is the same as an uninterrupted run. SIGTERM stops with a checkpoint first. A different config in an existing run folder is refused.
 
+## The curriculum and its stages
+
+The curriculum definition is `mapgen.sim.curriculum`. Each stage declares its name and level, its switches, its exam metrics, its pass rules, and the stage whose checkpoint it starts from (`starts_from`). It also declares two limits:
+
+- `plateau_window`: the number of last checkpoints that the hold-out exam must stay inside its spread for (default 4).
+- `step_cap`: the most training steps that the stage can take (default 1,000).
+
+Level 0 is five ordered sub-stages: `level0-1-movement`, `level0-2-aim`, `level0-3-move-and-shoot`, `level0-4-positional-primitives` and `level0-5-grenades`. Each one starts from the best checkpoint of the one before it. The pass rules of movement, aim and move-and-shoot use the path error and the hit rate against the scripted controller, and the return against the warm start. Positional primitives and grenades have no metric and no rule yet. Their exams come with their environments.
+
+`mapgen.sim.curriculum_trainer.CurriculumTrainer` runs the stages in order in one run folder. Each stage trains in an environment, which you give to the trainer by the stage name. No level-0 sub-stage has an environment yet, so a run stops before the first one and says so. A run can start at a named stage from a given checkpoint (`run(start=..., checkpoint=...)`). The step count continues from the step in the checkpoint file name.
+
+The trainer examines a stage at each checkpoint. The stage ends by one of these rules:
+
+1. If the best checkpoint passes every pass rule and the stage plateaued, the stage passed. A plateau means that over the last `plateau_window` checkpoints, each declared metric on the hold-out maps stayed within the exam's own spread.
+2. If the stage reaches `step_cap` and its best checkpoint passes, the stage passed with "capped, not plateaued".
+3. If the stage reaches `step_cap` and its best checkpoint does not pass, the stage failed and the run stops.
+
+The best checkpoint is the one with the largest pass margin. The next stage starts from it, not from the last checkpoint.
+
+The curriculum trainer writes these files to the run folder. The dashboard (`mapgen sim dashboard`) reads them.
+
+| Path | Content |
+|---|---|
+| `curriculum.json` | The curriculum definition, with `starts_from`, `plateau_window` and `step_cap` for each stage. |
+| `stages.json` | For each stage that started: `state`, `passed`, `plateaued`, `plateau_window` (first and last step), `capped`, `best_checkpoint`, `margin`, `checkpoints`, `starts_from_checkpoint` and `result`. |
+| `exams.json` | Schema `trainer_exams`. Each exam with its `stage` and `step`. The hold-out part has a `spread` for each metric. |
+| `checkpoints/step-N.msgpack` | The checkpoint that the stage environment saves. |
+
+The files do not contain clock times, so two runs with the same environments give the same bytes.
+
 ## The level-0 training environment
 
 `mapgen.sim.level0env` is the environment of the level-0 curriculum stage. The stage teaches movement and aim. The trainer and the exam use the same pair of functions. `reset(key, config)` starts a batch of episodes. `step(state, action)` plays one step of 0.1 game seconds. `scripted_policy(obs, key)` is the scripted level-0 controller, with the same signature as a learned policy. `rollout` plays whole episodes, and `scores` gives the mean path error and the hit rate.
