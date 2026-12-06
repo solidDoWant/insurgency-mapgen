@@ -171,6 +171,16 @@ GRENADE_SECONDS = 241
 PICKUP_SECONDS = 188
 
 
+# A theater name is the stem of a file under scripts/theaters; it is also a server console argument.
+THEATER_NAME = re.compile(r"[A-Za-z0-9_]{1,64}")
+
+
+def check_theater_name(name: str) -> None:
+    """Raise ``EngineCheckError`` unless ``name`` is a plain theater file stem."""
+    if THEATER_NAME.fullmatch(name) is None:
+        raise EngineCheckError(f"theater {name!r} must be 1 to 64 letters, digits or underscores")
+
+
 class EngineCheckError(ValueError):
     """A weapon table the check cannot plan with."""
 

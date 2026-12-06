@@ -537,6 +537,8 @@ class EngineCheckInput:
     map_name: str
     # The weapons the check measures: classname to weapon class, from the golden file.
     weapons: dict[str, str]
+    # A theater installed on the server (``scripts/theaters/<name>.theater``); none runs the stock theater.
+    theater: str | None = None
     schema_version: int = SCHEMA_VERSION
 
 

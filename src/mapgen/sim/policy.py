@@ -23,7 +23,7 @@ import numpy.typing as npt
 from mapgen.analyze.output import dumps
 from mapgen.sim.map import SimMap
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 # Game seconds between two calls of a policy.
 DECISION_STEP = 0.1
@@ -33,6 +33,8 @@ Vec3 = tuple[float, float, float]
 STANCES = ("stand", "crouch", "prone")
 # Eight compass directions on the map plane (+x is east, +y is north), or stop.
 DIRECTIONS = ("stop", "n", "ne", "e", "se", "s", "sw", "w", "nw")
+# The engagement classes of primary weapons, a category each; the batch form holds an index into this.
+ENGAGEMENT_CLASSES: Final = ("rifle", "smg", "marksman", "sniper", "shotgun", "machine_gun")
 
 
 class PolicyFormatError(ValueError):
@@ -154,6 +156,82 @@ class ObjectiveState:
         )
 
 
+def _numbers(value: object, where: str) -> tuple[float, ...]:
+    return tuple(_number(item, where) for item in _list(value, where))
+
+
+def _optional(value: object, where: str, read: Any) -> Any:
+    return None if value is None else read(value, where)
+
+
+@dataclass(frozen=True)
+class LoadoutView:
+    """What the observer carries, as plain numbers and item names; `None` is a value the game leaves unset.
+
+    A theater value that is a list (spread per stance, a recoil range) keeps every number in order."""
+
+    primary: str
+    engagement_class: str  # one of `ENGAGEMENT_CLASSES`
+    rate_of_fire: float | None  # rounds per second
+    recoil: tuple[tuple[str, tuple[float, ...]], ...]  # theater key and its numbers, sorted by key
+    spread: tuple[float, ...]
+    effective_range: float | None  # Hammer units
+    magazine: int | None  # rounds
+    optic: str  # "none" for iron sights
+    secondary: str  # "none" when there is none
+    explosives: tuple[str, ...]
+    explosive_count: int
+    armour: str  # "none" when there is none
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "armour": self.armour,
+            "effective_range": self.effective_range,
+            "engagement_class": self.engagement_class,
+            "explosive_count": self.explosive_count,
+            "explosives": list(self.explosives),
+            "magazine": self.magazine,
+            "optic": self.optic,
+            "primary": self.primary,
+            "rate_of_fire": self.rate_of_fire,
+            "recoil": [{"key": key, "values": list(values)} for key, values in self.recoil],
+            "secondary": self.secondary,
+            "spread": list(self.spread),
+        }
+
+    @classmethod
+    def from_dict(cls, data: object, where: str = "loadout") -> "LoadoutView":
+        d = _mapping(data, where)
+        engagement_class = _str(d.get("engagement_class"), f"{where}.engagement_class")
+        if engagement_class not in ENGAGEMENT_CLASSES:
+            raise PolicyFormatError(
+                f"{where}.engagement_class: {engagement_class!r} is not one of {ENGAGEMENT_CLASSES}"
+            )
+        recoil = []
+        for i, entry in enumerate(_list(d.get("recoil"), f"{where}.recoil")):
+            e = _mapping(entry, f"{where}.recoil[{i}]")
+            recoil.append(
+                (
+                    _str(e.get("key"), f"{where}.recoil[{i}].key"),
+                    _numbers(e.get("values"), f"{where}.recoil[{i}].values"),
+                )
+            )
+        return cls(
+            primary=_str(d.get("primary"), f"{where}.primary"),
+            engagement_class=engagement_class,
+            rate_of_fire=_optional(d.get("rate_of_fire"), f"{where}.rate_of_fire", _number),
+            recoil=tuple(recoil),
+            spread=_numbers(d.get("spread"), f"{where}.spread"),
+            effective_range=_optional(d.get("effective_range"), f"{where}.effective_range", _number),
+            magazine=_optional(d.get("magazine"), f"{where}.magazine", _int),
+            optic=_str(d.get("optic"), f"{where}.optic"),
+            secondary=_str(d.get("secondary"), f"{where}.secondary"),
+            explosives=tuple(_str(e, f"{where}.explosives") for e in _list(d.get("explosives"), f"{where}.explosives")),
+            explosive_count=_int(d.get("explosive_count"), f"{where}.explosive_count"),
+            armour=_str(d.get("armour"), f"{where}.armour"),
+        )
+
+
 @dataclass(frozen=True)
 class Observation:
     """What one player knows at one decision step."""
@@ -168,6 +246,7 @@ class Observation:
     allies: tuple[Contact, ...] = ()
     objective: ObjectiveState | None = None
     events: tuple[Event, ...] = ()
+    loadout: LoadoutView | None = None  # None where the world gives the player no known kit
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -175,6 +254,7 @@ class Observation:
             "enemies": [c.to_dict() for c in self.enemies],
             "events": [e.to_dict() for e in self.events],
             "health": self.health,
+            "loadout": None if self.loadout is None else self.loadout.to_dict(),
             "nav_area": self.nav_area,
             "objective": None if self.objective is None else self.objective.to_dict(),
             "player": self.player,
@@ -192,6 +272,7 @@ class Observation:
         if not isinstance(view, list | tuple) or len(view) != 2:
             raise PolicyFormatError(f"{where}.view: expected two numbers")
         objective = d.get("objective")
+        loadout = d.get("loadout")
         return cls(
             time=_number(d.get("time"), f"{where}.time"),
             player=_int(d.get("player"), f"{where}.player"),
@@ -205,6 +286,7 @@ class Observation:
             allies=tuple(Contact.from_dict(c, f"{where}.allies") for c in _list(d.get("allies"), f"{where}.allies")),
             objective=None if objective is None else ObjectiveState.from_dict(objective, f"{where}.objective"),
             events=tuple(Event.from_dict(e, f"{where}.events") for e in _list(d.get("events"), f"{where}.events")),
+            loadout=None if loadout is None else LoadoutView.from_dict(loadout, f"{where}.loadout"),
         )
 
 
@@ -395,6 +477,35 @@ Floats = npt.NDArray[np.float64]
 Bools = npt.NDArray[np.bool_]
 
 
+class LoadoutArrays(NamedTuple):
+    """The numbers of `LoadoutView`s, one per player along the trailing axis: an `ENGAGEMENT_CLASSES` index,
+    rate of fire, effective range, magazine size and explosive count. An unset value is NaN, or -1 for the
+    integers; a player with no known kit has every value unset."""
+
+    engagement_class: Any
+    rate_of_fire: Any
+    effective_range: Any
+    magazine: Any
+    explosive_count: Any
+
+
+def loadout_arrays(views: Sequence[LoadoutView | None]) -> LoadoutArrays:
+    """The `LoadoutArrays` of one kit per player, as NumPy arrays of the players' length."""
+
+    def number(value: float | None) -> float:
+        return np.nan if value is None else value
+
+    return LoadoutArrays(
+        engagement_class=np.array(
+            [-1 if v is None else ENGAGEMENT_CLASSES.index(v.engagement_class) for v in views], dtype=np.int64
+        ),
+        rate_of_fire=np.array([number(None if v is None else v.rate_of_fire) for v in views], dtype=np.float64),
+        effective_range=np.array([number(None if v is None else v.effective_range) for v in views], dtype=np.float64),
+        magazine=np.array([-1 if v is None or v.magazine is None else v.magazine for v in views], dtype=np.int64),
+        explosive_count=np.array([-1 if v is None else v.explosive_count for v in views], dtype=np.int64),
+    )
+
+
 @dataclass(frozen=True)
 class TeamStep:
     """One team's observations in every round of a batch at one decision step (R rounds, P players, A agents).
@@ -416,6 +527,7 @@ class TeamStep:
     contested: Bools  # R
     counterattack: Bools  # R: the observations carry a `counterattack` event
     health: Floats | None = None  # R x P: 0 to 100; None where the batch gives none
+    loadout: LoadoutArrays | None = None  # R x P each; None when no player has a known kit
 
 
 @dataclass(frozen=True)
@@ -470,6 +582,7 @@ def team_step(steps: Sequence[Sequence[Observation]], players: Sequence[int], ag
     captured = np.zeros(rounds, dtype=np.float64)
     contested = np.zeros(rounds, dtype=np.bool_)
     counter = np.zeros(rounds, dtype=np.bool_)
+    views: list[list[LoadoutView | None]] = [[None] * count for _ in steps]
     times = {o.time for step in steps for o in step}
     if len(times) > 1:
         raise PolicyFormatError("the observations of one step have different times")
@@ -489,6 +602,9 @@ def team_step(steps: Sequence[Sequence[Observation]], players: Sequence[int], ag
                 captured[r] = o.objective.captured_fraction
                 contested[r] = o.objective.contested
             counter[r] |= any(e.kind == "counterattack" for e in o.events)
+            views[r][p] = o.loadout
+    known = any(v is not None for row in views for v in row)
+    rows = [loadout_arrays(row) for row in views]
     return TeamStep(
         time=times.pop() if times else 0.0,
         players=tuple(players),
@@ -502,6 +618,9 @@ def team_step(steps: Sequence[Sequence[Observation]], players: Sequence[int], ag
         captured_fraction=captured,
         contested=contested,
         counterattack=counter,
+        loadout=LoadoutArrays(*(np.stack(field).reshape(rounds, count) for field in zip(*rows, strict=True)))
+        if known
+        else None,
     )
 
 
@@ -563,6 +682,8 @@ class TeamObservations(NamedTuple):
     event_source: Any = None
     # P: each player's health, 0 to 100 (a blast lowers it, a spawn fills it); None where it is not given.
     health: Any = None
+    # P each: the players' kits; None where the simulator gives no kit.
+    loadout: LoadoutArrays | None = None
 
 
 class TeamOrders(NamedTuple):
@@ -596,6 +717,18 @@ def team_observations(step: TeamStep) -> TeamObservations:
         objective_index=np.asarray(step.objective_index, dtype=np.int32),
         counterattack=np.asarray(step.counterattack, dtype=np.bool_),
         health=None if step.health is None else np.asarray(step.health, dtype=np.float32),
+        loadout=None if step.loadout is None else device_loadout(step.loadout),
+    )
+
+
+def device_loadout(arrays: LoadoutArrays) -> LoadoutArrays:
+    """`arrays` in the dtypes of the array form: 32-bit floats and integers."""
+    return LoadoutArrays(
+        engagement_class=np.asarray(arrays.engagement_class, dtype=np.int32),
+        rate_of_fire=np.asarray(arrays.rate_of_fire, dtype=np.float32),
+        effective_range=np.asarray(arrays.effective_range, dtype=np.float32),
+        magazine=np.asarray(arrays.magazine, dtype=np.int32),
+        explosive_count=np.asarray(arrays.explosive_count, dtype=np.int32),
     )
 
 

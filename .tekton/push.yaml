@@ -15,9 +15,10 @@ metadata:
          f == "LICENSE" || f == ".github/renovate.json5" || f.startsWith(".github/renovate/") ||
          f.startsWith("spikes/"))))
     pipelinesascode.tekton.dev/max-keep-runs: "10"
-    # A newer master push cancels the older master run that is still running:
-    # only the newest head matters, and the master guard ignores cancelled runs.
-    pipelinesascode.tekton.dev/cancel-in-progress: "true"
+    # No cancel-in-progress: a newer push must never cancel a master run that
+    # has started, because merges arrive faster than a run ends and master
+    # would never finish one (no cache promotion, no guard result). A run that
+    # has not started waits in Pending behind the CI pod's anti-affinity below.
 spec:
   pipelineRef:
     resolver: cluster

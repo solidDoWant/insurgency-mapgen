@@ -55,6 +55,7 @@ from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import ladders
 from mapgen.sim.map import Movement, SimArea, SimMap
 from mapgen.sim.movement import GAIT_SPEEDS
+from mapgen.sim.policy import LoadoutView
 
 SCHEMA_NAME: Final = "sim_rounds"
 SCHEMA_VERSION: Final = 1
@@ -84,12 +85,14 @@ class AgentSpec:
 
     `routes` are the routes the agent may take; each round picks one with its
     own generator. A route is a sequence of area ids, joined by the quickest
-    walkable path; it starts where the agent spawns.
+    walkable path; it starts where the agent spawns. `loadout` is the kit the
+    agent observes it carries, None when the round gives it no known kit.
     """
 
     team: int
     routes: tuple[tuple[int, ...], ...]
     gait: str = "run"
+    loadout: LoadoutView | None = None
 
 
 class TickHook(Protocol):

@@ -2,7 +2,7 @@
 
 The builder image installs MetaMod:Source and SourceMod (both GPL, neither is game content) for the 32-bit Linux round server, and the project plugin `mapgen_telemetry`. The versions are the `MMSOURCE_BUILD` and `SOURCEMOD_BUILD` arguments of `../Dockerfile`. `SHA256SUMS` holds the checksum of each download; the image build stops if one does not match. To move to a newer version, change the argument and the sum together.
 
-The image build compiles `mapgen_telemetry.sp` and `mapgen_director.sp`, which both include `mapgen_cache.inc`, and `mapgen_puppet.sp`, which includes `mapgen_measure.inc`, `mapgen_bullet.inc`, `mapgen_fire_control.inc`, `mapgen_seating.inc` (making the puppets and seating them on a team and in a squad slot) and `mapgen_drive.inc` (the per-tick user command and `OnPlayerRunCmd`), with the 64-bit `spcomp64` that ships in the SourceMod archive. The worker copies the addons into the server clone before it starts a round (`mapgen.build.playtest.install_sourcemod`).
+The image build compiles `mapgen_telemetry.sp` and `mapgen_director.sp`, which both include `mapgen_cache.inc`, and `mapgen_puppet.sp`, which includes `mapgen_measure.inc`, `mapgen_bullet.inc`, `mapgen_fire_control.inc`, `mapgen_seating.inc` (making the puppets and seating them on a team and in a squad slot), `mapgen_drive.inc` (the per-tick user command and `OnPlayerRunCmd`) and `mapgen_door_state.inc` (the states of the doors and windows, the use press and the `door` lines), with the 64-bit `spcomp64` that ships in the SourceMod archive. The worker copies the addons into the server clone before it starts a round (`mapgen.build.playtest.install_sourcemod`).
 
 ## Log lines
 
@@ -116,7 +116,10 @@ The plugin writes these lines to the game log. The game log is not open yet when
 | `mapgen_puppet puppet uid=U team=T alive=A t=S` | At each round start, for each puppet. `T` is its team. `A` is 1 when it is alive. |
 | `mapgen_puppet unsupported reason=R` | `R` is `puppet_create` (the server made no fake client), `no_gamedata` (no `ForceRespawn`, so a dead puppet cannot spawn) or `no_usercmd_gamedata` (no `CBasePlayer::ProcessUsercmds`, so the puppets get no user commands and cannot move, turn or fire). The plugin writes `no_usercmd_gamedata` at each round start with puppets. |
 | `mapgen_puppet timing callback=C calls=N mean_us=M p99_us=P max_us=X t=T` | Every 10 game seconds during a round, one line for `OnPlayerRunCmd` (`run_cmd`, each user command of a puppet) and one for `OnGameFrame` (`game_frame`). It gives the number of calls and the mean, 99th percentile and largest time of one call of the plugin's own work, in microseconds. The [protocol page](../../../docs/dev/puppet-protocol.md#timing-line) explains the values. |
+| `mapgen_puppet door_map entries=N unmatched=M` | Once per round, when the brain's first `door_map` arrives. `N` is the number of entries. `M` is the number of entries that the plugin could not give to an entity, so those entities are not reported. |
+| `mapgen_puppet doors_full max=N` | The map has more than `N` doors and windows. The plugin reports only the first `N`. |
 | `mapgen_puppet answer_failed reason=R status=S t=T` | The first bad answer from the brain after a good one. The protocol page lists the reasons. |
+| `mapgen_puppet door uid=U hammerid=H mode=M open=S` | A door stood fully open `S` game seconds after the puppet `U` pressed use at it (`M` is `use`) or first touched it (`M` is `touch`). A door without a `hammerid` has `bsp=L`, its index in the BSP entity lump, in place of `hammerid=H`. The protocol page has the rules ([Door line](../../../docs/dev/puppet-protocol.md#door-line)). |
 
 ### Where the bullets start
 

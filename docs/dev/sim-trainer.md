@@ -15,6 +15,7 @@ The run folder is the folder of the config, or `--run-dir`. The trainer writes n
 | `metrics.jsonl` | One line per `log_every` steps, and at the warm start: `step`, `stage`, `phase` (`bc` or `ppo`) and the losses. PPO lines also have the mean episode `return`, and the total `episodes` and `env_steps`. |
 | `exams.json` | Schema `trainer_exams`. At each checkpoint: the greedy policy and the scripted controller on fixed episodes of the training maps and of the hold-out maps (path error, hit rate, return). `improved_over_warm_start` says if the return on the training maps beats the warm start. | The dashboard shows one row for each exam in it.
 | `replays/step-N.json` | Schema `trainer_replay`. The exam episodes on the training maps at that checkpoint. `bot`, `route_points`, `target_track` and `hits` hold the whole episode in Hammer units. `positions`, `targets` and `time_step` are what `mapgen sim exam-replays` draws. The target is drawn at the point where it ends the episode. |
+| `replays/step-N.episode-K.light.json` | Schema `episode-light/1` (`mapgen.report.episode_schema`). One light record for each exam episode K of the training maps at that checkpoint: the exam seed, the episode index, the checkpoint step, the code commit, the action code of each bot at each tick, and the positions of both bots about every second. |
 
 The trainer prints the episodes per minute to standard error. The rate depends on the machine, so it is not in the run folder.
 
@@ -120,6 +121,14 @@ The stage passes when all of these are true:
 - `inference_p99_ms`, from `mapgen sim infer-bench` on the checkpoint, is under 2 ms.
 
 The results are deterministic JSON (`level0_exam`, with a schema version). `write` puts them in the run folder as `level0_exam.json`. `card_lines` gives the progress card lines, for example "aim: hits 62% of moving targets at human reaction times, was 31%".
+
+## Light replay records and re-simulation
+
+The trainer records nothing per tick while it trains. At each checkpoint it writes one light record for each exam episode (above). The exam plays the greedy policy with its move offset snapped to a grid of 1/256 of an area spacing (and clipped to plus or minus 2 spacings). `mapgen.sim.episode_record` packs one action into one integer, so the record holds the exact action. A bot with no chosen action (the passive target) records 0.
+
+On a checkpoint with 32 exam episodes of 5 seconds, a record is about 3.2 KB and a checkpoint holds about 100 KB of records. Writing them takes about 25 ms, against about 0.7 s for the exam itself on the CPU. A checkpoint file is kept for every checkpoint: the trainer deletes none, so every record has its checkpoint.
+
+`mapgen.sim.resim.resimulate(run_dir, step, episode)` rebuilds one episode. It resets the exam batch from the recorded seed, plays the episode with the recorded actions forced, and writes the fields the curriculum stage declares for each tick and bot (`episode-full/1`). The policy value, the top action probabilities and the entropy are recomputed from the checkpoint at that step. It compares the positions with the keyframes. When a position is more than `TOLERANCE` (2 units) from a keyframe, the status is `drifted`. With the checkpoint missing, the status is `cannot-rebuild`. The result is cached as `replays/step-N.episode-K.full.json`, tied to the hash of the light record. `mapgen sim exam-replays` still draws its GIFs from `replays/step-N.json`.
 
 ## Watching a run live
 
