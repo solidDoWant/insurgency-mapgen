@@ -2,8 +2,20 @@
 
 from __future__ import annotations
 
+import json
+from dataclasses import asdict
+
+from mapgen.build.models import PuppetDoors, PuppetStuckEpisode
 from mapgen.build.playtest import round_result
-from mapgen.build.puppet_stuck import MOVE_UNITS, WINDOW_SECONDS, count_puppet_stuck
+from mapgen.build.puppet_stuck import (
+    MOVE_UNITS,
+    NEAR_HEIGHT,
+    NEAR_UNITS,
+    WINDOW_SECONDS,
+    Obstacle,
+    count_puppet_stuck,
+    read_puppet_lines,
+)
 
 STAMP = "L 01/02/2030 - 10:00:00: "
 
@@ -99,3 +111,81 @@ def test_round_result_without_puppets_has_zero_values() -> None:
 def test_a_move_of_the_limit_inside_the_window_is_not_stuck_and_one_unit_less_is() -> None:
     assert count_puppet_stuck(second_by_second(8, 10, lambda t: MOVE_UNITS * (t // 10)))[0] == 0
     assert count_puppet_stuck(second_by_second(8, 10, lambda t: (MOVE_UNITS - 1) * (t // 10)))[0] == 1
+
+
+def door_line(uid: int, ident: str, mode: str, open_s: float) -> str:
+    return f"{STAMP}mapgen_puppet door uid={uid} {ident} mode={mode} open={open_s:.2f}"
+
+
+def box(entity: int, kind: str, x0: float, x1: float, *, z0: float = 0.0, z1: float = 96.0) -> Obstacle:
+    return Obstacle(entity, kind, (x0, -16.0, z0), (x1, 16.0, z1))
+
+
+def stuck_at(x: float, obstacles: list[Obstacle]) -> list[PuppetStuckEpisode]:
+    lines = second_by_second(8, 60, lambda t: x)
+    return read_puppet_lines(lines, obstacles)[0]
+
+
+def test_door_lines_are_counted_in_total_and_by_mode() -> None:
+    lines = [
+        door_line(8, "hammerid=41", "use", 1.5),
+        door_line(9, "hammerid=41", "use", 1.7),
+        door_line(8, "bsp=12", "touch", 0.9),
+    ]
+    _, _, doors = read_puppet_lines(lines)
+    assert doors == PuppetDoors(total=3, modes={"touch": 1, "use": 2})
+    assert read_puppet_lines([])[2] == PuppetDoors()
+
+
+def test_a_malformed_door_line_is_not_counted() -> None:
+    lines = [door_line(8, "foo=1", "use", 1.0), door_line(8, "hammerid=4", "use", float("inf"))]
+    assert read_puppet_lines(lines)[2].total == 0
+
+
+def test_a_stuck_episode_at_a_door_names_the_door() -> None:
+    (episode,) = stuck_at(100.0, [box(7, "door", 110.0, 130.0)])
+    assert (episode.entity, episode.kind, episode.uid) == (7, "door", 8)
+
+
+def test_a_stuck_episode_at_a_window_names_the_window() -> None:
+    (episode,) = stuck_at(100.0, [box(9, "window", 110.0, 130.0)])
+    assert (episode.entity, episode.kind) == (9, "window")
+
+
+def test_a_stuck_episode_away_from_doors_and_windows_names_none() -> None:
+    (episode,) = stuck_at(100.0, [box(7, "door", 100.0 + NEAR_UNITS + 1, 400.0)])
+    assert (episode.entity, episode.kind) == (None, None)
+
+
+def test_the_floor_plan_distance_limit_is_included_and_one_unit_more_is_not() -> None:
+    assert stuck_at(0.0, [box(7, "door", NEAR_UNITS, 300.0)])[0].entity == 7
+    assert stuck_at(0.0, [box(7, "door", NEAR_UNITS + 1, 300.0)])[0].entity is None
+
+
+def test_the_height_limit_is_included_and_one_unit_more_is_not() -> None:
+    # The puppet's position lines are at z=32.
+    assert stuck_at(0.0, [box(7, "door", 10.0, 50.0, z0=32 + NEAR_HEIGHT, z1=300.0)])[0].entity == 7
+    assert stuck_at(0.0, [box(7, "door", 10.0, 50.0, z0=32 + NEAR_HEIGHT + 1, z1=300.0)])[0].entity is None
+    assert stuck_at(0.0, [box(7, "door", 10.0, 50.0, z0=-300.0, z1=32 - NEAR_HEIGHT)])[0].entity == 7
+    assert stuck_at(0.0, [box(7, "door", 10.0, 50.0, z0=-300.0, z1=32 - NEAR_HEIGHT - 1)])[0].entity is None
+
+
+def test_the_nearest_box_wins() -> None:
+    near, far = box(9, "door", 20.0, 40.0), box(3, "window", 50.0, 70.0)
+    assert stuck_at(0.0, [far, near])[0].entity == 9
+
+
+def test_the_lower_id_wins_a_tie() -> None:
+    a, b = box(5, "door", 20.0, 40.0), box(4, "window", -40.0, -20.0)
+    assert stuck_at(0.0, [a, b])[0].entity == 4
+    assert stuck_at(0.0, [b, a])[0].entity == 4
+
+
+def test_round_result_lists_episodes_and_doors_and_is_byte_identical() -> None:
+    lines = [*second_by_second(8, 60, lambda t: 100.0), door_line(8, "hammerid=7", "use", 1.0)]
+    obstacles = [box(7, "door", 110.0, 130.0)]
+    first = round_result(lines, lines, 1.0, "time", obstacles=obstacles)
+    second = round_result(lines, lines, 1.0, "time", obstacles=obstacles)
+    assert json.dumps(asdict(first), sort_keys=True) == json.dumps(asdict(second), sort_keys=True)
+    assert first.puppet_stuck == [PuppetStuckEpisode(uid=8, start=10.0, seconds=50.0, entity=7, kind="door")]
+    assert first.puppet_doors == PuppetDoors(total=1, modes={"use": 1})

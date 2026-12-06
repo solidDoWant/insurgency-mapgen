@@ -12,7 +12,7 @@ from typing import Literal
 
 from mapgen.build.rules import ServerRules
 
-SCHEMA_VERSION = 17
+SCHEMA_VERSION = 18
 BUILDER_TAG_ENV = "MAPGEN_BUILDER_TAG"
 TASK_QUEUE = "mapgen-build"
 # Baselines and engine checks run on their own queues, each served by its own worker group, so a
@@ -287,6 +287,25 @@ class FriendlyFire:
 
 
 @dataclass
+class PuppetStuckEpisode:
+    """One puppet stuck episode; ``entity`` and ``kind`` name the door or window it is at, else ``None``."""
+
+    uid: int
+    start: float
+    seconds: float
+    entity: int | None = None
+    kind: str | None = None
+
+
+@dataclass
+class PuppetDoors:
+    """The ``door`` lines of a round: all of them, and the count for each door mode."""
+
+    total: int = 0
+    modes: dict[str, int] = field(default_factory=dict)
+
+
+@dataclass
 class RoundResult:
     # Game minutes: wall minutes x timescale.
     minutes: float
@@ -314,6 +333,9 @@ class RoundResult:
     # from the stuck values, which the gate compares with stock baselines that have no puppets.
     puppet_stuck_episodes: int | None = None
     puppet_stuck_seconds: float | None = None
+    # The puppet stuck episodes one by one, and the puppets' door lines; ``None`` in a summary written before.
+    puppet_stuck: list[PuppetStuckEpisode] | None = None
+    puppet_doors: PuppetDoors | None = None
     # Weapons the puppets racked after a spawn or a resupply (see ``mapgen.build.puppet_rack``); ``None`` in a
     # summary written before racks were counted.
     puppet_racks: int | None = None
