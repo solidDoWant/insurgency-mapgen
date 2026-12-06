@@ -24,6 +24,7 @@
 !images/builder/sourcemod/mapgen_breakable.inc
 !images/builder/sourcemod/mapgen_pickup.inc
 !images/builder/sourcemod/mapgen_damage.inc
+!images/builder/sourcemod/mapgen_ladder.inc
 **/*.bsp
 **/*.nav
 **/*.vpk
