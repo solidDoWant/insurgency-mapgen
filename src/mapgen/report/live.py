@@ -26,10 +26,10 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Final
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 from mapgen.report import dashboard as base
-from mapgen.report import site
+from mapgen.report import player, site
 from mapgen.sim.curriculum import CURRICULUM, curriculum_json
 
 HOST: Final = "127.0.0.1"
@@ -286,6 +286,7 @@ def render_page(folder: Path, name: str) -> str | None:
     run = site._load(folder, folder / "_live", live=True)
     pages = site.build_pages(run)
     pages["metrics.html"] = _metrics_page(run)
+    pages[player.PAGE] = site.player_page(run, live=True)
     html = pages.get(name)
     if html is None:
         return None
@@ -353,7 +354,9 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(HTTPStatus.OK, _json_bytes(metrics_document(folder)), "application/json")
         elif path == "/api/stages":
             self._send(HTTPStatus.OK, _json_bytes(stages_document(folder)), "application/json")
-        elif path in ("/site.css", "/site.js", "/live.js"):
+        elif path == "/api/resim":
+            self._resim(folder, urlsplit(self.path).query)
+        elif path in ("/site.css", "/site.js", "/live.js", "/player.js"):
             source = _JS if path == "/live.js" else Path(site.__file__).parent / "templates" / "site" / path[1:]
             kind = "text/css" if path.endswith(".css") else "text/javascript"
             self._send(HTTPStatus.OK, source.read_bytes(), f"{kind}; charset=utf-8")
@@ -365,6 +368,16 @@ class _Handler(BaseHTTPRequestHandler):
                 self._send(HTTPStatus.OK, html.encode("utf-8"), "text/html; charset=utf-8")
         else:
             self._file(folder, path)
+
+    def _resim(self, folder: Path, query: str) -> None:
+        """Re-simulate one episode (`step` and `episode` in the query); the answer is what the player shows."""
+        try:
+            values = parse_qs(query, strict_parsing=True)
+            step, episode = (int(values[key][0]) for key in ("step", "episode"))
+        except (ValueError, KeyError):
+            self._send(HTTPStatus.BAD_REQUEST, b"needs a step and an episode\n", "text/plain; charset=utf-8")
+            return
+        self._send(HTTPStatus.OK, _json_bytes(player.rebuilt(folder, step, episode)), "application/json")
 
     def _file(self, folder: Path, path: str) -> None:
         parts = [p for p in path.split("/") if p]
