@@ -169,16 +169,12 @@ STEP_COST_SECONDS = {
     "door_shot": 20,
     # Not yet measured: 8 tries, each a respawn, a settle and a few shots or up to 15 game seconds of blast steps.
     "breakable": 24,
-    # Not yet measured, estimated in game seconds over the timescale. ladder: 6 tries, each a settle, a walk
-    # to the ladder, a climb of 192 units and a step off, about 33 game seconds. ladder_exit: 4 tries, each
-    # a settle, a climb of 64 units and a 2 game-second watch, about 20. crouch: 3 tries, each a settle in
-    # the stance and a game second crouched, about 12. crouch_gap: about 24 tries (each stance from the
-    # highest gap down to the first that blocks it), each a settle in the stance and a move of 160 units
-    # or a 1.5 game-second stall, about 120.
-    "ladder": 10,
-    "ladder_exit": 6,
+    # Measured: the game seconds of each step in a build-service run over the timescale (ladder 28,
+    # ladder_exit 16, crouch 12, crouch_gap 100 for 24 gap tries).
+    "ladder": 7,
+    "ladder_exit": 4,
     "crouch": 3,
-    "crouch_gap": 30,
+    "crouch_gap": 25,
 }
 # The reloads and the slide of a sniper or a shotgun take longer: they reload one round at a time.
 CLASS_SCALE = {"sniper": 1.4, "shotgun": 1.4}

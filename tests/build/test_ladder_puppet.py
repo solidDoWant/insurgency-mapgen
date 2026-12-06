@@ -197,3 +197,10 @@ def test_the_gap_tries_go_from_high_to_low_and_a_blocked_gap_ends_its_stance() -
     # The skip runs before the step's end is decided, so a step whose last tries are skipped still ends.
     next_try = _function(_measure_source(), "MeasureNext")
     assert next_try.index("LadderGapSkipped(next)") < next_try.index("MeasureEndStep(client, t);")
+
+
+def test_the_crouch_try_reads_the_stance_the_game_reports() -> None:
+    # The game keeps its own stance and never sets FL_DUCKING for it, so that flag would fail every try.
+    crouch = _function(_ladder_source(), "CrouchAct")
+    assert 'GetEntProp(client, Prop_Send, "m_iCurrentStance") != 1' in crouch
+    assert "FL_DUCKING" not in crouch

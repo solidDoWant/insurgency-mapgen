@@ -454,7 +454,7 @@ void CrouchAct(int client, int &buttons, float now, const char[] map, int uid)
     {
         return;
     }
-    if (GetEntProp(client, Prop_Send, "m_iCurrentStance") != 1 || (GetEntityFlags(client) & FL_DUCKING) == 0)
+    if (GetEntProp(client, Prop_Send, "m_iCurrentStance") != 1)
     {
         MeasureFail(client, "stance");
         return;
