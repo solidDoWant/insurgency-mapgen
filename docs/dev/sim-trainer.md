@@ -173,6 +173,29 @@ The exam of the trainer gives the path error, the hit rate and the return on the
 - The mixed-setting return beats the warm start's.
 - The hit rate never falls from low to mid to high skill.
 
+## The positional sub-stage
+
+`mapgen.sim.positionalexam` and `mapgen.sim.positionalstage` are the fourth level-0 sub-stage: peeking and corner slicing around the cover of a stock-map region. `positionalstage.PositionalEnvironment(train_config)` is its `StageEnvironment`. In this stage, and only in this stage, the intents of the network can carry a primitive (`Level0Config.primitives`); the earlier stages drop it. The network has five choice bits: aim at the target, fire, peek, pie corner and side. A peek goes sideways about the target's position. A pie corner sweeps around the move point of the action.
+
+Each episode is one of two scenarios. The target stands still in an area that the bot's start cannot see. The route of the bot is the opening: an area that sees the target, given to the network as the waypoint.
+
+| Kind | The start |
+|---|---|
+| `peek` | 40 units to the side of the opening. A peek toward it puts the bot in the opening for 0.4 s, then back. |
+| `corner` | 60 units from the opening, a quarter turn from the target's line. A pie corner around the opening ends on the line. |
+
+The scenario picks, from 256 random pairs of areas, one whose start is hidden. A region with no such pair gives the best pair it has. A micro-map has no cover, so there it is only a warm-up.
+
+The reward counts outcomes only: a hit pays 1, and each step in the target's sight costs 0.2. It names no primitive: the network may peek, slice, walk or stand. The target never fires, so the time in its sight (`exposed_seconds`) stands for the damage taken. The stage starts from the checkpoint of the move-and-shoot sub-stage, clones `scripted_positional` for `bc_steps` steps, then trains with PPO. Its checkpoint holds the weights only.
+
+The full exam, `positionalexam.run(policy, benchmark=..., warm_start=...)`, plays both kinds on the hold-out maps at the four skill settings. The stage passes when all of these are true:
+
+- For every kind and setting, the hit rate is no more than 0.05 below the scripted controller's, and the exposed seconds are no more than 0.25 above it.
+- For every kind, the hit rate at the mixed setting is higher than the warm start's.
+- For every kind, the hit rate does not fall from low to mid to high skill.
+
+The curriculum declares the same hit-rate and exposure rules for the trainer. The results are deterministic JSON (`positional_exam`, with a schema version).
+
 ## Light replay records and re-simulation
 
 The trainer records nothing per tick while it trains. At each checkpoint it writes one light record for each exam episode (above). The exam plays the greedy policy with its move offset snapped to a grid of 1/256 of an area spacing (and clipped to plus or minus 2 spacings). `mapgen.sim.episode_record` packs one action into one integer, so the record holds the exact action. A bot with no chosen action (the passive target) records 0.
