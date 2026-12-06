@@ -122,6 +122,26 @@ The stage passes when all of these are true:
 
 The results are deterministic JSON (`level0_exam`, with a schema version). `write` puts them in the run folder as `level0_exam.json`. `card_lines` gives the progress card lines, for example "aim: hits 62% of moving targets at human reaction times, was 31%".
 
+## The aim sub-stage
+
+`mapgen.sim.aimexam` and `mapgen.sim.aimstage` are the second level-0 sub-stage. `aimstage.AimEnvironment(train_config)` is its `StageEnvironment` for the curriculum trainer. It trains the level-0 network with PPO on the level-0 environment. One episode in four has each target kind:
+
+| Kind | The target |
+|---|---|
+| `static` | Stands still where it starts. |
+| `moving` | Walks its seeded walk at `MAX_SPEED`. |
+| `above`, `below` | Stands still on a floor at least 48 units above or below the bot. A bot with no such floor on its map starts at the end of a pair of areas that has the height difference. |
+
+The reward counts outcomes only: a step with a hit pays the hit weight, and there is no path term. More hits and an earlier first hit pay more. The stage uses the same motor as the played rounds, so the reaction time, aim spread, tracking lag and speed limits (`mapgen.sim.limits`) apply to every action. It starts from the checkpoint of the movement sub-stage, or from a new network. Its checkpoint holds the weights only.
+
+The exam of the trainer plays the greedy policy and the scripted controller on the training and hold-out maps, and gives the hit rate of each kind and the return. `aimexam.run(policy, benchmark=..., warm_start=...)` is the full exam, on the hold-out maps, with the skill sweep (low, mid, high, mixed). It gives the hit rate and the time to first hit (the episode length when there is no hit) for each kind and setting. The stage passes when all of these are true:
+
+- For every kind and setting, the hit rate is no more than 0.05 below the scripted benchmark's, and the time to first hit is no more than 0.5 s above it.
+- For every kind, the hit rate at the mixed setting is higher than the warm start's.
+- For every kind, the hit rate does not fall from low to mid to high skill.
+
+The curriculum declares the hit rate of each kind (within 0.05 of the scripted benchmark, on the hold-out maps) and the return (above the warm start, on the training maps) as the rules the trainer checks. The results are deterministic JSON (`aim_exam`, with a schema version).
+
 ## Light replay records and re-simulation
 
 The trainer records nothing per tick while it trains. At each checkpoint it writes one light record for each exam episode (above). The exam plays the greedy policy with its move offset snapped to a grid of 1/256 of an area spacing (and clipped to plus or minus 2 spacings). `mapgen.sim.episode_record` packs one action into one integer, so the record holds the exact action. A bot with no chosen action (the passive target) records 0.
