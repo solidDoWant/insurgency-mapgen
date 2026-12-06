@@ -1559,12 +1559,19 @@ class FakeGuardGitHub:
         self.merged: dict = {}
         # sha -> (parent, changed files); a commit not listed changed the failing test's own file.
         self.changes: dict = {}
+        self.inputs: dict = {}
+        self.inputs_asked: list = []
 
     def master_commits(self, count):
         return self.master[:count]
 
     def commit_changes(self, sha):
         return self.changes.get(sha, (None, ["tests/sim/test_walk.py"]))
+
+    def test_inputs(self, sha, tests):
+        # sha -> {test file: files it depends on}; a test file not listed depends only on itself.
+        self.inputs_asked.append((sha, tuple(tests)))
+        return {t: self.inputs.get(sha, {}).get(t, [t]) for t in tests}
 
     def commit_check_runs(self, sha):
         return self.runs.get(sha, [])
@@ -1720,7 +1727,6 @@ class MasterGuardTest(unittest.TestCase):
         gh.changes[self.D] = (self.C, ["docs/user/x.md"])
         self.guard(gh)[0].step()
         self.assertEqual(gh.writes[0][:2], ("revert", self.B))
-        self.assertFalse(s.master_guard.passed_on_parent("tests/sim/test_walk.py::t", "unit", superseded))
 
     def test_a_revert_that_conflicts_files_one_bug_issue_and_is_not_tried_again(self):
         gh = FakeGuardGitHub([self.C, self.B], {self.C: red(10, "run-c"), self.B: green(1, "run-b")})
@@ -1780,7 +1786,7 @@ class MasterGuardTest(unittest.TestCase):
         gh.changes[self.D] = (self.C, ["docs/user/y.md"])
         guard, _ = self.guard(gh)
         guard.step()
-        self.assertEqual(gh.writes, [])
+        self.assertEqual(self.kinds(gh), ["issue"])
         self.assertIn(f"cancelled commits: {self.C[:10]}", self.decisions()[0])
 
     def test_a_stage_stopped_at_its_time_limit_without_a_test_result_is_retried_not_reverted(self):
@@ -2027,39 +2033,116 @@ class MasterGuardTest(unittest.TestCase):
         self.assertTrue(state["revert"])
 
     def not_tied(self, parent_runs):
-        """Master [C, B]: C fails a sim test, C changed only docs, and B's runs are `parent_runs`."""
+        """Master [C, B]: C fails a sim test, C changed only docs and a report module, and B's runs are
+        `parent_runs`."""
         gh = FakeGuardGitHub([self.C, self.B], {self.C: red(10, "run-c"), self.B: parent_runs})
         gh.changes[self.C] = (self.B, ["docs/user/x.md", "src/mapgen/report/dashboard.py"])
         gh.changes[self.B] = (None, ["docs/user/z.md"])
         return gh
 
+    def flaky_issues(self, gh):
+        return [w for w in gh.writes if w[0] == "issue" and w[1].startswith("flaky test: ")]
+
     def test_a_failing_test_outside_the_merge_with_no_passing_parent_run_is_not_reverted(self):
         gh = self.not_tied([push_run(1, "cancelled", "run-b")])
         guard, state = self.guard(gh)
         guard.step()
-        self.assertEqual(gh.writes, [])
+        self.assertEqual(self.kinds(gh), ["issue"])
         self.assertEqual(self.decisions(), [f"run-c: test failure not tied to {self.C[:10]}, no revert "
                                             f"(cancelled commits: {self.B[:10]})"])
         guard.step()
-        self.assertEqual(gh.writes, [])
+        self.assertEqual(self.kinds(gh), ["issue"])
 
-    def test_a_failing_test_in_a_package_the_merge_changed_is_reverted(self):
-        gh = self.not_tied([push_run(1, "cancelled", "run-b")])
-        gh.runs[self.C] = red(10, "run-c", text="FAILED tests/report/test_dashboard.py::test_x - assert 1\n"
-                                                "====== 1 failed, 9 passed in 1.00s ======\n")
-        gh.changes[self.C] = (self.B, ["src/mapgen/report/dashboard.py"])
-        self.guard(gh)[0].step()
-        self.assertEqual(self.kinds(gh)[0], "revert")
-
-    def test_a_failing_test_that_passed_on_the_parent_run_is_reverted(self):
+    def test_a_failing_test_whose_import_closure_holds_a_changed_file_is_reverted(self):
         gh = self.not_tied(green(1, "run-b"))
+        gh.inputs[self.C] = {"tests/sim/test_walk.py": ["tests/sim/test_walk.py", "src/mapgen/report/dashboard.py"]}
+        self.guard(gh)[0].step()
+        self.assertEqual(self.kinds(gh), ["revert", "arm", "reopen", "status"])
+        self.assertIn((self.C, ("tests/sim/test_walk.py",)), gh.inputs_asked)
+
+    def test_a_merge_that_deletes_a_module_the_test_imported_is_reverted(self):
+        gh = self.not_tied(green(1, "run-b"))
+        gh.inputs[self.B] = {"tests/sim/test_walk.py": ["tests/sim/test_walk.py", "src/mapgen/report/dashboard.py"]}
         self.guard(gh)[0].step()
         self.assertEqual(self.kinds(gh)[0], "revert")
 
-    def test_a_parent_stage_stopped_at_its_limit_does_not_show_a_pass(self):
-        gh = self.not_tied([push_run(1, "failure", "run-b"), stage_run(2, "unit", "failure", TIME_LIMIT, "run-b")])
+    def test_a_changed_lock_file_or_named_data_file_ties_the_test(self):
+        for changed in ("uv.lock", "tests/fixtures/walk/table.json"):
+            gh = self.not_tied(green(1, "run-b"))
+            gh.changes[self.C] = (self.B, [changed])
+            gh.inputs[self.C] = {"tests/sim/test_walk.py": ["tests/sim/test_walk.py", changed]}
+            self.guard(gh)[0].step()
+            self.assertEqual(self.kinds(gh)[0], "revert", changed)
+
+    def test_a_failing_test_that_passed_on_the_parent_run_but_imports_no_changed_file_files_a_flaky_issue(self):
+        gh = self.not_tied(green(1, "run-b"))
+        guard, state = self.guard(gh)
+        guard.step()
+        self.assertEqual(self.kinds(gh), ["issue"])
+        _, title, body, labels = gh.writes[0]
+        self.assertEqual(title, "flaky test: tests/sim/test_walk.py::test_walk_table_is_symmetric")
+        self.assertEqual(labels, ("bug",))
+        self.assertIn(self.C[:10], body)
+        self.assertIn("stage: `unit`", body)
+        self.assertIn(DASH + "run-c", body)
+        self.assertEqual(state["handled"][self.C], "not-tied")
+
+    def test_a_second_failure_of_the_same_unrelated_test_comments_on_its_open_issue(self):
+        gh = self.not_tied(green(1, "run-b"))
+        opened: dict = {}
+
+        def file_or_update_issue(title, body, labels):
+            gh.writes.append(("comment" if title in opened else "issue", title, body, tuple(labels)))
+            opened.setdefault(title, len(opened) + 1)
+
+        gh.file_or_update_issue = file_or_update_issue
+        guard, state = self.guard(gh)
+        guard.step()
+        # C's run passes on a retry, then a later merge D fails the same test again.
+        gh.runs[self.C] = green(10, "run-c2")
+        gh.master = [self.D, self.C, self.B]
+        gh.runs[self.D] = red(30, "run-d")
+        gh.changes[self.D] = (self.C, ["docs/user/y.md"])
+        guard.step()
+        self.assertEqual(self.kinds(gh), ["issue", "comment"])
+        self.assertEqual(gh.writes[0][1], gh.writes[1][1])
+        self.assertIn(self.D[:10], gh.writes[1][2])
+        self.assertIn(DASH + "run-d", gh.writes[1][2])
+
+    def memory_test_failure(self, changed):
+        """A merge changes `changed`, then a memory test of the calibration package fails on master's run after
+        passing on the parent's run. The closure is the real one at that merge: the calibration module imports
+        the stock policy, which imports the scripted policy, which imports the motor model."""
+        node = "tests/sim/test_calibrate_emd.py::test_large_grids_stay_within_a_memory_bound"
+        report = f"FAILED {node} - AssertionError: peak 812 MiB\n====== 1 failed, 640 passed in 291.07s ======\n"
+        gh = FakeGuardGitHub([self.C, self.B], {self.C: red(10, "insurgency-mapgen-push-df779", stage="sim",
+                                                            text=report),
+                                                self.B: green(1, "insurgency-mapgen-push-b1")})
+        gh.prs[self.C] = {"number": 1746, "title": "feat(sim): the slide", "body": "Fixes #1742\n"}
+        gh.changes[self.C] = (self.B, changed)
+        closure = ["src/mapgen/__init__.py", "src/mapgen/sim/__init__.py", "src/mapgen/sim/calibrate.py",
+                   "src/mapgen/sim/jaxmotor.py", "src/mapgen/sim/jaxscripted.py", "src/mapgen/sim/jaxstock.py",
+                   "tests/conftest.py", "tests/sim/test_calibrate_emd.py", "uv.lock"]
+        gh.inputs = {sha: {"tests/sim/test_calibrate_emd.py": closure} for sha in (self.C, self.B)}
+        return gh, node
+
+    def test_a_flaky_failure_after_a_merge_outside_its_imports_is_not_reverted(self):
+        slide = ["docs/dev/sim-trainer.md", "src/mapgen/sim/features.py", "src/mapgen/sim/level0env.py",
+                 "src/mapgen/sim/trainer.py", "tests/sim/test_slide.py"]
+        gh, node = self.memory_test_failure(slide)
+        guard, state = self.guard(gh)
+        guard.step()
+        self.assertEqual(self.kinds(gh), ["issue"])
+        self.assertEqual(gh.writes[0][1], f"flaky test: {node}")
+        self.assertIn("stage: `sim`", gh.writes[0][2])
+        self.assertIsNone(state.get("revert"))
+
+    def test_a_merge_that_changed_a_module_the_failing_test_imports_indirectly_is_reverted(self):
+        gh, _ = self.memory_test_failure(["src/mapgen/sim/jaxmotor.py", "src/mapgen/sim/trainer.py",
+                                          "tests/sim/test_slide.py"])
         self.guard(gh)[0].step()
-        self.assertEqual(gh.writes, [])
+        self.assertEqual(self.kinds(gh), ["revert", "arm", "reopen", "status"])
+        self.assertEqual(gh.writes[2][1], 1742)
 
     def test_dry_run_logs_the_revert_and_writes_nothing(self):
         gh = FakeGuardGitHub([self.C], {self.C: red(10, "run-c")})
@@ -2317,6 +2400,7 @@ class SchedulerMasterGuardTest(unittest.TestCase):
         self.gh.master = ["c" * 40]
         self.gh.check_runs = {"c" * 40: red(10, "insurgency-mapgen-push-x1")}
         self.sched.open_revert_pr = lambda *a: self.fail("dry run opened a revert PR")
+        self.sched.test_inputs = lambda sha, tests: {t: [t] for t in tests}
         self.sched.poll()
         self.assertEqual(self.gh.writes, [])
         self.assertIn("open a revert PR for cccccccccc", self.sched.out.getvalue())
@@ -2347,6 +2431,22 @@ class SchedulerMasterGuardTest(unittest.TestCase):
         tree = subprocess.run(["git", "ls-tree", "--name-only", head], cwd=origin, capture_output=True, text=True).stdout
         self.assertNotIn("x.txt", tree)
         self.assertFalse((self.repo / ".claude" / "worktrees" / f"revert-{sha[:10]}").exists())
+
+    def test_test_inputs_reads_the_import_closure_on_the_commit_not_the_working_tree(self):
+        files = {"tests/__init__.py": "", "tests/conftest.py": "", "tests/helper.py": "VALUE = 1\n",
+                 "tests/test_a.py": "from tests.helper import VALUE\n\ndef test_a():\n    open('table.json')\n",
+                 "tests/table.json": "{}\n", "uv.lock": "lock\n"}
+        for name, text in files.items():
+            (self.repo / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.repo / name).write_text(text)
+        git("add", *files, cwd=self.repo)
+        git("commit", "-q", "-m", "feat(x): tests", cwd=self.repo)
+        sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.repo, capture_output=True, text=True).stdout.strip()
+        (self.repo / "tests" / "test_a.py").write_text("def test_a():\n    pass\n")  # not committed
+        found = self.sched.test_inputs(sha, ["tests/test_a.py", "tests/test_gone.py"])
+        self.assertEqual(found, {"tests/test_a.py": ["tests/__init__.py", "tests/conftest.py", "tests/helper.py",
+                                                     "tests/table.json", "tests/test_a.py", "uv.lock"]})
+        self.assertFalse((self.repo / ".claude" / "worktrees" / f"closure-{sha[:10]}").exists())
 
     def test_a_sidecar_oom_on_a_pr_is_rerun_once_then_filed_as_a_bug(self):
         p = pr(10, 2, check="failure")

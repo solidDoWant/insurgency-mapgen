@@ -6,8 +6,9 @@ The scheduler calls `MasterGuard.step` on every poll. The rules are in docs/dev/
 - The newest finished push run of master decides. A test failure (a failed stage names a failing test, or shows
   a pytest failure summary and was neither stopped at its time limit nor stopped together with another stage) opens a revert PR for the first red merge commit, arms
   auto-merge on it (squash, like every change) and reopens the issue that merge closed.
-- A revert needs a failing test tied to the merge: the merge changed the test's file or its package, or the
-  test passed on master's run on the merge's parent. Otherwise the guard only logs `test failure not tied to`.
+- A revert needs a failing test tied to the merge: the merge changed a file the test depends on (its import
+  closure, the data files that closure names, or `uv.lock`). Otherwise the guard logs `test failure not tied
+  to` and files or updates one `flaky test: <node id>` bug issue per failing test.
 - One revert at a time. When the revert's own master run fails a test too, the guard stops and files one
   `needs-human` issue with both runs. It stays stopped until the operator creates `.pm/GUARD_RESUME`.
 - An infrastructure failure (SidecarOOM, an evicted or killed pod, an image pull error, a queue timeout, or
@@ -15,7 +16,7 @@ The scheduler calls `MasterGuard.step` on every poll. The rules are in docs/dev/
 - A push run skipped because a newer commit had already replaced it (`superseded:` in its report) counts as cancelled.
 - A revert whose own run was superseded is judged by the oldest newer master commit with a finished, non-superseded run: that commit contains the revert.
 - A cancelled run with no failed stage is neither retried nor reverted. One whose finished stage failed a test counts as a
-  test failure, and a cancelled commit whose merge changed the failing test's files can be the revert.
+  test failure, and a cancelled commit whose merge changed a file a failing test depends on can be the revert.
 - Every step logs one `master_guard` line with the newest push run and the decision, also when it does nothing.
 
 The guard never pushes to master and never changes repository settings. With `dry_run` it logs what it would
@@ -55,6 +56,7 @@ TIME_LIMIT_RE = re.compile(r"\bstage stopped after its (?:hang guard|limit)\b|\b
 SIMULTANEOUS_SECONDS = 5
 REVERT_BUG_TITLE = "ci: automatic revert of a red master commit failed"
 INFRA_BUG_TITLE = "ci: infrastructure failure repeated on one commit"
+FLAKY_TITLE = "flaky test: "
 
 
 class GuardGitHub(Protocol):
@@ -62,6 +64,7 @@ class GuardGitHub(Protocol):
     def commit_check_runs(self, sha: str) -> list[dict]: ...
     def commit_prs(self, sha: str) -> list[dict]: ...
     def commit_changes(self, sha: str) -> tuple[str | None, list[str]]: ...
+    def test_inputs(self, sha: str, tests: list[str]) -> dict[str, list[str]]: ...
     def pr_merge_commit(self, pr: int) -> tuple[str, str | None]: ...
     def open_revert_pr(self, sha: str, title: str, body: str) -> tuple[int, str]: ...
     def arm_auto_merge(self, pr: int, sha: str) -> None: ...
@@ -236,42 +239,6 @@ def test_file(node_id: str) -> str:
     return node_id.split("::", 1)[0]
 
 
-def touches_test(test: str, changed: list[str]) -> bool:
-    """True when a merge changed the test's file, or a file of the package the test covers.
-
-    `tests/<pkg>/test_x.py` covers `src/mapgen/<pkg>/`, and the other tests in `tests/<pkg>/` share its fixtures.
-    A test next to its script (`scripts/agents/x_test.py`) covers that directory."""
-    path = test_file(test)
-    parts = path.split("/")
-    dirs = [path.rsplit("/", 1)[0] + "/"] if len(parts) > 1 else []
-    if parts[0] == "tests" and len(parts) > 2:
-        dirs.append(f"src/mapgen/{parts[1]}/")
-    return any(f == path or any(f.startswith(d) for d in dirs) for f in changed)
-
-
-def passed_on_parent(test: str, stage: str, parent_runs: list[dict]) -> bool:
-    """True when master's run on the merge's parent ran this test's stage to its end without failing the test.
-
-    A missing, unfinished or cancelled run, a missing stage, or a stage stopped at its time limit proves nothing."""
-    latest = latest_by_name(parent_runs)
-    push = latest.get(PUSH_CHECK)
-    if not push or push.get("status") != "completed" or (push.get("conclusion") or "").lower() == "cancelled":
-        return False
-    check = latest.get(STAGE_PREFIX + stage)
-    if not check or check.get("status") != "completed":
-        return False
-    conclusion = (check.get("conclusion") or "").lower()
-    if conclusion in ("success", "neutral"):
-        return True
-    text = report_text(check)
-    return (
-        conclusion in FAILED
-        and not TIME_LIMIT_RE.search(text)
-        and has_test_result(text)
-        and test not in failing_tests(text)
-    )
-
-
 def closed_issues(body: str) -> list[int]:
     return sorted({int(n) for n in CLOSING_RE.findall(body or "")})
 
@@ -292,6 +259,7 @@ class MasterGuard:
         self.gh, self.state, self.cfg, self.log, self.dry_run = gh, state, cfg, log, dry_run
         for table in ("handled", "retried"):
             self.state.setdefault(table, {})
+        self._inputs: dict[tuple[str, tuple[str, ...]], dict[str, list[str]]] = {}
 
     def act(self, what: str, fn: Callable[[], Any]) -> Any:
         self.log("master_guard", action=what, dry_run=self.dry_run)
@@ -337,6 +305,7 @@ class MasterGuard:
                 self.decide(
                     name, f"test failure not tied to {culprit[:10]}, no revert" + self.cancelled_note(passed_over)
                 )
+                self.report_flaky(sha, verdict)
                 self.state["handled"][culprit] = "not-tied"
             else:
                 self.decide(name, f"test failure, revert {culprit[:10]}")
@@ -368,18 +337,46 @@ class MasterGuard:
         return None
 
     def tied_to(self, sha: str, verdict: dict, strict: bool = False) -> bool:
-        """True when a failing test is tied to the merge `sha`: the merge changed the test's file or its package,
-        or the same test passed on master's run on the merge's parent. A stage that names no test cannot be
-        checked and counts as tied, unless `strict` (a cancelled commit): then the merge must change a named test's files."""
-        named = [(stage["name"], t) for stage in verdict["stages"] for t in stage["tests"]]
+        """True when a failing test is tied to the merge `sha` (see `tied_tests`). A stage that names no test
+        cannot be checked and counts as tied, unless `strict` (a cancelled commit, which shows no failure of
+        its own): then a named test must be tied."""
         if any(not stage["tests"] for stage in verdict["stages"]):
             return not strict
+        return bool(self.tied_tests(sha, verdict))
+
+    def tied_tests(self, sha: str, verdict: dict) -> list[str]:
+        """The named failing tests whose result the merge `sha` can change: it changed a file in the test file's
+        import closure, a data file that closure names, or the lock file (the test-result cache's inputs),
+        on the merge commit or on its parent (a merge that deletes an imported module). A pass on the parent's
+        run proves nothing: a flaky test passes on some parent."""
+        named = sorted({t for stage in verdict["stages"] for t in stage["tests"]})
         parent, changed = self.gh.commit_changes(sha)
-        if strict:
-            # A cancelled commit shows no failure of its own, so a pass on its parent proves nothing about it.
-            return any(touches_test(t, changed) for _, t in named)
-        parent_runs = self.gh.commit_check_runs(parent) if parent else []
-        return any(touches_test(t, changed) or passed_on_parent(t, stage, parent_runs) for stage, t in named)
+        files = sorted({test_file(t) for t in named})
+        reach: dict[str, set[str]] = {f: {f} for f in files}
+        for commit in [sha, parent] if parent else [sha]:
+            for file, deps in self.test_inputs(commit, files).items():
+                reach.setdefault(file, {file}).update(deps)
+        return [t for t in named if reach[test_file(t)] & set(changed)]
+
+    def test_inputs(self, sha: str, files: list[str]) -> dict[str, list[str]]:
+        key = (sha, tuple(files))
+        if key not in self._inputs:
+            self._inputs[key] = self.gh.test_inputs(sha, files)
+        return self._inputs[key]
+
+    def report_flaky(self, sha: str, verdict: dict) -> None:
+        """Files one `bug` issue per failing test that no merge is tied to, or comments on its open issue."""
+        for stage in verdict["stages"]:
+            for test in stage["tests"]:
+                body = (
+                    f"`{test}` failed on master, but the merge it failed after changed no file the test depends "
+                    f"on, so nothing was reverted.\n\n- commit: {sha[:10]}\n- stage: `{stage['name']}` "
+                    f"([log]({stage['url']}))\n- run: [{verdict['run']}]({verdict['url']})"
+                )
+                self.act(
+                    f"file or update the flaky-test issue for {test}",
+                    lambda title=FLAKY_TITLE + test, body=body: self.gh.file_or_update_issue(title, body, ["bug"]),
+                )
 
     @staticmethod
     def cancelled_note(cancelled: list[str]) -> str:
@@ -391,7 +388,7 @@ class MasterGuard:
         The row of red commits ends at `newest_red`; a green commit ends it. Pending commits and commits that
         failed for infrastructure reasons are passed over. The culprit is the oldest commit of the row that
         failed a test, or whose cancelled run hides a failure: a cancelled commit counts only when its merge
-        changed the failing tests' files or the tests passed on its parent's run."""
+        changed a file a failing test depends on."""
         row: list[tuple[str, dict]] = [(newest_red, verdict)]
         for sha in commits[commits.index(newest_red) + 1 :]:
             older = classify(self.gh.commit_check_runs(sha))

@@ -11,12 +11,15 @@ Usage:
   python3 -m tests.ci.result_cache filter DIR FILE...  print the files DIR holds no passing key for
   python3 -m tests.ci.result_cache record DIR FILE...  save the keys of the files (they passed)
   python3 -m tests.ci.result_cache workers FILE...     print how many pytest workers the files need
+  python3 -m tests.ci.result_cache inputs ROOT FILE... print, as JSON, the files each test file's key
+                                                       covers in the checkout at ROOT
 
 `filter` prints the hit rate on stderr.
 """
 
 import functools
 import hashlib
+import json
 import re
 import subprocess
 import sys
@@ -64,8 +67,9 @@ def _digest(file: str) -> str:
     return hashlib.sha256((sc.ROOT / file).read_bytes()).hexdigest()
 
 
-def key(test_file: str) -> str:
-    """The cache key of one test file."""
+def inputs(test_file: str) -> set[str]:
+    """Every file a test file's result can depend on: its import closure, the data files that closure names,
+    and the lock file."""
     forward = _forward()
     seen: set[str] = set()
     todo = [test_file, "tests/conftest.py"]
@@ -78,6 +82,12 @@ def key(test_file: str) -> str:
     for file in seen:
         files |= _named_data(file)
     files.add(LOCK_FILE)
+    return files
+
+
+def key(test_file: str) -> str:
+    """The cache key of one test file."""
+    files = inputs(test_file)
     digest = hashlib.sha256()
     for file in sorted(files):
         digest.update(f"{file}\0{_digest(file)}\n".encode())
@@ -129,6 +139,11 @@ def main(argv: list[str]) -> int:
             print("\n".join(run))
     elif command == "workers":
         print(st.workers(st.count_tests(argv[1:])))
+    elif command == "inputs" and len(argv) >= 2:
+        # Another checkout (a past commit) is read with this checkout's code.
+        sc.ROOT = Path(argv[1]).resolve()
+        found = {f: sorted(inputs(f)) for f in argv[2:] if (sc.ROOT / f).is_file()}
+        print(json.dumps(found, sort_keys=True))
     elif command == "record" and len(argv) >= 2:
         record(Path(argv[1]), argv[2:])
     else:
