@@ -15,7 +15,7 @@ All times are game seconds since round start.
 import json
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, NamedTuple, Protocol
+from typing import Any, Final, NamedTuple, Protocol
 
 import numpy as np
 import numpy.typing as npt
@@ -530,6 +530,12 @@ def nearest_enemy(step: TeamStep) -> Ints:
 # checkpoint replace the scripted ones with no code change, as long as they have the same pytree structure.
 
 
+# The kinds of event the array form carries, by index, and how many of an agent's latest it keeps: the
+# one place both are set. They match the `Event.kind` strings of the one-round `Observation`.
+EVENT_KINDS: Final = ("counterattack",)
+EVENT_HISTORY: Final = 4
+
+
 class TeamObservations(NamedTuple):
     """`TeamStep` for one round (P players, A agents), as arrays a JAX function takes."""
 
@@ -547,6 +553,13 @@ class TeamObservations(NamedTuple):
     # magazines it carries; None where the simulator has no guns.
     ammo_estimate: Any = None
     magazines: Any = None
+    # P x `EVENT_HISTORY`, newest first: what each player recently observed, as the one-round `Observation`'s
+    # `events` list it. A kind is an `EVENT_KINDS` index, or -1 in an empty slot; the time is game seconds;
+    # the position is NaN where the event has none; the source is the agent it came from, or -1.
+    event_kind: Any = None
+    event_time: Any = None
+    event_position: Any = None  # P x EVENT_HISTORY x 3
+    event_source: Any = None
 
 
 class TeamOrders(NamedTuple):

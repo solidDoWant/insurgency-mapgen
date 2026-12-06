@@ -100,7 +100,7 @@ from mapgen.sim.jaxguns import (
 )
 from mapgen.sim.map import Movement, SimMap, crouch_only
 from mapgen.sim.movement import GAIT_SPEEDS
-from mapgen.sim.policy import DECISION_STEP, TeamObservations, TeamOrders
+from mapgen.sim.policy import DECISION_STEP, EVENT_HISTORY, EVENT_KINDS, TeamObservations, TeamOrders
 from mapgen.sim.settings import DEFAULT_AMMO_NOISE, ROUND_SERVER, AmmoNoise, EngagementParams, GameSettings
 
 jaxcache.configure()
@@ -1745,12 +1745,40 @@ class JaxPolicies:
             own[f"stance.{team}"] = np.zeros((rounds, p), dtype=np.int32)
             own[f"aim_agent.{team}"] = np.full((rounds, p), -1, dtype=np.int32)
             own[f"fire.{team}"] = np.zeros((rounds, p), dtype=bool)
+            own[f"event_kind.{team}"] = np.full((rounds, p, EVENT_HISTORY), -1, dtype=np.int32)
+            own[f"event_time.{team}"] = np.zeros((rounds, p, EVENT_HISTORY), dtype=np.float32)
+            own[f"event_position.{team}"] = np.full((rounds, p, EVENT_HISTORY, 3), np.nan, dtype=np.float32)
+            own[f"event_source.{team}"] = np.full((rounds, p, EVENT_HISTORY), -1, dtype=np.int32)
         return own
 
-    def observations(self, core: State, sight: Any, tick: Any, team: int, squared: Any) -> TeamObservations:
+    def _events(self, core: State, own: State, tick: Any, team: int) -> State:
+        """The team's event histories with this tick's events pushed on the front, as the one-round
+        observation lists them: a counterattack, to every player alive while the round is played."""
+        players = jnp.asarray(self._players[team])
+        history = {
+            name: own[f"{name}.{team}"] for name in ("event_kind", "event_time", "event_position", "event_source")
+        }
+        seen = core["counterattack"] & ~core["round_over"] & core["alive"][players]
+        count = len(self._players[team])
+        new = {
+            "event_kind": jnp.full(count, EVENT_KINDS.index("counterattack"), jnp.int32),
+            "event_time": jnp.full(count, jnp.asarray(tick, jnp.float32) * jnp.float32(TICK), jnp.float32),
+            "event_position": jnp.full((count, 3), jnp.nan, jnp.float32),
+            "event_source": jnp.full(count, -1, jnp.int32),
+        }
+        pushed = {name: jnp.concatenate([new[name][:, None], history[name][:, :-1]], axis=1) for name in history}
+        return {
+            name: jnp.where(seen.reshape(-1, *([1] * (history[name].ndim - 1))), pushed[name], history[name])
+            for name in history
+        }
+
+    def observations(
+        self, core: State, sight: Any, tick: Any, team: int, squared: Any, *, events: State | None = None
+    ) -> TeamObservations:
         """What one team's players observe in one round; `squared` is `agent_squared_distances` of the positions."""
         players = jnp.asarray(self._players[team])
         stage = core["stage"]
+        events = events or {}
         return TeamObservations(
             time=jnp.asarray(tick, jnp.float32) * jnp.float32(TICK),
             players=players,
@@ -1764,6 +1792,10 @@ class JaxPolicies:
             counterattack=core["counterattack"],
             ammo_estimate=core["ammo_estimate"][players],
             magazines=core["magazines"][players],
+            event_kind=events.get("event_kind"),
+            event_time=events.get("event_time"),
+            event_position=events.get("event_position"),
+            event_source=events.get("event_source"),
         )
 
     def _walk(self, core: State, move: Any) -> State:
@@ -1824,7 +1856,10 @@ class JaxPolicies:
         for t, team in enumerate(self.teams):
             names = [f"state.{team}.{k}" for k in range(self._tree[team].num_leaves)]
             state = jax.tree_util.tree_unflatten(self._tree[team], [own[n] for n in names])
-            observed = self.observations(core, sight, tick, team, squared)
+            events = self._events(core, own, tick, team)
+            observed = self.observations(core, sight, tick, team, squared, events=events)
+            for name, value in events.items():
+                new_own[f"{name}.{team}"] = value
             bound, params = self._team_inputs[team]
             fn = self._fns[team][0]
             orders, state = fn(*bound, observed, state, params, team_keys[t])
