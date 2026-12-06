@@ -23,3 +23,7 @@ The label runs every test inside the stages that the changed paths select. It do
 ## Why `master` runs everything
 
 A test that the fast lane skipped can still fail after the merge. The red-master guard reverts such a merge (see [`ci-guard.md`](ci-guard.md)). Workers still run the tests that cover their change on their own machine.
+
+## JAX compile budget
+
+Each stage that runs JAX tests prints the 10 tests with the most JAX compile seconds, after its `jax compiles:` line. Each run also saves the seconds per test in `compile-times/<stage>.json` inside the JAX cache folder, so the golden cache of the last good `master` run carries them. A pull request run sets `MAPGEN_COMPILE_BUDGET_SECONDS=20`. It fails the stage when one test compiles more than 20 s longer than in the saved file, and the message names the test and its seconds. A test that is not in the saved file counts from 0 s. The check does nothing when there is no saved file. The stage limit of 300 s does not change. The code is in `tests/compile_budget.py`.

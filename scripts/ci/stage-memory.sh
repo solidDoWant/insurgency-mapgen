@@ -47,7 +47,7 @@ fi
 # No pipe: the command's output goes straight to the log, as it always did.
 failed_file=$(mktemp)
 rm -f "$failed_file"
-MAPGEN_FAILED_TESTS_FILE=$failed_file "$@"
+MAPGEN_STAGE_LABEL=$label MAPGEN_FAILED_TESTS_FILE=$failed_file "$@"
 status=$?
 
 if [ -n "$sampler" ]; then

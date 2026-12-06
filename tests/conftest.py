@@ -15,6 +15,7 @@ from hypothesis import settings
 from mapgen.analyze.cache import cache_from_environment
 from mapgen.corpus import CORPUS_ENV, default_corpus_dir
 from mapgen.corpus.manifest import MANIFEST_NAME, read_manifest
+from tests import compile_budget
 
 # Many tests compile the same JAX program again. A shared on-disk cache makes each compile happen once for
 # every test worker. The variables are read when JAX is first imported, so they are set here, before any test.
@@ -134,6 +135,10 @@ def build_service() -> tuple[str, str]:
     return url, token
 
 
+def pytest_configure(config: pytest.Config) -> None:
+    config.pluginmanager.register(compile_budget, "mapgen-compile-budget")
+
+
 def pytest_terminal_summary(terminalreporter: pytest.TerminalReporter) -> None:
     """Report the size of JAX's persistent compile cache, so a CI log shows that it was used."""
     directory = os.environ.get("JAX_COMPILATION_CACHE_DIR")
@@ -163,6 +168,7 @@ def _on_jax_duration(event: str, duration_secs: float, **_: str | int) -> None:
     if event == _JAX_COMPILE_DURATION:
         _jax_compiles["compiles"] += 1
         _jax_compiles["compile_seconds"] += duration_secs
+        compile_budget.record(duration_secs)
 
 
 def jax_compile_summary(counts: dict[str, float]) -> str:
