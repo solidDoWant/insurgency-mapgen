@@ -99,5 +99,5 @@ def test_the_image_and_the_measurement_puppet_ship_the_damage_tries() -> None:
     assert "images/builder/sourcemod/mapgen_damage.inc" in (ROOT / "images" / "builder" / "Dockerfile").read_text()
     assert "!images/builder/sourcemod/mapgen_damage.inc" in (ROOT / ".dockerignore").read_text().splitlines()
     measure = (SOURCEMOD / "mapgen_measure.inc").read_text()
-    assert '"drop_limit", "damage"};' in measure
+    assert '"drop_limit", "damage", ' in measure
     assert "        DamageAddTries();\n" in measure
