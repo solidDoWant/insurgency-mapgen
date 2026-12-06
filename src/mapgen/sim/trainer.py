@@ -70,6 +70,7 @@ EXAMS_SCHEMA: Final = "trainer_exams"
 EXAMS_VERSION: Final = 2
 REPLAY_SCHEMA: Final = "trainer_replay"
 REPLAY_VERSION: Final = 2
+REPLAY_UNITS: Final = 1000.0  # Hammer units per trajectory unit of the replay videos
 
 # Positions reach the network relative to the bot and in units of the micro-maps' area spacing.
 SCALE: Final = SPACING
@@ -410,14 +411,24 @@ class Trainer:
         folder = self.run_dir / REPLAY_DIR
         folder.mkdir(exist_ok=True)
         obs = played.observations
+
+        def track(points: Any) -> np.ndarray[Any, Any]:
+            return np.asarray(points, np.float64).transpose(1, 0, 2)  # episodes x steps x 3, Hammer units
+
+        bot, target = track(obs.position), track(obs.target_position)
         document = {
             "schema": REPLAY_SCHEMA,
             "version": REPLAY_VERSION,
             "step": state.step,
-            "dt": self.env.dt,
-            "positions": np.round(np.asarray(obs.position, np.float64).transpose(1, 0, 2), 2).tolist(),
-            "route_points": np.round(np.asarray(obs.route_point, np.float64).transpose(1, 0, 2), 2).tolist(),
-            "targets": np.round(np.asarray(obs.target_position, np.float64).transpose(1, 0, 2), 2).tolist(),
+            # The keys that `mapgen sim exam-replays` draws: the bot's track and one target point per
+            # episode (where the moving target ends), in its trajectory units of 1,000 Hammer units.
+            "time_step": self.env.dt,
+            "positions": np.round(bot[:, :, :2] / REPLAY_UNITS, 5).tolist(),
+            "targets": np.round(target[:, -1, :2] / REPLAY_UNITS, 5).tolist(),
+            # The whole episode in Hammer units.
+            "bot": np.round(bot, 2).tolist(),
+            "route_points": np.round(track(obs.route_point), 2).tolist(),
+            "target_track": np.round(target, 2).tolist(),
             "hits": np.asarray(played.info.hit).T.astype(int).tolist(),
         }
         (folder / f"step-{state.step:08d}.json").write_bytes(dumps(document))

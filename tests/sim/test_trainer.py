@@ -9,7 +9,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from mapgen.sim import trainer
+from mapgen.sim import exam_replays, trainer
 
 CONFIG = """seed: 3
 hidden: 8
@@ -120,10 +120,18 @@ def test_the_folder_alone_is_enough_to_read_the_run(tmp_path: Path) -> None:
     exams = json.loads((moved / "exams.json").read_text())
     assert exams["schema"] == "trainer_exams"
     replay = json.loads((moved / "replays" / "step-00000020.json").read_text())
-    assert np.asarray(replay["positions"]).shape == (4, 10, 3)  # exam episodes, steps of 0.1 s in 1 s, xyz
+    assert np.asarray(replay["bot"]).shape == (4, 10, 3)  # exam episodes, steps of 0.1 s in 1 s, xyz
     assert [json.loads(line)["step"] for line in (moved / "metrics.jsonl").read_text().splitlines()][-1] == 20
     assert trainer.read_config(moved / "config.yaml").steps == 20
     assert set(exams["exams"][-1]["training"]) == {"policy", "scripted"}
+
+
+def test_the_exam_replays_of_a_run_draw_as_videos(tmp_path: Path) -> None:
+    folder = _run_dir(tmp_path, "run")
+    trainer.train(folder)
+    videos = exam_replays.render_run(folder)
+    assert [v.name for v in videos] == ["step-00000000.gif", "step-00000010.gif", "step-00000020.gif"]
+    assert all(v.stat().st_size > 0 for v in videos)
 
 
 def test_two_runs_give_the_same_bytes(tmp_path: Path) -> None:
