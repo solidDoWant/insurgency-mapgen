@@ -110,6 +110,20 @@ document (``docs/dev/puppet-protocol.md``, "Measurement lines", is the contract)
   health at the start of the tries, ``mixed`` when they differ, null when no try read it) and the median
   ``damage`` it took until it broke, over the tries in which it broke.
 
+- ``pickup``: for each dropped item and the weapon the puppet held, the tries in which the puppet pressed use
+  at the item, ``picked`` (``yes``, ``no`` or ``mixed``), ``longest_picked`` and ``shortest_missed`` (the
+  longest distance of a try that picked the item up and the shortest of one that did not), and over the
+  tries that picked it up: the median ``seconds`` from the press to the item in the inventory, ``swapped``
+  (the held weapon dropped in exchange), the inventory ``slot`` and ``gained`` (the items one pickup gave;
+  one value or ``mixed``), ``clip_kept`` (the clip after the pickup equals the rounds loaded in the item on
+  the ground, over the tries with both) and the median ``reserve`` rounds the pickup added.
+- ``pickup_load``: for each picked-up weapon and ``carried`` weapon (the weapon whose magazines the puppet
+  carried), the tries and ``loads`` (``yes``, ``no`` or ``mixed``: a reload loaded a carried magazine).
+- ``drop_life``: for each dropped item, the tries, ``removed`` (the game removed it within the watch time),
+  the median seconds it ``lasted`` over the tries that removed it, and the longest ``watch``.
+- ``drop_limit``: for each item, the tries, the items ``dropped`` (every try must give the same count), the
+  median items ``remaining`` after the drops and ``capped`` (fewer remained than were dropped).
+
 Throwables are not firearms: their lines and steps name a throwable that the class table need not list. The
 explosive tries of a breakable step name ``blast``, the blast damage the plugin deals, which it does not list
 either.
@@ -143,7 +157,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
-SCHEMA_VERSION = 16
+SCHEMA_VERSION = 17
 STEP_NAMES = (
     "jump",
     "mantle",
@@ -161,6 +175,10 @@ STEP_NAMES = (
     "door",
     "door_shot",
     "breakable",
+    "pickup",
+    "pickup_load",
+    "drop_life",
+    "drop_limit",
 )
 STEP_STATUSES = ("failed", "ok", "skipped")
 # The order of the steps in the document: by name, then weapon; the other fields only break ties.
@@ -263,6 +281,24 @@ _FIELDS = {
     "door": {"map", "uid", "door", "class", "input", "opened", "open", "pass", "closed", "close"},
     "door_shot": {"map", "uid", "door", "class", "weapon", "shots", "through"},
     "breakable": {"map", "uid", "target", "class", "cause", "weapon", "health", "damage", "broke"},
+    "pickup": {
+        "map",
+        "uid",
+        "weapon",
+        "held",
+        "distance",
+        "picked",
+        "seconds",
+        "swapped",
+        "slot",
+        "clip",
+        "loaded",
+        "reserve",
+        "gained",
+    },
+    "pickup_load": {"map", "uid", "weapon", "carried", "loaded"},
+    "drop_life": {"map", "uid", "weapon", "lasted", "watch"},
+    "drop_limit": {"map", "uid", "weapon", "dropped", "remaining"},
 }
 # Fields a line may leave out, with the value that the absence means. A plugin that writes no ``full``
 # field only logs reloads that loaded a full magazine.
@@ -834,8 +870,14 @@ DOOR_CLASSES = ("func_door", "func_door_rotating", "prop_door_rotating")
 BREAKABLE_CLASSES = ("func_breakable", "func_breakable_surf")
 BREAK_CAUSES = ("bullet", "explosive")
 OBSTACLE_KINDS = ("door", "door_shot", "breakable")
+# The pickup and drop lines name firearms and throwables, so they need no weapon class.
+PICKUP_KINDS = ("pickup", "pickup_load", "drop_life", "drop_limit")
 # A breakable step can break its target with blast damage, which the weapon class table does not list.
-_UNCLASSED_STEPS = (*GRENADE_STEPS, "breakable")
+_UNCLASSED_STEPS = (*GRENADE_STEPS, "breakable", *PICKUP_KINDS)
+# The weapon slots of a player's inventory, numbered from 0.
+MAX_SLOT = 5
+# The most items one drop_limit try drops.
+MAX_DROPS = 1000
 
 
 @dataclass(frozen=True)
@@ -954,6 +996,133 @@ class _Obstacles:
                 "damage": _median([float(t.damage) for t in tries if t.broke]),
             }
             for (target, cause), tries in sorted(self.breaks.items())
+        ]
+
+
+@dataclass(frozen=True)
+class _PickupTry:
+    """One ``pickup`` line: the puppet pressed use at a dropped item from some distance."""
+
+    distance: float
+    picked: bool
+    seconds: float | None
+    swapped: bool
+    slot: int | None
+    clip: int | None
+    loaded: int | None
+    reserve: int | None
+    gained: int
+
+    @classmethod
+    def read(cls, fields: Mapping[str, str]) -> _PickupTry:
+        picked = _flag(fields, "picked")
+        seconds = _optional_seconds(fields, "seconds")
+        swapped = _flag(fields, "swapped")
+        slot = _optional_count(fields, "slot", MAX_SLOT)
+        clip = _optional_count(fields, "clip", MAX_MAGAZINE)
+        reserve = _optional_count(fields, "reserve", MAX_MAGAZINE)
+        if picked != (seconds is not None):
+            raise MeasureError("a pickup line has a time exactly when picked=1")
+        if not picked and (swapped or slot is not None or clip is not None or reserve is not None):
+            raise MeasureError("a pickup line with picked=0 has no swap, slot, clip or reserve")
+        return cls(
+            distance=_number(fields, "distance", MAX_COORD),
+            picked=picked,
+            seconds=seconds,
+            swapped=swapped,
+            slot=slot,
+            clip=clip,
+            loaded=_optional_count(fields, "loaded", MAX_MAGAZINE),
+            reserve=reserve,
+            gained=_rounds(fields, "gained", 0),
+        )
+
+
+@dataclass
+class _Pickups:
+    """The pickup and drop lines read so far, by item."""
+
+    pickups: dict[tuple[str, str], list[_PickupTry]] = field(default_factory=dict)
+    loads: dict[tuple[str, str], list[bool]] = field(default_factory=dict)
+    lives: dict[str, list[tuple[float | None, float]]] = field(default_factory=dict)
+    limits: dict[str, list[int]] = field(default_factory=dict)
+    dropped: dict[str, int] = field(default_factory=dict)
+
+    def add(self, kind: str, fields: Mapping[str, str]) -> None:
+        weapon = _name(fields, "weapon")
+        if kind == "pickup":
+            self.pickups.setdefault((weapon, _name(fields, "held")), []).append(_PickupTry.read(fields))
+        elif kind == "pickup_load":
+            self.loads.setdefault((weapon, _name(fields, "carried")), []).append(_flag(fields, "loaded"))
+        elif kind == "drop_life":
+            watch = _positive(fields, "watch", MAX_SECONDS)
+            lasted = _optional_seconds(fields, "lasted")
+            if lasted is not None and lasted > watch:
+                raise MeasureError(f"a drop_life line lasted {lasted} of a {watch} second watch")
+            self.lives.setdefault(weapon, []).append((lasted, watch))
+        else:
+            dropped = _rounds(fields, "dropped", 1)
+            if dropped > MAX_DROPS:
+                raise MeasureError(f"dropped must be at most {MAX_DROPS}: {dropped}")
+            remaining = _rounds(fields, "remaining", 0)
+            if remaining > dropped:
+                raise MeasureError(f"a drop_limit line has {remaining} items left of {dropped} dropped")
+            if self.dropped.setdefault(weapon, dropped) != dropped:
+                raise MeasureError(f"{weapon!r} gave {self.dropped[weapon]} and {dropped} dropped items")
+            self.limits.setdefault(weapon, []).append(remaining)
+
+    def pickup_rows(self) -> list[dict[str, object]]:
+        out: list[dict[str, object]] = []
+        for (weapon, held), tries in sorted(self.pickups.items()):
+            picked = [t for t in tries if t.picked]
+            out.append(
+                {
+                    "weapon": weapon,
+                    "held": held,
+                    "tries": len(tries),
+                    "picked": _yes_no([t.picked for t in tries]),
+                    "longest_picked": max((t.distance for t in picked), default=None),
+                    "shortest_missed": min((t.distance for t in tries if not t.picked), default=None),
+                    "seconds": _median([t.seconds for t in picked if t.seconds is not None]),
+                    "swapped": _yes_no([t.swapped for t in picked]),
+                    "slot": _one([t.slot for t in picked if t.slot is not None]),
+                    "clip_kept": _yes_no(
+                        [t.clip == t.loaded for t in picked if t.clip is not None and t.loaded is not None]
+                    ),
+                    "reserve": _median([float(t.reserve) for t in picked if t.reserve is not None]),
+                    "gained": _one([t.gained for t in picked]),
+                }
+            )
+        return out
+
+    def load_rows(self) -> list[dict[str, object]]:
+        return [
+            {"weapon": weapon, "carried": carried, "tries": len(tries), "loads": _yes_no(tries)}
+            for (weapon, carried), tries in sorted(self.loads.items())
+        ]
+
+    def life_rows(self) -> list[dict[str, object]]:
+        return [
+            {
+                "weapon": weapon,
+                "tries": len(tries),
+                "removed": _yes_no([lasted is not None for lasted, _ in tries]),
+                "lasted": _median([lasted for lasted, _ in tries if lasted is not None]),
+                "watch": max(watch for _, watch in tries),
+            }
+            for weapon, tries in sorted(self.lives.items())
+        ]
+
+    def limit_rows(self) -> list[dict[str, object]]:
+        return [
+            {
+                "weapon": weapon,
+                "tries": len(tries),
+                "dropped": self.dropped[weapon],
+                "remaining": _median([float(r) for r in tries]),
+                "capped": _yes_no([r < self.dropped[weapon] for r in tries]),
+            }
+            for weapon, tries in sorted(self.limits.items())
         ]
 
 
@@ -1207,12 +1376,13 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
     weapons = per_weapon.weapons
     kits = _Kits()
     grenades = _Grenades()
-    obstacles = _Obstacles()
+    obstacles, pickups = _Obstacles(), _Pickups()
     # The kinds of line that name no firearm.
     by_kind: dict[str, Callable[[str, Mapping[str, str]], None]] = {
         "rack_kit": lambda _, fields: kits.add(fields),
         **dict.fromkeys(GRENADE_STEPS, grenades.add),
         **dict.fromkeys(OBSTACLE_KINDS, obstacles.add),
+        **dict.fromkeys(PICKUP_KINDS, pickups.add),
     }
     controls: list[tuple[int, int, int, int]] = []
     steps: list[dict[str, object]] = []
@@ -1328,6 +1498,10 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
         "door": obstacles.door_rows(),
         "door_shot": obstacles.shot_rows(),
         "breakable": obstacles.breakable_rows(),
+        "pickup": pickups.pickup_rows(),
+        "pickup_load": pickups.load_rows(),
+        "drop_life": pickups.life_rows(),
+        "drop_limit": pickups.limit_rows(),
         "steps": sorted(steps, key=lambda s: tuple("" if s[key] is None else str(s[key]) for key in _STEP_ORDER)),
     }
 
