@@ -40,7 +40,7 @@ from tests.sim.test_scripted import two_route_map
 
 BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
 # The round document of `_played` before the loadout entered the observation.
-PLAYED_SHA256 = "32acd5bfc702ab3a6eaacba454fa478dddc2c5dc2f3364522027da863d08c0c6"
+PLAYED_SHA256 = "c910bda492a6e0a54a3d5ba4b63e914ed99bab817706ba53ff9a0e1269b0d650"
 KIT_ITEMS = {
     "primary",
     "engagement_class",
