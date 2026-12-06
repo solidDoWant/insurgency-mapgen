@@ -189,39 +189,95 @@ DEFAULT_KNOBS: Final = Level0Knobs()
 class SettingRange:
     """The range of one numeric server setting: the lowest, the usual and the highest value a server runs.
 
-    The centre is the value of the default profile. Integer settings take whole numbers.
+    The centre is the value of the default profile. Integer settings take whole numbers. `low_from` and
+    `high_from` say where each end comes from; a source that starts with `estimate` is a guess that no file
+    backs.
     """
 
     low: float
     centre: float
     high: float
+    low_from: str
+    high_from: str
 
     def __post_init__(self) -> None:
         if not (math.isfinite(self.low) and math.isfinite(self.high) and self.low <= self.centre <= self.high):
             raise SettingsError(
                 f"a range needs low <= centre <= high, not {self.low!r}, {self.centre!r}, {self.high!r}"
             )
+        if not (self.low_from and self.high_from):
+            raise SettingsError("a range needs a source for each end")
 
 
-# The numeric settings the simulator models as inputs, by `GameSettings` field. The ends are the values the
-# game's cvars allow in practice and the values the owner's servers use.
+_EST = "estimate: no file gives a value other than the centre"
+_NO_LIMIT = "estimate: the server binary registers no limit for the cvar"
+_OWNER_CHECKPOINT = "owner cfg server_checkpoint.cfg"
+_STOCK_COMP = "stock playlist comp.playlist"
+_STOCK_PVP = "stock playlist pvp_sustained.playlist"
+_OWNER_RESPAWN = "owner cfg sourcemod/plugin.respawn.cfg"
+_BINARY = "server_srv.so cvar default"
+
+# The numeric settings the simulator models as inputs, by `GameSettings` field. Each end is the lowest or
+# highest value among the owner's server cfgs, the stock playlists and the cvar's registered default, as its
+# source says. Where those files give only the centre, the end stays an estimate (marked as such): the server
+# binary registers a minimum and maximum only for mp_roundtime (0 to 3600) and a minimum for mp_cp_capture_time
+# (1), so no end was widened to a hard limit. Sources were read from the server library with sha256
+# 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483.
 SETTING_RANGES: Final[dict[str, SettingRange]] = {
-    "capture_time": SettingRange(15.0, 30.0, 60.0),
-    "speedup_rate": SettingRange(0.0, 0.25, 0.5),
-    "speedup_max": SettingRange(3, 5, 8),
-    "counterattack_capture_speedup": SettingRange(1.0, 2.0, 3.0),
-    "counterattack_delay": SettingRange(6.0, 12.0, 24.0),
-    "counterattack_delay_finale": SettingRange(10.0, 20.0, 40.0),
-    "counterattack_duration": SettingRange(45.0, 65.0, 90.0),
-    "counterattack_duration_finale": SettingRange(80.0, 120.0, 160.0),
-    "wave_count_attackers": SettingRange(5, 10, 20),
-    "wave_count_defenders": SettingRange(10, 20, 40),
-    "wave_count_defenders_per_obj": SettingRange(2, 5, 10),
-    "wave_dpr_attackers": SettingRange(0.1, 0.2, 0.4),
-    "wave_dpr_defenders": SettingRange(0.1, 0.2, 0.4),
-    "wave_dpr_attackers_finale": SettingRange(0.05, 0.1, 0.2),
-    "wave_dpr_defenders_finale": SettingRange(0.05, 0.1, 0.2),
-    "round_time": SettingRange(600.0, 900.0, 1200.0),
+    "capture_time": SettingRange(
+        15.0, 30.0, 60.0, f"{_STOCK_PVP} mp_cp_capture_time", f"{_NO_LIMIT}; {_OWNER_CHECKPOINT} runs 30"
+    ),
+    "speedup_rate": SettingRange(0.0, 0.25, 0.33, f"{_NO_LIMIT}; {_BINARY} 0.25", f"{_STOCK_COMP} mp_cp_speedup_rate"),
+    "speedup_max": SettingRange(3, 5, 8, f"{_NO_LIMIT}; {_BINARY} 5", f"{_NO_LIMIT}; {_BINARY} 5"),
+    "counterattack_capture_speedup": SettingRange(
+        1.0, 2.0, 3.0, f"{_NO_LIMIT}; {_BINARY} 2.0", f"{_NO_LIMIT}; {_BINARY} 2.0"
+    ),
+    "counterattack_delay": SettingRange(6.0, 12.0, 24.0, f"{_EST} ({_BINARY} 12)", f"{_EST} ({_BINARY} 12)"),
+    "counterattack_delay_finale": SettingRange(10.0, 20.0, 40.0, f"{_EST} ({_BINARY} 20)", f"{_EST} ({_BINARY} 20)"),
+    "counterattack_duration": SettingRange(
+        40.0,
+        65.0,
+        150.0,
+        f"{_OWNER_RESPAWN} sm_respawn_min_counter_dur_sec",
+        f"{_OWNER_RESPAWN} sm_respawn_max_counter_dur_sec",
+    ),
+    "counterattack_duration_finale": SettingRange(
+        120.0,
+        120.0,
+        180.0,
+        f"{_BINARY} 120",
+        "owner plugin bm2_respawn.sp sm_respawn_final_counter_dur_sec default 180",
+    ),
+    "wave_count_attackers": SettingRange(
+        5, 10, 20, f"{_STOCK_PVP} mp_wave_count_attackers", f"{_EST} (no stock default read)"
+    ),
+    "wave_count_defenders": SettingRange(
+        10, 20, 40, f"{_EST} (no stock default read)", f"{_EST} (no stock default read)"
+    ),
+    "wave_count_defenders_per_obj": SettingRange(
+        2, 5, 10, f"{_EST} (no stock default read)", f"{_EST} (no stock default read)"
+    ),
+    "wave_dpr_attackers": SettingRange(
+        0.1,
+        0.2,
+        0.4,
+        "owner cfg server_survival.cfg mp_wave_dpr_attackers",
+        f"{_EST} ({_OWNER_CHECKPOINT} test mp_wave_dpr_attackers 0.2)",
+    ),
+    "wave_dpr_defenders": SettingRange(
+        0.1, 0.2, 0.4, f"{_EST} (no stock default read)", f"{_EST} (no stock default read)"
+    ),
+    "wave_dpr_attackers_finale": SettingRange(0.05, 0.1, 0.2, f"{_EST} ({_BINARY} 0.1)", f"{_EST} ({_BINARY} 0.1)"),
+    "wave_dpr_defenders_finale": SettingRange(
+        0.05, 0.1, 0.2, f"{_EST} (no stock default read)", f"{_EST} (no stock default read)"
+    ),
+    "round_time": SettingRange(
+        210.0,
+        900.0,
+        1200.0,
+        f"{_BINARY} 210 (mp_roundtime registered 0 to 3600)",
+        f"estimate: {_OWNER_CHECKPOINT} runs 900; the round clock resets at each capture",
+    ),
 }
 
 # The on/off settings: each takes both values.
