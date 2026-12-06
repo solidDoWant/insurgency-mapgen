@@ -119,7 +119,11 @@ KEYS: Final = (
         ),
     ),
     KeySet("weapons", ("weapon_m67",), ("explosives/grenadethrowspeed",)),
-    KeySet("weapon_ammo", GUN_WEAPONS, ("carry", "magsize", "suppressionincrement")),
+    KeySet(
+        "weapon_ammo",
+        GUN_WEAPONS,
+        ("carry", "magsize", "suppressionincrement", "damage/*", "damagehitgroups/*"),
+    ),
     KeySet("ammo", CARRIED_EXPLOSIVES, ("carry",)),
     KeySet(
         "explosives",
@@ -165,6 +169,7 @@ KEYS: Final = (
             "speed/frac_back_move",
             "suppression/suppression_resistance",
             "suppression/suppression_recovery_rate",
+            "damage/damagehitgroups/*",
         ),
     ),
 )
@@ -286,19 +291,33 @@ class _Report:
             return False
         return _reads(self.fields.get(section, []), key)
 
-    def cell(self, key_set: KeySet, definition: str, key: str) -> Cell:
+    def _record(self, key_set: KeySet, definition: str) -> tuple[Mapping[str, object] | None, str]:
+        """The record that holds the keys of ``definition`` and the key path prefix of its values."""
         section = key_set.section
         if section == "player":
-            return _cell(self.player, key, self.reads(section, key), "player_settings")
+            return self.player, "player_settings"
         if section == "weapon_ammo":
             weapon = self.records.get("weapons", {}).get(definition)
             values = _mapping(weapon.get("values"), definition) if weapon is not None else {}
             entry = values.get("ammo_clip/ammo_type")
             ammo = entry.get("value") if isinstance(entry, Mapping) else None
             record = self.records.get("ammo", {}).get(ammo) if isinstance(ammo, str) else None
-            return _cell(record, key, self.reads("ammo", key), f"ammo/{ammo}")
-        record = self.records.get(section, {}).get(definition)
-        return _cell(record, key, self.reads(section, key), f"{section}/{definition}")
+            return record, f"ammo/{ammo}"
+        return self.records.get(section, {}).get(definition), f"{section}/{definition}"
+
+    def cell(self, key_set: KeySet, definition: str, key: str) -> Cell:
+        record, where = self._record(key_set, definition)
+        section = "ammo" if key_set.section == "weapon_ammo" else key_set.section
+        return _cell(record, key, self.reads(section, key), where)
+
+    def expand(self, key_set: KeySet, definition: str, pattern: str) -> set[str]:
+        """The keys of the record that ``pattern`` (a key path ending in ``/*``) matches."""
+        record, _ = self._record(key_set, definition)
+        if record is None:
+            return set()
+        prefix = pattern[:-1]
+        values = _mapping(record.get("values"), definition)
+        return {k for k in values if k.startswith(prefix) and "/" not in k[len(prefix) :]}
 
 
 def engine_default(section: str, key: str) -> dict[str, object]:
@@ -324,7 +343,14 @@ def document(stock: Mapping[str, object], tug: Mapping[str, object]) -> dict[str
     rows: list[dict[str, object]] = []
     for key_set in KEYS:
         for definition in key_set.definitions:
+            keys: set[str] = set()
             for key in key_set.keys:
+                if key.endswith("/*"):
+                    for report in reports.values():
+                        keys |= report.expand(key_set, definition, key)
+                else:
+                    keys.add(key)
+            for key in sorted(keys):
                 row: dict[str, object] = {"section": key_set.section, "definition": definition, "key": key}
                 for name, report in reports.items():
                     row[name] = report.cell(key_set, definition, key)
