@@ -33,7 +33,23 @@ def test_the_values_file_holds_the_m4_curve_and_the_hit_group_tables() -> None:
 
 
 def test_a_theater_that_does_not_set_the_player_table_gives_no_player_factor() -> None:
-    assert bd.committed_hit("weapon_m4a1", "head", 100).player_factor is None
+    values = {
+        "rows": [
+            {
+                "section": "weapon_ammo",
+                "definition": "weapon_m4a1",
+                "key": "damage/10",
+                "stock": {"state": "set", "value": 100},
+            },
+            {
+                "section": "player",
+                "definition": "player_settings",
+                "key": "damage/damagehitgroups/hitgroup_head",
+                "stock": {"state": "unset"},
+            },
+        ]
+    }
+    assert bd.hit(values, "weapon_m4a1", "head", 100).player_factor is None
 
 
 POINTS = [(10.0, 100.0), (8000.0, 60.0), (12000.0, 80.0)]
