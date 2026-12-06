@@ -15,7 +15,8 @@ them in one place.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, replace
+import random
+from dataclasses import dataclass, fields, replace
 from typing import Final
 
 
@@ -182,3 +183,81 @@ class Level0Knobs:
 
 
 DEFAULT_KNOBS: Final = Level0Knobs()
+
+
+@dataclass(frozen=True)
+class SettingRange:
+    """The range of one numeric server setting: the lowest, the usual and the highest value a server runs.
+
+    The centre is the value of the default profile. Integer settings take whole numbers.
+    """
+
+    low: float
+    centre: float
+    high: float
+
+    def __post_init__(self) -> None:
+        if not (math.isfinite(self.low) and math.isfinite(self.high) and self.low <= self.centre <= self.high):
+            raise SettingsError(
+                f"a range needs low <= centre <= high, not {self.low!r}, {self.centre!r}, {self.high!r}"
+            )
+
+
+# The numeric settings the simulator models as inputs, by `GameSettings` field. The ends are the values the
+# game's cvars allow in practice and the values the owner's servers use.
+SETTING_RANGES: Final[dict[str, SettingRange]] = {
+    "capture_time": SettingRange(15.0, 30.0, 60.0),
+    "speedup_rate": SettingRange(0.0, 0.25, 0.5),
+    "speedup_max": SettingRange(3, 5, 8),
+    "counterattack_capture_speedup": SettingRange(1.0, 2.0, 3.0),
+    "counterattack_delay": SettingRange(6.0, 12.0, 24.0),
+    "counterattack_delay_finale": SettingRange(10.0, 20.0, 40.0),
+    "counterattack_duration": SettingRange(45.0, 65.0, 90.0),
+    "counterattack_duration_finale": SettingRange(80.0, 120.0, 160.0),
+    "wave_count_attackers": SettingRange(5, 10, 20),
+    "wave_count_defenders": SettingRange(10, 20, 40),
+    "wave_count_defenders_per_obj": SettingRange(2, 5, 10),
+    "wave_dpr_attackers": SettingRange(0.1, 0.2, 0.4),
+    "wave_dpr_defenders": SettingRange(0.1, 0.2, 0.4),
+    "wave_dpr_attackers_finale": SettingRange(0.05, 0.1, 0.2),
+    "wave_dpr_defenders_finale": SettingRange(0.05, 0.1, 0.2),
+    "round_time": SettingRange(600.0, 900.0, 1200.0),
+}
+
+# The on/off settings: each takes both values.
+SETTING_SWITCHES: Final[tuple[str, ...]] = ("counterattack_disable", "counterattack_always", "bm2_respawn")
+
+
+def _field_types() -> dict[str, type]:
+    return {f.name: type(getattr(ROUND_SERVER, f.name)) for f in fields(GameSettings)}
+
+
+def setting_points(name: str) -> tuple[float, float, float]:
+    """The sweep points of a numeric setting: its low end, its centre and its high end."""
+    try:
+        r = SETTING_RANGES[name]
+    except KeyError:
+        raise SettingsError(f"no range for setting {name!r}; known: {sorted(SETTING_RANGES)}") from None
+    return (r.low, r.centre, r.high)
+
+
+def sweep_settings(name: str, base: GameSettings = ROUND_SERVER) -> tuple[GameSettings, GameSettings, GameSettings]:
+    """`base` with one numeric setting at its low end, its centre and its high end."""
+    kind = _field_types()[name] if name in SETTING_RANGES else float
+    return tuple(replace(base, **{name: kind(v)}) for v in setting_points(name))  # type: ignore[return-value]
+
+
+def sample_settings(seed: int, base: GameSettings = ROUND_SERVER) -> GameSettings:
+    """Draw the modelled settings for one episode: each numeric one uniform in its range, each switch a coin.
+
+    The same seed gives the same draw. Settings not in the tables keep their value from `base`.
+    """
+    rng = random.Random(seed)
+    kinds = _field_types()
+    values: dict[str, object] = {}
+    for name in sorted(SETTING_RANGES):
+        r = SETTING_RANGES[name]
+        values[name] = rng.randint(int(r.low), int(r.high)) if kinds[name] is int else rng.uniform(r.low, r.high)
+    for name in SETTING_SWITCHES:
+        values[name] = rng.random() < 0.5
+    return replace(base, **values)  # type: ignore[arg-type]
