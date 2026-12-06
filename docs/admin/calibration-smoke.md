@@ -43,4 +43,4 @@ Send the printed line with your report. A pass on the pool means that a full cal
 
 ## In CI
 
-The CI stage `sim-pipeline` runs the same test after the whole-pipeline simulator tests, with a wall-time budget of 90 seconds. It is the last stage: it starts when every other stage has ended. It runs on pushes to `master` and on pull requests with the `ci:full` label. See [the CI fast lane](../dev/ci-fast-lane.md).
+The CI stage `sim-pipeline` runs the same test after the whole-pipeline simulator tests, with a wall-time budget of 90 seconds. It is the last stage: it starts when every other stage has ended. It runs on pushes to `master` only. See [the CI fast lane](../dev/ci-fast-lane.md).
