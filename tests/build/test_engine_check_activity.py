@@ -553,3 +553,33 @@ def test_the_stock_theater_is_the_default_and_adds_no_override(tmp_path: Path) -
     result = _check(acts)
     assert result.status == "ok", result.errors
     assert all("+mp_theater_override" not in entry["args"] for entry in _seen(tmp_path))
+
+
+def test_a_run_gives_the_seconds_before_the_plugin_s_first_line_and_after_its_last_step(tmp_path: Path) -> None:
+    runs = {
+        **RUNS,
+        "measure-1": [
+            "sleep:0.6",
+            f"{STAMP} measure jump_apex map={MAP} uid=2 apex=49.75",
+            _step("jump"),
+            "sleep:0.7",
+            DONE,
+        ],
+    }
+    acts, _ = _setup(tmp_path, runs)
+    result = _check(acts)
+    run = next(run for run in result.runs if run.name == "measure-1")
+    assert 0.6 <= run.lead_seconds < 1.2
+    assert 0.7 <= run.tail_seconds < 1.3
+    other = next(run for run in result.runs if run.name == "measure-2")
+    assert other.lead_seconds < 0.5
+    assert other.tail_seconds < 0.5
+
+
+def test_the_result_gives_the_seconds_before_the_first_server_and_after_the_last(tmp_path: Path) -> None:
+    acts, folder = _setup(tmp_path, RUNS)
+    _plugin_source(folder)
+    result = _check(acts)
+    # The stand-in spcomp takes 0.3 s and belongs to the setup.
+    assert result.setup_seconds >= 0.3
+    assert result.finish_seconds >= 0.0
