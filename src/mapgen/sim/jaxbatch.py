@@ -1875,6 +1875,7 @@ class JaxPolicies:
             event_position=events.get("event_position"),
             event_source=events.get("event_source"),
             loadout=None if self._loadout is None else LoadoutArrays(*(f[players] for f in self._loadout)),
+            explosives=core["explosive_count"][players] if "explosive_count" in core else None,
         )
 
     def _walk(self, core: State, move: Any) -> State:

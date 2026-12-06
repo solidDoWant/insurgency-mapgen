@@ -684,6 +684,9 @@ class TeamObservations(NamedTuple):
     health: Any = None
     # P each: the players' kits; None where the simulator gives no kit.
     loadout: LoadoutArrays | None = None
+    # P x len(`mapgen.sim.explosive_use.KINDS`): the explosives each player holds now, by kind; None where the
+    # simulator has no explosives hook.
+    explosives: Any = None
 
 
 class TeamOrders(NamedTuple):

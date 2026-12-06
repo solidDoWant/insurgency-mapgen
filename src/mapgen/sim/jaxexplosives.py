@@ -82,6 +82,9 @@ class JaxExplosives(ExplosiveSettings):
             batch.smoke_radius = self.smoke_radius
         if self.features.launcher:
             batch.state["cache_hit"] = np.full(rounds, -1, dtype=np.int32)
+        # What each agent holds, for the observation: a resupply sets it back to the starting counts.
+        self._start = jnp.asarray(table["count"][0], jnp.int32)
+        batch.state["explosive_count"] = np.array(table["count"], dtype=np.int32)
         return table
 
     @staticmethod
@@ -124,6 +127,9 @@ class JaxExplosives(ExplosiveSettings):
         if self.policy_throws:
             own = self._take_requests(core, own, tick)
         count, state, blast_tick = own["count"], own["command_state"], own["blast_tick"]
+        resupplied = core.get("resupplied")
+        if resupplied is not None:
+            count = jnp.where(resupplied[:, None] & ~core["round_over"], self._start, count)
         alive, health, area, positions = core["alive"], core["health"], core["area_index"], core["positions"]
         live = ~core["round_over"]
         hit = core.get("cache_hit")
@@ -162,7 +168,7 @@ class JaxExplosives(ExplosiveSettings):
                 cloud = centre + jnp.asarray([0.0, 0.0, EYE_HEIGHT], jnp.float32)
                 smoke_center = smoke_center.at[i].set(jnp.where(smokes, cloud, smoke_center[i]))
                 smoke_until = smoke_until.at[i].set(jnp.where(smokes, tick + self._smoke_ticks + 1, smoke_until[i]))
-        core = {**core, "alive": alive, "health": health}
+        core = {**core, "alive": alive, "health": health, "explosive_count": count}
         if hit is not None:
             core["cache_hit"] = hit
         if smoke_center is not None and smoke_until is not None:
