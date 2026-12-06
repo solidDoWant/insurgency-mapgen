@@ -363,7 +363,6 @@ class _GameTracker:
         self.winner: str | None = None
         self.won_at: int | None = None
         self.begin = 0
-        self.started = False
         self.zero = False
         # For each closed game round: whether it began at ``stage_start i=0``.
         self.from_zero: list[bool] = []
@@ -385,11 +384,21 @@ class _GameTracker:
             result.caches.append(CacheFall(stage=event.stage, t=round(event.t, 2), by=by))
 
     def restarts(self, stage: int) -> bool:
-        return stage == 0 and bool(self.started or self.done)
+        """Whether a start of ``stage`` begins a new game round.
 
-    def start(self, stage: int) -> None:
+        The game restarts the round a second after map start, before anything is played, so the log
+        starts stage 0 twice. A start of stage 0 begins a new game round only once the current one has
+        an objective completed or a winner. Otherwise the log's whole-second stamps would decide whether
+        an empty game round before the real one is counted.
+        """
+        return stage == 0 and bool(self.done or self.won_at is not None)
+
+    def start(self, stage: int, index: int) -> None:
+        """Notes a start of ``stage`` at line ``index``; a repeated start of stage 0 moves the game round's
+        first line there, so the round's lines and minutes begin at the restart."""
+        if stage == 0 and self.zero and not self.done and self.won_at is None:
+            self.begin = index
         self.zero = self.zero or stage == 0
-        self.started = True
 
     def close(self, result: RoundTelemetry, end: int) -> None:
         """Ends the game round at line ``end`` (or its win line) and begins the next one there."""
@@ -451,7 +460,7 @@ def parse_round(lines: Iterable[str]) -> RoundTelemetry:
             if games.restarts(event.stage):
                 games.close(result, index)
                 charged.clear()
-            games.start(event.stage)
+            games.start(event.stage, index)
         elif event.kind in ("captured", "destroyed") and event.stage not in games.done:
             games.complete(result, event, charged)
         elif event.kind == "tick_interval":

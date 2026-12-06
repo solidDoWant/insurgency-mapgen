@@ -79,6 +79,39 @@ def test_the_top_level_count_is_the_first_game_round_that_began_at_stage_zero() 
     assert result.stages_reached == 1
 
 
+def test_a_second_stage_zero_start_before_anything_happened_does_not_begin_a_game_round() -> None:
+    # The plugin starts twice when a round begins, a second apart, so the log can hold two starts of stage 0.
+    lines = [
+        line("stage_start", "i=0", 0),
+        line("stage_start", "i=0", 1),
+        line("captured", "i=0 team=2 t=110.00", 10),
+        line("stage_start", "i=1", 11),
+        line("destroyed", "i=1 team=3 t=193.00", 30),
+        win("Insurgent", 40),
+        line("stage_start", "i=0", 45),
+    ]
+    result = tm.parse_round(lines)
+    assert result.stages_reached == 2
+    assert [(g.stages_reached, g.winner, g.ended) for g in result.game_rounds] == [
+        (2, "insurgent", "round_win"),
+        (0, None, "open"),
+    ]
+    # The game round's lines begin at the restart, not at the start that came before it.
+    assert (result.game_rounds[0].start, result.game_rounds[0].end) == (1, 6)
+
+
+def test_a_stage_zero_start_after_a_win_with_no_objective_begins_a_new_game_round() -> None:
+    lines = [
+        line("stage_start", "i=0", 0),
+        win("Insurgent", 20),
+        line("stage_start", "i=0", 25),
+        line("captured", "i=0 team=2 t=40.00", 30),
+    ]
+    result = tm.parse_round(lines)
+    assert [(g.stages_reached, g.winner) for g in result.game_rounds] == [(0, "insurgent"), (1, None)]
+    assert result.stages_reached == 0
+
+
 def test_a_counterattack_stage_counts_like_any_other_stage() -> None:
     lines = [
         line("stage_start", "i=0"),
