@@ -490,6 +490,21 @@ def _commanded_attack(
     return orders, CommandedState(spent, state.depart_at, skill)
 
 
+def _commanded_attack_throwing(
+    bound: tuple[AttackTables, Any, AreaCenters], obs: TeamObservations, state: CommandedState, params: Any, key: Any
+) -> tuple[Any, CommandedState]:
+    """`_commanded_attack` with throws. Whether the bots throw is the function, not a bound value, so the policy
+    hook can pass every bound value as a device input and batches on any map share the compiled steps."""
+    return _commanded_attack((*bound, True), obs, state, params, key)
+
+
+def _commanded_attack_plain(
+    bound: tuple[AttackTables, Any, AreaCenters], obs: TeamObservations, state: CommandedState, params: Any, key: Any
+) -> tuple[Any, CommandedState]:
+    """`_commanded_attack` without throws."""
+    return _commanded_attack((*bound, False), obs, state, params, key)
+
+
 class CommanderObs(NamedTuple):
     """What the commander sees, with a leading axis of rounds (R) and P attackers."""
 
@@ -762,7 +777,10 @@ class Level2Env:
             return LayeredState(defend_state(players), skill_state(players, agents, 1))
 
         commanded = JaxTeam(
-            functools.partial(_commanded_attack, (attack, looks, area_centers(sim), self._throws)),
+            functools.partial(
+                _commanded_attack_throwing if self._throws else _commanded_attack_plain,
+                jax.tree_util.tree_map(jnp.asarray, (attack, looks, area_centers(sim))),
+            ),
             attack_init,
             layered_params(config.scripted, SkillParams()),
         )

@@ -13,6 +13,7 @@ import numpy as np
 import pytest
 
 from mapgen.sim.features import FeaturesError
+from mapgen.sim.jaxbatch import clear_loop_cache, step_traces
 from mapgen.sim.jaxskills import CLEAR_ROOM, FOLLOW_ROUTE, HOLD_ANGLE, MOVE_TO, NO_GOAL, Goals
 from mapgen.sim.level2env import (
     HOLD_SPREAD,
@@ -415,3 +416,35 @@ def test_the_information_knobs_give_the_same_bytes_for_a_seed() -> None:
         return _bytes(env)
 
     assert run() == run()
+
+
+def test_a_second_env_reuses_the_compiled_steps_and_plays_the_same_bytes() -> None:
+    def run() -> bytes:
+        env = Level2Env(_sim(), CONFIG, 3)
+        env.play(scripted_commander(env.sim_map), seconds=3.0)
+        return _bytes(env) + b"".join(np.asarray(v).tobytes() for _, v in sorted(env.batch.state.items()))
+
+    clear_loop_cache()
+    fresh = run()
+    traced = step_traces()
+    reused = run()
+    assert traced > 0
+    assert step_traces() == traced
+    assert reused == fresh
+
+
+def test_an_env_with_other_settings_plays_the_same_bytes_after_another_env_filled_the_step_cache() -> None:
+    # The capture time is a constant of the rules' trace; the shapes of the two batches are the same.
+    episode = sample_episode(CONFIG, 2)
+    slower = replace(episode, settings=replace(episode.settings, capture_time=episode.settings.capture_time * 2))
+
+    def run(chosen: Any) -> bytes:
+        env = Level2Env(_sim(), CONFIG, 2, episode=chosen)
+        env.play(scripted_commander(env.sim_map), seconds=30.0)
+        return _bytes(env) + b"".join(np.asarray(v).tobytes() for _, v in sorted(env.batch.state.items()))
+
+    clear_loop_cache()
+    alone = run(episode)
+    clear_loop_cache()
+    assert run(slower) != alone
+    assert run(episode) == alone
