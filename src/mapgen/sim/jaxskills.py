@@ -7,9 +7,9 @@ engagement model's, the `SHARE_DELAY` before a teammate's sighting is known, and
 rounds. The numbers are a `JaxSkillParams` pytree, so a checkpoint's arrays can replace them. The draws
 come from the key, so JAX's numbers differ from the NumPy generator's.
 
-A goal is a `Goals` pytree of P rows. One health trigger of `SkillBrain` is not here: the array
-observations (`mapgen.sim.policy.TeamObservations`) carry no health, so a bot never falls back by itself;
-a `FALL_BACK` goal from the commander is played.
+A goal is a `Goals` pytree of P rows. One health trigger of `SkillBrain` is not here: the skills do not
+read the health of the array observations (`mapgen.sim.policy.TeamObservations`), so a bot never falls back
+by itself; a `FALL_BACK` goal from the commander is played.
 """
 
 from __future__ import annotations

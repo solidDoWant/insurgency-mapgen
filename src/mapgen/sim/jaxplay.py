@@ -20,7 +20,7 @@ matrix is built once from the mesh when the map has none.
 from __future__ import annotations
 
 from collections.abc import Callable, Hashable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Final
 
 import jax
@@ -33,6 +33,7 @@ from mapgen.sim.engagement import DEFAULT_PARAMS as ENGAGEMENT_DEFAULTS
 from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules, JaxEngagement, JaxPolicies, run_together
 from mapgen.sim.jaxresupply import JaxResupply
 from mapgen.sim.kits import attacker_weapons, defender_weapons, kit_guns
+from mapgen.sim.loadout import fixed
 from mapgen.sim.map import SimMap
 from mapgen.sim.sanity import DEFAULT_SANITY, JaxSanity, RoundFlags, SanitySettings
 from mapgen.sim.settings import EngagementParams
@@ -180,7 +181,11 @@ def prepare(
 ) -> Played:
     """The batch `play` plays, with its hooks and probes set up and not yet played; the arguments are `play`'s.
     `bucket` pads the map's axes and tables to bucket lengths (`JaxBatch`), so maps of other sizes can share a loop."""
-    agents = spawn_agents(sim, attackers, defenders)
+    weapons = attacker_weapons(attackers) + defender_weapons(defenders)
+    agents = [
+        replace(spec, loadout=fixed(w))
+        for spec, w in zip(spawn_agents(sim, attackers, defenders), weapons, strict=True)
+    ]
     hook = policies(len(agents))
     teams = [spec.team for spec in agents]
     engage = JaxEngagement(
@@ -188,7 +193,7 @@ def prepare(
         engagement,
         reactions=None if reactions is None else [reactions.get(t, engagement.reaction_time) for t in teams],
         rate_scales=None if rate_scales is None else [rate_scales.get(t, 1.0) for t in teams],
-        guns=kit_guns(attacker_weapons(attackers) + defender_weapons(defenders)),
+        guns=kit_guns(weapons),
     )
     rules = JaxCheckpointRules(sim)
     watch = JaxSanity(sanity)

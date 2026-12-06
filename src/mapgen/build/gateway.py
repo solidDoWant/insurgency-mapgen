@@ -291,6 +291,18 @@ class EngineCheckOptions(pydantic.BaseModel):
     map_name: str
     # Weapon classname to weapon class: the ``weapons`` table of the golden file.
     weapons: dict[str, str]
+    # The theater the server plays instead of the stock one; none keeps the stock theater.
+    theater: str | None = None
+
+    @pydantic.field_validator("theater")
+    @classmethod
+    def _theater_name(cls, value: str | None) -> str | None:
+        if value is not None:
+            try:
+                ec.check_theater_name(value)
+            except ec.EngineCheckError as error:
+                raise ValueError(str(error)) from error
+        return value
 
     @pydantic.field_validator("map_name")
     @classmethod
@@ -749,8 +761,12 @@ async def _post_engine_check(request: web.Request) -> web.Response:
     stored: dict[str, object] = {"kind": "engine_check", "map_name": options.map_name, "weapons": options.weapons}
     if plugin:
         stored["plugin_sha256"] = ps.source_sha256(plugin)
+    if options.theater is not None:
+        stored["theater"] = options.theater
     (folder / REQUEST_FILE).write_text(json.dumps(stored, indent=2, sort_keys=True) + "\n")
-    check = EngineCheckInput(build_id=build_id, map_name=options.map_name, weapons=options.weapons)
+    check = EngineCheckInput(
+        build_id=build_id, map_name=options.map_name, weapons=options.weapons, theater=options.theater
+    )
     await request.app[_CLIENT].start_workflow(
         "EngineCheck", check, id=build_id, task_queue=task_queue_for("engine_check", os.environ)
     )

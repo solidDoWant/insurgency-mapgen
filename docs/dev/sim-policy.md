@@ -16,6 +16,10 @@ A policy factory can also have the batch form, `batch(sim_map, stage, seeds, tea
 
 One player's knowledge at one step. Fields: `time` (game seconds), `player`, `position` (x, y, z), `nav_area` (area id), `view` (yaw and pitch in degrees), `health`, `enemies` and `allies` (visible players, each with `id` and `position`), `objective` (the active objective: `index`, `position`, `captured_fraction` from 0 to 1, `contested`; or null) and `events` (recent events: `kind`, `time`, optional `position`).
 
+The field `loadout` is the kit that the player carries (a `LoadoutView`), or null when the world gives the player no known kit. It holds the primary weapon (`primary`), its `engagement_class` (one of `ENGAGEMENT_CLASSES`), `rate_of_fire` (rounds per second), `recoil` (each theater recoil key with its numbers), `spread` (the numbers of the theater spread value), `effective_range` (Hammer units), `magazine` (rounds), the `optic`, the `secondary`, the `explosives` and their `explosive_count`, and the `armour`. An item that the player does not carry is `none`. A number that the game leaves unset is null. `mapgen.sim.loadout` gives the view of a class kit (`Loadout.view`) and of a played round that has one fixed weapon for each agent (`fixed`). The fixed kit holds only that weapon, because those rounds carry only the gun. Each agent gets its kit from its `AgentSpec.loadout`.
+
+The batch form (`TeamStep.loadout`) and the JAX array form (`TeamObservations.loadout`) hold the numbers of the kit as `LoadoutArrays`, one value for each player: the `ENGAGEMENT_CLASSES` index, the rate of fire, the effective range, the magazine size and the explosive count. An unset value is NaN, or -1 for an integer. The recoil and spread numbers and the item names are in the one-round form only.
+
 ## Command
 
 What one agent does next:
@@ -27,6 +31,6 @@ What one agent does next:
 
 ## JSON
 
-Both types have `to_dict` and `from_dict`, and each dict has `schema_version` (now 2). In JSON, `move` is a direction string or `{"area": id}`, and `aim` is `{"agent": id}`, `{"point": [x, y, z]}` or null. `write_observations` and `write_commands` write a stream as one document with a list of agents per step, through the shared deterministic writer: sorted keys, floats rounded to six places. `read_observations` and `read_commands` read it back. A wrong version, a move outside the set or an aim or stance of the wrong kind raises `PolicyFormatError`.
+Both types have `to_dict` and `from_dict`, and each dict has `schema_version` (now 3). In JSON, `move` is a direction string or `{"area": id}`, and `aim` is `{"agent": id}`, `{"point": [x, y, z]}` or null. `write_observations` and `write_commands` write a stream as one document with a list of agents per step, through the shared deterministic writer: sorted keys, floats rounded to six places. `read_observations` and `read_commands` read it back. A wrong version, a move outside the set or an aim or stance of the wrong kind raises `PolicyFormatError`.
 
 `replay(factory, sim_map, stage, round_seed=..., team=..., steps=...)` builds the policy and gives the command list for each recorded step. The same inputs give the same bytes. A policy with a different (round seed, team) that uses its seed gives different commands.

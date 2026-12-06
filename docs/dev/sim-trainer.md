@@ -15,6 +15,7 @@ The run folder is the folder of the config, or `--run-dir`. The trainer writes n
 | `metrics.jsonl` | One line per `log_every` steps, and at the warm start: `step`, `stage`, `phase` (`bc` or `ppo`) and the losses. PPO lines also have the mean episode `return`, and the total `episodes` and `env_steps`. |
 | `exams.json` | Schema `trainer_exams`. At each checkpoint: the greedy policy and the scripted controller on fixed episodes of the training maps and of the hold-out maps (path error, hit rate, return). `improved_over_warm_start` says if the return on the training maps beats the warm start. | The dashboard shows one row for each exam in it.
 | `replays/step-N.json` | Schema `trainer_replay`. The exam episodes on the training maps at that checkpoint. `bot`, `route_points`, `target_track` and `hits` hold the whole episode in Hammer units. `positions`, `targets` and `time_step` are what `mapgen sim exam-replays` draws. The target is drawn at the point where it ends the episode. |
+| `replays/step-N.episode-K.light.json` | Schema `episode-light/1` (`mapgen.report.episode_schema`). One light record for each exam episode K of the training maps at that checkpoint: the exam seed, the episode index, the checkpoint step, the code commit, the action code of each bot at each tick, and the positions of both bots about every second. |
 
 The trainer prints the episodes per minute to standard error. The rate depends on the machine, so it is not in the run folder.
 
@@ -137,6 +138,34 @@ The stage passes (`level0-1-movement` in `mapgen.sim.curriculum`) when, for each
 - the return on the training regions beats the warm start.
 
 A kind that has no episodes in the exam does not pass. `movementexam.passes` also needs at least 4 episodes of a kind. `Level0Config.fixed_maps` runs an exam on regions you give.
+
+## The aim sub-stage
+
+`mapgen.sim.aimexam` and `mapgen.sim.aimstage` are the second level-0 sub-stage. `aimstage.AimEnvironment(train_config)` is its `StageEnvironment` for the curriculum trainer. It trains the level-0 network with PPO on the level-0 environment. One episode in four has each target kind:
+
+| Kind | The target |
+|---|---|
+| `static` | Stands still where it starts. |
+| `moving` | Walks its seeded walk at `MAX_SPEED`. |
+| `above`, `below` | Stands still on a floor at least 48 units above or below the bot. A bot with no such floor on its map starts at the end of a pair of areas that has the height difference. |
+
+The reward counts outcomes only: a step with a hit pays the hit weight, and there is no path term. More hits and an earlier first hit pay more. The stage uses the same motor as the played rounds, so the reaction time, aim spread, tracking lag and speed limits (`mapgen.sim.limits`) apply to every action. It starts from the checkpoint of the movement sub-stage, or from a new network. Its checkpoint holds the weights only.
+
+The exam of the trainer plays the greedy policy and the scripted controller on the training and hold-out maps, and gives the hit rate of each kind and the return. `aimexam.run(policy, benchmark=..., warm_start=...)` is the full exam, on the hold-out maps, with the skill sweep (low, mid, high, mixed). It gives the hit rate and the time to first hit (the episode length when there is no hit) for each kind and setting. The stage passes when all of these are true:
+
+- For every kind and setting, the hit rate is no more than 0.05 below the scripted benchmark's, and the time to first hit is no more than 0.5 s above it.
+- For every kind, the hit rate at the mixed setting is higher than the warm start's.
+- For every kind, the hit rate does not fall from low to mid to high skill.
+
+The curriculum declares the hit rate of each kind (within 0.05 of the scripted benchmark, on the hold-out maps) and the return (above the warm start, on the training maps) as the rules the trainer checks. The results are deterministic JSON (`aim_exam`, with a schema version).
+
+## Light replay records and re-simulation
+
+The trainer records nothing per tick while it trains. At each checkpoint it writes one light record for each exam episode (above). The exam plays the greedy policy with its move offset snapped to a grid of 1/256 of an area spacing (and clipped to plus or minus 2 spacings). `mapgen.sim.episode_record` packs one action into one integer, so the record holds the exact action. A bot with no chosen action (the passive target) records 0.
+
+On a checkpoint with 32 exam episodes of 5 seconds, a record is about 3.2 KB and a checkpoint holds about 100 KB of records. Writing them takes about 25 ms, against about 0.7 s for the exam itself on the CPU. A checkpoint file is kept for every checkpoint: the trainer deletes none, so every record has its checkpoint.
+
+`mapgen.sim.resim.resimulate(run_dir, step, episode)` rebuilds one episode. It resets the exam batch from the recorded seed, plays the episode with the recorded actions forced, and writes the fields the curriculum stage declares for each tick and bot (`episode-full/1`). The policy value, the top action probabilities and the entropy are recomputed from the checkpoint at that step. It compares the positions with the keyframes. When a position is more than `TOLERANCE` (2 units) from a keyframe, the status is `drifted`. With the checkpoint missing, the status is `cannot-rebuild`. The result is cached as `replays/step-N.episode-K.full.json`, tied to the hash of the light record. `mapgen sim exam-replays` still draws its GIFs from `replays/step-N.json`.
 
 ## Watching a run live
 

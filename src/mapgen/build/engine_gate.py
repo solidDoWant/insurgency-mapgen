@@ -82,10 +82,13 @@ def plugin_files(repo: Path) -> dict[str, bytes]:
     }
 
 
-def pack_check(repo: Path) -> bytes:
+def pack_check(repo: Path, theater_name: str | None = None) -> bytes:
     """The engine-check tar of the branch: the fixture, ``options.json`` and the plugin source."""
     table = json.loads((repo / GOLDEN_FILE).read_text(encoding="utf-8"))
-    options = json.dumps({"map_name": MAP_NAME, "weapons": table["weapons"]}, sort_keys=True).encode()
+    fields: dict[str, object] = {"map_name": MAP_NAME, "weapons": table["weapons"]}
+    if theater_name is not None:
+        fields["theater"] = theater_name
+    options = json.dumps(fields, sort_keys=True).encode()
     members = {
         f"{MAP_NAME}.vmf": (repo / FIXTURE_DIR / f"{MAP_NAME}.vmf").read_bytes(),
         f"{MAP_NAME}.txt": (repo / FIXTURE_DIR / f"{MAP_NAME}.txt").read_bytes(),
@@ -150,6 +153,7 @@ def run_gate(
     wait_seconds: float = WAIT_SECONDS,
     poll_seconds: float = POLL_SECONDS,
     theater: Path | None = None,
+    theater_name: str | None = None,
     sleep: Callable[[float], None] | None = None,
     clock: Callable[[], float] = time.monotonic,
     say: Callable[[str], None] = print,
@@ -158,7 +162,7 @@ def run_gate(
     expected_hash = ps.source_sha256(plugin_files(repo))
     result = remote_build(
         gateway,
-        pack_check(repo),
+        pack_check(repo, theater_name),
         out,
         endpoint=ENDPOINT,
         wait_seconds=wait_seconds,
@@ -225,6 +229,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--theater", type=Path, help="a report of `mapgen theater-records`: compare it with the results"
     )
+    parser.add_argument(
+        "--theater-name",
+        help="play the check with this theater of the server (scripts/theaters/NAME.theater) instead of the stock one",
+    )
     parser.add_argument("--sender", default="", help="the login that sent the pull request")
     args = parser.parse_args(argv)
     if is_renovate(args.sender):
@@ -232,7 +240,11 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     try:
         url, token = service_from_environment()
-        return 0 if run_gate(Gateway(url, token), args.repo, args.out, theater=args.theater) else 1
+        return (
+            0
+            if run_gate(Gateway(url, token), args.repo, args.out, theater=args.theater, theater_name=args.theater_name)
+            else 1
+        )
     except BuildQueuedError as exc:
         print(f"{QUEUED_MARK}: {exc.build_id} waited {exc.waited:.0f} s for a worker", file=sys.stderr)
         try:

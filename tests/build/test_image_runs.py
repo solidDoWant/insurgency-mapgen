@@ -24,8 +24,8 @@ def test_pull_request_run_cancels_its_older_run() -> None:
     assert f'{CANCEL}: "true"' in (ROOT / ".tekton/pull-request.yaml").read_text()
 
 
-def test_master_push_run_cancels_its_older_run() -> None:
-    assert f'{CANCEL}: "true"' in (ROOT / ".tekton/push.yaml").read_text()
+def test_master_push_run_never_cancels_a_started_run() -> None:
+    assert CANCEL not in (ROOT / ".tekton/push.yaml").read_text()
 
 
 def test_chart_push_run_is_not_cancelled() -> None:

@@ -1,0 +1,348 @@
+"use strict";
+// The replay player. All data comes from the JSON embedded in the page; every text from the run folder is
+// written with textContent, never built into markup. Compare mode draws two checkpoints with one clock.
+(function () {
+  var holder = document.getElementById("player-data");
+  var root = document.getElementById("player");
+  if (!holder || !root) { return; }
+  var DATA = JSON.parse(holder.textContent);
+  var CAN_REBUILD = root.getAttribute("data-rebuild") === "yes";
+  var query = new URLSearchParams(location.search);
+  var checkpoints = DATA.checkpoints;
+  var picks = { a: document.getElementById("pick-a"), b: document.getElementById("pick-b"),
+    episode: document.getElementById("pick-episode") };
+  var scrub = document.getElementById("scrub");
+  var speed = document.getElementById("speed");
+  var playButton = document.getElementById("play");
+  var frameText = document.getElementById("frame-text");
+  var pickBot = document.getElementById("pick-bot");
+  var pickSide = document.getElementById("pick-side");
+  var rebuild = document.getElementById("rebuild");
+  var inspectorNote = document.getElementById("inspector-note");
+  var fieldsBox = document.getElementById("inspector-fields");
+  var timeline = document.getElementById("timeline");
+  var marksBox = document.getElementById("marks");
+  var BOT_NAMES = ["Bot 0 (learner)", "Bot 1 (target)"];
+  var state = { frame: 0, playing: false, last: 0, bot: 0, side: "a", stepA: null, stepB: null, episode: 0 };
+  var views = {
+    a: { canvas: document.getElementById("canvas-a"), title: document.getElementById("title-a"),
+      score: document.getElementById("score-a"), note: document.getElementById("note-a"),
+      box: document.getElementById("canvas-a").parentNode, ep: null, ck: null },
+    b: { canvas: document.getElementById("canvas-b"), title: document.getElementById("title-b"),
+      score: document.getElementById("score-b"), note: document.getElementById("note-b"),
+      box: document.getElementById("view-b"), ep: null, ck: null }
+  };
+
+  function option(select, value, text) {
+    var o = document.createElement("option");
+    o.value = String(value);
+    o.textContent = text;
+    select.appendChild(o);
+  }
+  function byStep(step) {
+    for (var i = 0; i < checkpoints.length; i++) { if (checkpoints[i].step === step) { return checkpoints[i]; } }
+    return null;
+  }
+  function episodeOf(ck, index) {
+    if (!ck) { return null; }
+    for (var i = 0; i < ck.episodes.length; i++) { if (ck.episodes[i].index === index) { return ck.episodes[i]; } }
+    return null;
+  }
+  function length(view) { return view.ep ? view.ep.bot.length : 0; }
+  function frames() { return Math.max(length(views.a), length(views.b), 1); }
+  function at(view, list) { return list[Math.min(Math.floor(state.frame), list.length - 1)]; }
+
+  function fillPickers() {
+    checkpoints.forEach(function (ck) {
+      option(picks.a, ck.step, "step " + ck.step);
+      option(picks.b, ck.step, "step " + ck.step);
+    });
+    picks.b.insertBefore(Object.assign(document.createElement("option"), { value: "", textContent: "none" }),
+      picks.b.firstChild);
+    var a = parseInt(query.get("a"), 10);
+    var b = parseInt(query.get("b"), 10);
+    state.stepA = byStep(a) ? a : checkpoints[0].step;
+    state.stepB = byStep(b) ? b : null;
+    picks.a.value = String(state.stepA);
+    picks.b.value = state.stepB === null ? "" : String(state.stepB);
+    var wanted = parseInt(query.get("episode"), 10);
+    state.episode = episodeOf(byStep(state.stepA), wanted) ? wanted : (checkpoints[0].episodes[0] || { index: 0 }).index;
+    fillEpisodes();
+  }
+
+  function fillEpisodes() {
+    picks.episode.replaceChildren();
+    var seen = {};
+    [byStep(state.stepA), byStep(state.stepB)].forEach(function (ck) {
+      (ck ? ck.episodes : []).forEach(function (ep) {
+        if (seen[ep.index]) { return; }
+        seen[ep.index] = true;
+        option(picks.episode, ep.index, "episode " + ep.index);
+      });
+    });
+    picks.episode.value = String(state.episode);
+    if (picks.episode.value !== String(state.episode) && picks.episode.options.length) {
+      state.episode = parseInt(picks.episode.options[0].value, 10);
+      picks.episode.value = String(state.episode);
+    }
+  }
+
+  function select() {
+    views.a.ck = byStep(state.stepA);
+    views.b.ck = byStep(state.stepB);
+    views.a.ep = episodeOf(views.a.ck, state.episode);
+    views.b.ep = episodeOf(views.b.ck, state.episode);
+    views.b.box.hidden = !views.b.ck;
+    ["a", "b"].forEach(function (side) {
+      var v = views[side];
+      v.title.textContent = v.ck ? "Step " + v.ck.step + ", episode " + state.episode : "";
+      v.note.textContent = v.ck && !v.ep ? "This checkpoint has no episode " + state.episode + "." : "";
+      v.score.textContent = v.ep ? scoreText(v) : "";
+    });
+    if (views.a.ep && views.b.ep && views.a.ep.seed !== null && views.b.ep.seed !== null &&
+        views.a.ep.seed !== views.b.ep.seed) {
+      views.b.note.textContent = "These two episodes do not share a seed, so they are not the same round.";
+    }
+    scrub.max = String(frames() - 1);
+    state.frame = Math.min(state.frame, frames() - 1);
+    fillBots();
+    history.replaceState(null, "", "?a=" + state.stepA + (state.stepB === null ? "" : "&b=" + state.stepB) +
+      "&episode=" + state.episode);
+    draw();
+    inspect();
+  }
+
+  function scoreText(view) {
+    var s = view.ep.score;
+    var text = "Score: " + s.hits + " hit" + (s.hits === 1 ? "" : "s") + " in " + s.ticks + " ticks";
+    if (s.first_hit !== null) {
+      text += "; first hit at tick " + s.first_hit + " (" + (s.first_hit * view.ck.dt).toFixed(1) + " s)";
+    } else { text += "; the target was not hit"; }
+    return text;
+  }
+
+  function bounds() {
+    var xs = [], ys = [];
+    ["a", "b"].forEach(function (side) {
+      var ep = views[side].ep;
+      if (!ep) { return; }
+      [ep.bot, ep.target, ep.route].forEach(function (track) {
+        track.forEach(function (p) { xs.push(p[0]); ys.push(p[1]); });
+      });
+    });
+    if (!xs.length) { return { x0: 0, y0: 0, x1: 1, y1: 1 }; }
+    var x0 = Math.min.apply(null, xs), x1 = Math.max.apply(null, xs);
+    var y0 = Math.min.apply(null, ys), y1 = Math.max.apply(null, ys);
+    var pad = Math.max(x1 - x0, y1 - y0, 1) * 0.08;
+    return { x0: x0 - pad, y0: y0 - pad, x1: x1 + pad, y1: y1 + pad };
+  }
+
+  function project(view, b) {
+    var w = view.canvas.width, h = view.canvas.height;
+    var scale = Math.min(w / (b.x1 - b.x0), h / (b.y1 - b.y0));
+    return function (p) { return [(p[0] - b.x0) * scale, h - (p[1] - b.y0) * scale]; };
+  }
+
+  function dot(g, point, color, radius, ring) {
+    g.beginPath();
+    g.arc(point[0], point[1], radius, 0, 2 * Math.PI);
+    if (ring) { g.strokeStyle = color; g.lineWidth = 2; g.stroke(); } else { g.fillStyle = color; g.fill(); }
+  }
+
+  function line(g, points, color, width) {
+    if (points.length < 2) { return; }
+    g.beginPath();
+    g.moveTo(points[0][0], points[0][1]);
+    points.slice(1).forEach(function (p) { g.lineTo(p[0], p[1]); });
+    g.strokeStyle = color; g.lineWidth = width; g.stroke();
+  }
+
+  function draw() {
+    var b = bounds();
+    ["a", "b"].forEach(function (side) {
+      var v = views[side];
+      var g = v.canvas.getContext("2d");
+      g.clearRect(0, 0, v.canvas.width, v.canvas.height);
+      g.fillStyle = "#fafafa"; g.fillRect(0, 0, v.canvas.width, v.canvas.height);
+      if (!v.ep) { return; }
+      var to = project(v, b);
+      var i = Math.min(Math.floor(state.frame), v.ep.bot.length - 1);
+      line(g, v.ep.route.map(to), "#bbb", 1);
+      line(g, v.ep.bot.slice(0, i + 1).map(to), "#2a5db0", 2);
+      var bot = to(v.ep.bot[i]), target = to(v.ep.target[i]);
+      if (v.ep.aim[i]) { line(g, [bot, target], "#e08a00", 2); }
+      g.fillStyle = "#c33"; g.fillRect(target[0] - 5, target[1] - 5, 10, 10);
+      dot(g, bot, "#2a5db0", 6, false);
+      if (v.ep.hits[i]) { dot(g, target, "#1a8a3a", 12, true); }
+      var chosen = state.side === side ? [bot, target][state.bot] : null;
+      if (chosen) { dot(g, chosen, "#000", 11, true); }
+      v.canvas._points = [bot, target];
+    });
+    scrub.value = String(Math.floor(state.frame));
+    frameText.textContent = "frame " + Math.floor(state.frame) + " of " + (frames() - 1);
+    drawTimeline();
+  }
+
+  function fillBots() {
+    pickBot.replaceChildren();
+    BOT_NAMES.forEach(function (name, i) { option(pickBot, i, name); });
+    pickBot.value = String(state.bot);
+    pickSide.value = state.side;
+  }
+
+  function current() {
+    var ep = views[state.side].ep;
+    return ep && ep.state === "ok" ? ep : null;
+  }
+
+  function inspect() {
+    fieldsBox.replaceChildren();
+    rebuild.hidden = true;
+    var ep = views[state.side].ep;
+    if (!ep) { inspectorNote.textContent = "Nothing to inspect on this side."; return; }
+    var step = views[state.side].ck.step;
+    var full = ep.state === "ok" ? ep.full : null;
+    if (ep.state === "drifted") {
+      inspectorNote.textContent = "This re-run drifted: it is " + ep.drift + " units from a recorded position. " +
+        "The inspector is not shown, because it would be wrong.";
+    } else if (ep.state === "cannot-rebuild") {
+      inspectorNote.textContent = "This replay can't be rebuilt: checkpoint " + step + " is no longer in the run folder.";
+    } else if (ep.state === "not-built" || ep.state === "no-record") {
+      inspectorNote.textContent = ep.state === "no-record" ? "There is no light record of this episode." :
+        "This episode has not been re-simulated yet." + (CAN_REBUILD ? "" : " Open the live dashboard to build it.");
+      rebuild.hidden = !(CAN_REBUILD && ep.state === "not-built");
+    } else {
+      inspectorNote.textContent = "Stage " + full.stage + ", " + BOT_NAMES[state.bot] + ", tick " + Math.floor(state.frame);
+    }
+    if (!full) { return; }
+    var row = full.ticks[Math.min(Math.floor(state.frame), full.ticks.length - 1)][state.bot];
+    DATA.groups.forEach(function (group) {
+      var names = full.fields.filter(function (name) {
+        return (DATA.fields[name] ? DATA.fields[name][0] : "other") === group;
+      });
+      if (!names.length) { return; }
+      var h = document.createElement("h4");
+      h.textContent = group;
+      var dl = document.createElement("dl");
+      names.forEach(function (name) {
+        var dt = document.createElement("dt"), dd = document.createElement("dd");
+        dt.textContent = DATA.fields[name] ? DATA.fields[name][1] : name;
+        dd.textContent = JSON.stringify(row[name]);
+        dl.appendChild(dt); dl.appendChild(dd);
+      });
+      fieldsBox.appendChild(h); fieldsBox.appendChild(dl);
+    });
+  }
+
+  function jump(frame) {
+    state.frame = Math.max(0, Math.min(frame, frames() - 1));
+    draw(); inspect();
+  }
+
+  function drawTimeline() {
+    var g = timeline.getContext("2d");
+    var w = timeline.width, h = timeline.height;
+    g.clearRect(0, 0, w, h);
+    g.fillStyle = "#fafafa"; g.fillRect(0, 0, w, h);
+    var ep = current();
+    marksBox.replaceChildren();
+    if (!ep) { return; }
+    var n = ep.full.ticks.length;
+    var x = function (t) { return n > 1 ? t / (n - 1) * (w - 1) : 0; };
+    [["health", "#2a5db0"], ["magazine", "#e08a00"]].forEach(function (pair) {
+      if (ep.full.fields.indexOf(pair[0]) < 0) { return; }
+      var values = ep.full.ticks.map(function (tick) { return Number(tick[state.bot][pair[0]]) || 0; });
+      var top = Math.max.apply(null, values.concat([1]));
+      line(g, values.map(function (v, t) { return [x(t), h - 14 - v / top * (h - 30)]; }), pair[1], 2);
+    });
+    (ep.marks[String(state.bot)] || []).forEach(function (mark) {
+      g.fillStyle = "#c33"; g.fillRect(x(mark.frame) - 1, h - 12, 3, 12);
+      var b = document.createElement("button");
+      b.type = "button";
+      b.textContent = mark.type + " at tick " + mark.frame;
+      b.setAttribute("data-frame", String(mark.frame));
+      b.addEventListener("click", function () { jump(mark.frame); });
+      marksBox.appendChild(b);
+    });
+    g.fillStyle = "#000"; g.fillRect(x(Math.min(Math.floor(state.frame), n - 1)), 0, 1, h);
+  }
+
+  timeline.addEventListener("click", function (e) {
+    var ep = current();
+    if (!ep) { return; }
+    var rect = timeline.getBoundingClientRect();
+    var n = ep.full.ticks.length;
+    var px = (e.clientX - rect.left) / rect.width * timeline.width;
+    var frame = Math.round(px / (timeline.width - 1) * (n - 1));
+    var best = null;
+    (ep.marks[String(state.bot)] || []).forEach(function (mark) {
+      var d = Math.abs(mark.frame - frame) / Math.max(n - 1, 1) * timeline.width;
+      if (d <= 6 && (best === null || d < best.d)) { best = { d: d, frame: mark.frame }; }
+    });
+    jump(best ? best.frame : frame);
+  });
+
+  ["a", "b"].forEach(function (side) {
+    views[side].canvas.addEventListener("click", function (e) {
+      var points = views[side].canvas._points;
+      if (!points) { return; }
+      var rect = views[side].canvas.getBoundingClientRect();
+      var px = (e.clientX - rect.left) / rect.width * views[side].canvas.width;
+      var py = (e.clientY - rect.top) / rect.height * views[side].canvas.height;
+      var best = null;
+      points.forEach(function (p, i) {
+        var d = Math.hypot(p[0] - px, p[1] - py);
+        if (d <= 20 && (best === null || d < best.d)) { best = { d: d, bot: i }; }
+      });
+      if (best) { state.bot = best.bot; state.side = side; fillBots(); draw(); inspect(); }
+    });
+  });
+
+  pickBot.addEventListener("change", function () { state.bot = parseInt(pickBot.value, 10); draw(); inspect(); });
+  pickSide.addEventListener("change", function () { state.side = pickSide.value; draw(); inspect(); });
+  picks.a.addEventListener("change", function () { state.stepA = parseInt(picks.a.value, 10); fillEpisodes(); select(); });
+  picks.b.addEventListener("change", function () {
+    state.stepB = picks.b.value === "" ? null : parseInt(picks.b.value, 10);
+    if (state.stepB === null && state.side === "b") { state.side = "a"; }
+    fillEpisodes(); select();
+  });
+  picks.episode.addEventListener("change", function () { state.episode = parseInt(picks.episode.value, 10); select(); });
+  scrub.addEventListener("input", function () { jump(parseInt(scrub.value, 10)); });
+  document.getElementById("back").addEventListener("click", function () { stop(); jump(Math.floor(state.frame) - 1); });
+  document.getElementById("forward").addEventListener("click", function () { stop(); jump(Math.floor(state.frame) + 1); });
+
+  function stop() { state.playing = false; playButton.textContent = "Play"; }
+  function tickLoop(now) {
+    if (!state.playing) { return; }
+    var dt = (views.a.ck || views.b.ck).dt;
+    state.frame += (now - state.last) / 1000 / dt * parseFloat(speed.value);
+    state.last = now;
+    if (state.frame >= frames() - 1) { state.frame = frames() - 1; stop(); }
+    draw();
+    inspect();
+    if (state.playing) { requestAnimationFrame(tickLoop); }
+  }
+  playButton.addEventListener("click", function () {
+    if (state.playing) { stop(); return; }
+    if (state.frame >= frames() - 1) { state.frame = 0; }
+    state.playing = true; playButton.textContent = "Pause"; state.last = performance.now();
+    requestAnimationFrame(tickLoop);
+  });
+
+  rebuild.addEventListener("click", function () {
+    var view = views[state.side];
+    rebuild.hidden = true;
+    inspectorNote.textContent = "Re-simulating, this can take a minute…";
+    var url = "/api/resim?step=" + encodeURIComponent(view.ck.step) + "&episode=" + encodeURIComponent(view.ep.index);
+    fetch(url, { cache: "no-store" }).then(function (r) { return r.json(); }).then(function (doc) {
+      Object.keys(doc).forEach(function (key) { view.ep[key] = doc[key]; });
+      inspect(); drawTimeline();
+      if (doc.message && doc.state !== "ok") { inspectorNote.textContent = doc.message; }
+    }).catch(function (error) {
+      inspectorNote.textContent = "The server could not re-simulate this episode: " + error.message;
+    });
+  });
+
+  fillPickers();
+  select();
+})();

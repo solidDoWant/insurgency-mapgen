@@ -227,6 +227,19 @@ A puppet is stuck when it wants to walk, but its horizontal speed stays below 20
 
 `mapgen.build.puppet_level0.stuck_from_input` runs the same rule on the `input` lines of a log. These lines come only once per second, so the result is approximate.
 
+## Door line
+
+The plugin times how long a door takes to open for a puppet. A door's time starts when a puppet presses use within 128 units of the middle of the door's box on the floor plan, or when a puppet first touches the closed door. The time ends when the door stands fully open. The plugin then writes:
+
+`mapgen_puppet door uid=U hammerid=H mode=M open=S`
+
+- `U` is the user id of the puppet that started the time.
+- The entity is `hammerid=H` (its `hammerid` key) or, for an entity without one, `bsp=L` (its index in the BSP entity lump, from the `door_map`).
+- `M` is `use` or `touch`: how the puppet started the time. A use press replaces a touch time, because a door that opens only on use does not open to a touch.
+- `S` is the game seconds from the start to the fully open door.
+
+The plugin drops a time when the door is still closed 2 game seconds after the start, or when the door breaks. `mapgen.build.puppet_stuck.read_puppet_lines` reads these lines.
+
 ## Timing line
 
 The plugin measures its own cost. It times the work of `OnPlayerRunCmd` for each user command of a living puppet in a live round, and the work of `OnGameFrame` in each game frame. Every 10 game seconds, during a round, it writes one line for each of the two callbacks:
@@ -266,7 +279,7 @@ Each observation has the fields of a policy `Observation`, without `nav_area` an
 
 The request has a `charge` field when a charge is planted at the active cache and did not go off yet. Otherwise the field is `null` or not there. It holds the `position` of the cache and the `radius` of the blast in units, for example `"charge": {"position": [x, y, z], "radius": 600.0}`. In charge-only mode, the director plugin plants the charge with a fuse (see `images/builder/sourcemod/README.md`). It tells `mapgen_puppet` through the global forward `MapgenDirector_OnChargePlanted`. The plugin sends `charge` until the cache is destroyed, the round restarts, or 2 game seconds after the fuse ends. A `charge` that is not an object, or that has no 3 numbers for `position` or no positive `radius`, is refused with status 400.
 
-The request has a `doors` list with the state of each door and window the plugin reports. Each item has `state` and a name for the entity: `hammerid` (the entity's `hammerid` key) or, for an entity that has none, `lump` (its index in the BSP entity lump; the plugin knows it from the `door_map` below). `state` is `closed`, `opening`, `open`, `closing` or `broken`. A window is `closed` until it is `broken`. The list is not there when nothing is reported. The brain keeps the last state of each entity for the round, and a window that was `broken` stays broken. An entity that the brain does not know is ignored. An item with no name, or with another state, is refused with status 400. The brain decides from these states when to press use and when to wait. The plugin only reports them and carries out the press.
+The request has a `doors` list with the state of each door and window the plugin reports. Each item has `state` and a name for the entity: `hammerid` (the entity's `hammerid` key) or, for an entity that has none, `lump` (its index in the BSP entity lump; the plugin knows it from the `door_map` below). `state` is `closed`, `opening`, `open`, `closing` or `broken`. A window is `closed` until it is `broken`. The list is not there when nothing is reported. The brain keeps the last state of each entity for the round, and a window that was `broken` stays broken. An entity that the brain does not know is ignored. At each round start the plugin collects every `prop_door_rotating`, `func_door`, `func_door_rotating`, `func_breakable` and `func_breakable_surf`, the door and window classes that the brain keeps. Each request then carries the state of each of them that has a name. The plugin reads a door's state from `m_toggle_state` (`func_door`, `func_door_rotating`) or `m_eDoorState` (`prop_door_rotating`). A `prop_door_rotating` that stopped part open is `open`. A `func_breakable` is `broken` when the game removed it, and a `func_breakable_surf` is `broken` when `m_bIsBroken` is set. An item with no name, or with another state, is refused with status 400. The brain decides from these states when to press use and when to wait. The plugin only reports them and carries out the press.
 
 Times are game seconds since the start of the round.
 
@@ -290,7 +303,7 @@ The brain sends this document:
 
 `read_response` applies the rules that the plugin applies. The plugin drops a command for a player that is not a puppet, and a command it cannot read.
 
-A command can have `use`: `true`, which asks the plugin to press the use key in this tick. The field is not there when it is `false`. The first answer of each round can have a `door_map` list: one item for each door or window of the map's inventory that has no `hammerid`, with its `lump` index and its `origin` (the middle of its box). The plugin uses it once to find the edict of each entity.
+A command can have `use`: `true`, which asks the plugin to press the use key in this tick. The field is not there when it is `false`. The first answer of each round can have a `door_map` list: one item for each door or window of the map's inventory that has no `hammerid`, with its `lump` index and its `origin` (the middle of its box). The plugin uses it once to find the edict of each entity. It gives each lump index to the nearest of its entities without a `hammerid` and without a lump index, by the middle of the box, within 64 units. An entity that gets no name is not reported. An answer without `door_map`, for example a late answer to a request of the round before, does not end the search, so the next answer with a `door_map` is used. A `use` press goes into the next user command of the puppet, for that one command.
 
 
 ## Intents
