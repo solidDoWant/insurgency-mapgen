@@ -1470,7 +1470,12 @@ class JaxEngagement:
         for weapon in weapons:
             if weapon not in known:
                 raise ValueError(f"weapon class {weapon!r} is not one of {sorted(known)}")
-        for name, values in (("reactions", reactions), ("rate_scales", rate_scales), ("guns", guns), ("optics", optics)):
+        for name, values in (
+            ("reactions", reactions),
+            ("rate_scales", rate_scales),
+            ("guns", guns),
+            ("optics", optics),
+        ):
             if values is not None and len(values) != len(weapons):
                 raise ValueError(f"the engagement model needs one of {name} for each agent")
         self.weapons = tuple(weapons)
