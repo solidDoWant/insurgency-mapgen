@@ -4,9 +4,10 @@
 their rounds here. `jax.default_backend()` picks the device. The NumPy core (`mapgen.sim.core`) stays as
 the reference the JAX core is tested against; these commands no longer use it.
 
-`play` builds the agents (the first stage's spawns), the policies, the engagement model with each side's guns (the
-kits of the engine baselines, `mapgen.sim.kits`) and the checkpoint rules, adds the probes and plays the batch. A
-probe is a JAX hook that runs after the rules and keeps what a command measures in its own state: `SampleLog`
+`play` builds the agents (the first stage's spawns), the policies, the resupply zones (`mapgen.sim.jaxresupply`), the
+engagement model with each side's guns (the kits of the engine baselines, `mapgen.sim.kits`) and the checkpoint rules,
+adds the probes and plays the batch. A probe is a JAX hook that runs after the rules and keeps what a command measures
+in its own state: `SampleLog`
 (positions and alive flags sampled like the engine's logs), `KillLog` (where each kill happened), `RouteWatch`
 (which route the first attacker to reach the objective took) and `DefenderTally` (the defenders' alive ticks and
 those near the active objective). The sanity flags (`mapgen.sim.sanity`) are always computed, by the last hook;
@@ -30,6 +31,7 @@ from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim.core import TICK, AgentSpec
 from mapgen.sim.engagement import DEFAULT_PARAMS as ENGAGEMENT_DEFAULTS
 from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules, JaxEngagement, JaxPolicies, run_together
+from mapgen.sim.jaxresupply import JaxResupply
 from mapgen.sim.kits import attacker_weapons, defender_weapons, kit_guns
 from mapgen.sim.map import SimMap
 from mapgen.sim.sanity import DEFAULT_SANITY, JaxSanity, RoundFlags, SanitySettings
@@ -197,7 +199,7 @@ def prepare(
         rounds=rounds,
         first_round=first_round,
         time_limit=rules.time_limit if time_limit is None else time_limit,
-        hooks=(hook, engage, rules, *probes, watch),
+        hooks=(hook, JaxResupply(), engage, rules, *probes, watch),
         ends_on_arrival=False,
         bucket=bucket,
     )

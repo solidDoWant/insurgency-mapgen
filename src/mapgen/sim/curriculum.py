@@ -7,17 +7,31 @@ declares three things besides its switches:
 - `rule`: the pass rule of the exam. Each `ExamRule` compares one metric of the policy with a reference
   (the scripted benchmark, the warm start or a fixed value) and a margin; the stage passes when every rule holds;
 - `fields`: the per-bot fields a re-simulated episode carries for the replay inspector (see `INSPECTOR_FIELDS`).
+
+A stage also says how it is trained in a run (`mapgen.sim.curriculum_trainer`): `starts_from`, the stage whose
+best hold-out checkpoint it starts from (None: a new policy or a checkpoint given to the run); `plateau_window`,
+the number of last checkpoints over which its hold-out exam must stay inside the exam's own spread to count as
+plateaued; and `step_cap`, the most training steps it may take.
+
+Level 0 is five ordered sub-stages: movement, aim, move-and-shoot, positional primitives and grenades. A
+sub-stage is declared here before its environment exists; the trainer stops before a stage that has none.
 """
 
 from __future__ import annotations
 
+import math
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Final, Literal
+from typing import Any, Final, Literal
 
 from mapgen.sim.features import CurriculumStage, Features
 
 Direction = Literal["lower", "higher"]
 Reference = Literal["scripted", "warm_start", "value"]
+
+PLATEAU_WINDOW: Final = 4  # checkpoints the hold-out exam must stay inside its spread for, by default
+STEP_CAP: Final = 1000  # training steps a stage may take, by default
+PASS_TOLERANCE: Final = 1e-9  # a margin this close to 0 passes (float rounding of the exam values)
 
 # Every field the replay inspector can show: name to (group, label). A stage lists the names it carries.
 INSPECTOR_FIELDS: Final[dict[str, tuple[str, str]]] = {
@@ -83,6 +97,30 @@ class ExamRule:
             )
         return f"{metric.label} within {abs(self.margin):g}{metric.unit} of {name}"
 
+    def achieved(
+        self, metrics: dict[str, StageMetric], exam: Mapping[str, Any], warm: Mapping[str, Any] | None
+    ) -> float | None:
+        """How far the exam is past the rule's threshold (negative: short of it); None without the values."""
+        sign = 1.0 if metrics[self.metric].better == "higher" else -1.0
+        got = exam_score(exam, self.split, "policy", self.metric)
+        if got is None:
+            return None
+        if self.reference == "value":
+            return sign * (got - self.margin)
+        if self.reference == "scripted":
+            ref = exam_score(exam, self.split, "scripted", self.metric)
+        else:
+            ref = exam_score(warm, self.split, "policy", self.metric) if warm is not None else None
+        return None if ref is None else sign * (got - ref) - self.margin
+
+
+def exam_score(exam: Mapping[str, Any] | None, split: str, who: str, key: str) -> float | None:
+    """One value of an exam entry (`exam[split][who][key]`), or None when it is missing or not a number."""
+    value = ((exam or {}).get(split) or {}).get(who, {}).get(key)
+    if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value):
+        return None
+    return float(value)
+
 
 @dataclass(frozen=True)
 class StageDeclaration:
@@ -93,6 +131,30 @@ class StageDeclaration:
     metrics: tuple[StageMetric, ...]
     rules: tuple[ExamRule, ...]
     fields: tuple[str, ...]
+    starts_from: str | None = None
+    plateau_window: int = PLATEAU_WINDOW
+    step_cap: int = STEP_CAP
+
+    def __post_init__(self) -> None:
+        if self.plateau_window < 1 or self.step_cap < 1:
+            raise ValueError(f"stage {self.stage.name!r}: the plateau window and the step cap must be at least 1")
+
+    @property
+    def name(self) -> str:
+        return self.stage.name
+
+    def margin(self, exam: Mapping[str, Any], warm: Mapping[str, Any] | None) -> float | None:
+        """The smallest margin over the stage's rules: at least 0 when the exam passes. None: no rule, or no value."""
+        by_key = {m.key: m for m in self.metrics}
+        found = [rule.achieved(by_key, exam, warm) for rule in self.rules]
+        if not found or any(value is None for value in found):
+            return None
+        return min(value for value in found if value is not None)
+
+    def passes(self, exam: Mapping[str, Any], warm: Mapping[str, Any] | None) -> bool:
+        """Whether the exam meets every pass rule of the stage (a stage with no rule never passes)."""
+        margin = self.margin(exam, warm)
+        return margin is not None and margin >= -PASS_TOLERANCE
 
     def as_json(self) -> dict[str, object]:
         by_key = {m.key: m for m in self.metrics}
@@ -111,39 +173,64 @@ class StageDeclaration:
                 for r in self.rules
             ],
             "fields": list(self.fields),
+            "starts_from": self.starts_from,
+            "plateau_window": self.plateau_window,
+            "step_cap": self.step_cap,
         }
 
 
+# The switches every level-0 sub-stage trains and examines with: one bot, nothing to capture, no waves.
 LEVEL0_STAGE: Final = CurriculumStage(
     name="level0-movement-aim",
     features=Features(respawns=False, counterattacks=False, objectives="none", teammates=False),
 )
 
-LEVEL0: Final = StageDeclaration(
-    stage=LEVEL0_STAGE,
-    level=0,
-    metrics=(
-        StageMetric("path_error", "Path error", "lower", " units"),
-        StageMetric("hit_rate", "Hit rate", "higher"),
-        StageMetric("return", "Return", "higher"),
-    ),
-    rules=(
-        ExamRule("path_error", "scripted", -5.0),
-        ExamRule("hit_rate", "scripted", -0.05),
-        ExamRule("return", "warm_start", 0.0, split="training"),
-    ),
-    fields=(
-        "position",
-        "aim",
-        "target",
-        "action",
-        "policy_value",
-        "policy_top_actions",
-        "policy_entropy",
-    ),
+_LEVEL0_POLICY_FIELDS: Final = ("action", "policy_value", "policy_top_actions", "policy_entropy")
+_PATH_ERROR: Final = StageMetric("path_error", "Path error", "lower", " units")
+_HIT_RATE: Final = StageMetric("hit_rate", "Hit rate", "higher")
+_RETURN: Final = StageMetric("return", "Return", "higher")
+_PATH_RULE: Final = ExamRule("path_error", "scripted", -5.0)
+_HIT_RULE: Final = ExamRule("hit_rate", "scripted", -0.05)
+_RETURN_RULE: Final = ExamRule("return", "warm_start", 0.0, split="training")
+
+
+def _level0(
+    name: str,
+    starts_from: str | None,
+    metrics: tuple[StageMetric, ...],
+    rules: tuple[ExamRule, ...],
+    fields: tuple[str, ...],
+) -> StageDeclaration:
+    stage = CurriculumStage(name=name, features=LEVEL0_STAGE.features)
+    return StageDeclaration(stage, 0, metrics, rules, (*fields, *_LEVEL0_POLICY_FIELDS), starts_from=starts_from)
+
+
+LEVEL0_MOVEMENT: Final = _level0(
+    "level0-1-movement", None, (_PATH_ERROR, _RETURN), (_PATH_RULE, _RETURN_RULE), ("position",)
+)
+LEVEL0_AIM: Final = _level0(
+    "level0-2-aim", LEVEL0_MOVEMENT.name, (_HIT_RATE, _RETURN), (_HIT_RULE, _RETURN_RULE), ("aim", "target")
+)
+LEVEL0_MOVE_AND_SHOOT: Final = _level0(
+    "level0-3-move-and-shoot",
+    LEVEL0_AIM.name,
+    (_PATH_ERROR, _HIT_RATE, _RETURN),
+    (_PATH_RULE, _HIT_RULE, _RETURN_RULE),
+    ("position", "aim", "target"),
+)
+# The exams of these two sub-stages come with their environments; until then they have no metric and no rule.
+LEVEL0_POSITIONAL: Final = _level0("level0-4-positional-primitives", LEVEL0_MOVE_AND_SHOOT.name, (), (), ("position",))
+LEVEL0_GRENADES: Final = _level0("level0-5-grenades", LEVEL0_POSITIONAL.name, (), (), ("position", "aim"))
+
+LEVEL0: Final[tuple[StageDeclaration, ...]] = (
+    LEVEL0_MOVEMENT,
+    LEVEL0_AIM,
+    LEVEL0_MOVE_AND_SHOOT,
+    LEVEL0_POSITIONAL,
+    LEVEL0_GRENADES,
 )
 
-CURRICULUM: Final[tuple[StageDeclaration, ...]] = (LEVEL0,)
+CURRICULUM: Final[tuple[StageDeclaration, ...]] = LEVEL0
 
 
 def curriculum_json(stages: tuple[StageDeclaration, ...] = CURRICULUM) -> dict[str, object]:
