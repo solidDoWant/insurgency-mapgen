@@ -414,24 +414,29 @@
       "status": "pending"
     },
     {
+      "expected": "no",
       "name": "drop_life.weapon_m4a1.removed",
-      "status": "pending"
+      "status": "measured"
     },
     {
       "name": "drop_life.weapon_m67.lasted",
       "status": "pending"
     },
     {
+      "expected": "no",
       "name": "drop_life.weapon_m67.removed",
-      "status": "pending"
+      "status": "measured"
     },
     {
+      "expected": "no",
       "name": "drop_limit.weapon_m4a1.capped",
-      "status": "pending"
+      "status": "measured"
     },
     {
+      "expected": 20.0,
       "name": "drop_limit.weapon_m4a1.remaining",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0
     },
     {
       "expected": 0.0781,
@@ -1009,116 +1014,161 @@
       "tolerance": 0.0
     },
     {
+      "expected": "yes",
       "name": "pickup.weapon_m4a1.weapon_m4a1.clip_kept",
-      "status": "pending"
+      "status": "measured"
     },
     {
+      "expected": 1,
       "name": "pickup.weapon_m4a1.weapon_m4a1.gained",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0
     },
     {
+      "expected": 64.0,
       "name": "pickup.weapon_m4a1.weapon_m4a1.longest_picked",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0
     },
     {
+      "expected": "mixed",
       "name": "pickup.weapon_m4a1.weapon_m4a1.picked",
-      "status": "pending"
+      "status": "measured"
     },
     {
+      "expected": 0.0,
       "name": "pickup.weapon_m4a1.weapon_m4a1.reserve",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0
     },
     {
+      "expected": 0.0312,
       "name": "pickup.weapon_m4a1.weapon_m4a1.seconds",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": 96.0,
       "name": "pickup.weapon_m4a1.weapon_m4a1.shortest_missed",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0
     },
     {
+      "expected": 0,
       "name": "pickup.weapon_m4a1.weapon_m4a1.slot",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0
     },
     {
+      "expected": "yes",
       "name": "pickup.weapon_m4a1.weapon_m4a1.swapped",
-      "status": "pending"
+      "status": "measured"
     },
     {
+      "expected": 1,
       "name": "pickup.weapon_m67.weapon_m4a1.gained",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0
     },
     {
+      "expected": 64.0,
       "name": "pickup.weapon_m67.weapon_m4a1.longest_picked",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0
     },
     {
+      "expected": "mixed",
       "name": "pickup.weapon_m67.weapon_m4a1.picked",
-      "status": "pending"
+      "status": "measured"
     },
     {
+      "expected": 0.0312,
       "name": "pickup.weapon_m67.weapon_m4a1.seconds",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": 96.0,
       "name": "pickup.weapon_m67.weapon_m4a1.shortest_missed",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0
     },
     {
+      "expected": 3,
       "name": "pickup.weapon_m67.weapon_m4a1.slot",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0
     },
     {
+      "expected": "no",
       "name": "pickup.weapon_m67.weapon_m4a1.swapped",
-      "status": "pending"
+      "status": "measured"
     },
     {
+      "expected": "yes",
       "name": "pickup.weapon_ump45.weapon_m4a1.clip_kept",
-      "status": "pending"
+      "status": "measured"
     },
     {
+      "expected": 1,
       "name": "pickup.weapon_ump45.weapon_m4a1.gained",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0
     },
     {
+      "expected": 64.0,
       "name": "pickup.weapon_ump45.weapon_m4a1.longest_picked",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0
     },
     {
+      "expected": "mixed",
       "name": "pickup.weapon_ump45.weapon_m4a1.picked",
-      "status": "pending"
+      "status": "measured"
     },
     {
+      "expected": 0.0,
       "name": "pickup.weapon_ump45.weapon_m4a1.reserve",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0
     },
     {
+      "expected": 0.0312,
       "name": "pickup.weapon_ump45.weapon_m4a1.seconds",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": 96.0,
       "name": "pickup.weapon_ump45.weapon_m4a1.shortest_missed",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0
     },
     {
+      "expected": 0,
       "name": "pickup.weapon_ump45.weapon_m4a1.slot",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0
     },
     {
+      "expected": "yes",
       "name": "pickup.weapon_ump45.weapon_m4a1.swapped",
-      "status": "pending"
+      "status": "measured"
     },
     {
+      "expected": "no",
       "name": "pickup_load.weapon_m4a1.weapon_m249.loads",
-      "status": "pending"
+      "status": "measured"
     },
     {
+      "expected": "yes",
       "name": "pickup_load.weapon_m4a1.weapon_m4a1.loads",
-      "status": "pending"
+      "status": "measured"
     },
     {
+      "expected": "no",
       "name": "pickup_load.weapon_m4a1.weapon_ump45.loads",
-      "status": "pending"
+      "status": "measured"
     },
     {
       "expected": 2.6093,

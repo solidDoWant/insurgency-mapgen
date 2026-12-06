@@ -288,4 +288,7 @@ def test_the_golden_file_lists_the_pickup_and_drop_values() -> None:
         *(f"drop_life.{weapon}.{q}" for weapon in ("weapon_m4a1", "weapon_m67") for q in ("removed", "lasted")),
         *(f"drop_limit.weapon_m4a1.{q}" for q in ("remaining", "capped")),
     ]
-    assert {name: names.get(name) for name in wanted} == dict.fromkeys(wanted, "pending")
+    # A dropped item outlived the whole watch, so the time until the game removes it has no value yet.
+    unmeasured = {name for name in wanted if name.endswith(".lasted")}
+    expected = {name: "pending" if name in unmeasured else "measured" for name in wanted}
+    assert {name: names.get(name) for name in wanted} == expected
