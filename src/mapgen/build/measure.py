@@ -96,6 +96,10 @@ document (``docs/dev/puppet-protocol.md``, "Measurement lines", is the contract)
   (seconds from the death to the detonation), ``from_pin`` (from the pin pull to the detonation) and
   ``teammate_damage``, and ``fire`` (a fire started where it landed; null for a grenade without fire).
 
+- ``damage``: for each weapon, ammo type, armour item, planned hit group and distance, the ``tries`` that
+  traced the planned group, the ``mismatches`` (bullets that traced another group; reported, not counted)
+  and the median health ``lost`` (null without a counted try); see ``mapgen.build.measure_damage``.
+
 - ``door``: for each door (its targetname) and input that the puppet tried at it closed (for example ``near``,
   ``bump`` or ``use``), the door's ``class`` (``DOOR_CLASSES``), the tries, ``opened`` (``yes``, ``no`` or
   ``mixed``), the medians of ``open_seconds`` (from the start of the input until the door stood fully open)
@@ -157,7 +161,10 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
-SCHEMA_VERSION = 17
+from mapgen.build.measure_damage import FIELDS as DAMAGE_FIELDS
+from mapgen.build.measure_damage import Damage, DamageError
+
+SCHEMA_VERSION = 18
 STEP_NAMES = (
     "jump",
     "mantle",
@@ -299,6 +306,7 @@ _FIELDS = {
     "pickup_load": {"map", "uid", "weapon", "carried", "loaded"},
     "drop_life": {"map", "uid", "weapon", "lasted", "watch"},
     "drop_limit": {"map", "uid", "weapon", "dropped", "remaining"},
+    "damage": set(DAMAGE_FIELDS),
 }
 # Fields a line may leave out, with the value that the absence means. A plugin that writes no ``full``
 # field only logs reloads that loaded a full magazine.
@@ -1366,6 +1374,15 @@ class _WeaponLines:
         ]
 
 
+def _add_damage(damage: Damage, fields: Mapping[str, str]) -> None:
+    for key in ("weapon", "ammo", "armour"):
+        _name(fields, key)
+    try:
+        damage.add(fields)
+    except DamageError as exc:
+        raise MeasureError(str(exc)) from exc
+
+
 def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[str, object]:
     """The measurement document of the lines. ``classes`` maps a weapon classname to its weapon class."""
     check_classes(classes)
@@ -1376,13 +1393,14 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
     weapons = per_weapon.weapons
     kits = _Kits()
     grenades = _Grenades()
-    obstacles, pickups = _Obstacles(), _Pickups()
+    obstacles, pickups, damage = _Obstacles(), _Pickups(), Damage()
     # The kinds of line that name no firearm.
     by_kind: dict[str, Callable[[str, Mapping[str, str]], None]] = {
         "rack_kit": lambda _, fields: kits.add(fields),
         **dict.fromkeys(GRENADE_STEPS, grenades.add),
         **dict.fromkeys(OBSTACLE_KINDS, obstacles.add),
         **dict.fromkeys(PICKUP_KINDS, pickups.add),
+        "damage": lambda _, fields: _add_damage(damage, fields),
     }
     controls: list[tuple[int, int, int, int]] = []
     steps: list[dict[str, object]] = []
@@ -1495,6 +1513,7 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
         "grenade_fuse": _Grenades.fuse_rows(grenades.throw_rows()),
         "grenade_cancel": grenades.cancel_rows(),
         "grenade_death": grenades.death_rows(),
+        "damage": damage.rows(),
         "door": obstacles.door_rows(),
         "door_shot": obstacles.shot_rows(),
         "breakable": obstacles.breakable_rows(),

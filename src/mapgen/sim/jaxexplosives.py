@@ -23,19 +23,31 @@ from mapgen.sim.explosive_use import (
     NOTHING,
     PENDING,
     SMOKE,
+    WAITING,
     ExplosiveSettings,
     ticks,
 )
+from mapgen.sim.jaxmotor import allowed_throws, idle_intents
 
 if TYPE_CHECKING:
     from mapgen.sim.jaxbatch import JaxBatch, State
 
 
 class JaxExplosives(ExplosiveSettings):
-    """The explosives hook of the JAX core; it takes the arguments of `ExplosiveSettings`."""
+    """The explosives hook of the JAX core; it takes the arguments of `ExplosiveSettings`.
+
+    With `policy_throws`, the hook also carries out the throws a learned policy asks for
+    (`mapgen.sim.jaxbatch.JaxPolicies` publishes them): each agent has one extra command slot, and a request
+    for a kind the agent holds, on an area of the map, fills it in the tick it is made, unless the agent's
+    last throw is still in the air. The throw then follows the rules of any command. A request the agent
+    cannot make (`mapgen.sim.jaxmotor.allowed_throws`) does nothing and uses nothing."""
+
+    def __init__(self, *args: Any, policy_throws: bool = False, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.policy_throws = policy_throws
 
     def trace_key(self) -> Hashable:
-        return (self.features, self.smoke_radius)
+        return (self.features, self.smoke_radius, self.policy_throws)
 
     def setup(self, batch: JaxBatch) -> State:
         rounds, agents = batch.alive.shape
@@ -43,6 +55,14 @@ class JaxExplosives(ExplosiveSettings):
         n = len(g.ids)
         table = self.command_table(rounds, agents, g.index)
         width = table["command_tick"].shape[1]
+        if self.policy_throws:
+            table = self._with_policy_slots(table, agents)
+            ids = g.ids.astype(np.int64)
+            lookup = np.full(int(ids.max()) + 1, -1, dtype=np.int32)
+            for area, i in g.index.items():
+                lookup[area] = i
+            self._area_index = jnp.asarray(lookup)
+            self._static_slots = width
         f = jnp.float32
         self._enabled = jnp.asarray(self.features.enabled())
         self._fuse = jnp.asarray([ticks(s) for s in self.fuse], jnp.int32)
@@ -65,7 +85,45 @@ class JaxExplosives(ExplosiveSettings):
             batch.state["cache_hit"] = np.full(rounds, -1, dtype=np.int32)
         return table
 
+    @staticmethod
+    def _with_policy_slots(table: State, agents: int) -> State:
+        """The command table with one waiting slot per agent added after the scripted commands."""
+        rounds = table["command_tick"].shape[0]
+        extra = {
+            "command_tick": np.full((rounds, agents), -1, dtype=np.int32),
+            "command_agent": np.tile(np.arange(agents, dtype=np.int32), (rounds, 1)),
+            "command_kind": np.zeros((rounds, agents), dtype=np.int32),
+            "command_target": np.zeros((rounds, agents), dtype=np.int32),
+            "command_state": np.full((rounds, agents), WAITING, dtype=np.int32),
+            "blast_tick": np.full((rounds, agents), -1, dtype=np.int32),
+        }
+        return {k: np.concatenate([table[k], extra[k]], axis=1) if k in extra else table[k] for k in table}
+
+    def _take_requests(self, core: State, own: State, tick: Any) -> State:
+        """Fill the agents' free slots with this tick's throw requests."""
+        agents = own["count"].shape[0]
+        wanted = idle_intents(agents)._replace(
+            throw_kind=core["throw_request_kind"], throw_area=core["throw_request_area"]
+        )
+        allowed = allowed_throws(wanted, own["count"])
+        area = allowed.throw_area
+        target = self._area_index[jnp.clip(area, 0, self._area_index.shape[0] - 1)]
+        known = (area >= 0) & (area < self._area_index.shape[0]) & (target >= 0)
+        slot = slice(self._static_slots, None)
+        free = own["command_state"][slot] != PENDING
+        take = known & (allowed.throw_kind >= 0) & free & ~core["round_over"]
+        out = dict(own)
+        out["command_tick"] = own["command_tick"].at[slot].set(jnp.where(take, tick, own["command_tick"][slot]))
+        out["command_kind"] = (
+            own["command_kind"].at[slot].set(jnp.where(take, allowed.throw_kind, own["command_kind"][slot]))
+        )
+        out["command_target"] = own["command_target"].at[slot].set(jnp.where(take, target, own["command_target"][slot]))
+        out["command_state"] = own["command_state"].at[slot].set(jnp.where(take, WAITING, own["command_state"][slot]))
+        return out
+
     def tick(self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any) -> tuple[State, State]:
+        if self.policy_throws:
+            own = self._take_requests(core, own, tick)
         count, state, blast_tick = own["count"], own["command_state"], own["blast_tick"]
         alive, area, positions = core["alive"], core["area_index"], core["positions"]
         live = ~core["round_over"]

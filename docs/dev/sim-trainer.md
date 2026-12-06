@@ -50,6 +50,12 @@ The curriculum trainer writes these files to the run folder. The dashboard (`map
 
 The files do not contain clock times, so two runs with the same environments give the same bytes.
 
+## Reload and throw orders in the batch core
+
+`TeamOrders` has three optional fields: `reload`, `throw_kind` (an index into `KINDS`, or -1) and `throw_area` (a nav area id, or -1). A policy that sets them is a learned policy. `mapgen.sim.jaxmotor.command(intents, requests=True)` fills them from the level-0 intents. A policy that leaves them `None` is scripted: its guns keep the automatic tactical reload, and its throws come from the explosive command table.
+
+`JaxPolicies` publishes the requests of the last decision step in the core state. `JaxEngagement` passes a reload request to the gun, which starts the reload only if the gun is idle and a reload can add rounds. `JaxExplosives(..., policy_throws=True)` gives each agent one command slot for its throws. A throw does nothing if the agent holds none of that kind, if the area is not on the map, or if the agent's last throw is still in the air. Put `JaxPolicies` before `JaxExplosives` in the hook list.
+
 ## The level-0 training environment
 
 `mapgen.sim.level0env` is the environment of the level-0 curriculum stage. The stage teaches movement and aim. The trainer and the exam use the same pair of functions. `reset(key, config)` starts a batch of episodes. `step(state, action)` plays one step of 0.1 game seconds. `scripted_policy(obs, key)` is the scripted level-0 controller, with the same signature as a learned policy. `rollout` plays whole episodes, and `scores` gives the mean path error and the hit rate.
@@ -80,12 +86,13 @@ The policy sees its own knobs in `Observation.knobs`. Decision noise holds the p
 
 `mapgen.sim.level2env` is a batch of rounds on one stock map, on the JAX core. The attackers' team commander is the learner. About once a game second (its `replan_interval` knob) it gets a `CommanderObs` and returns one order per attacker. The level-1 skills and level 0 play the orders in between. The defenders are the scripted layered policy, the fixed benchmark.
 
-- **Orders.** An order is a kind (follow a route, move to an area, hold an area, or none), a target and a start time. `goals_of` is the only function that knows this encoding, so it is the one place to change. No order names a tactic. Groups, flanks and splits come from what a policy does with the orders of several bots.
+- **Orders.** An order is one row per attacker: a group, a goal area, a route (or none), a posture (aggressive, cautious, hold or overwatch), a start delay, an optional group to sync with and a utility. The utility (smoke or explosives) is always masked off until the stage has those switches. `goals_of` is the only function that knows this encoding. It maps each posture to a level-1 goal by a fixed table. Bots of one group that hold the same area spread over the areas within 600 units of it, nearest first. `depart_times` sets start times: a synced group leaves so that it arrives with the group it names, by the walk table's travel times, give or take the `sync_jitter` knob. A bot whose order does not change keeps its start time. No order names a tactic. Groups, flanks and splits come from what a policy does with the orders of several bots.
+- **Reward.** `step` returns the attackers' and defenders' reward for one second: objectives taken, objectives kept through their counterattack, the round won, enemy lives taken and own lives lost (`RewardWeights`). The defenders get the opposite. No term names an order or a place.
 - **The stages** are `LEVEL2_STAGES`. Each one sets its feature switches (`mapgen.sim.features`). A new switch, `stages`, keeps the first N stages of the map.
-- **Per-episode inputs.** `sample_episode(config, seed)` draws each bot's skill (used as its reaction time), the team skill composition, the server settings (about ±50%) and the commander knobs. All of them are in `CommanderObs`. Today the re-plan interval, the group limit and the number of routes considered change play. The other commander knobs are inputs only.
+- **Per-episode inputs.** `sample_episode(config, seed)` draws each bot's skill (used as its reaction time), the team skill composition, the server settings (`settings.sample_settings`; the stage decides whether counterattacks happen) and the commander knobs. All of them are in `CommanderObs`. Today the re-plan interval, the group limit and the number of routes considered change play. The other commander knobs are inputs only.
 - **The scripted commander** is `scripted_commander(sim_map)`. It has the same interface as a learned policy.
 
-Rewards, the exam and training are not part of it yet.
+The exam and training are not part of it yet.
 
 ## Regions of the stock maps
 
