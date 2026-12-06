@@ -21,6 +21,36 @@ The trainer prints the episodes per minute to standard error. The rate depends o
 
 A run is a function of the seed and the step. Run the command again to resume from the last checkpoint: the result is the same as an uninterrupted run. SIGTERM stops with a checkpoint first. A different config in an existing run folder is refused.
 
+## The curriculum and its stages
+
+The curriculum definition is `mapgen.sim.curriculum`. Each stage declares its name and level, its switches, its exam metrics, its pass rules, and the stage whose checkpoint it starts from (`starts_from`). It also declares two limits:
+
+- `plateau_window`: the number of last checkpoints that the hold-out exam must stay inside its spread for (default 4).
+- `step_cap`: the most training steps that the stage can take (default 1,000).
+
+Level 0 is five ordered sub-stages: `level0-1-movement`, `level0-2-aim`, `level0-3-move-and-shoot`, `level0-4-positional-primitives` and `level0-5-grenades`. Each one starts from the best checkpoint of the one before it. The pass rules of movement, aim and move-and-shoot use the path error and the hit rate against the scripted controller, and the return against the warm start. Positional primitives and grenades have no metric and no rule yet. Their exams come with their environments.
+
+`mapgen.sim.curriculum_trainer.CurriculumTrainer` runs the stages in order in one run folder. Each stage trains in an environment, which you give to the trainer by the stage name. No level-0 sub-stage has an environment yet, so a run stops before the first one and says so. A run can start at a named stage from a given checkpoint (`run(start=..., checkpoint=...)`). The step count continues from the step in the checkpoint file name.
+
+The trainer examines a stage at each checkpoint. The stage ends by one of these rules:
+
+1. If the best checkpoint passes every pass rule and the stage plateaued, the stage passed. A plateau means that over the last `plateau_window` checkpoints, each declared metric on the hold-out maps stayed within the exam's own spread.
+2. If the stage reaches `step_cap` and its best checkpoint passes, the stage passed with "capped, not plateaued".
+3. If the stage reaches `step_cap` and its best checkpoint does not pass, the stage failed and the run stops.
+
+The best checkpoint is the one with the largest pass margin. The next stage starts from it, not from the last checkpoint.
+
+The curriculum trainer writes these files to the run folder. The dashboard (`mapgen sim dashboard`) reads them.
+
+| Path | Content |
+|---|---|
+| `curriculum.json` | The curriculum definition, with `starts_from`, `plateau_window` and `step_cap` for each stage. |
+| `stages.json` | For each stage that started: `state`, `passed`, `plateaued`, `plateau_from` and `plateau_to` (the first and last step of the plateau), `capped`, `best_checkpoint`, `margin`, `checkpoints`, `starts_from_checkpoint` and `result`. |
+| `exams.json` | Schema `trainer_exams`. Each exam with its `stage` and `step`. The hold-out part has a `spread` for each metric. |
+| `checkpoints/step-N.msgpack` | The checkpoint that the stage environment saves. |
+
+The files do not contain clock times, so two runs with the same environments give the same bytes.
+
 ## Reload and throw orders in the batch core
 
 `TeamOrders` has three optional fields: `reload`, `throw_kind` (an index into `KINDS`, or -1) and `throw_area` (a nav area id, or -1). A policy that sets them is a learned policy. `mapgen.sim.jaxmotor.command(intents, requests=True)` fills them from the level-0 intents. A policy that leaves them `None` is scripted: its guns keep the automatic tactical reload, and its throws come from the explosive command table.
@@ -57,7 +87,7 @@ The policy sees its own knobs in `Observation.knobs`. Decision noise holds the p
 
 `mapgen.sim.level2env` is a batch of rounds on one stock map, on the JAX core. The attackers' team commander is the learner. About once a game second (its `replan_interval` knob) it gets a `CommanderObs` and returns one order per attacker. The level-1 skills and level 0 play the orders in between. The defenders are the scripted layered policy, the fixed benchmark.
 
-- **Orders.** An order is one row per attacker: a group, a goal area, a route (or none), a posture (aggressive, cautious, hold or overwatch), a start delay, an optional group to sync with and a utility. The utility (smoke or explosives) is always masked off until the stage has those switches. `goals_of` is the only function that knows this encoding. It maps each posture to a level-1 goal by a fixed table. Bots of one group that hold the same area spread over the areas within 600 units of it, nearest first. `depart_times` sets start times: a synced group leaves so that it arrives with the group it names, by the walk table's travel times, give or take the `sync_jitter` knob. A bot whose order does not change keeps its start time. No order names a tactic. Groups, flanks and splits come from what a policy does with the orders of several bots.
+- **Orders.** An order is one row per attacker: a group, a goal area, a route (or none), a posture (aggressive, cautious, hold or overwatch), a start delay, an optional group to sync with, a utility and a utility area. The utility is one explosive kind (`frag`, `smoke` or `launcher`) thrown at the utility area, once per order. It is masked off when the stage's `Features.explosives` switch for that kind is off, when the bot carries none of it (every agent has the same fixed kit, `Level2Config.kit`), or when the area is not on the map. A stage with an explosive on needs the map's explosive tables (`Level2Env(..., explosive_tables=...)`) and adds the explosives hook; a stage with none plays as before. `flash` and `loadout_variety` are switches of `Features` that the simulator does not act on yet. `goals_of` is the only function that knows this encoding. It maps each posture to a level-1 goal by a fixed table. Bots of one group that hold the same area spread over the areas within 600 units of it, nearest first. `depart_times` sets start times: a synced group leaves so that it arrives with the group it names, by the walk table's travel times, give or take the `sync_jitter` knob. A bot whose order does not change keeps its start time. No order names a tactic. Groups, flanks and splits come from what a policy does with the orders of several bots.
 - **Reward.** `step` returns the attackers' and defenders' reward for one second: objectives taken, objectives kept through their counterattack, the round won, enemy lives taken and own lives lost (`RewardWeights`). The defenders get the opposite. No term names an order or a place.
 - **The stages** are `LEVEL2_STAGES`. Each one sets its feature switches (`mapgen.sim.features`). A new switch, `stages`, keeps the first N stages of the map.
 - **Per-episode inputs.** `sample_episode(config, seed)` draws each bot's skill (used as its reaction time), the team skill composition, the server settings (`settings.sample_settings`; the stage decides whether counterattacks happen) and the commander knobs. All of them are in `CommanderObs`. Today the re-plan interval, the group limit and the number of routes considered change play. The other commander knobs are inputs only.

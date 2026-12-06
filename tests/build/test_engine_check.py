@@ -48,14 +48,15 @@ def _runs(lanes: list[list[EngineRun]]) -> dict[str, EngineRun]:
     return {run.name: run for lane in lanes for run in lane}
 
 
-def test_the_check_uses_at_most_four_round_servers() -> None:
+def test_the_check_uses_five_round_servers_with_pickup_on_its_own() -> None:
     lanes = plan(WEAPONS)
-    assert len(lanes) == 4
+    assert len(lanes) == 5
     assert [[run.name for run in lane] for lane in lanes] == [
         ["measure-1"],
         ["measure-2"],
         ["aim", "aim-range", "fire-control"],
         ["grenade"],
+        ["pickup"],
     ]
 
 
@@ -129,12 +130,13 @@ def test_a_sniper_or_shotgun_costs_more_to_plan_than_a_rifle() -> None:
     assert weapon_seconds("shotgun") > weapon_seconds("smg")
 
 
-def test_one_weapon_needs_only_three_round_servers() -> None:
+def test_one_weapon_needs_only_one_measurement_round_server() -> None:
     lanes = plan({"weapon_m4a1": "rifle"})
     assert [[run.name for run in lane] for lane in lanes] == [
         ["measure-1"],
         ["aim", "aim-range", "fire-control"],
         ["grenade"],
+        ["pickup"],
     ]
 
 
@@ -160,7 +162,9 @@ def test_the_fire_control_and_grenade_runs_start_two_puppets_and_the_others_one(
     assert _convars(runs["fire-control"])["mapgen_puppet_measure_fire_control"] == "1"
     # A grenade death try needs a teammate next to the body.
     assert runs["grenade"].puppets == 2
-    assert {name: run.puppets for name, run in runs.items() if name not in ("fire-control", "grenade")} == {
+    # A pickup try needs a teammate to die with the item.
+    assert runs["pickup"].puppets == 2
+    assert {name: run.puppets for name, run in runs.items() if name not in ("fire-control", "grenade", "pickup")} == {
         "measure-1": 1,
         "measure-2": 1,
         "aim": 1,

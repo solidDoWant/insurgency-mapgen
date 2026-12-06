@@ -23,7 +23,7 @@ spec:
         value: ci-tekton
   params:
     - name: cpus
-      value: "16"
+      value: "8"
     - name: repo_url
       value: "{{ repo_url }}"
     - name: revision
@@ -55,27 +55,18 @@ spec:
     # reservation only. The stages' CPU budget is the Pipeline param `cpus` (16),
     # which ci-tools pins them to; the pod can use that many cores without a request.
     - pipelineTaskName: ci
-      podTemplate:
-        # At most one CI pod per node: a second run waits in Pending instead of
-        # sharing the node and hitting the stage time limit. The labels are the
-        # ones Tekton and Pipelines-as-Code put on the pod; the selector reads
-        # only this namespace's pods, which are this repository's runs.
-        affinity:
-          podAntiAffinity:
-            requiredDuringSchedulingIgnoredDuringExecution:
-              - topologyKey: kubernetes.io/hostname
-                labelSelector:
-                  matchLabels:
-                    tekton.dev/pipelineTask: ci
-                    pipelinesascode.tekton.dev/repository: insurgency-mapgen
       sidecarSpecs:
         - name: dind
           computeResources:
+            # PR runs are the fast lane and no longer fail on time, so they
+            # reserve less and several fit per node; master runs keep the full
+            # reservation and one per node (push.yaml); peaks seen ~7.2 GiB. At 12Gi, one per node,
+            # only 2 PR runs fit the cluster and PRs queued for an hour.
             requests:
-              cpu: "8"
-              memory: 12Gi
+              cpu: "4"
+              memory: 10Gi
             limits:
-              memory: 12Gi
+              memory: 10Gi
       stepSpecs:
         - name: run
           computeResources:
