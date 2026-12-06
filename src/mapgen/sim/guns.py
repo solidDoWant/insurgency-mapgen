@@ -17,6 +17,13 @@ Sources of the filled values:
 * ``tactical`` and ``empty``: ``reload[].seconds`` by kind.
 * ``first_round``, ``per_round``, ``chamber_time`` and ``interrupt``: ``round_by_round[]``.
 * ``choice``: ``next_magazine.rule`` (one rule for every weapon in the measurement).
+* ``rack``: ``rack[]`` with variant ``wait``, source ``give``: the ready time of the weapon's first draw after
+  the game gives it. A resupply gives the same time for every measured weapon. The five measured weapons
+  take it from ``tests/fixtures/engine_golden.json`` (``rack.<weapon>.give.wait.ready``);
+  ``weapon_m14``, ``weapon_m16a4``, ``weapon_mk18`` and ``weapon_mp5`` from the operator's measurement run
+  ``/workspace/ops-logs/1452/run1/measure.json`` (builder ``sha-b031433df843``), which the regular engine
+  check does not repeat. A weapon with no measured rack keeps ``None``; with racking on it refuses the run
+  (`mapgen.sim.kits.missing_racks`).
 
 Spread, pellets, the range cutoff and the friendly-fire factor (`Gun.spread`, `Gun.pellets`, `Gun.cutoff`,
 `Gun.friendly`) shape where a round goes besides the target (`mapgen.sim.jaxguns.stray_chances`). The table
@@ -46,6 +53,9 @@ class Gun:
     `first_round` seconds to the first, `per_round` for each next one, plus `chamber_time` when the gun was
     empty; firing interrupts the loading, and the shot comes `interrupt` seconds after.
 
+    `rack` is the seconds from the first draw after a spawn or a resupply until the weapon can fire: the
+    draw racks it. Only a run with racking on reads it.
+
     Each round fires `pellets` pellets in a cone of half-angle `spread` (radians). A round reaches no
     target beyond `cutoff` units (`None`: no cutoff). `friendly` scales the chance that a round hits a
     teammate near the line of fire.
@@ -67,6 +77,7 @@ class Gun:
     pellets: int = 1
     cutoff: float | None = None
     friendly: float = 0.0
+    rack: float | None = None
 
     def missing(self) -> tuple[str, ...]:
         """The fields the engagement model needs that are not measured yet."""
@@ -111,9 +122,9 @@ def _gun(weapon: str, measured_cycle: float | None = None, **measured: Any) -> G
 
 
 GUNS: Final[dict[str, Gun]] = {
-    "weapon_m4a1": _gun("weapon_m4a1", chamber=False, tactical=2.843, empty=2.843),
-    "weapon_m249": _gun("weapon_m249", chamber=False, tactical=7.187, empty=9.281),
-    "weapon_ump45": _gun("weapon_ump45", chamber=False, tactical=2.546, empty=2.546),
+    "weapon_m4a1": _gun("weapon_m4a1", rack=2.25, chamber=False, tactical=2.843, empty=2.843),
+    "weapon_m249": _gun("weapon_m249", rack=2.6093, chamber=False, tactical=7.187, empty=9.281),
+    "weapon_ump45": _gun("weapon_ump45", rack=1.1718, chamber=False, tactical=2.546, empty=2.546),
     "weapon_m590": _gun(
         "weapon_m590",
         measured_cycle=0.9201,
@@ -122,6 +133,7 @@ GUNS: Final[dict[str, Gun]] = {
         per_round=0.7343,
         chamber_time=0.0,
         interrupt=0.953,
+        rack=2.1718,
     ),
     "weapon_m40a1": _gun(
         "weapon_m40a1",
@@ -131,16 +143,18 @@ GUNS: Final[dict[str, Gun]] = {
         per_round=0.8125,
         chamber_time=0.0,
         interrupt=1.515,
+        rack=2.9687,
     ),
     # The theater holds the magazines; the puppet has not measured these two yet.
     "weapon_toz": _gun("weapon_toz", round_by_round=True),
     "weapon_mosin": _gun("weapon_mosin", round_by_round=True),
     # The stock kit weapons of the engine baselines. The puppet measured the empty reloads of these four; their
-    # tactical reloads failed (no loaded magazine), so those stay unmeasured.
-    "weapon_m16a4": _gun("weapon_m16a4", empty=2.843),
-    "weapon_mk18": _gun("weapon_mk18", empty=2.843),
-    "weapon_m14": _gun("weapon_m14", empty=3.015),
-    "weapon_mp5": _gun("weapon_mp5", empty=2.343),
+    # tactical reloads failed (no loaded magazine), so those stay unmeasured. Their rack times come from the
+    # operator's measurement run (see the module docstring).
+    "weapon_m16a4": _gun("weapon_m16a4", empty=2.843, rack=2.25),
+    "weapon_mk18": _gun("weapon_mk18", empty=2.843, rack=2.25),
+    "weapon_m14": _gun("weapon_m14", empty=3.015, rack=1.5),
+    "weapon_mp5": _gun("weapon_mp5", empty=2.343, rack=1.1718),
     # The puppet has not measured the reloads of these three yet.
     "weapon_akm": _gun("weapon_akm"),
     "weapon_rpk": _gun("weapon_rpk"),

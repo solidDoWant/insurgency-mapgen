@@ -1016,6 +1016,7 @@ The switches of the curriculum stages come from the rows above. Each stage turns
 | stamina | sprint stamina by weight | later |
 | slide | the slide (L0 movement skill) | in |
 | suppression | near-miss suppression, sway by suppression | in (before policy training) |
+| racking | the rack delay on the first shot after a spawn or a resupply, and the wait for it before moving out | in, off by default |
 | sound, lean | see the rows above | later or out |
 
 ## Measured weapon values
@@ -1193,6 +1194,22 @@ The engagement model (`mapgen.sim.settings.EngagementParams`) does not read the 
 The theater has no field with these names. One fitted `engagement_correction` multiplies every `base_rate`. Switching the simulator to the per-weapon values in the table above is the loadout work.
 
 The gun table (`mapgen.sim.guns.GUNS`) reads the time between shots, the magazine size and the spare magazines from the values file. It holds the five measured weapons and the weapons of the engine-baseline kits.
+
+With the `racking` switch on, a gun fires no sooner than its rack time (`Gun.rack`) after a spawn, a respawn or a resupply. The rack time is the "ready" time after a give. The scripted agents of both sides stay where they are until that time ends. A policy sees the wait in its observation. The first shot marks the gun racked. The simulator gives each agent one gun, so it has no redraw time.
+
+| Weapon | Rack time (s) | Source |
+|---|---|---|
+| `weapon_m4a1` | 2.25 | `tests/fixtures/engine_golden.json` |
+| `weapon_ump45` | 1.1718 | `tests/fixtures/engine_golden.json` |
+| `weapon_m249` | 2.6093 | `tests/fixtures/engine_golden.json` |
+| `weapon_m590` | 2.1718 | `tests/fixtures/engine_golden.json` |
+| `weapon_m40a1` | 2.9687 | `tests/fixtures/engine_golden.json` |
+| `weapon_m14` | 1.5 | `/workspace/ops-logs/1452/run1/measure.json`, builder `sha-b031433df843` |
+| `weapon_m16a4` | 2.25 | the same run |
+| `weapon_mk18` | 2.25 | the same run |
+| `weapon_mp5` | 1.1718 | the same run |
+
+The other weapons have no measured rack time. The Insurgent kit weapons `weapon_akm`, `weapon_rpk` and `weapon_sterling` are among them. If the switch is on and a kit holds one of these weapons, the run stops with an error that names the weapons. No stand-in value is used.
 
 Movement (`mapgen.sim.movement`) reads its speeds from the values file. Simulated players move as the puppets of the engine baselines do. They never sprint and never walk:
 

@@ -1,0 +1,183 @@
+"""Racking on the JAX core: a gun's first shot after a spawn, a respawn or a resupply waits for its rack."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+
+import jax
+import numpy as np
+import pytest
+
+from mapgen.sim.core import TICK, AgentSpec
+from mapgen.sim.features import Features
+from mapgen.sim.guns import GUNS, Gun
+from mapgen.sim.jaxbatch import JaxBatch, JaxEngagement
+from mapgen.sim.jaxplay import JaxPlayError, prepare
+from mapgen.sim.jaxresupply import JaxResupply
+from mapgen.sim.jaxscripted import (
+    attack_state,
+    attack_tables,
+    defend_state,
+    defend_tables,
+    jax_params,
+    round_keys,
+    scripted_attackers,
+    scripted_defenders,
+)
+from mapgen.sim.kits import attacker_weapons, missing_racks
+from mapgen.sim.policy import team_observations
+from mapgen.sim.routes import RouteBook
+from mapgen.sim.scripted import ScriptedParams
+from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
+from tests.sim.test_jax_scripted import _step
+from tests.sim.test_scripted import two_route_map
+
+GOLDEN = Path(__file__).parents[1] / "fixtures" / "engine_golden.json"
+RACK = 1.5
+RIFLE = Gun(cycle=0.08, magazine=30, spares=3, chamber=True, tactical=2.0, empty=3.0, rack=RACK)
+REACTION = 0.1
+# Ticks between two resupplies: the 15 seconds of the checkpoint cfg's delay, read here from the cfg value.
+DELAY_TICKS = round(15.0 / TICK)
+
+
+def _duel(*, racking: bool, resupply: bool = False, gun: Gun = RIFLE) -> JaxBatch:
+    """An attacker in its spawn zone (area 1) and a defender in sight at area 10; nobody dies."""
+    agents = [AgentSpec(ATTACK, ((1,),)), AgentSpec(DEFEND, ((10,),))]
+    engagement = JaxEngagement(
+        ["rifle", "rifle"], reactions=[REACTION] * 2, rate_scales=[0.0] * 2, guns=[gun, gun], racking=racking
+    )
+    hooks: tuple[Any, ...] = (JaxResupply(), engagement) if resupply else (engagement,)
+    return JaxBatch(corridor_map(), agents, seed=3, rounds=1, time_limit=40.0, hooks=hooks, ends_on_arrival=False)
+
+
+def _steps(batch: JaxBatch, ticks: int) -> list[dict[str, Any]]:
+    """Round 0 after each of `ticks` ticks: the engagement's gun state and the published racking flags."""
+    hook = len(batch.hooks) - 1
+    seen = []
+    for _ in range(ticks):
+        batch.step()
+        own = batch.hook_state[hook]
+        state = {k.removeprefix("gun_"): np.asarray(v)[0].copy() for k, v in own.items() if k.startswith("gun_")}
+        state["racking"] = np.asarray(batch.state["racking"])[0].copy()
+        seen.append(state)
+    return seen
+
+
+def _first_shot(states: list[dict[str, Any]], agent: int, after: int = 0) -> float:
+    return next(float(s["shot_at"][agent]) for s in states[after:] if s["shots"][agent] > 0)
+
+
+def test_with_racking_the_first_shot_after_the_spawn_waits_for_the_rack_and_not_longer() -> None:
+    first = _first_shot(_steps(_duel(racking=True), 200), 0)
+    assert RACK - 1e-4 <= first <= RACK + TICK
+
+
+def test_without_racking_the_first_shot_comes_after_the_reaction_time_only() -> None:
+    first = _first_shot(_steps(_duel(racking=False), 200), 0)
+    assert first < REACTION + 2 * TICK
+
+
+def test_the_first_shot_marks_the_gun_racked_and_the_agent_stops_waiting() -> None:
+    states = _steps(_duel(racking=True), 200)
+    shot = next(i for i, s in enumerate(states) if s["shots"][0] > 0)
+    assert not states[shot - 1]["racked"][0]
+    assert states[shot - 2]["racking"][0]
+    assert states[shot]["racked"][0]
+    assert not any(s["racking"][0] for s in states[shot:])
+
+
+def test_a_resupply_unracks_the_gun_and_the_next_shot_waits_for_the_rack_again() -> None:
+    states = _steps(_duel(racking=True, resupply=True), DELAY_TICKS + 200)
+    # The first resupply comes in the first tick, the next one DELAY_TICKS later.
+    again = DELAY_TICKS
+    assert states[again - 1]["racked"][0]
+    assert not states[again]["racked"][0]
+    assert states[again]["racking"][0]
+    resupplied_at = again * TICK
+    gap = _first_shot(states, 0, after=again) - resupplied_at
+    assert RACK - TICK - 1e-4 <= gap <= RACK + TICK
+    assert all(s["shots"][0] == 0 for s in states[again : again + round(RACK / TICK) - 1])
+
+
+def test_a_respawn_unracks_the_gun() -> None:
+    batch = _duel(racking=True)
+    states = _steps(batch, 100)
+    assert states[-1]["racked"][0]
+    # The gun state saw the agent dead last tick, so this tick is its respawn.
+    batch.hook_state[0]["gun_alive"][0, 0] = False
+    after = _steps(batch, 1)[0]
+    assert not after["racked"][0]
+    assert after["racking"][0]
+    assert after["shots"][0] == 0
+
+
+def test_racking_refuses_a_gun_with_no_measured_rack_time() -> None:
+    with pytest.raises(ValueError, match="rack"):
+        _duel(racking=True, gun=replace(RIFLE, rack=None))
+    _duel(racking=False, gun=replace(RIFLE, rack=None))
+
+
+def test_racked_rounds_give_the_same_bytes_for_the_same_seed() -> None:
+    runs = []
+    for _ in range(2):
+        states = _steps(_duel(racking=True, resupply=True), 400)
+        runs.append(b"".join(s[k].tobytes() for s in states for k in sorted(s)))
+    assert runs[0] == runs[1]
+
+
+def test_racking_with_an_insurgent_kit_refuses_the_run_and_names_the_weapons() -> None:
+    with pytest.raises(JaxPlayError, match="weapon_akm, weapon_rpk, weapon_sterling"):
+        prepare(corridor_map(), None, attackers=1, defenders=6, seed=0, rounds=1, racking=True)
+
+
+def test_every_played_security_weapon_has_a_measured_rack_time() -> None:
+    assert missing_racks(attacker_weapons(6)) == []
+    assert missing_racks(["weapon_akm", "weapon_m4a1"]) == ["weapon_akm"]
+
+
+def test_the_rack_times_of_the_golden_weapons_are_their_measured_ready_times_after_a_give_and_a_resupply() -> None:
+    values = {v["name"]: v.get("expected") for v in json.loads(GOLDEN.read_text())["values"]}
+    weapons = sorted({name.split(".")[1] for name in values if name.startswith("rack.")})
+    assert weapons == ["weapon_m249", "weapon_m40a1", "weapon_m4a1", "weapon_m590", "weapon_ump45"]
+    for weapon in weapons:
+        assert GUNS[weapon].rack == values[f"rack.{weapon}.give.wait.ready"]
+        assert GUNS[weapon].rack == values[f"rack.{weapon}.resupply.wait.ready"]
+
+
+def test_the_racking_switch_is_off_by_default_and_leaves_the_scenario_as_it_is() -> None:
+    assert Features().racking is False
+    scenario: Any = object()
+    assert Features(racking=True).apply(scenario) is scenario
+
+
+def _orders(fn: Any, state: Any, racking: bool) -> Any:
+    params = ScriptedParams(spread=0.0)
+    step = _step(0.0, (0, 1, 2, 3, 4, 5), 8, 1)
+    obs = team_observations(step)
+    obs = obs._replace(racking=np.full(obs.alive.shape, racking))
+    rounds = obs.alive.shape[0]
+    keys = round_keys([7 + r for r in range(rounds)])
+    batched = jax.tree_util.tree_map(lambda leaf: np.broadcast_to(leaf, (rounds, *leaf.shape)), state)
+    orders, _ = jax.jit(jax.vmap(fn, in_axes=(0, 0, None, 0)))(obs, batched, jax_params(params), keys)
+    return orders, obs
+
+
+def test_scripted_attackers_wait_for_the_rack_before_they_move_out() -> None:
+    sim = two_route_map()
+    fn = scripted_attackers(attack_tables(sim, RouteBook(ScriptedParams(spread=0.0))))
+    waiting, obs = _orders(fn, attack_state(6, 1), True)
+    assert (np.asarray(waiting.move_area) == np.asarray(obs.nav_area)).all()
+    ready, obs = _orders(fn, attack_state(6, 1), False)
+    assert (np.asarray(ready.move_area) != np.asarray(obs.nav_area)).any()
+
+
+def test_scripted_defenders_wait_for_the_rack_before_they_move_out() -> None:
+    sim = two_route_map()
+    fn = scripted_defenders(defend_tables(sim, ScriptedParams(spread=0.0)))
+    waiting, obs = _orders(fn, defend_state(6), True)
+    assert (np.asarray(waiting.move_area) == np.asarray(obs.nav_area)).all()
+    ready, obs = _orders(fn, defend_state(6), False)
+    assert (np.asarray(ready.move_area) != np.asarray(obs.nav_area)).any()

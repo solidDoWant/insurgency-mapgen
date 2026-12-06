@@ -118,6 +118,11 @@ def kit_guns(weapons: Sequence[str], table: Mapping[str, Gun] = GUNS) -> list[Gu
     return guns
 
 
+def missing_racks(weapons: Sequence[str], table: Mapping[str, Gun] = GUNS) -> list[str]:
+    """The weapons among `weapons` with no measured rack time, sorted. Racking takes no stand-in for it."""
+    return sorted({weapon for weapon in weapons if table[weapon].rack is None})
+
+
 def report_block(table: Mapping[str, Gun] = GUNS) -> dict[str, object]:
     """The kits for a calibration report: the attackers' weapons by slot, the defenders' kill counts, and each
     weapon that plays with a stand-in's reload times, marked ``stand-in``, with the fields taken from it."""
@@ -146,6 +151,7 @@ __all__ = [
     "defender_weapons",
     "kit_guns",
     "kit_primaries",
+    "missing_racks",
     "report_block",
     "stand_ins",
 ]

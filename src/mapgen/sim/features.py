@@ -23,6 +23,10 @@ run has none of that feature:
 - `drops`: off, a dead agent's weapon and grenades vanish. On, they become world items that an agent can pick
   up with the pickup intent (`mapgen.sim.jaxdrops`). Like `explosives`, it is not part of the scenario: the
   engagement hook that plays it reads the switch.
+- `racking`: off, a gun can fire as soon as an agent spawns or resupplies. On, the first shot after a spawn
+  or a resupply waits for the gun's measured rack time, and the scripted agents wait for it before they move
+  out (`mapgen.sim.jaxguns`). Like `drops`, it is not part of the scenario: the engagement hook that plays it
+  (`mapgen.sim.jaxplay.prepare`) reads the switch.
 - `doors` and `climbs`: the door and glass switches of `mapgen.sim.doors` and the
   ladder and surface switches of `mapgen.sim.climbs`, applied to the map as
   `apply_doors` and `apply_climbs` do (the human-like map, the one a batch plays).
@@ -68,6 +72,7 @@ class Features:
     flash: bool = False
     loadout_variety: bool = False
     drops: bool = False
+    racking: bool = False
     doors: DoorFeatures = field(default_factory=DoorFeatures)
     climbs: ClimbFeatures = field(default_factory=ClimbFeatures)
 
@@ -109,7 +114,12 @@ class Features:
 
     def apply(self, scenario: Scenario) -> Scenario:
         """The scenario as the switches play it."""
-        if replace(self, explosives=ExplosiveFeatures(), flash=False, loadout_variety=False, drops=False) == Features():
+        if (
+            replace(
+                self, explosives=ExplosiveFeatures(), flash=False, loadout_variety=False, drops=False, racking=False
+            )
+            == Features()
+        ):
             return scenario
         keep = list(range(len(scenario.teams)))
         if not self.teammates:

@@ -33,7 +33,7 @@ from mapgen.sim.core import TICK, AgentSpec
 from mapgen.sim.engagement import DEFAULT_PARAMS as ENGAGEMENT_DEFAULTS
 from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules, JaxEngagement, JaxPolicies, run_together
 from mapgen.sim.jaxresupply import JaxResupply
-from mapgen.sim.kits import attacker_weapons, defender_weapons, kit_guns
+from mapgen.sim.kits import attacker_weapons, defender_weapons, kit_guns, missing_racks
 from mapgen.sim.loadout import Loadout, fixed, played_classes, sample
 from mapgen.sim.map import SimMap
 from mapgen.sim.sanity import DEFAULT_SANITY, JaxSanity, RoundFlags, SanitySettings
@@ -146,12 +146,13 @@ def play(
     rate_scales: Mapping[int, float] | None = None,
     loadout_variety: bool = False,
     loadouts: Sequence[Loadout] | None = None,
+    racking: bool = False,
 ) -> Played:
     """Play `rounds` rounds from `first_round` of `seed`. `policies(agents)` builds the policy hook.
 
     `reactions` (seconds) and `rate_scales` (kill-rate multipliers), by team, give a side its own values in
     the engagement model; a team they leave out keeps the shared reaction time and a multiplier of 1.
-    `loadout_variety` and `loadouts` choose each agent's kit (`prepare`)."""
+    `loadout_variety` and `loadouts` choose each agent's kit, and `racking` turns racking on (`prepare`)."""
     played = prepare(
         sim,
         policies,
@@ -168,6 +169,7 @@ def play(
         rate_scales=rate_scales,
         loadout_variety=loadout_variety,
         loadouts=loadouts,
+        racking=racking,
     )
     played.batch.run()
     return played
@@ -198,13 +200,18 @@ def prepare(
     bucket: Callable[[int], int] | None = None,
     loadout_variety: bool = False,
     loadouts: Sequence[Loadout] | None = None,
+    racking: bool = False,
 ) -> Played:
     """The batch `play` plays, with its hooks and probes set up and not yet played; the arguments are `play`'s.
     `bucket` pads the map's axes and tables to bucket lengths (`JaxBatch`), so maps of other sizes can share a loop.
 
     Each agent's kit: `loadouts` (attackers first) when given; with `loadout_variety` on, the class kits that
     `sampled_loadouts` draws for `seed`; otherwise the fixed kits of the engine baselines. The engagement model
-    takes each agent's weapon and optic from its kit, and the agent observes the kit."""
+    takes each agent's weapon and optic from its kit, and the agent observes the kit.
+
+    `racking` (the curriculum's racking switch) makes each gun wait its measured rack time after a spawn or
+    a resupply, and the scripted agents wait for it before they move out. A weapon with no measured rack
+    time refuses the run (`JaxPlayError`, naming the weapons): racking takes no stand-in."""
     if loadouts is None and loadout_variety:
         loadouts = sampled_loadouts(attackers, defenders, seed)
     if loadouts is None:
@@ -215,6 +222,8 @@ def prepare(
             raise JaxPlayError("the played round needs one loadout for each agent")
         weapons = [kit.primary for kit in loadouts]
         views = [kit.view() for kit in loadouts]
+    if racking and (missing := missing_racks(weapons)):
+        raise JaxPlayError(f"racking is on, but these weapons have no measured rack time: {', '.join(missing)}")
     agents = [
         replace(spec, loadout=view) for spec, view in zip(spawn_agents(sim, attackers, defenders), views, strict=True)
     ]
@@ -227,6 +236,7 @@ def prepare(
         rate_scales=None if rate_scales is None else [rate_scales.get(t, 1.0) for t in teams],
         guns=kit_guns(weapons),
         optics=[view.optic for view in views],
+        racking=racking,
     )
     rules = JaxCheckpointRules(sim)
     watch = JaxSanity(sanity)

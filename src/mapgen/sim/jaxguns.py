@@ -16,7 +16,12 @@ agent's ammunition at the start of a round and `gun_tick` advances it by one tic
   gun it has asked for (-1 for none). A pending gun is held until the agent respawns or resupplies, and then
   replaces the old one with a full kit;
 * ``estimate`` and ``burst``: the rounds the agent believes are in its gun, and the rounds it fired in
-  its current burst. Policies see the estimate, never ``clip`` (`gun_tick`).
+  its current burst. Policies see the estimate, never ``clip`` (`gun_tick`);
+* ``racked``: the gun has fired since the last spawn or resupply.
+
+Racking (on only when `gun_state` and `gun_tick` get ``racking=True``). A spawn, a respawn and a resupply
+draw the gun unracked, and the draw racks it: the gun fires no sooner than its ``rack`` seconds after that
+start. Holding fire does not start the rack sooner or make it shorter. The first shot marks the gun racked.
 
 The rules. A shooter fires while it has a target, its gun holds rounds, it is not reloading and its cycle
 has passed; with a cycle shorter than a tick it fires several rounds in one tick. A gun that runs dry
@@ -81,6 +86,7 @@ class GunTables(NamedTuple):
     pellets: Any
     cutoff: Any  # inf without a cutoff
     friendly: Any
+    rack: Any
 
 
 def gun_tables(guns: Sequence[Gun]) -> GunTables:
@@ -118,6 +124,7 @@ def gun_tables(guns: Sequence[Gun]) -> GunTables:
         pellets=jnp.asarray([g.pellets for g in guns], jnp.float32),
         cutoff=jnp.asarray([np.inf if g.cutoff is None else g.cutoff for g in guns], jnp.float32),
         friendly=floats("friendly"),
+        rack=floats("rack"),
     )
 
 
@@ -157,16 +164,19 @@ def stray_chances(
     return hit_enemy, hit_mate
 
 
-def gun_state(guns: Sequence[Gun], tables: GunTables, rounds: int) -> dict[str, np.ndarray[Any, Any]]:
+def gun_state(
+    guns: Sequence[Gun], tables: GunTables, rounds: int, *, racking: bool = False
+) -> dict[str, np.ndarray[Any, Any]]:
     """Every agent's ammunition at the start of each of `rounds` rounds: a full gun and its spares. `tables`
-    is the catalogue whose first rows are the agents' `guns`, in order."""
+    is the catalogue whose first rows are the agents' `guns`, in order. With `racking`, every gun starts
+    unracked and waits its rack time, as after a spawn."""
     count = len(guns)
     own = agent_tables(tables, np.arange(count))
     mags = np.asarray(own.start_mags)
     return {
         "clip": np.tile(np.asarray(own.magazine), (rounds, 1)),
         "mags": np.tile(mags, (rounds, 1, 1)),
-        "wait": np.zeros((rounds, count), np.float32),
+        "wait": np.tile(np.asarray(own.rack if racking else np.zeros(count), np.float32), (rounds, 1)),
         "kind": np.zeros((rounds, count), np.int32),
         "reload": np.zeros((rounds, count), np.float32),
         "shots": np.zeros((rounds, count), np.int32),
@@ -176,6 +186,7 @@ def gun_state(guns: Sequence[Gun], tables: GunTables, rounds: int) -> dict[str, 
         "burst": np.zeros((rounds, count), np.int32),
         "kit": np.tile(np.arange(count, dtype=np.int32), (rounds, 1)),
         "pending": np.full((rounds, count), -1, np.int32),
+        "racked": np.full((rounds, count), not racking, bool),
     }
 
 
@@ -214,6 +225,7 @@ def gun_tick(
     noise: AmmoNoise = DEFAULT_AMMO_NOISE,
     reload_request: Any = False,
     auto_reload: Any = True,
+    racking: bool = False,
 ) -> dict[str, Any]:
     """One tick of every agent's gun in one round. `catalogue` holds the guns the agents' ``kit`` and
     ``pending`` indices pick. `resupplied`: the agent resupplies at the start of this tick, which, like a
@@ -233,7 +245,10 @@ def gun_tick(
     not full and a spare magazine (or a loose round) can add rounds, and it takes the gun's tactical or
     empty time. `auto_reload` (per agent) lets the agent start a tactical reload on its own when no enemy
     is in sight, as the scripted policies do; a learned policy asks with `reload_request` instead. A gun that runs
-    dry reloads either way."""
+    dry reloads either way.
+
+    `racking` (one switch for the batch): a spawn or a resupply leaves the gun unracked, and it waits its
+    rack time from the start of that tick before it can fire."""
     f = jnp.float32
     # A respawned or resupplied agent takes its pending gun and has a full kit; a dead one stops reloading.
     fresh = (alive & ~g["alive"]) | (alive & resupplied)
@@ -251,7 +266,8 @@ def gun_tick(
         "estimate": jnp.where(fresh, t.magazine.astype(f), g["estimate"]),
         "burst": jnp.where(fresh, 0, g["burst"]),
         "mags": jnp.where(fresh[:, None], t.start_mags, g["mags"]),
-        "wait": jnp.where(fresh, 0.0, g["wait"]),
+        "wait": jnp.where(fresh, t.rack if racking else 0.0, g["wait"]),
+        "racked": jnp.where(fresh, not racking, g["racked"]),
         "kind": jnp.where(fresh | ~alive, NONE, g["kind"]),
         "reload": jnp.where(fresh | ~alive, 0.0, g["reload"]),
     }
@@ -304,6 +320,7 @@ def gun_tick(
         "shot_at": shot_at,
         "estimate": estimate,
         "burst": burst,
+        "racked": g["racked"] | (shots > 0),
     }
     # Start reloads: an empty gun always, a gun that is not full when no enemy is in sight.
     loose = g["mags"][:, 0]
@@ -333,6 +350,11 @@ def targeted_by(shots: Any, target: Any) -> Any:
     return jnp.zeros(shots.shape[0], jnp.float32).at[target].max((shots > 0).astype(jnp.float32))
 
 
+def racking_now(g: dict[str, Any]) -> Any:
+    """Who is waiting for its gun's rack: unracked and not able to fire yet."""
+    return ~g["racked"] & (g["wait"] > _SLACK)
+
+
 def magazines_carried(t: GunTables, g: dict[str, Any]) -> Any:
     """What a player can feel of its spares: the carried magazines that hold rounds, or the loose rounds of
     a round-by-round weapon."""
@@ -352,5 +374,6 @@ __all__ = [
     "gun_tables",
     "gun_tick",
     "magazines_carried",
+    "racking_now",
     "stray_chances",
 ]
