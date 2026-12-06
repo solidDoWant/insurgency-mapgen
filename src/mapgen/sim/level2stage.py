@@ -575,6 +575,27 @@ class Level2Environment:
             samples.append((time.perf_counter() - start) * 1000.0)
         return float(np.percentile(samples, 99)) * LEVEL_RATES["L2"] / TICK_RATE
 
+    def _defend_exam(self, params: Any, hold: dict[str, SimMap]) -> None:
+        """The policy's defenders against the scripted attackers, next to the scripted defenders."""
+        c = self.config
+        limit = float(c.level2_exam_seconds)
+
+        def tables(sim: SimMap) -> AttackTables:
+            return Level2Env(sim, self.env, 0).tables
+
+        report = level2exam.run_defend(
+            lambda sim: commander_of(self.net, params, tables(sim), limit),
+            lambda sim: scripted_defend_commander(tables(sim)),
+            lambda sim: scripted_commander(sim, tables=tables(sim)),
+            maps=hold,
+            stage_index=self.index,
+            rounds=c.level2_exam_rounds,
+            seconds=c.level2_exam_seconds,
+            seed=c.exam_seed,
+            config=replace(self.env, attackers=c.level2_attackers, defenders=c.level2_defenders),
+        )
+        level2exam.write_defend(report, self.run_dir)
+
     def exam(self, state: _State) -> dict[str, Any]:
         _, hold = self.maps()
         c = self.config
@@ -592,6 +613,8 @@ class Level2Environment:
             config=replace(self.env, attackers=c.level2_attackers, defenders=c.level2_defenders),
         )
         level2exam.write(report, self.run_dir)
+        if self.stage.features.objectives != "none":
+            self._defend_exam(state.params, hold)
         name = "objective_success" if self.stage.features.objectives != "none" else "lives_ratio"
         summary = {
             who: {

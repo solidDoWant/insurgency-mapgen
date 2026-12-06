@@ -72,6 +72,10 @@ def test_smoke_run_is_the_same_for_a_seed_and_writes_what_the_exam_reads(tmp_pat
     assert report["schema"] == "level2_exam"
     assert report["stage"] == LEVEL2[1].name
     assert report["maps"] == ["holdout_copy"]
+    defend = [(tmp_path / n / "exams" / "level2_defend_exam.json").read_bytes() for n in ("a", "b")]
+    assert defend[0] == defend[1]
+    assert json.loads(defend[0])["schema"] == "level2_defend_exam"
+    assert "defends_better_than_benchmark" in json.loads(defend[0])["rules"]
     assert (tmp_path / "a" / "metrics.jsonl").read_text().count('"phase": "ppo"') == 2
 
 
