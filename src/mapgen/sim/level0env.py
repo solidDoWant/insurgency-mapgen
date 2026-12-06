@@ -181,7 +181,6 @@ class Level0State(NamedTuple):
     goal: Any  # 3: the point the bot is to reach
     reached: Any  # the bot has been within REACH_RADIUS of the goal
     primitives: Any  # the intents may carry a primitive
-    slides: Any  # the intents may carry a slide (the stage's `slide` switch)
     map_id: Any  # index into `Level0Config.maps()`
     motors: MotorState  # batch x 2 (learner, target)
     route: Any  # R x 3
@@ -340,11 +339,9 @@ def _observe(state: Level0State) -> Observation:
     )
 
 
-def _taught(intent: IntentArrays, primitives: jax.Array, slides: jax.Array) -> IntentArrays:
-    """The intent with what the stage does not teach taken out: no nav-area move, and no primitive or slide
-    unless allowed."""
+def _taught(intent: IntentArrays, primitives: jax.Array) -> IntentArrays:
+    """The intent with what the stage does not teach taken out: no nav-area move, and no primitive unless allowed."""
     return intent._replace(
-        slide=intent.slide & slides,
         primitive=jnp.where(primitives, intent.primitive, jnp.int32(NO_PRIMITIVE)),
         move_to=jnp.int32(-1),
         primitive_side=jnp.where(primitives, intent.primitive_side, jnp.int32(1)),
@@ -359,7 +356,7 @@ def _step_one(state: Level0State, action: IntentArrays) -> tuple[Level0State, Ob
     most = jnp.minimum(jnp.floor(state.decision_noise / state.dt + 1e-6).astype(jnp.int32), size - 1)
     drawn = jax.random.randint(k_lag, (), 0, most + 1)
     lag = jnp.minimum(drawn, state.lag + 1)
-    applied = _taught(jax.tree.map(lambda past: past[lag], history), state.primitives, state.slides)
+    applied = _taught(jax.tree.map(lambda past: past[lag], history), state.primitives)
     now = state.time
     learner = jax.tree.map(lambda a: a[LEARNER], state.motors)
     target = jax.tree.map(lambda a: a[TARGET], state.motors)
@@ -473,7 +470,6 @@ def reset(key: jax.Array, config: Level0Config) -> tuple[Level0State, Observatio
         goal=jax.vmap(_route_point, in_axes=(0, 0, None))(route, arc, jnp.float32(_goal_distance(config))),
         reached=jnp.zeros(batch, jnp.bool_),
         primitives=jnp.full(batch, config.primitives, jnp.bool_),
-        slides=jnp.full(batch, config.stage.features.slide, jnp.bool_),
         map_id=map_id,
         motors=motors,
         route=route,
