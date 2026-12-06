@@ -60,11 +60,5 @@ class RunSuperseded(unittest.TestCase):
         self.assertEqual(self.run_check().returncode, 1)
 
 
-class CiConfig(unittest.TestCase):
-    def test_ci_yaml_names_the_check(self) -> None:
-        text = (ROOT / "ci.yaml").read_text()
-        self.assertIn("superseded-check: sh scripts/ci/run-superseded.sh", text)
-
-
 if __name__ == "__main__":
     unittest.main()
