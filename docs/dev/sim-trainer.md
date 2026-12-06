@@ -46,6 +46,17 @@ Both bots move and aim through `jaxmotor.motor_step`. The played rounds do not c
 
 The policy sees its own knobs in `Observation.knobs`. Decision noise holds the policy's intent back by 0 to `decision_noise` seconds, with a new draw at each step. The applied intent never goes back to an older one. The stage removes the level-0 primitives (pie corner, peek, strafe and shoot) and nav-area moves from every intent, because it does not teach them.
 
+## The level-2 training environment
+
+`mapgen.sim.level2env` is a batch of rounds on one stock map, on the JAX core. The attackers' team commander is the learner. About once a game second (its `replan_interval` knob) it gets a `CommanderObs` and returns one order per attacker. The level-1 skills and level 0 play the orders in between. The defenders are the scripted layered policy, the fixed benchmark.
+
+- **Orders.** An order is a kind (follow a route, move to an area, hold an area, or none), a target and a start time. `goals_of` is the only function that knows this encoding, so it is the one place to change. No order names a tactic. Groups, flanks and splits come from what a policy does with the orders of several bots.
+- **The stages** are `LEVEL2_STAGES`. Each one sets its feature switches (`mapgen.sim.features`). A new switch, `stages`, keeps the first N stages of the map.
+- **Per-episode inputs.** `sample_episode(config, seed)` draws each bot's skill (used as its reaction time), the team skill composition, the server settings (about ±50%) and the commander knobs. All of them are in `CommanderObs`. Today the re-plan interval, the group limit and the number of routes considered change play. The other commander knobs are inputs only.
+- **The scripted commander** is `scripted_commander(sim_map)`. It has the same interface as a learned policy.
+
+Rewards, the exam and training are not part of it yet.
+
 ## The level-0 exam
 
 `mapgen.sim.level0exam.run(policy, benchmark=..., warm_start=..., inference_p99_ms=...)` runs the exam of the level-0 stage. Any policy with the environment's signature can sit it. The exam plays the hold-out micro-maps only, with the feature switches of the stage's training configuration. It plays four skill settings. Low, mid and high set every knob to the worst end, the middle and the best end of its training range. Mixed samples the whole range for each agent. Each setting gives the hit rate and the mean path error.

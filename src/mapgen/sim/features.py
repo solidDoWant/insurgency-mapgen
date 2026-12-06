@@ -10,6 +10,7 @@ run has none of that feature:
   their spawn zones but takes away every objective, so nothing can be captured or
   destroyed. `capture` or `cache` keeps only the stages whose objective is of that
   kind, in their order and numbered again from 0.
+- `stages`: keep only the first this many stages (after `objectives` has chosen them); None keeps all.
 - `teammates`: off, each team keeps only its first agent.
 - `doors` and `climbs`: the door and glass switches of `mapgen.sim.doors` and the
   ladder and surface switches of `mapgen.sim.climbs`, applied to the map as
@@ -49,6 +50,7 @@ class Features:
     respawns: bool = True
     counterattacks: bool = True
     objectives: str = "all"
+    stages: int | None = None
     teammates: bool = True
     doors: DoorFeatures = field(default_factory=DoorFeatures)
     climbs: ClimbFeatures = field(default_factory=ClimbFeatures)
@@ -56,6 +58,8 @@ class Features:
     def __post_init__(self) -> None:
         if self.objectives not in OBJECTIVES:
             raise FeaturesError(f"objectives must be one of {list(OBJECTIVES)}, not {self.objectives!r}")
+        if self.stages is not None and self.stages < 1:
+            raise FeaturesError(f"stages must be at least 1 or None, not {self.stages!r}")
 
     def game_settings(self, settings: GameSettings) -> GameSettings:
         """The game settings with the switched-off respawns and counterattacks taken out."""
@@ -74,16 +78,18 @@ class Features:
     def play_map(self, sim: SimMap) -> SimMap:
         """The map with the objectives the switch keeps, and the switched-on doors and climbs."""
         sim = apply_climbs(apply_doors(sim, self.doors), self.climbs)
-        if self.objectives == "all":
-            return sim
         if self.objectives == "none":
             stages = tuple(replace(s, objective=None, stand_in_area=None, unreachable=False) for s in sim.stages)
-            return replace(sim, stages=stages)
-        kind = OBJECTIVES[self.objectives]
-        kept = [s for s in sim.stages if s.objective is not None and s.objective.kind == kind]
-        if not kept:
-            raise FeaturesError(f"map {sim.map_name!r} has no {self.objectives} objective")
-        return replace(sim, stages=tuple(replace(s, index=i) for i, s in enumerate(kept)))
+            sim = replace(sim, stages=stages)
+        elif self.objectives != "all":
+            kind = OBJECTIVES[self.objectives]
+            kept = [s for s in sim.stages if s.objective is not None and s.objective.kind == kind]
+            if not kept:
+                raise FeaturesError(f"map {sim.map_name!r} has no {self.objectives} objective")
+            sim = replace(sim, stages=tuple(replace(s, index=i) for i, s in enumerate(kept)))
+        if self.stages is not None and self.stages < len(sim.stages):
+            sim = replace(sim, stages=sim.stages[: self.stages])
+        return sim
 
     def apply(self, scenario: Scenario) -> Scenario:
         """The scenario as the switches play it."""
