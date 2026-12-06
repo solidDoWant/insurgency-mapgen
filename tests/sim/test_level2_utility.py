@@ -1,0 +1,151 @@
+"""The explosive switches of `Features` and the level-2 utility order."""
+
+from __future__ import annotations
+
+import functools
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+
+import jax.numpy as jnp
+import numpy as np
+
+from mapgen.geometry.collision import CollisionMesh
+from mapgen.sim import explosives
+from mapgen.sim.explosive_use import FRAG, KINDS, SMOKE, ExplosiveFeatures
+from mapgen.sim.explosives import ExplosiveTables
+from mapgen.sim.features import CurriculumStage, Features
+from mapgen.sim.level2env import (
+    LEVEL2_STAGES,
+    POSTURE_AGGRESSIVE,
+    UTILITY_NONE,
+    Level2Config,
+    Level2Env,
+    Orders,
+    scripted_commander,
+)
+from mapgen.sim.map import SimMap
+from mapgen.sim.screen import load_sim_map
+
+BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
+BASE = LEVEL2_STAGES[1].features
+SMOKE_ORDER, FRAG_ORDER = SMOKE + 1, FRAG + 1
+
+
+@functools.cache
+def _sim() -> SimMap:
+    return load_sim_map(BSP)
+
+
+@functools.cache
+def _tables() -> ExplosiveTables:
+    return explosives.build_tables(_sim(), CollisionMesh(np.zeros((0, 3)), np.zeros((0, 3), dtype=int)))
+
+
+def _config(on: ExplosiveFeatures, kit: tuple[tuple[str, int], ...] = (("frag", 1), ("smoke", 1))) -> Level2Config:
+    stage = CurriculumStage("test", replace(BASE, explosives=on))
+    return Level2Config(stage=stage, attackers=3, defenders=3, rounds=2, kit=kit)
+
+
+def _env(on: ExplosiveFeatures, kit: tuple[tuple[str, int], ...] = (("frag", 1), ("smoke", 1))) -> Level2Env:
+    return Level2Env(_sim(), _config(on, kit), 4, explosive_tables=_tables())
+
+
+def _full(value: float, dtype: Any) -> Any:
+    return jnp.full((2, 3), value, dtype)
+
+
+def _utility_orders(env: Level2Env, kind: int, area: int) -> Orders:
+    return Orders(
+        _full(0, jnp.int32),
+        _full(-1, jnp.int32),
+        _full(-1, jnp.int32),
+        _full(POSTURE_AGGRESSIVE, jnp.int32),
+        _full(0.0, jnp.float32),
+        _full(-1, jnp.int32),
+        _full(kind, jnp.int32),
+        _full(area, jnp.int32),
+    )
+
+
+def _reachable_area(env: Level2Env) -> int:
+    """An area some attacker's throw reaches, as an id."""
+    ids = [a.id for a in env.sim_map.areas]
+    here = [ids.index(int(a)) for a in env.batch.area_ids[0, :3]]
+    for i, area in enumerate(ids):
+        if all(_tables().throw_reaches(h, i) for h in here):
+            return area
+    raise AssertionError("no area every attacker can throw to")
+
+
+def _count(env: Level2Env, kind: int) -> np.ndarray[Any, Any]:
+    return np.asarray(env.batch.hook_state[1]["count"])[:, :3, kind]
+
+
+def _play_a_decision(env: Level2Env) -> None:
+    for _ in range(6):
+        env.tick()
+
+
+def test_the_switches_are_off_by_default_and_change_no_scenario() -> None:
+    features = Features()
+    assert not any(features.explosives.enabled())
+    assert not features.flash
+    assert not features.loadout_variety
+    # The explosives hook is the environment's: the switches leave a scenario as it is.
+    on = Features(explosives=ExplosiveFeatures(frag=True, smoke=True, launcher=True), flash=True, loadout_variety=True)
+    assert on != features
+
+
+def test_a_stage_with_no_explosive_on_plays_the_same_bytes_and_has_no_explosives_hook() -> None:
+    def run(stage: CurriculumStage) -> tuple[bytes, int]:
+        env = Level2Env(_sim(), Level2Config(stage=stage, attackers=3, defenders=3, rounds=2), 5)
+        env.play(scripted_commander(env.sim_map), seconds=6.0)
+        return env.batch.positions.tobytes() + repr(env.outcomes()).encode(), len(env.batch.hooks)
+
+    plain = run(LEVEL2_STAGES[1])
+    explicit = run(CurriculumStage("x", replace(BASE, explosives=ExplosiveFeatures(), flash=False)))
+    assert plain == explicit
+    assert plain[1] == 3
+
+
+def test_a_utility_order_is_masked_off_when_the_stage_has_no_such_explosive() -> None:
+    env = _env(ExplosiveFeatures())
+    area = int(env.sim_map.areas[0].id)
+    env.set_orders(_utility_orders(env, SMOKE_ORDER, area))
+    assert (np.asarray(env.standing_orders().utility) == UTILITY_NONE).all()
+    only_frag = _env(ExplosiveFeatures(frag=True))
+    only_frag.set_orders(_utility_orders(only_frag, SMOKE_ORDER, area))
+    assert (np.asarray(only_frag.standing_orders().utility) == UTILITY_NONE).all()
+    only_frag.set_orders(_utility_orders(only_frag, FRAG_ORDER, area))
+    assert (np.asarray(only_frag.standing_orders().utility) == FRAG_ORDER).all()
+
+
+def test_a_utility_order_is_masked_off_when_no_member_carries_the_kind() -> None:
+    env = _env(ExplosiveFeatures(frag=True, smoke=True), kit=(("frag", 1),))
+    area = _reachable_area(env)
+    env.set_orders(_utility_orders(env, SMOKE_ORDER, area))
+    assert (np.asarray(env.standing_orders().utility) == UTILITY_NONE).all()
+    _play_a_decision(env)
+    assert (_count(env, KINDS.index("smoke")) == 0).all()
+    assert (np.asarray(env.batch.hook_state[1]["command_state"]) != 1).all()
+
+
+def test_one_utility_order_makes_each_member_throw_once_at_the_area() -> None:
+    env = _env(ExplosiveFeatures(frag=True, smoke=True))
+    area = _reachable_area(env)
+    index = [a.id for a in env.sim_map.areas].index(area)
+    assert (_count(env, SMOKE) == 1).all()
+    env.set_orders(_utility_orders(env, SMOKE_ORDER, area))
+    _play_a_decision(env)
+    assert (_count(env, SMOKE) == 0).all()
+    assert (_count(env, FRAG) == 1).all()
+    own = env.batch.hook_state[1]
+    state = np.asarray(own["command_state"])
+    thrown = (state > 0) & (np.asarray(own["command_kind"]) == SMOKE)
+    assert (thrown.sum(axis=1) == 3).all()
+    assert (np.asarray(own["command_target"])[thrown] == index).all()
+    # The order is spent: it does not throw again at the next decision.
+    assert (np.asarray(env.standing_orders().utility) == UTILITY_NONE).all()
+    _play_a_decision(env)
+    assert (np.asarray(env.batch.hook_state[1]["command_state"]) > 0).sum() == thrown.sum()

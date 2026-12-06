@@ -40,6 +40,8 @@ SERVER = """
         run = "fire-control"
     elif "mapgen_puppet_measure_grenades" in cfg:
         run = "grenade"
+    elif "mapgen_puppet_measure_pickup " in cfg:
+        run = "pickup"
     elif "mapgen_puppet_measure_aim_range" in cfg:
         run = "aim-range"
     elif "mapgen_puppet_measure_wall " in cfg:
@@ -206,6 +208,12 @@ RUNS: dict[str, Any] = {
         _step("grenade", "weapon_m67"),
         f"{STAMP} measure_done uid=2 tries=1",
     ],
+    "pickup": [
+        f"{STAMP} measure pickup map={MAP} uid=2 weapon=weapon_ump45 held=weapon_m4a1 distance=32.0 picked=1 "
+        "seconds=0.0000 swapped=1 slot=0 clip=7 loaded=7 reserve=0 gained=1",
+        _step("pickup", "weapon_ump45"),
+        f"{STAMP} measure_done uid=2 tries=1",
+    ],
 }
 
 
@@ -224,6 +232,7 @@ def test_every_run_plays_with_its_settings_and_the_results_hold_every_run(tmp_pa
         "aim-range",
         "fire-control",
         "grenade",
+        "pickup",
     ]
     assert all(run.status == "ok" for run in result.runs)
     seen = {entry["run"]: entry["cfg"] for entry in _seen(tmp_path)}
@@ -233,10 +242,13 @@ def test_every_run_plays_with_its_settings_and_the_results_hold_every_run(tmp_pa
     )
     assert "mapgen_puppet_count 2" in seen["fire-control"]
     assert "mapgen_puppet_count 2" in seen["grenade"]
+    assert "mapgen_puppet_count 2" in seen["pickup"]
+    assert 'mapgen_puppet_measure_steps "pickup,pickup_load,drop_life,drop_limit"' in seen["pickup"]
     measure = json.loads((folder / "measure.json").read_text())
     assert measure["jump_apex"]["value"] == 49.75
     assert measure["fire_control"]["shots_in_line"] == 0
-    assert [s["name"] for s in measure["steps"]] == ["fire_control", "grenade", "jump", "reload_tactical"]
+    assert [s["name"] for s in measure["steps"]] == ["fire_control", "grenade", "jump", "pickup", "reload_tactical"]
+    assert [(p["weapon"], p["picked"]) for p in measure["pickup"]] == [("weapon_ump45", "yes")]
     assert [(g["weapon"], g["distance"]) for g in measure["grenade"]] == [("weapon_m67", 812.5)]
     # measure-2's bullet along +x at view yaw 90 is not part of the aim result.
     assert json.loads((folder / "aim.json").read_text())["pass"] is True
@@ -260,6 +272,7 @@ def test_each_lane_plays_on_its_own_round_server(tmp_path: Path) -> None:
         "aim-range": "27017",
         "fire-control": "27017",
         "grenade": "27018",
+        "pickup": "27019",
     }
 
 
@@ -319,6 +332,7 @@ def test_a_run_that_crashes_fails_only_itself(tmp_path: Path) -> None:
         "aim-range": "ok",
         "fire-control": "ok",
         "grenade": "ok",
+        "pickup": "ok",
     }
     measure = json.loads((folder / "measure.json").read_text())
     assert measure["jump_apex"]["value"] == 49.75

@@ -288,6 +288,8 @@ UPGRADE_FIELDS: Final = (
     "allowed_weapons/*",
 )
 TEMPLATE_FIELDS: Final = ("team", "buy_order/*", "allowed_items/*")
+# Gear items (``theater/player_gear``): the armour's hit group factors scale the damage the wearer takes.
+GEAR_FIELDS: Final = ("gear_weight", "damagehitgroups/*")
 # The player block (``theater/player_settings``) is one definition, not a section of them.
 PLAYER_SECTION: Final = "player_settings"
 PLAYER_FIELDS: Final = ("health", "speed/*", "suppression/*", "damage/damagehitgroups/*")
@@ -309,6 +311,7 @@ SECTIONS: Final = (
     ("explosives", EXPLOSIVE_FIELDS),
     ("weapon_upgrades", UPGRADE_FIELDS),
     ("player_templates", TEMPLATE_FIELDS),
+    ("player_gear", GEAR_FIELDS),
 )
 NAME_FIELDS: Final = frozenset(
     {"ammo_clip/ammo_type", "ammo_type_override", "entity_class", "team", "explosives/*", "ballistics/firemodes/*"}

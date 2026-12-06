@@ -177,6 +177,10 @@
 #define MEASURE_DOOR 10
 #define MEASURE_DOOR_SHOT 11
 #define MEASURE_BREAK 12
+#define MEASURE_PICKUP 13
+#define MEASURE_PICKUP_LOAD 14
+#define MEASURE_DROP_LIFE 15
+#define MEASURE_DROP_LIMIT 16
 #define MEASURE_VARIANT_HOLD 0
 #define MEASURE_VARIANT_DOUBLE 1
 #define MEASURE_VARIANT_CROUCH 2
@@ -307,7 +311,11 @@ char MEASURE_RELOAD_KINDS[][] = {"tactical", "empty", "interrupt"};
 #define MEASURE_STEP_DOOR 12
 #define MEASURE_STEP_DOOR_SHOT 13
 #define MEASURE_STEP_BREAKABLE 14
-char MEASURE_STEP_NAMES[][] = {"jump", "mantle", "reload_tactical", "reload_empty", "reload_interrupt", "wall", "slide", "rack", "rack_kit", "grenade", "grenade_cancel", "grenade_death", "door", "door_shot", "breakable"};
+#define MEASURE_STEP_PICKUP 15
+#define MEASURE_STEP_PICKUP_LOAD 16
+#define MEASURE_STEP_DROP_LIFE 17
+#define MEASURE_STEP_DROP_LIMIT 18
+char MEASURE_STEP_NAMES[][] = {"jump", "mantle", "reload_tactical", "reload_empty", "reload_interrupt", "wall", "slide", "rack", "rack_kit", "grenade", "grenade_cancel", "grenade_death", "door", "door_shot", "breakable", "pickup", "pickup_load", "drop_life", "drop_limit"};
 
 // The inputs of a rack try (MeasureRackAct) and how the puppet gets the weapon, as the rack line names them.
 #define MEASURE_RACK_WAIT 0
@@ -560,6 +568,7 @@ void MeasureCreateConVars()
     g_measureAimRange = CreateConVar("mapgen_puppet_measure_aim_range", "0", "1: the measurement runs only the aim-distance test: one try per measure_aim_range_<distance> wall, each shot turned by the next offset of data/mapgen_aim_range.txt", _, true, 0.0, true, 1.0);
     g_measureSteps = CreateConVar("mapgen_puppet_measure_steps", "", "Comma-separated measurement steps to run (jump, mantle, reload_tactical, reload_empty, reload_interrupt, wall, slide, rack, rack_kit, grenade, grenade_cancel, grenade_death, door, door_shot, breakable); empty runs every step");
     GrenadeCreateConVars();
+    PickupCreateConVars();
 }
 
 // Prepares the call of CBasePlayer::Weapon_Switch(CBaseCombatWeapon *weapon, int viewmodelindex)
@@ -732,6 +741,22 @@ int MeasureStepOf(int kind, int input)
     if (kind == MEASURE_BREAK)
     {
         return MEASURE_STEP_BREAKABLE;
+    }
+    if (kind == MEASURE_PICKUP)
+    {
+        return MEASURE_STEP_PICKUP;
+    }
+    if (kind == MEASURE_PICKUP_LOAD)
+    {
+        return MEASURE_STEP_PICKUP_LOAD;
+    }
+    if (kind == MEASURE_DROP_LIFE)
+    {
+        return MEASURE_STEP_DROP_LIFE;
+    }
+    if (kind == MEASURE_DROP_LIMIT)
+    {
+        return MEASURE_STEP_DROP_LIMIT;
     }
     return MEASURE_STEP_WALL;
 }
@@ -1057,6 +1082,7 @@ void MeasureBegin(int client)
         GrenadeAddTries();
         DoorAddTries(firstWeapon);
         BreakAddTries(firstWeapon);
+        PickupAddTries();
     }
     MeasureClearStep();
     if (g_measureResume < g_measureTries)
@@ -1164,7 +1190,7 @@ void MeasureNext(int client)
     int t = g_measureTry;
     bool gave = g_tryKind[t] == MEASURE_RELOAD || g_tryKind[t] == MEASURE_WALL || g_tryKind[t] == MEASURE_SLIDE
         || g_tryKind[t] == MEASURE_RACK || GrenadeKind(g_tryKind[t]) || g_tryKind[t] == MEASURE_DOOR_SHOT
-        || BreakGivesWeapon(t);
+        || BreakGivesWeapon(t) || PickupKind(g_tryKind[t]);
     MeasureDropWeapon(client);
     if (gave)
     {
@@ -1736,6 +1762,10 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
     {
         BreakView(client, angles);
     }
+    if (client == g_measureClient && g_measureState != MEASURE_DONE && PickupKind(g_tryKind[g_measureTry]))
+    {
+        PickupView(client, angles);
+    }
     // The view goes to the player as well as to the command, or the engine keeps the old view.
     TeleportEntity(client, NULL_VECTOR, angles, NULL_VECTOR);
     HoldFireAngles(client, angles);
@@ -1815,6 +1845,10 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
         else if (DoorKind(g_tryKind[t]) && !DoorPrepare(client, t))
         {
             return Plugin_Changed;
+        }
+        else if (PickupKind(g_tryKind[t]))
+        {
+            PickupPrepare(client, t);
         }
         else if (g_tryKind[t] == MEASURE_RACK)
         {
@@ -2061,6 +2095,12 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
     if (BreakKind(g_tryKind[t]))
     {
         BreakAct(client, buttons, now, map, uid);
+        return Plugin_Changed;
+    }
+
+    if (PickupKind(g_tryKind[t]))
+    {
+        PickupAct(client, buttons, now, map, uid);
         return Plugin_Changed;
     }
 

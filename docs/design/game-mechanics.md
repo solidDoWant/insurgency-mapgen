@@ -120,6 +120,41 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | player | `player_settings` | `speed/speed_walk` | 80 | 80 |  |
 | player | `player_settings` | `suppression/suppression_recovery_rate` | 25 | 25 |  |
 | player | `player_settings` | `suppression/suppression_resistance` | 0.15 | 0.15 |  |
+| player_gear | `ins_heavy_armor` | `damagehitgroups/hitgroup_chest` | not read | 0.1 |  |
+| player_gear | `ins_heavy_armor` | `damagehitgroups/hitgroup_head` | not read | 1 |  |
+| player_gear | `ins_heavy_armor` | `damagehitgroups/hitgroup_leftarm` | not read | 1 |  |
+| player_gear | `ins_heavy_armor` | `damagehitgroups/hitgroup_leftleg` | not read | 1 |  |
+| player_gear | `ins_heavy_armor` | `damagehitgroups/hitgroup_rightarm` | not read | 1 |  |
+| player_gear | `ins_heavy_armor` | `damagehitgroups/hitgroup_rightleg` | not read | 1 |  |
+| player_gear | `ins_heavy_armor` | `damagehitgroups/hitgroup_stomach` | not read | 0.1 |  |
+| player_gear | `ins_light_armor` | `damagehitgroups/hitgroup_chest` | not read | 0.4 |  |
+| player_gear | `ins_light_armor` | `damagehitgroups/hitgroup_head` | not read | 1 |  |
+| player_gear | `ins_light_armor` | `damagehitgroups/hitgroup_leftarm` | not read | 1 |  |
+| player_gear | `ins_light_armor` | `damagehitgroups/hitgroup_leftleg` | not read | 1 |  |
+| player_gear | `ins_light_armor` | `damagehitgroups/hitgroup_rightarm` | not read | 1 |  |
+| player_gear | `ins_light_armor` | `damagehitgroups/hitgroup_rightleg` | not read | 1 |  |
+| player_gear | `ins_light_armor` | `damagehitgroups/hitgroup_stomach` | not read | 0.4 |  |
+| player_gear | `sec_heavy_armor` | `damagehitgroups/hitgroup_chest` | not read | 0.1 |  |
+| player_gear | `sec_heavy_armor` | `damagehitgroups/hitgroup_head` | not read | 1 |  |
+| player_gear | `sec_heavy_armor` | `damagehitgroups/hitgroup_leftarm` | not read | 1 |  |
+| player_gear | `sec_heavy_armor` | `damagehitgroups/hitgroup_leftleg` | not read | 1 |  |
+| player_gear | `sec_heavy_armor` | `damagehitgroups/hitgroup_rightarm` | not read | 1 |  |
+| player_gear | `sec_heavy_armor` | `damagehitgroups/hitgroup_rightleg` | not read | 1 |  |
+| player_gear | `sec_heavy_armor` | `damagehitgroups/hitgroup_stomach` | not read | 0.1 |  |
+| player_gear | `sec_light_armor` | `damagehitgroups/hitgroup_chest` | not read | 0.4 |  |
+| player_gear | `sec_light_armor` | `damagehitgroups/hitgroup_head` | not read | 1 |  |
+| player_gear | `sec_light_armor` | `damagehitgroups/hitgroup_leftarm` | not read | 1 |  |
+| player_gear | `sec_light_armor` | `damagehitgroups/hitgroup_leftleg` | not read | 1 |  |
+| player_gear | `sec_light_armor` | `damagehitgroups/hitgroup_rightarm` | not read | 1 |  |
+| player_gear | `sec_light_armor` | `damagehitgroups/hitgroup_rightleg` | not read | 1 |  |
+| player_gear | `sec_light_armor` | `damagehitgroups/hitgroup_stomach` | not read | 0.4 |  |
+| player_gear | `sec_medic_heavy_armor` | `damagehitgroups/hitgroup_chest` | not read | 0.1 |  |
+| player_gear | `sec_medic_heavy_armor` | `damagehitgroups/hitgroup_head` | not read | 1 |  |
+| player_gear | `sec_medic_heavy_armor` | `damagehitgroups/hitgroup_leftarm` | not read | 1 |  |
+| player_gear | `sec_medic_heavy_armor` | `damagehitgroups/hitgroup_leftleg` | not read | 1 |  |
+| player_gear | `sec_medic_heavy_armor` | `damagehitgroups/hitgroup_rightarm` | not read | 1 |  |
+| player_gear | `sec_medic_heavy_armor` | `damagehitgroups/hitgroup_rightleg` | not read | 1 |  |
+| player_gear | `sec_medic_heavy_armor` | `damagehitgroups/hitgroup_stomach` | not read | 0.1 |  |
 | weapon_ammo | `weapon_akm` | `carry` | 12 (`762x38_box`) | 12 (`762x38_box`) |  |
 | weapon_ammo | `weapon_akm` | `damage/10` | 100 (`762x38_box`) | 100 (`762x38_box`) |  |
 | weapon_ammo | `weapon_akm` | `damage/12000` | 80 (`762x38_box`) | 80 (`762x38_box`) |  |
