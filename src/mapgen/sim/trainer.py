@@ -56,7 +56,7 @@ import numpy as np
 import optax
 import rlax
 from flax import linen, serialization
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError
 
@@ -68,7 +68,7 @@ from mapgen.sim.jaxmotor import IntentArrays, idle_intents
 from mapgen.sim.level0env import TARGET, Level0Config, Observation
 from mapgen.sim.level0exam import exam_config
 from mapgen.sim.micromaps import SPACING
-from mapgen.sim.regions import STOCK_MAPS, load_sources
+from mapgen.sim.regions import STOCK_MAPS, load_exported_sources, load_sources
 
 CHECKPOINT_DIR: Final = "checkpoints"
 REPLAY_DIR: Final = "replays"
@@ -150,12 +150,21 @@ class TrainConfig(BaseModel):
     # The corpus folder: when set, the PPO steps and the exams play regions of the stock maps, and only the
     # behaviour-cloning warm-up plays micro-maps. Without it every step plays micro-maps.
     corpus: str | None = None
+    # A folder `mapgen sim export-regions` wrote: the same regions as `corpus`, with no game file present.
+    # Set at most one of the two.
+    region_files: str | None = None
     region_count: int = Field(default=64, ge=1)
     # The stock maps the regions come from (all thirteen when empty): at least one held-out and one training map.
     region_maps: tuple[str, ...] = ()
     # `movement` trains the first sub-stage: the reward counts the path only (no hits), and each exam adds the
     # reach rate, time and fall rate by terrain kind (`mapgen.sim.movementexam`).
     stage: Literal["aim", "movement"] = "aim"
+
+    @model_validator(mode="after")
+    def _one_region_folder(self) -> TrainConfig:
+        if self.corpus is not None and self.region_files is not None:
+            raise ValueError("set corpus or region_files, not both")
+        return self
 
     @property
     def steps(self) -> int:
@@ -260,7 +269,13 @@ class Trainer:
         self.net = Level0Net(hidden=c.hidden, initial_log_std=c.initial_log_std)
         self.bc_optimizer = optax.chain(optax.clip_by_global_norm(c.max_grad_norm), optax.adam(c.learning_rate))
         self.ppo_optimizer = optax.chain(optax.clip_by_global_norm(c.max_grad_norm), optax.adam(c.ppo_learning_rate))
-        self.sources = None if c.corpus is None else load_sources(Path(c.corpus), c.region_maps or STOCK_MAPS)
+        self.sources = (
+            load_sources(Path(c.corpus), c.region_maps or STOCK_MAPS)
+            if c.corpus is not None
+            else None
+            if c.region_files is None
+            else load_exported_sources(Path(c.region_files))
+        )
         self.env = self._env(c.rollout_episodes)
         self.stop = threading.Event()
         self._bc_step = jax.jit(self._bc)

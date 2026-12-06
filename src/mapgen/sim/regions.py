@@ -14,11 +14,17 @@ held-out map; a hold-out sample names nothing else. A region has the attributes 
 level-0 environment plays either.
 
 Level 1 uses the same sampler.
+
+`export_sources` writes what `load_sources` reads from the corpus into one folder of derived files (the
+simulator map files and the collision mesh with the props applied), and `load_exported_sources` reads that
+folder alone, without the BSP, the nav or the models, giving the same sources. The folder holds files
+derived from game content: it never enters git or anything published.
 """
 
 from __future__ import annotations
 
 import itertools
+import re
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -30,7 +36,18 @@ import numpy.typing as npt
 
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim.climbs import ClimbFeatures, apply_climbs
-from mapgen.sim.map import SimMap, build_sim_map, cached_sim_map, sim_cache_dir
+from mapgen.sim.map import (
+    SimMap,
+    SimMapError,
+    build_sim_map,
+    cached_sim_map,
+    ray_visibility_path,
+    read_sim_map,
+    sim_cache_dir,
+    visibility_path,
+    write_sim_map,
+)
+from mapgen.sim.record import write_npz
 
 # The thirteen stock checkpoint maps.
 STOCK_MAPS: Final = (
@@ -55,6 +72,13 @@ MAX_AREAS: Final = 24
 MIN_AREAS: Final = 4
 # Anchors tried for each region before the sampler gives up.
 TRIES: Final = 64
+# The collision mesh file of an exported map, beside its simulator map files.
+MESH_SCHEMA: Final = "sim_region_mesh"
+MESH_VERSION: Final = 1
+MESH_SUFFIX: Final = ".simmesh.npz"
+MAP_SUFFIX: Final = ".simmap.json"
+# A map name that names a file inside the folder and nothing else.
+_MAP_NAME: Final = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
 
 
 class RegionError(ValueError):
@@ -191,15 +215,104 @@ def sample_regions(
     return tuple(regions)
 
 
+def _map_file(folder: Path, name: str, suffix: str) -> Path:
+    """`<folder>/<name><suffix>`, refusing a name that would leave the folder."""
+    if not _MAP_NAME.fullmatch(name) or ".." in name:
+        raise RegionError(f"not a map name: {name!r}")
+    return folder / f"{name}{suffix}"
+
+
+def _corpus_source(corpus: Path, name: str) -> tuple[SimMap, CollisionMesh]:
+    bsp = _map_file(corpus / name, name, ".bsp")
+    sim, _ = cached_sim_map(bsp, sim_cache_dir(), build_sim_map)
+    return sim, sim.collision_mesh(corpus / "models")
+
+
 def load_sources(corpus: Path, names: Collection[str] = STOCK_MAPS) -> dict[str, RegionSource]:
     """The region sources of the corpus maps in `names`: the simulator map and the collision mesh with the
     collision models of the static props from the corpus's `models/` folder."""
     sources: dict[str, RegionSource] = {}
     for name in sorted(names):
-        bsp = corpus / name / f"{name}.bsp"
-        sim, _ = cached_sim_map(bsp, sim_cache_dir(), build_sim_map)
-        mesh = sim.collision_mesh(corpus / "models")
+        sim, mesh = _corpus_source(corpus, name)
         sources[name] = RegionSource(apply_climbs(sim, ClimbFeatures(ladders=True, surfaces=True)), mesh)
+    return sources
+
+
+def export_sources(corpus: Path, out: Path, names: Collection[str] = STOCK_MAPS) -> list[Path]:
+    """Write, for each corpus map in `names`, what `load_exported_sources` reads into `out`: the simulator map
+    files (`<map>.simmap.json`, `<map>.simvis.npy`, `<map>.simray.npy`) and the collision mesh with the static
+    props applied (`<map>.simmesh.npz`). Copies no file of the corpus. Returns the files written, sorted."""
+    written: list[Path] = []
+    for name in sorted(names):
+        mesh_path = _map_file(out, name, MESH_SUFFIX)
+        sim, mesh = _corpus_source(corpus, name)
+        if sim.map_name != name:
+            raise RegionError(f"the simulator map of {name!r} is named {sim.map_name!r}")
+        out.mkdir(parents=True, exist_ok=True)
+        map_path = write_sim_map(sim, out)
+        write_npz(
+            mesh_path,
+            {
+                "schema": np.array(MESH_SCHEMA),
+                "version": np.array(MESH_VERSION),
+                "vertices": mesh.vertices,
+                "faces": mesh.faces,
+            },
+        )
+        written += [map_path, visibility_path(map_path), mesh_path]
+        if sim.ray_visibility is not None:
+            written.append(ray_visibility_path(map_path))
+    return sorted(written)
+
+
+def _read_mesh(path: Path) -> CollisionMesh:
+    try:
+        with np.load(path, allow_pickle=False) as loaded:
+            arrays = {key: loaded[key] for key in loaded.files}
+    except (OSError, ValueError) as error:
+        raise RegionError(f"{path}: cannot read the collision mesh ({error})") from error
+    if "schema" not in arrays or str(arrays["schema"]) != MESH_SCHEMA:
+        raise RegionError(f"{path} is not a {MESH_SCHEMA} file")
+    if "version" not in arrays or arrays["version"].shape != () or int(arrays["version"]) != MESH_VERSION:
+        raise RegionError(f"{path} is not version {MESH_VERSION} of {MESH_SCHEMA}")
+    vertices, faces = arrays.get("vertices"), arrays.get("faces")
+    if (
+        vertices is None
+        or faces is None
+        or vertices.dtype != np.float64
+        or faces.dtype != np.int64
+        or vertices.ndim != 2
+        or vertices.shape[1] != 3
+        or faces.ndim != 2
+        or faces.shape[1] != 3
+    ):
+        raise RegionError(f"{path}: the mesh arrays have the wrong shape or type")
+    if len(faces) and (int(faces.min()) < 0 or int(faces.max()) >= len(vertices)):
+        raise RegionError(f"{path}: a face names a vertex the mesh does not have")
+    if not np.isfinite(vertices).all():
+        raise RegionError(f"{path}: a vertex is not finite")
+    return CollisionMesh(vertices, faces)
+
+
+def load_exported_sources(folder: Path, names: Collection[str] = STOCK_MAPS) -> dict[str, RegionSource]:
+    """The region sources of the maps in `names` from a folder `export_sources` wrote, with no BSP, nav or
+    models: the same sources `load_sources` gives from the corpus."""
+    sources: dict[str, RegionSource] = {}
+    for name in sorted(names):
+        map_path = _map_file(folder, name, MAP_SUFFIX)
+        mesh_path = _map_file(folder, name, MESH_SUFFIX)
+        for path in (map_path, mesh_path):
+            if not path.is_file():
+                raise RegionError(f"{path}: missing from the exported region files")
+        try:
+            sim = read_sim_map(map_path)
+        except SimMapError as error:
+            raise RegionError(str(error)) from error
+        if sim.map_name != name:
+            raise RegionError(f"{map_path}: holds map {sim.map_name!r}")
+        sources[name] = RegionSource(
+            apply_climbs(sim, ClimbFeatures(ladders=True, surfaces=True)), _read_mesh(mesh_path)
+        )
     return sources
 
 
@@ -211,7 +324,9 @@ __all__ = [
     "Region",
     "RegionError",
     "RegionSource",
+    "export_sources",
     "held_out_maps",
+    "load_exported_sources",
     "load_sources",
     "sample_regions",
 ]
