@@ -57,9 +57,23 @@ The policy sees its own knobs in `Observation.knobs`. Decision noise holds the p
 
 Rewards, the exam and training are not part of it yet.
 
+## Regions of the stock maps
+
+A micro-map has no height, no stairs, no ladders and no cover. `mapgen.sim.regions` samples regions of the stock maps instead. A region is the nav areas within 600 units of walking from one anchor area (at most 24 areas, nearest first), taken from the simulator map as played. It keeps:
+
+- the height of every area centre, so a route climbs and drops;
+- the stairs, drops, jumps and ladders as the edges between areas;
+- `visible`, which areas see each other. Sight is traced through the collision mesh of the map, which includes the collision models of static props. A target behind a prop is out of sight.
+
+`sample_regions(sources, count, seed, holdout=...)` is a function of its seed. A training sample never uses a held-out map. A hold-out sample uses nothing else. The held-out maps are the four that the calibration keeps out of its fit (`calibrate.split` with its seed). `min_height_span` asks for regions that span at least that many units of height. `load_sources(corpus)` reads the thirteen stock maps. Level 1 uses the same sampler.
+
+The environment plays regions when `Level0Config.region_sources` is set. A hit needs the target in sight in the region's `visible` matrix. With `vertical_targets`, the target starts at least 48 units above or below the bot when the region has such an area.
+
+In the trainer, set `corpus` in `config.yaml` to the corpus folder (and `region_count`, default 64). The behaviour-cloning warm-up (steps 1 to `bc_steps`) plays micro-maps. The PPO steps play training regions. The exams play training regions and held-out regions. Without `corpus`, every step plays micro-maps. The run steps do not change, except that the config names the corpus.
+
 ## The level-0 exam
 
-`mapgen.sim.level0exam.run(policy, benchmark=..., warm_start=..., inference_p99_ms=...)` runs the exam of the level-0 stage. Any policy with the environment's signature can sit it. The exam plays the hold-out micro-maps only, with the feature switches of the stage's training configuration. It plays four skill settings. Low, mid and high set every knob to the worst end, the middle and the best end of its training range. Mixed samples the whole range for each agent. Each setting gives the hit rate and the mean path error.
+`mapgen.sim.level0exam.run(policy, benchmark=..., warm_start=..., inference_p99_ms=...)` runs the exam of the level-0 stage. Any policy with the environment's signature can sit it. The exam plays the hold-out micro-maps only (or, when the training configuration has `region_sources`, regions of the held-out stock maps that span at least 64 units of height, with the target above or below the bot), with the feature switches of the stage's training configuration. It plays four skill settings. Low, mid and high set every knob to the worst end, the middle and the best end of its training range. Mixed samples the whole range for each agent. Each setting gives the hit rate and the mean path error.
 
 The stage passes when all of these are true:
 

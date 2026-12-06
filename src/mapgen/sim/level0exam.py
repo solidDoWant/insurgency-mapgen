@@ -2,11 +2,12 @@
 
 Any policy with the environment's signature (`policy(obs, key) -> action`) can sit the exam: the
 scripted controller, the warm-start checkpoint or a trained checkpoint. The exam plays the hold-out
-micro-maps only, with the feature switches of the stage's training (`Level0Config.stage`), at four
-skill settings: low, mid and high pin every knob to the worst end, the middle and the best end of its
-training range, and mixed samples the whole range per agent. Each setting is scored on the hit rate
-(on moving targets, counting only the steps after the agent's reaction time) and the mean
-path-following error.
+micro-maps only (or, when the training configuration has region sources, regions of the held-out stock
+maps that span some height, with targets above and below the bot), with the feature switches of the
+stage's training (`Level0Config.stage`), at four skill settings: low, mid and high pin every knob to
+the worst end, the middle and the best end of its training range, and mixed samples the whole range per
+agent. Each setting is scored on the hit rate (on moving targets, counting only the steps after the
+agent's reaction time) and the mean path-following error.
 
 The stage shows learning when, at every setting, the policy beats the warm-start checkpoint and is at
 least as good as the frozen scripted benchmark on both measures; its results are monotone (higher
@@ -37,6 +38,9 @@ ORDERED_SETTINGS: Final = ("low", "mid", "high")
 SETTINGS: Final = (*ORDERED_SETTINGS, "mixed")
 EXAM_SEED: Final = 20260
 DEFAULT_BATCH: Final = 64
+# On regions of the held-out stock maps, each region spans at least this much height, and the target
+# stands above or below the bot when the region allows it.
+EXAM_HEIGHT_SPAN: Final = 64.0
 
 
 class ExamError(ValueError):
@@ -61,7 +65,10 @@ def exam_config(training: Level0Config, setting: str, batch: int = DEFAULT_BATCH
     ranges = dict(training.knob_ranges)
     if setting != "mixed":
         ranges = {name: (_pinned(setting, lo, hi),) * 2 for name, (lo, hi) in ranges.items()}
-    return replace(training, holdout=True, batch=batch, knob_ranges=ranges)
+    config = replace(training, holdout=True, batch=batch, knob_ranges=ranges)
+    if config.region_sources is not None:
+        config = replace(config, vertical_targets=True, min_height_span=max(config.min_height_span, EXAM_HEIGHT_SPAN))
+    return config
 
 
 def _play(policy: Policy, config: Level0Config, seed: int) -> dict[str, float]:
