@@ -15,15 +15,21 @@ plateaued; and `step_cap`, the most training steps it may take.
 
 Level 0 is five ordered sub-stages: movement, aim, move-and-shoot, positional primitives and grenades. A
 sub-stage is declared here before its environment exists; the trainer stops before a stage that has none.
+
+Level 1 is three stages: one against one, many against many, and many against many with respawns. Their metrics
+and rules come with the level-1 exam, so they declare none yet.
 """
 
 from __future__ import annotations
 
 import math
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Final, Literal
 
+from mapgen.sim.climbs import ClimbFeatures
+from mapgen.sim.doors import DoorFeatures
+from mapgen.sim.explosive_use import ExplosiveFeatures
 from mapgen.sim.features import CurriculumStage, Features
 
 Direction = Literal["lower", "higher"]
@@ -272,7 +278,48 @@ LEVEL0: Final[tuple[StageDeclaration, ...]] = (
     LEVEL0_GRENADES,
 )
 
-CURRICULUM: Final[tuple[StageDeclaration, ...]] = LEVEL0
+# Level 1 teaches engaging, taking cover, clearing a room and holding an angle on regions of the stock maps, so
+# every level-1 stage has doors, glass, ladders, surfaces, frags, smoke and flash. Objectives and counterattacks
+# belong to level 2, so they stay off. Opening times of doors are given by the caller (they have no built-in value).
+_LEVEL1_FEATURES: Final = Features(
+    respawns=False,
+    counterattacks=False,
+    objectives="none",
+    teammates=False,
+    explosives=ExplosiveFeatures(frag=True, smoke=True, launcher=False),
+    flash=True,
+    doors=DoorFeatures(doors=True, glass_blocks=True),
+    climbs=ClimbFeatures(ladders=True, surfaces=True),
+)
+_LEVEL1_FIELDS: Final = (
+    "position",
+    "aim",
+    "target",
+    "skill",
+    "visible_enemies",
+    "last_seen",
+    "suppression",
+    "policy_value",
+    "policy_top_actions",
+    "policy_entropy",
+)
+
+
+def _level1(name: str, starts_from: str, features: Features) -> StageDeclaration:
+    return StageDeclaration(CurriculumStage(name, features), 1, (), (), _LEVEL1_FIELDS, starts_from=starts_from)
+
+
+LEVEL1_1V1: Final = _level1("level1-1-one-v-one", LEVEL0_GRENADES.name, _LEVEL1_FEATURES)
+LEVEL1_MANY_V_MANY: Final = _level1("level1-2-many-v-many", LEVEL1_1V1.name, replace(_LEVEL1_FEATURES, teammates=True))
+LEVEL1_RESPAWNS: Final = _level1(
+    "level1-3-many-v-many-respawns",
+    LEVEL1_MANY_V_MANY.name,
+    replace(_LEVEL1_FEATURES, teammates=True, respawns=True, loadout_variety=True),
+)
+
+LEVEL1: Final[tuple[StageDeclaration, ...]] = (LEVEL1_1V1, LEVEL1_MANY_V_MANY, LEVEL1_RESPAWNS)
+
+CURRICULUM: Final[tuple[StageDeclaration, ...]] = (*LEVEL0, *LEVEL1)
 
 
 def curriculum_json(stages: tuple[StageDeclaration, ...] = CURRICULUM) -> dict[str, object]:
