@@ -42,7 +42,7 @@ from srctools.vpk import VPK
 
 from mapgen.analyze.output import dumps
 
-SCHEMA_VERSION: Final = 2
+SCHEMA_VERSION: Final = 3
 VPK_NAME: Final = "insurgency_misc_dir.vpk"
 THEATER_DIR: Final = "scripts/theaters/"
 MAX_BASE_DEPTH: Final = 8
@@ -289,7 +289,7 @@ UPGRADE_FIELDS: Final = (
 )
 TEMPLATE_FIELDS: Final = ("team", "buy_order/*", "allowed_items/*")
 # Gear items (``theater/player_gear``): the armour's hit group factors scale the damage the wearer takes.
-GEAR_FIELDS: Final = ("gear_weight", "damagehitgroups/*")
+GEAR_FIELDS: Final = ("gear_weight", "gear_cost", "damagehitgroups/*")
 # The player block (``theater/player_settings``) is one definition, not a section of them.
 PLAYER_SECTION: Final = "player_settings"
 PLAYER_FIELDS: Final = ("health", "speed/*", "suppression/*", "damage/damagehitgroups/*")
@@ -484,6 +484,26 @@ def light_items(theater: Theater) -> list[LightItem]:
     return out
 
 
+SQUAD_TEAMS: Final = ("security", "insurgents")
+
+
+def squads(theater: Theater) -> dict[str, list[list[Sourced]]]:
+    """The squad blocks of each team (``teams/<team>/squads``): for each squad in order, the class template
+    of each slot in order, with its file and key. A team without a squads block gets an empty list."""
+    out: dict[str, list[list[Sourced]]] = {}
+    for team in SQUAD_TEAMS:
+        block = _walk(theater.root, ["teams", team, "squads"])
+        rows: list[list[Sourced]] = []
+        if block is not None and block.value is None:
+            for squad in block.children:
+                if squad.value is not None:
+                    continue
+                slots = [_sourced(slot, True) for slot in squad.children]
+                rows.append([s for s in slots if s is not None])
+        out[team] = rows
+    return out
+
+
 def _source_json(item: Sourced) -> dict[str, object]:
     return {"value": item.value, "file": item.file, "key": item.key}
 
@@ -514,6 +534,9 @@ def report(theater: Theater) -> dict[str, object]:
         "records": {name: list(_iter_records(rows)) for name, rows in sections.items()},
         "player_fields": list(PLAYER_FIELDS),
         "player": next(_iter_records([player])) if player is not None else None,
+        "squads": {
+            team: [[_source_json(slot) for slot in squad] for squad in rows] for team, rows in squads(theater).items()
+        },
         "light_item_fields": list(LIGHT_ITEM_FIELDS),
         "light_items": [
             {"kind": item.kind, "section": item.section, **row}

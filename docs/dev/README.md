@@ -84,11 +84,12 @@ The command merges the `#base` files and the `import` keys the same way as the g
 
 The JSON has these keys:
 
-- `schema_version`: 2. Version 2 added the `sway` block of a weapon, the player block and vector values. A version 1 report has none of them.
+- `schema_version`: 3. Version 2 added the `sway` block of a weapon, the player block and vector values. Version 3 added `gear_cost` to the `player_gear` records and the `squads` block. A version 1 report has none of the version 2 items.
 - `theater`: `file` (the entry file), `sha256` (the hash of the bytes of the entry file), `merged_sha256` (the hash of the merged result in a fixed text form, so that comments and layout do not change it), and `files` (each file that was read, with its hash).
 - `fields`: for each section, the fields that a record of that section can hold. A field that ends in `/*` takes each value of that block, for example the damage curve of an ammo type.
 - `records`: for `weapons`, `ammo`, `explosives`, `weapon_upgrades` and `player_templates`, one record for each definition, in theater order. A record has `name`, `values` (each with `value`, the source `file` and the `key` path in that file), `lists` (the items of `buy_order`, `allowed_items` and `allowed_weapons` as `kind:name`), and `missing` (the fields that the theater does not hold for that definition).
 - `player` (with `player_fields`): one record for the player block, `player_settings`, with its `health` and the numbers of its `speed` and `suppression` blocks. It is `null` when the theater has no player block.
+- `squads`: for `security` and `insurgents`, the squads of `teams/<team>/squads` in order. Each squad is the list of its slots in order, and each slot has `value` (the class template name), `file` and `key`. Slot role names are not kept. A team with no squads block gets an empty list.
 - `light_items` (with `light_item_fields`): the flashlight, laser and night-vision definitions of `weapon_upgrades` and `gear`, found by a name that holds `flashlight`, `laser`, `nightvision` or `nvg`. Each has a `kind` (`flashlight`, `laser` or `night_vision`), its `section`, and a record like the ones above. Its `values` hold every number written in the definition, and `lists` holds the weapons an attachment fits.
 
 A value is a number, a definition name, or a list of two to four numbers for a vector such as `ballistics/spread`. The report holds only numbers, definition names and key paths. It never holds other text from the theater. The report comes from game files. Do not commit it.
@@ -140,3 +141,5 @@ A `service` test sends real builds to the live build service. Agents never set t
 ## Acceptance tests
 
 The checklist for a phase is `docs/acceptance/phase-N.md`. Each scenario names its tests on a `Tests:` line, as pytest node IDs. `make scoreboard` runs those tests and prints which scenarios pass. A scenario whose tests are live shows `live: not run` when `MAPGEN_LIVE_TESTS` is not `1`. It is neither passing nor failing, and the scoreboard prints how many scenarios are in that state. A test name describes the behaviour that the test checks. It never names a scenario number. [`sim-rules.md`](sim-rules.md) describes the engagement model and the checkpoint rules.
+
+`python -m mapgen.sim.class_limits <report> [<out>]` reads a `theater-records` report of the stock theater (schema 3) and writes `src/mapgen/sim/class_limits.json`: for each team, the class template of each squad slot, the `weapon_cost`, `upgrade_cost` and `gear_cost` of each item, and the supply budget (`mp_supply_token_base` and `mp_supply_token_bot_base`, both 120 in `insurgency/cfg/server_checkpoint.cfg`). Each value has its `file` and `key`; the command refuses a value without them. The file holds numbers, names and key paths only. Run it again with a new report when the game updates.
