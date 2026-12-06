@@ -62,7 +62,7 @@ SIM_SLOW_TESTS := tests/sim/test_calibrate.py tests/sim/test_calibrate_fit.py
 SIM_SLOW_1_TESTS := tests/sim/test_calibrate.py
 SIM_SLOW_2_TESTS := tests/sim/test_calibrate_fit.py
 # Half of the other simulator files run in a fourth stage (`sim-2`), so that each stage ends well before its limit.
-SIM_2_TESTS := tests/sim/test_play.py tests/sim/test_play_loop.py tests/sim/test_checkpoint.py tests/sim/test_jax_cache.py
+SIM_2_TESTS := tests/sim/test_play.py tests/sim/test_play_loop.py tests/sim/test_checkpoint.py tests/sim/test_jax_cache.py tests/sim/test_jax_scripted.py tests/sim/test_jax_layered.py tests/sim/test_bench_explosives.py
 # The slow solver property tests run in their own stage (`solve`), in parallel with `unit`.
 SOLVE_TESTS := tests/generate/test_solvers.py tests/generate/test_held_territory.py
 # The whole-pipeline tests and the calibration smoke test run in a master-only stage that runs last (`sim-pipeline`).
