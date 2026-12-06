@@ -2109,7 +2109,7 @@ def _theater_upgrades(arguments: argparse.Namespace) -> int:
 
 def _theater_records(arguments: argparse.Namespace) -> int:
     try:
-        sys.stdout.write(theater.report_json(theater.load_path(arguments.theater)))
+        sys.stdout.write(theater.report_json(theater.load_path(arguments.theater, arguments.mode)))
     except (theater.TheaterError, OSError, ValueError) as error:
         print(f"mapgen: {error}", file=sys.stderr)
         return 1
@@ -2549,6 +2549,11 @@ def _add_theater_records_parser(commands: "argparse._SubParsersAction[argparse.A
         "theater",
         type=Path,
         help="the game's insurgency_misc_dir.vpk, a theater file, or a directory holding default.theater",
+    )
+    parser.add_argument(
+        "--mode",
+        help="read default_<mode>.theater (for example checkpoint) instead of default.theater; "
+        "the squads are defined in the mode theaters",
     )
     parser.set_defaults(handler=_theater_records)
 
