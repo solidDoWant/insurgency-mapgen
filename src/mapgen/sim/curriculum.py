@@ -295,8 +295,40 @@ LEVEL0_POSITIONAL: Final = _level0(
     (*_POSITIONAL_RULES, _RETURN_RULE),
     ("position", "aim", "target"),
 )
-# The exam of the grenade sub-stage comes with its environment; until then it has no metric and no rule.
-LEVEL0_GRENADES: Final = _level0("level0-5-grenades", LEVEL0_POSITIONAL.name, (), (), ("position", "aim"))
+# The grenade sub-stage is examined by the geometry of the throw (`mapgen.sim.grenadeexam`). Its pass rule: on the
+# hold-out maps, for each geometry (open, over, around) the share of throws that go off within 150 units of the
+# target is at most 0.05 below the scripted thrower's, the mean distance of the blast to the target is at most
+# 20 units above it and the mean seconds the grenade lies on the ground before it goes off are at most 0.25 s
+# above it; and the return on the training maps beats the warm start.
+THROW_KINDS: Final = ("open", "over", "around")
+THROW_SUCCESS_MARGIN: Final = 0.05
+THROW_ERROR_MARGIN: Final = 20.0
+THROW_DWELL_MARGIN: Final = 0.25
+_THROW_METRICS: Final = tuple(
+    metric
+    for kind in THROW_KINDS
+    for metric in (
+        StageMetric(f"success_{kind}", f"Throws on target, {kind}", "higher"),
+        StageMetric(f"error_{kind}", f"Landing error, {kind}", "lower", " units"),
+        StageMetric(f"dwell_{kind}", f"Seconds on the ground, {kind}", "lower", " s"),
+    )
+)
+_THROW_RULES: Final = tuple(
+    ExamRule(f"{name}_{kind}", "scripted", margin)
+    for kind in THROW_KINDS
+    for name, margin in (
+        ("success", -THROW_SUCCESS_MARGIN),
+        ("error", -THROW_ERROR_MARGIN),
+        ("dwell", -THROW_DWELL_MARGIN),
+    )
+)
+LEVEL0_GRENADES: Final = _level0(
+    "level0-5-grenades",
+    LEVEL0_POSITIONAL.name,
+    (*_THROW_METRICS, _RETURN),
+    (*_THROW_RULES, _RETURN_RULE),
+    ("position", "aim"),
+)
 
 LEVEL0: Final[tuple[StageDeclaration, ...]] = (
     LEVEL0_MOVEMENT,

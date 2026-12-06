@@ -6,7 +6,7 @@ The policy is a small Flax MLP that reads only the current observation. It gives
 
 Three configurations ship in `trainer/`. `smoke.yaml` is the CPU smoke run of the single stage: on the VM it takes about 40 seconds and plays about 38,000 episodes per minute. `gpu-smoke.yaml` is the GPU smoke run of the level-0 curriculum: movement, then aim, a few minutes on an RTX 4090, with at least two checkpoints and an exam for each stage, and replay records. It sets `continue_after_cap`, so aim starts even when movement does not pass its exam: it checks that the run works, not that the stages pass. `config.yaml` is the full level-0 curriculum run for the RTX 4090. Its comment gives the expected length. `trainer/run.sh` runs any of them.
 
-A config that has `curriculum: level0` runs the level-0 sub-stages in order through the curriculum trainer (see the next section) instead of one stage. Movement takes at most `bc_steps + ppo_iterations` steps and aim takes at most `aim_iterations` and move-and-shoot takes at most `shoot_iterations`; `checkpoint_every` counts steps of one stage. A stage must pass its exam to hand its best checkpoint to the next one, unless `continue_after_cap` is set. The run stops before the first sub-stage that has no environment yet, and says so. `corpus` (or the region files) reaches all three environments. The command prints its process number and writes it to `train.pid` in the run folder. Stop a run with `kill PID`, never with a pattern match on command lines. SIGTERM stops at the next checkpoint.
+A config that has `curriculum: level0` runs the level-0 sub-stages in order through the curriculum trainer (see the next section) instead of one stage. Movement takes at most `bc_steps + ppo_iterations` steps and aim takes at most `aim_iterations`, grenades take at most `grenade_iterations` and move-and-shoot takes at most `shoot_iterations`; `checkpoint_every` counts steps of one stage. A stage must pass its exam to hand its best checkpoint to the next one, unless `continue_after_cap` is set. The run stops before the first sub-stage that has no environment yet, and says so. `corpus` (or the region files) reaches all the environments. The command prints its process number and writes it to `train.pid` in the run folder. Stop a run with `kill PID`, never with a pattern match on command lines. SIGTERM stops at the next checkpoint.
 
 Run the same command again to continue. The folder holds `stages.json` and `exams.json`, so finished stages are kept and a stage that was stopped continues from its last checkpoint. The movement checkpoint holds the optimiser too, so a resumed movement stage gives the same bytes as one run. An aim checkpoint holds the weights only, so a resumed aim stage restarts its optimiser. A sub-stage that gets its environment later is trained by running the command again on the same folder: the run continues from the stage that had no environment, starting from the best checkpoint of the stage before it.
 
@@ -32,7 +32,7 @@ The curriculum definition is `mapgen.sim.curriculum`. Each stage declares its na
 - `plateau_window`: the number of last checkpoints that the hold-out exam must stay inside its spread for (default 4).
 - `step_cap`: the most training steps that the stage can take (default 1,000).
 
-Level 0 is five ordered sub-stages: `level0-1-movement`, `level0-2-aim`, `level0-3-move-and-shoot`, `level0-4-positional-primitives` and `level0-5-grenades`. Each one starts from the best checkpoint of the one before it. The pass rules of movement, aim and move-and-shoot use the path error and the hit rate against the scripted controller, and the return against the warm start. Positional primitives and grenades have no metric and no rule yet. Their exams come with their environments.
+Level 0 is five ordered sub-stages: `level0-1-movement`, `level0-2-aim`, `level0-3-move-and-shoot`, `level0-4-positional-primitives` and `level0-5-grenades`. Each one starts from the best checkpoint of the one before it. The pass rules of movement, aim and move-and-shoot use the path error and the hit rate against the scripted controller, and the return against the warm start. Positional primitives has no metric and no rule yet. Its exam comes with its environment. The grenade sub-stage has its own exam (see "The grenade sub-stage").
 
 `mapgen.sim.curriculum_trainer.CurriculumTrainer` runs the stages in order in one run folder. Each stage trains in an environment, which you give to the trainer by the stage name. No level-0 sub-stage has an environment yet, so a run stops before the first one and says so. A run can start at a named stage from a given checkpoint (`run(start=..., checkpoint=...)`). The step count continues from the step in the checkpoint file name.
 
@@ -195,6 +195,28 @@ The full exam, `positionalexam.run(policy, benchmark=..., warm_start=...)`, play
 - For every kind, the hit rate does not fall from low to mid to high skill.
 
 The curriculum declares the same hit-rate and exposure rules for the trainer. The results are deterministic JSON (`positional_exam`, with a schema version).
+
+## The grenade sub-stage
+
+`mapgen.sim.grenadeenv`, `mapgen.sim.grenadeexam` and `mapgen.sim.grenadestage` are the fifth level-0 sub-stage. `grenadestage.GrenadeEnvironment(train_config)` is its `StageEnvironment`. One episode is one frag throw from one area of a map to the centre of another, 250 to 1100 units away when the map has such a pair. The policy gives the yaw, the pitch, the throw mode (overhand or underhand) and the cook time. Its geometry is one of three, one in three episodes each:
+
+| Geometry | The way to the target |
+|---|---|
+| `open` | Nothing in the way. |
+| `over` | A wall across the whole way, 110 to 230 units high. The grenade must clear it. |
+| `around` | A tall wall in the middle, and a long wall beside the throw line. The grenade must bounce off the side wall to come back behind the tall wall. |
+
+The flight is a time-stepped model. The overhand speed and the fuse are the theater's values. An overhand throw leaves the hand 1.81 s after the press and its fuse starts 1.39 s after the press. An underhand throw leaves after 1.48 s and its fuse starts then. A cook longer than the release time holds the grenade, so it goes off sooner after it leaves the hand. The bounce, roll and wall numbers are estimates until the game measures them (`grenadeenv.py` names them).
+
+The reward counts outcomes only: the share of the blast's damage that reaches the target, less 0.1 for each second the grenade lies on the ground before it goes off. A new policy first clones the scripted throwers (`bc_steps` steps), then trains with a policy gradient (`grenade_iterations` steps at most). The scripted throwers throw a low arc in the open, a high arc over cover, and the arc at the mirror image of the target for the bounce. They never cook. A checkpoint holds the weights only and only this stage's own checkpoints load: the network of the earlier sub-stages is another network.
+
+The stage passes (`level0-5-grenades` in `mapgen.sim.curriculum`) when, for each geometry on the hold-out maps:
+
+- the share of throws that go off within 150 units of the target is at most 0.05 below the scripted thrower's;
+- the mean distance of the blast to the target is at most 20 units above the scripted thrower's;
+- the mean seconds on the ground before the blast are at most 0.25 s above the scripted thrower's;
+
+and the return on the training maps beats the warm start. `grenadeexam.run(policy, benchmark=..., warm_start=...)` is the full exam on the hold-out maps. Its results are deterministic JSON (`grenade_exam`, with a schema version).
 
 ## Light replay records and re-simulation
 
