@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from tests.compile_budget import load_baseline, merge_seconds, over_budget, save_baseline, top_lines
+from tests.compile_budget import load_baseline, merge_counts, merge_seconds, over_budget, save_baseline, top_lines
 
 
 def test_top_lines_list_the_slowest_tests_first_and_stop_at_the_count() -> None:
@@ -19,15 +19,20 @@ def test_merge_adds_the_seconds_of_a_worker() -> None:
 
 def test_budget_allows_exactly_the_limit_and_names_the_test_above_it() -> None:
     baseline = {"a": 5.0, "b": 5.0}
-    assert over_budget({"a": 25.0, "b": 5.0}, baseline, 20.0) == []
-    found = over_budget({"a": 25.1, "b": 5.0}, baseline, 20.0)
+    assert over_budget({"a": 15, "b": 5}, baseline, 10.0) == []
+    found = over_budget({"a": 16, "b": 5}, baseline, 10.0)
     assert len(found) == 1
-    assert found[0].startswith("a added 20.1 s")
+    assert found[0].startswith("a added 11 compiled programs")
 
 
-def test_a_test_missing_from_the_baseline_counts_from_zero() -> None:
-    assert over_budget({"new": 20.5}, {}, 20.0)
-    assert not over_budget({"new": 20.0}, {}, 20.0)
+def test_a_test_missing_from_the_baseline_passes() -> None:
+    assert not over_budget({"new": 500}, {"other": 1.0}, 10.0)
+
+
+def test_merge_counts_adds_the_counts_of_a_worker() -> None:
+    total = {"a": 1}
+    merge_counts(total, {"a": 2, "b": 3})
+    assert total == {"a": 3, "b": 3}
 
 
 def test_baseline_round_trips_and_a_missing_or_broken_file_is_empty(tmp_path: Path) -> None:

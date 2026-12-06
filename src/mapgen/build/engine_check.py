@@ -14,6 +14,8 @@ play at the same time (a lane plays its runs one after the other):
   fire-control test, which needs two puppets.
 - ``grenade``: the grenade steps of each throwable of ``THROWABLES``: the throws, the cancels and the
   drop on death. A death try needs a teammate next to the body, so the run starts two puppets.
+- ``pickup``, on its own round server: the pickup and drop steps (``PICKUP_STEPS``)
+  of ``PICKUP_ITEMS``. A teammate puppet dies with each item, so the run also starts two puppets.
 
 The aim-distance test (``mapgen_puppet_measure_aim_range``) checks the brain's aim rule in the engine.
 The check draws ``AIM_RANGE_SHOTS`` aim offsets for each wall distance of ``AIM_RANGE_DISTANCES`` with
@@ -70,9 +72,9 @@ AIM_RANGE_SHOTS = 60
 # The seed of the drawn offsets: the same plan gives the same offsets, so a check can be repeated.
 AIM_RANGE_SEED = 1041
 TIMESCALE = 4
-# The measurement lanes share the weapons; the aim lane and the grenade lane are fixed work.
+# The measurement lanes share the weapons; the aim, grenade and pickup lanes are fixed work.
 MEASURE_LANES = 2
-LANES = MEASURE_LANES + 2
+LANES = MEASURE_LANES + 3
 # The plugin's limit on mapgen_puppet_measure_weapons.
 MAX_WEAPONS = 8
 # The views of the aim test, ``PITCH YAW`` in degrees: the four yaws, level and 20 degrees up.
@@ -100,8 +102,20 @@ FIRE_THROWABLES = ("weapon_anm14", "weapon_molotov")
 GRENADE_STEPS = ("grenade", "grenade_cancel", "grenade_death")
 # The death tries need a teammate puppet next to the body.
 GRENADE_PUPPETS = 2
+PICKUP_RUN = "pickup"
+PICKUP_STEPS = ("pickup", "pickup_load", "drop_life", "drop_limit")
+# The items a teammate drops on death for the puppet to pick up (a firearm of the held weapon's slot, one
+# of the same class and a throwable), the weapon the puppet holds, and the firearms whose magazines a load
+# try carries into the held weapon: the same firearm, another with the same ammo, and one with other ammo.
+PICKUP_ITEMS = ("weapon_m4a1", "weapon_m67", "weapon_ump45")
+PICKUP_HELD = "weapon_m4a1"
+# The items whose life on the ground a drop_life try watches, a firearm and a throwable: each watch is long.
+PICKUP_LIFE = ("weapon_m4a1", "weapon_m67")
+PICKUP_CARRIED = ("weapon_m249", "weapon_m4a1", "weapon_ump45")
+# The pickup tries need a teammate puppet to die with the item.
+PICKUP_PUPPETS = 2
 # Every run name a plan can hold; the build service serves only the files of these runs.
-RUN_NAMES = ("measure-1", "measure-2", AIM_RUN, AIM_RANGE_RUN, FIRE_CONTROL_RUN, GRENADE_RUN)
+RUN_NAMES = ("measure-1", "measure-2", AIM_RUN, AIM_RANGE_RUN, FIRE_CONTROL_RUN, GRENADE_RUN, PICKUP_RUN)
 # The plugin's last line of every run, the fire-control test's included, whether it passed or failed.
 MEASURE_END = "mapgen_puppet measure_done "
 # The line the plugin writes when a step ends, whatever its status.
@@ -150,8 +164,11 @@ AIM_SECONDS = 131
 # Not yet measured: 5 walls of 60 shots half a game second apart, with reloads and settles.
 AIM_RANGE_SECONDS = 60
 FIRE_CONTROL_SECONDS = 71
-# Not yet measured: 13 tries for each throwable, each a settle, a hold and up to a fuse or a watch.
-GRENADE_SECONDS = 180
+# Measured: the play of the grenade run on a build-service engine check.
+GRENADE_SECONDS = 241
+# Measured: the play of the pickup steps alone on a build-service round server (15 pickups and 6 loads,
+# 2 drop_life tries of a 120 game-second watch, one drop_limit try).
+PICKUP_SECONDS = 188
 
 
 # A theater name is the stem of a file under scripts/theaters; it is also a server console argument.
@@ -346,7 +363,22 @@ def plan(weapons: Mapping[str, str], slots: Mapping[str, tuple[int, int]] | None
             ("mapgen_puppet_measure_fire", ",".join(FIRE_THROWABLES)),
         ),
     )
+    pickup = EngineRun(
+        name=PICKUP_RUN,
+        puppets=PICKUP_PUPPETS,
+        convars=(
+            ("mapgen_puppet_measure", "1"),
+            ("mapgen_puppet_measure_steps", ",".join(PICKUP_STEPS)),
+            ("mapgen_puppet_measure_pickup", ",".join(PICKUP_ITEMS)),
+            ("mapgen_puppet_measure_pickup_held", PICKUP_HELD),
+            ("mapgen_puppet_measure_pickup_life", ",".join(PICKUP_LIFE)),
+            ("mapgen_puppet_measure_pickup_carried", ",".join(PICKUP_CARRIED)),
+        ),
+    )
+    # The pickup run has its own round server: after the grenade run it would make that lane the
+    # longest of the check by far.
     lanes.append([grenade])
+    lanes.append([pickup])
     return lanes
 
 
@@ -364,6 +396,8 @@ def planned_seconds(lane: Sequence[EngineRun], weapons: Mapping[str, str]) -> fl
             total += FIRE_CONTROL_SECONDS
         elif run.name == GRENADE_RUN:
             total += GRENADE_SECONDS
+        elif run.name == PICKUP_RUN:
+            total += PICKUP_SECONDS
         else:
             steps = convars["mapgen_puppet_measure_steps"].split(",")
             total += sum(STEP_COST_SECONDS[step] for step in steps if step not in WEAPON_STEPS)
