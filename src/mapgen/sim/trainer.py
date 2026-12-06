@@ -165,6 +165,7 @@ class TrainConfig(BaseModel):
     # `continue_after_cap` lets a stage that hit its step cap without passing hand its best checkpoint to the next.
     curriculum: Literal["level0"] | None = None
     aim_iterations: int = Field(default=100, ge=1)
+    grenade_iterations: int = Field(default=100, ge=1)
     shoot_iterations: int = Field(default=100, ge=1)
     continue_after_cap: bool = False
 
