@@ -214,14 +214,20 @@ class RunProgress:
 
     step: str | None = None
     last_line: str | None = None
+    # Clock readings of the plugin's first line and of the last step line.
+    first_at: float | None = None
+    last_step_at: float | None = None
 
-    def read(self, line: str) -> bool:
-        """Note ``line``; whether it ends a step."""
+    def read(self, line: str, now: float = 0.0) -> bool:
+        """Note ``line``, read at clock reading ``now``; whether it ends a step."""
         if PLUGIN_LINE not in line:
             return False
         self.last_line = line
+        if self.first_at is None:
+            self.first_at = now
         if STEP_END not in line:
             return False
+        self.last_step_at = now
         fields = dict(part.split("=", 1) for part in line.split(STEP_END, 1)[1].split() if "=" in part)
         self.step = f"{fields.get('name', '?')} weapon={fields.get('weapon', '?')} status={fields.get('status', '?')}"
         return True
