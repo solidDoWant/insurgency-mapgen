@@ -27,7 +27,7 @@ from temporalio.testing import ActivityEnvironment
 from mapgen.build import activities as act
 from mapgen.build import playtest as pt
 from mapgen.build import theater as th
-from mapgen.build.activities import BuildActivities, WorkerPaths, map_result
+from mapgen.build.activities import BuildActivities, WorkerPaths, _process_peak_mib, map_result
 from mapgen.build.compile_log import read_compile_log
 from mapgen.build.models import (
     BuildSummary,
@@ -1771,8 +1771,14 @@ def test_baseline_records_the_peak_memory_of_each_round_server_and_of_the_pod(tm
     req.rounds = 2
     result: PlaytestResult = run(acts.baseline, req)
     assert sorted(result.server_peak_rss_mib) == ["server-logs", "server-logs-2"]
-    assert all(isinstance(v, float) and v > 0 for v in result.server_peak_rss_mib.values())
+    # The stand-in may be read before it has loaded its interpreter, so only the type is fixed here.
+    assert all(isinstance(v, float) and v >= 0 for v in result.server_peak_rss_mib.values())
     assert result.pod_peak_rss_mib == 1536.0
+
+
+def test_process_peak_memory_reads_the_kernel_high_water_mark_of_a_live_process() -> None:
+    assert (_process_peak_mib(os.getpid()) or 0) > 1
+    assert _process_peak_mib(2**22 + 1) is None
 
 
 def test_failed_baseline_carries_the_peaks_in_its_error_result(tmp_path: Path) -> None:
@@ -1789,7 +1795,7 @@ def test_failed_baseline_carries_the_peaks_in_its_error_result(tmp_path: Path) -
     assert caught.value.type == "bot_round_failed"
     details = caught.value.details[0]
     assert list(details["server_peak_rss_mib"]) == ["server-logs"]
-    assert details["server_peak_rss_mib"]["server-logs"] > 0
+    assert details["server_peak_rss_mib"]["server-logs"] >= 0
     assert details["pod_peak_rss_mib"] == 1024.0
 
 
