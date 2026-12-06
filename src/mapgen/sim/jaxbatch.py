@@ -1396,6 +1396,10 @@ class JaxCheckpointRules:
         own = {**own, "waves": waves, "log_tick": log_tick, "log_side": log_side, "log_count": log_count}
         return batch.place_round(core, mask, area), own
 
+    def zones(self) -> np.ndarray[Any, np.dtype[np.bool_]]:
+        """Which areas (by index, padded as the batch pads them) are in the objective zone of each stage (S x N)."""
+        return np.asarray(self._zone)
+
     def document(self, batch: JaxBatch) -> dict[str, object]:
         """The rule results of each round as plain JSON values (the `sim_checkpoint` schema)."""
         own = batch.hook_state[batch.hooks.index(self)]
@@ -1520,7 +1524,11 @@ class JaxEngagement:
         self._ready_at = jnp.asarray([r - TICK / 2 for r in reactions], f)
         self._team = jnp.asarray(batch.team)
         rounds = batch.alive.shape[0]
-        own: State = {"visible_for": np.zeros((rounds, count, count), dtype=np.float32)}
+        own: State = {
+            "visible_for": np.zeros((rounds, count, count), dtype=np.float32),
+            # The enemies each agent's gunfire has killed, so a commander can credit a group for its members' kills.
+            "kills": np.zeros((rounds, count), dtype=np.int32),
+        }
         if self.guns is not None and self._guns is not None:
             own.update({_GUN + k: v for k, v in gun_state(self.guns, self._guns, rounds, racking=self.racking).items()})
         return own
@@ -1537,6 +1545,7 @@ class JaxEngagement:
         target = jnp.where(self._crouch_only[core["area_index"]], self._crouch_target, self._target)
         rate = self._rate * self._shooter * target[nearest] / (1 + (d / self._half) ** 2)
         after: State = {"visible_for": visible_for}
+        count = len(self.weapons)
         if self._guns is None:
             exposure = jnp.full(len(self.weapons), TICK, jnp.float32)
         else:
@@ -1571,8 +1580,11 @@ class JaxEngagement:
         chance = jnp.where(has, 1 - jnp.exp(-rate * exposure), 0.0)
         shot = has & (jax.random.uniform(key, (len(self.weapons),)) < chance) & ~core["round_over"]
         hits = jnp.zeros(len(self.weapons), bool).at[nearest].max(shot)
+        direct = shot[:, None] & (jnp.arange(count)[None, :] == nearest[:, None])
         if self._guns is None:
-            return {**core, "alive": core["alive"] & ~hits}, after
+            alive = core["alive"] & ~hits
+            after["kills"] = own["kills"] + self._kills_of(direct, core["alive"], alive)
+            return {**core, "alive": alive}, after
         fired = has & ~core["round_over"]
         stray, mates = self._stray(
             core,
@@ -1586,14 +1598,27 @@ class JaxEngagement:
             exposure=exposure,
             rounds=jnp.where(fired, guns["shots"], 0),
         )
-        stray = (fired[:, None] & stray).any(axis=0)
+        strays = fired[:, None] & stray
+        stray = strays.any(axis=0)
         mates = (fired[:, None] & mates).any(axis=0)
         killed = (mates & core["alive"]).sum().astype(jnp.int32)
+        alive = core["alive"] & ~hits & ~stray & ~mates
+        after["kills"] = own["kills"] + self._kills_of(direct | (fired[:, None] & strays), core["alive"], alive)
         return {
             **core,
-            "alive": core["alive"] & ~hits & ~stray & ~mates,
+            "alive": alive,
             "friendly_kills": core["friendly_kills"] + killed,
         }, after
+
+    def _kills_of(self, reached: Any, before: Any, after: Any) -> Any:
+        """The enemies each shooter killed this tick (A): `reached` (S x J) is who each shooter's rounds hit. An
+        agent killed by several shooters counts for the lowest-numbered one; a teammate's death counts for none."""
+        enemy = self._team[:, None] != self._team[None, :]
+        credited = reached & enemy
+        killer = jnp.argmax(credited, axis=0)
+        died = before & ~after & credited.any(axis=0)
+        mine = killer[None, :] == jnp.arange(reached.shape[0])[:, None]
+        return (mine & died[None, :]).sum(axis=1).astype(jnp.int32)
 
     def _stray(
         self,
