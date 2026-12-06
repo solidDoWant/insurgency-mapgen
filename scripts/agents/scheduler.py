@@ -593,6 +593,17 @@ def leaves_steps_undone(body: str) -> bool:
     return not (NOTHING_RE.fullmatch(section) or NOTHING_THEN_NOTE_RE.match(section))
 
 
+def has_operator_step(body: str) -> bool:
+    """True when the body has an `## After merge (operator)` section with at least one item (not empty, not `Nothing`)."""
+    for m in AFTER_MERGE_RE.finditer(body or ""):
+        rest = body[m.end():]
+        nxt = NEXT_HEADING_RE.search(rest)
+        section = rest[:nxt.start()] if nxt else rest
+        if section.strip() and not NOTHING_RE.fullmatch(section):
+            return True
+    return False
+
+
 def closes_issue_needing_operator(pr) -> bool:
     """True when the PR has a non-empty `## After merge (operator)` section and would still close an issue:
     GitHub lists a closing reference (a linked branch, or a closing keyword it accepts in the body). Only GitHub's
@@ -2119,7 +2130,7 @@ class Scheduler:
 
     def refs_merge_triggers(self, snap: Snapshot) -> None:
         """A PR that referenced an issue without closing it has merged: the issue stays open, so the planner must ask
-        the operator for the check. The PRs seen open last poll are kept in state; one that vanished is looked up."""
+        the operator for the check. Only PRs with an operator step are tracked. The PRs seen open last poll are kept in state; one that vanished is looked up."""
         p = self.state["planner"]
         tracked = p.get("open_prs", {})
         for pr_s, issues in sorted(tracked.items(), key=lambda kv: int(kv[0])):
@@ -2130,7 +2141,7 @@ class Scheduler:
                 for n in open_refs:
                     self.planner_reason(f"PR #{pr_s} merged with Refs #{n}: ask the operator for the check")
         p["open_prs"] = {str(pr.number): refs_only_issues(pr.body) for pr in snap.prs.values()
-                         if refs_only_issues(pr.body)}
+                         if refs_only_issues(pr.body) and has_operator_step(pr.body)}
 
     def planner_job(self, reasons: list) -> Job:
         status = self.status_text(brief=True)
