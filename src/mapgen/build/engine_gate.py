@@ -130,6 +130,9 @@ def _run_phase_lines(run: Mapping[str, object]) -> list[str]:
             f"phase run {run.get('name')}: {lead:.1f} s from the start commands to the plugin's first line, "
             f"{tail:.1f} s from the last step to the end"
         )
+    stop = run.get("stop_seconds")
+    if isinstance(stop, int | float):
+        lines.append(f"phase run {run.get('name')}: {stop:.1f} s from the end of the run until the server is gone")
     steps = run.get("step_seconds")
     for step, game_seconds in sorted(steps.items()) if isinstance(steps, dict) else []:
         if isinstance(game_seconds, int | float):

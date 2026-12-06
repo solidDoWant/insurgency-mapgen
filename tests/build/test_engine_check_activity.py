@@ -79,9 +79,14 @@ SERVER = """
             for line in what:
                 if line.startswith("sleep:"):
                     time.sleep(float(line[len("sleep:") :]))
+                elif line.startswith("quit_sleep:"):
+                    pass
                 elif echo or not line.startswith("L "):
                     print(line, flush=True)
         if command == "quit":
+            for line in what if isinstance(what, list) else []:
+                if line.startswith("quit_sleep:"):
+                    time.sleep(float(line[len("quit_sleep:") :]))
             break
 """
 
@@ -583,3 +588,13 @@ def test_the_result_gives_the_seconds_before_the_first_server_and_after_the_last
     # The stand-in spcomp takes 0.3 s and belongs to the setup.
     assert result.setup_seconds >= 0.3
     assert result.finish_seconds >= 0.0
+
+
+def test_a_run_gives_the_seconds_the_server_takes_to_go_after_the_run_ends(tmp_path: Path) -> None:
+    runs = {**RUNS, "measure-1": [*RUNS["measure-1"], "quit_sleep:0.8"]}
+    acts, _ = _setup(tmp_path, runs)
+    result = _check(acts)
+    slow = next(run for run in result.runs if run.name == "measure-1")
+    quick = next(run for run in result.runs if run.name == "measure-2")
+    assert 0.8 <= slow.stop_seconds < 1.6
+    assert quick.stop_seconds < 0.5

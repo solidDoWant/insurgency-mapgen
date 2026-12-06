@@ -1117,6 +1117,7 @@ def test_an_engine_check_is_stored_started_and_serves_its_results_but_not_the_ma
                     "start_seconds": 0.0,
                     "lead_seconds": 0.0,
                     "tail_seconds": 0.0,
+                    "stop_seconds": 0.0,
                     "step_seconds": {},
                 }
             ]

@@ -606,6 +606,8 @@ class EngineRunResult:
     lead_seconds: float = 0.0
     # Wall seconds from the last step line (the start commands, without a step) to the end of the run.
     tail_seconds: float = 0.0
+    # Wall seconds from the plugin's last line until the server process is gone (``quit``, then a stop).
+    stop_seconds: float = 0.0
     # Game seconds of each measurement step, ``"name weapon"`` to seconds, from the log stamps.
     step_seconds: dict[str, float] = field(default_factory=dict)
 

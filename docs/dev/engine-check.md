@@ -114,11 +114,21 @@ The stage fails in these cases:
 - The service did not run the plugin of the branch: `plugin` is not `tar`, or `plugin_sha256` is not the hash of the source in the branch.
 - A golden value fails, as in "Read the report". The log gives one line for each value, and a line with `FAIL` for each one that fails.
 
-The log shows the seconds after submit at each state change (queue time is the time before `running`). Then it shows the seconds of each phase from `summary.json`: the fixture compile, the plugin compile, and for each run the server start, the play and the total. The runs on different round servers play at the same time, so their times do not add up. For each run it also shows the seconds from the start commands to the plugin's first line and from the last step to the end of the run. These two times are the part of a run that no step covers. The setup and finish lines give the time of the service's activity before the first and after the last round server. Last, it shows the download time.
+The log shows the seconds after submit at each state change (queue time is the time before `running`). Then it shows the seconds of each phase from `summary.json`: the fixture compile, the plugin compile, and for each run the server start, the play and the total. The runs on different round servers play at the same time, so their times do not add up. For each run it also shows the seconds from the start commands to the plugin's first line and from the last step to the end of the run. The `stop` line gives the seconds from the end of the run until the server process is gone. Last, it shows the download time.
 
 The log also gives the build id and the URL of its files. Download `report.json` and the run logs from there with the token (see [build-gateway.md](build-gateway.md)). The last log line gives the time of the stage.
 
 The stage tests the plugin source, the fixture and the golden values of the branch. It does not test a change to the Python code of the build worker, for example `engine_check.py`, `measure.py` or `aim.py`, or to the builder image. The service always runs the deployed worker. Such a change shows in the check only after its merge and deploy.
+
+## Where the time goes
+
+One real check on a builder with these lines (total 404 s from submit to the end; the fixture was cached):
+
+- The service started the work at once: the queue time was 0 s, the setup before the first server was 0.9 s and the finish after the last server was 0.2 s.
+- Each run took 6 to 9 s from the server start to the start commands. Then the plugin wrote its first line at once, and its `measure_done` line came at once after the last step. So the lead and tail times are about 0 s. The steps do cover the play time.
+- After the last line, the worker sends `quit` and waits. In 6 of 7 runs the server was still there after 30 s, and the worker stopped it. This took 60.5 s in each of the 6 runs. The seventh run took 12.7 s. This is the time that no step covers.
+- The lane with `fire-control` and `pickup` took 274 s: 78.6 s and 195.6 s. Of each run, 60.5 s was the stop. So 121 s of the 274 s is the wait for a server to go.
+- The rest of the 404 s, about 130 s, is outside the activity. The summary cannot show it. It is the time between the submit and the start of the activity, and after the end of the activity until the service says `succeeded`. Only the state lines of the log with their times can show it.
 
 ## Run the check on a log
 
