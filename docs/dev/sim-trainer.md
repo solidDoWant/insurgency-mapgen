@@ -20,6 +20,12 @@ The trainer prints the episodes per minute to standard error. The rate depends o
 
 A run is a function of the seed and the step. Run the command again to resume from the last checkpoint: the result is the same as an uninterrupted run. SIGTERM stops with a checkpoint first. A different config in an existing run folder is refused.
 
+## Reload and throw orders in the batch core
+
+`TeamOrders` has three optional fields: `reload`, `throw_kind` (an index into `KINDS`, or -1) and `throw_area` (a nav area id, or -1). A policy that sets them is a learned policy. `mapgen.sim.jaxmotor.command(intents, requests=True)` fills them from the level-0 intents. A policy that leaves them `None` is scripted: its guns keep the automatic tactical reload, and its throws come from the explosive command table.
+
+`JaxPolicies` publishes the requests of the last decision step in the core state. `JaxEngagement` passes a reload request to the gun, which starts the reload only if the gun is idle and a reload can add rounds. `JaxExplosives(..., policy_throws=True)` gives each agent one command slot for its throws. A throw does nothing if the agent holds none of that kind, if the area is not on the map, or if the agent's last throw is still in the air. Put `JaxPolicies` before `JaxExplosives` in the hook list.
+
 ## The level-0 training environment
 
 `mapgen.sim.level0env` is the environment of the level-0 curriculum stage. The stage teaches movement and aim. The trainer and the exam use the same pair of functions. `reset(key, config)` starts a batch of episodes. `step(state, action)` plays one step of 0.1 game seconds. `scripted_policy(obs, key)` is the scripted level-0 controller, with the same signature as a learned policy. `rollout` plays whole episodes, and `scores` gives the mean path error and the hit rate.

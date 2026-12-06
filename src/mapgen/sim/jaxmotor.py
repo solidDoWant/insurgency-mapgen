@@ -100,13 +100,21 @@ def allowed_throws(intents: IntentArrays, counts: Any) -> IntentArrays:
     )
 
 
-def command(intents: IntentArrays) -> TeamOrders:
-    """Level 0's command for a team's intents: the move, stance, aim and fire pass through."""
+def command(intents: IntentArrays, *, requests: bool = False) -> TeamOrders:
+    """Level 0's command for a team's intents: the move, stance, aim and fire pass through. With `requests`
+    the reload and throw intents pass through too, which marks the team as one that asks for its reloads;
+    without it they stay `None` and the guns reload on their own."""
+    extra = (
+        {"reload": intents.reload, "throw_kind": intents.throw_kind, "throw_area": intents.throw_area}
+        if requests
+        else {}
+    )
     return TeamOrders(
         move_area=intents.move_to.astype(jnp.int32),
         stance=jnp.where(intents.crouch, _CROUCH, 0).astype(jnp.int32),
         aim_agent=intents.aim_at.astype(jnp.int32),
         fire=intents.fire,
+        **extra,
     )
 
 
