@@ -1,0 +1,27 @@
+{
+ "current": "level1-skill-choice",
+ "eta_seconds": 5400,
+ "schema": 1,
+ "stages": {
+  "level0-movement-aim": {
+   "checkpoint": 1500,
+   "duration_seconds": 5400,
+   "margin": 0.12,
+   "started": "2026-12-01T08:00:00Z",
+   "state": "passed"
+  },
+  "level0-moving-targets": {
+   "checkpoint": 3000,
+   "duration_seconds": 7200,
+   "margin": -0.07,
+   "started": "2026-12-01T09:30:00Z",
+   "state": "failed"
+  },
+  "level1-skill-choice": {
+   "duration_seconds": 6000,
+   "started": "2026-12-01T11:30:00Z",
+   "state": "training"
+  }
+ },
+ "step": 5000
+}

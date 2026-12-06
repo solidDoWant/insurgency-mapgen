@@ -1597,6 +1597,14 @@ def _sim_dashboard(arguments: argparse.Namespace) -> int:
     from mapgen.report import dashboard  # noqa: PLC0415
 
     try:
+        if arguments.site:
+            from mapgen.report import site  # noqa: PLC0415
+
+            if arguments.out is None:
+                raise dashboard.DashboardError("--site needs --out, the folder to write")
+            for path in site.write_site(arguments.run_dir, arguments.out):
+                print(path)
+            return 0
         print(dashboard.write_dashboard(arguments.run_dir, arguments.out))
     except (dashboard.DashboardError, *INPUT_ERRORS, OSError) as error:
         print(f"mapgen: {error}", file=sys.stderr)
@@ -1639,7 +1647,12 @@ def _add_dashboard_parser(sim_commands: "argparse._SubParsersAction[argparse.Arg
         ),
     )
     parser.add_argument("run_dir", type=Path, help="the training run folder")
-    parser.add_argument("--out", type=Path, default=None, help="the HTML file to write")
+    parser.add_argument("--out", type=Path, default=None, help="the HTML file to write (with --site: the folder)")
+    parser.add_argument(
+        "--site",
+        action="store_true",
+        help="write the multi-page curriculum site (overview, one page per stage, checkpoints, run info) into --out",
+    )
     parser.set_defaults(handler=_sim_dashboard)
 
 

@@ -1,0 +1,54 @@
+:root {
+  --bg: #fafafa; --panel: #fff; --ink: #1f2933; --muted: #5f6b7a; --line: #d5dae1; --grid: #e6e9ee;
+  --c-train: #0072b2; --c-hold: #c24e00; --c-bench: #5f6b7a; --c-warm: #a8478a; --c-pass: #00805f; --c-bad: #b3261e;
+  --c-warn: #8a6100; --c-note: #3a5a9b;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #14181d; --panel: #1c2128; --ink: #e6e9ee; --muted: #9aa5b3; --line: #343c47; --grid: #2a313b;
+    --c-train: #56b4e9; --c-hold: #f0a35e; --c-bench: #9aa5b3; --c-warm: #d99cc4; --c-pass: #4cc9a0; --c-bad: #ff8a80;
+    --c-warn: #e0b64a; --c-note: #8fb0f0;
+  }
+}
+body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 system-ui, sans-serif; }
+header.top { background: var(--panel); border-bottom: 1px solid var(--line); padding: 0.6rem 1.5rem; }
+nav a { margin-right: 1.2rem; color: var(--ink); text-decoration: none; padding-bottom: 2px; }
+nav a[aria-current] { border-bottom: 3px solid var(--c-train); font-weight: 600; }
+main { padding: 1rem 1.5rem 3rem; max-width: 1200px; }
+h1 { font-size: 1.4rem; margin: 0.2rem 0 0.6rem; } h2 { font-size: 1.1rem; margin: 1.6rem 0 0.4rem; }
+.muted { color: var(--muted); }
+.level { margin: 1rem 0; } .level h3 { font-size: 0.95rem; color: var(--muted); margin: 0 0 0.3rem; }
+.stages { display: flex; gap: 0.6rem; flex-wrap: wrap; }
+.stage { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 0.6rem 0.8rem; min-width: 190px; flex: 1 1 190px; max-width: 280px; }
+.stage.current { border: 2px solid var(--c-train); }
+.stage a { color: var(--ink); font-weight: 600; }
+.badge { font-size: 0.8rem; font-weight: 600; }
+.badge.passed { color: var(--c-pass); } .badge.failed { color: var(--c-bad); } .badge.training { color: var(--c-train); }
+.badge.pending { color: var(--c-warn); } .badge.not-started { color: var(--muted); }
+.alert { border-left: 4px solid var(--c-warn); background: var(--panel); padding: 0.4rem 0.8rem; margin: 0.4rem 0; }
+.alert.bad { border-color: var(--c-bad); }
+.charts { display: grid; grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)); gap: 1rem; }
+figure.chart { margin: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 0.6rem; }
+figure.chart figcaption { font-weight: 600; margin-bottom: 0.3rem; }
+svg { max-width: 100%; height: auto; } svg text { fill: var(--ink); font: 11px system-ui, sans-serif; }
+svg .grid { stroke: var(--grid); } svg .axis { stroke: var(--line); }
+.s-train { stroke: var(--c-train); fill: none; stroke-width: 2; } .s-hold { stroke: var(--c-hold); fill: none; stroke-width: 2; }
+.s-bench, .s-warm, .s-thr { fill: none; stroke-width: 1.5; stroke-dasharray: 5 3; }
+.s-bench { stroke: var(--c-bench); } .s-warm { stroke: var(--c-warm); } .s-thr { stroke: var(--c-pass); }
+.m-train { fill: var(--c-train); } .m-hold { fill: var(--c-hold); stroke: var(--panel); stroke-width: 2; }
+.m-bad { fill: var(--c-bad); } .bar { fill: var(--c-train); } .bar.weak { fill: var(--c-hold); }
+.legend { font-size: 0.85rem; margin-top: 0.2rem; } .legend span { margin-right: 0.9rem; }
+.sw { display: inline-block; width: 18px; border-top: 3px solid; vertical-align: middle; margin-right: 4px; }
+.sw.train { border-color: var(--c-train); } .sw.hold { border-color: var(--c-hold); border-top-style: double; }
+.sw.bench { border-color: var(--c-bench); border-top-style: dashed; } .sw.warm { border-color: var(--c-warm); border-top-style: dashed; }
+.sw.thr { border-color: var(--c-pass); border-top-style: dashed; }
+table { border-collapse: collapse; margin: 0.4rem 0; } td, th { border: 1px solid var(--line); padding: 0.2rem 0.6rem; text-align: left; }
+.ok { color: var(--c-pass); } .no { color: var(--c-bad); }
+.ckpts { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 0.8rem; }
+.ckpt { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 0.6rem; }
+.ckpt.regression { border: 2px solid var(--c-bad); } .ckpt.hidden { display: none; }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 0.6rem 0.9rem; margin: 0.6rem 0; }
+.panel dl { display: grid; grid-template-columns: max-content 1fr; gap: 0.1rem 1rem; margin: 0; }
+.panel dt { color: var(--muted); } .panel dd { margin: 0; }
+.note { border: 1px dashed var(--c-warn); padding: 0.5rem 0.8rem; margin: 0.6rem 0; background: var(--panel); }
+.mock { font-size: 0.85rem; color: var(--muted); }

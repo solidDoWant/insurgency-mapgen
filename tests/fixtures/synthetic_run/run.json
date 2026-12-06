@@ -1,0 +1,5 @@
+{
+ "commit": "0123456789abcdef0123456789abcdef01234567",
+ "device": "synthetic gpu (made-up)",
+ "resume_command": "trainer resume tests/fixtures/synthetic_run"
+}

@@ -19,3 +19,44 @@ The page is the same bytes for the same folder. All text from the folder is esca
 ## Replay videos of the exam
 
 `mapgen sim exam-replays RUN_DIR` draws each `replays/step-N.json` (the exam trajectories the trainer writes) as `replays/step-N.gif`. It shows the first four exam scenarios one after the other, top-down: the agent, its aim direction, the target, and the aim line while the agent is on the target (a hit). It uses the renderer of `mapgen sim render`. It reads only the run folder and writes only its `replays/` folder. The video is a GIF because Pillow writes the same bytes for the same trajectories; run the command again after new checkpoints, then write the page again.
+
+## The curriculum site
+
+`mapgen sim dashboard RUN_DIR --site --out SITE_DIR` writes a static site of several pages instead of the single page. It needs no server, no CDN and no network. The small script `site.js` only drives the checkpoint compare mode. The same folder gives the same bytes. Build the preview from the synthetic run:
+
+```
+mapgen sim dashboard tests/fixtures/synthetic_run --site --out /tmp/preview
+```
+
+`tests/fixtures/synthetic_run/make.py` writes that folder (made-up numbers, no game content). Run it again after a change to the formats, and commit the result.
+
+| Page | Question it answers |
+| --- | --- |
+| `index.html` | Where is the run? Stages in order, grouped by level, with state, start, duration, passing checkpoint and margin. Stage k of n, the step, the ETA, a regression alert and a stalled-metric alert. |
+| `stage-NAME.html` | Is it still learning? Did this stage pass, and by how much? Is the hold-out score close to the training score? Which skill settings are weak? Links to the replays. |
+| `checkpoints.html` | Which checkpoint is good? All exams on training and hold-out maps, regressions marked, compare two or more. |
+| `episode-STEP-K.html` | The replay inspector mock-up (see below). |
+| `run.html` | Config, commit, device, rate history, resume command. |
+
+### Where the stages come from
+
+`src/mapgen/sim/curriculum.py` holds the curriculum definition. Each stage declares its `level`, its `metrics` (key, label and which direction is better), its pass `rules` and the inspector `fields` it carries. A rule compares one metric of the policy with the scripted benchmark, the warm start (the first exam of the stage) or a fixed value, with a margin; the stage passes when every rule holds. The trainer writes the definition to `curriculum.json` in the run folder; without that file the page uses the code. A new stage appears on the site with no dashboard change, and a stage page shows only the metrics that stage declares.
+
+Other files the site reads, all optional:
+
+| Path | Content |
+| --- | --- |
+| `curriculum.json` | The stages as above. |
+| `stages.json` | `current`, `step`, `eta_seconds` and, per stage, `state` (`training`, `exam pending`, `passed`, `failed`; a stage not listed has not started), `started`, `duration_seconds`, `checkpoint` and `margin`. |
+| `exams.json` | The trainer's exams. Each entry may add `stage`, `elo` and `skills` (the main metric for each skill setting). |
+| `run.json` | `commit`, `device` and `resume_command`. |
+
+A checkpoint is a regression when its main metric (the first rule) on the training maps is more than 5 % worse than the previous exam of the same stage. A metric has stalled when its last three values in the stage are equal.
+
+### Light episode records and re-simulation
+
+Training records no per-tick state. For each exam episode the trainer writes a light record, `replays/step-N.episode-K.light.json` (`episode-light/1`): the seed, the checkpoint step, the commit, the tick length, the action each bot chose at each tick, and a keyframe of positions about every second. The schema is in `mapgen.report.episode_schema`. A record of 60 ticks and 4 bots is about 1.5 KB, so 8 episodes are about 12 KB for each checkpoint. Writing it adds no measurable time to an exam. The exam GIFs stay drawn from this data.
+
+To inspect an episode, the dashboard re-runs it with the recorded actions forced, so the path is the one that happened even when the re-run is on CPU and training was on GPU. Full instrumentation is on. The result is `replays/step-N.episode-K.full.json` (`episode-full/1`), cached for each (checkpoint, episode). It holds, for each tick and bot, exactly the fields the stage declares (names in `INSPECTOR_FIELDS`: state, the three hierarchy levels, the policy value, top actions and entropy, and key observation fields), plus the events (shots, hits, kills, deaths, reloads, captures). The re-run compares its positions with the keyframes. If it is off by more than `resim.tolerance`, the page says the re-run drifted and shows no replay. If the checkpoint is no longer in `checkpoints/`, the page says the replay can't be rebuilt, so the checkpoints that recorded episodes reference must be kept.
+
+The site only shows a mock-up of the inspector (the state panel, the hierarchy and "why" fields at one tick, and the strip with health, ammo and events) from the synthetic folder. The player and the re-simulation itself are not built yet.
