@@ -1,10 +1,11 @@
 """`mapgen sim train` for a config that names a curriculum: the level-0 sub-stages in order, in one run folder.
 
-The stage environments that exist are looked up by stage name: movement (`mapgen.sim.movementstage`) and aim
-(`mapgen.sim.aimstage`). The run stops before the first stage with no environment and says so; the same command
-continues from there once the environment exists. Every environment gets the whole config, so its `corpus` (or
-region files) reaches the movement and aim stages. The stage caps come from the config: movement takes
-`bc_steps + ppo_iterations` steps at most and aim takes `aim_iterations`.
+The stage environments that exist are looked up by stage name: movement (`mapgen.sim.movementstage`), aim
+(`mapgen.sim.aimstage`) and move-and-shoot (`mapgen.sim.shootstage`). The run stops before the first stage with
+no environment and says so; the same command continues from there once the environment exists. Every environment
+gets the whole config, so its `corpus` (or region files) reaches all of them. The stage caps come from the
+config: movement takes `bc_steps + ppo_iterations` steps at most, aim takes `aim_iterations` and move-and-shoot
+takes `shoot_iterations`.
 """
 
 from __future__ import annotations
@@ -16,9 +17,10 @@ from dataclasses import replace
 from pathlib import Path
 
 from mapgen.sim.aimstage import AimEnvironment
-from mapgen.sim.curriculum import CURRICULUM, LEVEL0_AIM, LEVEL0_MOVEMENT, StageDeclaration
+from mapgen.sim.curriculum import CURRICULUM, LEVEL0_AIM, LEVEL0_MOVE_AND_SHOOT, LEVEL0_MOVEMENT, StageDeclaration
 from mapgen.sim.curriculum_trainer import CurriculumRun, CurriculumTrainer, StageEnvironment
 from mapgen.sim.movementstage import MovementEnvironment
+from mapgen.sim.shootstage import MoveAndShootEnvironment
 from mapgen.sim.trainer import TrainConfig, TrainerError, prepare_run, read_config
 
 PID_NAME = "train.pid"
@@ -26,7 +28,11 @@ PID_NAME = "train.pid"
 
 def stages_for(config: TrainConfig) -> tuple[StageDeclaration, ...]:
     """The curriculum with the step caps of the config."""
-    caps = {LEVEL0_MOVEMENT.name: config.steps, LEVEL0_AIM.name: config.aim_iterations}
+    caps = {
+        LEVEL0_MOVEMENT.name: config.steps,
+        LEVEL0_AIM.name: config.aim_iterations,
+        LEVEL0_MOVE_AND_SHOOT.name: config.shoot_iterations,
+    }
     return tuple(replace(s, step_cap=caps.get(s.name, s.step_cap)) for s in CURRICULUM)
 
 
@@ -35,6 +41,7 @@ def environments(config: TrainConfig, run_dir: Path) -> dict[str, StageEnvironme
     return {
         LEVEL0_MOVEMENT.name: MovementEnvironment(config, run_dir),
         LEVEL0_AIM.name: AimEnvironment(config),
+        LEVEL0_MOVE_AND_SHOOT.name: MoveAndShootEnvironment(config),
     }
 
 

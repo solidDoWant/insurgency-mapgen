@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from mapgen.cli import main
-from mapgen.sim.curriculum import LEVEL0_AIM, LEVEL0_MOVEMENT
+from mapgen.sim.curriculum import LEVEL0_AIM, LEVEL0_MOVE_AND_SHOOT, LEVEL0_MOVEMENT
 from mapgen.sim.curriculum_run import train_curriculum
 from mapgen.sim.movementstage import MovementEnvironment
 from mapgen.sim.trainer import read_config
@@ -23,6 +23,7 @@ bc_episodes: 4
 bc_batch: 32
 ppo_iterations: 2
 aim_iterations: 4
+shoot_iterations: 4
 rollout_episodes: 4
 exam_episodes: 8
 episode_seconds: 2.0
@@ -44,19 +45,22 @@ def _files(folder: Path) -> dict[str, bytes]:
     }
 
 
-def test_the_curriculum_runs_movement_then_aim_and_writes_the_run_folder(tmp_path: Path) -> None:
+def test_the_curriculum_runs_movement_aim_and_move_and_shoot_and_writes_the_run_folder(tmp_path: Path) -> None:
     folder = _folder(tmp_path / "run")
     run = train_curriculum(folder, config=folder / "source.yaml")
-    assert [r.name for r in run.results] == [LEVEL0_MOVEMENT.name, LEVEL0_AIM.name]
+    assert [r.name for r in run.results] == [LEVEL0_MOVEMENT.name, LEVEL0_AIM.name, LEVEL0_MOVE_AND_SHOOT.name]
     assert run.stopped is not None
     assert "has no environment yet" in run.stopped
     stages = json.loads((folder / "stages.json").read_text())["stages"]
     assert stages[LEVEL0_MOVEMENT.name]["checkpoints"] == [3, 6]
     assert stages[LEVEL0_AIM.name]["checkpoints"] == [9, 10]
+    assert stages[LEVEL0_MOVE_AND_SHOOT.name]["checkpoints"] == [13, 14]
     exams = json.loads((folder / "exams.json").read_text())["exams"]
-    assert [e["stage"] for e in exams] == [LEVEL0_MOVEMENT.name] * 2 + [LEVEL0_AIM.name] * 2
+    assert [e["stage"] for e in exams] == [LEVEL0_MOVEMENT.name] * 2 + [LEVEL0_AIM.name] * 2 + [
+        LEVEL0_MOVE_AND_SHOOT.name
+    ] * 2
     assert (folder / "curriculum.json").exists()
-    for step in (3, 6, 9, 10):
+    for step in (3, 6, 9, 10, 13, 14):
         assert (folder / "checkpoints" / f"step-{step:08d}.msgpack").exists()
         assert (folder / "replays" / f"step-{step:08d}.json").exists()
         assert (folder / "replays" / f"step-{step:08d}.episode-0.light.json").exists()
@@ -107,4 +111,5 @@ def test_the_gpu_smoke_config_gives_two_checkpoints_to_each_stage() -> None:
     config = read_config(REPO / "trainer" / "gpu-smoke.yaml")
     assert config.steps // config.checkpoint_every >= 2
     assert config.aim_iterations // config.checkpoint_every >= 2
+    assert config.shoot_iterations // config.checkpoint_every >= 2
     assert config.continue_after_cap
