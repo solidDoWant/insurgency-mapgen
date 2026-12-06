@@ -1637,6 +1637,37 @@ class MasterGuardTest(unittest.TestCase):
         again.step()
         self.assertEqual(len(gh.writes), 4)
 
+    def test_no_revert_when_a_newer_commit_has_a_run_where_every_stage_passed(self):
+        sup = lambda n, run: [push_run(n, "success", run), stage_run(n + 1, "unit", "skipped", "superseded: superseded by eeeeeeeeeeee", run)]
+        e = "e" * 40
+        for newer in (green(40, "run-e"), [push_run(40, None, "run-e", status="in_progress"),
+                                           stage_run(41, "unit", "success", "unit passed", "run-e")]):
+            gh = FakeGuardGitHub([e, self.D, self.C, self.B, self.A],
+                                 {self.A: red(1, "run-a"), self.B: sup(10, "run-b"), self.C: sup(20, "run-c"),
+                                  self.D: sup(30, "run-d"), e: newer})
+            guard, state = self.guard(gh)
+            guard.step()
+            self.assertEqual(gh.writes, [])
+            self.assertEqual(state["handled"], {})
+        # The failure is also seen when the newer commits are listed above the red one.
+        gh = FakeGuardGitHub([self.D, self.A], {self.A: red(1, "run-a"), self.D: [push_run(30, None, "run-d", status="in_progress")]})
+        gh.master = [e, self.D, self.A]
+        gh.runs[e] = green(40, "run-e")
+        gh.runs[self.D] = [push_run(30, None, "run-d", status="in_progress")]
+        guard, _ = self.guard(gh)
+        guard.step()
+        self.assertEqual(gh.writes, [])
+
+    def test_newer_commits_that_are_pending_cancelled_or_red_do_not_hide_the_revert(self):
+        e = "e" * 40
+        gh = FakeGuardGitHub([e, self.D, self.C, self.A],
+                             {self.A: red(1, "run-a"), self.C: [push_run(20, "cancelled", "run-c")],
+                              self.D: [push_run(30, None, "run-d", status="in_progress")],
+                              e: [push_run(40, None, "run-e", status="in_progress"),
+                                  stage_run(41, "lint", "success", "lint passed", "run-e")]})
+        self.guard(gh)[0].step()
+        self.assertEqual(gh.writes[0][:2], ("revert", self.A))
+
     def test_the_first_red_merge_is_reverted_not_the_newest(self):
         gh = FakeGuardGitHub([self.D, self.C, self.B], {self.D: red(30, "run-d"), self.C: red(10, "run-c"),
                                                         self.B: green(1, "run-b")})

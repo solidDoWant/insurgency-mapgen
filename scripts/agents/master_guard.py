@@ -324,6 +324,8 @@ class MasterGuard:
                 return
         if verdict["kind"] == "infra":
             self.retry(sha, verdict, runs, head=commits[0])
+        elif verdict["kind"] == "test" and (fixed := self.fixed_on_newer(commits, sha, verdict)):
+            self.decide(name, f"no action: fixed on a newer commit {fixed[:10]}")
         elif verdict["kind"] == "test":
             culprit, passed_over = self.first_red(commits, sha, verdict)
             if culprit in self.state["handled"] or any(
@@ -340,6 +342,29 @@ class MasterGuard:
                 self.revert(culprit, verdict)
         else:
             self.decide(name, f"no action: {verdict['kind']}")
+
+    def fixed_on_newer(self, commits: list[str], sha: str, verdict: dict) -> str | None:
+        """The newest commit above `sha` whose push run shows the failure fixed, or None.
+
+        A newer commit fixes it when its run succeeded, or when it has no failed stage and every stage that
+        failed on `sha` has passed there (its push check can still be running). Pending, cancelled, superseded
+        and red runs prove nothing."""
+        failed = {STAGE_PREFIX + stage["name"] for stage in verdict["stages"]}
+        for newer in commits[: commits.index(sha)]:
+            runs = self.gh.commit_check_runs(newer)
+            if classify(runs)["kind"] == "success":
+                return newer
+            latest = latest_by_name(runs)
+            stages = {n: r for n, r in latest.items() if n.startswith(STAGE_PREFIX)}
+            if (
+                failed
+                and failed <= stages.keys()
+                and not all_stages_superseded(latest)
+                and all((stages[n].get("conclusion") or "").lower() == "success" for n in failed)
+                and not any((r.get("conclusion") or "").lower() in FAILED for r in latest.values())
+            ):
+                return newer
+        return None
 
     def tied_to(self, sha: str, verdict: dict, strict: bool = False) -> bool:
         """True when a failing test is tied to the merge `sha`: the merge changed the test's file or its package,
