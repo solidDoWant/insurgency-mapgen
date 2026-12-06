@@ -8,10 +8,16 @@ re-plans the level-1 skills (`mapgen.sim.jaxskills`, the scripted ones now, a fr
 each bot's goal into level-1 intents at every decision step, and level 0 (`mapgen.sim.jaxmotor`) plays them.
 The defenders are the scripted layered policy: the fixed benchmark the commander plays against.
 
-The order encoding is behind one function, `goals_of`: an order is a kind (`ORDER_*`), a target and a start
-time per bot, and only `goals_of` knows how that becomes a level-1 goal. The kinds are primitives: follow
-one of the stage's routes, move to an area, hold an area. Nothing named a tactic exists: groups, flanks and
-splits are what a policy makes of the orders of several bots.
+The order encoding is behind one function, `goals_of`. An order is one row per bot: a group, a goal area
+*X*, a route (or none: the shortest walk), a posture (`POSTURE_*`), a start delay and an optional group to
+synchronise with. `goals_of` maps the posture to a level-1 goal by a fixed table (aggressive: follow the
+route; cautious: clear the rooms on it; hold: hold *X*; overwatch: hold *X* and watch another group's goal
+area). `depart_times` turns delays and syncs into start times when orders change. Nothing named a tactic
+exists: flanks and splits are what a policy makes of the orders of several bots. Smoke and explosive orders
+and the spread of a hold over several areas are not in the encoding yet.
+
+The reward (`step`) is outcomes only and zero-sum: objectives taken, the round won, enemy lives taken and own
+lives lost. No term names an order, a route, a posture or a place.
 
 What an episode samples (`sample_episode`, from the seed, one draw for the rounds of one environment):
 each agent's skill (applied as the engagement model's reaction time), the team skill composition, the server
@@ -56,6 +62,7 @@ from mapgen.sim.jaxscripted import (
     pick_weighted,
 )
 from mapgen.sim.jaxskills import (
+    CLEAR_ROOM,
     FOLLOW_ROUTE,
     HOLD_ANGLE,
     MOVE_TO,
@@ -66,13 +73,14 @@ from mapgen.sim.jaxskills import (
     skill_state,
     skills,
 )
+from mapgen.sim.limits import MAX_SPEED
 from mapgen.sim.map import SimMap
 from mapgen.sim.policy import DECISION_STEP, TeamObservations
 from mapgen.sim.routes import DEFAULT_PARAMS, RouteBook, ScriptedParams
 from mapgen.sim.settings import ROUND_SERVER, GameSettings
 from mapgen.sim.skill_params import SkillParams
 
-ORDER_NONE, ORDER_ROUTE, ORDER_MOVE, ORDER_HOLD = range(4)
+POSTURE_NONE, POSTURE_AGGRESSIVE, POSTURE_CAUTIOUS, POSTURE_HOLD, POSTURE_OVERWATCH = range(5)
 
 # The level-2 stages of the curriculum. Each turns on only what it teaches.
 LEVEL2_STAGES: Final = (
@@ -157,6 +165,23 @@ _WHOLE_KNOBS: Final = ("max_groups", "routes_considered", "adapts", "sync")
 
 
 @dataclass(frozen=True)
+class RewardWeights:
+    """Outcome rewards of the attackers (the defenders get the opposite): an objective taken, the round won,
+    an enemy life taken or an own life lost (from any cause, friendly fire included)."""
+
+    objective: float = 1.0
+    win: float = 3.0
+    life: float = 0.05
+
+
+class StepReward(NamedTuple):
+    """The reward of one commander step, per round (R)."""
+
+    attack: Any
+    defend: Any
+
+
+@dataclass(frozen=True)
 class Level2Config:
     """The configuration of a level-2 environment."""
 
@@ -171,6 +196,7 @@ class Level2Config:
     settings_spread: float = 0.5
     knob_ranges: dict[str, tuple[float, float]] = field(default_factory=lambda: dict(KNOB_RANGES))
     scripted: ScriptedParams = DEFAULT_PARAMS
+    reward: RewardWeights = field(default_factory=RewardWeights)
 
     def __post_init__(self) -> None:
         if self.attackers < 1 or self.defenders < 1 or self.rounds < 1:
@@ -241,52 +267,140 @@ def reaction_of(skill: float) -> float:
 
 
 class Orders(NamedTuple):
-    """One order per attacker (P, or R x P in a batch): `kind` (`ORDER_*`), `target` (a route index for
-    `ORDER_ROUTE`, a nav area id for the others) and `depart_at` (game seconds, when a route starts)."""
+    """One order per attacker (P, or R x P in a batch): its `group`, goal `area` (a nav area id, -1 for
+    none), `route` (an index in the stage's routes, -1 for the shortest walk), `posture` (`POSTURE_*`; none is
+    no order), `start_delay` (game seconds after the decision) and `sync_with` (a group the bot arrives with,
+    -1 for none)."""
 
-    kind: Any
-    target: Any
-    depart_at: Any
+    group: Any
+    area: Any
+    route: Any
+    posture: Any
+    start_delay: Any
+    sync_with: Any
 
 
 def no_orders(players: int) -> Orders:
     return Orders(
-        jnp.full(players, ORDER_NONE, jnp.int32), jnp.full(players, -1, jnp.int32), jnp.zeros(players, jnp.float32)
+        jnp.zeros(players, jnp.int32),
+        jnp.full(players, -1, jnp.int32),
+        jnp.full(players, -1, jnp.int32),
+        jnp.full(players, POSTURE_NONE, jnp.int32),
+        jnp.zeros(players, jnp.float32),
+        jnp.full(players, -1, jnp.int32),
     )
 
 
-def goals_of(orders: Orders, tables: AttackTables, looks: Any, stage: Any, width: int) -> Goals:
+class AreaCenters(NamedTuple):
+    """The map's nav area ids (ascending) and the centre of each."""
+
+    ids: Any
+    centers: Any
+
+
+def area_centers(sim_map: SimMap) -> AreaCenters:
+    areas = sorted(sim_map.areas, key=lambda a: a.id)
+    return AreaCenters(
+        jnp.asarray([a.id for a in areas], jnp.int32), jnp.asarray([a.center for a in areas], jnp.float32)
+    )
+
+
+def _center(where: AreaCenters, area: Any) -> Any:
+    i = jnp.clip(jnp.searchsorted(where.ids, area), 0, where.ids.shape[0] - 1)
+    return jnp.where((where.ids[i] == area)[..., None], where.centers[i], jnp.nan)
+
+
+def goals_of(  # noqa: PLR0917
+    orders: Orders,
+    depart_at: Any,
+    tables: AttackTables,
+    looks: Any,
+    where: AreaCenters,
+    stage: Any,
+    width: int,
+) -> Goals:
     """The level-1 goals of one round's orders: the one place that knows the order encoding.
 
-    `stage` is the objective's index, `looks` (S x 3) is what a hold watches. A route order that names no
-    route of the stage gives no goal."""
-    players = orders.kind.shape[0]
+    `stage` is the objective's index, `looks` (S x 3) is what a hold watches by default, `depart_at` (P) is when
+    each bot leaves. An order whose posture needs a goal and has none gives no goal."""
+    players = orders.posture.shape[0]
     routes = tables.waypoints.shape[1]
-    route = jnp.clip(orders.target, 0, routes - 1)
-    has_route = (orders.kind == ORDER_ROUTE) & (orders.target >= 0) & (orders.target < routes)
-    count = jnp.where(has_route, tables.lengths[stage, route], 0)
-    has_route &= count > 0
+    route = jnp.clip(orders.route, 0, routes - 1)
+    count = jnp.where((orders.route >= 0) & (orders.route < routes), tables.lengths[stage, route], 0)
+    has_route = count > 0
     row = jnp.where(has_route[:, None], tables.waypoints[stage, route], -1)
+    has_area = orders.area >= 0
+    walks = (orders.posture == POSTURE_AGGRESSIVE) | (orders.posture == POSTURE_CAUTIOUS)
+    holds = (orders.posture == POSTURE_HOLD) | (orders.posture == POSTURE_OVERWATCH)
     kind = jnp.select(
-        [has_route, orders.kind == ORDER_MOVE, orders.kind == ORDER_HOLD],
-        [FOLLOW_ROUTE, MOVE_TO, HOLD_ANGLE],
+        [
+            walks & has_route & (orders.posture == POSTURE_AGGRESSIVE),
+            walks & has_route,
+            walks & has_area,
+            holds & has_area,
+        ],
+        [FOLLOW_ROUTE, CLEAR_ROOM, MOVE_TO, HOLD_ANGLE],
         NO_GOAL,
+    ).astype(jnp.int32)
+    # What an overwatch watches: the goal of the group it is synced with, else of the nearest bot of another group.
+    goal_at = _center(where, orders.area)
+    ordered = orders.posture != POSTURE_NONE
+    other = ordered[None, :] & (orders.group[None, :] != orders.group[:, None]) & has_area[None, :]
+    distance = jnp.where(other, jnp.linalg.norm(goal_at[None, :] - goal_at[:, None], axis=-1), jnp.inf)
+    distance = jnp.where(jnp.isnan(distance), jnp.inf, distance)
+    named = ordered[None, :] & (orders.group[None, :] == orders.sync_with[:, None]) & has_area[None, :]
+    nearest = jnp.argmin(distance, axis=1)
+    watched = jnp.where(named.any(axis=1), jnp.argmax(named, axis=1), nearest)
+    can_watch = named.any(axis=1) | other.any(axis=1)
+    default = jnp.broadcast_to(looks[stage], (players, 3))
+    watching = jnp.where((orders.posture == POSTURE_OVERWATCH)[:, None] & can_watch[:, None], goal_at[watched], default)
+    point = jnp.where(jnp.isnan(watching), 0.0, watching)
+    centers = jnp.where(
+        (kind == CLEAR_ROOM)[:, None, None],
+        jnp.where(jnp.isnan(_center(where, row)), 0.0, _center(where, row)),
+        0.0,
     )
-    look = jnp.broadcast_to(looks[stage], (players, 3))
     return no_goals(players, width)._replace(
-        kind=kind.astype(jnp.int32),
-        area=jnp.where((kind == MOVE_TO) | (kind == HOLD_ANGLE), orders.target, -1).astype(jnp.int32),
-        point=jnp.where(jnp.isnan(look), 0.0, look).astype(jnp.float32),
-        waypoints=row.astype(jnp.int32),
-        count=count.astype(jnp.int32),
-        depart_at=orders.depart_at.astype(jnp.float32),
+        kind=kind,
+        area=jnp.where((kind == MOVE_TO) | (kind == HOLD_ANGLE), orders.area, -1).astype(jnp.int32),
+        point=point.astype(jnp.float32),
+        waypoints=jnp.where(((kind == FOLLOW_ROUTE) | (kind == CLEAR_ROOM))[:, None], row, -1).astype(jnp.int32),
+        count=jnp.where((kind == FOLLOW_ROUTE) | (kind == CLEAR_ROOM), count, 0).astype(jnp.int32),
+        depart_at=depart_at.astype(jnp.float32),
+        centers=centers.astype(jnp.float32),
     )
+
+
+def depart_times(
+    orders: Orders,
+    distance: np.ndarray[Any, Any],
+    now: float,
+    speed: float = MAX_SPEED,
+) -> np.ndarray[Any, Any]:
+    """When each bot of one round leaves (game seconds, P): `now` plus its start delay, and for a bot that
+    syncs with a group, late enough that it arrives with the last bot of that group.
+
+    `distance` (P) is how far each bot has to go (straight-line to its goal area, an estimate)."""
+    delay = np.asarray(orders.start_delay, np.float64)
+    group, sync = np.asarray(orders.group), np.asarray(orders.sync_with)
+    ordered = np.asarray(orders.posture) != POSTURE_NONE
+    travel = np.asarray(distance, np.float64) / speed
+    leave = now + delay
+    arrive = leave + travel
+    out = leave.copy()
+    for b in range(len(leave)):
+        members = ordered & (group == sync[b])
+        if ordered[b] and sync[b] >= 0 and members.any():
+            out[b] = max(leave[b], arrive[members].max() - travel[b])
+    return out
 
 
 class CommandedState(NamedTuple):
-    """The commanded attackers' state: the standing orders (first, so the environment can set them) and the skills'."""
+    """The commanded attackers' state: the standing orders and their start times (first, so the environment
+    can set them), then the skills'."""
 
     orders: Orders
+    depart_at: Any
     skills: SkillState
 
 
@@ -295,19 +409,19 @@ def _stage(obs: TeamObservations) -> jax.Array:
 
 
 def _commanded_attack(
-    bound: tuple[AttackTables, Any],
+    bound: tuple[AttackTables, Any, AreaCenters],
     obs: TeamObservations,
     state: CommandedState,
     params: LayeredParams,
     key: jax.Array,
 ) -> tuple[Any, CommandedState]:
-    tables, looks = bound
+    tables, looks, where = bound
     width = tables.waypoints.shape[2]
-    goals = goals_of(state.orders, tables, looks, _stage(obs), width)
+    goals = goals_of(state.orders, state.depart_at, tables, looks, where, _stage(obs), width)
     live = obs.alive & obs.active
     goals = goals._replace(kind=jnp.where(live, goals.kind, NO_GOAL).astype(jnp.int32))
     intents, skill = skills(obs, goals, state.skills, params.skills, key)
-    return command(intents), CommandedState(state.orders, skill)
+    return command(intents), CommandedState(state.orders, state.depart_at, skill)
 
 
 class CommanderObs(NamedTuple):
@@ -344,9 +458,7 @@ def scripted_commander(
     group_size = max(params.group_size, 1)
     names = {name: i for i, name in enumerate(KNOB_NAMES)}
 
-    def one(  # noqa: PLR0917
-        key: jax.Array, stage: jax.Array, stage_time: jax.Array, now: jax.Array, knobs: jax.Array, players: int
-    ) -> Orders:
+    def one(key: jax.Array, stage: jax.Array, knobs: jax.Array, players: int) -> Orders:
         routes_total = (tables.lengths[stage] > 0).sum()
         routes = jnp.minimum(routes_total, knobs[names["routes_considered"]].astype(jnp.int32))
         k = jnp.arange(tables.lengths.shape[1])
@@ -358,19 +470,20 @@ def scripted_commander(
         group = jnp.minimum(rank // group_size, max_groups - 1)
         keys = jax.vmap(lambda g: jax.random.fold_in(jax.random.fold_in(key, stage), g))(jnp.arange(players))
         picks = jax.vmap(lambda kk: pick_weighted(kk, weights, 1)[0])(keys)
-        has = routes > 0
-        depart = now - stage_time + (rank % group_size) * params.spacing_seconds
+        objective = jnp.where(tables.zone_counts[stage] > 0, tables.zone[stage, 0], -1)
+        has = (routes > 0) | (objective >= 0)
         return Orders(
-            jnp.full(players, jnp.where(has, ORDER_ROUTE, ORDER_NONE), jnp.int32),
-            jnp.where(has, picks[group], -1).astype(jnp.int32),
-            depart.astype(jnp.float32),
+            group.astype(jnp.int32),
+            jnp.full(players, objective, jnp.int32),
+            jnp.where(routes > 0, picks[group], -1).astype(jnp.int32),
+            jnp.full(players, jnp.where(has, POSTURE_AGGRESSIVE, POSTURE_NONE), jnp.int32),
+            ((rank % group_size) * params.spacing_seconds).astype(jnp.float32),
+            jnp.full(players, -1, jnp.int32),
         )
 
     def policy(obs: CommanderObs) -> Orders:
         players = obs.alive.shape[1]
-        return jax.vmap(lambda k, s, st, t, kn: one(k, s, st, t, kn, players))(
-            obs.key, obs.stage, obs.stage_time, obs.time, obs.knobs
-        )
+        return jax.vmap(lambda k, s, kn: one(k, s, kn, players))(obs.key, obs.stage, obs.knobs)
 
     return jax.jit(policy)
 
@@ -413,6 +526,10 @@ class Level2Env:
         self._keys = jax.random.split(jax.random.key(seed), config.rounds)
         self._decisions = 0
         self._next_replan = 0.0
+        self._ordered_stage = np.full(config.rounds, -1, np.int32)
+        self._center_of = {a.id: a.center for a in self.sim_map.areas}
+        self._objectives = sum(st.objective is not None for st in self.sim_map.stages)
+        self._reward = np.zeros((2, config.rounds), np.float64)
         self._last_stage = np.full(config.rounds, -1, np.int32)
         self._stage_began = np.zeros(config.rounds, np.float32)
 
@@ -429,14 +546,16 @@ class Level2Env:
         width = attack.waypoints.shape[2]
 
         def attack_init(players: int) -> CommandedState:
-            return CommandedState(no_orders(players), skill_state(players, agents, width))
+            return CommandedState(
+                no_orders(players), jnp.zeros(players, jnp.float32), skill_state(players, agents, width)
+            )
 
         def defend_init(players: int) -> LayeredState:
             return LayeredState(defend_state(players), skill_state(players, agents, 1))
 
         teams = {
             self.attack_team: JaxTeam(
-                functools.partial(_commanded_attack, (attack, looks)),
+                functools.partial(_commanded_attack, (attack, looks, area_centers(sim))),
                 attack_init,
                 layered_params(config.scripted, SkillParams()),
             ),
@@ -490,15 +609,34 @@ class Level2Env:
         )
 
     def set_orders(self, orders: Orders) -> None:
-        """Give the attackers these orders (R x P arrays). The level-1 skills play them from the next tick."""
+        """Give the attackers these orders (R x P arrays). The level-1 skills play them from the next tick.
+
+        A bot whose order is the same as its standing one keeps its start time, unless the stage changed.
+        Any other bot leaves at `depart_times` of the new orders."""
         own = self.batch.hook_state[0]
-        players = len(self._players())
-        for k, (name, value) in enumerate(zip(Orders._fields, orders, strict=True)):
-            leaf = own[f"state.{self.attack_team}.{k}"]
-            new = np.asarray(value)
-            if new.shape != leaf.shape:
-                raise Level2EnvError(f"orders.{name} must have shape {(self.config.rounds, players)}, not {new.shape}")
-            own[f"state.{self.attack_team}.{k}"] = new.astype(leaf.dtype)
+        team, rounds, players = self.attack_team, self.config.rounds, self._players()
+        names = Orders._fields
+        old = [own[f"state.{team}.{k}"] for k in range(len(names))]
+        new = [np.asarray(v) for v in orders]
+        for name, leaf, value in zip(names, old, new, strict=True):
+            if value.shape != leaf.shape:
+                raise Level2EnvError(f"orders.{name} must have shape {leaf.shape}, not {value.shape}")
+        stage = np.asarray(self.batch.state["stage"], np.int32)
+        fresh = stage != self._ordered_stage
+        self._ordered_stage = stage
+        changed = fresh[:, None] | np.any([n != o for n, o in zip(new, old, strict=True)], axis=0)
+        depart = own[f"state.{team}.{len(names)}"].copy()
+        positions = np.asarray(self.batch.state["positions"])[:, players]
+        for r in range(rounds):
+            if not changed[r].any():
+                continue
+            goal = np.array([self._center_of.get(int(a), (np.nan,) * 3) for a in new[1][r]], np.float64)
+            distance = np.nan_to_num(np.linalg.norm(goal - positions[r], axis=-1))
+            leave = depart_times(Orders(*(n[r] for n in new)), distance, self.time)
+            depart[r] = np.where(changed[r], leave, depart[r])
+        for k, value in enumerate(new):
+            own[f"state.{team}.{k}"] = value.astype(old[k].dtype)
+        own[f"state.{team}.{len(names)}"] = depart.astype(np.float32)
 
     def standing_orders(self) -> Orders:
         """The orders the attackers hold now, R x P."""
@@ -515,19 +653,40 @@ class Level2Env:
         return np.asarray(self.batch.hook_state[0][f"move_area.{self.attack_team}"])
 
     def tick(self) -> None:
-        """One level-1 step (a decision step of the policies)."""
+        """One level-1 step (a decision step of the policies). Its outcomes go to the step's reward."""
+        state = self.batch.state
+        alive, done = np.asarray(state["alive"]).copy(), np.asarray(state["stages_done"]).copy()
         self.batch.step()
+        self.score_outcomes(alive, done)
 
-    def step(self, commander: CommanderPolicy | None = None) -> None:
-        """Ask the commander when its re-plan is due (its `replan_interval` knob), then play one second."""
+    def score_outcomes(self, alive: np.ndarray[Any, Any], done: np.ndarray[Any, Any]) -> None:
+        """Add the reward of what changed since `alive` (R x A) and `done` (stages taken, R) were read."""
+        state = self.batch.state
+        died = alive & ~np.asarray(state["alive"])
+        attackers = self.batch.team == self.attack_team
+        taken = died[:, ~attackers].sum(axis=1)
+        lost = died[:, attackers].sum(axis=1)
+        now = np.asarray(state["stages_done"])
+        objectives = np.maximum(now - done, 0)
+        won = (now >= self._objectives) & (done < self._objectives) & (self._objectives > 0)
+        w = self.config.reward
+        attack = w.objective * objectives + w.win * won + w.life * (taken - lost)
+        self._reward += np.stack([attack, -attack])
+
+    def step(self, commander: CommanderPolicy | None = None) -> StepReward:
+        """Ask the commander when its re-plan is due (its `replan_interval` knob), then play one second.
+
+        The reward is the outcomes of that second, the attackers' and the defenders' (the opposite)."""
         if commander is not None and self.time + 1e-6 >= self._next_replan:
             self.set_orders(commander(self.observation()))
             self._decisions += 1
             self._next_replan = self.time + max(self.episode.knobs.replan_interval, COMMANDER_STEP)
+        self._reward[:] = 0.0
         for _ in range(max(1, round(COMMANDER_STEP / max(TICK, DECISION_STEP)))):
             if self.done:
                 break
             self.tick()
+        return StepReward(self._reward[0].copy(), self._reward[1].copy())
 
     def play(self, commander: CommanderPolicy | None, seconds: float | None = None) -> None:
         """Step until the rounds end or `seconds` of game time have passed."""
@@ -546,10 +705,11 @@ __all__ = [
     "COMPOSITIONS",
     "KNOB_NAMES",
     "LEVEL2_STAGES",
-    "ORDER_HOLD",
-    "ORDER_MOVE",
-    "ORDER_NONE",
-    "ORDER_ROUTE",
+    "POSTURE_AGGRESSIVE",
+    "POSTURE_CAUTIOUS",
+    "POSTURE_HOLD",
+    "POSTURE_NONE",
+    "POSTURE_OVERWATCH",
     "SETTING_NAMES",
     "CommanderKnobs",
     "CommanderObs",
@@ -559,6 +719,10 @@ __all__ = [
     "Level2Env",
     "Level2EnvError",
     "Orders",
+    "RewardWeights",
+    "StepReward",
+    "area_centers",
+    "depart_times",
     "goals_of",
     "no_orders",
     "reaction_of",

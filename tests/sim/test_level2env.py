@@ -5,24 +5,32 @@ from __future__ import annotations
 import functools
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import jax.numpy as jnp
 import numpy as np
 import pytest
 
 from mapgen.sim.features import FeaturesError
+from mapgen.sim.jaxskills import CLEAR_ROOM, FOLLOW_ROUTE, HOLD_ANGLE, MOVE_TO, NO_GOAL, Goals
 from mapgen.sim.level2env import (
     KNOB_NAMES,
     LEVEL2_STAGES,
-    ORDER_MOVE,
-    ORDER_NONE,
-    ORDER_ROUTE,
+    POSTURE_AGGRESSIVE,
+    POSTURE_CAUTIOUS,
+    POSTURE_HOLD,
+    POSTURE_NONE,
+    POSTURE_OVERWATCH,
     Level2Config,
     Level2Env,
     Orders,
+    area_centers,
+    depart_times,
+    goals_of,
     sample_episode,
     scripted_commander,
 )
+from mapgen.sim.map import SimMap
 from mapgen.sim.screen import load_sim_map
 
 BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
@@ -31,7 +39,7 @@ CONFIG = Level2Config(stage=ONE, attackers=3, defenders=3, rounds=2)
 
 
 @functools.cache
-def _sim():  # type: ignore[no-untyped-def]
+def _sim() -> SimMap:
     return load_sim_map(BSP)
 
 
@@ -104,36 +112,144 @@ def test_the_commander_knobs_are_inputs_of_the_observation() -> None:
     assert obs.enemy_skill.shape == (2, 3)
 
 
+def _full(value: float, dtype: Any) -> Any:
+    return jnp.full((2, 3), value, dtype)
+
+
+def _orders(
+    posture: int, *, area: int = -1, route: int = -1, group: int = 0, sync: int = -1, delay: float = 0.0
+) -> Orders:
+    return Orders(
+        jnp.broadcast_to(jnp.asarray(group, jnp.int32), (2, 3)),
+        _full(area, jnp.int32),
+        _full(route, jnp.int32),
+        _full(posture, jnp.int32),
+        _full(delay, jnp.float32),
+        _full(sync, jnp.int32),
+    )
+
+
 def test_a_changed_order_changes_the_bots_goals_at_the_next_level_one_step() -> None:
     env = Level2Env(_sim(), CONFIG, 4)
     env.tick()
-    first = env.move_areas()
     areas = sorted(a.id for a in env.sim_map.areas)
-    far = jnp.full((2, 3), areas[-1], jnp.int32)
-    near = jnp.full((2, 3), areas[0], jnp.int32)
-    zero = jnp.zeros((2, 3), jnp.float32)
-    kind = jnp.full((2, 3), ORDER_MOVE, jnp.int32)
-    env.set_orders(Orders(kind, far, zero))
+    env.set_orders(_orders(POSTURE_AGGRESSIVE, area=areas[-1]))
     env.tick()
     toward_far = env.move_areas()
-    env.set_orders(Orders(kind, near, zero))
+    env.set_orders(_orders(POSTURE_AGGRESSIVE, area=areas[0]))
     env.tick()
     toward_near = env.move_areas()
     assert (toward_far != toward_near).any()
     assert (toward_far == areas[-1]).any()
     assert (toward_near == areas[0]).any()
-    assert first.shape == toward_far.shape
 
 
 def test_with_no_order_the_bots_stay_put_and_with_a_route_they_walk() -> None:
     env = Level2Env(_sim(), CONFIG, 4)
-    env.set_orders(Orders(jnp.full((2, 3), ORDER_NONE, jnp.int32), jnp.full((2, 3), -1, jnp.int32), jnp.zeros((2, 3))))
+    env.set_orders(_orders(POSTURE_NONE))
     env.tick()
     # No goal: each bot stays in the area it is in.
     assert (env.move_areas() == env.batch.area_ids[:, :3]).all()
-    env.set_orders(Orders(jnp.full((2, 3), ORDER_ROUTE, jnp.int32), jnp.zeros((2, 3), jnp.int32), jnp.zeros((2, 3))))
+    env.set_orders(_orders(POSTURE_AGGRESSIVE, route=0))
     env.tick()
     assert (env.move_areas() != env.batch.area_ids[:, :3]).any()
+
+
+def _goals(orders: Orders, depart: float = 0.0) -> tuple[Goals, Level2Env]:
+    env = Level2Env(_sim(), CONFIG, 4)
+    one = Orders(*(v[0] for v in orders))
+    width = env.tables.waypoints.shape[2]
+    looks = jnp.asarray([[1.0, 2.0, 3.0]] * len(env.sim_map.stages), jnp.float32)
+    return goals_of(one, jnp.full(3, depart), env.tables, looks, area_centers(env.sim_map), 0, width), env
+
+
+def test_each_posture_maps_to_its_level_one_goal() -> None:
+    area = sorted(a.id for a in _sim().areas)[1]
+    cases = {
+        POSTURE_AGGRESSIVE: FOLLOW_ROUTE,
+        POSTURE_CAUTIOUS: CLEAR_ROOM,
+        POSTURE_HOLD: HOLD_ANGLE,
+        POSTURE_OVERWATCH: HOLD_ANGLE,
+        POSTURE_NONE: NO_GOAL,
+    }
+    for posture, kind in cases.items():
+        goals, _ = _goals(_orders(posture, area=area, route=0))
+        assert int(goals.kind[0]) == kind, posture
+    # With no route the walking postures go to the area.
+    goals, _ = _goals(_orders(POSTURE_AGGRESSIVE, area=area))
+    assert int(goals.kind[0]) == MOVE_TO
+    assert int(goals.area[0]) == area
+
+
+def test_an_overwatch_watches_the_goal_of_the_group_it_names() -> None:
+    sim = _sim()
+    ids = sorted(a.id for a in sim.areas)
+    base = _orders(POSTURE_OVERWATCH, area=ids[0], group=0, sync=1)
+    area = jnp.asarray([[ids[0], ids[3], ids[5]]] * 2, jnp.int32)
+    group = jnp.asarray([[0, 1, 2]] * 2, jnp.int32)
+    orders = base._replace(area=area, group=group)
+    goals, _ = _goals(orders)
+    centers = {a.id: a.center for a in sim.areas}
+    assert np.allclose(np.asarray(goals.point[0]), centers[ids[3]])
+    other = orders._replace(sync_with=jnp.full((2, 3), 2, jnp.int32))
+    goals, _ = _goals(other)
+    assert np.allclose(np.asarray(goals.point[0]), centers[ids[5]])
+
+
+def test_a_synced_group_leaves_so_that_it_arrives_with_the_group_it_names() -> None:
+    orders = Orders(
+        np.array([0, 1]),
+        np.array([5, 6]),
+        np.array([-1, -1]),
+        np.array([POSTURE_AGGRESSIVE] * 2),
+        np.array([10.0, 0.0]),
+        np.array([-1, 0]),
+    )
+    # Group 0 leaves at 100 + 10 and has 440 units to go at 220 per second: it arrives at 112.
+    # Group 1 has 220 to go (1 s), so it leaves at 111.
+    leave = depart_times(orders, np.array([440.0, 220.0]), 100.0, speed=220.0)
+    assert leave.tolist() == [110.0, 111.0]
+    # A start delay later than the sync time is kept.
+    late = orders._replace(start_delay=np.array([10.0, 30.0]))
+    assert depart_times(late, np.array([440.0, 220.0]), 100.0, speed=220.0).tolist() == [110.0, 130.0]
+
+
+def test_an_unchanged_order_keeps_its_start_time_and_a_changed_one_gets_a_new_one() -> None:
+    env = Level2Env(_sim(), CONFIG, 4)
+    env.set_orders(_orders(POSTURE_AGGRESSIVE, route=0, delay=5.0))
+    first = np.asarray(env.batch.hook_state[0][f"state.{env.attack_team}.6"]).copy()
+    assert np.allclose(first, 5.0)
+    for _ in range(10):
+        env.tick()
+    env.set_orders(_orders(POSTURE_AGGRESSIVE, route=0, delay=5.0))
+    kept = np.asarray(env.batch.hook_state[0][f"state.{env.attack_team}.6"])
+    assert np.allclose(kept, 5.0)
+    env.set_orders(_orders(POSTURE_AGGRESSIVE, route=0, delay=7.0))
+    moved = np.asarray(env.batch.hook_state[0][f"state.{env.attack_team}.6"])
+    assert np.allclose(moved, env.time + 7.0)
+
+
+def test_rewards_are_outcomes_and_zero_sum() -> None:
+    env = Level2Env(_sim(), CONFIG, 4)
+    env.tick()
+    w = CONFIG.reward
+    state = env.batch.state
+    alive, done = np.asarray(state["alive"]).copy(), np.asarray(state["stages_done"]).copy()
+    # Two defenders and one attacker die in round 0, and nothing happens in round 1.
+    env._reward[:] = 0.0
+    state["alive"][0, 3:5] = False
+    state["alive"][0, 0] = False
+    env.score_outcomes(alive, done)
+    assert env._reward[0, 0] == pytest.approx(w.life * (2 - 1))
+    assert env._reward[0, 1] == 0.0
+    assert (env._reward[1] == -env._reward[0]).all()
+    # The last objective taken adds its term and the round won.
+    env._reward[:] = 0.0
+    env._objectives = int(done[0]) + 1
+    state["stages_done"][0] = env._objectives
+    env.score_outcomes(np.asarray(state["alive"]).copy(), done)
+    assert env._reward[0, 0] == pytest.approx(w.objective + w.win)
+    assert env._reward[0, 1] == 0.0
 
 
 def test_the_group_limit_knob_puts_every_bot_on_one_route() -> None:
@@ -142,4 +258,4 @@ def test_the_group_limit_knob_puts_every_bot_on_one_route() -> None:
     knobs = np.asarray(obs.knobs).copy()
     knobs[:, KNOB_NAMES.index("max_groups")] = 1.0
     orders = scripted_commander(env.sim_map)(obs._replace(knobs=jnp.asarray(knobs)))
-    assert (np.asarray(orders.target) == np.asarray(orders.target)[:, :1]).all()
+    assert (np.asarray(orders.group) == 0).all()
