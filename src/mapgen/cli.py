@@ -1604,6 +1604,31 @@ def _sim_dashboard(arguments: argparse.Namespace) -> int:
     return 0
 
 
+def _sim_exam_replays(arguments: argparse.Namespace) -> int:
+    from mapgen.sim import exam_replays  # noqa: PLC0415
+
+    try:
+        for video in exam_replays.render_run(arguments.run_dir):
+            print(video)
+    except (WorkloadError, *INPUT_ERRORS, OSError) as error:
+        print(f"mapgen: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def _add_exam_replays_parser(sim_commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
+    parser = sim_commands.add_parser(
+        "exam-replays",
+        help="draw the exam trajectories of a training run folder as one GIF per checkpoint",
+        description=(
+            "Draw replays/step-N.json of the run folder as replays/step-N.gif, top-down, with the renderer of "
+            "`sim render`. Reads and writes only the run folder. The dashboard links each video from its checkpoint."
+        ),
+    )
+    parser.add_argument("run_dir", type=Path, help="the training run folder")
+    parser.set_defaults(handler=_sim_exam_replays)
+
+
 def _add_dashboard_parser(sim_commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
     parser = sim_commands.add_parser(
         "dashboard",
@@ -1952,6 +1977,7 @@ def _add_sim_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParse
     _add_play_parser(sim_commands)
     _add_render_parser(sim_commands)
     _add_dashboard_parser(sim_commands)
+    _add_exam_replays_parser(sim_commands)
     _add_measure_parsers(sim_commands)
 
 
