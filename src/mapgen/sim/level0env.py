@@ -56,6 +56,14 @@ REACHED: Final = 1.0
 MIN_ROUTE_SPACING: Final = 32.0
 # A target on another floor is at least this many units above or below the bot.
 VERTICAL_GAP: Final = 48.0
+# The goal of an episode is the route's point that the scripted mover reaches after this share of the episode.
+GOAL_FRACTION: Final = 0.8
+# The bot has reached the goal within this distance of it.
+REACH_RADIUS: Final = 48.0
+# The bot has fallen when it is this far below the route's point of that moment.
+FALL_DEPTH: Final = 96.0
+# Reward terms in the order of `Level0State.weights`. Only the first two are required; the rest default to 0.
+REWARD_TERMS: Final = ("path_error", "hit", "goal", "time", "fall")
 
 
 class Level0EnvError(ValueError):
@@ -87,6 +95,8 @@ class Level0Config:
     )
     turn_rate: float = DEFAULT_KNOBS.turn_rate
     # Reward per step: -path_error x (units from the route's point) + hit x (1 on a hit).
+    # Optional terms (0 when absent): + goal x (1 on the step the bot first reaches the goal), - time x
+    # (seconds until it has), - fall x (1 for each step it is fallen).
     reward_weights: Mapping[str, float] = field(default_factory=lambda: {"path_error": 0.01, "hit": 1.0})
     # Play regions of the stock maps (`mapgen.sim.regions`) instead of micro-maps: the sources, how many
     # regions to sample, their seed, and the least height a region must span.
@@ -108,8 +118,9 @@ class Level0Config:
         for name, (low, high) in self.knob_ranges.items():
             if not (math.isfinite(low) and math.isfinite(high) and 0.0 <= low <= high):
                 raise Level0EnvError(f"knob range {name} must be finite with 0 <= low <= high, not {(low, high)}")
-        if sorted(self.reward_weights) != ["hit", "path_error"]:
-            raise Level0EnvError("reward_weights must name exactly hit and path_error")
+        names = set(self.reward_weights)
+        if not {"hit", "path_error"} <= names or not names <= set(REWARD_TERMS):
+            raise Level0EnvError(f"reward_weights must name hit and path_error, and may name {list(REWARD_TERMS[2:])}")
         if self.batch < 1 or not (self.dt > 0.0) or not (self.episode_seconds >= self.dt):
             raise Level0EnvError("batch must be at least 1 and episode_seconds at least one step of dt > 0")
 
@@ -162,7 +173,9 @@ class Level0State(NamedTuple):
     time: Any
     steps: Any
     dt: Any
-    weights: Any  # 2: path_error, hit
+    weights: Any  # len(REWARD_TERMS)
+    goal: Any  # 3: the point the bot is to reach
+    reached: Any  # the bot has been within REACH_RADIUS of the goal
     map_id: Any  # index into `Level0Config.maps()`
     motors: MotorState  # batch x 2 (learner, target)
     route: Any  # R x 3
@@ -185,6 +198,8 @@ class StepInfo(NamedTuple):
     hit: Any
     # The step began after the reaction time: it counts for the hit rate.
     counted: Any
+    reached: Any  # the bot has reached the goal by the end of the step
+    fell: Any  # the bot is fallen at the end of the step
 
 
 class StepResult(NamedTuple):
@@ -199,6 +214,10 @@ def _route_points(config: Level0Config) -> int:
     """Route points enough for an episode at `MAX_SPEED` on the shortest possible area spacing."""
     spacing = SPACING - 2 * JITTER if config.region_sources is None and config.fixed_maps is None else MIN_ROUTE_SPACING
     return math.ceil(MAX_SPEED * config.episode_seconds / spacing) + 2
+
+
+def _goal_distance(config: Level0Config) -> float:
+    return MAX_SPEED * config.episode_seconds * GOAL_FRACTION
 
 
 def _history_length(config: Level0Config) -> int:
@@ -355,7 +374,17 @@ def _step_one(state: Level0State, action: IntentArrays) -> tuple[Level0State, Ob
     visible = state.visible[area, _area_of(state.centers, state.area_count, target.position)]
     hit = learner.fired & visible
     counted = now >= learner.reaction_time
-    reward = -state.weights[0] * path_error + state.weights[1] * hit.astype(jnp.float32)
+    near = jnp.linalg.norm(learner.position - state.goal) <= REACH_RADIUS
+    reached_now = near & ~state.reached
+    route_now = _route_point(state.route, state.route_arc, MAX_SPEED * time)
+    fell = learner.position[2] < route_now[2] - FALL_DEPTH
+    reward = (
+        -state.weights[0] * path_error
+        + state.weights[1] * hit.astype(jnp.float32)
+        + state.weights[2] * reached_now.astype(jnp.float32)
+        - state.weights[3] * state.dt * (~state.reached).astype(jnp.float32)
+        - state.weights[4] * fell.astype(jnp.float32)
+    )
     new = state._replace(
         key=key,
         step=state.step + 1,
@@ -365,8 +394,9 @@ def _step_one(state: Level0State, action: IntentArrays) -> tuple[Level0State, Ob
         target_next=target_next,
         history=history,
         lag=lag,
+        reached=state.reached | near,
     )
-    return new, _observe(new), reward, new.step >= new.steps, StepInfo(path_error, hit, counted)
+    return new, _observe(new), reward, new.step >= new.steps, StepInfo(path_error, hit, counted, new.reached, fell)
 
 
 @jax.jit
@@ -421,8 +451,10 @@ def reset(key: jax.Array, config: Level0Config) -> tuple[Level0State, Observatio
         steps=jnp.full(batch, config.steps, jnp.int32),
         dt=jnp.full(batch, config.dt, jnp.float32),
         weights=jnp.tile(
-            jnp.asarray([config.reward_weights["path_error"], config.reward_weights["hit"]], jnp.float32), (batch, 1)
+            jnp.asarray([config.reward_weights.get(t, 0.0) for t in REWARD_TERMS], jnp.float32), (batch, 1)
         ),
+        goal=jax.vmap(_route_point, in_axes=(0, 0, None))(route, arc, jnp.float32(_goal_distance(config))),
+        reached=jnp.zeros(batch, jnp.bool_),
         map_id=map_id,
         motors=motors,
         route=route,

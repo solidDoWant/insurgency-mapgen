@@ -77,7 +77,7 @@ Both bots move and aim through `jaxmotor.motor_step`. The played rounds do not c
 | `episode_seconds`, `dt` | 5.0, 0.1 | Episode length and step, in game seconds. |
 | `map_sizes`, `map_seeds` | corridor and corner 4, 8, 16; rooms 2, 3; 4 seeds | The micro-maps. |
 | `knob_ranges` | reaction time 0.15 to 0.6 s; aim spread 0.5 to 4 degrees; tracking lag 0.05 to 0.3 s; decision noise 0 to 0.2 s | The ranges of the knobs, sampled per episode. |
-| `reward_weights` | `path_error` 0.01, `hit` 1.0 | Reward per step: minus the weight times the path error, plus the weight for a hit. |
+| `reward_weights` | `path_error` 0.01, `hit` 1.0 | Reward per step: minus the weight times the path error, plus the weight for a hit. It may also name `goal` (plus, on the step the bot first reaches the goal), `time` (minus, per second before it has) and `fall` (minus, per step the bot is far below the route). They default to 0. |
 | `stage` | `LEVEL0_STAGE` | The feature switches: no respawns, counterattacks, objectives or teammates. |
 
 The policy sees its own knobs in `Observation.knobs`. Decision noise holds the policy's intent back by 0 to `decision_noise` seconds, with a new draw at each step. The applied intent never goes back to an older one. The stage removes the level-0 primitives (pie corner, peek, strafe and shoot) and nav-area moves from every intent, because it does not teach them.
@@ -123,7 +123,7 @@ The results are deterministic JSON (`level0_exam`, with a schema version). `writ
 
 ## The movement sub-stage and its exam
 
-The first level-0 sub-stage trains movement alone. Set `stage: movement` in `config.yaml`. The reward then counts only the path (the hit weight is 0). The warm-up steps play flat micro-maps. The PPO steps play regions of the stock maps, so the bot meets stairs, slopes, ladders and drops.
+The first level-0 sub-stage trains movement alone. Set `stage: movement` in `config.yaml`, or run it in the curriculum with `mapgen.sim.movementstage.MovementEnvironment` (the `StageEnvironment` of this stage). The reward counts four outcomes and no hit (`curriculum.MOVEMENT_REWARD`): minus 0.01 for each unit from the route's point of that moment (path progress), plus 5 on the step the bot first reaches the goal, minus 0.5 for each second before it has, and minus 2 for each step it is fallen. The exam spread of each metric is the change in the hold-out score when the same policy sits the exam with another seed. The warm-up steps play flat micro-maps. The PPO steps play regions of the stock maps, so the bot meets stairs, slopes, ladders and drops.
 
 At each checkpoint the exam adds the numbers of `mapgen.sim.movementexam` to `exams.json`, for the policy and for the scripted mover. It plays regions of the held-out maps, with every skill knob at the middle of its range. Each episode has a goal, the point of the route that the scripted mover reaches after 80% of the episode. The episode reaches the goal when the bot comes within 48 units of it. Its time is the first such moment, or the whole episode if it never gets there. A fall is a step where the bot is more than 96 units below the route.
 

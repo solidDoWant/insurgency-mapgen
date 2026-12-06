@@ -212,6 +212,10 @@ TERRAIN_KINDS: Final = ("flat", "slope", "stairs", "ladder", "drop")
 REACH_MARGIN: Final = 0.05
 TIME_MARGIN: Final = 0.25
 FALL_MARGIN: Final = 0.05
+# The movement reward per step (`Level0Config.reward_weights`): minus path_error x the distance in units from
+# the route's point of that moment; plus goal on the step the bot first reaches the goal; minus time x each
+# second before it has; minus fall x each step it is fallen. No term names a place or a move.
+MOVEMENT_REWARD: Final = {"path_error": 0.01, "hit": 0.0, "goal": 5.0, "time": 0.5, "fall": 2.0}
 _MOVEMENT_METRICS: Final = tuple(
     metric
     for kind in TERRAIN_KINDS

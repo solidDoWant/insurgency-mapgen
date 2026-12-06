@@ -27,12 +27,9 @@ import numpy as np
 
 from mapgen.sim import level0env
 from mapgen.sim.curriculum import FALL_MARGIN, REACH_MARGIN, TERRAIN_KINDS, TIME_MARGIN
-from mapgen.sim.level0env import LEARNER, Level0Config, Policy
+from mapgen.sim.level0env import FALL_DEPTH, GOAL_FRACTION, LEARNER, REACH_RADIUS, Level0Config, Policy
 from mapgen.sim.limits import MAX_SPEED
 
-GOAL_FRACTION: Final = 0.8
-REACH_RADIUS: Final = 48.0
-FALL_DEPTH: Final = 96.0
 FLAT_RISE: Final = 4.0
 STAIRS_GRADE: Final = 0.5
 # The pass rule, against the scripted mover, for each terrain kind.
@@ -118,15 +115,26 @@ def scores(episodes: list[dict[str, Any]]) -> dict[str, float]:
     return dict(sorted(out.items()))
 
 
-def exam_config(training: Level0Config, maps: tuple[Any, ...] | None = None, batch: int = 128) -> Level0Config:
+def exam_config(
+    training: Level0Config, maps: tuple[Any, ...] | None = None, batch: int = 128, *, holdout: bool = True
+) -> Level0Config:
     """The exam configuration: hold-out maps (or `maps`), mid skill, the training episode length."""
     mid = {name: ((lo + hi) / 2.0,) * 2 for name, (lo, hi) in training.knob_ranges.items()}
-    config = replace(training, holdout=True, batch=batch, knob_ranges=mid, fixed_maps=maps)
+    config = replace(training, holdout=holdout, batch=batch, knob_ranges=mid, fixed_maps=maps)
     return config
 
 
-def sit(policy: Policy, training: Level0Config, seed: int, maps: tuple[Any, ...] | None = None) -> dict[str, float]:
-    return scores(play(policy, exam_config(training, maps), seed))
+def sit(
+    policy: Policy,
+    training: Level0Config,
+    seed: int,
+    maps: tuple[Any, ...] | None = None,
+    *,
+    holdout: bool = True,
+) -> dict[str, float]:
+    """The scores of `policy` on the hold-out maps (or the training maps), or on `maps`. The batch is the
+    training configuration's."""
+    return scores(play(policy, exam_config(training, maps, training.batch, holdout=holdout), seed))
 
 
 def passes(policy: Mapping[str, float], scripted: Mapping[str, float]) -> dict[str, bool]:

@@ -6,7 +6,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.sim import movementexam
+from mapgen.sim import level0env, movementexam
 from mapgen.sim.jaxmotor import IntentArrays
 from mapgen.sim.level0env import Level0Config, Observation, scripted_policy
 from mapgen.sim.regions import Region
@@ -122,3 +122,35 @@ def test_the_pass_rule_margins_hold_at_the_edge_and_fail_just_past_it() -> None:
     assert not movementexam.verdict_all(_scores(0.7, 3.0, 0.1), base)
     assert not movementexam.verdict_all(_scores(0.8, 3.3, 0.1), base)
     assert not movementexam.verdict_all(_scores(0.8, 3.0, 0.2), base)
+
+
+def _rewards(policy: object, name: str, **weights: float) -> np.ndarray:
+    config = Level0Config(
+        episode_seconds=5.0,
+        batch=32,
+        knob_ranges={
+            "reaction_time": (0.3, 0.3),
+            "aim_spread": (1.0, 1.0),
+            "tracking_lag": (0.1, 0.1),
+            "decision_noise": (0, 0),
+        },
+        reward_weights={"path_error": 0.0, "hit": 0.0, **weights},
+        fixed_maps=tuple(m for m in _maps() if m.map_name == name),
+    )
+    played = level0env.rollout(jax.random.key(SEED), config, policy)  # type: ignore[arg-type]
+    return np.asarray(played.rewards).sum(axis=0)
+
+
+def test_reaching_the_goal_pays_the_goal_term_once() -> None:
+    assert np.allclose(_rewards(scripted_policy, "flat", goal=1.0), 1.0)
+    assert np.allclose(_rewards(_stands_still, "flat", goal=1.0), 0.0)
+
+
+def test_every_second_before_the_goal_costs_the_time_term() -> None:
+    assert np.allclose(_rewards(_stands_still, "flat", time=1.0), -5.0, atol=1e-4)
+    assert np.all(_rewards(scripted_policy, "flat", time=1.0) > -4.0)
+
+
+def test_a_bot_far_below_the_route_pays_the_fall_term() -> None:
+    assert np.allclose(_rewards(_stands_still, "flat", fall=1.0), 0.0)
+    assert np.any(_rewards(_stands_still, "ladder", fall=1.0) < -1.0)
