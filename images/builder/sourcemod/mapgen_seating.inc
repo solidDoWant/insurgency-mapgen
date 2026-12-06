@@ -62,6 +62,35 @@ bool SlotConfirmed(int client)
     return squad == g_chosenSquad[client] && slot == g_chosenSlot[client];
 }
 
+// The puppet that measures: the one in the lowest squad slot (squad first, then the slot in it), 0
+// while no puppet holds a slot. A run of one puppet measures with that slot's kit, so a run with a
+// teammate does too, whichever puppet's command the engine runs first. The kit decides the weapon a
+// grenade cancel switches to and the class whose armour a death try's blast hits.
+int MeasurePuppet()
+{
+    int best = 0;
+    int bestSquad = -1;
+    int bestSlot = -1;
+    for (int i = 0; i < g_puppetCount; i++)
+    {
+        int client = g_puppets[i];
+        int squad;
+        int slot;
+        HeldSlot(client, squad, slot);
+        if (squad < 0 || slot < 0)
+        {
+            continue;
+        }
+        if (best == 0 || squad < bestSquad || (squad == bestSquad && slot < bestSlot))
+        {
+            best = client;
+            bestSquad = squad;
+            bestSlot = slot;
+        }
+    }
+    return best;
+}
+
 // True when a puppet on its team is ready for the round: its slot is confirmed, the game spawned it
 // (player_spawn) and it is alive. Alive alone is not enough: right after ForceRespawn a puppet the
 // game did not spawn can read alive.

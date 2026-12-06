@@ -6,12 +6,13 @@ import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-MEASURE = ROOT / "images" / "builder" / "sourcemod" / "mapgen_measure.inc"
+SOURCEMOD = ROOT / "images" / "builder" / "sourcemod"
 
 
 def _function(name: str) -> str:
     """The body of the plugin function `name`, up to the next top-level closing brace."""
-    found = re.search(rf"\n[\w ]+ {name}\([^)]*\)\n\{{\n(.*?)\n\}}\n", MEASURE.read_text(), re.S)
+    source = "".join(path.read_text() for path in sorted(SOURCEMOD.glob("*.inc")))
+    found = re.search(rf"\n[\w ]+ {name}\([^)]*\)\n\{{\n(.*?)\n\}}\n", source, re.S)
     assert found is not None, name
     return found.group(1)
 
