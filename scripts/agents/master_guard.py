@@ -12,7 +12,8 @@ The scheduler calls `MasterGuard.step` on every poll. The rules are in docs/dev/
   `needs-human` issue with both runs. It stays stopped until the operator creates `.pm/GUARD_RESUME`.
 - An infrastructure failure (SidecarOOM, an evicted or killed pod, an image pull error, a queue timeout, or
   failed stages that name no failing test and show no pytest summary, or were stopped at the time limit) is retried once; a second one on the same commit files or updates one `bug` issue. It never reverts.
-- A cancelled run is neither retried nor reverted.
+- A cancelled run with no failed stage is neither retried nor reverted. One whose finished stage failed a test counts as a
+  test failure, and a cancelled commit whose merge changed the failing test's files can be the revert.
 - Every step logs one `master_guard` line with the newest push run and the decision, also when it does nothing.
 
 The guard never pushes to master and never changes repository settings. With `dry_run` it logs what it would
@@ -142,7 +143,8 @@ def classify(runs: list[dict]) -> dict:
     failure.
 
     kind is "pending" (no finished push run), "success", "cancelled", "infra" (with "reason") or "test" (with
-    "stages": [{name, url, tests}]). A failed run with no failed stage and no infrastructure sign stopped
+    "stages": [{name, url, tests}] and "cancelled": True when a newer push cancelled the run after a stage had
+    failed a test). A cancelled run with no such stage is "cancelled". A failed run with no failed stage and no infrastructure sign stopped
     before any test ran, so it counts as an infrastructure failure."""
     latest = latest_by_name(runs)
     push = latest.get(PUSH_CHECK)
@@ -152,8 +154,7 @@ def classify(runs: list[dict]) -> dict:
     conclusion = (push.get("conclusion") or "").lower()
     if conclusion in ("success", "neutral", "skipped"):
         return {"kind": "success", **base}
-    if conclusion == "cancelled":
-        return {"kind": "cancelled", **base}
+    cancelled = conclusion == "cancelled"
     stages = [
         r
         for name, r in sorted(latest.items())
@@ -162,9 +163,12 @@ def classify(runs: list[dict]) -> dict:
     reason = infra_reason(report_text(push)) or next(
         (infra_reason(report_text(r)) for r in stages if infra_reason(report_text(r))), None
     )
+    if cancelled:
+        # A newer push cancelled the run, but a stage that finished before then still counts when it failed a test.
+        reason = None
     if reason:
         return {"kind": "infra", "reason": reason, **base}
-    if not stages:
+    if not stages and not cancelled:
         return {"kind": "infra", "reason": "the run failed before any stage reported", **base}
     together = simultaneous(stages)
     # A stage counts as a test failure when its report names a failing test, or shows a pytest failure summary
@@ -177,10 +181,13 @@ def classify(runs: list[dict]) -> dict:
         or (has_test_result(report_text(r)) and r["name"] not in together and not TIME_LIMIT_RE.search(report_text(r)))
     ]
     if not stages:
+        if cancelled:
+            return {"kind": "cancelled", **base}
         return {"kind": "infra", "reason": "failed stages show no test result (killed or stopped)", **base}
     return {
         "kind": "test",
         **base,
+        "cancelled": cancelled,
         "stages": [
             {
                 "name": r["name"].removeprefix(STAGE_PREFIX),
@@ -298,13 +305,15 @@ class MasterGuard:
         if verdict["kind"] == "infra":
             self.retry(sha, verdict, runs, head=commits[0])
         elif verdict["kind"] == "test":
-            culprit = self.first_red(commits, sha)
+            culprit, passed_over = self.first_red(commits, sha, verdict)
             if culprit in self.state["handled"] or any(
                 r.get("reverted_sha") == culprit for r in self.state.get("history", [])
             ):
                 self.decide(name, f"already handled, reverted {culprit[:10]}")
             elif not self.tied_to(culprit, verdict):
-                self.decide(name, f"test failure not tied to {culprit[:10]}, no revert")
+                self.decide(
+                    name, f"test failure not tied to {culprit[:10]}, no revert" + self.cancelled_note(passed_over)
+                )
                 self.state["handled"][culprit] = "not-tied"
             else:
                 self.decide(name, f"test failure, revert {culprit[:10]}")
@@ -312,29 +321,44 @@ class MasterGuard:
         else:
             self.decide(name, f"no action: {verdict['kind']}")
 
-    def tied_to(self, sha: str, verdict: dict) -> bool:
+    def tied_to(self, sha: str, verdict: dict, strict: bool = False) -> bool:
         """True when a failing test is tied to the merge `sha`: the merge changed the test's file or its package,
         or the same test passed on master's run on the merge's parent. A stage that names no test cannot be
-        checked and counts as tied."""
+        checked and counts as tied, unless `strict` (a cancelled commit): then the merge must change a named test's files."""
         named = [(stage["name"], t) for stage in verdict["stages"] for t in stage["tests"]]
         if any(not stage["tests"] for stage in verdict["stages"]):
-            return True
+            return not strict
         parent, changed = self.gh.commit_changes(sha)
+        if strict:
+            # A cancelled commit shows no failure of its own, so a pass on its parent proves nothing about it.
+            return any(touches_test(t, changed) for _, t in named)
         parent_runs = self.gh.commit_check_runs(parent) if parent else []
         return any(touches_test(t, changed) or passed_on_parent(t, stage, parent_runs) for stage, t in named)
 
-    def first_red(self, commits: list[str], newest_red: str) -> str:
-        """The oldest commit of the run of test-failed commits that ends at `newest_red`: the merge that broke
-        master. Commits whose run is still pending, cancelled or failed for infrastructure reasons are passed
-        over; a green one ends the search."""
-        culprit = newest_red
+    @staticmethod
+    def cancelled_note(cancelled: list[str]) -> str:
+        return f" (cancelled commits: {', '.join(c[:10] for c in cancelled)})" if cancelled else ""
+
+    def first_red(self, commits: list[str], newest_red: str, verdict: dict) -> tuple[str, list[str]]:
+        """The merge that broke master, and the commits passed over because their run was cancelled.
+
+        The row of red commits ends at `newest_red`; a green commit ends it. Pending commits and commits that
+        failed for infrastructure reasons are passed over. The culprit is the oldest commit of the row that
+        failed a test, or whose cancelled run hides a failure: a cancelled commit counts only when its merge
+        changed the failing tests' files or the tests passed on its parent's run."""
+        row: list[tuple[str, dict]] = [(newest_red, verdict)]
         for sha in commits[commits.index(newest_red) + 1 :]:
-            kind = classify(self.gh.commit_check_runs(sha))["kind"]
-            if kind == "success":
+            older = classify(self.gh.commit_check_runs(sha))
+            if older["kind"] == "success":
                 break
-            if kind == "test":
+            row.append((sha, older))
+        cancelled = [sha for sha, v in row if v["kind"] == "cancelled"]
+        culprit = newest_red
+        for sha, v in reversed(row):  # oldest first
+            if v["kind"] == "test" or (v["kind"] == "cancelled" and self.tied_to(sha, verdict, strict=True)):
                 culprit = sha
-        return culprit
+                break
+        return culprit, cancelled
 
     def retry(self, sha: str, verdict: dict, runs: list[dict], head: str | None = None) -> None:
         failed = infra_runs(runs)
