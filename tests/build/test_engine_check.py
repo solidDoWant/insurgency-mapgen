@@ -48,15 +48,15 @@ def _runs(lanes: list[list[EngineRun]]) -> dict[str, EngineRun]:
     return {run.name: run for lane in lanes for run in lane}
 
 
-def test_the_check_uses_five_round_servers_with_pickup_on_its_own() -> None:
+def test_the_check_uses_five_round_servers_with_the_fixed_runs_balanced() -> None:
     lanes = plan(WEAPONS)
     assert len(lanes) == 5
     assert [[run.name for run in lane] for lane in lanes] == [
         ["measure-1"],
         ["measure-2"],
-        ["aim", "aim-range", "fire-control"],
+        ["aim", "aim-range"],
         ["grenade"],
-        ["pickup"],
+        ["fire-control", "pickup"],
     ]
 
 
@@ -134,9 +134,9 @@ def test_one_weapon_needs_only_one_measurement_round_server() -> None:
     lanes = plan({"weapon_m4a1": "rifle"})
     assert [[run.name for run in lane] for lane in lanes] == [
         ["measure-1"],
-        ["aim", "aim-range", "fire-control"],
+        ["aim", "aim-range"],
         ["grenade"],
-        ["pickup"],
+        ["fire-control", "pickup"],
     ]
 
 
