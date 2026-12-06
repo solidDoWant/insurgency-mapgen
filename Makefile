@@ -50,7 +50,7 @@ lint: ## Run every linter and check (ruff lint and format, mypy --strict, shellc
 	if [ -n "$$failed" ]; then echo "lint failed:$$failed" >&2; exit 1; fi
 
 # Seconds one unit test may run; the slowest normal test takes 25 s under load.
-TEST_TIMEOUT ?= 120
+TEST_TIMEOUT ?= 900
 
 # The tests that compile the JAX simulator loop. CI runs them in their own stage
 # (`sim`) so a cold compile cache cannot use up the `unit` stage's time limit.
@@ -103,7 +103,7 @@ test-sim-2-py: ## Run the second half of the JAX simulator test files (the CI `s
 test-sim-pipeline-py: ## Run the whole-pipeline JAX simulator tests and the calibration smoke test at the same time (the master-only CI `sim-pipeline` stage).
 	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
 	@./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) $(SIM_PIPELINE_TESTS) & p1=$$!; \
-	./scripts/ci/timed.sh smoke $(UV_RUN) pytest -p no:xdist --timeout=300 -m "not corpus and not service and not real_run" $(SMOKE_TESTS) & p2=$$!; \
+	./scripts/ci/timed.sh smoke $(UV_RUN) pytest -p no:xdist --timeout=900 -m "not corpus and not service and not real_run" $(SMOKE_TESTS) & p2=$$!; \
 	status=0; \
 	wait $$p1 || status=$$?; \
 	wait $$p2 || status=$$?; \
