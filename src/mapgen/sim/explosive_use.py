@@ -26,10 +26,10 @@ Rules, for each command at its tick (ticks count from 1, as `Batch.tick` does):
   that area (the map's ray matrix) and the target centre is within `launcher_range` of the agent; otherwise
   it hits nothing. A hit on an area of the active cache destroys the cache: the checkpoint rules of each
   core read the hit area (``cache_hit``) in the same tick, so the hook goes before them in the hook list.
-* A blast (a frag, or a launcher hit) kills each living agent in an area that the blast table of its radius
-  reaches from the blast's area, when the blast's damage at the agent, falling off linearly from the full
-  ``detonatedamage`` at the centre to 0 at ``detonatedamageradius`` (the Source engine's radius damage), is
-  at least the full health of 100. The cores keep no health below 100, so a weaker blast does nothing.
+* A blast (a frag, or a launcher hit) damages each living agent in an area that the blast table of its radius
+  reaches from the blast's area. The damage at the agent falls off linearly from the full ``detonatedamage``
+  at the centre to 0 at ``detonatedamageradius`` (the Source engine's radius damage). It is taken from the
+  agent's health (the cores' ``health``, 100 at a spawn); an agent whose health falls to 0 dies.
 * A smoke grenade makes a cloud of `smoke_radius`, `EYE_HEIGHT` above the centre of the target area. From the
   tick after it goes off, for `smoke_seconds`, two agents do not see each other when the line between their
   eyes passes through the cloud.
@@ -64,8 +64,6 @@ DEFAULT_DEFINITIONS: Final = {"frag": "grenade_m67", "smoke": "grenade_m18", "la
 DEFAULT_SMOKE_SECONDS: Final = 18.0
 DEFAULT_SMOKE_RADIUS: Final = 256.0
 DEFAULT_LAUNCHER_RANGE: Final = float(MAX_RANGE)
-# A player's full health: the cores keep an agent alive at full health or dead.
-FULL_HEALTH: Final = 100.0
 # Height of a standing player's eye over the surface its sight starts from.
 EYE_HEIGHT: Final = 64.0
 # A command's state: not yet due; refused, or spent with no effect; used and waiting for its fuse; gone off.
@@ -258,8 +256,10 @@ class Explosives(ExplosiveSettings):
         if self.radius[kind] <= 0:
             return
         distance = np.linalg.norm(batch.positions[r] - centre, axis=-1)
-        strength = self.damage[kind] * (1.0 - distance / self.radius[kind])
-        killed = self._blast[kind, target][batch.area_index[r]] & batch.alive[r] & (strength >= FULL_HEALTH)
+        strength = np.maximum(self.damage[kind] * (1.0 - distance / self.radius[kind]), 0.0)
+        struck = self._blast[kind, target][batch.area_index[r]] & batch.alive[r]
+        batch.health[r] = np.where(struck, np.maximum(batch.health[r] - strength, 0.0), batch.health[r])
+        killed = struck & (batch.health[r] <= 0.0)
         s["blast_kills"][r] += int(killed.sum())
         batch.alive[r] &= ~killed
 

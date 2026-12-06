@@ -415,6 +415,7 @@ class TeamStep:
     captured_fraction: Floats  # R
     contested: Bools  # R
     counterattack: Bools  # R: the observations carry a `counterattack` event
+    health: Floats | None = None  # R x P: 0 to 100; None where the batch gives none
 
 
 @dataclass(frozen=True)
@@ -560,6 +561,8 @@ class TeamObservations(NamedTuple):
     event_time: Any = None
     event_position: Any = None  # P x EVENT_HISTORY x 3
     event_source: Any = None
+    # P: each player's health, 0 to 100 (a blast lowers it, a spawn fills it); None where it is not given.
+    health: Any = None
 
 
 class TeamOrders(NamedTuple):
@@ -592,6 +595,7 @@ def team_observations(step: TeamStep) -> TeamObservations:
         squared_distance=player_squared_distances(step, np.float32),
         objective_index=np.asarray(step.objective_index, dtype=np.int32),
         counterattack=np.asarray(step.counterattack, dtype=np.bool_),
+        health=None if step.health is None else np.asarray(step.health, dtype=np.float32),
     )
 
 

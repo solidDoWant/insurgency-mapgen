@@ -111,6 +111,7 @@ class PolicyDriver:
             captured_fraction=np.clip(progress, 0.0, 1.0),
             contested=progress > 0.0,
             counterattack=np.asarray(counter, dtype=np.bool_),
+            health=batch.health[:, columns],
         )
 
     def _apply(self, batch: Batch, step: TeamStep, commands: TeamCommands, team: int) -> None:

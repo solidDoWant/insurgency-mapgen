@@ -61,6 +61,8 @@ SCHEMA_VERSION: Final = 1
 
 # Game seconds per simulator tick.
 TICK: Final = 0.1
+# A player's full health: every spawn sets it.
+FULL_HEALTH: Final = 100.0
 
 
 # Edge kinds on which an agent passes into the target area halfway; on the
@@ -309,6 +311,9 @@ class Batch:
         self.round_over = np.zeros(rounds, dtype=bool)
         # A dead agent does not move, see or get seen until `place` puts it back.
         self.alive = np.ones((rounds, count), dtype=bool)
+        # Each agent's health, 0 to `FULL_HEALTH`: full at a spawn or a respawn (`place`), lowered by blasts,
+        # 0 once the agent is dead. A bullet hit still kills outright.
+        self.health = np.full((rounds, count), FULL_HEALTH)
         self.ended_at = np.full(rounds, np.nan)
         self.first_seen_time = np.full((rounds, count), np.nan)
         self.first_seen_enemy = np.full((rounds, count), -1, dtype=np.int64)
@@ -366,13 +371,14 @@ class Batch:
         sight = self._sight(now)
         for hook in self.hooks:
             hook(self, sight)
+        self.health = np.where(self.alive, self.health, 0.0)
         arrived = ~np.isnan(self.arrived_at).any(axis=1) & self.ends_on_arrival
         done = ~self.round_over & (arrived | (now >= self.time_limit - TICK / 2))
         self.ended_at = np.where(done, now, self.ended_at)
         self.round_over |= done
 
     def place(self, mask: Bools, area_ids: Ints) -> None:
-        """Stand the agents of `mask` (R x A) still, alive, in the nav areas `area_ids` (R x A).
+        """Stand the agents of `mask` (R x A) still, alive and at full health, in the nav areas `area_ids` (R x A).
 
         This is how spawns and respawns move agents; the agents keep no route.
         """
@@ -386,6 +392,7 @@ class Batch:
         self.step_index = np.where(mask, 0, self.step_index)
         self.progress = np.where(mask, 0.0, self.progress)
         self.alive = self.alive | mask
+        self.health = np.where(mask, FULL_HEALTH, self.health)
         self._place()
 
     def set_route(self, r: int, a: int, target: int, movement: Movement = "human") -> bool:

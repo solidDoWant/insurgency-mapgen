@@ -226,3 +226,50 @@ def test_explosives_switched_off_play_the_same_bytes_as_a_batch_without_them(bac
     commands = [ExplosiveCommand(0, 1, 0, "frag", 6), ExplosiveCommand(1, 3, 1, "smoke", 5)]
     off = _hook(backend, _tables(sim), [{"frag": 2, "smoke": 1}] * 2, commands)
     assert played((off,)) == played(())
+
+
+def _frag_damage(damage: float) -> dict[str, dict[str, explosives.Fact]]:
+    """The stock facts with the frag's `detonatedamage` set to `damage`."""
+    facts = explosives.explosive_facts()
+    frag = facts["grenade_m67"]
+    return {**facts, "grenade_m67": {**frag, "damage": replace(frag["damage"], value=damage)}}
+
+
+def _health_after(backend: str, damage: float, frags: int, ticks: int) -> tuple[float, bool]:
+    """The defender's health and life in round 0 after frags of `damage`, one a tick, go off on it."""
+    commands = [ExplosiveCommand(0, 1 + i, 0, "frag", 6) for i in range(frags)]
+    batch, _ = _batch(
+        backend, corridor_map(), (1, 6), [{"frag": frags}, {}], commands, features=ALL_ON, facts=_frag_damage(damage)
+    )
+    for _ in range(ticks):
+        batch.step()
+    return float(np.asarray(batch.health)[0, 1]), bool(np.asarray(batch.alive)[0, 1])
+
+
+def test_a_blast_of_40_at_the_agent_leaves_it_alive_with_60_health(backend: str) -> None:
+    assert _health_after(backend, 40.0, 1, FRAG_FUSE + 2) == (60.0, True)
+
+
+def test_blasts_add_up_and_an_agent_dies_when_its_health_reaches_0(backend: str) -> None:
+    # Two blasts of 50 take the defender's health to exactly 0; two of 49.5 leave it 1.
+    assert _health_after(backend, 50.0, 2, FRAG_FUSE + 3) == (0.0, False)
+    assert _health_after(backend, 49.5, 2, FRAG_FUSE + 3) == (1.0, True)
+
+
+def test_a_respawn_sets_the_health_back_to_full(backend: str) -> None:
+    commands = [ExplosiveCommand(0, 1, 0, "frag", 6)]
+    sim = corridor_map()
+    batch, _ = _batch(backend, sim, (1, 6), [{"frag": 1}, {}], commands, features=ALL_ON, facts=_frag_damage(40.0))
+    for _ in range(FRAG_FUSE + 2):
+        batch.step()
+    assert float(np.asarray(batch.health)[0, 1]) == 60.0
+    assert float(np.asarray(batch.health)[0, 0]) < 100.0, "the thrower is in the blast too"
+    batch.place(np.array([[True, True]]), np.array([[1, 6]]))
+    assert [float(v) for v in np.asarray(batch.health)[0]] == [100.0, 100.0]
+
+
+def test_a_dead_agent_has_no_health(backend: str) -> None:
+    command = ExplosiveCommand(0, 1, 0, "frag", 6)
+    batch, _ = _batch(backend, corridor_map(), (1, 6), [{"frag": 1}, {}], [command], features=ALL_ON)
+    assert _alive_after(batch, FRAG_FUSE + 2)[-1] == [True, False]
+    assert float(np.asarray(batch.health)[0, 1]) == 0.0
