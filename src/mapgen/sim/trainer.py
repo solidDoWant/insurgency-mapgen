@@ -159,6 +159,12 @@ class TrainConfig(BaseModel):
     # `movement` trains the first sub-stage: the reward counts the path only (no hits), and each exam adds the
     # reach rate, time and fall rate by terrain kind (`mapgen.sim.movementexam`).
     stage: Literal["aim", "movement"] = "aim"
+    # `level0` runs the level-0 sub-stages in order (`mapgen.sim.curriculum_trainer`) instead of one stage:
+    # movement takes `bc_steps + ppo_iterations` steps at most and aim takes `aim_iterations`.
+    # `continue_after_cap` lets a stage that hit its step cap without passing hand its best checkpoint to the next.
+    curriculum: Literal["level0"] | None = None
+    aim_iterations: int = Field(default=100, ge=1)
+    continue_after_cap: bool = False
 
     @model_validator(mode="after")
     def _one_region_folder(self) -> TrainConfig:
@@ -684,8 +690,8 @@ class Trainer:
         return state.step
 
 
-def train(run_dir: Path, *, config: Path | None = None) -> int:
-    """Train in `run_dir` (a given config file is copied there as `config.yaml`); SIGTERM stops with a checkpoint."""
+def prepare_run(run_dir: Path, config: Path | None) -> None:
+    """Make the run folder and copy a given config file into it as `config.yaml` (a run keeps its config)."""
     run_dir.mkdir(parents=True, exist_ok=True)
     target = run_dir / CONFIG_NAME
     if config is not None and config.resolve() != target.resolve():
@@ -693,6 +699,11 @@ def train(run_dir: Path, *, config: Path | None = None) -> int:
         if target.exists() and target.read_text(encoding="utf-8") != text:
             raise TrainerError(f"{target} exists and differs from {config}; a run keeps its config")
         target.write_text(text, encoding="utf-8")
+
+
+def train(run_dir: Path, *, config: Path | None = None) -> int:
+    """Train in `run_dir` (a given config file is copied there as `config.yaml`); SIGTERM stops with a checkpoint."""
+    prepare_run(run_dir, config)
     trainer = Trainer(run_dir)
     previous = signal.signal(signal.SIGTERM, lambda *_: trainer.stop.set())
     try:
