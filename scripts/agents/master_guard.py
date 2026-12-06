@@ -52,6 +52,7 @@ PYTEST_FAIL_SUMMARY_RE = re.compile(r"^(?:=+ )?\d+ (?:failed|errors?)\b[^\n]* in
 TIME_LIMIT_RE = re.compile(r"\bstage stopped after its (?:hang guard|limit)\b|\b(?:hang guard|limit) of \d+ s\s*\Z")
 # Stages that fail within this many seconds of each other were stopped together (memory, the wall cap).
 SIMULTANEOUS_SECONDS = 5
+REVERT_BUG_TITLE = "ci: automatic revert of a red master commit failed"
 INFRA_BUG_TITLE = "ci: infrastructure failure repeated on one commit"
 
 
@@ -82,6 +83,14 @@ def report_text(check: dict) -> str:
 def is_superseded(check: dict) -> bool:
     """True when a skipped check run's report says the run ended because a newer commit became master's head."""
     return (check.get("conclusion") or "").lower() == "skipped" and "superseded:" in report_text(check).lower()
+
+
+def all_stages_superseded(latest: dict[str, dict]) -> bool:
+    """True when the run has stage check runs and every one of them was skipped as superseded.
+
+    The push check run of a superseded run ends as `success`, not `skipped`, so the stages decide."""
+    stages = [r for name, r in latest.items() if name.startswith(STAGE_PREFIX)]
+    return bool(stages) and all(is_superseded(r) for r in stages)
 
 
 def infra_reason(text: str) -> str | None:
@@ -158,7 +167,9 @@ def classify(runs: list[dict]) -> dict:
         return {"kind": "pending"}
     base = {"run": run_name(push), "url": push.get("details_url") or ""}
     conclusion = (push.get("conclusion") or "").lower()
-    if conclusion == "skipped" and any(is_superseded(r) for r in [push, *latest.values()]):
+    if all_stages_superseded(latest) or (
+        conclusion == "skipped" and any(is_superseded(r) for r in [push, *latest.values()])
+    ):
         # A newer master commit took over before any stage ran: this run proves nothing about its commit.
         return {"kind": "cancelled", **base}
     if conclusion in ("success", "neutral", "skipped"):
@@ -415,7 +426,11 @@ class MasterGuard:
             + failure
             + "".join(f"\n\nRefs #{n}" for n in issues)
         )
-        opened = self.act(f"open a revert PR for {sha[:10]}", lambda: self.gh.open_revert_pr(sha, title, body))
+        try:
+            opened = self.act(f"open a revert PR for {sha[:10]}", lambda: self.gh.open_revert_pr(sha, title, body))
+        except Exception as err:  # noqa: BLE001 - a conflicting revert needs a person; one bug issue says so
+            self.revert_failed(sha, merged, verdict, err)
+            return
         if opened:
             pr, head = opened
             self.act(f"arm auto-merge on revert PR #{pr}", lambda: self.gh.arm_auto_merge(pr, head))
@@ -442,6 +457,21 @@ class MasterGuard:
                 "run": verdict["run"],
                 "url": verdict["url"],
             }
+
+    def revert_failed(self, sha: str, merged: dict, verdict: dict, err: Exception) -> None:
+        """Files or updates one bug issue for a revert that could not be made, and marks the commit handled."""
+        self.log("master_guard", action=f"revert of {sha[:10]} failed", error=str(err)[:300])
+        pr = f" (PR #{merged['number']})" if merged.get("number") else ""
+        body = (
+            f"Master's push run failed a test after {sha[:10]}{pr}, but the automatic revert failed "
+            f"(for example, a later merge builds on it): `{str(err)[:300]}`. Revert or fix it by hand.\n\n"
+            + failure_text(verdict)
+        )
+        self.act(
+            f"file or update the bug issue for the failed revert of {sha[:10]}",
+            lambda: self.gh.file_or_update_issue(REVERT_BUG_TITLE, body, ["bug", "ci-health"]),
+        )
+        self.state["handled"][sha] = "revert-failed"
 
     def follow_revert(self, commits: list[str]) -> None:
         """Waits for the revert PR to merge and for master's run on it; stops on a failed one."""
