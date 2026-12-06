@@ -290,7 +290,7 @@ UPGRADE_FIELDS: Final = (
 TEMPLATE_FIELDS: Final = ("team", "buy_order/*", "allowed_items/*")
 # The player block (``theater/player_settings``) is one definition, not a section of them.
 PLAYER_SECTION: Final = "player_settings"
-PLAYER_FIELDS: Final = ("health", "speed/*", "suppression/*")
+PLAYER_FIELDS: Final = ("health", "speed/*", "suppression/*", "damage/damagehitgroups/*")
 # A flashlight, laser or night-vision item keeps whatever numbers its definition holds (the bare "*": every
 # number written directly in the definition), plus the weapons an attachment fits.
 LIGHT_ITEM_FIELDS: Final = ("*", "allowed_weapons/*")
