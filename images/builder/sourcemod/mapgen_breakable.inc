@@ -12,13 +12,15 @@
 // - bullet: the puppet holds the run's first weapon at the station, aims at the centre of the breakable
 //   and taps the trigger each time the weapon can fire, MEASURE_BREAK_ROUNDS shots at most.
 // - explosive: the plugin deals the breakable blast damage (DMG_BLAST, the damage of a grenade's
-//   explosion, through SDKHooks_TakeDamage as mapgen_cache.inc does for a cache) in steps of
-//   MEASURE_BREAK_BLAST_STEP, one step per command, up to MEASURE_BREAK_BLAST_LIMIT. The steps find
+//   explosion, through SDKHooks_TakeDamage as mapgen_cache.inc does for a cache, but without its default
+//   bypass of the damage hooks, so the try sees the damage) in steps of MEASURE_BREAK_BLAST_STEP, one
+//   step per command, up to MEASURE_BREAK_BLAST_LIMIT. The steps find
 //   the damage at which it breaks, which one thrown grenade, whose damage depends on where it lands,
 //   would not. Its line names the weapon MEASURE_BREAK_BLAST_WEAPON.
 //
-// The damage is the sum of what the breakable took of the try's cause from the puppet, as SDKHooks
-// passes it to OnTakeDamagePost. The breakable broke when it is gone, its health is 0 or less, or it is
+// The damage is the sum of what the breakable took of the try's cause from the puppet. Bullet damage is
+// read where a bullet hits, in TraceAttackPost: a func_breakable_surf breaks its pane in TraceAttack and
+// passes no damage on to OnTakeDamage. Blast damage is read in OnTakeDamagePost. The breakable broke when it is gone, its health is 0 or less, or it is
 // a func_breakable_surf whose m_bIsBroken is set. The try ends when it broke, at the limit of its cause,
 // or after MEASURE_BREAK_SECONDS, and writes its breakable line.
 //
@@ -189,8 +191,10 @@ bool BreakFound()
     }
     g_breakHealth = HasEntProp(entity, Prop_Data, "m_iHealth") ? GetEntProp(entity, Prop_Data, "m_iHealth") : -1;
     g_break = EntIndexToEntRef(entity);
-    SDKUnhook(entity, SDKHook_OnTakeDamagePost, BreakDamage);
-    SDKHook(entity, SDKHook_OnTakeDamagePost, BreakDamage);
+    SDKUnhook(entity, SDKHook_TraceAttackPost, BreakBulletDamage);
+    SDKHook(entity, SDKHook_TraceAttackPost, BreakBulletDamage);
+    SDKUnhook(entity, SDKHook_OnTakeDamagePost, BreakBlastDamage);
+    SDKHook(entity, SDKHook_OnTakeDamagePost, BreakBlastDamage);
     return true;
 }
 
@@ -254,7 +258,8 @@ void BreakAct(int client, int &buttons, float now, const char[] map, int uid)
             MeasureNext(client);
             return;
         }
-        SDKHooks_TakeDamage(EntRefToEntIndex(g_break), client, client, MEASURE_BREAK_BLAST_STEP, DMG_BLAST);
+        SDKHooks_TakeDamage(EntRefToEntIndex(g_break), client, client, MEASURE_BREAK_BLAST_STEP, DMG_BLAST, -1,
+            NULL_VECTOR, NULL_VECTOR, false);
         return;
     }
     int weapon = EntRefToEntIndex(g_measureWeapon);
@@ -293,20 +298,33 @@ void BreakLog(const char[] map, int uid, bool broke)
         RoundToNearest(g_breakDamage), broke ? 1 : 0);
 }
 
-// Damage of the try's cause that the measuring puppet dealt to the running try's breakable.
-public void BreakDamage(int victim, int attacker, int inflictor, float damage, int damagetype, int weapon,
+// Bullet damage of a bullet try that the measuring puppet dealt to the running try's breakable.
+public void BreakBulletDamage(int victim, int attacker, int inflictor, float damage, int damagetype, int ammotype,
+    int hitbox, int hitgroup)
+{
+    BreakCount(victim, attacker, damage, damagetype, MEASURE_BREAK_BULLET, MEASURE_BULLET_DAMAGE);
+}
+
+// Blast damage of an explosive try that the measuring puppet dealt to the running try's breakable.
+public void BreakBlastDamage(int victim, int attacker, int inflictor, float damage, int damagetype, int weapon,
     const float damageForce[3], const float damagePosition[3], int damagecustom)
+{
+    BreakCount(victim, attacker, damage, damagetype, MEASURE_BREAK_EXPLOSIVE, DMG_BLAST);
+}
+
+// Adds `damage` to the running try when the puppet dealt it to the try's breakable, the try's cause is
+// `cause` and the damage is of type `wanted`.
+void BreakCount(int victim, int attacker, float damage, int damagetype, int cause, int wanted)
 {
     if (attacker != g_measureClient || g_measureState != MEASURE_ACT)
     {
         return;
     }
     int t = g_measureTry;
-    if (!BreakKind(g_tryKind[t]) || EntRefToEntIndex(g_break) != victim)
+    if (!BreakKind(g_tryKind[t]) || g_tryVariant[t] != cause || EntRefToEntIndex(g_break) != victim)
     {
         return;
     }
-    int wanted = g_tryVariant[t] == MEASURE_BREAK_BULLET ? MEASURE_BULLET_DAMAGE : DMG_BLAST;
     if ((damagetype & wanted) == 0)
     {
         return;

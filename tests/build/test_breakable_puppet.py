@@ -91,26 +91,50 @@ def test_each_breakable_try_breaks_the_copy_at_its_own_station_without_spawning_
     found = _function(source, "BreakFound")
     assert "int entity = BreakNearest();" in found
     assert 'GetEntProp(entity, Prop_Data, "m_iHealth")' in found
-    assert "SDKHook(entity, SDKHook_OnTakeDamagePost, BreakDamage);" in found
     measure = _measure()
     assert "BreakPrepare();" in measure
     assert "ready = ready && BreakFound();" in measure
 
 
 def test_a_breakable_try_counts_only_its_own_cause_on_its_own_breakable_until_it_broke() -> None:
-    damage = _function(_source(), "BreakDamage")
-    assert "EntRefToEntIndex(g_break) != victim" in damage
-    assert "attacker != g_measureClient" in damage
-    assert "g_tryVariant[t] == MEASURE_BREAK_BULLET ? MEASURE_BULLET_DAMAGE : DMG_BLAST" in damage
-    assert "(damagetype & wanted) == 0" in damage
+    count = _function(_source(), "BreakCount")
+    assert "EntRefToEntIndex(g_break) != victim" in count
+    assert "attacker != g_measureClient" in count
+    assert "g_tryVariant[t] != cause" in count
+    assert "(damagetype & wanted) == 0" in count
     act = _function(_source(), "BreakAct")
     assert act.index("if (BreakBroken())") < act.index("SDKHooks_TakeDamage(")
-    assert "SDKHooks_TakeDamage(EntRefToEntIndex(g_break), client, client, MEASURE_BREAK_BLAST_STEP, DMG_BLAST);" in act
+    blast = re.search(r"SDKHooks_TakeDamage\(([^;]*)\);", act)
+    assert blast is not None
+    # SDKHooks_TakeDamage bypasses the damage hooks unless its last argument is false.
+    assert re.split(r",\s*", blast.group(1)) == [
+        "EntRefToEntIndex(g_break)",
+        "client",
+        "client",
+        "MEASURE_BREAK_BLAST_STEP",
+        "DMG_BLAST",
+        "-1",
+        "NULL_VECTOR",
+        "NULL_VECTOR",
+        "false",
+    ]
     broken = _function(_source(), "BreakBroken")
     # A func_breakable goes when it breaks; broken glass stays and sets m_bIsBroken.
     assert "if (entity == INVALID_ENT_REFERENCE)" in broken
     assert 'GetEntProp(entity, Prop_Send, "m_bIsBroken") != 0' in broken
     assert 'GetEntProp(entity, Prop_Data, "m_iHealth") <= 0' in broken
+
+
+def test_bullet_damage_is_read_where_the_bullet_hits_and_blast_damage_where_it_is_taken() -> None:
+    source = _source()
+    found = _function(source, "BreakFound")
+    # Glass breaks its pane in TraceAttack and passes no bullet damage on to OnTakeDamage.
+    assert "SDKHook(entity, SDKHook_TraceAttackPost, BreakBulletDamage);" in found
+    assert "SDKHook(entity, SDKHook_OnTakeDamagePost, BreakBlastDamage);" in found
+    bullet = _function(source, "BreakBulletDamage")
+    assert "BreakCount(victim, attacker, damage, damagetype, MEASURE_BREAK_BULLET, MEASURE_BULLET_DAMAGE);" in bullet
+    blast = _function(source, "BreakBlastDamage")
+    assert "BreakCount(victim, attacker, damage, damagetype, MEASURE_BREAK_EXPLOSIVE, DMG_BLAST);" in blast
 
 
 def _segment_hits(lo: Vec, hi: Vec, start: Vec, end: Vec) -> bool:
