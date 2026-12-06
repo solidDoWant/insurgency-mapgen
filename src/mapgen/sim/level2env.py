@@ -31,7 +31,7 @@ only until a commander that uses them exists.
 `scripted_commander` is the scripted attackers' commander (`mapgen.sim.routes.ScriptedParams`) as a
 `CommanderPolicy`, for the warm start and as the benchmark. It is a function of the observation alone.
 
-The exam and training are not here.
+Training is not here; the exam is `mapgen.sim.level2exam`.
 """
 
 from __future__ import annotations
@@ -502,14 +502,17 @@ def scripted_commander(
 class Level2Env:
     """A batch of level-2 episodes: build one to reset, then `step` it with a commander policy."""
 
-    def __init__(self, sim_map: SimMap, config: Level2Config, seed: int, *, first_round: int = 0) -> None:
+    def __init__(
+        self, sim_map: SimMap, config: Level2Config, seed: int, *, first_round: int = 0, episode: Episode | None = None
+    ) -> None:
         features = config.stage.features
         if sim_map.attacking_team is None:
             raise Level2EnvError(f"map {sim_map.map_name!r} has no attacking team")
         self.config = config
         self.seed = seed
         self.sim_map = features.play_map(sim_map)
-        self.episode = sample_episode(config, seed)
+        # An exam passes the episode it wants; training lets the seed draw one.
+        self.episode = episode or sample_episode(config, seed)
         self.settings = features.game_settings(self.episode.settings)
         stage0 = self.sim_map.stages[0]
         if stage0.attacker_spawn is None or stage0.defender_spawn is None:
