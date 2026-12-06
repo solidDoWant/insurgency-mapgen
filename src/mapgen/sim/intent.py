@@ -11,6 +11,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
+from mapgen.sim.explosive_use import KINDS
 from mapgen.sim.policy import Observation, PolicyFormatError, Vec3, _int, _mapping, _number, _vec
 
 INTENT_SCHEMA_VERSION = 1
@@ -49,6 +50,9 @@ class Intent:
     `move_to` is a nav area to walk to (None stops), `move_point` a world point to walk to; `speed`
     asks for a speed in units per second, which level 0 cuts to the game's speed. `aim_at` is an agent
     id and `aim_point` a world point. `primitive` replaces the movement while it runs.
+    `reload` asks for a reload; level 0 starts one only when the gun allows it. `throw_kind` (one of
+    `mapgen.sim.explosive_use.KINDS`) and `throw_area` (a nav area) ask for an explosive of that kind
+    on that area; they come together, and level 0 refuses a throw the bot cannot make.
     """
 
     move_to: int | None = None
@@ -59,10 +63,28 @@ class Intent:
     aim_point: Vec3 | None = None
     speed: float | None = None
     primitive: Primitive | None = None
+    reload: bool = False
+    throw_kind: str | None = None
+    throw_area: int | None = None
+
+    def __post_init__(self) -> None:
+        if (self.throw_kind is None) != (self.throw_area is None):
+            raise PolicyFormatError("intent: throw_kind and throw_area come together")
+        if self.throw_kind is not None and self.throw_kind not in KINDS:
+            raise PolicyFormatError(f"intent.throw_kind: {self.throw_kind!r} is not one of {KINDS}")
 
     def to_dict(self) -> dict[str, object]:
+        """The JSON form. The reload and throw keys appear only when set, so an intent without them is the
+        same bytes as before they existed."""
         p = self.primitive
+        extra: dict[str, object] = {}
+        if self.reload:
+            extra["reload"] = True
+        if self.throw_kind is not None:
+            extra["throw_kind"] = self.throw_kind
+            extra["throw_area"] = self.throw_area
         return {
+            **extra,
             "aim_at": self.aim_at,
             "aim_point": None if self.aim_point is None else list(self.aim_point),
             "crouch": self.crouch,
@@ -89,6 +111,11 @@ class Intent:
         def opt_vec(key: str) -> Vec3 | None:
             return None if d.get(key) is None else _vec(d[key], f"{where}.{key}")
 
+        if not isinstance(d.get("reload", False), bool):
+            raise PolicyFormatError(f"{where}.reload: expected a boolean")
+        throw_kind = d.get("throw_kind")
+        if throw_kind is not None and not isinstance(throw_kind, str):
+            raise PolicyFormatError(f"{where}.throw_kind: expected a string")
         raw = d.get("primitive")
         primitive = None
         if raw is not None:
@@ -106,6 +133,9 @@ class Intent:
             aim_point=opt_vec("aim_point"),
             speed=None if d.get("speed") is None else _number(d["speed"], f"{where}.speed"),
             primitive=primitive,
+            reload=bool(d.get("reload", False)),
+            throw_kind=throw_kind,
+            throw_area=opt_int("throw_area"),
         )
 
 

@@ -65,6 +65,7 @@ from mapgen.build.puppet_protocol import (
     write_response,
 )
 from mapgen.sim.evolve import ATTACK, decode, genome_vector
+from mapgen.sim.explosive_use import KINDS
 from mapgen.sim.intent import PRIMITIVES, Intent, Primitive
 from mapgen.sim.jaxlayered import JaxLayeredAttackerFactory
 from mapgen.sim.jaxmotor import IntentArrays
@@ -318,6 +319,7 @@ def _intent(row: IntentArrays, p: int) -> Intent:
 
     speed = float(np.asarray(row.speed)[0, p])
     kind = integer(row.primitive)
+    throw = integer(row.throw_kind)
     return Intent(
         move_to=None if integer(row.move_to) < 0 else integer(row.move_to),
         crouch=flag(row.crouch),
@@ -329,6 +331,9 @@ def _intent(row: IntentArrays, p: int) -> Intent:
         primitive=None
         if kind == 0
         else Primitive(PRIMITIVES[kind - 1], vec(row.primitive_point), integer(row.primitive_side)),
+        reload=flag(row.reload),
+        throw_kind=None if throw < 0 else KINDS[throw],
+        throw_area=None if throw < 0 else integer(row.throw_area),
     )
 
 
