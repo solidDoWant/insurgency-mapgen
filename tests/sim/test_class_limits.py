@@ -105,3 +105,10 @@ def test_the_command_writes_the_document_from_a_report(tmp_path: Path) -> None:
     )
     assert run.returncode == 0, run.stderr
     assert out.read_bytes() == limits.to_bytes(limits.document(report()))
+
+
+def test_the_committed_document_loads_and_every_value_has_its_file_and_key() -> None:
+    doc = limits.load()
+    assert doc["squads"]["security"]  # type: ignore[index]
+    assert doc["squads"]["insurgents"]  # type: ignore[index]
+    assert limits.to_bytes(doc) == limits.LIMITS_FILE.read_bytes()
