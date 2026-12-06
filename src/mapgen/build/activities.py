@@ -1579,7 +1579,9 @@ class BuildActivities:
         folder = self.folder(request.build_id, request.map_name)
         try:
             # The measurement puppet buys each weapon with a Security class that can carry it.
-            slots = tc.read_weapon_slots(self.paths.server_root / pt.GAME / th.VPK_NAME, sorted(request.weapons))
+            slots = tc.read_weapon_slots(
+                self.paths.server_root / pt.GAME / th.VPK_NAME, sorted(request.weapons), request.theater
+            )
             lanes = ec.plan(request.weapons, slots)
         except (ec.EngineCheckError, th.TheaterError) as exc:
             raise ApplicationError(str(exc), non_retryable=True) from exc
@@ -1600,7 +1602,7 @@ class BuildActivities:
                 # sometimes loses its Steam handshake when servers start together.
                 for _ in range(ENGINE_START_ATTEMPTS):
                     runs[run.name], logs[run.name] = await self._engine_run(
-                        run, request.map_name, number, roots[number - 1], folder
+                        run, request.map_name, number, roots[number - 1], folder, theater=request.theater
                     )
                     if runs[run.name].status != "crashed" or any(ec.PLUGIN_LINE in n for n in logs[run.name]):
                         break
@@ -1705,12 +1707,12 @@ class BuildActivities:
         return out
 
     async def _engine_run(
-        self, run: ec.EngineRun, map_name: str, number: int, root: Path, folder: Path
+        self, run: ec.EngineRun, map_name: str, number: int, root: Path, folder: Path, *, theater: str | None = None
     ) -> tuple[EngineRunResult, list[str]]:
         """One run on its own server: the plugin's lines, and how the run ended."""
         pt.write_puppet_config(root, run.puppets, NO_BRAIN_URL, run.convar_lines())
         write_run_files(root, run)
-        command = pt.round_server_command(map_name, pt.MODE, None, pt.round_port(number))
+        command = pt.round_server_command(map_name, pt.MODE, None, pt.round_port(number), theater)
         LOG.info("engine run %s server command: %s", run.name, pt.command_line_text(command))
         since = time.time()
         began = self.clock()

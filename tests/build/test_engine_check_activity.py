@@ -58,6 +58,7 @@ SERVER = """
     with open(plan["seen"], "a") as f:
         port = sys.argv[sys.argv.index("-port") + 1]
         seen = {"run": run, "cfg": cfg, "port": port, "plugin": plugin, "gamedata": gamedata, "offsets": offsets}
+        seen["args"] = sys.argv[1:]
         f.write(json.dumps(seen) + "\\n")
     what = plan["runs"].get(run, [])
     starts = sum(json.loads(l)["run"] == run for l in open(plan["seen"]))
@@ -155,8 +156,8 @@ def _setup(
     return BuildActivities(paths, round_timing=TIMING), folder
 
 
-def _check(acts: BuildActivities, build: str = BUILD) -> EngineCheckResult:
-    request = EngineCheckInput(build_id=build, map_name=MAP, weapons=WEAPONS)
+def _check(acts: BuildActivities, build: str = BUILD, theater: str | None = None) -> EngineCheckResult:
+    request = EngineCheckInput(build_id=build, map_name=MAP, weapons=WEAPONS, theater=theater)
     result: EngineCheckResult = asyncio.run(ActivityEnvironment().run(acts.engine_check, request))
     return result
 
@@ -522,3 +523,21 @@ def test_the_measurement_runs_get_each_weapon_s_squad_slot_from_the_server_s_che
     assert "weapon_m4a1=0:1" in cfgs
     # No other weapon of the table is in the rifleman's kit, so no other weapon has a slot.
     assert cfgs.count("=0:") == 1
+
+
+def test_a_named_theater_reaches_every_server_command_line(tmp_path: Path) -> None:
+    acts, _ = _setup(tmp_path, RUNS)
+    result = _check(acts, theater="tug39")
+    assert result.status == "ok", result.errors
+    seen = _seen(tmp_path)
+    assert seen
+    for entry in seen:
+        args = entry["args"]
+        assert args[args.index("+mp_theater_override") + 1] == "tug39"
+
+
+def test_the_stock_theater_is_the_default_and_adds_no_override(tmp_path: Path) -> None:
+    acts, _ = _setup(tmp_path, RUNS)
+    result = _check(acts)
+    assert result.status == "ok", result.errors
+    assert all("+mp_theater_override" not in entry["args"] for entry in _seen(tmp_path))

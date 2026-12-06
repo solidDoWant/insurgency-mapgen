@@ -263,10 +263,17 @@ def nav_server_command(server_root: Path, map_name: str, rcon_password: str) -> 
     ]
 
 
-def round_server_command(map_name: str, mode: str = MODE, tickrate: int | None = None, port: int = PORT) -> list[str]:
+def round_server_command(
+    map_name: str,
+    mode: str = MODE,
+    tickrate: int | None = None,
+    port: int = PORT,
+    theater: str | None = None,
+) -> list[str]:
     """The 32-bit Linux server, run from the clone's root with :func:`round_server_env`.
 
-    ``-tickrate`` is only on the command line when a rate is asked for.
+    ``-tickrate`` is only on the command line when a rate is asked for, and
+    ``+mp_theater_override`` only when a named theater is asked for (the stock theater otherwise).
     """
     # Line-buffered, so each console line reaches the worker as it is printed.
     return [
@@ -289,6 +296,7 @@ def round_server_command(map_name: str, mode: str = MODE, tickrate: int | None =
         "1",
         "+sv_hibernate_when_empty",
         "0",
+        *(["+mp_theater_override", theater] if theater is not None else []),
         "+map",
         f"{map_name} {mode}",
     ]
