@@ -33,7 +33,12 @@ def test_the_values_file_holds_the_m4_curve_and_the_hit_group_tables() -> None:
 
 
 def test_a_theater_that_does_not_set_the_player_table_gives_no_player_factor() -> None:
-    assert bd.committed_hit("weapon_m4a1", "head", 100).player_factor is None
+    values = tv.load()
+    rows = values["rows"]
+    assert isinstance(rows, list)
+    without_player = {**values, "rows": [r for r in rows if r["section"] != "player"]}
+    assert bd.hit(without_player, "weapon_m4a1", "head", 100, "stock").player_factor is None
+    assert bd.committed_hit("weapon_m4a1", "head", 100).player_factor == 3.0
 
 
 POINTS = [(10.0, 100.0), (8000.0, 60.0), (12000.0, 80.0)]

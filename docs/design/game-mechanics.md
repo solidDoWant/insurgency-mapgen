@@ -102,13 +102,13 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | explosives | `rocket_rpg7` | `detonatedamageradius` | 1000 | 1000 |  |
 | explosives | `rocket_rpg7` | `detonatepenetrationradius` | 200 | 200 |  |
 | explosives | `rocket_rpg7` | `rocketstartspeed` | 200 | 200 |  |
-| player | `player_settings` | `damage/damagehitgroups/hitgroup_chest` | not read | 3 |  |
-| player | `player_settings` | `damage/damagehitgroups/hitgroup_head` | not read | 3 |  |
-| player | `player_settings` | `damage/damagehitgroups/hitgroup_leftarm` | not read | 1.6 |  |
-| player | `player_settings` | `damage/damagehitgroups/hitgroup_leftleg` | not read | 0.7 |  |
-| player | `player_settings` | `damage/damagehitgroups/hitgroup_rightarm` | not read | 1.65 |  |
-| player | `player_settings` | `damage/damagehitgroups/hitgroup_rightleg` | not read | 0.75 |  |
-| player | `player_settings` | `damage/damagehitgroups/hitgroup_stomach` | not read | 2.5 |  |
+| player | `player_settings` | `damage/damagehitgroups/hitgroup_chest` | 3 | 3 |  |
+| player | `player_settings` | `damage/damagehitgroups/hitgroup_head` | 3 | 3 |  |
+| player | `player_settings` | `damage/damagehitgroups/hitgroup_leftarm` | 1.6 | 1.6 |  |
+| player | `player_settings` | `damage/damagehitgroups/hitgroup_leftleg` | 0.7 | 0.7 |  |
+| player | `player_settings` | `damage/damagehitgroups/hitgroup_rightarm` | 1.65 | 1.65 |  |
+| player | `player_settings` | `damage/damagehitgroups/hitgroup_rightleg` | 0.75 | 0.75 |  |
+| player | `player_settings` | `damage/damagehitgroups/hitgroup_stomach` | 2.5 | 2.5 |  |
 | player | `player_settings` | `health` | unset | unset | not read (`CINSPlayer::SharedSpawn()` at `0x295af3`) |
 | player | `player_settings` | `speed/frac_back_move` | 0.65 | 0.65 |  |
 | player | `player_settings` | `speed/frac_side_move` | 0.6 | 0.6 |  |
@@ -134,15 +134,57 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapon_ammo | `weapon_akm` | `magsize` | 30 (`762x38_box`) | 30 (`762x38_box`) |  |
 | weapon_ammo | `weapon_akm` | `suppressionincrement` | 60 (`762x38_box`) | 60 (`762x38_box`) |  |
 | weapon_ammo | `weapon_aks74u` | `carry` | 12 (`545x39`) | 12 (`545x39`) |  |
+| weapon_ammo | `weapon_aks74u` | `damage/10` | 82 (`545x39`) | 82 (`545x39`) |  |
+| weapon_ammo | `weapon_aks74u` | `damage/8000` | 50 (`545x39`) | 50 (`545x39`) |  |
+| weapon_ammo | `weapon_aks74u` | `damagehitgroups/hitgroup_chest` | 1 (`545x39`) | 1 (`545x39`) |  |
+| weapon_ammo | `weapon_aks74u` | `damagehitgroups/hitgroup_head` | 1 (`545x39`) | 1 (`545x39`) |  |
+| weapon_ammo | `weapon_aks74u` | `damagehitgroups/hitgroup_leftarm` | 1 (`545x39`) | 1 (`545x39`) |  |
+| weapon_ammo | `weapon_aks74u` | `damagehitgroups/hitgroup_leftleg` | 1 (`545x39`) | 1 (`545x39`) |  |
+| weapon_ammo | `weapon_aks74u` | `damagehitgroups/hitgroup_rightarm` | 1 (`545x39`) | 1 (`545x39`) |  |
+| weapon_ammo | `weapon_aks74u` | `damagehitgroups/hitgroup_rightleg` | 1 (`545x39`) | 1 (`545x39`) |  |
+| weapon_ammo | `weapon_aks74u` | `damagehitgroups/hitgroup_stomach` | 1 (`545x39`) | 1 (`545x39`) |  |
 | weapon_ammo | `weapon_aks74u` | `magsize` | 30 (`545x39`) | 30 (`545x39`) |  |
 | weapon_ammo | `weapon_aks74u` | `suppressionincrement` | 30 (`545x39`) | 30 (`545x39`) |  |
 | weapon_ammo | `weapon_fal` | `carry` | 12 (`762x51_box_20rnd`) | 12 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_fal` | `damage/10` | 160 (`762x51_box_20rnd`) | 160 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_fal` | `damage/20000` | 100 (`762x51_box_20rnd`) | 100 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_fal` | `damage/8000` | 60 (`762x51_box_20rnd`) | 60 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_fal` | `damagehitgroups/hitgroup_chest` | 1 (`762x51_box_20rnd`) | 1 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_fal` | `damagehitgroups/hitgroup_head` | 1 (`762x51_box_20rnd`) | 1 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_fal` | `damagehitgroups/hitgroup_leftarm` | 1 (`762x51_box_20rnd`) | 1 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_fal` | `damagehitgroups/hitgroup_leftleg` | 1 (`762x51_box_20rnd`) | 1 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_fal` | `damagehitgroups/hitgroup_rightarm` | 1 (`762x51_box_20rnd`) | 1 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_fal` | `damagehitgroups/hitgroup_rightleg` | 1 (`762x51_box_20rnd`) | 1 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_fal` | `damagehitgroups/hitgroup_stomach` | 1 (`762x51_box_20rnd`) | 1 (`762x51_box_20rnd`) |  |
 | weapon_ammo | `weapon_fal` | `magsize` | 20 (`762x51_box_20rnd`) | 20 (`762x51_box_20rnd`) |  |
 | weapon_ammo | `weapon_fal` | `suppressionincrement` | 90 (`762x51_box_20rnd`) | 90 (`762x51_box_20rnd`) |  |
 | weapon_ammo | `weapon_galil_sar` | `carry` | 12 (`556_35box`) | 12 (`556_35box`) |  |
+| weapon_ammo | `weapon_galil_sar` | `damage/10` | 110 (`556_35box`) | 110 (`556_35box`) |  |
+| weapon_ammo | `weapon_galil_sar` | `damage/10000` | 46 (`556_35box`) | 46 (`556_35box`) |  |
+| weapon_ammo | `weapon_galil_sar` | `damage/12000` | 46 (`556_35box`) | 46 (`556_35box`) |  |
+| weapon_ammo | `weapon_galil_sar` | `damage/2700` | 80 (`556_35box`) | 80 (`556_35box`) |  |
+| weapon_ammo | `weapon_galil_sar` | `damage/450` | 80 (`556_35box`) | 80 (`556_35box`) |  |
+| weapon_ammo | `weapon_galil_sar` | `damage/8000` | 60 (`556_35box`) | 60 (`556_35box`) |  |
+| weapon_ammo | `weapon_galil_sar` | `damagehitgroups/hitgroup_chest` | 1 (`556_35box`) | 1 (`556_35box`) |  |
+| weapon_ammo | `weapon_galil_sar` | `damagehitgroups/hitgroup_head` | 1 (`556_35box`) | 1 (`556_35box`) |  |
+| weapon_ammo | `weapon_galil_sar` | `damagehitgroups/hitgroup_leftarm` | 1 (`556_35box`) | 1 (`556_35box`) |  |
+| weapon_ammo | `weapon_galil_sar` | `damagehitgroups/hitgroup_leftleg` | 1 (`556_35box`) | 1 (`556_35box`) |  |
+| weapon_ammo | `weapon_galil_sar` | `damagehitgroups/hitgroup_rightarm` | 1 (`556_35box`) | 1 (`556_35box`) |  |
+| weapon_ammo | `weapon_galil_sar` | `damagehitgroups/hitgroup_rightleg` | 1 (`556_35box`) | 1 (`556_35box`) |  |
+| weapon_ammo | `weapon_galil_sar` | `damagehitgroups/hitgroup_stomach` | 1 (`556_35box`) | 1 (`556_35box`) |  |
 | weapon_ammo | `weapon_galil_sar` | `magsize` | 35 (`556_35box`) | 35 (`556_35box`) |  |
 | weapon_ammo | `weapon_galil_sar` | `suppressionincrement` | 50 (`556_35box`) | 50 (`556_35box`) |  |
 | weapon_ammo | `weapon_l1a1` | `carry` | 12 (`762x51_box_20rnd`) | 12 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_l1a1` | `damage/10` | 160 (`762x51_box_20rnd`) | 160 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_l1a1` | `damage/20000` | 100 (`762x51_box_20rnd`) | 100 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_l1a1` | `damage/8000` | 60 (`762x51_box_20rnd`) | 60 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_l1a1` | `damagehitgroups/hitgroup_chest` | 1 (`762x51_box_20rnd`) | 1 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_l1a1` | `damagehitgroups/hitgroup_head` | 1 (`762x51_box_20rnd`) | 1 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_l1a1` | `damagehitgroups/hitgroup_leftarm` | 1 (`762x51_box_20rnd`) | 1 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_l1a1` | `damagehitgroups/hitgroup_leftleg` | 1 (`762x51_box_20rnd`) | 1 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_l1a1` | `damagehitgroups/hitgroup_rightarm` | 1 (`762x51_box_20rnd`) | 1 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_l1a1` | `damagehitgroups/hitgroup_rightleg` | 1 (`762x51_box_20rnd`) | 1 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_l1a1` | `damagehitgroups/hitgroup_stomach` | 1 (`762x51_box_20rnd`) | 1 (`762x51_box_20rnd`) |  |
 | weapon_ammo | `weapon_l1a1` | `magsize` | 20 (`762x51_box_20rnd`) | 20 (`762x51_box_20rnd`) |  |
 | weapon_ammo | `weapon_l1a1` | `suppressionincrement` | 90 (`762x51_box_20rnd`) | 90 (`762x51_box_20rnd`) |  |
 | weapon_ammo | `weapon_m14` | `carry` | 12 (`762x51_mag`) | 12 (`762x51_mag`) |  |
@@ -173,6 +215,16 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapon_ammo | `weapon_m16a4` | `magsize` | 30 (`556_stanag`) | 30 (`556_stanag`) |  |
 | weapon_ammo | `weapon_m16a4` | `suppressionincrement` | 50 (`556_stanag`) | 50 (`556_stanag`) |  |
 | weapon_ammo | `weapon_m1a1` | `carry` | 12 (`30_carbine`) | 12 (`30_carbine`) |  |
+| weapon_ammo | `weapon_m1a1` | `damage/10` | 100 (`30_carbine`) | 100 (`30_carbine`) |  |
+| weapon_ammo | `weapon_m1a1` | `damage/12000` | 80 (`30_carbine`) | 80 (`30_carbine`) |  |
+| weapon_ammo | `weapon_m1a1` | `damage/8000` | 60 (`30_carbine`) | 60 (`30_carbine`) |  |
+| weapon_ammo | `weapon_m1a1` | `damagehitgroups/hitgroup_chest` | 1 (`30_carbine`) | 1 (`30_carbine`) |  |
+| weapon_ammo | `weapon_m1a1` | `damagehitgroups/hitgroup_head` | 1 (`30_carbine`) | 1 (`30_carbine`) |  |
+| weapon_ammo | `weapon_m1a1` | `damagehitgroups/hitgroup_leftarm` | 1 (`30_carbine`) | 1 (`30_carbine`) |  |
+| weapon_ammo | `weapon_m1a1` | `damagehitgroups/hitgroup_leftleg` | 1 (`30_carbine`) | 1 (`30_carbine`) |  |
+| weapon_ammo | `weapon_m1a1` | `damagehitgroups/hitgroup_rightarm` | 1 (`30_carbine`) | 1 (`30_carbine`) |  |
+| weapon_ammo | `weapon_m1a1` | `damagehitgroups/hitgroup_rightleg` | 1 (`30_carbine`) | 1 (`30_carbine`) |  |
+| weapon_ammo | `weapon_m1a1` | `damagehitgroups/hitgroup_stomach` | 1 (`30_carbine`) | 1 (`30_carbine`) |  |
 | weapon_ammo | `weapon_m1a1` | `magsize` | 15 (`30_carbine`) | 15 (`30_carbine`) |  |
 | weapon_ammo | `weapon_m1a1` | `suppressionincrement` | 60 (`30_carbine`) | 60 (`30_carbine`) |  |
 | weapon_ammo | `weapon_m249` | `carry` | 6 (`556_m27`) | 6 (`556_m27`) |  |
@@ -234,6 +286,17 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapon_ammo | `weapon_m590` | `magsize` | 30 (`buckshot`) | 30 (`4buckshot`) |  |
 | weapon_ammo | `weapon_m590` | `suppressionincrement` | 60 (`buckshot`) | 80 (`4buckshot`) |  |
 | weapon_ammo | `weapon_mini14` | `carry` | 12 (`556_box`) | 12 (`556_box`) |  |
+| weapon_ammo | `weapon_mini14` | `damage/10` | 110 (`556_box`) | 110 (`556_box`) |  |
+| weapon_ammo | `weapon_mini14` | `damage/12000` | 46 (`556_box`) | 46 (`556_box`) |  |
+| weapon_ammo | `weapon_mini14` | `damage/2700` | 80 (`556_box`) | 80 (`556_box`) |  |
+| weapon_ammo | `weapon_mini14` | `damage/8000` | 60 (`556_box`) | 60 (`556_box`) |  |
+| weapon_ammo | `weapon_mini14` | `damagehitgroups/hitgroup_chest` | 1 (`556_box`) | 1 (`556_box`) |  |
+| weapon_ammo | `weapon_mini14` | `damagehitgroups/hitgroup_head` | 1 (`556_box`) | 1 (`556_box`) |  |
+| weapon_ammo | `weapon_mini14` | `damagehitgroups/hitgroup_leftarm` | 1 (`556_box`) | 1 (`556_box`) |  |
+| weapon_ammo | `weapon_mini14` | `damagehitgroups/hitgroup_leftleg` | 1 (`556_box`) | 1 (`556_box`) |  |
+| weapon_ammo | `weapon_mini14` | `damagehitgroups/hitgroup_rightarm` | 1 (`556_box`) | 1 (`556_box`) |  |
+| weapon_ammo | `weapon_mini14` | `damagehitgroups/hitgroup_rightleg` | 1 (`556_box`) | 1 (`556_box`) |  |
+| weapon_ammo | `weapon_mini14` | `damagehitgroups/hitgroup_stomach` | 1 (`556_box`) | 1 (`556_box`) |  |
 | weapon_ammo | `weapon_mini14` | `magsize` | 20 (`556_box`) | 20 (`556_box`) |  |
 | weapon_ammo | `weapon_mini14` | `suppressionincrement` | 50 (`556_box`) | 50 (`556_box`) |  |
 | weapon_ammo | `weapon_mk18` | `carry` | 12 (`556_stanag_m4`) | 12 (`556_stanag_m4`) |  |
@@ -266,6 +329,19 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapon_ammo | `weapon_mosin` | `magsize` | 30 (`762x54mm`) | 30 (`762x54mm`) |  |
 | weapon_ammo | `weapon_mosin` | `suppressionincrement` | 90 (`762x54mm`) | 90 (`762x54mm`) |  |
 | weapon_ammo | `weapon_mp40` | `carry` | 12 (`9x19mm_smg`) | 12 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp40` | `damage/1` | 60 (`9x19mm_smg`) | 60 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp40` | `damage/10` | 60 (`9x19mm_smg`) | 60 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp40` | `damage/100` | 60 (`9x19mm_smg`) | 60 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp40` | `damage/16000` | 32 (`9x19mm_smg`) | 32 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp40` | `damage/5000` | 32 (`9x19mm_smg`) | 32 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp40` | `damage/8000` | 60 (`9x19mm_smg`) | 60 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp40` | `damagehitgroups/hitgroup_chest` | 0.6 (`9x19mm_smg`) | 0.6 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp40` | `damagehitgroups/hitgroup_head` | 1 (`9x19mm_smg`) | 1 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp40` | `damagehitgroups/hitgroup_leftarm` | 1.3 (`9x19mm_smg`) | 1.3 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp40` | `damagehitgroups/hitgroup_leftleg` | 1.3 (`9x19mm_smg`) | 1.3 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp40` | `damagehitgroups/hitgroup_rightarm` | 1.3 (`9x19mm_smg`) | 1.3 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp40` | `damagehitgroups/hitgroup_rightleg` | 1.3 (`9x19mm_smg`) | 1.3 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp40` | `damagehitgroups/hitgroup_stomach` | 0.6 (`9x19mm_smg`) | 0.6 (`9x19mm_smg`) |  |
 | weapon_ammo | `weapon_mp40` | `magsize` | 30 (`9x19mm_smg`) | 30 (`9x19mm_smg`) |  |
 | weapon_ammo | `weapon_mp40` | `suppressionincrement` | 20 (`9x19mm_smg`) | 20 (`9x19mm_smg`) |  |
 | weapon_ammo | `weapon_mp5` | `carry` | 12 (`9x19mm_smg`) | 12 (`9x19mm_smg`) |  |
@@ -298,6 +374,16 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapon_ammo | `weapon_rpk` | `magsize` | 75 (`762x38_drum`) | 75 (`762x38_drum`) |  |
 | weapon_ammo | `weapon_rpk` | `suppressionincrement` | 60 (`762x38_drum`) | 60 (`762x38_drum`) |  |
 | weapon_ammo | `weapon_sks` | `carry` | 12 (`762x38mm_clip`) | 12 (`762x38mm_clip`) |  |
+| weapon_ammo | `weapon_sks` | `damage/10` | 100 (`762x38mm_clip`) | 100 (`762x38mm_clip`) |  |
+| weapon_ammo | `weapon_sks` | `damage/12000` | 80 (`762x38mm_clip`) | 80 (`762x38mm_clip`) |  |
+| weapon_ammo | `weapon_sks` | `damage/8000` | 60 (`762x38mm_clip`) | 60 (`762x38mm_clip`) |  |
+| weapon_ammo | `weapon_sks` | `damagehitgroups/hitgroup_chest` | 1 (`762x38mm_clip`) | 1 (`762x38mm_clip`) |  |
+| weapon_ammo | `weapon_sks` | `damagehitgroups/hitgroup_head` | 1 (`762x38mm_clip`) | 1 (`762x38mm_clip`) |  |
+| weapon_ammo | `weapon_sks` | `damagehitgroups/hitgroup_leftarm` | 1 (`762x38mm_clip`) | 1 (`762x38mm_clip`) |  |
+| weapon_ammo | `weapon_sks` | `damagehitgroups/hitgroup_leftleg` | 1 (`762x38mm_clip`) | 1 (`762x38mm_clip`) |  |
+| weapon_ammo | `weapon_sks` | `damagehitgroups/hitgroup_rightarm` | 1 (`762x38mm_clip`) | 1 (`762x38mm_clip`) |  |
+| weapon_ammo | `weapon_sks` | `damagehitgroups/hitgroup_rightleg` | 1 (`762x38mm_clip`) | 1 (`762x38mm_clip`) |  |
+| weapon_ammo | `weapon_sks` | `damagehitgroups/hitgroup_stomach` | 1 (`762x38mm_clip`) | 1 (`762x38mm_clip`) |  |
 | weapon_ammo | `weapon_sks` | `magsize` | 20 (`762x38mm_clip`) | 20 (`762x38mm_clip`) |  |
 | weapon_ammo | `weapon_sks` | `suppressionincrement` | 60 (`762x38mm_clip`) | 60 (`762x38mm_clip`) |  |
 | weapon_ammo | `weapon_sterling` | `carry` | 12 (`9x19mm_smg`) | 12 (`9x19mm_smg`) |  |
