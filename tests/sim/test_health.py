@@ -62,7 +62,9 @@ def test_the_numpy_and_jax_cores_agree_on_health() -> None:
 
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_the_same_seed_gives_the_same_health_bytes(backend: str) -> None:
-    assert dumps(_blasted(backend, 30.0, FRAG_FUSE + 15)[1]) == dumps(_blasted(backend, 30.0, FRAG_FUSE + 15)[1])
+    assert dumps({"health": _blasted(backend, 30.0, FRAG_FUSE + 15)[1]}) == dumps(
+        {"health": _blasted(backend, 30.0, FRAG_FUSE + 15)[1]}
+    )
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
