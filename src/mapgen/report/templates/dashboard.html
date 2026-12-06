@@ -43,7 +43,7 @@
 {% if checkpoints %}
 <ul>
 {% for item in checkpoints %}
-<li><a href="{{ item.link }}">{{ item.name }}</a></li>
+<li><a href="{{ item.link }}">{{ item.name }}</a>{% if item.video %} (<a href="{{ item.video }}">replay video</a>){% endif %}</li>
 {% endfor %}
 </ul>
 {% else %}
