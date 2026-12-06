@@ -6,7 +6,7 @@ measurement takes too long, so the check splits the work into runs on up to ``LA
 play at the same time (a lane plays its runs one after the other):
 
 - ``measure-1`` and ``measure-2``: the measurement steps (``mapgen_puppet_measure_steps``): the reloads,
-  the slide and the rack of each weapon. The weapons and the jump, mantle, kit rack and door tries are split
+  the slide and the rack of each weapon. The weapons and the jump, mantle, kit rack, door and door shot tries are split
   between the measurement runs, longest first, so the lanes carry about the same planned time
   (``STEP_COST_SECONDS``).
 - ``aim``, ``aim-range`` then ``fire-control``: the aim test (``mapgen_puppet_measure_wall``:
@@ -86,8 +86,9 @@ RELOAD_STEPS = ("reload_tactical", "reload_empty", "reload_interrupt")
 # The steps each measurement run does for each of its weapons: the reloads, the slide, then the rack.
 WEAPON_STEPS = (*RELOAD_STEPS, "slide", "rack")
 # The steps a check does once, in one of the measurement runs. rack_kit times the puppet's own kit; door
-# tries each door of the map with each input.
-BODY_STEPS = ("jump", "mantle", "rack_kit", "door")
+# tries each door of the map with each input; door_shot fires at a target behind each closed door with the
+# run's first weapon.
+BODY_STEPS = ("jump", "mantle", "rack_kit", "door", "door_shot")
 AIM_RUN = "aim"
 AIM_RANGE_RUN = "aim-range"
 FIRE_CONTROL_RUN = "fire-control"
@@ -136,6 +137,8 @@ STEP_COST_SECONDS = {
     # Not yet measured: 24 tries, each a settle and up to a 6 game-second wait for a door that does not
     # open or an open, a pass and a 3 game-second wait for one that does.
     "door": 54,
+    # Not yet measured: 8 tries, each a give, a settle at a closed door and 5 taps of the trigger.
+    "door_shot": 20,
 }
 # The reloads and the slide of a sniper or a shotgun take longer: they reload one round at a time.
 CLASS_SCALE = {"sniper": 1.4, "shotgun": 1.4}
