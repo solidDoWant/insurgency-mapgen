@@ -804,7 +804,10 @@ DISPLAY_CHECKING_WINE = """
     sock = pathlib.Path(sys.argv[0]).parents[1] / "x11" / "X99"
     log = pathlib.Path("insurgency/console.log")
     log.parent.mkdir(parents=True, exist_ok=True)
-    log.write_text("display ready\\n" if sock.exists() else "no display\\n")
+    # Appear whole: the fake RCON appends to the log as soon as the file exists.
+    tmp = log.with_suffix(".tmp")
+    tmp.write_text("display ready\\n" if sock.exists() else "no display\\n")
+    tmp.replace(log)
     time.sleep(60)
 """
 IDLE = """
