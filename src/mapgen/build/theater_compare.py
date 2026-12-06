@@ -9,6 +9,13 @@ the two must agree, so a wrong measurement or a wrong theater reading shows up:
   can be up to one tick above the theater's, and the tolerance allows one tick either way.
 - the **magazine capacity**: the theater's ``ammo_clip/clip_max_rounds`` and the measured ``magazine`` must be
   equal.
+- the **health lost per bullet** (each row of ``damage``): the ammo's ``damage`` curve at the distance (flat
+  outside its first and last point, linear between points) times the ammo's hit group factor times the
+  player's hit group factor, times the armour item's hit group factor when the target wore armour, capped at
+  ``TARGET_HEALTH`` (the server sets each spawn's health to 100). The measured loss must be within
+  ``DAMAGE_TOLERANCE`` health point of it (rounding). How the factors combine and what armour does are not
+  settled by the theater: a row whose curve or any needed factor the theater does not set, or that has no
+  counted try, is reported with its measured value and the result ``reported``, which neither passes nor fails.
 
 A weapon with only one of the two values for a quantity is not compared for it (the stock theater sets no
 rate of fire for 21 weapons). The module uses only the standard library, because the engine gate runs
@@ -19,6 +26,7 @@ never theater text. The output is sorted, so the same inputs give the same bytes
 from __future__ import annotations
 
 import argparse
+import itertools
 import json
 import math
 import sys
@@ -31,6 +39,12 @@ TICK_SECONDS = 1 / TICK_RATE
 CYCLE_TOLERANCE = TICK_SECONDS
 RPM_KEY = "rounds_per_minute"
 CAPACITY_KEY = "ammo_clip/clip_max_rounds"
+TARGET_HEALTH = 100.0
+DAMAGE_TOLERANCE = 1.0
+NO_ARMOUR = "none"
+CURVE_PREFIX = "damage/"
+AMMO_GROUP_PREFIX = "damagehitgroups/hitgroup_"
+PLAYER_GROUP_PREFIX = "damage/damagehitgroups/hitgroup_"
 
 
 class TheaterCompareError(ValueError):
@@ -64,6 +78,97 @@ def theater_values(report: Mapping[str, object]) -> dict[str, dict[str, float]]:
                 found[key] = number
         out[str(weapon["name"])] = found
     return out
+
+
+def _definitions(report: Mapping[str, object], section: str) -> dict[str, dict[str, float]]:
+    """The numeric values of each definition of a report section, by definition name."""
+    records = report.get("records")
+    rows = records.get(section) if isinstance(records, Mapping) else None
+    out: dict[str, dict[str, float]] = {}
+    for row in rows if isinstance(rows, list) else []:
+        if isinstance(row, Mapping) and isinstance(row.get("name"), str):
+            out[str(row["name"])] = _numbers(row.get("values"))
+    return out
+
+
+def _numbers(values: object) -> dict[str, float]:
+    found: dict[str, float] = {}
+    if isinstance(values, Mapping):
+        for key, entry in values.items():
+            number = _number(entry.get("value")) if isinstance(entry, Mapping) else None
+            if number is not None:
+                found[str(key)] = number
+    return found
+
+
+def curve_at(values: Mapping[str, float], distance: float) -> float | None:
+    """The ``damage`` curve at ``distance``: flat before the first point and after the last, else linear."""
+    points = sorted(
+        (float(key[len(CURVE_PREFIX) :]), value)
+        for key, value in values.items()
+        if key.startswith(CURVE_PREFIX) and key[len(CURVE_PREFIX) :].isdigit()
+    )
+    if not points:
+        return None
+    if distance <= points[0][0]:
+        return points[0][1]
+    for (d0, v0), (d1, v1) in itertools.pairwise(points):
+        if distance <= d1:
+            return v0 + (v1 - v0) * (distance - d0) / (d1 - d0)
+    return points[-1][1]
+
+
+def _damage_rows(theater: Mapping[str, object], measure: Mapping[str, object]) -> list[dict[str, object]]:
+    damage = measure.get("damage") or []
+    if not isinstance(damage, list):
+        raise TheaterCompareError("measure document: damage is not a list")
+    ammo, gear = _definitions(theater, "ammo"), _definitions(theater, "player_gear")
+    player_block = theater.get("player")
+    player = _numbers(player_block.get("values")) if isinstance(player_block, Mapping) else {}
+    rows: list[dict[str, object]] = []
+    for item in damage:
+        if not isinstance(item, Mapping) or not all(
+            isinstance(item.get(k), str) for k in ("weapon", "ammo", "armour", "hitgroup")
+        ):
+            raise TheaterCompareError("measure document: a damage row lacks weapon, ammo, armour or hitgroup")
+        distance, lost = _number(item.get("distance")), _number(item.get("lost"))
+        if distance is None:
+            raise TheaterCompareError("measure document: a damage row has no distance")
+        group, armour = str(item["hitgroup"]), str(item["armour"])
+        values = ammo.get(str(item["ammo"]), {})
+        factors = [
+            curve_at(values, distance),
+            values.get(AMMO_GROUP_PREFIX + group),
+            player.get(PLAYER_GROUP_PREFIX + group),
+        ]
+        if armour != NO_ARMOUR:
+            factors.append(gear.get(armour, {}).get(f"damagehitgroups/hitgroup_{group}"))
+        want: float | None = None
+        if all(f is not None for f in factors):
+            want = 1.0
+            for f in factors:
+                assert f is not None
+                want *= f
+            want = min(want, TARGET_HEALTH)
+        if want is None or lost is None:
+            result = "reported"
+        else:
+            result = "ok" if abs(lost - want) <= DAMAGE_TOLERANCE else "mismatch"
+        rows.append(
+            {
+                "weapon": str(item["weapon"]),
+                "quantity": "damage_lost",
+                "ammo": str(item["ammo"]),
+                "armour": armour,
+                "hitgroup": group,
+                "distance": distance,
+                "theater": None if want is None else round(want, 6),
+                "measured": lost,
+                "tolerance": DAMAGE_TOLERANCE,
+                "result": result,
+            }
+        )
+    return rows
 
 
 def compare(theater: Mapping[str, object], measure: Mapping[str, object]) -> dict[str, object]:
@@ -103,8 +208,18 @@ def compare(theater: Mapping[str, object], measure: Mapping[str, object]) -> dic
                     "result": "ok" if magazine == known["capacity"] else "mismatch",
                 }
             )
-    rows.sort(key=lambda row: (str(row["weapon"]), str(row["quantity"])))
-    return {"schema_version": SCHEMA_VERSION, "pass": all(r["result"] == "ok" for r in rows), "rows": rows}
+    rows.extend(_damage_rows(theater, measure))
+    rows.sort(
+        key=lambda row: (
+            str(row["weapon"]),
+            str(row["quantity"]),
+            str(row.get("ammo", "")),
+            str(row.get("armour", "")),
+            str(row.get("hitgroup", "")),
+            float(row.get("distance", 0.0)),  # type: ignore[arg-type]
+        )
+    )
+    return {"schema_version": SCHEMA_VERSION, "pass": all(r["result"] != "mismatch" for r in rows), "rows": rows}
 
 
 def failure_lines(report: Mapping[str, object]) -> list[str]:
@@ -115,7 +230,7 @@ def failure_lines(report: Mapping[str, object]) -> list[str]:
         f"{row['weapon']} {row['quantity']}: theater {row['theater']}, measured {row['measured']} "
         f"(tolerance {row['tolerance']})"
         for row in rows
-        if row["result"] != "ok"
+        if row["result"] == "mismatch"
     ]
 
 
