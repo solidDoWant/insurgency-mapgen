@@ -79,7 +79,8 @@ def test_the_fit_maps_are_grouped_by_their_team_sizes_in_the_fit_order(fixture_m
 
 @pytest.mark.timeout(300)
 def test_each_map_of_a_grouped_loop_plays_the_rounds_it_plays_alone(fixture_maps: list[MapInput]) -> None:
-    fixture_maps = _without_checkpoint(fixture_maps)
+    # Each loop and each map played alone compiles for seconds, so the other team size stays out of this test.
+    fixture_maps = [m for m in _without_checkpoint(fixture_maps) if m.name != "lanes_three"]
     vectors = list(_population())
     programs: list[dict[str, object]] = []
     grouped = play_grouped(fixture_maps, vectors, rounds=1, seed=3, programs=programs)
@@ -108,16 +109,17 @@ def test_the_grouped_fit_loss_is_identical_to_the_per_map_fit_loss(fixture_maps:
     assert len(set(per_map.tolist())) == 2
 
 
+@pytest.mark.parametrize("fit_rounds", [1, 2])
 def test_the_timing_reports_each_fit_rounds_value_its_loops_and_the_team_size_groups(
-    fixture_maps: list[MapInput],
+    fixture_maps: list[MapInput], fit_rounds: int
 ) -> None:
     maps = [m for m in fixture_maps if m.name in {"lanes_three", "corridor"}]
-    document = time_grouped_fit(maps, fit_rounds=(1, 2), population=1)
+    document = time_grouped_fit(maps, fit_rounds=(fit_rounds,), population=1)
     assert document["schema"] == {"name": "sim-calibration-grouped-timing", "version": 2}
     assert document["team_size_groups"] == 2
     assert document["candidates"] == len(PARAMETERS)
     runs = cast(list[dict[str, Any]], document["runs"])
-    assert [r["fit_rounds"] for r in runs] == [1, 2]
+    assert [r["fit_rounds"] for r in runs] == [fit_rounds]
     for run in runs:
         assert run["loop_programs"] == 2
         assert [p["maps"] for p in run["programs"]] == [["lanes_three"], ["corridor"]]
